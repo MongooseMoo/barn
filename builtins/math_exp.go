@@ -51,14 +51,12 @@ func mathExp(x float64) float64 {
 
 	// r = x - k*ln2/64 as rh + rl.
 	r0 := math.FMA(-kf, expLn2NHi, x)
-	p := kf * expLn2NLo
-	pe := math.FMA(kf, expLn2NLo, -p)
+	p, pe := twoProd(kf, expLn2NLo)
 	rh, rl := twoSum(r0, -p)
 	rh, rl = fastTwoSum(rh, rl-pe)
 
 	// e^r - 1 = q as qh + ql.
-	sq := rh * rh
-	sqe := math.FMA(rh, rh, -sq)
+	sq, sqe := twoProd(rh, rh)
 	tail := float64(rh*sq) * (1.0/6 + rh*(1.0/24+rh*(1.0/120+rh*(1.0/720+rh*(1.0/5040+rh*(1.0/40320))))))
 	s, se := twoSum(0.5*sq, tail)
 	qh, qe := twoSum(rh, s)
@@ -66,8 +64,7 @@ func mathExp(x float64) float64 {
 
 	// 2^(j/64) * (1 + q) as hi + lo.
 	th, tl := expTable[j][0], expTable[j][1]
-	a := th * qh
-	ae := math.FMA(th, qh, -a)
+	a, ae := twoProd(th, qh)
 	hi, e1 := twoSum(th, a)
 	lo := e1 + ae + float64(th*ql) + tl + float64(tl*qh)
 
