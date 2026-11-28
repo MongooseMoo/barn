@@ -5,7 +5,6 @@ import (
 	"context"
 	"sync"
 	"sync/atomic"
-	"time"
 )
 
 type Mode uint8
@@ -73,8 +72,9 @@ const (
 type Grant struct {
 	gate   *Gate
 	ticket uint64
-	ready  chan struct{}
-	wait   time.Duration
+	// ready is closed when a queued request is granted; nil for one granted
+	// when it arrived, which never waits.
+	ready chan struct{}
 	// tracked is a tracked request's record; nil for Acquire.
 	tracked *trackedRequest
 	mode    Mode
@@ -107,24 +107,27 @@ func (g *Gate) acquire(ctx context.Context, mode Mode, tr *trackedRequest) (*Gra
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	start := time.Now()
 	g.mu.Lock()
 	g.sequence++
-	r := &Grant{gate: g, mode: mode, ticket: g.sequence, ready: make(chan struct{})}
+	r := &Grant{gate: g, mode: mode, ticket: g.sequence}
 	if tr != nil {
 		g.trackLocked(r, tr)
 	}
+	// Nothing owns the gate exclusively and nothing is queued, and an
+	// exclusive request also finds no shared owners: dispatchLocked would grant
+	// r at once, so grant it without the channel, the queue slot and the select.
+	if !g.writer && len(g.queue) == 0 && (mode == Shared || g.readers == 0) {
+		g.grantLocked(r)
+		g.mu.Unlock()
+		return r.granted(ctx)
+	}
+	r.ready = make(chan struct{})
 	g.queue = append(g.queue, r)
 	g.dispatchLocked()
 	g.mu.Unlock()
 	select {
 	case <-r.ready:
-		if err := ctx.Err(); err != nil {
-			r.Release()
-			return nil, err
-		}
-		r.wait = time.Since(start)
-		return r, nil
+		return r.granted(ctx)
 	case <-ctx.Done():
 		g.mu.Lock()
 		if r.active {
@@ -141,6 +144,16 @@ func (g *Gate) acquire(ctx context.Context, mode Mode, tr *trackedRequest) (*Gra
 		g.mu.Unlock()
 		return nil, ctx.Err()
 	}
+}
+
+// granted returns r, now active, unless ctx was cancelled meanwhile; then it
+// releases r and returns ctx's error.
+func (r *Grant) granted(ctx context.Context) (*Grant, error) {
+	if err := ctx.Err(); err != nil {
+		r.Release()
+		return nil, err
+	}
+	return r, nil
 }
 
 // trackLocked fills tr for r as the gate stands before r is queued. A shared
@@ -192,20 +205,25 @@ func (g *Gate) dispatchLocked() {
 		}
 		g.queue[0] = nil
 		g.queue = g.queue[1:]
-		r.active = true
-		if r.mode == Exclusive {
-			g.writer = true
-			g.exclusiveGen.Add(1)
-			if r.tracked != nil {
-				g.labelOwner = r
-			}
-		} else {
-			g.readers++
-		}
+		g.grantLocked(r)
 		close(r.ready)
 		if g.writer {
 			return
 		}
+	}
+}
+
+// grantLocked makes r an owner of the gate.
+func (g *Gate) grantLocked(r *Grant) {
+	r.active = true
+	if r.mode == Exclusive {
+		g.writer = true
+		g.exclusiveGen.Add(1)
+		if r.tracked != nil {
+			g.labelOwner = r
+		}
+	} else {
+		g.readers++
 	}
 }
 func (g *Gate) releaseLocked(r *Grant) bool {
@@ -227,7 +245,6 @@ func (r *Grant) Release() bool {
 	defer r.gate.mu.Unlock()
 	return r.gate.releaseLocked(r)
 }
-func (r *Grant) Wait() time.Duration { return r.wait }
 
 // Blocked reports whether a tracked request had to queue: it was not granted
 // at once when it arrived. It is false for an untracked one.

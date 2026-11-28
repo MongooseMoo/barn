@@ -235,3 +235,72 @@ func TestGrantCancellationRaceLeavesGateReusable(t *testing.T) {
 		next.Release()
 	}
 }
+
+// An idle gate grants at once without queueing: shared requests join one
+// cohort, an exclusive one waits for none of it once it is gone and moves the
+// exclusive generation to odd while held and back to even on release, and
+// each grant releases exactly once.
+func TestIdleGateGrantsAtOnce(t *testing.T) {
+	var g Gate
+	ctx := context.Background()
+	a, err := g.Acquire(ctx, Shared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := g.AcquireTracked(ctx, Shared, "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.Queued() != 0 || !a.Owns(&g, Shared) || !b.Owns(&g, Shared) || b.Blocked() {
+		t.Fatal("shared requests on an idle gate not granted at once")
+	}
+	if !a.Release() || a.Release() || !b.Release() || b.Release() {
+		t.Fatal("release must consume ownership exactly once")
+	}
+	gen := g.ExclusiveGeneration()
+	w, err := g.AcquireTracked(ctx, Exclusive, "w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !w.Owns(&g, Exclusive) || w.Blocked() || g.ExclusiveGeneration() != gen+1 || gen%2 != 0 {
+		t.Fatal("exclusive request on an idle gate not granted at once")
+	}
+	if ahead := w.Ahead(); ahead.HolderExclusive || ahead.SharedOwners != 0 || ahead.Depth != 0 {
+		t.Fatalf("ahead = %+v, want nothing", ahead)
+	}
+	// While w holds the gate a tracked exclusive request names it as holder.
+	queued := make(chan *Grant, 1)
+	go func() { r, _ := g.AcquireTracked(ctx, Exclusive, "x"); queued <- r }()
+	waitQueued(t, &g, 1)
+	if !w.Release() {
+		t.Fatal("release failed")
+	}
+	x := <-queued
+	if a := x.Ahead(); !x.Blocked() || a.Holder != "w" {
+		t.Fatalf("queued request: blocked = %v, ahead = %+v", x.Blocked(), a)
+	}
+	x.Release()
+	if g.ExclusiveGeneration() != gen+4 {
+		t.Fatalf("generation = %d, want %d", g.ExclusiveGeneration(), gen+4)
+	}
+}
+
+// A request granted at once whose context is cancelled before it returns
+// gives the grant back, as a queued one does.
+func TestImmediateGrantObservesLateCancellation(t *testing.T) {
+	for _, mode := range []Mode{Shared, Exclusive} {
+		var g Gate
+		ctx := &cancelAfterEnqueue{Context: context.Background()}
+		if r, err := g.Acquire(ctx, mode); err != context.Canceled || r != nil {
+			t.Fatalf("mode %d: grant = %v, err = %v", mode, r, err)
+		}
+		if g.readers != 0 || g.writer || g.ExclusiveGeneration()%2 != 0 {
+			t.Fatalf("mode %d: cancelled grant still held", mode)
+		}
+		next, err := g.Acquire(context.Background(), Exclusive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		next.Release()
+	}
+}

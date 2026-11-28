@@ -70,3 +70,36 @@ func BenchmarkExclusiveBehindWaiters(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkSharedIdle is an ordinary commit's acquisition: shared, on a gate
+// nobody else holds.
+func BenchmarkSharedIdle(b *testing.B) {
+	var g Gate
+	ctx := context.Background()
+	b.ReportAllocs()
+	for range b.N {
+		r, err := g.Acquire(ctx, Shared)
+		if err != nil {
+			b.Fatal(err)
+		}
+		r.Release()
+	}
+}
+
+// BenchmarkSharedParallel is concurrent ordinary commits: shared acquisitions
+// from every P, which never wait on one another.
+func BenchmarkSharedParallel(b *testing.B) {
+	var g Gate
+	ctx := context.Background()
+	b.ReportAllocs()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			r, err := g.Acquire(ctx, Shared)
+			if err != nil {
+				b.Error(err)
+				return
+			}
+			r.Release()
+		}
+	})
+}
