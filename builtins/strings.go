@@ -160,7 +160,7 @@ func builtinIndex(ctx *Execution, args []types.Value) types.Result {
 			i = startIdx + found
 		}
 	} else {
-		i = searchChars(haystack, needle, !caseSensitive, startIdx, types.CharByteOffset(haystack, startIdx), hayLen-needleLen, false)
+		i = searchChars(haystack, needle, !caseSensitive, startIdx, types.CharByteOffset(haystack, startIdx), hayLen-needleLen)
 	}
 	if i < 0 {
 		return types.Ok(types.NewInt(0))
@@ -217,19 +217,18 @@ func lastIndexFoldSingleByte(haystack, needle string) int {
 // searchChars tests each character start of haystack from character index
 // from (at byte offset fromByte) through character index last for a match of
 // the non-empty needle under charPrefixLen. It returns the first matching
-// index, or the last one when wantLast is set, or -1. A character can only
-// match needle's first character if its first byte is the same byte, or with
+// index, or -1. A character can only match needle's first character if its
+// first byte is the same byte, or with
 // fold the same ASCII letter in either case, or either side is multibyte (a
 // multibyte character can fold to ASCII: U+212A KELVIN SIGN lowercases to
 // "k"), so other starts are skipped without comparing.
-func searchChars(haystack, needle string, fold bool, from, fromByte, last int, wantLast bool) int {
+func searchChars(haystack, needle string, fold bool, from, fromByte, last int) int {
 	n0 := needle[0]
 	lo, up := n0, n0
 	if fold {
 		lo, up = asciiLower(n0), asciiUpper(n0)
 	}
 	anyASCIIMayMatch := fold && n0 >= utf8.RuneSelf
-	found := -1
 	p := fromByte
 	for ci := from; ci <= last; ci++ {
 		b := haystack[p]
@@ -242,14 +241,57 @@ func searchChars(haystack, needle string, fold bool, from, fromByte, last int, w
 			candidate = fold || b == n0
 		}
 		if candidate && charPrefixLen(haystack[p:], needle, fold) >= 0 {
-			if !wantLast {
-				return ci
-			}
-			found = ci
+			return ci
 		}
 		p += size
 	}
-	return found
+	return -1
+}
+
+// charStartBefore returns the last character's byte offset in a nonempty
+// prefix ending on a character boundary. Malformed UTF-8 advances by one byte.
+func charStartBefore(s string, end int) int {
+	if s[end-1] < utf8.RuneSelf {
+		return end - 1
+	}
+	_, size := utf8.DecodeLastRuneInString(s[:end])
+	return end - size
+}
+
+// lastSearchChars checks character starts backwards so a match near the end
+// does not require comparing the needle against all earlier prefixes.
+func lastSearchChars(haystack, needle string, fold bool, hayLen, last int) int {
+	end := last + 1
+	p := len(haystack)
+	if end <= hayLen-end {
+		p = types.CharByteOffset(haystack, end)
+	} else {
+		for ci := hayLen; ci > end; ci-- {
+			p = charStartBefore(haystack, p)
+		}
+	}
+	n0 := needle[0]
+	lo, up := n0, n0
+	if fold {
+		lo, up = asciiLower(n0), asciiUpper(n0)
+	}
+	anyASCIIMayMatch := fold && n0 >= utf8.RuneSelf
+	for ci := last; ci >= 0; ci-- {
+		p--
+		b := haystack[p]
+		var candidate bool
+		if b < utf8.RuneSelf {
+			candidate = b == lo || b == up || anyASCIIMayMatch
+		} else {
+			_, size := utf8.DecodeLastRuneInString(haystack[:p+1])
+			p -= size - 1
+			candidate = fold || haystack[p] == n0
+		}
+		if candidate && charPrefixLen(haystack[p:], needle, fold) >= 0 {
+			return ci
+		}
+	}
+	return -1
 }
 
 // charPrefixLen reports whether the characters of needle match the leading
@@ -329,9 +371,7 @@ func builtinRindex(ctx *Execution, args []types.Value) types.Result {
 			found = lastIndexFoldSingleByte(haystack[:endPos], needle)
 		}
 	default:
-		// Character boundaries are only known scanning forward, so test
-		// every start up to the last one and keep the last match.
-		found = searchChars(haystack, needle, !caseSensitive, 0, 0, endPos-needleLen, true)
+		found = lastSearchChars(haystack, needle, !caseSensitive, hayLen, endPos-needleLen)
 	}
 	return types.Ok(types.NewInt(int64(found + 1))) // 1-based; 0 when not found
 }

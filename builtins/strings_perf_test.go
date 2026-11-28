@@ -57,6 +57,13 @@ func BenchmarkIndex(b *testing.B) {
 	}
 }
 
+func BenchmarkRindexUnicodeSharedPrefix(b *testing.B) {
+	// A real match at the end, with a long matching prefix at earlier starts.
+	subject := types.NewStr(strings.Repeat("é", 4096) + "x")
+	needle := types.NewStr(strings.Repeat("é", 128) + "x")
+	benchStringBuiltin(b, builtinRindex, subject, needle, types.NewInt(1))
+}
+
 func BenchmarkStrsubUnicode(b *testing.B) {
 	for _, mode := range strsubCaseModes {
 		b.Run(mode.name, func(b *testing.B) {

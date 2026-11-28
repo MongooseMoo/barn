@@ -49,6 +49,11 @@ func TestIndexRindexSearchPaths(t *testing.T) {
 		{"rindex empty needle offset", builtinRindex, strArgs("abc", "", 0, -1), 3},
 		{"rindex high byte", builtinRindex, strArgs("\xffa\xffA", "\xffa"), 3},
 		{"rindex multibyte fold", builtinRindex, strArgs("éxÉx", "É"), 3},
+		{"rindex invalid lead byte at end", builtinRindex, strArgs("x\xc3\x80\xc3z\xc3é\xc3", "\xc3"), 7},
+		{"rindex invalid lead byte near end", builtinRindex, strArgs("x\xc3\x80\xc3z\xc3é\xc3", "\xc3", 0, -1), 5},
+		{"rindex invalid lead byte before offset", builtinRindex, strArgs("x\xc3\x80\xc3z\xc3é\xc3", "\xc3", 0, -4), 3},
+		{"rindex partial multibyte character is not a match", builtinRindex, strArgs("é", "\xc3"), 0},
+		{"rindex multibyte needle folds to ASCII", builtinRindex, strArgs("ékaK", "K"), 4},
 	}
 	ctx := newTestExecution()
 	for _, tt := range tests {
