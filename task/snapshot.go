@@ -331,7 +331,7 @@ func (t *State) PersistenceSnapshotLocked() Snapshot {
 		VerbName:            t.VerbName,
 		This:                t.This,
 		ReadingPlayer:       t.ReadingPlayer,
-		IsExecSuspended:     t.IsExecSuspended,
+		IsExecSuspended:     t.IsExecSuspended && t.execReadyAt.IsZero(),
 		ExecCommandName:     t.ExecCommandName,
 		IsHTTPReadSuspended: t.IsHTTPReadSuspended,
 	}
