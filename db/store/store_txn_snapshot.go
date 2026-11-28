@@ -68,7 +68,13 @@ func (tx *StoreTxn) mutableObject(objID types.ObjID) *Object {
 // each one is the copy's own once this returns. Idempotent: repeat writes reuse
 // the same private copy and its facets.
 func (tx *StoreTxn) mutableFacets(objID types.ObjID, facets objectFacets) *Object {
-	obj := tx.object(objID)
+	return tx.mutableFacetsOf(objID, tx.object(objID), facets)
+}
+
+// mutableFacetsOf is mutableFacets given obj, what tx.object(objID) returned
+// with nothing staged since, so a caller holding the object need not fetch it
+// again.
+func (tx *StoreTxn) mutableFacetsOf(objID types.ObjID, obj *Object, facets objectFacets) *Object {
 	if obj == nil {
 		return nil
 	}

@@ -412,38 +412,12 @@ func (tx *StoreTxn) SetPropertyValue(objID types.ObjID, name string, value types
 		// by any task that holds it, so the value escapes now.
 		tx.store.MarkFinalizersEscaped(value)
 	}
-	if actualName, prop, ok := obj.properties.find(name); ok && !prop.clear && prop.value.Identical(value) {
-		// Same-value elision. The slot already holds this exact value and is
-		// not clear, so the write changes nothing MOO code can observe (value,
-		// clear state, owner and perms are all unchanged). Staging it anyway
-		// would clone the object, bump the slot version at commit, and turn
-		// every concurrent reader of the slot into a validation conflict —
-		// Mongoose's #6:title rewrites `.aliases` on every call, so under
-		// optimistic MVCC that turned `look`/`@who` into a retry storm. The
-		// read mark stays: the decision to elide depends on the current value,
-		// so a concurrent change to the slot must still invalidate this txn.
-		tx.markPropertyRead(objID, actualName, prop)
-		if tx.store != nil {
-			tx.store.propertyWriteElisions.Add(1)
-		}
-		return types.E_NONE
-	}
-	obj = tx.mutableFacets(objID, facetProperties)
-	if !validLiveObject(obj) {
-		return types.E_INVIND
-	}
-
 	if actualName, prop, ok := obj.properties.find(name); ok {
 		tx.markPropertyRead(objID, actualName, prop)
-		before := prop
-		prop.clear = false
-		prop.value = value
-		// Properties are stored by value: write the mutated copy back so reads
-		// within this txn (e.g. VisitPropertyValues) see the staged change.
-		obj.properties.put(actualName, prop)
-		tx.stagePropertyValue(objID, actualName, prop, value, before, true)
+		tx.writeLocalSlot(objID, obj, actualName, prop, value)
 		return types.E_NONE
 	}
+	obj = tx.mutableFacetsOf(objID, obj, facetProperties)
 
 	inherited, inheritedName, err := tx.findProperty(objID, name)
 	if err != types.E_NONE {
@@ -460,6 +434,105 @@ func (tx *StoreTxn) SetPropertyValue(objID types.ObjID, name string, value types
 	obj.properties.put(inheritedName, override)
 	tx.stagePropertyValue(objID, inheritedName, override, value, Property{}, false)
 	return types.E_NONE
+}
+
+// writeLocalSlot stages value into prop, the slot obj (tx's view of objID)
+// holds under the canonical key actualName, whose read the caller has marked.
+// The slot is found once: a private copy of obj made here holds the same slot.
+func (tx *StoreTxn) writeLocalSlot(objID types.ObjID, obj *Object, actualName string, prop Property, value types.Value) {
+	if !prop.clear && prop.value.Identical(value) {
+		// Same-value elision. The slot already holds this exact value and is
+		// not clear, so the write changes nothing MOO code can observe (value,
+		// clear state, owner and perms are all unchanged). Staging it anyway
+		// would clone the object, bump the slot version at commit, and turn
+		// every concurrent reader of the slot into a validation conflict —
+		// Mongoose's #6:title rewrites `.aliases` on every call, so under
+		// optimistic MVCC that turned `look`/`@who` into a retry storm. The
+		// caller's read mark stays: the decision to elide depends on the
+		// current value, so a concurrent change to the slot must still
+		// invalidate this txn.
+		if tx.store != nil {
+			tx.store.propertyWriteElisions.Add(1)
+		}
+		return
+	}
+	obj = tx.mutableFacetsOf(objID, obj, facetProperties)
+	before := prop
+	prop.clear = false
+	prop.value = value
+	// Properties are stored by value: write the mutated copy back so reads
+	// within this txn (e.g. VisitPropertyValues) see the staged change.
+	obj.properties.put(actualName, prop)
+	tx.stagePropertyValue(objID, actualName, prop, value, before, true)
+}
+
+// LocalWriteOutcome says how far WriteLocalProperty got.
+type LocalWriteOutcome uint8
+
+const (
+	// LocalWriteDone: the slot was there, check allowed the write, and it was
+	// staged or elided.
+	LocalWriteDone LocalWriteOutcome = iota
+	// LocalWriteNoObject: ObjectExists(objID) failed with the returned code.
+	LocalWriteNoObject
+	// LocalWriteLookupFailed: LocalProperty failed with the returned code
+	// after ObjectExists succeeded (only the direct transaction, which reads
+	// the store as it is now, can see objID vanish between the two).
+	LocalWriteLookupFailed
+	// LocalWriteNotLocal: objID exists and holds no slot named name; the
+	// caller resolves the inherited definition.
+	LocalWriteNotLocal
+	// LocalWriteRefused: check returned the returned error.
+	LocalWriteRefused
+	// LocalWriteFailed: SetPropertyValue failed with the returned code.
+	LocalWriteFailed
+)
+
+// WriteLocalProperty is the assignment objID.name = value for a slot objID
+// holds: ObjectExists(objID), then LocalProperty(objID, name), then, when the
+// slot is there and check(slot) returns nil, SetPropertyValue(objID, name,
+// value), recording exactly the reads those calls record. A task transaction
+// fetches objID, finds the slot and marks its read once for all three. prev is
+// the value the slot held, on LocalWriteDone.
+func (tx *StoreTxn) WriteLocalProperty(objID types.ObjID, name string, value types.Value, check func(PropertyView) error) (prev types.Value, outcome LocalWriteOutcome, ec types.ErrorCode, err error) {
+	if tx.direct {
+		if ec := tx.ObjectExists(objID); ec != types.E_NONE {
+			return types.None, LocalWriteNoObject, ec, nil
+		}
+		view, ok, ec := tx.LocalProperty(objID, name)
+		if ec != types.E_NONE {
+			return types.None, LocalWriteLookupFailed, ec, nil
+		}
+		if !ok {
+			return types.None, LocalWriteNotLocal, types.E_NONE, nil
+		}
+		if err := check(view); err != nil {
+			return types.None, LocalWriteRefused, types.E_NONE, err
+		}
+		if ec := tx.SetPropertyValue(objID, name, value); ec != types.E_NONE {
+			return types.None, LocalWriteFailed, ec, nil
+		}
+		return view.Value, LocalWriteDone, types.E_NONE, nil
+	}
+	obj, ec := tx.existingObject(objID)
+	if ec != types.E_NONE {
+		return types.None, LocalWriteNoObject, ec, nil
+	}
+	actualName, prop, ok := obj.properties.find(name)
+	if !ok {
+		tx.markPropertyScan(objID, obj)
+		return types.None, LocalWriteNotLocal, types.E_NONE, nil
+	}
+	tx.markPropertyRead(objID, actualName, prop)
+	if err := check(prop.View(actualName)); err != nil {
+		return types.None, LocalWriteRefused, types.E_NONE, err
+	}
+	if obj.anonymous {
+		// As SetPropertyValue: a value written into an anonymous object escapes.
+		tx.store.MarkFinalizersEscaped(value)
+	}
+	tx.writeLocalSlot(objID, obj, actualName, prop, value)
+	return prop.value, LocalWriteDone, types.E_NONE, nil
 }
 
 func (tx *StoreTxn) SetPropertyInfo(objID types.ObjID, name string, owner *types.ObjID, perms *PropertyPerms) types.ErrorCode {
