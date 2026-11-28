@@ -39,7 +39,7 @@ func TestWriteWaifPropertiesFollowClassIndexOrder(t *testing.T) {
 	for i := 0; i < 64; i++ {
 		var buf bytes.Buffer
 		writer := NewWriter(&buf, snapshot)
-		if err := writer.writeWaif(waif); err != nil {
+		if err := writer.writeWaif(waif, 0); err != nil {
 			t.Fatalf("writeWaif iteration %d: %v", i, err)
 		}
 		if err := writer.Flush(); err != nil {
@@ -60,7 +60,7 @@ func TestWriteWaifFindsCanonicalKeyForMixedCasePropdef(t *testing.T) {
 
 	var buf bytes.Buffer
 	writer := NewWriter(&buf, snapshot)
-	if err := writer.writeWaif(waif); err != nil {
+	if err := writer.writeWaif(waif, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := writer.Flush(); err != nil {
@@ -77,7 +77,7 @@ func TestWriteWaifWithMissingClassAsInvalid(t *testing.T) {
 
 	var buf bytes.Buffer
 	writer := NewWriter(&buf, store.Snapshot{})
-	if err := writer.writeWaif(waif); err != nil {
+	if err := writer.writeWaif(waif, 0); err != nil {
 		t.Fatalf("writeWaif: %v", err)
 	}
 	if err := writer.Flush(); err != nil {

@@ -32,7 +32,7 @@ func TestWriterPrimitivesExperiment(t *testing.T) {
 			}
 			fmt.Fprintf(&expected, "%d\n", value)
 		}
-		for _, value := range []string{"", "ordinary", "a\x00b\r\n", "MOO \u03bb", strings.Repeat("long", 4096)} {
+		for _, value := range []string{"", "ordinary", "a\x00b", "MOO \u03bb", strings.Repeat("long", 4096)} {
 			if err := w.writeString(value); err != nil {
 				t.Fatal(err)
 			}

@@ -281,10 +281,13 @@ func (database *Database) readNativeBuiltin(r *bufio.Reader) (*task.NativeBuilti
 	if err != nil {
 		return nil, fmt.Errorf("read bi_func name: %w", err)
 	}
-	return database.readNativeBuiltinFor(r, strings.TrimSpace(name))
+	return database.readNativeBuiltinFor(r, strings.TrimSpace(name), 0)
 }
 
-func (database *Database) readNativeBuiltinFor(r *bufio.Reader, name string) (*task.NativeBuiltinSnapshot, error) {
+func (database *Database) readNativeBuiltinFor(r *bufio.Reader, name string, depth int) (*task.NativeBuiltinSnapshot, error) {
+	if depth > maxCheckpointNesting {
+		return nil, fmt.Errorf("checkpoint builtin nesting exceeds %d", maxCheckpointNesting)
+	}
 	saved := &task.NativeBuiltinSnapshot{Name: name}
 	switch name {
 	case "create", "recreate", "recycle", "move":
@@ -303,7 +306,7 @@ func (database *Database) readNativeBuiltinFor(r *bufio.Reader, name string) (*t
 			return nil, fmt.Errorf("malformed call_function bi_func data")
 		}
 		saved.State = line
-		saved.Inner, err = database.readNativeBuiltinFor(r, strings.TrimSpace(strings.TrimPrefix(line, prefix)))
+		saved.Inner, err = database.readNativeBuiltinFor(r, strings.TrimSpace(strings.TrimPrefix(line, prefix)), depth+1)
 		if err != nil {
 			return nil, err
 		}

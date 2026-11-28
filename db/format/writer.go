@@ -7,6 +7,7 @@ import (
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -141,25 +142,31 @@ func (w *Writer) writeInt64(i int64) error {
 // writeFloat writes a float with %.19g format followed by newline
 // This matches ToastStunt's DBL_DIG + 4 = 19 significant digits
 func (w *Writer) writeFloat(f float64) error {
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return fmt.Errorf("non-finite checkpoint float %g", f)
+	}
 	_, err := fmt.Fprintf(w.w, "%.19g\n", f)
 	return err
 }
 
 // writeString writes a string followed by newline
 func (w *Writer) writeString(s string) error {
+	if strings.ContainsAny(s, "\r\n") {
+		return fmt.Errorf("checkpoint string contains a carriage return or newline")
+	}
 	if _, err := w.w.WriteString(s); err != nil {
 		return err
 	}
 	return w.w.WriteByte('\n')
 }
 
-// writeSourceLine writes one line of a frame's or forked task's raw source,
+// writeSourceLine writes one line of a verb, frame, or forked task's raw source,
 // which precedes a "." terminator. Toast's reader ends a program at any line
-// starting with "." (db_io.cc my_getc) and Barn's at a line that is "." once
-// its trailing CR is trimmed, so a source line such as ".y = 1;" or ".\r"
-// would end the program early. Leading whitespace compiles the same, so such
-// a line is written indented.
+// starting with "." (db_io.cc my_getc). Leading whitespace preserves the
+// source semantics while preventing a dot-prefixed line from ending the
+// program early. The reader already discards trailing CR on source lines.
 func (w *Writer) writeSourceLine(line string) error {
+	line = strings.TrimRight(line, "\r")
 	if strings.HasPrefix(line, ".") {
 		line = " " + line
 	}
@@ -183,6 +190,13 @@ func (w *Writer) writeBool(b bool) error {
 
 // writeValue writes a type-tagged value (type code on its own line, then value)
 func (w *Writer) writeValue(v types.Value) error {
+	return w.writeNestedValue(v, 0)
+}
+
+func (w *Writer) writeNestedValue(v types.Value, depth int) error {
+	if depth > maxCheckpointNesting {
+		return fmt.Errorf("checkpoint value nesting exceeds %d", maxCheckpointNesting)
+	}
 	// The internal uninitialized-local sentinel reports TYPE_INT publicly,
 	// but native runtime environments persist it as NONE without a payload.
 	if v.IsUnbound() {
@@ -230,7 +244,7 @@ func (w *Writer) writeValue(v types.Value) error {
 		if err := w.writeInt(TypeList); err != nil {
 			return err
 		}
-		return w.writeListContents(v)
+		return w.writeListContents(v, depth)
 
 	case types.TYPE_FLOAT:
 		if err := w.writeInt(TypeFloat); err != nil {
@@ -242,7 +256,7 @@ func (w *Writer) writeValue(v types.Value) error {
 		if err := w.writeInt(TypeMap); err != nil {
 			return err
 		}
-		return w.writeMapContents(v)
+		return w.writeMapContents(v, depth)
 
 	case types.TYPE_BOOL:
 		if err := w.writeInt(TypeBool); err != nil {
@@ -254,7 +268,7 @@ func (w *Writer) writeValue(v types.Value) error {
 		if err := w.writeInt(TypeWaif); err != nil {
 			return err
 		}
-		return w.writeWaif(v)
+		return w.writeWaif(v, depth)
 
 	default:
 		// Unknown type - try to handle as None
@@ -263,13 +277,13 @@ func (w *Writer) writeValue(v types.Value) error {
 }
 
 // writeListContents writes list contents without type tag (count + items)
-func (w *Writer) writeListContents(l types.Value) error {
+func (w *Writer) writeListContents(l types.Value, depth int) error {
 	length := l.Len()
 	if err := w.writeInt(length); err != nil {
 		return err
 	}
 	for i := 1; i <= length; i++ {
-		if err := w.writeValue(l.Get(i)); err != nil {
+		if err := w.writeNestedValue(l.Get(i), depth+1); err != nil {
 			return err
 		}
 	}
@@ -277,16 +291,16 @@ func (w *Writer) writeListContents(l types.Value) error {
 }
 
 // writeMapContents writes map contents without type tag (count + key/value pairs)
-func (w *Writer) writeMapContents(m types.Value) error {
+func (w *Writer) writeMapContents(m types.Value, depth int) error {
 	pairs := m.Pairs()
 	if err := w.writeInt(len(pairs)); err != nil {
 		return err
 	}
 	for _, pair := range pairs {
-		if err := w.writeValue(pair[0]); err != nil {
+		if err := w.writeNestedValue(pair[0], depth+1); err != nil {
 			return err
 		}
-		if err := w.writeValue(pair[1]); err != nil {
+		if err := w.writeNestedValue(pair[1], depth+1); err != nil {
 			return err
 		}
 	}
@@ -295,7 +309,7 @@ func (w *Writer) writeMapContents(m types.Value) error {
 
 // writeWaif writes a waif value
 // First write of a waif is a definition ("c N"), subsequent writes are references ("r N")
-func (w *Writer) writeWaif(waif types.Value) error {
+func (w *Writer) writeWaif(waif types.Value, depth int) error {
 	// Waifs have REFERENCE semantics: every later occurrence of the same waif
 	// must serialize as a reference to the first, or aliases reload as
 	// independent copies (conformance waif_dump_persistence pins this; the
@@ -357,7 +371,7 @@ func (w *Writer) writeWaif(waif types.Value) error {
 		if err := w.writeInt(idx); err != nil {
 			return err
 		}
-		if err := w.writeValue(val); err != nil {
+		if err := w.writeNestedValue(val, depth+1); err != nil {
 			return err
 		}
 	}

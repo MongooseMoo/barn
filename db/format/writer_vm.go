@@ -203,14 +203,17 @@ func (w *Writer) writeNativeVMFrame(frame task.VMFrameSnapshot, activation types
 	if err := w.writeString(native.Builtin.Name); err != nil {
 		return err
 	}
-	return w.writeNativeBuiltinData(native.Builtin)
+	return w.writeNativeBuiltinData(native.Builtin, 0)
 }
 
 // writeNativeBuiltinData writes the builtin state readNativeBuiltinFor
 // retained: one line for create, recreate, recycle and move, and for
 // call_function its line naming the inner builtin followed by that builtin's
 // own state. Other builtins wrote no state.
-func (w *Writer) writeNativeBuiltinData(saved *task.NativeBuiltinSnapshot) error {
+func (w *Writer) writeNativeBuiltinData(saved *task.NativeBuiltinSnapshot, depth int) error {
+	if depth > maxCheckpointNesting {
+		return fmt.Errorf("checkpoint builtin nesting exceeds %d", maxCheckpointNesting)
+	}
 	switch saved.Name {
 	case "create", "recreate", "recycle", "move":
 		return w.writeString(saved.State)
@@ -221,7 +224,7 @@ func (w *Writer) writeNativeBuiltinData(saved *task.NativeBuiltinSnapshot) error
 		if err := w.writeString(saved.State); err != nil {
 			return err
 		}
-		return w.writeNativeBuiltinData(saved.Inner)
+		return w.writeNativeBuiltinData(saved.Inner, depth+1)
 	}
 	return nil
 }
