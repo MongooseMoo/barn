@@ -83,6 +83,23 @@ load 43-74% before baseline, 62-99% around new run (shared workstation):
 
 B/op and allocs/op unchanged (630 allocs/op; map_key 51.07k).
 
+Real workload, first attempt (1p/16p, 3 runs each, alternating, CPU load
+77-100% at every start, other agents' CI and benches): unusable. master 16p
+ran 204/131/81 cmd/s, branch 42/95/64; 1p master 47/42/33, branch 43/40/61.
+The spread within one engine exceeds any difference. failed=1 (one 16p
+`look` unsettled at the deadline) occurred on master run 2 and branch runs
+1-2, so it is load, not this diff. A rerun gated on CPU load <= 35% waited
+11:43-12:04 without the load dropping below 63% (com.docker.backend / WSL CI
+runners). Now gated on load <= 70% before each run (checked before taking
+`.barn-bench-lock`), 5 alternating rounds, medians. At 12:16 load is still
+100% and another agent holds the lock.
+
+Local `go test ./vm`: TestProfileSeparatesTasksWithTheSameStack and
+TestSplicedCallsAndOneCodeTryDoNotAllocate fail identically on an unmodified
+master worktree on this Windows host (0.01 allocs / 0 profile samples), so
+they are environment failures, not this diff. `go test ./db/store` and
+`go test -race ./db/store` pass.
+
 ## Surprises
 
 - The issue's 2x acceptance target is not met by removing the named
