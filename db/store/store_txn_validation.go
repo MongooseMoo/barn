@@ -62,7 +62,26 @@ func (tx *StoreTxn) validateReadsLocked() types.ErrorCode {
 		tx.validateWaifsLocked(&errCode)
 	}
 	tx.validateExternalReadLocked(&errCode)
+	tx.validatePlayerReadLocked(&errCode)
 	return errCode
+}
+
+func (tx *StoreTxn) validatePlayerReadLocked(errCode *types.ErrorCode) {
+	if tx.readPlayers {
+		read := max(tx.readTS, tx.playersReadThrough)
+		if changed := tx.store.playersChangeTS.Load(); changed > read {
+			tx.noteConflict(errCode, types.E_INVARG, ReadConflict{Kind: ConflictPlayers, ObjID: types.ObjNothing, Read: read, Live: changed})
+		}
+	}
+}
+
+// adoptPlayerSetChange advances the player's membership dependency only when
+// the store had no intervening membership change outside this transaction.
+// The caller holds the publication lock and has yet to stamp the new image.
+func (tx *StoreTxn) adoptPlayerSetChange(ts uint64) {
+	if !tx.live() && tx.store.playersChangeTS.Load() <= max(tx.readTS, tx.playersReadThrough) {
+		tx.playersReadThrough = ts
+	}
 }
 
 // noteConflict records one stale read and keeps the first error code met.

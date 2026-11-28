@@ -525,7 +525,7 @@ func FinishRecycleLifecycle(ctx *Execution, request RecycleLifecycleRequest, hoo
 			return res
 		}
 		tx = readTxn(ctx)
-		if err := store.Recycle(objID); err != nil {
+		if err := tx.RecycleLiveObject(objID); err != nil {
 			return types.Err(types.E_INVARG)
 		}
 		markLiveStoreMutated(ctx)

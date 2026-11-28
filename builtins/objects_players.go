@@ -9,13 +9,11 @@ import (
 // builtinPlayers implements players()
 // Returns a list of all player objects
 func builtinPlayers(ctx *Execution, args []types.Value) types.Result {
-	store := ctx.Store
-
 	if len(args) != 0 {
 		return types.Err(types.E_ARGS)
 	}
 
-	playerIDs := store.Players()
+	playerIDs := readTxn(ctx).Players()
 	result := make([]types.Value, len(playerIDs))
 	for i, id := range playerIDs {
 		result[i] = types.NewObj(id)

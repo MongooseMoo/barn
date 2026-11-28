@@ -364,12 +364,17 @@ func (tx *StoreTxn) FlushStagedToLive() types.ErrorCode {
 	tx.degradeMapKeysVia(DegradeFlush)
 	writes := tx.writesByObject()
 	tx.store.mu.Lock()
+	errCode := types.E_NONE
 	if len(tx.waifs) != 0 {
-		if errCode := tx.validateReadsLocked(); errCode != types.E_NONE {
-			tx.lostValidation()
-			tx.store.mu.Unlock()
-			return errCode
-		}
+		errCode = tx.validateReadsLocked()
+	} else {
+		tx.conflicts = tx.conflicts[:0]
+		tx.validatePlayerReadLocked(&errCode)
+	}
+	if errCode != types.E_NONE {
+		tx.lostValidation()
+		tx.store.mu.Unlock()
+		return errCode
 	}
 	if errCode := tx.preflightStagedToLiveLocked(&writes); errCode != types.E_NONE {
 		tx.store.mu.Unlock()
@@ -383,7 +388,9 @@ func (tx *StoreTxn) FlushStagedToLive() types.ErrorCode {
 	for id := range tx.recycleWrites {
 		recycledByFlush[id] = true
 	}
-	tx.publishStagedLocked(&writes, tx.store.clock.Load()+1, true)
+	ts := tx.store.clock.Load() + 1
+	tx.adoptPlayerSetChange(ts)
+	tx.publishStagedLocked(&writes, ts, true)
 	tx.store.mu.Unlock()
 
 	// Drop pre-flush dependencies together. Subsequent reads allocate only the

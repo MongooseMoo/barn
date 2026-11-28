@@ -25,9 +25,13 @@ type objectReadSet struct {
 
 type StoreTxn struct {
 	objectReadSet
-	readTS uint64
-	store  *Store
-	direct bool
+	readPlayers bool
+	// playersReadThrough advances across this transaction's own coarse player
+	// mutations without replacing the timestamp used to read other objects.
+	playersReadThrough uint64
+	readTS             uint64
+	store              *Store
+	direct             bool
 	// locked is set on the private writer of writeNow, whose caller holds
 	// store.mu.Lock for the writer's whole life.
 	locked                    bool
@@ -399,7 +403,8 @@ func (tx *StoreTxn) readPublishedAfter(clock uint64) bool {
 	}
 	// Memoized verb and property resolutions record no per-object versions
 	// along their paths; they may reflect a shape change made after clock.
-	return tx.usedVerbMemo && tx.store.dispatch.shapeChangeTS.Load() > clock ||
+	return tx.readPlayers && max(tx.readTS, tx.playersReadThrough) > clock ||
+		tx.usedVerbMemo && tx.store.dispatch.shapeChangeTS.Load() > clock ||
 		tx.usedPropMemo && tx.store.props.shapeChangeTS.Load() > clock
 }
 

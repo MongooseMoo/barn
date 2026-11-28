@@ -205,12 +205,16 @@ func (tx *StoreTxn) commitTaskRowsOnly() (published []PublishedTaskRow, errCode 
 	tx.conflicts = tx.conflicts[:0]
 	s := tx.store
 	errCode = types.E_NONE
-	if tx.mustValidateReads() {
+	if mustValidate := tx.mustValidateReads(); mustValidate || (tx.readPlayers && len(tx.taskWrites) > 0) {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
 		s.commitMu.Lock()
 		defer s.commitMu.Unlock()
-		errCode = tx.validateReadsLocked()
+		if mustValidate {
+			errCode = tx.validateReadsLocked()
+		} else {
+			tx.validatePlayerReadLocked(&errCode)
+		}
 	}
 	s.tasks.mu.Lock()
 	defer s.tasks.mu.Unlock()
