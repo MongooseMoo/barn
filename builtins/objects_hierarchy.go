@@ -672,6 +672,7 @@ func builtinRecreate(ctx *Execution, args []types.Value) types.Result {
 	if err := store.Recreate(obj.ID(), parent, owner); err != nil {
 		return types.Err(types.E_INVARG)
 	}
+	markLiveStoreMutated(ctx)
 	tx := readTxn(ctx)
 	if errCode := tx.AdoptLiveObject(obj.ID()); errCode != types.E_NONE {
 		return types.Err(errCode)
