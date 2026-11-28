@@ -64,6 +64,7 @@ func TestPcreRE2PrefilterDropsLookaround(t *testing.T) {
 		mongooseURLPattern:  `(?:\w+://|www\.)[^ ,.?!#%=+][^ ]*`,
 		`a(?=b(c)[)])d`:     `ad`,
 		`(?<=x)y(?!z)`:      `y`,
+		`(?=\G)a`:           "",
 		`(?=a)*b`:           "",
 		`(?=a)(?<n>b)`:      "",
 		`(a)(?=b)\1`:        "",
@@ -170,7 +171,7 @@ func TestPcreRE2MatchesRegexp2(t *testing.T) {
 		`(|a)*`, `(a|)*b`, `[^a]`, `[A-Z]+`, `[Z-a]`, `\W+`, `\s+(\S+)`,
 		`(\d+)-(\d+)?`, `.+?(b)`, `(a+?)(a*)`, `a{2,3}?`, `([ab]{2})+`,
 		`(foo )?bar`, `((a)|(b))*c`, mongooseURLPattern,
-		`(?:\w+://|www\.)[^ ,.?!#%=+][^ ]*(?<![.,;:!?)])`, `(?<=a)b`, `a(?!b)`,
+		`(?:\w+://|www\.)[^ ,.?!#%=+][^ ]*(?<![.,;:!?)])`, `(?<=a)b`, `a(?!b)`, `(?=\G)a`,
 	}
 	subjects := []string{
 		"a", "ab", "abcd", "aab", "ba", "b", "abab", "aaa", " a b ", "a\n", "a\nb",

@@ -106,5 +106,7 @@ Sequential -count=6 runs at 99% load swung 2x run to run (ShortASCII_NoMatch
   characters in Go source; edit Go files with the Edit tool.
 
 ## Next step
-Watch PR CI to green. Not done here: scripts/bench_differ.py against Toast
-(brief: microbenchmarks are the measurement).
+An origin-sensitive assertion inside a lookaround must keep the original
+search offset. The managed stock Toast and repaired Barn runs each passed
+three tests including admission. The original PR failed one of the three.
+Watch required CI on the repaired head before queue admission.

@@ -166,12 +166,16 @@ func pcreRE2Class(pattern string, start int) (int, bool) {
 }
 
 // pcreRE2GroupEnd returns the index of the ')' closing the group opened at
-// pattern[start], skipping escapes and bracket classes.
+// pattern[start], skipping escapes and bracket classes. A lookaround with
+// \G cannot be dropped because it depends on the original search offset.
 func pcreRE2GroupEnd(pattern string, start int) (int, bool) {
 	depth := 0
 	for i := start; i < len(pattern); i++ {
 		switch pattern[i] {
 		case '\\':
+			if i+1 < len(pattern) && pattern[i+1] == 'G' {
+				return 0, false
+			}
 			i++
 		case '[':
 			i = skipPCREClass(pattern, i)
