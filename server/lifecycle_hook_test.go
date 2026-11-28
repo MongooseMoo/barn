@@ -463,7 +463,7 @@ func TestShutdownFinalCheckpointRunsHooksBeforeRuntimeStops(t *testing.T) {
 	}
 }
 
-func TestPanicReturnsTerminalErrorWithoutGracefulShutdown(t *testing.T) {
+func TestPanicDumpsWithoutHooksAndTearsDown(t *testing.T) {
 	store := dbstore.NewStore()
 	system := addTestObject(t, store, 0, dbstore.FlagWizard)
 	addTestObject(t, store, 2, dbstore.FlagUser|dbstore.FlagWizard)
@@ -484,6 +484,7 @@ func TestPanicReturnsTerminalErrorWithoutGracefulShutdown(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	dbPath := filepath.Join(t.TempDir(), "panic.db")
+	lifecycle := &recordingLifecycle{}
 	s := &Server{
 		store:          store,
 		runtime:        rt,
@@ -493,29 +494,59 @@ func TestPanicReturnsTerminalErrorWithoutGracefulShutdown(t *testing.T) {
 		checkpointChan: make(chan struct{}, 1),
 		ctx:            ctx,
 		cancel:         cancel,
+		running:        true,
+		lifecycle:      lifecycle,
 	}
+	if err := s.connManager.BindListeners([]listenercfg.Spec{{
+		Protocol: listenercfg.ProtocolTCP, Interface: "127.0.0.1", Port: 0,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.connManager.CloseListeners)
+	transport := newRecordingTransport("client")
+	s.connManager.NewConnectionFromTransport(transport)
+	s.input.Start()
 
-	if err := s.Panic("boom"); !errors.Is(err, ErrPanicShutdown) {
-		t.Fatalf("Panic error = %v, want ErrPanicShutdown", err)
+	panicResult := make(chan error, 1)
+	s.backgroundWG.Add(1)
+	go func() {
+		defer s.backgroundWG.Done()
+		panicResult <- s.Panic("boom")
+	}()
+	err := s.mainLoop(nil)
+	select {
+	case panicErr := <-panicResult:
+		if !errors.Is(panicErr, ErrPanicShutdown) || err != panicErr {
+			t.Fatalf("mainLoop = %v, Panic = %v, want the same ErrPanicShutdown", err, panicErr)
+		}
+	default:
+		t.Fatal("mainLoop returned before the panic requester exited")
 	}
-	if err := s.mainLoop(nil); !errors.Is(err, ErrPanicShutdown) {
-		t.Fatalf("mainLoop error = %v, want ErrPanicShutdown", err)
+	if s.running || s.input.ctx.Err() == nil || len(s.connManager.ListenerInfos()) != 0 || !transport.isClosed() {
+		t.Fatalf("panic teardown: running=%t input=%v listeners=%v transportClosed=%t",
+			s.running, s.input.ctx.Err(), s.connManager.ListenerInfos(), transport.isClosed())
+	}
+	if err := rt.Session().ConfigureWASM(""); err == nil {
+		t.Fatal("builtin session remained open after panic")
+	}
+	if len(lifecycle.states) != 2 || lifecycle.states[0] != "draining" || lifecycle.states[1] != "failed" {
+		t.Fatalf("lifecycle states = %v, want [draining failed]", lifecycle.states)
 	}
 
 	started, errCode := store.DirectTxn().PropertyValue(system, "checkpoint_started")
 	if errCode != types.E_NONE {
 		t.Fatalf("read checkpoint_started: %v", errCode)
 	}
-	if started.Type() != types.TYPE_INT || started.Int() != 1 {
-		t.Fatalf("checkpoint_started = %v, want 1", started)
+	if started.Type() != types.TYPE_INT || started.Int() != 0 {
+		t.Fatalf("checkpoint_started = %v, want 0", started)
 	}
 
 	finished, errCode := store.DirectTxn().PropertyValue(system, "checkpoint_finished")
 	if errCode != types.E_NONE {
 		t.Fatalf("read checkpoint_finished: %v", errCode)
 	}
-	if finished.Type() != types.TYPE_INT || finished.Int() != 1 {
-		t.Fatalf("checkpoint_finished = %v, want 1", finished)
+	if finished.Type() != types.TYPE_INT || finished.Int() != 0 {
+		t.Fatalf("checkpoint_finished = %v, want 0", finished)
 	}
 
 	shutdownStarted, errCode := store.DirectTxn().PropertyValue(system, "shutdown_started")
