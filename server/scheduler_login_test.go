@@ -88,6 +88,39 @@ func TestLoginPlayerRunsOnlyListenerCreatedHookForNewPlayer(t *testing.T) {
 	}
 }
 
+func TestLoginExpiresTemporaryConnectionID(t *testing.T) {
+	store := dbstore.NewStore()
+	addTestObject(t, store, 0, dbstore.FlagWizard)
+	player := addTestObject(t, store, 2, dbstore.FlagUser|dbstore.FlagWizard)
+	nextPlayer := addTestObject(t, store, 3, dbstore.FlagUser)
+	processor := NewInputProcessor(store, engine.NewRuntime(store))
+	cm := NewConnectionManager(7777)
+	processor.SetConnectionManager(cm)
+	conn := cm.NewConnectionFromTransport(stubTransport{})
+	tempID := types.ObjID(-conn.ID)
+
+	if got := cm.GetConnection(tempID); got != conn {
+		t.Fatalf("GetConnection(%d) before login = %v, want pre-login connection", tempID, got)
+	}
+	processor.loginPlayer(conn, player, false)
+	if got := cm.GetConnection(tempID); got != nil {
+		t.Errorf("GetConnection(%d) after login = %v, want nil", tempID, got)
+	}
+	if err := cm.SwitchPlayer(tempID, nextPlayer); err == nil {
+		t.Error("SwitchPlayer accepted expired temporary ID")
+	}
+	if cm.GetConnection(player) != conn || cm.GetConnection(nextPlayer) != nil || conn.GetPlayer() != player {
+		t.Fatal("switch with expired ID changed the connection identity or mapping")
+	}
+
+	if err := cm.SwitchPlayer(player, nextPlayer); err != nil {
+		t.Fatalf("SwitchPlayer with current ID: %v", err)
+	}
+	if cm.GetConnection(player) != nil || cm.GetConnection(nextPlayer) != conn || conn.GetPlayer() != nextPlayer {
+		t.Fatal("switch with current ID did not move the connection mapping")
+	}
+}
+
 func testSameListenerReconnectRunsUserReconnected(t *testing.T, switchBeforeLogin bool) {
 	t.Helper()
 	store := dbstore.NewStore()

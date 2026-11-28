@@ -525,20 +525,9 @@ func (cm *ConnectionManager) GetConnection(player types.ObjID) builtins.Connecti
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
 
-	// Try direct lookup first (works for both positive and negative IDs)
-	conn := cm.playerConns[player]
-	if conn != nil {
+	if conn := cm.playerConns[player]; conn != nil {
 		return conn
 	}
-
-	// If negative ID not found in playerConns, try connections map
-	if player < 0 {
-		connID := int64(-player)
-		if conn, ok := cm.connections[connID]; ok {
-			return conn
-		}
-	}
-
 	return nil
 }
 
@@ -1015,16 +1004,7 @@ func isWebSocketUpgrade(r *http.Request) bool {
 func (cm *ConnectionManager) SwitchPlayer(oldPlayer, newPlayer types.ObjID) error {
 	cm.mu.Lock()
 
-	// Find connection for old player
 	conn := cm.playerConns[oldPlayer]
-	if conn == nil {
-		// Try looking up by connection ID if oldPlayer is negative
-		if oldPlayer < 0 {
-			connID := int64(-oldPlayer)
-			conn = cm.connections[connID]
-		}
-	}
-
 	if conn == nil {
 		cm.mu.Unlock()
 		return fmt.Errorf("old player not connected")
