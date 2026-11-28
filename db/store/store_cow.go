@@ -510,20 +510,25 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 			s.publishWaifLocked(image, ts)
 		}
 	}
-	// The property-shape stamp is this commit's own timestamp, stored before the
-	// clock reaches it: a snapshot that can see these images is then never
-	// handed a memo entry made on an earlier one. (A stamp stored after the clock
-	// moved would leave a window where a new snapshot sees the new images but the
-	// old stamp.) A snapshot just below ts that already took an entry answered
-	// correctly for itself, and fails validation if it commits.
+	// Stamp both resolution memos before making these images visible to new
+	// snapshots. Otherwise a snapshot could use a memo entry from the previous
+	// images to resolve against the new images. A snapshot just below ts that
+	// already used an entry answered correctly for itself and fails validation
+	// if it commits.
 	if propShapeDirty {
 		s.props.shapeChangeTS.Store(ts)
+	}
+	if verbShapeDirty {
+		s.dispatch.shapeChangeTS.Store(ts)
 	}
 	// Every image of this commit is published: let snapshots reach it. The swap
 	// fails only if something moved the clock during the publication, which would
 	// mean two publications could carry one timestamp.
 	if !s.clock.CompareAndSwap(ts-1, ts) && !isolationprobe.Fault("commit-exclusion") {
 		panic("store clock moved during a publication")
+	}
+	if !walkLive && verbShapeDirty {
+		isolationprobe.Pause("commit/verb-shape-visible")
 	}
 
 	// History GC: prune each touched object's versions below the live-read floor.
@@ -574,9 +579,6 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 			s.refreshDirectRefsPublishing(id, grantSeq)
 		}
 		s.noteWaifRootsChanged()
-	}
-	if verbShapeDirty {
-		s.noteVerbShapeChanged()
 	}
 	if tx.diag != nil {
 		tx.registerWritersLocked()

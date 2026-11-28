@@ -525,9 +525,7 @@ func (s *Store) readTimestamp() uint64 {
 // The caller holds store.mu.Lock. That is a requirement, not a habit: a
 // shared-lock commit reserves clock+1 under store.mu.RLock and moves the clock
 // to it only after publishing (publishStagedLocked), which is sound only if
-// nothing else moves the clock while an RLock is held. The one bump made under
-// RLock is that commit's own noteVerbShapeChanged, after its clock store and
-// still under commitMu.
+// nothing else moves the clock while that commit is publishing.
 func (s *Store) bumpClockLocked() uint64 {
 	return s.bumpClock()
 }
@@ -543,10 +541,9 @@ func (s *Store) bumpClockLocked() uint64 {
 func (s *Store) noteWaifRootsChanged() { s.waifRoots.epoch.Add(1) }
 
 // noteVerbShapeChanged records that verb resolution may now differ from any
-// memoized result. It must run AFTER the change is visible (after publish under
-// a shared lock; anywhere inside an exclusive section). Memo entries and
-// transactions whose snapshot predates this clock
-// value stop using the memo, and a transaction that already dispatched
+// memoized result. The caller holds store.mu.Lock, excluding snapshots until
+// the clock and stamp have both moved. Transactions whose snapshots predate
+// the stamp stop using the memo, and a transaction that already dispatched
 // through it fails validation and retries.
 func (s *Store) noteVerbShapeChanged() { s.dispatch.shapeChangeTS.Store(s.bumpClock()) }
 
