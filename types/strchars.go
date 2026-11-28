@@ -204,6 +204,21 @@ func CharEqual(a, b string, fold bool) bool {
 	if !fold {
 		return false
 	}
+	if len(a) == 1 && len(b) == 1 {
+		// Two different one-byte characters: ASCII letters fold, and a byte
+		// at or above 0x80 is an invalid character.
+		ca, cb := a[0], b[0]
+		if ca >= utf8.RuneSelf || cb >= utf8.RuneSelf {
+			return false
+		}
+		if 'A' <= ca && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if 'A' <= cb && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		return ca == cb
+	}
 	ra, sa := utf8.DecodeRuneInString(a)
 	rb, sb := utf8.DecodeRuneInString(b)
 	if (ra == utf8.RuneError && sa <= 1) || (rb == utf8.RuneError && sb <= 1) {

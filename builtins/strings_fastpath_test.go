@@ -1,0 +1,136 @@
+package builtins
+
+import (
+	"testing"
+
+	"github.com/MongooseMoo/barn/types"
+)
+
+// These cases cover both the one-byte-per-character paths of index, rindex,
+// strtr and case-insensitive strsub and their character paths: an invalid high
+// byte is one character that only equals itself, and a multibyte character can
+// fold to ASCII (U+212A KELVIN SIGN lowercases to "k").
+
+func strArgs(vals ...any) []types.Value {
+	args := make([]types.Value, len(vals))
+	for i, v := range vals {
+		switch v := v.(type) {
+		case string:
+			args[i] = types.NewStr(v)
+		case int:
+			args[i] = types.NewInt(int64(v))
+		}
+	}
+	return args
+}
+
+func TestIndexRindexSearchPaths(t *testing.T) {
+	tests := []struct {
+		name string
+		fn   func(*Execution, []types.Value) types.Result
+		args []types.Value
+		want int64
+	}{
+		{"index folds ascii", builtinIndex, strArgs("Hello World", "WORLD"), 7},
+		{"index case matters", builtinIndex, strArgs("Hello World", "WORLD", 1), 0},
+		{"index high byte matches itself", builtinIndex, strArgs("ab\xffAB", "\xffab"), 3},
+		{"index high byte matches nothing else", builtinIndex, strArgs("ab\xffAB", "\xfeab"), 0},
+		{"index offset", builtinIndex, strArgs("aXbxc", "x", 0, 2), 2},
+		{"index needle longer than rest", builtinIndex, strArgs("abc", "bcd"), 0},
+		{"index kelvin folds to k", builtinIndex, strArgs("xK", "k"), 2},
+		{"index kelvin case matters", builtinIndex, strArgs("xK", "k", 1), 0},
+		{"index multibyte offset", builtinIndex, strArgs("éaéa", "A", 0, 2), 2},
+		{"index invalid byte in multibyte string", builtinIndex, strArgs("é\xc3é", "\xc3"), 2},
+		{"index partial character is not a match", builtinIndex, strArgs("é", "\xc3"), 0},
+		{"rindex folds ascii", builtinRindex, strArgs("abcABC", "abc"), 4},
+		{"rindex case matters", builtinRindex, strArgs("abcABC", "abc", 1), 1},
+		{"rindex offset", builtinRindex, strArgs("abcABC", "abc", 0, -1), 1},
+		{"rindex empty needle", builtinRindex, strArgs("abc", ""), 4},
+		{"rindex empty needle offset", builtinRindex, strArgs("abc", "", 0, -1), 3},
+		{"rindex high byte", builtinRindex, strArgs("\xffa\xffA", "\xffa"), 3},
+		{"rindex multibyte fold", builtinRindex, strArgs("éxÉx", "É"), 3},
+	}
+	ctx := newTestExecution()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := tt.fn(ctx, tt.args)
+			if got.IsError() || got.Val.Int() != tt.want {
+				t.Fatalf("got %v (error %s), want %d", got.Val, got.Error, tt.want)
+			}
+		})
+	}
+}
+
+func TestStrtrTranslationPaths(t *testing.T) {
+	tests := []struct {
+		name string
+		args []types.Value
+		want string
+	}{
+		{"ascii", strArgs("Hello", "lo", "01"), "He001"},
+		{"case of source kept", strArgs("HELLO", "lo", "ab"), "HEAAB"},
+		{"last duplicate wins folded", strArgs("aA", "aA", "xy"), "yY"},
+		{"last duplicate wins case matters", strArgs("aA", "aA", "xy", 1), "xy"},
+		{"short to deletes", strArgs("abcabc", "bc", "X", 1), "aXaX"},
+		{"high bytes match only themselves", strArgs("a\xffA", "\xffa", "zq"), "qzQ"},
+		{"high byte replacement keeps no case", strArgs("A", "a", "\xff"), "\xff"},
+		{"empty from", strArgs("abc", "", "x"), "abc"},
+		{"multibyte case of source kept", strArgs("Äbc", "ä", "ö"), "Öbc"},
+		{"kelvin folds to k", strArgs("xK", "k", "m"), "xM"},
+		{"invalid byte in multibyte string", strArgs("é\xff", "\xff", "z", 1), "éz"},
+		{"invalid byte source keeps replacement", strArgs("é\xffa", "\xffA", "zq"), "ézq"},
+		{"multibyte deletion", strArgs("éaéb", "éb", "E"), "eae"},
+		{"multibyte deletion case matters", strArgs("éaéb", "éb", "E", 1), "EaE"},
+	}
+	ctx := newTestExecution()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := builtinStrtr(ctx, tt.args)
+			if got.IsError() || got.Val.Str() != tt.want {
+				t.Fatalf("got %q (error %s), want %q", got.Val.Str(), got.Error, tt.want)
+			}
+		})
+	}
+}
+
+func TestStrsubCaseInsensitivePaths(t *testing.T) {
+	tests := []struct {
+		subject, old, new, want string
+	}{
+		{"A\xffbA\xffB", "a\xffb", "-", "--"},
+		{"a\xfeb", "a\xffb", "-", "a\xfeb"},
+		{"Grüße GRÜSSE", "grü", "x", "xße xSSE"},
+		{"K1 k2", "k", "m", "m1 m2"},
+		{"é\xc3é", "\xc3", "-", "é-é"},
+		{"aaa", "aa", "b", "ba"},
+	}
+	ctx := newStrsubLimitExecution(defaultMaxStringConcat)
+	for _, tt := range tests {
+		got := builtinStrsub(ctx, strsubArgs(tt.subject, tt.old, tt.new, false))
+		if got.IsError() || got.Val.Str() != tt.want {
+			t.Fatalf("strsub(%q, %q, %q) = %q (error %s), want %q", tt.subject, tt.old, tt.new, got.Val.Str(), got.Error, tt.want)
+		}
+	}
+}
+
+// Unused capture groups share one {0, -1} list; the result is unchanged and
+// appending to a shared group leaves it intact.
+func TestMatchUnusedGroupsShared(t *testing.T) {
+	ctx := newTestExecution()
+	got := builtinMatch(ctx, strArgs("abc", "%(b%)"))
+	if got.IsError() {
+		t.Fatalf("match error %s", got.Error)
+	}
+	want := `{2, 2, {{2, 2}, {0, -1}, {0, -1}, {0, -1}, {0, -1}, {0, -1}, {0, -1}, {0, -1}, {0, -1}}, "abc"}`
+	if s := got.Val.String(); s != want {
+		t.Fatalf("match = %s, want %s", s, want)
+	}
+	grown := got.Val.Get(3).Get(2).Append(types.NewInt(5))
+	if grown.Len() != 3 || unusedMatchGroup.Len() != 2 || got.Val.Get(3).Get(3).Len() != 2 {
+		t.Fatalf("appending to a shared unused group changed it: %v, shared %v", grown, unusedMatchGroup)
+	}
+	none := builtinMatch(ctx, strArgs("abc", "x"))
+	if none.IsError() || none.Val.Type() != types.TYPE_LIST || none.Val.Len() != 0 {
+		t.Fatalf("no-match = %v (error %s), want {}", none.Val, none.Error)
+	}
+}

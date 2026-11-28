@@ -65,7 +65,8 @@ func builtinStrsub(ctx *Execution, args []types.Value) types.Result {
 	if caseSensitive {
 		result, errCode = replaceAllWithin(ctx, subj, oldStr, newStr)
 	} else {
-		result, errCode = replaceAllCaseInsensitive(ctx, subj, oldStr, newStr)
+		singleByte := args[0].StrIsSingleByte() && args[1].StrIsSingleByte()
+		result, errCode = replaceAllCaseInsensitive(ctx, subj, oldStr, newStr, singleByte)
 	}
 	if errCode == types.E_QUOTA {
 		return ctx.spaceResult()
@@ -128,44 +129,155 @@ func builtinIndex(ctx *Execution, args []types.Value) types.Result {
 		}
 	}
 
-	// Positions count characters; see types.CharView.
-	hv := types.NewCharView(args[0])
-	nv := types.NewCharView(args[1])
+	// Positions count characters.
+	haystack, needle := args[0].Str(), args[1].Str()
+	hayLen, needleLen := args[0].StrCharLen(), args[1].StrCharLen()
 
 	// Start searching from position (offset + 1) in 1-based terms
 	// which is offset in 0-based terms
 	startIdx := offset
 
-	if nv.Len() == 0 && startIdx <= hv.Len() {
+	if needleLen == 0 && startIdx <= hayLen {
 		return types.Ok(types.NewInt(1))
 	}
 
-	if startIdx >= hv.Len() {
+	if startIdx >= hayLen {
 		return types.Ok(types.NewInt(0))
 	}
 
-	// Search
-	for i := startIdx; i <= hv.Len()-nv.Len(); i++ {
-		match := true
-		for j := 0; j < nv.Len(); j++ {
-			if !types.CharEqual(hv.At(i+j), nv.At(j), !caseSensitive) {
-				match = false
-				break
-			}
+	// i is the 0-based character index of the first match at or after
+	// startIdx, or -1.
+	i := -1
+	if hayLen == len(haystack) && needleLen == len(needle) {
+		// Every character is one byte, so character indexes are byte offsets.
+		var found int
+		if caseSensitive {
+			found = strings.Index(haystack[startIdx:], needle)
+		} else {
+			found = indexFoldSingleByte(haystack[startIdx:], needle)
 		}
-		if match {
-			// Return position adjusted by offset
-			// i is 0-based, so actual position is i+1
-			// Result is (i+1) - offset
-			result := int64(i + 1 - offset)
-			if result <= 0 {
-				return types.Ok(types.NewInt(0))
-			}
-			return types.Ok(types.NewInt(result))
+		if found >= 0 {
+			i = startIdx + found
+		}
+	} else {
+		i = searchChars(haystack, needle, !caseSensitive, startIdx, types.CharByteOffset(haystack, startIdx), hayLen-needleLen, false)
+	}
+	if i < 0 {
+		return types.Ok(types.NewInt(0))
+	}
+	// i is 0-based and at least offset, so the position i+1-offset is >= 1.
+	return types.Ok(types.NewInt(int64(i + 1 - offset)))
+}
+
+// charSize returns the byte length of the character starting at s[p].
+func charSize(s string, p int) int {
+	if s[p] < utf8.RuneSelf {
+		return 1
+	}
+	_, size := utf8.DecodeRuneInString(s[p:])
+	return size
+}
+
+// equalFoldSingleByte compares two equal-length strings whose characters are
+// all one byte, as types.CharEqual with fold does per character: ASCII letters
+// fold, and every other byte (an invalid high byte included) only equals itself.
+func equalFoldSingleByte(a, b string) bool {
+	for i := 0; i < len(a); i++ {
+		if a[i] != b[i] && asciiLower(a[i]) != asciiLower(b[i]) {
+			return false
 		}
 	}
+	return true
+}
 
-	return types.Ok(types.NewInt(0))
+// indexFoldSingleByte is strings.Index under equalFoldSingleByte's folding;
+// both strings hold only one-byte characters and needle is non-empty.
+func indexFoldSingleByte(haystack, needle string) int {
+	first := asciiLower(needle[0])
+	for i := 0; i+len(needle) <= len(haystack); i++ {
+		if asciiLower(haystack[i]) == first && equalFoldSingleByte(haystack[i+1:i+len(needle)], needle[1:]) {
+			return i
+		}
+	}
+	return -1
+}
+
+// lastIndexFoldSingleByte is strings.LastIndex under equalFoldSingleByte's
+// folding; both strings hold only one-byte characters and needle is non-empty.
+func lastIndexFoldSingleByte(haystack, needle string) int {
+	first := asciiLower(needle[0])
+	for i := len(haystack) - len(needle); i >= 0; i-- {
+		if asciiLower(haystack[i]) == first && equalFoldSingleByte(haystack[i+1:i+len(needle)], needle[1:]) {
+			return i
+		}
+	}
+	return -1
+}
+
+// searchChars tests each character start of haystack from character index
+// from (at byte offset fromByte) through character index last for a match of
+// the non-empty needle under charPrefixLen. It returns the first matching
+// index, or the last one when wantLast is set, or -1. A character can only
+// match needle's first character if its first byte is the same byte, or with
+// fold the same ASCII letter in either case, or either side is multibyte (a
+// multibyte character can fold to ASCII: U+212A KELVIN SIGN lowercases to
+// "k"), so other starts are skipped without comparing.
+func searchChars(haystack, needle string, fold bool, from, fromByte, last int, wantLast bool) int {
+	n0 := needle[0]
+	lo, up := n0, n0
+	if fold {
+		lo, up = asciiLower(n0), asciiUpper(n0)
+	}
+	anyASCIIMayMatch := fold && n0 >= utf8.RuneSelf
+	found := -1
+	p := fromByte
+	for ci := from; ci <= last; ci++ {
+		b := haystack[p]
+		size := 1
+		var candidate bool
+		if b < utf8.RuneSelf {
+			candidate = b == lo || b == up || anyASCIIMayMatch
+		} else {
+			_, size = utf8.DecodeRuneInString(haystack[p:])
+			candidate = fold || b == n0
+		}
+		if candidate && charPrefixLen(haystack[p:], needle, fold) >= 0 {
+			if !wantLast {
+				return ci
+			}
+			found = ci
+		}
+		p += size
+	}
+	return found
+}
+
+// charPrefixLen reports whether the characters of needle match the leading
+// characters of s, compared one character at a time with types.CharEqual. It
+// returns the byte length of the matched prefix of s, or -1.
+func charPrefixLen(s, needle string, fold bool) int {
+	p := 0
+	for q := 0; q < len(needle); {
+		if p >= len(s) {
+			return -1
+		}
+		sb, nb := s[p], needle[q]
+		if sb < utf8.RuneSelf && nb < utf8.RuneSelf {
+			if sb != nb && (!fold || asciiLower(sb) != asciiLower(nb)) {
+				return -1
+			}
+			p++
+			q++
+			continue
+		}
+		ss, ns := charSize(s, p), charSize(needle, q)
+		if !types.CharEqual(s[p:p+ss], needle[q:q+ns], fold) {
+			return -1
+		}
+		p += ss
+		q += ns
+	}
+	return p
 }
 
 // builtinRindex finds the last occurrence of needle in haystack
@@ -177,13 +289,13 @@ func builtinRindex(ctx *Execution, args []types.Value) types.Result {
 		caseSensitive = args[2].Truthy()
 	}
 
-	hv := types.NewCharView(args[0])
-	nv := types.NewCharView(args[1])
+	haystack, needle := args[0].Str(), args[1].Str()
+	hayLen, needleLen := args[0].StrCharLen(), args[1].StrCharLen()
 
 	// Handle offset (4th argument)
 	// offset <= 0: specifies search end position (length + offset)
 	// offset > 0: invalid
-	endPos := hv.Len() // Default: search whole string
+	endPos := hayLen // Default: search whole string
 	if len(args) == 4 {
 		if args[3].Type() != types.TYPE_INT {
 			return types.Err(types.E_TYPE)
@@ -194,38 +306,34 @@ func builtinRindex(ctx *Execution, args []types.Value) types.Result {
 			return types.Err(types.E_INVARG)
 		}
 		// offset is 0 or negative
-		endPos = hv.Len() + offset
+		endPos = hayLen + offset
 		if endPos < 0 {
 			return types.Ok(types.NewInt(0))
 		}
 	}
-	if endPos < nv.Len() {
+	if endPos < needleLen {
 		return types.Ok(types.NewInt(0))
 	}
 
-	// Search backwards from endPos
-	startSearch := endPos - nv.Len()
-	if startSearch < 0 {
-		startSearch = 0
-	}
-	if startSearch > hv.Len()-nv.Len() {
-		startSearch = hv.Len() - nv.Len()
-	}
-
-	for i := startSearch; i >= 0; i-- {
-		match := true
-		for j := 0; j < nv.Len(); j++ {
-			if !types.CharEqual(hv.At(i+j), nv.At(j), !caseSensitive) {
-				match = false
-				break
-			}
+	// The last match ending at or before endPos starts at or before
+	// endPos - needleLen. found is its 0-based character index, or -1.
+	var found int
+	switch {
+	case needleLen == 0:
+		found = endPos
+	case hayLen == len(haystack) && needleLen == len(needle):
+		// Every character is one byte, so character indexes are byte offsets.
+		if caseSensitive {
+			found = strings.LastIndex(haystack[:endPos], needle)
+		} else {
+			found = lastIndexFoldSingleByte(haystack[:endPos], needle)
 		}
-		if match {
-			return types.Ok(types.NewInt(int64(i + 1))) // 1-based
-		}
+	default:
+		// Character boundaries are only known scanning forward, so test
+		// every start up to the last one and keep the last match.
+		found = searchChars(haystack, needle, !caseSensitive, 0, 0, endPos-needleLen, true)
 	}
-
-	return types.Ok(types.NewInt(0))
+	return types.Ok(types.NewInt(int64(found + 1))) // 1-based; 0 when not found
 }
 
 // builtinStrcmp compares two strings lexicographically (case-sensitive)
@@ -389,106 +497,203 @@ func builtinRtrim(ctx *Execution, args []types.Value) types.Result {
 
 // builtinStrtr translates characters in a string
 // strtr(str, from, to [, case_matters]) -> str
+//
+// Each character of str that equals (types.CharEqual) a character of from is
+// replaced by the to character at the same position; when several characters
+// of from match, the last one wins. A match past the end of to deletes the
+// character, and extra characters of to are ignored. Case-insensitively, the
+// replacement takes the case of the character it replaces.
 func builtinStrtr(ctx *Execution, args []types.Value) types.Result {
 	caseSensitive := false
 	if len(args) == 4 {
 		caseSensitive = args[3].Truthy()
 	}
 
-	sv := types.NewCharView(args[0])
-	fromChars := types.SplitChars(args[1].Str())
-	toChars := types.SplitChars(args[2].Str())
+	s, from, to := args[0].Str(), args[1].Str(), args[2].Str()
 
 	// Empty from string - return unchanged
-	if len(fromChars) == 0 {
+	if from == "" {
 		return types.Ok(args[0])
 	}
 
-	// Build translation map
-	// If to is shorter than from, extra chars in from are DELETED
-	// If to is longer than from, ignore extra chars in to
-	// If duplicate chars in from, LAST occurrence wins
+	if args[0].StrIsSingleByte() && args[1].StrIsSingleByte() && args[2].StrIsSingleByte() {
+		return types.Ok(types.NewStr(strtrSingleByte(s, from, to, caseSensitive)))
+	}
+
+	// fromKeys[k] identifies from's character k up to the equality strtr uses.
+	fromKeys := make([]rune, 0, len(from))
+	for q := 0; q < len(from); {
+		key, _, size := strtrCharKey(from, q, !caseSensitive)
+		fromKeys = append(fromKeys, key)
+		q += size
+	}
+	toChars := types.SplitChars(to)
+
 	var result strings.Builder
-	result.Grow(len(args[0].Str()))
-	for i := 0; i < sv.Len(); i++ {
-		ch := sv.At(i)
-		// Find the LAST matching character in from (duplicates: last wins)
+	result.Grow(len(s))
+	// s[last:p] is untranslated text not yet copied to result.
+	last := 0
+	for p := 0; p < len(s); {
+		key, r, size := strtrCharKey(s, p, !caseSensitive)
 		matchIdx := -1
-		for k, fc := range fromChars {
-			if types.CharEqual(ch, fc, !caseSensitive) {
+		for k := len(fromKeys) - 1; k >= 0; k-- {
+			if fromKeys[k] == key {
 				matchIdx = k
+				break
 			}
 		}
-
 		if matchIdx < 0 {
-			result.WriteString(ch)
+			p += size
 			continue
 		}
+		result.WriteString(s[last:p])
 		// If matchIdx >= len(toChars), the character is deleted
 		if matchIdx < len(toChars) {
 			replacement := toChars[matchIdx]
-			if !caseSensitive {
-				replacement = matchCharCase(ch, replacement)
+			if caseSensitive || r < 0 {
+				result.WriteString(replacement)
+			} else {
+				writeCharWithCase(&result, r, replacement)
 			}
-			result.WriteString(replacement)
 		}
+		p += size
+		last = p
 	}
+	result.WriteString(s[last:])
 
 	return types.Ok(types.NewStr(result.String()))
 }
 
-// matchCharCase gives replacement the case of original when both are valid
-// code points (strtr's case-insensitive mode preserves the source case).
-func matchCharCase(original, replacement string) string {
-	r, size := utf8.DecodeRuneInString(original)
+// strtrCharKey decodes the character at s[p]. key is equal for two characters
+// exactly when types.CharEqual(a, b, fold) holds: a valid code point keys as
+// itself (lowercased when folding), and an invalid byte, which only ever equals
+// the identical byte, keys as a negative number. r is the code point, or -1
+// for an invalid byte.
+func strtrCharKey(s string, p int, fold bool) (key, r rune, size int) {
+	if b := s[p]; b < utf8.RuneSelf {
+		r = rune(b)
+		size = 1
+	} else {
+		r, size = utf8.DecodeRuneInString(s[p:])
+		if r == utf8.RuneError && size <= 1 {
+			return -1 - rune(b), -1, 1
+		}
+	}
+	if fold {
+		return unicode.ToLower(r), r, size
+	}
+	return r, r, size
+}
+
+// writeCharWithCase writes replacement to b with the case of the valid code
+// point original when replacement is itself a valid code point (strtr's
+// case-insensitive mode preserves the source case).
+func writeCharWithCase(b *strings.Builder, original rune, replacement string) {
 	rr, rsize := utf8.DecodeRuneInString(replacement)
-	if (r == utf8.RuneError && size <= 1) || (rr == utf8.RuneError && rsize <= 1) {
-		return replacement
+	switch {
+	case rr == utf8.RuneError && rsize <= 1:
+		b.WriteString(replacement)
+	case unicode.IsUpper(original):
+		b.WriteRune(unicode.ToUpper(rr))
+	case unicode.IsLower(original):
+		b.WriteRune(unicode.ToLower(rr))
+	default:
+		b.WriteString(replacement)
 	}
-	if unicode.IsUpper(r) {
-		return string(unicode.ToUpper(rr))
+}
+
+// strtrSingleByte is strtr for strings whose characters are all one byte. A
+// table built once from from maps each byte to its replacement, so every
+// character of s costs one lookup. Bytes at or above 0x80 are invalid
+// characters here: they match only themselves and keep no case.
+func strtrSingleByte(s, from, to string, caseSensitive bool) string {
+	const keep, remove = -1, -2
+	var table [256]int16
+	for i := range table {
+		table[i] = keep
 	}
-	if unicode.IsLower(r) {
-		return string(unicode.ToLower(rr))
+	for k := 0; k < len(from); k++ {
+		entry := int16(remove)
+		if k < len(to) {
+			entry = int16(to[k])
+		}
+		c := from[k]
+		table[c] = entry
+		if !caseSensitive {
+			switch {
+			case 'A' <= c && c <= 'Z':
+				table[c+('a'-'A')] = entry
+			case 'a' <= c && c <= 'z':
+				table[c-('a'-'A')] = entry
+			}
+		}
 	}
-	return replacement
+
+	var result strings.Builder
+	result.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch entry := table[c]; entry {
+		case keep:
+			result.WriteByte(c)
+		case remove:
+		default:
+			out := byte(entry)
+			if !caseSensitive {
+				switch {
+				case 'A' <= c && c <= 'Z' && 'a' <= out && out <= 'z':
+					out -= 'a' - 'A'
+				case 'a' <= c && c <= 'z' && 'A' <= out && out <= 'Z':
+					out += 'a' - 'A'
+				}
+			}
+			result.WriteByte(out)
+		}
+	}
+	return result.String()
 }
 
 // replaceAllCaseInsensitive performs case-insensitive string replacement,
 // matching character by character and copying unmatched characters' raw bytes.
 // It returns ctx.CheckStringLimit's error when the result would be over the
 // string limit, and stops building at the replacement that would pass it.
-func replaceAllCaseInsensitive(ctx *Execution, s, old, new string) (string, types.ErrorCode) {
-	sv := types.CharViewOf(s)
-	ov := types.CharViewOf(old)
-	if ov.Len() == 0 {
+// singleByte says every character of s and old is one byte, so they can be
+// compared bytewise.
+func replaceAllCaseInsensitive(ctx *Execution, s, old, new string, singleByte bool) (string, types.ErrorCode) {
+	if old == "" {
 		return s, ctx.CheckStringLimit(len(s))
 	}
 
 	var result strings.Builder
 	result.Grow(len(s))
-	i := 0
-	for i < sv.Len() {
-		if i+ov.Len() <= sv.Len() {
-			match := true
-			for j := 0; j < ov.Len(); j++ {
-				if !types.CharEqual(sv.At(i+j), ov.At(j), true) {
-					match = false
+	// s[last:start] is unmatched text not yet copied to result.
+	last := 0
+	for last < len(s) {
+		// The next match starts at byte start and is n bytes long.
+		start, n := -1, 0
+		if singleByte {
+			if k := indexFoldSingleByte(s[last:], old); k >= 0 {
+				start, n = last+k, len(old)
+			}
+		} else {
+			for q := last; q < len(s); q += charSize(s, q) {
+				if m := charPrefixLen(s[q:], old, true); m >= 0 {
+					start, n = q, m
 					break
 				}
 			}
-			if match {
-				if errCode := ctx.CheckStringLimit(result.Len() + len(new)); errCode != types.E_NONE {
-					return "", errCode
-				}
-				result.WriteString(new)
-				i += ov.Len()
-				continue
-			}
 		}
-		result.WriteString(sv.At(i))
-		i++
+		if start < 0 {
+			break
+		}
+		result.WriteString(s[last:start])
+		if errCode := ctx.CheckStringLimit(result.Len() + len(new)); errCode != types.E_NONE {
+			return "", errCode
+		}
+		result.WriteString(new)
+		last = start + n
 	}
+	result.WriteString(s[last:])
 
 	// Unmatched characters are not checked as they are copied: they add at
 	// most len(s) bytes.
@@ -529,7 +734,7 @@ func builtinMatch(ctx *Execution, args []types.Value) types.Result {
 	}
 	if loc == nil {
 		// No match - return empty list
-		return types.Ok(types.NewList([]types.Value{}))
+		return types.Ok(types.NewEmptyList())
 	}
 
 	return types.Ok(buildMatchResult(subject, loc))
@@ -579,7 +784,7 @@ func builtinRmatch(ctx *Execution, args []types.Value) types.Result {
 			}
 			return types.Ok(buildMatchResult(subject, loc))
 		}
-		return types.Ok(types.NewList([]types.Value{}))
+		return types.Ok(types.NewEmptyList())
 	}
 
 	loc, err := re.find(subject)
@@ -587,7 +792,7 @@ func builtinRmatch(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_QUOTA)
 	}
 	if loc == nil {
-		return types.Ok(types.NewList([]types.Value{}))
+		return types.Ok(types.NewEmptyList())
 	}
 	if re.extended != nil {
 		return types.Ok(buildMatchResult(subject, loc))
@@ -730,6 +935,10 @@ func builtinSubstitute(ctx *Execution, args []types.Value) types.Result {
 	return types.Ok(types.NewStr(resultStr))
 }
 
+// unusedMatchGroup is the {0, -1} range of a capture group that took no part
+// in a match. Lists are immutable values, so every match result shares it.
+var unusedMatchGroup = types.NewList([]types.Value{types.NewInt(0), types.NewInt(-1)})
+
 // buildMatchResult converts regexp byte offsets into MOO's 1-based character
 // positions. Go's regexp matches only at rune boundaries and treats an invalid
 // byte as a one-byte rune, so every offset starts a character.
@@ -745,6 +954,10 @@ func buildMatchResult(subject string, loc []int) types.Value {
 		if subIdx*2+1 < len(loc) && loc[subIdx*2] >= 0 {
 			subStart = int64(cv.CharIndexOfByte(loc[subIdx*2]) + 1)
 			subEnd = int64(cv.CharIndexOfByte(loc[subIdx*2+1]))
+		}
+		if subStart == 0 && subEnd == -1 {
+			subs[i] = unusedMatchGroup
+			continue
 		}
 		subs[i] = types.NewList([]types.Value{types.NewInt(subStart), types.NewInt(subEnd)})
 	}
