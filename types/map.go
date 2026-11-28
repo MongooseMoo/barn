@@ -852,6 +852,69 @@ func (v Value) Keys() []Value { return v.goMap().keys() }
 // Pairs returns all key-value pairs in tree traversal order.
 func (v Value) Pairs() [][2]Value { return v.goMap().pairsList() }
 
+// AppendPairs appends the same pairs as Pairs, in the same order, to dst. It
+// never builds or caches the map's lookup tree, so a reader that walks a map
+// once (the database writer) leaves no tree attached to a long-lived value.
+func (v Value) AppendPairs(dst [][2]Value) [][2]Value {
+	m := v.goMap()
+	if m.count == 0 {
+		return dst
+	}
+	start := len(dst)
+	dst = m.appendStoredPairs(slices.Grow(dst, m.count))
+	pairs := dst[start:]
+	slices.SortFunc(pairs, func(a, b [2]Value) int { return toastMapCompare(a[0], b[0], false) })
+	for i := 1; i < len(pairs); i++ {
+		if toastMapCompare(pairs[i-1][0], pairs[i][0], false) >= 0 {
+			// Two keys the tree order does not separate (a NaN float
+			// compares equal to every float): toastLookupInsert keeps only
+			// the first of them, so walk an uncached tree built the same way.
+			var root *toastLookupNode
+			for _, entry := range m.insertionEntries() {
+				root = toastLookupInsert(root, entry)
+			}
+			return root.appendInOrder(dst[:start])
+		}
+	}
+	return dst
+}
+
+func (n *toastLookupNode) appendInOrder(pairs [][2]Value) [][2]Value {
+	if n == nil {
+		return pairs
+	}
+	pairs = n.link[0].appendInOrder(pairs)
+	pairs = append(pairs, [2]Value{n.entry.key, n.entry.val})
+	return n.link[1].appendInOrder(pairs)
+}
+
+// appendStoredPairs appends every pair in storage order: insertion order for a
+// flat map, hash-trie order for an indexed one.
+func (m *goMap) appendStoredPairs(dst [][2]Value) [][2]Value {
+	if m.index == nil {
+		for i := range m.flat {
+			dst = append(dst, [2]Value{m.flat[i].key, m.flat[i].val})
+		}
+		return dst
+	}
+	return appendMapIndexPairs(dst, m.index)
+}
+
+func appendMapIndexPairs(dst [][2]Value, n *mapIndex) [][2]Value {
+	if n == nil {
+		return dst
+	}
+	for i := range n.entries {
+		dst = append(dst, [2]Value{n.entries[i].entry.key, n.entries[i].entry.val})
+	}
+	if n.children != nil {
+		for _, child := range n.children {
+			dst = appendMapIndexPairs(dst, child)
+		}
+	}
+	return dst
+}
+
 // MapBoundaryKey returns the first or last key in tree traversal order.
 func (v Value) MapBoundaryKey(last bool) (Value, bool) {
 	node := v.goMap().toastRoot()

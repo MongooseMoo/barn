@@ -8,11 +8,12 @@ func CollectAnonymousRefs(value Value, out map[ObjID]struct{}, retained bool) {
 }
 
 func collectAnonymousRefs(value Value, out map[ObjID]struct{}, visitedWaifs map[WaifIdentity]struct{}, retained bool) {
+	if !value.MayHoldFinalizable() {
+		return
+	}
 	switch value.Type() {
-	case TYPE_OBJ, TYPE_ANON:
-		if value.IsAnonymous() {
-			out[value.ID()] = struct{}{}
-		}
+	case TYPE_ANON:
+		out[value.ID()] = struct{}{}
 	case TYPE_WAIF:
 		identity := value.WaifIdentity()
 		if _, seen := visitedWaifs[identity]; seen {
@@ -36,9 +37,28 @@ func collectAnonymousRefs(value Value, out map[ObjID]struct{}, visitedWaifs map[
 			collectAnonymousRefs(elem, out, visitedWaifs, retained)
 		}
 	case TYPE_MAP:
-		for _, pair := range value.Pairs() {
-			collectAnonymousRefs(pair[0], out, visitedWaifs, retained)
-			collectAnonymousRefs(pair[1], out, visitedWaifs, retained)
+		// The result is a set, so storage order serves; Pairs would build
+		// and cache the map's lookup tree on a live value.
+		m := value.goMap()
+		for i := range m.flat {
+			collectAnonymousRefs(m.flat[i].key, out, visitedWaifs, retained)
+			collectAnonymousRefs(m.flat[i].val, out, visitedWaifs, retained)
+		}
+		collectMapIndexAnonymousRefs(m.index, out, visitedWaifs, retained)
+	}
+}
+
+func collectMapIndexAnonymousRefs(n *mapIndex, out map[ObjID]struct{}, visitedWaifs map[WaifIdentity]struct{}, retained bool) {
+	if n == nil {
+		return
+	}
+	for i := range n.entries {
+		collectAnonymousRefs(n.entries[i].entry.key, out, visitedWaifs, retained)
+		collectAnonymousRefs(n.entries[i].entry.val, out, visitedWaifs, retained)
+	}
+	if n.children != nil {
+		for _, child := range n.children {
+			collectMapIndexAnonymousRefs(child, out, visitedWaifs, retained)
 		}
 	}
 }

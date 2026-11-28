@@ -120,7 +120,8 @@ func writeWaifIdentitySidecarFile(path string, digest [sha256.Size]byte, identit
 		return fmt.Errorf("write WAIF identity sidecar header: %w", err)
 	}
 	for _, identity := range identities {
-		if _, err := fmt.Fprintln(writer, identity); err != nil {
+		line := append(identity.AppendHex(writer.AvailableBuffer()), '\n')
+		if _, err := writer.Write(line); err != nil {
 			file.Close()
 			return fmt.Errorf("write WAIF identity sidecar: %w", err)
 		}
