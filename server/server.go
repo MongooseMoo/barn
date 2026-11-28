@@ -48,6 +48,7 @@ type Server struct {
 	shutdownMessage     string
 	signalShutdown      bool
 	terminalErr         error
+	panicDone           chan struct{}
 	backgroundWG        sync.WaitGroup
 	checkpointChan      chan struct{}
 	ctx                 context.Context
@@ -245,26 +246,31 @@ func (s *Server) LoadDatabase() error {
 		if panicMessage == "" {
 			panicMessage = shutdownMessage
 		}
+		var ownsPanic bool
+		if unclean {
+			_, ownsPanic = s.beginPanic(panicMessage)
+		}
 		ready := s.runtime.BeginShutdownWithRoots(callerRoots)
+		if unclean && !ownsPanic {
+			return nil
+		}
+		shutdown := func() {
+			<-ready
+			if unclean {
+				s.dumpPanic(panicMessage, beginEmergencyCheckpoint)
+			} else {
+				s.Shutdown(shutdownMessage)
+			}
+		}
 		if ctx != nil && (ctx.DeferredGC || execution.Task != nil) {
 			s.backgroundWG.Add(1)
 			go func() {
 				defer s.backgroundWG.Done()
-				<-ready
-				if unclean {
-					_ = s.Panic(panicMessage)
-					return
-				}
-				s.Shutdown(shutdownMessage)
+				shutdown()
 			}()
 			return nil
 		}
-		<-ready
-		if unclean {
-			_ = s.Panic(panicMessage)
-			return nil
-		}
-		s.Shutdown(shutdownMessage)
+		shutdown()
 		return nil
 	}
 	session.ConfigureHost(host)
@@ -319,7 +325,7 @@ func (s *Server) Start() error {
 	s.running = true
 	if err := s.terminalErr; err != nil {
 		s.mu.Unlock()
-		return s.shutdownAfterPanic(err)
+		return s.shutdownAfterPanic(err, false)
 	}
 	s.mu.Unlock()
 
@@ -360,8 +366,14 @@ func (s *Server) Start() error {
 		} else {
 			slog.Info("startup script finished", slog.Any("flow", result.Flow))
 		}
+		if err := s.panicError(); err != nil {
+			return s.shutdownAfterPanic(err, false)
+		}
 	}
 	s.callCheckpointedConnectionHooks()
+	if err := s.panicError(); err != nil {
+		return s.shutdownAfterPanic(err, false)
+	}
 
 	// Call #0:server_started()
 	if err := s.callServerStarted(); err != nil {
@@ -372,7 +384,7 @@ func (s *Server) Start() error {
 	s.mu.Lock()
 	if err := s.terminalErr; err != nil {
 		s.mu.Unlock()
-		return s.shutdownAfterPanic(err)
+		return s.shutdownAfterPanic(err, false)
 	}
 
 	// Start dispatching tasks only now: Toast runs restored and newly queued
@@ -402,21 +414,21 @@ func (s *Server) mainLoop(signals <-chan os.Signal) error {
 	for {
 		select {
 		case <-s.ctx.Done():
-			s.mu.Lock()
-			terminalErr := s.terminalErr
-			s.mu.Unlock()
-			if terminalErr != nil {
-				return s.shutdownAfterPanic(terminalErr)
-			}
 			return s.shutdown()
 		case <-s.checkpointChan:
+			if err := s.panicError(); err != nil {
+				return s.shutdownAfterPanic(err, true)
+			}
 			if err := s.checkpoint(); err != nil {
 				slog.Error("checkpoint failed", slog.Any("err", err))
 			}
 		case sig := <-signals:
+			if err := s.panicError(); err != nil {
+				return s.shutdownAfterPanic(err, true)
+			}
 			if err := s.handleOSSignal(sig); err != nil {
 				if errors.Is(err, ErrPanicShutdown) {
-					return s.shutdownAfterPanic(err)
+					return s.shutdownAfterPanic(err, true)
 				}
 				return err
 			}
@@ -562,7 +574,7 @@ func (s *Server) Shutdown(message string) {
 	s.mu.Lock()
 	// A live context also belongs to a server that has not entered Start yet.
 	// Retain its shutdown request; only an already stopped server is a no-op.
-	if !s.running && s.ctx.Err() != nil {
+	if s.terminalErr != nil || (!s.running && s.ctx.Err() != nil) {
 		s.mu.Unlock()
 		return
 	}
@@ -582,12 +594,15 @@ func (s *Server) shutdown() error {
 }
 
 func (s *Server) shutdownWithCheckpoint(begin checkpointFactory) error {
-	slog.Info("shutting down")
-
 	s.mu.Lock()
+	if err := s.terminalErr; err != nil {
+		s.mu.Unlock()
+		return s.shutdownAfterPanic(err, true)
+	}
 	message := s.shutdownMessage
 	signalShutdown := s.signalShutdown
 	s.mu.Unlock()
+	slog.Info("shutting down")
 	if message == "" {
 		message = "Server shutdown"
 	}
@@ -597,8 +612,14 @@ func (s *Server) shutdownWithCheckpoint(begin checkpointFactory) error {
 	if err := s.callShutdownStarted(message); err != nil {
 		slog.Warn("#0:shutdown_started() failed", slog.Any("err", err))
 	}
+	if err := s.panicError(); err != nil {
+		return s.shutdownAfterPanic(err, true)
+	}
 
-	s.stopInput(message)
+	s.stopInput(message, true)
+	if err := s.panicError(); err != nil {
+		return s.shutdownAfterPanic(err, false)
+	}
 
 	// Final checkpoint (unless checkpointing was explicitly disabled)
 	if s.checkpointInterval > 0 || signalShutdown {
@@ -614,6 +635,9 @@ func (s *Server) shutdownWithCheckpoint(begin checkpointFactory) error {
 	} else {
 		slog.Info("final checkpoint skipped (checkpointing disabled)")
 	}
+	if err := s.panicError(); err != nil {
+		return s.shutdownAfterPanic(err, false)
+	}
 
 	s.finishShutdown()
 	if s.lifecycle != nil {
@@ -624,16 +648,23 @@ func (s *Server) shutdownWithCheckpoint(begin checkpointFactory) error {
 	return nil
 }
 
-func (s *Server) shutdownAfterPanic(err error) error {
-	s.stopInput("server panic")
+func (s *Server) shutdownAfterPanic(err error, inputStarted bool) error {
+	<-s.panicDone
+	s.stopInput("server panic", inputStarted)
 	s.finishShutdown()
 	return err
 }
 
-func (s *Server) stopInput(message string) {
+func (s *Server) stopInput(message string, started bool) {
+	if !started {
+		// Before Start, no input consumer can acknowledge connection events.
+		s.input.Stop()
+	}
 	s.connManager.CloseListeners()
 	s.connManager.CloseConnections(message)
-	s.input.Stop()
+	if started {
+		s.input.Stop()
+	}
 }
 
 func (s *Server) finishShutdown() {
@@ -654,9 +685,37 @@ func (s *Server) Panic(message string) error {
 }
 
 func (s *Server) panicWithCheckpoint(message string, begin checkpointFactory) error {
+	err, owner := s.beginPanic(message)
+	if owner {
+		s.dumpPanic(message, begin)
+	}
+	return err
+}
+
+func (s *Server) panicError() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.terminalErr
+}
+
+// Publish the error before any wait for MOO execution or checkpoint I/O so
+// the lifecycle owner uses panic teardown even if graceful shutdown races it.
+func (s *Server) beginPanic(message string) (error, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.terminalErr != nil {
+		return s.terminalErr, false
+	}
+	s.terminalErr = fmt.Errorf("%w: %s", ErrPanicShutdown, message)
+	s.panicDone = make(chan struct{})
 	if s.lifecycle != nil {
 		s.lifecycle.Draining()
 	}
+	return s.terminalErr, true
+}
+
+func (s *Server) dumpPanic(message string, begin checkpointFactory) {
+	defer close(s.panicDone)
 	// The Go stack is the only record of where the server actually tripped;
 	// the message alone says that it died, not why.
 	slog.Error("PANIC: "+message,
@@ -670,15 +729,10 @@ func (s *Server) panicWithCheckpoint(message string, begin checkpointFactory) er
 		slog.Info("emergency dump written", slog.String("path", s.dbPath+".new.PANIC"))
 	}
 
-	err := fmt.Errorf("%w: %s", ErrPanicShutdown, message)
-	s.mu.Lock()
-	s.terminalErr = err
-	s.mu.Unlock()
 	if s.lifecycle != nil {
 		s.lifecycle.Failed()
 	}
 	s.cancel()
-	return err
 }
 
 // callCheckpointedConnectionHooks reports connections present at checkpoint
@@ -686,6 +740,9 @@ func (s *Server) panicWithCheckpoint(message string, begin checkpointFactory) er
 func (s *Server) callCheckpointedConnectionHooks() {
 	for _, connection := range s.checkpointedConns {
 		s.input.callUserHook(connection.Listener, "user_disconnected", connection.Player)
+		if s.panicError() != nil {
+			break
+		}
 	}
 	s.checkpointedConns = nil
 }
