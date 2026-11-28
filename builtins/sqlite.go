@@ -298,16 +298,19 @@ func builtinSqliteOpen(ctx *Execution, args []types.Value) types.Result {
 	// Toast refuses to open a database that is already open at the same
 	// resolved path (sqlite.cc database_already_open): E_INVARG carrying the
 	// existing handle. ":memory:" databases are never duplicates of each other.
+	rt := &ctx.Session.runtime.sqlite
+	rt.openMu.Lock()
+	defer rt.openMu.Unlock()
+	rt.mu.Lock()
 	if path != ":memory:" && path != "" {
-		ctx.Session.runtime.sqlite.mu.Lock()
 		var existing *sqliteHandle
-		for _, h := range ctx.Session.runtime.sqlite.handles {
+		for _, h := range rt.handles {
 			if h.path == path && (existing == nil || h.id < existing.id) {
 				existing = h
 			}
 		}
-		ctx.Session.runtime.sqlite.mu.Unlock()
 		if existing != nil {
+			rt.mu.Unlock()
 			return types.Result{
 				Flow:  types.FlowException,
 				Error: types.E_INVARG,
@@ -324,18 +327,16 @@ func builtinSqliteOpen(ctx *Execution, args []types.Value) types.Result {
 	// the open fails (sqlite.cc:258-273), so a failed open still uses a number.
 	handle := newSQLiteHandle(0, path, nil, nil)
 	handle.options = options
-	rt := &ctx.Session.runtime.sqlite
-	rt.mu.Lock()
 	handle.id = rt.nextID
 	rt.nextID++
-	rt.handles[handle.id] = handle
+	// Reserve numbering and preserve Toast's ordering on failed opens.
+	// Only the completed connection belongs in the visible handle map.
 	rt.order.insert(handle.id)
 	rt.mu.Unlock()
 	fail := func(msg string) types.Result {
-		handle.mu.Lock()
-		handle.closed = true
-		handle.mu.Unlock()
-		removeSQLiteHandle(ctx, handle.id)
+		rt.mu.Lock()
+		removeSQLiteHandleLocked(ctx, handle.id)
+		rt.mu.Unlock()
 		if handle.conn != nil {
 			_ = handle.conn.Close()
 		}
@@ -365,29 +366,27 @@ func builtinSqliteOpen(ctx *Execution, args []types.Value) types.Result {
 	}
 	var setupErr error
 	if err := sqliteWithConnection(handle, func(tls *libc.TLS, db uintptr) {
-		handle.mu.Lock()
 		handle.rawDB = db
 		setupErr = sqliteSetUpConnection(tls, db, handle.limits)
-		handle.mu.Unlock()
 	}); err != nil {
 		return fail(err.Error())
 	}
 	if setupErr != nil {
 		return fail(setupErr.Error())
 	}
+	rt.mu.Lock()
+	rt.handles[handle.id] = handle
+	rt.mu.Unlock()
 	return types.Ok(types.NewInt(handle.id))
 }
 
-// removeSQLiteHandle forgets a handle as Toast's deallocate_handle does: it
-// leaves the connection map, and the numbering restarts at 1 once the map is
-// empty (sqlite.cc:123-137).
-func removeSQLiteHandle(ctx *Execution, id int64) {
+// removeSQLiteHandleLocked forgets a live handle or an in-progress open.
+// Numbering restarts when both the registry and reservations are empty.
+func removeSQLiteHandleLocked(ctx *Execution, id int64) {
 	rt := &ctx.Session.runtime.sqlite
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
 	delete(rt.handles, id)
 	rt.order.erase(id)
-	if len(rt.handles) == 0 {
+	if len(rt.order.list) == 0 {
 		rt.nextID = 1
 	}
 }
@@ -405,14 +404,21 @@ func builtinSqliteClose(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(code)
 	}
 
-	handle.mu.Lock()
-	handle.closed = true
-	handle.mu.Unlock()
-
-	removeSQLiteHandle(ctx, handle.id)
-
 	return runInBackground(ctx, func() types.Result {
+		// The deferred operation owns detachment and cleanup together.
+		// Another close may already have detached this handle and reused its ID.
+		rt := &ctx.Session.runtime.sqlite
+		rt.mu.Lock()
+		if rt.handles[handle.id] != handle {
+			rt.mu.Unlock()
+			return types.Err(types.E_INVARG)
+		}
 		handle.mu.Lock()
+		handle.closed = true
+		handle.cond.Broadcast()
+		removeSQLiteHandleLocked(ctx, handle.id)
+		rt.mu.Unlock()
+
 		for handle.activeOps > 0 {
 			handle.cond.Wait()
 		}
@@ -585,15 +591,20 @@ func builtinSqliteLimit(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	handle.mu.Lock()
+	defer handle.mu.Unlock()
+	newLimit := args[2].Int()
+	for newLimit >= 0 && handle.activeOps > 0 && !handle.closed {
+		handle.cond.Wait()
+	}
+	if handle.closed {
+		return types.Err(types.E_INVARG)
+	}
 	prior := handle.limits[category]
-	if newLimit := args[2].Int(); newLimit >= 0 {
+	if newLimit >= 0 {
 		value := sqliteToastLimitValue(category, newLimit)
 		handle.limits[category] = value
-		if !handle.closed {
-			sqliteApplyLimit(handle.rawDB, category, value)
-		}
+		sqliteApplyLimit(handle.rawDB, category, value)
 	}
-	handle.mu.Unlock()
 	return types.Ok(types.NewInt(prior))
 }
 
