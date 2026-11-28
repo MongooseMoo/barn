@@ -1,6 +1,7 @@
 package builtins
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/MongooseMoo/barn/task"
@@ -56,6 +57,8 @@ type TaskManager interface {
 // every field nil, and each builtin turns a nil capability into its usual MOO
 // error. Ownership lives on the session instance, not in package-global state.
 type Host struct {
+	// OutboundContext is canceled when the host shuts down, across task slices.
+	OutboundContext  context.Context
 	ConnManager      ConnectionManager
 	InputForcer      InputForcer
 	TaskManager      TaskManager

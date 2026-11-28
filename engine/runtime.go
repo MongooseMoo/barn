@@ -104,7 +104,7 @@ func newRuntimeWithRegistry(store *dbstore.Store, options config.Options, worker
 		ctx:                   ctx,
 		cancel:                cancel,
 	}
-	host := builtins.Host{TaskManager: manager}
+	host := builtins.Host{TaskManager: manager, OutboundContext: ctx}
 	host.VerbCaller = func(objID types.ObjID, verbName string, args []types.Value, execution *builtins.Execution) types.Result {
 		var tc *task.Context
 		if execution != nil {

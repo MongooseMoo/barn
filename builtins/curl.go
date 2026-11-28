@@ -1,7 +1,9 @@
 package builtins
 
 import (
+	"context"
 	"io"
+	"math"
 	"net/http"
 	neturl "net/url"
 	"time"
@@ -21,18 +23,34 @@ func builtinCurl(ctx *Execution, args []types.Value) types.Result {
 	if len(args) >= 2 {
 		includeHeaders = args[1].Truthy()
 	}
-	timeout := 5 * time.Second
+	timeout := curlTimeout(0)
 	if len(args) == 3 {
 		if args[2].Type() != types.TYPE_INT {
 			return types.Err(types.E_TYPE)
 		}
-		if seconds := args[2].Int(); seconds > 0 {
-			timeout = time.Duration(seconds) * time.Second
-		}
+		timeout = curlTimeout(args[2].Int())
 	}
 	rawURL := args[0].Str()
+	stringLimit := ctx.Session.maxStringConcatFor(ctx.Context)
+	parent := hostOf(ctx).OutboundContext
+	if parent == nil {
+		parent = context.Background()
+	}
+	caller := ctx.Task
 	request := func() types.Result {
-		return curlRequest(rawURL, includeHeaders, timeout)
+		requestCtx := parent
+		if caller != nil {
+			killCtx := caller.KillContext()
+			ctx, cancel := context.WithCancel(parent)
+			defer cancel()
+			stop := context.AfterFunc(killCtx, cancel)
+			defer stop()
+			if killCtx.Err() != nil {
+				cancel()
+			}
+			requestCtx = ctx
+		}
+		return curlRequest(requestCtx, rawURL, includeHeaders, timeout, stringLimit)
 	}
 	// curl() is a threaded builtin (see threaded.go). Threaded, the request is
 	// issued after this slice commits and releases the commit gate; inline, it
@@ -49,7 +67,14 @@ func builtinCurl(ctx *Execution, args []types.Value) types.Result {
 	return request()
 }
 
-func curlRequest(rawURL string, includeHeaders bool, timeout time.Duration) types.Result {
+func curlTimeout(seconds int64) time.Duration {
+	if seconds <= 0 {
+		return 5 * time.Second
+	}
+	return time.Duration(min(seconds, math.MaxInt64/int64(time.Second))) * time.Second
+}
+
+func curlRequest(ctx context.Context, rawURL string, includeHeaders bool, timeout time.Duration, stringLimit int) types.Result {
 	parsed, err := neturl.Parse(rawURL)
 	if err != nil {
 		return curlErrorMap(err.Error())
@@ -57,7 +82,7 @@ func curlRequest(rawURL string, includeHeaders bool, timeout time.Duration) type
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
 		return curlErrorMap("unsupported protocol")
 	}
-	req, err := http.NewRequest("GET", rawURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return curlErrorMap(err.Error())
 	}
@@ -67,9 +92,17 @@ func curlRequest(rawURL string, includeHeaders bool, timeout time.Duration) type
 		return curlErrorMap(err.Error())
 	}
 	defer func() { _ = resp.Body.Close() }()
-	payload, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	const bodyCap = 1 << 20
+	readLimit := bodyCap
+	if stringLimit > 0 && stringLimit <= bodyCap {
+		readLimit = stringLimit + 1
+	}
+	payload, err := io.ReadAll(io.LimitReader(resp.Body, int64(readLimit)))
 	if err != nil {
 		return curlErrorMap(err.Error())
+	}
+	if stringLimit > 0 && len(payload) > stringLimit {
+		return types.Err(types.E_QUOTA)
 	}
 	entries := [][2]types.Value{
 		{types.NewStr("status"), types.NewInt(int64(resp.StatusCode))},

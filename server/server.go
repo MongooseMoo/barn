@@ -207,6 +207,12 @@ func (s *Server) LoadDatabase() error {
 		return fmt.Errorf("configure WASM builtins: %w", err)
 	}
 	host := session.Host()
+	// Shutdown joins input workers before stopping the runtime. Cancel
+	// outbound calls as soon as shutdown starts so inline requests can exit.
+	outbound, cancelOutbound := context.WithCancel(host.OutboundContext)
+	stopOnServerShutdown := context.AfterFunc(s.ctx, cancelOutbound)
+	context.AfterFunc(outbound, func() { stopOnServerShutdown() })
+	host.OutboundContext = outbound
 
 	// Wire notify() builtin to connection manager
 	host.ConnManager = s.connManager
@@ -245,6 +251,7 @@ func (s *Server) LoadDatabase() error {
 		if panicMessage == "" {
 			panicMessage = shutdownMessage
 		}
+		cancelOutbound()
 		ready := s.runtime.BeginShutdownWithRoots(callerRoots)
 		if ctx != nil && (ctx.DeferredGC || execution.Task != nil) {
 			s.backgroundWG.Add(1)

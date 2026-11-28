@@ -136,6 +136,8 @@ type State struct {
 	pendingInput     int  // injected events that have not finished their first slice
 	waitingForInput  bool // only a zero-delay continuation observes this fence
 	cancelRequested  bool // explicit kill, distinct from an uncaught MOO exception
+	killContext      context.Context
+	cancelKill       context.CancelFunc
 	// createdAnonymous lists the anonymous objects this task created since its
 	// last slice boundary took them (engine finalization fast path).
 	createdAnonymous []types.ObjID
@@ -1171,6 +1173,9 @@ func (t *State) Kill() {
 
 func (t *State) killLocked() {
 	t.cancelRequested = true
+	if t.cancelKill != nil {
+		t.cancelKill()
+	}
 	t.setStateLocked(TaskKilled)
 	t.notifyScheduleLocked()
 	if t.CancelFunc != nil {
@@ -1184,6 +1189,19 @@ func (t *State) killLocked() {
 	t.IsExecSuspended = false
 	t.ExecCommandName = ""
 	t.IsHTTPReadSuspended = false
+}
+
+// KillContext is canceled by an explicit task kill, even between slices.
+func (t *State) KillContext() context.Context {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	if t.killContext == nil {
+		t.killContext, t.cancelKill = context.WithCancel(context.Background())
+		if t.cancelRequested {
+			t.cancelKill()
+		}
+	}
+	return t.killContext
 }
 
 func (t *State) CancellationRequested() bool {
