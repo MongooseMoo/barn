@@ -94,9 +94,30 @@ store is unchanged. That shows the checks made before the gate are in the
 read set the boundary validates.
 
 Committed option (1) on perf/1298-coarse-validation. Real-workload harness
-next: detached worktrees barn-perf-1298-base (origin/master) and
+(all runs PASS, failed=0 uncaught=0, load before runs 68-100%):
+- 1 player, 6 runs each: base 35,47,50,44,49,40 /s (median 45.5); head
+  40,59,41,51,40,44 /s (median 42.5); means 44.2 vs 45.8. Noise.
+- 16 players, 3 runs each: base 201,178,289 /s (median 201); head
+  161,294,310 /s (median 294). Abort 17-22% both.
+Harness setup: detached worktrees barn-perf-1298-base (origin/master) and
 barn-perf-1298-head, script scratchpad harness1298.sh, output in scratchpad
 harness1298/.
+
+- Lead's decision (citing Kung & Robinson 1979, p.215 and p.220): option
+  (1). Lead also asked that, when the boundary's renewal finds stale reads
+  and the attempt cannot re-run, the builtin re-run its checks after the
+  gate and act on that result, and that create and recycle get the same
+  treatment. Not built, because that re-check would read the same stale
+  snapshot. On a validation failure, CommitAndRenewCarryingReads returns the
+  same txn unrenewed (db/store/store_txn_commit.go:53-55), and
+  renewUnderGate keeps ctx.StoreTxn when it errors
+  (engine/task_runtime.go:1443-1446). A re-run of the checks through
+  readTxn would see the stale view and give the same answer. The base code
+  ran its checks after beforeCoarse on that same stale view, so option (1)
+  behaves exactly as base does in this case. A fresh re-check would need a
+  new store mechanism: a view renewed under the gate without publishing,
+  that keeps the staged writes. That is a design change, so it was reported
+  to the lead instead of being built.
 
 ## Surprises
 - In the boundary hook, a renewal that fails validation when the attempt
@@ -107,5 +128,6 @@ harness1298/.
   constraint (mutable-state validation inside the coarse section) matters.
 
 ## Next step
-Read Toast error order for the seven builtins; write failing-call
-boundary tests and a benchmark.
+PR opened against master (see the PR for #1298). Open question for the lead:
+the non-rerunnable stale-renewal case (Decisions) needs a store design if it
+is to be fixed; it is unchanged from master.
