@@ -2,8 +2,10 @@ package builtins
 
 import (
 	"regexp"
+	"strings"
 	"testing"
 
+	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -120,6 +122,65 @@ func TestSubstituteUnusedCaptureSubstitutesEmptyString(t *testing.T) {
 	got := res.Val.Str()
 	if got != "group=[]" {
 		t.Fatalf("substitute result = %q, want group=[]", got)
+	}
+}
+
+func TestSubstituteChecksPendingStringLimitBeforeExpansion(t *testing.T) {
+	ctx := newTestExecution()
+	subject := strings.Repeat("a", 1021)
+	match := admitTestBuiltin("match", ctx, []types.Value{types.NewStr(subject), types.NewStr("a+")})
+	if !match.IsNormal() || match.Val.Len() != 4 {
+		t.Fatalf("match(%d bytes, a+) returned %+v", len(subject), match)
+	}
+	ctx.ServerOptions = &task.PendingServerOptions{
+		MaxStringConcat:    len(subject),
+		MaxConcatCatchable: true,
+	}
+
+	result := admitTestBuiltin("substitute", ctx, []types.Value{types.NewStr("%0"), match.Val})
+	if !result.IsNormal() || result.Val.Str() != subject {
+		t.Fatalf("substitute at its byte limit = flow %v error %v, want the complete match", result.Flow, result.Error)
+	}
+
+	// The second expansion exceeds the limit before the invalid escape is read.
+	result = admitTestBuiltin("substitute", ctx, []types.Value{types.NewStr("%0%0%q"), match.Val})
+	if result.Flow != types.FlowException || result.Error != types.E_QUOTA {
+		t.Fatalf("substitute over pending byte limit = flow %v error %v, want E_QUOTA", result.Flow, result.Error)
+	}
+}
+
+func TestExplodeChecksPendingListLimit(t *testing.T) {
+	ctx := newTestExecution()
+	args := []types.Value{types.NewStr(strings.Repeat("é,,", 30)), types.NewStr(",")}
+	ctx.ServerOptions = &task.PendingServerOptions{
+		MaxListValueBytes:  MinListValueBytesLimit,
+		MaxConcatCatchable: true,
+	}
+
+	// Omitting empty pieces keeps the output below the limit. Keeping them
+	// exceeds it even though both calls use the same input.
+	result := admitTestBuiltin("explode", ctx, args)
+	if !result.IsNormal() || result.Val.Len() != 30 || result.Val.Get(30).Str() != "é" {
+		t.Fatalf("explode omitting empty pieces returned %+v, want 30 pieces", result)
+	}
+	args = append(args, types.NewInt(1))
+	result = admitTestBuiltin("explode", ctx, args)
+	if result.Flow != types.FlowException || result.Error != types.E_QUOTA {
+		t.Fatalf("explode over pending byte limit = flow %v error %v, want E_QUOTA", result.Flow, result.Error)
+	}
+
+	// At the exact byte limit, retaining all 61 pieces succeeds.
+	pieces := make([]types.Value, 61)
+	for i := range pieces {
+		pieces[i] = types.NewStr("")
+		if i < 60 && i%2 == 0 {
+			pieces[i] = types.NewStr("é")
+		}
+	}
+	ctx.ServerOptions.MaxListValueBytes = types.ListBytes(pieces)
+	result = admitTestBuiltin("explode", ctx, args)
+	if !result.IsNormal() || result.Val.Len() != len(pieces) || types.ValueBytes(result.Val) != ctx.ServerOptions.MaxListValueBytes {
+		t.Fatalf("explode at its byte limit returned %+v, want %d pieces", result, len(pieces))
 	}
 }
 
