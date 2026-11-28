@@ -19,7 +19,7 @@ func (vm *VM) startMoveLifecycle(request builtins.MoveLifecycleRequest) types.Re
 		Where:         request.Where,
 		OldLocation:   types.None,
 		Position:      request.Position,
-		Decentralized: request.Decentralized,
+		Decentralized: !vm.Context.LiveStoreMutated,
 	}
 	if request.Where.ID() == types.ObjNothing {
 		return vm.resumeMoveLifecycle(state, types.Err(types.E_VERBNF))
@@ -86,7 +86,6 @@ func (vm *VM) resumeMoveLifecycle(state *task.MoveContinuationSnapshot, hookResu
 			state.What,
 			state.Where,
 			state.Position,
-			state.Decentralized,
 		)
 		if errCode != types.E_NONE {
 			return types.Err(errCode)

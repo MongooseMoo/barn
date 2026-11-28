@@ -118,11 +118,12 @@ type NativeBuiltinSnapshot struct {
 // MoveContinuationSnapshot is the persistent native state retained while a
 // lifecycle verb called by move() is suspended on the owning VM.
 type MoveContinuationSnapshot struct {
-	Stage         int
-	What          types.Value
-	Where         types.Value
-	OldLocation   types.Value
-	Position      int64
+	Stage       int
+	What        types.Value
+	Where       types.Value
+	OldLocation types.Value
+	Position    int64
+	// Decentralized is retained for the saved format. Applying a move uses the current task context.
 	Decentralized bool
 }
 
