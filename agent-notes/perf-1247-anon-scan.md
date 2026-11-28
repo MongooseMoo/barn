@@ -6,8 +6,8 @@ Fix #1247: `Store.HasAnonymousAtOrAbove` walks the whole numbered directory unde
 
 ## State
 - Code changed and unit-tested; microbenchmarks done (below).
-- Pending: `go test` (store with -race, vm, engine), real-workload harness 1p/16p
-  master vs branch, PR.
+- PR #1345 open against master (not merged). Package tests and one harness round done.
+- Open: a second harness round on a quieter machine (round 1 ran at 100% CPU).
 
 ## Issue claims checked against origin/master
 - `db/store/store_reachability.go:32-45` `rangeAnonymousLocked` walks `s.anonObjects`
@@ -86,4 +86,6 @@ does not touch). The base runs' 16p max latencies were 8.2 s, 8.7 s and 9.0 s, s
 master is just under the same deadline at this load. To be rerun on a quieter machine.
 
 ## Next step
-Rerun the harness under the bench lock with lower load, then open the PR.
+Take the bench lock when CPU is low, rerun 3x base/head at 1,16 players from the
+detached worktrees `C:/Users/Q/code/barn-perf-1247-base` and `-head` (test binaries
+already in their `bin/`), add the table to PR #1345.
