@@ -259,7 +259,9 @@ func (tx *StoreTxn) invalidateResolveCaches() {
 	}
 	tx.verbResolveGen++
 	tx.verbResolve = nil
-	tx.propResolve = nil
+	// A writer drops the property memo at each object it privatizes and
+	// refills it as it reads on, so the map keeps its storage.
+	clear(tx.propResolve)
 	tx.propSteps = tx.propSteps[:0]
 }
 
@@ -610,15 +612,21 @@ func (tx *StoreTxn) storeVerbResolve(key verbResolveKey, steps []verbWalkStep, v
 }
 
 // storePropResolve files a resolution in the per-transaction property memo,
-// unless its walk passed through an object the transaction owns.
+// unless its walk passed through an object the transaction owns. A writer
+// files a key only from its second resolution on: a reader's entries also
+// replace the clock-validated memo's marks, but a writer's only save repeat
+// work, and an entry for a key read once is a map slot and a path copy spent
+// for nothing.
 func (tx *StoreTxn) storePropResolve(key propResolveKey, nameKey string, steps []propWalkStep, prop Property, name string, ec types.ErrorCode) {
-	if len(tx.owned) > 0 && tx.anyPropStepOwned(steps) {
-		return
+	if len(tx.owned) > 0 {
+		if !tx.notePropSeen(key) || tx.anyPropStepOwned(steps) {
+			return
+		}
 	}
 	if tx.propResolve == nil {
 		tx.propResolve = make(map[propResolveKey]propResolveEntry)
 	} else if len(tx.propResolve) >= resolveCacheCap {
-		tx.propResolve = make(map[propResolveKey]propResolveEntry, resolveCacheCap)
+		clear(tx.propResolve)
 		tx.propSteps = tx.propSteps[:0]
 	}
 	start := len(tx.propSteps)
@@ -630,6 +638,21 @@ func (tx *StoreTxn) storePropResolve(key propResolveKey, nameKey string, steps [
 		name:  name,
 		ec:    ec,
 	}
+}
+
+// notePropSeen sets key's bit in tx.propSeen and reports whether it was
+// already set. Two keys can share a bit, which only files the second one early.
+func (tx *StoreTxn) notePropSeen(key propResolveKey) bool {
+	h := uint64(key.objID) * 0x9e3779b97f4a7c15
+	for i := 0; i < len(key.name); i++ {
+		h = (h ^ uint64(key.name[i])) * 0x100000001b3
+	}
+	h *= 0x9e3779b97f4a7c15
+	bit := h >> (64 - 10) // len(tx.propSeen)*64 == 1024 bits
+	word, mask := bit>>6, uint64(1)<<(bit&63)
+	seen := tx.propSeen[word]&mask != 0
+	tx.propSeen[word] |= mask
+	return seen
 }
 
 // propMemoStep is one object a memoized property walk visited: whether it was
@@ -876,7 +899,7 @@ func (tx *StoreTxn) rewalkPropMemoHits() {
 	hits := tx.propMemoHits
 	tx.propMemoHits = nil
 	tx.usedPropMemo = false
-	tx.propResolve = nil
+	clear(tx.propResolve)
 	tx.propSteps = tx.propSteps[:0]
 	for _, key := range hits {
 		tx.walkProperty(key.objID, nil, key.name)

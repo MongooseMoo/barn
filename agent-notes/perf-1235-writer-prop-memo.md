@@ -66,5 +66,43 @@ already pays. Real-workload harness decides next.
   `store_txn_property_inheritance.go:135-160`) call `invalidateResolveCaches()` first.
   `lookupVerbDispatchMemo` (`store_resolve_cache.go:372-375` on master) already rests on this.
 
+## Takeover review (second agent, 2026-11-28)
+- The first harness run died when WSL hung; no harness numbers exist yet.
+- Rebased the branch onto current origin/master (clean).
+- Re-checked the writer-hit replay skip: the only writes to `tx.owned` are `privatizeCached`
+  (invalidates the memos), `CreateObject` (`store_txn_objects.go:208-209`, calls
+  `beforeFirstOwn`, which drops `tx.propResolve` only when the txn used the shared memo) and
+  the flush reset (`store_txn_live.go:445`, invalidates). An entry that survives `CreateObject`
+  is therefore a reader's full walk, which marked every step (`walkProperty`
+  `store_txn_properties.go:259-286`); reader memo-hit records (partial marks) are dropped there
+  by `rewalkPropMemoHits`. A newly created id that sat on an old path as an invalid step fails
+  the pointer check. The only mark deletions are `store_txn_live.go:181-185` and
+  `store_txn_property_inheritance.go:160`, both after `invalidateResolveCaches()`.
+- One-pass `replayPropMemo` checked step by step against the old two loops: same validity
+  checks, same marks in the same order, no partial marks on failure.
+
+- The first agent's harness run did finish (11:44-11:51, before the hang), against the older
+  master. Load 40-100% throughout, so goodput is noise, but bytes/op rose on every head run:
+  1p base 5.08-5.19 MB (excluding a 7/s outlier) vs head 5.36-5.51 MB; 16p base 3.32-3.48 MB
+  vs head 3.55-3.73 MB (+5-7%). Logs in the session scratchpad `harness/`.
+- Cause 1, churn: `invalidateResolveCaches()` set `tx.propResolve = nil`, and it runs at every
+  `privatizeCached`, so a writer that writes as it goes rebuilt the map after each new object it
+  wrote. New `BenchmarkTxnInterleavedPropertyMemoWriting` (8 rounds of privatize + 2x16 reads):
+  master 260 us / 8.1 KB / 27 allocs, first-cut branch 268 us / 83.9 KB / 92 allocs. Fix:
+  `clear()` the map (invalidate, cap reset, `rewalkPropMemoHits`) so it keeps its storage:
+  207 us / 24.9 KB / 43 allocs (load ~60%).
+- Cause 2, first-read filing: a writer reading each key once now files every read (map growth
+  plus the full path steps); populate bench master ~90 us / 15.4 KB / 26 allocs vs branch
+  ~180 us / 84.7 KB / 48 allocs. Readers already pay this; writers did not. Fix: a writer
+  files a key only from its second resolution on (`notePropSeen`, a 1024-bit per-txn bitset of
+  hashed keys; a shared bit only files a key early). Readers unchanged: their entries also stand
+  in for the clock-validated memo's marks. Populate then 104 us / 18.9 KB / 35 allocs, the
+  remainder being the ~2-3 keys whose bits collide in a 64-key run (measured 3 at 512 bits).
+  `TestRenewalAccountsForEveryTxnField` needed `propSeen: fresh`; the writer tests now read
+  twice before expecting an entry.
+
 ## Next step
-Baseline numbers on origin/master code with the new benchmarks.
+Committed on `perf/1235-writer-prop-memo`. Real-workload harness running from detached worktrees
+`C:/Users/Q/code/barn-perf-1235-base` (origin/master) and `C:/Users/Q/code/barn-perf-1235-head`
+(branch commit), script in the session scratchpad (`harness1235.sh`), 1p and 16p, 3 runs each,
+alternating, under `C:/Users/Q/code/.barn-bench-lock`. Then push, open the PR, watch CI.

@@ -332,3 +332,49 @@ func BenchmarkTxnPopulatePropertyMemoWriting(b *testing.B) {
 		tx.Release()
 	}
 }
+
+// BenchmarkTxnInterleavedPropertyMemoWriting is a writing transaction that
+// alternates between privatizing an object off the chain and reading a
+// property twice on each of many receivers below a depth-6 chain, every first
+// read a shared memo hit: a task that writes as it goes.
+func BenchmarkTxnInterleavedPropertyMemoWriting(b *testing.B) {
+	const depth, receivers, rounds = 6, 16, 8
+	s := benchChainStore(b, depth, 0)
+	first := types.ObjID(depth)
+	for id := first; id < first+receivers; id++ {
+		if err := s.Add(NewObject(id, 0)); err != nil {
+			b.Fatalf("Add #%d: %v", id, err)
+		}
+		if ec := s.ChangeParents(id, []types.ObjID{depth - 1}); ec != types.E_NONE {
+			b.Fatalf("ChangeParents #%d: %v", id, ec)
+		}
+	}
+	unrelated := first + receivers
+	for id := unrelated; id < unrelated+rounds; id++ {
+		if err := s.Add(NewObject(id, 0)); err != nil {
+			b.Fatalf("Add unrelated #%d: %v", id, err)
+		}
+	}
+	warm := s.BeginSnapshot(0)
+	for id := first; id < first+receivers; id++ {
+		if _, _, ec := warm.findProperty(id, "targetprop"); ec != types.E_NONE {
+			b.Fatal(ec)
+		}
+	}
+	warm.Release()
+	b.ReportAllocs()
+	for b.Loop() {
+		tx := s.BeginSnapshot(0)
+		for r := types.ObjID(0); r < rounds; r++ {
+			tx.mutableObject(unrelated + r)
+			for range 2 {
+				for id := first; id < first+receivers; id++ {
+					if _, _, ec := tx.findProperty(id, "targetprop"); ec != types.E_NONE {
+						b.Fatal(ec)
+					}
+				}
+			}
+		}
+		tx.Release()
+	}
+}

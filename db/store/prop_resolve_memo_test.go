@@ -532,12 +532,15 @@ func TestPropResolveWriterRepeatReadsUseTxnRecord(t *testing.T) {
 				if _, props := user.resolveCacheLenForTest(); props != 0 {
 					t.Fatalf("property memo holds %d entries after the first write, want 0", props)
 				}
-				prop, actual, ec := user.findProperty(2, name)
-				if !sameProp(prop, wantProp) || actual != wantName || ec != wantEC {
-					t.Fatalf("first read = (%+v, %q, %v), want the walk's (%+v, %q, %v)", prop, actual, ec, wantProp, wantName, wantEC)
-				}
-				if _, props := user.resolveCacheLenForTest(); props != 1 {
-					t.Fatalf("property memo holds %d entries after an unowned read, want 1", props)
+				// A writer files a key from its second resolution on.
+				for i, wantLen := range []int{0, 1} {
+					prop, actual, ec := user.findProperty(2, name)
+					if !sameProp(prop, wantProp) || actual != wantName || ec != wantEC {
+						t.Fatalf("read %d = (%+v, %q, %v), want the walk's (%+v, %q, %v)", i, prop, actual, ec, wantProp, wantName, wantEC)
+					}
+					if _, props := user.resolveCacheLenForTest(); props != wantLen {
+						t.Fatalf("property memo holds %d entries after unowned read %d, want %d", props, i, wantLen)
+					}
 				}
 				// With the store memo gone, a repeat read that walked or
 				// replayed would refill the scratch or miss.
@@ -575,7 +578,10 @@ func TestPropResolveWriterRepeatReadsUseTxnRecord(t *testing.T) {
 					writePath(tx)
 				})
 				writePath(user)
+				var prop Property
 				for i := 0; i < 2; i++ {
+					var actual string
+					var ec types.ErrorCode
 					prop, actual, ec = user.findProperty(2, name)
 					if !sameProp(prop, wantProp) || actual != wantName || ec != wantEC {
 						t.Fatalf("read %d after path write = (%+v, %q, %v), want (%+v, %q, %v)", i, prop, actual, ec, wantProp, wantName, wantEC)
@@ -600,6 +606,7 @@ func TestPropResolveWriterRecordRejectsOwnedStep(t *testing.T) {
 	tx := s.BeginSnapshot(0)
 	defer tx.Release()
 	writeW(t, tx, 1)
+	tx.findProperty(2, "p")
 	tx.findProperty(2, "p")
 	entry, ok := tx.propResolve[propResolveKey{objID: 2, name: "p"}]
 	if !ok {

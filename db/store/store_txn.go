@@ -138,6 +138,10 @@ type StoreTxn struct {
 	// a capped slice of it, so filing a walk appends instead of allocating. It
 	// is emptied whenever propResolve is dropped.
 	propSteps []propWalkStep
+	// propSeen is a bit per hashed propResolve key a writer has resolved:
+	// a writer files a resolution only when its bit was already set, so a
+	// key it reads once costs no entry (storePropResolve).
+	propSeen [16]uint64
 	// verbResolveGen moves on every write that can change a record verbResolve
 	// already holds: overwriting a key, dropping the map or replacing it. A
 	// record filed under a new key leaves it unchanged.
