@@ -192,16 +192,20 @@ reject the resulting append history with an anomaly witness:
 | `property-shapes` | validation of absent property lookup's fall-through | absent property/create pair |
 | `verb-scans` | validation of verb-list generations | verb enumeration/add pair |
 | `verb-memo` | validation of the dispatch shape clock after a memo hit | warmed dispatch/shadow pair |
+| `players-read` | validation of the numbered player set after `players()` | player promotion pair |
 
-The append workload also runs sixteen held definition pairs. Each row has exactly
-one transition from `{}` to its unique token: creation, deletion or rename of a
-definition; inherited override, clear or reparent; dispatch code replacement,
-shadow, deletion or reparent; and numeric verb selection after an earlier verb is
-deleted. Presence predicates normalize the actual lookup result, as the valid row
-does; property and dispatch reads return the actual stored list. The mutator reads
-a separate append ledger before changing the definition, while the observer reads
-the definition and stages an append to that ledger in one transaction. Each successful observer records
-`definition/NAME` in the manifest. The memo pairs check that the observer really
+The append workload also runs seventeen held definition and membership pairs.
+Each row has exactly one transition from `{}` to its unique token. The cases
+cover definition creation, deletion and renaming, inherited override, clearing
+and reparenting, and dispatch code replacement, shadowing, deletion and
+reparenting. The remaining cases cover numeric verb selection after an earlier
+verb is deleted and membership in `players()` across a promotion. Presence
+predicates normalize the actual lookup result as the valid row does. Property
+and dispatch reads return the actual stored list. The
+mutator reads a separate append ledger before changing the observed state,
+while the observer reads the state and stages an append to that ledger in one
+transaction. Each successful observer records `definition/NAME` in the
+manifest. The memo pairs check that the observer really
 hit the warmed dispatch memo before releasing their mutator. Other dispatch pairs
 stage a write first to exercise precise ancestry scan validation. The ledger is
 not the hot-renewal property, so renewal cannot mask a missing definition check.

@@ -18,7 +18,7 @@ FAULTS = ["property-reads", "scalar-reads", "verb-reads", "relationship-reads",
           "commit-exclusion", "valid-reads", "ring-reads", "map-key-metadata",
           "map-key-presence", "map-key-whole-read", "hot-map-carry",
           "hot-memo-guard", "property-scans", "property-shapes", "verb-scans",
-          "verb-memo"]
+          "verb-memo", "players-read"]
 
 
 def verdict(output, history):

@@ -67,7 +67,7 @@ func (tx *StoreTxn) validateReadsLocked() types.ErrorCode {
 }
 
 func (tx *StoreTxn) validatePlayerReadLocked(errCode *types.ErrorCode) {
-	if tx.readPlayers {
+	if tx.readPlayers && !isolationprobe.Fault("players-read") {
 		read := max(tx.readTS, tx.playersReadThrough)
 		if changed := tx.store.playersChangeTS.Load(); changed > read {
 			tx.noteConflict(errCode, types.E_INVARG, ReadConflict{Kind: ConflictPlayers, ObjID: types.ObjNothing, Read: read, Live: changed})
