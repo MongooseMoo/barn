@@ -555,31 +555,29 @@ func builtinRmatch(ctx *Execution, args []types.Value) types.Result {
 	if err != nil {
 		return types.Err(types.E_INVARG)
 	}
-	if !requiresSuffixScan && re.extended == nil && !isASCII(subject) {
-		// Non-ASCII subjects use the suffix scan, stepping by character.
-		re, err = cachedMOOPattern(pattern, caseSensitive, true)
-		if err != nil {
-			return types.Err(types.E_INVARG)
+	if re.extended == nil {
+		ascii := isASCII(subject)
+		scan := re
+		if !requiresSuffixScan {
+			scan = re.anchored
 		}
-		requiresSuffixScan = true
-	}
-
-	if requiresSuffixScan {
-		cv := types.CharViewOf(subject)
-		for k := cv.Len(); k >= 0; k-- {
-			i := cv.ByteOffset(k)
-			loc := re.FindStringSubmatchIndex(subject[i:])
+		// Patterns that see the start of each suffix as the start of the text
+		// scan every suffix, as do non-ASCII subjects (stepping by
+		// character). Otherwise the anchored match at the rightmost feasible
+		// start is what the greedy-prefix search finds, so try starts from
+		// the end until a budget runs out (unless the attempts left would
+		// cost less than that search), then run that search instead.
+		budget := -1
+		if !requiresSuffixScan && ascii {
+			budget = 4 + len(subject)/64
+		}
+		loc, finished := rmatchScan(subject, scan, ascii, budget)
+		if finished {
 			if loc == nil {
-				continue
-			}
-			for j, idx := range loc {
-				if idx >= 0 {
-					loc[j] += i
-				}
+				return types.Ok(types.NewList([]types.Value{}))
 			}
 			return types.Ok(buildMatchResult(subject, loc))
 		}
-		return types.Ok(types.NewList([]types.Value{}))
 	}
 
 	loc, err := re.find(subject)
@@ -599,6 +597,94 @@ func builtinRmatch(ctx *Execution, args []types.Value) types.Result {
 	loc = loc[:len(loc)-2]
 
 	return types.Ok(buildMatchResult(subject, loc))
+}
+
+// rmatchScan tries the anchored pattern re at each start in subject from the
+// end toward the beginning, stepping by byte when ascii and by character
+// otherwise, and returns the first match with offsets into subject. Starts
+// whose first byte cannot begin a match are skipped. A non-negative budget
+// (ASCII subjects only) is spent by rmatchAttemptCost before each attempt.
+// When it would go negative and the attempts left, priced by rmatchScanCost,
+// cost more than len(subject) units, the scan stops and reports finished
+// false; otherwise it finishes unbudgeted.
+//
+// On an ASCII subject a pattern whose matches span at most maxLen bytes is
+// tried on the next maxLen+1 bytes only: the match cannot reach further, and
+// the one byte past its longest reach is all an end-of-line or word-boundary
+// assertion there looks at, so the result is the same as on the whole suffix.
+//
+// The budget and costs are in units of about 34 ns, what an anchored attempt
+// spends per byte it walks; the greedy-prefix search costs at least 43 ns per
+// subject byte plus a fixed cost. A budget of 4 + len(subject)/64 therefore
+// and the one pricing pass (about 1 ns per byte) bound the work a fallback
+// throws away at about 136 ns plus 4% of that search.
+func rmatchScan(subject string, re *mooRegexp, ascii bool, budget int) (loc []int, finished bool) {
+	var cv types.CharView
+	k := len(subject)
+	if !ascii {
+		cv = types.CharViewOf(subject)
+		k = cv.Len()
+	}
+	for ; k >= 0; k-- {
+		i := k
+		if !ascii {
+			i = cv.ByteOffset(k)
+		}
+		if re.firstBytes != nil && (i == len(subject) || !re.firstBytes[subject[i]]) {
+			continue
+		}
+		if budget >= 0 {
+			budget -= rmatchAttemptCost(re, len(subject)-i)
+			if budget < 0 {
+				if rmatchScanCost(subject, re, i, len(subject)) > len(subject) {
+					return nil, false
+				}
+			}
+		}
+		end := len(subject)
+		if ascii && re.maxLen >= 0 {
+			end = min(end, i+re.maxLen+1)
+		}
+		loc := re.FindStringSubmatchIndex(subject[i:end])
+		if loc == nil {
+			continue
+		}
+		for j, idx := range loc {
+			if idx >= 0 {
+				loc[j] += i
+			}
+		}
+		return loc, true
+	}
+	return nil, true
+}
+
+// rmatchAttemptCost prices one anchored attempt of re on an ASCII suffix of
+// n bytes in rmatchScan's units: a fixed 2 (about 62 ns) plus, for a pattern
+// of bounded match length, the backtracker's at most progLen visits per byte
+// of its maxLen+1 byte window, or else every byte of the suffix walked and
+// the backtracker's visited bitset of progLen*(n+1) bits cleared.
+func rmatchAttemptCost(re *mooRegexp, n int) int {
+	if re.maxLen >= 0 {
+		return 2 + re.progLen*min(n, re.maxLen+1)/8
+	}
+	return 2 + n + n*re.progLen/8192
+}
+
+// rmatchScanCost sums rmatchAttemptCost over every start from from down to 0
+// that rmatchScan would try on the ASCII subject, stopping once the sum passes
+// limit.
+func rmatchScanCost(subject string, re *mooRegexp, from, limit int) int {
+	if re.firstBytes == nil {
+		return limit + 1
+	}
+	total := 0
+	for i := from; i >= 0 && total <= limit; i-- {
+		if re.firstBytes[subject[i]] {
+			total += rmatchAttemptCost(re, len(subject)-i)
+		}
+	}
+	return total
 }
 
 func isASCII(s string) bool {

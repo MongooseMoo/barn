@@ -1,0 +1,199 @@
+{
+  "db": "C:\\Users\\Q\\code\\moo-conformance-tests\\src\\moo_conformance\\_db\\Test.db",
+  "db_sha256": "1a3f23ebb549e02ccf5341668425118fcdc935b977096add87bc2a8ef29d408e",
+  "barn_sha256": "712bd8625de34b09d3563827943e1217d8e50eabe1b9228cc8d983657da311bd",
+  "git_head": "6820f211",
+  "repeats": 5,
+  "rows": [
+    {
+      "name": "rmatch_long_end_1k",
+      "code": "l = \"\"; for j in [1..230]; l = l + \"The quick brown fox jumps over the lazy dog. \"; endfor; n = 0; for i in [1..1000]; m = rmatch(l + tostr(i), \"dog\"); if (m) n = n + m[1]; endif; endfor; return n;",
+      "toast_ms_median": 1.5103469995665364,
+      "toast_ms_min": 1.3860060007573338,
+      "barn_ms_median": 22.352062000000174,
+      "barn_ms_min": 21.94752099999997,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 10346000}"
+      ],
+      "barn_value": [
+        "{1, 10346000}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 14.799289174219652
+    },
+    {
+      "name": "rmatch_long_start_1k",
+      "code": "l = \"\"; for j in [1..230]; l = l + \"The quick brown fox jumps over the lazy dog. \"; endfor; n = 0; for i in [1..1000]; m = rmatch(\"needle\" + l + tostr(i), \"needle\"); if (m) n = n + m[1]; endif; endfor; return n;",
+      "toast_ms_median": 10.524291001274833,
+      "toast_ms_min": 10.17616099852603,
+      "barn_ms_median": 70.25862800000004,
+      "barn_ms_min": 66.7930160000001,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1000}"
+      ],
+      "barn_value": [
+        "{1, 1000}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 6.675853793047859
+    },
+    {
+      "name": "rmatch_long_none_1k",
+      "code": "l = \"\"; for j in [1..230]; l = l + \"The quick brown fox jumps over the lazy dog. \"; endfor; n = 0; for i in [1..1000]; if (rmatch(l + tostr(i), \"zzz\")) n = n + 1; endif; endfor; return n;",
+      "toast_ms_median": 9.345421000034548,
+      "toast_ms_min": 9.273502999349148,
+      "barn_ms_median": 61.80602700000004,
+      "barn_ms_min": 59.077084999999975,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 0}"
+      ],
+      "barn_value": [
+        "{1, 0}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 6.613509118505368
+    },
+    {
+      "name": "rmatch_short_extended_10k",
+      "code": "n = 0; for i in [1..10000]; s = \"The quick brown fox \" + tostr(i) + \" jumps over\"; m = rmatch(s, \"%<fox%>\"); if (m) n = n + m[1]; endif; endfor; return n;",
+      "toast_ms_median": 10.855072001504595,
+      "toast_ms_min": 10.424764001072617,
+      "barn_ms_median": 64.0598699999999,
+      "barn_ms_min": 59.28894299999998,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 170000}"
+      ],
+      "barn_value": [
+        "{1, 170000}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 5.901376793366338
+    },
+    {
+      "name": "rmatch_short_class_10k",
+      "code": "n = 0; for i in [1..10000]; s = \"The quick brown fox \" + tostr(i) + \" jumps over\"; m = rmatch(s, \"[0-9]+\"); if (m) n = n + m[1] + m[2]; endif; endfor; return n;",
+      "toast_ms_median": 10.702460998800234,
+      "toast_ms_min": 10.498255000129575,
+      "barn_ms_median": 33.286869999999965,
+      "barn_ms_min": 30.446421999999973,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 477788}"
+      ],
+      "barn_value": [
+        "{1, 477788}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 3.110207082626275
+    },
+    {
+      "name": "rmatch_short_word_10k",
+      "code": "n = 0; for i in [1..10000]; s = \"The quick brown fox \" + tostr(i) + \" jumps over\"; m = rmatch(s, \"%bfox%b\"); if (m) n = n + m[1]; endif; endfor; return n;",
+      "toast_ms_median": 10.708633000831469,
+      "toast_ms_min": 10.540056999161607,
+      "barn_ms_median": 26.25560199999999,
+      "barn_ms_min": 23.702942999999976,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 170000}"
+      ],
+      "barn_value": [
+        "{1, 170000}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.4518163987841755
+    },
+    {
+      "name": "rmatch_short_bol_10k",
+      "code": "n = 0; for i in [1..10000]; s = \"The quick brown fox \" + tostr(i) + \" jumps over\"; m = rmatch(s, \"^The\"); if (m) n = n + m[1]; endif; endfor; return n;",
+      "toast_ms_median": 10.641683998983353,
+      "toast_ms_min": 10.027352000179235,
+      "barn_ms_median": 24.140614999999976,
+      "barn_ms_min": 21.980542000000103,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 10000}"
+      ],
+      "barn_value": [
+        "{1, 10000}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.2684957570912867
+    },
+    {
+      "name": "rmatch_short_literal_10k",
+      "code": "n = 0; for i in [1..10000]; s = \"The quick brown fox \" + tostr(i) + \" jumps over\"; m = rmatch(s, \"o\"); if (m) n = n + m[1]; endif; endfor; return n;",
+      "toast_ms_median": 10.477705998710007,
+      "toast_ms_min": 10.310162000678247,
+      "barn_ms_median": 23.476480000000024,
+      "barn_ms_min": 21.502467999999997,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 318894}"
+      ],
+      "barn_value": [
+        "{1, 318894}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.2406125923833327
+    },
+    {
+      "name": "rmatch_short_capture_10k",
+      "code": "n = 0; for i in [1..10000]; s = \"The quick brown fox \" + tostr(i) + \" jumps over\"; m = rmatch(s, \"%(o%)%(v%)\"); if (m) n = n + m[3][1][1] + m[3][2][2]; endif; endfor; return n;",
+      "toast_ms_median": 12.511537999671418,
+      "toast_ms_min": 12.010046000796137,
+      "barn_ms_median": 25.02407800000006,
+      "barn_ms_min": 22.31326399999989,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 647788}"
+      ],
+      "barn_value": [
+        "{1, 647788}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.000080086129879
+    },
+    {
+      "name": "rmatch_short_none_10k",
+      "code": "n = 0; for i in [1..10000]; s = \"The quick brown fox \" + tostr(i) + \" jumps over\"; if (rmatch(s, \"zzz\")) n = n + 1; endif; endfor; return n;",
+      "toast_ms_median": 6.168144000184839,
+      "toast_ms_min": 5.512784000529791,
+      "barn_ms_median": 8.500375999999976,
+      "barn_ms_min": 7.729817999999944,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 0}"
+      ],
+      "barn_value": [
+        "{1, 0}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.3781092010409044
+    }
+  ]
+}
