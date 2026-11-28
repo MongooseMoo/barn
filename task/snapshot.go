@@ -333,7 +333,7 @@ func (t *State) PersistenceSnapshotLocked() Snapshot {
 		ReadingPlayer:       t.ReadingPlayer,
 		IsExecSuspended:     t.IsExecSuspended,
 		ExecCommandName:     t.ExecCommandName,
-		IsHTTPReadSuspended: t.IsHTTPReadSuspended,
+		IsHTTPReadSuspended: t.IsHTTPReadSuspended && !t.wokenUnrun,
 	}
 	if t.Status == TaskSuspended && !t.WakeTime.IsZero() {
 		snapshot.StartTime = t.WakeTime

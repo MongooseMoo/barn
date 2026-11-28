@@ -83,7 +83,7 @@ type State struct {
 	WakeErrorAsValue    bool        // Return an error-typed wake value instead of raising it
 	IsExecSuspended     bool        // True if suspended by exec() (can't resume, only kill)
 	ExecCommandName     string      // Toast-style executable label while suspended by exec()
-	IsHTTPReadSuspended bool        // True while suspended by read_http()
+	IsHTTPReadSuspended bool        // True until an HTTP read has woken and the slice has handed off
 	HTTPReadConnection  types.ObjID // Connection read_http() waits on; meaningful only while IsHTTPReadSuspended
 	ReadingPlayer       types.ObjID // Player this task is read()ing from (ObjNothing = not reading)
 
@@ -481,6 +481,9 @@ func (t *State) SetExecutionActive(active bool) {
 	defer t.Mu.Unlock()
 	t.setExecutionActiveLocked(active)
 	if !active {
+		if t.Status != TaskSuspended {
+			t.IsHTTPReadSuspended = false
+		}
 		t.readier = nil
 		t.notifyScheduleLocked()
 	}
@@ -1036,7 +1039,12 @@ func (t *State) resumeLocked(value types.Value) bool {
 	t.wokenUnrun = true
 	t.notifyScheduleLocked()
 	t.WakeValue = value
-	t.IsHTTPReadSuspended = false
+	// If input arrived during the slice that suspended it, the task row
+	// still needs the HTTP connection and non-resumable status at commit.
+	// Releasing the physical execution after publication clears the marker.
+	if !t.executionActive {
+		t.IsHTTPReadSuspended = false
+	}
 	// An indefinitely-suspended task carries the far-future
 	// IndefiniteSuspendStartTime sentinel so it sorts last in queued_tasks().
 	// Once explicitly resumed it must become runnable now, but the runtime's
