@@ -205,6 +205,10 @@ the definition and stages an append to that ledger in one transaction. Each succ
 hit the warmed dispatch memo before releasing their mutator. Other dispatch pairs
 stage a write first to exercise precise ancestry scan validation. The ledger is
 not the hot-renewal property, so renewal cannot mask a missing definition check.
+The absent-property and inherited-override observers also read their property
+three times after staging the ledger write and require a writer-local property
+memo hit on each attempt before releasing the mutator. Those hits appear as
+`property_writer_memo` in the manifest.
 
 The hot-renewal pairs retain one reader publication. A reader observes a map entry
 or a warmed missing verb, waits for a writer to publish that dependency together

@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/MongooseMoo/barn/internal/isolationprobe"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -174,6 +175,8 @@ func (tx *StoreTxn) findPropertyFrom(objID types.ObjID, root *Object, name strin
 			// as it always has.
 			if len(tx.owned) == 0 {
 				tx.replayPropSteps(entry.key, entry.steps)
+			} else {
+				isolationprobe.Note("property_writer_memo")
 			}
 			return entry.prop, entry.name, entry.ec
 		}
