@@ -180,17 +180,10 @@ func (tx *StoreTxn) publishTaskRowsLocked() []PublishedTaskRow {
 	return published
 }
 
-// commitTaskRowsOnly commits a transaction whose only writes are task rows. It
-// validates only the task-row reads: the rest of the transaction wrote
-// nothing, so, like a read-only transaction, it is serialized at its snapshot.
-// A transaction that read external state is the exception: that read was made
-// after the snapshot, so the transaction is serialized here instead and every
-// read it made is validated (store_external_reads.go). So is one whose snapshot
-// may include half of an exclusive holder's attempt (StoreTxn.overlapsHold): its
-// snapshot is not a consistent point to serialize at, and the shared gate below
-// waits for that holder's commit before the validation.
-// It still takes the shared commit gate, so an attempt holding the gate
-// exclusively cannot lose to it.
+// commitTaskRowsOnly commits a transaction that publishes no object writes.
+// Task-row writes are visible to other transactions, so validate both kinds
+// of reads and hold the commit locks through task-row publication.
+// A transaction without writes reaches this path only if mustValidateReads.
 func (tx *StoreTxn) commitTaskRowsOnly() (published []PublishedTaskRow, errCode types.ErrorCode) {
 	if !tx.gateExempt {
 		grant, err := tx.acquireSharedCommitGate()
@@ -204,14 +197,11 @@ func (tx *StoreTxn) commitTaskRowsOnly() (published []PublishedTaskRow, errCode 
 	tx.validationFail = false
 	tx.conflicts = tx.conflicts[:0]
 	s := tx.store
-	errCode = types.E_NONE
-	if tx.mustValidateReads() {
-		s.mu.RLock()
-		defer s.mu.RUnlock()
-		s.commitMu.Lock()
-		defer s.commitMu.Unlock()
-		errCode = tx.validateReadsLocked()
-	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	s.commitMu.Lock()
+	defer s.commitMu.Unlock()
+	errCode = tx.validateReadsLocked()
 	s.tasks.mu.Lock()
 	defer s.tasks.mu.Unlock()
 	tx.validateTaskReadsLocked(&errCode)
