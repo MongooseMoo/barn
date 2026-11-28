@@ -1,6 +1,7 @@
 package builtins
 
 import (
+	"context"
 	"testing"
 
 	dbstore "github.com/MongooseMoo/barn/db/store"
@@ -270,6 +271,89 @@ func TestCoarseBuiltinPermissionRevokedBeforeBoundaryRetries(t *testing.T) {
 				t.Error("aborted call marked the task live-mutated")
 			}
 			tc.check(t, store)
+		})
+	}
+}
+
+func TestCoarseBuiltinRefusesBoundaryConflictWithoutRetry(t *testing.T) {
+	ctx, store, _ := coarseValidationContext(t)
+	addTxnObject(t, store, 3, 0, dbstore.FlagWrite)
+	ctx.StoreTxn.Release()
+	ctx.StoreTxn = store.BeginSnapshot(0)
+	defer func() { ctx.StoreTxn.Release() }()
+	created, errCode := ctx.StoreTxn.CreateObject(nil, 1)
+	if errCode != types.E_NONE {
+		t.Fatalf("stage create: %v", errCode)
+	}
+
+	// A standalone hook validates under the gate but cannot ask the runtime
+	// to rerun. It keeps its failed transaction and returns false.
+	ctx.BeforeIrreversibleEffect = func(string) bool {
+		if errCode := store.DirectTxn().SetObjectFlag(3, dbstore.FlagWrite, false); errCode != types.E_NONE {
+			t.Fatalf("revoke write permission: %v", errCode)
+		}
+		grant, err := store.AcquireExclusive(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { grant.Release() })
+		ctx.StoreTxn.BindExclusiveGrant(grant)
+		next, published, errCode := ctx.StoreTxn.CommitAndRenewCarryingReads()
+		if errCode != types.E_INVARG || published || next != ctx.StoreTxn || !next.ValidationFailed() {
+			t.Fatalf("boundary = error %v, published %v, same transaction %v, want failed validation", errCode, published, next == ctx.StoreTxn)
+		}
+		return false
+	}
+
+	result := builtinAddVerb(ctx, []types.Value{types.NewObj(3), verbInfoArg(1, "x"), verbArgsArg("none", "none", "none")})
+	if result.Flow != types.FlowException || result.Error != types.E_INVARG {
+		t.Fatalf("add_verb returned %+v, want stale transaction error", result)
+	}
+	if ctx.LiveStoreMutated || store.DirectTxn().Valid(created) {
+		t.Fatal("failed coarse boundary published the staged create")
+	}
+	if _, err := store.DirectTxn().FindVerbOnObject(3, "x"); err == nil {
+		t.Fatal("failed coarse boundary published the verb")
+	}
+}
+
+func TestCoarsePreflightFailuresRetainReadDependencies(t *testing.T) {
+	for _, name := range []string{"missing_object", "missing_verb_index"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, store, crossings := coarseValidationContext(t)
+			ctx.StoreTxn.Release()
+			ctx.StoreTxn = store.BeginSnapshot(0)
+			defer func() { ctx.StoreTxn.Release() }()
+			ctx.IsWizard = true
+			ctx.Programmer = 0
+			target := store.NextID()
+			if name == "missing_object" {
+				if result := builtinRenumber(ctx, []types.Value{types.NewObj(target)}); result.Error != types.E_INVARG {
+					t.Fatalf("missing object: %+v", result)
+				}
+				addTxnObject(t, store, target, 0)
+			} else {
+				args := []types.Value{types.NewObj(0), types.NewInt(2), verbArgsArg("none", "none", "none")}
+				if result := builtinSetVerbArgs(ctx, args); result.Error != types.E_VERBNF {
+					t.Fatalf("missing numeric verb: %+v", result)
+				}
+				verb := dbstore.NewVerb([]string{"another"}, 0, dbstore.VerbRead, dbstore.VerbArgs{This: "none", Prep: "none", That: "none"}, nil)
+				if _, errCode := store.AddVerb(0, verb); errCode != types.E_NONE {
+					t.Fatalf("add second verb: %v", errCode)
+				}
+			}
+			if *crossings != 0 {
+				t.Fatalf("failed preflight crossed the boundary %d times", *crossings)
+			}
+			if errCode := ctx.StoreTxn.SetObjectFlag(1, dbstore.FlagWrite, true); errCode != types.E_NONE {
+				t.Fatalf("stage dependent write: %v", errCode)
+			}
+			if errCode := ctx.StoreTxn.Commit(); errCode != types.E_INVARG || !ctx.StoreTxn.ValidationFailed() {
+				t.Fatalf("commit = %v, validation failed = %v, want stale preflight rejection", errCode, ctx.StoreTxn.ValidationFailed())
+			}
+			if written, errCode := store.DirectTxn().HasObjectFlag(1, dbstore.FlagWrite); errCode != types.E_NONE || written {
+				t.Fatalf("dependent flag committed: %v, %v", written, errCode)
+			}
 		})
 	}
 }

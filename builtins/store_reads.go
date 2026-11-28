@@ -59,6 +59,12 @@ func beforeCoarse(ctx *Execution, builtin string) (res types.Result, ok bool) {
 	if !beginIrreversible(ctx, builtin) {
 		return abortedAttempt(), false
 	}
+	// Standalone hooks and tasks that cannot retry keep their transaction
+	// when validation under the gate fails. Its preflight reads cannot
+	// authorize a live mutation or a flush after that failure.
+	if readTxn(ctx).ValidationFailed() {
+		return types.Err(types.E_INVARG), false
+	}
 	if errCode := flushStagedBeforeCoarse(ctx); errCode != types.E_NONE {
 		return types.Err(errCode), false
 	}

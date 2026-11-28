@@ -26,8 +26,9 @@ func (tx *StoreTxn) ObjectExists(objID types.ObjID) types.ErrorCode {
 // it again.
 func (tx *StoreTxn) existingObject(objID types.ObjID) (*Object, types.ErrorCode) {
 	obj := tx.object(objID)
-	if validLiveObject(obj) {
-		tx.markExistenceRead(objID, obj)
+	exists := validLiveObject(obj)
+	tx.markExistenceRead(objID, obj, exists)
+	if exists {
 		return obj, types.E_NONE
 	}
 	if obj != nil && obj.recycled {
@@ -38,18 +39,34 @@ func (tx *StoreTxn) existingObject(objID types.ObjID) (*Object, types.ErrorCode)
 
 func (tx *StoreTxn) Valid(objID types.ObjID) bool {
 	obj := tx.object(objID)
-	if !validLiveObject(obj) {
-		return false
-	}
-	tx.markExistenceRead(objID, obj)
-	return true
+	exists := validLiveObject(obj)
+	tx.markExistenceRead(objID, obj, exists)
+	return exists
 }
 
-// markExistenceRead records that a result depends on live obj staying live; the
-// scalar read fails validation if a concurrent commit recycles it.
-func (tx *StoreTxn) markExistenceRead(objID types.ObjID, obj *Object) {
-	if !isolationprobe.Fault("valid-reads") {
+// An absent object has no published version. Treat its read as possibly made
+// during an overlapping exclusive hold, where the object may reappear before
+// the hold ends.
+const absentObjectRead = ^uint64(0)
+
+// markExistenceRead records that validity depends on the same object image or
+// on there still being no valid object at this id.
+func (tx *StoreTxn) markExistenceRead(objID types.ObjID, obj *Object, exists bool) {
+	if isolationprobe.Fault("valid-reads") {
+		return
+	}
+	if exists {
 		tx.markObjectScalarRead(objID, obj)
+		return
+	}
+	if tx.live() || objID < 0 {
+		return
+	}
+	if _, recycledHere := tx.recycleWrites[objID]; recycledHere {
+		return
+	}
+	if _, read := tx.scalarReads[objID]; !read {
+		lazySet(&tx.scalarReads, objID, absentObjectRead)
 	}
 }
 

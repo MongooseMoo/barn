@@ -96,6 +96,12 @@ func (tx *StoreTxn) validateObjectReadsLocked(first *types.ErrorCode, kind Confl
 			continue // reads of this txn's own new object are always consistent
 		}
 		live := tx.store.liveObjectLocked(objID)
+		if version == absentObjectRead && kind == ConflictScalar {
+			if validLiveObject(live) {
+				tx.noteConflict(first, types.E_INVARG, ReadConflict{Kind: kind, ObjID: objID, Live: live.scalarVersion})
+			}
+			continue
+		}
 		if !validLiveObject(live) {
 			tx.noteConflict(first, types.E_INVIND, ReadConflict{Kind: kind, ObjID: objID, Read: version, Missing: true})
 			continue

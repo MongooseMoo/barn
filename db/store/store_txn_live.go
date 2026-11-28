@@ -45,6 +45,11 @@ func (tx *StoreTxn) AdoptLiveObject(objID types.ObjID) types.ErrorCode {
 		return types.E_INVIND
 	}
 	tx.objects[objID] = cloneObjectForReadTxn(live)
+	// A coarse create, recreate, or renumber can fill an id this task observed
+	// as absent. Carry that dependency against the image it just installed.
+	if tx.scalarReads[objID] == absentObjectRead {
+		tx.scalarReads[objID] = live.scalarVersion
+	}
 	// An anonymous identity is not a numbered id, so it moves neither
 	// max_object() nor the numbered high-water mark; mirror that here.
 	if !live.anonymous && objID > tx.maxObjID {
