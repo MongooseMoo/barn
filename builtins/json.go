@@ -72,13 +72,22 @@ type jsonGenerator struct {
 }
 
 func (g *jsonGenerator) token(t jsontext.Token) types.ErrorCode {
+	var extraTabBytes int64
+	if t.Kind() == '"' {
+		text := t.String()
+		tabs := int64(strings.Count(text, "\t"))
+		// A tab takes six normalized bytes, five more than its input byte.
+		// Other escapes can only increase the token's minimum width.
+		minimumSize := g.enc.OutputOffset() + g.extraTabBytes + int64(len(text)) + 2 + 5*tabs
+		if g.maxBytes > 0 && minimumSize > g.maxBytes {
+			return types.E_QUOTA
+		}
+		extraTabBytes = 4 * tabs
+	}
 	if err := g.enc.WriteToken(t); err != nil {
 		return types.E_INVARG
 	}
-	if t.Kind() == '"' {
-		// The normalizer expands each encoded \t from two to six bytes.
-		g.extraTabBytes += 4 * int64(strings.Count(t.String(), "\t"))
-	}
+	g.extraTabBytes += extraTabBytes
 	return g.checkSize()
 }
 
@@ -109,7 +118,11 @@ func (g *jsonGenerator) write(v types.Value) types.ErrorCode {
 		return g.checkSize()
 
 	case types.TYPE_STR:
-		return g.token(jsontext.String(g.stringText(v.Str())))
+		text, code := g.stringText(v.Str())
+		if code != types.E_NONE {
+			return code
+		}
+		return g.token(jsontext.String(text))
 
 	case types.TYPE_BOOL:
 		return g.token(jsontext.Bool(v.Bool()))
@@ -183,7 +196,7 @@ func (g *jsonGenerator) memberName(key types.Value) (string, types.ErrorCode) {
 		return "", types.E_INVARG
 	}
 	if key.Type() == types.TYPE_STR {
-		return g.stringText(key.Str()), types.E_NONE
+		return g.stringText(key.Str())
 	}
 	if !g.embeddedTypes {
 		return key.String(), types.E_NONE
@@ -204,14 +217,25 @@ func (g *jsonGenerator) memberName(key types.Value) (string, types.ErrorCode) {
 	}
 }
 
-func (g *jsonGenerator) stringText(s string) string {
-	s = decodeBinaryEscapes(s, g.disableBinaryEscapes)
+func (g *jsonGenerator) stringText(s string) (string, types.ErrorCode) {
+	limit := int64(-1)
+	if g.maxBytes > 0 {
+		// Even an unescaped JSON string needs its two enclosing quotes.
+		limit = g.maxBytes - g.enc.OutputOffset() - g.extraTabBytes - 2
+		if limit < 0 {
+			return "", types.E_QUOTA
+		}
+	}
+	s, ok := decodeBinaryEscapes(s, g.disableBinaryEscapes, limit)
+	if !ok {
+		return "", types.E_QUOTA
+	}
 	if g.embeddedTypes {
 		if _, tag := splitEmbeddedType(s); tag != "" {
 			s += "|str"
 		}
 	}
-	return s
+	return s, types.E_NONE
 }
 
 // formatJSONFloat formats a float with a decimal point for whole numbers
@@ -491,10 +515,13 @@ func normalizeJSONEscapes(s string) string {
 // Only decodes control characters (0x00-0x1F) so JSON can escape them as \uXXXX
 // Other escapes (~20-~7F, ~80-~FF) stay as literal text
 // A backslash before a tilde is removed in either mode, leaving a literal tilde.
-func decodeBinaryEscapes(s string, disabled bool) string {
+func decodeBinaryEscapes(s string, disabled bool, limit int64) (string, bool) {
 	var result strings.Builder
 	i := 0
 	for i < len(s) {
+		if limit >= 0 && int64(result.Len()) == limit {
+			return "", false
+		}
 		if i+1 < len(s) && s[i] == '\\' && s[i+1] == '~' {
 			result.WriteByte('~')
 			i += 2
@@ -518,7 +545,7 @@ func decodeBinaryEscapes(s string, disabled bool) string {
 		result.WriteByte(s[i])
 		i++
 	}
-	return result.String()
+	return result.String(), true
 }
 
 // cStrtol is C's strtol(s, &end, 10) on a 64-bit long: optional leading

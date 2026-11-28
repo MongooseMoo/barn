@@ -1,11 +1,26 @@
 package builtins
 
 import (
+	"bytes"
+	"encoding/json/jsontext"
 	"testing"
 
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
+
+func TestJSONOverQuotaStringDoesNotGrowEncoderOutput(t *testing.T) {
+	for _, text := range []string{"abcd", "\t"} {
+		var output bytes.Buffer
+		g := jsonGenerator{enc: jsontext.NewEncoder(&output), maxBytes: 4}
+		if code := g.write(types.NewStr(text)); code != types.E_QUOTA {
+			t.Fatalf("generate %q returned %s, want E_QUOTA", text, code)
+		}
+		if output.Len() != 0 {
+			t.Errorf("generate %q wrote %d bytes before refusing the token", text, output.Len())
+		}
+	}
+}
 
 func TestJSONEscapedBackslashRoundTrip(t *testing.T) {
 	for _, mode := range []string{"common-subset", "embedded-types"} {
