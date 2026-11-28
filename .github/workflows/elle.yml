@@ -117,6 +117,7 @@ jobs:
           echo "seeds: $ELLE_SEEDS; rounds: $ELLE_ROUNDS"
           python3 -m unittest discover -s scripts -p 'test_check_elle.py' -v
           go test -tags elle ./engine -run '^TestElleRecorder' -count=1
+          go test -tags elle ./db/store -run '^TestVerbDispatchAfterPublicationClockSwap$' -count=1 -v
           read -r -a seeds <<< "$ELLE_SEEDS"
           python3 scripts/check_elle.py --jar "$ELLE_JAR" --java "$JAVA_HOME/bin/java" --output elle-evidence --seeds "${seeds[@]}" --rounds "$ELLE_ROUNDS"
       - name: Archive raw evidence
