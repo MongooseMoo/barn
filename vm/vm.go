@@ -1664,6 +1664,7 @@ restartUnwind:
 						vm.handlerTick = vm.chargeTicks(1)
 					}
 					if vm.handlerTick == ticksOK {
+						vm.releaseLocal(frame.Locals[handler.VarIndex])
 						frame.Locals[handler.VarIndex] = exceptionValue
 					}
 				}
