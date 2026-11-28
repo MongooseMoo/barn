@@ -1,6 +1,37 @@
 package compiler
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/MongooseMoo/barn/bytecode"
+)
+
+func TestCompileMOOExceptHandlerCount(t *testing.T) {
+	const maxHandlers = 255
+	source := []string{"try", "x = 1;"}
+	for range maxHandlers {
+		source = append(source, "except (E_TYPE)", "x = 2;")
+	}
+	compiler := New(nil)
+	program, diagnostics := compiler.CompileMOO(append(source, "endtry"))
+	if program == nil || len(diagnostics) != 0 {
+		t.Fatalf("%d handlers: expected a program, diagnostics = %v", maxHandlers, diagnostics)
+	}
+	if err := bytecode.VerifyProgram(program); err != nil {
+		t.Fatalf("%d handlers: invalid bytecode: %v", maxHandlers, err)
+	}
+	if len(program.Code) < 2 || program.Code[0] != byte(bytecode.OP_TRY_EXCEPT_LOCAL_WIDE) || program.Code[1] != maxHandlers {
+		t.Fatalf("%d handlers: expected TRY_EXCEPT with a full count operand", maxHandlers)
+	}
+
+	program, diagnostics = compiler.CompileMOO(append(source, "except (E_TYPE)", "x = 2;", "endtry"))
+	if program != nil {
+		t.Fatalf("%d handlers: compiler returned %d bytes of bytecode", maxHandlers+1, len(program.Code))
+	}
+	if len(diagnostics) != 1 || diagnostics[0].Stage != BytecodeStage || diagnostics[0].Message != "too many EXCEPT clauses: 256 exceeds the limit of 255" {
+		t.Fatalf("%d handlers: unexpected compile diagnostics: %v", maxHandlers+1, diagnostics)
+	}
+}
 
 func TestCompileMOOOwnsCompleteSourceCompilation(t *testing.T) {
 	source := []string{"x = 1;", "return x;"}

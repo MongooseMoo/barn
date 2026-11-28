@@ -444,6 +444,11 @@ func (c *lowerer) prepareExceptCodes(owner ir.Node, clause int, isAny bool, code
 }
 
 func (c *lowerer) compileTry(n *ir.TryStmt) error {
+	numHandlers := len(n.Handlers)
+	if numHandlers > math.MaxUint8 {
+		return fmt.Errorf("too many EXCEPT clauses: %d exceeds the limit of %d", numHandlers, math.MaxUint8)
+	}
+
 	finallyIPPatch := -1
 	if n.Finalizer != nil {
 		c.emit(bytecode.OP_TRY_FINALLY_WIDE)
@@ -452,12 +457,11 @@ func (c *lowerer) compileTry(n *ir.TryStmt) error {
 		c.handlerDepth++
 	}
 
-	if len(n.Handlers) == 0 {
+	if numHandlers == 0 {
 		if err := c.compileBlock(n.Body); err != nil {
 			return err
 		}
 	} else {
-		numHandlers := len(n.Handlers)
 		clauseCodes := make([][]byte, numHandlers)
 		for i, handler := range n.Handlers {
 			if c.lines != nil {
