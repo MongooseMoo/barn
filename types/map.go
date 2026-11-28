@@ -774,31 +774,69 @@ func mapValue(m *goMap) Value {
 	return Value{tag: TYPE_MAP, ref: unsafe.Pointer(m)}
 }
 
+// emptyMap is the payload of every map NewEmptyMap and NewMap build with no
+// pairs. A map is immutable once built; the only lazily written state is the
+// lookup tree, which is resolved here so readers of the shared payload never
+// write to it, and finalizableResolved, which a known finalizable never reads.
+var emptyMap = func() *goMap {
+	m := &goMap{finalizable: finalizableNone, byteSize: listVarOverhead}
+	m.toastRoot()
+	return m
+}()
+
+// newMapFusesSize reports, for each flat map size, whether NewMap stores the
+// header and entries in one allocation. The allocator rounds each object up
+// to a size class and gives objects over 512 bytes a malloc header, so at the
+// sizes marked false one fused object takes more bytes than a header plus a
+// separate entry array. Loaded databases hold hundreds of thousands of these
+// maps, so NewMap keeps whichever layout is smaller.
+// TestNewMapLayoutIsTheSmaller measures both layouts at every size.
+var newMapFusesSize = [mapFlatLimit + 1]bool{
+	1: true, 2: true, 4: true, 5: true, 6: true, 7: true, 14: true, 16: true,
+}
+
 // NewMap creates a map value from key-value pairs (later duplicates win).
 func NewMap(pairs [][2]Value) Value {
-	m := &goMap{byteSize: listVarOverhead}
+	if len(pairs) == 0 {
+		return mapValue(emptyMap)
+	}
 	if len(pairs) <= mapFlatLimit {
-		if len(pairs) > 0 {
-			m.flat = make([]flatEntry, 0, len(pairs))
-		}
-		for _, p := range pairs {
-			entry := newFlatEntry(p[0], p[1])
-			found := -1
-			for i := range m.flat {
-				if m.flat[i].hash == entry.hash && mapKeyMatches(m.flat[i].key, p[0]) {
-					found = i
+		// Find each pair's slot first, so the map is allocated once at its
+		// exact size. A repeated key keeps its first slot and takes the later
+		// pair.
+		var hashes [mapFlatLimit]uint64
+		var slots, firsts [mapFlatLimit]uint8
+		n := 0
+		for i, p := range pairs {
+			hashes[i] = flatKeyHash(p[0])
+			slot := n
+			for s := range n {
+				f := firsts[s]
+				if hashes[f] == hashes[i] && mapKeyMatches(pairs[f][0], p[0]) {
+					slot = s
 					break
 				}
 			}
-			if found >= 0 {
-				m.byteSize -= ValueBytes(m.flat[found].key) + ValueBytes(m.flat[found].val)
-				m.flat[found] = entry
-			} else {
-				m.flat = append(m.flat, entry)
+			if slot == n {
+				firsts[n] = uint8(i)
+				n++
 			}
-			m.byteSize += ValueBytes(p[0]) + ValueBytes(p[1])
+			slots[i] = uint8(slot)
 		}
-		m.count = len(m.flat)
+		var m *goMap
+		if newMapFusesSize[n] {
+			m = newFlatMap(n)
+		} else {
+			m = &goMap{flat: make([]flatEntry, n), count: n}
+		}
+		for i, p := range pairs {
+			m.flat[slots[i]] = flatEntry{hash: hashes[i], mapEntry: mapEntry{key: p[0], val: p[1]}}
+		}
+		bytes := listVarOverhead
+		for i := range m.flat {
+			bytes += ValueBytes(m.flat[i].key) + ValueBytes(m.flat[i].val)
+		}
+		m.byteSize = bytes
 		return mapValue(m)
 	}
 	// A larger map is kept flat with a sorted hash index, unless a key
@@ -813,6 +851,7 @@ func NewMap(pairs [][2]Value) Value {
 	if bulk, ok := newBulkIndex(flat); ok {
 		return mapValue(&goMap{flat: flat, bulk: bulk, count: len(flat), byteSize: bytes})
 	}
+	m := &goMap{byteSize: listVarOverhead}
 	builder := mapBuilder{blockSize: min(32, len(pairs))}
 	for _, p := range pairs {
 		hash := keyHash(p[0])
@@ -831,7 +870,7 @@ func NewMap(pairs [][2]Value) Value {
 
 // NewEmptyMap creates an empty map value.
 func NewEmptyMap() Value {
-	return mapValue(&goMap{finalizable: finalizableNone, byteSize: listVarOverhead})
+	return mapValue(emptyMap)
 }
 
 // ---- Value-level map API (map-typed accessors are Map-prefixed to avoid

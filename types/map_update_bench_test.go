@@ -10,7 +10,7 @@ import (
 var mapBenchmarkResult Value
 
 func BenchmarkMapBulkConstructor(b *testing.B) {
-	for _, size := range []int{1, 2, 4, 8, 16, 2000} {
+	for _, size := range []int{0, 1, 2, 4, 8, 16, 2000} {
 		pairs := make([][2]Value, size)
 		for i := range pairs {
 			pairs[i] = [2]Value{NewInt(int64(i)), NewInt(int64(i))}
@@ -21,6 +21,30 @@ func BenchmarkMapBulkConstructor(b *testing.B) {
 				mapBenchmarkResult = NewMap(pairs)
 			}
 		})
+	}
+}
+
+// BenchmarkMapBulkConstructorDuplicates builds small maps whose pairs repeat
+// keys, so the constructor keeps fewer entries than it was given.
+func BenchmarkMapBulkConstructorDuplicates(b *testing.B) {
+	for _, size := range []int{2, 8, 16} {
+		pairs := make([][2]Value, size)
+		for i := range pairs {
+			pairs[i] = [2]Value{NewInt(int64(i / 2)), NewInt(int64(i))}
+		}
+		b.Run(fmt.Sprint(size), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				mapBenchmarkResult = NewMap(pairs)
+			}
+		})
+	}
+}
+
+func BenchmarkNewEmptyMap(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		mapBenchmarkResult = NewEmptyMap()
 	}
 }
 
