@@ -6,10 +6,10 @@ Fix #1235: once a transaction owns any object, `resolveCacheActive()` turns off
 `sync.Map` memo and a two-pass `replayPropMemo`. Open a PR against master, not merged.
 
 ## State
-Issue claims checked against origin/master (below). Benchmarks added to
-`db/store/resolve_bench_test.go`: `BenchmarkTxnFindPropertyMemoHit`,
-`...MemoHitWriting`, `...MemoHitWritingMissing`, `BenchmarkTxnPopulatePropertyMemoWriting`.
-Measuring baseline next.
+Two commits on `perf/1235-writer-prop-memo`, rebased on origin/master; PR opened (Refs #1235,
+see Next step for what remains). Benchmarks in `db/store/resolve_bench_test.go`:
+`BenchmarkTxnFindPropertyMemoHit`, `...MemoHitWriting`, `...MemoHitWritingMissing`,
+`BenchmarkTxnPopulatePropertyMemoWriting`, `BenchmarkTxnInterleavedPropertyMemoWriting`.
 
 ## Claims checked (origin/master)
 - `resolveCacheActive()` (`store_resolve_cache.go:249`) is `!tx.live() && len(tx.owned) == 0`;
@@ -101,8 +101,49 @@ already pays. Real-workload harness decides next.
   `TestRenewalAccountsForEveryTxnField` needed `propSeen: fresh`; the writer tests now read
   twice before expecting an entry.
 
+- Local tests: `go test -race ./db/store` ok; `go test ./builtins` ok. `go test ./vm` fails
+  `TestProfileSeparatesTasksWithTheSameStack` and `TestSplicedCallsAndOneCodeTryDoNotAllocate`
+  identically on unchanged origin/master in `barn-perf-1235-base` (0.01 allocs/iter, profile
+  sample counts), so they are local Windows failures, not this diff. `go test -race ./engine`
+  hit the 10-minute default timeout (CI does not run engine under -race); `go test ./engine`
+  without -race: ok (60 s).
+- Real-workload harness rerun: base = origin/master, head = branch tip, script
+  `harness1235b.sh` in the session scratchpad (same knobs as the first run), output `harness2/`.
+  Load 82-100% on every run. Surprise: all three head 1p runs had conflicts=0 and no hot-read
+  renewals, against 42-98 conflicts on every base run and on both runs of the first commit
+  alone. Bisect runs (`one1235.sh`, `harness3/`): first commit alone 98 and 14 conflicts;
+  tip without the lazy filing (clear() only) 0 conflicts once, then 78 conflicts on the next
+  run. Tip again: 79 and 66 conflicts; base 49. So the zero was run-state variance (all the
+  zero runs fell in one window), not this change.
+
+## Final measurements
+Microbenchmarks, origin/master vs tip, 6 alternating runs each, benchstat, load 94% before /
+70% after:
+
+| benchmark | master | branch | |
+|---|---|---|---|
+| FindPropertyMemoHit (reader) | 163 ns, 0 B | 171 ns, 0 B | ~ (p=0.13) |
+| FindPropertyMemoHitWriting | 760 ns, 0 B | 150 ns, 0 B | -80% |
+| FindPropertyMemoHitWritingMissing | 384 ns, 0 B | 145 ns, 0 B | -62% |
+| PopulatePropertyMemoWriting | 105 us, 15.1 KiB, 26 allocs | 101 us, 18.5 KiB, 35 allocs | time ~ |
+| InterleavedPropertyMemoWriting | 288 us, 7.9 KiB, 27 allocs | 228 us, 24.4 KiB, 43 allocs | -21% time |
+
+Real workload (`harness2/`, medians of 3, load 82-100% on every run, so goodput is noisy):
+
+| players | build | goodput | p99 | allocs/op | bytes/op |
+|---|---|---|---|---|---|
+| 1 | master | 40/s | 276 ms | 42885 | 5.73 MB |
+| 1 | branch | 38/s | 234 ms | 32967 | 5.00 MB |
+| 16 | master | 147/s | 688 ms | 26943 | 3.14 MB |
+| 16 | branch | 203/s | 558 ms | 28262 | 3.48 MB |
+
+Remaining allocation: a writer that re-reads keys now allocates per-transaction memo storage
+(map + step slab) once, as a reader already does; populate's extra 3.4 KiB is the few keys whose
+`propSeen` bits collide. Removing it would mean sharing memo storage across transactions
+(e.g. pooling on Release), and Release documents that a txn may never be released (finalizer
+backstop), so a pooled map could be shared by a txn still in use: a design change, not made.
+
 ## Next step
-Committed on `perf/1235-writer-prop-memo`. Real-workload harness running from detached worktrees
-`C:/Users/Q/code/barn-perf-1235-base` (origin/master) and `C:/Users/Q/code/barn-perf-1235-head`
-(branch commit), script in the session scratchpad (`harness1235.sh`), 1p and 16p, 3 runs each,
-alternating, under `C:/Users/Q/code/.barn-bench-lock`. Then push, open the PR, watch CI.
+PR open against master. CI (including the Elle isolation workflow the issue's acceptance gate
+names) runs there. Remaining: the per-transaction memo storage allocation above, and a clean
+real-workload measurement on an idle machine (every run here was at 82-100% load).
