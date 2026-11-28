@@ -237,6 +237,11 @@ type Store struct {
 	// dir) preserves that invariant and avoids the id collisions that crash
 	// Toast's loader.
 	anonObjects map[types.ObjID]*Object
+	// dirAnonymous counts directory slots whose current image has the anonymous
+	// flag. Only Add of an anonymous object (test fixtures) puts one there, so it
+	// is zero in production and the anonymous scans skip the directory walk.
+	// publishLocked maintains it.
+	dirAnonymous atomic.Int64
 
 	// MVCC commit observability counters. Bumped lock-free, mirroring the
 	// anonCreations pattern. commitAttempts/Successes/Conflicts are bumped inside
@@ -415,7 +420,15 @@ func (s *Store) slotFor(id types.ObjID) *objectSlot {
 // Callers hold store.mu.Lock, or store.mu.RLock plus commitMu (a shared-lock
 // commit).
 func (s *Store) publishLocked(id types.ObjID, obj *Object) {
-	s.slotFor(id).ptr.Store(obj)
+	prev := s.slotFor(id).ptr.Swap(obj)
+	wasAnonymous := prev != nil && prev.anonymous
+	if isAnonymous := obj != nil && obj.anonymous; isAnonymous != wasAnonymous {
+		if isAnonymous {
+			s.dirAnonymous.Add(1)
+		} else {
+			s.dirAnonymous.Add(-1)
+		}
+	}
 }
 
 func (s *Store) bumpClock() uint64 {
