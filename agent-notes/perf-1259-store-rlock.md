@@ -6,7 +6,7 @@ read is immutable or transaction-local: `renewAtStaleHotRead`, the WAIF
 property read/write paths, and `writesTouchAnon`. PR against master, not merged.
 
 ## State
-- Worktree created on branch perf/1259-store-rlock from origin/master.
+- Fix committed on perf/1259-store-rlock, PR #1318 (Fixes #1259), not merged.
 
 ## Claims checked against origin/master
 1. `renewAtStaleHotRead` (`db/store/store_hot_read.go`): confirmed. It takes
@@ -79,11 +79,34 @@ read still renews; WAIF cached write/replace/absent-name/properties results
 and isolation until commit; non-WAIF value still E_INVARG; anon-range id not
 in anonObjects still answers false; live anon still true.
 
+## Local test runs
+- `go test -race ./db/store`: ok. `go test ./builtins`: ok.
+- First `go test -race ./engine` hit the default 10 min timeout (602 s, load
+  ~96%); rerun with `-timeout 60m`: ok (829 s).
+- `go test ./vm`: `TestProfileSeparatesTasksWithTheSameStack` and
+  `TestSplicedCallsAndOneCodeTryDoNotAllocate` fail on Windows with identical
+  output on unchanged origin/master (detached worktree) and on the branch:
+  pre-existing on this machine, not from this change. CI (Linux) is the gate.
+
 ## Decisions and why
 - Keep semantics exact on every path; only skip the lock where the result is
   provably independent of shared state.
+- writesTouchAnon keeps the locked membership scan for anonymous-range ids
+  rather than the issue's pure id-range test, which would route an
+  anonymous-range id absent from anonObjects to the exclusive path.
+
+## Real workload (TestMongooseRealWorkload, 1p/16p)
+Detached worktrees at master and the branch, engine.test.exe built in each,
+`files/` copied in, DB `C:/Users/Q/code/barn/mongoose.db.new`, bench lock
+held. Six paired runs (1-3 base first, 4-6 branch first), load 73-100%.
+Medians: 1p master 39/s, branch 41/s; 16p master 165.5/s, branch 151/s.
+Same-binary 16p spread 92-206/s; paired 16p deltas -46, -60, -18, +17, +179,
+-12, so the sign is not consistent and this load cannot resolve an effect.
+failed=0, uncaught=0 everywhere. Full table in the PR body.
 
 ## Surprises
+- Runs 1-3 alone looked like a 16p drop on the branch; runs 4-6 in reverse
+  order went the other way. Don't trust a 3-run harness result at this load.
 
 ## Next step
-Write benchmarks, record baseline, implement.
+PR #1318 open (Fixes #1259). Watch CI to green.
