@@ -225,6 +225,11 @@ func builtinExec(ctx *Execution, args []types.Value) types.Result {
 	if ctx.Context != nil {
 		limit = ctx.MaxStringConcat
 	}
+	if ctx.Session != nil {
+		if effective := ctx.Session.maxStringConcatFor(ctx.Context); effective > 0 {
+			limit = effective
+		}
+	}
 
 	// Every check that can fail without starting a process has passed. Only
 	// now does exec cross the irreversible-effect boundary, so a failing exec

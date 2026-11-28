@@ -120,12 +120,25 @@ func TestBuiltinExecRejectsInvalidInputWithEnvironmentArgument(t *testing.T) {
 
 func TestBuiltinExecOutputQuota(t *testing.T) {
 	program := installExecTestBinary(t)
-	for _, stream := range []string{"stdout", "stderr"} {
-		t.Run(stream, func(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		staged bool
+	}{
+		{name: "stdout_cached"},
+		{name: "stderr_staged", staged: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			ctx, taskValue := sqliteAsyncCtx()
-			ctx.MaxStringConcat = 2
+			snapshot := defaultServerOptionsSnapshot()
+			snapshot.MaxStringConcat = 2
+			if tc.staged {
+				deferServerOptions(ctx, &snapshot)
+			} else {
+				ctx.Session.applyServerOptionsSnapshot(&snapshot)
+			}
+			ctx.MaxStringConcat = 3
 			env := []types.Value{types.NewStr("BARN_EXEC_INPUT_HELPER=1")}
-			if stream == "stderr" {
+			if tc.staged {
 				env = append(env, types.NewStr("BARN_EXEC_OUTPUT_STDERR=1"))
 			}
 			result := admitTestBuiltin("exec", ctx, []types.Value{
