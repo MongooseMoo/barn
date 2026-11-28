@@ -62,5 +62,28 @@ The before numbers are inflated by the 100% load (the issue measured 351 us at 5
 - The first `git worktree add -b` created the branch but not the worktree (the
   command printed only an upstream hint); re-ran `worktree add` on the existing branch.
 
+## Package tests
+- `go build ./...`, `go vet ./db/store ./vm ./engine`: clean. `go test ./db/store ./engine`
+  and `go test -race ./db/store`: pass.
+- `go test ./vm` fails `TestProfileSeparatesTasksWithTheSameStack` and
+  `TestSplicedCallsAndOneCodeTryDoNotAllocate` on this Windows workstation; both fail
+  identically on an unmodified origin/master worktree, so they are not this change.
+
+## Real-workload harness, first round (12:05-12:12, CPU 100% before and after every run)
+Detached worktrees at origin/master and at the branch commit, fixture
+`mongoose.db.new` sha256 abf324f0...d72, players 1,16.
+
+| run | base 1p | head 1p | base 16p | head 16p |
+|---|---|---|---|---|
+| 1 | 33/s | 12/s | 159/s | 25/s (failed=1) |
+| 2 | 18/s | 40/s | 63/s | 90/s (failed=1) |
+| 3 | 42/s | 46/s | 150/s | 186/s |
+
+Under full load the spread (12-46/s at 1p) swamps any difference. Head runs 1 and 2
+each had one 16p command exceed the 10 s completion deadline: both were player #330's
+`look`, still running in `#1:forbids` called from `can_be_seen_by` (VM code this change
+does not touch). The base runs' 16p max latencies were 8.2 s, 8.7 s and 9.0 s, so
+master is just under the same deadline at this load. To be rerun on a quieter machine.
+
 ## Next step
-Run package tests, then the real-workload harness under the bench lock.
+Rerun the harness under the bench lock with lower load, then open the PR.
