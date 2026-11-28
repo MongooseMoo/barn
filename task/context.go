@@ -1,6 +1,7 @@
 package task
 
 import (
+	"context"
 	"log/slog"
 
 	"github.com/MongooseMoo/barn/config"
@@ -17,6 +18,7 @@ import (
 // - Current object and verb (for 'this', 'caller', etc.)
 type Context struct {
 	CommandDiagnostic *metrics.Command // process-local, not part of MOO task-local state
+	SliceContext      context.Context  // cancels waits in the current scheduled slice
 	// Admission is borrowed only by synchronous nested VMs, never by forked work.
 	Admission            *admission.Scope
 	TicksRemaining       int64       // Infinite loop protection

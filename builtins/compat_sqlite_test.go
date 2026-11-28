@@ -266,6 +266,45 @@ func TestSqliteLimitWaitsForActiveOperation(t *testing.T) {
 	}
 }
 
+func TestSqliteLimitWaitStopsOnSliceCancellation(t *testing.T) {
+	ctx := sqliteWizardCtx()
+	defer sqliteCloseAllHandles(ctx)
+	id := sqliteMustResult(t, builtinSqliteOpen(ctx, []types.Value{types.NewStr(":memory:")}))
+	handle, code := getSQLiteHandle(ctx, id)
+	if code != types.E_NONE {
+		t.Fatal(code)
+	}
+	category := types.NewStr("LIMIT_LENGTH")
+	get := []types.Value{id, category, types.NewInt(-1)}
+	set := []types.Value{id, category, types.NewInt(3)}
+	prior := sqliteMustInt(t, sqliteMustResult(t, builtinSqliteLimit(ctx, get)))
+	synctest.Test(t, func(t *testing.T) {
+		if !beginSQLiteOperation(handle) {
+			t.Fatal("could not occupy the SQLite operation slot")
+		}
+		defer endSQLiteOperation(handle)
+		var cancel context.CancelFunc
+		ctx.SliceContext, cancel = context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan types.Result, 1)
+		go func() { done <- builtinSqliteLimit(ctx, set) }()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		select {
+		case result := <-done:
+			if !result.IsError() || result.Error != types.E_INTRPT {
+				t.Fatalf("cancelled limit setter = %+v, want E_INTRPT", result)
+			}
+		default:
+			t.Fatal("cancelled limit setter still waits for the active operation")
+		}
+		if got := sqliteMustInt(t, sqliteMustResult(t, builtinSqliteLimit(ctx, get))); got != prior {
+			t.Fatalf("cancelled limit setter changed limit to %d, want %d", got, prior)
+		}
+	})
+}
+
 func TestSqliteOpenInfoAndHandles(t *testing.T) {
 	resetSQLiteTestState(t)
 	t.Cleanup(func() { resetSQLiteTestState(t) })

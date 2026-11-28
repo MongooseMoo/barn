@@ -593,8 +593,27 @@ func builtinSqliteLimit(ctx *Execution, args []types.Value) types.Result {
 	handle.mu.Lock()
 	defer handle.mu.Unlock()
 	newLimit := args[2].Int()
-	for newLimit >= 0 && handle.activeOps > 0 && !handle.closed {
-		handle.cond.Wait()
+	if newLimit >= 0 {
+		slice := ctx.SliceContext
+		if slice != nil && handle.activeOps > 0 && !handle.closed {
+			// The scheduler joins this task before session shutdown interrupts
+			// SQLite. Wake the setter when the task's slice is cancelled.
+			stop := context.AfterFunc(slice, func() {
+				handle.mu.Lock()
+				handle.cond.Broadcast()
+				handle.mu.Unlock()
+			})
+			defer stop()
+		}
+		for !handle.closed {
+			if slice != nil && slice.Err() != nil {
+				return types.Err(types.E_INTRPT)
+			}
+			if handle.activeOps == 0 {
+				break
+			}
+			handle.cond.Wait()
+		}
 	}
 	if handle.closed {
 		return types.Err(types.E_INVARG)
