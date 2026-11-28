@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"math"
-	"runtime"
 	"sync/atomic"
 	"time"
 
@@ -122,8 +121,8 @@ type StoreTxn struct {
 	maxObjID      types.ObjID
 	highWaterID   types.ObjID
 	// released guards the readTS deregistration (history GC) so the floor
-	// registration is removed exactly once whether by the runtime's explicit
-	// Release or the runtime-finalizer backstop. See store_history_gc.go.
+	// registration is removed exactly once however many times Release is
+	// called. See store_history_gc.go.
 	released atomic.Bool
 
 	// Ancestry-walk scratch and the per-transaction verb/property resolution
@@ -209,8 +208,9 @@ func (s *Store) BeginSnapshot(readTS uint64) *StoreTxn {
 	}
 	// The timestamp is registered before returning, with the current-clock sample
 	// (when requested) serialized against history-floor scans. The matching
-	// deregistration is StoreTxn.Release (called by the runtime), with a finalizer
-	// backstop so a dropped-without-Release txn cannot leak its registration forever.
+	// deregistration is StoreTxn.Release, which every holder calls when it is done
+	// with the transaction. There is no finalizer backstop: a runtime finalizer
+	// takes a process-wide runtime lock on every begin and release (issue #1260).
 	tx := &StoreTxn{
 		readTS:  readTS,
 		store:   s,
@@ -231,7 +231,6 @@ func (s *Store) BeginSnapshot(readTS uint64) *StoreTxn {
 	if tx.sampleReadClocks {
 		tx.diag = &txnConflictDiag{definer: types.ObjNothing}
 	}
-	runtime.SetFinalizer(tx, finalizeStoreTxnRelease)
 	return tx
 }
 

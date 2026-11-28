@@ -342,7 +342,7 @@ retryAttempt:
 	ctx.Store = s.store
 	// Release any txn left on this context from a previous attempt/run before
 	// beginning a fresh one, so its readTS deregisters from the history-GC floor
-	// promptly (the runtime finalizer is only a backstop).
+	// promptly.
 	ctx.StoreTxn.Release()
 	ctx.StoreTxn = s.store.BeginSnapshot(0)
 	ctx.StoreTxn.SetConflictLabel(t.This, t.VerbName)
