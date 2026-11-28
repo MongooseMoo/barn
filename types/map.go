@@ -305,7 +305,11 @@ func (m *goMap) flatFind(k Value) int {
 	if len(m.flat) == 0 {
 		return -1
 	}
-	hash := flatKeyHash(k)
+	return m.flatFindHash(k, flatKeyHash(k))
+}
+
+// flatFindHash is flatFind for a key whose flatKeyHash is already known.
+func (m *goMap) flatFindHash(k Value, hash uint64) int {
 	if m.bulk != nil {
 		return m.bulk.find(m.flat, k, hash)
 	}
@@ -741,15 +745,154 @@ func (m *goMap) pairsList() [][2]Value {
 	return pairs
 }
 
+// equal is MOO map ==. Toast walks both lookup trees in step; their orders
+// agree key for key because toastMapCompare is 0 exactly when mapKeyMatches
+// holds, so pairing each entry with its match in the other map gives the same
+// answer without building either tree. Matching keys are Equal except a NaN
+// float key, which is never Equal to anything.
 func (m *goMap) equal(other *goMap) bool {
-	if m.count != other.count {
-		return false
+	return m.count == other.count && m.allMatched(other, equalMapEntries)
+}
+
+func equalMapEntries(key, val, otherKey, otherVal Value, found bool) bool {
+	return found && key.Equal(otherKey) && val.Equal(otherVal)
+}
+
+// MapEntriesAll reports whether visit returns true for every entry of one of
+// the maps a and b, given with the entry of the other map under the same map
+// key (found is false when the other map has no such key). a and b must have
+// the same length. Which map supplies the first pair of arguments and the
+// order of the entries are unspecified, so visit must not depend on them.
+func MapEntriesAll(a, b Value, visit func(key, val, otherKey, otherVal Value, found bool) bool) bool {
+	return a.goMap().allMatched(b.goMap(), visit)
+}
+
+func (m *goMap) allMatched(other *goMap, visit func(key, val, otherKey, otherVal Value, found bool) bool) bool {
+	// Walk an indexed map when there is one: its entries carry the keyHash a
+	// lookup in another indexed map needs, and a flat lookup needs only
+	// flatKeyHash, which does not allocate.
+	if m.index == nil && other.index != nil {
+		m, other = other, m
 	}
-	left := m.pairsList()
-	right := other.pairsList()
-	for i := range left {
-		if !left[i][0].Equal(right[i][0]) || !left[i][1].Equal(right[i][1]) {
+	if m.index != nil {
+		if other.index != nil {
+			return indexPairMatched(m.index, other.index, 0, visit)
+		}
+		return other.indexMatched(m.index, visit)
+	}
+	for i := range m.flat {
+		e := &m.flat[i]
+		j := i
+		// Maps built from the same pairs in the same order line up.
+		if j >= len(other.flat) || other.flat[j].hash != e.hash || !mapKeyMatches(other.flat[j].key, e.key) {
+			j = other.flatFindHash(e.key, e.hash)
+		}
+		if j < 0 {
+			if !visit(e.key, e.val, None, None, false) {
+				return false
+			}
+			continue
+		}
+		o := &other.flat[j]
+		if !visit(e.key, e.val, o.key, o.val, true) {
 			return false
+		}
+	}
+	return true
+}
+
+// indexPairMatched applies allMatched's visit to every entry under n, paired
+// with its match under o, the node at the same depth and trie position in the
+// other map's index. Both tries place a key by the same hash bits, so the walk
+// descends them together and never hashes a key; a subtree the two maps share
+// pairs each entry with itself.
+func indexPairMatched(n, o *mapIndex, depth uint, visit func(key, val, otherKey, otherVal Value, found bool) bool) bool {
+	switch {
+	case n == nil:
+		return true
+	case n == o:
+		return indexSelfMatched(n, visit)
+	case n.entries != nil:
+		for i := range n.entries {
+			e := &n.entries[i]
+			var match indexedMapEntry
+			found := false
+			switch {
+			case o == nil:
+			case o.entries != nil:
+				match, found = mapIndexLeafGet(o, e.hash)
+			default:
+				match, found = mapIndexGet(o, e.hash, maphash.Comparable(mapIndexSeed, e.hash)>>(4*depth))
+			}
+			if !visit(e.entry.key, e.entry.val, match.key, match.val, found) {
+				return false
+			}
+		}
+		return true
+	case o == nil || o.entries != nil:
+		// n's keys below here would all sit in o's single leaf, if anywhere.
+		for _, child := range n.children {
+			if !indexPairMatched(child, o, depth+1, visit) {
+				return false
+			}
+		}
+		return true
+	default:
+		for i, child := range n.children {
+			if !indexPairMatched(child, o.children[i], depth+1, visit) {
+				return false
+			}
+		}
+		return true
+	}
+}
+
+func indexSelfMatched(n *mapIndex, visit func(key, val, otherKey, otherVal Value, found bool) bool) bool {
+	if n == nil {
+		return true
+	}
+	for i := range n.entries {
+		e := &n.entries[i].entry
+		if !visit(e.key, e.val, e.key, e.val, true) {
+			return false
+		}
+	}
+	if n.children != nil {
+		for _, child := range n.children {
+			if !indexSelfMatched(child, visit) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// indexMatched applies allMatched's visit to every entry under n, a node of
+// another map's index, paired with m's entry for the same key.
+func (m *goMap) indexMatched(n *mapIndex, visit func(key, val, otherKey, otherVal Value, found bool) bool) bool {
+	if n == nil {
+		return true
+	}
+	for i := range n.entries {
+		e := &n.entries[i]
+		var match mapEntry
+		found := false
+		if m.index != nil {
+			var o indexedMapEntry
+			o, found = mapIndexGet(m.index, e.hash, maphash.Comparable(mapIndexSeed, e.hash))
+			match = o.mapEntry
+		} else if j := m.flatFind(e.entry.key); j >= 0 {
+			match, found = m.flat[j].mapEntry, true
+		}
+		if !visit(e.entry.key, e.entry.val, match.key, match.val, found) {
+			return false
+		}
+	}
+	if n.children != nil {
+		for _, child := range n.children {
+			if !m.indexMatched(child, visit) {
+				return false
+			}
 		}
 	}
 	return true

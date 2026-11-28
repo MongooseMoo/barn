@@ -301,18 +301,24 @@ func strictEqual(a, b types.Value) bool {
 		if a.Len() != b.Len() {
 			return false
 		}
-		aPairs := a.Pairs()
-		bPairs := b.Pairs()
-		// Compare in sorted order
-		sortPairs(aPairs)
-		sortPairs(bPairs)
-		for i, ap := range aPairs {
-			bp := bPairs[i]
-			if !strictEqual(ap[0], bp[0]) || !strictEqual(ap[1], bp[1]) {
-				return false
+		// Pair each entry with the other map's entry for the same map key.
+		// A key is strictEqual only to its own map-key match, except that
+		// BoolIntEqual makes true/false equal to the ints 1/0. When such a
+		// key fails to pair, the sorted comparison below decides as before.
+		sorted := false
+		if types.MapEntriesAll(a, b, func(key, val, otherKey, otherVal types.Value, found bool) bool {
+			if found && strictEqual(key, otherKey) && strictEqual(val, otherVal) {
+				return true
 			}
+			sorted = boolIntMapKey(key)
+			return false
+		}) {
+			return true
 		}
-		return true
+		if !sorted {
+			return false
+		}
+		return sortedPairsStrictEqual(a, b)
 	}
 
 	// For lists, recursively check with strictEqual
@@ -335,6 +341,28 @@ func strictEqual(a, b types.Value) bool {
 
 	// For other types, use standard Equal
 	return a.Equal(b)
+}
+
+// boolIntMapKey reports whether k is a map key BoolIntEqual can match to a
+// key of another type: a bool, or the int 0 or 1.
+func boolIntMapKey(k types.Value) bool {
+	return k.Type() == types.TYPE_BOOL || k.Type() == types.TYPE_INT && (k.Int() == 0 || k.Int() == 1)
+}
+
+// sortedPairsStrictEqual compares two maps of equal length pair by pair in
+// comparePairKeys order.
+func sortedPairsStrictEqual(a, b types.Value) bool {
+	aPairs := a.Pairs()
+	bPairs := b.Pairs()
+	sortPairs(aPairs)
+	sortPairs(bPairs)
+	for i, ap := range aPairs {
+		bp := bPairs[i]
+		if !strictEqual(ap[0], bp[0]) || !strictEqual(ap[1], bp[1]) {
+			return false
+		}
+	}
+	return true
 }
 
 // sortPairs sorts key-value pairs by key for consistent comparison
