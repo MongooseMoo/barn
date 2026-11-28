@@ -64,11 +64,13 @@ func (vm *VM) executeIndex() error {
 // included, raises E_TYPE before the index is checked, so x[i][j] = v on a
 // string x is E_TYPE whatever i is.
 func (vm *VM) executePushRef() error {
-	switch vm.Peek(1).Type() {
+	switch collectionType := vm.Peek(1).Type(); collectionType {
 	case types.TYPE_LIST, types.TYPE_MAP, types.TYPE_WAIF:
 		return vm.executeIndex()
 	default:
-		return newMooErrorf(types.E_TYPE, "cannot assign into an element of %s", vm.Peek(1).Type().String())
+		vm.Pop() // index
+		vm.Pop() // collection
+		return newMooErrorf(types.E_TYPE, "cannot assign into an element of %s", collectionType.String())
 	}
 }
 
