@@ -3,8 +3,86 @@ package builtins
 import (
 	"testing"
 
+	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
+
+func TestJSONEscapedBackslashRoundTrip(t *testing.T) {
+	for _, mode := range []string{"common-subset", "embedded-types"} {
+		for _, text := range []string{`\t`, `\uabcd`, `\\t`, `\u0009`, "\\\t"} {
+			t.Run(mode+"/"+text, func(t *testing.T) {
+				ctx := newTestExecution()
+				mode := types.NewStr(mode)
+				value := types.NewStr(text)
+				for _, input := range []types.Value{value, types.NewMap([][2]types.Value{{value, value}})} {
+					encoded := admitTestBuiltin("generate_json", ctx, []types.Value{input, mode})
+					if !encoded.IsNormal() {
+						t.Fatalf("generate_json: %+v", encoded)
+					}
+					decoded := admitTestBuiltin("parse_json", ctx, []types.Value{encoded.Val, mode})
+					if !decoded.IsNormal() || decoded.Val.String() != input.String() {
+						t.Fatalf("round trip via %q: %+v, want %v", encoded.Val.Str(), decoded, input)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestJSONTaskValueQuotas(t *testing.T) {
+	const encodedTabSize = len(`"\u0009"`)
+	const encodedCollectionSize = len(`{"\u0009":[1.5,"\u0009"]}`)
+	listSize := ValueBytes(types.NewList([]types.Value{types.NewInt(1)}))
+	mapSize := ValueBytes(types.NewMap([][2]types.Value{{types.NewStr("k"), types.NewInt(1)}}))
+	tab := types.NewStr("\t")
+	list := types.NewList([]types.Value{types.NewFloat(1.5), tab})
+	collection := types.NewMap([][2]types.Value{{tab, list}})
+	for _, tc := range []struct {
+		name, builtin, mode              string
+		input                            types.Value
+		stringLimit, listLimit, mapLimit int
+	}{
+		{"generate scalar", "generate_json", "", tab, encodedTabSize, 0, 0},
+		{"generate collection", "generate_json", "embedded-types", collection, encodedCollectionSize, 0, 0},
+		{"parse string", "parse_json", "", types.NewStr(`"\u0000"`), 3, 0, 0},
+		{"parse typed string", "parse_json", "embedded-types", types.NewStr(`"\u0000|str"`), 3, 0, 0},
+		{"parse nested key", "parse_json", "", types.NewStr(`[{"ab":1}]`), 2, 0, 0},
+		{"parse nested list", "parse_json", "", types.NewStr(`{"k":[1]}`), 0, listSize, 0},
+		{"parse nested map", "parse_json", "", types.NewStr(`[{"k":1}]`), 0, 0, mapSize},
+		{"parse typed key", "parse_json", "embedded-types", types.NewStr(`{"12|int":1}`), 0, 0, ValueBytes(types.NewMap([][2]types.Value{{types.NewInt(12), types.NewInt(1)}}))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := newTestExecution()
+			limits := &task.PendingServerOptions{
+				MaxStringConcat:    tc.stringLimit,
+				MaxListValueBytes:  tc.listLimit,
+				MaxMapValueBytes:   tc.mapLimit,
+				MaxConcatCatchable: true,
+			}
+			ctx.PendingEffects = []task.PendingEffect{{Kind: task.PendingEffectServerOptions, ServerOptions: limits}}
+			args := []types.Value{tc.input}
+			if tc.mode != "" {
+				args = append(args, types.NewStr(tc.mode))
+			}
+			if result := admitTestBuiltin(tc.builtin, ctx, args); !result.IsNormal() {
+				t.Fatalf("at quota: %+v", result)
+			}
+			switch {
+			case tc.stringLimit > 0:
+				limits.MaxStringConcat--
+			case tc.listLimit > 0:
+				limits.MaxListValueBytes--
+			case tc.mapLimit > 0:
+				limits.MaxMapValueBytes--
+			}
+			assertQuota(t, tc.builtin, admitTestBuiltin(tc.builtin, ctx, args))
+			limits.MaxConcatCatchable = false
+			if result := admitTestBuiltin(tc.builtin, ctx, args); result.Reason != types.ExceptionReasonSecondsBudget {
+				t.Fatalf("noncatchable quota: %+v, want task abort", result)
+			}
+		})
+	}
+}
 
 func TestGenerateJsonModeAndBinaryEscapes(t *testing.T) {
 	ctx := newTestExecution()

@@ -43,8 +43,14 @@ func builtinGenerateJson(ctx *Execution, args []types.Value) types.Result {
 		jsontext.EscapeForJS(true),
 		jsontext.AllowInvalidUTF8(true),
 		jsontext.AllowDuplicateNames(true))
-	g := jsonGenerator{enc: enc, embeddedTypes: embeddedTypes, disableBinaryEscapes: disableBinaryEscapes}
+	g := jsonGenerator{
+		enc: enc, embeddedTypes: embeddedTypes, disableBinaryEscapes: disableBinaryEscapes,
+		maxBytes: int64(ctx.Session.maxStringConcatFor(ctx.Context)),
+	}
 	if code := g.write(value); code != types.E_NONE {
+		if code == types.E_QUOTA {
+			return ctx.spaceResult()
+		}
 		return types.Err(code)
 	}
 
@@ -61,11 +67,28 @@ type jsonGenerator struct {
 	enc                  *jsontext.Encoder
 	embeddedTypes        bool
 	disableBinaryEscapes bool
+	maxBytes             int64
+	extraTabBytes        int64
 }
 
 func (g *jsonGenerator) token(t jsontext.Token) types.ErrorCode {
 	if err := g.enc.WriteToken(t); err != nil {
 		return types.E_INVARG
+	}
+	if t.Kind() == '"' {
+		// The normalizer expands each encoded \t from two to six bytes.
+		g.extraTabBytes += 4 * int64(strings.Count(t.String(), "\t"))
+	}
+	return g.checkSize()
+}
+
+func (g *jsonGenerator) checkSize() types.ErrorCode {
+	size := g.enc.OutputOffset() + g.extraTabBytes
+	if g.enc.StackDepth() == 0 {
+		size-- // The encoder's trailing newline is discarded.
+	}
+	if g.maxBytes > 0 && size > g.maxBytes {
+		return types.E_QUOTA
 	}
 	return types.E_NONE
 }
@@ -83,7 +106,7 @@ func (g *jsonGenerator) write(v types.Value) types.ErrorCode {
 		if err := g.enc.WriteValue(jsontext.Value(s)); err != nil {
 			return types.E_INVARG
 		}
-		return types.E_NONE
+		return g.checkSize()
 
 	case types.TYPE_STR:
 		return g.token(jsontext.String(g.stringText(v.Str())))
@@ -237,81 +260,112 @@ func builtinParseJson(ctx *Execution, args []types.Value) types.Result {
 	// parse_json("12abc") returns 12. Invalid UTF-8 becomes U+FFFD. The
 	// decoder rejects an object that repeats a member name.
 	decoder := jsontext.NewDecoder(strings.NewReader(strVal.Str()), jsontext.AllowInvalidUTF8(true))
-	value, ok := decodeJSONToMOO(decoder, embeddedTypes)
-	if !ok {
-		return types.Err(types.E_INVARG)
+	parser := jsonParser{
+		decoder: decoder, embeddedTypes: embeddedTypes,
+		stringLimit: ctx.Session.maxStringConcatFor(ctx.Context),
+		listLimit:   ctx.Session.ListValueLimitForTask(ctx.Context),
+		mapLimit:    ctx.Session.MapValueLimitForTask(ctx.Context),
 	}
-	return types.Ok(value)
+	result := parser.read()
+	if result.Error == types.E_QUOTA {
+		return ctx.spaceResult()
+	}
+	return result
 }
 
-// decodeJSONToMOO reads the next JSON value as a MOO value.
-// embeddedTypes: when true, parse type-annotated strings (|int, |float, |str, |obj, |err).
-// It reports false on malformed JSON, on a number too large for a float, and
-// when an object has two member names that become the same MOO key (an exact
-// repeat, names that differ only in case, or equal embedded values); Toast
-// rejects such a document.
-func decodeJSONToMOO(decoder *jsontext.Decoder, embeddedTypes bool) (types.Value, bool) {
+type jsonParser struct {
+	decoder                          *jsontext.Decoder
+	embeddedTypes                    bool
+	stringLimit, listLimit, mapLimit int
+}
+
+// read consumes the next JSON value and checks its size as it is constructed.
+func (p *jsonParser) read() types.Result {
+	decoder := p.decoder
 	token, err := decoder.ReadToken()
 	if err != nil {
-		return types.None, false
+		return types.Err(types.E_INVARG)
 	}
 	switch token.Kind() {
 	case 'n':
 		// MOO has no null; ToastStunt maps JSON null to the error value E_NONE.
-		return types.NewErr(types.E_NONE), true
+		return types.Ok(types.NewErr(types.E_NONE))
 
 	case 't', 'f':
-		return types.NewBool(token.Bool()), true
+		return types.Ok(types.NewBool(token.Bool()))
 
 	case '0':
-		return jsonNumberToMOO(token.String())
+		value, ok := jsonNumberToMOO(token.String())
+		if !ok {
+			return types.Err(types.E_INVARG)
+		}
+		return types.Ok(value)
 
 	case '"':
-		return jsonStringToMOO(token.String(), embeddedTypes), true
+		return p.readString(token.String())
 
 	case '[':
 		// JSON array becomes MOO list
 		elements := make([]types.Value, 0)
+		size := types.ListBytes(nil)
 		for decoder.PeekKind() != ']' {
-			element, ok := decodeJSONToMOO(decoder, embeddedTypes)
-			if !ok {
-				return types.None, false
+			element := p.read()
+			if element.IsError() {
+				return element
 			}
-			elements = append(elements, element)
+			size += ValueBytes(element.Val)
+			if p.listLimit > 0 && size > p.listLimit {
+				return types.Err(types.E_QUOTA)
+			}
+			elements = append(elements, element.Val)
 		}
 		if _, err := decoder.ReadToken(); err != nil {
-			return types.None, false
+			return types.Err(types.E_INVARG)
 		}
-		return types.NewList(elements), true
+		if p.listLimit > 0 && size > p.listLimit {
+			return types.Err(types.E_QUOTA)
+		}
+		return types.Ok(types.NewList(elements))
 
 	case '{':
 		// JSON object becomes MOO map; names take the same conversion as strings.
 		pairs := make([][2]types.Value, 0)
+		size := ValueBytes(types.NewEmptyMap())
 		for decoder.PeekKind() != '}' {
 			name, err := decoder.ReadToken()
 			if err != nil {
-				return types.None, false
+				return types.Err(types.E_INVARG)
 			}
 			// Convert the name first: the next decoder call voids the token.
-			key := jsonStringToMOO(name.String(), embeddedTypes)
-			value, ok := decodeJSONToMOO(decoder, embeddedTypes)
-			if !ok {
-				return types.None, false
+			key := p.readString(name.String())
+			if key.IsError() {
+				return key
 			}
-			pairs = append(pairs, [2]types.Value{key, value})
+			value := p.read()
+			if value.IsError() {
+				return value
+			}
+			size += ValueBytes(key.Val) + ValueBytes(value.Val)
+			if p.mapLimit > 0 && size > p.mapLimit {
+				return types.Err(types.E_QUOTA)
+			}
+			pairs = append(pairs, [2]types.Value{key.Val, value.Val})
 		}
 		if _, err := decoder.ReadToken(); err != nil {
-			return types.None, false
+			return types.Err(types.E_INVARG)
+		}
+		if p.mapLimit > 0 && size > p.mapLimit {
+			return types.Err(types.E_QUOTA)
 		}
 		// NewMap replaces a repeated key, so a short map means two names collided.
 		m := types.NewMap(pairs)
 		if m.Len() != len(pairs) {
-			return types.None, false
+			return types.Err(types.E_INVARG)
 		}
-		return m, true
+		return types.Ok(m)
 
 	default:
-		return types.None, false
+		return types.Err(types.E_INVARG)
 	}
 }
 
@@ -330,34 +384,39 @@ func jsonNumberToMOO(text string) (types.Value, bool) {
 	return types.NewFloat(floating), true
 }
 
-// jsonStringToMOO converts a decoded JSON string or object member name.
-func jsonStringToMOO(s string, embeddedTypes bool) types.Value {
-	if embeddedTypes {
-		if parsed, ok := parseEmbeddedType(s); ok {
-			return parsed
+// readString converts a decoded JSON string or object member name.
+func (p *jsonParser) readString(s string) types.Result {
+	if p.embeddedTypes {
+		text, tag := splitEmbeddedType(s)
+		if tag == "str" {
+			s = text
+		} else if parsed, ok := parseEmbeddedType(text, tag); ok {
+			return types.Ok(parsed)
 		}
 	}
-	return types.NewStr(encodeJSONDecodedBytes(s))
+	return encodeJSONDecodedBytes(s, p.stringLimit)
 }
 
 // encodeJSONDecodedBytes writes decoded JSON text as a MOO string: a tab
 // stays a tab, a tilde and every other control or non-ASCII byte become a
 // ~XX binary escape.
-func encodeJSONDecodedBytes(s string) string {
+func encodeJSONDecodedBytes(s string, limit int) types.Result {
 	var result strings.Builder
-	for _, b := range []byte(s) {
-		switch {
-		case b == '\t':
-			result.WriteByte(b)
-		case b == '~':
-			result.WriteString("~7E")
-		case b < 32 || b > 126:
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b != '\t' && (b == '~' || b < 32 || b > 126) {
+			if limit > 0 && result.Len()+3 > limit {
+				return types.Err(types.E_QUOTA)
+			}
 			fmt.Fprintf(&result, "~%02X", b)
-		default:
+		} else {
+			if limit > 0 && result.Len() == limit {
+				return types.Err(types.E_QUOTA)
+			}
 			result.WriteByte(b)
 		}
 	}
-	return result.String()
+	return types.Ok(types.NewStr(result.String()))
 }
 
 // splitEmbeddedType recognizes the final annotation, even on an empty prefix.
@@ -372,8 +431,7 @@ func splitEmbeddedType(s string) (string, string) {
 }
 
 // parseEmbeddedType parses a type-annotated string like "123|int" or "#5|obj".
-func parseEmbeddedType(s string) (types.Value, bool) {
-	text, tag := splitEmbeddedType(s)
+func parseEmbeddedType(text, tag string) (types.Value, bool) {
 	switch tag {
 	case "int":
 		return types.NewInt(cStrtol(text)), true
@@ -383,8 +441,6 @@ func parseEmbeddedType(s string) (types.Value, bool) {
 		// strtod accepts a numeric prefix, returning zero if none is present.
 		f, _ := cStrtod(text)
 		return types.NewFloat(f), true
-	case "str":
-		return types.NewStr(encodeJSONDecodedBytes(text)), true
 	case "obj":
 		// Toast: strtol() of the text after an optional '#'.
 		return types.NewObj(types.ObjID(cStrtol(strings.TrimPrefix(text, "#")))), true
@@ -409,7 +465,7 @@ func normalizeJSONEscapes(s string) string {
 		if i+1 < len(s) && s[i] == '\\' {
 			next := s[i+1]
 			if next == 'u' && i+5 < len(s) {
-				// Found \u, check for 4 hex digits and uppercase them
+				// The encoder emits four hex digits after a Unicode escape.
 				hex := s[i+2 : i+6]
 				result.WriteString("\\u")
 				result.WriteString(strings.ToUpper(hex))
@@ -420,8 +476,8 @@ func normalizeJSONEscapes(s string) string {
 				i += 2
 			} else {
 				// Other escape sequences pass through unchanged
-				result.WriteByte(s[i])
-				i++
+				result.WriteString(s[i : i+2])
+				i += 2
 			}
 		} else {
 			result.WriteByte(s[i])
