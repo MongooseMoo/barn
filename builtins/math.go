@@ -361,7 +361,11 @@ func builtinFrandom(ctx *Execution, args []types.Value) types.Result {
 		max = args[1].Float()
 	}
 	f := rand.Float64()
-	return types.Ok(types.NewFloat(min + f*(max-min)))
+	span := max - min
+	if math.IsInf(span, 0) {
+		return mathFuncResult(min*(1-f) + max*f)
+	}
+	return mathFuncResult(min + f*span)
 }
 
 func builtinReseedRandom(ctx *Execution, args []types.Value) types.Result {
@@ -486,10 +490,9 @@ func builtinDistance(ctx *Execution, args []types.Value) types.Result {
 		default:
 			return types.Err(types.E_TYPE)
 		}
-		d := bv - av
-		total += d * d
+		total = math.Hypot(total, bv-av)
 	}
-	return types.Ok(types.NewFloat(math.Sqrt(total)))
+	return mathFuncResult(total)
 }
 
 func builtinRelativeHeading(ctx *Execution, args []types.Value) types.Result {
