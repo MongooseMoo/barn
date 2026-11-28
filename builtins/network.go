@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/MongooseMoo/barn/config"
 
@@ -464,27 +465,25 @@ func parseHTTPHeaders(data []byte, start int) httpHeaderParseResult {
 	}
 }
 
-func parseHTTPChunkedBody(data []byte, start int) (string, int, bool) {
+// parseHTTPChunkedBody returns a zero offset for incomplete input. A framing
+// error consumes the buffer because subsequent message boundaries are unknown.
+func parseHTTPChunkedBody(data []byte, start int) (bodyText string, consumed int, framingError string) {
 	var body []byte
 	pos := start
 
 	for {
 		line, next, ok := readHTTPCRLFLine(data, pos)
 		if !ok {
-			return "", 0, false
+			return "", 0, ""
 		}
 		sizeText := string(line)
 		if semi := strings.IndexByte(sizeText, ';'); semi >= 0 {
 			sizeText = sizeText[:semi]
 		}
 		sizeText = strings.TrimSpace(sizeText)
-		if sizeText == "" {
-			return "", 0, false
-		}
-
-		size, err := strconv.ParseInt(sizeText, 16, 64)
-		if err != nil || size < 0 {
-			return "", 0, false
+		size, err := strconv.ParseUint(sizeText, 16, 63)
+		if err != nil {
+			return "", len(data), "INVALID_CHUNK_SIZE"
 		}
 
 		pos = next
@@ -492,28 +491,29 @@ func parseHTTPChunkedBody(data []byte, start int) (string, int, bool) {
 			for {
 				trailer, nextTrailer, ok := readHTTPCRLFLine(data, pos)
 				if !ok {
-					return "", 0, false
+					return "", 0, ""
 				}
 				pos = nextTrailer
 				if len(trailer) == 0 {
-					return EncodeRawToBinary(body), pos, true
+					return EncodeRawToBinary(body), pos, ""
 				}
 			}
 		}
 
-		// Check the attacker-controlled size before converting it to int or
-		// adding the trailing CRLF length. Either operation can overflow for a
-		// syntactically valid, very large chunk size.
-		remaining := len(data) - pos
-		if remaining < 2 || size > int64(remaining-2) {
-			return "", 0, false
+		// Compare the size to the available data before converting it to int.
+		if size > uint64(len(data)-pos) {
+			return "", 0, ""
 		}
-		chunkSize := int(size)
-		body = append(body, data[pos:pos+chunkSize]...)
-		if data[pos+chunkSize] != '\r' || data[pos+chunkSize+1] != '\n' {
-			return "", 0, false
+		end := pos + int(size)
+		delimiter := data[end : end+min(2, len(data)-end)]
+		if !bytes.HasPrefix([]byte("\r\n"), delimiter) {
+			return "", len(data), "STRICT"
 		}
-		pos += chunkSize + 2
+		if len(delimiter) < 2 {
+			return "", 0, ""
+		}
+		body = append(body, data[pos:end]...)
+		pos = end + 2
 	}
 }
 
@@ -548,8 +548,11 @@ func parseHTTPRequest(data []byte) (types.Value, int, bool) {
 	}
 	consumed := header.bodyStart
 	if header.chunked {
-		body, next, complete := parseHTTPChunkedBody(data, header.bodyStart)
-		if !complete {
+		body, next, framingError := parseHTTPChunkedBody(data, header.bodyStart)
+		if framingError != "" {
+			return newHTTPErrorValue(framingError), next, true
+		}
+		if next == 0 {
 			return types.None, 0, false
 		}
 		pairs = append(pairs, [2]types.Value{types.NewStr("body"), types.NewStr(body)})
@@ -601,13 +604,18 @@ func parseHTTPResponse(data []byte) (types.Value, int, bool) {
 		{types.NewStr("headers"), types.NewMap(header.headers)},
 	}
 	if len(parts) >= 3 {
-		pairs = append(pairs, [2]types.Value{types.NewStr("reason"), types.NewStr(string(parts[2]))})
+		afterVersion := bytes.TrimLeftFunc(line[len(parts[0]):], unicode.IsSpace)
+		reason := bytes.TrimLeftFunc(afterVersion[len(statusToken):], unicode.IsSpace)
+		pairs = append(pairs, [2]types.Value{types.NewStr("reason"), types.NewStr(string(reason))})
 	}
 
 	consumed := header.bodyStart
 	if header.chunked {
-		body, next, complete := parseHTTPChunkedBody(data, header.bodyStart)
-		if !complete {
+		body, next, framingError := parseHTTPChunkedBody(data, header.bodyStart)
+		if framingError != "" {
+			return newHTTPErrorValue(framingError), next, true
+		}
+		if next == 0 {
 			return types.None, 0, false
 		}
 		pairs = append(pairs, [2]types.Value{types.NewStr("body"), types.NewStr(body)})
