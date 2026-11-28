@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/MongooseMoo/barn/config"
 
@@ -472,18 +473,23 @@ func parseHTTPChunkedBody(data []byte, start int) (bodyText string, consumed int
 	pos := start
 
 	for {
-		line, next, ok := readHTTPCRLFLine(data, pos)
-		if !ok {
-			return "", 0, ""
+		line, next, complete := readHTTPCRLFLine(data, pos)
+		if !complete {
+			line = data[pos:]
 		}
-		sizeText := string(line)
-		if semi := strings.IndexByte(sizeText, ';'); semi >= 0 {
-			sizeText = sizeText[:semi]
-		}
+		sizeText, _, hasExtension := strings.Cut(string(line), ";")
 		sizeText = strings.TrimSpace(sizeText)
 		size, err := strconv.ParseUint(sizeText, 16, 63)
 		if err != nil {
+			// Until the size field ends, an empty prefix can gain digits and
+			// a partial UTF-8 character can become accepted whitespace.
+			if !complete && !hasExtension && (sizeText == "" || !utf8.ValidString(sizeText)) {
+				return "", 0, ""
+			}
 			return "", len(data), "INVALID_CHUNK_SIZE"
+		}
+		if !complete {
+			return "", 0, ""
 		}
 
 		pos = next

@@ -219,6 +219,8 @@ func TestParseHTTPMessageRejectsInvalidChunkFraming(t *testing.T) {
 	}{
 		{"empty size", "\r\n", "INVALID_CHUNK_SIZE"},
 		{"invalid hex", "Z\r\n", "INVALID_CHUNK_SIZE"},
+		{"invalid initial digit before line ending", "Z", "INVALID_CHUNK_SIZE"},
+		{"invalid later digit before line ending", "1Z", "INVALID_CHUNK_SIZE"},
 		{"negative size", "-1\r\n", "INVALID_CHUNK_SIZE"},
 		{"signed zero", "+0\r\n", "INVALID_CHUNK_SIZE"},
 		{"overflow", "FFFFFFFFFFFFFFFF\r\n", "INVALID_CHUNK_SIZE"},
@@ -266,6 +268,10 @@ func TestParseHTTPChunkedBodyWaitsForMissingData(t *testing.T) {
 		{
 			name: "one byte beyond available data",
 			data: "5\r\nAAAA",
+		},
+		{
+			name: "partial Unicode whitespace after size",
+			data: "1\xc2",
 		},
 	}
 
