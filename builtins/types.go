@@ -298,27 +298,10 @@ func strictEqual(a, b types.Value) bool {
 
 	// For maps, do case-sensitive comparison of keys and values
 	if a.Type() == types.TYPE_MAP && b.Type() == types.TYPE_MAP {
-		if a.Len() != b.Len() {
-			return false
-		}
-		// Pair each entry with the other map's entry for the same map key.
-		// A key is strictEqual only to its own map-key match, except that
-		// BoolIntEqual makes true/false equal to the ints 1/0. When such a
-		// key fails to pair, the sorted comparison below decides as before.
-		sorted := false
-		if types.MapEntriesAll(a, b, func(key, val, otherKey, otherVal types.Value, found bool) bool {
-			if found && strictEqual(key, otherKey) && strictEqual(val, otherVal) {
-				return true
-			}
-			sorted = boolIntMapKey(key)
-			return false
-		}) {
-			return true
-		}
-		if !sorted {
-			return false
-		}
-		return sortedPairsStrictEqual(a, b)
+		return types.MapEntriesEqual(a, b, func(key, val, otherKey, otherVal types.Value, found bool) (equal, ordered bool) {
+			equal = found && strictEqual(key, otherKey) && strictEqual(val, otherVal)
+			return equal, !equal && boolIntMapKey(key)
+		}, sortedPairsStrictEqual)
 	}
 
 	// For lists, recursively check with strictEqual
@@ -351,9 +334,7 @@ func boolIntMapKey(k types.Value) bool {
 
 // sortedPairsStrictEqual compares two maps of equal length pair by pair in
 // comparePairKeys order.
-func sortedPairsStrictEqual(a, b types.Value) bool {
-	aPairs := a.Pairs()
-	bPairs := b.Pairs()
+func sortedPairsStrictEqual(aPairs, bPairs [][2]types.Value) bool {
 	sortPairs(aPairs)
 	sortPairs(bPairs)
 	for i, ap := range aPairs {

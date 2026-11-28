@@ -130,7 +130,7 @@ func TestStrictEqualMapMatchesSortedComparison(t *testing.T) {
 		if a.Len() != b.Len() {
 			continue
 		}
-		want := sortedPairsStrictEqual(a, b)
+		want := sortedPairsStrictEqual(a.Pairs(), b.Pairs())
 		if want {
 			outcomes[1]++
 		} else {
@@ -139,7 +139,7 @@ func TestStrictEqualMapMatchesSortedComparison(t *testing.T) {
 		if got := strictEqual(a, b); got != want {
 			t.Fatalf("equal(%s, %s) = %v, sorted comparison %v", a, b, got, want)
 		}
-		if got, want := strictEqual(b, a), sortedPairsStrictEqual(b, a); got != want {
+		if got, want := strictEqual(b, a), sortedPairsStrictEqual(b.Pairs(), a.Pairs()); got != want {
 			t.Fatalf("equal(%s, %s) = %v, sorted comparison %v", b, a, got, want)
 		}
 	}
@@ -172,6 +172,29 @@ func TestStrictEqualMapCases(t *testing.T) {
 		if got := strictEqual(c.left, c.right); got != c.want {
 			t.Errorf("equal(%s, %s) = %v, want %v", c.left, c.right, got, c.want)
 		}
+	}
+}
+
+func TestStrictEqualMapNaNKeyDuringOrderedComparison(t *testing.T) {
+	one, floatKey, nan := types.NewInt(1), types.NewFloat(2), types.NewFloat(math.NaN())
+	boolMap := types.NewMap([][2]types.Value{{floatKey, one}, {types.NewBool(true), one}})
+	nanMap := types.NewMap([][2]types.Value{{floatKey, one}, {nan, one}})
+	unicodeMap := types.NewMap([][2]types.Value{{types.NewStr("À"), one}, {floatKey, one}, {nan, one}})
+	for _, maps := range [][2]types.Value{{boolMap, nanMap}, {nanMap, boolMap}, {nanMap, nanMap}, {unicodeMap, unicodeMap}} {
+		if strictEqual(maps[0], maps[1]) {
+			t.Fatal("strict equality accepted a map with a NaN key")
+		}
+	}
+}
+
+func TestStrictEqualMapFoldedKeyRepresentatives(t *testing.T) {
+	unicodeKey, asciiKey := types.NewStr("K"), types.NewStr("K")
+	one, two, three := types.NewInt(1), types.NewInt(2), types.NewInt(3)
+	left := types.NewMap([][2]types.Value{{unicodeKey, one}, {asciiKey, two}})
+	sameOrder := types.NewMap([][2]types.Value{{unicodeKey, one}, {asciiKey, three}})
+	reversed := types.NewMap([][2]types.Value{{asciiKey, two}, {unicodeKey, one}})
+	if !strictEqual(left, sameOrder) || !strictEqual(sameOrder, left) || strictEqual(left, reversed) || strictEqual(reversed, left) {
+		t.Fatal("strict map equality did not preserve the ordered representative of folded keys")
 	}
 }
 

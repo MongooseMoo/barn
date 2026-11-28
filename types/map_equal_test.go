@@ -177,13 +177,46 @@ func TestMapEqualMatchesLockstep(t *testing.T) {
 	}
 }
 
+func TestMapEqualEquivalentStringKeyRepresentations(t *testing.T) {
+	for _, c := range []struct{ left, right string }{{"À", "à"}, {"K", "K"}, {"a~09b", "a\tb"}} {
+		makeMap := func(key string, size int) Value {
+			pairs := [][2]Value{{NewStr(key), NewInt(1)}}
+			for i := 1; i < size; i++ {
+				pairs = append(pairs, [2]Value{NewInt(int64(i)), NewInt(int64(i))})
+			}
+			return NewMap(pairs)
+		}
+		for _, size := range []int{1, 20} {
+			a, b := makeMap(c.left, size), makeMap(c.right, size)
+			for _, left := range []Value{a, forcedIndexed(a)} {
+				for _, right := range []Value{b, forcedIndexed(b)} {
+					if !left.Equal(right) || !right.Equal(left) {
+						t.Errorf("maps with %q and %q keys (size %d) must compare equal in both directions", c.left, c.right, size)
+					}
+				}
+			}
+		}
+	}
+
+	// The ordered tree retains the first key when two raw keys fold alike.
+	unicodeKey, asciiKey := NewStr("K"), NewStr("K")
+	one, two, three := NewInt(1), NewInt(2), NewInt(3)
+	left := NewMap([][2]Value{{unicodeKey, one}, {asciiKey, two}})
+	sameOrder := NewMap([][2]Value{{unicodeKey, one}, {asciiKey, three}})
+	reversed := NewMap([][2]Value{{asciiKey, two}, {unicodeKey, one}})
+	if !left.Equal(sameOrder) || !sameOrder.Equal(left) || left.Equal(reversed) || reversed.Equal(left) {
+		t.Fatal("map equality did not preserve the ordered representative of folded keys")
+	}
+}
+
 func TestMapEqualNaNKey(t *testing.T) {
 	nan := NewFloat(math.NaN())
 	withNaN := NewMap([][2]Value{{NewFloat(2), NewInt(1)}, {nan, NewInt(1)}})
 	withStr := NewMap([][2]Value{{NewFloat(2), NewInt(1)}, {NewStr("x"), NewInt(1)}})
+	withUnicode := NewMap([][2]Value{{NewStr("À"), NewInt(1)}, {NewFloat(2), NewInt(1)}, {nan, NewInt(1)}})
 	// The lookup tree drops a NaN key, so the old lockstep comparison read past
 	// the shorter side or ignored the NaN entry.
-	for _, c := range [][2]Value{{withNaN, withStr}, {withStr, withNaN}, {withNaN, withNaN}} {
+	for _, c := range [][2]Value{{withNaN, withStr}, {withStr, withNaN}, {withNaN, withNaN}, {withUnicode, withUnicode}} {
 		if c[0].Equal(c[1]) {
 			t.Fatalf("%s == %s is true; a map holding a NaN key equals nothing", c[0], c[1])
 		}
@@ -200,5 +233,38 @@ func TestMapEqualDoesNotBuildLookupTree(t *testing.T) {
 		if allocs := testing.AllocsPerRun(10, func() { left.Equal(right) }); allocs != 0 {
 			t.Fatalf("%s: == allocates %v times", c.name, allocs)
 		}
+	}
+}
+
+func TestMapEqualityFingerprintRejectsOnlyDifferentContents(t *testing.T) {
+	a, reordered := NewEmptyMap(), NewEmptyMap()
+	for i := 1; i <= 200; i++ {
+		a = a.MapSet(NewStr(fmt.Sprintf("k%d", i)), NewInt(int64(i)))
+		j := 201 - i
+		reordered = reordered.MapSet(NewStr(fmt.Sprintf("K%d", j)), NewInt(int64(j)))
+	}
+	different := reordered.MapSet(NewStr("K1"), NewInt(999))
+	for _, original := range []Value{a, reordered} {
+		if original.Equal(different) || different.Equal(original) {
+			t.Fatal("a changed value compares equal")
+		}
+		if original.goMap().equalityProof.Load() < firstMapFingerprint {
+			t.Fatal("the indexed string-to-integer map did not retain a fingerprint")
+		}
+	}
+	if a.goMap().equalityProof.Load() != reordered.goMap().equalityProof.Load() || !a.Equal(reordered) || !reordered.Equal(a) {
+		t.Fatal("insertion order or ASCII key case changed map equality")
+	}
+	if !different.MapSet(NewStr("K1"), NewInt(1)).Equal(a) {
+		t.Fatal("a derived map reused its parent's fingerprint")
+	}
+	if allocs := testing.AllocsPerRun(10, func() {
+		a.goMap().equalityProof.Store(mapEqualityUnchecked)
+		different.goMap().equalityProof.Store(mapEqualityUnchecked)
+		if a.Equal(different) {
+			t.Fatal("cold comparison reported equality")
+		}
+	}); allocs != 0 {
+		t.Fatalf("cold fingerprint comparison allocates %v times", allocs)
 	}
 }

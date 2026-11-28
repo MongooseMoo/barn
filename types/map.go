@@ -54,7 +54,10 @@ type goMap struct {
 	index    *mapIndex
 	count    int
 	rootOnce sync.Once
-	root     *toastLookupNode
+	// equalityProof caches the ordered-key check and can rule out equality
+	// for indexed maps with ordinary string keys and integer values.
+	equalityProof atomic.Uint32
+	root          *toastLookupNode
 	// finalizable caches whether any key or value (transitively) is an
 	// anonymous object or WAIF; see finalizableUnknown/None/Maybe.
 	finalizable         int8 // immutable constructor-supplied proof
@@ -745,26 +748,155 @@ func (m *goMap) pairsList() [][2]Value {
 	return pairs
 }
 
-// equal is MOO map ==. Toast walks both lookup trees in step; their orders
-// agree key for key because toastMapCompare is 0 exactly when mapKeyMatches
-// holds, so pairing each entry with its match in the other map gives the same
-// answer without building either tree. Matching keys are Equal except a NaN
-// float key, which is never Equal to anything.
+// equal is MOO map ==. The common case can pair entries by map key without
+// building either lookup tree.
 func (m *goMap) equal(other *goMap) bool {
-	return m.count == other.count && m.allMatched(other, equalMapEntries)
+	return m.entriesEqual(other, matchEqualMapEntries, equalOrderedMapPairs)
 }
 
-func equalMapEntries(key, val, otherKey, otherVal Value, found bool) bool {
-	return found && key.Equal(otherKey) && val.Equal(otherVal)
+func matchEqualMapEntries(key, val, otherKey, otherVal Value, found bool) (equal, ordered bool) {
+	return found && key.Equal(otherKey) && val.Equal(otherVal), false
 }
 
-// MapEntriesAll reports whether visit returns true for every entry of one of
-// the maps a and b, given with the entry of the other map under the same map
-// key (found is false when the other map has no such key). a and b must have
-// the same length. Which map supplies the first pair of arguments and the
-// order of the entries are unspecified, so visit must not depend on them.
-func MapEntriesAll(a, b Value, visit func(key, val, otherKey, otherVal Value, found bool) bool) bool {
-	return a.goMap().allMatched(b.goMap(), visit)
+func equalOrderedMapPairs(left, right [][2]Value) bool {
+	for i, entry := range left {
+		if !entry[0].Equal(right[i][0]) || !entry[1].Equal(right[i][1]) {
+			return false
+		}
+	}
+	return true
+}
+
+// MapEntriesEqual compares two maps by pairing keys. match can request an
+// ordered comparison when it recognizes another possible match. equalOrdered
+// receives two equal-length pair lists in lookup-tree order. Either map can
+// supply the first key and value passed to match. The comparison may reject
+// unequal ordinary string-keyed integer maps without calling either function.
+func MapEntriesEqual(a, b Value, match func(key, val, otherKey, otherVal Value, found bool) (equal, ordered bool), equalOrdered func(left, right [][2]Value) bool) bool {
+	return a.goMap().entriesEqual(b.goMap(), match, equalOrdered)
+}
+
+func (m *goMap) entriesEqual(other *goMap, match func(key, val, otherKey, otherVal Value, found bool) (equal, ordered bool), equalOrdered func(left, right [][2]Value) bool) bool {
+	if m.count != other.count {
+		return false
+	}
+	if m.index != nil && other.index != nil {
+		left, right := m.equalityProof.Load(), other.equalityProof.Load()
+		if left >= firstMapFingerprint && right >= firstMapFingerprint && left != right {
+			return false
+		}
+	}
+	var ordered, stringMismatch bool
+	if m.allMatched(other, func(key, val, otherKey, otherVal Value, found bool) bool {
+		if mapStringKeyNeedsOrder(key) {
+			ordered = true
+			return false
+		}
+		var equal bool
+		equal, ordered = match(key, val, otherKey, otherVal, found)
+		stringMismatch = !equal && key.Type() == TYPE_STR
+		return equal
+	}) {
+		return true
+	}
+	// A plain string key can have a Unicode or escaped counterpart, and the
+	// tree may hide an ASCII key behind an earlier Unicode key that folds alike.
+	if stringMismatch {
+		ordered = ordered || m.stringMismatchProof() == mapOrderedKeys || other.stringMismatchProof() == mapOrderedKeys
+	}
+	if !ordered {
+		return false
+	}
+	left, right := m.pairsList(), other.pairsList()
+	if len(left) != len(right) {
+		return false
+	}
+	if len(left) != m.count {
+		isNaNKey := func(key Value) bool { return key.Type() == TYPE_FLOAT && key.IsNaN() }
+		if m.hasKey(isNaNKey) || other.hasKey(isNaNKey) {
+			return false
+		}
+	}
+	return equalOrdered(left, right)
+}
+
+const (
+	mapEqualityUnchecked uint32 = iota
+	mapOrderedKeys
+	mapNoFingerprint
+	firstMapFingerprint
+)
+
+// stringMismatchProof checks whether the ordered key representation could
+// change the answer to a string-key mismatch. While visiting indexed keys,
+// also fingerprint ordinary string-to-integer maps, whose equal contents
+// have the same unordered fingerprint under both equality operators.
+func (m *goMap) stringMismatchProof() uint32 {
+	if m.index == nil {
+		if m.hasKey(mapStringKeyNeedsOrder) {
+			return mapOrderedKeys
+		}
+		return mapNoFingerprint
+	}
+	if proof := m.equalityProof.Load(); proof != mapEqualityUnchecked {
+		return proof
+	}
+	var fingerprint uint32
+	fingerprintable := true
+	plain := indexSelfMatched(m.index, func(key, value, _, _ Value, _ bool) bool {
+		if mapStringKeyNeedsOrder(key) {
+			return false
+		}
+		if fingerprintable {
+			fingerprintable = key.Type() == TYPE_STR && value.Type() == TYPE_INT
+			if fingerprintable {
+				pair := [2]uint64{flatKeyHash(key), uint64(value.Int())}
+				fingerprint ^= uint32(maphash.Comparable(mapIndexSeed, pair))
+			}
+		}
+		return true
+	})
+	var proof uint32
+	switch {
+	case !plain:
+		proof = mapOrderedKeys
+	case !fingerprintable:
+		proof = mapNoFingerprint
+	default:
+		proof = fingerprint
+		if proof < firstMapFingerprint {
+			proof += firstMapFingerprint
+		}
+	}
+	m.equalityProof.Store(proof)
+	return proof
+}
+
+// Map lookup folds only ASCII. Ordered keys can also fold Unicode, and == can
+// match a binary escape to its control byte.
+func mapStringKeyNeedsOrder(key Value) bool {
+	if key.Type() != TYPE_STR {
+		return false
+	}
+	s := key.Str()
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 || s[i] == '~' {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *goMap) hasKey(predicate func(Value) bool) bool {
+	if m.index != nil {
+		return !indexSelfMatched(m.index, func(key, _, _, _ Value, _ bool) bool { return !predicate(key) })
+	}
+	for _, entry := range m.flat {
+		if predicate(entry.key) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *goMap) allMatched(other *goMap, visit func(key, val, otherKey, otherVal Value, found bool) bool) bool {

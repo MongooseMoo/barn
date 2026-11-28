@@ -9,9 +9,9 @@ not merge.
 
 ## State
 
-Implemented and measured. `==` and `equal()` on maps pair entries by key
-(`types/map.go` `allMatched`, exported for builtins as `MapEntriesAll`),
-zero allocations, no lookup tree. PR opened against master.
+`==` and `equal()` pair ordinary map entries by key through `MapEntriesEqual`.
+Those comparisons allocate zero bytes and build no lookup tree. The ordered
+fallback preserves Barn's existing Unicode, binary string and bool/int results.
 
 ## Verified against master
 
@@ -31,14 +31,14 @@ zero allocations, no lookup tree. PR opened against master.
   `BenchmarkMapEqual`, `builtins/strict_equal_map_test.go`
   `BenchmarkStrictEqualMap`.
 
-## Why lookup is equivalent to the tree lockstep
+## Decisions and why
 
-The Toast tree's in-order sequence is sorted by `toastMapCompare(.., false)`,
-which is 0 exactly when `mapKeyMatches` is true, for every key except NaN
-(float `<`/`>` both false). For non-NaN keys `Value.Equal` on two keys is also
-exactly `mapKeyMatches` (same type required; strings fold ASCII case only;
--0.0 == 0.0). So two maps of equal count compare true in lockstep iff every
-key of one is found in the other with an Equal value.
+The first review found that ordered lookup and hash matching disagree on some
+Unicode and escaped control-byte representations. Keep ordered comparison on
+those paths. The indexed map caches its result when a mismatch triggers that
+check. On ordinary ASCII string-to-integer maps it also caches an unordered
+fingerprint. Different fingerprints prove inequality. Identical fingerprints
+continue through the complete comparison.
 
 NaN keys: `toastLookupInsert` breaks on comparison 0 without inserting, so a
 map with a NaN float key loses entries from its lookup tree. Old `equal`
@@ -121,11 +121,9 @@ Raw files: scratchpad 1294-types-before-all.txt, 1294-types-after2.txt,
 - `mapIndexGet`'s leaf scan moved into `mapIndexLeafGet`, shared with the
   walk; `-gcflags=-m` shows both still inline.
 
-- `strictEqual` keeps the old sort path as a fallback, used only when a key
-  of the iterated map that failed to pair is BOOL or INT 0/1. Only those keys
-  can be `strictEqual` (via `BoolIntEqual`) to a key of another type, so only
-  they can pair with something other than their own map-key match in the old
-  sorted lockstep. Every other failure is false under both algorithms.
+- `strictEqual` keeps the old sort path for a possible ordered string
+  match or a bool/int key match. A NaN key hidden by the lookup tree is
+  rejected before comparing the ordered pairs.
 
 ## Surprises
 
@@ -149,7 +147,15 @@ Raw files: scratchpad 1294-types-before-all.txt, 1294-types-after2.txt,
   `TestStrictEqualMapDoesNotAllocate`.
 - gofmt, go vet, staticcheck, golangci-lint clean on types and builtins;
   `go test ./types ./builtins` pass.
+- The final differential run used both unchanged issue workloads across
+  eight balanced pairs. The median Barn-to-Toast ratios were 1.03 for `==`
+  and 0.96 for `equal()`. The slowest pair was 1.42. Both engines returned
+  the expected values throughout. Focused Go comparisons allocated zero
+  bytes and the Linux amd64 map header remained 96 bytes. Raw evidence is
+  in the `acceptance-packed` directory under the timing repair's temporary
+  benchmark results.
 
 ## Next step
 
-CI on the PR.
+Verify PR CI. Integrate the small-map representation change in #1319 before
+merging #1343.
