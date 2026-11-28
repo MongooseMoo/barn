@@ -59,7 +59,7 @@ type Connection struct {
 	// only that input's wizard task can use the implicit connection form.
 	lastInputTaskID int64
 	mu              sync.Mutex
-	outputMu        sync.Mutex // owns outputBuffer/outputBytes and notification writes
+	outputMu        sync.Mutex // owns outputBuffer/outputBytes and transport writes
 	ctx             context.Context
 	cancel          context.CancelFunc
 }
@@ -88,20 +88,13 @@ func (c *Connection) ConnectionID() int64 { return c.ID }
 // Done exposes the physical connection's existing lifetime.
 func (c *Connection) Done() <-chan struct{} { return c.ctx.Done() }
 
-// Send sends a message to the connection immediately
+// Send flushes buffered output and sends a line to the connection.
 func (c *Connection) Send(message string) error {
-	return c.transport.WriteOutput(message, true)
+	return c.SendNotification(task.PendingNotification{Message: message})
 }
 
 func (c *Connection) sendCommandResponse(message string, diagnostic *metrics.Command) error {
-	diagnostic.Committed(c.ID)
-	var started time.Time
-	if diagnostic != nil {
-		started = time.Now()
-	}
-	err := c.transport.WriteOutput(message, true)
-	diagnostic.Output(c.ID, started, err)
-	return err
+	return c.SendNotification(task.PendingNotification{Message: message, CommandDiagnostic: diagnostic})
 }
 
 func (c *Connection) SendNotification(note task.PendingNotification) error {

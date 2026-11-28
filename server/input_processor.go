@@ -144,6 +144,8 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 		<-done
 	}
 
+	tcp, isTCP := conn.transport.(*TCPTransport)
+	proxyPending := isTCP && !conn.IsOutbound() && !conn.IsLoggedIn() && p.isTrustedProxyAddress(tcp.RemoteAddr())
 	var readDeadline time.Time
 	for {
 		select {
@@ -170,35 +172,45 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 
 		var line string
 		var isOutOfBand bool
+		var isProxyPrelude bool
 		var err error
-		if p.runtime.Session().ConnectionOptionTruthy(conn.ID, "binary") {
-			if binaryTransport, ok := conn.transport.(BinaryTransport); ok {
-				// Toast tests h->binary on bytes already read (network.cc
-				// pull_input). A read that has passed its deadline check can
-				// still return bytes sent after binary was turned off, so wait
-				// for bytes and choose the mode again before consuming them.
-				err = binaryTransport.WaitInput()
-				if err == nil && !p.runtime.Session().ConnectionOptionTruthy(conn.ID, "binary") {
+		if proxyPending {
+			line, isProxyPrelude, err = tcp.readProxyPrelude()
+			if err == nil {
+				proxyPending = false
+			}
+		}
+		// A valid prelude is enqueued separately from application input.
+		if err == nil && !isProxyPrelude {
+			if p.runtime.Session().ConnectionOptionTruthy(conn.ID, "binary") {
+				if binaryTransport, ok := conn.transport.(BinaryTransport); ok {
+					// Toast tests h->binary on bytes already read (network.cc
+					// pull_input). A read that has passed its deadline check can
+					// still return bytes sent after binary was turned off, so wait
+					// for bytes and choose the mode again before consuming them.
+					err = binaryTransport.WaitInput()
+					if err == nil && !p.runtime.Session().ConnectionOptionTruthy(conn.ID, "binary") {
+						continue
+					}
+					if err == nil {
+						line, err = binaryTransport.ReadChunk()
+					}
+				} else {
+					line, err = conn.ReadLine()
+				}
+			} else if binaryTransport, ok := conn.transport.(BinaryTransport); ok {
+				// The text-mode mirror of the binary wait above: interpret only
+				// bytes already read, and choose the mode again before reading more.
+				var complete bool
+				line, isOutOfBand, complete, err = binaryTransport.ReadBufferedInput()
+				if err == nil && !complete {
 					continue
 				}
-				if err == nil {
-					line, err = binaryTransport.ReadChunk()
-				}
+			} else if inputTransport, ok := conn.transport.(InputTransport); ok {
+				line, isOutOfBand, err = inputTransport.ReadInput()
 			} else {
 				line, err = conn.ReadLine()
 			}
-		} else if binaryTransport, ok := conn.transport.(BinaryTransport); ok {
-			// The text-mode mirror of the binary wait above: interpret only
-			// bytes already read, and choose the mode again before reading more.
-			var complete bool
-			line, isOutOfBand, complete, err = binaryTransport.ReadBufferedInput()
-			if err == nil && !complete {
-				continue
-			}
-		} else if inputTransport, ok := conn.transport.(InputTransport); ok {
-			line, isOutOfBand, err = inputTransport.ReadInput()
-		} else {
-			line, err = conn.ReadLine()
 		}
 		if err != nil {
 			// Binary output can wake a reader even before authentication (Mongoose
@@ -239,7 +251,8 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 		}
 		p.EnqueueInput(command.InputEvent{
 			ConnID: conn.ID, Player: player, Line: line, IsOutOfBand: isOutOfBand,
-			Diagnostic: diagnostic, OnProcessed: func() { buffer.release(size) },
+			IsProxyPrelude: isProxyPrelude,
+			Diagnostic:     diagnostic, OnProcessed: func() { buffer.release(size) },
 		})
 	}
 }
@@ -409,6 +422,11 @@ func (p *InputProcessor) processInput(input command.InputEvent) {
 	}
 	if input.ConnID < 0 && input.Player < 0 {
 		p.forcePhantomLogin(input.Player, input.Line)
+		return
+	}
+	if input.IsProxyPrelude {
+		input.Diagnostic.Classify("login")
+		p.processPreLogin(input)
 		return
 	}
 	// Toast chooses do_login_task or do_command_task when the queued line runs,
@@ -638,18 +656,14 @@ func (p *InputProcessor) processPreLogin(input command.InputEvent) {
 	}
 
 	line := input.Line
-	proxyLine := p.isTrustedProxyConnection(conn) && strings.HasPrefix(line, "PROXY ")
-	if proxyLine {
-		// PROXY protocol v1: "PROXY TCP4 <src-ip> <dst-ip> <src-port> <dst-port>".
-		// Match ToastStunt proxy_rewrite: adopt the announced client IP as the
-		// connection's name and address (real remote port preserved), so
-		// connection_name() and the trusted-proxy check see the client from
-		// here on. The prelude itself is consumed as the connect-time blank.
-		if fields := strings.Fields(line); len(fields) >= 3 && net.ParseIP(fields[2]) != nil {
-			srcIP := fields[2]
-			conn.SetProxiedIP(srcIP)
-			conn.SetResolvedName(srcIP)
-			slog.Info("proxy name rewritten", slog.Int64("conn_id", conn.ID), slog.String("addr", srcIP))
+	if input.IsProxyPrelude {
+		if conn.IsLoggedIn() {
+			return
+		}
+		if line != "" {
+			conn.SetProxiedIP(line)
+			conn.SetResolvedName(line)
+			slog.Info("proxy name rewritten", slog.Int64("conn_id", conn.ID), slog.String("addr", line))
 		}
 		line = ""
 	}
@@ -668,7 +682,7 @@ func (p *InputProcessor) processPreLogin(input command.InputEvent) {
 		conn.SetLoginTaskID(0) // Stale ID for a task that already finished.
 	}
 
-	if !proxyLine && !p.shouldCallDoLoginCommand(conn, line) {
+	if !input.IsProxyPrelude && !p.shouldCallDoLoginCommand(conn, line) {
 		return
 	}
 

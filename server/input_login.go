@@ -320,12 +320,15 @@ func (s *InputProcessor) loginPlayer(conn *Connection, player types.ObjID, newly
 
 // isTrustedProxyConnection checks if a connection's IP is in the trusted proxies list.
 func (s *InputProcessor) isTrustedProxyConnection(conn *Connection) bool {
+	return s.isTrustedProxyAddress(conn.RemoteAddr())
+}
+
+func (s *InputProcessor) isTrustedProxyAddress(addr string) bool {
 	trustedProxies, ok := s.getServerOption(0, "trusted_proxies")
 	if !ok {
 		return false
 	}
 
-	addr := conn.RemoteAddr()
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		host = addr

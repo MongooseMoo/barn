@@ -62,24 +62,23 @@ return 0;  // Stay unlogged
 
 ### 2.2a Trusted Proxy Prelude
 
-When the connection's IP address appears (as a string) in the listener's
-`trusted_proxies` server option list (looked up on the listener's
-`server_options`, falling back to `$server_options`), every pre-login line is
-inspected before `do_login_command` runs. This is a per-line check, not a
-first-bytes handshake, so a prelude sent seconds after connect behaves the same
-as one sent immediately:
+An inbound TCP connection from a socket peer listed in
+`$server_options.trusted_proxies` may start with a PROXY v1 prelude. Barn
+checks the first wire bytes before processing Telnet or application input.
+A prelude must end in CRLF and fit within 107 bytes including CRLF.
 
-- A blank line calls the listener's `do_blank_command` verb; unless that
-  returns true, the line is swallowed (no `do_login_command` call, no output).
-- A line beginning with `PROXY` (for example
-  `PROXY TCP4 198.51.100.9 127.0.0.1 4242 7777`) rewrites the connection name
-  from its source/destination address and port fields. When the rewrite
-  succeeds, `do_login_command` is called with an empty command (`args == {}`,
-  `argstr == ""`) instead of the PROXY line, and a `read()` in that call
-  consumes the next input line.
+- A valid `TCP4` or `TCP6` prelude supplies two addresses in the declared
+  family and two valid TCP ports. Barn uses the source IP for the connection
+  name and address and retains the socket's remote port.
+- A valid `UNKNOWN` prelude retains the socket address and connection name.
+- A malformed prelude starting with `PROXY ` closes the connection.
 
-Lines from addresses not in `trusted_proxies` are passed to
-`do_login_command` unchanged.
+An accepted prelude is consumed as an empty login command (`args == {}`,
+`argstr == ""`). A `read()` in that login call consumes the next input line.
+Later lines and input from other peers follow regular input processing.
+Ordinary blank login lines from a trusted address call the listener's
+`do_blank_command`; its return value determines whether to call
+`do_login_command`.
 
 ### 2.3 Timeout
 
