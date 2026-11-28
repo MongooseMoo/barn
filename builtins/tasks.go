@@ -445,6 +445,9 @@ func builtinTaskStack(ctx *Execution, args []types.Value) types.Result {
 	if mgr == nil {
 		return types.Err(types.E_INVARG)
 	}
+	if _, live := liveTaskRow(ctx, taskID); !live {
+		return types.Err(types.E_INVARG)
+	}
 	t := mgr.FindTaskState(taskID)
 	if t == nil {
 		return types.Err(types.E_INVARG)

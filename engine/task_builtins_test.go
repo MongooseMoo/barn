@@ -276,6 +276,9 @@ func BenchmarkTaskStackFormatting(b *testing.B) {
 			ctx := newTaskBuiltinExecution()
 			ctx.TaskID, ctx.Programmer = 1, 2
 			manager := wireTestTaskManager(ctx)
+			store := dbstore.NewStore()
+			ctx.StoreTxn = store.DirectTxn()
+			manager.SetTaskRows(store)
 			manager.RegisterTask(taskValue)
 			defer manager.RemoveTask(taskID)
 			args := []types.Value{types.NewInt(taskID), types.NewInt(1), types.NewInt(0)}
@@ -316,6 +319,9 @@ func TestTaskStackThirdArgumentIncludesRuntimeVariables(t *testing.T) {
 	ctx.TaskID = 1
 	ctx.Programmer = 2
 	manager := wireTestTaskManager(ctx)
+	store := dbstore.NewStore()
+	ctx.StoreTxn = store.DirectTxn()
+	manager.SetTaskRows(store)
 	manager.RegisterTask(taskValue)
 	defer manager.RemoveTask(taskID)
 
@@ -390,12 +396,67 @@ func TestTaskStackRejectsRetainedTerminalTasks(t *testing.T) {
 			finished := NewTask(42, 2, 1000, 1)
 			finished.SetState(state)
 			manager.RegisterTask(finished)
+			// The runtime state must reject a terminal task even if its row is live.
+			store := dbstore.NewStore()
+			ctx.StoreTxn = store.DirectTxn()
+			store.PutTaskRow(42, dbstore.TaskRow{Owner: 2, Status: dbstore.TaskRowSuspended})
 			result := callTaskBuiltin("task_stack", ctx, []types.Value{types.NewInt(42)})
 			if !result.IsError() || result.Error != types.E_INVARG {
 				t.Fatalf("task_stack retained %s = %#v, want E_INVARG", state, result)
 			}
 		})
 	}
+}
+
+func TestTaskStackReadsTaskRow(t *testing.T) {
+	const taskID int64 = 42
+	args := []types.Value{types.NewInt(taskID)}
+	store := dbstore.NewStore()
+	ctx := newTaskBuiltinExecution()
+	ctx.TaskID, ctx.Programmer = 1, 2
+	manager := wireTestTaskManager(ctx)
+	manager.SetTaskRows(store)
+	target := NewTask(taskID, 2, 1000, 1)
+	target.PushFrame(types.ActivationFrame{Programmer: 2, Verb: "park"})
+	target.SetState(task.TaskSuspended)
+	manager.RegisterTask(target)
+
+	t.Run("staged kill", func(t *testing.T) {
+		tx := store.BeginSnapshot(0)
+		defer tx.Release()
+		ctx.StoreTxn = tx
+		if result := callTaskBuiltin("task_stack", ctx, args); result.IsError() || result.Val.Len() != 1 {
+			t.Fatalf("task_stack before kill = %#v, want one frame", result)
+		}
+		if result := callTaskBuiltin("kill_task", ctx, args); result.IsError() {
+			t.Fatalf("kill_task = %v", result.Error)
+		}
+		if result := callTaskBuiltin("task_stack", ctx, args); !result.IsError() || result.Error != types.E_INVARG {
+			t.Fatalf("task_stack after staged kill = %#v, want E_INVARG", result)
+		}
+	})
+
+	t.Run("committed kill invalidates reader", func(t *testing.T) {
+		reader, killer := store.BeginSnapshot(0), store.BeginSnapshot(0)
+		defer reader.Release()
+		defer killer.Release()
+		ctx.StoreTxn = reader
+		if result := callTaskBuiltin("task_stack", ctx, args); result.IsError() || result.Val.Len() != 1 {
+			t.Fatalf("task_stack before concurrent kill = %#v, want one frame", result)
+		}
+		// Give the reader its own end-of-slice write, as the runtime would.
+		reader.StageTaskRow(ctx.TaskID, dbstore.TaskRow{Owner: ctx.Programmer, Status: dbstore.TaskRowSuspended})
+		ctx.StoreTxn = killer
+		if result := callTaskBuiltin("kill_task", ctx, args); result.IsError() {
+			t.Fatalf("kill_task = %v", result.Error)
+		}
+		if errCode := killer.Commit(); errCode != types.E_NONE {
+			t.Fatalf("killer Commit = %v", errCode)
+		}
+		if errCode := reader.Commit(); errCode != types.E_INVARG || !reader.ValidationFailed() {
+			t.Fatalf("reader Commit = %v, validation failed = %v, want task-row conflict", errCode, reader.ValidationFailed())
+		}
+	})
 }
 
 func TestReview_IO_QueuedTasksSortOrder(t *testing.T) {
