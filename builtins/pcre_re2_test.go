@@ -1,0 +1,260 @@
+package builtins
+
+import (
+	"math/rand"
+	"reflect"
+	"regexp/syntax"
+	"strings"
+	"testing"
+
+	"github.com/MongooseMoo/barn/types"
+)
+
+func TestPcreRE2TranslateSubset(t *testing.T) {
+	for _, tc := range []struct {
+		pattern    string
+		ok         bool
+		contextual bool
+		dollar     bool
+	}{
+		{`([a-z]+) ([0-9]+)`, true, false, false},
+		{`END_([0-9]+)`, true, false, false},
+		{`^\w+\s*=\s*(\d+)$`, true, true, true},
+		{`\bfoo\B`, true, true, false},
+		{`a{2,3}b{4}c{5,}`, true, false, false},
+		{`(?:a|b)*?c??\.\-\[`, true, false, false},
+		{`[^a-z\d\]_-]`, true, false, false},
+		{`a\tb\nc\rd\fe`, true, false, false},
+		{`(?=a)`, false, false, false},
+		{`(?<!a)b`, false, false, false},
+		{`(a)\1`, false, false, false},
+		{`(?P<n>a)`, false, false, false},
+		{`(?<n>a)`, false, false, false},
+		{`(?i)a`, false, false, false},
+		{`(?#c)a`, false, false, false},
+		{`a++`, false, false, false},
+		{`a?+`, false, false, false},
+		{`a{2}+`, false, false, false},
+		{`a{,2}`, false, false, false},
+		{`a{x}`, false, false, false},
+		{`[[:alpha:]]`, false, false, false},
+		{`[]a]`, false, false, false},
+		{`[a\b]`, false, false, false},
+		{`[a-z-[aeiou]]`, false, false, false},
+		{`\x41`, false, false, false},
+		{`\Aa`, false, false, false},
+		{`a\z`, false, false, false},
+		{`a\Z`, false, false, false},
+		{`\Qa\E`, false, false, false},
+		{`\p{L}`, false, false, false},
+		{`\v`, false, false, false},
+		{`\0`, false, false, false},
+		{"é", false, false, false},
+		{"a\x01", false, false, false},
+	} {
+		form, ok := pcreRE2Translate(tc.pattern, false)
+		if ok != tc.ok || ok && (form.contextual != tc.contextual || form.dollar != tc.dollar || form.pattern != tc.pattern) {
+			t.Errorf("pcreRE2Translate(%q) = %+v, %v; want ok=%v contextual=%v dollar=%v", tc.pattern, form, ok, tc.ok, tc.contextual, tc.dollar)
+		}
+	}
+}
+
+func TestPcreRE2PrefilterDropsLookaround(t *testing.T) {
+	for pattern, want := range map[string]string{
+		mongooseURLPattern:  `(?:\w+://|www\.)[^ ,.?!#%=+][^ ]*`,
+		`a(?=b(c)[)])d`:     `ad`,
+		`(?<=x)y(?!z)`:      `y`,
+		`(?=a)*b`:           "",
+		`(?=a)(?<n>b)`:      "",
+		`(a)(?=b)\1`:        "",
+		`(?<=a)(?<!b)c$`:    `c$`,
+		`^(?!.*bad).*good$`: `^.*good$`,
+	} {
+		form, ok := pcreRE2Translate(pattern, true)
+		if want == "" {
+			if ok {
+				t.Errorf("pcreRE2Translate(%q, true) = %q, want refusal", pattern, form.pattern)
+			}
+			continue
+		}
+		if !ok || form.pattern != want || !form.lookaround {
+			t.Errorf("pcreRE2Translate(%q, true) = %+v, %v; want %q", pattern, form, ok, want)
+		}
+	}
+}
+
+// The patterns of issue #1297 take the Go regexp path or prefilter.
+func TestPcreRE2PathsAreTaken(t *testing.T) {
+	for _, pattern := range []string{`([a-z]+) ([0-9]+)`, `END_([0-9]+)`, `^\w+$`} {
+		re, err := cachedPCREPattern(pattern, false)
+		if err != nil || re.re2 == nil {
+			t.Errorf("%q: re2 = %v, err %v", pattern, re.re2, err)
+		}
+	}
+	re, err := cachedPCREPattern(mongooseURLPattern, false)
+	if err != nil || re.re2 != nil || re.prefilter == nil {
+		t.Fatalf("url pattern: re2 = %v, prefilter = %v, err %v", re.re2, re.prefilter, err)
+	}
+	want := []pcreLiteral{{"://", true}, {"www.", true}}
+	if !reflect.DeepEqual(re.prefilterLiterals, want) {
+		t.Fatalf("url pattern literals = %+v, want %+v", re.prefilterLiterals, want)
+	}
+}
+
+func TestPcreRE2RequiredLiterals(t *testing.T) {
+	for pattern, want := range map[string][]pcreLiteral{
+		`ab(c|d)`:            {{"ab", false}},
+		`(?i)xY+z`:           {{"x", true}},
+		`a(bcd|efg)h`:        {{"bcd", false}, {"efg", false}},
+		`(foo|ba*)`:          {{"foo", false}, {"b", false}},
+		`(foo|a*)`:           nil,
+		`x*`:                 nil,
+		`(?:abc){2}`:         {{"abc", false}},
+		`(?:abc){0,2}`:       nil,
+		`\w+://|www\.`:       {{"://", false}, {"www.", false}},
+		`[ab]+cd[ef]`:        {{"cd", false}},
+		`(?i)(?:\w+://|www)`: {{"://", true}, {"www", true}},
+	} {
+		parsed, err := syntax.Parse(pattern, syntax.Perl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, ok := pcreRE2RequiredLiterals(parsed)
+		if ok != (want != nil) || !reflect.DeepEqual(got, want) && want != nil {
+			t.Errorf("pcreRE2RequiredLiterals(%q) = %+v, %v; want %+v", pattern, got, ok, want)
+		}
+	}
+	for _, tc := range []struct {
+		text, lower string
+		want        bool
+	}{
+		{"see WWW.x", "www.", true}, {"wwW", "www", true}, {"ww", "www", false},
+		{"http:/x", "://", false}, {"", "a", false}, {"xa", "a", true},
+	} {
+		if got := pcreContainsFoldASCII(tc.text, tc.lower); got != tc.want {
+			t.Errorf("pcreContainsFoldASCII(%q, %q) = %v", tc.text, tc.lower, got)
+		}
+	}
+}
+
+// pcreMatchBothEngines runs pcre_match's loop for subject with pattern's Go
+// regexp forms and again with regexp2 alone, and fails if the results differ.
+// ctx should carry the lowest pass limit, 100, so empty-match loops end soon.
+func pcreMatchBothEngines(t *testing.T, ctx *Execution, pattern, subject string, caseMatters, findAll bool) {
+	t.Helper()
+	re, err := cachedPCREPattern(pattern, caseMatters)
+	if err != nil {
+		return
+	}
+	ref := *re
+	ref.re2, ref.prefilter = nil, nil
+	sub := types.NewStr(subject)
+	got := pcreMatch(ctx, re, sub, findAll)
+	want := pcreMatch(ctx, &ref, sub, findAll)
+	if want.Error == types.E_INVARG && got.Error == types.E_NONE && pcreIsASCII(subject) {
+		// regexp2 hit pcreMatchTimeout, its only E_INVARG on an ASCII
+		// subject; Go's linear-time regexp has no timeout to hit.
+		return
+	}
+	if got.Error != want.Error || got.Val.String() != want.Val.String() {
+		t.Fatalf("pcre_match(%q, %q, case=%v, all=%v):\n go regexp: %v %v\n regexp2:   %v %v",
+			subject, pattern, caseMatters, findAll, got.Error, got.Val, want.Error, want.Val)
+	}
+}
+
+func TestPcreRE2MatchesRegexp2(t *testing.T) {
+	patterns := []string{
+		`([a-z]+) ([0-9]+)`, `END_([0-9]+)`, `^\w+$`, `^(a|ab)(c|bcd)(d*)$`,
+		`(a*)*`, `(a*)+`, `(a|b)*`, `(a|(b))+`, `(a)|b`, `(a?)((ab)?)(b?)`,
+		`x*`, `^`, `$`, `a$`, `\b`, `\B`, `\ba`, `a\b`, `^a|b`, `(?:a|)+`,
+		`(|a)*`, `(a|)*b`, `[^a]`, `[A-Z]+`, `[Z-a]`, `\W+`, `\s+(\S+)`,
+		`(\d+)-(\d+)?`, `.+?(b)`, `(a+?)(a*)`, `a{2,3}?`, `([ab]{2})+`,
+		`(foo )?bar`, `((a)|(b))*c`, mongooseURLPattern,
+		`(?:\w+://|www\.)[^ ,.?!#%=+][^ ]*(?<![.,;:!?)])`, `(?<=a)b`, `a(?!b)`,
+	}
+	subjects := []string{
+		"a", "ab", "abcd", "aab", "ba", "b", "abab", "aaa", " a b ", "a\n", "a\nb",
+		"\n", "x", "AbC", "ZaZ[_", "foo bar", "bar", "12-34", "12-", "kKsS",
+		"cab", "abc", "the quick brown fox jumps over the lazy dog 12345",
+		"have a look at https://example.com/x.html, ok?", "WWW.Example.com.",
+		"I think we should head north to the market before it closes, what do you all think?",
+	}
+	ctx := newPcreIterationLimitExecution(t, types.NewInt(100))
+	for _, p := range patterns {
+		for _, s := range subjects {
+			for _, cm := range []bool{false, true} {
+				for _, all := range []bool{false, true} {
+					pcreMatchBothEngines(t, ctx, p, s, cm, all)
+				}
+			}
+		}
+	}
+}
+
+// pcreRandomPattern builds a random pattern from syntax inside and outside the
+// shared subset.
+func pcreRandomPattern(r *rand.Rand, depth int) string {
+	atoms := []string{"a", "b", "A", "1", " ", ".", `\d`, `\w`, `\s`, `\W`, `\S`, `\D`,
+		`\b`, `\B`, "^", "$", "[ab]", "[^a]", "[a-c1]", `\.`, "[A-Z]", `\n`, "_", ""}
+	quants := []string{"", "", "", "*", "+", "?", "*?", "+?", "??", "{1,2}", "{2}", "{0,}", "{0,1}?"}
+	var b strings.Builder
+	for n := 1 + r.Intn(3); n > 0; n-- {
+		var atom string
+		switch k := r.Intn(10); {
+		case depth > 0 && k == 0:
+			atom = "(" + pcreRandomPattern(r, depth-1) + ")"
+		case depth > 0 && k == 1:
+			atom = "(?:" + pcreRandomPattern(r, depth-1) + ")"
+		case depth > 0 && k == 2:
+			atom = "(" + pcreRandomPattern(r, depth-1) + "|" + pcreRandomPattern(r, depth-1) + ")"
+		case k == 3:
+			look := []string{"(?=", "(?!", "(?<=", "(?<!"}[r.Intn(4)]
+			b.WriteString(look + atoms[r.Intn(4)] + ")")
+			continue
+		default:
+			atom = atoms[r.Intn(len(atoms))]
+		}
+		if atom == "" || atom == "^" || atom == "$" || atom == `\b` || atom == `\B` {
+			b.WriteString(atom)
+			continue
+		}
+		b.WriteString(atom + quants[r.Intn(len(quants))])
+	}
+	if r.Intn(4) == 0 {
+		return b.String() + "|" + pcreRandomPattern(r, depth-1)
+	}
+	return b.String()
+}
+
+func TestPcreRE2MatchesRegexp2Random(t *testing.T) {
+	ctx := newPcreIterationLimitExecution(t, types.NewInt(100))
+	r := rand.New(rand.NewSource(1297))
+	alphabet := "aAbB1 _.\n-"
+	n := 5000
+	if testing.Short() {
+		n = 500
+	}
+	for i := 0; i < n; i++ {
+		pattern := pcreRandomPattern(r, 2)
+		if pattern == "" {
+			continue
+		}
+		var s strings.Builder
+		for j := 1 + r.Intn(10); j > 0; j-- {
+			s.WriteByte(alphabet[r.Intn(len(alphabet))])
+		}
+		pcreMatchBothEngines(t, ctx, pattern, s.String(), r.Intn(2) == 0, r.Intn(2) == 0)
+	}
+}
+
+func FuzzPcreRE2MatchesRegexp2(f *testing.F) {
+	f.Add(`([a-z]+) ([0-9]+)`, "the fox 12", false, true)
+	f.Add(mongooseURLPattern, "see www.x.com.", false, true)
+	f.Add(`(a|(b))+\b`, "ba ab", true, true)
+	f.Fuzz(func(t *testing.T, pattern, subject string, caseMatters, findAll bool) {
+		if pattern == "" || subject == "" || len(pattern) > 64 || len(subject) > 64 {
+			return
+		}
+		pcreMatchBothEngines(t, newPcreIterationLimitExecution(t, types.NewInt(100)), pattern, subject, caseMatters, findAll)
+	})
+}
