@@ -291,17 +291,33 @@ func (s *InputProcessor) loginPlayer(conn *Connection, player types.ObjID, newly
 		_ = existingConn.Close()
 		hook := "user_reconnected"
 		if crossListener {
+			defer func() {
+				cm.mu.Lock()
+				abandoned := cm.connections[conn.ID] == conn && conn.ctx.Err() == nil &&
+					cm.playerConns[conn.inputPlayer()] != conn
+				if abandoned {
+					conn.cancel()
+				}
+				cm.mu.Unlock()
+				if abandoned {
+					_ = conn.Close()
+				}
+			}()
+
 			// The old listener's hook observes the player disassociated.
 			// Keep that window limited to the hook, with no later overwrite
 			// of any connection installed while it ran.
 			cm.mu.Lock()
-			if mapped := cm.playerConns[player]; mapped == existingConn || mapped == conn {
-				delete(cm.playerConns, player)
+			if mapped := cm.playerConns[player]; mapped != nil && mapped != existingConn && mapped != conn {
+				cm.mu.Unlock()
+				return
 			}
+			delete(cm.playerConns, player)
 			cm.mu.Unlock()
 			s.callUserHook(existingConn.ListenerObject(), "user_client_disconnected", player)
 			cm.mu.Lock()
-			if cm.playerConns[player] != nil || cm.connections[conn.ID] != conn || conn.ctx.Err() != nil {
+			if cm.playerConns[player] != nil || cm.connections[conn.ID] != conn || conn.ctx.Err() != nil ||
+				cm.playerConns[conn.inputPlayer()] == conn {
 				cm.mu.Unlock()
 				return
 			}
@@ -311,11 +327,19 @@ func (s *InputProcessor) loginPlayer(conn *Connection, player types.ObjID, newly
 			cm.mu.Unlock()
 			hook = "user_connected"
 		}
-		if conn.ctx.Err() != nil {
+		ownsPlayer := func() bool {
+			cm.mu.Lock()
+			defer cm.mu.Unlock()
+			return cm.playerConns[player] == conn && conn.ctx.Err() == nil
+		}
+		if !ownsPlayer() {
 			return
 		}
 		if conn.ListenerObject() == 0 || conn.PrintMessages() {
 			_ = conn.Send(s.connectMessage())
+			if !ownsPlayer() {
+				return
+			}
 		}
 		s.callUserHook(conn.ListenerObject(), hook, player)
 	} else {

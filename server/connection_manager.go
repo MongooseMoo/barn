@@ -1025,7 +1025,7 @@ func (cm *ConnectionManager) SwitchPlayer(oldPlayer, newPlayer types.ObjID) erro
 		}
 	}
 
-	if conn == nil {
+	if conn == nil || conn.ctx.Err() != nil {
 		cm.mu.Unlock()
 		return fmt.Errorf("old player not connected")
 	}

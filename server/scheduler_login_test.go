@@ -415,6 +415,83 @@ func TestCrossListenerReconnectDoesNotInstallClosedReplacement(t *testing.T) {
 	}
 }
 
+func TestCrossListenerReconnectClosesSupersededReplacement(t *testing.T) {
+	store := dbstore.NewStore()
+	system := addTestObject(t, store, 0, dbstore.FlagWizard)
+	player := addTestObject(t, store, 2, dbstore.FlagUser|dbstore.FlagWizard)
+	oldHandler := addTestObject(t, store, 10, dbstore.FlagWizard)
+	newHandler := addTestObject(t, store, 11, dbstore.FlagWizard)
+	if ec := store.DirectTxn().DefineProperty(system, "disconnects", dbstore.NewProperty(types.NewInt(0), 0,
+		dbstore.PropRead|dbstore.PropWrite, false, true)); ec != types.E_NONE {
+		t.Fatalf("define disconnects: %v", ec)
+	}
+	addTestVerb(store, oldHandler, "user_client_disconnected", "#0.disconnects = #0.disconnects + 1;")
+	rt := engine.NewRuntime(store)
+	t.Cleanup(rt.Stop)
+	processor := NewInputProcessor(store, rt)
+	cm := NewConnectionManager(7777)
+	processor.SetConnectionManager(cm)
+
+	winning := cm.NewConnectionFromTransport(stubTransport{})
+	old := cm.NewConnectionFromTransport(reconnectRedirectProbe{onRedirect: func() {
+		if err := cm.SwitchPlayer(types.ObjID(-winning.ID), player); err != nil {
+			t.Fatalf("publish another replacement: %v", err)
+		}
+	}})
+	old.SetListener(oldHandler, 7788, false)
+	processor.loginPlayer(old, player, false)
+	abandonedTransport := newRecordingTransport("unused replacement")
+	abandoned := cm.NewConnectionFromTransport(abandonedTransport)
+	abandoned.SetListener(newHandler, 7789, false)
+	processor.loginPlayer(abandoned, player, false)
+
+	if got := cm.GetConnection(player); got != winning {
+		t.Errorf("active connection = %v, want the published replacement", got)
+	}
+	if !abandonedTransport.isClosed() {
+		t.Error("the superseded reconnect left its unused connection open")
+	}
+	if got, ec := store.DirectTxn().PropertyValue(system, "disconnects"); ec != types.E_NONE || got.Int() != 0 {
+		t.Errorf("old listener disconnect hook count = %v (%v), want 0", got, ec)
+	}
+}
+
+func TestSameListenerReconnectSkipsHookAfterReplacementChangesDuringBanner(t *testing.T) {
+	store := dbstore.NewStore()
+	system := addTestObject(t, store, 0, dbstore.FlagWizard)
+	player := addTestObject(t, store, 2, dbstore.FlagUser|dbstore.FlagWizard)
+	listener := addTestObject(t, store, 10, dbstore.FlagWizard)
+	if ec := store.DirectTxn().DefineProperty(system, "reconnects", dbstore.NewProperty(types.NewInt(0), 0,
+		dbstore.PropRead|dbstore.PropWrite, false, true)); ec != types.E_NONE {
+		t.Fatalf("define reconnects: %v", ec)
+	}
+	addTestVerb(store, listener, "user_reconnected", "#0.reconnects = #0.reconnects + 1;")
+	rt := engine.NewRuntime(store)
+	t.Cleanup(rt.Stop)
+	processor := NewInputProcessor(store, rt)
+	cm := NewConnectionManager(7777)
+	processor.SetConnectionManager(cm)
+
+	old := cm.NewConnectionFromTransport(stubTransport{})
+	old.SetListener(listener, 7788, false)
+	processor.loginPlayer(old, player, false)
+	winning := cm.NewConnectionFromTransport(stubTransport{})
+	replacement := cm.NewConnectionFromTransport(reconnectRedirectProbe{onRedirect: func() {
+		if err := cm.SwitchPlayer(types.ObjID(-winning.ID), player); err != nil {
+			t.Fatalf("publish another replacement: %v", err)
+		}
+	}})
+	replacement.SetListener(listener, 7788, true)
+	processor.loginPlayer(replacement, player, false)
+
+	if got := cm.GetConnection(player); got != winning {
+		t.Errorf("active connection = %v, want the published replacement", got)
+	}
+	if got, ec := store.DirectTxn().PropertyValue(system, "reconnects"); ec != types.E_NONE || got.Int() != 0 {
+		t.Errorf("superseded listener reconnect hook count = %v (%v), want 0", got, ec)
+	}
+}
+
 func TestUserConnectedResumesAfterNestedSuspendWithPendingFork(t *testing.T) {
 	store := dbstore.NewStore()
 	system := addTestObject(t, store, 0, dbstore.FlagWizard)
