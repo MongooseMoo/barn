@@ -967,6 +967,19 @@ func (t *State) suspendUntil(wake time.Time) {
 func (t *State) SuspendIndefinite() {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
+	t.suspendIndefiniteLocked()
+}
+
+// SuspendHTTPRead records the connection and suspends the reader together.
+func (t *State) SuspendHTTPRead(connection types.ObjID) {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	t.IsHTTPReadSuspended = true
+	t.HTTPReadConnection = connection
+	t.suspendIndefiniteLocked()
+}
+
+func (t *State) suspendIndefiniteLocked() {
 	t.setStateLocked(TaskSuspended)
 	t.suspendGen++
 	t.WakeTime = time.Time{}
