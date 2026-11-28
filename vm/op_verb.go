@@ -235,12 +235,7 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 	if !currentFrame.ThisValue.IsNone() {
 		callerValue = currentFrame.ThisValue
 	}
-	player := currentFrame.Player
-	if slot := currentFrame.Program.BuiltinSlots.Player; slot != 0 && vm.Context != nil && vm.Context.IsWizard {
-		if local := currentFrame.Locals[slot-1]; local.Type() == types.TYPE_OBJ {
-			player = local.Obj()
-		}
-	}
+	player := vm.playerForVerbCall(currentFrame)
 
 	// Trace nested verb calls when tracing is enabled.
 	trace.VerbCall(objID, lookupVerbName, len(args), player, callerObj)
@@ -407,23 +402,17 @@ func (vm *VM) pushProtectedVerb(name types.Value, slot *atomic.Value, args []typ
 	return types.Result{Flow: types.FlowBuiltinPush}, true
 }
 
-// executePass handles OP_PASS: call the same verb on the parent object.
-//
-// Bytecode format: OP_PASS <argc:byte>
-// argc = 0: inherit current frame's args
-// argc = 0xFF: splice mode, pop one args list and expand it
-// argc > 0: pop argc args from stack
-//
-// Looks up the parent of VerbLoc (where the current verb is defined),
-// finds the same verb name on an ancestor, compiles it to bytecode,
-// and pushes a new frame. Preserves `this` (original target).
+// executePass handles OP_PASS. The unprotected path keeps a spliced argument
+// list so the callee can reuse it. Protected calls use builtin dispatch.
 func (vm *VM) executePass() error {
+	registry := vm.Builtins.Registry()
+	id, enabled := registry.GetID("pass")
+	if enabled && vm.Context != nil && vm.Builtins.MayRedirectByID(id, vm.builtinExecution()) {
+		return vm.executeCallBuiltin(id)
+	}
 	argc := int(vm.FetchByte())
 
 	frame := vm.CurrentFrame()
-	if frame == nil {
-		return newMooError(types.E_INVIND, "no active frame for pass()")
-	}
 	// Get pass-through args
 	var passArgs []types.Value
 	passList := types.None
@@ -436,13 +425,6 @@ func (vm *VM) executePass() error {
 		passArgs, passList = splicedArgs(listVal), listVal
 	} else if argc > 0 {
 		passArgs = vm.PopN(argc)
-	} else {
-		// Inherit args from current frame's stored Args
-		if frame.Args != nil {
-			passArgs = frame.Args
-		} else {
-			passArgs = []types.Value{}
-		}
 	}
 	if argc != 0xFF && argc >= 2 {
 		if err := vm.checkArgList(passArgs); err != nil {
@@ -452,11 +434,19 @@ func (vm *VM) executePass() error {
 
 	// Non-debug frames resume after errors, so consume operands and args first.
 	// Legacy programs have no layout fingerprint, but still require pass enabled.
-	registry := vm.Builtins.Registry()
-	if !registry.Has("pass") || !registry.Compiler().Accepts(frame.Program) {
+	if !enabled || !registry.Compiler().Accepts(frame.Program) {
 		return VMException{Code: types.E_INVARG}
 	}
+	return vm.startPass(passArgs, passList)
+}
 
+// startPass looks up the inherited definition and pushes its activation on
+// the current VM, keeping the original receiver.
+func (vm *VM) startPass(passArgs []types.Value, passList types.Value) error {
+	frame := vm.CurrentFrame()
+	if frame == nil {
+		return newMooError(types.E_INVIND, "no active frame for pass()")
+	}
 	verbName := frame.Verb
 	if verbName == "" {
 		return newMooError(types.E_INVIND, "pass() called outside of a verb")
@@ -530,6 +520,7 @@ func (vm *VM) executePass() error {
 		passThis = frame.ThisValue
 		passThisValue = frame.ThisValue
 	}
+	player := vm.playerForVerbCall(frame)
 
 	// Push new stack frame with parent verb's bytecode
 	// this = current frame's this (preserve original target)
@@ -544,10 +535,10 @@ func (vm *VM) executePass() error {
 		localsOnStack:   true,
 		This:            frame.This,
 		ThisValue:       passThisValue,
-		Player:          frame.Player,
+		Player:          player,
 		Verb:            verbName,
 		StoredVerbNames: verb.Names,
-		Caller:          frame.Caller,
+		Caller:          frame.This,
 		VerbLoc:         defObjID,
 		Args:            passArgs,
 		IsVerbCall:      true,
@@ -562,10 +553,10 @@ func (vm *VM) executePass() error {
 
 	// Pre-populate built-in variables
 	SetLocalBySlot(newFrame, prog.BuiltinSlots.This, passThis)
-	SetLocalBySlot(newFrame, prog.BuiltinSlots.Verb, types.NewStr(verbName))
-	SetLocalBySlot(newFrame, prog.BuiltinSlots.Caller, types.NewObj(frame.Caller))
+	SetLocalBySlot(newFrame, prog.BuiltinSlots.Verb, types.NewStr(strings.TrimPrefix(verbName, ":")))
+	SetLocalBySlot(newFrame, prog.BuiltinSlots.Caller, passThis)
 	setArgsLocal(newFrame, passArgs, passList)
-	SetLocalBySlot(newFrame, prog.BuiltinSlots.Player, types.NewObj(frame.Player))
+	SetLocalBySlot(newFrame, prog.BuiltinSlots.Player, types.NewObj(player))
 
 	copyCommandLocals(newFrame, frame)
 
@@ -587,16 +578,16 @@ func (vm *VM) executePass() error {
 	}
 
 	// Trace pass() target call.
-	trace.VerbCall(frame.This, verbName, len(passArgs), frame.Player, frame.Caller)
+	trace.VerbCall(frame.This, verbName, len(passArgs), player, frame.This)
 
 	// Push activation frame onto task call stack (if we have a task)
 	if vm.Task != nil {
 		actFrame := types.ActivationFrame{
 			This:       frame.This,
 			ThisValue:  passThisValue,
-			Player:     frame.Player,
+			Player:     player,
 			Programmer: verb.Owner,
-			Caller:     frame.Caller,
+			Caller:     frame.This,
 			Verb:       verbName,
 			VerbLoc:    defObjID,
 			Args:       passArgs,
@@ -609,6 +600,15 @@ func (vm *VM) executePass() error {
 
 	// Return nil — Run() loop continues executing the new frame's bytecode
 	return nil
+}
+
+func (vm *VM) playerForVerbCall(frame *StackFrame) types.ObjID {
+	if slot := frame.Program.BuiltinSlots.Player; slot != 0 && vm.Context != nil && vm.Context.IsWizard {
+		if local := frame.Locals[slot-1]; local.Type() == types.TYPE_OBJ {
+			return local.Obj()
+		}
+	}
+	return frame.Player
 }
 
 func validForRead(txn *dbstore.StoreTxn, objID types.ObjID) bool {

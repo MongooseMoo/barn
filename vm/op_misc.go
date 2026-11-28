@@ -16,6 +16,16 @@ func (vm *VM) builtinExecution() *builtins.Execution {
 		execution = vm.Builtins.NewExecution(vm.Context, vm.Task)
 		execution.ProfileParent = vm
 		execution.PushEval = vm.pushEval
+		execution.PushPass = func(args []types.Value) types.Result {
+			// Builtin operands may borrow storage on the VM stack. A verb
+			// activation keeps its arguments until it returns.
+			if err := vm.startPass(append([]types.Value(nil), args...), types.None); err != nil {
+				result := types.Err(errorCode(err))
+				result.Reason = exceptionReason(err)
+				return result
+			}
+			return types.Result{Flow: types.FlowBuiltinPush}
+		}
 		execution.PushProtectedVerb = vm.pushProtectedVerb
 		execution.PushMoveLifecycle = vm.startMoveLifecycle
 		execution.PushRecycleLifecycle = vm.startRecycleLifecycle

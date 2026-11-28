@@ -66,7 +66,7 @@ func TestSplicedCallsLeaveTheCallersListUnchanged(t *testing.T) {
 		{
 			name: "pass",
 			code: `l = {"a", "b"}; a = #1:relay(@l); l[1] = "z"; return {l, a, #1:relay_bare(@a)};`,
-			want: `{{"z", "b"}, {"a", "b"}, {"a", "b"}}`,
+			want: `{{"z", "b"}, {"a", "b"}, {}}`,
 		},
 		{
 			name: "builtin",

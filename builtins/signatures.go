@@ -163,8 +163,7 @@ func builtinFunctionInfo(ctx *Execution, args []types.Value) types.Result {
 var debugCallFunction = os.Getenv("BARN_DEBUG_RETRY") != ""
 
 func builtinCallFunction(ctx *Execution, args []types.Value) types.Result {
-	r := ctx.Registry
-	if r == nil {
+	if ctx.Session == nil {
 		return types.Err(types.E_INVARG)
 	}
 
@@ -175,7 +174,7 @@ func builtinCallFunction(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 	name := args[0].Str()
-	fn, found := r.Get(name)
+	result, found := ctx.Session.CallByNameWithExecution(name, ctx, args[1:])
 	if !found {
 		// execute.cc bf_call_function: make_raise_pack(E_INVARG, "Unknown
 		// built-in function", <name>).
@@ -185,7 +184,6 @@ func builtinCallFunction(ctx *Execution, args []types.Value) types.Result {
 			Val:   types.NewList([]types.Value{types.NewErr(types.E_INVARG), types.NewStr("Unknown built-in function"), args[0]}),
 		}
 	}
-	result := fn(ctx, args[1:])
 	if debugCallFunction && result.Flow == types.FlowException {
 		slog.Warn("DEBUG-CALLFN", slog.String("fn", name),
 			slog.String("error", types.NewErr(result.Error).String()),

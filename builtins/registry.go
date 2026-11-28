@@ -21,6 +21,7 @@ type Execution struct {
 	Registry *Registry
 	Session  *Session
 	PushEval func(*bytecode.Program) types.Result
+	PushPass func([]types.Value) types.Result
 	// PushProtectedVerb runs the executable #0 wrapper named by the string
 	// value on the calling VM, resolving it from the call site held in the slot
 	// (one per builtin). found is false, with nothing pushed, when #0 has no
@@ -148,7 +149,7 @@ func (r *Registry) install(d Descriptor) {
 	}
 
 	// The validation-wrapping closure is preserved ONLY in the funcs map, for
-	// Get()/Has()/call_function(), which invoke the returned fn directly. The
+	// Get()/Has(), which expose or check the stored function directly. The
 	// hot CallByID/CallByName path uses entry.fn + inline validation instead, so
 	// it never pays for the closure indirection.
 	entry.sig = cloneSignature(d.Signature)

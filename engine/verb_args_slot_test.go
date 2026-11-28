@@ -7,7 +7,7 @@ import (
 )
 
 // A callee's `args` variable is filled only when its program has one; the
-// arguments themselves stay on the frame for pass(), suspension and everything
+// arguments themselves stay on the frame for suspension and everything
 // else that reads them.
 
 const argsSlotSetup = `p = create(#-1); k = create(p);` +
@@ -16,7 +16,7 @@ const argsSlotSetup = `p = create(#-1); k = create(p);` +
 	`add_verb(p, {player, "rxd", "show"}, {"this", "none", "this"}); set_verb_code(p, "show", {"return args;"});` +
 	`add_verb(k, {player, "rxd", "show"}, {"this", "none", "this"}); set_verb_code(k, "show", {"return pass();"});` +
 	`add_verb(p, {player, "rxd", "late"}, {"this", "none", "this"}); set_verb_code(p, "late", {"return args;"});` +
-	`add_verb(k, {player, "rxd", "late"}, {"this", "none", "this"}); set_verb_code(k, "late", {"suspend(0); return pass();"});` +
+	`add_verb(k, {player, "rxd", "late"}, {"this", "none", "this"}); set_verb_code(k, "late", {"suspend(0); return pass(@args);"});` +
 	`add_verb(k, {player, "rxd", "drive"}, {"this", "none", "this"}); set_verb_code(k, "drive", {"#1.result = this:late(5, \"x\", {6});"});` +
 	`add_verb(k, {player, "rxd", "none"}, {"this", "none", "this"}); set_verb_code(k, "none", {"return 0;"});` +
 	`add_verb(k, {player, "rxd", "some"}, {"this", "none", "this"}); set_verb_code(k, "some", {"return args;"});` +
@@ -32,14 +32,14 @@ func argsSlotRuntime(t *testing.T) *Runtime {
 	return s
 }
 
-func TestVerbArgsReachPassWithoutArgsVariable(t *testing.T) {
+func TestBarePassDoesNotForwardVerbArgs(t *testing.T) {
 	s := argsSlotRuntime(t)
 	for code, want := range map[string]string{
-		`return #1.ok:show(1, "two", {3});`:                  `{1, {1, "two", {3}}}`,
-		`return #1.ok:show(@{1, 2});`:                        `{1, {1, 2}}`,
+		`return #1.ok:show(1, "two", {3});`:                  `{1, {}}`,
+		`return #1.ok:show(@{1, 2});`:                        `{1, {}}`,
 		`return #1.ok:show();`:                               `{1, {}}`,
 		`return #1.op:show(7);`:                              `{1, {7}}`,
-		`a = create(#-1, 1); return #1.ok:show(a) == {a};`:   `{1, 1}`,
+		`a = create(#-1, 1); return #1.ok:show(a);`:          `{1, {}}`,
 		`return #1.ok:some(1, 2);`:                           `{1, {1, 2}}`,
 		`return #1.ok:none(1, 2);`:                           `{1, 0}`,
 		`return {#1.ok:none(@{3, 4}), #1.ok:some(@{3, 4})};`: `{1, {0, {3, 4}}}`,
@@ -50,7 +50,7 @@ func TestVerbArgsReachPassWithoutArgsVariable(t *testing.T) {
 	}
 }
 
-func TestVerbArgsSurviveSuspendWithoutArgsVariable(t *testing.T) {
+func TestVerbArgsSurviveSuspendBeforePassing(t *testing.T) {
 	store := protectedRedirectStore(t)
 	s := NewRuntime(store)
 	defer s.Stop()

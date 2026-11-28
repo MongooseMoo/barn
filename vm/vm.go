@@ -235,7 +235,7 @@ type StackFrame struct {
 	StoredVerbNames    []string             // Lazy live-frame form; verb name slices are immutable under copy-on-write storage
 	Caller             types.ObjID          // Calling object
 	VerbLoc            types.ObjID          // Object where the current verb is defined (for pass())
-	Args               []types.Value        // Original args passed to this verb (for pass() inheritance)
+	Args               []types.Value        // Original args passed to this verb
 	LoopStack          []bytecode.LoopState // Nested loop state
 	ExceptStack        []bytecode.Handler   // Exception handlers
 	PendingReasons     []pendingReason      // Owner-scoped unwind reasons, outermost first

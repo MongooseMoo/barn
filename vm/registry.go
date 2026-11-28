@@ -11,9 +11,7 @@ import (
 )
 
 // BuildVMRegistry creates a builtins registry suitable for the bytecode VM.
-// It registers all standard builtins and a VM-aware eval() builtin. pass() is
-// handled natively by OP_PASS in the VM, but is still registered so the
-// compiler can resolve its function ID.
+// It registers standard builtins and the VM-aware eval() and pass() builtins.
 func BuildVMRegistry() *builtins.Registry {
 	registry, err := builtins.NewRegistryFromDescriptors(config.DefaultCapabilities(), Descriptors())
 	if err != nil {
@@ -95,7 +93,10 @@ func vmDescriptors() []builtins.Descriptor {
 		}},
 
 		builtins.Descriptor{Name: "pass", Signature: &builtins.Signature{MinArgs: 0, MaxArgs: -1, ArgTypes: []int64{}}, Visibility: builtins.Public, Effect: builtins.Transactional, Capability: config.Core, Implementation: func(ctx *builtins.Execution, args []types.Value) types.Result {
-			return types.Err(types.E_INVIND)
+			if ctx.PushPass == nil {
+				return types.Err(types.E_INVIND)
+			}
+			return ctx.PushPass(args)
 		}},
 	}
 }

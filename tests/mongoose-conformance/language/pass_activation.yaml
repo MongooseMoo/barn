@@ -1,0 +1,59 @@
+name: pass_activation
+tests:
+  - name: pass_activation_arguments_and_call_context
+    permission: wizard
+    statement: |
+      p = create($nothing);
+      c = create(p);
+      driver = create($nothing);
+      add_verb(driver, {player, "rxd", "drive"}, {"this", "none", "this"});
+      set_verb_code(driver, "drive", {"return args[1]:foo(42);"});
+      add_verb(p, {player, "rxd", "foo"}, {"this", "none", "this"});
+      set_verb_code(p, "foo", {"return {args, caller == this, player == this, player == caller_perms()};"});
+      add_verb(c, {player, "rxd", "foo"}, {"this", "none", "this"});
+      set_verb_code(c, "foo", {"d = caller;", "original = player;", "player = this;", "return {d, original == task_perms(), task_perms().wizard, pass(), pass(@args), call_function(\"pass\", 7), this == player};"});
+      r = driver:drive(c);
+      return {r[1] == driver, @r[2..$]};
+    expect:
+      value: [1, 1, 1, [[], 1, 1, 0], [[42], 1, 1, 0], [[7], 1, 1, 0], 1]
+
+  - name: pass_activation_waif_verb_and_caller
+    statement: |
+      p = create($nothing);
+      c = create(p);
+      driver = create($nothing);
+      add_verb(driver, {player, "rxd", "drive"}, {"this", "none", "this"});
+      set_verb_code(driver, "drive", {"return args[1]:foo(this);"});
+      add_verb(c, {player, "rxd", "new"}, {"this", "none", "this"});
+      set_verb_code(c, "new", {"return new_waif();"});
+      add_verb(p, {player, "rxd", ":foo"}, {"this", "none", "this"});
+      set_verb_code(p, ":foo", {"return {verb, caller == this};"});
+      add_verb(c, {player, "rxd", ":foo"}, {"this", "none", "this"});
+      set_verb_code(c, ":foo", {"return {caller == args[1], pass()};"});
+      return driver:drive(c:new());
+    expect:
+      value: [1, [foo, 1]]
+
+  - name: pass_activation_protected_builtin
+    permission: wizard
+    statement: |
+      opts = #0.server_options;
+      add_property(opts, "protect_pass", 1, {player, ""});
+      add_verb(#0, {player, "rxd", "bf_pass"}, {"this", "none", "this"});
+      set_verb_code(#0, "bf_pass", {"return {\"wrapped\", @args};"});
+      load_server_options();
+      try
+        p = create($nothing);
+        c = create(p);
+        add_verb(p, {player, "rxd", "foo"}, {"this", "none", "this"});
+        set_verb_code(p, "foo", {"return args;"});
+        add_verb(c, {player, "rxd", "foo"}, {"this", "none", "this"});
+        set_verb_code(c, "foo", {"return {pass(3), call_function(\"pass\", 4)};"});
+        return c:foo();
+      finally
+        delete_verb(#0, "bf_pass");
+        delete_property(opts, "protect_pass");
+        load_server_options();
+      endtry
+    expect:
+      value: [[wrapped, 3], [wrapped, 4]]
