@@ -118,8 +118,12 @@ clear costs the map's full capacity).
 
 - Python text-mode writes on Windows turned LF files into CRLF; rewrote them
   with bytes. Use the Edit tool or binary I/O for Go files here.
+- Checkpoint reference collection must traverse the same map pairs as the
+  writer. A map with finite and NaN keys can retain a storage entry that the
+  writer omits. Using the uncached pair traversal keeps the reference set
+  consistent without populating a live lookup tree. A focused regression
+  covers the omitted anonymous reference.
 
 ## Next step
 
-Write a benchmark on mongoose_fresh2.db (Snapshot + WriteDatabase, live heap
-before/after), record baseline.
+Verify the required checkpoint and cross-engine checks on the review fix.

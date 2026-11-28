@@ -129,3 +129,22 @@ func TestCollectAnonymousRefsReadsMapsWithoutCachingTree(t *testing.T) {
 		t.Fatalf("plain map: refs %v, tree cached %v", out, plain.goMap().root != nil)
 	}
 }
+
+func TestCollectAnonymousRefsIgnoresUnwrittenMapPairs(t *testing.T) {
+	value := NewMap([][2]Value{
+		{NewFloat(1), NewAnon(5)},
+		{NewFloat(math.NaN()), NewAnon(7)},
+	})
+	pairs := value.AppendPairs(nil)
+	if len(pairs) != 1 || pairs[0][1].ID() != 5 {
+		t.Fatalf("checkpoint pairs = %v, want one pair referencing anonymous object 5", pairs)
+	}
+	refs := make(map[ObjID]struct{})
+	CollectAnonymousRefs(value, refs, false)
+	if _, ok := refs[5]; !ok || len(refs) != 1 {
+		t.Fatalf("checkpoint refs = %v, want only anonymous object 5", refs)
+	}
+	if value.goMap().root != nil {
+		t.Fatal("CollectAnonymousRefs cached a lookup tree on the map")
+	}
+}

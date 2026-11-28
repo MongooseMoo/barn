@@ -37,28 +37,11 @@ func collectAnonymousRefs(value Value, out map[ObjID]struct{}, visitedWaifs map[
 			collectAnonymousRefs(elem, out, visitedWaifs, retained)
 		}
 	case TYPE_MAP:
-		// The result is a set, so storage order serves; Pairs would build
-		// and cache the map's lookup tree on a live value.
-		m := value.goMap()
-		for i := range m.flat {
-			collectAnonymousRefs(m.flat[i].key, out, visitedWaifs, retained)
-			collectAnonymousRefs(m.flat[i].val, out, visitedWaifs, retained)
-		}
-		collectMapIndexAnonymousRefs(m.index, out, visitedWaifs, retained)
-	}
-}
-
-func collectMapIndexAnonymousRefs(n *mapIndex, out map[ObjID]struct{}, visitedWaifs map[WaifIdentity]struct{}, retained bool) {
-	if n == nil {
-		return
-	}
-	for i := range n.entries {
-		collectAnonymousRefs(n.entries[i].entry.key, out, visitedWaifs, retained)
-		collectAnonymousRefs(n.entries[i].entry.val, out, visitedWaifs, retained)
-	}
-	if n.children != nil {
-		for _, child := range n.children {
-			collectMapIndexAnonymousRefs(child, out, visitedWaifs, retained)
+		// Use the same pairs as the checkpoint writer, including its handling
+		// of equivalent keys, without attaching a lookup tree to the live map.
+		for _, pair := range value.AppendPairs(nil) {
+			collectAnonymousRefs(pair[0], out, visitedWaifs, retained)
+			collectAnonymousRefs(pair[1], out, visitedWaifs, retained)
 		}
 	}
 }
