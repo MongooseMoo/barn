@@ -1,6 +1,7 @@
 package store
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -166,5 +167,25 @@ func TestWritesTouchAnonSkipsStoreLockForNumberedWrites(t *testing.T) {
 	unknown := writeSet{entries: []objectWrites{{id: obj}, {id: anon + 1000}}}
 	if tx.writesTouchAnon(&unknown) {
 		t.Fatal("anonymous-range id not in anonObjects reported as anonymous")
+	}
+}
+
+func TestAnonymousIdentityExhaustionPreservesRange(t *testing.T) {
+	s, _ := immutFixture(t, 1)
+	const last = types.ObjID(math.MaxInt64)
+	s.AddAnonymous(NewObject(last-1, 0))
+	id, ec := s.DirectTxn().CreateObject([]types.ObjID{0}, 0, true)
+	if id != last || ec != types.E_NONE {
+		t.Fatalf("last anonymous create = %v %v, want %v E_NONE", id, ec, last)
+	}
+	clock := s.readTimestamp()
+	if _, ec := s.DirectTxn().CreateObject([]types.ObjID{0}, 0, true); ec != types.E_QUOTA {
+		t.Fatalf("exhausted anonymous create = %v, want E_QUOTA", ec)
+	}
+	if s.readTimestamp() != clock {
+		t.Fatal("failed anonymous creation advanced the publication clock")
+	}
+	if next := s.NextAnonymousID(); next != last {
+		t.Fatalf("exhausted anonymous floor = %v, want %v", next, last)
 	}
 }

@@ -12,8 +12,11 @@ func (s *Store) createAnonymous(parents []types.ObjID, owner types.ObjID) (types
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	newID, errCode := s.allocateAnonymousID()
+	if errCode != types.E_NONE {
+		return types.ObjNothing, errCode
+	}
 	ts := s.bumpClockLocked()
-	newID := s.allocateAnonymousID()
 	if owner == types.ObjNothing {
 		owner = newID
 	}

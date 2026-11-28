@@ -105,6 +105,11 @@ Same-binary 16p spread 92-206/s; paired 16p deltas -46, -60, -18, +17, +179,
 failed=0, uncaught=0 everywhere. Full table in the PR body.
 
 ## Surprises
+- Anonymous identity exhaustion formerly wrapped the high-water mark into
+  numbered space, breaking the invariant used by the lock-free precheck.
+  Creation now returns `E_QUOTA` without advancing the publication clock.
+  The GC floor remains a conservative lower bound when the range is full.
+
 - Runs 1-3 alone looked like a 16p drop on the branch; runs 4-6 in reverse
   order went the other way. Don't trust a 3-run harness result at this load.
 
@@ -116,5 +121,5 @@ failed=0, uncaught=0 everywhere. Full table in the PR body.
   the team lead.
 
 ## Next step
-PR #1318 open (Fixes #1259). Once the WSL runners are back, watch
-`gh pr checks 1318 --repo MongooseMoo/barn --watch` to green.
+Verify pinned Elle and protected CI on the repaired PR head once the runner
+pool is available.
