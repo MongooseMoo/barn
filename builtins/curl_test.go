@@ -89,7 +89,7 @@ func TestThreadedCurlCancelsInFlightRequest(t *testing.T) {
 			runtimeCtx, stopRuntime := context.WithCancel(context.Background())
 			defer stopRuntime()
 			host := ctx.Session.Host()
-			host.OutboundContext = runtimeCtx
+			host.RuntimeContext = runtimeCtx
 			ctx.Session.ConfigureHost(host)
 			result := admitTestBuiltin("curl", ctx, []types.Value{
 				types.NewStr(server.URL), types.NewInt(0), types.NewInt(math.MaxInt64),

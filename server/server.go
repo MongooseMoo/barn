@@ -209,10 +209,10 @@ func (s *Server) LoadDatabase() error {
 	host := session.Host()
 	// Shutdown joins input workers before stopping the runtime. Cancel
 	// outbound calls as soon as shutdown starts so inline requests can exit.
-	outbound, cancelOutbound := context.WithCancel(host.OutboundContext)
+	outbound, cancelOutbound := context.WithCancel(host.RuntimeContext)
 	stopOnServerShutdown := context.AfterFunc(s.ctx, cancelOutbound)
 	context.AfterFunc(outbound, func() { stopOnServerShutdown() })
-	host.OutboundContext = outbound
+	host.RuntimeContext = outbound
 
 	// Wire notify() builtin to connection manager
 	host.ConnManager = s.connManager

@@ -32,7 +32,7 @@ func builtinCurl(ctx *Execution, args []types.Value) types.Result {
 	}
 	rawURL := args[0].Str()
 	stringLimit := ctx.Session.maxStringConcatFor(ctx.Context)
-	parent := hostOf(ctx).OutboundContext
+	parent := hostOf(ctx).RuntimeContext
 	if parent == nil {
 		parent = context.Background()
 	}
