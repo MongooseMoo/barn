@@ -108,5 +108,13 @@ failed=0, uncaught=0 everywhere. Full table in the PR body.
 - Runs 1-3 alone looked like a 16p drop on the branch; runs 4-6 in reverse
   order went the other way. Don't trust a 3-run harness result at this load.
 
+- CI on PR #1318 never started: every check sits "pending" because all eight
+  org runners Q-barn-wsl-x64..-08 (and macmini-barn-ci) report offline
+  (`gh api orgs/MongooseMoo/actions/runners`), and `wsl -d Debian -- bash -lc
+  ...` hangs past 120 s on the workstation (Debian shows Running in
+  `wsl -l -v`). Restarting WSL would kill other agents' runs, so it is left to
+  the team lead.
+
 ## Next step
-PR #1318 open (Fixes #1259). Watch CI to green.
+PR #1318 open (Fixes #1259). Once the WSL runners are back, watch
+`gh pr checks 1318 --repo MongooseMoo/barn --watch` to green.
