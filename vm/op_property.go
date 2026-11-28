@@ -537,10 +537,6 @@ func findPropertyForRead(txn *dbstore.StoreTxn, objID types.ObjID, name string) 
 	return txn.FindProperty(objID, name)
 }
 
-func localPropertyForRead(txn *dbstore.StoreTxn, objID types.ObjID, name string) (dbstore.PropertyView, bool, types.ErrorCode) {
-	return txn.LocalProperty(objID, name)
-}
-
 // getBuiltinProperty returns server-maintained object properties.
 func getBuiltinProperty(txn *dbstore.StoreTxn, objID types.ObjID, name string) (types.Value, bool) {
 	key, _ := bytecode.BuiltinPropertyKey(name)

@@ -112,4 +112,6 @@ they are environment failures, not this diff. `go test ./db/store` and
 
 ## Next step
 
-Real-workload gate (1p/16p x3, master vs branch), then commit, PR, CI.
+The PR's Staticcheck step found an unused VM read helper after the write
+path stopped calling it. Removed the helper. Verify the repaired head's
+required checks. The real-workload comparison remains pending.
