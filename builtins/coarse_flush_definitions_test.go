@@ -6,6 +6,33 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func TestRecreateMarksLiveMutationBeforeMove(t *testing.T) {
+	ctx, store := verbMetadataTxnTestContext(t)
+	defer ctx.StoreTxn.Release()
+	store.AddRecycledSlot(1)
+
+	obj, destination := types.NewObj(1), types.NewObj(0)
+	if result := builtinRecreate(ctx, []types.Value{obj}); result.IsError() {
+		t.Fatalf("recreate: %+v", result)
+	}
+	if !ctx.LiveStoreMutated {
+		t.Error("recreate did not mark the task live-mutated")
+	}
+	if result := builtinMove(ctx, []types.Value{obj, destination}); result.IsError() {
+		t.Fatalf("move: %+v", result)
+	}
+	if location, errCode := store.DirectTxn().Location(obj.ID()); errCode != types.E_NONE || location != destination.ID() {
+		t.Errorf("live location before the next coarse builtin = #%d, %v; want %v, E_NONE", location, errCode, destination)
+	}
+	if result := builtinAddVerb(ctx, []types.Value{
+		obj,
+		types.NewList([]types.Value{destination, types.NewStr("rxd"), types.NewStr("probe")}),
+		types.NewList([]types.Value{types.NewStr("none"), types.NewStr("none"), types.NewStr("none")}),
+	}); result.IsError() {
+		t.Fatalf("add_verb: %+v", result)
+	}
+}
+
 // A coarse create reads its parent's slot names from the live store, so a
 // property definition staged earlier in the task must reach the live store
 // first, or the child is created without a slot for it.

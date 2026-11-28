@@ -206,6 +206,9 @@ func (s *Store) Recreate(id types.ObjID, parent types.ObjID, owner types.ObjID) 
 	} else if !obj.recycled {
 		return fmt.Errorf("object #%d is not recycled", id)
 	}
+	if parent != types.ObjNothing && !validLiveObject(s.load(parent)) {
+		return fmt.Errorf("parent #%d is not valid", parent)
+	}
 
 	// Reset object to fresh state
 	s.rememberObjectLocked(obj)
@@ -213,10 +216,6 @@ func (s *Store) Recreate(id types.ObjID, parent types.ObjID, owner types.ObjID) 
 	s.noteResolutionShapeChanged()
 	newObj := NewObject(id, owner)
 	if parent != types.ObjNothing {
-		parentObj := s.load(parent)
-		if !validLiveObject(parentObj) {
-			return fmt.Errorf("parent #%d is not valid", parent)
-		}
 		newObj.parents = []types.ObjID{parent}
 	}
 	newObj.properties = s.copyInheritedPropertiesLocked(newObj.parents, newObj.owner)

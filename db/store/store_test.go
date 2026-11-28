@@ -136,6 +136,39 @@ func TestStoreMaxObjectAfterRecycle(t *testing.T) {
 	}
 }
 
+func TestRecreateWithInvalidParentLeavesStoreUnchanged(t *testing.T) {
+	s := NewStore()
+	for _, id := range []types.ObjID{0, 1, 2} {
+		if err := s.Add(NewObject(id, 0)); err != nil {
+			t.Fatalf("Add #%d: %v", id, err)
+		}
+	}
+	for _, id := range []types.ObjID{1, 2} {
+		if err := s.Recycle(id); err != nil {
+			t.Fatalf("Recycle #%d: %v", id, err)
+		}
+	}
+	old := s.load(1)
+	clock := s.clock.Load()
+	dispatchShape := s.dispatch.shapeChangeTS.Load()
+	propertyShape := s.props.shapeChangeTS.Load()
+	history := slices.Clone(s.history.byID[1])
+	for _, parent := range []types.ObjID{2, 999} {
+		if err := s.Recreate(1, parent, 0); err == nil {
+			t.Errorf("Recreate with parent #%d succeeded", parent)
+		}
+		if got := s.clock.Load(); got != clock {
+			t.Errorf("parent #%d changed the store clock from %d to %d", parent, clock, got)
+		}
+		if got := s.history.byID[1]; !slices.Equal(got, history) {
+			t.Errorf("parent #%d changed the recycled slot history from %v to %v", parent, history, got)
+		}
+		if s.load(1) != old || s.dispatch.shapeChangeTS.Load() != dispatchShape || s.props.shapeChangeTS.Load() != propertyShape {
+			t.Errorf("parent #%d changed the recycled slot or a resolution shape clock", parent)
+		}
+	}
+}
+
 func TestRecreateWithNothingParentReusesRecycledSlot(t *testing.T) {
 	store := NewStore()
 	if err := store.Add(NewObject(0, -1)); err != nil {
