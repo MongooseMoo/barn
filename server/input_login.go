@@ -223,6 +223,10 @@ func (s *InputProcessor) loginPlayer(conn *Connection, player types.ObjID, newly
 	}
 
 	cm.mu.Lock()
+	if cm.connections[conn.ID] != conn || conn.ctx.Err() != nil {
+		cm.mu.Unlock()
+		return
+	}
 
 	// Remove negative ID mapping (used for pre-login notify())
 	delete(cm.playerConns, types.ObjID(-conn.ID))
@@ -249,14 +253,16 @@ func (s *InputProcessor) loginPlayer(conn *Connection, player types.ObjID, newly
 		}
 	}
 
-	if !alreadyLoggedIn {
+	crossListener := reconnection && existingConn.ListenerObject() != conn.ListenerObject()
+	if reconnection {
+		existingConn.setDisconnectHook("")
+	}
+	if !alreadyLoggedIn && !crossListener {
 		conn.SetPlayer(player)
 		conn.ConnectionTime = time.Now()
-		if reconnection {
-			delete(cm.playerConns, player)
-		} else {
-			cm.playerConns[player] = conn
-		}
+		cm.playerConns[player] = conn
+	} else if alreadyLoggedIn && conn.ConnectionTime.IsZero() {
+		conn.ConnectionTime = time.Now()
 	}
 
 	cm.mu.Unlock()
@@ -270,10 +276,6 @@ func (s *InputProcessor) loginPlayer(conn *Connection, player types.ObjID, newly
 
 	// Call hooks on the runtime goroutine.
 	if alreadyLoggedIn {
-		// Ensure ConnectionTime is set even if switch_player handled login
-		if conn.ConnectionTime.IsZero() {
-			conn.ConnectionTime = time.Now()
-		}
 		slog.Warn("already logged in via switch_player", slog.Int64("conn_id", conn.ID), slog.Int64("player", int64(player)))
 		if conn.ListenerObject() == 0 || conn.PrintMessages() {
 			_ = conn.Send(s.connectMessage())
@@ -286,24 +288,36 @@ func (s *InputProcessor) loginPlayer(conn *Connection, player types.ObjID, newly
 
 	if reconnection {
 		_ = existingConn.Send("*** Redirecting connection to new port ***")
-		if existingConn.ListenerObject() == conn.ListenerObject() {
+		_ = existingConn.Close()
+		hook := "user_reconnected"
+		if crossListener {
+			// The old listener's hook observes the player disassociated.
+			// Keep that window limited to the hook, with no later overwrite
+			// of any connection installed while it ran.
 			cm.mu.Lock()
-			cm.playerConns[player] = conn
-			cm.mu.Unlock()
-			if conn.ListenerObject() == 0 || conn.PrintMessages() {
-				_ = conn.Send(s.connectMessage())
+			if mapped := cm.playerConns[player]; mapped == existingConn || mapped == conn {
+				delete(cm.playerConns, player)
 			}
-			s.callUserHook(conn.ListenerObject(), "user_reconnected", player)
-		} else {
+			cm.mu.Unlock()
 			s.callUserHook(existingConn.ListenerObject(), "user_client_disconnected", player)
 			cm.mu.Lock()
+			if cm.playerConns[player] != nil || cm.connections[conn.ID] != conn || conn.ctx.Err() != nil {
+				cm.mu.Unlock()
+				return
+			}
+			conn.SetPlayer(player)
+			conn.ConnectionTime = time.Now()
 			cm.playerConns[player] = conn
 			cm.mu.Unlock()
-			if conn.ListenerObject() == 0 || conn.PrintMessages() {
-				_ = conn.Send(s.connectMessage())
-			}
-			s.callUserHook(conn.ListenerObject(), "user_connected", player)
+			hook = "user_connected"
 		}
+		if conn.ctx.Err() != nil {
+			return
+		}
+		if conn.ListenerObject() == 0 || conn.PrintMessages() {
+			_ = conn.Send(s.connectMessage())
+		}
+		s.callUserHook(conn.ListenerObject(), hook, player)
 	} else {
 		if conn.ListenerObject() == 0 || conn.PrintMessages() {
 			_ = conn.Send(s.connectMessage())

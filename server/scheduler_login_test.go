@@ -107,7 +107,8 @@ func testSameListenerReconnectRunsUserReconnected(t *testing.T, switchBeforeLogi
 	cm := NewConnectionManager(7777)
 	processor.SetConnectionManager(cm)
 
-	first := cm.NewConnectionFromTransport(stubTransport{})
+	oldTransport := newRecordingTransport("first")
+	first := cm.NewConnectionFromTransport(oldTransport)
 	first.SetListener(listener, 7789, false)
 	processor.loginPlayer(first, player, false)
 	second := cm.NewConnectionFromTransport(stubTransport{})
@@ -121,6 +122,10 @@ func testSameListenerReconnectRunsUserReconnected(t *testing.T, switchBeforeLogi
 	if switchBeforeLogin {
 		processor.processInput(<-processor.inputQueue)
 	}
+	if !oldTransport.isClosed() {
+		t.Fatal("reconnect left the old transport open")
+	}
+	processor.processDisconnect(command.InputEvent{ConnID: first.ID})
 
 	got, errCode := store.DirectTxn().PropertyValue(system, "hook_order")
 	if errCode != types.E_NONE {
@@ -278,12 +283,17 @@ func TestCrossListenerReconnectDisassociatesPlayerBeforeOldHook(t *testing.T) {
 	processor.SetConnectionManager(cm)
 	setTestConnectionManager(rt.Session(), cm)
 
-	oldConn := cm.NewConnectionFromTransport(stubTransport{})
+	oldTransport := newRecordingTransport("old")
+	oldConn := cm.NewConnectionFromTransport(oldTransport)
 	oldConn.SetListener(oldHandler, 7788, false)
 	processor.loginPlayer(oldConn, player, false)
 	newConn := cm.NewConnectionFromTransport(stubTransport{})
 	newConn.SetListener(newHandler, 7789, false)
 	processor.loginPlayer(newConn, player, false)
+	if !oldTransport.isClosed() {
+		t.Fatal("reconnect left the old transport open")
+	}
+	processor.processDisconnect(command.InputEvent{ConnID: oldConn.ID})
 
 	oldFrames, errCode := store.DirectTxn().PropertyValue(system, "old_disconnect_frames")
 	if errCode != types.E_NONE {
@@ -327,6 +337,45 @@ func TestCrossListenerReconnectDisassociatesPlayerBeforeOldHook(t *testing.T) {
 	}
 	if got := cm.GetConnection(player); got != newConn {
 		t.Fatalf("active connection = %v, want replacement %v", got, newConn)
+	}
+}
+
+type reconnectRedirectProbe struct {
+	stubTransport
+	onRedirect func()
+}
+
+func (t reconnectRedirectProbe) WriteOutput(string, bool) error {
+	t.onRedirect()
+	return nil
+}
+
+func TestCrossListenerReconnectDoesNotInstallClosedReplacement(t *testing.T) {
+	store := dbstore.NewStore()
+	player := addTestObject(t, store, 2, dbstore.FlagUser|dbstore.FlagWizard)
+	oldHandler := addTestObject(t, store, 10, dbstore.FlagWizard)
+	newHandler := addTestObject(t, store, 11, dbstore.FlagWizard)
+	rt := engine.NewRuntime(store)
+	t.Cleanup(rt.Stop)
+	processor := NewInputProcessor(store, rt)
+	cm := NewConnectionManager(7777)
+	processor.SetConnectionManager(cm)
+
+	var oldConn, replacement *Connection
+	oldConn = cm.NewConnectionFromTransport(reconnectRedirectProbe{onRedirect: func() {
+		if got := cm.GetConnection(player); got != oldConn {
+			t.Errorf("connection during redirect = %v, want old connection", got)
+		}
+		_ = replacement.Close()
+	}})
+	oldConn.SetListener(oldHandler, 7788, false)
+	processor.loginPlayer(oldConn, player, false)
+	replacement = cm.NewConnectionFromTransport(stubTransport{})
+	replacement.SetListener(newHandler, 7789, false)
+	processor.loginPlayer(replacement, player, false)
+
+	if got := cm.GetConnection(player); got != nil {
+		t.Fatalf("player connection after replacement closed = %v, want nil", got)
 	}
 }
 

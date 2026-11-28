@@ -417,7 +417,12 @@ func (p *InputProcessor) processInput(input command.InputEvent) {
 	// connection in after this line was read.
 	if cm := p.connManager; cm != nil {
 		if conn := cm.getConnectionByConnID(input.ConnID); conn != nil {
+			if conn.ctx.Err() != nil {
+				return
+			}
 			input.Player = conn.inputPlayer()
+		} else if input.ConnID > 0 {
+			return
 		}
 	}
 	input.Line = unquoteInBandInput(input.Line)
