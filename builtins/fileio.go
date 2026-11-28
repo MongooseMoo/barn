@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -46,10 +47,6 @@ func (h *mooFileHandle) canWrite() bool {
 	return h.mode[0] == 'w' || h.mode[0] == 'a'
 }
 
-func resolveFilePath(rel string) string {
-	return filepath.Join("files", rel)
-}
-
 func ensureFilesRoot() error {
 	return os.MkdirAll("files", 0o755)
 }
@@ -85,7 +82,7 @@ func sanitizeFilePath(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	full, err := filepath.Abs(filepath.Join("files", clean))
+	full, err := filepath.Abs(resolveFilePath(clean))
 	if err != nil {
 		return "", err
 	}
@@ -94,6 +91,10 @@ func sanitizeFilePath(path string) (string, error) {
 		return "", fmt.Errorf("path escapes files root")
 	}
 	return clean, nil
+}
+
+func resolveFilePath(rel string) string {
+	return filepath.Join("files", rel)
 }
 
 func parseFileOpenMode(mode string) (int, bool, error) {
@@ -162,16 +163,11 @@ func getFileHandle(ctx *Execution, v types.Value) (*mooFileHandle, types.ErrorCo
 	return handle, types.E_NONE
 }
 
-// filterTextMode keeps only printable ASCII bytes (0x20-0x7E),
-// matching Toast's raw_bytes_to_clean filter for text-mode reads.
+// filterTextMode keeps printable ASCII bytes, matching the MOO text mode filter.
 func filterTextMode(data []byte) string {
-	var b strings.Builder
-	for _, c := range data {
-		if (c >= 0x21 && c <= 0x7E) || c == 0x20 {
-			b.WriteByte(c)
-		}
-	}
-	return b.String()
+	var output strings.Builder
+	appendFileText(&output, data, false, -1)
+	return output.String()
 }
 
 func builtinFileOpen(ctx *Execution, args []types.Value) types.Result {
@@ -193,12 +189,16 @@ func builtinFileOpen(ctx *Execution, args []types.Value) types.Result {
 	if err := ensureFilesRoot(); err != nil {
 		return types.Err(types.E_FILE)
 	}
-	fullPath := resolveFilePath(path)
 	flags, binary, err := parseFileOpenMode(mode.Str())
 	if err != nil {
 		return types.Err(types.E_INVARG)
 	}
-	f, err := os.OpenFile(fullPath, flags, 0o666)
+	root, err := os.OpenRoot("files")
+	if err != nil {
+		return types.Err(types.E_FILE)
+	}
+	defer root.Close()
+	f, err := root.OpenFile(path, flags, 0o666)
 	if err != nil {
 		return types.Err(types.E_FILE)
 	}
@@ -281,25 +281,26 @@ func builtinFileRead(ctx *Execution, args []types.Value) types.Result {
 	}
 	h.positionMu.Lock()
 	defer h.positionMu.Unlock()
-	position, err := h.file.Seek(0, io.SeekCurrent)
-	if err != nil {
-		return types.Err(types.E_FILE)
-	}
-	info, err := h.file.Stat()
-	if err != nil {
-		return types.Err(types.E_FILE)
-	}
-	remaining := info.Size() - position
-	if remaining < 0 {
-		remaining = 0
-	}
-	if n > remaining {
-		n = remaining
+	limit := fileStringLimit(ctx)
+	if h.regular {
+		position, err := h.file.Seek(0, io.SeekCurrent)
+		if err != nil {
+			return types.Err(types.E_FILE)
+		}
+		info, err := h.file.Stat()
+		if err != nil {
+			return types.Err(types.E_FILE)
+		}
+		n = min(n, max(0, info.Size()-position))
+	} else if limit > 0 {
+		// Read once, as for a regular file. Allow a short stream read even
+		// when the requested count exceeds the quota.
+		n = min(n, int64(limit)+1)
 	}
 	// file_read returns a MOO string, so reject an actual result that cannot fit
 	// the task's configured string limit before converting its size to int or
 	// allocating the read buffer.
-	if n > int64(^uint(0)>>1) || ctx.CheckStringLimit(int(n)) != types.E_NONE {
+	if n > int64(^uint(0)>>1) || h.regular && limit > 0 && n > int64(limit) {
 		return types.Err(types.E_QUOTA)
 	}
 	buf, pooled, pool := borrowFileReadBuffer(int(n))
@@ -313,11 +314,55 @@ func builtinFileRead(ctx *Execution, args []types.Value) types.Result {
 	if count == 0 {
 		return types.Err(types.E_FILE)
 	}
-	data := buf[:count]
-	if h.binary {
-		return types.Ok(types.NewStr(EncodeRawToBinary(data)))
+	if !h.binary && h.regular {
+		return types.Ok(types.NewStr(filterTextMode(buf[:count])))
 	}
-	return types.Ok(types.NewStr(filterTextMode(data)))
+	var output strings.Builder
+	if !appendFileText(&output, buf[:count], h.binary, limit) {
+		return types.Err(types.E_QUOTA)
+	}
+	return types.Ok(types.NewStr(output.String()))
+}
+
+func fileStringLimit(ctx *Execution) int {
+	limit := ctx.Session.maxStringConcatFor(ctx.Context)
+	if limit <= 0 {
+		return -1
+	}
+	return limit
+}
+
+func fileListStringLimit(limit, listLimit, listSize int, emptyEntry types.Value) int {
+	if listLimit <= 0 {
+		return limit
+	}
+	remaining := max(0, listLimit-listSize-types.ValueBytes(emptyEntry))
+	if limit < 0 {
+		return remaining
+	}
+	return min(limit, remaining)
+}
+
+func appendFileText(output *strings.Builder, data []byte, binary bool, limit int) bool {
+	for _, b := range data {
+		printable := b >= ' ' && b <= '~'
+		size := 1
+		if !printable || binary && b == '~' {
+			if !binary {
+				continue
+			}
+			size = 3
+		}
+		if limit >= 0 && size > limit-output.Len() {
+			return false
+		}
+		if binary {
+			encodeByte(output, b)
+		} else {
+			output.WriteByte(b)
+		}
+	}
+	return true
 }
 
 // Pool only bounded buffers. The strings returned by both conversion paths own
@@ -357,7 +402,10 @@ func builtinFileReadline(ctx *Execution, args []types.Value) types.Result {
 	}
 	h.positionMu.Lock()
 	defer h.positionMu.Unlock()
-	var buf []byte
+	var output strings.Builder
+	limit := fileStringLimit(ctx)
+	consumed := 0
+	quotaExceeded := false
 	var first [1]byte
 	tmp := first[:]
 	var pooled *[]byte
@@ -371,8 +419,9 @@ func builtinFileReadline(ctx *Execution, args []types.Value) types.Result {
 		n, err := h.file.Read(tmp)
 		if n > 0 {
 			data := tmp[:n]
-			if newline := bytes.IndexByte(data, '\n'); newline >= 0 {
-				buf = append(buf, data[:newline+1]...)
+			newline := bytes.IndexByte(data, '\n')
+			if newline >= 0 {
+				data = data[:newline+1]
 				// No unread bytes survive a call: reads, writes and external changes
 				// continue at the consumed position, without a stale read-ahead cache.
 				if unread := n - newline - 1; unread > 0 {
@@ -380,9 +429,14 @@ func builtinFileReadline(ctx *Execution, args []types.Value) types.Result {
 						return types.Err(types.E_FILE)
 					}
 				}
+			}
+			consumed += len(data)
+			if !quotaExceeded {
+				quotaExceeded = !appendFileText(&output, data, h.binary, limit)
+			}
+			if newline >= 0 {
 				break
 			}
-			buf = append(buf, data...)
 		}
 		if err == io.EOF {
 			break
@@ -393,18 +447,17 @@ func builtinFileReadline(ctx *Execution, args []types.Value) types.Result {
 		// Keep one-byte reads for special/nonseekable files. Two initial byte
 		// probes avoid borrowing a chunk or rewinding for empty and
 		// one-character lines.
-		if h.regular && pool == nil && len(buf) >= 2 {
+		if h.regular && pool == nil && consumed >= 2 {
 			tmp, pooled, pool = borrowFileReadBuffer(4096)
 		}
 	}
-	if len(buf) == 0 {
+	if consumed == 0 {
 		return types.Err(types.E_FILE)
 	}
-	if h.binary {
-		return types.Ok(types.NewStr(EncodeRawToBinary(buf)))
+	if quotaExceeded {
+		return types.Err(types.E_QUOTA)
 	}
-	trimmed := bytes.TrimRight(buf, "\r\n")
-	return types.Ok(types.NewStr(filterTextMode(trimmed)))
+	return types.Ok(types.NewStr(output.String()))
 }
 
 func builtinFileReadlines(ctx *Execution, args []types.Value) types.Result {
@@ -445,25 +498,42 @@ func builtinFileReadlines(ctx *Execution, args []types.Value) types.Result {
 	// and src/utils.cc raw_bytes_to_binary / raw_bytes_to_clean.
 	reader := bufio.NewReader(h.file)
 	out := make([]types.Value, 0)
-	lineNo := int64(0)
-	for lineNo < end {
-		line, err := reader.ReadBytes('\n')
-		if len(line) > 0 {
-			lineNo++
-			if lineNo >= start {
-				if h.binary {
-					out = append(out, types.NewStr(EncodeRawToBinary(line)))
-				} else {
-					out = append(out, types.NewStr(filterTextMode(line)))
-				}
+	listLimit := ctx.Session.ListValueLimitForTask(ctx.Context)
+	listSize := types.ListBytes(nil)
+	stringLimit := fileStringLimit(ctx)
+	for lineNo := int64(0); lineNo < end; lineNo++ {
+		var output strings.Builder
+		hasLine := false
+		limit := fileListStringLimit(stringLimit, listLimit, listSize, types.NewStr(""))
+		var err error
+		for {
+			var fragment []byte
+			fragment, err = reader.ReadSlice('\n')
+			hasLine = hasLine || len(fragment) > 0
+			if lineNo >= start-1 && !appendFileText(&output, fragment, h.binary, limit) {
+				return types.Err(types.E_QUOTA)
 			}
-		}
-		if err != nil {
-			if err == io.EOF {
+			if err != bufio.ErrBufferFull {
 				break
 			}
+		}
+		if err != nil && err != io.EOF {
 			return types.Err(types.E_FILE)
 		}
+		if hasLine && lineNo >= start-1 {
+			value := types.NewStr(output.String())
+			listSize += types.ValueBytes(value)
+			if listLimit > 0 && listSize > listLimit {
+				return types.Err(types.E_QUOTA)
+			}
+			out = append(out, value)
+		}
+		if err == io.EOF {
+			break
+		}
+	}
+	if listLimit > 0 && listSize > listLimit {
+		return types.Err(types.E_QUOTA)
 	}
 	return types.Ok(types.NewList(out))
 }
@@ -679,7 +749,12 @@ func fileStatFromValue(ctx *Execution, v types.Value) (os.FileInfo, types.ErrorC
 		if err != nil {
 			return nil, types.E_INVARG
 		}
-		st, err := os.Stat(resolveFilePath(path))
+		root, err := os.OpenRoot("files")
+		if err != nil {
+			return nil, types.E_FILE
+		}
+		defer root.Close()
+		st, err := root.Stat(path)
 		if err != nil {
 			return nil, types.E_FILE
 		}
@@ -803,7 +878,12 @@ func builtinFileRemove(ctx *Execution, args []types.Value) types.Result {
 	if err != nil {
 		return types.Err(types.E_INVARG)
 	}
-	if err := os.Remove(resolveFilePath(path)); err != nil {
+	root, err := os.OpenRoot("files")
+	if err != nil {
+		return types.Err(types.E_FILE)
+	}
+	defer root.Close()
+	if err := root.Remove(path); err != nil {
 		return types.Err(types.E_FILE)
 	}
 	return types.Ok(types.NewInt(0))
@@ -830,7 +910,12 @@ func builtinFileRename(ctx *Execution, args []types.Value) types.Result {
 	if err1 != nil {
 		return types.Err(types.E_FILE)
 	}
-	if err := os.Rename(resolveFilePath(f), resolveFilePath(t)); err != nil {
+	root, err := os.OpenRoot("files")
+	if err != nil {
+		return types.Err(types.E_FILE)
+	}
+	defer root.Close()
+	if err := root.Rename(f, t); err != nil {
 		return types.Err(types.E_FILE)
 	}
 	return types.Ok(types.NewInt(0))
@@ -860,7 +945,12 @@ func builtinFileMkdir(ctx *Execution, args []types.Value) types.Result {
 		}
 		mode = os.FileMode(args[1].Int())
 	}
-	if err := os.Mkdir(resolveFilePath(path), mode); err != nil {
+	root, err := os.OpenRoot("files")
+	if err != nil {
+		return types.Err(types.E_FILE)
+	}
+	defer root.Close()
+	if err := root.Mkdir(path, mode); err != nil {
 		return types.Err(types.E_FILE)
 	}
 	return types.Ok(types.NewInt(0))
@@ -880,7 +970,12 @@ func builtinFileRmdir(ctx *Execution, args []types.Value) types.Result {
 	if err != nil {
 		return types.Err(types.E_INVARG)
 	}
-	if err := os.Remove(resolveFilePath(path)); err != nil {
+	root, err := os.OpenRoot("files")
+	if err != nil {
+		return types.Err(types.E_FILE)
+	}
+	defer root.Close()
+	if err := root.Remove(path); err != nil {
 		return types.Err(types.E_FILE)
 	}
 	return types.Ok(types.NewInt(0))
@@ -916,7 +1011,12 @@ func builtinFileChmod(ctx *Execution, args []types.Value) types.Result {
 	if err != nil {
 		return types.Err(types.E_INVARG)
 	}
-	if err := os.Chmod(resolveFilePath(path), perm); err != nil {
+	root, err := os.OpenRoot("files")
+	if err != nil {
+		return types.Err(types.E_FILE)
+	}
+	defer root.Close()
+	if err := root.Chmod(path, perm); err != nil {
 		return types.Err(types.E_FILE)
 	}
 	return types.Ok(types.NewInt(0))
@@ -940,7 +1040,15 @@ func builtinFileList(ctx *Execution, args []types.Value) types.Result {
 	if err != nil {
 		return types.Err(types.E_INVARG)
 	}
-	entries, err := os.ReadDir(resolveFilePath(path))
+	root, err := os.OpenRoot("files")
+	if err != nil {
+		if os.IsNotExist(err) {
+			return types.Ok(types.NewList(nil))
+		}
+		return types.Err(types.E_FILE)
+	}
+	defer root.Close()
+	entries, err := fs.ReadDir(root.FS(), filepath.ToSlash(path))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return types.Ok(types.NewList(nil))
@@ -1028,6 +1136,50 @@ func builtinFileCountLines(ctx *Execution, args []types.Value) types.Result {
 	}
 }
 
+// readFileGrepLine retains only a bounded result and the bytes needed to
+// recognize a match spanning fragments. A long nonmatching line is skipped.
+func readFileGrepLine(reader *bufio.Reader, needle []byte, limit int) (line string, seen, matched, tooLong bool, err error) {
+	var output strings.Builder
+	var overlap []byte
+	var last [1]byte
+	pending := last[:0]
+	matched = len(needle) == 0
+	consume := func(data []byte) {
+		if !matched {
+			overlap = append(overlap, data...)
+			matched = bytes.Contains(overlap, needle)
+			retain := min(len(needle)-1, len(overlap))
+			copy(overlap, overlap[len(overlap)-retain:])
+			overlap = overlap[:retain]
+		}
+		if !tooLong {
+			tooLong = limit >= 0 && len(data) > limit-output.Len()
+			if !tooLong {
+				output.Write(data)
+			}
+		}
+	}
+	for {
+		var fragment []byte
+		fragment, err = reader.ReadSlice('\n')
+		seen = seen || len(fragment) > 0
+		if err != nil && err != io.EOF && err != bufio.ErrBufferFull {
+			return "", seen, false, false, err
+		}
+		fragment = bytes.TrimSuffix(fragment, []byte{'\n'})
+		if len(fragment) > 0 {
+			consume(pending)
+			consume(fragment[:len(fragment)-1])
+			last[0] = fragment[len(fragment)-1]
+			pending = last[:1]
+		}
+		if err != bufio.ErrBufferFull {
+			consume(bytes.TrimSuffix(pending, []byte{'\r'}))
+			return output.String(), seen, matched, tooLong, err
+		}
+	}
+}
+
 func builtinFileGrep(ctx *Execution, args []types.Value) types.Result {
 	if !ctx.IsWizard {
 		return types.Err(types.E_PERM)
@@ -1057,25 +1209,37 @@ func builtinFileGrep(ctx *Execution, args []types.Value) types.Result {
 	if _, err := h.file.Seek(0, io.SeekStart); err != nil {
 		return types.Err(types.E_FILE)
 	}
-	needle := args[1].Str()
+	needle := []byte(args[1].Str())
 	reader := bufio.NewReader(h.file)
 	out := make([]types.Value, 0)
 	lineNum := int64(0)
+	listLimit := ctx.Session.ListValueLimitForTask(ctx.Context)
+	listSize := types.ListBytes(nil)
+	stringLimit := fileStringLimit(ctx)
+	emptyEntry := types.NewList([]types.Value{types.NewStr(""), types.NewInt(0)})
 	for {
-		line, err := reader.ReadString('\n')
+		limit := fileListStringLimit(stringLimit, listLimit, listSize, emptyEntry)
+		line, seen, matched, tooLong, err := readFileGrepLine(reader, needle, limit)
 		if err != nil && err != io.EOF {
 			return types.Err(types.E_FILE)
 		}
-		if len(line) == 0 {
+		if !seen {
 			break
 		}
-		line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
 		lineNum++
-		if strings.Contains(line, needle) {
-			out = append(out, types.NewList([]types.Value{
+		if matched {
+			if tooLong {
+				return types.Err(types.E_QUOTA)
+			}
+			entry := types.NewList([]types.Value{
 				types.NewStr(line),
 				types.NewInt(lineNum),
-			}))
+			})
+			listSize += types.ValueBytes(entry)
+			if listLimit > 0 && listSize > listLimit {
+				return types.Err(types.E_QUOTA)
+			}
+			out = append(out, entry)
 			if !matchAll {
 				if _, seekErr := h.file.Seek(-int64(reader.Buffered()), io.SeekCurrent); seekErr != nil {
 					return types.Err(types.E_FILE)
@@ -1086,6 +1250,9 @@ func builtinFileGrep(ctx *Execution, args []types.Value) types.Result {
 		if err == io.EOF {
 			break
 		}
+	}
+	if listLimit > 0 && listSize > listLimit {
+		return types.Err(types.E_QUOTA)
 	}
 	return types.Ok(types.NewList(out))
 }

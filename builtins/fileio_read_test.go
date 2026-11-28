@@ -3,8 +3,10 @@ package builtins
 import (
 	"math"
 	"os"
+	"strings"
 	"testing"
 
+	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -52,7 +54,7 @@ func TestFileReadRejectsResultAboveStringLimit(t *testing.T) {
 
 	ctx := newTestExecution()
 	ctx.IsWizard = true
-	ctx.MaxStringConcat = 100
+	ctx.Context.ServerOptions = &task.PendingServerOptions{MaxStringConcat: 100}
 	opened := builtinFileOpen(ctx, []types.Value{types.NewStr("large.txt"), types.NewStr("r-tf")})
 	if opened.IsError() {
 		t.Fatalf("file_open returned %s", opened.Error)
@@ -62,5 +64,149 @@ func TestFileReadRejectsResultAboveStringLimit(t *testing.T) {
 	result := builtinFileRead(ctx, []types.Value{opened.Val, types.NewInt(math.MaxInt64)})
 	if !result.IsError() || result.Error != types.E_QUOTA {
 		t.Fatalf("file_read = flow %v, error %s; want E_QUOTA", result.Flow, result.Error)
+	}
+}
+
+func TestFileReadPipe(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	defer writer.Close()
+	if _, err := writer.WriteString("ABC"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := newTestExecution()
+	ctx.IsWizard = true
+	ctx.Context.ServerOptions = &task.PendingServerOptions{MaxStringConcat: 3}
+	ctx.Session.runtime.files.handles[1] = &mooFileHandle{file: reader, mode: "r-tn"}
+	result := builtinFileRead(ctx, []types.Value{types.NewInt(1), types.NewInt(math.MaxInt64)})
+	if result.IsError() || result.Val.Str() != "ABC" {
+		t.Fatalf("read pipe: flow %v, error %s, value %v", result.Flow, result.Error, result.Val)
+	}
+}
+
+func TestFileReadEncodedAndListQuotas(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("files", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data := "~~\n" + strings.Repeat("x", 8192) + "\nneedle\r\nneedle\n"
+	if err := os.WriteFile("files/data", []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	num := types.NewInt
+	str := types.NewStr
+	tests := []struct {
+		name    string
+		builtin BuiltinFunc
+		args    []types.Value
+		strings int
+		lists   int
+	}{
+		{"encoded read", builtinFileRead, []types.Value{num(2)}, 5, 0},
+		{"encoded readline", builtinFileReadline, nil, 8, 0},
+		{"encoded readlines", builtinFileReadlines, []types.Value{num(1), num(1)}, 8, 0},
+		{"long readlines", builtinFileReadlines, []types.Value{num(2), num(2)}, 32, 0},
+		{"readlines list", builtinFileReadlines, []types.Value{num(3), num(4)}, 100, 60},
+		{"long grep", builtinFileGrep, []types.Value{str("x")}, 16, 0},
+		{"grep list", builtinFileGrep, []types.Value{str("needle"), num(1)}, 100, 110},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := newTestExecution()
+			ctx.IsWizard = true
+			ctx.Context.ServerOptions = &task.PendingServerOptions{MaxStringConcat: test.strings, MaxListValueBytes: test.lists}
+			opened := builtinFileOpen(ctx, []types.Value{str("data"), str("r-bn")})
+			if opened.IsError() {
+				t.Fatal(opened.Error)
+			}
+			defer builtinFileClose(ctx, []types.Value{opened.Val})
+			got := test.builtin(ctx, append([]types.Value{opened.Val}, test.args...))
+			if got.Error != types.E_QUOTA {
+				t.Fatalf("flow %v, error %s, want E_QUOTA", got.Flow, got.Error)
+			}
+		})
+	}
+}
+
+func TestFileGrepSkipsLongNonmatchingLine(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("files", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("files/data", []byte(strings.Repeat("x", 8192)+"\r\nneedle\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx := newTestExecution()
+	ctx.IsWizard = true
+	ctx.Context.ServerOptions = &task.PendingServerOptions{MaxStringConcat: 6}
+	opened := builtinFileOpen(ctx, []types.Value{types.NewStr("data"), types.NewStr("r-tn")})
+	if opened.IsError() {
+		t.Fatal(opened.Error)
+	}
+	defer builtinFileClose(ctx, []types.Value{opened.Val})
+	got := builtinFileGrep(ctx, []types.Value{opened.Val, types.NewStr("needle")})
+	if got.IsError() || got.Val.Len() != 1 {
+		t.Fatalf("grep returned flow %v, error %s, value %v", got.Flow, got.Error, got.Val)
+	}
+}
+
+func TestFileRootConfinesPathBuiltins(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, dir := range []string{"files", "files/inside", "sibling"} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile("sibling/data", []byte("untouched"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir("sibling/child", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../sibling", "files/outside"); err != nil {
+		if os.IsPermission(err) {
+			t.Skipf("cannot create directory symlink: %v", err)
+		}
+		t.Fatal(err)
+	}
+	if err := os.Symlink("inside", "files/local"); err != nil {
+		t.Fatal(err)
+	}
+	ctx := newTestExecution()
+	ctx.IsWizard = true
+	str := types.NewStr
+	opened := builtinFileOpen(ctx, []types.Value{str("local/data"), str("w-tn")})
+	if opened.IsError() {
+		t.Fatal(opened.Error)
+	}
+	builtinFileClose(ctx, []types.Value{opened.Val})
+	if _, err := os.Stat("files/inside/data"); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name string
+		call BuiltinFunc
+		args []types.Value
+	}{
+		{"open", builtinFileOpen, []types.Value{str("outside/data"), str("w-tn")}},
+		{"stat", builtinFileStat, []types.Value{str("outside")}},
+		{"list", builtinFileList, []types.Value{str("outside")}},
+		{"mkdir", builtinFileMkdir, []types.Value{str("outside/new")}},
+		{"rename", builtinFileRename, []types.Value{str("inside/data"), str("outside/data")}},
+		{"chmod", builtinFileChmod, []types.Value{str("outside/data"), str("600")}},
+		{"remove", builtinFileRemove, []types.Value{str("outside/data")}},
+		{"rmdir", builtinFileRmdir, []types.Value{str("outside/child")}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := test.call(ctx, test.args); !got.IsError() {
+				t.Fatalf("operation returned %v", got.Val)
+			}
+		})
 	}
 }
