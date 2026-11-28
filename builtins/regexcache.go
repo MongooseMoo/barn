@@ -123,6 +123,16 @@ func pcreCaptureGroups(pattern string) []string {
 				continue
 			}
 			rest := pattern[i+2:]
+			if strings.HasPrefix(rest, "#") {
+				// A (?#...) comment ends at the first ')'; parentheses
+				// inside it are comment text, not groups.
+				end := strings.IndexByte(rest, ')')
+				if end < 0 {
+					return groups
+				}
+				i += 2 + end
+				continue
+			}
 			var close byte
 			switch {
 			case strings.HasPrefix(rest, "P<"):

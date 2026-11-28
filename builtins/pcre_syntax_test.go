@@ -104,10 +104,45 @@ func TestPcreCaptureGroupsScanner(t *testing.T) {
 		`\((a)[^)]\)`:                    {""},
 		`[]a](b)[^]c](d)`:                {"", ""},
 		`(?i)(a)`:                        {""},
+		`(?#(x(y)(b)`:                    {""},
+		`(?#((((`:                        nil,
 	} {
 		if got := pcreCaptureGroups(pattern); !reflect.DeepEqual(got, want) {
 			t.Errorf("pcreCaptureGroups(%q) = %q, want %q", pattern, got, want)
 		}
+	}
+}
+
+// A (?#...) comment ends at its first ')' and holds no groups (Toast-green:
+// pcre_match("ab", "(?#(x(y)(b)") has keys {"0", "1"}). Issue #1285's fuzz
+// input was ]?"?(?# followed by ~3800 '(' and a closing ')': Barn counted every
+// '(' as a group, and the empty match repeating to the 1000-pass limit built
+// ~3.8M group entries, seconds of work before E_MAXREC.
+func TestPcreCommentParensAreNotGroups(t *testing.T) {
+	got := pcreMatchList(t, "ab", `(?#(x(y)(b)`, 0, 1)
+	if n := got.Get(1).Len(); n != 2 {
+		t.Fatalf("entry %v has %d keys, want 0 and 1", got.Get(1), n)
+	}
+	if match, _ := pcreCapture(t, got.Get(1), "1"); match != "b" {
+		t.Fatalf("group 1 = %q, want b", match)
+	}
+
+	res := admitTestBuiltin("pcre_replace", newTestExecution(), []types.Value{
+		types.NewStr("ab"), types.NewStr(`s/(?#(x(y)(b)/[$1]/`),
+	})
+	if res.Error != types.E_NONE || res.Val.Str() != "a[b]" {
+		t.Fatalf("pcre_replace = %v %v, want a[b]", res.Val, res.Error)
+	}
+
+	pattern := `]?"?(?#` + strings.Repeat("(", 3800) + `5)`
+	if groups := pcreCaptureGroups(pattern); len(groups) != 0 {
+		t.Fatalf("issue #1285 pattern has %d groups, want 0", len(groups))
+	}
+	res = admitTestBuiltin("pcre_match", newTestExecution(), []types.Value{
+		types.NewStr("0mmmmmY0bS"), types.NewStr(pattern), types.NewInt(0),
+	})
+	if res.Error != types.E_MAXREC {
+		t.Fatalf("issue #1285 pattern = %v %v, want E_MAXREC", res.Val, res.Error)
 	}
 }
 
