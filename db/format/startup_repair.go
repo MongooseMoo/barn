@@ -10,10 +10,11 @@ import (
 
 func (database *Database) repairStartupIssues() {
 	ids := database.sortedObjectIDs()
+	positions := newObjectPositions(ids)
 	database.repairInvalidObjectReferences(ids)
-	database.repairCycles(ids)
-	database.repairTopDownInconsistencies(ids)
-	database.repairBottomUpInconsistencies(ids)
+	database.repairCycles(positions)
+	database.repairTopDownInconsistencies(positions)
+	database.repairBottomUpInconsistencies(positions)
 }
 
 func (database *Database) sortedObjectIDs() []types.ObjID {
@@ -80,26 +81,42 @@ func (database *Database) repairInvalidObjectReferences(ids []types.ObjID) {
 	}
 }
 
-// objectPosition returns id's index in the sorted ids. Object numbers are
-// usually contiguous, which makes it an offset; otherwise it is a binary
-// search.
-func objectPosition(ids []types.ObjID, id types.ObjID) (int, bool) {
-	n := len(ids)
-	if n > 0 && ids[n-1]-ids[0] == types.ObjID(n-1) {
-		offset := id - ids[0]
-		if offset < 0 || offset >= types.ObjID(n) {
-			return 0, false
-		}
-		return int(offset), true
-	}
-	return slices.BinarySearch(ids, id)
+// objectPositions maps IDs to positions for the repair passes. Contiguous
+// IDs need only an offset. Recycled slots can leave gaps, so sparse IDs get
+// one shared map instead of a search for every relationship.
+type objectPositions struct {
+	ids  []types.ObjID
+	byID map[types.ObjID]int
 }
 
-func (database *Database) repairCycles(ids []types.ObjID) {
-	parentCycles := parentCycleMembers(database, ids)
-	locationCycles := locationCycleMembers(database, ids)
+func newObjectPositions(ids []types.ObjID) objectPositions {
+	positions := objectPositions{ids: ids}
+	if n := len(ids); n > 0 && ids[n-1]-ids[0] != types.ObjID(n-1) {
+		positions.byID = make(map[types.ObjID]int, n)
+		for i, id := range ids {
+			positions.byID[id] = i
+		}
+	}
+	return positions
+}
 
-	for i, id := range ids {
+func (positions objectPositions) get(id types.ObjID) (int, bool) {
+	if positions.byID != nil {
+		pos, ok := positions.byID[id]
+		return pos, ok
+	}
+	ids := positions.ids
+	if len(ids) == 0 || id < ids[0] || id > ids[len(ids)-1] {
+		return 0, false
+	}
+	return int(id - ids[0]), true
+}
+
+func (database *Database) repairCycles(positions objectPositions) {
+	parentCycles := parentCycleMembers(database, positions)
+	locationCycles := locationCycleMembers(database, positions)
+
+	for i, id := range positions.ids {
 		obj := database.Objects[id]
 		if obj == nil {
 			continue
@@ -121,7 +138,8 @@ func (database *Database) repairCycles(ids []types.ObjID) {
 // strongly connected components of the parent graph once (Tarjan); an object
 // is on a cycle when its component has more than one member or it is its own
 // parent. Parent IDs with no object have no edges.
-func parentCycleMembers(database *Database, ids []types.ObjID) []bool {
+func parentCycleMembers(database *Database, positions objectPositions) []bool {
+	ids := positions.ids
 	type tarjanNode struct {
 		index, lowlink int32
 		onStack        bool
@@ -138,7 +156,7 @@ func parentCycleMembers(database *Database, ids []types.ObjID) []bool {
 		stack = append(stack, v)
 
 		for _, parentID := range database.Objects[ids[v]].Parents() {
-			pos, ok := objectPosition(ids, parentID)
+			pos, ok := positions.get(parentID)
 			if !ok || database.Objects[parentID] == nil {
 				continue
 			}
@@ -184,7 +202,8 @@ func parentCycleMembers(database *Database, ids []types.ObjID) []bool {
 // cycle whether or not the object itself is on it. A location chain ends at
 // #-1 or at an ID with no object. Each object has one location, so one walk
 // per unresolved chain settles every object on it.
-func locationCycleMembers(database *Database, ids []types.ObjID) []bool {
+func locationCycleMembers(database *Database, positions objectPositions) []bool {
+	ids := positions.ids
 	const (
 		unknown uint8 = iota
 		onPath
@@ -202,7 +221,7 @@ func locationCycleMembers(database *Database, ids []types.ObjID) []bool {
 		current := id
 	walk:
 		for current != types.ObjNothing {
-			pos, ok := objectPosition(ids, current)
+			pos, ok := positions.get(current)
 			if !ok {
 				break
 			}
@@ -241,55 +260,102 @@ func locationCycleMembers(database *Database, ids []types.ObjID) []bool {
 // list linearly instead of indexing it.
 const smallRelationScan = 32
 
-// relationIndex answers whether one relation list (contents, children or
-// parents) of an object contains a database object. Short lists are
-// scanned. A long list gets a bitset over object positions in the sorted
-// IDs, built on its first query, so checking every member of a hub costs
-// O(members) instead of O(members^2). A list is indexed only when it is long
-// relative to the database too, so a bitset takes no more memory than the
-// eight bytes per member of the list it indexes. Every append to an indexed
-// list goes through add.
+// relationIndex answers membership queries for one kind of relation. It
+// scans bounded short lists. A sorted list needs only a cursor because queries
+// arrive in ascending ID order. Other lists use bitsets or sparse sets so
+// index storage is proportional to the members. Appends preserve list order.
 type relationIndex struct {
-	ids  []types.ObjID
-	sets map[types.ObjID][]uint64
+	positions objectPositions
+	sets      map[types.ObjID]relationMembers
 }
 
-func newRelationIndex(ids []types.ObjID) relationIndex {
-	return relationIndex{ids: ids, sets: map[types.ObjID][]uint64{}}
+type relationMembers struct {
+	sorted []types.ObjID // Unscanned suffix of the original sorted list.
+	bits   []uint64
+	sparse map[int]struct{}
+}
+
+func (members relationMembers) contains(pos int) bool {
+	if members.bits != nil {
+		return members.bits[pos/64]&(1<<(pos%64)) != 0
+	}
+	_, ok := members.sparse[pos]
+	return ok
+}
+
+func (members relationMembers) add(pos int) {
+	if members.bits != nil {
+		members.bits[pos/64] |= 1 << (pos % 64)
+		return
+	}
+	members.sparse[pos] = struct{}{}
+}
+
+func newRelationIndex(positions objectPositions) relationIndex {
+	return relationIndex{positions: positions, sets: make(map[types.ObjID]relationMembers)}
 }
 
 // contains reports whether list, owner's relation list, holds the object at
-// position target in the sorted IDs.
+// position target in the sorted IDs. Each owner's targets arrive in order.
 func (index relationIndex) contains(owner types.ObjID, list []types.ObjID, target int) bool {
 	if set, ok := index.sets[owner]; ok {
-		return set[target/64]&(1<<(target%64)) != 0
+		if set.sorted != nil {
+			return index.containsSorted(owner, list, index.positions.ids[target], set)
+		}
+		return set.contains(target)
 	}
-	if len(list) <= max(smallRelationScan, len(index.ids)/64) {
-		return slices.Contains(list, index.ids[target])
+	if len(list) <= smallRelationScan {
+		return slices.Contains(list, index.positions.ids[target])
 	}
-	set := make([]uint64, (len(index.ids)+63)/64)
+	if slices.IsSorted(list) {
+		set := relationMembers{sorted: list}
+		index.sets[owner] = set
+		return index.containsSorted(owner, list, index.positions.ids[target], set)
+	}
+	var set relationMembers
+	if len(list) > len(index.positions.ids)/64 {
+		set.bits = make([]uint64, (len(index.positions.ids)+63)/64)
+	} else {
+		set.sparse = make(map[int]struct{}, len(list))
+	}
 	for _, id := range list {
-		if pos, ok := objectPosition(index.ids, id); ok {
-			set[pos/64] |= 1 << (pos % 64)
+		if pos, ok := index.positions.get(id); ok {
+			set.add(pos)
 		}
 	}
 	index.sets[owner] = set
-	return set[target/64]&(1<<(target%64)) != 0
+	return set.contains(target)
+}
+
+func (index relationIndex) containsSorted(owner types.ObjID, list []types.ObjID, target types.ObjID, set relationMembers) bool {
+	// Repairs append in query order. Only the last append can equal this target.
+	if list[len(list)-1] == target {
+		return true
+	}
+	remaining := set.sorted
+	for len(remaining) > 0 && remaining[0] < target {
+		remaining = remaining[1:]
+	}
+	if len(remaining) != len(set.sorted) {
+		set.sorted = remaining
+		index.sets[owner] = set
+	}
+	return len(remaining) > 0 && remaining[0] == target
 }
 
 // add appends the object at position target to list, owner's relation list,
 // which contains reported does not hold it, and returns the new list.
 func (index relationIndex) add(owner types.ObjID, list []types.ObjID, target int) []types.ObjID {
-	if set, ok := index.sets[owner]; ok {
-		set[target/64] |= 1 << (target % 64)
+	if set, ok := index.sets[owner]; ok && set.sorted == nil {
+		set.add(target)
 	}
-	return append(list, index.ids[target])
+	return append(list, index.positions.ids[target])
 }
 
-func (database *Database) repairTopDownInconsistencies(ids []types.ObjID) {
-	contents := newRelationIndex(ids)
-	children := newRelationIndex(ids)
-	for i, id := range ids {
+func (database *Database) repairTopDownInconsistencies(positions objectPositions) {
+	contents := newRelationIndex(positions)
+	children := newRelationIndex(positions)
+	for i, id := range positions.ids {
 		obj := database.Objects[id]
 		if obj == nil {
 			continue
@@ -311,9 +377,9 @@ func (database *Database) repairTopDownInconsistencies(ids []types.ObjID) {
 	}
 }
 
-func (database *Database) repairBottomUpInconsistencies(ids []types.ObjID) {
-	parents := newRelationIndex(ids)
-	for i, id := range ids {
+func (database *Database) repairBottomUpInconsistencies(positions objectPositions) {
+	parents := newRelationIndex(positions)
+	for i, id := range positions.ids {
 		obj := database.Objects[id]
 		if obj == nil {
 			continue

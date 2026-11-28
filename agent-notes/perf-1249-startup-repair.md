@@ -48,6 +48,13 @@ New mongoose profile: remaining time is Objects map lookups and builder pointer 
 ## Surprises
 - Workstation CPU at 69-100% from other load the whole session; old and new test binaries were run interleaved so both see the same load.
 - mongoose_fresh2.db object numbers are not contiguous (binary search path shows in the profile).
+- Review found that medium hubs could still take quadratic scans and sparse
+  ID relationships did a binary search per edge. The repair uses an ID
+  index for sparse worlds and a cursor or bounded membership index for hubs.
+  The reader and repair-order regressions pass. Ten alternating pairs versus
+  the original PR showed inconclusive timing differences for both startup
+  benchmarks. Allocated bytes rose 1.91% in the consistent case and 0.50% in
+  the hub repair case. Consistent allocations rose from 8 to 24 per operation.
 
 ## Next step
-Commit, PR, watch CI.
+Verify CI on the repaired PR and its checkpoint comparisons.

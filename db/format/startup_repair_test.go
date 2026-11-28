@@ -47,7 +47,7 @@ func TestRepairCyclesFlagsParentMembersAndLocationReachers(t *testing.T) {
 	objects[4].SetLocation(4)
 	objects[5].SetLocation(0)
 
-	database.repairCycles(database.sortedObjectIDs())
+	database.repairCycles(newObjectPositions(database.sortedObjectIDs()))
 
 	assertRepairLogs(t, database, []string{
 		"Cycle in location chain of #0",
@@ -92,7 +92,7 @@ func TestRepairCyclesLeavesAcyclicGraphs(t *testing.T) {
 	objects[2].SetLocation(1)
 	objects[1].SetLocation(99)
 
-	database.repairCycles(database.sortedObjectIDs())
+	database.repairCycles(newObjectPositions(database.sortedObjectIDs()))
 
 	assertRepairLogs(t, database, nil)
 	if objects[4].Location() != 3 || objects[1].Location() != 99 {
@@ -126,7 +126,7 @@ func TestRepairTopDownHubMembership(t *testing.T) {
 		objects[hub].AppendContent(id)
 	}
 
-	database.repairTopDownInconsistencies(database.sortedObjectIDs())
+	database.repairTopDownInconsistencies(newObjectPositions(database.sortedObjectIDs()))
 
 	assertRepairLogs(t, database, want)
 	if got := len(objects[hub].Children()); got != members {
@@ -164,13 +164,51 @@ func TestRepairBottomUpLongParentList(t *testing.T) {
 		objects[id].AppendChild(child)
 	}
 
-	database.repairBottomUpInconsistencies(database.sortedObjectIDs())
+	database.repairBottomUpInconsistencies(newObjectPositions(database.sortedObjectIDs()))
 
 	assertRepairLogs(t, database, []string{
 		fmt.Sprintf("#%d not in it's child's (#0) parents", missing),
 	})
 	if got := objects[child].Parents(); len(got) != parentCount+1 || got[parentCount] != missing {
 		t.Fatalf("child parents = %v, want %d entries ending in #%d", got, parentCount+1, missing)
+	}
+}
+
+func TestRelationIndexPromotesMediumList(t *testing.T) {
+	ids := make([]types.ObjID, 4096)
+	for i := range ids {
+		ids[i] = types.ObjID(3 * i)
+	}
+	positions := newObjectPositions(ids)
+	for _, name := range []string{"sorted", "unsorted"} {
+		t.Run(name, func(t *testing.T) {
+			index := newRelationIndex(positions)
+			owner := ids[0]
+			missing := smallRelationScan / 2
+			last := smallRelationScan + 2
+			members := slices.Clone(ids[1:missing])
+			members = append(members, ids[missing+1:last+1]...)
+			if name == "unsorted" {
+				slices.Reverse(members)
+			}
+			if !index.contains(owner, members, 1) {
+				t.Fatal("relation lost an existing member")
+			}
+			set, indexed := index.sets[owner]
+			if !indexed || (set.sorted != nil) != (name == "sorted") {
+				t.Fatal("medium relation did not select its membership index")
+			}
+			if index.contains(owner, members, missing) {
+				t.Fatal("relation contains a missing member")
+			}
+			members = index.add(owner, members, missing)
+			if members[len(members)-1] != ids[missing] || !index.contains(owner, members, missing) {
+				t.Fatal("relation index missed the appended member")
+			}
+			if !index.contains(owner, members, last) {
+				t.Fatal("relation index lost a later member after a repair")
+			}
+		})
 	}
 }
 
