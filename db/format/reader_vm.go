@@ -259,6 +259,7 @@ func (database *Database) readVMFrame(r *bufio.Reader) (task.VMFrameSnapshot, ty
 			NumLocals: len(envNames),
 		}
 		frame.ThreadMode = threaded != 0
+		frame.VerbDebug = debug != 0
 	}
 	// Neither encoding stores built-in slots; derive them from the names the
 	// way the compiler does (compiler/lower_locals.go declareVariable, which
@@ -275,7 +276,6 @@ func (database *Database) readVMFrame(r *bufio.Reader) (task.VMFrameSnapshot, ty
 	frame.Verb = verb
 	frame.StoredVerb = storedVerb
 	frame.VerbLoc = verbLoc
-	frame.VerbDebug = debug != 0
 	// A v1 Barn frame arrives with its slots (and restored temporaries)
 	// already allocated by decodeVMFrameMetadata; other frames only have names.
 	if len(frame.Locals) != frame.Program.NumLocals {
