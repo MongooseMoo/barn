@@ -22,12 +22,19 @@ func TestInteractiveProgrammingKeepsOrderedDiagnosticsAndOldBody(t *testing.T) {
 	connection := NewConnection(1, transport)
 	t.Cleanup(connection.cancel)
 	connection.SetPlayer(player)
+	checkReaders := func() {
+		t.Helper()
+		if got := store.HistoryStats().Readers; got != 0 {
+			t.Fatalf("programming left %d live snapshot registrations", got)
+		}
+	}
 	start := func() {
 		t.Helper()
 		cmd := &command.ParsedCommand{Verb: ".program", Argstr: "#3:probe"}
 		if !processor.executeBeforeDoCommandIntrinsic(connection, player, types.ObjNothing, cmd) || connection.programming == nil {
 			t.Fatalf("programming session was not opened: %q", transport.writtenLines())
 		}
+		checkReaders()
 	}
 	start()
 	for _, line := range []string{"break;", "continue;", "."} {
@@ -35,6 +42,7 @@ func TestInteractiveProgrammingKeepsOrderedDiagnosticsAndOldBody(t *testing.T) {
 			t.Fatal("programming input was not consumed")
 		}
 	}
+	checkReaders()
 	want := []string{"Line 1:  No enclosing loop for `break' statement", "Line 2:  No enclosing loop for `continue' statement"}
 	if got := transport.writtenLines(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("output = %q, want %q", got, want)
@@ -46,6 +54,7 @@ func TestInteractiveProgrammingKeepsOrderedDiagnosticsAndOldBody(t *testing.T) {
 	start()
 	processor.processProgrammingInput(connection, "return 7;", nil)
 	processor.processProgrammingInput(connection, ".", nil)
+	checkReaders()
 	view, _, err = store.DirectTxn().FindVerb(object, "probe")
 	if err != nil || !reflect.DeepEqual(view.Code, []string{"return 7;"}) {
 		t.Fatalf("valid retry was not stored: %+v, %v", view, err)
@@ -137,6 +146,7 @@ func TestProgrammingCommitValidatesProtectionOption(t *testing.T) {
 		t.Fatal(code)
 	}
 	tx := store.BeginSnapshot(0)
+	defer tx.Release()
 	if code := checkProgrammingTarget(tx, owner, target, "probe"); code != types.E_NONE {
 		t.Fatalf("initial authorization: %v", code)
 	}
@@ -149,11 +159,49 @@ func TestProgrammingCommitValidatesProtectionOption(t *testing.T) {
 	if code := tx.Commit(); code == types.E_NONE {
 		t.Fatal("commit published source after protection was enabled")
 	}
-	if code := checkProgrammingTarget(store.BeginSnapshot(0), owner, target, "probe"); code != types.E_PERM {
+	current := store.BeginSnapshot(0)
+	defer current.Release()
+	if code := checkProgrammingTarget(current, owner, target, "probe"); code != types.E_PERM {
 		t.Fatalf("authorization after protection was enabled: %v", code)
 	}
 	view, err := live.FindVerbOnObject(target, "probe")
 	if err != nil || !reflect.DeepEqual(view.Code, []string{"return 99;"}) {
 		t.Fatalf("protection change failed to preserve body: %+v, %v", view, err)
+	}
+}
+
+func TestProgrammingCommitRejectsSessionClearedByPlayerSwitch(t *testing.T) {
+	store := dbstore.NewStore()
+	player := addTestObject(t, store, 2, dbstore.FlagUser|dbstore.FlagProgrammer)
+	target := addTestObject(t, store, 3, 0)
+	other := addTestObject(t, store, 4, dbstore.FlagUser)
+	addTestVerb(store, target, "probe", "return 99;")
+	runtime := engine.NewRuntime(store)
+	t.Cleanup(runtime.Stop)
+	processor := NewInputProcessor(store, runtime)
+	conn := NewConnection(1, newRecordingTransport("programming identity"))
+	t.Cleanup(conn.cancel)
+	conn.SetPlayer(player)
+	processor.startProgrammingMode(conn, player, types.ObjNothing, "#3:probe", nil)
+	mode := conn.programming
+	if mode == nil {
+		t.Fatal("programming session was not opened")
+	}
+	tx := store.BeginSnapshot(0)
+	defer tx.Release()
+	if code := checkProgrammingTarget(tx, player, target, "probe"); code != types.E_NONE {
+		t.Fatal(code)
+	}
+	if code := tx.SetVerbCode(target, "probe", []string{"return 7;"}); code != types.E_NONE {
+		t.Fatal(code)
+	}
+	conn.SetPlayer(other)
+	conn.SetPlayer(player)
+	if code := processor.commitProgramming(conn, mode, tx); code != types.E_INTRPT {
+		t.Fatalf("commit after player switch = %v, want E_INTRPT", code)
+	}
+	view, err := store.DirectTxn().FindVerbOnObject(target, "probe")
+	if err != nil || !reflect.DeepEqual(view.Code, []string{"return 99;"}) {
+		t.Fatalf("player switch failed to preserve body: %+v, %v", view, err)
 	}
 }

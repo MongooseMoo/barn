@@ -910,8 +910,14 @@ func (p *InputProcessor) processProgrammingInput(conn *Connection, line string, 
 		conn.mu.Unlock()
 		return true
 	}
-	conn.programming = nil
 	conn.mu.Unlock()
+	defer func() {
+		conn.mu.Lock()
+		if conn.programming == mode {
+			conn.programming = nil
+		}
+		conn.mu.Unlock()
+	}()
 
 	if mode.Overflow {
 		return true
@@ -921,7 +927,7 @@ func (p *InputProcessor) processProgrammingInput(conn *Connection, line string, 
 		return true
 	}
 	tx := p.store.BeginSnapshot(0)
-	tx.SetCommitContext(conn.ctx)
+	defer tx.Release()
 	if errCode := checkProgrammingTarget(tx, mode.Player, mode.Target, mode.Verb); errCode != types.E_NONE {
 		sendProgrammingError(conn, errCode, diagnostic)
 		return true
@@ -937,10 +943,30 @@ func (p *InputProcessor) processProgrammingInput(conn *Connection, line string, 
 		sendProgrammingError(conn, errCode, diagnostic)
 		return true
 	}
-	if errCode := tx.Commit(); errCode != types.E_NONE {
+	if errCode := p.commitProgramming(conn, mode, tx); errCode != types.E_NONE {
 		sendProgrammingError(conn, errCode, diagnostic)
 	}
 	return true
+}
+
+func (p *InputProcessor) commitProgramming(conn *Connection, mode *programmingMode, tx *dbstore.StoreTxn) types.ErrorCode {
+	// A switch can acquire conn.mu while executing under the commit gate.
+	// Take the gate first, then hold the identity stable through publication.
+	grant, err := p.store.AcquireExclusive(conn.ctx)
+	if err != nil {
+		return types.E_INTRPT
+	}
+	defer grant.Release()
+	if !p.runtime.Session().IntrinsicProgramEnabled(conn.ID) {
+		return types.E_PERM
+	}
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	if conn.ctx.Err() != nil || conn.programming != mode || !conn.loggedIn || conn.player != mode.Player {
+		return types.E_INTRPT
+	}
+	tx.BindExclusiveGrant(grant)
+	return tx.Commit()
 }
 
 func (p *InputProcessor) startProgrammingMode(conn *Connection, player, location types.ObjID, spec string, diagnostic *metrics.Command) {
@@ -949,7 +975,9 @@ func (p *InputProcessor) startProgrammingMode(conn *Connection, player, location
 		_ = conn.sendCommandResponse("Verb not found", diagnostic)
 		return
 	}
-	if errCode := checkProgrammingTarget(p.store.BeginSnapshot(0), player, target, verbName); errCode != types.E_NONE {
+	tx := p.store.BeginSnapshot(0)
+	defer tx.Release()
+	if errCode := checkProgrammingTarget(tx, player, target, verbName); errCode != types.E_NONE {
 		sendProgrammingError(conn, errCode, diagnostic)
 		return
 	}
