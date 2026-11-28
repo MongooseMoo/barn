@@ -4,7 +4,7 @@
 Fix issue #1262 (strtr, rmatch, match, strsub case-insensitive, index lag Toast 2-40x) without changing results; open a PR against master, do not merge.
 
 ## State
-All four costs named in the issue are fixed in `builtins/strings.go` plus a one-byte fast path in `types.CharEqual` (`types/strchars.go`). Tests and local gates pass. Next: commit, push, open the PR.
+All four costs named in the issue are fixed in `builtins/strings.go` plus a one-byte fast path in `types.CharEqual` (`types/strchars.go`). Tests and local gates pass. PR #1344 is open against master (Refs #1262, not merged).
 
 Issue claims checked against `builtins/strings.go` on origin/master:
 - `builtinStrtr` (strings.go:392-438): confirmed. Per input character it scans every `from` character with `types.CharEqual` (which re-decodes both runes when folding) and, case-insensitively, `matchCharCase` (strings.go:442-455) returns `string(unicode.ToUpper(rr))`, a fresh string per translated character (3524 allocs/op on a 10 KB subject).
@@ -31,4 +31,4 @@ No open PR touches `builtins/strings.go` or `types/strchars.go` (#1311 touches p
 Workstation CPU load (shared with CI runners) during the final back-to-back run: 57% before base, 59% between, 69% after branch; strsub re-run after its last change at 43%. `-count=6 -benchtime=200ms`, base = origin/master worktree with the same benchmark file. See PR body for the table.
 
 ## Next step
-Commit named paths, push, open PR against master. Do not merge; do not watch CI (team lead's instruction).
+PR #1344 waits on CI and review. Not yet measured: the issue's bench_differ Barn/Toast ratio gates, and rmatch's long-subject time (suffix scan, unchanged at about 21 ms). Do not merge from this task.
