@@ -112,6 +112,7 @@ func (vm *VM) executeIndexSet() error {
 	}
 
 	// Write the modified collection back to the variable slot
+	vm.releaseLocal(coll)
 	vm.CurrentFrame().Locals[varIdx] = newColl
 
 	return nil
@@ -266,6 +267,7 @@ func (vm *VM) executeRangeSet() error {
 	}
 
 	// Write modified collection back to variable slot
+	vm.releaseLocal(coll)
 	vm.CurrentFrame().Locals[varIdx] = newColl
 
 	return nil
