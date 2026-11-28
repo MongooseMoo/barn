@@ -4,12 +4,15 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/MongooseMoo/barn/command"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/engine"
+	"github.com/MongooseMoo/barn/types"
 )
 
 func TestInteractiveProgrammingKeepsOrderedDiagnosticsAndOldBody(t *testing.T) {
 	store := dbstore.NewStore()
+	player := addTestObject(t, store, 2, dbstore.FlagUser|dbstore.FlagProgrammer)
 	object := addTestObject(t, store, 3, 0)
 	addTestVerb(store, object, "probe", "return 99;")
 	runtime := engine.NewRuntime(store)
@@ -18,7 +21,15 @@ func TestInteractiveProgrammingKeepsOrderedDiagnosticsAndOldBody(t *testing.T) {
 	transport := newRecordingTransport("programming diagnostics")
 	connection := NewConnection(1, transport)
 	t.Cleanup(connection.cancel)
-	connection.programming = &programmingMode{Target: object, Verb: "probe"}
+	connection.SetPlayer(player)
+	start := func() {
+		t.Helper()
+		cmd := &command.ParsedCommand{Verb: ".program", Argstr: "#3:probe"}
+		if !processor.executeBeforeDoCommandIntrinsic(connection, player, types.ObjNothing, cmd) || connection.programming == nil {
+			t.Fatalf("programming session was not opened: %q", transport.writtenLines())
+		}
+	}
+	start()
 	for _, line := range []string{"break;", "continue;", "."} {
 		if !processor.processProgrammingInput(connection, line, nil) {
 			t.Fatal("programming input was not consumed")
@@ -32,10 +43,117 @@ func TestInteractiveProgrammingKeepsOrderedDiagnosticsAndOldBody(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(view.Code, []string{"return 99;"}) || connection.programming != nil {
 		t.Fatalf("failed programming changed body or retained mode: %+v, %v", view, err)
 	}
-	connection.programming = &programmingMode{Target: object, Verb: "probe", Lines: []string{"return 7;"}}
+	start()
+	processor.processProgrammingInput(connection, "return 7;", nil)
 	processor.processProgrammingInput(connection, ".", nil)
 	view, _, err = store.DirectTxn().FindVerb(object, "probe")
 	if err != nil || !reflect.DeepEqual(view.Code, []string{"return 7;"}) {
 		t.Fatalf("valid retry was not stored: %+v, %v", view, err)
+	}
+}
+
+func TestProgrammingRequiresCurrentVerbAuthority(t *testing.T) {
+	store := dbstore.NewStore()
+	owner := addTestObject(t, store, 2, dbstore.FlagUser|dbstore.FlagProgrammer)
+	target := addTestObject(t, store, 3, 0)
+	reader := addTestObject(t, store, 4, dbstore.FlagUser|dbstore.FlagProgrammer)
+	visitor := addTestObject(t, store, 5, dbstore.FlagUser)
+	addTestVerb(store, target, "probe", "return 99;")
+	runtime := engine.NewRuntime(store)
+	t.Cleanup(runtime.Stop)
+	processor := NewInputProcessor(store, runtime)
+	transport := newRecordingTransport("programming authority")
+	conn := NewConnection(1, transport)
+	t.Cleanup(conn.cancel)
+	cmd := &command.ParsedCommand{Verb: ".pr", Argstr: "#3:probe"}
+	conn.SetPlayer(visitor)
+	if processor.executeBeforeDoCommandIntrinsic(conn, visitor, types.ObjNothing, cmd) || conn.programming != nil {
+		t.Fatal("non-programmer entered the programming intrinsic")
+	}
+	conn.SetPlayer(reader)
+	if !processor.executeBeforeDoCommandIntrinsic(conn, reader, types.ObjNothing, cmd) || conn.programming != nil {
+		t.Fatal("programmer without verb write authority entered programming mode")
+	}
+	conn.SetPlayer(owner)
+	if !processor.executeBeforeDoCommandIntrinsic(conn, owner, types.ObjNothing, cmd) || conn.programming == nil {
+		t.Fatal("verb owner could not enter programming mode")
+	}
+	processor.processProgrammingInput(conn, "return 7;", nil)
+	if code := store.DirectTxn().SetObjectFlag(owner, dbstore.FlagProgrammer, false); code != types.E_NONE {
+		t.Fatal(code)
+	}
+	processor.processProgrammingInput(conn, ".", nil)
+	view, err := store.DirectTxn().FindVerbOnObject(target, "probe")
+	if err != nil || !reflect.DeepEqual(view.Code, []string{"return 99;"}) || conn.programming != nil {
+		t.Fatalf("programming after permission revocation: %+v, %v", view, err)
+	}
+	if got := transport.writtenLines(); !reflect.DeepEqual(got, []string{"Permission denied.", "Permission denied."}) {
+		t.Fatalf("permission responses = %q", got)
+	}
+}
+
+func TestProgrammingDiscardsOversizedSource(t *testing.T) {
+	store := dbstore.NewStore()
+	player := addTestObject(t, store, 2, dbstore.FlagUser|dbstore.FlagProgrammer)
+	target := addTestObject(t, store, 3, 0)
+	addTestVerb(store, target, "probe", "return 99;")
+	runtime := engine.NewRuntime(store)
+	t.Cleanup(runtime.Stop)
+	processor := NewInputProcessor(store, runtime)
+	transport := newRecordingTransport("programming limit")
+	conn := NewConnection(1, transport)
+	t.Cleanup(conn.cancel)
+	conn.SetPlayer(player)
+	processor.startProgrammingMode(conn, player, types.ObjNothing, "#3:probe", nil)
+	for i := 0; i <= maxProgrammingLines; i++ {
+		if !processor.processProgrammingInput(conn, "", nil) {
+			t.Fatal("programming source escaped the session")
+		}
+	}
+	if conn.programming == nil || !conn.programming.Overflow || len(conn.programming.Lines) != 0 {
+		t.Fatal("over-limit buffer was retained")
+	}
+	if !processor.processProgrammingInput(conn, "return 7;", nil) || !processor.processProgrammingInput(conn, ".", nil) || conn.programming != nil {
+		t.Fatal("oversized submission did not discard lines through the terminator")
+	}
+	view, err := store.DirectTxn().FindVerbOnObject(target, "probe")
+	if err != nil || !reflect.DeepEqual(view.Code, []string{"return 99;"}) {
+		t.Fatalf("oversized submission changed body: %+v, %v", view, err)
+	}
+	if got := transport.writtenLines(); !reflect.DeepEqual(got, []string{"Programming source limit exceeded"}) {
+		t.Fatalf("limit responses = %q", got)
+	}
+}
+
+func TestProgrammingCommitValidatesProtectionOption(t *testing.T) {
+	store := dbstore.NewStore()
+	system := addTestObject(t, store, 0, dbstore.FlagWizard)
+	owner := addTestObject(t, store, 2, dbstore.FlagUser|dbstore.FlagProgrammer)
+	target := addTestObject(t, store, 3, 0)
+	options := addTestObject(t, store, 4, 0)
+	addTestVerb(store, target, "probe", "return 99;")
+	live := store.DirectTxn()
+	if code := live.DefineProperty(system, "server_options", dbstore.NewProperty(types.NewObj(options), system, dbstore.PropRead, false, true)); code != types.E_NONE {
+		t.Fatal(code)
+	}
+	tx := store.BeginSnapshot(0)
+	if code := checkProgrammingTarget(tx, owner, target, "probe"); code != types.E_NONE {
+		t.Fatalf("initial authorization: %v", code)
+	}
+	if code := tx.SetVerbCode(target, "probe", []string{"return 7;"}); code != types.E_NONE {
+		t.Fatal(code)
+	}
+	if code := live.DefineProperty(options, "protect_set_verb_code", dbstore.NewProperty(types.NewInt(1), system, dbstore.PropRead, false, true)); code != types.E_NONE {
+		t.Fatal(code)
+	}
+	if code := tx.Commit(); code == types.E_NONE {
+		t.Fatal("commit published source after protection was enabled")
+	}
+	if code := checkProgrammingTarget(store.BeginSnapshot(0), owner, target, "probe"); code != types.E_PERM {
+		t.Fatalf("authorization after protection was enabled: %v", code)
+	}
+	view, err := live.FindVerbOnObject(target, "probe")
+	if err != nil || !reflect.DeepEqual(view.Code, []string{"return 99;"}) {
+		t.Fatalf("protection change failed to preserve body: %+v, %v", view, err)
 	}
 }

@@ -401,25 +401,3 @@ func (s *Store) setVerbArgs(objID types.ObjID, find func() *Verb, argSpec VerbAr
 	s.noteVerbShapeChanged()
 	return types.E_NONE
 }
-
-// FindLocalVerbForProgramming reports whether a verb with the given name exists
-// directly on objID (honoring aliases and the `*` wildcard). Callers use it only
-// as an existence check, so it returns a bool rather than leaking a *Verb.
-func (s *Store) FindLocalVerbForProgramming(objID types.ObjID, verbName string) bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	obj := s.liveObjectLocked(objID)
-	if obj == nil {
-		return false
-	}
-	searchLower := strings.ToLower(verbName)
-	for _, verb := range obj.verbList {
-		for _, alias := range verb.lowerNames {
-			if matchVerbNameLowered(alias, searchLower) {
-				return true
-			}
-		}
-	}
-	return false
-}
