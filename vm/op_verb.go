@@ -552,8 +552,12 @@ func (vm *VM) startPass(passArgs []types.Value, passList types.Value) error {
 	})
 
 	// Pre-populate built-in variables
+	localVerbName := verbName
+	if passThis.Type() == types.TYPE_WAIF {
+		localVerbName = strings.TrimPrefix(verbName, ":")
+	}
 	SetLocalBySlot(newFrame, prog.BuiltinSlots.This, passThis)
-	SetLocalBySlot(newFrame, prog.BuiltinSlots.Verb, types.NewStr(strings.TrimPrefix(verbName, ":")))
+	SetLocalBySlot(newFrame, prog.BuiltinSlots.Verb, types.NewStr(localVerbName))
 	SetLocalBySlot(newFrame, prog.BuiltinSlots.Caller, passThis)
 	setArgsLocal(newFrame, passArgs, passList)
 	SetLocalBySlot(newFrame, prog.BuiltinSlots.Player, types.NewObj(player))

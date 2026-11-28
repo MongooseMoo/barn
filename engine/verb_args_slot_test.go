@@ -50,6 +50,17 @@ func TestBarePassDoesNotForwardVerbArgs(t *testing.T) {
 	}
 }
 
+func TestObjectPassKeepsExplicitColonInVerbName(t *testing.T) {
+	s := argsSlotRuntime(t)
+	code := `p = #1.op; c = #1.ok;` +
+		`add_verb(p, {player, "rxd", ":show"}, {"this", "none", "this"}); set_verb_code(p, ":show", {"return verb;"});` +
+		`add_verb(c, {player, "rxd", ":show"}, {"this", "none", "this"}); set_verb_code(c, ":show", {"return {verb, pass(), call_function(\"pass\")};"});` +
+		`return c:(":show")();`
+	if got, want := s.EvalCommandOutput(2, code), `{1, {":show", ":show", ":show"}}`; got != want {
+		t.Fatalf("ordinary object verb names = %s, want %s", got, want)
+	}
+}
+
 func TestVerbArgsSurviveSuspendBeforePassing(t *testing.T) {
 	store := protectedRedirectStore(t)
 	s := NewRuntime(store)
