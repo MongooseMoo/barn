@@ -50,32 +50,27 @@ import (
 // up identical to an uncached run and committed-write conflict detection is
 // unaffected.
 //
-// CORRECTNESS: staged writes bypass the per-transaction property memo.
-// The transaction-local verb memo additionally accepts walks whose entire path
-// remains unowned: unrelated writes cannot mutate these immutable images. Paths
-// through any owned object are never cached, even after their first mutation.
-// The per-transaction property memo is live only while
-// len(tx.owned) == 0 — i.e. while the transaction has not privatized a single
-// object. (The store-level memos, PART C below, gate themselves.) Every staging path (SetPropertyValue, DefineProperty, SetVerbCode,
-// CreateObject, MoveObject, RecycleObject, ...) goes through
-// mutableObject/privatizeCached first, which marks the object owned, and
-// `owned` only ever grows within a transaction. So the first staged write
-// disables those memos for the remainder of the transaction and its own writes are
-// always read back by a real walk. (The single exception is a successful
-// FlushStagedToLive, which publishes the staged writes, re-clones every cached
-// object from current live and resets tx.owned; it invalidates the memo
-// explicitly, and the fresh clones it installs are unowned, so nothing can be
-// mutated in place without a new privatizeCached. A failed flush preserves
-// owned and therefore keeps the memo disabled.) The gate also guarantees no
-// property or store-global memoized entry can ever reference a
-// txn-private object: with owned empty, every cached *Object is a shared
-// IMMUTABLE published image, whose properties/verbs/parents cannot change
-// under us.
+// CORRECTNESS: neither per-transaction memo ever files or answers a walk
+// through an object the transaction owns. Every staging path (SetPropertyValue,
+// DefineProperty, SetVerbCode, CreateObject, MoveObject, RecycleObject, ...)
+// goes through mutableObject/privatizeCached first, which marks the object
+// owned and drops both memos, and a private copy is then mutated in place, so a
+// pointer check alone could not see the transaction's own later writes. Entries
+// are filed only when every step is unowned (storeVerbResolve,
+// storePropResolve), and a writer's hit re-checks that every step is still
+// unowned (verbStepsCurrent, propStepsCurrent). An unowned object in tx.objects
+// is a shared IMMUTABLE published image (or a read clone nothing writes), whose
+// properties, verbs and parents cannot change under us, so unrelated writes
+// leave such a walk exact, and the transaction's own writes are always read
+// back by a real walk. (A successful FlushStagedToLive publishes the staged
+// writes, re-clones every cached object from current live and resets tx.owned;
+// it invalidates the memo explicitly, and the fresh clones it installs are
+// unowned, so nothing can be mutated in place without a new privatizeCached.)
 //
-// Belt and braces: even inside that window, a hit re-verifies that
-// tx.objects[id] still holds the very same *Object pointer for every step of
-// the recorded walk, which catches the paths that REPLACE a txn cache entry
-// without owning it (AdoptLiveObject, ForgetObject).
+// Belt and braces: a hit also re-verifies that tx.objects[id] still holds the
+// very same *Object pointer for every step of the recorded walk, which catches
+// the paths that REPLACE a txn cache entry without owning it
+// (AdoptLiveObject, ForgetObject).
 //
 // PART C — store-level resolution memos (sharedResolveMemo).
 //
@@ -243,13 +238,6 @@ type propResolveEntry struct {
 	ec    types.ErrorCode // E_PROPNF records a negative resolution
 }
 
-// resolveCacheActive gates property memoization. Local verb entries instead
-// validate that every object on their path is unowned. A live transaction
-// reads the store as it is now, which no memo describes.
-func (tx *StoreTxn) resolveCacheActive() bool {
-	return !tx.live() && len(tx.owned) == 0
-}
-
 // verbMemoActive gates the store-global verb dispatch memo. A memo entry names
 // its definer and verb-list index, so it stays exact while every private copy
 // keeps the snapshot's verb lists and parents: property-value, location and
@@ -298,8 +286,9 @@ func (tx *StoreTxn) replayVerbSteps(steps []verbWalkStep) {
 }
 
 // propStepsCurrent reports whether the txn's view of every object the recorded
-// walk visited is still the identical *Object pointer. root, when not nil, is
-// the txn's view of the walk's first object, so its map lookup is skipped.
+// walk visited is still the identical, unowned *Object pointer. root, when not
+// nil, is the txn's view of the walk's first object, so its map lookup is
+// skipped. A transaction that owns nothing skips the ownership checks.
 func (tx *StoreTxn) propStepsCurrent(steps []propWalkStep, root *Object) bool {
 	i := 0
 	if root != nil && len(steps) > 0 {
@@ -313,7 +302,17 @@ func (tx *StoreTxn) propStepsCurrent(steps []propWalkStep, root *Object) bool {
 			return false
 		}
 	}
-	return true
+	return len(tx.owned) == 0 || !tx.anyPropStepOwned(steps)
+}
+
+// anyPropStepOwned reports whether the txn owns an object steps visited.
+func (tx *StoreTxn) anyPropStepOwned(steps []propWalkStep) bool {
+	for i := range steps {
+		if tx.owned[steps[i].id] != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (tx *StoreTxn) replayPropSteps(key string, steps []propWalkStep) {
@@ -610,7 +609,12 @@ func (tx *StoreTxn) storeVerbResolve(key verbResolveKey, steps []verbWalkStep, v
 	}
 }
 
+// storePropResolve files a resolution in the per-transaction property memo,
+// unless its walk passed through an object the transaction owns.
 func (tx *StoreTxn) storePropResolve(key propResolveKey, nameKey string, steps []propWalkStep, prop Property, name string, ec types.ErrorCode) {
+	if len(tx.owned) > 0 && tx.anyPropStepOwned(steps) {
+		return
+	}
 	if tx.propResolve == nil {
 		tx.propResolve = make(map[propResolveKey]propResolveEntry)
 	} else if len(tx.propResolve) >= resolveCacheCap {
@@ -678,7 +682,7 @@ func (tx *StoreTxn) propMemoActive() bool {
 //
 // A transaction with staged writes gets exactly the marks the walk would have
 // made instead, since it is validated at commit and every coarse commit moves
-// the clock; a path through an object it has privatized is not replayed.
+// the clock, and steps is then the walk's own record (replayPropMemo).
 func (tx *StoreTxn) lookupPropMemo(key propResolveKey, root *Object, record *[3]propWalkStep) (prop Property, ec types.ErrorCode, steps []propWalkStep, hit bool) {
 	s := tx.store
 	last := s.props.shapeChangeTS.Load()
@@ -694,8 +698,7 @@ func (tx *StoreTxn) lookupPropMemo(key propResolveKey, root *Object, record *[3]
 		return Property{}, types.E_NONE, nil, false
 	}
 	if len(tx.owned) > 0 {
-		prop, ec, hit = tx.replayPropMemo(key.name, entry)
-		return prop, ec, nil, hit
+		return tx.replayPropMemo(key.name, entry)
 	}
 
 	return tx.readPropMemo(key, root, entry, record)
@@ -770,52 +773,69 @@ func (tx *StoreTxn) readPropMemo(key propResolveKey, root *Object, entry *propMe
 // when it is valid alike, has a slot for the name alike, and that slot is
 // clear except at the holder. It reports false, having marked nothing, when
 // that does not hold.
-func (tx *StoreTxn) replayPropMemo(name string, entry *propMemoEntry) (Property, types.ErrorCode, bool) {
+//
+// One pass over the path fetches each object and looks up each slot it needs
+// once, building the steps the walk would have recorded; the marks are then
+// made from those steps (replayPropSteps), which are returned, in tx's walk
+// scratch, for the per-transaction memo to file.
+func (tx *StoreTxn) replayPropMemo(name string, entry *propMemoEntry) (Property, types.ErrorCode, []propWalkStep, bool) {
+	sc := &tx.propWalk
+	if sc.inUse {
+		sc = &propScratch{}
+	}
+	steps := sc.steps[:0]
+	var prop Property
 	for i, st := range entry.path {
 		obj := tx.object(st.id)
 		if validLiveObject(obj) != st.valid {
-			return Property{}, types.E_NONE, false
+			sc.steps = steps[:0]
+			return Property{}, types.E_NONE, nil, false
 		}
-		if !st.valid || tx.owned[st.id] == 0 {
+		if !st.valid {
+			steps = append(steps, propWalkStep{id: st.id, obj: obj})
+			continue
+		}
+		owned := tx.owned[st.id] != 0
+		if !st.found && !owned {
+			steps = append(steps, propWalkStep{id: st.id, obj: obj, valid: true})
 			continue
 		}
 		slot, found := obj.properties.lookup(name)
-		if found != st.found || (found && slot.clear != (i != entry.holder)) {
-			return Property{}, types.E_NONE, false
+		if found != st.found {
+			// Unreachable for an unowned object while the clock holds.
+			sc.steps = steps[:0]
+			return Property{}, types.E_NONE, nil, false
 		}
-	}
-	var prop Property
-	for i, st := range entry.path {
-		if !st.valid {
+		if !found {
+			steps = append(steps, propWalkStep{id: st.id, obj: obj, valid: true})
 			continue
 		}
-		obj := tx.object(st.id)
-		if !st.found {
-			tx.markPropertyShapeScan(st.id, obj)
-			continue
+		if owned {
+			if slot.clear != (i != entry.holder) {
+				sc.steps = steps[:0]
+				return Property{}, types.E_NONE, nil, false
+			}
+		} else if i == entry.holder && slot.clear {
+			sc.steps = steps[:0]
+			return Property{}, types.E_NONE, nil, false
 		}
-		slot, ok := obj.properties.lookup(name)
-		if !ok {
-			// Unreachable while the clock holds; the walk that follows marks
-			// the same path again.
-			return Property{}, types.E_NONE, false
-		}
-		tx.markPropertyReadKey(st.id, name, slot)
+		steps = append(steps, propWalkStep{id: st.id, obj: obj, valid: true, found: true, version: slot.version})
 		if i == entry.target {
 			prop = slot
 		}
 		if i == entry.holder {
-			if slot.clear {
-				return Property{}, types.E_NONE, false
-			}
 			prop.value = slot.value
 			prop.clear = false
 		}
 	}
+	// The scratch keeps the grown buffer but no length: the steps are the
+	// caller's until it files them, and a walk resets the scratch anyway.
+	sc.steps = steps[:0]
+	tx.replayPropSteps(name, steps)
 	if entry.holder < 0 {
-		return Property{}, types.E_PROPNF, true
+		return Property{}, types.E_PROPNF, steps, true
 	}
-	return prop, types.E_NONE, true
+	return prop, types.E_NONE, steps, true
 }
 
 func (tx *StoreTxn) notePropMemoHit(key propResolveKey) {

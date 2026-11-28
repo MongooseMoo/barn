@@ -88,10 +88,9 @@ func (tx *StoreTxn) mutableFacets(objID types.ObjID, facets objectFacets) *Objec
 // cached yet).
 func (tx *StoreTxn) privatizeCached(objID types.ObjID, base *Object) *Object {
 	// The txn's binding for objID changes and becomes in-place mutable; every
-	// memoized resolution that walked it is now unsafe to replay. (This also
-	// disables the per-transaction property memo, since `owned` never shrinks.
-	// Transaction-local verb entries may still describe entirely unowned paths,
-	// and the store-level memos replay exact marks for a writer.)
+	// memoized resolution that walked it is now unsafe to replay. (Both
+	// per-transaction memos then file only walks whose path is entirely
+	// unowned, and the store-level memos replay exact marks for a writer.)
 	tx.invalidateResolveCaches()
 	clone := new(Object)
 	*clone = *base
