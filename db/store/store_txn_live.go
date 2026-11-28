@@ -415,11 +415,13 @@ func (tx *StoreTxn) FlushStagedToLive() types.ErrorCode {
 	// private mutation is lost; owned resets with the fresh (unowned) copies.
 	tx.store.mu.RLock()
 	for id, cached := range tx.objects {
-		// Anonymous objects live out-of-band in s.anonObjects with NO numbered slot, so
-		// s.load can't resolve them (it walks the numbered directory only). Leave anon
-		// entries untouched; refreshing via s.load would wrongly drop them and make a
-		// live anonymous object read as invalid mid-task.
+		// An anonymous object has no numbered slot. Refresh it from the anonymous
+		// table only if this flush published writes to it, so a subsequent read
+		// records the new version without adopting unrelated live changes.
 		if cached != nil && cached.anonymous {
+			if writes.get(id) != nil {
+				tx.objects[id] = cloneObjectForReadTxn(tx.store.liveObjectLocked(id))
+			}
 			continue
 		}
 		if live := tx.store.load(id); live != nil {
