@@ -967,6 +967,24 @@ func (t *State) suspendUntil(wake time.Time) {
 func (t *State) SuspendIndefinite() {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
+	t.suspendIndefiniteLocked()
+}
+
+// SuspendExec installs the cancellation hook and the wait in one transition.
+func (t *State) SuspendExec(command string, cancel context.CancelFunc) bool {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	if t.cancelRequested {
+		return false
+	}
+	t.IsExecSuspended = true
+	t.ExecCommandName = command
+	t.ExecCancelFunc = cancel
+	t.suspendIndefiniteLocked()
+	return true
+}
+
+func (t *State) suspendIndefiniteLocked() {
 	t.setStateLocked(TaskSuspended)
 	t.suspendGen++
 	t.WakeTime = time.Time{}
@@ -1133,6 +1151,7 @@ func (t *State) CompleteExec(value types.Value) bool {
 	t.notifyScheduleLocked()
 	t.execReadyAt = time.Now()
 	t.WakeValue = value
+	t.WakeErrorAsValue = false
 	if t.StartTime.Equal(IndefiniteSuspendStartTime) {
 		t.StartTime = time.Now()
 	}

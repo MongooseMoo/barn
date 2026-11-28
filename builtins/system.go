@@ -188,14 +188,14 @@ func builtinExec(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	// Get input if provided
-	var input string
+	var input []byte
 	if len(args) >= 2 {
 		if args[1].Type() != types.TYPE_STR {
 			return types.Err(types.E_TYPE)
 		}
-		input = args[1].Str()
-		// Validate binary string encoding
-		if !isValidBinaryString(input) {
+		var invalid bool
+		input, invalid = decodeBinaryString(args[1].Str())
+		if invalid || bytes.IndexByte(input, 0) >= 0 {
 			return types.Err(types.E_INVARG)
 		}
 	}
@@ -212,6 +212,20 @@ func builtinExec(ctx *Execution, args []types.Value) types.Result {
 		}
 	}
 
+	t := ctx.Task
+	host := hostOf(ctx)
+	if t != nil && host.TaskManager == nil {
+		return types.Err(types.E_INVARG)
+	}
+	parent := host.RuntimeContext
+	if parent == nil {
+		parent = context.Background()
+	}
+	limit := defaultMaxStringConcat
+	if ctx.Context != nil {
+		limit = ctx.MaxStringConcat
+	}
+
 	// Every check that can fail without starting a process has passed. Only
 	// now does exec cross the irreversible-effect boundary, so a failing exec
 	// takes no commit gate and leaves the attempt re-runnable.
@@ -222,40 +236,32 @@ func builtinExec(ctx *Execution, args []types.Value) types.Result {
 		ctx.IrreversibleSideEffect = true
 	}
 
-	// Get the task so we can suspend it
-	t := ctx.Task
 	if t == nil {
 		// No task context (shouldn't happen in normal execution) — fall back to synchronous
-		return execCommandWithContext(context.Background(), resolvedPath, cmdArgs, input, environment)
+		return execCommandWithContext(parent, resolvedPath, cmdArgs, input, environment, limit)
 	}
 
 	// Like Toast, exec has no time limit: the task waits until the child
-	// exits, or until kill_task cancels this context.
-	execCtx, execCancel := context.WithCancel(context.Background())
-
-	// Mark task as exec-suspended and store cancel func
-	t.IsExecSuspended = true
-	t.ExecCommandName = filepath.ToSlash(filepath.Join("executables", program))
-	t.ExecCancelFunc = execCancel
-
-	// Suspend the task indefinitely (will be resumed by goroutine)
-	mgr := taskManagerOf(ctx)
-	if mgr == nil {
+	// exits, or until kill_task or runtime shutdown cancels this context.
+	execCtx, execCancel := context.WithCancel(parent)
+	if !t.SuspendExec(filepath.ToSlash(filepath.Join("executables", program)), execCancel) {
+		execCancel()
 		return types.Err(types.E_INVARG)
 	}
-	t.SuspendSeconds(-1)
 
 	// Launch subprocess in background goroutine
 	go func() {
 		defer execCancel()
 		started := time.Now()
-		result := execCommandWithContext(execCtx, resolvedPath, cmdArgs, input, environment)
+		result := execCommandWithContext(execCtx, resolvedPath, cmdArgs, input, environment, limit)
 		slog.Debug("external command completed", slog.Int64("task_id", t.ID),
 			slog.String("command", program), slog.Duration("elapsed", time.Since(started)))
 
 		// Deliver result to the task and transition it to Queued
 		if result.IsNormal() {
 			t.CompleteExec(result.Val)
+		} else if result.Error == types.E_QUOTA {
+			t.CompleteExec(types.NewErr(types.E_QUOTA))
 		} else {
 			// On exec error, deliver an error list so the MOO code sees a clean result
 			// rather than propagating a Go-level error. Use exit code -1.
@@ -270,31 +276,6 @@ func builtinExec(ctx *Execution, args []types.Value) types.Result {
 
 	// Return FlowSuspend so the VM yields
 	return types.Suspend(-1)
-}
-
-// isValidBinaryString checks if a string contains only valid MOO binary string encoding
-// Valid sequences are: regular characters and ~XX where XX are hex digits (0-9, A-F, a-f)
-func isValidBinaryString(s string) bool {
-	i := 0
-	for i < len(s) {
-		if s[i] == '~' {
-			// Need at least 2 more characters for ~XX
-			if i+2 >= len(s) {
-				return false
-			}
-			// Check if next two characters are valid hex digits
-			c1, c2 := s[i+1], s[i+2]
-			hex1 := (c1 >= '0' && c1 <= '9') || (c1 >= 'A' && c1 <= 'F') || (c1 >= 'a' && c1 <= 'f')
-			hex2 := (c2 >= '0' && c2 <= '9') || (c2 >= 'A' && c2 <= 'F') || (c2 >= 'a' && c2 <= 'f')
-			if !hex1 || !hex2 {
-				return false
-			}
-			i += 3
-		} else {
-			i++
-		}
-	}
-	return true
 }
 
 // validateAndResolvePath resolves a program within the executables directory.
@@ -341,7 +322,7 @@ func validateAndResolvePath(program string) (path, failureMessage string) {
 
 // execCommandWithContext runs a command with the given context and returns {exit_code, stdout, stderr}.
 // The context controls cancellation (for kill_task).
-func execCommandWithContext(ctx context.Context, program string, args []string, input string, environment []string) types.Result {
+func execCommandWithContext(ctx context.Context, program string, args []string, input []byte, environment []string, limit int) types.Result {
 	var cmdProgram string
 	var cmdArgs []string
 
@@ -363,43 +344,84 @@ func execCommandWithContext(ctx context.Context, program string, args []string, 
 	}
 
 	// Create command with context
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	cmd := exec.CommandContext(ctx, cmdProgram, cmdArgs...)
+	// A descendant can keep an inherited pipe open after the direct child exits.
+	cmd.WaitDelay = time.Second
 	cmd.Env = environment
 
-	var stdout, stderr bytes.Buffer
-	cmd.Stdin = bytes.NewBufferString(input)
+	stdout := execOutput{limit: limit, cancel: cancel}
+	stderr := execOutput{limit: limit, cancel: cancel}
+	cmd.Stdin = bytes.NewReader(input)
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
 	err := cmd.Run()
+	if stdout.overflow || stderr.overflow {
+		return types.Err(types.E_QUOTA)
+	}
+	if ctx.Err() != nil {
+		return types.Err(types.E_INVARG)
+	}
 
 	exitCode := 0
 	if err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {
 			exitCode = exitErr.ExitCode()
-		} else if ctx.Err() == context.Canceled {
-			// Cancelled (kill_task) - return E_INVARG
-			return types.Err(types.E_INVARG)
 		} else {
 			// Command not found or other error - return E_INVARG per spec
 			return types.Err(types.E_INVARG)
 		}
 	}
 
-	// Normalize line endings to Unix format (LF only; Windows-only nicety —
-	// Toast's Linux children never emit \r\n), then binary-encode: Toast
-	// returns exec output through raw_bytes_to_binary, so the MOO strings
-	// contain "~0A" text, not raw newlines (conformance exec_with_sleep_works).
-	stdoutStr := EncodeRawToBinary([]byte(strings.ReplaceAll(stdout.String(), "\r\n", "\n")))
-	stderrStr := EncodeRawToBinary([]byte(strings.ReplaceAll(stderr.String(), "\r\n", "\n")))
-
 	// Return {exit_code, stdout, stderr}
 	result := []types.Value{
 		types.NewInt(int64(exitCode)),
-		types.NewStr(stdoutStr),
-		types.NewStr(stderrStr),
+		types.NewStr(stdout.finish()),
+		types.NewStr(stderr.finish()),
 	}
 	return types.Ok(types.NewList(result))
+}
+
+// execOutput normalizes CRLF and counts the encoded bytes retained for one
+// output stream. A trailing CR is held across writes to recognize split CRLF.
+type execOutput struct {
+	text      strings.Builder
+	limit     int
+	cancel    context.CancelFunc
+	pendingCR bool
+	overflow  bool
+}
+
+func (out *execOutput) Write(data []byte) (int, error) {
+	for i, b := range data {
+		if out.pendingCR && b != '\n' {
+			encodeByte(&out.text, '\r')
+		}
+		out.pendingCR = b == '\r'
+		if !out.pendingCR {
+			encodeByte(&out.text, b)
+		}
+		length := out.text.Len()
+		if out.pendingCR {
+			// Both a lone CR and a normalized CRLF encode to three bytes.
+			length += 3
+		}
+		if out.limit > 0 && length > out.limit {
+			out.overflow = true
+			out.cancel()
+			return i + 1, fmt.Errorf("exec output exceeds string limit")
+		}
+	}
+	return len(data), nil
+}
+
+func (out *execOutput) finish() string {
+	if out.pendingCR {
+		encodeByte(&out.text, '\r')
+	}
+	return out.text.String()
 }
 
 // builtinTime implements time()

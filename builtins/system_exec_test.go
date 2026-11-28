@@ -28,13 +28,23 @@ func TestExecInputHelper(t *testing.T) {
 			fmt.Fprint(os.Stderr, err)
 			os.Exit(1)
 		}
-		fmt.Print(string(input))
+		if os.Getenv("BARN_EXEC_OUTPUT_STDERR") == "1" {
+			fmt.Fprint(os.Stderr, string(input))
+		} else {
+			fmt.Print(string(input))
+		}
 		os.Exit(0)
 	}
 }
 
 func TestExecSleepHelper(t *testing.T) {
 	if os.Getenv("BARN_EXEC_SLEEP_HELPER") == "1" {
+		if marker := os.Getenv("BARN_EXEC_STARTED"); marker != "" {
+			if err := os.WriteFile(marker, nil, 0o600); err != nil {
+				fmt.Fprint(os.Stderr, err)
+				os.Exit(1)
+			}
+		}
 		time.Sleep(31 * time.Second)
 		fmt.Print("done")
 		os.Exit(0)
@@ -80,13 +90,13 @@ func TestBuiltinExecPassesInputWithEnvironmentArgument(t *testing.T) {
 			types.NewStr(program),
 			types.NewStr("-test.run=^TestExecInputHelper$"),
 		}),
-		types.NewStr("hello"),
+		types.NewStr("hello~0a~7e~ff"),
 		types.NewList([]types.Value{types.NewStr("BARN_EXEC_INPUT_HELPER=1")}),
 	})
 	if !result.IsNormal() {
 		t.Fatalf("exec result = flow %v error %v, want normal", result.Flow, result.Error)
 	}
-	if got, want := result.Val.Get(2).Str(), "hello"; got != want {
+	if got, want := result.Val.Get(2).Str(), "hello~0A~7E~FF"; got != want {
 		t.Fatalf("child stdin = %q, want %q", got, want)
 	}
 }
@@ -96,13 +106,89 @@ func TestBuiltinExecRejectsInvalidInputWithEnvironmentArgument(t *testing.T) {
 
 	ctx := newTestExecution()
 	ctx.IsWizard = true
+	for _, input := range []string{"invalid~input", "embedded~00nul"} {
+		result := admitTestBuiltin("exec", ctx, []types.Value{
+			types.NewList([]types.Value{types.NewStr(program)}),
+			types.NewStr(input),
+			types.NewList(nil),
+		})
+		if result.Error != types.E_INVARG {
+			t.Fatalf("exec(%q) error = %v, want %v", input, result.Error, types.E_INVARG)
+		}
+	}
+}
+
+func TestBuiltinExecOutputQuota(t *testing.T) {
+	program := installExecTestBinary(t)
+	for _, stream := range []string{"stdout", "stderr"} {
+		t.Run(stream, func(t *testing.T) {
+			ctx, taskValue := sqliteAsyncCtx()
+			ctx.MaxStringConcat = 2
+			env := []types.Value{types.NewStr("BARN_EXEC_INPUT_HELPER=1")}
+			if stream == "stderr" {
+				env = append(env, types.NewStr("BARN_EXEC_OUTPUT_STDERR=1"))
+			}
+			result := admitTestBuiltin("exec", ctx, []types.Value{
+				types.NewList([]types.Value{types.NewStr(program), types.NewStr("-test.run=^TestExecInputHelper$")}),
+				types.NewStr("~7E"),
+				types.NewList(env),
+			})
+			if result.Flow != types.FlowSuspend {
+				t.Fatalf("exec flow = %v, want suspend", result.Flow)
+			}
+			waitForSQLiteResume(t, taskValue)
+			if !taskValue.WakeValue.Equal(types.NewErr(types.E_QUOTA)) || taskValue.WakeErrorAsValue {
+				t.Fatalf("wake value = %v as value = %v, want E_QUOTA raised", taskValue.WakeValue, taskValue.WakeErrorAsValue)
+			}
+		})
+	}
+}
+
+func TestBuiltinExecCancelsOnRuntimeShutdown(t *testing.T) {
+	program := installExecTestBinary(t)
+	ctx, taskValue := sqliteAsyncCtx()
+	runtimeCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	configureTestHost(ctx.Session, func(host *Host) { host.RuntimeContext = runtimeCtx })
+	marker := filepath.Join(t.TempDir(), "started")
 	result := admitTestBuiltin("exec", ctx, []types.Value{
-		types.NewList([]types.Value{types.NewStr(program)}),
-		types.NewStr("invalid~input"),
-		types.NewList(nil),
+		types.NewList([]types.Value{types.NewStr(program), types.NewStr("-test.run=^TestExecSleepHelper$")}),
+		types.NewStr(""),
+		types.NewList([]types.Value{types.NewStr("BARN_EXEC_SLEEP_HELPER=1"), types.NewStr("BARN_EXEC_STARTED=" + marker)}),
 	})
-	if result.Error != types.E_INVARG {
-		t.Fatalf("exec error = %v, want %v", result.Error, types.E_INVARG)
+	if result.Flow != types.FlowSuspend {
+		t.Fatalf("exec flow = %v, want suspend", result.Flow)
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		if _, err := os.Stat(marker); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("child did not start")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	waitForSQLiteResume(t, taskValue)
+	if got := taskValue.WakeValue.Get(1).Int(); got != -1 {
+		t.Fatalf("cancelled exec exit status = %d, want -1", got)
+	}
+}
+
+func TestBuiltinExecWithoutManagerDoesNotSuspend(t *testing.T) {
+	program := installExecTestBinary(t)
+	ctx := newTestExecution()
+	ctx.IsWizard = true
+	ctx.Task = task.NewState(1, ctx.Programmer, 1000, 1)
+	ctx.Task.SetState(task.TaskRunning)
+	ctx.BeforeIrreversibleEffect = func(string) bool {
+		t.Fatal("exec without a task manager crossed the irreversible boundary")
+		return false
+	}
+	result := admitTestBuiltin("exec", ctx, []types.Value{types.NewList([]types.Value{types.NewStr(program)})})
+	if result.Error != types.E_INVARG || ctx.Task.GetState() != task.TaskRunning ||
+		ctx.Task.IsExecSuspended || ctx.Task.ExecCancelFunc != nil {
+		t.Fatalf("exec returned %+v with task state %v", result, ctx.Task.GetState())
 	}
 }
 
@@ -117,8 +203,9 @@ func TestExecCommandWithContextUsesToastEnvironmentSemantics(t *testing.T) {
 		context.Background(),
 		executable,
 		[]string{"-test.run=^TestExecEnvironmentHelper$"},
-		"",
+		nil,
 		[]string{"PATH=/bin:/usr/bin", "BARN_EXEC_ENV_HELPER=1", "ISSUE53_CHILD=child"},
+		1000,
 	)
 	if !result.IsNormal() {
 		t.Fatalf("exec result = flow %v error %v, want normal", result.Flow, result.Error)
