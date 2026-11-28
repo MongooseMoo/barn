@@ -84,6 +84,20 @@ After option (1) (load 97% before, 100% after), benchstat vs baseline:
   identical.
 `go test ./builtins -count=1` passes.
 
+Revocation test (issue acceptance item 2):
+TestCoarseBuiltinPermissionRevokedBeforeBoundaryRetries. For add_verb and
+chparent (the object's write flag) and set_verb_args (the verb's write bit),
+the revocation is committed inside the boundary hook, and the hook then runs
+CommitAndRenewCarryingReads the way engine/task_runtime.go:396 does. The
+renewal fails validation, so the call returns FlowAbortAttempt and the live
+store is unchanged. That shows the checks made before the gate are in the
+read set the boundary validates.
+
+Committed option (1) on perf/1298-coarse-validation. Real-workload harness
+next: detached worktrees barn-perf-1298-base (origin/master) and
+barn-perf-1298-head, script scratchpad harness1298.sh, output in scratchpad
+harness1298/.
+
 ## Surprises
 - In the boundary hook, a renewal that fails validation when the attempt
   cannot re-run (retry budget spent, or the standalone hook path in

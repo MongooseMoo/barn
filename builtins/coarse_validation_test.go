@@ -122,10 +122,10 @@ func TestSucceedingCoarseBuiltinsCrossBoundary(t *testing.T) {
 	}
 }
 
-// TestCoarseBuiltinAbortsBeforeChecksWhenBoundaryRequestsRetry: when the
+// TestCoarseBuiltinAbortsWhenBoundaryRequestsRetry: when the
 // boundary asks for a re-run, a call whose checks pass returns the abort
 // without mutating anything.
-func TestCoarseBuiltinAbortsBeforeChecksWhenBoundaryRequestsRetry(t *testing.T) {
+func TestCoarseBuiltinAbortsWhenBoundaryRequestsRetry(t *testing.T) {
 	ctx, store, _ := coarseValidationContext(t)
 	defer func() { ctx.StoreTxn.Release() }()
 	ctx.BeforeIrreversibleEffect = func(string) bool {
@@ -179,5 +179,97 @@ func BenchmarkSucceedingCoarseBuiltin(b *testing.B) {
 			b.Fatalf("result = %+v, want success", result)
 		}
 		ctx.StoreTxn.Release()
+	}
+}
+
+// TestCoarseBuiltinPermissionRevokedBeforeBoundaryRetries: the permission
+// checks now run before the boundary, so their reads must be in the read set
+// the boundary validates. A revocation committed between the checks and the
+// boundary makes the boundary's renewal fail, and the call aborts for a re-run
+// without mutating the live store.
+func TestCoarseBuiltinPermissionRevokedBeforeBoundaryRetries(t *testing.T) {
+	cases := []struct {
+		name   string
+		fn     func(*Execution, []types.Value) types.Result
+		args   []types.Value
+		revoke func(*testing.T, *dbstore.Store)
+		check  func(*testing.T, *dbstore.Store)
+	}{
+		{
+			name: "add_verb_object_write_flag",
+			fn:   builtinAddVerb,
+			args: []types.Value{types.NewObj(3), verbInfoArg(1, "x"), verbArgsArg("none", "none", "none")},
+			revoke: func(t *testing.T, store *dbstore.Store) {
+				if errCode := store.DirectTxn().SetObjectFlag(3, dbstore.FlagWrite, false); errCode != types.E_NONE {
+					t.Fatalf("revoke write flag: %v", errCode)
+				}
+			},
+			check: func(t *testing.T, store *dbstore.Store) {
+				if _, err := store.DirectTxn().FindVerbOnObject(3, "x"); err == nil {
+					t.Error("add_verb ran after its permission was revoked")
+				}
+			},
+		},
+		{
+			name: "chparent_object_write_flag",
+			fn:   builtinChparent,
+			args: []types.Value{types.NewObj(3), types.NewObj(1)},
+			revoke: func(t *testing.T, store *dbstore.Store) {
+				if errCode := store.DirectTxn().SetObjectFlag(3, dbstore.FlagWrite, false); errCode != types.E_NONE {
+					t.Fatalf("revoke write flag: %v", errCode)
+				}
+			},
+			check: func(t *testing.T, store *dbstore.Store) {
+				if parents, errCode := store.DirectTxn().Parents(3); errCode != types.E_NONE || len(parents) != 0 {
+					t.Errorf("chparent ran after its permission was revoked: parents %v, %v", parents, errCode)
+				}
+			},
+		},
+		{
+			name: "set_verb_args_verb_write_bit",
+			fn:   builtinSetVerbArgs,
+			args: []types.Value{types.NewObj(0), types.NewStr("look"), verbArgsArg("any", "none", "none")},
+			revoke: func(t *testing.T, store *dbstore.Store) {
+				if errCode := store.SetVerbInfo(0, "look", 0, dbstore.VerbRead|dbstore.VerbExecute, []string{"look"}); errCode != types.E_NONE {
+					t.Fatalf("revoke verb write bit: %v", errCode)
+				}
+			},
+			check: func(t *testing.T, store *dbstore.Store) {
+				verb, err := store.DirectTxn().FindVerbOnObject(0, "look")
+				if err != nil || verb.ArgSpec.This != "none" {
+					t.Errorf("set_verb_args ran after its permission was revoked: %+v, %v", verb, err)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, store, _ := coarseValidationContext(t)
+			addTxnObject(t, store, 3, 0, dbstore.FlagWrite)
+			ctx.StoreTxn.Release()
+			ctx.StoreTxn = store.BeginSnapshot(0)
+			defer func() { ctx.StoreTxn.Release() }()
+			ctx.BeforeIrreversibleEffect = func(string) bool {
+				tc.revoke(t, store)
+				next, _, errCode := ctx.StoreTxn.CommitAndRenewCarryingReads()
+				if errCode == types.E_NONE {
+					ctx.StoreTxn = next
+					return false
+				}
+				if ctx.StoreTxn.ValidationFailed() {
+					ctx.ConflictRetryRequested = true
+					return true
+				}
+				return false
+			}
+			result := tc.fn(ctx, tc.args)
+			if result.Flow != types.FlowAbortAttempt {
+				t.Fatalf("result = %+v, want abort for re-run", result)
+			}
+			if ctx.LiveStoreMutated {
+				t.Error("aborted call marked the task live-mutated")
+			}
+			tc.check(t, store)
+		})
 	}
 }
