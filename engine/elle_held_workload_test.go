@@ -85,6 +85,47 @@ func elleDispatchHeld(t *testing.T, rt *Runtime, tasks ...*Task) {
 	}
 }
 
+type elleHeldRecorder struct {
+	*elleRecorder
+	finished map[int64][]*task.Context
+}
+
+// checkReader uses the original observations even when the finish-row commit
+// discarded their attempt. Only the successful attempt may publish that row.
+func (r *elleHeldRecorder) checkReader(t *testing.T, store *dbstore.Store, reader *Task, want [][]any) [][]any {
+	t.Helper()
+	r.Lock()
+	defer r.Unlock()
+	var observed [][]any
+	var published *task.Context
+	for _, tx := range r.txns {
+		if tx.task != &reader.State {
+			continue
+		}
+		reads := make([]any, 0, len(tx.ops))
+		for _, op := range tx.ops {
+			reads = append(reads, op[2])
+		}
+		observed = append(observed, reads)
+		if tx.committed {
+			if published != nil || len(observed) != len(want) {
+				t.Errorf("reader %d committed attempt %d, want only attempt %d", reader.ID, len(observed), len(want))
+			}
+			published = tx.context
+		}
+	}
+	if !reflect.DeepEqual(observed, want) {
+		t.Errorf("reader %d attempt observations = %v, want %v", reader.ID, observed, want)
+	}
+	if finished := r.finished[reader.ID]; published == nil || len(finished) != 1 || finished[0] != published {
+		t.Errorf("reader %d finish-row publications = %v, want exactly one from committed attempt %p", reader.ID, finished, published)
+	}
+	if row, ok := store.TaskRow(reader.ID); ok {
+		t.Errorf("reader %d still has task row %+v after completion", reader.ID, row)
+	}
+	return observed
+}
+
 func TestElleHeldHistories(t *testing.T) {
 	out := os.Getenv("BARN_ELLE_OUTPUT")
 	if out == "" {
@@ -94,32 +135,45 @@ func TestElleHeldHistories(t *testing.T) {
 		t.Fatal("Elle histories require -tags elle")
 	}
 	for _, scenario := range []struct {
-		name    string
-		workers int
-		run     func(*testing.T, *Runtime, *dbstore.Store) any
+		name        string
+		workers     int
+		historyKeys []string
+		run         func(*testing.T, *Runtime, *dbstore.Store, *elleHeldRecorder) any
 	}{
-		{"history-prune", 8, elleHeldPrune},
-		{"room-membership", 2, elleHeldMembership},
-		{"mixed-contention", 8, elleMixedContention},
+		{"history-prune", 8, nil, elleHeldPrune},
+		{"room-membership", 2, []string{"room-admission"}, elleHeldMembership},
+		{"mixed-contention", 8, nil, elleMixedContention},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			store := elleWorld(t)
-			recorder := newElleRecorder()
+			recorder := &elleHeldRecorder{elleRecorder: newElleRecorder(), finished: make(map[int64][]*task.Context)}
 			var observe builtins.BuiltinFunc = recorder.observe
 			rt := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{AdmissionLimit: scenario.workers}, scenario.workers,
 				testBuiltinSlot("elle_observe", 3, 3, []int64{2, 2, -1}, &observe), elleHeldSlot())
 			defer rt.Stop()
+			store.SetTaskRowObserver(func(rows []dbstore.PublishedTaskRow) {
+				rt.applyTaskRows(rows)
+				recorder.Lock()
+				defer recorder.Unlock()
+				for _, row := range rows {
+					if row.Status == dbstore.TaskRowFinished {
+						if finished := rt.taskManager.GetTask(row.ID); finished != nil {
+							recorder.finished[row.ID] = append(recorder.finished[row.ID], finished.ContextValue())
+						}
+					}
+				}
+			})
 			rt.Session().LoadServerOptionsFromStore(store)
 			if err := os.MkdirAll(out, 0700); err != nil {
 				t.Fatal(err)
 			}
 			defer func() {
-				counts, err := recorder.write(filepath.Join(out, scenario.name+".edn"))
+				counts, err := recorder.write(filepath.Join(out, scenario.name+".edn"), scenario.historyKeys...)
 				if err != nil || counts["ok"] == 0 || counts["info"] != 0 || counts["fail"] != 0 {
 					t.Errorf("%s publications %v: %v", scenario.name, counts, err)
 				}
 			}()
-			evidence := scenario.run(t, rt, store)
+			evidence := scenario.run(t, rt, store, recorder)
 			data, err := json.MarshalIndent(evidence, "", "  ")
 			if err == nil {
 				err = os.WriteFile(filepath.Join(out, scenario.name+".json"), data, 0600)
@@ -133,7 +187,7 @@ func TestElleHeldHistories(t *testing.T) {
 	}
 }
 
-func elleHeldPrune(t *testing.T, rt *Runtime, store *dbstore.Store) any {
+func elleHeldPrune(t *testing.T, rt *Runtime, store *dbstore.Store, recorder *elleHeldRecorder) any {
 	store.MarkHotProperty(11, "data")
 	isolationprobe.Reset()
 	old := elleTask(t, rt, 70001, `m=#0.elle_map["a"]; elle_observe("r","map-a",m); elle_held(0,"attempt"); elle_held(3,"wait");
@@ -157,17 +211,27 @@ func elleHeldPrune(t *testing.T, rt *Runtime, store *dbstore.Store) any {
 	source.WriteString(`elle_held(3,"publish");`)
 	writer := elleTask(t, rt, 70003, source.String())
 	renewedBefore, refusedBefore, _ := store.HotReadStats()
+	retriesBefore := store.CommitRetries()
 	elleDispatchHeld(t, rt, old, middle, writer)
+	retries := store.CommitRetries() - retriesBefore
 	renewedAfter, refusedAfter, _ := store.HotReadStats()
 	fresh := elleTask(t, rt, 70004, `m=#0.elle_map["a"]; p=#11.data; elle_observe("r","map-a",m); elle_observe("r","property",p); return {m,p,m};`)
 	elleDrain(t, rt, []*Task{fresh})
 	prunes := isolationprobe.Snapshot()["reader_prune"]
 	refusals, renewals := refusedAfter-refusedBefore, renewedAfter-renewedBefore
-	observations := map[string]any{"reader_prunes": prunes, "renewal_refusals": refusals, "renewals": renewals, "writes": writes}
+	observations := map[string]any{"reader_prunes": prunes, "renewal_refusals": refusals, "renewals": renewals, "retries": retries, "writes": writes}
 	fault := isolationprobe.Fault("hot-map-carry")
 	allWrites := make([]any, writes)
 	for i := range allWrites {
 		allWrites[i] = int64(i + 1)
+	}
+	freshReads := []any{allWrites, allWrites, allWrites}
+	wantRetries := uint64(2)
+	if fault {
+		wantRetries = 0
+	}
+	if retries != wantRetries {
+		t.Errorf("history-prune retried %d attempts, want %d", retries, wantRetries)
 	}
 	for _, check := range []struct {
 		name  string
@@ -179,13 +243,18 @@ func elleHeldPrune(t *testing.T, rt *Runtime, store *dbstore.Store) any {
 			t.Fatal(err)
 		}
 		observations[check.name] = value
-		prefix := allWrites[:check.count]
-		want := []any{prefix, prefix, prefix}
-		if fault && check.name != "fresh" {
-			want = []any{prefix, allWrites, allWrites}
+		want := freshReads
+		if check.task != fresh {
+			prefix := allWrites[:check.count]
+			attempts := [][]any{{prefix, prefix, prefix}, freshReads}
+			if fault {
+				want = []any{prefix, allWrites, allWrites}
+				attempts = [][]any{want}
+			}
+			observations[check.name+"_attempts"] = recorder.checkReader(t, store, check.task, attempts)
 		}
 		if !reflect.DeepEqual(value, want) {
-			t.Errorf("%s snapshot after history pruning observed %v, want %v", check.name, value, want)
+			t.Errorf("%s returned %v after history pruning, want %v", check.name, value, want)
 		}
 	}
 	if prunes == 0 || (!fault && refusals < 2) || (fault && renewals < 2) {
@@ -218,8 +287,11 @@ func TestElleHeldAdmissionModel(t *testing.T) {
 	}
 }
 
-func elleHeldMembership(t *testing.T, rt *Runtime, _ *dbstore.Store) any {
+func elleHeldMembership(t *testing.T, rt *Runtime, store *dbstore.Store, recorder *elleHeldRecorder) any {
 	const scan = `seen={}; for o in (#12.contents) seen={@seen,toint(o)}; endfor `
+	// These observations go to the held-attempt assertions. Membership removal
+	// is outside the append-only room-admission history.
+	const finish = `elle_observe("r","held-membership",first); elle_observe("r","held-membership",seen); return {first,seen};`
 	var tasks [2]*Task
 	candidates := [2]int64{42, 43}
 	for i, candidate := range candidates {
@@ -252,28 +324,37 @@ func elleHeldMembership(t *testing.T, rt *Runtime, _ *dbstore.Store) any {
 		t.Fatalf("cannot exercise membership changes with occupant set %v", occupants)
 	}
 	occupant := occupants[0].(int64)
+	retriesBefore := store.CommitRetries()
 	deletion := elleTask(t, rt, 71004, fmt.Sprintf(`elle_held(2,"wait"); move(#%d,#41); elle_held(3,"publish");`, occupant))
-	reader := elleTask(t, rt, 71005, scan+`first=seen; elle_held(2,"attempt"); elle_held(3,"wait"); `+scan+`return {first,seen};`)
+	reader := elleTask(t, rt, 71005, scan+`first=seen; elle_held(2,"attempt"); elle_held(3,"wait"); `+scan+finish)
 	elleDispatchHeld(t, rt, reader, deletion)
 	insertion := elleTask(t, rt, 71006, fmt.Sprintf(`elle_held(4,"wait"); move(#%d,#12); elle_held(5,"publish");`, occupant))
-	emptyReader := elleTask(t, rt, 71007, scan+`first=seen; elle_held(4,"attempt"); elle_held(5,"wait"); `+scan+`return {first,seen};`)
+	emptyReader := elleTask(t, rt, 71007, scan+`first=seen; elle_held(4,"attempt"); elle_held(5,"wait"); `+scan+finish)
 	elleDispatchHeld(t, rt, emptyReader, insertion)
+	retries := store.CommitRetries() - retriesBefore
+	if retries != 2 {
+		t.Errorf("held membership readers retried %d attempts, want 2", retries)
+	}
+	occupiedReads, emptyReads := []any{occupants, occupants}, []any{[]any{}, []any{}}
+	deletionAttempts := recorder.checkReader(t, store, reader, [][]any{occupiedReads, emptyReads})
+	insertionAttempts := recorder.checkReader(t, store, emptyReader, [][]any{emptyReads, occupiedReads})
 	deleted, deleteErr := elleObserved(reader.Result.Val)
 	inserted, insertErr := elleObserved(emptyReader.Result.Val)
 	reopened := elleTask(t, rt, 71008, scan+`return seen;`)
 	elleDrain(t, rt, []*Task{reopened})
 	reopenedContents, reopenedErr := elleObserved(reopened.Result.Val)
-	if deleteErr != nil || insertErr != nil || !reflect.DeepEqual(deleted, []any{occupants, occupants}) ||
-		!reflect.DeepEqual(inserted, []any{[]any{}, []any{}}) || reopenedErr != nil || !reflect.DeepEqual(reopenedContents, occupants) {
-		t.Errorf("membership changed within held snapshot: deletion=%v (%v) insertion=%v (%v)", deleted, deleteErr, inserted, insertErr)
+	if deleteErr != nil || insertErr != nil || !reflect.DeepEqual(deleted, emptyReads) ||
+		!reflect.DeepEqual(inserted, occupiedReads) || reopenedErr != nil || !reflect.DeepEqual(reopenedContents, occupants) {
+		t.Errorf("membership after retry: deletion=%v (%v) insertion=%v (%v) reopened=%v (%v)", deleted, deleteErr, inserted, insertErr, reopenedContents, reopenedErr)
 	}
 	return map[string]any{"candidates": candidates, "admission_scans": scans, "admitted": admitted,
-		"final_room": occupants, "held_deletion": deleted, "held_insertion": inserted, "after_insertion": reopenedContents}
+		"final_room": occupants, "deletion_attempts": deletionAttempts, "insertion_attempts": insertionAttempts,
+		"held_deletion": deleted, "held_insertion": inserted, "after_insertion": reopenedContents, "retries": retries}
 }
 
 // One burst guarantees actual overlap at both extremes: two writers depend on
 // the same value, and six writers stage different entries of one map.
-func elleMixedContention(t *testing.T, rt *Runtime, _ *dbstore.Store) any {
+func elleMixedContention(t *testing.T, rt *Runtime, _ *dbstore.Store, _ *elleHeldRecorder) any {
 	const wait = `for i in [0..7] elle_held(i,"wait"); endfor `
 	var tasks [8]*Task
 	var final strings.Builder
