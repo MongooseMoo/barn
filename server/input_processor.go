@@ -860,6 +860,9 @@ func (p *InputProcessor) executeBeforeDoCommandIntrinsic(conn *Connection, playe
 func (p *InputProcessor) executeAfterVerbMissIntrinsic(conn *Connection, player types.ObjID, cmd *command.ParsedCommand, outputSuffix string) bool {
 	switch command.LookupIntrinsic(cmd.Verb, command.IntrinsicAfterVerbMiss) {
 	case command.IntrinsicEval:
+		if p.connManager == nil || p.connManager.GetConnection(player) != conn || conn.ctx.Err() != nil {
+			return true
+		}
 		programmer, _ := p.store.DirectTxn().HasObjectFlag(player, dbstore.FlagProgrammer)
 		if !programmer {
 			return false
@@ -950,8 +953,13 @@ func (p *InputProcessor) processProgrammingInput(conn *Connection, line string, 
 }
 
 func (p *InputProcessor) commitProgramming(conn *Connection, mode *programmingMode, tx *dbstore.StoreTxn) types.ErrorCode {
-	// A switch can acquire conn.mu while executing under the commit gate.
-	// Take the gate first, then hold the identity stable through publication.
+	cm := p.connManager
+	if cm == nil {
+		return types.E_INTRPT
+	}
+	// Match the lock order of connection mutations: commit gate, manager,
+	// then connection. Hold both the routing identity and the editing session
+	// stable through publication.
 	grant, err := p.store.AcquireExclusive(conn.ctx)
 	if err != nil {
 		return types.E_INTRPT
@@ -959,6 +967,11 @@ func (p *InputProcessor) commitProgramming(conn *Connection, mode *programmingMo
 	defer grant.Release()
 	if !p.runtime.Session().IntrinsicProgramEnabled(conn.ID) {
 		return types.E_PERM
+	}
+	cm.mu.Lock()
+	defer cm.mu.Unlock()
+	if cm.connections[conn.ID] != conn || cm.playerConns[mode.Player] != conn {
+		return types.E_INTRPT
 	}
 	conn.mu.Lock()
 	defer conn.mu.Unlock()
@@ -1045,9 +1058,10 @@ func checkProgrammingTarget(tx *dbstore.StoreTxn, player, target types.ObjID, na
 
 func sendProgrammingError(conn *Connection, code types.ErrorCode, diagnostic *metrics.Command) {
 	message := code.String()
-	if code == types.E_VERBNF || code == types.E_INVIND {
+	switch code {
+	case types.E_VERBNF, types.E_INVIND:
 		message = "Verb not found"
-	} else if code == types.E_PERM {
+	case types.E_PERM:
 		message = "Permission denied."
 	}
 	_ = conn.sendCommandResponse(message, diagnostic)

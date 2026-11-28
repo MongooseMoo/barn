@@ -26,10 +26,14 @@ func TestIntrinsicEvalRequiresProgrammer(t *testing.T) {
 	runtime := engine.NewRuntime(store)
 	t.Cleanup(runtime.Stop)
 	processor := NewInputProcessor(store, runtime)
+	cm := NewConnectionManager(0)
+	processor.SetConnectionManager(cm)
 	transport := newRecordingTransport("eval authority")
-	conn := NewConnection(1, transport)
+	conn := cm.NewConnectionFromTransport(transport)
 	t.Cleanup(conn.cancel)
-	conn.SetPlayer(player)
+	if err := cm.SwitchPlayer(types.ObjID(-conn.ID), player); err != nil {
+		t.Fatalf("attach player: %v", err)
+	}
 	for _, line := range []string{"eval return 7;", ";return 7;"} {
 		cmd := command.ParseCommand(line)
 		if cmd.Verb != "eval" {

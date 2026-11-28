@@ -18,10 +18,14 @@ func TestInteractiveProgrammingKeepsOrderedDiagnosticsAndOldBody(t *testing.T) {
 	runtime := engine.NewRuntime(store)
 	t.Cleanup(runtime.Stop)
 	processor := NewInputProcessor(store, runtime)
+	cm := NewConnectionManager(0)
+	processor.SetConnectionManager(cm)
 	transport := newRecordingTransport("programming diagnostics")
-	connection := NewConnection(1, transport)
+	connection := cm.NewConnectionFromTransport(transport)
 	t.Cleanup(connection.cancel)
-	connection.SetPlayer(player)
+	if err := cm.SwitchPlayer(types.ObjID(-connection.ID), player); err != nil {
+		t.Fatalf("attach player: %v", err)
+	}
 	checkReaders := func() {
 		t.Helper()
 		if got := store.HistoryStats().Readers; got != 0 {
@@ -179,9 +183,13 @@ func TestProgrammingCommitRejectsSessionClearedByPlayerSwitch(t *testing.T) {
 	runtime := engine.NewRuntime(store)
 	t.Cleanup(runtime.Stop)
 	processor := NewInputProcessor(store, runtime)
-	conn := NewConnection(1, newRecordingTransport("programming identity"))
+	cm := NewConnectionManager(0)
+	processor.SetConnectionManager(cm)
+	conn := cm.NewConnectionFromTransport(newRecordingTransport("programming identity"))
 	t.Cleanup(conn.cancel)
-	conn.SetPlayer(player)
+	if err := cm.SwitchPlayer(types.ObjID(-conn.ID), player); err != nil {
+		t.Fatalf("attach player: %v", err)
+	}
 	processor.startProgrammingMode(conn, player, types.ObjNothing, "#3:probe", nil)
 	mode := conn.programming
 	if mode == nil {
@@ -195,8 +203,12 @@ func TestProgrammingCommitRejectsSessionClearedByPlayerSwitch(t *testing.T) {
 	if code := tx.SetVerbCode(target, "probe", []string{"return 7;"}); code != types.E_NONE {
 		t.Fatal(code)
 	}
-	conn.SetPlayer(other)
-	conn.SetPlayer(player)
+	if err := cm.SwitchPlayer(player, other); err != nil {
+		t.Fatalf("switch to the other player: %v", err)
+	}
+	if err := cm.SwitchPlayer(other, player); err != nil {
+		t.Fatalf("switch back to the player: %v", err)
+	}
 	if code := processor.commitProgramming(conn, mode, tx); code != types.E_INTRPT {
 		t.Fatalf("commit after player switch = %v, want E_INTRPT", code)
 	}
