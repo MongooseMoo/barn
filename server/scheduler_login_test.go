@@ -350,6 +350,42 @@ func (t reconnectRedirectProbe) WriteOutput(string, bool) error {
 	return nil
 }
 
+func TestSameListenerReconnectRejectsDisplacedInputDuringRedirect(t *testing.T) {
+	store := dbstore.NewStore()
+	system := addTestObject(t, store, 0, dbstore.FlagWizard)
+	player := addTestObject(t, store, 2, dbstore.FlagUser|dbstore.FlagWizard)
+	listener := addTestObject(t, store, 10, dbstore.FlagWizard)
+	if errCode := store.DirectTxn().DefineProperty(system, "probe_count", dbstore.NewProperty(types.NewInt(0), 2,
+		dbstore.PropRead|dbstore.PropWrite, false, true)); errCode != types.E_NONE {
+		t.Fatalf("define probe_count: %v", errCode)
+	}
+	addTestVerb(store, listener, "do_out_of_band_command", "#0.probe_count = #0.probe_count + 1;")
+	rt := engine.NewRuntime(store)
+	t.Cleanup(rt.Stop)
+	processor := NewInputProcessor(store, rt)
+	cm := NewConnectionManager(7777)
+	processor.SetConnectionManager(cm)
+
+	var oldConn, replacement *Connection
+	oldConn = cm.NewConnectionFromTransport(reconnectRedirectProbe{onRedirect: func() {
+		if got := cm.GetConnection(player); got != replacement || oldConn.ctx.Err() != nil {
+			t.Fatalf("during redirect, mapping = %v, old context = %v", got, oldConn.ctx.Err())
+		}
+		processor.processInput(command.InputEvent{ConnID: oldConn.ID, Player: player, Line: "#$#probe"})
+		processor.processInput(command.InputEvent{ConnID: replacement.ID, Player: player, Line: "#$#probe"})
+	}})
+	oldConn.SetListener(listener, 7788, false)
+	processor.loginPlayer(oldConn, player, false)
+	replacement = cm.NewConnectionFromTransport(stubTransport{})
+	replacement.SetListener(listener, 7788, false)
+	processor.loginPlayer(replacement, player, false)
+
+	got, errCode := store.DirectTxn().PropertyValue(system, "probe_count")
+	if errCode != types.E_NONE || !got.Equal(types.NewInt(1)) {
+		t.Fatalf("probe count = %v (%v), want 1 from the replacement", got, errCode)
+	}
+}
+
 func TestCrossListenerReconnectDoesNotInstallClosedReplacement(t *testing.T) {
 	store := dbstore.NewStore()
 	player := addTestObject(t, store, 2, dbstore.FlagUser|dbstore.FlagWizard)
