@@ -1,0 +1,183 @@
+package builtins
+
+import (
+	"testing"
+
+	dbstore "github.com/MongooseMoo/barn/db/store"
+	"github.com/MongooseMoo/barn/types"
+)
+
+// coarseValidationContext is a non-wizard task (programmer #1) holding one
+// staged decentralized create, with a boundary hook that counts crossings.
+// #0 is a wizard-owned object carrying verb "look"; #1 is the programmer's own
+// object; #2 is owned by #0 and neither writable nor fertile.
+func coarseValidationContext(t testing.TB) (*Execution, *dbstore.Store, *int) {
+	t.Helper()
+	ctx, store := verbMetadataTxnTestContext(t)
+	addTxnObject(t, store, 1, 1, dbstore.FlagProgrammer)
+	addTxnObject(t, store, 2, 0)
+	ctx.StoreTxn.Release()
+	ctx.StoreTxn = store.BeginSnapshot(0)
+	ctx.IsWizard = false
+	ctx.Player = 1
+	ctx.Programmer = 1
+	if _, errCode := ctx.StoreTxn.CreateObject([]types.ObjID{1}, 1); errCode != types.E_NONE {
+		t.Fatalf("stage CreateObject: %v", errCode)
+	}
+	crossings := 0
+	ctx.BeforeIrreversibleEffect = func(string) bool {
+		crossings++
+		return false
+	}
+	return ctx, store, &crossings
+}
+
+func verbInfoArg(owner types.ObjID, names string) types.Value {
+	return types.NewList([]types.Value{types.NewObj(owner), types.NewStr("rxd"), types.NewStr(names)})
+}
+
+func verbArgsArg(dobj, prep, iobj string) types.Value {
+	return types.NewList([]types.Value{types.NewStr(dobj), types.NewStr(prep), types.NewStr(iobj)})
+}
+
+// TestFailingCoarseBuiltinsDoNotCrossBoundary pins issue #1298: a coarse
+// builtin that fails its argument, permission or existence checks returns the
+// same error as before without taking the commit gate or flushing the task's
+// staged writes to live.
+func TestFailingCoarseBuiltinsDoNotCrossBoundary(t *testing.T) {
+	cases := []struct {
+		name string
+		fn   func(*Execution, []types.Value) types.Result
+		args []types.Value
+		want types.ErrorCode
+	}{
+		{"renumber_no_args", builtinRenumber, nil, types.E_ARGS},
+		{"renumber_type", builtinRenumber, []types.Value{types.NewInt(2)}, types.E_TYPE},
+		{"renumber_invalid", builtinRenumber, []types.Value{types.NewObj(99)}, types.E_INVARG},
+		{"renumber_nonwizard", builtinRenumber, []types.Value{types.NewObj(2)}, types.E_PERM},
+		{"recreate_nonwizard", builtinRecreate, []types.Value{types.NewObj(5), types.NewObj(1)}, types.E_PERM},
+		{"recreate_no_args", builtinRecreate, nil, types.E_ARGS},
+		{"chparent_type", builtinChparent, []types.Value{types.NewObj(2), types.NewStr("x")}, types.E_TYPE},
+		{"chparent_invalid", builtinChparent, []types.Value{types.NewObj(99), types.NewObj(1)}, types.E_INVARG},
+		{"chparent_nonowner", builtinChparent, []types.Value{types.NewObj(2), types.NewObj(1)}, types.E_PERM},
+		{"chparents_badlist", builtinChparents, []types.Value{types.NewObj(1), types.NewList([]types.Value{types.NewInt(1)})}, types.E_TYPE},
+		{"chparents_nonowner", builtinChparents, []types.Value{types.NewObj(2), types.NewList([]types.Value{types.NewObj(1)})}, types.E_PERM},
+		{"add_verb_args", builtinAddVerb, []types.Value{types.NewObj(0)}, types.E_ARGS},
+		{"add_verb_badargspec", builtinAddVerb, []types.Value{types.NewObj(1), verbInfoArg(1, "x"), verbArgsArg("bogus", "none", "none")}, types.E_INVARG},
+		{"add_verb_nonowner", builtinAddVerb, []types.Value{types.NewObj(2), verbInfoArg(1, "x"), verbArgsArg("none", "none", "none")}, types.E_PERM},
+		{"set_verb_info_missing", builtinSetVerbInfo, []types.Value{types.NewObj(0), types.NewStr("missing"), verbInfoArg(0, "x")}, types.E_VERBNF},
+		{"set_verb_info_nonowner", builtinSetVerbInfo, []types.Value{types.NewObj(0), types.NewStr("look"), verbInfoArg(1, "look")}, types.E_PERM},
+		{"set_verb_args_missing", builtinSetVerbArgs, []types.Value{types.NewObj(0), types.NewStr("missing"), verbArgsArg("none", "none", "none")}, types.E_VERBNF},
+		{"set_verb_args_badprep", builtinSetVerbArgs, []types.Value{types.NewObj(0), types.NewStr("look"), verbArgsArg("none", "bogus", "none")}, types.E_INVARG},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _, crossings := coarseValidationContext(t)
+			defer func() { ctx.StoreTxn.Release() }()
+			result := tc.fn(ctx, tc.args)
+			if !result.IsError() || result.Error != tc.want {
+				t.Fatalf("result = %+v, want %v", result, tc.want)
+			}
+			if *crossings != 0 {
+				t.Errorf("failing call crossed the irreversible-effect boundary %d time(s)", *crossings)
+			}
+			if ctx.LiveStoreMutated {
+				t.Error("failing call flushed staged writes to live")
+			}
+			if !ctx.StoreTxn.HasStagedTopology() {
+				t.Error("failing call dropped the staged create")
+			}
+		})
+	}
+}
+
+// TestSucceedingCoarseBuiltinsCrossBoundary checks the other side: a call
+// that passes its checks still crosses the boundary once before it mutates
+// the live store.
+func TestSucceedingCoarseBuiltinsCrossBoundary(t *testing.T) {
+	cases := []struct {
+		name string
+		fn   func(*Execution, []types.Value) types.Result
+		args []types.Value
+	}{
+		{"chparent", builtinChparent, []types.Value{types.NewObj(1), types.NewObj(types.ObjNothing)}},
+		{"chparents", builtinChparents, []types.Value{types.NewObj(1), types.NewList(nil)}},
+		{"add_verb", builtinAddVerb, []types.Value{types.NewObj(1), verbInfoArg(1, "x"), verbArgsArg("none", "none", "none")}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _, crossings := coarseValidationContext(t)
+			defer func() { ctx.StoreTxn.Release() }()
+			result := tc.fn(ctx, tc.args)
+			if result.IsError() {
+				t.Fatalf("result = %+v, want success", result)
+			}
+			if *crossings != 1 {
+				t.Errorf("crossings = %d, want 1", *crossings)
+			}
+			if !ctx.LiveStoreMutated {
+				t.Error("succeeding call did not mark the task live-mutated")
+			}
+		})
+	}
+}
+
+// TestCoarseBuiltinAbortsBeforeChecksWhenBoundaryRequestsRetry: when the
+// boundary asks for a re-run, a call whose checks pass returns the abort
+// without mutating anything.
+func TestCoarseBuiltinAbortsBeforeChecksWhenBoundaryRequestsRetry(t *testing.T) {
+	ctx, store, _ := coarseValidationContext(t)
+	defer func() { ctx.StoreTxn.Release() }()
+	ctx.BeforeIrreversibleEffect = func(string) bool {
+		ctx.ConflictRetryRequested = true
+		return true
+	}
+	result := builtinAddVerb(ctx, []types.Value{types.NewObj(1), verbInfoArg(1, "x"), verbArgsArg("none", "none", "none")})
+	if result.Flow != types.FlowAbortAttempt {
+		t.Fatalf("result = %+v, want abort", result)
+	}
+	if _, err := store.DirectTxn().FindVerbOnObject(1, "x"); err == nil {
+		t.Error("aborted add_verb added the verb")
+	}
+}
+
+// BenchmarkFailingCoarseBuiltin is a non-wizard chparent that fails E_PERM
+// while the task holds one staged create (issue #1298).
+func BenchmarkFailingCoarseBuiltin(b *testing.B) {
+	ctx, store, _ := coarseValidationContext(b)
+	ctx.StoreTxn.Release()
+	args := []types.Value{types.NewObj(2), types.NewObj(1)}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		ctx.StoreTxn = store.BeginSnapshot(0)
+		ctx.LiveStoreMutated = false
+		if _, errCode := ctx.StoreTxn.CreateObject([]types.ObjID{1}, 1); errCode != types.E_NONE {
+			b.Fatalf("stage CreateObject: %v", errCode)
+		}
+		if result := builtinChparent(ctx, args); result.Error != types.E_PERM {
+			b.Fatalf("result = %+v, want E_PERM", result)
+		}
+		ctx.StoreTxn.Release()
+	}
+}
+
+// BenchmarkSucceedingCoarseBuiltin is a wizard set_verb_args that rewrites
+// #0:look's argument spec unchanged: every check passes and the call mutates.
+func BenchmarkSucceedingCoarseBuiltin(b *testing.B) {
+	ctx, store, _ := coarseValidationContext(b)
+	ctx.StoreTxn.Release()
+	ctx.IsWizard = true
+	ctx.Programmer = 0
+	args := []types.Value{types.NewObj(0), types.NewStr("look"), verbArgsArg("none", "none", "none")}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		ctx.StoreTxn = store.BeginSnapshot(0)
+		ctx.LiveStoreMutated = false
+		if result := builtinSetVerbArgs(ctx, args); result.IsError() {
+			b.Fatalf("result = %+v, want success", result)
+		}
+		ctx.StoreTxn.Release()
+	}
+}
