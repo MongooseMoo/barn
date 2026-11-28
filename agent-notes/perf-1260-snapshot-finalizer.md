@@ -6,7 +6,7 @@ Fix MongooseMoo/barn#1260: `Store.BeginSnapshot` installs `runtime.SetFinalizer`
 dominates CPU. Open a PR against master (no merge).
 
 ## State
-- Worktree created from origin/master; issue read.
+- Fix committed, PR #1299 open, benchmarks recorded below; CI running.
 
 ## Decisions and why
 - Issue claims verified on origin/master: `db/store/store_txn.go:234` sets the finalizer on
@@ -61,9 +61,33 @@ dominates CPU. Open a PR against master (no merge).
   `C:/Users/Q/code/barn/mongoose.db.new`, BARN_MONGOOSE_PLAYERS=1,16, 3 runs each,
   alternating, under the bench lock.
 
+- PR #1299 opened (Refs #1260 until the benchmark tables are in).
+- `go test -race ./engine` hit the default 10 minute timeout on the loaded workstation
+  (CI does not run engine under -race: ci.yml runs -race only for types, db/store, task).
+  Rerun with `-timeout 45m`: `ok github.com/MongooseMoo/barn/engine 768.107s`. The suite
+  just takes longer than 10 minutes under -race on this machine; nothing hung.
+- Measurements (detached worktrees at origin/master and at the branch commit, under the
+  bench lock; machine load 80-100% throughout from CI runners and other agents):
+  - micro, benchstat `-count=6`: BeginRelease -1 851.9ns -> 524.1ns (-38%), -32 996.4ns ->
+    530.2ns (-47%), both p=0.002; B/op 944 and allocs 2 unchanged; TxnReadOnlyCommit no
+    significant change (3.180us vs 3.052us, 4.934us vs 4.450us, p>0.2).
+  - Real workload, 3 runs each, goodput medians: 1 player base 41/s (31,41,41) vs new
+    46/s (52,46,37); 16 players base 146/s (101,150,146) vs new 150/s (303,150,123).
+    Absolute numbers are far below the ~200/~420 recorded on an idle machine, so they show
+    no regression but cannot size a gain.
+  - CPU profile of BeginRelease-32 on the branch: zero finalizer samples. What remains is
+    allocation/GC (mallocgc, freeSpan heap lock, gcstopm) for the 944-byte StoreTxn and its
+    objects map, plus scheduler idle.
+- Acceptance gate in the issue (<180 ns/op) is not met. Getting there needs the txn not
+  to be heap-allocated per begin (pooling). That is a lifecycle design change: released
+  txns stay referenced from task.Context.StoreTxn and are Released again (e.g.
+  `engine/task_runtime.go:624` then the exit defer at 259), so a pooled txn could be
+  reused while a stale pointer still releases it. Not done here; PR says Refs #1260.
+
 ## Surprises
 - With one worker (`-cpu=1`) BeginRelease already costs ~700 ns, so the finalizer cost
   is not only contention.
 
 ## Next step
-Write the leak test, run db/store + engine tests, measure after.
+Watch PR #1299 CI to green. Remaining issue work (pooling/allocation) needs Q's approval of
+a txn ownership design.
