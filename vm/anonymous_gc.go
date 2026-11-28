@@ -29,20 +29,6 @@ func collectAnonymousRefsFromVM(exec *VM, out map[types.ObjID]struct{}) {
 	})
 }
 
-// collectDirectFinalizationRoots appends the WAIFs value holds directly to
-// waifs in visit order without deduplicating them: every caller removes
-// identity duplicates with an O(1) index (appendPendingFinalizationRoots, or
-// directWaifRoots), which keeps release of K WAIFs O(K) rather than O(K^2).
-func collectDirectFinalizationRoots(value types.Value, refs map[types.ObjID]struct{}, waifs *[]types.Value) {
-	value.VisitDirectFinalizationRefs(func(ref types.Value) {
-		if ref.IsAnonymous() {
-			refs[ref.ID()] = struct{}{}
-		} else {
-			*waifs = append(*waifs, ref)
-		}
-	})
-}
-
 // directWaifRoots holds WAIFs in first-seen order, deduplicated by identity.
 // Small sets scan the slice; past directWaifIndexThreshold a pooled identity
 // index keeps each add O(1).
@@ -51,7 +37,10 @@ type directWaifRoots struct {
 	index  map[types.WaifIdentity]struct{}
 }
 
-const directWaifIndexThreshold = 8
+const (
+	directWaifIndexThreshold = 8
+	maxPooledDirectWaifRoots = 4096
+)
 
 var directWaifIndexPool = sync.Pool{New: func() any {
 	return make(map[types.WaifIdentity]struct{})
@@ -82,13 +71,14 @@ func (roots *directWaifRoots) add(waif types.Value) {
 	roots.values = append(roots.values, waif)
 }
 
-// release returns the index to its pool and hands back the ordered values.
-// Indexes of any size are pooled: sync.Pool drops idle entries across GC
-// cycles, so a large index is not retained indefinitely.
+// release hands back the ordered values. An index larger than the benchmarked
+// working sets is discarded because clear retains its capacity.
 func (roots *directWaifRoots) release() []types.Value {
 	if roots.index != nil {
-		clear(roots.index)
-		directWaifIndexPool.Put(roots.index)
+		if len(roots.values) <= maxPooledDirectWaifRoots {
+			clear(roots.index)
+			directWaifIndexPool.Put(roots.index)
+		}
 		roots.index = nil
 	}
 	return roots.values
@@ -281,6 +271,32 @@ func releasePendingFinalizationScratch(scratch *pendingFinalizationScratch) {
 	}
 }
 
+// collectPendingFinalizationRoots reuses the VM's identity index so scratch
+// holds only new WAIF roots. The deferred WAIF queue drains independently, so
+// it sees every candidate even when the finalization ledger already has it.
+func (vm *VM) collectPendingFinalizationRoots(value types.Value, refs map[types.ObjID]struct{}, waifs *[]types.Value) {
+	value.VisitDirectFinalizationRefs(func(ref types.Value) {
+		if ref.IsAnonymous() {
+			refs[ref.ID()] = struct{}{}
+			return
+		}
+		vm.recordPendingWaif(ref)
+		if vm.pendingFinalizationWaifIDs == nil {
+			vm.pendingFinalizationWaifIDs = make(map[types.WaifIdentity]struct{})
+			for _, value := range vm.PendingFinalizations {
+				if value.Type() == types.TYPE_WAIF {
+					vm.pendingFinalizationWaifIDs[value.WaifIdentity()] = struct{}{}
+				}
+			}
+		}
+		id := ref.WaifIdentity()
+		if _, exists := vm.pendingFinalizationWaifIDs[id]; !exists {
+			vm.pendingFinalizationWaifIDs[id] = struct{}{}
+			*waifs = append(*waifs, ref)
+		}
+	})
+}
+
 // collectPendingFinalizationsFromFrame records, for a frame about to be
 // popped, the waifs leaving scope (vm.PendingWaifs) and the direct
 // finalization roots it held (vm.PendingFinalizations) in one pass. Frames
@@ -292,7 +308,7 @@ func (vm *VM) collectPendingFinalizationsFromFrame(frame *StackFrame) {
 		if scratch == nil {
 			scratch = pendingFinalizationScratchPool.Get().(*pendingFinalizationScratch)
 		}
-		collectDirectFinalizationRoots(value, scratch.refs, &scratch.waifs)
+		vm.collectPendingFinalizationRoots(value, scratch.refs, &scratch.waifs)
 	})
 	if scratch != nil {
 		vm.appendPendingFinalizationRoots(scratch.refs, scratch.waifs)
@@ -310,12 +326,12 @@ func (vm *VM) collectPendingFinalizationsFromValue(value types.Value) {
 		// stack. Preserve that path rather than paying pool overhead.
 		refs := make(map[types.ObjID]struct{})
 		var waifs []types.Value
-		collectDirectFinalizationRoots(value, refs, &waifs)
+		vm.collectPendingFinalizationRoots(value, refs, &waifs)
 		vm.appendPendingFinalizationRoots(refs, waifs)
 		return
 	}
 	scratch := pendingFinalizationScratchPool.Get().(*pendingFinalizationScratch)
-	collectDirectFinalizationRoots(value, scratch.refs, &scratch.waifs)
+	vm.collectPendingFinalizationRoots(value, scratch.refs, &scratch.waifs)
 	vm.appendPendingFinalizationRoots(scratch.refs, scratch.waifs)
 	releasePendingFinalizationScratch(scratch)
 }
@@ -329,14 +345,6 @@ func (vm *VM) appendPendingFinalizationRoots(refs map[types.ObjID]struct{}, waif
 			}
 		}
 	}
-	if len(waifs) > 0 && vm.pendingFinalizationWaifIDs == nil {
-		vm.pendingFinalizationWaifIDs = make(map[types.WaifIdentity]struct{})
-		for _, value := range vm.PendingFinalizations {
-			if value.Type() == types.TYPE_WAIF {
-				vm.pendingFinalizationWaifIDs[value.WaifIdentity()] = struct{}{}
-			}
-		}
-	}
 	for id := range refs {
 		value := types.NewAnon(id)
 		if _, exists := vm.pendingFinalizationAnonIDs[id]; !exists {
@@ -344,14 +352,9 @@ func (vm *VM) appendPendingFinalizationRoots(refs map[types.ObjID]struct{}, waif
 			vm.PendingFinalizations = append(vm.PendingFinalizations, value)
 		}
 	}
-	for _, value := range waifs {
-		vm.recordPendingWaif(value)
-		id := value.WaifIdentity()
-		if _, exists := vm.pendingFinalizationWaifIDs[id]; !exists {
-			vm.pendingFinalizationWaifIDs[id] = struct{}{}
-			vm.PendingFinalizations = append(vm.PendingFinalizations, value)
-		}
-	}
+	// The collector already indexed these new WAIF roots. Put them after
+	// anonymous roots from this same collection.
+	vm.PendingFinalizations = append(vm.PendingFinalizations, waifs...)
 }
 
 // AnonymousGCFloor includes released references from earlier tasks, which can

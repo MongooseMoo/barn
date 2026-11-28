@@ -22,16 +22,17 @@ func TestPendingFinalizationValueSelectionBoundary(t *testing.T) {
 		{"plain", types.NewObj(42)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			want := &VM{}
-			refs := make(map[types.ObjID]struct{})
-			var waifs []types.Value
-			collectDirectFinalizationRoots(tc.value, refs, &waifs)
-			want.appendPendingFinalizationRoots(refs, waifs)
+			direct := CollectDirectFinalizationRoots(&VM{Frames: []*StackFrame{{Locals: []types.Value{tc.value}}}})
+			var want []types.Value
+			for id := range direct.AnonRefs {
+				want = append(want, types.NewAnon(id))
+			}
+			want = append(want, direct.Waifs...)
 			got := &VM{}
 			for range 3 {
 				got.collectPendingFinalizationsFromValue(tc.value)
 			}
-			assertValuesEqual(t, "PendingFinalizations", got.PendingFinalizations, want.PendingFinalizations)
+			assertValuesEqual(t, "PendingFinalizations", got.PendingFinalizations, want)
 		})
 	}
 }
@@ -54,11 +55,25 @@ func TestPendingFinalizationManyWaifs(t *testing.T) {
 			// Each collection's anonymous refs precede its WAIFs.
 			want := append([]types.Value{types.NewAnon(7)}, distinct...)
 
+			scratchVM := &VM{}
+			refs := make(map[types.ObjID]struct{})
+			var collected []types.Value
+			scratchVM.collectPendingFinalizationRoots(list, refs, &collected)
+			assertValuesEqual(t, "scratch WAIFs", collected, distinct)
+			scratchVM.appendPendingFinalizationRoots(refs, collected)
+			collected = collected[:0]
+			scratchVM.collectPendingFinalizationRoots(list, refs, &collected)
+			assertValuesEqual(t, "scratch already-recorded WAIFs", collected, nil)
+
 			byValue := &VM{}
 			byValue.collectPendingFinalizationsFromValue(list)
 			byValue.collectPendingFinalizationsFromValue(list)
 			assertValuesEqual(t, "value PendingFinalizations", byValue.PendingFinalizations, want)
 			assertValuesEqual(t, "value PendingWaifs", byValue.PendingWaifs, distinct)
+			assertValuesEqual(t, "drained PendingWaifs", byValue.TakePendingWaifs(), distinct)
+			byValue.collectPendingFinalizationsFromValue(list)
+			assertValuesEqual(t, "restored PendingWaifs", byValue.PendingWaifs, distinct)
+			assertValuesEqual(t, "retained PendingFinalizations", byValue.PendingFinalizations, want)
 
 			byFrame := &VM{}
 			byFrame.collectPendingFinalizationsFromFrame(&StackFrame{Locals: []types.Value{list, distinct[0]}})

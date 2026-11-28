@@ -51,6 +51,17 @@ pool entries); every other row unchanged.
   rows (4096: 16 -> 61 allocs). Fixed by removing dedup from the VM scratch and
   pooling the Direct index (pooled at any size; sync.Pool drops idle entries
   across GCs).
+- Review found the interim traversal could put 600 references to only 300
+  identities into scratch. The final VM traversal uses its existing
+  finalization identity index, adds only new candidates to scratch, and keeps
+  the separately drained WAIF queue. The Direct index pool retains maps up to
+  4,096 entries to avoid carrying a large clear into later collections.
+
+Ten interleaved Windows samples at 256, 1,024, and 4,096 distinct WAIFs compared
+the final change to the original PR. Warmed Value and Frame medians were
+47–52% lower and measured zero bytes allocated per operation. Benchstat did
+not detect a significant Direct timing change. The focused tests cover
+scratch bounds, finalization order, and draining and refilling PendingWaifs.
 
 ## Surprises
 - Local Windows `go test ./vm` fails `TestProfileSeparatesTasksWithTheSameStack`
@@ -64,4 +75,4 @@ pool entries); every other row unchanged.
   binaries; only the function address moved. Code placement, not the change.
 
 ## Next step
-Watch PR checks to green.
+Verify required CI and the queue result on the repaired PR.
