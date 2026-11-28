@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -950,7 +949,7 @@ func builtinFileMkdir(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_FILE)
 	}
 	defer root.Close()
-	if err := root.Mkdir(path, mode); err != nil {
+	if err := root.Mkdir(path, mode.Perm()); err != nil {
 		return types.Err(types.E_FILE)
 	}
 	return types.Ok(types.NewInt(0))
@@ -1048,13 +1047,28 @@ func builtinFileList(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_FILE)
 	}
 	defer root.Close()
-	entries, err := fs.ReadDir(root.FS(), filepath.ToSlash(path))
+	// OpenRoot accepts native path bytes and opens directories only.
+	directoryRoot, err := root.OpenRoot(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return types.Ok(types.NewList(nil))
 		}
 		return types.Err(types.E_FILE)
 	}
+	defer directoryRoot.Close()
+	dir, err := directoryRoot.Open(".")
+	if err != nil {
+		return types.Err(types.E_FILE)
+	}
+	defer dir.Close()
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return types.Ok(types.NewList(nil))
+		}
+		return types.Err(types.E_FILE)
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	out := make([]types.Value, 0, len(entries))
 	for _, e := range entries {
 		if detailed {

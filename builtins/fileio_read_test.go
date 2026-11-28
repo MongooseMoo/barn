@@ -3,12 +3,63 @@ package builtins
 import (
 	"math"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
+
+func TestFileListPreservesNativeDirectoryNames(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux accepts native directory names that are not UTF-8")
+	}
+	t.Chdir(t.TempDir())
+	name := "caf\xe9"
+	dir := filepath.Join("files", name)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range []string{"second", "first"} {
+		if err := os.WriteFile(filepath.Join(dir, entry), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := newTestExecution()
+	ctx.IsWizard = true
+	got := builtinFileList(ctx, []types.Value{types.NewStr(name)})
+	want := types.NewList([]types.Value{types.NewStr("first"), types.NewStr("second")})
+	if !got.IsNormal() || !got.Val.Identical(want) {
+		t.Fatalf("file_list returned %+v, want %s", got, want)
+	}
+}
+
+func TestFileMkdirKeepsEffectivePermissions(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const mode = 0o1755
+	if err := os.Mkdir("legacy", mode); err != nil {
+		t.Fatal(err)
+	}
+	ctx := newTestExecution()
+	ctx.IsWizard = true
+	got := builtinFileMkdir(ctx, []types.Value{types.NewStr("new"), types.NewInt(mode)})
+	if !got.IsNormal() {
+		t.Fatalf("file_mkdir returned %+v", got)
+	}
+	legacy, err := os.Stat("legacy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := os.Stat(filepath.Join("files", "new"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !created.IsDir() || created.Mode().Perm() != legacy.Mode().Perm() {
+		t.Fatalf("created directory mode = %v, want %v", created.Mode(), legacy.Mode())
+	}
+}
 
 func TestFileReadCapsAllocationAtBytesRemaining(t *testing.T) {
 	t.Chdir(t.TempDir())
