@@ -1,10 +1,127 @@
 package store
 
 import (
+	"context"
 	"testing"
 
 	"github.com/MongooseMoo/barn/types"
 )
+
+func TestBoundaryRenewCarriesPropertyMemoMiss(t *testing.T) {
+	s := propMemoStore(t)
+	warmPropMemo(t, s, 2, "missing")
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	if _, ec := tx.PropertyValue(2, "missing"); ec != types.E_PROPNF || !tx.usedPropMemo {
+		t.Fatalf("property lookup = %v, memo hit = %v", ec, tx.usedPropMemo)
+	}
+	next, _, ec := tx.CommitAndRenewCarryingReads()
+	if ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	defer next.Release()
+	if ec := s.DirectTxn().DefineProperty(0, "missing", NewProperty(types.NewInt(1), 0, PropRead, false, true)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	writeW(t, next, 1)
+	if ec := next.Commit(); ec != types.E_INVARG || !next.ValidationFailed() {
+		t.Fatalf("commit after defining the missing property = %v, validation failed = %v", ec, next.ValidationFailed())
+	}
+}
+
+func TestBoundaryRenewCarriesTaskRows(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		publish bool
+		change  bool
+	}{
+		{name: "untouched", change: true},
+		{name: "own publication", publish: true},
+		{name: "publication followed by registration", publish: true, change: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newBoundaryRenewStore(t)
+			s.PutTaskRow(1, TaskRow{Status: TaskRowSuspended})
+			tx := s.BeginSnapshot(0)
+			defer tx.Release()
+			if row, ok := tx.ReadTaskRow(1); !ok || row.Status != TaskRowSuspended {
+				t.Fatalf("task row = %+v, present = %v", row, ok)
+			}
+			grant, err := s.AcquireExclusive(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer grant.Release()
+			tx.BindExclusiveGrant(grant)
+			if tc.publish {
+				tx.StageTaskRow(1, TaskRow{Status: TaskRowQueued})
+				if tc.change {
+					// Registration bypasses the gate and can happen before renewal
+					// returns, even after the boundary published its own row.
+					s.SetTaskRowObserver(func([]PublishedTaskRow) {
+						s.PutTaskRow(1, TaskRow{Status: TaskRowRunning})
+					})
+				}
+			}
+			next, published, ec := tx.CommitAndRenewCarryingReads()
+			if ec != types.E_NONE || published != tc.publish {
+				t.Fatalf("renewal = %v, published = %v", ec, published)
+			}
+			defer next.Release()
+			if tc.change && !tc.publish {
+				s.RemoveTaskRow(1)
+			}
+			next.StageTaskRow(2, TaskRow{Status: TaskRowRunning})
+			want := types.E_NONE
+			if tc.change {
+				want = types.E_INVARG
+			}
+			if ec := next.Commit(); ec != want || next.ValidationFailed() != tc.change {
+				t.Fatalf("commit = %v, validation failed = %v, want %v", ec, next.ValidationFailed(), want)
+			}
+			if _, found := s.TaskRow(2); found == tc.change {
+				t.Fatalf("dependent row published = %v, validation conflict expected = %v", found, tc.change)
+			}
+		})
+	}
+}
+
+func TestBoundaryRenewExternalEpoch(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		exclusive bool
+		want      types.ErrorCode
+	}{
+		{name: "ungated", want: types.E_INVARG},
+		{name: "exclusive effect", exclusive: true, want: types.E_NONE},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newBoundaryRenewStore(t)
+			tx := s.BeginSnapshot(0)
+			defer tx.Release()
+			s.BumpExternalWrites()
+			tx.NoteExternalRead(s.ExternalWrites())
+			if tc.exclusive {
+				grant, err := s.AcquireExclusive(context.Background())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer grant.Release()
+				tx.BindExclusiveGrant(grant)
+			}
+			next, published, ec := tx.CommitAndRenewCarryingReads()
+			if ec != types.E_NONE || published {
+				t.Fatalf("renewal = %v, published = %v", ec, published)
+			}
+			defer next.Release()
+			s.BumpExternalWrites()
+			next.StageTaskRow(2, TaskRow{Status: TaskRowRunning})
+			if ec := next.Commit(); ec != tc.want || next.ValidationFailed() != (tc.want != types.E_NONE) {
+				t.Fatalf("commit = %v, validation failed = %v, want %v", ec, next.ValidationFailed(), tc.want)
+			}
+		})
+	}
+}
 
 // The renewed transaction carries a keyed read on the map the boundary
 // republished as a keyed read, not a whole one: its own publication is no
