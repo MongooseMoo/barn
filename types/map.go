@@ -786,14 +786,22 @@ var emptyMap = func() *goMap {
 
 // newMapFusesSize reports, for each flat map size, whether NewMap stores the
 // header and entries in one allocation. The allocator rounds each object up
-// to a size class and gives objects over 512 bytes a malloc header, so at the
-// sizes marked false one fused object takes more bytes than a header plus a
-// separate entry array. Loaded databases hold hundreds of thousands of these
-// maps, so NewMap keeps whichever layout is smaller.
+// to a size class, and its malloc-header threshold and our struct sizes depend
+// on pointer width. At the sizes marked false one fused object takes more bytes
+// than a header plus a separate entry array. Loaded databases hold hundreds of
+// thousands of these maps, so NewMap keeps whichever layout is smaller.
 // TestNewMapLayoutIsTheSmaller measures both layouts at every size.
-var newMapFusesSize = [mapFlatLimit + 1]bool{
-	1: true, 2: true, 4: true, 5: true, 6: true, 7: true, 14: true, 16: true,
-}
+var newMapFusesSize = func() [mapFlatLimit + 1]bool {
+	if unsafe.Sizeof(uintptr(0)) == 4 {
+		return [mapFlatLimit + 1]bool{
+			1: true, 3: true, 4: true, 6: true, 7: true, 8: true, 9: true,
+			10: true, 11: true, 12: true, 13: true, 14: true, 15: true, 16: true,
+		}
+	}
+	return [mapFlatLimit + 1]bool{
+		1: true, 2: true, 4: true, 5: true, 6: true, 7: true, 14: true, 16: true,
+	}
+}()
 
 // NewMap creates a map value from key-value pairs (later duplicates win).
 func NewMap(pairs [][2]Value) Value {

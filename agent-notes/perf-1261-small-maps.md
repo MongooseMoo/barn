@@ -91,6 +91,9 @@ call. Open a PR against master; do not merge.
 
 - The malloc header for objects over 512 B in Go 1.22+ is why old n=16
   costs 1120 B (96 + 1024) and fused n=16 costs 1024 B.
+- On Windows 386 the two-entry fused layout measured 160 B against 144 B
+  split. The allocation regression now passes with a pointer-width-specific
+  layout table on Windows 386 and amd64.
 
 ## Next step
 
