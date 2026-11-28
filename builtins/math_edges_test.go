@@ -34,6 +34,10 @@ func TestDistanceExtremeFiniteCoordinates(t *testing.T) {
 	}{
 		{"large finite norm", zero, types.NewList([]types.Value{types.NewFloat(3e200), types.NewFloat(4e200)}), 5e200, types.E_NONE},
 		{"small finite norm", zero, types.NewList([]types.Value{types.NewFloat(1e-200)}), 1e-200, types.E_NONE},
+		{"subnormal norm", types.NewList([]types.Value{types.NewInt(0), types.NewInt(0), types.NewInt(0), types.NewInt(0)}),
+			types.NewList([]types.Value{types.NewFloat(math.SmallestNonzeroFloat64), types.NewFloat(math.SmallestNonzeroFloat64),
+				types.NewFloat(math.SmallestNonzeroFloat64), types.NewFloat(math.SmallestNonzeroFloat64)}),
+			2 * math.SmallestNonzeroFloat64, types.E_NONE},
 		{"norm overflow", zero, types.NewList([]types.Value{types.NewFloat(math.MaxFloat64), types.NewFloat(math.MaxFloat64)}), 0, types.E_FLOAT},
 		{"coordinate difference overflow", types.NewList([]types.Value{types.NewFloat(-math.MaxFloat64)}), types.NewList([]types.Value{types.NewFloat(math.MaxFloat64)}), 0, types.E_FLOAT},
 	}
