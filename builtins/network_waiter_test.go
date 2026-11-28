@@ -76,8 +76,8 @@ func TestReadUsesAdmittedPhysicalIDWithoutSecondLookup(t *testing.T) {
 		t.Fatalf("nonblocking read with defaults = %+v", result)
 	}
 	ctx.Session.setConnectionOption(connectionID, nil, "hold-input", types.NewInt(1))
-	if result := builtinRead(ctx, args); !result.IsError() || result.Error != types.E_INVARG {
-		t.Fatalf("read while producer holds input = %+v", result)
+	if result := builtinRead(ctx, args); result.IsError() || result.Val.Int() != 0 {
+		t.Fatalf("read from empty held queue = %+v", result)
 	}
 	if manager.lookups != 2 {
 		t.Fatalf("two reads performed %d lookups, want one admission lookup each", manager.lookups)
