@@ -192,7 +192,14 @@ func TestCallVerbInContextPreservesParentBudget(t *testing.T) {
 			ctx.StoreTxn = store.BeginSnapshot(0)
 			defer ctx.StoreTxn.Release()
 			ctx.Player = 0
+			ctx.ThisObj = 42
+			ctx.ThisValue = types.NewAnon(42)
+			ctx.Verb = "parent"
+			ctx.Programmer = 43
+			ctx.ThreadMode = false
 			ctx.TicksRemaining = 40000
+			parent.PushFrame(types.ActivationFrame{This: ctx.ThisObj, Verb: ctx.Verb, Programmer: ctx.Programmer})
+			savedThisValue, savedIsWizard := ctx.ThisValue, ctx.IsWizard
 			result := rt.CallVerbInContext(0, "nested_probe", nil, rt.session.NewExecution(ctx, &parent.State))
 			if expired {
 				if result.Flow != types.FlowException || result.Error != types.E_MAXREC || result.Val.Str() != "E_MAXREC: seconds limit exceeded" {
@@ -206,6 +213,13 @@ func TestCallVerbInContextPreservesParentBudget(t *testing.T) {
 			}
 			if ctx.TicksRemaining >= 40000 || ctx.BuiltinTicksConsumed <= 0 {
 				t.Fatalf("nested execution did not charge parent: remaining %d consumed %d", ctx.TicksRemaining, ctx.BuiltinTicksConsumed)
+			}
+			if ctx.ThisObj != 42 || ctx.ThisValue != savedThisValue || ctx.Verb != "parent" || ctx.Programmer != 43 || ctx.IsWizard != savedIsWizard || ctx.ThreadMode {
+				t.Errorf("parent context after hook: this #%d, value %v, verb %q, programmer #%d, wizard %v, thread mode %v",
+					ctx.ThisObj, ctx.ThisValue, ctx.Verb, ctx.Programmer, ctx.IsWizard, ctx.ThreadMode)
+			}
+			if stack := parent.GetCallStack(); len(stack) != 1 || stack[0].Verb != "parent" {
+				t.Errorf("parent call stack after hook: %+v", stack)
 			}
 		})
 	}
