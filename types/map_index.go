@@ -142,15 +142,20 @@ func (b *mapBuilder) put(root **mapIndex, hash mapHash, entry indexedMapEntry, b
 func mapIndexGet(n *mapIndex, hash mapHash, bits uint64) (indexedMapEntry, bool) {
 	for n != nil {
 		if n.entries != nil {
-			for _, e := range n.entries {
-				if e.hash == hash {
-					return e.entry, true
-				}
-			}
-			return indexedMapEntry{}, false
+			return mapIndexLeafGet(n, hash)
 		}
 		n = n.children[bits&15]
 		bits >>= 4
+	}
+	return indexedMapEntry{}, false
+}
+
+// mapIndexLeafGet returns the entry for hash in leaf n's bucket.
+func mapIndexLeafGet(n *mapIndex, hash mapHash) (indexedMapEntry, bool) {
+	for _, e := range n.entries {
+		if e.hash == hash {
+			return e.entry, true
+		}
 	}
 	return indexedMapEntry{}, false
 }
