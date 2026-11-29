@@ -15,6 +15,15 @@ Implemented on branch ci/split-ci-jobs, not pushed (the orchestrator publishes).
 - scripts/cross-engine-checkpoint.sh `--session`, tested by scripts/test_cross_engine_checkpoint.py.
 - scripts/conformance_suite_alarm.py sums the shards' "Run conformance suite" steps.
 
+13. Selector proved in WSL on a clean Linux clone of the branch (suite main), barn built there and
+   Toast built by scripts/build-toast-oracle.sh: `--session barn-first-suite` ran only that
+   session, "83 passed, 11 skipped, 14563 deselected in 257.03s", rc 0, 263 s; `--session
+   nonsense` printed the usage and exited 2.
+
+## Surprises
+- From Git Bash, `wsl -e bash /mnt/c/...` has its path rewritten by MSYS to
+  `C:/Users/Q/scoop/apps/git/.../mnt/c/...`; prefix `MSYS_NO_PATHCONV=1`.
+
 ## Next step
 Push, open the PR, and check on the first run: shard step times (target under 4 min), the
 "Check the shards ran the whole suite" step output, and the session job times.
