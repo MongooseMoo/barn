@@ -33,8 +33,17 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      # The suite commit is pinned in this repository. A suite push never
+      # changes what a Barn run tests; a Barn pull request that adopts new
+      # suite tests moves the pin together with its fix.
       - id: suite
-        run: echo "sha=$(git ls-remote https://github.com/MongooseMoo/moo-conformance-tests refs/heads/main | cut -f1)" >> "$GITHUB_OUTPUT"
+        run: |
+          sha=$(tr -d '[:space:]' < .github/conformance-suite.sha)
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::.github/conformance-suite.sha must hold one full commit SHA, found '$sha'"
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - id: tree
         uses: ./.github/actions/tested-tree
         with:
