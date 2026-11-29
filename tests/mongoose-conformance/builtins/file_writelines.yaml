@@ -1,0 +1,107 @@
+name: file_writelines
+description: >
+  Mongoose ToastStunt fork builtin file_writelines(handle, LIST lines): the same
+  as calling file_writeline(handle, line) for each line in order. An empty list
+  writes nothing and checks nothing, not even the handle. A failing line stops
+  the call with file_writeline's own error, naming file_writeline, after the
+  earlier lines were written. Expected values were taken from the fork build in
+  profiles/toast/mongoose-0ff6fd7-wsl-testdb.json.
+requires:
+  builtins: [file_writelines, file_open, file_close, file_readlines, file_remove]
+tests:
+  - name: writes_each_line_in_order
+    permission: wizard
+    statement: |
+      h = file_open("__fwl_order.txt", "w-tn");
+      r = {file_writelines(h, {"a", "b"}), file_writelines(h, {})};
+      file_close(h);
+      h = file_open("__fwl_order.txt", "r-tn");
+      r = {@r, file_readlines(h, 1, 10)};
+      file_close(h);
+      file_remove("__fwl_order.txt");
+      return r;
+    expect:
+      value: [0, 0, ["a", "b"]]
+
+  - name: empty_list_checks_nothing
+    permission: wizard
+    code: 'file_writelines("not a handle", {})'
+    expect:
+      value: 0
+
+  - name: empty_list_needs_no_permission
+    permission: programmer
+    code: 'file_writelines(9999, {})'
+    expect:
+      value: 0
+
+  - name: line_errors_name_file_writeline_and_keep_earlier_lines
+    permission: wizard
+    statement: |
+      h = file_open("__fwl_err.txt", "w-tn");
+      r = {};
+      for args in ({{h, {"c", 1, "d"}}, {"x", {"c"}}, {9999, {"c"}}})
+        try
+          r = {@r, file_writelines(@args)};
+        except e (ANY)
+          r = {@r, e[1..3]};
+        endtry
+      endfor
+      file_close(h);
+      h = file_open("__fwl_err.txt", "r-tn");
+      r = {@r, file_readlines(h, 1, 10)};
+      file_close(h);
+      file_remove("__fwl_err.txt");
+      return r;
+    expect:
+      value: [[E_TYPE, "Type mismatch (args[2] of file_writeline() expected string; got integer)", 0], [E_TYPE, "Type mismatch (args[1] of file_writeline() expected integer; got string)", 0], [E_INVARG, "Invalid FHANDLE", 9999], ["c"]]
+
+  - name: read_only_handle_names_read_only
+    permission: wizard
+    statement: |
+      h = file_open("__fwl_ro.txt", "w-tn");
+      file_close(h);
+      h = file_open("__fwl_ro.txt", "r-tn");
+      try
+        r = file_writelines(h, {"q"});
+      except e (ANY)
+        r = {e[1], e[2], e[3] == h};
+      endtry
+      file_close(h);
+      file_remove("__fwl_ro.txt");
+      return r;
+    expect:
+      value: [E_INVARG, "File is open read-only", 1]
+
+  - name: programmer_line_is_refused
+    permission: programmer
+    statement: |
+      try
+        return file_writelines(1, {"x"});
+      except e (ANY)
+        return e[1];
+      endtry
+    expect:
+      value: E_PERM
+
+  - name: lines_must_be_a_list
+    permission: wizard
+    statement: |
+      try
+        return file_writelines(1, "x");
+      except e (ANY)
+        return e[1];
+      endtry
+    expect:
+      value: E_TYPE
+
+  - name: takes_two_arguments
+    permission: wizard
+    statement: |
+      try
+        return file_writelines(1);
+      except e (ANY)
+        return e[1..3];
+      endtry
+    expect:
+      value: [E_ARGS, "Incorrect number of arguments (expected 2; got 1)", 0]

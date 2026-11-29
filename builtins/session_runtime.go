@@ -119,7 +119,10 @@ func (s *Session) Close() error {
 	r.runtime.files.handles = make(map[int64]*mooFileHandle)
 	r.runtime.files.mu.Unlock()
 	for _, h := range files {
-		if err := h.file.Close(); err != nil {
+		if h.file == nil {
+			continue // a number file_open reserved for a file it is still opening
+		}
+		if err := h.closeFile(); err != nil {
 			closeErrors = append(closeErrors, err)
 		}
 	}

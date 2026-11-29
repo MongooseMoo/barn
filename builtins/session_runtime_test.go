@@ -1,6 +1,7 @@
 package builtins
 
 import (
+	"os"
 	"testing"
 
 	"github.com/MongooseMoo/barn/task"
@@ -13,6 +14,9 @@ func wizardExecution(s *Session) *Execution {
 
 func TestSessionFileHandlesAreIsolatedAndCloseIsScoped(t *testing.T) {
 	t.Chdir(t.TempDir())
+	if err := os.Mkdir("files", 0o755); err != nil {
+		t.Fatal(err)
+	}
 	s1 := NewSession(NewRegistry(), NoHost())
 	s2 := NewSession(NewRegistry(), NoHost())
 	c1, c2 := wizardExecution(s1), wizardExecution(s2)
