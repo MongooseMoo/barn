@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
@@ -148,6 +149,38 @@ func TestFileReadPipe(t *testing.T) {
 	if result.IsError() || result.Val.Str() != "ABC" {
 		t.Fatalf("read pipe: flow %v, error %s, value %v", result.Flow, result.Error, result.Val)
 	}
+}
+
+// Toast's fread waits for the whole count from a pipe, so a writer that
+// pauses mid-record does not cut the read short. Stock Toast, reading a FIFO
+// written "ab", pause, "cdef", pause, close: file_read(h, 4) "abcd",
+// file_read(h, 2) "ef", then "End of file" with file_eof 1 (2026-11-28).
+func TestFileReadPipeWaitsForTheWholeCount(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	go func() {
+		defer writer.Close()
+		for _, part := range []string{"ab", "cdef"} {
+			if _, err := writer.WriteString(part); err != nil {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+	ctx := newTestExecution()
+	ctx.IsWizard = true
+	ctx.Session.runtime.files.handles[1] = &mooFileHandle{file: reader, mode: "r-tn"}
+	handle := types.NewInt(1)
+	requireFileString(t, builtinFileRead(ctx, []types.Value{handle, types.NewInt(4)}), "abcd")
+	requireFileString(t, builtinFileRead(ctx, []types.Value{handle, types.NewInt(2)}), "ef")
+	code, message, _ := fileErrorParts(t, builtinFileRead(ctx, []types.Value{handle, types.NewInt(2)}))
+	if code != types.E_FILE || message != "End of file" {
+		t.Fatalf("read after the writer closed raised {%s, %q}, want {E_FILE, \"End of file\"}", code, message)
+	}
+	requireFileInt(t, builtinFileEOF(ctx, []types.Value{handle}), 1)
 }
 
 func TestFileReadEncodedAndListQuotas(t *testing.T) {

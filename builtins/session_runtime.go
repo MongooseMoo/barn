@@ -122,7 +122,7 @@ func (s *Session) Close() error {
 		if h.file == nil {
 			continue // a number file_open reserved for a file it is still opening
 		}
-		if err := h.file.Close(); err != nil {
+		if err := h.closeFile(); err != nil {
 			closeErrors = append(closeErrors, err)
 		}
 	}

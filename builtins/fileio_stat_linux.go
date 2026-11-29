@@ -15,3 +15,11 @@ func fileAccessChangeTimes(st os.FileInfo) (atime, ctime int64) {
 	}
 	return st.ModTime().Unix(), st.ModTime().Unix()
 }
+
+// fileBlockSize is stat's st_blksize, which sizes a stdio buffer.
+func fileBlockSize(st os.FileInfo) int64 {
+	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
+		return int64(sys.Blksize)
+	}
+	return 0
+}

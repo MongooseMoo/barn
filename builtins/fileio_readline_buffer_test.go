@@ -217,7 +217,10 @@ func TestReadlineMixedOperations(t *testing.T) {
 	requireFileInt(t, builtinFileWriteline(ctx, []types.Value{id, types.NewStr("THIRD")}), 0)
 	requireFileSeek(t, ctx, id, -6, "SEEK_END", 13)
 	requireFileString(t, builtinFileReadline(ctx, a), "THIRD")
-	// Read-ahead must not hide subsequent writes through a different descriptor.
+	// As Toast's stdio stream, the read-ahead hides a later write through a
+	// different descriptor: the seek to 0 lands inside the buffer, so the next
+	// line is the buffered "SECOND", not "changedTHIRD" (stock Toast run of the
+	// same calls, 2026-11-28).
 	requireFileSeek(t, ctx, id, 0, "SEEK_SET", 0)
 	requireFileString(t, builtinFileReadline(ctx, a), "first")
 	f, err := os.OpenFile("files/line", os.O_WRONLY, 0)
@@ -229,7 +232,7 @@ func TestReadlineMixedOperations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	requireFileString(t, builtinFileReadline(ctx, a), "changedTHIRD")
+	requireFileString(t, builtinFileReadline(ctx, a), "SECOND")
 }
 
 func TestReadlineConcurrentConsumption(t *testing.T) {
