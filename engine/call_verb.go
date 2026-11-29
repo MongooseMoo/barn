@@ -357,7 +357,7 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 	// execution or a sweep keep the owner's arrangement.
 	gate := sliceGate{holds: &s.gateHolds, key: gateHolderKey{This: objID, Verb: verbName}}
 	defer gate.drop()
-	if ownership == vmOwnershipNone {
+	if ownsScope {
 		ctx.BeforeIrreversibleEffect = func(builtin string) bool {
 			if gate.held() {
 				return false
