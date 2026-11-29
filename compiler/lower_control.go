@@ -110,7 +110,7 @@ func (c *lowerer) compileIf(n *ir.IfStmt) error {
 
 func (c *lowerer) compileWhile(n *ir.WhileStmt) error {
 	// Declare temp variable for loop result (break expr value or default 0)
-	resultVar := c.declareInternalVariable(c.tempVar("loop_result"))
+	resultVar := c.acquireTemp("loop_result")
 	// Initialize to 0 (default loop result when no break expr)
 	if op, ok := bytecode.MakeImmediateOpcode(0); ok {
 		c.emit(op)
@@ -168,8 +168,8 @@ func (c *lowerer) compileWhile(n *ir.WhileStmt) error {
 func (c *lowerer) compileRangeLoop(n *ir.RangeLoopStmt) error {
 	// Native range state has a private next cursor and end bound. The user's
 	// loop variable can be assigned in the body without changing iteration.
-	endVar := c.declareInternalVariable(c.tempVar("end"))
-	nextVar := c.declareInternalVariable(c.tempVar("range_next"))
+	endVar := c.acquireTemp("end")
+	nextVar := c.acquireTemp("range_next")
 	valueVar := c.declareVariable(n.Value)
 
 	// Evaluate both bounds from left to right before binding the user variable.
@@ -243,10 +243,10 @@ func (c *lowerer) compileCollectionLoop(n *ir.CollectionLoopStmt) error {
 	hasIndex := n.Index != ""
 
 	// Hidden variables (unique per loop to support nesting)
-	listVar := c.declareInternalVariable(c.tempVar("list"))
-	keysVar := c.declareInternalVariable(c.tempVar("keys"))
-	idxVar := c.declareInternalVariable(c.tempVar("idx"))
-	lenVar := c.declareInternalVariable(c.tempVar("len"))
+	listVar := c.acquireTemp("list")
+	keysVar := c.acquireTemp("keys")
+	idxVar := c.acquireTemp("idx")
+	lenVar := c.acquireTemp("len")
 	valueVar := c.declareVariable(n.Value)
 	var indexVar int
 	if hasIndex {
@@ -254,7 +254,7 @@ func (c *lowerer) compileCollectionLoop(n *ir.CollectionLoopStmt) error {
 	}
 
 	// Declare temp variable for loop result (break expr value or default 0)
-	resultVar := c.declareInternalVariable(c.tempVar("loop_result"))
+	resultVar := c.acquireTemp("loop_result")
 	if op, ok := bytecode.MakeImmediateOpcode(0); ok {
 		c.emit(op)
 	}
@@ -448,7 +448,7 @@ func (c *lowerer) prepareExceptCodes(owner ir.Node, clause int, isAny bool, code
 	if c.importLayout != nil {
 		c.importLayout.markExceptionCodes(c, owner, clause)
 	}
-	slot := c.declareInternalVariable(c.tempVar("except_codes"))
+	slot := c.acquireTemp("except_codes")
 	c.emitStoreLocal(slot)
 	return []byte{2, bytecode.ExceptCodesInLocal, byte(slot)}, nil
 }

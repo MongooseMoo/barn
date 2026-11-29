@@ -293,7 +293,7 @@ func (c *lowerer) compileIndex(n *ir.IndexExpr) error {
 	oldContextVar := c.indexContextVar
 	oldBoundaryContext := c.indexBoundaryContext
 	if hasIndexBoundary {
-		tempIdx := c.declareInternalVariable(c.tempVar("idxctx"))
+		tempIdx := c.acquireTemp("idxctx")
 		c.emit(bytecode.OP_DUP)
 		c.emitStoreLocal(tempIdx)
 		c.indexContextVar = tempIdx
@@ -387,7 +387,7 @@ func (c *lowerer) compileRange(n *ir.RangeExpr) error {
 	oldContextVar := c.indexContextVar
 	oldBoundaryContext := c.indexBoundaryContext
 	if hasIndexBoundary {
-		tempIdx := c.declareInternalVariable(c.tempVar("rngctx"))
+		tempIdx := c.acquireTemp("rngctx")
 		c.emit(bytecode.OP_DUP)
 		c.emitStoreLocal(tempIdx)
 		c.indexContextVar = tempIdx
@@ -451,7 +451,7 @@ func (c *lowerer) compileVerbCall(n *ir.VerbCallExpr) error {
 		if err := c.compileNode(n.VerbExpr); err != nil {
 			return err
 		}
-		nameVar = c.declareInternalVariable(c.tempVar("verbcallname"))
+		nameVar = c.acquireTemp("verbcallname")
 		c.emitStoreLocal(nameVar)
 	}
 
@@ -523,7 +523,7 @@ func (c *lowerer) compileCatch(n *ir.CatchExpr) error {
 	// For the no-default case, we need a temp variable to receive the error
 	var errVarIdx int
 	if n.Default == nil {
-		errVarIdx = c.declareInternalVariable(c.tempVar("catch_err"))
+		errVarIdx = c.acquireTemp("catch_err")
 	}
 
 	codes, err := c.prepareExceptCodes(n, 0, n.IsAny, n.Codes)
@@ -738,7 +738,7 @@ func (c *lowerer) compileListRange(n *ir.ListRangeExpr) error {
 func (c *lowerer) compileMap(n *ir.MapExpr) error {
 	// Build map incrementally in a temp local via bytecode.OP_INDEX_SET.
 	// Toast's OP_MAP_CREATE / OP_MAP_INSERT are tick-free.
-	tmp := c.declareInternalVariable(c.tempVar("maplit"))
+	tmp := c.acquireTemp("maplit")
 	c.emit(bytecode.OP_MAKE_MAP)
 	c.emitByte(0)
 	c.emitStoreLocal(tmp)

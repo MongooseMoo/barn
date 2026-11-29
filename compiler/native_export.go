@@ -54,7 +54,7 @@ func (c *Compiler) ExportNativeFrame(frame task.VMFrameSnapshot, top bool) (task
 	case origin.Fork < 0:
 		return frame, 0, fmt.Errorf("program is not a fork body")
 	}
-	compiled, layout, _, lower, err := c.compileNativeVector(frame.Program.Source, languageVersion, vector, newBarnImportLayout())
+	compiled, layout, _, lower, err := c.compileNativeVector(frame.Program.Source, languageVersion, vector, true)
 	if err != nil {
 		return frame, 0, err
 	}

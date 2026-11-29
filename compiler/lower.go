@@ -1,6 +1,7 @@
 package compiler
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/MongooseMoo/barn/bytecode"
@@ -30,6 +31,8 @@ type lowerer struct {
 	loops                 []loopContext        // Loop context stack for break/continue
 	handlerDepth          int                  // Active handlers in the current activation
 	tempCount             int                  // Counter for unique temporary variable names
+	reuseTemps            bool                 // Free each construct's temporaries when it ends (see acquireTemp)
+	liveTemps             int                  // Temporaries held by unfinished constructs, when reuseTemps
 	propertyAssignDepth   int                  // Active property-assignment nesting depth for reusable temp slots
 	scatterDepth          int                  // Active scatter-assignment nesting depth for reusable temp slots
 	collectionAssignDepth int                  // Active index/range-assignment nesting depth for reusable temp slots
@@ -46,6 +49,30 @@ type lowerer struct {
 	// assigned: every later read of one finds it bound (MOO never unbinds a
 	// variable), so the read cannot raise E_VARNF. See compileCallArgs.
 	bound map[string]bool
+}
+
+// lowerProgram lowers program with a new lowerer. When the program does not
+// fit the 256 local slots with a temporary per construct, it is lowered again
+// with temporaries reused (acquireTemp): MOO puts no limit on how many
+// constructs a verb holds. Programs that fit keep their bytes. importing makes
+// each lowering observed by a new import layout.
+func lowerProgram(registry map[string]int, lines *statementLines, program *ir.Program, importing bool) (*lowerer, *bytecode.Program, error) {
+	lower, compiled, err := lowerOnce(registry, lines, program, importing, false)
+	if errors.Is(err, errTooManyLocals) || errors.Is(err, errTooManyTemporaries) {
+		lower, compiled, err = lowerOnce(registry, lines, program, importing, true)
+	}
+	return lower, compiled, err
+}
+
+func lowerOnce(registry map[string]int, lines *statementLines, program *ir.Program, importing, reuseTemps bool) (*lowerer, *bytecode.Program, error) {
+	lower := newLowerer(registry)
+	lower.lines = lines
+	lower.reuseTemps = reuseTemps
+	if importing {
+		lower.importLayout = newBarnImportLayout()
+	}
+	compiled, err := lower.compileProgram(program)
+	return lower, compiled, err
 }
 
 func newLowerer(registry map[string]int) *lowerer {
@@ -157,6 +184,9 @@ func (c *lowerer) compileNode(node ir.Node) error {
 	if c.importLayout != nil {
 		finish := c.importLayout.enter(c, node)
 		defer finish()
+	}
+	if c.reuseTemps {
+		defer func(live int) { c.liveTemps = live }(c.liveTemps)
 	}
 
 	// Track source line for runtime error reporting
