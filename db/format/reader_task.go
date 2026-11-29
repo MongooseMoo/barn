@@ -209,9 +209,11 @@ func (database *Database) readQueuedTaskActivation(r *bufio.Reader, task *Queued
 		return fmt.Errorf("read activation verb: %w", err)
 	}
 	task.Verb = verb
-	if _, err := readLine(r); err != nil {
+	verbname, err := readLine(r)
+	if err != nil {
 		return fmt.Errorf("read activation verb aliases: %w", err)
 	}
+	task.StoredVerb = verbname
 
 	return nil
 }

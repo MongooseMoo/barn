@@ -311,6 +311,7 @@ func (s *Runtime) CreateForkedTask(parent *task.State, forkInfo *types.ForkInfo)
 		Programmer: programmer,
 		Caller:     forkInfo.Caller,
 		Verb:       forkInfo.Verb,
+		StoredVerb: forkInfo.StoredVerb,
 		VerbLoc:    forkInfo.VerbLoc,
 		LineNumber: firstLine,
 	})

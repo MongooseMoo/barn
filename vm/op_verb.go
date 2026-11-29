@@ -328,6 +328,9 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 			VerbLoc:    defObjID,
 			Args:       args,
 			LineNumber: 0,
+			// queued_tasks() names the verb by its stored names, as Toast's
+			// activation verbname (execute.cc call_verb2: db_verb_names).
+			StoredVerbNames: verb.Names,
 		}
 		vm.Task.PushFrame(actFrame)
 	}
@@ -596,6 +599,8 @@ func (vm *VM) startPass(passArgs []types.Value, passList types.Value) error {
 			VerbLoc:    defObjID,
 			Args:       passArgs,
 			LineNumber: 0,
+			// The passed-to verb's stored names, as in executeCallVerb.
+			StoredVerbNames: verb.Names,
 		}
 		vm.Task.PushFrame(actFrame)
 	}

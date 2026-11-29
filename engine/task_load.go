@@ -188,6 +188,7 @@ func (s *Runtime) loadQueuedTask(saved *dbformat.QueuedTask) error {
 		Player:      saved.Player,
 		Caller:      saved.Player,
 		Verb:        saved.Verb,
+		StoredVerb:  saved.StoredVerb,
 		VerbLoc:     saved.VerbLoc,
 		Debug:       saved.Debug,
 	}
@@ -236,6 +237,7 @@ func (s *Runtime) loadQueuedTask(saved *dbformat.QueuedTask) error {
 		Programmer: saved.Programmer,
 		Caller:     saved.Player,
 		Verb:       saved.Verb,
+		StoredVerb: saved.StoredVerb,
 		VerbLoc:    saved.VerbLoc,
 		LineNumber: max(saved.FirstLine, 1),
 	})

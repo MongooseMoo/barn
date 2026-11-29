@@ -162,6 +162,7 @@ func (vm *VM) executeFork(wide, wideLocal bool) error {
 		Player:      playerObj,
 		Caller:      callerObj,
 		Verb:        verbStr,
+		StoredVerb:  storedVerbName(frame),
 		VerbLoc:     frame.VerbLoc,
 		Debug:       frame.VerbDebug,
 	}
