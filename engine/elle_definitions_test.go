@@ -41,6 +41,8 @@ var elleDefinitionScenarios = []elleDefinitionScenario{
 	{name: "dispatch-reparent", setup: `add_verb(#P,{#0,"rxd","probe"},{"this","none","none"}); set_verb_code(#P,"probe",{"return {};"}); add_verb(#Q,{#0,"rxd","probe"},{"this","none","none"}); set_verb_code(#Q,"probe",{"return {TOKEN};"}); chparent(#O,#P);`, read: `v=#O:probe();`, write: `chparent(#O,#Q);`, memo: true},
 	{name: "verb-index-shift", setup: `add_verb(#O,{#0,"rxd","first"},{"this","none","none"}); add_verb(#O,{#0,"rxd","second"},{"this","none","none"});`, read: `v=verb_info(#O,1)[3] == "second" ? {TOKEN} | {};`, write: `delete_verb(#O,1);`},
 	{name: "players", read: `v=#O in players() ? {TOKEN} | {};`, write: `set_player_flag(#O,1);`},
+	{name: "object-absent", setup: `recycle(#O);`, read: `v=valid(#O) ? {TOKEN} | {};`, write: `recreate(#O,#-1);`},
+	{name: "verb-index-missing", read: "v=`verb_info(#O,1)[3] ! E_VERBNF => \"\"'; v=v == \"probe\" ? {TOKEN} | {};", write: `add_verb(#O,{#0,"rxd","probe"},{"this","none","none"});`},
 }
 
 func elleDefinitionWorld(t *testing.T, store *dbstore.Store) {

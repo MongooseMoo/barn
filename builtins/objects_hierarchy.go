@@ -119,9 +119,6 @@ func authorizeParentChange(ctx *Execution, objID types.ObjID, parentIDs []types.
 // builtinChparent implements chparent(object, new_parent)
 // Changes object's parent (single inheritance)
 func builtinChparent(ctx *Execution, args []types.Value) types.Result {
-	if res, ok := beforeCoarse(ctx, "chparent"); !ok {
-		return res
-	}
 	store := ctx.Store
 
 	// ToastStunt's chparent takes exactly two arguments (function_info reports
@@ -164,6 +161,12 @@ func builtinChparent(ctx *Execution, args []types.Value) types.Result {
 	}
 	if errCode := authorizeParentChange(ctx, objVal.ID(), newParents); errCode != types.E_NONE {
 		return types.Err(errCode)
+	}
+
+	// The checks above read only the task's view, so a failing call never
+	// takes the commit gate (#1298). The recursion check reads the live store.
+	if res, ok := beforeCoarse(ctx, "chparent"); !ok {
+		return res
 	}
 
 	// Like chparents, check for recursion after validity and permission.
@@ -240,9 +243,6 @@ func changeParentsLive(ctx *Execution, objID types.ObjID, newParents []types.Obj
 // builtinChparents implements chparents(object, parents_list)
 // Changes object's parents (multiple inheritance)
 func builtinChparents(ctx *Execution, args []types.Value) types.Result {
-	if res, ok := beforeCoarse(ctx, "chparents"); !ok {
-		return res
-	}
 	store := ctx.Store
 
 	if len(args) != 2 {
@@ -288,6 +288,12 @@ func builtinChparents(ctx *Execution, args []types.Value) types.Result {
 
 	if errCode := authorizeParentChange(ctx, objID, newParents); errCode != types.E_NONE {
 		return types.Err(errCode)
+	}
+
+	// The checks above read only the task's view, so a failing call never
+	// takes the commit gate (#1298). The recursion check reads the live store.
+	if res, ok := beforeCoarse(ctx, "chparents"); !ok {
+		return res
 	}
 
 	for _, parentID := range newParents {
@@ -636,9 +642,6 @@ func builtinNextRecycledObject(ctx *Execution, args []types.Value) types.Result 
 }
 
 func builtinRecreate(ctx *Execution, args []types.Value) types.Result {
-	if res, ok := beforeCoarse(ctx, "recreate"); !ok {
-		return res
-	}
 	store := ctx.Store
 	session := ctx.Session
 	if session == nil {
@@ -668,6 +671,11 @@ func builtinRecreate(ctx *Execution, args []types.Value) types.Result {
 			return types.Err(types.E_TYPE)
 		}
 		owner = args[2].ID()
+	}
+	// The checks above use only the arguments and the task, so a failing call
+	// never takes the commit gate (#1298).
+	if res, ok := beforeCoarse(ctx, "recreate"); !ok {
+		return res
 	}
 	if err := store.Recreate(obj.ID(), parent, owner); err != nil {
 		return types.Err(types.E_INVARG)
