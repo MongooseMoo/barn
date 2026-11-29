@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/command"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/engine"
@@ -23,6 +24,7 @@ type InputProcessor struct {
 	runtime     *engine.Runtime
 	connManager *ConnectionManager
 	inputQueue  chan command.InputEvent
+	inputReady  chan struct{}
 	enqueueMu   sync.RWMutex
 	ctx         context.Context
 	cancel      context.CancelFunc
@@ -49,6 +51,7 @@ func NewInputProcessor(store *dbstore.Store, runtime *engine.Runtime) *InputProc
 		store:      store,
 		runtime:    runtime,
 		inputQueue: make(chan command.InputEvent, 256),
+		inputReady: make(chan struct{}, 1),
 		ctx:        ctx,
 		cancel:     cancel,
 		workers:    make(map[int64]*inputLane),
@@ -66,6 +69,7 @@ func (p *InputProcessor) Stop() {
 	// Serialize cancellation with enqueue so every accepted transport event
 	// either reaches its lane or has its Done closed here.
 	p.enqueueMu.Lock()
+	p.workersMu.Lock()
 	draining := true
 	for draining {
 		select {
@@ -75,6 +79,7 @@ func (p *InputProcessor) Stop() {
 			draining = false
 		}
 	}
+	p.workersMu.Unlock()
 	p.enqueueMu.Unlock()
 	p.wg.Wait()
 }
@@ -98,6 +103,10 @@ func (p *InputProcessor) EnqueueInput(evt command.InputEvent) {
 	}
 	select {
 	case p.inputQueue <- evt:
+		select {
+		case p.inputReady <- struct{}{}:
+		default:
+		}
 	case <-p.ctx.Done():
 		evt.Complete()
 	}
@@ -270,8 +279,8 @@ func (p *InputProcessor) run() {
 		select {
 		case <-p.ctx.Done():
 			return
-		case input := <-p.inputQueue:
-			p.dispatch(input)
+		case <-p.inputReady:
+			p.routePendingInputs()
 		case <-changed:
 			startBatch()
 		case <-timerC:
@@ -302,11 +311,7 @@ func (p *InputProcessor) processRuntimeTick() <-chan int {
 	// ready. Recheck the input queue before running another task so a busy
 	// runtime cannot repeatedly win that tie and starve socket input.
 	// Dispatching input must not suppress the background selection itself.
-	select {
-	case input := <-p.inputQueue:
-		p.dispatch(input)
-	default:
-	}
+	p.routePendingInputs()
 	// Start what can run now without joining it. A joined pass made every
 	// continuation whose external call had finished wait for the longest slice
 	// already running; each completion requests the next scan instead.
@@ -326,6 +331,24 @@ func (p *InputProcessor) processRuntimeTick() <-chan int {
 func (p *InputProcessor) dispatch(input command.InputEvent) {
 	p.workersMu.Lock()
 	defer p.workersMu.Unlock()
+	p.dispatchLocked(input)
+}
+
+func (p *InputProcessor) routePendingInputs() {
+	p.workersMu.Lock()
+	defer p.workersMu.Unlock()
+	p.routePendingInputsLocked()
+}
+
+// Keep the channel-to-lane transfer under the same lock as input dequeue so a
+// builtin always sees pending lines, including those still in the ingress queue.
+func (p *InputProcessor) routePendingInputsLocked() {
+	for pending := len(p.inputQueue); pending > 0; pending-- {
+		p.dispatchLocked(<-p.inputQueue)
+	}
+}
+
+func (p *InputProcessor) dispatchLocked(input command.InputEvent) {
 	if p.ctx.Err() != nil {
 		input.Complete()
 		return
@@ -337,11 +360,106 @@ func (p *InputProcessor) dispatch(input command.InputEvent) {
 		p.wg.Add(1)
 		go p.connectionWorker(input.ConnID, ch)
 	}
-	ch.queue = append(ch.queue, input)
+	if input.AtFront {
+		at := 0
+		for at < len(ch.queue) && !isPendingLine(ch.queue[at], input.Player, input.ConnID) {
+			at++
+		}
+		ch.queue = append(ch.queue, command.InputEvent{})
+		copy(ch.queue[at+1:], ch.queue[at:])
+		ch.queue[at] = input
+	} else {
+		ch.queue = append(ch.queue, input)
+	}
 	select {
 	case ch.ready <- struct{}{}:
 	default:
 	}
+}
+
+// ReadPendingInput consumes the first pending in-band line for this connection.
+func (p *InputProcessor) ReadPendingInput(player types.ObjID, connectionID int64) (string, bool) {
+	input, found := p.takePendingInput(player, connectionID)
+	if !found {
+		return "", false
+	}
+	input.Diagnostic.Dequeued()
+	input.Diagnostic.Classify("read_delivery")
+	input.Diagnostic.FinishInput("processed")
+	input.Complete()
+	return input.Line, true
+}
+
+func (p *InputProcessor) takePendingInput(player types.ObjID, connectionID int64) (command.InputEvent, bool) {
+	p.workersMu.Lock()
+	defer p.workersMu.Unlock()
+	p.routePendingInputsLocked()
+	lane := p.workers[connectionID]
+	if lane == nil {
+		return command.InputEvent{}, false
+	}
+	disableOOB := p.runtime.Session().ConnectionOptionTruthy(connectionID, "disable-oob")
+	for i, input := range lane.queue {
+		if !isPendingLine(input, player, connectionID) ||
+			(!disableOOB && (input.IsOutOfBand || strings.HasPrefix(input.Line, "#$#"))) {
+			continue
+		}
+		copy(lane.queue[i:], lane.queue[i+1:])
+		lane.queue[len(lane.queue)-1] = command.InputEvent{}
+		lane.queue = lane.queue[:len(lane.queue)-1]
+		if !disableOOB {
+			input.Line = unquoteInBandInput(input.Line)
+		}
+		return input, true
+	}
+	return command.InputEvent{}, false
+}
+
+// FlushPendingInput removes pending lines, including OOB, without consuming
+// connection lifecycle events. Their transport and force_input receipts still
+// complete exactly once.
+func (p *InputProcessor) FlushPendingInput(player types.ObjID, connectionID int64) []string {
+	if connectionID == 0 && player < 0 {
+		connectionID = int64(player)
+	}
+	inputs := p.drainPendingInputs(player, connectionID)
+	lines := make([]string, 0, len(inputs))
+	for _, input := range inputs {
+		lines = append(lines, input.Line)
+		input.Complete()
+	}
+	return lines
+}
+
+func (p *InputProcessor) drainPendingInputs(player types.ObjID, connectionID int64) []command.InputEvent {
+	p.workersMu.Lock()
+	defer p.workersMu.Unlock()
+	p.routePendingInputsLocked()
+	lane := p.workers[connectionID]
+	if lane == nil {
+		return nil
+	}
+	var drained []command.InputEvent
+	kept := lane.queue[:0]
+	disableOOB := p.runtime.Session().ConnectionOptionTruthy(connectionID, "disable-oob")
+	for _, input := range lane.queue {
+		if isPendingLine(input, player, connectionID) {
+			if !disableOOB {
+				input.Line = unquoteInBandInput(input.Line)
+			}
+			drained = append(drained, input)
+		} else {
+			kept = append(kept, input)
+		}
+	}
+	clear(lane.queue[len(kept):])
+	lane.queue = kept
+	return drained
+}
+
+func isPendingLine(input command.InputEvent, player types.ObjID, connectionID int64) bool {
+	return !input.IsDisconnect && !input.IsTimeout && input.UserHook == "" &&
+		(connectionID != 0 || input.Player == player)
 }
 
 func (p *InputProcessor) connectionWorker(connID int64, ch *inputLane) {
@@ -361,6 +479,7 @@ func (p *InputProcessor) connectionWorker(connID int64, ch *inputLane) {
 			return
 		}
 		p.workersMu.Lock()
+		p.routePendingInputsLocked()
 		if len(ch.queue) > 0 {
 			input := ch.queue[0]
 			ch.queue[0] = command.InputEvent{}
@@ -447,11 +566,7 @@ func (p *InputProcessor) processInput(input command.InputEvent) {
 			input.Diagnostic.Classify("held_input")
 			if flushed != nil && p.connManager != nil {
 				if conn := p.connManager.getConnectionByConnID(input.ConnID); conn != nil {
-					_ = conn.Send(">> Flushing the following pending input:")
-					for _, line := range flushed {
-						_ = conn.Send(">>     " + line)
-					}
-					_ = conn.Send(">> (Done flushing)")
+					builtins.ReportFlushedInput(flushed, conn.Send)
 				}
 			}
 			return
@@ -557,6 +672,7 @@ func (p *InputProcessor) ForceInput(player types.ObjID, line string, atFront boo
 		ConnID:      connID,
 		Player:      player,
 		Line:        line,
+		AtFront:     atFront,
 		OnProcessed: onProcessed,
 	})
 }
@@ -712,6 +828,7 @@ func (p *InputProcessor) dispatchLoginCommand(conn *Connection, line string) {
 	onStart := func(taskID int64) {
 		loginTaskID = taskID
 		conn.SetLoginTaskID(taskID)
+		conn.SetLastInputTaskID(taskID)
 	}
 	onComplete := func(result types.Result) {
 		if conn.GetLoginTaskID() == loginTaskID {
@@ -873,7 +990,7 @@ func (p *InputProcessor) executeAfterVerbMissIntrinsic(conn *Connection, player 
 				if outputSuffix != "" {
 					_ = conn.Send(outputSuffix)
 				}
-			}, func(id int64) { p.runtime.BindCommandDiagnostic(id, cmd.Diagnostic) })
+			}, p.commandTaskStarted(conn, cmd.Diagnostic))
 		} else if outputSuffix != "" {
 			_ = conn.Send(outputSuffix)
 		}

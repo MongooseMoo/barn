@@ -132,6 +132,7 @@ type State struct {
 	resultPending    bool // terminal callback taken, not yet run; Done waits (CloseDoneIfSettled)
 	scheduleChanged  chan<- struct{}
 	executionActive  bool // runtime-owned physical execution lease
+	readHandoff      chan struct{}
 	admissionPending bool // selected by one dispatcher, not yet executing
 	pendingInput     int  // injected events that have not finished their first slice
 	waitingForInput  bool // only a zero-delay continuation observes this fence
@@ -219,6 +220,20 @@ func (t *State) ReadingOrder(player types.ObjID) (queueSeq, id int64, ok bool) {
 		return 0, 0, false
 	}
 	return t.QueueSeq, t.ID, true
+}
+
+// ReadHandoff notifies an input worker when the reader has published its VM.
+// A reader that has already handed off needs no reservation.
+func (t *State) ReadHandoff(player types.ObjID) <-chan struct{} {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	if !t.executionActive || t.Status != TaskSuspended || t.ReadingPlayer != player {
+		return nil
+	}
+	if t.readHandoff == nil {
+		t.readHandoff = make(chan struct{})
+	}
+	return t.readHandoff
 }
 
 // SetOnComplete installs the callback invoked when the task terminates.
@@ -486,6 +501,10 @@ func (t *State) SetExecutionActive(active bool) {
 		if t.Status != TaskSuspended {
 			t.IsExecSuspended = false
 			t.IsHTTPReadSuspended = false
+		}
+		if t.readHandoff != nil {
+			close(t.readHandoff)
+			t.readHandoff = nil
 		}
 		t.readier = nil
 		t.notifyScheduleLocked()
@@ -1143,9 +1162,10 @@ func (t *State) ResumeAtRow(version uint64, value types.Value, readier *State, s
 func (t *State) ResumeAndClaim(value types.Value) bool {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
-	if t.Status != TaskSuspended || t.IsExecSuspended {
+	if t.Status != TaskSuspended || t.IsExecSuspended || t.executionActive {
 		return false
 	}
+	t.ReadingPlayer = types.ObjNothing
 	t.setStateLocked(TaskRunning)
 	t.WakeValue = value
 	t.IsHTTPReadSuspended = false

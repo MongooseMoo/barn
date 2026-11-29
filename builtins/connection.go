@@ -15,14 +15,6 @@ import (
 )
 
 func builtinRead(ctx *Execution, args []types.Value) types.Result {
-	if len(args) == 0 {
-		if t := ctx.Task; t != nil && (t.Kind == task.TaskForked || t.IsForked || t.ForkInfo != nil) {
-			return types.Ok(types.NewErr(types.E_PERM))
-		}
-	}
-
-	// Omitted read() targets the connected player; explicit-target authority is
-	// still checked against the effective programmer below.
 	player := ctx.Player
 	if len(args) >= 1 {
 		if !isObjectRef(args[0]) {
@@ -35,44 +27,50 @@ func builtinRead(ctx *Execution, args []types.Value) types.Result {
 				return types.Err(types.E_PERM)
 			}
 		}
+	} else if !ctx.IsWizard || ctx.Task == nil {
+		return types.Err(types.E_PERM)
 	}
-
-	// Check player is connected
-	cm := hostOf(ctx).ConnManager
-	if cm == nil {
-		return types.Err(types.E_INVARG)
+	conn := resolveConnection(ctx, player)
+	if len(args) == 0 {
+		inputConn, ok := conn.(lastInputTaskConnection)
+		if !ok || inputConn.LastInputTaskID() != ctx.Task.ID {
+			return types.Err(types.E_PERM)
+		}
 	}
-	conn := cm.GetConnection(player)
 	if conn == nil {
 		return types.Err(types.E_INVARG)
 	}
-	if ctx.Session.HasPendingHTTPRead(player) || ctx.Session.heldInputEnabled(conn.ConnectionID()) {
+
+	nonblocking := len(args) == 2 && args[1].Truthy()
+	t := ctx.Task
+	mgr := taskManagerOf(ctx)
+	if !nonblocking && (t == nil || mgr == nil) {
 		return types.Err(types.E_INVARG)
 	}
-
-	// Non-blocking mode: second arg truthy returns immediately when no input
-	// is queued. Permission and connection checks still happen first.
-	if len(args) == 2 && args[1].Truthy() {
+	// Consuming input or registering a reader cannot be replayed on a retry.
+	if !beginIrreversible(ctx, "read") {
+		return abortedAttempt()
+	}
+	if ctx.Context != nil {
+		ctx.IrreversibleSideEffect = true
+	}
+	if nonblocking {
+		if line, ok := ctx.Session.takeHeldCommand(player); ok {
+			return types.Ok(types.NewStr(line))
+		}
+		if queue, ok := hostOf(ctx).InputForcer.(pendingInputQueue); ok {
+			if line, found := queue.ReadPendingInput(player, conn.ConnectionID()); found {
+				return types.Ok(types.NewStr(line))
+			}
+		}
 		return types.Ok(types.NewInt(0))
 	}
 
-	// Suspend the task to wait for input
-	if ctx.Task == nil {
+	if mgr.FindReadingTaskState(player) != nil ||
+		ctx.Session.HasPendingHTTPRead(player) || ctx.Session.heldInputEnabled(conn.ConnectionID()) {
 		return types.Err(types.E_INVARG)
 	}
-	t := ctx.Task
-	if t == nil {
-		return types.Err(types.E_INVARG)
-	}
-
-	// Mark this task as reading from the player
 	t.SetReadingPlayer(player)
-
-	// Suspend indefinitely — will be resumed when input arrives
-	mgr := taskManagerOf(ctx)
-	if mgr == nil {
-		return types.Err(types.E_INVARG)
-	}
 	t.SuspendSeconds(-1)
 
 	return types.Suspend(-1)
@@ -85,6 +83,26 @@ func builtinFlushInput(ctx *Execution, args []types.Value) types.Result {
 	target := args[0]
 	if !ctx.IsWizard && target.ID() != ctx.Programmer {
 		return types.Err(types.E_PERM)
+	}
+	player := target.ID()
+	conn := resolveConnection(ctx, player)
+	var connectionID int64
+	if conn != nil {
+		connectionID = conn.ConnectionID()
+	}
+	lines := ctx.Session.flushHeldCommands(player)
+	if queue, ok := hostOf(ctx).InputForcer.(pendingInputQueue); ok {
+		lines = append(lines, queue.FlushPendingInput(player, connectionID)...)
+	}
+	if conn != nil && len(args) == 2 && args[1].Truthy() {
+		ReportFlushedInput(lines, func(line string) error {
+			note := task.PendingNotification{Player: player, Message: line, CommandDiagnostic: ctx.CommandDiagnostic}
+			if readTxn(ctx).IsDirect() {
+				return conn.SendNotification(note)
+			}
+			enqueuePendingEffect(ctx, task.PendingEffect{Kind: task.PendingEffectNotification, Notification: note})
+			return nil
+		})
 	}
 	return types.Ok(types.NewInt(0))
 }
@@ -473,7 +491,7 @@ func connectionDescriptors() []Descriptor {
 		function("open_network_connection", builtinOpenNetworkConnection, 2, 3, 2, 0, 10).withEffect(Irreversible).withCapability(config.Network),
 		function("flush_input", builtinFlushInput, 1, 2, 1, -1).withEffect(Irreversible),
 		function("force_input", builtinForceInput, 2, 3, 1, 2, -1).withEffect(Irreversible),
-		function("read", builtinRead, 0, 2, 1, -1),
+		function("read", builtinRead, 0, 2, 1, -1).withEffect(ImplementationOwned),
 		function("buffered_output_length", builtinBufferedOutputLength, 0, 1, 1),
 		function("output_delimiters", builtinOutputDelimiters, 1, 1, 1),
 	}

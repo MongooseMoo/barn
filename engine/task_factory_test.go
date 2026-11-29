@@ -69,6 +69,39 @@ func TestResumeReadingTaskClaimsBeforeSynchronousDispatch(t *testing.T) {
 	}
 }
 
+func TestResumeReadingTaskWaitsForPhysicalHandoff(t *testing.T) {
+	s := NewRuntime(dbstore.NewStore())
+	defer s.Stop()
+	program := compileTestProgram(t, s.registry, "return 1;")
+	reading := NewTaskFull(6002, 7, program, 1000, 1)
+	s.taskManager.RegisterTask(reading)
+	defer s.taskManager.RemoveTask(reading.ID)
+	if !s.acquireTaskExecution(reading) {
+		t.Fatal("failed to acquire the reader's original execution lease")
+	}
+	reading.SetReadingPlayer(7)
+	reading.SuspendIndefinite()
+
+	entered := make(chan struct{}, 1)
+	s.lifecycle.ExecutionStartObserver = func() { entered <- struct{}{} }
+	resumed := make(chan bool, 1)
+	go func() { resumed <- s.ResumeReadingTask(7, "received input") }()
+	select {
+	case <-entered:
+		t.Error("input started a second slice before the reader handed off")
+	case <-time.After(100 * time.Millisecond):
+	}
+	s.releaseTaskExecution(reading.ID)
+	select {
+	case ok := <-resumed:
+		if !ok {
+			t.Error("input was lost instead of resuming the handed-off reader")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("input did not resume the reader after handoff")
+	}
+}
+
 func TestConfigureVMStackLimitReadsLiveServerOption(t *testing.T) {
 	store := dbstore.NewStore()
 	system := dbstore.NewObjectBuilder(0)
