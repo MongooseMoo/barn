@@ -317,7 +317,7 @@ func (w *Writer) writeVerbCodeSections() error {
 					return err
 				}
 				for _, line := range view.Code {
-					if err := w.writeString(line); err != nil {
+					if err := w.writeSourceLine(line); err != nil {
 						return err
 					}
 				}
