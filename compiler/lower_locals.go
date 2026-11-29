@@ -80,6 +80,19 @@ func (c *lowerer) declareInternalVariable(name string) int {
 }
 
 // tempVar generates a unique temporary variable name
+// indexContextSlot opens an index-boundary context (an index or range with ^
+// or $) and returns its slot. A context's collection is read only while its
+// index expression is compiled, so contexts open at the same nesting depth
+// share one slot, and a verb with many such indexes stays within the local
+// limit as it does in Toast, which keeps the collection on its stack.
+// closeIndexContext ends it.
+func (c *lowerer) indexContextSlot() int {
+	c.indexContextDepth++
+	return c.declareInternalVariable(fmt.Sprintf("__idxctx_depth_%d__", c.indexContextDepth))
+}
+
+func (c *lowerer) closeIndexContext() { c.indexContextDepth-- }
+
 func (c *lowerer) tempVar(prefix string) string {
 	c.tempCount++
 	return fmt.Sprintf("__%s_%d__", prefix, c.tempCount)

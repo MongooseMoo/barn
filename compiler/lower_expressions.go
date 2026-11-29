@@ -293,7 +293,8 @@ func (c *lowerer) compileIndex(n *ir.IndexExpr) error {
 	oldContextVar := c.indexContextVar
 	oldBoundaryContext := c.indexBoundaryContext
 	if hasIndexBoundary {
-		tempIdx := c.declareInternalVariable(c.tempVar("idxctx"))
+		tempIdx := c.indexContextSlot()
+		defer c.closeIndexContext()
 		c.emit(bytecode.OP_DUP)
 		c.emitStoreLocal(tempIdx)
 		c.indexContextVar = tempIdx
@@ -387,7 +388,8 @@ func (c *lowerer) compileRange(n *ir.RangeExpr) error {
 	oldContextVar := c.indexContextVar
 	oldBoundaryContext := c.indexBoundaryContext
 	if hasIndexBoundary {
-		tempIdx := c.declareInternalVariable(c.tempVar("rngctx"))
+		tempIdx := c.indexContextSlot()
+		defer c.closeIndexContext()
 		c.emit(bytecode.OP_DUP)
 		c.emitStoreLocal(tempIdx)
 		c.indexContextVar = tempIdx
