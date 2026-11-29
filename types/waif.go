@@ -150,6 +150,11 @@ type WaifIdentity struct {
 // String returns the canonical hexadecimal serialization of an identity.
 func (identity WaifIdentity) String() string { return hex.EncodeToString(identity.swiss[:]) }
 
+// AppendHex appends the String form of identity to dst.
+func (identity WaifIdentity) AppendHex(dst []byte) []byte {
+	return hex.AppendEncode(dst, identity.swiss[:])
+}
+
 // ParseWaifIdentity parses the canonical hexadecimal serialization of a WAIF
 // identity.
 func ParseWaifIdentity(encoded string) (WaifIdentity, error) {

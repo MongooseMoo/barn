@@ -7,6 +7,7 @@ import (
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -31,11 +32,17 @@ const (
 
 // Writer handles serialization of MOO databases to v17 format
 type Writer struct {
-	w                 *bufio.Writer
-	snapshot          store.Snapshot
-	waifIndex         map[types.WaifIdentity]int
-	waifIdentities    []types.WaifIdentity
-	nextWaifID        int
+	w              *bufio.Writer
+	snapshot       store.Snapshot
+	waifIndex      map[types.WaifIdentity]int
+	waifIdentities []types.WaifIdentity
+	nextWaifID     int
+	// waifPropKeys caches, per WAIF class, the keys of the class's
+	// ":"-prefixed property names in class order.
+	waifPropKeys map[types.ObjID][]string
+	// pairScratch holds the pairs of the maps being written; a nested map
+	// appends after its parent's pairs and truncates back when done.
+	pairScratch       [][2]types.Value
 	queuedTasks       []task.Snapshot
 	suspendedTasks    []task.Snapshot
 	interruptedTasks  []task.Snapshot
@@ -70,7 +77,7 @@ func (w *Writer) WriteDatabase() error {
 	}
 
 	// 3. Pending finalizations (anonymous objects awaiting GC)
-	if err := w.writeString(fmt.Sprintf("%d values pending finalization", len(w.snapshot.PendingFinalizations))); err != nil {
+	if err := w.writeIntLine("", int64(len(w.snapshot.PendingFinalizations)), " values pending finalization"); err != nil {
 		return fmt.Errorf("write pending: %w", err)
 	}
 	for i, val := range w.snapshot.PendingFinalizations {
@@ -137,11 +144,28 @@ func (w *Writer) writeInt64(i int64) error {
 	return err
 }
 
-// writeIntRaw writes an integer without newline
+// writeIntLine writes prefix, n in decimal, and suffix as one line, such as
+// "# 12 recycled" or "#12:3".
+func (w *Writer) writeIntLine(prefix string, n int64, suffix string) error {
+	buf := append(w.w.AvailableBuffer(), prefix...)
+	buf = strconv.AppendInt(buf, n, 10)
+	buf = append(buf, suffix...)
+	buf = append(buf, '\n')
+	_, err := w.w.Write(buf)
+	return err
+}
+
 // writeFloat writes a float with %.19g format followed by newline
 // This matches ToastStunt's DBL_DIG + 4 = 19 significant digits
 func (w *Writer) writeFloat(f float64) error {
-	_, err := fmt.Fprintf(w.w, "%.19g\n", f)
+	if math.IsInf(f, 0) || math.IsNaN(f) {
+		// fmt writes +Inf without the sign strconv gives it.
+		_, err := fmt.Fprintf(w.w, "%.19g\n", f)
+		return err
+	}
+	buf := strconv.AppendFloat(w.w.AvailableBuffer(), f, 'g', 19, 64)
+	buf = append(buf, '\n')
+	_, err := w.w.Write(buf)
 	return err
 }
 
@@ -278,7 +302,16 @@ func (w *Writer) writeListContents(l types.Value) error {
 
 // writeMapContents writes map contents without type tag (count + key/value pairs)
 func (w *Writer) writeMapContents(m types.Value) error {
-	pairs := m.Pairs()
+	// AppendPairs gives Pairs' order without caching a lookup tree on the
+	// live map. A nested map's pairs land after these; if that reallocates
+	// the scratch, this slice keeps the old backing array, still intact.
+	start := len(w.pairScratch)
+	w.pairScratch = m.AppendPairs(w.pairScratch)
+	pairs := w.pairScratch[start:]
+	defer func() {
+		clear(w.pairScratch[start:])
+		w.pairScratch = w.pairScratch[:start]
+	}()
 	if err := w.writeInt(len(pairs)); err != nil {
 		return err
 	}
@@ -303,7 +336,7 @@ func (w *Writer) writeWaif(waif types.Value) error {
 	// the key, so restored views of the same waif also share one definition.
 	identity := waif.WaifIdentity()
 	if idx, ok := w.waifIndex[identity]; ok {
-		if err := w.writeString(fmt.Sprintf("r %d", idx)); err != nil {
+		if err := w.writeIntLine("r ", int64(idx), ""); err != nil {
 			return err
 		}
 		return w.writeString(".")
@@ -318,7 +351,7 @@ func (w *Writer) writeWaif(waif types.Value) error {
 
 	// Keep Toast's definition format byte-for-byte portable. Durable identities
 	// are stored in the optional Barn sidecar by checkpoint.go.
-	if err := w.writeString(fmt.Sprintf("c %d", idx)); err != nil {
+	if err := w.writeIntLine("c ", int64(idx), ""); err != nil {
 		return err
 	}
 	classID := waif.Class()
@@ -334,23 +367,14 @@ func (w *Writer) writeWaif(waif types.Value) error {
 		return err
 	}
 
-	// Build WAIF propdef list from the class object's ":" prefixed properties.
-	var waifPropNames []string
-	if classObj != nil {
-		for _, name := range w.snapshot.PropertyNames[classObj.ID] {
-			if len(name) > 0 && name[0] == ':' {
-				waifPropNames = append(waifPropNames, name)
-			}
-		}
-	}
-
-	if err := w.writeInt(len(waifPropNames)); err != nil {
+	waifPropKeys := w.waifClassPropKeys(classObj)
+	if err := w.writeInt(len(waifPropKeys)); err != nil {
 		return err
 	}
 
 	// Write non-clear properties as index→value pairs in class propdef order.
-	for idx, classPropName := range waifPropNames {
-		val, ok := waif.GetProperty(store.PropertyNameKey(classPropName[1:]))
+	for idx, key := range waifPropKeys {
+		val, ok := waif.GetProperty(key)
 		if !ok {
 			continue
 		}
@@ -368,4 +392,27 @@ func (w *Writer) writeWaif(waif types.Value) error {
 	}
 	// End marker
 	return w.writeString(".")
+}
+
+// waifClassPropKeys returns the WAIF property keys of class: the property key
+// of each ":"-prefixed name in the class's property order, without the ":".
+// It is computed once per class per writer.
+func (w *Writer) waifClassPropKeys(class *store.SnapshotObject) []string {
+	if class == nil {
+		return nil
+	}
+	if keys, ok := w.waifPropKeys[class.ID]; ok {
+		return keys
+	}
+	var keys []string
+	for _, name := range w.snapshot.PropertyNames[class.ID] {
+		if len(name) > 0 && name[0] == ':' {
+			keys = append(keys, store.PropertyNameKey(name[1:]))
+		}
+	}
+	if w.waifPropKeys == nil {
+		w.waifPropKeys = make(map[types.ObjID][]string)
+	}
+	w.waifPropKeys[class.ID] = keys
+	return keys
 }
