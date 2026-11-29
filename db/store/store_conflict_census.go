@@ -90,6 +90,8 @@ const (
 	// because some property slot's presence or clear flag, or some ancestry,
 	// changed anywhere in the store.
 	ConflictPropertyMemoShape
+	// ConflictPlayers is a stale read of the numbered player set.
+	ConflictPlayers
 )
 
 var conflictKindNames = [...]string{
@@ -108,6 +110,7 @@ var conflictKindNames = [...]string{
 	ConflictExternal:      "external",
 
 	ConflictPropertyMemoShape: "property-memo-shape",
+	ConflictPlayers:           "players",
 }
 
 func (k ConflictKind) String() string {

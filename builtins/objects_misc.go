@@ -70,7 +70,7 @@ func builtinRenumber(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	// Renumber the object
-	err := store.Renumber(oldID, newID)
+	err := tx.RenumberLiveObject(oldID, newID)
 	if err != nil {
 		return types.Err(types.E_INVARG)
 	}

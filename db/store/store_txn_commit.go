@@ -167,6 +167,7 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 	}
 
 	next.scalarReads = scalarReads
+	next.readPlayers = tx.readPlayers
 	next.relationshipReads = relationshipReads
 	next.propertyReads = propertyReads
 	next.propertyScans = propertyScans

@@ -211,6 +211,8 @@ type Store struct {
 	// ids allocates object ids and keeps recycled ones (idAllocator).
 	ids   idAllocator
 	clock atomic.Uint64
+	// playersChangeTS is the most recent numbered player membership change.
+	playersChangeTS atomic.Uint64
 	// history holds superseded object images (historyIndex).
 	history historyIndex
 	// waifs versions WAIF images (waifVersions).
@@ -415,7 +417,10 @@ func (s *Store) slotFor(id types.ObjID) *objectSlot {
 // Callers hold store.mu.Lock, or store.mu.RLock plus commitMu (a shared-lock
 // commit).
 func (s *Store) publishLocked(id types.ObjID, obj *Object) {
-	s.slotFor(id).ptr.Store(obj)
+	old := s.slotFor(id).ptr.Swap(obj)
+	if isPlayerImage(old) != isPlayerImage(obj) {
+		s.playersChangeTS.Store(objectVersion(obj))
+	}
 }
 
 func (s *Store) bumpClock() uint64 {

@@ -69,6 +69,13 @@ func (s *Store) NextID() types.ObjID {
 // Recycle marks an object as recycled.
 // Returns error if object doesn't exist or is already recycled.
 func (s *Store) Recycle(id types.ObjID) error {
+	return s.DirectTxn().RecycleLiveObject(id)
+}
+
+// RecycleLiveObject applies the coarse recycle path and preserves a prior
+// player-set read across this transaction's own membership change.
+func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
+	s := tx.store
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -172,6 +179,10 @@ func (s *Store) Recycle(id types.ObjID) error {
 	}
 
 	// Mark as recycled and invalid
+	if !obj.anonymous && isPlayerImage(obj) {
+		tx.adoptPlayerSetChange(ts)
+		s.playersChangeTS.Store(ts)
+	}
 	obj.recycled = true
 	obj.flags = obj.flags.Set(FlagRecycled | FlagInvalid)
 	stampObjectAll(obj, ts)
@@ -261,17 +272,55 @@ func (s *Store) All() []ObjectView {
 
 // Players returns all objects with the player flag set.
 func (s *Store) Players() []types.ObjID {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	return s.DirectTxn().Players()
+}
+
+func isPlayerImage(obj *Object) bool {
+	return obj != nil && !obj.recycled && obj.flags.Has(FlagUser)
+}
+
+// Players reads numbered player membership from the transaction's view.
+func (tx *StoreTxn) Players() []types.ObjID {
+	s := tx.store
+	if !tx.locked {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+	}
+	if tx.direct {
+		// A direct read has no fixed timestamp, so wait for any shared-lock
+		// publication to finish before scanning the current images.
+		s.commitMu.Lock()
+		defer s.commitMu.Unlock()
+	}
+	if !tx.live() {
+		tx.readPlayers = true
+	}
 
 	result := []types.ObjID{}
-	s.dir.forEach(func(_ types.ObjID, slot *objectSlot) bool {
-		obj := slot.ptr.Load()
-		if obj != nil && !obj.recycled && obj.flags.Has(FlagUser) {
-			result = append(result, obj.id)
+	s.dir.forEach(func(id types.ObjID, slot *objectSlot) bool {
+		if tx.createdObjects[id] != nil {
+			return true
+		}
+		obj, cached := tx.objects[id]
+		if !cached {
+			obj = slot.ptr.Load()
+			if !tx.live() && (obj == nil || objectVersion(obj) > tx.readTS) {
+				obj = tx.objectLocked(id)
+			}
+		}
+		if isPlayerImage(obj) {
+			result = append(result, id)
 		}
 		return true
 	})
+	for id := range tx.createdObjects {
+		if isPlayerImage(tx.objects[id]) {
+			result = append(result, id)
+		}
+	}
+	if len(tx.createdObjects) > 0 {
+		slices.Sort(result)
+	}
 	return result
 }
 
@@ -319,6 +368,13 @@ func (s *Store) LowestFreeID() types.ObjID {
 // Renumber moves an object from oldID to newID, updating all references.
 // Returns an error if the object doesn't exist or newID is taken.
 func (s *Store) Renumber(oldID, newID types.ObjID) error {
+	return s.DirectTxn().RenumberLiveObject(oldID, newID)
+}
+
+// RenumberLiveObject applies the coarse renumber path and preserves a prior
+// player-set read across this transaction's own membership change.
+func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
+	s := tx.store
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -364,6 +420,9 @@ func (s *Store) Renumber(oldID, newID types.ObjID) error {
 	stampObjectAll(renumbered, ts)
 
 	// Move in store
+	if isPlayerImage(obj) {
+		tx.adoptPlayerSetChange(ts)
+	}
 	s.publishLocked(oldID, tombstone)
 	s.publishLocked(newID, renumbered)
 	s.refreshDirectRefs(oldID)
