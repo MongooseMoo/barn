@@ -29,6 +29,12 @@ type Program struct {
 	// line of its `except`, where a caught error lands (line coverage). Sorted
 	// by StartIP. The compiler fills it when it numbers lines Toast's way.
 	HandlerLines []LineEntry
+	// ContinueTargets lists the instructions a `continue` jumps to that carry
+	// a line Toast runs only when the body falls through: a collection loop's
+	// increment, on its `endfor` line. Toast's continue goes straight to the
+	// loop header, so line coverage does not record the target for that
+	// arrival. The compiler fills it when it numbers lines Toast's way.
+	ContinueTargets []int
 	// BuiltinPropertyConstants[i] reports whether Constants[i] is a string that
 	// names a built-in property (IsBuiltinPropertyName), so a property read
 	// with a static name need not classify it again. The compiler fills it;
@@ -233,6 +239,16 @@ func (p *Program) LineForIP(ip int) int {
 		}
 	}
 	return 0
+}
+
+// IsContinueTarget reports whether ip is in ContinueTargets.
+func (p *Program) IsContinueTarget(ip int) bool {
+	for _, target := range p.ContinueTargets {
+		if target == ip {
+			return true
+		}
+	}
+	return false
 }
 
 // HandlerLine returns the `except` line of the arm whose first instruction is
@@ -443,6 +459,13 @@ func (p *Program) extractForkBody(bodyIP, bodyLen int) *Program {
 		}
 	}
 
+	var continueTargets []int
+	for _, target := range p.ContinueTargets {
+		if target >= bodyIP && target < bodyEnd {
+			continueTargets = append(continueTargets, target-bodyIP)
+		}
+	}
+
 	var handlerLines []LineEntry
 	for _, entry := range p.HandlerLines {
 		if entry.StartIP >= bodyIP && entry.StartIP < bodyEnd {
@@ -458,16 +481,17 @@ func (p *Program) extractForkBody(bodyIP, bodyLen int) *Program {
 		origin.Fork = p.Origin.Fork + local
 	}
 	return &Program{
-		Origin:        origin,
-		Code:          code,
-		Constants:     p.Constants, // Share constants
-		VarNames:      p.VarNames,  // Share variable names
-		LineInfo:      lineInfo,
-		HandlerLines:  handlerLines,
-		NumLocals:     p.NumLocals, // Same local count (inherit all vars)
-		Source:        p.Source,
-		BuiltinSlots:  p.BuiltinSlots,
-		BuiltinLayout: p.BuiltinLayout,
+		Origin:          origin,
+		Code:            code,
+		Constants:       p.Constants, // Share constants
+		VarNames:        p.VarNames,  // Share variable names
+		LineInfo:        lineInfo,
+		HandlerLines:    handlerLines,
+		ContinueTargets: continueTargets,
+		NumLocals:       p.NumLocals, // Same local count (inherit all vars)
+		Source:          p.Source,
+		BuiltinSlots:    p.BuiltinSlots,
+		BuiltinLayout:   p.BuiltinLayout,
 		// Same constants, same classification and the same call-site slots.
 		BuiltinPropertyConstants: p.BuiltinPropertyConstants,
 		CallSites:                p.CallSites,

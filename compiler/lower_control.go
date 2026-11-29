@@ -82,8 +82,11 @@ func (c *lowerer) compileIf(n *ir.IfStmt) error {
 	// Jump to the semantic else branch if false.
 	elseJump := c.emitJump(bytecode.OP_JUMP_IF_FALSE)
 
-	// Compile then branch
-	if err := c.compileBlock(n.Body); err != nil {
+	// Compile then branch. When the arm ends in a loop, the POP of the loop's
+	// result is the arm's last instruction and carries the arm's last line,
+	// where Toast puts the jump that ends the arm; with no `else` Barn has no
+	// such jump.
+	if err := c.compileBlockEndingOn(n.Body, c.armEndLine(n)); err != nil {
 		return err
 	}
 
@@ -325,6 +328,9 @@ func (c *lowerer) compileCollectionLoop(n *ir.CollectionLoopStmt) error {
 	// continue in a for-list should increment before re-checking condition
 	for _, offset := range c.currentLoop().ContinueJumps {
 		c.patchWide(offset, c.currentOffset())
+	}
+	if c.lines != nil && len(c.currentLoop().ContinueJumps) != 0 {
+		c.program.ContinueTargets = append(c.program.ContinueTargets, c.currentOffset())
 	}
 
 	c.markClosing(n)
@@ -638,15 +644,41 @@ func (c *lowerer) markClosing(n ir.Stmt) {
 }
 
 func (c *lowerer) compileBlock(stmts []ir.Stmt) error {
-	for _, stmt := range stmts {
+	return c.compileBlockEndingOn(stmts, 0)
+}
+
+// compileBlockEndingOn compiles stmts as compileBlock does and, when line is
+// set and the last statement is a loop, gives the POP of its result line
+// (markLine, so the fingerprint is unchanged).
+func (c *lowerer) compileBlockEndingOn(stmts []ir.Stmt, line int) error {
+	last := len(stmts) - 1
+	for last >= 0 {
+		if _, empty := stmts[last].(*ir.EmptyStmt); !empty {
+			break
+		}
+		last--
+	}
+	for index, stmt := range stmts {
 		if err := c.compileNode(stmt); err != nil {
 			return err
 		}
 		// Loop statements push their result value onto the stack.
 		// In block context (if/try/loop bodies), discard it to keep the stack clean.
 		if isLoopStmt(stmt) {
+			if index == last {
+				c.markLine(line)
+			}
 			c.emit(bytecode.OP_POP)
 		}
 	}
 	return nil
+}
+
+// armEndLine is the last line of n's first arm, or 0 when lines are
+// numbered by source position.
+func (c *lowerer) armEndLine(n *ir.IfStmt) int {
+	if c.lines == nil {
+		return 0
+	}
+	return c.lines.armEnd[n]
 }

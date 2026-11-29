@@ -222,30 +222,34 @@ func (vm *VM) recycleFrame(f *StackFrame) {
 
 // StackFrame represents a call frame
 type StackFrame struct {
-	Program            *bytecode.Program    // Bytecode program
-	IP                 int                  // Instruction pointer
-	BasePointer        int                  // Stack base for this frame
-	Locals             []types.Value        // Local variables
-	CommandEnvironment [6]types.Value       // Inherited values absent from source locals
-	This               types.ObjID          // Current object
-	ThisValue          types.Value          // Actual non-object receiver for anonymous/waif/primitive calls; None for objects
-	Player             types.ObjID          // Player context
-	Verb               string               // Verb name as invoked (the `verb` variable; used by callers()/task_stack())
-	StoredVerb         string               // Verb's stored name spec incl. wildcards (e.g. "eval*-d"); used by printed tracebacks
-	StoredVerbNames    []string             // Lazy live-frame form; verb name slices are immutable under copy-on-write storage
-	CodeInstall        *types.CodeInstall   // The code write this frame's verb code came from, for line coverage; nil when restored from source
-	CoverageNames      []string             // The verb's names for line coverage where StoredVerbNames is not kept (fork bodies, server hooks)
-	Caller             types.ObjID          // Calling object
-	VerbLoc            types.ObjID          // Object where the current verb is defined (for pass())
-	Args               []types.Value        // Original args passed to this verb
-	LoopStack          []bytecode.LoopState // Nested loop state
-	ExceptStack        []bytecode.Handler   // Exception handlers
-	PendingReasons     []pendingReason      // Owner-scoped unwind reasons, outermost first
-	VerbDebug          bool                 // Verb's 'd' flag: when false, runtime errors are pushed as values instead of raising exceptions
-	DiscardReturn      bool                 // Caller consumes this verb only for side effects
-	ReturnLocal        int                  // One-based caller local receiving a WAIF setter result
-	BuiltinCaller      string
-	BuiltinPC          int
+	Program            *bytecode.Program  // Bytecode program
+	IP                 int                // Instruction pointer
+	BasePointer        int                // Stack base for this frame
+	Locals             []types.Value      // Local variables
+	CommandEnvironment [6]types.Value     // Inherited values absent from source locals
+	This               types.ObjID        // Current object
+	ThisValue          types.Value        // Actual non-object receiver for anonymous/waif/primitive calls; None for objects
+	Player             types.ObjID        // Player context
+	Verb               string             // Verb name as invoked (the `verb` variable; used by callers()/task_stack())
+	StoredVerb         string             // Verb's stored name spec incl. wildcards (e.g. "eval*-d"); used by printed tracebacks
+	StoredVerbNames    []string           // Lazy live-frame form; verb name slices are immutable under copy-on-write storage
+	CodeInstall        *types.CodeInstall // The code write this frame's verb code came from, for line coverage; nil when restored from source
+	CoverageNames      []string           // The verb's names for line coverage where StoredVerbNames is not kept (fork bodies, server hooks)
+	// coverageContinueTarget is one more than the ContinueTargets instruction
+	// a `continue` just jumped to, so line coverage skips that landing; 0 when
+	// none. Set only while a coverage recording is active.
+	coverageContinueTarget int
+	Caller                 types.ObjID          // Calling object
+	VerbLoc                types.ObjID          // Object where the current verb is defined (for pass())
+	Args                   []types.Value        // Original args passed to this verb
+	LoopStack              []bytecode.LoopState // Nested loop state
+	ExceptStack            []bytecode.Handler   // Exception handlers
+	PendingReasons         []pendingReason      // Owner-scoped unwind reasons, outermost first
+	VerbDebug              bool                 // Verb's 'd' flag: when false, runtime errors are pushed as values instead of raising exceptions
+	DiscardReturn          bool                 // Caller consumes this verb only for side effects
+	ReturnLocal            int                  // One-based caller local receiving a WAIF setter result
+	BuiltinCaller          string
+	BuiltinPC              int
 
 	// Saved context fields — restored when this frame is popped (Return / HandleError).
 	// Only set for verb-call frames (not the initial frame).
@@ -1163,7 +1167,15 @@ func (vm *VM) snapshotTaskRuntimeVariables() {
 }
 
 // recordCoverage notes that the instruction at ip of frame is about to run.
+// The landing of a `continue` on a ContinueTargets instruction is not noted:
+// Toast's continue goes to the loop header, never through that line.
 func (vm *VM) recordCoverage(frame *StackFrame, ip int) {
+	if quiet := frame.coverageContinueTarget; quiet != 0 {
+		frame.coverageContinueTarget = 0
+		if quiet == ip+1 {
+			return
+		}
+	}
 	vm.Context.Coverage.Record(frame.Program, ip, frame.VerbLoc, frame.coverageNames(), frame.StoredVerb, frame.CodeInstall, frame.ThisValue)
 }
 
@@ -1365,6 +1377,9 @@ func (vm *VM) Execute(op bytecode.OpCode) error {
 	case bytecode.OP_UNWIND_JUMP:
 		target, depth := int(vm.ReadWide()), int(vm.ReadShort())
 		frame := vm.CurrentFrame()
+		if vm.Context != nil && vm.Context.Coverage != nil && frame.Program.IsContinueTarget(target) {
+			frame.coverageContinueTarget = target + 1
+		}
 		stack := append([]types.Value(nil), vm.Stack[frame.BasePointer:vm.SP]...)
 		return vm.unwindJump(target, depth, stack)
 
