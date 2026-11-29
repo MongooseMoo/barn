@@ -1,0 +1,496 @@
+name: coverage
+description: >
+  Mongoose ToastStunt fork builtins coverage_start() and coverage_stop():
+  task-scoped verb line coverage. coverage_start() begins a recording owned by
+  the calling task; forked children and tasks it resumes join it.
+  coverage_stop() ends it and returns a map from "#OBJ:VERBNAME" (the defining
+  object and full verb name) to the sorted lines executed, with
+  "!changed:#OBJ:VERBNAME" -> {} for a verb recompiled while recorded. Both
+  need a wizard and take no arguments. Ported from the fork's
+  test/tests/test_coverage.rb.
+requires:
+  builtins: [coverage_start, coverage_stop]
+tests:
+  - name: function_info_reports_no_arguments
+    permission: wizard
+    code: '{function_info("coverage_start"), function_info("coverage_stop")}'
+    expect:
+      value: [["coverage_start", 0, 0, []], ["coverage_stop", 0, 0, []]]
+
+  - name: exact_branch_lines_and_aliases_use_the_defining_verb
+    permission: wizard
+    steps:
+      - run: |
+          o = create($nothing);
+          i = add_verb(o, {player, "rxd", "branch alias"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"if (args[1])", "return 11;", "else", "return 22;", "endif"});
+          return o;
+        capture: o
+      - run: 'return create({o});'
+        capture: child
+      - run: |
+          k = tostr({o}) + ":branch alias";
+          coverage_start(); {o}:alias(1); a = coverage_stop();
+          coverage_start(); {o}:branch(0); b = coverage_stop();
+          coverage_start(); {child}:branch(1); c = coverage_stop();
+          return equal({a, b, c}, {[k -> {1, 2}], [k -> {1, 4}], [k -> {1, 2}]}) || toliteral({a, b, c});
+        expect:
+          value: 1
+    cleanup:
+      - run: 'recycle({child}); return recycle({o});'
+
+  - name: hits_are_sorted_unique_and_accumulate_across_calls
+    permission: wizard
+    steps:
+      - run: |
+          o = create($nothing);
+          i = add_verb(o, {player, "rxd", "branch"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"if (args[1])", "return 11;", "else", "return 22;", "endif"});
+          return o;
+        capture: o
+      - run: |
+          coverage_start(); {o}:branch(0); {o}:branch(1); {o}:branch(0); c = coverage_stop();
+          return equal(c, [tostr({o}) + ":branch" -> {1, 2, 4}]) || toliteral(c);
+        expect:
+          value: 1
+    cleanup:
+      - run: 'return recycle({o});'
+
+  - name: non_wizard_is_refused
+    permission: programmer
+    code: '{`coverage_start() ! ANY'', `coverage_stop() ! ANY''}'
+    expect:
+      value: [E_PERM, E_PERM]
+
+  - name: arity_and_session_errors
+    permission: wizard
+    steps:
+      - run: 'return {`coverage_start(1) ! ANY'', `coverage_stop(1) ! ANY'', `coverage_stop() ! ANY''};'
+        expect:
+          value: [E_ARGS, E_ARGS, E_INVARG]
+      - run: 'coverage_start(); e = `coverage_start() ! ANY''; c = coverage_stop(); return {e, c};'
+        expect:
+          value: [E_INVARG, {}]
+      - run: 'coverage_start(); a = coverage_stop(); coverage_start(); return {a, coverage_stop()};'
+        expect:
+          value: [{}, {}]
+      - run: 'return coverage_start();'
+        expect:
+          value: 0
+      - run: 'return `coverage_stop() ! ANY'';'
+        expect:
+          value: E_INVARG
+
+  - name: fork_vectors_and_grandchildren_are_included
+    permission: wizard
+    steps:
+      - run: |
+          o = create($nothing);
+          i = add_verb(o, {player, "rxd", "leaf"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"return 123;"});
+          i = add_verb(o, {player, "rxd", "spawn"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"fork (0)", "fork (0)", "this:leaf();", "endfork", "endfork", "return 1;"});
+          return o;
+        capture: o
+      - run: |
+          coverage_start(); {o}:spawn(); suspend(0); suspend(0); c = coverage_stop();
+          return equal(c, [tostr({o}) + ":leaf" -> {1}, tostr({o}) + ":spawn" -> {1, 2, 3, 6}]) || toliteral(c);
+        expect:
+          value: 1
+    cleanup:
+      - run: 'return recycle({o});'
+
+  - name: stop_detaches_a_pending_child
+    permission: wizard
+    steps:
+      - run: |
+          o = create($nothing);
+          add_property(o, "result", 0, {player, "rw"});
+          i = add_verb(o, {player, "rxd", "probe"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"return `coverage_stop() ! ANY';"});
+          i = add_verb(o, {player, "rxd", "spawn"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"fork (0)", "this.result = this:probe();", "endfork", "return 1;"});
+          return o;
+        capture: o
+      - run: 'coverage_start(); {o}:spawn(); c = coverage_stop(); suspend(0); return {o}.result;'
+        expect:
+          value: E_INVARG
+    cleanup:
+      - run: 'return recycle({o});'
+
+  - name: explicit_resume_adopts_an_existing_task
+    permission: wizard
+    steps:
+      - run: |
+          o = create($nothing);
+          i = add_verb(o, {player, "rxd", "leaf"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"return 123;"});
+          i = add_verb(o, {player, "rxd", "waiter"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"suspend();", "this:leaf();", "return 0;"});
+          return o;
+        capture: o
+      # The child is created and suspended before coverage starts; its
+      # continuation after suspend() still runs instructions on line 1.
+      - run: |
+          fork id (0) {o}:waiter(); endfork suspend(0); coverage_start(); resume(id); suspend(0); c = coverage_stop();
+          return equal(c, [tostr({o}) + ":leaf" -> {1}, tostr({o}) + ":waiter" -> {1, 2, 3}]) || toliteral(c);
+        expect:
+          value: 1
+    cleanup:
+      - run: 'return recycle({o});'
+
+  - name: unrelated_tasks_are_not_recorded
+    permission: wizard
+    steps:
+      - run: |
+          o = create($nothing);
+          i = add_verb(o, {player, "rxd", "leaf"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"return 123;"});
+          return o;
+        capture: o
+      - run: 'fork (0) {o}:leaf(); endfork coverage_start(); suspend(0); return coverage_stop();'
+        expect:
+          value: {}
+    cleanup:
+      - run: 'return recycle({o});'
+
+  - name: recompilation_discards_old_lines_and_reports_the_change
+    permission: wizard
+    steps:
+      - run: |
+          o = create($nothing);
+          i = add_verb(o, {player, "rxd", "leaf"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"x = 123;", "return x;"});
+          return o;
+        capture: o
+      - run: |
+          coverage_start(); {o}:leaf(); set_verb_code({o}, "leaf", {"return 456;"}); {o}:leaf(); c = coverage_stop();
+          return equal(c, ["!changed:" + tostr({o}) + ":leaf" -> {}, tostr({o}) + ":leaf" -> {1}]) || toliteral(c);
+        expect:
+          value: 1
+    cleanup:
+      - run: 'return recycle({o});'
+
+  - name: recompiling_a_suspended_activation_does_not_report_stale_lines
+    permission: wizard
+    steps:
+      - run: |
+          o = create($nothing);
+          i = add_verb(o, {player, "rxd", "waiter"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"suspend();", "return 123;"});
+          return o;
+        capture: o
+      - run: |
+          fork id (0) {o}:waiter(); endfork suspend(0); coverage_start(); set_verb_code({o}, "waiter", {"return 456;"}); resume(id); suspend(0); c = coverage_stop();
+          return equal(c, ["!changed:" + tostr({o}) + ":waiter" -> {}]) || toliteral(c);
+        expect:
+          value: 1
+    cleanup:
+      - run: 'return recycle({o});'
+
+  - name: tick_cost_is_identical_with_recording_off_and_on
+    permission: wizard
+    steps:
+      - run: |
+          o = create($nothing);
+          i = add_verb(o, {player, "rxd", "measure"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"before = ticks_left();", "x = 1 + 2;", "return before - ticks_left();"});
+          return o;
+        capture: o
+      - run: |
+          off = {o}:measure(); coverage_start(); on = {o}:measure(); coverage_stop(); after = {o}:measure();
+          return off > 0 && {off, on, after} == {off, off, off};
+        expect:
+          value: 1
+    cleanup:
+      - run: 'return recycle({o});'
+
+  - name: implicit_return_does_not_report_a_line_past_the_source
+    permission: wizard
+    steps:
+      - run: |
+          o = create($nothing);
+          i = add_verb(o, {player, "rxd", "implicit"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"x = 123;"});
+          return o;
+        capture: o
+      - run: |
+          coverage_start(); {o}:implicit(); c = coverage_stop();
+          return equal(c, [tostr({o}) + ":implicit" -> {1}]) || toliteral(c);
+        expect:
+          value: 1
+    cleanup:
+      - run: 'return recycle({o});'
+
+  - name: owner_completion_discards_coverage_before_a_child_runs
+    permission: wizard
+    steps:
+      - run: |
+          o = create($nothing);
+          add_property(o, "result", 999, {player, "rw"});
+          i = add_verb(o, {player, "rxd", "spawn"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"coverage_start();", "fork (0)", "this.result = `coverage_start() ! ANY';", "coverage_stop();", "endfork", "return 1;"});
+          return o;
+        capture: o
+      # Separate tasks: the owner finishes before its child runs.
+      - run: 'return {o}:spawn();'
+        expect:
+          value: 1
+      - run: 'suspend(0); return {o}.result;'
+        expect:
+          value: 0
+    cleanup:
+      - run: 'return recycle({o});'
+
+  - name: killing_the_suspended_owner_detaches_its_children
+    permission: wizard
+    steps:
+      - run: |
+          o = create($nothing);
+          add_property(o, "child", 0, {player, "rw"});
+          add_property(o, "result", 999, {player, "rw"});
+          i = add_verb(o, {player, "rxd", "owner"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"coverage_start();", "fork child (0)", "suspend();", "this.result = `coverage_start() ! ANY';", "coverage_stop();", "endfork", "this.child = child;", "suspend();"});
+          return o;
+        capture: o
+      - run: 'fork owner (0) {o}:owner(); endfork suspend(0); suspend(0); kill_task(owner); resume({o}.child); suspend(0); return {o}.result;'
+        expect:
+          value: 0
+    cleanup:
+      - run: 'return recycle({o});'
+
+  - name: independent_recordings_cannot_be_combined_by_resume
+    permission: wizard
+    steps:
+      - run: |
+          o = create($nothing);
+          i = add_verb(o, {player, "rxd", "owner"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"coverage_start();", "suspend();", "coverage_stop();"});
+          return o;
+        capture: o
+      - run: 'fork owner (0) {o}:owner(); endfork suspend(0); coverage_start(); e = `resume(owner) ! ANY''; c = coverage_stop(); kill_task(owner); return {e, c};'
+        expect:
+          value: [E_INVARG, {}]
+    cleanup:
+      - run: 'return recycle({o});'
+
+  - name: catch_expressions_are_mapped
+    permission: wizard
+    steps:
+      - run: |
+          o = create($nothing);
+          i = add_verb(o, {player, "rxd", "catcher"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"x = `args[1] ! ANY';", "y = `args[9] ! E_RANGE => 7';", "return x + y;"});
+          return o;
+        capture: o
+      - run: |
+          coverage_start(); {o}:catcher(1); c = coverage_stop();
+          return equal(c, [tostr({o}) + ":catcher" -> {1, 2, 3}]) || toliteral(c);
+        expect:
+          value: 1
+    cleanup:
+      - run: 'return recycle({o});'
+
+  - name: indexed_and_ranged_assignments_are_mapped
+    permission: wizard
+    steps:
+      - run: |
+          o = create($nothing);
+          add_property(o, "p", 0, {player, "rw"});
+          i = add_verb(o, {player, "rxd", "assign"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"x = {1, 2, 3};", "x[2] = 5;", "x[1..2] = {8, 9};", "y = {x};", "y[1][2] = 4;", "this.p = x;", "this.p[1] = x[$];", "m = [\"a\" -> 1, \"b\" -> x[1]];", "m[\"c\"] = y;", "return m;"});
+          return o;
+        capture: o
+      - run: |
+          coverage_start(); {o}:assign(); c = coverage_stop();
+          return equal(c, [tostr({o}) + ":assign" -> {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}]) || toliteral(c);
+        expect:
+          value: 1
+    cleanup:
+      - run: 'return recycle({o});'
+
+  - name: every_statement_kind_is_mapped
+    permission: wizard
+    steps:
+      - run: |
+          o = create($nothing);
+          add_property(o, "p", 0, {player, "rw"});
+          i = add_verb(o, {player, "rxd", "kinds"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"x = {1, 5, 3};", "y = 0;", "for v in (x)", "if (v == 5)", "continue;", "elseif (v == 3)", "break;", "else", "y = y + v;", "endif", "endfor", "for i, k in ([\"a\" -> 1])", "y = y + i;", "endfor", "for i in [1..2]", "y = y + i;", "endfor", "while (y > 100)", "y = y - 1;", "endwhile", "while w (1)", "break w;", "endwhile", "try", "x[10] = 1;", "y = 1000;", "except e (E_RANGE)", "y = y + 1;", "endtry", "try", "y = y + 1;", "finally", "y = y + 1;", "endtry", "{a, ?b = 2, @c} = {1};", "y = (a && b) || (c ? 1 | 2);", "y = ~y ^ 1 |. 2 &. 3 << 1 >> 1;", "fork (0)", "this.p = 1;", "endfork", "suspend(0);", "return y;"});
+          return o;
+        capture: o
+      # Never reached: 19 (false loop), 26 (after the raise). `else' and
+      # `endif' have no instructions. A loop's closing line is its backward jump.
+      - run: |
+          coverage_start(); {o}:kinds(); c = coverage_stop();
+          return equal(c, [tostr({o}) + ":kinds" -> {1, 2, 3, 4, 5, 6, 7, 9, 11, 12, 13, 14, 15, 16, 17, 18, 21, 22, 24, 25, 27, 28, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 41, 42}]) || toliteral(c);
+        expect:
+          value: 1
+    cleanup:
+      - run: 'return recycle({o});'
+
+  - name: stop_and_start_inside_a_verb_called_while_recording
+    permission: wizard
+    steps:
+      - run: |
+          o = create($nothing);
+          i = add_verb(o, {player, "rxd", "leaf"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"return 123;"});
+          i = add_verb(o, {player, "rxd", "inner"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"a = coverage_stop();", "coverage_start();", "x = `this:leaf() ! ANY';", "b = coverage_stop();", "coverage_start();", "return {a, b};"});
+          return o;
+        capture: o
+      - run: |
+          ki = tostr({o}) + ":inner"; kl = tostr({o}) + ":leaf";
+          coverage_start(); r = {o}:inner(); r = {@r, coverage_stop()};
+          return equal(r, {[ki -> {1}], [ki -> {2, 3, 4}, kl -> {1}], [ki -> {5, 6}]}) || toliteral(r);
+        expect:
+          value: 1
+    cleanup:
+      - run: 'return recycle({o});'
+
+  - name: thousands_of_sequential_recordings_in_one_task
+    permission: wizard
+    steps:
+      - run: |
+          o = create($nothing);
+          i = add_verb(o, {player, "rxd", "leaf"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"x = {1};", "x[1] = `x[2] ! ANY => 2';", "return x;"});
+          return o;
+        capture: o
+      - run: |
+          n = 0; for i in [1..2000] coverage_start(); {o}:leaf(); c = coverage_stop(); n = n + (length(c) == 1); endfor
+          r = {n, c};
+          return equal(r, {2000, [tostr({o}) + ":leaf" -> {1, 2, 3}]}) || toliteral(r);
+        expect:
+          value: 1
+    cleanup:
+      - run: 'return recycle({o});'
+
+  - name: second_start_inside_a_called_verb_raises_and_keeps_recording
+    permission: wizard
+    steps:
+      - run: |
+          o = create($nothing);
+          i = add_verb(o, {player, "rxd", "again"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"return `coverage_start() ! ANY';"});
+          return o;
+        capture: o
+      - run: |
+          coverage_start(); e = {o}:again(); r = {e, coverage_stop()};
+          return equal(r, {E_INVARG, [tostr({o}) + ":again" -> {1}]}) || toliteral(r);
+        expect:
+          value: 1
+    cleanup:
+      - run: 'return recycle({o});'
+
+  - name: a_child_stopping_the_recording_leaves_the_owner_idle
+    permission: wizard
+    steps:
+      - run: |
+          o = create($nothing);
+          i = add_verb(o, {player, "rxd", "leaf"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"return 123;"});
+          return o;
+        capture: o
+      - run: 'coverage_start(); fork (0) coverage_stop(); endfork suspend(0); {o}:leaf(); e = `coverage_stop() ! ANY''; r = {e, coverage_start()}; coverage_stop(); return r;'
+        expect:
+          value: [E_INVARG, 0]
+    cleanup:
+      - run: 'return recycle({o});'
+
+  - name: recording_continues_past_suspend_and_killed_children
+    permission: wizard
+    steps:
+      - run: |
+          o = create($nothing);
+          i = add_verb(o, {player, "rxd", "leaf"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"return 123;"});
+          i = add_verb(o, {player, "rxd", "sleeper"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"suspend();", "this:leaf();"});
+          return o;
+        capture: o
+      - run: |
+          coverage_start(); fork t (0) {o}:sleeper(); endfork fork u (100) {o}:sleeper(); endfork suspend(0); kill_task(t); kill_task(u); suspend(0); {o}:leaf(); r = coverage_stop();
+          return equal(r, [tostr({o}) + ":leaf" -> {1}, tostr({o}) + ":sleeper" -> {1}]) || toliteral(r);
+        expect:
+          value: 1
+    cleanup:
+      - run: 'return recycle({o});'
+
+  - name: children_outliving_the_stop_run_and_record_again
+    permission: wizard
+    steps:
+      - run: |
+          o = create($nothing);
+          add_property(o, "result", 0, {player, "rw"});
+          i = add_verb(o, {player, "rxd", "leaf"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"return 123;"});
+          i = add_verb(o, {player, "rxd", "child"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"suspend();", "this:leaf();", "coverage_start();", "this:leaf();", "this.result = coverage_stop();"});
+          return o;
+        capture: o
+      # One child is suspended inside a recorded verb and one has not yet run
+      # when the recording stops.
+      - run: |
+          kc = tostr({o}) + ":child"; kl = tostr({o}) + ":leaf";
+          coverage_start(); fork t (0) {o}:child(); endfork suspend(0); fork (0) {o}:leaf(); endfork c = coverage_stop(); resume(t); suspend(0); r = {c, {o}.result};
+          return equal(r, {[kc -> {1}], [kc -> {3, 4, 5}, kl -> {1}]}) || toliteral(r);
+        expect:
+          value: 1
+    cleanup:
+      - run: 'return recycle({o});'
+
+  - name: a_loop_that_never_runs_does_not_report_its_body
+    permission: wizard
+    steps:
+      - run: |
+          o = create($nothing);
+          i = add_verb(o, {player, "rxd", "empty"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"for v in ({})", "x = 1;", "endfor", "for i, k in ([])", "x = 2;", "endfor", "return 0;"});
+          return o;
+        capture: o
+      - run: |
+          coverage_start(); {o}:empty(); c = coverage_stop();
+          return equal(c, [tostr({o}) + ":empty" -> {1, 4, 7}]) || toliteral(c);
+        expect:
+          value: 1
+    cleanup:
+      - run: 'return recycle({o});'
+
+  - name: a_long_verb_maps_every_line_in_one_pass
+    permission: wizard
+    steps:
+      - run: |
+          o = create($nothing);
+          body = {"x = {};"};
+          for n in [1..300] body = {@body, "x = `{@x, " + tostr(n) + "}[$] ! ANY => 0';"}; endfor
+          i = add_verb(o, {player, "rxd", "long"}, {"this", "none", "this"});
+          set_verb_code(o, i, {@body, "return x;"});
+          return o;
+        capture: o
+      - run: |
+          lines = {}; for n in [1..302] lines = {@lines, n}; endfor
+          coverage_start(); {o}:long(); c = coverage_stop();
+          return equal(c, [tostr({o}) + ":long" -> lines]) || toliteral(c);
+        expect:
+          value: 1
+    cleanup:
+      - run: 'return recycle({o});'
+
+  - name: recompiling_the_running_verb_then_stopping_inside_it
+    permission: wizard
+    steps:
+      - run: |
+          o = create($nothing);
+          i = add_verb(o, {player, "rxd", "self"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"set_verb_code(this, \"self\", {\"return 1;\"});", "x = 1;", "return coverage_stop();"});
+          return o;
+        capture: o
+      - run: |
+          coverage_start(); r = {o}:self();
+          return equal(r, ["!changed:" + tostr({o}) + ":self" -> {}]) || toliteral(r);
+        expect:
+          value: 1
+    cleanup:
+      - run: 'return recycle({o});'
