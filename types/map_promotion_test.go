@@ -87,7 +87,7 @@ func TestMapPromotionPropagatesFinalization(t *testing.T) {
 	if clean.MayHoldFinalizable() || !tainted.MayHoldFinalizable() {
 		t.Fatal("deletion changed alias proof or retained removed finalizable value")
 	}
-	t.Logf("map header bytes: %d", unsafe.Sizeof(goMap{}))
+	t.Logf("map header bytes: goMap=%d flatMapHeader=%d", unsafe.Sizeof(goMap{}), unsafe.Sizeof(flatMapHeader{}))
 }
 
 func BenchmarkMapPromotion(b *testing.B) {

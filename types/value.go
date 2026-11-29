@@ -22,14 +22,17 @@ import (
 //     renumbered). Two INTERNAL tags live OUTSIDE that range and are never
 //     persisted or externally observable: tagNone (cleared/absent) and
 //     tagUnbound (a declared-but-unbound local).
-//   - n: the inline scalar payload. Holds an int64 (bit-reinterpreted via
-//     uint64), a float64 (math.Float64bits), an object id, an error code, or a
-//     bool (0/1). Scalars carry no pointer, so they never allocate and the GC
-//     never scans them — this is the whole point of the de-box.
+//   - n: the inline scalar payload, or for compact small maps (TYPE_MAP with
+//     1..16 entries) the entry count. For scalars it holds an int64
+//     (bit-reinterpreted via uint64), a float64 (math.Float64bits), an object
+//     id, an error code, or a bool (0/1). Scalars carry no pointer, so they
+//     never allocate and the GC never scans them — this is the whole point of
+//     the de-box.
 //   - ref: the heap payload for the reference types str/list/map/waif
-//     (*strRep, *sliceList, *goMap, *waifRep); nil for scalars. It is a real
-//     pointer-typed field so the garbage collector keeps the payload alive and
-//     may relocate it. NEVER store a uintptr here — the GC would not trace it.
+//     (*strRep, *sliceList, *flatMapHeader or *goMap, *waifRep); nil for
+//     scalars. It is a real pointer-typed field so the garbage collector keeps
+//     the payload alive and may relocate it. NEVER store a uintptr here — the
+//     GC would not trace it.
 //
 // The struct is three machine words (24 bytes on 64-bit). Constructing a scalar
 // Value is zero-alloc.
@@ -153,7 +156,7 @@ func (v Value) Truthy() bool {
 	case TYPE_LIST:
 		return v.sliceList().Len() > 0
 	case TYPE_MAP:
-		return v.goMap().Len() > 0
+		return v.n != 0 || v.goMap().Len() > 0
 	default:
 		return false
 	}
@@ -184,7 +187,7 @@ func (v Value) String() string {
 	case TYPE_LIST:
 		return v.sliceList().literal()
 	case TYPE_MAP:
-		return v.goMap().literal()
+		return v.mapLiteral()
 	case TYPE_WAIF:
 		return v.waifRep().literal()
 	case tagUnbound:
@@ -260,7 +263,7 @@ func (v Value) Equal(other Value) bool {
 	case TYPE_LIST:
 		return other.tag == TYPE_LIST && v.sliceList().equal(other.sliceList())
 	case TYPE_MAP:
-		return other.tag == TYPE_MAP && v.goMap().equal(other.goMap())
+		return other.tag == TYPE_MAP && mapEqual(v, other)
 	case TYPE_WAIF:
 		return other.tag == TYPE_WAIF && v.waifRep().equal(other.waifRep())
 	case tagNone:
@@ -299,28 +302,7 @@ func (v Value) Identical(other Value) bool {
 		}
 		return true
 	case TYPE_MAP:
-		a, b := v.goMap(), other.goMap()
-		if a == b {
-			return true
-		}
-		if a.count != b.count {
-			return false
-		}
-		if a.index == nil && b.index == nil {
-			for i := range a.flat {
-				if !a.flat[i].key.Identical(b.flat[i].key) || !a.flat[i].val.Identical(b.flat[i].val) {
-					return false
-				}
-			}
-			return true
-		}
-		ae, be := a.insertionEntries(), b.insertionEntries()
-		for i := range ae {
-			if !ae[i].key.Identical(be[i].key) || !ae[i].val.Identical(be[i].val) {
-				return false
-			}
-		}
-		return true
+		return mapIdentical(v, other)
 	case TYPE_WAIF:
 		return v.waifRep().equal(other.waifRep())
 	case tagNone, tagUnbound:
@@ -375,6 +357,9 @@ func (v Value) Len() int {
 	case TYPE_LIST:
 		return v.sliceList().Len()
 	case TYPE_MAP:
+		if v.n != 0 {
+			return int(v.n)
+		}
 		return v.goMap().Len()
 	default:
 		return 0
@@ -404,8 +389,17 @@ func (v Value) sliceList() *sliceList {
 	return (*sliceList)(v.ref)
 }
 
+func (v Value) isFlatMap() bool {
+	return v.n != 0
+}
+
+func (v Value) flatMap() *flatMapHeader {
+	_ = payloadTag[uint64(v.tag^TYPE_MAP)|(1-min(v.n, 1))]
+	return (*flatMapHeader)(v.ref)
+}
+
 func (v Value) goMap() *goMap {
-	_ = payloadTag[v.tag^TYPE_MAP]
+	_ = payloadTag[uint64(v.tag^TYPE_MAP)|v.n]
 	return (*goMap)(v.ref)
 }
 

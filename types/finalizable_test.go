@@ -107,16 +107,16 @@ func TestMayHoldFinalizableDerivedFromUnscannedSource(t *testing.T) {
 	}
 
 	m := NewMap([][2]Value{{NewStr("a"), NewInt(1)}})
-	if m.goMap().finalizable != finalizableUnknown {
+	if m.mapFinalizableProof() != finalizableUnknown {
 		t.Fatal("NewMap should start unscanned")
 	}
 	for i := 0; i < 50; i++ {
 		m = m.MapSet(NewInt(int64(i)), NewInt(int64(i*2)))
-		if m.goMap().finalizable != finalizableNone {
+		if m.mapFinalizableProof() != finalizableNone {
 			t.Fatalf("MapSet %d from an unscanned clean source did not yield a proven-clean map", i)
 		}
 	}
-	if NewMap([][2]Value{{NewStr("a"), NewInt(1)}, {NewStr("b"), NewInt(2)}}).MapDelete(NewStr("a")).goMap().finalizable != finalizableNone {
+	if NewMap([][2]Value{{NewStr("a"), NewInt(1)}, {NewStr("b"), NewInt(2)}}).MapDelete(NewStr("a")).mapFinalizableProof() != finalizableNone {
 		t.Fatal("MapDelete from an unscanned clean source should be proven clean")
 	}
 }
@@ -127,7 +127,7 @@ func TestMayHoldFinalizableMap(t *testing.T) {
 		t.Fatal("empty map reported finalizable")
 	}
 	m = m.MapSet(NewStr("k"), NewInt(1))
-	if m.MayHoldFinalizable() || m.goMap().finalizable != finalizableNone {
+	if m.MayHoldFinalizable() || m.mapFinalizableProof() != finalizableNone {
 		t.Fatal("clean MapSet lost the proof")
 	}
 	tainted := m.MapSet(NewStr("a"), NewList([]Value{NewAnon(4)}))

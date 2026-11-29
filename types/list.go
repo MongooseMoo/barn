@@ -82,7 +82,7 @@ func (v Value) containerMayHoldFinalizable() bool {
 	case TYPE_LIST:
 		return v.sliceList().mayHoldFinalizable()
 	case TYPE_MAP:
-		return v.goMap().mayHoldFinalizable()
+		return v.mapMayHoldFinalizable()
 	}
 	return false
 }
@@ -269,6 +269,16 @@ func NewSingletonList(element Value) Value {
 		element [1]Value
 	}{element: [1]Value{element}}
 	holder.list.elements = holder.element[:]
+	return listValue(&holder.list)
+}
+
+// NewList2 stores the header and its two immutable elements together.
+func NewList2(first, second Value) Value {
+	holder := struct {
+		list     sliceList
+		elements [2]Value
+	}{elements: [2]Value{first, second}}
+	holder.list.elements = holder.elements[:]
 	return listValue(&holder.list)
 }
 
