@@ -749,6 +749,7 @@ func (p *InputProcessor) processDisconnect(input command.InputEvent) {
 	if !replacementActive && cm.GetConnection(player) == nil {
 		p.runtime.WakeReadersFor(player)
 	}
+	conn.markDisconnected()
 
 	slog.Info("connection closed", slog.Int64("conn_id", conn.ID))
 }

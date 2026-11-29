@@ -107,11 +107,21 @@ func FlushPendingEffects(ctx *Execution) {
 				setErr(types.E_INVARG)
 				continue
 			}
-			if resolveConnection(ctx, effect.BootPlayer) == nil {
+			conn := resolveConnection(ctx, effect.BootPlayer)
+			if conn == nil {
 				continue
 			}
 			if err := cm.BootPlayer(effect.BootPlayer); err != nil {
 				setErr(types.E_INVARG)
+				continue
+			}
+			// Toast runs the disconnect pass (user_disconnected included) right
+			// after the slice that called boot_player(), before any task's next
+			// slice (server.cc main loop: run_ready_tasks, then the
+			// disconnect_me pass at 931-944). Hold the booting task's next slice
+			// until the disconnect has been processed.
+			if signal, ok := conn.(interface{ Disconnected() <-chan struct{} }); ok && ctx.Task != nil {
+				ctx.Task.HoldUntil(signal.Disconnected())
 			}
 		case task.PendingEffectServerOptions:
 			snapshot := effect.ServerOptions
