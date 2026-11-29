@@ -161,20 +161,7 @@ func (t propTable) find(name string) (string, Property, bool) {
 
 // put stores prop under key. It panics on the zero propTable.
 func (t propTable) put(key string, prop Property) {
-	s := t.s
-	if i, inBase := s.baseIndex(key); inBase {
-		if j, found := s.findSet(i); found {
-			s.set[j].prop = prop
-		} else {
-			s.set = slices.Insert(s.set, j, setSlot{idx: i, prop: prop})
-		}
-		delete(s.gone, key)
-		return
-	}
-	if s.over == nil {
-		s.over = make(map[string]Property)
-	}
-	s.over[key] = prop
+	t.putLoc(key, prop)
 }
 
 // putLoc stores prop under canonical key and returns its storage coordinates

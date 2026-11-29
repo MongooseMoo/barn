@@ -4,7 +4,7 @@ Finish issues 1255 and 1260 and verify closure after merge.
 
 ## State
 
-Store fixtures compile. Property-write and begin/release benchmarks, races and pinned Elle evidence are outstanding.
+PR #1357 is open. Defined-property writes measured 17.41 ms and map-key reads/writes 133.40 ms. Both returned the same values as Toast. Begin/release measured 76.83 ns/op, 256 B/op and one allocation. The writing memo hit measured 143.9 ns/op with zero allocations. Pinned Elle and full race evidence are pending.
 
 ## Decisions and why
 
