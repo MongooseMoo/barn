@@ -250,6 +250,14 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 		}
 	}()
 
+	// A fork takes its limits when it first runs, not when it was created:
+	// Toast's run_interpreter reads bg_ticks and bg_seconds as the task starts.
+	// Taken before the retry state so a re-run attempt keeps them.
+	if machine := t.VM(); machine != nil && t.IsForked && !machine.IsYielded() {
+		ticks, seconds := backgroundTaskLimits(s.session)
+		t.ResetExecutionBudget(ticks, seconds, time.Now())
+		machine.TickLimit = ticks
+	}
 	retryState := s.captureTaskRetryState(t)
 	defer func() {
 		if machine := t.VM(); machine != nil {
