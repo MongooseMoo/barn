@@ -1335,7 +1335,15 @@ func (t *State) toQueuedTaskInfoLocked(includeVariables bool) types.Value {
 		topFrame = t.CallStack[len(t.CallStack)-1]
 	}
 	if hasFrame {
-		verbName = topFrame.Verb
+		// Toast lists the activation's verbname (tasks.cc list_for_vm and
+		// list_for_forked_task): the verb's stored names, or "Input to EVAL"
+		// for an activation eval() set up (execute.cc setup_activ_for_eval).
+		verbName = topFrame.TracebackVerb()
+		if topFrame.IsEvalFrame {
+			verbName = "Input to EVAL"
+		} else if verbName == "" {
+			verbName = topFrame.Verb
+		}
 		verbLoc = topFrame.VerbLoc
 		lineNumber = topFrame.LineNumber
 		programmer = topFrame.Programmer
@@ -1387,7 +1395,7 @@ func (t *State) toQueuedTaskInfoLocked(includeVariables bool) types.Value {
 					continue
 				}
 				variablePairs = append(variablePairs, [2]types.Value{
-					types.NewStr(name),
+					types.NewStr(types.RuntimeVariableName(name)),
 					value,
 				})
 			}

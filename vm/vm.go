@@ -237,6 +237,7 @@ type StackFrame struct {
 	StoredVerb         string               // Verb's stored name spec incl. wildcards (e.g. "eval*-d"); used by printed tracebacks
 	StoredVerbNames    []string             // Lazy live-frame form; verb name slices are immutable under copy-on-write storage
 	Caller             types.ObjID          // Calling object
+	CallerValue        *types.Value         // The caller when it is not an object number (a waif, anonymous object or primitive), for a frame no frame below it called: a fork child or a restored root; nil otherwise
 	VerbLoc            types.ObjID          // Object where the current verb is defined (for pass())
 	Args               []types.Value        // Original args passed to this verb
 	LoopStack          []bytecode.LoopState // Nested loop state
@@ -1153,8 +1154,10 @@ func (vm *VM) snapshotTaskRuntimeVariables() {
 			continue
 		}
 		snapshots[i] = &types.RuntimeVariableSnapshot{
-			Names:  frame.Program.VarNames,
-			Values: append([]types.Value(nil), frame.Locals...),
+			Names:    frame.Program.VarNames,
+			Values:   append([]types.Value(nil), frame.Locals...),
+			Builtins: vm.frameBuiltins(i),
+			Cleared:  vm.clearedVariables(frame),
 		}
 	}
 	vm.Task.UpdateCallStackRuntimeVariableSnapshots(snapshots)

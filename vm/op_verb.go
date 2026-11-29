@@ -328,6 +328,9 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 			VerbLoc:    defObjID,
 			Args:       args,
 			LineNumber: 0,
+			// queued_tasks() names the verb by its stored names, as Toast's
+			// activation verbname (execute.cc call_verb2: db_verb_names).
+			StoredVerbNames: verb.Names,
 		}
 		vm.Task.PushFrame(actFrame)
 	}
@@ -596,6 +599,8 @@ func (vm *VM) startPass(passArgs []types.Value, passList types.Value) error {
 			VerbLoc:    defObjID,
 			Args:       passArgs,
 			LineNumber: 0,
+			// The passed-to verb's stored names, as in executeCallVerb.
+			StoredVerbNames: verb.Names,
 		}
 		vm.Task.PushFrame(actFrame)
 	}
@@ -677,4 +682,68 @@ func (frame *StackFrame) commandEnvironment() [6]types.Value {
 		}
 	}
 	return values
+}
+
+// callerValue is frame i's caller as its caller slot holds it: the calling
+// activation's this, which is the value itself for a waif, anonymous object
+// or primitive (Toast's call_verb2 and setup_activ_for_eval bind
+// CALLER_ACTIV._this).
+func (vm *VM) callerValue(i int) types.Value {
+	frame := vm.Frames[i]
+	if frame.CallerValue != nil {
+		return *frame.CallerValue
+	}
+	if i > 0 && (frame.IsVerbCall || frame.IsEvalFrame) {
+		if below := vm.Frames[i-1]; !below.ThisValue.IsNone() {
+			return below.ThisValue
+		}
+	}
+	return types.NewObj(frame.Caller)
+}
+
+// clearedVariables asks, when a variables map is built, which variables
+// Toast holds unbound in frame at its current call: those its OP_PUSH_CLEAR
+// has unbound (compiler.ClearedVariables). Barn keeps their values, which the
+// program never reads again; only the map leaves them out. Nil when the VM has
+// no compiler to ask.
+func (vm *VM) clearedVariables(frame *StackFrame) func() []string {
+	if vm.Builtins == nil || frame.Program == nil {
+		return nil
+	}
+	compile, program, ip := vm.Builtins.Registry().Compiler(), frame.Program, frame.IP
+	return func() []string {
+		cleared, _ := compile.ClearedVariables(program, ip)
+		return cleared
+	}
+}
+
+// nonObjectCaller is frame i's caller when it is not an object number, which
+// a checkpoint must keep (Toast writes the caller slot's value), and nil
+// otherwise.
+func (vm *VM) nonObjectCaller(i int) *types.Value {
+	if caller := vm.callerValue(i); caller.Type() != types.TYPE_OBJ {
+		return &caller
+	}
+	return nil
+}
+
+// frameBuiltins is frame i's values for the built-in variables its program
+// does not name: the values the frame setup gives those variables' slots.
+func (vm *VM) frameBuiltins(i int) *types.FrameBuiltins {
+	frame := vm.Frames[i]
+	this := frame.ThisValue
+	verb := frame.Verb
+	if this.IsNone() {
+		this = types.NewObj(frame.This)
+	} else if this.Type() == types.TYPE_WAIF {
+		verb = strings.TrimPrefix(verb, ":")
+	}
+	return &types.FrameBuiltins{
+		This:    this,
+		Player:  types.NewObj(frame.Player),
+		Caller:  vm.callerValue(i),
+		Verb:    types.NewStr(verb),
+		Args:    frame.Args,
+		Command: frame.commandEnvironment(),
+	}
 }

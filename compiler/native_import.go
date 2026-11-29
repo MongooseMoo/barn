@@ -289,8 +289,12 @@ func (c *Compiler) ConvertNativeFrame(saved task.VMFrameSnapshot, vector int, to
 		if strings.EqualFold(name, "args") && saved.Locals[index].Type() == types.TYPE_LIST {
 			converted.Args = append([]types.Value(nil), saved.Locals[index].Elements()...)
 		}
-		if strings.EqualFold(name, "caller") && saved.Locals[index].Type() == types.TYPE_OBJ {
-			converted.Caller = saved.Locals[index].Obj()
+		if strings.EqualFold(name, "caller") {
+			if caller := saved.Locals[index]; caller.Type() == types.TYPE_OBJ {
+				converted.Caller = caller.Obj()
+			} else if !caller.IsUnbound() && !caller.IsNone() {
+				converted.CallerValue = &caller
+			}
 		}
 	}
 	kind := NativeResumeVerb

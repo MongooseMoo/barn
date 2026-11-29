@@ -81,14 +81,16 @@ func TestRestoredForkCanonicalEnvironmentRoundtrip(t *testing.T) {
 					saved.Player != 3 || saved.Programmer != 4 || saved.VerbLoc != 9 || saved.Verb != "restored" {
 					t.Fatalf("task/activation metadata changed: %+v", saved)
 				}
-				if len(saved.Variables) != len(loaded.Program.VarNames) || !reflect.DeepEqual(saved.Code, previous.Code) {
+				// The program's locals plus the saved built-in player, which
+				// Toast's reorder_rt_env keeps in its built-in slot.
+				if len(saved.Variables) != len(loaded.Program.VarNames)+1 || !reflect.DeepEqual(saved.Code, previous.Code) {
 					t.Fatalf("noncanonical serialized environment: %v", saved.Variables)
 				}
 				if _, retained := saved.Variables["parent_only"]; retained {
 					t.Fatal("unused parent local survived checkpoint")
 				}
-				if _, retained := saved.Variables["player"]; retained {
-					t.Fatal("unused variable named player leaked into the child environment")
+				if player, retained := saved.Variables["player"]; !retained || !player.Equal(types.NewObj(444)) {
+					t.Fatalf("built-in player=%v retained=%v, want #444 kept across checkpoints", player, retained)
 				}
 			}
 			runtime, loaded := loadedForkForTest(t, saved)
