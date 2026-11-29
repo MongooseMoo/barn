@@ -20,7 +20,7 @@ func profileCall(t *testing.T, setup, call string) (*profile.Profile, types.Valu
 	store := newConflictTestStore(t)
 	s := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, 1)
 	t.Cleanup(s.Stop)
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	run := func(id int64, src string) *Task {
 		tk := NewTaskFull(id, 0, compileTestProgram(t, s.registry, src), ticks, seconds)
 		tk.Context.IsWizard = true

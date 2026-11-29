@@ -28,7 +28,7 @@ func TestRunTaskLeavesNoReadTransactionRegistered(t *testing.T) {
 			store := newBoundaryTestStore(t)
 			s := newRuntimeWithWorkerCount(store, config.Options{}, 1)
 			defer s.Stop()
-			ticks, seconds := foregroundTaskLimits(newTestRegistry())
+			ticks, seconds := foregroundTaskLimits(nil)
 			queued := NewTaskFull(int64(4100+i), 0, compileTestProgram(t, s.registry, tc.code), ticks, seconds)
 			queued.Context.IsWizard = true
 			if err := s.runTask(queued); err != nil {

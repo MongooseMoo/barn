@@ -80,7 +80,7 @@ var besideTaskID atomic.Int64
 
 func (f *besideFixture) run(src string) *Task {
 	f.t.Helper()
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	tk := NewTaskFull(7000+besideTaskID.Add(1), 0, compileTestProgram(f.t, f.rt.registry, src), ticks, seconds)
 	tk.Context.IsWizard = true
 	if err := f.rt.runTask(tk); err != nil {

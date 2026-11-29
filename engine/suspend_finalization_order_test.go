@@ -34,7 +34,7 @@ var suspendOrderTaskID atomic.Int64
 
 func runSuspendOrderTask(t *testing.T, rt *Runtime, src string) *Task {
 	t.Helper()
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	tk := NewTaskFull(9100+suspendOrderTaskID.Add(1), 0, compileTestProgram(t, rt.registry, src), ticks, seconds)
 	tk.Context.IsWizard = true
 	tk.Context.Player = 0
