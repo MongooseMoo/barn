@@ -144,8 +144,8 @@ jobs:
             1. From merge queue runs of ci.yml in the two weeks the alarm compared, list the "Run conformance
                suite" step seconds over time and find where the level changed.
             2. List merges into barn master and into MongooseMoo/moo-conformance-tests main around that point
-               (`gh pr list --state merged`, both repositories); Barn CI runs the suite's tip, so a harness
-               change there moves the time too.
+               (`gh pr list --state merged`, both repositories) and changes to .github/conformance-suite.sha, the
+               suite commit Barn CI runs; a pin move that brings a harness change moves the time too.
             3. Compare the conformance-results artifacts (conformance-results.xml) of runs before and after:
                which tests appeared or vanished, and which tests' times moved most.
             4. Verdict: explained by an intended change (name the pull request and show the times moved where
