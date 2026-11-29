@@ -427,6 +427,7 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 		"verbMemoSeen": fresh, "verbWalk": fresh, "propWalk": fresh, "parentWalk": fresh,
 		"verbResolve": fresh, "verbResolveGen": fresh, "verbSites": fresh, "propResolve": fresh, "propSteps": fresh, "propSeen": fresh, "trackNewReads": fresh, "newReads": fresh,
 		"conflicts": fresh, "lossCounted": fresh, "sampleReadClocks": fresh, "readClocks": fresh,
+		"readPlayers": carried, "playersReadThrough": fresh, // Renewal is declined when players() changed after either clock.
 		"diag": carried,
 	}
 	fields := reflect.VisibleFields(reflect.TypeFor[StoreTxn]())

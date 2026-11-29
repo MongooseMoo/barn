@@ -26,7 +26,9 @@ func TestNativeCatalogPreservesHistoricalContract(t *testing.T) {
 	// occupants, locations, explode, sort, queued_tasks, switch_player,
 	// set_thread_mode, is_member, maphaskey, file_grep and pcre_match as
 	// TYPE_FLAG (-3, INT or BOOL) instead of TYPE_INT.
-	const expected = "7f7827abd7af3e16b643cc0d4adca5b600d50f2419798b07dc31dfc8372c6bda"
+	// read became ImplementationOwned: it crosses the boundary itself, after its
+	// authority and connection checks, so a denied read stays retryable.
+	const expected = "ce5484acac5bf87fc20002cf1e03e056d6eea468c61a33d90b959cae0b70346d"
 	type contract struct {
 		Name       string
 		Signature  *Signature
