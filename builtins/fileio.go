@@ -390,6 +390,11 @@ func builtinFileOpenmode(ctx *Execution, args []types.Value) types.Result {
 	return types.Ok(types.NewStr(string(openmode)))
 }
 
+// fileReadBufferLength is Toast's FILE_IO_BUFFER_LENGTH: file_read asks stdio
+// for at most this much at a time, and glibc reads a request this large
+// straight from the file even after end of file (src/fileio.cc:772-789).
+const fileReadBufferLength = 4096
+
 func builtinFileRead(ctx *Execution, args []types.Value) types.Result {
 	if !ctx.IsWizard {
 		return types.Err(types.E_PERM)
@@ -402,28 +407,37 @@ func builtinFileRead(ctx *Execution, args []types.Value) types.Result {
 		return invalid
 	}
 	if !h.canRead() {
-		return types.Err(types.E_INVARG)
+		return fileRaise(types.E_INVARG, "File is open write-only", args[0])
 	}
 	if args[1].Type() != types.TYPE_INT {
 		return types.Err(types.E_TYPE)
 	}
 	n := args[1].Int()
-	if n < 0 {
-		return types.Err(types.E_INVARG)
+	if n <= 0 {
+		return fileRaise(types.E_INVARG, "Record length must be positive", args[1])
 	}
 	h.positionMu.Lock()
 	defer h.positionMu.Unlock()
+	if h.eof && n < fileReadBufferLength {
+		// stdio's end-of-file indicator is sticky: a small read after end of
+		// file reads nothing until a seek clears it.
+		return fileRaiseErrno(nil, h.name)
+	}
 	limit := fileStringLimit(ctx)
+	reachesEnd := false
 	if h.regular {
 		position, err := h.file.Seek(0, io.SeekCurrent)
 		if err != nil {
-			return types.Err(types.E_FILE)
+			return fileRaiseErrno(err, h.name)
 		}
 		info, err := h.file.Stat()
 		if err != nil {
-			return types.Err(types.E_FILE)
+			return fileRaiseErrno(err, h.name)
 		}
-		n = min(n, max(0, info.Size()-position))
+		available := max(0, info.Size()-position)
+		// fread asks for more than the file holds, reaching end of file.
+		reachesEnd = n > available
+		n = min(n, available)
 	} else if limit > 0 {
 		// Read once, as for a regular file. Allow a short stream read even
 		// when the requested count exceeds the quota.
@@ -439,12 +453,23 @@ func builtinFileRead(ctx *Execution, args []types.Value) types.Result {
 	if pool != nil {
 		defer pool.Put(pooled)
 	}
-	count, err := h.file.Read(buf)
+	count := 0
+	var err error
+	if n > 0 {
+		count, err = h.file.Read(buf)
+	}
 	if err != nil && err != io.EOF {
-		return types.Err(types.E_FILE)
+		h.failed = true
+		if count == 0 {
+			return fileRaiseErrno(err, h.name)
+		}
+	}
+	if reachesEnd || err == io.EOF {
+		h.eof = true
 	}
 	if count == 0 {
-		return types.Err(types.E_FILE)
+		// Nothing read: errno is 0, Toast's "End of file".
+		return fileRaiseErrno(nil, h.name)
 	}
 	if !h.binary && h.regular {
 		return types.Ok(types.NewStr(filterTextMode(buf[:count])))
@@ -530,10 +555,15 @@ func builtinFileReadline(ctx *Execution, args []types.Value) types.Result {
 		return invalid
 	}
 	if !h.canRead() {
-		return types.Err(types.E_INVARG)
+		return fileRaise(types.E_INVARG, "File is open write-only", args[0])
 	}
 	h.positionMu.Lock()
 	defer h.positionMu.Unlock()
+	if h.eof || h.failed {
+		// getline on a stream whose end-of-file or error indicator is set
+		// fails without reading and without setting errno.
+		return fileRaiseErrno(nil, "readline")
+	}
 	var output strings.Builder
 	limit := fileStringLimit(ctx)
 	consumed := 0
@@ -558,7 +588,8 @@ func builtinFileReadline(ctx *Execution, args []types.Value) types.Result {
 				// continue at the consumed position, without a stale read-ahead cache.
 				if unread := n - newline - 1; unread > 0 {
 					if _, seekErr := h.file.Seek(-int64(unread), io.SeekCurrent); seekErr != nil {
-						return types.Err(types.E_FILE)
+						h.failed = true
+						return fileRaiseErrno(seekErr, "readline")
 					}
 				}
 			}
@@ -571,10 +602,12 @@ func builtinFileReadline(ctx *Execution, args []types.Value) types.Result {
 			}
 		}
 		if err == io.EOF {
+			h.eof = true
 			break
 		}
 		if err != nil {
-			return types.Err(types.E_FILE)
+			h.failed = true
+			return fileRaiseErrno(err, "readline")
 		}
 		// Keep one-byte reads for special/nonseekable files. Two initial byte
 		// probes avoid borrowing a chunk or rewinding for empty and
@@ -584,7 +617,7 @@ func builtinFileReadline(ctx *Execution, args []types.Value) types.Result {
 		}
 	}
 	if consumed == 0 {
-		return types.Err(types.E_FILE)
+		return fileRaiseErrno(nil, "readline")
 	}
 	if quotaExceeded {
 		return types.Err(types.E_QUOTA)
@@ -592,34 +625,39 @@ func builtinFileReadline(ctx *Execution, args []types.Value) types.Result {
 	return types.Ok(types.NewStr(output.String()))
 }
 
+// builtinFileReadlines is Toast's file_readlines (src/fileio.cc:580-671): it
+// rewinds, skips to line start, collects lines up to end and leaves the file
+// at the start line. Running out of lines before the start line raises
+// "End of file" and leaves the file at its end.
 func builtinFileReadlines(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
-		return types.Err(types.E_PERM)
-	}
 	if len(args) != 3 {
 		return types.Err(types.E_ARGS)
-	}
-	h, invalid, ok := getFileHandle(ctx, args[0])
-	if !ok {
-		return invalid
-	}
-	if !h.canRead() {
-		return types.Err(types.E_INVARG)
 	}
 	if args[1].Type() != types.TYPE_INT || args[2].Type() != types.TYPE_INT {
 		return types.Err(types.E_TYPE)
 	}
 	start := args[1].Int()
 	end := args[2].Int()
+	// Toast checks the range before the caller and the handle.
 	if start < 1 || start > end {
 		return types.Err(types.E_INVARG)
 	}
+	if !ctx.IsWizard {
+		return types.Err(types.E_PERM)
+	}
+	h, invalid, ok := getFileHandle(ctx, args[0])
+	if !ok {
+		return invalid
+	}
+	if !h.canRead() {
+		return fileRaise(types.E_INVARG, "File is open write-only", args[0])
+	}
 	h.positionMu.Lock()
 	defer h.positionMu.Unlock()
-	cur, _ := h.file.Seek(0, io.SeekCurrent)
-	defer func() { _, _ = h.file.Seek(cur, io.SeekStart) }()
+	// rewind() clears both stdio indicators.
+	h.eof, h.failed = false, false
 	if _, err := h.file.Seek(0, io.SeekStart); err != nil {
-		return types.Err(types.E_FILE)
+		return fileRaiseErrno(err, "read_line")
 	}
 	// Read line-by-line keeping the trailing '\n' (getline semantics), then
 	// apply the handle's mode-dependent filter exactly like file_read /
@@ -633,7 +671,13 @@ func builtinFileReadlines(ctx *Execution, args []types.Value) types.Result {
 	listLimit := ctx.Session.ListValueLimitForTask(ctx.Context)
 	listSize := types.ListBytes(nil)
 	stringLimit := fileStringLimit(ctx)
+	consumed := int64(0)
+	beginAt := int64(-1)
+	var readErr error
 	for lineNo := int64(0); lineNo < end; lineNo++ {
+		if lineNo == start-1 {
+			beginAt = consumed
+		}
 		var output strings.Builder
 		hasLine := false
 		limit := fileListStringLimit(stringLimit, listLimit, listSize, types.NewStr(""))
@@ -642,27 +686,43 @@ func builtinFileReadlines(ctx *Execution, args []types.Value) types.Result {
 			var fragment []byte
 			fragment, err = reader.ReadSlice('\n')
 			hasLine = hasLine || len(fragment) > 0
+			consumed += int64(len(fragment))
 			if lineNo >= start-1 && !appendFileText(&output, fragment, h.binary, limit) {
+				_, _ = h.file.Seek(beginAt, io.SeekStart)
 				return types.Err(types.E_QUOTA)
 			}
 			if err != bufio.ErrBufferFull {
 				break
 			}
 		}
-		if err != nil && err != io.EOF {
-			return types.Err(types.E_FILE)
+		if err != nil && err != io.EOF || !hasLine {
+			// getline returned -1: end of file, or a read error.
+			readErr = err
+			break
 		}
-		if hasLine && lineNo >= start-1 {
+		if lineNo >= start-1 {
 			value := types.NewStr(output.String())
 			listSize += types.ValueBytes(value)
 			if listLimit > 0 && listSize > listLimit {
+				_, _ = h.file.Seek(beginAt, io.SeekStart)
 				return types.Err(types.E_QUOTA)
 			}
 			out = append(out, value)
 		}
-		if err == io.EOF {
-			break
+	}
+	if readErr != nil && readErr != io.EOF {
+		h.failed = true
+	}
+	if beginAt < 0 {
+		// The file ran out before the start line.
+		h.eof = readErr == io.EOF
+		if _, err := h.file.Seek(consumed, io.SeekStart); err != nil {
+			return fileRaiseErrno(err, "read_line")
 		}
+		return fileRaiseErrno(readErr, "read_line")
+	}
+	if _, err := h.file.Seek(beginAt, io.SeekStart); err != nil {
+		return fileRaiseErrno(err, "seeking")
 	}
 	if listLimit > 0 && listSize > listLimit {
 		return types.Err(types.E_QUOTA)
@@ -682,65 +742,83 @@ func builtinFileWrite(ctx *Execution, args []types.Value) types.Result {
 		return invalid
 	}
 	if !h.canWrite() {
-		return types.Err(types.E_INVARG)
+		return fileRaise(types.E_INVARG, "File is open read-only", args[0])
 	}
 	if args[1].Type() != types.TYPE_STR {
 		return types.Err(types.E_TYPE)
 	}
-	s := args[1]
-	var data []byte
-	if h.binary {
-		decoded, bad := decodeBinaryString(s.Str())
-		if bad {
-			return types.Err(types.E_INVARG)
-		}
-		data = decoded
-	} else {
-		data = []byte(s.Str())
+	data, bad := fileOutputBytes(h, args[1].Str())
+	if bad {
+		return fileRaise(types.E_INVARG, "Invalid binary string", args[0])
 	}
 	h.positionMu.Lock()
 	defer h.positionMu.Unlock()
+	if len(data) == 0 {
+		// fwrite writes nothing and leaves errno 0: Toast's "End of file".
+		return fileRaiseErrno(nil, h.name)
+	}
 	n, err := h.file.Write(data)
 	if err != nil {
-		return types.Err(types.E_FILE)
+		h.failed = true
+		return fileRaiseErrno(err, h.name)
 	}
 	return types.Ok(types.NewInt(int64(n)))
 }
 
-func builtinFileWriteline(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
-		return types.Err(types.E_PERM)
+// fileOutputBytes is the handle's out filter: a binary handle decodes ~XX
+// escapes (bad reports an invalid one), a text handle writes the string.
+func fileOutputBytes(h *mooFileHandle, s string) (data []byte, bad bool) {
+	if h.binary {
+		return decodeBinaryString(s)
 	}
+	return []byte(s), false
+}
+
+func builtinFileWriteline(ctx *Execution, args []types.Value) types.Result {
 	if len(args) != 2 {
 		return types.Err(types.E_ARGS)
 	}
-	h, invalid, ok := getFileHandle(ctx, args[0])
+	return fileWriteLine(ctx, args[0], args[1])
+}
+
+// fileWriteLine is the Mongoose fork's file_write_line (src/fileio.cc:677-716),
+// shared by file_writeline and file_writelines: argument types first, then the
+// caller, the handle and its mode, then the line and a newline.
+func fileWriteLine(ctx *Execution, handle, line types.Value) types.Result {
+	if handle.Type() != types.TYPE_INT {
+		return fileArgTypeError("file_writeline", 1, types.TYPE_INT, handle)
+	}
+	if line.Type() != types.TYPE_STR {
+		return fileArgTypeError("file_writeline", 2, types.TYPE_STR, line)
+	}
+	if !ctx.IsWizard {
+		return types.Err(types.E_PERM)
+	}
+	h, invalid, ok := getFileHandle(ctx, handle)
 	if !ok {
 		return invalid
 	}
 	if !h.canWrite() {
-		return types.Err(types.E_INVARG)
+		return fileRaise(types.E_INVARG, "File is open read-only", handle)
 	}
-	if args[1].Type() != types.TYPE_STR {
-		return types.Err(types.E_TYPE)
+	data, bad := fileOutputBytes(h, line.Str())
+	if bad {
+		return fileRaise(types.E_INVARG, "Invalid binary string", handle)
 	}
-	s := args[1]
-	var data []byte
-	if h.binary {
-		decoded, bad := decodeBinaryString(s.Str())
-		if bad {
-			return types.Err(types.E_INVARG)
-		}
-		data = append(decoded, '\n')
-	} else {
-		data = []byte(s.Str() + "\n")
-	}
+	data = append(data, '\n')
 	h.positionMu.Lock()
 	defer h.positionMu.Unlock()
 	if _, err := h.file.Write(data); err != nil {
-		return types.Err(types.E_FILE)
+		h.failed = true
+		return fileRaiseErrno(err, h.name)
 	}
 	return types.Ok(types.NewInt(0))
+}
+
+// fileArgTypeError is Toast's make_arg_type_error_pack (src/functions.cc:202-212).
+func fileArgTypeError(function string, position int, expected types.TypeCode, actual types.Value) types.Result {
+	message := fmt.Sprintf("Type mismatch (args[%d] of %s() expected %s; got %s)", position, function, expected.ToastName(), actual.Type().ToastName())
+	return fileRaise(types.E_TYPE, message, types.NewInt(0))
 }
 
 func builtinFileFlush(ctx *Execution, args []types.Value) types.Result {
@@ -750,71 +828,55 @@ func builtinFileFlush(ctx *Execution, args []types.Value) types.Result {
 	if len(args) != 1 {
 		return types.Err(types.E_ARGS)
 	}
-	h, invalid, ok := getFileHandle(ctx, args[0])
-	if !ok {
+	if _, invalid, ok := getFileHandle(ctx, args[0]); !ok {
 		return invalid
 	}
-	if err := h.file.Sync(); err != nil {
-		return types.Err(types.E_FILE)
-	}
+	// Toast's fflush empties stdio's buffer into the file
+	// (src/fileio.cc:841). Barn writes straight to the file and keeps no
+	// buffer, so there is nothing to write; fflush does not fsync either.
 	return types.Ok(types.NewInt(0))
 }
 
-func parseSeekWhence(v types.Value) (int, types.ErrorCode) {
-	switch v.Type() {
-	case types.TYPE_INT:
-		w := v.Int()
-		if w < 0 || w > 2 {
-			return 0, types.E_INVARG
-		}
-		return int(w), types.E_NONE
-	case types.TYPE_STR:
-		s := strings.ToLower(strings.TrimSpace(v.Str()))
-		switch s {
-		case "", "set", "start", "seek_set":
-			return io.SeekStart, types.E_NONE
-		case "cur", "current", "seek_cur":
-			return io.SeekCurrent, types.E_NONE
-		case "end", "seek_end":
-			return io.SeekEnd, types.E_NONE
-		default:
-			return 0, types.E_INVARG
-		}
-	default:
-		return 0, types.E_TYPE
+// parseSeekWhence accepts only the names Toast's file_seek compares
+// case-insensitively (src/fileio.cc:916-923).
+func parseSeekWhence(v types.Value) (int, bool) {
+	switch strings.ToUpper(v.Str()) {
+	case "SEEK_SET":
+		return io.SeekStart, true
+	case "SEEK_CUR":
+		return io.SeekCurrent, true
+	case "SEEK_END":
+		return io.SeekEnd, true
 	}
+	return 0, false
 }
 
 func builtinFileSeek(ctx *Execution, args []types.Value) types.Result {
 	if !ctx.IsWizard {
 		return types.Err(types.E_PERM)
 	}
-	if len(args) < 2 || len(args) > 3 {
+	if len(args) != 3 {
 		return types.Err(types.E_ARGS)
 	}
 	h, invalid, ok := getFileHandle(ctx, args[0])
 	if !ok {
 		return invalid
 	}
-	if args[1].Type() != types.TYPE_INT {
+	if args[1].Type() != types.TYPE_INT || args[2].Type() != types.TYPE_STR {
 		return types.Err(types.E_TYPE)
 	}
-	offset := args[1].Int()
-	whence := io.SeekStart
-	if len(args) == 3 {
-		var code2 types.ErrorCode
-		whence, code2 = parseSeekWhence(args[2])
-		if code2 != types.E_NONE {
-			return types.Err(code2)
-		}
+	whence, ok := parseSeekWhence(args[2])
+	if !ok {
+		return fileRaise(types.E_INVARG, "Invalid whence", types.NewInt(0))
 	}
 	h.positionMu.Lock()
 	defer h.positionMu.Unlock()
-	pos, err := h.file.Seek(offset, whence)
-	if err != nil {
-		return types.Err(types.E_FILE)
+	if _, err := h.file.Seek(args[1].Int(), whence); err != nil {
+		return fileRaiseErrno(err, h.name)
 	}
-	return types.Ok(types.NewInt(pos))
+	// fseek clears the end-of-file indicator, not the error indicator.
+	h.eof = false
+	return types.Ok(types.NewInt(0))
 }
 
 func builtinFileTell(ctx *Execution, args []types.Value) types.Result {
@@ -832,11 +894,13 @@ func builtinFileTell(ctx *Execution, args []types.Value) types.Result {
 	defer h.positionMu.Unlock()
 	pos, err := h.file.Seek(0, io.SeekCurrent)
 	if err != nil {
-		return types.Err(types.E_FILE)
+		return fileRaiseErrno(err, h.name)
 	}
 	return types.Ok(types.NewInt(pos))
 }
 
+// builtinFileEOF is feof(): true only once a read has reached the end of the
+// file, until a seek or rewind (src/fileio.cc:974-995).
 func builtinFileEOF(ctx *Execution, args []types.Value) types.Result {
 	if !ctx.IsWizard {
 		return types.Err(types.E_PERM)
@@ -850,15 +914,7 @@ func builtinFileEOF(ctx *Execution, args []types.Value) types.Result {
 	}
 	h.positionMu.Lock()
 	defer h.positionMu.Unlock()
-	pos, err := h.file.Seek(0, io.SeekCurrent)
-	if err != nil {
-		return types.Err(types.E_FILE)
-	}
-	st, err := h.file.Stat()
-	if err != nil {
-		return types.Err(types.E_FILE)
-	}
-	if pos >= st.Size() {
+	if h.eof {
 		return types.Ok(types.NewInt(1))
 	}
 	return types.Ok(types.NewInt(0))
@@ -1217,13 +1273,16 @@ func builtinFileCountLines(ctx *Execution, args []types.Value) types.Result {
 		return invalid
 	}
 	if !h.canRead() {
-		return types.Err(types.E_INVARG)
+		return fileRaise(types.E_INVARG, "File is open write-only", args[0])
 	}
 	h.positionMu.Lock()
 	defer h.positionMu.Unlock()
-	if _, err := h.file.Seek(0, io.SeekStart); err != nil {
-		return types.Err(types.E_FILE)
-	}
+	// Toast rewinds, clearing both stdio indicators, and counts getline
+	// results until one fails; a failure ends the count, it is not raised
+	// (src/fileio.cc:1563-1595). rewind() reports nothing, so neither does a
+	// failed seek here.
+	h.eof, h.failed = false, false
+	_, _ = h.file.Seek(0, io.SeekStart)
 	reader := bufio.NewReader(h.file)
 	count := int64(0)
 	pendingLine := false
@@ -1240,9 +1299,11 @@ func builtinFileCountLines(ctx *Execution, args []types.Value) types.Result {
 			if pendingLine {
 				count++
 			}
+			h.eof = true
 			return types.Ok(types.NewInt(count))
 		default:
-			return types.Err(types.E_FILE)
+			h.failed = true
+			return types.Ok(types.NewInt(count))
 		}
 	}
 }
@@ -1285,7 +1346,7 @@ func readFileGrepLine(reader *bufio.Reader, needle []byte, limit int) (line stri
 			pending = last[:1]
 		}
 		if err != bufio.ErrBufferFull {
-			consume(bytes.TrimSuffix(pending, []byte{'\r'}))
+			consume(pending)
 			return output.String(), seen, matched, tooLong, err
 		}
 	}
@@ -1313,13 +1374,15 @@ func builtinFileGrep(ctx *Execution, args []types.Value) types.Result {
 		}
 	}
 	if !h.canRead() {
-		return types.Err(types.E_INVARG)
+		return fileRaise(types.E_INVARG, "File is open write-only", args[0])
 	}
 	h.positionMu.Lock()
 	defer h.positionMu.Unlock()
-	if _, err := h.file.Seek(0, io.SeekStart); err != nil {
-		return types.Err(types.E_FILE)
-	}
+	// As file_count_lines: rewind, then a failing getline ends the search
+	// without raising (src/fileio.cc:1501-1557). Lines are returned raw, a
+	// carriage return included; only the newline is removed.
+	h.eof, h.failed = false, false
+	_, _ = h.file.Seek(0, io.SeekStart)
 	needle := []byte(args[1].Str())
 	reader := bufio.NewReader(h.file)
 	out := make([]types.Value, 0)
@@ -1332,7 +1395,11 @@ func builtinFileGrep(ctx *Execution, args []types.Value) types.Result {
 		limit := fileListStringLimit(stringLimit, listLimit, listSize, emptyEntry)
 		line, seen, matched, tooLong, err := readFileGrepLine(reader, needle, limit)
 		if err != nil && err != io.EOF {
-			return types.Err(types.E_FILE)
+			h.failed = true
+			break
+		}
+		if err == io.EOF {
+			h.eof = true
 		}
 		if !seen {
 			break
@@ -1353,7 +1420,7 @@ func builtinFileGrep(ctx *Execution, args []types.Value) types.Result {
 			out = append(out, entry)
 			if !matchAll {
 				if _, seekErr := h.file.Seek(-int64(reader.Buffered()), io.SeekCurrent); seekErr != nil {
-					return types.Err(types.E_FILE)
+					h.failed = true
 				}
 				break
 			}

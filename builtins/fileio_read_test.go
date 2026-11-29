@@ -200,14 +200,15 @@ func TestFileGrepSkipsLongNonmatchingLine(t *testing.T) {
 	}
 	ctx := newTestExecution()
 	ctx.IsWizard = true
-	ctx.ServerOptions = &task.PendingServerOptions{MaxStringConcat: 6}
+	// Toast's file_grep keeps the carriage return: the match is "needle\r".
+	ctx.ServerOptions = &task.PendingServerOptions{MaxStringConcat: 7}
 	opened := builtinFileOpen(ctx, []types.Value{types.NewStr("data"), types.NewStr("r-tn")})
 	if opened.IsError() {
 		t.Fatal(opened.Error)
 	}
 	defer builtinFileClose(ctx, []types.Value{opened.Val})
 	got := builtinFileGrep(ctx, []types.Value{opened.Val, types.NewStr("needle")})
-	if got.IsError() || got.Val.Len() != 1 {
+	if got.IsError() || got.Val.Len() != 1 || got.Val.Elements()[0].Elements()[0].Str() != "needle\r" {
 		t.Fatalf("grep returned flow %v, error %s, value %v", got.Flow, got.Error, got.Val)
 	}
 }

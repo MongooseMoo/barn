@@ -85,8 +85,9 @@ func TestFileReadResultOwnershipAndErrors(t *testing.T) {
 		if _, err := h.file.Seek(0, 0); err != nil {
 			t.Fatal(err)
 		}
-		if r := builtinFileRead(ctx, []types.Value{id, types.NewInt(0)}); r.Error != types.E_FILE {
-			t.Fatal("empty result", r)
+		// Toast refuses a record length of 0 (src/fileio.cc:783-784).
+		if r := builtinFileRead(ctx, []types.Value{id, types.NewInt(0)}); r.Error != types.E_INVARG {
+			t.Fatal("zero length result", r)
 		}
 	}
 }

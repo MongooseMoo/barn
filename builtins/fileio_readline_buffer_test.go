@@ -45,6 +45,14 @@ func requireFileInt(t testing.TB, r types.Result, want int64) {
 	}
 }
 
+// requireFileSeek seeks as file_seek(id, offset, whence), which returns 0 as
+// Toast's does, and checks the resulting position.
+func requireFileSeek(t testing.TB, ctx *Execution, id types.Value, offset int64, whence string, want int64) {
+	t.Helper()
+	requireFileInt(t, builtinFileSeek(ctx, []types.Value{id, types.NewInt(offset), types.NewStr(whence)}), 0)
+	requireFileInt(t, builtinFileTell(ctx, []types.Value{id}), want)
+}
+
 func TestFileGrepFirstMatchPreservesNextLine(t *testing.T) {
 	for _, test := range []struct{ mode, wantNext string }{
 		{"r-tf", "omega"},
@@ -52,7 +60,7 @@ func TestFileGrepFirstMatchPreservesNextLine(t *testing.T) {
 	} {
 		t.Run(test.mode, func(t *testing.T) {
 			ctx, id := readlineFixture(t, "alpha\nneedle\nomega\n", test.mode)
-			requireFileInt(t, builtinFileSeek(ctx, []types.Value{id, types.NewInt(15)}), 15)
+			requireFileSeek(t, ctx, id, 15, "SEEK_SET", 15)
 			result := admitTestBuiltin("file_grep", ctx, []types.Value{id, types.NewStr("needle")})
 			if !result.IsNormal() || result.Val.String() != `{{"needle", 2}}` {
 				t.Fatalf("file_grep = %+v, want {{\"needle\", 2}}", result)
@@ -73,7 +81,7 @@ func TestFileScansRewindAndConsumeToEOF(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx, id := readlineFixture(t, "alpha\nneedle\nomega\n", "r-tf")
-			requireFileInt(t, builtinFileSeek(ctx, []types.Value{id, types.NewInt(15)}), 15)
+			requireFileSeek(t, ctx, id, 15, "SEEK_SET", 15)
 			args := []types.Value{id}
 			if test.builtin == "file_grep" {
 				args = append(args, types.NewStr(test.needle), types.NewInt(1))
@@ -128,7 +136,7 @@ func TestFileScansDoNotRunWhenEffectBoundaryRefuses(t *testing.T) {
 	for _, name := range []string{"file_count_lines", "file_grep"} {
 		t.Run(name, func(t *testing.T) {
 			ctx, id := readlineFixture(t, "alpha\nneedle\nomega\n", "r-tf")
-			requireFileInt(t, builtinFileSeek(ctx, []types.Value{id, types.NewInt(13)}), 13)
+			requireFileSeek(t, ctx, id, 13, "SEEK_SET", 13)
 			crossings := 0
 			ctx.BeforeIrreversibleEffect = func(string) bool {
 				crossings++
@@ -195,21 +203,22 @@ func TestReadlineMixedOperations(t *testing.T) {
 	requireFileString(t, builtinFileReadline(ctx, a), "first")
 	requireFileInt(t, builtinFileTell(ctx, a), 6)
 	requireFileString(t, builtinFileRead(ctx, []types.Value{id, types.NewInt(2)}), "se")
-	requireFileInt(t, builtinFileSeek(ctx, []types.Value{id, types.NewInt(-2), types.NewStr("cur")}), 6)
+	requireFileSeek(t, ctx, id, -2, "SEEK_CUR", 6)
 	requireFileInt(t, builtinFileWrite(ctx, []types.Value{id, types.NewStr("SECOND")}), 6)
 	requireFileString(t, builtinFileReadline(ctx, a), "")
 	requireFileInt(t, builtinFileTell(ctx, a), 13)
-	// A readlines call temporarily seeks to the start and restores the consumed position.
+	// As Toast's, a readlines call leaves the file at the start of its first line.
 	r := builtinFileReadlines(ctx, []types.Value{id, types.NewInt(1), types.NewInt(2)})
 	if !r.IsNormal() || r.Val.Elements()[1].Str() != "SECOND" {
 		t.Fatal(r)
 	}
-	requireFileInt(t, builtinFileTell(ctx, a), 13)
+	requireFileInt(t, builtinFileTell(ctx, a), 0)
+	requireFileSeek(t, ctx, id, 13, "SEEK_SET", 13)
 	requireFileInt(t, builtinFileWriteline(ctx, []types.Value{id, types.NewStr("THIRD")}), 0)
-	requireFileInt(t, builtinFileSeek(ctx, []types.Value{id, types.NewInt(-6), types.NewStr("end")}), 13)
+	requireFileSeek(t, ctx, id, -6, "SEEK_END", 13)
 	requireFileString(t, builtinFileReadline(ctx, a), "THIRD")
 	// Read-ahead must not hide subsequent writes through a different descriptor.
-	requireFileInt(t, builtinFileSeek(ctx, []types.Value{id, types.NewInt(0)}), 0)
+	requireFileSeek(t, ctx, id, 0, "SEEK_SET", 0)
 	requireFileString(t, builtinFileReadline(ctx, a), "first")
 	f, err := os.OpenFile("files/line", os.O_WRONLY, 0)
 	if err != nil {
@@ -310,7 +319,7 @@ func BenchmarkReadlineBuffered(b *testing.B) {
 				if binary {
 					want += "~0A"
 				}
-				seek := []types.Value{id, types.NewInt(0)}
+				seek := []types.Value{id, types.NewInt(0), types.NewStr("SEEK_SET")}
 				b.ReportAllocs()
 				b.SetBytes(int64(len(line) * workload.lines))
 				b.ResetTimer()
