@@ -196,7 +196,7 @@ func builtinFileOpen(ctx *Execution, args []types.Value) types.Result {
 	if err != nil {
 		return types.Err(types.E_FILE)
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	f, err := root.OpenFile(path, flags, 0o666)
 	if err != nil {
 		return types.Err(types.E_FILE)
@@ -752,7 +752,7 @@ func fileStatFromValue(ctx *Execution, v types.Value) (os.FileInfo, types.ErrorC
 		if err != nil {
 			return nil, types.E_FILE
 		}
-		defer root.Close()
+		defer func() { _ = root.Close() }()
 		st, err := root.Stat(path)
 		if err != nil {
 			return nil, types.E_FILE
@@ -881,7 +881,7 @@ func builtinFileRemove(ctx *Execution, args []types.Value) types.Result {
 	if err != nil {
 		return types.Err(types.E_FILE)
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	if err := root.Remove(path); err != nil {
 		return types.Err(types.E_FILE)
 	}
@@ -913,7 +913,7 @@ func builtinFileRename(ctx *Execution, args []types.Value) types.Result {
 	if err != nil {
 		return types.Err(types.E_FILE)
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	if err := root.Rename(f, t); err != nil {
 		return types.Err(types.E_FILE)
 	}
@@ -948,7 +948,7 @@ func builtinFileMkdir(ctx *Execution, args []types.Value) types.Result {
 	if err != nil {
 		return types.Err(types.E_FILE)
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	if err := root.Mkdir(path, mode.Perm()); err != nil {
 		return types.Err(types.E_FILE)
 	}
@@ -973,7 +973,7 @@ func builtinFileRmdir(ctx *Execution, args []types.Value) types.Result {
 	if err != nil {
 		return types.Err(types.E_FILE)
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	if err := root.Remove(path); err != nil {
 		return types.Err(types.E_FILE)
 	}
@@ -1014,7 +1014,7 @@ func builtinFileChmod(ctx *Execution, args []types.Value) types.Result {
 	if err != nil {
 		return types.Err(types.E_FILE)
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	if err := root.Chmod(path, perm); err != nil {
 		return types.Err(types.E_FILE)
 	}
@@ -1046,7 +1046,7 @@ func builtinFileList(ctx *Execution, args []types.Value) types.Result {
 		}
 		return types.Err(types.E_FILE)
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	// OpenRoot accepts native path bytes and opens directories only.
 	directoryRoot, err := root.OpenRoot(path)
 	if err != nil {
@@ -1055,7 +1055,7 @@ func builtinFileList(ctx *Execution, args []types.Value) types.Result {
 		}
 		return types.Err(types.E_FILE)
 	}
-	defer directoryRoot.Close()
+	defer func() { _ = directoryRoot.Close() }()
 	dir, err := directoryRoot.Open(".")
 	if err != nil {
 		return types.Err(types.E_FILE)

@@ -56,7 +56,7 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 	newline := ascii && strings.IndexByte(text, '\n') >= 0
 	// firstStart is where the first search begins.
 	firstStart := 0
-	prefiltered := ascii && re.prefilter != nil && !(re.prefilterDollar && newline)
+	prefiltered := ascii && re.prefilter != nil && (!re.prefilterDollar || !newline)
 	if prefiltered {
 		// The prefilter matches wherever the pattern does, so no match starts
 		// before the prefilter's leftmost match.
@@ -69,7 +69,7 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 		}
 		firstStart = first[0]
 	}
-	useRE2 := ascii && re.re2 != nil && !(re.re2Dollar && newline)
+	useRE2 := ascii && re.re2 != nil && (!re.re2Dollar || !newline)
 
 	// Character positions are byte offsets when every character is one byte.
 	var offsets []int

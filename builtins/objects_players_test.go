@@ -158,13 +158,14 @@ func TestPlayersSnapshotRejectsConcurrentMembershipChange(t *testing.T) {
 				}
 			default:
 				target, value := obj, int64(1)
-				if change == "create" {
+				switch change {
+				case "create":
 					var ec types.ErrorCode
 					target, ec = writer.StoreTxn.CreateObject(nil, 0)
 					if ec != types.E_NONE {
 						t.Fatal(ec)
 					}
-				} else if change == "clear" {
+				case "clear":
 					value = 0
 				}
 				if res := admitTestBuiltin("set_player_flag", writer, []types.Value{types.NewObj(target), types.NewInt(value)}); res.IsError() {

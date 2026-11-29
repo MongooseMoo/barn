@@ -113,7 +113,7 @@ func (tx *StoreTxn) setWaifProperty(value types.Value, name string, next types.V
 	// escapes as soon as it is written, whether or not this write commits.
 	tx.store.MarkFinalizersEscaped(next)
 	var image *waifTxnImage
-	ec := types.E_NONE
+	var ec types.ErrorCode
 	if tx.direct {
 		tx.store.mu.Lock()
 		defer tx.store.mu.Unlock()

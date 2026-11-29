@@ -105,7 +105,7 @@ func TestFileReadRejectsResultAboveStringLimit(t *testing.T) {
 
 	ctx := newTestExecution()
 	ctx.IsWizard = true
-	ctx.Context.ServerOptions = &task.PendingServerOptions{MaxStringConcat: 100}
+	ctx.ServerOptions = &task.PendingServerOptions{MaxStringConcat: 100}
 	opened := builtinFileOpen(ctx, []types.Value{types.NewStr("large.txt"), types.NewStr("r-tf")})
 	if opened.IsError() {
 		t.Fatalf("file_open returned %s", opened.Error)
@@ -133,7 +133,7 @@ func TestFileReadPipe(t *testing.T) {
 	}
 	ctx := newTestExecution()
 	ctx.IsWizard = true
-	ctx.Context.ServerOptions = &task.PendingServerOptions{MaxStringConcat: 3}
+	ctx.ServerOptions = &task.PendingServerOptions{MaxStringConcat: 3}
 	ctx.Session.runtime.files.handles[1] = &mooFileHandle{file: reader, mode: "r-tn"}
 	result := builtinFileRead(ctx, []types.Value{types.NewInt(1), types.NewInt(math.MaxInt64)})
 	if result.IsError() || result.Val.Str() != "ABC" {
@@ -171,7 +171,7 @@ func TestFileReadEncodedAndListQuotas(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := newTestExecution()
 			ctx.IsWizard = true
-			ctx.Context.ServerOptions = &task.PendingServerOptions{MaxStringConcat: test.strings, MaxListValueBytes: test.lists}
+			ctx.ServerOptions = &task.PendingServerOptions{MaxStringConcat: test.strings, MaxListValueBytes: test.lists}
 			opened := builtinFileOpen(ctx, []types.Value{str("data"), str("r-bn")})
 			if opened.IsError() {
 				t.Fatal(opened.Error)
@@ -195,7 +195,7 @@ func TestFileGrepSkipsLongNonmatchingLine(t *testing.T) {
 	}
 	ctx := newTestExecution()
 	ctx.IsWizard = true
-	ctx.Context.ServerOptions = &task.PendingServerOptions{MaxStringConcat: 6}
+	ctx.ServerOptions = &task.PendingServerOptions{MaxStringConcat: 6}
 	opened := builtinFileOpen(ctx, []types.Value{types.NewStr("data"), types.NewStr("r-tn")})
 	if opened.IsError() {
 		t.Fatal(opened.Error)
