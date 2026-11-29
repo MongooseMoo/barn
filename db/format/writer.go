@@ -167,11 +167,29 @@ func (w *Writer) writeFloat(f float64) error {
 	return err
 }
 
+// checkCheckpointLine rejects a string that would not read back unchanged. A
+// newline would end the record early, and the line and value readers remove a
+// trailing carriage return along with the newline. A carriage return elsewhere
+// reads back intact, as in Toast's dbio_read_string (db_io.cc).
 func checkCheckpointLine(s string) error {
-	if strings.ContainsAny(s, "\r\n") {
-		return fmt.Errorf("checkpoint string contains a carriage return or newline")
+	if strings.Contains(s, "\n") || strings.HasSuffix(s, "\r") {
+		return fmt.Errorf("checkpoint string %q contains a carriage return or newline", s)
 	}
 	return nil
+}
+
+// writeDBString writes an object name or property definition name followed by
+// newline, the counterpart of readDBString. That reader,
+// like Toast's dbio_read_string (db_io.cc), removes only the newline, so a
+// carriage return in a name survives and only a newline would break framing.
+func (w *Writer) writeDBString(s string) error {
+	if strings.Contains(s, "\n") {
+		return fmt.Errorf("checkpoint name %q contains a newline", s)
+	}
+	if _, err := w.w.WriteString(s); err != nil {
+		return err
+	}
+	return w.w.WriteByte('\n')
 }
 
 // writeString writes a string followed by newline

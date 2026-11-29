@@ -35,7 +35,7 @@ func TestCheckpointFormatVerbSourceFraming(t *testing.T) {
 }
 
 func TestCheckpointFormatRejectsLineBreaks(t *testing.T) {
-	for _, text := range []string{"one\ntwo", "one\rtwo", "one\r"} {
+	for _, text := range []string{"one\ntwo", "one\n", "one\r"} {
 		t.Run(fmt.Sprintf("%q", text), func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "checkpoint.db")
 			objectStore := store.NewStore()
@@ -139,7 +139,7 @@ func TestCheckpointFormatBuiltinNesting(t *testing.T) {
 		t.Run(fmt.Sprint(depth), func(t *testing.T) {
 			input := "call_function\n" + strings.Repeat(prefix+"call_function\n", depth-1) + prefix + "move\nstate\n"
 			database := &Database{Version: 17}
-			saved, err := database.readNativeBuiltin(bufio.NewReader(strings.NewReader(input)))
+			_, err := database.readNativeBuiltin(bufio.NewReader(strings.NewReader(input)))
 			if depth == maxCheckpointNesting {
 				if err != nil {
 					t.Fatal(err)
@@ -147,7 +147,7 @@ func TestCheckpointFormatBuiltinNesting(t *testing.T) {
 			} else if err == nil || !strings.Contains(err.Error(), "checkpoint builtin nesting exceeds") {
 				t.Fatalf("read nested builtin: %v", err)
 			}
-			saved = &task.NativeBuiltinSnapshot{Name: "move", State: "state"}
+			saved := &task.NativeBuiltinSnapshot{Name: "move", State: "state"}
 			for range depth {
 				saved = &task.NativeBuiltinSnapshot{Name: "call_function", State: prefix + saved.Name, Inner: saved}
 			}
