@@ -45,6 +45,7 @@ func NewForkVM(store *dbstore.Store, session *builtins.Session, taskID int64, fo
 	// The child runs with the debug flag the forking activation had, as
 	// Toast's do_forked_task runs the activation OP_FORK copied.
 	frame.VerbDebug = forkInfo.Debug
+	frame.CodeInstall, frame.CoverageNames = forkInfo.CodeInstall, forkInfo.VerbNames
 
 	// Copy inherited variable values from the parent
 	for varName, varVal := range forkInfo.Variables {
@@ -154,6 +155,8 @@ func (vm *VM) executeFork(wide, wideLocal bool) error {
 		Verb:        verbStr,
 		VerbLoc:     frame.VerbLoc,
 		Debug:       frame.VerbDebug,
+		VerbNames:   frame.coverageNames(),
+		CodeInstall: frame.CodeInstall,
 	}
 	// Store locals snapshot in Variables map for the execution engine.
 	forkInfo.Variables = make(map[string]types.Value, len(frame.Program.VarNames))

@@ -269,6 +269,7 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 	frame.Player = player
 	frame.Verb = lookupVerbName
 	frame.StoredVerbNames = verb.Names
+	frame.CodeInstall = verb.Install
 	frame.Caller = callerObj
 	frame.VerbLoc = defObjID
 	frame.Args = args
@@ -538,6 +539,7 @@ func (vm *VM) startPass(passArgs []types.Value, passList types.Value) error {
 		Player:          player,
 		Verb:            verbName,
 		StoredVerbNames: verb.Names,
+		CodeInstall:     verb.Install,
 		Caller:          frame.This,
 		VerbLoc:         defObjID,
 		Args:            passArgs,

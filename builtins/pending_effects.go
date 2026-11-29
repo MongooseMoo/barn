@@ -64,6 +64,7 @@ func FlushPendingEffects(ctx *Execution) {
 	if ctx == nil || ctx.Context == nil {
 		return
 	}
+	ctx.Session.Coverage().Commit(ctx.Coverage)
 	if len(ctx.PendingEffects) == 0 {
 		return
 	}
@@ -134,5 +135,6 @@ func DiscardPendingEffects(ctx *Execution) {
 	if ctx != nil && ctx.Context != nil {
 		ctx.PendingEffects = nil
 		ctx.ServerOptions = nil
+		ctx.Coverage.Discard()
 	}
 }

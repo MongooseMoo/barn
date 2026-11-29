@@ -233,6 +233,8 @@ type StackFrame struct {
 	Verb               string               // Verb name as invoked (the `verb` variable; used by callers()/task_stack())
 	StoredVerb         string               // Verb's stored name spec incl. wildcards (e.g. "eval*-d"); used by printed tracebacks
 	StoredVerbNames    []string             // Lazy live-frame form; verb name slices are immutable under copy-on-write storage
+	CodeInstall        *types.CodeInstall   // The code write this frame's verb code came from, for line coverage; nil when restored from source
+	CoverageNames      []string             // The verb's names for line coverage where StoredVerbNames is not kept (fork bodies, server hooks)
 	Caller             types.ObjID          // Calling object
 	VerbLoc            types.ObjID          // Object where the current verb is defined (for pass())
 	Args               []types.Value        // Original args passed to this verb
@@ -773,6 +775,18 @@ func (vm *VM) executeLoop() types.Result {
 		var op bytecode.OpCode
 		var err error
 
+		// LINE COVERAGE. While the task belongs to a coverage_start()
+		// recording, every instruction is noted before it runs and takes the
+		// generic path, which charges the same ticks as the fast path, so
+		// recording changes no tick count (Mongoose fork execute.cc records in
+		// its one dispatch loop). With no recording this is one test per
+		// generic instruction and nothing on the fast path.
+		if vm.Context != nil && vm.Context.Coverage != nil {
+			vm.recordCoverage(cur, ip)
+			op = bytecode.OpCode(code[ip])
+			goto generic
+		}
+
 		// DISPATCH FAST PATH. The opcodes below make up essentially every hot
 		// loop the compiler emits (see the bench corpus in perf_bench_test.go).
 		// Handling them here, with code/ip held in locals, avoids the call into
@@ -942,6 +956,7 @@ func (vm *VM) executeLoop() types.Result {
 			break
 		}
 
+	generic:
 		// GENERIC PATH. The instruction at ip was declined by the fast path;
 		// write the local ip back first (see IP WRITE-BACK above). An OP_TICKS
 		// prefix replaces the next instruction's default charge.
@@ -1147,6 +1162,19 @@ func (vm *VM) snapshotTaskRuntimeVariables() {
 	vm.Task.UpdateCallStackRuntimeVariableSnapshots(snapshots)
 }
 
+// recordCoverage notes that the instruction at ip of frame is about to run.
+func (vm *VM) recordCoverage(frame *StackFrame, ip int) {
+	vm.Context.Coverage.Record(frame.Program, ip, frame.VerbLoc, frame.coverageNames(), frame.StoredVerb, frame.CodeInstall, frame.ThisValue)
+}
+
+// coverageNames is the verb's names as a coverage key spells them.
+func (f *StackFrame) coverageNames() []string {
+	if f.StoredVerbNames != nil {
+		return f.StoredVerbNames
+	}
+	return f.CoverageNames
+}
+
 // Step executes a single instruction
 func (vm *VM) Step() error {
 	frame := vm.CurrentFrame()
@@ -1161,6 +1189,9 @@ func (vm *VM) Step() error {
 
 	code := frame.Program.Code
 	ip := frame.IP
+	if vm.Context != nil && vm.Context.Coverage != nil {
+		vm.recordCoverage(frame, ip)
+	}
 	op := bytecode.OpCode(code[ip])
 	frame.IP++
 

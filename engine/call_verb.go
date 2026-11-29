@@ -171,6 +171,7 @@ func (s *Runtime) CallVerbInContext(objID types.ObjID, verbName string, args []t
 	frame.IsVerbCall = true
 	frame.VerbDebug = verb.Perms.Has(dbstore.VerbDebug)
 	frame.StoredVerbNames = verb.Names
+	frame.CodeInstall = verb.Install
 	frame.SavedThisObj = savedThisObj
 	frame.SavedThisValue = savedThisValue
 	frame.SavedVerb = savedVerb
@@ -461,6 +462,7 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 	frame := bcVM.PrepareVerbFrame(prog, objID, player, types.ObjNothing, verbName, defObjID, args)
 	frame.ThisValue = frameThisValue
 	frame.VerbDebug = verb.Perms.Has(dbstore.VerbDebug)
+	frame.CodeInstall, frame.CoverageNames = verb.Install, verb.Names
 	vm.SetLocalByName(frame, prog, "this", thisVal)
 	vm.SetLocalByName(frame, prog, "player", types.NewObj(player))
 	vm.SetLocalByName(frame, prog, "caller", types.NewObj(types.ObjNothing))

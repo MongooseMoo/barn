@@ -5,6 +5,7 @@ import (
 	"log/slog"
 
 	"github.com/MongooseMoo/barn/config"
+	"github.com/MongooseMoo/barn/coverage"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/internal/admission"
 	"github.com/MongooseMoo/barn/metrics"
@@ -110,6 +111,11 @@ type Context struct {
 	// PendingEffects holds commit-deferred external effects in source call order.
 	// Failed commits discard the log; successful commits replay it sequentially.
 	PendingEffects []PendingEffect
+
+	// Coverage is what this attempt records for the coverage_start() recording
+	// the task belongs to, or nil when it belongs to none. It joins the
+	// recording when the attempt commits, with PendingEffects.
+	Coverage *coverage.Recording
 
 	// MaxStringConcat is the maximum string length allowed by string-producing builtins
 	// When a string operation would produce a result longer than this, E_QUOTA is returned

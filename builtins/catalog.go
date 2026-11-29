@@ -275,6 +275,8 @@ var builtinLayout = []string{
 	"wasm_modules",
 	"wasm_load",
 	"wasm_unload",
+	"coverage_start",
+	"coverage_stop",
 }
 
 // Descriptors assembles the native catalog with owner-supplied functions such
@@ -308,6 +310,7 @@ func Descriptors(additional ...Descriptor) []Descriptor {
 		systemDescriptors(),
 		signaturesDescriptors(),
 		tasksDescriptors(),
+		coverageDescriptors(),
 		limitsDescriptors(),
 		gcDescriptors(),
 		unicodeDescriptors(),

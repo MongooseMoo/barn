@@ -16,7 +16,8 @@ type verbKey struct {
 }
 
 type verbWrite struct {
-	code []string
+	code    []string
+	install *types.CodeInstall
 }
 
 // verbDelete records the index selected from the transaction's successively
@@ -140,9 +141,13 @@ func (tx *StoreTxn) SetVerbCodeByIndex(objID types.ObjID, index int, lines []str
 // a published image, so the node is replaced by its own copy first.
 func (tx *StoreTxn) stageVerbCode(objID types.ObjID, obj *Object, index int, lines []string) {
 	verb := ownVerbAt(obj, index)
+	// Toast's db_set_verb_program marks the program it replaces for line
+	// coverage at once, for the writing task's own activations too.
+	verb.install.MarkReplaced()
 	verb.setCodeCopy(lines)
 	lazySet(&tx.verbWrites, verbKey{objID: objID, id: verb.id}, verbWrite{
-		code: append([]string(nil), lines...),
+		code:    append([]string(nil), lines...),
+		install: verb.install,
 	})
 }
 

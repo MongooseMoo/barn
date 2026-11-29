@@ -123,6 +123,7 @@ func builtinKillTask(ctx *Execution, args []types.Value) types.Result {
 	}
 	row.Status, row.Value, row.By = dbstore.TaskRowKilled, types.None, ctx.TaskID
 	ctx.StoreTxn.StageTaskRow(taskID, row)
+	ctx.Session.Coverage().Finished(taskID)
 	return types.Ok(types.NewInt(0))
 }
 
@@ -195,6 +196,9 @@ func builtinResume(ctx *Execution, args []types.Value) types.Result {
 	}
 	if row.Owner != ctx.Programmer && !ctx.IsWizard {
 		return types.Err(types.E_PERM)
+	}
+	if errCode := ctx.Session.Coverage().Adopt(ctx.TaskID, taskID); errCode != types.E_NONE {
+		return types.Err(errCode)
 	}
 	// The value goes to the resumed task.
 	escapeFinalizers(ctx, value)

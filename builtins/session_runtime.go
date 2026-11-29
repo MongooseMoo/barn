@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/MongooseMoo/barn/coverage"
 	"github.com/MongooseMoo/barn/internal/wasmbuiltins"
 	"github.com/MongooseMoo/barn/types"
 )
@@ -12,6 +13,8 @@ import (
 // sessionRuntime owns the mutable resources created by builtin calls. Keeping
 // it private prevents callers from bypassing Session's lifecycle.
 type sessionRuntime struct {
+	coverage coverage.Registry
+
 	files struct {
 		mu      sync.Mutex
 		nextID  int64

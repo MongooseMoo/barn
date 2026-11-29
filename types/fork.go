@@ -22,4 +22,6 @@ type ForkInfo struct {
 	Verb        string           // verb context
 	VerbLoc     ObjID            // object where the enclosing verb is defined
 	Debug       bool             // debug flag the fork runs with: the verb's d flag at the fork statement, or the loaded activation line's last number
+	VerbNames   []string         // the forking verb's names, for line coverage keys
+	CodeInstall *CodeInstall     // the code write the forking verb's code came from, for line coverage
 }
