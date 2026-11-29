@@ -17,6 +17,9 @@ import (
 
 // VM represents the bytecode virtual machine
 type VM struct {
+	// wideLocals is set while the instruction behind an OP_WIDE_LOCALS
+	// prefix runs: its local operands are uint16 (fetchLocal).
+	wideLocals    bool
 	Stack         []types.Value     // Operand stack
 	SP            int               // Stack pointer
 	Frames        []*StackFrame     // Call stack
@@ -1214,12 +1217,21 @@ func (vm *VM) Execute(op bytecode.OpCode) error {
 		vm.Push(vm.Peek(0))
 
 	// Variable operations
+	case bytecode.OP_WIDE_LOCALS:
+		// The widened instruction's tick was charged for the prefix
+		// (bytecode.DynamicTicks); it runs with uint16 local operands.
+		inner := bytecode.OpCode(vm.FetchByte())
+		vm.wideLocals = true
+		err := vm.Execute(inner)
+		vm.wideLocals = false
+		return err
+
 	case bytecode.OP_GET_VAR:
-		idx := vm.FetchByte()
+		idx := vm.fetchLocal()
 		frame := vm.CurrentFrame()
 		val := frame.Locals[idx]
 		if val.IsUnbound() {
-			if int(idx) < len(frame.Program.VarNames) {
+			if idx < len(frame.Program.VarNames) {
 				// Toast's PUSH_X_NOT_FOUND: the value is {#-1, name}.
 				name := frame.Program.VarNames[idx]
 				return newMooErrorf(types.E_VARNF, "Variable not found: %s", name).withMessage().
@@ -1230,7 +1242,7 @@ func (vm *VM) Execute(op bytecode.OpCode) error {
 		vm.Push(val)
 
 	case bytecode.OP_SET_VAR, bytecode.OP_SET_LOCAL:
-		idx := vm.FetchByte()
+		idx := vm.fetchLocal()
 		frame := vm.CurrentFrame()
 		vm.releaseLocal(frame.Locals[idx])
 		frame.Locals[idx] = vm.Pop()
@@ -1350,8 +1362,8 @@ func (vm *VM) Execute(op bytecode.OpCode) error {
 	case bytecode.OP_FOR_RANGE_CHECK, bytecode.OP_FOR_RANGE_CHECK_WIDE, bytecode.OP_FOR_LIST_CHECK_WIDE:
 		// Range-for condition, fused: if Locals[valueVar] > Locals[endVar], jump to exit.
 		// Replicates GET_VAR/GET_VAR/LE/JUMP_IF_FALSE using the same compare semantics.
-		valueIdx := vm.FetchByte()
-		endIdx := vm.FetchByte()
+		valueIdx := vm.fetchLocal()
+		endIdx := vm.fetchLocal()
 		offset := vm.readControlFlowOperand(op != bytecode.OP_FOR_RANGE_CHECK)
 		frame := vm.CurrentFrame()
 		if op != bytecode.OP_FOR_LIST_CHECK_WIDE {
@@ -1372,8 +1384,8 @@ func (vm *VM) Execute(op bytecode.OpCode) error {
 		// Range-for increment + loop back. At the maximum representable value,
 		// lower the end bound instead of overflowing the loop variable. This is
 		// how Toast makes a range ending at MAXINT or MAXOBJ terminate.
-		valueIdx := vm.FetchByte()
-		endIdx := vm.FetchByte()
+		valueIdx := vm.fetchLocal()
+		endIdx := vm.fetchLocal()
 		offset := vm.readControlFlowOperand(op == bytecode.OP_FOR_RANGE_NEXT_WIDE)
 		frame := vm.CurrentFrame()
 		cur := frame.Locals[valueIdx]

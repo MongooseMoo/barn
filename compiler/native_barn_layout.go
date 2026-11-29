@@ -101,6 +101,9 @@ func (s *barnImportLayout) releaseExceptCodes(c *lowerer, codes []byte) {
 	if len(codes) == 3 && codes[0] == 2 && codes[1] == bytecode.ExceptCodesInLocal {
 		delete(s.locals, int(codes[2]))
 	}
+	if len(codes) == 4 && codes[0] == 3 && codes[1] == bytecode.ExceptCodesInLocal {
+		delete(s.locals, int(codes[2])<<8|int(codes[3]))
+	}
 }
 
 // markRangeStart names the operand on top of the stack as loop's evaluated
@@ -146,7 +149,7 @@ func leadingSplice(node ir.Node) bool {
 // importSlotGap is how far the slot numbers the import layout records for
 // compiler temporaries sit above the compacted slots of the compiled program.
 func (c *lowerer) importSlotGap(compiled *bytecode.Program) int {
-	return 256 - len(c.internalVariables) - len(compiled.VarNames)
+	return c.slotCount() - len(c.internalVariables) - len(compiled.VarNames)
 }
 
 func (s *barnImportLayout) currentNode() ir.Node {
@@ -220,6 +223,17 @@ func (s *barnImportLayout) flush(c *lowerer) {
 	ip, node := s.pending, s.pendingNode
 	s.pending = -1
 	op, operands := bytecode.OpCode(c.program.Code[ip]), c.program.Code[ip+1:]
+	wide := op == bytecode.OP_WIDE_LOCALS
+	if wide {
+		op, operands = bytecode.OpCode(operands[0]), operands[1:]
+	}
+	// slot is the instruction's first local operand.
+	slot := func() int {
+		if wide {
+			return int(binary.BigEndian.Uint16(operands))
+		}
+		return int(operands[0])
+	}
 	pops, pushes, err := bytecode.InstructionStackEffect(op, operands)
 	if err != nil {
 		s.err = err
@@ -242,11 +256,11 @@ func (s *barnImportLayout) flush(c *lowerer) {
 	case op == bytecode.OP_PUSH_INT:
 		value = barnImportValue{literal: types.NewInt(int64(binary.BigEndian.Uint64(operands))), isLiteral: true}
 	case op == bytecode.OP_GET_VAR:
-		if saved, ok := s.locals[int(operands[0])]; ok {
+		if saved, ok := s.locals[slot()]; ok {
 			value = saved
 		}
 	case op == bytecode.OP_SET_VAR || op == bytecode.OP_SET_LOCAL:
-		s.locals[int(operands[0])] = consumed[0]
+		s.locals[slot()] = consumed[0]
 	case op == bytecode.OP_DUP:
 		value = consumed[0]
 	case op == bytecode.OP_CHECK_ARGS:
@@ -272,11 +286,11 @@ func (s *barnImportLayout) flush(c *lowerer) {
 	case op == bytecode.OP_MAKE_MAP:
 		value.origin = NativeValueOrigin{Kind: NativeMapPrefix, Node: node}
 	case op == bytecode.OP_INDEX_SET:
-		slot := int(operands[0])
-		prior := s.locals[slot]
+		target := slot()
+		prior := s.locals[target]
 		if prior.origin.Kind == NativeMapPrefix {
 			prior.origin.Aux++
-			s.locals[slot] = prior
+			s.locals[target] = prior
 		}
 	case op == bytecode.OP_ITER_PREP_COLUMNS:
 		container := barnImportValue{origin: NativeValueOrigin{Kind: NativeLoopContainer, Node: node}, projection: importValues}
