@@ -227,7 +227,7 @@ func (m *TaskManager) GetQueuedTasks() []*task.State {
 	tasks := make([]*task.State, 0)
 	for _, candidate := range m.Unfinished() {
 		state := candidate.GetState()
-		if state == task.TaskQueued || state == task.TaskSuspended || candidate.RunningInBackground() {
+		if state == task.TaskQueued && !candidate.QueuedInput() || state == task.TaskSuspended || candidate.RunningInBackground() {
 			tasks = append(tasks, &candidate.State)
 		}
 	}

@@ -540,6 +540,16 @@ func (t *State) RunningInBackground() bool {
 	return t.Status == TaskRunning && (t.Kind == TaskForked || t.resumed)
 }
 
+// QueuedInput reports a queued task that has not begun its first slice and
+// has no saved activation to resume: a command, eval or server-hook task.
+// Toast holds such work as pending input or runs it at once, so queued_tasks()
+// does not list it (tasks.cc bf_queued_tasks).
+func (t *State) QueuedInput() bool {
+	t.Mu.RLock()
+	defer t.Mu.RUnlock()
+	return t.Status == TaskQueued && t.Kind != TaskForked && !t.started && len(t.CallStack) == 0
+}
+
 // TryClaimQueued atomically takes the execution claim for a queued task.
 // Dispatchers must claim a task before handing it to runTask so two concurrent
 // scheduling paths cannot execute the same saved VM.
@@ -1342,7 +1352,10 @@ func (t *State) toQueuedTaskInfoLocked(includeVariables bool) types.Value {
 	bytes := int64(0)
 
 	startValue := types.NewInt(t.queuedStartLocked().Add(500 * time.Millisecond).Unix())
-	if t.IsExecSuspended && t.ExecCommandName != "" {
+	// An exec waiter is in Toast's external queue, listed by listing_closure
+	// with a status string and never with variables (tasks.cc).
+	execWaiter := t.IsExecSuspended && t.ExecCommandName != ""
+	if execWaiter {
 		startValue = types.NewStr(t.ExecCommandName)
 	}
 
@@ -1358,12 +1371,16 @@ func (t *State) toQueuedTaskInfoLocked(includeVariables bool) types.Value {
 		thisVal,                         // [9] this
 		types.NewInt(bytes),             // [10] bytes
 	}
-	if includeVariables {
+	if includeVariables && !execWaiter {
 		// Before its first yield a fork has only its creation environment.
 		// Once it yields, the selected activation has the locals for this row.
 		if t.ForkInfo != nil && topFrame.RuntimeVariableSnapshot == nil && topFrame.RuntimeVariables.Type() != types.TYPE_MAP {
 			variablePairs := make([][2]types.Value, 0, len(t.ForkInfo.Variables))
 			for name, value := range t.ForkInfo.Variables {
+				// Toast's make_rt_var_map lists bound variables only.
+				if value.IsUnbound() {
+					continue
+				}
 				variablePairs = append(variablePairs, [2]types.Value{
 					types.NewStr(name),
 					value,
