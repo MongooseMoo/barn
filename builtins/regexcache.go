@@ -3,6 +3,7 @@ package builtins
 import (
 	"regexp"
 	"regexp/syntax"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -47,9 +48,37 @@ const pcreMatchTimeout = 2 * time.Second
 // the group's name, or "" for an unnamed group. regexp2 follows .NET and
 // numbers unnamed groups before named ones, so the MOO-visible keys come from
 // this list rather than from regexp2's numbering.
+//
+// re2 and prefilter are Go regexp forms of the pattern used by pcre_match on
+// ASCII subjects (pcre_re2.go); groupKeys are the result map's keys, "0" and
+// then one per entry of groups.
 type pcrePattern struct {
-	re     *regexp2.Regexp
-	groups []string
+	re        *regexp2.Regexp
+	groups    []string
+	groupKeys []types.Value
+
+	re2             *regexp.Regexp
+	re2Contextual   bool
+	re2Dollar       bool
+	prefilter       *regexp.Regexp
+	prefilterDollar bool
+	// prefilterLiterals holds strings one of which every prefilter match
+	// contains; empty when none was found.
+	prefilterLiterals []pcreLiteral
+}
+
+// pcreGroupKeys returns pcre_match's map keys for groups: "0" for the whole
+// match, then each group's name, or its PCRE number when it has none.
+func pcreGroupKeys(groups []string) []types.Value {
+	keys := make([]types.Value, 0, len(groups)+1)
+	keys = append(keys, types.NewStr("0"))
+	for i, name := range groups {
+		if name == "" {
+			name = strconv.Itoa(i + 1)
+		}
+		keys = append(keys, types.NewStr(name))
+	}
+	return keys
 }
 
 // MatchString reports whether the pattern matches anywhere in s.
@@ -86,7 +115,10 @@ func cachedPCREPattern(pattern string, caseSensitive bool) (*pcrePattern, error)
 	}
 	if err == nil {
 		re.MatchTimeout = pcreMatchTimeout
-		entry = regexpCacheEntry{pcre: &pcrePattern{re: re, groups: pcreCaptureGroups(pattern)}}
+		groups := pcreCaptureGroups(pattern)
+		p := &pcrePattern{re: re, groups: groups, groupKeys: pcreGroupKeys(groups)}
+		compilePCRERE2(p, pattern, caseSensitive)
+		entry = regexpCacheEntry{pcre: p}
 	} else {
 		entry = regexpCacheEntry{err: err}
 	}
