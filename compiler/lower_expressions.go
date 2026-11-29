@@ -28,19 +28,7 @@ func (c *lowerer) compileLiteral(n *ir.LiteralExpr) error {
 
 // builtinConstants maps MOO type constant names to their integer values.
 // These are always available in any scope without explicit declaration.
-var builtinConstants = map[string]types.Value{
-	"INT":   types.NewInt(int64(types.TYPE_INT)),
-	"NUM":   types.NewInt(int64(types.TYPE_INT)), // alias for INT
-	"OBJ":   types.NewInt(int64(types.TYPE_OBJ)),
-	"STR":   types.NewInt(int64(types.TYPE_STR)),
-	"ERR":   types.NewInt(int64(types.TYPE_ERR)),
-	"LIST":  types.NewInt(int64(types.TYPE_LIST)),
-	"FLOAT": types.NewInt(int64(types.TYPE_FLOAT)),
-	"MAP":   types.NewInt(int64(types.TYPE_MAP)),
-	"ANON":  types.NewInt(int64(types.TYPE_ANON)),
-	"WAIF":  types.NewInt(int64(types.TYPE_WAIF)),
-	"BOOL":  types.NewInt(int64(types.TYPE_BOOL)),
-}
+var builtinConstants = types.TypeConstants
 
 // compileIdentifier compiles a variable reference
 func (c *lowerer) compileIdentifier(n *ir.IdentifierExpr) error {

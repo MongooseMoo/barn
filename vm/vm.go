@@ -1140,8 +1140,9 @@ func (vm *VM) snapshotTaskRuntimeVariables() {
 			continue
 		}
 		snapshots[i] = &types.RuntimeVariableSnapshot{
-			Names:  frame.Program.VarNames,
-			Values: append([]types.Value(nil), frame.Locals...),
+			Names:    frame.Program.VarNames,
+			Values:   append([]types.Value(nil), frame.Locals...),
+			Builtins: frame.builtins(),
 		}
 	}
 	vm.Task.UpdateCallStackRuntimeVariableSnapshots(snapshots)

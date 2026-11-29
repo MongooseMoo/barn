@@ -11,11 +11,12 @@ import (
 )
 
 // CommandVariableNames are inherited even by verbs that do not reference them.
-var CommandVariableNames = [...]string{"argstr", "dobjstr", "iobjstr", "prepstr", "dobj", "iobj"}
+var CommandVariableNames = types.CommandVariableNames
 
 // RestoreForkEnvironment reorders the saved parent environment for a recompiled
 // isolated fork body. Unmatched program locals remain unbound; unused parent
-// locals disappear, while the implicit command environment is retained.
+// locals disappear, while the implicit built-in environment (command
+// variables, this, player, args and the others Toast binds) is retained.
 func RestoreForkEnvironment(program *bytecode.Program, saved map[string]types.Value) (map[string]types.Value, error) {
 	lookup := func(name string) (types.Value, bool, error) {
 		value, matched := types.Unbound, false
@@ -39,7 +40,7 @@ func RestoreForkEnvironment(program *bytecode.Program, saved map[string]types.Va
 		}
 		variables[name] = value
 	}
-	for _, name := range CommandVariableNames {
+	for _, name := range types.BuiltinVariableNames {
 		if slices.ContainsFunc(program.VarNames, func(sourceName string) bool { return strings.EqualFold(name, sourceName) }) {
 			continue
 		}
@@ -356,7 +357,7 @@ func (t *State) PersistenceSnapshotLocked() Snapshot {
 			variableNames = append(variableNames, body.VariableNames()...)
 			firstLine = body.FirstLine()
 		}
-		for _, name := range CommandVariableNames {
+		for _, name := range types.BuiltinVariableNames {
 			if _, ok := t.ForkInfo.Variables[name]; ok && !slices.Contains(variableNames, name) {
 				variableNames = append(variableNames, name)
 			}

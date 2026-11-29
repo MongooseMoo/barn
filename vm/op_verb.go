@@ -678,3 +678,23 @@ func (frame *StackFrame) commandEnvironment() [6]types.Value {
 	}
 	return values
 }
+
+// builtins is the frame's values for the built-in variables its program does
+// not name: the values the frame setup gives those variables' slots.
+func (frame *StackFrame) builtins() *types.FrameBuiltins {
+	this := frame.ThisValue
+	verb := frame.Verb
+	if this.IsNone() {
+		this = types.NewObj(frame.This)
+	} else if this.Type() == types.TYPE_WAIF {
+		verb = strings.TrimPrefix(verb, ":")
+	}
+	return &types.FrameBuiltins{
+		This:    this,
+		Player:  types.NewObj(frame.Player),
+		Caller:  types.NewObj(frame.Caller),
+		Verb:    types.NewStr(verb),
+		Args:    frame.Args,
+		Command: frame.commandEnvironment(),
+	}
+}

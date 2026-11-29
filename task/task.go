@@ -1365,7 +1365,7 @@ func (t *State) toQueuedTaskInfoLocked(includeVariables bool) types.Value {
 			variablePairs := make([][2]types.Value, 0, len(t.ForkInfo.Variables))
 			for name, value := range t.ForkInfo.Variables {
 				variablePairs = append(variablePairs, [2]types.Value{
-					types.NewStr(name),
+					types.NewStr(types.RuntimeVariableName(name)),
 					value,
 				})
 			}

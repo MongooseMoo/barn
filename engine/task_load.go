@@ -226,6 +226,7 @@ func (s *Runtime) loadQueuedTask(saved *dbformat.QueuedTask) error {
 			vm.SetLocalByName(frame, prog, name, value)
 		}
 	}
+	vm.SetForkArgs(frame, variables)
 	t.SetVM(machine)
 
 	t.PushFrame(types.ActivationFrame{
