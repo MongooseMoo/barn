@@ -379,7 +379,7 @@ func (tx *StoreTxn) NoteBoundary(builtin string) {
 	census := &tx.store.conflicts
 	census.mu.Lock()
 	defer census.mu.Unlock()
-	row := census.verbRowLocked(ConflictLabel{Obj: d.definer, Verb: tx.conflictLabel.Verb})
+	row := census.verbRowLocked(ConflictLabel{Obj: d.definer, Verb: tx.conflictLabelValue().Verb})
 	row.Boundaries++
 	row.BoundaryTicks += b.ticks
 	row.addBoundarySite(b)
@@ -468,7 +468,7 @@ func (tx *StoreTxn) registerWritersLocked() {
 		if !ok {
 			site = ConflictSite{Obj: types.ObjNothing}
 		}
-		ring.add(writerEntry{version: prop.version, label: tx.conflictLabel, site: site, point: tx.diag.point})
+		ring.add(writerEntry{version: prop.version, label: tx.conflictLabelValue(), site: site, point: tx.diag.point})
 	}
 	clear(tx.diag.writeSites)
 }

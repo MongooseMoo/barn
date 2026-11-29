@@ -31,7 +31,7 @@ func (tx *StoreTxn) AdoptLiveObject(objID types.ObjID) types.ErrorCode {
 	// Replaces the txn's binding for objID without marking it owned.
 	tx.invalidateResolveCaches()
 	if tx.store == nil {
-		tx.objects[objID] = nil
+		lazySet(&tx.objects, objID, nil)
 		return types.E_INVIND
 	}
 	tx.store.mu.RLock()
@@ -41,10 +41,10 @@ func (tx *StoreTxn) AdoptLiveObject(objID types.ObjID) types.ErrorCode {
 	// object (create(parent, 1) -> this) is adopted, not just numbered objects.
 	live := tx.store.liveObjectLocked(objID)
 	if !validLiveObject(live) {
-		tx.objects[objID] = nil
+		lazySet(&tx.objects, objID, nil)
 		return types.E_INVIND
 	}
-	tx.objects[objID] = cloneObjectForReadTxn(live)
+	lazySet(&tx.objects, objID, cloneObjectForReadTxn(live))
 	// A coarse create, recreate, or renumber can fill an id this task observed
 	// as absent. Carry that dependency against the image it just installed.
 	if tx.scalarReads[objID] == absentObjectRead {
@@ -85,7 +85,7 @@ func (tx *StoreTxn) AdoptLiveVerbs(objID types.ObjID) types.ErrorCode {
 	// this is defensive — add_verb on an anon is rejected at the builtin).
 	live := tx.store.liveObjectLocked(objID)
 	if !validLiveObject(live) {
-		tx.objects[objID] = nil
+		lazySet(&tx.objects, objID, nil)
 		return types.E_INVIND
 	}
 
@@ -93,15 +93,17 @@ func (tx *StoreTxn) AdoptLiveVerbs(objID types.ObjID) types.ErrorCode {
 	for _, verb := range live.verbList {
 		obj.verbList = append(obj.verbList, cloneVerbForReadTxn(verb))
 	}
-	for key, write := range tx.verbWrites {
-		if key.objID != objID {
-			continue
+	if tx.staged != nil {
+		for key, write := range tx.staged.verbWrites {
+			if key.objID != objID {
+				continue
+			}
+			verb := obj.verbByID(key.id)
+			if verb == nil {
+				continue
+			}
+			verb.setCodeCopy(write.code)
 		}
-		verb := obj.verbByID(key.id)
-		if verb == nil {
-			continue
-		}
-		verb.setCodeCopy(write.code)
 	}
 	obj.verbIdx = live.verbIdx // same aliases in the same order as live
 	obj.verbVersion = live.verbVersion
@@ -142,7 +144,7 @@ func (tx *StoreTxn) AdoptLiveRelationships(objIDs ...types.ObjID) types.ErrorCod
 		// and the non-tx liveObjectLocked path.
 		live := tx.store.liveObjectLocked(objID)
 		if live == nil {
-			tx.objects[objID] = nil
+			lazySet(&tx.objects, objID, nil)
 			return types.E_INVIND
 		}
 		// obj's relationship facets are overwritten in place below. It must be a
@@ -177,11 +179,9 @@ func (tx *StoreTxn) ForgetObject(objID types.ObjID) {
 	}
 	// Rebinds tx.objects[objID] and drops read marks without marking it owned.
 	tx.invalidateResolveCaches()
-	tx.objects[objID] = nil
+	lazySet(&tx.objects, objID, nil)
 	delete(tx.scalarReads, objID)
-	delete(tx.scalarWrites, objID)
 	delete(tx.relationshipReads, objID)
-	delete(tx.relationshipWrites, objID)
 	delete(tx.propertyScans, objID)
 	delete(tx.propertyShapeScans, objID)
 	delete(tx.verbScans, objID)
@@ -190,29 +190,9 @@ func (tx *StoreTxn) ForgetObject(objID types.ObjID) {
 			delete(tx.propertyReads, key)
 		}
 	}
-	for key := range tx.propertyDefines {
-		if key.objID == objID {
-			delete(tx.propertyDefines, key)
-		}
-	}
-	for key := range tx.propertyDefinitionDeletes {
-		if key.objID == objID {
-			delete(tx.propertyDefinitionDeletes, key)
-		}
-	}
-	for key := range tx.propertyRenames {
-		if key.objID == objID {
-			delete(tx.propertyRenames, key)
-		}
-	}
 	for key := range tx.propertyWrites {
 		if key.objID == objID {
 			delete(tx.propertyWrites, key)
-		}
-	}
-	for key := range tx.propertyDeletes {
-		if key.objID == objID {
-			delete(tx.propertyDeletes, key)
 		}
 	}
 	for key := range tx.verbReads {
@@ -220,18 +200,42 @@ func (tx *StoreTxn) ForgetObject(objID types.ObjID) {
 			delete(tx.verbReads, key)
 		}
 	}
-	for key := range tx.verbWrites {
-		if key.objID == objID {
-			delete(tx.verbWrites, key)
+	if st := tx.staged; st != nil {
+		delete(st.scalarWrites, objID)
+		delete(st.relationshipWrites, objID)
+		for key := range st.propertyDefines {
+			if key.objID == objID {
+				delete(st.propertyDefines, key)
+			}
 		}
-	}
-	keptDeletes := tx.verbDeletes[:0]
-	for _, deletion := range tx.verbDeletes {
-		if deletion.objID != objID {
-			keptDeletes = append(keptDeletes, deletion)
+		for key := range st.propertyDefinitionDeletes {
+			if key.objID == objID {
+				delete(st.propertyDefinitionDeletes, key)
+			}
 		}
+		for key := range st.propertyRenames {
+			if key.objID == objID {
+				delete(st.propertyRenames, key)
+			}
+		}
+		for key := range st.propertyDeletes {
+			if key.objID == objID {
+				delete(st.propertyDeletes, key)
+			}
+		}
+		for key := range st.verbWrites {
+			if key.objID == objID {
+				delete(st.verbWrites, key)
+			}
+		}
+		keptDeletes := st.verbDeletes[:0]
+		for _, deletion := range st.verbDeletes {
+			if deletion.objID != objID {
+				keptDeletes = append(keptDeletes, deletion)
+			}
+		}
+		st.verbDeletes = keptDeletes
 	}
-	tx.verbDeletes = keptDeletes
 }
 
 // MoveStagedObjectWrites transfers the object's pending non-topology writes
@@ -242,45 +246,6 @@ func (tx *StoreTxn) MoveStagedObjectWrites(oldID, newID types.ObjID) {
 		return
 	}
 	tx.invalidateResolveCaches()
-	if write, ok := tx.scalarWrites[oldID]; ok {
-		delete(tx.scalarWrites, oldID)
-		if write.ownerSet && write.owner == oldID {
-			write.owner = newID
-		}
-		lazySet(&tx.scalarWrites, newID, write)
-	}
-	for key, write := range tx.verbWrites {
-		if key.objID != oldID {
-			continue
-		}
-		delete(tx.verbWrites, key)
-		key.objID = newID
-		lazySet(&tx.verbWrites, key, write)
-	}
-	for key, prop := range tx.propertyDefines {
-		if key.objID != oldID {
-			continue
-		}
-		delete(tx.propertyDefines, key)
-		key.objID = newID
-		lazySet(&tx.propertyDefines, key, prop)
-	}
-	for key, actualName := range tx.propertyDefinitionDeletes {
-		if key.objID != oldID {
-			continue
-		}
-		delete(tx.propertyDefinitionDeletes, key)
-		key.objID = newID
-		lazySet(&tx.propertyDefinitionDeletes, key, actualName)
-	}
-	for key, rename := range tx.propertyRenames {
-		if key.objID != oldID {
-			continue
-		}
-		delete(tx.propertyRenames, key)
-		key.objID = newID
-		lazySet(&tx.propertyRenames, key, rename)
-	}
 	for key, write := range tx.propertyWrites {
 		if key.objID != oldID {
 			continue
@@ -289,13 +254,54 @@ func (tx *StoreTxn) MoveStagedObjectWrites(oldID, newID types.ObjID) {
 		key.objID = newID
 		lazySet(&tx.propertyWrites, key, write)
 	}
-	for key, actualName := range tx.propertyDeletes {
-		if key.objID != oldID {
-			continue
+	if st := tx.staged; st != nil {
+		if write, ok := st.scalarWrites[oldID]; ok {
+			delete(st.scalarWrites, oldID)
+			if write.ownerSet && write.owner == oldID {
+				write.owner = newID
+			}
+			lazySet(&st.scalarWrites, newID, write)
 		}
-		delete(tx.propertyDeletes, key)
-		key.objID = newID
-		lazySet(&tx.propertyDeletes, key, actualName)
+		for key, write := range st.verbWrites {
+			if key.objID != oldID {
+				continue
+			}
+			delete(st.verbWrites, key)
+			key.objID = newID
+			lazySet(&st.verbWrites, key, write)
+		}
+		for key, prop := range st.propertyDefines {
+			if key.objID != oldID {
+				continue
+			}
+			delete(st.propertyDefines, key)
+			key.objID = newID
+			lazySet(&st.propertyDefines, key, prop)
+		}
+		for key, actualName := range st.propertyDefinitionDeletes {
+			if key.objID != oldID {
+				continue
+			}
+			delete(st.propertyDefinitionDeletes, key)
+			key.objID = newID
+			lazySet(&st.propertyDefinitionDeletes, key, actualName)
+		}
+		for key, rename := range st.propertyRenames {
+			if key.objID != oldID {
+				continue
+			}
+			delete(st.propertyRenames, key)
+			key.objID = newID
+			lazySet(&st.propertyRenames, key, rename)
+		}
+		for key, actualName := range st.propertyDeletes {
+			if key.objID != oldID {
+				continue
+			}
+			delete(st.propertyDeletes, key)
+			key.objID = newID
+			lazySet(&st.propertyDeletes, key, actualName)
+		}
 	}
 }
 
@@ -357,7 +363,7 @@ func (tx *StoreTxn) FlushStagedToLive() types.ErrorCode {
 	if !tx.hasStagedWrites() {
 		return types.E_NONE
 	}
-	if len(tx.verbDeletes) > 0 {
+	if tx.staged != nil && len(tx.staged.verbDeletes) > 0 {
 		// Exact verb deletion depends on scalar and ordered-list generations.
 		// Its coarse boundary must use CommitAndRenew so the ordinary commit path
 		// validates the complete read set before publishing anything.
@@ -373,7 +379,9 @@ func (tx *StoreTxn) FlushStagedToLive() types.ErrorCode {
 	if len(tx.waifs) != 0 {
 		errCode = tx.validateReadsLocked()
 	} else {
-		tx.conflicts = tx.conflicts[:0]
+		if tx.meta != nil {
+			tx.meta.conflicts = tx.meta.conflicts[:0]
+		}
 		tx.validatePlayerReadLocked(&errCode)
 	}
 	if errCode != types.E_NONE {
@@ -389,9 +397,12 @@ func (tx *StoreTxn) FlushStagedToLive() types.ErrorCode {
 	// A failure must leave the task's complete private view available to its
 	// builtin error handler.
 	tx.invalidateResolveCaches()
-	recycledByFlush := make(map[types.ObjID]bool, len(tx.recycleWrites))
-	for id := range tx.recycleWrites {
-		recycledByFlush[id] = true
+	var recycledByFlush map[types.ObjID]bool
+	if tx.staged != nil && len(tx.staged.recycleWrites) > 0 {
+		recycledByFlush = make(map[types.ObjID]bool, len(tx.staged.recycleWrites))
+		for id := range tx.staged.recycleWrites {
+			recycledByFlush[id] = true
+		}
 	}
 	ts := tx.store.clock.Load() + 1
 	tx.adoptPlayerSetChange(ts)
@@ -401,7 +412,9 @@ func (tx *StoreTxn) FlushStagedToLive() types.ErrorCode {
 	// Drop pre-flush dependencies together. Subsequent reads allocate only the
 	// maps they need through lazySet.
 	tx.objectReadSet = objectReadSet{}
-	tx.verbMemoSeen = nil
+	if tx.meta != nil {
+		tx.meta.verbMemoSeen = nil
+	}
 
 	// Drop the object cache too: the flush advanced live (a staged property define bumped
 	// the definer's version), but the cache still holds the pre-flush images. A post-flush
@@ -452,7 +465,7 @@ func (tx *StoreTxn) FlushStagedToLive() types.ErrorCode {
 			continue
 		}
 		if live := tx.store.load(id); live != nil {
-			tx.objects[id] = cloneObjectForReadTxn(live)
+			lazySet(&tx.objects, id, cloneObjectForReadTxn(live))
 		}
 	}
 	tx.store.mu.RUnlock()

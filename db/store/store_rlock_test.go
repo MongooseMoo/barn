@@ -40,7 +40,7 @@ func TestRenewAtStaleHotReadSkipsStoreLockWithoutHotRead(t *testing.T) {
 
 	tx := s.BeginSnapshot(0)
 	defer tx.Release()
-	tx.newReads = append(tx.newReads[:0], propertyReadKey{objID: obj, name: propertyNameKey("p")})
+	tx.ensureMeta().newReads = append(tx.ensureMeta().newReads[:0], propertyReadKey{objID: obj, name: propertyNameKey("p")})
 	var next *StoreTxn
 	finishesUnderStoreLock(t, s, "renewAtStaleHotRead on a read that is not hot", func() {
 		next = tx.renewAtStaleHotRead()

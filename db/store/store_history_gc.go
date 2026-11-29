@@ -35,33 +35,31 @@ import (
 // in the same registration-vs-floor-scan gate as currentReadTSAndRegister so a
 // completed registration cannot be missed by an in-progress cross-shard scan.
 func (s *Store) registerReadTS(readTS uint64) {
-	s.readers.floorMu.RLock()
+	s.registerReadTSShard(readTS, uintptr(readTS))
+}
+
+func (s *Store) registerReadTSShard(readTS uint64, lockShard uintptr) {
+	s.readers.floorMu.RLockShard(lockShard)
 	s.registerReadTSInShard(readTS)
-	s.readers.floorMu.RUnlock()
+	s.readers.floorMu.RUnlockShard(lockShard)
 }
 
 // currentReadTSAndRegister samples the current clock and registers that timestamp
 // as one linearizable operation with respect to historyFloor. Without this gate a
 // floor scan could pass the target shard after the clock sample but before the
 // registration, then prune above the reader before BeginSnapshot returned.
-func (s *Store) currentReadTSAndRegister() uint64 {
-	s.readers.floorMu.RLock()
+func (s *Store) currentReadTSAndRegisterShard(lockShard uintptr) uint64 {
+	s.readers.floorMu.RLockShard(lockShard)
 	readTS := s.clock.Load()
 	s.registerReadTSInShard(readTS)
-	s.readers.floorMu.RUnlock()
+	s.readers.floorMu.RUnlockShard(lockShard)
 	return readTS
 }
 
 func (s *Store) registerReadTSInShard(readTS uint64) {
-	sh := &s.readers.shards[readTS%readTSShardCount]
+	sh := &s.readers.shards[readTS&(readTSShardCount-1)]
 	sh.mu.Lock()
-	if sh.counts == nil {
-		sh.counts = make(map[uint64]int)
-	}
-	sh.counts[readTS]++
-	if oldest := sh.oldest.Load(); oldest == 0 || readTS+1 < oldest {
-		sh.oldest.Store(readTS + 1)
-	}
+	sh.addLocked(readTS)
 	sh.mu.Unlock()
 }
 
@@ -70,22 +68,9 @@ func (s *Store) registerReadTSInShard(readTS uint64) {
 // readTS that is not registered is a no-op (defensive — never drives a count
 // negative).
 func (s *Store) deregisterReadTS(readTS uint64) {
-	sh := &s.readers.shards[readTS%readTSShardCount]
+	sh := &s.readers.shards[readTS&(readTSShardCount-1)]
 	sh.mu.Lock()
-	if n := sh.counts[readTS]; n > 1 {
-		sh.counts[readTS] = n - 1
-	} else if n == 1 {
-		delete(sh.counts, readTS)
-		if sh.oldest.Load() == readTS+1 {
-			oldest := uint64(0)
-			for ts := range sh.counts {
-				if oldest == 0 || ts+1 < oldest {
-					oldest = ts + 1
-				}
-			}
-			sh.oldest.Store(oldest)
-		}
-	}
+	sh.removeLocked(readTS)
 	sh.mu.Unlock()
 }
 
@@ -194,9 +179,7 @@ func (s *Store) liveReadTimestamps() (readers []uint64, clock uint64) {
 	for i := range s.readers.shards {
 		sh := &s.readers.shards[i]
 		sh.mu.Lock()
-		for ts := range sh.counts {
-			readers = append(readers, ts)
-		}
+		readers = sh.appendKeysLocked(readers)
 		sh.mu.Unlock()
 	}
 	clock = s.clock.Load()
@@ -318,9 +301,7 @@ func (s *Store) HistoryStats() HistoryStats {
 	for i := range s.readers.shards {
 		sh := &s.readers.shards[i]
 		sh.mu.Lock()
-		for _, n := range sh.counts {
-			stats.Readers += n
-		}
+		stats.Readers += sh.totalLocked()
 		sh.mu.Unlock()
 	}
 	return stats

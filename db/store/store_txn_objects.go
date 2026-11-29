@@ -62,7 +62,7 @@ func (tx *StoreTxn) markExistenceRead(objID types.ObjID, obj *Object, exists boo
 	if tx.live() || objID < 0 {
 		return
 	}
-	if _, recycledHere := tx.recycleWrites[objID]; recycledHere {
+	if tx.isRecycledStaged(objID) {
 		return
 	}
 	if _, read := tx.scalarReads[objID]; !read {
@@ -136,10 +136,11 @@ func (tx *StoreTxn) SetObjectName(objID types.ObjID, name string) types.ErrorCod
 	}
 	tx.markObjectScalarRead(objID, obj)
 	obj.setName(name)
-	write := tx.scalarWrites[objID]
+	st := tx.ensureStage()
+	write := st.scalarWrites[objID]
 	write.nameSet = true
 	write.name = name
-	lazySet(&tx.scalarWrites, objID, write)
+	lazySet(&st.scalarWrites, objID, write)
 	return types.E_NONE
 }
 
@@ -153,10 +154,11 @@ func (tx *StoreTxn) SetObjectOwner(objID types.ObjID, owner types.ObjID) types.E
 	}
 	tx.markObjectScalarRead(objID, obj)
 	obj.owner = owner
-	write := tx.scalarWrites[objID]
+	st := tx.ensureStage()
+	write := st.scalarWrites[objID]
 	write.ownerSet = true
 	write.owner = owner
-	lazySet(&tx.scalarWrites, objID, write)
+	lazySet(&st.scalarWrites, objID, write)
 	return types.E_NONE
 }
 
@@ -174,10 +176,11 @@ func (tx *StoreTxn) SetObjectFlag(objID types.ObjID, flag ObjectFlags, enabled b
 	} else {
 		obj.flags = obj.flags.Clear(flag)
 	}
-	write := tx.scalarWrites[objID]
+	st := tx.ensureStage()
+	write := st.scalarWrites[objID]
 	write.flagsSet = true
 	write.flags = obj.flags
-	lazySet(&tx.scalarWrites, objID, write)
+	lazySet(&st.scalarWrites, objID, write)
 	return types.E_NONE
 }
 
@@ -217,11 +220,9 @@ func (tx *StoreTxn) CreateObject(parents []types.ObjID, owner types.ObjID, anony
 	// (a brand-new object is entirely at its creation version).
 	stampObjectAll(obj, tx.readTS)
 
-	if tx.createdObjects == nil {
-		tx.createdObjects = make(map[types.ObjID]*Object)
-	}
-	tx.createdObjects[newID] = cloneObjectForReadTxn(obj)
-	tx.objects[newID] = obj
+	st := tx.ensureStage()
+	lazySet(&st.createdObjects, newID, cloneObjectForReadTxn(obj))
+	lazySet(&tx.objects, newID, obj)
 	tx.beforeFirstOwn()
 	lazySet(&tx.owned, newID, facetsAll)
 
@@ -296,10 +297,9 @@ func (tx *StoreTxn) RecycleObject(id types.ObjID) (handled bool, ec types.ErrorC
 	}
 
 	// Stage the tombstone and reflect it in the cache (read-your-writes).
-	if tx.recycleWrites == nil {
-		tx.recycleWrites = make(map[types.ObjID]bool)
-	}
-	tx.recycleWrites[id] = true
+	tx.clearLastPropWrite()
+	st := tx.ensureStage()
+	lazySet(&st.recycleWrites, id, true)
 	m := tx.mutableObject(id)
 	m.contents = []types.ObjID{}
 	m.location = types.ObjNothing
@@ -315,7 +315,7 @@ func (tx *StoreTxn) RecycleObject(id types.ObjID) (handled bool, ec types.ErrorC
 // numbered ids (bf_recycled_objects, objects.cc:1258-1276), and an anonymous create does
 // not take one (db_make_anonymous, db_objects.cc:425-437).
 func (tx *StoreTxn) IsRecycled(id types.ObjID) bool {
-	if tx.recycleWrites[id] {
+	if tx.isRecycledStaged(id) {
 		return true
 	}
 	obj := tx.object(id)

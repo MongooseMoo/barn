@@ -303,9 +303,14 @@ func (tx *StoreTxn) lostValidation() {
 	census.mu.Lock()
 	defer census.mu.Unlock()
 	census.lost++
-	sole := len(tx.conflicts) == 1
-	for i := range tx.conflicts {
-		c := &tx.conflicts[i]
+	var conflicts []ReadConflict
+	if tx.meta != nil {
+		conflicts = tx.meta.conflicts
+	}
+	label := tx.conflictLabelValue()
+	sole := len(conflicts) == 1
+	for i := range conflicts {
+		c := &conflicts[i]
 		count := census.countLocked(c)
 		count.Lost++
 		if sole {
@@ -314,7 +319,7 @@ func (tx *StoreTxn) lostValidation() {
 		if c.staleAtRead {
 			count.StaleAtRead++
 		}
-		count.addLabel(tx.conflictLabel)
+		count.addLabel(label)
 		if tx.diag != nil {
 			tx.addDiagLocked(census, count, c, lossTicks)
 		}
@@ -491,16 +496,16 @@ func (s *Store) SetConflictCensusTracking(on bool) {
 // Conflicts returns the reads the last validation of tx found stale. It is
 // empty when that validation passed.
 func (tx *StoreTxn) Conflicts() []ReadConflict {
-	if tx == nil {
+	if tx == nil || tx.meta == nil {
 		return nil
 	}
-	return slices.Clone(tx.conflicts)
+	return slices.Clone(tx.meta.conflicts)
 }
 
 // SetConflictLabel names the task tx runs for, for the census.
 func (tx *StoreTxn) SetConflictLabel(obj types.ObjID, verb string) {
 	if tx != nil && !tx.direct {
-		tx.conflictLabel = ConflictLabel{Obj: obj, Verb: verb}
+		tx.ensureMeta().conflictLabel = ConflictLabel{Obj: obj, Verb: verb}
 	}
 }
 
@@ -522,7 +527,10 @@ func (tx *StoreTxn) SetConflictLabel(obj types.ObjID, verb string) {
 // would instead miss every read made while the rewriting commit was still the
 // newest in the store, which is the common case.
 func (tx *StoreTxn) propertyWasStaleAtRead(key propertyReadKey, read uint64) bool {
-	sampled, ok := tx.readClocks[key]
+	if tx.meta == nil {
+		return false
+	}
+	sampled, ok := tx.meta.readClocks[key]
 	if !ok {
 		return false
 	}
