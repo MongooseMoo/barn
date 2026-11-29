@@ -2,6 +2,7 @@ package types
 
 import (
 	"strings"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 	"unsafe"
@@ -10,13 +11,12 @@ import (
 // strRep is the heap payload behind a TYPE_STR Value.
 //
 // It keeps the copy-on-write / append-in-place builder semantics of the old
-// StrValue: several headers may share one backing slice, and watermark tracks
-// the highest committed append index so growth is amortized-O(1) without
-// mutating aliases.
+// StrValue: several headers may share one backing slice, and watermark lets
+// a header atomically claim the next append range without mutating aliases.
 type strRep struct {
 	val       string
 	data      []byte
-	watermark *int
+	watermark *atomic.Int64
 	// chars caches the character count (see StrCharLen); 0 means not yet
 	// computed, since a non-empty string has at least one character. A rep's
 	// content never changes after construction, so the cache stays valid.
@@ -234,18 +234,19 @@ func (s *strRep) appendRep(other *strRep) *strRep {
 	}
 
 	needed := n + otherLen
-	if s.watermark != nil && *s.watermark == n && cap(s.data) >= needed {
+	if s.watermark != nil && cap(s.data) >= needed &&
+		s.watermark.CompareAndSwap(int64(n), int64(needed)) {
 		extended := s.data[:needed]
 		other.copyTo(extended[n:])
-		*s.watermark = needed
 		return &strRep{data: extended, watermark: s.watermark}
 	}
 
 	buf := make([]byte, n, growStringCap(needed))
 	s.copyTo(buf)
 	buf = other.appendTo(buf)
-	wm := needed
-	return &strRep{data: buf, watermark: &wm}
+	wm := new(atomic.Int64)
+	wm.Store(int64(needed))
+	return &strRep{data: buf, watermark: wm}
 }
 
 // literal returns the MOO literal representation. Toast (list.cc
