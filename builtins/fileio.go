@@ -781,6 +781,26 @@ func builtinFileWriteline(ctx *Execution, args []types.Value) types.Result {
 	return fileWriteLine(ctx, args[0], args[1])
 }
 
+// builtinFileWritelines is the Mongoose fork's file_writelines
+// (src/fileio.cc:726-740): file_writeline for each line in order, stopping at
+// the first error with the earlier lines written. An empty list checks
+// nothing, not even the caller or the handle.
+func builtinFileWritelines(ctx *Execution, args []types.Value) types.Result {
+	if len(args) != 2 {
+		return types.Err(types.E_ARGS)
+	}
+	if args[1].Type() != types.TYPE_LIST {
+		return types.Err(types.E_TYPE)
+	}
+	result := types.Ok(types.NewInt(0))
+	for _, line := range args[1].Elements() {
+		if result = fileWriteLine(ctx, args[0], line); !result.IsNormal() {
+			break
+		}
+	}
+	return result
+}
+
 // fileWriteLine is the Mongoose fork's file_write_line (src/fileio.cc:677-716),
 // shared by file_writeline and file_writelines: argument types first, then the
 // caller, the handle and its mode, then the line and a newline.
@@ -1446,6 +1466,7 @@ func fileioDescriptors() []Descriptor {
 		function("file_readlines", builtinFileReadlines, 3, 3, 0, 0, 0).withEffect(Irreversible),
 		function("file_write", builtinFileWrite, 2, 2, 0, 2).withEffect(Irreversible),
 		function("file_writeline", builtinFileWriteline, 2, 2, 0, 2).withEffect(Irreversible),
+		function("file_writelines", builtinFileWritelines, 2, 2, -1, 4).withEffect(Irreversible),
 		function("file_flush", builtinFileFlush, 1, 1, 0).withEffect(Irreversible),
 		function("file_seek", builtinFileSeek, 3, 3, 0, 0, 2).withEffect(Irreversible),
 		function("file_tell", builtinFileTell, 1, 1, 0),
