@@ -14,6 +14,27 @@ type waifTxnImage struct {
 	staged map[string]types.Value
 }
 
+// cachedWaifImage is the image a non-direct tx already holds for value, or
+// nil. It reads only tx.waifs, which is this transaction's own, and the image's
+// base is an immutable published image, so a hit needs no store lock.
+func (tx *StoreTxn) cachedWaifImage(value types.Value) *waifTxnImage {
+	if tx.direct || value.Type() != types.TYPE_WAIF {
+		return nil
+	}
+	return tx.waifs[value.WaifIdentity()]
+}
+
+// waifImage is waifImageLocked for a caller holding no store lock: a cached
+// image needs none, and a first read takes store.mu.RLock.
+func (tx *StoreTxn) waifImage(value types.Value) (*waifTxnImage, types.ErrorCode) {
+	if image := tx.cachedWaifImage(value); image != nil {
+		return image, types.E_NONE
+	}
+	tx.store.mu.RLock()
+	defer tx.store.mu.RUnlock()
+	return tx.waifImageLocked(value)
+}
+
 func (tx *StoreTxn) waifImageLocked(value types.Value) (*waifTxnImage, types.ErrorCode) {
 	if tx == nil || tx.store == nil || value.Type() != types.TYPE_WAIF {
 		return nil, types.E_INVARG
@@ -43,9 +64,7 @@ func (tx *StoreTxn) WaifProperty(value types.Value, name string) (types.Value, b
 	if tx == nil || tx.store == nil {
 		return types.Value{}, false, types.E_INVARG
 	}
-	tx.store.mu.RLock()
-	defer tx.store.mu.RUnlock()
-	image, ec := tx.waifImageLocked(value)
+	image, ec := tx.waifImage(value)
 	if ec != types.E_NONE {
 		return types.Value{}, false, ec
 	}
@@ -62,9 +81,7 @@ func (tx *StoreTxn) WaifProperties(value types.Value) (map[string]types.Value, t
 	if tx == nil || tx.store == nil {
 		return nil, types.E_INVARG
 	}
-	tx.store.mu.RLock()
-	defer tx.store.mu.RUnlock()
-	image, ec := tx.waifImageLocked(value)
+	image, ec := tx.waifImage(value)
 	if ec != types.E_NONE {
 		return nil, ec
 	}
@@ -95,14 +112,15 @@ func (tx *StoreTxn) setWaifProperty(value types.Value, name string, next types.V
 	// Any task that holds the WAIF can read its properties, so the value
 	// escapes as soon as it is written, whether or not this write commits.
 	tx.store.MarkFinalizersEscaped(next)
+	var image *waifTxnImage
+	var ec types.ErrorCode
 	if tx.direct {
 		tx.store.mu.Lock()
 		defer tx.store.mu.Unlock()
+		image, ec = tx.waifImageLocked(value)
 	} else {
-		tx.store.mu.RLock()
-		defer tx.store.mu.RUnlock()
+		image, ec = tx.waifImage(value)
 	}
-	image, ec := tx.waifImageLocked(value)
 	if ec != types.E_NONE {
 		return false, ec
 	}

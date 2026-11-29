@@ -11,6 +11,7 @@ type InputEvent struct {
 	Player       types.ObjID
 	Line         string
 	IsOutOfBand  bool
+	AtFront      bool
 	IsDisconnect bool
 	IsTimeout    bool
 	UserHook     string

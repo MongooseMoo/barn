@@ -8,11 +8,12 @@ func CollectAnonymousRefs(value Value, out map[ObjID]struct{}, retained bool) {
 }
 
 func collectAnonymousRefs(value Value, out map[ObjID]struct{}, visitedWaifs map[WaifIdentity]struct{}, retained bool) {
+	if !value.MayHoldFinalizable() {
+		return
+	}
 	switch value.Type() {
-	case TYPE_OBJ, TYPE_ANON:
-		if value.IsAnonymous() {
-			out[value.ID()] = struct{}{}
-		}
+	case TYPE_ANON:
+		out[value.ID()] = struct{}{}
 	case TYPE_WAIF:
 		identity := value.WaifIdentity()
 		if _, seen := visitedWaifs[identity]; seen {
@@ -36,7 +37,9 @@ func collectAnonymousRefs(value Value, out map[ObjID]struct{}, visitedWaifs map[
 			collectAnonymousRefs(elem, out, visitedWaifs, retained)
 		}
 	case TYPE_MAP:
-		for _, pair := range value.Pairs() {
+		// Use the same pairs as the checkpoint writer, including its handling
+		// of equivalent keys, without attaching a lookup tree to the live map.
+		for _, pair := range value.AppendPairs(nil) {
 			collectAnonymousRefs(pair[0], out, visitedWaifs, retained)
 			collectAnonymousRefs(pair[1], out, visitedWaifs, retained)
 		}

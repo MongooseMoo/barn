@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/command"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/engine"
@@ -23,6 +24,7 @@ type InputProcessor struct {
 	runtime     *engine.Runtime
 	connManager *ConnectionManager
 	inputQueue  chan command.InputEvent
+	inputReady  chan struct{}
 	enqueueMu   sync.RWMutex
 	ctx         context.Context
 	cancel      context.CancelFunc
@@ -49,6 +51,7 @@ func NewInputProcessor(store *dbstore.Store, runtime *engine.Runtime) *InputProc
 		store:      store,
 		runtime:    runtime,
 		inputQueue: make(chan command.InputEvent, 256),
+		inputReady: make(chan struct{}, 1),
 		ctx:        ctx,
 		cancel:     cancel,
 		workers:    make(map[int64]*inputLane),
@@ -66,6 +69,7 @@ func (p *InputProcessor) Stop() {
 	// Serialize cancellation with enqueue so every accepted transport event
 	// either reaches its lane or has its Done closed here.
 	p.enqueueMu.Lock()
+	p.workersMu.Lock()
 	draining := true
 	for draining {
 		select {
@@ -75,6 +79,7 @@ func (p *InputProcessor) Stop() {
 			draining = false
 		}
 	}
+	p.workersMu.Unlock()
 	p.enqueueMu.Unlock()
 	p.wg.Wait()
 }
@@ -98,6 +103,10 @@ func (p *InputProcessor) EnqueueInput(evt command.InputEvent) {
 	}
 	select {
 	case p.inputQueue <- evt:
+		select {
+		case p.inputReady <- struct{}{}:
+		default:
+		}
 	case <-p.ctx.Done():
 		evt.Complete()
 	}
@@ -124,7 +133,7 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 	if p.connManager != nil {
 		connectTimeout = p.connManager.connectTimeout
 	}
-	if value, ok := p.getServerOption(0, "connect_timeout"); ok {
+	if value, ok := getServerOption(p.store.DirectTxn(), 0, "connect_timeout"); ok {
 		if value.Type() == types.TYPE_INT && value.Int() > 0 {
 			connectTimeout = time.Duration(value.Int()) * time.Second
 		}
@@ -270,8 +279,8 @@ func (p *InputProcessor) run() {
 		select {
 		case <-p.ctx.Done():
 			return
-		case input := <-p.inputQueue:
-			p.dispatch(input)
+		case <-p.inputReady:
+			p.routePendingInputs()
 		case <-changed:
 			startBatch()
 		case <-timerC:
@@ -302,11 +311,7 @@ func (p *InputProcessor) processRuntimeTick() <-chan int {
 	// ready. Recheck the input queue before running another task so a busy
 	// runtime cannot repeatedly win that tie and starve socket input.
 	// Dispatching input must not suppress the background selection itself.
-	select {
-	case input := <-p.inputQueue:
-		p.dispatch(input)
-	default:
-	}
+	p.routePendingInputs()
 	// Start what can run now without joining it. A joined pass made every
 	// continuation whose external call had finished wait for the longest slice
 	// already running; each completion requests the next scan instead.
@@ -326,6 +331,24 @@ func (p *InputProcessor) processRuntimeTick() <-chan int {
 func (p *InputProcessor) dispatch(input command.InputEvent) {
 	p.workersMu.Lock()
 	defer p.workersMu.Unlock()
+	p.dispatchLocked(input)
+}
+
+func (p *InputProcessor) routePendingInputs() {
+	p.workersMu.Lock()
+	defer p.workersMu.Unlock()
+	p.routePendingInputsLocked()
+}
+
+// Keep the channel-to-lane transfer under the same lock as input dequeue so a
+// builtin always sees pending lines, including those still in the ingress queue.
+func (p *InputProcessor) routePendingInputsLocked() {
+	for pending := len(p.inputQueue); pending > 0; pending-- {
+		p.dispatchLocked(<-p.inputQueue)
+	}
+}
+
+func (p *InputProcessor) dispatchLocked(input command.InputEvent) {
 	if p.ctx.Err() != nil {
 		input.Complete()
 		return
@@ -337,11 +360,106 @@ func (p *InputProcessor) dispatch(input command.InputEvent) {
 		p.wg.Add(1)
 		go p.connectionWorker(input.ConnID, ch)
 	}
-	ch.queue = append(ch.queue, input)
+	if input.AtFront {
+		at := 0
+		for at < len(ch.queue) && !isPendingLine(ch.queue[at], input.Player, input.ConnID) {
+			at++
+		}
+		ch.queue = append(ch.queue, command.InputEvent{})
+		copy(ch.queue[at+1:], ch.queue[at:])
+		ch.queue[at] = input
+	} else {
+		ch.queue = append(ch.queue, input)
+	}
 	select {
 	case ch.ready <- struct{}{}:
 	default:
 	}
+}
+
+// ReadPendingInput consumes the first pending in-band line for this connection.
+func (p *InputProcessor) ReadPendingInput(player types.ObjID, connectionID int64) (string, bool) {
+	input, found := p.takePendingInput(player, connectionID)
+	if !found {
+		return "", false
+	}
+	input.Diagnostic.Dequeued()
+	input.Diagnostic.Classify("read_delivery")
+	input.Diagnostic.FinishInput("processed")
+	input.Complete()
+	return input.Line, true
+}
+
+func (p *InputProcessor) takePendingInput(player types.ObjID, connectionID int64) (command.InputEvent, bool) {
+	p.workersMu.Lock()
+	defer p.workersMu.Unlock()
+	p.routePendingInputsLocked()
+	lane := p.workers[connectionID]
+	if lane == nil {
+		return command.InputEvent{}, false
+	}
+	disableOOB := p.runtime.Session().ConnectionOptionTruthy(connectionID, "disable-oob")
+	for i, input := range lane.queue {
+		if !isPendingLine(input, player, connectionID) ||
+			(!disableOOB && (input.IsOutOfBand || strings.HasPrefix(input.Line, "#$#"))) {
+			continue
+		}
+		copy(lane.queue[i:], lane.queue[i+1:])
+		lane.queue[len(lane.queue)-1] = command.InputEvent{}
+		lane.queue = lane.queue[:len(lane.queue)-1]
+		if !disableOOB {
+			input.Line = unquoteInBandInput(input.Line)
+		}
+		return input, true
+	}
+	return command.InputEvent{}, false
+}
+
+// FlushPendingInput removes pending lines, including OOB, without consuming
+// connection lifecycle events. Their transport and force_input receipts still
+// complete exactly once.
+func (p *InputProcessor) FlushPendingInput(player types.ObjID, connectionID int64) []string {
+	if connectionID == 0 && player < 0 {
+		connectionID = int64(player)
+	}
+	inputs := p.drainPendingInputs(player, connectionID)
+	lines := make([]string, 0, len(inputs))
+	for _, input := range inputs {
+		lines = append(lines, input.Line)
+		input.Complete()
+	}
+	return lines
+}
+
+func (p *InputProcessor) drainPendingInputs(player types.ObjID, connectionID int64) []command.InputEvent {
+	p.workersMu.Lock()
+	defer p.workersMu.Unlock()
+	p.routePendingInputsLocked()
+	lane := p.workers[connectionID]
+	if lane == nil {
+		return nil
+	}
+	var drained []command.InputEvent
+	kept := lane.queue[:0]
+	disableOOB := p.runtime.Session().ConnectionOptionTruthy(connectionID, "disable-oob")
+	for _, input := range lane.queue {
+		if isPendingLine(input, player, connectionID) {
+			if !disableOOB {
+				input.Line = unquoteInBandInput(input.Line)
+			}
+			drained = append(drained, input)
+		} else {
+			kept = append(kept, input)
+		}
+	}
+	clear(lane.queue[len(kept):])
+	lane.queue = kept
+	return drained
+}
+
+func isPendingLine(input command.InputEvent, player types.ObjID, connectionID int64) bool {
+	return !input.IsDisconnect && !input.IsTimeout && input.UserHook == "" &&
+		(connectionID != 0 || input.Player == player)
 }
 
 func (p *InputProcessor) connectionWorker(connID int64, ch *inputLane) {
@@ -361,6 +479,7 @@ func (p *InputProcessor) connectionWorker(connID int64, ch *inputLane) {
 			return
 		}
 		p.workersMu.Lock()
+		p.routePendingInputsLocked()
 		if len(ch.queue) > 0 {
 			input := ch.queue[0]
 			ch.queue[0] = command.InputEvent{}
@@ -415,9 +534,19 @@ func (p *InputProcessor) processInput(input command.InputEvent) {
 	// from the connection's player at that moment (tasks.cc run_ready_tasks),
 	// not when the line was read: a login slice that yielded can log the
 	// connection in after this line was read.
-	if cm := p.connManager; cm != nil {
-		if conn := cm.getConnectionByConnID(input.ConnID); conn != nil {
-			input.Player = conn.inputPlayer()
+	if cm := p.connManager; cm != nil && input.ConnID > 0 {
+		cm.mu.Lock()
+		conn := cm.connections[input.ConnID]
+		if conn == nil || conn.ctx.Err() != nil {
+			cm.mu.Unlock()
+			return
+		}
+		input.Player = conn.inputPlayer()
+		// A displaced transport can still be open while writing its redirect.
+		isCurrent := cm.playerConns[input.Player] == conn
+		cm.mu.Unlock()
+		if !isCurrent {
+			return
 		}
 	}
 	input.Line = unquoteInBandInput(input.Line)
@@ -437,11 +566,7 @@ func (p *InputProcessor) processInput(input command.InputEvent) {
 			input.Diagnostic.Classify("held_input")
 			if flushed != nil && p.connManager != nil {
 				if conn := p.connManager.getConnectionByConnID(input.ConnID); conn != nil {
-					_ = conn.Send(">> Flushing the following pending input:")
-					for _, line := range flushed {
-						_ = conn.Send(">>     " + line)
-					}
-					_ = conn.Send(">> (Done flushing)")
+					builtins.ReportFlushedInput(flushed, conn.Send)
 				}
 			}
 			return
@@ -547,6 +672,7 @@ func (p *InputProcessor) ForceInput(player types.ObjID, line string, atFront boo
 		ConnID:      connID,
 		Player:      player,
 		Line:        line,
+		AtFront:     atFront,
 		OnProcessed: onProcessed,
 	})
 }
@@ -637,23 +763,6 @@ func (p *InputProcessor) processPreLogin(input command.InputEvent) {
 		return
 	}
 
-	line := input.Line
-	proxyLine := p.isTrustedProxyConnection(conn) && strings.HasPrefix(line, "PROXY ")
-	if proxyLine {
-		// PROXY protocol v1: "PROXY TCP4 <src-ip> <dst-ip> <src-port> <dst-port>".
-		// Match ToastStunt proxy_rewrite: adopt the announced client IP as the
-		// connection's name and address (real remote port preserved), so
-		// connection_name() and the trusted-proxy check see the client from
-		// here on. The prelude itself is consumed as the connect-time blank.
-		if fields := strings.Fields(line); len(fields) >= 3 && net.ParseIP(fields[2]) != nil {
-			srcIP := fields[2]
-			conn.SetProxiedIP(srcIP)
-			conn.SetResolvedName(srcIP)
-			slog.Info("proxy name rewritten", slog.Int64("conn_id", conn.ID), slog.String("addr", srcIP))
-		}
-		line = ""
-	}
-
 	// One login task per connection. If a login task is already in flight, do
 	// NOT spawn a parallel do_login_command. A read()-suspended login task would
 	// have already consumed this line via deliverToReadingTask (run earlier in
@@ -668,10 +777,10 @@ func (p *InputProcessor) processPreLogin(input command.InputEvent) {
 		conn.SetLoginTaskID(0) // Stale ID for a task that already finished.
 	}
 
-	if !proxyLine && !p.shouldCallDoLoginCommand(conn, line) {
+	line, ok := p.loginCommand(conn, input.Line)
+	if !ok {
 		return
 	}
-
 	p.dispatchLoginCommand(conn, line)
 }
 
@@ -702,6 +811,7 @@ func (p *InputProcessor) dispatchLoginCommand(conn *Connection, line string) {
 	onStart := func(taskID int64) {
 		loginTaskID = taskID
 		conn.SetLoginTaskID(taskID)
+		conn.SetLastInputTaskID(taskID)
 	}
 	onComplete := func(result types.Result) {
 		if conn.GetLoginTaskID() == loginTaskID {
@@ -797,7 +907,7 @@ func (p *InputProcessor) processCommand(input command.InputEvent) {
 		}
 
 		usePlayerHuh := false
-		if option, ok := p.getServerOption(0, "player_huh"); ok {
+		if option, ok := getServerOption(p.store.DirectTxn(), 0, "player_huh"); ok {
 			usePlayerHuh = option.Truthy()
 		}
 
@@ -836,6 +946,10 @@ func (p *InputProcessor) executeCommandMatch(conn *Connection, player types.ObjI
 func (p *InputProcessor) executeBeforeDoCommandIntrinsic(conn *Connection, player, location types.ObjID, cmd *command.ParsedCommand) bool {
 	switch command.LookupIntrinsic(cmd.Verb, command.IntrinsicBeforeDoCommand) {
 	case command.IntrinsicProgram:
+		programmer, _ := p.store.DirectTxn().HasObjectFlag(player, dbstore.FlagProgrammer)
+		if !programmer || !p.runtime.Session().IntrinsicProgramEnabled(conn.ID) {
+			return false
+		}
 		p.startProgrammingMode(conn, player, location, cmd.Argstr, cmd.Diagnostic)
 		return true
 	case command.IntrinsicPrefix:
@@ -856,6 +970,13 @@ func (p *InputProcessor) executeBeforeDoCommandIntrinsic(conn *Connection, playe
 func (p *InputProcessor) executeAfterVerbMissIntrinsic(conn *Connection, player types.ObjID, cmd *command.ParsedCommand, outputSuffix string) bool {
 	switch command.LookupIntrinsic(cmd.Verb, command.IntrinsicAfterVerbMiss) {
 	case command.IntrinsicEval:
+		if p.connManager == nil || p.connManager.GetConnection(player) != conn || conn.ctx.Err() != nil {
+			return true
+		}
+		programmer, _ := p.store.DirectTxn().HasObjectFlag(player, dbstore.FlagProgrammer)
+		if !programmer {
+			return false
+		}
 		code := strings.TrimSpace(cmd.Argstr)
 		if code != "" {
 			p.runtime.StartEval(player, strings.Split(code, "\n"), func(out engine.EvalOutcome) {
@@ -863,7 +984,7 @@ func (p *InputProcessor) executeAfterVerbMissIntrinsic(conn *Connection, player 
 				if outputSuffix != "" {
 					_ = conn.Send(outputSuffix)
 				}
-			}, func(id int64) { p.runtime.BindCommandDiagnostic(id, cmd.Diagnostic) })
+			}, p.commandTaskStarted(conn, cmd.Diagnostic))
 		} else if outputSuffix != "" {
 			_ = conn.Send(outputSuffix)
 		}
@@ -873,6 +994,11 @@ func (p *InputProcessor) executeAfterVerbMissIntrinsic(conn *Connection, player 
 	}
 }
 
+const (
+	maxProgrammingLines = 65536
+	maxProgrammingBytes = maxLineBytes
+)
+
 func (p *InputProcessor) processProgrammingInput(conn *Connection, line string, diagnostic *metrics.Command) bool {
 	conn.mu.Lock()
 	mode := conn.programming
@@ -881,32 +1007,89 @@ func (p *InputProcessor) processProgrammingInput(conn *Connection, line string, 
 		return false
 	}
 	if strings.TrimSpace(line) != "." {
+		if mode.Overflow {
+			conn.mu.Unlock()
+			return true
+		}
+		if len(mode.Lines) >= maxProgrammingLines || len(line) >= maxProgrammingBytes-mode.Bytes {
+			mode.Overflow = true
+			mode.Lines = nil
+			conn.mu.Unlock()
+			_ = conn.sendCommandResponse("Programming source limit exceeded", diagnostic)
+			return true
+		}
 		mode.Lines = append(mode.Lines, line)
+		mode.Bytes += len(line) + 1
 		conn.mu.Unlock()
 		return true
 	}
-	conn.programming = nil
-	lines := append([]string(nil), mode.Lines...)
-	target := mode.Target
-	verbName := mode.Verb
 	conn.mu.Unlock()
+	defer func() {
+		conn.mu.Lock()
+		if conn.programming == mode {
+			conn.programming = nil
+		}
+		conn.mu.Unlock()
+	}()
 
-	if !p.store.FindLocalVerbForProgramming(target, verbName) {
-		_ = conn.sendCommandResponse("Verb not found", diagnostic)
+	if mode.Overflow {
 		return true
 	}
-	_, diagnostics := p.runtime.Registry().Compiler().CompileMOO(lines)
+	if !p.runtime.Session().IntrinsicProgramEnabled(conn.ID) {
+		sendProgrammingError(conn, types.E_PERM, diagnostic)
+		return true
+	}
+	tx := p.store.BeginSnapshot(0)
+	defer tx.Release()
+	if errCode := checkProgrammingTarget(tx, mode.Player, mode.Target, mode.Verb); errCode != types.E_NONE {
+		sendProgrammingError(conn, errCode, diagnostic)
+		return true
+	}
+	_, diagnostics := p.runtime.Registry().Compiler().CompileMOO(mode.Lines)
 	if len(diagnostics) > 0 {
 		for _, problem := range diagnostics {
 			_ = conn.sendCommandResponse(problem.Error(), diagnostic)
 		}
 		return true
 	}
-	if errCode := p.store.DirectTxn().SetVerbCode(target, verbName, lines); errCode != types.E_NONE {
-		_ = conn.sendCommandResponse("Verb not found", diagnostic)
+	if errCode := tx.SetVerbCode(mode.Target, mode.Verb, mode.Lines); errCode != types.E_NONE {
+		sendProgrammingError(conn, errCode, diagnostic)
 		return true
 	}
+	if errCode := p.commitProgramming(conn, mode, tx); errCode != types.E_NONE {
+		sendProgrammingError(conn, errCode, diagnostic)
+	}
 	return true
+}
+
+func (p *InputProcessor) commitProgramming(conn *Connection, mode *programmingMode, tx *dbstore.StoreTxn) types.ErrorCode {
+	cm := p.connManager
+	if cm == nil {
+		return types.E_INTRPT
+	}
+	// Match the lock order of connection mutations: commit gate, manager,
+	// then connection. Hold both the routing identity and the editing session
+	// stable through publication.
+	grant, err := p.store.AcquireExclusive(conn.ctx)
+	if err != nil {
+		return types.E_INTRPT
+	}
+	defer grant.Release()
+	if !p.runtime.Session().IntrinsicProgramEnabled(conn.ID) {
+		return types.E_PERM
+	}
+	cm.mu.Lock()
+	defer cm.mu.Unlock()
+	if cm.connections[conn.ID] != conn || cm.playerConns[mode.Player] != conn {
+		return types.E_INTRPT
+	}
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	if conn.ctx.Err() != nil || conn.programming != mode || !conn.loggedIn || conn.player != mode.Player {
+		return types.E_INTRPT
+	}
+	tx.BindExclusiveGrant(grant)
+	return tx.Commit()
 }
 
 func (p *InputProcessor) startProgrammingMode(conn *Connection, player, location types.ObjID, spec string, diagnostic *metrics.Command) {
@@ -915,8 +1098,19 @@ func (p *InputProcessor) startProgrammingMode(conn *Connection, player, location
 		_ = conn.sendCommandResponse("Verb not found", diagnostic)
 		return
 	}
+	tx := p.store.BeginSnapshot(0)
+	defer tx.Release()
+	if errCode := checkProgrammingTarget(tx, player, target, verbName); errCode != types.E_NONE {
+		sendProgrammingError(conn, errCode, diagnostic)
+		return
+	}
 	conn.mu.Lock()
+	if !conn.loggedIn || conn.player != player {
+		conn.mu.Unlock()
+		return
+	}
 	conn.programming = &programmingMode{
+		Player: player,
 		Target: target,
 		Verb:   verbName,
 		Lines:  make([]string, 0),
@@ -948,8 +1142,37 @@ func (p *InputProcessor) parseProgramTarget(player, location types.ObjID, spec s
 	if target < 0 {
 		return types.ObjNothing, "", false
 	}
-	if !p.store.FindLocalVerbForProgramming(target, verbName) {
-		return types.ObjNothing, "", false
-	}
 	return target, verbName, true
+}
+
+func checkProgrammingTarget(tx *dbstore.StoreTxn, player, target types.ObjID, name string) types.ErrorCode {
+	flags, errCode := tx.ObjectFlags(player)
+	if errCode != types.E_NONE || !flags.Has(dbstore.FlagProgrammer) {
+		return types.E_PERM
+	}
+	verb, err := tx.FindVerbOnObject(target, name)
+	if err != nil {
+		return types.E_VERBNF
+	}
+	if flags.Has(dbstore.FlagWizard) {
+		return types.E_NONE
+	}
+	if !verb.Perms.Has(dbstore.VerbWrite) && player != verb.Owner {
+		return types.E_PERM
+	}
+	if value, ok := getServerOption(tx, 0, "protect_set_verb_code"); ok && value.Truthy() {
+		return types.E_PERM
+	}
+	return types.E_NONE
+}
+
+func sendProgrammingError(conn *Connection, code types.ErrorCode, diagnostic *metrics.Command) {
+	message := code.String()
+	switch code {
+	case types.E_VERBNF, types.E_INVIND:
+		message = "Verb not found"
+	case types.E_PERM:
+		message = "Permission denied."
+	}
+	_ = conn.sendCommandResponse(message, diagnostic)
 }

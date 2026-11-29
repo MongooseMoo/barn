@@ -344,10 +344,13 @@ func (tx *StoreTxn) VerbByIndex(objID types.ObjID, index int) (VerbView, types.E
 	if !validLiveObject(obj) {
 		return VerbView{}, types.E_INVIND
 	}
-	if index < 0 || index >= len(obj.verbList) {
+	if index < 0 {
 		return VerbView{}, types.E_RANGE
 	}
 	tx.markVerbScan(objID, obj)
+	if index >= len(obj.verbList) {
+		return VerbView{}, types.E_RANGE
+	}
 	verb := obj.verbList[index]
 	tx.markVerbRead(objID, verb)
 	return verb.View(), types.E_NONE

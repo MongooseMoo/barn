@@ -1,0 +1,13 @@
+name: substitute_trailing_percent
+description: Substitute requires a character after the final percent.
+requires:
+  builtins: [match, substitute]
+tests:
+  - name: substitute_rejects_trailing_percent
+    code: 'substitute("abc%", match("abc", "a"))'
+    expect:
+      error: E_INVARG
+  - name: substitute_accepts_final_escaped_percent
+    code: 'substitute("abc%%", match("abc", "a"))'
+    expect:
+      value: "abc%"

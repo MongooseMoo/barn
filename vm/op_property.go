@@ -183,7 +183,7 @@ func (vm *VM) executeSetPropKeyed() error {
 	}
 	vm.Push(value)
 	vm.Push(objVal)
-	return vm.executeSetPropNamed(propName)
+	return vm.executeSetPropNamed(propName, builtin)
 }
 
 // executeGetPropAccess reads propName from the object on the stack. builtin is
@@ -345,11 +345,11 @@ func (vm *VM) executeSetPropWide() error {
 }
 
 func (vm *VM) executeSetPropStatic(index int) error {
-	propName, err := vm.staticNameFromConstant(index, "property")
+	propName, builtin, err := vm.staticPropertyName(index)
 	if err != nil {
 		return err
 	}
-	return vm.executeSetPropNamed(propName)
+	return vm.executeSetPropNamed(propName, builtin)
 }
 
 func (vm *VM) executeSetPropDynamic() error {
@@ -357,10 +357,13 @@ func (vm *VM) executeSetPropDynamic() error {
 	if err != nil {
 		return err
 	}
-	return vm.executeSetPropNamed(propName)
+	return vm.executeSetPropNamed(propName, bytecode.IsBuiltinPropertyName(propName))
 }
 
-func (vm *VM) executeSetPropNamed(propName string) error {
+// executeSetPropNamed assigns to propName on the object on the stack. builtin
+// is bytecode.IsBuiltinPropertyName(propName), which the caller has: classified
+// at compile time for a static name, at run time for a dynamic one.
+func (vm *VM) executeSetPropNamed(propName string, builtin bool) error {
 	// Pop the object
 	objVal := vm.Pop()
 
@@ -385,34 +388,33 @@ func (vm *VM) executeSetPropNamed(propName string) error {
 	}
 
 	txn := vm.Context.StoreTxn
-	if errCode := objectExistsForRead(txn, objID); errCode != types.E_NONE {
+	if builtin {
+		if errCode := objectExistsForRead(txn, objID); errCode != types.E_NONE {
+			return newMooErrorf(types.E_INVIND, "invalid object #%d", objID)
+		}
+		// Check for built-in property assignment first
+		if isBuiltin, errCode := setBuiltinProperty(vm.Builtins, txn, objID, propName, value, vm.Context); isBuiltin {
+			if errCode != types.E_NONE {
+				return fmt.Errorf("%s: cannot set built-in property %s", errCode, propName)
+			}
+			return nil
+		}
+	}
+	previous, outcome, errCode, err := txn.WriteLocalProperty(objID, propName, value, vm.checkPropertyWritePerm)
+	switch outcome {
+	case dbstore.LocalWriteDone:
+		vm.releaseLocal(previous)
+		return nil
+	case dbstore.LocalWriteNoObject:
 		return newMooErrorf(types.E_INVIND, "invalid object #%d", objID)
-	}
-
-	// Check for built-in property assignment first
-	if isBuiltin, errCode := setBuiltinProperty(vm.Builtins, txn, objID, propName, value, vm.Context); isBuiltin {
-		if errCode != types.E_NONE {
-			return fmt.Errorf("%s: cannot set built-in property %s", errCode, propName)
-		}
-		return nil
-	}
-
-	prop, ok, errCode := localPropertyForRead(txn, objID, propName)
-	if errCode != types.E_NONE {
+	case dbstore.LocalWriteLookupFailed:
 		return fmt.Errorf("%s: invalid object #%d", errCode, objID)
+	case dbstore.LocalWriteRefused:
+		return err
+	case dbstore.LocalWriteFailed:
+		return fmt.Errorf("%s: property not set: %s", errCode, propName)
 	}
-	if ok {
-		// Check write permission
-		if err := vm.checkPropertyWritePerm(prop); err != nil {
-			return err
-		}
-		errCode := txn.SetPropertyValue(objID, propName, value)
-		if errCode != types.E_NONE {
-			return fmt.Errorf("%s: property not set: %s", errCode, propName)
-		}
-		vm.releaseLocal(prop.Value)
-		return nil
-	}
+	// LocalWriteNotLocal: resolve the inherited definition below.
 
 	// Property not on this object - check if inherited
 	inheritedProp, errCode := findPropertyForRead(txn, objID, propName)
@@ -533,10 +535,6 @@ func objectExistsForRead(txn *dbstore.StoreTxn, objID types.ObjID) types.ErrorCo
 
 func findPropertyForRead(txn *dbstore.StoreTxn, objID types.ObjID, name string) (dbstore.PropertyView, types.ErrorCode) {
 	return txn.FindProperty(objID, name)
-}
-
-func localPropertyForRead(txn *dbstore.StoreTxn, objID types.ObjID, name string) (dbstore.PropertyView, bool, types.ErrorCode) {
-	return txn.LocalProperty(objID, name)
 }
 
 // getBuiltinProperty returns server-maintained object properties.
@@ -686,8 +684,17 @@ func setBuiltinProperty(session *builtins.Session, txn *dbstore.StoreTxn, objID 
 		if errCode := checkBuiltinPropertyOwner(session, txn, objID, key, ctx, false); errCode != types.E_NONE {
 			return true, errCode
 		}
-		flags := map[string]dbstore.ObjectFlags{"r": dbstore.FlagRead, "w": dbstore.FlagWrite, "f": dbstore.FlagFertile, "a": dbstore.FlagAnonymous}
-		flag := flags[key]
+		var flag dbstore.ObjectFlags
+		switch key {
+		case "r":
+			flag = dbstore.FlagRead
+		case "w":
+			flag = dbstore.FlagWrite
+		case "f":
+			flag = dbstore.FlagFertile
+		default:
+			flag = dbstore.FlagAnonymous
+		}
 		return true, txn.SetObjectFlag(objID, flag, value.Truthy())
 	default:
 		return false, types.E_NONE

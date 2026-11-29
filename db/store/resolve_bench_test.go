@@ -236,3 +236,145 @@ func BenchmarkTxnFindPropertyAncestry(b *testing.B) {
 		}
 	}
 }
+
+// The property *MemoHit variants resolve an inherited property from the leaf of
+// a depth-6 chain after an earlier transaction published the walk to the
+// store-level property memo.
+func benchPropMemoHitTxn(b *testing.B, name string) (*StoreTxn, types.ObjID) {
+	b.Helper()
+	const depth = 6
+	s := benchChainStore(b, depth, 8)
+	if err := s.Add(NewObject(depth, 0)); err != nil {
+		b.Fatalf("Add unrelated: %v", err)
+	}
+	leaf := types.ObjID(depth - 1)
+	warm := s.BeginSnapshot(0)
+	warm.findProperty(leaf, name)
+	warm.Release()
+	tx := s.BeginSnapshot(0)
+	b.Cleanup(tx.Release)
+	return tx, leaf
+}
+
+func BenchmarkTxnFindPropertyMemoHit(b *testing.B) {
+	tx, leaf := benchPropMemoHitTxn(b, "targetprop")
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, _, ec := tx.findProperty(leaf, "targetprop"); ec != types.E_NONE {
+			b.Fatalf("findProperty: %v", ec)
+		}
+	}
+}
+
+// BenchmarkTxnFindPropertyMemoHitWriting reads the same property after the
+// transaction has privatized an object off the chain: a task that has staged
+// one write and keeps reading objects it never wrote.
+func BenchmarkTxnFindPropertyMemoHitWriting(b *testing.B) {
+	tx, leaf := benchPropMemoHitTxn(b, "targetprop")
+	tx.mutableObject(leaf + 1)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, _, ec := tx.findProperty(leaf, "targetprop"); ec != types.E_NONE {
+			b.Fatalf("findProperty: %v", ec)
+		}
+	}
+}
+
+func BenchmarkTxnFindPropertyMemoHitWritingMissing(b *testing.B) {
+	tx, leaf := benchPropMemoHitTxn(b, "absent")
+	tx.mutableObject(leaf + 1)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, _, ec := tx.findProperty(leaf, "absent"); ec != types.E_PROPNF {
+			b.Fatalf("findProperty: %v", ec)
+		}
+	}
+}
+
+// BenchmarkTxnPopulatePropertyMemoWriting is a fresh writing transaction
+// reading one property once on each of many receivers below a depth-6 chain,
+// every one a shared memo hit: the first-read cost of a writer.
+func BenchmarkTxnPopulatePropertyMemoWriting(b *testing.B) {
+	const depth, receivers = 6, 64
+	s := benchChainStore(b, depth, 0)
+	first := types.ObjID(depth)
+	for id := first; id < first+receivers; id++ {
+		if err := s.Add(NewObject(id, 0)); err != nil {
+			b.Fatalf("Add #%d: %v", id, err)
+		}
+		if ec := s.ChangeParents(id, []types.ObjID{depth - 1}); ec != types.E_NONE {
+			b.Fatalf("ChangeParents #%d: %v", id, ec)
+		}
+	}
+	unrelated := first + receivers
+	if err := s.Add(NewObject(unrelated, 0)); err != nil {
+		b.Fatalf("Add unrelated: %v", err)
+	}
+	warm := s.BeginSnapshot(0)
+	for id := first; id < first+receivers; id++ {
+		if _, _, ec := warm.findProperty(id, "targetprop"); ec != types.E_NONE {
+			b.Fatal(ec)
+		}
+	}
+	warm.Release()
+	b.ReportAllocs()
+	for b.Loop() {
+		tx := s.BeginSnapshot(0)
+		tx.mutableObject(unrelated)
+		for id := first; id < first+receivers; id++ {
+			if _, _, ec := tx.findProperty(id, "targetprop"); ec != types.E_NONE {
+				b.Fatal(ec)
+			}
+		}
+		tx.Release()
+	}
+}
+
+// BenchmarkTxnInterleavedPropertyMemoWriting is a writing transaction that
+// alternates between privatizing an object off the chain and reading a
+// property twice on each of many receivers below a depth-6 chain, every first
+// read a shared memo hit: a task that writes as it goes.
+func BenchmarkTxnInterleavedPropertyMemoWriting(b *testing.B) {
+	const depth, receivers, rounds = 6, 16, 8
+	s := benchChainStore(b, depth, 0)
+	first := types.ObjID(depth)
+	for id := first; id < first+receivers; id++ {
+		if err := s.Add(NewObject(id, 0)); err != nil {
+			b.Fatalf("Add #%d: %v", id, err)
+		}
+		if ec := s.ChangeParents(id, []types.ObjID{depth - 1}); ec != types.E_NONE {
+			b.Fatalf("ChangeParents #%d: %v", id, ec)
+		}
+	}
+	unrelated := first + receivers
+	for id := unrelated; id < unrelated+rounds; id++ {
+		if err := s.Add(NewObject(id, 0)); err != nil {
+			b.Fatalf("Add unrelated #%d: %v", id, err)
+		}
+	}
+	warm := s.BeginSnapshot(0)
+	for id := first; id < first+receivers; id++ {
+		if _, _, ec := warm.findProperty(id, "targetprop"); ec != types.E_NONE {
+			b.Fatal(ec)
+		}
+	}
+	warm.Release()
+	b.ReportAllocs()
+	for b.Loop() {
+		tx := s.BeginSnapshot(0)
+		for r := types.ObjID(0); r < rounds; r++ {
+			tx.mutableObject(unrelated + r)
+			for range 2 {
+				for id := first; id < first+receivers; id++ {
+					if _, _, ec := tx.findProperty(id, "targetprop"); ec != types.E_NONE {
+						b.Fatal(ec)
+					}
+				}
+			}
+		}
+		tx.Release()
+	}
+}

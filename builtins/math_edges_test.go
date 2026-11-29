@@ -8,6 +8,54 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func TestFrandomWideFiniteBounds(t *testing.T) {
+	ctx := newTestExecution()
+	for _, bounds := range [][2]float64{{-1e308, 1e308}, {math.MaxFloat64, -math.MaxFloat64}} {
+		args := []types.Value{types.NewFloat(bounds[0]), types.NewFloat(bounds[1])}
+		result := admitTestBuiltin("frandom", ctx, args)
+		if result.IsError() {
+			t.Fatalf("frandom(%v) failed: %v", bounds, result.Error)
+		}
+		if got := result.Val.Float(); !(got >= min(bounds[0], bounds[1]) && got <= max(bounds[0], bounds[1])) {
+			t.Fatalf("frandom(%v) = %v, want a value within the bounds", bounds, got)
+		}
+	}
+}
+
+func TestDistanceExtremeFiniteCoordinates(t *testing.T) {
+	ctx := newTestExecution()
+	zero := types.NewList([]types.Value{types.NewInt(0), types.NewInt(0)})
+	tests := []struct {
+		name    string
+		left    types.Value
+		right   types.Value
+		want    float64
+		wantErr types.ErrorCode
+	}{
+		{"large finite norm", zero, types.NewList([]types.Value{types.NewFloat(3e200), types.NewFloat(4e200)}), 5e200, types.E_NONE},
+		{"small finite norm", zero, types.NewList([]types.Value{types.NewFloat(1e-200)}), 1e-200, types.E_NONE},
+		{"subnormal norm", types.NewList([]types.Value{types.NewInt(0), types.NewInt(0), types.NewInt(0), types.NewInt(0)}),
+			types.NewList([]types.Value{types.NewFloat(math.SmallestNonzeroFloat64), types.NewFloat(math.SmallestNonzeroFloat64),
+				types.NewFloat(math.SmallestNonzeroFloat64), types.NewFloat(math.SmallestNonzeroFloat64)}),
+			2 * math.SmallestNonzeroFloat64, types.E_NONE},
+		{"norm overflow", zero, types.NewList([]types.Value{types.NewFloat(math.MaxFloat64), types.NewFloat(math.MaxFloat64)}), 0, types.E_FLOAT},
+		{"coordinate difference overflow", types.NewList([]types.Value{types.NewFloat(-math.MaxFloat64)}), types.NewList([]types.Value{types.NewFloat(math.MaxFloat64)}), 0, types.E_FLOAT},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			result := admitTestBuiltin("distance", ctx, []types.Value{test.left, test.right})
+			if result.Error != test.wantErr {
+				t.Fatalf("distance() = %#v, want error %v", result, test.wantErr)
+			}
+			if !result.IsError() {
+				if got := result.Val.Float(); !(math.Abs(got/test.want-1) <= 1e-15) {
+					t.Fatalf("distance() = %v, want %v", got, test.want)
+				}
+			}
+		})
+	}
+}
+
 // TestMathFuncEdgesMatchToast pins rows observed on the stock WSL Toast oracle
 // (issue #1096). want is Toast's value in its 15 significant digits.
 func TestMathFuncEdgesMatchToast(t *testing.T) {

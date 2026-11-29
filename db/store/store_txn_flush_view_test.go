@@ -99,8 +99,8 @@ func TestStoreTxnFailedFlushPreservesPrivateViewAndReadTracking(t *testing.T) {
 
 	cached := tx.objects[0]
 	wantScalarRead := tx.scalarReads[0]
-	if cached == nil || tx.owned[0] == 0 || tx.resolveCacheActive() {
-		t.Fatal("test setup did not establish an owned private view with the resolution memo disabled")
+	if cached == nil || tx.owned[0] == 0 {
+		t.Fatal("test setup did not establish an owned private view")
 	}
 
 	if errCode := tx.FlushStagedToLive(); errCode != types.E_VERBNF {
@@ -112,8 +112,8 @@ func TestStoreTxnFailedFlushPreservesPrivateViewAndReadTracking(t *testing.T) {
 	if got := tx.scalarReads[0]; got != wantScalarRead {
 		t.Errorf("failed flush scalar read = %d, want preserved %d", got, wantScalarRead)
 	}
-	if tx.owned[0] == 0 || tx.resolveCacheActive() {
-		t.Error("failed flush discarded ownership or re-enabled the resolution memo")
+	if tx.owned[0] == 0 {
+		t.Error("failed flush discarded ownership")
 	}
 	if got, errCode := tx.ObjectName(0); errCode != types.E_NONE || got != "private" {
 		t.Errorf("failed flush private name = %q, %v; want private, E_NONE", got, errCode)

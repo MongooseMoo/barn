@@ -160,11 +160,12 @@ func (cm *ConnectionManager) StartAccepting() {
 	}
 }
 
-// CloseListeners closes every bound listener, including startup-owned primary
-// listeners. It is the shutdown counterpart to RemoveListener, which preserves
-// the MOO-level rule that primary listeners cannot be removed at runtime.
+// CloseListeners closes listener admission and every bound listener, including
+// startup-owned primary listeners. RemoveListener preserves the MOO-level
+// rule that primary listeners cannot be removed at runtime.
 func (cm *ConnectionManager) CloseListeners() {
 	cm.mu.Lock()
+	cm.closing = true
 	type listenerToClose struct {
 		record *listenerRecord
 		wait   bool
@@ -252,6 +253,15 @@ func (cm *ConnectionManager) closeConnections(message string) {
 	}
 	outputWG.Wait()
 	cm.connectionWG.Wait()
+
+	// An input queue that never started drops disconnect events at shutdown.
+	// All transports and their handlers have exited, so retire any remaining
+	// records before a caller can observe a closed connection through the manager.
+	cm.mu.Lock()
+	clear(cm.connections)
+	clear(cm.playerConns)
+	clear(cm.playerConnHistory)
+	cm.mu.Unlock()
 }
 
 func (cm *ConnectionManager) registerListener(socket net.Listener, spec listener.Spec, primary bool, tlsConfig *tls.Config) (listener.Descriptor, error) {
@@ -301,6 +311,11 @@ func (cm *ConnectionManager) registerListener(socket net.Listener, spec listener
 	}
 
 	cm.mu.Lock()
+	if cm.closing {
+		cm.mu.Unlock()
+		_ = socket.Close()
+		return listener.Descriptor{}, fmt.Errorf("server shutting down")
+	}
 	if _, exists := cm.listeners[key]; exists {
 		cm.mu.Unlock()
 		_ = socket.Close()
@@ -525,20 +540,9 @@ func (cm *ConnectionManager) GetConnection(player types.ObjID) builtins.Connecti
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
 
-	// Try direct lookup first (works for both positive and negative IDs)
-	conn := cm.playerConns[player]
-	if conn != nil {
+	if conn := cm.playerConns[player]; conn != nil {
 		return conn
 	}
-
-	// If negative ID not found in playerConns, try connections map
-	if player < 0 {
-		connID := int64(-player)
-		if conn, ok := cm.connections[connID]; ok {
-			return conn
-		}
-	}
-
 	return nil
 }
 
@@ -1015,17 +1019,8 @@ func isWebSocketUpgrade(r *http.Request) bool {
 func (cm *ConnectionManager) SwitchPlayer(oldPlayer, newPlayer types.ObjID) error {
 	cm.mu.Lock()
 
-	// Find connection for old player
 	conn := cm.playerConns[oldPlayer]
-	if conn == nil {
-		// Try looking up by connection ID if oldPlayer is negative
-		if oldPlayer < 0 {
-			connID := int64(-oldPlayer)
-			conn = cm.connections[connID]
-		}
-	}
-
-	if conn == nil {
+	if conn == nil || conn.ctx.Err() != nil {
 		cm.mu.Unlock()
 		return fmt.Errorf("old player not connected")
 	}

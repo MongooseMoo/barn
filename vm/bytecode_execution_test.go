@@ -865,7 +865,7 @@ func TestPassWithNoParentRaisesInvind(t *testing.T) {
 	}
 }
 
-func TestPassPreservesOriginalCaller(t *testing.T) {
+func TestPassSetsCallerToDelegatingReceiver(t *testing.T) {
 	store := newBytecodeVerbStore()
 	for id, parent := range map[types.ObjID]types.ObjID{1: 0, 2: 1, 3: 2} {
 		builder := dbstore.NewObjectBuilder(id)
@@ -899,9 +899,9 @@ func TestPassPreservesOriginalCaller(t *testing.T) {
 	}
 	machine := NewVM(store, newTestSession(registry))
 	machine.Context = task.NewContext()
-	result := machine.RunWithVerbContext(prog, 3, 3, 3, "pass_caller", defObjID, nil)
+	result := machine.RunWithVerbContext(prog, 3, 3, 0, "pass_caller", defObjID, nil)
 	if result.Flow != types.FlowReturn || result.Val.Type() != types.TYPE_OBJ || result.Val.Obj() != 3 {
-		t.Fatalf("pass target caller = %v, want original caller #3", result.Val)
+		t.Fatalf("pass target caller = %v, want delegating receiver #3", result.Val)
 	}
 }
 

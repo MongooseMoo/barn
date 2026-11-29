@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/types"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -13,6 +14,9 @@ import (
 // maxTrustedCount bounds initial allocations based only on an on-disk count.
 // Successfully decoded items may grow collections and record sections past it.
 const maxTrustedCount = 4096
+
+// Bound recursive checkpoint structures on both load and save.
+const maxCheckpointNesting = 1024
 
 // Every empty list and every empty map read from a database is one shared
 // value. List and map values are never modified, so sharing is not observable.
@@ -23,14 +27,25 @@ var (
 
 // readValue reads a MOO value from database format
 func (database *Database) readValue(r *bufio.Reader) (types.Value, error) {
+	return database.readNestedValue(r, 0)
+}
+
+func (database *Database) readNestedValue(r *bufio.Reader, depth int) (types.Value, error) {
 	typeCode, err := readInt(r)
 	if err != nil {
 		return types.None, err
 	}
-	return database.readValueAfterType(r, typeCode)
+	return database.readNestedValueAfterType(r, typeCode, depth)
 }
 
 func (database *Database) readValueAfterType(r *bufio.Reader, typeCode int) (types.Value, error) {
+	return database.readNestedValueAfterType(r, typeCode, 0)
+}
+
+func (database *Database) readNestedValueAfterType(r *bufio.Reader, typeCode, depth int) (types.Value, error) {
+	if depth > maxCheckpointNesting {
+		return types.None, fmt.Errorf("checkpoint value nesting exceeds %d", maxCheckpointNesting)
+	}
 	version := database.Version
 	switch typeCode {
 	case 0: // INT
@@ -81,7 +96,7 @@ func (database *Database) readValueAfterType(r *bufio.Reader, typeCode int) (typ
 		// attacker-controlled allocation.
 		elements := make([]types.Value, 0, min(count, maxTrustedCount))
 		for i := 0; i < count; i++ {
-			element, err := database.readValue(r)
+			element, err := database.readNestedValue(r, depth+1)
 			if err != nil {
 				return types.None, fmt.Errorf("read list element %d of %d: %w", i, count, err)
 			}
@@ -123,6 +138,9 @@ func (database *Database) readValueAfterType(r *bufio.Reader, typeCode int) (typ
 		if err != nil {
 			return types.None, err
 		}
+		if math.IsNaN(val) || math.IsInf(val, 0) {
+			return types.None, fmt.Errorf("non-finite checkpoint float %g", val)
+		}
 		return types.NewFloat(val), nil
 
 	case 10: // MAP (v17)
@@ -143,11 +161,11 @@ func (database *Database) readValueAfterType(r *bufio.Reader, typeCode int) (typ
 		// grow past it as successfully decoded pairs arrive.
 		pairs := make([][2]types.Value, 0, min(count, maxTrustedCount))
 		for i := 0; i < count; i++ {
-			key, err := database.readValue(r)
+			key, err := database.readNestedValue(r, depth+1)
 			if err != nil {
 				return types.None, fmt.Errorf("read map pair %d of %d key: %w", i, count, err)
 			}
-			val, err := database.readValue(r)
+			val, err := database.readNestedValue(r, depth+1)
 			if err != nil {
 				return types.None, fmt.Errorf("read map pair %d of %d value: %w", i, count, err)
 			}
@@ -234,7 +252,7 @@ func (database *Database) readValueAfterType(r *bufio.Reader, typeCode int) (typ
 				if propIdx < 0 {
 					break
 				}
-				val, err := database.readValue(r)
+				val, err := database.readNestedValue(r, depth+1)
 				if err != nil {
 					return types.None, err
 				}

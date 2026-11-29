@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"math"
-	"runtime"
 	"sync/atomic"
 	"time"
 
@@ -25,9 +24,13 @@ type objectReadSet struct {
 
 type StoreTxn struct {
 	objectReadSet
-	readTS uint64
-	store  *Store
-	direct bool
+	readPlayers bool
+	// playersReadThrough advances across this transaction's own coarse player
+	// mutations without replacing the timestamp used to read other objects.
+	playersReadThrough uint64
+	readTS             uint64
+	store              *Store
+	direct             bool
 	// locked is set on the private writer of writeNow, whose caller holds
 	// store.mu.Lock for the writer's whole life.
 	locked                    bool
@@ -122,8 +125,8 @@ type StoreTxn struct {
 	maxObjID      types.ObjID
 	highWaterID   types.ObjID
 	// released guards the readTS deregistration (history GC) so the floor
-	// registration is removed exactly once whether by the runtime's explicit
-	// Release or the runtime-finalizer backstop. See store_history_gc.go.
+	// registration is removed exactly once however many times Release is
+	// called. See store_history_gc.go.
 	released atomic.Bool
 
 	// Ancestry-walk scratch and the per-transaction verb/property resolution
@@ -138,6 +141,10 @@ type StoreTxn struct {
 	// a capped slice of it, so filing a walk appends instead of allocating. It
 	// is emptied whenever propResolve is dropped.
 	propSteps []propWalkStep
+	// propSeen is a bit per hashed propResolve key a writer has resolved:
+	// a writer files a resolution only when its bit was already set, so a
+	// key it reads once costs no entry (storePropResolve).
+	propSeen [16]uint64
 	// verbResolveGen moves on every write that can change a record verbResolve
 	// already holds: overwriting a key, dropping the map or replacing it. A
 	// record filed under a new key leaves it unchanged.
@@ -209,8 +216,9 @@ func (s *Store) BeginSnapshot(readTS uint64) *StoreTxn {
 	}
 	// The timestamp is registered before returning, with the current-clock sample
 	// (when requested) serialized against history-floor scans. The matching
-	// deregistration is StoreTxn.Release (called by the runtime), with a finalizer
-	// backstop so a dropped-without-Release txn cannot leak its registration forever.
+	// deregistration is StoreTxn.Release, which every holder calls when it is done
+	// with the transaction. There is no finalizer backstop: a runtime finalizer
+	// takes a process-wide runtime lock on every begin and release (issue #1260).
 	tx := &StoreTxn{
 		readTS:  readTS,
 		store:   s,
@@ -231,7 +239,6 @@ func (s *Store) BeginSnapshot(readTS uint64) *StoreTxn {
 	if tx.sampleReadClocks {
 		tx.diag = &txnConflictDiag{definer: types.ObjNothing}
 	}
-	runtime.SetFinalizer(tx, finalizeStoreTxnRelease)
 	return tx
 }
 
@@ -399,7 +406,8 @@ func (tx *StoreTxn) readPublishedAfter(clock uint64) bool {
 	}
 	// Memoized verb and property resolutions record no per-object versions
 	// along their paths; they may reflect a shape change made after clock.
-	return tx.usedVerbMemo && tx.store.dispatch.shapeChangeTS.Load() > clock ||
+	return tx.readPlayers && max(tx.readTS, tx.playersReadThrough) > clock ||
+		tx.usedVerbMemo && tx.store.dispatch.shapeChangeTS.Load() > clock ||
 		tx.usedPropMemo && tx.store.props.shapeChangeTS.Load() > clock
 }
 

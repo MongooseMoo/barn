@@ -235,7 +235,7 @@ type StackFrame struct {
 	StoredVerbNames    []string             // Lazy live-frame form; verb name slices are immutable under copy-on-write storage
 	Caller             types.ObjID          // Calling object
 	VerbLoc            types.ObjID          // Object where the current verb is defined (for pass())
-	Args               []types.Value        // Original args passed to this verb (for pass() inheritance)
+	Args               []types.Value        // Original args passed to this verb
 	LoopStack          []bytecode.LoopState // Nested loop state
 	ExceptStack        []bytecode.Handler   // Exception handlers
 	PendingReasons     []pendingReason      // Owner-scoped unwind reasons, outermost first
@@ -1683,11 +1683,7 @@ restartUnwind:
 			return false, exceptionValue, reason
 		}
 
-		// Eval frame boundary: catch the error and wrap as {0, error}.
-		// This matches Toast's bf_eval_callback which catches all errors
-		// from eval'd code and returns them as the eval() result.
-		// Exception: E_QUOTA/E_MAXREC propagate through to kill the task.
-		if frame.IsEvalFrame && errCode != types.E_QUOTA && errCode != types.E_MAXREC {
+		if frame.IsEvalFrame {
 			// Restore context, pop the eval frame, and keep unwinding so the
 			// runtime error propagates to eval()'s caller.
 			if vm.Context != nil {

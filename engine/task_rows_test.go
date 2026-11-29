@@ -106,6 +106,43 @@ func resultString(tk *Task) string {
 	return tk.Result.Val.String()
 }
 
+func TestHTTPInputBeforeHandoffKeepsTaskRowNonResumable(t *testing.T) {
+	const connection types.ObjID = 7
+	response := types.NewMap([][2]types.Value{{types.NewStr("uri"), types.NewStr("/response")}})
+	var httpInput builtins.BuiltinFunc = func(ctx *builtins.Execution, _ []types.Value) types.Result {
+		// The socket wake lands before the original slice reaches its row commit.
+		ctx.Task.SuspendHTTPRead(connection)
+		if !ctx.Task.Resume(response) {
+			return types.Err(types.E_INVARG)
+		}
+		ctx.Task.Mu.RLock()
+		snapshot := ctx.Task.PersistenceSnapshotLocked()
+		ctx.Task.Mu.RUnlock()
+		if snapshot.IsHTTPReadSuspended {
+			t.Error("checkpoint marks the completed HTTP read as interrupted")
+		}
+		return types.Suspend(-1)
+	}
+	store := newBoundaryTestStore(t)
+	s := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, 2,
+		testBuiltinSlot("http_input_at_registration", 0, 0, []int64{}, &httpInput))
+	defer s.Stop()
+	target := registerRowTask(t, s, 6100, 5, `return http_input_at_registration();`)
+	if err := s.runTask(target); err != nil {
+		t.Fatalf("target runTask failed: %v", err)
+	}
+	if row, ok := store.TaskRow(target.ID); !ok || row.Status != dbstore.TaskRowRunning || row.Owner != connection {
+		t.Errorf("HTTP task row = %+v, present %v; want running with owner #%d", row, ok, connection)
+	}
+	if got := resumeVia(t, s, target.ID, `"replacement"`); got != "E_INVARG" {
+		t.Errorf("resume() = %s, want E_INVARG", got)
+	}
+	s.ProcessReadyTasks()
+	if got := resultString(target); got != response.String() {
+		t.Errorf("read result = %s, want %s", got, response.String())
+	}
+}
+
 // Two killers of one task: the one that commits first kills it; the other
 // loses its commit, re-runs, and finds the task gone.
 func TestTwoKillersOfOneTaskOneWins(t *testing.T) {
@@ -346,5 +383,40 @@ func TestKillAndResumeRefusals(t *testing.T) {
 	}
 	if got := resultString(other); got != "{E_PERM, E_PERM, E_INVARG, E_INVARG, E_INTRPT, E_INVARG}" {
 		t.Fatalf("result = %s", got)
+	}
+}
+
+func TestExecCompletionBeforeHandoffKeepsTaskRowNonResumable(t *testing.T) {
+	childResult := types.NewList([]types.Value{types.NewInt(0), types.NewStr("output"), types.NewStr("")})
+	var execCompletion builtins.BuiltinFunc = func(ctx *builtins.Execution, _ []types.Value) types.Result {
+		// Model a child that finishes before the calling slice commits its row.
+		if !ctx.Task.SuspendExec("exec-helper", nil) || !ctx.Task.CompleteExec(childResult) {
+			return types.Err(types.E_INVARG)
+		}
+		ctx.Task.Mu.RLock()
+		snapshot := ctx.Task.PersistenceSnapshotLocked()
+		ctx.Task.Mu.RUnlock()
+		if snapshot.IsExecSuspended {
+			t.Error("checkpoint marks the completed exec as interrupted")
+		}
+		return types.Suspend(-1)
+	}
+	store := newBoundaryTestStore(t)
+	s := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, 2,
+		testBuiltinSlot("exec_at_registration", 0, 0, []int64{}, &execCompletion))
+	defer s.Stop()
+	target := registerRowTask(t, s, 6702, 5, `return exec_at_registration();`)
+	if err := s.runTask(target); err != nil {
+		t.Fatalf("target runTask failed: %v", err)
+	}
+	if row, ok := store.TaskRow(target.ID); !ok || row.Status != dbstore.TaskRowRunning {
+		t.Errorf("exec task row = %+v, present %v; want running", row, ok)
+	}
+	if got := resumeVia(t, s, target.ID, `"replacement"`); got != "E_INVARG" {
+		t.Errorf("resume() = %s, want E_INVARG", got)
+	}
+	s.ProcessReadyTasks()
+	if got := resultString(target); got != childResult.String() {
+		t.Errorf("exec result = %s, want %s", got, childResult.String())
 	}
 }

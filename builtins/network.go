@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/MongooseMoo/barn/config"
 
@@ -105,6 +107,24 @@ type lastInputTaskConnection interface {
 // Implemented by the execution engine to avoid import cycles.
 type InputForcer interface {
 	ForceInput(player types.ObjID, line string, atFront bool, onProcessed func())
+}
+
+type pendingInputQueue interface {
+	ReadPendingInput(player types.ObjID, connectionID int64) (string, bool)
+	FlushPendingInput(player types.ObjID, connectionID int64) []string
+}
+
+// ReportFlushedInput sends the pending-input report to the affected connection.
+func ReportFlushedInput(lines []string, send func(string) error) {
+	if len(lines) == 0 {
+		_ = send(">> No pending input to flush...")
+		return
+	}
+	_ = send(">> Flushing the following pending input:")
+	for _, line := range lines {
+		_ = send(">>     " + line)
+	}
+	_ = send(">> (Done flushing)")
 }
 
 type httpReadWaiter struct {
@@ -301,9 +321,41 @@ func (r *Session) drainHeldCommands(player types.ObjID) []string {
 	state := &r.runtime.heldCommands
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	lines := append([]string(nil), state.byPlayer[player]...)
+	lines := state.byPlayer[player]
 	delete(state.byPlayer, player)
 	return lines
+}
+
+func (r *Session) takeHeldCommand(player types.ObjID) (string, bool) {
+	state := &r.runtime.heldCommands
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	lines := state.byPlayer[player]
+	if len(lines) == 0 {
+		return "", false
+	}
+	line := lines[0]
+	if len(lines) == 1 {
+		delete(state.byPlayer, player)
+	} else {
+		lines[0] = ""
+		state.byPlayer[player] = lines[1:]
+	}
+	return line, true
+}
+
+func (r *Session) flushHeldCommands(player types.ObjID) []string {
+	stateSet := &r.runtime.heldHTTPInput
+	stateSet.mu.Lock()
+	defer stateSet.mu.Unlock()
+	if state := stateSet.byPlayer[player]; state != nil {
+		pruneHTTPWaitersLocked(state)
+		// A live parser owns bytes that have already left the input queue.
+		if len(state.waiters) == 0 {
+			delete(stateSet.byPlayer, player)
+		}
+	}
+	return r.drainHeldCommands(player)
 }
 
 func (r *Session) heldInputEnabled(connectionID int64) bool {
@@ -313,6 +365,20 @@ func (r *Session) heldInputEnabled(connectionID int64) bool {
 func (r *Session) ConnectionOptionTruthy(connectionID int64, name string) bool {
 	value, ok := r.getConnectionOption(connectionID, name)
 	return ok && value.Truthy()
+}
+
+// IntrinsicProgramEnabled reports whether this socket admits .program.
+func (r *Session) IntrinsicProgramEnabled(connectionID int64) bool {
+	value, _ := r.getConnectionOption(connectionID, "intrinsic-commands")
+	if value.Type() != types.TYPE_LIST {
+		return false
+	}
+	for i := 1; i <= value.Len(); i++ {
+		if value.Get(i).Str() == ".program" {
+			return true
+		}
+	}
+	return false
 }
 
 // ForgetConnectionOptions drops only the options owned by this physical socket.
@@ -464,27 +530,30 @@ func parseHTTPHeaders(data []byte, start int) httpHeaderParseResult {
 	}
 }
 
-func parseHTTPChunkedBody(data []byte, start int) (string, int, bool) {
+// parseHTTPChunkedBody returns a zero offset for incomplete input. A framing
+// error consumes the buffer because subsequent message boundaries are unknown.
+func parseHTTPChunkedBody(data []byte, start int) (bodyText string, consumed int, framingError string) {
 	var body []byte
 	pos := start
 
 	for {
-		line, next, ok := readHTTPCRLFLine(data, pos)
-		if !ok {
-			return "", 0, false
+		line, next, complete := readHTTPCRLFLine(data, pos)
+		if !complete {
+			line = data[pos:]
 		}
-		sizeText := string(line)
-		if semi := strings.IndexByte(sizeText, ';'); semi >= 0 {
-			sizeText = sizeText[:semi]
-		}
+		sizeText, _, hasExtension := strings.Cut(string(line), ";")
 		sizeText = strings.TrimSpace(sizeText)
-		if sizeText == "" {
-			return "", 0, false
+		size, err := strconv.ParseUint(sizeText, 16, 63)
+		if err != nil {
+			// Until the size field ends, an empty prefix can gain digits and
+			// a partial UTF-8 character can become accepted whitespace.
+			if !complete && !hasExtension && (sizeText == "" || !utf8.ValidString(sizeText)) {
+				return "", 0, ""
+			}
+			return "", len(data), "INVALID_CHUNK_SIZE"
 		}
-
-		size, err := strconv.ParseInt(sizeText, 16, 64)
-		if err != nil || size < 0 {
-			return "", 0, false
+		if !complete {
+			return "", 0, ""
 		}
 
 		pos = next
@@ -492,28 +561,29 @@ func parseHTTPChunkedBody(data []byte, start int) (string, int, bool) {
 			for {
 				trailer, nextTrailer, ok := readHTTPCRLFLine(data, pos)
 				if !ok {
-					return "", 0, false
+					return "", 0, ""
 				}
 				pos = nextTrailer
 				if len(trailer) == 0 {
-					return EncodeRawToBinary(body), pos, true
+					return EncodeRawToBinary(body), pos, ""
 				}
 			}
 		}
 
-		// Check the attacker-controlled size before converting it to int or
-		// adding the trailing CRLF length. Either operation can overflow for a
-		// syntactically valid, very large chunk size.
-		remaining := len(data) - pos
-		if remaining < 2 || size > int64(remaining-2) {
-			return "", 0, false
+		// Compare the size to the available data before converting it to int.
+		if size > uint64(len(data)-pos) {
+			return "", 0, ""
 		}
-		chunkSize := int(size)
-		body = append(body, data[pos:pos+chunkSize]...)
-		if data[pos+chunkSize] != '\r' || data[pos+chunkSize+1] != '\n' {
-			return "", 0, false
+		end := pos + int(size)
+		delimiter := data[end : end+min(2, len(data)-end)]
+		if !bytes.HasPrefix([]byte("\r\n"), delimiter) {
+			return "", len(data), "STRICT"
 		}
-		pos += chunkSize + 2
+		if len(delimiter) < 2 {
+			return "", 0, ""
+		}
+		body = append(body, data[pos:end]...)
+		pos = end + 2
 	}
 }
 
@@ -548,8 +618,11 @@ func parseHTTPRequest(data []byte) (types.Value, int, bool) {
 	}
 	consumed := header.bodyStart
 	if header.chunked {
-		body, next, complete := parseHTTPChunkedBody(data, header.bodyStart)
-		if !complete {
+		body, next, framingError := parseHTTPChunkedBody(data, header.bodyStart)
+		if framingError != "" {
+			return newHTTPErrorValue(framingError), next, true
+		}
+		if next == 0 {
 			return types.None, 0, false
 		}
 		pairs = append(pairs, [2]types.Value{types.NewStr("body"), types.NewStr(body)})
@@ -601,13 +674,18 @@ func parseHTTPResponse(data []byte) (types.Value, int, bool) {
 		{types.NewStr("headers"), types.NewMap(header.headers)},
 	}
 	if len(parts) >= 3 {
-		pairs = append(pairs, [2]types.Value{types.NewStr("reason"), types.NewStr(string(parts[2]))})
+		afterVersion := bytes.TrimLeftFunc(line[len(parts[0]):], unicode.IsSpace)
+		reason := bytes.TrimLeftFunc(afterVersion[len(statusToken):], unicode.IsSpace)
+		pairs = append(pairs, [2]types.Value{types.NewStr("reason"), types.NewStr(string(reason))})
 	}
 
 	consumed := header.bodyStart
 	if header.chunked {
-		body, next, complete := parseHTTPChunkedBody(data, header.bodyStart)
-		if !complete {
+		body, next, framingError := parseHTTPChunkedBody(data, header.bodyStart)
+		if framingError != "" {
+			return newHTTPErrorValue(framingError), next, true
+		}
+		if next == 0 {
 			return types.None, 0, false
 		}
 		pairs = append(pairs, [2]types.Value{types.NewStr("body"), types.NewStr(body)})
@@ -629,24 +707,43 @@ func parseHTTPMessage(kind string, data []byte) (types.Value, int, bool) {
 	return parseHTTPResponse(data)
 }
 
+func takeHTTPMessage(state *httpHeldInput, kind string) (types.Value, bool) {
+	if state.invalidCount > 0 {
+		state.invalidCount--
+		return types.NewInt(0), true
+	}
+	value, consumed, complete := parseHTTPMessage(kind, state.buffer)
+	if complete {
+		consumeHTTPBuffer(state, consumed)
+	}
+	return value, complete
+}
+
+func bufferHTTPInput(state *httpHeldInput, line string, atFront bool) {
+	decoded, invalid := decodeBinaryString(line)
+	if invalid {
+		state.invalidCount++
+	} else if atFront {
+		state.buffer = append(append([]byte(nil), decoded...), state.buffer...)
+		state.bufferCapacity = cap(state.buffer)
+	} else {
+		allocated := len(decoded) > cap(state.buffer)-len(state.buffer)
+		state.buffer = append(state.buffer, decoded...)
+		if allocated || state.bufferCapacity == 0 {
+			state.bufferCapacity = cap(state.buffer)
+		}
+	}
+}
+
 func (r *Session) collectHTTPWakeupsLocked(player types.ObjID, connectionID int64, state *httpHeldInput) []httpWake {
 	pruneHTTPWaitersLocked(state)
 	wakes := make([]httpWake, 0)
 	for len(state.waiters) > 0 {
 		waiter := state.waiters[0]
-		if state.invalidCount > 0 {
-			state.invalidCount--
-			state.waiters[0] = httpReadWaiter{}
-			state.waiters = state.waiters[1:]
-			wakes = append(wakes, httpWake{task: waiter.task, value: types.NewInt(0)})
-			continue
-		}
-
-		value, consumed, complete := parseHTTPMessage(waiter.kind, state.buffer)
+		value, complete := takeHTTPMessage(state, waiter.kind)
 		if !complete {
 			break
 		}
-		consumeHTTPBuffer(state, consumed)
 		state.waiters[0] = httpReadWaiter{}
 		state.waiters = state.waiters[1:]
 		wakes = append(wakes, httpWake{task: waiter.task, value: value})
@@ -662,7 +759,7 @@ func (r *Session) collectHTTPWakeupsLocked(player types.ObjID, connectionID int6
 func (r *Session) HandleHeldInput(player types.ObjID, connectionID int64, line string, atFront bool) (bool, []string) {
 	flush, _ := r.getConnectionOption(connectionID, "flush-command")
 	if flush.Type() == types.TYPE_STR && flush.Str() != "" && strings.EqualFold(line, flush.Str()) {
-		lines := r.drainHeldCommands(player)
+		lines := r.flushHeldCommands(player)
 		if lines == nil {
 			lines = []string{}
 		}
@@ -671,7 +768,7 @@ func (r *Session) HandleHeldInput(player types.ObjID, connectionID int64, line s
 
 	held := r.heldInputEnabled(connectionID)
 
-	hadWaiter, wakes, handled := func() (bool, []httpWake, bool) {
+	wakes, handled := func() ([]httpWake, bool) {
 		stateSet := &r.runtime.heldHTTPInput
 		stateSet.mu.Lock()
 		defer stateSet.mu.Unlock()
@@ -687,25 +784,24 @@ func (r *Session) HandleHeldInput(player types.ObjID, connectionID int64, line s
 		hadWaiter := state != nil && len(state.waiters) > 0
 
 		if !held && !hadWaiter {
-			return false, nil, false
+			return nil, false
 		}
 
-		state = r.getOrCreateHeldHTTPInput(player)
-		decoded, invalid := decodeBinaryString(line)
-		if invalid {
-			state.invalidCount++
-		} else if atFront {
-			state.buffer = append(append([]byte(nil), decoded...), state.buffer...)
-			state.bufferCapacity = cap(state.buffer)
-		} else {
-			allocated := len(decoded) > cap(state.buffer)-len(state.buffer)
-			state.buffer = append(state.buffer, decoded...)
-			if allocated || state.bufferCapacity == 0 {
-				state.bufferCapacity = cap(state.buffer)
+		// A line belongs to the active parser or to the pending command queue.
+		// Plain and HTTP reads can each take the next pending line exactly once.
+		if !hadWaiter {
+			commands := &r.runtime.heldCommands
+			commands.mu.Lock()
+			if atFront {
+				commands.byPlayer[player] = append([]string{line}, commands.byPlayer[player]...)
+			} else {
+				commands.byPlayer[player] = append(commands.byPlayer[player], line)
 			}
+			commands.mu.Unlock()
+			return nil, true
 		}
-
-		return hadWaiter, r.collectHTTPWakeupsLocked(player, connectionID, state), true
+		bufferHTTPInput(state, line, atFront)
+		return r.collectHTTPWakeupsLocked(player, connectionID, state), true
 	}()
 	if !handled {
 		return false, nil
@@ -715,18 +811,6 @@ func (r *Session) HandleHeldInput(player types.ObjID, connectionID int64, line s
 		wake.task.Resume(wake.value)
 	}
 
-	// Hold the line as a pending command only when hold-input is on and there was
-	// no active read_http waiter to consume it.
-	if held && !hadWaiter {
-		state := &r.runtime.heldCommands
-		state.mu.Lock()
-		if atFront {
-			state.byPlayer[player] = append([]string{line}, state.byPlayer[player]...)
-		} else {
-			state.byPlayer[player] = append(state.byPlayer[player], line)
-		}
-		state.mu.Unlock()
-	}
 	return true, nil
 }
 
@@ -737,25 +821,27 @@ func (r *Session) prepareHTTPRead(player types.ObjID, connectionID int64, kind s
 
 	state := r.getOrCreateHeldHTTPInput(player)
 	pruneHTTPWaitersLocked(state)
-	if state.invalidCount > 0 {
-		state.invalidCount--
-		if !r.heldInputEnabled(connectionID) && len(state.buffer) == 0 && len(state.waiters) == 0 && state.invalidCount == 0 {
-			delete(stateSet.byPlayer, player)
+	for {
+		if value, complete := takeHTTPMessage(state, kind); complete {
+			compactHTTPBuffer(state)
+			if !r.heldInputEnabled(connectionID) && len(state.buffer) == 0 && len(state.waiters) == 0 && state.invalidCount == 0 {
+				delete(stateSet.byPlayer, player)
+			}
+			return value, true
 		}
-		return types.NewInt(0), true
+		line, queued := r.takeHeldCommand(player)
+		if !queued {
+			break
+		}
+		bufferHTTPInput(state, line, false)
 	}
 
-	value, consumed, complete := parseHTTPMessage(kind, state.buffer)
-	if complete {
-		consumeHTTPBuffer(state, consumed)
-		compactHTTPBuffer(state)
-		if !r.heldInputEnabled(connectionID) && len(state.buffer) == 0 && len(state.waiters) == 0 && state.invalidCount == 0 {
-			delete(stateSet.byPlayer, player)
-		}
-		return value, true
+	if t != nil {
+		// Input prunes waiters that are not suspended. Keep the input lock
+		// across suspension and registration so it cannot observe the gap.
+		t.SuspendHTTPRead(player)
+		state.waiters = append(state.waiters, httpReadWaiter{task: t, kind: kind})
 	}
-
-	state.waiters = append(state.waiters, httpReadWaiter{task: t, kind: kind})
 	return types.None, false
 }
 
@@ -833,6 +919,7 @@ func (r *Session) ClearAllHeldHTTPInput() {
 func (r *Session) CloseHeldHTTPInput(player types.ObjID) {
 	stateSet := &r.runtime.heldHTTPInput
 	stateSet.mu.Lock()
+	r.drainHeldCommands(player)
 	state := stateSet.byPlayer[player]
 	if state == nil {
 		stateSet.mu.Unlock()
@@ -1554,9 +1641,6 @@ func builtinReadHTTP(ctx *Execution, args []types.Value) types.Result {
 		return types.Ok(value)
 	}
 
-	t.IsHTTPReadSuspended = true
-	t.HTTPReadConnection = connection
-	t.SuspendSeconds(-1)
 	return types.Suspend(-1)
 }
 

@@ -45,6 +45,11 @@ func (tx *StoreTxn) AdoptLiveObject(objID types.ObjID) types.ErrorCode {
 		return types.E_INVIND
 	}
 	tx.objects[objID] = cloneObjectForReadTxn(live)
+	// A coarse create, recreate, or renumber can fill an id this task observed
+	// as absent. Carry that dependency against the image it just installed.
+	if tx.scalarReads[objID] == absentObjectRead {
+		tx.scalarReads[objID] = live.scalarVersion
+	}
 	// An anonymous identity is not a numbered id, so it moves neither
 	// max_object() nor the numbered high-water mark; mirror that here.
 	if !live.anonymous && objID > tx.maxObjID {
@@ -364,12 +369,17 @@ func (tx *StoreTxn) FlushStagedToLive() types.ErrorCode {
 	tx.degradeMapKeysVia(DegradeFlush)
 	writes := tx.writesByObject()
 	tx.store.mu.Lock()
+	errCode := types.E_NONE
 	if len(tx.waifs) != 0 {
-		if errCode := tx.validateReadsLocked(); errCode != types.E_NONE {
-			tx.lostValidation()
-			tx.store.mu.Unlock()
-			return errCode
-		}
+		errCode = tx.validateReadsLocked()
+	} else {
+		tx.conflicts = tx.conflicts[:0]
+		tx.validatePlayerReadLocked(&errCode)
+	}
+	if errCode != types.E_NONE {
+		tx.lostValidation()
+		tx.store.mu.Unlock()
+		return errCode
 	}
 	if errCode := tx.preflightStagedToLiveLocked(&writes); errCode != types.E_NONE {
 		tx.store.mu.Unlock()
@@ -383,7 +393,9 @@ func (tx *StoreTxn) FlushStagedToLive() types.ErrorCode {
 	for id := range tx.recycleWrites {
 		recycledByFlush[id] = true
 	}
-	tx.publishStagedLocked(&writes, tx.store.clock.Load()+1, true)
+	ts := tx.store.clock.Load() + 1
+	tx.adoptPlayerSetChange(ts)
+	tx.publishStagedLocked(&writes, ts, true)
 	tx.store.mu.Unlock()
 
 	// Drop pre-flush dependencies together. Subsequent reads allocate only the

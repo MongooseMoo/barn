@@ -1,8 +1,7 @@
 package format
 
 import (
-	"fmt"
-	"strings"
+	"strconv"
 
 	"github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/types"
@@ -37,7 +36,7 @@ func (w *Writer) writeObjects() error {
 		obj := w.snapshot.Objects[id]
 		if obj == nil || obj.Recycled {
 			// Recycled object - just write marker
-			if err := w.writeString(fmt.Sprintf("# %d recycled", id)); err != nil {
+			if err := w.writeIntLine("# ", int64(id), " recycled"); err != nil {
 				return err
 			}
 		} else if !obj.Anonymous {
@@ -47,7 +46,7 @@ func (w *Writer) writeObjects() error {
 			}
 		} else {
 			// Anonymous objects in regular slots shouldn't happen, but handle as recycled
-			if err := w.writeString(fmt.Sprintf("# %d recycled", id)); err != nil {
+			if err := w.writeIntLine("# ", int64(id), " recycled"); err != nil {
 				return err
 			}
 		}
@@ -89,12 +88,12 @@ func (w *Writer) writeAnonymousObjects() error {
 // writeObject writes a single object
 func (w *Writer) writeObject(obj *store.SnapshotObject) error {
 	// Object ID line
-	if err := w.writeString(fmt.Sprintf("#%d", obj.ID)); err != nil {
+	if err := w.writeIntLine("#", int64(obj.ID), ""); err != nil {
 		return err
 	}
 
 	// Name
-	if err := w.writeString(obj.Name); err != nil {
+	if err := w.writeDBString(obj.Name); err != nil {
 		return err
 	}
 
@@ -182,7 +181,7 @@ func (w *Writer) writeParents(parents []types.ObjID) error {
 // writeVerbMetadata writes verb metadata (not code)
 func (w *Writer) writeVerbMetadata(verb store.VerbView) error {
 	// Verb name (all names joined by space)
-	if err := w.writeString(strings.Join(verb.Names, " ")); err != nil {
+	if err := w.writeVerbNames(verb.Names); err != nil {
 		return err
 	}
 
@@ -221,7 +220,7 @@ func (w *Writer) writeProperties(obj *store.SnapshotObject) error {
 	// Write propdef names for properties defined on this object.
 	// In self-first order, local propdefs are the leading PropDefsCount names.
 	for i := 0; i < propDefsCount; i++ {
-		if err := w.writeString(propNames[i]); err != nil {
+		if err := w.writeDBString(propNames[i]); err != nil {
 			return err
 		}
 	}
@@ -314,11 +313,11 @@ func (w *Writer) writeVerbCodeSections() error {
 					continue
 				}
 				// Verb location: #objnum:verbindex
-				if err := w.writeString(fmt.Sprintf("#%d:%d", obj.ID, idx)); err != nil {
+				if err := w.writeVerbLocation(obj.ID, idx); err != nil {
 					return err
 				}
 				for _, line := range view.Code {
-					if err := w.writeString(line); err != nil {
+					if err := w.writeSourceLine(line); err != nil {
 						return err
 					}
 				}
@@ -330,4 +329,30 @@ func (w *Writer) writeVerbCodeSections() error {
 	}
 
 	return nil
+}
+
+// writeVerbNames writes a verb's names joined by single spaces as one line.
+func (w *Writer) writeVerbNames(names []string) error {
+	for i, name := range names {
+		if i > 0 {
+			if err := w.w.WriteByte(' '); err != nil {
+				return err
+			}
+		}
+		if _, err := w.w.WriteString(name); err != nil {
+			return err
+		}
+	}
+	return w.w.WriteByte('\n')
+}
+
+// writeVerbLocation writes a verb program's "#<object>:<index>" line.
+func (w *Writer) writeVerbLocation(id types.ObjID, index int) error {
+	buf := append(w.w.AvailableBuffer(), '#')
+	buf = strconv.AppendInt(buf, int64(id), 10)
+	buf = append(buf, ':')
+	buf = strconv.AppendInt(buf, int64(index), 10)
+	buf = append(buf, '\n')
+	_, err := w.w.Write(buf)
+	return err
 }

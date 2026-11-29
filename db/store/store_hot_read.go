@@ -205,7 +205,15 @@ func (tx *StoreTxn) renewAtStaleHotRead() *StoreTxn {
 		return nil
 	}
 	s := tx.store
+	// hot is never written after it is published and tx.newReads is this
+	// transaction's, so finding no hot key needs no store lock.
 	hot := s.hotPropertySet()
+	if !slices.ContainsFunc(tx.newReads, func(key propertyReadKey) bool {
+		_, isHot := hot[key]
+		return isHot
+	}) {
+		return nil
+	}
 	stale := false
 	var staleKey propertyReadKey
 	s.mu.RLock()
@@ -303,11 +311,13 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 	memoGuardBypassed := verbMemoStale && isolationprobe.Fault("hot-memo-guard")
 	if (verbMemoStale && !memoGuardBypassed) ||
 		(tx.usedPropMemo && s.props.shapeChangeTS.Load() > tx.readTS) ||
+		(tx.readPlayers && s.playersChangeTS.Load() > max(tx.readTS, tx.playersReadThrough)) ||
 		next.maxObjID != tx.maxObjID || next.highWaterID != tx.highWaterID {
 		next.Release()
 		return nil
 	}
 	next.scalarReads = maps.Clone(tx.scalarReads)
+	next.readPlayers = tx.readPlayers
 	next.relationshipReads = maps.Clone(tx.relationshipReads)
 	next.propertyReads = maps.Clone(tx.propertyReads)
 	for _, key := range drop {

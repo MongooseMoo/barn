@@ -27,6 +27,33 @@ func (transport *notificationRetryTransport) WriteOutput(message string, newline
 	return nil
 }
 
+func TestDirectOutputFollowsBufferedNotifications(t *testing.T) {
+	transport := &notificationRetryTransport{}
+	conn := NewConnection(1, transport)
+	defer conn.Close()
+
+	note := task.PendingNotification{Message: "before send", NoFlush: true, NoNewline: true}
+	if err := conn.SendNotification(note); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Send("send"); err != nil {
+		t.Fatal(err)
+	}
+	conn.Buffer("before response")
+	if err := conn.sendCommandResponse("response", nil); err != nil {
+		t.Fatal(err)
+	}
+	want := []notificationWrite{
+		{"before send", false},
+		{"send", true},
+		{"before response", true},
+		{"response", true},
+	}
+	if !slices.Equal(transport.writes, want) {
+		t.Fatalf("writes = %+v, want %+v", transport.writes, want)
+	}
+}
+
 func assertDeliveredNotificationsCleared(t *testing.T, backing []task.PendingNotification) {
 	t.Helper()
 	for i, note := range backing {

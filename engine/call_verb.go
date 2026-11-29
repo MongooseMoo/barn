@@ -90,6 +90,32 @@ func (s *Runtime) CallVerbInContext(objID types.ObjID, verbName string, args []t
 	savedIsWizard := parentCtx.IsWizard
 	savedThreadMode := parentCtx.ThreadMode
 
+	parentTask := parent.Task
+	stackDepth := 0
+	if parentTask != nil {
+		parentTask.Mu.RLock()
+		stackDepth = len(parentTask.CallStack)
+		parentTask.Mu.RUnlock()
+	}
+	// VM.Return restores the caller on normal return. Other exits can leave
+	// the hook and its callees on the shared task stack.
+	defer func() {
+		parentCtx.ThisObj = savedThisObj
+		parentCtx.ThisValue = savedThisValue
+		parentCtx.Verb = savedVerb
+		parentCtx.Programmer = savedProgrammer
+		parentCtx.IsWizard = savedIsWizard
+		parentCtx.ThreadMode = savedThreadMode
+		if parentTask != nil {
+			parentTask.Mu.Lock()
+			if len(parentTask.CallStack) > stackDepth {
+				clear(parentTask.CallStack[stackDepth:])
+				parentTask.CallStack = parentTask.CallStack[:stackDepth]
+			}
+			parentTask.Mu.Unlock()
+		}
+	}()
+
 	parentCtx.ThisObj = objID
 	parentCtx.ThisValue = frameThisValue
 	parentCtx.Verb = verbName
@@ -97,7 +123,6 @@ func (s *Runtime) CallVerbInContext(objID types.ObjID, verbName string, args []t
 	parentCtx.IsWizard = s.isWizard(verb.Owner)
 	parentCtx.ThreadMode = true
 
-	parentTask := parent.Task
 	if parentTask != nil {
 		parentTask.PushFrame(types.ActivationFrame{
 			This:       objID,
@@ -357,7 +382,7 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 	// execution or a sweep keep the owner's arrangement.
 	gate := sliceGate{holds: &s.gateHolds, key: gateHolderKey{This: objID, Verb: verbName}}
 	defer gate.drop()
-	if ownership == vmOwnershipNone {
+	if ownsScope {
 		ctx.BeforeIrreversibleEffect = func(builtin string) bool {
 			if gate.held() {
 				return false

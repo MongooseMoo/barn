@@ -122,6 +122,7 @@ func (s *Store) SnapshotWithRoots(roots []types.Value) (Snapshot, SnapshotValueR
 		return true
 	})
 
+	var names propertyNameScratch
 	s.dir.forEach(func(_ types.ObjID, slot *objectSlot) bool {
 		obj := slot.ptr.Load()
 		if obj == nil {
@@ -135,7 +136,7 @@ func (s *Store) SnapshotWithRoots(roots []types.Value) (Snapshot, SnapshotValueR
 			snapshot.AllObjects = append(snapshot.AllObjects, so)
 		}
 		if validLiveObject(obj) {
-			snapshot.PropertyNames[obj.id] = s.snapshotPropertyNamesLocked(obj)
+			snapshot.PropertyNames[obj.id] = s.snapshotPropertyNamesLocked(obj, &names)
 		}
 		return true
 	})
@@ -151,7 +152,7 @@ func (s *Store) SnapshotWithRoots(roots []types.Value) (Snapshot, SnapshotValueR
 		so.ID = ser.serialID
 		plan.rewriteSnapshotObject(so)
 		snapshot.AnonymousObjects = append(snapshot.AnonymousObjects, so)
-		snapshot.PropertyNames[ser.serialID] = s.snapshotPropertyNamesLocked(obj)
+		snapshot.PropertyNames[ser.serialID] = s.snapshotPropertyNamesLocked(obj, &names)
 	}
 
 	return snapshot, SnapshotValueRewriter{plan: plan}
@@ -195,6 +196,15 @@ func (s *Store) planAnonymousSerializationLocked(additionalRoots []types.Value) 
 		seen[id] = struct{}{}
 		queue = append(queue, id)
 	}
+	// One scratch set serves every object: most hold no anonymous reference
+	// and leave it empty.
+	refs := make(map[types.ObjID]struct{})
+	drainRefs := func() {
+		for id := range refs {
+			enqueue(id)
+		}
+		clear(refs)
+	}
 	s.dir.forEach(func(_ types.ObjID, slot *objectSlot) bool {
 		obj := slot.ptr.Load()
 		// Seed from every numbered object the dump writes a body for. An
@@ -206,26 +216,17 @@ func (s *Store) planAnonymousSerializationLocked(additionalRoots []types.Value) 
 		}
 		// last_move is written with the object like a property value, so its
 		// anonymous references need a plan entry too (dangling -> NOTHING).
-		refs := make(map[types.ObjID]struct{})
 		collectObjectAnonymousRefs(obj, refs, false)
-		for id := range refs {
-			enqueue(id)
-		}
+		drainRefs()
 		return true
 	})
 	for _, value := range s.pendingFinalizations {
-		refs := make(map[types.ObjID]struct{})
 		types.CollectAnonymousRefs(value, refs, false)
-		for id := range refs {
-			enqueue(id)
-		}
+		drainRefs()
 	}
 	for _, value := range additionalRoots {
-		refs := make(map[types.ObjID]struct{})
 		types.CollectAnonymousRefs(value, refs, false)
-		for id := range refs {
-			enqueue(id)
-		}
+		drainRefs()
 	}
 
 	// Transitively expand through anon objects that actually exist out-of-band,
@@ -242,11 +243,8 @@ func (s *Store) planAnonymousSerializationLocked(additionalRoots []types.Value) 
 			continue
 		}
 		reachablePresent[id] = struct{}{}
-		refs := make(map[types.ObjID]struct{})
 		collectObjectAnonymousRefs(obj, refs, false)
-		for nid := range refs {
-			enqueue(nid)
-		}
+		drainRefs()
 	}
 
 	// Assign serialization ids above maxObj, in identity-id order for determinism.
@@ -295,11 +293,13 @@ func (p *anonSerializationPlan) rewriteSnapshotObject(so *SnapshotObject) {
 // rewriteValue returns a copy of v with anonymous object references remapped per
 // the plan, and whether anything changed.
 func (p *anonSerializationPlan) rewriteValue(v types.Value) (types.Value, bool) {
+	// Only anonymous and WAIF references are rewritten (a WAIF is copied
+	// under the publication barrier); a value holding neither is unchanged.
+	if !v.MayHoldFinalizable() {
+		return v, false
+	}
 	switch v.Type() {
-	case types.TYPE_OBJ, types.TYPE_ANON:
-		if !v.IsAnonymous() {
-			return v, false
-		}
+	case types.TYPE_ANON:
 		target, ok := p.rewrite[v.ID()]
 		if !ok {
 			// Reachable-but-not-seeded (shouldn't happen) — leave as-is.
@@ -352,15 +352,18 @@ func (p *anonSerializationPlan) rewriteValue(v types.Value) (types.Value, bool) 
 		// Rebuild in the source's insertion order; key order comes from the
 		// rewritten keys themselves.
 		pairs := v.PairsInInsertionOrder()
-		out := make([][2]types.Value, len(pairs))
-		changed := false
+		var out [][2]types.Value
 		for i, pr := range pairs {
 			nk, ck := p.rewriteValue(pr[0])
 			nv, cv := p.rewriteValue(pr[1])
-			out[i] = [2]types.Value{nk, nv}
-			changed = changed || ck || cv
+			if (ck || cv) && out == nil {
+				out = pairs
+			}
+			if out != nil {
+				out[i] = [2]types.Value{nk, nv}
+			}
 		}
-		if !changed {
+		if out == nil {
 			return v, false
 		}
 		return types.NewMap(out), true
@@ -413,56 +416,77 @@ func shadowedSlotPlaceholder(i int) string {
 // (conformance dump_persistence::inherited_override_survives_dump_and_restart).
 // Map-only names with no ancestry position are still appended (sorted) as a
 // no-value-loss backstop; the reader keeps placeholder names for them.
-func (s *Store) snapshotPropertyNamesLocked(obj *Object) []string {
-	names := make([]string, 0, len(obj.propOrder)+obj.properties.count())
-	seen := make(map[string]bool, len(obj.propOrder)+obj.properties.count())
-	visited := make(map[types.ObjID]bool)
-	var walk func(o *Object)
-	walk = func(o *Object) {
-		if o == nil || visited[o.id] {
-			return
-		}
-		visited[o.id] = true
-		localCount := o.propDefsCount
-		if localCount > len(o.propOrder) {
-			localCount = len(o.propOrder)
-		}
-		for i := 0; i < localCount; i++ {
-			name := o.propOrder[i]
-			key := propertyNameKey(name)
-			if seen[key] {
-				// A name an earlier slot already carries (a loaded database
-				// defined it on this object and on an ancestor). The reader
-				// names this position by placeholder (db/format
-				// distinctSlotNames) and keeps its value there, so emit it
-				// at its position under that name. Leaving it to the sorted
-				// extras moved later values between slots on every reload.
-				name = shadowedSlotPlaceholder(len(names))
-				key = propertyNameKey(name)
-			}
-			names = append(names, name)
-			seen[key] = true
-		}
-		for _, parentID := range o.parents {
-			walk(s.parentObjectLocked(parentID))
-		}
+func (s *Store) snapshotPropertyNamesLocked(obj *Object, scratch *propertyNameScratch) []string {
+	if scratch.seen == nil {
+		scratch.seen = make(map[string]uint32)
+		scratch.visited = make(map[types.ObjID]uint32)
 	}
-	walk(obj)
+	scratch.generation++
+	names := s.appendAncestryPropertyNamesLocked(make([]string, 0, len(obj.propOrder)+obj.properties.count()), obj, scratch)
 
 	// Backstop: any map slot with no ancestry position still gets its value
 	// emitted (the reader pairs it with a placeholder name).
-	var extra []string
+	extra := scratch.extra[:0]
 	for key := range obj.properties.all() {
-		if !seen[key] {
+		if !scratch.isSeen(key) {
 			extra = append(extra, key)
-			seen[key] = true
+			scratch.seen[key] = scratch.generation
 		}
 	}
 	sort.Strings(extra)
 	names = append(names, extra...)
+	clear(extra)
+	scratch.extra = extra[:0]
 
 	// propOrder entries whose slot AND ancestry position are both gone (e.g.
 	// a cleared override of a since-deleted definition) are intentionally NOT
 	// emitted: with no backing definition the reader has no slot for them.
+	return names
+}
+
+// propertyNameScratch is reused across the objects of one snapshot by
+// snapshotPropertyNamesLocked. An entry belongs to the current object only
+// when it holds the current generation, so nothing is cleared between
+// objects (clearing a map costs its whole capacity, which the object with
+// the most properties sets).
+type propertyNameScratch struct {
+	generation uint32
+	seen       map[string]uint32
+	visited    map[types.ObjID]uint32
+	extra      []string
+}
+
+func (p *propertyNameScratch) isSeen(key string) bool { return p.seen[key] == p.generation }
+
+// appendAncestryPropertyNamesLocked appends o's own propdef names, then each
+// ancestor's, depth-first self-first, skipping objects already visited.
+func (s *Store) appendAncestryPropertyNamesLocked(names []string, o *Object, scratch *propertyNameScratch) []string {
+	if o == nil || scratch.visited[o.id] == scratch.generation {
+		return names
+	}
+	scratch.visited[o.id] = scratch.generation
+	localCount := o.propDefsCount
+	if localCount > len(o.propOrder) {
+		localCount = len(o.propOrder)
+	}
+	for i := 0; i < localCount; i++ {
+		name := o.propOrder[i]
+		key := propertyNameKey(name)
+		if scratch.isSeen(key) {
+			// A name an earlier slot already carries (a loaded database
+			// defined it on this object and on an ancestor). The reader
+			// names this position by placeholder (db/format
+			// distinctSlotNames) and keeps its value there, so emit it
+			// at its position under that name. Leaving it to the sorted
+			// extras moved later values between slots on every reload.
+			name = shadowedSlotPlaceholder(len(names))
+			key = propertyNameKey(name)
+		}
+		names = append(names, name)
+		scratch.seen[key] = scratch.generation
+	}
+	for _, parentID := range o.parents {
+		names = s.appendAncestryPropertyNamesLocked(names, s.parentObjectLocked(parentID), scratch)
+	}
 	return names
 }

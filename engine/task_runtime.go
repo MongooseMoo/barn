@@ -342,13 +342,14 @@ retryAttempt:
 	ctx.Store = s.store
 	// Release any txn left on this context from a previous attempt/run before
 	// beginning a fresh one, so its readTS deregisters from the history-GC floor
-	// promptly (the runtime finalizer is only a backstop).
+	// promptly.
 	ctx.StoreTxn.Release()
 	ctx.StoreTxn = s.store.BeginSnapshot(0)
 	ctx.StoreTxn.SetConflictLabel(t.This, t.VerbName)
 	ctx.StoreTxn.SetConflictOrigin(t.VerbLoc, attempt+1)
 	ctx.StoreTxn.SetCommitWaitObserver(sharedCommitWaitObserver(scope, id, waits))
 	ctx.StoreTxn.SetCommitContext(taskCtx)
+	ctx.SliceContext = taskCtx
 	// The task's own row: a kill that committed since the last slice stops it,
 	// and a resume's value is what its suspend() returns. The attempt's commit
 	// validates the version read here.

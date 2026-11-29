@@ -13,6 +13,18 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
+// Bound the cost of one call while admitting RFC 9106's 64 MiB profile.
+const (
+	maxArgon2Memory     = 64 * 1024 // KiB
+	maxArgon2Iterations = 10
+)
+
+func validArgon2Costs(memory, iterations, lanes int64) bool {
+	return memory > 0 && memory <= maxArgon2Memory &&
+		iterations > 0 && iterations <= maxArgon2Iterations &&
+		lanes > 0 && lanes <= math.MaxUint8
+}
+
 func builtinArgon2(ctx *Execution, args []types.Value) types.Result {
 	if !ctx.IsWizard {
 		return types.Err(types.E_PERM)
@@ -33,42 +45,36 @@ func builtinArgon2(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	t := uint32(3)
-	m := uint32(4 * 1024)
-	p := uint8(1)
+	t := int64(3)
+	m := int64(4 * 1024)
+	p := int64(1)
 	if len(args) >= 3 {
 		iterVal := args[2]
 		if iterVal.Type() != types.TYPE_INT {
 			return types.Err(types.E_TYPE)
 		}
-		if iterVal.Int() <= 0 {
-			return types.Err(types.E_INVARG)
-		}
-		t = uint32(iterVal.Int())
+		t = iterVal.Int()
 	}
 	if len(args) >= 4 {
 		memVal := args[3]
 		if memVal.Type() != types.TYPE_INT {
 			return types.Err(types.E_TYPE)
 		}
-		if memVal.Int() <= 0 {
-			return types.Err(types.E_INVARG)
-		}
-		m = uint32(memVal.Int())
+		m = memVal.Int()
 	}
 	if len(args) == 5 {
 		parallelVal := args[4]
 		if parallelVal.Type() != types.TYPE_INT {
 			return types.Err(types.E_TYPE)
 		}
-		if parallelVal.Int() <= 0 || parallelVal.Int() > math.MaxUint8 {
-			return types.Err(types.E_INVARG)
-		}
-		p = uint8(parallelVal.Int())
+		p = parallelVal.Int()
+	}
+	if !validArgon2Costs(m, t, p) {
+		return types.Err(types.E_INVARG)
 	}
 
 	const keyLen = uint32(32)
-	h := argon2.IDKey([]byte(password.Str()), salt, t, m, p, keyLen)
+	h := argon2.IDKey([]byte(password.Str()), salt, uint32(t), uint32(m), uint8(p), keyLen)
 	encoded := fmt.Sprintf("$argon2id$v=19$m=%d,t=%d,p=%d$%s$%s", m, t, p,
 		base64.RawStdEncoding.EncodeToString(salt),
 		base64.RawStdEncoding.EncodeToString(h),
@@ -77,25 +83,34 @@ func builtinArgon2(ctx *Execution, args []types.Value) types.Result {
 }
 
 func parseArgon2Hash(encoded string) (uint32, uint32, uint8, []byte, []byte, error) {
-	parts := strings.Split(encoded, "$")
-	if len(parts) != 6 || parts[1] != "argon2id" {
+	parts := strings.SplitN(encoded, "$", 6)
+	if len(parts) != 6 || parts[0] != "" || parts[1] != "argon2id" || parts[2] != "v=19" {
 		return 0, 0, 0, nil, nil, fmt.Errorf("invalid")
 	}
-	params := strings.Split(parts[3], ",")
+	params := strings.SplitN(parts[3], ",", 3)
 	if len(params) != 3 {
 		return 0, 0, 0, nil, nil, fmt.Errorf("invalid")
 	}
-	m64, err := strconv.ParseUint(strings.TrimPrefix(params[0], "m="), 10, 32)
+	memory, hasMemory := strings.CutPrefix(params[0], "m=")
+	iterations, hasIterations := strings.CutPrefix(params[1], "t=")
+	lanes, hasLanes := strings.CutPrefix(params[2], "p=")
+	if !hasMemory || !hasIterations || !hasLanes {
+		return 0, 0, 0, nil, nil, fmt.Errorf("invalid Argon2 cost fields")
+	}
+	m64, err := strconv.ParseUint(memory, 10, 32)
 	if err != nil {
 		return 0, 0, 0, nil, nil, err
 	}
-	t64, err := strconv.ParseUint(strings.TrimPrefix(params[1], "t="), 10, 32)
+	t64, err := strconv.ParseUint(iterations, 10, 32)
 	if err != nil {
 		return 0, 0, 0, nil, nil, err
 	}
-	p64, err := strconv.ParseUint(strings.TrimPrefix(params[2], "p="), 10, 8)
+	p64, err := strconv.ParseUint(lanes, 10, 8)
 	if err != nil {
 		return 0, 0, 0, nil, nil, err
+	}
+	if !validArgon2Costs(int64(m64), int64(t64), int64(p64)) {
+		return 0, 0, 0, nil, nil, fmt.Errorf("Argon2 costs out of range")
 	}
 	salt, err := base64.RawStdEncoding.DecodeString(parts[4])
 	if err != nil {
@@ -104,6 +119,9 @@ func parseArgon2Hash(encoded string) (uint32, uint32, uint8, []byte, []byte, err
 	hash, err := base64.RawStdEncoding.DecodeString(parts[5])
 	if err != nil {
 		return 0, 0, 0, nil, nil, err
+	}
+	if len(hash) == 0 || uint64(len(hash)) > math.MaxUint32 {
+		return 0, 0, 0, nil, nil, fmt.Errorf("invalid Argon2 hash length")
 	}
 	return uint32(m64), uint32(t64), uint8(p64), salt, hash, nil
 }

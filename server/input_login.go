@@ -16,24 +16,29 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-// shouldCallDoLoginCommand checks whether do_login_command should be called
-// for the given input. Trusted proxy blank lines route through do_blank_command first.
-func (s *InputProcessor) shouldCallDoLoginCommand(conn *Connection, line string) bool {
-	// A trusted-proxy blank line routes through do_blank_command first.
-	if line == "" && s.isTrustedProxyConnection(conn) {
+// loginCommand returns the command do_login_command receives for a login-phase
+// line, and false when the line is dropped (Toast tasks.cc do_login_task).
+// Lines from other peers pass unchanged, including the empty line queued on
+// connect (new_input_task(h->tasks, "", 0, 0)), so a do_login_command that
+// returns a player without consuming input logs in at connect time.
+func (s *InputProcessor) loginCommand(conn *Connection, line string) (string, bool) {
+	if !s.isTrustedProxyConnection(conn) {
+		return line, true
+	}
+	// A trusted proxy's blank lines, the connect-time one included, reach
+	// do_login_command only when the listener's do_blank_command returns true.
+	if line == "" {
 		allowLogin, err := s.callDoBlankCommand(conn, line)
 		if err != nil {
 			slog.Warn("do_blank_command failed", slog.Any("err", err))
-			return false
+			return "", false
 		}
-		return allowLogin
+		return line, allowLogin
 	}
-
-	// Otherwise always call do_login_command — including for the empty line the
-	// connection manager enqueues on connect, matching MOO's
-	// new_input_task(h->tasks, "", 0, 0). A listener whose do_login_command
-	// returns a player without consuming input thus logs in at connect time.
-	return true
+	if strings.HasPrefix(line, "PROXY") {
+		return proxyCommandResult(conn, line), true
+	}
+	return line, true
 }
 
 // callDoLoginCommand calls #0:do_login_command with the given line.
@@ -206,7 +211,7 @@ func (s *InputProcessor) callUserHook(handler types.ObjID, verbName string, play
 // connectMessage returns the server_options.connect_msg value,
 // falling back to "*** Connected ***" if not set.
 func (s *InputProcessor) connectMessage() string {
-	if val, ok := s.getServerOption(0, "connect_msg"); ok {
+	if val, ok := getServerOption(s.store.DirectTxn(), 0, "connect_msg"); ok {
 		if val.Type() == types.TYPE_STR && val.Str() != "" {
 			return val.Str()
 		}
@@ -223,6 +228,10 @@ func (s *InputProcessor) loginPlayer(conn *Connection, player types.ObjID, newly
 	}
 
 	cm.mu.Lock()
+	if cm.connections[conn.ID] != conn || conn.ctx.Err() != nil {
+		cm.mu.Unlock()
+		return
+	}
 
 	// Remove negative ID mapping (used for pre-login notify())
 	delete(cm.playerConns, types.ObjID(-conn.ID))
@@ -249,14 +258,16 @@ func (s *InputProcessor) loginPlayer(conn *Connection, player types.ObjID, newly
 		}
 	}
 
-	if !alreadyLoggedIn {
+	crossListener := reconnection && existingConn.ListenerObject() != conn.ListenerObject()
+	if reconnection {
+		existingConn.setDisconnectHook("")
+	}
+	if !alreadyLoggedIn && !crossListener {
 		conn.SetPlayer(player)
 		conn.ConnectionTime = time.Now()
-		if reconnection {
-			delete(cm.playerConns, player)
-		} else {
-			cm.playerConns[player] = conn
-		}
+		cm.playerConns[player] = conn
+	} else if alreadyLoggedIn && conn.ConnectionTime.IsZero() {
+		conn.ConnectionTime = time.Now()
 	}
 
 	cm.mu.Unlock()
@@ -270,10 +281,6 @@ func (s *InputProcessor) loginPlayer(conn *Connection, player types.ObjID, newly
 
 	// Call hooks on the runtime goroutine.
 	if alreadyLoggedIn {
-		// Ensure ConnectionTime is set even if switch_player handled login
-		if conn.ConnectionTime.IsZero() {
-			conn.ConnectionTime = time.Now()
-		}
 		slog.Warn("already logged in via switch_player", slog.Int64("conn_id", conn.ID), slog.Int64("player", int64(player)))
 		if conn.ListenerObject() == 0 || conn.PrintMessages() {
 			_ = conn.Send(s.connectMessage())
@@ -286,24 +293,60 @@ func (s *InputProcessor) loginPlayer(conn *Connection, player types.ObjID, newly
 
 	if reconnection {
 		_ = existingConn.Send("*** Redirecting connection to new port ***")
-		if existingConn.ListenerObject() == conn.ListenerObject() {
+		_ = existingConn.Close()
+		hook := "user_reconnected"
+		if crossListener {
+			defer func() {
+				cm.mu.Lock()
+				abandoned := cm.connections[conn.ID] == conn && conn.ctx.Err() == nil &&
+					cm.playerConns[conn.inputPlayer()] != conn
+				if abandoned {
+					conn.cancel()
+				}
+				cm.mu.Unlock()
+				if abandoned {
+					_ = conn.Close()
+				}
+			}()
+
+			// The old listener's hook observes the player disassociated.
+			// Keep that window limited to the hook, with no later overwrite
+			// of any connection installed while it ran.
 			cm.mu.Lock()
-			cm.playerConns[player] = conn
-			cm.mu.Unlock()
-			if conn.ListenerObject() == 0 || conn.PrintMessages() {
-				_ = conn.Send(s.connectMessage())
+			if mapped := cm.playerConns[player]; mapped != nil && mapped != existingConn && mapped != conn {
+				cm.mu.Unlock()
+				return
 			}
-			s.callUserHook(conn.ListenerObject(), "user_reconnected", player)
-		} else {
+			delete(cm.playerConns, player)
+			cm.mu.Unlock()
 			s.callUserHook(existingConn.ListenerObject(), "user_client_disconnected", player)
 			cm.mu.Lock()
+			if cm.playerConns[player] != nil || cm.connections[conn.ID] != conn || conn.ctx.Err() != nil ||
+				cm.playerConns[conn.inputPlayer()] == conn {
+				cm.mu.Unlock()
+				return
+			}
+			conn.SetPlayer(player)
+			conn.ConnectionTime = time.Now()
 			cm.playerConns[player] = conn
 			cm.mu.Unlock()
-			if conn.ListenerObject() == 0 || conn.PrintMessages() {
-				_ = conn.Send(s.connectMessage())
-			}
-			s.callUserHook(conn.ListenerObject(), "user_connected", player)
+			hook = "user_connected"
 		}
+		ownsPlayer := func() bool {
+			cm.mu.Lock()
+			defer cm.mu.Unlock()
+			return cm.playerConns[player] == conn && conn.ctx.Err() == nil
+		}
+		if !ownsPlayer() {
+			return
+		}
+		if conn.ListenerObject() == 0 || conn.PrintMessages() {
+			_ = conn.Send(s.connectMessage())
+			if !ownsPlayer() {
+				return
+			}
+		}
+		s.callUserHook(conn.ListenerObject(), hook, player)
 	} else {
 		if conn.ListenerObject() == 0 || conn.PrintMessages() {
 			_ = conn.Send(s.connectMessage())
@@ -318,9 +361,10 @@ func (s *InputProcessor) loginPlayer(conn *Connection, player types.ObjID, newly
 	slog.Info("logged in", slog.Int64("conn_id", conn.ID), slog.Int64("player", int64(player)))
 }
 
-// isTrustedProxyConnection checks if a connection's IP is in the trusted proxies list.
+// isTrustedProxyConnection checks if a connection's IP is in the trusted
+// proxies list of its listener's server options (Toast is_trusted_proxy).
 func (s *InputProcessor) isTrustedProxyConnection(conn *Connection) bool {
-	trustedProxies, ok := s.getServerOption(0, "trusted_proxies")
+	trustedProxies, ok := getServerOption(s.store.DirectTxn(), conn.ListenerObject(), "trusted_proxies")
 	if !ok {
 		return false
 	}
@@ -339,10 +383,10 @@ func (s *InputProcessor) isTrustedProxyConnection(conn *Connection) bool {
 }
 
 // getServerOption looks up a server option from the server_options property.
-func (s *InputProcessor) getServerOption(listener types.ObjID, name string) (types.Value, bool) {
-	serverOptions, err := s.store.DirectTxn().FindProperty(listener, "server_options")
+func getServerOption(tx *dbstore.StoreTxn, listener types.ObjID, name string) (types.Value, bool) {
+	serverOptions, err := tx.FindProperty(listener, "server_options")
 	if err != types.E_NONE && listener != 0 {
-		serverOptions, err = s.store.DirectTxn().FindProperty(0, "server_options")
+		serverOptions, err = tx.FindProperty(0, "server_options")
 	}
 	if err != types.E_NONE {
 		return types.None, false
@@ -352,7 +396,7 @@ func (s *InputProcessor) getServerOption(listener types.ObjID, name string) (typ
 		return types.None, false
 	}
 
-	prop, err := s.store.DirectTxn().FindProperty(serverOptions.Value.Obj(), name)
+	prop, err := tx.FindProperty(serverOptions.Value.Obj(), name)
 	if err != types.E_NONE {
 		return types.None, false
 	}

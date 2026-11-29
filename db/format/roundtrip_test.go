@@ -86,6 +86,16 @@ func semanticRoundTripFixture(t *testing.T) *store.Store {
 
 func TestCompareRoundTripStoresWriterReader(t *testing.T) {
 	original := semanticRoundTripFixture(t)
+	// The fixture's NaN exercises the comparator. Checkpoints refuse NaN
+	// (TestCheckpointFormatFiniteFloats), so the written copy holds a finite float.
+	txn := original.DirectTxn()
+	payload, code := txn.FindProperty(0, "Payload")
+	if code != types.E_NONE {
+		t.Fatalf("find payload: %v", code)
+	}
+	if code := txn.SetPropertyValue(0, "Payload", payload.Value.Set(4, types.NewFloat(1.5))); code != types.E_NONE {
+		t.Fatalf("set payload: %v", code)
+	}
 	reloaded, err := dumpAndReload(original)
 	if err != nil {
 		t.Fatal(err)

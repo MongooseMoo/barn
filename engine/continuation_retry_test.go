@@ -23,7 +23,7 @@ func TestThreadedContinuationRetriesOnlyUnpublishedSlice(t *testing.T) {
 	for _, tc := range []struct{ name, setup, operation, want string }{
 		{"sort", "", `sort({3, 1, 2})`, "{1, 2, 3}"},
 		{"all_members", "", `all_members(1, {1, 2, 1})`, "{1, 3}"},
-		{"read", "", `read()`, `"delivered"`},
+		{"read", "", `read(#0)`, `"delivered"`}, // An explicit target: omitted read() needs the task to come from that connection's input.
 		{"sqlite", `#0.h = sqlite_open(":memory:"); sqlite_query(#0.h, "CREATE TABLE t(x INTEGER)");`, `sqlite_query(#0.h, "INSERT INTO t VALUES (7)")`, "{}"},
 		{"curl", "", fmt.Sprintf(`curl(%q)`, server.URL), ""},
 	} {

@@ -35,6 +35,9 @@ func (s *Store) rangeAnonymousLocked(fn func(*Object)) {
 			fn(obj)
 		}
 	}
+	if s.dirAnonymous.Load() == 0 {
+		return
+	}
 	s.dir.forEach(func(_ types.ObjID, slot *objectSlot) bool {
 		obj := slot.ptr.Load()
 		if validLiveObject(obj) && obj.anonymous {
@@ -160,12 +163,23 @@ func (s *Store) refreshDirectRefsPublishing(id types.ObjID, grantSeq uint64) {
 	obj := s.load(id)
 	var refs, lastMoveRefs []types.Value
 	if validLiveObject(obj) {
-		waifs := types.NewWaifSet(nil)
-		anons := make(map[types.ObjID]struct{})
+		// The dedup sets are made only for a value that may hold a reference,
+		// which nearly every object's values do not.
+		var waifs *types.WaifSet
+		var anons map[types.ObjID]struct{}
 		for _, prop := range obj.properties.all() {
+			if !prop.value.MayHoldFinalizable() {
+				continue
+			}
+			if waifs == nil {
+				waifs = types.NewWaifSet(nil)
+				anons = make(map[types.ObjID]struct{})
+			}
 			refs = appendDirectRefs(refs, prop.value, anons, waifs)
 		}
-		lastMoveRefs = appendDirectRefs(nil, obj.lastMove, make(map[types.ObjID]struct{}), types.NewWaifSet(nil))
+		if obj.lastMove.MayHoldFinalizable() {
+			lastMoveRefs = appendDirectRefs(nil, obj.lastMove, make(map[types.ObjID]struct{}), types.NewWaifSet(nil))
+		}
 	}
 	s.directRefs.mu.Lock()
 	defer s.directRefs.mu.Unlock()
@@ -213,11 +227,23 @@ func (s *Store) ExpandCommittedAnonymousReachability(reachable map[types.ObjID]s
 func (s *Store) HasAnonymousAtOrAbove(minID types.ObjID) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	found := false
-	s.rangeAnonymousLocked(func(obj *Object) {
-		if obj.id >= minID {
-			found = true
+	// Every s.anonObjects identity is at most anonHighWater, so a floor above it
+	// (a task that created no anonymous object) skips the map.
+	if int64(minID) <= s.ids.anonHighWater.Load() {
+		for _, obj := range s.anonObjects {
+			if obj.id >= minID && validLiveObject(obj) && obj.anonymous {
+				return true
+			}
 		}
+	}
+	if s.dirAnonymous.Load() == 0 {
+		return false
+	}
+	found := false
+	s.dir.forEach(func(_ types.ObjID, slot *objectSlot) bool {
+		obj := slot.ptr.Load()
+		found = validLiveObject(obj) && obj.anonymous && obj.id >= minID
+		return !found
 	})
 	return found
 }

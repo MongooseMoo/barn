@@ -7,7 +7,7 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-func verbMetadataTxnTestContext(t *testing.T) (*Execution, *dbstore.Store) {
+func verbMetadataTxnTestContext(t testing.TB) (*Execution, *dbstore.Store) {
 	t.Helper()
 
 	store := dbstore.NewStore()
@@ -43,7 +43,7 @@ func verbMetadataTxnTestContext(t *testing.T) (*Execution, *dbstore.Store) {
 	return ctx, store
 }
 
-func addTxnObject(t *testing.T, store *dbstore.Store, objID types.ObjID, owner types.ObjID, flags ...dbstore.ObjectFlags) {
+func addTxnObject(t testing.TB, store *dbstore.Store, objID types.ObjID, owner types.ObjID, flags ...dbstore.ObjectFlags) {
 	t.Helper()
 
 	if err := store.Add(dbstore.NewObject(objID, owner)); err != nil {

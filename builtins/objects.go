@@ -530,7 +530,7 @@ func FinishRecycleLifecycle(ctx *Execution, request RecycleLifecycleRequest, hoo
 			// error as the live recycle below for an invalid object.
 			return types.Err(types.E_INVARG)
 		}
-		if err := store.Recycle(objID); err != nil {
+		if err := tx.RecycleLiveObject(objID); err != nil {
 			return types.Err(types.E_INVARG)
 		}
 		markLiveStoreMutated(ctx)

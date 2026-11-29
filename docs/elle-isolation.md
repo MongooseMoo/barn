@@ -181,7 +181,7 @@ reject the resulting append history with an anomaly witness:
 | `map-key-rebase` | rebuilding a keyed write's map on the live one at commit | two-entry wave |
 | `map-key-capture` | dependencies for maps captured before an index expression writes the entry | captured-map wave |
 | `commit-exclusion` | the commit mutex: one commit validating and publishing at a time, only during the held pair | write-skew pair |
-| `valid-reads` | the read a true `valid()` records on the object | valid/recycle pair |
+| `valid-reads` | positive and negative object validity reads | valid/recycle and absent-object/recreate pairs |
 | `ring-reads` | property-value validation only for the four ring properties | held four-transaction ring |
 | `map-key-metadata` | owner and permission validation for keyed accesses | nonwizard map permission and ownership revocation pairs |
 | `map-key-presence` | validation of an absent map entry | missing-key read/insertion pair |
@@ -190,21 +190,30 @@ reject the resulting append history with an anomaly witness:
 | `hot-memo-guard` | checking dispatch shape changes since the pre-renewal snapshot | held missing-dispatch/hot-property pair |
 | `property-scans` | validation of enumerated property definitions | definition enumeration/add pair |
 | `property-shapes` | validation of absent property lookup's fall-through | absent property/create pair |
-| `verb-scans` | validation of verb-list generations | verb enumeration/add pair |
+| `verb-scans` | validation of verb-list generations | verb enumeration/add and missing-index/add pairs |
 | `verb-memo` | validation of the dispatch shape clock after a memo hit | warmed dispatch/shadow pair |
+| `players-read` | validation of the numbered player set after `players()` | player promotion pair |
 
-The append workload also runs sixteen held definition pairs. Each row has exactly
-one transition from `{}` to its unique token: creation, deletion or rename of a
-definition; inherited override, clear or reparent; dispatch code replacement,
-shadow, deletion or reparent; and numeric verb selection after an earlier verb is
-deleted. Presence predicates normalize the actual lookup result, as the valid row
-does; property and dispatch reads return the actual stored list. The mutator reads
-a separate append ledger before changing the definition, while the observer reads
-the definition and stages an append to that ledger in one transaction. Each successful observer records
-`definition/NAME` in the manifest. The memo pairs check that the observer really
+The append workload also runs nineteen held definition and membership pairs.
+Each row has exactly one transition from `{}` to its unique token. The cases
+cover definition creation, deletion and renaming, inherited override, clearing
+and reparenting, and dispatch code replacement, shadowing, deletion and
+reparenting. The remaining cases cover numeric verb selection after an earlier
+verb is deleted, absent object and missing numeric verb observations before
+recreation or addition, and membership in `players()` across a promotion.
+Presence predicates normalize the actual lookup result as the valid row does.
+Property and dispatch reads return the actual stored list. The
+mutator reads a separate append ledger before changing the observed state,
+while the observer reads the state and stages an append to that ledger in one
+transaction. Each successful observer records `definition/NAME` in the
+manifest. The memo pairs check that the observer really
 hit the warmed dispatch memo before releasing their mutator. Other dispatch pairs
 stage a write first to exercise precise ancestry scan validation. The ledger is
 not the hot-renewal property, so renewal cannot mask a missing definition check.
+The absent-property and inherited-override observers also read their property
+three times after staging the ledger write and require a writer-local property
+memo hit on each attempt before releasing the mutator. Those hits appear as
+`property_writer_memo` in the manifest.
 
 The hot-renewal pairs retain one reader publication. A reader observes a map entry
 or a warmed missing verb, waits for a writer to publish that dependency together

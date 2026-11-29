@@ -138,6 +138,12 @@ func TestHTTPBufferedMalformedAndFrontInsertion(t *testing.T) {
 	if !complete || !got.Equal(want) || !bytes.Equal(state.buffer, valid) {
 		t.Fatal("malformed message changed value or consumed bytes")
 	}
+	if _, complete := session.prepareHTTPRead(7, 7, "request", nil); !complete || len(state.buffer) != 0 {
+		t.Fatal("the parser-owned message did not drain")
+	}
+	if handled, _ := session.HandleHeldInput(7, 7, EncodeRawToBinary(valid), false); !handled {
+		t.Fatal("pending input was not intercepted")
+	}
 	front := []byte("GET /front HTTP/1.1\r\n\r\n")
 	if handled, _ := session.HandleHeldInput(7, 7, EncodeRawToBinary(front), true); !handled {
 		t.Fatal("front input was not intercepted")
@@ -236,6 +242,11 @@ func TestHTTPLargeAppendAfterConsumptionReleasesNewAllocation(t *testing.T) {
 	if handled, _ := session.HandleHeldInput(7, 7, EncodeRawToBinary(append([]byte(body), tail...)), false); !handled {
 		t.Fatal("large suffix append was not intercepted")
 	}
+	line, queued := session.takeHeldCommand(7)
+	if !queued {
+		t.Fatal("the parser did not have pending input to claim")
+	}
+	bufferHTTPInput(state, line, false)
 	allocation := state.buffer
 	if _, complete := session.prepareHTTPRead(7, 7, "request", nil); !complete {
 		t.Fatal("appended large body did not complete")

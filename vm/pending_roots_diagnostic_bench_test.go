@@ -12,7 +12,7 @@ import (
 // so the timed operation measures temporary collection rather than root growth.
 func BenchmarkPendingFinalizationDiagnostic(b *testing.B) {
 	for _, kind := range []string{"Anonymous", "Waif"} {
-		counts := []int{1, 8}
+		counts := []int{1, 8, 256, 1024, 4096}
 		if kind == "Anonymous" {
 			counts = []int{1, 8, 256, 257}
 		}
@@ -29,6 +29,15 @@ func BenchmarkPendingFinalizationDiagnostic(b *testing.B) {
 			if count > 1 {
 				value = types.NewList(values)
 			}
+			b.Run(fmt.Sprintf("%s/%d/Direct", kind, count), func(b *testing.B) {
+				machine := &VM{Frames: []*StackFrame{{Locals: values}}}
+				for b.Loop() {
+					direct := CollectDirectFinalizationRoots(machine)
+					if len(direct.AnonRefs)+len(direct.Waifs) != count {
+						b.Fatalf("roots=%d want %d", len(direct.AnonRefs)+len(direct.Waifs), count)
+					}
+				}
+			})
 			for _, path := range []string{"Value", "Frame"} {
 				b.Run(fmt.Sprintf("%s/%d/%s", kind, count, path), func(b *testing.B) {
 					machine := &VM{}

@@ -1,0 +1,17 @@
+name: eval_error_unwind
+description: Eval errors leave the caller's activation and permissions intact.
+requires:
+  builtins: [eval, raise, callers, caller_perms, create, recycle, add_verb, set_verb_code]
+tests:
+  - name: eval_special_errors_preserve_activation
+    steps:
+      - run: |
+          helper = create($nothing);
+          add_verb(helper, {player, "rxd", "driver"}, {"this", "none", "this"});
+          set_verb_code(helper, "driver", {"before = callers();", "owner = caller_perms();", "try return {eval(args[1]), callers() == before, caller_perms() == owner}; except e (ANY) return {e[1], callers() == before, caller_perms() == owner}; endtry"});
+          result = {helper:driver("raise(E_MAXREC);"), helper:driver("raise(E_QUOTA);")};
+          recycle(helper);
+          return result;
+        as: wizard
+        expect:
+          value: [[E_MAXREC, 1, 1], [E_QUOTA, 1, 1]]

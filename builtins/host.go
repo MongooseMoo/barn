@@ -1,6 +1,7 @@
 package builtins
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/MongooseMoo/barn/task"
@@ -59,6 +60,7 @@ type Host struct {
 	ConnManager      ConnectionManager
 	InputForcer      InputForcer
 	TaskManager      TaskManager
+	RuntimeContext   context.Context
 	ProcessStdin     *ProcessStdin
 	RunGC            GCHook
 	AnonymousGCStats AnonymousGCStatsHook

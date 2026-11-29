@@ -44,62 +44,156 @@ func builtinPcreMatch(ctx *Execution, args []types.Value) types.Result {
 	// first. Corroborated by conformance test pcre_match_empty_subject
 	// (moo-conformance-tests .../builtins/pcre.yaml:201-205 -> value: []).
 	if subject.Str() == "" {
-		return types.Ok(types.NewList([]types.Value{}))
+		return types.Ok(types.NewEmptyList())
+	}
+	return pcreMatch(ctx, re, subject, findAll)
+}
+
+// pcreMatch runs pcre_match's match loop for a non-empty subject.
+func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll bool) types.Result {
+	text := subject.Str()
+	ascii := pcreIsASCII(text)
+	newline := ascii && strings.IndexByte(text, '\n') >= 0
+	// firstStart is where the first search begins.
+	firstStart := 0
+	prefiltered := ascii && re.prefilter != nil && (!re.prefilterDollar || !newline)
+	if prefiltered {
+		// The prefilter matches wherever the pattern does, so no match starts
+		// before the prefilter's leftmost match.
+		if !pcreHasLiteral(text, re.prefilterLiterals) {
+			return types.Ok(types.NewEmptyList())
+		}
+		first := re.prefilter.FindStringIndex(text)
+		if first == nil {
+			return types.Ok(types.NewEmptyList())
+		}
+		firstStart = first[0]
+	}
+	useRE2 := ascii && re.re2 != nil && (!re.re2Dollar || !newline)
+
+	// Character positions are byte offsets when every character is one byte.
+	var offsets []int
+	mapped := text
+	charLen := len(text)
+	if !ascii {
+		var ok bool
+		if mapped, ok = pcreSubjectRunes(text); !ok {
+			return types.Err(types.E_INVARG)
+		}
+		if !subject.StrIsSingleByte() {
+			offsets = pcreByteOffsets(text)
+		}
 	}
 
-	text := subject.Str()
-	offsets := pcreByteOffsets(text)
-	mapped, ok := pcreSubjectRunes(text)
-	if !ok {
-		return types.Err(types.E_INVARG)
-	}
-	out := make([]types.Value, 0)
-	maxLoops := pcreMatchMaxIterations(ctx)
+	var out []types.Value
+	var runes []rune
+	var loc []int
+	entryPairs := make([][2]types.Value, len(re.groupKeys))
+	var maxLoops uint32
 	// Toast resumes each pass at the end of the previous match
 	// (`offset = ovector[1]`, pcre_moo.cc:306) while `offset < subject_length`
 	// (pcre_moo.cc:203). Unlike regexp2's FindNextMatch it never steps past an
 	// empty match, so an empty match before the end of the subject matches
 	// again at the same place until the pass limit raises E_MAXREC, and no pass
 	// starts at the end of the subject.
-	runes := []rune(mapped)
-	m, merr := re.re.FindRunesMatchStartingAt(runes, 0)
-	for loops := uint32(1); m != nil && merr == nil; loops++ {
-		if loops >= maxLoops {
-			return pcreTooManyIterations(loops)
+	for loops, start := uint32(1), firstStart; ; loops++ {
+		if useRE2 && start > 0 && re.re2Contextual {
+			// ^, \A, \b and \B look at the text before the search start,
+			// which a sliced subject loses; regexp2 sees the whole subject.
+			useRE2 = false
 		}
-		entryPairs := make([][2]types.Value, 0, len(re.groups)+1)
-		entryPairs = append(entryPairs, [2]types.Value{
-			types.NewStr("0"),
-			buildPcreCapture(text, offsets, &m.Group),
-		})
-		unnamed := 0
-		for i, name := range re.groups {
-			var g *regexp2.Group
-			key := name
-			if name == "" {
-				unnamed++
-				key = strconv.Itoa(i + 1)
-				g = m.GroupByNumber(unnamed)
-			} else {
-				g = m.GroupByName(name)
+		if useRE2 {
+			loc = re.re2.FindStringSubmatchIndex(text[start:])
+			if loc == nil {
+				break
 			}
-			entryPairs = append(entryPairs, [2]types.Value{
-				types.NewStr(key),
-				buildPcreCapture(text, offsets, g),
-			})
+			if start > 0 {
+				for i, v := range loc {
+					if v >= 0 {
+						loc[i] = v + start
+					}
+				}
+			}
+		} else {
+			if runes == nil {
+				runes = []rune(mapped)
+				charLen = len(runes)
+			}
+			m, err := re.re.FindRunesMatchStartingAt(runes, start)
+			if err != nil {
+				// A match-limit/timeout failure is Toast's E_INVARG raise.
+				return types.Err(types.E_INVARG)
+			}
+			if m == nil {
+				break
+			}
+			loc = pcreMatchLocations(re, m, loc)
+		}
+		// The limit is at least pcreMatchMinLoops, so the option is read only
+		// once a call reaches that many passes.
+		if loops >= pcreMatchMinLoops {
+			if maxLoops == 0 {
+				maxLoops = pcreMatchMaxIterations(ctx)
+			}
+			if loops >= maxLoops {
+				return pcreTooManyIterations(loops)
+			}
+		}
+		for i, key := range re.groupKeys {
+			entryPairs[i] = [2]types.Value{key, buildPcreCapture(text, offsets, loc[2*i], loc[2*i+1])}
 		}
 		out = append(out, types.NewMap(entryPairs))
-		end := m.Index + m.Length
-		if !findAll || end >= len(runes) {
+		end := loc[1]
+		if !findAll || end >= charLen {
 			break
 		}
-		m, merr = re.re.FindRunesMatchStartingAt(runes, end)
+		if prefiltered && !pcreHasLiteral(text[end:], re.prefilterLiterals) {
+			// A later match would lie in text[end:] and contain a literal.
+			break
+		}
+		start = end
 	}
-	if merr != nil {
-		// A match-limit/timeout failure is Toast's E_INVARG raise.
-		return types.Err(types.E_INVARG)
+	if len(out) == 0 {
+		return types.Ok(types.NewEmptyList())
 	}
 	return types.Ok(types.NewList(out))
+}
+
+// pcreIsASCII reports whether every byte of s is ASCII.
+func pcreIsASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// pcreMatchLocations writes m's group 0 and capture groups, in PCRE
+// numbering, as character start/end pairs into loc, -1 for a group that did
+// not participate. It reuses loc's storage.
+func pcreMatchLocations(re *pcrePattern, m *regexp2.Match, loc []int) []int {
+	loc = loc[:0]
+	loc = appendPcreGroup(loc, &m.Group)
+	unnamed := 0
+	for _, name := range re.groups {
+		var g *regexp2.Group
+		if name == "" {
+			unnamed++
+			g = m.GroupByNumber(unnamed)
+		} else {
+			g = m.GroupByName(name)
+		}
+		loc = appendPcreGroup(loc, g)
+	}
+	return loc
+}
+
+func appendPcreGroup(loc []int, g *regexp2.Group) []int {
+	if g == nil || len(g.Captures) == 0 {
+		return append(loc, -1, -1)
+	}
+	return append(loc, g.Index, g.Index+g.Length)
 }
 
 // Toast's bf_pcre_match counts every pass of its match loop against
@@ -181,22 +275,29 @@ func pcreSubjectRunes(subject string) (mapped string, ok bool) {
 	return "", false
 }
 
-func buildPcreCapture(subject string, offsets []int, g *regexp2.Group) types.Value {
-	match := ""
-	pos := []types.Value{}
-	if g != nil && len(g.Captures) > 0 {
-		start, end := g.Index, g.Index+g.Length
+var (
+	pcreMatchKey    = types.NewStr("match")
+	pcrePositionKey = types.NewStr("position")
+)
+
+// buildPcreCapture returns one group's {"match" -> text, "position" -> {start,
+// end}} map from its character positions; start is -1 when the group did not
+// participate.
+func buildPcreCapture(subject string, offsets []int, start, end int) types.Value {
+	match := types.NewStr("")
+	pos := types.NewEmptyList()
+	if start >= 0 {
 		byteStart, byteEnd := start, end
 		if offsets != nil {
 			byteStart, byteEnd = offsets[start], offsets[end]
 		}
-		match = subject[byteStart:byteEnd]
+		match = types.NewStr(subject[byteStart:byteEnd])
 		// 1-based inclusive character positions.
-		pos = []types.Value{types.NewInt(int64(start + 1)), types.NewInt(int64(end))}
+		pos = types.NewList([]types.Value{types.NewInt(int64(start + 1)), types.NewInt(int64(end))})
 	}
 	return types.NewMap([][2]types.Value{
-		{types.NewStr("match"), types.NewStr(match)},
-		{types.NewStr("position"), types.NewList(pos)},
+		{pcreMatchKey, match},
+		{pcrePositionKey, pos},
 	})
 }
 

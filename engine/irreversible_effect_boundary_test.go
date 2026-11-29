@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -72,6 +73,54 @@ func assertCommitGateReleased(t *testing.T, store *dbstore.Store) {
 	case <-acquired:
 	case <-time.After(5 * time.Second):
 		t.Fatal("commit gate still held after the task finished its slice")
+	}
+}
+
+func TestStandaloneHookHoldsCommitGateAfterCoarseBuiltin(t *testing.T) {
+	for _, entry := range []string{"CallVerb", "CallVerbWithArgstr"} {
+		t.Run(entry, func(t *testing.T) {
+			store := newBoundaryTestStore(t)
+			var hookOwnsGate, snapshotSawVerb, snapshotMustValidate bool
+			observe := builtins.BuiltinFunc(func(ctx *builtins.Execution, _ []types.Value) types.Result {
+				hookOwnsGate = ctx.StoreTxn.IsCommitGateExempt()
+				snapshot := store.BeginSnapshot(0)
+				defer snapshot.Release()
+				names, errCode := snapshot.VerbNames(0)
+				if errCode != types.E_NONE {
+					return types.Err(errCode)
+				}
+				snapshotSawVerb = slices.Contains(names, "coarse_probe")
+				snapshotMustValidate = snapshot.HasWrites()
+				return types.Ok(types.NewInt(0))
+			})
+			rt := newTestRuntimeWithBuiltins(t, store, testBuiltinSlot("observe_coarse_hook", 0, 0, nil, &observe))
+			defer rt.Stop()
+			admissionVerb(t, store, "coarse_hook", `
+add_verb(#0, {#0, "rxd", "coarse_probe"}, {"this", "none", "this"});
+observe_coarse_hook();
+#0.write_value = 42;
+return #0.write_value;
+`)
+
+			var result types.Result
+			if entry == "CallVerb" {
+				result = rt.CallVerb(0, "coarse_hook", nil, 0)
+			} else {
+				result = rt.CallVerbWithArgstr(0, "coarse_hook", nil, 0, "probe")
+			}
+			if result.Flow != types.FlowReturn || result.Val.Type() != types.TYPE_INT || result.Val.Int() != 42 {
+				t.Fatalf("hook result = %+v, want return 42", result)
+			}
+			if !snapshotSawVerb || !hookOwnsGate || !snapshotMustValidate {
+				t.Fatalf("snapshot saw added verb = %v, hook owns gate = %v, snapshot must validate = %v, want all true",
+					snapshotSawVerb, hookOwnsGate, snapshotMustValidate)
+			}
+			value, errCode := store.DirectTxn().PropertyValue(0, "write_value")
+			if errCode != types.E_NONE || value.Int() != 42 {
+				t.Fatalf("published write_value = %v (%v), want 42", value, errCode)
+			}
+			assertCommitGateReleased(t, store)
+		})
 	}
 }
 

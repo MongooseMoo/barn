@@ -361,7 +361,11 @@ func builtinFrandom(ctx *Execution, args []types.Value) types.Result {
 		max = args[1].Float()
 	}
 	f := rand.Float64()
-	return types.Ok(types.NewFloat(min + f*(max-min)))
+	span := max - min
+	if math.IsInf(span, 0) {
+		return mathFuncResult(min*(1-f) + max*f)
+	}
+	return mathFuncResult(min + f*span)
 }
 
 func builtinReseedRandom(ctx *Execution, args []types.Value) types.Result {
@@ -466,7 +470,7 @@ func builtinDistance(ctx *Execution, args []types.Value) types.Result {
 	}
 	b := args[1]
 	dimensions := min(a.Len(), b.Len())
-	total := 0.0
+	var scale, sumSquares float64
 	for i := 1; i <= dimensions; i++ {
 		var av float64
 		switch a.Get(i).Type() {
@@ -486,10 +490,25 @@ func builtinDistance(ctx *Execution, args []types.Value) types.Result {
 		default:
 			return types.Err(types.E_TYPE)
 		}
-		d := bv - av
-		total += d * d
+		// Keep the running sum in units of the largest delta, so neither
+		// squaring nor repeatedly rounding a subnormal norm loses its length.
+		delta := math.Abs(bv - av)
+		switch {
+		case delta == scale:
+			sumSquares++
+		case delta > scale:
+			ratio := scale / delta
+			sumSquares = 1 + sumSquares*(ratio*ratio)
+			scale = delta
+		default:
+			ratio := delta / scale
+			sumSquares += ratio * ratio
+		}
 	}
-	return types.Ok(types.NewFloat(math.Sqrt(total)))
+	if math.IsInf(scale, 1) {
+		return types.Err(types.E_FLOAT)
+	}
+	return mathFuncResult(scale * math.Sqrt(sumSquares))
 }
 
 func builtinRelativeHeading(ctx *Execution, args []types.Value) types.Result {

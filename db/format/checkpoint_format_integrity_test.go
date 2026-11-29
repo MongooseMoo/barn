@@ -1,0 +1,161 @@
+package format
+
+import (
+	"bufio"
+	"bytes"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/MongooseMoo/barn/db/store"
+	"github.com/MongooseMoo/barn/task"
+	"github.com/MongooseMoo/barn/types"
+)
+
+func TestCheckpointFormatVerbSourceFraming(t *testing.T) {
+	object := &store.SnapshotObject{ID: 7, VerbList: []store.VerbView{
+		{HasProgram: true, Code: []string{".y = 1;", ".\r", "return 2;"}},
+		{HasProgram: true, Code: []string{"return 3;"}},
+	}}
+	var output bytes.Buffer
+	writer := NewWriter(&output, store.Snapshot{AllObjects: []*store.SnapshotObject{object}})
+	if err := writer.writeVerbCodeSections(); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	const want = "2\n#7:0\n .y = 1;\n .\nreturn 2;\n.\n#7:1\nreturn 3;\n.\n"
+	if got := output.String(); got != want {
+		t.Fatalf("verb section = %q, want %q", got, want)
+	}
+}
+
+func TestCheckpointFormatRejectsLineBreaks(t *testing.T) {
+	for _, text := range []string{"one\ntwo", "one\n", "one\r"} {
+		t.Run(fmt.Sprintf("%q", text), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "checkpoint.db")
+			objectStore := store.NewStore()
+			if err := objectStore.Add(store.NewObjectBuilder(0).Build()); err != nil {
+				t.Fatal(err)
+			}
+			txn := objectStore.DirectTxn()
+			if code := txn.DefineProperty(0, "text", store.NewProperty(types.NewStr("previous"), 0, store.PropRead, false, true)); code != types.E_NONE {
+				t.Fatalf("define property: %v", code)
+			}
+			if err := WriteCheckpoint(path, objectStore, nil, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			previous, err := os.ReadFile(path + ".new")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if code := txn.SetPropertyValue(0, "text", types.NewStr(text)); code != types.E_NONE {
+				t.Fatalf("set property: %v", code)
+			}
+			if err := WriteCheckpoint(path, objectStore, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "carriage return or newline") {
+				t.Fatalf("write checkpoint: %v", err)
+			}
+			current, err := os.ReadFile(path + ".new")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(current, previous) {
+				t.Fatal("failed serialization replaced the previous checkpoint")
+			}
+		})
+	}
+}
+
+func TestCheckpointFormatFiniteFloats(t *testing.T) {
+	database := &Database{Version: 17}
+	for _, f := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), 1.25} {
+		t.Run(fmt.Sprint(f), func(t *testing.T) {
+			bad := math.IsNaN(f) || math.IsInf(f, 0)
+			r := bufio.NewReader(strings.NewReader(fmt.Sprintf("%d\n%g\n", TypeFloat, f)))
+			value, err := database.readValue(r)
+			if bad {
+				if err == nil || !strings.Contains(err.Error(), "non-finite checkpoint float") {
+					t.Fatalf("read float: %v", err)
+				}
+			} else if err != nil || value.Float() != f {
+				t.Fatalf("read float = %v, %v", value, err)
+			}
+			writer := NewWriter(&bytes.Buffer{}, store.Snapshot{})
+			err = writer.writeValue(types.NewFloat(f))
+			if (err != nil) != bad {
+				t.Fatalf("write float: %v", err)
+			}
+		})
+	}
+}
+
+func TestCheckpointFormatValueNesting(t *testing.T) {
+	const list = "4\n1\n"
+	for _, tc := range []struct {
+		name, child string
+		outerLists  int
+		tooDeep     bool
+	}{
+		{"at limit", "0\n42\n", maxCheckpointNesting, false},
+		{"list child", list + "0\n42\n", maxCheckpointNesting, true},
+		{"map key", "10\n1\n0\n1\n0\n2\n", maxCheckpointNesting, true},
+		{"map value", "10\n1\n0\n1\n" + list + "0\n42\n", maxCheckpointNesting - 1, true},
+		{"waif property", "13\nc 0\n1\n2\n1\n0\n0\n42\n-1\n.\n", maxCheckpointNesting, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			database := &Database{Version: 17}
+			r := bufio.NewReader(strings.NewReader(strings.Repeat(list, tc.outerLists) + tc.child))
+			_, err := database.readValue(r)
+			if tc.tooDeep {
+				if err == nil || !strings.Contains(err.Error(), "checkpoint value nesting exceeds") {
+					t.Fatalf("read nested value: %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+
+	writer := NewWriter(&bytes.Buffer{}, store.Snapshot{})
+	value := types.NewInt(42)
+	for range maxCheckpointNesting {
+		value = types.NewList([]types.Value{value})
+	}
+	if err := writer.writeValue(value); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.writeValue(types.NewList([]types.Value{value})); err == nil || !strings.Contains(err.Error(), "checkpoint value nesting exceeds") {
+		t.Fatalf("write nested value: %v", err)
+	}
+}
+
+func TestCheckpointFormatBuiltinNesting(t *testing.T) {
+	const prefix = "bf_call_function data: fname = "
+	for _, depth := range []int{maxCheckpointNesting, maxCheckpointNesting + 1} {
+		t.Run(fmt.Sprint(depth), func(t *testing.T) {
+			input := "call_function\n" + strings.Repeat(prefix+"call_function\n", depth-1) + prefix + "move\nstate\n"
+			database := &Database{Version: 17}
+			_, err := database.readNativeBuiltin(bufio.NewReader(strings.NewReader(input)))
+			if depth == maxCheckpointNesting {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "checkpoint builtin nesting exceeds") {
+				t.Fatalf("read nested builtin: %v", err)
+			}
+			saved := &task.NativeBuiltinSnapshot{Name: "move", State: "state"}
+			for range depth {
+				saved = &task.NativeBuiltinSnapshot{Name: "call_function", State: prefix + saved.Name, Inner: saved}
+			}
+			writer := NewWriter(&bytes.Buffer{}, store.Snapshot{})
+			err = writer.writeNativeBuiltinData(saved, 0)
+			if (err != nil) != (depth > maxCheckpointNesting) {
+				t.Fatalf("write nested builtin: %v", err)
+			}
+		})
+	}
+}

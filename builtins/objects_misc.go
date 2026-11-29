@@ -8,9 +8,6 @@ import (
 // Reassigns object to lowest available object ID
 // Returns the new object ID
 func builtinRenumber(ctx *Execution, args []types.Value) types.Result {
-	if res, ok := beforeCoarse(ctx, "renumber"); !ok {
-		return res
-	}
 	store := ctx.Store
 
 	if len(args) != 1 {
@@ -31,6 +28,12 @@ func builtinRenumber(ctx *Execution, args []types.Value) types.Result {
 	}
 	if !ctx.IsWizard {
 		return types.Err(types.E_PERM)
+	}
+
+	// The checks above read only the task's view, so a failing call never
+	// takes the commit gate (#1298). What follows reads the live store.
+	if res, ok := beforeCoarse(ctx, "renumber"); !ok {
+		return res
 	}
 
 	// Find lowest available ID
@@ -70,7 +73,7 @@ func builtinRenumber(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	// Renumber the object
-	err := store.Renumber(oldID, newID)
+	err := tx.RenumberLiveObject(oldID, newID)
 	if err != nil {
 		return types.Err(types.E_INVARG)
 	}

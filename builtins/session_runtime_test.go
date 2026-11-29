@@ -135,11 +135,13 @@ func TestSessionConnectionAndHeldInputStateIsIsolatedAndClosed(t *testing.T) {
 	if got := s2.drainHeldCommands(player); len(got) != 1 || got[0] != "two" {
 		t.Fatalf("second registry held commands = %q", got)
 	}
-	if got := sessionHeldHTTPInputCount(s1); got != 1 {
-		t.Fatalf("first registry HTTP input states = %d, want 1", got)
+	// A held line without a read_http waiter goes only to the held-command
+	// queue; no HTTP input state exists until a reader waits.
+	if got := sessionHeldHTTPInputCount(s1); got != 0 {
+		t.Fatalf("first registry HTTP input states = %d, want 0", got)
 	}
-	if got := sessionHeldHTTPInputCount(s2); got != 1 {
-		t.Fatalf("second registry HTTP input states = %d, want 1", got)
+	if got := sessionHeldHTTPInputCount(s2); got != 0 {
+		t.Fatalf("second registry HTTP input states = %d, want 0", got)
 	}
 
 	if err := s1.Close(); err != nil {
@@ -154,8 +156,8 @@ func TestSessionConnectionAndHeldInputStateIsIsolatedAndClosed(t *testing.T) {
 	if !s2.ConnectionOptionTruthy(int64(player), "hold-input") {
 		t.Fatal("closing first registry affected second registry options")
 	}
-	if got := sessionHeldHTTPInputCount(s2); got != 1 {
-		t.Fatalf("closing first registry affected second registry HTTP state: %d", got)
+	if got := sessionHeldHTTPInputCount(s2); got != 0 {
+		t.Fatalf("second registry HTTP state after closing the first: %d, want 0", got)
 	}
 	if err := s2.Close(); err != nil {
 		t.Fatal(err)

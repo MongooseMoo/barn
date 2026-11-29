@@ -81,9 +81,9 @@ type State struct {
 	forkFamily          int64       // ID of the unforked task this one descends from; zero for that task itself
 	WakeValue           types.Value // Value to return when resumed
 	WakeErrorAsValue    bool        // Return an error-typed wake value instead of raising it
-	IsExecSuspended     bool        // True if suspended by exec() (can't resume, only kill)
+	IsExecSuspended     bool        // True until exec() has completed and the slice has handed off
 	ExecCommandName     string      // Toast-style executable label while suspended by exec()
-	IsHTTPReadSuspended bool        // True while suspended by read_http()
+	IsHTTPReadSuspended bool        // True until an HTTP read has woken and the slice has handed off
 	HTTPReadConnection  types.ObjID // Connection read_http() waits on; meaningful only while IsHTTPReadSuspended
 	ReadingPlayer       types.ObjID // Player this task is read()ing from (ObjNothing = not reading)
 
@@ -132,10 +132,13 @@ type State struct {
 	resultPending    bool // terminal callback taken, not yet run; Done waits (CloseDoneIfSettled)
 	scheduleChanged  chan<- struct{}
 	executionActive  bool // runtime-owned physical execution lease
+	readHandoff      chan struct{}
 	admissionPending bool // selected by one dispatcher, not yet executing
 	pendingInput     int  // injected events that have not finished their first slice
 	waitingForInput  bool // only a zero-delay continuation observes this fence
 	cancelRequested  bool // explicit kill, distinct from an uncaught MOO exception
+	killContext      context.Context
+	cancelKill       context.CancelFunc
 	// createdAnonymous lists the anonymous objects this task created since its
 	// last slice boundary took them (engine finalization fast path).
 	createdAnonymous []types.ObjID
@@ -217,6 +220,20 @@ func (t *State) ReadingOrder(player types.ObjID) (queueSeq, id int64, ok bool) {
 		return 0, 0, false
 	}
 	return t.QueueSeq, t.ID, true
+}
+
+// ReadHandoff notifies an input worker when the reader has published its VM.
+// A reader that has already handed off needs no reservation.
+func (t *State) ReadHandoff(player types.ObjID) <-chan struct{} {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	if !t.executionActive || t.Status != TaskSuspended || t.ReadingPlayer != player {
+		return nil
+	}
+	if t.readHandoff == nil {
+		t.readHandoff = make(chan struct{})
+	}
+	return t.readHandoff
 }
 
 // SetOnComplete installs the callback invoked when the task terminates.
@@ -481,6 +498,14 @@ func (t *State) SetExecutionActive(active bool) {
 	defer t.Mu.Unlock()
 	t.setExecutionActiveLocked(active)
 	if !active {
+		if t.Status != TaskSuspended {
+			t.IsExecSuspended = false
+			t.IsHTTPReadSuspended = false
+		}
+		if t.readHandoff != nil {
+			close(t.readHandoff)
+			t.readHandoff = nil
+		}
 		t.readier = nil
 		t.notifyScheduleLocked()
 	}
@@ -967,6 +992,33 @@ func (t *State) suspendUntil(wake time.Time) {
 func (t *State) SuspendIndefinite() {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
+	t.suspendIndefiniteLocked()
+}
+
+// SuspendExec installs the cancellation hook and the wait in one transition.
+func (t *State) SuspendExec(command string, cancel context.CancelFunc) bool {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	if t.cancelRequested {
+		return false
+	}
+	t.IsExecSuspended = true
+	t.ExecCommandName = command
+	t.ExecCancelFunc = cancel
+	t.suspendIndefiniteLocked()
+	return true
+}
+
+// SuspendHTTPRead records the connection and suspends the reader together.
+func (t *State) SuspendHTTPRead(connection types.ObjID) {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	t.IsHTTPReadSuspended = true
+	t.HTTPReadConnection = connection
+	t.suspendIndefiniteLocked()
+}
+
+func (t *State) suspendIndefiniteLocked() {
 	t.setStateLocked(TaskSuspended)
 	t.suspendGen++
 	t.WakeTime = time.Time{}
@@ -1023,7 +1075,12 @@ func (t *State) resumeLocked(value types.Value) bool {
 	t.wokenUnrun = true
 	t.notifyScheduleLocked()
 	t.WakeValue = value
-	t.IsHTTPReadSuspended = false
+	// If input arrived during the slice that suspended it, the task row
+	// still needs the HTTP connection and non-resumable status at commit.
+	// Releasing the physical execution after publication clears the marker.
+	if !t.executionActive {
+		t.IsHTTPReadSuspended = false
+	}
 	// An indefinitely-suspended task carries the far-future
 	// IndefiniteSuspendStartTime sentinel so it sorts last in queued_tasks().
 	// Once explicitly resumed it must become runnable now, but the runtime's
@@ -1105,9 +1162,10 @@ func (t *State) ResumeAtRow(version uint64, value types.Value, readier *State, s
 func (t *State) ResumeAndClaim(value types.Value) bool {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
-	if t.Status != TaskSuspended || t.IsExecSuspended {
+	if t.Status != TaskSuspended || t.IsExecSuspended || t.executionActive {
 		return false
 	}
+	t.ReadingPlayer = types.ObjNothing
 	t.setStateLocked(TaskRunning)
 	t.WakeValue = value
 	t.IsHTTPReadSuspended = false
@@ -1126,13 +1184,18 @@ func (t *State) CompleteExec(value types.Value) bool {
 	if t.Status != TaskSuspended {
 		return false
 	}
-	t.IsExecSuspended = false
+	// The original slice must still publish a non-resumable row if the child
+	// completes before that slice releases its execution lease.
+	if !t.executionActive {
+		t.IsExecSuspended = false
+	}
 	t.ExecCancelFunc = nil
 	t.ExecCommandName = ""
 	t.setStateLocked(TaskQueued)
 	t.notifyScheduleLocked()
 	t.execReadyAt = time.Now()
 	t.WakeValue = value
+	t.WakeErrorAsValue = false
 	if t.StartTime.Equal(IndefiniteSuspendStartTime) {
 		t.StartTime = time.Now()
 	}
@@ -1171,6 +1234,9 @@ func (t *State) Kill() {
 
 func (t *State) killLocked() {
 	t.cancelRequested = true
+	if t.cancelKill != nil {
+		t.cancelKill()
+	}
 	t.setStateLocked(TaskKilled)
 	t.notifyScheduleLocked()
 	if t.CancelFunc != nil {
@@ -1184,6 +1250,19 @@ func (t *State) killLocked() {
 	t.IsExecSuspended = false
 	t.ExecCommandName = ""
 	t.IsHTTPReadSuspended = false
+}
+
+// KillContext is canceled by an explicit task kill, even between slices.
+func (t *State) KillContext() context.Context {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	if t.killContext == nil {
+		t.killContext, t.cancelKill = context.WithCancel(context.Background())
+		if t.cancelRequested {
+			t.cancelKill()
+		}
+	}
+	return t.killContext
 }
 
 func (t *State) CancellationRequested() bool {

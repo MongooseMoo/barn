@@ -1,7 +1,6 @@
 package store
 
 import (
-	"runtime"
 	"slices"
 
 	"github.com/MongooseMoo/barn/internal/isolationprobe"
@@ -327,20 +326,8 @@ func (s *Store) HistoryStats() HistoryStats {
 	return stats
 }
 
-// finalizeStoreTxnRelease is the runtime-finalizer backstop: if a StoreTxn is
-// dropped without an explicit Release (the runtime re-begins/drops txns without
-// a Close call in several paths), its readTS registration would otherwise leak
-// and pin the floor forever, defeating GC. A finalizer can only run once the
-// txn is unreachable — i.e. provably no longer live — so it can NEVER deregister
-// a txn a reader could still use. It is the safe direction to err in.
-func finalizeStoreTxnRelease(tx *StoreTxn) {
-	tx.release()
-}
-
-// release deregisters this transaction's readTS exactly once and clears its
-// finalizer. Called explicitly by the runtime when it drops/replaces a txn
-// (promptness) and, as a backstop, by the runtime finalizer (correctness even if
-// an explicit call is missed). Idempotent: the second caller is a no-op.
+// release deregisters this transaction's readTS exactly once. Idempotent: the
+// second caller is a no-op.
 func (tx *StoreTxn) release() {
 	if tx == nil {
 		return
@@ -355,14 +342,13 @@ func (tx *StoreTxn) release() {
 			tx.store.pruneWaifHistory()
 		}
 	}
-	runtime.SetFinalizer(tx, nil)
 }
 
-// Release deregisters this transaction's readTS from the live-read floor. The
-// runtime calls it when it finishes with a txn (commit+re-begin, or drop), so
-// the floor advances promptly and dead history can be pruned. It is safe to call
-// multiple times and safe to never call (the finalizer backstop releases a
-// dropped txn eventually). After Release the txn must not be used to read again.
+// Release deregisters this transaction's readTS from the live-read floor. Every
+// holder of a BeginSnapshot transaction must call it when it finishes with the
+// txn (commit+re-begin, or drop): an unreleased txn pins the history floor for
+// the life of the store. It is safe to call multiple times. After Release the
+// txn must not be used to read again.
 func (tx *StoreTxn) Release() {
 	if tx == nil || tx.direct {
 		return

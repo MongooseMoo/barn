@@ -278,9 +278,6 @@ func builtinVerbCode(ctx *Execution, args []types.Value) types.Result {
 // info: {owner, perms, names}
 // args: {dobj, prep, iobj}
 func builtinAddVerb(ctx *Execution, args []types.Value) types.Result {
-	if res, ok := beforeCoarse(ctx, "add_verb"); !ok {
-		return res
-	}
 	store := ctx.Store
 
 	if len(args) != 3 {
@@ -351,6 +348,12 @@ func builtinAddVerb(ctx *Execution, args []types.Value) types.Result {
 		if ownerID != ctx.Programmer {
 			return types.Err(types.E_PERM)
 		}
+	}
+
+	// The checks above read only the task's view, so a failing call never
+	// takes the commit gate (#1298).
+	if res, ok := beforeCoarse(ctx, "add_verb"); !ok {
+		return res
 	}
 
 	// Create the verb
@@ -430,9 +433,6 @@ func builtinDeleteVerb(ctx *Execution, args []types.Value) types.Result {
 // Changes verb metadata
 // info: {owner, perms, names}
 func builtinSetVerbInfo(ctx *Execution, args []types.Value) types.Result {
-	if res, ok := beforeCoarse(ctx, "set_verb_info"); !ok {
-		return res
-	}
 	store := ctx.Store
 
 	if len(args) != 3 {
@@ -475,6 +475,12 @@ func builtinSetVerbInfo(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_PERM)
 	}
 
+	// The checks above read only the task's view, so a failing call never
+	// takes the commit gate (#1298).
+	if res, ok := beforeCoarse(ctx, "set_verb_info"); !ok {
+		return res
+	}
+
 	if desc.Type() == types.TYPE_INT {
 		errCode = store.SetVerbInfoByIndex(objID, int(desc.Int())-1, ownerID, perms, names)
 	} else {
@@ -495,9 +501,6 @@ func builtinSetVerbInfo(ctx *Execution, args []types.Value) types.Result {
 // Changes verb argument specification
 // args: {dobj, prep, iobj}
 func builtinSetVerbArgs(ctx *Execution, args []types.Value) types.Result {
-	if res, ok := beforeCoarse(ctx, "set_verb_args"); !ok {
-		return res
-	}
 	store := ctx.Store
 
 	if len(args) != 3 {
@@ -545,6 +548,12 @@ func builtinSetVerbArgs(ctx *Execution, args []types.Value) types.Result {
 	// verb's w flag, its owner or a wizard (object writability does not count).
 	if !verb.Perms.Has(dbstore.VerbWrite) && !ctx.IsWizard && ctx.Programmer != verb.Owner {
 		return types.Err(types.E_PERM)
+	}
+
+	// The checks above read only the task's view, so a failing call never
+	// takes the commit gate (#1298).
+	if res, ok := beforeCoarse(ctx, "set_verb_args"); !ok {
+		return res
 	}
 
 	argSpec := dbstore.VerbArgs{
