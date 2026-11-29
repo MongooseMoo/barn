@@ -209,7 +209,54 @@ func TestParseHTTPResponseChunked(t *testing.T) {
 	}
 }
 
-func TestParseHTTPChunkedBodyRejectsOverflowingSize(t *testing.T) {
+func TestParseHTTPMessageRejectsInvalidChunkFraming(t *testing.T) {
+	startLines := map[string]string{
+		"request":  "POST / HTTP/1.1",
+		"response": "HTTP/1.1 200 OK",
+	}
+	tests := []struct {
+		name, chunk, code string
+	}{
+		{"empty size", "\r\n", "INVALID_CHUNK_SIZE"},
+		{"invalid hex", "Z\r\n", "INVALID_CHUNK_SIZE"},
+		{"invalid initial digit before line ending", "Z", "INVALID_CHUNK_SIZE"},
+		{"invalid later digit before line ending", "1Z", "INVALID_CHUNK_SIZE"},
+		{"negative size", "-1\r\n", "INVALID_CHUNK_SIZE"},
+		{"signed zero", "+0\r\n", "INVALID_CHUNK_SIZE"},
+		{"overflow", "FFFFFFFFFFFFFFFF\r\n", "INVALID_CHUNK_SIZE"},
+		{"missing CR", "1\r\nx!", "STRICT"},
+		{"missing LF", "1\r\nx\r!", "STRICT"},
+	}
+	for kind, startLine := range startLines {
+		t.Run(kind, func(t *testing.T) {
+			for _, test := range tests {
+				t.Run(test.name, func(t *testing.T) {
+					data := []byte(startLine + "\r\nTransfer-Encoding: chunked\r\n\r\n" + test.chunk)
+					value, consumed, complete := parseHTTPMessage(kind, data)
+					if !complete || consumed != len(data) {
+						t.Fatalf("parse = %v, consumed %d, complete %t, want error consuming %d", value, consumed, complete, len(data))
+					}
+					if want := newHTTPErrorValue(test.code); !value.Equal(want) {
+						t.Fatalf("parse = %v, want %v", value, want)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestParseHTTPResponseReasonPhrase(t *testing.T) {
+	data := []byte("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+	value, consumed, complete := parseHTTPMessage("response", data)
+	if !complete || consumed != len(data) {
+		t.Fatalf("parse consumed %d, complete %t, want complete response", consumed, complete)
+	}
+	if got := mustStringAt(t, mustMapValue(t, value), "reason"); got != "Not Found" {
+		t.Fatalf("reason = %q, want Not Found", got)
+	}
+}
+
+func TestParseHTTPChunkedBodyWaitsForMissingData(t *testing.T) {
 	tests := []struct {
 		name string
 		data string
@@ -219,19 +266,19 @@ func TestParseHTTPChunkedBodyRejectsOverflowingSize(t *testing.T) {
 			data: "7FFFFFFFFFFFFFFF\r\nAAAA\r\n0\r\n\r\n",
 		},
 		{
-			name: "larger than int64",
-			data: "FFFFFFFFFFFFFFFF\r\nAAAA\r\n0\r\n\r\n",
+			name: "one byte beyond available data",
+			data: "5\r\nAAAA",
 		},
 		{
-			name: "one byte beyond available data",
-			data: "5\r\nAAAA\r\n",
+			name: "partial Unicode whitespace after size",
+			data: "1\xc2",
 		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if body, consumed, complete := parseHTTPChunkedBody([]byte(test.data), 0); complete {
-				t.Fatalf("unexpected complete parse: body %q, consumed %d", body, consumed)
+			if body, consumed, framingError := parseHTTPChunkedBody([]byte(test.data), 0); consumed != 0 || framingError != "" {
+				t.Fatalf("expected incomplete parse: body %q, consumed %d, error %q", body, consumed, framingError)
 			}
 		})
 	}
@@ -325,9 +372,9 @@ func FuzzParseHTTPChunkedBodyValidEncoding(f *testing.F) {
 		start := len(prefix)
 		end := start + len(enc)
 
-		got, consumed, complete := parseHTTPChunkedBody(data, start)
-		if !complete {
-			t.Fatalf("valid encoding %q at offset %d not complete", enc, start)
+		got, consumed, framingError := parseHTTPChunkedBody(data, start)
+		if framingError != "" {
+			t.Fatalf("valid encoding %q at offset %d rejected: %s", enc, start, framingError)
 		}
 		if want := EncodeRawToBinary(body); got != want {
 			t.Fatalf("encoding %q decoded to %q, want %q", enc, got, want)
@@ -337,8 +384,8 @@ func FuzzParseHTTPChunkedBodyValidEncoding(f *testing.F) {
 		}
 
 		for n := start; n < end; n++ {
-			if got, consumed, complete := parseHTTPChunkedBody(data[:n], start); complete {
-				t.Fatalf("strict prefix %q of encoding %q reported complete: body %q, consumed %d", data[start:n], enc, got, consumed)
+			if got, consumed, framingError := parseHTTPChunkedBody(data[:n], start); consumed != 0 || framingError != "" {
+				t.Fatalf("strict prefix %q of encoding %q reported body %q, consumed %d, error %q", data[start:n], enc, got, consumed, framingError)
 			}
 		}
 	})
