@@ -20,6 +20,9 @@ func TestRuntimesOwnIsolatedTaskManagers(t *testing.T) {
 
 	firstTask := NewTask(101, 7, 1000, 10)
 	secondTask := NewTask(202, 8, 1000, 10)
+	// Forks, so queued_tasks() lists them before they run; an unstarted
+	// command task is pending input there and is not listed.
+	firstTask.Kind, secondTask.Kind = task.TaskForked, task.TaskForked
 	first.QueueTask(firstTask)
 	second.QueueTask(secondTask)
 
