@@ -18,6 +18,7 @@ type sessionRuntime struct {
 		handles map[int64]*mooFileHandle
 	}
 	sqlite struct {
+		openMu  sync.Mutex // serializes opens and coordinates with session shutdown
 		mu      sync.Mutex
 		nextID  int64
 		handles map[int64]*sqliteHandle
@@ -123,10 +124,14 @@ func (s *Session) Close() error {
 		}
 	}
 
+	r.runtime.sqlite.openMu.Lock()
 	r.runtime.sqlite.mu.Lock()
 	handles := r.runtime.sqlite.handles
 	r.runtime.sqlite.handles = make(map[int64]*sqliteHandle)
+	r.runtime.sqlite.order.list = nil
+	r.runtime.sqlite.nextID = 1
 	r.runtime.sqlite.mu.Unlock()
+	r.runtime.sqlite.openMu.Unlock()
 	for _, h := range handles {
 		h.mu.Lock()
 		if !h.closed {

@@ -349,6 +349,7 @@ retryAttempt:
 	ctx.StoreTxn.SetConflictOrigin(t.VerbLoc, attempt+1)
 	ctx.StoreTxn.SetCommitWaitObserver(sharedCommitWaitObserver(scope, id, waits))
 	ctx.StoreTxn.SetCommitContext(taskCtx)
+	ctx.SliceContext = taskCtx
 	// The task's own row: a kill that committed since the last slice stops it,
 	// and a resume's value is what its suspend() returns. The attempt's commit
 	// validates the version read here.

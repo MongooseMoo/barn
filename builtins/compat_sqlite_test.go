@@ -1,11 +1,16 @@
 package builtins
 
 import (
+	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/MongooseMoo/barn/task"
@@ -167,6 +172,139 @@ func TestSqliteCloseWaitsOffTaskGoroutine(t *testing.T) {
 	}
 }
 
+func TestSqliteOpenPublishesInitializedHandle(t *testing.T) {
+	ctx := sqliteWizardCtx()
+	defer sqliteCloseAllHandles(ctx)
+	opened := make(chan types.Result, 1)
+	go func() {
+		opened <- builtinSqliteOpen(ctx, []types.Value{types.NewStr(":memory:")})
+	}()
+	var handle *sqliteHandle
+	deadline := time.Now().Add(time.Second)
+	for handle == nil && time.Now().Before(deadline) {
+		handle, _ = getSQLiteHandle(ctx, types.NewInt(1))
+		if handle == nil {
+			runtime.Gosched()
+		}
+	}
+	// Inspect before receiving the open result: the registry lookup must
+	// itself synchronize all connection initialization.
+	initialized := handle != nil && handle.db != nil && handle.conn != nil && handle.rawDB != 0
+	if got := sqliteMustInt(t, sqliteMustResult(t, <-opened)); got != 1 {
+		t.Fatalf("open returned handle %d, want 1", got)
+	}
+	if !initialized {
+		t.Fatal("lookup did not return an initialized SQLite handle")
+	}
+}
+
+func TestSqliteCloseDiscardPreservesHandle(t *testing.T) {
+	ctx, taskValue := sqliteAsyncCtx()
+	defer sqliteCloseAllHandles(ctx)
+	id := sqliteMustResult(t, builtinSqliteOpen(ctx, []types.Value{types.NewStr(":memory:")}))
+	handle, code := getSQLiteHandle(ctx, id)
+	if code != types.E_NONE {
+		t.Fatal(code)
+	}
+	args := []types.Value{id}
+	if got := builtinSqliteClose(ctx, args).Flow; got != types.FlowSuspend {
+		t.Fatalf("close flow = %v, want suspension", got)
+	}
+	DiscardPendingEffects(ctx)
+	if got, code := getSQLiteHandle(ctx, id); got != handle || code != types.E_NONE {
+		t.Fatalf("discarded close lost handle %v, lookup = %v", id, code)
+	}
+	if err := handle.conn.PingContext(context.Background()); err != nil {
+		t.Fatalf("discarded close broke the live connection: %v", err)
+	}
+
+	taskValue.SetState(task.TaskRunning)
+	if got := builtinSqliteClose(ctx, args).Flow; got != types.FlowSuspend {
+		t.Fatalf("retried close flow = %v, want suspension", got)
+	}
+	FlushPendingEffects(ctx)
+	waitForSQLiteResume(t, taskValue)
+	if _, code := getSQLiteHandle(ctx, id); code != types.E_INVARG {
+		t.Fatalf("committed close lookup = %v, want E_INVARG", code)
+	}
+	if err := handle.conn.PingContext(context.Background()); !errors.Is(err, sql.ErrConnDone) {
+		t.Fatalf("committed close ping = %v, want sql.ErrConnDone", err)
+	}
+}
+
+func TestSqliteLimitWaitsForActiveOperation(t *testing.T) {
+	ctx := sqliteWizardCtx()
+	defer sqliteCloseAllHandles(ctx)
+	id := sqliteMustResult(t, builtinSqliteOpen(ctx, []types.Value{types.NewStr(":memory:")}))
+	handle, code := getSQLiteHandle(ctx, id)
+	if code != types.E_NONE {
+		t.Fatal(code)
+	}
+	category := types.NewStr("LIMIT_LENGTH")
+	get := []types.Value{id, category, types.NewInt(-1)}
+	set := []types.Value{id, category, types.NewInt(3)}
+	prior := sqliteMustInt(t, sqliteMustResult(t, builtinSqliteLimit(ctx, get)))
+	synctest.Test(t, func(t *testing.T) {
+		if !beginSQLiteOperation(handle) {
+			t.Fatal("could not occupy the SQLite operation slot")
+		}
+		defer endSQLiteOperation(handle)
+		var changed types.Result
+		go func() { changed = builtinSqliteLimit(ctx, set) }()
+		synctest.Wait()
+		if got := sqliteMustInt(t, sqliteMustResult(t, builtinSqliteLimit(ctx, get))); got != prior {
+			t.Errorf("active operation observed changed limit %d, want %d", got, prior)
+		}
+		endSQLiteOperation(handle)
+		synctest.Wait()
+		if got := sqliteMustInt(t, sqliteMustResult(t, changed)); got != prior {
+			t.Errorf("limit setter returned prior %d, want %d", got, prior)
+		}
+	})
+	if got := sqliteRunText(t, ctx, id.Int(), "SELECT 'abcdef'"); got != `"string or blob too big"` {
+		t.Fatalf("query after lowering limit = %s", got)
+	}
+}
+
+func TestSqliteLimitWaitStopsOnSliceCancellation(t *testing.T) {
+	ctx := sqliteWizardCtx()
+	defer sqliteCloseAllHandles(ctx)
+	id := sqliteMustResult(t, builtinSqliteOpen(ctx, []types.Value{types.NewStr(":memory:")}))
+	handle, code := getSQLiteHandle(ctx, id)
+	if code != types.E_NONE {
+		t.Fatal(code)
+	}
+	category := types.NewStr("LIMIT_LENGTH")
+	get := []types.Value{id, category, types.NewInt(-1)}
+	set := []types.Value{id, category, types.NewInt(3)}
+	prior := sqliteMustInt(t, sqliteMustResult(t, builtinSqliteLimit(ctx, get)))
+	synctest.Test(t, func(t *testing.T) {
+		if !beginSQLiteOperation(handle) {
+			t.Fatal("could not occupy the SQLite operation slot")
+		}
+		defer endSQLiteOperation(handle)
+		var cancel context.CancelFunc
+		ctx.SliceContext, cancel = context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan types.Result, 1)
+		go func() { done <- builtinSqliteLimit(ctx, set) }()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		select {
+		case result := <-done:
+			if !result.IsError() || result.Error != types.E_INTRPT {
+				t.Fatalf("cancelled limit setter = %+v, want E_INTRPT", result)
+			}
+		default:
+			t.Fatal("cancelled limit setter still waits for the active operation")
+		}
+		if got := sqliteMustInt(t, sqliteMustResult(t, builtinSqliteLimit(ctx, get))); got != prior {
+			t.Fatalf("cancelled limit setter changed limit to %d, want %d", got, prior)
+		}
+	})
+}
+
 func TestSqliteOpenInfoAndHandles(t *testing.T) {
 	resetSQLiteTestState(t)
 	t.Cleanup(func() { resetSQLiteTestState(t) })
@@ -300,25 +438,7 @@ func TestSqliteLimitNameAndNumberParity(t *testing.T) {
 // sqliteCloseAllHandles releases every open database so Windows can delete the
 // test's temporary files; sqlite_close itself completes off-task.
 func sqliteCloseAllHandles(ctx *Execution) {
-	rt := &ctx.Session.runtime.sqlite
-	rt.mu.Lock()
-	handles := make([]*sqliteHandle, 0, len(rt.handles))
-	for _, h := range rt.handles {
-		handles = append(handles, h)
-	}
-	rt.mu.Unlock()
-	for _, h := range handles {
-		h.mu.Lock()
-		h.closed = true
-		h.mu.Unlock()
-		removeSQLiteHandle(ctx, h.id)
-		if h.conn != nil {
-			_ = h.conn.Close()
-		}
-		if h.db != nil {
-			_ = h.db.Close()
-		}
-	}
+	_ = ctx.Session.Close()
 }
 
 // TestSqliteOpenFilePathReportedUnderFiles pins the MOO-visible path of a

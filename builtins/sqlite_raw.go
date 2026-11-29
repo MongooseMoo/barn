@@ -451,7 +451,7 @@ func sqliteToastLimitValue(category int64, newLimit int64) int64 {
 // sqliteApplyLimit stores value in the connection's limit table, bounded by
 // what modernc was compiled to support. It writes the table directly rather
 // than through sqlite3_limit so that LIMIT_LENGTH below 30 stays what 3.40.1
-// stores. The caller holds handle.mu with the handle open.
+// stores. The caller holds handle.mu with the handle open and idle.
 func sqliteApplyLimit(db uintptr, category int64, value int64) {
 	if db == 0 {
 		return
