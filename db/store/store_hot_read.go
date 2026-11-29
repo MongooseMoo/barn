@@ -205,7 +205,15 @@ func (tx *StoreTxn) renewAtStaleHotRead() *StoreTxn {
 		return nil
 	}
 	s := tx.store
+	// hot is never written after it is published and tx.newReads is this
+	// transaction's, so finding no hot key needs no store lock.
 	hot := s.hotPropertySet()
+	if !slices.ContainsFunc(tx.newReads, func(key propertyReadKey) bool {
+		_, isHot := hot[key]
+		return isHot
+	}) {
+		return nil
+	}
 	stale := false
 	var staleKey propertyReadKey
 	s.mu.RLock()

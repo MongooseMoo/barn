@@ -12,13 +12,23 @@ import (
 // writesTouchAnon reports whether any staged write targets an anonymous object
 // (one that lives out-of-band in s.anonObjects). Commit uses it to keep an anon
 // write off the decentralized fast path and onto the coarse exclusive path (anon
-// has no COW slot). It takes store.mu.RLock for the membership scan and releases
-// it (deferred) before the caller takes the coarse store.mu.Lock — the RWMutex is
-// not upgradable, so the scan must complete and unlock first.
+// has no COW slot). Every object in s.anonObjects has an id at or above
+// AnonymousIdentityBase (AddAnonymous enforces it), so a write set with no such
+// id answers false without a lock. Otherwise it takes store.mu.RLock for the
+// membership scan and releases it (deferred) before the caller takes the coarse
+// store.mu.Lock — the RWMutex is not upgradable, so the scan must complete and
+// unlock first.
 func (tx *StoreTxn) writesTouchAnon(writes *writeSet) bool {
+	first := 0
+	for first < len(writes.entries) && writes.entries[first].id < AnonymousIdentityBase {
+		first++
+	}
+	if first == len(writes.entries) {
+		return false
+	}
 	tx.store.mu.RLock()
 	defer tx.store.mu.RUnlock()
-	for i := range writes.entries {
+	for i := first; i < len(writes.entries); i++ {
 		if tx.store.anonObjects[writes.entries[i].id] != nil {
 			return true
 		}
@@ -338,7 +348,8 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 	// when it writes an anonymous object: those live out-of-band in s.anonObjects
 	// with no slot and no history and are changed in place, which only the
 	// exclusive lock keeps away from readers. writesTouchAnon takes store.mu.RLock
-	// and releases it before that Lock (RWMutex is not upgradable).
+	// only when a write has an anonymous-range id, and releases it before that
+	// Lock (RWMutex is not upgradable).
 	writes := tx.writesByObject()
 	exclusive := tx.liveMutated || tx.writesTouchAnon(&writes)
 	s := tx.store

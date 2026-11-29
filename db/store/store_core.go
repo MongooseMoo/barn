@@ -355,16 +355,21 @@ func (s *Store) highWater() types.ObjID { return types.ObjID(s.ids.highWater.Loa
 // creates, so no two allocations collide even without the store lock.
 func (s *Store) allocateID() types.ObjID { return types.ObjID(s.ids.highWater.Add(1)) }
 
-// allocateAnonymousID atomically allocates the next anonymous identity, which
-// no numbered id can equal (AnonymousIdentityBase).
-func (s *Store) allocateAnonymousID() types.ObjID {
-	return types.ObjID(s.ids.anonHighWater.Add(1))
+// allocateAnonymousID allocates the next anonymous identity under store.mu.
+// Exhaustion must leave the counter in range because commits use that range
+// to identify writes that can touch anonymous objects.
+func (s *Store) allocateAnonymousID() (types.ObjID, types.ErrorCode) {
+	if s.ids.anonHighWater.Load() == math.MaxInt64 {
+		return types.ObjNothing, types.E_QUOTA
+	}
+	return types.ObjID(s.ids.anonHighWater.Add(1)), types.E_NONE
 }
 
-// NextAnonymousID returns the identity the next anonymous object will get, so
-// every anonymous object created from now on has an identity at or above it.
+// NextAnonymousID returns the identity the next anonymous object will get,
+// or the last identity if the range is exhausted. It is a lower bound for
+// identifying objects created during a task.
 func (s *Store) NextAnonymousID() types.ObjID {
-	return types.ObjID(s.ids.anonHighWater.Load() + 1)
+	return types.ObjID(min(s.ids.anonHighWater.Load(), math.MaxInt64-1) + 1)
 }
 
 // appendRecycledID records id as recycled, guarded by ids.recycledMu so a decentralized
