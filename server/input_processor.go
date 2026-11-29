@@ -723,32 +723,31 @@ func (p *InputProcessor) processDisconnect(input command.InputEvent) {
 
 	conn.SetLoginTaskID(0)
 
-	// A superseded connection can close after a replacement has already assumed
-	// the same player. Held input belongs to that active player connection, so the
-	// stale physical close must not discard its queued commands or HTTP waiter.
-	if !replacementActive {
-		p.runtime.Session().CloseHeldHTTPInput(player)
-	}
-
 	if wasLoggedIn {
 		trace.Connection("DISCONNECT", conn.ID, player)
 	} else {
 		trace.Connection("DISCONNECT", conn.ID, types.ObjID(-conn.ID))
 	}
 
+	if !wasLoggedIn {
+		player = types.ObjID(-conn.ID)
+	}
 	if hook := conn.getDisconnectHook(); hook != "" {
-		if !wasLoggedIn {
-			player = types.ObjID(-conn.ID)
-		}
 		p.callUserHook(handler, hook, player)
 	}
 
 	// Like Toast, the connection's running, forked and suspended tasks keep
-	// going; only a task reading from it is woken, with E_INVARG, after the
-	// disconnect hook (server.cc:931-944 calls user_disconnected, then
-	// free_shandle -> free_task_queue, tasks.cc:1001-1014).
-	if !wasLoggedIn {
-		p.runtime.WakeReadersFor(types.ObjID(-conn.ID))
+	// going; only a task reading from it (read() or read_http()) is woken, with
+	// E_INVARG, after the disconnect hook (server.cc:931-944 calls
+	// user_disconnected, then free_shandle -> free_task_queue, tasks.cc:1001-1014).
+	// A superseded connection can close after a replacement has already assumed
+	// the same player. Held input and readers belong to that active player
+	// connection, so the stale physical close must not discard or wake them.
+	if !replacementActive {
+		p.runtime.Session().CloseHeldHTTPInput(player)
+	}
+	if !replacementActive && cm.GetConnection(player) == nil {
+		p.runtime.WakeReadersFor(player)
 	}
 
 	slog.Info("connection closed", slog.Int64("conn_id", conn.ID))

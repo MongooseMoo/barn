@@ -930,9 +930,11 @@ func (r *Session) CloseHeldHTTPInput(player types.ObjID) {
 	delete(stateSet.byPlayer, player)
 	stateSet.mu.Unlock()
 
+	// Toast resumes a read_http() waiter on a closed connection with E_INVARG
+	// (run_ready_tasks, src/tasks.cc:1656-1670); it does not kill it.
 	for _, waiter := range waiters {
 		if waiter.task != nil {
-			waiter.task.Kill()
+			waiter.task.Resume(types.NewErr(types.E_INVARG))
 		}
 	}
 }
