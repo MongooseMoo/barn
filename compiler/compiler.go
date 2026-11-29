@@ -94,6 +94,25 @@ func (c *Compiler) Accepts(program *bytecode.Program) bool {
 	return program != nil && (program.BuiltinLayout == [32]byte{} || program.BuiltinLayout == c.layout || c.olderLayouts[program.BuiltinLayout])
 }
 
+// RanAs reports whether a task saved with fingerprint ran program, compiled
+// here from the same source. Appending builtins changes the layout, and so
+// every program's fingerprint, without changing any ID a program uses (see
+// Accepts); a fingerprint taken under an older layout of this registry is
+// accepted when the program is otherwise the same.
+func (c *Compiler) RanAs(program *bytecode.Program, fingerprint [32]byte) bool {
+	if program.Fingerprint() == fingerprint {
+		return true
+	}
+	older := *program
+	for layout := range c.olderLayouts {
+		older.BuiltinLayout = layout
+		if older.Fingerprint() == fingerprint {
+			return true
+		}
+	}
+	return false
+}
+
 // CompileMOO parses, lowers, source-attaches, and caches one MOO verb body.
 // It hashes the full source to find the cache entry; callers on the verb-call
 // hot path should hold a precomputed key and use CompileMOOWithKey instead.

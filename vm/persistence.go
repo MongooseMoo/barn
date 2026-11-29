@@ -490,7 +490,7 @@ func rebuildSnapshot(snapshot *task.VMSnapshot, session *builtins.Session) (*tas
 			if err != nil {
 				return nil, mismatch(err.Error())
 			}
-			if program.Fingerprint() != frame.Rebuild.Fingerprint {
+			if !compile.RanAs(program, frame.Rebuild.Fingerprint) {
 				return nil, mismatch("compiling its source no longer gives the program the task ran")
 			}
 			locals, err := placeLocals(program, frame)
