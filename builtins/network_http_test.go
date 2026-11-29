@@ -367,6 +367,62 @@ func TestPrepareHTTPReadReturnsZeroAfterInvalidBinaryInput(t *testing.T) {
 	}
 }
 
+func TestPrepareHTTPReadPublishesSuspendedWaiter(t *testing.T) {
+	ctx := newReadHTTPTestExecution(t, 2, 2, true, 99, 0)
+	ctx.Task.SetState(task.TaskRunning)
+	if _, complete := ctx.Session.prepareHTTPRead(7, 7, "request", ctx.Task); complete {
+		t.Fatal("empty HTTP read completed")
+	}
+
+	const request = "GET /pending HTTP/1.1~0D~0A~0D~0A"
+	if handled, _ := ctx.Session.HandleHeldInput(7, 7, request, false); !handled {
+		t.Fatalf("input missed the registered waiter with task state %s", ctx.Task.GetState())
+	}
+	if got := ctx.Task.GetState(); got != task.TaskQueued {
+		t.Fatalf("HTTP reader state = %s, want queued", got)
+	}
+	if got := mustStringAt(t, mustMapValue(t, ctx.Task.WakeValue), "uri"); got != "/pending" {
+		t.Fatalf("HTTP reader resumed with URI %q, want /pending", got)
+	}
+}
+
+func TestReadHTTPConcurrentInput(t *testing.T) {
+	const request = "GET /concurrent HTTP/1.1~0D~0A~0D~0A"
+	args := []types.Value{types.NewStr("request"), types.NewObj(7)}
+	ctx := newReadHTTPTestExecution(t, 2, 2, true, 99, 0)
+	ctx.Session.setConnectionOption(7, nil, "hold-input", types.NewInt(1))
+	for i := range 100 {
+		ctx.Task = task.NewState(int64(i+1), 7, 1000, 5)
+		ctx.Task.SetState(task.TaskRunning)
+		start := make(chan struct{})
+		handled := make(chan bool)
+		go func() {
+			<-start
+			ok, _ := ctx.Session.HandleHeldInput(7, 7, request, false)
+			handled <- ok
+		}()
+
+		close(start)
+		result := builtinReadHTTP(ctx, args)
+		if !<-handled {
+			t.Fatalf("iteration %d: incoming input was not handled", i)
+		}
+
+		value := result.Val
+		if result.Flow == types.FlowSuspend {
+			if got := ctx.Task.GetState(); got != task.TaskQueued {
+				t.Fatalf("iteration %d: HTTP reader state = %s, want queued", i, got)
+			}
+			value = ctx.Task.WakeValue
+		} else if result.IsError() || ctx.Task.GetState() != task.TaskRunning {
+			t.Fatalf("iteration %d: buffered read returned %+v with task state %s", i, result, ctx.Task.GetState())
+		}
+		if got := mustStringAt(t, mustMapValue(t, value), "uri"); got != "/concurrent" {
+			t.Fatalf("iteration %d: HTTP reader got URI %q, want /concurrent", i, got)
+		}
+	}
+}
+
 func TestCloseHeldHTTPInputKillsPendingReadTask(t *testing.T) {
 	player := types.ObjID(8)
 	r := NewSession(NewRegistry(), NoHost())
@@ -375,8 +431,6 @@ func TestCloseHeldHTTPInputKillsPendingReadTask(t *testing.T) {
 	if value, complete := r.prepareHTTPRead(player, int64(player), "request", pending); complete {
 		t.Fatalf("expected incomplete request to suspend, got %v", value)
 	}
-	pending.SuspendIndefinite()
-
 	r.CloseHeldHTTPInput(player)
 
 	if got := pending.GetState(); got != task.TaskKilled {
@@ -397,7 +451,6 @@ func TestKilledHTTPReadClearsBufferAndAllowsFreshParse(t *testing.T) {
 	if value, complete := r.prepareHTTPRead(player, int64(player), "request", stalled); complete {
 		t.Fatalf("expected partial request to suspend, got %v", value)
 	}
-	stalled.SuspendIndefinite()
 	r.CancelHTTPReadTask(stalled.ID)
 
 	if handled, _ := r.HandleHeldInput(player, int64(player), "GET /2~0D~0Afoo: bar~0D~0A~0D~0A", false); !handled {

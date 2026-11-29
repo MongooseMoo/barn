@@ -755,7 +755,12 @@ func (r *Session) prepareHTTPRead(player types.ObjID, connectionID int64, kind s
 		return value, true
 	}
 
-	state.waiters = append(state.waiters, httpReadWaiter{task: t, kind: kind})
+	if t != nil {
+		// Input prunes waiters that are not suspended. Keep the input lock
+		// across suspension and registration so it cannot observe the gap.
+		t.SuspendHTTPRead(player)
+		state.waiters = append(state.waiters, httpReadWaiter{task: t, kind: kind})
+	}
 	return types.None, false
 }
 
@@ -1554,9 +1559,6 @@ func builtinReadHTTP(ctx *Execution, args []types.Value) types.Result {
 		return types.Ok(value)
 	}
 
-	t.IsHTTPReadSuspended = true
-	t.HTTPReadConnection = connection
-	t.SuspendSeconds(-1)
 	return types.Suspend(-1)
 }
 
