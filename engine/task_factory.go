@@ -363,32 +363,15 @@ func (s *Runtime) KillTask(taskID int64, killerID types.ObjID) error {
 	return nil
 }
 
-// CancelLoginTasksFor forcibly kills and removes EVERY task associated with a
-// disconnecting (pre-login) connection, identified by its negative connID
-// player. This covers both the currently tracked login task and any task left
-// suspended on read() from this connection — so no dangling read()-suspended
-// task can swallow input for a connID later reused by another connection. The
-// task manager is matched by ReadingPlayer, so cancelling by connID (not a
-// single tracked ID) is required for robustness.
-// No permission check — this is a server-internal lifecycle op.
-func (s *Runtime) CancelLoginTasksFor(connID types.ObjID) {
-	// Collect candidates: tasks owned by this connID (login-hook tasks run with
-	// Owner == connID) and any task currently reading from this connID.
-	var victims []*Task
-	for _, t := range s.taskManager.Snapshot() {
-		if t == nil {
-			continue
-		}
-		if t.Owner == connID || t.ReadingPlayerValue() == connID {
-			victims = append(victims, t)
-		}
-	}
-
-	for _, t := range victims {
-		t.SetReadingPlayer(types.ObjNothing)
-		t.TakeOnComplete() // Don't run login completion for a dead connection.
-		t.Kill()
-		s.taskManager.RemoveTask(t.ID)
+// WakeReadersFor resumes every task suspended on read() from a connection that
+// has closed, raising E_INVARG in it. Toast does the same and nothing more:
+// free_task_queue (src/tasks.cc:1001-1014) marks the queue unconnected and wakes
+// its reader, and run_ready_tasks (src/tasks.cc:1656-1670) resumes that reader
+// with E_INVARG. The connection's forked, suspended and running tasks are left
+// alone. A woken reader that calls read() again gets E_INVARG at once, because
+// the connection is no longer registered.
+func (s *Runtime) WakeReadersFor(player types.ObjID) {
+	for s.resumeReadingTask(player, types.NewErr(types.E_INVARG)) {
 	}
 }
 
@@ -400,6 +383,10 @@ func (s *Runtime) CancelLoginTasksFor(connID types.ObjID) {
 // input line, arriving before the ticker re-ran the task, would not be found by
 // FindReadingTask and would spawn a parallel do_login_command.
 func (s *Runtime) ResumeReadingTask(player types.ObjID, line string) bool {
+	return s.resumeReadingTask(player, types.NewStr(line))
+}
+
+func (s *Runtime) resumeReadingTask(player types.ObjID, value types.Value) bool {
 	t := s.taskManager.FindReadingTask(player)
 	if t == nil {
 		return false
@@ -421,7 +408,7 @@ func (s *Runtime) ResumeReadingTask(player types.ObjID, line string) bool {
 	defer scope.Finish()
 	// Resume directly into a claimed state. Publishing TaskQueued here lets the
 	// ticker select this saved VM before this goroutine enters runTask.
-	if !t.IsReadingFrom(player) || !t.ResumeAndClaim(types.NewStr(line)) {
+	if !t.IsReadingFrom(player) || !t.ResumeAndClaim(value) {
 		return false
 	}
 	if _, err := s.runTaskAdmitted(t, scope, true); err != nil {

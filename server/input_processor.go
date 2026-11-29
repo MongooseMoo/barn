@@ -721,13 +721,7 @@ func (p *InputProcessor) processDisconnect(input command.InputEvent) {
 	conn.cancel()
 	p.runtime.Session().ForgetConnectionOptions(conn.ID)
 
-	// Kill EVERY login task tied to this connection — the tracked one and any
-	// task left suspended on read() from this (negative) connID — so no orphan
-	// lingers to swallow input for a future connection that reuses this connID.
-	// The task manager matches reading tasks purely by ReadingPlayer, so a
-	// per-connID sweep (not a single tracked ID) is required for correctness.
 	conn.SetLoginTaskID(0)
-	p.runtime.CancelLoginTasksFor(types.ObjID(-conn.ID))
 
 	// A superseded connection can close after a replacement has already assumed
 	// the same player. Held input belongs to that active player connection, so the
@@ -747,6 +741,14 @@ func (p *InputProcessor) processDisconnect(input command.InputEvent) {
 			player = types.ObjID(-conn.ID)
 		}
 		p.callUserHook(handler, hook, player)
+	}
+
+	// Like Toast, the connection's running, forked and suspended tasks keep
+	// going; only a task reading from it is woken, with E_INVARG, after the
+	// disconnect hook (server.cc:931-944 calls user_disconnected, then
+	// free_shandle -> free_task_queue, tasks.cc:1001-1014).
+	if !wasLoggedIn {
+		p.runtime.WakeReadersFor(types.ObjID(-conn.ID))
 	}
 
 	slog.Info("connection closed", slog.Int64("conn_id", conn.ID))
