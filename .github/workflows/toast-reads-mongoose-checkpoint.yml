@@ -27,11 +27,64 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
+  # Skip the required job when a run of this repository already passed on
+  # this exact tree with the same pins (see .github/actions/tested-tree); a
+  # skipped job reports success. The pins are the fixture's path and SHA-256
+  # (goodput-series.yml) and the Toast commit and options.h checksum
+  # (profiles/toast/mongoose-0ff6fd7-wsl-testdb.json), read the same way the
+  # compare job reads them. The key holds their digest, since an artifact name
+  # cannot contain the fixture path's slashes. A manual dispatch always runs.
+  tested:
+    name: Check for an earlier pass
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || vars.WORKSTATION_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    outputs:
+      hit: ${{ steps.tree.outputs.hit }}
+      pins: ${{ steps.pins.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - id: pins
+        run: |
+          set -euo pipefail
+          pin() { awk -v key="$1:" '$1 == key { print $2 }' .github/workflows/goodput-series.yml; }
+          pins=$(
+            echo "fixture=$(pin FIXTURE)"
+            echo "fixture_sha256=$(pin FIXTURE_SHA256)"
+            python3 -c 'import json; m = json.load(open("profiles/toast/mongoose-0ff6fd7-wsl-testdb.json")); print("toast_ref=" + m["implementation_ref"]); print("toast_options=" + m["config_checksum"])'
+          )
+          echo "$pins"
+          echo "digest=$(printf '%s\n' "$pins" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - id: tree
+        if: github.event_name != 'workflow_dispatch'
+        uses: ./.github/actions/tested-tree
+        with:
+          mode: check
+          name: toast-reads-mongoose-checkpoint
+          extra: ${{ steps.pins.outputs.digest }}
+
+  record:
+    name: Record pass
+    needs: [tested, compare]
+    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || vars.WORKSTATION_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/tested-tree
+        with:
+          mode: record
+          name: toast-reads-mongoose-checkpoint
+          extra: ${{ needs.tested.outputs.pins }}
+
   compare:
     name: Toast loads Barn's Mongoose checkpoint and sees the same world
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: tested
+    if: needs.tested.outputs.hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     # Both runner pools provide a copy of the pinned fixture at the same path.
     runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || vars.WORKSTATION_RUNNER_LABELS || '["ubuntu-latest"]') }}
     timeout-minutes: 90
