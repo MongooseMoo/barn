@@ -320,10 +320,9 @@ const nativeCallFunctionMoveState = "bf_call_function data: fname = move"
 // position (objects.cc do_move). Barn models the same continuation as the
 // hook frame's MoveContinuation, whose Stage is that pc less one. Toast keeps
 // no old location: do_move's oldloc is a local it does not read after
-// exitfunc, as continueMoveLifecycleAfterExit does not. Decentralized is what
-// builtinMove gives a task that has not yet mutated the live store, which a
-// task restored from a checkpoint has not. A move mark with another pc or
-// other state is left for ConvertNativeFrame to refuse.
+// exitfunc, as continueMoveLifecycleAfterExit does not. Decentralized records
+// the pre-accept mode for snapshot compatibility. A move mark with another pc
+// or other state is left for ConvertNativeFrame to refuse.
 //
 // Under call_function("move", ...) Toast records builtin call_function with
 // the same pc, its line naming move, and move's data line inside it

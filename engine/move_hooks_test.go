@@ -3,6 +3,7 @@ package engine
 import (
 	"testing"
 
+	"github.com/MongooseMoo/barn/builtins"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/types"
 )
@@ -17,6 +18,34 @@ func addMoveHookTestVerb(t *testing.T, store *dbstore.Store, object types.ObjID,
 		code,
 	)); errCode != types.E_NONE {
 		t.Fatalf("add %s on #%d: %s", name, object, errCode)
+	}
+}
+
+func TestMoveAcceptCoarseMutationPublishesBeforeEnterfunc(t *testing.T) {
+	store := dbstore.NewStore()
+	addServerVerbTestObject(t, store, 0, dbstore.FlagWizard)
+	addServerVerbTestObject(t, store, 2, dbstore.FlagUser|dbstore.FlagWizard)
+	addServerVerbTestObject(t, store, 10, 0)
+	addServerVerbTestObject(t, store, 11, 0)
+	addMoveHookTestVerb(t, store, 10, "accept",
+		`add_verb(this, {player, "rxd", "added_by_accept"}, {"this", "none", "this"});`,
+		"return 1;",
+	)
+	addMoveHookTestVerb(t, store, 10, "enterfunc", "check_live_move(args[1]);")
+	checkLiveMove := builtins.BuiltinFunc(func(ctx *builtins.Execution, args []types.Value) types.Result {
+		location, code := ctx.Store.DirectTxn().Location(args[0].ID())
+		if code != types.E_NONE {
+			return types.Err(code)
+		}
+		if !ctx.LiveStoreMutated || location != 10 {
+			return types.Err(types.E_RECMOVE)
+		}
+		return types.Ok(types.NewInt(1))
+	})
+	runtime := newTestRuntimeWithBuiltins(t, store, testBuiltinSlot("check_live_move", 1, 1, []int64{int64(types.TYPE_OBJ)}, &checkLiveMove))
+	t.Cleanup(runtime.Stop)
+	if line := runtime.EvalCommandOutput(2, "move(#11, #10); return 1;"); line != "{1, 1}" {
+		t.Fatalf("move with coarse :accept and live read in :enterfunc = %s, want {1, 1}", line)
 	}
 }
 

@@ -8,15 +8,13 @@ import (
 // MoveLifecycleRequest is the persistent data the owning VM needs to run
 // move() lifecycle verbs on its resumable call stack.
 type MoveLifecycleRequest struct {
-	What          types.Value
-	Where         types.Value
-	Position      int64
-	Decentralized bool
+	What     types.Value
+	Where    types.Value
+	Position int64
 }
 
 // builtinMove implements move(what, where[, position]).
 func builtinMove(ctx *Execution, args []types.Value) types.Result {
-	store := ctx.Store
 	session := ctx.Session
 	if session == nil {
 		return types.Err(types.E_INVARG)
@@ -60,31 +58,9 @@ func builtinMove(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	tx := readTxn(ctx)
 	initialLocation, errCode := locationForRead(ctx, whatVal.ID())
 	if errCode != types.E_NONE {
 		return types.Err(errCode)
-	}
-
-	// Decentralize the move ONLY when the task has not already mutated the live store
-	// directly (via a coarse builtin like create/recycle/renumber earlier in the same
-	// task). A decentralized move only STAGES its writes in the transaction; a coarse
-	// builtin reads and mutates the LIVE store, so mixing the two in one task would let
-	// the coarse builtin see stale live state. Pure-move tasks (the hot path) stay
-	// decentralized; mixed tasks fall back to the coarse move so live stays consistent.
-	decentralized := !ctx.LiveStoreMutated
-
-	// Check for recursive move (moving into self or descendant). Through the txn when
-	// decentralized (records read deps so two concurrent moves cannot each create a
-	// cycle); against the live store on the coarse path (which mutates live in place).
-	var recursive bool
-	if decentralized {
-		recursive = tx.HasContentDescendant(whatVal.ID(), whereVal.ID())
-	} else {
-		recursive = store.DirectTxn().HasContentDescendant(whatVal.ID(), whereVal.ID())
-	}
-	if recursive {
-		return types.Err(types.E_RECMOVE)
 	}
 
 	// MOO treats a move within the current location as a no-op/reorder: it
@@ -95,10 +71,9 @@ func builtinMove(ctx *Execution, args []types.Value) types.Result {
 	}
 	if !sameLocation && ctx.PushMoveLifecycle != nil {
 		return ctx.PushMoveLifecycle(MoveLifecycleRequest{
-			What:          whatVal,
-			Where:         whereVal,
-			Position:      position,
-			Decentralized: decentralized,
+			What:     whatVal,
+			Where:    whereVal,
+			Position: position,
 		})
 	}
 
@@ -108,11 +83,14 @@ func builtinMove(ctx *Execution, args []types.Value) types.Result {
 			if result.Error != types.E_VERBNF {
 				return result
 			}
+			if !ctx.IsWizard {
+				return types.Err(types.E_NACC)
+			}
 		} else if !result.Val.Truthy() && !ctx.IsWizard {
 			return types.Err(types.E_NACC)
 		}
 	}
-	oldLocation, errCode := ApplyMoveLifecycle(ctx, whatVal, whereVal, position, decentralized)
+	oldLocation, errCode := ApplyMoveLifecycle(ctx, whatVal, whereVal, position)
 	if errCode != types.E_NONE {
 		return types.Err(errCode)
 	}
@@ -145,7 +123,7 @@ func builtinMove(ctx *Execution, args []types.Value) types.Result {
 
 // ApplyMoveLifecycle captures the source location immediately before the raw
 // move and applies the transactional or coarse topology mutation.
-func ApplyMoveLifecycle(ctx *Execution, what, where types.Value, position int64, decentralized bool) (types.Value, types.ErrorCode) {
+func ApplyMoveLifecycle(ctx *Execution, what, where types.Value, position int64) (types.Value, types.ErrorCode) {
 	oldLocation, errCode := locationForRead(ctx, what.ID())
 	if errCode != types.E_NONE {
 		return types.None, errCode
@@ -156,20 +134,25 @@ func ApplyMoveLifecycle(ctx *Execution, what, where types.Value, position int64,
 	}
 
 	tx := readTxn(ctx)
-	if decentralized {
-		if errCode := tx.MoveObject(what.ID(), where.ID(), position); errCode != types.E_NONE {
+	moveTxn := tx
+	// The accept hook can mutate both containment and the live store. Check for
+	// cycles after it returns, on the same view that will apply the move. The
+	// optimistic check records the relationship reads for commit validation.
+	if ctx.LiveStoreMutated {
+		tx.PrepareLiveMutation()
+		moveTxn = ctx.Store.DirectTxn()
+	}
+	if moveTxn.HasContentDescendant(what.ID(), where.ID()) {
+		return types.None, types.E_RECMOVE
+	}
+	if errCode := moveTxn.MoveObject(what.ID(), where.ID(), position); errCode != types.E_NONE {
+		return types.None, errCode
+	}
+	if ctx.LiveStoreMutated {
+		markLiveStoreMutated(ctx)
+		if errCode := tx.AdoptLiveRelationships(what.ID(), where.ID(), oldLocation); errCode != types.E_NONE {
 			return types.None, errCode
 		}
-		return oldLocationValue, types.E_NONE
-	}
-
-	tx.PrepareLiveMutation()
-	if errCode := ctx.Store.DirectTxn().MoveObject(what.ID(), where.ID(), position); errCode != types.E_NONE {
-		return types.None, errCode
-	}
-	markLiveStoreMutated(ctx)
-	if errCode := tx.AdoptLiveRelationships(what.ID(), where.ID(), oldLocation); errCode != types.E_NONE {
-		return types.None, errCode
 	}
 	return oldLocationValue, types.E_NONE
 }

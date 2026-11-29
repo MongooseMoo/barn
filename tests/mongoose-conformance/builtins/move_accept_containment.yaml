@@ -1,0 +1,22 @@
+name: move_accept_containment
+description: Move checks acceptance and containment after the destination hook runs.
+requires:
+  builtins: [create, recycle, move, add_verb, set_verb_code]
+tests:
+  - name: move_accept_cannot_create_containment_cycle
+    permission: wizard
+    setup:
+      code: |
+        thing = create($nothing);
+        dest = create($nothing);
+        add_verb(dest, {player, "rxd", "accept"}, {"this", "none", "this"});
+        set_verb_code(dest, "accept", {"move(this, args[1]);", "return 1;"});
+    statement: |
+      result = `move(thing, dest) ! E_RECMOVE';
+      return {result == E_RECMOVE, thing.location == $nothing, dest.location == thing};
+    expect:
+      value: [1, 1, 1]
+    teardown:
+      code: |
+        recycle(dest);
+        recycle(thing);
