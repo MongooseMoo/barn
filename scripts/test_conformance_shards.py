@@ -61,6 +61,12 @@ class ShardTests(unittest.TestCase):
     def test_units_are_dealt_in_path_order(self):
         self.assertEqual(shard_files(self.docs, 2, 3), ["server/01.yaml", "server/04.yaml", "server/07.yaml"])
 
+    def test_server_quota_suite_has_a_separate_session(self):
+        docs = {**self.docs, "server/limits.yaml": {"teardown": {"code": "load_server_options();"}}}
+        shards = [shard_files(docs, k, 4) for k in (1, 2, 3, 4)]
+        self.assertEqual(shards[:3], [shard_files(self.docs, k, 3) for k in (1, 2, 3)])
+        self.assertEqual(shards[3], ["server/limits.yaml"])
+
     def test_each_top_directory_is_dealt_from_the_first_shard(self):
         # Every directory spreads evenly, so the slow server/ and audit/ files
         # are not left to wherever the previous directory's count ended.

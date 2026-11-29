@@ -16,6 +16,8 @@ Files are dealt to shards in path order, one unit at a time. A unit is a set of
 files joined by a capability name (`provides`/`assumes`): the suite's capability
 manager is per session, and a consumer whose provider is in another shard is
 skipped as "has no provider", which --fail-on-unexpected-skip accepts.
+The server quota suite runs in its own managed session because the pinned
+harness does not run its teardown before moving to the next suite.
 """
 
 import argparse
@@ -26,6 +28,7 @@ import xml.etree.ElementTree as ET
 
 ADMISSION = "test_capability_admission"
 CONFORMANCE_MODULE = "test_conformance"
+SERVER_QUOTA_SUITE = "server/limits.yaml"
 
 
 def capability_names(doc):
@@ -76,6 +79,13 @@ def shard_files(docs, shard, count):
     """
     if not 1 <= shard <= count:
         raise ValueError(f"shard {shard} is not between 1 and {count}")
+    if SERVER_QUOTA_SUITE in docs:
+        if count < 2:
+            raise ValueError("the server quota suite needs its own shard")
+        if shard == count:
+            return [SERVER_QUOTA_SUITE]
+        docs = {path: doc for path, doc in docs.items() if path != SERVER_QUOTA_SUITE}
+        count -= 1
     dealt = defaultdict(int)
     files = []
     for unit in units(docs):

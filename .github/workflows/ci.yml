@@ -162,8 +162,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
-        of: [3]
+        shard: [1, 2, 3, 4]
+        of: [4]
     env:
       SHARD: ${{ matrix.shard }}
       SHARDS: ${{ matrix.of }}
@@ -221,10 +221,10 @@ jobs:
           mapfile -t selection < conformance-shard-args.txt
           bash scripts/run-packaged-conformance.sh "barn-ci:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${GITHUB_SHA}:barn-linux-testdb-outbound-on" "${selection[@]}"
 
-      # The last shard has the least suite time (3 shards dealt per directory:
-      # 198, 167 and 134 s of case time on 2026-11-29), so it also runs these.
+      # Shard 3 is the shortest of the path-balanced shards. Shard 4 runs
+      # only the quota suite so its server options cannot leak to other tests.
       - name: Repeat issue 423 under CPU load
-        if: matrix.shard == matrix.of
+        if: matrix.shard == 3
         timeout-minutes: 10
         run: |
           set -euo pipefail
@@ -252,7 +252,7 @@ jobs:
           done
 
       - name: Run local conformance regressions
-        if: matrix.shard == matrix.of
+        if: matrix.shard == 3
         run: |
           mkdir -p .tmp/conformance/db
           cp -R moo-conformance-tests/src/moo_conformance/_db/. .tmp/conformance/db/
