@@ -33,6 +33,7 @@ const (
 // Writer handles serialization of MOO databases to v17 format
 type Writer struct {
 	w              *bufio.Writer
+	numBuf         [128]byte
 	snapshot       store.Snapshot
 	waifIndex      map[types.WaifIdentity]int
 	waifIdentities []types.WaifIdentity
@@ -54,7 +55,6 @@ func NewWriter(w io.Writer, snapshot store.Snapshot) *Writer {
 	return &Writer{
 		w:          bufio.NewWriter(w),
 		snapshot:   snapshot,
-		waifIndex:  make(map[types.WaifIdentity]int),
 		nextWaifID: 0,
 	}
 }
@@ -138,7 +138,7 @@ func (w *Writer) writeInt(i int) error {
 
 // writeInt64 writes an int64 followed by newline
 func (w *Writer) writeInt64(i int64) error {
-	buf := strconv.AppendInt(w.w.AvailableBuffer(), i, 10)
+	buf := strconv.AppendInt(w.numBuf[:0], i, 10)
 	buf = append(buf, '\n')
 	_, err := w.w.Write(buf)
 	return err
@@ -147,7 +147,7 @@ func (w *Writer) writeInt64(i int64) error {
 // writeIntLine writes prefix, n in decimal, and suffix as one line, such as
 // "# 12 recycled" or "#12:3".
 func (w *Writer) writeIntLine(prefix string, n int64, suffix string) error {
-	buf := append(w.w.AvailableBuffer(), prefix...)
+	buf := append(w.numBuf[:0], prefix...)
 	buf = strconv.AppendInt(buf, n, 10)
 	buf = append(buf, suffix...)
 	buf = append(buf, '\n')
@@ -161,7 +161,7 @@ func (w *Writer) writeFloat(f float64) error {
 	if math.IsNaN(f) || math.IsInf(f, 0) {
 		return fmt.Errorf("non-finite checkpoint float %g", f)
 	}
-	buf := strconv.AppendFloat(w.w.AvailableBuffer(), f, 'g', 19, 64)
+	buf := strconv.AppendFloat(w.numBuf[:0], f, 'g', 19, 64)
 	buf = append(buf, '\n')
 	_, err := w.w.Write(buf)
 	return err
@@ -379,6 +379,9 @@ func (w *Writer) writeWaif(waif types.Value, depth int) error {
 	// Register BEFORE writing properties: a waif can reference itself (or a
 	// cycle of waifs) through its own property values, mirroring the reader's
 	// register-then-read order.
+	if w.waifIndex == nil {
+		w.waifIndex = make(map[types.WaifIdentity]int)
+	}
 	w.waifIndex[identity] = idx
 	w.waifIdentities = append(w.waifIdentities, identity)
 

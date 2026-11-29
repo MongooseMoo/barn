@@ -303,13 +303,12 @@ func TestConflictCensusCountsHotRenewalsPerKey(t *testing.T) {
 func TestRenewedThenLostCountsOnlyPropertySlots(t *testing.T) {
 	s := NewStore()
 	tx := &StoreTxn{
-		store:         s,
-		conflictLabel: ConflictLabel{Obj: types.ObjNothing},
-		diag:          &txnConflictDiag{definer: types.ObjNothing, renewed: map[propertyReadKey]struct{}{{objID: 1, name: "foo"}: {}}},
-		conflicts: []ReadConflict{
+		store: s,
+		diag:  &txnConflictDiag{definer: types.ObjNothing, renewed: map[propertyReadKey]struct{}{{objID: 1, name: "foo"}: {}}},
+		meta: &txnMeta{conflictLabel: ConflictLabel{Obj: types.ObjNothing}, conflicts: []ReadConflict{
 			{Kind: ConflictVerb, ObjID: 1, Name: "foo"},
 			{Kind: ConflictProperty, ObjID: 1, Name: "foo"},
-		},
+		}},
 	}
 	tx.lostValidation()
 	c := s.ConflictCensus()

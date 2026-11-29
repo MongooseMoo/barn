@@ -19,12 +19,15 @@ import (
 	"github.com/MongooseMoo/barn/vm"
 )
 
-func foregroundTaskLimits(session *builtins.Session) (int64, float64) {
-	return session.GetTaskLimits(false)
+// foregroundTaskLimits and backgroundTaskLimits read the limits committed in
+// store's $server_options at the moment a task starts or resumes (see
+// builtins.TaskLimits). A nil store reads the defaults.
+func foregroundTaskLimits(store *dbstore.Store) (int64, float64) {
+	return builtins.TaskLimits(store.DirectTxn(), false)
 }
 
-func backgroundTaskLimits(session *builtins.Session) (int64, float64) {
-	return session.GetTaskLimits(true)
+func backgroundTaskLimits(store *dbstore.Store) (int64, float64) {
+	return builtins.TaskLimits(store.DirectTxn(), true)
 }
 
 func configureVMStackLimit(machine *vm.VM, session *builtins.Session) {
@@ -59,7 +62,7 @@ func (s *Runtime) queueTask(t *Task, withRow bool) int64 {
 // CreateForegroundTask creates a foreground task (user command)
 func (s *Runtime) CreateForegroundTask(player types.ObjID, program *bytecode.Program) int64 {
 	taskID := s.newTaskID()
-	ticks, seconds := foregroundTaskLimits(s.session)
+	ticks, seconds := foregroundTaskLimits(s.store)
 	t := NewTaskFull(taskID, player, program, ticks, seconds)
 	s.populateContextDependencies(t.Context)
 	t.StartTime = time.Now()
@@ -125,7 +128,7 @@ func (s *Runtime) runServerVerbTask(objID types.ObjID, verbName string, args []t
 	}
 
 	taskID := s.newTaskID()
-	ticks, seconds := foregroundTaskLimits(s.session)
+	ticks, seconds := foregroundTaskLimits(s.store)
 	t := NewTaskFull(taskID, player, program, ticks, seconds)
 	s.populateContextDependencies(t.Context)
 	t.StartTime = time.Now()
@@ -193,7 +196,7 @@ func (s *Runtime) CreateLoginHookTask(objID types.ObjID, verbName string, args [
 	}
 
 	taskID := s.newTaskID()
-	ticks, seconds := foregroundTaskLimits(s.session)
+	ticks, seconds := foregroundTaskLimits(s.store)
 	t := NewTaskFull(taskID, player, program, ticks, seconds)
 	s.populateContextDependencies(t.Context)
 	t.StartTime = time.Now()
@@ -239,7 +242,7 @@ func (s *Runtime) CreateLoginHookTask(objID types.ObjID, verbName string, args [
 // CreateBackgroundTask creates a background task (fork)
 func (s *Runtime) CreateBackgroundTask(player types.ObjID, program *bytecode.Program, delay time.Duration) int64 {
 	taskID := s.newTaskID()
-	ticks, seconds := backgroundTaskLimits(s.session)
+	ticks, seconds := backgroundTaskLimits(s.store)
 	t := NewTaskFull(taskID, player, program, ticks, seconds)
 	s.populateContextDependencies(t.Context)
 	t.StartTime = time.Now().Add(delay)
@@ -272,7 +275,7 @@ func (s *Runtime) CreateForkedTask(parent *task.State, forkInfo *types.ForkInfo)
 		firstLine = line
 	}
 
-	ticks, seconds := backgroundTaskLimits(s.session)
+	ticks, seconds := backgroundTaskLimits(s.store)
 	t := NewTaskFull(taskID, forkInfo.Player, nil, ticks, seconds)
 	s.populateContextDependencies(t.Context)
 	t.SetVM(vm.NewForkVM(s.store, s.session, taskID, forkInfo, forkProg, ticks))

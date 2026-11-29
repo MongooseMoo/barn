@@ -114,8 +114,9 @@ func TestPoolReviewFileConcurrentOwnership(t *testing.T) {
 				if _, err := file.WriteAt(data, 0); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := file.Seek(0, 0); err != nil {
-					t.Fatal(err)
+				// Rewind through the stream, which also clears its end of file.
+				if r := builtinFileSeek(ctx, []types.Value{types.NewInt(1), types.NewInt(0), types.NewStr("SEEK_SET")}); !r.IsNormal() {
+					t.Fatal(r)
 				}
 				want := strings.Repeat(letter+"~", count)
 				if h.binary {

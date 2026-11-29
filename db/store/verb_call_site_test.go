@@ -78,7 +78,7 @@ type txnResolutionState struct {
 // resolutionState captures tx's state. Verb ids are numbered process-wide, so
 // they are taken relative to idBase, the counter before the world was built.
 func resolutionState(tx *StoreTxn, idBase uint64) txnResolutionState {
-	seen := slices.Sorted(maps.Values(tx.verbMemoSeen))
+	seen := slices.Sorted(maps.Values(tx.ensureMeta().verbMemoSeen))
 	reads := snapshotReadSet(tx)
 	reads.verbReads = make(map[verbKey]uint64, len(tx.verbReads))
 	for key, version := range tx.verbReads {
@@ -99,7 +99,7 @@ func resolutionState(tx *StoreTxn, idBase uint64) txnResolutionState {
 		scalarReads:      maps.Clone(tx.scalarReads),
 		usedVerbMemo:     tx.usedVerbMemo,
 		verbMemoDisabled: tx.verbMemoDisabled,
-		verbMemoHits:     slices.Clone(tx.verbMemoHits),
+		verbMemoHits:     slices.Clone(tx.ensureMeta().verbMemoHits),
 		verbMemoSeen:     seen,
 		records:          records,
 	}

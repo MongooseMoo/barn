@@ -40,8 +40,8 @@ func TestExternalReadValidation(t *testing.T) {
 				t.Fatalf("commit = %v (validation failed %v), want %v", ec, tx.ValidationFailed(), tc.want)
 			}
 			if tc.want != types.E_NONE {
-				if len(tx.conflicts) != 1 || tx.conflicts[0].Kind != ConflictExternal {
-					t.Fatalf("conflicts = %+v, want one external conflict", tx.conflicts)
+				if len(tx.ensureMeta().conflicts) != 1 || tx.ensureMeta().conflicts[0].Kind != ConflictExternal {
+					t.Fatalf("conflicts = %+v, want one external conflict", tx.ensureMeta().conflicts)
 				}
 			} else if tx.HasWrites() {
 				t.Fatal("a committed transaction still reports work to commit")

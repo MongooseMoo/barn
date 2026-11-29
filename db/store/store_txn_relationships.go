@@ -83,10 +83,11 @@ func (tx *StoreTxn) SetObjectLocationRaw(objID types.ObjID, location types.ObjID
 	}
 	tx.markObjectRelationshipRead(objID, obj)
 	obj.location = location
-	write := tx.relationshipWrites[objID]
+	st := tx.ensureStage()
+	write := st.relationshipWrites[objID]
 	write.locationSet = true
 	write.location = location
-	lazySet(&tx.relationshipWrites, objID, write)
+	lazySet(&st.relationshipWrites, objID, write)
 	return types.E_NONE
 }
 
@@ -95,15 +96,17 @@ func (tx *StoreTxn) SetObjectLocationRaw(objID types.ObjID, location types.ObjID
 // add/remove commutes with any other, so two moves touching the same room must not
 // conflict. The caller updates the cached image (read-your-writes) via mutableObject.
 func (tx *StoreTxn) stageContentsDelta(objID types.ObjID, d contentsDelta) {
-	write := tx.relationshipWrites[objID]
+	st := tx.ensureStage()
+	write := st.relationshipWrites[objID]
 	write.contentsDeltas = append(write.contentsDeltas, d)
-	lazySet(&tx.relationshipWrites, objID, write)
+	lazySet(&st.relationshipWrites, objID, write)
 }
 
 func (tx *StoreTxn) stageChildrenDelta(objID types.ObjID, d contentsDelta) {
-	write := tx.relationshipWrites[objID]
+	st := tx.ensureStage()
+	write := st.relationshipWrites[objID]
 	write.childrenDeltas = append(write.childrenDeltas, d)
-	lazySet(&tx.relationshipWrites, objID, write)
+	lazySet(&st.relationshipWrites, objID, write)
 }
 
 // MoveObject stages moving `what` into `where` at `position` through the txn's
@@ -149,12 +152,13 @@ func (tx *StoreTxn) MoveObject(whatID, whereID types.ObjID, position int64) type
 		{types.NewStr("source"), types.NewObj(oldLocID)},
 	})
 	m.lastMove = lastMove
-	locWrite := tx.relationshipWrites[whatID]
+	st := tx.ensureStage()
+	locWrite := st.relationshipWrites[whatID]
 	locWrite.locationSet = true
 	locWrite.location = whereID
 	locWrite.lastMoveSet = true
 	locWrite.lastMove = lastMove
-	lazySet(&tx.relationshipWrites, whatID, locWrite)
+	lazySet(&st.relationshipWrites, whatID, locWrite)
 
 	// Insert `what` into the new location's contents at the MOO position (commutative
 	// delta; no room read).

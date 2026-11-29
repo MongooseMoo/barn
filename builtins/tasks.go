@@ -539,11 +539,13 @@ func builtinYin(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	if len(args) >= 1 {
-		// Toast validates against the live fg_ticks/fg_seconds, so a reload
-		// earlier in this task counts even before the task commits.
-		fgTicks, fgSeconds := ctx.Session.TaskLimitsFor(ctx.Context, false)
+		// Toast validates against $server_options.fg_ticks/fg_seconds read
+		// live and unclamped (execute.cc:3766), so this task's own uncommitted
+		// writes count.
+		fgTicks := int64(serverIntOption(ctx, "fg_ticks", defaultFgTicks))
+		fgSeconds := int64(serverIntOption(ctx, "fg_seconds", defaultFgSeconds))
 		if seconds < 0 || minTicks <= 0 || minSeconds <= 0 ||
-			minTicks >= fgTicks || float64(minSeconds) >= fgSeconds {
+			minTicks >= fgTicks || minSeconds >= fgSeconds {
 			return types.Err(types.E_INVARG)
 		}
 	}

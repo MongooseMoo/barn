@@ -27,8 +27,8 @@ sorted = sort({3, 1, 2});
 	}
 	s.CreateForegroundTask(0, prog)
 
-	fgTicks, _ := foregroundTaskLimits(s.session)
-	bgTicks, _ := backgroundTaskLimits(s.session)
+	fgTicks, _ := foregroundTaskLimits(s.store)
+	bgTicks, _ := backgroundTaskLimits(s.store)
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		if s.ProcessReadyTasks() == 0 {

@@ -85,7 +85,7 @@ func TestIndefiniteSuspendNotAutoWokenThenResumeRuns(t *testing.T) {
 	t.Cleanup(s.Stop)
 	mgr := s.taskManager
 
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	program, diagnostics := s.registry.Compiler().CompileMOO([]string{"suspend(); return 42;"})
 	if len(diagnostics) > 0 {
 		t.Fatalf("compile: %v", diagnostics)

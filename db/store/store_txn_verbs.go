@@ -47,9 +47,10 @@ func (tx *StoreTxn) DeleteResolvedVerb(resolved ResolvedVerb) types.ErrorCode {
 		return types.E_VERBNF
 	}
 	target := obj.verbList[resolved.index]
-	delete(tx.verbWrites, verbKey{objID: resolved.objID, id: target.id})
+	st := tx.ensureStage()
+	delete(st.verbWrites, verbKey{objID: resolved.objID, id: target.id})
 	deleteVerbAtIndex(obj, resolved.index)
-	tx.verbDeletes = append(tx.verbDeletes, verbDelete{objID: resolved.objID, index: resolved.index})
+	st.verbDeletes = append(st.verbDeletes, verbDelete{objID: resolved.objID, index: resolved.index})
 	obj.verbVersion++ // private generation: invalidates resolved handles minted before this staged delete
 	return types.E_NONE
 }
@@ -145,7 +146,7 @@ func (tx *StoreTxn) stageVerbCode(objID types.ObjID, obj *Object, index int, lin
 	// coverage at once, for the writing task's own activations too.
 	verb.install.MarkReplaced()
 	verb.setCodeCopy(lines)
-	lazySet(&tx.verbWrites, verbKey{objID: objID, id: verb.id}, verbWrite{
+	lazySet(&tx.ensureStage().verbWrites, verbKey{objID: objID, id: verb.id}, verbWrite{
 		code:    append([]string(nil), lines...),
 		install: verb.install,
 	})
@@ -225,13 +226,15 @@ func pushVerbParents(stack, parents []types.ObjID) []types.ObjID {
 // resolved verb (nil when not found), its definer, and the ordered record of
 // visits the memo needs to reproduce the same read set.
 func (tx *StoreTxn) walkVerb(objID types.ObjID, verbName string, requireExecute bool) (*Verb, types.ObjID, []verbWalkStep) {
-	sc := &tx.verbWalk
-	switch {
-	case tx.direct:
+	var sc *verbScratch
+	if tx.direct {
 		sc = directVerbScratch.Get().(*verbScratch)
 		defer directVerbScratch.Put(sc)
-	case sc.inUse:
-		sc = &verbScratch{}
+	} else {
+		sc = &tx.walkScratch().verb
+		if sc.inUse {
+			sc = &verbScratch{}
+		}
 	}
 	sc.inUse = true
 	sc.visited.reset()
@@ -389,13 +392,15 @@ func (tx *StoreTxn) FindParentVerb(verbLoc types.ObjID, verbName string) (VerbVi
 
 	// Reusable walk scratch (see store_resolve_cache.go): pass() dispatch is hot
 	// enough to reuse the stack and visited set across calls.
-	sc := &tx.parentWalk
-	switch {
-	case tx.direct:
+	var sc *plainScratch
+	if tx.direct {
 		sc = directPlainScratch.Get().(*plainScratch)
 		defer directPlainScratch.Put(sc)
-	case sc.inUse:
-		sc = &plainScratch{}
+	} else {
+		sc = &tx.walkScratch().parent
+		if sc.inUse {
+			sc = &plainScratch{}
+		}
 	}
 	sc.inUse = true
 	sc.visited.reset()

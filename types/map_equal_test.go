@@ -227,7 +227,7 @@ func TestMapEqualDoesNotBuildLookupTree(t *testing.T) {
 	for _, c := range mapEqualCases() {
 		left, right := c.left(), c.right()
 		left.Equal(right)
-		if left.goMap().root != nil || right.goMap().root != nil {
+		if left.mapHasToastRoot() || right.mapHasToastRoot() {
 			t.Fatalf("%s: == built a lookup tree", c.name)
 		}
 		if allocs := testing.AllocsPerRun(10, func() { left.Equal(right) }); allocs != 0 {

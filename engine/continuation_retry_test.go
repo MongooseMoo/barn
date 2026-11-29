@@ -52,7 +52,7 @@ func TestThreadedContinuationRetriesOnlyUnpublishedSlice(t *testing.T) {
 			if tc.name == "read" {
 				configureTestHost(s.session, func(host *builtins.Host) { host.ConnManager = newBenchConnManager([]types.ObjID{0}) })
 			}
-			ticks, seconds := foregroundTaskLimits(s.session)
+			ticks, seconds := foregroundTaskLimits(s.store)
 			if tc.setup != "" {
 				setup := NewTaskFull(8100, 0, compileTestProgram(t, s.registry, tc.setup+" return 1;"), ticks, seconds)
 				setup.Context.IsWizard = true
@@ -116,7 +116,7 @@ func TestContinuationRetriesDiscardEffectsAndTaskLocalChanges(t *testing.T) {
 	})
 	rt := newTestRuntimeWithBuiltins(t, store, testBuiltinSlot("conflict", 0, 0, nil, &conflict))
 	defer rt.Stop()
-	ticks, seconds := foregroundTaskLimits(rt.session)
+	ticks, seconds := foregroundTaskLimits(rt.store)
 	queued := NewTaskFull(8110, 0, compileTestProgram(t, rt.registry, `set_task_local(7); suspend(0); old = task_local(); set_task_local(old + 1); before = #0.v; conflict(); #0.v = before + 1; return task_local();`), ticks, seconds)
 	queued.Context.IsWizard = true
 	queued.SetOnComplete(func(types.Result) { completions++ })
@@ -149,7 +149,7 @@ func TestContinuationRetryPreservesErrorWakeMode(t *testing.T) {
 			if !errorAsValue {
 				code = `try suspend(0); except (E_TYPE) before = #0.v; conflict(); #0.v = before + 1; return E_TYPE; endtry`
 			}
-			ticks, seconds := foregroundTaskLimits(s.session)
+			ticks, seconds := foregroundTaskLimits(s.store)
 			queued := NewTaskFull(8102, 0, compileTestProgram(t, s.registry, code), ticks, seconds)
 			queued.Context.IsWizard = true
 			if err := s.runTask(queued); err != nil {
@@ -180,7 +180,7 @@ func TestResumedContinuationsJoinConcurrentBatch(t *testing.T) {
 	s := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, 2, testBuiltinSlot("barrier", 0, 0, nil, &barrier))
 	defer s.Stop()
 	defer releaseOnce()
-	ticks, seconds := foregroundTaskLimits(s.session)
+	ticks, seconds := foregroundTaskLimits(s.store)
 	for _, owner := range []types.ObjID{11, 12} {
 		queued := NewTaskFull(int64(owner), owner, compileTestProgram(t, s.registry, `suspend(0); barrier(); return 1;`), ticks, seconds)
 		queued.Context.IsWizard = true

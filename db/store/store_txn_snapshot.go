@@ -14,25 +14,30 @@ import (
 func (tx *StoreTxn) object(objID types.ObjID) *Object {
 	if tx.direct {
 		tx.store.mu.RLock()
-		defer tx.store.mu.RUnlock()
-		return tx.objectLocked(objID)
+		obj := tx.objectLocked(objID)
+		tx.store.mu.RUnlock()
+		return obj
 	}
 	if obj, ok := tx.objects[objID]; ok {
 		return obj
 	}
 	if tx.store == nil {
-		tx.objects[objID] = nil
+		lazySet(&tx.objects, objID, nil)
 		return nil
 	}
 
 	// A writeNow writer's caller already holds store.mu.Lock.
 	if !tx.locked {
-		tx.store.mu.RLock()
-		defer tx.store.mu.RUnlock()
+		shard := ptrShard(tx)
+		tx.store.mu.RLockShard(shard)
+		obj := tx.objectLocked(objID)
+		tx.store.mu.RUnlockShard(shard)
+		lazySet(&tx.objects, objID, obj)
+		return obj
 	}
 
 	obj := tx.objectLocked(objID)
-	tx.objects[objID] = obj
+	lazySet(&tx.objects, objID, obj)
 	return obj
 }
 
@@ -100,7 +105,7 @@ func (tx *StoreTxn) privatizeCached(objID types.ObjID, base *Object) *Object {
 	tx.invalidateResolveCaches()
 	clone := new(Object)
 	*clone = *base
-	tx.objects[objID] = clone
+	lazySet(&tx.objects, objID, clone)
 	lazySet(&tx.owned, objID, facetObject)
 	return clone
 }
@@ -207,12 +212,14 @@ func (tx *StoreTxn) markPropertyReadKey(objID types.ObjID, key string, prop Prop
 		return
 	}
 	wkey := propertyWriteKey{objID: objID, name: key}
-	if _, staged := tx.propertyDefines[wkey]; staged {
-		return
-	}
-	// A slot this txn renamed has no slot of that name in the published image.
-	if _, staged := tx.propertyRenames[wkey]; staged {
-		return
+	if st := tx.staged; st != nil {
+		if _, staged := st.propertyDefines[wkey]; staged {
+			return
+		}
+		// A slot this txn renamed has no slot of that name in the published image.
+		if _, staged := st.propertyRenames[wkey]; staged {
+			return
+		}
 	}
 	rkey := propertyReadKey{objID: objID, name: key}
 	if _, staged := tx.propertyWrites[wkey]; staged {
@@ -229,12 +236,14 @@ func (tx *StoreTxn) markPropertyReadKey(objID types.ObjID, key string, prop Prop
 	}
 	if tx.trackNewReads {
 		if _, seen := tx.propertyReads[rkey]; !seen {
-			tx.newReads = append(tx.newReads, rkey)
+			m := tx.ensureMeta()
+			m.newReads = append(m.newReads, rkey)
 		}
 	}
 	if tx.sampleReadClocks {
 		if _, seen := tx.propertyReads[rkey]; !seen {
-			lazySet(&tx.readClocks, rkey, tx.store.clock.Load())
+			m := tx.ensureMeta()
+			lazySet(&m.readClocks, rkey, tx.store.clock.Load())
 			if tx.diag != nil {
 				tx.diag.noteRead(rkey, &prop)
 			}
@@ -265,8 +274,10 @@ func (tx *StoreTxn) markVerbRead(objID types.ObjID, verb *Verb) {
 		return
 	}
 	key := verbKey{objID: objID, id: verb.id}
-	if _, staged := tx.verbWrites[key]; staged {
-		return
+	if tx.staged != nil {
+		if _, staged := tx.staged.verbWrites[key]; staged {
+			return
+		}
 	}
 	lazySet(&tx.verbReads, key, verb.version)
 }

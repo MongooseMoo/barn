@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/MongooseMoo/barn/config"
@@ -513,12 +512,13 @@ func parseHTTPHeaders(data []byte, start int) httpHeaderParseResult {
 			return httpHeaderParseResult{bodyStart: pos, state: httpHeadersInvalid}
 		}
 
-		name := string(line[:colon])
+		rawName := string(line[:colon])
+		name := EncodeRawToBinary(line[:colon])
 		value := EncodeRawToBinary(trimHTTPLeadingWhitespace(line[colon+1:]))
 		headers = append(headers, [2]types.Value{types.NewStr(name), types.NewStr(value)})
 		lastHeader = len(headers) - 1
 
-		switch strings.ToLower(name) {
+		switch strings.ToLower(rawName) {
 		case "content-length":
 			n, err := strconv.Atoi(strings.TrimSpace(value))
 			if err == nil && n >= 0 {
@@ -609,12 +609,9 @@ func parseHTTPRequest(data []byte) (types.Value, int, bool) {
 	}
 
 	pairs := [][2]types.Value{
-		{types.NewStr("method"), types.NewStr(string(parts[0]))},
-		{types.NewStr("uri"), types.NewStr(string(parts[1]))},
+		{types.NewStr("method"), types.NewStr(EncodeRawToBinary(parts[0]))},
+		{types.NewStr("uri"), types.NewStr(EncodeRawToBinary(parts[1]))},
 		{types.NewStr("headers"), types.NewMap(header.headers)},
-	}
-	if len(parts) == 3 {
-		pairs = append(pairs, [2]types.Value{types.NewStr("version"), types.NewStr(string(parts[2]))})
 	}
 	consumed := header.bodyStart
 	if header.chunked {
@@ -669,16 +666,9 @@ func parseHTTPResponse(data []byte) (types.Value, int, bool) {
 	}
 
 	pairs := [][2]types.Value{
-		{types.NewStr("version"), types.NewStr(string(parts[0]))},
 		{types.NewStr("status"), types.NewInt(int64(status))},
 		{types.NewStr("headers"), types.NewMap(header.headers)},
 	}
-	if len(parts) >= 3 {
-		afterVersion := bytes.TrimLeftFunc(line[len(parts[0]):], unicode.IsSpace)
-		reason := bytes.TrimLeftFunc(afterVersion[len(statusToken):], unicode.IsSpace)
-		pairs = append(pairs, [2]types.Value{types.NewStr("reason"), types.NewStr(string(reason))})
-	}
-
 	consumed := header.bodyStart
 	if header.chunked {
 		body, next, framingError := parseHTTPChunkedBody(data, header.bodyStart)

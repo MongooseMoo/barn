@@ -111,7 +111,7 @@ func BenchmarkRenewAtStaleHotReadNotHot(b *testing.B) {
 			b.RunParallel(func(pb *testing.PB) {
 				tx := s.BeginSnapshot(0)
 				defer tx.Release()
-				tx.newReads = append(tx.newReads[:0], key)
+				tx.ensureMeta().newReads = append(tx.ensureMeta().newReads[:0], key)
 				for pb.Next() {
 					if tx.renewAtStaleHotRead() != nil {
 						b.Error("renewed")

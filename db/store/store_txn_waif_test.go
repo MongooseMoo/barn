@@ -112,7 +112,7 @@ func TestWaifMixedPreflightFailurePublishesNeitherKind(t *testing.T) {
 	if ec := tx.SetWaifProperty(w, "n", types.NewInt(1)); ec != types.E_NONE {
 		t.Fatal(ec)
 	}
-	lazySet(&tx.scalarWrites, 99, objectScalarWrite{nameSet: true, name: "missing"})
+	lazySet(&tx.ensureStage().scalarWrites, 99, objectScalarWrite{nameSet: true, name: "missing"})
 	if ec := tx.Commit(); ec != types.E_INVIND {
 		t.Fatalf("commit = %v", ec)
 	}
@@ -338,7 +338,7 @@ func TestWaifPublicationDoesNotMissLastReaderRelease(t *testing.T) {
 		return blockedIn("(*StoreTxn).release(")
 	})
 	s.readers.shards[0].mu.Lock()
-	remainingReaders := s.readers.shards[0].counts[readerTS]
+	remainingReaders := s.readers.shards[0].countLocked(readerTS)
 	s.readers.shards[0].mu.Unlock()
 	if remainingReaders != 0 || !reader.released.Load() {
 		t.Fatal("reader did not deregister while the publisher's floor was stale")

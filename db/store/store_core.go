@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 )
 
 // objectSlot is the per-id storage cell in Store.dir. The published image
@@ -27,21 +28,143 @@ type objectSlot struct {
 }
 
 // readTSShardCount shards the live-readTS registry. Sized to scatter a typical
-// worker fleet (GOMAXPROCS) so register/deregister rarely collide, while keeping
-// historyFloor()'s per-commit cross-shard scan cheap.
-const readTSShardCount = 16
+// worker fleet (up to 32+ threads) so register/deregister rarely collide, while
+// keeping historyFloor()'s per-commit cross-shard scan cheap.
+const readTSShardCount = 64
 
-// readTSShard is one shard of the live-readTS multiset. The pad spaces shards 56
-// bytes apart, less than a 64-byte line, so neighbours can still share one.
-// BenchmarkReadTSRegistryParallel measured 56 bytes as fast as a full 64, and
-// the unpadded 24 bytes 16-20% slower at 4-16 workers.
+// rwLockShardCount shards reader-heavy store RWMutexes so concurrent shared
+// acquisitions (BeginSnapshot, snapshot object misses, commits) do not bounce
+// one shared reader-count cache line across every core.
+const rwLockShardCount = 32
+
+type paddedRWMutex struct {
+	mu sync.RWMutex
+	_  [64 - unsafe.Sizeof(sync.RWMutex{})]byte
+}
+
+// shardedRWMutex is a distributed reader-writer lock: shared callers lock one
+// cache-line-padded shard; exclusive callers acquire every shard in ascending
+// order and release in reverse order, preserving exact mutual exclusion without
+// shared-cache-line contention across parallel readers.
+type shardedRWMutex struct {
+	shards [rwLockShardCount]paddedRWMutex
+}
+
+func (m *shardedRWMutex) RLock()                 { m.shards[0].mu.RLock() }
+func (m *shardedRWMutex) RUnlock()               { m.shards[0].mu.RUnlock() }
+func (m *shardedRWMutex) RLockShard(s uintptr)   { m.shards[s&(rwLockShardCount-1)].mu.RLock() }
+func (m *shardedRWMutex) RUnlockShard(s uintptr) { m.shards[s&(rwLockShardCount-1)].mu.RUnlock() }
+
+func (m *shardedRWMutex) Lock() {
+	for i := range m.shards {
+		m.shards[i].mu.Lock()
+	}
+}
+
+func (m *shardedRWMutex) Unlock() {
+	for i := len(m.shards) - 1; i >= 0; i-- {
+		m.shards[i].mu.Unlock()
+	}
+}
+
+// ptrShard maps a StoreTxn pointer to a lock shard using its 8KB-span address,
+// which Go's per-P mcache naturally separates across cores without a shared
+// atomic counter.
+func ptrShard(tx *StoreTxn) uintptr {
+	p := uintptr(unsafe.Pointer(tx))
+	return (p >> 13) ^ (p >> 18)
+}
+
+// readTSShard is one cache-line-padded shard of the live-readTS multiset.
+// The common case of zero or one distinct timestamp in a shard lives inline in
+// (fastTS, fastCount) without touching the overflow map; fastTS is never
+// simultaneously present in counts while fastCount > 0.
 type readTSShard struct {
 	mu     sync.Mutex
 	counts map[uint64]int
-	// oldest is the smallest key in counts plus one, or zero when counts is
-	// empty. It is written under mu and read without it by oldestLiveReadTS.
-	oldest atomic.Uint64
-	_      [32]byte // pad: Mutex(8) + map ptr(8) + oldest(8) + pad(32) = 56
+	// oldest is the smallest live key in this shard plus one, or zero when
+	// empty. Written under mu and read without it by oldestLiveReadTS.
+	oldest    atomic.Uint64
+	fastTS    uint64
+	fastCount int
+	_         [24]byte // pad to 64 bytes: 5*8 + 24 = 64
+}
+
+func (sh *readTSShard) addLocked(readTS uint64) {
+	if sh.fastCount > 0 && sh.fastTS == readTS {
+		sh.fastCount++
+	} else if sh.fastCount == 0 && len(sh.counts) == 0 {
+		sh.fastTS = readTS
+		sh.fastCount = 1
+	} else {
+		if sh.counts == nil {
+			sh.counts = make(map[uint64]int)
+		}
+		sh.counts[readTS]++
+	}
+	if oldest := sh.oldest.Load(); oldest == 0 || readTS+1 < oldest {
+		sh.oldest.Store(readTS + 1)
+	}
+}
+
+func (sh *readTSShard) removeLocked(readTS uint64) {
+	removed := false
+	if sh.fastCount > 0 && sh.fastTS == readTS {
+		sh.fastCount--
+		removed = sh.fastCount == 0
+	} else if n := sh.counts[readTS]; n > 1 {
+		sh.counts[readTS] = n - 1
+	} else if n == 1 {
+		delete(sh.counts, readTS)
+		removed = true
+	}
+	if removed && sh.oldest.Load() == readTS+1 {
+		oldest := uint64(0)
+		if sh.fastCount > 0 {
+			oldest = sh.fastTS + 1
+		}
+		if len(sh.counts) > 0 {
+			for ts := range sh.counts {
+				if oldest == 0 || ts+1 < oldest {
+					oldest = ts + 1
+				}
+			}
+		}
+		sh.oldest.Store(oldest)
+	}
+}
+
+func (sh *readTSShard) countLocked(readTS uint64) int {
+	if sh.fastCount > 0 && sh.fastTS == readTS {
+		return sh.fastCount
+	}
+	return sh.counts[readTS]
+}
+
+func (sh *readTSShard) distinctLocked() int {
+	n := len(sh.counts)
+	if sh.fastCount > 0 {
+		n++
+	}
+	return n
+}
+
+func (sh *readTSShard) totalLocked() int {
+	n := sh.fastCount
+	for _, count := range sh.counts {
+		n += count
+	}
+	return n
+}
+
+func (sh *readTSShard) appendKeysLocked(dst []uint64) []uint64 {
+	if sh.fastCount > 0 {
+		dst = append(dst, sh.fastTS)
+	}
+	for ts := range sh.counts {
+		dst = append(dst, ts)
+	}
+	return dst
 }
 
 // AnonymousIdentityBase is the first identity id an anonymous object can
@@ -106,7 +229,7 @@ type readerRegistry struct {
 	// sample through the shard insertion; historyFloor holds it exclusively while
 	// scanning. Registrations remain concurrent with each other, and deregistration
 	// stays shard-local because missing a reader that has already released is safe.
-	floorMu sync.RWMutex
+	floorMu shardedRWMutex
 
 	// shards holds the multiset of readTS values of currently-live read-only
 	// transactions, SHARDED by readTS to cut the per-transaction lock contention on
@@ -190,7 +313,7 @@ type lockedPropPool struct {
 }
 
 type Store struct {
-	mu sync.RWMutex
+	mu shardedRWMutex
 	// commitMu serializes decentralized commits. It is taken inside
 	// store.mu.RLock and held from read-set validation through the publication
 	// of every image and the clock store that makes them visible, so no commit
@@ -492,9 +615,7 @@ func (s *Store) ActiveReadTransactions() int {
 	for i := range s.readers.shards {
 		sh := &s.readers.shards[i]
 		sh.mu.Lock()
-		for _, count := range sh.counts {
-			total += count
-		}
+		total += sh.totalLocked()
 		sh.mu.Unlock()
 	}
 	return total

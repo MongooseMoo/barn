@@ -8,7 +8,7 @@ func (w *Writer) SetActiveConnections(connections []ActiveConnection) {
 }
 
 func (w *Writer) writeActiveConnections() error {
-	if err := w.writeString(fmt.Sprintf("%d active connections with listeners", len(w.activeConnections))); err != nil {
+	if err := w.writeIntLine("", int64(len(w.activeConnections)), " active connections with listeners"); err != nil {
 		return err
 	}
 	for _, connection := range w.activeConnections {

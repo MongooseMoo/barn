@@ -62,6 +62,8 @@ type pcrePattern struct {
 	re2             *regexp.Regexp
 	re2Contextual   bool
 	re2Dollar       bool
+	re2Prefix       pcreLiteral
+	re2Literals     []pcreLiteral
 	prefilter       *regexp.Regexp
 	prefilterDollar bool
 	// prefilterLiterals holds strings one of which every prefilter match

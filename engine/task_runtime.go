@@ -250,6 +250,14 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 		}
 	}()
 
+	// A fork takes its limits when it first runs, not when it was created:
+	// Toast's run_interpreter reads bg_ticks and bg_seconds as the task starts.
+	// Taken before the retry state so a re-run attempt keeps them.
+	if machine := t.VM(); machine != nil && t.IsForked && !machine.IsYielded() {
+		ticks, seconds := backgroundTaskLimits(s.store)
+		t.ResetExecutionBudget(ticks, seconds, time.Now())
+		machine.TickLimit = ticks
+	}
 	retryState := s.captureTaskRetryState(t)
 	defer func() {
 		if machine := t.VM(); machine != nil {
@@ -438,7 +446,7 @@ retryAttempt:
 	// resumed tasks as background tasks, and time spent suspended does not count
 	// against the execution budget. Reset both limits for the background slice.
 	if savedVM := t.VM(); attempt == 0 && savedVM != nil && savedVM.IsYielded() {
-		bgTicks, bgSeconds := backgroundTaskLimits(s.session)
+		bgTicks, bgSeconds := backgroundTaskLimits(s.store)
 		t.ResetExecutionBudget(bgTicks, bgSeconds, time.Now())
 		t.NoteResumedSlice()
 		savedVM.TickLimit = bgTicks
@@ -1723,7 +1731,7 @@ func (s *Runtime) ExecuteVerbTaskSyncWithStart(player types.ObjID, match *comman
 	}
 
 	taskID := s.newTaskID()
-	ticks, seconds := foregroundTaskLimits(s.session)
+	ticks, seconds := foregroundTaskLimits(s.store)
 	t := NewTaskFull(taskID, player, program, ticks, seconds)
 	s.populateContextDependencies(t.Context)
 	t.StartTime = time.Now()

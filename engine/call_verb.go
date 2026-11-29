@@ -308,7 +308,7 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 		s.acquireInheritedTaskExecution(ownerTaskID)
 		inheritedLease = true
 	case vmOwnershipSweep:
-		ticks, seconds := foregroundTaskLimits(s.session)
+		ticks, seconds := foregroundTaskLimits(s.store)
 		t = NewTaskFull(s.newTaskID(), player, nil, ticks, seconds)
 		t.ForkCreator = s
 	}
@@ -451,7 +451,7 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 	bcVM.Resumable = ownership == vmOwnershipSweep
 	// This standalone hook owns a fresh foreground slice. Start its budget only
 	// after admission and setup, just as the normal task execution path does.
-	ticks, seconds := foregroundTaskLimits(s.session)
+	ticks, seconds := foregroundTaskLimits(s.store)
 	t.ResetExecutionBudget(ticks, seconds, time.Now())
 	bcVM.TickLimit = ticks
 	configureVMStackLimit(bcVM, s.session)

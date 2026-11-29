@@ -36,7 +36,7 @@ func ValueBytes(v Value) int {
 	case TYPE_LIST:
 		return v.ByteSize()
 	case TYPE_MAP:
-		return v.goMap().mapBytes()
+		return v.mapBytes()
 	case TYPE_WAIF:
 		// Waif Var + class ref (waif properties not included, matches Toast).
 		return listVarOverhead
@@ -74,7 +74,12 @@ func ListBytes(elements []Value) int {
 			size += RefusedArgListBytes
 			continue
 		case TYPE_MAP:
-			if cached := (*goMap)(e.ref).byteSize; cached > 0 {
+			if e.n != 0 {
+				if cached := (*flatMapHeader)(e.ref).byteSize; cached > 0 {
+					size += cached - valueVarSize
+					continue
+				}
+			} else if cached := (*goMap)(e.ref).byteSize; cached > 0 {
 				size += cached - valueVarSize
 				continue
 			}

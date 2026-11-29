@@ -127,13 +127,39 @@ func TestPcreRE2RequiredLiterals(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		text, lower string
-		want        bool
+		want        int
 	}{
-		{"see WWW.x", "www.", true}, {"wwW", "www", true}, {"ww", "www", false},
-		{"http:/x", "://", false}, {"", "a", false}, {"xa", "a", true},
+		{"see WWW.x", "www.", 4}, {"wwW", "www", 0}, {"ww", "www", -1},
+		{"http:/x", "://", -1}, {"", "a", -1}, {"xa", "a", 1},
+		{"abc_END_42", "end_", 4}, {"_END", "end_", -1}, {"aXyZb", "xyz", 1},
+		{"end_1 end_2", "end_", 0}, {"a:b://c", "://", 3},
 	} {
-		if got := pcreContainsFoldASCII(tc.text, tc.lower); got != tc.want {
+		if got := pcreIndexFoldASCII(tc.text, tc.lower); got != tc.want {
+			t.Errorf("pcreIndexFoldASCII(%q, %q) = %d, want %d", tc.text, tc.lower, got, tc.want)
+		}
+		if got := pcreContainsFoldASCII(tc.text, tc.lower); got != (tc.want >= 0) {
 			t.Errorf("pcreContainsFoldASCII(%q, %q) = %v", tc.text, tc.lower, got)
+		}
+	}
+	for pattern, want := range map[string]pcreLiteral{
+		`(?i)END_([0-9]+)`:   {s: "end_", fold: true},
+		`(?i)(END)_([0-9]+)`: {s: "end_", fold: true},
+		`(?i)xyz[0-9]+`:      {s: "xyz", fold: true},
+		`END_([0-9]+)`:       {s: "END_", fold: false},
+		`(?i)xY+z`:           {s: "xy", fold: true},
+		`(?:)foo[0-9]+`:      {s: "foo", fold: false},
+		`(?i)a*b`:            {},
+		`(?i)a?b`:            {},
+		`([a-z]+) ([0-9]+)`:  {},
+		`foo|bar`:            {},
+	} {
+		parsed, err := syntax.Parse(pattern, syntax.Perl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, ok := pcreRE2LeadingLiteral(parsed)
+		if ok != (len(want.s) > 0) || got != want {
+			t.Errorf("pcreRE2LeadingLiteral(%q) = %+v, %v; want %+v", pattern, got, ok, want)
 		}
 	}
 }
@@ -165,7 +191,7 @@ func pcreMatchBothEngines(t *testing.T, ctx *Execution, pattern, subject string,
 
 func TestPcreRE2MatchesRegexp2(t *testing.T) {
 	patterns := []string{
-		`([a-z]+) ([0-9]+)`, `END_([0-9]+)`, `^\w+$`, `^(a|ab)(c|bcd)(d*)$`,
+		`([a-z]+) ([0-9]+)`, `END_([0-9]+)`, `(END)_([0-9]+)`, `END_([0-9]+)$`, `^END_([0-9]+)`, `xyz[0-9]+`, `^\w+$`, `^(a|ab)(c|bcd)(d*)$`,
 		`(a*)*`, `(a*)+`, `(a|b)*`, `(a|(b))+`, `(a)|b`, `(a?)((ab)?)(b?)`,
 		`x*`, `^`, `$`, `a$`, `\b`, `\B`, `\ba`, `a\b`, `^a|b`, `(?:a|)+`,
 		`(|a)*`, `(a|)*b`, `[^a]`, `[A-Z]+`, `[Z-a]`, `\W+`, `\s+(\S+)`,
@@ -178,6 +204,7 @@ func TestPcreRE2MatchesRegexp2(t *testing.T) {
 		"\n", "x", "AbC", "ZaZ[_", "foo bar", "bar", "12-34", "12-", "kKsS",
 		"cab", "abc", "the quick brown fox jumps over the lazy dog 12345",
 		"have a look at https://example.com/x.html, ok?", "WWW.Example.com.",
+		"foo end_abc END_4242 bar end_99", "END_abc end_123",
 		"I think we should head north to the market before it closes, what do you all think?",
 	}
 	ctx := newPcreIterationLimitExecution(t, types.NewInt(100))

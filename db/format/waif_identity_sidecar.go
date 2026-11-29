@@ -2,17 +2,29 @@ package format
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"strings"
 
 	"github.com/MongooseMoo/barn/types"
 )
 
-const waifIdentitySidecarSuffix = ".waifids"
+const (
+	waifIdentitySidecarSuffix    = ".waifids"
+	waifIdentitySidecarPrefix    = "barn-waif-identities-v1 "
+	waifIdentitySidecarHeaderLen = len(waifIdentitySidecarPrefix) + sha256.Size*2
+)
+
+func formatWaifIdentitySidecarHeader(dst []byte, digest [sha256.Size]byte) int {
+	copy(dst, waifIdentitySidecarPrefix)
+	hex.Encode(dst[len(waifIdentitySidecarPrefix):waifIdentitySidecarHeaderLen], digest[:])
+	dst[waifIdentitySidecarHeaderLen] = '\n'
+	return waifIdentitySidecarHeaderLen + 1
+}
 
 // databaseHashObserver, when set by tests, sees each whole-file hash pass.
 var databaseHashObserver func(path string)
@@ -71,18 +83,19 @@ func readWaifIdentitySidecar(databasePath string) ([]types.WaifIdentity, error) 
 // A caller that has already hashed a checkpoint can validate its sidecar
 // without another full database scan.
 func parseWaifIdentitySidecar(file io.Reader, digest [sha256.Size]byte) ([]types.WaifIdentity, error) {
-	wantHeader := fmt.Sprintf("barn-waif-identities-v1 %x", digest)
+	var wantHeader [waifIdentitySidecarHeaderLen + 1]byte
+	formatWaifIdentitySidecarHeader(wantHeader[:], digest)
 	var identities []types.WaifIdentity
 	scanner := bufio.NewScanner(file)
-	if !scanner.Scan() || scanner.Text() != wantHeader {
+	if !scanner.Scan() || !bytes.Equal(scanner.Bytes(), wantHeader[:waifIdentitySidecarHeaderLen]) {
 		return nil, fmt.Errorf("WAIF identity sidecar does not match database")
 	}
 	for scanner.Scan() {
-		encoded := strings.TrimSpace(scanner.Text())
-		if encoded == "" {
+		encoded := bytes.TrimSpace(scanner.Bytes())
+		if len(encoded) == 0 {
 			return nil, fmt.Errorf("empty WAIF identity sidecar entry %d", len(identities))
 		}
-		identity, err := types.ParseWaifIdentity(encoded)
+		identity, err := types.ParseWaifIdentity(string(encoded))
 		if err != nil {
 			return nil, fmt.Errorf("parse WAIF identity sidecar entry %d: %w", len(identities), err)
 		}
@@ -114,21 +127,25 @@ func writeWaifIdentitySidecarFile(path string, digest [sha256.Size]byte, identit
 	if err != nil {
 		return fmt.Errorf("create WAIF identity sidecar: %w", err)
 	}
-	writer := bufio.NewWriter(file)
-	if _, err := fmt.Fprintf(writer, "barn-waif-identities-v1 %x\n", digest); err != nil {
-		file.Close()
-		return fmt.Errorf("write WAIF identity sidecar header: %w", err)
-	}
+	var buf [8192]byte
+	n := formatWaifIdentitySidecarHeader(buf[:], digest)
+	const recordLen = 33
 	for _, identity := range identities {
-		line := append(identity.AppendHex(writer.AvailableBuffer()), '\n')
-		if _, err := writer.Write(line); err != nil {
-			file.Close()
-			return fmt.Errorf("write WAIF identity sidecar: %w", err)
+		if len(buf)-n < recordLen {
+			if _, err := file.Write(buf[:n]); err != nil {
+				file.Close()
+				return fmt.Errorf("write WAIF identity sidecar: %w", err)
+			}
+			n = 0
 		}
+		rec := append(identity.AppendHex(buf[n:n]), '\n')
+		n += len(rec)
 	}
-	if err := writer.Flush(); err != nil {
-		file.Close()
-		return fmt.Errorf("flush WAIF identity sidecar: %w", err)
+	if n > 0 {
+		if _, err := file.Write(buf[:n]); err != nil {
+			file.Close()
+			return fmt.Errorf("flush WAIF identity sidecar: %w", err)
+		}
 	}
 	if err := file.Sync(); err != nil {
 		file.Close()

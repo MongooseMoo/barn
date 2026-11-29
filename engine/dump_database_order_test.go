@@ -48,7 +48,7 @@ func TestDumpDatabaseRequestFollowsCallerCommit(t *testing.T) {
 	})
 
 	owner := types.ObjID(7805)
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	queued := NewTaskFull(3105, owner, compileTestProgram(t, s.registry, `
 #0.v = 7;
 return dump_database();
@@ -115,7 +115,7 @@ func TestDumpDatabaseRequestSentWhenSliceEnds(t *testing.T) {
 			})
 
 			owner := types.ObjID(7810 + i)
-			ticks, seconds := foregroundTaskLimits(newTestRegistry())
+			ticks, seconds := foregroundTaskLimits(nil)
 			queued := NewTaskFull(int64(3110+i), owner, compileTestProgram(t, s.registry, tc.source), ticks, seconds)
 			queued.Context.IsWizard = true
 			defer removeTasksForOwner(s, owner)
@@ -162,7 +162,7 @@ func TestDumpDatabaseRequestOnceAcrossConflictRetry(t *testing.T) {
 	})
 
 	owner := types.ObjID(7820)
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	queued := NewTaskFull(3120, owner, compileTestProgram(t, s.registry, `
 suspend(0);
 start_competitor();

@@ -16,7 +16,7 @@ func TestSuspendPrunesPendingFinalizationLedger(t *testing.T) {
 	store := newConflictTestStore(t)
 	s := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, 1)
 	defer s.Stop()
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	setup := NewTaskFull(5401, 0, compileTestProgram(t, s.registry, `c = create(-1);
 add_verb(c, {#0, "xd", "new"}, {"this", "none", "this"});
 set_verb_code(c, "new", {"return new_waif();"});

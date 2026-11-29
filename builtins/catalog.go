@@ -275,6 +275,7 @@ var builtinLayout = []string{
 	"wasm_modules",
 	"wasm_load",
 	"wasm_unload",
+	"file_writelines",
 	"coverage_start",
 	"coverage_stop",
 }
