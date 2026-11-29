@@ -4,22 +4,34 @@
 # that only ever restarts Barn as Barn passes even when Barn's checkpoint
 # import and export are wrong in the same way.
 #
-# Usage: cross-engine-checkpoint.sh BARN TOAST SUITE
-#   BARN   Linux barn binary built from this checkout
-#   TOAST  stock ToastStunt moo binary (profiles/toast/stock-wsl-testdb.json)
-#   SUITE  moo-conformance-tests checkout, with its submodules
+# Usage: cross-engine-checkpoint.sh [--session SESSION] BARN TOAST SUITE
+#   BARN     Linux barn binary built from this checkout
+#   TOAST    stock ToastStunt moo binary (profiles/toast/stock-wsl-testdb.json)
+#   SUITE    moo-conformance-tests checkout, with its submodules
+#   SESSION  run only this session (CI runs each as its own job); default all four
 #
 # Each direction runs two managed sessions (scripts/cross-engine-session.sh):
 #   - the suite's own tests that restart on the database the server wrote
-#     (its kept_db_restart marker);
-#   - this checkout's tests/mongoose-conformance/server/*checkpoint*.yaml.
-# All four sessions run even when an earlier one fails; the exit status is 1
-# when any failed. The harness picks free ports and gives every server its own
-# temporary directory, so concurrent copies of this script do not collide.
+#     (its kept_db_restart marker): sessions barn-first-suite, toast-first-suite;
+#   - this checkout's tests/mongoose-conformance/server/*checkpoint*.yaml:
+#     sessions barn-first-local, toast-first-local.
+# All selected sessions run even when an earlier one fails; the exit status is
+# 1 when any failed. The harness picks free ports and gives every server its
+# own temporary directory, so concurrent copies of this script do not collide.
 set -uo pipefail
 
+sessions="barn-first-suite barn-first-local toast-first-suite toast-first-local"
+usage="usage: $0 [--session barn-first-suite|barn-first-local|toast-first-suite|toast-first-local] BARN TOAST SUITE"
+selected="$sessions"
+if [ "${1:-}" = "--session" ]; then
+    case " $sessions " in
+        *" ${2:-} "*) selected="$2" ;;
+        *) echo "unknown session '${2:-}'; $usage" >&2; exit 2 ;;
+    esac
+    shift 2
+fi
 if [ "$#" -ne 3 ]; then
-    echo "usage: $0 BARN TOAST SUITE" >&2
+    echo "$usage" >&2
     exit 2
 fi
 barn="$(realpath -e "$1")" || exit 2
@@ -45,8 +57,12 @@ cp -R "$suite/src/moo_conformance/_db/." "$work/" || exit 2
 
 status=0
 run() {
-    local label="$1" direction="$2"
-    shift 2
+    local session="$1" label="$2" direction="$3"
+    shift 3
+    case " $selected " in
+        *" $session "*) ;;
+        *) return ;;
+    esac
     echo "=== $label ==="
     if bash "$repo/scripts/cross-engine-session.sh" "$barn" "$toast" "$suite" "$direction" "$@"; then
         echo "=== $label: passed ==="
@@ -68,8 +84,8 @@ local=(
     "--server-db-dir=$work/startup"
 )
 
-run "Barn writes, Toast resumes: suite tests" barn-first "${packaged[@]}"
-run "Barn writes, Toast resumes: Barn checkpoint tests" barn-first "${local[@]}"
-run "Toast writes, Barn resumes: suite tests" toast-first "${packaged[@]}"
-run "Toast writes, Barn resumes: Barn checkpoint tests" toast-first "${local[@]}"
+run barn-first-suite "Barn writes, Toast resumes: suite tests" barn-first "${packaged[@]}"
+run barn-first-local "Barn writes, Toast resumes: Barn checkpoint tests" barn-first "${local[@]}"
+run toast-first-suite "Toast writes, Barn resumes: suite tests" toast-first "${packaged[@]}"
+run toast-first-local "Toast writes, Barn resumes: Barn checkpoint tests" toast-first "${local[@]}"
 exit "$status"
