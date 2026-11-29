@@ -526,7 +526,9 @@ func FinishRecycleLifecycle(ctx *Execution, request RecycleLifecycleRequest, hoo
 		tx = readTxn(ctx)
 		children, errCode := tx.Children(objID)
 		if errCode != types.E_NONE {
-			return types.Err(errCode)
+			// The hook may already have recycled the target. Report the same
+			// error as the live recycle below for an invalid object.
+			return types.Err(types.E_INVARG)
 		}
 		if err := store.Recycle(objID); err != nil {
 			return types.Err(types.E_INVARG)
