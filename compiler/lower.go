@@ -59,6 +59,9 @@ func lowerProgram(registry map[string]int, lines *statementLines, program *ir.Pr
 	lower, compiled, err := lowerOnce(registry, lines, program, importing, false)
 	if errors.Is(err, errTooManyLocals) || errors.Is(err, errTooManyTemporaries) {
 		lower, compiled, err = lowerOnce(registry, lines, program, importing, true)
+		if errors.Is(err, errTooManyLocals) || errors.Is(err, errTooManyTemporaries) {
+			err = fmt.Errorf("too many local variables (max %d including compiler temporaries)", bytecode.MaxWideLocals)
+		}
 	}
 	return lower, compiled, err
 }
