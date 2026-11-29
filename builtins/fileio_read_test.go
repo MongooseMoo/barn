@@ -250,17 +250,20 @@ func TestFileGrepSkipsLongNonmatchingLine(t *testing.T) {
 	}
 }
 
-func TestFileRootConfinesPathBuiltins(t *testing.T) {
+// Toast resolves a FileIO path as "files/" + name and checks only for a
+// leading ".." and "/." (file_verify_path), so a symbolic link inside files/
+// is followed wherever it leads. Stock Toast with files/outside ->
+// ../sibling and files/local -> inside (2026-11-28): every call below
+// succeeds on the sibling directory, except file_rmdir of the link itself,
+// "Not a directory".
+func TestFilePathBuiltinsFollowSymlinksAsToastDoes(t *testing.T) {
 	t.Chdir(t.TempDir())
-	for _, dir := range []string{"files", "files/inside", "sibling"} {
+	for _, dir := range []string{"files", "files/inside", "sibling", "sibling/child"} {
 		if err := os.Mkdir(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile("sibling/data", []byte("untouched"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir("sibling/child", 0o755); err != nil {
+	if err := os.WriteFile("sibling/data", []byte("untouched\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink("../sibling", "files/outside"); err != nil {
@@ -275,32 +278,53 @@ func TestFileRootConfinesPathBuiltins(t *testing.T) {
 	ctx := newTestExecution()
 	ctx.IsWizard = true
 	str := types.NewStr
-	opened := builtinFileOpen(ctx, []types.Value{str("local/data"), str("w-tn")})
-	if opened.IsError() {
-		t.Fatal(opened.Error)
+	call := func(fn BuiltinFunc, args ...types.Value) types.Value {
+		t.Helper()
+		got := fn(ctx, args)
+		if !got.IsNormal() {
+			t.Fatalf("call returned %+v", got)
+		}
+		return got.Val
 	}
-	builtinFileClose(ctx, []types.Value{opened.Val})
-	if _, err := os.Stat("files/inside/data"); err != nil {
-		t.Fatal(err)
+	h := call(builtinFileOpen, str("local/data"), str("w-tn"))
+	call(builtinFileClose, h)
+	h = call(builtinFileOpen, str("outside/data"), str("r-tn"))
+	if line := call(builtinFileReadline, h); line.Str() != "untouched" {
+		t.Fatalf("readline through the link = %s", line)
 	}
-	for _, test := range []struct {
-		name string
-		call BuiltinFunc
-		args []types.Value
-	}{
-		{"open", builtinFileOpen, []types.Value{str("outside/data"), str("w-tn")}},
-		{"stat", builtinFileStat, []types.Value{str("outside")}},
-		{"list", builtinFileList, []types.Value{str("outside")}},
-		{"mkdir", builtinFileMkdir, []types.Value{str("outside/new")}},
-		{"rename", builtinFileRename, []types.Value{str("inside/data"), str("outside/data")}},
-		{"chmod", builtinFileChmod, []types.Value{str("outside/data"), str("600")}},
-		{"remove", builtinFileRemove, []types.Value{str("outside/data")}},
-		{"rmdir", builtinFileRmdir, []types.Value{str("outside/child")}},
+	call(builtinFileClose, h)
+	h = call(builtinFileOpen, str("outside/new"), str("w-tn"))
+	call(builtinFileWriteline, h, str("w"))
+	call(builtinFileClose, h)
+	if st := call(builtinFileStat, str("outside")); st.Elements()[1].Str() != "dir" {
+		t.Fatalf("file_stat(\"outside\") = %s", st)
+	}
+	if size := call(builtinFileSize, str("outside/data")); size.Int() != 10 {
+		t.Fatalf("file_size(\"outside/data\") = %s", size)
+	}
+	if list := call(builtinFileList, str("outside")); list.Len() != 3 {
+		t.Fatalf("file_list(\"outside\") = %s, want data, child and new", list)
+	}
+	call(builtinFileMkdir, str("outside/newdir"))
+	call(builtinFileRename, str("local/data"), str("outside/moved"))
+	call(builtinFileChmod, str("outside/data"), str("600"))
+	call(builtinFileRmdir, str("outside/child"))
+	code, message, _ := fileErrorParts(t, builtinFileRmdir(ctx, []types.Value{str("outside")}))
+	if code != types.E_FILE || message != "Not a directory" {
+		t.Fatalf("file_rmdir of the link raised {%s, %q}, want {E_FILE, \"Not a directory\"}", code, message)
+	}
+	call(builtinFileRemove, str("outside/new"))
+	for path, want := range map[string]bool{
+		"sibling/newdir": true, "sibling/moved": true, "files/inside/data": false,
+		"sibling/child": false, "sibling/new": false, "files/outside": true,
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			if got := test.call(ctx, test.args); !got.IsError() {
-				t.Fatalf("operation returned %v", got.Val)
-			}
-		})
+		if _, err := os.Lstat(path); (err == nil) != want {
+			t.Errorf("%s exists = %v, want %v", path, err == nil, want)
+		}
+	}
+	if runtime.GOOS != "windows" {
+		if st, err := os.Stat("sibling/data"); err != nil || st.Mode().Perm() != 0o600 {
+			t.Errorf("sibling/data mode after file_chmod through the link: %v, %v", st, err)
+		}
 	}
 }

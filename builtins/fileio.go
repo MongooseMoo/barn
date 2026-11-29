@@ -133,35 +133,33 @@ func resolveFilePath(rel string) string {
 	return filepath.Join("files", rel)
 }
 
-// fileIOPath applies Toast's file_verify_path to a FileIO pathname
-// (src/fileio.cc:278-294): a name starting with ".." or containing "/." is
-// refused; anything else, the empty name included, names something below
-// files/. It returns the path for os.Root, "." for files/ itself. Leading
-// slashes are dropped, as file_resolve_path does with one ("files//x" is
-// "files/x"); a trailing slash is kept so the kernel sees it as Toast's does.
+// fileIOPath is Toast's file_resolve_path (src/fileio.cc:278-337): a name
+// starting with ".." or containing "/." is refused (file_verify_path);
+// anything else, the empty name included, is "files/" followed by the name
+// without one leading "/". Nothing else is checked, so a symbolic link inside
+// files/ is followed wherever it leads, as Toast follows it.
 func fileIOPath(name string) (string, bool) {
 	if len(name) > 1 && name[0] == '.' && name[1] == '.' || strings.Contains(name, "/.") {
 		return "", false
 	}
-	path := strings.TrimLeft(name, "/")
-	if path == "" {
-		return ".", true
+	path := strings.TrimPrefix(name, "/")
+	// Where "\" also separates components (Windows, which Toast does not run
+	// on), the checks above do not see a "..\" component; refuse one as "../"
+	// is refused.
+	if filepath.Separator != '/' {
+		root, err := filepath.Abs("files")
+		if err != nil {
+			return "", false
+		}
+		full, err := filepath.Abs(resolveFilePath(filepath.Clean(path)))
+		if err != nil {
+			return "", false
+		}
+		if rel, err := filepath.Rel(root, full); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return "", false
+		}
 	}
-	// Where "\" also separates components (Windows), the checks above do not
-	// see a "..\" component; os.Root refuses an escape, but reject it here so
-	// the refusal is the same as for "../".
-	root, err := filepath.Abs("files")
-	if err != nil {
-		return "", false
-	}
-	full, err := filepath.Abs(resolveFilePath(filepath.Clean(path)))
-	if err != nil {
-		return "", false
-	}
-	if rel, err := filepath.Rel(root, full); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", false
-	}
-	return path, true
+	return "files/" + path, true
 }
 
 // fileRaise is make_raise_pack: an error with Toast's message and value.
@@ -181,7 +179,7 @@ func fileRaiseErrno(err error, value string) types.Result {
 }
 
 // fileStrerror is the strerror text for the errno inside err. An error with
-// no errno (an os.Root refusal) keeps Go's text.
+// no errno keeps Go's text.
 func fileStrerror(err error) string {
 	var errno syscall.Errno
 	if errors.As(err, &errno) {
@@ -349,15 +347,9 @@ func builtinFileOpen(ctx *Execution, args []types.Value) types.Result {
 	return types.Ok(types.NewInt(id))
 }
 
-// openInFilesRoot opens path below files/. Like Toast's fopen of
-// "files/<path>" it fails with ENOENT when files/ itself is missing.
+// openInFilesRoot is fopen's open(2) of the resolved path.
 func openInFilesRoot(path string, flags int) (*os.File, error) {
-	root, err := os.OpenRoot("files")
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = root.Close() }()
-	return root.OpenFile(path, flags, 0o666)
+	return os.OpenFile(path, flags, 0o666)
 }
 
 func builtinFileClose(ctx *Execution, args []types.Value) types.Result {
@@ -872,12 +864,7 @@ func fileStatFromValue(ctx *Execution, v types.Value) (os.FileInfo, types.Result
 		if !ok {
 			return nil, fileInvalidPathname(name), false
 		}
-		root, err := os.OpenRoot("files")
-		if err != nil {
-			return nil, fileRaiseErrno(err, name), false
-		}
-		defer func() { _ = root.Close() }()
-		st, err := root.Stat(path)
+		st, err := os.Stat(path)
 		if err != nil {
 			return nil, fileRaiseErrno(err, name), false
 		}
@@ -981,20 +968,15 @@ func builtinFileType(ctx *Execution, args []types.Value) types.Result {
 	return fileStatBuiltin(ctx, args, func(st os.FileInfo) types.Value { return types.NewStr(fileTypeString(st.Mode())) })
 }
 
-// withFilesRoot opens the files root, runs op on the os.Root path for name,
-// and raises Toast's error for a refused name or a failure, with value as the
-// error value Toast gives (the name, or a fixed tag).
-func withFilesRoot(name, value string, op func(root *os.Root, path string) error) types.Result {
+// withFilePath runs op on the resolved path for name and raises Toast's
+// error for a refused name or a failure, with value as the error value Toast
+// gives (the name, or a fixed tag).
+func withFilePath(name, value string, op func(path string) error) types.Result {
 	path, ok := fileIOPath(name)
 	if !ok {
 		return fileInvalidPathname(name)
 	}
-	root, err := os.OpenRoot("files")
-	if err != nil {
-		return fileRaiseErrno(err, value)
-	}
-	defer func() { _ = root.Close() }()
-	if err := op(root, path); err != nil {
+	if err := op(path); err != nil {
 		return fileRaiseErrno(err, value)
 	}
 	return types.Ok(types.NewInt(0))
@@ -1011,13 +993,8 @@ func builtinFileRemove(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 	name := args[0].Str()
-	return withFilesRoot(name, name, func(root *os.Root, path string) error {
-		if path == "." {
-			// remove("files/"): unlink, then rmdir, of the files directory.
-			return os.Remove("files/")
-		}
-		return root.Remove(path)
-	})
+	// remove(3): unlink, or rmdir for a directory.
+	return withFilePath(name, name, fileRemove)
 }
 
 func builtinFileRename(ctx *Execution, args []types.Value) types.Result {
@@ -1031,19 +1008,16 @@ func builtinFileRename(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 	// Toast checks the source with str_dup(file_resolve_path(from)), which
-	// never yields NULL, so a refused source is renamed as "" and fails with
-	// ENOENT; only the destination raises "Invalid pathname"
-	// (src/fileio.cc:1410-1421).
-	from, fromOK := fileIOPath(args[0].Str())
-	return withFilesRoot(args[1].Str(), "rename", func(root *os.Root, to string) error {
-		switch {
-		case !fromOK:
-			return syscall.ENOENT
-		case from == ".":
-			// rename("files/", "files/..."): a directory cannot move into itself.
-			return syscall.EINVAL
-		}
-		return root.Rename(from, to)
+	// never yields NULL, so a refused source is renamed as "" (ENOENT); only
+	// the destination raises "Invalid pathname" (src/fileio.cc:1410-1421).
+	from, ok := fileIOPath(args[0].Str())
+	if !ok {
+		from = ""
+	}
+	// rename(2) itself: os.Rename refuses an existing directory destination,
+	// which rename(2) may replace.
+	return withFilePath(args[1].Str(), "rename", func(to string) error {
+		return syscall.Rename(from, to)
 	})
 }
 
@@ -1058,16 +1032,10 @@ func builtinFileMkdir(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 	name := args[0].Str()
-	if path, ok := fileIOPath(name); ok && path == "." {
-		// mkdir("files/"): the one way the files directory is (re)created;
-		// nothing else creates it (src/fileio.cc:1336).
-		if err := os.Mkdir("files/", 0o777); err != nil {
-			return fileRaiseErrno(err, name)
-		}
-		return types.Ok(types.NewInt(0))
-	}
-	return withFilesRoot(name, name, func(root *os.Root, path string) error {
-		return root.Mkdir(path, 0o777)
+	// mkdir(path, 0777); file_mkdir("") is mkdir("files/"), the one way the
+	// files directory is (re)created (src/fileio.cc:1336).
+	return withFilePath(name, name, func(path string) error {
+		return os.Mkdir(path, 0o777)
 	})
 }
 
@@ -1082,26 +1050,9 @@ func builtinFileRmdir(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 	name := args[0].Str()
-	path, ok := fileIOPath(name)
-	if !ok {
-		return fileInvalidPathname(name)
-	}
-	if path == "." {
-		// rmdir("files/"): the directory that holds every other file.
-		if err := syscall.Rmdir("files/"); err != nil {
-			return fileRaiseErrno(err, name)
-		}
-		return types.Ok(types.NewInt(0))
-	}
-	root, err := os.OpenRoot("files")
-	if err != nil {
-		return fileRaiseErrno(err, name)
-	}
-	defer func() { _ = root.Close() }()
-	if err := rmdirInRoot(root, path); err != nil {
-		return fileRaiseErrno(err, name)
-	}
-	return types.Ok(types.NewInt(0))
+	// rmdir(2): a regular file or a symbolic link is refused with ENOTDIR and
+	// left in place (src/fileio.cc:1362).
+	return withFilePath(name, name, fileRmdir)
 }
 
 func builtinFileChmod(ctx *Execution, args []types.Value) types.Result {
@@ -1129,8 +1080,8 @@ func builtinFileChmod(ctx *Execution, args []types.Value) types.Result {
 		}
 		perm = perm*8 + os.FileMode(c-'0')
 	}
-	return withFilesRoot(args[0].Str(), "chmod", func(root *os.Root, path string) error {
-		return root.Chmod(path, perm)
+	return withFilePath(args[0].Str(), "chmod", func(path string) error {
+		return os.Chmod(path, perm)
 	})
 }
 
@@ -1150,8 +1101,8 @@ func builtinFileList(ctx *Execution, args []types.Value) types.Result {
 	detailed := len(args) == 2 && args[1].Truthy()
 	name := args[0].Str()
 	var out []types.Value
-	result := withFilesRoot(name, name, func(root *os.Root, path string) error {
-		dir, err := root.Open(path)
+	result := withFilePath(name, name, func(path string) error {
+		dir, err := os.Open(path)
 		if err != nil {
 			return err
 		}
@@ -1167,7 +1118,7 @@ func builtinFileList(ctx *Execution, args []types.Value) types.Result {
 				out = append(out, types.NewStr(e.Name()))
 				continue
 			}
-			st, err := root.Stat(path + "/" + e.Name())
+			st, err := os.Stat(path + "/" + e.Name())
 			if err != nil {
 				return err
 			}
