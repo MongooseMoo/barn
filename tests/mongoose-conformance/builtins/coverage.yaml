@@ -171,6 +171,23 @@ tests:
     cleanup:
       - run: 'return recycle({o});'
 
+  - name: recompiling_with_the_same_code_still_reports_the_change
+    permission: wizard
+    steps:
+      - run: |
+          o = create($nothing);
+          i = add_verb(o, {player, "rxd", "leaf"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"x = 123;", "return x;"});
+          return o;
+        capture: o
+      - run: |
+          coverage_start(); {o}:leaf(); set_verb_code({o}, "leaf", {"x = 123;", "return x;"}); {o}:leaf(); c = coverage_stop();
+          return equal(c, ["!changed:" + tostr({o}) + ":leaf" -> {}, tostr({o}) + ":leaf" -> {1, 2}]) || toliteral(c);
+        expect:
+          value: 1
+    cleanup:
+      - run: 'return recycle({o});'
+
   - name: recompiling_a_suspended_activation_does_not_report_stale_lines
     permission: wizard
     steps:
