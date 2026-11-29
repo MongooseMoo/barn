@@ -97,13 +97,6 @@ func (tx *StoreTxn) propertyDefinesByObject() map[types.ObjID][]propertyDefine {
 // the write creates a new override slot). The first staging of a key remembers
 // before as the write's orig; if the staged value is Identical to a non-clear
 // orig the net effect of the txn on that slot is nil and the write is dropped.
-func (tx *StoreTxn) stagePropertyValue(objID types.ObjID, name string, prop Property, value types.Value, before Property, hasBefore bool) *propertyWrite {
-	return tx.stagePropertyValueKey(objID, name, propertyNameKey(name), prop, value, before, hasBefore)
-}
-
-// stagePropertyValueKey is stagePropertyValue when canonicalKey is already
-// propertyNameKey(name). It returns the staged *propertyWrite, or nil when the
-// write updated a staged definition or was elided as a net no-op.
 func (tx *StoreTxn) stagePropertyValueKey(objID types.ObjID, name, canonicalKey string, prop Property, value types.Value, before Property, hasBefore bool) *propertyWrite {
 	prop.value = value
 	prop.clear = false
@@ -641,56 +634,6 @@ func (tx *StoreTxn) WriteLocalProperty(objID types.ObjID, name string, value typ
 	obj, pw, baseIdx, setIdx := tx.writeLocalSlot(objID, obj, actualName, prop, value)
 	tx.recordLastPropWrite(objID, name, actualName, obj, pw, baseIdx, setIdx)
 	return prop.value, LocalWriteDone, types.E_NONE, nil
-}
-
-// WriteLocalPropertyAuthorized is WriteLocalProperty with inline MOO write
-// permission checking (wizard, slot owner, or PropWrite bit), avoiding
-// PropertyView construction and indirect callback dispatch on the VM hot path.
-func (tx *StoreTxn) WriteLocalPropertyAuthorized(objID types.ObjID, name string, value types.Value, programmer types.ObjID, isWizard bool) (prev types.Value, outcome LocalWriteOutcome, ec types.ErrorCode) {
-	if tx.direct {
-		if ec := tx.ObjectExists(objID); ec != types.E_NONE {
-			return types.None, LocalWriteNoObject, ec
-		}
-		view, ok, ec := tx.LocalProperty(objID, name)
-		if ec != types.E_NONE {
-			return types.None, LocalWriteLookupFailed, ec
-		}
-		if !ok {
-			return types.None, LocalWriteNotLocal, types.E_NONE
-		}
-		if !isWizard && programmer != view.Owner && !view.Perms.Has(PropWrite) {
-			return types.None, LocalWriteRefused, types.E_PERM
-		}
-		if ec := tx.SetPropertyValue(objID, name, value); ec != types.E_NONE {
-			return types.None, LocalWriteFailed, ec
-		}
-		return view.Value, LocalWriteDone, types.E_NONE
-	}
-	if lp := tx.lastPropWrite; lp != nil && lp.pw != nil && lp.objID == objID && lp.queryName == name && tx.diag == nil && !tx.trackNewReads {
-		if !isWizard && programmer != lp.pw.prop.owner && !lp.pw.prop.perms.Has(PropWrite) {
-			return types.None, LocalWriteRefused, types.E_PERM
-		}
-		return tx.writeLocalPropertyFast(lp, value), LocalWriteDone, types.E_NONE
-	}
-	obj, ec := tx.existingObject(objID)
-	if ec != types.E_NONE {
-		return types.None, LocalWriteNoObject, ec
-	}
-	actualName, prop, ok := obj.properties.find(name)
-	if !ok {
-		tx.markPropertyScan(objID, obj)
-		return types.None, LocalWriteNotLocal, types.E_NONE
-	}
-	tx.markPropertyReadKey(objID, actualName, prop)
-	if !isWizard && programmer != prop.owner && !prop.perms.Has(PropWrite) {
-		return types.None, LocalWriteRefused, types.E_PERM
-	}
-	if obj.anonymous {
-		tx.store.MarkFinalizersEscaped(value)
-	}
-	obj, pw, baseIdx, setIdx := tx.writeLocalSlot(objID, obj, actualName, prop, value)
-	tx.recordLastPropWrite(objID, name, actualName, obj, pw, baseIdx, setIdx)
-	return prop.value, LocalWriteDone, types.E_NONE
 }
 
 func (tx *StoreTxn) SetPropertyInfo(objID types.ObjID, name string, owner *types.ObjID, perms *PropertyPerms) types.ErrorCode {

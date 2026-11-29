@@ -48,10 +48,6 @@ func (s *Store) registerReadTSShard(readTS uint64, lockShard uintptr) {
 // as one linearizable operation with respect to historyFloor. Without this gate a
 // floor scan could pass the target shard after the clock sample but before the
 // registration, then prune above the reader before BeginSnapshot returned.
-func (s *Store) currentReadTSAndRegister() uint64 {
-	return s.currentReadTSAndRegisterShard(0)
-}
-
 func (s *Store) currentReadTSAndRegisterShard(lockShard uintptr) uint64 {
 	s.readers.floorMu.RLockShard(lockShard)
 	readTS := s.clock.Load()
