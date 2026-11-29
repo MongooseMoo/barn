@@ -4,7 +4,7 @@ Finish issues 1261, 1263 and 1297 and verify closure after merge.
 
 ## State
 
-Constructor benchmark covers sizes zero through sixteen. Database retention, gate and regular expression workload measurements and race checks are outstanding.
+PR #1358 is open. Mongoose retained 2,344,900 heap objects and 275,024,136 bytes. Seven differential PCRE workloads matched. Long ASCII measured 1.05x Toast and URL no-match 0.18x. A focused test covers admission when the packed reader count fills.
 
 ## Decisions and why
 
@@ -16,4 +16,4 @@ Gemini stopped before recording complete acceptance evidence.
 
 ## Next step
 
-Run the issue workloads and follow the PR checks through merge.
+Collect remaining benchmark, race and CI results and verify the closing links before merge.
