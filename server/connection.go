@@ -12,9 +12,12 @@ import (
 )
 
 type programmingMode struct {
-	Target types.ObjID
-	Verb   string
-	Lines  []string
+	Player   types.ObjID
+	Target   types.ObjID
+	Verb     string
+	Lines    []string
+	Bytes    int
+	Overflow bool
 }
 
 // Connection represents a player connection
@@ -269,6 +272,9 @@ func (c *Connection) GetPlayer() types.ObjID {
 func (c *Connection) SetPlayer(player types.ObjID) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.player != player {
+		c.programming = nil
+	}
 	c.player = player
 	c.loggedIn = true
 }

@@ -20,6 +20,34 @@ const (
 	evalTestSuffix = "-=!-v-!=-"
 )
 
+func TestIntrinsicEvalRequiresProgrammer(t *testing.T) {
+	store := dbstore.NewStore()
+	player := addTestObject(t, store, 2, dbstore.FlagUser)
+	runtime := engine.NewRuntime(store)
+	t.Cleanup(runtime.Stop)
+	processor := NewInputProcessor(store, runtime)
+	cm := NewConnectionManager(0)
+	processor.SetConnectionManager(cm)
+	transport := newRecordingTransport("eval authority")
+	conn := cm.NewConnectionFromTransport(transport)
+	t.Cleanup(conn.cancel)
+	if err := cm.SwitchPlayer(types.ObjID(-conn.ID), player); err != nil {
+		t.Fatalf("attach player: %v", err)
+	}
+	for _, line := range []string{"eval return 7;", ";return 7;"} {
+		cmd := command.ParseCommand(line)
+		if cmd.Verb != "eval" {
+			t.Fatalf("parsed %q as %q", line, cmd.Verb)
+		}
+		if processor.executeAfterVerbMissIntrinsic(conn, player, cmd, "") {
+			t.Fatalf("non-programmer entered eval fallback for %q", line)
+		}
+	}
+	if got := transport.writtenLines(); len(got) != 0 {
+		t.Fatalf("eval fallback emitted %q", got)
+	}
+}
+
 func runIntrinsicEval(t *testing.T, source string) []string {
 	t.Helper()
 	return runIntrinsicEvalWithBuiltins(t, source)

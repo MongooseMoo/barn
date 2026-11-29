@@ -133,7 +133,7 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 	if p.connManager != nil {
 		connectTimeout = p.connManager.connectTimeout
 	}
-	if value, ok := p.getServerOption(0, "connect_timeout"); ok {
+	if value, ok := getServerOption(p.store.DirectTxn(), 0, "connect_timeout"); ok {
 		if value.Type() == types.TYPE_INT && value.Int() > 0 {
 			connectTimeout = time.Duration(value.Int()) * time.Second
 		}
@@ -924,7 +924,7 @@ func (p *InputProcessor) processCommand(input command.InputEvent) {
 		}
 
 		usePlayerHuh := false
-		if option, ok := p.getServerOption(0, "player_huh"); ok {
+		if option, ok := getServerOption(p.store.DirectTxn(), 0, "player_huh"); ok {
 			usePlayerHuh = option.Truthy()
 		}
 
@@ -963,6 +963,10 @@ func (p *InputProcessor) executeCommandMatch(conn *Connection, player types.ObjI
 func (p *InputProcessor) executeBeforeDoCommandIntrinsic(conn *Connection, player, location types.ObjID, cmd *command.ParsedCommand) bool {
 	switch command.LookupIntrinsic(cmd.Verb, command.IntrinsicBeforeDoCommand) {
 	case command.IntrinsicProgram:
+		programmer, _ := p.store.DirectTxn().HasObjectFlag(player, dbstore.FlagProgrammer)
+		if !programmer || !p.runtime.Session().IntrinsicProgramEnabled(conn.ID) {
+			return false
+		}
 		p.startProgrammingMode(conn, player, location, cmd.Argstr, cmd.Diagnostic)
 		return true
 	case command.IntrinsicPrefix:
@@ -983,6 +987,13 @@ func (p *InputProcessor) executeBeforeDoCommandIntrinsic(conn *Connection, playe
 func (p *InputProcessor) executeAfterVerbMissIntrinsic(conn *Connection, player types.ObjID, cmd *command.ParsedCommand, outputSuffix string) bool {
 	switch command.LookupIntrinsic(cmd.Verb, command.IntrinsicAfterVerbMiss) {
 	case command.IntrinsicEval:
+		if p.connManager == nil || p.connManager.GetConnection(player) != conn || conn.ctx.Err() != nil {
+			return true
+		}
+		programmer, _ := p.store.DirectTxn().HasObjectFlag(player, dbstore.FlagProgrammer)
+		if !programmer {
+			return false
+		}
 		code := strings.TrimSpace(cmd.Argstr)
 		if code != "" {
 			p.runtime.StartEval(player, strings.Split(code, "\n"), func(out engine.EvalOutcome) {
@@ -1000,6 +1011,11 @@ func (p *InputProcessor) executeAfterVerbMissIntrinsic(conn *Connection, player 
 	}
 }
 
+const (
+	maxProgrammingLines = 65536
+	maxProgrammingBytes = maxLineBytes
+)
+
 func (p *InputProcessor) processProgrammingInput(conn *Connection, line string, diagnostic *metrics.Command) bool {
 	conn.mu.Lock()
 	mode := conn.programming
@@ -1008,32 +1024,89 @@ func (p *InputProcessor) processProgrammingInput(conn *Connection, line string, 
 		return false
 	}
 	if strings.TrimSpace(line) != "." {
+		if mode.Overflow {
+			conn.mu.Unlock()
+			return true
+		}
+		if len(mode.Lines) >= maxProgrammingLines || len(line) >= maxProgrammingBytes-mode.Bytes {
+			mode.Overflow = true
+			mode.Lines = nil
+			conn.mu.Unlock()
+			_ = conn.sendCommandResponse("Programming source limit exceeded", diagnostic)
+			return true
+		}
 		mode.Lines = append(mode.Lines, line)
+		mode.Bytes += len(line) + 1
 		conn.mu.Unlock()
 		return true
 	}
-	conn.programming = nil
-	lines := append([]string(nil), mode.Lines...)
-	target := mode.Target
-	verbName := mode.Verb
 	conn.mu.Unlock()
+	defer func() {
+		conn.mu.Lock()
+		if conn.programming == mode {
+			conn.programming = nil
+		}
+		conn.mu.Unlock()
+	}()
 
-	if !p.store.FindLocalVerbForProgramming(target, verbName) {
-		_ = conn.sendCommandResponse("Verb not found", diagnostic)
+	if mode.Overflow {
 		return true
 	}
-	_, diagnostics := p.runtime.Registry().Compiler().CompileMOO(lines)
+	if !p.runtime.Session().IntrinsicProgramEnabled(conn.ID) {
+		sendProgrammingError(conn, types.E_PERM, diagnostic)
+		return true
+	}
+	tx := p.store.BeginSnapshot(0)
+	defer tx.Release()
+	if errCode := checkProgrammingTarget(tx, mode.Player, mode.Target, mode.Verb); errCode != types.E_NONE {
+		sendProgrammingError(conn, errCode, diagnostic)
+		return true
+	}
+	_, diagnostics := p.runtime.Registry().Compiler().CompileMOO(mode.Lines)
 	if len(diagnostics) > 0 {
 		for _, problem := range diagnostics {
 			_ = conn.sendCommandResponse(problem.Error(), diagnostic)
 		}
 		return true
 	}
-	if errCode := p.store.DirectTxn().SetVerbCode(target, verbName, lines); errCode != types.E_NONE {
-		_ = conn.sendCommandResponse("Verb not found", diagnostic)
+	if errCode := tx.SetVerbCode(mode.Target, mode.Verb, mode.Lines); errCode != types.E_NONE {
+		sendProgrammingError(conn, errCode, diagnostic)
 		return true
 	}
+	if errCode := p.commitProgramming(conn, mode, tx); errCode != types.E_NONE {
+		sendProgrammingError(conn, errCode, diagnostic)
+	}
 	return true
+}
+
+func (p *InputProcessor) commitProgramming(conn *Connection, mode *programmingMode, tx *dbstore.StoreTxn) types.ErrorCode {
+	cm := p.connManager
+	if cm == nil {
+		return types.E_INTRPT
+	}
+	// Match the lock order of connection mutations: commit gate, manager,
+	// then connection. Hold both the routing identity and the editing session
+	// stable through publication.
+	grant, err := p.store.AcquireExclusive(conn.ctx)
+	if err != nil {
+		return types.E_INTRPT
+	}
+	defer grant.Release()
+	if !p.runtime.Session().IntrinsicProgramEnabled(conn.ID) {
+		return types.E_PERM
+	}
+	cm.mu.Lock()
+	defer cm.mu.Unlock()
+	if cm.connections[conn.ID] != conn || cm.playerConns[mode.Player] != conn {
+		return types.E_INTRPT
+	}
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	if conn.ctx.Err() != nil || conn.programming != mode || !conn.loggedIn || conn.player != mode.Player {
+		return types.E_INTRPT
+	}
+	tx.BindExclusiveGrant(grant)
+	return tx.Commit()
 }
 
 func (p *InputProcessor) startProgrammingMode(conn *Connection, player, location types.ObjID, spec string, diagnostic *metrics.Command) {
@@ -1042,8 +1115,19 @@ func (p *InputProcessor) startProgrammingMode(conn *Connection, player, location
 		_ = conn.sendCommandResponse("Verb not found", diagnostic)
 		return
 	}
+	tx := p.store.BeginSnapshot(0)
+	defer tx.Release()
+	if errCode := checkProgrammingTarget(tx, player, target, verbName); errCode != types.E_NONE {
+		sendProgrammingError(conn, errCode, diagnostic)
+		return
+	}
 	conn.mu.Lock()
+	if !conn.loggedIn || conn.player != player {
+		conn.mu.Unlock()
+		return
+	}
 	conn.programming = &programmingMode{
+		Player: player,
 		Target: target,
 		Verb:   verbName,
 		Lines:  make([]string, 0),
@@ -1075,8 +1159,37 @@ func (p *InputProcessor) parseProgramTarget(player, location types.ObjID, spec s
 	if target < 0 {
 		return types.ObjNothing, "", false
 	}
-	if !p.store.FindLocalVerbForProgramming(target, verbName) {
-		return types.ObjNothing, "", false
-	}
 	return target, verbName, true
+}
+
+func checkProgrammingTarget(tx *dbstore.StoreTxn, player, target types.ObjID, name string) types.ErrorCode {
+	flags, errCode := tx.ObjectFlags(player)
+	if errCode != types.E_NONE || !flags.Has(dbstore.FlagProgrammer) {
+		return types.E_PERM
+	}
+	verb, err := tx.FindVerbOnObject(target, name)
+	if err != nil {
+		return types.E_VERBNF
+	}
+	if flags.Has(dbstore.FlagWizard) {
+		return types.E_NONE
+	}
+	if !verb.Perms.Has(dbstore.VerbWrite) && player != verb.Owner {
+		return types.E_PERM
+	}
+	if value, ok := getServerOption(tx, 0, "protect_set_verb_code"); ok && value.Truthy() {
+		return types.E_PERM
+	}
+	return types.E_NONE
+}
+
+func sendProgrammingError(conn *Connection, code types.ErrorCode, diagnostic *metrics.Command) {
+	message := code.String()
+	switch code {
+	case types.E_VERBNF, types.E_INVIND:
+		message = "Verb not found"
+	case types.E_PERM:
+		message = "Permission denied."
+	}
+	_ = conn.sendCommandResponse(message, diagnostic)
 }

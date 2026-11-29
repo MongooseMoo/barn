@@ -206,7 +206,7 @@ func (s *InputProcessor) callUserHook(handler types.ObjID, verbName string, play
 // connectMessage returns the server_options.connect_msg value,
 // falling back to "*** Connected ***" if not set.
 func (s *InputProcessor) connectMessage() string {
-	if val, ok := s.getServerOption(0, "connect_msg"); ok {
+	if val, ok := getServerOption(s.store.DirectTxn(), 0, "connect_msg"); ok {
 		if val.Type() == types.TYPE_STR && val.Str() != "" {
 			return val.Str()
 		}
@@ -358,7 +358,7 @@ func (s *InputProcessor) loginPlayer(conn *Connection, player types.ObjID, newly
 
 // isTrustedProxyConnection checks if a connection's IP is in the trusted proxies list.
 func (s *InputProcessor) isTrustedProxyConnection(conn *Connection) bool {
-	trustedProxies, ok := s.getServerOption(0, "trusted_proxies")
+	trustedProxies, ok := getServerOption(s.store.DirectTxn(), 0, "trusted_proxies")
 	if !ok {
 		return false
 	}
@@ -377,10 +377,10 @@ func (s *InputProcessor) isTrustedProxyConnection(conn *Connection) bool {
 }
 
 // getServerOption looks up a server option from the server_options property.
-func (s *InputProcessor) getServerOption(listener types.ObjID, name string) (types.Value, bool) {
-	serverOptions, err := s.store.DirectTxn().FindProperty(listener, "server_options")
+func getServerOption(tx *dbstore.StoreTxn, listener types.ObjID, name string) (types.Value, bool) {
+	serverOptions, err := tx.FindProperty(listener, "server_options")
 	if err != types.E_NONE && listener != 0 {
-		serverOptions, err = s.store.DirectTxn().FindProperty(0, "server_options")
+		serverOptions, err = tx.FindProperty(0, "server_options")
 	}
 	if err != types.E_NONE {
 		return types.None, false
@@ -390,7 +390,7 @@ func (s *InputProcessor) getServerOption(listener types.ObjID, name string) (typ
 		return types.None, false
 	}
 
-	prop, err := s.store.DirectTxn().FindProperty(serverOptions.Value.Obj(), name)
+	prop, err := tx.FindProperty(serverOptions.Value.Obj(), name)
 	if err != types.E_NONE {
 		return types.None, false
 	}

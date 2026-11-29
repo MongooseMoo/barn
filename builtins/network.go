@@ -367,6 +367,20 @@ func (r *Session) ConnectionOptionTruthy(connectionID int64, name string) bool {
 	return ok && value.Truthy()
 }
 
+// IntrinsicProgramEnabled reports whether this socket admits .program.
+func (r *Session) IntrinsicProgramEnabled(connectionID int64) bool {
+	value, _ := r.getConnectionOption(connectionID, "intrinsic-commands")
+	if value.Type() != types.TYPE_LIST {
+		return false
+	}
+	for i := 1; i <= value.Len(); i++ {
+		if value.Get(i).Str() == ".program" {
+			return true
+		}
+	}
+	return false
+}
+
 // ForgetConnectionOptions drops only the options owned by this physical socket.
 // Player identity may already belong to a replacement connection.
 func (r *Session) ForgetConnectionOptions(connectionID int64) {
