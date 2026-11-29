@@ -69,7 +69,7 @@ func TestAppendPairsMatchesPairsWithoutCachingTree(t *testing.T) {
 			subject := build()
 			prefix := [][2]Value{{NewStr("prefix"), NewInt(0)}}
 			got := subject.AppendPairs(prefix)
-			if subject.goMap().root != nil {
+			if subject.mapHasToastRoot() {
 				t.Fatal("AppendPairs cached a lookup tree on the map")
 			}
 			if !got[0][0].Equal(prefix[0][0]) {
@@ -117,7 +117,7 @@ func TestCollectAnonymousRefsReadsMapsWithoutCachingTree(t *testing.T) {
 					}
 				}
 			}
-			if m.goMap().root != nil || inner.goMap().root != nil {
+			if m.mapHasToastRoot() || inner.mapHasToastRoot() {
 				t.Fatal("CollectAnonymousRefs cached a lookup tree on a map")
 			}
 		})
@@ -125,8 +125,8 @@ func TestCollectAnonymousRefsReadsMapsWithoutCachingTree(t *testing.T) {
 	plain := NewMap([][2]Value{{NewStr("a"), NewInt(1)}})
 	out := make(map[ObjID]struct{})
 	CollectAnonymousRefs(plain, out, false)
-	if len(out) != 0 || plain.goMap().root != nil {
-		t.Fatalf("plain map: refs %v, tree cached %v", out, plain.goMap().root != nil)
+	if len(out) != 0 || plain.mapHasToastRoot() {
+		t.Fatalf("plain map: refs %v, tree cached %v", out, plain.mapHasToastRoot())
 	}
 }
 
@@ -144,7 +144,7 @@ func TestCollectAnonymousRefsIgnoresUnwrittenMapPairs(t *testing.T) {
 	if _, ok := refs[5]; !ok || len(refs) != 1 {
 		t.Fatalf("checkpoint refs = %v, want only anonymous object 5", refs)
 	}
-	if value.goMap().root != nil {
+	if value.mapHasToastRoot() {
 		t.Fatal("CollectAnonymousRefs cached a lookup tree on the map")
 	}
 }

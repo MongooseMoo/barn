@@ -53,7 +53,7 @@ func builtinPcreMatch(ctx *Execution, args []types.Value) types.Result {
 func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll bool) types.Result {
 	text := subject.Str()
 	ascii := pcreIsASCII(text)
-	newline := ascii && strings.IndexByte(text, '\n') >= 0
+	newline := ascii && (re.prefilterDollar || re.re2Dollar) && strings.IndexByte(text, '\n') >= 0
 	// firstStart is where the first search begins.
 	firstStart := 0
 	prefiltered := ascii && re.prefilter != nil && (!re.prefilterDollar || !newline)
@@ -88,7 +88,13 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 	var out []types.Value
 	var runes []rune
 	var loc []int
-	entryPairs := make([][2]types.Value, len(re.groupKeys))
+	var entryPairsBuf [8][2]types.Value
+	var entryPairs [][2]types.Value
+	if len(re.groupKeys) <= len(entryPairsBuf) {
+		entryPairs = entryPairsBuf[:len(re.groupKeys)]
+	} else {
+		entryPairs = make([][2]types.Value, len(re.groupKeys))
+	}
 	var maxLoops uint32
 	// Toast resumes each pass at the end of the previous match
 	// (`offset = ovector[1]`, pcre_moo.cc:306) while `offset < subject_length`
@@ -103,14 +109,24 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 			useRE2 = false
 		}
 		if useRE2 {
-			loc = re.re2.FindStringSubmatchIndex(text[start:])
+			searchStart := start
+			if len(re.re2Prefix.s) > 0 && !re.re2Contextual {
+				idx := pcreIndexLiteral(text[start:], re.re2Prefix)
+				if idx < 0 {
+					break
+				}
+				searchStart = start + idx
+			} else if len(re.re2Literals) > 0 && !pcreHasLiteral(text[start:], re.re2Literals) {
+				break
+			}
+			loc = re.re2.FindStringSubmatchIndex(text[searchStart:])
 			if loc == nil {
 				break
 			}
-			if start > 0 {
+			if searchStart > 0 {
 				for i, v := range loc {
 					if v >= 0 {
-						loc[i] = v + start
+						loc[i] = v + searchStart
 					}
 				}
 			}
@@ -142,9 +158,13 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 		for i, key := range re.groupKeys {
 			entryPairs[i] = [2]types.Value{key, buildPcreCapture(text, offsets, loc[2*i], loc[2*i+1])}
 		}
-		out = append(out, types.NewMap(entryPairs))
+		matchMap := types.NewMap(entryPairs)
+		if !findAll {
+			return types.Ok(types.NewSingletonList(matchMap))
+		}
+		out = append(out, matchMap)
 		end := loc[1]
-		if !findAll || end >= charLen {
+		if end >= charLen {
 			break
 		}
 		if prefiltered && !pcreHasLiteral(text[end:], re.prefilterLiterals) {
@@ -156,12 +176,21 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 	if len(out) == 0 {
 		return types.Ok(types.NewEmptyList())
 	}
+	if len(out) == 1 {
+		return types.Ok(types.NewSingletonList(out[0]))
+	}
 	return types.Ok(types.NewList(out))
 }
 
 // pcreIsASCII reports whether every byte of s is ASCII.
 func pcreIsASCII(s string) bool {
-	for i := 0; i < len(s); i++ {
+	i := 0
+	for ; i+8 <= len(s); i += 8 {
+		if (s[i]|s[i+1]|s[i+2]|s[i+3]|s[i+4]|s[i+5]|s[i+6]|s[i+7])&utf8.RuneSelf != 0 {
+			return false
+		}
+	}
+	for ; i < len(s); i++ {
 		if s[i] >= utf8.RuneSelf {
 			return false
 		}
@@ -284,21 +313,15 @@ var (
 // end}} map from its character positions; start is -1 when the group did not
 // participate.
 func buildPcreCapture(subject string, offsets []int, start, end int) types.Value {
-	match := types.NewStr("")
-	pos := types.NewEmptyList()
-	if start >= 0 {
-		byteStart, byteEnd := start, end
-		if offsets != nil {
-			byteStart, byteEnd = offsets[start], offsets[end]
-		}
-		match = types.NewStr(subject[byteStart:byteEnd])
-		// 1-based inclusive character positions.
-		pos = types.NewList([]types.Value{types.NewInt(int64(start + 1)), types.NewInt(int64(end))})
+	if start < 0 {
+		return types.NewCaptureMap(pcreMatchKey, "", pcrePositionKey, 0, 0, false)
 	}
-	return types.NewMap([][2]types.Value{
-		{pcreMatchKey, match},
-		{pcrePositionKey, pos},
-	})
+	byteStart, byteEnd := start, end
+	if offsets != nil {
+		byteStart, byteEnd = offsets[start], offsets[end]
+	}
+	// 1-based inclusive character positions.
+	return types.NewCaptureMap(pcreMatchKey, subject[byteStart:byteEnd], pcrePositionKey, int64(start+1), int64(end), true)
 }
 
 func builtinPcreReplace(ctx *Execution, args []types.Value) types.Result {

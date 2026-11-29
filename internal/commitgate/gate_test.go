@@ -3,6 +3,8 @@ package commitgate
 import (
 	"context"
 	"runtime"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -294,8 +296,8 @@ func TestImmediateGrantObservesLateCancellation(t *testing.T) {
 		if r, err := g.Acquire(ctx, mode); err != context.Canceled || r != nil {
 			t.Fatalf("mode %d: grant = %v, err = %v", mode, r, err)
 		}
-		if g.readers != 0 || g.writer || g.ExclusiveGeneration()%2 != 0 {
-			t.Fatalf("mode %d: cancelled grant still held", mode)
+		if g.activeReaders() != 0 || g.hasWriter() || atomic.LoadUint64(&g.state)&gateSlowBit != 0 || g.ExclusiveGeneration()%2 != 0 {
+			t.Fatalf("mode %d: cancelled grant still held (state=%#x)", mode, atomic.LoadUint64(&g.state))
 		}
 		next, err := g.Acquire(context.Background(), Exclusive)
 		if err != nil {
@@ -303,4 +305,89 @@ func TestImmediateGrantObservesLateCancellation(t *testing.T) {
 		}
 		next.Release()
 	}
+}
+
+// Hammer fast-path Shared/Exclusive, tracked acquisitions, cancellations, Owns,
+// and ExclusiveGeneration concurrently under -race to exercise every fast/slow
+// state transition.
+func TestConcurrentFastAndSlowTransitions(t *testing.T) {
+	var g Gate
+	var activeReaders, activeWriters atomic.Int32
+	var wg sync.WaitGroup
+	for worker := range 16 {
+		wg.Go(func() {
+			for i := range 200 {
+				var (
+					r   *Grant
+					err error
+				)
+				mode := Shared
+				if (worker+i)%4 == 0 {
+					mode = Exclusive
+				}
+				ctx := context.Background()
+				var cancel context.CancelFunc
+				if (worker+i)%7 == 0 {
+					ctx, cancel = context.WithCancel(ctx)
+					go func() {
+						runtime.Gosched()
+						cancel()
+					}()
+				}
+				if (worker+i)%5 == 0 {
+					r, err = g.AcquireTracked(ctx, mode, worker)
+				} else {
+					r, err = g.Acquire(ctx, mode)
+				}
+				if cancel != nil {
+					cancel()
+				}
+				if err != nil {
+					continue
+				}
+				if !r.Owns(&g, mode) {
+					t.Errorf("worker %d: grant does not own gate in mode %d", worker, mode)
+				}
+				if mode == Exclusive {
+					if g.ExclusiveGeneration()%2 != 1 {
+						t.Errorf("worker %d: ExclusiveGeneration even while holding exclusive", worker)
+					}
+					if activeWriters.Add(1) != 1 || activeReaders.Load() != 0 {
+						t.Errorf("worker %d: exclusive overlapped writers=%d readers=%d", worker, activeWriters.Load(), activeReaders.Load())
+					}
+					runtime.Gosched()
+					activeWriters.Add(-1)
+				} else {
+					if activeWriters.Load() != 0 {
+						t.Errorf("worker %d: shared overlapped active writer", worker)
+					}
+					activeReaders.Add(1)
+					runtime.Gosched()
+					activeReaders.Add(-1)
+				}
+				if !r.Release() || r.Release() {
+					t.Errorf("worker %d: Release did not consume ownership once", worker)
+				}
+				if r.Owns(&g, mode) {
+					t.Errorf("worker %d: grant still reports Owns after Release", worker)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if g.activeReaders() != 0 || g.hasWriter() || atomic.LoadUint64(&g.state)&gateSlowBit != 0 || g.Queued() != 0 || g.ExclusiveGeneration()%2 != 0 {
+		t.Fatalf("gate leaked state after concurrent stress: state=%#x queued=%d", atomic.LoadUint64(&g.state), g.Queued())
+	}
+}
+
+func TestGrantTicketIsStableAndUnique(t *testing.T) {
+	var g Gate
+	a, _ := g.Acquire(context.Background(), Shared)
+	b, _ := g.Acquire(context.Background(), Shared)
+	ta, tb := a.Ticket(), b.Ticket()
+	if ta == 0 || tb == 0 || ta == tb || a.Ticket() != ta || b.Ticket() != tb {
+		t.Fatalf("tickets = (%d, %d), want stable distinct nonzero values", ta, tb)
+	}
+	a.Release()
+	b.Release()
 }
