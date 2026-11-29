@@ -46,7 +46,7 @@ func (tx *StoreTxn) NoteExternalRead(epoch uint64) {
 		return
 	}
 	tx.externalRead = true
-	tx.externalEpoch = epoch
+	tx.ensureMeta().externalEpoch = epoch
 }
 
 // validateExternalReadLocked fails the transaction when an external write
@@ -55,7 +55,11 @@ func (tx *StoreTxn) validateExternalReadLocked(first *types.ErrorCode) {
 	if !tx.externalRead {
 		return
 	}
-	if live := tx.store.externalWrites.Load(); live != tx.externalEpoch {
-		tx.noteConflict(first, types.E_INVARG, ReadConflict{Kind: ConflictExternal, ObjID: types.ObjNothing, Read: tx.externalEpoch, Live: live})
+	epoch := uint64(0)
+	if tx.meta != nil {
+		epoch = tx.meta.externalEpoch
+	}
+	if live := tx.store.externalWrites.Load(); live != epoch {
+		tx.noteConflict(first, types.E_INVARG, ReadConflict{Kind: ConflictExternal, ObjID: types.ObjNothing, Read: epoch, Live: live})
 	}
 }

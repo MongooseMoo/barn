@@ -177,6 +177,48 @@ func (t propTable) put(key string, prop Property) {
 	s.over[key] = prop
 }
 
+// putLoc stores prop under canonical key and returns its storage coordinates
+// for subsequent in-place updates on the same private table: setIdx >= 0 names
+// s.set[setIdx] (with idx == baseIdx) when the slot is in s.base, and
+// setIdx == -1 when it lives in s.over[key].
+func (t propTable) putLoc(key string, prop Property) (baseIdx int32, setIdx int) {
+	s := t.s
+	if i, inBase := s.baseIndex(key); inBase {
+		j, found := s.findSet(i)
+		if found {
+			s.set[j].prop = prop
+		} else {
+			s.set = slices.Insert(s.set, j, setSlot{idx: i, prop: prop})
+		}
+		delete(s.gone, key)
+		return i, j
+	}
+	if s.over == nil {
+		s.over = make(map[string]Property)
+	}
+	s.over[key] = prop
+	return 0, -1
+}
+
+// updateAt overwrites an already-present slot whose coordinates came from
+// putLoc, falling back to put if the table layout changed.
+func (t propTable) updateAt(key string, baseIdx int32, setIdx int, prop Property) {
+	s := t.s
+	if setIdx >= 0 {
+		if setIdx < len(s.set) && s.set[setIdx].idx == baseIdx {
+			s.set[setIdx].prop = prop
+			return
+		}
+		t.put(key, prop)
+		return
+	}
+	if s.base == nil && s.over != nil {
+		s.over[key] = prop
+		return
+	}
+	t.put(key, prop)
+}
+
 // remove deletes the slot stored under key, if any.
 func (t propTable) remove(key string) {
 	s := t.s

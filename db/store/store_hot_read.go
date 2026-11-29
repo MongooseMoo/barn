@@ -177,11 +177,16 @@ func (tx *StoreTxn) findPropertyRenewing(objID types.ObjID, root *Object, name s
 		}
 		return prop.View(actualName), types.E_NONE, tx
 	}
-	tx.newReads = tx.newReads[:0]
+	if tx.meta != nil {
+		tx.meta.newReads = tx.meta.newReads[:0]
+	}
 	tx.trackNewReads = true
 	prop, actualName, errCode := tx.findPropertyFrom(objID, root, name)
 	tx.trackNewReads = false
-	newReads := tx.newReads
+	var newReads []propertyReadKey
+	if tx.meta != nil {
+		newReads = tx.meta.newReads
+	}
 	if next := tx.renewAtStaleHotRead(); next != nil {
 		tx = next
 		// root is the old transaction's view; the renewed one fetches its own.
@@ -197,18 +202,19 @@ func (tx *StoreTxn) findPropertyRenewing(objID types.ObjID, root *Object, name s
 	return prop.View(actualName), types.E_NONE, tx
 }
 
-// renewAtStaleHotRead renews tx when one of the slots in tx.newReads is hot and
+// renewAtStaleHotRead renews tx when one of the slots in tx.meta.newReads is hot and
 // was read at a version that is no longer live. It returns nil, leaving tx as
 // it was, when there is no such slot or tx cannot be renewed.
 func (tx *StoreTxn) renewAtStaleHotRead() *StoreTxn {
-	if len(tx.newReads) == 0 {
+	if tx.meta == nil || len(tx.meta.newReads) == 0 {
 		return nil
 	}
+	newReads := tx.meta.newReads
 	s := tx.store
-	// hot is never written after it is published and tx.newReads is this
+	// hot is never written after it is published and newReads is this
 	// transaction's, so finding no hot key needs no store lock.
 	hot := s.hotPropertySet()
-	if !slices.ContainsFunc(tx.newReads, func(key propertyReadKey) bool {
+	if !slices.ContainsFunc(newReads, func(key propertyReadKey) bool {
 		_, isHot := hot[key]
 		return isHot
 	}) {
@@ -216,8 +222,9 @@ func (tx *StoreTxn) renewAtStaleHotRead() *StoreTxn {
 	}
 	stale := false
 	var staleKey propertyReadKey
-	s.mu.RLock()
-	for _, key := range tx.newReads {
+	shard := ptrShard(tx)
+	s.mu.RLockShard(shard)
+	for _, key := range newReads {
 		if _, isHot := hot[key]; !isHot {
 			continue
 		}
@@ -230,11 +237,11 @@ func (tx *StoreTxn) renewAtStaleHotRead() *StoreTxn {
 			break
 		}
 	}
-	s.mu.RUnlock()
+	s.mu.RUnlockShard(shard)
 	if !stale {
 		return nil
 	}
-	for _, key := range tx.newReads {
+	for _, key := range newReads {
 		if _, isHot := hot[key]; isHot {
 			s.noteHotProperty(key)
 		}
@@ -247,7 +254,7 @@ func (tx *StoreTxn) renewAtStaleHotRead() *StoreTxn {
 		debugHotRead("declined", staleKey)
 		return nil
 	}
-	next := tx.renewAtCurrentClock(tx.newReads)
+	next := tx.renewAtCurrentClock(newReads)
 	if next == nil {
 		s.hotProps.refusals.Add(1)
 		if tx.diag != nil {
@@ -261,7 +268,7 @@ func (tx *StoreTxn) renewAtStaleHotRead() *StoreTxn {
 		s.noteHotReadOutcome(staleKey, hotReadRenewed)
 	}
 	if next.diag != nil {
-		for _, key := range tx.newReads {
+		for _, key := range newReads {
 			if _, isHot := hot[key]; isHot {
 				next.diag.noteRenewed(key)
 			}
@@ -284,9 +291,7 @@ func debugHotRead(outcome string, key propertyReadKey) {
 func (tx *StoreTxn) onlyPropertyValuesStaged() bool {
 	return !tx.direct && !tx.gateExempt && !tx.liveMutated && !tx.validationFail &&
 		tx.terminalErr == types.E_NONE && !tx.privateVerbShape &&
-		len(tx.scalarWrites) == 0 && len(tx.relationshipWrites) == 0 && len(tx.propertyDefines) == 0 &&
-		len(tx.propertyDefinitionDeletes) == 0 && len(tx.propertyRenames) == 0 && len(tx.propertyDeletes) == 0 && len(tx.verbWrites) == 0 &&
-		len(tx.verbDeletes) == 0 && len(tx.createdObjects) == 0 && len(tx.recycleWrites) == 0 && len(tx.taskWrites) == 0
+		(tx.staged == nil || tx.staged.empty())
 }
 
 // renewAtCurrentClock returns a transaction at the current clock that carries
@@ -311,7 +316,7 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 	memoGuardBypassed := verbMemoStale && isolationprobe.Fault("hot-memo-guard")
 	if (verbMemoStale && !memoGuardBypassed) ||
 		(tx.usedPropMemo && s.props.shapeChangeTS.Load() > tx.readTS) ||
-		(tx.readPlayers && s.playersChangeTS.Load() > max(tx.readTS, tx.playersReadThrough)) ||
+		(tx.readPlayers && s.playersChangeTS.Load() > max(tx.readTS, tx.playersReadThroughVal())) ||
 		next.maxObjID != tx.maxObjID || next.highWaterID != tx.highWaterID {
 		next.Release()
 		return nil
@@ -327,21 +332,33 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 	next.propertyShapeScans = maps.Clone(tx.propertyShapeScans)
 	next.verbReads = maps.Clone(tx.verbReads)
 	next.verbScans = maps.Clone(tx.verbScans)
-	next.taskReads = maps.Clone(tx.taskReads)
-	next.externalRead, next.externalEpoch = tx.externalRead, tx.externalEpoch
+	if tx.meta != nil && len(tx.meta.taskReads) > 0 {
+		next.ensureMeta().taskReads = maps.Clone(tx.meta.taskReads)
+	}
+	next.externalRead = tx.externalRead
+	if tx.externalRead && tx.meta != nil {
+		next.ensureMeta().externalEpoch = tx.meta.externalEpoch
+	}
 	// The carried reads were made on tx's snapshot; keep the earlier hold clock.
 	if tx.overlapsHold {
-		if !next.overlapsHold || tx.holdClock < next.holdClock {
-			next.holdClock = tx.holdClock
+		txHold := tx.holdClockVal()
+		if !next.overlapsHold || txHold < next.holdClockVal() {
+			if txHold != 0 || next.meta != nil {
+				next.ensureMeta().holdClock = txHold
+			}
 		}
 		next.overlapsHold = true
 	}
 	next.usedVerbMemo = tx.usedVerbMemo
 	next.verbMemoDisabled = tx.verbMemoDisabled
-	next.verbMemoHits = slices.Clone(tx.verbMemoHits)
+	if tx.meta != nil && len(tx.meta.verbMemoHits) > 0 {
+		next.ensureMeta().verbMemoHits = slices.Clone(tx.meta.verbMemoHits)
+	}
 	next.usedPropMemo = tx.usedPropMemo
 	next.propMemoDisabled = tx.propMemoDisabled
-	next.propMemoHits = slices.Clone(tx.propMemoHits)
+	if tx.meta != nil && len(tx.meta.propMemoHits) > 0 {
+		next.ensureMeta().propMemoHits = slices.Clone(tx.meta.propMemoHits)
+	}
 	if tx.diag != nil && next.diag != nil {
 		// The slots in drop are read again at the new clock.
 		tx.diag.carryOrigin(next.diag)
@@ -384,7 +401,11 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 		lazySet(&next.mapKeys, rkey, &c)
 	}
 	if next.validateReads() != types.E_NONE {
-		s.noteRefusedRenewal(next.conflicts)
+		var conflicts []ReadConflict
+		if next.meta != nil {
+			conflicts = next.meta.conflicts
+		}
+		s.noteRefusedRenewal(conflicts)
 		next.Release()
 		return nil
 	}
@@ -398,9 +419,17 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 		next.Release()
 		return nil
 	}
-	next.gateWait = tx.gateWait
-	next.commitContext = tx.commitContext
-	next.conflictLabel = tx.conflictLabel
+	if tx.meta != nil {
+		if tx.meta.gateWait != nil {
+			next.ensureMeta().gateWait = tx.meta.gateWait
+		}
+		if tx.meta.commitContext != nil {
+			next.ensureMeta().commitContext = tx.meta.commitContext
+		}
+		if tx.meta.conflictLabel.Obj != types.ObjNothing || tx.meta.conflictLabel.Verb != "" {
+			next.ensureMeta().conflictLabel = tx.meta.conflictLabel
+		}
+	}
 	if tx.diag != nil && next.diag != nil {
 		// Re-staging recorded the current site; the sites the writes were
 		// staged at are tx's.
@@ -420,7 +449,7 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 // being renewed. A slot written only through keyed assignments is staged as
 // SetPropertyMapKey stages it, with no whole read, so commit still rebases its
 // entries onto the live map; every other write is SetPropertyValue.
-func (tx *StoreTxn) restagePropertyValue(key propertyWriteKey, write propertyWrite) bool {
+func (tx *StoreTxn) restagePropertyValue(key propertyWriteKey, write *propertyWrite) bool {
 	rkey := propertyReadKey(key)
 	_, whole := tx.propertyReads[rkey]
 	if st := tx.mapKeys[rkey]; st == nil || len(st.written) == 0 || whole {
@@ -437,14 +466,14 @@ func (tx *StoreTxn) restagePropertyValue(key propertyWriteKey, write propertyWri
 	before := prop
 	prop.value = write.value
 	obj.properties.put(actualName, prop)
-	tx.stagePropertyValue(key.objID, actualName, prop, write.value, before, true)
+	tx.stagePropertyValueKey(key.objID, actualName, key.name, prop, write.value, before, true)
 	return true
 }
 
 // sameStagedPropertyValues reports whether re-staging produced the writes it
 // started from. A write staged by anything but SetPropertyValue (an owner or
 // permission change) does not come back the same, which refuses the renewal.
-func sameStagedPropertyValues(want, got map[propertyWriteKey]propertyWrite) bool {
+func sameStagedPropertyValues(want, got map[propertyWriteKey]*propertyWrite) bool {
 	if len(want) != len(got) {
 		return false
 	}

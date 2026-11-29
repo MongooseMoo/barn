@@ -100,10 +100,15 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 		verbScans[id] = version
 	}
 
-	taskReads := maps.Clone(tx.taskReads)
+	var taskReads map[int64]uint64
+	var externalEpoch uint64
+	if tx.meta != nil {
+		taskReads = maps.Clone(tx.meta.taskReads)
+		externalEpoch = tx.meta.externalEpoch
+	}
 	// The exclusive boundary orders earlier external reads before the effect.
 	// That effect may itself write externally and move the epoch.
-	externalRead, externalEpoch := tx.externalRead && !tx.gateExempt, tx.externalEpoch
+	externalRead := tx.externalRead && !tx.gateExempt
 	next, publishedWrites, errCode = tx.commitAndRenew(taskReads)
 	if errCode != types.E_NONE {
 		return next, publishedWrites, errCode
@@ -190,7 +195,9 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 	next.propertyShapeScans = propertyShapeScans
 	next.verbReads = verbReads
 	next.verbScans = verbScans
-	next.taskReads = taskReads
+	if len(taskReads) > 0 {
+		next.ensureMeta().taskReads = taskReads
+	}
 	if externalRead {
 		next.NoteExternalRead(externalEpoch)
 	}
@@ -235,12 +242,25 @@ func (tx *StoreTxn) commitAndRenew(taskReads map[int64]uint64) (next *StoreTxn, 
 
 	store := tx.store
 	gateExempt := tx.gateExempt
-	grant, gateWait := tx.exclusiveGrant, tx.gateWait
+	var grant *commitgate.Grant
+	var gateWait func(time.Duration, bool)
+	meta := tx.meta
+	if meta != nil {
+		grant, gateWait = meta.exclusiveGrant, meta.gateWait
+	}
 	tx.Release()
 	next = store.BeginSnapshot(0)
-	next.SetCommitWaitObserver(gateWait)
-	next.SetCommitContext(tx.commitContext)
-	next.conflictLabel = tx.conflictLabel
+	if gateWait != nil {
+		next.SetCommitWaitObserver(gateWait)
+	}
+	if meta != nil {
+		if meta.commitContext != nil {
+			next.SetCommitContext(meta.commitContext)
+		}
+		if meta.conflictLabel.Obj != types.ObjNothing || meta.conflictLabel.Verb != "" {
+			next.ensureMeta().conflictLabel = meta.conflictLabel
+		}
+	}
 	tx.carryConflictDiag(next, false)
 	if gateExempt {
 		next.BindExclusiveGrant(grant)
@@ -273,8 +293,8 @@ func (tx *StoreTxn) acquireSharedCommitGate() (*commitgate.Grant, error) {
 		}
 		tx.diag.noteSharedGateWait(waited)
 	}
-	if tx.gateWait != nil {
-		tx.gateWait(waited, grant.Blocked())
+	if tx.meta != nil && tx.meta.gateWait != nil {
+		tx.meta.gateWait(waited, grant.Blocked())
 	}
 	return grant, nil
 }
@@ -334,7 +354,7 @@ func (tx *StoreTxn) commit(carryTaskReads map[int64]uint64) (commitErr types.Err
 			return tx.markTerminal(types.E_INTRPT)
 		}
 		defer grant.Release()
-	} else if !tx.exclusiveGrant.Owns(&tx.store.commitGate, commitgate.Exclusive) {
+	} else if tx.meta == nil || !tx.meta.exclusiveGrant.Owns(&tx.store.commitGate, commitgate.Exclusive) {
 		panic("commit with released exclusive grant")
 	}
 	tx.validationFail = false
@@ -383,8 +403,9 @@ func (tx *StoreTxn) commit(carryTaskReads map[int64]uint64) (commitErr types.Err
 		s.mu.Lock()
 		defer s.mu.Unlock()
 	} else {
-		s.mu.RLock()
-		defer s.mu.RUnlock()
+		shard := ptrShard(tx)
+		s.mu.RLockShard(shard)
+		defer s.mu.RUnlockShard(shard)
 		// The commit-exclusion fault drops commitMu, so two commits that each read
 		// what the other writes can both validate before either publishes.
 		if !isolationprobe.Fault("commit-exclusion") {
@@ -423,7 +444,9 @@ func (tx *StoreTxn) commit(carryTaskReads map[int64]uint64) (commitErr types.Err
 	// it orders this commit against other task-row commits and adds no
 	// exclusion to the object commit above. Nothing is published yet, so a lost
 	// row validation here leaves no trace.
-	if len(tx.taskReads)+len(tx.taskWrites) > 0 {
+	hasTaskReads := tx.meta != nil && len(tx.meta.taskReads) > 0
+	hasTaskWrites := tx.staged != nil && len(tx.staged.taskWrites) > 0
+	if hasTaskReads || hasTaskWrites {
 		s.tasks.mu.Lock()
 		defer s.tasks.mu.Unlock()
 		rowErr := types.E_NONE
@@ -457,15 +480,19 @@ func (tx *StoreTxn) commit(carryTaskReads map[int64]uint64) (commitErr types.Err
 // decentralized callers additionally hold commitMu.
 func (tx *StoreTxn) preflightStagedToLiveLocked(writes *writeSet) types.ErrorCode {
 	s := tx.store
+	st := tx.staged
 
 	// A concurrently occupied allocated id is a retryable allocation conflict: a
 	// fresh attempt allocates another id. This is the one preflight failure that
 	// deliberately participates in the validation-conflict retry contract.
-	for id := range tx.createdObjects {
-		if slot := s.dir.slot(id); slot != nil && slot.ptr.Load() != nil {
-			tx.conflicts = append(tx.conflicts[:0], ReadConflict{Kind: ConflictObjectID, ObjID: id})
-			tx.lostValidation()
-			return types.E_INVARG
+	if st != nil {
+		for id := range st.createdObjects {
+			if slot := s.dir.slot(id); slot != nil && slot.ptr.Load() != nil {
+				m := tx.ensureMeta()
+				m.conflicts = append(m.conflicts[:0], ReadConflict{Kind: ConflictObjectID, ObjID: id})
+				tx.lostValidation()
+				return types.E_INVARG
+			}
 		}
 	}
 
@@ -475,13 +502,16 @@ func (tx *StoreTxn) preflightStagedToLiveLocked(writes *writeSet) types.ErrorCod
 		}
 	}
 
+	if st == nil {
+		return types.E_NONE
+	}
 	baseObject := func(id types.ObjID) *Object {
-		if created := tx.createdObjects[id]; created != nil {
+		if created := st.createdObjects[id]; created != nil {
 			return created
 		}
 		return s.liveObjectLocked(id)
 	}
-	for key := range tx.verbWrites {
+	for key := range st.verbWrites {
 		if baseObject(key.objID).verbByID(key.id) == nil {
 			return types.E_VERBNF
 		}
@@ -489,22 +519,22 @@ func (tx *StoreTxn) preflightStagedToLiveLocked(writes *writeSet) types.ErrorCod
 	if errCode := tx.validateVerbDeleteTargetsLocked(); errCode != types.E_NONE {
 		return errCode
 	}
-	for key := range tx.propertyDefines {
+	for key := range st.propertyDefines {
 		live := baseObject(key.objID)
 		if _, _, exists := live.properties.find(key.name); exists {
-			if _, replacing := tx.propertyDefinitionDeletes[key]; !replacing && !tx.renamedAway(key) {
+			if _, replacing := st.propertyDefinitionDeletes[key]; !replacing && !tx.renamedAway(key) {
 				return types.E_INVARG
 			}
 		}
 	}
-	for key, actualName := range tx.propertyDefinitionDeletes {
+	for key, actualName := range st.propertyDefinitionDeletes {
 		live := baseObject(key.objID)
 		_, prop, ok := live.properties.find(actualName)
 		if !ok || !prop.defined {
 			return types.E_PROPNF
 		}
 	}
-	for key, rename := range tx.propertyRenames {
+	for key, rename := range st.propertyRenames {
 		_, prop, ok := baseObject(key.objID).properties.find(rename.from)
 		if !ok || !prop.defined {
 			return types.E_PROPNF
@@ -519,15 +549,9 @@ func (tx *StoreTxn) preflightStagedToLiveLocked(writes *writeSet) types.ErrorCod
 // The maps are emptied, not dropped, so a transaction that stages again (or the
 // store's reused writeNow writer) does not allocate them again.
 func (tx *StoreTxn) clearStagedWrites() {
-	clear(tx.scalarWrites)
-	clear(tx.relationshipWrites)
-	clear(tx.propertyDefines)
-	clear(tx.propertyDefinitionDeletes)
-	clear(tx.propertyRenames)
 	clear(tx.propertyWrites)
-	clear(tx.propertyDeletes)
-	clear(tx.verbWrites)
-	tx.verbDeletes = tx.verbDeletes[:0]
-	clear(tx.createdObjects)
-	clear(tx.recycleWrites)
+	tx.clearLastPropWrite()
+	if tx.staged != nil {
+		tx.staged.clear()
+	}
 }

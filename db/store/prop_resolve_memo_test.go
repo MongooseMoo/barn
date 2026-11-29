@@ -124,8 +124,8 @@ func TestPropResolveMemoReaderHitMatchesWalk(t *testing.T) {
 			t.Fatalf("repeat lookup %d = %+v, want %+v", i, again, prop)
 		}
 	}
-	if len(user.propMemoHits) != 1 {
-		t.Fatalf("repeat lookups noted %d memo hits, want 1", len(user.propMemoHits))
+	if user.meta == nil || len(user.meta.propMemoHits) != 1 {
+		t.Fatalf("repeat lookups noted %v memo hits, want 1", user.meta)
 	}
 	requireSameReadSet(t, "repeat lookups", got, snapshotReadSet(user))
 }
@@ -154,8 +154,8 @@ func TestPropResolveMemoReaderHitPastSlotlessStart(t *testing.T) {
 		}
 	}
 	got := snapshotReadSet(user)
-	if !user.usedPropMemo || len(user.propMemoHits) != 1 || len(got.propertyReads) != 1 || len(got.propertyShapeScans) != 0 {
-		t.Fatalf("used=%v hits=%v reads=%v shapes=%v, want one hit marking #0.p only", user.usedPropMemo, user.propMemoHits, got.propertyReads, got.propertyShapeScans)
+	if !user.usedPropMemo || user.meta == nil || len(user.meta.propMemoHits) != 1 || len(got.propertyReads) != 1 || len(got.propertyShapeScans) != 0 {
+		t.Fatalf("used=%v meta=%+v reads=%v shapes=%v, want one hit marking #0.p only", user.usedPropMemo, user.meta, got.propertyReads, got.propertyShapeScans)
 	}
 }
 
@@ -186,9 +186,11 @@ func TestPropResolveMemoWriterHitMatchesWalk(t *testing.T) {
 				user := s.BeginSnapshot(0)
 				defer user.Release()
 				write(t, user)
-				user.propWalk.steps = user.propWalk.steps[:0]
+				if user.walk != nil {
+					user.walk.prop.steps = user.walk.prop.steps[:0]
+				}
 				prop, actual, ec := user.findProperty(2, name)
-				walked := len(user.propWalk.steps) != 0
+				walked := user.walk != nil && len(user.walk.prop.steps) != 0
 				if wantWalk := what == "own override on the path" && name == "p"; walked != wantWalk {
 					t.Fatalf("writer walked=%v, want %v", walked, wantWalk)
 				}
@@ -355,8 +357,8 @@ func TestPropResolveMemoFirstWriteMaterializesMarks(t *testing.T) {
 						t.Fatalf("CreateObject: %v", ec)
 					}
 				}
-				if user.usedPropMemo || len(user.propMemoHits) != 0 || user.propMemoDisabled {
-					t.Fatalf("after the first write: used=%v hits=%v disabled=%v, want the dependency gone and the memo still on", user.usedPropMemo, user.propMemoHits, user.propMemoDisabled)
+				if user.usedPropMemo || (user.meta != nil && len(user.meta.propMemoHits) != 0) || user.propMemoDisabled {
+					t.Fatalf("after the first write: used=%v meta=%+v disabled=%v, want the dependency gone and the memo still on", user.usedPropMemo, user.meta, user.propMemoDisabled)
 				}
 				got := snapshotReadSet(user)
 				for key, version := range want.propertyReads {
@@ -460,8 +462,8 @@ func TestPropResolveMemoLiveMutationMaterializesMarks(t *testing.T) {
 		t.Fatal("expected a mark-less memo hit")
 	}
 	user.PrepareLiveMutation()
-	if user.usedPropMemo || len(user.propMemoHits) != 0 || !user.propMemoDisabled {
-		t.Fatalf("PrepareLiveMutation left used=%v hits=%v disabled=%v", user.usedPropMemo, user.propMemoHits, user.propMemoDisabled)
+	if user.usedPropMemo || (user.meta != nil && len(user.meta.propMemoHits) != 0) || !user.propMemoDisabled {
+		t.Fatalf("PrepareLiveMutation left used=%v meta=%+v disabled=%v", user.usedPropMemo, user.meta, user.propMemoDisabled)
 	}
 	requireSameReadSet(t, "materialized marks", want, snapshotReadSet(user))
 	user.findProperty(2, "p")
@@ -492,8 +494,8 @@ func TestPropResolveMemoRenewalCarriesDependency(t *testing.T) {
 	if next == nil {
 		t.Fatal("renewal refused without a shape change")
 	}
-	if !next.usedPropMemo || len(next.propMemoHits) != 1 {
-		t.Fatalf("renewed txn used=%v hits=%v", next.usedPropMemo, next.propMemoHits)
+	if !next.usedPropMemo || next.meta == nil || len(next.meta.propMemoHits) != 1 {
+		t.Fatalf("renewed txn used=%v meta=%+v", next.usedPropMemo, next.meta)
 	}
 	if ec := s.DirectTxn().SetPropertyValue(1, "p", types.NewStr("mid")); ec != types.E_NONE {
 		t.Fatalf("SetPropertyValue: %v", ec)
@@ -546,9 +548,11 @@ func TestPropResolveWriterRepeatReadsUseTxnRecord(t *testing.T) {
 				// replayed would refill the scratch or miss.
 				s.resetPropResolveMemoForTest()
 				for i := 0; i < 3; i++ {
-					user.propWalk.steps = user.propWalk.steps[:0]
+					if user.walk != nil {
+						user.walk.prop.steps = user.walk.prop.steps[:0]
+					}
 					prop, actual, ec := user.findProperty(2, name)
-					if len(user.propWalk.steps) != 0 {
+					if user.walk != nil && len(user.walk.prop.steps) != 0 {
 						t.Fatalf("repeat read %d walked", i)
 					}
 					if !sameProp(prop, wantProp) || actual != wantName || ec != wantEC {

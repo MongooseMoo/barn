@@ -30,7 +30,9 @@ func (tx *StoreTxn) validateReads() types.ErrorCode {
 // store.mu -> commitMu) and failure classification; this helper neither marks a
 // conflict nor makes tx terminal.
 func (tx *StoreTxn) validateReadsLocked() types.ErrorCode {
-	tx.conflicts = tx.conflicts[:0]
+	if tx.meta != nil {
+		tx.meta.conflicts = tx.meta.conflicts[:0]
+	}
 	errCode := types.E_NONE
 	if !isolationprobe.Fault("scalar-reads") {
 		tx.validateObjectReadsLocked(&errCode, ConflictScalar, tx.scalarReads)
@@ -38,14 +40,18 @@ func (tx *StoreTxn) validateReadsLocked() types.ErrorCode {
 	if !isolationprobe.Fault("relationship-reads") {
 		tx.validateObjectReadsLocked(&errCode, ConflictRelationship, tx.relationshipReads)
 	}
-	earlier, firstProperty := errCode, len(tx.conflicts)
+	earlier := errCode
+	firstProperty := 0
+	if tx.meta != nil {
+		firstProperty = len(tx.meta.conflicts)
+	}
 	tx.validatePropertyReadsLocked(&errCode)
 	// A validation lost first on a property value scores that property as hot.
 	// The property stage checks values before scans, so its first record is a
 	// value exactly when a value was the first thing it found stale; E_INVARG
 	// rules out a value whose object is gone.
 	if earlier == types.E_NONE && errCode == types.E_INVARG {
-		if c := &tx.conflicts[firstProperty]; c.Kind == ConflictProperty {
+		if c := &tx.meta.conflicts[firstProperty]; c.Kind == ConflictProperty {
 			tx.store.noteHotProperty(propertyReadKey{objID: c.ObjID, name: c.Name})
 		}
 	}
@@ -68,7 +74,7 @@ func (tx *StoreTxn) validateReadsLocked() types.ErrorCode {
 
 func (tx *StoreTxn) validatePlayerReadLocked(errCode *types.ErrorCode) {
 	if tx.readPlayers && !isolationprobe.Fault("players-read") {
-		read := max(tx.readTS, tx.playersReadThrough)
+		read := max(tx.readTS, tx.playersReadThroughVal())
 		if changed := tx.store.playersChangeTS.Load(); changed > read {
 			tx.noteConflict(errCode, types.E_INVARG, ReadConflict{Kind: ConflictPlayers, ObjID: types.ObjNothing, Read: read, Live: changed})
 		}
@@ -79,14 +85,15 @@ func (tx *StoreTxn) validatePlayerReadLocked(errCode *types.ErrorCode) {
 // the store had no intervening membership change outside this transaction.
 // The caller holds the publication lock and has yet to stamp the new image.
 func (tx *StoreTxn) adoptPlayerSetChange(ts uint64) {
-	if !tx.live() && tx.store.playersChangeTS.Load() <= max(tx.readTS, tx.playersReadThrough) {
-		tx.playersReadThrough = ts
+	if !tx.live() && tx.store.playersChangeTS.Load() <= max(tx.readTS, tx.playersReadThroughVal()) {
+		tx.ensureMeta().playersReadThrough = ts
 	}
 }
 
 // noteConflict records one stale read and keeps the first error code met.
 func (tx *StoreTxn) noteConflict(first *types.ErrorCode, errCode types.ErrorCode, c ReadConflict) {
-	tx.conflicts = append(tx.conflicts, c)
+	m := tx.ensureMeta()
+	m.conflicts = append(m.conflicts, c)
 	if *first == types.E_NONE {
 		*first = errCode
 	}
@@ -111,7 +118,7 @@ func objectReadVersion(kind ConflictKind, obj *Object) uint64 {
 // validateObjectReadsLocked checks the reads of one per-object version.
 func (tx *StoreTxn) validateObjectReadsLocked(first *types.ErrorCode, kind ConflictKind, reads map[types.ObjID]uint64) {
 	for objID, version := range reads {
-		if tx.createdObjects[objID] != nil {
+		if tx.createdObject(objID) != nil {
 			continue // reads of this txn's own new object are always consistent
 		}
 		live := tx.store.liveObjectLocked(objID)
@@ -139,7 +146,7 @@ func (tx *StoreTxn) validatePropertyReadsLocked(first *types.ErrorCode) {
 		if isolationprobe.Fault("ring-reads") && strings.HasPrefix(key.name, "elle_ring_") {
 			continue // isolate the held four-transaction ring from the other waves
 		}
-		if tx.createdObjects[key.objID] != nil {
+		if tx.createdObject(key.objID) != nil {
 			continue
 		}
 		c := ReadConflict{Kind: ConflictProperty, ObjID: key.objID, Name: key.name, Read: version}
@@ -177,7 +184,7 @@ func (tx *StoreTxn) validateVerbReadsLocked(first *types.ErrorCode) {
 		}
 	}
 	for key, version := range tx.verbReads {
-		if tx.createdObjects[key.objID] != nil {
+		if tx.createdObject(key.objID) != nil {
 			continue
 		}
 		c := ReadConflict{Kind: ConflictVerb, ObjID: key.objID, Read: version}
@@ -212,11 +219,14 @@ func (tx *StoreTxn) verbConflictName(key verbKey) string {
 }
 
 func (tx *StoreTxn) validateVerbDeleteTargetsLocked() types.ErrorCode {
+	if tx.staged == nil || len(tx.staged.verbDeletes) == 0 {
+		return types.E_NONE
+	}
 	lengths := make(map[types.ObjID]int)
-	for _, deletion := range tx.verbDeletes {
+	for _, deletion := range tx.staged.verbDeletes {
 		length, ok := lengths[deletion.objID]
 		if !ok {
-			live := tx.createdObjects[deletion.objID]
+			live := tx.createdObject(deletion.objID)
 			if live == nil {
 				live = tx.store.liveObjectLocked(deletion.objID)
 			}
