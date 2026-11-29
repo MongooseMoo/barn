@@ -131,23 +131,42 @@ func TestTaskRowMissingReadConflictsWithInsert(t *testing.T) {
 	}
 }
 
-// A commit that writes only task rows validates only task rows, as a slice
-// that wrote nothing else never validated its object reads.
-func TestTaskRowOnlyCommitDoesNotValidateObjectReads(t *testing.T) {
+func TestTaskRowOnlyCommitRejectsObjectTaskWriteSkew(t *testing.T) {
 	store := taskRowStore(t)
-	store.PutTaskRow(7, TaskRow{Owner: 3, Status: TaskRowRunning})
-	tx := store.BeginSnapshot(0)
-	defer tx.Release()
-	if _, errCode := tx.FindProperty(0, "scratch"); errCode != types.E_NONE {
-		t.Fatalf("FindProperty = %v", errCode)
+	published := recordTaskRows(store)
+	version := store.PutTaskRow(7, TaskRow{Owner: 3, Status: TaskRowSuspended})
+
+	killer, writer := store.BeginSnapshot(0), store.BeginSnapshot(0)
+	defer killer.Release()
+	defer writer.Release()
+
+	if value, errCode := killer.PropertyValue(0, "scratch"); errCode != types.E_NONE || value.Int() != 1 {
+		t.Fatalf("killer reads scratch = %v, %v; want 1", value, errCode)
 	}
-	if errCode := store.DirectTxn().SetPropertyValue(0, "scratch", types.NewInt(2)); errCode != types.E_NONE {
-		t.Fatalf("SetPropertyValue = %v", errCode)
+	row, ok := killer.ReadTaskRow(7)
+	if !ok || !row.Live() {
+		t.Fatalf("kill target = %+v, %v; want a live row", row, ok)
 	}
-	tx.ReadTaskRow(7)
-	tx.StageTaskRow(7, TaskRow{Owner: 3, Status: TaskRowSuspended})
-	if errCode := tx.Commit(); errCode != types.E_NONE {
-		t.Fatalf("Commit = %v, want the row-only commit to ignore the stale property read", errCode)
+	row.Status = TaskRowKilled
+	killer.StageTaskRow(7, row)
+
+	if observed, ok := writer.ReadTaskRow(7); !ok || !observed.Live() {
+		t.Fatalf("writer observes task = %+v, %v; want a live row", observed, ok)
+	}
+	if errCode := writer.SetPropertyValue(0, "scratch", types.NewInt(2)); errCode != types.E_NONE {
+		t.Fatalf("writer SetPropertyValue = %v", errCode)
+	}
+	if errCode := writer.Commit(); errCode != types.E_NONE {
+		t.Fatalf("writer Commit = %v", errCode)
+	}
+	if errCode := killer.Commit(); errCode == types.E_NONE || !killer.ValidationFailed() {
+		t.Fatalf("killer Commit = %v (validation failed %v), want a conflict on scratch", errCode, killer.ValidationFailed())
+	}
+	if live, ok := store.TaskRow(7); !ok || live.Status != TaskRowSuspended || live.Version != version {
+		t.Fatalf("live task = %+v, %v; want the original suspended row", live, ok)
+	}
+	if len(*published) != 0 {
+		t.Fatalf("published = %+v, want no task rows", *published)
 	}
 }
 

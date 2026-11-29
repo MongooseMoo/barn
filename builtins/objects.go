@@ -445,7 +445,6 @@ func FinishRecycleLifecycle(ctx *Execution, request RecycleLifecycleRequest, hoo
 	tx := readTxn(ctx)
 	objID := request.Object.ID()
 	oldParents := request.OldParents
-	oldChildren := request.OldChildren
 	oldContents := request.OldContents
 	oldLocation := request.OldLocation
 
@@ -525,13 +524,19 @@ func FinishRecycleLifecycle(ctx *Execution, request RecycleLifecycleRequest, hoo
 			return res
 		}
 		tx = readTxn(ctx)
+		children, errCode := tx.Children(objID)
+		if errCode != types.E_NONE {
+			// The hook may already have recycled the target. Report the same
+			// error as the live recycle below for an invalid object.
+			return types.Err(types.E_INVARG)
+		}
 		if err := store.Recycle(objID); err != nil {
 			return types.Err(types.E_INVARG)
 		}
 		markLiveStoreMutated(ctx)
 		tx.ForgetObject(objID)
 		adoptIDs := append([]types.ObjID{}, oldParents...)
-		adoptIDs = append(adoptIDs, oldChildren...)
+		adoptIDs = append(adoptIDs, children...)
 		adoptIDs = append(adoptIDs, oldContents...)
 		if oldLocation != types.ObjNothing {
 			adoptIDs = append(adoptIDs, oldLocation)
@@ -544,6 +549,18 @@ func FinishRecycleLifecycle(ctx *Execution, request RecycleLifecycleRequest, hoo
 		}
 		if errCode := tx.AdoptLiveRelationships(liveAdoptIDs...); errCode != types.E_NONE {
 			return types.Err(errCode)
+		}
+		for _, child := range children {
+			parents, errCode := tx.Parents(child)
+			if errCode != types.E_NONE {
+				continue // Live recycle skips invalid children.
+			}
+			// Recycle replaces the link to the recycled object with links to its
+			// parents. All remaining ancestors were already present, so replay
+			// staged writes to the inherited slots the live reseed kept.
+			if errCode := tx.ReseedInheritedProperties(child, parents); errCode != types.E_NONE {
+				return types.Err(errCode)
+			}
 		}
 		if cm := hostOf(ctx).ConnManager; cm != nil {
 			_ = cm.RecyclePlayer(objID)
