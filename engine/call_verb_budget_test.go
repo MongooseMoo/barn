@@ -93,7 +93,7 @@ func TestCallVerbForegroundBudget(t *testing.T) {
 			var observe builtins.BuiltinFunc
 			rt := newTestRuntimeWithBuiltins(t, store, testBuiltinSlot("observe_hook_budget", 0, 0, nil, &observe))
 			defer rt.Stop()
-			ticks, seconds := foregroundTaskLimits(rt.session)
+			ticks, seconds := foregroundTaskLimits(rt.store)
 			var remaining []int64
 			observe = func(ctx *builtins.Execution, _ []types.Value) types.Result {
 				remaining = append(remaining, ctx.TicksRemaining)

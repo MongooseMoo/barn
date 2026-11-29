@@ -38,7 +38,7 @@ func TestInlineSQLiteRetriesBeforeExecutingStatement(t *testing.T) {
 				}
 				return types.Ok(types.NewInt(0))
 			}
-			ticks, seconds := foregroundTaskLimits(newTestRegistry())
+			ticks, seconds := foregroundTaskLimits(nil)
 			setup := NewTaskFull(95010, 0, compileTestProgram(t, rt.registry, `
 #0.h = sqlite_open(":memory:");
 sqlite_query(#0.h, "CREATE TABLE t(x INTEGER)");
@@ -136,7 +136,7 @@ func TestSqliteThreadedStatementRunsOnceAcrossSuspendCommitRetry(t *testing.T) {
 		return types.Ok(types.NewInt(int64(attempts)))
 	}
 
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	setup := NewTaskFull(94010, 0, compileTestProgram(t, rt.registry, `
 h = sqlite_open(":memory:");
 sqlite_query(h, "CREATE TABLE t(attempt INTEGER)");

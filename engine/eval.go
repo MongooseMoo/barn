@@ -93,7 +93,7 @@ func (s *Runtime) StartEval(player types.ObjID, source []string, complete func(E
 		finish(EvalOutcome{Diagnostics: diagnostics})
 		return nil
 	}
-	ticks, seconds := foregroundTaskLimits(s.session)
+	ticks, seconds := foregroundTaskLimits(s.store)
 	running = NewTaskFull(s.newTaskID(), player, prog, ticks, seconds)
 	s.populateContextDependencies(running.Context)
 	running.Context.IsWizard = s.isWizard(player)

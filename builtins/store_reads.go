@@ -173,14 +173,23 @@ func findPropertyForRead(ctx *Execution, objID types.ObjID, name string) (dbstor
 // integer, truncated to a C int, otherwise defallt. An execution without a
 // store has no $server_options.
 func serverIntOption(ctx *Execution, name string, defallt int32) int32 {
-	if ctx == nil || readTxn(ctx) == nil {
+	if ctx == nil {
 		return defallt
 	}
-	options, err := findPropertyForRead(ctx, 0, "server_options")
+	return serverIntOptionIn(readTxn(ctx), name, defallt)
+}
+
+// serverIntOptionIn is serverIntOption read through txn; a nil txn has no
+// $server_options.
+func serverIntOptionIn(txn *dbstore.StoreTxn, name string, defallt int32) int32 {
+	if txn == nil {
+		return defallt
+	}
+	options, err := txn.FindProperty(0, "server_options")
 	if err != types.E_NONE || options.Value.Type() != types.TYPE_OBJ {
 		return defallt
 	}
-	prop, err := findPropertyForRead(ctx, options.Value.Obj(), name)
+	prop, err := txn.FindProperty(options.Value.Obj(), name)
 	if err != types.E_NONE || prop.Value.Type() != types.TYPE_INT {
 		return defallt
 	}

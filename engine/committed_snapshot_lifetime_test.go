@@ -42,7 +42,7 @@ func TestRunTaskReleasesSnapshotBeforeBlockedCommittedOutput(t *testing.T) {
 	conn := &snapshotBlockingConn{evalCommandStubConn: evalCommandStubConn{id: 1}, entered: make(chan struct{}), release: release}
 	manager := &snapshotBlockingConnManager{output: conn}
 	configureTestHost(s.Session(), func(host *builtins.Host) { host.ConnManager = manager })
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	queued := NewTaskFull(3109, 0, compileTestProgram(t, s.registry, `
 #0.write_value = 42;
 notify(#0, "committed output");

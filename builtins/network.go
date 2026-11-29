@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/MongooseMoo/barn/config"
@@ -614,9 +613,6 @@ func parseHTTPRequest(data []byte) (types.Value, int, bool) {
 		{types.NewStr("uri"), types.NewStr(EncodeRawToBinary(parts[1]))},
 		{types.NewStr("headers"), types.NewMap(header.headers)},
 	}
-	if len(parts) == 3 {
-		pairs = append(pairs, [2]types.Value{types.NewStr("version"), types.NewStr(EncodeRawToBinary(parts[2]))})
-	}
 	consumed := header.bodyStart
 	if header.chunked {
 		body, next, framingError := parseHTTPChunkedBody(data, header.bodyStart)
@@ -670,16 +666,9 @@ func parseHTTPResponse(data []byte) (types.Value, int, bool) {
 	}
 
 	pairs := [][2]types.Value{
-		{types.NewStr("version"), types.NewStr(EncodeRawToBinary(parts[0]))},
 		{types.NewStr("status"), types.NewInt(int64(status))},
 		{types.NewStr("headers"), types.NewMap(header.headers)},
 	}
-	if len(parts) >= 3 {
-		afterVersion := bytes.TrimLeftFunc(line[len(parts[0]):], unicode.IsSpace)
-		reason := bytes.TrimLeftFunc(afterVersion[len(statusToken):], unicode.IsSpace)
-		pairs = append(pairs, [2]types.Value{types.NewStr("reason"), types.NewStr(EncodeRawToBinary(reason))})
-	}
-
 	consumed := header.bodyStart
 	if header.chunked {
 		body, next, framingError := parseHTTPChunkedBody(data, header.bodyStart)
@@ -930,9 +919,11 @@ func (r *Session) CloseHeldHTTPInput(player types.ObjID) {
 	delete(stateSet.byPlayer, player)
 	stateSet.mu.Unlock()
 
+	// Toast resumes a read_http() waiter on a closed connection with E_INVARG
+	// (run_ready_tasks, src/tasks.cc:1656-1670); it does not kill it.
 	for _, waiter := range waiters {
 		if waiter.task != nil {
-			waiter.task.Kill()
+			waiter.task.Resume(types.NewErr(types.E_INVARG))
 		}
 	}
 }

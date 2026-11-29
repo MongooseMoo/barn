@@ -26,8 +26,8 @@ const (
 	defaultMaxQueuedOutput    = 65536
 	defaultFgTicks            = 60000
 	defaultBgTicks            = 30000
-	defaultFgSeconds          = 5.0
-	defaultBgSeconds          = 3.0
+	defaultFgSeconds          = 5
+	defaultBgSeconds          = 3
 	defaultMaxStackDepth      = 50
 	defaultMaxCryptBcryptCost = 14
 	defaultMaxCryptSHARounds  = 1_000_000
@@ -101,14 +101,23 @@ func (r *Session) GetCryptWorkLimits() (int, int) {
 	return state.maxCryptBcryptCost, state.maxCryptSHARounds
 }
 
-func (r *Session) GetTaskLimits(background bool) (int64, float64) {
-	state := &r.runtime.serverOptions
-	state.mu.RLock()
-	defer state.mu.RUnlock()
+// TaskLimits returns the tick and seconds limits a task takes as it starts or
+// resumes running, read from $server_options through txn at that moment, as
+// Toast's run_interpreter does (execute.cc:3268-3275): fg_/bg_ticks and
+// fg_/bg_seconds through server_int_option (a non-INT value, FLOAT included,
+// reads as the default), then setup_task_execution_limits' floors of 100 ticks
+// and 1 second. These options are not cached, so a change takes effect without
+// load_server_options(). A nil txn reads the defaults.
+func TaskLimits(txn *dbstore.StoreTxn, background bool) (int64, float64) {
+	ticksName, secondsName := "fg_ticks", "fg_seconds"
+	ticks, seconds := int32(defaultFgTicks), int32(defaultFgSeconds)
 	if background {
-		return state.bgTicks, state.bgSeconds
+		ticksName, secondsName = "bg_ticks", "bg_seconds"
+		ticks, seconds = defaultBgTicks, defaultBgSeconds
 	}
-	return state.fgTicks, state.fgSeconds
+	ticks = serverIntOptionIn(txn, ticksName, ticks)
+	seconds = serverIntOptionIn(txn, secondsName, seconds)
+	return int64(max(ticks, 100)), float64(max(seconds, 1))
 }
 
 func (r *Session) GetMaxStackDepth(store *dbstore.Store) int {
@@ -154,10 +163,6 @@ func defaultServerOptionsSnapshot() task.PendingServerOptions {
 		MaxListValueBytes:  defaultMaxListValueBytes,
 		MaxMapValueBytes:   defaultMaxMapValueBytes,
 		MaxQueuedOutput:    defaultMaxQueuedOutput,
-		FgTicks:            defaultFgTicks,
-		BgTicks:            defaultBgTicks,
-		FgSeconds:          defaultFgSeconds,
-		BgSeconds:          defaultBgSeconds,
 		MaxStackDepth:      defaultMaxStackDepth,
 		MaxCryptBcryptCost: defaultMaxCryptBcryptCost,
 		MaxCryptSHARounds:  defaultMaxCryptSHARounds,
@@ -175,10 +180,6 @@ func (r *Session) applyServerOptionsSnapshot(snapshot *task.PendingServerOptions
 	state.maxListValueBytes = snapshot.MaxListValueBytes
 	state.maxMapValueBytes = snapshot.MaxMapValueBytes
 	state.maxQueuedOutput = snapshot.MaxQueuedOutput
-	state.fgTicks = snapshot.FgTicks
-	state.bgTicks = snapshot.BgTicks
-	state.fgSeconds = snapshot.FgSeconds
-	state.bgSeconds = snapshot.BgSeconds
 	state.maxStackDepth = snapshot.MaxStackDepth
 	state.maxCryptBcryptCost = snapshot.MaxCryptBcryptCost
 	state.maxCryptSHARounds = snapshot.MaxCryptSHARounds
@@ -255,30 +256,6 @@ func collectServerOptions(findProperty propertyReader, findDefined propertyReade
 		}
 	}
 
-	if prop, ok := findDefined(serverOptsID, "fg_ticks"); ok {
-		if prop.Value.Type() == types.TYPE_INT && prop.Value.Int() > 0 {
-			snapshot.FgTicks = prop.Value.Int()
-			snapshot.Loaded++
-		}
-	}
-	if prop, ok := findDefined(serverOptsID, "bg_ticks"); ok {
-		if prop.Value.Type() == types.TYPE_INT && prop.Value.Int() > 0 {
-			snapshot.BgTicks = prop.Value.Int()
-			snapshot.Loaded++
-		}
-	}
-	if prop, ok := findDefined(serverOptsID, "fg_seconds"); ok {
-		if seconds, ok := numericSeconds(prop.Value); ok && seconds > 0 {
-			snapshot.FgSeconds = seconds
-			snapshot.Loaded++
-		}
-	}
-	if prop, ok := findDefined(serverOptsID, "bg_seconds"); ok {
-		if seconds, ok := numericSeconds(prop.Value); ok && seconds > 0 {
-			snapshot.BgSeconds = seconds
-			snapshot.Loaded++
-		}
-	}
 	if prop, ok := findDefined(serverOptsID, "max_stack_depth"); ok {
 		if prop.Value.Type() == types.TYPE_INT && prop.Value.Int() > 0 {
 			snapshot.MaxStackDepth = int(prop.Value.Int())
@@ -365,19 +342,6 @@ func (r *Session) LoadServerOptionsForTask(ctx *Execution) int {
 	return snapshot.Loaded
 }
 
-// TaskLimitsFor is GetTaskLimits as seen by the task running ctx: a task that
-// reloaded $server_options before committing sees its own fg/bg limits, the
-// way Toast's yin() reads the live fg_ticks and fg_seconds.
-func (r *Session) TaskLimitsFor(ctx *task.Context, background bool) (int64, float64) {
-	if view := pendingServerOptions(ctx); view != nil {
-		if background {
-			return view.BgTicks, view.BgSeconds
-		}
-		return view.FgTicks, view.FgSeconds
-	}
-	return r.GetTaskLimits(background)
-}
-
 // maxStringConcatFor is GetMaxStringConcat as seen by the task running ctx.
 func (r *Session) maxStringConcatFor(ctx *task.Context) int {
 	if view := pendingServerOptions(ctx); view != nil {
@@ -394,17 +358,6 @@ func (r *Session) maxQueuedOutputFor(ctx *task.Context) int64 {
 	state.mu.RLock()
 	defer state.mu.RUnlock()
 	return state.maxQueuedOutput
-}
-
-func numericSeconds(value types.Value) (float64, bool) {
-	switch value.Type() {
-	case types.TYPE_INT:
-		return float64(value.Int()), true
-	case types.TYPE_FLOAT:
-		return value.Float(), true
-	default:
-		return 0, false
-	}
 }
 
 func canonicalizeLimit(value, min, max int) int {

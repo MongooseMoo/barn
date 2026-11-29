@@ -10,12 +10,22 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        if command -v lein >/dev/null && command -v dot >/dev/null; then
-          exit 0
+        # Leiningen comes from its own pinned script, the version the
+        # self-hosted runners have. The Ubuntu package depends on a JDK and
+        # brought 169 MB from a mirror that stalled past this step's limit;
+        # setup-java already provides the JDK. The script checks its jar.
+        if ! command -v lein >/dev/null; then
+          mkdir -p "$RUNNER_TEMP/lein-bin"
+          curl --fail --location --silent --show-error --retry 3 --max-time 60             --output "$RUNNER_TEMP/lein-bin/lein"             https://raw.githubusercontent.com/technomancy/leiningen/2.10.0/bin/lein
+          echo "20ad1fb2de2866e18a9cce9985807936baee51bbbcdd46f240560c7d5551fc8d  $RUNNER_TEMP/lein-bin/lein" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/lein-bin/lein"
+          echo "$RUNNER_TEMP/lein-bin" >> "$GITHUB_PATH"
         fi
-        # Composite steps cannot set timeout-minutes; bound both together.
-        timeout 180 sh -c 'sudo -n apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update &&
-          sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y leiningen graphviz'
+        if ! command -v dot >/dev/null; then
+          # Composite steps cannot set timeout-minutes; bound both together.
+          timeout 180 sh -c 'sudo -n apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update &&
+            sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends graphviz'
+        fi
     - name: Build pinned checker
       shell: bash
       env:

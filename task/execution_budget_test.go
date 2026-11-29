@@ -28,7 +28,7 @@ func TestExecutionBudgetChargesOnlyRunningThread(t *testing.T) {
 		close(done)
 	}()
 	<-done
-	if ctx.Err() != nil || state.SecondsLeft() != 1 {
+	if ctx.Err() != nil || state.SecondsExhausted() {
 		t.Fatalf("waiting consumed task CPU: context %v, balance %v", ctx.Err(), state.SecondsLeft())
 	}
 	until := time.Now().Add(3 * time.Second)
@@ -45,5 +45,33 @@ func TestExecutionBudgetChargesOnlyRunningThread(t *testing.T) {
 	state.ResetExecutionBudget(1000, 5, time.Now())
 	if got := state.SecondsLeft(); got != 5 {
 		t.Fatalf("fresh slice seconds = %v, want 5", got)
+	}
+}
+
+// Toast's seconds_left() is getitimer(ITIMER_VIRTUAL)'s whole seconds, and
+// Linux arms that timer one tick past the limit.
+func TestSecondsLeftIsWholeSecondsOfItimer(t *testing.T) {
+	cases := []struct {
+		spent time.Duration
+		want  float64
+	}{
+		{0, 3},
+		{cpuTick, 3},
+		{cpuTick + time.Nanosecond, 2},
+		{time.Second + cpuTick, 2},
+		{time.Second + cpuTick + time.Nanosecond, 1},
+		{2*time.Second + cpuTick + time.Nanosecond, 0},
+		{3*time.Second - time.Nanosecond, 0},
+		{3 * time.Second, 0},
+	}
+	for _, c := range cases {
+		state := NewState(1, 0, 1000, 3)
+		state.cpu.spent = c.spent
+		if got := state.SecondsLeft(); got != c.want {
+			t.Errorf("spent %v: seconds_left = %v, want %v", c.spent, got, c.want)
+		}
+		if got, want := state.SecondsExhausted(), c.spent >= 3*time.Second; got != want {
+			t.Errorf("spent %v: exhausted = %v, want %v", c.spent, got, want)
+		}
 	}
 }

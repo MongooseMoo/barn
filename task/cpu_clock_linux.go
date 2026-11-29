@@ -8,6 +8,19 @@ import (
 
 const threadCPUTime = true
 
+// cpuTick is the kernel's TICK_NSEC. setitimer(ITIMER_VIRTUAL) adds one tick
+// to the value Toast arms (kernel/time/itimer.c set_cpu_itimer), and
+// clock_getres(CLOCK_REALTIME_COARSE) reports that tick (KTIME_LOW_RES).
+var cpuTick = kernelTick()
+
+func kernelTick() time.Duration {
+	var res unix.Timespec
+	if err := unix.ClockGetres(unix.CLOCK_REALTIME_COARSE, &res); err != nil {
+		panic("clock_getres(CLOCK_REALTIME_COARSE): " + err.Error())
+	}
+	return time.Duration(res.Nano())
+}
+
 type threadCPUClock int32
 
 func openThreadCPUClock() (threadCPUClock, error) {

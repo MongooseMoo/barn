@@ -12,7 +12,7 @@ and nonzero path counts. Keep native errors and unknown outcomes visible.
 ## Conformance Discipline Rules
 - Before a VM regression manually installs Frames, inspect CurrentFrame and initialize its cached frame through the production frame-installation helper; assert the active frame before calling error handling. A populated Frames slice alone does not establish an executable VM fixture.
 
-- Keep Barn GitHub Actions runner selection behind the `CI_RUNNER_LABELS` repository variable with `ubuntu-latest` as the workflow fallback; while hosted minutes are exhausted, set the variable to `["self-hosted","Linux","X64","barn"]` before starting CI.
+- Keep Barn GitHub Actions runner selection behind the `CI_RUNNER_LABELS` repository variable with `ubuntu-latest` as the workflow fallback; while hosted minutes are exhausted, set the variable to `["self-hosted","Linux","barn"]` before starting CI. It names no architecture, so the ARM64 Mac runner matches it.
 - Before reading a skill entrypoint, resolve its advertised skill root with `rg --files <root> --glob SKILL.md`; never construct an assumed path by inserting catalog labels or runtime directory names.
 - In PowerShell, run a native command and capture `$LASTEXITCODE` in separate statements before using that result in an expression; never embed both statements inside a cast, subexpression, or parenthesized expression.
 - For a multi-stage command passed through `wsl ... bash -lc`, begin the shell body with `set -euo pipefail`; never report the outer exit code as proof that an earlier probe succeeded when a later command or pipeline can mask its failure.
