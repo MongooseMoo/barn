@@ -173,7 +173,7 @@ func TestReadBasedLoginNoParallelSpawnRace(t *testing.T) {
 }
 
 // TestReadBasedLoginDisconnectMidReadLeavesNoOrphan verifies that disconnecting
-// while the login task is suspended on read() cancels the task, so no orphan
+// while the login task is suspended on read() wakes it with E_INVARG, so no orphan
 // lingers to swallow input for a connID later reused by another connection.
 func TestReadBasedLoginDisconnectMidReadLeavesNoOrphan(t *testing.T) {
 	s, conn, _ := loginTestSetup(t, []string{

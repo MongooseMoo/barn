@@ -5,8 +5,10 @@ weekly wall-time change came from new cases, previously seen cases and time
 outside case timers. These jobs do not measure workstation load.
 
 Samples are merge queue runs of ci.yml, the runs whose tree lands on master: the
-seconds its "Run conformance suite" step took, and for the two newest the number of
-tests in conformance-results.xml. The newest week is compared with the week before.
+seconds its "Run conformance suite" step took (summed over the conformance shard
+jobs, see timed_sample), and for the two newest the number of tests in
+conformance-results.xml (the shards' merged report, in which the capability
+admission test appears once per shard). The newest week is compared with the week before.
 Runs from before the newest closed alarm issue was closed are left out: closing the
 issue says its change is explained, so a lasting step (such as the harness change of
 2026-11-12 that halved the suite's time) is reported once, not again for two weeks.
@@ -32,6 +34,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 JOB = "MOO conformance suite"
+SHARD = "MOO conformance shard "  # ci.yml's matrix jobs, "MOO conformance shard K/N"
 STEP = "Run conformance suite"
 WEEK = datetime.timedelta(days=7)
 PER_WEEK = 12   # runs sampled from each week
@@ -59,16 +62,32 @@ class Sample:
     seconds: float
 
 
-def timed_sample(jobs):
-    """The job whose suite step ran and passed."""
-    for job in jobs:
-        if job["name"] != JOB:
-            continue
-        for step in job.get("steps", []):
-            if step["name"] == STEP and step["conclusion"] == "success":
-                seconds = (when(step["completed_at"]) - when(step["started_at"])).total_seconds()
-                return Sample(job["run_id"], job["html_url"], job["runner_name"], seconds)
+def step_seconds(job):
+    """Seconds the job's suite step took, or None when it did not run and pass."""
+    for step in job.get("steps", []):
+        if step["name"] == STEP and step["conclusion"] == "success":
+            return (when(step["completed_at"]) - when(step["started_at"])).total_seconds()
     return None
+
+
+def timed_sample(jobs):
+    """The run's suite time, when its suite step ran and passed.
+
+    Before 2026-11-29 the suite ran as one step of the JOB job. Since then it is
+    split across SHARD jobs, and the sample is the sum of their suite steps: the
+    same work the single step measured, so the weekly comparison continues across
+    the split and does not move when the shard rule moves a slow file between
+    shards (the longest shard would). Every shard's step must have passed.
+    """
+    for job in jobs:
+        if job["name"] == JOB and (seconds := step_seconds(job)) is not None:
+            return Sample(job["run_id"], job["html_url"], job["runner_name"], seconds)
+    shards = [job for job in jobs if job["name"].startswith(SHARD)]
+    times = [step_seconds(job) for job in shards]
+    if not shards or None in times:
+        return None
+    summary = next((job for job in jobs if job["name"] == JOB), shards[0])
+    return Sample(summary["run_id"], summary["html_url"], ", ".join(job["runner_name"] for job in shards), sum(times))
 
 
 @dataclass

@@ -43,6 +43,7 @@ func dirtyVM(machine *VM) {
 	machine.retryCheckpoint = &RetryCheckpoint{}
 	machine.prof = profileState{parent: NewVM(nil, nil), ticks: 7, entry: "#1:x"}
 	machine.handlerTick = ticksExhausted
+	machine.wideLocals = true
 }
 
 func TestDirtyVMTouchesEveryField(t *testing.T) {

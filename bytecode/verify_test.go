@@ -26,9 +26,10 @@ func TestVerifyProgramRejectsMalformedBytecode(t *testing.T) {
 		{"finally handler before its try", Program{Code: []byte{byte(OP_RETURN_NONE), byte(OP_TRY_FINALLY_WIDE), 0, 0, 0, 0, byte(OP_RETURN_NONE)}}, "does not follow"},
 		{"except handler at its own try", Program{Code: []byte{byte(OP_TRY_EXCEPT), 1, 0, 0, 0, 0, byte(OP_RETURN_NONE)}}, "does not follow"},
 		{"falls off end", Program{Code: []byte{byte(OP_POP)}}, "terminal"},
-		{"dead opcode", Program{Code: []byte{byte(OP_CONTINUE), byte(OP_RETURN_NONE)}}, "dead opcode"},
+		{"wide prefix on an opcode without locals", Program{Code: []byte{byte(OP_WIDE_LOCALS), byte(OP_RETURN_NONE)}}, "does not prefix"},
+		{"wide local index", Program{Code: []byte{byte(OP_WIDE_LOCALS), byte(OP_GET_VAR), 1, 0, byte(OP_RETURN)}, VarNames: []string{"x"}, NumLocals: 1}, "local index 256"},
 		{"fewer locals than names", Program{Code: []byte{byte(OP_RETURN_NONE)}, VarNames: []string{"x"}, NumLocals: 0}, "invalid local metadata"},
-		{"more locals than addressable", Program{Code: []byte{byte(OP_RETURN_NONE)}, VarNames: []string{"x"}, NumLocals: MaxLocals + 1}, "invalid local metadata"},
+		{"more locals than addressable", Program{Code: []byte{byte(OP_RETURN_NONE)}, VarNames: []string{"x"}, NumLocals: MaxWideLocals + 1}, "invalid local metadata"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

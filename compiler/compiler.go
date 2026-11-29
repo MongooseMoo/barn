@@ -144,9 +144,7 @@ func (c *Compiler) compileUncached(sourceLines []string) (*bytecode.Program, []D
 		return nil, diagnostics
 	}
 
-	lower := newLowerer(c.builtinIDs)
-	lower.lines = numberStatements(program, parser.ElseIfArms(source, program))
-	compiled, err := lower.compileProgram(program)
+	lower, compiled, err := lowerProgram(c.builtinIDs, numberStatements(program, parser.ElseIfArms(source, program)), program, false)
 	if err == nil {
 		compiled.ForkSources, err = forkSources(source, program, lower.forks)
 	}

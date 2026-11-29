@@ -51,12 +51,12 @@ func (c *lowerer) compileAssign(n *ir.AssignExpr) error {
 		}
 		c.emit(bytecode.OP_DUP)
 		c.emit(bytecode.OP_GET_VAR)
-		c.emitByte(byte(objectVar))
+		c.emitLocal(objectVar)
 		if target.Name != "" {
 			c.emitStaticNameOperation(bytecode.OP_SET_PROP, bytecode.OP_SET_PROP_WIDE, target.Name)
 		} else {
 			c.emit(bytecode.OP_GET_VAR)
-			c.emitByte(byte(nameVar))
+			c.emitLocal(nameVar)
 			c.emit(bytecode.OP_SET_PROP_DYNAMIC)
 		}
 		return nil
@@ -82,7 +82,7 @@ func (c *lowerer) compileAssign(n *ir.AssignExpr) error {
 		// Simple variable assignment
 		idx := c.declareVariable(target.Name)
 		c.emit(bytecode.OP_SET_VAR)
-		c.emitByte(byte(idx))
+		c.emitLocal(idx)
 	case *ir.DestructuringTarget:
 		return c.compileDestructuringTarget(target)
 	default:
@@ -105,7 +105,7 @@ func (c *lowerer) compileRangeIndex(expr ir.Expr, varIdx int, target ir.Collecti
 
 	tempIdx := c.collectionAssignTemp("rngsetctx", 0)
 	c.emit(bytecode.OP_GET_VAR)
-	c.emitByte(byte(varIdx))
+	c.emitLocal(varIdx)
 	c.emitStoreLocal(tempIdx)
 	c.markHeldTarget(tempIdx, target)
 
@@ -173,7 +173,7 @@ func (c *lowerer) prepareCollectionBase(target ir.CollectionTarget, keyedBase bo
 		// tick-free, as Toast's OP_PUSH is.
 		slot := c.declareVariable(variable.Name)
 		c.emit(bytecode.OP_GET_VAR)
-		c.emitByte(byte(slot))
+		c.emitLocal(slot)
 		if !slices.ContainsFunc(operands, func(operand ir.Expr) bool { return assignsVariable(operand, variable.Name) }) {
 			// Nothing after the base can change the variable, so the
 			// assignment updates the slot in place and this read is only
@@ -216,7 +216,7 @@ func (c *lowerer) prepareCollectionBase(target ir.CollectionTarget, keyedBase bo
 	}
 
 	c.emit(bytecode.OP_GET_VAR)
-	c.emitByte(byte(writeback.objectVar))
+	c.emitLocal(writeback.objectVar)
 	if property.Name != "" && keyedBase {
 		c.emit(bytecode.OP_GET_PROP_KEYBASE)
 		c.emitShort(uint16(c.addConstant(types.NewStr(property.Name))))
@@ -224,7 +224,7 @@ func (c *lowerer) prepareCollectionBase(target ir.CollectionTarget, keyedBase bo
 		c.emitStaticNameOperation(bytecode.OP_GET_PROP, bytecode.OP_GET_PROP_WIDE, property.Name)
 	} else {
 		c.emit(bytecode.OP_GET_VAR)
-		c.emitByte(byte(writeback.nameVar))
+		c.emitLocal(writeback.nameVar)
 		c.emit(bytecode.OP_GET_PROP_DYNAMIC)
 	}
 	baseVar := c.collectionAssignTemp("collectionbase", 0)
@@ -238,19 +238,19 @@ func (c *lowerer) emitCollectionWriteback(baseVar int, writeback *propertyWriteb
 		return
 	}
 	c.emit(bytecode.OP_GET_VAR)
-	c.emitByte(byte(baseVar))
+	c.emitLocal(baseVar)
 	if writeback.heldVariable {
 		c.emit(bytecode.OP_SET_VAR) // Toast's closing OP_PUT
-		c.emitByte(byte(writeback.variableSlot))
+		c.emitLocal(writeback.variableSlot)
 		return
 	}
 	c.emit(bytecode.OP_GET_VAR)
-	c.emitByte(byte(writeback.objectVar))
+	c.emitLocal(writeback.objectVar)
 	if writeback.name != "" {
 		c.emitStaticNameOperation(bytecode.OP_SET_PROP, bytecode.OP_SET_PROP_WIDE, writeback.name)
 	} else {
 		c.emit(bytecode.OP_GET_VAR)
-		c.emitByte(byte(writeback.nameVar))
+		c.emitLocal(writeback.nameVar)
 		c.emit(bytecode.OP_SET_PROP_DYNAMIC)
 	}
 }
@@ -313,9 +313,9 @@ func (c *lowerer) compileIndexAssign(target *ir.IndexTarget, value ir.Expr) erro
 		c.emitStoreLocal(indexVars[i])
 		if i < len(indices)-1 {
 			c.emit(bytecode.OP_GET_VAR)
-			c.emitByte(byte(collectionVar))
+			c.emitLocal(collectionVar)
 			c.emit(bytecode.OP_GET_VAR)
-			c.emitByte(byte(indexVars[i]))
+			c.emitLocal(indexVars[i])
 			c.emit(bytecode.OP_PUSH_REF) // tick-free, like Toast's
 			intermediateVars[i] = c.collectionAssignTemp("assignintermediate", i)
 			c.emitStoreLocal(intermediateVars[i])
@@ -329,7 +329,7 @@ func (c *lowerer) compileIndexAssign(target *ir.IndexTarget, value ir.Expr) erro
 	}
 	c.emit(bytecode.OP_DUP)
 	c.emit(bytecode.OP_GET_VAR)
-	c.emitByte(byte(indexVars[len(indexVars)-1]))
+	c.emitLocal(indexVars[len(indexVars)-1])
 	c.emitCollectionIndexSet(collectionVar, baseVar, writeback)
 
 	for i := len(intermediateVars) - 1; i >= 0; i-- {
@@ -339,19 +339,19 @@ func (c *lowerer) compileIndexAssign(target *ir.IndexTarget, value ir.Expr) erro
 			parentVar = intermediateVars[i-1]
 		}
 		c.emit(bytecode.OP_GET_VAR)
-		c.emitByte(byte(childVar))
+		c.emitLocal(childVar)
 		c.emit(bytecode.OP_GET_VAR)
-		c.emitByte(byte(indexVars[i]))
+		c.emitLocal(indexVars[i])
 		c.emitCollectionIndexSet(parentVar, baseVar, writeback)
 	}
 	if keyed {
 		// OP_SET_PROP_KEYED pops obj, key, value: the key rides between them.
 		c.emit(bytecode.OP_GET_VAR)
-		c.emitByte(byte(baseVar))
+		c.emitLocal(baseVar)
 		c.emit(bytecode.OP_GET_VAR)
-		c.emitByte(byte(indexVars[0]))
+		c.emitLocal(indexVars[0])
 		c.emit(bytecode.OP_GET_VAR)
-		c.emitByte(byte(writeback.objectVar))
+		c.emitLocal(writeback.objectVar)
 		c.emit(bytecode.OP_SET_PROP_KEYED)
 		c.emitShort(uint16(c.addConstant(types.NewStr(writeback.name))))
 		return nil
@@ -368,7 +368,7 @@ func (c *lowerer) emitCollectionIndexSet(target, baseVar int, writeback *propert
 		c.emitTicks(2)
 	}
 	c.emit(bytecode.OP_INDEX_SET)
-	c.emitByte(byte(target))
+	c.emitLocal(target)
 }
 
 func (c *lowerer) compileRangeAssign(target *ir.RangeTarget, value ir.Expr) error {
@@ -396,14 +396,14 @@ func (c *lowerer) compileRangeAssign(target *ir.RangeTarget, value ir.Expr) erro
 	}
 	c.emit(bytecode.OP_DUP)
 	c.emit(bytecode.OP_GET_VAR)
-	c.emitByte(byte(startVar))
+	c.emitLocal(startVar)
 	c.emit(bytecode.OP_GET_VAR)
-	c.emitByte(byte(endVar))
+	c.emitLocal(endVar)
 	if writeback == nil {
 		c.emitTicks(1) // EOP_RANGESET is free; this carries the variable's OP_PUT
 	}
 	c.emit(bytecode.OP_RANGE_SET)
-	c.emitByte(byte(baseVar))
+	c.emitLocal(baseVar)
 	c.emitCollectionWriteback(baseVar, writeback)
 	return nil
 }
@@ -428,9 +428,9 @@ func (c *lowerer) compileNestedRangeAssign(indexTarget *ir.IndexTarget, start, e
 		indexVars[i] = c.collectionAssignTemp("nestedrangeindex", i)
 		c.emitStoreLocal(indexVars[i])
 		c.emit(bytecode.OP_GET_VAR)
-		c.emitByte(byte(collectionVar))
+		c.emitLocal(collectionVar)
 		c.emit(bytecode.OP_GET_VAR)
-		c.emitByte(byte(indexVars[i]))
+		c.emitLocal(indexVars[i])
 		c.emit(bytecode.OP_PUSH_REF) // tick-free, like Toast's
 		collectionVars[i] = c.collectionAssignTemp("nestedrangecollection", i)
 		c.emitStoreLocal(collectionVars[i])
@@ -455,11 +455,11 @@ func (c *lowerer) compileNestedRangeAssign(indexTarget *ir.IndexTarget, start, e
 	}
 	c.emit(bytecode.OP_DUP)
 	c.emit(bytecode.OP_GET_VAR)
-	c.emitByte(byte(startVar))
+	c.emitLocal(startVar)
 	c.emit(bytecode.OP_GET_VAR)
-	c.emitByte(byte(endVar))
+	c.emitLocal(endVar)
 	c.emit(bytecode.OP_RANGE_SET)
-	c.emitByte(byte(innerVar))
+	c.emitLocal(innerVar)
 
 	for i := len(collectionVars) - 1; i >= 0; i-- {
 		childVar := collectionVars[i]
@@ -468,9 +468,9 @@ func (c *lowerer) compileNestedRangeAssign(indexTarget *ir.IndexTarget, start, e
 			parentVar = collectionVars[i-1]
 		}
 		c.emit(bytecode.OP_GET_VAR)
-		c.emitByte(byte(childVar))
+		c.emitLocal(childVar)
 		c.emit(bytecode.OP_GET_VAR)
-		c.emitByte(byte(indexVars[i]))
+		c.emitLocal(indexVars[i])
 		c.emitCollectionIndexSet(parentVar, baseVar, writeback)
 	}
 	c.emitCollectionWriteback(baseVar, writeback)
@@ -480,7 +480,7 @@ func (c *lowerer) compileNestedRangeAssign(indexTarget *ir.IndexTarget, start, e
 func (c *lowerer) compileIndexBoundary(n *ir.IndexBoundaryExpr) error {
 	if c.indexContextVar >= 0 {
 		c.emit(bytecode.OP_GET_VAR)
-		c.emitByte(byte(c.indexContextVar))
+		c.emitLocal(c.indexContextVar)
 		c.emit(bytecode.OP_INDEX_MARKER)
 		if c.indexBoundaryContext == indexBoundaryRange {
 			if n.Boundary == ir.IndexFirst {
@@ -531,7 +531,7 @@ func (c *lowerer) compileExprStmt(n *ir.ExprStmt) error {
 					}
 					c.emit(bytecode.OP_STRING_APPEND)
 					c.emit(bytecode.OP_SET_VAR)
-					c.emitByte(byte(idx))
+					c.emitLocal(idx)
 					return nil
 				}
 			}
@@ -546,7 +546,7 @@ func (c *lowerer) compileExprStmt(n *ir.ExprStmt) error {
 					if spIdent, ok := sp.Expr.(*ir.IdentifierExpr); ok && canonicalIdentifier(spIdent.Name) == canonicalIdentifier(ident.Name) {
 						idx := c.declareVariable(ident.Name)
 						c.emit(bytecode.OP_GET_VAR)
-						c.emitByte(byte(idx))
+						c.emitLocal(idx)
 						// Toast checks the leading @v with one
 						// CHECK_LIST_FOR_SPLICE tick. The first append
 						// carries it (Toast's own append opcodes are
@@ -578,7 +578,7 @@ func (c *lowerer) compileExprStmt(n *ir.ExprStmt) error {
 							}
 						}
 						c.emit(bytecode.OP_SET_VAR)
-						c.emitByte(byte(idx))
+						c.emitLocal(idx)
 						return nil
 					}
 				}
@@ -589,7 +589,7 @@ func (c *lowerer) compileExprStmt(n *ir.ExprStmt) error {
 			}
 			idx := c.declareVariable(ident.Name)
 			c.emit(bytecode.OP_SET_VAR)
-			c.emitByte(byte(idx))
+			c.emitLocal(idx)
 			return nil
 		}
 	}
@@ -849,7 +849,7 @@ func (c *lowerer) compileDestructuringTarget(target *ir.DestructuringTarget) err
 		c.emitByte(byte(len(bindings) + 1))
 	}
 	for i, binding := range bindings {
-		c.emitByte(byte(slots[i]))
+		c.emitLocal(slots[i])
 		if binding.optional {
 			c.emitByte(1)
 		} else {
@@ -883,7 +883,7 @@ func (c *lowerer) compileDestructuringTarget(target *ir.DestructuringTarget) err
 			continue // an unreached target without a default keeps its value
 		}
 		c.emit(bytecode.OP_GET_VAR)
-		c.emitByte(byte(lenVar))
+		c.emitLocal(lenVar)
 		c.emitIntLiteral(int64(numRequired + optionals))
 		c.emitTicks(0)
 		c.emit(bytecode.OP_LT)
@@ -893,7 +893,7 @@ func (c *lowerer) compileDestructuringTarget(target *ir.DestructuringTarget) err
 			return err
 		}
 		c.emit(bytecode.OP_SET_VAR)
-		c.emitByte(byte(slots[i]))
+		c.emitLocal(slots[i])
 		c.patchJump(reached)
 	}
 	return nil

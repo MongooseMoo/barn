@@ -28,26 +28,14 @@ func (c *lowerer) compileLiteral(n *ir.LiteralExpr) error {
 
 // builtinConstants maps MOO type constant names to their integer values.
 // These are always available in any scope without explicit declaration.
-var builtinConstants = map[string]types.Value{
-	"INT":   types.NewInt(int64(types.TYPE_INT)),
-	"NUM":   types.NewInt(int64(types.TYPE_INT)), // alias for INT
-	"OBJ":   types.NewInt(int64(types.TYPE_OBJ)),
-	"STR":   types.NewInt(int64(types.TYPE_STR)),
-	"ERR":   types.NewInt(int64(types.TYPE_ERR)),
-	"LIST":  types.NewInt(int64(types.TYPE_LIST)),
-	"FLOAT": types.NewInt(int64(types.TYPE_FLOAT)),
-	"MAP":   types.NewInt(int64(types.TYPE_MAP)),
-	"ANON":  types.NewInt(int64(types.TYPE_ANON)),
-	"WAIF":  types.NewInt(int64(types.TYPE_WAIF)),
-	"BOOL":  types.NewInt(int64(types.TYPE_BOOL)),
-}
+var builtinConstants = types.TypeConstants
 
 // compileIdentifier compiles a variable reference
 func (c *lowerer) compileIdentifier(n *ir.IdentifierExpr) error {
 	idx := c.declareVariable(n.Name)
 
 	c.emit(bytecode.OP_GET_VAR)
-	c.emitByte(byte(idx))
+	c.emitLocal(idx)
 	return nil
 }
 
@@ -242,11 +230,6 @@ func (c *lowerer) compileBuiltinCall(n *ir.BuiltinCallExpr) error {
 	// bytecode.OP_PASS is handled natively by the VM — looks up the parent verb,
 	// compiles it to bytecode, and pushes a new frame.
 	if canonicalIdentifier(n.Name) == canonicalIdentifier("pass") {
-		hasSplice := hasSpliceArgs(n.Args)
-		if !hasSplice && len(n.Args) > 254 {
-			return fmt.Errorf("too many arguments (max 254)")
-		}
-
 		argc, err := c.compileCallArgs(n.Args)
 		if err != nil {
 			return err
@@ -258,14 +241,6 @@ func (c *lowerer) compileBuiltinCall(n *ir.BuiltinCallExpr) error {
 
 	if prop, ok := keyedMaphaskeyProperty(n); ok {
 		return c.compileKeyedMaphaskey(prop, n.Args[1], funcID)
-	}
-
-	// Check if any argument is a splice expression
-	hasSplice := hasSpliceArgs(n.Args)
-
-	// Check argument count overflow (emitted as single byte, 0xFF reserved for splice)
-	if !hasSplice && len(n.Args) > 254 {
-		return fmt.Errorf("too many arguments (max 254)")
 	}
 
 	argc, err := c.compileCallArgs(n.Args)
@@ -455,14 +430,6 @@ func (c *lowerer) compileVerbCall(n *ir.VerbCallExpr) error {
 		c.emitStoreLocal(nameVar)
 	}
 
-	// Check if any argument is a splice expression
-	hasSplice := hasSpliceArgs(n.Args)
-
-	// Check argument count overflow (emitted as single byte, 0xFF reserved for splice)
-	if !hasSplice && len(n.Args) > 254 {
-		return fmt.Errorf("too many verb arguments (max 254)")
-	}
-
 	argc, err := c.compileCallArgs(n.Args)
 	if err != nil {
 		return err
@@ -470,7 +437,7 @@ func (c *lowerer) compileVerbCall(n *ir.VerbCallExpr) error {
 
 	if isDynamic {
 		c.emit(bytecode.OP_GET_VAR)
-		c.emitByte(byte(nameVar))
+		c.emitLocal(nameVar)
 	}
 
 	// Static names use a compact or wide constant operand. Dynamic names have
@@ -580,7 +547,7 @@ func (c *lowerer) compileCatch(n *ir.CatchExpr) error {
 	} else {
 		// No default: return the captured error code (first element of exception list).
 		c.emit(bytecode.OP_GET_VAR)
-		c.emitByte(byte(errVarIdx))
+		c.emitLocal(errVarIdx)
 		if op, ok := bytecode.MakeImmediateOpcode(1); ok {
 			c.emit(op)
 		}
@@ -613,7 +580,10 @@ func (c *lowerer) compileCatch(n *ir.CatchExpr) error {
 // E_VARNF, and OP_GET_VAR charges no tick), so a check before one may wait for
 // the next: prefixes only grow.
 func (c *lowerer) compileCallArgs(args []ir.Expr) (byte, error) {
-	if hasSpliceArgs(args) {
+	// The argument count is one byte with 0xFF meaning "a list on the stack".
+	// More than maxStackArgs arguments are built as that list, the way Toast
+	// builds every argument list, so a call may have any number of them.
+	if hasSpliceArgs(args) || len(args) > maxStackArgs {
 		for i, arg := range args {
 			splice, spliced := arg.(*ir.SpliceExpr)
 			expr := arg
@@ -650,6 +620,9 @@ func (c *lowerer) compileCallArgs(args []ir.Expr) (byte, error) {
 	}
 	return byte(len(args)), nil
 }
+
+// maxStackArgs is the most call arguments passed one by one on the stack.
+const maxStackArgs = 254
 
 // cannotFailOrAct reports whether evaluating arg can neither raise nor have
 // an effect: a literal, or a variable that is surely bound.
@@ -753,11 +726,11 @@ func (c *lowerer) compileMap(n *ir.MapExpr) error {
 		}
 		c.emitTicks(0)
 		c.emit(bytecode.OP_INDEX_SET)
-		c.emitByte(byte(tmp))
+		c.emitLocal(tmp)
 	}
 
 	c.emit(bytecode.OP_GET_VAR)
-	c.emitByte(byte(tmp))
+	c.emitLocal(tmp)
 	c.emit(bytecode.OP_CHECK_MAP_LIMIT)
 	return nil
 }

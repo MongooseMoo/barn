@@ -24,8 +24,8 @@ func StackHeights(program *Program) ([]int, error) {
 	}
 	// Every named variable owns a slot, but the compiler also allocates unnamed
 	// temporaries from the top of the one-byte operand range, so a program may
-	// legitimately have far more slots than names (up to MaxLocals).
-	if program.NumLocals < len(program.VarNames) || program.NumLocals > MaxLocals {
+	// legitimately have far more slots than names (up to MaxLocals, or MaxWideLocals with OP_WIDE_LOCALS).
+	if program.NumLocals < len(program.VarNames) || program.NumLocals > MaxWideLocals {
 		return nil, fmt.Errorf("invalid local metadata: %d locals, %d names", program.NumLocals, len(program.VarNames))
 	}
 	slots := program.BuiltinSlots
@@ -334,10 +334,31 @@ func (program *Program) IsInstructionBoundary(ip int) bool {
 	return err == nil && boundaries[ip]
 }
 
+// decodedInstruction is one instruction. An OP_WIDE_LOCALS prefix and the
+// instruction it widens decode as one: op and operands are the inner
+// instruction's, ip is the prefix's address, and wide is set.
 type decodedInstruction struct {
 	ip, next int
 	op       OpCode
 	operands []byte
+	wide     bool
+}
+
+// local returns the index-th local operand (from 0) of an instruction whose
+// first operands are locals (WideLocalsLayout).
+func (instruction decodedInstruction) local(index int) int {
+	if instruction.wide {
+		return int(binary.BigEndian.Uint16(instruction.operands[2*index:]))
+	}
+	return int(instruction.operands[index])
+}
+
+// localBytes is the width of one local operand.
+func (instruction decodedInstruction) localBytes() int {
+	if instruction.wide {
+		return 2
+	}
+	return 1
 }
 
 func decodeInstructions(code []byte) (map[int]bool, []decodedInstruction, error) {
@@ -349,9 +370,6 @@ func decodeInstructions(code []byte) (map[int]bool, []decodedInstruction, error)
 		if op.String() == "UNKNOWN" {
 			return nil, nil, fmt.Errorf("unknown opcode %d at byte %d", op, ip)
 		}
-		if op == OP_CONTINUE {
-			return nil, nil, fmt.Errorf("dead opcode %s at byte %d", op, ip)
-		}
 		ip++
 		count := instructionOperandCount(op, code[ip:])
 		if count > len(code)-ip || variableOperandsTruncated(op, code[ip:], count) {
@@ -359,7 +377,14 @@ func decodeInstructions(code []byte) (map[int]bool, []decodedInstruction, error)
 		}
 		ip += count
 		boundaries[start] = true
-		instructions = append(instructions, decodedInstruction{start, ip, op, code[start+1 : ip]})
+		if op == OP_WIDE_LOCALS {
+			if count == 0 || !WideLocalsInner(OpCode(code[start+1])) {
+				return nil, nil, fmt.Errorf("%s at byte %d does not prefix an instruction with locals", op, start)
+			}
+			instructions = append(instructions, decodedInstruction{start, ip, OpCode(code[start+1]), code[start+2 : ip], true})
+			continue
+		}
+		instructions = append(instructions, decodedInstruction{start, ip, op, code[start+1 : ip], false})
 	}
 	return boundaries, instructions, nil
 }
@@ -379,7 +404,7 @@ func variableOperandsTruncated(op OpCode, remaining []byte, count int) bool {
 	if op == OP_TRY_EXCEPT_LOCAL_WIDE {
 		varBytes = 2
 	}
-	for clause := 0; clause < int(remaining[0]); clause++ {
+	for clause := 0; clause < ExceptClauseCount(remaining[0]); clause++ {
 		if pos >= len(remaining) {
 			return true
 		}
@@ -426,7 +451,7 @@ func verifyInstruction(program *Program, instruction decodedInstruction, boundar
 	case OP_PUSH:
 		return constant(int(operand[0]))
 	case OP_GET_VAR, OP_SET_VAR, OP_SET_LOCAL, OP_INDEX_SET, OP_RANGE_SET:
-		return local(int(operand[0]))
+		return local(instruction.local(0))
 	case OP_TICKS:
 		// The prefix modifies exactly the instruction that follows it.
 		if instruction.next >= len(program.Code) || OpCode(program.Code[instruction.next]) == OP_TICKS {
@@ -435,14 +460,21 @@ func verifyInstruction(program *Program, instruction decodedInstruction, boundar
 	case OP_SCATTER:
 		targets, required, rest := int(operand[0]), int(operand[1]), int(operand[2])
 		optionals := 0
+		stride := 1 + instruction.localBytes()
 		for position := 1; position <= targets; position++ {
-			if err := local(int(operand[1+2*position])); err != nil {
+			at := 3 + stride*(position-1)
+			slot := int(operand[at])
+			if instruction.wide {
+				slot = int(binary.BigEndian.Uint16(operand[at:]))
+			}
+			if err := local(slot); err != nil {
 				return err
 			}
-			if operand[2+2*position] > 1 {
-				return fmt.Errorf("invalid scatter target kind %d", operand[2+2*position])
+			kind := operand[at+stride-1]
+			if kind > 1 {
+				return fmt.Errorf("invalid scatter target kind %d", kind)
 			}
-			if operand[2+2*position] == 1 && position != rest {
+			if kind == 1 && position != rest {
 				optionals++
 			}
 		}
@@ -470,16 +502,16 @@ func verifyInstruction(program *Program, instruction decodedInstruction, boundar
 		return constant(int(binary.BigEndian.Uint16(operand[:2])))
 	case OP_FOR_RANGE_CHECK, OP_FOR_RANGE_NEXT,
 		OP_FOR_RANGE_CHECK_WIDE, OP_FOR_RANGE_NEXT_WIDE, OP_FOR_LIST_CHECK_WIDE:
-		if err := local(int(operand[0])); err != nil {
+		if err := local(instruction.local(0)); err != nil {
 			return err
 		}
-		if err := local(int(operand[1])); err != nil {
+		if err := local(instruction.local(1)); err != nil {
 			return err
 		}
 		return target(branchTarget(instruction))
 	case OP_FOR_LIST_LOAD, OP_FOR_LIST_LOAD_KV, OP_FOR_LIST_LOAD_COLUMNS, OP_FOR_LIST_LOAD_VALUE:
-		for _, index := range operand {
-			if err := local(int(index)); err != nil {
+		for index := 0; index < len(operand)/instruction.localBytes(); index++ {
+			if err := local(instruction.local(index)); err != nil {
 				return err
 			}
 		}
@@ -528,7 +560,7 @@ func branchTarget(instruction decodedInstruction) int {
 		return int(binary.BigEndian.Uint32(operand))
 	case OP_FOR_RANGE_CHECK, OP_FOR_RANGE_NEXT,
 		OP_FOR_RANGE_CHECK_WIDE, OP_FOR_RANGE_NEXT_WIDE, OP_FOR_LIST_CHECK_WIDE:
-		operand = operand[2:] // after the two local operands
+		operand = operand[2*instruction.localBytes():] // after the two local operands
 	}
 	offset := int(binary.BigEndian.Uint16(operand))
 	if len(operand) == 4 {
@@ -572,7 +604,7 @@ func forEachExceptClause(instruction decodedInstruction, visit func(varOperand, 
 	operand, pos := instruction.operands, 1
 	wide := instruction.op != OP_TRY_EXCEPT
 	wideLocal := instruction.op == OP_TRY_EXCEPT_LOCAL_WIDE
-	for clause := 0; clause < int(operand[0]); clause++ {
+	for clause := 0; clause < ExceptClauseCount(operand[0]); clause++ {
 		codes := int(operand[pos])
 		pos += 1 + codes
 		varOperand := int(operand[pos])
