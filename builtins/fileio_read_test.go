@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -35,7 +36,8 @@ func TestFileListPreservesNativeDirectoryNames(t *testing.T) {
 	}
 	// Toast lists in readdir order, which the filesystem chooses.
 	names := []string{got.Val.Elements()[0].Str(), got.Val.Elements()[1].Str()}
-	if !(names[0] == "first" && names[1] == "second" || names[0] == "second" && names[1] == "first") {
+	slices.Sort(names)
+	if names[0] != "first" || names[1] != "second" {
 		t.Fatalf("file_list returned %q, want first and second", names)
 	}
 }
