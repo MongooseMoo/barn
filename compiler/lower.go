@@ -35,7 +35,6 @@ type lowerer struct {
 	collectionAssignDepth int                  // Active index/range-assignment nesting depth for reusable temp slots
 	registry              map[string]int       // Immutable builtin name-to-ID view
 	indexContextVar       int                  // Variable slot used by index-boundary compilation (-1 = none)
-	indexContextDepth     int                  // Index-boundary contexts open around the expression being compiled
 	indexBoundaryContext  indexBoundaryContext // Whether map boundaries resolve as keys or positions
 	lastLine              int                  // Last emitted line number for LineInfo deduplication
 	lines                 *statementLines      // Toast line of each statement; nil numbers by source position
