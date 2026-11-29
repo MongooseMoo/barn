@@ -701,6 +701,22 @@ func (vm *VM) callerValue(i int) types.Value {
 	return types.NewObj(frame.Caller)
 }
 
+// clearedVariables asks, when a variables map is built, which variables
+// Toast holds unbound in frame at its current call: those its OP_PUSH_CLEAR
+// has unbound (compiler.ClearedVariables). Barn keeps their values, which the
+// program never reads again; only the map leaves them out. Nil when the VM has
+// no compiler to ask.
+func (vm *VM) clearedVariables(frame *StackFrame) func() []string {
+	if vm.Builtins == nil || frame.Program == nil {
+		return nil
+	}
+	compile, program, ip := vm.Builtins.Registry().Compiler(), frame.Program, frame.IP
+	return func() []string {
+		cleared, _ := compile.ClearedVariables(program, ip)
+		return cleared
+	}
+}
+
 // nonObjectCaller is frame i's caller when it is not an object number, which
 // a checkpoint must keep (Toast writes the caller slot's value), and nil
 // otherwise.

@@ -165,6 +165,7 @@ func (vm *VM) snapshotActivationFrames(topLine int) []types.ActivationFrame {
 				Names:    frame.Program.VarNames,
 				Values:   append([]types.Value(nil), frame.Locals...),
 				Builtins: vm.frameBuiltins(i),
+				Cleared:  vm.clearedVariables(frame),
 			}
 		}
 		stack = append(stack, types.ActivationFrame{

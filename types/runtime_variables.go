@@ -77,20 +77,35 @@ func RuntimeVariableName(name string) string {
 
 // RuntimeVariableSnapshot retains locals without constructing a MOO map.
 // Names belong to an immutable program; Values are owned by this snapshot.
-// Builtins, when set, supplies the built-in variables Names lacks.
+// Builtins, when set, supplies the built-in variables Names lacks. Cleared,
+// when set, names the variables Toast holds unbound at the activation's call
+// (its OP_PUSH_CLEAR has unbound them); it is asked only when the map is built.
 type RuntimeVariableSnapshot struct {
 	Names    []string
 	Values   []Value
 	Builtins *FrameBuiltins
+	Cleared  func() []string
 }
 
 // ToMap is the activation's variables as Toast's make_rt_var_map gives them:
 // every bound variable, built-in variables under their built-in spelling.
 func (snapshot *RuntimeVariableSnapshot) ToMap() Value {
 	pairs := make([][2]Value, 0, len(snapshot.Names)+len(BuiltinVariableNames))
+	var cleared []string
+	if snapshot.Cleared != nil {
+		cleared = snapshot.Cleared()
+	}
+	isCleared := func(name string) bool {
+		for _, clearedName := range cleared {
+			if strings.EqualFold(clearedName, name) {
+				return true
+			}
+		}
+		return false
+	}
 	var named [len(BuiltinVariableNames)]bool
 	for i, name := range snapshot.Names {
-		if i >= len(snapshot.Values) || snapshot.Values[i].IsUnbound() {
+		if i >= len(snapshot.Values) || snapshot.Values[i].IsUnbound() || isCleared(name) {
 			continue
 		}
 		for index, builtin := range BuiltinVariableNames {
@@ -103,7 +118,7 @@ func (snapshot *RuntimeVariableSnapshot) ToMap() Value {
 	}
 	if snapshot.Builtins != nil {
 		for index, builtin := range BuiltinVariableNames {
-			if !named[index] {
+			if !named[index] && !isCleared(builtin) {
 				pairs = append(pairs, [2]Value{NewStr(builtin), snapshot.Builtins.Value(builtin)})
 			}
 		}
