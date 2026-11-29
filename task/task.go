@@ -531,23 +531,25 @@ func (t *State) NoteResumedSlice() {
 	t.resumed = true
 }
 
-// RunningInBackground reports a running task that Toast's serial scheduler
-// would hold in a background queue, ready to run: a forked task, or one
-// resumed from a suspension. A command task's first slice is unlisted input.
-func (t *State) RunningInBackground() bool {
+// ListedByQueuedTasks reports whether Toast's queued_tasks() lists the task
+// (tasks.cc bf_queued_tasks): a suspended task; a queued fork, or a queued
+// task with an activation to resume; and a running task Toast's serial
+// scheduler would hold in a background queue (a fork, or a slice resumed from
+// a suspension). A command, eval or server-hook task before its first slice
+// is Toast's pending input, or runs at once, and is not listed. The state is
+// read once, under the task's lock.
+func (t *State) ListedByQueuedTasks() bool {
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
-	return t.Status == TaskRunning && (t.Kind == TaskForked || t.resumed)
-}
-
-// QueuedInput reports a queued task that has not begun its first slice and
-// has no saved activation to resume: a command, eval or server-hook task.
-// Toast holds such work as pending input or runs it at once, so queued_tasks()
-// does not list it (tasks.cc bf_queued_tasks).
-func (t *State) QueuedInput() bool {
-	t.Mu.RLock()
-	defer t.Mu.RUnlock()
-	return t.Status == TaskQueued && t.Kind != TaskForked && !t.started && len(t.CallStack) == 0
+	switch t.Status {
+	case TaskSuspended:
+		return true
+	case TaskQueued:
+		return t.Kind == TaskForked || t.started || len(t.CallStack) > 0
+	case TaskRunning:
+		return t.Kind == TaskForked || t.resumed
+	}
+	return false
 }
 
 // TryClaimQueued atomically takes the execution claim for a queued task.
