@@ -426,6 +426,73 @@ func TestCheckpointKeepsBarnFormTaskBesideToastFormTasks(t *testing.T) {
 	}
 }
 
+func TestBarnFrameCheckpointPreservesDisabledVerbDebug(t *testing.T) {
+	store := newToastExportStore(t, nil)
+	_, code := store.AddVerb(0, dbstore.NewVerb([]string{"park"}, 2,
+		dbstore.VerbRead|dbstore.VerbExecute,
+		dbstore.VerbArgs{This: "this", Prep: "none", That: "this"},
+		[]string{
+			// The variable cleared before the suspend depends on the path.
+			"n = 1;",
+			"m = n;",
+			"while ((n = suspend(100)) == 0)",
+			"break;",
+			"endwhile",
+			"#0.log = {m, 1 / 0};",
+		}))
+	if code != types.E_NONE {
+		t.Fatalf("add park verb: %s", code)
+	}
+	rt := newTestRuntimeWithBuiltins(t, store)
+	suspended := pauseBarnTask(t, rt, "#0:park();")
+	rt.Stop()
+	if len(suspended) != 1 {
+		t.Fatalf("suspended tasks = %d, want 1", len(suspended))
+	}
+	frames := suspended[0].VM.Frames
+	if frame := frames[len(frames)-1]; frame.Verb != "park" || frame.Native != nil || frame.VerbDebug {
+		t.Fatalf("suspended frame verb=%q native=%v debug=%v, want Barn-form park without debug",
+			frame.Verb, frame.Native != nil, frame.VerbDebug)
+	}
+
+	path := filepath.Join(t.TempDir(), "barn.db")
+	if err := dbformat.WriteCheckpoint(path, store, nil, suspended, nil); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := dbformat.LoadDatabase(path + ".new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reloaded.SuspendedTasks) != 1 {
+		t.Fatalf("reloaded suspended tasks = %d, want 1", len(reloaded.SuspendedTasks))
+	}
+	saved := reloaded.SuspendedTasks[0].Snapshot
+	frames = saved.VM.Frames
+	if frame := frames[len(frames)-1]; frame.Verb != "park" || frame.Native != nil || frame.VerbDebug {
+		t.Errorf("reloaded frame verb=%q native=%v debug=%v, want Barn-form park without debug",
+			frame.Verb, frame.Native != nil, frame.VerbDebug)
+	}
+	resumedStore, err := reloaded.NewStoreFromDatabase()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed := newTestRuntimeWithBuiltins(t, resumedStore)
+	defer resumed.Stop()
+	reloaded.SuspendedTasks[0].Snapshot.StartTime = time.Now().Add(-time.Second)
+	if err := resumed.LoadSuspendedTasks(reloaded.SuspendedTasks); err != nil {
+		t.Fatal(err)
+	}
+	restored := resumed.GetTask(saved.ID)
+	if restored == nil {
+		t.Fatal("Barn-form task was not restored")
+	}
+	driveNativeImportedContinuation(t, resumed, restored)
+	want := types.NewList([]types.Value{types.NewInt(1), types.NewErr(types.E_DIV)})
+	if got, code := resumedStore.DirectTxn().PropertyValue(0, "log"); code != types.E_NONE || !got.Equal(want) {
+		t.Fatalf("#0.log = %s (%s), want %s", got, code, want)
+	}
+}
+
 // Toast compiles the last push of a variable before a store of it, or before
 // the end of the verb, in one basic block as OP_PUSH_CLEAR, which unbinds it
 // (code_gen.cc BYTECODE_REDUCE_REF). At the suspend below Toast holds `a`
