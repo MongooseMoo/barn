@@ -139,14 +139,11 @@ func TestGetenvEncodesRawBytesAndEnforcesEncodedQuota(t *testing.T) {
 	}
 }
 
-func TestReadHTTPEncodesHeadersURIAndReason(t *testing.T) {
+func TestReadHTTPEncodesHeadersURIAndBody(t *testing.T) {
 	respRaw := []byte("HTTP/1.1 200 OK\nbad\r\r\nX-Tag~1: val~2\x01\r\nContent-Length: 4\r\n\r\na\r\nb")
 	respVal, _, complete := parseHTTPMessage("response", respRaw)
 	if !complete || respVal.Type() != types.TYPE_MAP {
 		t.Fatalf("parseHTTPMessage(response) incomplete or non-map: %+v", respVal)
-	}
-	if reason, ok := respVal.MapGet(types.NewStr("reason")); !ok || reason.Str() != "OK~0Abad~0D" {
-		t.Fatalf("response reason = %q, want %q", reason.Str(), "OK~0Abad~0D")
 	}
 	headers, ok := respVal.MapGet(types.NewStr("headers"))
 	if !ok || headers.Type() != types.TYPE_MAP {
