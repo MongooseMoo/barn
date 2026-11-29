@@ -23,6 +23,12 @@ def job(conclusion="success", start="2026-11-11T08:00:00Z", end="2026-11-11T08:1
         {"name": "Run conformance suite", "conclusion": conclusion, "started_at": start, "completed_at": end}]}
 
 
+def shard(number, runner, start, end, conclusion="success"):
+    return {"name": f"MOO conformance shard {number}/3", "run_id": 17, "html_url": f"job/{number}",
+            "runner_name": runner, "steps": [
+                {"name": "Run conformance suite", "conclusion": conclusion, "started_at": start, "completed_at": end}]}
+
+
 class VerdictTests(unittest.TestCase):
     def test_steady_weeks_and_equal_counts_raise_nothing(self):
         self.assertEqual(verdict(STEADY, list(reversed(STEADY)), 13804, 13804), [])
@@ -74,6 +80,23 @@ class SampleTests(unittest.TestCase):
     def test_step_seconds_reads_the_suite_step(self):
         self.assertEqual(timed_sample([{"name": "Build & unit tests", "steps": []}, job()]),
                          Sample(17, "job/23", "barn-06", 680))
+
+    def test_sharded_runs_sum_the_shards_suite_steps(self):
+        # Since the split the suite runs in shard jobs; their summed step time is
+        # the same work the single step measured before.
+        shards = [shard(1, "barn-01", "2026-11-11T08:00:00Z", "2026-11-11T08:03:20Z"),
+                  shard(2, "barn-02", "2026-11-11T08:00:00Z", "2026-11-11T08:02:50Z"),
+                  shard(3, "barn-03", "2026-11-11T08:00:10Z", "2026-11-11T08:02:30Z")]
+        summary = {"name": "MOO conformance suite", "run_id": 17, "html_url": "job/30", "runner_name": "barn-04",
+                   "steps": [{"name": "Merge shard reports", "conclusion": "success",
+                              "started_at": "2026-11-11T08:04:00Z", "completed_at": "2026-11-11T08:04:01Z"}]}
+        self.assertEqual(timed_sample([summary] + shards),
+                         Sample(17, "job/30", "barn-01, barn-02, barn-03", 200 + 170 + 140))
+
+    def test_a_shard_whose_suite_step_did_not_pass_gives_no_time(self):
+        shards = [shard(1, "barn-01", "2026-11-11T08:00:00Z", "2026-11-11T08:03:20Z"),
+                  shard(2, "barn-02", "2026-11-11T08:00:00Z", "2026-11-11T08:02:50Z", conclusion="failure")]
+        self.assertIsNone(timed_sample(shards))
 
     def test_skipped_or_failed_suite_has_no_time(self):
         self.assertIsNone(timed_sample([job(conclusion="skipped")]))
