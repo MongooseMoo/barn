@@ -24,6 +24,9 @@ import (
 
 // twoSum returns s = fl(a+b) and the exact error e = a + b - s (Knuth).
 func twoSum(a, b float64) (s, e float64) {
+	// Round the operands before inlining can fuse their computations into
+	// these operations. The sum and its error need the same operands.
+	a, b = float64(a), float64(b)
 	s = a + b
 	bb := s - a
 	e = (a - (s - bb)) + (b - bb)
@@ -32,6 +35,7 @@ func twoSum(a, b float64) (s, e float64) {
 
 // fastTwoSum is twoSum for |a| >= |b| (Dekker).
 func fastTwoSum(a, b float64) (s, e float64) {
+	a, b = float64(a), float64(b)
 	s = a + b
 	e = b - (s - a)
 	return s, e
@@ -39,7 +43,8 @@ func fastTwoSum(a, b float64) (s, e float64) {
 
 // twoProd returns p = fl(a*b) and the exact error e = a*b - p.
 func twoProd(a, b float64) (p, e float64) {
-	p = a * b
+	// Keep the rounded product used to compute the residual after inlining.
+	p = float64(a * b)
 	return p, math.FMA(a, b, -p)
 }
 
@@ -663,7 +668,7 @@ func mathTan(x float64) float64 {
 		}
 		if nh != 0 && dh != 0 {
 			inv := 1 / dh
-			qh := nh * inv
+			qh := float64(nh * inv)
 			ql := (math.FMA(-qh, dh, nh) + nl - qh*dl) * inv
 			hi, lo := fastTwoSum(qh, ql)
 			err := math.Abs(hi) * (nerr/math.Abs(nh) + derr/math.Abs(dh) + 0x1p-100)

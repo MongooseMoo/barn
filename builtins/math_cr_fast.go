@@ -171,7 +171,7 @@ func tanFast(x float64) (float64, bool) {
 		return 0, false
 	}
 	inv := 1 / dh
-	qh := nh * inv
+	qh := float64(nh * inv)
 	ql := (math.FMA(-qh, dh, nh) + nl - qh*dl) * inv
 	err := math.Abs(qh) * (nerr/math.Abs(nh) + derr/math.Abs(dh) + 0x1p-98)
 	if neg {
