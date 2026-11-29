@@ -62,23 +62,37 @@ return 0;  // Stay unlogged
 
 ### 2.2a Trusted Proxy Prelude
 
-An inbound TCP connection from a socket peer listed in
-`$server_options.trusted_proxies` may start with a PROXY v1 prelude. Barn
-checks the first wire bytes before processing Telnet or application input.
-A prelude must end in CRLF and fit within 107 bytes including CRLF.
+A connection is from a trusted proxy when its IP address appears (as a string)
+in the `trusted_proxies` server option list, looked up on the listener's
+`server_options`, falling back to `$server_options` (ToastStunt
+`is_trusted_proxy`, server.cc). Every login-phase line from a trusted proxy is
+inspected before `do_login_command` runs (`do_login_task`, tasks.cc). This is a
+per-line check, not a first-bytes handshake: a PROXY line sent seconds after
+connect, or after other input, behaves the same as one sent first.
 
-- A valid `TCP4` or `TCP6` prelude supplies two addresses in the declared
-  family and two valid TCP ports. Barn uses the source IP for the connection
-  name and address and retains the socket's remote port.
-- A valid `UNKNOWN` prelude retains the socket address and connection name.
-- A malformed prelude starting with `PROXY ` closes the connection.
+- A blank line, including the empty line queued when the connection opens,
+  calls the listener's `do_blank_command` verb. Unless that returns true, the
+  line is dropped: no `do_login_command` call, so a trusted proxy's connection
+  gets no welcome output on connect.
+- A line beginning with `PROXY` (for example
+  `PROXY TCP4 198.51.100.9 127.0.0.1 4242 7777`) is split on spaces and needs
+  at least six words. The third word (the client address) and the sixth word
+  (a port or service name) must resolve as a TCP endpoint; the client address
+  may be an IP literal or a host name. On success the connection's address and
+  name become the client IP, the server port reported by
+  `connection_name(player, 2)` and `connection_info()` becomes the sixth word's
+  numeric value, and the real remote port is kept. `do_login_command` is then
+  called with an empty command (`args == {}`, `argstr == ""`) instead of the
+  PROXY line, so the welcome runs after the rewrite, and a `read()` in that call
+  consumes the next input line.
+- When a PROXY line has fewer than six words or its endpoint does not resolve,
+  `do_login_command` receives only the line's first word (for example
+  `args == {"PROXY"}`, `argstr == "PROXY"`), because ToastStunt tokenizes the
+  line in place before the failure.
 
-An accepted prelude is consumed as an empty login command (`args == {}`,
-`argstr == ""`). A `read()` in that login call consumes the next input line.
-Later lines and input from other peers follow regular input processing.
-Ordinary blank login lines from a trusted address call the listener's
-`do_blank_command`; its return value determines whether to call
-`do_login_command`.
+After a rewrite the connection's address is the client's, so later lines are
+inspected only if that address is itself a trusted proxy. Lines from addresses
+not in `trusted_proxies` are passed to `do_login_command` unchanged.
 
 ### 2.3 Timeout
 
