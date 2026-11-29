@@ -684,9 +684,37 @@ func (frame *StackFrame) commandEnvironment() [6]types.Value {
 	return values
 }
 
-// builtins is the frame's values for the built-in variables its program does
-// not name: the values the frame setup gives those variables' slots.
-func (frame *StackFrame) builtins() *types.FrameBuiltins {
+// callerValue is frame i's caller as its caller slot holds it: the calling
+// activation's this, which is the value itself for a waif, anonymous object
+// or primitive (Toast's call_verb2 and setup_activ_for_eval bind
+// CALLER_ACTIV._this).
+func (vm *VM) callerValue(i int) types.Value {
+	frame := vm.Frames[i]
+	if frame.CallerValue != nil {
+		return *frame.CallerValue
+	}
+	if i > 0 && (frame.IsVerbCall || frame.IsEvalFrame) {
+		if below := vm.Frames[i-1]; !below.ThisValue.IsNone() {
+			return below.ThisValue
+		}
+	}
+	return types.NewObj(frame.Caller)
+}
+
+// nonObjectCaller is frame i's caller when it is not an object number, which
+// a checkpoint must keep (Toast writes the caller slot's value), and nil
+// otherwise.
+func (vm *VM) nonObjectCaller(i int) *types.Value {
+	if caller := vm.callerValue(i); caller.Type() != types.TYPE_OBJ {
+		return &caller
+	}
+	return nil
+}
+
+// frameBuiltins is frame i's values for the built-in variables its program
+// does not name: the values the frame setup gives those variables' slots.
+func (vm *VM) frameBuiltins(i int) *types.FrameBuiltins {
+	frame := vm.Frames[i]
 	this := frame.ThisValue
 	verb := frame.Verb
 	if this.IsNone() {
@@ -697,7 +725,7 @@ func (frame *StackFrame) builtins() *types.FrameBuiltins {
 	return &types.FrameBuiltins{
 		This:    this,
 		Player:  types.NewObj(frame.Player),
-		Caller:  types.NewObj(frame.Caller),
+		Caller:  vm.callerValue(i),
 		Verb:    types.NewStr(verb),
 		Args:    frame.Args,
 		Command: frame.commandEnvironment(),

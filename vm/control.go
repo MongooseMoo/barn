@@ -50,19 +50,22 @@ func NewForkVM(store *dbstore.Store, session *builtins.Session, taskID int64, fo
 	for varName, varVal := range forkInfo.Variables {
 		SetLocalByName(frame, forkProg, varName, varVal)
 	}
-	SetForkArgs(frame, forkInfo.Variables)
+	InheritForkEnvironment(frame, forkInfo.Variables)
 	if forkInfo.VarName != "" {
 		SetLocalByName(frame, forkProg, forkInfo.VarName, types.NewInt(taskID))
 	}
 	return childVM
 }
 
-// SetForkArgs gives a fork child's frame the forking activation's args,
-// which its environment carries under the built-in name when the body does not
-// name args.
-func SetForkArgs(frame *StackFrame, variables map[string]types.Value) {
+// InheritForkEnvironment gives a fork child's frame the forking activation's
+// args and caller, which its environment carries under the built-in names
+// when the body does not name them.
+func InheritForkEnvironment(frame *StackFrame, variables map[string]types.Value) {
 	if args, ok := variables["args"]; ok && args.Type() == types.TYPE_LIST {
 		frame.Args = splicedArgs(args)
+	}
+	if caller, ok := variables["caller"]; ok && caller.Type() != types.TYPE_OBJ {
+		frame.CallerValue = &caller
 	}
 }
 
@@ -176,7 +179,7 @@ func (vm *VM) executeFork(wide, wideLocal bool) error {
 
 	// The child inherits the whole environment, as Toast's fork copies the
 	// activation's rt_env: the built-in variables the program does not name too.
-	builtins := frame.builtins()
+	builtins := vm.frameBuiltins(len(vm.Frames) - 1)
 	for _, name := range types.BuiltinVariableNames {
 		present := false
 		for _, sourceName := range frame.Program.VarNames {

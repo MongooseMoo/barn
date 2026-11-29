@@ -202,6 +202,7 @@ type VMFrameSnapshot struct {
 	Verb                string
 	StoredVerb          string
 	Caller              types.ObjID
+	CallerValue         *types.Value // the caller when it is not an object number; nil otherwise
 	VerbLoc             types.ObjID
 	Args                []types.Value
 	ExceptStack         []bytecode.Handler

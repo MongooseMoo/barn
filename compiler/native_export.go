@@ -381,6 +381,9 @@ func nativeVariable(frame task.VMFrameSnapshot, name string) (types.Value, bool)
 	case "player":
 		return types.NewObj(frame.Player), true
 	case "caller":
+		if frame.CallerValue != nil {
+			return *frame.CallerValue, true
+		}
 		return types.NewObj(frame.Caller), true
 	case "verb":
 		return types.NewStr(frame.Verb), true

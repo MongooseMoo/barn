@@ -133,7 +133,13 @@ func (vm *VM) pushEval(prog *bytecode.Program) types.Result {
 
 	SetLocalBySlot(frame, prog.BuiltinSlots.This, types.NewObj(types.ObjNothing))
 	SetLocalBySlot(frame, prog.BuiltinSlots.Player, types.NewObj(ctx.Player))
-	SetLocalBySlot(frame, prog.BuiltinSlots.Caller, types.NewObj(ctx.ThisObj))
+	// caller is the calling activation's this, the value itself for a waif,
+	// anonymous object or primitive (Toast's setup_activ_for_eval).
+	caller := types.NewObj(ctx.ThisObj)
+	if below := vm.CurrentFrame(); below != nil && !below.ThisValue.IsNone() {
+		caller = below.ThisValue
+	}
+	SetLocalBySlot(frame, prog.BuiltinSlots.Caller, caller)
 	SetLocalBySlot(frame, prog.BuiltinSlots.Verb, types.NewStr(""))
 	SetLocalBySlot(frame, prog.BuiltinSlots.Args, types.NewList([]types.Value{}))
 	SetLocalBySlot(frame, prog.BuiltinSlots.Argstr, types.NewStr(""))
