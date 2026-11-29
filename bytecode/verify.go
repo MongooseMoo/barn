@@ -379,7 +379,7 @@ func variableOperandsTruncated(op OpCode, remaining []byte, count int) bool {
 	if op == OP_TRY_EXCEPT_LOCAL_WIDE {
 		varBytes = 2
 	}
-	for clause := 0; clause < int(remaining[0]); clause++ {
+	for clause := 0; clause < ExceptClauseCount(remaining[0]); clause++ {
 		if pos >= len(remaining) {
 			return true
 		}
@@ -572,7 +572,7 @@ func forEachExceptClause(instruction decodedInstruction, visit func(varOperand, 
 	operand, pos := instruction.operands, 1
 	wide := instruction.op != OP_TRY_EXCEPT
 	wideLocal := instruction.op == OP_TRY_EXCEPT_LOCAL_WIDE
-	for clause := 0; clause < int(operand[0]); clause++ {
+	for clause := 0; clause < ExceptClauseCount(operand[0]); clause++ {
 		codes := int(operand[pos])
 		pos += 1 + codes
 		varOperand := int(operand[pos])

@@ -102,7 +102,7 @@ const (
 // Exception Handling
 const (
 	OP_TRY_EXCEPT  OpCode = OP_CONTINUE + 1 + iota // Push exception handlers [num_clauses, clause metadata...]
-	OP_END_EXCEPT                                  // Pop exception handlers [num_clauses]
+	OP_END_EXCEPT                                  // Pop exception handlers [num_clauses] (see ExceptClauseCount)
 	OP_TRY_FINALLY                                 // Push finally handler [finally_offset]
 	OP_END_FINALLY                                 // Finish matching finally handler [finally_offset]
 	// OP_PUSH_REF reuses the number of OP_CATCH, which no compiler emitted
@@ -417,7 +417,7 @@ func instructionOperandCount(op OpCode, remaining []byte) int {
 			return 0
 		}
 		count := 1
-		clauses := int(remaining[0])
+		clauses := ExceptClauseCount(remaining[0])
 		for clause := 0; clause < clauses && count < len(remaining); clause++ {
 			codes := int(remaining[count])
 			ipBytes := 2
@@ -567,7 +567,7 @@ func DynamicTicks(op OpCode, code []byte, ip int) int64 {
 			varBytes = 2
 		}
 		pos := ip + 1
-		clauses := int(code[pos])
+		clauses := ExceptClauseCount(code[pos])
 		pos++
 		ticks := int64(1)
 		for clause := 0; clause < clauses; clause++ {
@@ -587,4 +587,18 @@ func nonzero(b byte) int64 {
 		return 1
 	}
 	return 0
+}
+
+// MaxExceptClauses is the most except arms one try statement may have. Toast's
+// parser refuses an arm only once 256 are already listed (parser.y), so 256
+// compile.
+const MaxExceptClauses = 256
+
+// ExceptClauseCount decodes the one-byte clause count of TRY_EXCEPT and
+// END_EXCEPT: 0 stands for 256, since a try with no arm emits neither.
+func ExceptClauseCount(b byte) int {
+	if b == 0 {
+		return MaxExceptClauses
+	}
+	return int(b)
 }

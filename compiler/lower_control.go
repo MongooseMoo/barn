@@ -445,8 +445,8 @@ func (c *lowerer) prepareExceptCodes(owner ir.Node, clause int, isAny bool, code
 
 func (c *lowerer) compileTry(n *ir.TryStmt) error {
 	numHandlers := len(n.Handlers)
-	if numHandlers > math.MaxUint8 {
-		return fmt.Errorf("too many EXCEPT clauses: %d exceeds the limit of %d", numHandlers, math.MaxUint8)
+	if numHandlers > bytecode.MaxExceptClauses {
+		return fmt.Errorf("too many EXCEPT clauses: %d exceeds the limit of %d", numHandlers, bytecode.MaxExceptClauses)
 	}
 
 	finallyIPPatch := -1

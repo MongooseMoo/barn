@@ -331,7 +331,7 @@ func importedHandlers(program *bytecode.Program, recorded []barnImportHandler, c
 			return nil, fmt.Errorf("unsupported Barn import handler opcode %s", op)
 		}
 		base, position := len(handlers), 1
-		for range int(operands[0]) {
+		for range bytecode.ExceptClauseCount(operands[0]) {
 			count := int(operands[position])
 			position++
 			codes := make([]types.ErrorCode, count)

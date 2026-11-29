@@ -517,7 +517,7 @@ func rebaseAbsoluteIPs(code []byte, bodyIP int) bool {
 			// Operands: numClauses, then per clause:
 			// numCodes, codes..., var+1, handlerIP (short or uint32).
 			end := ip + operandCount
-			clauses := int(code[ip])
+			clauses := ExceptClauseCount(code[ip])
 			pos := ip + 1
 			ipBytes := 2
 			if op == OP_TRY_EXCEPT_WIDE || op == OP_TRY_EXCEPT_LOCAL_WIDE {
