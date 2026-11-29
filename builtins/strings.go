@@ -282,21 +282,33 @@ func builtinExplode(ctx *Execution, args []types.Value) types.Result {
 		adjacent = args[2].Truthy()
 	}
 
-	rawParts := strings.Split(s, delim)
-	parts := rawParts
-	if !adjacent {
-		parts = make([]string, 0, len(rawParts))
-		for _, part := range rawParts {
-			if part != "" {
-				parts = append(parts, part)
-			}
-		}
+	limit := ctx.Session.ListValueLimitForTask(ctx.Context)
+	remaining := limit - types.ListBytes(nil)
+	if limit > 0 && remaining < 0 {
+		return ctx.spaceResult()
 	}
 
-	// Convert to list of string values
-	values := make([]types.Value, len(parts))
-	for i, part := range parts {
-		values[i] = types.NewStr(part)
+	// Count and size only the pieces that will appear in the result.
+	emptyStringBytes := types.ValueBytes(types.NewStr(""))
+	count := 0
+	for part := range strings.SplitSeq(s, delim) {
+		if !adjacent && part == "" {
+			continue
+		}
+		if limit > 0 {
+			if remaining < emptyStringBytes || len(part) > remaining-emptyStringBytes {
+				return ctx.spaceResult()
+			}
+			remaining -= emptyStringBytes + len(part)
+		}
+		count++
+	}
+
+	values := make([]types.Value, 0, count)
+	for part := range strings.SplitSeq(s, delim) {
+		if adjacent || part != "" {
+			values = append(values, types.NewStr(part))
+		}
 	}
 
 	return types.Ok(types.NewList(values))
@@ -693,41 +705,33 @@ func builtinSubstitute(ctx *Execution, args []types.Value) types.Result {
 
 	// Process template and substitute %N with captured groups.
 	var result strings.Builder
-	i := 0
-	for i < len(template) {
-		if template[i] == '%' && i+1 < len(template) {
-			if template[i+1] == '%' {
-				// %% -> literal %
-				result.WriteByte('%')
-				i += 2
-			} else if template[i+1] >= '0' && template[i+1] <= '9' {
-				// %N -> captured group N
-				groupNum := int(template[i+1] - '0')
-				if groupNum == 0 {
-					result.WriteString(extract(int(startVal), int(endVal)))
-				} else {
-					groupRange := groupRanges[groupNum-1]
-					result.WriteString(extract(groupRange[0], groupRange[1]))
-				}
-				i += 2
-			} else {
-				// Any other % escape is invalid.
+	limit := ctx.Session.maxStringConcatFor(ctx.Context)
+	for i := 0; i < len(template); i++ {
+		piece := template[i : i+1]
+		if template[i] == '%' {
+			i++
+			if i == len(template) {
 				return types.Err(types.E_INVARG)
 			}
-		} else {
-			result.WriteByte(template[i])
-			i++
+			switch escape := template[i]; {
+			case escape == '%':
+				piece = "%"
+			case escape == '0':
+				piece = extract(int(startVal), int(endVal))
+			case escape >= '1' && escape <= '9':
+				groupRange := groupRanges[escape-'1']
+				piece = extract(groupRange[0], groupRange[1])
+			default:
+				return types.Err(types.E_INVARG)
+			}
 		}
+		if limit > 0 && len(piece) > limit-result.Len() {
+			return ctx.spaceResult()
+		}
+		result.WriteString(piece)
 	}
 
-	resultStr := result.String()
-
-	// Check string limit
-	if ctx.Session.CheckStringLimitForTask(ctx.Context, resultStr) != types.E_NONE {
-		return ctx.spaceResult()
-	}
-
-	return types.Ok(types.NewStr(resultStr))
+	return types.Ok(types.NewStr(result.String()))
 }
 
 // buildMatchResult converts regexp byte offsets into MOO's 1-based character
