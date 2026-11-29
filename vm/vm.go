@@ -1683,11 +1683,7 @@ restartUnwind:
 			return false, exceptionValue, reason
 		}
 
-		// Eval frame boundary: catch the error and wrap as {0, error}.
-		// This matches Toast's bf_eval_callback which catches all errors
-		// from eval'd code and returns them as the eval() result.
-		// Exception: E_QUOTA/E_MAXREC propagate through to kill the task.
-		if frame.IsEvalFrame && errCode != types.E_QUOTA && errCode != types.E_MAXREC {
+		if frame.IsEvalFrame {
 			// Restore context, pop the eval frame, and keep unwinding so the
 			// runtime error propagates to eval()'s caller.
 			if vm.Context != nil {
