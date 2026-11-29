@@ -511,3 +511,37 @@ tests:
           value: 1
     cleanup:
       - run: 'return recycle({o});'
+
+  - name: a_collection_loop_left_only_by_continue_does_not_report_its_end
+    permission: wizard
+    steps:
+      - run: |
+          o = create($nothing);
+          i = add_verb(o, {player, "rxd", "skip"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"for v in ({1, 2})", "continue;", "endfor", "return 0;"});
+          return o;
+        capture: o
+      - run: |
+          coverage_start(); {o}:skip(); c = coverage_stop();
+          return equal(c, [tostr({o}) + ":skip" -> {1, 2, 4}]) || toliteral(c);
+        expect:
+          value: 1
+    cleanup:
+      - run: 'return recycle({o});'
+
+  - name: an_if_arm_ending_in_a_loop_reports_the_loop_end
+    permission: wizard
+    steps:
+      - run: |
+          o = create($nothing);
+          i = add_verb(o, {player, "rxd", "arm"}, {"this", "none", "this"});
+          set_verb_code(o, i, {"if (1)", "for v in ({})", "endfor", "endif", "return 0;"});
+          return o;
+        capture: o
+      - run: |
+          coverage_start(); {o}:arm(); c = coverage_stop();
+          return equal(c, [tostr({o}) + ":arm" -> {1, 2, 3, 5}]) || toliteral(c);
+        expect:
+          value: 1
+    cleanup:
+      - run: 'return recycle({o});'
