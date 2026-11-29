@@ -72,12 +72,53 @@ jobs:
           name: jepsen
           extra: ${{ env.CONFORMANCE_REF }}
 
+  # The required checks below pass only when every run of their matrix passed,
+  # so a run that failed, was cancelled or never started fails them; they are
+  # skipped (as the runs are) when an earlier run already passed on this tree.
   campaign:
     name: Checkpoint durability campaign
+    needs: [tested, campaign-runs]
+    if: always() && needs.tested.outputs.hit != 'true'
+    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    steps:
+      - name: Require every campaign run
+        env:
+          RESULT: ${{ needs.campaign-runs.result }}
+        run: |
+          echo "campaign runs: $RESULT"
+          test "$RESULT" = success
+
+  stages:
+    name: Checkpoint stage schedule and negative controls
+    needs: [tested, stage-runs]
+    if: always() && needs.tested.outputs.hit != 'true'
+    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    steps:
+      - name: Require every stage run
+        env:
+          RESULT: ${{ needs.stage-runs.result }}
+        run: |
+          echo "stage runs: $RESULT"
+          test "$RESULT" = success
+
+  # The mixed-family campaign and the transport-stall control are independent
+  # invocations, so they run as parallel matrix jobs with unchanged arguments,
+  # in every mode. Each uploads its evidence as jepsen-evidence-<sha>-<part>.
+  campaign-runs:
+    name: Campaign run (${{ matrix.part }})
     needs: tested
     if: needs.tested.outputs.hit != 'true'
     runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
     timeout-minutes: ${{ (github.event_name == 'schedule' || inputs.extended) && 180 || 20 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The workload's lein tests run once, in the shorter part.
+        include:
+          - part: campaign
+            lein-test: false
+          - part: transport-stall
+            lein-test: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -99,7 +140,14 @@ jobs:
         run: go build -o bin/barn ./cmd/barn/
       - name: Test and build Jepsen workload
         working-directory: tests/jepsen-checkpoint
-        run: JAVA_CMD="$JAVA_HOME/bin/java" lein do test, uberjar
+        env:
+          LEIN_TEST: ${{ matrix.lein-test }}
+        run: |
+          if [ "$LEIN_TEST" = true ]; then
+            JAVA_CMD="$JAVA_HOME/bin/java" lein do test, uberjar
+          else
+            JAVA_CMD="$JAVA_HOME/bin/java" lein uberjar
+          fi
       - name: Checkout moo-conformance-tests
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -113,14 +161,17 @@ jobs:
       # Exit status: 0 healthy, 1 correctness violation, 3 recovery/progress
       # failure, 4 incomplete experiment, 5 invalid harness evidence. The
       # transport-stall control exits 0 only when its designated witness is
-      # reported (6 otherwise). Both run so one failure keeps the other's evidence.
+      # reported (6 otherwise). Both always run, in separate matrix jobs, so
+      # one failure keeps the other's evidence.
       # Extended mode runs the same campaign once per seed, seeds taken from
       # the run number so each night differs (each seed's results.json keeps
       # its argv): five times the PR phases
       # (1350 s of clients) at twice the rate, with more clients and a longer
       # dwell, all seven transport kinds (the default). About 30 minutes per
-      # seed; the PR campaign takes 6 minutes for 270 s of phases.
+      # seed; the PR campaign takes 6.6 minutes for 270 s of phases.
       - name: Run campaign
+        env:
+          PART: ${{ matrix.part }}
         run: |
           set -uo pipefail
           run() {
@@ -132,23 +183,33 @@ jobs:
               --elle-jar "$ELLE_JAR" --java "$JAVA_HOME/bin/java" "$@"
           }
           status=0
-          lane=(--workloads 'smoke,props,keyed,effects,authority,topology' --tasks)
-          if [ "$EXTENDED" = true ]; then
-            first=$((GITHUB_RUN_NUMBER * 10))
-            for seed in $(seq "$first" $((first + 2))); do
-              run "${lane[@]}" --seed "$seed" --rate 60 --concurrency 16 --dwell 4 \
-                --phase1 300 --phase3 450 --phase-live 300 --phase-transport 300 \
-                --output "jepsen-evidence/seed-$seed" --jepsen-timeout 3600 || status=1
-            done
-          else
-            run "${lane[@]}" --rate 30 --dwell 1 \
-              --phase-transport 60 --output jepsen-evidence --jepsen-timeout 600 || status=1
-          fi
-          # Transport lane control (ordinary binary, no stage step): the pause
-          # kind never sends SIGCONT, so the bounded recovery check must report
-          # stalled-recovery from lifecycle and journal rows.
-          run --control transport-stall --workloads smoke --phase1 10 --phase3 0 --phase-live 0 \
-            --phase-transport 20 --output jepsen-evidence-transport-stall --jepsen-timeout 180 || status=1
+          case "$PART" in
+            campaign)
+              lane=(--workloads 'smoke,props,keyed,effects,authority,topology' --tasks)
+              if [ "$EXTENDED" = true ]; then
+                first=$((GITHUB_RUN_NUMBER * 10))
+                for seed in $(seq "$first" $((first + 2))); do
+                  run "${lane[@]}" --seed "$seed" --rate 60 --concurrency 16 --dwell 4 \
+                    --phase1 300 --phase3 450 --phase-live 300 --phase-transport 300 \
+                    --output "jepsen-evidence/seed-$seed" --jepsen-timeout 3600 || status=1
+                done
+              else
+                run "${lane[@]}" --rate 30 --dwell 1 \
+                  --phase-transport 60 --output jepsen-evidence --jepsen-timeout 600 || status=1
+              fi
+              ;;
+            transport-stall)
+              # Transport lane control (ordinary binary, no stage step): the pause
+              # kind never sends SIGCONT, so the bounded recovery check must report
+              # stalled-recovery from lifecycle and journal rows.
+              run --control transport-stall --workloads smoke --phase1 10 --phase3 0 --phase-live 0 \
+                --phase-transport 20 --output jepsen-evidence-transport-stall --jepsen-timeout 180 || status=1
+              ;;
+            *)
+              echo "unknown part: $PART" >&2
+              status=1
+              ;;
+          esac
           exit "$status"
       - name: Archive raw evidence
         if: always()
@@ -164,19 +225,26 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
-          name: jepsen-evidence-${{ github.sha }}
+          name: jepsen-evidence-${{ github.sha }}-${{ matrix.part }}
           path: jepsen-evidence.tar.gz
           if-no-files-found: warn
 
   # Deterministic checkpoint-stage schedule on the elle build's stop points,
   # the double crash, and the three negative controls through the same
   # adapter and checker (scripts/jepsen_checkpoint.py STAGE_SCHEDULE, CONTROLS).
-  stages:
-    name: Checkpoint stage schedule and negative controls
+  # The runs are independent, so they are grouped into parallel matrix jobs
+  # with unchanged arguments, the same in every mode. Each uploads its
+  # evidence as jepsen-stage-evidence-<sha>-<part>.
+  stage-runs:
+    name: Stage run (${{ matrix.part }})
     needs: tested
     if: needs.tested.outputs.hit != 'true'
     runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
     timeout-minutes: ${{ (github.event_name == 'schedule' || inputs.extended) && 180 || 20 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [schedule, checkpoint-controls, effects-relationship, memo]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -196,8 +264,10 @@ jobs:
       - name: Build elle Barn
         run: go build -tags elle -o bin/barn-elle ./cmd/barn/
       # The stop points and checkpoint faults compile only into the elle
-      # build; ci.yml's untagged go test never runs these.
+      # build; ci.yml's untagged go test never runs these. They run once, in
+      # the part that runs the checkpoint controls.
       - name: Elle checkpoint tests
+        if: matrix.part == 'checkpoint-controls'
         run: |
           set -euo pipefail
           go test -tags elle ./internal/isolationprobe ./db/format -run 'Checkpoint' -count=1
@@ -226,6 +296,8 @@ jobs:
       # 15 minutes per seed (the PR schedule takes 2.3 minutes). The controls
       # run unchanged in both modes.
       - name: Run stage schedule and controls
+        env:
+          PART: ${{ matrix.part }}
         run: |
           set -uo pipefail
           run() {
@@ -237,25 +309,6 @@ jobs:
               --elle-jar "$ELLE_JAR" --java "$JAVA_HOME/bin/java" \
               --workloads smoke,props,keyed "$@"
           }
-          status=0
-          if [ "$EXTENDED" = true ]; then
-            first=$((GITHUB_RUN_NUMBER * 10))
-            for seed in $(seq "$first" $((first + 4))); do
-              run --stages all --workloads smoke,props,keyed,effects,authority,topology --seed "$seed" \
-                --stage-seconds 60 --rate 60 --concurrency 16 --dwell 4 \
-                --output "jepsen-stage-evidence/schedule-seed-$seed" --jepsen-timeout 2400 || status=1
-            done
-          else
-            run --stages all --output jepsen-stage-evidence/schedule --jepsen-timeout 420 || status=1
-          fi
-          for control in checkpoint-mixed-pair checkpoint-drop-append checkpoint-duplicate-append; do
-            run --control "$control" --output "jepsen-stage-evidence/control-$control" --jepsen-timeout 180 || status=1
-          done
-          # Effects lane control (no stage step): a live-process commit-conflict
-          # retry publishes the lost attempt's notifications; the effect
-          # checker must report duplicated-live-retry-effect.
-          run --control pending-effect-retry --workloads effects --phase1 20 --phase3 10 --phase-live 0 \
-            --output jepsen-stage-evidence/control-pending-effect-retry --jepsen-timeout 180 || status=1
           # Store validation controls (no stage step): each fault turns the
           # shaped families' write-skew shapes into an Elle G2-item. The real
           # binary has no barrier, so overlap comes from rate, concurrency and
@@ -263,19 +316,52 @@ jobs:
           # verb's reads and writes: a memo fault needs a shape change to commit
           # inside a memo-hitting observer's window, so v_observe dwells
           # OBSERVE_DWELL times as long (scripts/jepsen_checkpoint.py).
-          for control in relationship-reads verb-memo; do
-            family=authority
-            if [ "$control" = relationship-reads ]; then family=topology; fi
-            run --control "$control" --workloads "$family" --phase1 45 --phase3 0 --phase-live 0 \
+          store_control() {
+            run --control "$1" --workloads "$2" --phase1 45 --phase3 0 --phase-live 0 \
               --rate 100 --concurrency 32 --dwell 10 \
-              --output "jepsen-stage-evidence/control-$control" --jepsen-timeout 240 || status=1
-          done
-          # A hot-memo guard bypass can occur during a retry or after an
-          # unrelated shape change. Hold the reader across the mutator's
-          # publication and require the resulting stale-dispatch witness.
-          python3 scripts/check_elle.py --fault hot-memo-guard \
-            --jar "$ELLE_JAR" --java "$JAVA_HOME/bin/java" \
-            --output jepsen-stage-evidence/control-hot-memo-guard || status=1
+              --output "jepsen-stage-evidence/control-$1" --jepsen-timeout 240
+          }
+          status=0
+          case "$PART" in
+            schedule)
+              if [ "$EXTENDED" = true ]; then
+                first=$((GITHUB_RUN_NUMBER * 10))
+                for seed in $(seq "$first" $((first + 4))); do
+                  run --stages all --workloads smoke,props,keyed,effects,authority,topology --seed "$seed" \
+                    --stage-seconds 60 --rate 60 --concurrency 16 --dwell 4 \
+                    --output "jepsen-stage-evidence/schedule-seed-$seed" --jepsen-timeout 2400 || status=1
+                done
+              else
+                run --stages all --output jepsen-stage-evidence/schedule --jepsen-timeout 420 || status=1
+              fi
+              ;;
+            checkpoint-controls)
+              for control in checkpoint-mixed-pair checkpoint-drop-append checkpoint-duplicate-append; do
+                run --control "$control" --output "jepsen-stage-evidence/control-$control" --jepsen-timeout 180 || status=1
+              done
+              ;;
+            effects-relationship)
+              # Effects lane control (no stage step): a live-process commit-conflict
+              # retry publishes the lost attempt's notifications; the effect
+              # checker must report duplicated-live-retry-effect.
+              run --control pending-effect-retry --workloads effects --phase1 20 --phase3 10 --phase-live 0 \
+                --output jepsen-stage-evidence/control-pending-effect-retry --jepsen-timeout 180 || status=1
+              store_control relationship-reads topology || status=1
+              ;;
+            memo)
+              store_control verb-memo authority || status=1
+              # A hot-memo guard bypass can occur during a retry or after an
+              # unrelated shape change. Hold the reader across the mutator's
+              # publication and require the resulting stale-dispatch witness.
+              python3 scripts/check_elle.py --fault hot-memo-guard \
+                --jar "$ELLE_JAR" --java "$JAVA_HOME/bin/java" \
+                --output jepsen-stage-evidence/control-hot-memo-guard || status=1
+              ;;
+            *)
+              echo "unknown part: $PART" >&2
+              status=1
+              ;;
+          esac
           exit "$status"
       - name: Archive raw evidence
         if: always()
@@ -287,6 +373,6 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
-          name: jepsen-stage-evidence-${{ github.sha }}
+          name: jepsen-stage-evidence-${{ github.sha }}-${{ matrix.part }}
           path: jepsen-stage-evidence.tar.gz
           if-no-files-found: warn

@@ -71,12 +71,47 @@ jobs:
           mode: record
           name: elle
 
+  # The required check. It passes only when every shard passed, so a shard
+  # that failed, was cancelled or never ran fails it; it is skipped (as the
+  # shards are) when an earlier run already passed on this tree.
   isolation:
     name: Serializable histories and negative control
+    needs: [tested, shards]
+    if: always() && needs.tested.outputs.hit != 'true'
+    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    steps:
+      - name: Require every shard
+        env:
+          RESULT: ${{ needs.shards.result }}
+        run: |
+          echo "shards: $RESULT"
+          test "$RESULT" = success
+
+  # scripts/check_elle.py's independent cases split into parallel shards by
+  # --cases label; scripts/test_check_elle.py requires the shards to name every
+  # case exactly once. Every mode runs the same shards with the same seeds and
+  # rounds, so a default run, an extended run and a dispatch each run exactly
+  # the cases one unsharded check_elle.py run would. Each shard uploads its own
+  # evidence as elle-evidence-<sha>-<shard>.
+  shards:
+    name: Elle shard (${{ matrix.shard }})
     needs: tested
     if: needs.tested.outputs.hit != 'true'
     runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
     timeout-minutes: ${{ (github.event_name == 'schedule' || inputs.extended) && 180 || 25 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: healthy
+            prechecks: true
+            cases: 'checkpoint-drop-append lifecycle-healthy lifecycle-finished-task-index held fault-hot-map-carry-after-prune seeds'
+          - shard: faults-1
+            prechecks: false
+            cases: 'fault-property-reads fault-scalar-reads fault-verb-reads fault-relationship-reads fault-waif-reads fault-map-key-reads fault-map-key-rebase fault-map-key-capture fault-commit-exclusion fault-valid-reads'
+          - shard: faults-2
+            prechecks: false
+            cases: 'fault-ring-reads fault-map-key-metadata fault-map-key-presence fault-map-key-whole-read fault-hot-map-carry fault-hot-memo-guard fault-property-scans fault-property-shapes fault-verb-scans fault-verb-memo fault-players-read'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -99,12 +134,21 @@ jobs:
       # (#0:read_row walks the whole row): run 43134804468 took 30-45 s per
       # seed at about 250 rounds, one seed at 500 took 99 s locally, and one
       # at 1000 passed check_elle.py's 5-minute go test timeout near round 860.
-      # The fault cases run unchanged (rounds 0).
+      # The fault cases run unchanged (rounds 0). The seeds come from the run
+      # number, which every shard shares, so all shards use the same list.
+      - name: Driver and recorder tests
+        if: matrix.prechecks
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s scripts -p 'test_check_elle.py' -v
+          go test -tags elle ./engine -run '^TestElleRecorder' -count=1
+          go test -tags elle ./db/store -run '^TestVerbDispatchAfterPublicationClockSwap$' -count=1 -v
       - name: Check histories
         env:
           ELLE_SEEDS: ${{ inputs.seeds }}
           ELLE_ROUNDS: ${{ inputs.rounds || ((github.event_name == 'schedule' || inputs.extended) && '400' || '40') }}
           ELLE_EXTENDED: ${{ github.event_name == 'schedule' || inputs.extended }}
+          ELLE_CASES: ${{ matrix.cases }}
         run: |
           set -euo pipefail
           if [ -z "$ELLE_SEEDS" ]; then
@@ -114,12 +158,10 @@ jobs:
               ELLE_SEEDS=$(seq -s ' ' "$first" $((first + 49)))
             fi
           fi
-          echo "seeds: $ELLE_SEEDS; rounds: $ELLE_ROUNDS"
-          python3 -m unittest discover -s scripts -p 'test_check_elle.py' -v
-          go test -tags elle ./engine -run '^TestElleRecorder' -count=1
-          go test -tags elle ./db/store -run '^TestVerbDispatchAfterPublicationClockSwap$' -count=1 -v
+          echo "seeds: $ELLE_SEEDS; rounds: $ELLE_ROUNDS; cases: $ELLE_CASES"
           read -r -a seeds <<< "$ELLE_SEEDS"
-          python3 scripts/check_elle.py --jar "$ELLE_JAR" --java "$JAVA_HOME/bin/java" --output elle-evidence --seeds "${seeds[@]}" --rounds "$ELLE_ROUNDS"
+          read -r -a cases <<< "$ELLE_CASES"
+          python3 scripts/check_elle.py --jar "$ELLE_JAR" --java "$JAVA_HOME/bin/java" --output elle-evidence --seeds "${seeds[@]}" --rounds "$ELLE_ROUNDS" --cases "${cases[@]}"
       - name: Archive raw evidence
         if: always()
         run: |
@@ -133,6 +175,6 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
-          name: elle-evidence-${{ github.sha }}
+          name: elle-evidence-${{ github.sha }}-${{ matrix.shard }}
           path: elle-evidence.tar.gz
           if-no-files-found: warn
