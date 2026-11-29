@@ -16,8 +16,9 @@ section 9.
 
 A path names something below `files/`: Toast resolves `name` as `"files/" + name`, dropping one
 leading `/` (`file_resolve_path`). A name that starts with `..` or contains `/.` anywhere is
-refused with `E_INVARG "Invalid pathname"`, the name as value (`file_verify_path`). Everything else
-is accepted, including:
+refused with `E_INVARG "Invalid pathname"`, the name as value (`file_verify_path`). Nothing else is
+checked: a symbolic link inside `files/` is followed wherever it points, including outside
+`files/`. Everything else is accepted, including:
 
 - the empty name and `"/"`, which are `files/` itself (`file_open("", "r-tn")` opens the
   directory, `file_list("")` lists it, `file_size("")` stats it);
@@ -241,6 +242,7 @@ A handle is a buffered stdio stream; the buffer is the file's `st_blksize` when 
 
 ## 10. Barn
 
-Barn's `builtins/fileio_stdio.go` reproduces glibc 2.36's stdio for these calls. Barn keeps one
-difference: path builtins open through Go's `os.Root`, so a symbolic link that leads out of
-`files/` is refused, where Toast follows it.
+Barn's `builtins/fileio_stdio.go` reproduces glibc 2.36's stdio for these calls, and its path
+builtins use the resolved path with the same system calls, following symbolic links as Toast does.
+On Windows, where `\` also separates components, Barn additionally refuses a name whose `..\`
+would leave `files/`.
