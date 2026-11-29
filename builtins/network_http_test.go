@@ -245,14 +245,32 @@ func TestParseHTTPMessageRejectsInvalidChunkFraming(t *testing.T) {
 	}
 }
 
-func TestParseHTTPResponseReasonPhrase(t *testing.T) {
-	data := []byte("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
-	value, consumed, complete := parseHTTPMessage("response", data)
-	if !complete || consumed != len(data) {
-		t.Fatalf("parse consumed %d, complete %t, want complete response", consumed, complete)
+// Toast's read_http() maps carry only method or status, uri, headers and body
+// (src/tasks.cc on_message_complete_callback); no version or reason key.
+func TestParseHTTPMessageHasOnlyToastKeys(t *testing.T) {
+	tests := []struct {
+		kind, data string
+		want       []string
+	}{
+		{"request", "GET /x?y=1 HTTP/1.1\r\nHost: localhost\r\n\r\n", []string{"headers", "method", "uri"}},
+		{"response", "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\nhi", []string{"body", "headers", "status"}},
 	}
-	if got := mustStringAt(t, mustMapValue(t, value), "reason"); got != "Not Found" {
-		t.Fatalf("reason = %q, want Not Found", got)
+	for _, test := range tests {
+		t.Run(test.kind, func(t *testing.T) {
+			value, consumed, complete := parseHTTPMessage(test.kind, []byte(test.data))
+			if !complete || consumed != len(test.data) {
+				t.Fatalf("parse consumed %d, complete %t, want complete %s", consumed, complete, test.kind)
+			}
+			result := mustMapValue(t, value)
+			if result.Len() != len(test.want) {
+				t.Fatalf("%s map = %v, want only keys %v", test.kind, value, test.want)
+			}
+			for _, key := range test.want {
+				if _, ok := result.MapGet(types.NewStr(key)); !ok {
+					t.Fatalf("%s map = %v, missing key %q", test.kind, value, key)
+				}
+			}
+		})
 	}
 }
 

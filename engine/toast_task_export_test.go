@@ -195,7 +195,7 @@ func newToastExportStore(t *testing.T, verbs map[string]string) *dbstore.Store {
 // is suspended, and returns the checkpoint's task snapshots.
 func pauseBarnTask(t *testing.T, rt *Runtime, program string) []task.Snapshot {
 	t.Helper()
-	ticks, seconds := backgroundTaskLimits(rt.session)
+	ticks, seconds := backgroundTaskLimits(rt.store)
 	started := NewTaskFull(7100, 2, compileTestProgram(t, rt.registry, program), ticks, seconds)
 	rt.populateContextDependencies(started.Context)
 	started.IsForked = true
@@ -350,7 +350,7 @@ const (
 // cannot, lets both suspend, and returns the checkpoint's snapshots.
 func pauseMixedTasks(t *testing.T, rt *Runtime) []task.Snapshot {
 	t.Helper()
-	ticks, seconds := backgroundTaskLimits(rt.session)
+	ticks, seconds := backgroundTaskLimits(rt.store)
 	for id, program := range map[int64]string{7201: toastFormProgram, 7202: barnFormProgram} {
 		started := NewTaskFull(id, 2, compileTestProgram(t, rt.registry, program), ticks, seconds)
 		rt.populateContextDependencies(started.Context)
@@ -600,7 +600,7 @@ func TestQueuedForkCheckpointsDefinerTypeWhereToastReadsDebug(t *testing.T) {
 				dbstore.VerbArgs{This: "this", Prep: "none", That: "this"},
 				[]string{"fork (1000)", "#0.log = {1 + \"a\"};", "endfork"}))
 			rt := newTestRuntimeWithBuiltins(t, store)
-			ticks, seconds := backgroundTaskLimits(rt.session)
+			ticks, seconds := backgroundTaskLimits(rt.store)
 			started := NewTaskFull(7100, 2, compileTestProgram(t, rt.registry, "#0:start();"), ticks, seconds)
 			rt.populateContextDependencies(started.Context)
 			started.IsForked = true

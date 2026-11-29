@@ -1,6 +1,8 @@
 package format
 
 import (
+	"log/slog"
+	"os"
 	"testing"
 
 	"github.com/MongooseMoo/barn/db/store"
@@ -69,5 +71,28 @@ func BenchmarkRepairStartupIssuesHubRepairs(b *testing.B) {
 		if got := len(database.startupRepairLogs); got != 2*repairBenchHubSize {
 			b.Fatalf("logged %d repairs, want %d", got, 2*repairBenchHubSize)
 		}
+	}
+}
+
+func BenchmarkRepairStartupIssuesFixture(b *testing.B) {
+	path := os.Getenv("BARN_CHECKPOINT_DB")
+	if path == "" {
+		b.Skip("set BARN_CHECKPOINT_DB to a database path")
+	}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.DiscardHandler))
+	b.Cleanup(func() { slog.SetDefault(previous) })
+	database, err := LoadDatabaseReadOnly(path)
+	if err != nil {
+		b.Fatalf("load %s: %v", path, err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		database.startupRepairLogs = database.startupRepairLogs[:0]
+		database.repairStartupIssues()
+	}
+	if len(database.startupRepairLogs) != 0 {
+		b.Fatalf("repaired fixture logged %d repairs", len(database.startupRepairLogs))
 	}
 }

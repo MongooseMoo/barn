@@ -293,10 +293,10 @@ func (database *Database) readVMFrame(r *bufio.Reader) (task.VMFrameSnapshot, ty
 		}
 	}
 
-	variablePairs := make([][2]types.Value, len(envNames))
-	for i, name := range envNames {
-		variablePairs[i] = [2]types.Value{types.NewStr(name), envValues[i]}
-	}
+	// Toast writes an unassigned local as TYPE_NONE (read as Unbound) and
+	// lists only assigned ones (execute.cc make_rt_var_map); ToMap skips
+	// Unbound the same way.
+	variables := (&types.RuntimeVariableSnapshot{Names: envNames, Values: envValues}).ToMap()
 	line := frame.Program.LineForIP(max(pc-1, 0))
 	if line < 1 {
 		line = 1
@@ -312,7 +312,7 @@ func (database *Database) readVMFrame(r *bufio.Reader) (task.VMFrameSnapshot, ty
 		VerbLoc:          verbLoc,
 		Args:             append([]types.Value(nil), frame.Args...),
 		LineNumber:       line,
-		RuntimeVariables: types.NewMap(variablePairs),
+		RuntimeVariables: variables,
 		IsEvalFrame:      frame.IsEvalFrame,
 		BuiltinCaller:    frame.BuiltinCaller,
 		BuiltinPC:        frame.BuiltinPC,

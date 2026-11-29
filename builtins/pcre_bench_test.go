@@ -20,7 +20,9 @@ func BenchmarkPcreMatch(b *testing.B) {
 	}{
 		{"ShortASCII_Single", "the quick brown fox jumps over the lazy dog 12345", `([a-z]+) ([0-9]+)`, 0, 0},
 		{"LongASCII_Single", long, `END_([0-9]+)`, 1, 0},
+		{"LongASCII_Single_CI", long, `END_([0-9]+)`, 0, 0},
 		{"ShortASCII_NoMatch", "the quick brown fox jumps over the lazy dog", `END_([0-9]+)`, 1, 1},
+		{"ShortASCII_NoMatch_CI", "the quick brown fox jumps over the lazy dog", `xyz[0-9]+`, 0, 1},
 		{"ShortASCII_FindAll", "a1 b22 c333 d4444 e55555 f666666 g7777777 h88888888", `([a-z])([0-9]+)`, 1, 1},
 		{"MongooseURL_NoMatch", "I think we should head north to the market before it closes, what do you all think?", mongooseURLPattern, 0, 1},
 		{"MongooseURL_Match", "have a look at https://example.com/some/page.html and tell me what you think", mongooseURLPattern, 0, 1},

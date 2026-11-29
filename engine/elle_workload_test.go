@@ -483,7 +483,7 @@ func TestElleIsolationHistories(t *testing.T) {
 			testBuiltinSlot("elle_invariant_mark", 1, 1, []int64{int64(types.TYPE_LIST)}, &invariantMark))
 		// Mirror server boot: the session loads the options its tasks run under.
 		rt.Session().LoadServerOptionsFromStore(store)
-		if ticks, seconds := backgroundTaskLimits(rt.Session()); ticks != elleTicks || seconds != elleSeconds {
+		if ticks, seconds := backgroundTaskLimits(rt.store); ticks != elleTicks || seconds != elleSeconds {
 			rt.Stop()
 			t.Fatalf("background limits %d ticks, %v s; want %d, %d", ticks, seconds, elleTicks, elleSeconds)
 		}

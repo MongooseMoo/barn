@@ -76,11 +76,25 @@ func (t *State) PauseCPUExecution() func() {
 }
 
 // SecondsLeft is the language-visible integer balance used by seconds_left
-// and yin. A positive fractional second rounds up, as with Barn's prior clock.
+// and yin. Toast reports getitimer(ITIMER_VIRTUAL)'s whole seconds, and Linux
+// arms that timer one tick past the limit, so the value is the floor of the
+// remaining CPU plus one tick: the full limit at the start of a slice and 0
+// for the whole last second, while the task can still run.
 func (t *State) SecondsLeft() float64 {
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
-	return math.Ceil(t.cpuTimeLeftLocked().Seconds())
+	remaining := t.cpuTimeLeftLocked()
+	if remaining <= 0 {
+		return 0
+	}
+	return math.Floor((remaining + cpuTick).Seconds())
+}
+
+// SecondsExhausted reports whether the task has spent its CPU seconds limit.
+func (t *State) SecondsExhausted() bool {
+	t.Mu.RLock()
+	defer t.Mu.RUnlock()
+	return t.cpuTimeLeftLocked() <= 0
 }
 
 func (t *State) cpuTimeLeftLocked() time.Duration {

@@ -64,7 +64,7 @@ func newWastedWorkFixture(t *testing.T, bump func(call int, ctx *builtins.Execut
 	t.Cleanup(f.s.Stop)
 	// Mirror server boot: the session loads the options its tasks run under.
 	f.s.Session().LoadServerOptionsFromStore(f.store)
-	if ticks, _ := backgroundTaskLimits(f.s.Session()); ticks != wastedWorkTicksLimit {
+	if ticks, _ := backgroundTaskLimits(f.s.store); ticks != wastedWorkTicksLimit {
 		t.Fatalf("bg_ticks=%d, want %d", ticks, wastedWorkTicksLimit)
 	}
 	return f
@@ -76,7 +76,7 @@ func newWastedWorkFixture(t *testing.T, bump func(call int, ctx *builtins.Execut
 func (f *wastedWorkFixture) runForked(t *testing.T, loops int) *Task {
 	t.Helper()
 	owner := types.ObjID(8120)
-	ticks, seconds := foregroundTaskLimits(f.s.Session())
+	ticks, seconds := foregroundTaskLimits(f.s.store)
 	parent := NewTaskFull(3120, owner, compileTestProgram(t, f.s.registry, "fork (0)\n"+wastedWorkBody(loops)+"endfork\nreturn 0;\n"), ticks, seconds)
 	parent.Context.IsWizard = true
 	t.Cleanup(func() { removeTasksForOwner(f.s, owner) })

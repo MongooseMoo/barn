@@ -32,7 +32,7 @@ func (w *Writer) writeQueuedTasks() error {
 		}
 	}
 
-	if err := w.writeString(fmt.Sprintf("%d queued tasks", len(w.queuedTasks))); err != nil {
+	if err := w.writeIntLine("", int64(len(w.queuedTasks)), " queued tasks"); err != nil {
 		return err
 	}
 
@@ -99,7 +99,7 @@ func (w *Writer) writeSuspendedTasks() error {
 			return fmt.Errorf("suspended task %d has no serializable VM state", suspended.ID)
 		}
 	}
-	if err := w.writeString(fmt.Sprintf("%d suspended tasks", len(w.suspendedTasks))); err != nil {
+	if err := w.writeIntLine("", int64(len(w.suspendedTasks)), " suspended tasks"); err != nil {
 		return err
 	}
 	for _, suspended := range w.suspendedTasks {
@@ -117,7 +117,7 @@ func (w *Writer) writeInterruptedTasks() error {
 			return fmt.Errorf("interrupted task %d has no serializable VM state", interrupted.ID)
 		}
 	}
-	if err := w.writeString(fmt.Sprintf("%d interrupted tasks", len(w.interruptedTasks))); err != nil {
+	if err := w.writeIntLine("", int64(len(w.interruptedTasks)), " interrupted tasks"); err != nil {
 		return err
 	}
 	for _, interrupted := range w.interruptedTasks {
@@ -266,7 +266,7 @@ func (w *Writer) writeRtEnv(names []string, vars map[string]types.Value) error {
 	if len(names) != len(vars) {
 		return fmt.Errorf("runtime environment has %d names for %d values", len(names), len(vars))
 	}
-	if err := w.writeString(fmt.Sprintf("%d variables", len(names))); err != nil {
+	if err := w.writeIntLine("", int64(len(names)), " variables"); err != nil {
 		return err
 	}
 

@@ -186,10 +186,6 @@ type PendingServerOptions struct {
 	MaxListValueBytes  int
 	MaxMapValueBytes   int
 	MaxQueuedOutput    int64
-	FgTicks            int64
-	BgTicks            int64
-	FgSeconds          float64
-	BgSeconds          float64
 	MaxStackDepth      int
 	MaxCryptBcryptCost int
 	MaxCryptSHARounds  int

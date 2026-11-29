@@ -275,6 +275,7 @@ var builtinLayout = []string{
 	"wasm_modules",
 	"wasm_load",
 	"wasm_unload",
+	"file_writelines",
 }
 
 // Descriptors assembles the native catalog with owner-supplied functions such

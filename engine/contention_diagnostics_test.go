@@ -28,7 +28,7 @@ func TestContentionDiagnosticsRecordBoundaryLoss(t *testing.T) {
 	s := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, 1, descriptor)
 	defer s.Stop()
 
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	queued := NewTaskFull(3201, 0, compileTestProgram(t, s.registry, `
 before = #0.read_value;
 bump_read_value_live_once();
@@ -196,7 +196,7 @@ func TestDiagnosticsReportsReadDuringTasks(t *testing.T) {
 			s := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, 4)
 			defer s.Stop()
 			s.SetDiagnosticsTracking(tracking)
-			ticks, seconds := foregroundTaskLimits(newTestRegistry())
+			ticks, seconds := foregroundTaskLimits(nil)
 			program := compileTestProgram(t, s.registry, `
 #0.write_value = #0.write_value + 1;
 if (#0.write_value % 3 == 0)
@@ -266,7 +266,7 @@ func TestTaskTimelineOffWithoutTracking(t *testing.T) {
 	store := newBoundaryTestStore(t)
 	s := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, 1)
 	defer s.Stop()
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	queued := NewTaskFull(3202, 0, compileTestProgram(t, s.registry, `#0.write_value = 3;`), ticks, seconds)
 	queued.Context.IsWizard = true
 	queued.Context.Log = slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))

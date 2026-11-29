@@ -202,7 +202,7 @@ func (tx *StoreTxn) addPathLocked(census *conflictCensus, c *ReadConflict, key p
 	}
 	path := census.pathLocked(conflictPathKey{
 		conflictKey: conflictKey{kind: c.Kind, objID: c.ObjID, name: c.Name},
-		loser:       ConflictLabel{Obj: d.definer, Verb: tx.conflictLabel.Verb},
+		loser:       ConflictLabel{Obj: d.definer, Verb: tx.conflictLabelValue().Verb},
 		site:        site,
 	})
 	path.Lost++

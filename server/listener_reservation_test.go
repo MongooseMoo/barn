@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"net"
+	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -16,6 +17,10 @@ import (
 
 func TestStartListenerFailureClosesBuiltinHandles(t *testing.T) {
 	t.Chdir(t.TempDir())
+	// file_open needs files/; the server does not create it.
+	if err := os.Mkdir("files", 0o755); err != nil {
+		t.Fatal(err)
+	}
 	occupied, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

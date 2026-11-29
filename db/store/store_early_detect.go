@@ -160,10 +160,14 @@ func (tx *StoreTxn) NoteSupersededHotRead() {
 func (tx *StoreTxn) noteEarlyLossLocked(census *conflictCensus, lossTicks int64) {
 	d := tx.diag
 	early := &census.early
+	var conflicts []ReadConflict
+	if tx.meta != nil {
+		conflicts = tx.meta.conflicts
+	}
 	if !d.detected {
 		early.undetectedLost.Add(1)
-		for i := range tx.conflicts {
-			c := &tx.conflicts[i]
+		for i := range conflicts {
+			c := &conflicts[i]
 			if slices.Contains(d.hotReads, propertyReadKey{objID: c.ObjID, name: c.Name}) &&
 				(c.Kind == ConflictProperty || c.Kind == ConflictMapKey) {
 				early.undetectedTracked.Add(1)
@@ -175,8 +179,8 @@ func (tx *StoreTxn) noteEarlyLossLocked(census *conflictCensus, lossTicks int64)
 	savable := lossTicks - d.detectTicks
 	early.detectedLost.Add(1)
 	early.savableTicks.Add(savable)
-	for i := range tx.conflicts {
-		c := &tx.conflicts[i]
+	for i := range conflicts {
+		c := &conflicts[i]
 		if (c.Kind == ConflictProperty || c.Kind == ConflictMapKey) &&
 			c.ObjID == d.detectKey.objID && c.Name == d.detectKey.name {
 			count := census.countLocked(c)

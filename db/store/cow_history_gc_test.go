@@ -195,7 +195,7 @@ func (s *Store) activeFloorCount() int {
 	for i := range s.readers.shards {
 		sh := &s.readers.shards[i]
 		sh.mu.Lock()
-		n += len(sh.counts)
+		n += sh.distinctLocked()
 		sh.mu.Unlock()
 	}
 	return n

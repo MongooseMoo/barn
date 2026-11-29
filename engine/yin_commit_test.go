@@ -79,7 +79,7 @@ func runYinOrder(t *testing.T, iterations int, taskID int64, kind task.TaskKind)
 	s := newYinCommitRuntime(t, store)
 	defer s.Stop()
 	owner := types.ObjID(7800 + taskID%100)
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	queued := NewTaskFull(taskID, owner, compileTestProgram(t, s.registry, yinOrderProgram(iterations)), ticks, seconds)
 	queued.Context.IsWizard = true
 	queued.Kind = kind
@@ -139,7 +139,7 @@ func TestYinCommitDoesNotYieldInNestedVM(t *testing.T) {
 	defer s.Stop()
 
 	owner := types.ObjID(7804)
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	queued := NewTaskFull(3203, owner, compileTestProgram(t, s.registry, `
 for i in [1..10000]
 endfor
@@ -167,7 +167,7 @@ func TestYinCommitPublishesWritesBeforeResume(t *testing.T) {
 	defer s.Stop()
 
 	owner := types.ObjID(7805)
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	queued := NewTaskFull(3205, owner, compileTestProgram(t, s.registry, `
 #0.write_value = 42;
 for i in [1..10000]
@@ -203,7 +203,7 @@ func TestYinCommitConflictRerunsFromTheYin(t *testing.T) {
 	defer s.Stop()
 
 	owner := types.ObjID(7806)
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	queued := NewTaskFull(3206, owner, compileTestProgram(t, s.registry, `
 count_before_yin();
 for i in [1..10000]

@@ -131,7 +131,7 @@ func TestRunTaskRetriesStaleReadsBeforeFirstIrreversibleEffect(t *testing.T) {
 	defer s.Stop()
 
 	var logs bytes.Buffer
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	queued := NewTaskFull(3101, 0, compileTestProgram(t, s.registry, `
 before = #0.read_value;
 bump_read_value_live_once();
@@ -181,7 +181,7 @@ func TestRunTaskRecordsExclusiveGateHoldByVerb(t *testing.T) {
 		dbstore.VerbArgs{This: "this", Prep: "none", That: "none"}, []string{`server_log("take the gate");`, "hold_gate_sleep();"})); e != types.E_NONE {
 		t.Fatalf("AddVerb: %v", e)
 	}
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	queued := NewTaskFull(3103, 0, compileTestProgram(t, s.registry, `
 #0:caller();
 #0.write_value = 1;
@@ -240,7 +240,7 @@ func TestRunTaskSuspendAfterIrreversibleEffectCommitsInsteadOfPhantomError(t *te
 	defer s.Stop()
 
 	var logs bytes.Buffer
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	owner := types.ObjID(7711)
 	queued := NewTaskFull(3102, owner, compileTestProgram(t, s.registry, `
 before = #0.read_value;
@@ -279,7 +279,7 @@ func TestRunTaskIrreversibleEffectWithFreshReadsRunsOnce(t *testing.T) {
 	defer s.Stop()
 
 	var logs bytes.Buffer
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	queued := NewTaskFull(3103, 0, compileTestProgram(t, s.registry, `
 before = #0.read_value;
 server_log("irreversible-once");
@@ -314,7 +314,7 @@ func TestRunTaskRetriesStaleReadsBeforeFirstCoarseBuiltin(t *testing.T) {
 	s := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, 1, descriptor)
 	defer s.Stop()
 
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	queued := NewTaskFull(3104, 0, compileTestProgram(t, s.registry, `
 before = #0.read_value;
 bump_read_value_live_once();
@@ -359,7 +359,7 @@ func TestRunTaskRetriesStaleReadsAtIrreversibleEffectInsideNestedVM(t *testing.T
 	defer s.Stop()
 
 	var logs bytes.Buffer
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	queued := NewTaskFull(3105, 0, compileTestProgram(t, s.registry, `
 before = #0.read_value;
 bump_read_value_live_once();
@@ -400,7 +400,7 @@ func TestRefusedKillTaskKeepsAttemptRetryable(t *testing.T) {
 	s := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, 1, descriptor)
 	defer s.Stop()
 
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	other := NewTaskFull(4201, 77, compileTestProgram(t, s.registry, "return 0;"), ticks, seconds)
 	other.SetState(task.TaskSuspended)
 	s.taskManager.RegisterTask(other)
@@ -441,7 +441,7 @@ func TestKillTaskTakesNoGate(t *testing.T) {
 	s := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, 1)
 	defer s.Stop()
 
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	victim := NewTaskFull(4301, 5, compileTestProgram(t, s.registry, "return 0;"), ticks, seconds)
 	victim.SetState(task.TaskSuspended)
 	s.taskManager.RegisterTask(victim)

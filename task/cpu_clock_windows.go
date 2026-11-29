@@ -9,6 +9,9 @@ import (
 
 const threadCPUTime = true
 
+// cpuTick is zero: Windows has no ITIMER_VIRTUAL adding a tick.
+var cpuTick time.Duration
+
 var getThreadTimes = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetThreadTimes")
 
 type threadCPUClock windows.Handle

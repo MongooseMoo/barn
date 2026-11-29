@@ -257,6 +257,7 @@ func (tx *StoreTxn) invalidateResolveCaches() {
 	if tx == nil {
 		return
 	}
+	tx.clearLastPropWrite()
 	tx.verbResolveGen++
 	tx.verbResolve = nil
 	// A writer drops the property memo at each object it privatizes and
@@ -472,7 +473,10 @@ const (
 // every call of a verb called in a loop. It reports false when the path cannot
 // be replayed.
 func (tx *StoreTxn) recordVerbMemoHit(key verbResolveKey, entry *verbDispatchMemoEntry, precise bool) bool {
-	seen := tx.verbMemoSeen[entry]
+	var seen uint8
+	if tx.meta != nil {
+		seen = tx.meta.verbMemoSeen[entry]
+	}
 	if precise {
 		if seen == verbMemoReplayed {
 			return true
@@ -491,10 +495,7 @@ func (tx *StoreTxn) recordVerbMemoHit(key verbResolveKey, entry *verbDispatchMem
 }
 
 func (tx *StoreTxn) setVerbMemoSeen(entry *verbDispatchMemoEntry, state uint8) {
-	if tx.verbMemoSeen == nil {
-		tx.verbMemoSeen = make(map[*verbDispatchMemoEntry]uint8)
-	}
-	tx.verbMemoSeen[entry] = state
+	lazySet(&tx.ensureMeta().verbMemoSeen, entry, state)
 }
 
 // replayMemoPath records a verb-scan mark for every object on a memoized walk
@@ -515,7 +516,8 @@ func (tx *StoreTxn) replayMemoPath(path []types.ObjID) bool {
 func (tx *StoreTxn) noteVerbMemoHit(key verbResolveKey) {
 	isolationprobe.Note("verb_memo")
 	tx.usedVerbMemo = true
-	tx.verbMemoHits = append(tx.verbMemoHits, key)
+	m := tx.ensureMeta()
+	m.verbMemoHits = append(m.verbMemoHits, key)
 }
 
 // PrepareLiveMutation must run before a task's first direct mutation of the
@@ -545,9 +547,12 @@ func (tx *StoreTxn) materializeVerbMemoMarks() {
 	if !tx.usedVerbMemo {
 		return
 	}
-	hits := tx.verbMemoHits
-	tx.verbMemoHits = nil
-	tx.verbMemoSeen = nil
+	var hits []verbResolveKey
+	if tx.meta != nil {
+		hits = tx.meta.verbMemoHits
+		tx.meta.verbMemoHits = nil
+		tx.meta.verbMemoSeen = nil
+	}
 	tx.usedVerbMemo = false
 	for _, key := range hits {
 		tx.walkVerb(key.objID, key.name, key.requireExecute)
@@ -640,18 +645,22 @@ func (tx *StoreTxn) storePropResolve(key propResolveKey, nameKey string, steps [
 	}
 }
 
-// notePropSeen sets key's bit in tx.propSeen and reports whether it was
+// notePropSeen sets key's bit in tx.walk.propSeen and reports whether it was
 // already set. Two keys can share a bit, which only files the second one early.
 func (tx *StoreTxn) notePropSeen(key propResolveKey) bool {
+	w := tx.walkScratch()
+	if w.propSeen == nil {
+		w.propSeen = new([16]uint64)
+	}
 	h := uint64(key.objID) * 0x9e3779b97f4a7c15
 	for i := 0; i < len(key.name); i++ {
 		h = (h ^ uint64(key.name[i])) * 0x100000001b3
 	}
 	h *= 0x9e3779b97f4a7c15
-	bit := h >> (64 - 10) // len(tx.propSeen)*64 == 1024 bits
+	bit := h >> (64 - 10) // len(w.propSeen)*64 == 1024 bits
 	word, mask := bit>>6, uint64(1)<<(bit&63)
-	seen := tx.propSeen[word]&mask != 0
-	tx.propSeen[word] |= mask
+	seen := w.propSeen[word]&mask != 0
+	w.propSeen[word] |= mask
 	return seen
 }
 
@@ -802,7 +811,7 @@ func (tx *StoreTxn) readPropMemo(key propResolveKey, root *Object, entry *propMe
 // made from those steps (replayPropSteps), which are returned, in tx's walk
 // scratch, for the per-transaction memo to file.
 func (tx *StoreTxn) replayPropMemo(name string, entry *propMemoEntry) (Property, types.ErrorCode, []propWalkStep, bool) {
-	sc := &tx.propWalk
+	sc := &tx.walkScratch().prop
 	if sc.inUse {
 		sc = &propScratch{}
 	}
@@ -863,7 +872,8 @@ func (tx *StoreTxn) replayPropMemo(name string, entry *propMemoEntry) (Property,
 
 func (tx *StoreTxn) notePropMemoHit(key propResolveKey) {
 	tx.usedPropMemo = true
-	tx.propMemoHits = append(tx.propMemoHits, key)
+	m := tx.ensureMeta()
+	m.propMemoHits = append(m.propMemoHits, key)
 }
 
 // materializePropMemoMarks is materializeVerbMemoMarks for the property memo:
@@ -896,8 +906,11 @@ func (tx *StoreTxn) rewalkPropMemoHits() {
 	if !tx.usedPropMemo {
 		return
 	}
-	hits := tx.propMemoHits
-	tx.propMemoHits = nil
+	var hits []propResolveKey
+	if tx.meta != nil {
+		hits = tx.meta.propMemoHits
+		tx.meta.propMemoHits = nil
+	}
 	tx.usedPropMemo = false
 	clear(tx.propResolve)
 	tx.propSteps = tx.propSteps[:0]

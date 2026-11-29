@@ -386,8 +386,8 @@ func TestCleanValidationDoesNotAllocate(t *testing.T) {
 	if allocs != 0 {
 		t.Fatalf("a clean validation allocated %v times", allocs)
 	}
-	if tx.conflicts != nil {
-		t.Fatalf("a clean validation built a conflict record: %+v", tx.conflicts)
+	if tx.meta != nil && tx.meta.conflicts != nil {
+		t.Fatalf("a clean validation built a conflict record: %+v", tx.ensureMeta().conflicts)
 	}
 }
 
@@ -542,9 +542,9 @@ func TestCensusCountsRefusedRenewals(t *testing.T) {
 // lostOn publishes a lost commit whose stale keys are the properties named, as
 // a commit that failed validation on them does.
 func lostOn(s *Store, label ConflictLabel, objID types.ObjID, names ...string) {
-	tx := &StoreTxn{store: s, conflictLabel: label}
+	tx := &StoreTxn{store: s, meta: &txnMeta{conflictLabel: label}}
 	for _, name := range names {
-		tx.conflicts = append(tx.conflicts, ReadConflict{Kind: ConflictProperty, ObjID: objID, Name: name, Read: 1, Live: 2})
+		tx.ensureMeta().conflicts = append(tx.ensureMeta().conflicts, ReadConflict{Kind: ConflictProperty, ObjID: objID, Name: name, Read: 1, Live: 2})
 	}
 	tx.lostValidation()
 }
@@ -610,7 +610,7 @@ func TestCensusOrderIsDeterministic(t *testing.T) {
 	s := NewStore()
 	label := ConflictLabel{Obj: types.ObjNothing}
 	publish := func(c ReadConflict) {
-		tx := &StoreTxn{store: s, conflictLabel: label, conflicts: []ReadConflict{c}}
+		tx := &StoreTxn{store: s, meta: &txnMeta{conflictLabel: label, conflicts: []ReadConflict{c}}}
 		tx.lostValidation()
 	}
 	publish(ReadConflict{Kind: ConflictVerb, ObjID: 1, Name: "a"})
@@ -715,8 +715,8 @@ func TestCensusTracksReadClocksOnlyWhenAsked(t *testing.T) {
 	defer tx.Release()
 	commitValue(t, s, a, "p", types.NewInt(1))
 	readValue(t, tx, a, "p")
-	if tx.readClocks != nil {
-		t.Fatalf("a read sampled the clock with tracking off: %v", tx.readClocks)
+	if tx.meta != nil && tx.meta.readClocks != nil {
+		t.Fatalf("a read sampled the clock with tracking off: %v", tx.ensureMeta().readClocks)
 	}
 	allocs := testing.AllocsPerRun(200, func() {
 		p, _ := tx.object(a).properties.lookup("p")
@@ -734,7 +734,7 @@ func TestCensusTracksReadClocksOnlyWhenAsked(t *testing.T) {
 	on := s.BeginSnapshot(0)
 	defer on.Release()
 	readValue(t, on, a, "p")
-	if _, sampled := on.readClocks[propertyReadKey{objID: a, name: "p"}]; !sampled {
+	if _, sampled := on.meta.readClocks[propertyReadKey{objID: a, name: "p"}]; !sampled {
 		t.Fatalf("a read did not sample the clock with tracking on")
 	}
 }
@@ -745,7 +745,7 @@ func TestConflictLabelIsCarriedToRenewedTransactions(t *testing.T) {
 	want := ConflictLabel{Obj: other, Verb: "tick"}
 
 	tx := s.BeginSnapshot(0)
-	if got := tx.conflictLabel; got != (ConflictLabel{Obj: types.ObjNothing}) {
+	if got := tx.conflictLabelValue(); got != (ConflictLabel{Obj: types.ObjNothing}) {
 		t.Fatalf("unlabelled transaction has label %+v", got)
 	}
 	tx.SetConflictLabel(other, "tick")
@@ -754,8 +754,8 @@ func TestConflictLabelIsCarriedToRenewedTransactions(t *testing.T) {
 	if ec != types.E_NONE || renewed == tx {
 		t.Fatalf("stale hot read did not renew (ec=%v)", ec)
 	}
-	if renewed.conflictLabel != want {
-		t.Fatalf("renewal at a hot read: label %+v, want %+v", renewed.conflictLabel, want)
+	if renewed.conflictLabelValue() != want {
+		t.Fatalf("renewal at a hot read: label %+v, want %+v", renewed.conflictLabelValue(), want)
 	}
 
 	if ec := renewed.SetPropertyValue(counter, "note", types.NewStr("x")); ec != types.E_NONE {
@@ -766,8 +766,8 @@ func TestConflictLabelIsCarriedToRenewedTransactions(t *testing.T) {
 		t.Fatalf("CommitAndRenewCarryingReads: %v", ec)
 	}
 	defer next.Release()
-	if next == renewed || next.conflictLabel != want {
-		t.Fatalf("commit-and-renew: label %+v, want %+v", next.conflictLabel, want)
+	if next == renewed || next.conflictLabelValue() != want {
+		t.Fatalf("commit-and-renew: label %+v, want %+v", next.conflictLabelValue(), want)
 	}
 }
 

@@ -18,7 +18,7 @@ func TestFinishTimelineCountsTaskOnce(t *testing.T) {
 	s := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, 1)
 	defer s.Stop()
 
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	queued := NewTaskFull(3301, 0, compileTestProgram(t, s.registry, `return 1;`), ticks, seconds)
 	queued.Context.IsWizard = true
 	queued.This, queued.VerbLoc, queued.VerbName = 0, 0, "once"

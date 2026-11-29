@@ -30,8 +30,9 @@ func (tx *StoreTxn) waifImage(value types.Value) (*waifTxnImage, types.ErrorCode
 	if image := tx.cachedWaifImage(value); image != nil {
 		return image, types.E_NONE
 	}
-	tx.store.mu.RLock()
-	defer tx.store.mu.RUnlock()
+	shard := ptrShard(tx)
+	tx.store.mu.RLockShard(shard)
+	defer tx.store.mu.RUnlockShard(shard)
 	return tx.waifImageLocked(value)
 }
 
@@ -222,7 +223,7 @@ func (tx *StoreTxn) moveWaifValues(objID types.ObjID, from, to string) {
 // task published after this txn walked the class. The definitions are already
 // published, so the live subtrees are this commit's.
 func (tx *StoreTxn) moveUnstagedWaifValuesLocked(ts uint64) {
-	if len(tx.propertyRenames) == 0 && len(tx.propertyDefinitionDeletes) == 0 {
+	if tx.staged == nil || (len(tx.staged.propertyRenames) == 0 && len(tx.staged.propertyDefinitionDeletes) == 0) {
 		return
 	}
 	s := tx.store
@@ -246,10 +247,10 @@ func (tx *StoreTxn) moveUnstagedWaifValuesLocked(ts uint64) {
 			lazySet(&moves, class, append(moves[class], move))
 		}
 	}
-	for key, rename := range tx.propertyRenames {
+	for key, rename := range tx.staged.propertyRenames {
 		add(key.objID, rename.from, rename.to)
 	}
-	for key, name := range tx.propertyDefinitionDeletes {
+	for key, name := range tx.staged.propertyDefinitionDeletes {
 		add(key.objID, name, "")
 	}
 	for class, classMoves := range moves {
@@ -438,8 +439,10 @@ func (tx *StoreTxn) VisitPrivatePropertyValues(visit func(types.Value)) {
 	for _, write := range tx.propertyWrites {
 		visit(write.value)
 	}
-	for _, define := range tx.propertyDefines {
-		visit(define.prop.value)
+	if tx.staged != nil {
+		for _, define := range tx.staged.propertyDefines {
+			visit(define.prop.value)
+		}
 	}
 	for _, obj := range tx.objects {
 		if obj != nil && obj.anonymous {

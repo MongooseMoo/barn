@@ -48,8 +48,8 @@ func TestSmallMapsAreFlatAndLargeMapsAreIndexed(t *testing.T) {
 	}
 
 	small := NewMap(pairs[:mapFlatLimit])
-	if small.goMap().index != nil {
-		t.Fatalf("a map of %d pairs is indexed, want flat", mapFlatLimit)
+	if !small.isFlatMap() {
+		t.Fatalf("a map of %d pairs is not compact flat", mapFlatLimit)
 	}
 	// A larger map built whole is flat with a sorted hash index, and becomes
 	// indexed on its first write, which leaves the map it came from alone.
@@ -82,10 +82,10 @@ func TestSmallMapsAreFlatAndLargeMapsAreIndexed(t *testing.T) {
 	if grown.goMap().index == nil || grown.goMap().flat != nil {
 		t.Fatalf("setting pair %d left the map flat", mapFlatLimit+1)
 	}
-	if small.goMap().index != nil || small.Len() != mapFlatLimit {
+	if !small.isFlatMap() || small.Len() != mapFlatLimit {
 		t.Fatalf("growing a flat map changed the map it grew from")
 	}
-	if replaced := small.MapSet(NewInt(0), NewInt(9)); replaced.goMap().index != nil {
+	if replaced := small.MapSet(NewInt(0), NewInt(9)); !replaced.isFlatMap() {
 		t.Fatalf("replacing a pair in a full flat map indexed it")
 	}
 }
@@ -112,6 +112,10 @@ func TestFlatMapUpdatesDoNotChangeTheSourceMap(t *testing.T) {
 // forcedIndexed returns v's contents in the indexed form whatever its size, as
 // the reference the flat form is compared with.
 func forcedIndexed(v Value) Value {
+	if v.isFlatMap() {
+		h := v.flatMap()
+		return mapValue(buildIndexedFromFlat(h.entries(), h.finalizableState(), h.mapBytes(), nil))
+	}
 	m := v.goMap()
 	if m.index == nil && m.count > 0 {
 		return mapValue(m.indexed())

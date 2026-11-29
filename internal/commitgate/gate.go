@@ -14,28 +14,60 @@ const (
 	Exclusive
 )
 
+// Gate state packs slow-path coordination, active shared reader count, and the
+// exclusive generation into one atomic word:
+//   - bit 0: gateSlowBit — set only under mu while the queue is non-empty or a
+//     slow-path acquisition is inspecting/updating state; blocks fast-path CAS.
+//   - bits 1..21: active shared reader count (up to 2,097,151 concurrent).
+//   - bits 22..63: exclusive generation; bit 22 (gateWriterBit) is odd iff an
+//     exclusive grant is active, so ownership and generation move indivisibly.
+const (
+	gateSlowBit     uint64 = 1 << 0
+	gateReaderShift uint   = 1
+	gateReaderBits  uint   = 21
+	gateReaderUnit  uint64 = 1 << gateReaderShift
+	gateReaderMask  uint64 = ((1 << gateReaderBits) - 1) << gateReaderShift
+	gateGenShift    uint   = gateReaderShift + gateReaderBits
+	gateGenUnit     uint64 = 1 << gateGenShift
+	gateWriterBit   uint64 = gateGenUnit
+)
+
+// Grant lifecycle states. grantActive is zero so immediate fast-path grants
+// need no atomic store at construction.
+const (
+	grantActive uint32 = iota
+	grantQueued
+	grantReleased
+)
+
 // Gate's zero value is ready for use. It never invokes owner code under mu.
 type Gate struct {
-	mu       sync.Mutex
-	queue    []*Grant
-	readers  int
-	writer   bool
+	// state packs gateSlowBit, active shared readers, and exclusiveGen.
+	state uint64
+	// sequence assigns unique nonzero ticket numbers lazily on Grant.Ticket().
 	sequence uint64
+
+	mu    sync.Mutex
+	queue []*Grant
 	// labelOwner is the latest tracked exclusive request granted the gate. Its
 	// label names the owner to later tracked requests while it is still the
 	// active owner; an untracked owner leaves it stale, and stale means
 	// unlabeled.
 	labelOwner *Grant
-	// exclusiveGen moves once when an exclusive grant becomes active and once
-	// when it is released, so it is odd exactly while the gate is held
-	// exclusively. It is read without mu (ExclusiveGeneration).
-	exclusiveGen atomic.Uint64
 }
 
 // ExclusiveGeneration returns the gate's exclusive generation: odd while an
 // exclusive grant is active. Two equal readings mean no exclusive grant was
 // taken or released between them.
-func (g *Gate) ExclusiveGeneration() uint64 { return g.exclusiveGen.Load() }
+func (g *Gate) ExclusiveGeneration() uint64 { return atomic.LoadUint64(&g.state) >> gateGenShift }
+
+func (g *Gate) activeReaders() int {
+	return int((atomic.LoadUint64(&g.state) & gateReaderMask) >> gateReaderShift)
+}
+
+func (g *Gate) hasWriter() bool {
+	return atomic.LoadUint64(&g.state)&gateWriterBit != 0
+}
 
 // Ahead is what stood in front of a tracked request when it was queued (see
 // AcquireTracked): the exclusive owner's label (Holder, with HolderExclusive
@@ -67,18 +99,18 @@ const (
 // Grant is an opaque, single-release capability. Cancellation can withdraw a
 // queued request, but cannot revoke a capability already returned to its owner.
 //
-// Fields are ordered so mode and active share a word: every commit allocates a
-// Grant, and this keeps it the size it was before tracked.
+// Pointer fields come first so GC scans only the first 24 bytes, and state/mode
+// pack at the tail keeping Grant in the 48-byte size class.
 type Grant struct {
-	gate   *Gate
-	ticket uint64
+	gate *Gate
 	// ready is closed when a queued request is granted; nil for one granted
 	// when it arrived, which never waits.
 	ready chan struct{}
 	// tracked is a tracked request's record; nil for Acquire.
 	tracked *trackedRequest
+	ticket  uint64
+	state   uint32
 	mode    Mode
-	active  bool
 }
 
 // trackedRequest is AcquireTracked's record of a request: its label, whether
@@ -91,7 +123,51 @@ type trackedRequest struct {
 }
 
 func (g *Gate) Acquire(ctx context.Context, mode Mode) (*Grant, error) {
-	return g.acquire(ctx, mode, nil)
+	if ctx.Done() != nil {
+		return g.acquireCancelable(ctx, mode)
+	}
+	s := atomic.LoadUint64(&g.state)
+	if mode == Exclusive {
+		if s&(gateSlowBit|gateReaderMask|gateWriterBit) == 0 && atomic.CompareAndSwapUint64(&g.state, s, s+gateGenUnit) {
+			return &Grant{gate: g, mode: Exclusive}, nil
+		}
+		return g.acquireSlow(ctx, Exclusive, nil, false)
+	}
+	if s&(gateSlowBit|gateWriterBit) == 0 && s&gateReaderMask != gateReaderMask && atomic.CompareAndSwapUint64(&g.state, s, s+gateReaderUnit) {
+		return &Grant{gate: g, mode: Shared}, nil
+	}
+	return g.acquireSharedContended(ctx, false)
+}
+
+func (g *Gate) acquireCancelable(ctx context.Context, mode Mode) (*Grant, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if mode == Exclusive {
+		s := atomic.LoadUint64(&g.state)
+		if s&(gateSlowBit|gateReaderMask|gateWriterBit) == 0 && atomic.CompareAndSwapUint64(&g.state, s, s+gateGenUnit) {
+			r := &Grant{gate: g, mode: Exclusive}
+			return r.granted(ctx)
+		}
+		return g.acquireSlow(ctx, Exclusive, nil, true)
+	}
+	return g.acquireSharedContended(ctx, true)
+}
+
+func (g *Gate) acquireSharedContended(ctx context.Context, checkCtx bool) (*Grant, error) {
+	for {
+		s := atomic.LoadUint64(&g.state)
+		if s&(gateSlowBit|gateWriterBit) != 0 || s&gateReaderMask == gateReaderMask {
+			return g.acquireSlow(ctx, Shared, nil, checkCtx)
+		}
+		if atomic.CompareAndSwapUint64(&g.state, s, s+gateReaderUnit) {
+			r := &Grant{gate: g, mode: Shared}
+			if checkCtx {
+				return r.granted(ctx)
+			}
+			return r, nil
+		}
+	}
 }
 
 // AcquireTracked is Acquire for a request named label that also records
@@ -100,39 +176,54 @@ func (g *Gate) Acquire(ctx context.Context, mode Mode) (*Grant, error) {
 // what later tracked requests see as the holder. It costs one allocation and a
 // bounded look at the queue that Acquire does not.
 func (g *Gate) AcquireTracked(ctx context.Context, mode Mode, label any) (*Grant, error) {
-	return g.acquire(ctx, mode, &trackedRequest{label: label})
+	checkCtx := ctx.Done() != nil
+	if checkCtx {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return g.acquireSlow(ctx, mode, &trackedRequest{label: label}, checkCtx)
 }
 
-func (g *Gate) acquire(ctx context.Context, mode Mode, tr *trackedRequest) (*Grant, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
+func (g *Gate) acquireSlow(ctx context.Context, mode Mode, tr *trackedRequest, checkCtx bool) (*Grant, error) {
 	g.mu.Lock()
-	g.sequence++
-	r := &Grant{gate: g, mode: mode, ticket: g.sequence}
+	// Setting gateSlowBit freezes g.state against fast-path Acquire and Release
+	// until we either clear it after an immediate grant or keep it set for our
+	// queued waiter.
+	s := atomic.OrUint64(&g.state, gateSlowBit) | gateSlowBit
+	r := &Grant{gate: g, mode: mode}
 	if tr != nil {
-		g.trackLocked(r, tr)
+		g.trackLocked(r, tr, s)
 	}
 	// Nothing owns the gate exclusively and nothing is queued, and an
 	// exclusive request also finds no shared owners: dispatchLocked would grant
 	// r at once, so grant it without the channel, the queue slot and the select.
-	if !g.writer && len(g.queue) == 0 && (mode == Shared || g.readers == 0) {
-		g.grantLocked(r)
+	if s&gateWriterBit == 0 && len(g.queue) == 0 && (s&gateReaderMask == 0 || mode == Shared && s&gateReaderMask != gateReaderMask) {
+		g.grantImmediateLocked(r)
+		atomic.AndUint64(&g.state, ^gateSlowBit)
 		g.mu.Unlock()
-		return r.granted(ctx)
+		if checkCtx {
+			return r.granted(ctx)
+		}
+		return r, nil
 	}
+	atomic.StoreUint32(&r.state, grantQueued)
 	r.ready = make(chan struct{})
 	g.queue = append(g.queue, r)
 	g.dispatchLocked()
 	g.mu.Unlock()
 	select {
 	case <-r.ready:
-		return r.granted(ctx)
+		if checkCtx {
+			return r.granted(ctx)
+		}
+		return r, nil
 	case <-ctx.Done():
 		g.mu.Lock()
-		if r.active {
-			g.releaseLocked(r)
+		if atomic.CompareAndSwapUint32(&r.state, grantActive, grantReleased) {
+			g.releaseHeldLocked(r)
 		} else {
+			atomic.StoreUint32(&r.state, grantReleased)
 			for i, q := range g.queue {
 				if q == r {
 					g.queue = append(g.queue[:i], g.queue[i+1:]...)
@@ -159,15 +250,17 @@ func (r *Grant) granted(ctx context.Context) (*Grant, error) {
 // trackLocked fills tr for r as the gate stands before r is queued. A shared
 // request is held back only by an exclusive owner or by a queue, whose head is
 // then exclusive; an exclusive one also by shared owners.
-func (g *Gate) trackLocked(r *Grant, tr *trackedRequest) {
+func (g *Gate) trackLocked(r *Grant, tr *trackedRequest, s uint64) {
 	r.tracked = tr
-	tr.blocked = g.writer || len(g.queue) > 0 || (r.mode == Exclusive && g.readers > 0)
+	writer := s&gateWriterBit != 0
+	readers := int((s & gateReaderMask) >> gateReaderShift)
+	tr.blocked = writer || len(g.queue) > 0 || (r.mode == Exclusive && readers > 0) || s&gateReaderMask == gateReaderMask
 	if r.mode != Exclusive {
 		return
 	}
 	a := &tr.ahead
-	a.HolderExclusive, a.SharedOwners, a.Depth = g.writer, g.readers, len(g.queue)
-	if o := g.labelOwner; g.writer && o != nil && o.active && o.mode == Exclusive {
+	a.HolderExclusive, a.SharedOwners, a.Depth = writer, readers, len(g.queue)
+	if o := g.labelOwner; writer && o != nil && atomic.LoadUint32(&o.state) == grantActive && o.mode == Exclusive {
 		a.Holder = o.tracked.label
 	}
 	scan := g.queue
@@ -195,55 +288,127 @@ func (g *Gate) trackLocked(r *Grant, tr *trackedRequest) {
 }
 
 func (g *Gate) dispatchLocked() {
-	if g.writer {
+	if len(g.queue) == 0 {
+		if atomic.LoadUint64(&g.state)&gateSlowBit != 0 {
+			atomic.AndUint64(&g.state, ^gateSlowBit)
+		}
+		return
+	}
+	s := atomic.LoadUint64(&g.state)
+	if s&gateWriterBit != 0 {
 		return
 	}
 	for len(g.queue) > 0 {
 		r := g.queue[0]
-		if r.mode == Exclusive && g.readers != 0 {
+		if s&gateReaderMask == gateReaderMask || r.mode == Exclusive && s&gateReaderMask != 0 {
 			return
 		}
 		g.queue[0] = nil
 		g.queue = g.queue[1:]
-		g.grantLocked(r)
+		s = g.grantQueuedLocked(r)
 		close(r.ready)
-		if g.writer {
-			return
+		if s&gateWriterBit != 0 {
+			break
 		}
+	}
+	if len(g.queue) == 0 && atomic.LoadUint64(&g.state)&gateSlowBit != 0 {
+		atomic.AndUint64(&g.state, ^gateSlowBit)
 	}
 }
 
-// grantLocked makes r an owner of the gate.
-func (g *Gate) grantLocked(r *Grant) {
-	r.active = true
+// grantImmediateLocked makes an unqueued grant (already in grantActive) an owner.
+func (g *Gate) grantImmediateLocked(r *Grant) {
 	if r.mode == Exclusive {
-		g.writer = true
-		g.exclusiveGen.Add(1)
+		atomic.AddUint64(&g.state, gateGenUnit)
 		if r.tracked != nil {
 			g.labelOwner = r
 		}
 	} else {
-		g.readers++
+		atomic.AddUint64(&g.state, gateReaderUnit)
 	}
 }
-func (g *Gate) releaseLocked(r *Grant) bool {
-	if !r.active {
-		return false
-	}
-	r.active = false
+
+// grantQueuedLocked makes a queued grant an owner and returns the updated state.
+func (g *Gate) grantQueuedLocked(r *Grant) uint64 {
+	atomic.StoreUint32(&r.state, grantActive)
 	if r.mode == Exclusive {
-		g.writer = false
-		g.exclusiveGen.Add(1)
+		if r.tracked != nil {
+			g.labelOwner = r
+		}
+		return atomic.AddUint64(&g.state, gateGenUnit)
+	}
+	return atomic.AddUint64(&g.state, gateReaderUnit)
+}
+
+func (g *Gate) releaseHeldLocked(r *Grant) {
+	if r.mode == Exclusive && g.labelOwner == r {
+		g.labelOwner = nil
+	}
+	g.releaseModeLocked(r.mode)
+}
+
+func (g *Gate) releaseModeLocked(mode Mode) {
+	if len(g.queue) > 0 && atomic.LoadUint64(&g.state)&gateSlowBit == 0 {
+		atomic.OrUint64(&g.state, gateSlowBit)
+	}
+	if mode == Exclusive {
+		atomic.AddUint64(&g.state, gateGenUnit)
 	} else {
-		g.readers--
+		atomic.AddUint64(&g.state, ^uint64(gateReaderUnit-1))
 	}
 	g.dispatchLocked()
+}
+
+func (r *Grant) releaseSlow(committed bool) bool {
+	g := r.gate
+	if !committed {
+		// Tracked exclusive grants release under mu so labelOwner and
+		// gateWriterBit clear atomically with respect to AcquireTracked.
+		g.mu.Lock()
+		if !atomic.CompareAndSwapUint32(&r.state, grantActive, grantReleased) {
+			g.mu.Unlock()
+			return false
+		}
+		g.releaseHeldLocked(r)
+		g.mu.Unlock()
+		return true
+	}
+	if r.mode == Shared {
+		for {
+			s := atomic.LoadUint64(&g.state)
+			if s&gateSlowBit != 0 {
+				break
+			}
+			if atomic.CompareAndSwapUint64(&g.state, s, s-gateReaderUnit) {
+				return true
+			}
+		}
+	}
+	g.mu.Lock()
+	g.releaseModeLocked(r.mode)
+	g.mu.Unlock()
 	return true
 }
+
 func (r *Grant) Release() bool {
-	r.gate.mu.Lock()
-	defer r.gate.mu.Unlock()
-	return r.gate.releaseLocked(r)
+	if r.tracked != nil && r.mode == Exclusive {
+		return r.releaseSlow(false)
+	}
+	if !atomic.CompareAndSwapUint32(&r.state, grantActive, grantReleased) {
+		return false
+	}
+	g := r.gate
+	s := atomic.LoadUint64(&g.state)
+	if s&gateSlowBit == 0 {
+		if r.mode == Exclusive {
+			if atomic.CompareAndSwapUint64(&g.state, s, s+gateGenUnit) {
+				return true
+			}
+		} else if atomic.CompareAndSwapUint64(&g.state, s, s-gateReaderUnit) {
+			return true
+		}
+	}
+	return r.releaseSlow(true)
 }
 
 // Blocked reports whether a tracked request had to queue: it was not granted
@@ -258,10 +423,19 @@ func (r *Grant) Ahead() Ahead {
 	}
 	return r.tracked.ahead
 }
-func (r *Grant) Ticket() uint64 { return r.ticket }
+
+func (r *Grant) Ticket() uint64 {
+	if t := atomic.LoadUint64(&r.ticket); t != 0 {
+		return t
+	}
+	t := atomic.AddUint64(&r.gate.sequence, 1)
+	if atomic.CompareAndSwapUint64(&r.ticket, 0, t) {
+		return t
+	}
+	return atomic.LoadUint64(&r.ticket)
+}
+
 func (r *Grant) Owns(g *Gate, mode Mode) bool {
-	r.gate.mu.Lock()
-	defer r.gate.mu.Unlock()
-	return r.gate == g && r.active && r.mode == mode
+	return r.gate == g && r.mode == mode && atomic.LoadUint32(&r.state) == grantActive
 }
 func (g *Gate) Queued() int { g.mu.Lock(); defer g.mu.Unlock(); return len(g.queue) }

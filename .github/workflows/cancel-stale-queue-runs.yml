@@ -1,0 +1,70 @@
+name: Cancel stale merge-queue runs
+
+# A merge-queue entry runs every merge_group workflow on its own ref,
+# gh-readonly-queue/<base>/pr-<N>-<base sha>, so the per-ref concurrency groups
+# never cancel it. When the entry leaves the queue (merged, ejected by a failed
+# required check, dequeued, or invalidated because an earlier entry left) its
+# runs keep holding runners. This workflow cancels them.
+#
+# merge_group `destroyed` is not an Actions trigger, so two events start the
+# sweep: pull_request `dequeued` (the removed PR) and `delete` of a queue ref
+# (merged and invalidated entries; GitHub deletes the ref when an entry goes).
+#
+# An entry's run is stale when its ref is gone or now points at another SHA: a
+# PR dequeued and requeued on the same base reuses the ref name with a new SHA.
+# Live entries, including later entries built on a merged one, keep their ref
+# at their SHA and are never cancelled.
+on:
+  pull_request:
+    types: [dequeued]
+  delete:
+
+permissions: {}
+
+# Each sweep checks every unfinished merge_group run, so a burst of events (one
+# dequeue invalidates every later entry) needs one running sweep plus the
+# newest pending one, not one sweep per event.
+concurrency:
+  group: cancel-stale-queue-runs
+  cancel-in-progress: false
+
+jobs:
+  cancel:
+    name: Cancel stale merge-queue runs
+    if: >-
+      github.event_name == 'pull_request' ||
+      (github.event.ref_type == 'branch' && startsWith(github.event.ref, 'gh-readonly-queue/'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # list and cancel workflow runs
+      contents: read # read the queue entry refs
+    steps:
+      - name: Cancel merge_group runs whose queue entry is gone
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for status in requested waiting pending queued in_progress; do
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs?event=merge_group&status=$status&per_page=100" \
+              --jq '.workflow_runs[] | [.id, .head_branch, .head_sha] | @tsv'
+          done | sort -u > runs.tsv
+          failed=0
+          while IFS=$'\t' read -r id branch sha; do
+            case "$branch" in gh-readonly-queue/*) ;; *) continue ;; esac
+            # An API error stops the sweep here rather than read as "ref gone".
+            live=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/$branch" |
+              jq -r --arg ref "refs/heads/$branch" '.[] | select(.ref == $ref) | .object.sha')
+            if [ "$live" = "$sha" ]; then
+              continue
+            fi
+            echo "Cancel run $id: $branch was $sha, now ${live:-deleted}" | tee -a "$GITHUB_STEP_SUMMARY"
+            if ! gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/cancel" > /dev/null; then
+              state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq .status)
+              if [ "$state" != completed ]; then
+                echo "Run $id could not be cancelled (status $state)" | tee -a "$GITHUB_STEP_SUMMARY"
+                failed=1
+              fi
+            fi
+          done < runs.tsv
+          exit "$failed"

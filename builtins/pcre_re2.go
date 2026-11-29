@@ -278,6 +278,14 @@ func compilePCRERE2(p *pcrePattern, pattern string, caseSensitive bool) {
 		}
 		if re, err := regexp.Compile(prefix + form.pattern); err == nil && re.NumSubexp() == len(p.groups) {
 			p.re2, p.re2Contextual, p.re2Dollar = re, form.contextual, form.dollar
+			if !form.contextual {
+				if lead, ok := pcreRE2LeadingLiteral(parsed); ok {
+					p.re2Prefix = lead
+				}
+			}
+			if lits, ok := pcreRE2RequiredLiterals(parsed); ok && len(lits) <= 4 {
+				p.re2Literals = lits
+			}
 		}
 		return
 	}
@@ -296,6 +304,93 @@ func compilePCRERE2(p *pcrePattern, pattern string, caseSensitive bool) {
 type pcreLiteral struct {
 	s    string
 	fold bool
+}
+
+// pcreRE2ExactLiteral returns the literal string if every match of re is
+// exactly that ASCII literal (ignoring empty-match wrappers), or ok false.
+func pcreRE2ExactLiteral(re *syntax.Regexp) (pcreLiteral, bool) {
+	switch re.Op {
+	case syntax.OpLiteral:
+		if len(re.Rune) == 0 {
+			return pcreLiteral{}, false
+		}
+		s := string(re.Rune)
+		for i := 0; i < len(s); i++ {
+			if s[i] >= 0x80 {
+				return pcreLiteral{}, false
+			}
+		}
+		fold := re.Flags&syntax.FoldCase != 0
+		if fold {
+			s = strings.ToLower(s)
+		}
+		return pcreLiteral{s: s, fold: fold}, true
+	case syntax.OpCapture:
+		return pcreRE2ExactLiteral(re.Sub[0])
+	case syntax.OpConcat:
+		var out pcreLiteral
+		for _, sub := range re.Sub {
+			if sub.Op == syntax.OpEmptyMatch {
+				continue
+			}
+			lit, ok := pcreRE2ExactLiteral(sub)
+			if !ok {
+				return pcreLiteral{}, false
+			}
+			if len(out.s) == 0 {
+				out = lit
+			} else if out.fold == lit.fold {
+				out.s += lit.s
+			} else {
+				return pcreLiteral{}, false
+			}
+		}
+		return out, len(out.s) > 0
+	}
+	return pcreLiteral{}, false
+}
+
+// pcreRE2LeadingLiteral returns an ASCII literal that every match of re must
+// begin with, or ok false when none is guaranteed.
+func pcreRE2LeadingLiteral(re *syntax.Regexp) (pcreLiteral, bool) {
+	switch re.Op {
+	case syntax.OpLiteral:
+		return pcreRE2ExactLiteral(re)
+	case syntax.OpCapture, syntax.OpPlus:
+		return pcreRE2LeadingLiteral(re.Sub[0])
+	case syntax.OpRepeat:
+		if re.Min >= 1 {
+			return pcreRE2LeadingLiteral(re.Sub[0])
+		}
+	case syntax.OpConcat:
+		var out pcreLiteral
+		for _, sub := range re.Sub {
+			if sub.Op == syntax.OpEmptyMatch {
+				continue
+			}
+			if exact, ok := pcreRE2ExactLiteral(sub); ok {
+				if len(out.s) == 0 {
+					out = exact
+					continue
+				}
+				if out.fold == exact.fold {
+					out.s += exact.s
+					continue
+				}
+				break
+			}
+			if lead, ok := pcreRE2LeadingLiteral(sub); ok {
+				if len(out.s) == 0 {
+					out = lead
+				} else if out.fold == lead.fold {
+					out.s += lead.s
+				}
+			}
+			break
+		}
+		return out, len(out.s) > 0
+	}
+	return pcreLiteral{}, false
 }
 
 // pcreRE2RequiredLiterals returns literals one of which every match of re
@@ -354,6 +449,14 @@ func pcreShortestLiteral(lits []pcreLiteral) int {
 	return n
 }
 
+// pcreIndexLiteral returns the first index of l in ASCII text, or -1 if absent.
+func pcreIndexLiteral(text string, l pcreLiteral) int {
+	if !l.fold {
+		return strings.Index(text, l.s)
+	}
+	return pcreIndexFoldASCII(text, l.s)
+}
+
 // pcreHasLiteral reports whether ASCII text contains one of lits, or lits is
 // empty.
 func pcreHasLiteral(text string, lits []pcreLiteral) bool {
@@ -361,7 +464,7 @@ func pcreHasLiteral(text string, lits []pcreLiteral) bool {
 		return true
 	}
 	for _, l := range lits {
-		if l.fold && pcreContainsFoldASCII(text, l.s) || !l.fold && strings.Contains(text, l.s) {
+		if pcreIndexLiteral(text, l) >= 0 {
 			return true
 		}
 	}
@@ -371,20 +474,80 @@ func pcreHasLiteral(text string, lits []pcreLiteral) bool {
 // pcreContainsFoldASCII reports whether text contains lower, ignoring the
 // case of ASCII letters in text.
 func pcreContainsFoldASCII(text, lower string) bool {
-	for i := 0; i+len(lower) <= len(text); i++ {
-		j := 0
-		for ; j < len(lower); j++ {
-			c := text[i+j]
-			if c >= 'A' && c <= 'Z' {
-				c += 'a' - 'A'
+	return pcreIndexFoldASCII(text, lower) >= 0
+}
+
+// pcreIndexFoldASCII returns the first index of lower in ASCII text, ignoring
+// the case of ASCII letters in text, or -1 if absent. lower must be ASCII with
+// no uppercase letters.
+func pcreIndexFoldASCII(text, lower string) int {
+	n := len(lower)
+	if n == 0 {
+		return 0
+	}
+	if n > len(text) {
+		return -1
+	}
+	// If lower contains any case-invariant byte (such as '_' in "end_" or '.'
+	// in "www." or ':' in "://"), scan with SIMD strings.IndexByte on that byte
+	// and verify the surrounding bytes on candidate hits.
+	anchor := -1
+	for i := 0; i < n; i++ {
+		if lower[i] < 'a' || lower[i] > 'z' {
+			anchor = i
+			break
+		}
+	}
+	limit := len(text) - n
+	if anchor >= 0 {
+		ab := lower[anchor]
+		if n == 1 {
+			return strings.IndexByte(text, ab)
+		}
+		for off := 0; off <= limit; {
+			i := strings.IndexByte(text[off+anchor:limit+anchor+1], ab)
+			if i < 0 {
+				return -1
 			}
-			if c != lower[j] {
+			pos := off + i
+			if pcreEqualFoldASCII(text[pos:pos+n], lower) {
+				return pos
+			}
+			off = pos + 1
+		}
+		return -1
+	}
+	// All bytes in lower are lowercase ASCII letters ('a'..'z'), so b|0x20 == c
+	// matches exactly c and its uppercase counterpart.
+	c0 := lower[0]
+	for i := 0; i <= limit; i++ {
+		if text[i]|0x20 != c0 {
+			continue
+		}
+		j := 1
+		for ; j < n; j++ {
+			if text[i+j]|0x20 != lower[j] {
 				break
 			}
 		}
-		if j == len(lower) {
-			return true
+		if j == n {
+			return i
 		}
 	}
-	return false
+	return -1
+}
+
+func pcreEqualFoldASCII(text, lower string) bool {
+	for i := 0; i < len(lower); i++ {
+		c := lower[i]
+		b := text[i]
+		if b == c {
+			continue
+		}
+		if c >= 'a' && c <= 'z' && b|0x20 == c {
+			continue
+		}
+		return false
+	}
+	return true
 }

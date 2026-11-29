@@ -109,7 +109,7 @@ func TestReview_BytecodeVMDataRaceLiveTaskVMsVsRunTask(t *testing.T) {
 	s := NewRuntime(store)
 	t.Cleanup(s.Stop)
 
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 
 	// taskA retains its interpreter across suspension.
 	programA, diagnostics := s.registry.Compiler().CompileMOO([]string{"suspend(100);"})
