@@ -241,6 +241,27 @@ func EncodeRawToBinary(data []byte) string {
 	return result.String()
 }
 
+// encodeRawToBinaryBounded converts raw bytes to MOO binary-string text while
+// enforcing limit (> 0) on the encoded byte length. It stops as soon as the
+// encoded result would exceed limit.
+func encodeRawToBinaryBounded(data []byte, limit int) (string, bool) {
+	if limit <= 0 {
+		return EncodeRawToBinary(data), true
+	}
+	var result strings.Builder
+	for _, b := range data {
+		size := 1
+		if b == '~' || b < 32 || b > 126 {
+			size = 3
+		}
+		if size > limit-result.Len() {
+			return "", false
+		}
+		encodeByte(&result, b)
+	}
+	return result.String(), true
+}
+
 // encodeByteHex encodes a byte as ~XX
 func encodeByteHex(b byte) string {
 	const hexDigits = "0123456789ABCDEF"
