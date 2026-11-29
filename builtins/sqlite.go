@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -238,6 +240,211 @@ func sqliteLimitCategory(v types.Value) (int64, types.ErrorCode) {
 	}
 }
 
+var (
+	errSQLitePathEscapes  = errors.New("sqlite path escapes files root")
+	errSQLiteOpenDeferred = errors.New("unable to open database file")
+)
+
+var sqliteSidecarSuffixes = []string{"-journal", "-wal", "-shm"}
+
+type confinedSQLitePath struct {
+	root       *os.Root
+	realRoot   string
+	realParent string
+	base       string
+	sanitized  string
+	openPath   string
+	unopenable bool
+}
+
+func (p *confinedSQLitePath) close() {
+	if p != nil && p.root != nil {
+		_ = p.root.Close()
+		p.root = nil
+	}
+}
+
+func isSQLiteSymlinkOrIrregular(mode os.FileMode) bool {
+	return mode&(os.ModeSymlink|os.ModeIrregular|os.ModeDevice|os.ModeNamedPipe|os.ModeSocket) != 0
+}
+
+func pathWithinRoot(realRoot, target string) bool {
+	rel, err := filepath.Rel(realRoot, target)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+func checkSQLiteEntryInRoot(root *os.Root, realRoot, realParent, relPath, baseName string) (isDir bool, err error) {
+	info, err := root.Lstat(relPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil || isSQLiteSymlinkOrIrregular(info.Mode()) {
+		return false, errSQLitePathEscapes
+	}
+	resolved, err := filepath.EvalSymlinks(filepath.Join(realParent, baseName))
+	if err != nil || !pathWithinRoot(realRoot, resolved) {
+		return false, errSQLitePathEscapes
+	}
+	return info.IsDir(), nil
+}
+
+// prepareConfinedSQLitePath confines a file-backed sqlite_open path to the
+// files/ sandbox without replacing SQLite's native OS VFS (preserving native
+// file locking and WAL mode). It rejects modernc.org/sqlite DSN query-parameter
+// injection ('?' / NUL), symlinks/reparse points on every path component and
+// SQLite sidecar (-journal, -wal, -shm), and any resolved path outside files/.
+func prepareConfinedSQLitePath(rawPath string) (*confinedSQLitePath, types.ErrorCode) {
+	// modernc.org/sqlite's newConn strips and evaluates query parameters after
+	// '?' (including _pragma and vfs) even for plain paths, and C strings stop
+	// at NUL. Reject both before any filesystem lookup.
+	if strings.ContainsAny(rawPath, "?\x00") {
+		return nil, types.E_INVARG
+	}
+	sanitized, err := sanitizeFilePath(rawPath)
+	if err != nil || strings.ContainsAny(sanitized, "?\x00") {
+		return nil, types.E_INVARG
+	}
+	if err := ensureFilesRoot(); err != nil {
+		return nil, types.E_FILE
+	}
+	absFiles, err := filepath.Abs("files")
+	if err != nil {
+		return nil, types.E_FILE
+	}
+	realRoot, err := filepath.EvalSymlinks(absFiles)
+	if err != nil {
+		return nil, types.E_FILE
+	}
+	root, err := os.OpenRoot("files")
+	if err != nil {
+		return nil, types.E_FILE
+	}
+	closeRoot := true
+	defer func() {
+		if closeRoot {
+			_ = root.Close()
+		}
+	}()
+
+	if sanitized == "." {
+		closeRoot = false
+		return &confinedSQLitePath{
+			root:       root,
+			realRoot:   realRoot,
+			realParent: realRoot,
+			sanitized:  sanitized,
+			unopenable: true,
+		}, types.E_NONE
+	}
+
+	parts := strings.Split(filepath.ToSlash(sanitized), "/")
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			return nil, types.E_INVARG
+		}
+	}
+
+	// Walk every parent directory component via os.Root.Lstat so symlinks and
+	// Windows reparse points are rejected before SQLite touches the filesystem.
+	for i := 0; i < len(parts)-1; i++ {
+		prefix := filepath.FromSlash(strings.Join(parts[:i+1], "/"))
+		info, err := root.Lstat(prefix)
+		if errors.Is(err, os.ErrNotExist) {
+			closeRoot = false
+			return &confinedSQLitePath{
+				root:       root,
+				realRoot:   realRoot,
+				sanitized:  sanitized,
+				unopenable: true,
+			}, types.E_NONE
+		}
+		if err != nil || isSQLiteSymlinkOrIrregular(info.Mode()) {
+			return nil, types.E_INVARG
+		}
+		if !info.IsDir() {
+			closeRoot = false
+			return &confinedSQLitePath{
+				root:       root,
+				realRoot:   realRoot,
+				sanitized:  sanitized,
+				unopenable: true,
+			}, types.E_NONE
+		}
+	}
+
+	parentRel := filepath.Dir(sanitized)
+	realParent := realRoot
+	if parentRel != "." {
+		parentRoot, err := root.OpenRoot(parentRel)
+		if err != nil {
+			return nil, types.E_INVARG
+		}
+		_ = parentRoot.Close()
+		resolvedParent, err := filepath.EvalSymlinks(filepath.Join(realRoot, parentRel))
+		if err != nil || !pathWithinRoot(realRoot, resolvedParent) {
+			return nil, types.E_INVARG
+		}
+		realParent = resolvedParent
+	}
+
+	base := filepath.Base(sanitized)
+	targetIsDir, err := checkSQLiteEntryInRoot(root, realRoot, realParent, sanitized, base)
+	if err != nil {
+		return nil, types.E_INVARG
+	}
+	if targetIsDir {
+		closeRoot = false
+		return &confinedSQLitePath{
+			root:       root,
+			realRoot:   realRoot,
+			realParent: realParent,
+			base:       base,
+			sanitized:  sanitized,
+			unopenable: true,
+		}, types.E_NONE
+	}
+	for _, suffix := range sqliteSidecarSuffixes {
+		if _, err := checkSQLiteEntryInRoot(root, realRoot, realParent, sanitized+suffix, base+suffix); err != nil {
+			return nil, types.E_INVARG
+		}
+	}
+
+	openPath := filepath.Join(realParent, base)
+	// Never pass '?' or a "file:" URI prefix to modernc.org/sqlite, which opens
+	// with SQLITE_OPEN_URI and parses '?' query parameters.
+	if strings.ContainsAny(openPath, "?\x00") || strings.HasPrefix(openPath, "file:") {
+		openPath = resolveFilePath(sanitized)
+		if strings.ContainsAny(openPath, "?\x00") || strings.HasPrefix(openPath, "file:") {
+			return nil, types.E_INVARG
+		}
+	}
+
+	closeRoot = false
+	return &confinedSQLitePath{
+		root:       root,
+		realRoot:   realRoot,
+		realParent: realParent,
+		base:       base,
+		sanitized:  sanitized,
+		openPath:   openPath,
+	}, types.E_NONE
+}
+
+func (p *confinedSQLitePath) verifyPostOpen() error {
+	if _, err := checkSQLiteEntryInRoot(p.root, p.realRoot, p.realParent, p.sanitized, p.base); err != nil {
+		return err
+	}
+	for _, suffix := range sqliteSidecarSuffixes {
+		if _, err := checkSQLiteEntryInRoot(p.root, p.realRoot, p.realParent, p.sanitized+suffix, p.base+suffix); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // sqliteOpenError mirrors Toast's make_raise_pack(E_NONE, err, zero) on sqlite3_open failure.
 func sqliteOpenError(msg string) types.Result {
 	exceptionList := types.NewList([]types.Value{
@@ -272,22 +479,15 @@ func builtinSqliteOpen(ctx *Execution, args []types.Value) types.Result {
 	// osPath is what the driver opens; path stays the MOO-visible string that
 	// sqlite_info() reports and duplicate detection compares.
 	osPath := path
+	var confined *confinedSQLitePath
 	if path != ":memory:" && path != "" {
-		// Confine the database file to the files/ sandbox the same way every
-		// fileio builtin does. Toast resolves the sqlite path through
-		// file_resolve_path (toaststunt/src/sqlite.cc:241), which both verifies
-		// the path (file_verify_path) and prepends file_subdir
-		// (toaststunt/src/fileio.cc:318-335). sanitizeFilePath is the verify
-		// step; resolveFilePath is the file_subdir-prefix step. Calling only
-		// sanitizeFilePath left the DB at a CWD-relative path (sandbox escape).
-		sanitized, err := sanitizeFilePath(path)
-		if err != nil {
-			return types.Err(types.E_INVARG)
+		var code types.ErrorCode
+		confined, code = prepareConfinedSQLitePath(path)
+		if code != types.E_NONE {
+			return types.Err(code)
 		}
-		if err := ensureFilesRoot(); err != nil {
-			return types.Err(types.E_FILE)
-		}
-		osPath = resolveFilePath(sanitized)
+		defer confined.close()
+		osPath = confined.openPath
 		// The reported path is Toast's file_resolve_path output verbatim:
 		// file_subdir plus the caller's spelling with one leading "/" removed,
 		// forward slashes on every platform. Database code compares this string
@@ -333,7 +533,7 @@ func builtinSqliteOpen(ctx *Execution, args []types.Value) types.Result {
 	// Only the completed connection belongs in the visible handle map.
 	rt.order.insert(handle.id)
 	rt.mu.Unlock()
-	fail := func(msg string) types.Result {
+	cleanup := func() {
 		rt.mu.Lock()
 		removeSQLiteHandleLocked(ctx, handle.id)
 		rt.mu.Unlock()
@@ -343,7 +543,14 @@ func builtinSqliteOpen(ctx *Execution, args []types.Value) types.Result {
 		if handle.db != nil {
 			_ = handle.db.Close()
 		}
+	}
+	fail := func(msg string) types.Result {
+		cleanup()
 		return sqliteOpenError(msg)
+	}
+
+	if confined != nil && confined.unopenable {
+		return fail(errSQLiteOpenDeferred.Error())
 	}
 
 	db, err := sql.Open("sqlite", osPath)
@@ -363,6 +570,12 @@ func builtinSqliteOpen(ctx *Execution, args []types.Value) types.Result {
 	// it stops each scan of a big database from rereading it through the OS.
 	if _, err := conn.ExecContext(context.Background(), fmt.Sprintf("PRAGMA cache_size = -%d", ctx.RuntimeOptions.SQLiteCacheSizeKiB())); err != nil {
 		return fail(err.Error())
+	}
+	if confined != nil {
+		if err := confined.verifyPostOpen(); err != nil {
+			cleanup()
+			return types.Err(types.E_INVARG)
+		}
 	}
 	var setupErr error
 	if err := sqliteWithConnection(handle, func(tls *libc.TLS, db uintptr) {
