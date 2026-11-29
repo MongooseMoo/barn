@@ -83,6 +83,12 @@ func TestExternalReadAtBoundary(t *testing.T) {
 
 	tx := s.BeginSnapshot(0)
 	tx.NoteExternalRead(s.ExternalWrites())
+	grant, err := s.AcquireExclusive(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer grant.Release()
+	tx.BindExclusiveGrant(grant)
 	next, published, ec := tx.CommitAndRenewCarryingReads()
 	if ec != types.E_NONE || published {
 		t.Fatalf("boundary = %v published %v, want success with nothing published", ec, published)

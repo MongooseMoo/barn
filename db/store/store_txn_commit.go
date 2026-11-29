@@ -2,6 +2,7 @@ package store
 
 import (
 	"log/slog"
+	"maps"
 	"time"
 
 	"github.com/MongooseMoo/barn/internal/commitgate"
@@ -49,6 +50,7 @@ func (tx *StoreTxn) writesTouchAnon(writes *writeSet) bool {
 // entry and carried per entry, re-based to the map the boundary published
 // (boundaryMapKeys). A validation loss returns E_INVARG with ValidationFailed()
 // set and leaves this transaction intact.
+// An external epoch is carried only when the caller has no exclusive grant.
 func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrites bool, errCode types.ErrorCode) {
 	if tx == nil || tx.store == nil {
 		return tx, false, types.E_INVARG
@@ -66,7 +68,7 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 	}
 	// Preserve memoized ancestry dependencies as ordinary scan marks before
 	// renewal drops the memo and before any coarse mutation changes its clock.
-	tx.materializeVerbMemoMarks()
+	tx.materializeMemoMarks()
 
 	footprint := tx.writesByObject()
 	scalarReads := make(map[types.ObjID]uint64, len(tx.scalarReads))
@@ -98,7 +100,11 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 		verbScans[id] = version
 	}
 
-	next, publishedWrites, errCode = tx.CommitAndRenew()
+	taskReads := maps.Clone(tx.taskReads)
+	// The exclusive boundary orders earlier external reads before the effect.
+	// That effect may itself write externally and move the epoch.
+	externalRead, externalEpoch := tx.externalRead && !tx.gateExempt, tx.externalEpoch
+	next, publishedWrites, errCode = tx.commitAndRenew(taskReads)
 	if errCode != types.E_NONE {
 		return next, publishedWrites, errCode
 	}
@@ -184,6 +190,10 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 	next.propertyShapeScans = propertyShapeScans
 	next.verbReads = verbReads
 	next.verbScans = verbScans
+	next.taskReads = taskReads
+	if externalRead {
+		next.NoteExternalRead(externalEpoch)
+	}
 	next.carryBoundaryMapKeys(mapKeys)
 	next.waifs = tx.waifs
 	tx.carryConflictDiag(next, true)
@@ -198,6 +208,10 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 // intact. The replacement preserves an escalation-gate exemption held by the
 // caller's current runtime attempt.
 func (tx *StoreTxn) CommitAndRenew() (next *StoreTxn, publishedWrites bool, errCode types.ErrorCode) {
+	return tx.commitAndRenew(nil)
+}
+
+func (tx *StoreTxn) commitAndRenew(taskReads map[int64]uint64) (next *StoreTxn, publishedWrites bool, errCode types.ErrorCode) {
 	if tx == nil || tx.store == nil {
 		return tx, false, types.E_INVARG
 	}
@@ -214,7 +228,7 @@ func (tx *StoreTxn) CommitAndRenew() (next *StoreTxn, publishedWrites bool, errC
 			// A coarse builtin's renewal; the boundary marks its own point.
 			tx.diag.point = CommitCoarse
 		}
-		if errCode := tx.Commit(); errCode != types.E_NONE {
+		if errCode := tx.commit(taskReads); errCode != types.E_NONE {
 			return tx, false, errCode
 		}
 	}
@@ -265,7 +279,11 @@ func (tx *StoreTxn) acquireSharedCommitGate() (*commitgate.Grant, error) {
 	return grant, nil
 }
 
-func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
+func (tx *StoreTxn) Commit() types.ErrorCode {
+	return tx.commit(nil)
+}
+
+func (tx *StoreTxn) commit(carryTaskReads map[int64]uint64) (commitErr types.ErrorCode) {
 	if tx == nil {
 		return types.E_NONE
 	}
@@ -284,7 +302,15 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 	// The task rows this commit publishes go to the observer once every lock
 	// below is released: registered first, this runs last.
 	var published []PublishedTaskRow
-	defer func() { tx.store.notifyTaskRows(published) }()
+	defer func() {
+		// A row this commit published is the transaction's own write: it is
+		// serialized before any later writer of that row, so its earlier read is
+		// subsumed and no longer carried. Rows read but not written stay carried.
+		for _, row := range published {
+			delete(carryTaskReads, row.ID)
+		}
+		tx.store.notifyTaskRows(published)
+	}()
 	if !tx.hasObjectWrites() {
 		tx.store.commitAttempts.Add(1)
 		published, commitErr = tx.commitTaskRowsOnly()
