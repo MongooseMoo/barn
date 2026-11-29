@@ -319,7 +319,7 @@ func (r *Session) drainHeldCommands(player types.ObjID) []string {
 	state := &r.runtime.heldCommands
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	lines := append([]string(nil), state.byPlayer[player]...)
+	lines := state.byPlayer[player]
 	delete(state.byPlayer, player)
 	return lines
 }
@@ -679,24 +679,43 @@ func parseHTTPMessage(kind string, data []byte) (types.Value, int, bool) {
 	return parseHTTPResponse(data)
 }
 
+func takeHTTPMessage(state *httpHeldInput, kind string) (types.Value, bool) {
+	if state.invalidCount > 0 {
+		state.invalidCount--
+		return types.NewInt(0), true
+	}
+	value, consumed, complete := parseHTTPMessage(kind, state.buffer)
+	if complete {
+		consumeHTTPBuffer(state, consumed)
+	}
+	return value, complete
+}
+
+func bufferHTTPInput(state *httpHeldInput, line string, atFront bool) {
+	decoded, invalid := decodeBinaryString(line)
+	if invalid {
+		state.invalidCount++
+	} else if atFront {
+		state.buffer = append(append([]byte(nil), decoded...), state.buffer...)
+		state.bufferCapacity = cap(state.buffer)
+	} else {
+		allocated := len(decoded) > cap(state.buffer)-len(state.buffer)
+		state.buffer = append(state.buffer, decoded...)
+		if allocated || state.bufferCapacity == 0 {
+			state.bufferCapacity = cap(state.buffer)
+		}
+	}
+}
+
 func (r *Session) collectHTTPWakeupsLocked(player types.ObjID, connectionID int64, state *httpHeldInput) []httpWake {
 	pruneHTTPWaitersLocked(state)
 	wakes := make([]httpWake, 0)
 	for len(state.waiters) > 0 {
 		waiter := state.waiters[0]
-		if state.invalidCount > 0 {
-			state.invalidCount--
-			state.waiters[0] = httpReadWaiter{}
-			state.waiters = state.waiters[1:]
-			wakes = append(wakes, httpWake{task: waiter.task, value: types.NewInt(0)})
-			continue
-		}
-
-		value, consumed, complete := parseHTTPMessage(waiter.kind, state.buffer)
+		value, complete := takeHTTPMessage(state, waiter.kind)
 		if !complete {
 			break
 		}
-		consumeHTTPBuffer(state, consumed)
 		state.waiters[0] = httpReadWaiter{}
 		state.waiters = state.waiters[1:]
 		wakes = append(wakes, httpWake{task: waiter.task, value: value})
@@ -740,25 +759,9 @@ func (r *Session) HandleHeldInput(player types.ObjID, connectionID int64, line s
 			return nil, false
 		}
 
-		state = r.getOrCreateHeldHTTPInput(player)
-		decoded, invalid := decodeBinaryString(line)
-		if invalid {
-			state.invalidCount++
-		} else if atFront {
-			state.buffer = append(append([]byte(nil), decoded...), state.buffer...)
-			state.bufferCapacity = cap(state.buffer)
-		} else {
-			allocated := len(decoded) > cap(state.buffer)-len(state.buffer)
-			state.buffer = append(state.buffer, decoded...)
-			if allocated || state.bufferCapacity == 0 {
-				state.bufferCapacity = cap(state.buffer)
-			}
-		}
-
-		// Input admitted to an active HTTP parser cannot also become a command
-		// when hold-input is disabled. Publish held commands under the same lock
-		// as their bytes so a flush sees both together.
-		if held && !hadWaiter {
+		// A line belongs to the active parser or to the pending command queue.
+		// Plain and HTTP reads can each take the next pending line exactly once.
+		if !hadWaiter {
 			commands := &r.runtime.heldCommands
 			commands.mu.Lock()
 			if atFront {
@@ -767,7 +770,9 @@ func (r *Session) HandleHeldInput(player types.ObjID, connectionID int64, line s
 				commands.byPlayer[player] = append(commands.byPlayer[player], line)
 			}
 			commands.mu.Unlock()
+			return nil, true
 		}
+		bufferHTTPInput(state, line, atFront)
 		return r.collectHTTPWakeupsLocked(player, connectionID, state), true
 	}()
 	if !handled {
@@ -788,22 +793,19 @@ func (r *Session) prepareHTTPRead(player types.ObjID, connectionID int64, kind s
 
 	state := r.getOrCreateHeldHTTPInput(player)
 	pruneHTTPWaitersLocked(state)
-	if state.invalidCount > 0 {
-		state.invalidCount--
-		if !r.heldInputEnabled(connectionID) && len(state.buffer) == 0 && len(state.waiters) == 0 && state.invalidCount == 0 {
-			delete(stateSet.byPlayer, player)
+	for {
+		if value, complete := takeHTTPMessage(state, kind); complete {
+			compactHTTPBuffer(state)
+			if !r.heldInputEnabled(connectionID) && len(state.buffer) == 0 && len(state.waiters) == 0 && state.invalidCount == 0 {
+				delete(stateSet.byPlayer, player)
+			}
+			return value, true
 		}
-		return types.NewInt(0), true
-	}
-
-	value, consumed, complete := parseHTTPMessage(kind, state.buffer)
-	if complete {
-		consumeHTTPBuffer(state, consumed)
-		compactHTTPBuffer(state)
-		if !r.heldInputEnabled(connectionID) && len(state.buffer) == 0 && len(state.waiters) == 0 && state.invalidCount == 0 {
-			delete(stateSet.byPlayer, player)
+		line, queued := r.takeHeldCommand(player)
+		if !queued {
+			break
 		}
-		return value, true
+		bufferHTTPInput(state, line, false)
 	}
 
 	state.waiters = append(state.waiters, httpReadWaiter{task: t, kind: kind})
@@ -884,6 +886,7 @@ func (r *Session) ClearAllHeldHTTPInput() {
 func (r *Session) CloseHeldHTTPInput(player types.ObjID) {
 	stateSet := &r.runtime.heldHTTPInput
 	stateSet.mu.Lock()
+	r.drainHeldCommands(player)
 	state := stateSet.byPlayer[player]
 	if state == nil {
 		stateSet.mu.Unlock()

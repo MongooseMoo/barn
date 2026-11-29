@@ -404,6 +404,13 @@ func (s *Runtime) ResumeReadingTask(player types.ObjID, line string) bool {
 	if t == nil {
 		return false
 	}
+	if handoff := t.ReadHandoff(player); handoff != nil {
+		select {
+		case <-handoff:
+		case <-s.inputAdmissionContext.Done():
+			return false
+		}
+	}
 	admissionCtx, cancel := context.WithCancel(s.inputAdmissionContext)
 	defer cancel()
 	t.SetCancelFunc(cancel)
@@ -412,10 +419,9 @@ func (s *Runtime) ResumeReadingTask(player types.ObjID, line string) bool {
 		return false
 	}
 	defer scope.Finish()
-	t.SetReadingPlayer(types.ObjNothing)
 	// Resume directly into a claimed state. Publishing TaskQueued here lets the
 	// ticker select this saved VM before this goroutine enters runTask.
-	if !t.ResumeAndClaim(types.NewStr(line)) {
+	if !t.IsReadingFrom(player) || !t.ResumeAndClaim(types.NewStr(line)) {
 		return false
 	}
 	if _, err := s.runTaskAdmitted(t, scope, true); err != nil {

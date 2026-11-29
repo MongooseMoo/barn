@@ -41,7 +41,20 @@ func builtinRead(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	if len(args) == 2 && args[1].Truthy() {
+	nonblocking := len(args) == 2 && args[1].Truthy()
+	t := ctx.Task
+	mgr := taskManagerOf(ctx)
+	if !nonblocking && (t == nil || mgr == nil) {
+		return types.Err(types.E_INVARG)
+	}
+	// Consuming input or registering a reader cannot be replayed on a retry.
+	if !beginIrreversible(ctx, "read") {
+		return abortedAttempt()
+	}
+	if ctx.Context != nil {
+		ctx.IrreversibleSideEffect = true
+	}
+	if nonblocking {
 		if line, ok := ctx.Session.takeHeldCommand(player); ok {
 			return types.Ok(types.NewStr(line))
 		}
@@ -53,9 +66,7 @@ func builtinRead(ctx *Execution, args []types.Value) types.Result {
 		return types.Ok(types.NewInt(0))
 	}
 
-	t := ctx.Task
-	mgr := taskManagerOf(ctx)
-	if t == nil || mgr == nil || mgr.FindReadingTaskState(player) != nil ||
+	if mgr.FindReadingTaskState(player) != nil ||
 		ctx.Session.HasPendingHTTPRead(player) || ctx.Session.heldInputEnabled(conn.ConnectionID()) {
 		return types.Err(types.E_INVARG)
 	}
@@ -480,7 +491,7 @@ func connectionDescriptors() []Descriptor {
 		function("open_network_connection", builtinOpenNetworkConnection, 2, 3, 2, 0, 10).withEffect(Irreversible).withCapability(config.Network),
 		function("flush_input", builtinFlushInput, 1, 2, 1, -1).withEffect(Irreversible),
 		function("force_input", builtinForceInput, 2, 3, 1, 2, -1).withEffect(Irreversible),
-		function("read", builtinRead, 0, 2, 1, -1).withEffect(Irreversible),
+		function("read", builtinRead, 0, 2, 1, -1).withEffect(ImplementationOwned),
 		function("buffered_output_length", builtinBufferedOutputLength, 0, 1, 1),
 		function("output_delimiters", builtinOutputDelimiters, 1, 1, 1),
 	}
