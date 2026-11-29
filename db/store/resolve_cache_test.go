@@ -258,12 +258,10 @@ func TestVerbResolveCacheBypassedAfterStagedWrite(t *testing.T) {
 		t.Fatalf("verb memo size before write = %d, want 1", verbs)
 	}
 
-	// Any staged write privatizes an object; from that point the memo is off.
+	// A staged write privatizes #2, which drops both memos, and no walk
+	// through the owned #2 is filed again.
 	if ec := tx.SetPropertyValue(2, "x", types.NewInt(7)); ec != types.E_NONE {
 		t.Fatalf("SetPropertyValue: %v", ec)
-	}
-	if tx.resolveCacheActive() {
-		t.Fatal("resolveCacheActive() is true after a staged write")
 	}
 	if verbs, props := tx.resolveCacheLenForTest(); verbs != 0 || props != 0 {
 		t.Fatalf("memo sizes after staged write = (%d,%d), want (0,0)", verbs, props)

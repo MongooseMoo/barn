@@ -504,3 +504,145 @@ func TestPropResolveMemoRenewalCarriesDependency(t *testing.T) {
 	}
 	next.Release()
 }
+
+// A writing transaction files the resolutions it takes from the store memo, and
+// those it walks itself, in its own memo when their path is unowned, so repeat
+// reads neither walk nor consult the store memo, and leave the walk's exact read
+// set. A later write on the path drops the record, and a walk through the
+// object it privatized is never filed.
+func TestPropResolveWriterRepeatReadsUseTxnRecord(t *testing.T) {
+	for _, name := range []string{"p", "nosuch"} {
+		for _, fromStoreMemo := range []bool{true, false} {
+			what := name + "/walked"
+			if fromStoreMemo {
+				what = name + "/store memo hit"
+			}
+			t.Run(what, func(t *testing.T) {
+				s := propMemoStore(t)
+				wantProp, wantName, wantEC, want := walkReference(t, s, 2, name, func(tx *StoreTxn) { writeW(t, tx, 1) })
+				if fromStoreMemo {
+					warmPropMemo(t, s, 2, name)
+				} else {
+					s.resetPropResolveMemoForTest()
+				}
+
+				user := s.BeginSnapshot(0)
+				defer user.Release()
+				writeW(t, user, 1)
+				if _, props := user.resolveCacheLenForTest(); props != 0 {
+					t.Fatalf("property memo holds %d entries after the first write, want 0", props)
+				}
+				// A writer files a key from its second resolution on.
+				for i, wantLen := range []int{0, 1} {
+					prop, actual, ec := user.findProperty(2, name)
+					if !sameProp(prop, wantProp) || actual != wantName || ec != wantEC {
+						t.Fatalf("read %d = (%+v, %q, %v), want the walk's (%+v, %q, %v)", i, prop, actual, ec, wantProp, wantName, wantEC)
+					}
+					if _, props := user.resolveCacheLenForTest(); props != wantLen {
+						t.Fatalf("property memo holds %d entries after unowned read %d, want %d", props, i, wantLen)
+					}
+				}
+				// With the store memo gone, a repeat read that walked or
+				// replayed would refill the scratch or miss.
+				s.resetPropResolveMemoForTest()
+				for i := 0; i < 3; i++ {
+					user.propWalk.steps = user.propWalk.steps[:0]
+					prop, actual, ec := user.findProperty(2, name)
+					if len(user.propWalk.steps) != 0 {
+						t.Fatalf("repeat read %d walked", i)
+					}
+					if !sameProp(prop, wantProp) || actual != wantName || ec != wantEC {
+						t.Fatalf("repeat read %d = (%+v, %q, %v), want (%+v, %q, %v)", i, prop, actual, ec, wantProp, wantName, wantEC)
+					}
+				}
+				if user.usedPropMemo {
+					t.Fatal("writer took a clock-validated memo hit")
+				}
+				requireSameReadSet(t, "writer repeat reads", want, snapshotReadSet(user))
+
+				// A write on the path: the transaction reads it back, by a
+				// walk that is not filed, with the read set of a transaction
+				// that walked before and after the same writes.
+				pathName, pathValue := "x", types.NewInt(5)
+				if name == "p" {
+					pathName, pathValue = "p", types.NewStr("own")
+				}
+				writePath := func(tx *StoreTxn) {
+					if ec := tx.SetPropertyValue(1, pathName, pathValue); ec != types.E_NONE {
+						t.Fatalf("SetPropertyValue #1.%s: %v", pathName, ec)
+					}
+				}
+				wantProp, wantName, wantEC, want = walkReference(t, s, 2, name, func(tx *StoreTxn) {
+					writeW(t, tx, 1)
+					tx.walkProperty(2, nil, propertyNameKey(name))
+					writePath(tx)
+				})
+				writePath(user)
+				var prop Property
+				for i := 0; i < 2; i++ {
+					var actual string
+					var ec types.ErrorCode
+					prop, actual, ec = user.findProperty(2, name)
+					if !sameProp(prop, wantProp) || actual != wantName || ec != wantEC {
+						t.Fatalf("read %d after path write = (%+v, %q, %v), want (%+v, %q, %v)", i, prop, actual, ec, wantProp, wantName, wantEC)
+					}
+					if _, props := user.resolveCacheLenForTest(); props != 0 {
+						t.Fatalf("property memo filed a walk through owned #1 (%d entries)", props)
+					}
+				}
+				if name == "p" && prop.value.Str() != "own" {
+					t.Fatalf("read after path write = %v, want own", prop.value)
+				}
+				requireSameReadSet(t, "writer after path write", want, snapshotReadSet(user))
+			})
+		}
+	}
+}
+
+// A writer's record whose path the transaction comes to own is not answered,
+// even if the binding is unchanged.
+func TestPropResolveWriterRecordRejectsOwnedStep(t *testing.T) {
+	s := propMemoStore(t)
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	writeW(t, tx, 1)
+	tx.findProperty(2, "p")
+	tx.findProperty(2, "p")
+	entry, ok := tx.propResolve[propResolveKey{objID: 2, name: "p"}]
+	if !ok {
+		t.Fatal("writer did not file its unowned read")
+	}
+	if !tx.propStepsCurrent(entry.steps, nil) {
+		t.Fatal("unowned record is not current")
+	}
+	tx.owned[1] |= facetObject
+	if tx.propStepsCurrent(entry.steps, nil) {
+		t.Fatal("record through owned #1 is still current")
+	}
+}
+
+// A writer's repeat hit skips replaying marks, which holds only because every
+// path that removes a mark drops the memo: after ForgetObject removes #1's
+// marks, the next read is not answered from a record that assumed them.
+func TestPropResolveWriterRemarksAfterForget(t *testing.T) {
+	s := propMemoStore(t)
+	wantProp, wantName, wantEC, want := walkReference(t, s, 2, "p", func(tx *StoreTxn) {
+		writeW(t, tx, 1)
+		tx.walkProperty(2, nil, "p")
+		tx.ForgetObject(1)
+	})
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	writeW(t, tx, 1)
+	tx.findProperty(2, "p")
+	tx.findProperty(2, "p")
+	tx.ForgetObject(1)
+	if _, props := tx.resolveCacheLenForTest(); props != 0 {
+		t.Fatalf("ForgetObject left %d property memo entries", props)
+	}
+	prop, name, ec := tx.findProperty(2, "p")
+	if !sameProp(prop, wantProp) || name != wantName || ec != wantEC {
+		t.Fatalf("read after ForgetObject = (%+v, %q, %v), want (%+v, %q, %v)", prop, name, ec, wantProp, wantName, wantEC)
+	}
+	requireSameReadSet(t, "writer after ForgetObject", want, snapshotReadSet(tx))
+}

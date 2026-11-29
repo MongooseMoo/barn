@@ -21,14 +21,15 @@ import (
 type elleDefinitionScenario struct {
 	name, setup, read, write string
 	memo                     bool
+	writerPropMemo           bool
 }
 
 var elleDefinitionScenarios = []elleDefinitionScenario{
-	{name: "property-absent", read: "v=`#O.p ! E_PROPNF => {}';", write: `add_property(#O,"p",{TOKEN},{#0,"rw"});`},
+	{name: "property-absent", read: "v=`#O.p ! E_PROPNF => {}';", write: `add_property(#O,"p",{TOKEN},{#0,"rw"});`, writerPropMemo: true},
 	{name: "property-scan-add", read: `v="p" in properties(#O) ? {TOKEN} | {};`, write: `add_property(#O,"p",{TOKEN},{#0,"rw"});`},
 	{name: "property-scan-delete", setup: `add_property(#O,"p",0,{#0,"rw"});`, read: `v="p" in properties(#O) ? {} | {TOKEN};`, write: `delete_property(#O,"p");`},
 	{name: "property-scan-rename", setup: `add_property(#O,"old",0,{#0,"rw"});`, read: `v="new" in properties(#O) ? {TOKEN} | {};`, write: `set_property_info(#O,"old",{#0,"rw","new"});`},
-	{name: "inherited-override", setup: `add_property(#P,"p",{},{#0,"rw"}); chparent(#O,#P);`, read: `v=#O.p;`, write: `#O.p={TOKEN};`},
+	{name: "inherited-override", setup: `add_property(#P,"p",{},{#0,"rw"}); chparent(#O,#P);`, read: `v=#O.p;`, write: `#O.p={TOKEN};`, writerPropMemo: true},
 	{name: "inherited-clear", setup: `add_property(#P,"p",{TOKEN},{#0,"rw"}); chparent(#O,#P); #O.p={};`, read: `v=#O.p;`, write: `clear_property(#O,"p");`},
 	{name: "inherited-reparent", setup: `add_property(#P,"p",{},{#0,"rw"}); add_property(#Q,"p",{TOKEN},{#0,"rw"}); chparent(#O,#P);`, read: `v=#O.p;`, write: `chparent(#O,#Q);`},
 	{name: "verb-absent", read: `v=respond_to(#O,"probe") ? {TOKEN} | {};`, write: `add_verb(#O,{#0,"rxd","probe"},{"this","none","none"});`},
@@ -63,11 +64,11 @@ func elleDefinitionWorld(t *testing.T, store *dbstore.Store) {
 }
 
 type elleDefinitionPair struct {
-	read, published         chan struct{}
-	readOnce, publishedOnce sync.Once
-	name                    string
-	memo                    bool
-	memoBefore              uint64
+	read, published          chan struct{}
+	readOnce, publishedOnce  sync.Once
+	name                     string
+	memo, writerPropMemo     bool
+	memoBefore, writerBefore uint64
 }
 
 type elleDefinitions struct {
@@ -84,6 +85,9 @@ func (d *elleDefinitions) step(ctx *builtins.Execution, args []types.Value) type
 		if pair.memo && isolationprobe.Snapshot()["verb_memo"] <= pair.memoBefore {
 			return types.Err(types.E_INVARG)
 		}
+		if pair.writerPropMemo && isolationprobe.Snapshot()["property_writer_memo"] <= pair.writerBefore {
+			return types.Err(types.E_INVARG)
+		}
 		pair.readOnce.Do(func() { close(pair.read) })
 		wait = pair.published
 	case 2:
@@ -97,6 +101,12 @@ func (d *elleDefinitions) step(ctx *builtins.Execution, args []types.Value) type
 			Kind:  task.PendingEffectAsyncStart,
 			Start: func() { isolationprobe.Note("definition/" + pair.name) },
 		})
+		return types.Ok(types.NewInt(0))
+	case 4:
+		// Only the observer sets and checks this baseline, on each attempt.
+		// The mutator waits for the first attempt's read and reads the subject
+		// only once, before writing it.
+		pair.writerBefore = isolationprobe.Snapshot()["property_writer_memo"]
 		return types.Ok(types.NewInt(0))
 	}
 	select {
@@ -114,7 +124,8 @@ func (d *elleDefinitions) run(t *testing.T, rt *Runtime, id *int64) {
 		token := 81000000 + index
 		object := 400 + index*3
 		replace := strings.NewReplacer("#O", fmt.Sprintf("#%d", object), "#P", fmt.Sprintf("#%d", object+1), "#Q", fmt.Sprintf("#%d", object+2), "TOKEN", fmt.Sprint(token))
-		read := replace.Replace(scenario.read) + fmt.Sprintf(`elle_observe("r","%s",v);`, row)
+		readValue := replace.Replace(scenario.read)
+		read := readValue + fmt.Sprintf(`elle_observe("r","%s",v);`, row)
 		if scenario.setup != "" {
 			elleDrain(t, rt, []*Task{elleTask(t, rt, *id, replace.Replace(scenario.setup))})
 			*id++
@@ -123,12 +134,16 @@ func (d *elleDefinitions) run(t *testing.T, rt *Runtime, id *int64) {
 		// cannot populate the store dispatch memo from its private definitions.
 		elleDrain(t, rt, []*Task{elleTask(t, rt, *id, read+`if (!equal(v,{})) raise(E_INVARG); endif`)})
 		*id++
-		d.pair = &elleDefinitionPair{read: make(chan struct{}), published: make(chan struct{}), name: scenario.name, memo: scenario.memo, memoBefore: isolationprobe.Snapshot()["verb_memo"]}
+		d.pair = &elleDefinitionPair{read: make(chan struct{}), published: make(chan struct{}), name: scenario.name, memo: scenario.memo, writerPropMemo: scenario.writerPropMemo, memoBefore: isolationprobe.Snapshot()["verb_memo"]}
 		// Stage the observer's property append first for ordinary scenarios. A
 		// warmed dispatch then uses precise ancestry scans; the memo scenarios
 		// deliberately resolve before their first write to exercise clock validation.
 		appendProperty := fmt.Sprintf(`p=#0.elle_definition_ledger; elle_observe("r","definition-ledger",p); #0.elle_definition_ledger={@p,%d}; elle_observe("append","definition-ledger",%d);`, 80000000+index, 80000000+index)
 		observer := appendProperty + read + `elle_definition(1); elle_definition(3);`
+		if scenario.writerPropMemo {
+			// First lookup sees the key, second files the result, third hits it.
+			observer = appendProperty + `elle_definition(4);` + readValue + readValue + read + `elle_definition(1); elle_definition(3);`
+		}
 		if scenario.memo {
 			observer = read + `elle_definition(1);` + appendProperty + `elle_definition(3);`
 		}

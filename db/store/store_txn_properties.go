@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/MongooseMoo/barn/internal/isolationprobe"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -159,11 +160,24 @@ func (tx *StoreTxn) findProperty(objID types.ObjID, name string) (Property, stri
 // findPropertyFrom is findProperty given root, the transaction's view of objID
 // as an existence check just fetched it, or nil to fetch it here.
 func (tx *StoreTxn) findPropertyFrom(objID types.ObjID, root *Object, name string) (Property, string, types.ErrorCode) {
-	cacheable := tx.resolveCacheActive()
+	// A live transaction reads the store as it is now, which no memo
+	// describes. A writer's entries never pass through an object it owns
+	// (storePropResolve, propStepsCurrent).
+	cacheable := !tx.live()
 	key := propResolveKey{objID: objID, name: name}
 	if cacheable {
 		if entry, ok := tx.propResolve[key]; ok && tx.propStepsCurrent(entry.steps, root) {
-			tx.replayPropSteps(entry.key, entry.steps)
+			// The marks a hit would replay are already recorded: the entry
+			// was filed by the walk or replay that made them, and every path
+			// that removes a property mark drops the memo first (ForgetObject,
+			// ReseedInheritedProperties). A writer's hit, which holds a mark on
+			// every step of the path, skips the replay; a reader's hit replays
+			// as it always has.
+			if len(tx.owned) == 0 {
+				tx.replayPropSteps(entry.key, entry.steps)
+			} else {
+				isolationprobe.Note("property_writer_memo")
+			}
 			return entry.prop, entry.name, entry.ec
 		}
 	}
