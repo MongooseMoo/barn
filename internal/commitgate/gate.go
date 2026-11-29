@@ -198,7 +198,7 @@ func (g *Gate) acquireSlow(ctx context.Context, mode Mode, tr *trackedRequest, c
 	// Nothing owns the gate exclusively and nothing is queued, and an
 	// exclusive request also finds no shared owners: dispatchLocked would grant
 	// r at once, so grant it without the channel, the queue slot and the select.
-	if s&gateWriterBit == 0 && len(g.queue) == 0 && (mode == Shared || s&gateReaderMask == 0) {
+	if s&gateWriterBit == 0 && len(g.queue) == 0 && (s&gateReaderMask == 0 || mode == Shared && s&gateReaderMask != gateReaderMask) {
 		g.grantImmediateLocked(r)
 		atomic.AndUint64(&g.state, ^gateSlowBit)
 		g.mu.Unlock()
@@ -254,7 +254,7 @@ func (g *Gate) trackLocked(r *Grant, tr *trackedRequest, s uint64) {
 	r.tracked = tr
 	writer := s&gateWriterBit != 0
 	readers := int((s & gateReaderMask) >> gateReaderShift)
-	tr.blocked = writer || len(g.queue) > 0 || (r.mode == Exclusive && readers > 0)
+	tr.blocked = writer || len(g.queue) > 0 || (r.mode == Exclusive && readers > 0) || s&gateReaderMask == gateReaderMask
 	if r.mode != Exclusive {
 		return
 	}
@@ -300,7 +300,7 @@ func (g *Gate) dispatchLocked() {
 	}
 	for len(g.queue) > 0 {
 		r := g.queue[0]
-		if r.mode == Exclusive && s&gateReaderMask != 0 {
+		if s&gateReaderMask == gateReaderMask || r.mode == Exclusive && s&gateReaderMask != 0 {
 			return
 		}
 		g.queue[0] = nil

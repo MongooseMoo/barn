@@ -391,3 +391,27 @@ func TestGrantTicketIsStableAndUnique(t *testing.T) {
 	a.Release()
 	b.Release()
 }
+
+func TestFullReaderCountQueuesUntilRelease(t *testing.T) {
+	g := Gate{state: gateReaderMask}
+	result := make(chan *Grant, 1)
+	go func() {
+		r, _ := g.AcquireTracked(context.Background(), Shared, nil)
+		result <- r
+	}()
+	for g.Queued() == 0 {
+		select {
+		case <-result:
+			t.Fatal("shared grant overflowed the packed reader count")
+		default:
+			runtime.Gosched()
+		}
+	}
+	holder := &Grant{gate: &g, mode: Shared}
+	holder.Release()
+	r := <-result
+	if !r.Blocked() || g.ExclusiveGeneration() != 0 || g.activeReaders() != int(gateReaderMask/gateReaderUnit) {
+		t.Fatalf("unexpected state after granting queued reader: %#x", g.state)
+	}
+	r.Release()
+}
