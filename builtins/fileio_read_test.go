@@ -30,21 +30,26 @@ func TestFileListPreservesNativeDirectoryNames(t *testing.T) {
 	ctx := newTestExecution()
 	ctx.IsWizard = true
 	got := builtinFileList(ctx, []types.Value{types.NewStr(name)})
-	want := types.NewList([]types.Value{types.NewStr("first"), types.NewStr("second")})
-	if !got.IsNormal() || !got.Val.Identical(want) {
-		t.Fatalf("file_list returned %+v, want %s", got, want)
+	if !got.IsNormal() || got.Val.Len() != 2 {
+		t.Fatalf("file_list returned %+v, want the two entries", got)
+	}
+	// Toast lists in readdir order, which the filesystem chooses.
+	names := []string{got.Val.Elements()[0].Str(), got.Val.Elements()[1].Str()}
+	if !(names[0] == "first" && names[1] == "second" || names[0] == "second" && names[1] == "first") {
+		t.Fatalf("file_list returned %q, want first and second", names)
 	}
 }
 
-func TestFileMkdirKeepsEffectivePermissions(t *testing.T) {
+// Toast's file_mkdir takes one argument and calls mkdir(path, 0777)
+// (src/fileio.cc:1336), so the process umask decides the permissions.
+func TestFileMkdirUsesModeLimitedByUmask(t *testing.T) {
 	t.Chdir(t.TempDir())
-	const mode = 0o1755
-	if err := os.Mkdir("legacy", mode); err != nil {
+	if err := os.Mkdir("legacy", 0o777); err != nil {
 		t.Fatal(err)
 	}
 	ctx := newTestExecution()
 	ctx.IsWizard = true
-	got := builtinFileMkdir(ctx, []types.Value{types.NewStr("new"), types.NewInt(mode)})
+	got := builtinFileMkdir(ctx, []types.Value{types.NewStr("new")})
 	if !got.IsNormal() {
 		t.Fatalf("file_mkdir returned %+v", got)
 	}

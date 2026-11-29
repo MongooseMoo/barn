@@ -22,10 +22,19 @@ type mooFileHandle struct {
 	positionMu sync.Mutex
 	regular    bool
 	id         int64
-	file       *os.File
-	name       string
-	mode       string
-	binary     bool
+	// file is nil while file_open holds the number for a file it is opening.
+	file *os.File
+	// name is the name given to file_open, which Toast's file_name and
+	// errors return (src/fileio.cc:145).
+	name   string
+	mode   string
+	binary bool
+	// eof and failed are the stdio end-of-file and error indicators Toast's
+	// reads go through, guarded by positionMu: a read that reaches the end
+	// sets eof, and only a seek or rewind clears it; a read that fails sets
+	// failed, and only a rewind clears it.
+	eof    bool
+	failed bool
 }
 
 func (h *mooFileHandle) canRead() bool {
@@ -218,17 +227,55 @@ func parseFileOpenMode(mode string) (int, bool, error) {
 	return flags, binary, nil
 }
 
-func getFileHandle(ctx *Execution, v types.Value) (*mooFileHandle, types.ErrorCode) {
+// getFileHandle returns the open file v names, or Toast's "Invalid FHANDLE"
+// error (file_handle_valid, src/fileio.cc:82-95) when v names none.
+func getFileHandle(ctx *Execution, v types.Value) (*mooFileHandle, types.Result, bool) {
 	if v.Type() != types.TYPE_INT {
-		return nil, types.E_TYPE
+		return nil, fileInvalidHandle(v), false
 	}
 	ctx.Session.runtime.files.mu.Lock()
 	defer ctx.Session.runtime.files.mu.Unlock()
 	handle := ctx.Session.runtime.files.handles[v.Int()]
-	if handle == nil {
-		return nil, types.E_INVARG
+	if handle == nil || handle.file == nil {
+		return nil, fileInvalidHandle(v), false
 	}
-	return handle, types.E_NONE
+	return handle, types.Result{}, true
+}
+
+// defaultFileIOMaxFiles is Toast's FILE_IO_MAX_FILES (options.h).
+const defaultFileIOMaxFiles = 256
+
+// reserveFileHandle numbers a file being opened as Toast's file_handle_new
+// does (src/fileio.cc:125-151): the lowest unused number at or above the next
+// one, refused once $server_options.file_io_max_files files are open. The
+// number stays reserved until the open finishes or releaseFileHandle frees it.
+func reserveFileHandle(ctx *Execution) (int64, bool) {
+	limit := int(serverIntOption(ctx, "file_io_max_files", defaultFileIOMaxFiles))
+	files := &ctx.Session.runtime.files
+	files.mu.Lock()
+	defer files.mu.Unlock()
+	for files.handles[files.nextID] != nil {
+		files.nextID++
+	}
+	if len(files.handles) >= limit {
+		return 0, false
+	}
+	id := files.nextID
+	files.handles[id] = &mooFileHandle{id: id}
+	files.nextID++
+	return id, true
+}
+
+// releaseFileHandle frees a handle number; numbering starts again at 1 once no
+// file is open (file_handle_destroy, src/fileio.cc:117-123).
+func releaseFileHandle(ctx *Execution, id int64) {
+	files := &ctx.Session.runtime.files
+	files.mu.Lock()
+	defer files.mu.Unlock()
+	delete(files.handles, id)
+	if len(files.handles) == 0 {
+		files.nextID = 1
+	}
 }
 
 // filterTextMode keeps printable ASCII bytes, matching the MOO text mode filter.
@@ -248,36 +295,43 @@ func builtinFileOpen(ctx *Execution, args []types.Value) types.Result {
 	if args[0].Type() != types.TYPE_STR || args[1].Type() != types.TYPE_STR {
 		return types.Err(types.E_TYPE)
 	}
-	name := args[0]
+	name := args[0].Str()
 	mode := args[1]
-	path, err := sanitizeFilePath(name.Str())
-	if err != nil {
-		return types.Err(types.E_INVARG)
-	}
-	if err := ensureFilesRoot(); err != nil {
-		return types.Err(types.E_FILE)
+	path, ok := fileIOPath(name)
+	if !ok {
+		return fileInvalidPathname(name)
 	}
 	flags, binary, err := parseFileOpenMode(mode.Str())
 	if err != nil {
-		return types.Err(types.E_INVARG)
+		return fileRaise(types.E_INVARG, "Invalid mode string", mode)
 	}
-	root, err := os.OpenRoot("files")
-	if err != nil {
-		return types.Err(types.E_FILE)
+	id, ok := reserveFileHandle(ctx)
+	if !ok {
+		return fileRaise(types.E_QUOTA, "Too many files open", types.NewInt(0))
 	}
-	defer func() { _ = root.Close() }()
-	f, err := root.OpenFile(path, flags, 0o666)
+	f, err := openInFilesRoot(path, flags)
 	if err != nil {
-		return types.Err(types.E_FILE)
+		releaseFileHandle(ctx, id)
+		return fileRaiseErrno(err, "file_open")
 	}
 	info, statErr := f.Stat()
 	regular := statErr == nil && info.Mode().IsRegular()
 	ctx.Session.runtime.files.mu.Lock()
-	id := ctx.Session.runtime.files.nextID
-	ctx.Session.runtime.files.nextID++
-	ctx.Session.runtime.files.handles[id] = &mooFileHandle{id: id, file: f, name: path, mode: mode.Str(), binary: binary, regular: regular}
+	ctx.Session.runtime.files.handles[id] = &mooFileHandle{id: id, file: f, name: name, mode: mode.Str(), binary: binary, regular: regular}
 	ctx.Session.runtime.files.mu.Unlock()
 	return types.Ok(types.NewInt(id))
+}
+
+func openInFilesRoot(path string, flags int) (*os.File, error) {
+	if err := ensureFilesRoot(); err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot("files")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return root.OpenFile(path, flags, 0o666)
 }
 
 func builtinFileClose(ctx *Execution, args []types.Value) types.Result {
@@ -287,14 +341,12 @@ func builtinFileClose(ctx *Execution, args []types.Value) types.Result {
 	if len(args) != 1 {
 		return types.Err(types.E_ARGS)
 	}
-	h, code := getFileHandle(ctx, args[0])
-	if code != types.E_NONE {
-		return types.Err(code)
+	h, invalid, ok := getFileHandle(ctx, args[0])
+	if !ok {
+		return invalid
 	}
 	_ = h.file.Close()
-	ctx.Session.runtime.files.mu.Lock()
-	delete(ctx.Session.runtime.files.handles, h.id)
-	ctx.Session.runtime.files.mu.Unlock()
+	releaseFileHandle(ctx, h.id)
 	return types.Ok(types.NewInt(0))
 }
 
@@ -305,9 +357,9 @@ func builtinFileName(ctx *Execution, args []types.Value) types.Result {
 	if len(args) != 1 {
 		return types.Err(types.E_ARGS)
 	}
-	h, code := getFileHandle(ctx, args[0])
-	if code != types.E_NONE {
-		return types.Err(code)
+	h, invalid, ok := getFileHandle(ctx, args[0])
+	if !ok {
+		return invalid
 	}
 	return types.Ok(types.NewStr(h.name))
 }
@@ -319,11 +371,23 @@ func builtinFileOpenmode(ctx *Execution, args []types.Value) types.Result {
 	if len(args) != 1 {
 		return types.Err(types.E_ARGS)
 	}
-	h, code := getFileHandle(ctx, args[0])
-	if code != types.E_NONE {
-		return types.Err(code)
+	h, invalid, ok := getFileHandle(ctx, args[0])
+	if !ok {
+		return invalid
 	}
-	return types.Ok(types.NewStr(h.mode))
+	// Toast rebuilds the string from the mode bits (src/fileio.cc:438-482):
+	// 'r' when readable, else 'w'; the second character is always '+'.
+	openmode := []byte("w+tn")
+	if h.canRead() {
+		openmode[0] = 'r'
+	}
+	if h.binary {
+		openmode[2] = 'b'
+	}
+	if h.mode[3] == 'f' {
+		openmode[3] = 'f'
+	}
+	return types.Ok(types.NewStr(string(openmode)))
 }
 
 func builtinFileRead(ctx *Execution, args []types.Value) types.Result {
@@ -333,9 +397,9 @@ func builtinFileRead(ctx *Execution, args []types.Value) types.Result {
 	if len(args) != 2 {
 		return types.Err(types.E_ARGS)
 	}
-	h, code := getFileHandle(ctx, args[0])
-	if code != types.E_NONE {
-		return types.Err(code)
+	h, invalid, ok := getFileHandle(ctx, args[0])
+	if !ok {
+		return invalid
 	}
 	if !h.canRead() {
 		return types.Err(types.E_INVARG)
@@ -461,9 +525,9 @@ func builtinFileReadline(ctx *Execution, args []types.Value) types.Result {
 	if len(args) != 1 {
 		return types.Err(types.E_ARGS)
 	}
-	h, code := getFileHandle(ctx, args[0])
-	if code != types.E_NONE {
-		return types.Err(code)
+	h, invalid, ok := getFileHandle(ctx, args[0])
+	if !ok {
+		return invalid
 	}
 	if !h.canRead() {
 		return types.Err(types.E_INVARG)
@@ -535,9 +599,9 @@ func builtinFileReadlines(ctx *Execution, args []types.Value) types.Result {
 	if len(args) != 3 {
 		return types.Err(types.E_ARGS)
 	}
-	h, code := getFileHandle(ctx, args[0])
-	if code != types.E_NONE {
-		return types.Err(code)
+	h, invalid, ok := getFileHandle(ctx, args[0])
+	if !ok {
+		return invalid
 	}
 	if !h.canRead() {
 		return types.Err(types.E_INVARG)
@@ -613,9 +677,9 @@ func builtinFileWrite(ctx *Execution, args []types.Value) types.Result {
 	if len(args) != 2 {
 		return types.Err(types.E_ARGS)
 	}
-	h, code := getFileHandle(ctx, args[0])
-	if code != types.E_NONE {
-		return types.Err(code)
+	h, invalid, ok := getFileHandle(ctx, args[0])
+	if !ok {
+		return invalid
 	}
 	if !h.canWrite() {
 		return types.Err(types.E_INVARG)
@@ -650,9 +714,9 @@ func builtinFileWriteline(ctx *Execution, args []types.Value) types.Result {
 	if len(args) != 2 {
 		return types.Err(types.E_ARGS)
 	}
-	h, code := getFileHandle(ctx, args[0])
-	if code != types.E_NONE {
-		return types.Err(code)
+	h, invalid, ok := getFileHandle(ctx, args[0])
+	if !ok {
+		return invalid
 	}
 	if !h.canWrite() {
 		return types.Err(types.E_INVARG)
@@ -686,9 +750,9 @@ func builtinFileFlush(ctx *Execution, args []types.Value) types.Result {
 	if len(args) != 1 {
 		return types.Err(types.E_ARGS)
 	}
-	h, code := getFileHandle(ctx, args[0])
-	if code != types.E_NONE {
-		return types.Err(code)
+	h, invalid, ok := getFileHandle(ctx, args[0])
+	if !ok {
+		return invalid
 	}
 	if err := h.file.Sync(); err != nil {
 		return types.Err(types.E_FILE)
@@ -728,9 +792,9 @@ func builtinFileSeek(ctx *Execution, args []types.Value) types.Result {
 	if len(args) < 2 || len(args) > 3 {
 		return types.Err(types.E_ARGS)
 	}
-	h, code := getFileHandle(ctx, args[0])
-	if code != types.E_NONE {
-		return types.Err(code)
+	h, invalid, ok := getFileHandle(ctx, args[0])
+	if !ok {
+		return invalid
 	}
 	if args[1].Type() != types.TYPE_INT {
 		return types.Err(types.E_TYPE)
@@ -760,9 +824,9 @@ func builtinFileTell(ctx *Execution, args []types.Value) types.Result {
 	if len(args) != 1 {
 		return types.Err(types.E_ARGS)
 	}
-	h, code := getFileHandle(ctx, args[0])
-	if code != types.E_NONE {
-		return types.Err(code)
+	h, invalid, ok := getFileHandle(ctx, args[0])
+	if !ok {
+		return invalid
 	}
 	h.positionMu.Lock()
 	defer h.positionMu.Unlock()
@@ -780,9 +844,9 @@ func builtinFileEOF(ctx *Execution, args []types.Value) types.Result {
 	if len(args) != 1 {
 		return types.Err(types.E_ARGS)
 	}
-	h, code := getFileHandle(ctx, args[0])
-	if code != types.E_NONE {
-		return types.Err(code)
+	h, invalid, ok := getFileHandle(ctx, args[0])
+	if !ok {
+		return invalid
 	}
 	h.positionMu.Lock()
 	defer h.positionMu.Unlock()
@@ -800,136 +864,141 @@ func builtinFileEOF(ctx *Execution, args []types.Value) types.Result {
 	return types.Ok(types.NewInt(0))
 }
 
-func fileStatFromValue(ctx *Execution, v types.Value) (os.FileInfo, types.ErrorCode) {
-	switch v.Type() {
-	case types.TYPE_INT:
-		h, code := getFileHandle(ctx, v)
-		if code != types.E_NONE {
-			return nil, code
-		}
-		st, err := h.file.Stat()
-		if err != nil {
-			return nil, types.E_FILE
-		}
-		return st, types.E_NONE
-	case types.TYPE_STR:
-		path, err := sanitizeFilePath(v.Str())
-		if err != nil {
-			return nil, types.E_INVARG
+// fileStatFromValue is Toast's file_stat (src/fileio.cc:1005-1036): stat a
+// path name or fstat an open handle, raising Toast's error otherwise.
+func fileStatFromValue(ctx *Execution, v types.Value) (os.FileInfo, types.Result, bool) {
+	if v.Type() == types.TYPE_STR {
+		name := v.Str()
+		path, ok := fileIOPath(name)
+		if !ok {
+			return nil, fileInvalidPathname(name), false
 		}
 		root, err := os.OpenRoot("files")
 		if err != nil {
-			return nil, types.E_FILE
+			return nil, fileRaiseErrno(err, name), false
 		}
 		defer func() { _ = root.Close() }()
 		st, err := root.Stat(path)
 		if err != nil {
-			return nil, types.E_FILE
+			return nil, fileRaiseErrno(err, name), false
 		}
-		return st, types.E_NONE
-	default:
-		return nil, types.E_INVARG
+		return st, types.Result{}, true
 	}
+	h, invalid, ok := getFileHandle(ctx, v)
+	if !ok {
+		return nil, invalid, false
+	}
+	st, err := h.file.Stat()
+	if err != nil {
+		return nil, fileRaiseErrno(err, h.name), false
+	}
+	return st, types.Result{}, true
+}
+
+// fileTypeString is Toast's file_type_string: a character device is
+// "unknown" there too.
+func fileTypeString(mode os.FileMode) string {
+	switch {
+	case mode.IsRegular():
+		return "reg"
+	case mode.IsDir():
+		return "dir"
+	case mode&os.ModeNamedPipe != 0:
+		return "fifo"
+	case mode&os.ModeDevice != 0 && mode&os.ModeCharDevice == 0:
+		return "block"
+	case mode&os.ModeSocket != 0:
+		return "socket"
+	}
+	return "unknown"
+}
+
+// fileModeString is Toast's file_mode_string: the permission bits in octal.
+func fileModeString(mode os.FileMode) string {
+	return fmt.Sprintf("%03o", uint32(mode.Perm()))
+}
+
+// fileStatBuiltin runs a stat-family builtin: wizard only, one path or
+// handle, then report reads what it needs from the stat result.
+func fileStatBuiltin(ctx *Execution, args []types.Value, report func(os.FileInfo) types.Value) types.Result {
+	if !ctx.IsWizard {
+		return types.Err(types.E_PERM)
+	}
+	if len(args) != 1 {
+		return types.Err(types.E_ARGS)
+	}
+	st, failure, ok := fileStatFromValue(ctx, args[0])
+	if !ok {
+		return failure
+	}
+	return types.Ok(report(st))
 }
 
 func builtinFileSize(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
-		return types.Err(types.E_PERM)
-	}
-	if len(args) != 1 {
-		return types.Err(types.E_ARGS)
-	}
-	st, code := fileStatFromValue(ctx, args[0])
-	if code != types.E_NONE {
-		return types.Err(code)
-	}
-	return types.Ok(types.NewInt(st.Size()))
+	return fileStatBuiltin(ctx, args, func(st os.FileInfo) types.Value { return types.NewInt(st.Size()) })
 }
 
 func builtinFileMode(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
-		return types.Err(types.E_PERM)
-	}
-	if len(args) != 1 {
-		return types.Err(types.E_ARGS)
-	}
-	st, code := fileStatFromValue(ctx, args[0])
-	if code != types.E_NONE {
-		return types.Err(code)
-	}
-	return types.Ok(types.NewInt(int64(st.Mode().Perm())))
+	return fileStatBuiltin(ctx, args, func(st os.FileInfo) types.Value { return types.NewStr(fileModeString(st.Mode())) })
 }
 
 func builtinFileLastModify(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
-		return types.Err(types.E_PERM)
-	}
-	if len(args) != 1 {
-		return types.Err(types.E_ARGS)
-	}
-	st, code := fileStatFromValue(ctx, args[0])
-	if code != types.E_NONE {
-		return types.Err(code)
-	}
-	return types.Ok(types.NewInt(st.ModTime().Unix()))
+	return fileStatBuiltin(ctx, args, func(st os.FileInfo) types.Value { return types.NewInt(st.ModTime().Unix()) })
 }
 
 func builtinFileLastAccess(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
-		return types.Err(types.E_PERM)
-	}
-	return builtinFileLastModify(ctx, args)
+	return fileStatBuiltin(ctx, args, func(st os.FileInfo) types.Value {
+		atime, _ := fileAccessChangeTimes(st)
+		return types.NewInt(atime)
+	})
 }
 
 func builtinFileLastChange(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
-		return types.Err(types.E_PERM)
-	}
-	return builtinFileLastModify(ctx, args)
+	return fileStatBuiltin(ctx, args, func(st os.FileInfo) types.Value {
+		_, ctime := fileAccessChangeTimes(st)
+		return types.NewInt(ctime)
+	})
 }
 
+// builtinFileStat returns Toast's {size, type, mode, "", "", atime, mtime,
+// ctime} (src/fileio.cc:1198-1228).
 func builtinFileStat(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
-		return types.Err(types.E_PERM)
-	}
-	if len(args) != 1 {
-		return types.Err(types.E_ARGS)
-	}
-	st, code := fileStatFromValue(ctx, args[0])
-	if code != types.E_NONE {
-		return types.Err(code)
-	}
-	kind := "reg"
-	if st.IsDir() {
-		kind = "dir"
-	}
-	return types.Ok(types.NewList([]types.Value{
-		types.NewStr(st.Name()),
-		types.NewStr(kind),
-		types.NewInt(st.Size()),
-		types.NewInt(int64(st.Mode().Perm())),
-		types.NewInt(st.ModTime().Unix()),
-	}))
+	return fileStatBuiltin(ctx, args, func(st os.FileInfo) types.Value {
+		atime, ctime := fileAccessChangeTimes(st)
+		return types.NewList([]types.Value{
+			types.NewInt(st.Size()),
+			types.NewStr(fileTypeString(st.Mode())),
+			types.NewStr(fileModeString(st.Mode())),
+			types.NewStr(""),
+			types.NewStr(""),
+			types.NewInt(atime),
+			types.NewInt(st.ModTime().Unix()),
+			types.NewInt(ctime),
+		})
+	})
 }
 
 func builtinFileType(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
-		return types.Err(types.E_PERM)
+	return fileStatBuiltin(ctx, args, func(st os.FileInfo) types.Value { return types.NewStr(fileTypeString(st.Mode())) })
+}
+
+// withFilesRoot opens the files root, runs op on the os.Root path for name,
+// and raises Toast's error for a refused name or a failure, with value as the
+// error value Toast gives (the name, or a fixed tag).
+func withFilesRoot(name, value string, op func(root *os.Root, path string) error) types.Result {
+	path, ok := fileIOPath(name)
+	if !ok {
+		return fileInvalidPathname(name)
 	}
-	if len(args) != 1 {
-		return types.Err(types.E_ARGS)
+	root, err := os.OpenRoot("files")
+	if err != nil {
+		return fileRaiseErrno(err, value)
 	}
-	st, code := fileStatFromValue(ctx, args[0])
-	if code == types.E_FILE {
-		return types.Ok(types.NewInt(0))
+	defer func() { _ = root.Close() }()
+	if err := op(root, path); err != nil {
+		return fileRaiseErrno(err, value)
 	}
-	if code != types.E_NONE {
-		return types.Err(code)
-	}
-	if st.IsDir() {
-		return types.Ok(types.NewStr("directory"))
-	}
-	return types.Ok(types.NewStr("file"))
+	return types.Ok(types.NewInt(0))
 }
 
 func builtinFileRemove(ctx *Execution, args []types.Value) types.Result {
@@ -942,19 +1011,14 @@ func builtinFileRemove(ctx *Execution, args []types.Value) types.Result {
 	if args[0].Type() != types.TYPE_STR {
 		return types.Err(types.E_TYPE)
 	}
-	path, err := sanitizeFilePath(args[0].Str())
-	if err != nil {
-		return types.Err(types.E_INVARG)
-	}
-	root, err := os.OpenRoot("files")
-	if err != nil {
-		return types.Err(types.E_FILE)
-	}
-	defer func() { _ = root.Close() }()
-	if err := root.Remove(path); err != nil {
-		return types.Err(types.E_FILE)
-	}
-	return types.Ok(types.NewInt(0))
+	name := args[0].Str()
+	return withFilesRoot(name, name, func(root *os.Root, path string) error {
+		if path == "." {
+			// remove("files/"): unlink, then rmdir, of the files directory.
+			return os.Remove("files/")
+		}
+		return root.Remove(path)
+	})
 }
 
 func builtinFileRename(ctx *Execution, args []types.Value) types.Result {
@@ -967,61 +1031,40 @@ func builtinFileRename(ctx *Execution, args []types.Value) types.Result {
 	if args[0].Type() != types.TYPE_STR || args[1].Type() != types.TYPE_STR {
 		return types.Err(types.E_TYPE)
 	}
-	f, err1 := sanitizeFilePath(args[0].Str())
-	t, err2 := sanitizeFilePath(args[1].Str())
-	// Check dest first: invalid dest -> E_INVARG
-	if err2 != nil {
-		return types.Err(types.E_INVARG)
-	}
-	// Toast quirk: str_dup(file_resolve_path(bad_src)) does not propagate
-	// NULL, so the rename proceeds and fails -> E_FILE
-	if err1 != nil {
-		return types.Err(types.E_FILE)
-	}
-	root, err := os.OpenRoot("files")
-	if err != nil {
-		return types.Err(types.E_FILE)
-	}
-	defer func() { _ = root.Close() }()
-	if err := root.Rename(f, t); err != nil {
-		return types.Err(types.E_FILE)
-	}
-	return types.Ok(types.NewInt(0))
+	// Toast checks the source with str_dup(file_resolve_path(from)), which
+	// never yields NULL, so a refused source is renamed as "" and fails with
+	// ENOENT; only the destination raises "Invalid pathname"
+	// (src/fileio.cc:1410-1421).
+	from, fromOK := fileIOPath(args[0].Str())
+	return withFilesRoot(args[1].Str(), "rename", func(root *os.Root, to string) error {
+		switch {
+		case !fromOK:
+			return syscall.ENOENT
+		case from == ".":
+			// rename("files/", "files/..."): a directory cannot move into itself.
+			return syscall.EINVAL
+		}
+		return root.Rename(from, to)
+	})
 }
 
 func builtinFileMkdir(ctx *Execution, args []types.Value) types.Result {
 	if !ctx.IsWizard {
 		return types.Err(types.E_PERM)
 	}
-	if len(args) < 1 || len(args) > 2 {
+	if len(args) != 1 {
 		return types.Err(types.E_ARGS)
 	}
 	if args[0].Type() != types.TYPE_STR {
 		return types.Err(types.E_TYPE)
 	}
-	path, err := sanitizeFilePath(args[0].Str())
-	if err != nil {
-		return types.Err(types.E_INVARG)
-	}
+	name := args[0].Str()
 	if err := ensureFilesRoot(); err != nil {
-		return types.Err(types.E_FILE)
+		return fileRaiseErrno(err, name)
 	}
-	mode := os.FileMode(0o755)
-	if len(args) == 2 {
-		if args[1].Type() != types.TYPE_INT {
-			return types.Err(types.E_TYPE)
-		}
-		mode = os.FileMode(args[1].Int())
-	}
-	root, err := os.OpenRoot("files")
-	if err != nil {
-		return types.Err(types.E_FILE)
-	}
-	defer func() { _ = root.Close() }()
-	if err := root.Mkdir(path, mode.Perm()); err != nil {
-		return types.Err(types.E_FILE)
-	}
-	return types.Ok(types.NewInt(0))
+	return withFilesRoot(name, name, func(root *os.Root, path string) error {
+		return root.Mkdir(path, 0o777)
+	})
 }
 
 func builtinFileRmdir(ctx *Execution, args []types.Value) types.Result {
@@ -1067,37 +1110,29 @@ func builtinFileChmod(ctx *Execution, args []types.Value) types.Result {
 	if args[0].Type() != types.TYPE_STR || args[1].Type() != types.TYPE_STR {
 		return types.Err(types.E_TYPE)
 	}
-	// Toast validates mode string first, then path.
-	// Mode must be exactly 3 octal digits (0-7).
+	// Toast validates the mode string, exactly three octal digits, before the
+	// path (file_chmodstr_to_mode, src/fileio.cc:1435-1468).
 	modeStr := args[1].Str()
+	invalidMode := fileRaise(types.E_INVARG, "Invalid mode string", types.NewInt(0))
 	if len(modeStr) != 3 {
-		return types.Err(types.E_INVARG)
+		return invalidMode
 	}
 	var perm os.FileMode
-	factor := os.FileMode(64) // 8^2 = 64
 	for i := 0; i < 3; i++ {
 		c := modeStr[i]
 		if c < '0' || c > '7' {
-			return types.Err(types.E_INVARG)
+			return invalidMode
 		}
-		perm += factor * os.FileMode(c-'0')
-		factor /= 8
+		perm = perm*8 + os.FileMode(c-'0')
 	}
-	path, err := sanitizeFilePath(args[0].Str())
-	if err != nil {
-		return types.Err(types.E_INVARG)
-	}
-	root, err := os.OpenRoot("files")
-	if err != nil {
-		return types.Err(types.E_FILE)
-	}
-	defer func() { _ = root.Close() }()
-	if err := root.Chmod(path, perm); err != nil {
-		return types.Err(types.E_FILE)
-	}
-	return types.Ok(types.NewInt(0))
+	return withFilesRoot(args[0].Str(), "chmod", func(root *os.Root, path string) error {
+		return root.Chmod(path, perm)
+	})
 }
 
+// builtinFileList is Toast's file_list (src/fileio.cc:1250-1317): the names in
+// a directory in the order the directory gives them, or with a true second
+// argument {name, type, mode, size} for each.
 func builtinFileList(ctx *Execution, args []types.Value) types.Result {
 	if !ctx.IsWizard {
 		return types.Err(types.E_PERM)
@@ -1108,58 +1143,41 @@ func builtinFileList(ctx *Execution, args []types.Value) types.Result {
 	if args[0].Type() != types.TYPE_STR {
 		return types.Err(types.E_TYPE)
 	}
-	detailed := false
-	if len(args) == 2 {
-		detailed = args[1].Truthy()
-	}
-	path, err := sanitizeFilePath(args[0].Str())
-	if err != nil {
-		return types.Err(types.E_INVARG)
-	}
-	root, err := os.OpenRoot("files")
-	if err != nil {
-		if os.IsNotExist(err) {
-			return types.Ok(types.NewList(nil))
+	detailed := len(args) == 2 && args[1].Truthy()
+	name := args[0].Str()
+	var out []types.Value
+	result := withFilesRoot(name, name, func(root *os.Root, path string) error {
+		dir, err := root.Open(path)
+		if err != nil {
+			return err
 		}
-		return types.Err(types.E_FILE)
-	}
-	defer func() { _ = root.Close() }()
-	// OpenRoot accepts native path bytes and opens directories only.
-	directoryRoot, err := root.OpenRoot(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return types.Ok(types.NewList(nil))
+		defer func() { _ = dir.Close() }()
+		// File.ReadDir keeps the directory's own order (os.ReadDir sorts).
+		entries, err := dir.ReadDir(-1)
+		if err != nil {
+			return err
 		}
-		return types.Err(types.E_FILE)
-	}
-	defer func() { _ = directoryRoot.Close() }()
-	dir, err := directoryRoot.Open(".")
-	if err != nil {
-		return types.Err(types.E_FILE)
-	}
-	defer dir.Close()
-	entries, err := dir.ReadDir(-1)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return types.Ok(types.NewList(nil))
-		}
-		return types.Err(types.E_FILE)
-	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
-	out := make([]types.Value, 0, len(entries))
-	for _, e := range entries {
-		if detailed {
-			kind := "file"
-			if e.IsDir() {
-				kind = "directory"
+		out = make([]types.Value, 0, len(entries))
+		for _, e := range entries {
+			if !detailed {
+				out = append(out, types.NewStr(e.Name()))
+				continue
 			}
-			out = append(out, types.NewMap([][2]types.Value{
-				{types.NewStr("name"), types.NewStr(e.Name())},
-				{types.NewStr("type"), types.NewStr(kind)},
+			st, err := root.Stat(path + "/" + e.Name())
+			if err != nil {
+				return err
+			}
+			out = append(out, types.NewList([]types.Value{
+				types.NewStr(e.Name()),
+				types.NewStr(fileTypeString(st.Mode())),
+				types.NewStr(fileModeString(st.Mode())),
+				types.NewInt(st.Size()),
 			}))
-		} else {
-			out = append(out, types.NewStr(e.Name()))
 		}
+		return nil
+	})
+	if result.IsError() {
+		return result
 	}
 	return types.Ok(types.NewList(out))
 }
@@ -1173,8 +1191,10 @@ func builtinFileHandles(ctx *Execution, args []types.Value) types.Result {
 	}
 	ctx.Session.runtime.files.mu.Lock()
 	ids := make([]int64, 0, len(ctx.Session.runtime.files.handles))
-	for id := range ctx.Session.runtime.files.handles {
-		ids = append(ids, id)
+	for id, h := range ctx.Session.runtime.files.handles {
+		if h.file != nil {
+			ids = append(ids, id)
+		}
 	}
 	ctx.Session.runtime.files.mu.Unlock()
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
@@ -1192,9 +1212,9 @@ func builtinFileCountLines(ctx *Execution, args []types.Value) types.Result {
 	if len(args) != 1 {
 		return types.Err(types.E_ARGS)
 	}
-	h, code := getFileHandle(ctx, args[0])
-	if code != types.E_NONE {
-		return types.Err(code)
+	h, invalid, ok := getFileHandle(ctx, args[0])
+	if !ok {
+		return invalid
 	}
 	if !h.canRead() {
 		return types.Err(types.E_INVARG)
@@ -1278,9 +1298,9 @@ func builtinFileGrep(ctx *Execution, args []types.Value) types.Result {
 	if len(args) < 2 || len(args) > 3 {
 		return types.Err(types.E_ARGS)
 	}
-	h, code := getFileHandle(ctx, args[0])
-	if code != types.E_NONE {
-		return types.Err(code)
+	h, invalid, ok := getFileHandle(ctx, args[0])
+	if !ok {
+		return invalid
 	}
 	if args[1].Type() != types.TYPE_STR {
 		return types.Err(types.E_TYPE)
