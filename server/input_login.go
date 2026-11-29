@@ -16,24 +16,29 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-// shouldCallDoLoginCommand checks whether do_login_command should be called
-// for the given input. Trusted proxy blank lines route through do_blank_command first.
-func (s *InputProcessor) shouldCallDoLoginCommand(conn *Connection, line string) bool {
-	// A trusted-proxy blank line routes through do_blank_command first.
-	if line == "" && s.isTrustedProxyConnection(conn) {
+// loginCommand returns the command do_login_command receives for a login-phase
+// line, and false when the line is dropped (Toast tasks.cc do_login_task).
+// Lines from other peers pass unchanged, including the empty line queued on
+// connect (new_input_task(h->tasks, "", 0, 0)), so a do_login_command that
+// returns a player without consuming input logs in at connect time.
+func (s *InputProcessor) loginCommand(conn *Connection, line string) (string, bool) {
+	if !s.isTrustedProxyConnection(conn) {
+		return line, true
+	}
+	// A trusted proxy's blank lines, the connect-time one included, reach
+	// do_login_command only when the listener's do_blank_command returns true.
+	if line == "" {
 		allowLogin, err := s.callDoBlankCommand(conn, line)
 		if err != nil {
 			slog.Warn("do_blank_command failed", slog.Any("err", err))
-			return false
+			return "", false
 		}
-		return allowLogin
+		return line, allowLogin
 	}
-
-	// Otherwise always call do_login_command — including for the empty line the
-	// connection manager enqueues on connect, matching MOO's
-	// new_input_task(h->tasks, "", 0, 0). A listener whose do_login_command
-	// returns a player without consuming input thus logs in at connect time.
-	return true
+	if strings.HasPrefix(line, "PROXY") {
+		return proxyCommandResult(conn, line), true
+	}
+	return line, true
 }
 
 // callDoLoginCommand calls #0:do_login_command with the given line.
@@ -356,9 +361,10 @@ func (s *InputProcessor) loginPlayer(conn *Connection, player types.ObjID, newly
 	slog.Info("logged in", slog.Int64("conn_id", conn.ID), slog.Int64("player", int64(player)))
 }
 
-// isTrustedProxyConnection checks if a connection's IP is in the trusted proxies list.
+// isTrustedProxyConnection checks if a connection's IP is in the trusted
+// proxies list of its listener's server options (Toast is_trusted_proxy).
 func (s *InputProcessor) isTrustedProxyConnection(conn *Connection) bool {
-	trustedProxies, ok := getServerOption(s.store.DirectTxn(), 0, "trusted_proxies")
+	trustedProxies, ok := getServerOption(s.store.DirectTxn(), conn.ListenerObject(), "trusted_proxies")
 	if !ok {
 		return false
 	}

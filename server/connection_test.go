@@ -93,17 +93,23 @@ func TestSwitchPlayerDisconnectDoesNotRestoreClosedConnection(t *testing.T) {
 	}
 }
 
-// TestProxiedIPRewritesRemoteAddr: after a PROXY prelude is accepted,
-// RemoteAddr reports the announced client IP with the real remote port
-// (Toast proxy_rewrite semantics; the resolved name is set separately).
+// TestProxiedIPRewritesRemoteAddr: after a trusted proxy's PROXY line,
+// RemoteAddr reports the announced client IP with the real remote port, and
+// the name and server port are rewritten (Toast rewrite_connection_name).
 func TestProxiedIPRewritesRemoteAddr(t *testing.T) {
 	conn := NewConnection(1, stubTransport{})
 	if got := conn.RemoteAddr(); got != "127.0.0.1:7777" {
 		t.Fatalf("pre-proxy RemoteAddr = %q, want 127.0.0.1:7777", got)
 	}
-	conn.SetProxiedIP("203.0.113.5")
+	conn.RewriteProxyName("203.0.113.5", 8888)
 	if got := conn.RemoteAddr(); got != "203.0.113.5:7777" {
 		t.Fatalf("post-proxy RemoteAddr = %q, want 203.0.113.5:7777", got)
+	}
+	if got := conn.GetResolvedName(); got != "203.0.113.5" {
+		t.Fatalf("post-proxy name = %q, want 203.0.113.5", got)
+	}
+	if got, ok := conn.ListenerPort(); !ok || got != 8888 {
+		t.Fatalf("post-proxy server port = %d, %t, want 8888, true", got, ok)
 	}
 }
 

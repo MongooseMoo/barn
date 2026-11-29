@@ -31,11 +31,11 @@ type Connection struct {
 	outputPrefix   string // PREFIX/OUTPUTPREFIX command sets this
 	outputSuffix   string // SUFFIX/OUTPUTSUFFIX command sets this
 	resolvedName   string
-	// proxiedIP is the client IP announced by an accepted PROXY protocol
-	// prelude from a trusted proxy. When set, RemoteAddr() reports it as the
-	// connection's host (real remote port preserved), matching ToastStunt's
-	// proxy_rewrite: connection_name and the trusted-proxy check both see the
-	// announced client address from then on.
+	// proxiedIP is the client IP announced by a PROXY line from a trusted
+	// proxy. When set, RemoteAddr() reports it as the connection's host (real
+	// remote port preserved), matching ToastStunt's rewrite_connection_name:
+	// connection_name and the trusted-proxy check both see the announced
+	// client address from then on.
 	proxiedIP       string
 	connectedAt     time.Time
 	ConnectionTime  time.Time // Set when login completes (zero means not yet logged in)
@@ -62,7 +62,7 @@ type Connection struct {
 	// only that input's wizard task can use the implicit connection form.
 	lastInputTaskID int64
 	mu              sync.Mutex
-	outputMu        sync.Mutex // owns outputBuffer/outputBytes and notification writes
+	outputMu        sync.Mutex // owns outputBuffer/outputBytes and transport writes
 	ctx             context.Context
 	cancel          context.CancelFunc
 }
@@ -91,20 +91,13 @@ func (c *Connection) ConnectionID() int64 { return c.ID }
 // Done exposes the physical connection's existing lifetime.
 func (c *Connection) Done() <-chan struct{} { return c.ctx.Done() }
 
-// Send sends a message to the connection immediately
+// Send flushes buffered output and sends a line to the connection.
 func (c *Connection) Send(message string) error {
-	return c.transport.WriteOutput(message, true)
+	return c.SendNotification(task.PendingNotification{Message: message})
 }
 
 func (c *Connection) sendCommandResponse(message string, diagnostic *metrics.Command) error {
-	diagnostic.Committed(c.ID)
-	var started time.Time
-	if diagnostic != nil {
-		started = time.Now()
-	}
-	err := c.transport.WriteOutput(message, true)
-	diagnostic.Output(c.ID, started, err)
-	return err
+	return c.SendNotification(task.PendingNotification{Message: message, CommandDiagnostic: diagnostic})
 }
 
 func (c *Connection) SendNotification(note task.PendingNotification) error {
@@ -222,8 +215,8 @@ func (c *Connection) closeForShutdown() error {
 	return c.transport.Close()
 }
 
-// RemoteAddr returns the remote address of the connection. After an accepted
-// PROXY prelude it reports the announced client IP with the real remote port.
+// RemoteAddr returns the remote address of the connection. After a trusted
+// proxy's PROXY line rewrites it, it reports the announced client IP with the real remote port.
 func (c *Connection) RemoteAddr() string {
 	c.mu.Lock()
 	proxied := c.proxiedIP
@@ -239,11 +232,17 @@ func (c *Connection) RemoteAddr() string {
 	return proxied
 }
 
-// SetProxiedIP records the client IP announced by a PROXY protocol prelude.
-func (c *Connection) SetProxiedIP(ip string) {
+// RewriteProxyName applies a trusted proxy's PROXY line (Toast
+// rewrite_connection_name): the announced client IP becomes the connection's
+// address and name, and serverPort the reported server port. The real remote
+// port is kept.
+func (c *Connection) RewriteProxyName(ip string, serverPort int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.proxiedIP = ip
+	c.resolvedName = ip
+	c.listenerPort = serverPort
+	c.listenerPortSet = true
 }
 
 // WakeInputReader reselects the read strategy after a binary-mode change.

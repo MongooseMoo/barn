@@ -763,23 +763,6 @@ func (p *InputProcessor) processPreLogin(input command.InputEvent) {
 		return
 	}
 
-	line := input.Line
-	proxyLine := p.isTrustedProxyConnection(conn) && strings.HasPrefix(line, "PROXY ")
-	if proxyLine {
-		// PROXY protocol v1: "PROXY TCP4 <src-ip> <dst-ip> <src-port> <dst-port>".
-		// Match ToastStunt proxy_rewrite: adopt the announced client IP as the
-		// connection's name and address (real remote port preserved), so
-		// connection_name() and the trusted-proxy check see the client from
-		// here on. The prelude itself is consumed as the connect-time blank.
-		if fields := strings.Fields(line); len(fields) >= 3 && net.ParseIP(fields[2]) != nil {
-			srcIP := fields[2]
-			conn.SetProxiedIP(srcIP)
-			conn.SetResolvedName(srcIP)
-			slog.Info("proxy name rewritten", slog.Int64("conn_id", conn.ID), slog.String("addr", srcIP))
-		}
-		line = ""
-	}
-
 	// One login task per connection. If a login task is already in flight, do
 	// NOT spawn a parallel do_login_command. A read()-suspended login task would
 	// have already consumed this line via deliverToReadingTask (run earlier in
@@ -794,10 +777,10 @@ func (p *InputProcessor) processPreLogin(input command.InputEvent) {
 		conn.SetLoginTaskID(0) // Stale ID for a task that already finished.
 	}
 
-	if !proxyLine && !p.shouldCallDoLoginCommand(conn, line) {
+	line, ok := p.loginCommand(conn, input.Line)
+	if !ok {
 		return
 	}
-
 	p.dispatchLoginCommand(conn, line)
 }
 
