@@ -1,0 +1,13 @@
+## rmatch workloads for issue #1262. The issue's str_rmatch_10k text was not
+## recorded; these reconstruct it as 10k rmatch calls on a per-iteration subject
+## (short_*), plus 1k calls on a ~10 KB subject (long_*).
+rmatch_short_literal_10k: n = 0; for i in [1..10000]; s = "The quick brown fox " + tostr(i) + " jumps over"; m = rmatch(s, "o"); if (m) n = n + m[1]; endif; endfor; return n;
+rmatch_short_class_10k: n = 0; for i in [1..10000]; s = "The quick brown fox " + tostr(i) + " jumps over"; m = rmatch(s, "[0-9]+"); if (m) n = n + m[1] + m[2]; endif; endfor; return n;
+rmatch_short_capture_10k: n = 0; for i in [1..10000]; s = "The quick brown fox " + tostr(i) + " jumps over"; m = rmatch(s, "%(o%)%(v%)"); if (m) n = n + m[3][1][1] + m[3][2][2]; endif; endfor; return n;
+rmatch_short_none_10k: n = 0; for i in [1..10000]; s = "The quick brown fox " + tostr(i) + " jumps over"; if (rmatch(s, "zzz")) n = n + 1; endif; endfor; return n;
+rmatch_short_bol_10k: n = 0; for i in [1..10000]; s = "The quick brown fox " + tostr(i) + " jumps over"; m = rmatch(s, "^The"); if (m) n = n + m[1]; endif; endfor; return n;
+rmatch_short_word_10k: n = 0; for i in [1..10000]; s = "The quick brown fox " + tostr(i) + " jumps over"; m = rmatch(s, "%bfox%b"); if (m) n = n + m[1]; endif; endfor; return n;
+rmatch_short_extended_10k: n = 0; for i in [1..10000]; s = "The quick brown fox " + tostr(i) + " jumps over"; m = rmatch(s, "%<fox%>"); if (m) n = n + m[1]; endif; endfor; return n;
+rmatch_long_end_1k: l = ""; for j in [1..230]; l = l + "The quick brown fox jumps over the lazy dog. "; endfor; n = 0; for i in [1..1000]; m = rmatch(l + tostr(i), "dog"); if (m) n = n + m[1]; endif; endfor; return n;
+rmatch_long_start_1k: l = ""; for j in [1..230]; l = l + "The quick brown fox jumps over the lazy dog. "; endfor; n = 0; for i in [1..1000]; m = rmatch("needle" + l + tostr(i), "needle"); if (m) n = n + m[1]; endif; endfor; return n;
+rmatch_long_none_1k: l = ""; for j in [1..230]; l = l + "The quick brown fox jumps over the lazy dog. "; endfor; n = 0; for i in [1..1000]; if (rmatch(l + tostr(i), "zzz")) n = n + 1; endif; endfor; return n;

@@ -1,0 +1,74 @@
+goos: windows
+goarch: amd64
+pkg: github.com/MongooseMoo/barn/builtins
+cpu: AMD Ryzen 9 5950X 16-Core Processor            
+                                     │      old      │                 new                 │
+                                     │    sec/op     │    sec/op     vs base               │
+Rmatch/short/literal-32                 3.458µ ± 19%   2.567µ ± 85%        ~ (p=0.083 n=8)
+Rmatch/short/class-32                   3.606µ ± 34%   3.123µ ± 10%        ~ (p=0.087 n=8)
+Rmatch/short/capture-32                 3.241µ ± 39%   2.351µ ± 12%  -27.45% (p=0.007 n=8)
+Rmatch/short/none-32                   1959.5n ± 24%   224.7n ±  9%  -88.54% (p=0.000 n=8)
+Rmatch/short/bol-32                     4.427µ ± 54%   2.148µ ±  9%  -51.47% (p=0.000 n=8)
+Rmatch/short/word-32                    3.925µ ± 18%   2.204µ ±  8%  -43.83% (p=0.000 n=8)
+Rmatch/short/extended-32                6.547µ ± 19%   6.195µ ± 15%        ~ (p=0.959 n=8)
+Rmatch/short/candidates_hit_start-32    5.232µ ± 29%   4.868µ ± 15%        ~ (p=0.442 n=8)
+Rmatch/mid/candidates_hit_start-32      26.36µ ± 13%   25.84µ ±  8%        ~ (p=0.442 n=8)
+Rmatch/mid/literal_start-32            16.936µ ± 37%   3.716µ ±  9%  -78.06% (p=0.000 n=8)
+Rmatch/long/literal_end-32             163.76µ ± 12%   14.89µ ±  7%  -90.91% (p=0.000 n=8)
+Rmatch/long/literal_start-32           490.23µ ±  9%   59.60µ ±  4%  -87.84% (p=0.000 n=8)
+Rmatch/long/none-32                    481.27µ ±  8%   51.47µ ±  6%  -89.30% (p=0.000 n=8)
+Rmatch/long/word_end-32                 17.27µ ±  9%   14.63µ ±  5%  -15.26% (p=0.001 n=8)
+Rmatch/long/bol_none-32                755.26µ ±  6%   44.24µ ±  9%  -94.14% (p=0.000 n=8)
+Rmatch/long/unicode_end-32              167.9µ ± 20%   170.9µ ± 20%        ~ (p=0.878 n=8)
+Rmatch/long/candidates_hit_start-32     797.2µ ±  5%   789.3µ ± 13%        ~ (p=0.574 n=8)
+Rmatch/long/candidates_none-32          783.7µ ±  2%   787.8µ ±  6%        ~ (p=0.798 n=8)
+Rmatch/long/extended_end-32             168.1µ ± 13%   176.9µ ±  6%        ~ (p=0.083 n=8)
+geomean                                 34.72µ         15.30µ        -55.94%
+
+                                     │      old      │                  new                  │
+                                     │     B/op      │     B/op      vs base                 │
+Rmatch/short/literal-32                1.377Ki ±  1%   1.330Ki ± 0%   -3.40% (p=0.000 n=8)
+Rmatch/short/class-32                  1.377Ki ±  1%   1.374Ki ± 0%        ~ (p=0.566 n=8)
+Rmatch/short/capture-32                1.406Ki ±  1%   1.361Ki ± 0%   -3.19% (p=0.000 n=8)
+Rmatch/short/none-32                     48.00 ±  0%     48.00 ± 0%        ~ (p=1.000 n=8) ¹
+Rmatch/short/bol-32                    1.330Ki ±  0%   1.330Ki ± 0%        ~ (p=0.467 n=8)
+Rmatch/short/word-32                   1.357Ki ±  0%   1.362Ki ± 0%   +0.36% (p=0.018 n=8)
+Rmatch/short/extended-32               2.109Ki ±  0%   2.109Ki ± 0%        ~ (p=1.000 n=8) ¹
+Rmatch/short/candidates_hit_start-32   1.369Ki ±  0%   1.371Ki ± 0%        ~ (p=0.229 n=8)
+Rmatch/mid/candidates_hit_start-32     1.364Ki ±  0%   1.364Ki ± 0%        ~ (p=0.558 n=8)
+Rmatch/mid/literal_start-32            1.362Ki ±  1%   1.330Ki ± 0%   -2.33% (p=0.000 n=8)
+Rmatch/long/literal_end-32             1.715Ki ± 11%   1.331Ki ± 0%  -22.40% (p=0.000 n=8)
+Rmatch/long/literal_start-32           1.931Ki ± 24%   1.331Ki ± 0%  -31.06% (p=0.000 n=8)
+Rmatch/long/none-32                     634.50 ±  8%     48.00 ± 2%  -92.43% (p=0.000 n=8)
+Rmatch/long/word_end-32                1.370Ki ±  1%   1.372Ki ± 0%        ~ (p=0.202 n=8)
+Rmatch/long/bol_none-32                  54.00 ±  2%     48.00 ± 0%  -11.11% (p=0.000 n=8)
+Rmatch/long/unicode_end-32             177.6Ki ±  0%   177.6Ki ± 0%        ~ (p=0.900 n=8)
+Rmatch/long/candidates_hit_start-32    2.273Ki ± 11%   2.294Ki ± 2%        ~ (p=0.900 n=8)
+Rmatch/long/candidates_none-32           995.5 ±  4%     998.5 ± 8%        ~ (p=0.878 n=8)
+Rmatch/long/extended_end-32            49.97Ki ±  0%   49.97Ki ± 0%        ~ (p=1.000 n=8)
+geomean                                1.537Ki         1.285Ki       -16.38%
+¹ all samples are equal
+
+                                     │    old     │                new                 │
+                                     │ allocs/op  │ allocs/op   vs base                │
+Rmatch/short/literal-32                24.00 ± 0%   24.00 ± 0%       ~ (p=1.000 n=8) ¹
+Rmatch/short/class-32                  24.00 ± 0%   24.00 ± 0%       ~ (p=1.000 n=8) ¹
+Rmatch/short/capture-32                24.00 ± 0%   24.00 ± 0%       ~ (p=1.000 n=8) ¹
+Rmatch/short/none-32                   1.000 ± 0%   1.000 ± 0%       ~ (p=1.000 n=8) ¹
+Rmatch/short/bol-32                    24.00 ± 0%   24.00 ± 0%       ~ (p=1.000 n=8) ¹
+Rmatch/short/word-32                   24.00 ± 0%   24.00 ± 0%       ~ (p=1.000 n=8) ¹
+Rmatch/short/extended-32               34.00 ± 0%   34.00 ± 0%       ~ (p=1.000 n=8) ¹
+Rmatch/short/candidates_hit_start-32   24.00 ± 0%   24.00 ± 0%       ~ (p=1.000 n=8) ¹
+Rmatch/mid/candidates_hit_start-32     24.00 ± 0%   24.00 ± 0%       ~ (p=1.000 n=8) ¹
+Rmatch/mid/literal_start-32            24.00 ± 0%   24.00 ± 0%       ~ (p=1.000 n=8) ¹
+Rmatch/long/literal_end-32             24.00 ± 0%   24.00 ± 0%       ~ (p=1.000 n=8) ¹
+Rmatch/long/literal_start-32           24.00 ± 0%   24.00 ± 0%       ~ (p=1.000 n=8) ¹
+Rmatch/long/none-32                    1.000 ± 0%   1.000 ± 0%       ~ (p=1.000 n=8) ¹
+Rmatch/long/word_end-32                24.00 ± 0%   24.00 ± 0%       ~ (p=1.000 n=8) ¹
+Rmatch/long/bol_none-32                1.000 ± 0%   1.000 ± 0%       ~ (p=1.000 n=8) ¹
+Rmatch/long/unicode_end-32             26.00 ± 0%   26.00 ± 0%       ~ (p=1.000 n=8) ¹
+Rmatch/long/candidates_hit_start-32    24.00 ± 0%   24.00 ± 0%       ~ (p=1.000 n=8) ¹
+Rmatch/long/candidates_none-32         1.000 ± 0%   1.000 ± 0%       ~ (p=1.000 n=8) ¹
+Rmatch/long/extended_end-32            34.00 ± 0%   34.00 ± 0%       ~ (p=1.000 n=8) ¹
+geomean                                12.81        12.81       +0.00%
+¹ all samples are equal
