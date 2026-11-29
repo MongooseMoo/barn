@@ -488,7 +488,9 @@ func TestReadHTTPConcurrentInput(t *testing.T) {
 	}
 }
 
-func TestCloseHeldHTTPInputKillsPendingReadTask(t *testing.T) {
+// Toast resumes a read_http() waiter on a closed connection with E_INVARG
+// (src/tasks.cc:1656-1670); conformance server/boot_keeps_tasks.yaml.
+func TestCloseHeldHTTPInputWakesPendingReadTaskWithInvarg(t *testing.T) {
 	player := types.ObjID(8)
 	r := NewSession(NewRegistry(), NoHost())
 
@@ -498,8 +500,11 @@ func TestCloseHeldHTTPInputKillsPendingReadTask(t *testing.T) {
 	}
 	r.CloseHeldHTTPInput(player)
 
-	if got := pending.GetState(); got != task.TaskKilled {
-		t.Fatalf("disconnected HTTP read state = %s, want killed", got)
+	if got := pending.GetState(); got != task.TaskQueued {
+		t.Fatalf("disconnected HTTP read state = %s, want queued", got)
+	}
+	if got := pending.WakeValue; got.Type() != types.TYPE_ERR || got.ErrCode() != types.E_INVARG {
+		t.Fatalf("disconnected HTTP read wake value = %v, want E_INVARG", got)
 	}
 }
 
