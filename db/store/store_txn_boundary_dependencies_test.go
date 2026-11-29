@@ -31,12 +31,17 @@ func TestBoundaryRenewCarriesPropertyMemoMiss(t *testing.T) {
 
 func TestBoundaryRenewCarriesTaskRows(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		publish bool
-		change  bool
+		name     string
+		publish  bool
+		change   bool
+		conflict bool
 	}{
-		{name: "untouched", change: true},
+		// A row read but not written still conflicts when it changes outside the gate.
+		{name: "untouched", change: true, conflict: true},
 		{name: "own publication", publish: true},
+		// Once the boundary publishes a row the transaction wrote, the transaction
+		// is serialized before any later writer of that row: its earlier read is
+		// subsumed by its own write, so a later change cannot invalidate it.
 		{name: "publication followed by registration", publish: true, change: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -73,14 +78,14 @@ func TestBoundaryRenewCarriesTaskRows(t *testing.T) {
 			}
 			next.StageTaskRow(2, TaskRow{Status: TaskRowRunning})
 			want := types.E_NONE
-			if tc.change {
+			if tc.conflict {
 				want = types.E_INVARG
 			}
-			if ec := next.Commit(); ec != want || next.ValidationFailed() != tc.change {
+			if ec := next.Commit(); ec != want || next.ValidationFailed() != tc.conflict {
 				t.Fatalf("commit = %v, validation failed = %v, want %v", ec, next.ValidationFailed(), want)
 			}
-			if _, found := s.TaskRow(2); found == tc.change {
-				t.Fatalf("dependent row published = %v, validation conflict expected = %v", found, tc.change)
+			if _, found := s.TaskRow(2); found == tc.conflict {
+				t.Fatalf("dependent row published = %v, validation conflict expected = %v", found, tc.conflict)
 			}
 		})
 	}

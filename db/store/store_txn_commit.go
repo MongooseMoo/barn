@@ -292,14 +292,11 @@ func (tx *StoreTxn) commit(carryTaskReads map[int64]uint64) (commitErr types.Err
 	// below is released: registered first, this runs last.
 	var published []PublishedTaskRow
 	defer func() {
-		// Only versions published by this commit can refresh a carried read.
-		// Task registration can change the live table independently of the gate.
-		if len(carryTaskReads) != 0 {
-			for _, row := range published {
-				if _, read := carryTaskReads[row.ID]; read {
-					carryTaskReads[row.ID] = row.Version
-				}
-			}
+		// A row this commit published is the transaction's own write: it is
+		// serialized before any later writer of that row, so its earlier read is
+		// subsumed and no longer carried. Rows read but not written stay carried.
+		for _, row := range published {
+			delete(carryTaskReads, row.ID)
 		}
 		tx.store.notifyTaskRows(published)
 	}()
