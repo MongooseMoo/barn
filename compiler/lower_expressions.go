@@ -47,7 +47,7 @@ func (c *lowerer) compileIdentifier(n *ir.IdentifierExpr) error {
 	idx := c.declareVariable(n.Name)
 
 	c.emit(bytecode.OP_GET_VAR)
-	c.emitByte(byte(idx))
+	c.emitLocal(idx)
 	return nil
 }
 
@@ -449,7 +449,7 @@ func (c *lowerer) compileVerbCall(n *ir.VerbCallExpr) error {
 
 	if isDynamic {
 		c.emit(bytecode.OP_GET_VAR)
-		c.emitByte(byte(nameVar))
+		c.emitLocal(nameVar)
 	}
 
 	// Static names use a compact or wide constant operand. Dynamic names have
@@ -559,7 +559,7 @@ func (c *lowerer) compileCatch(n *ir.CatchExpr) error {
 	} else {
 		// No default: return the captured error code (first element of exception list).
 		c.emit(bytecode.OP_GET_VAR)
-		c.emitByte(byte(errVarIdx))
+		c.emitLocal(errVarIdx)
 		if op, ok := bytecode.MakeImmediateOpcode(1); ok {
 			c.emit(op)
 		}
@@ -738,11 +738,11 @@ func (c *lowerer) compileMap(n *ir.MapExpr) error {
 		}
 		c.emitTicks(0)
 		c.emit(bytecode.OP_INDEX_SET)
-		c.emitByte(byte(tmp))
+		c.emitLocal(tmp)
 	}
 
 	c.emit(bytecode.OP_GET_VAR)
-	c.emitByte(byte(tmp))
+	c.emitLocal(tmp)
 	c.emit(bytecode.OP_CHECK_MAP_LIMIT)
 	return nil
 }

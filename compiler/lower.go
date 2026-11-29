@@ -1,6 +1,7 @@
 package compiler
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/MongooseMoo/barn/bytecode"
@@ -30,6 +31,7 @@ type lowerer struct {
 	loops                 []loopContext        // Loop context stack for break/continue
 	handlerDepth          int                  // Active handlers in the current activation
 	tempCount             int                  // Counter for unique temporary variable names
+	wideLocals            bool                 // Local operands are uint16 behind OP_WIDE_LOCALS (see lowerProgram)
 	propertyAssignDepth   int                  // Active property-assignment nesting depth for reusable temp slots
 	scatterDepth          int                  // Active scatter-assignment nesting depth for reusable temp slots
 	collectionAssignDepth int                  // Active index/range-assignment nesting depth for reusable temp slots
@@ -46,6 +48,30 @@ type lowerer struct {
 	// assigned: every later read of one finds it bound (MOO never unbinds a
 	// variable), so the read cannot raise E_VARNF. See compileCallArgs.
 	bound map[string]bool
+}
+
+// lowerProgram lowers program with a new lowerer. A program whose locals do
+// not fit the 256 slots one operand byte names is lowered again with uint16
+// local operands (OP_WIDE_LOCALS): MOO puts no limit on a verb's variables.
+// Programs that fit keep their bytes. importing makes each lowering observed
+// by a new import layout.
+func lowerProgram(registry map[string]int, lines *statementLines, program *ir.Program, importing bool) (*lowerer, *bytecode.Program, error) {
+	lower, compiled, err := lowerOnce(registry, lines, program, importing, false)
+	if errors.Is(err, errTooManyLocals) || errors.Is(err, errTooManyTemporaries) {
+		lower, compiled, err = lowerOnce(registry, lines, program, importing, true)
+	}
+	return lower, compiled, err
+}
+
+func lowerOnce(registry map[string]int, lines *statementLines, program *ir.Program, importing, wideLocals bool) (*lowerer, *bytecode.Program, error) {
+	lower := newLowerer(registry)
+	lower.lines = lines
+	lower.wideLocals = wideLocals
+	if importing {
+		lower.importLayout = newBarnImportLayout()
+	}
+	compiled, err := lower.compileProgram(program)
+	return lower, compiled, err
 }
 
 func newLowerer(registry map[string]int) *lowerer {
@@ -132,7 +158,7 @@ func (c *lowerer) compileProgram(program *ir.Program) (*bytecode.Program, error)
 	// so program.VarNames[idx] == name for all entries in c.variables.
 	// No extra work needed here — VarNames is populated incrementally.
 	if len(c.internalVariables) != 0 {
-		if err := c.program.CompactInternalLocals(256 - len(c.internalVariables)); err != nil {
+		if err := c.program.CompactInternalLocals(c.slotCount() - len(c.internalVariables)); err != nil {
 			return nil, err
 		}
 	}

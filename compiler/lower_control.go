@@ -153,7 +153,7 @@ func (c *lowerer) compileWhile(n *ir.WhileStmt) error {
 	// End loop and push result
 	c.endLoop()
 	c.emit(bytecode.OP_GET_VAR)
-	c.emitByte(byte(resultVar))
+	c.emitLocal(resultVar)
 	return nil
 }
 
@@ -187,8 +187,8 @@ func (c *lowerer) compileRangeLoop(n *ir.RangeLoopStmt) error {
 	// Condition: if value > end, jump to exit. Fused FOR_RANGE_CHECK replaces the
 	// GET_VAR/GET_VAR/LE/JUMP_IF_FALSE sequence (same compare semantics, one dispatch).
 	c.emit(bytecode.OP_FOR_RANGE_CHECK_WIDE)
-	c.emitByte(byte(nextVar))
-	c.emitByte(byte(endVar))
+	c.emitLocal(nextVar)
+	c.emitLocal(endVar)
 	exitJump := c.currentOffset()
 	c.emitWide(^uint32(0)) // exit offset placeholder, patched below
 
@@ -197,11 +197,11 @@ func (c *lowerer) compileRangeLoop(n *ir.RangeLoopStmt) error {
 	// backward distance performs only its overflow-safe advance; its semantics
 	// for historical checkpoint programs remain unchanged.
 	c.emit(bytecode.OP_GET_VAR)
-	c.emitByte(byte(nextVar))
+	c.emitLocal(nextVar)
 	c.emitStoreLocal(valueVar)
 	c.emit(bytecode.OP_FOR_RANGE_NEXT_WIDE)
-	c.emitByte(byte(nextVar))
-	c.emitByte(byte(endVar))
+	c.emitLocal(nextVar)
+	c.emitLocal(endVar)
 	c.emitWideInt(0)
 	if c.importLayout != nil {
 		c.importLayout.flush(c)
@@ -270,7 +270,7 @@ func (c *lowerer) compileCollectionLoop(n *ir.CollectionLoopStmt) error {
 
 	// len = length(list)
 	c.emit(bytecode.OP_GET_VAR)
-	c.emitByte(byte(listVar))
+	c.emitLocal(listVar)
 	c.emit(bytecode.OP_LENGTH)
 	c.emitStoreLocal(lenVar)
 
@@ -282,8 +282,8 @@ func (c *lowerer) compileCollectionLoop(n *ir.CollectionLoopStmt) error {
 	// ints) replaces GET_VAR/GET_VAR/LE/JUMP_IF_FALSE; it is FOR_RANGE_CHECK
 	// carrying the tick of Toast's EOP_FOR_LIST.
 	c.emit(bytecode.OP_FOR_LIST_CHECK_WIDE)
-	c.emitByte(byte(idxVar))
-	c.emitByte(byte(lenVar))
+	c.emitLocal(idxVar)
+	c.emitLocal(lenVar)
 	exitJump := c.currentOffset()
 	c.emitWide(^uint32(0)) // exit offset placeholder, patched below
 
@@ -292,16 +292,16 @@ func (c *lowerer) compileCollectionLoop(n *ir.CollectionLoopStmt) error {
 	// provably in [1..len] so the bounds-checked INDEX dispatch is unnecessary.
 	if hasIndex {
 		c.emit(bytecode.OP_FOR_LIST_LOAD_COLUMNS)
-		c.emitByte(byte(listVar))
-		c.emitByte(byte(idxVar))
-		c.emitByte(byte(valueVar))
-		c.emitByte(byte(indexVar))
-		c.emitByte(byte(keysVar))
+		c.emitLocal(listVar)
+		c.emitLocal(idxVar)
+		c.emitLocal(valueVar)
+		c.emitLocal(indexVar)
+		c.emitLocal(keysVar)
 	} else {
 		c.emit(bytecode.OP_FOR_LIST_LOAD_VALUE)
-		c.emitByte(byte(listVar))
-		c.emitByte(byte(idxVar))
-		c.emitByte(byte(valueVar))
+		c.emitLocal(listVar)
+		c.emitLocal(idxVar)
+		c.emitLocal(valueVar)
 	}
 
 	if c.importLayout != nil {
@@ -322,8 +322,8 @@ func (c *lowerer) compileCollectionLoop(n *ir.CollectionLoopStmt) error {
 	// Increment + loop back: idx += 1; jump to condition. Fused FOR_RANGE_NEXT
 	// replaces GET_VAR/IMM/ADD/SET_VAR/LOOP (same opcode used by range-for).
 	c.emit(bytecode.OP_FOR_RANGE_NEXT_WIDE)
-	c.emitByte(byte(idxVar))
-	c.emitByte(byte(lenVar))
+	c.emitLocal(idxVar)
+	c.emitLocal(lenVar)
 	offset := c.currentOffset() + 4 - loopStart
 	c.emitWideInt(offset)
 
@@ -332,7 +332,7 @@ func (c *lowerer) compileCollectionLoop(n *ir.CollectionLoopStmt) error {
 	c.endLoop()
 	// Push loop result onto stack
 	c.emit(bytecode.OP_GET_VAR)
-	c.emitByte(byte(resultVar))
+	c.emitLocal(resultVar)
 	return nil
 }
 
@@ -440,6 +440,9 @@ func (c *lowerer) prepareExceptCodes(owner ir.Node, clause int, isAny bool, code
 	}
 	slot := c.declareInternalVariable(c.tempVar("except_codes"))
 	c.emitStoreLocal(slot)
+	if c.wideLocals {
+		return []byte{3, bytecode.ExceptCodesInLocal, byte(slot >> 8), byte(slot)}, nil
+	}
 	return []byte{2, bytecode.ExceptCodesInLocal, byte(slot)}, nil
 }
 

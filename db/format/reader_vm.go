@@ -408,7 +408,7 @@ func decodeVMFrameMetadata(metadata types.Value, pc int) (task.VMFrameSnapshot, 
 	}
 	if f.has(22) {
 		local := f.get(22)
-		if local.Type() != types.TYPE_INT || local.Int() < 0 || local.Int() > bytecode.MaxLocals {
+		if local.Type() != types.TYPE_INT || local.Int() < 0 || local.Int() > bytecode.MaxWideLocals {
 			return frame, fmt.Errorf("invalid caller result local")
 		}
 		frame.ReturnLocal = int(local.Int())
@@ -486,8 +486,8 @@ func decodeProgramIdentity(frame *task.VMFrameSnapshot, f frameFields) error {
 	}
 	copy(frame.Rebuild.Fingerprint[:], fingerprint)
 	return readInternalLocals(f, func(slot int, value types.Value) error {
-		if slot < 0 || slot >= bytecode.MaxLocals {
-			return fmt.Errorf("suspended activation internal local slot %d outside [0, %d)", slot, bytecode.MaxLocals)
+		if slot < 0 || slot >= bytecode.MaxWideLocals {
+			return fmt.Errorf("suspended activation internal local slot %d outside [0, %d)", slot, bytecode.MaxWideLocals)
 		}
 		frame.Rebuild.Internal = append(frame.Rebuild.Internal, task.LocalSlot{Slot: slot, Value: value})
 		return nil
@@ -541,7 +541,7 @@ func decodeLegacyProgram(frame *task.VMFrameSnapshot, f frameFields) error {
 		}
 	}
 	frame.Program.NumLocals = int(f.get(6).Int())
-	if frame.Program.NumLocals < len(frame.Program.VarNames) || frame.Program.NumLocals > bytecode.MaxLocals {
+	if frame.Program.NumLocals < len(frame.Program.VarNames) || frame.Program.NumLocals > bytecode.MaxWideLocals {
 		return fmt.Errorf("suspended activation has invalid local metadata: %d locals, %d names", frame.Program.NumLocals, len(frame.Program.VarNames))
 	}
 	// Compiler temporaries live above the named variables.

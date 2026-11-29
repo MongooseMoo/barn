@@ -96,15 +96,20 @@ const (
 	// for indices above 255, so programs with at most 256 constants keep the
 	// bytes that suspended tasks were saved against.
 	OP_PUSH_WIDE // Push constant from pool [index:short]
-	OP_CONTINUE  // DEAD: replaced by OP_JUMP/OP_LOOP with patching (never emitted by compiler)
+	// OP_WIDE_LOCALS reuses the number of OP_CONTINUE, which no compiler
+	// emitted and the decoder rejected. It is a prefix: the instruction after
+	// it (one of WideLocalsInner) carries each local operand as a uint16. The
+	// compiler emits it only in a program with more locals than one byte
+	// names, so every program that fits keeps its bytes.
+	OP_WIDE_LOCALS
 )
 
 // Exception Handling
 const (
-	OP_TRY_EXCEPT  OpCode = OP_CONTINUE + 1 + iota // Push exception handlers [num_clauses, clause metadata...]
-	OP_END_EXCEPT                                  // Pop exception handlers [num_clauses] (see ExceptClauseCount)
-	OP_TRY_FINALLY                                 // Push finally handler [finally_offset]
-	OP_END_FINALLY                                 // Finish matching finally handler [finally_offset]
+	OP_TRY_EXCEPT  OpCode = OP_WIDE_LOCALS + 1 + iota // Push exception handlers [num_clauses, clause metadata...]
+	OP_END_EXCEPT                                     // Pop exception handlers [num_clauses] (see ExceptClauseCount)
+	OP_TRY_FINALLY                                    // Push finally handler [finally_offset]
+	OP_END_FINALLY                                    // Finish matching finally handler [finally_offset]
 	// OP_PUSH_REF reuses the number of OP_CATCH, which no compiler emitted
 	// and the decoder rejected, because every other byte is taken.
 	//
@@ -299,7 +304,7 @@ var OpCodeNames = map[OpCode]string{
 	OP_FOR_LIST_LOAD_KV:      "FOR_LIST_LOAD_KV",
 	OP_FOR_RANGE_NEXT:        "FOR_RANGE_NEXT",
 	OP_PUSH_WIDE:             "PUSH_WIDE",
-	OP_CONTINUE:              "DEAD_CONTINUE",
+	OP_WIDE_LOCALS:           "WIDE_LOCALS",
 	OP_TRY_EXCEPT:            "TRY_EXCEPT",
 	OP_END_EXCEPT:            "END_EXCEPT",
 	OP_TRY_FINALLY:           "TRY_FINALLY",
@@ -377,6 +382,12 @@ func (op OpCode) String() string {
 // instruction-boundary validation, and address rebasing stay in sync.
 func instructionOperandCount(op OpCode, remaining []byte) int {
 	switch op {
+	case OP_WIDE_LOCALS:
+		// The inner opcode, then its operands with uint16 locals.
+		if len(remaining) == 0 {
+			return 0
+		}
+		return 1 + wideOperandCount(OpCode(remaining[0]), remaining[1:])
 	case OP_PUSH, OP_GET_VAR, OP_SET_VAR, OP_GET_PROP, OP_SET_PROP,
 		OP_END_EXCEPT, OP_MAKE_LIST, OP_MAKE_MAP, OP_INDEX_SET, OP_RANGE_SET,
 		OP_INDEX_MARKER, OP_ITER_PREP, OP_PASS, OP_CALL_VERB_DYNAMIC,
@@ -501,6 +512,7 @@ var tickTable = func() (t [256]uint8) {
 	for _, op := range []OpCode{
 		OP_CALL_BUILTIN, OP_CALL_BUILTIN_WIDE, OP_PASS, OP_CALL_VERB, OP_CALL_VERB_DYNAMIC, OP_CALL_VERB_WIDE,
 		OP_MAKE_LIST, OP_TRY_EXCEPT, OP_TRY_EXCEPT_WIDE, OP_TRY_EXCEPT_LOCAL_WIDE,
+		OP_WIDE_LOCALS,
 	} {
 		t[op] = tickDynamic
 	}
@@ -541,6 +553,10 @@ func StaticTicks(kind uint8) int64 {
 // DynamicTicks returns the charge of an opcode whose TickKind is TickDynamic.
 func DynamicTicks(op OpCode, code []byte, ip int) int64 {
 	switch op {
+	case OP_WIDE_LOCALS:
+		// The prefix charges what the instruction it widens charges; every
+		// WideLocalsInner opcode has a static charge.
+		return StaticTicks(tickTable[code[ip+1]])
 	case OP_CALL_BUILTIN, OP_CALL_VERB:
 		// OP_BI_FUNC_CALL / OP_CALL_VERB, plus MAKE_SINGLETON_LIST or
 		// CHECK_LIST_FOR_SPLICE for a nonempty argument list (0xFF = spliced).
@@ -601,4 +617,45 @@ func ExceptClauseCount(b byte) int {
 		return MaxExceptClauses
 	}
 	return int(b)
+}
+
+// WideLocalsLayout describes an instruction OP_WIDE_LOCALS may prefix, other
+// than OP_SCATTER: its first locals operands name local slots, and rest more
+// bytes (a control-flow offset) follow them. ok is false for any other opcode.
+func WideLocalsLayout(op OpCode) (locals, rest int, ok bool) {
+	switch op {
+	case OP_GET_VAR, OP_SET_VAR, OP_SET_LOCAL, OP_INDEX_SET, OP_RANGE_SET:
+		return 1, 0, true
+	case OP_FOR_RANGE_CHECK_WIDE, OP_FOR_RANGE_NEXT_WIDE, OP_FOR_LIST_CHECK_WIDE:
+		return 2, 4, true
+	case OP_FOR_LIST_LOAD_VALUE:
+		return 3, 0, true
+	case OP_FOR_LIST_LOAD_COLUMNS:
+		return 5, 0, true
+	}
+	return 0, 0, false
+}
+
+// wideOperandCount is the operand length of op after an OP_WIDE_LOCALS
+// prefix, or the length of everything remaining for an opcode the prefix
+// cannot widen (the decoder then rejects it).
+func wideOperandCount(op OpCode, remaining []byte) int {
+	if op == OP_SCATTER {
+		// targets, required, rest position, then a uint16 local and a flag
+		// per target.
+		if len(remaining) == 0 {
+			return 3
+		}
+		return 3 + 3*int(remaining[0])
+	}
+	if locals, rest, ok := WideLocalsLayout(op); ok {
+		return 2*locals + rest
+	}
+	return len(remaining)
+}
+
+// WideLocalsInner reports whether OP_WIDE_LOCALS may prefix op.
+func WideLocalsInner(op OpCode) bool {
+	_, _, ok := WideLocalsLayout(op)
+	return ok || op == OP_SCATTER
 }
