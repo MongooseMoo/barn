@@ -681,16 +681,19 @@ func (vm *VM) resume() types.Result {
 			}
 			return vm.executeLoop()
 		}
-		handled, exceptionValue, reason := vm.handleErrorWithReason(VMException{
+		resumeErr := VMException{
 			Code:  errCode,
 			Value: types.None,
-		})
+		}
+		stackSnapshot := vm.uncaughtStackSnapshot(resumeErr)
+		handled, exceptionValue, reason := vm.handleErrorWithReason(resumeErr)
 		if !handled {
 			return types.Result{
-				Flow:   types.FlowException,
-				Error:  errCode,
-				Reason: outwardExceptionReason(errCode, reason),
-				Val:    exceptionValue,
+				Flow:      types.FlowException,
+				Error:     errCode,
+				Reason:    outwardExceptionReason(errCode, reason),
+				Val:       exceptionValue,
+				CallStack: stackSnapshot,
 			}
 		}
 		switch vm.handlerTick {
@@ -704,6 +707,32 @@ func (vm *VM) resume() types.Result {
 		}
 	}
 	return vm.executeLoop()
+}
+
+// uncaughtStackSnapshot captures the activation stack for err before
+// handleErrorWithReason unwinds it, or returns nil when a handler will catch
+// err. An uncaught error's Result carries it as CallStack, which becomes the
+// traceback, #0:handle_uncaught_error's stack argument and the log record.
+// Call it while the raising frame is still current.
+func (vm *VM) uncaughtStackSnapshot(err error) []types.ActivationFrame {
+	if caught, _ := vm.errorObservation(err); caught {
+		return nil
+	}
+	var pending VMException
+	var vmStack []types.ActivationFrame
+	if errors.As(err, &pending) {
+		vmStack = vm.activationFramesForException(pending.Value)
+	}
+	if len(vmStack) == 0 {
+		vmStack = vm.snapshotActivationFrames(vm.CurrentLine())
+	}
+	if len(vmStack) > 0 {
+		return vmStack
+	}
+	if vm.Task != nil {
+		return vm.Task.GetCallStack()
+	}
+	return nil
 }
 
 // SetResumeValue replaces the top-of-stack value that was pushed when a
@@ -1004,26 +1033,7 @@ func (vm *VM) executeLoop() types.Result {
 				continue
 			}
 
-			// Capture line number before HandleError may pop frames
-			line := vm.CurrentLine()
-			// Snapshot activation stack before unwind so callers can inspect
-			// the full trace on uncaught exceptions.
-			var stackSnapshot []types.ActivationFrame
-			if caught, _ := vm.errorObservation(err); !caught {
-				var pending VMException
-				var vmStack []types.ActivationFrame
-				if errors.As(err, &pending) {
-					vmStack = vm.activationFramesForException(pending.Value)
-				}
-				if len(vmStack) == 0 {
-					vmStack = vm.snapshotActivationFrames(line)
-				}
-				if len(vmStack) > 0 {
-					stackSnapshot = vmStack
-				} else if vm.Task != nil {
-					stackSnapshot = vm.Task.GetCallStack()
-				}
-			}
+			stackSnapshot := vm.uncaughtStackSnapshot(err)
 			// Handle error
 			handled, exceptionValue, reason := vm.handleErrorWithReason(err)
 			if !handled {
