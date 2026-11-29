@@ -477,7 +477,7 @@ func (vm *VM) tickCheckpoint() bool {
 			vm.prof.time = time.Now()
 		}
 	}
-	return vm.Task != nil && vm.Task.SecondsLeft() <= 0
+	return vm.Task != nil && vm.Task.SecondsExhausted()
 }
 
 // topInts returns the two operands on top of the stack when both are ints.
