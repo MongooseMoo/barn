@@ -151,11 +151,22 @@ jobs:
           go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/fuzz.yml .github/workflows/fuzz-controller.yml
           uvx --from zizmor==1.32.0 zizmor --offline --no-progress .github/workflows/fuzz.yml .github/workflows/fuzz-controller.yml
 
-  conformance:
-    name: MOO conformance suite
+  # The managed suite split by YAML file (scripts/conformance_shards.py): each
+  # shard runs the admission test and its own files; the "MOO conformance
+  # suite" job below checks that together they ran exactly the full selection.
+  conformance-shard:
+    name: MOO conformance shard ${{ matrix.shard }}/${{ matrix.of }}
     needs: tested
     if: needs.tested.outputs.hit != 'true'
     runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || (github.event_name == 'pull_request' && vars.PR_RUNNER_LABELS) || vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+        of: [4]
+    env:
+      SHARD: ${{ matrix.shard }}
+      SHARDS: ${{ matrix.of }}
     steps:
       - name: Check /dev/null is a device
         run: |
@@ -196,12 +207,24 @@ jobs:
         with:
           enable-cache: true
 
+      - name: Select shard files
+        run: >-
+          uv run --project moo-conformance-tests --frozen
+          python scripts/conformance_shards.py select --suite moo-conformance-tests --shard "$SHARD" --of "$SHARDS"
+          > conformance-shard-args.txt
+
       # Managed mode: run the one supported default Linux/Test.db profile.
       # The suite owns the working DB copy and switches to bundled startup DBs.
+      # scripts/conformance_suite_alarm.py times this step by name.
       - name: Run conformance suite
-        run: bash scripts/run-packaged-conformance.sh "barn-ci:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${GITHUB_SHA}:barn-linux-testdb-outbound-on"
+        run: |
+          mapfile -t selection < conformance-shard-args.txt
+          bash scripts/run-packaged-conformance.sh "barn-ci:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${GITHUB_SHA}:barn-linux-testdb-outbound-on" "${selection[@]}"
 
+      # Shard 3 is the shortest of the path-balanced shards. Shard 4 runs
+      # only the quota suite so its server options cannot leak to other tests.
       - name: Repeat issue 423 under CPU load
+        if: matrix.shard == 3
         timeout-minutes: 10
         run: |
           set -euo pipefail
@@ -229,6 +252,7 @@ jobs:
           done
 
       - name: Run local conformance regressions
+        if: matrix.shard == 3
         run: |
           mkdir -p .tmp/conformance/db
           cp -R moo-conformance-tests/src/moo_conformance/_db/. .tmp/conformance/db/
@@ -255,12 +279,13 @@ jobs:
             --admission-evidence-context="barn-notifications:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${GITHUB_SHA}" \
             --junitxml="${{ github.workspace }}/notifications-results.xml" -q
 
-      - name: Upload conformance results
+      - name: Upload shard results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: conformance-results
+          name: conformance-shard-${{ matrix.shard }}
           path: |
+            conformance-shard-args.txt
             conformance-results.xml
             conformance-admission.json
             notifications-results.xml
@@ -271,16 +296,99 @@ jobs:
             notifications-logs/
           if-no-files-found: warn
 
+  conformance:
+    name: MOO conformance suite
+    needs: [tested, conformance-shard]
+    if: always() && needs.tested.outputs.hit != 'true'
+    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || (github.event_name == 'pull_request' && vars.PR_RUNNER_LABELS) || vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    steps:
+      - name: Checkout barn
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Download shard results
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: conformance-shard-*
+          path: shards
+
+      # One report for scripts/conformance_suite_alarm.py, which reads
+      # conformance-results.xml from the conformance-results artifact.
+      - name: Merge shard reports
+        run: python3 scripts/conformance_shards.py merge --out conformance-results.xml shards/conformance-shard-*/conformance-results.xml
+
+      - name: Upload conformance results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: conformance-results
+          path: |
+            conformance-results.xml
+            shards/
+          if-no-files-found: warn
+
+      - name: Checkout moo-conformance-tests
+        if: needs.conformance-shard.result == 'success'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          repository: MongooseMoo/moo-conformance-tests
+          ref: ${{ needs.tested.outputs.suite }}
+          path: moo-conformance-tests
+          submodules: true
+
+      - name: Set up uv
+        if: needs.conformance-shard.result == 'success'
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          enable-cache: true
+
+      # Collect the unsharded selection with the shards' own options (later
+      # --junitxml and --admission-evidence-output win, so nothing the shards
+      # wrote is overwritten) and require every collected test in exactly one
+      # shard, and the admission test in every shard.
+      - name: Check the shards ran the whole suite
+        if: needs.conformance-shard.result == 'success'
+        run: |
+          set -euo pipefail
+          bash scripts/run-packaged-conformance.sh "barn-ci-collect:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${GITHUB_SHA}" \
+            --collect-only -p no:cacheprovider \
+            --junitxml="${{ github.workspace }}/conformance-collected.xml" \
+            --admission-evidence-output="${{ github.workspace }}/conformance-collected-admission.json" \
+            > conformance-collected.txt
+          tail -n 1 conformance-collected.txt
+          reports=()
+          for dir in shards/conformance-shard-*; do
+            reports+=("${dir##*-}=$dir/conformance-results.xml")
+          done
+          python3 scripts/conformance_shards.py check --collected conformance-collected.txt "${reports[@]}"
+
+      - name: Every shard passed
+        if: always()
+        env:
+          RESULT: ${{ needs.conformance-shard.result }}
+        run: |
+          if [ "$RESULT" != success ]; then
+            echo "::error::conformance shards: $RESULT"
+            exit 1
+          fi
+
   # Every restart test in the conformance job restarts Barn as Barn, and Barn
   # reads its own checkpoint even when its import and export are wrong in the
   # same way. Here one engine writes the checkpoint and the other resumes from
-  # it, in both directions.
-  cross-engine:
-    name: Cross-engine checkpoint restart
+  # it, in both directions. Each of the script's four sessions runs as its own
+  # job; "Cross-engine checkpoint restart" below passes only when all four did.
+  cross-engine-session:
+    name: Cross-engine checkpoint restart (${{ matrix.session }})
     needs: tested
     if: needs.tested.outputs.hit != 'true'
     runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || (github.event_name == 'pull_request' && vars.PR_RUNNER_LABELS) || vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
-    timeout-minutes: 60
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        session: [barn-first-suite, barn-first-local, toast-first-suite, toast-first-local]
     steps:
       - name: Check /dev/null is a device
         run: |
@@ -331,7 +439,24 @@ jobs:
           enable-cache: true
 
       - name: Restart each engine on the other's checkpoint
-        run: bash scripts/cross-engine-checkpoint.sh bin/barn toaststunt/build/moo moo-conformance-tests
+        env:
+          SESSION: ${{ matrix.session }}
+        run: bash scripts/cross-engine-checkpoint.sh --session "$SESSION" bin/barn toaststunt/build/moo moo-conformance-tests
+
+  cross-engine:
+    name: Cross-engine checkpoint restart
+    needs: [tested, cross-engine-session]
+    if: always() && needs.tested.outputs.hit != 'true'
+    runs-on: ${{ fromJSON(vars.GATE_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    steps:
+      - name: Every session passed
+        env:
+          RESULT: ${{ needs.cross-engine-session.result }}
+        run: |
+          if [ "$RESULT" != success ]; then
+            echo "::error::cross-engine checkpoint sessions: $RESULT"
+            exit 1
+          fi
 
   record:
     name: Record pass
