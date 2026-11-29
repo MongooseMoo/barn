@@ -197,7 +197,7 @@ func TestTaskSnapshotsExcludeKilledSuspendedVMTask(t *testing.T) {
 	s := NewRuntime(store)
 	defer s.Stop()
 
-	ticks, seconds := backgroundTaskLimits(newTestRegistry())
+	ticks, seconds := backgroundTaskLimits(nil)
 	killed := NewTaskFull(
 		6200,
 		3,

@@ -28,7 +28,7 @@ func TestLostCommitRetryDoesNotReapplyWaifWrite(t *testing.T) {
 		}
 		return types.Ok(types.NewInt(0))
 	}
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	run := func(id int64, src string) *Task {
 		tk := NewTaskFull(id, 0, compileTestProgram(t, s.registry, src), ticks, seconds)
 		tk.Context.IsWizard = true
@@ -82,7 +82,7 @@ func TestConcurrentWaifIncrementsRetryWithoutDirtyReads(t *testing.T) {
 		}
 		return types.Ok(types.NewInt(0))
 	}
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	program := compileTestProgram(t, s.registry, `w = #0.holder; n = w.count; w.count = n + 1; waif_barrier(); return w.count;`)
 	tasks := []*Task{NewTaskFull(5301, 0, program, ticks, seconds), NewTaskFull(5302, 0, program, ticks, seconds)}
 	done := make(chan error, 2)
@@ -136,7 +136,7 @@ func TestWaifOnlyWritesPublishAtSuspendAndNestedEvalSharesView(t *testing.T) {
 	}
 	s := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, 1)
 	defer s.Stop()
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	program := compileTestProgram(t, s.registry, `w = #0.holder; w.count = 1; eval("#0.holder.count = #0.holder.count + 1;"); suspend(0); w.count = w.count + 1; return w.count;`)
 	tk := NewTaskFull(5401, 0, program, ticks, seconds)
 	tk.IntrinsicEval = true
@@ -182,7 +182,7 @@ func TestWaifConflictRetriesBeforeIrreversibleEffect(t *testing.T) {
 	descriptor.Effect = builtins.Irreversible
 	s := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, 1, testBuiltinSlot("waif_interfere", 0, 0, []int64{}, &interfere), descriptor)
 	defer s.Stop()
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	program := compileTestProgram(t, s.registry, `w = #0.holder; w.count = w.count + 1; waif_interfere(); waif_effect(); w.count = w.count + 1; return w.count;`)
 	tk := NewTaskFull(5501, 0, program, ticks, seconds)
 	tk.Context.IsWizard = true
@@ -214,7 +214,7 @@ func TestReadOnlyWaifCacheDoesNotKeepDroppedLocalAlive(t *testing.T) {
 			}
 			s := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, 1)
 			defer s.Stop()
-			ticks, seconds := foregroundTaskLimits(newTestRegistry())
+			ticks, seconds := foregroundTaskLimits(nil)
 			source := `w = #0:new(); n = w.n; w = 0; `
 			if suspend {
 				source += `suspend(0); `

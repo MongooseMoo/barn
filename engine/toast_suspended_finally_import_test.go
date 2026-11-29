@@ -214,7 +214,7 @@ func TestUncaughtErrorSuspendedInFinallyEndsUnreported(t *testing.T) {
 		"handle_uncaught_error": "#0.log = {@#0.log, args[2]};\nreturn 1;",
 	})
 	rt := newTestRuntimeWithBuiltins(t, store)
-	ticks, seconds := backgroundTaskLimits(rt.session)
+	ticks, seconds := backgroundTaskLimits(rt.store)
 	control := NewTaskFull(7101, 2, compileTestProgram(t, rt.registry, "try\nraise(E_PERM, \"control\");\nfinally\n#0.n = #0.n + 100;\nendtry"), ticks, seconds)
 	rt.populateContextDependencies(control.Context)
 	control.IsForked = true

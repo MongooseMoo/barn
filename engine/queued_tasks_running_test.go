@@ -52,7 +52,7 @@ func newBlockingRuntime(t *testing.T) *blockingRuntime {
 
 func (b *blockingRuntime) newTask(t *testing.T, id int64, owner types.ObjID, code string) *Task {
 	t.Helper()
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	tk := NewTaskFull(id, owner, compileTestProgram(t, b.s.registry, code), ticks, seconds)
 	tk.Context.IsWizard = true
 	b.s.taskManager.RegisterTask(tk)
@@ -278,7 +278,7 @@ func TestQueuedTasksOmitsCaller(t *testing.T) {
 	owner := types.ObjID(7904)
 	defer removeTasksForOwner(b.s, owner)
 
-	ticks, seconds := backgroundTaskLimits(newTestRegistry())
+	ticks, seconds := backgroundTaskLimits(nil)
 	caller := NewTaskFull(3331, owner, compileTestProgram(t, b.s.registry, `
 ids = {};
 for q in (queued_tasks())

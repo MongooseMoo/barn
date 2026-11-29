@@ -41,7 +41,7 @@ func assertTerminalCommitFailure(t *testing.T) {
 		return types.Ok(types.None)
 	}
 
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	running := NewTaskFull(94002, 0, compileTestProgram(t, s.registry, `
 force_terminal_commit();
 return 1;

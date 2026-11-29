@@ -62,10 +62,6 @@ type serverOptionsState struct {
 	maxListValueBytes  int
 	maxMapValueBytes   int
 	maxQueuedOutput    int64
-	fgTicks            int64
-	bgTicks            int64
-	fgSeconds          float64
-	bgSeconds          float64
 	maxStackDepth      int
 	maxCryptBcryptCost int
 	maxCryptSHARounds  int
@@ -87,10 +83,6 @@ func newSessionRuntime() *sessionRuntime {
 	s.serverOptions.maxListValueBytes = defaults.MaxListValueBytes
 	s.serverOptions.maxMapValueBytes = defaults.MaxMapValueBytes
 	s.serverOptions.maxQueuedOutput = defaults.MaxQueuedOutput
-	s.serverOptions.fgTicks = defaults.FgTicks
-	s.serverOptions.bgTicks = defaults.BgTicks
-	s.serverOptions.fgSeconds = defaults.FgSeconds
-	s.serverOptions.bgSeconds = defaults.BgSeconds
 	s.serverOptions.maxStackDepth = defaults.MaxStackDepth
 	s.serverOptions.maxCryptBcryptCost = defaults.MaxCryptBcryptCost
 	s.serverOptions.maxCryptSHARounds = defaults.MaxCryptSHARounds
