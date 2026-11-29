@@ -57,6 +57,8 @@ func (h *mooFileHandle) canWrite() bool {
 	return h.mode[0] == 'w' || h.mode[0] == 'a'
 }
 
+// ensureFilesRoot creates files/ for sqlite_open. The FileIO builtins never
+// create it, as Toast's do not.
 func ensureFilesRoot() error {
 	return os.MkdirAll("files", 0o755)
 }
@@ -322,10 +324,9 @@ func builtinFileOpen(ctx *Execution, args []types.Value) types.Result {
 	return types.Ok(types.NewInt(id))
 }
 
+// openInFilesRoot opens path below files/. Like Toast's fopen of
+// "files/<path>" it fails with ENOENT when files/ itself is missing.
 func openInFilesRoot(path string, flags int) (*os.File, error) {
-	if err := ensureFilesRoot(); err != nil {
-		return nil, err
-	}
 	root, err := os.OpenRoot("files")
 	if err != nil {
 		return nil, err
@@ -1135,8 +1136,13 @@ func builtinFileMkdir(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 	name := args[0].Str()
-	if err := ensureFilesRoot(); err != nil {
-		return fileRaiseErrno(err, name)
+	if path, ok := fileIOPath(name); ok && path == "." {
+		// mkdir("files/"): the one way the files directory is (re)created;
+		// nothing else creates it (src/fileio.cc:1336).
+		if err := os.Mkdir("files/", 0o777); err != nil {
+			return fileRaiseErrno(err, name)
+		}
+		return types.Ok(types.NewInt(0))
 	}
 	return withFilesRoot(name, name, func(root *os.Root, path string) error {
 		return root.Mkdir(path, 0o777)

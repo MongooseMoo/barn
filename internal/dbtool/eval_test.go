@@ -49,6 +49,10 @@ func runEval(t *testing.T, store *dbstore.Store, input string) (string, string, 
 
 func TestEvalSessionCloseReleasesBuiltinHandles(t *testing.T) {
 	t.Chdir(t.TempDir())
+	// file_open needs files/; the server does not create it.
+	if err := os.Mkdir("files", 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for _, test := range []struct {
 		name, source, inspect string
 	}{

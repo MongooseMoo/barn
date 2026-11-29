@@ -46,8 +46,10 @@ func TestFileListPreservesNativeDirectoryNames(t *testing.T) {
 // (src/fileio.cc:1336), so the process umask decides the permissions.
 func TestFileMkdirUsesModeLimitedByUmask(t *testing.T) {
 	t.Chdir(t.TempDir())
-	if err := os.Mkdir("legacy", 0o777); err != nil {
-		t.Fatal(err)
+	for _, dir := range []string{"legacy", "files"} {
+		if err := os.Mkdir(dir, 0o777); err != nil {
+			t.Fatal(err)
+		}
 	}
 	ctx := newTestExecution()
 	ctx.IsWizard = true
