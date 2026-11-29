@@ -46,7 +46,7 @@ func TestRecycleFinishAbortStopsAttemptAfterSuspendedHook(t *testing.T) {
 				testBuiltinSlot("interfere", 0, 0, []int64{}, &interfere),
 				testBuiltinSlot("probe", 0, 0, []int64{}, &probe))
 			defer s.Stop()
-			ticks, seconds := foregroundTaskLimits(newTestRegistry())
+			ticks, seconds := foregroundTaskLimits(nil)
 			program := compileTestProgram(t, s.registry,
 				`o = create(#0, 1); try recycle(o); except (ANY) probe(); endtry probe(); return valid(o);`)
 			tk := NewTaskFull(5701, 0, program, ticks, seconds)

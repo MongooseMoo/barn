@@ -72,6 +72,15 @@ func (vm *VM) FetchByte() byte {
 	return b
 }
 
+// fetchLocal reads a local slot operand: a byte, or a uint16 while executing
+// an instruction behind an OP_WIDE_LOCALS prefix.
+func (vm *VM) fetchLocal() int {
+	if vm.wideLocals {
+		return int(vm.ReadShort())
+	}
+	return int(vm.FetchByte())
+}
+
 // ReadShort reads a 2-byte short from the current instruction stream
 func (vm *VM) ReadShort() uint16 {
 	frame := vm.CurrentFrame()

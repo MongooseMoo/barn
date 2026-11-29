@@ -54,7 +54,7 @@ func BenchmarkThreadedContinuations(b *testing.B) {
 				for b.Loop() {
 					cohort := make([]*Task, players)
 					for i := range cohort {
-						ticks, seconds := foregroundTaskLimits(rt.session)
+						ticks, seconds := foregroundTaskLimits(rt.store)
 						queued := NewTaskFull(rt.newTaskID(), types.ObjID(i+1), program, ticks, seconds)
 						queued.Context.IsWizard = true
 						queued.Done = make(chan struct{})

@@ -78,7 +78,7 @@ func (vm *VM) executeIndexSet() error {
 	// Bytecode: OP_INDEX_SET <varIdx:byte>
 	// Stack: [... value_copy index] (value_copy and index on top)
 	// After: modifies collection in locals[varIdx], pops index and value_copy
-	varIdx := vm.FetchByte()
+	varIdx := vm.fetchLocal()
 	index := vm.Pop()
 	value := vm.Pop()
 
@@ -89,7 +89,7 @@ func (vm *VM) executeIndexSet() error {
 			return err
 		}
 		vm.CurrentFrame().DiscardReturn = true
-		vm.CurrentFrame().ReturnLocal = int(varIdx) + 1
+		vm.CurrentFrame().ReturnLocal = varIdx + 1
 		return nil
 	}
 
@@ -141,7 +141,7 @@ func (vm *VM) executeRangeSet() error {
 	// Bytecode: OP_RANGE_SET <varIdx:byte>
 	// Stack: [... value_copy start end] (end on top)
 	// After: modifies collection in locals[varIdx], pops end, start, and value_copy
-	varIdx := vm.FetchByte()
+	varIdx := vm.fetchLocal()
 	end := vm.Pop()
 	start := vm.Pop()
 	value := vm.Pop()

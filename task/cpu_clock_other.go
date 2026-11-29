@@ -7,6 +7,9 @@ import "time"
 // As in Toast on platforms without virtual timers, use elapsed time.
 const threadCPUTime = false
 
+// cpuTick is zero: there is no kernel CPU itimer to add a tick.
+var cpuTick time.Duration
+
 type threadCPUClock struct{ start time.Time }
 
 func openThreadCPUClock() (threadCPUClock, error) {

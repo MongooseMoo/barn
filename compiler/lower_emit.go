@@ -9,14 +9,29 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-// emit adds an opcode to the bytecode
+// emit adds an opcode to the bytecode. In a wide-locals program an opcode
+// with local operands gets the OP_WIDE_LOCALS prefix, and its locals must be
+// written with emitLocal.
 func (c *lowerer) emit(op bytecode.OpCode) int {
 	pos := len(c.program.Code)
 	if c.importLayout != nil {
 		c.importLayout.emit(c, pos)
 	}
+	if c.wideLocals && bytecode.WideLocalsInner(op) {
+		c.program.Code = append(c.program.Code, byte(bytecode.OP_WIDE_LOCALS))
+	}
 	c.program.Code = append(c.program.Code, byte(op))
 	return pos
+}
+
+// emitLocal writes a local slot operand: one byte, or a uint16 in a
+// wide-locals program.
+func (c *lowerer) emitLocal(idx int) {
+	if c.wideLocals {
+		c.emitShort(uint16(idx))
+		return
+	}
+	c.emitByte(byte(idx))
 }
 
 // emitTicks prefixes the next instruction with an explicit tick charge,
@@ -33,7 +48,7 @@ func (c *lowerer) emitTicks(ticks byte) {
 // a larger opcode such as OP_FOR_RANGE), not a MOO assignment's OP_PUT.
 func (c *lowerer) emitStoreLocal(idx int) {
 	c.emit(bytecode.OP_SET_LOCAL)
-	c.emitByte(byte(idx))
+	c.emitLocal(idx)
 }
 
 // emitByte adds a byte to the bytecode

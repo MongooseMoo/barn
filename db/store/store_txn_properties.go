@@ -56,12 +56,13 @@ type propertyRename struct {
 // Only objects that carry a define are walked. A define missing from the view's
 // order (renumber replaced the view with the live image) follows the others.
 func (tx *StoreTxn) propertyDefinesByObject() map[types.ObjID][]propertyDefine {
-	if len(tx.propertyDefines) == 0 {
+	if tx.staged == nil || len(tx.staged.propertyDefines) == 0 {
 		return nil
 	}
+	defines := tx.staged.propertyDefines
 	grouped := make(map[types.ObjID][]propertyDefine)
 	ordered := 0
-	for key := range tx.propertyDefines {
+	for key := range defines {
 		if _, seen := grouped[key.objID]; seen {
 			continue
 		}
@@ -74,15 +75,15 @@ func (tx *StoreTxn) propertyDefinesByObject() map[types.ObjID][]propertyDefine {
 				if slices.ContainsFunc(grouped[key.objID], func(d propertyDefine) bool { return propertyNameKey(d.name) == lower }) {
 					continue
 				}
-				if def, ok := tx.propertyDefines[propertyWriteKey{objID: key.objID, name: lower}]; ok {
+				if def, ok := defines[propertyWriteKey{objID: key.objID, name: lower}]; ok {
 					grouped[key.objID] = append(grouped[key.objID], def)
 					ordered++
 				}
 			}
 		}
 	}
-	if ordered < len(tx.propertyDefines) {
-		for key, def := range tx.propertyDefines {
+	if ordered < len(defines) {
+		for key, def := range defines {
 			if !slices.ContainsFunc(grouped[key.objID], func(d propertyDefine) bool { return propertyNameKey(d.name) == key.name }) {
 				grouped[key.objID] = append(grouped[key.objID], def)
 			}
@@ -96,38 +97,56 @@ func (tx *StoreTxn) propertyDefinesByObject() map[types.ObjID][]propertyDefine {
 // the write creates a new override slot). The first staging of a key remembers
 // before as the write's orig; if the staged value is Identical to a non-clear
 // orig the net effect of the txn on that slot is nil and the write is dropped.
-func (tx *StoreTxn) stagePropertyValue(objID types.ObjID, name string, prop Property, value types.Value, before Property, hasBefore bool) {
+func (tx *StoreTxn) stagePropertyValueKey(objID types.ObjID, name, canonicalKey string, prop Property, value types.Value, before Property, hasBefore bool) *propertyWrite {
 	prop.value = value
 	prop.clear = false
-	key := propertyWriteKey{objID: objID, name: propertyNameKey(name)}
-	delete(tx.propertyDeletes, key)
-	if _, stagedDefine := tx.propertyDefines[key]; stagedDefine {
-		lazySet(&tx.propertyDefines, key, propertyDefine{name: name, prop: prop})
-		return
+	key := propertyWriteKey{objID: objID, name: canonicalKey}
+	if st := tx.staged; st != nil {
+		if len(st.propertyDeletes) > 0 {
+			delete(st.propertyDeletes, key)
+		}
+		if _, stagedDefine := st.propertyDefines[key]; stagedDefine {
+			lazySet(&st.propertyDefines, key, propertyDefine{name: name, prop: prop})
+			return nil
+		}
 	}
-	orig, hasOrig := before, hasBefore
-	if existing, staged := tx.propertyWrites[key]; staged {
-		orig, hasOrig = existing.orig, existing.hasOrig
+	if existing := tx.propertyWrites[key]; existing != nil {
+		if existing.hasOrig && !existing.orig.clear && existing.orig.value.Identical(value) {
+			// Net no-op for this slot: the read mark recorded by the caller keeps
+			// the dependency on orig; nothing to publish.
+			delete(tx.propertyWrites, key)
+			tx.clearLastPropWrite()
+			if tx.store != nil {
+				tx.store.propertyWriteElisions.Add(1)
+			}
+			return nil
+		}
+		existing.name = name
+		existing.value = value
+		existing.prop = prop
+		if tx.diag != nil {
+			tx.diag.noteWrite(key)
+		}
+		return existing
 	}
-	if hasOrig && !orig.clear && orig.value.Identical(value) {
-		// Net no-op for this slot: the read mark recorded by the caller keeps
-		// the dependency on orig; nothing to publish.
-		delete(tx.propertyWrites, key)
+	if hasBefore && !before.clear && before.value.Identical(value) {
 		if tx.store != nil {
 			tx.store.propertyWriteElisions.Add(1)
 		}
-		return
+		return nil
 	}
-	lazySet(&tx.propertyWrites, key, propertyWrite{
+	pw := &propertyWrite{
 		name:    name,
 		value:   value,
 		prop:    prop,
-		orig:    orig,
-		hasOrig: hasOrig,
-	})
+		orig:    before,
+		hasOrig: hasBefore,
+	}
+	lazySet(&tx.propertyWrites, key, pw)
 	if tx.diag != nil {
 		tx.diag.noteWrite(key)
 	}
+	return pw
 }
 
 func (tx *StoreTxn) FindProperty(objID types.ObjID, name string) (PropertyView, types.ErrorCode) {
@@ -222,13 +241,15 @@ func (tx *StoreTxn) findPropertyFrom(objID types.ObjID, root *Object, name strin
 // when not nil, is the transaction's view of objID, used instead of fetching
 // it again. key is the canonical (propertyNameKey) name.
 func (tx *StoreTxn) walkProperty(objID types.ObjID, root *Object, key string) (Property, string, types.ErrorCode, []propWalkStep) {
-	sc := &tx.propWalk
-	switch {
-	case tx.direct:
+	var sc *propScratch
+	if tx.direct {
 		sc = directPropScratch.Get().(*propScratch)
 		defer directPropScratch.Put(sc)
-	case sc.inUse:
-		sc = &propScratch{}
+	} else {
+		sc = &tx.walkScratch().prop
+		if sc.inUse {
+			sc = &propScratch{}
+		}
 	}
 	sc.inUse = true
 	sc.visited.reset()
@@ -417,6 +438,7 @@ func (tx *StoreTxn) SetPropertyValue(objID types.ObjID, name string, value types
 	if tx.direct {
 		return tx.store.writeNow(func(w *StoreTxn) types.ErrorCode { return w.SetPropertyValue(objID, name, value) })
 	}
+	tx.clearLastPropWrite()
 	obj := tx.object(objID)
 	if !validLiveObject(obj) {
 		return types.E_INVIND
@@ -427,7 +449,7 @@ func (tx *StoreTxn) SetPropertyValue(objID types.ObjID, name string, value types
 		tx.store.MarkFinalizersEscaped(value)
 	}
 	if actualName, prop, ok := obj.properties.find(name); ok {
-		tx.markPropertyRead(objID, actualName, prop)
+		tx.markPropertyReadKey(objID, actualName, prop)
 		tx.writeLocalSlot(objID, obj, actualName, prop, value)
 		return types.E_NONE
 	}
@@ -446,14 +468,16 @@ func (tx *StoreTxn) SetPropertyValue(objID types.ObjID, name string, value types
 		version: inherited.version,
 	}
 	obj.properties.put(inheritedName, override)
-	tx.stagePropertyValue(objID, inheritedName, override, value, Property{}, false)
+	tx.stagePropertyValueKey(objID, inheritedName, inheritedName, override, value, Property{}, false)
 	return types.E_NONE
 }
 
 // writeLocalSlot stages value into prop, the slot obj (tx's view of objID)
 // holds under the canonical key actualName, whose read the caller has marked.
 // The slot is found once: a private copy of obj made here holds the same slot.
-func (tx *StoreTxn) writeLocalSlot(objID types.ObjID, obj *Object, actualName string, prop Property, value types.Value) {
+// It returns the owned object view, the staged *propertyWrite (nil when elided
+// or staged as a define), and the slot coordinates within obj.properties.
+func (tx *StoreTxn) writeLocalSlot(objID types.ObjID, obj *Object, actualName string, prop Property, value types.Value) (*Object, *propertyWrite, int32, int) {
 	if !prop.clear && prop.value.Identical(value) {
 		// Same-value elision. The slot already holds this exact value and is
 		// not clear, so the write changes nothing MOO code can observe (value,
@@ -468,7 +492,7 @@ func (tx *StoreTxn) writeLocalSlot(objID types.ObjID, obj *Object, actualName st
 		if tx.store != nil {
 			tx.store.propertyWriteElisions.Add(1)
 		}
-		return
+		return obj, nil, 0, -1
 	}
 	obj = tx.mutableFacetsOf(objID, obj, facetProperties)
 	before := prop
@@ -476,8 +500,64 @@ func (tx *StoreTxn) writeLocalSlot(objID types.ObjID, obj *Object, actualName st
 	prop.value = value
 	// Properties are stored by value: write the mutated copy back so reads
 	// within this txn (e.g. VisitPropertyValues) see the staged change.
-	obj.properties.put(actualName, prop)
-	tx.stagePropertyValue(objID, actualName, prop, value, before, true)
+	baseIdx, setIdx := obj.properties.putLoc(actualName, prop)
+	pw := tx.stagePropertyValueKey(objID, actualName, actualName, prop, value, before, true)
+	return obj, pw, baseIdx, setIdx
+}
+
+func (tx *StoreTxn) recordLastPropWrite(objID types.ObjID, queryName, canonicalKey string, obj *Object, pw *propertyWrite, baseIdx int32, setIdx int) {
+	if pw == nil || tx.live() || tx.diag != nil || tx.trackNewReads {
+		return
+	}
+	if tx.mapKeys[propertyReadKey{objID: objID, name: canonicalKey}] != nil {
+		return
+	}
+	if tx.staged != nil && len(tx.staged.propertyRenames) > 0 {
+		return
+	}
+	if tx.lastPropWrite == nil {
+		tx.lastPropWrite = &lastPropWriteCache{}
+	}
+	*tx.lastPropWrite = lastPropWriteCache{
+		objID:     objID,
+		queryName: queryName,
+		key:       canonicalKey,
+		obj:       obj,
+		pw:        pw,
+		baseIdx:   baseIdx,
+		setIdx:    setIdx,
+	}
+}
+
+func (tx *StoreTxn) writeLocalPropertyFast(lp *lastPropWriteCache, value types.Value) types.Value {
+	pw := lp.pw
+	prev := pw.prop.value
+	if lp.obj.anonymous {
+		// As SetPropertyValue: a value written into an anonymous object escapes.
+		tx.store.MarkFinalizersEscaped(value)
+	}
+	if !pw.prop.clear && prev.Identical(value) {
+		if tx.store != nil {
+			tx.store.propertyWriteElisions.Add(1)
+		}
+		return prev
+	}
+	if pw.hasOrig && !pw.orig.clear && pw.orig.value.Identical(value) {
+		pw.prop.clear = false
+		pw.prop.value = value
+		lp.obj.properties.updateAt(lp.key, lp.baseIdx, lp.setIdx, pw.prop)
+		delete(tx.propertyWrites, propertyWriteKey{objID: lp.objID, name: lp.key})
+		lp.pw = nil
+		if tx.store != nil {
+			tx.store.propertyWriteElisions.Add(1)
+		}
+		return prev
+	}
+	pw.value = value
+	pw.prop.clear = false
+	pw.prop.value = value
+	lp.obj.properties.updateAt(lp.key, lp.baseIdx, lp.setIdx, pw.prop)
+	return prev
 }
 
 // LocalWriteOutcome says how far WriteLocalProperty got.
@@ -528,6 +608,12 @@ func (tx *StoreTxn) WriteLocalProperty(objID types.ObjID, name string, value typ
 		}
 		return view.Value, LocalWriteDone, types.E_NONE, nil
 	}
+	if lp := tx.lastPropWrite; lp != nil && lp.pw != nil && lp.objID == objID && lp.queryName == name && tx.diag == nil && !tx.trackNewReads {
+		if err := check(lp.pw.prop.View(lp.key)); err != nil {
+			return types.None, LocalWriteRefused, types.E_NONE, err
+		}
+		return tx.writeLocalPropertyFast(lp, value), LocalWriteDone, types.E_NONE, nil
+	}
 	obj, ec := tx.existingObject(objID)
 	if ec != types.E_NONE {
 		return types.None, LocalWriteNoObject, ec, nil
@@ -537,7 +623,7 @@ func (tx *StoreTxn) WriteLocalProperty(objID types.ObjID, name string, value typ
 		tx.markPropertyScan(objID, obj)
 		return types.None, LocalWriteNotLocal, types.E_NONE, nil
 	}
-	tx.markPropertyRead(objID, actualName, prop)
+	tx.markPropertyReadKey(objID, actualName, prop)
 	if err := check(prop.View(actualName)); err != nil {
 		return types.None, LocalWriteRefused, types.E_NONE, err
 	}
@@ -545,7 +631,8 @@ func (tx *StoreTxn) WriteLocalProperty(objID types.ObjID, name string, value typ
 		// As SetPropertyValue: a value written into an anonymous object escapes.
 		tx.store.MarkFinalizersEscaped(value)
 	}
-	tx.writeLocalSlot(objID, obj, actualName, prop, value)
+	obj, pw, baseIdx, setIdx := tx.writeLocalSlot(objID, obj, actualName, prop, value)
+	tx.recordLastPropWrite(objID, name, actualName, obj, pw, baseIdx, setIdx)
 	return prop.value, LocalWriteDone, types.E_NONE, nil
 }
 
@@ -553,12 +640,13 @@ func (tx *StoreTxn) SetPropertyInfo(objID types.ObjID, name string, owner *types
 	if tx.direct {
 		return tx.store.writeNow(func(w *StoreTxn) types.ErrorCode { return w.SetPropertyInfo(objID, name, owner, perms) })
 	}
+	tx.clearLastPropWrite()
 	obj := tx.mutableFacets(objID, facetProperties)
 	if !validLiveObject(obj) {
 		return types.E_INVIND
 	}
 	if actualName, prop, ok := obj.properties.find(name); ok {
-		tx.markPropertyRead(objID, actualName, prop)
+		tx.markPropertyReadKey(objID, actualName, prop)
 		if owner != nil {
 			prop.owner = *owner
 		}
@@ -568,13 +656,15 @@ func (tx *StoreTxn) SetPropertyInfo(objID types.ObjID, name string, owner *types
 		// Properties are stored by value: write the mutated copy back so reads
 		// within this txn see the staged owner/perms change.
 		obj.properties.put(actualName, prop)
-		key := propertyWriteKey{objID: objID, name: propertyNameKey(actualName)}
-		delete(tx.propertyDeletes, key)
-		if _, stagedDefine := tx.propertyDefines[key]; stagedDefine {
-			lazySet(&tx.propertyDefines, key, propertyDefine{name: actualName, prop: prop})
-			return types.E_NONE
+		key := propertyWriteKey{objID: objID, name: actualName}
+		if st := tx.staged; st != nil {
+			delete(st.propertyDeletes, key)
+			if _, stagedDefine := st.propertyDefines[key]; stagedDefine {
+				lazySet(&st.propertyDefines, key, propertyDefine{name: actualName, prop: prop})
+				return types.E_NONE
+			}
 		}
-		lazySet(&tx.propertyWrites, key, propertyWrite{
+		lazySet(&tx.propertyWrites, key, &propertyWrite{
 			name:  actualName,
 			value: prop.value,
 			prop:  prop,
@@ -589,6 +679,7 @@ func (tx *StoreTxn) DefineProperty(objID types.ObjID, name string, prop Property
 	if tx.direct {
 		return tx.store.writeNow(func(w *StoreTxn) types.ErrorCode { return w.DefineProperty(objID, name, prop) })
 	}
+	tx.clearLastPropWrite()
 	obj := tx.mutableFacets(objID, facetProperties|facetPropOrder)
 	if !validLiveObject(obj) {
 		return types.E_INVIND
@@ -597,7 +688,7 @@ func (tx *StoreTxn) DefineProperty(objID types.ObjID, name string, prop Property
 		tx.store.MarkFinalizersEscaped(prop.value)
 	}
 	if existingName, existing, ok := obj.properties.find(name); ok {
-		tx.markPropertyRead(objID, existingName, existing)
+		tx.markPropertyReadKey(objID, existingName, existing)
 		return types.E_INVARG
 	}
 	tx.markPropertyScan(objID, obj)
@@ -608,10 +699,12 @@ func (tx *StoreTxn) DefineProperty(objID types.ObjID, name string, prop Property
 		prop.owner = obj.owner
 	}
 
-	key := propertyWriteKey{objID: objID, name: propertyNameKey(name)}
-	delete(tx.propertyDeletes, key)
-	lazySet(&tx.propertyDefines, key, propertyDefine{name: name, prop: prop})
-	obj.properties.put(propertyNameKey(name), prop)
+	canonical := propertyNameKey(name)
+	key := propertyWriteKey{objID: objID, name: canonical}
+	st := tx.ensureStage()
+	delete(st.propertyDeletes, key)
+	lazySet(&st.propertyDefines, key, propertyDefine{name: name, prop: prop})
+	obj.properties.put(canonical, prop)
 
 	pos := obj.propDefsCount
 	if pos > len(obj.propOrder) {
@@ -636,6 +729,7 @@ func (tx *StoreTxn) RenameProperty(objID types.ObjID, from, to string) types.Err
 	if tx.direct {
 		return tx.store.writeNow(func(w *StoreTxn) types.ErrorCode { return w.RenameProperty(objID, from, to) })
 	}
+	tx.clearLastPropWrite()
 	// Keyed map dependencies and writes are kept by slot name; they become
 	// whole before the slot changes its name.
 	tx.degradeMapKeysVia(DegradeRename)
@@ -648,34 +742,35 @@ func (tx *StoreTxn) RenameProperty(objID types.ObjID, from, to string) types.Err
 		tx.markPropertyScan(objID, obj)
 		return types.E_PROPNF
 	}
-	tx.markPropertyRead(objID, actualName, prop)
+	tx.markPropertyReadKey(objID, actualName, prop)
 	if !prop.defined {
 		return types.E_PROPNF
 	}
-	oldKey := propertyWriteKey{objID: objID, name: propertyNameKey(actualName)}
+	oldKey := propertyWriteKey{objID: objID, name: actualName}
 	newKey := propertyWriteKey{objID: objID, name: propertyNameKey(to)}
 	if newKey != oldKey {
 		if existingName, existing, ok := obj.properties.find(to); ok {
-			tx.markPropertyRead(objID, existingName, existing)
+			tx.markPropertyReadKey(objID, existingName, existing)
 			return types.E_INVARG
 		}
 		tx.markPropertyScan(objID, obj)
 	}
 	renameSlots(obj, []propertyRename{{from: actualName, to: to}}, false, 0)
 
-	if def, staged := tx.propertyDefines[oldKey]; staged {
+	st := tx.ensureStage()
+	if def, staged := st.propertyDefines[oldKey]; staged {
 		// A property this txn defined is published under its new name.
-		delete(tx.propertyDefines, oldKey)
+		delete(st.propertyDefines, oldKey)
 		def.name = to
-		lazySet(&tx.propertyDefines, newKey, def)
+		lazySet(&st.propertyDefines, newKey, def)
 	} else {
 		published := actualName
-		if earlier, renamed := tx.propertyRenames[oldKey]; renamed {
-			delete(tx.propertyRenames, oldKey)
+		if earlier, renamed := st.propertyRenames[oldKey]; renamed {
+			delete(st.propertyRenames, oldKey)
 			published = earlier.from
 		}
-		lazySet(&tx.propertyRenames, newKey, propertyRename{from: published, to: to})
-		if write, staged := tx.propertyWrites[oldKey]; staged {
+		lazySet(&st.propertyRenames, newKey, propertyRename{from: published, to: to})
+		if write := tx.propertyWrites[oldKey]; write != nil {
 			delete(tx.propertyWrites, oldKey)
 			write.name = to
 			lazySet(&tx.propertyWrites, newKey, write)
@@ -689,11 +784,11 @@ func (tx *StoreTxn) RenameProperty(objID types.ObjID, from, to string) types.Err
 
 // renamesOf returns the renames staged on id.
 func (tx *StoreTxn) renamesOf(id types.ObjID) []propertyRename {
-	if len(tx.propertyRenames) == 0 {
+	if tx.staged == nil || len(tx.staged.propertyRenames) == 0 {
 		return nil
 	}
 	var renames []propertyRename
-	for key, rename := range tx.propertyRenames {
+	for key, rename := range tx.staged.propertyRenames {
 		if key.objID == id {
 			renames = append(renames, rename)
 		}
@@ -704,7 +799,10 @@ func (tx *StoreTxn) renamesOf(id types.ObjID) []propertyRename {
 // renamedAway reports whether a staged rename moves the published slot key
 // names to another name.
 func (tx *StoreTxn) renamedAway(key propertyWriteKey) bool {
-	for newKey, rename := range tx.propertyRenames {
+	if tx.staged == nil {
+		return false
+	}
+	for newKey, rename := range tx.staged.propertyRenames {
 		if newKey.objID == key.objID && newKey.name != key.name && propertyNameKey(rename.from) == key.name {
 			return true
 		}
@@ -716,6 +814,7 @@ func (tx *StoreTxn) ClearPropertyOverride(objID types.ObjID, name string) types.
 	if tx.direct {
 		return tx.store.writeNow(func(w *StoreTxn) types.ErrorCode { return w.ClearPropertyOverride(objID, name) })
 	}
+	tx.clearLastPropWrite()
 	obj := tx.mutableFacets(objID, facetProperties)
 	if !validLiveObject(obj) {
 		return types.E_INVIND
@@ -725,7 +824,7 @@ func (tx *StoreTxn) ClearPropertyOverride(objID types.ObjID, name string) types.
 		tx.markPropertyScan(objID, obj)
 		return types.E_NONE
 	}
-	tx.markPropertyRead(objID, actualName, prop)
+	tx.markPropertyReadKey(objID, actualName, prop)
 	if prop.defined {
 		return types.E_INVARG
 	}
@@ -734,8 +833,10 @@ func (tx *StoreTxn) ClearPropertyOverride(objID types.ObjID, name string) types.
 	prop.value = types.None
 	prop.clear = true
 	obj.properties.put(actualName, prop)
-	key := propertyWriteKey{objID: objID, name: propertyNameKey(actualName)}
-	delete(tx.propertyDeletes, key)
-	lazySet(&tx.propertyWrites, key, propertyWrite{name: actualName, value: prop.value, prop: prop})
+	key := propertyWriteKey{objID: objID, name: actualName}
+	if tx.staged != nil {
+		delete(tx.staged.propertyDeletes, key)
+	}
+	lazySet(&tx.propertyWrites, key, &propertyWrite{name: actualName, value: prop.value, prop: prop})
 	return types.E_NONE
 }

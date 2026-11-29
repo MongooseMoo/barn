@@ -118,6 +118,105 @@ def check_isolation_cases(args, cases):
     return results, errors
 
 
+def replay_drop_append(args):
+    # Preserve and replay the real CI input that deadlocked Elle 0.2.7.
+    case = args.output / "checkpoint-drop-append"
+    case.mkdir()
+    history = case / "list-append.edn"
+    fixture = Path(__file__).resolve().parent / "fixtures/elle/checkpoint-drop-append.edn"
+    history.write_bytes(fixture.read_bytes())
+    record, failures = check_history(args.java, args.jar, history, case, {
+        "case": case.name, "seed": None, "model": "list-append",
+        "fault": "checkpoint-drop-append", "go_command": None})
+    return [record], failures
+
+
+def check_lifecycle(args, fault):
+    # Serializable histories do not establish scheduler order. Require the real
+    # fork/handler/parent assertion separately, with its historical defect.
+    label = "lifecycle-" + (fault or "healthy")
+    env = os.environ.copy()
+    env.update(BARN_ELLE_FAULT=fault, GOMAXPROCS="4",
+               BARN_LEAK_OUTPUT=str(args.output / (label + "-memory")))
+    command = ["go", "test", "-tags", "elle", "./engine", "-run",
+               "^TestUncaughtHandlerBeforeYieldedParent$", "-count=1", "-v", "-timeout=1m"]
+    code, output = run(command, args.output / f"{label}-go.log", env)
+    errors = [f"{label}: {finding}" for finding in test_process_findings(args.output / (label + "-memory"))]
+    record = {"case": label, "fault": fault, "go_command": command, "exit_code": code}
+    try:
+        record["verdict"] = lifecycle_verdict(code, output, fault)
+        print(f"{label}: {record['verdict']}", flush=True)
+    except ValueError as error:
+        errors.append(f"{label}: {error}; actual exit={code}")
+    return [record], errors
+
+
+HELD_COMMAND = ["go", "test", "-tags", "elle", "./engine", "-run", "^TestElleHeldHistories$",
+                "-count=1", "-v", "-timeout=1m"]
+
+
+def check_held(args):
+    results, errors = [], []
+    held = args.output / "held"
+    env = dict(os.environ, BARN_ELLE_OUTPUT=str(held), BARN_ELLE_FAULT="", GOMAXPROCS="4")
+    code, _ = run(HELD_COMMAND, args.output / "held-go.log", env)
+    if code:
+        errors.append(f"held scenarios: Go workload exited {code}")
+    for name in ("history-prune", "room-membership", "mixed-contention"):
+        case = args.output / name
+        case.mkdir()
+        record, failures = check_history(args.java, args.jar, held / f"{name}.edn", case, {
+            "case": name, "model": "list-append", "fault": "", "go_command": HELD_COMMAND})
+        results.append(record)
+        errors.extend(failures)
+    return results, errors
+
+
+def check_hot_map_carry_after_prune(args):
+    errors = []
+    case = args.output / "fault-hot-map-carry-after-prune"
+    case.mkdir()
+    command = [*HELD_COMMAND[:6], "^TestElleHeldHistories$/^history-prune$", *HELD_COMMAND[7:]]
+    env = dict(os.environ, BARN_ELLE_OUTPUT=str(case), BARN_ELLE_FAULT="hot-map-carry", GOMAXPROCS="4")
+    code, _ = run(command, case / "go.log", env)
+    if code:
+        errors.append(f"{case.name}: Go workload exited {code}")
+    record, failures = check_history(args.java, args.jar, case / "history-prune.edn", case, {
+        "case": case.name, "model": "list-append", "fault": "hot-map-carry", "go_command": command})
+    return [record], errors + failures
+
+
+def check_fault(fault):
+    return lambda args: check_isolation_cases(args, [(f"fault-{fault}", args.seeds[0], fault)])
+
+
+# Every independent case of a default run, in run order, under the label
+# --cases accepts. "seeds" is the healthy history of every --seeds seed; each
+# fault case runs the same workload with the first seed under one
+# BARN_ELLE_FAULT. The synchronized waves and the held write-skew pair make
+# every negative control independent of lucky timing.
+CASE_RUNNERS = {
+    "checkpoint-drop-append": replay_drop_append,
+    "lifecycle-healthy": lambda args: check_lifecycle(args, ""),
+    "lifecycle-finished-task-index": lambda args: check_lifecycle(args, "finished-task-index"),
+    "held": check_held,
+    "fault-hot-map-carry-after-prune": check_hot_map_carry_after_prune,
+    "seeds": lambda args: check_isolation_cases(args, [(f"seed-{seed}", seed, "") for seed in args.seeds]),
+    **{f"fault-{fault}": check_fault(fault) for fault in FAULTS},
+}
+CASES = list(CASE_RUNNERS)
+
+
+def select_cases(labels):
+    """Return the requested case labels in run order; None selects every case."""
+    if labels is None:
+        return list(CASES)
+    unknown = sorted(set(labels) - set(CASES))
+    if not labels or unknown or len(set(labels)) != len(labels):
+        raise ValueError(f"--cases needs distinct labels from: {' '.join(CASES)}; got {labels}")
+    return [label for label in CASES if label in labels]
+
+
 def write_results(output, results, errors):
     (output / "results.json").write_text(json.dumps(
         {"results": results, "errors": errors}, indent=2) + "\n", encoding="utf-8")
@@ -137,6 +236,9 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--replay", type=Path, help="check a saved EDN history without running Barn")
     mode.add_argument("--fault", choices=FAULTS, help="run just this negative control with the first seed")
+    mode.add_argument("--cases", nargs="+", metavar="LABEL",
+                      help="run only these independent cases (default: all, in run order): "
+                           + " ".join(CASES))
     parser.add_argument("--model", choices=("list-append", "rw-register"), default="list-append",
                         help="checker model for --replay")
     parser.add_argument("--expect-rejection", action="store_true", help="require a witness for --replay")
@@ -145,8 +247,11 @@ def main():
         parser.error("--jar must name the built pinned elle-cli jar")
     args.output = args.output.resolve()
     args.jar = args.jar.resolve()
+    try:
+        selected = select_cases(args.cases)
+    except ValueError as error:
+        parser.error(str(error))
     args.output.mkdir(parents=True, exist_ok=False)
-    results, errors = [], []
     if args.replay is not None:
         record, failures = check_history(args.java, args.jar, args.replay.resolve(), args.output, {
             "case": "replay", "model": args.model, "fault": "replay" if args.expect_rejection else ""})
@@ -154,66 +259,12 @@ def main():
     if args.fault:
         records, failures = check_isolation_cases(args, [(f"fault-{args.fault}", args.seeds[0], args.fault)])
         return write_results(args.output, records, failures)
-    # Preserve and replay the real CI input that deadlocked Elle 0.2.7.
-    case = args.output / "checkpoint-drop-append"
-    case.mkdir()
-    history = case / "list-append.edn"
-    fixture = Path(__file__).resolve().parent / "fixtures/elle/checkpoint-drop-append.edn"
-    history.write_bytes(fixture.read_bytes())
-    record, failures = check_history(args.java, args.jar, history, case, {
-        "case": case.name, "seed": None, "model": "list-append",
-        "fault": "checkpoint-drop-append", "go_command": None})
-    results.append(record)
-    errors.extend(failures)
-    # Serializable histories do not establish scheduler order. Require the real
-    # fork/handler/parent assertion separately, with its historical defect.
-    for fault in ("", "finished-task-index"):
-        label = "lifecycle-" + (fault or "healthy")
-        env = os.environ.copy()
-        env.update(BARN_ELLE_FAULT=fault, GOMAXPROCS="4",
-                   BARN_LEAK_OUTPUT=str(args.output / (label + "-memory")))
-        command = ["go", "test", "-tags", "elle", "./engine", "-run",
-                   "^TestUncaughtHandlerBeforeYieldedParent$", "-count=1", "-v", "-timeout=1m"]
-        code, output = run(command, args.output / f"{label}-go.log", env)
-        errors.extend(f"{label}: {finding}" for finding in test_process_findings(args.output / (label + "-memory")))
-        record = {"case": label, "fault": fault, "go_command": command, "exit_code": code}
-        try:
-            record["verdict"] = lifecycle_verdict(code, output, fault)
-            print(f"{label}: {record['verdict']}", flush=True)
-        except ValueError as error:
-            errors.append(f"{label}: {error}; actual exit={code}")
-        results.append(record)
-    held = args.output / "held"
-    env = dict(os.environ, BARN_ELLE_OUTPUT=str(held), BARN_ELLE_FAULT="", GOMAXPROCS="4")
-    command = ["go", "test", "-tags", "elle", "./engine", "-run", "^TestElleHeldHistories$", "-count=1", "-v", "-timeout=1m"]
-    code, _ = run(command, args.output / "held-go.log", env)
-    if code:
-        errors.append(f"held scenarios: Go workload exited {code}")
-    for name in ("history-prune", "room-membership", "mixed-contention"):
-        case = args.output / name
-        case.mkdir()
-        record, failures = check_history(args.java, args.jar, held / f"{name}.edn", case, {
-            "case": name, "model": "list-append", "fault": "", "go_command": command})
-        results.append(record)
+    results, errors = [], []
+    for label in selected:
+        records, failures = CASE_RUNNERS[label](args)
+        results.extend(records)
         errors.extend(failures)
-    case = args.output / "fault-hot-map-carry-after-prune"
-    case.mkdir()
-    command = [*command[:6], "^TestElleHeldHistories$/^history-prune$", *command[7:]]
-    env.update(BARN_ELLE_OUTPUT=str(case), BARN_ELLE_FAULT="hot-map-carry")
-    code, _ = run(command, case / "go.log", env)
-    if code:
-        errors.append(f"{case.name}: Go workload exited {code}")
-    record, failures = check_history(args.java, args.jar, case / "history-prune.edn", case, {
-        "case": case.name, "model": "list-append", "fault": "hot-map-carry", "go_command": command})
-    results.append(record)
-    errors.extend(failures)
-    # Same workload and seed under healthy validation and under each fault. The
-    # synchronized waves and the held write-skew pair make every negative control
-    # independent of lucky timing.
-    cases = [(f"seed-{seed}", seed, "") for seed in args.seeds]
-    cases += [(f"fault-{fault}", args.seeds[0], fault) for fault in FAULTS]
-    records, failures = check_isolation_cases(args, cases)
-    return write_results(args.output, results + records, errors + failures)
+    return write_results(args.output, results, errors)
 
 
 if __name__ == "__main__":

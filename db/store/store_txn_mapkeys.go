@@ -79,14 +79,16 @@ func (tx *StoreTxn) keyedSlot(objID types.ObjID, name string) (string, Property,
 	if !ok || prop.clear || prop.value.Type() != types.TYPE_MAP {
 		return "", Property{}, false
 	}
-	rkey := propertyReadKey{objID: objID, name: propertyNameKey(actualName)}
+	rkey := propertyReadKey{objID: objID, name: actualName}
 	if _, whole := tx.propertyReads[rkey]; whole {
 		return "", Property{}, false
 	}
 	// A slot this transaction defined, or on an object it created, is its own:
 	// reading it depends on nothing in the live store.
-	if _, defined := tx.propertyDefines[propertyWriteKey(rkey)]; defined || tx.createdObjects[objID] != nil {
-		return "", Property{}, false
+	if st := tx.staged; st != nil {
+		if _, defined := st.propertyDefines[propertyWriteKey(rkey)]; defined || st.createdObjects[objID] != nil {
+			return "", Property{}, false
+		}
 	}
 	st := tx.mapKeys[rkey]
 	if _, staged := tx.propertyWrites[propertyWriteKey(rkey)]; staged && (st == nil || len(st.written) == 0) {
@@ -203,6 +205,7 @@ func (tx *StoreTxn) KeyedWritebackView(objID types.ObjID, name string) (Property
 // consumed, or the assignment's own evaluation changed the slot) it is an
 // ordinary SetPropertyValue, which records a whole read.
 func (tx *StoreTxn) SetPropertyMapKey(objID types.ObjID, name string, key, next types.Value, sizeLimit int) types.ErrorCode {
+	tx.clearLastPropWrite()
 	if objID >= AnonymousIdentityBase {
 		// As SetPropertyValue: a value written into an anonymous object escapes.
 		tx.store.MarkFinalizersEscaped(key)
@@ -236,8 +239,7 @@ func (tx *StoreTxn) SetPropertyMapKey(objID types.ObjID, name string, key, next 
 	if !st.wrote(key) {
 		st.written = append(st.written, key)
 	}
-	tx.stagePropertyValue(objID, actualName, prop, next, before, true)
-	if _, staged := tx.propertyWrites[propertyWriteKey{objID: objID, name: propertyNameKey(actualName)}]; !staged {
+	if tx.stagePropertyValueKey(objID, actualName, actualName, prop, next, before, true) == nil {
 		// The keyed writes net to the slot's original value and stagePropertyValue
 		// dropped them. Their outcome depends on those entries now.
 		for _, k := range st.written {
@@ -425,7 +427,6 @@ func (tx *StoreTxn) rebaseMapKeyWritesLocked() types.ErrorCode {
 			return errCode
 		}
 		w.value, w.prop.value = next, next
-		tx.propertyWrites[wkey] = w
 	}
 	return types.E_NONE
 }

@@ -301,7 +301,7 @@ func (tx *StoreTxn) Players() []types.ObjID {
 
 	result := []types.ObjID{}
 	s.dir.forEach(func(id types.ObjID, slot *objectSlot) bool {
-		if tx.createdObjects[id] != nil {
+		if tx.createdObject(id) != nil {
 			return true
 		}
 		obj, cached := tx.objects[id]
@@ -316,12 +316,12 @@ func (tx *StoreTxn) Players() []types.ObjID {
 		}
 		return true
 	})
-	for id := range tx.createdObjects {
-		if isPlayerImage(tx.objects[id]) {
-			result = append(result, id)
+	if tx.staged != nil && len(tx.staged.createdObjects) > 0 {
+		for id := range tx.staged.createdObjects {
+			if isPlayerImage(tx.objects[id]) {
+				result = append(result, id)
+			}
 		}
-	}
-	if len(tx.createdObjects) > 0 {
 		slices.Sort(result)
 	}
 	return result

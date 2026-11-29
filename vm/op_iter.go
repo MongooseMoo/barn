@@ -27,9 +27,9 @@ func (vm *VM) executeIterPrepColumns() error {
 }
 
 func (vm *VM) executeForListLoadValue() error {
-	valuesSlot := vm.FetchByte()
-	cursorSlot := vm.FetchByte()
-	valueSlot := vm.FetchByte()
+	valuesSlot := vm.fetchLocal()
+	cursorSlot := vm.fetchLocal()
+	valueSlot := vm.fetchLocal()
 	frame := vm.CurrentFrame()
 	values := frame.Locals[valuesSlot]
 	if values.Type() != types.TYPE_LIST {
@@ -42,11 +42,11 @@ func (vm *VM) executeForListLoadValue() error {
 }
 
 func (vm *VM) executeForListLoadColumns() error {
-	valuesSlot := vm.FetchByte()
-	cursorSlot := vm.FetchByte()
-	valueSlot := vm.FetchByte()
-	indexSlot := vm.FetchByte()
-	keysSlot := vm.FetchByte()
+	valuesSlot := vm.fetchLocal()
+	cursorSlot := vm.fetchLocal()
+	valueSlot := vm.fetchLocal()
+	indexSlot := vm.fetchLocal()
+	keysSlot := vm.fetchLocal()
 	frame := vm.CurrentFrame()
 	values, keys := frame.Locals[valuesSlot], frame.Locals[keysSlot]
 	if values.Type() != types.TYPE_LIST {
@@ -167,8 +167,14 @@ func (vm *VM) executeScatter() error {
 	required := int(vm.FetchByte())
 	rest := int(vm.FetchByte())
 	frame := vm.CurrentFrame()
-	operands := frame.Program.Code[frame.IP : frame.IP+2*targets]
-	frame.IP += 2 * targets
+	// A local and an optional flag per target; the local is a uint16 behind
+	// OP_WIDE_LOCALS.
+	stride := 2
+	if vm.wideLocals {
+		stride = 3
+	}
+	operands := frame.Program.Code[frame.IP : frame.IP+stride*targets]
+	frame.IP += stride * targets
 	hasRest := rest <= targets
 
 	val := vm.Pop()
@@ -189,7 +195,12 @@ func (vm *VM) executeScatter() error {
 	}
 	offset := 0
 	for position := 1; position <= targets; position++ {
-		local, optional := operands[2*position-2], operands[2*position-1] != 0
+		at := stride * (position - 1)
+		local := int(operands[at])
+		if stride == 3 {
+			local = int(operands[at])<<8 | int(operands[at+1])
+		}
+		optional := operands[at+stride-1] != 0
 		var value types.Value
 		switch {
 		case position == rest:

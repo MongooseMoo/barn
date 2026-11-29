@@ -52,7 +52,7 @@ func TestStoreTxnTerminalPreflightFailureAndValidationConflictRemainDistinct(t *
 		if errCode := tx.SetObjectName(0, "private"); errCode != types.E_NONE {
 			t.Fatalf("SetObjectName stage: %v", errCode)
 		}
-		lazySet(&tx.scalarWrites, 99, objectScalarWrite{nameSet: true, name: "missing"})
+		lazySet(&tx.ensureStage().scalarWrites, 99, objectScalarWrite{nameSet: true, name: "missing"})
 
 		if errCode := tx.Commit(); errCode != types.E_INVIND {
 			t.Fatalf("Commit = %v, want E_INVIND", errCode)
@@ -96,7 +96,7 @@ func TestStoreTxnCommitAndRenewTerminalFailureKeepsOriginalUnreleased(t *testing
 	if errCode := tx.SetObjectName(0, "private"); errCode != types.E_NONE {
 		t.Fatalf("SetObjectName stage: %v", errCode)
 	}
-	lazySet(&tx.scalarWrites, 99, objectScalarWrite{nameSet: true, name: "missing"})
+	lazySet(&tx.ensureStage().scalarWrites, 99, objectScalarWrite{nameSet: true, name: "missing"})
 	activeBefore := s.ActiveReadTransactions()
 
 	next, published, errCode := tx.CommitAndRenew()

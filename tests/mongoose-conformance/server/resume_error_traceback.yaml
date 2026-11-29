@@ -1,0 +1,118 @@
+name: resume_error_traceback
+description: >
+  An error delivered into a resumed task (resume() with an error value, or the
+  E_INTRPT a restored read() task wakes with after a restart) is raised in the
+  task's top activation, and an uncaught one reaches #0:handle_uncaught_error
+  with every frame of the suspended verb chain, innermost first.
+requires:
+  builtins: [create, recycle, add_property, delete_property, add_verb, set_verb_code, verb_code, suspend, resume, read, listen, unlisten, dump_database]
+  config: [managed_server]
+tests:
+  - name: resume_error_value_reports_suspended_verb_chain
+    permission: wizard
+    steps:
+      - run: |
+          o = create($nothing);
+          add_property(#1, "conformance_resume_error", o, {player, ""});
+          add_property(o, "saved_handler", verb_code(#0, "handle_uncaught_error"), {player, ""});
+          add_property(o, "uncaught", {}, {player, "rw"});
+          add_property(o, "reached", 0, {player, "rw"});
+          add_property(o, "tid", 0, {player, "rw"});
+          set_verb_code(#0, "handle_uncaught_error", {"o = #1.conformance_resume_error;", "if (args[1] == E_INVARG && valid(o))", "o.uncaught = {@o.uncaught, {args[1], args[2], args[4]}};", "return 1;", "endif", "return 0;"});
+          add_verb(o, {player, "rxd", "start"}, {"this", "none", "this"});
+          set_verb_code(o, "start", {"fork tid (0)", "  this:outer();", "endfork", "return tid;"});
+          add_verb(o, {player, "rxd", "outer"}, {"this", "none", "this"});
+          set_verb_code(o, "outer", {"this:inner();"});
+          add_verb(o, {player, "rxd", "inner"}, {"this", "none", "this"});
+          set_verb_code(o, "inner", {"this.reached = 1;", "suspend();"});
+          o.tid = o:start();
+          return 1;
+        expect:
+          value: 1
+      - run: "return #1.conformance_resume_error.reached;"
+        expect:
+          value: 1
+        poll_ms: 5000
+      - run: |
+          o = #1.conformance_resume_error;
+          return resume(o.tid, E_INVARG);
+        expect:
+          value: 0
+      - run: |
+          o = #1.conformance_resume_error;
+          out = {};
+          for call in (o.uncaught)
+            frames = {};
+            for f in (call[3])
+              frames = {@frames, {f[1] == o, f[2], f[4] == o, f[6]}};
+            endfor
+            out = {@out, {call[1], call[2], frames}};
+          endfor
+          return out;
+        expect:
+          value: [[E_INVARG, "Invalid argument", [[1, "inner", 1, 2], [1, "outer", 1, 1], [1, "start", 1, 2]]]]
+        poll_ms: 5000
+    cleanup:
+      - run: |
+          o = #1.conformance_resume_error;
+          set_verb_code(#0, "handle_uncaught_error", o.saved_handler);
+          delete_property(#1, "conformance_resume_error");
+          recycle(o);
+
+  - name: restored_read_task_interrupt_reports_suspended_verb_chain
+    permission: wizard
+    steps:
+      - allocate_port:
+          capture: rre_port
+      - run: |
+          o = create($nothing);
+          add_property(#1, "conformance_restored_read", o, {player, ""});
+          add_property(o, "saved_handler", verb_code(#0, "handle_uncaught_error"), {player, ""});
+          add_property(o, "uncaught", {}, {player, "rw"});
+          add_property(o, "reading", 0, {player, "rw"});
+          set_verb_code(#0, "handle_uncaught_error", {"o = #1.conformance_restored_read;", "if (args[1] == E_INTRPT && valid(o))", "o.uncaught = {@o.uncaught, {args[1], args[4]}};", "return 1;", "endif", "return 0;"});
+          add_verb(o, {player, "rxd", "do_login_command"}, {"this", "none", "this"});
+          set_verb_code(o, "do_login_command", {"if (args && args[1] == \"c\")", "  return this:rd_outer();", "endif", "return 0;"});
+          add_verb(o, {player, "rxd", "rd_outer"}, {"this", "none", "this"});
+          set_verb_code(o, "rd_outer", {"return this:rd_inner();"});
+          add_verb(o, {player, "rxd", "rd_inner"}, {"this", "none", "this"});
+          set_verb_code(o, "rd_inner", {"this.reading = 1;", "return read(player);"});
+          return listen(o, {rre_port}, ["print-messages" -> 0]);
+        expect:
+          type: int
+      - new_connection:
+          capture: rrc
+          port: "{rre_port}"
+      - send:
+          connection: rrc
+          text: "c"
+      - run: "return #1.conformance_restored_read.reading;"
+        expect:
+          value: 1
+        poll_ms: 5000
+      - run: "return dump_database();"
+        expect:
+          value: 0
+      - restart_server:
+          wait_ms: 300
+          checkpoint_timeout_ms: 10000
+      - run: |
+          o = #1.conformance_restored_read;
+          out = {};
+          for call in (o.uncaught)
+            frames = {};
+            for f in (call[2])
+              frames = {@frames, {f[1] == o, f[2], f[4] == o, f[6]}};
+            endfor
+            out = {@out, {call[1], frames}};
+          endfor
+          return out;
+        expect:
+          value: [[E_INTRPT, [[1, "rd_inner", 1, 2], [1, "rd_outer", 1, 1], [1, "do_login_command", 1, 2]]]]
+        poll_ms: 5000
+    cleanup:
+      - run: |
+          o = #1.conformance_restored_read;
+          set_verb_code(#0, "handle_uncaught_error", o.saved_handler);
+          delete_property(#1, "conformance_restored_read");
+          recycle(o);

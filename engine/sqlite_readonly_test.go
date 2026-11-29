@@ -57,7 +57,7 @@ return 1;
 
 func (f *sqliteReadOnlyFixture) task(t *testing.T, id int64, source string) *Task {
 	t.Helper()
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	tk := NewTaskFull(id, 0, compileTestProgram(t, f.rt.registry, source), ticks, seconds)
 	tk.Context.IsWizard = true
 	return tk

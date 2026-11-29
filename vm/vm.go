@@ -17,6 +17,9 @@ import (
 
 // VM represents the bytecode virtual machine
 type VM struct {
+	// wideLocals is set while the instruction behind an OP_WIDE_LOCALS
+	// prefix runs: its local operands are uint16 (fetchLocal).
+	wideLocals    bool
 	Stack         []types.Value     // Operand stack
 	SP            int               // Stack pointer
 	Frames        []*StackFrame     // Call stack
@@ -478,7 +481,7 @@ func (vm *VM) tickCheckpoint() bool {
 			vm.prof.time = time.Now()
 		}
 	}
-	return vm.Task != nil && vm.Task.SecondsLeft() <= 0
+	return vm.Task != nil && vm.Task.SecondsExhausted()
 }
 
 // topInts returns the two operands on top of the stack when both are ints.
@@ -682,16 +685,19 @@ func (vm *VM) resume() types.Result {
 			}
 			return vm.executeLoop()
 		}
-		handled, exceptionValue, reason := vm.handleErrorWithReason(VMException{
+		resumeErr := VMException{
 			Code:  errCode,
 			Value: types.None,
-		})
+		}
+		stackSnapshot := vm.uncaughtStackSnapshot(resumeErr)
+		handled, exceptionValue, reason := vm.handleErrorWithReason(resumeErr)
 		if !handled {
 			return types.Result{
-				Flow:   types.FlowException,
-				Error:  errCode,
-				Reason: outwardExceptionReason(errCode, reason),
-				Val:    exceptionValue,
+				Flow:      types.FlowException,
+				Error:     errCode,
+				Reason:    outwardExceptionReason(errCode, reason),
+				Val:       exceptionValue,
+				CallStack: stackSnapshot,
 			}
 		}
 		switch vm.handlerTick {
@@ -705,6 +711,32 @@ func (vm *VM) resume() types.Result {
 		}
 	}
 	return vm.executeLoop()
+}
+
+// uncaughtStackSnapshot captures the activation stack for err before
+// handleErrorWithReason unwinds it, or returns nil when a handler will catch
+// err. An uncaught error's Result carries it as CallStack, which becomes the
+// traceback, #0:handle_uncaught_error's stack argument and the log record.
+// Call it while the raising frame is still current.
+func (vm *VM) uncaughtStackSnapshot(err error) []types.ActivationFrame {
+	if caught, _ := vm.errorObservation(err); caught {
+		return nil
+	}
+	var pending VMException
+	var vmStack []types.ActivationFrame
+	if errors.As(err, &pending) {
+		vmStack = vm.activationFramesForException(pending.Value)
+	}
+	if len(vmStack) == 0 {
+		vmStack = vm.snapshotActivationFrames(vm.CurrentLine())
+	}
+	if len(vmStack) > 0 {
+		return vmStack
+	}
+	if vm.Task != nil {
+		return vm.Task.GetCallStack()
+	}
+	return nil
 }
 
 // SetResumeValue replaces the top-of-stack value that was pushed when a
@@ -1005,26 +1037,7 @@ func (vm *VM) executeLoop() types.Result {
 				continue
 			}
 
-			// Capture line number before HandleError may pop frames
-			line := vm.CurrentLine()
-			// Snapshot activation stack before unwind so callers can inspect
-			// the full trace on uncaught exceptions.
-			var stackSnapshot []types.ActivationFrame
-			if caught, _ := vm.errorObservation(err); !caught {
-				var pending VMException
-				var vmStack []types.ActivationFrame
-				if errors.As(err, &pending) {
-					vmStack = vm.activationFramesForException(pending.Value)
-				}
-				if len(vmStack) == 0 {
-					vmStack = vm.snapshotActivationFrames(line)
-				}
-				if len(vmStack) > 0 {
-					stackSnapshot = vmStack
-				} else if vm.Task != nil {
-					stackSnapshot = vm.Task.GetCallStack()
-				}
-			}
+			stackSnapshot := vm.uncaughtStackSnapshot(err)
 			// Handle error
 			handled, exceptionValue, reason := vm.handleErrorWithReason(err)
 			if !handled {
@@ -1207,12 +1220,21 @@ func (vm *VM) Execute(op bytecode.OpCode) error {
 		vm.Push(vm.Peek(0))
 
 	// Variable operations
+	case bytecode.OP_WIDE_LOCALS:
+		// The widened instruction's tick was charged for the prefix
+		// (bytecode.DynamicTicks); it runs with uint16 local operands.
+		inner := bytecode.OpCode(vm.FetchByte())
+		vm.wideLocals = true
+		err := vm.Execute(inner)
+		vm.wideLocals = false
+		return err
+
 	case bytecode.OP_GET_VAR:
-		idx := vm.FetchByte()
+		idx := vm.fetchLocal()
 		frame := vm.CurrentFrame()
 		val := frame.Locals[idx]
 		if val.IsUnbound() {
-			if int(idx) < len(frame.Program.VarNames) {
+			if idx < len(frame.Program.VarNames) {
 				// Toast's PUSH_X_NOT_FOUND: the value is {#-1, name}.
 				name := frame.Program.VarNames[idx]
 				return newMooErrorf(types.E_VARNF, "Variable not found: %s", name).withMessage().
@@ -1223,7 +1245,7 @@ func (vm *VM) Execute(op bytecode.OpCode) error {
 		vm.Push(val)
 
 	case bytecode.OP_SET_VAR, bytecode.OP_SET_LOCAL:
-		idx := vm.FetchByte()
+		idx := vm.fetchLocal()
 		frame := vm.CurrentFrame()
 		vm.releaseLocal(frame.Locals[idx])
 		frame.Locals[idx] = vm.Pop()
@@ -1343,8 +1365,8 @@ func (vm *VM) Execute(op bytecode.OpCode) error {
 	case bytecode.OP_FOR_RANGE_CHECK, bytecode.OP_FOR_RANGE_CHECK_WIDE, bytecode.OP_FOR_LIST_CHECK_WIDE:
 		// Range-for condition, fused: if Locals[valueVar] > Locals[endVar], jump to exit.
 		// Replicates GET_VAR/GET_VAR/LE/JUMP_IF_FALSE using the same compare semantics.
-		valueIdx := vm.FetchByte()
-		endIdx := vm.FetchByte()
+		valueIdx := vm.fetchLocal()
+		endIdx := vm.fetchLocal()
 		offset := vm.readControlFlowOperand(op != bytecode.OP_FOR_RANGE_CHECK)
 		frame := vm.CurrentFrame()
 		if op != bytecode.OP_FOR_LIST_CHECK_WIDE {
@@ -1365,8 +1387,8 @@ func (vm *VM) Execute(op bytecode.OpCode) error {
 		// Range-for increment + loop back. At the maximum representable value,
 		// lower the end bound instead of overflowing the loop variable. This is
 		// how Toast makes a range ending at MAXINT or MAXOBJ terminate.
-		valueIdx := vm.FetchByte()
-		endIdx := vm.FetchByte()
+		valueIdx := vm.fetchLocal()
+		endIdx := vm.fetchLocal()
 		offset := vm.readControlFlowOperand(op == bytecode.OP_FOR_RANGE_NEXT_WIDE)
 		frame := vm.CurrentFrame()
 		cur := frame.Locals[valueIdx]

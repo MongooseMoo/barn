@@ -314,7 +314,7 @@ func TestPropertyResolveCacheHitRecordsReadValueForDiagnostics(t *testing.T) {
 	}
 	walked := maps.Clone(tx.diag.readValues)
 	// Forget what the walk recorded, keeping the memo, so the hit records it.
-	tx.propertyReads, tx.readClocks, tx.diag.readValues = nil, nil, nil
+	tx.propertyReads, tx.ensureMeta().readClocks, tx.diag.readValues = nil, nil, nil
 	if _, _, ec := tx.findProperty(2, "desc"); ec != types.E_NONE {
 		t.Fatalf("hit: %v", ec)
 	}

@@ -516,6 +516,12 @@ func (p *Parser) parseTryStatement() (ir.Stmt, error) {
 			if err := p.report(exceptPos, "Unreachable EXCEPT clause", nil); err != nil {
 				return nil, err
 			}
+		} else if len(handlers) > 255 {
+			// Toast counts the arms already listed (parser.y), so 256 arms
+			// compile and the 257th is refused.
+			if err := p.report(exceptPos, "Too many EXCEPT clauses (max. 255)", nil); err != nil {
+				return nil, err
+			}
 		}
 		p.nextToken() // consume 'except'
 

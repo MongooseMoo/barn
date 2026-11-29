@@ -136,7 +136,7 @@ func TestForkedFirstRunRetriesLostCommit(t *testing.T) {
 	}
 
 	owner := types.ObjID(7801)
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	parent := NewTaskFull(3101, owner, compileTestProgram(t, s.registry, `
 fork (0)
   before = #0.v;
@@ -179,7 +179,7 @@ func TestResumedSliceRetriesConcurrentWrite(t *testing.T) {
 	defer s.Stop()
 
 	owner := types.ObjID(7802)
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	queued := NewTaskFull(3102, owner, compileTestProgram(t, s.registry, `
 suspend(0);
 start_competitor();
@@ -224,7 +224,7 @@ func TestRetriedAttemptReleasesItsSnapshot(t *testing.T) {
 	defer s.Stop()
 
 	owner := types.ObjID(7803)
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	queued := NewTaskFull(3103, owner, compileTestProgram(t, s.registry, `
 suspend(0);
 start_competitor();
@@ -257,7 +257,7 @@ func TestForkedContinuationRetriesConcurrentWrite(t *testing.T) {
 	defer s.Stop()
 
 	owner := types.ObjID(7803)
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	parent := NewTaskFull(3103, owner, compileTestProgram(t, s.registry, `
 fork (0)
   suspend(0);
@@ -307,7 +307,7 @@ func TestDumpDatabaseInGatedSliceQueuesCheckpointRequest(t *testing.T) {
 	})
 
 	owner := types.ObjID(7804)
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	queued := NewTaskFull(3104, owner, compileTestProgram(t, s.registry, `
 suspend(0);
 #0.v = 7;

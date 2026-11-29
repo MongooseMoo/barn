@@ -382,7 +382,7 @@ func (c *Compiler) nativeCallSite(program *bytecode.Program, ip int) (*nativeCal
 	case origin.Fork < 0:
 		return nil, fmt.Errorf("program is not a fork body")
 	}
-	compiled, layout, _, lower, err := c.compileNativeVector(program.Source, languageVersion, vector, newBarnImportLayout())
+	compiled, layout, _, lower, err := c.compileNativeVector(program.Source, languageVersion, vector, true)
 	if err != nil {
 		return nil, err
 	}

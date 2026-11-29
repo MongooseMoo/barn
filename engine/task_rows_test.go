@@ -19,7 +19,7 @@ import (
 
 func newRowTask(t *testing.T, s *Runtime, id int64, owner types.ObjID, code string) *Task {
 	t.Helper()
-	ticks, seconds := foregroundTaskLimits(newTestRegistry())
+	ticks, seconds := foregroundTaskLimits(nil)
 	tk := NewTaskFull(id, owner, compileTestProgram(t, s.registry, code), ticks, seconds)
 	tk.Context.IsWizard = true
 	s.populateContextDependencies(tk.Context)

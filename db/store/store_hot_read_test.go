@@ -407,41 +407,57 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 		declines = "renewal is declined or refused unless it is empty"
 		fresh    = "belongs to the snapshot; the renewed transaction has its own"
 	)
-	disposition := map[string]string{
+	checkStruct := func(structName string, typ reflect.Type, disposition map[string]string) {
+		fields := reflect.VisibleFields(typ)
+		seen := make(map[string]bool, len(fields))
+		for _, field := range fields {
+			name := field.Name
+			seen[name] = true
+			if disposition[name] == "" {
+				t.Errorf("%s.%s: renewAtCurrentClock has no stated disposition for this field", structName, name)
+			}
+		}
+		for name := range disposition {
+			if !seen[name] {
+				t.Errorf("%s.%s is listed here but no longer exists", structName, name)
+			}
+		}
+	}
+	checkStruct("StoreTxn", reflect.TypeFor[StoreTxn](), map[string]string{
 		"objectReadSet": carried, // Its promoted dependency maps are accounted for individually below.
 		"readTS":        fresh, "store": fresh, "released": fresh, "locked": fresh,
 		"objects": restaged, "owned": restaged, "propertyWrites": restaged,
-		"scalarReads": carried, "relationshipReads": carried, "propertyReads": carried,
+		"lastPropWrite": fresh, // Rebuilt or left empty after re-staging.
+		"scalarReads":   carried, "relationshipReads": carried, "propertyReads": carried,
 		"propertyScans": carried, "propertyShapeScans": carried, "verbReads": carried,
-		"verbScans": carried, "taskReads": carried, "externalRead": carried, "externalEpoch": carried, "taskWrites": declines, "waifs": carried, "usedVerbMemo": carried,
-		"verbMemoDisabled": carried, "verbMemoHits": carried, "gateWait": carried,
-		"usedPropMemo": carried, "propMemoDisabled": carried, "propMemoHits": carried,
-		"commitContext": carried, "conflictLabel": carried,
-		"overlapsHold": carried, "holdClock": carried, // The earlier hold clock is kept with the carried reads.
-		"direct": declines, "gateExempt": declines, "exclusiveGrant": declines, "grantSeq": declines,
+		"verbScans": carried, "externalRead": carried, "waifs": carried, "usedVerbMemo": carried,
+		"verbMemoDisabled": carried, "usedPropMemo": carried, "propMemoDisabled": carried,
+		"overlapsHold": carried,
+		"direct":       declines, "gateExempt": declines, "validationFail": declines, "privateVerbShape": declines,
+		"terminalErr": declines, "liveMutated": declines, "maxObjID": declines, "highWaterID": declines, "mapKeys": carried,
+		"verbResolve": fresh, "verbResolveGen": fresh, "verbSites": fresh, "propResolve": fresh, "propSteps": fresh,
+		"trackNewReads": fresh, "lossCounted": fresh, "sampleReadClocks": fresh,
+		"readPlayers": carried,  // Renewal is declined when players() changed after either clock.
+		"walk":        fresh,    // Every field of txnWalkScratch is accounted for below.
+		"staged":      declines, // Every field of txnStagedWrites is accounted for below.
+		"meta":        carried,  // Every field of txnMeta is accounted for individually below.
+		"diag":        carried,
+	})
+	checkStruct("txnWalkScratch", reflect.TypeFor[txnWalkScratch](), map[string]string{
+		"verb": fresh, "prop": fresh, "parent": fresh, "propSeen": fresh,
+	})
+	checkStruct("txnStagedWrites", reflect.TypeFor[txnStagedWrites](), map[string]string{
 		"scalarWrites": declines, "relationshipWrites": declines, "propertyDefines": declines,
-		"propertyDefinitionDeletes": declines, "propertyRenames": declines, "propertyDeletes": declines, "verbWrites": declines,
-		"verbDeletes": declines, "validationFail": declines, "privateVerbShape": declines,
-		"terminalErr": declines, "liveMutated": declines, "createdObjects": declines,
-		"recycleWrites": declines, "maxObjID": declines, "highWaterID": declines, "mapKeys": carried,
-		"verbMemoSeen": fresh, "verbWalk": fresh, "propWalk": fresh, "parentWalk": fresh,
-		"verbResolve": fresh, "verbResolveGen": fresh, "verbSites": fresh, "propResolve": fresh, "propSteps": fresh, "propSeen": fresh, "trackNewReads": fresh, "newReads": fresh,
-		"conflicts": fresh, "lossCounted": fresh, "sampleReadClocks": fresh, "readClocks": fresh,
-		"readPlayers": carried, "playersReadThrough": fresh, // Renewal is declined when players() changed after either clock.
-		"diag": carried,
-	}
-	fields := reflect.VisibleFields(reflect.TypeFor[StoreTxn]())
-	seen := make(map[string]bool, len(fields))
-	for _, field := range fields {
-		name := field.Name
-		seen[name] = true
-		if disposition[name] == "" {
-			t.Errorf("StoreTxn.%s: renewAtCurrentClock has no stated disposition for this field", name)
-		}
-	}
-	for name := range disposition {
-		if !seen[name] {
-			t.Errorf("StoreTxn.%s is listed here but no longer exists", name)
-		}
-	}
+		"propertyDefinitionDeletes": declines, "propertyRenames": declines, "propertyDeletes": declines,
+		"verbWrites": declines, "verbDeletes": declines, "createdObjects": declines,
+		"recycleWrites": declines, "taskWrites": declines,
+	})
+	checkStruct("txnMeta", reflect.TypeFor[txnMeta](), map[string]string{
+		"playersReadThrough": fresh, // Renewal is declined when players() changed after either clock.
+		"exclusiveGrant":     declines, "grantSeq": declines,
+		"gateWait": carried, "commitContext": carried, "taskReads": carried,
+		"externalEpoch": carried, "holdClock": carried,
+		"verbMemoHits": carried, "verbMemoSeen": fresh, "propMemoHits": carried,
+		"newReads": fresh, "conflicts": fresh, "conflictLabel": carried, "readClocks": fresh,
+	})
 }

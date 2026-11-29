@@ -29,7 +29,7 @@ const (
 func (c *Compiler) Rebuild(source []string, origin bytecode.Origin) (*bytecode.Program, error) {
 	var program *bytecode.Program
 	if origin.Native {
-		compiled, _, _, _, err := c.compileNativeVector(source, origin.LanguageVersion, origin.NativeVector, nil)
+		compiled, _, _, _, err := c.compileNativeVector(source, origin.LanguageVersion, origin.NativeVector, false)
 		if err != nil {
 			return nil, err
 		}
@@ -52,10 +52,11 @@ func (c *Compiler) Rebuild(source []string, origin bytecode.Origin) (*bytecode.P
 	return fork, nil
 }
 
-// compileNativeVector lowers one vector of Toast-compiled source. Importing,
-// when not nil, observes the lowering to map Toast continuation state; it
-// never changes the code emitted. It also returns the whole source's layout.
-func (c *Compiler) compileNativeVector(source []string, languageVersion, vector int, importing *barnImportLayout) (*bytecode.Program, *NativeProgramLayout, *NativeVectorLayout, *lowerer, error) {
+// compileNativeVector lowers one vector of Toast-compiled source. With
+// importing set, an import layout (the returned lowerer's importLayout)
+// observes the lowering to map Toast continuation state; it never changes the
+// code emitted. It also returns the whole source's layout.
+func (c *Compiler) compileNativeVector(source []string, languageVersion, vector int, importing bool) (*bytecode.Program, *NativeProgramLayout, *NativeVectorLayout, *lowerer, error) {
 	text := strings.Join(source, "\n")
 	program, err := parser.NewParser(text).ParseProgram()
 	if err != nil {
@@ -75,17 +76,14 @@ func (c *Compiler) compileNativeVector(source []string, languageVersion, vector 
 	if selected == nil {
 		return nil, nil, nil, nil, fmt.Errorf("native root vector %d does not exist", vector)
 	}
-	lower := newLowerer(c.builtinIDs)
-	lower.importLayout = importing
-	lower.lines = numberStatements(program, parser.ElseIfArms(text, program))
-	compiled, err := lower.compileProgram(&ir.Program{Statements: selected.Body})
+	lower, compiled, err := lowerProgram(c.builtinIDs, numberStatements(program, parser.ElseIfArms(text, program)), &ir.Program{Statements: selected.Body}, importing)
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("compile native continuation: %w", err)
 	}
-	if importing != nil {
-		importing.flush(lower)
-		if importing.err != nil {
-			return nil, nil, nil, nil, importing.err
+	if importing {
+		lower.importLayout.flush(lower)
+		if lower.importLayout.err != nil {
+			return nil, nil, nil, nil, lower.importLayout.err
 		}
 	}
 	if compiled.ForkSources, err = forkSources(text, program, lower.forks); err != nil {
@@ -106,7 +104,7 @@ func (c *Compiler) ConvertNativeFrame(saved task.VMFrameSnapshot, vector int, to
 	if saved.BuiltinPC != 0 || saved.Native.Builtin != nil {
 		return saved, 0, fmt.Errorf("native builtin continuation requires conversion")
 	}
-	compiled, _, selected, lower, err := c.compileNativeVector(saved.Program.Source, saved.Native.LanguageVersion, vector, newBarnImportLayout())
+	compiled, _, selected, lower, err := c.compileNativeVector(saved.Program.Source, saved.Native.LanguageVersion, vector, true)
 	if err != nil {
 		return saved, 0, err
 	}
@@ -335,7 +333,7 @@ func importedHandlers(program *bytecode.Program, recorded []barnImportHandler, c
 			return nil, fmt.Errorf("unsupported Barn import handler opcode %s", op)
 		}
 		base, position := len(handlers), 1
-		for range int(operands[0]) {
+		for range bytecode.ExceptClauseCount(operands[0]) {
 			count := int(operands[position])
 			position++
 			codes := make([]types.ErrorCode, count)

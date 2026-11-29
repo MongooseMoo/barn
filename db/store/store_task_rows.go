@@ -120,13 +120,17 @@ func (s *Store) notifyTaskRows(published []PublishedTaskRow) {
 // staged write, or the latest published row, whose version the commit then
 // validates.
 func (tx *StoreTxn) ReadTaskRow(id int64) (TaskRow, bool) {
-	if row, staged := tx.taskWrites[id]; staged {
-		return row, row.Status != TaskRowFinished
+	if tx.staged != nil {
+		if row, staged := tx.staged.taskWrites[id]; staged {
+			return row, row.Status != TaskRowFinished
+		}
 	}
 	row, ok := tx.store.TaskRow(id)
 	if !tx.live() {
-		if _, marked := tx.taskReads[id]; !marked {
-			lazySet(&tx.taskReads, id, row.Version)
+		if tx.meta == nil {
+			lazySet(&tx.ensureMeta().taskReads, id, row.Version)
+		} else if _, marked := tx.meta.taskReads[id]; !marked {
+			lazySet(&tx.meta.taskReads, id, row.Version)
 		}
 	}
 	return row, ok
@@ -136,7 +140,10 @@ func (tx *StoreTxn) ReadTaskRow(id int64) (TaskRow, bool) {
 // any. Unlike ReadTaskRow it records no read, so a caller can consult its own
 // pending kills without adding a commit conflict on every task it looks at.
 func (tx *StoreTxn) StagedTaskRow(id int64) (TaskRow, bool) {
-	row, staged := tx.taskWrites[id]
+	if tx.staged == nil {
+		return TaskRow{}, false
+	}
+	row, staged := tx.staged.taskWrites[id]
 	return row, staged
 }
 
@@ -151,13 +158,16 @@ func (tx *StoreTxn) StageTaskRow(id int64, row TaskRow) {
 		s.notifyTaskRows([]PublishedTaskRow{{ID: id, TaskRow: row}})
 		return
 	}
-	lazySet(&tx.taskWrites, id, row)
+	lazySet(&tx.ensureStage().taskWrites, id, row)
 }
 
 // validateTaskReadsLocked checks every task-row read. The caller holds
 // tasks.mu.
 func (tx *StoreTxn) validateTaskReadsLocked(first *types.ErrorCode) {
-	for id, version := range tx.taskReads {
+	if tx.meta == nil {
+		return
+	}
+	for id, version := range tx.meta.taskReads {
 		if row := tx.store.tasks.rows[id]; row.Version != version {
 			tx.noteConflict(first, types.E_INVARG, ReadConflict{Kind: ConflictTask, ObjID: types.ObjNothing,
 				Name: strconv.FormatInt(id, 10), Read: version, Live: row.Version, Missing: row.Version == 0})
@@ -168,15 +178,15 @@ func (tx *StoreTxn) validateTaskReadsLocked(first *types.ErrorCode) {
 // publishTaskRowsLocked publishes the staged task rows. The caller holds
 // tasks.mu.
 func (tx *StoreTxn) publishTaskRowsLocked() []PublishedTaskRow {
-	if len(tx.taskWrites) == 0 {
+	if tx.staged == nil || len(tx.staged.taskWrites) == 0 {
 		return nil
 	}
-	published := make([]PublishedTaskRow, 0, len(tx.taskWrites))
-	for id, row := range tx.taskWrites {
+	published := make([]PublishedTaskRow, 0, len(tx.staged.taskWrites))
+	for id, row := range tx.staged.taskWrites {
 		row.Version = tx.store.tasks.putLocked(id, row)
 		published = append(published, PublishedTaskRow{ID: id, TaskRow: row})
 	}
-	clear(tx.taskWrites)
+	clear(tx.staged.taskWrites)
 	return published
 }
 
@@ -191,14 +201,17 @@ func (tx *StoreTxn) commitTaskRowsOnly() (published []PublishedTaskRow, errCode 
 			return nil, tx.markTerminal(types.E_INTRPT)
 		}
 		defer grant.Release()
-	} else if !tx.exclusiveGrant.Owns(&tx.store.commitGate, commitgate.Exclusive) {
+	} else if tx.meta == nil || !tx.meta.exclusiveGrant.Owns(&tx.store.commitGate, commitgate.Exclusive) {
 		panic("commit with released exclusive grant")
 	}
 	tx.validationFail = false
-	tx.conflicts = tx.conflicts[:0]
+	if tx.meta != nil {
+		tx.meta.conflicts = tx.meta.conflicts[:0]
+	}
 	s := tx.store
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	shard := ptrShard(tx)
+	s.mu.RLockShard(shard)
+	defer s.mu.RUnlockShard(shard)
 	s.commitMu.Lock()
 	defer s.commitMu.Unlock()
 	errCode = tx.validateReadsLocked()

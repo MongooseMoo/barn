@@ -6,16 +6,16 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-func TestFileListReturnsEmptyListWhenSandboxDirectoryIsMissing(t *testing.T) {
+// Toast's file_list raises file_raise_errno(pathspec) when opendir fails
+// (src/fileio.cc:1275-1276); a missing directory, files/ included, is ENOENT.
+func TestFileListOfMissingSandboxDirectoryRaisesENOENT(t *testing.T) {
 	t.Chdir(t.TempDir())
 	ctx := newTestExecution()
 	ctx.IsWizard = true
 
 	result := builtinFileList(ctx, []types.Value{types.NewStr("."), types.NewFloat(1.5)})
-	if result.IsError() {
-		t.Fatalf("file_list on missing sandbox returned %s, want empty list", result.Error)
-	}
-	if result.Val.Type() != types.TYPE_LIST || result.Val.Len() != 0 {
-		t.Fatalf("file_list on missing sandbox = %s, want {}", result.Val.String())
+	code, message, value := fileErrorParts(t, result)
+	if code != types.E_FILE || message != "No such file or directory" || value.String() != `"."` {
+		t.Fatalf("file_list on missing sandbox raised {%s, %q, %s}, want {E_FILE, \"No such file or directory\", \".\"}", code, message, value)
 	}
 }

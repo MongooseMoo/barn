@@ -2,643 +2,247 @@
 
 ## Overview
 
-Functions for file system operations. All file I/O functions require wizard permissions.
+ToastStunt's FileIO builtins (`src/fileio.cc`, compiled in with `#define FILE_IO 1`) read and write
+files below the server's `files/` directory. Every one requires a wizard programmer; anyone else
+gets plain `E_PERM`. `file_writelines` exists only in the Mongoose fork (mongoosemoo/toaststunt
+`mongoose`).
 
-> **Note:** File I/O functions are compiled into ToastStunt by default (`#define FILE_IO 1` in `src/fileio.cc`) but all functions require wizard permissions to execute. Non-wizards receive E_PERM. All functions are implemented and verified against Toast source code.
-
----
-
-## 1. File Reading
-
-### 1.1 file_open
-
-**Signature:** `file_open(path, mode) → INT`
-
-**Description:** Opens a file and returns handle.
-
-**Modes:**
-| Mode | Description |
-|------|-------------|
-| "r" | Read (text) |
-| "rb" | Read (binary) |
-| "w" | Write (text, truncate) |
-| "wb" | Write (binary, truncate) |
-| "a" | Append (text) |
-| "ab" | Append (binary) |
-
-**Examples:**
-```moo
-handle = file_open("data.txt", "r");
-```
-
-**Errors:**
-- E_FILE: File not found or permission denied
-- E_INVARG: Invalid mode
+Handles are C stdio `FILE` streams (glibc on Linux), so their buffering is visible from MOO; see
+section 9.
 
 ---
 
-### 1.2 file_close
+## 1. Paths and the files directory
 
-**Signature:** `file_close(handle) → none`
+A path names something below `files/`: Toast resolves `name` as `"files/" + name`, dropping one
+leading `/` (`file_resolve_path`). A name that starts with `..` or contains `/.` anywhere is
+refused with `E_INVARG "Invalid pathname"`, the name as value (`file_verify_path`). Nothing else is
+checked: a symbolic link inside `files/` is followed wherever it points, including outside
+`files/`. Everything else is accepted, including:
 
-**Description:** Closes a file handle.
+- the empty name and `"/"`, which are `files/` itself (`file_open("", "r-tn")` opens the
+  directory, `file_list("")` lists it, `file_size("")` stats it);
+- a blank name such as `" "`, an ordinary file name;
+- a trailing slash, which the kernel sees: `file_open("a.txt/", ...)` is "Not a directory".
 
-**Examples:**
-```moo
-file_close(handle);
-```
-
----
-
-### 1.3 file_readline
-
-**Signature:** `file_readline(handle) → STR`
-
-**Description:** Reads one line from file.
-
-**Returns:** Line without newline, or empty string at EOF.
-
-**Examples:**
-```moo
-line = file_readline(handle);
-while (line != "")
-    process(line);
-    line = file_readline(handle);
-endwhile
-```
+The server never creates `files/`. When it is missing, every FileIO call fails with
+`E_FILE "No such file or directory"` until `file_mkdir("")` creates it.
 
 ---
 
-### 1.4 file_readlines
+## 2. Errors
 
-**Signature:** `file_readlines(handle, start, end) → LIST`
+Every FileIO error is raised with a message and a value:
 
-**Description:** Reads multiple lines from file.
+| Raise | Message | Value |
+|---|---|---|
+| a system call failed (`file_raise_errno`) | `strerror(errno)`, glibc's wording, e.g. "No such file or directory", "Not a directory", "Is a directory", "File exists", "Directory not empty", "Invalid argument" | the path, the handle's file name, or a tag named below |
+| nothing was read or written and errno is 0 | `"End of file"` | `"End of file"` |
+| refused path | `"Invalid pathname"` (`E_INVARG`) | the path |
+| not an open handle | `"Invalid FHANDLE"` (`E_INVARG`) | the value given |
+| read on a write-only handle | `"File is open write-only"` (`E_INVARG`) | the handle |
+| write on a read-only handle | `"File is open read-only"` (`E_INVARG`) | the handle |
+| bad `~XX` escape on a binary handle | `"Invalid binary string"` (`E_INVARG`) | the handle |
+| bad open mode | `"Invalid mode string"` (`E_INVARG`) | the mode string |
+| bad `file_chmod` mode | `"Invalid mode string"` (`E_INVARG`) | 0 |
+| bad `file_seek` whence | `"Invalid whence"` (`E_INVARG`) | 0 |
+| `file_read` length below 1 | `"Record length must be positive"` (`E_INVARG`) | the length |
+| too many open files | `"Too many files open"` (`E_QUOTA`) | 0 |
 
-**Parameters:**
-- `handle`: File handle (INT)
-- `start`: First line (1-based, INT)
-- `end`: Last line (INT)
-
-**Examples:**
-```moo
-lines = file_readlines(handle, 1, 999999);  // Read many lines
-lines = file_readlines(handle, 1, 10);      // First 10 lines
-lines = file_readlines(handle, 5, 15);      // Lines 5-15
-```
-
-**Note:** All three arguments are required. Use a large end value to read to EOF.
-
----
-
-### 1.5 file_read
-
-**Signature:** `file_read(handle, bytes) → STR`
-
-**Description:** Reads specified number of bytes from file.
-
-**Parameters:**
-- `handle`: File handle (INT)
-- `bytes`: Number of bytes to read (INT)
-
-**Examples:**
-```moo
-data = file_read(handle, 1024);   // Read up to 1024 bytes
-data = file_read(handle, 999999); // Read many bytes (will stop at EOF)
-```
+Catch them with `except e (ANY)`; `e[2]` is the message and `e[3]` the value.
 
 ---
 
-## 2. File Writing
+## 3. Opening and closing
 
-### 2.1 file_writeline
+### file_open(STR name, STR mode) → INT
 
-**Signature:** `file_writeline(handle, line) → none`
+`mode` is exactly four characters: `r`, `w` or `a`; `+` (read and write) or `-`; `t` (text) or
+`b` (binary); `f` (flush after every write) or `n`. It opens with `fopen` mode `r`, `w`, `a`, `r+`,
+`w+` or `a+`.
 
-**Description:** Writes line with newline.
+- Checked in order: caller, path, mode, open-file limit, then `fopen`. A failing `fopen` raises
+  `E_FILE` with strerror and value `"file_open"`.
+- The limit is `$server_options.file_io_max_files` (default 256) open handles: `E_QUOTA
+  "Too many files open"`.
+- Handle numbers start at 1. A new handle takes the lowest unused number at or above the next
+  number, and numbering restarts at 1 whenever no handle is open.
 
-**Examples:**
-```moo
-file_writeline(handle, "Hello, World!");
-```
+Text mode drops bytes outside printable ASCII on reading; binary mode reads and writes bytes as
+`~XX` escapes.
 
----
+### file_close(INT handle) → none
 
-### 2.2 file_write
+`fclose`: writes what is still buffered, then closes.
 
-**Signature:** `file_write(handle, data) → INT`
+### file_name(INT handle) → STR
 
-**Description:** Writes data without newline.
+The name as given to `file_open` (`"/a.txt"` stays `"/a.txt"`).
 
-**Returns:** Number of bytes written.
+### file_openmode(INT handle) → STR
 
-**Examples:**
-```moo
-bytes = file_write(handle, "partial");
-bytes = file_write(handle, " data\n");
-```
+Rebuilt from the mode bits: `r` if the handle can read, else `w`; then always `+`; then `t` or `b`;
+then `f` or `n`. So `"r-tn"` gives `"r+tn"`, `"w-tn"` and `"a-tn"` give `"w+tn"`, and `"w+bf"`
+gives `"r+bf"`.
 
----
+### file_handles() → LIST
 
-## 3. File Position
-
-### 3.1 file_tell
-
-**Signature:** `file_tell(handle) → INT`
-
-**Description:** Returns current position.
+The open handle numbers.
 
 ---
 
-### 3.2 file_seek
+## 4. Reading
 
-**Signature:** `file_seek(handle, position, whence) → none`
+### file_readline(INT handle) → STR
 
-**Description:** Moves to position in file.
+One line (`getline`), without its newline in text mode (binary mode keeps it as `~0A`). At end of
+file: `E_FILE "End of file"`. A read error raises strerror with value `"readline"`.
 
-**Parameters:**
-- `handle`: File handle (INT)
-- `position`: Byte position (INT)
-- `whence`: Position reference (STR)
+### file_readlines(INT handle, INT start, INT end) → LIST
 
-**Whence values:**
-| Value | From |
-|-------|------|
-| "SEEK_SET" | Start of file |
-| "SEEK_CUR" | Current position |
-| "SEEK_END" | End of file |
+`start < 1` or `start > end` raises plain `E_INVARG` before the caller is checked. Otherwise it
+rewinds, skips `start - 1` lines, collects lines up to line `end` or end of file, and leaves the
+stream at the start of line `start`. If the file has fewer than `start - 1` lines it raises
+`E_FILE "End of file"` (value `"End of file"`; a read error gives strerror and `"read_line"`) and
+leaves the stream at end of file; with exactly `start - 1` lines it returns `{}`.
 
-**Examples:**
-```moo
-file_seek(handle, 0, "SEEK_SET");      // Go to start
-file_seek(handle, -10, "SEEK_END");    // 10 bytes before end
-file_seek(handle, 100, "SEEK_CUR");    // Move forward 100 bytes
-```
+### file_read(INT handle, INT length) → STR
 
-**Note:** Whence parameter is case-insensitive.
+Reads with `fread` in chunks of at most 4096 bytes until it has `length` bytes or a chunk returns
+nothing. From a pipe it waits for the whole count or end of file. Nothing read at all raises
+`E_FILE`: "End of file" at end of file, or strerror with the handle's file name as value
+(for example "Is a directory" for a handle on a directory).
 
----
+### file_grep(INT handle, STR text [, FLAG all]) → LIST
 
-### 3.3 file_eof
+Rewinds and returns `{line, number}` for the first line containing `text`, or every one when `all`
+is true. The line is returned raw, without its newline but with any carriage return, and up to its
+first NUL byte. A read that fails ends the search without raising.
 
-**Signature:** `file_eof(handle) → BOOL`
+### file_count_lines(INT handle) → INT
 
-**Description:** Tests if at end of file.
+Rewinds and counts lines; a read that fails ends the count without raising.
 
 ---
 
-### 3.4 file_flush (ToastStunt)
+## 5. Writing
 
-**Signature:** `file_flush(handle) → none`
+### file_writeline(INT handle, STR line) → none
 
-**Description:** Flushes buffered output to disk.
+`fputs` of the line, then a newline. `fputs` stops at a NUL byte, so on a binary handle
+`file_writeline(h, "a~00b")` writes `"a\n"`. A failure raises strerror with the handle's file name.
 
-**Examples:**
-```moo
-file_write(handle, "important data");
-file_flush(handle);  // Ensure written to disk
-```
+### file_writelines(handle, LIST lines) → none (Mongoose fork)
 
----
+`file_writeline(handle, line)` for each line in order. An empty list does nothing and checks
+nothing, not even the caller or the handle. Each line's own type errors name file_writeline:
+`E_TYPE "Type mismatch (args[2] of file_writeline() expected string; got integer)"`. A failing line
+stops the call; earlier lines stay written.
 
-## 4. File Handle Management
+### file_write(INT handle, STR data) → INT
 
-### 4.1 file_handles (ToastStunt)
+`fwrite` of all the data; returns the count written. Writing nothing (`file_write(h, "")`) raises
+`E_FILE "End of file"`.
 
-**Signature:** `file_handles() → LIST`
+### file_flush(INT handle) → none
 
-**Description:** Returns list of currently open file handles.
-
-**Examples:**
-```moo
-handles = file_handles();
-// => {1, 2, 3}
-```
+`fflush`: writes what is buffered and drops any read-ahead. A failure raises strerror with value
+`"flushing"`.
 
 ---
 
-### 4.2 file_name (ToastStunt)
+## 6. Position
 
-**Signature:** `file_name(handle) → STR`
+### file_seek(INT handle, INT offset, STR whence) → none
 
-**Description:** Returns file path associated with handle.
+`whence` is `"SEEK_SET"`, `"SEEK_CUR"` or `"SEEK_END"`, in any case, nothing else. Returns 0. A
+failure (such as a position before the start) raises strerror with the handle's file name:
+"Invalid argument".
 
-**Examples:**
-```moo
-file_name(handle)
-// => "/data/file.txt"
-```
+### file_tell(INT handle) → INT
 
----
+The stream's position, counting buffered reads and writes.
 
-### 4.3 file_openmode (ToastStunt)
+### file_eof(INT handle) → INT
 
-**Signature:** `file_openmode(handle) → STR`
-
-**Description:** Returns mode string used to open handle.
-
-**Examples:**
-```moo
-file_openmode(handle)
-// => "r-tn"
-```
+`feof`: 1 once a read has reached end of file, until a seek or rewind; 0 before, even when the
+position is at the end.
 
 ---
 
-### 4.4 file_grep (ToastStunt)
+## 7. File information
 
-**Signature:** `file_grep(handle, pattern [, all_matches]) → LIST`
+`file_size`, `file_mode`, `file_type`, `file_last_access`, `file_last_modify`, `file_last_change`
+and `file_stat` take a path (STR) or a handle (INT). A path is `stat`ed (a missing one raises
+strerror with the path as value); a handle is `fstat`ed, so its buffered writes are not counted.
+Any other value raises `"Invalid FHANDLE"`.
 
-**Flag arguments:** `all_matches` accept an INT or a BOOL and are read by truth value (`function_info()` reports the position as -3); any other type raises `E_TYPE`.
-
-**Description:** Rewinds the file and searches for lines containing the pattern.
-
-**Parameters:**
-- `handle`: File handle
-- `pattern`: String to search for
-- `all_matches`: If true, collect every matching line; otherwise stop after the first
-
-**Returns:** List of `{line_text, line_number}` pairs, with one-based line numbers.
-The cursor follows the last consumed line: immediately after the first match,
-or at EOF after an all-match or unsuccessful scan. Long lines are
-scanned whole: a 65536-character line is counted, matched and returned as one
-line.
-
-**Examples:**
-```moo
-matches = file_grep(handle, "error");
-// => {{"error on line 1", 1}}
-```
+- `file_size` → bytes.
+- `file_mode` → the permission bits as three octal digits, e.g. `"644"`.
+- `file_type` → `"reg"`, `"dir"`, `"fifo"`, `"block"`, `"socket"` or `"unknown"` (character
+  devices are `"unknown"`).
+- `file_last_access` → atime, `file_last_modify` → mtime, `file_last_change` → ctime.
+- `file_stat` → `{size, type, mode, "", "", atime, mtime, ctime}`.
 
 ---
 
-### 4.5 file_count_lines (ToastStunt)
+## 8. Directories and files
 
-**Signature:** `file_count_lines(handle) → INT`
+### file_list(STR path [, ANY detailed]) → LIST
 
-**Description:** Rewinds the file, counts all lines (of any length) and leaves the cursor at EOF.
+The names in a directory, without `.` and `..`, in the order the directory gives them (not
+sorted). With a true second argument each entry is `{name, type, mode, size}`. A missing path or a
+file raises strerror with the path as value.
 
-**Examples:**
-```moo
-count = file_count_lines(handle);
-// => 42
-```
+### file_mkdir(STR path) → none
 
----
+One argument; `mkdir(path, 0777)`, so the umask sets the permissions. `file_mkdir("")` creates
+`files/` when it is missing.
 
-## 5. File Information
+### file_rmdir(STR path) → none
 
-### 5.1 file_size
+`rmdir`: removes an empty directory; a regular file is refused with "Not a directory" and kept.
 
-**Signature:** `file_size(path_or_handle) → INT`
+### file_remove(STR path) → none
 
-**Description:** Returns file size in bytes.
+`remove`: a file or an empty directory; a non-empty directory raises "Directory not empty".
 
-**Parameters:**
-- `path_or_handle`: File path (STR) or file handle (INT)
+### file_rename(STR from, STR to) → none
 
-**Examples:**
-```moo
-size = file_size("/data/file.txt");  // => 1024
-size = file_size(handle);             // => 1024
-```
+A refused `to` raises `"Invalid pathname"` with `to`. A refused `from` is renamed as `""` and fails
+with "No such file or directory". Failures raise strerror with value `"rename"`.
 
-**Errors:**
-- E_FILE: File not found
-- E_INVARG: Invalid handle
+### file_chmod(STR path, STR mode) → none
+
+`mode` is exactly three octal digits, checked before the path. Failures raise strerror with value
+`"chmod"`.
 
 ---
 
-### 5.2 file_stat (ToastStunt)
+## 9. Buffering
 
-**Signature:** `file_stat(path_or_handle) → LIST`
+A handle is a buffered stdio stream; the buffer is the file's `st_blksize` when that is below
+8192, else 8192 bytes. As a result:
 
-**Description:** Returns file metadata.
-
-**Parameters:**
-- `path_or_handle`: File path (STR) or file handle (INT)
-
-**Returns:** List with 8 elements:
-```moo
-{size, type, mode, owner, group, atime, mtime, ctime}
-```
-
-| Position | Type | Description |
-|----------|------|-------------|
-| 1 | INT | File size in bytes |
-| 2 | STR | File type: "reg", "dir", "fifo", "block", "socket", "unknown" |
-| 3 | STR | File mode (octal string, e.g., "644") |
-| 4 | STR | Owner (always empty string) |
-| 5 | STR | Group (always empty string) |
-| 6 | INT | Last access time (Unix timestamp) |
-| 7 | INT | Last modify time (Unix timestamp) |
-| 8 | INT | Last change time (Unix timestamp) |
-
-**Examples:**
-```moo
-stat = file_stat("/data/file.txt");
-// => {1024, "reg", "644", "", "", 1234567890, 1234567890, 1234567890}
-
-stat = file_stat(handle);
-// => {2048, "reg", "600", "", "", 1234567891, 1234567891, 1234567891}
-```
+- Written data reaches the file when the buffer fills, on `file_flush`, `file_seek` or
+  `file_close`, before a read that refills the buffer, or after every write on an `f` handle.
+  Until then `file_size` of the file and other handles do not see it. 1000 `file_writeline`s of 10
+  characters leave 8192 bytes on disk before `file_close`.
+- A read fills the buffer, so later reads return the buffered bytes even if the file changed
+  meanwhile. A `file_seek` to a position inside the buffer keeps it (after an earlier seek); a seek
+  elsewhere, or when the stream's position is not yet known, reads the file again.
+- End of file is sticky: once a read reaches it, `file_readline` and reads shorter than a buffer
+  return "End of file" even after the file grows, until a seek. A read of a buffer or more reads
+  the file directly.
+- After a read error `file_readline` reports "End of file" until a rewind
+  (`file_readlines`, `file_grep` and `file_count_lines` rewind).
+- A write after a read on an `r+` handle goes where the read stopped.
 
 ---
 
-### 5.3 file_type (ToastStunt)
-
-**Signature:** `file_type(path_or_handle) → STR`
-
-**Description:** Returns file type.
-
-**Parameters:**
-- `path_or_handle`: File path (STR) or file handle (INT)
-
-**Returns:** One of:
-- "reg" - Regular file
-- "dir" - Directory
-- "fifo" - Named pipe (FIFO)
-- "block" - Block device
-- "socket" - Socket
-- "unknown" - Unknown type
-
-**Examples:**
-```moo
-file_type("/data/file.txt")  // => "reg"
-file_type("/data/subdir")    // => "dir"
-file_type(handle)            // => "reg"
-```
-
----
-
-### 5.4 file_mode (ToastStunt)
-
-**Signature:** `file_mode(path_or_handle) → STR`
-
-**Description:** Returns file permission mode as octal string.
-
-**Parameters:**
-- `path_or_handle`: File path (STR) or file handle (INT)
-
-**Examples:**
-```moo
-file_mode("/data/file.txt")  // => "644"
-file_mode("/data/script.sh") // => "755"
-file_mode(handle)            // => "600"
-```
-
----
-
-### 5.5 file_last_access (ToastStunt)
-
-**Signature:** `file_last_access(path_or_handle) → INT`
-
-**Description:** Returns last access time as Unix timestamp.
-
-**Parameters:**
-- `path_or_handle`: File path (STR) or file handle (INT)
-
-**Examples:**
-```moo
-atime = file_last_access("/data/file.txt");  // => 1234567890
-atime = file_last_access(handle);            // => 1234567890
-```
-
----
-
-### 5.6 file_last_modify (ToastStunt)
-
-**Signature:** `file_last_modify(path_or_handle) → INT`
-
-**Description:** Returns last modification time as Unix timestamp.
-
-**Parameters:**
-- `path_or_handle`: File path (STR) or file handle (INT)
-
-**Examples:**
-```moo
-mtime = file_last_modify("/data/file.txt");  // => 1234567890
-mtime = file_last_modify(handle);            // => 1234567890
-```
-
----
-
-### 5.7 file_last_change (ToastStunt)
-
-**Signature:** `file_last_change(path_or_handle) → INT`
-
-**Description:** Returns last status change time (ctime) as Unix timestamp.
-
-**Note:** This is inode change time (metadata change), not file creation time.
-
-**Parameters:**
-- `path_or_handle`: File path (STR) or file handle (INT)
-
-**Examples:**
-```moo
-ctime = file_last_change("/data/file.txt");  // => 1234567890
-ctime = file_last_change(handle);            // => 1234567890
-```
-
----
-
-## 6. Directory Operations
-
-### 6.1 file_list
-
-**Signature:** `file_list(path [, details]) → LIST`
-
-**Description:** Lists directory contents.
-
-**Parameters:**
-- `path`: Directory path (STR)
-- `details`: If true, include detailed file info (optional)
-
-**Returns:**
-- Simple mode: List of filenames (strings)
-- Detailed mode: List of lists with file information
-
-**Detailed entry format:**
-```moo
-{filename, file_type, file_mode, file_size}
-```
-
-| Position | Type | Description |
-|----------|------|-------------|
-| 1 | STR | Filename |
-| 2 | STR | File type ("reg", "dir", etc.) |
-| 3 | STR | File mode (octal string) |
-| 4 | INT | File size in bytes |
-
-**Examples:**
-```moo
-files = file_list("/data");
-// => {"file1.txt", "file2.txt", "subdir"}
-
-files = file_list("/data", 1);
-// => {{"file1.txt", "reg", "644", 1024},
-//     {"file2.txt", "reg", "644", 512},
-//     {"subdir", "dir", "755", 0}}
-```
-
----
-
-### 6.2 file_mkdir (ToastStunt)
-
-**Signature:** `file_mkdir(path) → none`
-
-**Description:** Creates directory.
-
----
-
-### 6.3 file_rmdir (ToastStunt)
-
-**Signature:** `file_rmdir(path) → none`
-
-**Description:** Removes empty directory.
-
----
-
-## 7. File Management
-
-### 7.1 file_rename
-
-**Signature:** `file_rename(old_path, new_path) → none`
-
-**Description:** Renames/moves file.
-
----
-
-### 7.2 file_remove
-
-**Signature:** `file_remove(path) → none`
-
-**Description:** Deletes file.
-
----
-
-### 7.3 file_chmod (ToastStunt)
-
-**Signature:** `file_chmod(path, mode) → none`
-
-**Description:** Changes file permissions.
-
-**Parameters:**
-- `path`: File path (STR)
-- `mode`: Permission mode as octal string (STR)
-
-**Examples:**
-```moo
-file_chmod("/data/file.txt", "644");   // rw-r--r--
-file_chmod("/data/script.sh", "755");  // rwxr-xr-x
-file_chmod("/data/private.txt", "600"); // rw-------
-```
-
----
-
-## 8. Security
-
-### 8.1 Sandboxing
-
-File I/O is typically sandboxed:
-- Only access allowed directories
-- Path traversal blocked (../)
-- Symlinks may be restricted
-
-### 8.2 Permissions
-
-- Wizard: Full access (within sandbox)
-- Programmer: May be restricted
-- Regular user: Usually no access
-
----
-
-## 9. Error Handling
-
-| Error | Condition |
-|-------|-----------|
-| E_FILE | I/O error |
-| E_PERM | Permission denied |
-| E_INVARG | Invalid mode/path |
-| E_ARGS | Wrong arguments |
-
----
-
-## 10. Go Implementation Notes
-
-```go
-type FileHandle struct {
-    ID     int
-    Path   string
-    File   *os.File
-    Mode   string
-}
-
-var fileHandles = make(map[int]*FileHandle)
-var nextHandle = 1
-
-func builtinFileOpen(args []Value) (Value, error) {
-    path := string(args[0].(StringValue))
-    mode := string(args[1].(StringValue))
-
-    // Security: validate path
-    if !isAllowedPath(path) {
-        return nil, E_PERM
-    }
-
-    var flag int
-    switch mode {
-    case "r":
-        flag = os.O_RDONLY
-    case "w":
-        flag = os.O_WRONLY | os.O_CREATE | os.O_TRUNC
-    case "a":
-        flag = os.O_WRONLY | os.O_CREATE | os.O_APPEND
-    case "rb":
-        flag = os.O_RDONLY
-    case "wb":
-        flag = os.O_WRONLY | os.O_CREATE | os.O_TRUNC
-    default:
-        return nil, E_INVARG
-    }
-
-    file, err := os.OpenFile(path, flag, 0644)
-    if err != nil {
-        return nil, E_FILE
-    }
-
-    handle := nextHandle
-    nextHandle++
-    fileHandles[handle] = &FileHandle{
-        ID:   handle,
-        Path: path,
-        File: file,
-        Mode: mode,
-    }
-
-    return IntValue(handle), nil
-}
-
-func builtinFileReadline(args []Value) (Value, error) {
-    handleID := int(args[0].(IntValue))
-    h, ok := fileHandles[handleID]
-    if !ok {
-        return nil, E_INVARG
-    }
-
-    reader := bufio.NewReader(h.File)
-    line, err := reader.ReadString('\n')
-    if err == io.EOF {
-        return StringValue(""), nil
-    }
-    if err != nil {
-        return nil, E_FILE
-    }
-
-    // Strip newline
-    line = strings.TrimSuffix(line, "\n")
-    line = strings.TrimSuffix(line, "\r")
-
-    return StringValue(line), nil
-}
-```
+## 10. Barn
+
+Barn's `builtins/fileio_stdio.go` reproduces glibc 2.36's stdio for these calls, and its path
+builtins use the resolved path with the same system calls, following symbolic links as Toast does.
+On Windows, where `\` also separates components, Barn additionally refuses a name whose `..\`
+would leave `files/`.

@@ -128,9 +128,11 @@ func (ws *writeSet) len() int { return len(ws.entries) }
 // stagedEntries counts the entries in the staged write maps, an upper bound on
 // the objects a commit publishes.
 func (tx *StoreTxn) stagedEntries() int {
-	return len(tx.createdObjects) + len(tx.scalarWrites) + len(tx.relationshipWrites) +
-		len(tx.propertyDefinitionDeletes) + len(tx.propertyRenames) + len(tx.propertyDefines) + len(tx.propertyWrites) +
-		len(tx.propertyDeletes) + len(tx.verbWrites) + len(tx.verbDeletes) + len(tx.recycleWrites)
+	n := len(tx.propertyWrites)
+	if tx.staged != nil {
+		n += tx.staged.stagedEntries()
+	}
+	return n
 }
 
 // writesByObject gathers the staged writes by the object they change: one entry
@@ -141,47 +143,49 @@ func (tx *StoreTxn) writesByObject() writeSet {
 	reserve := min(tx.stagedEntries(), max(objIDSetLinearMax, len(tx.objects)))
 	writes := writeSet{entries: make([]objectWrites, 0, reserve)}
 	at := writes.at
-	for id, base := range tx.createdObjects {
-		at(id).created = base
-	}
-	for id, write := range tx.scalarWrites {
-		w := at(id)
-		w.scalar, w.hasScalar = write, true
-	}
-	for id, write := range tx.relationshipWrites {
-		w := at(id)
-		w.relationship, w.hasRelationship = write, true
-	}
-	for key, actualName := range tx.propertyDefinitionDeletes {
-		w := at(key.objID)
-		w.defDeletes = append(w.defDeletes, actualName)
-	}
-	// The renames stay in tx.propertyRenames (renamesOf): a field here would
-	// grow every entry of every commit.
-	for key := range tx.propertyRenames {
-		at(key.objID)
-	}
-	for id, defs := range tx.propertyDefinesByObject() {
-		at(id).defines = defs
+	if st := tx.staged; st != nil {
+		for id, base := range st.createdObjects {
+			at(id).created = base
+		}
+		for id, write := range st.scalarWrites {
+			w := at(id)
+			w.scalar, w.hasScalar = write, true
+		}
+		for id, write := range st.relationshipWrites {
+			w := at(id)
+			w.relationship, w.hasRelationship = write, true
+		}
+		for key, actualName := range st.propertyDefinitionDeletes {
+			w := at(key.objID)
+			w.defDeletes = append(w.defDeletes, actualName)
+		}
+		// The renames stay in tx.staged.propertyRenames (renamesOf): a field here would
+		// grow every entry of every commit.
+		for key := range st.propertyRenames {
+			at(key.objID)
+		}
+		for id, defs := range tx.propertyDefinesByObject() {
+			at(id).defines = defs
+		}
+		for key, actualName := range st.propertyDeletes {
+			w := at(key.objID)
+			w.propDeletes = append(w.propDeletes, actualName)
+		}
+		for key, write := range st.verbWrites {
+			w := at(key.objID)
+			w.verbCode = append(w.verbCode, verbCodeWrite{id: key.id, code: write.code})
+		}
+		for _, deletion := range st.verbDeletes {
+			w := at(deletion.objID)
+			w.verbDeletes = append(w.verbDeletes, deletion.index)
+		}
+		for id, recycle := range st.recycleWrites {
+			at(id).recycle = recycle
+		}
 	}
 	for key := range tx.propertyWrites {
 		w := at(key.objID)
 		w.props = append(w.props, key)
-	}
-	for key, actualName := range tx.propertyDeletes {
-		w := at(key.objID)
-		w.propDeletes = append(w.propDeletes, actualName)
-	}
-	for key, write := range tx.verbWrites {
-		w := at(key.objID)
-		w.verbCode = append(w.verbCode, verbCodeWrite{id: key.id, code: write.code})
-	}
-	for _, deletion := range tx.verbDeletes {
-		w := at(deletion.objID)
-		w.verbDeletes = append(w.verbDeletes, deletion.index)
-	}
-	for id, recycle := range tx.recycleWrites {
-		at(id).recycle = recycle
 	}
 	return writes
 }
@@ -410,11 +414,12 @@ func (c commitImages) own(obj *Object) *Object {
 // a descendant's slot still lands last.
 func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bool) {
 	s := tx.store
+	st := tx.staged
 	waifRootsDirty := false
-	verbShapeDirty := len(tx.verbWrites) > 0 || len(tx.verbDeletes) > 0
+	verbShapeDirty := st != nil && (len(st.verbWrites) > 0 || len(st.verbDeletes) > 0)
 	// A definition change, or a slot deleted, moves where some property walk
 	// stops; so do the per-object events found below.
-	propShapeDirty := len(tx.propertyDefines)+len(tx.propertyDefinitionDeletes)+len(tx.propertyRenames)+len(tx.propertyDeletes) > 0
+	propShapeDirty := st != nil && len(st.propertyDefines)+len(st.propertyDefinitionDeletes)+len(st.propertyRenames)+len(st.propertyDeletes) > 0
 	for i := range writes.entries {
 		w := &writes.entries[i]
 		renames := tx.renamesOf(w.id)
@@ -425,25 +430,25 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 		s.ownImage(w.id, w, ts, shareUnchanged)
 		applyHeadWrites(w.img, w, renames, ts)
 	}
-	if walkLive {
+	if walkLive && st != nil {
 		images := commitImages{s: s, writes: writes, ts: ts}
 		// Each definer's own children are the least the walk can join.
-		for key := range tx.propertyDefinitionDeletes {
+		for key := range st.propertyDefinitionDeletes {
 			if definer := images.view(key.objID); definer != nil {
 				images.joinHint += len(definer.children)
 			}
 		}
-		for key := range tx.propertyDefines {
+		for key := range st.propertyDefines {
 			if definer := images.view(key.objID); definer != nil {
 				images.joinHint += len(definer.children)
 			}
 		}
-		for key := range tx.propertyRenames {
+		for key := range st.propertyRenames {
 			if definer := images.view(key.objID); definer != nil {
 				images.joinHint += len(definer.children)
 			}
 		}
-		for key, actualName := range tx.propertyDefinitionDeletes {
+		for key, actualName := range st.propertyDefinitionDeletes {
 			s.removeInheritedPropertyLocked(images, key.objID, actualName, ts)
 		}
 		for i := range writes.entries {
@@ -452,7 +457,7 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 				s.renameInheritedPropertiesLocked(images, id, renames, ts)
 			}
 		}
-		for key, def := range tx.propertyDefines {
+		for key, def := range st.propertyDefines {
 			s.propagatePropertyToDescendantsLocked(images, key.objID, def.name, def.prop, ts)
 		}
 	}
@@ -553,8 +558,8 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 		// unless the inheritance walk copied values into descendants the index
 		// does not track: then every publication here is a plain escape.
 		grantSeq := uint64(0)
-		if tx.gateExempt && len(writes.joined) == 0 {
-			grantSeq = tx.grantSeq
+		if tx.gateExempt && len(writes.joined) == 0 && tx.meta != nil {
+			grantSeq = tx.meta.grantSeq
 		}
 		// The index tracks numbered holders only. Whatever an anonymous object
 		// written here holds is readable by every task that holds it.

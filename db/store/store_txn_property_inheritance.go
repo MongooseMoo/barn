@@ -165,9 +165,11 @@ func (tx *StoreTxn) ReseedInheritedProperties(objID types.ObjID, oldParents []ty
 			at(key.objID).props = append(at(key.objID).props, key)
 		}
 	}
-	for key, actualName := range tx.propertyDeletes {
-		if inSubtree[key.objID] {
-			at(key.objID).propDeletes = append(at(key.objID).propDeletes, actualName)
+	if tx.staged != nil {
+		for key, actualName := range tx.staged.propertyDeletes {
+			if inSubtree[key.objID] {
+				at(key.objID).propDeletes = append(at(key.objID).propDeletes, actualName)
+			}
 		}
 	}
 
@@ -194,13 +196,13 @@ func (tx *StoreTxn) ReseedInheritedProperties(objID types.ObjID, oldParents []ty
 			// Anonymous images are mutated in place, so a txn reads a clone
 			// (objectLocked).
 			obj = cloneObjectForReadTxn(live)
-			tx.objects[id] = obj
+			lazySet(&tx.objects, id, obj)
 		} else {
 			// Published images are immutable, so the txn reads the live one
 			// directly, as objectLocked does. A view it had read differs from
 			// it only in its properties.
 			obj = live
-			tx.objects[id] = obj
+			lazySet(&tx.objects, id, obj)
 		}
 		tx.store.mu.RUnlock()
 		lazySet(&tx.propertyScans, id, obj.propertyVersion)
@@ -251,8 +253,8 @@ func (tx *StoreTxn) dropStagedSlotsNotKept(obj *Object, w *objectWrites, moved t
 		key := propertyWriteKey{objID: obj.id, name: propertyNameKey(actualName)}
 		if keeps(key.name) {
 			deletes = append(deletes, actualName)
-		} else {
-			delete(tx.propertyDeletes, key)
+		} else if tx.staged != nil {
+			delete(tx.staged.propertyDeletes, key)
 		}
 	}
 	w.propDeletes = deletes
@@ -310,8 +312,10 @@ func (tx *StoreTxn) propagateDefinedProperty(objID types.ObjID, name string, pro
 			override := inheritedSlot(prop, child.owner)
 			child.properties.put(propertyNameKey(name), override)
 			key := propertyWriteKey{objID: childID, name: propertyNameKey(name)}
-			delete(tx.propertyDeletes, key)
-			lazySet(&tx.propertyWrites, key, propertyWrite{
+			if tx.staged != nil {
+				delete(tx.staged.propertyDeletes, key)
+			}
+			lazySet(&tx.propertyWrites, key, &propertyWrite{
 				name:  name,
 				value: override.value,
 				prop:  override,
@@ -338,8 +342,10 @@ func (tx *StoreTxn) propagateDefinedProperty(objID types.ObjID, name string, pro
 			override := inheritedSlot(prop, anon.owner)
 			tx.mutableFacets(anonID, facetProperties).properties.put(propertyNameKey(name), override)
 			key := propertyWriteKey{objID: anonID, name: propertyNameKey(name)}
-			delete(tx.propertyDeletes, key)
-			lazySet(&tx.propertyWrites, key, propertyWrite{
+			if tx.staged != nil {
+				delete(tx.staged.propertyDeletes, key)
+			}
+			lazySet(&tx.propertyWrites, key, &propertyWrite{
 				name:  name,
 				value: override.value,
 				prop:  override,
@@ -386,6 +392,7 @@ func (tx *StoreTxn) DeleteDefinedProperty(objID types.ObjID, name string) types.
 	if tx.direct {
 		return tx.store.writeNow(func(w *StoreTxn) types.ErrorCode { return w.DeleteDefinedProperty(objID, name) })
 	}
+	tx.clearLastPropWrite()
 	obj := tx.mutableFacets(objID, facetProperties)
 	if !validLiveObject(obj) {
 		return types.E_INVIND
@@ -407,19 +414,20 @@ func (tx *StoreTxn) DeleteDefinedProperty(objID types.ObjID, name string) types.
 	}
 
 	key := propertyWriteKey{objID: objID, name: propertyNameKey(actualName)}
-	_, stagedDefine := tx.propertyDefines[key]
-	delete(tx.propertyDefines, key)
+	st := tx.ensureStage()
+	_, stagedDefine := st.propertyDefines[key]
+	delete(st.propertyDefines, key)
 	delete(tx.propertyWrites, key)
-	delete(tx.propertyDeletes, key)
+	delete(st.propertyDeletes, key)
 	if !stagedDefine {
 		// A property this txn renamed is deleted under its published name.
 		published, publishedKey := actualName, key
-		if rename, renamed := tx.propertyRenames[key]; renamed {
-			delete(tx.propertyRenames, key)
+		if rename, renamed := st.propertyRenames[key]; renamed {
+			delete(st.propertyRenames, key)
 			published = rename.from
 			publishedKey = propertyWriteKey{objID: objID, name: propertyNameKey(published)}
 		}
-		lazySet(&tx.propertyDefinitionDeletes, publishedKey, published)
+		lazySet(&st.propertyDefinitionDeletes, publishedKey, published)
 	}
 
 	tx.removeInheritedProperty(objID, actualName)
@@ -437,6 +445,7 @@ func (tx *StoreTxn) renameInheritedProperty(objID types.ObjID, from, to string) 
 	if tx.locked {
 		return
 	}
+	st := tx.ensureStage()
 	move := func(id types.ObjID, obj *Object) {
 		oldKey := propertyWriteKey{objID: id, name: propertyNameKey(from)}
 		newKey := propertyWriteKey{objID: id, name: propertyNameKey(to)}
@@ -444,7 +453,7 @@ func (tx *StoreTxn) renameInheritedProperty(objID types.ObjID, from, to string) 
 		if !ok {
 			tx.markPropertyScan(id, obj)
 			delete(tx.propertyWrites, newKey)
-			lazySet(&tx.propertyDeletes, newKey, to)
+			lazySet(&st.propertyDeletes, newKey, to)
 			return
 		}
 		tx.markPropertyRead(id, actualName, slot)
@@ -455,9 +464,9 @@ func (tx *StoreTxn) renameInheritedProperty(objID types.ObjID, from, to string) 
 		obj.properties.remove(actualName)
 		obj.properties.put(newKey.name, slot)
 		delete(tx.propertyWrites, oldKey)
-		lazySet(&tx.propertyDeletes, oldKey, actualName)
-		delete(tx.propertyDeletes, newKey)
-		lazySet(&tx.propertyWrites, newKey, propertyWrite{name: to, value: slot.value, prop: slot})
+		lazySet(&st.propertyDeletes, oldKey, actualName)
+		delete(st.propertyDeletes, newKey)
+		lazySet(&tx.propertyWrites, newKey, &propertyWrite{name: to, value: slot.value, prop: slot})
 	}
 	queue := []types.ObjID{objID}
 	visited := make(map[types.ObjID]bool)
@@ -524,11 +533,12 @@ func (tx *StoreTxn) removeInheritedProperty(objID types.ObjID, name string) {
 				if !prop.defined {
 					child.properties.remove(actualName)
 					key := propertyWriteKey{objID: childID, name: propertyNameKey(actualName)}
-					delete(tx.propertyDefines, key)
+					st := tx.ensureStage()
+					delete(st.propertyDefines, key)
 					delete(tx.propertyWrites, key)
 					// The decentralized commit removes the definition from the definer
 					// only; each descendant's slot goes through its own staged delete.
-					lazySet(&tx.propertyDeletes, key, actualName)
+					lazySet(&st.propertyDeletes, key, actualName)
 				}
 			} else {
 				tx.markPropertyScan(childID, child)
@@ -555,7 +565,7 @@ func (tx *StoreTxn) removeInheritedProperty(objID types.ObjID, name string) {
 			tx.mutableFacets(anonID, facetProperties).properties.remove(actualName)
 			key := propertyWriteKey{objID: anonID, name: propertyNameKey(actualName)}
 			delete(tx.propertyWrites, key)
-			lazySet(&tx.propertyDeletes, key, actualName)
+			lazySet(&tx.ensureStage().propertyDeletes, key, actualName)
 		}
 	}
 }

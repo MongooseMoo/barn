@@ -27,7 +27,11 @@ func (p *Program) CompactInternalLocals(firstInternal int) error {
 		op, args := instruction.op, instruction.operands
 		direct := func(n int) {
 			for i := 0; i < n; i++ {
-				args[i] = byte(remap(int(args[i])))
+				if instruction.wide {
+					binary.BigEndian.PutUint16(args[2*i:], uint16(remap(instruction.local(i))))
+				} else {
+					args[i] = byte(remap(int(args[i])))
+				}
 			}
 		}
 		optional := func(pos, width int) {
@@ -53,8 +57,14 @@ func (p *Program) CompactInternalLocals(firstInternal int) error {
 		case OP_FOR_LIST_LOAD_VALUE:
 			direct(3)
 		case OP_SCATTER:
+			stride := 1 + instruction.localBytes()
 			for position := 0; position < int(args[0]); position++ {
-				args[3+2*position] = byte(remap(int(args[3+2*position])))
+				at := 3 + stride*position
+				if instruction.wide {
+					binary.BigEndian.PutUint16(args[at:], uint16(remap(int(binary.BigEndian.Uint16(args[at:])))))
+				} else {
+					args[at] = byte(remap(int(args[at])))
+				}
 			}
 		case OP_FOR_LIST_LOAD, OP_FOR_LIST_LOAD_KV:
 			direct(4)
@@ -73,9 +83,14 @@ func (p *Program) CompactInternalLocals(firstInternal int) error {
 				width = 2
 			}
 			pos := 1
-			for clause := 0; clause < int(args[0]); clause++ {
+			for clause := 0; clause < ExceptClauseCount(args[0]); clause++ {
 				if clauseCodesInLocal(args[pos:]) {
-					args[pos+2] = byte(remap(int(args[pos+2])))
+					slot := remap(clauseCodesLocal(args[pos:]))
+					if args[pos] == 3 {
+						binary.BigEndian.PutUint16(args[pos+2:], uint16(slot))
+					} else {
+						args[pos+2] = byte(slot)
+					}
 				}
 				pos += 1 + int(args[pos])
 				optional(pos, width)

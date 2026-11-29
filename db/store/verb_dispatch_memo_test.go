@@ -180,8 +180,8 @@ func TestVerbDispatchMemoHitIsRecordedOncePerTxn(t *testing.T) {
 			t.Fatalf("reading lookup %d: definer=%d err=%v", i, definer, err)
 		}
 	}
-	if !user.usedVerbMemo || len(user.verbMemoHits) != 1 {
-		t.Fatalf("100 memo hits recorded %d list entries (used=%v), want 1", len(user.verbMemoHits), user.usedVerbMemo)
+	if !user.usedVerbMemo || len(user.ensureMeta().verbMemoHits) != 1 {
+		t.Fatalf("100 memo hits recorded %d list entries (used=%v), want 1", len(user.ensureMeta().verbMemoHits), user.usedVerbMemo)
 	}
 	if len(user.verbScans) != 0 {
 		t.Fatalf("a txn without writes recorded scan marks: %v", user.verbScans)
@@ -200,8 +200,8 @@ func TestVerbDispatchMemoHitIsRecordedOncePerTxn(t *testing.T) {
 			t.Fatalf("writing txn holds no scan mark for #%d on the walk path: %v", id, user.verbScans)
 		}
 	}
-	if len(user.verbMemoHits) != 1 {
-		t.Fatalf("hit list grew to %d after the txn started writing", len(user.verbMemoHits))
+	if len(user.ensureMeta().verbMemoHits) != 1 {
+		t.Fatalf("hit list grew to %d after the txn started writing", len(user.ensureMeta().verbMemoHits))
 	}
 }
 

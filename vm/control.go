@@ -224,7 +224,7 @@ var singleExceptCodes = func() (table [256][1]types.ErrorCode) {
 // executeTryExcept handles OP_TRY_EXCEPT: push exception handlers onto ExceptStack
 func (vm *VM) executeTryExcept(wide, wideLocal bool) error {
 	frame := vm.CurrentFrame()
-	numClauses := int(vm.FetchByte())
+	numClauses := bytecode.ExceptClauseCount(vm.FetchByte())
 	// Decode straight onto ExceptStack in source order, then reverse the
 	// clauses in place below.
 	base := len(frame.ExceptStack)
@@ -278,7 +278,7 @@ func (vm *VM) executeTryExcept(wide, wideLocal bool) error {
 // HandlerExcept-typed with nothing else distinguishing them.
 func (vm *VM) executeEndExcept() error {
 	frame := vm.CurrentFrame()
-	numClauses := int(vm.FetchByte())
+	numClauses := bytecode.ExceptClauseCount(vm.FetchByte())
 	if numClauses > len(frame.ExceptStack) {
 		return fmt.Errorf("internal error: END_EXCEPT wants to pop %d handlers from stack of %d", numClauses, len(frame.ExceptStack))
 	}

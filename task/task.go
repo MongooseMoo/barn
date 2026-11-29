@@ -128,9 +128,12 @@ type State struct {
 
 	Programmer types.ObjID // Permission context (usually same as Owner)
 
-	doneClosed       bool // guards Done against double-close
-	resultPending    bool // terminal callback taken, not yet run; Done waits (CloseDoneIfSettled)
-	scheduleChanged  chan<- struct{}
+	doneClosed      bool // guards Done against double-close
+	resultPending   bool // terminal callback taken, not yet run; Done waits (CloseDoneIfSettled)
+	scheduleChanged chan<- struct{}
+	// holdUntil keeps the next slice from being dispatched until it is
+	// closed (boot_player: until the booted connection's disconnect is processed).
+	holdUntil        <-chan struct{}
 	executionActive  bool // runtime-owned physical execution lease
 	readHandoff      chan struct{}
 	admissionPending bool // selected by one dispatcher, not yet executing
@@ -531,13 +534,25 @@ func (t *State) NoteResumedSlice() {
 	t.resumed = true
 }
 
-// RunningInBackground reports a running task that Toast's serial scheduler
-// would hold in a background queue, ready to run: a forked task, or one
-// resumed from a suspension. A command task's first slice is unlisted input.
-func (t *State) RunningInBackground() bool {
+// ListedByQueuedTasks reports whether Toast's queued_tasks() lists the task
+// (tasks.cc bf_queued_tasks): a suspended task; a queued fork, or a queued
+// task with an activation to resume; and a running task Toast's serial
+// scheduler would hold in a background queue (a fork, or a slice resumed from
+// a suspension). A command, eval or server-hook task before its first slice
+// is Toast's pending input, or runs at once, and is not listed. The state is
+// read once, under the task's lock.
+func (t *State) ListedByQueuedTasks() bool {
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
-	return t.Status == TaskRunning && (t.Kind == TaskForked || t.resumed)
+	switch t.Status {
+	case TaskSuspended:
+		return true
+	case TaskQueued:
+		return t.Kind == TaskForked || t.started || len(t.CallStack) > 0
+	case TaskRunning:
+		return t.Kind == TaskForked || t.resumed
+	}
+	return false
 }
 
 // TryClaimQueued atomically takes the execution claim for a queued task.
@@ -1350,7 +1365,10 @@ func (t *State) toQueuedTaskInfoLocked(includeVariables bool) types.Value {
 	bytes := int64(0)
 
 	startValue := types.NewInt(t.queuedStartLocked().Add(500 * time.Millisecond).Unix())
-	if t.IsExecSuspended && t.ExecCommandName != "" {
+	// An exec waiter is in Toast's external queue, listed by listing_closure
+	// with a status string and never with variables (tasks.cc).
+	execWaiter := t.IsExecSuspended && t.ExecCommandName != ""
+	if execWaiter {
 		startValue = types.NewStr(t.ExecCommandName)
 	}
 
@@ -1366,12 +1384,16 @@ func (t *State) toQueuedTaskInfoLocked(includeVariables bool) types.Value {
 		thisVal,                         // [9] this
 		types.NewInt(bytes),             // [10] bytes
 	}
-	if includeVariables {
+	if includeVariables && !execWaiter {
 		// Before its first yield a fork has only its creation environment.
 		// Once it yields, the selected activation has the locals for this row.
 		if t.ForkInfo != nil && topFrame.RuntimeVariableSnapshot == nil && topFrame.RuntimeVariables.Type() != types.TYPE_MAP {
 			variablePairs := make([][2]types.Value, 0, len(t.ForkInfo.Variables))
 			for name, value := range t.ForkInfo.Variables {
+				// Toast's make_rt_var_map lists bound variables only.
+				if value.IsUnbound() {
+					continue
+				}
 				variablePairs = append(variablePairs, [2]types.Value{
 					types.NewStr(types.RuntimeVariableName(name)),
 					value,
@@ -1383,4 +1405,41 @@ func (t *State) toQueuedTaskInfoLocked(includeVariables bool) types.Value {
 		}
 	}
 	return types.NewList(values)
+}
+
+// HoldUntil keeps the task's next slice from being dispatched until signal is
+// closed, then requests a scheduling scan.
+func (t *State) HoldUntil(signal <-chan struct{}) {
+	select {
+	case <-signal:
+		return
+	default:
+	}
+	t.Mu.Lock()
+	t.holdUntil = signal
+	t.Mu.Unlock()
+	go func() {
+		<-signal
+		t.Mu.Lock()
+		if t.holdUntil == signal {
+			t.holdUntil = nil
+		}
+		t.notifyScheduleLocked()
+		t.Mu.Unlock()
+	}()
+}
+
+// Held reports whether a HoldUntil signal is still open.
+func (t *State) Held() bool {
+	t.Mu.RLock()
+	defer t.Mu.RUnlock()
+	if t.holdUntil == nil {
+		return false
+	}
+	select {
+	case <-t.holdUntil:
+		return false
+	default:
+		return true
+	}
 }
