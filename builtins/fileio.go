@@ -3,6 +3,7 @@ package builtins
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/MongooseMoo/barn/types"
 )
@@ -94,6 +96,73 @@ func sanitizeFilePath(path string) (string, error) {
 
 func resolveFilePath(rel string) string {
 	return filepath.Join("files", rel)
+}
+
+// fileIOPath applies Toast's file_verify_path to a FileIO pathname
+// (src/fileio.cc:278-294): a name starting with ".." or containing "/." is
+// refused; anything else, the empty name included, names something below
+// files/. It returns the path for os.Root, "." for files/ itself. Leading
+// slashes are dropped, as file_resolve_path does with one ("files//x" is
+// "files/x"); a trailing slash is kept so the kernel sees it as Toast's does.
+func fileIOPath(name string) (string, bool) {
+	if len(name) > 1 && name[0] == '.' && name[1] == '.' || strings.Contains(name, "/.") {
+		return "", false
+	}
+	path := strings.TrimLeft(name, "/")
+	if path == "" {
+		return ".", true
+	}
+	// Where "\" also separates components (Windows), the checks above do not
+	// see a "..\" component; os.Root refuses an escape, but reject it here so
+	// the refusal is the same as for "../".
+	root, err := filepath.Abs("files")
+	if err != nil {
+		return "", false
+	}
+	full, err := filepath.Abs(resolveFilePath(filepath.Clean(path)))
+	if err != nil {
+		return "", false
+	}
+	if rel, err := filepath.Rel(root, full); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return path, true
+}
+
+// fileRaise is make_raise_pack: an error with Toast's message and value.
+func fileRaise(code types.ErrorCode, message string, value types.Value) types.Result {
+	return types.Raise(types.NewErr(code), message, value)
+}
+
+// fileRaiseErrno is Toast's file_raise_errno (src/fileio.cc:245-255): E_FILE
+// with strerror(errno) as the message and value as the value. A nil or io.EOF
+// err stands for errno 0, which Toast reports as "End of file" with the value
+// "End of file".
+func fileRaiseErrno(err error, value string) types.Result {
+	if err == nil || errors.Is(err, io.EOF) {
+		return fileRaise(types.E_FILE, "End of file", types.NewStr("End of file"))
+	}
+	return fileRaise(types.E_FILE, fileStrerror(err), types.NewStr(value))
+}
+
+// fileStrerror is the strerror text for the errno inside err. An error with
+// no errno (an os.Root refusal) keeps Go's text.
+func fileStrerror(err error) string {
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		return errnoStrerror(errno)
+	}
+	return err.Error()
+}
+
+// fileInvalidPathname is file_raise_notokfilename.
+func fileInvalidPathname(name string) types.Result {
+	return fileRaise(types.E_INVARG, "Invalid pathname", types.NewStr(name))
+}
+
+// fileInvalidHandle is the "Invalid FHANDLE" raise every handle builtin makes.
+func fileInvalidHandle(v types.Value) types.Result {
+	return fileRaise(types.E_INVARG, "Invalid FHANDLE", v)
 }
 
 func parseFileOpenMode(mode string) (int, bool, error) {
@@ -965,17 +1034,25 @@ func builtinFileRmdir(ctx *Execution, args []types.Value) types.Result {
 	if args[0].Type() != types.TYPE_STR {
 		return types.Err(types.E_TYPE)
 	}
-	path, err := sanitizeFilePath(args[0].Str())
-	if err != nil {
-		return types.Err(types.E_INVARG)
+	name := args[0].Str()
+	path, ok := fileIOPath(name)
+	if !ok {
+		return fileInvalidPathname(name)
+	}
+	if path == "." {
+		// rmdir("files/"): the directory that holds every other file.
+		if err := syscall.Rmdir("files/"); err != nil {
+			return fileRaiseErrno(err, name)
+		}
+		return types.Ok(types.NewInt(0))
 	}
 	root, err := os.OpenRoot("files")
 	if err != nil {
-		return types.Err(types.E_FILE)
+		return fileRaiseErrno(err, name)
 	}
 	defer func() { _ = root.Close() }()
-	if err := root.Remove(path); err != nil {
-		return types.Err(types.E_FILE)
+	if err := rmdirInRoot(root, path); err != nil {
+		return fileRaiseErrno(err, name)
 	}
 	return types.Ok(types.NewInt(0))
 }
