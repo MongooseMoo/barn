@@ -348,7 +348,7 @@ func (w *Writer) writeVerbNames(names []string) error {
 
 // writeVerbLocation writes a verb program's "#<object>:<index>" line.
 func (w *Writer) writeVerbLocation(id types.ObjID, index int) error {
-	buf := append(w.w.AvailableBuffer(), '#')
+	buf := append(w.numBuf[:0], '#')
 	buf = strconv.AppendInt(buf, int64(id), 10)
 	buf = append(buf, ':')
 	buf = strconv.AppendInt(buf, int64(index), 10)

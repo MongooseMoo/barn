@@ -47,7 +47,8 @@ func TestRepairCyclesFlagsParentMembersAndLocationReachers(t *testing.T) {
 	objects[4].SetLocation(4)
 	objects[5].SetLocation(0)
 
-	database.repairCycles(newObjectPositions(database.sortedObjectIDs()))
+	positions := database.buildObjectPositions()
+	database.repairCycles(&positions)
 
 	assertRepairLogs(t, database, []string{
 		"Cycle in location chain of #0",
@@ -92,7 +93,8 @@ func TestRepairCyclesLeavesAcyclicGraphs(t *testing.T) {
 	objects[2].SetLocation(1)
 	objects[1].SetLocation(99)
 
-	database.repairCycles(newObjectPositions(database.sortedObjectIDs()))
+	positions := database.buildObjectPositions()
+	database.repairCycles(&positions)
 
 	assertRepairLogs(t, database, nil)
 	if objects[4].Location() != 3 || objects[1].Location() != 99 {
@@ -126,7 +128,8 @@ func TestRepairTopDownHubMembership(t *testing.T) {
 		objects[hub].AppendContent(id)
 	}
 
-	database.repairTopDownInconsistencies(newObjectPositions(database.sortedObjectIDs()))
+	positions := database.buildObjectPositions()
+	database.repairTopDownInconsistencies(&positions)
 
 	assertRepairLogs(t, database, want)
 	if got := len(objects[hub].Children()); got != members {
@@ -164,7 +167,8 @@ func TestRepairBottomUpLongParentList(t *testing.T) {
 		objects[id].AppendChild(child)
 	}
 
-	database.repairBottomUpInconsistencies(newObjectPositions(database.sortedObjectIDs()))
+	positions := database.buildObjectPositions()
+	database.repairBottomUpInconsistencies(&positions)
 
 	assertRepairLogs(t, database, []string{
 		fmt.Sprintf("#%d not in it's child's (#0) parents", missing),
@@ -182,8 +186,8 @@ func TestRelationIndexPromotesMediumList(t *testing.T) {
 	positions := newObjectPositions(ids)
 	for _, name := range []string{"sorted", "unsorted"} {
 		t.Run(name, func(t *testing.T) {
-			index := newRelationIndex(positions)
-			owner := ids[0]
+			index := newRelationIndex(&positions)
+			ownerPos := 0
 			missing := smallRelationScan / 2
 			last := smallRelationScan + 2
 			members := slices.Clone(ids[1:missing])
@@ -191,22 +195,76 @@ func TestRelationIndexPromotesMediumList(t *testing.T) {
 			if name == "unsorted" {
 				slices.Reverse(members)
 			}
-			if !index.contains(owner, members, 1) {
+			if !index.contains(ownerPos, members, 1) {
 				t.Fatal("relation lost an existing member")
 			}
-			set, indexed := index.sets[owner]
-			if !indexed || (set.sorted != nil) != (name == "sorted") {
+			set, indexed := index.entry(ownerPos)
+			if !indexed || set.sortedMode != (name == "sorted") {
 				t.Fatal("medium relation did not select its membership index")
 			}
-			if index.contains(owner, members, missing) {
+			if index.contains(ownerPos, members, missing) {
 				t.Fatal("relation contains a missing member")
 			}
-			members = index.add(owner, members, missing)
-			if members[len(members)-1] != ids[missing] || !index.contains(owner, members, missing) {
+			members = index.add(ownerPos, members, missing)
+			if members[len(members)-1] != ids[missing] || !index.contains(ownerPos, members, missing) {
 				t.Fatal("relation index missed the appended member")
 			}
-			if !index.contains(owner, members, last) {
+			if !index.contains(ownerPos, members, last) {
 				t.Fatal("relation index lost a later member after a repair")
+			}
+		})
+	}
+}
+
+func TestObjectPositionsLookupModes(t *testing.T) {
+	cases := []struct {
+		name      string
+		ids       []types.ObjID
+		wantDense bool
+		wantMap   bool
+	}{
+		{name: "contiguous", ids: []types.ObjID{0, 1, 2, 3}},
+		{name: "dense_gaps", ids: []types.ObjID{0, 2, 5, 10}, wantDense: true},
+		{name: "sparse", ids: []types.ObjID{0, 10000, 100000}, wantMap: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			database := repairTestDatabase(tc.ids...)
+			database.Objects[tc.ids[len(tc.ids)-1]].SetFlags(store.FlagInvalid)
+			positions := database.buildObjectPositions()
+			if (positions.dense != nil) != tc.wantDense || (positions.byID != nil) != tc.wantMap {
+				t.Fatalf("mode dense=%t map=%t, want dense=%t map=%t",
+					positions.dense != nil, positions.byID != nil, tc.wantDense, tc.wantMap)
+			}
+			if positions.count != len(tc.ids) {
+				t.Fatalf("count = %d, want %d", positions.count, len(tc.ids))
+			}
+			for i, id := range tc.ids {
+				if got := positions.idAt(i); got != id {
+					t.Fatalf("idAt(%d) = %d, want %d", i, got, id)
+				}
+				pos, ok := positions.get(id)
+				if !ok || pos != i || positions.objs[pos] != database.Objects[id] {
+					t.Fatalf("get(%d) = (%d, %t), want (%d, true)", id, pos, ok, i)
+				}
+			}
+			if _, ok := positions.get(-1); ok {
+				t.Fatal("get(-1) unexpectedly succeeded")
+			}
+			if _, ok := positions.get(tc.ids[len(tc.ids)-1] + 1); ok {
+				t.Fatal("get(max+1) unexpectedly succeeded")
+			}
+			if !positions.isValid(types.ObjNothing) {
+				t.Fatal("isValid(ObjNothing) = false, want true")
+			}
+			if positions.isValid(types.ObjAmbiguous) {
+				t.Fatal("isValid(ObjAmbiguous) = true, want false")
+			}
+			if !positions.isValid(tc.ids[0]) {
+				t.Fatalf("isValid(%d) = false, want true", tc.ids[0])
+			}
+			if positions.isValid(tc.ids[len(tc.ids)-1]) {
+				t.Fatalf("isValid(invalid %d) = true, want false", tc.ids[len(tc.ids)-1])
 			}
 		})
 	}
