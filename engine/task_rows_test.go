@@ -385,3 +385,38 @@ func TestKillAndResumeRefusals(t *testing.T) {
 		t.Fatalf("result = %s", got)
 	}
 }
+
+func TestExecCompletionBeforeHandoffKeepsTaskRowNonResumable(t *testing.T) {
+	childResult := types.NewList([]types.Value{types.NewInt(0), types.NewStr("output"), types.NewStr("")})
+	var execCompletion builtins.BuiltinFunc = func(ctx *builtins.Execution, _ []types.Value) types.Result {
+		// Model a child that finishes before the calling slice commits its row.
+		if !ctx.Task.SuspendExec("exec-helper", nil) || !ctx.Task.CompleteExec(childResult) {
+			return types.Err(types.E_INVARG)
+		}
+		ctx.Task.Mu.RLock()
+		snapshot := ctx.Task.PersistenceSnapshotLocked()
+		ctx.Task.Mu.RUnlock()
+		if snapshot.IsExecSuspended {
+			t.Error("checkpoint marks the completed exec as interrupted")
+		}
+		return types.Suspend(-1)
+	}
+	store := newBoundaryTestStore(t)
+	s := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, 2,
+		testBuiltinSlot("exec_at_registration", 0, 0, []int64{}, &execCompletion))
+	defer s.Stop()
+	target := registerRowTask(t, s, 6702, 5, `return exec_at_registration();`)
+	if err := s.runTask(target); err != nil {
+		t.Fatalf("target runTask failed: %v", err)
+	}
+	if row, ok := store.TaskRow(target.ID); !ok || row.Status != dbstore.TaskRowRunning {
+		t.Errorf("exec task row = %+v, present %v; want running", row, ok)
+	}
+	if got := resumeVia(t, s, target.ID, `"replacement"`); got != "E_INVARG" {
+		t.Errorf("resume() = %s, want E_INVARG", got)
+	}
+	s.ProcessReadyTasks()
+	if got := resultString(target); got != childResult.String() {
+		t.Errorf("exec result = %s, want %s", got, childResult.String())
+	}
+}

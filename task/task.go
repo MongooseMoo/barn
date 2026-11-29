@@ -81,7 +81,7 @@ type State struct {
 	forkFamily          int64       // ID of the unforked task this one descends from; zero for that task itself
 	WakeValue           types.Value // Value to return when resumed
 	WakeErrorAsValue    bool        // Return an error-typed wake value instead of raising it
-	IsExecSuspended     bool        // True if suspended by exec() (can't resume, only kill)
+	IsExecSuspended     bool        // True until exec() has completed and the slice has handed off
 	ExecCommandName     string      // Toast-style executable label while suspended by exec()
 	IsHTTPReadSuspended bool        // True until an HTTP read has woken and the slice has handed off
 	HTTPReadConnection  types.ObjID // Connection read_http() waits on; meaningful only while IsHTTPReadSuspended
@@ -482,6 +482,7 @@ func (t *State) SetExecutionActive(active bool) {
 	t.setExecutionActiveLocked(active)
 	if !active {
 		if t.Status != TaskSuspended {
+			t.IsExecSuspended = false
 			t.IsHTTPReadSuspended = false
 		}
 		t.readier = nil
@@ -973,6 +974,20 @@ func (t *State) SuspendIndefinite() {
 	t.suspendIndefiniteLocked()
 }
 
+// SuspendExec installs the cancellation hook and the wait in one transition.
+func (t *State) SuspendExec(command string, cancel context.CancelFunc) bool {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	if t.cancelRequested {
+		return false
+	}
+	t.IsExecSuspended = true
+	t.ExecCommandName = command
+	t.ExecCancelFunc = cancel
+	t.suspendIndefiniteLocked()
+	return true
+}
+
 // SuspendHTTPRead records the connection and suspends the reader together.
 func (t *State) SuspendHTTPRead(connection types.ObjID) {
 	t.Mu.Lock()
@@ -1147,13 +1162,18 @@ func (t *State) CompleteExec(value types.Value) bool {
 	if t.Status != TaskSuspended {
 		return false
 	}
-	t.IsExecSuspended = false
+	// The original slice must still publish a non-resumable row if the child
+	// completes before that slice releases its execution lease.
+	if !t.executionActive {
+		t.IsExecSuspended = false
+	}
 	t.ExecCancelFunc = nil
 	t.ExecCommandName = ""
 	t.setStateLocked(TaskQueued)
 	t.notifyScheduleLocked()
 	t.execReadyAt = time.Now()
 	t.WakeValue = value
+	t.WakeErrorAsValue = false
 	if t.StartTime.Equal(IndefiniteSuspendStartTime) {
 		t.StartTime = time.Now()
 	}
