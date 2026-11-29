@@ -55,7 +55,17 @@ func builtinGetenv(ctx *Execution, args []types.Value) types.Result {
 		}
 	}
 
-	return types.Ok(types.NewStr(value))
+	limit := 0
+	if ctx.Session != nil {
+		limit = ctx.Session.maxStringConcatFor(ctx.Context)
+	} else if ctx.Context != nil {
+		limit = ctx.MaxStringConcat
+	}
+	encoded, ok := encodeRawToBinaryBounded([]byte(value), limit)
+	if !ok {
+		return types.Err(types.E_QUOTA)
+	}
+	return types.Ok(types.NewStr(encoded))
 }
 
 // builtinTaskLocal implements task_local()

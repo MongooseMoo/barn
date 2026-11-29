@@ -104,12 +104,20 @@ func curlRequest(ctx context.Context, rawURL string, includeHeaders bool, timeou
 	if stringLimit > 0 && len(payload) > stringLimit {
 		return types.Err(types.E_QUOTA)
 	}
+	encodedBody, ok := encodeRawToBinaryBounded(payload, stringLimit)
+	if !ok {
+		return types.Err(types.E_QUOTA)
+	}
 	entries := [][2]types.Value{
 		{types.NewStr("status"), types.NewInt(int64(resp.StatusCode))},
-		{types.NewStr("body"), types.NewStr(string(payload))},
+		{types.NewStr("body"), types.NewStr(encodedBody)},
 	}
 	if includeHeaders {
-		entries = append(entries, [2]types.Value{types.NewStr("headers"), types.NewStr(resp.Header.Get("Content-Type"))})
+		encodedHeader, ok := encodeRawToBinaryBounded([]byte(resp.Header.Get("Content-Type")), stringLimit)
+		if !ok {
+			return types.Err(types.E_QUOTA)
+		}
+		entries = append(entries, [2]types.Value{types.NewStr("headers"), types.NewStr(encodedHeader)})
 	}
 	result := types.NewMap(entries)
 	return types.Ok(result)
