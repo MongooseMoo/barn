@@ -25,7 +25,7 @@ jobs:
   # as success.
   tested:
     name: Check for an earlier pass
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
     outputs:
       hit: ${{ steps.tree.outputs.hit }}
       suite: ${{ steps.suite.outputs.sha }}
@@ -46,7 +46,7 @@ jobs:
     name: Build & unit tests
     needs: tested
     if: needs.tested.outputs.hit != 'true'
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
     steps:
       # A server run as root with /dev/null as its output database replaces the
       # device with a regular file; every later step then fails obscurely.
@@ -146,7 +146,7 @@ jobs:
     name: MOO conformance suite
     needs: tested
     if: needs.tested.outputs.hit != 'true'
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
     steps:
       - name: Check /dev/null is a device
         run: |
@@ -264,7 +264,7 @@ jobs:
     name: Cross-engine checkpoint restart
     needs: tested
     if: needs.tested.outputs.hit != 'true'
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
     timeout-minutes: 60
     steps:
       - name: Check /dev/null is a device
@@ -312,7 +312,7 @@ jobs:
   record:
     name: Record pass
     needs: [tested, go, conformance, cross-engine]
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
