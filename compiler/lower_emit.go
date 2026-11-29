@@ -202,6 +202,25 @@ func (c *lowerer) trackLine(node ir.Node) {
 	}
 }
 
+// markLine gives the instructions emitted next the Toast line from
+// statementLines, for code a statement adds around its bodies. Programs
+// numbered by source position (c.lines nil) are left as they are.
+func (c *lowerer) markLine(line int) {
+	if c.lines == nil || line <= 0 || line == c.lastLine {
+		return
+	}
+	c.program.LineInfo = append(c.program.LineInfo, bytecode.LineEntry{StartIP: len(c.program.Code), Line: line})
+	c.lastLine = line
+}
+
+// statementLineOf is n's Toast line, or 0 when lines are numbered by source.
+func (c *lowerer) statementLineOf(n ir.Stmt) int {
+	if c.lines == nil {
+		return 0
+	}
+	return c.lines.statements[n]
+}
+
 // emitIntLiteral emits bytecode for an integer literal without consuming
 // constant-pool slots for large integers.
 func (c *lowerer) emitIntLiteral(v int64) {

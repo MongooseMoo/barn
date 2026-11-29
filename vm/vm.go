@@ -1683,6 +1683,10 @@ restartUnwind:
 				frame.ExceptStack = frame.ExceptStack[:base]
 				vm.SP = handler.StackDepth
 				frame.IP = handler.HandlerIP
+				if vm.Context != nil && vm.Context.Coverage != nil {
+					// The error lands on its `except` line.
+					vm.Context.Coverage.RecordLine(frame.Program.HandlerLine(handler.HandlerIP), frame.VerbLoc, frame.coverageNames(), frame.StoredVerb, frame.CodeInstall, frame.ThisValue)
+				}
 
 				// Store error in variable if specified. For a named except
 				// variable this is the handler's OP_PUT in Toast, one tick; a

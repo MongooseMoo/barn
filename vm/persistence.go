@@ -744,6 +744,7 @@ func cloneProgram(program *bytecode.Program) bytecode.Program {
 		Constants:     append([]types.Value(nil), program.Constants...),
 		VarNames:      append([]string(nil), program.VarNames...),
 		LineInfo:      append([]bytecode.LineEntry(nil), program.LineInfo...),
+		HandlerLines:  append([]bytecode.LineEntry(nil), program.HandlerLines...),
 		NumLocals:     program.NumLocals,
 		Source:        append([]string(nil), program.Source...),
 		BuiltinSlots:  slots,

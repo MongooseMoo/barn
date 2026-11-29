@@ -60,6 +60,9 @@ type entryID struct {
 // bits).
 type entry struct {
 	programs map[*bytecode.Program][]uint64
+	// lines holds lines recorded with no instruction of their own: the
+	// `except` line a caught error lands on.
+	lines map[int]struct{}
 }
 
 func (e *entry) bits(program *bytecode.Program) []uint64 {
@@ -249,6 +252,25 @@ func (current *Recording) Record(program *bytecode.Program, ip int, verbLoc type
 	if verbLoc < 0 || (this.IsAnonymous() && this.ID() == verbLoc) {
 		return
 	}
+	current.lastBits = current.entryFor(verbLoc, names, storedVerb, install).bits(program)
+	current.lastBits[ip>>6] |= 1 << (ip & 63)
+}
+
+// RecordLine notes that line of the activation's verb ran with no instruction
+// of its own: Toast's handler PUT/POP on an `except` line, which Barn's
+// TRY_EXCEPT does as it catches. The arguments after line are Record's.
+func (current *Recording) RecordLine(line int, verbLoc types.ObjID, names []string, storedVerb string, install *types.CodeInstall, this types.Value) {
+	if line <= 0 || verbLoc < 0 || (this.IsAnonymous() && this.ID() == verbLoc) {
+		return
+	}
+	e := current.entryFor(verbLoc, names, storedVerb, install)
+	if e.lines == nil {
+		e.lines = make(map[int]struct{})
+	}
+	e.lines[line] = struct{}{}
+}
+
+func (current *Recording) entryFor(verbLoc types.ObjID, names []string, storedVerb string, install *types.CodeInstall) *entry {
 	name := storedVerb
 	if name == "" {
 		name = strings.Join(names, " ")
@@ -262,8 +284,7 @@ func (current *Recording) Record(program *bytecode.Program, ip int, verbLoc type
 		e = &entry{}
 		current.entries[id] = e
 	}
-	current.lastBits = e.bits(program)
-	current.lastBits[ip>>6] |= 1 << (ip & 63)
+	return e
 }
 
 func (r *Registry) setLocked(taskID int64, s *session) {
@@ -306,6 +327,12 @@ func mergeLocked(s *session, current *Recording) {
 				into[i] |= word
 			}
 		}
+		for line := range recorded.lines {
+			if e.lines == nil {
+				e.lines = make(map[int]struct{})
+			}
+			e.lines[line] = struct{}{}
+		}
 	}
 }
 
@@ -328,6 +355,9 @@ func report(s *session) types.Value {
 		}
 		for program, bits := range e.programs {
 			addLines(hits, program, bits)
+		}
+		for line := range e.lines {
+			hits[line] = struct{}{}
 		}
 	}
 	pairs := make([][2]types.Value, 0, len(lines))

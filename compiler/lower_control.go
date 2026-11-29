@@ -92,6 +92,9 @@ func (c *lowerer) compileIf(n *ir.IfStmt) error {
 		return nil
 	}
 
+	if c.lines != nil {
+		c.markLine(c.lines.armEnd[n])
+	}
 	endJump := c.emitJump(bytecode.OP_JUMP)
 	c.patchJump(elseJump)
 	if c.importLayout != nil {
@@ -140,7 +143,9 @@ func (c *lowerer) compileWhile(n *ir.WhileStmt) error {
 		return err
 	}
 
-	// Jump back to start (backward jump)
+	// Jump back to start (backward jump), on the `endwhile` line. Leaving the
+	// loop runs on the `while` line, as Toast's exit is its condition test.
+	c.markClosing(n)
 	c.emit(bytecode.OP_LOOP_WIDE)
 	// After reading opcode + uint32, IP = currentOffset + 4.
 	// We want IP - offset = loopStart.
@@ -149,6 +154,7 @@ func (c *lowerer) compileWhile(n *ir.WhileStmt) error {
 
 	// Patch exit jump
 	c.patchJump(exitJump)
+	c.markLine(c.statementLineOf(n))
 
 	// End loop and push result
 	c.endLoop()
@@ -215,12 +221,14 @@ func (c *lowerer) compileRangeLoop(n *ir.RangeLoopStmt) error {
 	}
 
 	// The cursor was advanced before the body, including before continue.
+	c.markClosing(n)
 	c.emit(bytecode.OP_LOOP_WIDE)
 	offset := c.currentOffset() + 4 - loopStart
 	c.emitWideInt(offset)
 
 	// Patch exit
 	c.patchJump(exitJump)
+	c.markLine(c.statementLineOf(n))
 	c.endLoop()
 	// Break carries no value, so the loop's result is the constant zero.
 	op, _ := bytecode.MakeImmediateOpcode(0)
@@ -319,6 +327,7 @@ func (c *lowerer) compileCollectionLoop(n *ir.CollectionLoopStmt) error {
 		c.patchWide(offset, c.currentOffset())
 	}
 
+	c.markClosing(n)
 	// Increment + loop back: idx += 1; jump to condition. Fused FOR_RANGE_NEXT
 	// replaces GET_VAR/IMM/ADD/SET_VAR/LOOP (same opcode used by range-for).
 	c.emit(bytecode.OP_FOR_RANGE_NEXT_WIDE)
@@ -329,6 +338,7 @@ func (c *lowerer) compileCollectionLoop(n *ir.CollectionLoopStmt) error {
 
 	// Patch exit
 	c.patchJump(exitJump)
+	c.markLine(c.statementLineOf(n))
 	c.endLoop()
 	// Push loop result onto stack
 	c.emit(bytecode.OP_GET_VAR)
@@ -499,6 +509,10 @@ func (c *lowerer) compileTry(n *ir.TryStmt) error {
 		}
 
 		c.handlerDepth -= numHandlers
+		// The end of the body is the line before the first `except`.
+		if c.lines != nil {
+			c.markLine(c.lines.handlers[&n.Handlers[0]] - 1)
+		}
 		c.emit(bytecode.OP_END_EXCEPT)
 		c.emitByte(byte(numHandlers))
 		if c.importLayout != nil {
@@ -512,6 +526,11 @@ func (c *lowerer) compileTry(n *ir.TryStmt) error {
 		for i, handler := range n.Handlers {
 			handlerIP := c.currentOffset()
 			c.patchWide(handlerOffsetPatches[i], handlerIP)
+			if c.lines != nil {
+				// A caught error lands on its `except` line (Toast's PUT/POP
+				// there); Barn stores it without an instruction.
+				c.program.HandlerLines = append(c.program.HandlerLines, bytecode.LineEntry{StartIP: handlerIP, Line: c.lines.handlers[&n.Handlers[i]]})
+			}
 			if c.importLayout != nil {
 				c.importLayout.resetBranch(c)
 			}
@@ -520,6 +539,9 @@ func (c *lowerer) compileTry(n *ir.TryStmt) error {
 				return err
 			}
 			if i < numHandlers-1 {
+				if c.lines != nil {
+					c.markLine(c.lines.handlers[&n.Handlers[i+1]] - 1)
+				}
 				handlerEndJumps = append(handlerEndJumps, c.emitJump(bytecode.OP_JUMP))
 			}
 		}
@@ -532,6 +554,9 @@ func (c *lowerer) compileTry(n *ir.TryStmt) error {
 
 	if n.Finalizer != nil {
 		c.handlerDepth--
+		if c.lines != nil {
+			c.markLine(c.lines.finally[n])
+		}
 		c.emit(bytecode.OP_END_FINALLY_WIDE)
 		endFinallyIPPatch := len(c.program.Code)
 		c.emitWide(^uint32(0))
@@ -541,6 +566,7 @@ func (c *lowerer) compileTry(n *ir.TryStmt) error {
 		if err := c.compileBlock(n.Finalizer.Body); err != nil {
 			return err
 		}
+		c.markClosing(n)
 		c.emit(bytecode.OP_END_FINALLY_WIDE)
 		c.emitWideInt(finallyIP)
 	}
@@ -601,6 +627,13 @@ func isLoopStmt(stmt ir.Stmt) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+// markClosing gives the next instructions n's closing-keyword line.
+func (c *lowerer) markClosing(n ir.Stmt) {
+	if c.lines != nil {
+		c.markLine(c.lines.closing[n])
 	}
 }
 

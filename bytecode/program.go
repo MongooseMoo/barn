@@ -25,6 +25,10 @@ type Program struct {
 	Source        []string      // Source lines (1-based by index+1), optional
 	BuiltinSlots  BuiltinSlots  // One-based local slots for built-in variables (zero = unused)
 	Origin        Origin        // Which compile of Source produced this program
+	// HandlerLines gives, for each except arm, its first instruction and the
+	// line of its `except`, where a caught error lands (line coverage). Sorted
+	// by StartIP. The compiler fills it when it numbers lines Toast's way.
+	HandlerLines []LineEntry
 	// BuiltinPropertyConstants[i] reports whether Constants[i] is a string that
 	// names a built-in property (IsBuiltinPropertyName), so a property read
 	// with a static name need not classify it again. The compiler fills it;
@@ -225,6 +229,17 @@ func (p *Program) LineForIP(ip int) int {
 	return 0
 }
 
+// HandlerLine returns the `except` line of the arm whose first instruction is
+// at ip, or 0 when no arm starts there.
+func (p *Program) HandlerLine(ip int) int {
+	for _, entry := range p.HandlerLines {
+		if entry.StartIP == ip {
+			return entry.Line
+		}
+	}
+	return 0
+}
+
 // WithFirstLine returns p numbered from source line first instead of 1: each
 // line entry moves by first-1, as Toast's find_line_number counts from a
 // program's first_lineno (decompile.cc). A queued forked task's saved code is
@@ -242,6 +257,10 @@ func (p *Program) WithFirstLine(first int) *Program {
 	shifted.LineInfo = make([]LineEntry, len(p.LineInfo))
 	for i, entry := range p.LineInfo {
 		shifted.LineInfo[i] = LineEntry{StartIP: entry.StartIP, Line: entry.Line + first - 1}
+	}
+	shifted.HandlerLines = make([]LineEntry, len(p.HandlerLines))
+	for i, entry := range p.HandlerLines {
+		shifted.HandlerLines[i] = LineEntry{StartIP: entry.StartIP, Line: entry.Line + first - 1}
 	}
 	if p.ForkBodies != nil {
 		// Bodies cached on p carry p's line numbers.
@@ -417,6 +436,13 @@ func (p *Program) extractForkBody(bodyIP, bodyLen int) *Program {
 		}
 	}
 
+	var handlerLines []LineEntry
+	for _, entry := range p.HandlerLines {
+		if entry.StartIP >= bodyIP && entry.StartIP < bodyEnd {
+			handlerLines = append(handlerLines, LineEntry{StartIP: entry.StartIP - bodyIP, Line: entry.Line})
+		}
+	}
+
 	origin := p.Origin
 	origin.Fork = -1
 	if local := p.forkIndexAt(bodyIP); local != 0 && p.Origin.Fork >= 0 {
@@ -430,6 +456,7 @@ func (p *Program) extractForkBody(bodyIP, bodyLen int) *Program {
 		Constants:     p.Constants, // Share constants
 		VarNames:      p.VarNames,  // Share variable names
 		LineInfo:      lineInfo,
+		HandlerLines:  handlerLines,
 		NumLocals:     p.NumLocals, // Same local count (inherit all vars)
 		Source:        p.Source,
 		BuiltinSlots:  p.BuiltinSlots,
