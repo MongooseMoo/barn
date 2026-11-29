@@ -217,6 +217,12 @@ func (s *BuiltinSlots) Set(name string, slot int) bool {
 type LineEntry struct {
 	StartIP int // First IP for this line
 	Line    int // Source line number
+	// Hot marks a line Toast gives the code a compound statement adds around
+	// its bodies (a loop's back jump and exit, the end of an if arm or try
+	// body, finally and endtry). Lookups use it; Fingerprint leaves it out, so
+	// a program keeps the fingerprint it had before these lines were added
+	// and a task suspended in it still restores.
+	Hot bool
 }
 
 // LineForIP returns the source line number for a given IP
@@ -256,7 +262,7 @@ func (p *Program) WithFirstLine(first int) *Program {
 	shifted.Origin.FirstLine = first
 	shifted.LineInfo = make([]LineEntry, len(p.LineInfo))
 	for i, entry := range p.LineInfo {
-		shifted.LineInfo[i] = LineEntry{StartIP: entry.StartIP, Line: entry.Line + first - 1}
+		shifted.LineInfo[i] = LineEntry{StartIP: entry.StartIP, Line: entry.Line + first - 1, Hot: entry.Hot}
 	}
 	shifted.HandlerLines = make([]LineEntry, len(p.HandlerLines))
 	for i, entry := range p.HandlerLines {
@@ -432,6 +438,7 @@ func (p *Program) extractForkBody(bodyIP, bodyLen int) *Program {
 			lineInfo = append(lineInfo, LineEntry{
 				StartIP: entry.StartIP - bodyIP,
 				Line:    entry.Line,
+				Hot:     entry.Hot,
 			})
 		}
 	}
