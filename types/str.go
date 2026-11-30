@@ -215,10 +215,12 @@ func (s *strRep) appendTo(dst []byte) []byte {
 	return append(dst, s.val...)
 }
 
-// str returns the materialized Go string.
+// str returns a Go string over the immutable contents of this rep.
 func (s *strRep) str() string {
 	if s.data != nil {
-		return string(s.data)
+		// appendRep can only write beyond this slice's length, after claiming
+		// that suffix. Every byte visible through the returned string is fixed.
+		return unsafe.String(unsafe.SliceData(s.data), len(s.data))
 	}
 	return s.val
 }
