@@ -162,8 +162,10 @@ func (vm *VM) snapshotActivationFrames(topLine int) []types.ActivationFrame {
 		var runtimeVariables *types.RuntimeVariableSnapshot
 		if includeVariables && frame.Program != nil {
 			runtimeVariables = &types.RuntimeVariableSnapshot{
-				Names:  frame.Program.VarNames,
-				Values: append([]types.Value(nil), frame.Locals...),
+				Names:    frame.Program.VarNames,
+				Values:   append([]types.Value(nil), frame.Locals...),
+				Builtins: vm.frameBuiltins(i),
+				Cleared:  vm.clearedVariables(frame),
 			}
 		}
 		stack = append(stack, types.ActivationFrame{

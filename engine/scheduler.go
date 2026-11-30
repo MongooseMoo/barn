@@ -272,7 +272,7 @@ func (s *scheduler) Dispatch(now time.Time, catalog []*Task, claim func(*Task) b
 	var starting []started
 	for _, t := range ready {
 		lane := s.laneOf(t)
-		if s.heldLocked(lane) || s.yieldHeldLocked(t) {
+		if s.heldLocked(lane) || s.yieldHeldLocked(t) || t.Held() {
 			s.pending = append(s.pending, t)
 			continue
 		}
@@ -476,6 +476,10 @@ func (s *scheduler) NextWake(now time.Time, catalog []*Task) time.Time {
 		// A task held behind dispatched work is woken by that work's completion,
 		// not by a timer that would fire immediately and select nothing.
 		if blocked[&t.State] || s.heldLocked(s.laneOf(t)) || s.yieldHeldLocked(t) {
+			return
+		}
+		// A held task is woken by its signal's scan request, not a timer.
+		if t.Held() {
 			return
 		}
 		if next.IsZero() || at.Before(next) {

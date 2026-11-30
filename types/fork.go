@@ -20,6 +20,7 @@ type ForkInfo struct {
 	Player      ObjID            // player context
 	Caller      ObjID            // caller context
 	Verb        string           // verb context
+	StoredVerb  string           // the enclosing verb's stored names, which queued_tasks() lists
 	VerbLoc     ObjID            // object where the enclosing verb is defined
 	Debug       bool             // debug flag the fork runs with: the verb's d flag at the fork statement, or the loaded activation line's last number
 	VerbNames   []string         // the forking verb's names, for line coverage keys

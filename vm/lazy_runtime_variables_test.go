@@ -84,7 +84,9 @@ func TestTracebackRuntimeVariablesFollowServerOption(t *testing.T) {
 		if enabled {
 			variables := frame.Get(7)
 			value, found := variables.MapGet(types.NewStr("local"))
-			if !found || value.Int() != 42 || variables.Len() != 1 {
+			// The bound local and every built-in variable, as Toast's
+			// make_rt_var_map lists them; "unbound" is omitted.
+			if !found || value.Int() != 42 || variables.Len() != 1+len(types.BuiltinVariableNames) {
 				t.Fatal("traceback did not preserve bound local variables")
 			}
 		}
@@ -114,7 +116,8 @@ func TestRuntimeVariableSnapshotSurvivesResume(t *testing.T) {
 		if i == 1 {
 			want = 99
 		}
-		if !found || value.Int() != want || variables.Len() != 1 {
+		// The bound local and every built-in variable; "unbound" is omitted.
+		if !found || value.Int() != want || variables.Len() != 1+len(types.BuiltinVariableNames) {
 			t.Fatalf("snapshot %d did not retain its bound locals", i)
 		}
 	}

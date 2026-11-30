@@ -17,6 +17,9 @@ import (
 
 // VM represents the bytecode virtual machine
 type VM struct {
+	// wideLocals is set while the instruction behind an OP_WIDE_LOCALS
+	// prefix runs: its local operands are uint16 (fetchLocal).
+	wideLocals    bool
 	Stack         []types.Value     // Operand stack
 	SP            int               // Stack pointer
 	Frames        []*StackFrame     // Call stack
@@ -222,34 +225,36 @@ func (vm *VM) recycleFrame(f *StackFrame) {
 
 // StackFrame represents a call frame
 type StackFrame struct {
-	Program            *bytecode.Program  // Bytecode program
-	IP                 int                // Instruction pointer
-	BasePointer        int                // Stack base for this frame
-	Locals             []types.Value      // Local variables
-	CommandEnvironment [6]types.Value     // Inherited values absent from source locals
-	This               types.ObjID        // Current object
-	ThisValue          types.Value        // Actual non-object receiver for anonymous/waif/primitive calls; None for objects
-	Player             types.ObjID        // Player context
-	Verb               string             // Verb name as invoked (the `verb` variable; used by callers()/task_stack())
-	StoredVerb         string             // Verb's stored name spec incl. wildcards (e.g. "eval*-d"); used by printed tracebacks
-	StoredVerbNames    []string           // Lazy live-frame form; verb name slices are immutable under copy-on-write storage
-	CodeInstall        *types.CodeInstall // The code write this frame's verb code came from, for line coverage; nil when restored from source
-	CoverageNames      []string           // The verb's names for line coverage where StoredVerbNames is not kept (fork bodies, server hooks)
+	Program            *bytecode.Program    // Bytecode program
+	IP                 int                  // Instruction pointer
+	BasePointer        int                  // Stack base for this frame
+	Locals             []types.Value        // Local variables
+	CommandEnvironment [6]types.Value       // Inherited values absent from source locals
+	This               types.ObjID          // Current object
+	ThisValue          types.Value          // Actual non-object receiver for anonymous/waif/primitive calls; None for objects
+	Player             types.ObjID          // Player context
+	Verb               string               // Verb name as invoked (the `verb` variable; used by callers()/task_stack())
+	StoredVerb         string               // Verb's stored name spec incl. wildcards (e.g. "eval*-d"); used by printed tracebacks
+	StoredVerbNames    []string             // Lazy live-frame form; verb name slices are immutable under copy-on-write storage
+	Caller             types.ObjID          // Calling object
+	CallerValue        *types.Value         // The caller when it is not an object number (a waif, anonymous object or primitive), for a frame no frame below it called: a fork child or a restored root; nil otherwise
+	VerbLoc            types.ObjID          // Object where the current verb is defined (for pass())
+	Args               []types.Value        // Original args passed to this verb
+	LoopStack          []bytecode.LoopState // Nested loop state
+	ExceptStack        []bytecode.Handler   // Exception handlers
+	PendingReasons     []pendingReason      // Owner-scoped unwind reasons, outermost first
+	VerbDebug          bool                 // Verb's 'd' flag: when false, runtime errors are pushed as values instead of raising exceptions
+	DiscardReturn      bool                 // Caller consumes this verb only for side effects
+	ReturnLocal        int                  // One-based caller local receiving a WAIF setter result
+	BuiltinCaller      string
+	BuiltinPC          int
+
+	CodeInstall   *types.CodeInstall // The code write this frame's verb code came from, for line coverage; nil when restored from source
+	CoverageNames []string           // The verb's names for line coverage where StoredVerbNames is not kept (fork bodies, server hooks)
 	// coverageContinueTarget is one more than the ContinueTargets instruction
 	// a `continue` just jumped to, so line coverage skips that landing; 0 when
 	// none. Set only while a coverage recording is active.
 	coverageContinueTarget int
-	Caller                 types.ObjID          // Calling object
-	VerbLoc                types.ObjID          // Object where the current verb is defined (for pass())
-	Args                   []types.Value        // Original args passed to this verb
-	LoopStack              []bytecode.LoopState // Nested loop state
-	ExceptStack            []bytecode.Handler   // Exception handlers
-	PendingReasons         []pendingReason      // Owner-scoped unwind reasons, outermost first
-	VerbDebug              bool                 // Verb's 'd' flag: when false, runtime errors are pushed as values instead of raising exceptions
-	DiscardReturn          bool                 // Caller consumes this verb only for side effects
-	ReturnLocal            int                  // One-based caller local receiving a WAIF setter result
-	BuiltinCaller          string
-	BuiltinPC              int
 
 	// Saved context fields — restored when this frame is popped (Return / HandleError).
 	// Only set for verb-call frames (not the initial frame).
@@ -1169,8 +1174,10 @@ func (vm *VM) snapshotTaskRuntimeVariables() {
 			continue
 		}
 		snapshots[i] = &types.RuntimeVariableSnapshot{
-			Names:  frame.Program.VarNames,
-			Values: append([]types.Value(nil), frame.Locals...),
+			Names:    frame.Program.VarNames,
+			Values:   append([]types.Value(nil), frame.Locals...),
+			Builtins: vm.frameBuiltins(i),
+			Cleared:  vm.clearedVariables(frame),
 		}
 	}
 	vm.Task.UpdateCallStackRuntimeVariableSnapshots(snapshots)
@@ -1257,12 +1264,21 @@ func (vm *VM) Execute(op bytecode.OpCode) error {
 		vm.Push(vm.Peek(0))
 
 	// Variable operations
+	case bytecode.OP_WIDE_LOCALS:
+		// The widened instruction's tick was charged for the prefix
+		// (bytecode.DynamicTicks); it runs with uint16 local operands.
+		inner := bytecode.OpCode(vm.FetchByte())
+		vm.wideLocals = true
+		err := vm.Execute(inner)
+		vm.wideLocals = false
+		return err
+
 	case bytecode.OP_GET_VAR:
-		idx := vm.FetchByte()
+		idx := vm.fetchLocal()
 		frame := vm.CurrentFrame()
 		val := frame.Locals[idx]
 		if val.IsUnbound() {
-			if int(idx) < len(frame.Program.VarNames) {
+			if idx < len(frame.Program.VarNames) {
 				// Toast's PUSH_X_NOT_FOUND: the value is {#-1, name}.
 				name := frame.Program.VarNames[idx]
 				return newMooErrorf(types.E_VARNF, "Variable not found: %s", name).withMessage().
@@ -1273,7 +1289,7 @@ func (vm *VM) Execute(op bytecode.OpCode) error {
 		vm.Push(val)
 
 	case bytecode.OP_SET_VAR, bytecode.OP_SET_LOCAL:
-		idx := vm.FetchByte()
+		idx := vm.fetchLocal()
 		frame := vm.CurrentFrame()
 		vm.releaseLocal(frame.Locals[idx])
 		frame.Locals[idx] = vm.Pop()
@@ -1396,8 +1412,8 @@ func (vm *VM) Execute(op bytecode.OpCode) error {
 	case bytecode.OP_FOR_RANGE_CHECK, bytecode.OP_FOR_RANGE_CHECK_WIDE, bytecode.OP_FOR_LIST_CHECK_WIDE:
 		// Range-for condition, fused: if Locals[valueVar] > Locals[endVar], jump to exit.
 		// Replicates GET_VAR/GET_VAR/LE/JUMP_IF_FALSE using the same compare semantics.
-		valueIdx := vm.FetchByte()
-		endIdx := vm.FetchByte()
+		valueIdx := vm.fetchLocal()
+		endIdx := vm.fetchLocal()
 		offset := vm.readControlFlowOperand(op != bytecode.OP_FOR_RANGE_CHECK)
 		frame := vm.CurrentFrame()
 		if op != bytecode.OP_FOR_LIST_CHECK_WIDE {
@@ -1418,8 +1434,8 @@ func (vm *VM) Execute(op bytecode.OpCode) error {
 		// Range-for increment + loop back. At the maximum representable value,
 		// lower the end bound instead of overflowing the loop variable. This is
 		// how Toast makes a range ending at MAXINT or MAXOBJ terminate.
-		valueIdx := vm.FetchByte()
-		endIdx := vm.FetchByte()
+		valueIdx := vm.fetchLocal()
+		endIdx := vm.fetchLocal()
 		offset := vm.readControlFlowOperand(op == bytecode.OP_FOR_RANGE_NEXT_WIDE)
 		frame := vm.CurrentFrame()
 		cur := frame.Locals[valueIdx]

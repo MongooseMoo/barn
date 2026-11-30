@@ -141,6 +141,9 @@ replay the exact observed history. `results.json` records the checker commands.
 To replay just the checker on a saved observation, pass `--replay HISTORY.edn`
 with the same `--jar`, `--java` and a new `--output`, plus `--model rw-register`
 for a register history or `--expect-rejection` for an intentional violation.
+`--cases LABEL...` runs only the named independent cases (`--help` lists the
+labels; `seeds` is every `--seeds` healthy history); the workflow splits a
+default run into parallel shards this way.
 The `hot-memo-pair.edn` projection keeps both rows of the held renewal and
 their origin writes. Its rejection must name the memo row and token that the
 held mutator published, alongside the hot property.
@@ -264,7 +267,9 @@ and every generated workload must finish without unknown publication outcomes.
 A checker that has never been shown to reject a class of defect is not evidence
 that the class is absent. When you add a protection to validation or
 publication, add the fault that removes it, the workload that makes its loss
-certain, and its name to `elleFaults` and to `FAULTS` in `scripts/check_elle.py`.
+certain, and its name to `elleFaults`, to `FAULTS` in `scripts/check_elle.py`,
+and as `fault-<name>` to one shard's `cases` in `.github/workflows/elle.yml`
+(`scripts/test_check_elle.py` fails until every case is in exactly one shard).
 `isolationprobe.Pause` names a point inside the store where a workload can hold
 a goroutine; use it when the interleaving you need is otherwise microseconds
 wide. Normal server builds compile away the hooks, the pause points and the

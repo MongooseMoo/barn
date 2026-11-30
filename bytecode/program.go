@@ -12,6 +12,11 @@ import (
 // from the top, so NumLocals may reach MaxLocals with only a few VarNames.
 const MaxLocals = 256
 
+// MaxWideLocals is the number of local slots an OP_WIDE_LOCALS program can
+// name: one fewer than a uint16 holds, so the one-based variable operands of
+// TRY_EXCEPT_LOCAL_WIDE and FORK_LOCAL_WIDE also fit.
+const MaxWideLocals = 1<<16 - 1
+
 // Program represents compiled bytecode
 type Program struct {
 	// BuiltinLayout binds compiled IDs to their registry layout. Zero is reserved
@@ -387,7 +392,8 @@ func (program *Program) FinallyOwnersAt(target int) []int {
 
 // ExceptCodesInLocal marks an except clause whose codes are not all error
 // literals. Its code bytes in OP_TRY_EXCEPT (and so its Handler.Codes) are
-// exactly {ExceptCodesInLocal, slot}: the arm's code list was evaluated into
+// exactly {ExceptCodesInLocal, slot}, or {ExceptCodesInLocal, slot>>8,
+// slot&0xFF} for a slot above 255 (OP_WIDE_LOCALS programs): the arm's code list was evaluated into
 // local slot before the try was entered, as Toast evaluates every arm's codes
 // then (code_gen.cc generate_codes). No error code has this value.
 const ExceptCodesInLocal = 0xFF
@@ -395,7 +401,17 @@ const ExceptCodesInLocal = 0xFF
 // clauseCodesInLocal reports whether an OP_TRY_EXCEPT clause, starting at its
 // code count, is an ExceptCodesInLocal clause.
 func clauseCodesInLocal(clause []byte) bool {
-	return len(clause) >= 3 && clause[0] == 2 && clause[1] == ExceptCodesInLocal
+	return len(clause) >= 3 && clause[1] == ExceptCodesInLocal &&
+		(clause[0] == 2 || (clause[0] == 3 && len(clause) >= 4))
+}
+
+// clauseCodesLocal is the slot of an ExceptCodesInLocal clause, starting at
+// its code count.
+func clauseCodesLocal(clause []byte) int {
+	if clause[0] == 3 {
+		return int(clause[2])<<8 | int(clause[3])
+	}
+	return int(clause[2])
 }
 
 // CodesLocal reports the local slot holding the evaluated code list of a
@@ -403,6 +419,9 @@ func clauseCodesInLocal(clause []byte) bool {
 func (h *Handler) CodesLocal() (slot int, ok bool) {
 	if len(h.Codes) == 2 && h.Codes[0] == ExceptCodesInLocal {
 		return int(h.Codes[1]), true
+	}
+	if len(h.Codes) == 3 && h.Codes[0] == ExceptCodesInLocal {
+		return int(h.Codes[1])<<8 | int(h.Codes[2]), true
 	}
 	return 0, false
 }
@@ -575,7 +594,7 @@ func rebaseAbsoluteIPs(code []byte, bodyIP int) bool {
 			// Operands: numClauses, then per clause:
 			// numCodes, codes..., var+1, handlerIP (short or uint32).
 			end := ip + operandCount
-			clauses := int(code[ip])
+			clauses := ExceptClauseCount(code[ip])
 			pos := ip + 1
 			ipBytes := 2
 			if op == OP_TRY_EXCEPT_WIDE || op == OP_TRY_EXCEPT_LOCAL_WIDE {

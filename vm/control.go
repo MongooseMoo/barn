@@ -51,10 +51,23 @@ func NewForkVM(store *dbstore.Store, session *builtins.Session, taskID int64, fo
 	for varName, varVal := range forkInfo.Variables {
 		SetLocalByName(frame, forkProg, varName, varVal)
 	}
+	InheritForkEnvironment(frame, forkInfo.Variables)
 	if forkInfo.VarName != "" {
 		SetLocalByName(frame, forkProg, forkInfo.VarName, types.NewInt(taskID))
 	}
 	return childVM
+}
+
+// InheritForkEnvironment gives a fork child's frame the forking activation's
+// args and caller, which its environment carries under the built-in names
+// when the body does not name them.
+func InheritForkEnvironment(frame *StackFrame, variables map[string]types.Value) {
+	if args, ok := variables["args"]; ok && args.Type() == types.TYPE_LIST {
+		frame.Args = splicedArgs(args)
+	}
+	if caller, ok := variables["caller"]; ok && caller.Type() != types.TYPE_OBJ {
+		frame.CallerValue = &caller
+	}
 }
 
 // forkDelaySeconds validates a fork statement's delay: E_TYPE unless it is a
@@ -153,6 +166,7 @@ func (vm *VM) executeFork(wide, wideLocal bool) error {
 		Player:      playerObj,
 		Caller:      callerObj,
 		Verb:        verbStr,
+		StoredVerb:  storedVerbName(frame),
 		VerbLoc:     frame.VerbLoc,
 		Debug:       frame.VerbDebug,
 		VerbNames:   frame.coverageNames(),
@@ -166,9 +180,10 @@ func (vm *VM) executeFork(wide, wideLocal bool) error {
 		}
 	}
 
-	// Yield to the execution engine.
-	for index, value := range frame.commandEnvironment() {
-		name := task.CommandVariableNames[index]
+	// The child inherits the whole environment, as Toast's fork copies the
+	// activation's rt_env: the built-in variables the program does not name too.
+	builtins := vm.frameBuiltins(len(vm.Frames) - 1)
+	for _, name := range types.BuiltinVariableNames {
 		present := false
 		for _, sourceName := range frame.Program.VarNames {
 			if strings.EqualFold(name, sourceName) {
@@ -177,9 +192,11 @@ func (vm *VM) executeFork(wide, wideLocal bool) error {
 			}
 		}
 		if !present {
-			forkInfo.Variables[name] = value
+			forkInfo.Variables[name] = builtins.Value(name)
 		}
 	}
+
+	// Yield to the execution engine.
 
 	// The child task holds every value it is handed (types.FinalizerTag).
 	if vm.Store != nil {
@@ -210,7 +227,7 @@ var singleExceptCodes = func() (table [256][1]types.ErrorCode) {
 // executeTryExcept handles OP_TRY_EXCEPT: push exception handlers onto ExceptStack
 func (vm *VM) executeTryExcept(wide, wideLocal bool) error {
 	frame := vm.CurrentFrame()
-	numClauses := int(vm.FetchByte())
+	numClauses := bytecode.ExceptClauseCount(vm.FetchByte())
 	// Decode straight onto ExceptStack in source order, then reverse the
 	// clauses in place below.
 	base := len(frame.ExceptStack)
@@ -264,7 +281,7 @@ func (vm *VM) executeTryExcept(wide, wideLocal bool) error {
 // HandlerExcept-typed with nothing else distinguishing them.
 func (vm *VM) executeEndExcept() error {
 	frame := vm.CurrentFrame()
-	numClauses := int(vm.FetchByte())
+	numClauses := bytecode.ExceptClauseCount(vm.FetchByte())
 	if numClauses > len(frame.ExceptStack) {
 		return fmt.Errorf("internal error: END_EXCEPT wants to pop %d handlers from stack of %d", numClauses, len(frame.ExceptStack))
 	}

@@ -129,6 +129,18 @@ func addTypeMismatch(lhs, rhs types.TypeCode) MooError {
 	}
 }
 
+// arithTypeMismatch reproduces the E_TYPE report of Toast's shared
+// OP_MULT/OP_MINUS/OP_DIV/OP_MOD handler (execute.cc): it expects integer or
+// float and names the lhs type when the lhs is not a number, else the rhs
+// type, so a mixed 1.0 % 2 reports "got integer".
+func arithTypeMismatch(lhs, rhs types.TypeCode) MooError {
+	got := rhs
+	if lhs != types.TYPE_INT && lhs != types.TYPE_FLOAT {
+		got = lhs
+	}
+	return typeMismatchError(got, types.TYPE_INT, types.TYPE_FLOAT)
+}
+
 func (vm *VM) executeStringAppend() error {
 	// OP_STRING_APPEND is retained for bytecode compatibility, but the
 	// self-add peephole can route every kind of addition here. Keep a single
@@ -171,7 +183,7 @@ func (vm *VM) executeSub() error {
 		}
 	}
 
-	return newMooError(types.E_TYPE, "invalid operands for -")
+	return arithTypeMismatch(a.Type(), b.Type())
 }
 
 func (vm *VM) executeMul() error {
@@ -209,7 +221,7 @@ func (vm *VM) executeMul() error {
 		}
 	}
 
-	return newMooError(types.E_TYPE, "invalid operands for *")
+	return arithTypeMismatch(a.Type(), b.Type())
 }
 
 func (vm *VM) executeDiv() error {
@@ -262,7 +274,7 @@ func (vm *VM) executeDiv() error {
 		}
 	}
 
-	return newMooError(types.E_TYPE, "invalid operands for /")
+	return arithTypeMismatch(a.Type(), b.Type())
 }
 
 func (vm *VM) executeMod() error {
@@ -275,7 +287,7 @@ func (vm *VM) executeMod() error {
 	bIsFloat := b.Type() == types.TYPE_FLOAT
 
 	if (!aIsInt && !aIsFloat) || (!bIsInt && !bIsFloat) {
-		return newMooError(types.E_TYPE, "invalid operands for %")
+		return arithTypeMismatch(a.Type(), b.Type())
 	}
 	// PROMOTE_NUMBERS: mixed int/float -> promote both to float, then run the
 	// floored float modulo (same algorithm as the float/float branch below).
@@ -294,7 +306,7 @@ func (vm *VM) executeMod() error {
 		return nil
 	}
 	if aIsInt != bIsInt {
-		return newMooError(types.E_TYPE, "invalid operands for %")
+		return arithTypeMismatch(a.Type(), b.Type())
 	}
 
 	// Check for division by zero

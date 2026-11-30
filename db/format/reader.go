@@ -126,6 +126,8 @@ type QueuedTask struct {
 	Programmer types.ObjID
 	VerbLoc    types.ObjID
 	Verb       string
+	// StoredVerb is the activation's verbname line: the verb's stored names.
+	StoredVerb string
 	Variables  map[string]types.Value
 	Code       []string
 	// FirstLine is the header's first line number: the verb line on which

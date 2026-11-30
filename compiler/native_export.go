@@ -41,67 +41,14 @@ func (c *Compiler) ExportNativeFrame(frame task.VMFrameSnapshot, top bool) (task
 	case frame.ReturnLocal != 0:
 		return frame, 0, fmt.Errorf("WAIF setter result local has no Toast form")
 	}
-	origin := frame.Program.Origin
-	languageVersion, vector, fork := 17, -1, 0
-	if origin.Native {
-		languageVersion, vector = origin.LanguageVersion, origin.NativeVector
-	}
-	// A fork body of a program restored from Toast's form is numbered among
-	// the forks of the vector that program was compiled from.
-	switch {
-	case origin.Fork > 0:
-		fork = origin.Fork
-	case origin.Fork < 0:
-		return frame, 0, fmt.Errorf("program is not a fork body")
-	}
-	compiled, layout, _, lower, err := c.compileNativeVector(frame.Program.Source, languageVersion, vector, true)
+	resolved, err := c.nativeCallSite(&frame.Program, frame.IP)
 	if err != nil {
 		return frame, 0, err
 	}
-	importing := lower.importLayout
-	// The tables describe the frame only when they describe its program.
-	described, offset, outer := compiled, 0, 0
-	if fork != 0 {
-		start, _, ok := compiled.ForkBody(fork)
-		if !ok || fork > len(importing.forkDepths) {
-			return frame, 0, fmt.Errorf("source has no fork body %d", fork)
-		}
-		described, offset, outer = compiled.ExtractFork(fork), start, importing.forkDepths[fork-1]
-	}
-	// Toast keeps no first line on an activation (execute.cc write_activ), so
-	// a restored fork body numbered from its verb line is written as its
-	// source; only the line table differs.
-	same := *described.WithFirstLine(origin.FirstLine)
-	same.Origin = origin
-	if same.Fingerprint() != frame.Program.Fingerprint() {
-		return frame, 0, fmt.Errorf("program is not the compile the Toast tables describe")
-	}
-
-	var node ir.Node
-	for candidate, call := range importing.calls {
-		if call.IP != offset+frame.IP {
-			continue
-		}
-		if node != nil {
-			return frame, 0, fmt.Errorf("instruction position %d ends two calls", frame.IP)
-		}
-		node = candidate
-	}
-	if node == nil {
-		return frame, 0, fmt.Errorf("instruction position %d is not paused at a call", frame.IP)
-	}
-	var site *NativeContinuation
-	var siteVector *NativeVectorLayout
-	for index := range layout.Vectors {
-		for continuation := range layout.Vectors[index].Continuations {
-			if layout.Vectors[index].Continuations[continuation].Node == node {
-				site, siteVector = &layout.Vectors[index].Continuations[continuation], &layout.Vectors[index]
-			}
-		}
-	}
-	if site == nil || (origin.Native && fork == 0 && site.Vector != vector) || (fork != 0 && site.Vector < 0) {
-		return frame, 0, fmt.Errorf("call has no Toast continuation in the frame's vector")
-	}
+	compiled, lower, importing := resolved.compiled, resolved.lower, resolved.importing
+	described, offset, outer := resolved.described, resolved.offset, resolved.outer
+	node, site, siteVector := resolved.node, resolved.site, resolved.siteVector
+	layout, languageVersion := resolved.layout, resolved.languageVersion
 	if site.ClearUnknown {
 		return frame, 0, ErrPathDependentClear
 	}
@@ -381,6 +328,9 @@ func nativeVariable(frame task.VMFrameSnapshot, name string) (types.Value, bool)
 	case "player":
 		return types.NewObj(frame.Player), true
 	case "caller":
+		if frame.CallerValue != nil {
+			return *frame.CallerValue, true
+		}
 		return types.NewObj(frame.Caller), true
 	case "verb":
 		return types.NewStr(frame.Verb), true
@@ -401,4 +351,99 @@ func nativeVariable(frame task.VMFrameSnapshot, name string) (types.Value, bool)
 		return value, true
 	}
 	return types.None, false
+}
+
+// nativeCallSite is Toast's description of the call at which an activation
+// running program is paused at ip: the native compile of its source, the
+// Barn import tables that map its instructions, and the call's continuation.
+type nativeCallSiteResult struct {
+	compiled, described *bytecode.Program
+	lower               *lowerer
+	importing           *barnImportLayout
+	offset, outer       int
+	node                ir.Node
+	site                *NativeContinuation
+	siteVector          *NativeVectorLayout
+	layout              *NativeProgramLayout
+	languageVersion     int
+}
+
+func (c *Compiler) nativeCallSite(program *bytecode.Program, ip int) (*nativeCallSiteResult, error) {
+	origin := program.Origin
+	languageVersion, vector, fork := 17, -1, 0
+	if origin.Native {
+		languageVersion, vector = origin.LanguageVersion, origin.NativeVector
+	}
+	// A fork body of a program restored from Toast's form is numbered among
+	// the forks of the vector that program was compiled from.
+	switch {
+	case origin.Fork > 0:
+		fork = origin.Fork
+	case origin.Fork < 0:
+		return nil, fmt.Errorf("program is not a fork body")
+	}
+	compiled, layout, _, lower, err := c.compileNativeVector(program.Source, languageVersion, vector, true)
+	if err != nil {
+		return nil, err
+	}
+	importing := lower.importLayout
+	// The tables describe the frame only when they describe its program.
+	described, offset, outer := compiled, 0, 0
+	if fork != 0 {
+		start, _, ok := compiled.ForkBody(fork)
+		if !ok || fork > len(importing.forkDepths) {
+			return nil, fmt.Errorf("source has no fork body %d", fork)
+		}
+		described, offset, outer = compiled.ExtractFork(fork), start, importing.forkDepths[fork-1]
+	}
+	// Toast keeps no first line on an activation (execute.cc write_activ), so
+	// a restored fork body numbered from its verb line is written as its
+	// source; only the line table differs.
+	same := *described.WithFirstLine(origin.FirstLine)
+	same.Origin = origin
+	if same.Fingerprint() != program.Fingerprint() {
+		return nil, fmt.Errorf("program is not the compile the Toast tables describe")
+	}
+
+	var node ir.Node
+	for candidate, call := range importing.calls {
+		if call.IP != offset+ip {
+			continue
+		}
+		if node != nil {
+			return nil, fmt.Errorf("instruction position %d ends two calls", ip)
+		}
+		node = candidate
+	}
+	if node == nil {
+		return nil, fmt.Errorf("instruction position %d is not paused at a call", ip)
+	}
+	var site *NativeContinuation
+	var siteVector *NativeVectorLayout
+	for index := range layout.Vectors {
+		for continuation := range layout.Vectors[index].Continuations {
+			if layout.Vectors[index].Continuations[continuation].Node == node {
+				site, siteVector = &layout.Vectors[index].Continuations[continuation], &layout.Vectors[index]
+			}
+		}
+	}
+	if site == nil || (origin.Native && fork == 0 && site.Vector != vector) || (fork != 0 && site.Vector < 0) {
+		return nil, fmt.Errorf("call has no Toast continuation in the frame's vector")
+	}
+	return &nativeCallSiteResult{compiled: compiled, described: described, lower: lower, importing: importing,
+		offset: offset, outer: outer, node: node, site: site, siteVector: siteVector,
+		layout: layout, languageVersion: languageVersion}, nil
+}
+
+// ClearedVariables names the variables Toast holds unbound in an activation
+// running program paused at the call ending at ip: those an OP_PUSH_CLEAR in
+// the call's block has unbound (code_gen.cc BYTECODE_REDUCE_REF). ok is false
+// when Toast's tables do not describe the activation there, or when the
+// answer depends on the path into the block.
+func (c *Compiler) ClearedVariables(program *bytecode.Program, ip int) (cleared []string, ok bool) {
+	resolved, err := c.nativeCallSite(program, ip)
+	if err != nil || resolved.site.ClearUnknown {
+		return nil, false
+	}
+	return resolved.site.Cleared, true
 }

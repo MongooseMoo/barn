@@ -61,10 +61,13 @@ type Connection struct {
 	// command received on this connection. read_http() uses it to ensure that
 	// only that input's wizard task can use the implicit connection form.
 	lastInputTaskID int64
-	mu              sync.Mutex
-	outputMu        sync.Mutex // owns outputBuffer/outputBytes and transport writes
-	ctx             context.Context
-	cancel          context.CancelFunc
+	// disconnected is closed once processDisconnect has run for this
+	// connection (hook included). Created lazily under mu.
+	disconnected chan struct{}
+	mu           sync.Mutex
+	outputMu     sync.Mutex // owns outputBuffer/outputBytes and transport writes
+	ctx          context.Context
+	cancel       context.CancelFunc
 }
 
 // NewConnection creates a new connection with a transport
@@ -410,4 +413,30 @@ func (c *Connection) PrintMessages() bool {
 // set before the connection is published and never changes.
 func (c *Connection) IsOutbound() bool {
 	return c.outbound
+}
+
+func (c *Connection) disconnectedLocked() chan struct{} {
+	if c.disconnected == nil {
+		c.disconnected = make(chan struct{})
+	}
+	return c.disconnected
+}
+
+// Disconnected is closed once the server has processed this connection's
+// disconnect: the disconnect hook has returned and its reader was woken.
+func (c *Connection) Disconnected() <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.disconnectedLocked()
+}
+
+func (c *Connection) markDisconnected() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ch := c.disconnectedLocked()
+	select {
+	case <-ch:
+	default:
+		close(ch)
+	}
 }

@@ -78,7 +78,7 @@ func TestFittingProgramKeepsPerConstructTemporaries(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, perConstruct, err := lowerOnce(compiler.builtinIDs, numberStatements(parsed, parser.ElseIfArms(text, parsed)), parsed, false, false)
+			_, perConstruct, err := lowerOnce(compiler.builtinIDs, numberStatements(parsed, parser.ElseIfArms(text, parsed)), parsed, false, false, false)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -4,14 +4,24 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/MongooseMoo/barn/bytecode"
 )
 
-// Overflow errors of the one-byte local slot range. Either one makes the
-// compiler lower the program again with temporaries reused (lowerProgram).
+// Local slot overflow errors used by lowerProgram to choose the next layout.
 var (
 	errTooManyLocals      = errors.New("too many local variables (max 256)")
 	errTooManyTemporaries = errors.New("too many local variables (max 256 including compiler temporaries)")
 )
+
+// slotCount is how many local slots the program's local operands can name:
+// one byte's worth, or a uint16's in a wide-locals program.
+func (c *lowerer) slotCount() int {
+	if c.wideLocals {
+		return bytecode.MaxWideLocals
+	}
+	return bytecode.MaxLocals
+}
 
 // canonicalIdentifier returns the semantic identity of a MOO identifier.
 // Source spelling is retained on syntax nodes and in diagnostics; only name
@@ -32,7 +42,7 @@ func (c *lowerer) declareVariable(name string) int {
 
 	// Check overflow before adding
 	idx := len(c.program.VarNames)
-	if idx > 255-len(c.internalVariables) {
+	if idx > c.slotCount()-1-len(c.internalVariables) {
 		if c.err == nil {
 			c.err = errTooManyLocals
 		}
@@ -57,7 +67,7 @@ func (c *lowerer) declareVariable(name string) int {
 }
 
 // declareInternalVariable allocates a compiler-only local from the top of the
-// one-byte local operand range. Internal locals live outside VarNames and the
+// local operand range (slotCount). Internal locals live outside VarNames and the
 // source-variable lookup table, so no legal MOO identifier can alias or expose
 // compiler bookkeeping. Repeated internal names intentionally reuse a slot
 // when their lifetimes are known not to overlap.
@@ -69,7 +79,7 @@ func (c *lowerer) declareInternalVariable(name string) int {
 		return idx
 	}
 
-	idx := 255 - len(c.internalVariables)
+	idx := c.slotCount() - 1 - len(c.internalVariables)
 	if idx < len(c.program.VarNames) {
 		if c.err == nil {
 			c.err = errTooManyTemporaries
