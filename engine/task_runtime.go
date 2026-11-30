@@ -12,6 +12,7 @@ import (
 	"runtime/trace"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -141,13 +142,13 @@ func (s *Runtime) runTaskAdmitted(t *Task, scope *admission.Scope, ownsScope boo
 			retErr = fmt.Errorf("internal panic: %v", r)
 		}
 	}()
-	pprof.Do(s.ctx, pprof.Labels("moo.task", fmt.Sprint(t.ID), "moo.verb", fmt.Sprintf("#%d:%s", t.This, t.VerbName)), func(labelContext context.Context) {
-		if trace.IsEnabled() {
-			region := trace.StartRegion(labelContext, fmt.Sprintf("moo.slice task=%d this=%d verb=%s", t.ID, t.This, t.VerbName))
-			defer region.End()
-		}
+	if trace.IsEnabled() {
+		trace.WithRegion(s.ctx, fmt.Sprintf("moo.slice task=%d this=%d verb=%s", t.ID, t.This, t.VerbName), func() {
+			retErr = s.runTaskSliceAdmitted(t, scope, ownsScope, &completion)
+		})
+	} else {
 		retErr = s.runTaskSliceAdmitted(t, scope, ownsScope, &completion)
-	})
+	}
 	// Explicit kills and runtime shutdown are lifecycle completion, not a Go
 	// error message to send to the player's connection or an error hook to run.
 	if errors.Is(retErr, context.Canceled) {
@@ -210,6 +211,12 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 	if !s.acquireTaskExecution(t) {
 		return context.Canceled
 	}
+	if t.profileContext == nil {
+		verb := "#" + strconv.FormatInt(int64(t.This), 10) + ":" + t.VerbName
+		t.profileContext = pprof.WithLabels(s.ctx, pprof.Labels("moo.task", strconv.FormatInt(t.ID, 10), "moo.verb", verb))
+	}
+	pprof.SetGoroutineLabels(t.profileContext)
+	defer pprof.SetGoroutineLabels(s.ctx)
 	if ownsScope {
 		scope.Start()
 	}
@@ -638,20 +645,16 @@ retryAttempt:
 		s.discardCreatedForks(t)
 		builtins.DiscardPendingEffects(s.session.NewExecution(ctx, &t.State))
 	}
-	// Cleanup hooks get a fresh usable transaction after replay; suspended tasks
-	// take their next execution snapshot when the scheduler resumes them.
-	ctx.StoreTxn = s.store.BeginSnapshot(0)
-	ctx.StoreTxn.SetConflictLabel(t.This, t.VerbName)
-	ctx.StoreTxn.SetConflictOrigin(t.VerbLoc, attempt+1)
-	ctx.StoreTxn.SetCommitWaitObserver(sharedCommitWaitObserver(scope, id, nil))
+	// Completion hooks and finalizers own their transactions. A suspended VM
+	// gets its next snapshot at the start of its next attempt.
+	ctx.StoreTxn = s.store.DirectTxn()
 	// The grant this attempt committed under, if any: values it published
 	// under that grant may still be confined (types.FinalizerTag).
 	commitGrantSeq := gate.heldSeq()
 	// Every suspension yields the commit gate along with execution. Everything
-	// after this point (completion hooks, the suspend hand-off, a failure-path
-	// txn that lives on) takes the gate normally. Checkpoint requests are
-	// handled independently by the server loop.
-	gate.release(ctx.StoreTxn)
+	// after this point takes the gate normally. Checkpoint requests are handled
+	// independently by the server loop.
+	gate.drop()
 
 	// Toast appends the finished_tasks() record after every interpreter run,
 	// whatever its outcome.
@@ -674,7 +677,7 @@ retryAttempt:
 	// Handle suspend
 	if result.Flow == types.FlowSuspend {
 		isolationprobe.Note("suspend")
-		s.handOffSuspended(t, ctx, scope, bcVM, anonGCFloor, anonFloor, &gate, commitGrantSeq)
+		s.handOffSuspended(t, ctx, bcVM, anonGCFloor, anonFloor, commitGrantSeq)
 		return nil
 	}
 
@@ -713,28 +716,8 @@ retryAttempt:
 	if committed {
 		finalize = &boundaryFinalization{task: t, held: []types.Value{result.Val}, grantSeq: commitGrantSeq}
 	}
-	if !s.settleCompletedTaskFinalizations(ctx, bcVM, anonGCFloor, s.store.AnonCreationCount() != anonFloor, committed, finalize) {
-		// A per-task waif/anon sweep is prohibitive on large databases, so both are
-		// deferred and settled by flushDeferredGC (which self-throttles once sweeps
-		// get expensive, and stays prompt while they are cheap). The cheap guards
-		// still apply: with no anonymous object created since the floor and no
-		// pending waifs there is provably nothing to collect, so nothing is enqueued.
-		//
-		// This task's VM is released below, so its references are snapshotted now,
-		// on the goroutine that owns it, rather than walked at flush time.
-		if ctx.StoreTxn.HasWrites() {
-			if errCode := ctx.StoreTxn.Commit(); errCode != types.E_NONE {
-				result = types.Err(errCode)
-				t.Result = result
-				t.SetState(task.TaskKilled)
-				s.discardCreatedForks(t)
-				builtins.DiscardPendingEffects(s.session.NewExecution(ctx, &t.State))
-			} else {
-				builtins.FlushPendingEffects(s.session.NewExecution(ctx, &t.State))
-			}
-		}
-		s.recycleConfinedDead(ctx, finalize.deadValues())
-	}
+	s.settleCompletedTaskFinalizations(ctx, bcVM, anonGCFloor, s.store.AnonCreationCount() != anonFloor, committed, finalize)
+	s.recycleConfinedDead(ctx, finalize.deadValues())
 
 	t.SetVM(nil) // Release VM after completion
 
@@ -876,13 +859,12 @@ func (s *Runtime) launchSlice(t *Task, ctx *task.Context, bcVM *vm.VM, preempt f
 	return bcVM, result, nil
 }
 
-// handOffSuspended publishes a slice that ended in a suspend: it commits what
-// the slice wrote since its main commit, recycles the garbage only this task
-// could hold (decideConfined), queues the rest for the next flush, and saves
-// the VM for the scheduler to resume. A failed commit kills the task instead.
+// handOffSuspended recycles the garbage only this task could hold
+// (decideConfined), queues the rest for the next flush, and saves the VM for
+// the scheduler to resume. The slice has already published its writes.
 // grantSeq is the exclusive commit-gate grant the slice's main commit was made
 // under, or 0.
-func (s *Runtime) handOffSuspended(t *Task, ctx *task.Context, scope *admission.Scope, bcVM *vm.VM, anonGCFloor types.ObjID, anonFloor uint64, gate *sliceGate, grantSeq uint64) {
+func (s *Runtime) handOffSuspended(t *Task, ctx *task.Context, bcVM *vm.VM, anonGCFloor types.ObjID, anonFloor uint64, grantSeq uint64) {
 	// A suspend is a waif liveness boundary as well as an anonymous-object
 	// boundary. Values overwritten before the yield are no longer live in the
 	// saved VM, so they are settled now; the flush-time scan of the registered
@@ -894,35 +876,6 @@ func (s *Runtime) handOffSuspended(t *Task, ctx *task.Context, scope *admission.
 	// below (SetVM), so the flush-time root scan still sees its locals.
 	// Released references may belong to objects created before this slice.
 	anonFloorID, anonNeeded := bcVM.AnonymousGCFloor(anonGCFloor, s.store.AnonCreationCount() != anonFloor)
-	// A terminal commit failure makes HasWrites false without discarding the
-	// private view, preventing completion cleanup from recommitting it.
-	if ctx.StoreTxn.HasWrites() {
-		ctx.StoreTxn.SetConflictCommitPoint(dbstore.CommitSuspend)
-		if errCode := ctx.StoreTxn.Commit(); errCode != types.E_NONE {
-			s.deferPendingWaifs(ctx, releasedWaifs, nil)
-			if anonNeeded {
-				s.deferAnonGC(ctx, anonFloorID, nil)
-			}
-			result := types.Err(errCode)
-			t.Result = result
-			t.SetState(task.TaskKilled)
-			t.SetVM(nil)
-			s.discardCreatedForks(t)
-			isolationprobe.MarkFailed(ctx)
-			builtins.DiscardPendingEffects(s.session.NewExecution(ctx, &t.State))
-			gate.release(ctx.StoreTxn)
-			return
-		}
-		// The commit published this slice's forks; the runtime owns them now.
-		// Leaving them on the task would let a later conflict-retry discard forks
-		// that are already durable (yin() suspends mid-verb, so a retry can follow).
-		t.CreatedForks = nil
-		builtins.FlushPendingEffects(s.session.NewExecution(ctx, &t.State))
-		ctx.StoreTxn.Release()
-		ctx.StoreTxn = s.store.BeginSnapshot(0)
-		ctx.StoreTxn.SetConflictLabel(t.This, t.VerbName)
-		ctx.StoreTxn.SetCommitWaitObserver(sharedCommitWaitObserver(scope, taskRuntimeIdentity(t), nil))
-	}
 	// Decide after the commit: a property the slice overwrote no longer counts
 	// as a holder. Under shutdown the release ledger is the record of what the
 	// slice let go, so nothing is decided or recycled here.
@@ -1587,7 +1540,6 @@ func (s *Runtime) captureTaskRetryState(t *Task) taskRetryState {
 	}
 	saved := t.RetryStateSnapshot()
 	saved.Context = cloneContextForRetry(saved.Context)
-	saved.CallStack = cloneActivationFramesForRetry(saved.CallStack)
 	state := taskRetryState{
 		canRetry: taskIsConflictRetryable(t),
 		saved:    saved,
@@ -1614,7 +1566,6 @@ func (state taskRetryState) restore(t *Task) {
 	}
 	saved := state.saved
 	saved.Context = cloneContextForRetry(saved.Context)
-	saved.CallStack = cloneActivationFramesForRetry(saved.CallStack)
 	if saved.Context != nil {
 		saved.Context.TaskID = t.ID
 	}
@@ -1629,18 +1580,6 @@ func cloneContextForRetry(ctx *task.Context) *task.Context {
 	clone.StoreTxn = clone.Store.DirectTxn()
 	clone.PendingEffects = nil
 	return &clone
-}
-
-func cloneActivationFramesForRetry(frames []types.ActivationFrame) []types.ActivationFrame {
-	if len(frames) == 0 {
-		return nil
-	}
-	cloned := make([]types.ActivationFrame, len(frames))
-	for i, frame := range frames {
-		cloned[i] = frame
-		cloned[i].Args = append([]types.Value(nil), frame.Args...)
-	}
-	return cloned
 }
 
 func (s *Runtime) callTaskTimeoutHook(t *Task, scope *admission.Scope, resource string) bool {

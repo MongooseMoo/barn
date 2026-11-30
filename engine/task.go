@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"sync/atomic"
 
 	"github.com/MongooseMoo/barn/bytecode"
@@ -15,6 +16,9 @@ type Task struct {
 	task.State
 	machine *vm.VM
 	catalog *TaskManager
+	// profileContext holds the goroutine labels for this task's immutable
+	// identity. Only the holder of the execution lease accesses it.
+	profileContext context.Context
 	// timeline is the task's slice timeline while diagnostics tracking is on
 	// (task_timeline.go). It is one pointer so a task without it stays small.
 	timeline atomic.Pointer[taskTimeline]
