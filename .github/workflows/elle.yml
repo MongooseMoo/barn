@@ -126,7 +126,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Build pinned checker
+      - name: Load pinned checker
+        id: checker
         uses: ./.github/actions/elle-cli
       # Extended mode: 50 healthy seeds taken from the run number, so each night
       # differs (the step log prints them; a dispatch with that seed list
@@ -145,6 +146,7 @@ jobs:
           go test -tags elle ./db/store -run '^TestVerbDispatchAfterPublicationClockSwap$' -count=1 -v
       - name: Check histories
         env:
+          ELLE_JAR: ${{ steps.checker.outputs.jar }}
           ELLE_SEEDS: ${{ inputs.seeds }}
           ELLE_ROUNDS: ${{ inputs.rounds || ((github.event_name == 'schedule' || inputs.extended) && '400' || '40') }}
           ELLE_EXTENDED: ${{ github.event_name == 'schedule' || inputs.extended }}

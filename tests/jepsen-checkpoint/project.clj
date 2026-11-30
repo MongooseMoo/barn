@@ -5,6 +5,7 @@
   :dependencies [[org.clojure/clojure "1.12.6"]
                  [jepsen "0.3.15"]
                  [org.clojure/data.json "2.5.0"]]
+  :local-repo ~(System/getenv "BARN_JEPSEN_MAVEN_REPO")
   :main barn-checkpoint.core
   :aot [barn-checkpoint.core]
   ; Upstream Jepsen uses -Xmx32g; this one-node workload is bounded to 2 GiB.

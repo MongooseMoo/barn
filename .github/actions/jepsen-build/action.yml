@@ -1,0 +1,35 @@
+name: Offline Jepsen workload build
+description: Compile the checked-out workload using the pinned offline build inputs.
+
+inputs:
+  run-tests:
+    description: Run the workload's Clojure unit tests before building its JAR.
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Verify dependencies and build the workload
+      shell: bash
+      working-directory: tests/jepsen-checkpoint
+      env:
+        JEPSEN_INPUTS_DIR: ${{ github.action_path }}
+        LEIN_TEST: ${{ inputs.run-tests }}
+      run: |
+        set -euo pipefail
+        build_inputs=$(mktemp -d "$RUNNER_TEMP/barn-jepsen-build.XXXXXX")
+        (
+          cd "$JEPSEN_INPUTS_DIR"
+          sha256sum --strict --check SHA256SUMS
+          tar -xzf jepsen-build-inputs.tar.gz -C "$build_inputs"
+        )
+        export LEIN_HOME="$build_inputs/lein-home"
+        export LEIN_JAR="$build_inputs/leiningen-2.10.0-standalone.jar"
+        export BARN_JEPSEN_MAVEN_REPO="$build_inputs/maven"
+        export JAVA_CMD="$JAVA_HOME/bin/java"
+        test -s "$LEIN_JAR"
+        if [ "$LEIN_TEST" = true ]; then
+          bash "$build_inputs/lein" -o 'do' test, uberjar
+        else
+          bash "$build_inputs/lein" -o uberjar
+        fi
