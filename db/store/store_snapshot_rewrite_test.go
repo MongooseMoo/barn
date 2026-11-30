@@ -6,6 +6,52 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func TestSnapshotSharesClearMetadataAndOwnsStoredSlots(t *testing.T) {
+	s := NewStore()
+	obj := NewObject(0, 0)
+	pool := newPropSharePool()
+	waif := types.NewWaif(0, 0).SetProperty("n", types.NewInt(17))
+	obj.properties = pool.tableFromLayout(pool.Layout([]string{"Inherited", "Local", "Removed"}), loadedSlots([]Property{
+		placeholder(7, PropRead|PropChown),
+		NewProperty(waif, 0, PropRead, false, true),
+		placeholder(7, PropRead),
+	}))
+	obj.properties.remove("removed")
+	obj.properties.put("extra", NewProperty(types.NewInt(47), 2, PropWrite, false, true))
+	if err := s.Add(obj); err != nil {
+		t.Fatal(err)
+	}
+
+	snapshot, rewrite := s.SnapshotWithRoots([]types.Value{waif})
+	saved := snapshot.Objects[0]
+	if saved.properties.s.base != obj.properties.s.base || saved.properties.privateCount() != 2 {
+		t.Fatal("checkpoint expanded the compact property table")
+	}
+	if inherited, ok := saved.Property("Inherited"); !ok || !inherited.Clear || inherited.Owner != 7 || inherited.Perms != PropRead|PropChown {
+		t.Fatalf("checkpoint clear slot = %+v, present %v", inherited, ok)
+	}
+	if _, ok := saved.Property("Removed"); ok {
+		t.Fatal("checkpoint kept a removed base slot")
+	}
+	if ec := s.DirectTxn().SetWaifProperty(waif, "n", types.NewInt(18)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec := s.DirectTxn().SetPropertyValue(0, "Local", types.NewInt(27)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	local, ok := saved.Property("LOCAL")
+	if !ok || local.Clear || !local.Defined || local.Value != rewrite.Rewrite(waif) {
+		t.Fatalf("checkpoint local slot = %+v, present %v", local, ok)
+	}
+	if n, ok := local.Value.GetProperty("n"); !ok || n != types.NewInt(17) {
+		t.Fatalf("frozen WAIF value = %v, present %v", n, ok)
+	}
+	saved.SetProperty("Extra", NewProperty(types.NewInt(48), 2, PropWrite, false, true))
+	if extra, ec := s.DirectTxn().PropertyValue(0, "Extra"); ec != types.E_NONE || extra != types.NewInt(47) {
+		t.Fatalf("live extra slot = %v, error %v", extra, ec)
+	}
+}
+
 func TestRewriteValueRemapsAnonymousRefsAndKeepsPlainValues(t *testing.T) {
 	plan := &anonSerializationPlan{
 		rewrite:     map[types.ObjID]types.ObjID{5: 100, 6: types.ObjNothing},

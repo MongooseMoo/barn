@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -51,7 +50,7 @@ func TestShadowedSlotKeepsPositionAcrossCheckpoints(t *testing.T) {
 			t.Fatalf("round %d: slot names %q", round, names)
 		}
 		for name, value := range want {
-			prop, ok := child.Properties[store.PropertyNameKey(name)]
+			prop, ok := child.Property(name)
 			if !ok || prop.Value != types.NewInt(value) {
 				t.Fatalf("round %d: slot %q = %+v (present %v), want %d", round, name, prop, ok, value)
 			}
