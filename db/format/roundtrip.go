@@ -157,8 +157,8 @@ func (c *roundTripComparison) object(a, b *store.SnapshotObject, id types.ObjID)
 		return fail("property definitions/order")
 	}
 	for _, name := range an {
-		ap, aok := a.Properties[store.PropertyNameKey(name)]
-		bp, bok := b.Properties[store.PropertyNameKey(name)]
+		ap, aok := a.Property(name)
+		bp, bok := b.Property(name)
 		// The writer fills absent inherited slots with CLEAR, owner #-1, perms 0.
 		if !aok {
 			ap = store.PropertyView{Clear: true, Owner: types.ObjNothing}

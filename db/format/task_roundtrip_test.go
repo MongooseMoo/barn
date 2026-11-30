@@ -135,7 +135,8 @@ func TestTaskRoundTripRetainsQueuedAndSuspendedTasks(t *testing.T) {
 		anons[queuedAnon.Obj()] == nil || anons[suspendedAnon.Obj()] == nil || queuedAnon.Obj() == suspendedAnon.Obj() {
 		t.Fatalf("task-only anonymous objects lost: queued %v, suspended %v", queuedAnon, suspendedAnon)
 	}
-	property := first.snapshot.Objects[0].Properties["shared"].Value.WaifIdentity()
+	shared, _ := first.snapshot.Objects[0].Property("shared")
+	property := shared.Value.WaifIdentity()
 	if queued.Fork.Variables["w"].WaifIdentity() != property || suspended.VM.Frames[0].Locals[1].WaifIdentity() != property {
 		t.Fatal("WAIF shared by a property and both tasks was split by the round trip")
 	}

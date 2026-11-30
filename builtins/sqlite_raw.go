@@ -5,8 +5,6 @@ import (
 	"math"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"unsafe"
 
 	"github.com/MongooseMoo/barn/types"
@@ -20,8 +18,9 @@ import (
 // callback per result row, sqlite.cc:485-508), sqlite_execute is one
 // sqlite3_prepare_v2 + bind + step loop (only the first statement,
 // sqlite.cc:369-452), and every column arrives as text and is converted by
-// string_to_moo_type (sqlite.cc:48-81). Barn makes the same calls on the
-// modernc.org/sqlite connection (sqliteDriverHandles, sqlite_readonly.go).
+// string_to_moo_type (sqlite.cc:48-81). Barn uses the same prepare/step/finalize
+// sequence on the modernc.org/sqlite connection, reusing the statements it
+// compiled to decide whether the SQL can run optimistically.
 
 // Open option bits (toaststunt src/include/sqlite.h:13-15).
 const (
@@ -272,75 +271,103 @@ func sqliteErrmsg(tls *libc.TLS, db uintptr) types.Result {
 
 var errSQLiteOutOfMemory = types.Ok(types.NewStr("out of memory"))
 
-// sqliteExecState collects one sqlite3_exec call's rows; the callback's user
-// argument is its key in sqliteExecStates, not a pointer.
-type sqliteExecState struct {
-	options int64
-	headers bool
-	rows    []types.Value
+func sqliteRunSQL(handle *sqliteHandle, sqlText string, params types.Value, headers, track, readOnly bool) (types.Result, bool) {
+	tls, db := handle.rawTLS, handle.rawDB
+	// A read inside a transaction can observe rows that are later rolled back.
+	autocommit := !track || sqlite3.Xsqlite3_get_autocommit(tls, db) != 0
+	if readOnly && !autocommit {
+		return types.Result{}, false
+	}
+	program := sqlitePreparation{tls: tls, db: db, track: track && autocommit}
+	if !program.open(sqlText) {
+		return errSQLiteOutOfMemory, false
+	}
+	defer program.close()
+
+	var result types.Result
+	var shareable bool
+	if params.Type() == types.TYPE_LIST {
+		result, shareable = sqliteRawExecute(&program, params.Elements(), handle.options, readOnly)
+	} else {
+		result, shareable = sqliteRawQuery(&program, handle.options, headers, readOnly)
+	}
+	return result, autocommit && shareable
 }
 
-var (
-	sqliteExecStates sync.Map // uintptr -> *sqliteExecState
-	sqliteExecKey    atomic.Uintptr
-)
-
-// sqliteExecCallback is Toast's callback() (sqlite.cc:153-188).
-func sqliteExecCallback(_ *libc.TLS, key uintptr, argc int32, argv, colNames uintptr) int32 {
-	v, ok := sqliteExecStates.Load(key)
-	if !ok {
-		return 0
-	}
-	st := v.(*sqliteExecState)
-	values := sqliteCWords(argv, int(argc))
-	var names []uintptr
-	if st.headers {
-		names = sqliteCWords(colNames, int(argc))
-	}
-	row := make([]types.Value, 0, argc)
-	for i := range values {
-		value := sqliteColumnValue(values[i], st.options)
-		if st.headers {
-			value = types.NewList([]types.Value{types.NewStr(libc.GoString(names[i])), value})
+// sqliteRawQuery follows sqlite3_exec (sqlite.cc:485-508). Ordinary batches
+// prepare and step in order so later statements can see earlier schema changes.
+// A speculative batch must classify the entire input before stepping any of it.
+func sqliteRawQuery(program *sqlitePreparation, options int64, headers, readOnly bool) (types.Result, bool) {
+	var first [1]uintptr
+	prepared := first[:0]
+	defer func() {
+		for _, stmt := range prepared {
+			sqlite3.Xsqlite3_finalize(program.tls, stmt)
 		}
-		row = append(row, value)
+	}()
+	var rows []types.Value
+	shareable := true
+	for program.more() {
+		stmt, rc, canShare := program.prepare(readOnly)
+		shareable = shareable && canShare
+		if rc != sqlite3.SQLITE_OK {
+			return sqliteErrmsg(program.tls, program.db), false
+		}
+		if stmt == 0 {
+			continue
+		}
+		if readOnly {
+			prepared = append(prepared, stmt)
+			if !shareable {
+				return types.Result{}, false
+			}
+		} else {
+			rows, rc = sqliteQueryRows(program.tls, stmt, rows, options, headers)
+			if rc != sqlite3.SQLITE_OK {
+				return sqliteQueryError(program, rc), shareable
+			}
+		}
 	}
-	st.rows = append(st.rows, types.NewList(row))
-	return 0
+	for i, stmt := range prepared {
+		var rc int32
+		rows, rc = sqliteQueryRows(program.tls, stmt, rows, options, headers)
+		prepared[i] = 0 // sqliteQueryRows finalized this statement.
+		if rc != sqlite3.SQLITE_OK {
+			return sqliteQueryError(program, rc), true
+		}
+	}
+	return types.Ok(types.NewList(rows)), shareable
 }
 
-var sqliteExecCallbackFn = *(*uintptr)(unsafe.Pointer(&struct {
-	f func(*libc.TLS, uintptr, int32, uintptr, uintptr) int32
-}{sqliteExecCallback}))
-
-// sqliteRawQuery is sqlite_query_thread_callback (sqlite.cc:485-508).
-func sqliteRawQuery(tls *libc.TLS, db uintptr, sqlText string, options int64, headers bool) types.Result {
-	text := sqliteCString(tls, sqlText)
-	if text == 0 {
+func sqliteQueryError(program *sqlitePreparation, rc int32) types.Result {
+	if rc == sqlite3.SQLITE_NOMEM {
 		return errSQLiteOutOfMemory
 	}
-	defer sqlite3.Xsqlite3_free(tls, text)
-	errOut := sqlite3.Xsqlite3_malloc64(tls, uint64(unsafe.Sizeof(uintptr(0))))
-	if errOut == 0 {
-		return errSQLiteOutOfMemory
-	}
-	defer sqlite3.Xsqlite3_free(tls, errOut)
-	sqliteCWords(errOut, 1)[0] = 0
+	return sqliteErrmsg(program.tls, program.db)
+}
 
-	key := sqliteExecKey.Add(1)
-	st := &sqliteExecState{options: options, headers: headers, rows: make([]types.Value, 0)}
-	sqliteExecStates.Store(key, st)
-	defer sqliteExecStates.Delete(key)
-
-	if rc := sqlite3.Xsqlite3_exec(tls, db, text, sqliteExecCallbackFn, key, errOut); rc != sqlite3.SQLITE_OK {
-		msg := ""
-		if p := sqliteCWords(errOut, 1)[0]; p != 0 {
-			msg = libc.GoString(p)
-			sqlite3.Xsqlite3_free(tls, p)
+func sqliteQueryRows(tls *libc.TLS, stmt uintptr, rows []types.Value, options int64, headers bool) ([]types.Value, int32) {
+	rc := sqlite3.Xsqlite3_step(tls, stmt)
+	columns := sqlite3.Xsqlite3_column_count(tls, stmt)
+	for rc == sqlite3.SQLITE_ROW {
+		row := make([]types.Value, 0, columns)
+		for i := int32(0); i < columns; i++ {
+			text := sqlite3.Xsqlite3_column_text(tls, stmt, i)
+			if text == 0 && sqlite3.Xsqlite3_column_type(tls, stmt, i) != sqlite3.SQLITE_NULL {
+				sqlite3.Xsqlite3_finalize(tls, stmt)
+				return nil, sqlite3.SQLITE_NOMEM
+			}
+			value := sqliteColumnValue(text, options)
+			if headers {
+				name := libc.GoString(sqlite3.Xsqlite3_column_name(tls, stmt, i))
+				value = types.NewList2(types.NewStr(name), value)
+			}
+			row = append(row, value)
 		}
-		return types.Ok(types.NewStr(msg))
+		rows = append(rows, types.NewList(row))
+		rc = sqlite3.Xsqlite3_step(tls, stmt)
 	}
-	return types.Ok(types.NewList(st.rows))
+	return rows, sqlite3.Xsqlite3_finalize(tls, stmt)
 }
 
 // sqliteBindParameter binds one sqlite_execute parameter as
@@ -372,33 +399,32 @@ func sqliteBindParameter(tls *libc.TLS, stmt uintptr, index int32, value types.V
 }
 
 // sqliteRawExecute is sqlite_execute_thread_callback (sqlite.cc:369-452).
-func sqliteRawExecute(tls *libc.TLS, db uintptr, sqlText string, params []types.Value, options int64) types.Result {
-	text := sqliteCString(tls, sqlText)
-	if text == 0 {
-		return errSQLiteOutOfMemory
-	}
-	defer sqlite3.Xsqlite3_free(tls, text)
-	stmtOut := sqlite3.Xsqlite3_malloc64(tls, uint64(unsafe.Sizeof(uintptr(0))))
-	if stmtOut == 0 {
-		return errSQLiteOutOfMemory
-	}
-	defer sqlite3.Xsqlite3_free(tls, stmtOut)
-	sqliteCWords(stmtOut, 1)[0] = 0
-
-	if rc := sqlite3.Xsqlite3_prepare_v2(tls, db, text, -1, stmtOut, 0); rc != sqlite3.SQLITE_OK {
-		return sqliteErrmsg(tls, db)
+func sqliteRawExecute(program *sqlitePreparation, params []types.Value, options int64, readOnly bool) (types.Result, bool) {
+	tls, db := program.tls, program.db
+	stmt, rc, shareable := program.prepare(readOnly)
+	if rc != sqlite3.SQLITE_OK {
+		return sqliteErrmsg(tls, db), false
 	}
 	// Empty text prepares to no statement; binding and stepping it fail with
 	// SQLITE_MISUSE without setting an error, so errmsg is "not an error".
-	stmt := sqliteCWords(stmtOut, 1)[0]
 	defer sqlite3.Xsqlite3_finalize(tls, stmt)
+	// Execute steps only the first statement. Classification has always
+	// considered the whole input, including an unshareable or invalid tail.
+	for program.track && shareable && program.more() {
+		tail, _, canShare := program.prepare(true)
+		sqlite3.Xsqlite3_finalize(tls, tail)
+		shareable = canShare
+	}
+	if readOnly && !shareable {
+		return types.Result{}, false
+	}
 	for i, param := range params {
 		sqliteBindParameter(tls, stmt, int32(i+1), param)
 	}
 
-	rc := sqlite3.Xsqlite3_step(tls, stmt)
+	rc = sqlite3.Xsqlite3_step(tls, stmt)
 	if rc != sqlite3.SQLITE_OK && rc != sqlite3.SQLITE_DONE && rc != sqlite3.SQLITE_ROW {
-		return sqliteErrmsg(tls, db)
+		return sqliteErrmsg(tls, db), shareable
 	}
 	columns := sqlite3.Xsqlite3_column_count(tls, stmt)
 	rows := make([]types.Value, 0)
@@ -411,7 +437,7 @@ func sqliteRawExecute(tls *libc.TLS, db uintptr, sqlText string, params []types.
 		rows = append(rows, types.NewList(row))
 		rc = sqlite3.Xsqlite3_step(tls, stmt)
 	}
-	return types.Ok(types.NewList(rows))
+	return types.Ok(types.NewList(rows)), shareable
 }
 
 // Toast's limits are those of the linked libsqlite3 (Debian 3.40.1-2+deb12u2
