@@ -6,12 +6,22 @@ import (
 
 // Bitwise operations
 
+// bitwiseTypeMismatch is Toast's PUSH_TYPE_MISMATCH(1, lhs_type != TYPE_INT ?
+// lhs_type : rhs_type, TYPE_INT) for the binary bitwise and shift operators.
+func bitwiseTypeMismatch(a, b types.Value) error {
+	got := a.Type()
+	if got == types.TYPE_INT {
+		got = b.Type()
+	}
+	return typeMismatchError(got, types.TYPE_INT)
+}
+
 func (vm *VM) executeBitOr() error {
 	b := vm.Pop()
 	a := vm.Pop()
 
 	if a.Type() != types.TYPE_INT || b.Type() != types.TYPE_INT {
-		return newMooError(types.E_TYPE, "bitwise operations require integers")
+		return bitwiseTypeMismatch(a, b)
 	}
 
 	vm.Push(types.NewInt(a.Int() | b.Int()))
@@ -23,7 +33,7 @@ func (vm *VM) executeBitAnd() error {
 	a := vm.Pop()
 
 	if a.Type() != types.TYPE_INT || b.Type() != types.TYPE_INT {
-		return newMooError(types.E_TYPE, "bitwise operations require integers")
+		return bitwiseTypeMismatch(a, b)
 	}
 
 	vm.Push(types.NewInt(a.Int() & b.Int()))
@@ -35,7 +45,7 @@ func (vm *VM) executeBitXor() error {
 	a := vm.Pop()
 
 	if a.Type() != types.TYPE_INT || b.Type() != types.TYPE_INT {
-		return newMooError(types.E_TYPE, "bitwise operations require integers")
+		return bitwiseTypeMismatch(a, b)
 	}
 
 	vm.Push(types.NewInt(a.Int() ^ b.Int()))
@@ -46,7 +56,7 @@ func (vm *VM) executeBitNot() error {
 	a := vm.Pop()
 
 	if a.Type() != types.TYPE_INT {
-		return newMooError(types.E_TYPE, "bitwise operations require integers")
+		return typeMismatchError(a.Type(), types.TYPE_INT)
 	}
 
 	vm.Push(types.NewInt(^a.Int()))
@@ -58,7 +68,7 @@ func (vm *VM) executeShl() error {
 	a := vm.Pop()
 
 	if a.Type() != types.TYPE_INT || b.Type() != types.TYPE_INT {
-		return newMooError(types.E_TYPE, "shift operations require integers")
+		return bitwiseTypeMismatch(a, b)
 	}
 	bVal := b.Int()
 
@@ -82,7 +92,7 @@ func (vm *VM) executeShr() error {
 	a := vm.Pop()
 
 	if a.Type() != types.TYPE_INT || b.Type() != types.TYPE_INT {
-		return newMooError(types.E_TYPE, "shift operations require integers")
+		return bitwiseTypeMismatch(a, b)
 	}
 	bVal := b.Int()
 
