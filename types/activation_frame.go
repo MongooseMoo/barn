@@ -27,9 +27,15 @@ type ActivationFrame struct {
 }
 
 // ExpandBuiltinFrames inserts native continuation entries below their callback
-// activations for language-visible stacks. The input remains the verb stack.
+// activations in an owned stack. The input remains the verb stack.
 func ExpandBuiltinFrames(stack []ActivationFrame) []ActivationFrame {
-	result := make([]ActivationFrame, 0, len(stack))
+	size := len(stack)
+	for i := 1; i < len(stack); i++ {
+		if stack[i].BuiltinCaller != "" {
+			size++
+		}
+	}
+	result := make([]ActivationFrame, 0, size)
 	for index, frame := range stack {
 		if index > 0 && frame.BuiltinCaller != "" {
 			result = append(result, ActivationFrame{

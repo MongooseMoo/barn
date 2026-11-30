@@ -218,33 +218,92 @@ func TestQueuedTasksUsesToastVisibilityAndArgumentSemantics(t *testing.T) {
 	}
 }
 
-// BenchmarkCallersFormatting includes the real task snapshot and builtin
-// dispatch, while measuring both ordinary six-field and trimmed five-field lists.
+func TestCallersStackAllocation(t *testing.T) {
+	taskValue := NewTask(91877, 2, 1000, 1)
+	taskValue.PushFrame(types.ActivationFrame{
+		This: 7, ThisValue: types.NewObj(7), Programmer: 2, Verb: "caller", VerbLoc: 8,
+		Player: 3, LineNumber: 14,
+	})
+	taskValue.PushFrame(types.ActivationFrame{
+		This: 8, ThisValue: types.NewObj(8), Programmer: 2, Verb: "current", VerbLoc: 8,
+		Player: 3, LineNumber: 1,
+	})
+	ctx := newTaskBuiltinExecution()
+	ctx.Task = &taskValue.State
+	ctx.TaskID, ctx.Programmer, ctx.Verb = 91877, 2, "current"
+	args := []types.Value{types.NewInt(1)}
+	wantCaller := types.NewList([]types.Value{
+		types.NewObj(7), types.NewStr("caller"), types.NewObj(2),
+		types.NewObj(8), types.NewObj(3), types.NewInt(14),
+	})
+	wantMove := types.NewList([]types.Value{
+		types.NewObj(types.ObjNothing), types.NewStr("move"), types.NewObj(types.ObjNothing),
+		types.NewObj(types.ObjNothing), types.NewObj(3), types.NewInt(2),
+	})
+	for _, tt := range []struct {
+		name      string
+		builtin   string
+		want      types.Value
+		maxAllocs float64
+	}{
+		{name: "ordinary", want: types.NewList([]types.Value{wantCaller}), maxAllocs: 6},
+		{name: "move continuation", builtin: "move", want: types.NewList([]types.Value{wantMove, wantCaller}), maxAllocs: 9},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.builtin != "" {
+				taskValue.SetTopFrameBuiltinCaller(tt.builtin, 2)
+			}
+			got := callTaskBuiltin("callers", ctx, args)
+			if got.IsError() || !got.Val.Equal(tt.want) {
+				t.Fatalf("callers returned %v, want %v", got, tt.want)
+			}
+			allocs := testing.AllocsPerRun(100, func() {
+				callTaskBuiltin("callers", ctx, args)
+			})
+			if allocs > tt.maxAllocs {
+				t.Fatalf("callers allocated %v times, want at most %v", allocs, tt.maxAllocs)
+			}
+		})
+	}
+	stack := taskValue.GetCallStack()
+	if top := stack[len(stack)-1]; top.BuiltinCaller != "move" || top.BuiltinPC != 2 {
+		t.Fatalf("callers modified the task's current frame: %#v", top)
+	}
+}
+
+// BenchmarkCallersFormatting includes the task snapshot and builtin dispatch.
 func BenchmarkCallersFormatting(b *testing.B) {
-	for _, lines := range []bool{false, true} {
-		name := "no_lines"
-		if lines {
-			name = "lines"
-		}
-		b.Run(name, func(b *testing.B) {
+	for _, tt := range []struct {
+		name        string
+		depth       int
+		builtin     string
+		includeLine int64
+	}{
+		{name: "shallow", depth: 2},
+		{name: "deep", depth: 32, includeLine: 1},
+		{name: "continuation", depth: 8, builtin: "move", includeLine: 1},
+	} {
+		b.Run(tt.name, func(b *testing.B) {
 			taskValue := NewTask(91877, 2, 1000, 1)
-			for range 8 {
+			for range tt.depth {
 				taskValue.PushFrame(types.ActivationFrame{
 					This: 7, Programmer: 2, Verb: "caller", VerbLoc: 8,
 					Player: 3, LineNumber: 14,
 				})
 			}
+			rows := tt.depth - 1
+			if tt.builtin != "" {
+				taskValue.SetTopFrameBuiltinCaller(tt.builtin, 2)
+				rows++
+			}
 			ctx := newTaskBuiltinExecution()
 			ctx.Task = &taskValue.State
 			ctx.TaskID, ctx.Programmer, ctx.Verb = 91877, 2, "current"
-			args := []types.Value{types.NewInt(0)}
-			if lines {
-				args[0] = types.NewInt(1)
-			}
+			args := []types.Value{types.NewInt(tt.includeLine)}
 			b.ReportAllocs()
 			for b.Loop() {
 				result := callTaskBuiltin("callers", ctx, args)
-				if result.IsError() || result.Val.Len() != 7 {
+				if result.IsError() || result.Val.Len() != rows {
 					b.Fatalf("callers returned %v", result)
 				}
 			}

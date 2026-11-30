@@ -613,6 +613,13 @@ func (t *State) GetCallStack() []types.ActivationFrame {
 	return stack
 }
 
+// ExpandedCallStack returns an owned snapshot with native continuation frames.
+func (t *State) ExpandedCallStack() []types.ActivationFrame {
+	t.Mu.RLock()
+	defer t.Mu.RUnlock()
+	return types.ExpandBuiltinFrames(t.CallStack)
+}
+
 // CallStackProgrammer returns the programmer of the frame depth below the top
 // (0 is the running frame) and the number of frames, without copying the
 // stack. With fewer than depth+1 frames the programmer is ObjNothing.

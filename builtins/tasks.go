@@ -302,8 +302,7 @@ func builtinCallers(ctx *Execution, args []types.Value) types.Result {
 		return types.Ok(types.NewList([]types.Value{}))
 	}
 
-	// Get the call stack
-	stack := types.ExpandBuiltinFrames(t.GetCallStack())
+	stack := t.ExpandedCallStack()
 
 	// callers() returns the call stack EXCLUDING the current frame,
 	// ordered most-recent-first (immediate caller first).
