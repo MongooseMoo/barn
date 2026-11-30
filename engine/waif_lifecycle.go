@@ -144,11 +144,11 @@ func (s *Runtime) deferAnonGC(ctx *task.Context, minID types.ObjID, ownVM *vm.VM
 // generic cancellation and normal completion retain the ordinary GC path.
 //
 // finalize, when not nil, asks for the boundary decision of a committed slice
-// (decideConfined); its dead values are for the caller to recycle once the
-// completion's own writes are committed.
-func (s *Runtime) settleCompletedTaskFinalizations(ctx *task.Context, exec *vm.VM, minID types.ObjID, hasAnonymousCreations, committed bool, finalize *boundaryFinalization) bool {
+// (decideConfined); its dead values are for the caller to recycle in their
+// own transactions.
+func (s *Runtime) settleCompletedTaskFinalizations(ctx *task.Context, exec *vm.VM, minID types.ObjID, hasAnonymousCreations, committed bool, finalize *boundaryFinalization) {
 	if exec == nil {
-		return s.ShutdownRequested()
+		return
 	}
 	s.lifecycle.Mu.Lock()
 	shutdown := s.lifecycle.ShutdownRequested
@@ -164,7 +164,7 @@ func (s *Runtime) settleCompletedTaskFinalizations(ctx *task.Context, exec *vm.V
 		if published {
 			s.appendPendingFinalizations(roots)
 		}
-		return true
+		return
 	}
 	waifs := exec.TakePendingWaifs()
 	if finalize != nil {
@@ -180,7 +180,6 @@ func (s *Runtime) settleCompletedTaskFinalizations(ctx *task.Context, exec *vm.V
 	if hasAnonymousCreations {
 		s.deferAnonGC(ctx, minID, exec)
 	}
-	return false
 }
 
 // gcRecycleContext derives the context an orphan's :recycle runs under at flush

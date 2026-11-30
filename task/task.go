@@ -641,8 +641,8 @@ func (t *State) ClearCallStack() {
 }
 
 // RetryStateSnapshot returns the task fields needed to reconstruct a failed
-// optimistic execution attempt. Slice storage is copied before releasing the
-// lock so a concurrent observer never aliases a changing CallStack.
+// optimistic execution attempt. The call stack and its argument slices are
+// copied while holding the task lock.
 type RetrySnapshot struct {
 	Context                              *Context
 	CallStack                            []types.ActivationFrame
@@ -660,7 +660,7 @@ func (t *State) RetryStateSnapshot() RetrySnapshot {
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
 	return RetrySnapshot{
-		Context: t.Context, CallStack: append([]types.ActivationFrame(nil), t.CallStack...),
+		Context: t.Context, CallStack: cloneActivationFrames(t.CallStack),
 		TaskLocal: t.TaskLocal, WakeValue: t.WakeValue, WakeErrorAsValue: t.WakeErrorAsValue,
 		TicksLimit: t.TicksLimit, SecondsLimit: t.SecondsLimit, WakeTime: t.WakeTime,
 		ReadingPlayer: t.ReadingPlayer, IsExecSuspended: t.IsExecSuspended,
@@ -670,11 +670,13 @@ func (t *State) RetryStateSnapshot() RetrySnapshot {
 }
 
 // RestoreRetryState atomically publishes all task-owned state for a retry.
+// The saved call stack stays private so another failed attempt can reuse it.
 func (t *State) RestoreRetryState(saved RetrySnapshot) {
+	callStack := cloneActivationFrames(saved.CallStack)
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
 	t.Result = types.Result{}
-	t.CallStack = saved.CallStack
+	t.CallStack = callStack
 	t.TaskLocal = saved.TaskLocal
 	t.WakeValue = saved.WakeValue
 	t.WakeErrorAsValue = saved.WakeErrorAsValue
