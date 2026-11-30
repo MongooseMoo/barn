@@ -179,7 +179,9 @@ func (vm *VM) executeScatter() error {
 
 	val := vm.Pop()
 	if val.Type() != types.TYPE_LIST {
-		return newMooErrorf(types.E_TYPE, "%s", typeMismatchMessage(types.TYPE_LIST, val.Type())).withMessage()
+		// Toast: PUSH_TYPE_MISMATCH(1, list.type, TYPE_LIST) (execute.cc
+		// EOP_SCATTER), so the value is {{132}, got type code}.
+		return typeMismatchError(val.Type(), types.TYPE_LIST)
 	}
 
 	length := val.Len()
