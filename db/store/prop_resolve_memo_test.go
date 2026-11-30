@@ -612,17 +612,84 @@ func TestPropResolveWriterRecordRejectsOwnedStep(t *testing.T) {
 	writeW(t, tx, 1)
 	tx.findProperty(2, "p")
 	tx.findProperty(2, "p")
-	entry, ok := tx.propResolve[propResolveKey{objID: 2, name: "p"}]
+	entry, ok := tx.propResolve.entries[propResolveKey{objID: 2, name: "p"}]
 	if !ok {
 		t.Fatal("writer did not file its unowned read")
 	}
-	if !tx.propStepsCurrent(entry.steps, nil) {
+	if !entry.current(tx, nil) {
 		t.Fatal("unowned record is not current")
 	}
 	tx.owned[1] |= facetObject
-	if tx.propStepsCurrent(entry.steps, nil) {
+	if entry.current(tx, nil) {
 		t.Fatal("record through owned #1 is still current")
 	}
+}
+
+func TestPropResolveWriterKeepsSharedPathAcrossUnrelatedWrite(t *testing.T) {
+	s := propMemoStore(t)
+	if err := s.Add(NewObject(4, 0)); err != nil {
+		t.Fatal(err)
+	}
+	warmPropMemo(t, s, 2, "p")
+	key := propResolveKey{objID: 2, name: "p"}
+	raw, _ := s.props.entries().Load(key)
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	writeW(t, tx, 1)
+	tx.findProperty(2, "p")
+	tx.findProperty(2, "p")
+	if entry := tx.propResolve.entries[key]; entry.memo != raw || len(entry.steps) != 0 {
+		t.Fatal("writer did not reuse the shared ancestry path")
+	}
+
+	if ec := tx.SetObjectName(4, "unrelated"); ec != types.E_NONE {
+		t.Fatalf("SetObjectName #4: %v", ec)
+	}
+	s.resetPropResolveMemoForTest()
+	prop, name, ec := tx.findProperty(2, "p")
+	if ec != types.E_NONE || name != "p" || prop.value.Str() != "root" {
+		t.Fatalf("read after unrelated write = (%v, %q, %v)", prop.value, name, ec)
+	}
+	if entry := tx.propResolve.entries[key]; entry.memo != raw || propMemoHas(s, 2, "p") {
+		t.Fatal("unrelated write forced the property lookup to rebuild its memo")
+	}
+	_, _, _, want := walkReference(t, s, 2, "p", func(ref *StoreTxn) {
+		writeW(t, ref, 1)
+		if ec := ref.SetObjectName(4, "unrelated"); ec != types.E_NONE {
+			t.Fatalf("SetObjectName #4 in reference: %v", ec)
+		}
+	})
+	requireSameReadSet(t, "writer after unrelated write", want, snapshotReadSet(tx))
+}
+
+func TestPropResolveWriterReleaseDiscardsSnapshotRecords(t *testing.T) {
+	s := propMemoStore(t)
+	warmPropMemo(t, s, 2, "p")
+	first := s.BeginSnapshot(0)
+	defer first.Release()
+	writeW(t, first, 1)
+	first.findProperty(2, "p")
+	first.findProperty(2, "p")
+	if _, count := first.resolveCacheLenForTest(); count != 1 {
+		t.Fatalf("first snapshot has %d cached property resolutions, want 1", count)
+	}
+	first.Release()
+	if first.propResolve != nil {
+		t.Fatal("released snapshot still has a property memo")
+	}
+
+	if ec := s.DirectTxn().SetPropertyValue(0, "p", types.NewStr("next")); ec != types.E_NONE {
+		t.Fatalf("SetPropertyValue #0.p: %v", ec)
+	}
+	next := s.BeginSnapshot(0)
+	defer next.Release()
+	writeW(t, next, 2)
+	prop, name, ec := next.findProperty(2, "p")
+	if ec != types.E_NONE || name != "p" || prop.value.Str() != "next" {
+		t.Fatalf("new snapshot read = (%v, %q, %v)", prop.value, name, ec)
+	}
+	_, _, _, want := walkReference(t, s, 2, "p", func(ref *StoreTxn) { writeW(t, ref, 2) })
+	requireSameReadSet(t, "new snapshot", want, snapshotReadSet(next))
 }
 
 // A writer's repeat hit skips replaying marks, which holds only because every
