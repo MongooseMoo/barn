@@ -1,10 +1,7 @@
 package builtins
 
 import (
-	"database/sql"
 	"reflect"
-	"sync"
-	"sync/atomic"
 	"unsafe"
 
 	"modernc.org/libc"
@@ -25,37 +22,11 @@ import (
 // file. Writes made by processes outside Barn move no epoch and are out of
 // scope, as they are for the exclusive gate.
 
-// sqliteStatementShareable reports whether every statement in sqlText may run
-// without the irreversible-effect boundary. The caller holds the handle's
-// operation slot, so nothing else runs on the connection between this check and
-// the statement. Any doubt (a statement that does not prepare, a driver whose
-// connection cannot be reached) answers false, which keeps today's protection.
-//
-// sqlite3_stmt_readonly alone is not enough: it is true for BEGIN, COMMIT,
-// ROLLBACK, SAVEPOINT, RELEASE, ATTACH and DETACH
-// (https://www.sqlite.org/c3ref/stmt_readonly.html), which change connection
-// state another task sees, and a read inside an open transaction can see rows
-// a later ROLLBACK removes. So the connection must be in autocommit mode, and
-// the authorizer must report no transaction, savepoint, attach, detach or
-// pragma action while the text is prepared.
-func sqliteStatementShareable(conn *sql.Conn, sqlText string) bool {
-	shareable := false
-	err := conn.Raw(func(driverConn any) error {
-		tls, db, ok := sqliteDriverHandles(driverConn)
-		if ok {
-			shareable = sqliteClassifyReadOnly(tls, db, sqlText)
-		}
-		return nil
-	})
-	return err == nil && shareable
-}
-
 var sqliteTLSType = reflect.TypeOf((*libc.TLS)(nil))
 
 // sqliteDriverHandles returns the sqlite3* and the libc thread state of a
 // modernc.org/sqlite connection. The driver exports neither, so they are read
-// from its unexported fields; a driver that renames them makes every statement
-// take the boundary (TestSQLiteStatementShareable fails).
+// from its unexported fields once, while opening the connection.
 func sqliteDriverHandles(driverConn any) (*libc.TLS, uintptr, bool) {
 	v := reflect.ValueOf(driverConn)
 	if v.Kind() != reflect.Pointer || v.IsNil() || v.Elem().Kind() != reflect.Struct {
@@ -69,19 +40,24 @@ func sqliteDriverHandles(driverConn any) (*libc.TLS, uintptr, bool) {
 	return (*libc.TLS)(tls.UnsafePointer()), uintptr(db.Uint()), db.Uint() != 0
 }
 
-// sqliteAuthorizerFlags holds, per classification in progress, whether the
-// authorizer saw an action that makes the text unshareable. The authorizer's
-// user argument is the key, not a pointer.
-var (
-	sqliteAuthorizerFlags sync.Map // uintptr -> *atomic.Bool
-	sqliteAuthorizerKey   atomic.Uintptr
+const (
+	sqliteAuthExecuting uintptr = iota
+	sqliteAuthObserve
+	sqliteAuthSpeculate
+	sqliteAuthChanged
 )
 
-func sqliteClassifyAuthorizer(_ *libc.TLS, key uintptr, action int32, _, _, _, _ uintptr) int32 {
+func sqliteClassifyAuthorizer(_ *libc.TLS, mode uintptr, action int32, _, _, _, _ uintptr) int32 {
+	// stmt_readonly misses these actions, which may change connection state.
 	switch action {
 	case sqlite3.SQLITE_TRANSACTION, sqlite3.SQLITE_SAVEPOINT, sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH, sqlite3.SQLITE_PRAGMA:
-		if flag, ok := sqliteAuthorizerFlags.Load(key); ok {
-			flag.(*atomic.Bool).Store(true)
+		state := &sqliteCWords(mode, 1)[0]
+		switch *state {
+		case sqliteAuthSpeculate:
+			// Some PRAGMAs take effect during prepare itself.
+			return sqlite3.SQLITE_DENY
+		case sqliteAuthObserve:
+			*state = sqliteAuthChanged
 		}
 	}
 	return sqlite3.SQLITE_OK
@@ -94,55 +70,68 @@ var sqliteClassifyAuthorizerFn = *(*uintptr)(unsafe.Pointer(&struct {
 	f func(*libc.TLS, uintptr, int32, uintptr, uintptr, uintptr, uintptr) int32
 }{sqliteClassifyAuthorizer}))
 
-func sqliteClassifyReadOnly(tls *libc.TLS, db uintptr, sqlText string) bool {
-	if sqlite3.Xsqlite3_get_autocommit(tls, db) == 0 {
-		return false
-	}
-	key := sqliteAuthorizerKey.Add(1)
-	flag := new(atomic.Bool)
-	sqliteAuthorizerFlags.Store(key, flag)
-	defer sqliteAuthorizerFlags.Delete(key)
-	sqlite3.Xsqlite3_set_authorizer(tls, db, sqliteClassifyAuthorizerFn, key)
-	defer sqlite3.Xsqlite3_set_authorizer(tls, db, 0, 0)
+const sqliteNativeWord = unsafe.Sizeof(uintptr(0))
 
-	// The text and the two out-parameters live in SQLite's own allocations,
-	// which never move, as the transpiled C code requires.
-	base := sqlite3.Xsqlite3_malloc64(tls, uint64(len(sqlText))+1)
-	if base == 0 {
+// sqlitePreparation owns the SQL text, prepare outputs, and authorizer state
+// for one operation. The caller owns each returned statement until finalize.
+type sqlitePreparation struct {
+	tls       *libc.TLS
+	db        uintptr
+	memory    uintptr
+	next, end uintptr
+	track     bool
+}
+
+func (p *sqlitePreparation) open(sqlText string) bool {
+	// All addresses passed to SQLite refer to nonmoving native memory.
+	p.memory = sqlite3.Xsqlite3_malloc64(p.tls, uint64(3*sqliteNativeWord)+uint64(len(sqlText))+1)
+	if p.memory == 0 {
 		return false
 	}
-	defer sqlite3.Xsqlite3_free(tls, base)
-	text := sqliteCBytes(base, len(sqlText)+1)
+	p.next = p.memory + 3*sqliteNativeWord
+	p.end = p.next + uintptr(len(sqlText))
+	text := sqliteCBytes(p.next, len(sqlText)+1)
 	copy(text, sqlText)
 	text[len(sqlText)] = 0
-	outPtr := sqlite3.Xsqlite3_malloc64(tls, 2*uint64(unsafe.Sizeof(uintptr(0))))
-	if outPtr == 0 {
-		return false
-	}
-	defer sqlite3.Xsqlite3_free(tls, outPtr)
-	out := sqliteCWords(outPtr, 2) // *ppStmt, *pzTail
-	ppStmt, pzTail := outPtr, outPtr+unsafe.Sizeof(uintptr(0))
-	offset := uintptr(0)
-	for text[offset] != 0 {
-		out[0], out[1] = 0, 0
-		if rc := sqlite3.Xsqlite3_prepare_v2(tls, db, base+offset, -1, ppStmt, pzTail); rc != sqlite3.SQLITE_OK {
-			return false
-		}
-		stmt := out[0]
-		if stmt != 0 {
-			readOnly := sqlite3.Xsqlite3_stmt_readonly(tls, stmt) != 0
-			sqlite3.Xsqlite3_finalize(tls, stmt)
-			if !readOnly || flag.Load() {
-				return false
-			}
-		}
-		next := out[1] - base
-		if out[1] < base || next <= offset || next >= uintptr(len(text)) {
-			break
-		}
-		offset = next
+	if p.track {
+		sqliteCWords(p.memory, 3)[2] = sqliteAuthExecuting
+		sqlite3.Xsqlite3_set_authorizer(p.tls, p.db, sqliteClassifyAuthorizerFn, p.memory+2*sqliteNativeWord)
 	}
 	return true
+}
+
+func (p *sqlitePreparation) close() {
+	if p.track {
+		sqlite3.Xsqlite3_set_authorizer(p.tls, p.db, 0, 0)
+	}
+	sqlite3.Xsqlite3_free(p.tls, p.memory)
+}
+
+func (p *sqlitePreparation) more() bool {
+	return p.next < p.end && sqliteCBytes(p.next, 1)[0] != 0
+}
+
+func (p *sqlitePreparation) prepare(speculate bool) (stmt uintptr, rc int32, shareable bool) {
+	out := sqliteCWords(p.memory, 3)
+	out[0], out[1], out[2] = 0, 0, sqliteAuthObserve
+	if speculate {
+		out[2] = sqliteAuthSpeculate
+	}
+	rc = sqlite3.Xsqlite3_prepare_v2(p.tls, p.db, p.next, -1, p.memory, p.memory+sqliteNativeWord)
+	stmt = out[0]
+	shareable = rc == sqlite3.SQLITE_OK && out[2] != sqliteAuthChanged &&
+		(stmt == 0 || sqlite3.Xsqlite3_stmt_readonly(p.tls, stmt) != 0)
+	// Keep the same authorizer installed through step. Replacing it expires the
+	// prepared statements. The exact SQL text already passed the explicit
+	// classification. Execution may compile internal SQL for read-only virtual
+	// tables, including Mongoose's pragma_data_version probe.
+	out[2] = sqliteAuthExecuting
+	if tail := out[1]; tail > p.next && tail <= p.end {
+		p.next = tail
+	} else {
+		p.next = p.end
+	}
+	return stmt, rc, shareable
 }
 
 // sqliteCBytes and sqliteCWords view n bytes or words of SQLite-allocated
