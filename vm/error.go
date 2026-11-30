@@ -334,9 +334,3 @@ func toastRuntimeType(t types.TypeCode) int {
 	}
 	return int(t)
 }
-
-// typeMismatchMessage renders Toast's type_mismatch_string for one expected
-// type: "Type mismatch (expected list; got string)".
-func typeMismatchMessage(expected, got types.TypeCode) string {
-	return fmt.Sprintf("Type mismatch (expected %s; got %s)", expected.ToastName(), got.ToastName())
-}
