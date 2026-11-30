@@ -21,6 +21,8 @@ Selected #1412 among the current open performance reports. It is a high-severity
 
 The existing append representation already atomically claims the unpublished suffix. Its aliased prefixes must remain stable when the winner appends in place and when a losing branch copies.
 
+The first zero-copy version let the original `foo*bar` input resolve as the canonical verb descriptor after add or rename. `strings.FieldsFunc` and single-element `strings.Join` carried its pointer to the stored name. The builtins regression reproduced both incorrect successes. `validateVerbInfo` now clones the sole alias at the storage boundary, following the separate name allocated by Toast's `validate_verb_info`.
+
 # Next step
 
-Open the PR and verify its required GitHub checks.
+Verify the verb descriptor regression, push the correction to PR #1513, and check its required GitHub checks.
