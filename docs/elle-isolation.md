@@ -112,22 +112,77 @@ paths can also occur incidentally. The CI driver always enables all features.
 ## Run and replay
 
 Use Linux, including WSL Debian on Windows. Run from the Barn checkout. Install
-Go, Java 21, Leiningen and Graphviz. Build the same pinned CLI used in CI:
+Go, Java 21 and Graphviz. Run the same checked-in checker used by Elle and
+Jepsen CI:
 
 ```sh
-git clone https://github.com/ligurio/elle-cli.git /tmp/barn-elle-cli
-git -C /tmp/barn-elle-cli checkout --detach 3c2504815945cd4ab1b5cc0142d2fe206e1ee285
-cd /tmp/barn-elle-cli
-JAVA_CMD="$JAVA_HOME/bin/java" lein uberjar
-```
-
-Then return to Barn and run:
-
-```sh
+(cd .github/actions/elle-cli && sha256sum --strict --check SHA256SUMS)
 python3 scripts/check_elle.py \
-  --jar /tmp/barn-elle-cli/target/elle-cli-0.1.11-standalone.jar \
+  --jar .github/actions/elle-cli/elle-cli-0.1.11-standalone.jar \
   --java "$JAVA_HOME/bin/java" --output /tmp/barn-elle-evidence
 ```
+
+### Update the checker
+
+The JAR comes from [elle-cli's pinned source](https://github.com/ligurio/elle-cli/tree/3c2504815945cd4ab1b5cc0142d2fe206e1ee285),
+which declares `EPL-2.0 OR GPL-2.0-or-later WITH Classpath-exception-2.0`.
+It includes Elle 0.2.8. The upstream 0.1.11 release attachment predates that
+Elle update. Build from source when changing the checker pin, using Java 21
+and Leiningen 2.10.0. The new standalone JAR and its checksum travel together
+in the change. Required CI loads them directly from the checkout.
+
+```sh
+repo=$(pwd)
+build=$(mktemp -d)
+git clone https://github.com/ligurio/elle-cli.git "$build/source"
+git -C "$build/source" checkout --detach 3c2504815945cd4ab1b5cc0142d2fe206e1ee285
+(cd "$build/source" && JAVA_CMD="$JAVA_HOME/bin/java" lein uberjar)
+checker="$repo/.github/actions/elle-cli"
+cp "$build/source/target/elle-cli-0.1.11-standalone.jar" "$checker/"
+(cd "$checker" && sha256sum elle-cli-0.1.11-standalone.jar > SHA256SUMS)
+```
+
+Run the saved `checkpoint-drop-append` negative control and the healthy and
+injected-fault histories with the updated checker before accepting the pin.
+
+### Update the Jepsen workload dependencies
+
+Jepsen CI builds the workload from the current `tests/jepsen-checkpoint`
+sources and still runs its Clojure unit tests. The shared build action uses
+Leiningen offline with a fresh checkout of the Maven dependency files. Update
+the bundle when the workload's dependency versions change. It contains the
+Leiningen 2.10.0 launcher and standalone JAR plus the workload's dependency
+closure from a clean Maven repository.
+
+```sh
+set -euo pipefail
+repo=$(pwd)
+build=$(mktemp -d)
+curl -fL --connect-timeout 10 --max-time 120 \
+  -o "$build/lein" https://raw.githubusercontent.com/technomancy/leiningen/2.10.0/bin/lein
+curl -fL --connect-timeout 10 --max-time 120 \
+  -o "$build/leiningen-2.10.0-standalone.jar" \
+  https://github.com/technomancy/leiningen/releases/download/2.10.0/leiningen-2.10.0-standalone.jar
+(
+  cd "$build"
+  sha256sum --strict --check <<'CHECKSUMS'
+20ad1fb2de2866e18a9cce9985807936baee51bbbcdd46f240560c7d5551fc8d  lein
+d27299bad34075ac2864d0bd0559f835c6e2c476c0b0a283bcbdb574fdadbb34  leiningen-2.10.0-standalone.jar
+CHECKSUMS
+)
+export LEIN_HOME="$build/lein-home"
+export LEIN_JAR="$build/leiningen-2.10.0-standalone.jar"
+export BARN_JEPSEN_MAVEN_REPO="$build/maven"
+export JAVA_CMD="$JAVA_HOME/bin/java"
+(cd tests/jepsen-checkpoint && bash "$build/lein" 'do' test, uberjar)
+(cd tests/jepsen-checkpoint && bash "$build/lein" -o 'do' clean, test, uberjar)
+inputs="$repo/.github/actions/jepsen-build"
+tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+  -C "$build" -czf "$inputs/jepsen-build-inputs.tar.gz" lein leiningen-2.10.0-standalone.jar maven
+(cd "$inputs" && sha256sum jepsen-build-inputs.tar.gz > SHA256SUMS)
+```
+
+### Interpret the results
 
 The output directory must be new. Defaults are seeds 412, 395 and 396, with 40
 rounds each, plus one run of the first seed under each deliberate fault.

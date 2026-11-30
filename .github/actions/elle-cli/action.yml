@@ -1,42 +1,32 @@
 name: Pinned Elle checker
 description: >
-  Install the checker's build dependencies when missing and build the pinned
-  elle-cli uberjar. Sets ELLE_JAR for later steps. Requires setup-java first.
+  Verify the checked-in standalone Elle checker and expose its path.
+  Requires setup-java first.
+
+outputs:
+  jar:
+    description: Absolute path to the verified standalone checker JAR.
+    value: ${{ steps.verify.outputs.jar }}
 
 runs:
   using: composite
   steps:
-    - name: Install checker dependencies
+    - name: Ensure Graphviz is available
       shell: bash
       run: |
         set -euo pipefail
-        # Leiningen comes from its own pinned script, the version the
-        # self-hosted runners have. The Ubuntu package depends on a JDK and
-        # brought 169 MB from a mirror that stalled past this step's limit;
-        # setup-java already provides the JDK. The script checks its jar.
-        if ! command -v lein >/dev/null; then
-          mkdir -p "$RUNNER_TEMP/lein-bin"
-          curl --fail --location --silent --show-error --retry 3 --max-time 60             --output "$RUNNER_TEMP/lein-bin/lein"             https://raw.githubusercontent.com/technomancy/leiningen/2.10.0/bin/lein
-          echo "20ad1fb2de2866e18a9cce9985807936baee51bbbcdd46f240560c7d5551fc8d  $RUNNER_TEMP/lein-bin/lein" | sha256sum -c -
-          chmod +x "$RUNNER_TEMP/lein-bin/lein"
-          echo "$RUNNER_TEMP/lein-bin" >> "$GITHUB_PATH"
-        fi
         if ! command -v dot >/dev/null; then
           # Composite steps cannot set timeout-minutes; bound both together.
           timeout 180 sh -c 'sudo -n apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update &&
             sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends graphviz'
         fi
-    - name: Build pinned checker
+    - name: Verify standalone checker
+      id: verify
       shell: bash
       env:
-        ELLE_COMMIT: 3c2504815945cd4ab1b5cc0142d2fe206e1ee285
+        ELLE_CHECKER_DIR: ${{ github.action_path }}
       run: |
         set -euo pipefail
-        checker="$RUNNER_TEMP/elle-cli-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-        git clone https://github.com/ligurio/elle-cli.git "$checker"
-        git -C "$checker" checkout --detach "$ELLE_COMMIT"
-        test "$(git -C "$checker" rev-parse HEAD)" = "$ELLE_COMMIT"
-        export JAVA_CMD="$JAVA_HOME/bin/java"
-        cd "$checker"
-        lein uberjar
-        echo "ELLE_JAR=$checker/target/elle-cli-0.1.11-standalone.jar" >> "$GITHUB_ENV"
+        cd "$ELLE_CHECKER_DIR"
+        sha256sum --strict --check SHA256SUMS
+        printf 'jar=%s/elle-cli-0.1.11-standalone.jar\n' "$ELLE_CHECKER_DIR" >> "$GITHUB_OUTPUT"
