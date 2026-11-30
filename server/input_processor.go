@@ -90,6 +90,7 @@ func (p *InputProcessor) SetConnectionManager(cm *ConnectionManager) {
 		cm.setConnectionHandler(p.HandleConnection)
 		cm.mu.Lock()
 		cm.connectionEventHandler = p.EnqueueInput
+		cm.optionStore = p.store
 		cm.mu.Unlock()
 	}
 }
