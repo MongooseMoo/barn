@@ -758,6 +758,11 @@ func validateVerbInfo(ctx *Execution, info types.Value) (types.ObjID, dbstore.Ve
 	if len(split) == 0 {
 		return 0, 0, nil, types.E_INVARG
 	}
+	if len(split) == 1 {
+		// strings.Join reuses a sole alias as the canonical descriptor.
+		// Give it an identity distinct from the caller's input string.
+		split[0] = strings.Clone(split[0])
+	}
 	return owner.ID(), parseVerbPerms(flags.Str()), split, types.E_NONE
 }
 

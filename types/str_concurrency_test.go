@@ -24,6 +24,7 @@ func TestConcurrentAppendFromSharedStringPreservesEachValue(t *testing.T) {
 		if rep.watermark == nil || cap(rep.data) < len(prefix)+suffixes[0].Len() {
 			t.Fatal("shared string has no append frontier with spare capacity")
 		}
+		original := shared.Str()
 
 		start := make(chan struct{})
 		results := make([]Value, workers)
@@ -31,6 +32,9 @@ func TestConcurrentAppendFromSharedStringPreservesEachValue(t *testing.T) {
 		for worker, suffix := range suffixes {
 			wg.Go(func() {
 				<-start
+				if got := shared.Str(); got != prefix {
+					t.Errorf("trial %d concurrent read = %q, want %q", trial, got, prefix)
+				}
 				results[worker] = shared.StrAppend(suffix)
 			})
 		}
@@ -39,6 +43,9 @@ func TestConcurrentAppendFromSharedStringPreservesEachValue(t *testing.T) {
 
 		if got := shared.Str(); got != prefix {
 			t.Fatalf("trial %d shared string = %q, want %q", trial, got, prefix)
+		}
+		if original != prefix {
+			t.Fatalf("trial %d string obtained before appends = %q, want %q", trial, original, prefix)
 		}
 		reused := 0
 		for worker, result := range results {
