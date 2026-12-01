@@ -1218,6 +1218,7 @@ def main() -> int:
 
         # --- per level --------------------------------------------------------
         results = []
+        record["results"] = results
         for active in levels:
             log(f"=== level {active} players ===")
             bench_conns = []
@@ -1286,8 +1287,7 @@ def main() -> int:
                 c.close()
             bench_conns = []
             time.sleep(1.0)
-        record["results"] = results
-        exit_code = 0
+        exit_code = int(any(level["broken_connections"] for level in results))
     except Exception as exc:  # noqa: BLE001 - report and keep the run record
         record["error"] = f"{type(exc).__name__}: {exc}"
         log(f"ERROR {record['error']}")
@@ -1330,11 +1330,12 @@ def write_report(path: Path, rec: dict) -> None:
     if rec.get("error"):
         lines += [f"**ERROR:** {rec['error']}", ""]
     lines += ["Completion is the disappearance of the input task after its suffix, acknowledged by a nonce-bearing out-of-band probe. Timing includes that extra round trip and any polling scheduler delay. Forked background work is excluded; terminal completion does not prove application-level success.", ""]
-    lines += ["| players | completed/s | completed | failed | p50 | p99 | p99.9 | max |",
-              "|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    lines += ["| players | completed/s | completed | failed | p50 | p99 | p99.9 | max | status |",
+              "|---:|---:|---:|---:|---:|---:|---:|---:|:---|"]
     for r in rec.get("results", []):
+        status = "invalid (broken connection)" if r.get("broken_connections") else "complete"
         lines.append(f"| {r['players']} | {r['completed_per_s']} | {r['completed']} | {r['failed']} | "
-                     f"{r['p50_ms']} ms | {r['p99_ms']} ms | {r['p999_ms']} ms | {r['max_ms']} ms |")
+                     f"{r['p50_ms']} ms | {r['p99_ms']} ms | {r['p999_ms']} ms | {r['max_ms']} ms | {status} |")
     for r in rec.get("results", []):
         lines += ["", f"Per shape at {r['players']} players:", "",
                   "| shape | ok | fail | avg | traceback lines |", "|---|---:|---:|---:|---:|"]

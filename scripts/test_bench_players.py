@@ -53,6 +53,43 @@ class ToastCleanupTests(unittest.TestCase):
 
 
 class CleanupReportTests(unittest.TestCase):
+    def test_broken_warmup_marks_cohort_invalid_and_keeps_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, out = root / "source.db", root / "run"
+            source.write_bytes(b"disposable test fixture")
+            server = Mock(identity={}, host="127.0.0.1")
+            server.start.return_value = 0.0
+            login = Mock(seconds=0, proxy_sent=False)
+            control = Mock()
+            control.eval.side_effect = [([], []), ([1], [])]
+            roster = [{"obj": 1, "wizard": False}, {"obj": 2, "name": "wizard", "wizard": True}]
+
+            def simulate_window(conns, rngs, stats, duration, record, timeout):
+                if not record:
+                    stats[0].broken = "look: no terminal acknowledgement"
+                return 0.1
+
+            args = ["bench", "--engine", "toast", "--players", "1", "--no-repair",
+                    "--db", str(source), "--out", str(out)]
+            with (patch.object(sys, "argv", args),
+                  patch.object(bench.time, "sleep"),
+                  patch.multiple(
+                      bench, load_login_script=Mock(return_value=("proxy", "user", "pass")),
+                      ToastServer=Mock(return_value=server), log=Mock(), compute_roster=Mock(return_value=roster),
+                      connect_control=Mock(return_value=(control, login)), install_completion_probe=Mock(),
+                      describe_players=Mock(), create_account=Mock(), mongoose_login=Mock(return_value=login),
+                      LineConn=Mock(), arm_bracket=Mock(), completed_command=Mock(return_value=[]),
+                      run_window=Mock(side_effect=simulate_window))):
+                self.assertEqual(bench.main(), 1)
+            report = json.loads((out / "run.json").read_text())
+            self.assertNotIn("error", report, report.get("error"))
+            result = report["results"][0]
+            self.assertEqual(result["failed"], 0)
+            self.assertEqual(result["broken_connections"], ["look: no terminal acknowledgement"])
+            self.assertTrue((out / "run.db").is_file())
+            self.assertIn("invalid (broken connection)", (out / "report.md").read_text())
+
     def test_cleanup_failure_preserves_original_error_and_database(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
