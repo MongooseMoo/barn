@@ -34,7 +34,7 @@ type ConnectionManager interface {
 	// address in the requested family and a *TLSHandshakeError when TLS was
 	// requested and the handshake failed.
 	OpenNetworkConnection(request OutboundConnection) (types.ObjID, error)
-	ConnectionNameLookup(player types.ObjID, rewrite bool) (string, error)
+	ConnectionNameLookup(conn Connection, rewrite bool) (string, error)
 }
 
 // OutboundConnection is an open_network_connection() request (Toast
@@ -1431,7 +1431,7 @@ func builtinConnectionInfo(ctx *Execution, args []types.Value) types.Result {
 	return types.Ok(result)
 }
 
-// connection_name_lookup(player [, rewrite]) -> int.
+// connection_name_lookup(player [, rewrite]) -> str.
 func builtinConnectionNameLookup(ctx *Execution, args []types.Value) types.Result {
 	cm := hostOf(ctx).ConnManager
 	if cm == nil {
@@ -1448,7 +1448,8 @@ func builtinConnectionNameLookup(ctx *Execution, args []types.Value) types.Resul
 	if !ctx.IsWizard && player != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
-	if resolveLiveConnection(ctx, player) == nil {
+	conn := resolveLiveConnection(ctx, player)
+	if conn == nil {
 		return types.Err(types.E_INVARG)
 	}
 
@@ -1457,11 +1458,28 @@ func builtinConnectionNameLookup(ctx *Execution, args []types.Value) types.Resul
 		rewrite = args[1].Truthy()
 	}
 
-	name, err := cm.ConnectionNameLookup(player, rewrite)
-	if err != nil {
-		return types.Err(types.E_INVARG)
+	lookup := func() types.Result {
+		select {
+		case <-conn.Done():
+			return types.Err(types.E_INVARG)
+		default:
+		}
+		name, err := cm.ConnectionNameLookup(conn, rewrite)
+		if err != nil {
+			return types.Err(types.E_INVARG)
+		}
+		return types.Ok(types.NewStr(name))
 	}
-	return types.Ok(types.NewStr(name))
+	if threadedCall(ctx) {
+		return runInBackground(ctx, lookup)
+	}
+	if rewrite && ctx.Context != nil {
+		if !beginIrreversible(ctx, "connection_name_lookup") {
+			return abortedAttempt()
+		}
+		ctx.IrreversibleSideEffect = true
+	}
+	return lookup()
 }
 
 // set_connection_option(conn, option, value) -> int.
@@ -1642,7 +1660,7 @@ func networkDescriptors() []Descriptor {
 		function("listeners", builtinListeners, 0, 1, -1).withCapability(config.Network),
 		function("connected_players", builtinConnectedPlayers, 0, 1, -1),
 		function("connection_name", builtinConnectionName, 1, 2, 1, 0),
-		function("connection_name_lookup", builtinConnectionNameLookup, 1, 2, 1, -1),
+		function("connection_name_lookup", builtinConnectionNameLookup, 1, 2, 1, -1).withEffect(ImplementationOwned),
 		function("boot_player", builtinBootPlayer, 1, 1, 1),
 		function("switch_player", builtinSwitchPlayer, 2, 3, 1, 1, argFlag),
 		function("idle_seconds", builtinIdleSeconds, 1, 1, 1),

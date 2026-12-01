@@ -68,6 +68,45 @@ func TestConnectionNameLookupChecksPermissionFirst(t *testing.T) {
 	}
 }
 
+func TestConnectionNameLookupCommitsBeforeThreadedWork(t *testing.T) {
+	ctx, taskValue := threadedCtx()
+	manager := &stubConnManager{conn: &stubConn{id: 1}}
+	configureTestHost(ctx.Session, func(host *Host) { host.ConnManager = manager })
+	args := []types.Value{types.NewObj(7), types.NewInt(1)}
+
+	result := admitTestBuiltin("connection_name_lookup", ctx, args)
+	if result.Flow != types.FlowSuspend || len(ctx.PendingEffects) != 1 || manager.nameLookups.Load() != 0 {
+		t.Fatalf("lookup before commit = %+v, effects=%d, calls=%d", result, len(ctx.PendingEffects), manager.nameLookups.Load())
+	}
+	FlushPendingEffects(ctx)
+	waitForSQLiteResume(t, taskValue)
+	if taskValue.WakeValue.String() != `"lookup"` {
+		t.Fatalf("lookup wake value = %v, want lookup", taskValue.WakeValue)
+	}
+}
+
+func TestConnectionNameLookupInlineRewriteCrossesEffectBoundary(t *testing.T) {
+	manager := &stubConnManager{conn: &stubConn{id: 1}}
+	ctx := ctxWithConnManager(manager)
+	ctx.IsWizard = true
+	crossings := 0
+	ctx.BeforeIrreversibleEffect = func(name string) bool {
+		crossings++
+		if name != "connection_name_lookup" {
+			t.Errorf("effect name = %q, want connection_name_lookup", name)
+		}
+		return false
+	}
+	result := admitTestBuiltin("connection_name_lookup", ctx, []types.Value{types.NewObj(7)})
+	if !result.IsNormal() || crossings != 0 {
+		t.Fatalf("lookup without rewrite = %+v, crossings = %d", result, crossings)
+	}
+	result = admitTestBuiltin("connection_name_lookup", ctx, []types.Value{types.NewObj(7), types.NewInt(1)})
+	if !result.IsNormal() || crossings != 1 || !ctx.IrreversibleSideEffect {
+		t.Fatalf("lookup with rewrite = %+v, crossings = %d, irreversible = %v", result, crossings, ctx.IrreversibleSideEffect)
+	}
+}
+
 // Inside a transaction boot_player is a commit-deferred effect, but Toast
 // sets disconnect_me at the call: the booting task's own next calls already see
 // no connection, and connected_players no longer lists it.

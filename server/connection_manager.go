@@ -937,8 +937,7 @@ func dialOutbound(ctx context.Context, family, network string, request builtins.
 	return tlsSocket, nil
 }
 
-func (cm *ConnectionManager) ConnectionNameLookup(player types.ObjID, rewrite bool) (string, error) {
-	connIface := cm.GetConnection(player)
+func (cm *ConnectionManager) ConnectionNameLookup(connIface builtins.Connection, rewrite bool) (string, error) {
 	conn, ok := connIface.(*Connection)
 	if !ok || conn == nil {
 		return "", fmt.Errorf("connection not found")

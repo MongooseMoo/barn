@@ -91,7 +91,7 @@ func (m *evalCommandStubConnManager) RemoveListener(desc listener.Descriptor) er
 func (m *evalCommandStubConnManager) OpenNetworkConnection(builtins.OutboundConnection) (types.ObjID, error) {
 	return types.ObjNothing, nil
 }
-func (m *evalCommandStubConnManager) ConnectionNameLookup(player types.ObjID, rewrite bool) (string, error) {
+func (m *evalCommandStubConnManager) ConnectionNameLookup(builtins.Connection, bool) (string, error) {
 	return "", nil
 }
 
