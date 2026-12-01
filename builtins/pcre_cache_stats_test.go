@@ -9,21 +9,8 @@ import (
 
 // Pinned Toast-green by moo-conformance-tests builtins/pcre_cache_stats.yaml.
 
-func resetPCRECacheForTest(t *testing.T) {
+func pcreCacheStatsForTest(t *testing.T, ctx *Execution) string {
 	t.Helper()
-	empty := func() {
-		pcreCache.mu.Lock()
-		pcreCache.entries = nil
-		pcreCache.mu.Unlock()
-	}
-	empty()
-	t.Cleanup(empty)
-}
-
-func pcreCacheStatsForTest(t *testing.T) string {
-	t.Helper()
-	ctx := newTestExecution()
-	ctx.IsWizard = true
 	res := builtinPcreCacheStats(ctx, nil)
 	if res.Flow != types.FlowNormal {
 		t.Fatalf("pcre_cache_stats() = %+v", res)
@@ -31,43 +18,71 @@ func pcreCacheStatsForTest(t *testing.T) string {
 	return res.Val.String()
 }
 
-func pcreMatchForTest(t *testing.T, subject, pattern string, caseMatters bool) types.Result {
-	t.Helper()
+func pcreMatchForTest(ctx *Execution, subject, pattern string, caseMatters bool) types.Result {
 	args := []types.Value{types.NewStr(subject), types.NewStr(pattern)}
 	if caseMatters {
 		args = append(args, types.NewInt(1))
 	}
-	return builtinPcreMatch(newTestExecution(), args)
+	return builtinPcreMatch(ctx, args)
+}
+
+func TestPcreCacheStatsBelongToSession(t *testing.T) {
+	first := sqliteWizardCtx()
+	second := sqliteWizardCtx()
+	t.Cleanup(func() { first.Session.Close() })
+	match := builtinPcreMatch(first, []types.Value{types.NewStr("abc"), types.NewStr("b")})
+	if !match.IsNormal() {
+		t.Fatalf("pcre_match = %+v", match)
+	}
+	handle := sqliteMustResult(t, builtinSqliteOpen(first, []types.Value{types.NewStr(":memory:")}))
+	sqliteHandle, code := getSQLiteHandle(first, handle)
+	if code != types.E_NONE {
+		t.Fatalf("opened SQLite handle unavailable: %v", code)
+	}
+	query := sqliteMustResult(t, builtinSqliteQuery(first, []types.Value{handle, types.NewStr("SELECT 'abc' REGEXP 'c'")}))
+	if query.String() != "{{1}}" {
+		t.Fatalf("SQLite REGEXP query = %v, want {{1}}", query)
+	}
+	if got := builtinPcreCacheStats(first, nil).Val.String(); got != `{{"c", 0}, {"b", 0}}` {
+		t.Errorf("first session stats = %s, want both producers' entries", got)
+	}
+	if got := builtinPcreCacheStats(second, nil).Val.String(); got != "{}" {
+		t.Errorf("unused session stats = %s, want {}", got)
+	}
+	sqliteMustResult(t, builtinSqliteClose(first, []types.Value{handle}))
+	if _, ok := sqliteRegexpCaches.Load(sqliteHandle.rawDB); ok {
+		t.Error("closed SQLite connection still retains its statistics destination")
+	}
 }
 
 func TestPcreCacheStatsCountsHitsPerPatternAndCase(t *testing.T) {
-	resetPCRECacheForTest(t)
-	if got := pcreCacheStatsForTest(t); got != "{}" {
+	ctx := sqliteWizardCtx()
+	if got := pcreCacheStatsForTest(t, ctx); got != "{}" {
 		t.Fatalf("fresh stats = %s", got)
 	}
-	pcreMatchForTest(t, "abc", "b", false)
-	if got := pcreCacheStatsForTest(t); got != `{{"b", 0}}` {
+	pcreMatchForTest(ctx, "abc", "b", false)
+	if got := pcreCacheStatsForTest(t, ctx); got != `{{"b", 0}}` {
 		t.Fatalf("after first match = %s", got)
 	}
-	pcreMatchForTest(t, "abc", "b", false)
-	pcreMatchForTest(t, "xbx", "b", false)
-	pcreMatchForTest(t, "abc", "b", true)
-	if got := pcreCacheStatsForTest(t); got != `{{"b", 0}, {"b", 2}}` {
+	pcreMatchForTest(ctx, "abc", "b", false)
+	pcreMatchForTest(ctx, "xbx", "b", false)
+	pcreMatchForTest(ctx, "abc", "b", true)
+	if got := pcreCacheStatsForTest(t, ctx); got != `{{"b", 0}, {"b", 2}}` {
 		t.Fatalf("after case-sensitive match = %s", got)
 	}
 }
 
 func TestPcreCacheStatsOnlySuccessfulMatchCompiles(t *testing.T) {
-	resetPCRECacheForTest(t)
-	builtinPcreReplace(newTestExecution(), []types.Value{types.NewStr("abc"), types.NewStr("s/b/x/")})
-	if res := pcreMatchForTest(t, "abc", "(", false); res.Error != types.E_INVARG {
+	ctx := sqliteWizardCtx()
+	builtinPcreReplace(ctx, []types.Value{types.NewStr("abc"), types.NewStr("s/b/x/")})
+	if res := pcreMatchForTest(ctx, "abc", "(", false); res.Error != types.E_INVARG {
 		t.Fatalf("bad pattern = %+v", res)
 	}
-	if res := pcreMatchForTest(t, "", "", false); res.Error != types.E_INVARG {
+	if res := pcreMatchForTest(ctx, "", "", false); res.Error != types.E_INVARG {
 		t.Fatalf("empty pattern with empty subject = %+v", res)
 	}
-	pcreMatchForTest(t, "", "q", false)
-	if got := pcreCacheStatsForTest(t); got != `{{"q", 0}}` {
+	pcreMatchForTest(ctx, "", "q", false)
+	if got := pcreCacheStatsForTest(t, ctx); got != `{{"q", 0}}` {
 		t.Fatalf("stats = %s", got)
 	}
 }
@@ -75,14 +90,15 @@ func TestPcreCacheStatsOnlySuccessfulMatchCompiles(t *testing.T) {
 func TestPcreCacheStatsEvictsFewestHitsWhenFull(t *testing.T) {
 	for _, newPattern := range []string{"new", "("} {
 		t.Run(newPattern, func(t *testing.T) {
-			resetPCRECacheForTest(t)
+			ctx := newTestExecution()
 			for i := 1; i <= pcrePatternCacheSize; i++ {
-				pcreMatchForTest(t, "x", fmt.Sprintf("p%d", i), false)
+				pcreMatchForTest(ctx, "x", fmt.Sprintf("p%d", i), false)
 			}
 			for i := 2; i <= pcrePatternCacheSize; i++ {
-				pcreMatchForTest(t, "x", fmt.Sprintf("p%d", i), false)
+				pcreMatchForTest(ctx, "x", fmt.Sprintf("p%d", i), false)
 			}
-			pcreMatchForTest(t, "x", newPattern, false)
+			pcreMatchForTest(ctx, "x", newPattern, false)
+			pcreCache := &ctx.Session.runtime.pcre
 			pcreCache.mu.Lock()
 			defer pcreCache.mu.Unlock()
 			want := pcrePatternCacheSize

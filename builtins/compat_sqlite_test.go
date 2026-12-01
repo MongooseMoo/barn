@@ -172,6 +172,34 @@ func TestSqliteCloseWaitsOffTaskGoroutine(t *testing.T) {
 	}
 }
 
+func TestSessionCloseWakesQueuedSQLiteOperation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := sqliteWizardCtx()
+		handle := newSQLiteHandle(1, ":memory:", nil, nil)
+		handle.activeOps = 1
+		ctx.Session.runtime.sqlite.handles[1] = handle
+		queued := make(chan bool, 1)
+		go func() { queued <- beginSQLiteOperation(handle) }()
+		synctest.Wait()
+
+		closed := make(chan error, 1)
+		go func() { closed <- ctx.Session.Close() }()
+		synctest.Wait()
+		select {
+		case started := <-queued:
+			if started {
+				t.Error("queued operation started on a closed handle")
+			}
+		default:
+			t.Error("queued operation did not wake when the handle closed")
+		}
+		endSQLiteOperation(handle)
+		if err := <-closed; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 func TestSqliteOpenPublishesInitializedHandle(t *testing.T) {
 	ctx := sqliteWizardCtx()
 	defer sqliteCloseAllHandles(ctx)

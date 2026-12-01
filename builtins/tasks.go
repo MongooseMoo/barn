@@ -672,7 +672,7 @@ func builtinThreads(ctx *Execution, args []types.Value) types.Result {
 	// Toast's threads() (background.cc bf_threads) lists background-thread
 	// handles, not tasks: a task that is merely running, queued or suspended
 	// has none.
-	handles := activeBackgroundHandles()
+	handles := ctx.Session.runtime.background.activeBackgroundHandles()
 	result := make([]types.Value, len(handles))
 	for i, handle := range handles {
 		result[i] = types.NewInt(handle)

@@ -32,7 +32,7 @@ func builtinPcreMatch(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	re, err := cachedPCREPattern(pattern.Str(), caseMatters)
-	recordPCRECacheLookup(pattern.Str(), caseMatters, err == nil)
+	ctx.Session.runtime.pcre.recordLookup(pattern.Str(), caseMatters, err == nil)
 	if err != nil {
 		return types.Err(types.E_INVARG)
 	}
@@ -546,8 +546,8 @@ func readDelimited(s string, start int, delim byte) (string, int, bool) {
 // Toast keeps a process-wide pattern cache (pcre_pattern_cache, pcre_moo.cc)
 // filled by get_pcre (pcre_moo.cc:59-125), which pcre_match() and SQLite
 // REGEXP call; pcre_replace() compiles through pcrs and never touches it.
-// Barn compiles through cachedPCREPattern; pcreCache is Toast's ledger, which
-// pcre_cache_stats() reports. An entry is keyed by pattern and case option.
+// Barn compiles through cachedPCREPattern; each session tracks its own lookup
+// statistics for pcre_cache_stats(). An entry is keyed by pattern and case option.
 // A hit adds one to the entry's unsigned int hit count. A miss on a full cache
 // (PCRE_PATTERN_CACHE_SIZE, options.h:277) first evicts the first entry, in
 // iteration order, with the fewest hits; the new entry is then added with 0
@@ -565,14 +565,14 @@ type pcreCacheEntry struct {
 	hits     uint32
 }
 
-var pcreCache struct {
+type pcreStatsCache struct {
 	mu      sync.Mutex
 	entries []pcreCacheEntry // newest first
 }
 
-// recordPCRECacheLookup records one get_pcre call for pattern; compiled
+// recordLookup records one get_pcre call for pattern; compiled
 // reports whether the pattern compiled.
-func recordPCRECacheLookup(pattern string, caseSensitive, compiled bool) {
+func (pcreCache *pcreStatsCache) recordLookup(pattern string, caseSensitive, compiled bool) {
 	caseless := !caseSensitive
 	pcreCache.mu.Lock()
 	defer pcreCache.mu.Unlock()
@@ -604,6 +604,7 @@ func builtinPcreCacheStats(ctx *Execution, args []types.Value) types.Result {
 	if !ctx.IsWizard {
 		return types.Err(types.E_PERM)
 	}
+	pcreCache := &ctx.Session.runtime.pcre
 	pcreCache.mu.Lock()
 	out := make([]types.Value, len(pcreCache.entries))
 	for i, e := range pcreCache.entries {
