@@ -22,7 +22,17 @@ func TestSpellcheckAvailability(t *testing.T) {
 			t.Fatalf("spellcheck at capabilities %d: callable %v, advertised %v, info %v, want %v", caps, r.Has("spellcheck"), featured, info, want)
 		}
 		if caps != 0 {
-			next := slices.Index(builtinLayout, "spellcheck") + 1
+			slot := slices.Index(builtinLayout, "spellcheck")
+			_, diagnostics := r.Compiler().CompileMOO([]string{`return spellcheck("house");`})
+			if (len(diagnostics) == 0) != want {
+				t.Fatalf("spellcheck compilation diagnostics = %v, want available %v", diagnostics, want)
+			}
+			if !want {
+				if err := ctx.Session.CallByIDWithExecution(slot, ctx, []types.Value{types.NewStr("house")}).Error; err != types.E_VERBNF {
+					t.Fatalf("call to vacant spellcheck slot = %v, want E_VERBNF", err)
+				}
+			}
+			next := slot + 1
 			if got := r.NameByID(next); got != "set_thread_mode" {
 				t.Fatalf("builtin after spellcheck = %q", got)
 			}

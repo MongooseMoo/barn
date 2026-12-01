@@ -14,6 +14,7 @@ func TestDescriptorDispatchAdmissionParity(t *testing.T) {
 	for i := range descriptors {
 		descriptors[i].Implementation = descriptorStub
 		descriptors[i].Effect = Transactional
+		descriptors[i].unavailable = false
 	}
 	r, err := NewRegistryFromDescriptors(config.DefaultCapabilities(), descriptors)
 	if err != nil {

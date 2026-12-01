@@ -234,14 +234,21 @@ func NewRegistryFromDescriptors(capabilities config.Capabilities, descriptors []
 		return nil, fmt.Errorf("builtin ID layout has %d entries; limit is 65536", len(descriptors))
 	}
 	r := &Registry{funcs: make(map[string]BuiltinFunc), nameToID: make(map[string]int)}
+	var reserved map[string]int
 	for _, d := range descriptors {
 		if !d.unavailable && capabilities&d.Capability == d.Capability {
 			r.install(d)
 		} else {
+			if d.unavailable && capabilities&d.Capability == d.Capability {
+				if reserved == nil {
+					reserved = make(map[string]int)
+				}
+				reserved[d.Name] = len(r.entries)
+			}
 			r.entries = append(r.entries, nil)
 		}
 	}
-	r.sourceCompiler = compiler.New(r.nameToID)
+	r.sourceCompiler = compiler.NewWithReservedBuiltinIDs(r.nameToID, reserved)
 	return r, nil
 }
 
