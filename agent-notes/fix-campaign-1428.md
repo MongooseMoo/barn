@@ -2,7 +2,7 @@
 - [x] Confirm reported relationships in current loading path | Evidence: bounded builder tests reproduced all three findings and a second repair still reconstructed cycles
 - [x] Repair confirmed inconsistencies and verify bounded graph invariants | Evidence: 20 focused repeats and ten race-enabled repeats in `db/format`
 - [x] Draft the checked change for publication | Evidence: `G:/barn-sol-campaign/evidence/issue-1428/pr-body.md`
-- [ ] Verify the published head matches the local commit
+- [x] Verify the published head matches the local commit | Evidence: #1608 GitHub head matches the checked branch
 - [ ] Verify hosted checks and integration
 
 # Issue 1428
@@ -23,6 +23,10 @@ Filter sentinels out of list membership and retain `ObjNothing` for scalar locat
 
 Both inspected Toast source profiles reject detected hierarchy cycles. Barn's managed historical fixture checks cycle diagnostic text, and its Go fixture checks exact ordering. Local verification used only in-memory builders and lookup modes. It covers surviving link order, scalar sentinel retention, both existing and reverse-only cycles, duplicate claims, and a repair that makes no further changes when repeated.
 
+Hosted unit job 142700971579 found a valid continuation regression. The location detector reports both actual cycle members and objects whose location chain leads to one. The initial patch treated both alike and pruned reciprocal contents for the moving object. That changed which hooks ran after restore. The cycle cut must distinguish loop members from other objects and preserve the latter's reciprocal location links. The same CI job showed two new legacy parent-sentinel messages and two obsolete reverse-repair messages; preserve useful diagnostic order and omit those obsolete messages.
+
+The revised location walk distinguishes cycle members from paths that enter them and retains reciprocal links for nonmembers. The known good checkpoint test `TestBarnMoveHookMiddleFrameCheckpointsAsToastContinuation` passed all hook stages five times (`ok .../engine 4.318s`). Focused in-memory checks, including the surviving incoming location and legacy cycle-path diagnostics, passed ten race-enabled repeats (`ok .../db/format 2.506s`). Parent sentinel normalization remains quiet. The exact Broken3 log check now omits two messages for reverse links that are no longer reapplied. Remaining semantic and diagnostic checks are unchanged.
+
 ## Next step
 
-Publish the checked patch and verify hosted CI, including the existing repair fixtures and conformance starting from healthy data.
+[PR #1608](https://github.com/MongooseMoo/barn/pull/1608) is published. Verify hosted CI run 46664003366, including the existing repair fixtures and conformance starting from healthy data.

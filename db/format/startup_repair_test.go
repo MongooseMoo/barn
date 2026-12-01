@@ -66,8 +66,9 @@ func TestStartupRepairLeavesHierarchyAcyclic(t *testing.T) {
 			objects := database.Objects
 			objects[0].SetChildren([]types.ObjID{1, 2})
 			objects[1].SetChildren([]types.ObjID{0})
-			objects[0].SetContents([]types.ObjID{1})
+			objects[0].SetContents([]types.ObjID{1, 2})
 			objects[1].SetContents([]types.ObjID{0})
+			objects[2].SetLocation(0)
 			if !reverseOnly {
 				objects[0].SetParents([]types.ObjID{1})
 				objects[1].SetParents([]types.ObjID{0})
@@ -79,9 +80,12 @@ func TestStartupRepairLeavesHierarchyAcyclic(t *testing.T) {
 
 			for _, id := range []types.ObjID{0, 1} {
 				obj := objects[id]
-				if len(obj.Parents()) != 0 || obj.Location() != types.ObjNothing || len(obj.Contents()) != 0 {
-					t.Errorf("#%d kept a cycle link: parents=%v location=%d contents=%v", id, obj.Parents(), obj.Location(), obj.Contents())
+				if len(obj.Parents()) != 0 || obj.Location() != types.ObjNothing {
+					t.Errorf("#%d kept a cycle link: parents=%v location=%d", id, obj.Parents(), obj.Location())
 				}
+			}
+			if !slices.Equal(objects[0].Contents(), []types.ObjID{2}) || len(objects[1].Contents()) != 0 || objects[2].Location() != 0 {
+				t.Errorf("contents #0=%v #1=%v, #2 location=%d, want [2] [] 0", objects[0].Contents(), objects[1].Contents(), objects[2].Location())
 			}
 			if !slices.Equal(objects[0].Children(), []types.ObjID{2}) || len(objects[1].Children()) != 0 || !slices.Equal(objects[2].Parents(), []types.ObjID{0}) {
 				t.Errorf("children #0=%v #1=%v, #2 parents=%v, want [2] [] [0]", objects[0].Children(), objects[1].Children(), objects[2].Parents())
@@ -349,10 +353,8 @@ func TestLoadDatabaseRepairLogOrder(t *testing.T) {
 			"Cycle in location chain of #2",
 			"Cycle in parent chain of #3",
 			"Cycle in location chain of #3",
-			"#1 not in it's child's (#0) parents",
 			"#1 not in it's child's (#2) parents",
 			"#1 not in it's child's (#3) parents",
-			"#2 not in it's content's (#3) location",
 		},
 		"Broken4.db": {
 			"#0 not in it's location's (#2) contents",

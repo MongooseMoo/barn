@@ -289,7 +289,10 @@ func (database *Database) filterInvalidParents(positions *objectPositions, obj *
 			kept++
 			continue
 		}
-		database.recordStartupRepair(formatTwoObjRepair(obj.ID(), ".parent = #", parentID, " <invalid> ... removed"))
+		// Legacy files can encode no parent as #-1, including in a list.
+		if parentID != types.ObjNothing {
+			database.recordStartupRepair(formatTwoObjRepair(obj.ID(), ".parent = #", parentID, " <invalid> ... removed"))
+		}
 	}
 	if kept != len(parents) {
 		obj.SetParents(parents[:kept])
@@ -381,7 +384,7 @@ func (database *Database) repairInvalidObjectReferences(positions *objectPositio
 
 func (database *Database) repairCycles(positions *objectPositions) {
 	parentCycles := parentCycleMembers(positions)
-	locationCycles := locationCycleMembers(positions)
+	locationCycles := locationCyclePaths(positions)
 	if parentCycles == nil && locationCycles == nil {
 		return
 	}
@@ -389,6 +392,17 @@ func (database *Database) repairCycles(positions *objectPositions) {
 	type edge struct{ owner, member types.ObjID }
 	removedChildren := make(map[edge]struct{})
 	removedContents := make(map[edge]struct{})
+	// A valid reciprocal link leading into a cycle becomes safe once the
+	// cycle itself is cut. Keep it, including across checkpoint restart.
+	if locationCycles != nil {
+		for _, obj := range positions.objs {
+			for _, id := range obj.Contents() {
+				if pos, ok := positions.get(id); ok && locationCycles[pos] == locationReachesCycle && positions.objs[pos].Location() == obj.ID() {
+					locationCycles[pos] = locationKeepReciprocal
+				}
+			}
+		}
+	}
 	for i, obj := range positions.objs {
 		if parentCycles != nil && parentCycles[i] {
 			database.recordStartupRepair(formatOneObjRepair("Cycle in parent chain of #", obj.ID()))
@@ -397,10 +411,12 @@ func (database *Database) repairCycles(positions *objectPositions) {
 			}
 			obj.SetParents(nil)
 		}
-		if locationCycles != nil && locationCycles[i] {
+		if locationCycles != nil && locationCycles[i] >= locationReachesCycle {
 			database.recordStartupRepair(formatOneObjRepair("Cycle in location chain of #", obj.ID()))
-			removedContents[edge{obj.Location(), obj.ID()}] = struct{}{}
-			obj.SetLocation(types.ObjNothing)
+			if locationCycles[i] != locationKeepReciprocal {
+				removedContents[edge{obj.Location(), obj.ID()}] = struct{}{}
+				obj.SetLocation(types.ObjNothing)
+			}
 		}
 	}
 	for _, obj := range positions.objs {
@@ -507,65 +523,71 @@ func parentCycleMembers(positions *objectPositions) []bool {
 	return onCycle
 }
 
-// locationCycleMembers reports, for each object in positions, whether following
-// its location chain revisits an object, so the chain from it reaches a
-// cycle whether or not the object itself is on it. A location chain ends at
-// #-1 or at an ID with no object. Each object has one location, so one walk
-// per unresolved chain settles every object on it.
-func locationCycleMembers(positions *objectPositions) []bool {
+const (
+	locationUnknown uint8 = iota
+	locationOnPath
+	locationAcyclic
+	locationReachesCycle
+	locationCycleMember
+	locationKeepReciprocal
+)
+
+// locationCyclePaths distinguishes cycle members from objects whose location
+// chain reaches a cycle. Each object has one location, so one walk per
+// unresolved chain settles every object on it.
+func locationCyclePaths(positions *objectPositions) []uint8 {
 	objs := positions.objs
 	n := len(objs)
 	if n == 0 {
 		return nil
 	}
-	const (
-		unknown uint8 = iota
-		onPath
-		acyclic
-		cyclic
-	)
 	state := make([]uint8, n)
 	var path []int
 	anyCycle := false
 	for start, obj := range objs {
-		if state[start] != unknown {
+		if state[start] != locationUnknown {
 			continue
 		}
 		loc := obj.Location()
 		if loc == types.ObjNothing {
-			state[start] = acyclic
+			state[start] = locationAcyclic
 			continue
 		}
 		nextPos, ok := positions.get(loc)
 		if !ok {
-			state[start] = acyclic
+			state[start] = locationAcyclic
 			continue
 		}
 		switch state[nextPos] {
-		case acyclic:
-			state[start] = acyclic
+		case locationAcyclic:
+			state[start] = locationAcyclic
 			continue
-		case cyclic:
-			state[start] = cyclic
+		case locationCycleMember, locationReachesCycle:
+			state[start] = locationReachesCycle
 			anyCycle = true
 			continue
 		}
 
 		path = path[:0]
-		state[start] = onPath
+		state[start] = locationOnPath
 		path = append(path, start)
-		reachesCycle := false
+		settled := locationAcyclic
+		cycleStart := -1
 		pos := nextPos
 	walk:
 		for {
 			switch state[pos] {
-			case acyclic:
+			case locationAcyclic:
 				break walk
-			case cyclic, onPath:
-				reachesCycle = true
+			case locationCycleMember, locationReachesCycle:
+				settled = locationReachesCycle
+				break walk
+			case locationOnPath:
+				settled = locationReachesCycle
+				cycleStart = pos
 				break walk
 			}
-			state[pos] = onPath
+			state[pos] = locationOnPath
 			path = append(path, pos)
 			nextLoc := objs[pos].Location()
 			if nextLoc == types.ObjNothing {
@@ -577,12 +599,13 @@ func locationCycleMembers(positions *objectPositions) []bool {
 				break
 			}
 		}
-		settled := acyclic
-		if reachesCycle {
-			settled = cyclic
+		if settled == locationReachesCycle {
 			anyCycle = true
 		}
 		for _, p := range path {
+			if p == cycleStart {
+				settled = locationCycleMember
+			}
 			state[p] = settled
 		}
 	}
@@ -590,11 +613,7 @@ func locationCycleMembers(positions *objectPositions) []bool {
 	if !anyCycle {
 		return nil
 	}
-	reaches := make([]bool, n)
-	for i, s := range state {
-		reaches[i] = s == cyclic
-	}
-	return reaches
+	return state
 }
 
 // smallRelationScan is the list length up to which relationIndex scans a
