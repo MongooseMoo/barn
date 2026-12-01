@@ -14,7 +14,9 @@ The parser parses elseif arms in one source nesting level but stores a right-lin
 
 ## Next step
 
-Publish, verify PR checks and follow the queue through merge and issue closure.
+[PR #1560](https://github.com/MongooseMoo/barn/pull/1560) is published. Verify PR checks and follow the queue through merge and issue closure.
+
+The first build found two tests coupled to the prior IR representation. The depth test expected flat elseif to fail above the nesting limit. The database census compared exact shape after canonical formatting, which deliberately folds a sole nested else/if, and reported 19 differences. The repaired census retains canonical format/reparse and idempotence across every row, compares the common lowering, and also verifies exact IR round trips in source-aware mode. The checked-in census expectations are unchanged. The focused parser run passed.
 
 ## Decisions and why
 
