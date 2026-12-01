@@ -21,6 +21,10 @@ The pinned Toast dispatcher invokes the same builtin whether selected by name or
 
 Mark the existing descriptor for synchronization. That uses the same dispatch path as direct stack introspection and handles nested dynamic dispatch without adding a second lookup.
 
+## Surprises
+
+The native catalog contract test intentionally hashes policy flags. The original PR's unit job failed there with the new digest, caused by the single intended LineSync flag change. Updated the expected digest and its documented policy history. The contract and authored VM regression passed three focused repeats (`builtins 0.195s`, `vm 0.092s`).
+
 ## Next step
 
-The authored test installs the root task activation before using the production VM verb entry point. The post-fix run was `ok github.com/MongooseMoo/barn/vm 0.373s`. Publish the independent PR and monitor exact-head CI. The recent CI, Elle and Jepsen PR jobs ran on `ubuntu-latest`; Toast's checkpoint comparison remains routed to the separate workstation pool.
+The authored test installs the root task activation before using the production VM verb entry point. The post-fix run was `ok github.com/MongooseMoo/barn/vm 0.373s`. Monitor exact-head CI on [PR #1578](https://github.com/MongooseMoo/barn/pull/1578). The recent CI, Elle and Jepsen PR jobs ran on `ubuntu-latest`; Toast's checkpoint comparison remains routed to the separate workstation pool.

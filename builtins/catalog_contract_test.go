@@ -30,7 +30,9 @@ func TestNativeCatalogPreservesHistoricalContract(t *testing.T) {
 	// authority and connection checks, so a denied read stays retryable.
 	// verb_cache_stats and log_cache_stats became ImplementationOwned so they
 	// preserve wizard checks before crossing the irreversible-effect boundary.
-	const expected = "ac2e6e698d908103c7270672fdf59acc901c152acac8d3d321c3520bc353e144"
+	// call_function gained LineSync so dynamically called stack readers see
+	// the same source lines as direct builtin calls.
+	const expected = "eed08c3df01277e1c87574a2b2112492f5478d897a6b1eaf00f434b48fbcbb60"
 	type contract struct {
 		Name       string
 		Signature  *Signature
