@@ -21,8 +21,8 @@ the database and matching sidecar before publication. Move the existing
 fuzzer's persistence capture into production so the dump also preserves
 queued and suspended task state and anonymous objects reachable from it.
 Compare connection records with the existing persisted-state comparison.
-Reject output paths that alias any source database, identity-sidecar, or
-publication-journal path. A different basename can still overwrite input
+Reject output paths that alias any source database, identity-sidecar,
+publication-journal, or lock-sidecar path. A different basename can still overwrite input
 if the output publisher appends a companion suffix or the target is a link.
 
 #1429 will change lock acquisition inside `beginCheckpoint`. The dump uses
@@ -52,5 +52,7 @@ journal.
 
 ## Next step
 
-Send the local branch and draft to the campaign publisher, then verify CI
-and the checkpoint durability evidence.
+PR #1593 is published. Publish the lock-sidecar alias revision and verify
+CI and the checkpoint durability evidence. The publication and locking
+branches merged cleanly in a local merge-tree check. Use #1429's named
+lock suffix when both changes are on the default branch.

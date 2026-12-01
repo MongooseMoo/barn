@@ -226,7 +226,7 @@ func TestDumpDatabaseRejectsSourceAlias(t *testing.T) {
 	if err := os.Link(source, alias); err != nil {
 		t.Fatal(err)
 	}
-	targets := []string{source, alias, source + ".waifids", source + ".publication"}
+	targets := []string{source, alias, source + ".waifids", source + ".publication", source + ".lock"}
 	for _, target := range targets {
 		if err := DumpDatabase(source, target); err == nil || !strings.Contains(err.Error(), "aliases source member") {
 			t.Errorf("DumpDatabase allowed source alias %s", target)
@@ -238,7 +238,7 @@ func TestDumpDatabaseRejectsSourceAlias(t *testing.T) {
 }
 
 func TestDumpDatabaseRejectsCompanionOutputAlias(t *testing.T) {
-	for _, suffix := range []string{".waifids", ".publication"} {
+	for _, suffix := range []string{".waifids", ".publication", ".lock"} {
 		t.Run(suffix, func(t *testing.T) {
 			target := filepath.Join(t.TempDir(), "target.db")
 			source := target + suffix

@@ -36,7 +36,9 @@ func checkDumpPaths(source, target string) error {
 			return nil, err
 		}
 		path = filepath.Join(dir, filepath.Base(path))
-		return []string{path, path + waifIdentitySidecarSuffix, path + checkpointJournalSuffix}, nil
+		// Reserve the checkpoint locking sibling as well so a dump cannot
+		// replace a file used for cross-process locking.
+		return []string{path, path + waifIdentitySidecarSuffix, path + checkpointJournalSuffix, path + ".lock"}, nil
 	}
 	input, err := members(source)
 	if err != nil {
