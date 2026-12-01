@@ -1,11 +1,108 @@
 package command
 
 import (
+	"bytes"
+	"os"
+	"path/filepath"
 	"testing"
 
+	dbformat "github.com/MongooseMoo/barn/db/format"
 	dbstore "github.com/MongooseMoo/barn/db/store"
+	"github.com/MongooseMoo/barn/preposition"
 	"github.com/MongooseMoo/barn/types"
 )
+
+func TestFindVerbMatchesStoredCanonicalPrepositions(t *testing.T) {
+	const (
+		player types.ObjID = iota
+		room
+		ball
+		box
+		table
+	)
+	store := dbstore.NewStore()
+	addCommandTestObject(t, store, player, "player", room, nil)
+	addCommandTestObject(t, store, room, "room", types.ObjNothing, []types.ObjID{player, ball, box, table})
+	addCommandTestObject(t, store, ball, "ball", room, nil)
+	addCommandTestObject(t, store, box, "box", room, nil)
+	addCommandTestObject(t, store, table, "table", room, nil)
+	addDispatchTestVerb(t, store, player, "put", dbstore.VerbArgs{This: "any", Prep: "in", That: "any"}, "return 1;")
+	addDispatchTestVerb(t, store, player, "put", dbstore.VerbArgs{This: "any", Prep: "on", That: "any"}, "return 2;")
+	addDispatchTestVerb(t, store, player, "put", dbstore.VerbArgs{This: "any", Prep: "none", That: "none"}, "return 3;")
+
+	var buffer bytes.Buffer
+	if err := dbformat.NewWriter(&buffer, store.Snapshot()).WriteDatabase(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "prepositions.db")
+	if err := os.WriteFile(path, buffer.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	database, err := dbformat.LoadDatabaseReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := database.NewStoreFromDatabase()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct{ input, stored string }{
+		{"put ball in box", "in/inside/into"},
+		{"put ball inside box", "in/inside/into"},
+		{"put ball on table", "on top of/on/onto/upon"},
+		{"put ball on top of table", "on top of/on/onto/upon"},
+		{"put ball", "none"},
+		{"put ball with box", ""},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			cmd := ParsePlayerCommand(loaded, player, room, tc.input)
+			if cmd.Dobj != ball {
+				t.Fatalf("resolved direct object = %d; want ball %d", cmd.Dobj, ball)
+			}
+			match := FindVerb(loaded, player, room, cmd)
+			if tc.stored == "" {
+				if match != nil {
+					t.Errorf("matched %q; want no verb for this preposition", match.Verb.ArgSpec.Prep)
+				}
+				return
+			}
+			if match == nil {
+				t.Fatalf("no match; want stored preposition %q", tc.stored)
+			}
+			if got := match.Verb.ArgSpec.Prep; got != tc.stored {
+				t.Errorf("matched %q; want stored preposition %q", got, tc.stored)
+			}
+		})
+	}
+}
+
+func TestStoredPrepositionMatchingRetainsLegacyCases(t *testing.T) {
+	for _, want := range preposition.All() {
+		canonical, _ := want.Canonical()
+		if !prepMatches(canonical, want) || prepMatches(canonical, preposition.None) {
+			t.Errorf("canonical %q must match %v and reject the no-preposition case", canonical, want)
+		}
+	}
+	for _, tc := range []struct {
+		stored string
+		cmd    preposition.Spec
+		want   bool
+	}{
+		{"", preposition.On, true},
+		{"unknown legacy value", preposition.In, true},
+		{"ANY", preposition.None, true},
+		{"any", preposition.From, true},
+		{"none", preposition.None, true},
+		{"none", preposition.In, false},
+		{"InTo", preposition.In, true},
+		{"InTo", preposition.On, false},
+	} {
+		if got := prepMatches(tc.stored, tc.cmd); got != tc.want {
+			t.Errorf("prepMatches(%q, %v) = %v; want %v", tc.stored, tc.cmd, got, tc.want)
+		}
+	}
+}
 
 func addDispatchTestVerb(t *testing.T, store *dbstore.Store, objID types.ObjID, names string, args dbstore.VerbArgs, code string) {
 	t.Helper()
