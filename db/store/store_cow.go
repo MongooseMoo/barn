@@ -208,13 +208,12 @@ func (s *Store) ownImage(id types.ObjID, w *objectWrites, ts uint64, shareUnchan
 	}
 	w.old = live
 	if shareUnchanged {
-		// Add detached loader inputs. These writes replace scalar fields or
-		// property slots only; every other non-verb facet remains immutable.
+		// Ingestion detached caller inputs. These writes replace scalar fields
+		// or property slots only, so the other published facets stay shared.
 		img := *live
 		if len(w.props) > 0 {
 			img.properties = live.properties.clone()
 		}
-		img.verbList = sharedVerbList(live.verbList)
 		w.img = &img
 		return
 	}
