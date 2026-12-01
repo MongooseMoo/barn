@@ -24,6 +24,7 @@ type programmingMode struct {
 type Connection struct {
 	ID             int64
 	transport      Transport
+	localAddr      string // accepted socket endpoint, set before publication
 	player         types.ObjID
 	disconnectHook *string // nil: client close; empty: notification already handled
 	outputBuffer   []task.PendingNotification
@@ -234,6 +235,9 @@ func (c *Connection) RemoteAddr() string {
 	}
 	return proxied
 }
+
+// LocalAddr returns the local endpoint recorded when the connection was accepted.
+func (c *Connection) LocalAddr() string { return c.localAddr }
 
 // RewriteProxyName applies a trusted proxy's PROXY line (Toast
 // rewrite_connection_name): the announced client IP becomes the connection's

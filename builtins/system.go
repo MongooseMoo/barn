@@ -718,6 +718,10 @@ func builtinVerbCacheStats(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_PERM)
 	}
 
+	if !beginIrreversible(ctx, "verb_cache_stats") {
+		return abortedAttempt()
+	}
+	ctx.IrreversibleSideEffect = true
 	stats := store.ConsumeVerbCacheStats()
 	statsVals := make([]types.Value, len(stats))
 	for i, v := range stats {
@@ -806,6 +810,10 @@ func builtinLogCacheStats(ctx *Execution, args []types.Value) types.Result {
 	if !ctx.IsWizard {
 		return types.Err(types.E_PERM)
 	}
+	if !beginIrreversible(ctx, "log_cache_stats") {
+		return abortedAttempt()
+	}
+	ctx.IrreversibleSideEffect = true
 	ctx.Store.LogVerbCacheStats(ctx.Logger())
 	return types.Ok(types.NewInt(0))
 }
@@ -965,7 +973,7 @@ func systemDescriptors() []Descriptor {
 		function("usage", builtinUsage, 0, 0),
 		function("malloc_stats", builtinMallocStats, 0, 0).plainArityError().withCapability(config.AllocatorStats),
 		function("memory_usage", builtinMemoryUsage, 0, 0),
-		function("log_cache_stats", builtinLogCacheStats, 0, 0),
+		function("log_cache_stats", builtinLogCacheStats, 0, 0).withEffect(ImplementationOwned),
 		function("exec", builtinExec, 1, 3, 4, 2, 4).withEffect(ImplementationOwned),
 		function("server_log", builtinServerLog, 1, 2, 2, -1).withEffect(Irreversible),
 		function("server_version", builtinServerVersion, 0, 1, -1),
@@ -973,7 +981,7 @@ func systemDescriptors() []Descriptor {
 		function("ftime", builtinFtime, 0, 1, 0),
 		function("ctime", builtinCtime, 0, 1, 0),
 		function("load_server_options", builtinLoadServerOptions, 0, 0),
-		function("verb_cache_stats", builtinVerbCacheStats, 0, 0),
+		function("verb_cache_stats", builtinVerbCacheStats, 0, 0).withEffect(ImplementationOwned),
 		function("reset_max_object", builtinResetMaxObject, 0, 0).withEffect(Irreversible),
 	}
 }

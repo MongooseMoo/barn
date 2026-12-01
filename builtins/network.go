@@ -81,6 +81,7 @@ type Connection interface {
 	Buffer(message string)
 	Flush() error
 	RemoteAddr() string
+	LocalAddr() string
 	GetOutputPrefix() string
 	GetOutputSuffix() string
 	BufferedOutputLength() int
@@ -1398,7 +1399,7 @@ func builtinConnectionInfo(ctx *Execution, args []types.Value) types.Result {
 	destPort := int64(0)
 	_, _ = fmt.Sscanf(portText, "%d", &destPort)
 	sourcePort, listenerPortSet := conn.ListenerPort()
-	sourceHost := "127.0.0.1"
+	sourceHost, _ := parseRemoteAddress(conn.LocalAddr())
 	if !listenerPortSet {
 		sourcePort = int64(cm.GetListenPort())
 	}

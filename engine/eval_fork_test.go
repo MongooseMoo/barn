@@ -40,6 +40,7 @@ func (c *evalCommandStubConn) SendNotification(note task.PendingNotification) er
 func (c *evalCommandStubConn) Buffer(message string)     {}
 func (c *evalCommandStubConn) Flush() error              { return nil }
 func (c *evalCommandStubConn) RemoteAddr() string        { return "" }
+func (c *evalCommandStubConn) LocalAddr() string         { return "" }
 func (c *evalCommandStubConn) GetOutputPrefix() string   { return "" }
 func (c *evalCommandStubConn) GetOutputSuffix() string   { return "" }
 func (c *evalCommandStubConn) BufferedOutputLength() int { return 0 }
