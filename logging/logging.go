@@ -82,7 +82,11 @@ func Setup(opts Options) (func(), error) {
 	log.SetFlags(0)
 
 	return func() {
+		// Detach the bridge before restoring a slog default that may itself
+		// write through the standard logger.
+		log.SetOutput(stdlogWriter)
 		slog.SetDefault(previousSlog)
+		// SetDefault may have replaced the caller's writer again.
 		log.SetOutput(stdlogWriter)
 		log.SetFlags(stdlogFlags)
 		closeFile()
