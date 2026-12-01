@@ -45,8 +45,8 @@ type Options struct {
 }
 
 // Setup installs the dual-sink logger as slog's default and routes the stdlib
-// log package through it. The returned function closes the JSON file and must
-// be called before the process exits.
+// log package through it. The returned function restores the previous loggers
+// and closes the JSON file. It must be called before the process exits.
 func Setup(opts Options) (func(), error) {
 	level, err := ParseLevel(opts.LevelStr)
 	if err != nil {
@@ -71,15 +71,18 @@ func Setup(opts Options) (func(), error) {
 		closeFile = func() { file.Close() }
 	}
 
+	// SetDefault can change the standard logger's writer and flags.
+	previousSlog := slog.Default()
+	stdlogWriter, stdlogFlags := log.Writer(), log.Flags()
 	slog.SetDefault(slog.New(&multiHandler{handlers: handlers}))
 
 	// Anything still writing through the stdlib log package (Barn code not yet
 	// migrated, or a dependency) lands in both sinks rather than vanishing.
-	stdlogWriter, stdlogFlags := log.Writer(), log.Flags()
 	log.SetOutput(StdlogWriter{})
 	log.SetFlags(0)
 
 	return func() {
+		slog.SetDefault(previousSlog)
 		log.SetOutput(stdlogWriter)
 		log.SetFlags(stdlogFlags)
 		closeFile()
