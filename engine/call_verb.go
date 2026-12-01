@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"context"
 	"fmt"
 	"log/slog"
 	"runtime/debug"
@@ -382,13 +381,17 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 	// execution or a sweep keep the owner's arrangement.
 	gate := sliceGate{holds: &s.gateHolds, key: gateHolderKey{This: objID, Verb: verbName}}
 	defer gate.drop()
+	boundaryCanceled := false
 	if ownsScope {
 		ctx.BeforeIrreversibleEffect = func(builtin string) bool {
 			if gate.held() {
 				return false
 			}
-			// With a background context the wait cannot fail.
-			gateWait, _ := gate.acquire(context.Background(), s.store, fmt.Sprintf("#%d:%s", ctx.ThisObj, ctx.Verb), builtin, gateTicksFromVM)
+			gateWait, err := gate.acquire(s.ctx, s.store, fmt.Sprintf("#%d:%s", ctx.ThisObj, ctx.Verb), builtin, gateTicksFromVM)
+			if err != nil {
+				boundaryCanceled = true
+				return true
+			}
 			scope.Waited(gateWait)
 			ctx.StoreTxn.NoteCommitGateWait(gateWait)
 			ctx.StoreTxn.NoteBoundary(builtin)
@@ -471,6 +474,12 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 
 	// Handle fork yields: create child tasks and resume parent
 	result = s.drainForks(&t.State, bcVM, result)
+	if boundaryCanceled {
+		s.discardCreatedForks(t)
+		builtins.DiscardPendingEffects(s.session.NewExecution(ctx, &t.State))
+		vm.ReleaseVM(bcVM)
+		return types.Err(types.E_INTRPT)
+	}
 	if hasOwnRow {
 		ctx.StoreTxn.StageTaskRow(t.ID, ownEndRow(t, ownRow, result))
 	}
