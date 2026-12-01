@@ -5,8 +5,8 @@ import "testing"
 func TestListSliceKeepsCleanProofWithoutResolvingColdSource(t *testing.T) {
 	base := NewList([]Value{NewInt(1), NewInt(2)})
 	selected := base.Slice(1, 1)
-	if base.sliceList().cachedFinalizableState() != finalizableUnknown || selected.MayHoldFinalizable() {
-		t.Fatal("slicing a cold list resolved its full source or tainted a scalar result")
+	if base.sliceList().cachedFinalizableState() != finalizableUnknown || selected.sliceList().cachedFinalizableState() != finalizableNone {
+		t.Fatal("slicing a cold list should resolve only the selected elements")
 	}
 	if base.MayHoldFinalizable() {
 		t.Fatal("source unexpectedly holds a finalizable value")

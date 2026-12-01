@@ -26,4 +26,4 @@ Ten race-enabled repetitions passed the value, overlap, alias, byte quota and me
 
 ## Next step
 
-Publish through the campaign and follow exact-head CI.
+Hosted build/unit checks found TestMayHoldFinalizableDerivedFromUnscannedSource. The copied slice must carry an immediate clean proof even when the source metadata is cold. Resolve the copied slice in that case, keeping a short slice from scanning the entire source. Re-run the old check plus the new focused test, then publish the repair and follow exact-head CI.

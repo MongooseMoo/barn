@@ -229,9 +229,13 @@ func (s *sliceList) slice(start, end int) *sliceList {
 	newElems := make([]Value, end-start+1)
 	copy(newElems, s.elements[start-1:end])
 	out := newSliceList(newElems)
-	// Reuse an existing clean proof without walking the entire source to
-	// serve a small slice from a list whose metadata is still cold.
-	out.finalizableInitial = finalizableAfterRemove(s.cachedFinalizableState())
+	// A derived slice from a cold list needs a resolved proof. Scan only
+	// the selected elements, since the source can be much larger.
+	state := s.cachedFinalizableState()
+	out.finalizableInitial = finalizableAfterRemove(state)
+	if state == finalizableUnknown {
+		out.finalizableState()
+	}
 	return out
 }
 
