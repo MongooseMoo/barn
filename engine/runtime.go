@@ -172,6 +172,12 @@ func newRuntimeWithRegistry(store *dbstore.Store, options config.Options, worker
 				ctx.LiveStoreMutated = true
 				next.MarkLiveMutated()
 			}
+			if publishedWrites {
+				if execution.Task != nil {
+					execution.Task.CreatedForks = nil
+				}
+				builtins.FlushPendingEffects(execution)
+			}
 			return nil
 		}
 		if err := renewTransaction(); err != nil {

@@ -1403,8 +1403,8 @@ func (g *sliceGate) acquire(ctx context.Context, store *dbstore.Store, cause, bu
 // binds ctx's transaction to the hold, validates every read so far, publishes
 // the writes so far and moves ctx onto a fresh transaction under the hold
 // (StoreTxn.CommitAndRenewCarryingReads). On failure ctx keeps its
-// transaction. The forks and effects a publication made durable are flushed,
-// as at a suspend-time commit, so a later discard cannot touch them.
+// transaction. A write publication hands off created forks. Even a read-only
+// success releases earlier effects before the irreversible operation proceeds.
 func (s *Runtime) renewUnderGate(ctx *task.Context, st *task.State, gate *sliceGate) (publishedWrites bool, errCode types.ErrorCode) {
 	gate.bind(ctx.StoreTxn)
 	next, publishedWrites, errCode := ctx.StoreTxn.CommitAndRenewCarryingReads()
@@ -1414,8 +1414,8 @@ func (s *Runtime) renewUnderGate(ctx *task.Context, st *task.State, gate *sliceG
 	ctx.StoreTxn = next
 	if publishedWrites {
 		st.CreatedForks = nil
-		builtins.FlushPendingEffects(s.session.NewExecution(ctx, st))
 	}
+	builtins.FlushPendingEffects(s.session.NewExecution(ctx, st))
 	return publishedWrites, types.E_NONE
 }
 
