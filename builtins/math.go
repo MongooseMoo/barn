@@ -548,12 +548,28 @@ func builtinRelativeHeading(ctx *Execution, args []types.Value) types.Result {
 	dx := bx - ax
 	dy := by - ay
 	dz := bz - az
+	headingX, headingY := dx, dy
+	if math.IsInf(dx, 0) || math.IsInf(dy, 0) || math.IsInf(dz, 0) {
+		// Halve both points before subtraction so finite coordinates give finite deltas.
+		dx = bx*0.5 - ax*0.5
+		dy = by*0.5 - ay*0.5
+		dz = bz*0.5 - az*0.5
+		if math.IsInf(headingX, 0) || math.IsInf(headingY, 0) {
+			headingX, headingY = dx, dy
+		}
+	}
 
-	xy := math.Atan2(dy, dx) * 57.2957795130823
+	xy := math.Atan2(headingY, headingX) * 57.2957795130823
 	if xy < 0.0 {
 		xy += 360.0
 	}
-	z := math.Atan2(dz, math.Sqrt((dx*dx)+(dy*dy))) * 57.2957795130823
+	horizontal := math.Hypot(dx, dy)
+	if math.IsInf(horizontal, 0) {
+		// The horizontal norm can overflow even when both deltas are finite.
+		horizontal = math.Hypot(dx*0.5, dy*0.5)
+		dz *= 0.5
+	}
+	z := math.Atan2(dz, horizontal) * 57.2957795130823
 
 	return types.Ok(types.NewList([]types.Value{
 		types.NewInt(int64(xy)),

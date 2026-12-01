@@ -1,6 +1,7 @@
 package builtins
 
 import (
+	"math"
 	"strings"
 	"testing"
 
@@ -37,6 +38,36 @@ func TestDivergenceNumericAndUtilityEdges(t *testing.T) {
 			}
 			if !result.IsNormal() || !result.Val.Equal(test.want) {
 				t.Fatalf("result = flow %v error %v value %v, want %v", result.Flow, result.Error, result.Val, test.want)
+			}
+		})
+	}
+}
+
+func TestRelativeHeadingLargeCoordinates(t *testing.T) {
+	point := func(x, y, z float64) types.Value {
+		return types.NewList([]types.Value{types.NewFloat(x), types.NewFloat(y), types.NewFloat(z)})
+	}
+	origin := point(0, 0, 0)
+	const max = math.MaxFloat64
+	ctx := newTestExecution()
+
+	tests := []struct {
+		name       string
+		start, end types.Value
+		xy, z      int64
+	}{
+		{name: "squared delta", start: origin, end: point(1e155, 0, 2e155), xy: 0, z: 63},
+		{name: "horizontal norm", start: origin, end: point(max, max, max), xy: 44, z: 35},
+		{name: "horizontal and vertical subtraction", start: point(-max, -max, max), end: point(max, max, -max), xy: 44, z: -35},
+		{name: "vertical subtraction", start: point(0, 0, -max), end: point(max, 0, max), xy: 0, z: 63},
+		{name: "tiny horizontal direction", start: point(0, 0, -max), end: point(0, -math.SmallestNonzeroFloat64, max), xy: 270, z: 89},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := admitTestBuiltin("relative_heading", ctx, []types.Value{test.start, test.end})
+			want := types.NewList([]types.Value{types.NewInt(test.xy), types.NewInt(test.z)})
+			if !got.IsNormal() || !got.Val.Equal(want) {
+				t.Fatalf("relative_heading() = %+v, want %v", got, want)
 			}
 		})
 	}
