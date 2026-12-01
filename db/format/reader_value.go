@@ -197,7 +197,7 @@ func (database *Database) readNestedValueAfterType(r *bufio.Reader, typeCode, de
 		if marker == 'r' {
 			// Reference to previously saved WAIF.
 			// Read the "." terminator line.
-			if _, err := r.ReadString('\n'); err != nil {
+			if err := readWAIFTerminator(r); err != nil {
 				return types.None, err
 			}
 			// Parse index from marker line: "r {index}"
@@ -211,6 +211,18 @@ func (database *Database) readNestedValueAfterType(r *bufio.Reader, typeCode, de
 			return database.savedWaifs[refIdx].waif, nil
 
 		} else if marker == 'c' {
+			indexText, ok := strings.CutPrefix(line, "c ")
+			if !ok {
+				return types.None, fmt.Errorf("invalid WAIF creation marker")
+			}
+			wIdx := len(database.savedWaifs)
+			index, err := strconv.Atoi(strings.TrimSpace(indexText))
+			if err != nil {
+				return types.None, fmt.Errorf("parse WAIF creation index: %w", err)
+			}
+			if index != wIdx {
+				return types.None, fmt.Errorf("WAIF creation index %d, want %d", index, wIdx)
+			}
 			// Creation — read full WAIF structure.
 			class, err := readObjID(r)
 			if err != nil {
@@ -221,8 +233,12 @@ func (database *Database) readNestedValueAfterType(r *bufio.Reader, typeCode, de
 				return types.None, err
 			}
 			// propdefs_length (needed for sparse property storage)
-			if _, err := readInt(r); err != nil {
+			propdefsLen, err := readInt(r)
+			if err != nil {
 				return types.None, err
+			}
+			if propdefsLen < 0 {
+				return types.None, fmt.Errorf("negative WAIF property definition count %d", propdefsLen)
 			}
 
 			// Register the WAIF in savedWaifs BEFORE reading properties.
@@ -230,7 +246,6 @@ func (database *Database) readNestedValueAfterType(r *bufio.Reader, typeCode, de
 			// WAIFs nested inside it), so it must be findable by index.
 			// This matches Toast's order: saved_waifs[waif_count++] = w,
 			// then read properties.
-			wIdx := len(database.savedWaifs)
 			database.loadedWaifCount++
 			var waif types.Value
 			if wIdx < len(database.waifIdentities) {
@@ -259,8 +274,8 @@ func (database *Database) readNestedValueAfterType(r *bufio.Reader, typeCode, de
 				propsByIndex[propIdx] = val
 			}
 			// Read the "." terminator line.
-			if _, err := r.ReadString('\n'); err != nil {
-				return types.None, fmt.Errorf("read WAIF terminator: %w", err)
+			if err := readWAIFTerminator(r); err != nil {
+				return types.None, err
 			}
 
 			// Update with the properties now that they're loaded.
@@ -285,6 +300,17 @@ func (database *Database) readNestedValueAfterType(r *bufio.Reader, typeCode, de
 	default:
 		return types.None, fmt.Errorf("unsupported type code: %d", typeCode)
 	}
+}
+
+func readWAIFTerminator(r *bufio.Reader) error {
+	line, err := r.ReadString('\n')
+	if err != nil {
+		return fmt.Errorf("read WAIF terminator: %w", err)
+	}
+	if strings.TrimRight(line, "\r\n") != "." {
+		return fmt.Errorf("expected WAIF terminator '.'")
+	}
+	return nil
 }
 
 // skipValueAfterType consumes a value when the type code is already known.
