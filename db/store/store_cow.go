@@ -294,7 +294,7 @@ func applyHeadWrites(img *Object, w *objectWrites, renames []propertyRename, ts 
 func (tx *StoreTxn) applyTailWrites(img *Object, w *objectWrites, ts uint64, waifRootsDirty bool) bool {
 	for _, key := range w.props {
 		write := tx.propertyWrites[key]
-		if !waifRootsDirty && (write.value.MayHoldFinalizable() || propertyValueMayHoldFinalizable(img, write.name)) {
+		if !waifRootsDirty && (write.prop.value.MayHoldFinalizable() || propertyValueMayHoldFinalizable(img, write.name)) {
 			waifRootsDirty = true
 		}
 		if key, prop, ok := img.properties.find(write.name); ok {
@@ -315,7 +315,6 @@ func (tx *StoreTxn) applyTailWrites(img *Object, w *objectWrites, ts uint64, wai
 			// clear=false, while the inherited slot a define stages for each
 			// descendant is clear, so reads fall through to the definition.
 			prop := write.prop
-			prop.value = write.value
 			prop.version = ts
 			img.properties.put(propertyNameKey(write.name), prop)
 			// A new slot changes which ancestry walks fall through this object.
