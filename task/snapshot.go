@@ -291,6 +291,10 @@ func (s *Snapshot) TransformPersistenceValues(transform func(types.Value) types.
 			frame.Stack[index] = transform(value)
 		}
 		frame.ThisValue = transform(frame.ThisValue)
+		if frame.CallerValue != nil {
+			caller := transform(*frame.CallerValue)
+			frame.CallerValue = &caller
+		}
 		for index, value := range frame.CommandEnvironment {
 			frame.CommandEnvironment[index] = transform(value)
 		}

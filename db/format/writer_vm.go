@@ -14,9 +14,11 @@ import (
 // bytecode: element 2 names the compile of the frame's source that produced
 // its program and that program's fingerprint, and every later element is a
 // v1 element from 7 on. A v1 frame stored the bytecode in elements 2-6.
+// A v3 frame adds the typed caller after the v2 elements.
 const (
 	barnVMFrameMarker   = "__barn_vm_frame_v2"
 	barnVMFrameMarkerV1 = "__barn_vm_frame_v1"
+	barnVMFrameMarkerV3 = "__barn_vm_frame_v3"
 )
 
 func (w *Writer) writeSuspendedTask(snapshot task.Snapshot) error {
@@ -356,7 +358,7 @@ func (w *Writer) writeVMActivationAsPI(frame task.VMFrameSnapshot, activation ty
 }
 
 func vmFrameMetadata(frame task.VMFrameSnapshot) types.Value {
-	return types.NewList([]types.Value{
+	metadata := []types.Value{
 		types.NewStr(barnVMFrameMarker),
 		programIdentityValue(&frame.Program),
 		handlersValue(frame.ExceptStack),
@@ -384,7 +386,12 @@ func vmFrameMetadata(frame task.VMFrameSnapshot) types.Value {
 		types.NewInt(int64(frame.ReturnLocal)),
 		types.NewList([]types.Value{types.NewStr(frame.BuiltinCaller), types.NewInt(int64(frame.BuiltinPC))}),
 		pendingControlValue(frame),
-	})
+	}
+	if frame.CallerValue != nil {
+		metadata[0] = types.NewStr(barnVMFrameMarkerV3)
+		metadata = append(metadata, *frame.CallerValue)
+	}
+	return types.NewList(metadata)
 }
 
 // programIdentityValue is {fork, native, fingerprint} or, for a program
