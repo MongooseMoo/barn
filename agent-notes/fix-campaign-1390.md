@@ -14,7 +14,7 @@ Build holder entries outside the index mutex, and apply their changes and existi
 
 ## Surprises
 
-The baseline pause showed an empty reachable set and the still-referenced anonymous object listed as a recycle candidate. The fixed test pauses after each preparation and checks that the indexed holder remains the source until publication, then becomes the destination. Reachability remains one and the candidate set empty throughout. Twenty race-enabled repetitions passed.
+The baseline pause showed an empty reachable set and the still-referenced anonymous object listed as a recycle candidate. The fixed test pauses after each preparation and checks that the indexed holder remains the source until publication, then becomes the destination. Reachability remains one and the candidate set empty throughout. Twenty race-enabled repetitions passed. The existing Elle precheck explicitly selects its tagged store tests, so the new test is included in that selector.
 
 ## Next step
 
