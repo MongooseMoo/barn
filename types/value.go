@@ -182,12 +182,8 @@ func (v Value) String() string {
 			return "true"
 		}
 		return "false"
-	case TYPE_STR:
-		return v.strRep().literal()
-	case TYPE_LIST:
-		return v.sliceList().literal()
-	case TYPE_MAP:
-		return v.mapLiteral()
+	case TYPE_STR, TYPE_LIST, TYPE_MAP:
+		return v.StringPrefix(math.MaxInt)
 	case TYPE_WAIF:
 		return v.waifRep().literal()
 	case tagUnbound:

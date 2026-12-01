@@ -210,9 +210,17 @@ func DumpObjInfo(out, errOut io.Writer, store *dbstore.Store, spec string) error
 		if !ok {
 			continue
 		}
-		valStr := fmt.Sprintf("%v", prop.Value)
-		if len(valStr) > 60 {
-			valStr = valStr[:57] + "..."
+		const previewBytes = 60
+		valStr := prop.Value.StringPrefix(previewBytes + 1)
+		if len(valStr) > previewBytes {
+			end := 0
+			for i := range valStr {
+				if i > previewBytes-len("...") {
+					break
+				}
+				end = i
+			}
+			valStr = valStr[:end] + "..."
 		}
 		fmt.Fprintf(out, "  %-25s = %-60s  owner=#%-6d perms=%s\n",
 			name, valStr, prop.Owner, prop.Perms.String())

@@ -3,6 +3,8 @@ package dbtool
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -113,6 +115,54 @@ func TestInspectionRejectsInvalidSpec(t *testing.T) {
 	}
 }
 
+func TestDumpObjInfoPropertyPreview(t *testing.T) {
+	store := inspectionStore(t)
+	text := types.NewStr(strings.Repeat("a", 55) + "界suffix")
+	values := []struct {
+		name  string
+		value types.Value
+		want  string
+	}{
+		{name: "utf8", value: text, want: `"` + strings.Repeat("a", 55) + "..."},
+		{name: "exact", value: types.NewStr(strings.Repeat("a", 58)), want: `"` + strings.Repeat("a", 58) + `"`},
+		{name: "nested", value: types.NewList([]types.Value{types.None, types.NewMap([][2]types.Value{
+			{types.NewInt(2), types.NewStr(`a"\b`)},
+			{types.NewInt(1), types.NewList(nil)},
+		})}), want: `{0, [1 -> {}, 2 -> "a\"\\b"]}`},
+	}
+	for _, tt := range values {
+		prop := dbstore.NewProperty(tt.value, 1, dbstore.PropRead, false, true)
+		if code := store.DirectTxn().DefineProperty(1, tt.name, prop); code != types.E_NONE {
+			t.Fatalf("define %s: %s", tt.name, code)
+		}
+	}
+	var out bytes.Buffer
+	if err := DumpObjInfo(&out, io.Discard, store, "#1"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range values {
+		want := fmt.Sprintf("  %-25s = %-60s  owner=", tt.name, tt.want)
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("expected property preview %q in %q", want, out.String())
+		}
+	}
+}
+
+func BenchmarkDumpObjInfoLargePropertyPreview(b *testing.B) {
+	store := inspectionStore(b)
+	largeString := types.NewStr(strings.Repeat("a", 1<<20))
+	value := types.NewMap([][2]types.Value{{types.NewInt(1), types.NewList([]types.Value{largeString})}})
+	prop := dbstore.NewProperty(value, 1, dbstore.PropRead, false, true)
+	if code := store.DirectTxn().DefineProperty(1, "large", prop); code != types.E_NONE {
+		b.Fatal(code)
+	}
+	for b.Loop() {
+		if err := DumpObjInfo(io.Discard, io.Discard, store, "#1"); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func TestDumpDatabaseRejectsUnreadableRoundTrip(t *testing.T) {
 	source := filepath.Join(t.TempDir(), "source.db")
 	writeDatabaseFixture(t, source)
@@ -186,7 +236,7 @@ func writeDatabaseFixture(t *testing.T, path string) {
 	}
 }
 
-func inspectionStore(t *testing.T) *dbstore.Store {
+func inspectionStore(t testing.TB) *dbstore.Store {
 	t.Helper()
 	store := dbstore.NewStore()
 	builder := dbstore.NewObjectBuilder(1)
