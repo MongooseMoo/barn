@@ -1,0 +1,16 @@
+<!-- codex-stop: 01a22f21-d206-7281-86aa-423016050fd3 -->
+- [x] Compare live skip reasons with the supported profile and suite definitions | Evidence: run 46691620218 conformance-results JUnit and its pinned upstream conditions.
+- [x] Add the independently shippable outbound-off lane and draft the repair | Evidence: CI workflow patch and successful actionlint and diff checks.
+- [ ] Monitor published hosted CI.
+
+# Barn issue 1112
+
+Admit conformance tests whose feature requirements the selected Barn profile supports.
+
+Run 44957650964 recorded 325 skipped of 14,182. Merged PR #1118 admitted seven feature names and held back both fork aliases because of four observed failures: delayed-fork source line after restart, same-task visibility after an exec task kill, and two load-sensitive suspended-VM restart cases. The manifest and its descriptor test still implement that hold. `agent-notes/fix-run-skipped-conformance-rows.md` records all four exact cases and errors.
+
+Run 46691620218 reported 14,680 rows, zero failures, and 116 skips: 53 `fork`, 10 `forking`, 30 incompatible with `64bit`, 19 missing `named_log_file`, and four incompatible with `OUTBOUND_NETWORK`. The raw report is in `G:/barn-sol-campaign/evidence/issue-1112/conformance-results.xml`. `compiler/lower_control.go` emits the fork opcode, `vm/control.go` yields it, and `engine/task_factory.go` creates the child. Both labels describe the supported statement. A temporary declaration passed the focused manifest test. Publication is deferred until #1643, the open delayed-fork queue-line PR, lands. The other original failures have follow-ups in merged Barn #1128 and moo-conformance-tests #196. The fork-only trial was removed to keep this change independently shippable.
+
+The existing profile `profiles/barn/outbound-off.conf` explicitly disables outbound networking. The independent patch adds a focused managed run under that profile via the existing packaged command. Its three suite files and admissible cases are pinned by the existing CI suite contract. It preserves canonical capability admission, uses a separate context and evidence paths, and leaves the default full-suite selection unchanged. The tests expect the ordinary MOO permission error with outbound networking off.
+
+The 19 named-log rows still need a separate tracked implementation for the named-file/reopen server contract. The 32-bit rows remain inapplicable to this profile. Local Debian WSL returned `execvpe(/bin/true) failed: I/O error`; validation of the new managed run belongs to hosted CI. Next verify the shard receipt contains canonical admission and all four named rows with successful outcomes.

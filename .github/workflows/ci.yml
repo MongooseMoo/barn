@@ -279,6 +279,19 @@ jobs:
             --admission-evidence-context="barn-notifications:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${GITHUB_SHA}" \
             --junitxml="${{ github.workspace }}/notifications-results.xml" -q
 
+      - name: Run outbound-disabled conformance
+        if: matrix.shard == 3
+        run: |
+          set -euo pipefail
+          bash scripts/run-packaged-conformance.sh "barn-outbound-off:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${GITHUB_SHA}" \
+            --server-command "${{ github.workspace }}/bin/barn serve --db {db} --listen tcp://127.0.0.1:{port} --config=${{ github.workspace }}/profiles/barn/outbound-off.conf --profile-id=barn-linux-testdb-outbound-off --profile-manifest={manifest} --log-dir=${{ github.workspace }}/outbound-off-logs" \
+            --moo-suite-path=builtins/network_matrix.yaml \
+            --moo-suite-path=builtins/open_network_connection_call_shapes.yaml \
+            --moo-suite-path=builtins/open_network_connection_options.yaml \
+            -k 'capability_admission or open_network_connection_disabled' \
+            --admission-evidence-output="${{ github.workspace }}/outbound-off-admission.json" \
+            --junitxml="${{ github.workspace }}/outbound-off-results.xml"
+
       - name: Upload shard results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -290,10 +303,13 @@ jobs:
             conformance-admission.json
             notifications-results.xml
             notifications-admission.json
+            outbound-off-results.xml
+            outbound-off-admission.json
             issue-423-*-results.xml
             issue-423-*-admission.json
             conformance-logs/
             notifications-logs/
+            outbound-off-logs/
           if-no-files-found: warn
 
   conformance:
