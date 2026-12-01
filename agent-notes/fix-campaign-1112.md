@@ -5,6 +5,10 @@
 
 # Barn issue 1112
 
+Hosted follow-up: investigate failed shard 3 job 142838491552, retain the available raw outbound report and admission evidence, and verify a repaired run.
+
+The default shard, issue 423 repeats, and local regression step passed. Only the outbound step failed. Its JUnit shows one selected case, `test_capability_admission`, and one setup error: `invalid-comparison: feature option.OUTBOUND_NETWORK differs: oracle=True target=False`. This confirms the managed Barn emitted outbound disabled. The failed artifact has no admission JSON and logs report seven deselections. Shard construction uses packaged `_tests/…` positional selectors, which the launcher translates as part of collecting packaged tests. The new step will use that same interface and a separate matching Toast profile. The pinned suite already declares its stock Toast 64-bit outbound-off profile and runs it with `--no-outbound`.
+
 Admit conformance tests whose feature requirements the selected Barn profile supports.
 
 Run 44957650964 recorded 325 skipped of 14,182. Merged PR #1118 admitted seven feature names and held back both fork aliases because of four observed failures: delayed-fork source line after restart, same-task visibility after an exec task kill, and two load-sensitive suspended-VM restart cases. The manifest and its descriptor test still implement that hold. `agent-notes/fix-run-skipped-conformance-rows.md` records all four exact cases and errors.
