@@ -431,11 +431,6 @@ func (s *Runtime) populateContextDependencies(ctx *task.Context) {
 	ctx.Store = s.store
 	ctx.StoreTxn = s.store.DirectTxn()
 	ctx.RuntimeOptions = s.options
-	// With() formats these once per task rather than once per record.
-	ctx.Log = slog.Default().With(
-		slog.Int64("task_id", ctx.TaskID),
-		slog.Int64("player", int64(ctx.Player)),
-		slog.String("verb", ctx.Verb))
 }
 
 // Stop cancels runtime-owned task contexts.
