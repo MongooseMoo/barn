@@ -57,6 +57,12 @@ func (vm *VM) executeCallVerbDynamic() error {
 	argc := int(vm.FetchByte())
 	name := vm.Pop()
 	if name.Type() != types.TYPE_STR {
+		if argc == 0xFF {
+			argc = 1
+		}
+		for range argc + 1 {
+			vm.Pop()
+		}
 		return newMooError(types.E_TYPE, "dynamic verb name must be a string")
 	}
 	return vm.executeCallVerbNamed(name, argc, nil)
@@ -73,6 +79,7 @@ func (vm *VM) executeCallVerbNamed(name types.Value, argc int, site *verbCallSit
 		// Splice mode: args list is on top of stack
 		listVal := vm.Pop()
 		if listVal.Type() != types.TYPE_LIST {
+			vm.Pop()
 			return newMooError(types.E_TYPE, "expected list for spliced verb args")
 		}
 		args, argsList = splicedArgs(listVal), listVal
