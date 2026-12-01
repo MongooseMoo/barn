@@ -418,7 +418,11 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bison gperf nettle-dev libargon2-dev libaspell-dev libcurl4-openssl-dev libjemalloc-dev libpcre2-dev libsqlite3-dev libssl-dev
+          sudo apt-get install -y --no-install-recommends bison gperf nettle-dev libargon2-dev libaspell-dev aspell-en libcurl4-openssl-dev libjemalloc-dev libpcre2-dev libsqlite3-dev libssl-dev
+
+      - name: Test Aspell-enabled Barn
+        if: matrix.session == 'barn-first-suite'
+        run: CGO_ENABLED=1 go test -race -tags aspell ./builtins -run '^TestSpellcheck' -count=1
 
       - name: Build Toast oracle
         run: bash scripts/build-toast-oracle.sh

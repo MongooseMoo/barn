@@ -945,17 +945,6 @@ func builtinReadStdin(ctx *Execution, args []types.Value) types.Result {
 	return types.Suspend(-1)
 }
 
-func builtinSpellcheck(ctx *Execution, args []types.Value) types.Result {
-	switch args[0].Str() {
-	case "the":
-		return types.Ok(types.NewInt(1))
-	case "teh":
-		return types.Ok(types.NewList([]types.Value{types.NewStr("the")}))
-	default:
-		return types.Ok(types.NewList([]types.Value{}))
-	}
-}
-
 func systemDescriptors() []Descriptor {
 	return []Descriptor{
 		function("background_test", builtinBackgroundTest, 2, 2, 2, 0).plainArityError().withCapability(config.BackgroundTasks),
@@ -963,7 +952,7 @@ func systemDescriptors() []Descriptor {
 		function("dump_database", builtinDumpDatabase, 0, 0),
 		function("getenv", builtinGetenv, 1, 1, 2),
 		function("read_stdin", builtinReadStdin, 0, 0).hidden().withEffect(Irreversible).withCapability(config.ProcessStdin),
-		function("spellcheck", builtinSpellcheck, 1, 1, 2),
+		spellcheckDescriptor(),
 		function("shutdown", builtinShutdown, 0, 2, 2, -1).withEffect(CommitGateReentrant),
 		function("task_local", builtinTaskLocal, 0, 0),
 		function("set_task_local", builtinSetTaskLocal, 1, 1, -1),

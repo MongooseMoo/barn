@@ -84,6 +84,7 @@ type Descriptor struct {
 	Effect         EffectPolicy
 	LineSync       bool
 	Capability     config.Capabilities
+	unavailable    bool
 }
 
 // function describes ordinary public, transactional core functions. These
@@ -131,7 +132,7 @@ func (d Descriptor) validate() error {
 			return bad("invalid identifier")
 		}
 	}
-	if d.Implementation == nil {
+	if d.Implementation == nil && !d.unavailable {
 		return bad("missing implementation")
 	}
 	if d.Signature == nil {
@@ -234,7 +235,7 @@ func NewRegistryFromDescriptors(capabilities config.Capabilities, descriptors []
 	}
 	r := &Registry{funcs: make(map[string]BuiltinFunc), nameToID: make(map[string]int)}
 	for _, d := range descriptors {
-		if capabilities&d.Capability == d.Capability {
+		if !d.unavailable && capabilities&d.Capability == d.Capability {
 			r.install(d)
 		} else {
 			r.entries = append(r.entries, nil)

@@ -132,7 +132,7 @@ func TestDescriptorCapabilityCombinations(t *testing.T) {
 		ctx := newTestExecutionForSession(s)
 		presence := r.Presence()
 		for _, d := range descriptors {
-			want := caps&d.Capability == d.Capability
+			want := !d.unavailable && caps&d.Capability == d.Capability
 			if r.Has(d.Name) != want {
 				t.Fatalf("%d: %s availability", caps, d.Name)
 			}
