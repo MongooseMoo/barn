@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"weak"
 
 	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/config"
@@ -140,32 +141,6 @@ func (s *Server) LoadDatabase() error {
 	// return the freed memory to the system now, once, instead of leaving the
 	// process at its load-time size until the runtime releases it gradually.
 	debug.FreeOSMemory()
-
-	// Counters are incremented where the events happen; these two are read on
-	// demand because "how many right now" is a question about live state.
-	metrics.PublishGauge("barn.tasks_live", s.runtime.LiveTaskCount)
-	metrics.PublishGauge("barn.admission_active", func() int64 { return int64(s.runtime.AdmissionStats().Active) })
-	metrics.PublishGauge("barn.admission_queued", func() int64 { return int64(s.runtime.AdmissionStats().Queued) })
-	metrics.PublishGauge("barn.admission_service_ns", func() int64 { return int64(s.runtime.AdmissionStats().Service) })
-	metrics.PublishGauge("barn.admission_gate_wait_ns", func() int64 { return int64(s.runtime.AdmissionStats().GateWait) })
-	metrics.PublishGauge("barn.admission_maintenance_ns", func() int64 { return int64(s.runtime.AdmissionStats().Maintenance) })
-	metrics.PublishGauge("barn.admission_preempted", func() int64 { return int64(s.runtime.AdmissionStats().Preempted) })
-	metrics.PublishGauge("barn.admission_preemptions", func() int64 { return int64(s.runtime.AdmissionStats().Preemptions) })
-	metrics.PublishGauge("barn.connections_live", func() int64 {
-		return int64(len(s.connManager.ConnectedPlayers(true)))
-	})
-	// MVCC commit outcomes: a benchmark whose conflict retries rerun whole
-	// commands otherwise looks like unexplained slowness.
-	store := s.store
-	metrics.PublishGauge("barn.commit_attempts", func() int64 { return int64(store.CommitAttempts()) })
-	metrics.PublishGauge("barn.commit_successes", func() int64 { return int64(store.CommitSuccesses()) })
-	metrics.PublishGauge("barn.commit_conflicts", func() int64 { return int64(store.CommitConflicts()) })
-	metrics.PublishGauge("barn.commit_retries", func() int64 { return int64(store.CommitRetries()) })
-	metrics.PublishGauge("barn.commit_escalations", func() int64 { return int64(store.CommitEscalations()) })
-	// What happened at reads of a hot property that found the snapshot stale.
-	metrics.PublishGauge("barn.hot_read_renewals", func() int64 { renewed, _, _ := store.HotReadStats(); return int64(renewed) })
-	metrics.PublishGauge("barn.hot_read_refusals", func() int64 { _, refused, _ := store.HotReadStats(); return int64(refused) })
-	metrics.PublishGauge("barn.hot_read_declines", func() int64 { _, _, declined := store.HotReadStats(); return int64(declined) })
 
 	s.input.SetConnectionManager(s.connManager)
 	s.runtime.SetPendingFinalizationSink(s.store.AppendPendingFinalizations)
@@ -301,7 +276,56 @@ func (s *Server) LoadDatabase() error {
 	slog.Info("database loaded",
 		slog.Int("version", database.Version),
 		slog.Int("objects", len(database.Objects)))
+	s.publishGauges()
 	return nil
+}
+
+var (
+	publishServerGauges sync.Once
+	gaugedServer        atomic.Pointer[weak.Pointer[Server]]
+)
+
+func (s *Server) publishGauges() {
+	// Point the entire process-wide gauge set at one server. An abandoned
+	// load-only server can be collected even if no replacement is loaded.
+	owner := weak.Make(s)
+	gaugedServer.Store(&owner)
+	publishServerGauges.Do(registerServerGauges)
+}
+
+func registerServerGauges() {
+	publish := func(name string, read func(*Server) int64) {
+		metrics.PublishGauge(name, func() int64 {
+			if owner := gaugedServer.Load(); owner != nil {
+				if s := owner.Value(); s != nil {
+					return read(s)
+				}
+			}
+			return 0
+		})
+	}
+	publish("barn.tasks_live", func(s *Server) int64 { return s.Runtime().LiveTaskCount() })
+	publish("barn.admission_active", func(s *Server) int64 { return int64(s.Runtime().AdmissionStats().Active) })
+	publish("barn.admission_queued", func(s *Server) int64 { return int64(s.Runtime().AdmissionStats().Queued) })
+	publish("barn.admission_service_ns", func(s *Server) int64 { return int64(s.Runtime().AdmissionStats().Service) })
+	publish("barn.admission_gate_wait_ns", func(s *Server) int64 { return int64(s.Runtime().AdmissionStats().GateWait) })
+	publish("barn.admission_maintenance_ns", func(s *Server) int64 { return int64(s.Runtime().AdmissionStats().Maintenance) })
+	publish("barn.admission_preempted", func(s *Server) int64 { return int64(s.Runtime().AdmissionStats().Preempted) })
+	publish("barn.admission_preemptions", func(s *Server) int64 { return int64(s.Runtime().AdmissionStats().Preemptions) })
+	publish("barn.connections_live", func(s *Server) int64 {
+		return int64(len(s.connManager.ConnectedPlayers(true)))
+	})
+	// MVCC commit outcomes: a benchmark whose conflict retries rerun whole
+	// commands otherwise looks like unexplained slowness.
+	publish("barn.commit_attempts", func(s *Server) int64 { return int64(s.Store().CommitAttempts()) })
+	publish("barn.commit_successes", func(s *Server) int64 { return int64(s.Store().CommitSuccesses()) })
+	publish("barn.commit_conflicts", func(s *Server) int64 { return int64(s.Store().CommitConflicts()) })
+	publish("barn.commit_retries", func(s *Server) int64 { return int64(s.Store().CommitRetries()) })
+	publish("barn.commit_escalations", func(s *Server) int64 { return int64(s.Store().CommitEscalations()) })
+	// What happened at reads of a hot property that found the snapshot stale.
+	publish("barn.hot_read_renewals", func(s *Server) int64 { renewed, _, _ := s.Store().HotReadStats(); return int64(renewed) })
+	publish("barn.hot_read_refusals", func(s *Server) int64 { _, refused, _ := s.Store().HotReadStats(); return int64(refused) })
+	publish("barn.hot_read_declines", func(s *Server) int64 { _, _, declined := s.Store().HotReadStats(); return int64(declined) })
 }
 
 // GetStore returns the object store
