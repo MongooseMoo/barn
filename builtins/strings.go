@@ -488,8 +488,8 @@ func builtinImplode(ctx *Execution, args []types.Value) types.Result {
 	result := strings.Join(parts, delimiter)
 
 	// Check string limit
-	if err := ctx.Session.CheckStringLimitForTask(ctx.Context, result); err != types.E_NONE {
-		return types.Err(err)
+	if ctx.Session.CheckStringLimitForTask(ctx.Context, result) != types.E_NONE {
+		return ctx.spaceResult()
 	}
 
 	return types.Ok(types.NewStr(result))
