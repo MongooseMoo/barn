@@ -256,9 +256,17 @@ func removeRecycledID(ids []types.ObjID, id types.ObjID) []types.ObjID {
 	return ids
 }
 
-// All returns flat, read-only ObjectViews for every valid (non-recycled)
-// object. The store never hands out live *Object values to external callers.
+// All returns flat, read-only views of the non-recycled directory objects.
 func (s *Store) All() []ObjectView {
+	return s.allObjectViews(false)
+}
+
+// AllWithAnonymous includes the store's out-of-band anonymous objects.
+func (s *Store) AllWithAnonymous() []ObjectView {
+	return s.allObjectViews(true)
+}
+
+func (s *Store) allObjectViews(includeAnonymous bool) []ObjectView {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -270,6 +278,13 @@ func (s *Store) All() []ObjectView {
 		}
 		return true
 	})
+	if includeAnonymous {
+		for _, obj := range s.anonObjects {
+			if validLiveObject(obj) {
+				result = append(result, obj.view())
+			}
+		}
+	}
 	return result
 }
 
