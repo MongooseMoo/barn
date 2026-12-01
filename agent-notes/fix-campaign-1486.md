@@ -16,6 +16,10 @@ Mongoose Toast `src/server.cc:3007` sends `connection_name_lookup` through `back
 
 The managed Mongoose Toast run reported 3 passed (capability admission and packaged lookup with and without rewrite). The JUnit and admission evidence are in `.tmp/conformance`.
 
+[PR #1539](https://github.com/MongooseMoo/barn/pull/1539) is open and running CI. GitHub reports no closing issue references.
+
+The first build reported `server/review_server_test.go:12:2: "github.com/MongooseMoo/barn/types" imported and not used` after the fixture stopped converting a connection ID to a MOO object ID. The correction removes the stale import from that fixture.
+
 ## Decisions
 
 Defer the reverse lookup through the existing commit-gated threaded runner, with the exact admitted connection captured before suspension. For synchronous execution, cross the irreversible-effect boundary only if the call requests a rewrite.

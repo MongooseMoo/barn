@@ -9,7 +9,6 @@ import (
 
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/engine"
-	"github.com/MongooseMoo/barn/types"
 
 	"github.com/coder/websocket"
 )
