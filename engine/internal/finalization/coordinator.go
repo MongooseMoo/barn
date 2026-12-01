@@ -5,6 +5,7 @@ package finalization
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MongooseMoo/barn/task"
@@ -33,8 +34,8 @@ type Coordinator struct {
 	SweepContexts          map[*task.Context]int
 	ExecutionStartObserver func()
 
-	SweepMu   sync.Mutex
-	VMStartMu sync.Mutex
+	SweepMu   barrier
+	VMStartMu barrier
 
 	Mu                          sync.Mutex
 	ShutdownRequested           bool
@@ -61,8 +62,57 @@ func NewCoordinator() Coordinator {
 		ExecutingTasks:    make(map[int64]int),
 		ExecutionContexts: make(map[*task.Context]map[int64]int),
 		SweepContexts:     make(map[*task.Context]int),
+		SweepMu:           newBarrier(),
+		VMStartMu:         newBarrier(),
 		ShutdownReady:     make(chan struct{}),
 		MaintenanceWake:   make(chan struct{}, 1),
 		MaintenanceDone:   make(chan struct{}),
+	}
+}
+
+// A barrier retains ordinary mutex acquisition for VM starts and checkpoints.
+// Releases notify maintenance only while a timed acquisition is pending.
+type barrier struct {
+	sync.Mutex
+	waiters atomic.Int32
+	changed chan struct{}
+}
+
+func newBarrier() barrier { return barrier{changed: make(chan struct{}, 1)} }
+
+func (b *barrier) Unlock() {
+	b.Mutex.Unlock()
+	if b.waiters.Load() != 0 {
+		select {
+		case b.changed <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (b *barrier) TryLockFor(patience time.Duration) bool {
+	if b.TryLock() {
+		return true
+	}
+	if patience <= 0 {
+		return false
+	}
+	b.waiters.Add(1)
+	defer b.waiters.Add(-1)
+	// A release can occur before the waiter registered, so recheck first.
+	if b.TryLock() {
+		return true
+	}
+	timer := time.NewTimer(patience)
+	defer timer.Stop()
+	for {
+		select {
+		case <-b.changed:
+			if b.TryLock() {
+				return true
+			}
+		case <-timer.C:
+			return false
+		}
 	}
 }

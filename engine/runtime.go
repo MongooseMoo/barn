@@ -38,6 +38,7 @@ type Runtime struct {
 	admissionRoots          map[*admissionRoot][]types.Value
 	gcHandshake             atomic.Bool      // a deferred sweep asks running VMs to park
 	gcRelease               chan struct{}    // closed when that sweep releases them; under mu
+	gcParkChanged           chan struct{}    // coalesced parked-set and lease progress; under mu
 	gcParked                map[int64]*vm.VM // task id -> VM parked at its tick checkpoint; under mu
 	nextTaskID              int64
 	registry                *builtins.Registry
@@ -321,6 +322,7 @@ func (s *Runtime) releaseTaskExecution(taskID int64) {
 		delete(s.leasedTasks, taskID)
 		s.taskManager.NotifyScheduleChange()
 	}
+	s.notifyGCLeaseChangeLocked()
 }
 
 // acquireInheritedTaskExecution records a synchronously nested standalone VM
