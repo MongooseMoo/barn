@@ -232,6 +232,7 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 			bcVM.Preempt = nil
 		}
 		if executionCtx != nil {
+			executionCtx.BeforeIrreversibleEffect = nil
 			s.releaseExecutionContext(executionCtx, t.ID)
 		}
 		completion.result = t.Result
@@ -346,6 +347,7 @@ retryAttempt:
 	}
 	if executionCtx != ctx {
 		if executionCtx != nil {
+			executionCtx.BeforeIrreversibleEffect = nil
 			s.releaseExecutionContext(executionCtx, t.ID)
 		}
 		s.acquireExecutionContext(ctx, t.ID)
@@ -409,6 +411,7 @@ retryAttempt:
 	// one commits like a writer even if it staged nothing, waiting on the shared
 	// gate for this attempt's commit and then losing validation if it read
 	// anything this attempt wrote, so none of them commits on that view.
+	canRetry := retryState.canRetry
 	ctx.BeforeIrreversibleEffect = func(builtin string) bool {
 		if gate.held() {
 			return false
@@ -426,7 +429,7 @@ retryAttempt:
 		// boundary's validation, and the boundary is where it validates next.
 		ctx.StoreTxn.NoteCommitGateWait(gateWait)
 		ctx.StoreTxn.NoteBoundary(builtin)
-		canRerun := retryState.canRetry && !ctx.LiveStoreMutated && attempt < maxConflictRetryAttempts
+		canRerun := canRetry && !ctx.LiveStoreMutated && attempt < maxConflictRetryAttempts
 		publishedWrites, errCode := s.renewUnderGate(ctx, &t.State, &gate)
 		slog.Debug("irreversible-effect boundary",
 			slog.Int64("task_id", t.ID), slog.String("verb", t.VerbName),
@@ -1579,6 +1582,8 @@ func cloneContextForRetry(ctx *task.Context) *task.Context {
 	clone := *ctx
 	clone.StoreTxn = clone.Store.DirectTxn()
 	clone.PendingEffects = nil
+	// A boundary callback belongs to its attempt and can keep its retry state alive.
+	clone.BeforeIrreversibleEffect = nil
 	return &clone
 }
 
