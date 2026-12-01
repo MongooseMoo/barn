@@ -289,15 +289,30 @@ func TestReadlinePipeAndClose(t *testing.T) {
 	t.Cleanup(func() { r.Close(); w.Close() })
 	ctx := newTestExecution()
 	ctx.IsWizard = true
-	ctx.Session.runtime.files.handles[1] = &mooFileHandle{id: 1, file: r, mode: "r-tf"}
+	handle := &mooFileHandle{id: 1, file: r, mode: "r-tf"}
+	ctx.Session.runtime.files.handles[1] = handle
 	id := types.NewInt(1)
 	go func() { _, _ = io.WriteString(w, "one\ntwo\n") }()
 	requireFileString(t, builtinFileReadline(ctx, []types.Value{id}), "one")
 	requireFileString(t, builtinFileReadline(ctx, []types.Value{id}), "two")
 	done := make(chan types.Result, 1)
 	go func() { done <- builtinFileReadline(ctx, []types.Value{id}) }()
+	deadline := time.Now().Add(time.Second)
+	for handle.closeState.Load() != fileReadActive {
+		if time.Now().After(deadline) {
+			t.Fatal("reader did not reach the OS pipe read")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	// Closing must interrupt a blocked pipe read, without waiting for its position lock.
-	requireFileInt(t, builtinFileClose(ctx, []types.Value{id}), 0)
+	closed := make(chan types.Result, 1)
+	go func() { closed <- builtinFileClose(ctx, []types.Value{id}) }()
+	select {
+	case result := <-closed:
+		requireFileInt(t, result, 0)
+	case <-time.After(2 * time.Second):
+		t.Fatal("close waited for the blocked pipe")
+	}
 	select {
 	case result := <-done:
 		if !result.IsError() {
