@@ -198,7 +198,7 @@ func (w *Writer) writeActivationAsPI(t task.Snapshot) error {
 	vloc := t.VerbLoc
 	verb := t.VerbName
 	verbname := t.VerbName
-	thisValue := types.NewObj(thisObj)
+	thisValue := types.None
 
 	if len(t.CallStack) > 0 {
 		frame := t.CallStack[0]
@@ -211,10 +211,12 @@ func (w *Writer) writeActivationAsPI(t task.Snapshot) error {
 		if verbname == "" {
 			verbname = verb
 		}
-		if !frame.ThisValue.IsNone() {
-			thisValue = frame.ThisValue
-		}
+		thisValue = frame.ThisValue
 	}
+	thisValue = checkpointActivationReceiver(thisObj, thisValue)
+	verbLocValue := checkpointActivationReference(vloc)
+	thisObj = checkpointLegacyActivationID(thisObj, thisValue)
+	vloc = checkpointLegacyActivationID(vloc, verbLocValue)
 
 	// Compatibility sentinel written by Toast's write_activ_as_pi.
 	if err := w.writeValue(types.NewInt(-111)); err != nil {
@@ -227,7 +229,7 @@ func (w *Writer) writeActivationAsPI(t task.Snapshot) error {
 	}
 
 	// temp_vloc (typed)
-	if err := w.writeValue(types.NewObj(vloc)); err != nil {
+	if err := w.writeValue(verbLocValue); err != nil {
 		return err
 	}
 

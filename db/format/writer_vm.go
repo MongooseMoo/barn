@@ -310,10 +310,10 @@ func valueContainsWaifProperties(value, candidate types.Value, visited map[types
 }
 
 func (w *Writer) writeVMActivationAsPI(frame task.VMFrameSnapshot, activation types.ActivationFrame) error {
-	thisValue := frame.ThisValue
-	if thisValue.IsNone() {
-		thisValue = types.NewObj(frame.This)
-	}
+	thisValue := checkpointActivationReceiver(frame.This, frame.ThisValue)
+	verbLocValue := checkpointActivationReference(frame.VerbLoc)
+	frame.This = checkpointLegacyActivationID(frame.This, thisValue)
+	frame.VerbLoc = checkpointLegacyActivationID(frame.VerbLoc, verbLocValue)
 	storedVerb := frame.StoredVerb
 	if storedVerb == "" {
 		storedVerb = frame.Verb
@@ -326,7 +326,7 @@ func (w *Writer) writeVMActivationAsPI(frame task.VMFrameSnapshot, activation ty
 	if err := w.writeValue(thisValue); err != nil {
 		return err
 	}
-	if err := w.writeValue(types.NewObj(frame.VerbLoc)); err != nil {
+	if err := w.writeValue(verbLocValue); err != nil {
 		return err
 	}
 	threaded := 0
