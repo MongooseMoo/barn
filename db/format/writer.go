@@ -168,9 +168,8 @@ func (w *Writer) writeFloat(f float64) error {
 }
 
 // checkCheckpointLine rejects a string that would not read back unchanged. A
-// newline would end the record early, and the line and value readers remove a
-// trailing carriage return along with the newline. A carriage return elsewhere
-// reads back intact, as in Toast's dbio_read_string (db_io.cc).
+// newline would end the record early and the structural line reader removes a
+// trailing carriage return along with the newline.
 func checkCheckpointLine(s string) error {
 	if strings.Contains(s, "\n") || strings.HasSuffix(s, "\r") {
 		return fmt.Errorf("checkpoint string %q contains a carriage return or newline", s)
@@ -178,13 +177,12 @@ func checkCheckpointLine(s string) error {
 	return nil
 }
 
-// writeDBString writes an object name or property definition name followed by
-// newline, the counterpart of readDBString. That reader,
-// like Toast's dbio_read_string (db_io.cc), removes only the newline, so a
-// carriage return in a name survives and only a newline would break framing.
+// writeDBString writes a name or string value followed by a newline. Like
+// Toast's dbio_read_string (db_io.cc), both readers remove only that newline,
+// so carriage returns survive and an embedded newline would break framing.
 func (w *Writer) writeDBString(s string) error {
 	if strings.Contains(s, "\n") {
-		return fmt.Errorf("checkpoint name %q contains a newline", s)
+		return fmt.Errorf("checkpoint string %q contains a newline", s)
 	}
 	if _, err := w.w.WriteString(s); err != nil {
 		return err
@@ -275,7 +273,7 @@ func (w *Writer) writeNestedValue(v types.Value, depth int) error {
 		if err := w.writeInt(TypeStr); err != nil {
 			return err
 		}
-		return w.writeString(v.Str())
+		return w.writeDBString(v.Str())
 
 	case types.TYPE_ERR:
 		if err := w.writeInt(TypeErr); err != nil {

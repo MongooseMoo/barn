@@ -1,6 +1,7 @@
 <!-- codex-stop: 01a22f24-8b8e-78a1-84b7-80b480d405be -->
 - [x] Confirm and disposition Barn #1486 | Evidence: Managed Mongoose Toast passed the three lookup and six lifecycle tests. Barn reproduced the missing effect boundary, and the proposed threaded implementation lost ToastCore login input in managed conformance.
-- [ ] Verify PR checks and merge of the rewrite effect fix
+- [x] Verify PR checks | Evidence: GitHub reported all 32 checks SUCCESS on the narrowed PR head.
+- [ ] Verify merge of the rewrite effect fix, with issue #1486 remaining open
 
 # Barn #1486
 
@@ -16,7 +17,7 @@ Mongoose Toast `src/server.cc:3007` sends `connection_name_lookup` through `back
 
 The managed Mongoose Toast run reported 3 passed (capability admission and packaged lookup with and without rewrite). The JUnit and admission evidence are in `.tmp/conformance`.
 
-[PR #1539](https://github.com/MongooseMoo/barn/pull/1539) is open and running CI. GitHub reports no closing issue references.
+[PR #1539](https://github.com/MongooseMoo/barn/pull/1539) passed all 32 checks on the narrowed head and entered the native merge queue. GitHub reports no closing issue references.
 
 The first build reported `server/review_server_test.go:12:2: "github.com/MongooseMoo/barn/types" imported and not used` after the fixture stopped converting a connection ID to a MOO object ID. The correction removes the stale import from that fixture.
 
@@ -32,6 +33,8 @@ Leave threading open. Matching Toast's overlapping pre-authentication login task
 
 Leave the outbound part open. Barn's negative timeout widening and synchronously held worker were confirmed in source and match the current Toast implementation. Barn has no documented positive limit for the option. Moving the dial into the existing suspension mechanism would introduce an observable task yield and replace asynchronous raised-error details with only the error code. Moving it into a goroutine and waiting inline would still hold the same scheduler worker. Deciding and implementing a different outbound contract is separate from this verified lookup repair.
 
+The narrowed fix passed eight managed Barn cases (capability admission, all five ToastCore lifecycle cases, and both lookup cases). Both focused rewrite tests and the catalog fingerprint passed.
+
 ## Next step
 
-Verify the narrowed fix in managed conformance and PR CI. Verify the merge through the queue and that #1486 stays open.
+The queue ejected this PR for a merge conflict. Current master and this PR both amended the native catalog effect fingerprint for separate builtins. The reconciliation preserves the cache statistics and the name lookup effect policies, and the combined fingerprint and focused name-lookup tests pass. Publish the reconciliation, then verify the rerun, queue re-entry, two-parent merge, and that #1486 stays open.

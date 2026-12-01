@@ -83,6 +83,9 @@ func TestBootPlayerListenerMessages(t *testing.T) {
 			select {
 			case conn := <-accepted:
 				defer conn.Close()
+				if got, want := conn.LocalAddr(), peer.RemoteAddr().String(); got != want {
+					t.Fatalf("accepted socket endpoint = %q, want %q", got, want)
+				}
 				note := task.PendingNotification{Message: response, NoFlush: true, NoNewline: true}
 				if err := conn.SendNotification(note); err != nil {
 					t.Fatal(err)

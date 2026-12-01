@@ -233,10 +233,9 @@ func (s *Runtime) CreateLoginHookTask(objID types.ObjID, verbName string, args [
 		onStart(t.ID)
 	}
 
-	if _, err := s.runTaskAdmitted(t, scope, true); err != nil {
-		return t.ID, err
-	}
-	return t.ID, nil
+	_, err = s.runTaskAdmitted(t, scope, true)
+	s.settleTaskResult(t, err)
+	return t.ID, err
 }
 
 // CreateBackgroundTask creates a background task (fork)

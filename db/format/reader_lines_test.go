@@ -97,7 +97,7 @@ func TestReadValueStringsKeepTheirTextAfterLaterReads(t *testing.T) {
 	}
 	// Every string is checked after all the reads: a value that still pointed
 	// into the reader's buffer would have been overwritten by now.
-	for i, want := range []string{"first", long, "first", "trailing space "} {
+	for i, want := range []string{"first", long, "first", "trailing space \r"} {
 		if values[i].Str() != want {
 			t.Fatalf("string %d = %q, want %q", i, values[i].Str(), want)
 		}

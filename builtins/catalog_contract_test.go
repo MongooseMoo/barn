@@ -30,7 +30,9 @@ func TestNativeCatalogPreservesHistoricalContract(t *testing.T) {
 	// authority and connection checks, so a denied read stays retryable.
 	// connection_name_lookup became ImplementationOwned so only a requested
 	// rewrite crosses the boundary, after authority and connection checks.
-	const expected = "72414fa50444b7445d213ac3658958e407b9b3801dc82f75d2e3f08205eda34a"
+	// verb_cache_stats and log_cache_stats became ImplementationOwned so they
+	// preserve wizard checks before crossing the irreversible-effect boundary.
+	const expected = "16e41c710c9d2fcc0ecefd72a317740679547aab006ee637c086a149ea45765e"
 	type contract struct {
 		Name       string
 		Signature  *Signature

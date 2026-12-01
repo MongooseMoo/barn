@@ -51,6 +51,7 @@ func ctxWithConnManager(cm ConnectionManager) *Execution {
 type stubConn struct {
 	id              int64
 	remote          string
+	local           string
 	listenerPort    int64
 	listenerPortSet bool
 	sent            []string
@@ -81,6 +82,7 @@ func (c *stubConn) Buffer(message string) {
 }
 func (c *stubConn) Flush() error              { return nil }
 func (c *stubConn) RemoteAddr() string        { return c.remote }
+func (c *stubConn) LocalAddr() string         { return c.local }
 func (c *stubConn) GetOutputPrefix() string   { return "" }
 func (c *stubConn) GetOutputSuffix() string   { return "" }
 func (c *stubConn) BufferedOutputLength() int { return len(c.buffered) }
@@ -855,6 +857,7 @@ func TestConnectionInfoUsesOutboundEndpointMetadata(t *testing.T) {
 	ctx := ctxWithConnManager(&stubConnManager{
 		conn: &stubConn{id: 7,
 			remote:   "127.0.0.1:8888",
+			local:    "192.0.2.10:4567",
 			outbound: true,
 		},
 		listen: 7777,
@@ -871,6 +874,34 @@ func TestConnectionInfoUsesOutboundEndpointMetadata(t *testing.T) {
 	sourceIP, _ := info.MapGet(types.NewStr("source_ip"))
 	if outbound.Int() != 1 || destinationPort.Int() != 8888 || sourcePort.Int() != 0 || sourceIP.Str() != "" {
 		t.Fatalf("unexpected outbound info: %s", info.String())
+	}
+}
+
+func TestConnectionInfoReportsInboundLocalAddress(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		local  string
+		remote string
+		host   string
+	}{
+		{name: "IPv4", local: "192.0.2.10:8888", remote: "192.0.2.20:45555", host: "192.0.2.10"},
+		{name: "IPv6", local: "[2001:db8::10]:8888", remote: "[2001:db8::20]:45555", host: "2001:db8::10"},
+		{name: "no socket", remote: "pipe"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := &stubConn{id: 7, local: tc.local, remote: tc.remote, listenerPort: 0, listenerPortSet: true}
+			ctx := ctxWithConnManager(&stubConnManager{conn: conn, listen: 7777})
+			result := admitTestBuiltin("connection_info", ctx, []types.Value{types.NewObj(-1)})
+			if result.IsError() {
+				t.Fatalf("connection_info: %v", result.Error)
+			}
+			sourcePort, _ := result.Val.MapGet(types.NewStr("source_port"))
+			sourceAddress, _ := result.Val.MapGet(types.NewStr("source_address"))
+			sourceIP, _ := result.Val.MapGet(types.NewStr("source_ip"))
+			if sourceAddress.Str() != tc.host || sourceIP.Str() != tc.host || sourcePort.Int() != 0 {
+				t.Fatalf("connection_info = %s, want source host %q and explicit port 0", result.Val, tc.host)
+			}
+		})
 	}
 }
 

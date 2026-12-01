@@ -46,6 +46,8 @@ type sessionRuntime struct {
 		mu      sync.Mutex
 		entries []FinishedTask
 	}
+	background backgroundHandleTable
+	pcre       pcreStatsCache
 	// Keep cold extension state separate from native caches and their locks.
 	wasm *wasmSessionState
 }
@@ -77,6 +79,7 @@ func newSessionRuntime() *sessionRuntime {
 	s.connectionOptions.byConnection = make(map[int64]map[string]types.Value)
 	s.heldCommands.byPlayer = make(map[types.ObjID][]string)
 	s.heldHTTPInput.byPlayer = make(map[types.ObjID]*httpHeldInput)
+	s.background.next, s.background.active = 1, make(map[int64]struct{})
 	s.protected.Store(&protectedSet{byName: map[string]bool{}})
 	defaults := defaultServerOptionsSnapshot()
 	s.serverOptions.maxStringConcat = defaults.MaxStringConcat
@@ -133,6 +136,7 @@ func (s *Session) Close() error {
 			sqliteInterruptLocked(h)
 		}
 		h.closed = true
+		h.cond.Broadcast()
 		for h.activeOps > 0 {
 			h.cond.Wait()
 		}
