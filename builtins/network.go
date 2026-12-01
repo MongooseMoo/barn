@@ -842,8 +842,16 @@ func pruneHTTPWaitersLocked(state *httpHeldInput) {
 	}
 	kept := state.waiters[:0]
 	for _, waiter := range state.waiters {
-		if waiter.task != nil && waiter.task.GetState() == taskpkg.TaskSuspended {
+		if waiter.task == nil {
+			continue
+		}
+		switch waiter.task.GetState() {
+		case taskpkg.TaskSuspended:
 			kept = append(kept, waiter)
+		case taskpkg.TaskKilled:
+			// Input can observe the kill before explicit session cleanup.
+			// Discard the old request before forgetting its waiter.
+			resetHTTPReadBuffer(state)
 		}
 	}
 	clear(state.waiters[len(kept):])
@@ -861,6 +869,12 @@ func (r *Session) HasPendingHTTPRead(player types.ObjID) bool {
 	}
 	pruneHTTPWaitersLocked(state)
 	return len(state.waiters) > 0
+}
+
+func resetHTTPReadBuffer(state *httpHeldInput) {
+	state.buffer = nil
+	state.bufferCapacity = 0
+	state.invalidCount = 0
 }
 
 func (r *Session) CancelHTTPReadTask(taskID int64) {
@@ -884,9 +898,7 @@ func (r *Session) CancelHTTPReadTask(taskID int64) {
 		clear(state.waiters[len(kept):])
 		state.waiters = kept
 		if removed {
-			state.buffer = nil
-			state.bufferCapacity = 0
-			state.invalidCount = 0
+			resetHTTPReadBuffer(state)
 		}
 		held := false
 		if cm := r.host.ConnManager; cm != nil {
