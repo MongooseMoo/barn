@@ -1,5 +1,5 @@
 <!-- codex-stop: 01a22f24-8b8e-78a1-84b7-80b480d405be -->
-- [x] Confirm and repair database dump publication and snapshot coverage. | Evidence: five focused validation, retention, and recovery tests pass.
+- [x] Confirm and repair database dump publication and snapshot coverage. | Evidence: eight focused validation, retention, alias, and recovery tests pass.
 - [ ] Publish, verify CI, merge and confirm issue disposition.
 
 # Issue 1430
@@ -21,7 +21,9 @@ the database and matching sidecar before publication. Move the existing
 fuzzer's persistence capture into production so the dump also preserves
 queued and suspended task state and anonymous objects reachable from it.
 Compare connection records with the existing persisted-state comparison.
-Reject targets that alias the input, including an existing hard link.
+Reject output paths that alias any source database, identity-sidecar, or
+publication-journal path. A different basename can still overwrite input
+if the output publisher appends a companion suffix or the target is a link.
 
 #1429 will change lock acquisition inside `beginCheckpoint`. The dump uses
 that function's existing acquisition boundary, with its unique-staging
@@ -40,8 +42,9 @@ sidecar only after the complete new pair has been verified.
 
 Before the repair, the forced verification failure replaced the existing
 target and both source aliases were accepted. The revised tests preserve
-the existing target on validation failure and reject the source name and
-an existing hard link. The full roundtrip retains queued and suspended
+the existing target on validation failure and reject the source name, a
+hard link, a symlink, and collisions through either path's companion
+suffixes. The full roundtrip retains queued and suspended
 tasks, a connection record, task-only anonymous objects, and the WAIF
 identity shared by the tasks and a property. An injected sidecar rename
 failure restores the previous database bytes and leaves no recovery

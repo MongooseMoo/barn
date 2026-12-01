@@ -196,7 +196,7 @@ func TestVerifiedDumpPreservesTasksAndReplacesStaleIdentitySidecar(t *testing.T)
 	if err := os.WriteFile(sidecar, []byte("stale identity sidecar"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteVerifiedDump(path, database, LoadDatabaseReadOnly); err != nil {
+	if err := writeVerifiedDump(path, database, LoadDatabaseReadOnly); err != nil {
 		t.Fatal(err)
 	}
 	reloaded, err := LoadDatabaseReadOnly(path)

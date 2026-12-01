@@ -695,26 +695,7 @@ func AncestryCommand(out, errOut io.Writer, store *dbstore.Store, spec string) e
 }
 
 func DumpDatabase(source, target string) error {
-	return dumpDatabase(source, target, dbformat.LoadDatabaseReadOnly)
+	return dbformat.WriteVerifiedDump(source, target, dbformat.LoadDatabaseReadOnly)
 }
 
 type databaseLoader func(string) (*dbformat.Database, error)
-
-func dumpDatabase(source, target string, load databaseLoader) error {
-	sourceFile, err := os.Stat(source)
-	if err != nil {
-		return fmt.Errorf("stat source: %w", err)
-	}
-	if targetFile, err := os.Stat(target); err == nil {
-		if os.SameFile(sourceFile, targetFile) {
-			return fmt.Errorf("dump target is the source database: %s", target)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("stat dump target: %w", err)
-	}
-	database, err := load(source)
-	if err != nil {
-		return fmt.Errorf("load database: %w", err)
-	}
-	return dbformat.WriteVerifiedDump(target, database, load)
-}
