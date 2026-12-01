@@ -672,8 +672,8 @@ func builtinFileWrite(ctx *Execution, args []types.Value) types.Result {
 		// fwrite of nothing leaves errno 0: Toast's "End of file".
 		return fileRaiseErrno(s.errno, h.name)
 	}
-	if h.mode[3] == 'f' {
-		s.fflush()
+	if h.mode[3] == 'f' && !s.fflush() {
+		return fileRaiseErrno(s.errno, h.name)
 	}
 	return types.Ok(types.NewInt(int64(written)))
 }
@@ -743,8 +743,8 @@ func fileWriteLine(ctx *Execution, handle, line types.Value) types.Result {
 	if !s.fputs(data) || !s.fputc('\n') {
 		return fileRaiseErrno(s.errno, h.name)
 	}
-	if h.mode[3] == 'f' {
-		s.fflush()
+	if h.mode[3] == 'f' && !s.fflush() {
+		return fileRaiseErrno(s.errno, h.name)
 	}
 	return types.Ok(types.NewInt(0))
 }
