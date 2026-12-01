@@ -15,3 +15,7 @@ Current main() records connection failure in the level and prints BROKEN, then u
 The regression drives the actual CLI reporting path with a mock broken warm-up connection. It uses a synthetic input and no sockets or live servers. The old driver returns 0 (`AssertionError: 0 != 1`). The fixed driver returns 1, labels the cohort invalid despite a zero measured-failure count, and preserves its disposable database and report. Focused output was `Ran 1 test ... OK`.
 
 The current driver pins `/root/src/toaststunt-mongoose-login-20260917/build-release/moo`, a different path from the one in the old record. Its identity is recorded by hash and revision at startup. The fixture and current managed environment are required to produce comparable measurements. Keep #265 open. The two commands in the historical record are separate invocations and no common driver for both engines on this exact mix was found. No private fixture or server load was used for this repair.
+
+## Paired command
+
+The new `--engine both` runs both existing TCP backends in turn and uses the same terminal probe and shared operator-supplied source paths. It records separate executable identities, prepared hashes, cohorts and reports, and compares source and sound hashes, mix, levels and roster in `comparison.json`. A failed cleanup prevents launching the next engine. Its mock test passed for matching cohorts, a broken cohort, mismatched checkpoints, and failed cleanup. A valid real run on both actual engines remains to be collected. The backends remain split across Windows and WSL.

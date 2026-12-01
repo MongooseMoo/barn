@@ -83,6 +83,7 @@ any polling scheduler delay; command-created background tasks are not included.
 
 Usage
 -----
+  python scripts/bench_players.py --engine both --players 1,16 --db CHECKPOINT --sound SOUND --barn-exe bin/barn.exe
   python scripts/bench_players.py --engine toast --players 1,16
   python scripts/bench_players.py --engine barn  --players 1,16 --barn-exe bin/barn.exe
   python scripts/bench_players.py --engine toast --players 1 --warmup 1 --measure 3   # smoke
@@ -1092,7 +1093,7 @@ def connect_control(server: Server, proxy: str, user: str, password: str, proxy_
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--engine", choices=["toast", "barn"], required=True)
+    ap.add_argument("--engine", choices=["toast", "barn", "both"], required=True)
     ap.add_argument("--players", default="1,16", help="comma list of concurrency levels (default 1,16)")
     ap.add_argument("--warmup", type=float, default=2.0, help="warm-up seconds per level (default 2)")
     ap.add_argument("--measure", type=float, default=8.0, help="measure seconds per level (default 8)")
@@ -1114,7 +1115,64 @@ def main() -> int:
                          " measured then reads 2-4/s instead of ~70/s")
     ap.add_argument("--keep-db", action="store_true", help="keep the disposable database copy after the run")
     args = ap.parse_args()
+    if args.engine == "both":
+        return run_comparison(args)
+    return run_engine(args)
 
+
+def run_comparison(args: argparse.Namespace) -> int:
+    """Run each engine from its own copy and retain the paired results."""
+    root = (args.out or (REPO_ROOT / ".tmp" / "bench_players" / f"both-{utc_stamp()}")).resolve()
+    root.mkdir(parents=True, exist_ok=False)
+    engines = {}
+    inputs = {}
+    for engine in ("toast", "barn"):
+        out = root / engine
+        engine_args = argparse.Namespace(**(vars(args) | {"engine": engine, "out": out}))
+        result = run_engine(engine_args)
+        run = json.loads((out / "run.json").read_text(encoding="utf-8"))
+        fixture = run["fixture"]
+        inputs[engine] = {
+            "checkpoint_sha256": fixture["sha256"],
+            "sound_sha256": fixture.get("sound", {}).get("sha256"),
+            "mix": run["mix"],
+            "levels": run["levels"],
+            "roster": [player["obj"] for player in run.get("roster", [])],
+        }
+        engines[engine] = {
+            "exit_code": result,
+            "identity": run.get("server"),
+            "prepared_checkpoint_sha256": fixture.get("copy_sha256_after_bootstrap", fixture["copy_sha256"]),
+            "run": f"{engine}/run.json",
+            "report": f"{engine}/report.md",
+            "cohorts": [
+                {key: level[key] for key in ("players", "completed_per_s", "p50_ms", "p99_ms",
+                                             "completed", "failed", "broken_connections")}
+                for level in run.get("results", [])
+            ],
+        }
+        if run.get("cleanup_error"):
+            break
+    finished_both = len(engines) == 2
+    inputs_match = finished_both and inputs["toast"] == inputs["barn"]
+    complete = finished_both and all(
+        record["exit_code"] == 0
+        and [level["players"] for level in record["cohorts"]] == inputs[engine]["levels"]
+        for engine, record in engines.items()
+    )
+    valid = inputs_match and complete
+    comparison = {
+        "valid": valid, "inputs_match": inputs_match, "inputs": inputs, "engines": engines,
+        "settings": {"warmup_s": args.warmup, "measure_s": args.measure, "settle_s": args.settle,
+                     "command_timeout_s": args.cmd_timeout, "seed_base": SEED_BASE,
+                     "repair": not args.no_repair, "proxy_mode": args.proxy},
+    }
+    (root / "comparison.json").write_text(json.dumps(comparison, indent=2), encoding="utf-8")
+    log(f"wrote {root / 'comparison.json'} (valid={valid})")
+    return int(not valid)
+
+
+def run_engine(args: argparse.Namespace) -> int:
     levels = sorted({int(x) for x in args.players.split(",") if x.strip()})
     if not levels:
         sys.exit("--players needs at least one level")

@@ -115,6 +115,52 @@ class CleanupReportTests(unittest.TestCase):
             self.assertEqual(report["fixture"]["sound"]["copy_sha256"], bench.sha256_file(sound))
 
 
+class ComparisonTests(unittest.TestCase):
+    def test_both_preserves_independent_reports_and_rejects_unmatched_cohorts(self):
+        for scenario in ("valid", "broken cohort", "different fixture", "cleanup failure"):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                output = root / "pair"
+                checkpoint, sound = root / "fixture.db", root / "sound.sqlite"
+                observed = []
+
+                def simulate_engine(args):
+                    self.assertEqual((args.db, args.sound, args.players), (checkpoint, sound, "1,16"))
+                    observed.append(args.engine)
+                    args.out.mkdir()
+                    broken = args.engine == "barn" and scenario == "broken cohort"
+                    fixture = "different" if args.engine == "barn" and scenario == "different fixture" else "same"
+                    run = {
+                        "fixture": {"sha256": fixture, "copy_sha256": fixture, "sound": {"sha256": "sound"}},
+                        "mix": [], "levels": [1, 16], "roster": [{"obj": 1}],
+                        "server": {"executable_sha256": args.engine},
+                        "results": [
+                            {"players": count, "p50_ms": 2, "p99_ms": 9,
+                             "completed_per_s": 20, "completed": 100, "failed": 0,
+                             "broken_connections": ["timeout"] if broken and count == 16 else []}
+                            for count in (1, 16)
+                        ],
+                    }
+                    if scenario == "cleanup failure":
+                        run["cleanup_error"] = "server did not stop"
+                    (args.out / "run.json").write_text(json.dumps(run), encoding="utf-8")
+                    return int(broken or "cleanup_error" in run)
+
+                argv = ["bench", "--engine", "both", "--db", str(checkpoint),
+                        "--sound", str(sound), "--out", str(output)]
+                with (patch.object(sys, "argv", argv),
+                      patch.object(bench, "run_engine", side_effect=simulate_engine),
+                      patch.object(bench, "log")):
+                    self.assertEqual(bench.main(), int(scenario != "valid"))
+                pair = json.loads((output / "comparison.json").read_text())
+                self.assertEqual(pair["valid"], scenario == "valid")
+                self.assertEqual(pair["inputs_match"], scenario in ("valid", "broken cohort"))
+                self.assertEqual(observed, ["toast"] if scenario == "cleanup failure" else ["toast", "barn"])
+                for engine in observed:
+                    self.assertEqual(pair["engines"][engine]["identity"]["executable_sha256"], engine)
+                    self.assertTrue((output / pair["engines"][engine]["run"]).is_file())
+
+
 class BootstrapScheduleTests(unittest.TestCase):
     def test_reads_schedule_from_native_producer_checkpoint(self):
         checkpoint = bench.REPO_ROOT / "engine" / "testdata" / "toast-suspended-call.db"
