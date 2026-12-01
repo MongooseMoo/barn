@@ -577,12 +577,16 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 				}
 			}
 		}
+		var inline [4]directRefHolder
+		holders := slices.Grow(inline[:0], len(writes.entries)+len(writes.joined))
 		for i := range writes.entries {
-			s.refreshDirectRefsPublishing(writes.entries[i].id, grantSeq)
+			holders = append(holders, s.directRefHolder(writes.entries[i].id))
+			isolationprobe.Pause("commit/direct-ref-holder-prepared")
 		}
 		for id := range writes.joined {
-			s.refreshDirectRefsPublishing(id, grantSeq)
+			holders = append(holders, s.directRefHolder(id))
 		}
+		s.publishDirectRefs(holders, grantSeq)
 		s.noteWaifRootsChanged()
 	}
 	if tx.diag != nil {
