@@ -215,8 +215,9 @@ func TestMapdeleteUsesPendingMapValueByteLimit(t *testing.T) {
 			ctx.PendingEffects = []task.PendingEffect{{
 				Kind: task.PendingEffectServerOptions,
 				ServerOptions: &task.PendingServerOptions{
-					MaxListValueBytes: ValueBytes(resultMap),
-					MaxMapValueBytes:  test.mapLimit,
+					MaxListValueBytes:  ValueBytes(resultMap),
+					MaxMapValueBytes:   test.mapLimit,
+					MaxConcatCatchable: true,
 				},
 			}}
 

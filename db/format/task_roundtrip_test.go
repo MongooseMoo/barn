@@ -93,6 +93,36 @@ func parseRaw(t *testing.T, raw []byte) *Database {
 	return database
 }
 
+func TestTaskRoundTripUsesCheckpointTimestampRounding(t *testing.T) {
+	original, err := captureDatabase(parseRaw(t, taskRoundTripRaw(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	original.queued[0].StartTime = time.Unix(-3, 500_000_000)
+	original.suspended[0].StartTime = time.Unix(100, 500_000_000)
+	reloaded, err := writeAndParse(original, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := captureDatabase(reloaded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	comparison := newRoundTripComparison(original.snapshot, state.snapshot)
+	if got := state.queued[0].StartTime.Unix(); got != -2 {
+		t.Fatalf("queued timestamp = %d, want -2", got)
+	}
+	if got := state.suspended[0].StartTime.Unix(); got != 101 {
+		t.Fatalf("suspended timestamp = %d, want 101", got)
+	}
+	if field := comparison.queuedTask(original.queued[0], state.queued[0]); field != "" {
+		t.Errorf("queued task round-trip mismatch: %s", field)
+	}
+	if field := comparison.suspendedTask(original.suspended[0], state.suspended[0]); field != "" {
+		t.Errorf("suspended task round-trip mismatch: %s", field)
+	}
+}
+
 func TestTaskRoundTripRetainsQueuedAndSuspendedTasks(t *testing.T) {
 	raw := taskRoundTripRaw(t)
 	for _, section := range []string{"\n1 queued tasks\n", "\n1 suspended tasks\n", "\n1 interrupted tasks\n"} {

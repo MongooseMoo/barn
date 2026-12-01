@@ -558,13 +558,18 @@ func (w *astWriter) target(target ir.Target) (types.Value, error) {
 func sourceAST(lines []string) types.Result {
 	source := strings.Join(lines, "\n")
 	program, err := parser.NewParser(source).ParseProgram()
-	if err == nil {
-		var tree types.Value
-		if tree, err = programAST(source, program); err == nil {
-			return types.Ok(tree)
-		}
+	if err != nil {
+		return astRaise(err.Error(), types.NewList([]types.Value{types.NewStr(err.Error())}))
 	}
-	return astRaise(err.Error(), types.NewList([]types.Value{types.NewStr(err.Error())}))
+	return astFromProgram(source, program)
+}
+
+func astFromProgram(source string, program *ir.Program) types.Result {
+	tree, err := programAST(source, program)
+	if err != nil {
+		return astRaise(err.Error(), types.NewList([]types.Value{types.NewStr(err.Error())}))
+	}
+	return types.Ok(tree)
 }
 
 func astRaise(message string, value types.Value) types.Result {
@@ -589,14 +594,15 @@ func builtinParseAST(ctx *Execution, args []types.Value) types.Result {
 		}
 		lines[i-1] = line.Str()
 	}
-	if _, diagnostics := ctx.Registry.Compiler().CompileMOO(lines); len(diagnostics) > 0 {
+	source, program, diagnostics := ctx.Registry.Compiler().ParseValidatedMOO(lines)
+	if len(diagnostics) > 0 {
 		errors := make([]types.Value, len(diagnostics))
 		for i, diagnostic := range diagnostics {
 			errors[i] = types.NewStr(diagnostic.Error())
 		}
 		return astRaise(diagnostics[0].Error(), types.NewList(errors))
 	}
-	return sourceAST(lines)
+	return astFromProgram(source, program)
 }
 
 // ---- tree to program ----------------------------------------------------
@@ -667,16 +673,7 @@ func (b *astBuilder) message() string {
 
 // find looks a field up with the exact letter case of its key.
 func astFind(node types.Value, key string) (types.Value, bool) {
-	value, ok := node.MapGet(types.NewStr(key))
-	if !ok {
-		return types.Value{}, false
-	}
-	for _, k := range node.Keys() {
-		if k.Type() == types.TYPE_STR && strings.EqualFold(k.Str(), key) {
-			return value, k.Str() == key
-		}
-	}
-	return types.Value{}, false
+	return node.GetWithCase(types.NewStr(key), true)
 }
 
 func (b *astBuilder) findRequired(node types.Value, key string) (types.Value, bool) {

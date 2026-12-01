@@ -566,7 +566,7 @@ func builtinSqliteOpen(ctx *Execution, args []types.Value) types.Result {
 			return errSQLiteDriverUnreachable
 		}
 		handle.rawTLS, handle.rawDB = tls, db
-		return sqliteSetUpConnection(tls, db, handle.limits)
+		return sqliteSetUpConnection(tls, db, handle.limits, &ctx.Session.runtime.pcre)
 	}); err != nil {
 		return fail(err.Error())
 	}

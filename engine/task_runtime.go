@@ -70,6 +70,8 @@ const escalateAfterWastedTicks = 200_000
 
 var ErrCommandVerbNoCode = errors.New("command verb has no code")
 
+var debugRetry = os.Getenv("BARN_DEBUG_RETRY") != ""
+
 // runTask executes a task's code using the bytecode VM
 func (s *Runtime) runTask(t *Task) (retErr error) {
 	defer t.ReleaseAdmission()
@@ -589,7 +591,7 @@ retryAttempt:
 					builtins.DiscardPendingEffects(s.session.NewExecution(ctx, &t.State))
 				}
 				s.store.NoteCommitRetry() // Phase A: count each actual conflict retry (observation-only)
-				if os.Getenv("BARN_DEBUG_RETRY") != "" {
+				if debugRetry {
 					slog.Warn("DEBUG-RETRY",
 						slog.Int64("task_id", t.ID),
 						slog.String("verb", t.VerbName),

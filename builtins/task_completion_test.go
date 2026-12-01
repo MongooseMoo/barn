@@ -3,8 +3,41 @@ package builtins
 import (
 	"testing"
 
+	dbstore "github.com/MongooseMoo/barn/db/store"
+	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
+
+type queuedTasksHost struct {
+	taskManagerStub
+	tasks []*task.State
+}
+
+func (m queuedTasksHost) GetQueuedTasks() []*task.State { return m.tasks }
+
+func TestQueueInfoExcludesStagedKill(t *testing.T) {
+	const owner types.ObjID = 7
+	ctx := newTestExecution()
+	ctx.Programmer = owner
+	ctx.Store = dbstore.NewStore()
+	ctx.Store.PutTaskRow(10, dbstore.TaskRow{Owner: owner, Status: dbstore.TaskRowSuspended})
+	ctx.StoreTxn = ctx.Store.BeginSnapshot(0)
+	defer ctx.StoreTxn.Release()
+	configureTestHost(ctx.Session, func(host *Host) {
+		host.TaskManager = queuedTasksHost{tasks: []*task.State{
+			task.NewState(10, owner, 1000, 1),
+			task.NewState(11, owner, 1000, 1),
+			task.NewState(12, owner+1, 1000, 1),
+		}}
+	})
+	if result := builtinKillTask(ctx, []types.Value{types.NewInt(10)}); result.IsError() {
+		t.Fatalf("stage kill: %v", result.Error)
+	}
+	result := builtinQueueInfo(ctx, []types.Value{types.NewObj(owner)})
+	if !result.IsNormal() || result.Val.Type() != types.TYPE_INT || result.Val.Int() != 1 {
+		t.Fatalf("queue_info after staged kill = %v, want 1", result)
+	}
+}
 
 func TestQueueInfoReportsLastInputTaskID(t *testing.T) {
 	ctx := ctxWithConnManager(&stubConnManager{conn: &stubConn{id: 7, lastInputTaskID: 913}})

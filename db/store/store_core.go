@@ -928,22 +928,26 @@ func (s *Store) Add(obj *Object) error {
 // gives an object saved under serialization id n, and every _TYPE_ANON value
 // naming it, the identity LoadedAnonymousIdentity(n). The identity never
 // enters the directory, ids.max or ids.highWater, so a numbered create() can
-// never take it. An object with a numbered id is refused.
-func (s *Store) AddAnonymous(obj *Object) {
+// never take it. An object with a numbered id is refused. Returns an error
+// when the identity already exists.
+func (s *Store) AddAnonymous(obj *Object) error {
 	if obj.id < AnonymousIdentityBase {
 		panic(fmt.Sprintf("store: anonymous object added with numbered id #%d; anonymous identities start at AnonymousIdentityBase", obj.id))
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if !obj.anonymous {
-		obj.anonymous = true
+	if s.anonObjects[obj.id] != nil {
+		return fmt.Errorf("anonymous object #%d already exists", obj.id)
 	}
+	obj = cloneObjectNonVerbState(obj)
+	obj.anonymous = true
 	ts := s.bumpClockLocked()
 	s.noteWaifRootsChanged()
 	stampObjectAll(obj, ts)
 	s.anonObjects[obj.id] = obj
 	casMaxID(&s.ids.anonHighWater, obj.id)
+	return nil
 }
 
 // AddRecycledSlot counts a numbered slot loaded as recycled. The slot holds no

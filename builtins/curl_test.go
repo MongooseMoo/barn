@@ -13,12 +13,14 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-func TestCurlTimeoutClampsOverflow(t *testing.T) {
-	const largestWholeSeconds = math.MaxInt64 / int64(time.Second)
-	for _, seconds := range []int64{largestWholeSeconds, 10_000_000_000, math.MaxInt64} {
-		if got := curlTimeout(seconds); got != time.Duration(largestWholeSeconds)*time.Second {
+func TestCurlTimeoutCapsLargeValues(t *testing.T) {
+	for _, seconds := range []int64{300, 301, math.MaxInt64} {
+		if got := curlTimeout(seconds); got != 300*time.Second {
 			t.Fatalf("curl timeout for %d seconds = %v", seconds, got)
 		}
+	}
+	if got := curlTimeout(0); got != 5*time.Second {
+		t.Fatalf("default curl timeout = %v", got)
 	}
 }
 

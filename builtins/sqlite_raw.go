@@ -5,6 +5,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"unsafe"
 
 	"github.com/MongooseMoo/barn/types"
@@ -525,7 +526,10 @@ func sqliteRegexp(tls *libc.TLS, ctx uintptr, argc int32, argv uintptr) {
 	// get_pcre(pattern, 0): case-sensitive, the compile pcre_match uses.
 	patternText := libc.GoString(pattern)
 	re, err := cachedPCREPattern(patternText, true)
-	recordPCRECacheLookup(patternText, true, err == nil)
+	db := sqlite3.Xsqlite3_user_data(tls, ctx)
+	if cache, ok := sqliteRegexpCaches.Load(db); ok {
+		cache.(*pcreStatsCache).recordLookup(patternText, true, err == nil)
+	}
 	if err != nil {
 		resultError(err.Error())
 		return
@@ -541,10 +545,21 @@ func sqliteRegexp(tls *libc.TLS, ctx uintptr, argc int32, argv uintptr) {
 	sqlite3.Xsqlite3_result_int(tls, ctx, result)
 }
 
+// SQLite passes connection identities, not Go pointers, to the callback.
+// Its destructor runs on connection close or registration failure.
+var sqliteRegexpCaches sync.Map // uintptr (sqlite3*) -> *pcreStatsCache
+
+func sqliteRegexpDestroy(_ *libc.TLS, db uintptr) {
+	sqliteRegexpCaches.Delete(db)
+}
+
 var (
 	sqliteRegexpFn = *(*uintptr)(unsafe.Pointer(&struct {
 		f func(*libc.TLS, uintptr, int32, uintptr)
 	}{sqliteRegexp}))
+	sqliteRegexpDestroyFn = *(*uintptr)(unsafe.Pointer(&struct {
+		f func(*libc.TLS, uintptr)
+	}{sqliteRegexpDestroy}))
 	sqliteRegexpName = func() uintptr {
 		p, err := libc.CString("REGEXP") // lives as long as the program
 		if err != nil {
@@ -556,7 +571,7 @@ var (
 
 // sqliteSetUpConnection registers REGEXP and matches the SQLite limits and
 // REAL-to-text precision of the Toast oracle.
-func sqliteSetUpConnection(tls *libc.TLS, db uintptr, limits map[int64]int64) error {
+func sqliteSetUpConnection(tls *libc.TLS, db uintptr, limits map[int64]int64, cache *pcreStatsCache) error {
 	// SQLite 3.52 changed the default from 15 digits to round-trip precision.
 	// Both MOO query builtins convert REAL results through SQLite's text API.
 	const argsSize = 2 * 8 // ccgo uses 8-byte slots for variadic arguments.
@@ -566,8 +581,11 @@ func sqliteSetUpConnection(tls *libc.TLS, db uintptr, limits map[int64]int64) er
 		return fmt.Errorf("setting SQLite floating-point text precision: %s", libc.GoString(sqlite3.Xsqlite3_errstr(tls, rc)))
 	}
 
-	sqlite3.Xsqlite3_create_function(tls, db, sqliteRegexpName, 2,
-		sqlite3.SQLITE_UTF8|sqlite3.SQLITE_DETERMINISTIC, 0, sqliteRegexpFn, 0, 0)
+	sqliteRegexpCaches.Store(db, cache)
+	if rc := sqlite3.Xsqlite3_create_function_v2(tls, db, sqliteRegexpName, 2,
+		sqlite3.SQLITE_UTF8|sqlite3.SQLITE_DETERMINISTIC, db, sqliteRegexpFn, 0, 0, sqliteRegexpDestroyFn); rc != sqlite3.SQLITE_OK {
+		return fmt.Errorf("registering SQLite REGEXP: %s", libc.GoString(sqlite3.Xsqlite3_errstr(tls, rc)))
+	}
 	for category, value := range limits {
 		sqliteApplyLimit(db, category, value)
 	}

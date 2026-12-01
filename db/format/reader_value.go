@@ -67,7 +67,7 @@ func (database *Database) readNestedValueAfterType(r *bufio.Reader, typeCode, de
 		if err != nil {
 			return types.None, err
 		}
-		return database.loadedStrBytes(bytes.TrimRight(line, "\n\r")), nil
+		return database.loadedStrBytes(bytes.TrimSuffix(line, []byte{'\n'})), nil
 
 	case 3: // ERR
 		errCode, err := readInt(r)

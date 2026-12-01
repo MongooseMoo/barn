@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/pprof"
+	"net/url"
 	"os"
 	"os/exec"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"time"
 
@@ -100,11 +103,11 @@ func BuildListenerSpecs(port int, listenFlags []string, portProvided bool) ([]li
 func formatListenerSpecs(specs []listener.Spec) string {
 	parts := make([]string, 0, len(specs))
 	for _, spec := range specs {
-		if spec.Path != "" {
-			parts = append(parts, fmt.Sprintf("%s://%s:%d%s", spec.Protocol, spec.Interface, spec.Port, spec.Path))
-			continue
+		endpoint := url.URL{
+			Scheme: string(spec.Protocol),
+			Host:   net.JoinHostPort(spec.Interface, strconv.FormatInt(spec.Port, 10)),
 		}
-		parts = append(parts, fmt.Sprintf("%s://%s:%d", spec.Protocol, spec.Interface, spec.Port))
+		parts = append(parts, endpoint.String()+spec.Path)
 	}
 	return strings.Join(parts, ", ")
 }
