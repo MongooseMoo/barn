@@ -284,7 +284,7 @@ func (s *Store) deleteResolvedVerbLocked(resolved ResolvedVerb) types.ErrorCode 
 // deleteVerbAtIndex removes exactly the verb at index from a private object
 // image. The caller owns obj exclusively and has already validated index.
 func deleteVerbAtIndex(obj *Object, index int) {
-	obj.verbList = append(obj.verbList[:index], obj.verbList[index+1:]...)
+	obj.verbList = slices.Delete(obj.verbList, index, index+1)
 	obj.rebuildVerbIndex()
 }
 
