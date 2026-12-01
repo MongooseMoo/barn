@@ -23,3 +23,5 @@ Publish the curl-only portion for hosted CI. Leave #416 open for raw net connect
 ## Hosted correction
 
 Initial hosted unit job 142866922474 failed the existing quota and inflight-cancellation fixtures because they lacked allow-list entries for their test-owned loopback listeners. A separate ingress checkpoint fixture only checked for a normal result, which also accepts the error map. These cases now use the same exact fixture-port helper, including the latter with a required response body, so they exercise their original paths.
+
+Replacement hosted Linux job 142874303319 reported only the new ingress body assertion. It correctly returned `hello~0D~0Aworld~0Atrailing~0D~7Etilde~00~FF` for the preexisting raw bytes; the expected assertion transcribed the LF after “world” as CR and omitted the CR after “trailing.” Both quota and cancellation fixtures passed on that same job. After correcting the literal, the named quota, cancellation and ingress fixtures passed ten race-enabled repeats (`ok github.com/MongooseMoo/barn/builtins 2.659s`, exit 0) using only the existing test-owned ephemeral fixtures.

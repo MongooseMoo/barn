@@ -208,7 +208,7 @@ func TestIngressBuiltinsRoundTripThroughCheckpoint(t *testing.T) {
 	if !curlRes.IsNormal() {
 		t.Fatalf("curl failed: %+v", curlRes)
 	}
-	if body, ok := curlRes.Val.MapGet(types.NewStr("body")); !ok || body.Str() != "hello~0D~0Aworld~0Dtrailing~7Etilde~00~FF" {
+	if body, ok := curlRes.Val.MapGet(types.NewStr("body")); !ok || body.Str() != "hello~0D~0Aworld~0Atrailing~0D~7Etilde~00~FF" {
 		t.Fatalf("curl body = %v", body)
 	}
 
