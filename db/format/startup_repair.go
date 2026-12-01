@@ -383,7 +383,7 @@ func (database *Database) repairInvalidObjectReferences(positions *objectPositio
 }
 
 func (database *Database) repairCycles(positions *objectPositions) {
-	parentCycles := parentCycleMembers(positions)
+	parentCycles := parentCycleComponents(positions)
 	locationCycles := locationCyclePaths(positions)
 	if parentCycles == nil && locationCycles == nil {
 		return
@@ -404,12 +404,20 @@ func (database *Database) repairCycles(positions *objectPositions) {
 		}
 	}
 	for i, obj := range positions.objs {
-		if parentCycles != nil && parentCycles[i] {
+		if parentCycles != nil && parentCycles[i] != 0 {
 			database.recordStartupRepair(formatOneObjRepair("Cycle in parent chain of #", obj.ID()))
-			for _, parent := range obj.Parents() {
+			parents := slices.DeleteFunc(obj.Parents(), func(parent types.ObjID) bool {
+				pos, ok := positions.get(parent)
+				if !ok || parentCycles[pos] != parentCycles[i] {
+					return false
+				}
 				removedChildren[edge{parent, obj.ID()}] = struct{}{}
+				return true
+			})
+			if len(parents) == 0 {
+				parents = nil
 			}
-			obj.SetParents(nil)
+			obj.SetParents(parents)
 		}
 		if locationCycles != nil && locationCycles[i] >= locationReachesCycle {
 			database.recordStartupRepair(formatOneObjRepair("Cycle in location chain of #", obj.ID()))
@@ -435,13 +443,13 @@ func (database *Database) repairCycles(positions *objectPositions) {
 	}
 }
 
-// parentCycleMembers reports, for each object in positions, whether it can reach
-// itself through one or more parent edges: whether it lies on a parent cycle.
+// parentCycleComponents gives every vertex of a parent cycle its component ID.
+// A zero ID marks an acyclic vertex. Cut only links within the same component.
 // An object that only inherits from a cycle is not on it. It finds the
 // strongly connected components of the parent graph once (Tarjan); an object
 // is on a cycle when its component has more than one member or it is its own
 // parent. Parent IDs with no object have no edges.
-func parentCycleMembers(positions *objectPositions) []bool {
+func parentCycleComponents(positions *objectPositions) []int32 {
 	objs := positions.objs
 	n := len(objs)
 	if n == 0 {
@@ -452,12 +460,12 @@ func parentCycleMembers(positions *objectPositions) []bool {
 		index, lowlink int32
 	}
 	nodes := make([]tarjanNode, n)
-	var onCycle []bool
-	markCycle := func(idx int32) {
+	var onCycle []int32
+	markCycle := func(idx, component int32) {
 		if onCycle == nil {
-			onCycle = make([]bool, n)
+			onCycle = make([]int32, n)
 		}
-		onCycle[idx] = true
+		onCycle[idx] = component + 1
 	}
 	var stack []int32
 	next := int32(1)
@@ -475,7 +483,7 @@ func parentCycleMembers(positions *objectPositions) []bool {
 			}
 			w := int32(pos)
 			if w == v {
-				markCycle(v)
+				markCycle(v, v)
 			}
 			if nodes[w].index == 0 {
 				connect(w)
@@ -496,7 +504,7 @@ func parentCycleMembers(positions *objectPositions) []bool {
 		for _, w := range component {
 			nodes[w].index = -nodes[w].index
 			if len(component) > 1 {
-				markCycle(w)
+				markCycle(w, v)
 			}
 		}
 		stack = stack[:top]

@@ -27,6 +27,8 @@ Hosted unit job 142700971579 found a valid continuation regression. The location
 
 The revised location walk distinguishes cycle members from paths that enter them and retains reciprocal links for nonmembers. The known good checkpoint test `TestBarnMoveHookMiddleFrameCheckpointsAsToastContinuation` passed all hook stages five times (`ok .../engine 4.318s`). Focused in-memory checks, including the surviving incoming location and legacy cycle-path diagnostics, passed ten race-enabled repeats (`ok .../db/format 2.506s`). Parent sentinel normalization remains quiet. The exact Broken3 log check now omits two messages for reverse links that are no longer reapplied. Remaining semantic and diagnostic checks are unchanged.
 
+The analogous bounded parent check confirmed that an already reciprocal feeder keeps its three parents. It also found that a true cycle member's alternate parents were erased (`cycle member #0 parents = [], want [3 4]`) because the cycle pass cleared every parent on that member. The revised parent walk retains edges outside the strongly connected component in their original order. The in-memory repair and lookup checks passed ten race-enabled repeats (`ok .../db/format 2.237s`).
+
 ## Next step
 
 [PR #1608](https://github.com/MongooseMoo/barn/pull/1608) is published. Verify hosted CI run 46664003366, including the existing repair fixtures and conformance starting from healthy data.

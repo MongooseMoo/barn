@@ -97,6 +97,34 @@ func TestStartupRepairLeavesHierarchyAcyclic(t *testing.T) {
 	}
 }
 
+func TestStartupRepairKeepsAcyclicParentLinks(t *testing.T) {
+	database := repairTestDatabase(0, 1, 2, 3, 4)
+	objects := database.Objects
+	objects[0].SetParents([]types.ObjID{3, 1, 4})
+	objects[1].SetParents([]types.ObjID{0})
+	objects[2].SetParents([]types.ObjID{4, 0, 3})
+	objects[0].SetChildren([]types.ObjID{1, 2})
+	objects[1].SetChildren([]types.ObjID{0})
+	objects[3].SetChildren([]types.ObjID{0, 2})
+	objects[4].SetChildren([]types.ObjID{2, 0})
+
+	database.repairStartupIssues()
+
+	if got := objects[0].Parents(); !slices.Equal(got, []types.ObjID{3, 4}) {
+		t.Errorf("cycle member #0 parents = %v, want [3 4]", got)
+	}
+	if got := objects[2].Parents(); !slices.Equal(got, []types.ObjID{4, 0, 3}) {
+		t.Errorf("cycle feeder #2 parents = %v, want [4 0 3]", got)
+	}
+	if got := objects[0].Children(); !slices.Equal(got, []types.ObjID{2}) {
+		t.Errorf("#0 children = %v, want [2]", got)
+	}
+	if got := objects[4].Children(); !slices.Equal(got, []types.ObjID{2, 0}) {
+		t.Errorf("acyclic parent #4 children = %v, want [2 0]", got)
+	}
+	assertRepairLogs(t, database, []string{"Cycle in parent chain of #0", "Cycle in parent chain of #1"})
+}
+
 // An object that inherits from or is located in a cycle without being on it
 // differs between the two checks: the parent check flags only cycle members,
 // the location check flags every object whose chain reaches the cycle.
