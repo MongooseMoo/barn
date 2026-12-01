@@ -1002,6 +1002,7 @@ func (t *State) suspendUntil(wake time.Time) {
 	t.setStateLocked(TaskSuspended)
 	t.suspendGen++
 	t.WakeTime = wake
+	t.WakeValue = types.NewInt(0)
 	t.notifyScheduleLocked()
 }
 
@@ -1246,6 +1247,19 @@ func (t *State) TakeExecReadyTime() time.Time {
 func (t *State) WakeDue(now time.Time) bool {
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
+	return t.wakeDueLocked(now)
+}
+
+// ResumeDue resumes a suspension whose deadline has arrived. A new timed wait
+// returns zero. A native checkpoint can also encode a ready continuation as a
+// timed wait, with an already published resume value.
+func (t *State) ResumeDue(now time.Time) bool {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	return t.wakeDueLocked(now) && t.resumeLocked(t.WakeValue)
+}
+
+func (t *State) wakeDueLocked(now time.Time) bool {
 	return t.Status == TaskSuspended && !t.WakeTime.IsZero() && !t.WakeTime.After(now)
 }
 

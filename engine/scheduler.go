@@ -383,11 +383,9 @@ func (s *scheduler) readyLocked(now time.Time, catalog []*Task) []*Task {
 		if deadline := t.ReadyDeadline(now); deadline.IsZero() || deadline.After(now) {
 			continue
 		}
-		if t.WakeDue(now) {
-			if t.Resume(types.NewInt(0)) {
-				ready = append(ready, t)
-				seen[t.ID] = true
-			}
+		if t.ResumeDue(now) {
+			ready = append(ready, t)
+			seen[t.ID] = true
 			continue
 		}
 		if t.GetState() == task.TaskQueued && (t.StmtIndex > 0 || t.VM() != nil) {
