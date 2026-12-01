@@ -2,6 +2,7 @@ package store
 
 import (
 	"container/heap"
+	"maps"
 	"slices"
 	"strings"
 
@@ -86,13 +87,10 @@ func (tx *StoreTxn) WaifProperties(value types.Value) (map[string]types.Value, t
 	if ec != types.E_NONE {
 		return nil, ec
 	}
-	properties := image.base.Properties()
 	if image.staged != nil {
-		for name, value := range image.staged {
-			properties[name] = value
-		}
+		return maps.Clone(image.staged), types.E_NONE
 	}
-	return properties, types.E_NONE
+	return image.base.Properties(), types.E_NONE
 }
 
 func (tx *StoreTxn) SetWaifProperty(value types.Value, name string, next types.Value) types.ErrorCode {
