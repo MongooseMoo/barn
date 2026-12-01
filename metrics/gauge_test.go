@@ -18,7 +18,11 @@ func TestPublishGaugeReplacesAndSerializesReaders(t *testing.T) {
 		workers.Go(func() {
 			<-start
 			PublishGauge(name, func() int64 { return int64(i) })
-			expvar.Get(name).String()
+			raw := expvar.Get(name).String()
+			value, err := strconv.Atoi(raw)
+			if err != nil || value < 0 || value >= 32 {
+				t.Errorf("concurrent gauge read = %q, want an integer from 0 to 31", raw)
+			}
 		})
 	}
 	close(start)

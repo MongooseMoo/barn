@@ -1,6 +1,6 @@
 <!-- codex-stop: 01a22f21-d206-7281-86aa-423016050fd3 -->
 - [x] Verify the reported gauge registration race and server retention. | Evidence: metrics/metrics.go looks up and publishes separately, and the process-wide expvar.Func captures the first LoadDatabase readers.
-- [ ] Publish the independent repair with focused coverage.
+- [x] Publish the independent repair with focused coverage. | Evidence: GitHub PR #1558, with both targeted tests passing ten times each.
 - [ ] Pass CI, merge through the queue and verify issue closure.
 
 # Barn issue 1461
@@ -20,3 +20,5 @@ Wave 13 prerequisite verified. All three PRs reached 30 successful checks with o
 The metrics registry serializes publication and atomically replaces the reader of an existing gauge. Server gauges register once and resolve one weak reference to the most recently successful LoadDatabase. The reference covers the gauge set and permits collection even for callers that load without starting or replacing a server. The gauge reports zero after collection.
 
 The two focused tests each passed ten iterations. They check concurrent registration plus live replacement, then two server gauge owners and collection of the latest owner. Full CI runs on the PR.
+
+Initial Build & unit tests annotated metrics/gauge_test.go with "result of (expvar.Var).String call not used". The concurrent read now checks the returned numeric value against the range of installed readers.
