@@ -5,6 +5,10 @@
 
 # Barn issue 271
 
+Hosted Build job 142887485748 failed the former relative allocation assertion: 200 absent-args-local calls allocated 288, and optimized present-args-local calls also allocated 288. The absent path's allocation did not increase. Repair the test against an independent ordinary-dispatch control while retaining a case where constructing the list adds one allocation.
+
+The revised assertion bounds unused two-argument calls against the same verb with zero arguments, which leaves room for one owned copy per call and exposes a second allocation. The original relative advantage remains pinned on a three-argument control. Measured 94 bare, 294 unused pair, 294 unused triple, 494 used triple across 200 calls in each of three repeats. Exact hosted failure: `200 calls without an args variable allocated 288, with one 288; want at least 150 fewer`. No production change in this correction.
+
 Compare historical VM frame allocations with current pools and normal verb execution.
 
 The original 16-player profile attributed 43% of allocated bytes to call-frame setup. The current tree has a frame recycling pool and contiguous locals allocator; that historical share cannot be assigned to the current call path without a matched profile. Initial check of #1649, #1651, and #1653 found no hosted failures.
