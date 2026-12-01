@@ -69,6 +69,7 @@ func (vm *VM) executeCallVerbNamed(name types.Value, argc int, site *verbCallSit
 	// Pop arguments
 	var args []types.Value
 	argsList := types.None
+	borrowedArgs := argc == 2
 	if argc == 0xFF {
 		// Splice mode: args list is on top of stack
 		listVal := vm.Pop()
@@ -76,6 +77,15 @@ func (vm *VM) executeCallVerbNamed(name types.Value, argc int, site *verbCallSit
 			return newMooError(types.E_TYPE, "expected list for spliced verb args")
 		}
 		args, argsList = splicedArgs(listVal), listVal
+	} else if borrowedArgs {
+		// Borrow a pair only until lookup determines whether the callee
+		// needs an args list. Before pushing a frame, dispatch owns a copy.
+		if vm.SP < argc {
+			panic("stack underflow")
+		}
+		start := vm.SP - argc
+		args = vm.Stack[start:vm.SP:vm.SP]
+		vm.SP = start
 	} else {
 		args = vm.PopN(argc)
 	}
@@ -87,7 +97,7 @@ func (vm *VM) executeCallVerbNamed(name types.Value, argc int, site *verbCallSit
 			return err
 		}
 	}
-	return vm.startVerbCallResolved(objVal, name.Str(), name, args, argsList, false, nil, site)
+	return vm.startVerbCallResolved(objVal, name.Str(), name, args, argsList, borrowedArgs, nil, site)
 }
 
 // verbNotFound is the E_VERBNF a verb call on target raises when no callable
@@ -218,11 +228,18 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 		return err
 	}
 	if borrowedArgs {
-		if len(args) == 1 && prog.BuiltinSlots.Args != 0 {
-			argsList = types.NewSingletonList(args[0])
-			args = splicedArgs(argsList)
-		} else {
+		if prog.BuiltinSlots.Args != 0 {
+			switch len(args) {
+			case 1:
+				argsList = types.NewSingletonList(args[0])
+			case 2:
+				argsList = types.NewList2(args[0], args[1])
+			}
+		}
+		if argsList.IsNone() {
 			args = append([]types.Value(nil), args...)
+		} else {
+			args = splicedArgs(argsList)
 		}
 	}
 

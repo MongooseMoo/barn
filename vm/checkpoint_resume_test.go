@@ -616,6 +616,24 @@ func TestCheckpointReloadsSuspendInFirstArgumentBeforeSplice(t *testing.T) {
 	}
 }
 
+func TestCheckpointKeepsNestedSmallVerbArguments(t *testing.T) {
+	source := `
+add_verb(#0, {#0, "rxd", "inner"}, {"this", "none", "this"});
+set_verb_code(#0, "inner", {"suspend(0); return args;"});
+add_verb(#0, {#0, "rxd", "outer"}, {"this", "none", "this"});
+set_verb_code(#0, "outer", {"return {this:inner(7, 8), args};"});
+return #0:outer(3);`
+	registry := newCheckpointResumeRegistry(t)
+	program, diagnostics := registry.Compiler().CompileMOO(strings.Split(source, "\n"))
+	if len(diagnostics) != 0 {
+		t.Fatal(diagnostics)
+	}
+	results, _, checkpoints := runCheckpointResumeCase(t, registry, program, checkpointSuspendedVM, sourceFuzzTicks, true)
+	if checkpoints != 1 || len(results) != 1 || results[0].Flow != types.FlowReturn || results[0].Val.String() != "{{7, 8}, {3}}" {
+		t.Fatalf("%d checkpoints, results %v; want one checkpoint and {{7, 8}, {3}}", checkpoints, results)
+	}
+}
+
 // Issue #917: a task suspended in a catch expression's handler was refused
 // by ExportNativeSnapshot ("operand stack of 1 does not match its call
 // site"): the import layout still counted the guarded expression's result,
