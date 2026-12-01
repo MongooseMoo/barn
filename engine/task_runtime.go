@@ -706,7 +706,7 @@ retryAttempt:
 		t.SetState(task.TaskKilled)
 		t.ClearCallStack()
 	} else if result.Flow == types.FlowException {
-		s.reportUncaughtException(t, scope, result)
+		s.reportUncaughtException(t, scope, result, attemptTicks, executedTicks)
 	} else {
 		t.SetState(task.TaskCompleted)
 	}
@@ -944,7 +944,7 @@ func (s *Runtime) handOffSuspended(t *Task, ctx *task.Context, bcVM *vm.VM, anon
 // #0:handle_uncaught_error, then the fallback traceback. The slice's own
 // writes are already committed and the commit gate released by the time it
 // runs.
-func (s *Runtime) reportUncaughtException(t *Task, scope *admission.Scope, result types.Result) {
+func (s *Runtime) reportUncaughtException(t *Task, scope *admission.Scope, result types.Result, attemptTicks, executedTicks int64) {
 	t.SetState(task.TaskKilled)
 	handled := false
 	timedOut := false
@@ -1004,7 +1004,7 @@ func (s *Runtime) reportUncaughtException(t *Task, scope *admission.Scope, resul
 	// Every uncaught task exception gets one log record, forked or not, and
 	// whether or not a database hook handled it (including a failure of the hook
 	// task itself). This record is Barn's own; what the player sees is below.
-	s.logTraceback(t, result, stack, handled)
+	s.logTraceback(t, result, stack, handled, attemptTicks, executedTicks)
 	if !handled {
 		// When a database's eval verb catches the error itself — e.g. Test.db
 		// wraps results as {status, result} — the task completes normally and
