@@ -71,8 +71,8 @@ func builtinMapdelete(ctx *Execution, args []types.Value) types.Result {
 			}
 			result = result.MapDelete(key)
 		}
-		if err := ctx.Session.CheckMapLimitForTask(ctx.Context, result); err != types.E_NONE {
-			return types.Err(err)
+		if ctx.Session.CheckMapLimitForTask(ctx.Context, result) != types.E_NONE {
+			return ctx.spaceResult()
 		}
 		return types.Ok(result)
 	}
@@ -90,8 +90,8 @@ func builtinMapdelete(ctx *Execution, args []types.Value) types.Result {
 	result := m.MapDelete(key)
 
 	// Check the map limit, independently of the list value byte limit.
-	if err := ctx.Session.CheckMapLimitForTask(ctx.Context, result); err != types.E_NONE {
-		return types.Err(err)
+	if ctx.Session.CheckMapLimitForTask(ctx.Context, result) != types.E_NONE {
+		return ctx.spaceResult()
 	}
 
 	return types.Ok(result)
@@ -142,8 +142,8 @@ func builtinMapmerge(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	// Check size limit
-	if err := ctx.Session.CheckMapLimitForTask(ctx.Context, result); err != types.E_NONE {
-		return types.Err(err)
+	if ctx.Session.CheckMapLimitForTask(ctx.Context, result) != types.E_NONE {
+		return ctx.spaceResult()
 	}
 
 	return types.Ok(result)

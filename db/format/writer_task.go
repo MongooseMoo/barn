@@ -7,6 +7,12 @@ import (
 	"time"
 )
 
+// checkpointTaskStartSeconds rounds to the nearest Unix second, with half
+// seconds rounding up even before the epoch.
+func checkpointTaskStartSeconds(start time.Time) int64 {
+	return start.Add(500 * time.Millisecond).Unix()
+}
+
 // SetTaskSnapshots sets queued and suspended task snapshots for serialization.
 func (w *Writer) SetTaskSnapshots(queued, suspended []task.Snapshot) {
 	w.queuedTasks = append([]task.Snapshot(nil), queued...)
@@ -63,7 +69,7 @@ func (w *Writer) writeQueuedTask(t task.Snapshot) error {
 	if firstLineno <= 0 {
 		return fmt.Errorf("task has no fork program first line")
 	}
-	st := t.StartTime.Add(500 * time.Millisecond).Unix()
+	st := checkpointTaskStartSeconds(t.StartTime)
 
 	if err := w.writeIntFields('\n', 0, int64(firstLineno), st, t.ID); err != nil {
 		return err

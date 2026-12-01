@@ -24,7 +24,7 @@ func (w *Writer) writeSuspendedTask(snapshot task.Snapshot) error {
 	if start.IsZero() {
 		start = time.Now()
 	}
-	if err := w.writeIntFields(' ', start.Add(500*time.Millisecond).Unix(), snapshot.ID); err != nil {
+	if err := w.writeIntFields(' ', checkpointTaskStartSeconds(start), snapshot.ID); err != nil {
 		return err
 	}
 	if err := w.writeValue(snapshot.WakeValue); err != nil {

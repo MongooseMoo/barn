@@ -8,6 +8,38 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func TestAnonymousFrameReceiverVisibility(t *testing.T) {
+	store := dbstore.NewStore()
+	const owner types.ObjID = 1
+	id, code := store.DirectTxn().CreateObject(nil, owner, true)
+	if code != types.E_NONE {
+		t.Fatalf("create anonymous receiver: %v", code)
+	}
+	for _, test := range []struct {
+		name       string
+		programmer types.ObjID
+		wizard     bool
+		receiver   types.Value
+		want       types.Value
+	}{
+		{"owner", owner, false, types.NewAnon(id), types.NewAnon(id)},
+		{"wizard", 2, true, types.NewAnon(id), types.NewAnon(id)},
+		{"unrelated", 2, false, types.NewAnon(id), types.NewAnon(types.ObjNothing)},
+		{"missing", owner, false, types.NewAnon(id + 1), types.NewAnon(types.ObjNothing)},
+		{"numbered", 2, false, types.NewObj(0), types.NewObj(0)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := newTestExecution()
+			ctx.Store, ctx.Programmer, ctx.IsWizard = store, test.programmer, test.wizard
+			frame := types.ActivationFrame{ThisValue: test.receiver}
+			redactAnonymousThis(ctx, &frame)
+			if !frame.ThisValue.Equal(test.want) {
+				t.Errorf("visible receiver = %v, want %v", frame.ThisValue, test.want)
+			}
+		})
+	}
+}
+
 func TestCallersRedactsAnonymousThisFromUnrelatedViewer(t *testing.T) {
 	store := dbstore.NewStore()
 	if err := store.Add(dbstore.NewObject(0, 0)); err != nil {

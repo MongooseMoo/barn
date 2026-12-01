@@ -1,6 +1,7 @@
 <!-- codex-stop: 01a22f24-8b8e-78a1-84b7-80b480d405be -->
 - [x] Confirm and disposition Barn #1475 | Evidence: Wide-frame reads measured 2,977.9 to 754.9 us/op, native writes 3 to 0 allocations/op, and focused duplicate-local and byte-for-byte writer tests passed.
-- [ ] Verify PR checks and merge if fixed
+- [ ] Verify PR checks on the reconciled head
+- [ ] Verify merge and issue closure
 
 # Barn #1475
 
@@ -14,6 +15,8 @@ Confirm the reported behavior and deliver any repair through the merge queue.
 
 The suspended VM, queued and interrupted task, and active connection writers repeatedly call fmt for records consisting primarily of decimal integers. The existing `Writer.numBuf` and primitive writers provide reusable storage. The exact field positions, spaces, signs, line endings, and string validation remain part of the format.
 
+[PR #1548](https://github.com/MongooseMoo/barn/pull/1548) passed all 32 checks and entered the native merge queue.
+
 ## Decisions
 
 Keep the small-input scan where either dimension has at most 16 entries. For a wide frame, index the first valid declaration slot for each exact name and assign the saved locals in their existing order. This supports both legacy declarations and native or Barn v2 frames, including accepted duplicate names. Use the reusable numeric scratch array for decimal records and share the common activation field encoder. Keep string validation on the interrupted-task status.
@@ -24,4 +27,4 @@ Windows amd64, ten samples per revision at `-cpu 2 -benchtime 100ms`. A 1,024-lo
 
 ## Next step
 
-Publish and watch PR CI, including the cross-engine checkpoint checks, then submit the verified head to the queue.
+The queue removed the previous green PR for a merge conflict in the suspended-task writer. The reconciliation uses the shared timestamp-rounding helper from master in the reusable numeric writer. Both serialization choices and existing regression cases are retained. Verify CI on the reconciled head and re-enter the queue after runner recovery.

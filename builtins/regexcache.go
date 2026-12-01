@@ -112,16 +112,15 @@ func cachedPCREPattern(pattern string, caseSensitive bool) (*pcrePattern, error)
 	if !caseSensitive {
 		opts |= regexp2.IgnoreCase
 	}
-	err := checkPCRELookbehinds(pattern)
+	compiledPattern, groups, err := scanPCREPattern(pattern)
 	var re *regexp2.Regexp
 	if err == nil {
-		re, err = regexp2.Compile(pattern, opts)
+		re, err = regexp2.Compile(compiledPattern, opts)
 	}
 	if err == nil {
 		re.MatchTimeout = pcreMatchTimeout
-		groups := pcreCaptureGroups(pattern)
 		p := &pcrePattern{re: re, groups: groups, groupKeys: pcreGroupKeys(groups)}
-		compilePCRERE2(p, pattern, caseSensitive)
+		compilePCRERE2(p, compiledPattern, caseSensitive)
 		entry = regexpCacheEntry{pcre: p}
 	} else {
 		entry = regexpCacheEntry{err: err}
@@ -137,62 +136,9 @@ func cachedPCREPattern(pattern string, caseSensitive bool) (*pcrePattern, error)
 	return entry.pcre, entry.err
 }
 
-// pcreCaptureGroups scans a PCRE pattern and returns its capture groups in
-// PCRE numbering order: the name of each named group ((?P<n>), (?<n>), (?'n'))
-// or "" for a plain (...) group. Non-capturing constructs — (?:, lookaround,
-// atomic groups, inline flags, comments — are skipped, as are escapes and the
-// contents of character classes.
-func pcreCaptureGroups(pattern string) []string {
-	var groups []string
-	for i := 0; i < len(pattern); i++ {
-		switch pattern[i] {
-		case '\\':
-			i++ // the escaped character is never syntax
-		case '[':
-			i = skipPCREClass(pattern, i)
-		case '(':
-			if i+1 >= len(pattern) || pattern[i+1] != '?' {
-				if i+1 < len(pattern) && pattern[i+1] == '*' {
-					continue // (*VERB) control verb, not a group
-				}
-				groups = append(groups, "")
-				continue
-			}
-			rest := pattern[i+2:]
-			if strings.HasPrefix(rest, "#") {
-				// A (?#...) comment ends at the first ')'; parentheses
-				// inside it are comment text, not groups.
-				end := strings.IndexByte(rest, ')')
-				if end < 0 {
-					return groups
-				}
-				i += 2 + end
-				continue
-			}
-			var close byte
-			switch {
-			case strings.HasPrefix(rest, "P<"):
-				rest, close = rest[1:], '>'
-			case strings.HasPrefix(rest, "<") && !strings.HasPrefix(rest, "<=") && !strings.HasPrefix(rest, "<!"):
-				close = '>'
-			case strings.HasPrefix(rest, "'"):
-				close = '\''
-			default:
-				continue // non-capturing construct
-			}
-			end := strings.IndexByte(rest[1:], close)
-			if end < 0 {
-				continue
-			}
-			groups = append(groups, rest[1:1+end])
-		}
-	}
-	return groups
-}
-
 // skipPCREClass returns the index of the ']' closing the character class that
 // opens at pattern[start], honoring a leading ']' or '^]' literal and escapes.
-func skipPCREClass(pattern string, start int) int {
+func skipPCREClass(pattern string, start int, onQuote func(start, end int, quoted string)) int {
 	i := start + 1
 	if i < len(pattern) && pattern[i] == '^' {
 		i++
@@ -203,7 +149,15 @@ func skipPCREClass(pattern string, start int) int {
 	for ; i < len(pattern); i++ {
 		switch pattern[i] {
 		case '\\':
-			i++
+			if i+1 < len(pattern) && pattern[i+1] == 'Q' {
+				quoted, end := pcreQuotedLiteral(pattern, i+2)
+				if onQuote != nil {
+					onQuote(i, end, quoted)
+				}
+				i = end - 1
+			} else {
+				i++
+			}
 		case '[':
 			// POSIX class such as [:alpha:] inside the set.
 			if i+1 < len(pattern) && pattern[i+1] == ':' {
