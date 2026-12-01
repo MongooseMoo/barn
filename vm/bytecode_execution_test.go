@@ -2,6 +2,7 @@ package vm
 
 import (
 	"math"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -76,6 +77,15 @@ return {@r, {a, b}};`, nil, nil)
 func runBytecodeExpr(t *testing.T, expr string) types.Result {
 	t.Helper()
 	return runBytecodeProgram(t, "return "+expr+";", nil, nil)
+}
+
+func TestIntegerLiteralPreservesFullWidth(t *testing.T) {
+	for _, want := range []int64{0, 1, -1, 4294967296, 4294967297, -4294967297, 4294968296} {
+		literal := strconv.FormatInt(want, 10)
+		t.Run(literal, func(t *testing.T) {
+			requireInt(t, runBytecodeExpr(t, literal), want)
+		})
+	}
 }
 
 func TestForRangeSupportsObjectBounds(t *testing.T) {
