@@ -4,6 +4,7 @@ package listener
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -135,10 +136,12 @@ func ParseSpec(raw string) (Spec, error) {
 		return Spec{}, fmt.Errorf("listener spec %q has invalid port", raw)
 	}
 
+	ip, _ := netip.ParseAddr(host)
 	spec := Spec{
 		Protocol:  protocol,
 		Port:      port,
 		Interface: host,
+		IPv6:      ip.Is6() && !ip.Is4In6(),
 		Path:      parsed.EscapedPath(),
 	}
 	query := parsed.Query()
