@@ -309,7 +309,11 @@ func (b *barnCommand) execute(out, errOut io.Writer) error {
 		if err != nil {
 			return fmt.Errorf("logging setup failed: %w", err)
 		}
-		defer named.Close()
+		defer func() {
+			if err := named.Close(); err != nil {
+				slog.Warn("close named log file", slog.Any("err", err))
+			}
+		}()
 		logOptions.NamedFile = named
 		cfg.ReopenLog = named.Reopen
 	}
