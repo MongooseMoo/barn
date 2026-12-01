@@ -17,8 +17,8 @@ live and its unqualified `CompleteExec` is independent of suspension
 generation. The sleep also ignores task kill and runtime shutdown.
 
 #1531 merged session-scoped handle accounting. It did not change when this
-builtin starts work. Reuse the commit-deferred/generation-checked threaded
-path, preserve its inline echo, use a cancellable timer, and reject delays
+builtin starts work. Reuse the commit-deferred start, keep the external wait
+with generation-checked completion, use a cancellable timer, and reject delays
 that cannot be represented by the timer. The stock Toast oracle excludes the
 capability, as recorded in `docs/builtin-descriptors.md`; this is Barn's
 extension.
@@ -31,9 +31,15 @@ input. Both cancellation cases release the session handle while a five-second
 timer is pending. A killed task stays killed and runtime shutdown queues
 `E_INTRPT`.
 
-The native signature and capability remain the same. The background test
-now uses the ordinary threaded suspension instead of setting exec state.
+The owner and wizard still cannot use `resume()` to replace the outstanding
+result, as verified through the engine's published task row. The external
+wait carries `background_test` as its label, which gives the interrupted
+checkpoint writer its required status string. The reader handles that
+record as an interrupted wait returning `E_INTRPT`. While it is live,
+`queued_tasks()` presents that label in place of the prior numeric start
+time and omits variables, as it does for other named external waits.
 
 ## Next step
 
-Verify pull request checks and preserve pinned Elle histories.
+PR #1583 opened. Publish the named-wait revision, verify its checks, and
+preserve pinned Elle histories.
