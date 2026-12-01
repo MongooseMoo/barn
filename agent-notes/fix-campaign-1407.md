@@ -23,4 +23,4 @@ An always-invalid negative index does not depend on list shape. Preserve `E_INVI
 
 ## Next step
 
-Publish and verify pinned Elle history and hosted CI. Open #1573 changes verb-scan metrics separately, and #1604 changes published verb backing for scalar or property commits. Neither adjusts these indexed transaction methods.
+Verify pinned Elle history and hosted CI for [PR #1628](https://github.com/MongooseMoo/barn/pull/1628). The focused acceptance case confirms that extending the verb list between the index miss and an independent staged write rejects the commit with `E_INVARG` and only `ConflictVerbScan` on the indexed object, for both methods. The independent write stays unpublished. The updated race run returned `ok github.com/MongooseMoo/barn/db/store 2.537s`. Open #1573 changes verb-scan metrics separately, and #1604 changes published verb backing for scalar or property commits. Neither adjusts these indexed transaction methods.
