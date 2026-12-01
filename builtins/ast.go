@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/MongooseMoo/barn/compiler"
 	"github.com/MongooseMoo/barn/ir"
@@ -628,12 +629,20 @@ func newASTBuilder(registry *Registry) *astBuilder {
 	return b
 }
 
+// truncateASTDiagnostic preserves rune boundaries within the byte limit.
+func truncateASTDiagnostic(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	for limit > 0 && !utf8.RuneStart(s[limit]) {
+		limit--
+	}
+	return s[:limit]
+}
+
 // fail records the problem, cut to the fork's 199-byte message buffer.
 func (b *astBuilder) fail(format string, a ...any) {
-	b.err = fmt.Sprintf(format, a...)
-	if len(b.err) > 199 {
-		b.err = b.err[:199]
-	}
+	b.err = truncateASTDiagnostic(fmt.Sprintf(format, a...), 199)
 }
 
 func (b *astBuilder) atKey(key string) { b.path = append(b.path, "."+key) }
@@ -647,7 +656,7 @@ func (b *astBuilder) message() string {
 	}
 	where := path.String()
 	if len(where) > 200 {
-		where = where[:200] + "..."
+		where = truncateASTDiagnostic(where, 200) + "..."
 	}
 	message := "Invalid AST"
 	if where != "" {
