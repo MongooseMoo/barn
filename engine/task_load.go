@@ -184,6 +184,7 @@ func (s *Runtime) loadQueuedTask(saved *dbformat.QueuedTask) error {
 	t.ForkCreator = s
 	t.ForkInfo = &types.ForkInfo{
 		SourceLines: append([]string(nil), saved.Code...),
+		FirstLine:   saved.FirstLine,
 		ThisObj:     saved.This,
 		Player:      saved.Player,
 		Caller:      saved.Player,
