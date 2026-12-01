@@ -23,7 +23,11 @@ func (database *Database) repairStartupIssues() {
 	database.repairInvalidObjectReferences(&positions)
 	database.repairCycles(&positions)
 	database.repairTopDownInconsistencies(&positions)
-	database.repairBottomUpInconsistencies(&positions)
+	if database.repairBottomUpInconsistencies(&positions) {
+		// Reverse-only claims can introduce edges that the first cycle pass
+		// could not see. The common already-consistent case needs one pass.
+		database.repairCycles(&positions)
+	}
 }
 
 func formatOneObjRepair(prefix string, id types.ObjID) string {
@@ -263,9 +267,9 @@ func (positions *objectPositions) get(id types.ObjID) (int, bool) {
 	return off, true
 }
 
-func (positions *objectPositions) isValid(id types.ObjID) bool {
+func (positions *objectPositions) isValidObject(id types.ObjID) bool {
 	if id < 0 {
-		return id == types.ObjNothing
+		return false
 	}
 	pos, ok := positions.get(id)
 	if !ok {
@@ -278,7 +282,7 @@ func (database *Database) filterInvalidParents(positions *objectPositions, obj *
 	parents := obj.Parents()
 	kept := 0
 	for i, parentID := range parents {
-		if positions.isValid(parentID) {
+		if positions.isValidObject(parentID) {
 			if kept != i {
 				parents[kept] = parentID
 			}
@@ -296,7 +300,7 @@ func (database *Database) filterInvalidChildren(positions *objectPositions, obj 
 	children := obj.Children()
 	kept := 0
 	for i, childID := range children {
-		if positions.isValid(childID) {
+		if positions.isValidObject(childID) {
 			if kept != i {
 				children[kept] = childID
 			}
@@ -314,7 +318,7 @@ func (database *Database) filterInvalidContents(positions *objectPositions, obj 
 	contents := obj.Contents()
 	kept := 0
 	for i, contentID := range contents {
-		if positions.isValid(contentID) {
+		if positions.isValidObject(contentID) {
 			if kept != i {
 				contents[kept] = contentID
 			}
@@ -333,13 +337,13 @@ func (database *Database) repairInvalidObjectReferences(positions *objectPositio
 		minID, maxID := positions.minID, positions.maxID
 		for _, obj := range positions.objs {
 			for _, parentID := range obj.Parents() {
-				if (parentID < minID || parentID > maxID) && parentID != types.ObjNothing {
+				if parentID < minID || parentID > maxID {
 					database.filterInvalidParents(positions, obj)
 					break
 				}
 			}
 			for _, childID := range obj.Children() {
-				if (childID < minID || childID > maxID) && childID != types.ObjNothing {
+				if childID < minID || childID > maxID {
 					database.filterInvalidChildren(positions, obj)
 					break
 				}
@@ -349,7 +353,7 @@ func (database *Database) repairInvalidObjectReferences(positions *objectPositio
 				obj.SetLocation(types.ObjNothing)
 			}
 			for _, contentID := range obj.Contents() {
-				if (contentID < minID || contentID > maxID) && contentID != types.ObjNothing {
+				if contentID < minID || contentID > maxID {
 					database.filterInvalidContents(positions, obj)
 					break
 				}
@@ -365,7 +369,7 @@ func (database *Database) repairInvalidObjectReferences(positions *objectPositio
 		if len(obj.Children()) > 0 {
 			database.filterInvalidChildren(positions, obj)
 		}
-		if loc := obj.Location(); loc != types.ObjNothing && !positions.isValid(loc) {
+		if loc := obj.Location(); loc != types.ObjNothing && !positions.isValidObject(loc) {
 			database.recordStartupRepair(formatTwoObjRepair(obj.ID(), ".location = #", loc, " <invalid> ... fixed"))
 			obj.SetLocation(types.ObjNothing)
 		}
@@ -382,14 +386,35 @@ func (database *Database) repairCycles(positions *objectPositions) {
 		return
 	}
 
+	type edge struct{ owner, member types.ObjID }
+	removedChildren := make(map[edge]struct{})
+	removedContents := make(map[edge]struct{})
 	for i, obj := range positions.objs {
 		if parentCycles != nil && parentCycles[i] {
 			database.recordStartupRepair(formatOneObjRepair("Cycle in parent chain of #", obj.ID()))
+			for _, parent := range obj.Parents() {
+				removedChildren[edge{parent, obj.ID()}] = struct{}{}
+			}
 			obj.SetParents(nil)
 		}
 		if locationCycles != nil && locationCycles[i] {
 			database.recordStartupRepair(formatOneObjRepair("Cycle in location chain of #", obj.ID()))
+			removedContents[edge{obj.Location(), obj.ID()}] = struct{}{}
 			obj.SetLocation(types.ObjNothing)
+		}
+	}
+	for _, obj := range positions.objs {
+		if len(removedChildren) != 0 {
+			obj.SetChildren(slices.DeleteFunc(obj.Children(), func(child types.ObjID) bool {
+				_, removed := removedChildren[edge{obj.ID(), child}]
+				return removed
+			}))
+		}
+		if len(removedContents) != 0 {
+			obj.SetContents(slices.DeleteFunc(obj.Contents(), func(content types.ObjID) bool {
+				_, removed := removedContents[edge{obj.ID(), content}]
+				return removed
+			}))
 		}
 	}
 }
@@ -719,9 +744,11 @@ func (database *Database) repairTopDownInconsistencies(positions *objectPosition
 	}
 }
 
-func (database *Database) repairBottomUpInconsistencies(positions *objectPositions) {
+// repairBottomUpInconsistencies reports whether it added a forward edge.
+func (database *Database) repairBottomUpInconsistencies(positions *objectPositions) bool {
 	parents := newRelationIndex(positions)
 	objs := positions.objs
+	added := false
 	for i, obj := range objs {
 		objID := obj.ID()
 		for _, childID := range obj.Children() {
@@ -734,18 +761,29 @@ func (database *Database) repairBottomUpInconsistencies(positions *objectPositio
 				if !parents.contains(childPos, ps, i) {
 					database.recordStartupRepair(formatTwoObjRepair(objID, " not in it's child's (#", childID, ") parents"))
 					child.SetParents(parents.add(childPos, ps, i))
+					added = true
 				}
 			}
 		}
 
-		for _, contentID := range obj.Contents() {
-			if contentPos, ok := positions.get(contentID); ok {
-				content := objs[contentPos]
-				if content.Location() != objID {
-					database.recordStartupRepair(formatTwoObjRepair(objID, " not in it's content's (#", contentID, ") location"))
-					content.SetLocation(objID)
-				}
+		obj.SetContents(slices.DeleteFunc(obj.Contents(), func(contentID types.ObjID) bool {
+			contentPos, ok := positions.get(contentID)
+			if !ok {
+				return false
 			}
-		}
+			content := objs[contentPos]
+			loc := content.Location()
+			if loc == objID {
+				return false
+			}
+			database.recordStartupRepair(formatTwoObjRepair(objID, " not in it's content's (#", contentID, ") location"))
+			if loc != types.ObjNothing {
+				return true
+			}
+			content.SetLocation(objID)
+			added = true
+			return false
+		}))
 	}
+	return added
 }

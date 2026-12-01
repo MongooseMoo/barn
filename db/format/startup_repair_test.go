@@ -26,6 +26,73 @@ func assertRepairLogs(t *testing.T, database *Database, want []string) {
 	}
 }
 
+func TestStartupRepairKeepsReciprocalContainment(t *testing.T) {
+	database := repairTestDatabase(0, 1, 2, 3, 4, 5)
+	objects := database.Objects
+	objects[0].SetContents([]types.ObjID{2, types.ObjNothing, 3, 5})
+	objects[1].SetContents([]types.ObjID{2, 4, 5})
+	objects[2].SetLocation(0)
+	objects[3].SetLocation(0)
+	objects[4].SetParents([]types.ObjID{1, types.ObjNothing, 0})
+	objects[1].SetChildren([]types.ObjID{4, types.ObjNothing})
+	objects[0].SetChildren([]types.ObjID{4})
+
+	database.repairStartupIssues()
+
+	if got := objects[0].Contents(); !slices.Equal(got, []types.ObjID{2, 3, 5}) {
+		t.Errorf("#0 contents = %v, want [2 3 5]", got)
+	}
+	if got := objects[1].Contents(); !slices.Equal(got, []types.ObjID{4}) {
+		t.Errorf("#1 contents = %v, want [4]", got)
+	}
+	if objects[2].Location() != 0 || objects[4].Location() != 1 || objects[0].Location() != types.ObjNothing {
+		t.Errorf("locations #2=%d #4=%d #0=%d, want 0 1 -1", objects[2].Location(), objects[4].Location(), objects[0].Location())
+	}
+	if loc := objects[5].Location(); loc != 0 {
+		t.Errorf("first container claim for #5 lost to #%d", loc)
+	}
+	if got := objects[4].Parents(); !slices.Equal(got, []types.ObjID{1, 0}) {
+		t.Errorf("#4 parents = %v, want [1 0]", got)
+	}
+	if got := objects[1].Children(); !slices.Equal(got, []types.ObjID{4}) {
+		t.Errorf("#1 children = %v, want [4]", got)
+	}
+}
+
+func TestStartupRepairLeavesHierarchyAcyclic(t *testing.T) {
+	for _, reverseOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reverse-only=%v", reverseOnly), func(t *testing.T) {
+			database := repairTestDatabase(0, 1, 2)
+			objects := database.Objects
+			objects[0].SetChildren([]types.ObjID{1, 2})
+			objects[1].SetChildren([]types.ObjID{0})
+			objects[0].SetContents([]types.ObjID{1})
+			objects[1].SetContents([]types.ObjID{0})
+			if !reverseOnly {
+				objects[0].SetParents([]types.ObjID{1})
+				objects[1].SetParents([]types.ObjID{0})
+				objects[0].SetLocation(1)
+				objects[1].SetLocation(0)
+			}
+
+			database.repairStartupIssues()
+
+			for _, id := range []types.ObjID{0, 1} {
+				obj := objects[id]
+				if len(obj.Parents()) != 0 || obj.Location() != types.ObjNothing || len(obj.Contents()) != 0 {
+					t.Errorf("#%d kept a cycle link: parents=%v location=%d contents=%v", id, obj.Parents(), obj.Location(), obj.Contents())
+				}
+			}
+			if !slices.Equal(objects[0].Children(), []types.ObjID{2}) || len(objects[1].Children()) != 0 || !slices.Equal(objects[2].Parents(), []types.ObjID{0}) {
+				t.Errorf("children #0=%v #1=%v, #2 parents=%v, want [2] [] [0]", objects[0].Children(), objects[1].Children(), objects[2].Parents())
+			}
+			database.startupRepairLogs = nil
+			database.repairStartupIssues()
+			assertRepairLogs(t, database, nil)
+		})
+	}
+}
+
 // An object that inherits from or is located in a cycle without being on it
 // differs between the two checks: the parent check flags only cycle members,
 // the location check flags every object whose chain reaches the cycle.
@@ -254,17 +321,17 @@ func TestObjectPositionsLookupModes(t *testing.T) {
 			if _, ok := positions.get(tc.ids[len(tc.ids)-1] + 1); ok {
 				t.Fatal("get(max+1) unexpectedly succeeded")
 			}
-			if !positions.isValid(types.ObjNothing) {
-				t.Fatal("isValid(ObjNothing) = false, want true")
+			if positions.isValidObject(types.ObjNothing) {
+				t.Fatal("isValidObject(ObjNothing) = true, want false")
 			}
-			if positions.isValid(types.ObjAmbiguous) {
-				t.Fatal("isValid(ObjAmbiguous) = true, want false")
+			if positions.isValidObject(types.ObjAmbiguous) {
+				t.Fatal("isValidObject(ObjAmbiguous) = true, want false")
 			}
-			if !positions.isValid(tc.ids[0]) {
-				t.Fatalf("isValid(%d) = false, want true", tc.ids[0])
+			if !positions.isValidObject(tc.ids[0]) {
+				t.Fatalf("isValidObject(%d) = false, want true", tc.ids[0])
 			}
-			if positions.isValid(tc.ids[len(tc.ids)-1]) {
-				t.Fatalf("isValid(invalid %d) = true, want false", tc.ids[len(tc.ids)-1])
+			if positions.isValidObject(tc.ids[len(tc.ids)-1]) {
+				t.Fatalf("isValidObject(invalid %d) = true, want false", tc.ids[len(tc.ids)-1])
 			}
 		})
 	}
