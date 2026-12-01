@@ -396,7 +396,7 @@ func (cm *ConnectionManager) handleNewConnection(record *listenerRecord, socket 
 	}
 
 	transport := NewTCPTransport(socket)
-	conn := cm.newConnectionFromTransport(transport, record)
+	conn := cm.newConnectionFromTransport(transport, record, socket.LocalAddr())
 
 	slog.Info("new connection", slog.String("addr", conn.RemoteAddr()), slog.Int64("conn_id", conn.ID))
 
@@ -440,7 +440,8 @@ func (cm *ConnectionManager) handleWebSocketRequest(record *listenerRecord, w ht
 	wsConn.SetReadLimit(1 << 20)
 
 	transport := NewWebSocketTransport(wsConn, r.RemoteAddr)
-	conn := cm.newConnectionFromTransport(transport, record)
+	localAddr, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+	conn := cm.newConnectionFromTransport(transport, record, localAddr)
 
 	slog.Info("new connection", slog.String("protocol", string(record.protocol)), slog.String("addr", conn.RemoteAddr()), slog.Int64("conn_id", conn.ID))
 
@@ -463,18 +464,21 @@ func (cm *ConnectionManager) handleConnection(conn *Connection) {
 
 // NewConnectionFromTransport creates a connection from any transport (for testing)
 func (cm *ConnectionManager) NewConnectionFromTransport(transport Transport) *Connection {
-	return cm.newConnectionFromTransport(transport, nil)
+	return cm.newConnectionFromTransport(transport, nil, nil)
 }
 
 // newConnectionFromTransport constructs and fully initializes a connection
 // before publishing it through the manager's lookup maps.
-func (cm *ConnectionManager) newConnectionFromTransport(transport Transport, listener *listenerRecord) *Connection {
+func (cm *ConnectionManager) newConnectionFromTransport(transport Transport, listener *listenerRecord, localAddr net.Addr) *Connection {
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
 
 	connID := cm.nextConnID
 	cm.nextConnID++
 	conn := NewConnection(connID, transport)
+	if localAddr != nil {
+		conn.localAddr = localAddr.String()
+	}
 	if listener != nil {
 		conn.SetListener(listener.object, listener.descriptorPort, listener.printMessages)
 	} else {
