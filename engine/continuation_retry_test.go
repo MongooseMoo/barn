@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/config"
@@ -97,6 +99,40 @@ return sorted;
 			}
 		})
 	}
+}
+
+func TestResuspendedTaskReleasesEarlierRetrySnapshots(t *testing.T) {
+	store := newConflictTestStore(t)
+	rt := newTestRuntimeWithBuiltins(t, store)
+	defer rt.Stop()
+	ticks, seconds := foregroundTaskLimits(store)
+	program := compileTestProgram(t, rt.registry, `for i in [1..4] tasks = queued_tasks(); suspend(0); endfor return i;`)
+	queued := NewTaskFull(8111, 0, program, ticks, seconds)
+	queued.VerbName = "resuspend"
+	queued.Context.IsWizard = true
+
+	runSlice := func() {
+		t.Helper()
+		if err := rt.runTask(queued); err != nil {
+			t.Fatal(err)
+		}
+		if queued.Result.Flow != types.FlowSuspend {
+			t.Fatalf("slice result = %v, want suspension", queued.Result.Flow)
+		}
+	}
+	runSlice()
+	stack := queued.GetCallStack()
+	if len(stack) == 0 || stack[0].RuntimeVariableSnapshot == nil {
+		t.Fatal("first suspension did not capture its frame variables")
+	}
+	first := weak.Make(stack[0].RuntimeVariableSnapshot)
+	runSlice()
+	runSlice()
+	runtime.GC()
+	if first.Value() != nil {
+		t.Fatal("live suspended task retained its first frame snapshot after two more slices")
+	}
+	runtime.KeepAlive(queued)
 }
 
 func TestContinuationRetriesDiscardEffectsAndTaskLocalChanges(t *testing.T) {
