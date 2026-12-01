@@ -9,6 +9,7 @@ import (
 
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/engine"
+	"github.com/MongooseMoo/barn/types"
 
 	"github.com/coder/websocket"
 )
@@ -75,7 +76,7 @@ func TestReview_ConnectionNameLookupFailedLookupDoesNotRewrite(t *testing.T) {
 
 	// The remote addr "not-a-valid-addr" makes net.SplitHostPort and the
 	// reverse net.LookupAddr fail in-process (no network).
-	name, err := cm.ConnectionNameLookup(conn, true /* rewrite */)
+	name, err := cm.ConnectionNameLookup(types.ObjID(-conn.ID), true /* rewrite */)
 	if err != nil {
 		t.Fatalf(
 			"ConnectionNameLookup surfaced an error for a failed reverse lookup: %v; "+

@@ -34,7 +34,7 @@ type ConnectionManager interface {
 	// address in the requested family and a *TLSHandshakeError when TLS was
 	// requested and the handshake failed.
 	OpenNetworkConnection(request OutboundConnection) (types.ObjID, error)
-	ConnectionNameLookup(conn Connection, rewrite bool) (string, error)
+	ConnectionNameLookup(player types.ObjID, rewrite bool) (string, error)
 }
 
 // OutboundConnection is an open_network_connection() request (Toast
@@ -1448,8 +1448,7 @@ func builtinConnectionNameLookup(ctx *Execution, args []types.Value) types.Resul
 	if !ctx.IsWizard && player != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
-	conn := resolveLiveConnection(ctx, player)
-	if conn == nil {
+	if resolveLiveConnection(ctx, player) == nil {
 		return types.Err(types.E_INVARG)
 	}
 
@@ -1458,28 +1457,17 @@ func builtinConnectionNameLookup(ctx *Execution, args []types.Value) types.Resul
 		rewrite = args[1].Truthy()
 	}
 
-	lookup := func() types.Result {
-		select {
-		case <-conn.Done():
-			return types.Err(types.E_INVARG)
-		default:
-		}
-		name, err := cm.ConnectionNameLookup(conn, rewrite)
-		if err != nil {
-			return types.Err(types.E_INVARG)
-		}
-		return types.Ok(types.NewStr(name))
-	}
-	if threadedCall(ctx) {
-		return runInBackground(ctx, lookup)
-	}
 	if rewrite && ctx.Context != nil {
 		if !beginIrreversible(ctx, "connection_name_lookup") {
 			return abortedAttempt()
 		}
 		ctx.IrreversibleSideEffect = true
 	}
-	return lookup()
+	name, err := cm.ConnectionNameLookup(player, rewrite)
+	if err != nil {
+		return types.Err(types.E_INVARG)
+	}
+	return types.Ok(types.NewStr(name))
 }
 
 // set_connection_option(conn, option, value) -> int.

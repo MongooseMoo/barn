@@ -3,7 +3,6 @@ package builtins
 import (
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 
 	dbstore "github.com/MongooseMoo/barn/db/store"
@@ -106,7 +105,7 @@ type stubConnManager struct {
 	switchedNew types.ObjID
 	dialed      OutboundConnection
 	dialErr     error
-	nameLookups atomic.Int32
+	nameLookups int
 }
 
 type stubSwitch struct {
@@ -161,8 +160,8 @@ func (m *stubConnManager) OpenNetworkConnection(request OutboundConnection) (typ
 	}
 	return types.ObjID(-8), nil
 }
-func (m *stubConnManager) ConnectionNameLookup(conn Connection, rewrite bool) (string, error) {
-	m.nameLookups.Add(1)
+func (m *stubConnManager) ConnectionNameLookup(player types.ObjID, rewrite bool) (string, error) {
+	m.nameLookups++
 	return "lookup", nil
 }
 
