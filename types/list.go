@@ -1,7 +1,6 @@
 package types
 
 import (
-	"strings"
 	"sync/atomic"
 	"unsafe"
 )
@@ -237,22 +236,6 @@ func (s *sliceList) equal(other *sliceList) bool {
 		}
 	}
 	return true
-}
-
-// literal returns the MOO literal representation of the list.
-func (s *sliceList) literal() string {
-	if len(s.elements) == 0 {
-		return "{}"
-	}
-	parts := make([]string, 0, len(s.elements))
-	for _, elem := range s.elements {
-		if elem.IsNone() {
-			parts = append(parts, "0") // none renders as 0 in MOO
-		} else {
-			parts = append(parts, elem.String())
-		}
-	}
-	return "{" + strings.Join(parts, ", ") + "}"
 }
 
 // ---- constructors ------------------------------------------------------

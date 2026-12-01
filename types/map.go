@@ -3,7 +3,6 @@ package types
 import (
 	"bytes"
 	"cmp"
-	"fmt"
 	"hash/maphash"
 	"math"
 	"slices"
@@ -1302,20 +1301,6 @@ func flatIndexMatched(v Value, n *mapIndex, visit func(key, val, otherKey, other
 		}
 	}
 	return true
-}
-
-// mapLiteral returns the MOO literal representation in tree-traversal order —
-// Toast's unparse walks the rbtree with no separate sort.
-func (v Value) mapLiteral() string {
-	pairs := v.mapPairsList()
-	if len(pairs) == 0 {
-		return "[]"
-	}
-	parts := make([]string, 0, len(pairs))
-	for _, p := range pairs {
-		parts = append(parts, fmt.Sprintf("%s -> %s", p[0].String(), p[1].String()))
-	}
-	return "[" + strings.Join(parts, ", ") + "]"
 }
 
 // mapValue boxes a goMap into a Value.

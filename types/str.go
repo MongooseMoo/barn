@@ -251,30 +251,6 @@ func (s *strRep) appendRep(other *strRep) *strRep {
 	return &strRep{data: buf, watermark: wm}
 }
 
-// literal returns the MOO literal representation. Toast (list.cc
-// unparse_value, TYPE_STR) escapes ONLY '"' and '\'; every other byte —
-// including control and high bytes — passes through raw. ~XX encoding belongs
-// exclusively to binary-mode network/file I/O, never to toliteral.
-func (s *strRep) literal() string {
-	var result strings.Builder
-	result.WriteByte('"')
-	n := s.byteLen()
-	for i := 0; i < n; i++ {
-		var b byte
-		if s.data != nil {
-			b = s.data[i]
-		} else {
-			b = s.val[i]
-		}
-		if b == '"' || b == '\\' {
-			result.WriteByte('\\')
-		}
-		result.WriteByte(b)
-	}
-	result.WriteByte('"')
-	return result.String()
-}
-
 // Str returns the string content (old StrValue.Value()).
 func (v Value) Str() string { return v.strRep().str() }
 
