@@ -203,7 +203,8 @@ func sqliteMayReadOptimistically(ctx *Execution) bool {
 func sqliteLimitCategory(v types.Value) (int64, types.ErrorCode) {
 	switch v.Type() {
 	case types.TYPE_INT:
-		category := v.Int()
+		// Toast uses a C int before validating the category.
+		category := int64(int32(v.Int()))
 		if category < 0 || category >= int64(len(sqliteToastLimitDefaults)) {
 			return 0, types.E_INVARG
 		}
@@ -795,7 +796,8 @@ func builtinSqliteLimit(ctx *Execution, args []types.Value) types.Result {
 
 	handle.mu.Lock()
 	defer handle.mu.Unlock()
-	newLimit := args[2].Int()
+	// Toast narrows the value before testing whether this is a query.
+	newLimit := int64(int32(args[2].Int()))
 	if newLimit >= 0 {
 		slice := ctx.SliceContext
 		if slice != nil && handle.activeOps > 0 && !handle.closed {
