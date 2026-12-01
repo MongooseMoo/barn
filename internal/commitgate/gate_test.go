@@ -169,15 +169,22 @@ func TestCancellationDoesNotUnlockAnOwner(t *testing.T) {
 	holder, _ := g.Acquire(ctx, Exclusive)
 	cancel()
 	waitCtx, stop := context.WithCancel(context.Background())
+	defer stop()
 	done := make(chan error, 1)
-	go func() { _, err := g.Acquire(waitCtx, Shared); done <- err }()
+	go func() { _, err := g.AcquireTracked(waitCtx, Shared, "cancelled waiter"); done <- err }()
 	waitQueued(t, &g, 1)
+	g.mu.Lock()
+	backing := g.queue
+	g.mu.Unlock()
 	stop()
 	if err := <-done; err != context.Canceled {
 		t.Fatalf("cancel = %v", err)
 	}
 	if g.Queued() != 0 {
 		t.Fatal("cancelled waiter retained")
+	}
+	if backing[0] != nil {
+		t.Fatal("vacated queue slot retains the cancelled grant")
 	}
 	if !holder.Release() || holder.Release() {
 		t.Fatal("release must consume ownership exactly once")
