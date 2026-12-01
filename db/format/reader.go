@@ -199,7 +199,7 @@ func loadDatabase(path string, recoverPublication bool) (*Database, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(identities) > 0 && len(identities) != database.loadedWaifCount {
+	if identities != nil && len(identities) != database.loadedWaifCount {
 		return nil, fmt.Errorf("WAIF identity sidecar has %d entries, database has %d WAIF definitions", len(identities), database.loadedWaifCount)
 	}
 	for _, msg := range database.startupRepairLogs {
