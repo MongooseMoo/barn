@@ -1,6 +1,9 @@
 package types
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestListSliceKeepsCleanProofWithoutResolvingColdSource(t *testing.T) {
 	base := NewList([]Value{NewInt(1), NewInt(2)})
@@ -49,5 +52,40 @@ func TestReplaceListRangeMetadata(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestReplaceSmallListRangeKeepsColdSourceAndAliases(t *testing.T) {
+	one, two := NewInt(1), NewInt(2)
+	ref := NewAnon(123)
+	for _, tc := range []struct {
+		name           string
+		source         []Value
+		prefix, suffix int
+		replacement    Value
+		want           []Value
+	}{
+		{"pair with insertion", []Value{one, ref, two}, 1, 3, NewSingletonList(two), []Value{one, two}},
+		{"pair with suffix", []Value{one, ref, two}, 0, 1, NewEmptyList(), []Value{ref, two}},
+		{"overlapping source", []Value{ref}, 1, 0, NewEmptyList(), []Value{ref, ref}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := NewList(slices.Clone(tc.source))
+			got := base.ReplaceListRange(tc.prefix, tc.suffix, tc.replacement)
+			want := NewList(tc.want)
+			if base.sliceList().cachedFinalizableState() != finalizableUnknown || base.sliceList().byteSize.Load() != 0 {
+				t.Fatal("replacement resolved cold source metadata")
+			}
+			if !got.Equal(want) || got.sliceList().byteSize.Load() != int64(want.ByteSize()) || got.sliceList().cachedFinalizableState() != want.sliceList().finalizableState() {
+				t.Fatalf("small result and its metadata differ from %v: %v", want, got)
+			}
+			appended := got.Append(NewInt(3))
+			if appended.Len() != 3 || appended.Get(3).Int() != 3 || !got.Equal(want) || !base.Equal(NewList(tc.source)) {
+				t.Fatal("appending to result changed the result or base snapshot")
+			}
+			if allocs := testing.AllocsPerRun(100, func() { _ = base.ReplaceListRange(tc.prefix, tc.suffix, tc.replacement) }); allocs != 1 {
+				t.Fatalf("small result allocations = %g, want 1", allocs)
+			}
+		})
 	}
 }

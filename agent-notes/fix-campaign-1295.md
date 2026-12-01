@@ -27,3 +27,13 @@ Ten race-enabled repetitions passed the value, overlap, alias, byte quota and me
 ## Next step
 
 Hosted build/unit checks found TestMayHoldFinalizableDerivedFromUnscannedSource. The copied slice must carry an immediate clean proof even when the source metadata is cold. Resolve the copied slice in that case, keeping a short slice from scanning the entire source. Re-run the old check plus the new focused test, then publish the repair and follow exact-head CI.
+
+## Small replacement revisit
+
+`ReplaceListRange` already returns the existing replacement for zero retained elements, including results of size zero through two. The original one-million assignment loop always retains one element and inserts a pair, so its size-three result already uses one contiguous allocation. Retained-element results of size one or two still take separate header and backing allocations. Measure a small bounded path that preserves the full result metadata and never resolves a cold source's discarded elements.
+
+Keep the pair-only path. Reuse the immutable pair constructor and resolve byte size and finalizable status only from the result. Twelve alternating one-CPU samples of an ordinary VM range replacement producing pairs moved from 301.2k to 201.2k allocations per 100,000 operations (−33.20%, p < 0.001) at unchanged 16.83 MiB, and 40.10 to 38.97 ms. The singleton trial saved allocations but increased allocated bytes 11.04% without a significant time gain, so it was removed. Whole replacements continue reusing the original replacement.
+
+The original 1M loop measured 523.1 to 511.4 ms (p=0.045), with unchanged 3.009M allocations because it produces size three. The remaining target is still open. Medium assignment and index assignment showed no significant change. The initial pair literal holdout showed +2.43% (p=0.024); a fresh 16-pair comparison with five iterations per sample measured 28.27 to 29.17 ms (p=0.119), with identical allocations and bytes. The raw runs remain under the evidence directory. Neither the VM call nor suffix helper changed, so #1637's different VM range-end work is unaffected.
+
+Ten race-enabled repetitions passed focused types and VM regression selection (`types 2.171s`, `vm 2.633s`). The new cases cover cold clean and reference-bearing results, insert and suffix branches, overlapping prefix/suffix, cached byte count, and immutable result and source aliases.

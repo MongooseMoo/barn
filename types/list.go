@@ -394,6 +394,17 @@ func (v Value) ReplaceListRange(prefixLen, suffixStart int, replacement Value) V
 		return replacement
 	}
 	length := kept + len(insert.elements)
+	if length == 2 {
+		var values [2]Value
+		n := copy(values[:], prefix)
+		n += copy(values[n:], insert.elements)
+		copy(values[n:], suffix)
+		// Resolve only the retained values, without scanning a cold source.
+		out := newSliceList2(values[0], values[1])
+		out.byteSizeOf()
+		out.finalizableState()
+		return listValue(out)
+	}
 	var out *sliceList
 	if length == 3 {
 		holder := new(struct {

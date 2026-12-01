@@ -54,3 +54,10 @@ func BenchmarkVMListRanges(b *testing.B) {
 		{"literal_five_100k", "for i in [1..100000]; l = {i, i, i, i, i}; endfor; return l[1];"},
 	})
 }
+
+func BenchmarkVMReplaceSmallListRange(b *testing.B) {
+	runVMBench(b, []struct{ name, code string }{
+		{"singleton_100k", "base = {1, 2, 3}; for i in [1..100000]; l = base; l[2..3] = {}; endfor; return l[1];"},
+		{"pair_100k", "base = {1, 2, 3}; for i in [1..100000]; l = base; l[2..3] = {i}; endfor; return l[2];"},
+	})
+}
