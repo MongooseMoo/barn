@@ -98,11 +98,9 @@ func (tx *StoreTxn) mutableFacetsOf(objID types.ObjID, obj *Object, facets objec
 // private copy (the current cached alias, or the live image when nothing is
 // cached yet).
 func (tx *StoreTxn) privatizeCached(objID types.ObjID, base *Object) *Object {
-	// The txn's binding for objID changes and becomes in-place mutable; every
-	// memoized resolution that walked it is now unsafe to replay. (Both
-	// per-transaction memos then file only walks whose path is entirely
-	// unowned, and the store-level memos replay exact marks for a writer.)
-	tx.invalidateResolveCaches()
+	// Property memo hits check that their path is still unowned. A private
+	// copy cannot invalidate property marks or a path through other objects.
+	tx.invalidateVerbAndWriteCaches()
 	clone := new(Object)
 	*clone = *base
 	lazySet(&tx.objects, objID, clone)
@@ -118,7 +116,9 @@ func (tx *StoreTxn) ownFacets(objID types.ObjID, obj *Object, facets objectFacet
 		return
 	}
 	if missing&facetProperties != 0 {
-		obj.properties = obj.properties.clone()
+		// A numbered image's slots are immutable. Commit applies the staged
+		// writes to its own image, independently of this private view.
+		obj.properties = obj.properties.cloneState(!obj.anonymous)
 	}
 	if missing&facetPropOrder != 0 {
 		obj.propOrder = slices.Clone(obj.propOrder)

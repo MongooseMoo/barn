@@ -123,7 +123,7 @@ func TestSqliteAsyncErrorAlwaysResumesTask(t *testing.T) {
 	handle := newSQLiteHandle(1, ":memory:", nil, nil)
 	handle.closed = true
 
-	result := sqliteExecOrQueryAsync(ctx, "sqlite_query", handle, "SELECT 1", nil, false)
+	result := sqliteExecOrQueryAsync(ctx, "sqlite_query", handle, "SELECT 1", types.Value{}, false)
 	if result.Flow != types.FlowSuspend {
 		t.Fatalf("result flow = %v, want suspend", result.Flow)
 	}
@@ -170,6 +170,34 @@ func TestSqliteCloseWaitsOffTaskGoroutine(t *testing.T) {
 	if taskValue.WakeValue.Type() != types.TYPE_INT || taskValue.WakeValue.Int() != 0 {
 		t.Fatalf("wake value = %v, want 0", taskValue.WakeValue)
 	}
+}
+
+func TestSessionCloseWakesQueuedSQLiteOperation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := sqliteWizardCtx()
+		handle := newSQLiteHandle(1, ":memory:", nil, nil)
+		handle.activeOps = 1
+		ctx.Session.runtime.sqlite.handles[1] = handle
+		queued := make(chan bool, 1)
+		go func() { queued <- beginSQLiteOperation(handle) }()
+		synctest.Wait()
+
+		closed := make(chan error, 1)
+		go func() { closed <- ctx.Session.Close() }()
+		synctest.Wait()
+		select {
+		case started := <-queued:
+			if started {
+				t.Error("queued operation started on a closed handle")
+			}
+		default:
+			t.Error("queued operation did not wake when the handle closed")
+		}
+		endSQLiteOperation(handle)
+		if err := <-closed; err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestSqliteOpenPublishesInitializedHandle(t *testing.T) {

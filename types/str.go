@@ -215,10 +215,12 @@ func (s *strRep) appendTo(dst []byte) []byte {
 	return append(dst, s.val...)
 }
 
-// str returns the materialized Go string.
+// str returns a Go string over the immutable contents of this rep.
 func (s *strRep) str() string {
 	if s.data != nil {
-		return string(s.data)
+		// appendRep can only write beyond this slice's length, after claiming
+		// that suffix. Every byte visible through the returned string is fixed.
+		return unsafe.String(unsafe.SliceData(s.data), len(s.data))
 	}
 	return s.val
 }
@@ -247,30 +249,6 @@ func (s *strRep) appendRep(other *strRep) *strRep {
 	wm := new(atomic.Int64)
 	wm.Store(int64(needed))
 	return &strRep{data: buf, watermark: wm}
-}
-
-// literal returns the MOO literal representation. Toast (list.cc
-// unparse_value, TYPE_STR) escapes ONLY '"' and '\'; every other byte —
-// including control and high bytes — passes through raw. ~XX encoding belongs
-// exclusively to binary-mode network/file I/O, never to toliteral.
-func (s *strRep) literal() string {
-	var result strings.Builder
-	result.WriteByte('"')
-	n := s.byteLen()
-	for i := 0; i < n; i++ {
-		var b byte
-		if s.data != nil {
-			b = s.data[i]
-		} else {
-			b = s.val[i]
-		}
-		if b == '"' || b == '\\' {
-			result.WriteByte('\\')
-		}
-		result.WriteByte(b)
-	}
-	result.WriteByte('"')
-	return result.String()
 }
 
 // Str returns the string content (old StrValue.Value()).

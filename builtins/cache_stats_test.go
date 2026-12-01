@@ -27,6 +27,10 @@ func TestCacheStatsNonWizardCannotConsumeOrLog(t *testing.T) {
 	ctx.IsWizard = false
 	ctx.Store.NoteVerbCacheClear()
 	ctx.Store.NoteVerbCacheMiss()
+	ctx.BeforeIrreversibleEffect = func(name string) bool {
+		t.Fatalf("denied %s crossed the effect boundary", name)
+		return true
+	}
 	var output bytes.Buffer
 	ctx.Log = slog.New(slog.NewJSONHandler(&output, nil))
 	for _, builtin := range []BuiltinFunc{builtinVerbCacheStats, admissionTestFunction("log_cache_stats")} {
@@ -41,6 +45,31 @@ func TestCacheStatsNonWizardCannotConsumeOrLog(t *testing.T) {
 	stats := ctx.Store.ConsumeVerbCacheStats()
 	if stats[0] != 1 || stats[1] != 1 {
 		t.Fatalf("denied builtin consumed counters: %v", stats)
+	}
+}
+
+func TestCacheStatsStopsBeforeEffectOnRetry(t *testing.T) {
+	for _, name := range []string{"verb_cache_stats", "log_cache_stats"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := newTestExecution()
+			ctx.Store = dbstore.NewStore()
+			ctx.IsWizard = true
+			ctx.Store.NoteVerbCacheMiss()
+			var output bytes.Buffer
+			ctx.Log = slog.New(slog.NewJSONHandler(&output, nil))
+			var crossings []string
+			ctx.BeforeIrreversibleEffect = func(builtin string) bool {
+				crossings = append(crossings, builtin)
+				return true
+			}
+			result := admitTestBuiltin(name, ctx, nil)
+			if result.Flow != types.FlowAbortAttempt || len(crossings) != 1 || crossings[0] != name || ctx.IrreversibleSideEffect {
+				t.Errorf("result = %+v, boundary calls = %v, irreversible = %t", result, crossings, ctx.IrreversibleSideEffect)
+			}
+			if output.Len() != 0 || ctx.Store.VerbCacheStatsSnapshot()[1] != 1 {
+				t.Errorf("aborted %s logged or consumed statistics", name)
+			}
+		})
 	}
 }
 

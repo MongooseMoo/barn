@@ -3,6 +3,7 @@
 package admission
 
 import (
+	"container/heap"
 	"context"
 	"sort"
 	"sync"
@@ -61,16 +62,46 @@ type ledger struct {
 }
 type principal struct {
 	ledger
+	id                       identity
+	index                    int // position in the active slice or idle debt heap, or -1
 	classes                  [2]ledger
 	estimate                 [2]time.Duration
 	active, queued           int
 	classActive, classQueued [2]int
 	classWatermark           float64
 }
+
+// idleDebt contains only idle principals whose service exceeds the watermark.
+// The lowest debt is reclaimed first as the watermark advances.
+type idleDebt []*principal
+
+func (d idleDebt) Len() int           { return len(d) }
+func (d idleDebt) Less(i, j int) bool { return d[i].settled < d[j].settled }
+func (d idleDebt) Swap(i, j int) {
+	d[i], d[j] = d[j], d[i]
+	d[i].index, d[j].index = i, j
+}
+func (d *idleDebt) Push(value any) {
+	p := value.(*principal)
+	p.index = len(*d)
+	*d = append(*d, p)
+}
+func (d *idleDebt) Pop() any {
+	last := len(*d) - 1
+	p := (*d)[last]
+	(*d)[last] = nil
+	*d = (*d)[:last]
+	p.index = -1
+	return p
+}
+
 type Controller struct {
 	mu                             sync.Mutex
 	options                        Options
 	principals                     map[identity]*principal
+	activePrincipals               []*principal
+	idleDebt                       idleDebt
+	recentPrincipal                *principal // single covered ledger retained for reuse
 	queue                          []*Request
 	active                         int
 	preempted                      int // yielded segments awaiting readmission
@@ -190,12 +221,21 @@ func (c *Controller) Enqueue(key Key) *Request {
 	return q
 }
 func (c *Controller) enqueueLocked(key Key, resume bool) *Request {
-	p := c.principals[key.identity()]
+	id := key.identity()
+	p := c.principals[id]
 	if p == nil {
-		p = &principal{estimate: [2]time.Duration{time.Millisecond, time.Millisecond}}
-		c.principals[key.identity()] = p
+		p = &principal{id: id, index: -1, estimate: [2]time.Duration{time.Millisecond, time.Millisecond}}
+		c.principals[id] = p
 	}
 	if p.active+p.queued == 0 {
+		if c.recentPrincipal == p {
+			c.recentPrincipal = nil
+		}
+		if p.index >= 0 {
+			heap.Remove(&c.idleDebt, p.index)
+		}
+		p.index = len(c.activePrincipals)
+		c.activePrincipals = append(c.activePrincipals, p)
 		p.settled = max(p.settled, c.watermark)
 	}
 	cl := key.Class
@@ -209,6 +249,35 @@ func (c *Controller) enqueueLocked(key Key, resume bool) *Request {
 	c.waiting.Store(int32(len(c.queue)))
 	return q
 }
+
+func (c *Controller) retirePrincipalLocked(p *principal, completed bool) {
+	if p.active+p.queued != 0 {
+		return
+	}
+	last := len(c.activePrincipals) - 1
+	moved := c.activePrincipals[last]
+	c.activePrincipals[p.index] = moved
+	moved.index = p.index
+	c.activePrincipals[last] = nil
+	c.activePrincipals = c.activePrincipals[:last]
+	p.index = -1
+
+	if p.settled > c.watermark {
+		heap.Push(&c.idleDebt, p)
+		return
+	}
+	if !completed {
+		delete(c.principals, p.id)
+		return
+	}
+	// Keep the last completed ledger's estimates and avoid re-inserting it
+	// for the next request from the same principal.
+	if c.recentPrincipal != nil {
+		delete(c.principals, c.recentPrincipal.id)
+	}
+	c.recentPrincipal = p
+}
+
 func (q *Request) Ready() <-chan *Reservation { return q.ready }
 
 // Cancel only removes an ungranted request. A grant belongs to its recipient;
@@ -231,6 +300,7 @@ func (q *Request) Cancel() bool {
 	p := c.principals[q.key.identity()]
 	p.queued--
 	p.classQueued[q.key.Class]--
+	c.retirePrincipalLocked(p, false)
 	c.dispatchLocked()
 	return true
 }
@@ -390,10 +460,8 @@ func (r *Reservation) settleLocked(elapsed, gateWait time.Duration) {
 		p.estimate[cl] = min(max((7*p.estimate[cl]+service)/8, time.Microsecond), 100*time.Millisecond)
 	}
 	minimum := p.settled
-	for _, other := range c.principals {
-		if other.active+other.queued > 0 {
-			minimum = min(minimum, other.settled)
-		}
+	for _, other := range c.activePrincipals {
+		minimum = min(minimum, other.settled)
 	}
 	c.watermark = max(c.watermark, minimum)
 	classMin := p.classes[cl].settled
@@ -403,6 +471,11 @@ func (r *Reservation) settleLocked(elapsed, gateWait time.Duration) {
 		}
 	}
 	p.classWatermark = max(p.classWatermark, classMin)
+	c.retirePrincipalLocked(p, true)
+	for len(c.idleDebt) != 0 && c.idleDebt[0].settled <= c.watermark {
+		covered := heap.Pop(&c.idleDebt).(*principal)
+		delete(c.principals, covered.id)
+	}
 }
 func (r *Reservation) Active() bool { r.c.mu.Lock(); defer r.c.mu.Unlock(); return !r.finished }
 func (c *Controller) Snapshot() Stats {

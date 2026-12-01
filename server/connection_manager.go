@@ -9,6 +9,7 @@ import (
 	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/command"
 	dbformat "github.com/MongooseMoo/barn/db/format"
+	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/internal/listener"
 	"github.com/MongooseMoo/barn/types"
 	"log/slog"
@@ -59,6 +60,7 @@ type ConnectionManager struct {
 	shutdownOnce           sync.Once
 	connectionHandler      func(*Connection)
 	connectionEventHandler func(command.InputEvent)
+	optionStore            *dbstore.Store
 	listeners              map[listenerKey]*listenerRecord
 	setupConns             map[net.Conn]struct{}
 	// outboundTLSRoots verifies outbound TLS servers; nil means the system
@@ -293,7 +295,7 @@ func (cm *ConnectionManager) registerListener(socket net.Listener, spec listener
 		boundPort:      boundPort,
 		protocol:       desc.Protocol,
 		path:           desc.Path,
-		printMessages:  spec.PrintMessages,
+		printMessages:  primary || spec.PrintMessages,
 		ipv6:           ipv6,
 		iface:          spec.Interface,
 		tls:            spec.Protocol == listener.ProtocolTLS || spec.Protocol == listener.ProtocolSecureWebSocket,
@@ -394,7 +396,7 @@ func (cm *ConnectionManager) handleNewConnection(record *listenerRecord, socket 
 	}
 
 	transport := NewTCPTransport(socket)
-	conn := cm.newConnectionFromTransport(transport, record)
+	conn := cm.newConnectionFromTransport(transport, record, socket.LocalAddr())
 
 	slog.Info("new connection", slog.String("addr", conn.RemoteAddr()), slog.Int64("conn_id", conn.ID))
 
@@ -438,7 +440,8 @@ func (cm *ConnectionManager) handleWebSocketRequest(record *listenerRecord, w ht
 	wsConn.SetReadLimit(1 << 20)
 
 	transport := NewWebSocketTransport(wsConn, r.RemoteAddr)
-	conn := cm.newConnectionFromTransport(transport, record)
+	localAddr, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+	conn := cm.newConnectionFromTransport(transport, record, localAddr)
 
 	slog.Info("new connection", slog.String("protocol", string(record.protocol)), slog.String("addr", conn.RemoteAddr()), slog.Int64("conn_id", conn.ID))
 
@@ -461,20 +464,25 @@ func (cm *ConnectionManager) handleConnection(conn *Connection) {
 
 // NewConnectionFromTransport creates a connection from any transport (for testing)
 func (cm *ConnectionManager) NewConnectionFromTransport(transport Transport) *Connection {
-	return cm.newConnectionFromTransport(transport, nil)
+	return cm.newConnectionFromTransport(transport, nil, nil)
 }
 
 // newConnectionFromTransport constructs and fully initializes a connection
 // before publishing it through the manager's lookup maps.
-func (cm *ConnectionManager) newConnectionFromTransport(transport Transport, listener *listenerRecord) *Connection {
+func (cm *ConnectionManager) newConnectionFromTransport(transport Transport, listener *listenerRecord, localAddr net.Addr) *Connection {
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
 
 	connID := cm.nextConnID
 	cm.nextConnID++
 	conn := NewConnection(connID, transport)
+	if localAddr != nil {
+		conn.localAddr = localAddr.String()
+	}
 	if listener != nil {
 		conn.SetListener(listener.object, listener.descriptorPort, listener.printMessages)
+	} else {
+		conn.printMessages = true
 	}
 	cm.connections[connID] = conn
 	// Register with negative ID during unlogged phase (like toaststunt)
@@ -647,6 +655,7 @@ func (cm *ConnectionManager) ConnectedPlayers(showAll bool) []types.ObjID {
 func (cm *ConnectionManager) BootPlayer(player types.ObjID) error {
 	cm.mu.Lock()
 	conn := cm.playerConns[player]
+	optionStore := cm.optionStore
 	cm.mu.Unlock()
 
 	if conn == nil {
@@ -654,7 +663,25 @@ func (cm *ConnectionManager) BootPlayer(player types.ObjID) error {
 	}
 
 	conn.setDisconnectHook("user_disconnected")
-	_ = conn.Send("*** Disconnected ***")
+	// A quiet listener still flushes its queued application output before closing.
+	if conn.Flush() == nil && conn.PrintMessages() {
+		message := types.NewStr("*** Disconnected ***")
+		if optionStore != nil {
+			if custom, ok := getServerOption(optionStore.DirectTxn(), conn.ListenerObject(), "boot_msg"); ok {
+				message = custom
+			}
+		}
+		switch message.Type() {
+		case types.TYPE_STR:
+			_ = conn.Send(message.Str())
+		case types.TYPE_LIST:
+			for _, line := range message.Elements() {
+				if line.Type() == types.TYPE_STR && conn.Send(line.Str()) != nil {
+					break
+				}
+			}
+		}
+	}
 	_ = conn.Close()
 	return nil
 }

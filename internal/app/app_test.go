@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,7 +13,43 @@ import (
 	"testing"
 
 	dbformat "github.com/MongooseMoo/barn/db/format"
+	"github.com/MongooseMoo/barn/server"
 )
+
+func TestIPv6ListenerCLI(t *testing.T) {
+	t.Run("format", func(t *testing.T) {
+		flags := []string{"tcp://[::1]:7777", "ws://[::]:7778/moo", "ws://[fe80::1%25eth0]:7779/a%20b"}
+		specs, err := BuildListenerSpecs(0, flags, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := formatListenerSpecs(specs), strings.Join(flags, ", "); got != want {
+			t.Fatalf("listener descriptions = %q, want %q", got, want)
+		}
+		for _, spec := range specs {
+			if !spec.IPv6 {
+				t.Errorf("%q was not parsed as IPv6", spec.Interface)
+			}
+		}
+	})
+
+	t.Run("bind", func(t *testing.T) {
+		probe, err := net.Listen("tcp6", "[::1]:0")
+		if err != nil {
+			t.Skipf("IPv6 loopback unavailable: %v", err)
+		}
+		probe.Close()
+		specs, err := BuildListenerSpecs(0, []string{"tcp://[::1]:0"}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		manager := server.NewConnectionManager(0)
+		t.Cleanup(manager.CloseListeners)
+		if err := manager.BindListeners(specs); err != nil {
+			t.Fatalf("bind IPv6 loopback listener: %v", err)
+		}
+	})
+}
 
 func TestRunListsProfilesToConfiguredOutput(t *testing.T) {
 	var stdout, stderr bytes.Buffer

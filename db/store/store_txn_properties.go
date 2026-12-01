@@ -184,20 +184,27 @@ func (tx *StoreTxn) findPropertyFrom(objID types.ObjID, root *Object, name strin
 	// (storePropResolve, propStepsCurrent).
 	cacheable := !tx.live()
 	key := propResolveKey{objID: objID, name: name}
-	if cacheable {
-		if entry, ok := tx.propResolve[key]; ok && tx.propStepsCurrent(entry.steps, root) {
-			// The marks a hit would replay are already recorded: the entry
-			// was filed by the walk or replay that made them, and every path
-			// that removes a property mark drops the memo first (ForgetObject,
-			// ReseedInheritedProperties). A writer's hit, which holds a mark on
-			// every step of the path, skips the replay; a reader's hit replays
-			// as it always has.
-			if len(tx.owned) == 0 {
-				tx.replayPropSteps(entry.key, entry.steps)
+	if cache := tx.propResolve; cacheable && cache != nil {
+		if entry, ok := cache.entries[key]; ok {
+			if !entry.current(tx, root) {
+				delete(cache.entries, key)
 			} else {
-				isolationprobe.Note("property_writer_memo")
+				// The marks a hit would replay are already recorded: the entry
+				// was filed by the walk or replay that made them, and every path
+				// that removes a property mark drops the memo first (ForgetObject,
+				// ReseedInheritedProperties). A writer's hit, which holds a mark on
+				// every step of the path, skips the replay; a reader's hit replays
+				// as it always has.
+				if len(tx.owned) == 0 {
+					tx.replayPropSteps(entry.key, entry.steps)
+				} else {
+					isolationprobe.Note("property_writer_memo")
+				}
+				if entry.ec != types.E_NONE {
+					return Property{}, "", entry.ec
+				}
+				return entry.prop, entry.key, types.E_NONE
 			}
-			return entry.prop, entry.name, entry.ec
 		}
 	}
 
@@ -208,23 +215,35 @@ func (tx *StoreTxn) findPropertyFrom(objID types.ObjID, root *Object, name strin
 	memoActive := tx.propMemoActive()
 	memoKey := propResolveKey{objID: objID, name: nameKey}
 	if memoActive {
-		var record [3]propWalkStep
-		if prop, ec, steps, hit := tx.lookupPropMemo(memoKey, root, &record); hit {
-			// A walk names a found property by its canonical key, and a
-			// missing one by "".
-			actualName := ""
-			if ec == types.E_NONE {
-				actualName = nameKey
+		if memo := tx.lookupPropMemo(memoKey); memo != nil {
+			var prop Property
+			var ec types.ErrorCode
+			var hit bool
+			if len(tx.owned) == 0 {
+				var record [3]propWalkStep
+				var steps []propWalkStep
+				prop, ec, steps, hit = tx.readPropMemo(memoKey, root, memo, &record)
+				if hit {
+					tx.storePropResolve(key, nameKey, steps, nil, prop, ec)
+				}
+			} else {
+				var unowned bool
+				prop, ec, unowned, hit = tx.replayPropMemo(nameKey, memo)
+				if hit && unowned {
+					tx.storePropResolve(key, nameKey, nil, memo, prop, ec)
+				}
 			}
-			if cacheable {
-				tx.storePropResolve(key, nameKey, steps, prop, actualName, ec)
+			if hit {
+				if ec != types.E_NONE {
+					return Property{}, "", ec
+				}
+				return prop, nameKey, types.E_NONE
 			}
-			return prop, actualName, ec
 		}
 	}
 	prop, actualName, ec, steps := tx.walkProperty(objID, root, nameKey)
 	if cacheable {
-		tx.storePropResolve(key, nameKey, steps, prop, actualName, ec)
+		tx.storePropResolve(key, nameKey, steps, nil, prop, ec)
 	}
 	if memoActive {
 		tx.storePropMemo(memoKey, steps, ec)

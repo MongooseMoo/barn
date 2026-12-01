@@ -200,7 +200,8 @@ func TestWaifSnapshotFreezesIdentityAndExternalAliases(t *testing.T) {
 	if ec := s.DirectTxn().SetWaifProperty(w, "n", types.NewInt(2)); ec != types.E_NONE {
 		t.Fatal(ec)
 	}
-	frozen := snapshot.Objects[0].Properties["w"].Value
+	property, _ := snapshot.Objects[0].Property("w")
+	frozen := property.Value
 	if !frozen.Equal(w) {
 		t.Fatal("checkpoint changed WAIF identity")
 	}

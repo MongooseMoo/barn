@@ -157,8 +157,8 @@ func (c *roundTripComparison) object(a, b *store.SnapshotObject, id types.ObjID)
 		return fail("property definitions/order")
 	}
 	for _, name := range an {
-		ap, aok := a.Properties[store.PropertyNameKey(name)]
-		bp, bok := b.Properties[store.PropertyNameKey(name)]
+		ap, aok := a.Property(name)
+		bp, bok := b.Property(name)
 		// The writer fills absent inherited slots with CLEAR, owner #-1, perms 0.
 		if !aok {
 			ap = store.PropertyView{Clear: true, Owner: types.ObjNothing}
@@ -291,7 +291,7 @@ func persistentWaifClass(s store.Snapshot, id types.ObjID) (types.ObjID, []strin
 // task snapshots, or "" when they match. StartTime is integral seconds on disk.
 func (c *roundTripComparison) queuedTask(a, b task.Snapshot) string {
 	switch {
-	case a.ID != b.ID || a.StartTime.Unix() != b.StartTime.Unix():
+	case a.ID != b.ID || checkpointTaskStartSeconds(a.StartTime) != checkpointTaskStartSeconds(b.StartTime):
 		return "identity/time"
 	case a.This != b.This || a.Owner != b.Owner || a.Programmer != b.Programmer ||
 		a.VerbLoc != b.VerbLoc || a.VerbName != b.VerbName:
@@ -329,7 +329,7 @@ func (c *roundTripComparison) suspendedTask(a, b task.Snapshot) string {
 	case a.State != b.State || interrupted != b.IsInterruptedForPersistence() ||
 		a.IsExecSuspended != b.IsExecSuspended || a.ExecCommandName != b.ExecCommandName:
 		return "category"
-	case a.ID != b.ID || a.StartTime.Unix() != b.StartTime.Unix():
+	case a.ID != b.ID || checkpointTaskStartSeconds(a.StartTime) != checkpointTaskStartSeconds(b.StartTime):
 		return "identity/time"
 	case (!interrupted && !c.value(a.WakeValue, b.WakeValue)) || !c.value(a.TaskLocal, b.TaskLocal):
 		return "wake/task-local value"

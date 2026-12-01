@@ -20,6 +20,30 @@ func fileErrorParts(t *testing.T, result types.Result) (types.ErrorCode, string,
 	return result.Error, parts[1].Str(), parts[2]
 }
 
+func TestFileWritesRaiseFlushErrors(t *testing.T) {
+	for _, name := range []string{"file_write", "file_writeline"} {
+		t.Run(name, func(t *testing.T) {
+			reader, writer, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { writer.Close() })
+			if err := reader.Close(); err != nil {
+				t.Fatal(err)
+			}
+			ctx := newTestExecution()
+			ctx.IsWizard = true
+			ctx.Session.runtime.files.handles[1] = &mooFileHandle{file: writer, mode: "w-tf", name: "broken-pipe"}
+
+			result := admitTestBuiltin(name, ctx, []types.Value{types.NewInt(1), types.NewStr("buffered data")})
+			code, message, value := fileErrorParts(t, result)
+			if code != types.E_FILE || message == "" || value.Str() != "broken-pipe" {
+				t.Fatalf("%s raised {%s, %q, %s}, want E_FILE with the write error and filename", name, code, message, value)
+			}
+		})
+	}
+}
+
 func TestFileRmdirRefusesRegularFileAndKeepsIt(t *testing.T) {
 	t.Chdir(t.TempDir())
 	if err := os.MkdirAll("files", 0o755); err != nil {

@@ -157,13 +157,17 @@ func TestThreadsListsBackgroundHandlesOnly(t *testing.T) {
 			t.Fatalf("round %d: flow = %v, want suspend", round, result.Flow)
 		}
 		FlushPendingEffects(ctx)
+		other, _ := threadedCtx()
+		if got := builtinThreads(other, nil).Val.String(); got != "{}" {
+			t.Errorf("independent session reports threads = %s, want {}", got)
+		}
 		if got := builtinThreads(ctx, nil).Val.String(); got != "{1}" {
 			t.Fatalf("round %d: threads() during background work = %s, want {1}", round, got)
 		}
 		close(unblock)
 		waitForSQLiteResume(t, taskValue)
 		deadline := time.Now().Add(time.Second)
-		for len(activeBackgroundHandles()) != 0 && time.Now().Before(deadline) {
+		for len(ctx.Session.runtime.background.activeBackgroundHandles()) != 0 && time.Now().Before(deadline) {
 			time.Sleep(time.Millisecond)
 		}
 		if got := builtinThreads(ctx, nil).Val.String(); got != "{}" {

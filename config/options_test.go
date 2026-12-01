@@ -161,6 +161,14 @@ func TestParseRejectsInvalidConfig(t *testing.T) {
 	}
 }
 
+func TestParseReportsUnknownOption(t *testing.T) {
+	_, err := Parse(strings.NewReader("OUTBOUND_NETWORK = 0\nUNKNOWN_OPT = foo\n"), "bad.conf")
+	const want = "bad.conf:2: unknown option UNKNOWN_OPT"
+	if err == nil || err.Error() != want {
+		t.Fatalf("Parse() error = %v, want %q", err, want)
+	}
+}
+
 func contains(values []string, want string) bool {
 	for _, value := range values {
 		if value == want {

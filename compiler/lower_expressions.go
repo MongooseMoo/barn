@@ -631,7 +631,7 @@ func (c *lowerer) cannotFailOrAct(arg ir.Expr) bool {
 	case *ir.LiteralExpr:
 		return true
 	case *ir.IdentifierExpr:
-		return c.bound[e.Name]
+		return c.bound[canonicalIdentifier(e.Name)]
 	}
 	return false
 }

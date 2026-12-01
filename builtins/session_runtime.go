@@ -7,6 +7,7 @@ import (
 
 	"github.com/MongooseMoo/barn/coverage"
 	"github.com/MongooseMoo/barn/internal/wasmbuiltins"
+	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -32,7 +33,7 @@ type sessionRuntime struct {
 		ids map[types.ObjID]int
 	}
 	protected         atomic.Pointer[protectedSet]
-	serverOptions     serverOptionsState
+	serverOptions     atomic.Pointer[task.PendingServerOptions]
 	connectionOptions struct {
 		mu           sync.RWMutex
 		byConnection map[int64]map[string]types.Value
@@ -49,6 +50,8 @@ type sessionRuntime struct {
 		mu      sync.Mutex
 		entries []FinishedTask
 	}
+	background backgroundHandleTable
+	pcre       pcreStatsCache
 	// Keep cold extension state separate from native caches and their locks.
 	wasm *wasmSessionState
 }
@@ -59,19 +62,6 @@ type wasmSessionState struct {
 	closed  bool
 }
 
-type serverOptionsState struct {
-	mu                 sync.RWMutex
-	maxStringConcat    int
-	maxListValueBytes  int
-	maxMapValueBytes   int
-	maxQueuedOutput    int64
-	maxStackDepth      int
-	maxCryptBcryptCost int
-	maxCryptSHARounds  int
-	includeRTVars      bool
-	maxConcatCatchable bool
-}
-
 func newSessionRuntime() *sessionRuntime {
 	s := &sessionRuntime{wasm: &wasmSessionState{}}
 	s.files.nextID, s.files.handles = 1, make(map[int64]*mooFileHandle)
@@ -80,15 +70,10 @@ func newSessionRuntime() *sessionRuntime {
 	s.connectionOptions.byConnection = make(map[int64]map[string]types.Value)
 	s.heldCommands.byPlayer = make(map[types.ObjID][]string)
 	s.heldHTTPInput.byPlayer = make(map[types.ObjID]*httpHeldInput)
+	s.background.next, s.background.active = 1, make(map[int64]struct{})
 	s.protected.Store(&protectedSet{byName: map[string]bool{}})
 	defaults := defaultServerOptionsSnapshot()
-	s.serverOptions.maxStringConcat = defaults.MaxStringConcat
-	s.serverOptions.maxListValueBytes = defaults.MaxListValueBytes
-	s.serverOptions.maxMapValueBytes = defaults.MaxMapValueBytes
-	s.serverOptions.maxQueuedOutput = defaults.MaxQueuedOutput
-	s.serverOptions.maxStackDepth = defaults.MaxStackDepth
-	s.serverOptions.maxCryptBcryptCost = defaults.MaxCryptBcryptCost
-	s.serverOptions.maxCryptSHARounds = defaults.MaxCryptSHARounds
+	s.serverOptions.Store(&defaults)
 	return s
 }
 
@@ -136,6 +121,7 @@ func (s *Session) Close() error {
 			sqliteInterruptLocked(h)
 		}
 		h.closed = true
+		h.cond.Broadcast()
 		for h.activeOps > 0 {
 			h.cond.Wait()
 		}

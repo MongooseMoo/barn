@@ -29,6 +29,7 @@ type sqliteHandle struct {
 	db      *sql.DB
 	conn    *sql.Conn
 	rawDB   uintptr // the connection's sqlite3*, for interrupt and limits
+	rawTLS  *libc.TLS
 	// limits are the values Toast's library would hold (sqlite_raw.go); the
 	// connection holds them too, bounded by modernc's compiled limits.
 	limits    map[int64]int64
@@ -114,9 +115,9 @@ func endSQLiteOperation(handle *sqliteHandle) {
 // returns ran false having run nothing; epoch is the store's external write
 // epoch loaded before the statement ran. Without readOnly every statement
 // runs, and one that is not shareable moves the epoch once it has run, before
-// the handle is released. A nil store skips both. A nil params runs the text
-// as sqlite_query does; a non-nil one, even empty, as sqlite_execute does.
-func sqliteExecOrQuery(handle *sqliteHandle, sqlText string, params []types.Value, includeHeaders bool, id metrics.Identity, store *dbstore.Store, readOnly bool) (result types.Result, ran bool, epoch uint64) {
+// the handle is released. A nil store skips both. A list of parameters (even an
+// empty one) selects sqlite_execute. Otherwise this is sqlite_query.
+func sqliteExecOrQuery(handle *sqliteHandle, sqlText string, params types.Value, includeHeaders bool, id metrics.Identity, store *dbstore.Store, readOnly bool) (result types.Result, ran bool, epoch uint64) {
 	waitStart := time.Now()
 	ok := beginSQLiteOperation(handle)
 	handleWait := time.Since(waitStart)
@@ -133,53 +134,27 @@ func sqliteExecOrQuery(handle *sqliteHandle, sqlText string, params []types.Valu
 		metrics.ObserveRuntime(metrics.SQLiteWork, id, workElapsed, 0)
 	}()
 
+	if handle.rawTLS == nil {
+		return types.Ok(types.NewStr(errSQLiteDriverUnreachable.Error())), !readOnly, 0
+	}
 	if store != nil {
-		shareable := sqliteStatementShareable(handle.conn, sqlText)
-		if readOnly && !shareable {
+		epoch = store.ExternalWrites()
+	}
+	result, shareable := sqliteRunSQL(handle, sqlText, params, includeHeaders, store != nil, readOnly)
+	if !shareable {
+		if readOnly {
 			return types.Result{}, false, 0
 		}
-		epoch = store.ExternalWrites()
-		if !shareable {
-			defer store.BumpExternalWrites() // runs before the slot is released
+		if store != nil {
+			store.BumpExternalWrites() // before releasing the operation slot
 		}
 	}
-	return sqliteRunStatement(handle, sqlText, params, includeHeaders), true, epoch
+	return result, true, epoch
 }
 
 var errSQLiteDriverUnreachable = errors.New("SQLite connection is unavailable")
 
-// sqliteWithConnection runs f on the handle's sqlite3* and libc thread state.
-// The caller holds the handle's operation slot.
-func sqliteWithConnection(handle *sqliteHandle, f func(tls *libc.TLS, db uintptr)) error {
-	if handle.conn == nil {
-		return errSQLiteDriverUnreachable
-	}
-	return handle.conn.Raw(func(driverConn any) error {
-		tls, db, ok := sqliteDriverHandles(driverConn)
-		if !ok {
-			return errSQLiteDriverUnreachable
-		}
-		f(tls, db)
-		return nil
-	})
-}
-
-func sqliteRunStatement(handle *sqliteHandle, sqlText string, params []types.Value, includeHeaders bool) types.Result {
-	var result types.Result
-	err := sqliteWithConnection(handle, func(tls *libc.TLS, db uintptr) {
-		if params == nil {
-			result = sqliteRawQuery(tls, db, sqlText, handle.options, includeHeaders)
-		} else {
-			result = sqliteRawExecute(tls, db, sqlText, params, handle.options)
-		}
-	})
-	if err != nil {
-		return types.Ok(types.NewStr(err.Error()))
-	}
-	return result
-}
-
-func sqliteExecOrQueryAsync(ctx *Execution, builtin string, handle *sqliteHandle, sqlText string, params []types.Value, includeHeaders bool) types.Result {
+func sqliteExecOrQueryAsync(ctx *Execution, builtin string, handle *sqliteHandle, sqlText string, params types.Value, includeHeaders bool) types.Result {
 	id := runtimeIdentity(ctx)
 	store := ctx.Store
 	if ctx.Task != nil && !threadedCall(ctx) {
@@ -200,10 +175,14 @@ func sqliteExecOrQueryAsync(ctx *Execution, builtin string, handle *sqliteHandle
 		}
 		ctx.IrreversibleSideEffect = true
 	}
-	return runInBackground(ctx, func() types.Result {
+	operation := func() types.Result {
 		result, _, _ := sqliteExecOrQuery(handle, sqlText, params, includeHeaders, id, store, false)
 		return result
-	}, types.NewList(params))
+	}
+	if params.Type() == types.TYPE_LIST {
+		return runInBackground(ctx, operation, params)
+	}
+	return runInBackground(ctx, operation)
 }
 
 // sqliteMayReadOptimistically reports whether an inline read-only statement
@@ -224,10 +203,11 @@ func sqliteMayReadOptimistically(ctx *Execution) bool {
 func sqliteLimitCategory(v types.Value) (int64, types.ErrorCode) {
 	switch v.Type() {
 	case types.TYPE_INT:
-		if _, ok := defaultSQLiteLimits()[v.Int()]; !ok {
+		category := v.Int()
+		if category < 0 || category >= int64(len(sqliteToastLimitDefaults)) {
 			return 0, types.E_INVARG
 		}
-		return v.Int(), types.E_NONE
+		return category, types.E_NONE
 	case types.TYPE_STR:
 		category, ok := sqliteLimitNames[v.Str()]
 		if !ok {
@@ -577,15 +557,18 @@ func builtinSqliteOpen(ctx *Execution, args []types.Value) types.Result {
 			return types.Err(types.E_INVARG)
 		}
 	}
-	var setupErr error
-	if err := sqliteWithConnection(handle, func(tls *libc.TLS, db uintptr) {
-		handle.rawDB = db
-		setupErr = sqliteSetUpConnection(tls, db, handle.limits)
+	// The handle owns this pinned connection until close drains its operation
+	// slot. Native operations serialize on that slot, with interrupt using its
+	// own TLS. The driver connection itself is used only inside Raw.
+	if err := conn.Raw(func(driverConn any) error {
+		tls, db, ok := sqliteDriverHandles(driverConn)
+		if !ok {
+			return errSQLiteDriverUnreachable
+		}
+		handle.rawTLS, handle.rawDB = tls, db
+		return sqliteSetUpConnection(tls, db, handle.limits, &ctx.Session.runtime.pcre)
 	}); err != nil {
 		return fail(err.Error())
-	}
-	if setupErr != nil {
-		return fail(setupErr.Error())
 	}
 	rt.mu.Lock()
 	rt.handles[handle.id] = handle
@@ -724,7 +707,7 @@ func builtinSqliteQuery(ctx *Execution, args []types.Value) types.Result {
 	if len(args) == 3 {
 		includeHeaders = args[2].Truthy()
 	}
-	return sqliteExecOrQueryAsync(ctx, "sqlite_query", handle, args[1].Str(), nil, includeHeaders)
+	return sqliteExecOrQueryAsync(ctx, "sqlite_query", handle, args[1].Str(), types.Value{}, includeHeaders)
 }
 
 func builtinSqliteExecute(ctx *Execution, args []types.Value) types.Result {
@@ -750,8 +733,7 @@ func builtinSqliteExecute(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 
-	params := append(make([]types.Value, 0, args[2].Len()), args[2].Elements()...)
-	return sqliteExecOrQueryAsync(ctx, "sqlite_execute", handle, args[1].Str(), params, false)
+	return sqliteExecOrQueryAsync(ctx, "sqlite_execute", handle, args[1].Str(), args[2], false)
 }
 
 func builtinSqliteLastInsertRowID(ctx *Execution, args []types.Value) types.Result {
@@ -767,19 +749,27 @@ func builtinSqliteLastInsertRowID(ctx *Execution, args []types.Value) types.Resu
 		return types.Err(code)
 	}
 
+	// Threaded reads start after the attempt commits. Only an inline read
+	// can add a dependency to the transaction that issued this call.
+	store := ctx.Store
+	var tx *dbstore.StoreTxn
+	if !threadedCall(ctx) && sqliteMayReadOptimistically(ctx) {
+		tx = readTxn(ctx)
+	}
 	return runInBackground(ctx, func() types.Result {
 		if !beginSQLiteOperation(handle) {
 			return types.Err(types.E_INVARG)
 		}
 		defer endSQLiteOperation(handle)
 
-		var lastID int64
-		if err := sqliteWithConnection(handle, func(tls *libc.TLS, db uintptr) {
-			lastID = sqlite3.Xsqlite3_last_insert_rowid(tls, db)
-		}); err != nil {
-			return types.Ok(types.NewStr(err.Error()))
+		if handle.rawTLS == nil {
+			return types.Ok(types.NewStr(errSQLiteDriverUnreachable.Error()))
 		}
-		return types.Ok(types.NewInt(lastID))
+		if tx != nil {
+			// SQLite writers move the epoch before releasing this handle.
+			tx.NoteExternalRead(store.ExternalWrites())
+		}
+		return types.Ok(types.NewInt(sqlite3.Xsqlite3_last_insert_rowid(handle.rawTLS, handle.rawDB)))
 	})
 }
 

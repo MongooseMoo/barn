@@ -15,6 +15,11 @@ var errPCREVariableLookbehind = errors.New("lookbehind assertion is not fixed le
 // count above pcreMaxQuantifier.
 var errPCREQuantifierTooBig = errors.New("number too big in {} quantifier")
 
+var errPCREGroupNesting = errors.New("parentheses are too deeply nested")
+
+// The default PCRE2 compile limit applies to all parenthesized groups.
+const pcreMaxGroupDepth = 250
+
 // pcreMaxQuantifier is PCRE2 10.42's MAX_REPEAT_COUNT. regexp2 accepts larger
 // counts and expands them, so (\b{1737337}) took seconds per call (#876).
 const pcreMaxQuantifier = 65535
@@ -23,7 +28,8 @@ const pcreMaxQuantifier = 65535
 // branch fails with "lookbehind is too complicated".
 const pcreMaxLookbehind = 65535
 
-// checkPCRELookbehinds applies PCRE2 10.42's lookbehind rule, which Toast
+// scanPCREPattern records capture numbering, translates quoted text for
+// regexp2, and applies PCRE2 10.42's lookbehind rule, which Toast
 // links (Debian libpcre2-8 10.42): every top-level branch of a lookbehind must
 // match a fixed number of characters, though branches may differ from each
 // other (pcre2_compile.c get_branchlength). regexp2 follows .NET and accepts
@@ -32,28 +38,42 @@ const pcreMaxLookbehind = 65535
 // spend seconds per call on them. Constructs this scanner does not recognize
 // are left for regexp2 to judge. The same pass rejects a {} quantifier count
 // above PCRE2's limit, which Toast also reports as a compile error.
-func checkPCRELookbehinds(pattern string) error {
-	// The first pass only records capture group widths, so a back reference
+func scanPCREPattern(pattern string) (string, []string, error) {
+	// The first pass records capture group widths, so a back reference
 	// inside a lookbehind can use the width of a group defined after it.
 	sizer := &pcreWidthScanner{p: pattern, names: map[string]int{}}
 	sizer.scan()
+	if sizer.err != nil {
+		return "", nil, sizer.err
+	}
 	checker := &pcreWidthScanner{p: pattern, names: sizer.names, groupLens: sizer.groupLens, check: true}
 	checker.scan()
-	return checker.err
+	if checker.err != nil {
+		return "", nil, checker.err
+	}
+	if sizer.quoteEnd != 0 {
+		sizer.translated.WriteString(pattern[sizer.quoteEnd:])
+		pattern = sizer.translated.String()
+	}
+	return pattern, sizer.groups, nil
 }
 
 // pcreWidthScanner computes the character width of pattern pieces: a
 // non-negative count, or -1 when the piece can match strings of different
 // lengths.
 type pcreWidthScanner struct {
-	p         string
-	i         int
-	extended  bool
-	check     bool
-	err       error
-	ncap      int
-	groupLens map[int]int
-	names     map[string]int
+	p          string
+	i          int
+	extended   bool
+	check      bool
+	err        error
+	ncap       int
+	depth      int
+	groupLens  map[int]int
+	names      map[string]int
+	groups     []string
+	translated strings.Builder
+	quoteEnd   int
 }
 
 func (s *pcreWidthScanner) scan() {
@@ -141,7 +161,7 @@ func (s *pcreWidthScanner) atom() (prefix, width int, atom bool) {
 	case '\\':
 		return s.escape()
 	case '[':
-		s.i = skipPCREClass(s.p, s.i) + 1
+		s.i = skipPCREClass(s.p, s.i, s.translateQuote) + 1
 		return 0, 1, true
 	case '(':
 		return s.group()
@@ -167,14 +187,10 @@ func (s *pcreWidthScanner) escape() (prefix, width int, atom bool) {
 	case 'X', 'R', 'C':
 		return 0, -1, true
 	case 'Q':
-		end := strings.Index(s.p[s.i:], `\E`)
-		quoted := s.p[s.i:]
-		if end >= 0 {
-			quoted = s.p[s.i : s.i+end]
-			s.i += end + 2
-		} else {
-			s.i = len(s.p)
-		}
+		start := s.i - 2
+		quoted, next := pcreQuotedLiteral(s.p, s.i)
+		s.translateQuote(start, next, quoted)
+		s.i = next
 		n := utf8.RuneCountInString(quoted)
 		if n == 0 {
 			return 0, 0, false
@@ -234,6 +250,35 @@ func (s *pcreWidthScanner) escape() (prefix, width int, atom bool) {
 		s.i += size
 	}
 	return 0, 1, true
+}
+
+// pcreQuotedLiteral reads the bytes after \Q up to \E or the pattern end.
+func pcreQuotedLiteral(pattern string, start int) (string, int) {
+	end := strings.Index(pattern[start:], `\E`)
+	if end < 0 {
+		return pattern[start:], len(pattern)
+	}
+	return pattern[start : start+end], start + end + 2
+}
+
+// translateQuote emits literal atoms that work both inside and outside a
+// character class. In particular, a quoted digit cannot join a backreference.
+func (s *pcreWidthScanner) translateQuote(start, end int, quoted string) {
+	if s.check {
+		return
+	}
+	const hex = "0123456789abcdef"
+	s.translated.WriteString(s.p[s.quoteEnd:start])
+	for i := 0; i < len(quoted); i++ {
+		b := quoted[i]
+		if b < utf8.RuneSelf {
+			s.translated.WriteString(`\x`)
+			s.translated.WriteByte(hex[b>>4])
+			b = hex[b&15]
+		}
+		s.translated.WriteByte(b)
+	}
+	s.quoteEnd = end
 }
 
 func isHexDigit(c byte) bool {
@@ -403,6 +448,12 @@ func allDigits(text string) bool {
 }
 
 func (s *pcreWidthScanner) group() (prefix, width int, atom bool) {
+	if s.depth >= pcreMaxGroupDepth {
+		s.err = errPCREGroupNesting
+		return 0, -1, false
+	}
+	s.depth++
+	defer func() { s.depth-- }()
 	rest := s.p[s.i+1:]
 	switch {
 	case strings.HasPrefix(rest, "?#"):
@@ -455,11 +506,19 @@ func (s *pcreWidthScanner) group() (prefix, width int, atom bool) {
 		return s.flagGroup()
 	}
 	s.i++
-	s.ncap++
-	n := s.ncap
+	n := s.noteCapture("")
 	w := groupWidth(s.body())
 	s.groupLens[n] = w
 	return 0, w, true
+}
+
+// noteCapture records a group's opening order before descending into it.
+func (s *pcreWidthScanner) noteCapture(name string) int {
+	s.ncap++
+	if !s.check {
+		s.groups = append(s.groups, name)
+	}
+	return s.ncap
 }
 
 // body parses a group's alternation and its closing parenthesis.
@@ -482,8 +541,7 @@ func (s *pcreWidthScanner) capture(skip int, close byte) (prefix, width int, ato
 	}
 	name := s.p[s.i : s.i+end]
 	s.i += end + 1
-	s.ncap++
-	n := s.ncap
+	n := s.noteCapture(name)
 	if _, ok := s.names[name]; !ok {
 		s.names[name] = n
 	}

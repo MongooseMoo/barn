@@ -37,6 +37,10 @@ type propState struct {
 	// set holds the base slots this table stores itself, sorted by base
 	// index: every base slot that is not exactly its placeholder.
 	set []setSlot
+	// stagedSet is present only on a transaction's private table borrowing
+	// set from an immutable image. idx < 0 means no base slot has changed.
+	// A second distinct base write detaches set and applies the pending write.
+	stagedSet *setSlot
 	// over holds every slot whose name is not in the base. Without a base
 	// that is every slot.
 	over map[string]Property
@@ -50,6 +54,12 @@ type setSlot struct {
 	prop Property
 }
 
+// Borrow only when copying one slot is substantially cheaper than cloning set.
+const minBorrowedSetSlots = 8
+
+// putLoc coordinates for a staged value rather than set or over.
+const stagedSetIndex = -2
+
 // findSet returns the position in set of base slot idx, or where it would go.
 func (s *propState) findSet(idx int32) (int, bool) {
 	lo, hi := 0, len(s.set)
@@ -62,6 +72,29 @@ func (s *propState) findSet(idx int32) (int, bool) {
 		}
 	}
 	return lo, lo < len(s.set) && s.set[lo].idx == idx
+}
+
+func (s *propState) copySet() []setSlot {
+	staged := s.stagedSet
+	if staged == nil || staged.idx < 0 {
+		return slices.Clone(s.set)
+	}
+	i, present := s.findSet(staged.idx)
+	if present {
+		set := slices.Clone(s.set)
+		set[i] = *staged
+		return set
+	}
+	set := make([]setSlot, len(s.set)+1)
+	copy(set, s.set[:i])
+	set[i] = *staged
+	copy(set[i+1:], s.set[i:])
+	return set
+}
+
+func (s *propState) detachSet() {
+	s.set = s.copySet()
+	s.stagedSet = nil
 }
 
 // propShape is the ordered set of slot names shared by a class of objects.
@@ -128,6 +161,9 @@ func (t propTable) lookup(key string) (Property, bool) {
 				return Property{}, false
 			}
 		}
+		if staged := s.stagedSet; staged != nil && staged.idx == i {
+			return staged.prop, true
+		}
 		if j, found := s.findSet(i); found {
 			return s.set[j].prop, true
 		}
@@ -167,10 +203,19 @@ func (t propTable) put(key string, prop Property) {
 // putLoc stores prop under canonical key and returns its storage coordinates
 // for subsequent in-place updates on the same private table: setIdx >= 0 names
 // s.set[setIdx] (with idx == baseIdx) when the slot is in s.base, and
-// setIdx == -1 when it lives in s.over[key].
+// setIdx == -1 names s.over[key]. stagedSetIndex names the one borrowed-table
+// override until the table detaches its private slots.
 func (t propTable) putLoc(key string, prop Property) (baseIdx int32, setIdx int) {
 	s := t.s
 	if i, inBase := s.baseIndex(key); inBase {
+		if staged := s.stagedSet; staged != nil {
+			if staged.idx < 0 || staged.idx == i {
+				*staged = setSlot{idx: i, prop: prop}
+				delete(s.gone, key)
+				return i, stagedSetIndex
+			}
+			s.detachSet()
+		}
 		j, found := s.findSet(i)
 		if found {
 			s.set[j].prop = prop
@@ -191,6 +236,14 @@ func (t propTable) putLoc(key string, prop Property) (baseIdx int32, setIdx int)
 // putLoc, falling back to put if the table layout changed.
 func (t propTable) updateAt(key string, baseIdx int32, setIdx int, prop Property) {
 	s := t.s
+	if setIdx == stagedSetIndex {
+		if staged := s.stagedSet; staged != nil && staged.idx == baseIdx {
+			staged.prop = prop
+			return
+		}
+		t.put(key, prop)
+		return
+	}
 	if setIdx >= 0 {
 		if setIdx < len(s.set) && s.set[setIdx].idx == baseIdx {
 			s.set[setIdx].prop = prop
@@ -213,6 +266,9 @@ func (t propTable) remove(key string) {
 		return
 	}
 	if i, inBase := s.baseIndex(key); inBase {
+		if s.stagedSet != nil {
+			s.detachSet()
+		}
 		if j, found := s.findSet(i); found {
 			s.set = slices.Delete(s.set, j, j+1)
 		}
@@ -241,10 +297,17 @@ func (t propTable) count() int {
 // privateCount returns how many slots this table stores itself, as opposed to
 // reading them from a shared base.
 func (t propTable) privateCount() int {
-	if t.s == nil {
+	s := t.s
+	if s == nil {
 		return 0
 	}
-	return len(t.s.set) + len(t.s.over)
+	n := len(s.set) + len(s.over)
+	if staged := s.stagedSet; staged != nil && staged.idx >= 0 {
+		if _, present := s.findSet(staged.idx); !present {
+			n++
+		}
+	}
+	return n
 }
 
 // all ranges the slots in unspecified order. As with a map, the body may put
@@ -277,6 +340,9 @@ func (t propTable) all() iter.Seq2[string, Property] {
 				if j < len(s.set) && s.set[j].idx == int32(i) {
 					prop = s.set[j].prop
 				}
+				if staged := s.stagedSet; staged != nil && staged.idx == int32(i) {
+					prop = staged.prop
+				}
 				if !yield(key, prop) {
 					return
 				}
@@ -304,7 +370,17 @@ func (t propTable) inheritedBase(owner types.ObjID) *propBase {
 			return nil
 		}
 	}
+	staged := s.stagedSet
+	if staged != nil && staged.idx >= 0 {
+		prop := inheritedSlot(staged.prop, owner)
+		if prop.owner != base.owners[staged.idx] || prop.perms != base.perms[staged.idx] {
+			return nil
+		}
+	}
 	for _, slot := range s.set {
+		if staged != nil && staged.idx == slot.idx {
+			continue
+		}
 		prop := inheritedSlot(slot.prop, owner)
 		if prop.owner != base.owners[slot.idx] || prop.perms != base.perms[slot.idx] {
 			return nil
@@ -315,11 +391,21 @@ func (t propTable) inheritedBase(owner types.ObjID) *propBase {
 
 // clone returns an independent table with the same slots. The base is shared.
 func (t propTable) clone() propTable {
+	return t.cloneState(false)
+}
+
+func (t propTable) cloneState(borrowSet bool) propTable {
 	s := t.s
 	if s == nil {
 		return newPropTable(0)
 	}
-	next := &propState{base: s.base, set: slices.Clone(s.set)}
+	next := &propState{base: s.base}
+	if borrowSet && s.stagedSet == nil && len(s.set) >= minBorrowedSetSlots {
+		next.set = s.set
+		next.stagedSet = &setSlot{idx: -1}
+	} else {
+		next.set = s.copySet()
+	}
 	if len(s.over) > 0 {
 		next.over = make(map[string]Property, len(s.over))
 		for key, prop := range s.over {

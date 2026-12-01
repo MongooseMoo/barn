@@ -3,6 +3,8 @@ package dbtool
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -101,6 +103,55 @@ func TestInspectionCommandsUseSharedStore(t *testing.T) {
 	}
 }
 
+func TestVerbLookupReportsMultipleInheritance(t *testing.T) {
+	store := inspectionStore(t)
+	for _, object := range []struct {
+		id      types.ObjID
+		name    string
+		parents []types.ObjID
+	}{
+		{2, "First", []types.ObjID{1}},
+		{3, "Second", []types.ObjID{1}},
+		{4, "Child", []types.ObjID{2, 3, 1}},
+	} {
+		builder := dbstore.NewObjectBuilder(object.id)
+		builder.SetName(object.name)
+		builder.SetOwner(1)
+		builder.SetLocation(types.ObjNothing)
+		builder.SetParents(object.parents)
+		if err := store.Add(builder.Build()); err != nil {
+			t.Fatalf("add object #%d: %v", object.id, err)
+		}
+	}
+	verb := dbstore.NewVerb([]string{"second"}, 1, dbstore.VerbRead|dbstore.VerbExecute, dbstore.VerbArgs{}, nil)
+	if _, err := store.AddVerb(3, verb); err != types.E_NONE {
+		t.Fatalf("add verb: %s", err)
+	}
+	for _, test := range []struct {
+		name string
+		want string
+		miss bool
+	}{
+		{"second", "Inheritance chain:\n#4 (Child)\n  #3 (Second) *** VERB DEFINED HERE ***\n", false},
+		{"look", "Inheritance chain:\n#4 (Child)\n  #2 (First)\n    #1 (Root) *** VERB DEFINED HERE ***\n", false},
+		{"missing", "Search path:\n#4 (Child) - 0 verbs\n  #2 (First) - 0 verbs\n    #1 (Root) - 1 verbs\n  #3 (Second) - 1 verbs\n", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			err := VerbLookupCommand(&out, &errOut, store, "#4:"+test.name)
+			if (err != nil) != test.miss || errOut.Len() != 0 {
+				t.Fatalf("lookup error = %v, stderr = %q", err, errOut.String())
+			}
+			if !strings.Contains(out.String(), test.want) {
+				t.Fatalf("lookup output missing %q:\n%s", test.want, out.String())
+			}
+			if test.miss && strings.Count(out.String(), "#1 (Root)") != 1 {
+				t.Fatalf("miss visited its shared ancestor more than once:\n%s", out.String())
+			}
+		})
+	}
+}
+
 func TestInspectionRejectsInvalidSpec(t *testing.T) {
 	store := inspectionStore(t)
 	var out, errOut bytes.Buffer
@@ -110,6 +161,54 @@ func TestInspectionRejectsInvalidSpec(t *testing.T) {
 	}
 	if got := errOut.String(); !strings.Contains(got, "Error: invalid object ID: not-an-object") {
 		t.Fatalf("stderr = %q, want invalid object ID", got)
+	}
+}
+
+func TestDumpObjInfoPropertyPreview(t *testing.T) {
+	store := inspectionStore(t)
+	text := types.NewStr(strings.Repeat("a", 55) + "界suffix")
+	values := []struct {
+		name  string
+		value types.Value
+		want  string
+	}{
+		{name: "utf8", value: text, want: `"` + strings.Repeat("a", 55) + "..."},
+		{name: "exact", value: types.NewStr(strings.Repeat("a", 58)), want: `"` + strings.Repeat("a", 58) + `"`},
+		{name: "nested", value: types.NewList([]types.Value{types.None, types.NewMap([][2]types.Value{
+			{types.NewInt(2), types.NewStr(`a"\b`)},
+			{types.NewInt(1), types.NewList(nil)},
+		})}), want: `{0, [1 -> {}, 2 -> "a\"\\b"]}`},
+	}
+	for _, tt := range values {
+		prop := dbstore.NewProperty(tt.value, 1, dbstore.PropRead, false, true)
+		if code := store.DirectTxn().DefineProperty(1, tt.name, prop); code != types.E_NONE {
+			t.Fatalf("define %s: %s", tt.name, code)
+		}
+	}
+	var out bytes.Buffer
+	if err := DumpObjInfo(&out, io.Discard, store, "#1"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range values {
+		want := fmt.Sprintf("  %-25s = %-60s  owner=", tt.name, tt.want)
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("expected property preview %q in %q", want, out.String())
+		}
+	}
+}
+
+func BenchmarkDumpObjInfoLargePropertyPreview(b *testing.B) {
+	store := inspectionStore(b)
+	largeString := types.NewStr(strings.Repeat("a", 1<<20))
+	value := types.NewMap([][2]types.Value{{types.NewInt(1), types.NewList([]types.Value{largeString})}})
+	prop := dbstore.NewProperty(value, 1, dbstore.PropRead, false, true)
+	if code := store.DirectTxn().DefineProperty(1, "large", prop); code != types.E_NONE {
+		b.Fatal(code)
+	}
+	for b.Loop() {
+		if err := DumpObjInfo(io.Discard, io.Discard, store, "#1"); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
@@ -186,7 +285,7 @@ func writeDatabaseFixture(t *testing.T, path string) {
 	}
 }
 
-func inspectionStore(t *testing.T) *dbstore.Store {
+func inspectionStore(t testing.TB) *dbstore.Store {
 	t.Helper()
 	store := dbstore.NewStore()
 	builder := dbstore.NewObjectBuilder(1)

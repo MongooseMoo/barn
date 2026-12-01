@@ -12,6 +12,18 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func TestLoadRejectsDuplicateAnonymousIdentity(t *testing.T) {
+	id := store.LoadedAnonymousIdentity(1)
+	database := &Database{AnonymousObjs: []*store.ObjectBuilder{
+		store.NewObjectBuilder(id),
+		store.NewObjectBuilder(id),
+	}}
+	loaded, err := database.NewStoreFromDatabase()
+	if loaded != nil || err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("load duplicate anonymous identity returned store = %t, error = %v", loaded != nil, err)
+	}
+}
+
 // Use real construction and writer/reader paths, including shared WAIFs, a WAIF
 // cycle, an anonymous self-reference, inherited CLEAR slots and empty programs.
 func semanticRoundTripFixture(t *testing.T) *store.Store {
@@ -134,8 +146,8 @@ func TestCompareRoundTripStoresIdentityAndBoolKeyedMaps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	after := reloaded.Snapshot().Objects[0].Properties["bools"].Value
-	if got := after.String(); got != `[false -> "false", true -> "true"]` {
+	after, _ := reloaded.Snapshot().Objects[0].Property("bools")
+	if got := after.Value.String(); got != `[false -> "false", true -> "true"]` {
 		t.Fatalf("reloaded bool-keyed map = %s, want false before true", got)
 	}
 	if err := CompareRoundTripStores(original, reloaded); err != nil {
@@ -214,7 +226,9 @@ func TestCompareRoundTripStoresInvalidWaifClass(t *testing.T) {
 	}
 	t.Logf("accepted/reloaded snapshot anonymous objects: %d/%d", len(loaded.Snapshot().AnonymousObjects), len(reloaded.Snapshot().AnonymousObjects))
 	before, after := loaded.Snapshot(), reloaded.Snapshot()
-	if len(after.AnonymousObjects) != 1 || before.Objects[1].Properties["visible"].Value.Obj() == after.Objects[1].Properties["visible"].Value.Obj() {
+	beforeVisible, _ := before.Objects[1].Property("visible")
+	afterVisible, _ := after.Objects[1].Property("visible")
+	if len(after.AnonymousObjects) != 1 || beforeVisible.Value.Obj() == afterVisible.Value.Obj() {
 		t.Fatal("fixture did not exercise omission and the surviving identity's serialization-ID shift")
 	}
 	if err := CompareRoundTripStores(loaded, reloaded); err != nil {
@@ -258,19 +272,20 @@ func TestCompareRoundTripStoresTrackedDatabases(t *testing.T) {
 }
 
 func TestCompareRoundTripStoresDetectsMutation(t *testing.T) {
-	property := func(s *store.Snapshot, change func(*store.PropertyView)) {
-		p := s.Objects[0].Properties["payload"]
+	mutateProperty := func(o *store.SnapshotObject, name string, change func(*store.PropertyView)) {
+		p, _ := o.Property(name)
 		change(&p)
-		s.Objects[0].Properties["payload"] = p
+		o.SetProperty(name, store.NewProperty(p.Value, p.Owner, p.Perms, p.Clear, p.Defined))
+	}
+	property := func(s *store.Snapshot, change func(*store.PropertyView)) {
+		mutateProperty(s.Objects[0], "payload", change)
 	}
 	verb := func(s *store.Snapshot) *store.VerbView { return &s.Objects[0].VerbList[0] }
 	waif := func(s *store.Snapshot, class, owner types.ObjID, value string) {
 		w := types.NewWaif(class, owner)
 		w.SetProperty("n", types.NewStr(value))
 		w.SetProperty("self", w)
-		p := s.Objects[0].Properties["alias"]
-		p.Value = w
-		s.Objects[0].Properties["alias"] = p
+		mutateProperty(s.Objects[0], "alias", func(p *store.PropertyView) { p.Value = w })
 		property(s, func(p *store.PropertyView) { p.Value = p.Value.Set(10, w) })
 	}
 	cases := []struct {
@@ -327,10 +342,7 @@ func TestCompareRoundTripStoresDetectsMutation(t *testing.T) {
 		{"anonymous missing", "value/metadata", func(s *store.Snapshot) { s.AnonymousObjects = s.AnonymousObjects[:1] }},
 		{"anonymous identity", "value/metadata", func(s *store.Snapshot) { s.AnonymousObjects[0].ID++ }},
 		{"anonymous value", "value/metadata", func(s *store.Snapshot) {
-			o := s.AnonymousObjects[0]
-			p := o.Properties["nested"]
-			p.Value = types.NewInt(0)
-			o.Properties["nested"] = p
+			mutateProperty(s.AnonymousObjects[0], "nested", func(p *store.PropertyView) { p.Value = types.NewInt(0) })
 		}},
 		{"anonymous alias", "value/metadata", func(s *store.Snapshot) {
 			property(s, func(p *store.PropertyView) { p.Value = p.Value.Set(8, types.NewAnon(s.AnonymousObjects[1].ID)) })
@@ -342,14 +354,11 @@ func TestCompareRoundTripStoresDetectsMutation(t *testing.T) {
 			w := types.NewWaif(0, 0)
 			w.SetProperty("n", types.NewStr("CaseSensitive"))
 			w.SetProperty("self", w)
-			p := s.Objects[0].Properties["alias"]
-			p.Value = w
-			s.Objects[0].Properties["alias"] = p
+			mutateProperty(s.Objects[0], "alias", func(p *store.PropertyView) { p.Value = w })
 		}},
 		{"waif alias merge", "value/metadata", func(s *store.Snapshot) {
-			p := s.Objects[0].Properties["other"]
-			p.Value = s.Objects[0].Properties["alias"].Value
-			s.Objects[0].Properties["other"] = p
+			alias, _ := s.Objects[0].Property("alias")
+			mutateProperty(s.Objects[0], "other", func(p *store.PropertyView) { p.Value = alias.Value })
 		}},
 		{"waif class", "value/metadata", func(s *store.Snapshot) { waif(s, 1, 0, "CaseSensitive") }},
 		{"waif owner", "value/metadata", func(s *store.Snapshot) { waif(s, 0, 1, "CaseSensitive") }},

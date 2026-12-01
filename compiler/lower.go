@@ -113,7 +113,7 @@ func (c *lowerer) noteBound(stmt ir.Stmt) {
 		if c.bound == nil {
 			c.bound = make(map[string]bool)
 		}
-		c.bound[target.Name] = true
+		c.bound[canonicalIdentifier(target.Name)] = true
 	}
 }
 

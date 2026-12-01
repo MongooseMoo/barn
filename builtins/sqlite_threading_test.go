@@ -4,9 +4,42 @@ import (
 	"testing"
 	"time"
 
+	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
+
+func TestSqliteLastInsertRowIDValidatesExternalRead(t *testing.T) {
+	reader, _ := sqliteAsyncCtx()
+	reader.ThreadMode = false
+	writer := reader.Session.NewExecution(task.NewContext(), nil)
+	writer.IsWizard = true
+	writer.Store = dbstore.NewStore()
+	reader.Store = writer.Store
+	reader.BeforeIrreversibleEffect = func(name string) bool {
+		t.Errorf("read unexpectedly crossed the irreversible boundary for %s", name)
+		return false
+	}
+
+	handle := sqliteMustResult(t, builtinSqliteOpen(writer, []types.Value{types.NewStr(":memory:")}))
+	defer sqliteCloseAllHandles(writer)
+	sqliteMustResult(t, builtinSqliteQuery(writer, []types.Value{handle, types.NewStr("CREATE TABLE t (id INTEGER PRIMARY KEY)")}))
+	sqliteMustResult(t, builtinSqliteQuery(writer, []types.Value{handle, types.NewStr("INSERT INTO t VALUES (4)")}))
+
+	tx := reader.Store.BeginSnapshot(0)
+	defer tx.Release()
+	reader.StoreTxn = tx
+	if got := sqliteMustInt(t, sqliteMustResult(t, builtinSqliteLastInsertRowID(reader, []types.Value{handle}))); got != 4 {
+		t.Fatalf("last insert id = %d, want 4", got)
+	}
+	sqliteMustResult(t, builtinSqliteQuery(writer, []types.Value{handle, types.NewStr("INSERT INTO t VALUES (5)")}))
+	if ec := tx.Commit(); ec != types.E_INVARG || !tx.ValidationFailed() {
+		t.Fatalf("commit after another insert = %v (validation failed %v), want external conflict", ec, tx.ValidationFailed())
+	}
+	if got := tx.Conflicts(); len(got) != 1 || got[0].Kind != dbstore.ConflictExternal {
+		t.Fatalf("conflicts = %+v, want one external conflict", got)
+	}
+}
 
 // Toast's thread callbacks return sqlite3_errmsg() verbatim (sqlite.cc
 // sqlite_query_thread_callback / sqlite_execute_thread_callback). The driver's

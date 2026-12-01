@@ -21,20 +21,20 @@ func runtimeIdentity(ctx *Execution) metrics.Identity {
 	return id
 }
 
-// backgroundHandles mirrors ToastStunt's background_process_table
+// backgroundHandleTable mirrors ToastStunt's background_process_table
 // (background.cc): each threaded builtin whose work is running off the task
 // holds a handle from when the work starts until it finishes, killed task or
 // not. Handles count up from 1 and restart at 1 once the table is empty.
 // threads() lists them.
-var backgroundHandles = struct {
+type backgroundHandleTable struct {
 	sync.Mutex
 	next   int64
 	active map[int64]struct{}
-}{next: 1, active: map[int64]struct{}{}}
+}
 
 // acquireBackgroundHandle registers one piece of background work and returns
 // the function that releases its handle when the work has finished.
-func acquireBackgroundHandle() (release func()) {
+func (backgroundHandles *backgroundHandleTable) acquireBackgroundHandle() (release func()) {
 	backgroundHandles.Lock()
 	handle := backgroundHandles.next
 	backgroundHandles.next++
@@ -52,7 +52,7 @@ func acquireBackgroundHandle() (release func()) {
 
 // activeBackgroundHandles returns the handles of background work still
 // running, in ascending order.
-func activeBackgroundHandles() []int64 {
+func (backgroundHandles *backgroundHandleTable) activeBackgroundHandles() []int64 {
 	backgroundHandles.Lock()
 	handles := make([]int64, 0, len(backgroundHandles.active))
 	for handle := range backgroundHandles.active {
@@ -133,8 +133,9 @@ func runInBackground(ctx *Execution, operation func() types.Result, held ...type
 	t.SuspendSeconds(-1)
 	gen := t.SuspendGeneration()
 	id := runtimeIdentity(ctx) // Capture before the task can resume on another goroutine.
+	background := &ctx.Session.runtime.background
 	start := func() {
-		release := acquireBackgroundHandle()
+		release := background.acquireBackgroundHandle()
 		go func() {
 			defer release()
 			metrics.AsyncStarted.Add(1)

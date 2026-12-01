@@ -84,3 +84,14 @@ func TestTZOffsetErrors(t *testing.T) {
 		})
 	}
 }
+
+func BenchmarkTZOffsetRepeatedZone(b *testing.B) {
+	fn := admissionTestFunction("tz_offset")
+	ctx := newTestExecution()
+	args := []types.Value{types.NewStr("America/Edmonton"), types.NewInt(1768478400)}
+	for b.Loop() {
+		if result := fn(ctx, args); result.IsError() {
+			b.Fatal(result.Error)
+		}
+	}
+}

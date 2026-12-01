@@ -79,6 +79,41 @@ func TestSetVerbInfoRefreshesTransactionVerbView(t *testing.T) {
 	}
 }
 
+func TestAppendedVerbNameDoesNotBecomeCanonicalDescriptor(t *testing.T) {
+	for _, operation := range []string{"add", "rename"} {
+		t.Run(operation, func(t *testing.T) {
+			ctx, _ := verbMetadataTxnTestContext(t)
+			defer func() { ctx.StoreTxn.Release() }()
+			obj := types.NewObj(0)
+			name := types.NewStr("foo*").StrAppend(types.NewStr("bar"))
+			info := types.NewList([]types.Value{obj, types.NewStr("rxd"), name})
+			index := 1
+			var result types.Result
+			if operation == "add" {
+				arg := types.NewStr("none")
+				args := types.NewList([]types.Value{arg, arg, arg})
+				result = builtinAddVerb(ctx, []types.Value{obj, info, args})
+				index = 2
+			} else {
+				result = builtinSetVerbInfo(ctx, []types.Value{obj, types.NewStr("look"), info})
+			}
+			if result.IsError() {
+				t.Fatalf("%s verb: %v", operation, result)
+			}
+			if got := builtinVerbInfo(ctx, []types.Value{obj, name}); !got.IsError() || got.Error != types.E_VERBNF {
+				t.Errorf("verb_info with original %q = %v, want E_VERBNF", name.Str(), got)
+			}
+			verbs := builtinVerbs(ctx, []types.Value{obj})
+			if verbs.IsError() {
+				t.Fatalf("verbs: %v", verbs)
+			}
+			if got := builtinVerbInfo(ctx, []types.Value{obj, verbs.Val.Get(index)}); got.IsError() {
+				t.Errorf("verb_info with canonical descriptor: %v", got)
+			}
+		})
+	}
+}
+
 // Toast validate_verb_info skips leading spaces and rejects an empty remainder
 // (src/verbs.cc:115-119).
 func TestSetVerbInfoRejectsBlankNames(t *testing.T) {

@@ -613,6 +613,13 @@ func (t *State) GetCallStack() []types.ActivationFrame {
 	return stack
 }
 
+// ExpandedCallStack returns an owned snapshot with native continuation frames.
+func (t *State) ExpandedCallStack() []types.ActivationFrame {
+	t.Mu.RLock()
+	defer t.Mu.RUnlock()
+	return types.ExpandBuiltinFrames(t.CallStack)
+}
+
 // CallStackProgrammer returns the programmer of the frame depth below the top
 // (0 is the running frame) and the number of frames, without copying the
 // stack. With fewer than depth+1 frames the programmer is ObjNothing.
@@ -634,8 +641,8 @@ func (t *State) ClearCallStack() {
 }
 
 // RetryStateSnapshot returns the task fields needed to reconstruct a failed
-// optimistic execution attempt. Slice storage is copied before releasing the
-// lock so a concurrent observer never aliases a changing CallStack.
+// optimistic execution attempt. The call stack and its argument slices are
+// copied while holding the task lock.
 type RetrySnapshot struct {
 	Context                              *Context
 	CallStack                            []types.ActivationFrame
@@ -653,7 +660,7 @@ func (t *State) RetryStateSnapshot() RetrySnapshot {
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
 	return RetrySnapshot{
-		Context: t.Context, CallStack: append([]types.ActivationFrame(nil), t.CallStack...),
+		Context: t.Context, CallStack: cloneActivationFrames(t.CallStack),
 		TaskLocal: t.TaskLocal, WakeValue: t.WakeValue, WakeErrorAsValue: t.WakeErrorAsValue,
 		TicksLimit: t.TicksLimit, SecondsLimit: t.SecondsLimit, WakeTime: t.WakeTime,
 		ReadingPlayer: t.ReadingPlayer, IsExecSuspended: t.IsExecSuspended,
@@ -663,11 +670,13 @@ func (t *State) RetryStateSnapshot() RetrySnapshot {
 }
 
 // RestoreRetryState atomically publishes all task-owned state for a retry.
+// The saved call stack stays private so another failed attempt can reuse it.
 func (t *State) RestoreRetryState(saved RetrySnapshot) {
+	callStack := cloneActivationFrames(saved.CallStack)
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
 	t.Result = types.Result{}
-	t.CallStack = saved.CallStack
+	t.CallStack = callStack
 	t.TaskLocal = saved.TaskLocal
 	t.WakeValue = saved.WakeValue
 	t.WakeErrorAsValue = saved.WakeErrorAsValue
@@ -1293,16 +1302,35 @@ func (t *State) CancellationRequested() bool {
 func (t *State) ToQueuedTaskInfo(includeVariables bool) types.Value {
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
-	return t.toQueuedTaskInfoLocked(includeVariables)
+	frame := t.queuedTaskFrameLocked()
+	return t.toQueuedTaskInfoLocked(&frame, includeVariables)
 }
 
-// QueuedTaskSnapshot atomically captures both a task's sort keys and its
-// queued_tasks() representation. Callers can sort these immutable snapshots
-// without comparing fields that another worker may be changing.
-func (t *State) QueuedTaskSnapshot(includeVariables bool) (time.Time, int64, int64, types.Value) {
+// QueuedTaskEntry carries the receiver for visibility checks and, in list mode,
+// the immutable sorting keys and MOO row from the same activation.
+type QueuedTaskEntry struct {
+	StartTime time.Time
+	QueueSeq  int64
+	ID        int64
+	This      types.Value
+	Info      types.Value
+}
+
+// QueuedTaskSnapshot skips other programmers' tasks when programmer is non-nil.
+// Count mode only captures the receiver needed for visibility.
+func (t *State) QueuedTaskSnapshot(programmer *types.ObjID, includeVariables, countOnly bool) (QueuedTaskEntry, bool) {
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
-	return t.queuedStartLocked(), t.QueueSeq, t.ID, t.toQueuedTaskInfoLocked(includeVariables)
+	frame := t.queuedTaskFrameLocked()
+	if programmer != nil && frame.Programmer != *programmer {
+		return QueuedTaskEntry{}, false
+	}
+	entry := QueuedTaskEntry{This: frame.ThisValue}
+	if !countOnly {
+		entry.StartTime, entry.QueueSeq, entry.ID = t.queuedStartLocked(), t.QueueSeq, t.ID
+		entry.Info = t.toQueuedTaskInfoLocked(&frame, includeVariables)
+	}
+	return entry, true
 }
 
 // queuedStartLocked is Toast's start_tv for the task: the wake time of a task
@@ -1316,49 +1344,32 @@ func (t *State) queuedStartLocked() time.Time {
 	return t.StartTime
 }
 
-func (t *State) toQueuedTaskInfoLocked(includeVariables bool) types.Value {
-
-	// Get information from the top frame if call stack exists
-	var verbName string
-	var verbLoc types.ObjID
-	var lineNumber int
-	var thisObj types.ObjID
-	thisVal := types.None // explicit absence; zero Value{} is integer 0, not None
-	var programmer types.ObjID
-
+func (t *State) queuedTaskFrameLocked() types.ActivationFrame {
 	// A running task is listed as it stood when its slice started.
-	var topFrame types.ActivationFrame
-	hasFrame := len(t.CallStack) > 0
 	if t.Status == TaskRunning {
-		hasFrame, topFrame = t.hasStartFrame, t.startFrame
-	} else if hasFrame {
-		topFrame = t.CallStack[len(t.CallStack)-1]
-	}
-	if hasFrame {
-		// Toast lists the activation's verbname (tasks.cc list_for_vm and
-		// list_for_forked_task): the verb's stored names, or "Input to EVAL"
-		// for an activation eval() set up (execute.cc setup_activ_for_eval).
-		verbName = topFrame.TracebackVerb()
-		if topFrame.IsEvalFrame {
-			verbName = "Input to EVAL"
-		} else if verbName == "" {
-			verbName = topFrame.Verb
+		if t.hasStartFrame {
+			return t.startFrame
 		}
-		verbLoc = topFrame.VerbLoc
-		lineNumber = topFrame.LineNumber
-		programmer = topFrame.Programmer
-		thisObj = topFrame.This // Always use object ID (#-1 for primitives)
-		thisVal = topFrame.ThisValue
-	} else {
-		// Fallback if no call stack
-		verbName = t.VerbName
-		verbLoc = t.VerbLoc
-		lineNumber = 1
-		programmer = t.Programmer
-		thisObj = t.This
+	} else if len(t.CallStack) > 0 {
+		return t.CallStack[len(t.CallStack)-1]
 	}
+	return types.ActivationFrame{
+		Verb: t.VerbName, VerbLoc: t.VerbLoc, LineNumber: 1,
+		Programmer: t.Programmer, This: t.This, ThisValue: types.None,
+	}
+}
+
+func (t *State) toQueuedTaskInfoLocked(topFrame *types.ActivationFrame, includeVariables bool) types.Value {
+	// Toast lists stored verb names, or "Input to EVAL" for an eval activation.
+	verbName := topFrame.TracebackVerb()
+	if topFrame.IsEvalFrame {
+		verbName = "Input to EVAL"
+	} else if verbName == "" {
+		verbName = topFrame.Verb
+	}
+	thisVal := topFrame.ThisValue
 	if thisVal.IsNone() {
-		thisVal = types.NewObj(thisObj)
+		thisVal = types.NewObj(topFrame.This)
 	}
 
 	// Estimate bytes (0 for now, can be calculated later if needed)
@@ -1373,16 +1384,16 @@ func (t *State) toQueuedTaskInfoLocked(includeVariables bool) types.Value {
 	}
 
 	values := []types.Value{
-		types.NewInt(t.ID),              // [1] task_id
-		startValue,                      // [2] start_time or exec executable label
-		types.NewInt(0),                 // [3] obsolete clock ID
-		types.NewInt(30000),             // [4] DEFAULT_BG_TICKS (obsolete)
-		types.NewObj(programmer),        // [5] programmer
-		types.NewObj(verbLoc),           // [6] verb_loc
-		types.NewStr(verbName),          // [7] verb_name
-		types.NewInt(int64(lineNumber)), // [8] line_number
-		thisVal,                         // [9] this
-		types.NewInt(bytes),             // [10] bytes
+		types.NewInt(t.ID),                       // [1] task_id
+		startValue,                               // [2] start_time or exec executable label
+		types.NewInt(0),                          // [3] obsolete clock ID
+		types.NewInt(30000),                      // [4] DEFAULT_BG_TICKS (obsolete)
+		types.NewObj(topFrame.Programmer),        // [5] programmer
+		types.NewObj(topFrame.VerbLoc),           // [6] verb_loc
+		types.NewStr(verbName),                   // [7] verb_name
+		types.NewInt(int64(topFrame.LineNumber)), // [8] line_number
+		thisVal,                                  // [9] this
+		types.NewInt(bytes),                      // [10] bytes
 	}
 	if includeVariables && !execWaiter {
 		// Before its first yield a fork has only its creation environment.

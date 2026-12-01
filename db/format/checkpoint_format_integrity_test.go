@@ -35,7 +35,7 @@ func TestCheckpointFormatVerbSourceFraming(t *testing.T) {
 }
 
 func TestCheckpointFormatRejectsLineBreaks(t *testing.T) {
-	for _, text := range []string{"one\ntwo", "one\n", "one\r"} {
+	for _, text := range []string{"one\ntwo", "one\n"} {
 		t.Run(fmt.Sprintf("%q", text), func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "checkpoint.db")
 			objectStore := store.NewStore()
@@ -56,7 +56,7 @@ func TestCheckpointFormatRejectsLineBreaks(t *testing.T) {
 			if code := txn.SetPropertyValue(0, "text", types.NewStr(text)); code != types.E_NONE {
 				t.Fatalf("set property: %v", code)
 			}
-			if err := WriteCheckpoint(path, objectStore, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "carriage return or newline") {
+			if err := WriteCheckpoint(path, objectStore, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "contains a newline") {
 				t.Fatalf("write checkpoint: %v", err)
 			}
 			current, err := os.ReadFile(path + ".new")
@@ -67,6 +67,27 @@ func TestCheckpointFormatRejectsLineBreaks(t *testing.T) {
 				t.Fatal("failed serialization replaced the previous checkpoint")
 			}
 		})
+	}
+}
+
+func TestCheckpointStringPreservesTrailingCarriageReturns(t *testing.T) {
+	const want = "hello\r\r"
+	database := &Database{Version: 17}
+	value, err := database.readValue(bufio.NewReader(strings.NewReader("2\nhello\r\r\n")))
+	if err != nil || value.Str() != want {
+		t.Errorf("read string = %q, %v, want %q", value.Str(), err, want)
+	}
+
+	var output bytes.Buffer
+	writer := NewWriter(&output, store.Snapshot{})
+	if err := writer.writeValue(types.NewStr(want)); err != nil {
+		t.Fatalf("write string: %v", err)
+	}
+	if err := writer.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if got := output.String(); got != "2\nhello\r\r\n" {
+		t.Fatalf("checkpoint string bytes = %q", got)
 	}
 }
 

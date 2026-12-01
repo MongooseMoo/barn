@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/MongooseMoo/barn/compiler"
 	"github.com/MongooseMoo/barn/ir"
@@ -557,13 +558,18 @@ func (w *astWriter) target(target ir.Target) (types.Value, error) {
 func sourceAST(lines []string) types.Result {
 	source := strings.Join(lines, "\n")
 	program, err := parser.NewParser(source).ParseProgram()
-	if err == nil {
-		var tree types.Value
-		if tree, err = programAST(source, program); err == nil {
-			return types.Ok(tree)
-		}
+	if err != nil {
+		return astRaise(err.Error(), types.NewList([]types.Value{types.NewStr(err.Error())}))
 	}
-	return astRaise(err.Error(), types.NewList([]types.Value{types.NewStr(err.Error())}))
+	return astFromProgram(source, program)
+}
+
+func astFromProgram(source string, program *ir.Program) types.Result {
+	tree, err := programAST(source, program)
+	if err != nil {
+		return astRaise(err.Error(), types.NewList([]types.Value{types.NewStr(err.Error())}))
+	}
+	return types.Ok(tree)
 }
 
 func astRaise(message string, value types.Value) types.Result {
@@ -588,14 +594,15 @@ func builtinParseAST(ctx *Execution, args []types.Value) types.Result {
 		}
 		lines[i-1] = line.Str()
 	}
-	if _, diagnostics := ctx.Registry.Compiler().CompileMOO(lines); len(diagnostics) > 0 {
+	source, program, diagnostics := ctx.Registry.Compiler().ParseValidatedMOO(lines)
+	if len(diagnostics) > 0 {
 		errors := make([]types.Value, len(diagnostics))
 		for i, diagnostic := range diagnostics {
 			errors[i] = types.NewStr(diagnostic.Error())
 		}
 		return astRaise(diagnostics[0].Error(), types.NewList(errors))
 	}
-	return sourceAST(lines)
+	return astFromProgram(source, program)
 }
 
 // ---- tree to program ----------------------------------------------------
@@ -628,12 +635,20 @@ func newASTBuilder(registry *Registry) *astBuilder {
 	return b
 }
 
+// truncateASTDiagnostic preserves rune boundaries within the byte limit.
+func truncateASTDiagnostic(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	for limit > 0 && !utf8.RuneStart(s[limit]) {
+		limit--
+	}
+	return s[:limit]
+}
+
 // fail records the problem, cut to the fork's 199-byte message buffer.
 func (b *astBuilder) fail(format string, a ...any) {
-	b.err = fmt.Sprintf(format, a...)
-	if len(b.err) > 199 {
-		b.err = b.err[:199]
-	}
+	b.err = truncateASTDiagnostic(fmt.Sprintf(format, a...), 199)
 }
 
 func (b *astBuilder) atKey(key string) { b.path = append(b.path, "."+key) }
@@ -647,7 +662,7 @@ func (b *astBuilder) message() string {
 	}
 	where := path.String()
 	if len(where) > 200 {
-		where = where[:200] + "..."
+		where = truncateASTDiagnostic(where, 200) + "..."
 	}
 	message := "Invalid AST"
 	if where != "" {
@@ -658,16 +673,7 @@ func (b *astBuilder) message() string {
 
 // find looks a field up with the exact letter case of its key.
 func astFind(node types.Value, key string) (types.Value, bool) {
-	value, ok := node.MapGet(types.NewStr(key))
-	if !ok {
-		return types.Value{}, false
-	}
-	for _, k := range node.Keys() {
-		if k.Type() == types.TYPE_STR && strings.EqualFold(k.Str(), key) {
-			return value, k.Str() == key
-		}
-	}
-	return types.Value{}, false
+	return node.GetWithCase(types.NewStr(key), true)
 }
 
 func (b *astBuilder) findRequired(node types.Value, key string) (types.Value, bool) {

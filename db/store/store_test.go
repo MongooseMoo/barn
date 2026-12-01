@@ -542,7 +542,7 @@ func TestSnapshotIncludesRuntimeAnonymousObject(t *testing.T) {
 	if !ok {
 		t.Fatal("snapshot missing #0")
 	}
-	refProp, hasProp := so.Properties["anon_ref"]
+	refProp, hasProp := so.Property("anon_ref")
 	if !hasProp {
 		t.Fatal("snapshot #0 missing anon_ref property")
 	}

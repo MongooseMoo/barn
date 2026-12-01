@@ -9,10 +9,8 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-// SnapshotObject is a flat, read-only copy of an object for the database writer.
-// It carries the object's scalars, its relational id slices, and read-only views
-// of its verbs (in order) and properties (by name). The store never hands the
-// writer a live *Object; the writer reads everything it needs from this value.
+// SnapshotObject is an owned copy of an object for the database writer.
+// Its property table shares only the immutable base for clear slots.
 type SnapshotObject struct {
 	ID            types.ObjID
 	Name          string
@@ -27,7 +25,25 @@ type SnapshotObject struct {
 	Contents      []types.ObjID
 	PropDefsCount int
 	VerbList      []VerbView
-	Properties    map[string]PropertyView
+	properties    propTable
+}
+
+// Property returns the captured slot, including its clear state and metadata.
+func (o *SnapshotObject) Property(name string) (PropertyView, bool) {
+	key := propertyNameKey(name)
+	p, ok := o.properties.lookup(key)
+	if !ok {
+		return PropertyView{}, false
+	}
+	return p.View(key), true
+}
+
+// SetProperty replaces a slot in this owned snapshot.
+func (o *SnapshotObject) SetProperty(name string, prop Property) {
+	if o.properties.s == nil {
+		o.properties = newPropTable(0)
+	}
+	o.properties.put(propertyNameKey(name), prop)
 }
 
 type Snapshot struct {
@@ -278,14 +294,19 @@ func (p *anonSerializationPlan) rewriteSnapshotObject(so *SnapshotObject) {
 	if rewritten, changed := p.rewriteValue(so.LastMove); changed {
 		so.LastMove = rewritten
 	}
-	for name, pv := range so.Properties {
-		if pv.Value.IsNone() {
-			continue
+	// Only stored slots can hold references. The shared base has clear slots
+	// with no values and remains immutable.
+	slots := so.properties.s
+	for _, slot := range slots.set {
+		if rewritten, changed := p.rewriteValue(slot.prop.value); changed {
+			slot.prop.value = rewritten
+			so.SetProperty(slots.base.shape.keys[slot.idx], slot.prop)
 		}
-		rewritten, changed := p.rewriteValue(pv.Value)
-		if changed {
-			pv.Value = rewritten
-			so.Properties[name] = pv
+	}
+	for name, prop := range slots.over {
+		if rewritten, changed := p.rewriteValue(prop.value); changed {
+			prop.value = rewritten
+			so.SetProperty(name, prop)
 		}
 	}
 }
@@ -387,15 +408,12 @@ func snapshotObjectValue(obj *Object) *SnapshotObject {
 		Contents:      append([]types.ObjID(nil), obj.contents...),
 		PropDefsCount: obj.propDefsCount,
 		VerbList:      make([]VerbView, len(obj.verbList)),
-		Properties:    make(map[string]PropertyView, obj.properties.count()),
+		properties:    obj.properties.clone(),
 	}
 	for i, verb := range obj.verbList {
 		if verb != nil {
 			so.VerbList[i] = verb.View()
 		}
-	}
-	for name, prop := range obj.properties.all() {
-		so.Properties[name] = prop.View(name)
 	}
 	return so
 }

@@ -316,6 +316,7 @@ func (tx *StoreTxn) release() {
 	if tx.released.Swap(true) {
 		return
 	}
+	tx.releasePropResolve()
 	tx.noteEarlyRelease()
 	if tx.store != nil {
 		tx.store.deregisterReadTS(tx.readTS)

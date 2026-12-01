@@ -231,9 +231,9 @@ func (w *Writer) writeProperties(obj *store.SnapshotObject) error {
 	}
 
 	// Write all property values in parent-chain order. The name list carries
-	// display case (from propOrder); the snapshot map is keyed canonically.
+	// display case (from propOrder); the captured table uses canonical keys.
 	for _, name := range propNames {
-		prop, ok := obj.Properties[store.PropertyNameKey(name)]
+		prop, ok := obj.Property(name)
 		if !ok {
 			// Missing property - write as clear
 			if err := w.writeInt(TypeClear); err != nil {

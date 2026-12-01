@@ -32,7 +32,7 @@ func builtinPcreMatch(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	re, err := cachedPCREPattern(pattern.Str(), caseMatters)
-	recordPCRECacheLookup(pattern.Str(), caseMatters, err == nil)
+	ctx.Session.runtime.pcre.recordLookup(pattern.Str(), caseMatters, err == nil)
 	if err != nil {
 		return types.Err(types.E_INVARG)
 	}
@@ -506,18 +506,20 @@ func parseSedReplaceSpec(spec string) (pattern, replacement, flags string, ok bo
 		return "", "", "", false
 	}
 	delim := spec[1]
-	pattern, next, ok := readDelimited(spec, 2, delim)
+	pattern, next, ok := readDelimited(spec, 2, delim, false)
 	if !ok {
 		return "", "", "", false
 	}
-	replacement, next, ok = readDelimited(spec, next, delim)
+	replacement, next, ok = readDelimited(spec, next, delim, true)
 	if !ok {
 		return "", "", "", false
 	}
 	return pattern, replacement, spec[next:], true
 }
 
-func readDelimited(s string, start int, delim byte) (string, int, bool) {
+// Keep doubled pattern backslashes for the regexp compiler. The replacement
+// parser consumes a single literal backslash for each doubled one.
+func readDelimited(s string, start int, delim byte, collapseBackslashes bool) (string, int, bool) {
 	var out strings.Builder
 	for i := start; i < len(s); i++ {
 		ch := s[i]
@@ -529,7 +531,7 @@ func readDelimited(s string, start int, delim byte) (string, int, bool) {
 				return "", 0, false
 			}
 			next := s[i+1]
-			if next == delim || next == '\\' {
+			if next == delim || next == '\\' && collapseBackslashes {
 				out.WriteByte(next)
 			} else {
 				out.WriteByte('\\')
@@ -546,8 +548,8 @@ func readDelimited(s string, start int, delim byte) (string, int, bool) {
 // Toast keeps a process-wide pattern cache (pcre_pattern_cache, pcre_moo.cc)
 // filled by get_pcre (pcre_moo.cc:59-125), which pcre_match() and SQLite
 // REGEXP call; pcre_replace() compiles through pcrs and never touches it.
-// Barn compiles through cachedPCREPattern; pcreCache is Toast's ledger, which
-// pcre_cache_stats() reports. An entry is keyed by pattern and case option.
+// Barn compiles through cachedPCREPattern; each session tracks its own lookup
+// statistics for pcre_cache_stats(). An entry is keyed by pattern and case option.
 // A hit adds one to the entry's unsigned int hit count. A miss on a full cache
 // (PCRE_PATTERN_CACHE_SIZE, options.h:277) first evicts the first entry, in
 // iteration order, with the fewest hits; the new entry is then added with 0
@@ -565,14 +567,14 @@ type pcreCacheEntry struct {
 	hits     uint32
 }
 
-var pcreCache struct {
+type pcreStatsCache struct {
 	mu      sync.Mutex
 	entries []pcreCacheEntry // newest first
 }
 
-// recordPCRECacheLookup records one get_pcre call for pattern; compiled
+// recordLookup records one get_pcre call for pattern; compiled
 // reports whether the pattern compiled.
-func recordPCRECacheLookup(pattern string, caseSensitive, compiled bool) {
+func (pcreCache *pcreStatsCache) recordLookup(pattern string, caseSensitive, compiled bool) {
 	caseless := !caseSensitive
 	pcreCache.mu.Lock()
 	defer pcreCache.mu.Unlock()
@@ -604,6 +606,7 @@ func builtinPcreCacheStats(ctx *Execution, args []types.Value) types.Result {
 	if !ctx.IsWizard {
 		return types.Err(types.E_PERM)
 	}
+	pcreCache := &ctx.Session.runtime.pcre
 	pcreCache.mu.Lock()
 	out := make([]types.Value, len(pcreCache.entries))
 	for i, e := range pcreCache.entries {

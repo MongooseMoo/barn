@@ -365,17 +365,17 @@ func TestPropertyResolveFilingDoesNotAllocatePerWalk(t *testing.T) {
 	steps := []propWalkStep{{id: 2, valid: true}, {id: 1, valid: true}, {id: 0, valid: true, found: true, version: 1}}
 	first := propResolveKey{objID: 2, name: "desc"}
 	second := propResolveKey{objID: 1, name: "desc"}
-	tx.storePropResolve(first, "desc", steps, Property{}, "desc", types.E_NONE)
-	tx.storePropResolve(second, "desc", steps[1:], Property{}, "desc", types.E_NONE)
-	if got := tx.propResolve[first].steps; len(got) != 3 || cap(got) != 3 || got[0].id != 2 {
+	tx.storePropResolve(first, "desc", steps, nil, Property{}, types.E_NONE)
+	tx.storePropResolve(second, "desc", steps[1:], nil, Property{}, types.E_NONE)
+	if got := tx.propResolve.entries[first].steps; len(got) != 3 || cap(got) != 3 || got[0].id != 2 {
 		t.Fatalf("first entry steps = %+v (cap %d), want its own three steps", got, cap(got))
 	}
-	if got := tx.propResolve[second].steps; len(got) != 2 || got[0].id != 1 {
+	if got := tx.propResolve.entries[second].steps; len(got) != 2 || got[0].id != 1 {
 		t.Fatalf("second entry steps = %+v, want its own two steps", got)
 	}
-	tx.propSteps = make([]propWalkStep, 0, 4096)
+	tx.propResolve.steps = make([]propWalkStep, 0, 4096)
 	allocs := testing.AllocsPerRun(100, func() {
-		tx.storePropResolve(first, "desc", steps, Property{}, "desc", types.E_NONE)
+		tx.storePropResolve(first, "desc", steps, nil, Property{}, types.E_NONE)
 	})
 	if allocs != 0 {
 		t.Fatalf("filing a walk allocated %.1f times, want 0", allocs)
