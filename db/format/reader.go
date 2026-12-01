@@ -190,7 +190,7 @@ func loadDatabase(path string, recoverPublication bool) (*Database, error) {
 	}
 	defer f.Close()
 
-	reader := bufio.NewReader(f)
+	reader := bufio.NewReaderSize(f, checkpointBufferSize)
 	identities, err := readWaifIdentitySidecar(path)
 	if err != nil {
 		return nil, err
