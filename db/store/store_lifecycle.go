@@ -338,7 +338,7 @@ func (s *Store) LowestFreeID() types.ObjID {
 	lowestRecycled := types.ObjID(-1)
 	s.ids.recycledMu.Lock()
 	for _, id := range s.ids.recycled {
-		if lowestRecycled == -1 || id < lowestRecycled {
+		if (lowestRecycled == -1 || id < lowestRecycled) && s.numberedSlotFreeLocked(id) {
 			lowestRecycled = id
 		}
 	}
@@ -350,22 +350,23 @@ func (s *Store) LowestFreeID() types.ObjID {
 	// Check for gaps in ID sequence (0 to ids.max)
 	maxID := s.maxObjectID()
 	for id := types.ObjID(0); id <= maxID; id++ {
-		obj := s.load(id)
-		if obj == nil {
-			// An id with no numbered slot may belong to an anonymous object,
-			// which never gives up its id to a numbered object.
-			if s.anonObjects[id] == nil {
-				return id
-			}
-			continue
-		}
-		if obj.recycled {
+		if s.numberedSlotFreeLocked(id) {
 			return id
 		}
 	}
 
 	// No gaps, use next sequential ID
 	return maxID + 1
+}
+
+// numberedSlotFreeLocked reports whether the numbered ID can be reused.
+// The caller holds s.mu for reading or writing.
+func (s *Store) numberedSlotFreeLocked(id types.ObjID) bool {
+	if obj := s.load(id); obj != nil {
+		return obj.recycled
+	}
+	// An anonymous identity is never available to renumber.
+	return s.anonObjects[id] == nil
 }
 
 // Renumber moves an object from oldID to newID, updating all references.

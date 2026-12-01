@@ -208,4 +208,12 @@ func (s *Store) ResetMaxObject() {
 
 	s.ids.highWater.Store(int64(maxAny))
 	s.ids.max.Store(int64(maxNonAnon))
+	// The exclusive store lock excludes concurrent recycled-list access.
+	recycled := s.ids.recycled[:0]
+	for _, id := range s.ids.recycled {
+		if id <= maxNonAnon && s.numberedSlotFreeLocked(id) {
+			recycled = append(recycled, id)
+		}
+	}
+	s.ids.recycled = recycled
 }
