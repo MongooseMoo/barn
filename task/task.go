@@ -875,8 +875,7 @@ func (t *State) PendingReadier(now time.Time) *State {
 // is still executing. Toast runs a readied task only after that slice ends, so
 // it observes everything the slice did; until then it stays queued. The
 // readier's lease release notifies the scheduler. Lightweight server-hook
-// tasks all carry ID 0, and the runtime keys execution leases by task ID, so
-// their lease flag is not a reliable end-of-slice signal and is not waited on.
+// tasks carry ID 0 and are exempt from this scheduler handoff.
 func (t *State) awaitingReadier() bool {
 	t.Mu.RLock()
 	readier := t.readier
