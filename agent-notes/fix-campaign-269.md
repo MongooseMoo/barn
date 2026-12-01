@@ -32,3 +32,9 @@ Added a bounded actual server held-walk test for ordinary and coarse commits, an
 The current race runs passed the store graph/retention and format stage tests three times (`db/store 5.391s`, `db/format 4.473s`), the actual server held-walk test three times (`server 7.619s`), and both independent checkpoint observation fixtures (`engine 4.760s` and `3.685s`). Local artifacts contain three actual committed records per history, with the healthy restored pair [1]/[2] and the test-only mixed [1]/[2,4]. Each manifest records capture, writer overlap and restored read. A fixture hang during development was a reload attempted before releasing the ordinary output-path lock; the fixture now closes the checkpoint after publish before opening its output, just as the server does. The historical graph fixture also now uses the current anonymous identity namespace.
 
 Driver tests (9) and actionlint pass. Current pinned Elle verdict and managed checkpoint/conformance receipts remain for the PR. No new real-fixture performance result is claimed.
+
+## Hosted correction
+
+Jepsen stage-controls job 142890388733 failed the preflight `TestCheckpointConcurrentLoadAndPublishKeepsOneGeneration` before running isolation cases. A fixture installed the identical mutable WAIF object into two independent publication domains; resolving it at the second store's timestamp returned no image. The historical branch had a fixture correction absent from the first port. Preserve the same persisted identity using an independent payload for the initial generation. The writer still validates ownership and the original test checks are preserved.
+
+The corrected concurrent publication/reload fixture passed ten race-enabled runs (`ok github.com/MongooseMoo/barn/db/format 54.261s`, exit 0).
