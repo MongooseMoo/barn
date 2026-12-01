@@ -1382,18 +1382,24 @@ func (t *State) toQueuedTaskInfoLocked(topFrame *types.ActivationFrame, includeV
 	if execWaiter {
 		startValue = types.NewStr(t.ExecCommandName)
 	}
+	line := topFrame.LineNumber
+	// Toast lists a restored fork's unstarted main vector at its initial line 1.
+	// The compiled body still uses its saved source origin when it executes.
+	if t.Status == TaskQueued && !t.started && t.ForkInfo != nil && t.ForkInfo.Body == nil {
+		line = 1
+	}
 
 	values := []types.Value{
-		types.NewInt(t.ID),                       // [1] task_id
-		startValue,                               // [2] start_time or exec executable label
-		types.NewInt(0),                          // [3] obsolete clock ID
-		types.NewInt(30000),                      // [4] DEFAULT_BG_TICKS (obsolete)
-		types.NewObj(topFrame.Programmer),        // [5] programmer
-		types.NewObj(topFrame.VerbLoc),           // [6] verb_loc
-		types.NewStr(verbName),                   // [7] verb_name
-		types.NewInt(int64(topFrame.LineNumber)), // [8] line_number
-		thisVal,                                  // [9] this
-		types.NewInt(bytes),                      // [10] bytes
+		types.NewInt(t.ID),                // [1] task_id
+		startValue,                        // [2] start_time or exec executable label
+		types.NewInt(0),                   // [3] obsolete clock ID
+		types.NewInt(30000),               // [4] DEFAULT_BG_TICKS (obsolete)
+		types.NewObj(topFrame.Programmer), // [5] programmer
+		types.NewObj(topFrame.VerbLoc),    // [6] verb_loc
+		types.NewStr(verbName),            // [7] verb_name
+		types.NewInt(int64(line)),         // [8] line_number
+		thisVal,                           // [9] this
+		types.NewInt(bytes),               // [10] bytes
 	}
 	if includeVariables && !execWaiter {
 		// Before its first yield a fork has only its creation environment.
