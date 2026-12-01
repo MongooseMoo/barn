@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 
 	"github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/internal/isolationprobe"
@@ -64,7 +65,15 @@ func beginCheckpoint(outPath, tempPath string) (*Checkpoint, error) {
 		release()
 		return nil, err
 	}
-	file, err := os.Create(tempPath)
+	var file *os.File
+	if tempPath == "" {
+		file, err = os.CreateTemp(filepath.Dir(outPath), filepath.Base(outPath)+".dump-*")
+		if err == nil {
+			tempPath = file.Name()
+		}
+	} else {
+		file, err = os.Create(tempPath)
+	}
 	if err != nil {
 		release()
 		return nil, fmt.Errorf("create temp file: %w", err)
@@ -97,12 +106,16 @@ func (c *Checkpoint) Capture(objectStore *store.Store, queuedTasks, suspendedTas
 		suspendedTasks = kept
 	}
 	snapshot := snapshotWithTaskRoots(objectStore, queuedTasks, suspendedTasks)
-	writer := NewWriter(c.file, snapshot)
-	writer.SetTaskSnapshots(queuedTasks, suspendedTasks)
+	c.setCapture(persistedState{snapshot: snapshot, queued: queuedTasks, suspended: suspendedTasks}, activeConnections)
+	return nil
+}
+
+func (c *Checkpoint) setCapture(state persistedState, activeConnections []ActiveConnection) {
+	writer := NewWriter(c.file, state.snapshot)
+	writer.SetTaskSnapshots(state.queued, state.suspended)
 	writer.SetActiveConnections(activeConnections)
 	c.writer = writer
 	isolationprobe.Pause(isolationprobe.CheckpointCapture, c.outPath, c.tempPath)
-	return nil
 }
 
 // snapshotWithTaskRoots snapshots objectStore with every task-persisted value as
@@ -151,6 +164,10 @@ func (c *Checkpoint) Serialize() error {
 // Publish syncs and publishes only already serialized files. It never reads live
 // store, task or connection state.
 func (c *Checkpoint) Publish() error {
+	return c.publish(nil, false)
+}
+
+func (c *Checkpoint) publish(validate func(string) error, replaceStaleSidecar bool) error {
 	if c.closed || !c.serialized || c.publishStarted {
 		return fmt.Errorf("checkpoint is closed, not serialized or publication already started")
 	}
@@ -172,11 +189,16 @@ func (c *Checkpoint) Publish() error {
 	if err != nil {
 		return err
 	}
+	if validate != nil {
+		if err := validate(c.tempPath); err != nil {
+			return err
+		}
+	}
 	isolationprobe.Pause(isolationprobe.CheckpointStaged, c.outPath, c.tempPath)
 	// A failed publication may already have changed filesystem names. Keep its
 	// staging and journal/recovery artifacts for the existing recovery path.
 	c.publicationAttempted = true
-	return publishHashedCheckpointPair(c.outPath, c.tempPath, staged, c.fs)
+	return publishHashedCheckpointPair(c.outPath, c.tempPath, staged, c.fs, replaceStaleSidecar)
 }
 
 // Close aborts unfinished staging and releases output ownership. It is idempotent

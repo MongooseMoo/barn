@@ -189,6 +189,10 @@ func TestDumpDatabaseRejectsRoundTripMismatch(t *testing.T) {
 	source := filepath.Join(t.TempDir(), "source.db")
 	writeDatabaseFixture(t, source)
 	target := filepath.Join(t.TempDir(), "target.db")
+	previous := []byte("previous database")
+	if err := os.WriteFile(target, previous, 0600); err != nil {
+		t.Fatal(err)
+	}
 	loads := 0
 	load := func(path string) (*dbformat.Database, error) {
 		loads++
@@ -205,6 +209,30 @@ func TestDumpDatabaseRejectsRoundTripMismatch(t *testing.T) {
 	err := dumpDatabase(source, target, load)
 	if err == nil || !strings.Contains(err.Error(), `object #1 name "Root" != "Changed"`) {
 		t.Fatalf("dumpDatabase error = %v, want object name mismatch", err)
+	}
+	if contents, err := os.ReadFile(target); err != nil || !bytes.Equal(contents, previous) {
+		t.Fatalf("failed verification changed the target: read error %v, bytes %d", err, len(contents))
+	}
+}
+
+func TestDumpDatabaseRejectsSourceAlias(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "source.db")
+	writeDatabaseFixture(t, source)
+	original, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(filepath.Dir(source), "alias.db")
+	if err := os.Link(source, alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{source, alias} {
+		if err := DumpDatabase(source, target); err == nil {
+			t.Errorf("DumpDatabase allowed source alias %s", target)
+		}
+	}
+	if current, err := os.ReadFile(source); err != nil || !bytes.Equal(current, original) {
+		t.Fatalf("rejected dump changed the source: read error %v", err)
 	}
 }
 
