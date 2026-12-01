@@ -2,7 +2,6 @@ package builtins
 
 import (
 	"sort"
-	"time"
 
 	"github.com/MongooseMoo/barn/config"
 	dbstore "github.com/MongooseMoo/barn/db/store"
@@ -33,13 +32,15 @@ func builtinQueuedTasks(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 	tasks := mgr.GetQueuedTasks()
-	type queuedTaskSnapshot struct {
-		startTime time.Time
-		queueSeq  int64
-		id        int64
-		info      types.Value
+	var programmer *types.ObjID
+	if !ctx.IsWizard {
+		programmer = &ctx.Programmer
 	}
-	snapshots := make([]queuedTaskSnapshot, 0, len(tasks))
+	var snapshots []task.QueuedTaskEntry
+	if !countMode && ctx.IsWizard {
+		snapshots = make([]task.QueuedTaskEntry, 0, len(tasks))
+	}
+	var count int64
 	for _, queuedTask := range tasks {
 		// Toast's caller is the current task, in no queue (tasks.cc bf_queued_tasks).
 		if isCallingTask(ctx, queuedTask) {
@@ -53,41 +54,42 @@ func builtinQueuedTasks(ctx *Execution, args []types.Value) types.Result {
 				continue
 			}
 		}
-		startTime, queueSeq, id, info := queuedTask.QueuedTaskSnapshot(includeVariables)
-		snapshots = append(snapshots, queuedTaskSnapshot{startTime, queueSeq, id, info})
+		snapshot, visible := queuedTask.QueuedTaskSnapshot(programmer, includeVariables, countMode)
+		if !visible {
+			continue
+		}
+		if !ctx.IsWizard && snapshot.This.Type() == types.TYPE_ANON {
+			owner, errCode := objectOwnerForRead(ctx, snapshot.This.ID())
+			if errCode != types.E_NONE || owner != ctx.Programmer {
+				continue
+			}
+		}
+		if countMode {
+			count++
+		} else {
+			snapshots = append(snapshots, snapshot)
+		}
+	}
+	if countMode {
+		return types.Ok(types.NewInt(count))
 	}
 	// Toast returns waiting tasks in ascending start-time order (earliest
 	// first). It never sorts in bf_queued_tasks (tasks.cc:2571-2581); the
 	// ordering comes from waiting_tasks, which enqueue_waiting keeps sorted
 	// ascending by start_tv (tasks.cc:1193-1204). Match that here.
 	sort.SliceStable(snapshots, func(i, j int) bool {
-		if !snapshots[i].startTime.Equal(snapshots[j].startTime) {
-			return snapshots[i].startTime.Before(snapshots[j].startTime)
+		if !snapshots[i].StartTime.Equal(snapshots[j].StartTime) {
+			return snapshots[i].StartTime.Before(snapshots[j].StartTime)
 		}
-		if snapshots[i].queueSeq != snapshots[j].queueSeq {
-			return snapshots[i].queueSeq < snapshots[j].queueSeq
+		if snapshots[i].QueueSeq != snapshots[j].QueueSeq {
+			return snapshots[i].QueueSeq < snapshots[j].QueueSeq
 		}
-		return snapshots[i].id < snapshots[j].id
+		return snapshots[i].ID < snapshots[j].ID
 	})
 
-	result := make([]types.Value, 0, len(snapshots))
-	for _, snapshot := range snapshots {
-		info := snapshot.info
-		if !ctx.IsWizard && info.Get(5).Obj() != ctx.Programmer {
-			continue
-		}
-		thisValue := info.Get(9)
-		if thisValue.Type() == types.TYPE_ANON && !ctx.IsWizard {
-			owner, errCode := objectOwnerForRead(ctx, thisValue.ID())
-			if errCode != types.E_NONE || owner != ctx.Programmer {
-				continue
-			}
-		}
-		result = append(result, info)
-	}
-
-	if countMode {
-		return types.Ok(types.NewInt(int64(len(result))))
+	result := make([]types.Value, len(snapshots))
+	for i, snapshot := range snapshots {
+		result[i] = snapshot.Info
 	}
 
 	return types.Ok(types.NewList(result))
