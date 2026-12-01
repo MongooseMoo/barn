@@ -287,4 +287,13 @@ func TestDeleteVerbPublishesNewImage(t *testing.T) {
 		t.Errorf("DeleteVerb mutated published verbList in place (len %d -> %d)", verbsBefore, len(old.verbList))
 	}
 	assertRepublished(t, s, id, old, "DeleteVerb")
+	current := s.load(id)
+	if len(current.verbList) != 0 {
+		t.Fatalf("published verbList has %d verbs after deletion, want 0", len(current.verbList))
+	}
+	for i, stale := range current.verbList[:cap(current.verbList)] {
+		if stale != nil {
+			t.Errorf("published verbList backing slot %d retains a verb after deletion", i)
+		}
+	}
 }
