@@ -18,4 +18,6 @@ Check string names only for static property and verb operands, preserving the or
 
 ## Next step
 
-Publish and verify PR checks, queued integration, and issue closure.
+[PR #1575](https://github.com/MongooseMoo/barn/pull/1575) is published. Verify PR checks, queued integration, and issue closure.
+
+The first CI run found one old regression that required the historical invalid-depth snapshot to pass admission and reach runtime. Retain that fixture and assert the exact depth rejection at the snapshot validator, without running it. The repaired test passed. Existing checkpoint round trips retain normal restoration and Resume coverage for nested unwind transfers. Runtime defensive handling is untouched.
