@@ -319,12 +319,7 @@ func builtinCallers(ctx *Execution, args []types.Value) types.Result {
 	result := make([]types.Value, 0, len(stack))
 	for i := len(stack) - 2; i >= 0; i-- {
 		frame := stack[i]
-		if frame.ThisValue.Type() == types.TYPE_ANON && !ctx.IsWizard {
-			owner, errCode := objectOwnerForRead(ctx, frame.ThisValue.ID())
-			if errCode != types.E_NONE || owner != ctx.Programmer {
-				frame.ThisValue = types.NewAnon(types.ObjNothing)
-			}
-		}
+		redactAnonymousThis(ctx, &frame)
 
 		// At the eval boundary, expose the eval activation the way Toast does:
 		// the eval'd user-code frame followed by the two synthetic eval wrapper
@@ -344,6 +339,17 @@ func builtinCallers(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	return types.Ok(types.NewList(result))
+}
+
+// redactAnonymousThis filters the receiver of a frame copy for display.
+func redactAnonymousThis(ctx *Execution, frame *types.ActivationFrame) {
+	if frame.ThisValue.Type() != types.TYPE_ANON || ctx.IsWizard {
+		return
+	}
+	owner, errCode := objectOwnerForRead(ctx, frame.ThisValue.ID())
+	if errCode != types.E_NONE || owner != ctx.Programmer {
+		frame.ThisValue = types.NewAnon(types.ObjNothing)
+	}
 }
 
 // rootEvalFrame reports whether stack[i] is the eval frame of a command-line
@@ -486,6 +492,7 @@ func builtinTaskStack(ctx *Execution, args []types.Value) types.Result {
 	result := make([]types.Value, 0, len(callStack))
 	for i := len(callStack) - 1; i >= 0; i-- {
 		frame := callStack[i]
+		redactAnonymousThis(ctx, &frame)
 		result = append(result, frame.ToList(includeLineNumbers, includeVariables))
 	}
 
@@ -648,9 +655,15 @@ func isCallingTask(ctx *Execution, t *task.State) bool {
 func countBackgroundTasksFor(ctx *Execution, tasks TaskLister, player types.ObjID) int64 {
 	count := int64(0)
 	for _, t := range tasks.GetQueuedTasks() {
-		if t.Owner == player && !isCallingTask(ctx, t) {
-			count++
+		if t.Owner != player || isCallingTask(ctx, t) {
+			continue
 		}
+		if ctx.StoreTxn != nil {
+			if row, staged := ctx.StoreTxn.StagedTaskRow(t.ID); staged && !row.Live() {
+				continue
+			}
+		}
+		count++
 	}
 	return count
 }
