@@ -1,11 +1,38 @@
 package compiler
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/MongooseMoo/barn/bytecode"
 	"github.com/MongooseMoo/barn/types"
 )
+
+func TestCheckArgsUsesCanonicalBoundVariable(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		argument   string
+		wantsCheck bool
+	}{
+		{name: "same spelling", argument: "x"},
+		{name: "different case", argument: "X"},
+		{name: "unbound", argument: "y", wantsCheck: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			program, diagnostics := New(map[string]int{"min": 0}).CompileMOO([]string{
+				"x = 1;",
+				"return min(1, 2, " + test.argument + ");",
+			})
+			if len(diagnostics) != 0 {
+				t.Fatalf("compile: %v", diagnostics)
+			}
+			disassembly := strings.Join(bytecode.Disassemble(program), "\n")
+			if got := strings.Contains(disassembly, "CHECK_ARGS"); got != test.wantsCheck {
+				t.Errorf("CHECK_ARGS present = %t, want %t\n%s", got, test.wantsCheck, disassembly)
+			}
+		})
+	}
+}
 
 // OP_CHECK_ARGS reads the arguments in place, so the native-checkpoint
 // import's symbolic stack keeps each argument's origin across it.
