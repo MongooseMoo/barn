@@ -365,8 +365,7 @@ func (vm *VM) executeRange() error {
 			return newMooError(types.E_RANGE, "map range end key not found")
 		}
 
-		result := collection.AppendMapPairs(nil, int(startIdx), int(endIdx))
-		vm.Push(types.NewMap(result))
+		vm.Push(collection.MapRangeByPosition(int(startIdx), int(endIdx)))
 		return nil
 
 	default:
