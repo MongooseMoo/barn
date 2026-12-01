@@ -5,6 +5,8 @@
 
 # Barn issue 417
 
+PR #1647 follow-up adds isolated recorder coverage of the intended refusal; no request leaves the process. The production handler returned HTTP 403 for an unlisted origin under a configured policy. The focused server test passed.
+
 Restore dependency Origin policy and support explicit deployment exceptions.
 
 Confirmed the shared production upgrader passes `InsecureSkipVerify: true`, overriding coder/websocket Origin validation. Issue #417 requires library defaults and per-listener repeatable exceptions, including warning fields on failed upgrades.

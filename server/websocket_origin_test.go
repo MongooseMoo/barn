@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"testing"
 	"time"
@@ -11,6 +12,25 @@ import (
 	"github.com/MongooseMoo/barn/internal/listener"
 	"github.com/coder/websocket"
 )
+
+func TestWebSocketRefusesUnlistedOrigin(t *testing.T) {
+	cm := NewConnectionManager(0)
+	request := httptest.NewRequest(http.MethodGet, "http://listener.example/moo", nil)
+	request.Header.Set("Connection", "Upgrade")
+	request.Header.Set("Upgrade", "websocket")
+	request.Header.Set("Sec-WebSocket-Version", "13")
+	request.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	request.Header.Set("Origin", "https://unlisted.example")
+	response := httptest.NewRecorder()
+
+	cm.handleWebSocketRequest(&listenerRecord{
+		path: "/moo", originPatterns: []string{"https://client.example"},
+	}, response, request)
+
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("unlisted origin: response status %d, want %d", response.Code, http.StatusForbidden)
+	}
+}
 
 func TestWebSocketAllowsConfiguredClients(t *testing.T) {
 	cm := NewConnectionManager(0)
