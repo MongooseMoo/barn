@@ -48,4 +48,12 @@ Potential overlap: #1596 changes how checkpoint task activations restore
 their receiver, and #1621 adds typed suspended-frame caller values.
 The open line-number change #1559 uses the same line table but changes
 the lookup implementation. None addresses the queued header origin.
-Next: verify exact publication and hosted checks.
+Published as PR #1626. Synthetic merges with #1559, #1596 and #1621
+each exited zero. The compiler numbers the parsed statement tree
+before bytecode generation; the checkpoint source is an unparse of the
+same fork-body statement tree. The fork opcode's last byte therefore
+uses the canonical fork header line even when the body shares the
+physical line or a leading comment shifts physical lines. Nested fork
+bodies inherit the parent program's line table. Focused checks now span
+same-line source, leading comments and blank lines, and a nested fork
+produced by a restored parent.
