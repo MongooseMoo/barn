@@ -445,11 +445,13 @@ func builtinReverse(ctx *Execution, args []types.Value) types.Result {
 		return types.Ok(types.NewList(elements))
 	case types.TYPE_STR:
 		// Reverse characters, keeping each character's raw bytes intact.
-		chars := types.SplitChars(args[0].Str())
+		s := args[0].Str()
 		var b strings.Builder
-		b.Grow(len(args[0].Str()))
-		for i := len(chars) - 1; i >= 0; i-- {
-			b.WriteString(chars[i])
+		b.Grow(len(s))
+		for end := len(s); end > 0; {
+			start := charStartBefore(s, end)
+			b.WriteString(s[start:end])
+			end = start
 		}
 		return types.Ok(types.NewStr(b.String()))
 	default:
@@ -642,16 +644,18 @@ func strnatcasecmp(a, b string) int {
 
 		// process a run of digits
 		if isDigitByte(ca) && isDigitByte(cb) {
-			fractional := ca == '0' || cb == '0'
-			var result int
-			if fractional {
-				result = natCompareLeft(a, ai, b, bi)
+			var result, equalRunLen int
+			if ca == '0' || cb == '0' {
+				result, equalRunLen = natCompareLeft(a, ai, b, bi)
 			} else {
-				result = natCompareRight(a, ai, b, bi)
+				result, equalRunLen = natCompareRight(a, ai, b, bi)
 			}
 			if result != 0 {
 				return result
 			}
+			ai += equalRunLen
+			bi += equalRunLen
+			continue
 		}
 
 		if ca == 0 && cb == 0 {
@@ -671,18 +675,20 @@ func strnatcasecmp(a, b string) int {
 }
 
 // natCompareRight mirrors compare_right() in strnatcmp.c: the longest run of
-// digits wins, ties broken by the greatest value (remembered in bias).
-func natCompareRight(a string, ai int, b string, bi int) int {
+// digits wins, ties broken by the greatest value (remembered in bias). For
+// identical runs it returns the length already compared.
+func natCompareRight(a string, ai int, b string, bi int) (int, int) {
+	start := ai
 	bias := 0
 	for {
 		ca, cb := byteAt(a, ai), byteAt(b, bi)
 		switch {
 		case !isDigitByte(ca) && !isDigitByte(cb):
-			return bias
+			return bias, ai - start
 		case !isDigitByte(ca):
-			return -1
+			return -1, 0
 		case !isDigitByte(cb):
-			return 1
+			return 1, 0
 		case ca < cb:
 			if bias == 0 {
 				bias = -1
@@ -698,21 +704,23 @@ func natCompareRight(a string, ai int, b string, bi int) int {
 }
 
 // natCompareLeft mirrors compare_left() in strnatcmp.c: the first differing
-// digit wins (used for fractional / zero-leading runs).
-func natCompareLeft(a string, ai int, b string, bi int) int {
+// digit wins (used for fractional / zero-leading runs). For identical runs it
+// returns the length already compared.
+func natCompareLeft(a string, ai int, b string, bi int) (int, int) {
+	start := ai
 	for {
 		ca, cb := byteAt(a, ai), byteAt(b, bi)
 		switch {
 		case !isDigitByte(ca) && !isDigitByte(cb):
-			return 0
+			return 0, ai - start
 		case !isDigitByte(ca):
-			return -1
+			return -1, 0
 		case !isDigitByte(cb):
-			return 1
+			return 1, 0
 		case ca < cb:
-			return -1
+			return -1, 0
 		case ca > cb:
-			return 1
+			return 1, 0
 		}
 		ai++
 		bi++
