@@ -179,8 +179,8 @@ func (vm *VM) executeRangeSet() error {
 		for i := 1; i <= newVals.Len(); i++ {
 			result = append(result, newVals.Get(i))
 		}
-		for i := int(endIdx) + 1; i <= length; i++ {
-			result = append(result, coll.Get(i))
+		for i := listRangeSuffixOffset(endIdx, length); i < length; i++ {
+			result = append(result, coll.Get(i+1))
 		}
 		newColl = types.NewList(result)
 
@@ -284,6 +284,12 @@ func checkRangeSetBounds(startIdx, endIdx, length int64, kind string) error {
 		return newMooError(types.E_RANGE, kind+" range end out of bounds")
 	}
 	return nil
+}
+
+// listRangeSuffixOffset is the zero-based start of the suffix to copy.
+// Clamp in the index's original width before converting to a slice offset.
+func listRangeSuffixOffset(end int64, length int) int {
+	return int(min(max(end, 0), int64(length)))
 }
 
 func (vm *VM) executeRange() error {
