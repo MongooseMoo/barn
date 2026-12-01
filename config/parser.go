@@ -24,6 +24,14 @@ func LoadFile(path string) (Options, error) {
 func Parse(r io.Reader, source string) (Options, error) {
 	options := DefaultOptions()
 	seen := map[string]bool{}
+	admission := map[string]*int{
+		"ADMISSION_LIMIT":             &options.AdmissionLimit,
+		"ADMISSION_PRINCIPAL_LIMIT":   &options.AdmissionPrincipalLimit,
+		"ADMISSION_INPUT_WEIGHT":      &options.AdmissionInputWeight,
+		"ADMISSION_BACKGROUND_WEIGHT": &options.AdmissionBackgroundWeight,
+		"ADMISSION_ANONYMOUS_WEIGHT":  &options.AdmissionAnonymousWeight,
+		"ADMISSION_SYSTEM_WEIGHT":     &options.AdmissionSystemWeight,
+	}
 
 	scanner := bufio.NewScanner(r)
 	lineNumber := 0
@@ -60,14 +68,6 @@ func Parse(r io.Reader, source string) (Options, error) {
 			continue
 		}
 
-		admission := map[string]*int{
-			"ADMISSION_LIMIT":             &options.AdmissionLimit,
-			"ADMISSION_PRINCIPAL_LIMIT":   &options.AdmissionPrincipalLimit,
-			"ADMISSION_INPUT_WEIGHT":      &options.AdmissionInputWeight,
-			"ADMISSION_BACKGROUND_WEIGHT": &options.AdmissionBackgroundWeight,
-			"ADMISSION_ANONYMOUS_WEIGHT":  &options.AdmissionAnonymousWeight,
-			"ADMISSION_SYSTEM_WEIGHT":     &options.AdmissionSystemWeight,
-		}
 		if target := admission[key]; target != nil {
 			parsed, err := strconv.Atoi(value)
 			if err != nil {
@@ -84,23 +84,24 @@ func Parse(r io.Reader, source string) (Options, error) {
 			options.SQLiteCacheKiB = parsed
 			continue
 		}
+		var booleanOption *bool
+		switch key {
+		case "OUTBOUND_NETWORK":
+			booleanOption = &options.OutboundNetwork
+		case "PROMOTE_NUMBERS":
+			booleanOption = &options.PromoteNumbers
+		case "VALID_INCARNATION":
+			booleanOption = &options.ValidIncarnation
+		case "CONFLICT_CENSUS":
+			booleanOption = &options.ConflictCensus
+		default:
+			return Options{}, parseError(source, lineNumber, fmt.Sprintf("unknown option %s", key))
+		}
 		parsed, err := parseBool01(value)
 		if err != nil {
 			return Options{}, parseError(source, lineNumber, fmt.Sprintf("%s must be 0 or 1", key))
 		}
-
-		switch key {
-		case "OUTBOUND_NETWORK":
-			options.OutboundNetwork = parsed
-		case "PROMOTE_NUMBERS":
-			options.PromoteNumbers = parsed
-		case "VALID_INCARNATION":
-			options.ValidIncarnation = parsed
-		case "CONFLICT_CENSUS":
-			options.ConflictCensus = parsed
-		default:
-			return Options{}, parseError(source, lineNumber, fmt.Sprintf("unknown option %s", key))
-		}
+		*booleanOption = parsed
 	}
 	if err := scanner.Err(); err != nil {
 		return Options{}, err
