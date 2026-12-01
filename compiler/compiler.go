@@ -55,36 +55,47 @@ func New(builtinIDs map[string]int) *Compiler {
 		snapshot[canonicalIdentifier(name)] = id
 	}
 	ids := make([]int, 0, len(snapshot))
-	for _, id := range snapshot {
+	names := make([]string, 0, len(snapshot))
+	for name, id := range snapshot {
 		ids = append(ids, id)
+		names = append(names, name)
 	}
 	sort.Ints(ids)
+	sort.Strings(names)
+	type layoutEntry struct {
+		id   int
+		line string
+	}
+	entries := make([]layoutEntry, 0, len(names))
+	var size int
+	for _, name := range names {
+		id := snapshot[name]
+		line := fmt.Sprintf("%s:%d\n", name, id)
+		entries = append(entries, layoutEntry{id: id, line: line})
+		size += len(line)
+	}
+	buffer := make([]byte, 0, size)
+	fingerprint := func(bound int) [32]byte {
+		buffer = buffer[:0]
+		for _, entry := range entries {
+			if entry.id < bound {
+				buffer = append(buffer, entry.line...)
+			}
+		}
+		return sha256.Sum256(buffer)
+	}
 	olderLayouts := make(map[[32]byte]bool, len(ids))
 	for i := 1; i < len(ids); i++ {
-		olderLayouts[layoutFingerprint(snapshot, ids[i])] = true
+		if i == 1 || ids[i] != ids[i-1] {
+			olderLayouts[fingerprint(ids[i])] = true
+		}
 	}
 	return &Compiler{
 		builtinIDs:   snapshot,
 		cache:        newProgramCache(mooCacheCapacity),
-		layout:       layoutFingerprint(snapshot, math.MaxInt),
+		layout:       fingerprint(math.MaxInt),
 		olderLayouts: olderLayouts,
 	}
-}
-
-// layoutFingerprint hashes the name-to-ID pairs whose ID is below bound.
-func layoutFingerprint(builtinIDs map[string]int, bound int) [32]byte {
-	names := make([]string, 0, len(builtinIDs))
-	for name, id := range builtinIDs {
-		if id < bound {
-			names = append(names, name)
-		}
-	}
-	sort.Strings(names)
-	var layout strings.Builder
-	for _, name := range names {
-		fmt.Fprintf(&layout, "%s:%d\n", name, builtinIDs[name])
-	}
-	return sha256.Sum256([]byte(layout.String()))
 }
 
 // Accepts rejects compiled bytecode whose builtin IDs belong to another layout.
@@ -144,9 +155,10 @@ func (c *Compiler) compileUncached(sourceLines []string) (*bytecode.Program, []D
 		return nil, diagnostics
 	}
 
-	lower, compiled, err := lowerProgram(c.builtinIDs, numberStatements(program, parser.ElseIfArms(source, program)), program, false)
+	elseIfArms := parser.ElseIfArms(source, program)
+	lower, compiled, err := lowerProgram(c.builtinIDs, numberStatements(program, elseIfArms), program, false)
 	if err == nil {
-		compiled.ForkSources, err = forkSources(source, program, lower.forks)
+		compiled.ForkSources, err = forkSources(elseIfArms, lower.forks)
 	}
 	if err != nil {
 		return nil, []Diagnostic{compileDiagnostic(err)}
@@ -159,17 +171,16 @@ func (c *Compiler) compileUncached(sourceLines []string) (*bytecode.Program, []D
 // forkSources returns, for each fork statement in forks (the order the
 // lowerer emitted their instructions), its body as Toast writes a queued
 // forked task's code: the unparse of the fork vector, fully parenthesized and
-// not indented (db_io.cc dbio_write_forked_program). program is the parse of
-// source and holds every statement in forks. Floats are spelled exactly, as
+// not indented (db_io.cc dbio_write_forked_program). Floats are spelled exactly, as
 // in stored verb code, so the saved body compiles to the same values.
-func forkSources(source string, program *ir.Program, forks []*ir.ForkStmt) ([][]string, error) {
+func forkSources(elseIfArms map[*ir.IfStmt]bool, forks []*ir.ForkStmt) ([][]string, error) {
 	if len(forks) == 0 {
 		return nil, nil
 	}
 	options := parser.FormatOptions{
 		FullyParenthesized: true,
 		Unindented:         true,
-		ElseIfArms:         parser.ElseIfArms(source, program),
+		ElseIfArms:         elseIfArms,
 	}
 	sources := make([][]string, len(forks))
 	for index, fork := range forks {

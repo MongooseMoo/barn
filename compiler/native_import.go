@@ -76,7 +76,8 @@ func (c *Compiler) compileNativeVector(source []string, languageVersion, vector 
 	if selected == nil {
 		return nil, nil, nil, nil, fmt.Errorf("native root vector %d does not exist", vector)
 	}
-	lower, compiled, err := lowerProgram(c.builtinIDs, numberStatements(program, parser.ElseIfArms(text, program)), &ir.Program{Statements: selected.Body}, importing)
+	elseIfArms := parser.ElseIfArms(text, program)
+	lower, compiled, err := lowerProgram(c.builtinIDs, numberStatements(program, elseIfArms), &ir.Program{Statements: selected.Body}, importing)
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("compile native continuation: %w", err)
 	}
@@ -86,7 +87,7 @@ func (c *Compiler) compileNativeVector(source []string, languageVersion, vector 
 			return nil, nil, nil, nil, lower.importLayout.err
 		}
 	}
-	if compiled.ForkSources, err = forkSources(text, program, lower.forks); err != nil {
+	if compiled.ForkSources, err = forkSources(elseIfArms, lower.forks); err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("unparse native fork body: %w", err)
 	}
 	compiled.Source = append([]string(nil), source...)
