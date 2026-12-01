@@ -323,13 +323,26 @@ func (vm *VM) getWaifProp(waif types.Value, propName string) error {
 
 	// Toast waif_get_prop prefixes every name, one already starting with a
 	// colon included: w.(":foo") and w.:foo read the class property "::foo".
-	prop, errCode := findPropertyForRead(txn, classID, ":"+propName)
+	prop, errCode := findPropertyForRead(txn, classID, vm.waifClassPropertyKey(propName))
 	if errCode != types.E_NONE {
 		return newMooErrorf(types.E_PROPNF, "property not found: %s", propName)
 	}
 
 	vm.Push(prop.Value)
 	return nil
+}
+
+func (vm *VM) waifClassPropertyKey(name string) string {
+	if cached := vm.lastWaifClassPropertyKey; cached != "" && cached[1:] == name {
+		return cached
+	}
+	key := ":" + name
+	// Cache one short spelling, never an object, a property value, or a
+	// dependency. The VM reset clears it before reuse.
+	if len(key) <= 128 {
+		vm.lastWaifClassPropertyKey = key
+	}
+	return key
 }
 
 func (vm *VM) executeSetProp() error {
@@ -457,11 +470,11 @@ func (vm *VM) setWaifProp(waif types.Value, propName string, value types.Value) 
 	// error; the lookup is a read, so a rename or delete of the definition
 	// committed meanwhile conflicts with it.
 	key := dbstore.PropertyNameKey(propName)
-	previous, _, ec := txn.WaifProperty(waif, key)
+	previous, held, ec := txn.WaifProperty(waif, key)
 	if ec != types.E_NONE {
 		return fmt.Errorf("%s: WAIF property read", ec)
 	}
-	if !contains {
+	if !contains && (held || txn.IsDirect()) {
 		replaced, ec := txn.ReplaceWaifProperty(waif, key, value)
 		if ec != types.E_NONE {
 			return fmt.Errorf("%s: WAIF property write", ec)
@@ -471,14 +484,20 @@ func (vm *VM) setWaifProp(waif types.Value, propName string, value types.Value) 
 			return nil
 		}
 	}
-	if _, held, ec := txn.WaifProperty(waif, key); ec != types.E_NONE {
-		return fmt.Errorf("%s: WAIF property read", ec)
-	} else if !held {
+	if txn.IsDirect() {
+		// The live image can change between operations. Retain its recheck
+		// after trying to replace a held value.
+		_, held, ec = txn.WaifProperty(waif, key)
+		if ec != types.E_NONE {
+			return fmt.Errorf("%s: WAIF property read", ec)
+		}
+	}
+	if !held {
 		classID := waif.Class()
 		if errCode := objectExistsForRead(txn, classID); errCode != types.E_NONE {
 			return newMooErrorf(types.E_INVIND, "invalid waif class #%d", classID)
 		}
-		if _, errCode := findPropertyForRead(txn, classID, ":"+propName); errCode != types.E_NONE {
+		if _, errCode := findPropertyForRead(txn, classID, vm.waifClassPropertyKey(propName)); errCode != types.E_NONE {
 			return newMooErrorf(types.E_PROPNF, "property not found: %s", propName)
 		}
 	}

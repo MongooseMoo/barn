@@ -953,16 +953,10 @@ func (v Value) mapKeys() []Value {
 
 func (v Value) mapPairsList() [][2]Value {
 	pairs := make([][2]Value, 0, v.Len())
-	var visit func(*toastLookupNode)
-	visit = func(node *toastLookupNode) {
-		if node == nil {
-			return
-		}
-		visit(node.link[0])
-		pairs = append(pairs, [2]Value{node.entry.key, node.entry.val})
-		visit(node.link[1])
-	}
-	visit(v.mapToastRoot())
+	v.VisitMapPairs(func(key, value Value) bool {
+		pairs = append(pairs, [2]Value{key, value})
+		return true
+	})
 	return pairs
 }
 
@@ -1490,6 +1484,19 @@ func (v Value) Keys() []Value { return v.mapKeys() }
 
 // Pairs returns all key-value pairs in tree traversal order.
 func (v Value) Pairs() [][2]Value { return v.mapPairsList() }
+
+// VisitMapPairs walks key-value pairs in the same tree order as Pairs.
+// Returning false from visit ends the walk.
+func (v Value) VisitMapPairs(visit func(key, value Value) bool) {
+	v.mapToastRoot().visitPairs(visit)
+}
+
+func (n *toastLookupNode) visitPairs(visit func(key, value Value) bool) bool {
+	if n == nil {
+		return true
+	}
+	return n.link[0].visitPairs(visit) && visit(n.entry.key, n.entry.val) && n.link[1].visitPairs(visit)
+}
 
 // AppendPairs appends the same pairs as Pairs, in the same order, to dst. It
 // never builds or caches the map's lookup tree, so a reader that walks a map

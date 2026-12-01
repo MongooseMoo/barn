@@ -73,6 +73,8 @@ type VM struct {
 	// named except variable charged (Toast's OP_PUT); the caller of
 	// handleErrorWithReason aborts the task when it is not ticksOK.
 	handlerTick tickOutcome
+
+	lastWaifClassPropertyKey string
 }
 
 // pushFrame appends a call frame and updates the cached current-frame pointer.
