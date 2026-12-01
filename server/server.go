@@ -141,32 +141,6 @@ func (s *Server) LoadDatabase() error {
 	// process at its load-time size until the runtime releases it gradually.
 	debug.FreeOSMemory()
 
-	// Counters are incremented where the events happen; these two are read on
-	// demand because "how many right now" is a question about live state.
-	metrics.PublishGauge("barn.tasks_live", s.runtime.LiveTaskCount)
-	metrics.PublishGauge("barn.admission_active", func() int64 { return int64(s.runtime.AdmissionStats().Active) })
-	metrics.PublishGauge("barn.admission_queued", func() int64 { return int64(s.runtime.AdmissionStats().Queued) })
-	metrics.PublishGauge("barn.admission_service_ns", func() int64 { return int64(s.runtime.AdmissionStats().Service) })
-	metrics.PublishGauge("barn.admission_gate_wait_ns", func() int64 { return int64(s.runtime.AdmissionStats().GateWait) })
-	metrics.PublishGauge("barn.admission_maintenance_ns", func() int64 { return int64(s.runtime.AdmissionStats().Maintenance) })
-	metrics.PublishGauge("barn.admission_preempted", func() int64 { return int64(s.runtime.AdmissionStats().Preempted) })
-	metrics.PublishGauge("barn.admission_preemptions", func() int64 { return int64(s.runtime.AdmissionStats().Preemptions) })
-	metrics.PublishGauge("barn.connections_live", func() int64 {
-		return int64(len(s.connManager.ConnectedPlayers(true)))
-	})
-	// MVCC commit outcomes: a benchmark whose conflict retries rerun whole
-	// commands otherwise looks like unexplained slowness.
-	store := s.store
-	metrics.PublishGauge("barn.commit_attempts", func() int64 { return int64(store.CommitAttempts()) })
-	metrics.PublishGauge("barn.commit_successes", func() int64 { return int64(store.CommitSuccesses()) })
-	metrics.PublishGauge("barn.commit_conflicts", func() int64 { return int64(store.CommitConflicts()) })
-	metrics.PublishGauge("barn.commit_retries", func() int64 { return int64(store.CommitRetries()) })
-	metrics.PublishGauge("barn.commit_escalations", func() int64 { return int64(store.CommitEscalations()) })
-	// What happened at reads of a hot property that found the snapshot stale.
-	metrics.PublishGauge("barn.hot_read_renewals", func() int64 { renewed, _, _ := store.HotReadStats(); return int64(renewed) })
-	metrics.PublishGauge("barn.hot_read_refusals", func() int64 { _, refused, _ := store.HotReadStats(); return int64(refused) })
-	metrics.PublishGauge("barn.hot_read_declines", func() int64 { _, _, declined := store.HotReadStats(); return int64(declined) })
-
 	s.input.SetConnectionManager(s.connManager)
 	s.runtime.SetPendingFinalizationSink(s.store.AppendPendingFinalizations)
 	// Nothing is recycled before #0:server_started returns (see Start).
