@@ -163,7 +163,7 @@ func (tx *StoreTxn) validatePropertyReadsLocked(first *types.ErrorCode) {
 		} else {
 			continue
 		}
-		c.staleAtRead = tx.propertyWasStaleAtRead(key, version)
+		c.staleAtRead, c.readTimingKnown = tx.propertyWasStaleAtRead(key, version)
 		if tx.diag != nil {
 			tx.diagnosePropertyConflictLocked(&c, key, version, liveProp, livePresent)
 		}
