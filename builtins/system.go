@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -871,29 +872,31 @@ func builtinBackgroundTest(ctx *Execution, args []types.Value) types.Result {
 	if delay < 0 {
 		return types.Err(types.E_INVARG)
 	}
-	if delay == 0 || !ctx.ThreadMode {
+	if delay == 0 || !threadedCall(ctx) {
 		return types.Ok(args[0])
 	}
-	t := ctx.Task
-	if t == nil {
-		return types.Ok(args[0])
-	}
-	result := args[0]
-	// The goroutine below holds the value while the task is suspended.
-	escapeFinalizers(ctx, result)
-	t.IsExecSuspended = true
-	mgr := taskManagerOf(ctx)
-	if mgr == nil {
+	if delay > math.MaxInt64/int64(time.Second) {
 		return types.Err(types.E_INVARG)
 	}
-	t.SuspendSeconds(-1)
-	release := ctx.Session.runtime.background.acquireBackgroundHandle()
-	go func() {
-		defer release()
-		time.Sleep(time.Duration(delay) * time.Second)
-		t.CompleteExec(result)
-	}()
-	return types.Suspend(-1)
+	caller := ctx.Task
+	runtimeContext := hostOf(ctx).RuntimeContext
+	if runtimeContext == nil {
+		runtimeContext = context.Background()
+	}
+	duration := time.Duration(delay) * time.Second
+	result := args[0]
+	return runInBackground(ctx, func() types.Result {
+		timer := time.NewTimer(duration)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			return types.Ok(result)
+		case <-caller.KillContext().Done():
+			return types.Err(types.E_INTRPT)
+		case <-runtimeContext.Done():
+			return types.Err(types.E_INTRPT)
+		}
+	}, result)
 }
 
 func builtinShutdown(ctx *Execution, args []types.Value) types.Result {
