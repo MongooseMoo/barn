@@ -33,3 +33,22 @@ func BenchmarkTemporaryFrameLifecycle(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkMapFrameFinalization(b *testing.B) {
+	for _, aliased := range []bool{false, true} {
+		b.Run(fmt.Sprintf("aliased=%v", aliased), func(b *testing.B) {
+			left := types.NewMap([][2]types.Value{{types.NewInt(0), types.NewAnon(1)}})
+			right := left
+			if !aliased {
+				right = types.NewMap([][2]types.Value{{types.NewInt(0), types.NewAnon(2)}})
+			}
+			frame := &StackFrame{Locals: []types.Value{left}, Args: []types.Value{right}}
+			machine := &VM{}
+			machine.collectPendingFinalizationsFromFrame(frame)
+			b.ReportAllocs()
+			for b.Loop() {
+				machine.collectPendingFinalizationsFromFrame(frame)
+			}
+		})
+	}
+}
