@@ -74,6 +74,9 @@ func openCheckpointFileLock(path string, exclusive bool) (func(), error) {
 	lockPath := path + checkpointLockSuffix
 	flags := os.O_RDONLY
 	if exclusive {
+		if !checkpointFileLockSupported {
+			return nil, fmt.Errorf("lock checkpoint %s: %w", lockPath, errors.ErrUnsupported)
+		}
 		flags = os.O_RDWR | os.O_CREATE
 	}
 	file, err := os.OpenFile(lockPath, flags, 0666)

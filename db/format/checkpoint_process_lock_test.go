@@ -3,6 +3,7 @@ package format
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -16,6 +17,9 @@ import (
 )
 
 func TestCheckpointSeparateProcessOwnership(t *testing.T) {
+	if !checkpointFileLockSupported {
+		t.Skip("OS checkpoint locks unavailable")
+	}
 	for _, operation := range []string{"write", "read", "recover"} {
 		t.Run(operation, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "world")
@@ -85,6 +89,25 @@ func TestCheckpointSeparateProcessOwnership(t *testing.T) {
 	}
 }
 
+func TestUnsupportedCheckpointLockDoesNotCreateFiles(t *testing.T) {
+	if checkpointFileLockSupported {
+		t.Skip("OS checkpoint locks available")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "legacy")
+	if _, err := BeginCheckpoint(path); !errors.Is(err, errors.ErrUnsupported) {
+		t.Fatalf("begin checkpoint error = %v, want unsupported operation", err)
+	}
+	if err := RecoverCheckpoint(path); !errors.Is(err, errors.ErrUnsupported) {
+		t.Fatalf("recover checkpoint error = %v, want unsupported operation", err)
+	}
+	for _, sibling := range []string{path + ".new.lock", path + ".new.tmp", path + ".lock"} {
+		if _, err := os.Lstat(sibling); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("unsupported locking changed %s: %v", sibling, err)
+		}
+	}
+}
+
 func TestCheckpointSecondProcessHelper(t *testing.T) {
 	operation := os.Getenv("BARN_TEST_CHECKPOINT_OPERATION")
 	if operation == "" {
@@ -148,6 +171,12 @@ func TestReadOnlyCheckpointDoesNotCreateLockFile(t *testing.T) {
 	}
 	if _, err := LoadDatabase(path); err != nil {
 		t.Fatal(err)
+	}
+	if !checkpointFileLockSupported {
+		if _, err := os.Lstat(path + checkpointLockSuffix); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("read-only load created a lock file: %v", err)
+		}
+		return
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 1 || entries[0].Name() != "legacy" {

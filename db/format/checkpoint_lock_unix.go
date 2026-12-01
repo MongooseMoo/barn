@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris
 
 package format
 
@@ -8,6 +8,8 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+const checkpointFileLockSupported = true
 
 func lockCheckpointFile(file *os.File, exclusive bool) error {
 	mode := unix.LOCK_SH

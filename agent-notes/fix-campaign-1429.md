@@ -24,3 +24,9 @@ The final Windows test command returned `PASS` and `ok github.com/MongooseMoo/ba
 ## Next step
 
 Publish the independent branch for ordinary and conformance CI, including the pinned Elle workflow. Preserve its raw artifacts and confirm the issue closes after the queue merges the tested PR.
+
+The campaign lead published PR #1592. Elle workflow run 46640025899 was queued on the original head. Exact-head synthetic merges against the adjacent #1588 and #1589 reader edits, separately and in one tree, exited 0. The final merged tree contains the shared-lock loader, the absent-versus-empty WAIF sidecar check, and the sized input buffer.
+
+The checkpoint recovery docs identify library callers independent of the server. The initial PR head failed to build the format library on AIX and Plan 9 even though the base built there. The server itself is blocked there and on WebAssembly by build constraints in its existing libc dependency. The amended platform tags select the targets with `unix.Flock`. The fallback reports `errors.ErrUnsupported` when a real lock is needed and refuses mutation before creating any lock file. An untouched legacy database still loads. AIX has an x/sys binding for `FcntlFlock`, but [IBM's AIX documentation](https://www.ibm.com/docs/en/aix/7.2.0?topic=f-fcntl-dup-dup2-subroutine) describes process-associated locks that can be lost when a second descriptor for the same file is closed. The fallback keeps those semantics out of the checkpoint protocol.
+
+Baseline and repaired format builds each recorded exit 0 on AIX ppc64, Plan 9 amd64, JS WebAssembly, WASI WebAssembly, Linux amd64 and Darwin arm64. Windows arm64 full command cross-build exited 0 before the tag-only platform changes. The repaired Windows amd64 process and journal regressions passed three runs (`PASS`, package 69.464s), and the JS WebAssembly runtime under Node passed read-only legacy loading and unsupported mutation checks (`PASS`, package 0.245s).

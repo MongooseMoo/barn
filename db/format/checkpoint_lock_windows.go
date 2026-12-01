@@ -6,6 +6,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+const checkpointFileLockSupported = true
+
 func lockCheckpointFile(file *os.File, exclusive bool) error {
 	var flags uint32
 	if exclusive {
