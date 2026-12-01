@@ -876,8 +876,9 @@ func (s *Store) parentObjectLocked(id types.ObjID) *Object {
 // the object does not exist or is recycled/invalid. The store never hands out a
 // live *Object to external callers.
 func (s *Store) Get(id types.ObjID) (ObjectView, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	shard := &s.mu.shards[uintptr(id)&(rwLockShardCount-1)].mu
+	shard.RLock()
+	defer shard.RUnlock()
 
 	obj := s.liveObjectLocked(id)
 	if obj == nil {
