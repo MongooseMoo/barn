@@ -506,18 +506,20 @@ func parseSedReplaceSpec(spec string) (pattern, replacement, flags string, ok bo
 		return "", "", "", false
 	}
 	delim := spec[1]
-	pattern, next, ok := readDelimited(spec, 2, delim)
+	pattern, next, ok := readDelimited(spec, 2, delim, false)
 	if !ok {
 		return "", "", "", false
 	}
-	replacement, next, ok = readDelimited(spec, next, delim)
+	replacement, next, ok = readDelimited(spec, next, delim, true)
 	if !ok {
 		return "", "", "", false
 	}
 	return pattern, replacement, spec[next:], true
 }
 
-func readDelimited(s string, start int, delim byte) (string, int, bool) {
+// Keep doubled pattern backslashes for the regexp compiler. The replacement
+// parser consumes a single literal backslash for each doubled one.
+func readDelimited(s string, start int, delim byte, collapseBackslashes bool) (string, int, bool) {
 	var out strings.Builder
 	for i := start; i < len(s); i++ {
 		ch := s[i]
@@ -529,7 +531,7 @@ func readDelimited(s string, start int, delim byte) (string, int, bool) {
 				return "", 0, false
 			}
 			next := s[i+1]
-			if next == delim || next == '\\' {
+			if next == delim || next == '\\' && collapseBackslashes {
 				out.WriteByte(next)
 			} else {
 				out.WriteByte('\\')

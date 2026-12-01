@@ -178,7 +178,7 @@ func pcreRE2GroupEnd(pattern string, start int) (int, bool) {
 			}
 			i++
 		case '[':
-			i = skipPCREClass(pattern, i)
+			i = skipPCREClass(pattern, i, nil)
 		case '(':
 			depth++
 		case ')':
