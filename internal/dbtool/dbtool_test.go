@@ -103,6 +103,55 @@ func TestInspectionCommandsUseSharedStore(t *testing.T) {
 	}
 }
 
+func TestVerbLookupReportsMultipleInheritance(t *testing.T) {
+	store := inspectionStore(t)
+	for _, object := range []struct {
+		id      types.ObjID
+		name    string
+		parents []types.ObjID
+	}{
+		{2, "First", []types.ObjID{1}},
+		{3, "Second", []types.ObjID{1}},
+		{4, "Child", []types.ObjID{2, 3, 1}},
+	} {
+		builder := dbstore.NewObjectBuilder(object.id)
+		builder.SetName(object.name)
+		builder.SetOwner(1)
+		builder.SetLocation(types.ObjNothing)
+		builder.SetParents(object.parents)
+		if err := store.Add(builder.Build()); err != nil {
+			t.Fatalf("add object #%d: %v", object.id, err)
+		}
+	}
+	verb := dbstore.NewVerb([]string{"second"}, 1, dbstore.VerbRead|dbstore.VerbExecute, dbstore.VerbArgs{}, nil)
+	if _, err := store.AddVerb(3, verb); err != types.E_NONE {
+		t.Fatalf("add verb: %s", err)
+	}
+	for _, test := range []struct {
+		name string
+		want string
+		miss bool
+	}{
+		{"second", "Inheritance chain:\n#4 (Child)\n  #3 (Second) *** VERB DEFINED HERE ***\n", false},
+		{"look", "Inheritance chain:\n#4 (Child)\n  #2 (First)\n    #1 (Root) *** VERB DEFINED HERE ***\n", false},
+		{"missing", "Search path:\n#4 (Child) - 0 verbs\n  #2 (First) - 0 verbs\n    #1 (Root) - 1 verbs\n  #3 (Second) - 1 verbs\n", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			err := VerbLookupCommand(&out, &errOut, store, "#4:"+test.name)
+			if (err != nil) != test.miss || errOut.Len() != 0 {
+				t.Fatalf("lookup error = %v, stderr = %q", err, errOut.String())
+			}
+			if !strings.Contains(out.String(), test.want) {
+				t.Fatalf("lookup output missing %q:\n%s", test.want, out.String())
+			}
+			if test.miss && strings.Count(out.String(), "#1 (Root)") != 1 {
+				t.Fatalf("miss visited its shared ancestor more than once:\n%s", out.String())
+			}
+		})
+	}
+}
+
 func TestInspectionRejectsInvalidSpec(t *testing.T) {
 	store := inspectionStore(t)
 	var out, errOut bytes.Buffer
