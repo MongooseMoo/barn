@@ -1662,7 +1662,7 @@ restartUnwind:
 					pending = pendingReason{Kind: task.PendingAbort, FinallyIP: handler.HandlerIP}
 				}
 				frame.PendingReasons = append(frame.PendingReasons, pending)
-				vm.SP = handler.StackDepth
+				vm.rewindSP(handler.StackDepth)
 				frame.IP = handler.HandlerIP
 				return true, exceptionValue, reason
 			}
@@ -1675,7 +1675,7 @@ restartUnwind:
 					base = handler.ExceptBase - 1
 				}
 				frame.ExceptStack = frame.ExceptStack[:base]
-				vm.SP = handler.StackDepth
+				vm.rewindSP(handler.StackDepth)
 				frame.IP = handler.HandlerIP
 
 				// Store error in variable if specified. For a named except

@@ -412,7 +412,7 @@ func (vm *VM) unwindJump(target, depth int, stack []types.Value) error {
 			frame.PendingReasons = append(frame.PendingReasons, pendingReason{
 				Kind: task.PendingJump, TargetIP: target, HandlerDepth: depth, FinallyIP: handler.HandlerIP, Stack: stack,
 			})
-			vm.SP = handler.StackDepth
+			vm.rewindSP(handler.StackDepth)
 			frame.IP = handler.HandlerIP
 			return nil
 		}

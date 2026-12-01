@@ -57,6 +57,18 @@ func (vm *VM) PopN(n int) []types.Value {
 	return values
 }
 
+// rewindSP records live operands dropped on entry to an in-frame handler.
+func (vm *VM) rewindSP(target int) {
+	if target < vm.SP {
+		dropped := vm.Stack[target:vm.SP]
+		for _, value := range dropped {
+			vm.collectPendingFinalizationsFromValue(value)
+		}
+		clear(dropped)
+	}
+	vm.SP = target
+}
+
 // clearDeadStackSlots releases references above the stack pointer. Pop stays
 // minimal because it is on the interpreter's hot path; clearing once when the
 // VM yields prevents a suspended task from retaining its stack high-water mark.
@@ -127,7 +139,7 @@ func (vm *VM) Return(value types.Value) error {
 		frame.ExceptStack = frame.ExceptStack[:i]
 		vm.abandonPendingTo(handler.HandlerIP)
 		frame.PendingReasons = append(frame.PendingReasons, pendingReason{Kind: task.PendingReturn, FinallyIP: handler.HandlerIP, Value: value})
-		vm.SP = handler.StackDepth
+		vm.rewindSP(handler.StackDepth)
 		frame.IP = handler.HandlerIP
 		return nil
 	}
