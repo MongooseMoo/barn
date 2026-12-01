@@ -74,7 +74,7 @@ func (vm *VM) executePushRef() error {
 	}
 }
 
-func (vm *VM) executeIndexSet() error {
+func (vm *VM) executeIndexSet(mapLiteral bool) error {
 	// Bytecode: OP_INDEX_SET <varIdx:byte>
 	// Stack: [... value_copy index] (value_copy and index on top)
 	// After: modifies collection in locals[varIdx], pops index and value_copy
@@ -99,6 +99,11 @@ func (vm *VM) executeIndexSet() error {
 		// Map error codes to error strings for the VM error handler
 		switch errCode {
 		case types.E_TYPE:
+			// Only literal insertion carries a zero-tick prefix; Toast
+			// reports the allowed key types for MAP_INSERT, not INDEXSET.
+			if mapLiteral && coll.Type() == types.TYPE_MAP && !types.IsValidMapKey(index) {
+				return mapLiteralKeyTypeError(index)
+			}
 			return newMooError(types.E_TYPE, "invalid index assignment")
 		case types.E_RANGE:
 			return newMooError(types.E_RANGE, "index out of range")

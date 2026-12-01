@@ -980,8 +980,10 @@ func (vm *VM) executeLoop() types.Result {
 		// prefix replaces the next instruction's default charge.
 		cur.IP = ip + 1
 		var ticks int64
+		var zeroTickPrefix bool
 		if op == bytecode.OP_TICKS {
 			ticks = bytecode.PrefixTicks(code[ip+1])
+			zeroTickPrefix = ticks == 0
 			op = bytecode.OpCode(code[ip+2])
 			cur.IP = ip + 3
 		} else if kind := bytecode.TickKind(op); kind != bytecode.TickDynamic {
@@ -998,7 +1000,7 @@ func (vm *VM) executeLoop() types.Result {
 			}
 		}
 		vm.syncContextTicks()
-		err = vm.Execute(op)
+		err = vm.execute(op, zeroTickPrefix)
 		if err != nil {
 			switch err.(type) {
 			case secondsAbort:
@@ -1181,8 +1183,10 @@ func (vm *VM) Step() error {
 	frame.IP++
 
 	var ticks int64
+	var zeroTickPrefix bool
 	if op == bytecode.OP_TICKS {
 		ticks = bytecode.PrefixTicks(code[ip+1])
+		zeroTickPrefix = ticks == 0
 		op = bytecode.OpCode(code[ip+2])
 		frame.IP = ip + 3
 	} else {
@@ -1191,11 +1195,15 @@ func (vm *VM) Step() error {
 	vm.chargeTicks(ticks)
 	vm.syncContextTicks()
 
-	return vm.Execute(op)
+	return vm.execute(op, zeroTickPrefix)
 }
 
 // Execute dispatches an opcode
 func (vm *VM) Execute(op bytecode.OpCode) error {
+	return vm.execute(op, false)
+}
+
+func (vm *VM) execute(op bytecode.OpCode, zeroTickPrefix bool) error {
 	// Check for immediate integer
 	if bytecode.IsImmediateInt(op) {
 		val := bytecode.GetImmediateValue(op)
@@ -1225,7 +1233,7 @@ func (vm *VM) Execute(op bytecode.OpCode) error {
 		// (bytecode.DynamicTicks); it runs with uint16 local operands.
 		inner := bytecode.OpCode(vm.FetchByte())
 		vm.wideLocals = true
-		err := vm.Execute(inner)
+		err := vm.execute(inner, zeroTickPrefix)
 		vm.wideLocals = false
 		return err
 
@@ -1469,7 +1477,7 @@ func (vm *VM) Execute(op bytecode.OpCode) error {
 	case bytecode.OP_MAPHASKEY_KEYED:
 		return vm.executeMaphaskeyKeyed()
 	case bytecode.OP_INDEX_SET:
-		return vm.executeIndexSet()
+		return vm.executeIndexSet(zeroTickPrefix)
 	case bytecode.OP_RANGE:
 		return vm.executeRange()
 	case bytecode.OP_RANGE_SET:
