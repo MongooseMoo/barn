@@ -20,12 +20,14 @@ func TestCurlEncodesRawBytesAndEnforcesEncodedQuota(t *testing.T) {
 	const rawBody = "line1\r\nline2\nlone\r~tilde\x00\x01\x7f\xff"
 	const rawHeader = "text/plain; tag=~foo\t\xff"
 	wantBody := "line1~0D~0Aline2~0Alone~0D~7Etilde~00~01~7F~FF"
-	wantHeader := "text/plain; tag=~7Efoo~09~FF"
+	wantHeaders := []string{"Content-Type: text/plain; tag=~7Efoo~09~FF~0D~0A", "X-Test: first~0D~0A", "X-Test: second~0D~0A"}
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/raw":
 			w.Header().Set("Content-Type", rawHeader)
+			w.Header().Add("X-Test", "first")
+			w.Header().Add("X-Test", "second")
 			_, _ = w.Write([]byte(rawBody))
 		case "/expand-body":
 			_, _ = io.WriteString(w, "a\r\n")
@@ -46,7 +48,7 @@ func TestCurlEncodesRawBytesAndEnforcesEncodedQuota(t *testing.T) {
 		return ctx
 	}
 
-	t.Run("encodes body and header like Toast", func(t *testing.T) {
+	t.Run("encodes body and repeated response headers", func(t *testing.T) {
 		ctx := newInlineCtx(0)
 		res := admitTestBuiltin("curl", ctx, []types.Value{types.NewStr(server.URL + "/raw"), types.NewInt(1)})
 		if res.Flow != types.FlowNormal || res.Val.Type() != types.TYPE_MAP {
@@ -63,8 +65,10 @@ func TestCurlEncodesRawBytesAndEnforcesEncodedQuota(t *testing.T) {
 		if !ok {
 			t.Fatalf("curl(/raw) missing headers key: %v", res.Val)
 		}
-		if headers.Str() != wantHeader {
-			t.Fatalf("curl headers = %q, want %q", headers.Str(), wantHeader)
+		for _, want := range wantHeaders {
+			if !strings.Contains(headers.Str(), want) {
+				t.Fatalf("curl headers = %q, missing %q", headers.Str(), want)
+			}
 		}
 		for _, field := range []string{body.Str(), headers.Str()} {
 			if strings.ContainsAny(field, "\r\n\x00\t") {
@@ -93,12 +97,18 @@ func TestCurlEncodesRawBytesAndEnforcesEncodedQuota(t *testing.T) {
 	})
 
 	t.Run("enforces quota on encoded header expansion", func(t *testing.T) {
-		// "~~~~" is 4 raw bytes but expands to "~7E~7E~7E~7E" (12 bytes).
-		over := admitTestBuiltin("curl", newInlineCtx(11), []types.Value{types.NewStr(server.URL + "/expand-header"), types.NewInt(1)})
+		args := []types.Value{types.NewStr(server.URL + "/expand-header"), types.NewInt(1)}
+		unlimited := admitTestBuiltin("curl", newInlineCtx(0), args)
+		want, ok := unlimited.Val.MapGet(types.NewStr("headers"))
+		if !ok || !strings.Contains(want.Str(), "Content-Type: ~7E~7E~7E~7E~0D~0A") {
+			t.Fatalf("curl escaped headers = %q", want.Str())
+		}
+		limit := len(want.Str())
+		over := admitTestBuiltin("curl", newInlineCtx(limit-1), args)
 		if !over.IsError() || over.Error != types.E_QUOTA {
 			t.Fatalf("curl header over encoded quota = %+v, want E_QUOTA", over)
 		}
-		at := admitTestBuiltin("curl", newInlineCtx(12), []types.Value{types.NewStr(server.URL + "/expand-header"), types.NewInt(1)})
+		at := admitTestBuiltin("curl", newInlineCtx(limit), args)
 		if at.Flow != types.FlowNormal {
 			t.Fatalf("curl header at encoded quota = %+v, want normal", at)
 		}
@@ -106,8 +116,8 @@ func TestCurlEncodesRawBytesAndEnforcesEncodedQuota(t *testing.T) {
 		if !ok {
 			t.Fatalf("curl headers missing: %v", at.Val)
 		}
-		if header.Str() != "~7E~7E~7E~7E" {
-			t.Fatalf("curl header at encoded quota = %q, want %q", header.Str(), "~7E~7E~7E~7E")
+		if len(header.Str()) != limit {
+			t.Fatalf("curl header length at encoded quota = %d, want %d", len(header.Str()), limit)
 		}
 	})
 }
