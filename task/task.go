@@ -99,7 +99,7 @@ type State struct {
 	ForkCreator    ForkCreator        // For creating forked tasks
 	CancelFunc     context.CancelFunc // For cancellation (exported for the engine)
 	ExecCancelFunc context.CancelFunc // For cancelling an exec() subprocess
-	StmtIndex      int                // Current statement index (for suspend/resume)
+	StmtIndex      int                // Current statement index (for suspend/resume), guarded by Mu
 
 	// Verb context (set for verb tasks)
 	VerbName            string

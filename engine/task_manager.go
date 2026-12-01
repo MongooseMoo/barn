@@ -221,9 +221,6 @@ func (m *TaskManager) GetAllTasks() []*task.State {
 // suspended tasks, and running tasks Toast would hold in a background queue.
 // The caller excludes its own task.
 func (m *TaskManager) GetQueuedTasks() []*task.State {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
 	tasks := make([]*task.State, 0)
 	for _, candidate := range m.Unfinished() {
 		if candidate.ListedByQueuedTasks() {
@@ -237,9 +234,6 @@ func (m *TaskManager) GetQueuedTasks() []*task.State {
 // given player. QueueSeq provides FIFO order; task ID breaks equal-sequence ties.
 // Returns nil if no task is currently reading from that player.
 func (m *TaskManager) FindReadingTask(player types.ObjID) *Task {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
 	var oldest *Task
 	var oldestQueueSeq, oldestID int64
 	for _, t := range m.Unfinished() {

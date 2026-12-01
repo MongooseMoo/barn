@@ -54,6 +54,14 @@ func (t *Task) VM() *vm.VM {
 	return t.machine
 }
 
+// catalogContinuation reads the scheduling state and saved continuation
+// markers under the same lock.
+func (t *Task) catalogContinuation() (task.TaskState, bool) {
+	t.Mu.RLock()
+	defer t.Mu.RUnlock()
+	return t.Status, t.machine != nil || t.StmtIndex > 0
+}
+
 func (t *Task) SetVM(machine *vm.VM) {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
