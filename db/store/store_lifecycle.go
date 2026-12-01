@@ -285,15 +285,16 @@ func isPlayerImage(obj *Object) bool {
 // Players reads numbered player membership from the transaction's view.
 func (tx *StoreTxn) Players() []types.ObjID {
 	s := tx.store
+	if tx.direct {
+		// Pin the committed timestamp so concurrent numbered commits can
+		// publish during the scan without exposing partial membership.
+		snapshot := s.BeginSnapshot(0)
+		defer snapshot.Release()
+		return snapshot.Players()
+	}
 	if !tx.locked {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
-	}
-	if tx.direct {
-		// A direct read has no fixed timestamp, so wait for any shared-lock
-		// publication to finish before scanning the current images.
-		s.commitMu.Lock()
-		defer s.commitMu.Unlock()
 	}
 	if !tx.live() {
 		tx.readPlayers = true
