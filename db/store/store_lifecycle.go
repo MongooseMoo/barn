@@ -204,6 +204,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 		s.forgetFinalizerTag(id)
 		if outOfBand {
 			delete(s.anonObjects, id)
+			s.recordAnonymousRetirement(id, ts)
 		}
 	}
 	s.refreshDirectRefs(id)

@@ -33,6 +33,33 @@ func TestRecycleAnonymousDropsLiveMembershipAndImage(t *testing.T) {
 	if direct.Valid(anon) || !touched.Valid(anon) || untouched.Valid(anon) {
 		t.Error("recycle changed validity outside the existing snapshot rules")
 	}
+	later := s.BeginSnapshot(0)
+	defer later.Release()
+	for _, tc := range []struct {
+		name string
+		tx   *StoreTxn
+		want types.ErrorCode
+	}{
+		{"live", direct, types.E_INVARG},
+		{"historical touched", touched, types.E_NONE},
+		{"historical untouched", untouched, types.E_INVIND},
+		{"snapshot after recycle", later, types.E_INVARG},
+	} {
+		if ec := tc.tx.ObjectExists(anon); ec != tc.want {
+			t.Errorf("%s ObjectExists = %v; want %v", tc.name, ec, tc.want)
+		}
+	}
+	if len(s.history.anonymousRetiredAt) != 1 {
+		t.Error("retirement timestamp not retained for older snapshots")
+	}
+	touched.Release()
+	untouched.Release()
+	if s.history.anonymousRetiredAt != nil || s.history.anonymousRetired != nil || s.history.anonymousDue.Load() != 0 {
+		t.Error("retirement metadata survived the last older snapshot")
+	}
+	if ec := later.ObjectExists(anon); ec != types.E_INVARG {
+		t.Errorf("ObjectExists after timestamp expires = %v; want E_INVARG", ec)
+	}
 	if _, retained := s.anonObjects[anon]; retained {
 		t.Error("recycled image remains in the live anonymous registry")
 	}

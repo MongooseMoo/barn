@@ -23,3 +23,7 @@ LowestFreeID uses issued identity membership to preserve the reservation after r
 ## Next step
 
 Publish through the campaign and verify the pinned isolation workflows.
+
+## Surprises
+
+The initial hosted unit run found a retained error distinction. A snapshot created after recycle must report E_INVARG from ObjectExists, whereas a previously untouched older snapshot reports E_INVIND. Remember retirement timestamps in the history index until the reader floor reaches them. Then the issued ID range suffices, and the transient map and queue are released. An older snapshot which already copied the object continues to read that copy.

@@ -298,6 +298,17 @@ type readerRegistry struct {
 type historyIndex struct {
 	mu   sync.Mutex // guards byID appends from concurrent COW committers
 	byID map[types.ObjID][]objectHistory
+	// An old snapshot must distinguish an identity that was recycled after
+	// it began from one that was already retired. Keep timestamps only while
+	// a registered reader can see that distinction.
+	anonymousRetiredAt map[types.ObjID]uint64
+	anonymousRetired   []anonymousRetirement // ascending timestamp
+	anonymousDue       atomic.Uint64
+}
+
+type anonymousRetirement struct {
+	id types.ObjID
+	ts uint64
 }
 
 // waifRootsMemo memoizes the PersistentWaifRoots top-level scan. epoch
