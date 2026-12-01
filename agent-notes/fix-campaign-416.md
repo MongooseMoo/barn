@@ -19,3 +19,7 @@ Offline test-only DNS and pipe fixtures exercise default denial, one redirected 
 ## Next step
 
 Publish the curl-only portion for hosted CI. Leave #416 open for raw net connection mapping to E_PERM, denial warnings, and exact-port managed conformance integration. Do not authorize all localhost ports or any test skipping.
+
+## Hosted correction
+
+Initial hosted unit job 142866922474 failed the existing quota and inflight-cancellation fixtures because they lacked allow-list entries for their test-owned loopback listeners. A separate ingress checkpoint fixture only checked for a normal result, which also accepts the error map. These cases now use the same exact fixture-port helper, including the latter with a required response body, so they exercise their original paths.
