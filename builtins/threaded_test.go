@@ -1,6 +1,9 @@
 package builtins
 
 import (
+	"bytes"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -8,6 +11,54 @@ import (
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
+
+func TestThreadedCompletionLogsRejectionOnlyWhileSuspended(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		advance func(*task.State)
+		warn    bool
+	}{
+		{"new suspension", func(tk *task.State) {
+			tk.SetState(task.TaskRunning)
+			tk.SuspendIndefinite()
+		}, true},
+		{"killed task", func(tk *task.State) { tk.SetState(task.TaskKilled) }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, tk := threadedCtx()
+			var output bytes.Buffer
+			ctx.Log = slog.New(slog.NewJSONHandler(&output, nil))
+			unblock := make(chan struct{})
+			result := runInBackground(ctx, func() types.Result {
+				<-unblock
+				return types.Ok(types.NewInt(7))
+			})
+			if result.Flow != types.FlowSuspend {
+				t.Fatalf("background call flow = %v, want suspend", result.Flow)
+			}
+			FlushPendingEffects(ctx)
+			tc.advance(tk)
+			wantState := tk.GetState()
+			close(unblock)
+
+			background := &ctx.Session.runtime.background
+			deadline := time.Now().Add(time.Second)
+			for len(background.activeBackgroundHandles()) != 0 {
+				if time.Now().After(deadline) {
+					t.Fatal("background operation did not finish")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			if got := tk.GetState(); got != wantState {
+				t.Fatalf("stale completion changed task state to %v, want %v", got, wantState)
+			}
+			got := output.String()
+			if strings.Contains(got, "threaded completion rejected while task suspended") != tc.warn {
+				t.Fatalf("warning presence = %v, log: %s", tc.warn, got)
+			}
+		})
+	}
+}
 
 // threadedCtx is a wizard execution on a task's root VM with thread mode on.
 func threadedCtx() (*Execution, *task.State) {

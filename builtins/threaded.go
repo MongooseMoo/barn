@@ -1,6 +1,7 @@
 package builtins
 
 import (
+	"log/slog"
 	"sort"
 	"sync"
 	"time"
@@ -133,6 +134,10 @@ func runInBackground(ctx *Execution, operation func() types.Result, held ...type
 	t.SuspendSeconds(-1)
 	gen := t.SuspendGeneration()
 	id := runtimeIdentity(ctx) // Capture before the task can resume on another goroutine.
+	logger := ctx.Log
+	if logger == nil {
+		logger = slog.Default()
+	}
 	background := &ctx.Session.runtime.background
 	start := func() {
 		release := background.acquireBackgroundHandle()
@@ -147,10 +152,14 @@ func runInBackground(ctx *Execution, operation func() types.Result, held ...type
 			if result.IsError() {
 				value = types.NewErr(result.Error)
 			}
-			accepted := t.ResumeGeneration(gen, value)
+			accepted, state := t.ResumeGenerationWithState(gen, value)
 			metrics.AsyncCompleted.Add(1)
 			if !accepted {
 				metrics.AsyncRejected.Add(1)
+				if state == task.TaskSuspended {
+					logger.Warn("threaded completion rejected while task suspended",
+						slog.Int64("task_id", id.TaskID), slog.Uint64("generation", gen))
+				}
 			}
 			metrics.RuntimeEvent("complete", id, gen, accepted)
 		}()
