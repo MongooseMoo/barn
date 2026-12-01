@@ -198,6 +198,13 @@ func (s *sliceList) append(v Value) *sliceList {
 		return out
 	}
 
+	// Store the common two-element literal in one allocation.
+	if n == 1 {
+		out := newSliceList2(s.elements[0], v)
+		out.byteSize.Store(int64(bs))
+		out.finalizableInitial = fin
+		return out
+	}
 	// Copy path: reallocate with amortized growth (the [:n:n] cap forces a copy
 	// rather than touching s's backing). A fresh watermark tracks the new backing.
 	newElems := append(s.elements[:n:n], v)
@@ -222,7 +229,9 @@ func (s *sliceList) slice(start, end int) *sliceList {
 	newElems := make([]Value, end-start+1)
 	copy(newElems, s.elements[start-1:end])
 	out := newSliceList(newElems)
-	out.finalizableInitial = finalizableAfterRemove(s.finalizableState())
+	// Reuse an existing clean proof without walking the entire source to
+	// serve a small slice from a list whose metadata is still cold.
+	out.finalizableInitial = finalizableAfterRemove(s.cachedFinalizableState())
 	return out
 }
 
@@ -257,12 +266,16 @@ func NewSingletonList(element Value) Value {
 
 // NewList2 stores the header and its two immutable elements together.
 func NewList2(first, second Value) Value {
+	return listValue(newSliceList2(first, second))
+}
+
+func newSliceList2(first, second Value) *sliceList {
 	holder := struct {
 		list     sliceList
 		elements [2]Value
 	}{elements: [2]Value{first, second}}
 	holder.list.elements = holder.elements[:]
-	return listValue(&holder.list)
+	return &holder.list
 }
 
 // emptyList is the one empty list header every empty list value shares. Its
@@ -364,4 +377,54 @@ func (v Value) DeleteAt(index int) Value {
 // Slice returns a new list of elements from start to end (1-based, inclusive).
 func (v Value) Slice(start, end int) Value {
 	return listValue(v.sliceList().slice(start, end))
+}
+
+// ReplaceListRange keeps the first prefixLen elements and those starting at
+// suffixStart (a zero-based offset), with replacement between them. The
+// caller supplies valid offsets. The kept regions can overlap.
+func (v Value) ReplaceListRange(prefixLen, suffixStart int, replacement Value) Value {
+	base, insert := v.sliceList(), replacement.sliceList()
+	prefix, suffix := base.elements[:prefixLen], base.elements[suffixStart:]
+	kept := len(prefix) + len(suffix)
+	if kept == 0 {
+		return replacement
+	}
+	length := kept + len(insert.elements)
+	var out *sliceList
+	if length == 3 {
+		holder := new(struct {
+			list     sliceList
+			elements [3]Value
+		})
+		holder.list.elements = holder.elements[:]
+		out = &holder.list
+	} else {
+		out = newSliceList(make([]Value, length))
+	}
+	n := copy(out.elements, prefix)
+	n += copy(out.elements[n:], insert.elements)
+	copy(out.elements[n:], suffix)
+
+	size := insert.byteSizeOf()
+	cachedBaseSize := int(base.byteSize.Load())
+	if removed := suffixStart - prefixLen; removed >= 0 && removed <= kept && cachedBaseSize != 0 {
+		size += cachedBaseSize - listVarOverhead
+		for _, element := range base.elements[prefixLen:suffixStart] {
+			size -= ValueBytes(element)
+		}
+	} else {
+		for _, element := range prefix {
+			size += ValueBytes(element)
+		}
+		for _, element := range suffix {
+			size += ValueBytes(element)
+		}
+	}
+	out.byteSize.Store(int64(size))
+	if insert.mayHoldFinalizable() {
+		out.finalizableInitial = finalizableMaybe
+	} else if !base.mayHoldFinalizable() {
+		out.finalizableInitial = finalizableNone
+	}
+	return listValue(out)
 }

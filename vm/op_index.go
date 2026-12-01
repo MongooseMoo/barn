@@ -163,26 +163,14 @@ func (vm *VM) executeRangeSet() error {
 		if value.Type() != types.TYPE_LIST {
 			return newMooError(types.E_TYPE, "list range assignment requires a list value")
 		}
-		newVals := value
-
 		length := coll.Len()
 
 		if err := checkRangeSetBounds(startIdx, endIdx, int64(length), "list"); err != nil {
 			return err
 		}
 
-		// Build new list: [1..start-1] + newVals + [end+1..$]
-		result := make([]types.Value, 0)
-		for i := 1; i < int(startIdx); i++ {
-			result = append(result, coll.Get(i))
-		}
-		for i := 1; i <= newVals.Len(); i++ {
-			result = append(result, newVals.Get(i))
-		}
-		for i := int(endIdx) + 1; i <= length; i++ {
-			result = append(result, coll.Get(i))
-		}
-		newColl = types.NewList(result)
+		prefixLen := int(max(startIdx, 1) - 1)
+		newColl = coll.ReplaceListRange(prefixLen, listRangeSuffixOffset(endIdx, length), value)
 
 	case types.TYPE_STR:
 		if start.Type() != types.TYPE_INT || end.Type() != types.TYPE_INT {
@@ -286,6 +274,11 @@ func checkRangeSetBounds(startIdx, endIdx, length int64, kind string) error {
 	return nil
 }
 
+// listRangeSuffixOffset is the zero-based start of the suffix to copy.
+func listRangeSuffixOffset(end int64, length int) int {
+	return int(min(max(end, 0), int64(length)))
+}
+
 func (vm *VM) executeRange() error {
 	end := vm.Pop()
 	start := vm.Pop()
@@ -301,7 +294,7 @@ func (vm *VM) executeRange() error {
 		length := int64(collection.Len())
 
 		if startIdx > endIdx {
-			vm.Push(types.NewList([]types.Value{}))
+			vm.Push(types.NewEmptyList())
 			return nil
 		}
 		if startIdx < 1 || startIdx > length {
@@ -311,11 +304,7 @@ func (vm *VM) executeRange() error {
 			return newMooError(types.E_RANGE, "list range end out of range")
 		}
 
-		result := make([]types.Value, 0, endIdx-startIdx+1)
-		for i := startIdx; i <= endIdx; i++ {
-			result = append(result, collection.Get(int(i)))
-		}
-		vm.Push(types.NewList(result))
+		vm.Push(collection.Slice(int(startIdx), int(endIdx)))
 		return nil
 
 	case types.TYPE_STR:
