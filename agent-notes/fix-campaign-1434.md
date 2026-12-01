@@ -24,8 +24,10 @@ existing recursive output-size checks and catchable/noncatchable result.
 Leave syntax errors and verb permission checks on their existing paths.
 
 Open PR #1574 changes the translation lookup before the output writes.
-Open PR #1560 changes AST construction. The quota checks use those builtins'
-output paths, independent of the lookup and parsing changes.
+The quota checks merge cleanly with that lookup change. Open PR #1560
+changes AST construction and the calls inside `parse_ast`. Place the AST
+quota check in the builtin registration wrapper to leave those parser
+call sites available for #1560.
 
 ## Verification
 
@@ -39,4 +41,5 @@ use the existing nested-value quota at the builtin return boundary.
 
 ## Next step
 
-Publish and verify the pull request checks.
+PR #1586 is open. Verify merge compatibility with the revised quota
+placement and monitor the current revision's checks.

@@ -580,13 +580,6 @@ func astRaise(message string, value types.Value) types.Result {
 	}
 }
 
-func checkedASTResult(ctx *Execution, result types.Result) types.Result {
-	if ctx.Session != nil && !result.IsError() && ctx.checkOutputValueLimits(result.Val) != types.E_NONE {
-		return ctx.spaceResult()
-	}
-	return result
-}
-
 // builtinParseAST: parse_ast(LIST code) -> LIST. E_TYPE unless every line is a
 // string; code that does not compile raises E_INVARG with the first compiler
 // error as the message and all of them, as set_verb_code() returns them, as
@@ -609,7 +602,7 @@ func builtinParseAST(ctx *Execution, args []types.Value) types.Result {
 		}
 		return astRaise(diagnostics[0].Error(), types.NewList(errors))
 	}
-	return checkedASTResult(ctx, astFromProgram(source, program))
+	return astFromProgram(source, program)
 }
 
 // ---- tree to program ----------------------------------------------------
@@ -1520,7 +1513,7 @@ func builtinUnparseAST(ctx *Execution, args []types.Value) types.Result {
 	for i, line := range lines {
 		code[i] = types.NewStr(line)
 	}
-	return checkedASTResult(ctx, types.Ok(types.NewList(code)))
+	return types.Ok(types.NewList(code))
 }
 
 // builtinVerbAST: verb_ast(object, verb-desc) -> LIST, the tree of the verb's
@@ -1530,14 +1523,24 @@ func builtinVerbAST(ctx *Execution, args []types.Value) types.Result {
 	if errCode != types.E_NONE {
 		return types.Err(errCode)
 	}
-	return checkedASTResult(ctx, sourceAST(verb.Code))
+	return sourceAST(verb.Code)
+}
+
+func boundedASTOutput(fn BuiltinFunc) BuiltinFunc {
+	return func(ctx *Execution, args []types.Value) types.Result {
+		result := fn(ctx, args)
+		if !result.IsError() && ctx.Session != nil && ctx.checkOutputValueLimits(result.Val) != types.E_NONE {
+			return ctx.spaceResult()
+		}
+		return result
+	}
 }
 
 func astDescriptors() []Descriptor {
 	return []Descriptor{
-		function("parse_ast", builtinParseAST, 1, 1, 4),
-		function("verb_ast", builtinVerbAST, 2, 2, -1, -1),
+		function("parse_ast", boundedASTOutput(builtinParseAST), 1, 1, 4),
+		function("verb_ast", boundedASTOutput(builtinVerbAST), 2, 2, -1, -1),
 		function("validate_ast", builtinValidateAST, 1, 1, -1),
-		function("unparse_ast", builtinUnparseAST, 1, 3, 4, -1, -1),
+		function("unparse_ast", boundedASTOutput(builtinUnparseAST), 1, 3, 4, -1, -1),
 	}
 }
