@@ -1129,35 +1129,65 @@ def run_comparison(args: argparse.Namespace) -> int:
     for engine in ("toast", "barn"):
         out = root / engine
         engine_args = argparse.Namespace(**(vars(args) | {"engine": engine, "out": out}))
-        result = run_engine(engine_args)
-        run = json.loads((out / "run.json").read_text(encoding="utf-8"))
-        fixture = run["fixture"]
+        errors = []
+        result = 1
+        try:
+            result = run_engine(engine_args)
+        except (Exception, SystemExit) as exc:
+            errors.append(f"{type(exc).__name__}: {exc}")
+        report_path = out / "run.json"
+        try:
+            run = json.loads(report_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            errors.append(f"run.json: {exc}")
+            run = {}
+        if not isinstance(run, dict):
+            errors.append("run.json: expected an engine report object")
+            run = {}
+        fixture = run.get("fixture") or {}
+        source_sha, copy_sha = fixture.get("sha256"), fixture.get("copy_sha256")
+        sound_sha = fixture.get("sound", {}).get("sha256")
+        levels = run.get("levels")
+        if not source_sha or copy_sha != source_sha or (args.sound is not None and not sound_sha):
+            errors.append("missing or unmatched fixture hashes")
+        if not levels:
+            errors.append("missing cohort levels")
+        if run.get("mix") is None:
+            errors.append("missing command mix")
+        for key in ("error", "cleanup_error"):
+            if run.get(key):
+                errors.append(run[key])
         inputs[engine] = {
-            "checkpoint_sha256": fixture["sha256"],
-            "sound_sha256": fixture.get("sound", {}).get("sha256"),
-            "mix": run["mix"],
-            "levels": run["levels"],
+            "checkpoint_sha256": source_sha,
+            "initial_copy_sha256": copy_sha,
+            "sound_sha256": sound_sha,
+            "mix": run.get("mix"),
+            "levels": levels,
             "roster": [player["obj"] for player in run.get("roster", [])],
         }
         engines[engine] = {
             "exit_code": result,
+            "errors": errors,
             "identity": run.get("server"),
-            "prepared_checkpoint_sha256": fixture.get("copy_sha256_after_bootstrap", fixture["copy_sha256"]),
-            "run": f"{engine}/run.json",
-            "report": f"{engine}/report.md",
+            "prepared_checkpoint_sha256": fixture.get("copy_sha256_after_bootstrap", copy_sha),
+            "run": f"{engine}/run.json" if report_path.is_file() else None,
+            "report": f"{engine}/report.md" if (out / "report.md").is_file() else None,
             "cohorts": [
                 {key: level[key] for key in ("players", "completed_per_s", "p50_ms", "p99_ms",
                                              "completed", "failed", "broken_connections")}
                 for level in run.get("results", [])
             ],
         }
-        if run.get("cleanup_error"):
+        if not run or run.get("cleanup_error"):
             break
     finished_both = len(engines) == 2
     inputs_match = finished_both and inputs["toast"] == inputs["barn"]
     complete = finished_both and all(
         record["exit_code"] == 0
+        and not record["errors"]
+        and record["identity"] is not None
         and [level["players"] for level in record["cohorts"]] == inputs[engine]["levels"]
+        and all(not level["failed"] and not level["broken_connections"] for level in record["cohorts"])
         for engine, record in engines.items()
     )
     valid = inputs_match and complete

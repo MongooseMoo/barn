@@ -116,8 +116,23 @@ class CleanupReportTests(unittest.TestCase):
 
 
 class ComparisonTests(unittest.TestCase):
+    def test_both_reports_actual_missing_source_before_launch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = ["bench", "--engine", "both", "--db", str(root / "missing.db"),
+                    "--out", str(root / "pair")]
+            with (patch.object(sys, "argv", args), patch.object(bench, "load_login_script"),
+                  patch.object(bench, "ToastServer") as toast, patch.object(bench, "log")):
+                self.assertEqual(bench.main(), 1)
+            toast.assert_not_called()
+            comparison = json.loads((root / "pair" / "comparison.json").read_text())
+            self.assertFalse(comparison["valid"])
+            self.assertIn("fixture not found", comparison["engines"]["toast"]["errors"][0])
+            self.assertIsNone(comparison["engines"]["toast"]["run"])
+
     def test_both_preserves_independent_reports_and_rejects_unmatched_cohorts(self):
-        for scenario in ("valid", "broken cohort", "different fixture", "cleanup failure"):
+        for scenario in ("valid", "broken cohort", "different fixture", "cleanup failure",
+                         "missing second report", "missing second metadata"):
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 output = root / "pair"
@@ -127,6 +142,8 @@ class ComparisonTests(unittest.TestCase):
                 def simulate_engine(args):
                     self.assertEqual((args.db, args.sound, args.players), (checkpoint, sound, "1,16"))
                     observed.append(args.engine)
+                    if args.engine == "barn" and scenario == "missing second report":
+                        raise OSError("second engine stopped before publishing")
                     args.out.mkdir()
                     broken = args.engine == "barn" and scenario == "broken cohort"
                     fixture = "different" if args.engine == "barn" and scenario == "different fixture" else "same"
@@ -143,8 +160,11 @@ class ComparisonTests(unittest.TestCase):
                     }
                     if scenario == "cleanup failure":
                         run["cleanup_error"] = "server did not stop"
+                    if args.engine == "barn" and scenario == "missing second metadata":
+                        del run["fixture"]
+                        del run["levels"]
                     (args.out / "run.json").write_text(json.dumps(run), encoding="utf-8")
-                    return int(broken or "cleanup_error" in run)
+                    return int(broken)
 
                 argv = ["bench", "--engine", "both", "--db", str(checkpoint),
                         "--sound", str(sound), "--out", str(output)]
@@ -157,6 +177,10 @@ class ComparisonTests(unittest.TestCase):
                 self.assertEqual(pair["inputs_match"], scenario in ("valid", "broken cohort"))
                 self.assertEqual(observed, ["toast"] if scenario == "cleanup failure" else ["toast", "barn"])
                 for engine in observed:
+                    if engine == "barn" and scenario == "missing second report":
+                        self.assertIsNone(pair["engines"][engine]["run"])
+                        self.assertIn("second engine stopped", pair["engines"][engine]["errors"][0])
+                        continue
                     self.assertEqual(pair["engines"][engine]["identity"]["executable_sha256"], engine)
                     self.assertTrue((output / pair["engines"][engine]["run"]).is_file())
 

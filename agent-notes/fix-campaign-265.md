@@ -19,3 +19,7 @@ The current driver pins `/root/src/toaststunt-mongoose-login-20260917/build-rele
 ## Paired command
 
 The new `--engine both` runs both existing TCP backends in turn and uses the same terminal probe and shared operator-supplied source paths. It records separate executable identities, prepared hashes, cohorts and reports, and compares source and sound hashes, mix, levels and roster in `comparison.json`. A failed cleanup prevents launching the next engine. Its mock test passed for matching cohorts, a broken cohort, mismatched checkpoints, and failed cleanup. A valid real run on both actual engines remains to be collected. The backends remain split across Windows and WSL.
+
+The single-engine command validates source/copy hashes and parses levels before entering its reporting try/finally. It can fail there without writing run.json. The paired driver therefore handles early exceptions, missing reports and incomplete metadata explicitly, keeps previous engine reports, and requires known cleanup before reusing the port. A reported cleanup error blocks the comparison regardless of the returned exit code.
+
+The focused verification actually invokes the missing-source CLI with an absent synthetic path, then exercises later missing-report and missing-metadata cases with the earlier engine already reported. A zero-exit cleanup error is also checked. Three focused tests passed.
