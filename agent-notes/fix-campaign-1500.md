@@ -9,3 +9,5 @@ The canonical Debian WSL oracle uses stock Toast at `/root/src/toaststunt/build-
 Barn `db/format/reader_value.go:70` strips both CR and LF from the string line. `db/format/writer.go:278` also rejects a real MOO string ending in CR because it uses the structural line writer. String values should round-trip both trailing CR bytes, while embedded LF must still be rejected as a record delimiter.
 
 `go test ./db/format -run '^(TestCheckpointStringPreservesTrailingCarriageReturns|TestCheckpointFormatRejectsLineBreaks)$' -count=1` confirmed that the reader returned `hello` and the writer rejected `hello\r\r` before the change. After using the existing database-string writer and removing only LF on value reads, the same test command passed. Embedded and trailing LF still fail without replacing the previous checkpoint.
+
+PR #1532's initial build failed in `TestReadValueStringsKeepTheirTextAfterLaterReads`: it explicitly expected CR trimming in one string. The assertion now expects the retained CR while still checking all previously loaded values after the buffer is reused.
