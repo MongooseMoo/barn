@@ -186,8 +186,14 @@ jobs:
           # Persistent runners already retain Go's caches on disk.
           cache: ${{ runner.environment == 'github-hosted' }}
 
+      - name: Install Aspell build and dictionary dependencies
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libaspell-dev aspell-en
+
       - name: Build barn
-        run: go build -o bin/barn ./cmd/barn/
+        run: CGO_ENABLED=1 go build -tags aspell -o bin/barn ./cmd/barn/
 
       # The conformance suite is the spec. It lives in its own repo and is a
       # read-only dependency here; CI runs barn against its tip as read when
