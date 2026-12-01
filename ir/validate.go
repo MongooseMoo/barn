@@ -196,6 +196,9 @@ func validateNodeShape(node Node) error {
 		if rests > 1 {
 			return invalid(pos, "Bindings", "at most one rest binding is allowed")
 		}
+		if len(n.Bindings) > MaxScatterBindings {
+			return invalid(pos, "Bindings", "at most 255 bindings are allowed")
+		}
 	case *RequiredBinding:
 		return name("Name", n.Name)
 	case *OptionalBinding:

@@ -333,6 +333,9 @@ type RangeTarget struct {
 func (t *RangeTarget) Position() Position { return t.Pos }
 func (t *RangeTarget) targetNode()        {}
 
+// MaxScatterBindings is the largest target count representable in a scatter instruction.
+const MaxScatterBindings = 255
+
 type DestructuringTarget struct {
 	Pos      Position
 	Bindings []Binding
