@@ -5,11 +5,68 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MongooseMoo/barn/builtins"
 )
+
+func TestTCPBinaryChunkEndsTextCRLFPairing(t *testing.T) {
+	socket, peer := net.Pipe()
+	t.Cleanup(func() {
+		_ = socket.Close()
+		_ = peer.Close()
+	})
+	deadline := time.Now().Add(3 * time.Second)
+	if err := socket.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	transport := NewTCPTransport(socket)
+	write := func(data string) <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			_, err := io.WriteString(peer, data)
+			done <- err
+		}()
+		return done
+	}
+
+	textWrite := write("first\r")
+	line, err := transport.ReadLine()
+	if writeErr := <-textWrite; writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	if err != nil || line != "first" {
+		t.Fatalf("initial text read = %q, %v; want first", line, err)
+	}
+
+	binaryWrite := write("\x01\x02")
+	chunk, err := transport.ReadChunk()
+	if writeErr := <-binaryWrite; writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	if err != nil || chunk != "~01~02" {
+		t.Fatalf("binary read = %q, %v; want ~01~02", chunk, err)
+	}
+
+	textWrite = write("\nnext\n")
+	line, err = transport.ReadLine()
+	if writeErr := <-textWrite; writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	if err != nil || line != "" {
+		t.Fatalf("first text read after binary = %q, %v; want an empty LF-terminated line", line, err)
+	}
+	line, err = transport.ReadLine()
+	if err != nil || line != "next" {
+		t.Fatalf("next text read = %q, %v; want next", line, err)
+	}
+}
 
 func TestTCPReadChunkPreservesPendingText(t *testing.T) {
 	for _, test := range []struct {
