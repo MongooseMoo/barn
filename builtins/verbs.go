@@ -628,13 +628,11 @@ func builtinSetVerbCode(ctx *Execution, args []types.Value) types.Result {
 
 	// Compile the code. Toast verb_code() returns source without semicolons for
 	// many DB-loaded verbs; accept that form when restoring saved verb code.
-	compileLines := lines
 	registry := ctx.Registry
-	_, diagnostics := registry.Compiler().CompileMOO(compileLines)
+	compileSource, program, diagnostics := registry.Compiler().ParseValidatedMOO(lines)
 	if len(diagnostics) > 0 {
 		if normalized := normalizeVerbSourceLines(lines); normalized != nil {
-			compileLines = normalized
-			_, diagnostics = registry.Compiler().CompileMOO(compileLines)
+			compileSource, program, diagnostics = registry.Compiler().ParseValidatedMOO(normalized)
 		}
 	}
 	if len(diagnostics) > 0 {
@@ -646,13 +644,9 @@ func builtinSetVerbCode(ctx *Execution, args []types.Value) types.Result {
 		return types.Ok(types.NewList(errVals))
 	}
 
-	storedLines := lines
-	compileSource := strings.Join(compileLines, "\n")
-	if program, err := parser.NewParser(compileSource).ParseProgram(); err == nil {
-		storedLines, _ = parser.FormatMOOWith(program, parser.FormatOptions{ElseIfArms: parser.ElseIfArms(compileSource, program)})
-		for index := range storedLines {
-			storedLines[index] = strings.TrimLeft(storedLines[index], " \t")
-		}
+	storedLines, _ := parser.FormatMOOWith(program, parser.FormatOptions{ElseIfArms: parser.ElseIfArms(compileSource, program)})
+	for index := range storedLines {
+		storedLines[index] = strings.TrimLeft(storedLines[index], " \t")
 	}
 
 	switch args[1].Type() {
