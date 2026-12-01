@@ -121,17 +121,19 @@ func (tx *StoreTxn) SetVerbCodeByIndex(objID types.ObjID, index int, lines []str
 	if tx.direct {
 		return tx.store.writeNow(func(w *StoreTxn) types.ErrorCode { return w.SetVerbCodeByIndex(objID, index, lines) })
 	}
-	// stageVerbCode changes the verb in a txn-private copy of the object, never in
-	// a shared image.
-	obj := tx.mutableFacets(objID, facetVerbs)
+	obj := tx.object(objID)
 	if !validLiveObject(obj) {
 		return types.E_INVIND
 	}
-	if index < 0 || index >= len(obj.verbList) {
+	if index < 0 {
 		return types.E_RANGE
 	}
 	tx.markVerbScan(objID, obj)
+	if index >= len(obj.verbList) {
+		return types.E_RANGE
+	}
 	tx.markVerbRead(objID, obj.verbList[index])
+	obj = tx.mutableFacetsOf(objID, obj, facetVerbs)
 	tx.stageVerbCode(objID, obj, index, lines)
 	return types.E_NONE
 }
@@ -366,10 +368,13 @@ func (tx *StoreTxn) ResolveVerbByIndex(objID types.ObjID, index int) (ResolvedVe
 	if !validLiveObject(obj) {
 		return ResolvedVerb{}, types.E_INVIND
 	}
-	if index < 0 || index >= len(obj.verbList) {
+	if index < 0 {
 		return ResolvedVerb{}, types.E_RANGE
 	}
 	tx.markVerbScan(objID, obj)
+	if index >= len(obj.verbList) {
+		return ResolvedVerb{}, types.E_RANGE
+	}
 	verb := obj.verbList[index]
 	tx.markVerbRead(objID, verb)
 	return ResolvedVerb{store: tx.store, objID: objID, index: index, listVersion: obj.verbVersion}, types.E_NONE
