@@ -147,7 +147,14 @@ func (d *elleDefinitions) run(t *testing.T, rt *Runtime, id *int64) {
 		if scenario.memo {
 			observer = read + `elle_definition(1);` + appendProperty + `elle_definition(3);`
 		}
-		writer := `elle_definition(0);` + `v=#0.elle_definition_ledger; elle_observe("r","definition-ledger",v);` + read + replace.Replace(scenario.write) + fmt.Sprintf(`elle_observe("append","%s",%d); elle_definition(2);`, row, token)
+		readLedger := `v=#0.elle_definition_ledger; elle_observe("r","definition-ledger",v);`
+		writer := `elle_definition(0);` + readLedger + read + replace.Replace(scenario.write)
+		if scenario.memo {
+			// A coarse shape mutation can publish the earlier observations at
+			// renewal. Record the dependency with the mutation's append as well.
+			writer += readLedger
+		}
+		writer += fmt.Sprintf(`elle_observe("append","%s",%d); elle_definition(2);`, row, token)
 		elleDrain(t, rt, []*Task{elleTask(t, rt, *id, observer), elleTask(t, rt, *id+1, writer)})
 		*id += 2
 		elleDrain(t, rt, []*Task{elleTask(t, rt, *id, read+fmt.Sprintf(`if (!equal(v,{%d})) raise(E_INVARG); endif`, token))})

@@ -24,4 +24,6 @@ The actual task builtin and GC host callback used harmless in-process effects to
 
 ## Next step
 
-Publish the checked patch. Capture exact-head pinned Elle, Jepsen and hosted checks before native integration.
+[PR #1622](https://github.com/MongooseMoo/barn/pull/1622) is published at the checked head. Follow hosted CI run 46681063810, pinned Elle run 46681063686, and Jepsen run 46681064172 before native integration.
+
+Elle faults-2 job 142763207223 recorded `fault-verb-memo/list-append: true (expected false)`. The failed run's original manifest, logs and histories are retained in `G:/barn-sol-campaign/evidence/issue-1416/elle-1622` (artifact 15503944822). Its shadow and reparent observer commits kept stale reads with the fault injected. The writer ledger read and dispatch append were split across separate history transactions at the coarse mutation boundary, as shown by the shadow records at indices 262 and 264 and the stale observer at 265. The memo controls now observe the ledger again after the coarse mutation to place the dependency with its dispatch append. The healthy verdict and every fault expectation are unchanged. Verify both groups in the next pinned run.
