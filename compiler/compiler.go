@@ -130,7 +130,7 @@ func (c *Compiler) CompileMOOWithKey(sourceLines []string, key sourcekey.Key) (*
 		if len(diagnostics) != 0 {
 			return nil, diagnostics
 		}
-		return c.compileParsedMOO(sourceLines, source, program)
+		return c.compileParsedMOO(sourceLines, source, program, loweringOptions{})
 	})
 }
 
@@ -143,7 +143,7 @@ func (c *Compiler) ParseValidatedMOO(sourceLines []string) (string, *ir.Program,
 		return "", nil, diagnostics
 	}
 	_, diagnostics = c.compileWithKey(sourcekey.Of(sourceLines), func() (*bytecode.Program, []Diagnostic) {
-		return c.compileParsedMOO(sourceLines, source, program)
+		return c.compileParsedMOO(sourceLines, source, program, loweringOptions{})
 	})
 	if len(diagnostics) != 0 {
 		return "", nil, diagnostics
@@ -182,9 +182,9 @@ func (c *Compiler) parseMOO(source string) (*ir.Program, []Diagnostic) {
 	return program, nil
 }
 
-func (c *Compiler) compileParsedMOO(sourceLines []string, source string, program *ir.Program) (*bytecode.Program, []Diagnostic) {
+func (c *Compiler) compileParsedMOO(sourceLines []string, source string, program *ir.Program, opts loweringOptions) (*bytecode.Program, []Diagnostic) {
 	elseIfArms := parser.ElseIfArms(source, program)
-	lower, compiled, err := lowerProgram(c.builtinIDs, numberStatements(program, elseIfArms), program, false)
+	lower, compiled, err := lowerProgram(c.builtinIDs, numberStatements(program, elseIfArms), program, opts)
 	if err == nil {
 		compiled.ForkSources, err = forkSources(elseIfArms, lower.forks)
 	}

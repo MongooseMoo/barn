@@ -31,6 +31,7 @@ type lowerer struct {
 	loops                 []loopContext        // Loop context stack for break/continue
 	handlerDepth          int                  // Active handlers in the current activation
 	tempCount             int                  // Counter for unique temporary variable names
+	legacyLoopResults     bool                 // Rebuild only: keep old persisted loop code and slots.
 	wideLocals            bool                 // Local operands are uint16 behind OP_WIDE_LOCALS (see lowerProgram)
 	propertyAssignDepth   int                  // Active property-assignment nesting depth for reusable temp slots
 	scatterDepth          int                  // Active scatter-assignment nesting depth for reusable temp slots
@@ -55,10 +56,15 @@ type lowerer struct {
 // local operands (OP_WIDE_LOCALS): MOO puts no limit on a verb's variables.
 // Programs that fit keep their bytes. importing makes each lowering observed
 // by a new import layout.
-func lowerProgram(registry map[string]int, lines *statementLines, program *ir.Program, importing bool) (*lowerer, *bytecode.Program, error) {
-	lower, compiled, err := lowerOnce(registry, lines, program, importing, false)
+type loweringOptions struct {
+	importing         bool
+	legacyLoopResults bool
+}
+
+func lowerProgram(registry map[string]int, lines *statementLines, program *ir.Program, opts loweringOptions) (*lowerer, *bytecode.Program, error) {
+	lower, compiled, err := lowerOnce(registry, lines, program, opts, false)
 	if errors.Is(err, errTooManyLocals) || errors.Is(err, errTooManyTemporaries) {
-		lower, compiled, err = lowerOnce(registry, lines, program, importing, true)
+		lower, compiled, err = lowerOnce(registry, lines, program, opts, true)
 		if errors.Is(err, errTooManyLocals) || errors.Is(err, errTooManyTemporaries) {
 			err = fmt.Errorf("too many local variables (max %d including compiler temporaries)", bytecode.MaxWideLocals)
 		}
@@ -66,11 +72,12 @@ func lowerProgram(registry map[string]int, lines *statementLines, program *ir.Pr
 	return lower, compiled, err
 }
 
-func lowerOnce(registry map[string]int, lines *statementLines, program *ir.Program, importing, wideLocals bool) (*lowerer, *bytecode.Program, error) {
+func lowerOnce(registry map[string]int, lines *statementLines, program *ir.Program, opts loweringOptions, wideLocals bool) (*lowerer, *bytecode.Program, error) {
 	lower := newLowerer(registry)
 	lower.lines = lines
 	lower.wideLocals = wideLocals
-	if importing {
+	lower.legacyLoopResults = opts.legacyLoopResults
+	if opts.importing {
 		lower.importLayout = newBarnImportLayout()
 	}
 	compiled, err := lower.compileProgram(program)
