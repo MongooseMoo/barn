@@ -20,8 +20,8 @@ Store.Get selects its read shard by identity and retains the exact mutex pointer
 
 ## Surprises
 
-The first implementation that routed through two keyed wrapper calls regressed the shared-ID control. Selecting the mutex pointer once removed that regression. The fixed shared-ID control had no significant throughput change at four or sixteen workers.
+The first implementation that routed through two keyed wrapper calls regressed the shared-ID control. Selecting the mutex pointer once removed that regression. The direct-pointer shared-ID control had no significant throughput change at four or sixteen workers. The follow-up puts that same selection in the shared lock helper, preserving one selection per Get without duplicating the shard mask.
 
 ## Next step
 
-Publish the scoped repair and archive the verified hosted isolation run.
+The shared-selector follow-up passed 20 race repetitions. The exact code measured 15.08 and 6.388 ns/op on distinct identities with four and sixteen workers. The same-ID control measured 22.29 and 26.41 ns/op respectively. Verify the published follow-up and archive the hosted isolation run.
