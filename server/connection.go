@@ -156,19 +156,37 @@ func (c *Connection) Flush() error {
 
 // flushLocked requires outputMu.
 func (c *Connection) flushLocked() error {
-	for i, msg := range c.outputBuffer {
-		var started time.Time
-		if msg.CommandDiagnostic != nil {
-			started = time.Now()
+	tcp, _ := c.transport.(*TCPTransport)
+	for i := 0; i < len(c.outputBuffer); {
+		msg := c.outputBuffer[i]
+		var batchSize int
+		if tcp != nil {
+			batchSize = tcp.outputBatchSize(c.outputBuffer[i:])
 		}
-		err := c.transport.WriteOutput(msg.Message, !msg.NoNewline)
-		msg.CommandDiagnostic.Output(c.ID, started, err)
+		var delivered int
+		var err error
+		if batchSize > 1 {
+			delivered, err = tcp.writeOutputBatch(c.outputBuffer[i : i+batchSize])
+		} else {
+			var started time.Time
+			if msg.CommandDiagnostic != nil {
+				started = time.Now()
+			}
+			err = c.transport.WriteOutput(msg.Message, !msg.NoNewline)
+			msg.CommandDiagnostic.Output(c.ID, started, err)
+			if err == nil {
+				delivered = 1
+			}
+		}
+		for _, note := range c.outputBuffer[i : i+delivered] {
+			c.outputBytes -= note.ByteLength()
+		}
+		clear(c.outputBuffer[i : i+delivered])
+		i += delivered
 		if err != nil {
 			c.outputBuffer = c.outputBuffer[i:]
 			return err
 		}
-		c.outputBytes -= msg.ByteLength()
-		c.outputBuffer[i] = task.PendingNotification{}
 	}
 	c.outputBuffer = c.outputBuffer[:0]
 	return nil
