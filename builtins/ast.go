@@ -580,6 +580,13 @@ func astRaise(message string, value types.Value) types.Result {
 	}
 }
 
+func checkedASTResult(ctx *Execution, result types.Result) types.Result {
+	if ctx.Session != nil && !result.IsError() && ctx.checkOutputValueLimits(result.Val) != types.E_NONE {
+		return ctx.spaceResult()
+	}
+	return result
+}
+
 // builtinParseAST: parse_ast(LIST code) -> LIST. E_TYPE unless every line is a
 // string; code that does not compile raises E_INVARG with the first compiler
 // error as the message and all of them, as set_verb_code() returns them, as
@@ -602,7 +609,7 @@ func builtinParseAST(ctx *Execution, args []types.Value) types.Result {
 		}
 		return astRaise(diagnostics[0].Error(), types.NewList(errors))
 	}
-	return astFromProgram(source, program)
+	return checkedASTResult(ctx, astFromProgram(source, program))
 }
 
 // ---- tree to program ----------------------------------------------------
@@ -1513,7 +1520,7 @@ func builtinUnparseAST(ctx *Execution, args []types.Value) types.Result {
 	for i, line := range lines {
 		code[i] = types.NewStr(line)
 	}
-	return types.Ok(types.NewList(code))
+	return checkedASTResult(ctx, types.Ok(types.NewList(code)))
 }
 
 // builtinVerbAST: verb_ast(object, verb-desc) -> LIST, the tree of the verb's
@@ -1523,7 +1530,7 @@ func builtinVerbAST(ctx *Execution, args []types.Value) types.Result {
 	if errCode != types.E_NONE {
 		return types.Err(errCode)
 	}
-	return sourceAST(verb.Code)
+	return checkedASTResult(ctx, sourceAST(verb.Code))
 }
 
 func astDescriptors() []Descriptor {

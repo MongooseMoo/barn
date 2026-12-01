@@ -562,14 +562,22 @@ func builtinStrtr(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	s, from, to := args[0].Str(), args[1].Str(), args[2].Str()
+	limit := ctx.Session.maxStringConcatFor(ctx.Context)
 
 	// Empty from string - return unchanged
 	if from == "" {
+		if limit > 0 && len(s) > limit {
+			return ctx.spaceResult()
+		}
 		return types.Ok(args[0])
 	}
 
 	if args[0].StrIsSingleByte() && args[1].StrIsSingleByte() && args[2].StrIsSingleByte() {
-		return types.Ok(types.NewStr(strtrSingleByte(s, from, to, caseSensitive)))
+		result := strtrSingleByte(s, from, to, caseSensitive)
+		if limit > 0 && len(result) > limit {
+			return ctx.spaceResult()
+		}
+		return types.Ok(types.NewStr(result))
 	}
 
 	// fromKeys[k] identifies from's character k up to the equality strtr uses.
@@ -582,7 +590,18 @@ func builtinStrtr(ctx *Execution, args []types.Value) types.Result {
 	toChars := types.SplitChars(to)
 
 	var result strings.Builder
-	result.Grow(len(s))
+	if limit > 0 {
+		result.Grow(min(len(s), limit))
+	} else {
+		result.Grow(len(s))
+	}
+	appendPart := func(part string) bool {
+		if limit > 0 && len(part) > limit-result.Len() {
+			return false
+		}
+		result.WriteString(part)
+		return true
+	}
 	// s[last:p] is untranslated text not yet copied to result.
 	last := 0
 	for p := 0; p < len(s); {
@@ -598,20 +617,31 @@ func builtinStrtr(ctx *Execution, args []types.Value) types.Result {
 			p += size
 			continue
 		}
-		result.WriteString(s[last:p])
+		if !appendPart(s[last:p]) {
+			return ctx.spaceResult()
+		}
 		// If matchIdx >= len(toChars), the character is deleted
 		if matchIdx < len(toChars) {
 			replacement := toChars[matchIdx]
-			if caseSensitive || r < 0 {
-				result.WriteString(replacement)
-			} else {
-				writeCharWithCase(&result, r, replacement)
+			adjusted := rune(-1)
+			if !caseSensitive && r >= 0 {
+				adjusted = strtrCharWithCase(r, replacement)
+			}
+			if adjusted >= 0 {
+				if limit > 0 && utf8.RuneLen(adjusted) > limit-result.Len() {
+					return ctx.spaceResult()
+				}
+				result.WriteRune(adjusted)
+			} else if !appendPart(replacement) {
+				return ctx.spaceResult()
 			}
 		}
 		p += size
 		last = p
 	}
-	result.WriteString(s[last:])
+	if !appendPart(s[last:]) {
+		return ctx.spaceResult()
+	}
 
 	return types.Ok(types.NewStr(result.String()))
 }
@@ -637,20 +667,19 @@ func strtrCharKey(s string, p int, fold bool) (key, r rune, size int) {
 	return r, r, size
 }
 
-// writeCharWithCase writes replacement to b with the case of the valid code
-// point original when replacement is itself a valid code point (strtr's
-// case-insensitive mode preserves the source case).
-func writeCharWithCase(b *strings.Builder, original rune, replacement string) {
+// strtrCharWithCase adjusts a valid replacement to the original case. A
+// negative result means the caller must keep the original replacement bytes.
+func strtrCharWithCase(original rune, replacement string) rune {
 	rr, rsize := utf8.DecodeRuneInString(replacement)
 	switch {
 	case rr == utf8.RuneError && rsize <= 1:
-		b.WriteString(replacement)
+		return -1
 	case unicode.IsUpper(original):
-		b.WriteRune(unicode.ToUpper(rr))
+		return unicode.ToUpper(rr)
 	case unicode.IsLower(original):
-		b.WriteRune(unicode.ToLower(rr))
+		return unicode.ToLower(rr)
 	default:
-		b.WriteString(replacement)
+		return -1
 	}
 }
 
