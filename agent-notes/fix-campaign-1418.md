@@ -25,4 +25,6 @@ The previous general `CloseDoneIfSettled` ignored the physical slice lease, even
 
 ## Next step
 
-Publish the branch and verify full MOO conformance, pinned Elle histories and normal integration. The authored Windows tests passed ten runs in packages task (0.991s), builtins (0.200s) and engine (0.186s).
+Publish the branch and verify full MOO conformance, pinned Elle histories and normal integration. The authored Windows tests passed ten runs in packages task (0.991s), builtins (0.200s) and engine (0.186s). The same selector with the Go race detector passed three runs (2.146s, 2.290s and 2.250s respectively). Both exact-head compatibility merges with #1567 and #1564 exited 0.
+
+Review found that the HTTP parser assigns the byte buffer to the first waiter. The new FIFO fixture failed in both explicit cleanup and read-side pruning before the follow-up (`missing key "uri"`). Each cleanup now clears buffered data only when it removes the front waiter. The same fixture then passes, and the original front-kill cases still pass. The complete focused selector passed ten runs in task (1.182s), builtins (0.258s) and engine (0.191s). PR #1602 is open.

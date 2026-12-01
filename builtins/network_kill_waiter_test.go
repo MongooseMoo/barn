@@ -38,3 +38,42 @@ func TestPruningKilledHTTPReaderDropsPendingRequest(t *testing.T) {
 		t.Fatalf("second reader URI = %q, want /fresh", got)
 	}
 }
+
+func TestKillingLaterHTTPReaderPreservesFrontRequest(t *testing.T) {
+	for _, pruneFirst := range []bool{false, true} {
+		name := "explicit cleanup"
+		if pruneFirst {
+			name = "read-side prune"
+		}
+		t.Run(name, func(t *testing.T) {
+			const player types.ObjID = 8
+			session := ctxWithConnManager(&stubConnManager{conn: &stubConn{id: 8}}).Session
+			front := task.NewState(101, player, 1000, 5)
+			if value, complete := session.prepareHTTPRead(player, int64(player), "request", front); complete {
+				t.Fatalf("front reader finished without input: %v", value)
+			}
+			if handled, _ := session.HandleHeldInput(player, int64(player), "GET /kept~0D~0A", false); !handled {
+				t.Fatal("front reader did not accept the partial request")
+			}
+			later := task.NewState(102, player, 1000, 5)
+			if value, complete := session.prepareHTTPRead(player, int64(player), "request", later); complete {
+				t.Fatalf("later reader unexpectedly finished: %v", value)
+			}
+
+			later.Kill()
+			if pruneFirst && !session.HasPendingHTTPRead(player) {
+				t.Fatal("killing the later waiter removed the live front waiter")
+			}
+			session.CancelHTTPReadTask(later.ID)
+			if handled, _ := session.HandleHeldInput(player, int64(player), "Host: local~0D~0A~0D~0A", false); !handled {
+				t.Fatal("front reader did not accept the closing headers")
+			}
+			if front.GetState() != task.TaskQueued {
+				t.Fatal("front reader did not finish its request")
+			}
+			if got := mustStringAt(t, mustMapValue(t, front.WakeValue), "uri"); got != "/kept" {
+				t.Fatalf("front reader URI = %q, want /kept", got)
+			}
+		})
+	}
+}

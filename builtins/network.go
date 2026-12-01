@@ -841,7 +841,7 @@ func pruneHTTPWaitersLocked(state *httpHeldInput) {
 		return
 	}
 	kept := state.waiters[:0]
-	for _, waiter := range state.waiters {
+	for index, waiter := range state.waiters {
 		if waiter.task == nil {
 			continue
 		}
@@ -850,8 +850,10 @@ func pruneHTTPWaitersLocked(state *httpHeldInput) {
 			kept = append(kept, waiter)
 		case taskpkg.TaskKilled:
 			// Input can observe the kill before explicit session cleanup.
-			// Discard the old request before forgetting its waiter.
-			resetHTTPReadBuffer(state)
+			// Only the front waiter owns the buffered request.
+			if index == 0 {
+				resetHTTPReadBuffer(state)
+			}
 		}
 	}
 	clear(state.waiters[len(kept):])
@@ -886,18 +888,20 @@ func (r *Session) CancelHTTPReadTask(taskID int64) {
 		if len(state.waiters) == 0 {
 			continue
 		}
-		removed := false
+		removedFront := false
 		kept := state.waiters[:0]
-		for _, waiter := range state.waiters {
+		for index, waiter := range state.waiters {
 			if waiter.task != nil && waiter.task.ID == taskID {
-				removed = true
+				if index == 0 {
+					removedFront = true
+				}
 				continue
 			}
 			kept = append(kept, waiter)
 		}
 		clear(state.waiters[len(kept):])
 		state.waiters = kept
-		if removed {
+		if removedFront {
 			resetHTTPReadBuffer(state)
 		}
 		held := false
