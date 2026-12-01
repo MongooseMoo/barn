@@ -15,7 +15,7 @@ type loopContext struct {
 	IndexName     string
 	BreakJumps    []int // Patch locations for break jumps (forward jumps past loop end)
 	ContinueJumps []int // Patch locations for continue jumps (forward jumps to increment)
-	ContinueIP    int   // Target IP for continue (0 = use ContinueJumps for forward patching)
+	ContinueIP    int   // Target IP for continue (-1 = use ContinueJumps for forward patching)
 	StartIP       int   // Loop condition start (for backward jump at end of body)
 	HandlerDepth  int   // Handlers retained by a break/continue to this loop
 }
@@ -28,7 +28,7 @@ func (c *lowerer) beginLoop(label, valueName, indexName string) {
 		IndexName:     indexName,
 		StartIP:       c.currentOffset(),
 		HandlerDepth:  c.handlerDepth,
-		ContinueIP:    0, // 0 = not set yet; will use ContinueJumps for forward patching
+		ContinueIP:    -1,
 		BreakJumps:    make([]int, 0, 4),
 		ContinueJumps: make([]int, 0, 4),
 	})
@@ -379,7 +379,7 @@ func (c *lowerer) compileContinue(n *ir.ContinueStmt) error {
 
 	// Like break, continue is Toast's EOP_EXIT / EOP_EXIT_ID.
 	c.emitTicks(1)
-	if loop.ContinueIP > 0 {
+	if loop.ContinueIP >= 0 {
 		c.emitUnwindJump(loop.HandlerDepth, loop.ContinueIP)
 	} else {
 		// ContinueIP not yet known (for loops) -- emit forward jump, patch later

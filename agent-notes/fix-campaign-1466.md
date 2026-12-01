@@ -34,6 +34,12 @@ The paired Windows amd64 single-processor VM benchmark ran 48 while loops and 48
 
 The first whole-fixture benchmark included constructing a VM and a separate session, and the unpaired runtime numbers did not isolate the effect. The paired benchmark uses the same executable and production VM acquisition for both layouts. Existing #1560 changes elseif lowering in the same file, and #1359 is an unfinished coverage implementation in overlapping compiler files. Neither implements this fix.
 
+Hosted Elle run 46631607441 completed successfully on the published head. Its healthy/faults-1/faults-2 artifacts contain 13/10/12 checker results and zero errors. Seed 395 independently recorded parallel 806, exclusive 681, exclusive gate 864, hot renewal 9, verb memo 495, suspends 481, forks 14, native exceptions 48, and read-only observations 135. The archives include raw histories, manifests and anomaly witnesses at `G:/barn-sol-campaign/evidence/issue-1466/elle-1587/`.
+
+The initial hosted unit job failed `TestExtendedOpcodeLoopEndsOnTicks` on a leading named while. Removing the loop prologue can put its condition at offset zero. `compileContinue` treated zero as unset, emitted an unpatched forward jump, and the VM attempted to read index 4294967295. Use -1 as the unresolved sentinel so an immediate zero target is emitted, consistent with the jump emitter's existing negative-target convention.
+
+The corrected opcode test and the old/new checkpoint tests passed together five repeats (`ok github.com/MongooseMoo/barn/vm 1.147s`).
+
 ## Next step
 
-Publish the independent PR, save its hosted isolation artifacts, and track exact-head checks and the queue result.
+Track exact-head checks on [PR #1587](https://github.com/MongooseMoo/barn/pull/1587), preserve its hosted isolation artifacts, and verify its queue result when runner capacity permits.
