@@ -17,6 +17,7 @@ func TestQuotedInputToCommandAndWaitingReader(t *testing.T) {
 		want       string
 	}{
 		{name: "quoted with OOB enabled", line: quoted, want: "hello quoted world"},
+		{name: "quoted OOB marker is ordinary text", line: `#$"#$#hello fixture`, want: `#$#hello fixture`},
 		{name: "quoted with OOB disabled", disableOOB: true, line: quoted, want: quoted},
 		{name: "unquoted", line: "hello regular world", want: "hello regular world"},
 	} {

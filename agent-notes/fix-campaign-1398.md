@@ -23,4 +23,4 @@ Open #1597 edits command tokenization, #1598 edits binary transport framing, and
 
 ## Next step
 
-Publish and watch hosted CI. The test uses an in-process stub transport, one actual `read()` continuation, and the listener's ordinary `do_command` hook. It does not invoke a live service.
+Watch [PR #1634](https://github.com/MongooseMoo/barn/pull/1634). The test uses an in-process stub transport, one actual `read()` continuation, and the listener's ordinary `do_command` hook. It does not invoke a live service. An inert quoted payload with a marker at the start of its ordinary text exercises the classification order in both routes. In the prior code, stripping the quote exposed that marker to the OOB prefix check before any ordinary routing occurred.
