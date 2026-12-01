@@ -166,7 +166,7 @@ func (c *Compiler) compileWithKey(key sourcekey.Key, compile func() (*bytecode.P
 }
 
 func (c *Compiler) parseMOO(source string) (*ir.Program, []Diagnostic) {
-	program, parseErrors := parser.NewParser(source).ParseProgramWithDiagnostics(func(name string, pos ir.Position) error {
+	program, parseErrors := parser.NewParser(source).ParseValidatedProgramWithDiagnostics(func(name string, pos ir.Position) error {
 		if _, ok := c.builtinIDs[canonicalIdentifier(name)]; !ok {
 			return &UnknownBuiltinError{Name: name, Position: pos}
 		}
@@ -175,7 +175,12 @@ func (c *Compiler) parseMOO(source string) (*ir.Program, []Diagnostic) {
 	if len(parseErrors) != 0 {
 		diagnostics := make([]Diagnostic, len(parseErrors))
 		for i, err := range parseErrors {
-			diagnostics[i] = syntaxDiagnostic(err)
+			var validation *ir.ValidationError
+			if errors.As(err.Detail, &validation) {
+				diagnostics[i] = compileDiagnostic(validation)
+			} else {
+				diagnostics[i] = syntaxDiagnostic(err)
+			}
 		}
 		return nil, diagnostics
 	}

@@ -5,6 +5,22 @@ import (
 	"testing"
 )
 
+func TestValidationTraversesContainerChildrenInFieldOrder(t *testing.T) {
+	bad := func(line int) Expr { return &IdentifierExpr{Pos: Position{Line: line}} }
+	for _, node := range []Node{
+		&MapExpr{Pairs: []MapPair{{Key: bad(1), Value: bad(2)}, {Key: bad(3), Value: bad(4)}}},
+		&TryStmt{Handlers: []ExceptionHandler{
+			{Codes: []Expr{bad(1)}, Body: []Stmt{&ReturnStmt{Value: bad(2)}}},
+			{Codes: []Expr{bad(3)}},
+		}, Finalizer: &Finalizer{Body: []Stmt{&ReturnStmt{Value: bad(4)}}}},
+	} {
+		var diagnostic *ValidationError
+		if err := ValidateNode(node); !errors.As(err, &diagnostic) || diagnostic.Field != "Name" || diagnostic.Position.Line != 1 {
+			t.Fatalf("%T validation returned %v at %+v, want first invalid name on line 1", node, err, diagnostic)
+		}
+	}
+}
+
 func TestValidateEverySemanticFamily(t *testing.T) {
 	lit := &LiteralExpr{Kind: LiteralInt}
 	variable := &VariableTarget{Name: "a"}

@@ -50,7 +50,7 @@ type lowerer struct {
 	bound map[string]bool
 }
 
-// lowerProgram lowers program with a new lowerer. A program whose locals do
+// lowerProgram lowers validated IR with a new lowerer. A program whose locals do
 // not fit the 256 slots one operand byte names is lowered again with uint16
 // local operands (OP_WIDE_LOCALS): MOO puts no limit on a verb's variables.
 // Programs that fit keep their bytes. importing makes each lowering observed
@@ -73,7 +73,7 @@ func lowerOnce(registry map[string]int, lines *statementLines, program *ir.Progr
 	if importing {
 		lower.importLayout = newBarnImportLayout()
 	}
-	compiled, err := lower.compileProgram(program)
+	compiled, err := lower.compileValidatedProgram(program)
 	return lower, compiled, err
 }
 
@@ -122,6 +122,10 @@ func (c *lowerer) compileProgram(program *ir.Program) (*bytecode.Program, error)
 	if err := ir.Validate(program); err != nil {
 		return nil, err
 	}
+	return c.compileValidatedProgram(program)
+}
+
+func (c *lowerer) compileValidatedProgram(program *ir.Program) (*bytecode.Program, error) {
 	stmts := program.Statements
 
 	if len(stmts) > 0 {

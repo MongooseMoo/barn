@@ -55,6 +55,16 @@ func (p *Parser) ParseStoredProgram(unknown func(string, ir.Position) bool) (*ir
 // admission, called at the closing token of a complete builtin call; the
 // parser neither owns registry IDs nor implements builtin behavior.
 func (p *Parser) ParseProgramWithDiagnostics(checkBuiltin func(string, ir.Position) error) (*ir.Program, []*ParseError) {
+	return p.parseProgramWithDiagnostics(checkBuiltin, ir.ValidateNesting)
+}
+
+// ParseValidatedProgramWithDiagnostics checks the complete IR before the
+// compiler's recursive source analysis and lowering.
+func (p *Parser) ParseValidatedProgramWithDiagnostics(checkBuiltin func(string, ir.Position) error) (*ir.Program, []*ParseError) {
+	return p.parseProgramWithDiagnostics(checkBuiltin, ir.Validate)
+}
+
+func (p *Parser) parseProgramWithDiagnostics(checkBuiltin func(string, ir.Position) error, validate func(*ir.Program) error) (*ir.Program, []*ParseError) {
 	p.collecting = true
 	p.checkBuiltin = checkBuiltin
 	defer func() { p.collecting = false; p.checkBuiltin = nil }()
@@ -87,7 +97,7 @@ func (p *Parser) ParseProgramWithDiagnostics(checkBuiltin func(string, ir.Positi
 		return nil, p.orderedDiagnostics()
 	}
 	program := &ir.Program{Statements: statements}
-	if err := ir.ValidateNesting(program); err != nil {
+	if err := validate(program); err != nil {
 		return nil, []*ParseError{{Position: p.current.Position, Msg: "syntax error", Detail: err}}
 	}
 	return program, nil
