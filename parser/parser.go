@@ -21,6 +21,11 @@ type Parser struct {
 	lowerBuiltin func(string, ir.Position) bool
 	sourceLoops  []sourceLoop
 	indexDepth   int
+
+	// A speculative scan classifies brace starts before this source offset.
+	// The map holds only the starts that require the optional-scatter rule.
+	scannedBracesEnd int
+	optionalScatters map[int]struct{}
 	// operandGroup marks the next ParseExpression frame as a unary or binary
 	// operand, whose parenthesized group shares that frame's depth.
 	operandGroup bool
@@ -130,7 +135,7 @@ func (p *Parser) ParseExpression(prec int) (ir.Expr, error) {
 		// list literal. Toast's '{' scatter '}' '=' expr production (which needs
 		// a '?' item) is an operand at any precedence; any other scatter is a
 		// list lowered by '=', so it applies only where '=' may follow.
-		if scatter, optional := p.scatterAhead(); scatter && optional {
+		if p.optionalScatterAhead() {
 			left, err = p.parseScatterAssign(PREC_ASSIGNMENT)
 			if err != nil {
 				return nil, err
