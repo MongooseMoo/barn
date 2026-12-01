@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -22,6 +23,10 @@ func TestThreadedContinuationRetriesOnlyUnpublishedSlice(t *testing.T) {
 	var requests atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requests.Add(1); fmt.Fprint(w, "once") }))
 	defer server.Close()
+	options, err := config.Parse(strings.NewReader("OUTBOUND_ALLOWLIST = "+server.Listener.Addr().String()), "continuation test")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct{ name, setup, operation, want string }{
 		{"sort", "", `sort({3, 1, 2})`, "{1, 2, 3}"},
 		{"all_members", "", `all_members(1, {1, 2, 1})`, "{1, 3}"},
@@ -48,7 +53,7 @@ func TestThreadedContinuationRetriesOnlyUnpublishedSlice(t *testing.T) {
 				}
 				return types.Ok(types.NewInt(0))
 			})
-			s := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{OutboundNetwork: true}, 1,
+			s := newTestRuntimeWithWorkersAndBuiltins(t, store, options, 1,
 				testBuiltinSlot("entry", 0, 0, nil, &entry), testBuiltinSlot("conflict", 0, 0, nil, &conflict))
 			defer s.Stop()
 			if tc.name == "read" {

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/MongooseMoo/barn/config"
 	dbformat "github.com/MongooseMoo/barn/db/format"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/task"
@@ -37,9 +38,14 @@ func TestCurlEncodesRawBytesAndEnforcesEncodedQuota(t *testing.T) {
 		}
 	}))
 	defer server.Close()
+	options, err := config.Parse(strings.NewReader("OUTBOUND_ALLOWLIST = "+server.Listener.Addr().String()), "curl test")
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	newInlineCtx := func(limit int) *Execution {
 		ctx, _ := threadedCtx()
+		ctx.RuntimeOptions = options
 		ctx.ThreadMode = false
 		ctx.BeforeIrreversibleEffect = nil
 		if limit > 0 {
