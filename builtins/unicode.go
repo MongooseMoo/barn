@@ -243,8 +243,8 @@ func builtinEncodeChars(ctx *Execution, args []types.Value) types.Result {
 	}
 	result := EncodeRawToBinary([]byte(encoded))
 	ctx.Session.UpdateContextLimits(ctx.Context)
-	if err := ctx.CheckStringLimit(len(result)); err != types.E_NONE {
-		return types.Err(err)
+	if ctx.CheckStringLimit(len(result)) != types.E_NONE {
+		return ctx.spaceResult()
 	}
 	return types.Ok(types.NewStr(result))
 }
@@ -302,8 +302,8 @@ func builtinDecodeChars(ctx *Execution, args []types.Value) types.Result {
 		}
 	}
 	result := types.NewList(elements)
-	if err := ctx.Session.CheckListLimitForTask(ctx.Context, result); err != types.E_NONE {
-		return types.Err(err)
+	if ctx.Session.CheckListLimitForTask(ctx.Context, result) != types.E_NONE {
+		return ctx.spaceResult()
 	}
 	return types.Ok(result)
 }
@@ -327,8 +327,8 @@ func builtinGraphemes(ctx *Execution, args []types.Value) types.Result {
 		elements = append(elements, types.NewStr(cluster))
 	}
 	result := types.NewList(elements)
-	if err := ctx.Session.CheckListLimitForTask(ctx.Context, result); err != types.E_NONE {
-		return types.Err(err)
+	if ctx.Session.CheckListLimitForTask(ctx.Context, result) != types.E_NONE {
+		return ctx.spaceResult()
 	}
 	return types.Ok(result)
 }
