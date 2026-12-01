@@ -284,14 +284,7 @@ func (database *Database) readVMFrame(r *bufio.Reader) (task.VMFrameSnapshot, ty
 			frame.Locals[i] = types.Unbound
 		}
 	}
-	for i, name := range envNames {
-		for localIndex, declared := range frame.Program.VarNames {
-			if declared == name && localIndex < len(frame.Locals) {
-				frame.Locals[localIndex] = envValues[i]
-				break
-			}
-		}
-	}
+	restoreFrameLocals(frame.Locals, frame.Program.VarNames, envNames, envValues)
 
 	// Toast writes an unassigned local as TYPE_NONE (read as Unbound) and
 	// lists only assigned ones (execute.cc make_rt_var_map); ToMap skips
@@ -318,6 +311,34 @@ func (database *Database) readVMFrame(r *bufio.Reader) (task.VMFrameSnapshot, ty
 		BuiltinPC:        frame.BuiltinPC,
 	}
 	return frame, activation, nil
+}
+
+func restoreFrameLocals(locals []types.Value, declarations, names []string, values []types.Value) {
+	declarations = declarations[:min(len(declarations), len(locals))]
+	// Avoid creating a map for short environments. A wide frame uses a
+	// first-slot index to preserve duplicate handling and legacy slot order.
+	if min(len(names), len(declarations)) <= 16 {
+		for i, name := range names {
+			for slot, declared := range declarations {
+				if declared == name {
+					locals[slot] = values[i]
+					break
+				}
+			}
+		}
+		return
+	}
+	slots := make(map[string]int, len(declarations))
+	for slot, name := range declarations {
+		if _, seen := slots[name]; !seen {
+			slots[name] = slot
+		}
+	}
+	for i, name := range names {
+		if slot, ok := slots[name]; ok {
+			locals[slot] = values[i]
+		}
+	}
 }
 
 func (database *Database) readOrderedRtEnv(r *bufio.Reader) ([]string, []types.Value, error) {
