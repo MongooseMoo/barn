@@ -223,7 +223,7 @@ jobs:
 
       # Shard 3 is the shortest of the path-balanced shards. Shard 4 runs
       # only the quota suite so its server options cannot leak to other tests.
-      - name: Repeat issue 423 under CPU load
+      - name: Run issues 423 and 1121 under CPU load
         if: matrix.shard == 3
         timeout-minutes: 10
         run: |
@@ -250,6 +250,24 @@ jobs:
               --admission-evidence-context="issue-423:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${GITHUB_SHA}:$run" \
               --junitxml="${{ github.workspace }}/issue-423-$run-results.xml" -q
           done
+          kill -0 "$load1" "$load2"
+          {
+            echo "Available CPUs: $(nproc)"
+            echo "Before managed #1121 session:"
+            cat /proc/loadavg
+          } | tee issue-1121-load.txt
+          status=0
+          bash scripts/run-packaged-conformance.sh "issue-1121:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${GITHUB_SHA}" \
+            _tests/audit/task_scheduling_toast_oracle.yaml \
+            -k "capability_admission or audit_suspended_vm_preserves_frames_locals_continuations_and_resume_value or audit_waif_values_in_suspended_vm_survive_restart" \
+            --admission-evidence-output="${{ github.workspace }}/issue-1121-admission.json" \
+            --junitxml="${{ github.workspace }}/issue-1121-results.xml" || status=$?
+          kill -0 "$load1" "$load2"
+          {
+            echo "After managed #1121 session:"
+            cat /proc/loadavg
+          } | tee -a issue-1121-load.txt
+          exit "$status"
 
       - name: Run local conformance regressions
         if: matrix.shard == 3
@@ -292,6 +310,9 @@ jobs:
             notifications-admission.json
             issue-423-*-results.xml
             issue-423-*-admission.json
+            issue-1121-results.xml
+            issue-1121-admission.json
+            issue-1121-load.txt
             conformance-logs/
             notifications-logs/
           if-no-files-found: warn
