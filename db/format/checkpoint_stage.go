@@ -54,7 +54,7 @@ func BeginPanicCheckpoint(path string) (*Checkpoint, error) {
 }
 
 func beginCheckpoint(outPath, tempPath string) (*Checkpoint, error) {
-	release, err := lockCheckpointPath(outPath)
+	release, err := lockCheckpointWriter(outPath)
 	if err != nil {
 		return nil, err
 	}
