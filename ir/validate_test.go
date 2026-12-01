@@ -2,8 +2,23 @@ package ir
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 )
+
+func TestElseIfSharesNestingDepthWithFirstArm(t *testing.T) {
+	condition := &LiteralExpr{Kind: LiteralInt}
+	arm := &IfStmt{Condition: condition}
+	statement := &IfStmt{Condition: condition, ElseIf: []*IfStmt{arm}}
+	if err := validateGraph(reflect.ValueOf(statement), MaxNestingDepth-2, true); err != nil {
+		t.Fatalf("sibling branch: %v", err)
+	}
+	statement.ElseIf = nil
+	statement.Else = []Stmt{arm}
+	if err := validateGraph(reflect.ValueOf(statement), MaxNestingDepth-2, true); !errors.Is(err, ErrMaxNestingDepth) {
+		t.Fatalf("nested branch = %v, want ErrMaxNestingDepth", err)
+	}
+}
 
 func TestValidateEverySemanticFamily(t *testing.T) {
 	lit := &LiteralExpr{Kind: LiteralInt}
