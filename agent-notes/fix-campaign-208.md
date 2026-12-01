@@ -27,3 +27,7 @@ The two-instance regression loaded separate runtimes from a disposable database,
 The endpoint gathers the owning server's gauges and snapshots the existing process expvar variables into an ordinary expvar.Map. The two-server regression checks both endpoints before and after stopping the first runtime, and confirms the per-instance gauges have no process-level registration. The existing load-race regression now covers /debug/vars. Both passed ten race repetitions (`ok github.com/MongooseMoo/barn/internal/app 2.722s`).
 
 Open #1558 proposes a latest-server weak global fallback and independently serializes generic registration; a latest-server fallback would still give both concurrent listeners the same values. Open #1569 optimizes the same live-connection gauge. A combined landing should retain the scoped HTTP ownership, preserve #1558's generic registration work if it lands, and make the moved connection getter call #1569's ConnectionCount. No repository consumer uses expvar.Get for the moved server-level names; existing HTTP consumers keep their keys and types. Process-global counters and the broader Prometheus feature remain outside this fix.
+
+## Integration follow-up
+
+Keep process-global gauge registration and let #1558 own its weak replacement semantics. A shared server gauge definition table supplies process registration and listener serialization. Hide known server-owned names from an unloaded listener even when another loaded server has published them.

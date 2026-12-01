@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"testing"
 
@@ -33,22 +34,31 @@ func TestDebugLiveGaugesBelongToTheirServer(t *testing.T) {
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
-	newServer := func() (*server.Server, func()) {
+	newServer := func() *server.Server {
 		srv, err := server.NewServerWithOptions(path, []listener.Spec{{Port: 1}}, 0, config.DefaultOptions())
 		if err != nil {
 			t.Fatal(err)
 		}
+		return srv
+	}
+	load := func(srv *server.Server) func() {
 		if err := srv.LoadDatabase(); err != nil {
 			t.Fatal(err)
 		}
 		stop := sync.OnceFunc(srv.Runtime().Stop)
 		t.Cleanup(stop)
-		return srv, stop
+		return stop
 	}
-	first, stopFirst := newServer()
-	second, _ := newServer()
-	second.Store().NoteCommitRetry()
-	scrape := func(srv *server.Server, want float64) {
+	first, second := newServer(), newServer()
+	stopFirst := load(first)
+	global := expvar.Get("barn.commit_retries")
+	if global == nil {
+		t.Fatal("existing process gauge is missing")
+	}
+	if _, err := strconv.ParseInt(global.String(), 10, 64); err != nil {
+		t.Fatalf("existing process gauge is not an integer: %v", err)
+	}
+	scrape := func(srv *server.Server, want any) {
 		recorder := httptest.NewRecorder()
 		debugMux(srv.Store, srv.DiagnosticGauges).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/debug/vars", nil))
 		var values map[string]any
@@ -63,12 +73,12 @@ func TestDebugLiveGaugesBelongToTheirServer(t *testing.T) {
 				values["barn.commit_retries"], want, values["memstats"] != nil)
 		}
 	}
-	scrape(first, 0)
-	scrape(second, 1)
+	scrape(second, nil)
+	load(second)
+	second.Store().NoteCommitRetry()
+	scrape(first, float64(0))
+	scrape(second, float64(1))
 	stopFirst()
 	second.Store().NoteCommitRetry()
-	scrape(second, 2)
-	if expvar.Get("barn.commit_retries") != nil {
-		t.Error("the process expvar map retains a server-owned gauge")
-	}
+	scrape(second, float64(2))
 }

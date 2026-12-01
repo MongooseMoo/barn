@@ -1,32 +1,45 @@
 package server
 
-// DiagnosticGauges returns the live gauges owned by this server. Before
-// loading there is no runtime from which to read them.
-func (s *Server) DiagnosticGauges() map[string]int64 {
-	runtime := s.Runtime()
-	if runtime == nil {
-		return nil
+import "github.com/MongooseMoo/barn/metrics"
+
+var diagnosticGauges = map[string]func(*Server) int64{
+	"barn.tasks_live":               func(s *Server) int64 { return s.Runtime().LiveTaskCount() },
+	"barn.admission_active":         func(s *Server) int64 { return int64(s.Runtime().AdmissionStats().Active) },
+	"barn.admission_queued":         func(s *Server) int64 { return int64(s.Runtime().AdmissionStats().Queued) },
+	"barn.admission_service_ns":     func(s *Server) int64 { return int64(s.Runtime().AdmissionStats().Service) },
+	"barn.admission_gate_wait_ns":   func(s *Server) int64 { return int64(s.Runtime().AdmissionStats().GateWait) },
+	"barn.admission_maintenance_ns": func(s *Server) int64 { return int64(s.Runtime().AdmissionStats().Maintenance) },
+	"barn.admission_preempted":      func(s *Server) int64 { return int64(s.Runtime().AdmissionStats().Preempted) },
+	"barn.admission_preemptions":    func(s *Server) int64 { return int64(s.Runtime().AdmissionStats().Preemptions) },
+	"barn.connections_live":         func(s *Server) int64 { return int64(len(s.connManager.ConnectedPlayers(true))) },
+	"barn.commit_attempts":          func(s *Server) int64 { return int64(s.Store().CommitAttempts()) },
+	"barn.commit_successes":         func(s *Server) int64 { return int64(s.Store().CommitSuccesses()) },
+	"barn.commit_conflicts":         func(s *Server) int64 { return int64(s.Store().CommitConflicts()) },
+	"barn.commit_retries":           func(s *Server) int64 { return int64(s.Store().CommitRetries()) },
+	"barn.commit_escalations":       func(s *Server) int64 { return int64(s.Store().CommitEscalations()) },
+	"barn.hot_read_renewals":        func(s *Server) int64 { n, _, _ := s.Store().HotReadStats(); return int64(n) },
+	"barn.hot_read_refusals":        func(s *Server) int64 { _, n, _ := s.Store().HotReadStats(); return int64(n) },
+	"barn.hot_read_declines":        func(s *Server) int64 { _, _, n := s.Store().HotReadStats(); return int64(n) },
+}
+
+func (s *Server) publishGauges() {
+	for name, read := range diagnosticGauges {
+		metrics.PublishGauge(name, func() int64 { return read(s) })
 	}
-	store := s.Store()
-	admission := runtime.AdmissionStats()
-	renewed, refused, declined := store.HotReadStats()
-	return map[string]int64{
-		"barn.tasks_live":               runtime.LiveTaskCount(),
-		"barn.admission_active":         int64(admission.Active),
-		"barn.admission_queued":         int64(admission.Queued),
-		"barn.admission_service_ns":     int64(admission.Service),
-		"barn.admission_gate_wait_ns":   int64(admission.GateWait),
-		"barn.admission_maintenance_ns": int64(admission.Maintenance),
-		"barn.admission_preempted":      int64(admission.Preempted),
-		"barn.admission_preemptions":    int64(admission.Preemptions),
-		"barn.connections_live":         int64(len(s.connManager.ConnectedPlayers(true))),
-		"barn.commit_attempts":          int64(store.CommitAttempts()),
-		"barn.commit_successes":         int64(store.CommitSuccesses()),
-		"barn.commit_conflicts":         int64(store.CommitConflicts()),
-		"barn.commit_retries":           int64(store.CommitRetries()),
-		"barn.commit_escalations":       int64(store.CommitEscalations()),
-		"barn.hot_read_renewals":        int64(renewed),
-		"barn.hot_read_refusals":        int64(refused),
-		"barn.hot_read_declines":        int64(declined),
+}
+
+// DiagnosticGauges returns the server-owned gauge names and their values.
+// Before LoadDatabase, the names let the debug endpoint omit any process
+// aliases belonging to another server.
+func (s *Server) DiagnosticGauges() (values map[string]int64, loaded bool) {
+	loaded = s.Runtime() != nil
+	values = make(map[string]int64, len(diagnosticGauges))
+	for name, read := range diagnosticGauges {
+		if !loaded {
+			values[name] = 0
+			continue
+		}
+		values[name] = read(s)
 	}
+	return values, loaded
 }

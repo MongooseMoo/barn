@@ -141,6 +141,8 @@ func (s *Server) LoadDatabase() error {
 	// process at its load-time size until the runtime releases it gradually.
 	debug.FreeOSMemory()
 
+	s.publishGauges()
+
 	s.input.SetConnectionManager(s.connManager)
 	s.runtime.SetPendingFinalizationSink(s.store.AppendPendingFinalizations)
 	// Nothing is recycled before #0:server_started returns (see Start).
