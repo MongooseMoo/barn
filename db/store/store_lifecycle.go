@@ -456,17 +456,28 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 		}
 	}
 
-	// Update all references in ALL objects
+	// No snapshot can register until this operation releases s.mu. Use one
+	// floor throughout the walk and preserve only each pre-renumber image.
+	floor := s.historyFloor()
 	s.dir.forEach(func(_ types.ObjID, slot *objectSlot) bool {
 		other := slot.ptr.Load()
 		if other == nil || other.recycled {
 			return true
 		}
+		// The new ID already points at the fresh image created above.
+		writable := other == renumbered || other.anonymous
+		makeWritable := func() {
+			if !writable {
+				other = s.republishNumberedForMutation(other)
+				s.pruneObjectHistory(other.id, floor)
+				writable = true
+			}
+		}
 
 		// Update Parents
 		for i, pid := range other.parents {
 			if pid == oldID {
-				other = s.republishForMutation(other)
+				makeWritable()
 				other.parents[i] = newID
 				stampObjectRelationship(other, ts)
 			}
@@ -475,7 +486,7 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 		// Update Children
 		for i, cid := range other.children {
 			if cid == oldID {
-				other = s.republishForMutation(other)
+				makeWritable()
 				other.children[i] = newID
 				stampObjectRelationship(other, ts)
 			}
@@ -484,7 +495,7 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 		// Update ChparentChildren
 		if other.chparentChildren != nil {
 			if other.chparentChildren[oldID] {
-				other = s.republishForMutation(other)
+				makeWritable()
 				delete(other.chparentChildren, oldID)
 				other.chparentChildren[newID] = true
 				stampObjectRelationship(other, ts)
@@ -493,7 +504,7 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 
 		// Update Location
 		if other.location == oldID {
-			other = s.republishForMutation(other)
+			makeWritable()
 			other.location = newID
 			stampObjectRelationship(other, ts)
 		}
@@ -501,7 +512,7 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 		// Update Contents
 		for i, cid := range other.contents {
 			if cid == oldID {
-				other = s.republishForMutation(other)
+				makeWritable()
 				other.contents[i] = newID
 				stampObjectRelationship(other, ts)
 			}
@@ -528,7 +539,7 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 			}
 		}
 		if ownerTouched {
-			other = s.republishForMutation(other)
+			makeWritable()
 			other.owner = rewriteOwner(other.owner)
 			// A rewritten verb or slot gets a new version, as a committed write
 			// of it does, so a transaction that read the old owner fails
