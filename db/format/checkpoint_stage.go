@@ -19,7 +19,7 @@ import (
 type Checkpoint struct {
 	outPath, tempPath    string
 	file                 *os.File
-	writer               *Writer
+	view                 *checkpointView
 	identities           []types.WaifIdentity
 	release              func()
 	fs                   checkpointIO
@@ -32,6 +32,12 @@ type Checkpoint struct {
 	// toastLoadable leaves Barn-frame tasks out at Capture (OmitBarnFrameTasks).
 	toastLoadable bool
 	omitted       []int64
+}
+
+type checkpointView struct {
+	store             *store.CheckpointCapture
+	queued, suspended []task.Snapshot
+	connections       []ActiveConnection
 }
 
 // OmitBarnFrameTasks makes Capture leave out every task whose frames are in
@@ -96,11 +102,11 @@ func (c *Checkpoint) Capture(objectStore *store.Store, queuedTasks, suspendedTas
 		}
 		suspendedTasks = kept
 	}
-	snapshot := snapshotWithTaskRoots(objectStore, queuedTasks, suspendedTasks)
-	writer := NewWriter(c.file, snapshot)
-	writer.SetTaskSnapshots(queuedTasks, suspendedTasks)
-	writer.SetActiveConnections(activeConnections)
-	c.writer = writer
+	roots := taskSnapshotRoots(queuedTasks, suspendedTasks)
+	c.view = &checkpointView{
+		store: objectStore.CaptureCheckpoint(roots), queued: queuedTasks,
+		suspended: suspendedTasks, connections: activeConnections,
+	}
 	isolationprobe.Pause(isolationprobe.CheckpointCapture, c.outPath, c.tempPath)
 	return nil
 }
@@ -109,36 +115,48 @@ func (c *Checkpoint) Capture(objectStore *store.Store, queuedTasks, suspendedTas
 // an anonymous reachability root, then rewrites those task values in place to
 // the snapshot's anonymous serialization IDs. The caller owns the task slices.
 func snapshotWithTaskRoots(objectStore *store.Store, queuedTasks, suspendedTasks []task.Snapshot) store.Snapshot {
-	taskRoots := make([]types.Value, 0)
-	collectRoot := func(value types.Value) types.Value {
-		taskRoots = append(taskRoots, value)
-		return value
-	}
-	for index := range queuedTasks {
-		queuedTasks[index].TransformPersistenceValues(collectRoot)
-	}
-	for index := range suspendedTasks {
-		suspendedTasks[index].TransformPersistenceValues(collectRoot)
-	}
-	snapshot, rewriter := objectStore.SnapshotWithRoots(taskRoots)
-	for index := range queuedTasks {
-		queuedTasks[index].TransformPersistenceValues(rewriter.Rewrite)
-	}
-	for index := range suspendedTasks {
-		suspendedTasks[index].TransformPersistenceValues(rewriter.Rewrite)
-	}
+	snapshot, rewriter := objectStore.SnapshotWithRoots(taskSnapshotRoots(queuedTasks, suspendedTasks))
+	transformTaskSnapshotValues(queuedTasks, suspendedTasks, rewriter.Rewrite)
 	return snapshot
 }
 
-// Serialize consumes the captured view and flushes its portable writer.
-// No snapshot objects are retained for Publish, including on an encoding error.
+func taskSnapshotRoots(queuedTasks, suspendedTasks []task.Snapshot) []types.Value {
+	taskRoots := make([]types.Value, 0)
+	transformTaskSnapshotValues(queuedTasks, suspendedTasks, func(value types.Value) types.Value {
+		taskRoots = append(taskRoots, value)
+		return value
+	})
+	return taskRoots
+}
+
+func transformTaskSnapshotValues(queuedTasks, suspendedTasks []task.Snapshot, transform func(types.Value) types.Value) {
+	for index := range queuedTasks {
+		queuedTasks[index].TransformPersistenceValues(transform)
+	}
+	for index := range suspendedTasks {
+		suspendedTasks[index].TransformPersistenceValues(transform)
+	}
+}
+
+// Serialize materializes the captured view, releases its history registration,
+// then encodes and flushes it. No snapshot objects are retained for Publish.
 func (c *Checkpoint) Serialize() error {
-	if c.closed || c.writer == nil || c.serializeStarted {
+	if c.closed || c.view == nil || c.serializeStarted {
 		return fmt.Errorf("checkpoint is closed, not captured or serialization already started")
 	}
 	c.serializeStarted = true
-	writer := c.writer
-	c.writer = nil
+	view := c.view
+	c.view = nil
+	defer view.store.Close()
+	snapshot, rewriter, err := view.store.Materialize()
+	view.store.Close()
+	if err != nil {
+		return fmt.Errorf("materialize database checkpoint: %w", err)
+	}
+	transformTaskSnapshotValues(view.queued, view.suspended, rewriter.Rewrite)
+	writer := NewWriter(c.file, snapshot)
+	writer.SetTaskSnapshots(view.queued, view.suspended)
+	writer.SetActiveConnections(view.connections)
 	if err := writer.WriteDatabase(); err != nil {
 		return fmt.Errorf("write database: %w", err)
 	}
@@ -186,7 +204,10 @@ func (c *Checkpoint) Close() error {
 		return nil
 	}
 	c.closed = true
-	c.writer = nil
+	if c.view != nil {
+		c.view.store.Close()
+		c.view = nil
+	}
 	defer c.release()
 	var err error
 	if c.file != nil {

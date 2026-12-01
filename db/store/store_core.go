@@ -367,6 +367,9 @@ type Store struct {
 	// is zero in production and the anonymous scans skip the directory walk.
 	// publishLocked maintains it.
 	dirAnonymous atomic.Int64
+	// directoryAnonymous contains only the ids tracked by dirAnonymous.
+	// Writers update it while holding the same store locks as slot publication.
+	directoryAnonymous sync.Map
 
 	// MVCC commit observability counters. Bumped lock-free, mirroring the
 	// anonCreations pattern. commitAttempts/Successes/Conflicts are bumped inside
@@ -558,8 +561,10 @@ func (s *Store) publishLocked(id types.ObjID, obj *Object) {
 	if isAnonymous := obj != nil && obj.anonymous; isAnonymous != wasAnonymous {
 		if isAnonymous {
 			s.dirAnonymous.Add(1)
+			s.directoryAnonymous.Store(id, struct{}{})
 		} else {
 			s.dirAnonymous.Add(-1)
+			s.directoryAnonymous.Delete(id)
 		}
 	}
 }
