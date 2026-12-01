@@ -54,6 +54,7 @@ type Server struct {
 	ctx                 context.Context
 	cancel              context.CancelFunc
 	lifecycle           LifecycleObserver
+	reopenLog           func() error
 }
 
 // LifecycleObserver reports application lifecycle boundaries to passive
@@ -67,6 +68,9 @@ type LifecycleObserver interface {
 
 // SetLifecycleObserver installs a per-server lifecycle observer.
 func (s *Server) SetLifecycleObserver(observer LifecycleObserver) { s.lifecycle = observer }
+
+// SetLogReopener installs the named log's reopen operation before serving.
+func (s *Server) SetLogReopener(reopen func() error) { s.reopenLog = reopen }
 
 // BuiltinRegistry is the immutable registry used by this server's runtime.
 func (s *Server) BuiltinRegistry() *builtins.Registry { return s.registry }

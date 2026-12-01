@@ -7,6 +7,8 @@
 
 Hosted follow-up: investigate failed shard 3 job 142838491552, retain the available raw outbound report and admission evidence, and verify a repaired run.
 
+Repaired run 46706727392, job 142854968763, completed the outbound session with 5 tests, 0 failures, 0 errors, 0 skips. The saved admission report explicitly records `admission::option.OUTBOUND_NETWORK` passed with value false. The four cases are the two disabled loopback/option-map cases in network_matrix, the disabled three-argument options-map case, and the disabled permission case in open_network_connection_options. Original and repaired raw shard reports are retained in `G:/barn-sol-campaign/evidence/issue-1112/`.
+
 The default shard, issue 423 repeats, and local regression step passed. Only the outbound step failed. Its JUnit shows one selected case, `test_capability_admission`, and one setup error: `invalid-comparison: feature option.OUTBOUND_NETWORK differs: oracle=True target=False`. This confirms the managed Barn emitted outbound disabled. The failed artifact has no admission JSON and logs report seven deselections. Shard construction uses packaged `_tests/…` positional selectors, which the launcher translates as part of collecting packaged tests. The new step will use that same interface and a separate matching Toast profile. The pinned suite already declares its stock Toast 64-bit outbound-off profile and runs it with `--no-outbound`.
 
 Admit conformance tests whose feature requirements the selected Barn profile supports.
@@ -17,4 +19,12 @@ Run 46691620218 reported 14,680 rows, zero failures, and 116 skips: 53 `fork`, 1
 
 The existing profile `profiles/barn/outbound-off.conf` explicitly disables outbound networking. The independent patch adds a focused managed run under that profile via the existing packaged command. Its three suite files and admissible cases are pinned by the existing CI suite contract. It preserves canonical capability admission, uses a separate context and evidence paths, and leaves the default full-suite selection unchanged. The tests expect the ordinary MOO permission error with outbound networking off.
 
-The 19 named-log rows still need a separate tracked implementation for the named-file/reopen server contract. The 32-bit rows remain inapplicable to this profile. Local Debian WSL returned `execvpe(/bin/true) failed: I/O error`; validation of the new managed run belongs to hosted CI. Next verify the shard receipt contains canonical admission and all four named rows with successful outcomes.
+Before the named-log follow-up, the 19 named-log rows still needed a named-file/reopen server contract. The 32-bit rows remain inapplicable to this profile. Local Debian WSL returned `execvpe(/bin/true) failed: I/O error`; validation of the new managed run belongs to hosted CI.
+
+# Named log acceptance follow-up
+
+Review the remaining named logfile rows, their verified oracle contract, and managed harness support.
+
+The pinned managed runner substitutes `{log}` with the server_dir's server.log. Suite #130 reports focused managed Toast validation with strict admission on the CI-pinned build. Its named rows require USR1 fallback to append a closing marker to the renamed file and a reopening marker to the original path; truthy, aborted and suspended hooks suppress it. USR2 remains a checkpoint request on unhandled signals. Barn #469 landed signal-hook handling, but its branch returns without a default USR1 action and --log-dir writes latest.jsonl. No separate named-log implementation issue surfaced. The managed runner also redirects stdout/stderr to the original server.log descriptor, so the named sink must own emitted logs in this profile to avoid writing to the rotated descriptor after reopen.
+
+The optional flag selects an append-only text sink in place of stderr and keeps the separate JSON directory capture. The server owns the fallback callback and invokes it only after the existing hook disposition. Failure opening a replacement preserves the prior file. Windows opening, append behavior, JSON mirroring and signal-hook dispatch passed ten focused race repetitions (`ok .../logging 1.805s`, `ok .../server 3.973s`). The actual rename/reopen and managed admission run on POSIX; Windows itself rejects renaming an open descriptor. Next retain the hosted shard XML and prove all 19 named rows ran without skips.

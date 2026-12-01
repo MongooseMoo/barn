@@ -23,6 +23,13 @@ func (s *Server) handleUserSignal(name string) error {
 		slog.Info("CHECKPOINTING due to remote request signal.")
 		return s.requestCheckpoint()
 	}
-	// Without a named log file, the USR1 default has no effect.
+	if name == "SIGUSR1" && s.reopenLog != nil {
+		slog.Info("LOGFILE: Closing due to remote request signal.")
+		if err := s.reopenLog(); err != nil {
+			slog.Warn("Error reopening log file", slog.Any("err", err))
+		} else {
+			slog.Info("LOGFILE: Reopening due to remote request signal.")
+		}
+	}
 	return nil
 }
