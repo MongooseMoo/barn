@@ -1,9 +1,9 @@
 package builtins
 
 import (
+	"bytes"
 	"context"
 	"io"
-	"math"
 	"net/http"
 	neturl "net/url"
 	"time"
@@ -71,7 +71,8 @@ func curlTimeout(seconds int64) time.Duration {
 	if seconds <= 0 {
 		return 5 * time.Second
 	}
-	return time.Duration(min(seconds, math.MaxInt64/int64(time.Second))) * time.Second
+	const maxCurlTimeoutSeconds = 300
+	return time.Duration(min(seconds, maxCurlTimeoutSeconds)) * time.Second
 }
 
 func curlRequest(ctx context.Context, rawURL string, includeHeaders bool, timeout time.Duration, stringLimit int) types.Result {
@@ -113,7 +114,11 @@ func curlRequest(ctx context.Context, rawURL string, includeHeaders bool, timeou
 		{types.NewStr("body"), types.NewStr(encodedBody)},
 	}
 	if includeHeaders {
-		encodedHeader, ok := encodeRawToBinaryBounded([]byte(resp.Header.Get("Content-Type")), stringLimit)
+		var headers bytes.Buffer
+		if err := resp.Header.Write(&headers); err != nil {
+			return curlErrorMap(err.Error())
+		}
+		encodedHeader, ok := encodeRawToBinaryBounded(headers.Bytes(), stringLimit)
 		if !ok {
 			return types.Err(types.E_QUOTA)
 		}

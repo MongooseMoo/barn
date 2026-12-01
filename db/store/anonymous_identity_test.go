@@ -71,3 +71,29 @@ func TestLoadedAnonymousObjectTakesNoNumber(t *testing.T) {
 		t.Fatalf("anonymous create after load = #%d, %v; want an identity past the loaded one", id, errCode)
 	}
 }
+
+func TestAddAnonymousPreservesPublishedObject(t *testing.T) {
+	s := NewStore()
+	id := LoadedAnonymousIdentity(1)
+	parents := []types.ObjID{0}
+	original := NewObjectBuilder(id)
+	original.SetName("original")
+	original.SetParents(parents)
+	if err := s.AddAnonymous(original.Build()); err != nil {
+		t.Fatal(err)
+	}
+
+	parents[0] = 42
+	if got := s.anonObjects[id].parents[0]; got != 0 {
+		t.Errorf("caller changed published parent to #%d, want #0", got)
+	}
+
+	duplicate := NewObjectBuilder(id)
+	duplicate.SetName("duplicate")
+	if err := s.AddAnonymous(duplicate.Build()); err == nil {
+		t.Error("adding a duplicate anonymous identity succeeded")
+	}
+	if got := s.anonObjects[id].name; got != "original" {
+		t.Errorf("duplicate changed published object to %q, want original", got)
+	}
+}

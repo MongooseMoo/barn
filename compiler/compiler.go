@@ -124,6 +124,34 @@ func (c *Compiler) CompileMOOWithKey(sourceLines []string, key sourcekey.Key) (*
 	if !key.IsSet() {
 		key = sourcekey.Of(sourceLines)
 	}
+	return c.compileWithKey(key, func() (*bytecode.Program, []Diagnostic) {
+		source := strings.Join(sourceLines, "\n")
+		program, diagnostics := c.parseMOO(source)
+		if len(diagnostics) != 0 {
+			return nil, diagnostics
+		}
+		return c.compileParsedMOO(sourceLines, source, program)
+	})
+}
+
+// ParseValidatedMOO returns a fresh syntax tree after checking that the source
+// compiles. Only the bytecode is cached. A cold compile lowers this same tree.
+func (c *Compiler) ParseValidatedMOO(sourceLines []string) (string, *ir.Program, []Diagnostic) {
+	source := strings.Join(sourceLines, "\n")
+	program, diagnostics := c.parseMOO(source)
+	if len(diagnostics) != 0 {
+		return "", nil, diagnostics
+	}
+	_, diagnostics = c.compileWithKey(sourcekey.Of(sourceLines), func() (*bytecode.Program, []Diagnostic) {
+		return c.compileParsedMOO(sourceLines, source, program)
+	})
+	if len(diagnostics) != 0 {
+		return "", nil, diagnostics
+	}
+	return source, program, nil
+}
+
+func (c *Compiler) compileWithKey(key sourcekey.Key, compile func() (*bytecode.Program, []Diagnostic)) (*bytecode.Program, []Diagnostic) {
 	if program, ok := c.cache.get(key); ok {
 		return program, nil
 	}
@@ -134,13 +162,10 @@ func (c *Compiler) CompileMOOWithKey(sourceLines []string, key sourcekey.Key) (*
 	if !owner {
 		return call.wait()
 	}
-	return c.cache.runCompile(key, call, func() (*bytecode.Program, []Diagnostic) {
-		return c.compileUncached(sourceLines)
-	})
+	return c.cache.runCompile(key, call, compile)
 }
 
-func (c *Compiler) compileUncached(sourceLines []string) (*bytecode.Program, []Diagnostic) {
-	source := strings.Join(sourceLines, "\n")
+func (c *Compiler) parseMOO(source string) (*ir.Program, []Diagnostic) {
 	program, parseErrors := parser.NewParser(source).ParseProgramWithDiagnostics(func(name string, pos ir.Position) error {
 		if _, ok := c.builtinIDs[canonicalIdentifier(name)]; !ok {
 			return &UnknownBuiltinError{Name: name, Position: pos}
@@ -154,7 +179,10 @@ func (c *Compiler) compileUncached(sourceLines []string) (*bytecode.Program, []D
 		}
 		return nil, diagnostics
 	}
+	return program, nil
+}
 
+func (c *Compiler) compileParsedMOO(sourceLines []string, source string, program *ir.Program) (*bytecode.Program, []Diagnostic) {
 	elseIfArms := parser.ElseIfArms(source, program)
 	lower, compiled, err := lowerProgram(c.builtinIDs, numberStatements(program, elseIfArms), program, false)
 	if err == nil {

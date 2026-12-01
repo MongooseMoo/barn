@@ -12,6 +12,18 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func TestLoadRejectsDuplicateAnonymousIdentity(t *testing.T) {
+	id := store.LoadedAnonymousIdentity(1)
+	database := &Database{AnonymousObjs: []*store.ObjectBuilder{
+		store.NewObjectBuilder(id),
+		store.NewObjectBuilder(id),
+	}}
+	loaded, err := database.NewStoreFromDatabase()
+	if loaded != nil || err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("load duplicate anonymous identity returned store = %t, error = %v", loaded != nil, err)
+	}
+}
+
 // Use real construction and writer/reader paths, including shared WAIFs, a WAIF
 // cycle, an anonymous self-reference, inherited CLEAR slots and empty programs.
 func semanticRoundTripFixture(t *testing.T) *store.Store {
