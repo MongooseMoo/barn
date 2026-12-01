@@ -24,6 +24,34 @@ func assertHTTPWaiterSlotsCleared(t *testing.T, slots []httpReadWaiter) {
 	}
 }
 
+func TestHTTPCancelPreservesPartialMessageForSurvivor(t *testing.T) {
+	session := httpBufferSession()
+	first := suspendedHTTPWaiter(9060).task
+	second := suspendedHTTPWaiter(9061).task
+	for _, reader := range []*task.State{first, second} {
+		if _, complete := session.prepareHTTPRead(7, 7, "request", reader); complete {
+			t.Fatal("empty HTTP read completed")
+		}
+	}
+	prefix := EncodeRawToBinary([]byte("POST /note HTTP/1.1\r\nContent-Length: 2\r\n\r\nh"))
+	if handled, _ := session.HandleHeldInput(7, 7, prefix, false); !handled {
+		t.Fatal("partial HTTP message was not held")
+	}
+	session.CancelHTTPReadTask(first.ID)
+	if handled, _ := session.HandleHeldInput(7, 7, "i", false); !handled {
+		t.Fatal("HTTP body suffix was not held")
+	}
+	if second.GetState() != task.TaskQueued {
+		t.Fatalf("surviving reader state = %v, want queued", second.GetState())
+	}
+	if body := mustStringAt(t, second.WakeValue, "body"); body != "hi" {
+		t.Fatalf("surviving reader received body %q, want hi", body)
+	}
+	if first.GetState() != task.TaskSuspended {
+		t.Fatalf("cancelled waiter was resumed: %v", first.GetState())
+	}
+}
+
 func retainedHTTPWaiterState(waiters []httpReadWaiter) (*Session, *httpHeldInput) {
 	r := ctxWithConnManager(&stubConnManager{conn: &stubConn{id: 7}}).Session
 	r.setConnectionOption(7, nil, "hold-input", types.NewInt(1))
@@ -163,8 +191,8 @@ func TestHTTPCancellationUsesReplacementBeforeNewInput(t *testing.T) {
 				t.Fatal("unrelated cancellation changed retained input")
 			}
 			session.CancelHTTPReadTask(removed.task.ID)
-			if len(state.waiters) != 1 || state.waiters[0] != survivor || state.buffer != nil || state.invalidCount != 0 {
-				t.Fatal("matched cancellation changed survivor or failed to clear input")
+			if len(state.waiters) != 1 || state.waiters[0] != survivor || string(state.buffer) != "partial" || state.invalidCount != 1 {
+				t.Fatal("matched cancellation changed the survivor or its input")
 			}
 			session.CancelHTTPReadTask(survivor.task.ID)
 			if retained := session.runtime.heldHTTPInput.byPlayer[7] != nil; retained != replacementHeld {
@@ -227,8 +255,15 @@ func TestHTTPCancelClearsDiscardedBackingSlots(t *testing.T) {
 			if !reflect.DeepEqual(state.waiters, append(backing[:0:0], want...)) {
 				t.Fatalf("remaining waiters=%v, want %v", state.waiters, want)
 			}
-			if r.runtime.heldHTTPInput.byPlayer[7] != state || state.buffer != nil || state.invalidCount != 0 {
-				t.Fatal("cancellation did not retain held state and reset its input")
+			if r.runtime.heldHTTPInput.byPlayer[7] != state {
+				t.Fatal("cancellation did not retain held state")
+			}
+			if survivors {
+				if string(state.buffer) != "partial" || state.invalidCount != 2 {
+					t.Fatal("cancellation discarded the survivors' input")
+				}
+			} else if state.buffer != nil || state.invalidCount != 0 {
+				t.Fatal("cancellation did not reset input after the last waiter")
 			}
 			assertHTTPWaiterSlotsCleared(t, backing[len(want):])
 		})
