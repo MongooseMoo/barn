@@ -123,6 +123,46 @@ func TestSetupWritesJSONLToLatest(t *testing.T) {
 	}
 }
 
+func TestSetupCleanupRestoresPreviousLoggers(t *testing.T) {
+	var previousSlogOutput, previousLogOutput, stderr bytes.Buffer
+	originalSlog, originalWriter, originalFlags := slog.Default(), log.Writer(), log.Flags()
+	originalLevel := Level.Level()
+	t.Cleanup(func() {
+		slog.SetDefault(originalSlog)
+		log.SetOutput(originalWriter)
+		log.SetFlags(originalFlags)
+		Level.Set(originalLevel)
+	})
+	previousSlog := slog.New(slog.NewTextHandler(&previousSlogOutput, nil))
+	slog.SetDefault(previousSlog)
+	log.SetOutput(&previousLogOutput)
+	log.SetFlags(log.Lshortfile)
+
+	closeLogs, err := Setup(Options{LevelStr: "info", Dir: t.TempDir(), Stderr: &stderr})
+	if err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	closeLogs()
+
+	if slog.Default() != previousSlog {
+		t.Error("cleanup left Barn's slog logger installed")
+	}
+	if log.Flags() != log.Lshortfile {
+		t.Errorf("log.Flags() after cleanup = %d, want %d", log.Flags(), log.Lshortfile)
+	}
+	slog.Info("via previous slog")
+	log.Print("via previous log")
+	if !strings.Contains(previousSlogOutput.String(), "via previous slog") {
+		t.Errorf("previous slog handler missed post-cleanup log: %q", previousSlogOutput.String())
+	}
+	if !strings.Contains(previousLogOutput.String(), "via previous log") {
+		t.Errorf("previous log writer missed post-cleanup log: %q", previousLogOutput.String())
+	}
+	if stderr.Len() != 0 {
+		t.Errorf("Barn sink received post-cleanup logs: %q", stderr.String())
+	}
+}
+
 func TestSetupRotatesPreviousRun(t *testing.T) {
 	dir := t.TempDir()
 
