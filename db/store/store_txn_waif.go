@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/MongooseMoo/barn/internal/isolationprobe"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -352,7 +353,9 @@ func (s *Store) publishWaifLocked(image *waifTxnImage, ts uint64) {
 	}
 	entry.weak = image.value.WeakWaif()
 	s.advertiseWaifHistoryLocked()
-	if due, retained := image.value.PruneWaifImages(s.waifs.domain, s.historyFloor()); !retained {
+	floor := s.historyFloor()
+	isolationprobe.Pause("waif/floor-sampled")
+	if due, retained := image.value.PruneWaifImages(s.waifs.domain, floor); !retained {
 		delete(s.waifs.history, identity)
 		heap.Remove(&s.waifs.queue, entry.index)
 	} else if due != entry.due {
