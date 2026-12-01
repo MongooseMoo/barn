@@ -195,7 +195,7 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 					line, err = binaryTransport.ReadChunk()
 				}
 			} else {
-				line, err = conn.ReadLine()
+				line, err = conn.transport.ReadLine()
 			}
 		} else if binaryTransport, ok := conn.transport.(BinaryTransport); ok {
 			// The text-mode mirror of the binary wait above: interpret only
@@ -208,7 +208,7 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 		} else if inputTransport, ok := conn.transport.(InputTransport); ok {
 			line, isOutOfBand, err = inputTransport.ReadInput()
 		} else {
-			line, err = conn.ReadLine()
+			line, err = conn.transport.ReadLine()
 		}
 		if err != nil {
 			// Binary output can wake a reader even before authentication (Mongoose
@@ -241,6 +241,7 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 		// mode wake retries the same read deadline without extending it.
 		readDeadline = time.Time{}
 		received := time.Now()
+		conn.recordInput(received)
 		diagnostic := metrics.NewCommand(conn.ID, int64(conn.inputPlayer()), received, p.commandContext)
 		size := len(line)
 		if !buffer.acquire(p.ctx, conn.ctx, size) {
