@@ -107,8 +107,44 @@ func TestPcreCaptureGroupsScanner(t *testing.T) {
 		`(?#(x(y)(b)`:                    {""},
 		`(?#((((`:                        nil,
 	} {
-		if got := pcreCaptureGroups(pattern); !reflect.DeepEqual(got, want) {
-			t.Errorf("pcreCaptureGroups(%q) = %q, want %q", pattern, got, want)
+		if _, got, err := scanPCREPattern(pattern); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("scanPCREPattern(%q) groups = %q, err = %v; want %q", pattern, got, err, want)
+		}
+	}
+}
+
+func TestPcreCaptureIgnoresQuotedSyntaxAndExtendedComments(t *testing.T) {
+	for _, tc := range []struct {
+		name, subject, pattern string
+	}{
+		{"quoted literal", "x(ab)c", `\Q(ab)\E(c)`},
+		{"quoted class", "]c", `[\Q](\E](c)`},
+		{"extended mode", "ac", "(?x)a # (comment)\n(c)"},
+		{"scoped extended mode", "a#c", "(?x:a # (comment)\n)#(c)"},
+		{"scoped disabling", "a#c", "(?x)a # (comment)\n(?-x:#(c))"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := pcreMatchList(t, tc.subject, tc.pattern, 1, 0)
+			if got.Len() != 1 || got.Get(1).Len() != 2 {
+				t.Fatalf("pcre_match = %v, want one match with two keys", got)
+			}
+			if capture, _ := pcreCapture(t, got.Get(1), "1"); capture != "c" {
+				t.Fatalf("capture 1 = %q, want c", capture)
+			}
+		})
+	}
+}
+
+func TestPcreReplacePreservesPatternBackslashes(t *testing.T) {
+	for _, tc := range []struct{ spec, want string }{
+		{`s/\\/a/`, "xay"},
+		{`s/\\/\\/`, `x\y`},
+	} {
+		res := admitTestBuiltin("pcre_replace", newTestExecution(), []types.Value{
+			types.NewStr(`x\y`), types.NewStr(tc.spec),
+		})
+		if res.Error != types.E_NONE || res.Val.Str() != tc.want {
+			t.Errorf("pcre_replace(%q) = %v %v, want %q", tc.spec, res.Val, res.Error, tc.want)
 		}
 	}
 }
@@ -135,8 +171,8 @@ func TestPcreCommentParensAreNotGroups(t *testing.T) {
 	}
 
 	pattern := `]?"?(?#` + strings.Repeat("(", 3800) + `5)`
-	if groups := pcreCaptureGroups(pattern); len(groups) != 0 {
-		t.Fatalf("issue #1285 pattern has %d groups, want 0", len(groups))
+	if _, groups, err := scanPCREPattern(pattern); err != nil || len(groups) != 0 {
+		t.Fatalf("issue #1285 pattern has %d groups, err = %v; want 0", len(groups), err)
 	}
 	res = admitTestBuiltin("pcre_match", newTestExecution(), []types.Value{
 		types.NewStr("0mmmmmY0bS"), types.NewStr(pattern), types.NewInt(0),
