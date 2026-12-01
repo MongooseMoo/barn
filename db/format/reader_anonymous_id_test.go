@@ -44,3 +44,33 @@ func TestReadAnonymousObjectsRejectsIdsWithoutIdentity(t *testing.T) {
 		})
 	}
 }
+
+func TestReadAnonymousObjectsRejectsDuplicateIds(t *testing.T) {
+	// record is one anonymous object saved under id, without the batch
+	// count or the section's closing 0.
+	record := func(id int64) string {
+		return strings.TrimSuffix(strings.TrimPrefix(anonymousSection(id), "1\n"), "0\n")
+	}
+	for name, section := range map[string]string{
+		"same batch":  "2\n" + record(0) + record(0) + "0\n",
+		"two batches": "1\n" + record(0) + "1\n" + record(0) + "0\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := &Database{Version: 17}
+			err := db.readAnonymousObjects(bufio.NewReader(strings.NewReader(section)))
+			if err == nil || !strings.Contains(err.Error(), "duplicates id #0") {
+				t.Fatalf("readAnonymousObjects = %v, want duplicate id error", err)
+			}
+		})
+	}
+	db := &Database{Version: 17}
+	if err := db.readAnonymousObjects(bufio.NewReader(strings.NewReader("2\n" + record(0) + record(1) + "0\n"))); err != nil {
+		t.Fatal(err)
+	}
+	if len(db.AnonymousObjs) != 2 {
+		t.Fatalf("got %d anonymous objects, want 2", len(db.AnonymousObjs))
+	}
+	if _, err := db.NewStoreFromDatabase(); err != nil {
+		t.Fatal(err)
+	}
+}

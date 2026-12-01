@@ -354,6 +354,13 @@ func (database *Database) readAnonymousObjects(r *bufio.Reader) error {
 				if saved < 0 || saved > math.MaxInt64-store.AnonymousIdentityBase {
 					return fmt.Errorf("anonymous object %d of %d has invalid id #%d", i+1, count, saved)
 				}
+				// Toast fills one object per saved id (ng_read_object),
+				// so a second record under the same id would overwrite
+				// it and list it twice among its parents' anonymous
+				// children. The store holds one object per identity.
+				if database.loadedAnonymous[saved] != nil {
+					return fmt.Errorf("anonymous object %d of %d duplicates id #%d", i+1, count, saved)
+				}
 				obj.SetLoadedAnonymousIdentity()
 				database.AnonymousObjs = append(database.AnonymousObjs, obj)
 				if database.loadedAnonymous == nil {
