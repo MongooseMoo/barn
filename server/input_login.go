@@ -242,16 +242,8 @@ func (s *InputProcessor) loginPlayer(conn *Connection, player types.ObjID, newly
 	var existingConn *Connection
 	if ec, exists := cm.playerConns[player]; exists {
 		if ec == conn {
-			// switch_player() may already have installed this connection and
-			// archived the connection it replaced. Preserve that replacement as
-			// a reconnect instead of mistaking it for an ordinary first login.
-			history := cm.playerConnHistory[player]
-			if len(history) > 0 {
-				existingConn = history[len(history)-1]
-				reconnection = true
-			} else {
-				alreadyLoggedIn = true
-			}
+			// switch_player() has installed the connection and sent its hook.
+			alreadyLoggedIn = true
 		} else {
 			existingConn = ec
 			reconnection = true
