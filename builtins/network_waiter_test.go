@@ -199,8 +199,8 @@ func TestHTTPPruneClearsDiscardedBackingSlots(t *testing.T) {
 			if !reflect.DeepEqual(state.waiters, append(backing[:0:0], want...)) {
 				t.Fatalf("remaining waiters=%v, want %v", state.waiters, want)
 			}
-			if r.runtime.heldHTTPInput.byPlayer[7] != state || string(state.buffer) != "partial" || state.invalidCount != 2 {
-				t.Fatal("pruning changed retained state, buffer, or invalid-input count")
+			if r.runtime.heldHTTPInput.byPlayer[7] != state || state.buffer != nil || state.invalidCount != 0 {
+				t.Fatal("pruning the killed front waiter did not retain held state and reset its input")
 			}
 			assertHTTPWaiterSlotsCleared(t, backing[len(want):])
 		})
@@ -227,8 +227,15 @@ func TestHTTPCancelClearsDiscardedBackingSlots(t *testing.T) {
 			if !reflect.DeepEqual(state.waiters, append(backing[:0:0], want...)) {
 				t.Fatalf("remaining waiters=%v, want %v", state.waiters, want)
 			}
-			if r.runtime.heldHTTPInput.byPlayer[7] != state || state.buffer != nil || state.invalidCount != 0 {
-				t.Fatal("cancellation did not retain held state and reset its input")
+			if r.runtime.heldHTTPInput.byPlayer[7] != state {
+				t.Fatal("cancellation removed held state")
+			}
+			if survivors {
+				if string(state.buffer) != "partial" || state.invalidCount != 2 {
+					t.Fatal("canceling later waiters changed the front reader's input")
+				}
+			} else if state.buffer != nil || state.invalidCount != 0 {
+				t.Fatal("canceling the front waiter did not reset its input")
 			}
 			assertHTTPWaiterSlotsCleared(t, backing[len(want):])
 		})
