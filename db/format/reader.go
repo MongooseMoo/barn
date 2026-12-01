@@ -106,7 +106,9 @@ func (database *Database) NewStoreFromDatabase() (*store.Store, error) {
 	// numeric id) and are assigned above-max serialization ids only at dump time,
 	// matching ToastStunt's anonymous-object model.
 	for _, b := range database.AnonymousObjs {
-		s.AddAnonymous(b.Build())
+		if err := s.AddAnonymous(b.Build()); err != nil {
+			return nil, fmt.Errorf("add loaded anonymous object #%d: %w", b.ID(), err)
+		}
 	}
 	s.SetPendingFinalizations(database.PendingFinalizations)
 	// WAIF definitions are shared by every reference restored by the reader.
