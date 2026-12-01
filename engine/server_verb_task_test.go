@@ -78,3 +78,42 @@ func TestCreateLoginHookTaskUsesServerOriginCaller(t *testing.T) {
 		t.Fatalf("login frame = %s, want %s", got.String(), want.String())
 	}
 }
+
+func TestCreateLoginHookTaskSettlesBeforeReturning(t *testing.T) {
+	store := dbstore.NewStore()
+	addServerVerbTestObject(t, store, 0, dbstore.FlagWizard)
+	store.AddVerb(0, dbstore.NewVerb([]string{"do_login_command"}, 0,
+		dbstore.VerbRead|dbstore.VerbExecute,
+		dbstore.VerbArgs{This: "this", Prep: "none", That: "this"},
+		[]string{"return 0;"}))
+	rt := NewRuntime(store)
+	t.Cleanup(rt.Stop)
+
+	const connectionPlayer = types.ObjID(-7)
+	flushes := 0
+	rt.SetTaskOutputFlusher(func(player types.ObjID, _ string) {
+		flushes++
+		if player != connectionPlayer {
+			t.Errorf("flushed output for %v, want %v", player, connectionPlayer)
+		}
+	})
+	var loginTask *Task
+	onStart := func(id int64) {
+		loginTask = rt.GetTask(id)
+		if loginTask == nil {
+			t.Fatal("login task is not registered at start")
+		}
+		loginTask.Done = make(chan struct{})
+	}
+	if _, err := rt.CreateLoginHookTask(0, "do_login_command", nil, connectionPlayer, "", onStart, nil); err != nil {
+		t.Fatalf("CreateLoginHookTask: %v", err)
+	}
+	if flushes != 1 {
+		t.Errorf("flushed output %d times, want once", flushes)
+	}
+	select {
+	case <-loginTask.Done:
+	default:
+		t.Error("terminal login task left Done open")
+	}
+}
