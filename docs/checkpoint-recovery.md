@@ -5,6 +5,14 @@ An emergency checkpoint uses `database.new.PANIC` and
 `database.new.PANIC.waifids`. The input database is never the publication target.
 The portable database format and version-1 WAIF identity sidecar are unchanged.
 
+Ordinary checkpoints register the store timestamp and copy the unversioned
+anonymous state while admission is paused. Task and connection snapshots share
+that boundary. Once admission resumes, the numbered-object walk and the WAIF
+graph resolve at the registered timestamp. The writer owns the materialized
+graph and releases the history registration before encoding or publishing
+files. The capture interval still copies task and anonymous state. Shutdown
+and panic checkpoints retain the terminal barrier through publication.
+
 Two file renames cannot publish a pair atomically. Barn saves matching
 generations before changing either output file. For output `database.new`,
 publication creates:

@@ -20,7 +20,8 @@ class CaseSelectionTests(unittest.TestCase):
         self.assertEqual(CASES[:6], ["checkpoint-drop-append", "lifecycle-healthy",
                                      "lifecycle-finished-task-index", "held",
                                      "fault-hot-map-carry-after-prune", "seeds"])
-        self.assertEqual(CASES[6:], [f"fault-{fault}" for fault in FAULTS])
+        self.assertEqual(CASES[6:8], ["checkpoint-owned-capture", "fault-checkpoint-live-reads"])
+        self.assertEqual(CASES[8:], [f"fault-{fault}" for fault in FAULTS])
 
     def test_subset_keeps_the_canonical_order(self):
         self.assertEqual(select_cases(["fault-verb-memo", "seeds", "held"]),
