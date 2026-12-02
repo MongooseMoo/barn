@@ -284,6 +284,8 @@ func (t *TCPTransport) ReadChunk() (string, error) {
 	}
 	chunk := t.lineBuf.String()
 	t.lineBuf.Reset()
+	// A successful binary dispatch ends text-mode CRLF pairing.
+	t.lastWasCR = false
 	return chunk, nil
 }
 
