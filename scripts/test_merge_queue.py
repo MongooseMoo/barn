@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime, timezone
 
-from merge_queue import problems, superseded
+from merge_queue import pools, problems, superseded
 
 
 def run(id, event, name, branch, sha="a", created="2026-12-02T04:00:00Z"):
@@ -52,6 +52,48 @@ class ProblemsTest(unittest.TestCase):
         found = problems(self.entries, [], runners, [run(1, "push", "x", "master")], NOW)
         self.assertEqual(["offline barn-merge runners: ci-03",
                           "1 superseded run(s) still queued (run cancel-superseded)"], found)
+
+
+def runner(name, labels, busy=False, status="online"):
+    return {"name": name, "status": status, "busy": busy,
+            "labels": [{"name": label} for label in labels]}
+
+
+def job(status, labels, event="pull_request", workflow="Toast reads", created="2026-12-02T04:50:00Z"):
+    return {"status": status, "labels": labels, "event": event, "workflow": workflow,
+            "created_at": created}
+
+
+class PoolsTest(unittest.TestCase):
+    def test_groups_jobs_by_labels_and_counts_able_runners(self):
+        runners = [runner("wsl-01", ["self-hosted", "Linux", "X64", "barn", "pr-checkpoint"], busy=True),
+                   runner("laptop-01", ["self-hosted", "Linux", "X64", "pr-checkpoint"]),
+                   runner("ci-02", ["self-hosted", "Linux", "X64", "barn-merge"], busy=True)]
+        jobs = [job("queued", ["self-hosted", "Linux", "X64", "pr-checkpoint"]),
+                job("queued", ["self-hosted", "Linux", "X64", "pr-checkpoint"], created="2026-12-02T04:40:00Z"),
+                job("in_progress", ["self-hosted", "Linux", "X64", "pr-checkpoint"]),
+                job("in_progress", ["self-hosted", "Linux", "X64", "barn-merge"], event="merge_group")]
+        result = {pool["labels"]: pool for pool in pools(runners, jobs)}
+        checkpoint = result["pr-checkpoint"]
+        self.assertEqual((2, 1, 2, 2, 1), (checkpoint["queued"], checkpoint["running"],
+                                           checkpoint["runners"], checkpoint["online"], checkpoint["busy"]))
+        self.assertEqual("2026-12-02T04:40:00Z", checkpoint["oldest"])
+        self.assertEqual({"pull_request Toast reads": 2}, checkpoint["kinds"])
+        self.assertEqual((0, 1, 1), (result["barn-merge"]["queued"], result["barn-merge"]["running"],
+                                     result["barn-merge"]["runners"]))
+
+    def test_label_case_is_ignored_and_hosted_pools_are_marked(self):
+        runners = [runner("ci", ["self-hosted", "linux", "x64", "barn-merge"])]
+        jobs = [job("queued", ["self-hosted", "Linux", "X64", "Barn-Merge"]), job("queued", ["ubuntu-latest"])]
+        result = {pool["labels"]: pool for pool in pools(runners, jobs)}
+        self.assertEqual(1, result["barn-merge"]["runners"])
+        self.assertTrue(result["ubuntu-latest"]["hosted"])
+
+    def test_queued_jobs_no_online_runner_can_take_are_a_problem(self):
+        runners = [runner("new", ["barn-merge"])]
+        jobs = [job("queued", ["self-hosted", "Linux", "X64", "barn-merge"])]
+        found = problems([], [], [], [], NOW, pools(runners, jobs))
+        self.assertEqual(["1 job(s) need labels barn-merge that no online runner carries"], found)
 
 
 if __name__ == "__main__":
