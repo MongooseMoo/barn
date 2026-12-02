@@ -581,9 +581,15 @@ func (p *Parser) parseTryStatement() (ir.Stmt, error) {
 	return &ir.TryStmt{Pos: pos, Body: body, Handlers: handlers, Finalizer: finalizer}, nil
 }
 
-// scatterAhead reports whether the leading '{' begins a scatter-assignment
-// target rather than a list-literal expression, and whether that target has an
-// optional ('?') item.
+type braceLookahead struct {
+	offset    int
+	depth     int
+	itemStart bool
+	optional  bool
+}
+
+// optionalScatterAhead reports whether the leading '{' begins the dedicated
+// scatter production with an optional ('?') item.
 //
 // A '{...}' is fundamentally a list literal; it is a scatter target ONLY when a
 // top-level '=' immediately follows the matching '}'. This mirrors ToastStunt's
@@ -601,39 +607,60 @@ func (p *Parser) parseTryStatement() (ir.Stmt, error) {
 //	expr: '{' scatter '}' '=' expr                 (parser.y:488-495)
 //
 // The LALR parser distinguishes the two with one token of lookahead on '='.
-// We reproduce that by scanning a cloned lexer over the brace group (tracking
-// (), [] and {} nesting) and checking the token after the matching '}'.
+// A speculative scan records this decision for every nested brace along the
+// way. The real lexer is left alone so diagnostics still see errors in order.
 //
 // Only the dedicated production's 'scatter' requires an optional item; without
 // one the target is a list literal lowered by expr '=' expr, which binds with
-// assignment precedence. Callers use optional to tell the two apart.
+// assignment precedence.
 //
 // p.current is the opening '{'; p.peek is the first token inside it.
-func (p *Parser) scatterAhead() (scatter, optional bool) {
-	// Lexer is a pure value struct (no shared mutable state), so a copy gives an
-	// independent cursor we can advance without disturbing the real parser.
+func (p *Parser) optionalScatterAhead() bool {
+	if offset := p.current.Position.Offset; offset < p.scannedBracesEnd {
+		_, optional := p.optionalScatters[offset]
+		delete(p.optionalScatters, offset)
+		return optional
+	}
+
 	lex := *p.lexer
-	depth := 1 // the opening '{' (p.current) is already consumed
-	itemStart := true
-	tok := p.peek
-	for {
-		if depth == 1 && itemStart && tok.Type == TOKEN_QUESTION {
-			optional = true
+	depth := 1
+	braces := make([]braceLookahead, 1, 16)
+	braces[0] = braceLookahead{depth: 1, itemStart: true}
+	for tok := p.peek; ; tok = lex.NextToken() {
+		group := &braces[len(braces)-1]
+		if depth == group.depth && group.itemStart && tok.Type == TOKEN_QUESTION {
+			group.optional = true
 		}
-		itemStart = depth == 1 && tok.Type == TOKEN_COMMA
+		group.itemStart = depth == group.depth && tok.Type == TOKEN_COMMA
 		switch tok.Type {
 		case TOKEN_LBRACE, TOKEN_LBRACKET, TOKEN_LPAREN:
 			depth++
-		case TOKEN_RBRACE, TOKEN_RBRACKET, TOKEN_RPAREN:
-			depth--
-			if depth == 0 {
-				// tok is the matching '}'; scatter iff a top-level '=' follows.
-				return lex.NextToken().Type == TOKEN_ASSIGN, optional
+			// Deeper brace prefixes exceed the parser's own nesting limit.
+			if tok.Type == TOKEN_LBRACE && len(braces) < MaxNestingDepth {
+				braces = append(braces, braceLookahead{offset: tok.Position.Offset, depth: depth, itemStart: true})
 			}
+		case TOKEN_RBRACE, TOKEN_RBRACKET, TOKEN_RPAREN:
+			if depth == group.depth {
+				if len(braces) == 1 {
+					p.scannedBracesEnd = tok.Position.Offset
+					return group.optional && lex.NextToken().Type == TOKEN_ASSIGN
+				}
+				if group.optional {
+					probe := lex
+					if probe.NextToken().Type == TOKEN_ASSIGN {
+						if p.optionalScatters == nil {
+							p.optionalScatters = make(map[int]struct{})
+						}
+						p.optionalScatters[group.offset] = struct{}{}
+					}
+				}
+				braces = braces[:len(braces)-1]
+			}
+			depth--
 		case TOKEN_EOF:
-			return false, false
+			p.scannedBracesEnd = tok.Position.Offset
+			return false
 		}
-		tok = lex.NextToken()
 	}
 }
 
