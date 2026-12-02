@@ -296,6 +296,10 @@ func (t *State) TakeOnFailure() func(error) {
 func (t *State) CloseDone() {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
+	t.closeDoneLocked()
+}
+
+func (t *State) closeDoneLocked() {
 	if t.Done == nil || t.doneClosed {
 		return
 	}
@@ -303,22 +307,19 @@ func (t *State) CloseDone() {
 	close(t.Done)
 }
 
-// CloseDoneIfSettled closes Done when the task has terminated (Completed or
-// Killed) and no terminal result is still being delivered. State and pending
-// delivery are read under one lock: a settle by an execution that suspended
-// and released its lease may run while another execution is finishing the
-// task, after it published the terminal state but before its callback ran.
+// CloseDoneIfSettled closes Done after the terminal task has released its
+// physical execution lease and delivered any terminal result. A previous
+// slice's settle may race the current slice or its completion callback.
 func (t *State) CloseDoneIfSettled() {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
-	if t.Status != TaskCompleted && t.Status != TaskKilled {
-		return
+	t.closeDoneIfSettledLocked()
+}
+
+func (t *State) closeDoneIfSettledLocked() {
+	if t.Status.finished() && !t.executionActive && !t.resultPending {
+		t.closeDoneLocked()
 	}
-	if t.resultPending || t.Done == nil || t.doneClosed {
-		return
-	}
-	t.doneClosed = true
-	close(t.Done)
 }
 
 // NewState creates task state with the standard execution budgets and defaults.
@@ -377,11 +378,6 @@ func (t *State) GetState() TaskState {
 func (t *State) SetState(state TaskState) {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
-	// Count the transition, not the assignment: a task can be marked killed more
-	// than once as an error unwinds, and it only died once.
-	if state == TaskKilled && t.Status != TaskKilled {
-		metrics.TasksKilled.Add(1)
-	}
 	t.setStateLocked(state)
 	if state != TaskRunning {
 		t.notifyScheduleLocked()
@@ -408,6 +404,11 @@ func (t *State) SettledLocked() bool {
 // manager's index of unfinished tasks stays exact. The caller holds t.Mu.
 func (t *State) setStateLocked(state TaskState) {
 	was := t.SettledLocked()
+	// An explicit kill and the worker's cancellation unwind can both set
+	// TaskKilled. Count the transition once.
+	if state == TaskKilled && t.Status != TaskKilled {
+		metrics.TasksKilled.Add(1)
+	}
 	if state == TaskRunning && t.Status != TaskRunning {
 		t.started = true
 		t.hasStartFrame = len(t.CallStack) > 0
@@ -1150,8 +1151,7 @@ func (t *State) KillAtRow(version uint64) bool {
 	if !t.noteRowVersionLocked(version) {
 		return false
 	}
-	t.killLocked()
-	return true
+	return t.killLocked()
 }
 
 // ResumeAtRow applies a resume() published at version of the task's row by
@@ -1284,7 +1284,10 @@ func (t *State) Kill() {
 	t.killLocked()
 }
 
-func (t *State) killLocked() {
+func (t *State) killLocked() bool {
+	if t.Status == TaskCompleted {
+		return false
+	}
 	t.cancelRequested = true
 	if t.cancelKill != nil {
 		t.cancelKill()
@@ -1302,6 +1305,8 @@ func (t *State) killLocked() {
 	t.IsExecSuspended = false
 	t.ExecCommandName = ""
 	t.IsHTTPReadSuspended = false
+	t.closeDoneIfSettledLocked()
+	return true
 }
 
 // KillContext is canceled by an explicit task kill, even between slices.
