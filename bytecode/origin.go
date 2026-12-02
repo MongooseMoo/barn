@@ -86,6 +86,7 @@ func isForkInstruction(op OpCode) bool {
 
 // Fingerprint hashes everything a frame running p depends on: code,
 // constants, local names and count, line table, builtin layout and origin.
+// Hot line entries are left out (LineEntry.Hot).
 func (p *Program) Fingerprint() [32]byte {
 	hash := sha256.New()
 	write := func(parts ...any) {
@@ -112,9 +113,17 @@ func (p *Program) Fingerprint() [32]byte {
 	for _, name := range p.VarNames {
 		write(name)
 	}
-	write(p.NumLocals, len(p.LineInfo))
+	statementLines := 0
 	for _, entry := range p.LineInfo {
-		write(entry.StartIP, entry.Line)
+		if !entry.Hot {
+			statementLines++
+		}
+	}
+	write(p.NumLocals, statementLines)
+	for _, entry := range p.LineInfo {
+		if !entry.Hot {
+			write(entry.StartIP, entry.Line)
+		}
 	}
 	write(p.BuiltinLayout[:], p.Origin.Fork, p.Origin.Native, p.Origin.NativeVector, p.Origin.LanguageVersion)
 	if p.Origin.FirstLine != 0 {

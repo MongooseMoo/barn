@@ -90,12 +90,19 @@ func (c *lowerer) compileIf(n *ir.IfStmt) error {
 			return err
 		}
 		elseJump := c.emitJump(bytecode.OP_JUMP_IF_FALSE)
-		if err := c.compileBlock(arm.Body); err != nil {
+		// When the arm ends in a loop, the POP of the loop's result is the
+		// arm's last instruction and carries the arm's last line, where Toast
+		// puts the jump that ends the arm; with no later arm Barn has no such
+		// jump.
+		if err := c.compileBlockEndingOn(arm.Body, c.armEndLine(arm)); err != nil {
 			return err
 		}
 		if index == len(n.ElseIf) && len(n.Else) == 0 {
 			c.patchJump(elseJump)
 			break
+		}
+		if c.lines != nil {
+			c.markLine(c.lines.armEnd[arm])
 		}
 		endJumps = append(endJumps, c.emitJump(bytecode.OP_JUMP))
 		c.patchJump(elseJump)
@@ -125,7 +132,7 @@ func (c *lowerer) compileIf(n *ir.IfStmt) error {
 
 func (c *lowerer) compileWhile(n *ir.WhileStmt) error {
 	// Declare temp variable for loop result (break expr value or default 0)
-	resultVar := c.declareInternalVariable(c.tempVar("loop_result"))
+	resultVar := c.acquireTemp("loop_result")
 	// Initialize to 0 (default loop result when no break expr)
 	if op, ok := bytecode.MakeImmediateOpcode(0); ok {
 		c.emit(op)
@@ -158,7 +165,9 @@ func (c *lowerer) compileWhile(n *ir.WhileStmt) error {
 		return err
 	}
 
-	// Jump back to start (backward jump)
+	// Jump back to start (backward jump), on the `endwhile` line. Leaving the
+	// loop runs on the `while` line, as Toast's exit is its condition test.
+	c.markClosing(n)
 	c.emit(bytecode.OP_LOOP_WIDE)
 	// After reading opcode + uint32, IP = currentOffset + 4.
 	// We want IP - offset = loopStart.
@@ -167,6 +176,7 @@ func (c *lowerer) compileWhile(n *ir.WhileStmt) error {
 
 	// Patch exit jump
 	c.patchJump(exitJump)
+	c.markLine(c.statementLineOf(n))
 
 	// End loop and push result
 	c.endLoop()
@@ -180,8 +190,8 @@ func (c *lowerer) compileWhile(n *ir.WhileStmt) error {
 func (c *lowerer) compileRangeLoop(n *ir.RangeLoopStmt) error {
 	// Native range state has a private next cursor and end bound. The user's
 	// loop variable can be assigned in the body without changing iteration.
-	endVar := c.declareInternalVariable(c.tempVar("end"))
-	nextVar := c.declareInternalVariable(c.tempVar("range_next"))
+	endVar := c.acquireTemp("end")
+	nextVar := c.acquireTemp("range_next")
 	valueVar := c.declareVariable(n.Value)
 
 	// Evaluate both bounds from left to right before binding the user variable.
@@ -233,12 +243,14 @@ func (c *lowerer) compileRangeLoop(n *ir.RangeLoopStmt) error {
 	}
 
 	// The cursor was advanced before the body, including before continue.
+	c.markClosing(n)
 	c.emit(bytecode.OP_LOOP_WIDE)
 	offset := c.currentOffset() + 4 - loopStart
 	c.emitWideInt(offset)
 
 	// Patch exit
 	c.patchJump(exitJump)
+	c.markLine(c.statementLineOf(n))
 	c.endLoop()
 	// Break carries no value, so the loop's result is the constant zero.
 	op, _ := bytecode.MakeImmediateOpcode(0)
@@ -253,10 +265,10 @@ func (c *lowerer) compileCollectionLoop(n *ir.CollectionLoopStmt) error {
 	hasIndex := n.Index != ""
 
 	// Hidden variables (unique per loop to support nesting)
-	listVar := c.declareInternalVariable(c.tempVar("list"))
-	keysVar := c.declareInternalVariable(c.tempVar("keys"))
-	idxVar := c.declareInternalVariable(c.tempVar("idx"))
-	lenVar := c.declareInternalVariable(c.tempVar("len"))
+	listVar := c.acquireTemp("list")
+	keysVar := c.acquireTemp("keys")
+	idxVar := c.acquireTemp("idx")
+	lenVar := c.acquireTemp("len")
 	valueVar := c.declareVariable(n.Value)
 	var indexVar int
 	if hasIndex {
@@ -264,7 +276,7 @@ func (c *lowerer) compileCollectionLoop(n *ir.CollectionLoopStmt) error {
 	}
 
 	// Declare temp variable for loop result (break expr value or default 0)
-	resultVar := c.declareInternalVariable(c.tempVar("loop_result"))
+	resultVar := c.acquireTemp("loop_result")
 	if op, ok := bytecode.MakeImmediateOpcode(0); ok {
 		c.emit(op)
 	}
@@ -336,7 +348,11 @@ func (c *lowerer) compileCollectionLoop(n *ir.CollectionLoopStmt) error {
 	for _, offset := range c.currentLoop().ContinueJumps {
 		c.patchWide(offset, c.currentOffset())
 	}
+	if c.lines != nil && len(c.currentLoop().ContinueJumps) != 0 {
+		c.program.ContinueTargets = append(c.program.ContinueTargets, c.currentOffset())
+	}
 
+	c.markClosing(n)
 	// Increment + loop back: idx += 1; jump to condition. Fused FOR_RANGE_NEXT
 	// replaces GET_VAR/IMM/ADD/SET_VAR/LOOP (same opcode used by range-for).
 	c.emit(bytecode.OP_FOR_RANGE_NEXT_WIDE)
@@ -347,6 +363,7 @@ func (c *lowerer) compileCollectionLoop(n *ir.CollectionLoopStmt) error {
 
 	// Patch exit
 	c.patchJump(exitJump)
+	c.markLine(c.statementLineOf(n))
 	c.endLoop()
 	// Push loop result onto stack
 	c.emit(bytecode.OP_GET_VAR)
@@ -456,7 +473,7 @@ func (c *lowerer) prepareExceptCodes(owner ir.Node, clause int, isAny bool, code
 	if c.importLayout != nil {
 		c.importLayout.markExceptionCodes(c, owner, clause)
 	}
-	slot := c.declareInternalVariable(c.tempVar("except_codes"))
+	slot := c.acquireTemp("except_codes")
 	c.emitStoreLocal(slot)
 	if c.wideLocals {
 		return []byte{3, bytecode.ExceptCodesInLocal, byte(slot >> 8), byte(slot)}, nil
@@ -520,6 +537,10 @@ func (c *lowerer) compileTry(n *ir.TryStmt) error {
 		}
 
 		c.handlerDepth -= numHandlers
+		// The end of the body is the line before the first `except`.
+		if c.lines != nil {
+			c.markLine(c.lines.handlers[&n.Handlers[0]] - 1)
+		}
 		c.emit(bytecode.OP_END_EXCEPT)
 		c.emitByte(byte(numHandlers))
 		if c.importLayout != nil {
@@ -533,6 +554,11 @@ func (c *lowerer) compileTry(n *ir.TryStmt) error {
 		for i, handler := range n.Handlers {
 			handlerIP := c.currentOffset()
 			c.patchWide(handlerOffsetPatches[i], handlerIP)
+			if c.lines != nil {
+				// A caught error lands on its `except` line (Toast's PUT/POP
+				// there); Barn stores it without an instruction.
+				c.program.HandlerLines = append(c.program.HandlerLines, bytecode.LineEntry{StartIP: handlerIP, Line: c.lines.handlers[&n.Handlers[i]]})
+			}
 			if c.importLayout != nil {
 				c.importLayout.resetBranch(c)
 			}
@@ -541,6 +567,9 @@ func (c *lowerer) compileTry(n *ir.TryStmt) error {
 				return err
 			}
 			if i < numHandlers-1 {
+				if c.lines != nil {
+					c.markLine(c.lines.handlers[&n.Handlers[i+1]] - 1)
+				}
 				handlerEndJumps = append(handlerEndJumps, c.emitJump(bytecode.OP_JUMP))
 			}
 		}
@@ -553,6 +582,9 @@ func (c *lowerer) compileTry(n *ir.TryStmt) error {
 
 	if n.Finalizer != nil {
 		c.handlerDepth--
+		if c.lines != nil {
+			c.markLine(c.lines.finally[n])
+		}
 		c.emit(bytecode.OP_END_FINALLY_WIDE)
 		endFinallyIPPatch := len(c.program.Code)
 		c.emitWide(^uint32(0))
@@ -562,6 +594,7 @@ func (c *lowerer) compileTry(n *ir.TryStmt) error {
 		if err := c.compileBlock(n.Finalizer.Body); err != nil {
 			return err
 		}
+		c.markClosing(n)
 		c.emit(bytecode.OP_END_FINALLY_WIDE)
 		c.emitWideInt(finallyIP)
 	}
@@ -625,16 +658,49 @@ func isLoopStmt(stmt ir.Stmt) bool {
 	}
 }
 
+// markClosing gives the next instructions n's closing-keyword line.
+func (c *lowerer) markClosing(n ir.Stmt) {
+	if c.lines != nil {
+		c.markLine(c.lines.closing[n])
+	}
+}
+
 func (c *lowerer) compileBlock(stmts []ir.Stmt) error {
-	for _, stmt := range stmts {
+	return c.compileBlockEndingOn(stmts, 0)
+}
+
+// compileBlockEndingOn compiles stmts as compileBlock does and, when line is
+// set and the last statement is a loop, gives the POP of its result line
+// (markLine, so the fingerprint is unchanged).
+func (c *lowerer) compileBlockEndingOn(stmts []ir.Stmt, line int) error {
+	last := len(stmts) - 1
+	for last >= 0 {
+		if _, empty := stmts[last].(*ir.EmptyStmt); !empty {
+			break
+		}
+		last--
+	}
+	for index, stmt := range stmts {
 		if err := c.compileNode(stmt); err != nil {
 			return err
 		}
 		// Loop statements push their result value onto the stack.
 		// In block context (if/try/loop bodies), discard it to keep the stack clean.
 		if isLoopStmt(stmt) {
+			if index == last {
+				c.markLine(line)
+			}
 			c.emit(bytecode.OP_POP)
 		}
 	}
 	return nil
+}
+
+// armEndLine is the last line of n's first arm, or 0 when lines are
+// numbered by source position.
+func (c *lowerer) armEndLine(n *ir.IfStmt) int {
+	if c.lines == nil {
+		return 0
+	}
+	return c.lines.armEnd[n]
 }

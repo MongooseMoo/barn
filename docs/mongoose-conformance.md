@@ -70,6 +70,12 @@ and pass `profiles/toast/mongoose-0ff6fd7-wsl-testdb.json` as both
 manifest declares `PROMOTE_NUMBERS` false and the profile gate refuses to pair
 them.
 
+Behaviour added to the fork after 0ff6fd7 needs a build at a later commit. The
+line coverage builtins `coverage_start()` and `coverage_stop()` are checked on
+`/root/src/toaststunt-mongoose-99a114d/build-release/moo`, built the same way at
+`mongoosemoo/mongoose` 99a114d, with
+`profiles/toast/mongoose-99a114d-wsl-testdb.json` in both manifest positions.
+
 For admission-capacity comparisons, copy `profiles/barn/outbound-on.conf` to a
 disposable file and append `ADMISSION_LIMIT = 1` or `ADMISSION_LIMIT = 16`. Point
 the server command's `--config` at that file. Retain the other configuration,
