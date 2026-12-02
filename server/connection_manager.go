@@ -52,7 +52,6 @@ type listenerKey struct {
 type ConnectionManager struct {
 	connections            map[int64]*Connection
 	playerConns            map[types.ObjID]*Connection // Map player to active connection
-	playerConnHistory      map[types.ObjID][]*Connection
 	nextConnID             int64
 	mu                     sync.RWMutex
 	connectionWG           sync.WaitGroup
@@ -75,15 +74,14 @@ type ConnectionManager struct {
 // NewConnectionManager creates a new connection manager
 func NewConnectionManager(port int) *ConnectionManager {
 	return &ConnectionManager{
-		connections:       make(map[int64]*Connection),
-		playerConns:       make(map[types.ObjID]*Connection),
-		playerConnHistory: make(map[types.ObjID][]*Connection),
-		listeners:         make(map[listenerKey]*listenerRecord),
-		setupConns:        make(map[net.Conn]struct{}),
-		pendingDials:      make(map[*pendingDial]struct{}),
-		nextConnID:        2, // Start at 2 so first connection is -2 (not -1 which is NOTHING)
-		listenPort:        port,
-		connectTimeout:    5 * time.Minute,
+		connections:    make(map[int64]*Connection),
+		playerConns:    make(map[types.ObjID]*Connection),
+		listeners:      make(map[listenerKey]*listenerRecord),
+		setupConns:     make(map[net.Conn]struct{}),
+		pendingDials:   make(map[*pendingDial]struct{}),
+		nextConnID:     2, // Start at 2 so first connection is -2 (not -1 which is NOTHING)
+		listenPort:     port,
+		connectTimeout: 5 * time.Minute,
 	}
 }
 
@@ -262,7 +260,6 @@ func (cm *ConnectionManager) closeConnections(message string) {
 	cm.mu.Lock()
 	clear(cm.connections)
 	clear(cm.playerConns)
-	clear(cm.playerConnHistory)
 	cm.mu.Unlock()
 }
 
@@ -566,55 +563,6 @@ func (cm *ConnectionManager) ConnectionCount() int64 {
 		}
 	}
 	return count
-}
-
-func (cm *ConnectionManager) removePlayerHistoryConnLocked(player types.ObjID, target *Connection) {
-	history := cm.playerConnHistory[player]
-	if len(history) == 0 {
-		return
-	}
-
-	kept := history[:0]
-	for _, conn := range history {
-		if conn != nil && conn != target {
-			kept = append(kept, conn)
-		}
-	}
-	clear(history[len(kept):])
-
-	if len(kept) == 0 {
-		delete(cm.playerConnHistory, player)
-		return
-	}
-	cm.playerConnHistory[player] = kept
-}
-
-func (cm *ConnectionManager) restorePreviousPlayerConnLocked(player types.ObjID, closing *Connection) *Connection {
-	history := cm.playerConnHistory[player]
-	for len(history) > 0 {
-		candidate := history[len(history)-1]
-		history[len(history)-1] = nil
-		history = history[:len(history)-1]
-		if candidate == nil || candidate == closing {
-			continue
-		}
-		if cm.connections[candidate.ID] != candidate {
-			continue
-		}
-		if !candidate.IsLoggedIn() || candidate.GetPlayer() != player {
-			continue
-		}
-		cm.playerConns[player] = candidate
-		if len(history) == 0 {
-			delete(cm.playerConnHistory, player)
-		} else {
-			cm.playerConnHistory[player] = history
-		}
-		return candidate
-	}
-
-	delete(cm.playerConnHistory, player)
-	return nil
 }
 
 // ConnectedPlayers returns list of connected player ObjIDs.

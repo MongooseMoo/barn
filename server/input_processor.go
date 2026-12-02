@@ -709,10 +709,8 @@ func (p *InputProcessor) processDisconnect(input command.InputEvent) {
 	if wasLoggedIn {
 		if mapped := cm.playerConns[player]; mapped == conn {
 			delete(cm.playerConns, player)
-			cm.restorePreviousPlayerConnLocked(player, conn)
 		} else {
 			replacementActive = mapped != nil
-			cm.removePlayerHistoryConnLocked(player, conn)
 		}
 	} else if mapped := cm.playerConns[types.ObjID(-conn.ID)]; mapped == conn {
 		delete(cm.playerConns, types.ObjID(-conn.ID))
