@@ -255,6 +255,10 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 				slog.String("verb", t.VerbName),
 				slog.String("panic", fmt.Sprint(r)),
 				slog.String("go_stack", string(debug.Stack())))
+			s.discardCreatedForks(t)
+			if ctx := t.ContextValue(); ctx != nil {
+				builtins.DiscardPendingEffects(s.session.NewExecution(ctx, &t.State))
+			}
 			t.SetState(task.TaskKilled)
 			retErr = fmt.Errorf("internal panic: %v", r)
 		}
@@ -1634,6 +1638,11 @@ func (s *Runtime) discardCreatedForks(parent *Task) {
 	parent.CreatedForks = nil
 
 	for _, id := range created {
+		// Recovery can interrupt the slice after its store commit but before
+		// the runtime clears CreatedForks. The published row owns the child.
+		if _, published := s.store.TaskRow(id); published {
+			continue
+		}
 		if child := s.taskManager.GetTask(id); child != nil {
 			child.Kill()
 			s.taskManager.RemoveTaskIf(id, child)
