@@ -440,7 +440,7 @@ func (tx *StoreTxn) VisitPrivatePropertyValues(visit func(types.Value)) {
 		return
 	}
 	for _, write := range tx.propertyWrites {
-		visit(write.value)
+		visit(write.prop.value)
 	}
 	if tx.staged != nil {
 		for _, define := range tx.staged.propertyDefines {
