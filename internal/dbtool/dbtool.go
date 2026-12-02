@@ -535,38 +535,22 @@ func VerbLookupCommand(out, errOut io.Writer, store *dbstore.Store, spec string)
 	fmt.Fprintf(out, "Starting object: #%d (%s)\n", objID, obj.Name)
 
 	// Try to find the verb
-	verb, defObjID, err := store.DirectTxn().FindVerb(objID, verbName)
+	tx := store.DirectTxn()
+	verb, defObjID, err := tx.FindVerb(objID, verbName)
 	if err != nil {
 		fmt.Fprintf(out, "\nResult: NOT FOUND\n")
 		fmt.Fprintf(out, "Error: %v\n", err)
 
 		// Show the search path
 		fmt.Fprintf(out, "\nSearch path:\n")
-		current := objID
-		visited := make(map[types.ObjID]bool)
-		depth := 0
-		for {
-			if visited[current] {
-				fmt.Fprintf(out, "  [cycle detected at #%d]\n", current)
-				break
-			}
-			visited[current] = true
-
-			currentObj, ok := store.Get(current)
+		for _, visit := range verbLookupWalk(tx, objID, types.ObjNothing) {
+			indent := strings.Repeat("  ", visit.depth)
+			currentObj, ok := store.Get(visit.id)
 			if !ok {
-				fmt.Fprintf(out, "  #%d (NOT FOUND)\n", current)
-				break
+				fmt.Fprintf(out, "%s#%d (NOT FOUND)\n", indent, visit.id)
+				continue
 			}
-
-			indent := strings.Repeat("  ", depth)
-			fmt.Fprintf(out, "%s#%d (%s) - %d verbs\n", indent, current, currentObj.Name, currentObj.VerbCount)
-
-			currentParents, _ := store.DirectTxn().Parents(current)
-			if len(currentParents) == 0 {
-				break
-			}
-			current = currentParents[0]
-			depth++
+			fmt.Fprintf(out, "%s#%d (%s) - %d verbs\n", indent, visit.id, currentObj.Name, currentObj.VerbCount)
 		}
 		return errors.New("inspection failed")
 	}
@@ -580,38 +564,25 @@ func VerbLookupCommand(out, errOut io.Writer, store *dbstore.Store, spec string)
 
 		// Show the inheritance chain to the definition
 		fmt.Fprintf(out, "\nInheritance chain:\n")
-		current := objID
-		visited := make(map[types.ObjID]bool)
-		depth := 0
-		for current != defObjID {
-			if visited[current] {
-				fmt.Fprintf(out, "  [cycle detected]\n")
-				break
+		visits := verbLookupWalk(tx, objID, defObjID)
+		last := len(visits) - 1
+		if visits[last].id != defObjID {
+			fmt.Fprintf(out, "  [no inheritance path to #%d]\n", defObjID)
+		} else {
+			var chain []types.ObjID
+			for index := last; index >= 0; index = visits[index].from {
+				chain = append(chain, visits[index].id)
 			}
-			visited[current] = true
-
-			currentObj, ok := store.Get(current)
-			if !ok {
-				fmt.Fprintf(out, "  #%d (NOT FOUND)\n", current)
-				break
+			slices.Reverse(chain)
+			for depth, id := range chain {
+				currentObj, _ := store.Get(id)
+				marker := ""
+				if id == defObjID {
+					marker = " *** VERB DEFINED HERE ***"
+				}
+				fmt.Fprintf(out, "%s#%d (%s)%s\n", strings.Repeat("  ", depth), id, currentObj.Name, marker)
 			}
-
-			indent := strings.Repeat("  ", depth)
-			fmt.Fprintf(out, "%s#%d (%s)\n", indent, current, currentObj.Name)
-
-			currentParents, _ := store.DirectTxn().Parents(current)
-			if len(currentParents) == 0 {
-				fmt.Fprintf(out, "  [no parent, but verb is on #%d?]\n", defObjID)
-				break
-			}
-			current = currentParents[0]
-			depth++
 		}
-
-		// Print the defining object
-		defObj, _ := store.Get(defObjID)
-		indent := strings.Repeat("  ", depth)
-		fmt.Fprintf(out, "%s#%d (%s) *** VERB DEFINED HERE ***\n", indent, defObjID, defObj.Name)
 	}
 
 	fmt.Fprintf(out, "\nVerb details:\n")
@@ -621,6 +592,39 @@ func VerbLookupCommand(out, errOut io.Writer, store *dbstore.Store, spec string)
 	fmt.Fprintf(out, "  ArgSpec: %s %s %s\n", verb.ArgSpec.This, verb.ArgSpec.Prep, verb.ArgSpec.That)
 	fmt.Fprintf(out, "  Code:    %d lines\n", len(verb.Code))
 	return nil
+}
+
+type verbLookupVisit struct {
+	id    types.ObjID
+	from  int // Index of the preceding object in the path, or -1 for the receiver.
+	depth int
+}
+
+// verbLookupWalk displays the depth-first order used by StoreTxn.FindVerb.
+// Visiting a node when it comes off the stack preserves the first route to it.
+func verbLookupWalk(tx *dbstore.StoreTxn, start, definer types.ObjID) []verbLookupVisit {
+	stack := []verbLookupVisit{{id: start, from: -1}}
+	seen := make(map[types.ObjID]bool)
+	var visits []verbLookupVisit
+	for len(stack) > 0 {
+		last := len(stack) - 1
+		visit := stack[last]
+		stack = stack[:last]
+		if seen[visit.id] {
+			continue
+		}
+		seen[visit.id] = true
+		from := len(visits)
+		visits = append(visits, visit)
+		if definer != types.ObjNothing && visit.id == definer {
+			break
+		}
+		parents, _ := tx.Parents(visit.id)
+		for _, parent := range slices.Backward(parents) {
+			stack = append(stack, verbLookupVisit{id: parent, from: from, depth: visit.depth + 1})
+		}
+	}
+	return visits
 }
 
 // AncestryCommand shows the full parent chain

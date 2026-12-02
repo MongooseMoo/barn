@@ -11,6 +11,8 @@ Prevent concurrent gauge registration from panicking and tie gauge readers to th
 
 ## State
 
+The controller reported a merge conflict after #1569 landed. The resolution calls master's `ConnectionCount()` from the weak server-owner callback, keeping the lower-allocation count and server collection behavior. Open PR #1652 changes the same gauge ownership area, while #1645 adds unrelated log-reopen configuration in the same file.
+
 Wave 13 prerequisite verified. All three PRs reached 30 successful checks with only workstation Toast pending. Eight workstation runners were offline.
 
 `server/server.go:146-168` publishes readers from every LoadDatabase, including load-only callers. `metrics/metrics.go:42-46` permits two registrations to pass the same empty lookup and sends both to expvar.Publish, which rejects duplicates. The first reader also remains globally reachable, and later readers are discarded. No open PR touches metrics/metrics.go or server/server.go at the wave boundary.

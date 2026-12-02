@@ -312,9 +312,7 @@ func registerServerGauges() {
 	publish("barn.admission_maintenance_ns", func(s *Server) int64 { return int64(s.Runtime().AdmissionStats().Maintenance) })
 	publish("barn.admission_preempted", func(s *Server) int64 { return int64(s.Runtime().AdmissionStats().Preempted) })
 	publish("barn.admission_preemptions", func(s *Server) int64 { return int64(s.Runtime().AdmissionStats().Preemptions) })
-	publish("barn.connections_live", func(s *Server) int64 {
-		return int64(len(s.connManager.ConnectedPlayers(true)))
-	})
+	publish("barn.connections_live", func(s *Server) int64 { return s.connManager.ConnectionCount() })
 	// MVCC commit outcomes: a benchmark whose conflict retries rerun whole
 	// commands otherwise looks like unexplained slowness.
 	publish("barn.commit_attempts", func(s *Server) int64 { return int64(s.Store().CommitAttempts()) })

@@ -32,8 +32,8 @@ func TestRestoredTimedSuspensionResumedEarlyIsReadyNow(t *testing.T) {
 	if restored == nil || restored.GetState() != task.TaskSuspended {
 		t.Fatal("timed suspension was not restored suspended")
 	}
-	if start, _, _, _ := restored.QueuedTaskSnapshot(false); !start.Equal(deadline) {
-		t.Fatalf("queued_tasks start = %v, want the saved deadline %v", start, deadline)
+	if entry, _ := restored.QueuedTaskSnapshot(nil, false, false); !entry.StartTime.Equal(deadline) {
+		t.Fatalf("queued_tasks start = %v, want the saved deadline %v", entry.StartTime, deadline)
 	}
 
 	// resume() as a committed task row (builtins/tasks.go builtinResume).

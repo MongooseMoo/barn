@@ -70,6 +70,10 @@ func TestQueuedTasksOmitsAnonymousThisFromUnrelatedViewer(t *testing.T) {
 			t.Fatalf("queued_tasks exposed task %d with unrelated anonymous this", taskID)
 		}
 	}
+	count := callTaskBuiltin("queued_tasks", ctx, []types.Value{types.NewInt(1), types.NewInt(1)})
+	if count.IsError() || count.Val.Int() != 0 {
+		t.Fatalf("queued_tasks(1, 1) = %+v, want 0", count)
+	}
 }
 
 func TestQueuedTasksUsesToastVisibilityAndArgumentSemantics(t *testing.T) {
@@ -215,6 +219,44 @@ func TestQueuedTasksUsesToastVisibilityAndArgumentSemantics(t *testing.T) {
 	}
 	if got, want := countResult.Val.Int(), int64(visibleResult.Val.Len()); got != want {
 		t.Fatalf("queued_tasks(0, 1) = %d, want visible count %d", got, want)
+	}
+}
+
+func BenchmarkQueuedTasksFiltered(b *testing.B) {
+	ctx := newTaskBuiltinExecution()
+	ctx.Programmer = 2
+	manager := wireTestTaskManager(ctx)
+	for id := int64(1); id <= 256; id++ {
+		state := NewTask(id, 2, 1000, 1)
+		programmer := types.ObjID(3)
+		if id == 1 {
+			programmer = 2
+		}
+		state.PushFrame(types.ActivationFrame{This: 0, ThisValue: types.NewObj(0), Programmer: programmer})
+		state.ForkInfo = &types.ForkInfo{Variables: map[string]types.Value{
+			"first": types.NewInt(1), "second": types.NewInt(2), "third": types.NewInt(3),
+		}}
+		manager.RegisterTask(state)
+		state.SuspendSeconds(100)
+	}
+	for _, mode := range []struct {
+		name string
+		args []types.Value
+	}{
+		{name: "ListWithVariables", args: []types.Value{types.NewInt(1)}},
+		{name: "CountWithVariables", args: []types.Value{types.NewInt(1), types.NewInt(1)}},
+	} {
+		b.Run(mode.name, func(b *testing.B) {
+			result := callTaskBuiltin("queued_tasks", ctx, mode.args)
+			if result.IsError() || (result.Val.Type() == types.TYPE_LIST && result.Val.Len() != 1) ||
+				(result.Val.Type() == types.TYPE_INT && result.Val.Int() != 1) {
+				b.Fatalf("queued_tasks result = %+v, want one visible task", result)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				callTaskBuiltin("queued_tasks", ctx, mode.args)
+			}
+		})
 	}
 }
 
