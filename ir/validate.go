@@ -311,6 +311,7 @@ func validateGraph(root reflect.Value, initialDepth int, full bool) error {
 		current := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		v := current.value
+		var conditional *IfStmt
 		if v.IsValid() && v.Type().Implements(nodeType) {
 			if full && v.CanInterface() {
 				if node, ok := v.Interface().(Node); ok {
@@ -325,6 +326,9 @@ func validateGraph(root reflect.Value, initialDepth int, full bool) error {
 			current.depth++
 			if current.depth > MaxNestingDepth {
 				return ErrMaxNestingDepth
+			}
+			if v.CanInterface() {
+				conditional, _ = v.Interface().(*IfStmt)
 			}
 		}
 		for v.IsValid() && (v.Kind() == reflect.Interface || v.Kind() == reflect.Pointer) {
@@ -341,6 +345,18 @@ func validateGraph(root reflect.Value, initialDepth int, full bool) error {
 		case reflect.Struct:
 			for i := v.NumField() - 1; i >= 0; i-- {
 				f := v.Field(i)
+				if conditional != nil && len(conditional.ElseIf) != 0 && v.Type().Field(i).Name == "ElseIf" {
+					for j := len(conditional.ElseIf) - 1; j >= 0; j-- {
+						arm := conditional.ElseIf[j]
+						if arm == nil || len(arm.ElseIf) != 0 || len(arm.Else) != 0 {
+							return invalid(conditional.Pos, "ElseIf", "requires a condition and body")
+						}
+						// The arm's IfStmt anchors a sibling, so its condition
+						// and body have the same depth as in the first arm.
+						stack = append(stack, item{reflect.ValueOf(arm), current.depth - 1})
+					}
+					continue
+				}
 				stack = append(stack, item{f, current.depth})
 			}
 		case reflect.Slice:

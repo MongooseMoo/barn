@@ -28,9 +28,11 @@ func TestNativeCatalogPreservesHistoricalContract(t *testing.T) {
 	// TYPE_FLAG (-3, INT or BOOL) instead of TYPE_INT.
 	// read became ImplementationOwned: it crosses the boundary itself, after its
 	// authority and connection checks, so a denied read stays retryable.
+	// connection_name_lookup became ImplementationOwned so only a requested
+	// rewrite crosses the boundary, after authority and connection checks.
 	// verb_cache_stats and log_cache_stats became ImplementationOwned so they
 	// preserve wizard checks before crossing the irreversible-effect boundary.
-	const expected = "ac2e6e698d908103c7270672fdf59acc901c152acac8d3d321c3520bc353e144"
+	const expected = "16e41c710c9d2fcc0ecefd72a317740679547aab006ee637c086a149ea45765e"
 	type contract struct {
 		Name       string
 		Signature  *Signature

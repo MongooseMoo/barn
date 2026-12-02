@@ -8,8 +8,7 @@ import (
 	"github.com/MongooseMoo/barn/bytecode"
 )
 
-// Overflow errors of the one-byte local slot range. Either one makes the
-// compiler lower the program again with uint16 local operands (lowerProgram).
+// Local slot overflow errors used by lowerProgram to choose the next layout.
 var (
 	errTooManyLocals      = errors.New("too many local variables (max 256)")
 	errTooManyTemporaries = errors.New("too many local variables (max 256 including compiler temporaries)")
@@ -95,6 +94,22 @@ func (c *lowerer) declareInternalVariable(name string) int {
 	if idx+1 > c.program.NumLocals {
 		c.program.NumLocals = idx + 1
 	}
+	return idx
+}
+
+// acquireTemp returns a compiler temporary for one construct. Ordinarily each
+// construct gets a slot of its own, the layout every program that fits was
+// compiled with; a saved task is restored only if its source compiles to the
+// same bytes again (vm/persistence.go), so that layout must not change. With
+// reuseTemps set, the slot is named by how many temporaries are live, and
+// compileNode frees it when the construct that acquired it is finished, so a
+// verb needs no more temporaries than its constructs nest deep.
+func (c *lowerer) acquireTemp(prefix string) int {
+	if !c.reuseTemps {
+		return c.declareInternalVariable(c.tempVar(prefix))
+	}
+	idx := c.declareInternalVariable(fmt.Sprintf("__live_temp_%d__", c.liveTemps))
+	c.liveTemps++
 	return idx
 }
 

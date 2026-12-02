@@ -150,6 +150,9 @@ func (vm *VM) listIndex(element, list types.Value) int {
 	case types.TYPE_FLOAT, types.TYPE_BOOL:
 		// These types can participate in mixed-type equality below.
 	default:
+		if element.Type() == types.TYPE_STR {
+			return list.ListIndexOfString(element.Str(), false)
+		}
 		for i, item := range items {
 			if element.Equal(item) {
 				return i + 1

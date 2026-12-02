@@ -194,6 +194,7 @@ func newRuntimeWithRegistry(store *dbstore.Store, options config.Options, worker
 		}
 	}
 	s.session = builtins.NewSession(registry, host)
+	manager.coverage = s.session.Coverage()
 	s.scheduler = newScheduler(workerCount, taskIsConflictRetryable, s.runTask)
 	s.scheduler.SetLane(forkFirstRunLane)
 	if store != nil {

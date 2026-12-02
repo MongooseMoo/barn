@@ -279,6 +279,21 @@ jobs:
             --admission-evidence-context="barn-notifications:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${GITHUB_SHA}" \
             --junitxml="${{ github.workspace }}/notifications-results.xml" -q
 
+          # The Mongoose coverage oracle enables numeric promotion, unlike the stock oracle above.
+          uv run --project moo-conformance-tests --frozen moo-conformance \
+            --candidate-root="${{ github.workspace }}" \
+            --moo-suite-root="${{ github.workspace }}/tests/mongoose-conformance" \
+            --moo-suite-path=builtins/coverage.yaml \
+            --server-command "${{ github.workspace }}/bin/barn serve --db {db} --listen tcp://127.0.0.1:{port} --config=${{ github.workspace }}/profiles/barn/outbound-on.conf --promote-numbers --profile-id=barn-linux-testdb-outbound-on-promote-numbers --profile-manifest={manifest}" \
+            --server-db="${{ github.workspace }}/.tmp/conformance/db/Test.db" \
+            --server-db-dir="${{ github.workspace }}/.tmp/conformance/db/startup" \
+            --moo-host=127.0.0.1 \
+            --oracle-profile-manifest="${{ github.workspace }}/profiles/toast/mongoose-99a114d-wsl-testdb.json" \
+            --fail-on-unexpected-skip --strict-markers \
+            --admission-evidence-output="${{ github.workspace }}/coverage-admission.json" \
+            --admission-evidence-context="barn-coverage:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${GITHUB_SHA}" \
+            --junitxml="${{ github.workspace }}/coverage-results.xml" -q
+
       - name: Upload shard results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -290,6 +305,8 @@ jobs:
             conformance-admission.json
             notifications-results.xml
             notifications-admission.json
+            coverage-results.xml
+            coverage-admission.json
             issue-423-*-results.xml
             issue-423-*-admission.json
             conformance-logs/

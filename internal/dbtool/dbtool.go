@@ -357,7 +357,7 @@ func resultLine(outcome engine.EvalOutcome) string {
 		if result.Val.IsNone() {
 			return "=> 0"
 		}
-		return "=> " + result.Val.String()
+		return "=> " + builtins.PublicLiteral(result.Val)
 	}
 	return "Error: " + result.Error.String()
 }

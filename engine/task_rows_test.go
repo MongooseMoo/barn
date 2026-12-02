@@ -386,6 +386,44 @@ func TestKillAndResumeRefusals(t *testing.T) {
 	}
 }
 
+func TestBackgroundTestWaitCannotBeResumed(t *testing.T) {
+	store := newBoundaryTestStore(t)
+	s := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, 1)
+	defer s.Stop()
+	target := suspendRowTarget(t, s, 6701, 5, `set_thread_mode(1); return background_test("ready", 2);`)
+	if row, ok := store.TaskRow(target.ID); !ok || row.Status != dbstore.TaskRowRunning {
+		t.Fatalf("background task row = %+v, present %v; want running", row, ok)
+	}
+	target.Mu.RLock()
+	snapshot := target.PersistenceSnapshotLocked()
+	target.Mu.RUnlock()
+	if !snapshot.IsExecSuspended || snapshot.ExecCommandName != "background_test" {
+		t.Fatalf("checkpoint wait = %t %q, want a named background_test wait", snapshot.IsExecSuspended, snapshot.ExecCommandName)
+	}
+	if info := target.ToQueuedTaskInfo(true); info.Get(2).Str() != "background_test" || info.Len() != 10 {
+		t.Fatalf("queued task info = %s, want a named external wait without variables", info)
+	}
+	owner := newRowTask(t, s, 6700, 5, "return `resume(6701, \"replacement\") ! ANY';")
+	owner.Context.IsWizard = false
+	if err := s.runTask(owner); err != nil {
+		t.Fatal(err)
+	}
+	if got := resultString(owner); got != "E_INVARG" {
+		t.Errorf("owner resume() = %s, want E_INVARG", got)
+	}
+	if got := resumeVia(t, s, target.ID, `"replacement"`); got != "E_INVARG" {
+		t.Errorf("wizard resume() = %s, want E_INVARG", got)
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	for target.GetState() == task.TaskSuspended && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	s.ProcessReadyTasks()
+	if got := resultString(target); got != `"ready"` {
+		t.Errorf("background_test result = %s, want %q", got, "ready")
+	}
+}
+
 func TestExecCompletionBeforeHandoffKeepsTaskRowNonResumable(t *testing.T) {
 	childResult := types.NewList([]types.Value{types.NewInt(0), types.NewStr("output"), types.NewStr("")})
 	var execCompletion builtins.BuiltinFunc = func(ctx *builtins.Execution, _ []types.Value) types.Result {
