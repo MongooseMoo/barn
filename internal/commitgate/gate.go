@@ -3,6 +3,7 @@ package commitgate
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"sync/atomic"
 )
@@ -226,7 +227,7 @@ func (g *Gate) acquireSlow(ctx context.Context, mode Mode, tr *trackedRequest, c
 			atomic.StoreUint32(&r.state, grantReleased)
 			for i, q := range g.queue {
 				if q == r {
-					g.queue = append(g.queue[:i], g.queue[i+1:]...)
+					g.queue = slices.Delete(g.queue, i, i+1)
 					break
 				}
 			}
