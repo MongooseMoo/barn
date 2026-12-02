@@ -155,6 +155,19 @@ func (w *Writer) writeIntLine(prefix string, n int64, suffix string) error {
 	return err
 }
 
+// writeIntFields writes space-delimited decimal fields followed by end.
+// A header can end in a space when a typed value continues the same line.
+func (w *Writer) writeIntFields(end byte, first int64, rest ...int64) error {
+	buf := strconv.AppendInt(w.numBuf[:0], first, 10)
+	for _, n := range rest {
+		buf = append(buf, ' ')
+		buf = strconv.AppendInt(buf, n, 10)
+	}
+	buf = append(buf, end)
+	_, err := w.w.Write(buf)
+	return err
+}
+
 // writeFloat writes a float with %.19g format followed by newline
 // This matches ToastStunt's DBL_DIG + 4 = 19 significant digits
 func (w *Writer) writeFloat(f float64) error {

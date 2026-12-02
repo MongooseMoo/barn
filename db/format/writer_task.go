@@ -71,7 +71,7 @@ func (w *Writer) writeQueuedTask(t task.Snapshot) error {
 	}
 	st := checkpointTaskStartSeconds(t.StartTime)
 
-	if _, err := fmt.Fprintf(w.w, "0 %d %d %d\n", firstLineno, st, t.ID); err != nil {
+	if err := w.writeIntFields('\n', 0, int64(firstLineno), st, t.ID); err != nil {
 		return err
 	}
 
@@ -134,7 +134,10 @@ func (w *Writer) writeInterruptedTasks() error {
 			}
 			status = interrupted.ExecCommandName
 		}
-		if err := w.writeString(fmt.Sprintf("%d %s", interrupted.ID, status)); err != nil {
+		if err := checkCheckpointLine(status); err != nil {
+			return err
+		}
+		if err := w.writeIntLine("", interrupted.ID, " "+status); err != nil {
 			return err
 		}
 		if err := w.writeValue(interrupted.TaskLocal); err != nil {
@@ -175,6 +178,10 @@ func (w *Writer) writeInterruptedTasks() error {
 // then reads the number as the activation's debug flag. Barn writes the
 // definer as an object, so the number is that type's code.
 const activationDefinerType = TypeObj
+
+func (w *Writer) writeActivationFields(this, player, programmer, verbLoc types.ObjID) error {
+	return w.writeIntFields('\n', int64(this), -7, -8, int64(player), -9, int64(programmer), int64(verbLoc), -10, activationDefinerType)
+}
 
 // writeActivationAsPI writes activation in Program Info format
 // Format:
@@ -237,8 +244,7 @@ func (w *Writer) writeActivationAsPI(t task.Snapshot) error {
 	}
 
 	// Header: {this} {unused1} {unused2} {player} {unused3} {programmer} {vloc} {unused4} {vloc type}
-	if _, err := fmt.Fprintf(w.w, "%d -7 -8 %d -9 %d %d -10 %d\n",
-		thisObj, player, programmer, vloc, activationDefinerType); err != nil {
+	if err := w.writeActivationFields(thisObj, player, programmer, vloc); err != nil {
 		return err
 	}
 
