@@ -49,6 +49,11 @@ func TestParseSpec(t *testing.T) {
 				OriginPatterns: []string{"example.com", "https://*.example.net"}},
 		},
 		{
+			name: "WebSocket telnet framing",
+			raw:  "ws://127.0.0.1:8765/?framing=telnet",
+			want: Spec{Protocol: ProtocolWebSocket, Interface: "127.0.0.1", Port: 8765, Path: "/", WebSocketTelnet: true},
+		},
+		{
 			name: "secure WebSocket",
 			raw:  "wss://:7780/moo?cert=server.crt&key=server.key&origin=example.com",
 			want: Spec{
@@ -85,6 +90,9 @@ func TestParseSpecRejectsInvalidConfiguration(t *testing.T) {
 		"ws://:7777?origin=",
 		"ws://:7777?origin=*",
 		"ws://:7777?origin=%5B",
+		"tcp://:7777?framing=telnet",
+		"ws://:7777?framing=unknown",
+		"ws://:7777?framing=telnet&framing=text",
 		"tcp://:7777?cert=server.crt&key=server.key",
 		"tls://:7778",
 	}

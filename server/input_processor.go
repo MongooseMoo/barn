@@ -156,7 +156,7 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 
 	var readDeadline time.Time
 	deadlineTransport, _ := conn.transport.(interface{ SetReadDeadline(time.Time) error })
-	tcpTransport, _ := conn.transport.(*TCPTransport)
+	deadlineClearer, _ := conn.transport.(interface{ clearReadDeadline() })
 	for {
 		select {
 		case <-conn.ctx.Done():
@@ -168,8 +168,8 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 			// Toast times out only inbound connections that have not logged in.
 			if conn.IsLoggedIn() || conn.IsOutbound() {
 				readDeadline = time.Time{}
-				if tcpTransport != nil {
-					tcpTransport.clearReadDeadline()
+				if deadlineClearer != nil {
+					deadlineClearer.clearReadDeadline()
 				} else {
 					_ = deadlineTransport.SetReadDeadline(time.Time{})
 				}
