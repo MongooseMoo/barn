@@ -91,7 +91,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 		if r := s.load(id); r != nil && r.recycled {
 			return fmt.Errorf("object #%d already recycled", id)
 		}
-		if r := s.anonObjects[id]; r != nil && r.recycled {
+		if r := s.anonObjects[id]; (r != nil && r.recycled) || (r == nil && s.ids.anonymousIssued(id)) {
 			return fmt.Errorf("object #%d already recycled", id)
 		}
 		return fmt.Errorf("object #%d does not exist", id)
@@ -101,6 +101,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 	// ToastStunt; they remain valid (property access through a recycled parent
 	// simply raises E_PROPNF). The anon is only invalidated when recycled itself.
 
+	outOfBand := s.anonObjects[id] == obj
 	obj = s.republishForMutation(obj)
 	ts := s.bumpClockLocked()
 	s.noteWaifRootsChanged()
@@ -176,7 +177,12 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 		parent := s.load(parentID)
 		if validLiveObject(parent) {
 			parent = s.republishForMutation(parent)
-			parent.children = removeObjID(parent.children, id)
+			if obj.anonymous {
+				parent.anonymousChildren = removeObjID(parent.anonymousChildren, id)
+			}
+			if !outOfBand {
+				parent.children = removeObjID(parent.children, id)
+			}
 			stampObjectRelationship(parent, ts)
 		}
 	}
@@ -196,6 +202,10 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 		s.ids.recycled = append(s.ids.recycled, id)
 	} else {
 		s.forgetFinalizerTag(id)
+		if outOfBand {
+			delete(s.anonObjects, id)
+			s.recordAnonymousRetirement(id, ts)
+		}
 	}
 	s.refreshDirectRefs(id)
 
@@ -365,8 +375,8 @@ func (s *Store) numberedSlotFreeLocked(id types.ObjID) bool {
 	if obj := s.load(id); obj != nil {
 		return obj.recycled
 	}
-	// An anonymous identity is never available to renumber.
-	return s.anonObjects[id] == nil
+	// An issued anonymous identity stays reserved after retirement.
+	return !s.ids.anonymousIssued(id)
 }
 
 // Renumber moves an object from oldID to newID, updating all references.

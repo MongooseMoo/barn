@@ -6,6 +6,8 @@ import (
 	"github.com/MongooseMoo/barn/internal/commitgate"
 	"github.com/MongooseMoo/barn/types"
 	"math"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -200,8 +202,57 @@ type idAllocator struct {
 	max           atomic.Int64
 	highWater     atomic.Int64
 	anonHighWater atomic.Int64
-	recycledMu    sync.Mutex    // guards recycled against concurrent decentralized recyclers
-	recycled      []types.ObjID // recycled numbered ids, offered again by LowestFreeID
+	// Sorted, disjoint ranges of issued anonymous IDs, guarded by store.mu.
+	// A retired identity stays reserved without retaining an object image.
+	issuedAnonymous []anonymousIDRange
+	recycledMu      sync.Mutex    // guards recycled against concurrent decentralized recyclers
+	recycled        []types.ObjID // recycled numbered ids, offered again by LowestFreeID
+}
+
+type anonymousIDRange struct {
+	first, last types.ObjID
+}
+
+// issueAnonymous records id and returns false if it was already issued.
+// Consecutive allocations extend one range, even if their objects are recycled.
+func (a *idAllocator) issueAnonymous(id types.ObjID) bool {
+	ranges := a.issuedAnonymous
+	i := a.anonymousRange(id)
+	if i < len(ranges) && ranges[i].first <= id {
+		return false
+	}
+	joinsLeft := i > 0 && ranges[i-1].last == id-1
+	joinsRight := i < len(ranges) && ranges[i].first-1 == id
+	switch {
+	case joinsLeft && joinsRight:
+		ranges[i-1].last = ranges[i].last
+		a.issuedAnonymous = slices.Delete(ranges, i, i+1)
+	case joinsLeft:
+		ranges[i-1].last = id
+	case joinsRight:
+		ranges[i].first = id
+	default:
+		a.issuedAnonymous = slices.Insert(ranges, i, anonymousIDRange{first: id, last: id})
+	}
+	return true
+}
+
+func (a *idAllocator) anonymousRange(id types.ObjID) int {
+	n := len(a.issuedAnonymous)
+	if n == 0 || a.issuedAnonymous[n-1].last < id {
+		return n
+	}
+	return sort.Search(n, func(i int) bool {
+		return a.issuedAnonymous[i].last >= id
+	})
+}
+
+func (a *idAllocator) anonymousIssued(id types.ObjID) bool {
+	if id < AnonymousIdentityBase {
+		return false
+	}
+	i := a.anonymousRange(id)
+	return i < len(a.issuedAnonymous) && a.issuedAnonymous[i].first <= id
 }
 
 // waifVersions holds the domain WAIF images are published in, and the
@@ -247,6 +298,17 @@ type readerRegistry struct {
 type historyIndex struct {
 	mu   sync.Mutex // guards byID appends from concurrent COW committers
 	byID map[types.ObjID][]objectHistory
+	// An old snapshot must distinguish an identity that was recycled after
+	// it began from one that was already retired. Keep timestamps only while
+	// a registered reader can see that distinction.
+	anonymousRetiredAt map[types.ObjID]uint64
+	anonymousRetired   []anonymousRetirement // ascending timestamp
+	anonymousDue       atomic.Uint64
+}
+
+type anonymousRetirement struct {
+	id types.ObjID
+	ts uint64
 }
 
 // waifRootsMemo memoizes the PersistentWaifRoots top-level scan. epoch
@@ -490,7 +552,9 @@ func (s *Store) allocateAnonymousID() (types.ObjID, types.ErrorCode) {
 	if s.ids.anonHighWater.Load() == math.MaxInt64 {
 		return types.ObjNothing, types.E_QUOTA
 	}
-	return types.ObjID(s.ids.anonHighWater.Add(1)), types.E_NONE
+	id := types.ObjID(s.ids.anonHighWater.Add(1))
+	s.ids.issueAnonymous(id)
+	return id, types.E_NONE
 }
 
 // NextAnonymousID returns the identity the next anonymous object will get,
@@ -910,10 +974,8 @@ func (s *Store) Add(obj *Object) error {
 		return fmt.Errorf("object #%d already exists", obj.id)
 	}
 
-	// Published non-verb backing belongs to the store. Builders can retain
-	// supplied arrays/maps; detach them once so later images can share facets
-	// they do not change. Verb inputs retain their separate ownership handling.
-	obj = cloneObjectNonVerbState(obj)
+	// Detach builder input once so later images can share published backing.
+	obj = cloneObjectForReadTxn(obj)
 	ts := s.bumpClockLocked()
 	s.noteWaifRootsChanged()
 	s.noteResolutionShapeChanged()
@@ -937,7 +999,7 @@ func (s *Store) AddAnonymous(obj *Object) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.anonObjects[obj.id] != nil {
+	if !s.ids.issueAnonymous(obj.id) {
 		return fmt.Errorf("anonymous object #%d already exists", obj.id)
 	}
 	obj = cloneObjectNonVerbState(obj)

@@ -31,6 +31,8 @@ type lowerer struct {
 	loops                 []loopContext        // Loop context stack for break/continue
 	handlerDepth          int                  // Active handlers in the current activation
 	tempCount             int                  // Counter for unique temporary variable names
+	reuseTemps            bool                 // Free each construct's temporaries when it ends (see acquireTemp)
+	liveTemps             int                  // Temporaries held by unfinished constructs, when reuseTemps
 	wideLocals            bool                 // Local operands are uint16 behind OP_WIDE_LOCALS (see lowerProgram)
 	propertyAssignDepth   int                  // Active property-assignment nesting depth for reusable temp slots
 	scatterDepth          int                  // Active scatter-assignment nesting depth for reusable temp slots
@@ -50,15 +52,16 @@ type lowerer struct {
 	bound map[string]bool
 }
 
-// lowerProgram lowers program with a new lowerer. A program whose locals do
-// not fit the 256 slots one operand byte names is lowered again with uint16
-// local operands (OP_WIDE_LOCALS): MOO puts no limit on a verb's variables.
-// Programs that fit keep their bytes. importing makes each lowering observed
-// by a new import layout.
+// lowerProgram keeps the original layout for programs that fit in 256 slots.
+// When the temporaries exhaust those slots, it first tries reusing them.
+// Programs that still overflow are lowered with uint16 local operands.
 func lowerProgram(registry map[string]int, lines *statementLines, program *ir.Program, importing bool) (*lowerer, *bytecode.Program, error) {
-	lower, compiled, err := lowerOnce(registry, lines, program, importing, false)
+	lower, compiled, err := lowerOnce(registry, lines, program, importing, false, false)
+	if errors.Is(err, errTooManyTemporaries) {
+		lower, compiled, err = lowerOnce(registry, lines, program, importing, false, true)
+	}
 	if errors.Is(err, errTooManyLocals) || errors.Is(err, errTooManyTemporaries) {
-		lower, compiled, err = lowerOnce(registry, lines, program, importing, true)
+		lower, compiled, err = lowerOnce(registry, lines, program, importing, true, false)
 		if errors.Is(err, errTooManyLocals) || errors.Is(err, errTooManyTemporaries) {
 			err = fmt.Errorf("too many local variables (max %d including compiler temporaries)", bytecode.MaxWideLocals)
 		}
@@ -66,10 +69,11 @@ func lowerProgram(registry map[string]int, lines *statementLines, program *ir.Pr
 	return lower, compiled, err
 }
 
-func lowerOnce(registry map[string]int, lines *statementLines, program *ir.Program, importing, wideLocals bool) (*lowerer, *bytecode.Program, error) {
+func lowerOnce(registry map[string]int, lines *statementLines, program *ir.Program, importing, wideLocals, reuseTemps bool) (*lowerer, *bytecode.Program, error) {
 	lower := newLowerer(registry)
 	lower.lines = lines
 	lower.wideLocals = wideLocals
+	lower.reuseTemps = reuseTemps
 	if importing {
 		lower.importLayout = newBarnImportLayout()
 	}
@@ -186,6 +190,9 @@ func (c *lowerer) compileNode(node ir.Node) error {
 	if c.importLayout != nil {
 		finish := c.importLayout.enter(c, node)
 		defer finish()
+	}
+	if c.reuseTemps {
+		defer func(live int) { c.liveTemps = live }(c.liveTemps)
 	}
 
 	// Track source line for runtime error reporting

@@ -31,10 +31,28 @@ func (tx *StoreTxn) existingObject(objID types.ObjID) (*Object, types.ErrorCode)
 	if exists {
 		return obj, types.E_NONE
 	}
-	if obj != nil && obj.recycled {
+	if obj != nil && obj.recycled || obj == nil && objID >= AnonymousIdentityBase && tx.seesAnonymousRetirement(objID) {
 		return nil, types.E_INVARG
 	}
 	return nil, types.E_INVIND
+}
+
+func (tx *StoreTxn) seesAnonymousRetirement(id types.ObjID) bool {
+	s := tx.store
+	if s == nil {
+		return false
+	}
+	if !tx.locked {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+	}
+	if !s.ids.anonymousIssued(id) || s.anonObjects[id] != nil {
+		return false
+	}
+	s.history.mu.Lock()
+	retiredAt := s.history.anonymousRetiredAt[id]
+	s.history.mu.Unlock()
+	return tx.direct || retiredAt <= tx.readTS
 }
 
 func (tx *StoreTxn) Valid(objID types.ObjID) bool {

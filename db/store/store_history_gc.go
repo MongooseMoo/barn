@@ -274,6 +274,45 @@ func (s *Store) pruneObjectHistory(id types.ObjID, floor uint64) {
 	s.history.mu.Unlock()
 }
 
+// recordAnonymousRetirement runs under store.mu.Lock. Advertise the entry
+// before sampling the floor so a concurrent final reader cannot miss it.
+func (s *Store) recordAnonymousRetirement(id types.ObjID, ts uint64) {
+	h := &s.history
+	h.mu.Lock()
+	lazySet(&h.anonymousRetiredAt, id, ts)
+	h.anonymousRetired = append(h.anonymousRetired, anonymousRetirement{id, ts})
+	h.anonymousDue.Store(h.anonymousRetired[0].ts)
+	h.mu.Unlock()
+	s.pruneAnonymousRetirements()
+}
+
+func (s *Store) pruneAnonymousRetirements() {
+	due := s.history.anonymousDue.Load()
+	if due == 0 {
+		return
+	}
+	if oldest, live := s.oldestLiveReadTS(); live && oldest < due {
+		return
+	}
+	floor := s.historyFloor()
+	if floor < due {
+		return
+	}
+	h := &s.history
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for len(h.anonymousRetired) > 0 && h.anonymousRetired[0].ts <= floor {
+		delete(h.anonymousRetiredAt, h.anonymousRetired[0].id)
+		h.anonymousRetired = h.anonymousRetired[1:]
+	}
+	if len(h.anonymousRetired) == 0 {
+		h.anonymousRetired, h.anonymousRetiredAt = nil, nil
+		h.anonymousDue.Store(0)
+	} else {
+		h.anonymousDue.Store(h.anonymousRetired[0].ts)
+	}
+}
+
 // HistoryStats is a point-in-time count of the superseded object images the
 // store retains and of what holds the live-read floor behind the clock.
 type HistoryStats struct {
@@ -320,6 +359,7 @@ func (tx *StoreTxn) release() {
 	tx.noteEarlyRelease()
 	if tx.store != nil {
 		tx.store.deregisterReadTS(tx.readTS)
+		tx.store.pruneAnonymousRetirements()
 		if tx.store.waifs.pending.Load() {
 			tx.store.pruneWaifHistory()
 		}

@@ -24,7 +24,7 @@ func (w *Writer) writeSuspendedTask(snapshot task.Snapshot) error {
 	if start.IsZero() {
 		start = time.Now()
 	}
-	if _, err := fmt.Fprintf(w.w, "%d %d ", checkpointTaskStartSeconds(start), snapshot.ID); err != nil {
+	if err := w.writeIntFields(' ', checkpointTaskStartSeconds(start), snapshot.ID); err != nil {
 		return err
 	}
 	if err := w.writeValue(snapshot.WakeValue); err != nil {
@@ -74,8 +74,7 @@ func (w *Writer) writeVMHeader(machine *task.VMSnapshot, ready int) error {
 	if machine.Frames[0].Native != nil {
 		vector, ready = machine.NativeRootVector, 0
 	}
-	_, err := fmt.Fprintf(w.w, "%d %d %d %d\n", len(machine.Frames)-1, vector, ready, machine.MaxStackDepth)
-	return err
+	return w.writeIntFields('\n', int64(len(machine.Frames)-1), int64(vector), int64(ready), int64(machine.MaxStackDepth))
 }
 
 func (w *Writer) writeVMFrame(frame task.VMFrameSnapshot, activation types.ActivationFrame) error {
@@ -103,7 +102,7 @@ func (w *Writer) writeVMFrame(frame task.VMFrameSnapshot, activation types.Activ
 	}
 
 	bound := orderedBoundLocalIndices(frame)
-	if err := w.writeString(fmt.Sprintf("%d variables", len(bound))); err != nil {
+	if err := w.writeIntLine("", int64(len(bound)), " variables"); err != nil {
 		return err
 	}
 	for _, i := range bound {
@@ -116,7 +115,7 @@ func (w *Writer) writeVMFrame(frame task.VMFrameSnapshot, activation types.Activ
 		}
 	}
 
-	if err := w.writeString(fmt.Sprintf("%d rt_stack slots in use", len(frame.Stack))); err != nil {
+	if err := w.writeIntLine("", int64(len(frame.Stack)), " rt_stack slots in use"); err != nil {
 		return err
 	}
 	for _, value := range frame.Stack {
@@ -131,8 +130,7 @@ func (w *Writer) writeVMFrame(frame task.VMFrameSnapshot, activation types.Activ
 	if err := w.writeValue(vmFrameMetadata(frame)); err != nil {
 		return err
 	}
-	_, err := fmt.Fprintf(w.w, "%d 0 %d\n", frame.IP, frame.IP)
-	return err
+	return w.writeIntFields('\n', int64(frame.IP), 0, int64(frame.IP))
 }
 
 // writeNativeVMFrame writes a frame in Toast's form, as Toast's write_activ
@@ -143,7 +141,7 @@ func (w *Writer) writeNativeVMFrame(frame task.VMFrameSnapshot, activation types
 	if len(native.OperandTypes) != len(frame.Stack) || len(frame.Locals) != len(frame.Program.VarNames) || (native.Builtin != nil) != (frame.BuiltinPC != 0) {
 		return fmt.Errorf("native frame is incomplete")
 	}
-	if err := w.writeString(fmt.Sprintf("language version %d", native.LanguageVersion)); err != nil {
+	if err := w.writeIntLine("language version ", int64(native.LanguageVersion), ""); err != nil {
 		return err
 	}
 	for _, line := range frame.Program.Source {
@@ -154,7 +152,7 @@ func (w *Writer) writeNativeVMFrame(frame task.VMFrameSnapshot, activation types
 	if err := w.writeString("."); err != nil {
 		return err
 	}
-	if err := w.writeString(fmt.Sprintf("%d variables", len(frame.Program.VarNames))); err != nil {
+	if err := w.writeIntLine("", int64(len(frame.Program.VarNames)), " variables"); err != nil {
 		return err
 	}
 	for index, name := range frame.Program.VarNames {
@@ -165,7 +163,7 @@ func (w *Writer) writeNativeVMFrame(frame task.VMFrameSnapshot, activation types
 			return err
 		}
 	}
-	if err := w.writeString(fmt.Sprintf("%d rt_stack slots in use", len(frame.Stack))); err != nil {
+	if err := w.writeIntLine("", int64(len(frame.Stack)), " rt_stack slots in use"); err != nil {
 		return err
 	}
 	for index, value := range frame.Stack {
@@ -192,7 +190,7 @@ func (w *Writer) writeNativeVMFrame(frame task.VMFrameSnapshot, activation types
 	if err := w.writeValue(native.Temporary); err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(w.w, "%d %d %d\n", frame.IP, frame.BuiltinPC, native.ErrorPC); err != nil {
+	if err := w.writeIntFields('\n', int64(frame.IP), int64(frame.BuiltinPC), int64(native.ErrorPC)); err != nil {
 		return err
 	}
 	if native.Builtin == nil {
@@ -336,15 +334,7 @@ func (w *Writer) writeVMActivationAsPI(frame task.VMFrameSnapshot, activation ty
 	if err := w.writeInt(threaded); err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(
-		w.w,
-		"%d -7 -8 %d -9 %d %d -10 %d\n",
-		frame.This,
-		frame.Player,
-		programmer,
-		frame.VerbLoc,
-		activationDefinerType,
-	); err != nil {
+	if err := w.writeActivationFields(frame.This, frame.Player, programmer, frame.VerbLoc); err != nil {
 		return err
 	}
 	for _, placeholder := range []string{"No", "More", "Parse", "Infos", frame.Verb, storedVerb} {

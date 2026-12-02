@@ -99,7 +99,7 @@ type State struct {
 	ForkCreator    ForkCreator        // For creating forked tasks
 	CancelFunc     context.CancelFunc // For cancellation (exported for the engine)
 	ExecCancelFunc context.CancelFunc // For cancelling an exec() subprocess
-	StmtIndex      int                // Current statement index (for suspend/resume)
+	StmtIndex      int                // Current statement index (for suspend/resume), guarded by Mu
 
 	// Verb context (set for verb tasks)
 	VerbName            string
@@ -1205,6 +1205,21 @@ func (t *State) ResumeAndClaim(value types.Value) bool {
 func (t *State) CompleteExec(value types.Value) bool {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
+	return t.completeExecLocked(value)
+}
+
+// CompleteExecGeneration completes the named external wait only if the task
+// is still suspended in the attempt that started it.
+func (t *State) CompleteExecGeneration(gen uint64, value types.Value) bool {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	if !t.IsExecSuspended || t.suspendGen != gen {
+		return false
+	}
+	return t.completeExecLocked(value)
+}
+
+func (t *State) completeExecLocked(value types.Value) bool {
 	if t.Status != TaskSuspended {
 		return false
 	}

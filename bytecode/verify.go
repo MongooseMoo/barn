@@ -3,6 +3,8 @@ package bytecode
 import (
 	"encoding/binary"
 	"fmt"
+
+	"github.com/MongooseMoo/barn/types"
 )
 
 // VerifyProgram validates persisted bytecode before it reaches the VM's
@@ -154,23 +156,31 @@ func verifyLoopsTick(code []byte, instructions []decodedInstruction, heights []i
 func stackHeights(codeLength int, instructions []decodedInstruction) ([]int, error) {
 	heights := make([]int, codeLength)
 	index := make([]int, codeLength)
+	handlers := make([]*handlerScope, len(instructions))
+	cleanups := make(map[int]bool)
 	for ip := range heights {
 		heights[ip], index[ip] = -1, -1
 	}
 	for i, instruction := range instructions {
 		index[instruction.ip] = i
+		if instruction.op == OP_TRY_FINALLY || instruction.op == OP_TRY_FINALLY_WIDE {
+			cleanups[branchTarget(instruction)] = true
+		}
 	}
 	var pending []int
-	reach := func(from decodedInstruction, ip, height int) error {
+	reach := func(from decodedInstruction, ip, height int, scope *handlerScope) error {
 		switch {
 		case ip >= codeLength:
 			return fmt.Errorf("bytecode at %d (%s): control reaches the end of the program", from.ip, from.op)
 		case heights[ip] == -1:
 			heights[ip] = height
+			handlers[index[ip]] = scope
 			pending = append(pending, ip)
 		case heights[ip] != height:
 			return fmt.Errorf("bytecode at %d (%s): stack height %d at %d, which is already reached with height %d",
 				from.ip, from.op, height, ip, heights[ip])
+		case handlers[index[ip]] != scope:
+			return fmt.Errorf("bytecode at %d (%s): different handler stacks reach %d", from.ip, from.op, ip)
 		}
 		return nil
 	}
@@ -188,13 +198,73 @@ func stackHeights(codeLength int, instructions []decodedInstruction) ([]int, err
 			return nil, fmt.Errorf("bytecode at %d (%s): stack underflow: pops %d values from a stack of %d", ip, instruction.op, pops, height)
 		}
 		after := height - pops + pushes
-		for _, edge := range successors(instruction, height, after) {
-			if err := reach(instruction, edge.ip, edge.height); err != nil {
+		scope := handlers[index[ip]]
+		ordinary, err := handlersAfter(instruction, scope, cleanups)
+		if err != nil {
+			return nil, fmt.Errorf("bytecode at %d (%s): %w", ip, instruction.op, err)
+		}
+		for i, edge := range successors(instruction, height, after) {
+			edgeScope := ordinary
+			if i != 0 && ordinary != scope {
+				// A TRY's exceptional successors have already unwound
+				// the handler that its ordinary edge has just installed.
+				edgeScope = scope
+			}
+			if err := reach(instruction, edge.ip, edge.height, edgeScope); err != nil {
 				return nil, err
 			}
 		}
 	}
 	return heights, nil
+}
+
+// A scope represents one TRY and its complete exception group or finally
+// handler. Shared prefixes make checking identity at a control join cheap.
+type handlerScope struct {
+	parent    *handlerScope
+	depth     int
+	finallyIP int // zero for an except group
+}
+
+func (scope *handlerScope) height() int {
+	if scope == nil {
+		return 0
+	}
+	return scope.depth
+}
+
+func handlersAfter(instruction decodedInstruction, scope *handlerScope, cleanups map[int]bool) (*handlerScope, error) {
+	switch instruction.op {
+	case OP_TRY_EXCEPT, OP_TRY_EXCEPT_WIDE, OP_TRY_EXCEPT_LOCAL_WIDE:
+		return &handlerScope{parent: scope, depth: scope.height() + ExceptClauseCount(instruction.operands[0])}, nil
+	case OP_TRY_FINALLY, OP_TRY_FINALLY_WIDE:
+		return &handlerScope{parent: scope, depth: scope.height() + 1, finallyIP: branchTarget(instruction)}, nil
+	case OP_END_EXCEPT:
+		count := ExceptClauseCount(instruction.operands[0])
+		if scope == nil || scope.finallyIP != 0 || scope.depth-scope.parent.height() != count {
+			return nil, fmt.Errorf("END_EXCEPT does not match an active group of %d handlers", count)
+		}
+		return scope.parent, nil
+	case OP_END_FINALLY, OP_END_FINALLY_WIDE:
+		owner := branchTarget(instruction)
+		if scope != nil && scope.finallyIP == owner {
+			return scope.parent, nil
+		}
+		// The cleanup's trailing END_FINALLY consumes a pending
+		// reason if present. Its handler is no longer on this stack.
+		if !cleanups[owner] || instruction.ip < owner {
+			return nil, fmt.Errorf("END_FINALLY has no matching handler or cleanup")
+		}
+	case OP_UNWIND_JUMP:
+		depth := int(binary.BigEndian.Uint16(instruction.operands[4:]))
+		for scope != nil && scope.depth > depth {
+			scope = scope.parent
+		}
+		if scope.height() != depth {
+			return nil, fmt.Errorf("unwind target depth %d does not name an active handler boundary", depth)
+		}
+	}
+	return scope, nil
 }
 
 type flowEdge struct{ ip, height int }
@@ -221,7 +291,7 @@ func successors(instruction decodedInstruction, height, after int) []flowEdge {
 	case OP_TRY_EXCEPT, OP_TRY_EXCEPT_WIDE, OP_TRY_EXCEPT_LOCAL_WIDE:
 		edges := []flowEdge{next}
 		// The visitor never fails, and forEachExceptClause fails only through it.
-		_ = forEachExceptClause(instruction, func(_, handler int) error {
+		_ = forEachExceptClause(instruction, func(_, _, handler int) error {
 			edges = append(edges, flowEdge{handler, height})
 			return nil
 		})
@@ -430,6 +500,15 @@ func verifyInstruction(program *Program, instruction decodedInstruction, boundar
 		}
 		return nil
 	}
+	nameConstant := func(index int) error {
+		if err := constant(index); err != nil {
+			return err
+		}
+		if program.Constants[index].Type() != types.TYPE_STR {
+			return fmt.Errorf("name constant %d is not a string", index)
+		}
+		return nil
+	}
 	target := func(ip int) error {
 		if !boundaries[ip] {
 			return fmt.Errorf("target %d is not an instruction boundary", ip)
@@ -487,19 +566,17 @@ func verifyInstruction(program *Program, instruction decodedInstruction, boundar
 		}
 	case OP_GET_PROP, OP_SET_PROP:
 		if operand[0] != 0xff {
-			return constant(int(operand[0]))
+			return nameConstant(int(operand[0]))
 		}
-	case OP_PUSH_WIDE, OP_GET_PROP_WIDE, OP_SET_PROP_WIDE,
-		OP_GET_PROP_KEYED, OP_INDEX_KEYED, OP_GET_PROP_KEYBASE, OP_SET_PROP_KEYED:
+	case OP_PUSH_WIDE:
 		return constant(int(binary.BigEndian.Uint16(operand)))
-	case OP_MAPHASKEY_KEYED:
-		return constant(int(binary.BigEndian.Uint16(operand[:2])))
+	case OP_GET_PROP_WIDE, OP_SET_PROP_WIDE, OP_GET_PROP_KEYED, OP_INDEX_KEYED,
+		OP_GET_PROP_KEYBASE, OP_SET_PROP_KEYED, OP_MAPHASKEY_KEYED, OP_CALL_VERB_WIDE:
+		return nameConstant(int(binary.BigEndian.Uint16(operand[:2])))
 	case OP_CALL_VERB:
 		if operand[0] != 0xff {
-			return constant(int(operand[0]))
+			return nameConstant(int(operand[0]))
 		}
-	case OP_CALL_VERB_WIDE:
-		return constant(int(binary.BigEndian.Uint16(operand[:2])))
 	case OP_FOR_RANGE_CHECK, OP_FOR_RANGE_NEXT,
 		OP_FOR_RANGE_CHECK_WIDE, OP_FOR_RANGE_NEXT_WIDE, OP_FOR_LIST_CHECK_WIDE:
 		if err := local(instruction.local(0)); err != nil {
@@ -526,7 +603,12 @@ func verifyInstruction(program *Program, instruction decodedInstruction, boundar
 	case OP_FORK, OP_FORK_WIDE, OP_FORK_LOCAL_WIDE:
 		return verifyFork(program, instruction, boundaries)
 	case OP_TRY_EXCEPT, OP_TRY_EXCEPT_WIDE, OP_TRY_EXCEPT_LOCAL_WIDE:
-		return forEachExceptClause(instruction, func(varOperand, handlerIP int) error {
+		return forEachExceptClause(instruction, func(codesLocal, varOperand, handlerIP int) error {
+			if codesLocal >= 0 {
+				if err := local(codesLocal); err != nil {
+					return fmt.Errorf("except codes: %w", err)
+				}
+			}
 			if varOperand > 0 && varOperand-1 >= program.NumLocals {
 				return fmt.Errorf("local index %d outside %d locals", varOperand-1, program.NumLocals)
 			}
@@ -599,13 +681,18 @@ func verifyFork(program *Program, instruction decodedInstruction, boundaries map
 }
 
 // forEachExceptClause decodes each clause of a TRY_EXCEPT instruction and
-// passes its one-based variable operand (0 = none) and absolute handler address.
-func forEachExceptClause(instruction decodedInstruction, visit func(varOperand, handler int) error) error {
+// passes its code-list slot (-1 for inline codes), one-based variable operand
+// (0 = none), and absolute handler address.
+func forEachExceptClause(instruction decodedInstruction, visit func(codesLocal, varOperand, handler int) error) error {
 	operand, pos := instruction.operands, 1
 	wide := instruction.op != OP_TRY_EXCEPT
 	wideLocal := instruction.op == OP_TRY_EXCEPT_LOCAL_WIDE
 	for clause := 0; clause < ExceptClauseCount(operand[0]); clause++ {
 		codes := int(operand[pos])
+		codesLocal := -1
+		if clauseCodesInLocal(operand[pos:]) {
+			codesLocal = clauseCodesLocal(operand[pos:])
+		}
 		pos += 1 + codes
 		varOperand := int(operand[pos])
 		pos++
@@ -619,7 +706,7 @@ func forEachExceptClause(instruction decodedInstruction, visit func(varOperand, 
 			handler, size = int(binary.BigEndian.Uint32(operand[pos:])), 4
 		}
 		pos += size
-		if err := visit(varOperand, handler); err != nil {
+		if err := visit(codesLocal, varOperand, handler); err != nil {
 			return err
 		}
 	}
