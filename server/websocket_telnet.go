@@ -28,7 +28,7 @@ func newWebSocketTelnetTransport(conn *websocket.Conn, messageLimit int64) *webS
 	}
 	go func() {
 		defer close(stream.done)
-		defer writer.Close()
+		defer func() { _ = writer.Close() }()
 		stream.readErr = readWebSocketTelnet(context.Background(), conn, writer)
 	}()
 	return &webSocketTelnetTransport{TCPTransport: NewTCPTransport(stream), stream: stream}
