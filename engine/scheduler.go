@@ -390,7 +390,7 @@ func (s *scheduler) readyLocked(now time.Time, catalog []*Task) []*Task {
 			}
 			continue
 		}
-		if t.GetState() == task.TaskQueued && (t.StmtIndex > 0 || t.VM() != nil) {
+		if state, saved := t.catalogContinuation(); state == task.TaskQueued && saved {
 			ready = append(ready, t)
 			seen[t.ID] = true
 		}
@@ -497,7 +497,10 @@ func (s *scheduler) NextWake(now time.Time, catalog []*Task) time.Time {
 		// Fresh direct foreground tasks live in the catalog but are dispatched
 		// by their caller. Only saved continuations use catalog admission. A
 		// task in the heap was considered above.
-		if t != nil && !s.inWaitingLocked(t) && (t.GetState() == task.TaskSuspended || t.VM() != nil || t.StmtIndex > 0) {
+		if t == nil || s.inWaitingLocked(t) {
+			continue
+		}
+		if state, saved := t.catalogContinuation(); state == task.TaskSuspended || saved {
 			visit(t)
 		}
 	}
