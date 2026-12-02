@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -30,6 +31,7 @@ type listenerRecord struct {
 	boundPort      int64
 	protocol       listener.Protocol
 	path           string
+	originPatterns []string
 	printMessages  bool
 	ipv6           bool
 	iface          string
@@ -292,6 +294,7 @@ func (cm *ConnectionManager) registerListener(socket net.Listener, spec listener
 		boundPort:      boundPort,
 		protocol:       desc.Protocol,
 		path:           desc.Path,
+		originPatterns: slices.Clone(spec.OriginPatterns),
 		printMessages:  primary || spec.PrintMessages,
 		ipv6:           ipv6,
 		iface:          spec.Interface,
@@ -429,9 +432,10 @@ func (cm *ConnectionManager) handleWebSocketRequest(record *listenerRecord, w ht
 	cm.mu.Unlock()
 	defer cm.connectionSetupWG.Done()
 
-	wsConn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	wsConn, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: record.originPatterns})
 	if err != nil {
-		slog.Warn("websocket upgrade error", slog.String("addr", r.RemoteAddr), slog.Any("err", err))
+		slog.Warn("websocket upgrade error", slog.String("addr", r.RemoteAddr),
+			slog.String("origin", r.Header.Get("Origin")), slog.String("host", r.Host), slog.Any("err", err))
 		return
 	}
 	wsConn.SetReadLimit(1 << 20)
