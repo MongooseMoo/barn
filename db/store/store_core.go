@@ -54,8 +54,12 @@ type shardedRWMutex struct {
 
 func (m *shardedRWMutex) RLock()                 { m.shards[0].mu.RLock() }
 func (m *shardedRWMutex) RUnlock()               { m.shards[0].mu.RUnlock() }
-func (m *shardedRWMutex) RLockShard(s uintptr)   { m.shards[s&(rwLockShardCount-1)].mu.RLock() }
-func (m *shardedRWMutex) RUnlockShard(s uintptr) { m.shards[s&(rwLockShardCount-1)].mu.RUnlock() }
+func (m *shardedRWMutex) RLockShard(s uintptr)   { m.readShard(s).RLock() }
+func (m *shardedRWMutex) RUnlockShard(s uintptr) { m.readShard(s).RUnlock() }
+
+func (m *shardedRWMutex) readShard(s uintptr) *sync.RWMutex {
+	return &m.shards[s&(rwLockShardCount-1)].mu
+}
 
 func (m *shardedRWMutex) Lock() {
 	for i := range m.shards {
@@ -940,8 +944,9 @@ func (s *Store) parentObjectLocked(id types.ObjID) *Object {
 // the object does not exist or is recycled/invalid. The store never hands out a
 // live *Object to external callers.
 func (s *Store) Get(id types.ObjID) (ObjectView, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	shard := s.mu.readShard(uintptr(id))
+	shard.RLock()
+	defer shard.RUnlock()
 
 	obj := s.liveObjectLocked(id)
 	if obj == nil {
