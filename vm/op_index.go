@@ -275,6 +275,7 @@ func checkRangeSetBounds(startIdx, endIdx, length int64, kind string) error {
 }
 
 // listRangeSuffixOffset is the zero-based start of the suffix to copy.
+// Clamp in the index's original width before converting to a slice offset.
 func listRangeSuffixOffset(end int64, length int) int {
 	return int(min(max(end, 0), int64(length)))
 }

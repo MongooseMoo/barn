@@ -180,6 +180,14 @@ func (n *nativeNames) block(stmts []ir.Stmt) error {
 			if err := n.block(s.Body); err != nil {
 				return err
 			}
+			for _, arm := range s.ElseIf {
+				if err := n.expr(arm.Condition); err != nil {
+					return err
+				}
+				if err := n.block(arm.Body); err != nil {
+					return err
+				}
+			}
 			if err := n.block(s.Else); err != nil {
 				return err
 			}

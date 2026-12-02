@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/MongooseMoo/barn/command"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -59,15 +60,17 @@ func TestFlushResumesAfterPartialWriteFailure(t *testing.T) {
 }
 
 func TestSwitchPlayerDisconnectDoesNotRestoreClosedConnection(t *testing.T) {
-	cm := NewConnectionManager(7777)
-	player := types.ObjID(8)
+	_, cm, processor := connectionOptionIdentityFixture(t)
+	player := types.ObjID(2)
 
 	mainConn := cm.NewConnectionFromTransport(stubTransport{})
+	t.Cleanup(func() { _ = mainConn.Close() })
 	if err := cm.SwitchPlayer(types.ObjID(-mainConn.ID), player); err != nil {
 		t.Fatalf("switch main connection: %v", err)
 	}
 
 	secondConn := cm.NewConnectionFromTransport(stubTransport{})
+	t.Cleanup(func() { _ = secondConn.Close() })
 	if err := cm.SwitchPlayer(types.ObjID(-secondConn.ID), player); err != nil {
 		t.Fatalf("switch second connection: %v", err)
 	}
@@ -76,20 +79,16 @@ func TestSwitchPlayerDisconnectDoesNotRestoreClosedConnection(t *testing.T) {
 		t.Fatalf("active connection = %v, want second connection", got)
 	}
 
-	cm.mu.Lock()
-	delete(cm.connections, secondConn.ID)
-	delete(cm.playerConns, player)
-	restored := cm.restorePreviousPlayerConnLocked(player, secondConn)
-	cm.mu.Unlock()
-
-	if restored != nil {
-		t.Fatalf("restored connection = %v, want none", restored)
-	}
-	if got := cm.GetConnection(player); got != nil {
-		t.Fatalf("active connection after disconnect = %v, want none", got)
-	}
 	if mainConn.ctx.Err() == nil {
 		t.Fatal("superseded connection remains open")
+	}
+	processor.processDisconnect(command.InputEvent{ConnID: mainConn.ID, IsDisconnect: true})
+	if got := cm.GetConnection(player); got != secondConn {
+		t.Fatalf("active connection after stale disconnect = %v, want second connection", got)
+	}
+	processor.processDisconnect(command.InputEvent{ConnID: secondConn.ID, IsDisconnect: true})
+	if got := cm.GetConnection(player); got != nil {
+		t.Fatalf("active connection after disconnect = %v, want none", got)
 	}
 }
 
