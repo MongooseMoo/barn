@@ -28,7 +28,6 @@ func TestNestingLimitUnaryAndParentheses(t *testing.T) {
 			"if":            strings.Repeat("if (1)\n", depth) + "return 1;\n" + strings.Repeat("endif\n", depth),
 			"while":         strings.Repeat("while (0)\n", depth) + "return 1;\n" + strings.Repeat("endwhile\n", depth),
 			"try":           strings.Repeat("try\n", depth) + "return 1;\n" + strings.Repeat("except (ANY)\nendtry\n", depth),
-			"elseif":        "if (1)\n" + strings.Repeat("elseif (1)\n", depth-1) + "return 1;\nendif",
 		} {
 			t.Run(fmt.Sprintf("%s/%d", name, depth), func(t *testing.T) {
 				_, err := parser.NewParser(source).ParseProgram()
@@ -40,6 +39,13 @@ func TestNestingLimitUnaryAndParentheses(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestFlatElseIfIsIndependentOfNestingLimit(t *testing.T) {
+	source := "if (1)\n" + strings.Repeat("elseif (1)\n", ir.MaxNestingDepth) + "return 1;\nendif"
+	if _, err := parser.NewParser(source).ParseProgram(); err != nil {
+		t.Fatalf("flat elseif chain: %v", err)
 	}
 }
 

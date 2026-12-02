@@ -69,6 +69,10 @@ func (lines *statementLines) block(stmts []ir.Stmt, line int, elseIfArms map[*ir
 // its later arms, and returns the line of its `endif`.
 func (lines *statementLines) ifArms(s *ir.IfStmt, line int, elseIfArms map[*ir.IfStmt]bool) int {
 	line = lines.block(s.Body, line+1, elseIfArms)
+	for _, arm := range s.ElseIf {
+		lines.statements[arm] = line
+		line = lines.block(arm.Body, line+1, elseIfArms)
+	}
 	if len(s.Else) == 1 {
 		if arm, ok := s.Else[0].(*ir.IfStmt); ok && elseIfArms[arm] {
 			lines.statements[arm] = line

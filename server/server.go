@@ -151,9 +151,7 @@ func (s *Server) LoadDatabase() error {
 	metrics.PublishGauge("barn.admission_maintenance_ns", func() int64 { return int64(s.runtime.AdmissionStats().Maintenance) })
 	metrics.PublishGauge("barn.admission_preempted", func() int64 { return int64(s.runtime.AdmissionStats().Preempted) })
 	metrics.PublishGauge("barn.admission_preemptions", func() int64 { return int64(s.runtime.AdmissionStats().Preemptions) })
-	metrics.PublishGauge("barn.connections_live", func() int64 {
-		return int64(len(s.connManager.ConnectedPlayers(true)))
-	})
+	metrics.PublishGauge("barn.connections_live", s.connManager.ConnectionCount)
 	// MVCC commit outcomes: a benchmark whose conflict retries rerun whole
 	// commands otherwise looks like unexplained slowness.
 	store := s.store

@@ -391,6 +391,14 @@ func validateGraph(stack []validationItem, full bool) error {
 			push(n.Expr)
 		case *IfStmt:
 			stack = pushValidationList(stack, depth, n.Else)
+			for i := len(n.ElseIf) - 1; i >= 0; i-- {
+				arm := n.ElseIf[i]
+				if arm == nil || len(arm.ElseIf) != 0 || len(arm.Else) != 0 {
+					return invalid(n.Pos, "ElseIf", "requires a condition and body")
+				}
+				// An elseif arm is a sibling of the first arm.
+				stack = append(stack, validationItem{arm, current.depth})
+			}
 			stack = pushValidationList(stack, depth, n.Body)
 			push(n.Condition)
 		case *WhileStmt:

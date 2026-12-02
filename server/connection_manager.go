@@ -54,7 +54,7 @@ type ConnectionManager struct {
 	playerConns            map[types.ObjID]*Connection // Map player to active connection
 	playerConnHistory      map[types.ObjID][]*Connection
 	nextConnID             int64
-	mu                     sync.Mutex
+	mu                     sync.RWMutex
 	connectionWG           sync.WaitGroup
 	connectionSetupWG      sync.WaitGroup
 	shutdownOnce           sync.Once
@@ -537,21 +537,35 @@ func listContainsString(value types.Value, target string) bool {
 
 // getConnectionByConnID returns a Connection by its connection ID (not player ID).
 func (cm *ConnectionManager) getConnectionByConnID(connID int64) *Connection {
-	cm.mu.Lock()
-	defer cm.mu.Unlock()
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
 	return cm.connections[connID]
 }
 
 // GetConnection returns a connection by player ID
 // Supports negative IDs for unlogged connections
 func (cm *ConnectionManager) GetConnection(player types.ObjID) builtins.Connection {
-	cm.mu.Lock()
-	defer cm.mu.Unlock()
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
 
 	if conn := cm.playerConns[player]; conn != nil {
 		return conn
 	}
 	return nil
+}
+
+// ConnectionCount counts the same live entries as ConnectedPlayers(true)
+// without allocating or sorting a player list.
+func (cm *ConnectionManager) ConnectionCount() int64 {
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
+	var count int64
+	for _, conn := range cm.playerConns {
+		if conn.ctx.Err() == nil {
+			count++
+		}
+	}
+	return count
 }
 
 func (cm *ConnectionManager) removePlayerHistoryConnLocked(player types.ObjID, target *Connection) {
@@ -702,8 +716,8 @@ func (cm *ConnectionManager) RecyclePlayer(player types.ObjID) error {
 }
 
 func (cm *ConnectionManager) ListenerInfos() []listener.Info {
-	cm.mu.Lock()
-	defer cm.mu.Unlock()
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
 
 	out := make([]listener.Info, 0, len(cm.listeners))
 	for _, record := range cm.listeners {
