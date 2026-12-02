@@ -557,28 +557,26 @@ func (p *InputProcessor) processInput(input command.InputEvent) {
 			return
 		}
 	}
-	input.Line = unquoteInBandInput(input.Line)
-
-	oob := strings.HasPrefix(input.Line, "#$#")
 	disableOOB := p.runtime.Session().ConnectionOptionTruthy(input.ConnID, "disable-oob")
-	if input.IsOutOfBand || (oob && !disableOOB) {
+	if input.IsOutOfBand || (!disableOOB && strings.HasPrefix(input.Line, "#$#")) {
 		input.Diagnostic.Classify("out_of_band")
 		if !disableOOB {
 			p.processOutOfBand(input)
 		}
 		return
 	}
-	if !oob || disableOOB {
-		handled, flushed := p.runtime.Session().HandleHeldInput(input.Player, input.ConnID, input.Line, false)
-		if handled {
-			input.Diagnostic.Classify("held_input")
-			if flushed != nil && p.connManager != nil {
-				if conn := p.connManager.getConnectionByConnID(input.ConnID); conn != nil {
-					builtins.ReportFlushedInput(flushed, conn.Send)
-				}
+	if !disableOOB {
+		input.Line = unquoteInBandInput(input.Line)
+	}
+	handled, flushed := p.runtime.Session().HandleHeldInput(input.Player, input.ConnID, input.Line, false)
+	if handled {
+		input.Diagnostic.Classify("held_input")
+		if flushed != nil && p.connManager != nil {
+			if conn := p.connManager.getConnectionByConnID(input.ConnID); conn != nil {
+				builtins.ReportFlushedInput(flushed, conn.Send)
 			}
-			return
 		}
+		return
 	}
 
 	if p.deliverToReadingTask(input.Player, input.Line) {
