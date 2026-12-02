@@ -180,12 +180,14 @@ func (c *Connection) ReadLine() (string, error) {
 	if err != nil {
 		return "", err
 	}
-
-	c.mu.Lock()
-	c.lastInput = time.Now()
-	c.mu.Unlock()
-
+	c.recordInput(time.Now())
 	return line, nil
+}
+
+func (c *Connection) recordInput(received time.Time) {
+	c.mu.Lock()
+	c.lastInput = received
+	c.mu.Unlock()
 }
 
 // Close closes the connection
