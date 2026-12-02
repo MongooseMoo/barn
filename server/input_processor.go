@@ -536,16 +536,16 @@ func (p *InputProcessor) processInput(input command.InputEvent) {
 	// not when the line was read: a login slice that yielded can log the
 	// connection in after this line was read.
 	if cm := p.connManager; cm != nil && input.ConnID > 0 {
-		cm.mu.Lock()
+		cm.mu.RLock()
 		conn := cm.connections[input.ConnID]
 		if conn == nil || conn.ctx.Err() != nil {
-			cm.mu.Unlock()
+			cm.mu.RUnlock()
 			return
 		}
 		input.Player = conn.inputPlayer()
 		// A displaced transport can still be open while writing its redirect.
 		isCurrent := cm.playerConns[input.Player] == conn
-		cm.mu.Unlock()
+		cm.mu.RUnlock()
 		if !isCurrent {
 			return
 		}
