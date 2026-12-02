@@ -711,6 +711,7 @@ func (c *lowerer) compileListRange(n *ir.ListRangeExpr) error {
 func (c *lowerer) compileMap(n *ir.MapExpr) error {
 	// Build map incrementally in a temp local via bytecode.OP_INDEX_SET.
 	// Toast's OP_MAP_CREATE / OP_MAP_INSERT are tick-free.
+	// The zero-tick prefix also selects the MAP_INSERT type error.
 	tmp := c.acquireTemp("maplit")
 	c.emit(bytecode.OP_MAKE_MAP)
 	c.emitByte(0)
