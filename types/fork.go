@@ -12,6 +12,7 @@ type ForkBody interface {
 type ForkInfo struct {
 	Body        ForkBody         // Live descriptor; nil for source-restored queued tasks
 	SourceLines []string         // The body's code as a checkpoint saves it; shared, never written through
+	FirstLine   int              // First source line from the queued checkpoint header; zero if not restored
 	Delay       float64          // MOO delay in seconds before execution
 	VarName     string           // Variable to store task ID (empty = anonymous)
 	Variables   map[string]Value // Deep copy of variable environment
