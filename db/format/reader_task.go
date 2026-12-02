@@ -45,13 +45,37 @@ func (database *Database) readFinalizations(r *bufio.Reader) error {
 
 // readClocks reads clocks section (obsolete)
 func (database *Database) readClocks(r *bufio.Reader) error {
-	// Format: "N clocks" where N is usually 0
-	line, err := r.ReadString('\n')
+	line, err := readLine(r)
 	if err != nil {
-		return err
+		return fmt.Errorf("read clocks count: %w", err)
 	}
-	// We just skip this line - clocks are obsolete
-	_ = line
+	fields := strings.Fields(line)
+	if len(fields) != 2 || fields[1] != "clocks" {
+		return fmt.Errorf("invalid clocks header %q", line)
+	}
+	count, err := strconv.Atoi(fields[0])
+	if err != nil {
+		return fmt.Errorf("parse clocks count: %w", err)
+	}
+	if count < 0 {
+		return fmt.Errorf("invalid clocks count %d", count)
+	}
+	// Legacy clocks have three integer fields apiece. Their values are obsolete.
+	for i := 0; i < count; i++ {
+		line, err := readLine(r)
+		if err != nil {
+			return fmt.Errorf("read clock %d: %w", i+1, err)
+		}
+		fields := strings.Fields(line)
+		if len(fields) != 3 {
+			return fmt.Errorf("clock %d: expected three integer fields", i+1)
+		}
+		for _, field := range fields {
+			if _, err := strconv.Atoi(field); err != nil {
+				return fmt.Errorf("parse clock %d: %w", i+1, err)
+			}
+		}
+	}
 	return nil
 }
 
