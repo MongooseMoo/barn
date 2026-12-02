@@ -74,34 +74,52 @@ func (c *lowerer) findLoopByTarget(name string) *loopContext {
 }
 
 func (c *lowerer) compileIf(n *ir.IfStmt) error {
-	// Compile condition
-	if err := c.compileNode(n.Condition); err != nil {
-		return err
-	}
-
-	// Jump to the semantic else branch if false.
-	elseJump := c.emitJump(bytecode.OP_JUMP_IF_FALSE)
-
-	// Compile then branch
-	if err := c.compileBlock(n.Body); err != nil {
-		return err
-	}
-
-	if len(n.Else) == 0 {
+	// Emit the same instructions as the nested lowering used by existing
+	// checkpoints, while visiting sibling branches without recursion.
+	var firstEndJump [1]int
+	endJumps := firstEndJump[:0]
+	var finishArms []func()
+	defer func() {
+		for i := len(finishArms) - 1; i >= 0; i-- {
+			finishArms[i]()
+		}
+	}()
+	arm := n
+	for index := 0; ; index++ {
+		if err := c.compileNode(arm.Condition); err != nil {
+			return err
+		}
+		elseJump := c.emitJump(bytecode.OP_JUMP_IF_FALSE)
+		if err := c.compileBlock(arm.Body); err != nil {
+			return err
+		}
+		if index == len(n.ElseIf) && len(n.Else) == 0 {
+			c.patchJump(elseJump)
+			break
+		}
+		endJumps = append(endJumps, c.emitJump(bytecode.OP_JUMP))
 		c.patchJump(elseJump)
-		return nil
+		if c.importLayout != nil {
+			c.importLayout.resetBranch(c)
+		}
+		if index == len(n.ElseIf) {
+			if err := c.compileBlock(n.Else); err != nil {
+				return err
+			}
+			break
+		}
+		if c.err != nil {
+			return c.err
+		}
+		arm = n.ElseIf[index]
+		if c.importLayout != nil {
+			finishArms = append(finishArms, c.importLayout.enter(c, arm))
+		}
+		c.trackLine(arm)
 	}
-
-	endJump := c.emitJump(bytecode.OP_JUMP)
-	c.patchJump(elseJump)
-	if c.importLayout != nil {
-		c.importLayout.resetBranch(c)
+	for i := len(endJumps) - 1; i >= 0; i-- {
+		c.patchJump(endJumps[i])
 	}
-	if err := c.compileBlock(n.Else); err != nil {
-		return err
-	}
-	c.patchJump(endJump)
-
 	return nil
 }
 
