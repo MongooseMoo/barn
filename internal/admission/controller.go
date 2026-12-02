@@ -5,6 +5,7 @@ package admission
 import (
 	"container/heap"
 	"context"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -291,7 +292,7 @@ func (q *Request) Cancel() bool {
 	}
 	for i, r := range c.queue {
 		if r == q {
-			c.queue = append(c.queue[:i], c.queue[i+1:]...)
+			c.queue = slices.Delete(c.queue, i, i+1)
 			break
 		}
 	}
@@ -354,7 +355,7 @@ func (c *Controller) dispatchLocked() {
 			return
 		}
 		q := c.queue[best]
-		c.queue = append(c.queue[:best], c.queue[best+1:]...)
+		c.queue = slices.Delete(c.queue, best, best+1)
 		c.waiting.Store(int32(len(c.queue)))
 		q.queued = false
 		p := c.principals[q.key.identity()]
@@ -437,6 +438,12 @@ func (r *Reservation) settleLocked(elapsed, gateWait time.Duration) {
 	p.classes[cl].reserved -= float64(r.estimate) / r.classWeight
 	p.active--
 	p.classActive[cl]--
+	if p.active == 0 {
+		p.reserved = 0
+	}
+	if p.classActive[cl] == 0 {
+		p.classes[cl].reserved = 0
+	}
 	c.active--
 	if c.active+c.preempted == 0 {
 		close(c.idle)
@@ -488,23 +495,25 @@ func (c *Controller) Snapshot() Stats {
 // Order ranks candidates against one consistent ledger snapshot. It does not
 // grant execution. Dormant principals cannot regain old idle credit.
 func (c *Controller) Order(keys []Key) []int {
+	ledgers := make([]ledger, len(keys))
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	value := func(k Key) ledger {
-		if p := c.principals[k.identity()]; p != nil {
-			v := p.ledger
-			if p.active+p.queued == 0 {
-				v.settled = max(v.settled, c.watermark)
-			}
-			return v
+	for i, key := range keys {
+		p := c.principals[key.identity()]
+		if p == nil {
+			ledgers[i].settled = c.watermark
+			continue
 		}
-		return ledger{settled: c.watermark}
+		ledgers[i] = p.ledger
+		if p.active+p.queued == 0 {
+			ledgers[i].settled = max(p.settled, c.watermark)
+		}
 	}
+	c.mu.Unlock()
 	order := make([]int, len(keys))
 	for i := range order {
 		order[i] = i
 	}
-	sort.SliceStable(order, func(i, j int) bool { return less(value(keys[order[i]]), value(keys[order[j]])) })
+	sort.SliceStable(order, func(i, j int) bool { return less(ledgers[order[i]], ledgers[order[j]]) })
 	return order
 }
 

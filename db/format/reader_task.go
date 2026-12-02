@@ -162,11 +162,13 @@ func (database *Database) readQueuedTaskActivation(r *bufio.Reader, task *Queued
 	if _, err := database.readValue(r); err != nil {
 		return fmt.Errorf("read activation temp value: %w", err)
 	}
+	var hasThis, hasVerbLoc bool
 	if database.Version >= 11 { // DBV_This
 		if tempThis, err := database.readValue(r); err != nil {
 			return fmt.Errorf("read activation this value: %w", err)
 		} else if id, ok := asObjID(tempThis); ok {
 			task.This = id
+			hasThis = true
 		}
 	}
 	if database.Version >= 13 { // DBV_Anon
@@ -174,6 +176,7 @@ func (database *Database) readQueuedTaskActivation(r *bufio.Reader, task *Queued
 			return fmt.Errorf("read activation verb location: %w", err)
 		} else if id, ok := asObjID(tempVerbLoc); ok {
 			task.VerbLoc = id
+			hasVerbLoc = true
 		}
 	}
 	if database.Version >= 16 { // DBV_Threaded
@@ -192,10 +195,14 @@ func (database *Database) readQueuedTaskActivation(r *bufio.Reader, task *Queued
 		&thisObj, &unused1, &unused2, &player, &unused3, &programmer, &verbLoc, &unused4, &debug); err != nil {
 		return fmt.Errorf("parse activation verbref %q: %w", strings.TrimSpace(line), err)
 	}
-	task.This = thisObj
+	if !hasThis {
+		task.This = thisObj
+	}
 	task.Player = player
 	task.Programmer = programmer
-	task.VerbLoc = verbLoc
+	if !hasVerbLoc {
+		task.VerbLoc = verbLoc
+	}
 	task.Debug = debug != 0
 
 	for i := 0; i < 4; i++ {

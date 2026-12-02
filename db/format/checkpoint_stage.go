@@ -60,7 +60,7 @@ func BeginPanicCheckpoint(path string) (*Checkpoint, error) {
 }
 
 func beginCheckpoint(outPath, tempPath string) (*Checkpoint, error) {
-	release, err := lockCheckpointPath(outPath)
+	release, err := lockCheckpointWriter(outPath)
 	if err != nil {
 		return nil, err
 	}
@@ -131,11 +131,62 @@ func taskSnapshotRoots(queuedTasks, suspendedTasks []task.Snapshot) []types.Valu
 
 func transformTaskSnapshotValues(queuedTasks, suspendedTasks []task.Snapshot, transform func(types.Value) types.Value) {
 	for index := range queuedTasks {
-		queuedTasks[index].TransformPersistenceValues(transform)
+		transformCheckpointTaskValues(&queuedTasks[index], transform)
 	}
 	for index := range suspendedTasks {
-		suspendedTasks[index].TransformPersistenceValues(transform)
+		transformCheckpointTaskValues(&suspendedTasks[index], transform)
 	}
+}
+
+func transformCheckpointTaskValues(snapshot *task.Snapshot, transform func(types.Value) types.Value) {
+	snapshot.TransformPersistenceValues(transform)
+	transformID := func(id *types.ObjID) {
+		if *id < store.AnonymousIdentityBase {
+			return
+		}
+		serial := transform(types.NewAnon(*id)).Obj()
+		if serial < store.AnonymousIdentityBase {
+			// Keep the anonymous identity range as a type marker for scalar
+			// activation IDs until the writer emits the serialized reference.
+			*id = store.LoadedAnonymousIdentity(serial)
+		}
+	}
+	transformID(&snapshot.This)
+	transformID(&snapshot.VerbLoc)
+	if snapshot.VM == nil && len(snapshot.CallStack) > 0 {
+		transformID(&snapshot.CallStack[0].This)
+		transformID(&snapshot.CallStack[0].VerbLoc)
+	}
+	if snapshot.VM != nil {
+		for index := range snapshot.VM.Frames {
+			frame := &snapshot.VM.Frames[index]
+			transformID(&frame.This)
+			transformID(&frame.VerbLoc)
+		}
+	}
+}
+
+func checkpointActivationReference(id types.ObjID) types.Value {
+	if id >= store.AnonymousIdentityBase {
+		return types.NewAnon(id - store.AnonymousIdentityBase)
+	}
+	return types.NewObj(id)
+}
+
+func checkpointActivationReceiver(id types.ObjID, value types.Value) types.Value {
+	// A reconstructed activation can carry an object value for its raw ID.
+	// The captured scalar ID determines its anonymous serialization label.
+	if value.IsNone() || (value.Type() == types.TYPE_OBJ && id >= store.AnonymousIdentityBase) {
+		return checkpointActivationReference(id)
+	}
+	return value
+}
+
+func checkpointLegacyActivationID(id types.ObjID, value types.Value) types.ObjID {
+	if value.IsAnonymous() {
+		return types.ObjNothing
+	}
+	return id
 }
 
 // Serialize materializes the captured view, releases its history registration,

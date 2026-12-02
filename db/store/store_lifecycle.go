@@ -91,7 +91,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 		if r := s.load(id); r != nil && r.recycled {
 			return fmt.Errorf("object #%d already recycled", id)
 		}
-		if r := s.anonObjects[id]; r != nil && r.recycled {
+		if r := s.anonObjects[id]; (r != nil && r.recycled) || (r == nil && s.ids.anonymousIssued(id)) {
 			return fmt.Errorf("object #%d already recycled", id)
 		}
 		return fmt.Errorf("object #%d does not exist", id)
@@ -101,6 +101,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 	// ToastStunt; they remain valid (property access through a recycled parent
 	// simply raises E_PROPNF). The anon is only invalidated when recycled itself.
 
+	outOfBand := s.anonObjects[id] == obj
 	obj = s.republishForMutation(obj)
 	ts := s.bumpClockLocked()
 	s.noteWaifRootsChanged()
@@ -176,7 +177,12 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 		parent := s.load(parentID)
 		if validLiveObject(parent) {
 			parent = s.republishForMutation(parent)
-			parent.children = removeObjID(parent.children, id)
+			if obj.anonymous {
+				parent.anonymousChildren = removeObjID(parent.anonymousChildren, id)
+			}
+			if !outOfBand {
+				parent.children = removeObjID(parent.children, id)
+			}
 			stampObjectRelationship(parent, ts)
 		}
 	}
@@ -196,6 +202,10 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 		s.ids.recycled = append(s.ids.recycled, id)
 	} else {
 		s.forgetFinalizerTag(id)
+		if outOfBand {
+			delete(s.anonObjects, id)
+			s.recordAnonymousRetirement(id, ts)
+		}
 	}
 	s.refreshDirectRefs(id)
 
@@ -285,15 +295,16 @@ func isPlayerImage(obj *Object) bool {
 // Players reads numbered player membership from the transaction's view.
 func (tx *StoreTxn) Players() []types.ObjID {
 	s := tx.store
+	if tx.direct {
+		// Pin the committed timestamp so concurrent numbered commits can
+		// publish during the scan without exposing partial membership.
+		snapshot := s.BeginSnapshot(0)
+		defer snapshot.Release()
+		return snapshot.Players()
+	}
 	if !tx.locked {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
-	}
-	if tx.direct {
-		// A direct read has no fixed timestamp, so wait for any shared-lock
-		// publication to finish before scanning the current images.
-		s.commitMu.Lock()
-		defer s.commitMu.Unlock()
 	}
 	if !tx.live() {
 		tx.readPlayers = true
@@ -354,7 +365,7 @@ func (s *Store) LowestFreeID() types.ObjID {
 		if obj == nil {
 			// An id with no numbered slot may belong to an anonymous object,
 			// which never gives up its id to a numbered object.
-			if s.anonObjects[id] == nil {
+			if !s.ids.anonymousIssued(id) {
 				return id
 			}
 			continue
@@ -456,17 +467,28 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 		}
 	}
 
-	// Update all references in ALL objects
+	// No snapshot can register until this operation releases s.mu. Use one
+	// floor throughout the walk and preserve only each pre-renumber image.
+	floor := s.historyFloor()
 	s.dir.forEach(func(_ types.ObjID, slot *objectSlot) bool {
 		other := slot.ptr.Load()
 		if other == nil || other.recycled {
 			return true
 		}
+		// The new ID already points at the fresh image created above.
+		writable := other == renumbered || other.anonymous
+		makeWritable := func() {
+			if !writable {
+				other = s.republishNumberedForMutation(other)
+				s.pruneObjectHistory(other.id, floor)
+				writable = true
+			}
+		}
 
 		// Update Parents
 		for i, pid := range other.parents {
 			if pid == oldID {
-				other = s.republishForMutation(other)
+				makeWritable()
 				other.parents[i] = newID
 				stampObjectRelationship(other, ts)
 			}
@@ -475,7 +497,7 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 		// Update Children
 		for i, cid := range other.children {
 			if cid == oldID {
-				other = s.republishForMutation(other)
+				makeWritable()
 				other.children[i] = newID
 				stampObjectRelationship(other, ts)
 			}
@@ -484,7 +506,7 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 		// Update ChparentChildren
 		if other.chparentChildren != nil {
 			if other.chparentChildren[oldID] {
-				other = s.republishForMutation(other)
+				makeWritable()
 				delete(other.chparentChildren, oldID)
 				other.chparentChildren[newID] = true
 				stampObjectRelationship(other, ts)
@@ -493,7 +515,7 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 
 		// Update Location
 		if other.location == oldID {
-			other = s.republishForMutation(other)
+			makeWritable()
 			other.location = newID
 			stampObjectRelationship(other, ts)
 		}
@@ -501,7 +523,7 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 		// Update Contents
 		for i, cid := range other.contents {
 			if cid == oldID {
-				other = s.republishForMutation(other)
+				makeWritable()
 				other.contents[i] = newID
 				stampObjectRelationship(other, ts)
 			}
@@ -528,7 +550,7 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 			}
 		}
 		if ownerTouched {
-			other = s.republishForMutation(other)
+			makeWritable()
 			other.owner = rewriteOwner(other.owner)
 			// A rewritten verb or slot gets a new version, as a committed write
 			// of it does, so a transaction that read the old owner fails

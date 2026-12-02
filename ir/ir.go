@@ -333,6 +333,9 @@ type RangeTarget struct {
 func (t *RangeTarget) Position() Position { return t.Pos }
 func (t *RangeTarget) targetNode()        {}
 
+// MaxScatterBindings is the largest target count representable in a scatter instruction.
+const MaxScatterBindings = 255
+
 type DestructuringTarget struct {
 	Pos      Position
 	Bindings []Binding
@@ -420,7 +423,9 @@ type IfStmt struct {
 	Pos       Position
 	Condition Expr
 	Body      []Stmt
-	Else      []Stmt
+	// ElseIf holds sibling arms. Each arm has a condition and body only.
+	ElseIf []*IfStmt
+	Else   []Stmt
 }
 
 func (s *IfStmt) Position() Position { return s.Pos }

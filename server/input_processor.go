@@ -155,6 +155,8 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 	}
 
 	var readDeadline time.Time
+	deadlineTransport, _ := conn.transport.(interface{ SetReadDeadline(time.Time) error })
+	tcpTransport, _ := conn.transport.(*TCPTransport)
 	for {
 		select {
 		case <-conn.ctx.Done():
@@ -162,11 +164,15 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 		default:
 		}
 
-		if deadlineTransport, ok := conn.transport.(interface{ SetReadDeadline(time.Time) error }); ok {
+		if deadlineTransport != nil {
 			// Toast times out only inbound connections that have not logged in.
 			if conn.IsLoggedIn() || conn.IsOutbound() {
 				readDeadline = time.Time{}
-				_ = deadlineTransport.SetReadDeadline(time.Time{})
+				if tcpTransport != nil {
+					tcpTransport.clearReadDeadline()
+				} else {
+					_ = deadlineTransport.SetReadDeadline(time.Time{})
+				}
 			} else {
 				if readDeadline.IsZero() {
 					now := time.Now()
@@ -536,16 +542,16 @@ func (p *InputProcessor) processInput(input command.InputEvent) {
 	// not when the line was read: a login slice that yielded can log the
 	// connection in after this line was read.
 	if cm := p.connManager; cm != nil && input.ConnID > 0 {
-		cm.mu.Lock()
+		cm.mu.RLock()
 		conn := cm.connections[input.ConnID]
 		if conn == nil || conn.ctx.Err() != nil {
-			cm.mu.Unlock()
+			cm.mu.RUnlock()
 			return
 		}
 		input.Player = conn.inputPlayer()
 		// A displaced transport can still be open while writing its redirect.
 		isCurrent := cm.playerConns[input.Player] == conn
-		cm.mu.Unlock()
+		cm.mu.RUnlock()
 		if !isCurrent {
 			return
 		}
@@ -709,10 +715,8 @@ func (p *InputProcessor) processDisconnect(input command.InputEvent) {
 	if wasLoggedIn {
 		if mapped := cm.playerConns[player]; mapped == conn {
 			delete(cm.playerConns, player)
-			cm.restorePreviousPlayerConnLocked(player, conn)
 		} else {
 			replacementActive = mapped != nil
-			cm.removePlayerHistoryConnLocked(player, conn)
 		}
 	} else if mapped := cm.playerConns[types.ObjID(-conn.ID)]; mapped == conn {
 		delete(cm.playerConns, types.ObjID(-conn.ID))

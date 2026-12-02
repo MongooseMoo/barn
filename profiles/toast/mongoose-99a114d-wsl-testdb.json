@@ -1,0 +1,21 @@
+{
+  "profile_id": "toast-mongoose-99a114d-wsl-testdb",
+  "implementation": "toaststunt",
+  "implementation_ref": "99a114d2ca5f4aef30d2959d2cde97ecc22303b0",
+  "binary_path": "/root/src/toaststunt-mongoose-99a114d/build-release/moo",
+  "build_system": "cmake",
+  "runtime_os": "linux",
+  "arch_bits": 64,
+  "database_fixture": "testdb",
+  "database_checksum": "1a3f23ebb549e02ccf5341668425118fcdc935b977096add87bc2a8ef29d408e",
+  "config_file": "/root/src/toaststunt-mongoose-99a114d/src/include/options.h",
+  "config_checksum": "d9739c2df81aaae6d1749d2515e2cb0feb972439af25e473b2da391282052d6c",
+  "features": {
+    "option.OUTBOUND_NETWORK": true,
+    "option.PROMOTE_NUMBERS": true,
+    "feature.ast": true,
+    "runtime.arch_bits": 64
+  },
+  "support_status": "supported",
+  "unsupported_reason": ""
+}

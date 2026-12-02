@@ -186,8 +186,14 @@ jobs:
           # Persistent runners already retain Go's caches on disk.
           cache: ${{ runner.environment == 'github-hosted' }}
 
+      - name: Install Aspell build and dictionary dependencies
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libaspell-dev aspell-en
+
       - name: Build barn
-        run: go build -o bin/barn ./cmd/barn/
+        run: CGO_ENABLED=1 go build -tags aspell -o bin/barn ./cmd/barn/
 
       # The conformance suite is the spec. It lives in its own repo and is a
       # read-only dependency here; CI runs barn against its tip as read when
@@ -223,7 +229,7 @@ jobs:
 
       # Shard 3 is the shortest of the path-balanced shards. Shard 4 runs
       # only the quota suite so its server options cannot leak to other tests.
-      - name: Repeat issue 423 under CPU load
+      - name: Run issues 423 and 1121 under CPU load
         if: matrix.shard == 3
         timeout-minutes: 10
         run: |
@@ -250,6 +256,57 @@ jobs:
               --admission-evidence-context="issue-423:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${GITHUB_SHA}:$run" \
               --junitxml="${{ github.workspace }}/issue-423-$run-results.xml" -q
           done
+          kill -0 "$load1" "$load2"
+          worker_ticks() {
+            # The two Python worker names have no spaces in /proc/<pid>/stat.
+            awk '{ print $14 + $15 }' "/proc/$1/stat"
+          }
+          affinity=()
+          if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then
+            allowed_cpus=$(awk '/^Cpus_allowed_list:/ { print $2 }' /proc/self/status)
+            cpu=${allowed_cpus%%[-,]*}
+            affinity=(taskset --cpu-list "$cpu" bash -c '
+              set -euo pipefail
+              printf "Managed session affinity: " | tee -a issue-1121-load.txt
+              taskset --pid --cpu-list "$$" | tee -a issue-1121-load.txt
+              exec "$@"
+            ' _)
+          fi
+          {
+            echo "Available CPUs: $(nproc)"
+            if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then
+              echo "Allowed CPUs: $allowed_cpus; common test affinity: $cpu"
+              taskset --pid --cpu-list "$cpu" "$load1"
+              taskset --pid --cpu-list "$cpu" "$load2"
+            fi
+            echo "Worker CPU clock ticks per second: $(getconf CLK_TCK)"
+            echo "Before managed #1121 session:"
+            cat /proc/loadavg
+          } | tee issue-1121-load.txt
+          load1_before=$(worker_ticks "$load1")
+          load2_before=$(worker_ticks "$load2")
+          read -r uptime_before _ < /proc/uptime
+          status=0
+          "${affinity[@]}" bash scripts/run-packaged-conformance.sh "issue-1121:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${GITHUB_SHA}" \
+            _tests/audit/task_scheduling_toast_oracle.yaml \
+            -k "capability_admission or audit_suspended_vm_preserves_frames_locals_continuations_and_resume_value or audit_waif_values_in_suspended_vm_survive_restart" \
+            --admission-evidence-output="${{ github.workspace }}/issue-1121-admission.json" \
+            --junitxml="${{ github.workspace }}/issue-1121-results.xml" || status=$?
+          kill -0 "$load1" "$load2"
+          read -r uptime_after _ < /proc/uptime
+          load1_after=$(worker_ticks "$load1")
+          load2_after=$(worker_ticks "$load2")
+          {
+            echo "After managed #1121 session:"
+            cat /proc/loadavg
+            echo "Session uptime interval (seconds): $uptime_before to $uptime_after"
+            echo "Worker CPU tick deltas: $((load1_after - load1_before)) $((load2_after - load2_before))"
+            if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then
+              taskset --pid --cpu-list "$load1"
+              taskset --pid --cpu-list "$load2"
+            fi
+          } | tee -a issue-1121-load.txt
+          exit "$status"
 
       - name: Run local conformance regressions
         if: matrix.shard == 3
@@ -279,6 +336,21 @@ jobs:
             --admission-evidence-context="barn-notifications:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${GITHUB_SHA}" \
             --junitxml="${{ github.workspace }}/notifications-results.xml" -q
 
+          # The Mongoose coverage oracle enables numeric promotion, unlike the stock oracle above.
+          uv run --project moo-conformance-tests --frozen moo-conformance \
+            --candidate-root="${{ github.workspace }}" \
+            --moo-suite-root="${{ github.workspace }}/tests/mongoose-conformance" \
+            --moo-suite-path=builtins/coverage.yaml \
+            --server-command "${{ github.workspace }}/bin/barn serve --db {db} --listen tcp://127.0.0.1:{port} --config=${{ github.workspace }}/profiles/barn/outbound-on.conf --promote-numbers --profile-id=barn-linux-testdb-outbound-on-promote-numbers --profile-manifest={manifest}" \
+            --server-db="${{ github.workspace }}/.tmp/conformance/db/Test.db" \
+            --server-db-dir="${{ github.workspace }}/.tmp/conformance/db/startup" \
+            --moo-host=127.0.0.1 \
+            --oracle-profile-manifest="${{ github.workspace }}/profiles/toast/mongoose-99a114d-wsl-testdb.json" \
+            --fail-on-unexpected-skip --strict-markers \
+            --admission-evidence-output="${{ github.workspace }}/coverage-admission.json" \
+            --admission-evidence-context="barn-coverage:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${GITHUB_SHA}" \
+            --junitxml="${{ github.workspace }}/coverage-results.xml" -q
+
       - name: Upload shard results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -290,8 +362,13 @@ jobs:
             conformance-admission.json
             notifications-results.xml
             notifications-admission.json
+            coverage-results.xml
+            coverage-admission.json
             issue-423-*-results.xml
             issue-423-*-admission.json
+            issue-1121-results.xml
+            issue-1121-admission.json
+            issue-1121-load.txt
             conformance-logs/
             notifications-logs/
           if-no-files-found: warn
@@ -418,7 +495,11 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bison gperf nettle-dev libargon2-dev libaspell-dev libcurl4-openssl-dev libjemalloc-dev libpcre2-dev libsqlite3-dev libssl-dev
+          sudo apt-get install -y --no-install-recommends bison gperf nettle-dev libargon2-dev libaspell-dev aspell-en libcurl4-openssl-dev libjemalloc-dev libpcre2-dev libsqlite3-dev libssl-dev
+
+      - name: Test Aspell-enabled Barn
+        if: matrix.session == 'barn-first-suite'
+        run: CGO_ENABLED=1 go test -race -tags aspell ./builtins -run '^TestSpellcheck' -count=1
 
       - name: Build Toast oracle
         run: bash scripts/build-toast-oracle.sh

@@ -286,7 +286,7 @@ func TestSuspendFinalizesReleasedWaifBeforeResume(t *testing.T) {
 	s := NewRuntime(store)
 	t.Cleanup(s.Stop)
 	program := compileTestProgram(t, s.registry, strings.Join([]string{
-		"c = create(-1);",
+		"c = create(#-1);",
 		`add_verb(c, {#0, "xd", ":recycle"}, {"this", "none", "this"});`,
 		`set_verb_code(c, ":recycle", {"#0.waif_recycle_log = {@#0.waif_recycle_log, typeof(this) == WAIF};"});`,
 		`add_verb(c, {#0, "xd", "new"}, {"this", "none", "this"});`,

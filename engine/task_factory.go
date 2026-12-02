@@ -330,11 +330,11 @@ func (s *Runtime) CreateForkedTask(parent *task.State, forkInfo *types.ForkInfo)
 	if parentTxn != nil {
 		parentTxn.StageTaskRow(taskID, dbstore.TaskRow{Owner: programmer, Status: dbstore.TaskRowRunning, By: parent.ID})
 	}
-	childID := s.queueTask(t, parentTxn == nil)
 	if parent != nil {
-		parent.CreatedForks = append(parent.CreatedForks, childID)
+		parent.CreatedForks = append(parent.CreatedForks, taskID)
+		s.session.Coverage().Inherit(parent.ID, taskID)
 	}
-	return childID
+	return s.queueTask(t, parentTxn == nil)
 }
 
 // ResumeTask resumes a suspended task
