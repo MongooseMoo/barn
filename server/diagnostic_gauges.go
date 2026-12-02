@@ -11,7 +11,7 @@ var diagnosticGauges = map[string]func(*Server) int64{
 	"barn.admission_maintenance_ns": func(s *Server) int64 { return int64(s.Runtime().AdmissionStats().Maintenance) },
 	"barn.admission_preempted":      func(s *Server) int64 { return int64(s.Runtime().AdmissionStats().Preempted) },
 	"barn.admission_preemptions":    func(s *Server) int64 { return int64(s.Runtime().AdmissionStats().Preemptions) },
-	"barn.connections_live":         func(s *Server) int64 { return int64(len(s.connManager.ConnectedPlayers(true))) },
+	"barn.connections_live":         func(s *Server) int64 { return s.connManager.ConnectionCount() },
 	"barn.commit_attempts":          func(s *Server) int64 { return int64(s.Store().CommitAttempts()) },
 	"barn.commit_successes":         func(s *Server) int64 { return int64(s.Store().CommitSuccesses()) },
 	"barn.commit_conflicts":         func(s *Server) int64 { return int64(s.Store().CommitConflicts()) },

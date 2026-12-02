@@ -6,6 +6,8 @@ Reconcile the per-server metrics proposal with current endpoint and scheduler in
 
 ## State
 
+The reconciliation with #1569 keeps the listener-specific values and uses master's `ConnectionCount()` in the shared connection descriptor. This branch remains independent of #1558. When the two gauge changes meet, preserve the descriptor table for the HTTP listener and use that same table in #1558's weak-owner global publisher. Both branches define `publishGauges`, so the combined tree needs one implementation.
+
 #207 delivered separate passive operator and privileged diagnostic muxes. The operator mux registers health and readiness only. There is no Prometheus dependency, private registry, or metrics route. The debug mux continues to expose the process-global expvar measures.
 
 ## Findings
