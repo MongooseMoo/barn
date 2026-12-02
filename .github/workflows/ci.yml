@@ -223,7 +223,7 @@ jobs:
 
       # Shard 3 is the shortest of the path-balanced shards. Shard 4 runs
       # only the quota suite so its server options cannot leak to other tests.
-      - name: Repeat issue 423 under CPU load
+      - name: Run issues 423 and 1121 under CPU load
         if: matrix.shard == 3
         timeout-minutes: 10
         run: |
@@ -250,6 +250,57 @@ jobs:
               --admission-evidence-context="issue-423:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${GITHUB_SHA}:$run" \
               --junitxml="${{ github.workspace }}/issue-423-$run-results.xml" -q
           done
+          kill -0 "$load1" "$load2"
+          worker_ticks() {
+            # The two Python worker names have no spaces in /proc/<pid>/stat.
+            awk '{ print $14 + $15 }' "/proc/$1/stat"
+          }
+          affinity=()
+          if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then
+            allowed_cpus=$(awk '/^Cpus_allowed_list:/ { print $2 }' /proc/self/status)
+            cpu=${allowed_cpus%%[-,]*}
+            affinity=(taskset --cpu-list "$cpu" bash -c '
+              set -euo pipefail
+              printf "Managed session affinity: " | tee -a issue-1121-load.txt
+              taskset --pid --cpu-list "$$" | tee -a issue-1121-load.txt
+              exec "$@"
+            ' _)
+          fi
+          {
+            echo "Available CPUs: $(nproc)"
+            if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then
+              echo "Allowed CPUs: $allowed_cpus; common test affinity: $cpu"
+              taskset --pid --cpu-list "$cpu" "$load1"
+              taskset --pid --cpu-list "$cpu" "$load2"
+            fi
+            echo "Worker CPU clock ticks per second: $(getconf CLK_TCK)"
+            echo "Before managed #1121 session:"
+            cat /proc/loadavg
+          } | tee issue-1121-load.txt
+          load1_before=$(worker_ticks "$load1")
+          load2_before=$(worker_ticks "$load2")
+          read -r uptime_before _ < /proc/uptime
+          status=0
+          "${affinity[@]}" bash scripts/run-packaged-conformance.sh "issue-1121:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${GITHUB_SHA}" \
+            _tests/audit/task_scheduling_toast_oracle.yaml \
+            -k "capability_admission or audit_suspended_vm_preserves_frames_locals_continuations_and_resume_value or audit_waif_values_in_suspended_vm_survive_restart" \
+            --admission-evidence-output="${{ github.workspace }}/issue-1121-admission.json" \
+            --junitxml="${{ github.workspace }}/issue-1121-results.xml" || status=$?
+          kill -0 "$load1" "$load2"
+          read -r uptime_after _ < /proc/uptime
+          load1_after=$(worker_ticks "$load1")
+          load2_after=$(worker_ticks "$load2")
+          {
+            echo "After managed #1121 session:"
+            cat /proc/loadavg
+            echo "Session uptime interval (seconds): $uptime_before to $uptime_after"
+            echo "Worker CPU tick deltas: $((load1_after - load1_before)) $((load2_after - load2_before))"
+            if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then
+              taskset --pid --cpu-list "$load1"
+              taskset --pid --cpu-list "$load2"
+            fi
+          } | tee -a issue-1121-load.txt
+          exit "$status"
 
       - name: Run local conformance regressions
         if: matrix.shard == 3
@@ -309,6 +360,9 @@ jobs:
             coverage-admission.json
             issue-423-*-results.xml
             issue-423-*-admission.json
+            issue-1121-results.xml
+            issue-1121-admission.json
+            issue-1121-load.txt
             conformance-logs/
             notifications-logs/
           if-no-files-found: warn

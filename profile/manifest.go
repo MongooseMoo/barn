@@ -136,12 +136,13 @@ var KnownDifferences = map[string]string{
 func suiteFeatures(input BuildInput) map[string]any {
 	registry := input.Registry
 	_, readsToastCore := format.HeaderVersion(toastCoreFixtureHeader)
-	// `fork' and `forking' (the fork statement) are not declared yet: rows
-	// they gate fail on Barn (agent-notes/fix-run-skipped-conformance-rows.md,
-	// "Names held back").
+	forks := parses("fork (0) endfork fork child (0) endfork")
 	return map[string]any{
 		// `^' and `$' inside index and range expressions.
 		"feature.index_extensions": parses("x = {1}; return {x[^], x[$], x[^..$]};"),
+		// The suite uses both names for the fork statement.
+		"feature.fork":    forks,
+		"feature.forking": forks,
 		// Anonymous objects are made only by create(parent, 1).
 		"feature.anonymous": registry.Has("create"),
 		// Task inspection and control.

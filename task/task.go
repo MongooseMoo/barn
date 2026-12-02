@@ -1002,6 +1002,7 @@ func (t *State) suspendUntil(wake time.Time) {
 	t.setStateLocked(TaskSuspended)
 	t.suspendGen++
 	t.WakeTime = wake
+	t.WakeValue = types.NewInt(0)
 	t.notifyScheduleLocked()
 }
 
@@ -1261,6 +1262,19 @@ func (t *State) TakeExecReadyTime() time.Time {
 func (t *State) WakeDue(now time.Time) bool {
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
+	return t.wakeDueLocked(now)
+}
+
+// ResumeDue resumes a suspension whose deadline has arrived. A new timed wait
+// returns zero. A native checkpoint can also encode a ready continuation as a
+// timed wait, with an already published resume value.
+func (t *State) ResumeDue(now time.Time) bool {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	return t.wakeDueLocked(now) && t.resumeLocked(t.WakeValue)
+}
+
+func (t *State) wakeDueLocked(now time.Time) bool {
 	return t.Status == TaskSuspended && !t.WakeTime.IsZero() && !t.WakeTime.After(now)
 }
 
@@ -1397,18 +1411,24 @@ func (t *State) toQueuedTaskInfoLocked(topFrame *types.ActivationFrame, includeV
 	if execWaiter {
 		startValue = types.NewStr(t.ExecCommandName)
 	}
+	line := topFrame.LineNumber
+	// Toast lists a restored fork's unstarted main vector at its initial line 1.
+	// The compiled body still uses its saved source origin when it executes.
+	if t.Status == TaskQueued && !t.started && t.ForkInfo != nil && t.ForkInfo.Body == nil {
+		line = 1
+	}
 
 	values := []types.Value{
-		types.NewInt(t.ID),                       // [1] task_id
-		startValue,                               // [2] start_time or exec executable label
-		types.NewInt(0),                          // [3] obsolete clock ID
-		types.NewInt(30000),                      // [4] DEFAULT_BG_TICKS (obsolete)
-		types.NewObj(topFrame.Programmer),        // [5] programmer
-		types.NewObj(topFrame.VerbLoc),           // [6] verb_loc
-		types.NewStr(verbName),                   // [7] verb_name
-		types.NewInt(int64(topFrame.LineNumber)), // [8] line_number
-		thisVal,                                  // [9] this
-		types.NewInt(bytes),                      // [10] bytes
+		types.NewInt(t.ID),                // [1] task_id
+		startValue,                        // [2] start_time or exec executable label
+		types.NewInt(0),                   // [3] obsolete clock ID
+		types.NewInt(30000),               // [4] DEFAULT_BG_TICKS (obsolete)
+		types.NewObj(topFrame.Programmer), // [5] programmer
+		types.NewObj(topFrame.VerbLoc),    // [6] verb_loc
+		types.NewStr(verbName),            // [7] verb_name
+		types.NewInt(int64(line)),         // [8] line_number
+		thisVal,                           // [9] this
+		types.NewInt(bytes),               // [10] bytes
 	}
 	if includeVariables && !execWaiter {
 		// Before its first yield a fork has only its creation environment.
