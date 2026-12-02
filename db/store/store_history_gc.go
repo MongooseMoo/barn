@@ -93,9 +93,9 @@ func (s *Store) oldestLiveReadTS() (uint64, bool) {
 	return oldest - 1, true
 }
 
-// historyFloor returns the minimum readTS of any currently-live transaction, or
-// the current clock if none is live. A history entry strictly older than the
-// newest-version-<=floor is provably unreachable by any current or future reader
+// historyFloor returns a conservative lower bound on live read timestamps, or
+// the current clock if no live registration was observed. A history entry
+// strictly older than the newest-version-<=floor is unreachable by any reader
 // (future readers begin at readTS>=clock>=floor). When no txn is live the floor
 // is the clock: nothing can be read below it, so everything but each object's
 // newest image is dead.
@@ -107,17 +107,9 @@ func (s *Store) oldestLiveReadTS() (uint64, bool) {
 // cases the returned floor is <= the readTS of every transaction that can read.
 func (s *Store) historyFloor() uint64 {
 	s.readers.floorMu.Lock()
-	min := uint64(0)
-	have := false
-	for i := range s.readers.shards {
-		sh := &s.readers.shards[i]
-		sh.mu.Lock()
-		if oldest := sh.oldest.Load(); oldest != 0 && (!have || oldest-1 < min) {
-			min = oldest - 1
-			have = true
-		}
-		sh.mu.Unlock()
-	}
+	// The gate excludes registration. Deregistration can only advance a shard
+	// minimum, so observing an earlier value conservatively retains history.
+	min, have := s.oldestLiveReadTS()
 	if !have {
 		min = s.clock.Load()
 	}
