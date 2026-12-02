@@ -1432,7 +1432,7 @@ func builtinConnectionInfo(ctx *Execution, args []types.Value) types.Result {
 	return types.Ok(result)
 }
 
-// connection_name_lookup(player [, rewrite]) -> int.
+// connection_name_lookup(player [, rewrite]) -> str.
 func builtinConnectionNameLookup(ctx *Execution, args []types.Value) types.Result {
 	cm := hostOf(ctx).ConnManager
 	if cm == nil {
@@ -1458,6 +1458,12 @@ func builtinConnectionNameLookup(ctx *Execution, args []types.Value) types.Resul
 		rewrite = args[1].Truthy()
 	}
 
+	if rewrite && ctx.Context != nil {
+		if !beginIrreversible(ctx, "connection_name_lookup") {
+			return abortedAttempt()
+		}
+		ctx.IrreversibleSideEffect = true
+	}
 	name, err := cm.ConnectionNameLookup(player, rewrite)
 	if err != nil {
 		return types.Err(types.E_INVARG)
@@ -1643,7 +1649,7 @@ func networkDescriptors() []Descriptor {
 		function("listeners", builtinListeners, 0, 1, -1).withCapability(config.Network),
 		function("connected_players", builtinConnectedPlayers, 0, 1, -1),
 		function("connection_name", builtinConnectionName, 1, 2, 1, 0),
-		function("connection_name_lookup", builtinConnectionNameLookup, 1, 2, 1, -1),
+		function("connection_name_lookup", builtinConnectionNameLookup, 1, 2, 1, -1).withEffect(ImplementationOwned),
 		function("boot_player", builtinBootPlayer, 1, 1, 1),
 		function("switch_player", builtinSwitchPlayer, 2, 3, 1, 1, argFlag),
 		function("idle_seconds", builtinIdleSeconds, 1, 1, 1),

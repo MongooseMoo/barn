@@ -332,6 +332,7 @@ func (s *Runtime) CreateForkedTask(parent *task.State, forkInfo *types.ForkInfo)
 	}
 	if parent != nil {
 		parent.CreatedForks = append(parent.CreatedForks, taskID)
+		s.session.Coverage().Inherit(parent.ID, taskID)
 	}
 	return s.queueTask(t, parentTxn == nil)
 }

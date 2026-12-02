@@ -394,6 +394,7 @@ retryAttempt:
 	ctx.LiveStoreMutated = false
 	ctx.IrreversibleSideEffect = false
 	ctx.ConflictRetryRequested = false
+	ctx.Coverage = s.session.Coverage().Begin(t.ID)
 	// An irreversible external effect selected by a builtin descriptor makes the
 	// rest of the attempt un-retryable: a commit conflict after it can no longer be
 	// answered by re-running the task and would surface as an uncatchable E_INVARG
@@ -840,6 +841,7 @@ func (s *Runtime) launchSlice(t *Task, ctx *task.Context, bcVM *vm.VM, preempt f
 			if taskVerb, _, vErr := ctx.StoreTxn.FindVerb(t.This, t.VerbName); vErr == nil {
 				frame.VerbDebug = taskVerb.Perms.Has(dbstore.VerbDebug)
 				frame.StoredVerbNames = taskVerb.Names
+				frame.CodeInstall = taskVerb.Install
 			}
 
 			// Set verb context variables

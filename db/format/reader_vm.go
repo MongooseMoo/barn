@@ -648,7 +648,7 @@ func decodeFrameState(frame *task.VMFrameSnapshot, f frameFields, pc int) error 
 
 func decodePendingError(value types.Value) (task.VMErrorSnapshot, error) {
 	var pending task.VMErrorSnapshot
-	if value.Type() != types.TYPE_LIST || (value.Len() != 3 && value.Len() != 4) {
+	if value.Type() != types.TYPE_LIST || (value.Len() != 3 && value.Len() != 4) || value.Get(2).Type() != types.TYPE_INT {
 		return pending, fmt.Errorf("invalid pending error metadata")
 	}
 	pending = task.VMErrorSnapshot{Present: value.Get(1).Truthy(), Code: types.ErrorCode(value.Get(2).Int()), Value: value.Get(3)}
@@ -760,6 +760,7 @@ func decodePendingReasons(frame *task.VMFrameSnapshot, f frameFields, legacyErro
 // indexes without its own type check. Get, Elements and Str panic on a value of
 // another type, and Len counts a string's bytes or a map's entries, so each
 // field read element by element must be a list long enough for its reads.
+// Int and Obj instead return unchecked payloads, so verify their tags too.
 // It is a list of at least 15 v1 elements. Elements 2-5 hold bytecode only in
 // a v1 frame; decodeProgramIdentity checks a v2 frame's element 2.
 func checkVMFrameShape(f frameFields) error {
@@ -777,25 +778,36 @@ func checkVMFrameShape(f frameFields) error {
 		}
 		return true
 	}
+	isInt := func(v types.Value) bool { return v.Type() == types.TYPE_INT }
+	isObj := func(v types.Value) bool { return v.Type() == types.TYPE_OBJ }
 	checks := []struct {
 		field int
 		name  string
 		ok    func(types.Value) bool
 	}{
-		{2, "code", func(v types.Value) bool { return isList(v, 0) }},
+		{2, "code", func(v types.Value) bool { return eachList(v, isInt) }},
 		{3, "constants", func(v types.Value) bool { return isList(v, 0) }},
 		{4, "variable names", func(v types.Value) bool {
 			return eachList(v, func(e types.Value) bool { return e.Type() == types.TYPE_STR })
 		}},
 		{5, "line info", func(v types.Value) bool {
-			return eachList(v, func(e types.Value) bool { return isList(e, 2) })
+			return eachList(v, func(e types.Value) bool {
+				return isList(e, 2) && isInt(e.Get(1)) && isInt(e.Get(2))
+			})
 		}},
+		{6, "local count", isInt},
 		{7, "handlers", func(v types.Value) bool {
-			return eachList(v, func(e types.Value) bool { return isList(e, 6) && isList(e.Get(4), 0) })
+			return eachList(v, func(e types.Value) bool {
+				return isList(e, 6) && isInt(e.Get(1)) && isInt(e.Get(2)) && isInt(e.Get(3)) &&
+					eachList(e.Get(4), isInt) && isInt(e.Get(5)) && isInt(e.Get(6))
+			})
 		}},
 		{9, "flags", func(v types.Value) bool { return isList(v, 5) }},
+		{10, "caller", isObj},
 		{11, "arguments", func(v types.Value) bool { return isList(v, 0) }},
+		{12, "saved this object", isObj},
 		{14, "verb", func(v types.Value) bool { return v.Type() == types.TYPE_STR }},
+		{15, "saved programmer", isObj},
 	}
 	for _, check := range checks {
 		if check.field < 7 && f.shift != 0 {
@@ -805,14 +817,17 @@ func checkVMFrameShape(f frameFields) error {
 			return fmt.Errorf("suspended activation has invalid %s metadata", check.name)
 		}
 	}
+	if f.has(16) {
+		moveState := f.get(16)
+		if isList(moveState, 6) && (!isInt(moveState.Get(1)) || !isInt(moveState.Get(5))) {
+			return fmt.Errorf("suspended activation has invalid move continuation metadata")
+		}
+	}
 	if f.has(18) {
 		recycleState := f.get(18)
-		if isList(recycleState, 5) {
-			for i := 2; i <= 4; i++ {
-				if !isList(recycleState.Get(i), 0) {
-					return fmt.Errorf("suspended activation has invalid recycle continuation metadata")
-				}
-			}
+		if isList(recycleState, 5) && (!eachList(recycleState.Get(2), isObj) ||
+			!eachList(recycleState.Get(3), isObj) || !eachList(recycleState.Get(4), isObj) || !isObj(recycleState.Get(5))) {
+			return fmt.Errorf("suspended activation has invalid recycle continuation metadata")
 		}
 	}
 	return nil

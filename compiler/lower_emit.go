@@ -3,6 +3,7 @@ package compiler
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 
 	"github.com/MongooseMoo/barn/bytecode"
 	"github.com/MongooseMoo/barn/ir"
@@ -217,12 +218,37 @@ func (c *lowerer) trackLine(node ir.Node) {
 	}
 }
 
+// markLine gives the instructions emitted next the Toast line from
+// statementLines, for code a statement adds around its bodies. Programs
+// numbered by source position (c.lines nil) are left as they are.
+// The entry is Hot, so it leaves the fingerprint alone, and c.lastLine stays
+// the last statement line, so trackLine writes the entries it always did.
+func (c *lowerer) markLine(line int) {
+	if c.lines == nil || line <= 0 {
+		return
+	}
+	if n := len(c.program.LineInfo); n > 0 && c.program.LineInfo[n-1].Line == line {
+		return
+	}
+	c.program.LineInfo = append(c.program.LineInfo, bytecode.LineEntry{StartIP: len(c.program.Code), Line: line, Hot: true})
+}
+
+// statementLineOf is n's Toast line, or 0 when lines are numbered by source.
+func (c *lowerer) statementLineOf(n ir.Stmt) int {
+	if c.lines == nil {
+		return 0
+	}
+	return c.lines.statements[n]
+}
+
 // emitIntLiteral emits bytecode for an integer literal without consuming
 // constant-pool slots for large integers.
 func (c *lowerer) emitIntLiteral(v int64) {
-	if op, ok := bytecode.MakeImmediateOpcode(int(v)); ok {
-		c.emit(op)
-		return
+	if v >= math.MinInt && v <= math.MaxInt {
+		if op, ok := bytecode.MakeImmediateOpcode(int(v)); ok {
+			c.emit(op)
+			return
+		}
 	}
 
 	// One tick-free push, like Toast's OP_IMM literal.

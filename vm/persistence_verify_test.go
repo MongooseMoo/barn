@@ -200,13 +200,9 @@ func FuzzRestoreVMSnapshotDoesNotPanic(f *testing.F) {
 	})
 }
 
-// Issue #694: a restored UNWIND_JUMP whose handler depth exceeds the frame's
-// except stack failed, and a frame without the d flag fell through to an
-// instruction the verifier never reached, which popped past the frame's
-// stack. A database can no longer supply this bytecode (frames are rebuilt
-// from source), so the input that was fuzz seed 23a3e856b403a399 for the old
-// raw-bytecode target runs here through an in-memory snapshot instead.
-func TestRestoredFailedUnwindJumpDoesNotFallThrough(t *testing.T) {
+// Issue #694's historical snapshot must fail validation before its
+// UNWIND_JUMP can run with a depth beyond the installed handlers.
+func TestSnapshotRejectsInvalidUnwindJumpDepth(t *testing.T) {
 	code := []byte("0\x01\x00000\xd3\xd3\xd3\xd3\xd3\xd3\xd3\xd3\xd3\xd3\xd3\xd3\xd3\xd3ӳ\xd3\xd3Ӏ\xff\x00\x00\x00\x10\xd3\xd3\xd3\xd3\xd3\xcb0\x05\xbb")
 	palette := []types.Value{
 		types.NewInt(0), types.NewInt(-1), types.NewFloat(1.5), types.NewStr(""), types.NewStr("x"),
@@ -221,22 +217,8 @@ func TestRestoredFailedUnwindJumpDoesNotFallThrough(t *testing.T) {
 	}
 	program.NumLocals = 4
 	snapshot.Frames[0].Locals = make([]types.Value, 4)
-	registry, err := builtins.NewRegistryFromDescriptors(config.Core, Descriptors())
-	if err != nil {
-		t.Fatal(err)
-	}
-	session := newTestSessionWithTaskManager(registry)
-	t.Cleanup(func() { _ = session.Close() })
-	context := task.NewContext()
-	context.TicksRemaining = 100
-	machine, err := RestoreVMSnapshot(snapshot, dbstore.NewStore(), session, context)
-	if err != nil {
-		t.Fatalf("restore refused the #694 input, so it no longer reaches the VM: %v", err)
-	}
-	machine.Task = task.NewState(1, context.Player, context.TicksRemaining, 1)
-	machine.TickLimit = context.TicksRemaining
-	if result := machine.Resume(); result.Flow != types.FlowException {
-		t.Fatalf("failed UNWIND_JUMP ended with %+v, want an exception", result)
+	if err := validateVMSnapshot(snapshot); err == nil || !strings.Contains(err.Error(), "does not name an active handler boundary") {
+		t.Fatalf("snapshot validation = %v, want invalid handler depth", err)
 	}
 }
 

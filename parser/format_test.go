@@ -176,6 +176,10 @@ func assertCanonicalRoundTrip(t *testing.T, source string) {
 var positionType = reflect.TypeOf(ir.Position{})
 
 func withoutPositions(value reflect.Value) reflect.Value {
+	return normalizeFormatIR(value, false)
+}
+
+func normalizeFormatIR(value reflect.Value, desugarElseIf bool) reflect.Value {
 	if !value.IsValid() {
 		return value
 	}
@@ -188,19 +192,19 @@ func withoutPositions(value reflect.Value) reflect.Value {
 			return reflect.Zero(value.Type())
 		}
 		copy := reflect.New(value.Type()).Elem()
-		copy.Set(withoutPositions(value.Elem()).Convert(value.Elem().Type()))
+		copy.Set(normalizeFormatIR(value.Elem(), desugarElseIf).Convert(value.Elem().Type()))
 		return copy
 	case reflect.Pointer:
 		if value.IsNil() {
 			return reflect.Zero(value.Type())
 		}
 		copy := reflect.New(value.Type().Elem())
-		copy.Elem().Set(withoutPositions(value.Elem()))
+		copy.Elem().Set(normalizeFormatIR(value.Elem(), desugarElseIf))
 		return copy
 	case reflect.Struct:
 		copy := reflect.New(value.Type()).Elem()
 		for i := 0; i < value.NumField(); i++ {
-			copy.Field(i).Set(withoutPositions(value.Field(i)))
+			copy.Field(i).Set(normalizeFormatIR(value.Field(i), desugarElseIf))
 		}
 		// Canonical formatting may uppercase type-constant variable names.
 		// Their semantic identity is case-insensitive (compiler/lower_locals.go).
@@ -208,6 +212,16 @@ func withoutPositions(value reflect.Value) reflect.Value {
 		case ir.IdentifierExpr, ir.VariableTarget:
 			name := copy.FieldByName("Name")
 			name.SetString(strings.ToUpper(name.String()))
+		case ir.IfStmt:
+			if desugarElseIf {
+				statement := copy.Addr().Interface().(*ir.IfStmt)
+				for index := len(statement.ElseIf) - 1; index >= 0; index-- {
+					arm := statement.ElseIf[index]
+					arm.Else = statement.Else
+					statement.Else = []ir.Stmt{arm}
+				}
+				statement.ElseIf = nil
+			}
 		}
 		return copy
 	case reflect.Slice:
@@ -216,7 +230,7 @@ func withoutPositions(value reflect.Value) reflect.Value {
 		}
 		copy := reflect.MakeSlice(value.Type(), value.Len(), value.Len())
 		for i := 0; i < value.Len(); i++ {
-			copy.Index(i).Set(withoutPositions(value.Index(i)))
+			copy.Index(i).Set(normalizeFormatIR(value.Index(i), desugarElseIf))
 		}
 		return copy
 	default:
