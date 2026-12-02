@@ -839,6 +839,9 @@ func sqliteReturns(statements []ir.Stmt) {
 			statements[i] = sqliteOutcome("return", value)
 		case *ir.IfStmt:
 			sqliteReturns(s.Body)
+			for _, arm := range s.ElseIf {
+				sqliteReturns(arm.Body)
+			}
 			sqliteReturns(s.Else)
 		case *ir.WhileStmt:
 			sqliteReturns(s.Body)

@@ -3,6 +3,7 @@ package compiler
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 
 	"github.com/MongooseMoo/barn/bytecode"
 	"github.com/MongooseMoo/barn/ir"
@@ -243,9 +244,11 @@ func (c *lowerer) statementLineOf(n ir.Stmt) int {
 // emitIntLiteral emits bytecode for an integer literal without consuming
 // constant-pool slots for large integers.
 func (c *lowerer) emitIntLiteral(v int64) {
-	if op, ok := bytecode.MakeImmediateOpcode(int(v)); ok {
-		c.emit(op)
-		return
+	if v >= math.MinInt && v <= math.MaxInt {
+		if op, ok := bytecode.MakeImmediateOpcode(int(v)); ok {
+			c.emit(op)
+			return
+		}
 	}
 
 	// One tick-free push, like Toast's OP_IMM literal.

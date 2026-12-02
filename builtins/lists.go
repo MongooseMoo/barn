@@ -221,26 +221,11 @@ func builtinIsMember(ctx *Execution, args []types.Value) types.Result {
 
 	switch args[1].Type() {
 	case types.TYPE_LIST:
-		items := args[1].Elements()
 		if value.Type() == types.TYPE_STR {
-			if caseMatters {
-				needle := value.Str()
-				for i, item := range items {
-					if item.Type() == types.TYPE_STR && item.Str() == needle {
-						return types.Ok(types.NewInt(int64(i + 1)))
-					}
-				}
-			} else {
-				for i, item := range items {
-					if value.Equal(item) {
-						return types.Ok(types.NewInt(int64(i + 1)))
-					}
-				}
-			}
-			return types.Ok(types.NewInt(0))
+			return types.Ok(types.NewInt(int64(args[1].ListIndexOfString(value.Str(), caseMatters))))
 		}
 		// Find value in list (case-sensitive for strings)
-		for i, item := range items {
+		for i, item := range args[1].Elements() {
 			if eq, handled := promoteMemberEqual(ctx, value, item); handled {
 				if eq {
 					return types.Ok(types.NewInt(int64(i + 1)))

@@ -420,7 +420,9 @@ type IfStmt struct {
 	Pos       Position
 	Condition Expr
 	Body      []Stmt
-	Else      []Stmt
+	// ElseIf holds sibling arms. Each arm has a condition and body only.
+	ElseIf []*IfStmt
+	Else   []Stmt
 }
 
 func (s *IfStmt) Position() Position { return s.Pos }

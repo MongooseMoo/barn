@@ -74,40 +74,59 @@ func (c *lowerer) findLoopByTarget(name string) *loopContext {
 }
 
 func (c *lowerer) compileIf(n *ir.IfStmt) error {
-	// Compile condition
-	if err := c.compileNode(n.Condition); err != nil {
-		return err
-	}
-
-	// Jump to the semantic else branch if false.
-	elseJump := c.emitJump(bytecode.OP_JUMP_IF_FALSE)
-
-	// Compile then branch. When the arm ends in a loop, the POP of the loop's
-	// result is the arm's last instruction and carries the arm's last line,
-	// where Toast puts the jump that ends the arm; with no `else` Barn has no
-	// such jump.
-	if err := c.compileBlockEndingOn(n.Body, c.armEndLine(n)); err != nil {
-		return err
-	}
-
-	if len(n.Else) == 0 {
+	// Emit the same instructions as the nested lowering used by existing
+	// checkpoints, while visiting sibling branches without recursion.
+	var firstEndJump [1]int
+	endJumps := firstEndJump[:0]
+	var finishArms []func()
+	defer func() {
+		for i := len(finishArms) - 1; i >= 0; i-- {
+			finishArms[i]()
+		}
+	}()
+	arm := n
+	for index := 0; ; index++ {
+		if err := c.compileNode(arm.Condition); err != nil {
+			return err
+		}
+		elseJump := c.emitJump(bytecode.OP_JUMP_IF_FALSE)
+		// When the arm ends in a loop, the POP of the loop's result is the
+		// arm's last instruction and carries the arm's last line, where Toast
+		// puts the jump that ends the arm; with no later arm Barn has no such
+		// jump.
+		if err := c.compileBlockEndingOn(arm.Body, c.armEndLine(arm)); err != nil {
+			return err
+		}
+		if index == len(n.ElseIf) && len(n.Else) == 0 {
+			c.patchJump(elseJump)
+			break
+		}
+		if c.lines != nil {
+			c.markLine(c.lines.armEnd[arm])
+		}
+		endJumps = append(endJumps, c.emitJump(bytecode.OP_JUMP))
 		c.patchJump(elseJump)
-		return nil
+		if c.importLayout != nil {
+			c.importLayout.resetBranch(c)
+		}
+		if index == len(n.ElseIf) {
+			if err := c.compileBlock(n.Else); err != nil {
+				return err
+			}
+			break
+		}
+		if c.err != nil {
+			return c.err
+		}
+		arm = n.ElseIf[index]
+		if c.importLayout != nil {
+			finishArms = append(finishArms, c.importLayout.enter(c, arm))
+		}
+		c.trackLine(arm)
 	}
-
-	if c.lines != nil {
-		c.markLine(c.lines.armEnd[n])
+	for i := len(endJumps) - 1; i >= 0; i-- {
+		c.patchJump(endJumps[i])
 	}
-	endJump := c.emitJump(bytecode.OP_JUMP)
-	c.patchJump(elseJump)
-	if c.importLayout != nil {
-		c.importLayout.resetBranch(c)
-	}
-	if err := c.compileBlock(n.Else); err != nil {
-		return err
-	}
-	c.patchJump(endJump)
-
 	return nil
 }
 

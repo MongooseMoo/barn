@@ -89,6 +89,11 @@ func (lines *statementLines) block(stmts []ir.Stmt, line int, elseIfArms map[*ir
 func (lines *statementLines) ifArms(s *ir.IfStmt, line int, elseIfArms map[*ir.IfStmt]bool) int {
 	line = lines.block(s.Body, line+1, elseIfArms)
 	lines.armEnd[s] = line - 1
+	for _, arm := range s.ElseIf {
+		lines.statements[arm] = line
+		line = lines.block(arm.Body, line+1, elseIfArms)
+		lines.armEnd[arm] = line - 1
+	}
 	if len(s.Else) == 1 {
 		if arm, ok := s.Else[0].(*ir.IfStmt); ok && elseIfArms[arm] {
 			lines.statements[arm] = line
