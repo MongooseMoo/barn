@@ -24,6 +24,12 @@ The first fixed series slowed scalar writes. Apply the cached proof before enter
 
 The local results compare Barn to Barn. Keep the issue open for the cross-engine target until a current differential run measures it.
 
+The managed differential run with 15 successful samples per engine measured the class-read median at 70.55 ms on Barn and 27.12 ms on Toast. The local-copy control measured 8.46 ms and 3.03 ms. The Windows VM CPU profile sampled 9.15 seconds, including 3.59 seconds in transaction property resolution and 1.42 seconds in dependency replay within that lookup. Evidence is in `G:/barn-sol-campaign/evidence/waif-1236-class-read-profile.md`.
+
+Class fallback now uses the existing combined lookup and keeps the own-property absence dependency. Ordered baseline/candidate/candidate/baseline Barn class-read medians were 70.55, 65.89, 66.64 and 69.86 ms. Candidate map and list assignments remained substantially faster than Toast. Two VM WAIF tests and four store combined-lookup tests passed. Class reads remain 2.35–2.46 times slower than Toast in the candidate cohorts.
+
+The pinned Elle checker accepted the append and register histories for all three healthy seeds. Seed 412 recorded 811 parallel paths, 677 exclusive paths, 6 hot renewals, and 5,576 writer property memo hits. The checker also accepted pruning, room membership, and mixed contention histories. Raw histories, manifests, and fault outcomes are under `G:/barn-sol-campaign/evidence/1236/class-read-elle`.
+
 ## Next step
 
-Publish the measured optimization and verify the pinned isolation workflow.
+Finish the pinned isolation run and preserve the raw evidence. Generic read-side property memo dependency replay remains a separate optimization target.
