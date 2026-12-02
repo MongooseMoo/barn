@@ -102,6 +102,11 @@ func vmDescriptors() []builtins.Descriptor {
 }
 
 func (vm *VM) pushEval(prog *bytecode.Program) types.Result {
+	if err := vm.checkFrameLimit(); err != nil {
+		result := types.Err(errorCode(err))
+		result.Reason = exceptionReason(err)
+		return result
+	}
 	ctx := vm.Context
 	frame := vm.frameFrom(StackFrame{
 		Program:       prog,

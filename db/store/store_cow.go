@@ -64,8 +64,9 @@ type objectWrites struct {
 }
 
 type verbCodeWrite struct {
-	id   uint64
-	code []string
+	id      uint64
+	code    []string
+	install *types.CodeInstall
 }
 
 // writeSet holds one objectWrites per object a commit publishes an image for.
@@ -173,7 +174,7 @@ func (tx *StoreTxn) writesByObject() writeSet {
 		}
 		for key, write := range st.verbWrites {
 			w := at(key.objID)
-			w.verbCode = append(w.verbCode, verbCodeWrite{id: key.id, code: write.code})
+			w.verbCode = append(w.verbCode, verbCodeWrite{id: key.id, code: write.code, install: write.install})
 		}
 		for _, deletion := range st.verbDeletes {
 			w := at(deletion.objID)
@@ -208,13 +209,12 @@ func (s *Store) ownImage(id types.ObjID, w *objectWrites, ts uint64, shareUnchan
 	}
 	w.old = live
 	if shareUnchanged {
-		// Add detached loader inputs. These writes replace scalar fields or
-		// property slots only; every other non-verb facet remains immutable.
+		// Ingestion detached caller inputs. These writes replace scalar fields
+		// or property slots only, so the other published facets stay shared.
 		img := *live
 		if len(w.props) > 0 {
 			img.properties = live.properties.clone()
 		}
-		img.verbList = sharedVerbList(live.verbList)
 		w.img = &img
 		return
 	}
@@ -338,6 +338,7 @@ func (tx *StoreTxn) applyTailWrites(img *Object, w *objectWrites, ts uint64, wai
 			if verb.id == write.id {
 				verb = ownVerbAt(img, index)
 				verb.setCodeCopy(write.code)
+				verb.install = write.install
 				verb.version = ts
 				img.verbVersion = ts
 				break

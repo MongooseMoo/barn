@@ -19,7 +19,7 @@ import (
 // It is the gate for load-memory work: run it before and after a change on the
 // same database file and compare the heap_alloc line.
 func MemoryReport(out io.Writer, source, profilePath string) error {
-	return memoryReport(out, source, profilePath, dbformat.LoadDatabase)
+	return memoryReport(out, source, profilePath, dbformat.LoadDatabaseReadOnly)
 }
 
 func memoryReport(out io.Writer, source, profilePath string, load databaseLoader) error {

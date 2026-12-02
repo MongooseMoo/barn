@@ -249,6 +249,13 @@ type StackFrame struct {
 	BuiltinCaller      string
 	BuiltinPC          int
 
+	CodeInstall   *types.CodeInstall // The code write this frame's verb code came from, for line coverage; nil when restored from source
+	CoverageNames []string           // The verb's names for line coverage where StoredVerbNames is not kept (fork bodies, server hooks)
+	// coverageContinueTarget is one more than the ContinueTargets instruction
+	// a `continue` just jumped to, so line coverage skips that landing; 0 when
+	// none. Set only while a coverage recording is active.
+	coverageContinueTarget int
+
 	// Saved context fields — restored when this frame is popped (Return / HandleError).
 	// Only set for verb-call frames (not the initial frame).
 	IsVerbCall          bool                           // True if this frame was pushed by executeCallVerb
@@ -806,6 +813,18 @@ func (vm *VM) executeLoop() types.Result {
 		var op bytecode.OpCode
 		var err error
 
+		// LINE COVERAGE. While the task belongs to a coverage_start()
+		// recording, every instruction is noted before it runs and takes the
+		// generic path, which charges the same ticks as the fast path, so
+		// recording changes no tick count (Mongoose fork execute.cc records in
+		// its one dispatch loop). With no recording this is one test per
+		// generic instruction and nothing on the fast path.
+		if vm.Context != nil && vm.Context.Coverage != nil {
+			vm.recordCoverage(cur, ip)
+			op = bytecode.OpCode(code[ip])
+			goto generic
+		}
+
 		// DISPATCH FAST PATH. The opcodes below make up essentially every hot
 		// loop the compiler emits (see the bench corpus in perf_bench_test.go).
 		// Handling them here, with code/ip held in locals, avoids the call into
@@ -975,13 +994,16 @@ func (vm *VM) executeLoop() types.Result {
 			break
 		}
 
+	generic:
 		// GENERIC PATH. The instruction at ip was declined by the fast path;
 		// write the local ip back first (see IP WRITE-BACK above). An OP_TICKS
 		// prefix replaces the next instruction's default charge.
 		cur.IP = ip + 1
 		var ticks int64
+		var zeroTickPrefix bool
 		if op == bytecode.OP_TICKS {
 			ticks = bytecode.PrefixTicks(code[ip+1])
+			zeroTickPrefix = ticks == 0
 			op = bytecode.OpCode(code[ip+2])
 			cur.IP = ip + 3
 		} else if kind := bytecode.TickKind(op); kind != bytecode.TickDynamic {
@@ -998,7 +1020,7 @@ func (vm *VM) executeLoop() types.Result {
 			}
 		}
 		vm.syncContextTicks()
-		err = vm.Execute(op)
+		err = vm.execute(op, zeroTickPrefix)
 		if err != nil {
 			switch err.(type) {
 			case secondsAbort:
@@ -1163,6 +1185,27 @@ func (vm *VM) snapshotTaskRuntimeVariables() {
 	vm.Task.UpdateCallStackRuntimeVariableSnapshots(snapshots)
 }
 
+// recordCoverage notes that the instruction at ip of frame is about to run.
+// The landing of a `continue` on a ContinueTargets instruction is not noted:
+// Toast's continue goes to the loop header, never through that line.
+func (vm *VM) recordCoverage(frame *StackFrame, ip int) {
+	if quiet := frame.coverageContinueTarget; quiet != 0 {
+		frame.coverageContinueTarget = 0
+		if quiet == ip+1 {
+			return
+		}
+	}
+	vm.Context.Coverage.Record(frame.Program, ip, frame.VerbLoc, frame.coverageNames(), frame.StoredVerb, frame.CodeInstall, frame.ThisValue)
+}
+
+// coverageNames is the verb's names as a coverage key spells them.
+func (f *StackFrame) coverageNames() []string {
+	if f.StoredVerbNames != nil {
+		return f.StoredVerbNames
+	}
+	return f.CoverageNames
+}
+
 // Step executes a single instruction
 func (vm *VM) Step() error {
 	frame := vm.CurrentFrame()
@@ -1177,12 +1220,17 @@ func (vm *VM) Step() error {
 
 	code := frame.Program.Code
 	ip := frame.IP
+	if vm.Context != nil && vm.Context.Coverage != nil {
+		vm.recordCoverage(frame, ip)
+	}
 	op := bytecode.OpCode(code[ip])
 	frame.IP++
 
 	var ticks int64
+	var zeroTickPrefix bool
 	if op == bytecode.OP_TICKS {
 		ticks = bytecode.PrefixTicks(code[ip+1])
+		zeroTickPrefix = ticks == 0
 		op = bytecode.OpCode(code[ip+2])
 		frame.IP = ip + 3
 	} else {
@@ -1191,11 +1239,15 @@ func (vm *VM) Step() error {
 	vm.chargeTicks(ticks)
 	vm.syncContextTicks()
 
-	return vm.Execute(op)
+	return vm.execute(op, zeroTickPrefix)
 }
 
 // Execute dispatches an opcode
 func (vm *VM) Execute(op bytecode.OpCode) error {
+	return vm.execute(op, false)
+}
+
+func (vm *VM) execute(op bytecode.OpCode, zeroTickPrefix bool) error {
 	// Check for immediate integer
 	if bytecode.IsImmediateInt(op) {
 		val := bytecode.GetImmediateValue(op)
@@ -1225,7 +1277,7 @@ func (vm *VM) Execute(op bytecode.OpCode) error {
 		// (bytecode.DynamicTicks); it runs with uint16 local operands.
 		inner := bytecode.OpCode(vm.FetchByte())
 		vm.wideLocals = true
-		err := vm.Execute(inner)
+		err := vm.execute(inner, zeroTickPrefix)
 		vm.wideLocals = false
 		return err
 
@@ -1359,6 +1411,9 @@ func (vm *VM) Execute(op bytecode.OpCode) error {
 	case bytecode.OP_UNWIND_JUMP:
 		target, depth := int(vm.ReadWide()), int(vm.ReadShort())
 		frame := vm.CurrentFrame()
+		if vm.Context != nil && vm.Context.Coverage != nil && frame.Program.IsContinueTarget(target) {
+			frame.coverageContinueTarget = target + 1
+		}
 		stack := append([]types.Value(nil), vm.Stack[frame.BasePointer:vm.SP]...)
 		return vm.unwindJump(target, depth, stack)
 
@@ -1469,7 +1524,7 @@ func (vm *VM) Execute(op bytecode.OpCode) error {
 	case bytecode.OP_MAPHASKEY_KEYED:
 		return vm.executeMaphaskeyKeyed()
 	case bytecode.OP_INDEX_SET:
-		return vm.executeIndexSet()
+		return vm.executeIndexSet(zeroTickPrefix)
 	case bytecode.OP_RANGE:
 		return vm.executeRange()
 	case bytecode.OP_RANGE_SET:
@@ -1677,6 +1732,10 @@ restartUnwind:
 				frame.ExceptStack = frame.ExceptStack[:base]
 				vm.SP = handler.StackDepth
 				frame.IP = handler.HandlerIP
+				if vm.Context != nil && vm.Context.Coverage != nil {
+					// The error lands on its `except` line.
+					vm.Context.Coverage.RecordLine(frame.Program.HandlerLine(handler.HandlerIP), frame.VerbLoc, frame.coverageNames(), frame.StoredVerb, frame.CodeInstall, frame.ThisValue)
+				}
 
 				// Store error in variable if specified. For a named except
 				// variable this is the handler's OP_PUT in Toast, one tick; a

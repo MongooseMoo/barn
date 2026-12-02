@@ -1,0 +1,292 @@
+** LambdaMOO Database, Format Version 17 **
+2
+0
+2
+0 values pending finalization
+0 clocks
+0 queued tasks
+1 suspended tasks
+1795933132 1 0
+0
+10
+0
+0 -1 0 50
+language version 17
+x = {1, 2, 3};
+a = x[$];
+b = x[2..$];
+s = 0;
+for v in (x)
+  try
+    suspend(0);
+    s = s + v;
+  except (E_TYPE)
+    s = -1;
+  endtry
+endfor
+#0.p = {a, b, s};
+return {a, b, s};
+.
+5 variables
+x
+4
+3
+0
+1
+0
+2
+0
+3
+a
+0
+3
+b
+4
+2
+0
+2
+0
+3
+s
+0
+0
+v
+0
+1
+1 rt_stack slots in use
+0
+0
+0
+-111
+1
+-1
+1
+0
+1
+-1 -7 -8 -1 -9 2 0 -10 1
+No
+More
+Parse
+Infos
+
+
+4
+20
+2
+__barn_vm_frame_v2
+4
+3
+0
+0
+4
+0
+2
+77f11112ce99b83a2b13cd123df3488af7967716a7a7c43923e517ca8d2da607
+4
+1
+4
+7
+0
+0
+0
+95
+0
+0
+4
+1
+0
+1
+0
+-1
+0
+0
+0
+1
+4
+4
+14
+0
+0
+0
+0
+0
+0
+0
+4
+6
+14
+1
+14
+0
+14
+0
+14
+0
+14
+0
+14
+1
+1
+-1
+4
+0
+1
+0
+0
+0
+2
+
+1
+0
+4
+0
+4
+2
+14
+0
+5
+4
+0
+4
+7
+4
+2
+0
+6
+0
+0
+4
+2
+0
+7
+0
+3
+4
+2
+0
+8
+0
+1
+4
+2
+0
+9
+0
+0
+4
+2
+0
+10
+4
+3
+0
+1
+0
+2
+0
+3
+4
+2
+0
+11
+4
+3
+0
+1
+0
+2
+0
+3
+4
+2
+0
+12
+4
+3
+0
+1
+0
+2
+0
+3
+2
+1355e2643928ce8d388f4cecd72626803a2a4acb56031d2d3faf4bd2bbc021b9
+4
+6
+2
+
+2
+
+2
+
+2
+
+1
+-1
+1
+-1
+0
+0
+4
+2
+2
+
+0
+0
+4
+2
+2
+pending-reasons-v1
+4
+0
+80 0 80
+0 interrupted tasks
+0 active connections with listeners
+3
+#0
+
+7
+2
+1
+-1
+10
+0
+4
+0
+1
+-1
+4
+0
+0
+1
+p
+1
+0
+0
+2
+3
+# 1 recycled
+#2
+
+7
+2
+1
+-1
+10
+0
+4
+0
+1
+-1
+4
+0
+0
+1
+p
+1
+0
+0
+2
+3
+0
+0
