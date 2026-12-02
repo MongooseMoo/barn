@@ -15,7 +15,7 @@ type loopContext struct {
 	IndexName     string
 	BreakJumps    []int // Patch locations for break jumps (forward jumps past loop end)
 	ContinueJumps []int // Patch locations for continue jumps (forward jumps to increment)
-	ContinueIP    int   // Target IP for continue (0 = use ContinueJumps for forward patching)
+	ContinueIP    int   // Target IP for continue (-1 = use ContinueJumps for forward patching)
 	StartIP       int   // Loop condition start (for backward jump at end of body)
 	HandlerDepth  int   // Handlers retained by a break/continue to this loop
 }
@@ -28,7 +28,7 @@ func (c *lowerer) beginLoop(label, valueName, indexName string) {
 		IndexName:     indexName,
 		StartIP:       c.currentOffset(),
 		HandlerDepth:  c.handlerDepth,
-		ContinueIP:    0, // 0 = not set yet; will use ContinueJumps for forward patching
+		ContinueIP:    -1,
 		BreakJumps:    make([]int, 0, 4),
 		ContinueJumps: make([]int, 0, 4),
 	})
@@ -131,13 +131,7 @@ func (c *lowerer) compileIf(n *ir.IfStmt) error {
 }
 
 func (c *lowerer) compileWhile(n *ir.WhileStmt) error {
-	// Declare temp variable for loop result (break expr value or default 0)
-	resultVar := c.acquireTemp("loop_result")
-	// Initialize to 0 (default loop result when no break expr)
-	if op, ok := bytecode.MakeImmediateOpcode(0); ok {
-		c.emit(op)
-	}
-	c.emitStoreLocal(resultVar)
+	resultVar := c.prepareLegacyLoopResult()
 
 	// Start loop
 	c.beginLoop(n.Label, "", "")
@@ -180,8 +174,7 @@ func (c *lowerer) compileWhile(n *ir.WhileStmt) error {
 
 	// End loop and push result
 	c.endLoop()
-	c.emit(bytecode.OP_GET_VAR)
-	c.emitLocal(resultVar)
+	c.emitLoopResult(resultVar)
 	return nil
 }
 
@@ -274,13 +267,7 @@ func (c *lowerer) compileCollectionLoop(n *ir.CollectionLoopStmt) error {
 	if hasIndex {
 		indexVar = c.declareVariable(n.Index)
 	}
-
-	// Declare temp variable for loop result (break expr value or default 0)
-	resultVar := c.acquireTemp("loop_result")
-	if op, ok := bytecode.MakeImmediateOpcode(0); ok {
-		c.emit(op)
-	}
-	c.emitStoreLocal(resultVar)
+	resultVar := c.prepareLegacyLoopResult()
 
 	// Evaluate the container once, then prepare its iteration snapshots.
 	if err := c.compileNode(n.Collection); err != nil {
@@ -366,9 +353,32 @@ func (c *lowerer) compileCollectionLoop(n *ir.CollectionLoopStmt) error {
 	c.markLine(c.statementLineOf(n))
 	c.endLoop()
 	// Push loop result onto stack
-	c.emit(bytecode.OP_GET_VAR)
-	c.emitLocal(resultVar)
+	c.emitLoopResult(resultVar)
 	return nil
+}
+
+// Legacy frame reconstruction must leave offsets and temporary slots where
+// the saved program expects them, including in the wide-local pass.
+func (c *lowerer) prepareLegacyLoopResult() int {
+	if !c.legacyLoopResults {
+		return -1
+	}
+	slot := c.acquireTemp("loop_result")
+	op, _ := bytecode.MakeImmediateOpcode(0)
+	c.emit(op)
+	c.emitStoreLocal(slot)
+	return slot
+}
+
+func (c *lowerer) emitLoopResult(legacySlot int) {
+	if c.legacyLoopResults {
+		c.emit(bytecode.OP_GET_VAR)
+		c.emitLocal(legacySlot)
+		return
+	}
+	// Break carries no value, so the loop result is constant.
+	op, _ := bytecode.MakeImmediateOpcode(0)
+	c.emit(op)
 }
 
 func (c *lowerer) compileBreak(n *ir.BreakStmt) error {
@@ -404,7 +414,7 @@ func (c *lowerer) compileContinue(n *ir.ContinueStmt) error {
 
 	// Like break, continue is Toast's EOP_EXIT / EOP_EXIT_ID.
 	c.emitTicks(1)
-	if loop.ContinueIP > 0 {
+	if loop.ContinueIP >= 0 {
 		c.emitUnwindJump(loop.HandlerDepth, loop.ContinueIP)
 	} else {
 		// ContinueIP not yet known (for loops) -- emit forward jump, patch later

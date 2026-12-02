@@ -493,7 +493,12 @@ func rebuildSnapshot(snapshot *task.VMSnapshot, session *builtins.Session) (*tas
 				return nil, mismatch(err.Error())
 			}
 			if !compile.RanAs(program, frame.Rebuild.Fingerprint) {
-				return nil, mismatch("compiling its source no longer gives the program the task ran")
+				program = compile.MatchLegacyLoopResults(frame.Program.Source, frame.Program.Origin, func(candidate *bytecode.Program) bool {
+					return compile.RanAs(candidate, frame.Rebuild.Fingerprint)
+				})
+				if program == nil {
+					return nil, mismatch("compiling its source no longer gives the program the task ran")
+				}
 			}
 			locals, err := placeLocals(program, frame)
 			if err != nil {
@@ -513,6 +518,15 @@ func rebuildLegacyFrame(compile *compiler.Compiler, frame *task.VMFrameSnapshot)
 	if len(diagnostics) != 0 {
 		return false
 	}
+	if matchLegacyFrameProgram(root, frame) {
+		return true
+	}
+	return compile.MatchLegacyLoopResults(frame.Program.Source, bytecode.Origin{}, func(candidate *bytecode.Program) bool {
+		return matchLegacyFrameProgram(candidate, frame)
+	}) != nil
+}
+
+func matchLegacyFrameProgram(root *bytecode.Program, frame *task.VMFrameSnapshot) bool {
 	for candidate, fork := root, 0; candidate != nil; fork++ {
 		if slices.Equal(candidate.Code, frame.Program.Code) && slices.EqualFunc(candidate.Constants, frame.Program.Constants, func(a, b types.Value) bool {
 			return bytecode.ConstantKey(a) == bytecode.ConstantKey(b)
