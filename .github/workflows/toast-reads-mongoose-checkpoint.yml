@@ -25,6 +25,14 @@ on:
   pull_request:
   merge_group:
 
+concurrency:
+  # A new PR revision supersedes that PR's pending or running comparison.
+  # Every push, merge-group run, and dispatch gets its own group.
+  group: >-
+    toast-reads-mongoose-checkpoint-${{ github.event_name == 'pull_request' &&
+    format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
   actions: read
