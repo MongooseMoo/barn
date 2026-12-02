@@ -761,23 +761,19 @@ func (cm *ConnectionManager) addListener(spec listener.Spec, primary bool) (list
 		return cm.listenAndRegister(spec, primary, nil)
 	}
 	if spec.Protocol == listener.ProtocolTLS {
+		keyPair := listenerKeyPair{certPath: spec.TLSCertificatePath, keyPath: spec.TLSKeyPath}
 		// Startup listeners still refuse a key pair that does not load. The
 		// files are read again at each handshake, as Toast reads them at each
 		// accept (network.cc network_accept_connection): a runtime listen()
 		// succeeds before they exist, a handshake fails while they are
 		// unreadable, and a replaced certificate is served to new connections.
 		if primary {
-			if _, err := tls.LoadX509KeyPair(spec.TLSCertificatePath, spec.TLSKeyPath); err != nil {
+			if _, err := keyPair.read(); err != nil {
 				return listener.Descriptor{}, err
 			}
 		}
-		certificatePath, keyPath := spec.TLSCertificatePath, spec.TLSKeyPath
 		tlsConfig := &tls.Config{GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-			cert, err := tls.LoadX509KeyPair(certificatePath, keyPath)
-			if err != nil {
-				return nil, err
-			}
-			return &cert, nil
+			return keyPair.read()
 		}}
 		return cm.listenAndRegister(spec, primary, tlsConfig)
 	}
