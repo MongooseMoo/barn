@@ -68,6 +68,42 @@ func TestConnectionNameLookupChecksPermissionFirst(t *testing.T) {
 	}
 }
 
+func TestConnectionNameLookupRewriteCrossesEffectBoundary(t *testing.T) {
+	manager := &stubConnManager{conn: &stubConn{id: 1}}
+	ctx := ctxWithConnManager(manager)
+	ctx.IsWizard = true
+	crossings := 0
+	ctx.BeforeIrreversibleEffect = func(name string) bool {
+		crossings++
+		if name != "connection_name_lookup" {
+			t.Errorf("effect name = %q, want connection_name_lookup", name)
+		}
+		if manager.nameLookups != 1 {
+			t.Errorf("lookup calls before crossing = %d, want only the earlier non-rewriting lookup", manager.nameLookups)
+		}
+		return false
+	}
+	result := admitTestBuiltin("connection_name_lookup", ctx, []types.Value{types.NewObj(7)})
+	if !result.IsNormal() || crossings != 0 {
+		t.Fatalf("lookup without rewrite = %+v, crossings = %d", result, crossings)
+	}
+	result = admitTestBuiltin("connection_name_lookup", ctx, []types.Value{types.NewObj(7), types.NewInt(1)})
+	if !result.IsNormal() || crossings != 1 || !ctx.IrreversibleSideEffect {
+		t.Fatalf("lookup with rewrite = %+v, crossings = %d, irreversible = %v", result, crossings, ctx.IrreversibleSideEffect)
+	}
+}
+
+func TestConnectionNameLookupSkipsRewriteOnRetry(t *testing.T) {
+	manager := &stubConnManager{conn: &stubConn{id: 1}}
+	ctx := ctxWithConnManager(manager)
+	ctx.IsWizard = true
+	ctx.BeforeIrreversibleEffect = func(string) bool { return true }
+	result := admitTestBuiltin("connection_name_lookup", ctx, []types.Value{types.NewObj(7), types.NewInt(1)})
+	if result.Flow != types.FlowAbortAttempt || manager.nameLookups != 0 {
+		t.Fatalf("lookup after retry requested = %+v, calls = %d", result, manager.nameLookups)
+	}
+}
+
 // Inside a transaction boot_player is a commit-deferred effect, but Toast
 // sets disconnect_me at the call: the booting task's own next calls already see
 // no connection, and connected_players no longer lists it.
