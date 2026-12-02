@@ -54,6 +54,60 @@ func TestVerifyProgramAcceptsValidControlFlow(t *testing.T) {
 	}
 }
 
+func TestVerifyStaticNameOperandTypes(t *testing.T) {
+	for _, op := range []OpCode{OP_GET_PROP, OP_SET_PROP, OP_CALL_VERB, OP_GET_PROP_WIDE,
+		OP_SET_PROP_WIDE, OP_CALL_VERB_WIDE, OP_GET_PROP_KEYED, OP_GET_PROP_KEYBASE,
+		OP_SET_PROP_KEYED, OP_INDEX_KEYED, OP_MAPHASKEY_KEYED} {
+		t.Run(op.String(), func(t *testing.T) {
+			instruction := decodedInstruction{op: op, operands: []byte{0, 0, 0, 0}}
+			program := &Program{Constants: []types.Value{types.NewInt(1)}}
+			if err := verifyInstruction(program, instruction, nil); err == nil || !strings.Contains(err.Error(), "not a string") {
+				t.Fatalf("integer name operand: %v", err)
+			}
+			program.Constants[0] = types.NewStr("name")
+			if err := verifyInstruction(program, instruction, nil); err != nil {
+				t.Fatalf("string name operand: %v", err)
+			}
+		})
+	}
+}
+
+func TestVerifyComputedExceptCodeSlot(t *testing.T) {
+	for _, test := range []struct {
+		op       OpCode
+		operands []byte
+		slot     int
+	}{
+		{OP_TRY_EXCEPT, []byte{1, 2, ExceptCodesInLocal, 1, 0, 0, 30}, 1},
+		{OP_TRY_EXCEPT_LOCAL_WIDE, []byte{1, 3, ExceptCodesInLocal, 1, 0, 0, 0, 0, 0, 0, 30}, 256},
+	} {
+		instruction := decodedInstruction{op: test.op, operands: test.operands}
+		program := &Program{NumLocals: test.slot}
+		boundaries := map[int]bool{30: true}
+		if err := verifyInstruction(program, instruction, boundaries); err == nil || !strings.Contains(err.Error(), "except codes") {
+			t.Fatalf("%s out-of-range slot: %v", test.op, err)
+		}
+		program.NumLocals++
+		if err := verifyInstruction(program, instruction, boundaries); err != nil {
+			t.Fatalf("%s in-range slot: %v", test.op, err)
+		}
+	}
+}
+
+func TestVerifyChecksHandlerDepth(t *testing.T) {
+	for _, test := range []struct {
+		code []byte
+		want string
+	}{
+		{[]byte{byte(OP_END_EXCEPT), 1, byte(OP_RETURN_NONE)}, "active group"},
+		{[]byte{byte(OP_UNWIND_JUMP), 0, 0, 0, 7, 0, 1, byte(OP_RETURN_NONE)}, "active handler boundary"},
+	} {
+		if err := VerifyProgram(&Program{Code: test.code}); err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Fatalf("VerifyProgram error = %v, want %q", err, test.want)
+		}
+	}
+}
+
 // The compiler allocates unnamed temporaries from slot 255 downward, so any
 // program using one carries NumLocals == MaxLocals alongside a handful of
 // VarNames. Such programs must verify, or suspended tasks cannot be restored.
@@ -185,19 +239,20 @@ func TestPrefixTicksIgnoresRetiredUncheckedBit(t *testing.T) {
 func TestStackHeightsFollowsEveryEdge(t *testing.T) {
 	program := &Program{Code: []byte{
 		immediate(0),                // 0: h0
-		byte(OP_TRY_FINALLY), 0, 10, // 1: h1, finally entry at 10 with h1
+		byte(OP_TRY_FINALLY), 0, 13, // 1: h1, finally entry at 13 with h1
 		immediate(2),      // 4: h1
 		byte(OP_OR), 0, 1, // 5: h2, jump keeps the value, fallthrough pops it
-		immediate(3),         // 8: h1
-		byte(OP_ADD),         // 9: h2 on both paths
-		byte(OP_RETURN),      // 10: h1
-		byte(OP_RETURN_NONE), // 11: unreachable
+		immediate(3),                // 8: h1
+		byte(OP_ADD),                // 9: h2 on both paths
+		byte(OP_END_FINALLY), 0, 13, // 10: h1, pop handler before cleanup
+		byte(OP_RETURN),      // 13: h1 on the normal and exception paths
+		byte(OP_RETURN_NONE), // 14: unreachable
 	}}
 	heights, err := StackHeights(program)
 	if err != nil {
 		t.Fatalf("StackHeights() error = %v", err)
 	}
-	want := map[int]int{0: 0, 1: 1, 4: 1, 5: 2, 8: 1, 9: 2, 10: 1, 11: -1}
+	want := map[int]int{0: 0, 1: 1, 4: 1, 5: 2, 8: 1, 9: 2, 10: 1, 13: 1, 14: -1}
 	for ip, height := range want {
 		if heights[ip] != height {
 			t.Fatalf("height at %d = %d, want %d (all %v)", ip, heights[ip], height, heights)
