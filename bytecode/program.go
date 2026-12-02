@@ -1,6 +1,7 @@
 package bytecode
 
 import (
+	"sort"
 	"sync"
 	"sync/atomic"
 
@@ -25,7 +26,7 @@ type Program struct {
 	Code          []byte        // Bytecode instructions
 	Constants     []types.Value // Constant pool
 	VarNames      []string      // Variable name table
-	LineInfo      []LineEntry   // Source line mapping
+	LineInfo      []LineEntry   // Source line mapping in nondecreasing StartIP order
 	NumLocals     int           // Number of local variables
 	Source        []string      // Source lines (1-based by index+1), optional
 	BuiltinSlots  BuiltinSlots  // One-based local slots for built-in variables (zero = unused)
@@ -236,14 +237,21 @@ type LineEntry struct {
 	Hot bool
 }
 
-// LineForIP returns the source line number for a given IP
+// LineForIP returns the source line number for a given IP.
 func (p *Program) LineForIP(ip int) int {
-	for i := len(p.LineInfo) - 1; i >= 0; i-- {
-		if p.LineInfo[i].StartIP <= ip {
-			return p.LineInfo[i].Line
-		}
+	lines := p.LineInfo
+	if len(lines) == 0 {
+		return 0
 	}
-	return 0
+	last := len(lines) - 1
+	if lines[last].StartIP <= ip {
+		return lines[last].Line
+	}
+	i := sort.Search(last, func(i int) bool { return lines[i].StartIP > ip })
+	if i == 0 {
+		return 0
+	}
+	return lines[i-1].Line
 }
 
 // IsContinueTarget reports whether ip is in ContinueTargets.
