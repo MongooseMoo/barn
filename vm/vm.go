@@ -1717,7 +1717,7 @@ restartUnwind:
 					pending = pendingReason{Kind: task.PendingAbort, FinallyIP: handler.HandlerIP}
 				}
 				frame.PendingReasons = append(frame.PendingReasons, pending)
-				vm.SP = handler.StackDepth
+				vm.rewindSP(handler.StackDepth)
 				frame.IP = handler.HandlerIP
 				return true, exceptionValue, reason
 			}
@@ -1730,7 +1730,7 @@ restartUnwind:
 					base = handler.ExceptBase - 1
 				}
 				frame.ExceptStack = frame.ExceptStack[:base]
-				vm.SP = handler.StackDepth
+				vm.rewindSP(handler.StackDepth)
 				frame.IP = handler.HandlerIP
 				if vm.Context != nil && vm.Context.Coverage != nil {
 					// The error lands on its `except` line.
