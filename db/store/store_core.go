@@ -1045,9 +1045,21 @@ func (s *Store) insertObjectLocked(obj *Object) {
 }
 
 func (s *Store) ObjectIDsByNameSubstring(needle string, caseSensitive bool) []types.ObjID {
+	return s.DirectTxn().CoarseObjectIDsByNameSubstring(needle, caseSensitive)
+}
+
+// CoarseObjectIDsByNameSubstring scans live topology. The caller holds the
+// coarse commit boundary and has applied staged creates and recycles. Names
+// written since that boundary remain private and override the live name.
+func (tx *StoreTxn) CoarseObjectIDsByNameSubstring(needle string, caseSensitive bool) []types.ObjID {
+	s := tx.store
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	var scalars map[types.ObjID]objectScalarWrite
+	if tx.staged != nil {
+		scalars = tx.staged.scalarWrites
+	}
 	searchNeedle := needle
 	if !caseSensitive {
 		searchNeedle = strings.ToLower(searchNeedle)
@@ -1060,6 +1072,9 @@ func (s *Store) ObjectIDsByNameSubstring(needle string, caseSensitive bool) []ty
 			return true
 		}
 		name := obj.name
+		if write := scalars[obj.id]; write.nameSet {
+			name = write.name
+		}
 		if !caseSensitive {
 			name = strings.ToLower(name)
 		}
