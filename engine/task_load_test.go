@@ -7,6 +7,7 @@ import (
 	dbformat "github.com/MongooseMoo/barn/db/format"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/task"
+	"github.com/MongooseMoo/barn/types"
 )
 
 func TestLoadQueuedTaskWithEmptyBody(t *testing.T) {
@@ -22,6 +23,39 @@ func TestLoadQueuedTaskWithEmptyBody(t *testing.T) {
 	}
 	if queued.Program == nil || queued.VM() == nil || queued.VM().CurrentFrame() == nil {
 		t.Fatal("restored empty fork has no executable VM frame")
+	}
+}
+
+func TestLoadQueuedTaskRetainsTypedAnonymousReceiver(t *testing.T) {
+	store := protectedRedirectStore(t)
+	receiver, definition := dbstore.LoadedAnonymousIdentity(5), dbstore.LoadedAnonymousIdentity(6)
+	for _, id := range []types.ObjID{receiver, definition} {
+		object := dbstore.NewObjectBuilder(id)
+		object.SetAnonymous(true)
+		object.SetLocation(types.ObjNothing)
+		if err := store.AddAnonymous(object.Build()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rt := NewRuntime(store)
+	defer rt.Stop()
+	rt.LoadQueuedTasks([]*dbformat.QueuedTask{{
+		ID: 9003, StartTime: time.Now().Add(time.Hour).Unix(),
+		Player: 2, Programmer: 2, This: receiver, VerbLoc: definition, Verb: "anonymous-fork",
+		Code: []string{"return 1;"}, FirstLine: 1,
+	}})
+	queued := rt.GetTask(9003)
+	if queued == nil || queued.VM() == nil || queued.VM().CurrentFrame() == nil {
+		t.Fatal("anonymous fork was not restored as an executable task")
+	}
+	want := types.NewAnon(receiver)
+	frame := queued.VM().CurrentFrame()
+	if !frame.ThisValue.Identical(want) || frame.VerbLoc != definition || !queued.Context.ThisValue.Identical(want) {
+		t.Fatalf("VM/context activation = %v, %v, %v", frame.ThisValue, frame.VerbLoc, queued.Context.ThisValue)
+	}
+	stack := queued.GetCallStack()
+	if len(stack) != 1 || !stack[0].ThisValue.Identical(want) || stack[0].VerbLoc != definition {
+		t.Fatalf("task call stack = %+v, want the anonymous activation", stack)
 	}
 }
 

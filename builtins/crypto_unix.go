@@ -29,8 +29,12 @@ char* crypt_wrapper(const char* key, const char* salt) {
 import "C"
 import (
 	"fmt"
+	"sync"
 	"unsafe"
 )
+
+// cryptMu covers both crypt's shared result and its duplication in crypt_wrapper.
+var cryptMu sync.Mutex
 
 // cryptDESPlatform uses the system crypt(3) function for traditional DES crypt
 // This provides 100% compatibility with ToastStunt on Unix platforms
@@ -40,7 +44,9 @@ func cryptDESPlatform(password, salt string) (string, error) {
 	defer C.free(unsafe.Pointer(cPassword))
 	defer C.free(unsafe.Pointer(cSalt))
 
+	cryptMu.Lock()
 	result := C.crypt_wrapper(cPassword, cSalt)
+	cryptMu.Unlock()
 	if result == nil {
 		return "", fmt.Errorf("crypt(3) failed")
 	}

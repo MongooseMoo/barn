@@ -453,7 +453,7 @@ func (tx *StoreTxn) restagePropertyValue(key propertyWriteKey, write *propertyWr
 	rkey := propertyReadKey(key)
 	_, whole := tx.propertyReads[rkey]
 	if st := tx.mapKeys[rkey]; st == nil || len(st.written) == 0 || whole {
-		return tx.SetPropertyValue(key.objID, write.name, write.value) == types.E_NONE
+		return tx.SetPropertyValue(key.objID, write.name, write.prop.value) == types.E_NONE
 	}
 	obj := tx.mutableFacets(key.objID, facetProperties)
 	if !validLiveObject(obj) {
@@ -464,9 +464,9 @@ func (tx *StoreTxn) restagePropertyValue(key propertyWriteKey, write *propertyWr
 		return false
 	}
 	before := prop
-	prop.value = write.value
+	prop.value = write.prop.value
 	obj.properties.put(actualName, prop)
-	tx.stagePropertyValueKey(key.objID, actualName, key.name, prop, write.value, before, true)
+	tx.stagePropertyValueKey(key.objID, actualName, key.name, prop, write.prop.value, before, true)
 	return true
 }
 
@@ -479,7 +479,7 @@ func sameStagedPropertyValues(want, got map[propertyWriteKey]*propertyWrite) boo
 	}
 	for key, w := range want {
 		g, ok := got[key]
-		if !ok || g.name != w.name || !g.value.Identical(w.value) ||
+		if !ok || g.name != w.name || !g.prop.value.Identical(w.prop.value) ||
 			g.prop.owner != w.prop.owner || g.prop.perms != w.prop.perms ||
 			g.prop.clear != w.prop.clear || g.prop.defined != w.prop.defined ||
 			g.hasOrig != w.hasOrig {

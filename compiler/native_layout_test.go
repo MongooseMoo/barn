@@ -167,6 +167,68 @@ func TestNativeLayoutMatchesToastSuspendedProducer(t *testing.T) {
 	}
 }
 
+func TestNativeLayoutContinuationClearsAcrossLabels(t *testing.T) {
+	type clearState struct {
+		vector, pc int
+		cleared    string
+		unknown    bool
+	}
+	for _, tc := range []struct {
+		name, source string
+		want         []clearState
+	}{
+		{"rebound", "x = 1; y = abs(x); x = 2; return min(x, y);",
+			[]clearState{{-1, 7, "x", false}, {-1, 18, "x y", false}}},
+		{"ternary", "x = 1; y = abs((1 ? x | 2)); return y;",
+			[]clearState{{-1, 13, "", false}}},
+		{"short circuit", "x = 1; y = abs(1 && x); return y;",
+			[]clearState{{-1, 10, "", true}}},
+		{"fork and try", "x = 1; fork (0) return abs(x); endfork try y = abs(x); finally z = abs(x); endtry return y;",
+			[]clearState{{-1, 13, "", false}, {-1, 21, "x", false}, {0, 4, "x", false}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			program, err := parser.NewParser(tc.source).ParseProgram()
+			if err != nil {
+				t.Fatal(err)
+			}
+			layout, err := compiler.NativeLayout(program, nil, 17)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []clearState
+			for _, vector := range layout.Vectors {
+				for _, site := range vector.Continuations {
+					got = append(got, clearState{vector.Vector, site.PC, strings.Join(site.Cleared, " "), site.ClearUnknown})
+				}
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("continuation clear states = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func BenchmarkNativeLayoutContinuations(b *testing.B) {
+	for _, tc := range []struct{ name, body string }{
+		{"small_verb", "current = abs(current);\nif (ready)\ncurrent = min(current, 10);\nendif\n"},
+		{"many_calls", strings.Repeat("current = abs(current);\n", 128)},
+		{"branching_verb", strings.Repeat("if (ready)\ncurrent = abs(current);\nelse\ncurrent = min(current, 10);\nendif\n", 64)},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			program, err := parser.NewParser("ready = 1;\ncurrent = 5;\n" + tc.body + "return current;").ParseProgram()
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := compiler.NativeLayout(program, nil, 17); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func TestNativeLayoutMatchesOriginalCheckpoint(t *testing.T) {
 	path := os.Getenv("BARN_MONGOOSE_DB")
 	if path == "" {

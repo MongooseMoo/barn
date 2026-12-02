@@ -144,7 +144,7 @@ func (p *Parser) validateScatterBindings(bindings []ir.Binding) error {
 			restSeen = true
 		}
 	}
-	if len(bindings) > 255 {
+	if len(bindings) > ir.MaxScatterBindings {
 		return p.report(p.previous.Position, "Too many targets in scattering assignment.", nil)
 	}
 	return nil

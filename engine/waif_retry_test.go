@@ -41,7 +41,7 @@ func TestLostCommitRetryDoesNotReapplyWaifWrite(t *testing.T) {
 		}
 		return tk
 	}
-	run(5201, `c = create(-1);
+	run(5201, `c = create(#-1);
 add_property(c, ":count", 0, {#0, "rw"});
 add_verb(c, {#0, "xd", "new"}, {"this", "none", "this"});
 set_verb_code(c, "new", {"return new_waif();"});

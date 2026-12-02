@@ -28,6 +28,61 @@ func recordTaskRows(store *Store) *[]PublishedTaskRow {
 	return &published
 }
 
+func TestTaskRowRepeatableRead(t *testing.T) {
+	store := NewStore()
+	version := store.PutTaskRow(7, TaskRow{Owner: 3, Status: TaskRowQueued, Value: types.NewInt(5), By: 8})
+	tx := store.BeginSnapshot(0)
+	defer tx.Release()
+	if _, found := tx.ReadTaskRow(7); !found {
+		t.Fatal("initial row missing")
+	}
+	if _, found := tx.ReadTaskRow(9); found {
+		t.Fatal("unexpected initial row")
+	}
+	direct := store.DirectTxn()
+	direct.StageTaskRow(7, TaskRow{Owner: 3, Status: TaskRowQueued, Value: types.NewInt(6), By: 9})
+	direct.StageTaskRow(9, TaskRow{Owner: 3, Status: TaskRowRunning})
+	if row, found := direct.ReadTaskRow(7); !found || row.Value.Int() != 6 {
+		t.Errorf("direct read = %+v, present %v; want updated row", row, found)
+	}
+	if row, found := tx.ReadTaskRow(7); !found || row.Version != version || row.Value.Int() != 5 || row.By != 8 {
+		t.Errorf("repeated read = %+v, present %v; want version %d, value 5, by 8", row, found, version)
+	}
+	if row, found := tx.ReadTaskRow(9); found {
+		t.Errorf("repeated missing read = %+v; want absent", row)
+	}
+	direct.StageTaskRow(7, TaskRow{Status: TaskRowFinished})
+	if row, found := tx.ReadTaskRow(7); !found || row.Version != version {
+		t.Errorf("read after removal = %+v, present %v; want version %d", row, found, version)
+	}
+	if errCode := tx.Commit(); errCode != types.E_NONE {
+		t.Errorf("read-only commit = %v", errCode)
+	}
+}
+
+func TestTaskRowRepeatableReadAcrossHotRenewal(t *testing.T) {
+	store := NewStore()
+	version := store.PutTaskRow(7, TaskRow{Owner: 3, Status: TaskRowSuspended})
+	tx := store.BeginSnapshot(0)
+	defer tx.Release()
+	if _, found := tx.ReadTaskRow(7); !found {
+		t.Fatal("initial row missing")
+	}
+	next := tx.renewAtCurrentClock(nil)
+	if next == nil {
+		t.Fatal("renewal refused while the observed row was unchanged")
+	}
+	defer next.Release()
+	store.RemoveTaskRow(7)
+	if row, found := next.ReadTaskRow(7); !found || row.Version != version {
+		t.Errorf("read after renewal = %+v, present %v; want version %d", row, found, version)
+	}
+	next.StageTaskRow(8, TaskRow{Owner: 3, Status: TaskRowRunning})
+	if errCode := next.Commit(); errCode != types.E_INVARG || !next.ValidationFailed() {
+		t.Errorf("commit after renewal = %v, validation failed %v; want task-row conflict", errCode, next.ValidationFailed())
+	}
+}
+
 func TestTaskRowCommitPublishesStagedRow(t *testing.T) {
 	store := taskRowStore(t)
 	published := recordTaskRows(store)

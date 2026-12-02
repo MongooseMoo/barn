@@ -74,7 +74,7 @@ func (vm *VM) executePushRef() error {
 	}
 }
 
-func (vm *VM) executeIndexSet() error {
+func (vm *VM) executeIndexSet(mapLiteral bool) error {
 	// Bytecode: OP_INDEX_SET <varIdx:byte>
 	// Stack: [... value_copy index] (value_copy and index on top)
 	// After: modifies collection in locals[varIdx], pops index and value_copy
@@ -99,6 +99,11 @@ func (vm *VM) executeIndexSet() error {
 		// Map error codes to error strings for the VM error handler
 		switch errCode {
 		case types.E_TYPE:
+			// Only literal insertion carries a zero-tick prefix; Toast
+			// reports the allowed key types for MAP_INSERT, not INDEXSET.
+			if mapLiteral && coll.Type() == types.TYPE_MAP && !types.IsValidMapKey(index) {
+				return mapLiteralKeyTypeError(index)
+			}
 			return newMooError(types.E_TYPE, "invalid index assignment")
 		case types.E_RANGE:
 			return newMooError(types.E_RANGE, "index out of range")
@@ -179,8 +184,8 @@ func (vm *VM) executeRangeSet() error {
 		for i := 1; i <= newVals.Len(); i++ {
 			result = append(result, newVals.Get(i))
 		}
-		for i := int(endIdx) + 1; i <= length; i++ {
-			result = append(result, coll.Get(i))
+		for i := listRangeSuffixOffset(endIdx, length); i < length; i++ {
+			result = append(result, coll.Get(i+1))
 		}
 		newColl = types.NewList(result)
 
@@ -286,6 +291,12 @@ func checkRangeSetBounds(startIdx, endIdx, length int64, kind string) error {
 	return nil
 }
 
+// listRangeSuffixOffset is the zero-based start of the suffix to copy.
+// Clamp in the index's original width before converting to a slice offset.
+func listRangeSuffixOffset(end int64, length int) int {
+	return int(min(max(end, 0), int64(length)))
+}
+
 func (vm *VM) executeRange() error {
 	end := vm.Pop()
 	start := vm.Pop()
@@ -365,8 +376,7 @@ func (vm *VM) executeRange() error {
 			return newMooError(types.E_RANGE, "map range end key not found")
 		}
 
-		result := collection.AppendMapPairs(nil, int(startIdx), int(endIdx))
-		vm.Push(types.NewMap(result))
+		vm.Push(collection.MapRangeByPosition(int(startIdx), int(endIdx)))
 		return nil
 
 	default:

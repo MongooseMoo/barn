@@ -54,6 +54,11 @@ bin/moo program.moo
 
 `make build` builds every tool into `bin/`. On Windows, Go adds `.exe`.
 
+To enable `spellcheck()`, build with cgo and `go build -tags aspell ./cmd/barn`.
+This requires Aspell's headers and library at build time and the `en_US`
+dictionary at runtime (on Debian, install `libaspell-dev` and `aspell-en`).
+Barn registers the builtin only when the dictionary initializes successfully.
+
 ## Running a server
 
 Common `barn serve` flags:

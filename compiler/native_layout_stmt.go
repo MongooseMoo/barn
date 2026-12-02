@@ -31,19 +31,31 @@ func (s *nativeVector) stmt(stmt ir.Stmt) {
 			s.emit(1)
 		}
 	case *ir.IfStmt:
-		otherwise, end := s.label(), s.label()
-		s.markLabel(otherwise, n, NativeBranchElse, 0)
-		s.markLabel(end, n, NativeBranchEnd, 0)
-		s.expr(n.Condition)
-		s.emit(1)
-		s.labelRef(otherwise)
-		s.pop(1)
-		s.block(n.Body)
-		s.emit(1)
-		s.labelRef(end)
-		s.bind(otherwise)
+		var firstEnd [1]int
+		ends := firstEnd[:0]
+		arm := n
+		for index := 0; ; index++ {
+			otherwise, end := s.label(), s.label()
+			s.markLabel(otherwise, arm, NativeBranchElse, 0)
+			s.markLabel(end, arm, NativeBranchEnd, 0)
+			s.expr(arm.Condition)
+			s.emit(1)
+			s.labelRef(otherwise)
+			s.pop(1)
+			s.block(arm.Body)
+			s.emit(1)
+			s.labelRef(end)
+			s.bind(otherwise)
+			ends = append(ends, end)
+			if index == len(n.ElseIf) || s.err != nil {
+				break
+			}
+			arm = n.ElseIf[index]
+		}
 		s.block(n.Else)
-		s.bind(end)
+		for i := len(ends) - 1; i >= 0; i-- {
+			s.bind(ends[i])
+		}
 	case *ir.WhileStmt:
 		top, end := s.label(), s.label()
 		s.markLabel(top, n, NativeLoopTop, 0)

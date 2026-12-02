@@ -45,13 +45,11 @@ Average latency by command:
 | home | 7.26 ms | 3.36 ms | 21.36 ms | 48.84 ms |
 
 Barn's 16-player level also reported `BROKEN: home: no terminal acknowledgement within
-30.0s` for one command after the measurement window.
+30.0s` for one command after the measurement window. Its measurements above
+are from an incomplete cohort and cannot establish the 16-player comparison.
 
 ## Reading
 
 - At one player Barn completes 22% more commands and its tail is far shorter (p99
   14.85 ms against 162.51 ms).
-- At sixteen players Toast completes 58% more commands than Barn. Barn's per-command
-  latency grows 5 to 15 times from one player to sixteen; Toast's grows 3 to 9 times on
-  a single thread.
-- Barn does not turn its additional cores into throughput on this mix.
+- A valid 16-player comparison still requires a completed Barn cohort.

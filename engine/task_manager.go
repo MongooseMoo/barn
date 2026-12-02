@@ -3,6 +3,7 @@ package engine
 import (
 	"sync"
 
+	"github.com/MongooseMoo/barn/coverage"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
@@ -20,6 +21,10 @@ type TaskManager struct {
 	// lock and never the other way round.
 	unfinishedMu sync.Mutex
 	unfinished   map[int64]*Task
+
+	// coverage, when set, is told when each task finishes, which ends the
+	// coverage_start() recording it owns or takes it out of the one it is in.
+	coverage *coverage.Registry
 
 	// rows, when set, holds each registered task's store row: a task gets one
 	// when it is registered and loses it when it finishes.
@@ -122,6 +127,9 @@ func (m *TaskManager) noteFinished(t *Task, finished bool) {
 	if finished && m.rows != nil && t.ID != 0 {
 		m.rows.RemoveTaskRow(t.ID)
 	}
+	if finished && t.ID != 0 {
+		m.coverage.Finished(t.ID)
+	}
 	m.unfinishedMu.Lock()
 	defer m.unfinishedMu.Unlock()
 	if !finished {
@@ -221,9 +229,6 @@ func (m *TaskManager) GetAllTasks() []*task.State {
 // suspended tasks, and running tasks Toast would hold in a background queue.
 // The caller excludes its own task.
 func (m *TaskManager) GetQueuedTasks() []*task.State {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
 	tasks := make([]*task.State, 0)
 	for _, candidate := range m.Unfinished() {
 		if candidate.ListedByQueuedTasks() {
@@ -237,9 +242,6 @@ func (m *TaskManager) GetQueuedTasks() []*task.State {
 // given player. QueueSeq provides FIFO order; task ID breaks equal-sequence ties.
 // Returns nil if no task is currently reading from that player.
 func (m *TaskManager) FindReadingTask(player types.ObjID) *Task {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
 	var oldest *Task
 	var oldestQueueSeq, oldestID int64
 	for _, t := range m.Unfinished() {

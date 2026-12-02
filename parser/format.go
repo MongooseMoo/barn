@@ -73,10 +73,8 @@ type FormatOptions struct {
 	ToastFloats bool
 }
 
-// ElseIfArms returns the IfStmts in program that source wrote as `elseif'
-// arms. The parser lowers an arm into an Else holding one IfStmt positioned
-// at the arm's `elseif' keyword, while `else' and a nested `if' gives the
-// same shape positioned at `if'.
+// ElseIfArms returns the IfStmts written as elseif arms. It also recognizes
+// the older nested representation by the position of the source keyword.
 func ElseIfArms(source string, program *ir.Program) map[*ir.IfStmt]bool {
 	arms := make(map[*ir.IfStmt]bool)
 	var block func([]ir.Stmt)
@@ -93,6 +91,10 @@ func ElseIfArms(source string, program *ir.Program) map[*ir.IfStmt]bool {
 					}
 				}
 				block(s.Body)
+				for _, arm := range s.ElseIf {
+					arms[arm] = true
+					block(arm.Body)
+				}
 				block(s.Else)
 			case *ir.WhileStmt:
 				block(s.Body)
@@ -191,23 +193,34 @@ func (f *mooFormatter) stmt(stmt ir.Stmt, indent int, fullyParenthesized bool) s
 	case *ir.IfStmt:
 		var sb strings.Builder
 		sb.WriteString(indentStr + "if (" + f.expr(s.Condition, precedenceLowest, fullyParenthesized) + ")\n")
-		current := s
-		for {
-			for _, bodyStmt := range current.Body {
+		writeBody := func(body []ir.Stmt) {
+			for _, bodyStmt := range body {
 				sb.WriteString(f.stmt(bodyStmt, indent+1, fullyParenthesized) + "\n")
 			}
-			if len(current.Else) == 1 {
-				if next, ok := current.Else[0].(*ir.IfStmt); ok && (f.options.ElseIfArms == nil || f.options.ElseIfArms[next]) {
-					sb.WriteString(indentStr + "elseif (" + f.expr(next.Condition, precedenceLowest, fullyParenthesized) + ")\n")
-					current = next
+		}
+		writeArm := func(arm *ir.IfStmt) {
+			sb.WriteString(indentStr + "elseif (" + f.expr(arm.Condition, precedenceLowest, fullyParenthesized) + ")\n")
+			writeBody(arm.Body)
+		}
+		writeBody(s.Body)
+		for _, arm := range s.ElseIf {
+			writeArm(arm)
+		}
+		otherwise := s.Else
+		for {
+			if len(otherwise) == 1 {
+				if next, ok := otherwise[0].(*ir.IfStmt); ok && (f.options.ElseIfArms == nil || f.options.ElseIfArms[next]) {
+					writeArm(next)
+					for _, arm := range next.ElseIf {
+						writeArm(arm)
+					}
+					otherwise = next.Else
 					continue
 				}
 			}
-			if len(current.Else) > 0 {
+			if len(otherwise) > 0 {
 				sb.WriteString(indentStr + "else\n")
-				for _, bodyStmt := range current.Else {
-					sb.WriteString(f.stmt(bodyStmt, indent+1, fullyParenthesized) + "\n")
-				}
+				writeBody(otherwise)
 			}
 			break
 		}

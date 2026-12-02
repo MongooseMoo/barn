@@ -259,3 +259,23 @@ func (v Value) Str() string { return v.strRep().str() }
 func (v Value) StrAppend(other Value) Value {
 	return strValue(v.strRep().appendRep(other.strRep()))
 }
+
+// ListIndexOfString returns the first string match (one-based), or zero.
+// The receiver must be a list.
+func (v Value) ListIndexOfString(needle string, caseMatters bool) int {
+	items := v.sliceList().elements
+	if caseMatters {
+		for i, item := range items {
+			if item.tag == TYPE_STR && item.strRep().str() == needle {
+				return i + 1
+			}
+		}
+		return 0
+	}
+	for i, item := range items {
+		if item.tag == TYPE_STR && equalStrings(needle, item.strRep().str()) {
+			return i + 1
+		}
+	}
+	return 0
+}

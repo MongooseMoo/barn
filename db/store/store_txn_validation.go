@@ -11,14 +11,19 @@ import (
 // debugValidation gates temporary conflict-diagnosis logging (BARN_DEBUG_RETRY).
 var debugValidation = os.Getenv("BARN_DEBUG_RETRY") != ""
 
-// validateReads runs the coarse Commit path's read-set validators without applying
-// anything or marking the transaction terminal.
+// validateReads runs the commit validators without applying anything or marking
+// the transaction terminal. The read shard excludes coarse writers and commitMu
+// excludes publishers that also hold a read shard.
 func (tx *StoreTxn) validateReads() types.ErrorCode {
-	tx.store.mu.Lock()
-	defer tx.store.mu.Unlock()
+	s := tx.store
+	shard := ptrShard(tx)
+	s.mu.RLockShard(shard)
+	defer s.mu.RUnlockShard(shard)
+	s.commitMu.Lock()
+	defer s.commitMu.Unlock()
 	errCode := tx.validateReadsLocked()
-	tx.store.tasks.mu.Lock()
-	defer tx.store.tasks.mu.Unlock()
+	s.tasks.mu.Lock()
+	defer s.tasks.mu.Unlock()
 	tx.validateTaskReadsLocked(&errCode)
 	return errCode
 }
@@ -163,7 +168,7 @@ func (tx *StoreTxn) validatePropertyReadsLocked(first *types.ErrorCode) {
 		} else {
 			continue
 		}
-		c.staleAtRead = tx.propertyWasStaleAtRead(key, version)
+		c.staleAtRead, c.readTimingKnown = tx.propertyWasStaleAtRead(key, version)
 		if tx.diag != nil {
 			tx.diagnosePropertyConflictLocked(&c, key, version, liveProp, livePresent)
 		}

@@ -203,7 +203,8 @@ func sqliteMayReadOptimistically(ctx *Execution) bool {
 func sqliteLimitCategory(v types.Value) (int64, types.ErrorCode) {
 	switch v.Type() {
 	case types.TYPE_INT:
-		category := v.Int()
+		// Toast uses a C int before validating the category.
+		category := int64(int32(v.Int()))
 		if category < 0 || category >= int64(len(sqliteToastLimitDefaults)) {
 			return 0, types.E_INVARG
 		}
@@ -749,6 +750,13 @@ func builtinSqliteLastInsertRowID(ctx *Execution, args []types.Value) types.Resu
 		return types.Err(code)
 	}
 
+	// Threaded reads start after the attempt commits. Only an inline read
+	// can add a dependency to the transaction that issued this call.
+	store := ctx.Store
+	var tx *dbstore.StoreTxn
+	if !threadedCall(ctx) && sqliteMayReadOptimistically(ctx) {
+		tx = readTxn(ctx)
+	}
 	return runInBackground(ctx, func() types.Result {
 		if !beginSQLiteOperation(handle) {
 			return types.Err(types.E_INVARG)
@@ -757,6 +765,10 @@ func builtinSqliteLastInsertRowID(ctx *Execution, args []types.Value) types.Resu
 
 		if handle.rawTLS == nil {
 			return types.Ok(types.NewStr(errSQLiteDriverUnreachable.Error()))
+		}
+		if tx != nil {
+			// SQLite writers move the epoch before releasing this handle.
+			tx.NoteExternalRead(store.ExternalWrites())
 		}
 		return types.Ok(types.NewInt(sqlite3.Xsqlite3_last_insert_rowid(handle.rawTLS, handle.rawDB)))
 	})
@@ -784,7 +796,8 @@ func builtinSqliteLimit(ctx *Execution, args []types.Value) types.Result {
 
 	handle.mu.Lock()
 	defer handle.mu.Unlock()
-	newLimit := args[2].Int()
+	// Toast narrows the value before testing whether this is a query.
+	newLimit := int64(int32(args[2].Int()))
 	if newLimit >= 0 {
 		slice := ctx.SliceContext
 		if slice != nil && handle.activeOps > 0 && !handle.closed {

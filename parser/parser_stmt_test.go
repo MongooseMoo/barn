@@ -19,27 +19,27 @@ func TestParseExpressionStatementRequiresSeparatorBetweenStatements(t *testing.T
 	}
 }
 
-func TestElseIfLowersToNestedSemanticConditionals(t *testing.T) {
-	program, err := NewParser("if (a)\nreturn 1;\nelseif (b)\nreturn 2;\nelseif (c)\nreturn 3;\nelse\nreturn 4;\nendif").ParseProgram()
+func TestElseIfParsesAsSiblingArms(t *testing.T) {
+	program, err := NewParser("if (a)\nreturn 1;\nelseif (b)\nreturn 2;\nelseif (c)\nreturn 3;\nelse\nif (d)\nreturn 4;\nendif\nendif").ParseProgram()
 	if err != nil {
 		t.Fatalf("ParseProgram() error = %v", err)
 	}
 
 	root, ok := program.Statements[0].(*ir.IfStmt)
 	if !ok {
-		t.Fatalf("root = %T, want *verb.IfStmt", program.Statements[0])
+		t.Fatalf("root = %T, want *ir.IfStmt", program.Statements[0])
 	}
-	second, ok := root.Else[0].(*ir.IfStmt)
-	if !ok {
-		t.Fatalf("first else = %T, want nested *verb.IfStmt", root.Else[0])
+	if len(root.ElseIf) != 2 {
+		t.Fatalf("elseif count = %d, want 2", len(root.ElseIf))
 	}
-	third, ok := second.Else[0].(*ir.IfStmt)
-	if !ok {
-		t.Fatalf("second else = %T, want nested *verb.IfStmt", second.Else[0])
+	if len(root.Else) != 1 {
+		t.Fatalf("final else length = %d, want 1", len(root.Else))
 	}
-	if len(third.Else) != 1 {
-		t.Fatalf("final else length = %d, want 1", len(third.Else))
+	nested, ok := root.Else[0].(*ir.IfStmt)
+	if !ok || nested.Position().Line != 8 {
+		t.Fatalf("final else = %v, want nested if on line 8", root.Else)
 	}
+	second, third := root.ElseIf[0], root.ElseIf[1]
 	if root.Position().Line != 1 || second.Position().Line != 3 || third.Position().Line != 5 {
 		t.Fatalf("conditional lines = %d, %d, %d; want 1, 3, 5", root.Position().Line, second.Position().Line, third.Position().Line)
 	}

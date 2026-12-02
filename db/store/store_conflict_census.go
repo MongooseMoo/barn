@@ -138,7 +138,8 @@ type ReadConflict struct {
 	Live    uint64
 	Missing bool
 	// staleAtRead: the slot had been rewritten before the transaction read it.
-	staleAtRead bool
+	staleAtRead     bool
+	readTimingKnown bool
 	// diag is what tracking found out about the read (store_conflict_diag.go).
 	diag conflictDiagNote
 }
@@ -160,20 +161,22 @@ type ConflictLabelCount struct {
 // ConflictCount is the census of one key. Lost counts the lost commits that
 // were stale on it and Sole those in which it was the only stale key. Refused
 // counts the refused renewals it was stale in. StaleAtRead counts the losses in
-// which the read was already stale when it was made; it stays 0 unless tracking
-// is on. Labels holds the first maxConflictLabels labels that lost on the key,
+// which the read was already stale when it was made. ReadTimingKnown counts
+// losses that could be classified from a sampled clock and stored history.
+// Labels holds the first maxConflictLabels labels that lost on the key,
 // most losses first, and OtherLabels the losses under every other label.
 type ConflictCount struct {
-	Kind        ConflictKind
-	ObjID       types.ObjID
-	Name        string
-	Lost        uint64
-	Sole        uint64
-	Refused     uint64
-	StaleAtRead uint64
-	Labels      []ConflictLabelCount
-	OtherLabels uint64
-	Diag        ConflictDiag
+	Kind            ConflictKind
+	ObjID           types.ObjID
+	Name            string
+	Lost            uint64
+	Sole            uint64
+	Refused         uint64
+	StaleAtRead     uint64
+	ReadTimingKnown uint64
+	Labels          []ConflictLabelCount
+	OtherLabels     uint64
+	Diag            ConflictDiag
 }
 
 // ConflictCensus is a copy of the store's census. Keys is ordered most lost
@@ -318,6 +321,9 @@ func (tx *StoreTxn) lostValidation() {
 		}
 		if c.staleAtRead {
 			count.StaleAtRead++
+		}
+		if c.readTimingKnown {
+			count.ReadTimingKnown++
 		}
 		count.addLabel(label)
 		if tx.diag != nil {
@@ -526,13 +532,13 @@ func (tx *StoreTxn) SetConflictLabel(obj types.ObjID, verb string) {
 // returned the same version. Counting only rewrites strictly before the sample
 // would instead miss every read made while the rewriting commit was still the
 // newest in the store, which is the common case.
-func (tx *StoreTxn) propertyWasStaleAtRead(key propertyReadKey, read uint64) bool {
+func (tx *StoreTxn) propertyWasStaleAtRead(key propertyReadKey, read uint64) (stale, known bool) {
 	if tx.meta == nil {
-		return false
+		return false, false
 	}
 	sampled, ok := tx.meta.readClocks[key]
 	if !ok {
-		return false
+		return false, false
 	}
 	s := tx.store
 	s.history.mu.Lock()
@@ -554,13 +560,13 @@ func (tx *StoreTxn) propertyWasStaleAtRead(key propertyReadKey, read uint64) boo
 	}
 	for i := range history {
 		if at, found := rewrittenAt(history[i].obj); found {
-			return at <= sampled
+			return at <= sampled, true
 		}
 	}
 	if live := s.load(key.objID); live != nil {
 		if at, found := rewrittenAt(live); found {
-			return at <= sampled
+			return at <= sampled, true
 		}
 	}
-	return false
+	return false, false
 }

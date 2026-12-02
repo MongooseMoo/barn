@@ -34,8 +34,8 @@ func TestCheckpointStageAbortReleasesFilesAndPath(t *testing.T) {
 				if err := checkpoint.Capture(store.NewStore(), nil, suspended, nil); err != nil {
 					t.Fatal(err)
 				}
-				if checkpoint.writer == nil {
-					t.Fatal("capture did not retain its frozen writer")
+				if checkpoint.view == nil {
+					t.Fatal("capture did not retain its checkpoint view")
 				}
 				if phase != "captured" {
 					err := checkpoint.Serialize()
@@ -46,8 +46,8 @@ func TestCheckpointStageAbortReleasesFilesAndPath(t *testing.T) {
 					} else if err != nil {
 						t.Fatal(err)
 					}
-					if checkpoint.writer != nil {
-						t.Fatal("serialization retained its captured writer")
+					if checkpoint.view != nil {
+						t.Fatal("serialization retained its captured view")
 					}
 				}
 			}
@@ -69,8 +69,8 @@ func TestCheckpointStageAbortReleasesFilesAndPath(t *testing.T) {
 				}
 			}
 			closeErr := checkpoint.Close()
-			if checkpoint.writer != nil {
-				t.Fatal("Close retained its captured writer")
+			if checkpoint.view != nil {
+				t.Fatal("Close retained its captured view")
 			}
 			if closeErr != nil && (phase != "sync-failed" || !errors.Is(closeErr, os.ErrClosed)) {
 				t.Fatal(closeErr)

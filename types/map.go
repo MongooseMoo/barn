@@ -1598,6 +1598,18 @@ func (v Value) AppendMapPairs(pairs [][2]Value, first, last int) [][2]Value {
 	return root.appendPairs(pairs, first, last)
 }
 
+// MapRangeByPosition copies an inclusive interval of tree positions into a
+// new map. NewMap owns its entries, so short intervals can collect the pairs
+// in stack storage before construction.
+func (v Value) MapRangeByPosition(first, last int) Value {
+	const stackPairs = 64
+	if last-first >= stackPairs {
+		return NewMap(v.AppendMapPairs(nil, first, last))
+	}
+	var pairs [stackPairs][2]Value
+	return NewMap(v.AppendMapPairs(pairs[:0], first, last))
+}
+
 func (n *toastLookupNode) appendPairs(pairs [][2]Value, first, last int) [][2]Value {
 	if n == nil || first > last {
 		return pairs

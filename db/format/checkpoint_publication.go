@@ -415,7 +415,7 @@ func publishHashedCheckpointPair(outPath, tempPath string, staged checkpointGene
 // pair, or completes the first generation when there was no previous checkpoint.
 // Without a journal this never alters a database or ignores a sidecar mismatch.
 func RecoverCheckpoint(path string) error {
-	release, err := lockCheckpointPath(path)
+	release, err := lockCheckpointWriter(path)
 	if err != nil {
 		return err
 	}

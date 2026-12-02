@@ -232,20 +232,21 @@ func searchChars(haystack, needle string, fold bool, from, fromByte, last int) i
 	p := fromByte
 	for ci := from; ci <= last; ci++ {
 		b := haystack[p]
-		size := 1
-		var candidate bool
-		if b < utf8.RuneSelf {
-			candidate = b == lo || b == up || anyASCIIMayMatch
-		} else {
-			_, size = utf8.DecodeRuneInString(haystack[p:])
-			candidate = fold || b == n0
+		candidate := b == n0
+		if fold {
+			candidate = foldedCharPrefixCandidate(b, lo, up, anyASCIIMayMatch)
 		}
 		if candidate && charPrefixLen(haystack[p:], needle, fold) >= 0 {
 			return ci
 		}
-		p += size
+		p += charSize(haystack, p)
 	}
 	return -1
+}
+
+// A non-ASCII code point on either side may fold to ASCII.
+func foldedCharPrefixCandidate(b, lo, up byte, anyASCIIMayMatch bool) bool {
+	return b == lo || b == up || b >= utf8.RuneSelf || anyASCIIMayMatch
 }
 
 // charStartBefore returns the last character's byte offset in a nonempty
@@ -572,11 +573,24 @@ func builtinStrtr(ctx *Execution, args []types.Value) types.Result {
 		return types.Ok(types.NewStr(strtrSingleByte(s, from, to, caseSensitive)))
 	}
 
-	// fromKeys[k] identifies from's character k up to the equality strtr uses.
-	fromKeys := make([]rune, 0, len(from))
-	for q := 0; q < len(from); {
+	// Use an indexed lookup for longer mappings. Assign in order so the last
+	// equivalent source character supplies the replacement (or deletes it).
+	const smallMappingSize = 16
+	var smallMapping [smallMappingSize]rune
+	fromKeys := smallMapping[:0]
+	largeMapping := args[1].StrCharLen() > smallMappingSize
+	var asciiIndex [utf8.RuneSelf]int
+	fromIndex := make(map[rune]int)
+	for q, i := 0, 0; q < len(from); i++ {
 		key, _, size := strtrCharKey(from, q, !caseSensitive)
-		fromKeys = append(fromKeys, key)
+		switch {
+		case !largeMapping:
+			fromKeys = append(fromKeys, key)
+		case key >= 0 && key < utf8.RuneSelf:
+			asciiIndex[key] = i + 1
+		default:
+			fromIndex[key] = i + 1
+		}
 		q += size
 	}
 	toChars := types.SplitChars(to)
@@ -588,10 +602,17 @@ func builtinStrtr(ctx *Execution, args []types.Value) types.Result {
 	for p := 0; p < len(s); {
 		key, r, size := strtrCharKey(s, p, !caseSensitive)
 		matchIdx := -1
-		for k := len(fromKeys) - 1; k >= 0; k-- {
-			if fromKeys[k] == key {
-				matchIdx = k
-				break
+		switch {
+		case largeMapping && key >= 0 && key < utf8.RuneSelf:
+			matchIdx = asciiIndex[key] - 1
+		case largeMapping:
+			matchIdx = fromIndex[key] - 1
+		default:
+			for k := len(fromKeys) - 1; k >= 0; k-- {
+				if fromKeys[k] == key {
+					matchIdx = k
+					break
+				}
 			}
 		}
 		if matchIdx < 0 {
@@ -715,6 +736,8 @@ func replaceAllCaseInsensitive(ctx *Execution, s, old, new string, singleByte bo
 	if old == "" {
 		return s, ctx.CheckStringLimit(len(s))
 	}
+	lo, up := asciiLower(old[0]), asciiUpper(old[0])
+	anyASCIIMayMatch := old[0] >= utf8.RuneSelf
 
 	var result strings.Builder
 	result.Grow(len(s))
@@ -729,6 +752,9 @@ func replaceAllCaseInsensitive(ctx *Execution, s, old, new string, singleByte bo
 			}
 		} else {
 			for q := last; q < len(s); q += charSize(s, q) {
+				if !foldedCharPrefixCandidate(s[q], lo, up, anyASCIIMayMatch) {
+					continue
+				}
 				if m := charPrefixLen(s[q:], old, true); m >= 0 {
 					start, n = q, m
 					break

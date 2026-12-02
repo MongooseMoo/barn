@@ -82,6 +82,9 @@ type TCPTransport struct {
 	tCommand  []byte
 	lineBuf   strings.Builder
 	lastWasCR bool
+
+	readDeadlineMu      sync.Mutex
+	readDeadlineCleared bool // false until this transport clears the socket
 }
 
 // NewTCPTransport creates a new TCP transport from a net.Conn
@@ -324,7 +327,27 @@ func (t *TCPTransport) RemoteAddr() string {
 }
 
 func (t *TCPTransport) SetReadDeadline(deadline time.Time) error {
-	return t.conn.SetReadDeadline(deadline)
+	t.readDeadlineMu.Lock()
+	defer t.readDeadlineMu.Unlock()
+	return t.setReadDeadlineLocked(deadline)
+}
+
+// clearReadDeadline clears an inherited deadline on its first use, and
+// clears any later deadline installed for login or a binary-mode wake.
+func (t *TCPTransport) clearReadDeadline() {
+	t.readDeadlineMu.Lock()
+	defer t.readDeadlineMu.Unlock()
+	if !t.readDeadlineCleared {
+		_ = t.setReadDeadlineLocked(time.Time{})
+	}
+}
+
+func (t *TCPTransport) setReadDeadlineLocked(deadline time.Time) error {
+	if err := t.conn.SetReadDeadline(deadline); err != nil {
+		return err
+	}
+	t.readDeadlineCleared = deadline.IsZero()
+	return nil
 }
 
 // PipeTransport is an in-memory transport for testing
