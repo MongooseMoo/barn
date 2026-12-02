@@ -72,8 +72,16 @@ var excludedBuiltins = map[string]bool{
 
 type builtinShape struct {
 	name      string
+	fallback  string
 	signature *builtins.Signature
 	sqlite    bool // a config.SQLite builtin, called by sqliteCall
+}
+
+func (s builtinShape) callableName() string {
+	if s.fallback != "" {
+		return s.fallback
+	}
+	return s.name
 }
 
 // builtinShapes holds every public core builtin not excluded above, sorted by
@@ -85,7 +93,7 @@ type builtinShape struct {
 // keep their own expression choice: FuzzCheckpointResumeEquivalence needs
 // programs that suspend, and drawing suspend from the whole registry made
 // them seven times rarer (51 instead of 351 of 15000 choice lists).
-// Each stays registered in config.Core with the VM descriptors;
+// Each selected call stays registered in config.Core with the VM descriptors;
 // structured_test.go checks that.
 var builtinShapes, stapleShapes = coreBuiltinShapes(
 	"length", "tostr", "toint", "tofloat", "typeof", "toliteral",
@@ -103,6 +111,11 @@ func coreBuiltinShapes(staples ...string) (all, staple []builtinShape) {
 			continue
 		}
 		shape := builtinShape{name: d.Name, signature: d.Signature}
+		if d.Name == "spellcheck" && d.Implementation == nil {
+			// Keep the original choice position and argument generation on
+			// builds without Aspell, so other choices stay reproducible.
+			shape.fallback = "tostr"
+		}
 		switch d.Capability {
 		case config.Core:
 			all = append(all, shape)
@@ -715,7 +728,7 @@ func (g *generator) builtinCall(shapes []builtinShape, depth int) *ir.BuiltinCal
 		return g.sqliteCall(shape.name, depth)
 	}
 	if g.choose(4) == 0 {
-		return &ir.BuiltinCallExpr{Name: shape.name, Args: g.arguments(depth)}
+		return &ir.BuiltinCallExpr{Name: shape.callableName(), Args: g.arguments(depth)}
 	}
 	sig := shape.signature
 	optional := maxListLen // a variadic tail
@@ -726,7 +739,7 @@ func (g *generator) builtinCall(shapes []builtinShape, depth int) *ir.BuiltinCal
 	for i := range args {
 		args[i] = g.typedArgument(g.argumentType(sig, i), depth)
 	}
-	return &ir.BuiltinCallExpr{Name: shape.name, Args: args}
+	return &ir.BuiltinCallExpr{Name: shape.callableName(), Args: args}
 }
 
 // sqliteCall calls the named SQLite builtin. It never takes the arbitrary
