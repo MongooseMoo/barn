@@ -64,8 +64,9 @@ type objectWrites struct {
 }
 
 type verbCodeWrite struct {
-	id   uint64
-	code []string
+	id      uint64
+	code    []string
+	install *types.CodeInstall
 }
 
 // writeSet holds one objectWrites per object a commit publishes an image for.
@@ -173,7 +174,7 @@ func (tx *StoreTxn) writesByObject() writeSet {
 		}
 		for key, write := range st.verbWrites {
 			w := at(key.objID)
-			w.verbCode = append(w.verbCode, verbCodeWrite{id: key.id, code: write.code})
+			w.verbCode = append(w.verbCode, verbCodeWrite{id: key.id, code: write.code, install: write.install})
 		}
 		for _, deletion := range st.verbDeletes {
 			w := at(deletion.objID)
@@ -338,6 +339,7 @@ func (tx *StoreTxn) applyTailWrites(img *Object, w *objectWrites, ts uint64, wai
 			if verb.id == write.id {
 				verb = ownVerbAt(img, index)
 				verb.setCodeCopy(write.code)
+				verb.install = write.install
 				verb.version = ts
 				img.verbVersion = ts
 				break

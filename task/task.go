@@ -1205,6 +1205,21 @@ func (t *State) ResumeAndClaim(value types.Value) bool {
 func (t *State) CompleteExec(value types.Value) bool {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
+	return t.completeExecLocked(value)
+}
+
+// CompleteExecGeneration completes the named external wait only if the task
+// is still suspended in the attempt that started it.
+func (t *State) CompleteExecGeneration(gen uint64, value types.Value) bool {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	if !t.IsExecSuspended || t.suspendGen != gen {
+		return false
+	}
+	return t.completeExecLocked(value)
+}
+
+func (t *State) completeExecLocked(value types.Value) bool {
 	if t.Status != TaskSuspended {
 		return false
 	}

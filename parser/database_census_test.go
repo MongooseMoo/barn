@@ -84,7 +84,8 @@ func collectDatabaseCensus(snapshot store.Snapshot, declared int) databaseCensus
 				report.EmptyPrograms = append(report.EmptyPrograms, identity)
 			}
 			report.Source.Attempted++
-			original, err := parser.NewParser(strings.Join(view.Code, "\n")).ParseProgram()
+			source := strings.Join(view.Code, "\n")
+			original, err := parser.NewParser(source).ParseProgram()
 			if err != nil {
 				report.Source.Rejected++
 				report.reject(identity, "source_parse", err)
@@ -92,7 +93,13 @@ func collectDatabaseCensus(snapshot store.Snapshot, declared int) databaseCensus
 			}
 			report.Source.Accepted++
 			report.RoundTrips.Attempted++
-			formatted := strings.Join(parser.FormatMOO(original), "\n")
+			code, err := parser.FormatMOOChecked(original)
+			if err != nil {
+				report.RoundTrips.ParseRejected++
+				report.reject(identity, "format", err)
+				continue
+			}
+			formatted := strings.Join(code, "\n")
 			reparsed, err := parser.NewParser(formatted).ParseProgram()
 			if err != nil {
 				report.RoundTrips.ParseRejected++
@@ -100,22 +107,50 @@ func collectDatabaseCensus(snapshot store.Snapshot, declared int) databaseCensus
 				continue
 			}
 			report.RoundTrips.Reparsed++
-			if reflect.DeepEqual(withoutPositions(reflect.ValueOf(original)).Interface(), withoutPositions(reflect.ValueOf(reparsed)).Interface()) {
+			// Canonical formatting can fold a sole nested else/if into elseif.
+			// Compare their common lowering, then verify the source-aware
+			// formatter preserves the exact explicit branch structure.
+			var semanticErr error
+			if !reflect.DeepEqual(normalizeFormatIR(reflect.ValueOf(original), true).Interface(), normalizeFormatIR(reflect.ValueOf(reparsed), true).Interface()) {
+				semanticErr = errors.New("canonical format-parse changed position-free IR")
+			} else {
+				semanticErr = checkCensusSourceFormat(source, original)
+			}
+			if semanticErr == nil {
 				report.RoundTrips.SemanticPreserved++
 			} else {
 				report.RoundTrips.SemanticChanged++
-				report.reject(identity, "semantic_ir", errors.New("canonical format-parse changed position-free IR"))
+				report.reject(identity, "semantic_ir", semanticErr)
 			}
-			if strings.Join(parser.FormatMOO(reparsed), "\n") == formatted {
+			second, err := parser.FormatMOOChecked(reparsed)
+			if err == nil && strings.Join(second, "\n") == formatted {
 				report.RoundTrips.Stable++
 			} else {
 				report.RoundTrips.Unstable++
-				report.reject(identity, "idempotence", errors.New("canonical formatting changed on the second pass"))
+				if err == nil {
+					err = errors.New("canonical formatting changed on the second pass")
+				}
+				report.reject(identity, "idempotence", err)
 			}
 		}
 	}
 	report.groupFailures()
 	return report
+}
+
+func checkCensusSourceFormat(source string, program *ir.Program) error {
+	code, err := parser.FormatMOOWith(program, parser.FormatOptions{ElseIfArms: parser.ElseIfArms(source, program)})
+	if err != nil {
+		return err
+	}
+	reparsed, err := parser.NewParser(strings.Join(code, "\n")).ParseProgram()
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(withoutPositions(reflect.ValueOf(program)).Interface(), withoutPositions(reflect.ValueOf(reparsed)).Interface()) {
+		return errors.New("source-aware format-parse changed position-free IR")
+	}
+	return nil
 }
 
 func (report *databaseCensus) reject(identity censusIdentity, stage string, err error) {

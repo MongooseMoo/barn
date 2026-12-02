@@ -76,11 +76,9 @@ func (p *Parser) parseIfStatement() (ir.Stmt, error) {
 		return nil, err
 	}
 
-	conditions := []ir.Expr{condition}
-	bodies := [][]ir.Stmt{body}
-	positions := []ir.Position{pos}
+	stmt := &ir.IfStmt{Pos: pos, Condition: condition, Body: body}
 
-	// Parse concrete elseif clauses for direct lowering to nested conditionals.
+	// Elseif clauses are siblings of the first arm.
 	for p.current.Type == TOKEN_ELSEIF {
 		elseIfPos := p.current.Position
 		p.nextToken() // consume 'elseif'
@@ -105,16 +103,15 @@ func (p *Parser) parseIfStatement() (ir.Stmt, error) {
 			return nil, err
 		}
 
-		conditions = append(conditions, elseIfCond)
-		bodies = append(bodies, elseIfBody)
-		positions = append(positions, elseIfPos)
+		stmt.ElseIf = append(stmt.ElseIf, &ir.IfStmt{
+			Pos: elseIfPos, Condition: elseIfCond, Body: elseIfBody,
+		})
 	}
 
 	// Parse else clause (optional)
-	var elseBody []ir.Stmt
 	if p.current.Type == TOKEN_ELSE {
 		p.nextToken() // consume 'else'
-		elseBody, err = p.parseBody(TOKEN_ENDIF)
+		stmt.Else, err = p.parseBody(TOKEN_ENDIF)
 		if err != nil {
 			return nil, err
 		}
@@ -126,16 +123,7 @@ func (p *Parser) parseIfStatement() (ir.Stmt, error) {
 	}
 	p.nextToken() // consume 'endif'
 
-	for i := len(conditions) - 1; i > 0; i-- {
-		elseBody = []ir.Stmt{&ir.IfStmt{
-			Pos:       positions[i],
-			Condition: conditions[i],
-			Body:      bodies[i],
-			Else:      elseBody,
-		}}
-	}
-
-	return &ir.IfStmt{Pos: pos, Condition: condition, Body: body, Else: elseBody}, nil
+	return stmt, nil
 }
 
 // parseWhileStatement parses while loops

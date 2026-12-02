@@ -103,6 +103,7 @@ func (tx *StoreTxn) AdoptLiveVerbs(objID types.ObjID) types.ErrorCode {
 				continue
 			}
 			verb.setCodeCopy(write.code)
+			verb.install = write.install
 		}
 	}
 	obj.verbIdx = live.verbIdx // same aliases in the same order as live
