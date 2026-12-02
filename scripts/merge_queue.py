@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 import json
 import subprocess
 import sys
+from typing import Any
 
 
 REPO = "MongooseMoo/barn"
@@ -71,9 +72,12 @@ def superseded(queued, open_heads):
     return stale
 
 
-def problems(entries, head_jobs, merge_runners, stale, now, grace=60):
+def problems(entries, head_jobs, merge_runners, stale, now, job_pools=(), grace=60):
     """Conditions that keep the queue from merging as fast as it can."""
     found = []
+    for pool in job_pools:
+        if pool["queued"] and not pool["hosted"] and not pool["online"]:
+            found.append(f"{pool['queued']} job(s) need labels {pool['labels']} that no online runner carries")
     waiting = [job for job in head_jobs if job["status"] == "queued"
                and (now - datetime.fromisoformat(job["created_at"].replace("Z", "+00:00"))).total_seconds() > grace]
     if waiting:
@@ -97,7 +101,44 @@ def problems(entries, head_jobs, merge_runners, stale, now, grace=60):
     return found
 
 
-def collect(repo, branch):
+COMMON_LABELS = {"self-hosted", "linux", "x64"}
+
+
+def pools(runners, jobs):
+    """Group unfinished jobs by the labels they ask for, with the runners able to take them.
+
+    runners: org runners as the API lists them. jobs: unfinished jobs, each with
+    the "event" and "workflow" of its run added. A runner can take a job when it
+    carries every label the job asks for (GitHub compares labels ignoring case).
+    """
+    grouped = {}
+    for job in jobs:
+        key = tuple(sorted(label.lower() for label in job["labels"]))
+        grouped.setdefault(key, []).append(job)
+    result = []
+    for key, members in grouped.items():
+        able = [runner for runner in runners
+                if set(key) <= {label["name"].lower() for label in runner["labels"]}]
+        queued = [job for job in members if job["status"] == "queued"]
+        kinds = {}
+        for job in queued:
+            kind = f"{job['event']} {job['workflow']}"
+            kinds[kind] = kinds.get(kind, 0) + 1
+        result.append({
+            "labels": ",".join(label for label in key if label not in COMMON_LABELS) or ",".join(key),
+            "hosted": not any(label in COMMON_LABELS for label in key),
+            "online": sum(runner["status"] == "online" for runner in able),
+            "busy": sum(runner["status"] == "online" and runner["busy"] for runner in able),
+            "runners": len(able),
+            "running": len(members) - len(queued),
+            "queued": len(queued),
+            "oldest": min((job["created_at"] for job in queued), default=None),
+            "kinds": kinds,
+        })
+    return sorted(result, key=lambda pool: (-pool["queued"], pool["labels"]))
+
+
+def collect(repo, branch) -> dict[str, Any]:
     owner, name = repo.split("/")
     data = gh("api", "graphql", "-f", f"query={QUEUE_QUERY}", "-F", f"owner={owner}",
               "-F", f"name={name}", "-F", f"branch={branch}")
@@ -106,16 +147,21 @@ def collect(repo, branch):
     merge_runners = [runner for runner in runners
                      if MERGE_LABEL in {label["name"] for label in runner["labels"]}]
     by_runner = {}
+    jobs = []
     # GitHub reports a run as queued while some of its jobs already run, so both lists are read.
     active = [run for state in ("in_progress", "queued")
               for run in paged(f"repos/{repo}/actions/runs?status={state}", "workflow_runs")]
     for run in active:
         for job in paged(f"repos/{repo}/actions/runs/{run['id']}/jobs?filter=latest", "jobs"):
+            if job["status"] not in ("queued", "in_progress"):
+                continue
+            job["event"], job["workflow"] = run["event"], run["name"]
+            jobs.append(job)
             if job["status"] == "in_progress" and job.get("runner_name"):
                 by_runner[job["runner_name"]] = {
                     "event": run["event"], "workflow": run["name"],
                     "branch": run["head_branch"], "job": job["name"], "started_at": job["started_at"]}
-    for runner in merge_runners:
+    for runner in runners:
         runner["job"] = by_runner.get(runner["name"])
     head_jobs = []
     head = next((entry for entry in entries if entry["headCommit"]), None)
@@ -130,12 +176,16 @@ def collect(repo, branch):
     pulls = gh("pr", "list", "--repo", repo, "--state", "open", "--limit", "1000",
                "--json", "headRefName,headRefOid")
     open_heads = {pull["headRefName"]: pull["headRefOid"] for pull in pulls}
-    return entries, head, head_jobs, merge_runners, superseded(queued, open_heads)
+    return {"entries": entries, "head": head, "head_jobs": head_jobs, "runners": runners,
+            "merge_runners": merge_runners, "jobs": jobs, "stale": superseded(queued, open_heads)}
 
 
 def status(repo, branch):
     now = datetime.now(timezone.utc)
-    entries, head, head_jobs, merge_runners, stale = collect(repo, branch)
+    state = collect(repo, branch)
+    entries, head, head_jobs = state["entries"], state["head"], state["head_jobs"]
+    merge_runners, stale = state["merge_runners"], state["stale"]
+    job_pools = pools(state["runners"], state["jobs"])
     print(f"Merge queue ({repo} {branch}): {len(entries)} entr{'y' if len(entries) == 1 else 'ies'}")
     for entry in entries:
         print(f"  {entry['position']}. #{entry['pullRequest']['number']} {entry['state']}"
@@ -150,6 +200,14 @@ def status(repo, branch):
             else:
                 where = f"{job['conclusion']} on {job.get('runner_name') or '-'}"
             print(f"  {job['workflow']} / {job['name']}: {where}")
+    print("\nJobs by the runner labels they need:")
+    for pool in job_pools:
+        runners = ("GitHub-hosted" if pool["hosted"] else
+                   f"{pool['online']}/{pool['runners']} runners online, {pool['busy']} busy")
+        waited = f", oldest waiting {age(pool['oldest'], now)}" if pool["oldest"] else ""
+        print(f"  {pool['labels']}: {pool['running']} running, {pool['queued']} queued{waited} ({runners})")
+        for kind, count in sorted(pool["kinds"].items(), key=lambda item: -item[1]):
+            print(f"      {count} queued: {kind}")
     print(f"\n{MERGE_LABEL} runners:")
     for runner in sorted(merge_runners, key=lambda runner: runner["name"]):
         job = runner["job"]
@@ -170,7 +228,7 @@ def status(repo, branch):
         print("\nSuperseded queued runs:")
         for run in stale:
             print(f"  {run['id']} {run['event']} {run['name']} on {run['head_branch']}")
-    found = problems(entries, head_jobs, merge_runners, stale, now)
+    found = problems(entries, head_jobs, merge_runners, stale, now, job_pools)
     print("\nProblems:" if found else "\nNo problems.")
     for line in found:
         print(f"  - {line}")
@@ -178,7 +236,7 @@ def status(repo, branch):
 
 
 def cancel_superseded(repo, branch):
-    _, _, _, _, stale = collect(repo, branch)
+    stale = collect(repo, branch)["stale"]
     failed = 0
     for run in stale:
         result = subprocess.run(("gh", "api", "-X", "POST", f"repos/{repo}/actions/runs/{run['id']}/cancel",
