@@ -857,6 +857,14 @@ func (s *Store) republishForMutation(old *Object) *Object {
 		// it. Return it unchanged for the caller to mutate as before.
 		return old
 	}
+	fresh := s.republishNumberedForMutation(old)
+	s.pruneObjectHistory(old.id, s.historyFloor())
+	return fresh
+}
+
+// republishNumberedForMutation republishes and records a numbered image under
+// s.mu.Lock. The caller prunes that history at a safe reader floor.
+func (s *Store) republishNumberedForMutation(old *Object) *Object {
 	fresh := cloneObjectForReadTxn(old)
 	s.publishLocked(old.id, fresh)
 	// Retain the OLD (now superseded, immutable) image as the history node — no
@@ -864,7 +872,6 @@ func (s *Store) republishForMutation(old *Object) *Object {
 	// s.history.byID directly is safe: the caller holds s.mu.Lock (exclusive), which
 	// excludes the decentralized committers that guard it with history.mu.
 	s.history.byID[old.id] = withHistoryEntry(s.history.byID[old.id], objectHistory{ts: objectVersion(old), obj: old})
-	s.pruneObjectHistory(old.id, s.historyFloor())
 	return fresh
 }
 
