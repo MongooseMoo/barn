@@ -404,7 +404,13 @@ func (s *Runtime) resumeReadingTask(player types.ObjID, value types.Value) bool 
 	}
 	admissionCtx, cancel := context.WithCancel(s.inputAdmissionContext)
 	defer cancel()
-	t.SetCancelFunc(cancel)
+	// A waiter does not own the slice's cancellation callback.
+	killCtx := t.KillContext()
+	stopKill := context.AfterFunc(killCtx, cancel)
+	defer stopKill()
+	if killCtx.Err() != nil {
+		cancel()
+	}
 	scope, err := s.admission.Enter(admissionCtx, inputAdmissionKey(player))
 	if err != nil {
 		return false
@@ -412,7 +418,7 @@ func (s *Runtime) resumeReadingTask(player types.ObjID, value types.Value) bool 
 	defer scope.Finish()
 	// Resume directly into a claimed state. Publishing TaskQueued here lets the
 	// ticker select this saved VM before this goroutine enters runTask.
-	if !t.IsReadingFrom(player) || !t.ResumeAndClaim(value) {
+	if !t.ResumeReadingAndClaim(player, value) {
 		return false
 	}
 	if _, err := s.runTaskAdmitted(t, scope, true); err != nil {

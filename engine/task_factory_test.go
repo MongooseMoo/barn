@@ -1,12 +1,14 @@
 package engine
 
 import (
+	"context"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/bytecode"
+	"github.com/MongooseMoo/barn/config"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
@@ -99,6 +101,41 @@ func TestResumeReadingTaskWaitsForPhysicalHandoff(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("input did not resume the reader after handoff")
+	}
+}
+
+func TestKillingReaderCancelsAdmissionWithoutReplacingSliceCancel(t *testing.T) {
+	const player types.ObjID = 7
+	runtime := newRuntimeWithWorkerCount(dbstore.NewStore(), config.Options{AdmissionLimit: 1}, 1)
+	defer runtime.Stop()
+	held, err := runtime.admission.Enter(t.Context(), inputAdmissionKey(player))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Finish()
+
+	reader := NewTask(6003, player, 1000, 1)
+	reader.SetReadingPlayer(player)
+	reader.SuspendIndefinite()
+	runtime.taskManager.RegisterTask(reader)
+	sliceCtx, cancelSlice := context.WithCancel(t.Context())
+	defer cancelSlice()
+	reader.SetCancelFunc(cancelSlice)
+
+	resumed := make(chan bool, 1)
+	go func() { resumed <- runtime.ResumeReadingTask(player, "input") }()
+	waitAdmission(t, runtime, 1)
+	reader.Kill()
+	select {
+	case got := <-resumed:
+		if got {
+			t.Error("killed reader was resumed")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("kill did not release the reader's admission wait")
+	}
+	if sliceCtx.Err() != context.Canceled {
+		t.Fatal("reader admission replaced the slice's cancellation callback")
 	}
 }
 

@@ -1186,6 +1186,18 @@ func (t *State) ResumeAtRow(version uint64, value types.Value, readier *State, s
 func (t *State) ResumeAndClaim(value types.Value) bool {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
+	return t.resumeAndClaimLocked(value)
+}
+
+// ResumeReadingAndClaim checks the reader and claims its suspended slice
+// together, so input selected before admission cannot wake a different read.
+func (t *State) ResumeReadingAndClaim(player types.ObjID, value types.Value) bool {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	return t.ReadingPlayer == player && t.resumeAndClaimLocked(value)
+}
+
+func (t *State) resumeAndClaimLocked(value types.Value) bool {
 	if t.Status != TaskSuspended || t.IsExecSuspended || t.executionActive {
 		return false
 	}
