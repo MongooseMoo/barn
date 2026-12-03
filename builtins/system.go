@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/metrics"
 	"sort"
 	"strconv"
 	"strings"
@@ -778,16 +779,27 @@ func builtinUsage(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinMallocStats(ctx *Execution, args []types.Value) types.Result {
-	var mem runtime.MemStats
-	runtime.ReadMemStats(&mem)
+	samples := [...]metrics.Sample{
+		{Name: "/memory/classes/heap/objects:bytes"},
+		{Name: "/gc/heap/allocs:bytes"},
+		{Name: "/memory/classes/total:bytes"},
+		{Name: "/gc/heap/allocs:objects"},
+		{Name: "/gc/heap/frees:objects"},
+		{Name: "/gc/heap/tiny/allocs:objects"},
+		{Name: "/gc/cycles/total:gc-cycles"},
+	}
+	metrics.Read(samples[:])
+	heapAlloc := samples[0].Value.Uint64()
+	// ReadMemStats historically included tiny allocations in both counts.
+	tinyAllocs := samples[5].Value.Uint64()
 	result := []types.Value{
-		types.NewInt(int64(mem.Alloc)),
-		types.NewInt(int64(mem.TotalAlloc)),
-		types.NewInt(int64(mem.Sys)),
-		types.NewInt(int64(mem.Mallocs)),
-		types.NewInt(int64(mem.Frees)),
-		types.NewInt(int64(mem.HeapAlloc)),
-		types.NewInt(int64(mem.NumGC)),
+		types.NewInt(int64(heapAlloc)),
+		types.NewInt(int64(samples[1].Value.Uint64())),
+		types.NewInt(int64(samples[2].Value.Uint64())),
+		types.NewInt(int64(samples[3].Value.Uint64() + tinyAllocs)),
+		types.NewInt(int64(samples[4].Value.Uint64() + tinyAllocs)),
+		types.NewInt(int64(heapAlloc)),
+		types.NewInt(int64(uint32(samples[6].Value.Uint64()))),
 	}
 	return types.Ok(types.NewList(result))
 }
