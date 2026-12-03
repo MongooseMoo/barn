@@ -163,6 +163,10 @@ func (queued *QueuedTask) persistenceSnapshot() task.Snapshot {
 		names = append(names, name)
 	}
 	slices.Sort(names)
+	storedVerb := queued.StoredVerb
+	if storedVerb == "" {
+		storedVerb = queued.Verb
+	}
 	return task.Snapshot{
 		ID:            queued.ID,
 		Owner:         queued.Player,
@@ -173,6 +177,15 @@ func (queued *QueuedTask) persistenceSnapshot() task.Snapshot {
 		VerbName:      queued.Verb,
 		This:          queued.This,
 		ReadingPlayer: types.ObjNothing,
+		CallStack: []types.ActivationFrame{{
+			This:       queued.This,
+			ThisValue:  types.NewObj(queued.This),
+			Player:     queued.Player,
+			Programmer: queued.Programmer,
+			VerbLoc:    queued.VerbLoc,
+			Verb:       queued.Verb,
+			StoredVerb: storedVerb,
+		}},
 		Fork: &task.ForkSnapshot{
 			Variables:     variables,
 			VariableNames: names,
