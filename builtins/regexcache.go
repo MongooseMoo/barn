@@ -37,10 +37,10 @@ type regexpCacheKey struct {
 	rawPCRE       bool
 }
 
-// pcreMatchTimeout bounds a single pcre_match/pcre_replace evaluation. PCRE2
-// stops a runaway pattern through its match limit and Toast raises E_INVARG;
-// regexp2 is a backtracking engine with the same failure mode, so the timeout
-// is the equivalent guard and surfaces as the same E_INVARG.
+// pcreMatchTimeout is the overall elapsed budget checked between match calls
+// and the approximate regexp2 limit for each in-flight call. The cached
+// regexp2 pattern is shared and its timeout is fixed at compilation. Toast
+// raises E_INVARG on a PCRE2 match-limit failure, as Barn does on timeout.
 const pcreMatchTimeout = 2 * time.Second
 
 // pcrePattern is a compiled pcre_match()/pcre_replace() pattern. Toast runs

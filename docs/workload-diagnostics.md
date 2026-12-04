@@ -37,6 +37,14 @@ $env:BARN_RUNTIME_DIAGNOSTICS = '1'
 uv run --project C:\Users\Q\src\lambdamoo-db-py python scripts/bench_players.py --engine barn --players 1,4,16 --db C:\fixtures\mongoose.db --sound C:\fixtures\sound.sqlite --barn-exe C:\build\barn.exe --out C:\new-evidence --keep-db
 ```
 
+For a paired 1- and 16-player comparison, use the same command with
+`--engine both --players 1,16` and a fresh output directory. Toast and Barn run
+sequentially on separate copies using the same completion probe. Each engine
+retains its own report and executable identity. The paired `comparison.json`
+checks source checkpoint and sound-catalog hashes, mix, levels and roster. It
+marks the comparison invalid if either engine has an incomplete cohort.
+The current TCP backends still run Toast in WSL and Barn on Windows.
+
 The diagnostic opt-in also selects debug logging for Barn. Read the command
 records in `logs/` with `barn_logs --runtime --command ID`. The harness's terminal
 latencies include an out-of-band completion probe and its scheduling delay;

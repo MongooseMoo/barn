@@ -19,6 +19,8 @@ const (
 	waifIdentitySidecarHeaderLen = len(waifIdentitySidecarPrefix) + sha256.Size*2
 )
 
+var errWaifIdentitySidecarMismatch = errors.New("WAIF identity sidecar does not match database")
+
 func formatWaifIdentitySidecarHeader(dst []byte, digest [sha256.Size]byte) int {
 	copy(dst, waifIdentitySidecarPrefix)
 	hex.Encode(dst[len(waifIdentitySidecarPrefix):waifIdentitySidecarHeaderLen], digest[:])
@@ -62,6 +64,7 @@ func hashDatabaseFile(path string) ([sha256.Size]byte, error) {
 	return hashed.digest, err
 }
 
+// readWaifIdentitySidecar returns nil without error only when there is no file.
 func readWaifIdentitySidecar(databasePath string) ([]types.WaifIdentity, error) {
 	path := databasePath + waifIdentitySidecarSuffix
 	file, err := os.Open(path)
@@ -85,10 +88,14 @@ func readWaifIdentitySidecar(databasePath string) ([]types.WaifIdentity, error) 
 func parseWaifIdentitySidecar(file io.Reader, digest [sha256.Size]byte) ([]types.WaifIdentity, error) {
 	var wantHeader [waifIdentitySidecarHeaderLen + 1]byte
 	formatWaifIdentitySidecarHeader(wantHeader[:], digest)
-	var identities []types.WaifIdentity
+	// A validated header records presence even when it has no identities.
+	identities := []types.WaifIdentity{}
 	scanner := bufio.NewScanner(file)
 	if !scanner.Scan() || !bytes.Equal(scanner.Bytes(), wantHeader[:waifIdentitySidecarHeaderLen]) {
-		return nil, fmt.Errorf("WAIF identity sidecar does not match database")
+		if err := scanner.Err(); err != nil {
+			return nil, fmt.Errorf("read WAIF identity sidecar header: %w", err)
+		}
+		return nil, errWaifIdentitySidecarMismatch
 	}
 	for scanner.Scan() {
 		encoded := bytes.TrimSpace(scanner.Bytes())

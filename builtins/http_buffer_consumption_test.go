@@ -23,6 +23,60 @@ func httpBufferFixture(kind string, count int, body string) []byte {
 	return []byte(input.String())
 }
 
+func TestHTTPFixedLengthParserKeepsCompletedHeaderProgress(t *testing.T) {
+	for _, test := range []struct{ kind, start string }{
+		{"request", "POST /note HTTP/1.1\r\n"},
+		{"response", "HTTP/1.1 200 OK\r\n"},
+	} {
+		t.Run(test.kind, func(t *testing.T) {
+			state := &httpHeldInput{}
+			prefix := test.start + "X-Test: local\r\n"
+			bufferHTTPInput(state, EncodeRawToBinary([]byte(prefix)), false)
+			if _, complete := takeHTTPMessage(state, test.kind); complete || state.parser.headers.pos != len(prefix) {
+				t.Fatal("parser did not retain the complete start line and first header")
+			}
+			bufferHTTPInput(state, EncodeRawToBinary([]byte("Content-Length: 5\r\n\r\nhe")), false)
+			if _, complete := takeHTTPMessage(state, test.kind); complete || state.parser.headers.result.state != httpHeadersComplete {
+				t.Fatal("parser did not retain completed headers while waiting for the body")
+			}
+			bodyStart := state.parser.headers.result.bodyStart
+			bufferHTTPInput(state, "ll", false)
+			if _, complete := takeHTTPMessage(state, test.kind); complete || state.parser.headers.pos != bodyStart {
+				t.Fatal("parser changed its position while waiting for a fixed-length body")
+			}
+			bufferHTTPInput(state, "o", false)
+			got, complete := takeHTTPMessage(state, test.kind)
+			if !complete || mustStringAt(t, got, "body") != "hello" {
+				t.Fatalf("final body = %v, complete=%v", got, complete)
+			}
+			if state.parser.fields != nil || len(state.buffer) != 0 {
+				t.Fatal("completed message still retained parser state")
+			}
+		})
+	}
+}
+
+func TestHTTPChunkedParserKeepsCompletedChunkProgress(t *testing.T) {
+	state := &httpHeldInput{}
+	const prefix = "POST /note HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nh"
+	bufferHTTPInput(state, EncodeRawToBinary([]byte(prefix)), false)
+	if _, complete := takeHTTPMessage(state, "request"); complete || state.parser.chunks.size != 2 {
+		t.Fatal("parser did not retain the size of an incomplete chunk")
+	}
+	bufferHTTPInput(state, EncodeRawToBinary([]byte("i\r\n")), false)
+	if _, complete := takeHTTPMessage(state, "request"); complete || string(state.parser.chunks.body) != "hi" {
+		t.Fatal("parser did not retain the completed chunk")
+	}
+	bufferHTTPInput(state, EncodeRawToBinary([]byte("1\r\n!\r\n0\r\n\r\n")), false)
+	got, complete := takeHTTPMessage(state, "request")
+	if !complete || mustStringAt(t, got, "body") != "hi!" {
+		t.Fatalf("final chunked body = %v, complete=%v", got, complete)
+	}
+	if state.parser.chunks.body != nil || len(state.buffer) != 0 {
+		t.Fatal("completed message still retained chunks")
+	}
+}
+
 func httpBufferSession() *Session {
 	session := ctxWithConnManager(&stubConnManager{conn: &stubConn{id: 7}}).Session
 	session.setConnectionOption(7, nil, "hold-input", types.NewInt(1))

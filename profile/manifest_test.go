@@ -204,6 +204,15 @@ func TestCommittedToastOracleManifests(t *testing.T) {
 			configSHA256:   "d9739c2df81aaae6d1749d2515e2cb0feb972439af25e473b2da391282052d6c",
 			promoteNumbers: true,
 		},
+		{
+			file:           "mongoose-99a114d-wsl-testdb.json",
+			profileID:      "toast-mongoose-99a114d-wsl-testdb",
+			fixture:        "testdb",
+			databaseSHA256: "1a3f23ebb549e02ccf5341668425118fcdc935b977096add87bc2a8ef29d408e",
+			implementation: "99a114d2ca5f4aef30d2959d2cde97ecc22303b0",
+			configSHA256:   "d9739c2df81aaae6d1749d2515e2cb0feb972439af25e473b2da391282052d6c",
+			promoteNumbers: true,
+		},
 	}
 
 	for _, test := range tests {

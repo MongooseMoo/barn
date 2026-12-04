@@ -84,3 +84,29 @@ func BenchmarkMatchResult(b *testing.B) {
 		benchStringBuiltin(b, builtinMatch, subject, types.NewStr("xyz"))
 	})
 }
+
+func BenchmarkStringBuiltinWork(b *testing.B) {
+	b.Run("strtr_unicode_long_mapping", func(b *testing.B) {
+		benchStringBuiltin(b, builtinStrtr, types.NewStr(stringBenchUnicodeSubject),
+			types.NewStr("abcdefghijklmnopqrstuvwxyzäöü"), types.NewStr("ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÜ"))
+	})
+	b.Run("strsub_mixed_case", func(b *testing.B) {
+		benchStringBuiltin(b, builtinStrsub, strsubArgs(stringBenchUnicodeSubject, "dog", "cat", false)...)
+	})
+	b.Run("reverse_ascii", func(b *testing.B) {
+		benchStringBuiltin(b, builtinReverse, types.NewStr(stringBenchSubject))
+	})
+	b.Run("reverse_unicode", func(b *testing.B) {
+		benchStringBuiltin(b, builtinReverse, types.NewStr(stringBenchUnicodeSubject))
+	})
+	b.Run("natural_equal_digits", func(b *testing.B) {
+		digits := strings.Repeat("1234567890", 8)
+		a, z := "report-"+digits+"-a", "report-"+digits+"-z"
+		b.ReportAllocs()
+		for b.Loop() {
+			if strnatcasecmp(a, z) >= 0 {
+				b.Fatal("natural comparison returned incorrect order")
+			}
+		}
+	})
+}

@@ -2,6 +2,7 @@ package vm
 
 import (
 	"math"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -76,6 +77,15 @@ return {@r, {a, b}};`, nil, nil)
 func runBytecodeExpr(t *testing.T, expr string) types.Result {
 	t.Helper()
 	return runBytecodeProgram(t, "return "+expr+";", nil, nil)
+}
+
+func TestIntegerLiteralPreservesFullWidth(t *testing.T) {
+	for _, want := range []int64{0, 1, -1, 4294967296, 4294967297, -4294967297, 4294968296} {
+		literal := strconv.FormatInt(want, 10)
+		t.Run(literal, func(t *testing.T) {
+			requireInt(t, runBytecodeExpr(t, literal), want)
+		})
+	}
 }
 
 func TestForRangeSupportsObjectBounds(t *testing.T) {
@@ -153,6 +163,38 @@ func TestComputedVerbCallEvaluatesNameBeforeArguments(t *testing.T) {
 	}
 	if got := result.Val.String(); got != `{"missing", "missing"}` {
 		t.Fatalf("call result = %s, want name evaluated before arguments", got)
+	}
+}
+
+func TestCallFunctionCallersReportsLiveSourceLine(t *testing.T) {
+	for _, tc := range []struct{ name, expression string }{
+		{"direct", "callers(1)"},
+		{"dynamic", `call_function("callers", 1)`},
+		{"nested dynamic", `call_function("call_function", "callers", 1)`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newBytecodeVerbStore()
+			code := []string{"frame = " + tc.expression + "[1];", "return {frame[1], frame[2], frame[6]};"}
+			perms := dbstore.VerbRead | dbstore.VerbExecute
+			if _, errCode := store.AddVerb(0, dbstore.NewVerb([]string{"line_reader"}, 0, perms, dbstore.VerbArgs{}, code)); errCode != types.E_NONE {
+				t.Fatalf("add line_reader: %s", errCode)
+			}
+
+			registry := BuildVMRegistry()
+			driverCode := []string{"x = 1;", "x = x + 1;", "return this:line_reader();"}
+			prog, diagnostics := registry.Compiler().CompileMOO(driverCode)
+			if len(diagnostics) > 0 {
+				t.Fatalf("compile line_driver: %v", diagnostics)
+			}
+			machine := NewVM(store, newTestSession(registry))
+			machine.Context = task.NewContext()
+			machine.Task = task.NewState(1, 0, machine.Context.TicksRemaining, 1)
+			// A top-level verb has a root task activation before its VM runs.
+			machine.Task.PushFrame(types.ActivationFrame{This: 0, ThisValue: types.NewObj(0), Verb: "line_driver", LineNumber: 1})
+			result := machine.RunWithVerbContext(prog, 0, 0, types.ObjNothing, "line_driver", 0, nil)
+			requireList(t, result,
+				types.NewObj(0), types.NewStr("line_driver"), types.NewInt(3))
+		})
 	}
 }
 

@@ -190,6 +190,31 @@ def check_fault(fault):
     return lambda args: check_isolation_cases(args, [(f"fault-{fault}", args.seeds[0], fault)])
 
 
+def check_checkpoint_capture(args, fault):
+    label = f"fault-{fault}" if fault else "checkpoint-owned-capture"
+    case = args.output / label
+    case.mkdir()
+    env = dict(os.environ, BARN_ELLE_OUTPUT=str(case), BARN_ELLE_FAULT=fault, GOMAXPROCS="4")
+    command = ["go", "test", "-tags", "elle", "./engine", "-run",
+               "^TestElleCheckpointCapture$", "-count=1", "-v", "-timeout=1m"]
+    code, _ = run(command, case / "go.log", env)
+    if code:
+        return [], [f"{label}: Go capture workload exited {code}"]
+    try:
+        manifest = json.loads((case / "manifest.json").read_text(encoding="utf-8"))
+        paths = manifest["paths"]
+        recorded_fault = manifest["fault"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return [], [f"{label}: invalid checkpoint manifest: {error}"]
+    required = ("checkpoint_capture", "checkpoint_reload_read", "checkpoint_writer_overlap")
+    if recorded_fault != fault or not isinstance(paths, dict) or any(not paths.get(path) for path in required):
+        return [], [f"{label}: checkpoint capture paths were not exercised"]
+    record, failures = check_history(args.java, args.jar, case / "list-append.edn", case, {
+        "case": label, "model": "list-append", "fault": fault, "go_command": command,
+        "witness_terms": ("checkpoint-left", "checkpoint-right") if fault else ()})
+    return [record], failures
+
+
 # Every independent case of a default run, in run order, under the label
 # --cases accepts. "seeds" is the healthy history of every --seeds seed; each
 # fault case runs the same workload with the first seed under one
@@ -202,6 +227,8 @@ CASE_RUNNERS = {
     "held": check_held,
     "fault-hot-map-carry-after-prune": check_hot_map_carry_after_prune,
     "seeds": lambda args: check_isolation_cases(args, [(f"seed-{seed}", seed, "") for seed in args.seeds]),
+    "checkpoint-owned-capture": lambda args: check_checkpoint_capture(args, ""),
+    "fault-checkpoint-live-reads": lambda args: check_checkpoint_capture(args, "checkpoint-live-reads"),
     **{f"fault-{fault}": check_fault(fault) for fault in FAULTS},
 }
 CASES = list(CASE_RUNNERS)

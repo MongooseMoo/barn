@@ -92,7 +92,7 @@ func (b *barnCommand) serveCommand() *cobra.Command {
 	}
 	flags := cmd.Flags()
 	flags.IntVarP(&b.cfg.Port, "port", "p", b.cfg.Port, "Listen `port` for the default TCP listener (not with --listen)")
-	flags.StringArrayVar(&b.listen, "listen", nil, "Listener `URL`, repeatable, e.g. tcp://:7777 or ws://:7778/moo (not with --port)")
+	flags.StringArrayVar(&b.listen, "listen", nil, "Listener `URL`, repeatable, e.g. tcp://:7777 or ws://:7778/moo?origin=example.com (not with --port)")
 	b.addOptionFlags(flags)
 	flags.IntVar(&b.cfg.CheckpointInterval, "checkpoint-interval", b.cfg.CheckpointInterval, "Checkpoint interval in `seconds` (0 disables)")
 	flags.StringVar(&b.cfg.DebugAddr, "debug-addr", b.cfg.DebugAddr, "Listen `addr`ess for the pprof/expvar endpoint (\"off\" disables)")

@@ -304,7 +304,14 @@ func (vm *VM) collectPendingFinalizationRoots(value types.Value, refs map[types.
 // MayHoldFinalizable check per slot and allocate nothing.
 func (vm *VM) collectPendingFinalizationsFromFrame(frame *StackFrame) {
 	var scratch *pendingFinalizationScratch
+	var previous types.Value
 	frame.visitFinalizableCandidates(func(value types.Value) {
+		// Consecutive aliases have the same direct roots. Compare the value
+		// representation so distinct containers still get their own walk.
+		if value == previous {
+			return
+		}
+		previous = value
 		if scratch == nil {
 			scratch = pendingFinalizationScratchPool.Get().(*pendingFinalizationScratch)
 		}

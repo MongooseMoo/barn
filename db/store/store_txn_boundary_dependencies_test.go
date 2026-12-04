@@ -76,6 +76,11 @@ func TestBoundaryRenewCarriesTaskRows(t *testing.T) {
 			if tc.change && !tc.publish {
 				s.RemoveTaskRow(1)
 			}
+			if !tc.publish {
+				if row, ok := next.ReadTaskRow(1); !ok || row.Status != TaskRowSuspended {
+					t.Errorf("carried task row = %+v, present = %v; want the first observation", row, ok)
+				}
+			}
 			next.StageTaskRow(2, TaskRow{Status: TaskRowRunning})
 			want := types.E_NONE
 			if tc.conflict {

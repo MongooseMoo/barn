@@ -1,6 +1,7 @@
 package bytecode
 
 import (
+	"sort"
 	"sync"
 	"sync/atomic"
 
@@ -25,11 +26,21 @@ type Program struct {
 	Code          []byte        // Bytecode instructions
 	Constants     []types.Value // Constant pool
 	VarNames      []string      // Variable name table
-	LineInfo      []LineEntry   // Source line mapping
+	LineInfo      []LineEntry   // Source line mapping in nondecreasing StartIP order
 	NumLocals     int           // Number of local variables
 	Source        []string      // Source lines (1-based by index+1), optional
 	BuiltinSlots  BuiltinSlots  // One-based local slots for built-in variables (zero = unused)
 	Origin        Origin        // Which compile of Source produced this program
+	// HandlerLines gives, for each except arm, its first instruction and the
+	// line of its `except`, where a caught error lands (line coverage). Sorted
+	// by StartIP. The compiler fills it when it numbers lines Toast's way.
+	HandlerLines []LineEntry
+	// ContinueTargets lists the instructions a `continue` jumps to that carry
+	// a line Toast runs only when the body falls through: a collection loop's
+	// increment, on its `endfor` line. Toast's continue goes straight to the
+	// loop header, so line coverage does not record the target for that
+	// arrival. The compiler fills it when it numbers lines Toast's way.
+	ContinueTargets []int
 	// BuiltinPropertyConstants[i] reports whether Constants[i] is a string that
 	// names a built-in property (IsBuiltinPropertyName), so a property read
 	// with a static name need not classify it again. The compiler fills it;
@@ -218,13 +229,47 @@ func (s *BuiltinSlots) Set(name string, slot int) bool {
 type LineEntry struct {
 	StartIP int // First IP for this line
 	Line    int // Source line number
+	// Hot marks a line Toast gives the code a compound statement adds around
+	// its bodies (a loop's back jump and exit, the end of an if arm or try
+	// body, finally and endtry). Lookups use it; Fingerprint leaves it out, so
+	// a program keeps the fingerprint it had before these lines were added
+	// and a task suspended in it still restores.
+	Hot bool
 }
 
-// LineForIP returns the source line number for a given IP
+// LineForIP returns the source line number for a given IP.
 func (p *Program) LineForIP(ip int) int {
-	for i := len(p.LineInfo) - 1; i >= 0; i-- {
-		if p.LineInfo[i].StartIP <= ip {
-			return p.LineInfo[i].Line
+	lines := p.LineInfo
+	if len(lines) == 0 {
+		return 0
+	}
+	last := len(lines) - 1
+	if lines[last].StartIP <= ip {
+		return lines[last].Line
+	}
+	i := sort.Search(last, func(i int) bool { return lines[i].StartIP > ip })
+	if i == 0 {
+		return 0
+	}
+	return lines[i-1].Line
+}
+
+// IsContinueTarget reports whether ip is in ContinueTargets.
+func (p *Program) IsContinueTarget(ip int) bool {
+	for _, target := range p.ContinueTargets {
+		if target == ip {
+			return true
+		}
+	}
+	return false
+}
+
+// HandlerLine returns the `except` line of the arm whose first instruction is
+// at ip, or 0 when no arm starts there.
+func (p *Program) HandlerLine(ip int) int {
+	for _, entry := range p.HandlerLines {
+		if entry.StartIP == ip {
+			return entry.Line
 		}
 	}
 	return 0
@@ -246,7 +291,11 @@ func (p *Program) WithFirstLine(first int) *Program {
 	shifted.Origin.FirstLine = first
 	shifted.LineInfo = make([]LineEntry, len(p.LineInfo))
 	for i, entry := range p.LineInfo {
-		shifted.LineInfo[i] = LineEntry{StartIP: entry.StartIP, Line: entry.Line + first - 1}
+		shifted.LineInfo[i] = LineEntry{StartIP: entry.StartIP, Line: entry.Line + first - 1, Hot: entry.Hot}
+	}
+	shifted.HandlerLines = make([]LineEntry, len(p.HandlerLines))
+	for i, entry := range p.HandlerLines {
+		shifted.HandlerLines[i] = LineEntry{StartIP: entry.StartIP, Line: entry.Line + first - 1}
 	}
 	if p.ForkBodies != nil {
 		// Bodies cached on p carry p's line numbers.
@@ -432,7 +481,22 @@ func (p *Program) extractForkBody(bodyIP, bodyLen int) *Program {
 			lineInfo = append(lineInfo, LineEntry{
 				StartIP: entry.StartIP - bodyIP,
 				Line:    entry.Line,
+				Hot:     entry.Hot,
 			})
+		}
+	}
+
+	var continueTargets []int
+	for _, target := range p.ContinueTargets {
+		if target >= bodyIP && target < bodyEnd {
+			continueTargets = append(continueTargets, target-bodyIP)
+		}
+	}
+
+	var handlerLines []LineEntry
+	for _, entry := range p.HandlerLines {
+		if entry.StartIP >= bodyIP && entry.StartIP < bodyEnd {
+			handlerLines = append(handlerLines, LineEntry{StartIP: entry.StartIP - bodyIP, Line: entry.Line})
 		}
 	}
 
@@ -444,15 +508,17 @@ func (p *Program) extractForkBody(bodyIP, bodyLen int) *Program {
 		origin.Fork = p.Origin.Fork + local
 	}
 	return &Program{
-		Origin:        origin,
-		Code:          code,
-		Constants:     p.Constants, // Share constants
-		VarNames:      p.VarNames,  // Share variable names
-		LineInfo:      lineInfo,
-		NumLocals:     p.NumLocals, // Same local count (inherit all vars)
-		Source:        p.Source,
-		BuiltinSlots:  p.BuiltinSlots,
-		BuiltinLayout: p.BuiltinLayout,
+		Origin:          origin,
+		Code:            code,
+		Constants:       p.Constants, // Share constants
+		VarNames:        p.VarNames,  // Share variable names
+		LineInfo:        lineInfo,
+		HandlerLines:    handlerLines,
+		ContinueTargets: continueTargets,
+		NumLocals:       p.NumLocals, // Same local count (inherit all vars)
+		Source:          p.Source,
+		BuiltinSlots:    p.BuiltinSlots,
+		BuiltinLayout:   p.BuiltinLayout,
 		// Same constants, same classification and the same call-site slots.
 		BuiltinPropertyConstants: p.BuiltinPropertyConstants,
 		CallSites:                p.CallSites,

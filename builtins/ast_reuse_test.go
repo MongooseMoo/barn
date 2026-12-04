@@ -20,7 +20,10 @@ func TestASTFindRequiresExactCase(t *testing.T) {
 
 func TestParseASTKeepsColdAndWarmResults(t *testing.T) {
 	ctx := &Execution{Registry: NewRegistry()}
-	lines := []string{"if (0)", "  return 0;", "elseif (1)", "  return length({1});", "endif"}
+	lines := []string{
+		"if (0)", "  return 0;", "elseif (1)", "  return length({1});", "else",
+		"  if (1)", "    return 2;", "  endif", "endif",
+	}
 	values := make([]types.Value, len(lines))
 	for i, line := range lines {
 		values[i] = types.NewStr(line)
@@ -29,6 +32,15 @@ func TestParseASTKeepsColdAndWarmResults(t *testing.T) {
 	want := sourceAST(lines)
 	if want.IsError() {
 		t.Fatalf("parse source control: %s", want.ErrorMessage())
+	}
+	arms, _ := astFind(want.Val.Get(1), "arms")
+	otherwise, _ := astFind(want.Val.Get(1), "else")
+	nestedArms, _ := astFind(otherwise.Get(1), "arms")
+	if arms.Len() != 2 || nestedArms.Len() != 1 {
+		t.Fatalf("AST branch counts = %d sibling, %d nested", arms.Len(), nestedArms.Len())
+	}
+	if got := builtinUnparseAST(ctx, []types.Value{want.Val}); got.IsError() || !got.Val.Equal(args[0]) {
+		t.Fatalf("unparse_ast = %v, want %v", got, args[0])
 	}
 	for _, run := range []string{"cold", "warm"} {
 		got := builtinParseAST(ctx, args)

@@ -3,9 +3,13 @@ package format
 import (
 	"bufio"
 	"bytes"
+	"fmt"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/MongooseMoo/barn/types"
 )
 
 func TestNativeProducerRetainsContinuationMetadata(t *testing.T) {
@@ -103,6 +107,9 @@ func TestNativeFrameWritesBuiltinContinuation(t *testing.T) {
 	if err := w.w.Flush(); err != nil {
 		t.Fatal(err)
 	}
+	if got := out.String(); got != nativeBuiltinActivation {
+		t.Fatalf("encoded native frame changed:\n%s", got)
+	}
 	reread, _, err := database.readVMFrame(bufio.NewReader(bytes.NewReader(out.Bytes())))
 	if err != nil {
 		t.Fatalf("reread %q: %v", out.String(), err)
@@ -110,4 +117,61 @@ func TestNativeFrameWritesBuiltinContinuation(t *testing.T) {
 	if reread.BuiltinPC != frame.BuiltinPC || !reflect.DeepEqual(reread.Native, frame.Native) {
 		t.Fatalf("reread builtin PC/native=%d/%+v, want %d/%+v", reread.BuiltinPC, reread.Native, frame.BuiltinPC, frame.Native)
 	}
+}
+
+func nativeActivationWithLocals(count int, duplicate bool) string {
+	var env strings.Builder
+	fmt.Fprintf(&env, "%d variables\n", count)
+	for index := range count {
+		slot := index
+		if duplicate && index == count-1 {
+			slot = 0
+		}
+		fmt.Fprintf(&env, "local%d\n0\n%d\n", slot, index)
+	}
+	return strings.Replace(nativeBuiltinActivation, "0 variables\n", env.String(), 1)
+}
+
+func TestNativeFramePreservesFirstDuplicateLocalSlot(t *testing.T) {
+	const count = 64
+	input := nativeActivationWithLocals(count, true)
+	frame, _, err := (&Database{Version: 17}).readVMFrame(bufio.NewReader(strings.NewReader(input)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(frame.Locals) != count || !frame.Locals[0].Equal(types.NewInt(count-1)) || !frame.Locals[count-1].IsUnbound() {
+		t.Fatalf("duplicate local slots = %v", frame.Locals)
+	}
+	if !frame.Locals[count-2].Equal(types.NewInt(count - 2)) {
+		t.Fatalf("distinct local = %v", frame.Locals[count-2])
+	}
+}
+
+func BenchmarkCheckpointActivationRecords(b *testing.B) {
+	database := &Database{Version: 17}
+	b.Run("ReadManyLocals", func(b *testing.B) {
+		input := strings.NewReader(nativeActivationWithLocals(1024, false))
+		reader := bufio.NewReader(input)
+		b.ReportAllocs()
+		for b.Loop() {
+			input.Seek(0, io.SeekStart)
+			reader.Reset(input)
+			if _, _, err := database.readVMFrame(reader); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("WriteNativeFrame", func(b *testing.B) {
+		frame, activation, err := database.readVMFrame(bufio.NewReader(strings.NewReader(nativeBuiltinActivation)))
+		if err != nil {
+			b.Fatal(err)
+		}
+		writer := &Writer{w: bufio.NewWriter(io.Discard)}
+		b.ReportAllocs()
+		for b.Loop() {
+			if err := writer.writeVMFrame(frame, activation); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 }

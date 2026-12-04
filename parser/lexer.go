@@ -498,10 +498,12 @@ func (l *Lexer) readIdentifier() Token {
 	// Error names are keywords too: Toast matches the whole identifier against
 	// its keyword table in any letter case, so `e_type' is E_TYPE while
 	// `E_IN3ARG' and `E_TYPEx' are ordinary variables.
-	if upper := strings.ToUpper(tok.Value); isErrorName(upper) {
-		tok.Type = TOKEN_ERROR_LIT
-		tok.Value = upper
-		return tok
+	if strings.HasPrefix(tok.Value, "E_") || strings.HasPrefix(tok.Value, "e_") {
+		if upper := strings.ToUpper(tok.Value); isErrorName(upper) {
+			tok.Type = TOKEN_ERROR_LIT
+			tok.Value = upper
+			return tok
+		}
 	}
 	// Keywords match in any letter case, as in Toast's keyword table
 	// (`IF', `Return' and `ANY' are keywords, never variables).

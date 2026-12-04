@@ -21,6 +21,11 @@ type Parser struct {
 	lowerBuiltin func(string, ir.Position) bool
 	sourceLoops  []sourceLoop
 	indexDepth   int
+
+	// A speculative scan classifies brace starts before this source offset.
+	// The map holds only the starts that require the optional-scatter rule.
+	scannedBracesEnd int
+	optionalScatters map[int]struct{}
 	// operandGroup marks the next ParseExpression frame as a unary or binary
 	// operand, whose parenthesized group shares that frame's depth.
 	operandGroup bool
@@ -130,7 +135,7 @@ func (p *Parser) ParseExpression(prec int) (ir.Expr, error) {
 		// list literal. Toast's '{' scatter '}' '=' expr production (which needs
 		// a '?' item) is an operand at any precedence; any other scatter is a
 		// list lowered by '=', so it applies only where '=' may follow.
-		if scatter, optional := p.scatterAhead(); scatter && optional {
+		if p.optionalScatterAhead() {
 			left, err = p.parseScatterAssign(PREC_ASSIGNMENT)
 			if err != nil {
 				return nil, err
@@ -189,28 +194,10 @@ func (p *Parser) ParseExpression(prec int) (ir.Expr, error) {
 			// Check if followed by '(' - this is a verb call on #0
 			// $name(args) => #0:name(args)
 			if p.current.Type == TOKEN_LPAREN {
-				p.nextToken() // consume '('
-
-				// Parse arguments
-				args := []ir.Expr{}
-				for p.current.Type != TOKEN_RPAREN && p.current.Type != TOKEN_EOF {
-					arg, err := p.parseArgument()
-					if err != nil {
-						return nil, err
-					}
-					args = append(args, arg)
-
-					if p.current.Type == TOKEN_COMMA {
-						p.nextToken()
-					} else if p.current.Type != TOKEN_RPAREN {
-						return nil, fmt.Errorf("expected ',' or ')' in verb arguments, got %s", p.current.Type)
-					}
+				args, err := p.parseVerbCallArguments()
+				if err != nil {
+					return nil, err
 				}
-
-				if p.current.Type != TOKEN_RPAREN {
-					return nil, fmt.Errorf("expected ')' after verb arguments, got %s", p.current.Type)
-				}
-				p.nextToken() // consume ')'
 
 				left = &ir.VerbCallExpr{
 					Pos:  pos,
@@ -507,28 +494,10 @@ func (p *Parser) ParseExpression(prec int) (ir.Expr, error) {
 			if p.current.Type != TOKEN_LPAREN {
 				return nil, fmt.Errorf("expected '(' after verb name, got %s", p.current.Type)
 			}
-			p.nextToken()
-
-			// Parse arguments
-			args := []ir.Expr{}
-			for p.current.Type != TOKEN_RPAREN && p.current.Type != TOKEN_EOF {
-				arg, err := p.parseArgument()
-				if err != nil {
-					return nil, err
-				}
-				args = append(args, arg)
-
-				if p.current.Type == TOKEN_COMMA {
-					p.nextToken()
-				} else if p.current.Type != TOKEN_RPAREN {
-					return nil, fmt.Errorf("expected ',' or ')' in verb arguments, got %s", p.current.Type)
-				}
+			args, err := p.parseVerbCallArguments()
+			if err != nil {
+				return nil, err
 			}
-
-			if p.current.Type != TOKEN_RPAREN {
-				return nil, fmt.Errorf("expected ')' after verb arguments, got %s", p.current.Type)
-			}
-			p.nextToken()
 
 			left = &ir.VerbCallExpr{
 				Pos:      pos,
@@ -776,6 +745,31 @@ func (p *Parser) parseLiteralExpr() (*ir.LiteralExpr, error) {
 	default:
 		return nil, fmt.Errorf("unexpected token: %s", p.current.Type)
 	}
+}
+
+func (p *Parser) parseVerbCallArguments() ([]ir.Expr, error) {
+	p.nextToken() // consume '('
+	args := []ir.Expr{}
+	for p.current.Type != TOKEN_RPAREN && p.current.Type != TOKEN_EOF {
+		arg, err := p.parseArgument()
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, arg)
+		if p.current.Type == TOKEN_COMMA {
+			p.nextToken()
+			if p.current.Type == TOKEN_RPAREN {
+				return nil, fmt.Errorf("expected argument after ','")
+			}
+		} else if p.current.Type != TOKEN_RPAREN {
+			return nil, fmt.Errorf("expected ',' or ')' in verb arguments, got %s", p.current.Type)
+		}
+	}
+	if p.current.Type != TOKEN_RPAREN {
+		return nil, fmt.Errorf("expected ')' after verb arguments, got %s", p.current.Type)
+	}
+	p.nextToken() // consume ')'
+	return args, nil
 }
 
 // parseArgument parses expr or '@' expr (Toast parser.y ne_arglist).

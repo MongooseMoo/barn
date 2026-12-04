@@ -120,9 +120,17 @@ func (s *Runtime) StartEval(player types.ObjID, source []string, complete func(E
 // Eval uses the same resumable lifecycle as a connection, driving scheduled work
 // while a synchronous API caller waits for the terminal result.
 func (s *Runtime) Eval(player types.ObjID, source []string) EvalOutcome {
+	const indefinitePatience = 10 * time.Second
 	done := make(chan EvalOutcome, 1)
 	running := s.StartEval(player, source, func(out EvalOutcome) { done <- out }, nil)
 	var indefiniteSince time.Time
+	var timer *time.Timer
+	var killed <-chan struct{}
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	for {
 		select {
 		case out := <-done:
@@ -141,7 +149,7 @@ func (s *Runtime) Eval(player types.ObjID, source []string) EvalOutcome {
 			if indefiniteSince.IsZero() {
 				indefiniteSince = time.Now()
 			}
-			if time.Since(indefiniteSince) >= 10*time.Second {
+			if time.Since(indefiniteSince) >= indefinitePatience {
 				running.Kill()
 				s.taskManager.RemoveTask(running.ID)
 				return EvalOutcome{Result: types.Err(types.E_INVARG)}
@@ -152,6 +160,27 @@ func (s *Runtime) Eval(player types.ObjID, source []string) EvalOutcome {
 		if s.ProcessReadyTasks() != 0 {
 			continue
 		}
+
+		changed := s.ScheduleChanged()
+		wake := s.NextTaskWake()
+		if !indefiniteSince.IsZero() {
+			deadline := indefiniteSince.Add(indefinitePatience)
+			if wake.IsZero() || deadline.Before(wake) {
+				wake = deadline
+			}
+		}
+		var timerC <-chan time.Time
+		if !wake.IsZero() {
+			if timer == nil {
+				timer = time.NewTimer(time.Until(wake))
+			} else {
+				timer.Reset(time.Until(wake))
+			}
+			timerC = timer.C
+		}
+		if killed == nil {
+			killed = running.KillContext().Done()
+		}
 		select {
 		case out := <-done:
 			return out
@@ -159,7 +188,12 @@ func (s *Runtime) Eval(player types.ObjID, source []string) EvalOutcome {
 			running.Kill()
 			s.taskManager.RemoveTask(running.ID)
 			return EvalOutcome{Panic: s.ctx.Err()}
-		case <-time.After(time.Millisecond):
+		case <-changed:
+		case <-timerC:
+		case <-killed:
+		}
+		if timer != nil {
+			timer.Stop()
 		}
 	}
 }

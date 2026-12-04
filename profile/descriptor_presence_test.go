@@ -50,12 +50,14 @@ func TestSuiteFeaturesFollowRegistryAndListeners(t *testing.T) {
 		want     map[string]bool
 	}{
 		{"default build with a listener", config.DefaultCapabilities(), true, map[string]bool{
+			"fork": true, "forking": true,
 			"index_extensions": true, "anonymous": true, "tasks": true, "exec_support": true,
 			"server_options": true, "command_dispatch": true, "toastcore_fixture": true,
 		}},
 		// The parser and database reader are unchanged; every builtin-backed
 		// name drops.
 		{"no builtins and no listener", 0, false, map[string]bool{
+			"fork": true, "forking": true,
 			"index_extensions": true, "anonymous": false, "tasks": false, "exec_support": false,
 			"server_options": false, "command_dispatch": false, "toastcore_fixture": true,
 		}},
@@ -73,12 +75,6 @@ func TestSuiteFeaturesFollowRegistryAndListeners(t *testing.T) {
 			for name, want := range test.want {
 				if got := manifest.Features["feature."+name]; got != want {
 					t.Errorf("feature.%s = %#v, want %v", name, got, want)
-				}
-			}
-			// Held back until the rows they gate pass on Barn.
-			for _, name := range []string{"fork", "forking"} {
-				if got, present := manifest.Features["feature."+name]; present {
-					t.Errorf("feature.%s = %#v, want it undeclared", name, got)
 				}
 			}
 		})
