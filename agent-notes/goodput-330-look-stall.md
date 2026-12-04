@@ -138,7 +138,19 @@ Stop the intermittent Goodput series failures (TestMongooseRealWorkload, goodput
   slices; whole-task totals added to the header.
 
 ## Next step
-Blocked on disk space: once C: has room and WSL is healthy, finish 1p pairs
-to 20 with the FromCommand build, update the PR body, requeue. Then watch the PR's checks to merge, then watch goodput-series.yml on master for
+2026-12-04: lead freed C: (16 GB) and restarted WSL. My harness dir
+/root/gp-work had grown to 41 GB (one copied binary and work dir per run);
+cleared, and runlin.sh now deletes each run's copy. Gates on 3460a041 pass:
+gofmt -l ., go vet, staticcheck, golangci-lint, go test ./..., go test -race
+-count=1 ./engine ./task ./db/store (twice). 1p, all 20 gated pairs on the
+FromCommand build (load 0.2-5.6): master median 72 (mean 72.5), fix median
+72 (mean 71.6); wins fix 7 / master 8 / ties 5; per-pair difference -0.9/s,
+sd 3.2 (standard error 0.7): no regression beyond noise. Aborts fix
+0.65-0.92% vs master 0.64-1.09%. Loaded (4 concurrent harnesses, load 16-24),
+18 runs per build: failed #330 looks master 1, fix 0. Goodput first looked
+10% lower, but slot 4 (last started) always ran highest and always held
+master; with the layout swapped the fix led. Slot-balanced (12 per build):
+median master 281/s, fix 285/s; #330 looks per window master 3-6, fix 5-7.
+PR body updated with these numbers; requeued #1675. Watch the PR's checks to merge, then watch goodput-series.yml on master for
 #330 look failures. The look itself stays ~2x slower than Toast's VM
 (bench_differ forbids loop 1.95x); that VM gap is separate work.
