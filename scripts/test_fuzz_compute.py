@@ -95,6 +95,14 @@ Promise.resolve().then(() => require(input.module)[input.method]({github,context
                 self.assertNotIn("runner", result["output"])
         self.assertIn("error", self.execute("configure", env, ref="refs/heads/topic"))
 
+    def test_dedicated_accepts_each_supported_parallelism(self):
+        for value in ("1", "2", "4"):
+            with self.subTest(value=value):
+                result = self.execute("configure", {**CONFIG, "COMPUTE_MODE": "dedicated-once",
+                                                    "FUZZ_MAX_PARALLEL": value})
+                self.assertNotIn("error", result)
+                self.assertEqual(str(result["output"]["parallel"]), value)
+
     def test_campaign_selection_is_validated_before_routing(self):
         for selected in ("native-and-toast", "native-only"):
             result = self.execute("configure", {**CONFIG, "COMPUTE_MODE": "dedicated-once", "FUZZ_CAMPAIGN": selected})
