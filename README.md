@@ -73,6 +73,7 @@ Common `barn serve` flags:
 | `--wasm-dir <path>` | Load pure WIT builtin components from an operator directory; see [the authoring guide](docs/wasm-builtins.md) |
 | `-v`, `-q`, `-qq`, `--log-level` | Log debug records; only warnings; only errors; or name the level |
 | `--log-dir <dir>` | Where JSON logs go (default `logs/`, empty disables) |
+| `--log-file <file>` | Append text logs to this file instead of stderr. On POSIX, an unhandled SIGUSR1 reopens it after rotation. |
 
 `bin/barn help` lists every command and `bin/barn <command> --help` every flag.
 Every tool prints its version and git revision with `--version` or `-V`.

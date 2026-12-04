@@ -41,7 +41,13 @@ func TestUserSignalHookOutcomeAndContext(t *testing.T) {
 				rt := engine.NewRuntime(store)
 				t.Cleanup(rt.Stop)
 				s := &Server{store: store, runtime: rt, ctx: context.Background(), checkpointChan: make(chan struct{}, 1)}
+				reopens := 0
+				s.SetLogReopener(func() error {
+					reopens++
+					return nil
+				})
 				for range 2 {
+					before := reopens
 					if err := s.handleUserSignal(name); err != nil {
 						t.Fatalf("signal: %v", err)
 					}
@@ -54,6 +60,9 @@ func TestUserSignalHookOutcomeAndContext(t *testing.T) {
 					}
 					if want != 0 {
 						<-s.checkpointChan
+					}
+					if got := reopens > before; got != (tc.checkpoint && name == "SIGUSR1") {
+						t.Fatalf("reopened log = %v for %s", got, name)
 					}
 				}
 				if tc.code != "" {

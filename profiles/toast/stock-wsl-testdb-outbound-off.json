@@ -1,0 +1,20 @@
+{
+  "profile_id": "toast-stock-wsl-testdb-outbound-off",
+  "implementation": "toaststunt",
+  "implementation_ref": "03af4fa2b53b418999f03566b646ee42bc7ea647",
+  "binary_path": "/root/src/toaststunt/build-release/moo",
+  "build_system": "cmake",
+  "runtime_os": "linux",
+  "arch_bits": 64,
+  "database_fixture": "testdb",
+  "database_checksum": "1a3f23ebb549e02ccf5341668425118fcdc935b977096add87bc2a8ef29d408e",
+  "config_file": "/root/src/toaststunt/src/include/options.h",
+  "config_checksum": "e41bf84974987f9cf3ed38b669b0dbe26dccb24896cf61cba38b8a6bf99ebd60",
+  "features": {
+    "option.OUTBOUND_NETWORK": false,
+    "option.PROMOTE_NUMBERS": false,
+    "runtime.arch_bits": 64
+  },
+  "support_status": "supported",
+  "unsupported_reason": ""
+}

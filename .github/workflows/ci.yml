@@ -351,6 +351,20 @@ jobs:
             --admission-evidence-context="barn-coverage:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${GITHUB_SHA}" \
             --junitxml="${{ github.workspace }}/coverage-results.xml" -q
 
+      - name: Run outbound-disabled conformance
+        if: matrix.shard == 3
+        run: |
+          set -euo pipefail
+          bash scripts/run-packaged-conformance.sh "barn-outbound-off:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${GITHUB_SHA}" \
+            --server-command "${{ github.workspace }}/bin/barn serve --db {db} --listen tcp://127.0.0.1:{port} --config=${{ github.workspace }}/profiles/barn/outbound-off.conf --profile-id=barn-linux-testdb-outbound-off --profile-manifest={manifest} --log-dir=${{ github.workspace }}/outbound-off-logs" \
+            _tests/builtins/network_matrix.yaml \
+            _tests/builtins/open_network_connection_call_shapes.yaml \
+            _tests/builtins/open_network_connection_options.yaml \
+            --oracle-profile-manifest="${{ github.workspace }}/profiles/toast/stock-wsl-testdb-outbound-off.json" \
+            -k 'capability_admission or open_network_connection_disabled' \
+            --admission-evidence-output="${{ github.workspace }}/outbound-off-admission.json" \
+            --junitxml="${{ github.workspace }}/outbound-off-results.xml"
+
       - name: Upload shard results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -364,6 +378,8 @@ jobs:
             notifications-admission.json
             coverage-results.xml
             coverage-admission.json
+            outbound-off-results.xml
+            outbound-off-admission.json
             issue-423-*-results.xml
             issue-423-*-admission.json
             issue-1121-results.xml
@@ -371,6 +387,7 @@ jobs:
             issue-1121-load.txt
             conformance-logs/
             notifications-logs/
+            outbound-off-logs/
           if-no-files-found: warn
 
   conformance:

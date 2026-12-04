@@ -42,6 +42,8 @@ type Options struct {
 	Dir string
 	// Stderr receives the human-readable text sink. Defaults to os.Stderr.
 	Stderr io.Writer
+	// NamedFile replaces the stderr sink. Its lifetime remains with the caller.
+	NamedFile *NamedFile
 }
 
 // Setup installs the dual-sink logger as slog's default and routes the stdlib
@@ -60,9 +62,23 @@ func Setup(opts Options) (func(), error) {
 	}
 	handlerOpts := &slog.HandlerOptions{Level: &Level}
 	handlers := []slog.Handler{slog.NewTextHandler(stderr, handlerOpts)}
+	if opts.NamedFile != nil {
+		handlers[0] = slog.NewTextHandler(opts.NamedFile, handlerOpts)
+	}
 
 	closeFile := func() {}
 	if opts.Dir != "" {
+		if opts.NamedFile != nil {
+			latest, err := filepath.Abs(filepath.Join(opts.Dir, LatestName))
+			if err != nil {
+				return nil, err
+			}
+			current, currentErr := os.Stat(opts.NamedFile.path)
+			info, infoErr := os.Stat(latest)
+			if latest == opts.NamedFile.path || (currentErr == nil && infoErr == nil && os.SameFile(current, info)) {
+				return nil, fmt.Errorf("named log file must differ from %s", latest)
+			}
+		}
 		file, err := openRunFile(opts.Dir)
 		if err != nil {
 			return nil, err

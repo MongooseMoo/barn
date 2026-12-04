@@ -34,11 +34,12 @@ func main() {
 
 // barnCommand holds what the flags of one invocation set.
 type barnCommand struct {
-	cfg    app.Config
-	logs   *cli.LogFlags
-	gomem  int
-	gogc   int
-	listen []string
+	cfg     app.Config
+	logs    *cli.LogFlags
+	logFile string
+	gomem   int
+	gogc    int
+	listen  []string
 }
 
 func newRootCommand() *cobra.Command {
@@ -53,6 +54,7 @@ func newRootCommand() *cobra.Command {
 	flags.StringVar(&b.cfg.DatabasePath, "db", b.cfg.DatabasePath, "Database `file`")
 	b.logs = cli.AddLogFlags(flags, b.cfg.LogLevel)
 	flags.StringVar(&b.cfg.LogDir, "log-dir", b.cfg.LogDir, "JSON log file `dir`ectory (empty disables the file sink)")
+	flags.StringVar(&b.logFile, "log-file", "", "Append text logs to `file` instead of stderr (USR1 reopens on POSIX)")
 	flags.IntVar(&b.gomem, "gomemlimit-mib", 0, "Go soft memory limit in `MiB` (0 leaves it unset)")
 	flags.IntVar(&b.gogc, "gogc", -1, "Go GC target `percent`age (-1 keeps $GOGC or Barn's default)")
 
@@ -300,7 +302,22 @@ func (b *barnCommand) run(set func(*cobra.Command, []string) error) func(*cobra.
 }
 
 func (b *barnCommand) execute(out, errOut io.Writer) error {
-	closeLogs, err := logging.Setup(logging.Options{LevelStr: b.cfg.LogLevel, Dir: b.cfg.LogDir})
+	logOptions := logging.Options{LevelStr: b.cfg.LogLevel, Dir: b.cfg.LogDir}
+	cfg := b.cfg
+	if b.logFile != "" {
+		named, err := logging.OpenNamedFile(b.logFile)
+		if err != nil {
+			return fmt.Errorf("logging setup failed: %w", err)
+		}
+		defer func() {
+			if err := named.Close(); err != nil {
+				slog.Warn("close named log file", slog.Any("err", err))
+			}
+		}()
+		logOptions.NamedFile = named
+		cfg.ReopenLog = named.Reopen
+	}
+	closeLogs, err := logging.Setup(logOptions)
 	if err != nil {
 		return fmt.Errorf("logging setup failed: %w", err)
 	}
@@ -321,7 +338,7 @@ func (b *barnCommand) execute(out, errOut io.Writer) error {
 
 	ctx, stop := interruptContext()
 	defer stop()
-	err = app.Run(ctx, b.cfg, out, errOut)
+	err = app.Run(ctx, cfg, out, errOut)
 	if errors.Is(err, server.ErrPanicShutdown) {
 		slog.Error("server panic shutdown", slog.Any("err", err))
 		closeLogs()

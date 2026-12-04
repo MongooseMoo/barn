@@ -183,6 +183,7 @@ type Config struct {
 	ConfigPath, ProfileID, ProfileManifest, ProfileRegistry                    string
 	ListProfiles                                                               bool
 	LogLevel, LogDir, DebugAddr, OperatorAddr                                  string
+	ReopenLog                                                                  func() error
 	TraceEnabled                                                               bool
 	TraceFilter                                                                string
 	VerbCode, ListVerbs, ObjectInfo, Eval, DumpObjectRaw, VerbLookup, Ancestry string
@@ -362,6 +363,7 @@ func Run(ctx context.Context, cfg Config, out, errOut io.Writer) error {
 		state.Failed()
 		return fmt.Errorf("create server: %w", err)
 	}
+	srv.SetLogReopener(cfg.ReopenLog)
 	// Managed clients use a TCP connection as their startup signal. Publish
 	// complete profile evidence before reserving a connectable game socket.
 	if cfg.ProfileManifest != "" {
