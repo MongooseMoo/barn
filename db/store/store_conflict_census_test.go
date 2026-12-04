@@ -739,6 +739,24 @@ func TestCensusTracksReadClocksOnlyWhenAsked(t *testing.T) {
 	}
 }
 
+func TestConflictReadTimingCoverage(t *testing.T) {
+	s, a, _ := conflictFixture(t)
+	untracked := s.BeginSnapshot(0)
+	defer untracked.Release()
+	s.SetConflictCensusTracking(true)
+	tracked := s.BeginSnapshot(0)
+	defer tracked.Release()
+	commitValue(t, s, a, "p", types.NewInt(1))
+	readValue(t, untracked, a, "p")
+	readValue(t, tracked, a, "p")
+	loseCommit(t, untracked, a, "q")
+	loseCommit(t, tracked, a, "q")
+	row := censusRow(t, s.ConflictCensus(), ConflictProperty, a, "p")
+	if row.Lost != 2 || row.ReadTimingKnown != 1 || row.StaleAtRead != 1 {
+		t.Fatalf("row = %+v, want two losses and one classified as stale at read", row)
+	}
+}
+
 // The label follows the task onto the transactions that replace its first one.
 func TestConflictLabelIsCarriedToRenewedTransactions(t *testing.T) {
 	s, counter, other := hotReadFixture(t)

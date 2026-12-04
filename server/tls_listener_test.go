@@ -193,6 +193,21 @@ func TestRuntimeTLSListenerReadsKeyPairAtEachHandshake(t *testing.T) {
 	if got := served(); string(got) != string(first.Certificate.Certificate[0]) {
 		t.Fatal("first connection was not served the installed certificate")
 	}
+	if err := os.Remove(keyPath); err != nil {
+		t.Fatalf("remove key: %v", err)
+	}
+	if conn, err := dial(); err == nil {
+		_ = conn.Close()
+		t.Fatal("handshake succeeded after removing a previously loaded key")
+	}
+	unmatched := selfSignedCertificate(t)
+	if err := os.WriteFile(keyPath, unmatched.PrivateKeyPEM, 0o600); err != nil {
+		t.Fatalf("install unmatched key: %v", err)
+	}
+	if conn, err := dial(); err == nil {
+		_ = conn.Close()
+		t.Fatal("handshake succeeded with a key that does not match the certificate")
+	}
 	second := install()
 	if got := served(); string(got) != string(second.Certificate.Certificate[0]) {
 		t.Fatal("connection after replacing the files was not served the new certificate")
@@ -309,7 +324,44 @@ func TestTLSListenerLoginAndEval(t *testing.T) {
 	}
 }
 
-func writeSelfSignedCertificate(t *testing.T) (string, string) {
+func BenchmarkTLSListenerKeyPair(b *testing.B) {
+	certPath, keyPath := writeSelfSignedCertificate(b)
+	b.Run("load_and_parse", func(b *testing.B) {
+		for b.Loop() {
+			if _, err := tls.LoadX509KeyPair(certPath, keyPath); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("read_and_hash_with_cached_parse", func(b *testing.B) {
+		pair := listenerKeyPair{certPath: certPath, keyPath: keyPath}
+		initial, err := pair.read()
+		if err != nil {
+			b.Fatal(err)
+		}
+		for b.Loop() {
+			cert, err := pair.read()
+			if err != nil {
+				b.Fatal(err)
+			}
+			if cert != initial {
+				b.Fatal("unchanged PEM was parsed again")
+			}
+		}
+	})
+	b.Run("read_only", func(b *testing.B) {
+		for b.Loop() {
+			if _, err := os.ReadFile(certPath); err != nil {
+				b.Fatal(err)
+			}
+			if _, err := os.ReadFile(keyPath); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
+
+func writeSelfSignedCertificate(t testing.TB) (string, string) {
 	t.Helper()
 	cert := selfSignedCertificate(t)
 	dir := t.TempDir()
@@ -331,7 +383,7 @@ type testCertificate struct {
 	PrivateKeyPEM  []byte
 }
 
-func selfSignedCertificate(t *testing.T) testCertificate {
+func selfSignedCertificate(t testing.TB) testCertificate {
 	t.Helper()
 	return certificateFor(t, []string{"localhost"}, []net.IP{net.ParseIP("127.0.0.1")})
 }
@@ -343,7 +395,7 @@ func certificateForNames(t *testing.T, names ...string) testCertificate {
 	return certificateFor(t, names, nil)
 }
 
-func certificateFor(t *testing.T, names []string, ips []net.IP) testCertificate {
+func certificateFor(t testing.TB, names []string, ips []net.IP) testCertificate {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {

@@ -32,7 +32,9 @@ func TestNativeCatalogPreservesHistoricalContract(t *testing.T) {
 	// rewrite crosses the boundary, after authority and connection checks.
 	// verb_cache_stats and log_cache_stats became ImplementationOwned so they
 	// preserve wizard checks before crossing the irreversible-effect boundary.
-	const expected = "16e41c710c9d2fcc0ecefd72a317740679547aab006ee637c086a149ea45765e"
+	// call_function gained LineSync so dynamically called stack readers see
+	// the same source lines as direct builtin calls.
+	const expected = "1321ccf0b86798a44359d3b34d6d8ee612113220989e73f2de562bd6693b2958"
 	type contract struct {
 		Name       string
 		Signature  *Signature

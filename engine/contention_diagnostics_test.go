@@ -112,6 +112,26 @@ return before;
 	}
 }
 
+func TestConflictReportReadTimingCoverage(t *testing.T) {
+	census := dbstore.ConflictCensus{
+		LostTxns: 3,
+		Keys: []dbstore.ConflictCount{
+			{Kind: dbstore.ConflictProperty, ObjID: 1, Name: "mixed", Lost: 2, ReadTimingKnown: 1, StaleAtRead: 1},
+			{Kind: dbstore.ConflictProperty, ObjID: 1, Name: "unknown", Lost: 1},
+		},
+	}
+	lines := FormatConflictCensus(census, 0, 10, true)
+	if !strings.Contains(lines[1], "stale_at_read=100.0% (1/2 classified)") {
+		t.Fatalf("mixed-loss row: %s", lines[1])
+	}
+	for _, line := range lines {
+		if strings.Contains(line, "#1.unknown") && strings.Contains(line, "stale_at_read=n/a") {
+			return
+		}
+	}
+	t.Fatalf("no unknown-loss row in %v", lines)
+}
+
 // fillTimeline records slices of attempts on a fresh timeline, slice i
 // starting i ms after the first.
 func fillTimeline(slices, attempts int) *taskTimeline {

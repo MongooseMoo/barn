@@ -169,20 +169,62 @@ func LoadDatabaseReadOnly(path string) (*Database, error) {
 }
 
 func loadDatabase(path string, recoverPublication bool) (*Database, error) {
-	release, err := lockCheckpointPath(path)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	if recoverPublication {
+	database, err := readSharedCheckpoint(path)
+	if recoverPublication && errors.Is(err, ErrCheckpointRecoveryPending) {
+		release, lockErr := lockCheckpointWriter(path)
+		if lockErr != nil {
+			return nil, lockErr
+		}
+		defer release()
 		if err := recoverCheckpointPair(path, checkpointIO{rename: renameCheckpointFile, syncDirectory: syncParentDirectory}); err != nil {
 			return nil, err
 		}
-	} else if _, err := os.Lstat(path + checkpointJournalSuffix); !errors.Is(err, os.ErrNotExist) {
-		if err == nil {
-			err = ErrCheckpointRecoveryPending
+		database, err = readCheckpointDatabase(path, false)
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, msg := range database.startupRepairLogs {
+		slog.Warn(msg, slog.String("src", "startup_repair"))
+	}
+	return database, nil
+}
+
+func readSharedCheckpoint(path string) (*Database, error) {
+	releasePath, err := lockCheckpointPath(path)
+	if err != nil {
+		return nil, err
+	}
+	defer releasePath()
+	releaseFile, err := openCheckpointFileLock(path, false)
+	if err != nil {
+		return nil, err
+	}
+	if releaseFile == nil {
+		database, readErr := readCheckpointDatabase(path, true)
+		// A writer may create the persistent lock during the first read.
+		// If so, discard that result and reload under the shared lock.
+		releaseFile, err = openCheckpointFileLock(path, false)
+		if err != nil {
+			return nil, err
 		}
-		return nil, fmt.Errorf("%s: %w", path+checkpointJournalSuffix, err)
+		if releaseFile == nil {
+			return database, readErr
+		}
+	}
+	defer releaseFile()
+	return readCheckpointDatabase(path, true)
+}
+
+func readCheckpointDatabase(path string, readOnly bool) (*Database, error) {
+	if readOnly {
+		_, err := os.Lstat(path + checkpointJournalSuffix)
+		if err == nil {
+			return nil, fmt.Errorf("%s: %w", path+checkpointJournalSuffix, ErrCheckpointRecoveryPending)
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("%s: %w", path+checkpointJournalSuffix, err)
+		}
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -190,7 +232,7 @@ func loadDatabase(path string, recoverPublication bool) (*Database, error) {
 	}
 	defer f.Close()
 
-	reader := bufio.NewReader(f)
+	reader := bufio.NewReaderSize(f, checkpointBufferSize)
 	identities, err := readWaifIdentitySidecar(path)
 	if err != nil {
 		return nil, err
@@ -199,11 +241,8 @@ func loadDatabase(path string, recoverPublication bool) (*Database, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(identities) > 0 && len(identities) != database.loadedWaifCount {
+	if identities != nil && len(identities) != database.loadedWaifCount {
 		return nil, fmt.Errorf("WAIF identity sidecar has %d entries, database has %d WAIF definitions", len(identities), database.loadedWaifCount)
-	}
-	for _, msg := range database.startupRepairLogs {
-		slog.Warn(msg, slog.String("src", "startup_repair"))
 	}
 	return database, nil
 }

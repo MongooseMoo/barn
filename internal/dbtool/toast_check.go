@@ -46,7 +46,7 @@ func ToastCheck(out, errOut io.Writer, store *dbstore.Store, builtinsPath string
 	for _, d := range vm.Descriptors() {
 		barn[strings.ToLower(d.Name)] = struct{}{}
 	}
-	objects := store.All()
+	objects := store.AllWithAnonymous()
 	sort.Slice(objects, func(i, j int) bool { return objects[i].ID < objects[j].ID })
 	txn := store.DirectTxn()
 	var verbs, barnOnly, neither, unparsable, unchecked int

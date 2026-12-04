@@ -99,9 +99,9 @@ type txnMeta struct {
 	grantSeq           uint64 // Store.exclusiveGrantSeq of exclusiveGrant while gateExempt
 	gateWait           func(time.Duration, bool)
 	commitContext      context.Context
-	// taskReads holds the version of each task row read (0 for a missing row).
-	// Unlike the object reads, renewal carries taskReads forward.
-	taskReads     map[int64]uint64
+	// taskReads holds the first observed row and its validation version
+	// (zero for a missing row). Renewals that carry reads copy this map.
+	taskReads     map[int64]TaskRow
 	externalEpoch uint64
 	holdClock     uint64
 	verbMemoHits  []verbResolveKey

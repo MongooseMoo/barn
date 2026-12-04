@@ -1,6 +1,7 @@
 package task
 
 import (
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -21,12 +22,16 @@ func openThreadCPUClock() (threadCPUClock, error) {
 	return threadCPUClock(thread), err
 }
 
+// read is called at every 1,024-tick checkpoint, so it must not allocate.
+// LazyProc.Call is //go:uintptrescapes and would move the four Filetimes to
+// the heap on each call; syscall.SyscallN keeps them alive on the stack, as
+// x/sys's generated wrappers do.
 func (c threadCPUClock) read() (time.Duration, error) {
 	var created, exited, kernel, user windows.Filetime
-	ok, _, err := getThreadTimes.Call(uintptr(c), uintptr(unsafe.Pointer(&created)),
+	ok, _, errno := syscall.SyscallN(getThreadTimes.Addr(), uintptr(c), uintptr(unsafe.Pointer(&created)),
 		uintptr(unsafe.Pointer(&exited)), uintptr(unsafe.Pointer(&kernel)), uintptr(unsafe.Pointer(&user)))
 	if ok == 0 {
-		return 0, err
+		return 0, errno
 	}
 	interval := uint64(user.HighDateTime)<<32 | uint64(user.LowDateTime)
 	return time.Duration(interval) * (100 * time.Nanosecond), nil

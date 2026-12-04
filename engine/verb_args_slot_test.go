@@ -84,13 +84,26 @@ func TestVerbArgsSurviveSuspendBeforePassing(t *testing.T) {
 // A call whose callee never names `args` builds no argument list for it.
 func TestVerbCallWithoutArgsVariableBuildsNoArgsList(t *testing.T) {
 	s := argsSlotRuntime(t)
-	loop := func(verb string) float64 {
-		code := `k = #1.ok; for i in [1..200] k:` + verb + `(i, i); endfor return 1;`
-		s.EvalCommandOutput(2, code)
-		return testing.AllocsPerRun(5, func() { s.EvalCommandOutput(2, code) })
+	loop := func(verb, args string) float64 {
+		code := `k = #1.ok; for i in [1..200] k:` + verb + `(` + args + `); endfor return 1;`
+		run := func() {
+			if got := s.EvalCommandOutput(2, code); got != "{1, 1}" {
+				t.Fatalf("call loop returned %s", got)
+			}
+		}
+		run()
+		return testing.AllocsPerRun(5, run)
 	}
-	none, some := loop("none"), loop("some")
+	// Compared with a bare call, a fixed pair needs one owned argument
+	// allocation per call. An extra list allocation would add 200 more.
+	bare, pair := loop("none", ""), loop("none", "i, i")
+	if pair > bare+250 {
+		t.Fatalf("200 unused pair calls allocated %.0f, bare calls %.0f; want at most 250 extra", pair, bare)
+	}
+	// Three arguments still require a distinct list object when used.
+	none, some := loop("none", "i, i, i"), loop("some", "i, i, i")
+	t.Logf("allocations over 200 calls: bare %.0f, unused pair %.0f, unused triple %.0f, used triple %.0f", bare, pair, none, some)
 	if none+150 > some {
-		t.Fatalf("200 calls without an args variable allocated %.0f, with one %.0f; want at least 150 fewer", none, some)
+		t.Fatalf("200 three-argument calls without an args variable allocated %.0f, with one %.0f; want at least 150 fewer", none, some)
 	}
 }

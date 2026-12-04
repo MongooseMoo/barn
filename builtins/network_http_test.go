@@ -10,6 +10,11 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func parseHTTPChunkedBody(data []byte, start int) (string, int, string) {
+	parser := httpChunkedParser{pos: start}
+	return parser.parse(data)
+}
+
 func newReadHTTPTestExecution(t *testing.T, owner, programmer types.ObjID, wizard bool, taskID, lastInputTaskID int64) *Execution {
 	t.Helper()
 	store := dbstore.NewStore()

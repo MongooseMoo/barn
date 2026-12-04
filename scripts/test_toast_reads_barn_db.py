@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import re
 import subprocess
@@ -5,6 +7,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import fuzz_report
 from fuzz_differential import MAX_LINE, results
@@ -34,6 +38,29 @@ TOAST TASKS 0 interrupted tasks
 
 
 class WalkTest(unittest.TestCase):
+    def test_database_command_reports_planted_difference_as_counts_only(self):
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp)
+            source = output / "fixture.db"
+            source.write_text("synthetic fixture", encoding="utf-8")
+            args = SimpleNamespace(path=source, out=output, toast=Path("toast"))
+            finding = {"kind": "walk", "records": [
+                {"kind": "P", "barn": "synthetic Barn property", "toast": "synthetic Toast property"},
+            ]}
+            stdout = io.StringIO()
+            with patch.object(toast_reads_barn_db, "go_formats", return_value=[]), \
+                 patch.object(toast_reads_barn_db, "run_case", return_value={"findings": [finding]}), \
+                 contextlib.redirect_stdout(stdout):
+                status = toast_reads_barn_db.database_main(args, Path("barn"), [])
+
+            self.assertEqual(status, 1)
+            summary = json.loads((output / "results.json").read_text(encoding="utf-8"))["summary"]
+            self.assertEqual(summary["outcome"], "divergence")
+            self.assertEqual(summary["differing records"], {"P": 1})
+            self.assertIn('"P": 1', stdout.getvalue())
+            self.assertNotIn("synthetic Barn property", stdout.getvalue())
+            self.assertNotIn("synthetic Toast property", stdout.getvalue())
+
     def test_every_input_fits_one_emergency_line(self):
         lines = walk_inputs(99999)
         self.assertEqual(len(lines), 2 + 3 * 100000)

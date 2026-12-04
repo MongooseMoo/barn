@@ -27,15 +27,37 @@ const (
 // then the numbered fork body.
 // A saved task's frame runs the result instead of stored bytecode.
 func (c *Compiler) Rebuild(source []string, origin bytecode.Origin) (*bytecode.Program, error) {
+	return c.rebuild(source, origin, loweringOptions{})
+}
+
+// RebuildLegacyLoopResults recompiles the same source with the prior loop
+// layout. The caller must compare the result to the saved program before use.
+func (c *Compiler) RebuildLegacyLoopResults(source []string, origin bytecode.Origin) (*bytecode.Program, error) {
+	return c.rebuild(source, origin, loweringOptions{legacyLoopResults: true})
+}
+
+func (c *Compiler) rebuild(source []string, origin bytecode.Origin, opts loweringOptions) (*bytecode.Program, error) {
 	var program *bytecode.Program
 	if origin.Native {
-		compiled, _, _, _, err := c.compileNativeVector(source, origin.LanguageVersion, origin.NativeVector, false)
+		compiled, _, _, _, err := c.compileNativeVector(source, origin.LanguageVersion, origin.NativeVector, opts)
 		if err != nil {
 			return nil, err
 		}
 		program = compiled
 	} else {
-		compiled, diagnostics := c.CompileMOO(source)
+		var compiled *bytecode.Program
+		var diagnostics []Diagnostic
+		if opts.legacyLoopResults {
+			text := strings.Join(source, "\n")
+			parsed, parseDiagnostics := c.parseMOO(text)
+			diagnostics = parseDiagnostics
+			if len(diagnostics) == 0 {
+				// This alternate layout cannot share the regular source-key cache.
+				compiled, diagnostics = c.compileParsedMOO(source, text, parsed, opts)
+			}
+		} else {
+			compiled, diagnostics = c.CompileMOO(source)
+		}
 		if len(diagnostics) != 0 {
 			return nil, fmt.Errorf("source does not compile: %w", diagnostics[0])
 		}
@@ -56,7 +78,7 @@ func (c *Compiler) Rebuild(source []string, origin bytecode.Origin) (*bytecode.P
 // importing set, an import layout (the returned lowerer's importLayout)
 // observes the lowering to map Toast continuation state; it never changes the
 // code emitted. It also returns the whole source's layout.
-func (c *Compiler) compileNativeVector(source []string, languageVersion, vector int, importing bool) (*bytecode.Program, *NativeProgramLayout, *NativeVectorLayout, *lowerer, error) {
+func (c *Compiler) compileNativeVector(source []string, languageVersion, vector int, opts loweringOptions) (*bytecode.Program, *NativeProgramLayout, *NativeVectorLayout, *lowerer, error) {
 	text := strings.Join(source, "\n")
 	program, err := parser.NewParser(text).ParseProgram()
 	if err != nil {
@@ -77,11 +99,11 @@ func (c *Compiler) compileNativeVector(source []string, languageVersion, vector 
 		return nil, nil, nil, nil, fmt.Errorf("native root vector %d does not exist", vector)
 	}
 	elseIfArms := parser.ElseIfArms(text, program)
-	lower, compiled, err := lowerProgram(c.builtinIDs, numberStatements(program, elseIfArms), &ir.Program{Statements: selected.Body}, importing)
+	lower, compiled, err := lowerProgram(c.builtinIDs, numberStatements(program, elseIfArms), &ir.Program{Statements: selected.Body}, opts)
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("compile native continuation: %w", err)
 	}
-	if importing {
+	if opts.importing {
 		lower.importLayout.flush(lower)
 		if lower.importLayout.err != nil {
 			return nil, nil, nil, nil, lower.importLayout.err
@@ -105,7 +127,7 @@ func (c *Compiler) ConvertNativeFrame(saved task.VMFrameSnapshot, vector int, to
 	if saved.BuiltinPC != 0 || saved.Native.Builtin != nil {
 		return saved, 0, fmt.Errorf("native builtin continuation requires conversion")
 	}
-	compiled, _, selected, lower, err := c.compileNativeVector(saved.Program.Source, saved.Native.LanguageVersion, vector, true)
+	compiled, _, selected, lower, err := c.compileNativeVector(saved.Program.Source, saved.Native.LanguageVersion, vector, loweringOptions{importing: true})
 	if err != nil {
 		return saved, 0, err
 	}

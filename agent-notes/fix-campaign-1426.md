@@ -22,6 +22,10 @@ Keep validation before recursive compiler consumers. Nesting diagnostics still t
 
 On Windows amd64 with one Go CPU, four single 256-statement cold compile samples took 1.24–1.29 ms before and 0.52–0.55 ms after. Allocations went from 4585 to 4577 and bytes from 245552 to approximately 223232 per operation. Raw samples are in `G:/barn-sol-campaign/evidence/issue-1426/`. Open #1560 changes the IR representation of elseif branches and its walking logic, #1587 changes lowering options, and #1359 changes coverage plumbing. None duplicates this optimization. Any later integration with #1560 must carry its new branch fields into the typed walk.
 
+## Merge with master (2026-12-03)
+
+Merging master conflicted only in `compiler/lower.go`: master (#1587 and the temporary-reuse change) replaced `lowerOnce` with `lowerProgram[T bool | loweringOptions]` and `lowerWithOptions`. The merge keeps master's code and the PR's `compileValidatedProgram` call and "lowers validated IR" comment. Master's new legacy-loop rebuild path goes through `parseMOO` (validated parse) and `compileParsedMOO`, so it is validated before lowering. Master added no IR node types since the branch point (only `MaxScatterBindings`, checked in `validateNodeShape`); #1560 is still unmerged. gofmt, go vet, go build, and `go test ./ir ./compiler ./vm ./parser` passed locally.
+
 ## Next step
 
 Publish the checked change and follow its hosted unit, parser, and checkpoint checks.

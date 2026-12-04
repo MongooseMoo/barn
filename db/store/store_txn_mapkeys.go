@@ -299,7 +299,7 @@ func (tx *StoreTxn) boundaryMapKeys() map[propertyReadKey]*mapKeyState {
 		if w, staged := tx.propertyWrites[propertyWriteKey(rkey)]; staged {
 			for i, r := range c.reads {
 				if st.wrote(r.key) {
-					c.reads[i].value, c.reads[i].present = w.value.MapGet(r.key)
+					c.reads[i].value, c.reads[i].present = w.prop.value.MapGet(r.key)
 				}
 			}
 		}
@@ -417,7 +417,7 @@ func (tx *StoreTxn) rebaseMapKeyWritesLocked() types.ErrorCode {
 		}
 		next := prop.value
 		for _, k := range st.written {
-			if v, present := w.value.MapGet(k); present {
+			if v, present := w.prop.value.MapGet(k); present {
 				next = next.MapSet(k, v)
 			}
 		}
@@ -426,7 +426,7 @@ func (tx *StoreTxn) rebaseMapKeyWritesLocked() types.ErrorCode {
 			tx.noteConflict(&errCode, types.E_INVARG, ReadConflict{Kind: ConflictMapKey, ObjID: rkey.objID, Name: rkey.name, Read: st.version, Live: prop.version})
 			return errCode
 		}
-		w.value, w.prop.value = next, next
+		w.prop.value = next
 	}
 	return types.E_NONE
 }

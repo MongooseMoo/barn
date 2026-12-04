@@ -328,11 +328,12 @@ func (c *realCommandCompletion) wait(ctx context.Context) (bool, string) {
 		// Where the time went, while the task is still there to ask.
 		timeline := c.timeline()
 		c.task.Kill()
+		detail := fmt.Sprintf("task=%d state=%s reading=%d ready=%v lease=%d saved=%v stack=%s readier=%s blocked-by=%s readiness=%s admission=%s", c.task.ID, state, reading, ready, lease, saved, frames, readierStatus, blockers, readiness, admissionStatus)
 		select {
 		case <-c.task.Done:
-			return false, "timeout:" + ctx.Err().Error() + timeline
+			return false, "timeout:" + ctx.Err().Error() + "\n    " + detail + timeline
 		default:
-			return false, fmt.Sprintf("unsettled:%v task=%d state=%s reading=%d ready=%v lease=%d saved=%v stack=%s readier=%s blocked-by=%s readiness=%s admission=%s%s", ctx.Err(), c.task.ID, state, reading, ready, lease, saved, frames, readierStatus, blockers, readiness, admissionStatus, timeline)
+			return false, "unsettled:" + ctx.Err().Error() + " " + detail + timeline
 		}
 	}
 	select {

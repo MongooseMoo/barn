@@ -2,7 +2,6 @@ package engine
 
 import (
 	"sort"
-	"sync"
 	"time"
 
 	"github.com/MongooseMoo/barn/engine/internal/finalization"
@@ -225,20 +224,6 @@ func (s *Runtime) deferredWorkPendingLocked() bool {
 // the worker must not wait out.
 const maintenanceBarrierPatience = 20 * time.Millisecond
 
-// tryLockFor tries mu until it has it or patience has run out.
-func tryLockFor(mu *sync.Mutex, patience time.Duration) bool {
-	if mu.TryLock() {
-		return true
-	}
-	for deadline := time.Now().Add(patience); time.Now().Before(deadline); {
-		time.Sleep(50 * time.Microsecond)
-		if mu.TryLock() {
-			return true
-		}
-	}
-	return false
-}
-
 // flushDeferredGCBarrier is flushDeferredGC for a caller that says how long it
 // may keep trying for the sweep barrier. A task boundary may not wait at all:
 // it can still hold an admission reservation. The maintenance worker holds
@@ -262,7 +247,7 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 	// A task may still borrow an outer admission reservation here. Never wait
 	// behind a maintenance owner while retaining that reservation; the separate
 	// worker will retry a skipped opportunistic sweep.
-	if !tryLockFor(&s.lifecycle.SweepMu, patience) {
+	if !s.lifecycle.SweepMu.TryLockFor(patience) {
 		return
 	}
 	defer s.lifecycle.SweepMu.Unlock()
@@ -276,7 +261,7 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 			return
 		}
 	}
-	if !tryLockFor(&s.lifecycle.VMStartMu, patience) {
+	if !s.lifecycle.VMStartMu.TryLockFor(patience) {
 		return
 	}
 	defer s.lifecycle.VMStartMu.Unlock()

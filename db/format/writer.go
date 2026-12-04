@@ -50,10 +50,14 @@ type Writer struct {
 	activeConnections []ActiveConnection
 }
 
+// checkpointBufferSize batches file I/O and accommodates ordinary long
+// property values and verb source without splitting records.
+const checkpointBufferSize = 256 * 1024
+
 // NewWriter creates a writer for database serialization
 func NewWriter(w io.Writer, snapshot store.Snapshot) *Writer {
 	return &Writer{
-		w:          bufio.NewWriter(w),
+		w:          bufio.NewWriterSize(w, checkpointBufferSize),
 		snapshot:   snapshot,
 		nextWaifID: 0,
 	}
@@ -151,6 +155,19 @@ func (w *Writer) writeIntLine(prefix string, n int64, suffix string) error {
 	buf = strconv.AppendInt(buf, n, 10)
 	buf = append(buf, suffix...)
 	buf = append(buf, '\n')
+	_, err := w.w.Write(buf)
+	return err
+}
+
+// writeIntFields writes space-delimited decimal fields followed by end.
+// A header can end in a space when a typed value continues the same line.
+func (w *Writer) writeIntFields(end byte, first int64, rest ...int64) error {
+	buf := strconv.AppendInt(w.numBuf[:0], first, 10)
+	for _, n := range rest {
+		buf = append(buf, ' ')
+		buf = strconv.AppendInt(buf, n, 10)
+	}
+	buf = append(buf, end)
 	_, err := w.w.Write(buf)
 	return err
 }

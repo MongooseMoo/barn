@@ -489,8 +489,16 @@ func (m *Manager) Call(ctx context.Context, principal int64, target string, args
 	}
 	m.mu.Lock()
 	// A reset in flight finishes sooner than a new guest instantiates.
-	for len(g.pool) == 0 && g.resetting > 0 {
-		g.ready.Wait()
+	if len(g.pool) == 0 && g.resetting > 0 {
+		stop := context.AfterFunc(ctx, func() {
+			m.mu.Lock()
+			g.ready.Broadcast()
+			m.mu.Unlock()
+		})
+		for len(g.pool) == 0 && g.resetting > 0 && ctx.Err() == nil {
+			g.ready.Wait()
+		}
+		stop()
 	}
 	// The context may have ended during the wait; a guest called with it
 	// would run to completion, so leave the clean guest pooled.
@@ -551,7 +559,11 @@ func resetGuest(inst *component.Instance) (ok bool) {
 			ok = false
 		}
 	}()
-	return inst.Reset(context.Background()) == nil
+	// Reset is background pool maintenance. Wazy observes the context at
+	// entry, and its synchronous restore may finish after the deadline.
+	ctx, cancel := context.WithTimeout(context.Background(), CallTimeout)
+	defer cancel()
+	return inst.Reset(ctx) == nil && ctx.Err() == nil
 }
 
 // release ends a call's hold on g: a clean guest goes back to the pool while

@@ -79,13 +79,16 @@ func findPreposition(words []string) (preposition.Spec, int, int, string) {
 	return preposition.None, -1, -1, ""
 }
 
-func tokenizeCommandWords(input string) []string {
+// tokenizeCommandWords returns the decoded words and the exclusive byte end
+// of the first emitted word in the original input.
+func tokenizeCommandWords(input string) ([]string, int) {
 	var shortCommand [9]string
 	words := shortCommand[:0]
 	var current strings.Builder
 	start := 0
 	transformed := false
 	inQuotes := false
+	firstWordEnd := 0
 	i := 0
 	for i < len(input) {
 		ch := input[i]
@@ -118,6 +121,9 @@ func tokenizeCommandWords(input string) []string {
 			} else if start < i {
 				words = append(words, input[start:i])
 			}
+			if firstWordEnd == 0 && len(words) > 0 {
+				firstWordEnd = i
+			}
 			i++
 			start = i
 			continue
@@ -134,19 +140,26 @@ func tokenizeCommandWords(input string) []string {
 	} else if start < i {
 		words = append(words, input[start:i])
 	}
-	return append(make([]string, 0, len(words)), words...)
+	if firstWordEnd == 0 && len(words) > 0 {
+		firstWordEnd = i
+	}
+	return append(make([]string, 0, len(words)), words...), firstWordEnd
 }
 
 func CommandWordList(input string) []string {
-	input = strings.TrimLeftFunc(input, unicode.IsSpace)
+	words, _ := commandLineWords(strings.TrimLeftFunc(input, unicode.IsSpace))
+	return words
+}
+
+func commandLineWords(input string) ([]string, int) {
 	if input == "" {
-		return nil
+		return nil, 0
 	}
 	switch input[0] {
 	case '"', ':', ';':
 		words := []string{input[:1]}
-		words = append(words, tokenizeCommandWords(input[1:])...)
-		return words
+		rest, _ := tokenizeCommandWords(input[1:])
+		return append(words, rest...), 1
 	default:
 		return tokenizeCommandWords(input)
 	}
@@ -154,17 +167,15 @@ func CommandWordList(input string) []string {
 
 // ParseCommand parses player input into a structured command
 func ParseCommand(input string) *ParsedCommand {
-	originalWords := CommandWordList(input)
+	input = strings.TrimLeftFunc(input, unicode.IsSpace)
+	originalWords, verbEnd := commandLineWords(input)
 	cmd := NewParsedCommand()
 	cmd.Words = originalWords
 
 	if len(originalWords) == 0 {
 		return cmd
 	}
-	input = strings.TrimLeftFunc(input, unicode.IsSpace)
-
 	cmd.Verb = originalWords[0]
-	verbEnd := 1
 	switch input[0] {
 	case '"':
 		cmd.Verb = "say"
@@ -172,11 +183,6 @@ func ParseCommand(input string) *ParsedCommand {
 		cmd.Verb = "emote"
 	case ';':
 		cmd.Verb = "eval"
-	default:
-		verbEnd = len(cmd.Verb)
-		for verbEnd < len(input) && !unicode.IsSpace(rune(input[verbEnd])) {
-			verbEnd++
-		}
 	}
 
 	if len(originalWords) == 1 {

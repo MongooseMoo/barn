@@ -316,9 +316,8 @@ func (tx *StoreTxn) propagateDefinedProperty(objID types.ObjID, name string, pro
 				delete(tx.staged.propertyDeletes, key)
 			}
 			lazySet(&tx.propertyWrites, key, &propertyWrite{
-				name:  name,
-				value: override.value,
-				prop:  override,
+				name: name,
+				prop: override,
 			})
 			queue = append(queue, childID)
 		}
@@ -346,9 +345,8 @@ func (tx *StoreTxn) propagateDefinedProperty(objID types.ObjID, name string, pro
 				delete(tx.staged.propertyDeletes, key)
 			}
 			lazySet(&tx.propertyWrites, key, &propertyWrite{
-				name:  name,
-				value: override.value,
-				prop:  override,
+				name: name,
+				prop: override,
 			})
 		}
 	}
@@ -466,7 +464,7 @@ func (tx *StoreTxn) renameInheritedProperty(objID types.ObjID, from, to string) 
 		delete(tx.propertyWrites, oldKey)
 		lazySet(&st.propertyDeletes, oldKey, actualName)
 		delete(st.propertyDeletes, newKey)
-		lazySet(&tx.propertyWrites, newKey, &propertyWrite{name: to, value: slot.value, prop: slot})
+		lazySet(&tx.propertyWrites, newKey, &propertyWrite{name: to, prop: slot})
 	}
 	queue := []types.ObjID{objID}
 	visited := make(map[types.ObjID]bool)

@@ -3,6 +3,8 @@ package compiler
 import (
 	"fmt"
 	"math"
+	"slices"
+	"sort"
 
 	"github.com/MongooseMoo/barn/ir"
 )
@@ -174,48 +176,105 @@ func (s *nativeVector) reduceOp(kind nativeReduceKind, slot int) {
 	s.reduceOps = append(s.reduceOps, nativeReduceOp{at: s.rawSize, kind: kind, slot: slot, try: s.tryDepth > 0})
 }
 
-// clearedAt returns the variables Toast holds unbound at the call that ends
-// at raw position pc. Toast splits a vector into blocks at every label and
-// fork operand and, scanning each block backward, compiles the last push of a
-// slot before a store of it, or before an ending op, as OP_PUSH_CLEAR; ops in
-// a try body set no bits and a verb call keeps the implicit variables
-// (code_gen.cc stmt_to_code). A store binds the slot again, so a slot is
-// unbound at pc when, walking the call's block forward to pc, its last access
-// was a cleared push. A label inside the block before pc is a jump target
-// that skips the block's start; when walking from it gives another answer,
-// unknown is true. Earlier blocks leave no slot unbound: a cleared push is
-// followed in its own block by a store of the slot or an ending op.
-func (s *nativeVector) clearedAt(pc int) (cleared []string, unknown bool) {
-	last := pc - 1
-	lo, hi := 0, s.rawSize
+// annotateContinuationClears computes Toast's cleared-variable metadata with
+// one backward and one forward pass over the relevant operations in each
+// block. Refs, reduce ops and continuation PCs are in emission order.
+func (s *nativeVector) annotateContinuationClears() {
+	if len(s.continuations) == 0 {
+		return
+	}
+	var smallBoundaries [16]int
+	boundaries := smallBoundaries[:1]
+	if capacity := s.counts[nativeLabelRef] + s.counts[nativeForkRef] + 2; capacity > cap(boundaries) {
+		boundaries = make([]int, 1, capacity)
+	}
 	for _, r := range s.refs {
-		if r.kind != nativeLabelRef && r.kind != nativeForkRef {
-			continue
-		}
-		if r.at <= last {
-			lo = max(lo, r.at)
-		} else {
-			hi = min(hi, r.at)
+		if r.kind == nativeLabelRef || r.kind == nativeForkRef {
+			boundaries = append(boundaries, r.at)
 		}
 	}
+	boundaries = append(boundaries, s.rawSize)
+	var smallLabels [16]int
+	labels := append(smallLabels[:0], s.labels...)
+	slices.Sort(labels)
+
 	vr := ^uint32(0)
 	for _, name := range nativeVRNames {
 		if slot, ok := s.global.names.slots[name]; ok && slot < 32 {
 			vr &^= 1 << slot
 		}
 	}
-	clears := make(map[int]bool)
-	var bits uint32
-	for i := len(s.reduceOps) - 1; i >= 0; i-- {
-		op := s.reduceOps[i]
-		if op.at < lo || op.at >= hi {
-			continue
+	var smallClears [32]bool
+	blockClears := smallClears[:0]
+	for i := 0; i < len(s.continuations); {
+		// A continuation at a boundary belongs to the preceding block: its
+		// call ended there. Reduce operations at the boundary belong to the
+		// next block.
+		block := sort.SearchInts(boundaries, s.continuations[i].PC)
+		lo, hi := boundaries[block-1], boundaries[block]
+		start := sort.Search(len(s.reduceOps), func(j int) bool { return s.reduceOps[j].at >= lo })
+		end := sort.Search(len(s.reduceOps), func(j int) bool { return s.reduceOps[j].at >= hi })
+		ops := s.reduceOps[start:end]
+		if len(ops) > cap(blockClears) {
+			blockClears = make([]bool, len(ops))
+		} else {
+			blockClears = blockClears[:len(ops)]
+			clear(blockClears)
 		}
+		markNativeBlockClears(ops, blockClears, vr)
+
+		var unbound uint32
+		var latestClear [32]int
+		lastLabel := lo
+		nextLabel := sort.Search(len(labels), func(j int) bool { return labels[j] > lo })
+		nextOp := 0
+		for ; i < len(s.continuations) && s.continuations[i].PC <= hi; i++ {
+			site := &s.continuations[i]
+			for nextLabel < len(labels) && labels[nextLabel] < site.PC {
+				lastLabel = labels[nextLabel]
+				nextLabel++
+			}
+			for nextOp < len(ops) && ops[nextOp].at < site.PC {
+				op := ops[nextOp]
+				if blockClears[nextOp] {
+					unbound |= 1 << op.slot
+					latestClear[op.slot] = op.at
+				} else if op.kind == nativeReducePut {
+					unbound &^= 1 << op.slot
+				}
+				nextOp++
+			}
+
+			// A jump to an interior label can only skip a currently cleared
+			// slot if its final clear occurred before that label. The latest
+			// eligible label tests every earlier label at once.
+			for slot := range latestClear {
+				if unbound&(1<<slot) == 0 {
+					continue
+				}
+				if latestClear[slot] < lastLabel {
+					site.Cleared = nil
+					site.ClearUnknown = true
+					break
+				}
+				site.Cleared = append(site.Cleared, s.global.names.names[slot])
+			}
+		}
+	}
+}
+
+// Toast's backward reference reduction (code_gen.cc stmt_to_code) clears
+// the last push before a store or ending op. Try-body ops set no bits and
+// verb calls preserve the implicit variables.
+func markNativeBlockClears(ops []nativeReduceOp, clears []bool, vr uint32) {
+	var bits uint32
+	for i := len(ops) - 1; i >= 0; i-- {
+		op := ops[i]
 		switch {
 		case op.kind == nativeReducePush:
 			if bits&(1<<op.slot) != 0 {
 				bits &^= 1 << op.slot
-				clears[op.at] = true
+				clears[i] = true
 			}
 		case op.try:
 		case op.kind == nativeReducePut:
@@ -226,32 +285,6 @@ func (s *nativeVector) clearedAt(pc int) (cleared []string, unknown bool) {
 			bits &= vr
 		}
 	}
-	walk := func(from int) uint32 {
-		var unbound uint32
-		for _, op := range s.reduceOps {
-			if op.at < from || op.at >= pc {
-				continue
-			}
-			if clears[op.at] {
-				unbound |= 1 << op.slot
-			} else if op.kind == nativeReducePut {
-				unbound &^= 1 << op.slot
-			}
-		}
-		return unbound
-	}
-	unbound := walk(lo)
-	for _, label := range s.labels {
-		if label > lo && label < pc && walk(label) != unbound {
-			return nil, true
-		}
-	}
-	for slot := range 32 {
-		if unbound&(1<<slot) != 0 {
-			cleared = append(cleared, s.global.names.names[slot])
-		}
-	}
-	return cleared, false
 }
 func (s *nativeVector) literal(key string) {
 	index, exists := s.global.literals[key]
@@ -316,8 +349,8 @@ func (s *nativeVector) finish(vector int) NativeVectorLayout {
 		}
 		return expand(s.labels[label], false)
 	}
+	s.annotateContinuationClears()
 	for _, site := range s.continuations {
-		site.Cleared, site.ClearUnknown = s.clearedAt(site.PC)
 		site.Vector = vector
 		site.PC = expand(site.PC, true)
 		for i := range site.Stack {

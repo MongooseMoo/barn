@@ -2,6 +2,7 @@ package dbtool
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,22 @@ import (
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/types"
 )
+
+func TestToastCheckIncludesAnonymousObjects(t *testing.T) {
+	store := toastCheckStore(t)
+	id := dbstore.LoadedAnonymousIdentity(7)
+	object := dbstore.NewObjectBuilder(id)
+	object.AppendVerb(dbstore.NewVerb([]string{"demo"}, 0, dbstore.VerbExecute, dbstore.VerbArgs{}, []string{`return ord("a");`}))
+	if err := store.AddAnonymous(object.Build()); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	err := ToastCheck(&out, &errOut, store, toastBuiltins(t))
+	want := fmt.Sprintf("#%d:demo: line 1: calls ord, which Barn registers and Toast does not", id)
+	if err == nil || !strings.Contains(out.String(), want) {
+		t.Fatalf("ToastCheck = %v, output %q, want %q", err, out.String(), want)
+	}
+}
 
 // toastCheckStore is inspectionStore plus a property named ord on #1 and one
 // verb on #1 per code given, named a, b, c, ... in order.
