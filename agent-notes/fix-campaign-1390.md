@@ -18,6 +18,8 @@ The baseline pause showed an empty reachable set and the still-referenced anonym
 
 Merging current master conflicted only in `.github/workflows/elle.yml`: master (81ce9067) added a server Elle precheck line beside the store line this branch widened. The merge keeps both lines. `db/store/store_cow.go` auto-merged; gofmt, go vet, go build, `go test ./db/store ./server`, the tagged Elle store prechecks and `go test -race ./db/store` passed on the merge.
 
+The pushed merge commit produced no pull_request workflow runs (no Actions check suite on the head commit, while other PRs' runs started); a further commit was pushed to raise a new synchronize event.
+
 ## Next step
 
 Push the merge, queue auto-merge on PR 1638, and fix any red check.
