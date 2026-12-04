@@ -2,6 +2,7 @@ package server
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -960,6 +961,43 @@ func handledConnection(t *testing.T, handled chan *Connection) *Connection {
 	case <-time.After(5 * time.Second):
 		t.Fatal("outbound connection never reached the connection handler")
 		return nil
+	}
+}
+
+func TestCloseConnectionsCancelsPendingOutboundDial(t *testing.T) {
+	// A raw loopback peer accepts TCP and then leaves the client's TLS
+	// handshake waiting for a response until the manager cancels it.
+	peer := startOutboundPeer(t, nil)
+	cm := NewConnectionManager(7777)
+	request := builtins.OutboundConnection{
+		Host: "127.0.0.1", Port: int64(peer.addr.Port), TLS: true, Timeout: 30 * time.Second,
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := cm.OpenNetworkConnection(request)
+		done <- err
+	}()
+	remote := peer.accept(t)
+	if err := remote.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var hello [1]byte
+	if _, err := remote.Read(hello[:]); err != nil {
+		t.Fatalf("TLS handshake did not start: %v", err)
+	}
+	cm.CloseConnections("Maintenance")
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("pending outbound error = %v, want context cancellation", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("outbound dial remained pending after connection shutdown")
+	}
+
+	request.IPv6 = true
+	if _, err := cm.OpenNetworkConnection(request); err == nil || err.Error() != "server shutting down" {
+		t.Fatalf("late outbound error = %v, want server shutdown error before address lookup", err)
 	}
 }
 

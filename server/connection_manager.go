@@ -212,12 +212,17 @@ func (cm *ConnectionManager) closeConnections(message string) {
 
 	cm.mu.Lock()
 	cm.closing = true
+	pendingDials := cm.pendingDials
+	cm.pendingDials = nil
 	setupConns := make([]net.Conn, 0, len(cm.setupConns))
 	for conn := range cm.setupConns {
 		setupConns = append(setupConns, conn)
 	}
 	cm.mu.Unlock()
 
+	for dial := range pendingDials {
+		dial.cancel()
+	}
 	for _, conn := range setupConns {
 		_ = conn.Close()
 	}
@@ -827,9 +832,14 @@ func (cm *ConnectionManager) OpenNetworkConnection(request builtins.OutboundConn
 	if request.IPv6 {
 		family, network = "ip6", "tcp6"
 	}
-	dialCtx, cancel := context.WithTimeout(context.Background(), request.Timeout)
-	dial := &pendingDial{deadline: time.Now().Add(request.Timeout), cancel: cancel}
 	cm.mu.Lock()
+	if cm.closing {
+		cm.mu.Unlock()
+		return types.ObjNothing, fmt.Errorf("server shutting down")
+	}
+	dialCtx, cancel := context.WithTimeout(context.Background(), request.Timeout)
+	deadline, _ := dialCtx.Deadline()
+	dial := &pendingDial{deadline: deadline, cancel: cancel}
 	cm.pendingDials[dial] = struct{}{}
 	cm.mu.Unlock()
 	socket, err := dialOutbound(dialCtx, family, network, request, cm.outboundTLSRoots)
