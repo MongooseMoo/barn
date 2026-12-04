@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -34,6 +35,7 @@ type Spec struct {
 	Interface          string
 	IPv6               bool
 	Path               string
+	OriginPatterns     []string
 	PrintMessages      bool
 	TLSCertificatePath string
 	TLSKeyPath         string
@@ -91,6 +93,17 @@ func (spec Spec) Validate() error {
 	if spec.Path != "" && !isWebSocket {
 		return fmt.Errorf("listener path is only valid for ws/wss")
 	}
+	if len(spec.OriginPatterns) != 0 && !isWebSocket {
+		return fmt.Errorf("listener origin is only valid for ws/wss")
+	}
+	for _, pattern := range spec.OriginPatterns {
+		if pattern == "" || pattern == "*" || strings.TrimSpace(pattern) != pattern {
+			return fmt.Errorf("invalid listener origin pattern %q", pattern)
+		}
+		if _, err := path.Match(pattern, ""); err != nil {
+			return fmt.Errorf("invalid listener origin pattern %q: %w", pattern, err)
+		}
+	}
 	if isWebSocket && spec.Path != "" && !strings.HasPrefix(spec.Path, "/") {
 		return fmt.Errorf("websocket listener path must start with /")
 	}
@@ -147,6 +160,7 @@ func ParseSpec(raw string) (Spec, error) {
 	query := parsed.Query()
 	spec.TLSCertificatePath = query.Get("cert")
 	spec.TLSKeyPath = query.Get("key")
+	spec.OriginPatterns = query["origin"]
 	if spec.Path == "" && (protocol == ProtocolWebSocket || protocol == ProtocolSecureWebSocket) {
 		spec.Path = "/"
 	}

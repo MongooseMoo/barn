@@ -166,7 +166,7 @@ func TestRunInspectionRefusesPendingCheckpointPublication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, flag := range []string{"eval", "dump"} {
+	for _, flag := range []string{"eval", "dump", "memory"} {
 		t.Run(flag, func(t *testing.T) {
 			directory := t.TempDir()
 			path := filepath.Join(directory, "x.db")
@@ -180,10 +180,13 @@ func TestRunInspectionRefusesPendingCheckpointPublication(t *testing.T) {
 			cfg := DefaultConfig()
 			cfg.DatabasePath = path
 			cfg.DebugAddr = "off"
-			if flag == "eval" {
+			switch flag {
+			case "eval":
 				cfg.Eval = "1 + 2"
-			} else {
+			case "dump":
 				cfg.DumpPath = filepath.Join(directory, "copy.db")
+			case "memory":
+				cfg.MemoryReport = true
 			}
 			err := Run(context.Background(), cfg, &bytes.Buffer{}, &bytes.Buffer{})
 			if !errors.Is(err, dbformat.ErrCheckpointRecoveryPending) {

@@ -1,10 +1,27 @@
 package vm
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/MongooseMoo/barn/types"
 )
+
+func TestFrameFinalizationPreservesDistinctRootOrderAcrossAliases(t *testing.T) {
+	first := types.NewWaif(1, 1)
+	second := types.NewWaif(1, 1)
+	aliased := types.NewMap([][2]types.Value{{types.NewInt(0), types.NewList([]types.Value{first})}})
+	distinct := types.NewMap([][2]types.Value{{types.NewInt(0), types.NewList([]types.Value{second})}})
+	machine := &VM{}
+	machine.collectPendingFinalizationsFromFrame(&StackFrame{
+		Locals: []types.Value{aliased}, Args: []types.Value{aliased, distinct},
+	})
+	want := []types.Value{first, second}
+	if !slices.Equal(machine.PendingFinalizations, want) || !slices.Equal(machine.PendingWaifs, want) {
+		t.Fatalf("finalization roots %v and pending WAIFs %v, want %v",
+			machine.PendingFinalizations, machine.PendingWaifs, want)
+	}
+}
 
 func TestFinalizationScratchCollection(t *testing.T) {
 	first := types.NewWaif(1, 1)

@@ -108,3 +108,29 @@ func TestLoadQueuedForkNumbersLinesFromHeaderFirstLine(t *testing.T) {
 		t.Fatalf("restored fork result=%+v, want E_TYPE on line 8", restored.Result)
 	}
 }
+
+func TestQueuedForkResaveRetainsHeaderBeforeComputedExceptCodes(t *testing.T) {
+	s := NewRuntime(dbstore.NewStore())
+	defer s.Stop()
+	for _, firstLine := range []int{1, 17} {
+		saved := &dbformat.QueuedTask{
+			ID: int64(8900 + firstLine), This: 0, Player: 0, Programmer: 0, VerbLoc: 0,
+			Verb: "restored", Debug: true, FirstLine: firstLine,
+			Code: []string{"try", "except (E_PERM, @{})", "endtry", "return 42;"},
+		}
+		if err := s.loadQueuedTask(saved); err != nil {
+			t.Fatal(err)
+		}
+		restored := s.taskManager.GetTask(saved.ID)
+		if restored == nil || restored.Program == nil {
+			t.Fatal("queued fork was not restored")
+		}
+		if got := restored.Program.LineForIP(0); got <= firstLine {
+			t.Fatalf("first instruction = line %d, want an except line after header line %d", got, firstLine)
+		}
+		if snapshot := restored.PersistenceSnapshot(); snapshot.Fork == nil || snapshot.Fork.FirstLine != firstLine {
+			t.Fatalf("re-saved fork = %+v, want header line %d unchanged", snapshot.Fork, firstLine)
+		}
+		s.taskManager.RemoveTask(saved.ID)
+	}
+}

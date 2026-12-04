@@ -111,25 +111,6 @@ func checkpointTwice(database *Database) (first, second persistedState, err erro
 	return first, second, err
 }
 
-// captureDatabase builds the state a checkpoint of database writes, through
-// the checkpoint's own task-root snapshot. It consumes database: suspended
-// task values are rewritten in place, so capture each Database once.
-func captureDatabase(database *Database) (persistedState, error) {
-	s, err := database.NewStoreFromDatabase()
-	if err != nil {
-		return persistedState{}, fmt.Errorf("construct store: %w", err)
-	}
-	queued := make([]task.Snapshot, len(database.QueuedTasks))
-	for i, saved := range database.QueuedTasks {
-		queued[i] = saved.persistenceSnapshot()
-	}
-	suspended := make([]task.Snapshot, len(database.SuspendedTasks))
-	for i, saved := range database.SuspendedTasks {
-		suspended[i] = saved.Snapshot
-	}
-	return persistedState{snapshot: snapshotWithTaskRoots(s, queued, suspended), queued: queued, suspended: suspended}, nil
-}
-
 // writeAndParse writes state as a database and parses the written bytes.
 func writeAndParse(state persistedState, connections []ActiveConnection) (*Database, error) {
 	var dump bytes.Buffer

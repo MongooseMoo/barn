@@ -2,9 +2,11 @@ package store
 
 import (
 	"container/heap"
+	"maps"
 	"slices"
 	"strings"
 
+	"github.com/MongooseMoo/barn/internal/isolationprobe"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -86,13 +88,10 @@ func (tx *StoreTxn) WaifProperties(value types.Value) (map[string]types.Value, t
 	if ec != types.E_NONE {
 		return nil, ec
 	}
-	properties := image.base.Properties()
 	if image.staged != nil {
-		for name, value := range image.staged {
-			properties[name] = value
-		}
+		return maps.Clone(image.staged), types.E_NONE
 	}
-	return properties, types.E_NONE
+	return image.base.Properties(), types.E_NONE
 }
 
 func (tx *StoreTxn) SetWaifProperty(value types.Value, name string, next types.Value) types.ErrorCode {
@@ -352,7 +351,9 @@ func (s *Store) publishWaifLocked(image *waifTxnImage, ts uint64) {
 	}
 	entry.weak = image.value.WeakWaif()
 	s.advertiseWaifHistoryLocked()
-	if due, retained := image.value.PruneWaifImages(s.waifs.domain, s.historyFloor()); !retained {
+	floor := s.historyFloor()
+	isolationprobe.Pause("waif/floor-sampled")
+	if due, retained := image.value.PruneWaifImages(s.waifs.domain, floor); !retained {
 		delete(s.waifs.history, identity)
 		heap.Remove(&s.waifs.queue, entry.index)
 	} else if due != entry.due {
@@ -437,7 +438,7 @@ func (tx *StoreTxn) VisitPrivatePropertyValues(visit func(types.Value)) {
 		return
 	}
 	for _, write := range tx.propertyWrites {
-		visit(write.value)
+		visit(write.prop.value)
 	}
 	if tx.staged != nil {
 		for _, define := range tx.staged.propertyDefines {

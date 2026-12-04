@@ -171,6 +171,7 @@ func (s *Runtime) CallVerbInContext(objID types.ObjID, verbName string, args []t
 	frame.IsVerbCall = true
 	frame.VerbDebug = verb.Perms.Has(dbstore.VerbDebug)
 	frame.StoredVerbNames = verb.Names
+	frame.CodeInstall = verb.Install
 	frame.SavedThisObj = savedThisObj
 	frame.SavedThisValue = savedThisValue
 	frame.SavedVerb = savedVerb
@@ -247,12 +248,13 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 	}
 	s.beginFinalizationProducer()
 	defer s.finishFinalizationProducer()
-	var leasedTask *Task
+	var standaloneLease bool
 	var inheritedLease bool
 	var ownedCtx *task.Context
 	// A sweep runs as a registered task with a row, which its commit ends.
 	var ownRow dbstore.TaskRow
 	var hasOwnRow bool
+	var sweepTask *Task
 	// Recover from panics in compile/execute to avoid crashing the server
 	defer func() {
 		if r := recover(); r != nil {
@@ -264,6 +266,10 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 				slog.String("panic", fmt.Sprint(r)),
 				slog.String("go_stack", string(debug.Stack())))
 			result = types.Err(types.E_NONE)
+			if sweepTask != nil && sweepTask.GetState() != task.TaskCompleted {
+				sweepTask.Result = result
+				sweepTask.SetState(task.TaskKilled)
+			}
 		}
 		if ownedCtx != nil {
 			switch ownership {
@@ -273,11 +279,17 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 				s.releaseSweepContext(ownedCtx)
 			}
 		}
+		if sweepTask != nil {
+			// Terminal status and physical handoff settle the row before Done.
+			s.scheduler.ReleaseExecution(sweepTask)
+			s.taskManager.NotifyScheduleChange()
+			sweepTask.CloseDoneIfSettled()
+		}
 		if inheritedLease {
 			s.releaseTaskExecution(ownerTaskID)
 		}
-		if leasedTask != nil {
-			s.releaseTaskExecution(leasedTask.ID)
+		if standaloneLease {
+			s.releaseTaskExecution(ownerTaskID)
 			scope.Finish()
 			s.flushDeferredGC()
 		}
@@ -296,13 +308,12 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 	}}
 	switch ownership {
 	case vmOwnershipNone:
-		if !s.acquireTaskExecution(t) {
+		ownerTaskID, standaloneLease = s.startTaskExecution(t, true)
+		if !standaloneLease {
 			return types.Err(types.E_INTRPT)
 		}
 		scope.Start()
-		leasedTask = t
 		ownership = vmOwnershipExecution
-		ownerTaskID = t.ID
 	case vmOwnershipExecution:
 		s.acquireInheritedTaskExecution(ownerTaskID)
 		inheritedLease = true
@@ -404,18 +415,18 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 		t.Caller = types.ObjNothing
 		t.VerbName = verbName
 		t.VerbLoc = defObjID
+		t.Done = make(chan struct{})
 		t.SetState(task.TaskRunning)
 		t.StartExecution()
+		sweepTask = t
 		s.taskManager.RegisterTask(t)
 		ownRow, hasOwnRow = s.readOwnRow(t, ctx.StoreTxn)
-		defer func() {
-			s.scheduler.ReleaseExecution(t)
-			s.taskManager.NotifyScheduleChange()
-		}()
 	}
 	hookIdentity := metrics.Identity{TaskID: ownerTaskID, This: int64(objID), Verb: verbName}
 	if ownership == vmOwnershipSweep {
 		hookIdentity.TaskID = t.ID
+	} else if ownerTaskID < 0 && ownerTaskID != ambiguousExecutionOwnerID {
+		hookIdentity.TaskID = 0
 	}
 	ctx.StoreTxn.SetCommitWaitObserver(sharedCommitWaitObserver(scope, hookIdentity, nil))
 
@@ -461,6 +472,7 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 	frame := bcVM.PrepareVerbFrame(prog, objID, player, types.ObjNothing, verbName, defObjID, args)
 	frame.ThisValue = frameThisValue
 	frame.VerbDebug = verb.Perms.Has(dbstore.VerbDebug)
+	frame.CodeInstall, frame.CoverageNames = verb.Install, verb.Names
 	vm.SetLocalByName(frame, prog, "this", thisVal)
 	vm.SetLocalByName(frame, prog, "player", types.NewObj(player))
 	vm.SetLocalByName(frame, prog, "caller", types.NewObj(types.ObjNothing))
@@ -505,7 +517,6 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 		} else {
 			t.SetState(task.TaskCompleted)
 		}
-		t.CloseDone()
 	}
 	vm.ReleaseVM(bcVM)
 

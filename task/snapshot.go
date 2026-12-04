@@ -350,7 +350,10 @@ func (t *State) PersistenceSnapshotLocked() Snapshot {
 		firstLine := 0
 		if t.Program != nil {
 			variableNames = append(variableNames, t.Program.VarNames...)
-			firstLine = t.Program.LineForIP(0)
+			firstLine = t.ForkInfo.FirstLine
+			if firstLine <= 0 {
+				firstLine = t.Program.LineForIP(0)
+			}
 			if firstLine <= 0 && len(t.Program.LineInfo) == 0 {
 				// An empty fork body compiles to a program with no
 				// statements and so no line entries. Its first line is

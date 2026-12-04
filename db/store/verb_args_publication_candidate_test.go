@@ -31,8 +31,8 @@ func TestVerbArgsCandidateSharesOnlyDetachedNodes(t *testing.T) {
 	if fresh.verbList[1] != old.verbList[1] {
 		t.Fatal("already detached nonselected node was copied again")
 	}
-	if fresh.verbList[2] == old.verbList[2] {
-		t.Fatal("newly borrowed nonselected node was shared")
+	if fresh.verbList[2] != old.verbList[2] || !old.verbList[2].backingOwned {
+		t.Fatal("AddVerb did not publish detached backing reusable by later images")
 	}
 	if fresh.verbIdx != old.verbIdx {
 		t.Fatal("argument-only update rebuilt the unchanged alias index")
@@ -40,6 +40,7 @@ func TestVerbArgsCandidateSharesOnlyDetachedNodes(t *testing.T) {
 	requirePublicationView(t, old.verbList[0].View(), before)
 	late := ownPublicationView(fresh.verbList[2].View())
 	borrowedNames[0], borrowedCode[0] = "external-late", "return 999;"
+	requirePublicationView(t, old.verbList[2].View(), late)
 	requirePublicationView(t, fresh.verbList[2].View(), late)
 }
 

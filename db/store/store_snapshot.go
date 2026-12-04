@@ -189,6 +189,11 @@ type anonSerializationPlan struct {
 	rewrite     map[types.ObjID]types.ObjID
 	order       []anonSerialID
 	waifRewrite map[types.WaifIdentity]types.Value
+	images      map[types.WaifIdentity]*types.WaifImage
+	domain      *types.WaifDomain
+	readTS      uint64
+	sealed      bool
+	err         error
 }
 
 // planAnonymousSerializationLocked computes reachability over the out-of-band
@@ -335,8 +340,20 @@ func (p *anonSerializationPlan) rewriteValue(v types.Value) (types.Value, bool) 
 		if rewritten, ok := p.waifRewrite[identity]; ok {
 			return rewritten, true
 		}
+		if p.sealed {
+			panic("checkpoint rewriter received a WAIF absent from its captured roots")
+		}
 		rewritten := types.NewWaifWithIdentity(v.Class(), v.Owner(), identity)
 		p.waifRewrite[identity] = rewritten
+		if p.domain != nil {
+			if image := p.image(v); image != nil {
+				for name, property := range image.Properties() {
+					next, _ := p.rewriteValue(property)
+					rewritten.SetProperty(name, next)
+				}
+			}
+			return rewritten, true
+		}
 		names := v.PropertyNames()
 		sort.Strings(names)
 		for _, name := range names {
@@ -435,12 +452,16 @@ func shadowedSlotPlaceholder(i int) string {
 // Map-only names with no ancestry position are still appended (sorted) as a
 // no-value-loss backstop; the reader keeps placeholder names for them.
 func (s *Store) snapshotPropertyNamesLocked(obj *Object, scratch *propertyNameScratch) []string {
+	return snapshotPropertyNames(obj, scratch, s.parentObjectLocked)
+}
+
+func snapshotPropertyNames(obj *Object, scratch *propertyNameScratch, parent func(types.ObjID) *Object) []string {
 	if scratch.seen == nil {
 		scratch.seen = make(map[string]uint32)
 		scratch.visited = make(map[types.ObjID]uint32)
 	}
 	scratch.generation++
-	names := s.appendAncestryPropertyNamesLocked(make([]string, 0, len(obj.propOrder)+obj.properties.count()), obj, scratch)
+	names := appendAncestryPropertyNames(make([]string, 0, len(obj.propOrder)+obj.properties.count()), obj, scratch, parent)
 
 	// Backstop: any map slot with no ancestry position still gets its value
 	// emitted (the reader pairs it with a placeholder name).
@@ -478,7 +499,7 @@ func (p *propertyNameScratch) isSeen(key string) bool { return p.seen[key] == p.
 
 // appendAncestryPropertyNamesLocked appends o's own propdef names, then each
 // ancestor's, depth-first self-first, skipping objects already visited.
-func (s *Store) appendAncestryPropertyNamesLocked(names []string, o *Object, scratch *propertyNameScratch) []string {
+func appendAncestryPropertyNames(names []string, o *Object, scratch *propertyNameScratch, parent func(types.ObjID) *Object) []string {
 	if o == nil || scratch.visited[o.id] == scratch.generation {
 		return names
 	}
@@ -504,7 +525,7 @@ func (s *Store) appendAncestryPropertyNamesLocked(names []string, o *Object, scr
 		scratch.seen[key] = scratch.generation
 	}
 	for _, parentID := range o.parents {
-		names = s.appendAncestryPropertyNamesLocked(names, s.parentObjectLocked(parentID), scratch)
+		names = appendAncestryPropertyNames(names, parent(parentID), scratch, parent)
 	}
 	return names
 }

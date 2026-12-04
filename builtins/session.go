@@ -1,5 +1,7 @@
 package builtins
 
+import "github.com/MongooseMoo/barn/coverage"
+
 // Session owns the mutable process state and host capabilities used while
 // executing builtins. Multiple sessions may share one dispatch Registry
 // without sharing handles, cached options, protected flags, or connection
@@ -30,6 +32,14 @@ func (s *Session) Registry() *Registry {
 		return nil
 	}
 	return s.registry
+}
+
+// Coverage returns the session's coverage_start() recordings.
+func (s *Session) Coverage() *coverage.Registry {
+	if s == nil {
+		return nil
+	}
+	return &s.runtime.coverage
 }
 
 // Host returns a copy of the session's current host configuration.

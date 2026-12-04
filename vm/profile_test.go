@@ -51,12 +51,18 @@ func TestProfileTicksSumToChargedTicks(t *testing.T) {
 	}
 }
 
+// Each run charges ticks, so its sample does not depend on the wall clock
+// advancing: on Windows time.Now often does not move during a short run, and
+// a sample with no ticks and no wall time is dropped.
 func TestProfileSeparatesTasksWithTheSameStack(t *testing.T) {
 	session := startProfile(t)
 	for _, id := range []int64{17, 18} {
-		machine, prog := newTickTestVM(t, "return 1;")
+		machine, prog := newTickTestVM(t, "x = 1; return x;")
 		machine.Task = &task.State{ID: id, This: 4, VerbName: "wake"}
 		machine.Run(prog)
+		if machine.Ticks == 0 {
+			t.Fatalf("task %d charged no ticks", id)
+		}
 	}
 	prof := session.Stop()
 	if len(prof.Sample) != 2 {
