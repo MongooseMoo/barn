@@ -140,15 +140,20 @@ func TestHistoryFloorDoesNotMissCompletedReaderDuringScan(t *testing.T) {
 
 	readerDone := make(chan *StoreTxn, 1)
 	go func() { readerDone <- store.BeginSnapshot(0) }()
-	runtime.Gosched()
+	// One Gosched does not guarantee the reader runs: the scheduler can resume
+	// this goroutine from the global run queue first. Yield until the reader
+	// holds a gate shard.
 	registered := false
-	for i := range store.readers.floorMu.shards {
-		shard := &store.readers.floorMu.shards[i].mu
-		if !shard.TryLock() {
-			registered = true
-			break
+	for deadline := time.Now().Add(5 * time.Second); !registered && time.Now().Before(deadline); {
+		runtime.Gosched()
+		for i := range store.readers.floorMu.shards {
+			shard := &store.readers.floorMu.shards[i].mu
+			if !shard.TryLock() {
+				registered = true
+				break
+			}
+			shard.Unlock()
 		}
-		shard.Unlock()
 	}
 	if !registered {
 		t.Fatal("reader did not enter the registration gate")

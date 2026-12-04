@@ -66,9 +66,29 @@ func logLevelHandler(w http.ResponseWriter, r *http.Request) {
 //
 // store returns the loaded store, or nil before the load; the conflict census
 // route reads it.
-func debugMux(store func() *dbstore.Store) *http.ServeMux {
+func debugMux(store func() *dbstore.Store, gauges func() (map[string]int64, bool)) *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.Handle("/debug/vars", expvar.Handler())
+	if gauges == nil {
+		mux.Handle("/debug/vars", expvar.Handler())
+	} else {
+		mux.HandleFunc("/debug/vars", func(w http.ResponseWriter, _ *http.Request) {
+			var values expvar.Map
+			values.Init()
+			local, loaded := gauges()
+			expvar.Do(func(entry expvar.KeyValue) {
+				if _, owned := local[entry.Key]; !owned {
+					values.Set(entry.Key, entry.Value)
+				}
+			})
+			if loaded {
+				for name, value := range local {
+					values.Set(name, expvar.Func(func() any { return value }))
+				}
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			_, _ = io.WriteString(w, values.String())
+		})
+	}
 	mux.HandleFunc("/debug/loglevel", logLevelHandler)
 	mux.HandleFunc("/debug/pprof/", pprof.Index)
 	mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
@@ -390,7 +410,7 @@ func Run(ctx context.Context, cfg Config, out, errOut io.Writer) error {
 	}
 	defer releaseListeners()
 	if cfg.DebugAddr != "off" && cfg.DebugAddr != "" {
-		mux := debugMux(srv.Store)
+		mux := debugMux(srv.Store, srv.DiagnosticGauges)
 		registerRuntimeDiagnostics(mux, srv.Runtime)
 		debugSrv, err := startHTTPEndpoint("debug", cfg.DebugAddr, mux)
 		if err != nil {

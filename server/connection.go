@@ -25,6 +25,7 @@ type Connection struct {
 	ID             int64
 	transport      Transport
 	localAddr      string // accepted socket endpoint, set before publication
+	webSocket      bool   // accepted by an HTTP upgrade, with no TCP PROXY preamble
 	player         types.ObjID
 	disconnectHook *string // nil: client close; empty: notification already handled
 	outputBuffer   []task.PendingNotification

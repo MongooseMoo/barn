@@ -20,7 +20,7 @@ import (
 
 // The runtime routes answer 503 before the runtime exists and refuse writes.
 func TestRuntimeDiagnosticsRoutesBeforeRuntime(t *testing.T) {
-	mux := debugMux(nil)
+	mux := debugMux(nil, nil)
 	registerRuntimeDiagnostics(mux, func() *engine.Runtime { return nil })
 	for _, path := range []string{"/debug/commit-gate", "/debug/task-timelines"} {
 		res := httptest.NewRecorder()
@@ -64,9 +64,9 @@ func TestRuntimeDiagnosticsRoutesDuringLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mux := debugMux(srv.Store)
+	mux := debugMux(srv.Store, srv.DiagnosticGauges)
 	registerRuntimeDiagnostics(mux, srv.Runtime)
-	paths := []string{"/debug/commit-gate", "/debug/task-timelines", "/debug/conflict-census"}
+	paths := []string{"/debug/commit-gate", "/debug/task-timelines", "/debug/conflict-census", "/debug/vars"}
 
 	var stop atomic.Bool
 	var wg sync.WaitGroup

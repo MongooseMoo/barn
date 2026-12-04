@@ -107,7 +107,7 @@ func TestOperatorMuxDoesNotExposeDebugRoutes(t *testing.T) {
 }
 
 func TestDebugMuxRetainsPrivilegedRoutes(t *testing.T) {
-	mux := debugMux(nil)
+	mux := debugMux(nil, nil)
 	for _, path := range []string{"/debug/vars", "/debug/pprof/", "/debug/loglevel", "/debug/conflict-census"} {
 		res := httptest.NewRecorder()
 		mux.ServeHTTP(res, httptest.NewRequest(http.MethodGet, path, nil))
@@ -120,7 +120,7 @@ func TestDebugMuxRetainsPrivilegedRoutes(t *testing.T) {
 // The debug endpoint binds an ephemeral port; debug.addr in the log directory
 // names the bound address so tools need not scrape the log.
 func TestDebugAddrFileNamesBoundEndpoint(t *testing.T) {
-	e, err := startHTTPEndpoint("debug", "127.0.0.1:0", debugMux(nil))
+	e, err := startHTTPEndpoint("debug", "127.0.0.1:0", debugMux(nil, nil))
 	if err != nil {
 		t.Fatalf("start endpoint: %v", err)
 	}

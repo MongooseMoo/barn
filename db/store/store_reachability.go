@@ -154,12 +154,13 @@ func (x *directRefIndex) snapshot() []directRefHolder {
 // Every noteWaifRootsChanged site calls it, after the change and before the
 // epoch moves, for each object whose property values, last_move or existence
 // it changed.
-func (s *Store) refreshDirectRefs(id types.ObjID) { s.refreshDirectRefsPublishing(id, 0) }
+func (s *Store) refreshDirectRefs(id types.ObjID) {
+	s.publishDirectRefs([]directRefHolder{s.directRefHolder(id)}, 0)
+}
 
-// refreshDirectRefsPublishing is refreshDirectRefs for a publication made
-// under exclusive commit-gate grant grantSeq (0 for none). Every reference the
-// entry gains or loses is reported to its finalizer tag.
-func (s *Store) refreshDirectRefsPublishing(id types.ObjID, grantSeq uint64) {
+// directRefHolder prepares a holder from the published directory image
+// without holding the index mutex. The caller holds the publication locks.
+func (s *Store) directRefHolder(id types.ObjID) directRefHolder {
 	obj := s.load(id)
 	var refs, lastMoveRefs []types.Value
 	if validLiveObject(obj) {
@@ -181,19 +182,23 @@ func (s *Store) refreshDirectRefsPublishing(id types.ObjID, grantSeq uint64) {
 			lastMoveRefs = appendDirectRefs(nil, obj.lastMove, make(map[types.ObjID]struct{}), types.NewWaifSet(nil))
 		}
 	}
+	return directRefHolder{id: id, anonymous: validLiveObject(obj) && obj.anonymous, refs: refs, lastMoveRefs: lastMoveRefs}
+}
+
+// publishDirectRefs installs a publication's prepared holders together so
+// a reader snapshots the index before or after the whole publication.
+func (s *Store) publishDirectRefs(holders []directRefHolder, grantSeq uint64) {
 	s.directRefs.mu.Lock()
 	defer s.directRefs.mu.Unlock()
-	prev := s.directRefs.entries[id]
-	anonymousHolder := validLiveObject(obj) && obj.anonymous
-	s.noteHolderChangeLocked(prev, refs, lastMoveRefs, anonymousHolder, grantSeq)
-	if len(refs) == 0 && len(lastMoveRefs) == 0 {
-		delete(s.directRefs.entries, id)
-		return
+	for _, holder := range holders {
+		prev := s.directRefs.entries[holder.id]
+		s.noteHolderChangeLocked(prev, holder.refs, holder.lastMoveRefs, holder.anonymous, grantSeq)
+		if len(holder.refs) == 0 && len(holder.lastMoveRefs) == 0 {
+			delete(s.directRefs.entries, holder.id)
+		} else {
+			lazySet(&s.directRefs.entries, holder.id, holder)
+		}
 	}
-	if s.directRefs.entries == nil {
-		s.directRefs.entries = make(map[types.ObjID]directRefHolder)
-	}
-	s.directRefs.entries[id] = directRefHolder{id: id, anonymous: obj.anonymous, refs: refs, lastMoveRefs: lastMoveRefs}
 }
 
 // indexedWaifTop returns the WAIFs live directory objects hold directly, in

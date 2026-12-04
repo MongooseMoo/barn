@@ -52,7 +52,7 @@ func censusStore(t *testing.T) *dbstore.Store {
 func TestConflictCensusRouteServesCensus(t *testing.T) {
 	s := censusStore(t)
 	res := httptest.NewRecorder()
-	debugMux(func() *dbstore.Store { return s }).ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/debug/conflict-census", nil))
+	debugMux(func() *dbstore.Store { return s }, nil).ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/debug/conflict-census", nil))
 	if res.Code != http.StatusOK {
 		t.Fatalf("status = %d, body %q", res.Code, res.Body.String())
 	}
@@ -95,13 +95,13 @@ func TestConflictCensusRouteServesCensus(t *testing.T) {
 
 func TestConflictCensusRouteBeforeLoadAndReadOnly(t *testing.T) {
 	res := httptest.NewRecorder()
-	debugMux(func() *dbstore.Store { return nil }).ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/debug/conflict-census", nil))
+	debugMux(func() *dbstore.Store { return nil }, nil).ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/debug/conflict-census", nil))
 	if res.Code != http.StatusServiceUnavailable {
 		t.Errorf("before load: status = %d, want 503", res.Code)
 	}
 	s := censusStore(t)
 	res = httptest.NewRecorder()
-	debugMux(func() *dbstore.Store { return s }).ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/debug/conflict-census", nil))
+	debugMux(func() *dbstore.Store { return s }, nil).ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/debug/conflict-census", nil))
 	if res.Code != http.StatusMethodNotAllowed {
 		t.Errorf("POST: status = %d, want 405", res.Code)
 	}

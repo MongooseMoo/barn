@@ -33,6 +33,9 @@ func (frame *StackFrame) visitValues(visit valueVisitor) {
 		visit(value, valueRootLive)
 	}
 	visit(frame.ThisValue, valueRootLive)
+	if frame.CallerValue != nil {
+		visit(*frame.CallerValue, valueRootLive)
+	}
 	visit(frame.SavedThisValue, valueRootLive)
 	for _, pending := range frame.PendingReasons {
 		visit(pending.Value, valueRootLive)
@@ -88,6 +91,9 @@ func (frame *StackFrame) visitFinalizableCandidates(visit func(types.Value)) {
 	}
 	if frame.SavedThisValue.MayHoldFinalizable() {
 		visit(frame.SavedThisValue)
+	}
+	if frame.CallerValue != nil && frame.CallerValue.MayHoldFinalizable() {
+		visit(*frame.CallerValue)
 	}
 	for _, pending := range frame.PendingReasons {
 		if pending.Value.MayHoldFinalizable() {

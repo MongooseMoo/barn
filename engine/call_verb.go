@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"context"
 	"fmt"
 	"log/slog"
 	"runtime/debug"
@@ -383,6 +382,9 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 	ctx.StoreTxn.SetConflictLabel(objID, verbName)
 	ctx.Admission = scope
 	ctx.RuntimeOptions = s.options
+	// Forks the hook creates stage their rows in its transaction
+	// (CreateForkedTask), so a hook that does not commit discards them.
+	t.Context = ctx
 	// A standalone hook (do_login_command and the like) crosses the same
 	// irreversible-effect boundary as a task attempt: a coarse builtin's live
 	// mutation is published at once while the hook's other writes wait for its
@@ -393,13 +395,17 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 	// execution or a sweep keep the owner's arrangement.
 	gate := sliceGate{holds: &s.gateHolds, key: gateHolderKey{This: objID, Verb: verbName}}
 	defer gate.drop()
+	boundaryCanceled := false
 	if ownsScope {
 		ctx.BeforeIrreversibleEffect = func(builtin string) bool {
 			if gate.held() {
 				return false
 			}
-			// With a background context the wait cannot fail.
-			gateWait, _ := gate.acquire(context.Background(), s.store, fmt.Sprintf("#%d:%s", ctx.ThisObj, ctx.Verb), builtin, gateTicksFromVM)
+			gateWait, err := gate.acquire(s.ctx, s.store, fmt.Sprintf("#%d:%s", ctx.ThisObj, ctx.Verb), builtin, gateTicksFromVM)
+			if err != nil {
+				boundaryCanceled = true
+				return true
+			}
 			scope.Waited(gateWait)
 			ctx.StoreTxn.NoteCommitGateWait(gateWait)
 			ctx.StoreTxn.NoteBoundary(builtin)
@@ -410,7 +416,6 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 	if ownership == vmOwnershipSweep {
 		ctx.TaskID = t.ID
 		ctx.DeferredGC = true
-		t.Context = ctx
 		t.This = objID
 		t.Caller = types.ObjNothing
 		t.VerbName = verbName
@@ -483,6 +488,12 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 
 	// Handle fork yields: create child tasks and resume parent
 	result = s.drainForks(&t.State, bcVM, result)
+	if boundaryCanceled {
+		s.discardCreatedForks(t)
+		builtins.DiscardPendingEffects(s.session.NewExecution(ctx, &t.State))
+		vm.ReleaseVM(bcVM)
+		return types.Err(types.E_INTRPT)
+	}
 	if hasOwnRow {
 		ctx.StoreTxn.StageTaskRow(t.ID, ownEndRow(t, ownRow, result))
 	}

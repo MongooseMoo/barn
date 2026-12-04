@@ -334,10 +334,14 @@ are eligible for upgrade. Matching is byte-for-byte after the HTTP server has
 parsed the path. Query strings are ignored for path matching. Path matching is
 case-sensitive. No prefix matching is performed.
 
-The default origin policy is open: WebSocket upgrade requests are accepted
-regardless of the `Origin` header. Client-supplied forwarding headers such as
+Clients without an `Origin` header and clients whose origin host matches the
+listener request host are accepted by default. A listener URL can allow
+additional browser origins with repeatable `origin` parameters.
+Client-supplied forwarding headers such as
 `Forwarded`, `X-Forwarded-For`, and `X-Real-IP` are ignored by connection
 metadata unless a future trusted-proxy option explicitly enables them.
+WebSocket connections use the normal initial login command even when the peer
+address is on the listener's TCP trusted-proxy list.
 
 A non-WebSocket HTTP request to a WebSocket listener receives `426 Upgrade
 Required` and does not create a Barn connection. A WebSocket upgrade request for
@@ -362,7 +366,7 @@ socket address. The `protocol` field remains the IP family string (`IPv4` or
 
 ### 7.5 WebSocket Input Framing
 
-One complete WebSocket text message is one MOO input line. The message payload
+Text framing is the default. One complete WebSocket text message is one MOO input line. The message payload
 is delivered without adding or requiring CRLF framing.
 
 Text messages containing `\r` or `\n` are invalid input. The server closes the
@@ -391,7 +395,7 @@ unlogged TCP or TLS connection.
 
 ### 7.6 WebSocket Output Framing
 
-Each logical output line sent to a WebSocket connection is one WebSocket text
+In text mode, each logical output line is one WebSocket text
 message. TCP/TLS newline bytes are not appended to the WebSocket payload.
 
 `notify(player, message, no_flush, no_newline)` keeps its TCP/TLS meaning for
@@ -408,9 +412,20 @@ The `flush-command` connection option is matched against a complete incoming
 WebSocket text message. When it matches, held commands are flushed exactly as
 they are for TCP/TLS.
 
-The `binary` connection option does not change WebSocket framing. WebSocket
-connections continue to accept only complete valid UTF-8 text messages as MOO
-input and send text messages as output.
+The `binary` connection option does not change the selected WebSocket framing.
+
+### 7.7 Telnet over WebSocket
+
+A WebSocket listener URL with `framing=telnet`, such as
+`ws://127.0.0.1:8765/?framing=telnet`, sends binary WebSocket messages. It accepts
+binary and UTF-8 text messages as one byte stream. Telnet commands and line
+terminators can span messages and one message can carry multiple commands.
+
+The byte stream follows TCP listener semantics, including telnet out-of-band
+input, CRLF output, `no_newline`, and the MOO `binary` connection option.
+Each WebSocket message is limited to 1 MiB. The listener's origin policy,
+connection metadata, and login and disconnect hooks use the same rules as text
+WebSockets.
 
 ---
 
