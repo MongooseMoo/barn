@@ -86,40 +86,57 @@ func setAtIndex(session *builtins.Session, ctx *task.Context, coll types.Value, 
 // (WaifIdentity, an opaque GC-traced token) guards against cycles formed by waif
 // aliasing so traversal always terminates.
 func containsWaif(tx *dbstore.StoreTxn, val types.Value, waif types.Value) (bool, types.ErrorCode) {
-	return containsWaifVisited(tx, val, waif, make(map[types.WaifIdentity]bool))
+	if !val.MayHoldFinalizable() {
+		return false, types.E_NONE
+	}
+	var visited map[types.WaifIdentity]struct{}
+	return containsWaifVisited(tx, val, waif, &visited)
 }
 
-func containsWaifVisited(tx *dbstore.StoreTxn, val types.Value, waif types.Value, visited map[types.WaifIdentity]bool) (bool, types.ErrorCode) {
-	var children []types.Value
+func containsWaifVisited(tx *dbstore.StoreTxn, val types.Value, waif types.Value, visited *map[types.WaifIdentity]struct{}) (bool, types.ErrorCode) {
+	if !val.MayHoldFinalizable() {
+		return false, types.E_NONE
+	}
 	switch val.Type() {
 	case types.TYPE_WAIF:
 		if val.Equal(waif) {
 			return true, types.E_NONE
 		}
 		id := val.WaifIdentity()
-		if visited[id] {
+		if _, seen := (*visited)[id]; seen {
 			return false, types.E_NONE
 		}
-		visited[id] = true
+		if *visited == nil {
+			*visited = make(map[types.WaifIdentity]struct{})
+		}
+		(*visited)[id] = struct{}{}
 		properties, ec := tx.WaifProperties(val)
 		if ec != types.E_NONE {
 			return false, ec
 		}
 		for _, property := range properties {
-			children = append(children, property)
+			if found, ec := containsWaifVisited(tx, property, waif, visited); found || ec != types.E_NONE {
+				return found, ec
+			}
 		}
 	case types.TYPE_LIST:
-		children = val.Elements()
+		for _, element := range val.Elements() {
+			if found, ec := containsWaifVisited(tx, element, waif, visited); found || ec != types.E_NONE {
+				return found, ec
+			}
+		}
 	case types.TYPE_MAP:
-		for _, pair := range val.Pairs() {
-			children = append(children, pair[0], pair[1])
-		}
-	}
-	for _, child := range children {
-		found, ec := containsWaifVisited(tx, child, waif, visited)
-		if found || ec != types.E_NONE {
-			return found, ec
-		}
+		var found bool
+		ec := types.E_NONE
+		val.VisitMapPairs(func(key, value types.Value) bool {
+			found, ec = containsWaifVisited(tx, key, waif, visited)
+			if found || ec != types.E_NONE {
+				return false
+			}
+			found, ec = containsWaifVisited(tx, value, waif, visited)
+			return !found && ec == types.E_NONE
+		})
+		return found, ec
 	}
 	return false, types.E_NONE
 }

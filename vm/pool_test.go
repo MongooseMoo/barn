@@ -44,6 +44,7 @@ func dirtyVM(machine *VM) {
 	machine.prof = profileState{parent: NewVM(nil, nil), ticks: 7, entry: "#1:x"}
 	machine.handlerTick = ticksExhausted
 	machine.wideLocals = true
+	machine.lastWaifClassPropertyKey = ":dirty"
 }
 
 func TestDirtyVMTouchesEveryField(t *testing.T) {
@@ -117,6 +118,9 @@ func TestResetClearsUnexportedFields(t *testing.T) {
 	}
 	if machine.retryCheckpoint != nil {
 		t.Error("retryCheckpoint not cleared")
+	}
+	if machine.lastWaifClassPropertyKey != "" {
+		t.Errorf("lastWaifClassPropertyKey not cleared: %q", machine.lastWaifClassPropertyKey)
 	}
 	if machine.handlerTick != ticksOK {
 		t.Errorf("handlerTick not cleared: %v", machine.handlerTick)
