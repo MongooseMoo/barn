@@ -27,6 +27,13 @@ on:
 permissions:
   contents: read
 
+# At most one run per ref executes and one waits; a newer push replaces the
+# waiting run, so superseded master runs never pile up, and a running check is
+# never killed.
+concurrency:
+  group: toast-check-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   check:
     name: Every verb in the Mongoose dump runs on Mongoose Toast

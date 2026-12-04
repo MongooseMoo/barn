@@ -7,11 +7,10 @@ import (
 
 // builtinCreate implements create(parent [, owner] [, anonymous] [, args])
 // Creates a new object with the given parent(s)
-// Per cow_py semantics:
-// - First arg: OBJ, negative INT (as object reference), or list of same
+// - First arg: OBJ or list of OBJs
 // - Optional args (in order):
-//   - OBJ or negative INT → owner (must come before anonymous flag)
-//   - Non-negative INT → anonymous flag (0 or 1)
+//   - Object → owner (must come before anonymous flag)
+//   - INT → anonymous flag (any nonzero value)
 //   - LIST → init args for :initialize verb (must come last)
 //
 // - Float or Map is always E_TYPE
@@ -27,53 +26,31 @@ func builtinCreate(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_ARGS)
 	}
 
-	// Get parent(s) - OBJ or negative INT, or list of same
-	// Positive integers are NOT valid as parent references (E_TYPE)
 	var parents []types.ObjID
-	var parentFromInteger []bool
 	parentsFromList := false
 	// Parents are OBJ values only (Toast is_obj_or_list_of_objs, objects.cc
 	// bf_create): an anonymous object is never a parent.
 	switch args[0].Type() {
 	case types.TYPE_OBJ:
 		parents = []types.ObjID{args[0].ID()}
-		parentFromInteger = []bool{false}
-	case types.TYPE_INT:
-		// Only negative integers are valid as object references
-		if args[0].Int() >= 0 {
-			return types.Err(types.E_TYPE)
-		}
-		parents = []types.ObjID{types.ObjID(args[0].Int())}
-		parentFromInteger = []bool{true}
 	case types.TYPE_LIST:
 		// Multiple parents
 		parentsFromList = true
 		elements := args[0].Elements()
 		parents = make([]types.ObjID, len(elements))
-		parentFromInteger = make([]bool, len(elements))
 		for i, elem := range elements {
-			switch elem.Type() {
-			case types.TYPE_OBJ:
-				parents[i] = elem.ID()
-			case types.TYPE_INT:
-				// Only negative integers are valid as object references
-				if elem.Int() >= 0 {
-					return types.Err(types.E_TYPE)
-				}
-				parents[i] = types.ObjID(elem.Int())
-				parentFromInteger[i] = true
-			default:
+			if elem.Type() != types.TYPE_OBJ {
 				return types.Err(types.E_TYPE)
 			}
+			parents[i] = elem.ID()
 		}
 	default:
 		return types.Err(types.E_TYPE)
 	}
 
 	// Parse optional arguments
-	// Per cow_py semantics:
-	// - OBJ or negative INT → owner (must come before anonymous flag, only once)
-	// - Non-negative INT → anonymous flag (0 or 1, only once)
+	// - Object → owner (must come before anonymous flag, only once)
+	// - INT → anonymous flag (only once)
 	// - LIST → init args (only once, must be last)
 	// - Float or Map is always E_TYPE
 	owner := ctx.Programmer
@@ -128,15 +105,11 @@ func builtinCreate(ctx *Execution, args []types.Value) types.Result {
 	// malformed optional argument shapes before invalid parent existence.
 	// -1 ($nothing) is valid as a solo parent (means no parent)
 	// -1 ($nothing) in a list is E_INVARG
-	// -2, -3, -4 (special invalid object numbers) are E_TYPE (not valid object types)
-	// Other negative IDs and non-existent objects are E_INVARG
+	// Other negative IDs and non-existent objects are E_INVARG.
 	validParents := []types.ObjID{}
 	seenParents := make(map[types.ObjID]bool)
-	for i, parentID := range parents {
+	for _, parentID := range parents {
 		if parentID < -1 {
-			if parentFromInteger[i] {
-				return types.Err(types.E_TYPE)
-			}
 			return types.Err(types.E_INVARG)
 		}
 		if parentID == types.ObjNothing {

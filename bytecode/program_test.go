@@ -2,6 +2,45 @@ package bytecode
 
 import "testing"
 
+func TestLineForIPUsesLastEntryAtOffset(t *testing.T) {
+	if got := (&Program{}).LineForIP(0); got != 0 {
+		t.Fatalf("empty line table resolves to %d", got)
+	}
+	program := &Program{LineInfo: []LineEntry{
+		{StartIP: 2, Line: 1},
+		{StartIP: 6, Line: 4},
+		{StartIP: 6, Line: 3},
+		{StartIP: 9, Line: 5},
+	}}
+	for _, test := range []struct{ ip, want int }{{-1, 0}, {1, 0}, {2, 1}, {5, 1}, {6, 3}, {8, 3}, {9, 5}, {100, 5}} {
+		if got := program.LineForIP(test.ip); got != test.want {
+			t.Errorf("LineForIP(%d) = %d, want %d", test.ip, got, test.want)
+		}
+	}
+}
+
+func BenchmarkLineForIP(b *testing.B) {
+	const n = 4096
+	program := &Program{LineInfo: make([]LineEntry, n)}
+	for i := range program.LineInfo {
+		program.LineInfo[i] = LineEntry{StartIP: i * 4, Line: i + 1}
+	}
+	for _, input := range []struct {
+		name string
+		line int
+	}{{"first", 1}, {"middle", n / 2}, {"last", n}} {
+		b.Run(input.name, func(b *testing.B) {
+			var line int
+			for b.Loop() {
+				line = program.LineForIP((input.line - 1) * 4)
+			}
+			if line != input.line {
+				b.Fatalf("line = %d, want %d", line, input.line)
+			}
+		})
+	}
+}
+
 // A fork body's OP_TRY_EXCEPT / OP_TRY_FINALLY operands encode ABSOLUTE
 // handler IPs in the parent program's coordinates (vm/control.go reads them
 // as absolutes). ExtractForkBody copies the body into a fresh program whose

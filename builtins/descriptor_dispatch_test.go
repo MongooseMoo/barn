@@ -14,6 +14,7 @@ func TestDescriptorDispatchAdmissionParity(t *testing.T) {
 	for i := range descriptors {
 		descriptors[i].Implementation = descriptorStub
 		descriptors[i].Effect = Transactional
+		descriptors[i].unavailable = false
 	}
 	r, err := NewRegistryFromDescriptors(config.DefaultCapabilities(), descriptors)
 	if err != nil {
@@ -132,7 +133,7 @@ func TestDescriptorCapabilityCombinations(t *testing.T) {
 		ctx := newTestExecutionForSession(s)
 		presence := r.Presence()
 		for _, d := range descriptors {
-			want := caps&d.Capability == d.Capability
+			want := !d.unavailable && caps&d.Capability == d.Capability
 			if r.Has(d.Name) != want {
 				t.Fatalf("%d: %s availability", caps, d.Name)
 			}

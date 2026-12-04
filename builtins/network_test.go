@@ -107,6 +107,7 @@ type stubConnManager struct {
 	switchedNew types.ObjID
 	dialed      OutboundConnection
 	dialErr     error
+	nameLookups int
 }
 
 type stubSwitch struct {
@@ -162,6 +163,7 @@ func (m *stubConnManager) OpenNetworkConnection(request OutboundConnection) (typ
 	return types.ObjID(-8), nil
 }
 func (m *stubConnManager) ConnectionNameLookup(player types.ObjID, rewrite bool) (string, error) {
+	m.nameLookups++
 	return "lookup", nil
 }
 

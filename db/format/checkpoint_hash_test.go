@@ -179,6 +179,9 @@ func TestReadOnlyLoadRefusesPendingPublicationWithoutRecovering(t *testing.T) {
 
 	// The owning load still recovers, and a clean database loads read-only.
 	assertCheckpointIdentities(t, out, old)
+	if _, err := os.Stat(out + checkpointJournalSuffix); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("recovering load left the journal: %v", err)
+	}
 	loaded, err := LoadDatabaseReadOnly(out)
 	if err != nil {
 		t.Fatal(err)

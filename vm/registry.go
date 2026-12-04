@@ -47,7 +47,7 @@ func vmDescriptors() []builtins.Descriptor {
 				lines = append(lines, arg.Str())
 			}
 
-			code := joinLines(lines)
+			code := strings.Join(lines, "\n")
 			prog, diagnostics := ctx.Registry.Compiler().CompileMOO(strings.Split(code, "\n"))
 			if len(diagnostics) > 0 {
 				errors := make([]types.Value, len(diagnostics))
@@ -176,15 +176,4 @@ func (vm *VM) pushEval(prog *bytecode.Program) types.Result {
 
 	vm.pushFrame(frame)
 	return types.Result{Flow: types.FlowEvalPush}
-}
-
-func joinLines(lines []string) string {
-	result := ""
-	for i, line := range lines {
-		if i > 0 {
-			result += "\n"
-		}
-		result += line
-	}
-	return result
 }

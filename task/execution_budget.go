@@ -97,6 +97,22 @@ func (t *State) SecondsExhausted() bool {
 	return t.cpuTimeLeftLocked() <= 0
 }
 
+// ExecutionBudgetUsage reports the configured limits and charged execution
+// time after the interpreter has returned. An empty clock means the recorded
+// duration is unavailable.
+func (t *State) ExecutionBudgetUsage() (tickLimit int64, secondsLimit float64, spent time.Duration, clock string) {
+	t.Mu.RLock()
+	defer t.Mu.RUnlock()
+	if t.SecondsLimit <= 0 || t.cpu.failed || t.cpu.active {
+		return t.TicksLimit, t.SecondsLimit, 0, ""
+	}
+	clock = "elapsed_execution"
+	if threadCPUTime {
+		clock = "thread_user_cpu"
+	}
+	return t.TicksLimit, t.SecondsLimit, t.cpu.spent, clock
+}
+
 func (t *State) cpuTimeLeftLocked() time.Duration {
 	if t.cpu.failed {
 		return 0

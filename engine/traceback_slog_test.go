@@ -57,7 +57,7 @@ func TestLogTracebackEmitsSingleRecord(t *testing.T) {
 	s := &Runtime{}
 	tk := &Task{State: task.State{ID: 42, This: 10, VerbName: "look_self", CallStack: sampleStack()}}
 
-	records := captureRecords(t, func() { s.logTraceback(tk, types.Result{Error: types.E_TYPE}, tk.CallStack, false) })
+	records := captureRecords(t, func() { s.logTraceback(tk, types.Result{Error: types.E_TYPE}, tk.CallStack, false, 0, 0) })
 
 	if len(records) != 1 {
 		t.Fatalf("want exactly 1 record for a traceback, got %d", len(records))
@@ -90,7 +90,7 @@ func TestLogTracebackHandledForkedCustomMessage(t *testing.T) {
 		}),
 	}
 
-	records := captureRecords(t, func() { s.logTraceback(tk, result, tk.CallStack, true) })
+	records := captureRecords(t, func() { s.logTraceback(tk, result, tk.CallStack, true, 0, 0) })
 
 	if len(records) != 1 {
 		t.Fatalf("want exactly 1 record, got %d", len(records))
@@ -114,7 +114,7 @@ func TestLoggedTracebackMatchesPlayerFormatting(t *testing.T) {
 	stack := sampleStack()
 	tk := &Task{State: task.State{ID: 1, This: 10, VerbName: "look_self", CallStack: stack}}
 
-	records := captureRecords(t, func() { s.logTraceback(tk, types.Result{Error: types.E_TYPE}, tk.CallStack, false) })
+	records := captureRecords(t, func() { s.logTraceback(tk, types.Result{Error: types.E_TYPE}, tk.CallStack, false, 0, 0) })
 
 	want := task.FormatTracebackString(stack, types.E_TYPE)
 	if got := records[0]["traceback"]; got != want {
@@ -125,16 +125,31 @@ func TestLoggedTracebackMatchesPlayerFormatting(t *testing.T) {
 func TestLogTracebackReportsBudgetAbort(t *testing.T) {
 	s := &Runtime{}
 	stack := sampleStack()
-	tk := &Task{State: task.State{IsForked: true}}
+	tk := NewTask(7, 0, 40, 5)
+	tk.IsForked = true
 	result := types.Result{Error: types.E_MAXREC, Reason: types.ExceptionReasonTickBudget}
 
-	records := captureRecords(t, func() { s.logTraceback(tk, result, stack, false) })
+	if !tk.BeginCPUExecution() {
+		t.Fatal("task execution clock did not start")
+	}
+	tk.EndCPUExecution()
+	records := captureRecords(t, func() { s.logTraceback(tk, result, stack, false, 40, 51) })
 	if len(records) != 1 {
 		t.Fatalf("got %d traceback records, want 1", len(records))
 	}
 	rec := records[0]
 	if rec["error_reason"] != "tick_budget" || rec["error_msg"] != "Task ran out of ticks" {
 		t.Fatalf("wrong budget diagnosis: %#v", rec)
+	}
+	if rec["attempt_ticks"] != float64(40) || rec["slice_executed_ticks"] != float64(51) ||
+		rec["tick_limit"] != float64(40) || rec["seconds_limit"] != float64(5) {
+		t.Fatalf("wrong budget counters: %#v", rec)
+	}
+	if seconds, ok := rec["execution_seconds"].(float64); !ok || seconds < 0 {
+		t.Fatalf("charged execution seconds = %v", rec["execution_seconds"])
+	}
+	if clock := rec["execution_clock"]; clock != "thread_user_cpu" && clock != "elapsed_execution" {
+		t.Fatalf("unexpected execution clock: %v", clock)
 	}
 	const firstLine = "#10:look_self (this == #10), line 3:  Task ran out of ticks"
 	if traceback, ok := rec["traceback"].(string); !ok || !strings.HasPrefix(traceback, firstLine+"\n") {
@@ -148,7 +163,7 @@ func TestTracebackFramesCarryStructuredStack(t *testing.T) {
 	s := &Runtime{}
 	tk := &Task{State: task.State{ID: 1, This: 10, VerbName: "look_self", CallStack: sampleStack()}}
 
-	records := captureRecords(t, func() { s.logTraceback(tk, types.Result{Error: types.E_TYPE}, tk.CallStack, false) })
+	records := captureRecords(t, func() { s.logTraceback(tk, types.Result{Error: types.E_TYPE}, tk.CallStack, false, 0, 0) })
 
 	frames, ok := records[0]["frames"].([]any)
 	if !ok || len(frames) != 2 {
@@ -183,7 +198,7 @@ func TestTracebackFramesUseStoredVerbNames(t *testing.T) {
 	}
 	tk := &Task{State: task.State{ID: 1, CallStack: stack}}
 
-	records := captureRecords(t, func() { s.logTraceback(tk, types.Result{Error: types.E_TYPE}, tk.CallStack, false) })
+	records := captureRecords(t, func() { s.logTraceback(tk, types.Result{Error: types.E_TYPE}, tk.CallStack, false, 0, 0) })
 
 	frames := records[0]["frames"].([]any)
 	if got := frames[0].(map[string]any)["verb"]; got != "Input to EVAL" {

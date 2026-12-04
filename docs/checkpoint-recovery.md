@@ -5,6 +5,14 @@ An emergency checkpoint uses `database.new.PANIC` and
 `database.new.PANIC.waifids`. The input database is never the publication target.
 The portable database format and version-1 WAIF identity sidecar are unchanged.
 
+Ordinary checkpoints register the store timestamp and copy the unversioned
+anonymous state while admission is paused. Task and connection snapshots share
+that boundary. Once admission resumes, the numbered-object walk and the WAIF
+graph resolve at the registered timestamp. The writer owns the materialized
+graph and releases the history registration before encoding or publishing
+files. The capture interval still copies task and anonymous state. Shutdown
+and panic checkpoints retain the terminal barrier through publication.
+
 Two file renames cannot publish a pair atomically. Barn saves matching
 generations before changing either output file. For output `database.new`,
 publication creates:
@@ -73,10 +81,17 @@ crash recovery on the tested platforms. They do not simulate hardware power
 loss. Storage devices, network filesystems, and Windows directory durability
 need platform-specific power-loss validation before stronger guarantees are made.
 
-Loads, writes, and recovery of the same absolute output path are serialized
-within one process; ordinary and emergency outputs have separate locks. Entries
-are released when the operations finish. The journal is not an interprocess
-lock: one publisher must exclusively own an output and its staging names.
-External readers must use Barn recovery, and external programs must not modify
-saved files in place. Different aliases of the same path are not an ownership
-mechanism. Keep the containing directory under that publisher's control.
+Loads, writes, and recovery of the same output path coordinate through an
+adjacent `output.lock` file. A publisher or recovery operation owns the lock
+exclusively. Readers hold a shared lock when the file exists. Ordinary and
+emergency outputs have separate lock files. Keep the lock files in place so
+all processes continue to open the same file.
+
+Barn uses LockFileEx on Windows and flock on Darwin, DragonFly BSD, FreeBSD,
+Linux, NetBSD, OpenBSD and Solaris. On other targets, the library can still
+read a legacy database with no lock or pending journal. Checkpoint publication,
+recovery and reads requiring a lock return an unsupported-operation error.
+
+Other programs must use Barn's locking protocol to coordinate with active
+operations. Use one spelling for the output path, and keep the containing
+directory under the publisher's control. Saved files must stay immutable.

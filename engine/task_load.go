@@ -8,6 +8,7 @@ import (
 	"time"
 
 	dbformat "github.com/MongooseMoo/barn/db/format"
+	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 	"github.com/MongooseMoo/barn/vm"
@@ -184,6 +185,7 @@ func (s *Runtime) loadQueuedTask(saved *dbformat.QueuedTask) error {
 	t.ForkCreator = s
 	t.ForkInfo = &types.ForkInfo{
 		SourceLines: append([]string(nil), saved.Code...),
+		FirstLine:   saved.FirstLine,
 		ThisObj:     saved.This,
 		Player:      saved.Player,
 		Caller:      saved.Player,
@@ -205,6 +207,12 @@ func (s *Runtime) loadQueuedTask(saved *dbformat.QueuedTask) error {
 	machine.TickLimit = ticks
 	configureVMStackLimit(machine, s.session)
 	frame := machine.PrepareVerbFrame(prog, saved.This, saved.Player, saved.Player, saved.Verb, saved.VerbLoc, nil)
+	thisValue := types.None
+	if saved.This >= dbstore.AnonymousIdentityBase {
+		thisValue = types.NewAnon(saved.This)
+		frame.ThisValue = thisValue
+		t.Context.ThisValue = thisValue
+	}
 	// The fork runs with the debug flag read from its activation line, as
 	// Toast's read_activ_as_pi and do_forked_task do. That number is the
 	// definer's type code in a file Toast or Barn wrote, so the fork runs
@@ -232,7 +240,7 @@ func (s *Runtime) loadQueuedTask(saved *dbformat.QueuedTask) error {
 
 	t.PushFrame(types.ActivationFrame{
 		This:       saved.This,
-		ThisValue:  types.None, // explicit None: zero Value{} is int 0 post-de-box; ToList would render this as 0
+		ThisValue:  thisValue,
 		Player:     saved.Player,
 		Programmer: saved.Programmer,
 		Caller:     saved.Player,

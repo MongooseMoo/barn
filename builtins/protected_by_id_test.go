@@ -17,7 +17,13 @@ func TestProtectedByIDMatchesByName(t *testing.T) {
 
 	s.applyProtectedBuiltins(map[string]bool{"create": true, "no_such_builtin": true})
 
-	for _, e := range registry.entries {
+	for id, e := range registry.entries {
+		if e == nil {
+			if registry.NameByID(id) != "" {
+				t.Fatalf("vacant builtin ID %d resolves by name", id)
+			}
+			continue
+		}
 		if got, want := s.isProtectedEntry(e), s.IsProtectedBuiltin(e.name); got != want {
 			t.Fatalf("%s: isProtectedEntry=%v IsProtectedBuiltin=%v", e.name, got, want)
 		}

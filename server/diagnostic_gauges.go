@@ -1,7 +1,8 @@
 package server
 
-import "github.com/MongooseMoo/barn/metrics"
-
+// diagnosticGauges is the server-owned live gauge table. registerServerGauges
+// publishes it process-wide for the latest loaded server, and DiagnosticGauges
+// serves it from the server bound to a debug listener.
 var diagnosticGauges = map[string]func(*Server) int64{
 	"barn.tasks_live":               func(s *Server) int64 { return s.Runtime().LiveTaskCount() },
 	"barn.admission_active":         func(s *Server) int64 { return int64(s.Runtime().AdmissionStats().Active) },
@@ -20,12 +21,6 @@ var diagnosticGauges = map[string]func(*Server) int64{
 	"barn.hot_read_renewals":        func(s *Server) int64 { n, _, _ := s.Store().HotReadStats(); return int64(n) },
 	"barn.hot_read_refusals":        func(s *Server) int64 { _, n, _ := s.Store().HotReadStats(); return int64(n) },
 	"barn.hot_read_declines":        func(s *Server) int64 { _, _, n := s.Store().HotReadStats(); return int64(n) },
-}
-
-func (s *Server) publishGauges() {
-	for name, read := range diagnosticGauges {
-		metrics.PublishGauge(name, func() int64 { return read(s) })
-	}
 }
 
 // DiagnosticGauges returns the server-owned gauge names and their values.

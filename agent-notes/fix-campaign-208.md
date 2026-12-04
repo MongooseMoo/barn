@@ -33,3 +33,7 @@ Open #1558 proposes a latest-server weak global fallback and independently seria
 ## Integration follow-up
 
 Keep process-global gauge registration and let #1558 own its weak replacement semantics. A shared server gauge definition table supplies process registration and listener serialization. Hide known server-owned names from an unloaded listener even when another loaded server has published them.
+
+## Master merge (2026-12-03)
+
+#1558 landed on master as `93442486` ("Make server gauges replaceable and non-retaining"): `server.go` gained the weak-owner `publishGauges`/`registerServerGauges` and `metrics.PublishGauge` now replaces a published gauge's reader. The merge conflicted in `LoadDatabase`, where this branch called its own `publishGauges` and master had moved the call to the end of the load. Resolution, as planned above: master's call site and weak-owner `publishGauges` stay; this branch's duplicate `publishGauges` is deleted from `diagnostic_gauges.go`; `registerServerGauges` now iterates the shared `diagnosticGauges` table, so process registration and the listener's `/debug/vars` read the same descriptors. go vet ./..., go build ./..., and go test for server, internal/app and metrics passed, plus the gauge tests under -race three times.

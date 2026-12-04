@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/MongooseMoo/barn/compiler"
+	"github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -20,7 +21,7 @@ import (
 // NewStoreFromDatabase.
 func (database *Database) LowerUnknownBuiltinCalls(c *compiler.Compiler) {
 	type program struct {
-		object   types.ObjID
+		object   *store.ObjectBuilder
 		index    int
 		source   []string
 		lowered  []string
@@ -32,13 +33,18 @@ func (database *Database) LowerUnknownBuiltinCalls(c *compiler.Compiler) {
 	}
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	var programs []*program
-	for _, id := range ids {
-		builder := database.Objects[id]
+	addPrograms := func(builder *store.ObjectBuilder) {
 		for index := 0; index < builder.VerbCount(); index++ {
 			if source, ok := builder.VerbCodeByIndex(index); ok && len(source) > 0 {
-				programs = append(programs, &program{object: id, index: index, source: source})
+				programs = append(programs, &program{object: builder, index: index, source: source})
 			}
 		}
+	}
+	for _, id := range ids {
+		addPrograms(database.Objects[id])
+	}
+	for _, builder := range database.AnonymousObjs {
+		addPrograms(builder)
 	}
 
 	// Every verb is parsed once; 24k Mongoose verbs take about 1.6 s on one core.
@@ -63,11 +69,11 @@ func (database *Database) LowerUnknownBuiltinCalls(c *compiler.Compiler) {
 		if p.lowered == nil {
 			continue
 		}
-		builder := database.Objects[p.object]
+		builder := p.object
 		builder.SetVerbCodeByIndex(p.index, p.lowered)
 		// Toast names the program by definer and verb names (db_file.cc
 		// fmt_verb_name) and logs each warning on its own line.
-		name := types.NewObj(p.object).String() + ":" + strings.Join(builder.VerbNamesAt(p.index), " ")
+		name := types.NewObj(builder.ID()).String() + ":" + strings.Join(builder.VerbNamesAt(p.index), " ")
 		slog.Info("PARSER: Warning in "+name+":", slog.String("src", "startup_parser"))
 		for _, warning := range p.warnings {
 			slog.Info("           "+warning.Error(), slog.String("src", "startup_parser"))

@@ -368,7 +368,19 @@ type nativeCallSiteResult struct {
 	languageVersion     int
 }
 
+var errNativeProgramLayoutMismatch = errors.New("program is not the compile the Toast tables describe")
+
 func (c *Compiler) nativeCallSite(program *bytecode.Program, ip int) (*nativeCallSiteResult, error) {
+	opts := loweringOptions{importing: true}
+	site, err := c.nativeCallSiteWithLowering(program, ip, opts)
+	if errors.Is(err, errNativeProgramLayoutMismatch) {
+		opts.legacyLoopResults = true
+		return c.nativeCallSiteWithLowering(program, ip, opts)
+	}
+	return site, err
+}
+
+func (c *Compiler) nativeCallSiteWithLowering(program *bytecode.Program, ip int, opts loweringOptions) (*nativeCallSiteResult, error) {
 	origin := program.Origin
 	languageVersion, vector, fork := 17, -1, 0
 	if origin.Native {
@@ -382,7 +394,7 @@ func (c *Compiler) nativeCallSite(program *bytecode.Program, ip int) (*nativeCal
 	case origin.Fork < 0:
 		return nil, fmt.Errorf("program is not a fork body")
 	}
-	compiled, layout, _, lower, err := c.compileNativeVector(program.Source, languageVersion, vector, true)
+	compiled, layout, _, lower, err := c.compileNativeVector(program.Source, languageVersion, vector, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -402,7 +414,7 @@ func (c *Compiler) nativeCallSite(program *bytecode.Program, ip int) (*nativeCal
 	same := *described.WithFirstLine(origin.FirstLine)
 	same.Origin = origin
 	if same.Fingerprint() != program.Fingerprint() {
-		return nil, fmt.Errorf("program is not the compile the Toast tables describe")
+		return nil, errNativeProgramLayoutMismatch
 	}
 
 	var node ir.Node

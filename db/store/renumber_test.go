@@ -7,6 +7,78 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func makeRenumberRoles(tb testing.TB, count int) *Store {
+	tb.Helper()
+	s := NewStore()
+	parent := NewObjectBuilder(1)
+	parent.SetOwner(1)
+	parent.SetLocation(types.ObjNothing)
+	for i := 0; i < count; i++ {
+		id := types.ObjID(3 + i)
+		parent.AppendChild(id)
+		parent.AppendContent(id)
+	}
+	if err := s.Add(parent.Build()); err != nil {
+		tb.Fatal(err)
+	}
+	for i := 0; i < count; i++ {
+		child := NewObjectBuilder(types.ObjID(3 + i))
+		child.SetOwner(1)
+		child.SetParents([]types.ObjID{1})
+		child.SetLocation(1)
+		if err := s.Add(child.Build()); err != nil {
+			tb.Fatal(err)
+		}
+	}
+	return s
+}
+
+func TestRenumberPublishesOneImageForOverlappingRoles(t *testing.T) {
+	s := makeRenumberRoles(t, 1)
+	before := s.BeginSnapshot(0)
+	defer before.Release()
+	if err := s.Renumber(1, 2); err != nil {
+		t.Fatal(err)
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, view := range []struct {
+		name string
+		obj  *Object
+		ref  types.ObjID
+	}{
+		{"original snapshot", before.objectLocked(3), 1},
+		{"live", s.load(3), 2},
+	} {
+		if obj := view.obj; obj == nil || obj.owner != view.ref ||
+			obj.location != view.ref || !slices.Equal(obj.parents, []types.ObjID{view.ref}) {
+			t.Errorf("%s image did not preserve and rewrite its owner, location and parent together", view.name)
+		}
+	}
+	if obj := s.load(2); obj.owner != 2 || !slices.Equal(obj.children, []types.ObjID{3}) ||
+		!slices.Equal(obj.contents, []types.ObjID{3}) {
+		t.Error("renumbered parent lost its self-owner, child or contents")
+	}
+	if n := len(s.history.byID[3]); n != 1 {
+		t.Errorf("referencing object's history has %d images, want only its original", n)
+	}
+	if n := len(s.history.byID[2]); n != 0 {
+		t.Errorf("new object's history has %d images, want none at its previously unused ID", n)
+	}
+}
+
+func BenchmarkRenumberOverlappingRoles(b *testing.B) {
+	s := makeRenumberRoles(b, 256)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		oldID := types.ObjID(1 + i%2)
+		if err := s.Renumber(oldID, 3-oldID); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func TestRenumberParentPreservesMultipleParentTopology(t *testing.T) {
 	store := NewStore()
 	if err := store.Add(NewObject(0, 0)); err != nil {

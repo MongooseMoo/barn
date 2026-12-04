@@ -61,24 +61,53 @@ func TestRealCommandCompletionRetainsExceptionFramesAfterUnwind(t *testing.T) {
 }
 
 func TestRealCommandTimeoutRetainsFrameIdentityWithoutPayloads(t *testing.T) {
-	tk := NewTask(43, 83, 1000, 1)
-	tk.Done = make(chan struct{})
-	tk.CallStack = []types.ActivationFrame{{This: 83, VerbLoc: 2200, Verb: "loc_enter", Programmer: 36,
-		Player: 83, LineNumber: 7, SourceLine: `secret = "private-timeout-sentinel";`}}
-	c := realCommandCompletion{task: tk}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	ok, failure := c.wait(ctx)
-	if ok || !strings.HasPrefix(failure, "unsettled:") {
-		t.Fatalf("unexpected classification: %v %q", ok, failure)
-	}
-	if !strings.Contains(failure, `"verbloc":2200`) || !strings.Contains(failure, `"programmer":36`) {
-		t.Errorf("timeout lost frame identity: %s", failure)
-	}
-	if !strings.Contains(failure, `"admission_pending":false`) || !strings.Contains(failure, `"execution_active":false`) {
-		t.Fatalf("timeout omitted readiness gates: %s", failure)
-	}
-	if strings.Contains(failure, "private-") {
-		t.Fatal("timeout exposed source payload")
+	for _, test := range []struct {
+		prefix, executionGate string
+		active                bool
+	}{
+		{prefix: "timeout:", executionGate: `"execution_active":false`},
+		{prefix: "unsettled:", executionGate: `"execution_active":true`, active: true},
+	} {
+		t.Run(test.prefix, func(t *testing.T) {
+			tk := NewTask(43, 83, 1000, 1)
+			tk.Done = make(chan struct{})
+			tk.CallStack = []types.ActivationFrame{{This: 83, VerbLoc: 2200, Verb: "loc_enter", Programmer: 36,
+				Player: 83, LineNumber: 7, SourceLine: `secret = "private-timeout-sentinel";`}}
+			if test.active {
+				if !tk.StartExecution() || !tk.ReadinessSnapshot().ExecutionActive {
+					t.Fatal("task did not acquire execution")
+				}
+				t.Cleanup(func() {
+					tk.SetExecutionActive(false)
+					tk.CloseDoneIfSettled()
+				})
+			}
+			c := realCommandCompletion{task: tk}
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			ok, failure := c.wait(ctx)
+			if ok || !strings.HasPrefix(failure, test.prefix) {
+				t.Fatalf("unexpected classification: %v %q", ok, failure)
+			}
+			select {
+			case <-tk.Done:
+				if test.active {
+					t.Fatal("the active task settled before its slice ended")
+				}
+			default:
+				if !test.active {
+					t.Fatal("the inactive task did not settle on cancellation")
+				}
+			}
+			if !strings.Contains(failure, `"verbloc":2200`) || !strings.Contains(failure, `"programmer":36`) {
+				t.Errorf("timeout lost frame identity: %s", failure)
+			}
+			if !strings.Contains(failure, `"admission_pending":false`) || !strings.Contains(failure, test.executionGate) {
+				t.Fatalf("timeout omitted readiness gates: %s", failure)
+			}
+			if strings.Contains(failure, "private-") {
+				t.Fatal("timeout exposed source payload")
+			}
+		})
 	}
 }

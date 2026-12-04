@@ -1,6 +1,9 @@
 package listener
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 func TestProtocolValues(t *testing.T) {
 	tests := map[Protocol]string{
@@ -18,7 +21,7 @@ func TestProtocolValues(t *testing.T) {
 
 func TestDefaultSpecs(t *testing.T) {
 	specs := DefaultSpecs(7777)
-	if len(specs) != 1 || specs[0] != (Spec{Protocol: ProtocolTCP, Port: 7777}) {
+	if len(specs) != 1 || !reflect.DeepEqual(specs[0], Spec{Protocol: ProtocolTCP, Port: 7777}) {
 		t.Fatalf("DefaultSpecs(7777) = %+v", specs)
 	}
 }
@@ -40,14 +43,21 @@ func TestParseSpec(t *testing.T) {
 			want: Spec{Protocol: ProtocolWebSocket, Port: 7779, Path: "/"},
 		},
 		{
+			name: "WebSocket extra origins",
+			raw:  "ws://:7779/moo?origin=example.com&origin=https%3A%2F%2F*.example.net",
+			want: Spec{Protocol: ProtocolWebSocket, Port: 7779, Path: "/moo",
+				OriginPatterns: []string{"example.com", "https://*.example.net"}},
+		},
+		{
 			name: "secure WebSocket",
-			raw:  "wss://:7780/moo?cert=server.crt&key=server.key",
+			raw:  "wss://:7780/moo?cert=server.crt&key=server.key&origin=example.com",
 			want: Spec{
 				Protocol:           ProtocolSecureWebSocket,
 				Port:               7780,
 				Path:               "/moo",
 				TLSCertificatePath: "server.crt",
 				TLSKeyPath:         "server.key",
+				OriginPatterns:     []string{"example.com"},
 			},
 		},
 	}
@@ -58,7 +68,7 @@ func TestParseSpec(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ParseSpec(%q): %v", test.raw, err)
 			}
-			if got != test.want {
+			if !reflect.DeepEqual(got, test.want) {
 				t.Fatalf("ParseSpec(%q) = %+v, want %+v", test.raw, got, test.want)
 			}
 		})
@@ -71,6 +81,10 @@ func TestParseSpecRejectsInvalidConfiguration(t *testing.T) {
 		"tcp://",
 		"tcp://:70000",
 		"tcp://:7777/path",
+		"tcp://:7777?origin=example.com",
+		"ws://:7777?origin=",
+		"ws://:7777?origin=*",
+		"ws://:7777?origin=%5B",
 		"tcp://:7777?cert=server.crt&key=server.key",
 		"tls://:7778",
 	}

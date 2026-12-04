@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"weak"
 
 	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/config"
@@ -140,8 +141,6 @@ func (s *Server) LoadDatabase() error {
 	// return the freed memory to the system now, once, instead of leaving the
 	// process at its load-time size until the runtime releases it gradually.
 	debug.FreeOSMemory()
-
-	s.publishGauges()
 
 	s.input.SetConnectionManager(s.connManager)
 	s.runtime.SetPendingFinalizationSink(s.store.AppendPendingFinalizations)
@@ -277,7 +276,34 @@ func (s *Server) LoadDatabase() error {
 	slog.Info("database loaded",
 		slog.Int("version", database.Version),
 		slog.Int("objects", len(database.Objects)))
+	s.publishGauges()
 	return nil
+}
+
+var (
+	publishServerGauges sync.Once
+	gaugedServer        atomic.Pointer[weak.Pointer[Server]]
+)
+
+func (s *Server) publishGauges() {
+	// Point the entire process-wide gauge set at one server. An abandoned
+	// load-only server can be collected even if no replacement is loaded.
+	owner := weak.Make(s)
+	gaugedServer.Store(&owner)
+	publishServerGauges.Do(registerServerGauges)
+}
+
+func registerServerGauges() {
+	for name, read := range diagnosticGauges {
+		metrics.PublishGauge(name, func() int64 {
+			if owner := gaugedServer.Load(); owner != nil {
+				if s := owner.Value(); s != nil {
+					return read(s)
+				}
+			}
+			return 0
+		})
+	}
 }
 
 // GetStore returns the object store

@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/MongooseMoo/barn/types"
@@ -46,11 +47,11 @@ func builtinPcreMatch(ctx *Execution, args []types.Value) types.Result {
 	if subject.Str() == "" {
 		return types.Ok(types.NewEmptyList())
 	}
-	return pcreMatch(ctx, re, subject, findAll)
+	return pcreMatch(ctx, re, subject, findAll, time.Now().Add(pcreMatchTimeout))
 }
 
 // pcreMatch runs pcre_match's match loop for a non-empty subject.
-func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll bool) types.Result {
+func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll bool, deadline time.Time) types.Result {
 	text := subject.Str()
 	ascii := pcreIsASCII(text)
 	newline := ascii && (re.prefilterDollar || re.re2Dollar) && strings.IndexByte(text, '\n') >= 0
@@ -86,6 +87,8 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 	}
 
 	var out []types.Value
+	listLimit := ctx.Session.ListValueLimitForTask(ctx.Context)
+	remaining := listLimit - types.ListBytes(nil)
 	var runes []rune
 	var loc []int
 	var entryPairsBuf [8][2]types.Value
@@ -103,6 +106,9 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 	// again at the same place until the pass limit raises E_MAXREC, and no pass
 	// starts at the end of the subject.
 	for loops, start := uint32(1), firstStart; ; loops++ {
+		if time.Until(deadline) <= 0 {
+			return types.Err(types.E_INVARG)
+		}
 		if useRE2 && start > 0 && re.re2Contextual {
 			// ^, \A, \b and \B look at the text before the search start,
 			// which a sliced subject loses; regexp2 sees the whole subject.
@@ -145,6 +151,9 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 			}
 			loc = pcreMatchLocations(re, m, loc)
 		}
+		if time.Until(deadline) <= 0 {
+			return types.Err(types.E_INVARG)
+		}
 		// The limit is at least pcreMatchMinLoops, so the option is read only
 		// once a call reaches that many passes.
 		if loops >= pcreMatchMinLoops {
@@ -159,7 +168,17 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 			entryPairs[i] = [2]types.Value{key, buildPcreCapture(text, offsets, loc[2*i], loc[2*i+1])}
 		}
 		matchMap := types.NewMap(entryPairs)
+		if listLimit > 0 {
+			size := types.ValueBytes(matchMap)
+			if size > remaining {
+				return types.Err(types.E_QUOTA)
+			}
+			remaining -= size
+		}
 		if !findAll {
+			if time.Until(deadline) <= 0 {
+				return types.Err(types.E_INVARG)
+			}
 			return types.Ok(types.NewSingletonList(matchMap))
 		}
 		out = append(out, matchMap)
@@ -172,6 +191,9 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 			break
 		}
 		start = end
+	}
+	if time.Until(deadline) <= 0 {
+		return types.Err(types.E_INVARG)
 	}
 	if len(out) == 0 {
 		return types.Ok(types.NewEmptyList())
@@ -364,7 +386,10 @@ func builtinPcreReplace(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	source := subject.Str()
+	return pcreReplace(ctx, re, subject.Str(), parts, global, time.Now().Add(pcreMatchTimeout))
+}
+
+func pcreReplace(ctx *Execution, re *pcrePattern, source string, parts []pcrsPart, global bool, deadline time.Time) types.Result {
 	text, ok := pcreSubjectRunes(source)
 	if !ok {
 		return types.Err(types.E_INVARG)
@@ -383,9 +408,15 @@ func builtinPcreReplace(ctx *Execution, args []types.Value) types.Result {
 	quota := func() types.ErrorCode {
 		return ctx.Session.CheckStringLengthForTask(ctx.Context, out.Len())
 	}
+	if time.Until(deadline) <= 0 {
+		return types.Err(types.E_INVARG)
+	}
 	last := 0
 	m, merr := re.re.FindStringMatch(text)
 	for m != nil && merr == nil {
+		if time.Until(deadline) <= 0 {
+			return types.Err(types.E_INVARG)
+		}
 		start := byteAt(m.Index)
 		out.WriteString(source[last:start])
 		for _, part := range parts {
@@ -404,14 +435,20 @@ func builtinPcreReplace(ctx *Execution, args []types.Value) types.Result {
 		if !global {
 			break
 		}
+		if time.Until(deadline) <= 0 {
+			return types.Err(types.E_INVARG)
+		}
 		m, merr = re.re.FindNextMatch(m)
 	}
-	if merr != nil {
+	if merr != nil || time.Until(deadline) <= 0 {
 		return types.Err(types.E_INVARG)
 	}
 	out.WriteString(source[last:])
 	if errCode := quota(); errCode != types.E_NONE {
 		return types.Err(errCode)
+	}
+	if time.Until(deadline) <= 0 {
+		return types.Err(types.E_INVARG)
 	}
 	return types.Ok(types.NewStr(out.String()))
 }

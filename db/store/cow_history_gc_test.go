@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/MongooseMoo/barn/types"
 )
@@ -113,25 +114,22 @@ func TestHistoryGCConcurrentReadersKeepLiveObjects(t *testing.T) {
 	t.Logf("history pruning kept live objects visible across %d commits and %d reads", commits.Load(), reads.Load())
 }
 
-// TestHistoryFloorDoesNotMissCompletedReaderDuringScan exercises the sharded
-// registry interleaving from issue #31. A floor scan is paused on shard 1 after
-// it has visited shard 0, then a reader whose timestamp belongs to shard 0 is
-// allowed to finish registering. If that reader completes before the scan
-// returns, the returned floor must include it; otherwise history needed by the
-// now-live reader can be pruned.
+// A reader that has entered registration must finish before the floor scan.
+// Its snapshot must stay visible through later object publication and pruning.
 func TestHistoryFloorDoesNotMissCompletedReaderDuringScan(t *testing.T) {
 	previousProcs := runtime.GOMAXPROCS(1)
 	t.Cleanup(func() { runtime.GOMAXPROCS(previousProcs) })
 
 	store := NewStore()
-	const (
-		readerTS = uint64(readTSShardCount)     // shard 0
-		newerTS  = uint64(readTSShardCount + 2) // shard 2
-	)
-	store.registerReadTS(newerTS)
-	t.Cleanup(func() { store.deregisterReadTS(newerTS) })
+	if err := store.Add(NewObject(0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if ec := store.DirectTxn().SetObjectName(0, "original"); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	readerTS := store.clock.Load()
 
-	blockedShard := &store.readers.shards[1]
+	blockedShard := &store.readers.shards[readerTS&(readTSShardCount-1)]
 	blockedShard.mu.Lock()
 	shardLocked := true
 	t.Cleanup(func() {
@@ -140,44 +138,61 @@ func TestHistoryFloorDoesNotMissCompletedReaderDuringScan(t *testing.T) {
 		}
 	})
 
-	floorStarted := make(chan struct{})
-	floorDone := make(chan uint64, 1)
-	go func() {
-		close(floorStarted)
-		floorDone <- store.historyFloor()
-	}()
-	<-floorStarted
-	// With one P, the floor goroutine runs through shard 0 and blocks on the
-	// locked shard 1 before control returns here.
-	runtime.Gosched()
-
 	readerDone := make(chan *StoreTxn, 1)
-	go func() {
-		readerDone <- store.BeginSnapshot(readerTS)
-	}()
-	// On the broken implementation this registration completes in shard 0 even
-	// though the in-progress scan has already passed it. A correct implementation
-	// serializes registration with the scan, so completion waits until afterward.
+	go func() { readerDone <- store.BeginSnapshot(0) }()
 	runtime.Gosched()
+	registered := false
+	for i := range store.readers.floorMu.shards {
+		shard := &store.readers.floorMu.shards[i].mu
+		if !shard.TryLock() {
+			registered = true
+			break
+		}
+		shard.Unlock()
+	}
+	if !registered {
+		t.Fatal("reader did not enter the registration gate")
+	}
 
-	var reader *StoreTxn
-	readerCompletedBeforeFloor := false
+	floorDone := make(chan uint64, 1)
+	go func() { floorDone <- store.historyFloor() }()
+	runtime.Gosched()
 	select {
-	case reader = <-readerDone:
-		readerCompletedBeforeFloor = true
+	case <-floorDone:
+		t.Fatal("floor scan passed a reader still registering")
 	default:
 	}
 
 	blockedShard.mu.Unlock()
 	shardLocked = false
-	floor := <-floorDone
-	if reader == nil {
-		reader = <-readerDone
+	var reader *StoreTxn
+	select {
+	case reader = <-readerDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reader registration did not complete")
 	}
-	reader.Release()
-
-	if readerCompletedBeforeFloor && floor > readerTS {
-		t.Fatalf("historyFloor() = %d after reader at %d completed registration, want <= %d", floor, readerTS, readerTS)
+	defer reader.Release()
+	select {
+	case floor := <-floorDone:
+		if floor != readerTS {
+			t.Fatalf("floor = %d, want reader timestamp %d", floor, readerTS)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("floor scan did not complete")
+	}
+	if ec := store.DirectTxn().SetObjectName(0, "updated"); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	middle := store.BeginSnapshot(0)
+	defer middle.Release()
+	if ec := store.DirectTxn().SetObjectName(0, "latest"); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if got, ec := reader.ObjectName(0); ec != types.E_NONE || got != "original" {
+		t.Fatalf("old snapshot read %q (%v), want original", got, ec)
+	}
+	if got, ec := middle.ObjectName(0); ec != types.E_NONE || got != "updated" {
+		t.Fatalf("middle snapshot read %q (%v), want updated", got, ec)
 	}
 }
 

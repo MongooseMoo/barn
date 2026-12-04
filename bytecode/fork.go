@@ -47,14 +47,22 @@ func (body *ForkBody) VariableNames() []string {
 	return body.Parent.VarNames
 }
 
-// FirstLine returns the parent source line at the start of the body, or zero
-// when the descriptor is invalid or the program has no line information.
+// FirstLine returns the first line of the body as saved in the fork's source.
+// It returns zero when the descriptor is invalid or lacks line information.
 func (body *ForkBody) FirstLine() int {
 	if body == nil {
 		return 0
 	}
 	if _, ok := body.Parent.forkBodyEnd(body.Offset, body.Length); !ok {
 		return 0
+	}
+	if len(body.Parent.ForkSources) != 0 && body.Offset > 0 {
+		// The byte before the body is still part of the fork instruction.
+		// Its line precedes the body's first source line even when the body
+		// starts executing on a later line, such as computed except codes.
+		if line := body.Parent.LineForIP(body.Offset - 1); line > 0 {
+			return line + 1
+		}
 	}
 	return body.Parent.LineForIP(body.Offset)
 }
