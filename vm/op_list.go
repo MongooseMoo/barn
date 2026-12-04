@@ -81,7 +81,8 @@ func (vm *VM) executeListAppend() error {
 	listVal := vm.Pop()
 
 	if listVal.Type() != types.TYPE_LIST {
-		return newMooError(types.E_TYPE, "LIST_APPEND requires a list")
+		// Toast OP_LIST_ADD_TAIL: PUSH_TYPE_MISMATCH(1, list.type, TYPE_LIST).
+		return typeMismatchError(listVal.Type(), types.TYPE_LIST)
 	}
 
 	// Append (COW). list.Append maintains the cached byte-size incrementally so
@@ -101,12 +102,14 @@ func (vm *VM) executeListExtend() error {
 	srcVal := vm.Pop()
 	listVal := vm.Pop()
 
-	if listVal.Type() != types.TYPE_LIST {
-		return newMooError(types.E_TYPE, "LIST_EXTEND requires a list base")
-	}
-
+	// Toast OP_LIST_APPEND reports the tail's type before the base's:
+	// PUSH_TYPE_MISMATCH(1, tail.type != TYPE_LIST ? tail.type : list.type,
+	// TYPE_LIST) (execute.cc).
 	if srcVal.Type() != types.TYPE_LIST {
-		return newMooError(types.E_TYPE, "splice requires a list operand")
+		return typeMismatchError(srcVal.Type(), types.TYPE_LIST)
+	}
+	if listVal.Type() != types.TYPE_LIST {
+		return typeMismatchError(listVal.Type(), types.TYPE_LIST)
 	}
 
 	// Concat (COW). list.Concat maintains the cached byte-size incrementally so
@@ -123,9 +126,11 @@ func (vm *VM) executeListExtend() error {
 func (vm *VM) executeSplice() error {
 	val := vm.Pop()
 
-	// Standalone @expr: operand must be a list, otherwise E_TYPE.
+	// Standalone @expr: operand must be a list, otherwise E_TYPE. Toast
+	// OP_CHECK_LIST_FOR_SPLICE: PUSH_TYPE_MISMATCH(1, type, TYPE_LIST), so the
+	// value is {{132}, got type code}.
 	if val.Type() != types.TYPE_LIST {
-		return newMooError(types.E_TYPE, "splice (@) requires a list operand")
+		return typeMismatchError(val.Type(), types.TYPE_LIST)
 	}
 
 	vm.Push(val)
