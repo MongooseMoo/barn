@@ -31,6 +31,7 @@ type lowerer struct {
 	loops                 []loopContext        // Loop context stack for break/continue
 	handlerDepth          int                  // Active handlers in the current activation
 	tempCount             int                  // Counter for unique temporary variable names
+	legacyLoopResults     bool                 // Rebuild only: keep old persisted loop code and slots.
 	reuseTemps            bool                 // Free each construct's temporaries when it ends (see acquireTemp)
 	liveTemps             int                  // Temporaries held by unfinished constructs, when reuseTemps
 	wideLocals            bool                 // Local operands are uint16 behind OP_WIDE_LOCALS (see lowerProgram)
@@ -52,16 +53,47 @@ type lowerer struct {
 	bound map[string]bool
 }
 
+type loweringOptions struct {
+	importing             bool
+	legacyLoopResults     bool
+	keepPerConstructTemps bool
+}
+
+// MatchLegacyLoopResults rebuilds the earlier loop layout and returns a
+// candidate only if it matches the saved frame. Before temporary reuse,
+// exhausting the narrow slots selected wide operands directly.
+func (c *Compiler) MatchLegacyLoopResults(source []string, origin bytecode.Origin, matches func(*bytecode.Program) bool) *bytecode.Program {
+	opts := loweringOptions{legacyLoopResults: true}
+	program, err := c.rebuild(source, origin, opts)
+	if err == nil && matches(program) {
+		return program
+	}
+	opts.keepPerConstructTemps = true
+	program, err = c.rebuild(source, origin, opts)
+	if err == nil && matches(program) {
+		return program
+	}
+	return nil
+}
+
 // lowerProgram keeps the original layout for programs that fit in 256 slots.
 // When the temporaries exhaust those slots, it first tries reusing them.
 // Programs that still overflow are lowered with uint16 local operands.
-func lowerProgram(registry map[string]int, lines *statementLines, program *ir.Program, importing bool) (*lowerer, *bytecode.Program, error) {
-	lower, compiled, err := lowerOnce(registry, lines, program, importing, false, false)
-	if errors.Is(err, errTooManyTemporaries) {
-		lower, compiled, err = lowerOnce(registry, lines, program, importing, false, true)
+// A bool sets only the original import-layout option.
+func lowerProgram[T bool | loweringOptions](registry map[string]int, lines *statementLines, program *ir.Program, options T) (*lowerer, *bytecode.Program, error) {
+	var opts loweringOptions
+	switch value := any(options).(type) {
+	case bool:
+		opts.importing = value
+	case loweringOptions:
+		opts = value
+	}
+	lower, compiled, err := lowerWithOptions(registry, lines, program, opts, false, false)
+	if !opts.keepPerConstructTemps && errors.Is(err, errTooManyTemporaries) {
+		lower, compiled, err = lowerWithOptions(registry, lines, program, opts, false, true)
 	}
 	if errors.Is(err, errTooManyLocals) || errors.Is(err, errTooManyTemporaries) {
-		lower, compiled, err = lowerOnce(registry, lines, program, importing, true, false)
+		lower, compiled, err = lowerWithOptions(registry, lines, program, opts, true, false)
 		if errors.Is(err, errTooManyLocals) || errors.Is(err, errTooManyTemporaries) {
 			err = fmt.Errorf("too many local variables (max %d including compiler temporaries)", bytecode.MaxWideLocals)
 		}
@@ -70,11 +102,16 @@ func lowerProgram(registry map[string]int, lines *statementLines, program *ir.Pr
 }
 
 func lowerOnce(registry map[string]int, lines *statementLines, program *ir.Program, importing, wideLocals, reuseTemps bool) (*lowerer, *bytecode.Program, error) {
+	return lowerWithOptions(registry, lines, program, loweringOptions{importing: importing}, wideLocals, reuseTemps)
+}
+
+func lowerWithOptions(registry map[string]int, lines *statementLines, program *ir.Program, opts loweringOptions, wideLocals, reuseTemps bool) (*lowerer, *bytecode.Program, error) {
 	lower := newLowerer(registry)
 	lower.lines = lines
 	lower.wideLocals = wideLocals
+	lower.legacyLoopResults = opts.legacyLoopResults
 	lower.reuseTemps = reuseTemps
-	if importing {
+	if opts.importing {
 		lower.importLayout = newBarnImportLayout()
 	}
 	compiled, err := lower.compileProgram(program)

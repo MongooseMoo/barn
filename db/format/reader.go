@@ -232,7 +232,7 @@ func readCheckpointDatabase(path string, readOnly bool) (*Database, error) {
 	}
 	defer f.Close()
 
-	reader := bufio.NewReader(f)
+	reader := bufio.NewReaderSize(f, checkpointBufferSize)
 	identities, err := readWaifIdentitySidecar(path)
 	if err != nil {
 		return nil, err

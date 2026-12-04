@@ -859,9 +859,19 @@ func pruneHTTPWaitersLocked(state *httpHeldInput) {
 		return
 	}
 	kept := state.waiters[:0]
-	for _, waiter := range state.waiters {
-		if waiter.task != nil && waiter.task.GetState() == taskpkg.TaskSuspended {
+	for index, waiter := range state.waiters {
+		if waiter.task == nil {
+			continue
+		}
+		switch waiter.task.GetState() {
+		case taskpkg.TaskSuspended:
 			kept = append(kept, waiter)
+		case taskpkg.TaskKilled:
+			// Input can observe the kill before explicit session cleanup.
+			// Only the front waiter owns the buffered request.
+			if index == 0 {
+				resetHTTPReadBuffer(state)
+			}
 		}
 	}
 	clear(state.waiters[len(kept):])
@@ -881,6 +891,13 @@ func (r *Session) HasPendingHTTPRead(player types.ObjID) bool {
 	return len(state.waiters) > 0
 }
 
+func resetHTTPReadBuffer(state *httpHeldInput) {
+	state.buffer = nil
+	state.bufferCapacity = 0
+	state.invalidCount = 0
+	state.parser = httpMessageParser{}
+}
+
 func (r *Session) CancelHTTPReadTask(taskID int64) {
 	stateSet := &r.runtime.heldHTTPInput
 	stateSet.mu.Lock()
@@ -890,22 +907,23 @@ func (r *Session) CancelHTTPReadTask(taskID int64) {
 		if len(state.waiters) == 0 {
 			continue
 		}
-		removed := false
+		killedFront := false
 		kept := state.waiters[:0]
-		for _, waiter := range state.waiters {
+		for index, waiter := range state.waiters {
 			if waiter.task != nil && waiter.task.ID == taskID {
-				removed = true
+				if index == 0 {
+					killedFront = waiter.task.GetState() == taskpkg.TaskKilled
+				}
 				continue
 			}
 			kept = append(kept, waiter)
 		}
 		clear(state.waiters[len(kept):])
 		state.waiters = kept
-		if removed && len(state.waiters) == 0 {
-			state.buffer = nil
-			state.bufferCapacity = 0
-			state.invalidCount = 0
-			state.parser = httpMessageParser{}
+		// Ordinary cancellation can pass the buffered request to a survivor.
+		// A killed front waiter takes its pending request with it.
+		if killedFront || len(state.waiters) == 0 {
+			resetHTTPReadBuffer(state)
 		}
 		held := false
 		if cm := r.host.ConnManager; cm != nil {

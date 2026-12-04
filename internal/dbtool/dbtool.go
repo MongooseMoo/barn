@@ -699,39 +699,7 @@ func AncestryCommand(out, errOut io.Writer, store *dbstore.Store, spec string) e
 }
 
 func DumpDatabase(source, target string) error {
-	return dumpDatabase(source, target, dbformat.LoadDatabaseReadOnly)
+	return dbformat.WriteVerifiedDump(source, target, dbformat.LoadDatabaseReadOnly)
 }
 
 type databaseLoader func(string) (*dbformat.Database, error)
-
-func dumpDatabase(source, target string, load databaseLoader) error {
-	database, err := load(source)
-	if err != nil {
-		return fmt.Errorf("load database: %w", err)
-	}
-	store, err := database.NewStoreFromDatabase()
-	if err != nil {
-		return fmt.Errorf("construct store from database: %w", err)
-	}
-	f, err := os.Create(target)
-	if err != nil {
-		return fmt.Errorf("create dump file: %w", err)
-	}
-	if err := dbformat.NewWriter(f, store.Snapshot()).WriteDatabase(); err != nil {
-		f.Close()
-		return fmt.Errorf("write database: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("close dump file: %w", err)
-	}
-
-	reloaded, err := load(target)
-	if err != nil {
-		return fmt.Errorf("reload database: %w", err)
-	}
-	reloadedStore, err := reloaded.NewStoreFromDatabase()
-	if err != nil {
-		return fmt.Errorf("construct reloaded store: %w", err)
-	}
-	return dbformat.CompareRoundTripStores(store, reloadedStore)
-}

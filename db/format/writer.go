@@ -50,10 +50,14 @@ type Writer struct {
 	activeConnections []ActiveConnection
 }
 
+// checkpointBufferSize batches file I/O and accommodates ordinary long
+// property values and verb source without splitting records.
+const checkpointBufferSize = 256 * 1024
+
 // NewWriter creates a writer for database serialization
 func NewWriter(w io.Writer, snapshot store.Snapshot) *Writer {
 	return &Writer{
-		w:          bufio.NewWriter(w),
+		w:          bufio.NewWriterSize(w, checkpointBufferSize),
 		snapshot:   snapshot,
 		nextWaifID: 0,
 	}

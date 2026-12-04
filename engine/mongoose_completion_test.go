@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -36,7 +37,11 @@ func TestRealCommandCompletionCannotCreditUnflushedCallback(t *testing.T) {
 	queued := NewTask(1, 0, 30000, 3)
 	queued.Done = make(chan struct{})
 	completion := realCommandCompletion{task: queued, result: make(chan types.Result, 1)}
-	completion.result <- types.Ok(types.NewInt(1))
+	queued.SetOnComplete(func(result types.Result) { completion.result <- result })
+	deliver := queued.TakeOnCompleteForDelivery()
+	queued.SetState(task.TaskCompleted)
+	deliver(types.Ok(types.NewInt(1)))
+	defer queued.ResultDelivered()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if ok, failure := completion.wait(ctx); ok || !strings.HasPrefix(failure, "unsettled:") {

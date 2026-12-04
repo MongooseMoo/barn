@@ -35,9 +35,11 @@ type Runtime struct {
 	inputAdmissionContext   context.Context
 	closeInputAdmission     context.CancelFunc
 	leasedTasks             map[int64]*Task // includes direct tasks absent from the catalog
+	lastStandaloneLeaseID   int64           // negative execution keys, under mu
 	admissionRoots          map[*admissionRoot][]types.Value
 	gcHandshake             atomic.Bool      // a deferred sweep asks running VMs to park
 	gcRelease               chan struct{}    // closed when that sweep releases them; under mu
+	gcParkChanged           chan struct{}    // coalesced parked-set and lease progress; under mu
 	gcParked                map[int64]*vm.VM // task id -> VM parked at its tick checkpoint; under mu
 	nextTaskID              int64
 	registry                *builtins.Registry
@@ -172,6 +174,12 @@ func newRuntimeWithRegistry(store *dbstore.Store, options config.Options, worker
 				ctx.LiveStoreMutated = true
 				next.MarkLiveMutated()
 			}
+			if publishedWrites {
+				if execution.Task != nil {
+					execution.Task.CreatedForks = nil
+				}
+				builtins.FlushPendingEffects(execution)
+			}
 			return nil
 		}
 		if err := renewTransaction(); err != nil {
@@ -287,6 +295,11 @@ func (s *Runtime) LiveTaskCount() int64 {
 }
 
 func (s *Runtime) acquireTaskExecution(t *Task) bool {
+	_, acquired := s.startTaskExecution(t, false)
+	return acquired
+}
+
+func (s *Runtime) startTaskExecution(t *Task, standalone bool) (int64, bool) {
 	if s.lifecycle.ExecutionStartObserver != nil {
 		s.lifecycle.ExecutionStartObserver()
 	}
@@ -295,14 +308,29 @@ func (s *Runtime) acquireTaskExecution(t *Task) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !t.StartExecution() {
-		return false
+		return 0, false
 	}
-	s.lifecycle.ExecutingTasks[t.ID]++
+	leaseID := t.ID
+	if standalone {
+		// Keep public task IDs unchanged. Negative lease keys belong to
+		// standalone executions, apart from the ambiguous-owner sentinel.
+		for {
+			s.lastStandaloneLeaseID--
+			if s.lastStandaloneLeaseID == ambiguousExecutionOwnerID {
+				s.lastStandaloneLeaseID = -1
+			}
+			leaseID = s.lastStandaloneLeaseID
+			if s.lifecycle.ExecutingTasks[leaseID] == 0 {
+				break
+			}
+		}
+	}
+	s.lifecycle.ExecutingTasks[leaseID]++
 	if s.leasedTasks == nil {
 		s.leasedTasks = make(map[int64]*Task)
 	}
-	s.leasedTasks[t.ID] = t
-	return true
+	s.leasedTasks[leaseID] = t
+	return leaseID, true
 }
 
 func (s *Runtime) releaseTaskExecution(taskID int64) {
@@ -322,6 +350,7 @@ func (s *Runtime) releaseTaskExecution(taskID int64) {
 		delete(s.leasedTasks, taskID)
 		s.taskManager.NotifyScheduleChange()
 	}
+	s.notifyGCLeaseChangeLocked()
 }
 
 // acquireInheritedTaskExecution records a synchronously nested standalone VM
@@ -432,11 +461,6 @@ func (s *Runtime) populateContextDependencies(ctx *task.Context) {
 	ctx.Store = s.store
 	ctx.StoreTxn = s.store.DirectTxn()
 	ctx.RuntimeOptions = s.options
-	// With() formats these once per task rather than once per record.
-	ctx.Log = slog.Default().With(
-		slog.Int64("task_id", ctx.TaskID),
-		slog.Int64("player", int64(ctx.Player)),
-		slog.String("verb", ctx.Verb))
 }
 
 // Stop cancels runtime-owned task contexts.

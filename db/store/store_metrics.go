@@ -2,7 +2,6 @@ package store
 
 import (
 	"log/slog"
-	"strings"
 
 	"github.com/MongooseMoo/barn/types"
 )
@@ -76,37 +75,23 @@ func (tx *StoreTxn) ObjectByteEstimate(objID types.ObjID) (int, types.ErrorCode)
 	}
 	tx.markObjectScalarRead(objID, obj)
 	tx.markPropertyScan(objID, obj)
-	for name, prop := range obj.properties.all() {
-		tx.markPropertyRead(objID, name, prop)
-	}
-	return calculateObjectBytes(obj), types.E_NONE
-}
+	tx.markVerbScan(objID, obj)
 
-func calculateObjectBytes(obj *Object) int {
-	count := 64 + 8
-
-	count += len(obj.name) + 1
-
+	count := 64 + 8 + len(obj.name) + 1
 	for _, verb := range obj.verbList {
-		count += 32
-		count += len(strings.Join(verb.names, " ")) + 1
 		// Compiled programs are cached outside the verb (package bytecode), so
 		// the estimate leaves them out.
+		count += 32 + len(verb.NamesString()) + 1
 	}
 
 	for name, prop := range obj.properties.all() {
+		tx.markPropertyRead(objID, name, prop)
 		if prop.defined {
-			count += 32
-			count += len(name) + 1
+			count += 32 + len(name) + 1
 		}
+		count += 24 + calculateValueBytes(prop.value)
 	}
-
-	for _, prop := range obj.properties.all() {
-		count += 24
-		count += calculateValueBytes(prop.value)
-	}
-
-	return count
+	return count, types.E_NONE
 }
 
 func calculateValueBytes(v types.Value) int {

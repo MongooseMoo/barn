@@ -27,6 +27,7 @@ func (s *Runtime) parkForGC(taskID int64, machine *vm.VM) {
 		return
 	}
 	s.gcParked[taskID] = machine
+	s.notifyGCLeaseChangeLocked()
 	s.mu.Unlock()
 	defer machine.Task.PauseCPUExecution()()
 	<-release
@@ -39,6 +40,7 @@ func (s *Runtime) requestGCHandshake() (release func()) {
 	ch := make(chan struct{})
 	s.mu.Lock()
 	s.gcRelease = ch
+	s.gcParkChanged = make(chan struct{}, 1)
 	s.gcParked = make(map[int64]*vm.VM)
 	s.mu.Unlock()
 	s.gcHandshake.Store(true)
@@ -46,6 +48,7 @@ func (s *Runtime) requestGCHandshake() (release func()) {
 		s.gcHandshake.Store(false)
 		s.mu.Lock()
 		s.gcRelease = nil
+		s.gcParkChanged = nil
 		s.gcParked = nil
 		s.mu.Unlock()
 		close(ch)
@@ -54,13 +57,39 @@ func (s *Runtime) requestGCHandshake() (release func()) {
 
 // awaitGCParked waits up to patience for every execution lease to be parked.
 func (s *Runtime) awaitGCParked(patience time.Duration) bool {
-	for deadline := time.Now().Add(patience); ; time.Sleep(50 * time.Microsecond) {
+	s.mu.Lock()
+	changed, parked := s.gcParkChanged, s.leasesParkedLocked()
+	s.mu.Unlock()
+	if parked || patience <= 0 {
+		return parked
+	}
+
+	timer := time.NewTimer(patience)
+	defer timer.Stop()
+	for {
+		expired := false
+		select {
+		case <-changed:
+		case <-timer.C:
+			expired = true
+		}
+		// A new VM can acquire a lease in the first phase of the handshake.
+		// Treat a wake as permission to check the predicate again.
 		s.mu.Lock()
-		parked := s.leasesParkedLocked()
+		parked = s.leasesParkedLocked()
 		s.mu.Unlock()
-		if parked || !time.Now().Before(deadline) {
+		if parked || expired {
 			return parked
 		}
+	}
+}
+
+// The waiter checks the predicate under mu. Coalesce updates without blocking
+// a VM that is relinquishing or parking its lease.
+func (s *Runtime) notifyGCLeaseChangeLocked() {
+	select {
+	case s.gcParkChanged <- struct{}{}:
+	default:
 	}
 }
 

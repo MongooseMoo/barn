@@ -189,6 +189,9 @@ func (database *Database) readVMFrame(r *bufio.Reader) (task.VMFrameSnapshot, ty
 	if id, ok := asObjID(verbLocValue); ok {
 		verbLoc = id
 	}
+	if thisValue.IsAnonymous() {
+		thisObj = thisValue.Obj()
+	}
 	for i := 0; i < 4; i++ {
 		if _, err := readLine(r); err != nil {
 			return frame, activation, fmt.Errorf("read activation placeholder %d: %w", i, err)

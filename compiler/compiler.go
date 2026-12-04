@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"sort"
 	"strings"
@@ -50,13 +51,26 @@ type Compiler struct {
 
 // New constructs a compiler for one builtin registry layout.
 func New(builtinIDs map[string]int) *Compiler {
+	return NewWithReservedBuiltinIDs(builtinIDs, nil)
+}
+
+// NewWithReservedBuiltinIDs preserves named ABI slots in layout fingerprints
+// without making unavailable builtins resolvable in source.
+func NewWithReservedBuiltinIDs(builtinIDs, reservedIDs map[string]int) *Compiler {
 	snapshot := make(map[string]int, len(builtinIDs))
 	for name, id := range builtinIDs {
 		snapshot[canonicalIdentifier(name)] = id
 	}
-	ids := make([]int, 0, len(snapshot))
-	names := make([]string, 0, len(snapshot))
-	for name, id := range snapshot {
+	layoutIDs := snapshot
+	if len(reservedIDs) > 0 {
+		layoutIDs = maps.Clone(snapshot)
+		for name, id := range reservedIDs {
+			layoutIDs[canonicalIdentifier(name)] = id
+		}
+	}
+	ids := make([]int, 0, len(layoutIDs))
+	names := make([]string, 0, len(layoutIDs))
+	for name, id := range layoutIDs {
 		ids = append(ids, id)
 		names = append(names, name)
 	}
@@ -69,7 +83,7 @@ func New(builtinIDs map[string]int) *Compiler {
 	entries := make([]layoutEntry, 0, len(names))
 	var size int
 	for _, name := range names {
-		id := snapshot[name]
+		id := layoutIDs[name]
 		line := fmt.Sprintf("%s:%d\n", name, id)
 		entries = append(entries, layoutEntry{id: id, line: line})
 		size += len(line)
@@ -149,7 +163,7 @@ func (c *Compiler) CompileMOOWithKey(sourceLines []string, key sourcekey.Key) (*
 		if len(diagnostics) != 0 {
 			return nil, diagnostics
 		}
-		return c.compileParsedMOO(sourceLines, source, program)
+		return c.compileParsedMOO(sourceLines, source, program, loweringOptions{})
 	})
 }
 
@@ -162,7 +176,7 @@ func (c *Compiler) ParseValidatedMOO(sourceLines []string) (string, *ir.Program,
 		return "", nil, diagnostics
 	}
 	_, diagnostics = c.compileWithKey(sourcekey.Of(sourceLines), func() (*bytecode.Program, []Diagnostic) {
-		return c.compileParsedMOO(sourceLines, source, program)
+		return c.compileParsedMOO(sourceLines, source, program, loweringOptions{})
 	})
 	if len(diagnostics) != 0 {
 		return "", nil, diagnostics
@@ -201,9 +215,9 @@ func (c *Compiler) parseMOO(source string) (*ir.Program, []Diagnostic) {
 	return program, nil
 }
 
-func (c *Compiler) compileParsedMOO(sourceLines []string, source string, program *ir.Program) (*bytecode.Program, []Diagnostic) {
+func (c *Compiler) compileParsedMOO(sourceLines []string, source string, program *ir.Program, opts loweringOptions) (*bytecode.Program, []Diagnostic) {
 	elseIfArms := parser.ElseIfArms(source, program)
-	lower, compiled, err := lowerProgram(c.builtinIDs, numberStatements(program, elseIfArms), program, false)
+	lower, compiled, err := lowerProgram(c.builtinIDs, numberStatements(program, elseIfArms), program, opts)
 	if err == nil {
 		compiled.ForkSources, err = forkSources(elseIfArms, lower.forks)
 	}

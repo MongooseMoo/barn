@@ -248,7 +248,7 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 	}
 	s.beginFinalizationProducer()
 	defer s.finishFinalizationProducer()
-	var leasedTask *Task
+	var standaloneLease bool
 	var inheritedLease bool
 	var ownedCtx *task.Context
 	// A sweep runs as a registered task with a row, which its commit ends.
@@ -288,8 +288,8 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 		if inheritedLease {
 			s.releaseTaskExecution(ownerTaskID)
 		}
-		if leasedTask != nil {
-			s.releaseTaskExecution(leasedTask.ID)
+		if standaloneLease {
+			s.releaseTaskExecution(ownerTaskID)
 			scope.Finish()
 			s.flushDeferredGC()
 		}
@@ -308,13 +308,12 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 	}}
 	switch ownership {
 	case vmOwnershipNone:
-		if !s.acquireTaskExecution(t) {
+		ownerTaskID, standaloneLease = s.startTaskExecution(t, true)
+		if !standaloneLease {
 			return types.Err(types.E_INTRPT)
 		}
 		scope.Start()
-		leasedTask = t
 		ownership = vmOwnershipExecution
-		ownerTaskID = t.ID
 	case vmOwnershipExecution:
 		s.acquireInheritedTaskExecution(ownerTaskID)
 		inheritedLease = true
@@ -426,6 +425,8 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 	hookIdentity := metrics.Identity{TaskID: ownerTaskID, This: int64(objID), Verb: verbName}
 	if ownership == vmOwnershipSweep {
 		hookIdentity.TaskID = t.ID
+	} else if ownerTaskID < 0 && ownerTaskID != ambiguousExecutionOwnerID {
+		hookIdentity.TaskID = 0
 	}
 	ctx.StoreTxn.SetCommitWaitObserver(sharedCommitWaitObserver(scope, hookIdentity, nil))
 

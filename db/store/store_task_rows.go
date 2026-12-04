@@ -117,22 +117,24 @@ func (s *Store) notifyTaskRows(published []PublishedTaskRow) {
 }
 
 // ReadTaskRow returns task id's row as this transaction sees it: its own
-// staged write, or the latest published row, whose version the commit then
-// validates.
+// staged write, or its first observation of the published row. Direct
+// transactions read the current row.
 func (tx *StoreTxn) ReadTaskRow(id int64) (TaskRow, bool) {
 	if tx.staged != nil {
 		if row, staged := tx.staged.taskWrites[id]; staged {
 			return row, row.Status != TaskRowFinished
 		}
 	}
-	row, ok := tx.store.TaskRow(id)
-	if !tx.live() {
-		if tx.meta == nil {
-			lazySet(&tx.ensureMeta().taskReads, id, row.Version)
-		} else if _, marked := tx.meta.taskReads[id]; !marked {
-			lazySet(&tx.meta.taskReads, id, row.Version)
+	if tx.live() {
+		return tx.store.TaskRow(id)
+	}
+	if tx.meta != nil {
+		if row, marked := tx.meta.taskReads[id]; marked {
+			return row, row.Status != TaskRowFinished
 		}
 	}
+	row, ok := tx.store.TaskRow(id)
+	lazySet(&tx.ensureMeta().taskReads, id, row)
 	return row, ok
 }
 
@@ -167,10 +169,10 @@ func (tx *StoreTxn) validateTaskReadsLocked(first *types.ErrorCode) {
 	if tx.meta == nil {
 		return
 	}
-	for id, version := range tx.meta.taskReads {
-		if row := tx.store.tasks.rows[id]; row.Version != version {
+	for id, read := range tx.meta.taskReads {
+		if row := tx.store.tasks.rows[id]; row.Version != read.Version {
 			tx.noteConflict(first, types.E_INVARG, ReadConflict{Kind: ConflictTask, ObjID: types.ObjNothing,
-				Name: strconv.FormatInt(id, 10), Read: version, Live: row.Version, Missing: row.Version == 0})
+				Name: strconv.FormatInt(id, 10), Read: read.Version, Live: row.Version, Missing: row.Version == 0})
 		}
 	}
 }

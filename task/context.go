@@ -125,19 +125,26 @@ type Context struct {
 	// RuntimeOptions holds server/runtime feature flags visible to builtins and VM execution.
 	RuntimeOptions config.Options
 
-	// Log carries the task's identity (task id, player, verb) so that anything
-	// logged while the task runs is attributable without repeating those attrs
-	// at each call site. Use Logger() to read it; it may be nil.
+	// Log optionally overrides Logger's default task-scoped logger.
 	Log *slog.Logger
 }
 
-// Logger returns the task-scoped logger, falling back to the default logger for
-// contexts built without one (tests construct bare contexts freely).
+// Logger attaches task identity when requested, after the runtime and VM have
+// bound the task ID and current activation. Contexts without a task ID log
+// through the default logger.
 func (ctx *Context) Logger() *slog.Logger {
-	if ctx == nil || ctx.Log == nil {
-		return slog.Default()
+	if ctx != nil && ctx.Log != nil {
+		return ctx.Log
 	}
-	return ctx.Log
+	logger := slog.Default()
+	if ctx == nil || ctx.TaskID == 0 {
+		return logger
+	}
+	return logger.With(
+		slog.Int64("task_id", ctx.TaskID),
+		slog.Int64("player", int64(ctx.Player)),
+		slog.String("verb", ctx.Verb),
+	)
 }
 
 type PendingNotification struct {

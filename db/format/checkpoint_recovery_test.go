@@ -309,7 +309,10 @@ func TestCheckpointPublicationOrderPreservesRecoveryBeforeOutput(t *testing.T) {
 func TestCheckpointConcurrentLoadAndPublishKeepsOneGeneration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "out")
 	values := []types.Value{types.NewWaif(9, 3), types.NewWaif(9, 3), types.NewWaif(9, 3)}
-	publicationFixture(t, path, values[:1])
+	// Match the serialized identity while keeping each store's payload and
+	// publication clock independent.
+	initial := types.NewWaifWithIdentity(9, 3, values[0].WaifIdentity())
+	publicationFixture(t, path, []types.Value{initial})
 	var workers sync.WaitGroup
 	errorsFound := make(chan error, 40)
 	for _, value := range values {

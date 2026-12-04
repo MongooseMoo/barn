@@ -54,8 +54,12 @@ type shardedRWMutex struct {
 
 func (m *shardedRWMutex) RLock()                 { m.shards[0].mu.RLock() }
 func (m *shardedRWMutex) RUnlock()               { m.shards[0].mu.RUnlock() }
-func (m *shardedRWMutex) RLockShard(s uintptr)   { m.shards[s&(rwLockShardCount-1)].mu.RLock() }
-func (m *shardedRWMutex) RUnlockShard(s uintptr) { m.shards[s&(rwLockShardCount-1)].mu.RUnlock() }
+func (m *shardedRWMutex) RLockShard(s uintptr)   { m.readShard(s).RLock() }
+func (m *shardedRWMutex) RUnlockShard(s uintptr) { m.readShard(s).RUnlock() }
+
+func (m *shardedRWMutex) readShard(s uintptr) *sync.RWMutex {
+	return &m.shards[s&(rwLockShardCount-1)].mu
+}
 
 func (m *shardedRWMutex) Lock() {
 	for i := range m.shards {
@@ -429,6 +433,9 @@ type Store struct {
 	// is zero in production and the anonymous scans skip the directory walk.
 	// publishLocked maintains it.
 	dirAnonymous atomic.Int64
+	// directoryAnonymous contains only the ids tracked by dirAnonymous.
+	// Writers update it while holding the same store locks as slot publication.
+	directoryAnonymous sync.Map
 
 	// MVCC commit observability counters. Bumped lock-free, mirroring the
 	// anonCreations pattern. commitAttempts/Successes/Conflicts are bumped inside
@@ -622,8 +629,10 @@ func (s *Store) publishLocked(id types.ObjID, obj *Object) {
 	if isAnonymous := obj != nil && obj.anonymous; isAnonymous != wasAnonymous {
 		if isAnonymous {
 			s.dirAnonymous.Add(1)
+			s.directoryAnonymous.Store(id, struct{}{})
 		} else {
 			s.dirAnonymous.Add(-1)
+			s.directoryAnonymous.Delete(id)
 		}
 	}
 }
@@ -853,6 +862,14 @@ func (s *Store) republishForMutation(old *Object) *Object {
 		// it. Return it unchanged for the caller to mutate as before.
 		return old
 	}
+	fresh := s.republishNumberedForMutation(old)
+	s.pruneObjectHistory(old.id, s.historyFloor())
+	return fresh
+}
+
+// republishNumberedForMutation republishes and records a numbered image under
+// s.mu.Lock. The caller prunes that history at a safe reader floor.
+func (s *Store) republishNumberedForMutation(old *Object) *Object {
 	fresh := cloneObjectForReadTxn(old)
 	s.publishLocked(old.id, fresh)
 	// Retain the OLD (now superseded, immutable) image as the history node — no
@@ -860,7 +877,6 @@ func (s *Store) republishForMutation(old *Object) *Object {
 	// s.history.byID directly is safe: the caller holds s.mu.Lock (exclusive), which
 	// excludes the decentralized committers that guard it with history.mu.
 	s.history.byID[old.id] = withHistoryEntry(s.history.byID[old.id], objectHistory{ts: objectVersion(old), obj: old})
-	s.pruneObjectHistory(old.id, s.historyFloor())
 	return fresh
 }
 
@@ -940,8 +956,9 @@ func (s *Store) parentObjectLocked(id types.ObjID) *Object {
 // the object does not exist or is recycled/invalid. The store never hands out a
 // live *Object to external callers.
 func (s *Store) Get(id types.ObjID) (ObjectView, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	shard := s.mu.readShard(uintptr(id))
+	shard.RLock()
+	defer shard.RUnlock()
 
 	obj := s.liveObjectLocked(id)
 	if obj == nil {
@@ -1033,9 +1050,21 @@ func (s *Store) insertObjectLocked(obj *Object) {
 }
 
 func (s *Store) ObjectIDsByNameSubstring(needle string, caseSensitive bool) []types.ObjID {
+	return s.DirectTxn().CoarseObjectIDsByNameSubstring(needle, caseSensitive)
+}
+
+// CoarseObjectIDsByNameSubstring scans live topology. The caller holds the
+// coarse commit boundary and has applied staged creates and recycles. Names
+// written since that boundary remain private and override the live name.
+func (tx *StoreTxn) CoarseObjectIDsByNameSubstring(needle string, caseSensitive bool) []types.ObjID {
+	s := tx.store
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	var scalars map[types.ObjID]objectScalarWrite
+	if tx.staged != nil {
+		scalars = tx.staged.scalarWrites
+	}
 	searchNeedle := needle
 	if !caseSensitive {
 		searchNeedle = strings.ToLower(searchNeedle)
@@ -1048,6 +1077,9 @@ func (s *Store) ObjectIDsByNameSubstring(needle string, caseSensitive bool) []ty
 			return true
 		}
 		name := obj.name
+		if write := scalars[obj.id]; write.nameSet {
+			name = write.name
+		}
 		if !caseSensitive {
 			name = strings.ToLower(name)
 		}

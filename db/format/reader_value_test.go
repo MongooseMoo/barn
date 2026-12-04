@@ -77,6 +77,41 @@ func TestSkipValueAfterTypeMatchesWaifReader(t *testing.T) {
 	}
 }
 
+func TestReadWaifRecordFraming(t *testing.T) {
+	const validDefinition = "c 0\n#1\n#2\n0\n-1\n.\n"
+	for _, test := range []struct {
+		name, definition, reference, wantError string
+	}{
+		{name: "valid", definition: validDefinition, reference: "r 0\r\n.\r\n"},
+		{name: "creation marker", definition: "create 0\n#1\n#2\n0\n-1\n.\n", wantError: "creation marker"},
+		{name: "creation index", definition: "c 1\n#1\n#2\n0\n-1\n.\n", wantError: "creation index"},
+		{name: "property definitions", definition: "c 0\n#1\n#2\n-1\n-1\n.\n", wantError: "property definition count"},
+		{name: "creation terminator", definition: "c 0\n#1\n#2\n0\n-1\nend\n", wantError: "WAIF terminator"},
+		{name: "reference terminator", definition: validDefinition, reference: "r 0\nend\n", wantError: "WAIF terminator"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			database := &Database{Version: 17}
+			read := func(text string) (types.Value, error) {
+				return database.readValueAfterType(bufio.NewReader(strings.NewReader(text)), TypeWaif)
+			}
+			first, err := read(test.definition)
+			if test.reference != "" {
+				if err != nil {
+					t.Fatalf("read valid definition: %v", err)
+				}
+				var ref types.Value
+				ref, err = read(test.reference)
+				if test.wantError == "" && (err != nil || ref.WaifIdentity() != first.WaifIdentity()) {
+					t.Fatalf("reference did not resolve to its definition: %v", err)
+				}
+			}
+			if test.wantError != "" && (err == nil || !strings.Contains(err.Error(), test.wantError)) {
+				t.Fatalf("read WAIF error = %v, want %q", err, test.wantError)
+			}
+		})
+	}
+}
+
 // Toast stores an error value as the whole 64-bit number of its value union
 // (db_io.cc dbio_write_var), but an error literal only ever assigns the 32-bit
 // error code (parser.y), so the upper half is leftover memory. Toast reads the

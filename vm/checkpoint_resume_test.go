@@ -516,7 +516,7 @@ func reloadCheckpoint(t *testing.T, machine *VM, store *dbstore.Store, forks []s
 			t.Fatal(err)
 		}
 		restoredForks[i] = sourceFuzzFork{id: saved.ID, program: program, programmer: saved.Programmer, info: &types.ForkInfo{
-			Variables: variables, SourceLines: saved.Code,
+			Variables: variables, SourceLines: saved.Code, FirstLine: saved.FirstLine,
 			ThisObj: saved.This, ThisValue: types.None, Player: saved.Player,
 			Caller: saved.Player, Verb: saved.Verb, VerbLoc: saved.VerbLoc, Debug: saved.Debug,
 		}}

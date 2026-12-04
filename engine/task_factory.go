@@ -330,12 +330,11 @@ func (s *Runtime) CreateForkedTask(parent *task.State, forkInfo *types.ForkInfo)
 	if parentTxn != nil {
 		parentTxn.StageTaskRow(taskID, dbstore.TaskRow{Owner: programmer, Status: dbstore.TaskRowRunning, By: parent.ID})
 	}
-	childID := s.queueTask(t, parentTxn == nil)
 	if parent != nil {
-		parent.CreatedForks = append(parent.CreatedForks, childID)
-		s.session.Coverage().Inherit(parent.ID, childID)
+		parent.CreatedForks = append(parent.CreatedForks, taskID)
+		s.session.Coverage().Inherit(parent.ID, taskID)
 	}
-	return childID
+	return s.queueTask(t, parentTxn == nil)
 }
 
 // ResumeTask resumes a suspended task
@@ -364,6 +363,7 @@ func (s *Runtime) KillTask(taskID int64, killerID types.ObjID) error {
 	}
 
 	t.Kill()
+	s.session.CancelHTTPReadTask(taskID)
 	return nil
 }
 
@@ -404,7 +404,13 @@ func (s *Runtime) resumeReadingTask(player types.ObjID, value types.Value) bool 
 	}
 	admissionCtx, cancel := context.WithCancel(s.inputAdmissionContext)
 	defer cancel()
-	t.SetCancelFunc(cancel)
+	// A waiter does not own the slice's cancellation callback.
+	killCtx := t.KillContext()
+	stopKill := context.AfterFunc(killCtx, cancel)
+	defer stopKill()
+	if killCtx.Err() != nil {
+		cancel()
+	}
 	scope, err := s.admission.Enter(admissionCtx, inputAdmissionKey(player))
 	if err != nil {
 		return false
@@ -412,7 +418,7 @@ func (s *Runtime) resumeReadingTask(player types.ObjID, value types.Value) bool 
 	defer scope.Finish()
 	// Resume directly into a claimed state. Publishing TaskQueued here lets the
 	// ticker select this saved VM before this goroutine enters runTask.
-	if !t.IsReadingFrom(player) || !t.ResumeAndClaim(value) {
+	if !t.ResumeReadingAndClaim(player, value) {
 		return false
 	}
 	if _, err := s.runTaskAdmitted(t, scope, true); err != nil {

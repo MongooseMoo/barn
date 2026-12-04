@@ -457,8 +457,6 @@ func builtinIsa(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinLocateByName(ctx *Execution, args []types.Value) types.Result {
-	store := ctx.Store
-
 	if len(args) < 1 || len(args) > 2 {
 		return types.Err(types.E_ARGS)
 	}
@@ -481,7 +479,10 @@ func builtinLocateByName(ctx *Execution, args []types.Value) types.Result {
 		}
 	}
 
-	matchingIDs := store.ObjectIDsByNameSubstring(needleStr, caseSensitive)
+	if res, ok := beforeCoarse(ctx, "locate_by_name"); !ok {
+		return res
+	}
+	matchingIDs := readTxn(ctx).CoarseObjectIDsByNameSubstring(needleStr, caseSensitive)
 	matches := make([]types.Value, 0, len(matchingIDs))
 	for _, id := range matchingIDs {
 		matches = append(matches, types.NewObj(id))
