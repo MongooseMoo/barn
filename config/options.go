@@ -12,7 +12,9 @@ const (
 // Options holds Barn runtime options that affect Toast-compatible semantics.
 type Options struct {
 	OutboundNetwork bool
-	PromoteNumbers  bool
+	// OutboundAllowlist is operator-owned; nil denies the default restricted ranges.
+	OutboundAllowlist *OutboundPolicy
+	PromoteNumbers    bool
 	// ValidIncarnation admits valid(object, expected incarnation_id), the
 	// Mongoose ToastStunt fork's two-argument valid. Stock Toast takes one.
 	ValidIncarnation bool

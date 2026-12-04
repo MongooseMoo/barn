@@ -53,7 +53,7 @@ type txnRecord struct {
 func recordTxn(tx *StoreTxn) txnRecord {
 	writes := make(map[propertyWriteKey]stagedWrite, len(tx.propertyWrites))
 	for key, w := range tx.propertyWrites {
-		writes[key] = stagedWrite{name: w.name, value: w.value, clear: w.prop.clear, orig: w.orig.value, hasOrig: w.hasOrig}
+		writes[key] = stagedWrite{name: w.name, value: w.prop.value, clear: w.prop.clear, orig: w.orig.value, hasOrig: w.hasOrig}
 	}
 	return txnRecord{
 		scalarReads:        maps.Clone(tx.scalarReads),

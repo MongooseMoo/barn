@@ -23,7 +23,11 @@ func (database *Database) repairStartupIssues() {
 	database.repairInvalidObjectReferences(&positions)
 	database.repairCycles(&positions)
 	database.repairTopDownInconsistencies(&positions)
-	database.repairBottomUpInconsistencies(&positions)
+	if database.repairBottomUpInconsistencies(&positions) {
+		// Reverse-only claims can introduce edges that the first cycle pass
+		// could not see. The common already-consistent case needs one pass.
+		database.repairCycles(&positions)
+	}
 }
 
 func formatOneObjRepair(prefix string, id types.ObjID) string {
@@ -263,9 +267,9 @@ func (positions *objectPositions) get(id types.ObjID) (int, bool) {
 	return off, true
 }
 
-func (positions *objectPositions) isValid(id types.ObjID) bool {
+func (positions *objectPositions) isValidObject(id types.ObjID) bool {
 	if id < 0 {
-		return id == types.ObjNothing
+		return false
 	}
 	pos, ok := positions.get(id)
 	if !ok {
@@ -278,14 +282,17 @@ func (database *Database) filterInvalidParents(positions *objectPositions, obj *
 	parents := obj.Parents()
 	kept := 0
 	for i, parentID := range parents {
-		if positions.isValid(parentID) {
+		if positions.isValidObject(parentID) {
 			if kept != i {
 				parents[kept] = parentID
 			}
 			kept++
 			continue
 		}
-		database.recordStartupRepair(formatTwoObjRepair(obj.ID(), ".parent = #", parentID, " <invalid> ... removed"))
+		// Legacy files can encode no parent as #-1, including in a list.
+		if parentID != types.ObjNothing {
+			database.recordStartupRepair(formatTwoObjRepair(obj.ID(), ".parent = #", parentID, " <invalid> ... removed"))
+		}
 	}
 	if kept != len(parents) {
 		obj.SetParents(parents[:kept])
@@ -296,7 +303,7 @@ func (database *Database) filterInvalidChildren(positions *objectPositions, obj 
 	children := obj.Children()
 	kept := 0
 	for i, childID := range children {
-		if positions.isValid(childID) {
+		if positions.isValidObject(childID) {
 			if kept != i {
 				children[kept] = childID
 			}
@@ -314,7 +321,7 @@ func (database *Database) filterInvalidContents(positions *objectPositions, obj 
 	contents := obj.Contents()
 	kept := 0
 	for i, contentID := range contents {
-		if positions.isValid(contentID) {
+		if positions.isValidObject(contentID) {
 			if kept != i {
 				contents[kept] = contentID
 			}
@@ -333,13 +340,13 @@ func (database *Database) repairInvalidObjectReferences(positions *objectPositio
 		minID, maxID := positions.minID, positions.maxID
 		for _, obj := range positions.objs {
 			for _, parentID := range obj.Parents() {
-				if (parentID < minID || parentID > maxID) && parentID != types.ObjNothing {
+				if parentID < minID || parentID > maxID {
 					database.filterInvalidParents(positions, obj)
 					break
 				}
 			}
 			for _, childID := range obj.Children() {
-				if (childID < minID || childID > maxID) && childID != types.ObjNothing {
+				if childID < minID || childID > maxID {
 					database.filterInvalidChildren(positions, obj)
 					break
 				}
@@ -349,7 +356,7 @@ func (database *Database) repairInvalidObjectReferences(positions *objectPositio
 				obj.SetLocation(types.ObjNothing)
 			}
 			for _, contentID := range obj.Contents() {
-				if (contentID < minID || contentID > maxID) && contentID != types.ObjNothing {
+				if contentID < minID || contentID > maxID {
 					database.filterInvalidContents(positions, obj)
 					break
 				}
@@ -365,7 +372,7 @@ func (database *Database) repairInvalidObjectReferences(positions *objectPositio
 		if len(obj.Children()) > 0 {
 			database.filterInvalidChildren(positions, obj)
 		}
-		if loc := obj.Location(); loc != types.ObjNothing && !positions.isValid(loc) {
+		if loc := obj.Location(); loc != types.ObjNothing && !positions.isValidObject(loc) {
 			database.recordStartupRepair(formatTwoObjRepair(obj.ID(), ".location = #", loc, " <invalid> ... fixed"))
 			obj.SetLocation(types.ObjNothing)
 		}
@@ -376,31 +383,73 @@ func (database *Database) repairInvalidObjectReferences(positions *objectPositio
 }
 
 func (database *Database) repairCycles(positions *objectPositions) {
-	parentCycles := parentCycleMembers(positions)
-	locationCycles := locationCycleMembers(positions)
+	parentCycles := parentCycleComponents(positions)
+	locationCycles := locationCyclePaths(positions)
 	if parentCycles == nil && locationCycles == nil {
 		return
 	}
 
-	for i, obj := range positions.objs {
-		if parentCycles != nil && parentCycles[i] {
-			database.recordStartupRepair(formatOneObjRepair("Cycle in parent chain of #", obj.ID()))
-			obj.SetParents(nil)
+	type edge struct{ owner, member types.ObjID }
+	removedChildren := make(map[edge]struct{})
+	removedContents := make(map[edge]struct{})
+	// A valid reciprocal link leading into a cycle becomes safe once the
+	// cycle itself is cut. Keep it, including across checkpoint restart.
+	if locationCycles != nil {
+		for _, obj := range positions.objs {
+			for _, id := range obj.Contents() {
+				if pos, ok := positions.get(id); ok && locationCycles[pos] == locationReachesCycle && positions.objs[pos].Location() == obj.ID() {
+					locationCycles[pos] = locationKeepReciprocal
+				}
+			}
 		}
-		if locationCycles != nil && locationCycles[i] {
+	}
+	for i, obj := range positions.objs {
+		if parentCycles != nil && parentCycles[i] != 0 {
+			database.recordStartupRepair(formatOneObjRepair("Cycle in parent chain of #", obj.ID()))
+			parents := slices.DeleteFunc(obj.Parents(), func(parent types.ObjID) bool {
+				pos, ok := positions.get(parent)
+				if !ok || parentCycles[pos] != parentCycles[i] {
+					return false
+				}
+				removedChildren[edge{parent, obj.ID()}] = struct{}{}
+				return true
+			})
+			if len(parents) == 0 {
+				parents = nil
+			}
+			obj.SetParents(parents)
+		}
+		if locationCycles != nil && locationCycles[i] >= locationReachesCycle {
 			database.recordStartupRepair(formatOneObjRepair("Cycle in location chain of #", obj.ID()))
-			obj.SetLocation(types.ObjNothing)
+			if locationCycles[i] != locationKeepReciprocal {
+				removedContents[edge{obj.Location(), obj.ID()}] = struct{}{}
+				obj.SetLocation(types.ObjNothing)
+			}
+		}
+	}
+	for _, obj := range positions.objs {
+		if len(removedChildren) != 0 {
+			obj.SetChildren(slices.DeleteFunc(obj.Children(), func(child types.ObjID) bool {
+				_, removed := removedChildren[edge{obj.ID(), child}]
+				return removed
+			}))
+		}
+		if len(removedContents) != 0 {
+			obj.SetContents(slices.DeleteFunc(obj.Contents(), func(content types.ObjID) bool {
+				_, removed := removedContents[edge{obj.ID(), content}]
+				return removed
+			}))
 		}
 	}
 }
 
-// parentCycleMembers reports, for each object in positions, whether it can reach
-// itself through one or more parent edges: whether it lies on a parent cycle.
+// parentCycleComponents gives every vertex of a parent cycle its component ID.
+// A zero ID marks an acyclic vertex. Cut only links within the same component.
 // An object that only inherits from a cycle is not on it. It finds the
 // strongly connected components of the parent graph once (Tarjan); an object
 // is on a cycle when its component has more than one member or it is its own
 // parent. Parent IDs with no object have no edges.
-func parentCycleMembers(positions *objectPositions) []bool {
+func parentCycleComponents(positions *objectPositions) []int32 {
 	objs := positions.objs
 	n := len(objs)
 	if n == 0 {
@@ -411,12 +460,12 @@ func parentCycleMembers(positions *objectPositions) []bool {
 		index, lowlink int32
 	}
 	nodes := make([]tarjanNode, n)
-	var onCycle []bool
-	markCycle := func(idx int32) {
+	var onCycle []int32
+	markCycle := func(idx, component int32) {
 		if onCycle == nil {
-			onCycle = make([]bool, n)
+			onCycle = make([]int32, n)
 		}
-		onCycle[idx] = true
+		onCycle[idx] = component + 1
 	}
 	var stack []int32
 	next := int32(1)
@@ -434,7 +483,7 @@ func parentCycleMembers(positions *objectPositions) []bool {
 			}
 			w := int32(pos)
 			if w == v {
-				markCycle(v)
+				markCycle(v, v)
 			}
 			if nodes[w].index == 0 {
 				connect(w)
@@ -455,7 +504,7 @@ func parentCycleMembers(positions *objectPositions) []bool {
 		for _, w := range component {
 			nodes[w].index = -nodes[w].index
 			if len(component) > 1 {
-				markCycle(w)
+				markCycle(w, v)
 			}
 		}
 		stack = stack[:top]
@@ -482,65 +531,71 @@ func parentCycleMembers(positions *objectPositions) []bool {
 	return onCycle
 }
 
-// locationCycleMembers reports, for each object in positions, whether following
-// its location chain revisits an object, so the chain from it reaches a
-// cycle whether or not the object itself is on it. A location chain ends at
-// #-1 or at an ID with no object. Each object has one location, so one walk
-// per unresolved chain settles every object on it.
-func locationCycleMembers(positions *objectPositions) []bool {
+const (
+	locationUnknown uint8 = iota
+	locationOnPath
+	locationAcyclic
+	locationReachesCycle
+	locationCycleMember
+	locationKeepReciprocal
+)
+
+// locationCyclePaths distinguishes cycle members from objects whose location
+// chain reaches a cycle. Each object has one location, so one walk per
+// unresolved chain settles every object on it.
+func locationCyclePaths(positions *objectPositions) []uint8 {
 	objs := positions.objs
 	n := len(objs)
 	if n == 0 {
 		return nil
 	}
-	const (
-		unknown uint8 = iota
-		onPath
-		acyclic
-		cyclic
-	)
 	state := make([]uint8, n)
 	var path []int
 	anyCycle := false
 	for start, obj := range objs {
-		if state[start] != unknown {
+		if state[start] != locationUnknown {
 			continue
 		}
 		loc := obj.Location()
 		if loc == types.ObjNothing {
-			state[start] = acyclic
+			state[start] = locationAcyclic
 			continue
 		}
 		nextPos, ok := positions.get(loc)
 		if !ok {
-			state[start] = acyclic
+			state[start] = locationAcyclic
 			continue
 		}
 		switch state[nextPos] {
-		case acyclic:
-			state[start] = acyclic
+		case locationAcyclic:
+			state[start] = locationAcyclic
 			continue
-		case cyclic:
-			state[start] = cyclic
+		case locationCycleMember, locationReachesCycle:
+			state[start] = locationReachesCycle
 			anyCycle = true
 			continue
 		}
 
 		path = path[:0]
-		state[start] = onPath
+		state[start] = locationOnPath
 		path = append(path, start)
-		reachesCycle := false
+		settled := locationAcyclic
+		cycleStart := -1
 		pos := nextPos
 	walk:
 		for {
 			switch state[pos] {
-			case acyclic:
+			case locationAcyclic:
 				break walk
-			case cyclic, onPath:
-				reachesCycle = true
+			case locationCycleMember, locationReachesCycle:
+				settled = locationReachesCycle
+				break walk
+			case locationOnPath:
+				settled = locationReachesCycle
+				cycleStart = pos
 				break walk
 			}
-			state[pos] = onPath
+			state[pos] = locationOnPath
 			path = append(path, pos)
 			nextLoc := objs[pos].Location()
 			if nextLoc == types.ObjNothing {
@@ -552,12 +607,13 @@ func locationCycleMembers(positions *objectPositions) []bool {
 				break
 			}
 		}
-		settled := acyclic
-		if reachesCycle {
-			settled = cyclic
+		if settled == locationReachesCycle {
 			anyCycle = true
 		}
 		for _, p := range path {
+			if p == cycleStart {
+				settled = locationCycleMember
+			}
 			state[p] = settled
 		}
 	}
@@ -565,11 +621,7 @@ func locationCycleMembers(positions *objectPositions) []bool {
 	if !anyCycle {
 		return nil
 	}
-	reaches := make([]bool, n)
-	for i, s := range state {
-		reaches[i] = s == cyclic
-	}
-	return reaches
+	return state
 }
 
 // smallRelationScan is the list length up to which relationIndex scans a
@@ -719,9 +771,11 @@ func (database *Database) repairTopDownInconsistencies(positions *objectPosition
 	}
 }
 
-func (database *Database) repairBottomUpInconsistencies(positions *objectPositions) {
+// repairBottomUpInconsistencies reports whether it added a forward edge.
+func (database *Database) repairBottomUpInconsistencies(positions *objectPositions) bool {
 	parents := newRelationIndex(positions)
 	objs := positions.objs
+	added := false
 	for i, obj := range objs {
 		objID := obj.ID()
 		for _, childID := range obj.Children() {
@@ -734,18 +788,29 @@ func (database *Database) repairBottomUpInconsistencies(positions *objectPositio
 				if !parents.contains(childPos, ps, i) {
 					database.recordStartupRepair(formatTwoObjRepair(objID, " not in it's child's (#", childID, ") parents"))
 					child.SetParents(parents.add(childPos, ps, i))
+					added = true
 				}
 			}
 		}
 
-		for _, contentID := range obj.Contents() {
-			if contentPos, ok := positions.get(contentID); ok {
-				content := objs[contentPos]
-				if content.Location() != objID {
-					database.recordStartupRepair(formatTwoObjRepair(objID, " not in it's content's (#", contentID, ") location"))
-					content.SetLocation(objID)
-				}
+		obj.SetContents(slices.DeleteFunc(obj.Contents(), func(contentID types.ObjID) bool {
+			contentPos, ok := positions.get(contentID)
+			if !ok {
+				return false
 			}
-		}
+			content := objs[contentPos]
+			loc := content.Location()
+			if loc == objID {
+				return false
+			}
+			database.recordStartupRepair(formatTwoObjRepair(objID, " not in it's content's (#", contentID, ") location"))
+			if loc != types.ObjNothing {
+				return true
+			}
+			content.SetLocation(objID)
+			added = true
+			return false
+		}))
 	}
+	return added
 }

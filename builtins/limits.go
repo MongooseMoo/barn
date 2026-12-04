@@ -16,9 +16,8 @@ import (
 // raises a smaller positive max_list_value_bytes to it.
 const MinListValueBytesLimit = 1021
 
-// Each Registry caches server options (matching ToastStunt's
-// _server_int_option_cache). load_server_options() updates only the executing
-// registry and limit-checking functions read that same registry.
+// Each session caches its server options, matching ToastStunt's
+// _server_int_option_cache. load_server_options() updates the current session.
 const (
 	defaultMaxStringConcat    = 64537861
 	defaultMaxListValueBytes  = 64537861
@@ -45,10 +44,7 @@ func (r *Session) IncludeRTVars(ctx *task.Context) bool {
 	if snapshot := pendingServerOptions(ctx); snapshot != nil {
 		return snapshot.IncludeRTVars
 	}
-	state := &r.runtime.serverOptions
-	state.mu.RLock()
-	defer state.mu.RUnlock()
-	return state.includeRTVars
+	return r.runtime.serverOptions.Load().IncludeRTVars
 }
 
 // MaxConcatCatchable reports the cached max_concat_catchable flag, false by
@@ -57,10 +53,7 @@ func (r *Session) MaxConcatCatchable(ctx *task.Context) bool {
 	if snapshot := pendingServerOptions(ctx); snapshot != nil {
 		return snapshot.MaxConcatCatchable
 	}
-	state := &r.runtime.serverOptions
-	state.mu.RLock()
-	defer state.mu.RUnlock()
-	return state.maxConcatCatchable
+	return r.runtime.serverOptions.Load().MaxConcatCatchable
 }
 
 // SecondsAbortResult is what a task that ran out of seconds ends with. The VM
@@ -88,17 +81,12 @@ func (ctx *Execution) spaceResult() types.Result {
 // GetMaxStringConcat returns the cached max_string_concat limit.
 // Returns -1 if not set (use default from Context).
 func (r *Session) GetMaxStringConcat() int {
-	state := &r.runtime.serverOptions
-	state.mu.RLock()
-	defer state.mu.RUnlock()
-	return state.maxStringConcat
+	return r.runtime.serverOptions.Load().MaxStringConcat
 }
 
 func (r *Session) GetCryptWorkLimits() (int, int) {
-	state := &r.runtime.serverOptions
-	state.mu.RLock()
-	defer state.mu.RUnlock()
-	return state.maxCryptBcryptCost, state.maxCryptSHARounds
+	options := r.runtime.serverOptions.Load()
+	return options.MaxCryptBcryptCost, options.MaxCryptSHARounds
 }
 
 // TaskLimits returns the tick and seconds limits a task takes as it starts or
@@ -133,13 +121,7 @@ func (r *Session) GetMaxStackDepth(store *dbstore.Store) int {
 		return defaultMaxStackDepth
 	}
 
-	state := &r.runtime.serverOptions
-	state.mu.RLock()
-	defer state.mu.RUnlock()
-	if state.maxStackDepth < defaultMaxStackDepth {
-		return defaultMaxStackDepth
-	}
-	return state.maxStackDepth
+	return max(r.runtime.serverOptions.Load().MaxStackDepth, defaultMaxStackDepth)
 }
 
 func findDefinedProperty(objID types.ObjID, name string, store *dbstore.Store) (dbstore.PropertyView, bool) {
@@ -154,7 +136,7 @@ type propertyReader func(types.ObjID, string) (dbstore.PropertyView, bool)
 
 func (r *Session) cacheServerOptionsDefaults() {
 	snapshot := defaultServerOptionsSnapshot()
-	r.applyServerOptionsSnapshot(&snapshot)
+	r.runtime.serverOptions.Store(&snapshot)
 }
 
 func defaultServerOptionsSnapshot() task.PendingServerOptions {
@@ -174,18 +156,11 @@ func (r *Session) applyServerOptionsSnapshot(snapshot *task.PendingServerOptions
 		r.cacheServerOptionsDefaults()
 		return
 	}
-	state := &r.runtime.serverOptions
-	state.mu.Lock()
-	state.maxStringConcat = snapshot.MaxStringConcat
-	state.maxListValueBytes = snapshot.MaxListValueBytes
-	state.maxMapValueBytes = snapshot.MaxMapValueBytes
-	state.maxQueuedOutput = snapshot.MaxQueuedOutput
-	state.maxStackDepth = snapshot.MaxStackDepth
-	state.maxCryptBcryptCost = snapshot.MaxCryptBcryptCost
-	state.maxCryptSHARounds = snapshot.MaxCryptSHARounds
-	state.includeRTVars = snapshot.IncludeRTVars
-	state.maxConcatCatchable = snapshot.MaxConcatCatchable
-	state.mu.Unlock()
+	// Publish a private copy. Task-local snapshots and protected builtin state
+	// are owned by their separate publication paths.
+	published := *snapshot
+	published.ProtectedBuiltins = nil
+	r.runtime.serverOptions.Store(&published)
 }
 
 func collectServerOptions(findProperty propertyReader, findDefined propertyReader) task.PendingServerOptions {
@@ -354,10 +329,7 @@ func (r *Session) maxQueuedOutputFor(ctx *task.Context) int64 {
 	if view := pendingServerOptions(ctx); view != nil {
 		return view.MaxQueuedOutput
 	}
-	state := &r.runtime.serverOptions
-	state.mu.RLock()
-	defer state.mu.RUnlock()
-	return state.maxQueuedOutput
+	return r.runtime.serverOptions.Load().MaxQueuedOutput
 }
 
 func canonicalizeLimit(value, min, max int) int {
@@ -404,19 +376,13 @@ func ValueBytes(v types.Value) int {
 // GetMaxListValueBytes returns the cached max_list_value_bytes limit.
 // Returns the currently cached effective limit.
 func (r *Session) GetMaxListValueBytes() int {
-	state := &r.runtime.serverOptions
-	state.mu.RLock()
-	defer state.mu.RUnlock()
-	return state.maxListValueBytes
+	return r.runtime.serverOptions.Load().MaxListValueBytes
 }
 
 // GetMaxMapValueBytes returns the cached max_map_value_bytes limit.
 // Returns the currently cached effective limit.
 func (r *Session) GetMaxMapValueBytes() int {
-	state := &r.runtime.serverOptions
-	state.mu.RLock()
-	defer state.mu.RUnlock()
-	return state.maxMapValueBytes
+	return r.runtime.serverOptions.Load().MaxMapValueBytes
 }
 
 // ListValueLimitForTask is the max_list_value_bytes limit CheckListLimitForTask
@@ -489,6 +455,34 @@ func (r *Session) CheckStringLengthForTask(ctx *task.Context, length int) types.
 // CheckStringLimitForTask is CheckStringLimit against the task's own limit.
 func (r *Session) CheckStringLimitForTask(ctx *task.Context, s string) types.ErrorCode {
 	return r.CheckStringLengthForTask(ctx, len(s))
+}
+
+// checkOutputValueLimits applies the task's quotas to a produced value and
+// its nested collection values.
+func (ctx *Execution) checkOutputValueLimits(v types.Value) types.ErrorCode {
+	switch v.Type() {
+	case types.TYPE_STR:
+		return ctx.Session.CheckStringLimitForTask(ctx.Context, v.Str())
+	case types.TYPE_LIST:
+		if err := ctx.Session.CheckListLimitForTask(ctx.Context, v); err != types.E_NONE {
+			return err
+		}
+		for _, e := range v.Elements() {
+			if err := ctx.checkOutputValueLimits(e); err != types.E_NONE {
+				return err
+			}
+		}
+	case types.TYPE_MAP:
+		if err := ctx.Session.CheckMapLimitForTask(ctx.Context, v); err != types.E_NONE {
+			return err
+		}
+		for _, pair := range v.Pairs() {
+			if err := ctx.checkOutputValueLimits(pair[1]); err != types.E_NONE {
+				return err
+			}
+		}
+	}
+	return types.E_NONE
 }
 
 func limitsDescriptors() []Descriptor {

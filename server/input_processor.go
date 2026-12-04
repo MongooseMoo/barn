@@ -155,6 +155,8 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 	}
 
 	var readDeadline time.Time
+	deadlineTransport, _ := conn.transport.(interface{ SetReadDeadline(time.Time) error })
+	tcpTransport, _ := conn.transport.(*TCPTransport)
 	for {
 		select {
 		case <-conn.ctx.Done():
@@ -162,11 +164,15 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 		default:
 		}
 
-		if deadlineTransport, ok := conn.transport.(interface{ SetReadDeadline(time.Time) error }); ok {
+		if deadlineTransport != nil {
 			// Toast times out only inbound connections that have not logged in.
 			if conn.IsLoggedIn() || conn.IsOutbound() {
 				readDeadline = time.Time{}
-				_ = deadlineTransport.SetReadDeadline(time.Time{})
+				if tcpTransport != nil {
+					tcpTransport.clearReadDeadline()
+				} else {
+					_ = deadlineTransport.SetReadDeadline(time.Time{})
+				}
 			} else {
 				if readDeadline.IsZero() {
 					now := time.Now()
@@ -195,7 +201,7 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 					line, err = binaryTransport.ReadChunk()
 				}
 			} else {
-				line, err = conn.ReadLine()
+				line, err = conn.transport.ReadLine()
 			}
 		} else if binaryTransport, ok := conn.transport.(BinaryTransport); ok {
 			// The text-mode mirror of the binary wait above: interpret only
@@ -208,7 +214,7 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 		} else if inputTransport, ok := conn.transport.(InputTransport); ok {
 			line, isOutOfBand, err = inputTransport.ReadInput()
 		} else {
-			line, err = conn.ReadLine()
+			line, err = conn.transport.ReadLine()
 		}
 		if err != nil {
 			// Binary output can wake a reader even before authentication (Mongoose
@@ -241,6 +247,7 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 		// mode wake retries the same read deadline without extending it.
 		readDeadline = time.Time{}
 		received := time.Now()
+		conn.recordInput(received)
 		diagnostic := metrics.NewCommand(conn.ID, int64(conn.inputPlayer()), received, p.commandContext)
 		size := len(line)
 		if !buffer.acquire(p.ctx, conn.ctx, size) {
@@ -536,42 +543,40 @@ func (p *InputProcessor) processInput(input command.InputEvent) {
 	// not when the line was read: a login slice that yielded can log the
 	// connection in after this line was read.
 	if cm := p.connManager; cm != nil && input.ConnID > 0 {
-		cm.mu.Lock()
+		cm.mu.RLock()
 		conn := cm.connections[input.ConnID]
 		if conn == nil || conn.ctx.Err() != nil {
-			cm.mu.Unlock()
+			cm.mu.RUnlock()
 			return
 		}
 		input.Player = conn.inputPlayer()
 		// A displaced transport can still be open while writing its redirect.
 		isCurrent := cm.playerConns[input.Player] == conn
-		cm.mu.Unlock()
+		cm.mu.RUnlock()
 		if !isCurrent {
 			return
 		}
 	}
-	input.Line = unquoteInBandInput(input.Line)
-
-	oob := strings.HasPrefix(input.Line, "#$#")
 	disableOOB := p.runtime.Session().ConnectionOptionTruthy(input.ConnID, "disable-oob")
-	if input.IsOutOfBand || (oob && !disableOOB) {
+	if input.IsOutOfBand || (!disableOOB && strings.HasPrefix(input.Line, "#$#")) {
 		input.Diagnostic.Classify("out_of_band")
 		if !disableOOB {
 			p.processOutOfBand(input)
 		}
 		return
 	}
-	if !oob || disableOOB {
-		handled, flushed := p.runtime.Session().HandleHeldInput(input.Player, input.ConnID, input.Line, false)
-		if handled {
-			input.Diagnostic.Classify("held_input")
-			if flushed != nil && p.connManager != nil {
-				if conn := p.connManager.getConnectionByConnID(input.ConnID); conn != nil {
-					builtins.ReportFlushedInput(flushed, conn.Send)
-				}
+	if !disableOOB {
+		input.Line = unquoteInBandInput(input.Line)
+	}
+	handled, flushed := p.runtime.Session().HandleHeldInput(input.Player, input.ConnID, input.Line, false)
+	if handled {
+		input.Diagnostic.Classify("held_input")
+		if flushed != nil && p.connManager != nil {
+			if conn := p.connManager.getConnectionByConnID(input.ConnID); conn != nil {
+				builtins.ReportFlushedInput(flushed, conn.Send)
 			}
-			return
 		}
+		return
 	}
 
 	if p.deliverToReadingTask(input.Player, input.Line) {
@@ -709,10 +714,8 @@ func (p *InputProcessor) processDisconnect(input command.InputEvent) {
 	if wasLoggedIn {
 		if mapped := cm.playerConns[player]; mapped == conn {
 			delete(cm.playerConns, player)
-			cm.restorePreviousPlayerConnLocked(player, conn)
 		} else {
 			replacementActive = mapped != nil
-			cm.removePlayerHistoryConnLocked(player, conn)
 		}
 	} else if mapped := cm.playerConns[types.ObjID(-conn.ID)]; mapped == conn {
 		delete(cm.playerConns, types.ObjID(-conn.ID))

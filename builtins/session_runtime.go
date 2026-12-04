@@ -5,13 +5,17 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/MongooseMoo/barn/coverage"
 	"github.com/MongooseMoo/barn/internal/wasmbuiltins"
+	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
 
 // sessionRuntime owns the mutable resources created by builtin calls. Keeping
 // it private prevents callers from bypassing Session's lifecycle.
 type sessionRuntime struct {
+	coverage coverage.Registry
+
 	files struct {
 		mu      sync.Mutex
 		nextID  int64
@@ -29,7 +33,7 @@ type sessionRuntime struct {
 		ids map[types.ObjID]int
 	}
 	protected         atomic.Pointer[protectedSet]
-	serverOptions     serverOptionsState
+	serverOptions     atomic.Pointer[task.PendingServerOptions]
 	connectionOptions struct {
 		mu           sync.RWMutex
 		byConnection map[int64]map[string]types.Value
@@ -48,6 +52,7 @@ type sessionRuntime struct {
 	}
 	background backgroundHandleTable
 	pcre       pcreStatsCache
+	curl       curlTransportCache
 	// Keep cold extension state separate from native caches and their locks.
 	wasm *wasmSessionState
 }
@@ -56,19 +61,6 @@ type wasmSessionState struct {
 	mu      sync.Mutex
 	manager *wasmbuiltins.Manager
 	closed  bool
-}
-
-type serverOptionsState struct {
-	mu                 sync.RWMutex
-	maxStringConcat    int
-	maxListValueBytes  int
-	maxMapValueBytes   int
-	maxQueuedOutput    int64
-	maxStackDepth      int
-	maxCryptBcryptCost int
-	maxCryptSHARounds  int
-	includeRTVars      bool
-	maxConcatCatchable bool
 }
 
 func newSessionRuntime() *sessionRuntime {
@@ -82,13 +74,7 @@ func newSessionRuntime() *sessionRuntime {
 	s.background.next, s.background.active = 1, make(map[int64]struct{})
 	s.protected.Store(&protectedSet{byName: map[string]bool{}})
 	defaults := defaultServerOptionsSnapshot()
-	s.serverOptions.maxStringConcat = defaults.MaxStringConcat
-	s.serverOptions.maxListValueBytes = defaults.MaxListValueBytes
-	s.serverOptions.maxMapValueBytes = defaults.MaxMapValueBytes
-	s.serverOptions.maxQueuedOutput = defaults.MaxQueuedOutput
-	s.serverOptions.maxStackDepth = defaults.MaxStackDepth
-	s.serverOptions.maxCryptBcryptCost = defaults.MaxCryptBcryptCost
-	s.serverOptions.maxCryptSHARounds = defaults.MaxCryptSHARounds
+	s.serverOptions.Store(&defaults)
 	return s
 }
 
@@ -99,6 +85,7 @@ func (s *Session) Close() error {
 		return nil
 	}
 	r := s
+	r.runtime.curl.close()
 	var closeErrors []error
 	r.runtime.wasm.mu.Lock()
 	r.runtime.wasm.closed = true

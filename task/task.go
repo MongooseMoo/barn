@@ -99,7 +99,7 @@ type State struct {
 	ForkCreator    ForkCreator        // For creating forked tasks
 	CancelFunc     context.CancelFunc // For cancellation (exported for the engine)
 	ExecCancelFunc context.CancelFunc // For cancelling an exec() subprocess
-	StmtIndex      int                // Current statement index (for suspend/resume)
+	StmtIndex      int                // Current statement index (for suspend/resume), guarded by Mu
 
 	// Verb context (set for verb tasks)
 	VerbName            string
@@ -296,6 +296,10 @@ func (t *State) TakeOnFailure() func(error) {
 func (t *State) CloseDone() {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
+	t.closeDoneLocked()
+}
+
+func (t *State) closeDoneLocked() {
 	if t.Done == nil || t.doneClosed {
 		return
 	}
@@ -303,22 +307,19 @@ func (t *State) CloseDone() {
 	close(t.Done)
 }
 
-// CloseDoneIfSettled closes Done when the task has terminated (Completed or
-// Killed) and no terminal result is still being delivered. State and pending
-// delivery are read under one lock: a settle by an execution that suspended
-// and released its lease may run while another execution is finishing the
-// task, after it published the terminal state but before its callback ran.
+// CloseDoneIfSettled closes Done after the terminal task has released its
+// physical execution lease and delivered any terminal result. A previous
+// slice's settle may race the current slice or its completion callback.
 func (t *State) CloseDoneIfSettled() {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
-	if t.Status != TaskCompleted && t.Status != TaskKilled {
-		return
+	t.closeDoneIfSettledLocked()
+}
+
+func (t *State) closeDoneIfSettledLocked() {
+	if t.Status.finished() && !t.executionActive && !t.resultPending {
+		t.closeDoneLocked()
 	}
-	if t.resultPending || t.Done == nil || t.doneClosed {
-		return
-	}
-	t.doneClosed = true
-	close(t.Done)
 }
 
 // NewState creates task state with the standard execution budgets and defaults.
@@ -377,11 +378,6 @@ func (t *State) GetState() TaskState {
 func (t *State) SetState(state TaskState) {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
-	// Count the transition, not the assignment: a task can be marked killed more
-	// than once as an error unwinds, and it only died once.
-	if state == TaskKilled && t.Status != TaskKilled {
-		metrics.TasksKilled.Add(1)
-	}
 	t.setStateLocked(state)
 	if state != TaskRunning {
 		t.notifyScheduleLocked()
@@ -408,6 +404,11 @@ func (t *State) SettledLocked() bool {
 // manager's index of unfinished tasks stays exact. The caller holds t.Mu.
 func (t *State) setStateLocked(state TaskState) {
 	was := t.SettledLocked()
+	// An explicit kill and the worker's cancellation unwind can both set
+	// TaskKilled. Count the transition once.
+	if state == TaskKilled && t.Status != TaskKilled {
+		metrics.TasksKilled.Add(1)
+	}
 	if state == TaskRunning && t.Status != TaskRunning {
 		t.started = true
 		t.hasStartFrame = len(t.CallStack) > 0
@@ -875,8 +876,7 @@ func (t *State) PendingReadier(now time.Time) *State {
 // is still executing. Toast runs a readied task only after that slice ends, so
 // it observes everything the slice did; until then it stays queued. The
 // readier's lease release notifies the scheduler. Lightweight server-hook
-// tasks all carry ID 0, and the runtime keys execution leases by task ID, so
-// their lease flag is not a reliable end-of-slice signal and is not waited on.
+// tasks carry ID 0 and are exempt from this scheduler handoff.
 func (t *State) awaitingReadier() bool {
 	t.Mu.RLock()
 	readier := t.readier
@@ -1002,6 +1002,7 @@ func (t *State) suspendUntil(wake time.Time) {
 	t.setStateLocked(TaskSuspended)
 	t.suspendGen++
 	t.WakeTime = wake
+	t.WakeValue = types.NewInt(0)
 	t.notifyScheduleLocked()
 }
 
@@ -1065,18 +1066,25 @@ func (t *State) SuspendGeneration() uint64 {
 // the suspension identified by gen. A stale completion (one belonging to an
 // abandoned attempt or an earlier suspension) is ignored and returns false.
 func (t *State) ResumeGeneration(gen uint64, value types.Value) bool {
+	accepted, _ := t.ResumeGenerationWithState(gen, value)
+	return accepted
+}
+
+// ResumeGenerationWithState reports the task state observed under the same
+// lock as the completion decision.
+func (t *State) ResumeGenerationWithState(gen uint64, value types.Value) (bool, TaskState) {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
 	if t.suspendGen != gen {
-		return false
+		return false, t.Status
 	}
 	if !t.resumeLocked(value) {
-		return false
+		return false, t.Status
 	}
 	// Threaded builtins, like exec(), publish an external readiness event.
 	// Keep this under the task lock so the selector cannot consume it early.
 	t.execReadyAt = time.Now()
-	return true
+	return true, t.Status
 }
 
 // Resume resumes the task with a value
@@ -1150,8 +1158,7 @@ func (t *State) KillAtRow(version uint64) bool {
 	if !t.noteRowVersionLocked(version) {
 		return false
 	}
-	t.killLocked()
-	return true
+	return t.killLocked()
 }
 
 // ResumeAtRow applies a resume() published at version of the task's row by
@@ -1186,6 +1193,18 @@ func (t *State) ResumeAtRow(version uint64, value types.Value, readier *State, s
 func (t *State) ResumeAndClaim(value types.Value) bool {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
+	return t.resumeAndClaimLocked(value)
+}
+
+// ResumeReadingAndClaim checks the reader and claims its suspended slice
+// together, so input selected before admission cannot wake a different read.
+func (t *State) ResumeReadingAndClaim(player types.ObjID, value types.Value) bool {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	return t.ReadingPlayer == player && t.resumeAndClaimLocked(value)
+}
+
+func (t *State) resumeAndClaimLocked(value types.Value) bool {
 	if t.Status != TaskSuspended || t.IsExecSuspended || t.executionActive {
 		return false
 	}
@@ -1205,6 +1224,22 @@ func (t *State) ResumeAndClaim(value types.Value) bool {
 func (t *State) CompleteExec(value types.Value) bool {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
+	return t.completeExecLocked(value)
+}
+
+// CompleteExecGeneration completes the named external wait only if the task
+// is still suspended in the attempt that started it. It also reports the task
+// state observed under the same lock as the completion decision.
+func (t *State) CompleteExecGeneration(gen uint64, value types.Value) (bool, TaskState) {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	if !t.IsExecSuspended || t.suspendGen != gen {
+		return false, t.Status
+	}
+	return t.completeExecLocked(value), t.Status
+}
+
+func (t *State) completeExecLocked(value types.Value) bool {
 	if t.Status != TaskSuspended {
 		return false
 	}
@@ -1246,6 +1281,19 @@ func (t *State) TakeExecReadyTime() time.Time {
 func (t *State) WakeDue(now time.Time) bool {
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
+	return t.wakeDueLocked(now)
+}
+
+// ResumeDue resumes a suspension whose deadline has arrived. A new timed wait
+// returns zero. A native checkpoint can also encode a ready continuation as a
+// timed wait, with an already published resume value.
+func (t *State) ResumeDue(now time.Time) bool {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	return t.wakeDueLocked(now) && t.resumeLocked(t.WakeValue)
+}
+
+func (t *State) wakeDueLocked(now time.Time) bool {
 	return t.Status == TaskSuspended && !t.WakeTime.IsZero() && !t.WakeTime.After(now)
 }
 
@@ -1256,7 +1304,10 @@ func (t *State) Kill() {
 	t.killLocked()
 }
 
-func (t *State) killLocked() {
+func (t *State) killLocked() bool {
+	if t.Status == TaskCompleted {
+		return false
+	}
 	t.cancelRequested = true
 	if t.cancelKill != nil {
 		t.cancelKill()
@@ -1274,6 +1325,8 @@ func (t *State) killLocked() {
 	t.IsExecSuspended = false
 	t.ExecCommandName = ""
 	t.IsHTTPReadSuspended = false
+	t.closeDoneIfSettledLocked()
+	return true
 }
 
 // KillContext is canceled by an explicit task kill, even between slices.
@@ -1302,16 +1355,35 @@ func (t *State) CancellationRequested() bool {
 func (t *State) ToQueuedTaskInfo(includeVariables bool) types.Value {
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
-	return t.toQueuedTaskInfoLocked(includeVariables)
+	frame := t.queuedTaskFrameLocked()
+	return t.toQueuedTaskInfoLocked(&frame, includeVariables)
 }
 
-// QueuedTaskSnapshot atomically captures both a task's sort keys and its
-// queued_tasks() representation. Callers can sort these immutable snapshots
-// without comparing fields that another worker may be changing.
-func (t *State) QueuedTaskSnapshot(includeVariables bool) (time.Time, int64, int64, types.Value) {
+// QueuedTaskEntry carries the receiver for visibility checks and, in list mode,
+// the immutable sorting keys and MOO row from the same activation.
+type QueuedTaskEntry struct {
+	StartTime time.Time
+	QueueSeq  int64
+	ID        int64
+	This      types.Value
+	Info      types.Value
+}
+
+// QueuedTaskSnapshot skips other programmers' tasks when programmer is non-nil.
+// Count mode only captures the receiver needed for visibility.
+func (t *State) QueuedTaskSnapshot(programmer *types.ObjID, includeVariables, countOnly bool) (QueuedTaskEntry, bool) {
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
-	return t.queuedStartLocked(), t.QueueSeq, t.ID, t.toQueuedTaskInfoLocked(includeVariables)
+	frame := t.queuedTaskFrameLocked()
+	if programmer != nil && frame.Programmer != *programmer {
+		return QueuedTaskEntry{}, false
+	}
+	entry := QueuedTaskEntry{This: frame.ThisValue}
+	if !countOnly {
+		entry.StartTime, entry.QueueSeq, entry.ID = t.queuedStartLocked(), t.QueueSeq, t.ID
+		entry.Info = t.toQueuedTaskInfoLocked(&frame, includeVariables)
+	}
+	return entry, true
 }
 
 // queuedStartLocked is Toast's start_tv for the task: the wake time of a task
@@ -1325,49 +1397,32 @@ func (t *State) queuedStartLocked() time.Time {
 	return t.StartTime
 }
 
-func (t *State) toQueuedTaskInfoLocked(includeVariables bool) types.Value {
-
-	// Get information from the top frame if call stack exists
-	var verbName string
-	var verbLoc types.ObjID
-	var lineNumber int
-	var thisObj types.ObjID
-	thisVal := types.None // explicit absence; zero Value{} is integer 0, not None
-	var programmer types.ObjID
-
+func (t *State) queuedTaskFrameLocked() types.ActivationFrame {
 	// A running task is listed as it stood when its slice started.
-	var topFrame types.ActivationFrame
-	hasFrame := len(t.CallStack) > 0
 	if t.Status == TaskRunning {
-		hasFrame, topFrame = t.hasStartFrame, t.startFrame
-	} else if hasFrame {
-		topFrame = t.CallStack[len(t.CallStack)-1]
-	}
-	if hasFrame {
-		// Toast lists the activation's verbname (tasks.cc list_for_vm and
-		// list_for_forked_task): the verb's stored names, or "Input to EVAL"
-		// for an activation eval() set up (execute.cc setup_activ_for_eval).
-		verbName = topFrame.TracebackVerb()
-		if topFrame.IsEvalFrame {
-			verbName = "Input to EVAL"
-		} else if verbName == "" {
-			verbName = topFrame.Verb
+		if t.hasStartFrame {
+			return t.startFrame
 		}
-		verbLoc = topFrame.VerbLoc
-		lineNumber = topFrame.LineNumber
-		programmer = topFrame.Programmer
-		thisObj = topFrame.This // Always use object ID (#-1 for primitives)
-		thisVal = topFrame.ThisValue
-	} else {
-		// Fallback if no call stack
-		verbName = t.VerbName
-		verbLoc = t.VerbLoc
-		lineNumber = 1
-		programmer = t.Programmer
-		thisObj = t.This
+	} else if len(t.CallStack) > 0 {
+		return t.CallStack[len(t.CallStack)-1]
 	}
+	return types.ActivationFrame{
+		Verb: t.VerbName, VerbLoc: t.VerbLoc, LineNumber: 1,
+		Programmer: t.Programmer, This: t.This, ThisValue: types.None,
+	}
+}
+
+func (t *State) toQueuedTaskInfoLocked(topFrame *types.ActivationFrame, includeVariables bool) types.Value {
+	// Toast lists stored verb names, or "Input to EVAL" for an eval activation.
+	verbName := topFrame.TracebackVerb()
+	if topFrame.IsEvalFrame {
+		verbName = "Input to EVAL"
+	} else if verbName == "" {
+		verbName = topFrame.Verb
+	}
+	thisVal := topFrame.ThisValue
 	if thisVal.IsNone() {
-		thisVal = types.NewObj(thisObj)
+		thisVal = types.NewObj(topFrame.This)
 	}
 
 	// Estimate bytes (0 for now, can be calculated later if needed)
@@ -1380,18 +1435,24 @@ func (t *State) toQueuedTaskInfoLocked(includeVariables bool) types.Value {
 	if execWaiter {
 		startValue = types.NewStr(t.ExecCommandName)
 	}
+	line := topFrame.LineNumber
+	// Toast lists a restored fork's unstarted main vector at its initial line 1.
+	// The compiled body still uses its saved source origin when it executes.
+	if t.Status == TaskQueued && !t.started && t.ForkInfo != nil && t.ForkInfo.Body == nil {
+		line = 1
+	}
 
 	values := []types.Value{
-		types.NewInt(t.ID),              // [1] task_id
-		startValue,                      // [2] start_time or exec executable label
-		types.NewInt(0),                 // [3] obsolete clock ID
-		types.NewInt(30000),             // [4] DEFAULT_BG_TICKS (obsolete)
-		types.NewObj(programmer),        // [5] programmer
-		types.NewObj(verbLoc),           // [6] verb_loc
-		types.NewStr(verbName),          // [7] verb_name
-		types.NewInt(int64(lineNumber)), // [8] line_number
-		thisVal,                         // [9] this
-		types.NewInt(bytes),             // [10] bytes
+		types.NewInt(t.ID),                // [1] task_id
+		startValue,                        // [2] start_time or exec executable label
+		types.NewInt(0),                   // [3] obsolete clock ID
+		types.NewInt(30000),               // [4] DEFAULT_BG_TICKS (obsolete)
+		types.NewObj(topFrame.Programmer), // [5] programmer
+		types.NewObj(topFrame.VerbLoc),    // [6] verb_loc
+		types.NewStr(verbName),            // [7] verb_name
+		types.NewInt(int64(line)),         // [8] line_number
+		thisVal,                           // [9] this
+		types.NewInt(bytes),               // [10] bytes
 	}
 	if includeVariables && !execWaiter {
 		// Before its first yield a fork has only its creation environment.

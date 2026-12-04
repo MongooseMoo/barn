@@ -103,6 +103,55 @@ func TestInspectionCommandsUseSharedStore(t *testing.T) {
 	}
 }
 
+func TestVerbLookupReportsMultipleInheritance(t *testing.T) {
+	store := inspectionStore(t)
+	for _, object := range []struct {
+		id      types.ObjID
+		name    string
+		parents []types.ObjID
+	}{
+		{2, "First", []types.ObjID{1}},
+		{3, "Second", []types.ObjID{1}},
+		{4, "Child", []types.ObjID{2, 3, 1}},
+	} {
+		builder := dbstore.NewObjectBuilder(object.id)
+		builder.SetName(object.name)
+		builder.SetOwner(1)
+		builder.SetLocation(types.ObjNothing)
+		builder.SetParents(object.parents)
+		if err := store.Add(builder.Build()); err != nil {
+			t.Fatalf("add object #%d: %v", object.id, err)
+		}
+	}
+	verb := dbstore.NewVerb([]string{"second"}, 1, dbstore.VerbRead|dbstore.VerbExecute, dbstore.VerbArgs{}, nil)
+	if _, err := store.AddVerb(3, verb); err != types.E_NONE {
+		t.Fatalf("add verb: %s", err)
+	}
+	for _, test := range []struct {
+		name string
+		want string
+		miss bool
+	}{
+		{"second", "Inheritance chain:\n#4 (Child)\n  #3 (Second) *** VERB DEFINED HERE ***\n", false},
+		{"look", "Inheritance chain:\n#4 (Child)\n  #2 (First)\n    #1 (Root) *** VERB DEFINED HERE ***\n", false},
+		{"missing", "Search path:\n#4 (Child) - 0 verbs\n  #2 (First) - 0 verbs\n    #1 (Root) - 1 verbs\n  #3 (Second) - 1 verbs\n", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			err := VerbLookupCommand(&out, &errOut, store, "#4:"+test.name)
+			if (err != nil) != test.miss || errOut.Len() != 0 {
+				t.Fatalf("lookup error = %v, stderr = %q", err, errOut.String())
+			}
+			if !strings.Contains(out.String(), test.want) {
+				t.Fatalf("lookup output missing %q:\n%s", test.want, out.String())
+			}
+			if test.miss && strings.Count(out.String(), "#1 (Root)") != 1 {
+				t.Fatalf("miss visited its shared ancestor more than once:\n%s", out.String())
+			}
+		})
+	}
+}
+
 func TestInspectionRejectsInvalidSpec(t *testing.T) {
 	store := inspectionStore(t)
 	var out, errOut bytes.Buffer
@@ -176,7 +225,7 @@ func TestDumpDatabaseRejectsUnreadableRoundTrip(t *testing.T) {
 		return dbformat.LoadDatabase(path)
 	}
 
-	err := dumpDatabase(source, target, load)
+	err := dbformat.WriteVerifiedDump(source, target, load)
 	if err == nil || !strings.Contains(err.Error(), "reload database: unreadable output") {
 		t.Fatalf("dumpDatabase error = %v, want reload failure", err)
 	}
@@ -189,6 +238,10 @@ func TestDumpDatabaseRejectsRoundTripMismatch(t *testing.T) {
 	source := filepath.Join(t.TempDir(), "source.db")
 	writeDatabaseFixture(t, source)
 	target := filepath.Join(t.TempDir(), "target.db")
+	previous := []byte("previous database")
+	if err := os.WriteFile(target, previous, 0600); err != nil {
+		t.Fatal(err)
+	}
 	loads := 0
 	load := func(path string) (*dbformat.Database, error) {
 		loads++
@@ -202,9 +255,66 @@ func TestDumpDatabaseRejectsRoundTripMismatch(t *testing.T) {
 		return database, nil
 	}
 
-	err := dumpDatabase(source, target, load)
+	err := dbformat.WriteVerifiedDump(source, target, load)
 	if err == nil || !strings.Contains(err.Error(), `object #1 name "Root" != "Changed"`) {
-		t.Fatalf("dumpDatabase error = %v, want object name mismatch", err)
+		t.Fatalf("WriteVerifiedDump error = %v, want object name mismatch", err)
+	}
+	if contents, err := os.ReadFile(target); err != nil || !bytes.Equal(contents, previous) {
+		t.Fatalf("failed verification changed the target: read error %v, bytes %d", err, len(contents))
+	}
+}
+
+func TestDumpDatabaseRejectsSourceAlias(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "source.db")
+	writeDatabaseFixture(t, source)
+	original, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(filepath.Dir(source), "alias.db")
+	if err := os.Link(source, alias); err != nil {
+		t.Fatal(err)
+	}
+	targets := []string{source, alias, source + ".waifids", source + ".publication", source + ".lock"}
+	for _, target := range targets {
+		if err := DumpDatabase(source, target); err == nil || !strings.Contains(err.Error(), "aliases source member") {
+			t.Errorf("DumpDatabase allowed source alias %s", target)
+		}
+	}
+	if current, err := os.ReadFile(source); err != nil || !bytes.Equal(current, original) {
+		t.Fatalf("rejected dump changed the source: read error %v", err)
+	}
+}
+
+func TestDumpDatabaseRejectsCompanionOutputAlias(t *testing.T) {
+	for _, suffix := range []string{".waifids", ".publication", ".lock"} {
+		t.Run(suffix, func(t *testing.T) {
+			target := filepath.Join(t.TempDir(), "target.db")
+			source := target + suffix
+			writeDatabaseFixture(t, source)
+			original, err := os.ReadFile(source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := DumpDatabase(source, target); err == nil || !strings.Contains(err.Error(), "aliases source member") {
+				t.Fatalf("DumpDatabase with target companion alias returned %v", err)
+			}
+			if current, err := os.ReadFile(source); err != nil || !bytes.Equal(current, original) {
+				t.Fatalf("rejected dump changed the source: read error %v", err)
+			}
+		})
+	}
+}
+
+func TestDumpDatabaseRejectsSymlinkAlias(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "source.db")
+	writeDatabaseFixture(t, source)
+	target := filepath.Join(t.TempDir(), "target.db")
+	if err := os.Symlink(source, target+".waifids"); err != nil {
+		t.Skipf("cannot create file symlink: %v", err)
+	}
+	if err := DumpDatabase(source, target); err == nil || !strings.Contains(err.Error(), "aliases source member") {
+		t.Fatalf("DumpDatabase with symlink companion alias returned %v", err)
 	}
 }
 

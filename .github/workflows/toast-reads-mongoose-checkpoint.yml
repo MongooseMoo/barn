@@ -25,6 +25,14 @@ on:
   pull_request:
   merge_group:
 
+concurrency:
+  # A new PR revision supersedes that PR's pending or running comparison.
+  # Every push, merge-group run, and dispatch gets its own group.
+  group: >-
+    toast-reads-mongoose-checkpoint-${{ github.event_name == 'pull_request' &&
+    format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
   actions: read
@@ -85,8 +93,10 @@ jobs:
     name: Toast loads Barn's Mongoose checkpoint and sees the same world
     needs: tested
     if: needs.tested.outputs.hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    # Both runner pools provide a copy of the pinned fixture at the same path.
-    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || vars.WORKSTATION_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    # Every runner pool provides a copy of the pinned fixture at the same path.
+    # Pull requests use their own pool (PR_CHECKPOINT_RUNNER_LABELS), which can
+    # include machines kept out of the workstation pool's goodput series.
+    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || (github.event_name == 'pull_request' && vars.PR_CHECKPOINT_RUNNER_LABELS) || vars.WORKSTATION_RUNNER_LABELS || '["ubuntu-latest"]') }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

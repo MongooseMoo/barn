@@ -11,8 +11,8 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-// CompareRoundTripStores checks portable database state for barn -dump and the
-// database fuzzer. Snapshot supplies the production anonymous reachability and
+// CompareRoundTripStores checks portable database state. Snapshot supplies the
+// production anonymous reachability and
 // serialization-ID mapping; unreachable objects and in-memory identities are
 // not part of the portable format. Tasks and connections live outside Store.
 func CompareRoundTripStores(original, reloaded *store.Store) error {
@@ -291,15 +291,19 @@ func persistentWaifClass(s store.Snapshot, id types.ObjID) (types.ObjID, []strin
 // task snapshots, or "" when they match. StartTime is integral seconds on disk.
 func (c *roundTripComparison) queuedTask(a, b task.Snapshot) string {
 	switch {
-	case a.ID != b.ID || a.StartTime.Unix() != b.StartTime.Unix():
+	case a.ID != b.ID || checkpointTaskStartSeconds(a.StartTime) != checkpointTaskStartSeconds(b.StartTime):
 		return "identity/time"
 	case a.This != b.This || a.Owner != b.Owner || a.Programmer != b.Programmer ||
 		a.VerbLoc != b.VerbLoc || a.VerbName != b.VerbName:
 		return "descriptor"
+	case len(a.CallStack) > 0 && len(b.CallStack) > 0 && a.CallStack[0].StoredVerb != b.CallStack[0].StoredVerb:
+		return "stored verb names"
 	case (a.Fork == nil) != (b.Fork == nil):
 		return "fork program"
 	case a.Fork == nil:
 		return ""
+	case a.Fork.FirstLine != b.Fork.FirstLine:
+		return "first source line"
 	case !slices.Equal(a.Fork.SourceLines, b.Fork.SourceLines):
 		return "source"
 	}
@@ -329,7 +333,7 @@ func (c *roundTripComparison) suspendedTask(a, b task.Snapshot) string {
 	case a.State != b.State || interrupted != b.IsInterruptedForPersistence() ||
 		a.IsExecSuspended != b.IsExecSuspended || a.ExecCommandName != b.ExecCommandName:
 		return "category"
-	case a.ID != b.ID || a.StartTime.Unix() != b.StartTime.Unix():
+	case a.ID != b.ID || checkpointTaskStartSeconds(a.StartTime) != checkpointTaskStartSeconds(b.StartTime):
 		return "identity/time"
 	case (!interrupted && !c.value(a.WakeValue, b.WakeValue)) || !c.value(a.TaskLocal, b.TaskLocal):
 		return "wake/task-local value"

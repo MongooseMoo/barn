@@ -115,37 +115,11 @@ func builtinWASMCall(ctx *Execution, args []types.Value) types.Result {
 	}
 	result := m.Call(callCtx, principal, args[0].Str(), args[1:])
 	if !result.IsError() {
-		if err := wasmValueLimit(ctx, result.Val); err != types.E_NONE {
+		if err := ctx.checkOutputValueLimits(result.Val); err != types.E_NONE {
 			return types.Err(err)
 		}
 	}
 	return result
-}
-
-func wasmValueLimit(ctx *Execution, v types.Value) types.ErrorCode {
-	switch v.Type() {
-	case types.TYPE_STR:
-		return ctx.Session.CheckStringLimitForTask(ctx.Context, v.Str())
-	case types.TYPE_LIST:
-		if err := ctx.Session.CheckListLimitForTask(ctx.Context, v); err != types.E_NONE {
-			return err
-		}
-		for _, e := range v.Elements() {
-			if err := wasmValueLimit(ctx, e); err != types.E_NONE {
-				return err
-			}
-		}
-	case types.TYPE_MAP:
-		if err := ctx.Session.CheckMapLimitForTask(ctx.Context, v); err != types.E_NONE {
-			return err
-		}
-		for _, pair := range v.Pairs() {
-			if err := wasmValueLimit(ctx, pair[1]); err != types.E_NONE {
-				return err
-			}
-		}
-	}
-	return types.E_NONE
 }
 
 func wasmContext(ctx *Execution) (context.Context, context.CancelFunc) {

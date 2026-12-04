@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -30,6 +31,7 @@ type listenerRecord struct {
 	boundPort      int64
 	protocol       listener.Protocol
 	path           string
+	originPatterns []string
 	printMessages  bool
 	ipv6           bool
 	iface          string
@@ -52,9 +54,8 @@ type listenerKey struct {
 type ConnectionManager struct {
 	connections            map[int64]*Connection
 	playerConns            map[types.ObjID]*Connection // Map player to active connection
-	playerConnHistory      map[types.ObjID][]*Connection
 	nextConnID             int64
-	mu                     sync.Mutex
+	mu                     sync.RWMutex
 	connectionWG           sync.WaitGroup
 	connectionSetupWG      sync.WaitGroup
 	shutdownOnce           sync.Once
@@ -75,15 +76,14 @@ type ConnectionManager struct {
 // NewConnectionManager creates a new connection manager
 func NewConnectionManager(port int) *ConnectionManager {
 	return &ConnectionManager{
-		connections:       make(map[int64]*Connection),
-		playerConns:       make(map[types.ObjID]*Connection),
-		playerConnHistory: make(map[types.ObjID][]*Connection),
-		listeners:         make(map[listenerKey]*listenerRecord),
-		setupConns:        make(map[net.Conn]struct{}),
-		pendingDials:      make(map[*pendingDial]struct{}),
-		nextConnID:        2, // Start at 2 so first connection is -2 (not -1 which is NOTHING)
-		listenPort:        port,
-		connectTimeout:    5 * time.Minute,
+		connections:    make(map[int64]*Connection),
+		playerConns:    make(map[types.ObjID]*Connection),
+		listeners:      make(map[listenerKey]*listenerRecord),
+		setupConns:     make(map[net.Conn]struct{}),
+		pendingDials:   make(map[*pendingDial]struct{}),
+		nextConnID:     2, // Start at 2 so first connection is -2 (not -1 which is NOTHING)
+		listenPort:     port,
+		connectTimeout: 5 * time.Minute,
 	}
 }
 
@@ -212,12 +212,17 @@ func (cm *ConnectionManager) closeConnections(message string) {
 
 	cm.mu.Lock()
 	cm.closing = true
+	pendingDials := cm.pendingDials
+	cm.pendingDials = nil
 	setupConns := make([]net.Conn, 0, len(cm.setupConns))
 	for conn := range cm.setupConns {
 		setupConns = append(setupConns, conn)
 	}
 	cm.mu.Unlock()
 
+	for dial := range pendingDials {
+		dial.cancel()
+	}
 	for _, conn := range setupConns {
 		_ = conn.Close()
 	}
@@ -262,7 +267,6 @@ func (cm *ConnectionManager) closeConnections(message string) {
 	cm.mu.Lock()
 	clear(cm.connections)
 	clear(cm.playerConns)
-	clear(cm.playerConnHistory)
 	cm.mu.Unlock()
 }
 
@@ -295,6 +299,7 @@ func (cm *ConnectionManager) registerListener(socket net.Listener, spec listener
 		boundPort:      boundPort,
 		protocol:       desc.Protocol,
 		path:           desc.Path,
+		originPatterns: slices.Clone(spec.OriginPatterns),
 		printMessages:  primary || spec.PrintMessages,
 		ipv6:           ipv6,
 		iface:          spec.Interface,
@@ -432,9 +437,10 @@ func (cm *ConnectionManager) handleWebSocketRequest(record *listenerRecord, w ht
 	cm.mu.Unlock()
 	defer cm.connectionSetupWG.Done()
 
-	wsConn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	wsConn, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: record.originPatterns})
 	if err != nil {
-		slog.Warn("websocket upgrade error", slog.String("addr", r.RemoteAddr), slog.Any("err", err))
+		slog.Warn("websocket upgrade error", slog.String("addr", r.RemoteAddr),
+			slog.String("origin", r.Header.Get("Origin")), slog.String("host", r.Host), slog.Any("err", err))
 		return
 	}
 	wsConn.SetReadLimit(1 << 20)
@@ -537,16 +543,16 @@ func listContainsString(value types.Value, target string) bool {
 
 // getConnectionByConnID returns a Connection by its connection ID (not player ID).
 func (cm *ConnectionManager) getConnectionByConnID(connID int64) *Connection {
-	cm.mu.Lock()
-	defer cm.mu.Unlock()
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
 	return cm.connections[connID]
 }
 
 // GetConnection returns a connection by player ID
 // Supports negative IDs for unlogged connections
 func (cm *ConnectionManager) GetConnection(player types.ObjID) builtins.Connection {
-	cm.mu.Lock()
-	defer cm.mu.Unlock()
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
 
 	if conn := cm.playerConns[player]; conn != nil {
 		return conn
@@ -554,53 +560,18 @@ func (cm *ConnectionManager) GetConnection(player types.ObjID) builtins.Connecti
 	return nil
 }
 
-func (cm *ConnectionManager) removePlayerHistoryConnLocked(player types.ObjID, target *Connection) {
-	history := cm.playerConnHistory[player]
-	if len(history) == 0 {
-		return
-	}
-
-	kept := history[:0]
-	for _, conn := range history {
-		if conn != nil && conn != target {
-			kept = append(kept, conn)
+// ConnectionCount counts the same live entries as ConnectedPlayers(true)
+// without allocating or sorting a player list.
+func (cm *ConnectionManager) ConnectionCount() int64 {
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
+	var count int64
+	for _, conn := range cm.playerConns {
+		if conn.ctx.Err() == nil {
+			count++
 		}
 	}
-	clear(history[len(kept):])
-
-	if len(kept) == 0 {
-		delete(cm.playerConnHistory, player)
-		return
-	}
-	cm.playerConnHistory[player] = kept
-}
-
-func (cm *ConnectionManager) restorePreviousPlayerConnLocked(player types.ObjID, closing *Connection) *Connection {
-	history := cm.playerConnHistory[player]
-	for len(history) > 0 {
-		candidate := history[len(history)-1]
-		history[len(history)-1] = nil
-		history = history[:len(history)-1]
-		if candidate == nil || candidate == closing {
-			continue
-		}
-		if cm.connections[candidate.ID] != candidate {
-			continue
-		}
-		if !candidate.IsLoggedIn() || candidate.GetPlayer() != player {
-			continue
-		}
-		cm.playerConns[player] = candidate
-		if len(history) == 0 {
-			delete(cm.playerConnHistory, player)
-		} else {
-			cm.playerConnHistory[player] = history
-		}
-		return candidate
-	}
-
-	delete(cm.playerConnHistory, player)
-	return nil
+	return count
 }
 
 // ConnectedPlayers returns list of connected player ObjIDs.
@@ -702,8 +673,8 @@ func (cm *ConnectionManager) RecyclePlayer(player types.ObjID) error {
 }
 
 func (cm *ConnectionManager) ListenerInfos() []listener.Info {
-	cm.mu.Lock()
-	defer cm.mu.Unlock()
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
 
 	out := make([]listener.Info, 0, len(cm.listeners))
 	for _, record := range cm.listeners {
@@ -747,23 +718,19 @@ func (cm *ConnectionManager) addListener(spec listener.Spec, primary bool) (list
 		return cm.listenAndRegister(spec, primary, nil)
 	}
 	if spec.Protocol == listener.ProtocolTLS {
+		keyPair := listenerKeyPair{certPath: spec.TLSCertificatePath, keyPath: spec.TLSKeyPath}
 		// Startup listeners still refuse a key pair that does not load. The
 		// files are read again at each handshake, as Toast reads them at each
 		// accept (network.cc network_accept_connection): a runtime listen()
 		// succeeds before they exist, a handshake fails while they are
 		// unreadable, and a replaced certificate is served to new connections.
 		if primary {
-			if _, err := tls.LoadX509KeyPair(spec.TLSCertificatePath, spec.TLSKeyPath); err != nil {
+			if _, err := keyPair.read(); err != nil {
 				return listener.Descriptor{}, err
 			}
 		}
-		certificatePath, keyPath := spec.TLSCertificatePath, spec.TLSKeyPath
 		tlsConfig := &tls.Config{GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-			cert, err := tls.LoadX509KeyPair(certificatePath, keyPath)
-			if err != nil {
-				return nil, err
-			}
-			return &cert, nil
+			return keyPair.read()
 		}}
 		return cm.listenAndRegister(spec, primary, tlsConfig)
 	}
@@ -865,9 +832,14 @@ func (cm *ConnectionManager) OpenNetworkConnection(request builtins.OutboundConn
 	if request.IPv6 {
 		family, network = "ip6", "tcp6"
 	}
-	dialCtx, cancel := context.WithTimeout(context.Background(), request.Timeout)
-	dial := &pendingDial{deadline: time.Now().Add(request.Timeout), cancel: cancel}
 	cm.mu.Lock()
+	if cm.closing {
+		cm.mu.Unlock()
+		return types.ObjNothing, fmt.Errorf("server shutting down")
+	}
+	dialCtx, cancel := context.WithTimeout(context.Background(), request.Timeout)
+	deadline, _ := dialCtx.Deadline()
+	dial := &pendingDial{deadline: deadline, cancel: cancel}
 	cm.pendingDials[dial] = struct{}{}
 	cm.mu.Unlock()
 	socket, err := dialOutbound(dialCtx, family, network, request, cm.outboundTLSRoots)

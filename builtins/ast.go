@@ -34,19 +34,18 @@ func astNode(nodeType string, fields ...[2]types.Value) types.Value {
 
 // astWriter turns a parsed program into its tree.
 type astWriter struct {
-	elseIfArms map[*ir.IfStmt]bool // IfStmts written as `elseif' arms
-	spelling   map[string]string   // upper-case variable name -> the program's spelling
+	spelling map[string]string // upper-case variable name -> the program's spelling
 }
 
 // programAST is the fork's tree for source: what its decompiler gives for the
 // compiled program, so `elseif' arms, folded negative literals and the
 // program's variable spellings are reported, and a lone `;' is not.
-func programAST(source string, program *ir.Program) (types.Value, error) {
+func programAST(program *ir.Program) (types.Value, error) {
 	names, err := compiler.NativeVariableNames(program, astLanguageVersion)
 	if err != nil {
 		return types.Value{}, err
 	}
-	w := &astWriter{elseIfArms: parser.ElseIfArms(source, program), spelling: make(map[string]string, len(names))}
+	w := &astWriter{spelling: make(map[string]string, len(names))}
 	for _, name := range names {
 		upper := strings.ToUpper(name)
 		if _, ok := w.spelling[upper]; !ok {
@@ -100,7 +99,8 @@ func (w *astWriter) stmt(stmt ir.Stmt) (types.Value, error) {
 	case *ir.IfStmt:
 		var arms []types.Value
 		var fields [][2]types.Value
-		for current := s; ; {
+		current := s
+		for index := 0; ; index++ {
 			condition, err := w.expr(current.Condition)
 			if err != nil {
 				return types.Value{}, err
@@ -110,20 +110,17 @@ func (w *astWriter) stmt(stmt ir.Stmt) (types.Value, error) {
 				return types.Value{}, err
 			}
 			arms = append(arms, types.NewMap([][2]types.Value{astField("condition", condition), astField("body", body)}))
-			if len(current.Else) == 1 {
-				if next, ok := current.Else[0].(*ir.IfStmt); ok && w.elseIfArms[next] {
-					current = next
-					continue
-				}
+			if index == len(s.ElseIf) {
+				break
 			}
-			otherwise, err := w.block(current.Else)
-			if err != nil {
-				return types.Value{}, err
-			}
-			if otherwise.Len() > 0 {
-				fields = append(fields, astField("else", otherwise))
-			}
-			break
+			current = s.ElseIf[index]
+		}
+		otherwise, err := w.block(s.Else)
+		if err != nil {
+			return types.Value{}, err
+		}
+		if otherwise.Len() > 0 {
+			fields = append(fields, astField("else", otherwise))
 		}
 		return astNode("if", append(fields, astField("arms", types.NewList(arms)))...), nil
 
@@ -558,13 +555,18 @@ func (w *astWriter) target(target ir.Target) (types.Value, error) {
 func sourceAST(lines []string) types.Result {
 	source := strings.Join(lines, "\n")
 	program, err := parser.NewParser(source).ParseProgram()
-	if err == nil {
-		var tree types.Value
-		if tree, err = programAST(source, program); err == nil {
-			return types.Ok(tree)
-		}
+	if err != nil {
+		return astRaise(err.Error(), types.NewList([]types.Value{types.NewStr(err.Error())}))
 	}
-	return astRaise(err.Error(), types.NewList([]types.Value{types.NewStr(err.Error())}))
+	return astFromProgram(program)
+}
+
+func astFromProgram(program *ir.Program) types.Result {
+	tree, err := programAST(program)
+	if err != nil {
+		return astRaise(err.Error(), types.NewList([]types.Value{types.NewStr(err.Error())}))
+	}
+	return types.Ok(tree)
 }
 
 func astRaise(message string, value types.Value) types.Result {
@@ -589,14 +591,15 @@ func builtinParseAST(ctx *Execution, args []types.Value) types.Result {
 		}
 		lines[i-1] = line.Str()
 	}
-	if _, diagnostics := ctx.Registry.Compiler().CompileMOO(lines); len(diagnostics) > 0 {
+	_, program, diagnostics := ctx.Registry.Compiler().ParseValidatedMOO(lines)
+	if len(diagnostics) > 0 {
 		errors := make([]types.Value, len(diagnostics))
 		for i, diagnostic := range diagnostics {
 			errors[i] = types.NewStr(diagnostic.Error())
 		}
 		return astRaise(diagnostics[0].Error(), types.NewList(errors))
 	}
-	return sourceAST(lines)
+	return astFromProgram(program)
 }
 
 // ---- tree to program ----------------------------------------------------
@@ -614,14 +617,10 @@ type astBuilder struct {
 	depth    int
 	err      string
 	path     []string
-	// elseIfArms holds the IfStmts made from the second and later arms of an
-	// `if' node. Any other IfStmt alone in an Else was a hand-built `else'
-	// block holding an `if'.
-	elseIfArms map[*ir.IfStmt]bool
 }
 
 func newASTBuilder(registry *Registry) *astBuilder {
-	b := &astBuilder{registry: registry, spelling: make(map[string]string), elseIfArms: make(map[*ir.IfStmt]bool)}
+	b := &astBuilder{registry: registry, spelling: make(map[string]string)}
 	builtinNames, _ := compiler.NativeVariableNames(&ir.Program{}, astLanguageVersion)
 	for _, name := range builtinNames {
 		b.spelling[strings.ToUpper(name)] = name
@@ -667,16 +666,7 @@ func (b *astBuilder) message() string {
 
 // find looks a field up with the exact letter case of its key.
 func astFind(node types.Value, key string) (types.Value, bool) {
-	value, ok := node.MapGet(types.NewStr(key))
-	if !ok {
-		return types.Value{}, false
-	}
-	for _, k := range node.Keys() {
-		if k.Type() == types.TYPE_STR && strings.EqualFold(k.Str(), key) {
-			return value, k.Str() == key
-		}
-	}
-	return types.Value{}, false
+	return node.GetWithCase(types.NewStr(key), true)
 }
 
 func (b *astBuilder) findRequired(node types.Value, key string) (types.Value, bool) {
@@ -1282,11 +1272,8 @@ func (b *astBuilder) ifStmt(node types.Value) ir.Stmt {
 	if !ok {
 		return nil
 	}
-	chain[len(chain)-1].Else = otherwise
-	for i := len(chain) - 1; i > 0; i-- {
-		chain[i-1].Else = []ir.Stmt{chain[i]}
-		b.elseIfArms[chain[i]] = true
-	}
+	chain[0].ElseIf = chain[1:]
+	chain[0].Else = otherwise
 	return chain[0]
 }
 
@@ -1506,7 +1493,7 @@ func builtinUnparseAST(ctx *Execution, args []types.Value) types.Result {
 	lines, err := parser.FormatUncheckedWith(program, parser.FormatOptions{
 		FullyParenthesized: len(args) >= 2 && args[1].Truthy(),
 		Unindented:         len(args) >= 3 && !args[2].Truthy(),
-		ElseIfArms:         b.elseIfArms,
+		ElseIfArms:         map[*ir.IfStmt]bool{},
 		ToastFloats:        true,
 	})
 	if err != nil {
@@ -1529,11 +1516,21 @@ func builtinVerbAST(ctx *Execution, args []types.Value) types.Result {
 	return sourceAST(verb.Code)
 }
 
+func boundedASTOutput(fn BuiltinFunc) BuiltinFunc {
+	return func(ctx *Execution, args []types.Value) types.Result {
+		result := fn(ctx, args)
+		if !result.IsError() && ctx.Session != nil && ctx.checkOutputValueLimits(result.Val) != types.E_NONE {
+			return ctx.spaceResult()
+		}
+		return result
+	}
+}
+
 func astDescriptors() []Descriptor {
 	return []Descriptor{
-		function("parse_ast", builtinParseAST, 1, 1, 4),
-		function("verb_ast", builtinVerbAST, 2, 2, -1, -1),
+		function("parse_ast", boundedASTOutput(builtinParseAST), 1, 1, 4),
+		function("verb_ast", boundedASTOutput(builtinVerbAST), 2, 2, -1, -1),
 		function("validate_ast", builtinValidateAST, 1, 1, -1),
-		function("unparse_ast", builtinUnparseAST, 1, 3, 4, -1, -1),
+		function("unparse_ast", boundedASTOutput(builtinUnparseAST), 1, 3, 4, -1, -1),
 	}
 }

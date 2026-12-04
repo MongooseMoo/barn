@@ -54,6 +54,11 @@ func WriteOfflineCheckpoint(out io.Writer, path string, options config.Options, 
 		runtime.Stop()
 		resultErr = errors.Join(resultErr, runtime.Session().Close())
 	}()
+	if run != "" {
+		if err := runtime.Session().ConfigureWASM(options.WASMDirectory); err != nil {
+			return fmt.Errorf("configure WASM builtins: %w", err)
+		}
+	}
 	runtime.Session().LoadServerOptionsFromStore(store)
 	runtime.LoadQueuedTasks(database.QueuedTasks)
 	if err := runtime.LoadSuspendedTasks(database.SuspendedTasks); err != nil {

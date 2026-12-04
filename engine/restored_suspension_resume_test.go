@@ -9,6 +9,53 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func TestReadyNativeCheckpointPreservesTypedWakeValue(t *testing.T) {
+	want := types.NewStr("saved resume value")
+	_, reloaded := checkpointToastImport(t, func(rt *Runtime, id int64) []task.Snapshot {
+		row, ok := rt.store.TaskRow(id)
+		if !ok {
+			t.Fatal("restored task has no row")
+		}
+		row.Status, row.Value, row.Version = dbstore.TaskRowQueued, want, row.Version+1
+		rt.applyTaskRows([]dbstore.PublishedTaskRow{{ID: id, TaskRow: row}})
+		_, suspended := rt.TaskSnapshots()
+		if len(suspended) != 1 || suspended[0].State != task.TaskQueued || suspended[0].VM.Frames[0].Native == nil {
+			t.Fatal("expected a queued continuation written in native form")
+		}
+		return suspended
+	})
+	saved := reloaded.SuspendedTasks[0].Snapshot
+	if saved.State != task.TaskSuspended || !saved.WakeValue.Equal(want) {
+		t.Fatalf("native checkpoint decoded state %v with wake value %v", saved.State, saved.WakeValue)
+	}
+	store, err := reloaded.NewStoreFromDatabase()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := newTestRuntimeWithBuiltins(t, store)
+	defer rt.Stop()
+	if err := rt.LoadSuspendedTasks(reloaded.SuspendedTasks); err != nil {
+		t.Fatal(err)
+	}
+	restored := rt.GetTask(saved.ID)
+	ready := rt.scheduler.Ready(saved.StartTime.Add(time.Second), []*Task{restored})
+	if len(ready) != 1 || ready[0] != restored {
+		t.Fatalf("ready tasks = %v, want restored task %d", ready, saved.ID)
+	}
+	if got := restored.PersistenceSnapshot().WakeValue; !got.Equal(want) {
+		t.Fatalf("wake value after timed admission = %v, want %v", got, want)
+	}
+
+	// A new ordinary timeout must not reuse a previous continuation's value.
+	restored.Suspend(time.Second)
+	if !restored.ResumeDue(time.Now().Add(2 * time.Second)) {
+		t.Fatal("new timed suspension was not ready")
+	}
+	if got := restored.PersistenceSnapshot().WakeValue; !got.Equal(types.NewInt(0)) {
+		t.Fatalf("new timed suspension returned %v, want 0", got)
+	}
+}
+
 // A timed suspension restored from a checkpoint and resumed before its saved
 // deadline is ready at once, as Toast's resume_task makes it (start_tv = 0).
 // The checkpoint saves only the deadline; before the fix the loader also made
@@ -32,8 +79,8 @@ func TestRestoredTimedSuspensionResumedEarlyIsReadyNow(t *testing.T) {
 	if restored == nil || restored.GetState() != task.TaskSuspended {
 		t.Fatal("timed suspension was not restored suspended")
 	}
-	if start, _, _, _ := restored.QueuedTaskSnapshot(false); !start.Equal(deadline) {
-		t.Fatalf("queued_tasks start = %v, want the saved deadline %v", start, deadline)
+	if entry, _ := restored.QueuedTaskSnapshot(nil, false, false); !entry.StartTime.Equal(deadline) {
+		t.Fatalf("queued_tasks start = %v, want the saved deadline %v", entry.StartTime, deadline)
 	}
 
 	// resume() as a committed task row (builtins/tasks.go builtinResume).

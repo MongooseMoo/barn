@@ -24,6 +24,19 @@ extensions. No previously callable builtin is removed by default. Availability
 is independent of runtime permissions: `OUTBOUND_NETWORK = 0` does not remove
 `open_network_connection`.
 
+With outbound networking enabled, `curl()` rejects loopback, private,
+link-local, unspecified and multicast socket destinations by default. It
+applies the same check to each new connection while following redirects.
+The operator can set `OUTBOUND_ALLOWLIST` in Barn's configuration file to a
+comma-separated list of IP addresses or CIDR ranges, optionally restricted
+to a port. Use brackets around an IPv6 address or range with a port, as in
+`[::1]:8123`. An empty exception list is the default.
+
+When the HTTP proxy environment selects a proxy for a request, `curl()`
+returns its usual error map because Barn cannot check the destination resolved
+by that proxy. Normal proxy exclusions still apply. This setting currently
+applies to `curl()`.
+
 An explicit `BUILTIN_CAPABILITIES` assignment replaces the default set:
 
 ```text

@@ -1,6 +1,10 @@
 package builtins
 
 import (
+	"bytes"
+	"context"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -8,6 +12,54 @@ import (
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
+
+func TestThreadedCompletionLogsRejectionOnlyWhileSuspended(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		advance func(*task.State)
+		warn    bool
+	}{
+		{"new suspension", func(tk *task.State) {
+			tk.SetState(task.TaskRunning)
+			tk.SuspendIndefinite()
+		}, true},
+		{"killed task", func(tk *task.State) { tk.SetState(task.TaskKilled) }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, tk := threadedCtx()
+			var output bytes.Buffer
+			ctx.Log = slog.New(slog.NewJSONHandler(&output, nil))
+			unblock := make(chan struct{})
+			result := runInBackground(ctx, func() types.Result {
+				<-unblock
+				return types.Ok(types.NewInt(7))
+			})
+			if result.Flow != types.FlowSuspend {
+				t.Fatalf("background call flow = %v, want suspend", result.Flow)
+			}
+			FlushPendingEffects(ctx)
+			tc.advance(tk)
+			wantState := tk.GetState()
+			close(unblock)
+
+			background := &ctx.Session.runtime.background
+			deadline := time.Now().Add(time.Second)
+			for len(background.activeBackgroundHandles()) != 0 {
+				if time.Now().After(deadline) {
+					t.Fatal("background operation did not finish")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			if got := tk.GetState(); got != wantState {
+				t.Fatalf("stale completion changed task state to %v, want %v", got, wantState)
+			}
+			got := output.String()
+			if strings.Contains(got, "threaded completion rejected while task suspended") != tc.warn {
+				t.Fatalf("warning presence = %v, log: %s", tc.warn, got)
+			}
+		})
+	}
+}
 
 // threadedCtx is a wizard execution on a task's root VM with thread mode on.
 func threadedCtx() (*Execution, *task.State) {
@@ -17,6 +69,82 @@ func threadedCtx() (*Execution, *task.State) {
 		panic("a threaded call crossed the irreversible-effect boundary")
 	}
 	return ctx, taskValue
+}
+
+func TestBackgroundTestStartsOnlyAfterCommit(t *testing.T) {
+	for _, commit := range []bool{false, true} {
+		name := "discard"
+		if commit {
+			name = "commit"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, taskValue := threadedCtx()
+			t.Cleanup(taskValue.Kill)
+			result := admitTestBuiltin("background_test", ctx, []types.Value{types.NewStr("ready"), types.NewInt(1)})
+			if got := ctx.Session.runtime.background.activeBackgroundHandles(); len(got) != 0 {
+				t.Fatalf("background handles before commit = %v, want none", got)
+			}
+			if result.Flow != types.FlowSuspend || len(ctx.PendingEffects) != 1 ||
+				ctx.PendingEffects[0].Kind != task.PendingEffectAsyncStart {
+				t.Fatalf("background_test returned %+v and %d pending effects, want a deferred suspension", result, len(ctx.PendingEffects))
+			}
+			if !commit {
+				DiscardPendingEffects(ctx)
+				FlushPendingEffects(ctx)
+				if got := ctx.Session.runtime.background.activeBackgroundHandles(); len(got) != 0 {
+					t.Fatalf("discarded attempt started background handles %v", got)
+				}
+				return
+			}
+			FlushPendingEffects(ctx)
+			deadline := time.Now().Add(3 * time.Second)
+			for taskValue.GetState() == task.TaskSuspended && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+			if taskValue.GetState() != task.TaskQueued || taskValue.WakeValue.Str() != "ready" {
+				t.Fatalf("committed background_test did not queue its return value")
+			}
+		})
+	}
+}
+
+func TestBackgroundTestReleasesHandleOnCancellation(t *testing.T) {
+	for _, cancellation := range []string{"kill", "shutdown"} {
+		t.Run(cancellation, func(t *testing.T) {
+			ctx, taskValue := threadedCtx()
+			runContext, shutdown := context.WithCancel(context.Background())
+			t.Cleanup(shutdown)
+			t.Cleanup(taskValue.Kill)
+			configureTestHost(ctx.Session, func(host *Host) { host.RuntimeContext = runContext })
+			result := admitTestBuiltin("background_test", ctx, []types.Value{types.NewStr("ready"), types.NewInt(5)})
+			if result.Flow != types.FlowSuspend {
+				t.Fatalf("background_test returned %+v, want suspension", result)
+			}
+			FlushPendingEffects(ctx)
+			if got := ctx.Session.runtime.background.activeBackgroundHandles(); len(got) != 1 {
+				t.Fatalf("active background handles = %v, want one", got)
+			}
+			if cancellation == "kill" {
+				taskValue.Kill()
+			} else {
+				shutdown()
+			}
+			deadline := time.Now().Add(time.Second)
+			for len(ctx.Session.runtime.background.activeBackgroundHandles()) != 0 && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+			if got := ctx.Session.runtime.background.activeBackgroundHandles(); len(got) != 0 {
+				t.Fatalf("background handles after %s = %v, want none", cancellation, got)
+			}
+			if cancellation == "kill" {
+				if got := taskValue.GetState(); got != task.TaskKilled {
+					t.Fatalf("killed task state = %v, want killed", got)
+				}
+			} else if taskValue.GetState() != task.TaskQueued || taskValue.WakeValue.ErrCode() != types.E_INTRPT {
+				t.Fatal("runtime shutdown did not queue E_INTRPT")
+			}
+		})
+	}
 }
 
 // A threaded call suspends, starts its work only when the slice commits, and

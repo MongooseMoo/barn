@@ -3,6 +3,7 @@ package vm
 //   go test ./vm -run=^$ -bench=BenchmarkWaifProperty -benchmem
 
 import (
+	"strconv"
 	"testing"
 
 	dbstore "github.com/MongooseMoo/barn/db/store"
@@ -18,6 +19,8 @@ var waifPropertyBenchWorkloads = []struct {
 	{"own_read_100k", "w = #0.benchwaif; x = 0; for i in [1..100000]; x = w.foo; endfor; return x;"},
 	{"class_read_100k", "w = #0.benchwaif; x = 0; for i in [1..100000]; x = w.bar; endfor; return x;"},
 	{"write_100k", "w = #0.benchwaif; for i in [1..100000]; w.foo = i; endfor; return w.foo;"},
+	{"write_list1k_1k", "w = #0.benchwaif; v = #0.bench_list; for i in [1..1000]; w.foo = v; endfor; return length(w.foo);"},
+	{"write_map500_200", "w = #0.benchwaif; v = #0.bench_map; for i in [1..200]; w.foo = v; endfor; return length(w.foo);"},
 }
 
 // BenchmarkWaifProperty runs each workload in a task snapshot transaction, as
@@ -38,6 +41,19 @@ func BenchmarkWaifProperty(b *testing.B) {
 			if errCode := txn.DefineProperty(0, "benchwaif", dbstore.NewProperty(waif, 0, dbstore.PropRead, false, true)); errCode != types.E_NONE {
 				b.Fatalf("DefineProperty(benchwaif): %v", errCode)
 			}
+			list := make([]types.Value, 1000)
+			for i := range list {
+				list[i] = types.NewInt(int64(i))
+			}
+			pairs := make([][2]types.Value, 500)
+			for i := range pairs {
+				pairs[i] = [2]types.Value{types.NewStr(strconv.Itoa(i)), types.NewInt(int64(i))}
+			}
+			for name, value := range map[string]types.Value{"bench_list": types.NewList(list), "bench_map": types.NewMap(pairs)} {
+				if ec := txn.DefineProperty(0, name, dbstore.NewProperty(value, 0, dbstore.PropRead, false, true)); ec != types.E_NONE {
+					b.Fatal(ec)
+				}
+			}
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
@@ -57,5 +73,25 @@ func BenchmarkWaifProperty(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+func BenchmarkWaifContainmentMixedMap(b *testing.B) {
+	store := dbstore.NewStore()
+	tx := store.BeginSnapshot(0)
+	defer tx.Release()
+	target := types.NewWaif(0, 0)
+	pairs := make([][2]types.Value, 32)
+	for i := range pairs {
+		pairs[i] = [2]types.Value{types.NewInt(int64(i)), types.NewList([]types.Value{types.NewInt(0)})}
+	}
+	pairs[len(pairs)-1][1] = types.NewList([]types.Value{target})
+	input := types.NewMap(pairs)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		if found, ec := containsWaif(tx, input, target); ec != types.E_NONE || !found {
+			b.Fatalf("containsWaif = %v, %v", found, ec)
+		}
 	}
 }

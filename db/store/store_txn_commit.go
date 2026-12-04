@@ -100,7 +100,7 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 		verbScans[id] = version
 	}
 
-	var taskReads map[int64]uint64
+	var taskReads map[int64]TaskRow
 	var externalEpoch uint64
 	if tx.meta != nil {
 		taskReads = maps.Clone(tx.meta.taskReads)
@@ -218,7 +218,7 @@ func (tx *StoreTxn) CommitAndRenew() (next *StoreTxn, publishedWrites bool, errC
 	return tx.commitAndRenew(nil)
 }
 
-func (tx *StoreTxn) commitAndRenew(taskReads map[int64]uint64) (next *StoreTxn, publishedWrites bool, errCode types.ErrorCode) {
+func (tx *StoreTxn) commitAndRenew(taskReads map[int64]TaskRow) (next *StoreTxn, publishedWrites bool, errCode types.ErrorCode) {
 	if tx == nil || tx.store == nil {
 		return tx, false, types.E_INVARG
 	}
@@ -303,7 +303,7 @@ func (tx *StoreTxn) Commit() types.ErrorCode {
 	return tx.commit(nil)
 }
 
-func (tx *StoreTxn) commit(carryTaskReads map[int64]uint64) (commitErr types.ErrorCode) {
+func (tx *StoreTxn) commit(carryTaskReads map[int64]TaskRow) (commitErr types.ErrorCode) {
 	if tx == nil {
 		return types.E_NONE
 	}

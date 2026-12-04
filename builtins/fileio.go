@@ -10,15 +10,16 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/MongooseMoo/barn/types"
 )
 
 type mooFileHandle struct {
-	// Serialize position-changing operations, including a chunk read and its rewind.
-	// Close deliberately bypasses this lock so it can interrupt blocked pipe reads.
+	// Serialize stdio operations and buffered close.
 	positionMu sync.Mutex
+	closeState atomic.Uint32
 	regular    bool
 	id         int64
 	// file is nil while file_open holds the number for a file it is opening.
@@ -33,32 +34,45 @@ type mooFileHandle struct {
 	stream *stdioStream
 }
 
+const (
+	fileReadIdle = iota
+	fileReadActive
+	fileClosing
+)
+
 // stdio returns the handle's stdio stream. Call it with positionMu held.
 func (h *mooFileHandle) stdio() *stdioStream {
 	if h.stream == nil {
 		h.stream = newStdioStream(h.file, h.mode[0], h.mode[1] == '+')
+		if !h.regular {
+			h.stream.closeState = &h.closeState
+		}
 	}
 	return h.stream
 }
 
-// lockStdio locks the handle and returns its stream with errno cleared, as
-// each Toast FileIO builtin starts with errno = 0.
+// lockStdio locks the handle and clears errno. A handle detached by close can
+// still be held by an operation that looked it up before acquiring positionMu.
 func (h *mooFileHandle) lockStdio() *stdioStream {
 	h.positionMu.Lock()
+	if h.closeState.Load() == fileClosing {
+		h.positionMu.Unlock()
+		return nil
+	}
 	s := h.stdio()
 	s.errno = nil
 	return s
 }
 
-// closeFile is fclose: it writes what is pending, then closes. A handle
-// whose lock is held is blocked in a read, which has written anything
-// pending first, so it is closed without waiting, which interrupts the read.
+// closeFile flushes and closes unless an OS read already has the descriptor.
+// Starting close also prevents a later nonregular read from blocking.
 func (h *mooFileHandle) closeFile() error {
-	if h.positionMu.TryLock() {
-		defer h.positionMu.Unlock()
-		return h.stdio().close()
+	if h.closeState.Swap(fileClosing) == fileReadActive {
+		return h.file.Close()
 	}
-	return h.file.Close()
+	h.positionMu.Lock()
+	defer h.positionMu.Unlock()
+	return h.stdio().close()
 }
 
 func (h *mooFileHandle) canRead() bool {
@@ -254,6 +268,10 @@ func parseFileOpenMode(mode string) (int, bool, error) {
 // getFileHandle returns the open file v names, or Toast's "Invalid FHANDLE"
 // error (file_handle_valid, src/fileio.cc:82-95) when v names none.
 func getFileHandle(ctx *Execution, v types.Value) (*mooFileHandle, types.Result, bool) {
+	return lookupFileHandle(ctx, v, false)
+}
+
+func lookupFileHandle(ctx *Execution, v types.Value, detach bool) (*mooFileHandle, types.Result, bool) {
 	if v.Type() != types.TYPE_INT {
 		return nil, fileInvalidHandle(v), false
 	}
@@ -262,6 +280,9 @@ func getFileHandle(ctx *Execution, v types.Value) (*mooFileHandle, types.Result,
 	handle := ctx.Session.runtime.files.handles[v.Int()]
 	if handle == nil || handle.file == nil {
 		return nil, fileInvalidHandle(v), false
+	}
+	if detach {
+		releaseFileHandleLocked(ctx, v.Int())
 	}
 	return handle, types.Result{}, true
 }
@@ -296,6 +317,11 @@ func releaseFileHandle(ctx *Execution, id int64) {
 	files := &ctx.Session.runtime.files
 	files.mu.Lock()
 	defer files.mu.Unlock()
+	releaseFileHandleLocked(ctx, id)
+}
+
+func releaseFileHandleLocked(ctx *Execution, id int64) {
+	files := &ctx.Session.runtime.files
 	delete(files.handles, id)
 	if len(files.handles) == 0 {
 		files.nextID = 1
@@ -340,9 +366,10 @@ func builtinFileOpen(ctx *Execution, args []types.Value) types.Result {
 	}
 	info, statErr := f.Stat()
 	regular := statErr == nil && info.Mode().IsRegular()
+	handle := &mooFileHandle{id: id, file: f, name: name, mode: mode.Str(), binary: binary, regular: regular}
+	handle.stdio()
 	ctx.Session.runtime.files.mu.Lock()
-	ctx.Session.runtime.files.handles[id] = &mooFileHandle{id: id, file: f, name: name, mode: mode.Str(), binary: binary, regular: regular,
-		stream: newStdioStream(f, mode.Str()[0], mode.Str()[1] == '+')}
+	ctx.Session.runtime.files.handles[id] = handle
 	ctx.Session.runtime.files.mu.Unlock()
 	return types.Ok(types.NewInt(id))
 }
@@ -359,12 +386,11 @@ func builtinFileClose(ctx *Execution, args []types.Value) types.Result {
 	if len(args) != 1 {
 		return types.Err(types.E_ARGS)
 	}
-	h, invalid, ok := getFileHandle(ctx, args[0])
+	h, invalid, ok := lookupFileHandle(ctx, args[0], true)
 	if !ok {
 		return invalid
 	}
 	_ = h.closeFile()
-	releaseFileHandle(ctx, h.id)
 	return types.Ok(types.NewInt(0))
 }
 
@@ -436,6 +462,9 @@ func builtinFileRead(ctx *Execution, args []types.Value) types.Result {
 		return fileRaise(types.E_INVARG, "Record length must be positive", args[1])
 	}
 	s := h.lockStdio()
+	if s == nil {
+		return fileInvalidHandle(args[0])
+	}
 	defer h.positionMu.Unlock()
 	limit := fileStringLimit(ctx)
 	if h.regular && limit > 0 {
@@ -547,6 +576,9 @@ func builtinFileReadline(ctx *Execution, args []types.Value) types.Result {
 		return fileRaise(types.E_INVARG, "File is open write-only", args[0])
 	}
 	s := h.lockStdio()
+	if s == nil {
+		return fileInvalidHandle(args[0])
+	}
 	defer h.positionMu.Unlock()
 	var output strings.Builder
 	limit := fileStringLimit(ctx)
@@ -592,6 +624,9 @@ func builtinFileReadlines(ctx *Execution, args []types.Value) types.Result {
 		return fileRaise(types.E_INVARG, "File is open write-only", args[0])
 	}
 	s := h.lockStdio()
+	if s == nil {
+		return fileInvalidHandle(args[0])
+	}
 	defer h.positionMu.Unlock()
 	s.rewind()
 	// Each line keeps its newline for the handle's filter, as Toast applies
@@ -666,6 +701,9 @@ func builtinFileWrite(ctx *Execution, args []types.Value) types.Result {
 		return fileRaise(types.E_INVARG, "Invalid binary string", args[0])
 	}
 	s := h.lockStdio()
+	if s == nil {
+		return fileInvalidHandle(args[0])
+	}
 	defer h.positionMu.Unlock()
 	written := s.fwrite(data)
 	if written == 0 {
@@ -739,6 +777,9 @@ func fileWriteLine(ctx *Execution, handle, line types.Value) types.Result {
 		return fileRaise(types.E_INVARG, "Invalid binary string", handle)
 	}
 	s := h.lockStdio()
+	if s == nil {
+		return fileInvalidHandle(handle)
+	}
 	defer h.positionMu.Unlock()
 	if !s.fputs(data) || !s.fputc('\n') {
 		return fileRaiseErrno(s.errno, h.name)
@@ -767,6 +808,9 @@ func builtinFileFlush(ctx *Execution, args []types.Value) types.Result {
 		return invalid
 	}
 	s := h.lockStdio()
+	if s == nil {
+		return fileInvalidHandle(args[0])
+	}
 	defer h.positionMu.Unlock()
 	if !s.fflush() {
 		return fileRaiseErrno(s.errno, "flushing")
@@ -807,6 +851,9 @@ func builtinFileSeek(ctx *Execution, args []types.Value) types.Result {
 		return fileRaise(types.E_INVARG, "Invalid whence", types.NewInt(0))
 	}
 	s := h.lockStdio()
+	if s == nil {
+		return fileInvalidHandle(args[0])
+	}
 	defer h.positionMu.Unlock()
 	if !s.seekoff(args[1].Int(), whence) {
 		return fileRaiseErrno(s.errno, h.name)
@@ -826,6 +873,9 @@ func builtinFileTell(ctx *Execution, args []types.Value) types.Result {
 		return invalid
 	}
 	s := h.lockStdio()
+	if s == nil {
+		return fileInvalidHandle(args[0])
+	}
 	defer h.positionMu.Unlock()
 	pos, ok := s.ftell()
 	if !ok {
@@ -848,6 +898,9 @@ func builtinFileEOF(ctx *Execution, args []types.Value) types.Result {
 		return invalid
 	}
 	s := h.lockStdio()
+	if s == nil {
+		return fileInvalidHandle(args[0])
+	}
 	defer h.positionMu.Unlock()
 	if s.eof {
 		return types.Ok(types.NewInt(1))
@@ -1178,6 +1231,9 @@ func builtinFileCountLines(ctx *Execution, args []types.Value) types.Result {
 		return fileRaise(types.E_INVARG, "File is open write-only", args[0])
 	}
 	s := h.lockStdio()
+	if s == nil {
+		return fileInvalidHandle(args[0])
+	}
 	defer h.positionMu.Unlock()
 	s.rewind()
 	count := int64(0)
@@ -1252,6 +1308,9 @@ func builtinFileGrep(ctx *Execution, args []types.Value) types.Result {
 		return fileRaise(types.E_INVARG, "File is open write-only", args[0])
 	}
 	s := h.lockStdio()
+	if s == nil {
+		return fileInvalidHandle(args[0])
+	}
 	defer h.positionMu.Unlock()
 	s.rewind()
 	needle := []byte(args[1].Str())
