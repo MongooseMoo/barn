@@ -139,12 +139,14 @@ func TestMaxDurationClosesConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	timer := startMaxDuration(client, 10*time.Millisecond, events)
-	defer timer.Stop()
-
+	// net.Pipe refuses SetReadDeadline once either end is closed, so set it
+	// before the 10 ms timer can close the client end.
 	if err := server.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
+	timer := startMaxDuration(client, 10*time.Millisecond, events)
+	defer timer.Stop()
+
 	if _, err := server.Read(make([]byte, 1)); err == nil {
 		t.Fatal("connection remained open after maximum duration")
 	}
