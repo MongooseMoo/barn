@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/MongooseMoo/barn/builtins"
+	"github.com/MongooseMoo/barn/task"
 )
 
 // maxLineBytes is ToastStunt's MAX_LINE_BYTES (include/options.h).
@@ -82,6 +83,9 @@ type TCPTransport struct {
 	tCommand  []byte
 	lineBuf   strings.Builder
 	lastWasCR bool
+
+	readDeadlineMu      sync.Mutex
+	readDeadlineCleared bool // false until this transport clears the socket
 }
 
 // NewTCPTransport creates a new TCP transport from a net.Conn
@@ -281,11 +285,22 @@ func (t *TCPTransport) ReadChunk() (string, error) {
 	}
 	chunk := t.lineBuf.String()
 	t.lineBuf.Reset()
+	// A successful binary dispatch ends text-mode CRLF pairing.
+	t.lastWasCR = false
 	return chunk, nil
 }
 
 // WriteOutput sends bytes with optional CRLF framing.
-func (t *TCPTransport) WriteOutput(msg string, newline bool) (err error) {
+func (t *TCPTransport) WriteOutput(msg string, newline bool) error {
+	return t.writeWithDeadline(func() error {
+		if err := t.bufferOutput(msg, newline); err != nil {
+			return err
+		}
+		return t.writer.Flush()
+	})
+}
+
+func (t *TCPTransport) writeWithDeadline(write func() error) (err error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
@@ -302,14 +317,62 @@ func (t *TCPTransport) WriteOutput(msg string, newline bool) (err error) {
 		return err
 	}
 
-	if newline {
-		msg += "\r\n"
-	}
-	_, err = t.writer.WriteString(msg)
-	if err != nil {
+	return write()
+}
+
+func (t *TCPTransport) bufferOutput(msg string, newline bool) error {
+	if _, err := t.writer.WriteString(msg); err != nil {
 		return err
 	}
-	return t.writer.Flush()
+	if newline {
+		_, err := t.writer.WriteString("\r\n")
+		return err
+	}
+	return nil
+}
+
+// outputBatchSize selects complete notes that fit a single writer flush.
+// A diagnostic note keeps its own write and first-output timestamp.
+func (t *TCPTransport) outputBatchSize(notes []task.PendingNotification) int {
+	remaining := t.writer.Size()
+	for i, note := range notes {
+		size := note.ByteLength()
+		if note.CommandDiagnostic != nil || size == 0 || size > remaining {
+			return i
+		}
+		remaining -= size
+	}
+	return len(notes)
+}
+
+func (t *TCPTransport) writeOutputBatch(notes []task.PendingNotification) (int, error) {
+	delivered := 0
+	err := t.writeWithDeadline(func() error {
+		for _, note := range notes {
+			if err := t.bufferOutput(note.Message, !note.NoNewline); err != nil {
+				return err
+			}
+		}
+		buffered := t.writer.Buffered()
+		if err := t.writer.Flush(); err != nil {
+			// Flush retains the unwritten suffix. Retire only whole notes
+			// preceding the failed write position.
+			written := buffered - t.writer.Buffered()
+			for delivered < len(notes)-1 && written >= notes[delivered].ByteLength() {
+				written -= notes[delivered].ByteLength()
+				delivered++
+			}
+			return err
+		}
+		delivered = len(notes)
+		return nil
+	})
+	if err != nil && delivered == len(notes) {
+		// A failed deadline clear has the same retention rule as a failed
+		// single write. The transport has already been retired.
+		delivered--
+	}
+	return delivered, err
 }
 
 // Close interrupts I/O once, independently of the write mutex.
@@ -324,7 +387,27 @@ func (t *TCPTransport) RemoteAddr() string {
 }
 
 func (t *TCPTransport) SetReadDeadline(deadline time.Time) error {
-	return t.conn.SetReadDeadline(deadline)
+	t.readDeadlineMu.Lock()
+	defer t.readDeadlineMu.Unlock()
+	return t.setReadDeadlineLocked(deadline)
+}
+
+// clearReadDeadline clears an inherited deadline on its first use, and
+// clears any later deadline installed for login or a binary-mode wake.
+func (t *TCPTransport) clearReadDeadline() {
+	t.readDeadlineMu.Lock()
+	defer t.readDeadlineMu.Unlock()
+	if !t.readDeadlineCleared {
+		_ = t.setReadDeadlineLocked(time.Time{})
+	}
+}
+
+func (t *TCPTransport) setReadDeadlineLocked(deadline time.Time) error {
+	if err := t.conn.SetReadDeadline(deadline); err != nil {
+		return err
+	}
+	t.readDeadlineCleared = deadline.IsZero()
+	return nil
 }
 
 // PipeTransport is an in-memory transport for testing

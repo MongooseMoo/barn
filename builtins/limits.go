@@ -457,6 +457,34 @@ func (r *Session) CheckStringLimitForTask(ctx *task.Context, s string) types.Err
 	return r.CheckStringLengthForTask(ctx, len(s))
 }
 
+// checkOutputValueLimits applies the task's quotas to a produced value and
+// its nested collection values.
+func (ctx *Execution) checkOutputValueLimits(v types.Value) types.ErrorCode {
+	switch v.Type() {
+	case types.TYPE_STR:
+		return ctx.Session.CheckStringLimitForTask(ctx.Context, v.Str())
+	case types.TYPE_LIST:
+		if err := ctx.Session.CheckListLimitForTask(ctx.Context, v); err != types.E_NONE {
+			return err
+		}
+		for _, e := range v.Elements() {
+			if err := ctx.checkOutputValueLimits(e); err != types.E_NONE {
+				return err
+			}
+		}
+	case types.TYPE_MAP:
+		if err := ctx.Session.CheckMapLimitForTask(ctx.Context, v); err != types.E_NONE {
+			return err
+		}
+		for _, pair := range v.Pairs() {
+			if err := ctx.checkOutputValueLimits(pair[1]); err != types.E_NONE {
+				return err
+			}
+		}
+	}
+	return types.E_NONE
+}
+
 func limitsDescriptors() []Descriptor {
 	return []Descriptor{
 		function("value_bytes", builtinValueBytes, 1, 1, -1),

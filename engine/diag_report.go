@@ -198,8 +198,8 @@ func FormatConflictCensus(c dbstore.ConflictCensus, committed int64, top int, tr
 			break
 		}
 		stale := "n/a"
-		if tracked && row.Kind == dbstore.ConflictProperty {
-			stale = fmt.Sprintf("%.1f%%", pct(row.StaleAtRead, row.Lost))
+		if tracked && row.ReadTimingKnown > 0 {
+			stale = fmt.Sprintf("%.1f%% (%d/%d classified)", pct(row.StaleAtRead, row.ReadTimingKnown), row.ReadTimingKnown, row.Lost)
 		}
 		perCommand := ""
 		if committed > 0 {

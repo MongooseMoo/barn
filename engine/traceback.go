@@ -86,7 +86,7 @@ func (s *Runtime) SendTracebackToPlayer(player types.ObjID, result types.Result,
 // supplied by the caller so that the log records the same activation stack the
 // player is shown — the task's live stack has already unwound by this point.
 // An error a database hook handled logs at WARN, an unhandled one at ERROR.
-func (s *Runtime) logTraceback(t *Task, result types.Result, stack []types.ActivationFrame, handled bool) {
+func (s *Runtime) logTraceback(t *Task, result types.Result, stack []types.ActivationFrame, handled bool, attemptTicks, executedTicks int64) {
 	level := slog.LevelError
 	if handled {
 		level = slog.LevelWarn
@@ -98,6 +98,15 @@ func (s *Runtime) logTraceback(t *Task, result types.Result, stack []types.Activ
 		slog.Bool("forked", t.IsForked),
 		slog.Bool("handled", handled),
 	}, tracebackAttrs(result, stack)...)
+	if result.Error == types.E_MAXREC {
+		tickLimit, secondsLimit, spent, clock := t.ExecutionBudgetUsage()
+		attrs = append(attrs, slog.Int64("attempt_ticks", attemptTicks),
+			slog.Int64("slice_executed_ticks", executedTicks), slog.Int64("tick_limit", tickLimit),
+			slog.Float64("seconds_limit", secondsLimit))
+		if clock != "" {
+			attrs = append(attrs, slog.Float64("execution_seconds", spent.Seconds()), slog.String("execution_clock", clock))
+		}
+	}
 	slog.Log(context.Background(), level, "uncaught exception", attrs...)
 }
 

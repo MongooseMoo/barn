@@ -53,6 +53,43 @@ class ToastCleanupTests(unittest.TestCase):
 
 
 class CleanupReportTests(unittest.TestCase):
+    def test_broken_warmup_marks_cohort_invalid_and_keeps_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, out = root / "source.db", root / "run"
+            source.write_bytes(b"disposable test fixture")
+            server = Mock(identity={}, host="127.0.0.1")
+            server.start.return_value = 0.0
+            login = Mock(seconds=0, proxy_sent=False)
+            control = Mock()
+            control.eval.side_effect = [([], []), ([1], [])]
+            roster = [{"obj": 1, "wizard": False}, {"obj": 2, "name": "wizard", "wizard": True}]
+
+            def simulate_window(conns, rngs, stats, duration, record, timeout):
+                if not record:
+                    stats[0].broken = "look: no terminal acknowledgement"
+                return 0.1
+
+            args = ["bench", "--engine", "toast", "--players", "1", "--no-repair",
+                    "--db", str(source), "--out", str(out)]
+            with (patch.object(sys, "argv", args),
+                  patch.object(bench.time, "sleep"),
+                  patch.multiple(
+                      bench, load_login_script=Mock(return_value=("proxy", "user", "pass")),
+                      ToastServer=Mock(return_value=server), log=Mock(), compute_roster=Mock(return_value=roster),
+                      connect_control=Mock(return_value=(control, login)), install_completion_probe=Mock(),
+                      describe_players=Mock(), create_account=Mock(), mongoose_login=Mock(return_value=login),
+                      LineConn=Mock(), arm_bracket=Mock(), completed_command=Mock(return_value=[]),
+                      run_window=Mock(side_effect=simulate_window))):
+                self.assertEqual(bench.main(), 1)
+            report = json.loads((out / "run.json").read_text())
+            self.assertNotIn("error", report, report.get("error"))
+            result = report["results"][0]
+            self.assertEqual(result["failed"], 0)
+            self.assertEqual(result["broken_connections"], ["look: no terminal acknowledgement"])
+            self.assertTrue((out / "run.db").is_file())
+            self.assertIn("invalid (broken connection)", (out / "report.md").read_text())
+
     def test_cleanup_failure_preserves_original_error_and_database(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
@@ -76,6 +113,76 @@ class CleanupReportTests(unittest.TestCase):
             self.assertEqual((out / "files" / "sqlite" / "sound.sqlite").read_bytes(), sound.read_bytes())
             self.assertEqual(report["fixture"]["sound"]["sha256"], bench.sha256_file(sound))
             self.assertEqual(report["fixture"]["sound"]["copy_sha256"], bench.sha256_file(sound))
+
+
+class ComparisonTests(unittest.TestCase):
+    def test_both_reports_actual_missing_source_before_launch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = ["bench", "--engine", "both", "--db", str(root / "missing.db"),
+                    "--out", str(root / "pair")]
+            with (patch.object(sys, "argv", args), patch.object(bench, "load_login_script"),
+                  patch.object(bench, "ToastServer") as toast, patch.object(bench, "log")):
+                self.assertEqual(bench.main(), 1)
+            toast.assert_not_called()
+            comparison = json.loads((root / "pair" / "comparison.json").read_text())
+            self.assertFalse(comparison["valid"])
+            self.assertIn("fixture not found", comparison["engines"]["toast"]["errors"][0])
+            self.assertIsNone(comparison["engines"]["toast"]["run"])
+
+    def test_both_preserves_independent_reports_and_rejects_unmatched_cohorts(self):
+        for scenario in ("valid", "broken cohort", "different fixture", "cleanup failure",
+                         "missing second report", "missing second metadata"):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                output = root / "pair"
+                checkpoint, sound = root / "fixture.db", root / "sound.sqlite"
+                observed = []
+
+                def simulate_engine(args):
+                    self.assertEqual((args.db, args.sound, args.players), (checkpoint, sound, "1,16"))
+                    observed.append(args.engine)
+                    if args.engine == "barn" and scenario == "missing second report":
+                        raise OSError("second engine stopped before publishing")
+                    args.out.mkdir()
+                    broken = args.engine == "barn" and scenario == "broken cohort"
+                    fixture = "different" if args.engine == "barn" and scenario == "different fixture" else "same"
+                    run = {
+                        "fixture": {"sha256": fixture, "copy_sha256": fixture, "sound": {"sha256": "sound"}},
+                        "mix": [], "levels": [1, 16], "roster": [{"obj": 1}],
+                        "server": {"executable_sha256": args.engine},
+                        "results": [
+                            {"players": count, "p50_ms": 2, "p99_ms": 9,
+                             "completed_per_s": 20, "completed": 100, "failed": 0,
+                             "broken_connections": ["timeout"] if broken and count == 16 else []}
+                            for count in (1, 16)
+                        ],
+                    }
+                    if scenario == "cleanup failure":
+                        run["cleanup_error"] = "server did not stop"
+                    if args.engine == "barn" and scenario == "missing second metadata":
+                        del run["fixture"]
+                        del run["levels"]
+                    (args.out / "run.json").write_text(json.dumps(run), encoding="utf-8")
+                    return int(broken)
+
+                argv = ["bench", "--engine", "both", "--db", str(checkpoint),
+                        "--sound", str(sound), "--out", str(output)]
+                with (patch.object(sys, "argv", argv),
+                      patch.object(bench, "run_engine", side_effect=simulate_engine),
+                      patch.object(bench, "log")):
+                    self.assertEqual(bench.main(), int(scenario != "valid"))
+                pair = json.loads((output / "comparison.json").read_text())
+                self.assertEqual(pair["valid"], scenario == "valid")
+                self.assertEqual(pair["inputs_match"], scenario in ("valid", "broken cohort"))
+                self.assertEqual(observed, ["toast"] if scenario == "cleanup failure" else ["toast", "barn"])
+                for engine in observed:
+                    if engine == "barn" and scenario == "missing second report":
+                        self.assertIsNone(pair["engines"][engine]["run"])
+                        self.assertIn("second engine stopped", pair["engines"][engine]["errors"][0])
+                        continue
+                    self.assertEqual(pair["engines"][engine]["identity"]["executable_sha256"], engine)
+                    self.assertTrue((output / pair["engines"][engine]["run"]).is_file())
 
 
 class BootstrapScheduleTests(unittest.TestCase):

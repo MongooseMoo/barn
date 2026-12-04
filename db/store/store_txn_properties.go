@@ -23,9 +23,8 @@ type propertyWrite struct {
 	// carries its own name (it is stored keyed by name in the object's map),
 	// and the propertyWriteKey carries only the lowercased match key, so the
 	// original-case name is threaded here for storage/propOrder insertion.
-	name  string
-	value types.Value
-	prop  Property
+	name string
+	prop Property
 	// orig is the slot as this txn first saw it before staging any write to
 	// it (hasOrig=false when the slot did not exist on this object, i.e. the
 	// write creates an override of an inherited property). A later write
@@ -122,7 +121,6 @@ func (tx *StoreTxn) stagePropertyValueKey(objID types.ObjID, name, canonicalKey 
 			return nil
 		}
 		existing.name = name
-		existing.value = value
 		existing.prop = prop
 		if tx.diag != nil {
 			tx.diag.noteWrite(key)
@@ -137,7 +135,6 @@ func (tx *StoreTxn) stagePropertyValueKey(objID types.ObjID, name, canonicalKey 
 	}
 	pw := &propertyWrite{
 		name:    name,
-		value:   value,
 		prop:    prop,
 		orig:    before,
 		hasOrig: hasBefore,
@@ -572,7 +569,6 @@ func (tx *StoreTxn) writeLocalPropertyFast(lp *lastPropWriteCache, value types.V
 		}
 		return prev
 	}
-	pw.value = value
 	pw.prop.clear = false
 	pw.prop.value = value
 	lp.obj.properties.updateAt(lp.key, lp.baseIdx, lp.setIdx, pw.prop)
@@ -684,9 +680,8 @@ func (tx *StoreTxn) SetPropertyInfo(objID types.ObjID, name string, owner *types
 			}
 		}
 		lazySet(&tx.propertyWrites, key, &propertyWrite{
-			name:  actualName,
-			value: prop.value,
-			prop:  prop,
+			name: actualName,
+			prop: prop,
 		})
 		return types.E_NONE
 	}
@@ -856,6 +851,6 @@ func (tx *StoreTxn) ClearPropertyOverride(objID types.ObjID, name string) types.
 	if tx.staged != nil {
 		delete(tx.staged.propertyDeletes, key)
 	}
-	lazySet(&tx.propertyWrites, key, &propertyWrite{name: actualName, value: prop.value, prop: prop})
+	lazySet(&tx.propertyWrites, key, &propertyWrite{name: actualName, prop: prop})
 	return types.E_NONE
 }

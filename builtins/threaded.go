@@ -132,7 +132,13 @@ func runInBackground(ctx *Execution, operation func() types.Result, held ...type
 		return types.Err(types.E_INVARG)
 	}
 	t.SuspendSeconds(-1)
-	gen := t.SuspendGeneration()
+	return deferThreadedOperation(ctx, operation, t.ResumeGenerationWithState)
+}
+
+// deferThreadedOperation starts work for an installed suspension only after
+// the publishing attempt commits. The completion callback owns its wait type.
+func deferThreadedOperation(ctx *Execution, operation func() types.Result, resume func(uint64, types.Value) (bool, task.TaskState)) types.Result {
+	gen := ctx.Task.SuspendGeneration()
 	id := runtimeIdentity(ctx) // Capture before the task can resume on another goroutine.
 	logger := ctx.Log
 	if logger == nil {
@@ -152,7 +158,7 @@ func runInBackground(ctx *Execution, operation func() types.Result, held ...type
 			if result.IsError() {
 				value = types.NewErr(result.Error)
 			}
-			accepted, state := t.ResumeGenerationWithState(gen, value)
+			accepted, state := resume(gen, value)
 			metrics.AsyncCompleted.Add(1)
 			if !accepted {
 				metrics.AsyncRejected.Add(1)

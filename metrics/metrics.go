@@ -9,7 +9,12 @@
 // on it without risking an import cycle.
 package metrics
 
-import "expvar"
+import (
+	"expvar"
+	"strconv"
+	"sync"
+	"sync/atomic"
+)
 
 var (
 	// TasksStarted counts every task the execution runtime has created.
@@ -36,12 +41,28 @@ var (
 	GCSweepLastMs = expvar.NewInt("barn.gc_sweep_last_ms")
 )
 
-// PublishGauge exposes a value that is read on demand rather than counted, such
-// as the number of tasks currently alive. Re-publishing a name is ignored: expvar
-// panics on a duplicate, and a metric is not worth crashing a server over.
+var gaugeRegistration sync.Mutex
+
+type gauge struct {
+	read atomic.Pointer[func() int64]
+}
+
+func (g *gauge) String() string {
+	return strconv.FormatInt((*g.read.Load())(), 10)
+}
+
+// PublishGauge exposes a value read on demand. Publishing an existing gauge
+// replaces its reader. Other expvar names remain reserved by their owners.
 func PublishGauge(name string, read func() int64) {
-	if expvar.Get(name) != nil {
-		return
+	gaugeRegistration.Lock()
+	defer gaugeRegistration.Unlock()
+
+	switch published := expvar.Get(name).(type) {
+	case nil:
+		g := new(gauge)
+		g.read.Store(&read)
+		expvar.Publish(name, g)
+	case *gauge:
+		published.read.Store(&read)
 	}
-	expvar.Publish(name, expvar.Func(func() any { return read() }))
 }

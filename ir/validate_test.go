@@ -2,8 +2,55 @@ package ir
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 )
+
+func TestElseIfSharesNestingDepthWithFirstArm(t *testing.T) {
+	condition := &LiteralExpr{Kind: LiteralInt}
+	arm := &IfStmt{Condition: condition}
+	statement := &IfStmt{Condition: condition, ElseIf: []*IfStmt{arm}}
+	if err := validateGraph(reflect.ValueOf(statement), MaxNestingDepth-2, true); err != nil {
+		t.Fatalf("sibling branch: %v", err)
+	}
+	statement.ElseIf = nil
+	statement.Else = []Stmt{arm}
+	if err := validateGraph(reflect.ValueOf(statement), MaxNestingDepth-2, true); !errors.Is(err, ErrMaxNestingDepth) {
+		t.Fatalf("nested branch = %v, want ErrMaxNestingDepth", err)
+	}
+}
+
+func TestValidateVisitsElseIfChildren(t *testing.T) {
+	condition := &LiteralExpr{Kind: LiteralInt}
+	bad := &IdentifierExpr{Pos: Position{Line: 4, Column: 8}}
+	for _, tc := range []struct {
+		name string
+		arm  *IfStmt
+	}{
+		{"condition", &IfStmt{Condition: bad}},
+		{"body", &IfStmt{Condition: condition, Body: []Stmt{&ReturnStmt{Value: bad}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			program := &Program{Statements: []Stmt{&IfStmt{Condition: condition, ElseIf: []*IfStmt{tc.arm}}}}
+			err := Validate(program)
+			var diagnostic *ValidationError
+			if !errors.As(err, &diagnostic) || diagnostic.Field != "Name" || diagnostic.Position != bad.Pos {
+				t.Fatalf("Validate returned %v at %+v, want missing name at %+v", err, diagnostic, bad.Pos)
+			}
+		})
+	}
+
+	var expression Expr = condition
+	for range MaxNestingDepth + 1 {
+		expression = &UnaryExpr{Operator: UnaryNot, Operand: expression}
+	}
+	program := &Program{Statements: []Stmt{&IfStmt{Condition: condition, ElseIf: []*IfStmt{{Condition: expression}}}}}
+	for _, validate := range []func(*Program) error{Validate, ValidateNesting} {
+		if err := validate(program); !errors.Is(err, ErrMaxNestingDepth) {
+			t.Fatalf("deep elseif condition returned %v, want ErrMaxNestingDepth", err)
+		}
+	}
+}
 
 func TestValidateEverySemanticFamily(t *testing.T) {
 	lit := &LiteralExpr{Kind: LiteralInt}

@@ -49,6 +49,10 @@ type Verb struct {
 	// setCodeOwned/setCodeCopy, which refresh it. A stale key would serve the
 	// program compiled from the OLD source.
 	codeKey sourcekey.Key
+	// install identifies this code write (types.CodeInstall): setCodeOwned
+	// makes a new one, struct copies share it, and a staged code edit carries
+	// its own through commit.
+	install *types.CodeInstall
 	version uint64
 
 	// hasProgram records whether this verb has a compiled program in the
@@ -87,6 +91,8 @@ type VerbView struct {
 	// CodeKey is the content key of Code, precomputed by the store. Compile
 	// callers pass it to compiler.CompileMOOWithKey instead of rehashing Code.
 	CodeKey sourcekey.Key
+	// Install identifies the code write the verb's current code came from.
+	Install *types.CodeInstall
 	// HasProgram mirrors Verb.hasProgram: true when the verb has a program in
 	// the verb-code section (even if its source is empty). The DB writer emits a
 	// verb-program entry for exactly the verbs with HasProgram set.
@@ -250,6 +256,7 @@ func loweredNames(names []string) []string {
 func (v *Verb) setCodeOwned(lines []string) {
 	v.code = lines
 	v.codeKey = sourcekey.Of(lines)
+	v.install = types.NewCodeInstall()
 	// Even an ownership-transfer caller may retain its input. Clear the proof
 	// conservatively; the next metadata publication will detach this node.
 	v.backingOwned = false
@@ -291,6 +298,7 @@ func (v *Verb) View() VerbView {
 		ArgSpec:     v.argSpec,
 		Code:        v.code,
 		CodeKey:     v.codeKey,
+		Install:     v.install,
 		HasProgram:  v.hasProgram,
 	}
 }
