@@ -1066,18 +1066,25 @@ func (t *State) SuspendGeneration() uint64 {
 // the suspension identified by gen. A stale completion (one belonging to an
 // abandoned attempt or an earlier suspension) is ignored and returns false.
 func (t *State) ResumeGeneration(gen uint64, value types.Value) bool {
+	accepted, _ := t.ResumeGenerationWithState(gen, value)
+	return accepted
+}
+
+// ResumeGenerationWithState reports the task state observed under the same
+// lock as the completion decision.
+func (t *State) ResumeGenerationWithState(gen uint64, value types.Value) (bool, TaskState) {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
 	if t.suspendGen != gen {
-		return false
+		return false, t.Status
 	}
 	if !t.resumeLocked(value) {
-		return false
+		return false, t.Status
 	}
 	// Threaded builtins, like exec(), publish an external readiness event.
 	// Keep this under the task lock so the selector cannot consume it early.
 	t.execReadyAt = time.Now()
-	return true
+	return true, t.Status
 }
 
 // Resume resumes the task with a value
@@ -1221,14 +1228,15 @@ func (t *State) CompleteExec(value types.Value) bool {
 }
 
 // CompleteExecGeneration completes the named external wait only if the task
-// is still suspended in the attempt that started it.
-func (t *State) CompleteExecGeneration(gen uint64, value types.Value) bool {
+// is still suspended in the attempt that started it. It also reports the task
+// state observed under the same lock as the completion decision.
+func (t *State) CompleteExecGeneration(gen uint64, value types.Value) (bool, TaskState) {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
 	if !t.IsExecSuspended || t.suspendGen != gen {
-		return false
+		return false, t.Status
 	}
-	return t.completeExecLocked(value)
+	return t.completeExecLocked(value), t.Status
 }
 
 func (t *State) completeExecLocked(value types.Value) bool {

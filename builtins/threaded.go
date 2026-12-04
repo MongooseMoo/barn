@@ -1,6 +1,7 @@
 package builtins
 
 import (
+	"log/slog"
 	"sort"
 	"sync"
 	"time"
@@ -131,14 +132,18 @@ func runInBackground(ctx *Execution, operation func() types.Result, held ...type
 		return types.Err(types.E_INVARG)
 	}
 	t.SuspendSeconds(-1)
-	return deferThreadedOperation(ctx, operation, t.ResumeGeneration)
+	return deferThreadedOperation(ctx, operation, t.ResumeGenerationWithState)
 }
 
 // deferThreadedOperation starts work for an installed suspension only after
 // the publishing attempt commits. The completion callback owns its wait type.
-func deferThreadedOperation(ctx *Execution, operation func() types.Result, resume func(uint64, types.Value) bool) types.Result {
+func deferThreadedOperation(ctx *Execution, operation func() types.Result, resume func(uint64, types.Value) (bool, task.TaskState)) types.Result {
 	gen := ctx.Task.SuspendGeneration()
 	id := runtimeIdentity(ctx) // Capture before the task can resume on another goroutine.
+	logger := ctx.Log
+	if logger == nil {
+		logger = slog.Default()
+	}
 	background := &ctx.Session.runtime.background
 	start := func() {
 		release := background.acquireBackgroundHandle()
@@ -153,10 +158,14 @@ func deferThreadedOperation(ctx *Execution, operation func() types.Result, resum
 			if result.IsError() {
 				value = types.NewErr(result.Error)
 			}
-			accepted := resume(gen, value)
+			accepted, state := resume(gen, value)
 			metrics.AsyncCompleted.Add(1)
 			if !accepted {
 				metrics.AsyncRejected.Add(1)
+				if state == task.TaskSuspended {
+					logger.Warn("threaded completion rejected while task suspended",
+						slog.Int64("task_id", id.TaskID), slog.Uint64("generation", gen))
+				}
 			}
 			metrics.RuntimeEvent("complete", id, gen, accepted)
 		}()
