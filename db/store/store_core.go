@@ -263,6 +263,9 @@ func (a *idAllocator) anonymousIssued(id types.ObjID) bool {
 // histories of superseded WAIF images kept for older readers. See
 // store_txn_waif.go.
 type waifVersions struct {
+	// mu guards history, queue and pruneVisits. A publisher takes the store
+	// publication lock first. A pruner acquires mu without the store lock.
+	mu      sync.Mutex
 	domain  *types.WaifDomain
 	history map[types.WaifIdentity]*waifHistoryEntry
 	queue   waifHistoryQueue // the same entries, ordered by due
@@ -502,7 +505,9 @@ type Store struct {
 
 	// Live waifs by class. Weak, so the registry roots nothing; a class
 	// property rename or delete reaches every WAIF of the class through it.
-	waifRegistry map[types.ObjID]map[types.WaifIdentity]types.WeakWaif
+	// Class migrations take the store lock first, then the registry read lock.
+	waifRegistryMu sync.RWMutex
+	waifRegistry   map[types.ObjID]map[types.WaifIdentity]types.WeakWaif
 	// verbCacheStats is verb_cache_stats()'s current interval: the
 	// verbCacheCleared bit plus the miss count. One word, so a clear, a miss and
 	// a consume each take effect whole.

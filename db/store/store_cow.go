@@ -505,7 +505,7 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 		}
 	}
 	// Each WAIF guards its own images with its own mutex. The store's WAIF history
-	// index has one mutator at a time: under commitMu or store.mu.Lock. A
+	// mutex serializes publication bookkeeping with pruning. A
 	// publication that changes a WAIF's references advances types.WaifGraphEpoch
 	// itself; it leaves the WAIFs that object properties hold, which
 	// waifRoots.epoch tracks, alone.

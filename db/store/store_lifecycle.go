@@ -660,7 +660,7 @@ func rewritePropertyOwners(obj *Object, rewrite func(types.ObjID) types.ObjID, t
 // the waif is collected.
 func (s *Store) RegisterWaif(classID types.ObjID, waif types.Value) {
 	identity := waif.WaifIdentity()
-	s.mu.Lock()
+	s.waifRegistryMu.Lock()
 	if s.waifRegistry == nil {
 		s.waifRegistry = make(map[types.ObjID]map[types.WaifIdentity]types.WeakWaif)
 	}
@@ -670,11 +670,11 @@ func (s *Store) RegisterWaif(classID types.ObjID, waif types.Value) {
 	}
 
 	if _, registered := s.waifRegistry[classID][identity]; registered {
-		s.mu.Unlock()
+		s.waifRegistryMu.Unlock()
 		return
 	}
 	s.waifRegistry[classID][identity] = waif.WeakWaif()
-	s.mu.Unlock()
+	s.waifRegistryMu.Unlock()
 
 	// The cleanup must not reach the waif (AddWaifCleanup's contract), and the
 	// store reaches every waif it holds, so the cleanup refers to the store
@@ -688,8 +688,8 @@ func (s *Store) RegisterWaif(classID types.ObjID, waif types.Value) {
 }
 
 func (s *Store) unregisterWaif(classID types.ObjID, identity types.WaifIdentity) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.waifRegistryMu.Lock()
+	defer s.waifRegistryMu.Unlock()
 	waifs := s.waifRegistry[classID]
 	delete(waifs, identity)
 	if len(waifs) == 0 {
@@ -699,8 +699,8 @@ func (s *Store) unregisterWaif(classID types.ObjID, identity types.WaifIdentity)
 
 // WaifCount returns the total number of live waifs across all classes.
 func (s *Store) WaifCount() int {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.waifRegistryMu.RLock()
+	defer s.waifRegistryMu.RUnlock()
 
 	count := 0
 	for _, waifs := range s.waifRegistry {
@@ -711,8 +711,8 @@ func (s *Store) WaifCount() int {
 
 // WaifCountByClass returns a map of class ID to waif count.
 func (s *Store) WaifCountByClass() map[types.ObjID]int {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.waifRegistryMu.RLock()
+	defer s.waifRegistryMu.RUnlock()
 
 	result := make(map[types.ObjID]int)
 	for classID, waifs := range s.waifRegistry {
@@ -726,8 +726,8 @@ func (s *Store) WaifCountByClass() map[types.ObjID]int {
 // WaifCountByOwner returns how many registered waifs that are still reachable
 // have the given owner.
 func (s *Store) WaifCountByOwner(owner types.ObjID) int {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.waifRegistryMu.RLock()
+	defer s.waifRegistryMu.RUnlock()
 
 	count := 0
 	for _, waifs := range s.waifRegistry {

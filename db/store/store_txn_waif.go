@@ -196,6 +196,8 @@ func (tx *StoreTxn) moveWaifValues(objID types.ObjID, from, to string) {
 		tx.store.mu.RLock()
 		defer tx.store.mu.RUnlock()
 	}
+	tx.store.waifRegistryMu.RLock()
+	defer tx.store.waifRegistryMu.RUnlock()
 	for _, class := range classes {
 		for _, weak := range tx.store.waifRegistry[class] {
 			value, alive := weak.Value()
@@ -252,6 +254,11 @@ func (tx *StoreTxn) moveUnstagedWaifValuesLocked(ts uint64) {
 	for key, name := range tx.staged.propertyDefinitionDeletes {
 		add(key.objID, name, "")
 	}
+	if len(moves) == 0 {
+		return
+	}
+	s.waifRegistryMu.RLock()
+	defer s.waifRegistryMu.RUnlock()
 	for class, classMoves := range moves {
 		for identity, weak := range s.waifRegistry[class] {
 			if _, read := tx.waifs[identity]; read {
@@ -335,12 +342,14 @@ func (q *waifHistoryQueue) Pop() any {
 }
 
 func (s *Store) publishWaifLocked(image *waifTxnImage, ts uint64) {
+	s.waifs.mu.Lock()
+	defer s.waifs.mu.Unlock()
 	image.value.PublishWaifImage(s.waifs.domain, ts, image.staged)
 	image.base, _ = image.value.WaifImageAt(s.waifs.domain, ts)
 	image.staged = nil
 	// Advertise history before sampling the reader floor. A last reader that
 	// deregisters after its shard was sampled must see pending work and prune
-	// after this publication releases store.mu, rather than miss cleanup forever.
+	// after this publication releases the history mutex, rather than miss cleanup.
 	// An untracked WAIF held one image, so this publication is what it is due at.
 	identity := image.value.WaifIdentity()
 	entry := s.waifs.history[identity]
@@ -372,7 +381,7 @@ func (s *Store) advertiseWaifHistoryLocked() {
 	s.waifs.pending.Store(due != 0)
 }
 
-// pruneWaifHistory avoids the publication lock when the reader floor is below
+// pruneWaifHistory avoids the history mutex when the reader floor is below
 // every tracked history's due timestamp, so there is no image it could drop.
 // Most releases leave an older reader live; seeing one below due proves the
 // floor has not reached it, without the floor scan's exclusive lock.
@@ -387,8 +396,8 @@ func (s *Store) pruneWaifHistory() {
 	if s.historyFloor() < due {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.waifs.mu.Lock()
+	defer s.waifs.mu.Unlock()
 	s.pruneWaifHistoryLocked()
 }
 
