@@ -1,26 +1,18 @@
-<!-- codex-stop: 01a22f21-d206-7281-86aa-423016050fd3 -->
-- [x] Fix both cancellation paths and preserve cleanup and publication behavior. | Evidence: focused engine tests ran five times after the fix and passed.
-- [ ] Publish and verify exact-head PR CI including pinned Elle.
-- [ ] Verify the two-parent queue merge and issue closure.
-
-# Barn #1494 cancellation at the commit gate
+# fix/campaign-1494 (PR #1554)
 
 ## Goal
-
-Keep task cancellation out of retry accounting and interrupt standalone hooks waiting on the irreversible-effect gate when the runtime stops.
+PR #1554 ("Handle cancellation at irreversible commit gates", closes #1494) passes once merged with current master. Merge-queue run 47255569519 failed `TestStandaloneHookCanceledAtIrreversibleBoundary` (engine/irreversible_effect_boundary_test.go:150: "canceled hook did not discard its staged fork: [2]").
 
 ## State
-
-The admitted task marks a failed context-aware acquire `ConflictRetryRequested` and accounts it as a failed optimistic attempt. Its rerun exits at `retryAttempt` because its context has already been canceled. The standalone hook acquires with `context.Background()`, so the same wait cannot be interrupted by `Runtime.Stop`.
+- Merged origin/master into the PR branch (clean). The test failed deterministically on the merge (30/30).
+- Fix in engine/call_verb.go; the test passes 20/20 with and without -race. gofmt, go vet ./..., go build ./..., go test ./engine ./task ./server and go test -race ./engine pass.
 
 ## Decisions and why
-
-Preserve task-attempt discard on cancellation, without retry accounting. For hooks use the runtime context, abort immediately after the VM unwinds from the canceled gate call, and discard staged effects rather than attempting to publish them.
+- Cause: `callVerbWithArgstr` set `t.Context` only for sweep-owned hooks. For a standalone hook `CreateForkedTask` (engine/task_factory.go:327-337) then found no parent transaction and published the child's task row at once (`queueTask(t, true)`). Master's d3fb24d8 ("Discard speculative fork work during task panic recovery") made `discardCreatedForks` (engine/task_runtime.go:1646) skip any child whose row is published, so the canceled hook's discard left the fork alive.
+- Fix: set `t.Context = ctx` for every hook ownership, right after the hook context is built. The fork row is then staged in the hook's transaction, published by its commit and discarded with it, as runTask and sweep hooks already do. Not done by removing the published-row skip: that skip is d3fb24d8's guarantee for forks a commit already published.
 
 ## Surprises
-
-The first attempt to register this G: worktree through the C: repository was rolled back by Git after the admin index lock could not be written. The new worktree uses the shared GitHub clone on G: for its Git administration files.
+- The local branch `fix/campaign-1494` was stale (pointed at 5638afa3); reset to origin/fix/campaign-1494 before merging.
 
 ## Next step
-
-Focused tests with a deliberate held gate reproduced `canceled boundary counted 1 retries` and `canceled hook still waited on another owner's gate`. Both tests passed five runs after the change (`ok github.com/MongooseMoo/barn/engine 0.205s`), including that the canceled hook discarded its staged fork and neither path published the staged write or performed the irreversible builtin. Publish and watch the pinned Elle workflow on the pull request.
+Push, queue merge, watch checks.

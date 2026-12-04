@@ -382,6 +382,9 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 	ctx.StoreTxn.SetConflictLabel(objID, verbName)
 	ctx.Admission = scope
 	ctx.RuntimeOptions = s.options
+	// Forks the hook creates stage their rows in its transaction
+	// (CreateForkedTask), so a hook that does not commit discards them.
+	t.Context = ctx
 	// A standalone hook (do_login_command and the like) crosses the same
 	// irreversible-effect boundary as a task attempt: a coarse builtin's live
 	// mutation is published at once while the hook's other writes wait for its
@@ -413,7 +416,6 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 	if ownership == vmOwnershipSweep {
 		ctx.TaskID = t.ID
 		ctx.DeferredGC = true
-		t.Context = ctx
 		t.This = objID
 		t.Caller = types.ObjNothing
 		t.VerbName = verbName
