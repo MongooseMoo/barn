@@ -76,8 +76,9 @@ func (c *Compiler) MatchLegacyLoopResults(source []string, origin bytecode.Origi
 	return nil
 }
 
-// lowerProgram keeps the original layout for programs that fit in 256 slots.
-// When the temporaries exhaust those slots, it first tries reusing them.
+// lowerProgram lowers validated IR. It keeps the original layout for
+// programs that fit in 256 slots. When the temporaries exhaust those slots, it
+// first tries reusing them.
 // Programs that still overflow are lowered with uint16 local operands.
 // A bool sets only the original import-layout option.
 func lowerProgram[T bool | loweringOptions](registry map[string]int, lines *statementLines, program *ir.Program, options T) (*lowerer, *bytecode.Program, error) {
@@ -114,7 +115,7 @@ func lowerWithOptions(registry map[string]int, lines *statementLines, program *i
 	if opts.importing {
 		lower.importLayout = newBarnImportLayout()
 	}
-	compiled, err := lower.compileProgram(program)
+	compiled, err := lower.compileValidatedProgram(program)
 	return lower, compiled, err
 }
 
@@ -163,6 +164,10 @@ func (c *lowerer) compileProgram(program *ir.Program) (*bytecode.Program, error)
 	if err := ir.Validate(program); err != nil {
 		return nil, err
 	}
+	return c.compileValidatedProgram(program)
+}
+
+func (c *lowerer) compileValidatedProgram(program *ir.Program) (*bytecode.Program, error) {
 	stmts := program.Statements
 
 	if len(stmts) > 0 {

@@ -31,7 +31,7 @@ func Validate(program *Program) error {
 			return invalid(Position{}, "Statements", "requires a non-nil statement")
 		}
 	}
-	return validateGraph(reflect.ValueOf(program), -2, true)
+	return validateGraph(pushValidationList(nil, -1, program.Statements), true)
 }
 
 func invalid(pos Position, field, message string) error {
@@ -287,7 +287,10 @@ var ErrMaxNestingDepth = errors.New("maximum nesting depth exceeded (max 256)")
 // controlled data. Siblings retain the same depth, so wide programs are not
 // penalized. Leaf nodes are allowed beneath the deepest construct.
 func ValidateNesting(program *Program) error {
-	return validateGraph(reflect.ValueOf(program), -2, false)
+	if program == nil {
+		return nil
+	}
+	return validateGraph(pushValidationList(nil, -1, program.Statements), false)
 }
 
 // ValidateNode checks shape and depth for semantic inputs outside a Program.
@@ -295,77 +298,139 @@ func ValidateNode(node Node) error {
 	if nilNode(node) {
 		return invalid(Position{}, "Node", "must not be nil")
 	}
-	return validateGraph(reflect.ValueOf(node), -1, true)
+	return validateGraph([]validationItem{{node, 0}}, true)
 }
 
-// validateGraph combines shape and depth checks before following node fields.
-// Unknown families can embed non-semantic cycles, so full validation must not
-// run a separate depth-only traversal first. Reverse pushes preserve order.
-func validateGraph(root reflect.Value, initialDepth int, full bool) error {
-	type item struct {
-		value reflect.Value
-		depth int
+type validationItem struct {
+	node  Node
+	depth int
+}
+
+func pushValidationList[T Node](stack []validationItem, depth int, nodes []T) []validationItem {
+	for i := len(nodes) - 1; i >= 0; i-- {
+		stack = append(stack, validationItem{nodes[i], depth})
 	}
-	// The program container and its root statement are structural anchors, not
-	// nested source constructs.
-	stack := []item{{root, initialDepth}}
-	nodeType := reflect.TypeOf((*Node)(nil)).Elem()
+	return stack
+}
+
+// Reverse pushes preserve the original field and sibling order. Structural
+// containers, such as map pairs and exception arms, do not add depth.
+func validateGraph(stack []validationItem, full bool) error {
 	for len(stack) > 0 {
 		current := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		v := current.value
-		var conditional *IfStmt
-		if v.IsValid() && v.Type().Implements(nodeType) {
-			if full && v.CanInterface() {
-				if node, ok := v.Interface().(Node); ok {
-					if nilNode(node) {
-						return invalid(Position{}, "Node", "must not be nil")
-					}
-					if err := validateNodeShape(node); err != nil {
-						return err
-					}
-				}
+		if current.depth > MaxNestingDepth && !full {
+			return ErrMaxNestingDepth
+		}
+		if nilNode(current.node) {
+			if full && current.node != nil {
+				return invalid(Position{}, "Node", "must not be nil")
 			}
-			current.depth++
 			if current.depth > MaxNestingDepth {
 				return ErrMaxNestingDepth
 			}
-			if v.CanInterface() {
-				conditional, _ = v.Interface().(*IfStmt)
-			}
-		}
-		for v.IsValid() && (v.Kind() == reflect.Interface || v.Kind() == reflect.Pointer) {
-			if v.IsNil() {
-				v = reflect.Value{}
-				break
-			}
-			v = v.Elem()
-		}
-		if !v.IsValid() {
 			continue
 		}
-		switch v.Kind() {
-		case reflect.Struct:
-			for i := v.NumField() - 1; i >= 0; i-- {
-				f := v.Field(i)
-				if conditional != nil && len(conditional.ElseIf) != 0 && v.Type().Field(i).Name == "ElseIf" {
-					for j := len(conditional.ElseIf) - 1; j >= 0; j-- {
-						arm := conditional.ElseIf[j]
-						if arm == nil || len(arm.ElseIf) != 0 || len(arm.Else) != 0 {
-							return invalid(conditional.Pos, "ElseIf", "requires a condition and body")
-						}
-						// The arm's IfStmt anchors a sibling, so its condition
-						// and body have the same depth as in the first arm.
-						stack = append(stack, item{reflect.ValueOf(arm), current.depth - 1})
-					}
-					continue
+		if full {
+			if err := validateNodeShape(current.node); err != nil {
+				return err
+			}
+			if current.depth > MaxNestingDepth {
+				return ErrMaxNestingDepth
+			}
+		}
+
+		depth := current.depth + 1
+		push := func(nodes ...Node) {
+			for i := len(nodes) - 1; i >= 0; i-- {
+				stack = append(stack, validationItem{nodes[i], depth})
+			}
+		}
+		switch n := current.node.(type) {
+		case *UnaryExpr:
+			push(n.Operand)
+		case *BinaryExpr:
+			push(n.Left, n.Right)
+		case *TernaryExpr:
+			push(n.Condition, n.ThenExpr, n.ElseExpr)
+		case *IndexExpr:
+			push(n.Expr, n.Index)
+		case *RangeExpr:
+			push(n.Expr, n.Start, n.End)
+		case *PropertyExpr:
+			push(n.Expr, n.PropertyExpr)
+		case *VerbCallExpr:
+			stack = pushValidationList(stack, depth, n.Args)
+			push(n.Expr, n.VerbExpr)
+		case *BuiltinCallExpr:
+			stack = pushValidationList(stack, depth, n.Args)
+		case *SpliceExpr:
+			push(n.Expr)
+		case *CatchExpr:
+			push(n.Default)
+			stack = pushValidationList(stack, depth, n.Codes)
+			push(n.Expr)
+		case *AssignExpr:
+			push(n.Target, n.Value)
+		case *PropertyTarget:
+			push(n.Object, n.NameExpr)
+		case *IndexTarget:
+			push(n.Collection, n.Index)
+		case *RangeTarget:
+			push(n.Collection, n.Start, n.End)
+		case *DestructuringTarget:
+			stack = pushValidationList(stack, depth, n.Bindings)
+		case *OptionalBinding:
+			push(n.Default)
+		case *ListExpr:
+			stack = pushValidationList(stack, depth, n.Elements)
+		case *ListRangeExpr:
+			push(n.Start, n.End)
+		case *MapExpr:
+			for i := len(n.Pairs) - 1; i >= 0; i-- {
+				push(n.Pairs[i].Key, n.Pairs[i].Value)
+			}
+		case *ExprStmt:
+			push(n.Expr)
+		case *IfStmt:
+			stack = pushValidationList(stack, depth, n.Else)
+			for i := len(n.ElseIf) - 1; i >= 0; i-- {
+				arm := n.ElseIf[i]
+				if arm == nil || len(arm.ElseIf) != 0 || len(arm.Else) != 0 {
+					return invalid(n.Pos, "ElseIf", "requires a condition and body")
 				}
-				stack = append(stack, item{f, current.depth})
+				// An elseif arm is a sibling of the first arm.
+				stack = append(stack, validationItem{arm, current.depth})
 			}
-		case reflect.Slice:
-			for i := v.Len() - 1; i >= 0; i-- {
-				stack = append(stack, item{v.Index(i), current.depth})
+			stack = pushValidationList(stack, depth, n.Body)
+			push(n.Condition)
+		case *WhileStmt:
+			stack = pushValidationList(stack, depth, n.Body)
+			push(n.Condition)
+		case *CollectionLoopStmt:
+			stack = pushValidationList(stack, depth, n.Body)
+			push(n.Collection)
+		case *RangeLoopStmt:
+			stack = pushValidationList(stack, depth, n.Body)
+			push(n.Start, n.End)
+		case *ReturnStmt:
+			push(n.Value)
+		case *TryStmt:
+			if n.Finalizer != nil {
+				stack = pushValidationList(stack, depth, n.Finalizer.Body)
 			}
+			for i := len(n.Handlers) - 1; i >= 0; i-- {
+				stack = pushValidationList(stack, depth, n.Handlers[i].Body)
+				stack = pushValidationList(stack, depth, n.Handlers[i].Codes)
+			}
+			stack = pushValidationList(stack, depth, n.Body)
+		case *ForkStmt:
+			stack = pushValidationList(stack, depth, n.Body)
+			push(n.Delay)
+		case *LiteralExpr, *IdentifierExpr, *IndexBoundaryExpr, *VariableTarget,
+			*RequiredBinding, *RestBinding, *EmptyStmt, *BreakStmt, *ContinueStmt:
+		default:
+			return invalid(Position{}, "Node", fmt.Sprintf("unknown semantic node %T", n))
 		}
 	}
 	return nil
