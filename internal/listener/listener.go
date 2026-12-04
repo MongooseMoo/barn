@@ -35,6 +35,7 @@ type Spec struct {
 	Interface          string
 	IPv6               bool
 	Path               string
+	WebSocketTelnet    bool
 	OriginPatterns     []string
 	PrintMessages      bool
 	TLSCertificatePath string
@@ -92,6 +93,9 @@ func (spec Spec) Validate() error {
 	isWebSocket := protocol == ProtocolWebSocket || protocol == ProtocolSecureWebSocket
 	if spec.Path != "" && !isWebSocket {
 		return fmt.Errorf("listener path is only valid for ws/wss")
+	}
+	if spec.WebSocketTelnet && !isWebSocket {
+		return fmt.Errorf("telnet framing is only valid for ws/wss")
 	}
 	if len(spec.OriginPatterns) != 0 && !isWebSocket {
 		return fmt.Errorf("listener origin is only valid for ws/wss")
@@ -161,6 +165,15 @@ func ParseSpec(raw string) (Spec, error) {
 	spec.TLSCertificatePath = query.Get("cert")
 	spec.TLSKeyPath = query.Get("key")
 	spec.OriginPatterns = query["origin"]
+	if framing := query["framing"]; len(framing) != 0 {
+		if len(framing) != 1 || (framing[0] != "text" && framing[0] != "telnet") {
+			return Spec{}, fmt.Errorf("websocket listener framing must be text or telnet")
+		}
+		if protocol != ProtocolWebSocket && protocol != ProtocolSecureWebSocket {
+			return Spec{}, fmt.Errorf("listener framing is only valid for ws/wss")
+		}
+		spec.WebSocketTelnet = framing[0] == "telnet"
+	}
 	if spec.Path == "" && (protocol == ProtocolWebSocket || protocol == ProtocolSecureWebSocket) {
 		spec.Path = "/"
 	}

@@ -31,6 +31,7 @@ type listenerRecord struct {
 	boundPort      int64
 	protocol       listener.Protocol
 	path           string
+	telnetFraming  bool
 	originPatterns []string
 	printMessages  bool
 	ipv6           bool
@@ -300,6 +301,7 @@ func (cm *ConnectionManager) registerListener(socket net.Listener, spec listener
 		protocol:       desc.Protocol,
 		path:           desc.Path,
 		originPatterns: slices.Clone(spec.OriginPatterns),
+		telnetFraming:  spec.WebSocketTelnet,
 		printMessages:  primary || spec.PrintMessages,
 		ipv6:           ipv6,
 		iface:          spec.Interface,
@@ -443,9 +445,14 @@ func (cm *ConnectionManager) handleWebSocketRequest(record *listenerRecord, w ht
 			slog.String("origin", r.Header.Get("Origin")), slog.String("host", r.Host), slog.Any("err", err))
 		return
 	}
-	wsConn.SetReadLimit(1 << 20)
-
-	transport := NewWebSocketTransport(wsConn, r.RemoteAddr)
+	const messageLimit = 1 << 20
+	var transport Transport
+	if record.telnetFraming {
+		transport = newWebSocketTelnetTransport(wsConn, messageLimit)
+	} else {
+		wsConn.SetReadLimit(messageLimit)
+		transport = NewWebSocketTransport(wsConn, r.RemoteAddr)
+	}
 	localAddr, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
 	conn := cm.newConnectionFromTransport(transport, record, localAddr)
 
@@ -475,7 +482,7 @@ func (cm *ConnectionManager) NewConnectionFromTransport(transport Transport) *Co
 
 // newConnectionFromTransport constructs and fully initializes a connection
 // before publishing it through the manager's lookup maps.
-func (cm *ConnectionManager) newConnectionFromTransport(transport Transport, listener *listenerRecord, localAddr net.Addr) *Connection {
+func (cm *ConnectionManager) newConnectionFromTransport(transport Transport, record *listenerRecord, localAddr net.Addr) *Connection {
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
 
@@ -485,8 +492,9 @@ func (cm *ConnectionManager) newConnectionFromTransport(transport Transport, lis
 	if localAddr != nil {
 		conn.localAddr = localAddr.String()
 	}
-	if listener != nil {
-		conn.SetListener(listener.object, listener.descriptorPort, listener.printMessages)
+	if record != nil {
+		conn.SetListener(record.object, record.descriptorPort, record.printMessages)
+		conn.webSocket = record.protocol == listener.ProtocolWebSocket || record.protocol == listener.ProtocolSecureWebSocket
 	} else {
 		conn.printMessages = true
 	}
