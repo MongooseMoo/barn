@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MongooseMoo/barn/bytecode"
@@ -74,10 +75,13 @@ type State struct {
 	TaskLocal    types.Value // Task-local storage (set_task_local/task_local)
 
 	// For suspension/resumption
-	WakeTime            time.Time
-	suspendGen          uint64      // Bumped by every Suspend/SuspendIndefinite; see ResumeGeneration
-	QueueSeq            int64       // Monotonic enqueue order for deterministic same-time scheduling
-	readier             *State      // Task whose fork or resume() readied this one; retained until physical handoff
+	WakeTime   time.Time
+	suspendGen uint64 // Bumped by every Suspend/SuspendIndefinite; see ResumeGeneration
+	QueueSeq   int64  // Monotonic enqueue order for deterministic same-time scheduling
+	readier    *State // Task whose fork or resume() readied this one; retained until physical handoff
+	// readied counts the tasks whose readier is this one. While it is zero no
+	// task's PendingReadier can name this one, so callers skip that scan.
+	readied             atomic.Int32
 	forkFamily          int64       // ID of the unforked task this one descends from; zero for that task itself
 	WakeValue           types.Value // Value to return when resumed
 	WakeErrorAsValue    bool        // Return an error-typed wake value instead of raising it
@@ -514,7 +518,7 @@ func (t *State) SetExecutionActive(active bool) {
 			close(t.readHandoff)
 			t.readHandoff = nil
 		}
-		t.readier = nil
+		t.setReadierLocked(nil)
 		t.notifyScheduleLocked()
 	}
 }
@@ -864,8 +868,27 @@ func (t *State) TakeCreatedAnonymous() []types.ObjID {
 func (t *State) SetReadier(readier *State) {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
+	t.setReadierLocked(readier)
+}
+
+// setReadierLocked replaces t's readier and keeps both readiers' counts.
+func (t *State) setReadierLocked(readier *State) {
+	if t.readier == readier {
+		return
+	}
+	if t.readier != nil {
+		t.readier.readied.Add(-1)
+	}
+	if readier != nil {
+		readier.readied.Add(1)
+	}
 	t.readier = readier
 }
+
+// MayHoldReadier reports whether some task's readier is t, so that
+// PendingReadier on another task can name t. False is exact; true asks the
+// caller to look.
+func (t *State) MayHoldReadier() bool { return t.readied.Load() > 0 }
 
 // Readier returns the recorded readier (the task whose fork or resume() readied
 // this one), or nil. Unlike PendingReadier it applies no readiness condition.
@@ -1197,7 +1220,7 @@ func (t *State) ResumeAtRow(version uint64, value types.Value, readier *State, s
 		return false
 	}
 	if t.resumeLocked(value) {
-		t.readier = readier
+		t.setReadierLocked(readier)
 		t.WakeTime = now
 		t.QueueSeq = sequence
 		return true

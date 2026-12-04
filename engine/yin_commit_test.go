@@ -241,6 +241,25 @@ return before;
 // hundreds of commits (Mongoose's look in a crowded room) took seconds to
 // finish on a busy server.
 func TestYinCommitKeepsItsWorker(t *testing.T) {
+	if got := runYinCommitAroundQueuedTask(t, true); got != 0 {
+		t.Fatalf("command returned %d; want 0: the task queued during its second slice ran before its third", got)
+	}
+}
+
+// A background task's commit yields still requeue it: kept running, a yin()
+// loop commits far more often, and each commit that changes property slots
+// fails every concurrent commit that used the property memo.
+func TestYinCommitRequeuesBackgroundTask(t *testing.T) {
+	if got := runYinCommitAroundQueuedTask(t, false); got != 1 {
+		t.Fatalf("task returned %d; want 1: the task queued during its second slice runs before its third", got)
+	}
+}
+
+// runYinCommitAroundQueuedTask runs a task that commits at two yin()s with one
+// worker, queuing another task during its second slice, and returns what the
+// other task's write looked like to the third slice.
+func runYinCommitAroundQueuedTask(t *testing.T, fromCommand bool) int64 {
+	t.Helper()
 	store := newYinCommitStore(t)
 	var s *Runtime
 	var other *Task
@@ -264,6 +283,7 @@ yin();
 return #0.write_value;
 `), ticks, seconds)
 	command.Context.IsWizard = true
+	command.FromCommand = fromCommand
 	other = NewTaskFull(3208, otherOwner, compileTestProgram(t, s.registry, `#0.write_value = 1;`), ticks, seconds)
 	other.Context.IsWizard = true
 	defer removeTasksForOwner(s, owner)
@@ -286,7 +306,9 @@ return #0.write_value;
 			}
 		}
 	}
-	if got := command.Result.Val; got.Type() != types.TYPE_INT || got.Int() != 0 {
-		t.Fatalf("command returned %v; want 0: the task queued during its second slice ran before its third", got)
+	got := command.Result.Val
+	if got.Type() != types.TYPE_INT {
+		t.Fatalf("task returned %v; want an integer", got)
 	}
+	return got.Int()
 }

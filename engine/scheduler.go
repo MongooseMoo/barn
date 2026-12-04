@@ -322,19 +322,27 @@ func (s *scheduler) Dispatch(now time.Time, catalog []*Task, claim func(*Task) b
 	return len(starting)
 }
 
-// commitYieldUnheld reports whether t's slice just ended at a yin() that
-// yielded only to commit (task.State.MarkCommitYield) and no task t forked or
-// resumed holds its next slice back. Such a yield is not a MOO suspension:
+// commitYieldUnheld reports whether t is a player's command whose slice just
+// ended at a yin() that yielded only to commit (task.State.MarkCommitYield)
+// and no task t forked or resumed holds its next slice back. Background loops
+// keep being requeued: one kept running commits far more often, and on
+// Mongoose #0:server_started's commits change property slots, which fails
+// every concurrent commit that used the property memo (16p aborts 3.7% ->
+// 4.1-4.4%, goodput 3-4% lower). Such a yield is not a MOO suspension:
 // Toast's yin() returns at once there and the task runs on. Requeued, the task
 // gave up its dispatch slot at every commit and queued behind all other ready
 // work for one; a yin()-heavy command (hundreds of commits) spent seconds of a
 // busy server's time there. Only t's own slices fork or resume tasks, so while
-// t is between slices no new readier relation to it can appear, and this scan
-// runs without the scheduler mutex every readiness scan and slice handoff
+// t is between slices no new readier relation to it can appear. The scan
+// of every unfinished task runs only while some task names t as its readier,
+// and without the scheduler mutex every readiness scan and slice handoff
 // needs.
 func (s *scheduler) commitYieldUnheld(t *Task) bool {
-	if s.catalog == nil || !t.TakeCommitYield() {
+	if !t.TakeCommitYield() || s.catalog == nil || !t.FromCommand {
 		return false
+	}
+	if !t.MayHoldReadier() {
+		return true
 	}
 	now := time.Now()
 	for _, other := range s.catalog() {

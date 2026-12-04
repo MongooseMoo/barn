@@ -89,7 +89,42 @@ Stop the intermittent Goodput series failures (TestMongooseRealWorkload, goodput
 - Gates on the branch: go test ./..., go test -race ./engine ./db/store,
   gofmt, go vet, staticcheck, golangci-lint: all pass.
 
+- 2026-12-04: lead dequeued #1675 (1p and quiet 16p not shown no-worse).
+  Merged origin/master into the branch. First load-gated 1p pair (gate
+  load<6 on 16 CPUs): master 68/s, fix 62/s. Suspect: commitYieldUnheld
+  scanned every unfinished task (Unfinished() + PendingReadier each) at every
+  commit yield, a cost the requeue path does not add per yield. Fix: each
+  State counts the tasks whose readier is it (task.State.readied, kept by
+  setReadierLocked at all three write sites); the scan runs only while that
+  count is nonzero. Test task/readied_count_test.go. Restarted the gated
+  pairs (10x 1p, 5x 16p, master vs branch, interleaved) on the new build.
+- Results on that build: 1p 10 gated pairs fix median 68.5/s vs master
+  69/s (wins 5-3, 2 ties; means 68.0 vs 68.2): no 1p cost. Quiet 16p (load
+  <6) 5 pairs: master 911/960/963/929/915, fix 903/900/896/934/896, aborts
+  4.1-4.4% vs 3.65-3.71%. The extra aborts are all property-memo-shape
+  (lost ~1600 vs ~170): db/store/store_txn_validation.go:64 fails any commit
+  that used the property memo after props.shapeChangeTS moved. Temporary
+  writer counter (store_cow.go propShapeDirty, not committed): shape bumps by
+  #0:server_started 108 vs 54 and #9655:arm 19 vs 2. server_started is a
+  background root yin() loop whose commits flip a property slot; kept on its
+  worker it committed twice as often. Fix: keep the slot only for
+  t.FromCommand tasks (a player waiting, the same flag admission uses,
+  engine/admission.go:25); background loops are requeued as on master.
+  Tests TestYinCommitKeepsItsWorker (command) / TestYinCommitRequeuesBackgroundTask.
+- Gated set on the FromCommand build: quiet 16p (load<6) 5 pairs: master
+  931/921/914/915/952 (median 921), fix 920/932/902/948/940 (median 932),
+  fix ahead in 2; aborts fix 3.65-3.71% vs master 3.68-3.78%; memo-shape
+  losses fix 5-11 vs master 173-246. 1p, 13 valid pairs: master median 76
+  (mean 74.1), fix median 74 (mean 73.4), wins fix 5 / master 6 / ties 2.
+  The previous build's 10 pairs (only difference: background tasks also
+  kept the slot) were 68.5 vs 69. Pairs 14-20 were lost: C: filled to 0 MB
+  on 2026-12-04 (Debian ext4.vhdx 708 GB) and WSL's root filesystem returned
+  I/O errors (df, du). Deleted my own obsolete test binaries in the
+  scratchpad (about 850 MB).
+
 ## Decisions and why
+- Only player commands keep the slot (see above); background yin() loops
+  were already fair-shared by requeueing and gain nothing a player waits on.
 - Keep the slot only for commit-only yields: a MOO suspend(0) or a yield that
   readied other work must still let that work run first (Toast order).
 - The readier scan runs before taking the scheduler mutex: it walks every
@@ -103,6 +138,7 @@ Stop the intermittent Goodput series failures (TestMongooseRealWorkload, goodput
   slices; whole-task totals added to the header.
 
 ## Next step
-Watch the PR's checks to merge, then watch goodput-series.yml on master for
+Blocked on disk space: once C: has room and WSL is healthy, finish 1p pairs
+to 20 with the FromCommand build, update the PR body, requeue. Then watch the PR's checks to merge, then watch goodput-series.yml on master for
 #330 look failures. The look itself stays ~2x slower than Toast's VM
 (bench_differ forbids loop 1.95x); that VM gap is separate work.
