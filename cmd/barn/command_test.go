@@ -54,6 +54,19 @@ func TestEvalCommandFailureExitsOne(t *testing.T) {
 	}
 }
 
+func TestNamedLogFlagWritesCommandLog(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "named log.txt")
+	code, _, errOut := barn(t, "eval", "--db", evalFixtureDB(t), "--log-dir=", "--log-file", path,
+		`server_log("NAMED-CLI")`)
+	if code != cli.ExitOK {
+		t.Fatalf("code %d err %q", code, errOut)
+	}
+	log, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(log), "NAMED-CLI") {
+		t.Fatalf("named log = %q, %v", log, err)
+	}
+}
+
 func TestCommandLineMistakesExitTwo(t *testing.T) {
 	cases := [][]string{
 		{"eval"},                     // neither code nor --file

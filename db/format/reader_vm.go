@@ -234,7 +234,8 @@ func (database *Database) readVMFrame(r *bufio.Reader) (task.VMFrameSnapshot, ty
 	isBarnFrame := metadata.Type() == types.TYPE_LIST &&
 		metadata.Len() >= 1 &&
 		metadata.Get(1).Type() == types.TYPE_STR &&
-		(metadata.Get(1).Str() == barnVMFrameMarker || metadata.Get(1).Str() == barnVMFrameMarkerV1)
+		(metadata.Get(1).Str() == barnVMFrameMarker || metadata.Get(1).Str() == barnVMFrameMarkerV1 ||
+			metadata.Get(1).Str() == barnVMFrameMarkerV3)
 	if isBarnFrame {
 		frame, err = decodeVMFrameMetadata(metadata, pc)
 		if err != nil {
@@ -397,17 +398,28 @@ func decodeVMFrameMetadata(metadata types.Value, pc int) (task.VMFrameSnapshot, 
 		return frame, fmt.Errorf("suspended activation lacks Barn VM metadata")
 	}
 	f := frameFields{value: metadata}
-	switch metadata.Get(1).Str() {
+	version := metadata.Get(1).Str()
+	switch version {
 	case barnVMFrameMarkerV1:
 		if metadata.Len() < 15 {
 			return frame, fmt.Errorf("suspended activation lacks Barn VM metadata")
 		}
 		frame.Rebuild = &task.RebuildSnapshot{Legacy: true}
-	case barnVMFrameMarker:
-		// The v2 writer always writes every element.
+	case barnVMFrameMarker, barnVMFrameMarkerV3:
 		f.shift = 4
-		if metadata.Len() != f.index(24) {
-			return frame, fmt.Errorf("suspended activation has %d metadata elements, want %d", metadata.Len(), f.index(24))
+		want := f.index(24)
+		if version == barnVMFrameMarkerV3 {
+			want++
+		}
+		if metadata.Len() != want {
+			return frame, fmt.Errorf("suspended activation has %d metadata elements, want %d", metadata.Len(), want)
+		}
+		if version == barnVMFrameMarkerV3 {
+			caller := f.get(25)
+			if caller.Type() == types.TYPE_OBJ || caller.IsNone() || caller.IsUnbound() {
+				return frame, fmt.Errorf("suspended activation has invalid typed caller metadata")
+			}
+			frame.CallerValue = &caller
 		}
 		frame.Rebuild = &task.RebuildSnapshot{}
 	default:

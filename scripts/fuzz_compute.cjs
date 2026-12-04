@@ -15,7 +15,7 @@ function dedicated(config) {
     throw new Error('FUZZ_RUNNER_LABELS must explicitly select self-hosted barn-fuzz runners');
   }
   const parallel = Number(config.FUZZ_MAX_PARALLEL || '2');
-  if (![2, 4].includes(parallel)) throw new Error('FUZZ_MAX_PARALLEL must be 2 or 4');
+  if (![1, 2, 4].includes(parallel)) throw new Error('FUZZ_MAX_PARALLEL must be 1, 2 or 4');
   return {runner: {group: GROUP, labels}, parallel};
 }
 

@@ -146,7 +146,7 @@ jobs:
           set -euo pipefail
           python3 -m unittest discover -s scripts -p 'test_check_elle.py' -v
           go test -tags elle ./engine -run '^TestElleRecorder' -count=1
-          go test -tags elle ./db/store -run '^TestVerbDispatchAfterPublicationClockSwap$' -count=1 -v
+          go test -tags elle ./db/store -run '^(TestVerbDispatchAfterPublicationClockSwap|TestAnonymousReachabilityDuringHolderTransfer)$' -count=1 -v
           go test -tags elle ./server -run '^TestCheckpointMaterializationAllowsRuntimeCommit$' -count=1 -v
       - name: Check histories
         env:

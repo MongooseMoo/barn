@@ -356,6 +356,9 @@ func (s *InputProcessor) loginPlayer(conn *Connection, player types.ObjID, newly
 // isTrustedProxyConnection checks if a connection's IP is in the trusted
 // proxies list of its listener's server options (Toast is_trusted_proxy).
 func (s *InputProcessor) isTrustedProxyConnection(conn *Connection) bool {
+	if conn.webSocket {
+		return false
+	}
 	trustedProxies, ok := getServerOption(s.store.DirectTxn(), conn.ListenerObject(), "trusted_proxies")
 	if !ok {
 		return false

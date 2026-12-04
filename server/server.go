@@ -55,6 +55,7 @@ type Server struct {
 	ctx                 context.Context
 	cancel              context.CancelFunc
 	lifecycle           LifecycleObserver
+	reopenLog           func() error
 }
 
 // LifecycleObserver reports application lifecycle boundaries to passive
@@ -68,6 +69,9 @@ type LifecycleObserver interface {
 
 // SetLifecycleObserver installs a per-server lifecycle observer.
 func (s *Server) SetLifecycleObserver(observer LifecycleObserver) { s.lifecycle = observer }
+
+// SetLogReopener installs the named log's reopen operation before serving.
+func (s *Server) SetLogReopener(reopen func() error) { s.reopenLog = reopen }
 
 // BuiltinRegistry is the immutable registry used by this server's runtime.
 func (s *Server) BuiltinRegistry() *builtins.Registry { return s.registry }
@@ -294,7 +298,7 @@ func (s *Server) publishGauges() {
 }
 
 func registerServerGauges() {
-	publish := func(name string, read func(*Server) int64) {
+	for name, read := range diagnosticGauges {
 		metrics.PublishGauge(name, func() int64 {
 			if owner := gaugedServer.Load(); owner != nil {
 				if s := owner.Value(); s != nil {
@@ -304,26 +308,6 @@ func registerServerGauges() {
 			return 0
 		})
 	}
-	publish("barn.tasks_live", func(s *Server) int64 { return s.Runtime().LiveTaskCount() })
-	publish("barn.admission_active", func(s *Server) int64 { return int64(s.Runtime().AdmissionStats().Active) })
-	publish("barn.admission_queued", func(s *Server) int64 { return int64(s.Runtime().AdmissionStats().Queued) })
-	publish("barn.admission_service_ns", func(s *Server) int64 { return int64(s.Runtime().AdmissionStats().Service) })
-	publish("barn.admission_gate_wait_ns", func(s *Server) int64 { return int64(s.Runtime().AdmissionStats().GateWait) })
-	publish("barn.admission_maintenance_ns", func(s *Server) int64 { return int64(s.Runtime().AdmissionStats().Maintenance) })
-	publish("barn.admission_preempted", func(s *Server) int64 { return int64(s.Runtime().AdmissionStats().Preempted) })
-	publish("barn.admission_preemptions", func(s *Server) int64 { return int64(s.Runtime().AdmissionStats().Preemptions) })
-	publish("barn.connections_live", func(s *Server) int64 { return s.connManager.ConnectionCount() })
-	// MVCC commit outcomes: a benchmark whose conflict retries rerun whole
-	// commands otherwise looks like unexplained slowness.
-	publish("barn.commit_attempts", func(s *Server) int64 { return int64(s.Store().CommitAttempts()) })
-	publish("barn.commit_successes", func(s *Server) int64 { return int64(s.Store().CommitSuccesses()) })
-	publish("barn.commit_conflicts", func(s *Server) int64 { return int64(s.Store().CommitConflicts()) })
-	publish("barn.commit_retries", func(s *Server) int64 { return int64(s.Store().CommitRetries()) })
-	publish("barn.commit_escalations", func(s *Server) int64 { return int64(s.Store().CommitEscalations()) })
-	// What happened at reads of a hot property that found the snapshot stale.
-	publish("barn.hot_read_renewals", func(s *Server) int64 { renewed, _, _ := s.Store().HotReadStats(); return int64(renewed) })
-	publish("barn.hot_read_refusals", func(s *Server) int64 { _, refused, _ := s.Store().HotReadStats(); return int64(refused) })
-	publish("barn.hot_read_declines", func(s *Server) int64 { _, _, declined := s.Store().HotReadStats(); return int64(declined) })
 }
 
 // GetStore returns the object store
