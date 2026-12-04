@@ -55,6 +55,14 @@ func Parse(r io.Reader, source string) (Options, error) {
 			return Options{}, parseError(source, lineNumber, fmt.Sprintf("duplicate option %s", key))
 		}
 		seen[key] = true
+		if key == "OUTBOUND_ALLOWLIST" {
+			policy, err := parseOutboundPolicy(value)
+			if err != nil {
+				return Options{}, parseError(source, lineNumber, err.Error())
+			}
+			options.OutboundAllowlist = policy
+			continue
+		}
 		if key == "WASM_DIRECTORY" {
 			options.WASMDirectory = value
 			continue

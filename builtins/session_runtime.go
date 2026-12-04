@@ -52,6 +52,7 @@ type sessionRuntime struct {
 	}
 	background backgroundHandleTable
 	pcre       pcreStatsCache
+	curl       curlTransportCache
 	// Keep cold extension state separate from native caches and their locks.
 	wasm *wasmSessionState
 }
@@ -84,6 +85,7 @@ func (s *Session) Close() error {
 		return nil
 	}
 	r := s
+	r.runtime.curl.close()
 	var closeErrors []error
 	r.runtime.wasm.mu.Lock()
 	r.runtime.wasm.closed = true
