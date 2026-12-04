@@ -12,6 +12,7 @@ type ForkBody interface {
 type ForkInfo struct {
 	Body        ForkBody         // Live descriptor; nil for source-restored queued tasks
 	SourceLines []string         // The body's code as a checkpoint saves it; shared, never written through
+	FirstLine   int              // First source line from the queued checkpoint header; zero if not restored
 	Delay       float64          // MOO delay in seconds before execution
 	VarName     string           // Variable to store task ID (empty = anonymous)
 	Variables   map[string]Value // Deep copy of variable environment
@@ -23,4 +24,6 @@ type ForkInfo struct {
 	StoredVerb  string           // the enclosing verb's stored names, which queued_tasks() lists
 	VerbLoc     ObjID            // object where the enclosing verb is defined
 	Debug       bool             // debug flag the fork runs with: the verb's d flag at the fork statement, or the loaded activation line's last number
+	VerbNames   []string         // the forking verb's names, for line coverage keys
+	CodeInstall *CodeInstall     // the code write the forking verb's code came from, for line coverage
 }

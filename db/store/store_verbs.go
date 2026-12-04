@@ -210,9 +210,8 @@ func (s *Store) AddVerb(objID types.ObjID, verb Verb) (int, types.ErrorCode) {
 	}
 	obj = s.republishForMutation(obj)
 	ts := s.bumpClockLocked()
-	verbCopy := verb
-	verbCopy.id = nextVerbID.Add(1)
-	verbPtr := &verbCopy
+	verbPtr := cloneVerbForReadTxn(&verb)
+	verbPtr.id = nextVerbID.Add(1)
 	stampVerb(verbPtr, ts)
 	obj.verbList = append(obj.verbList, verbPtr)
 	obj.rebuildVerbIndex()

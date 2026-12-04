@@ -16,6 +16,8 @@ Build holder entries outside the index mutex, and apply their changes and existi
 
 The baseline pause showed an empty reachable set and the still-referenced anonymous object listed as a recycle candidate. The fixed test pauses after each preparation and checks that the indexed holder remains the source until publication, then becomes the destination. Reachability remains one and the candidate set empty throughout. Twenty race-enabled repetitions passed. The existing Elle precheck explicitly selects its tagged store tests, so the new test is included in that selector.
 
+Merging current master conflicted only in `.github/workflows/elle.yml`: master (81ce9067) added a server Elle precheck line beside the store line this branch widened. The merge keeps both lines. `db/store/store_cow.go` auto-merged; gofmt, go vet, go build, `go test ./db/store ./server`, the tagged Elle store prechecks and `go test -race ./db/store` passed on the merge.
+
 ## Next step
 
-Publish and verify exact-head hosted tests and pinned isolation evidence.
+Push the merge, queue auto-merge on PR 1638, and fix any red check.

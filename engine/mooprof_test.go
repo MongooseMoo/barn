@@ -74,7 +74,7 @@ func requireCallerFrames(t *testing.T, prof *profile.Profile, fn string, charged
 
 // A waif method call carries the calling verb's frames.
 func TestMOOProfileWaifMethodCarriesCallerFrames(t *testing.T) {
-	prof, class, charged := profileCall(t, `c = create(-1);
+	prof, class, charged := profileCall(t, `c = create(#-1);
 add_verb(c, {#0, "xd", "new"}, {"this", "none", "this"});
 set_verb_code(c, "new", {"return new_waif();"});
 add_verb(c, {#0, "xd", ":spin"}, {"this", "none", "this"});
@@ -90,7 +90,7 @@ return y;`)
 // continue into the caller's frames, and its ticks must not be billed again
 // to the caller once the caller absorbs them.
 func TestMOOProfileNestedVMCarriesCallerFrames(t *testing.T) {
-	prof, class, charged := profileCall(t, `c = create(-1);
+	prof, class, charged := profileCall(t, `c = create(#-1);
 add_verb(c, {#0, "xd", "initialize"}, {"this", "none", "this"});
 set_verb_code(c, "initialize", `+spinCode+`);
 return c;`, `c = #0;

@@ -255,6 +255,10 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 				slog.String("verb", t.VerbName),
 				slog.String("panic", fmt.Sprint(r)),
 				slog.String("go_stack", string(debug.Stack())))
+			s.discardCreatedForks(t)
+			if ctx := t.ContextValue(); ctx != nil {
+				builtins.DiscardPendingEffects(s.session.NewExecution(ctx, &t.State))
+			}
 			t.SetState(task.TaskKilled)
 			retErr = fmt.Errorf("internal panic: %v", r)
 		}
@@ -390,6 +394,7 @@ retryAttempt:
 	ctx.LiveStoreMutated = false
 	ctx.IrreversibleSideEffect = false
 	ctx.ConflictRetryRequested = false
+	ctx.Coverage = s.session.Coverage().Begin(t.ID)
 	// An irreversible external effect selected by a builtin descriptor makes the
 	// rest of the attempt un-retryable: a commit conflict after it can no longer be
 	// answered by re-running the task and would surface as an uncatchable E_INVARG
@@ -706,7 +711,7 @@ retryAttempt:
 		t.SetState(task.TaskKilled)
 		t.ClearCallStack()
 	} else if result.Flow == types.FlowException {
-		s.reportUncaughtException(t, scope, result)
+		s.reportUncaughtException(t, scope, result, attemptTicks, executedTicks)
 	} else {
 		t.SetState(task.TaskCompleted)
 	}
@@ -836,6 +841,7 @@ func (s *Runtime) launchSlice(t *Task, ctx *task.Context, bcVM *vm.VM, preempt f
 			if taskVerb, _, vErr := ctx.StoreTxn.FindVerb(t.This, t.VerbName); vErr == nil {
 				frame.VerbDebug = taskVerb.Perms.Has(dbstore.VerbDebug)
 				frame.StoredVerbNames = taskVerb.Names
+				frame.CodeInstall = taskVerb.Install
 			}
 
 			// Set verb context variables
@@ -944,7 +950,7 @@ func (s *Runtime) handOffSuspended(t *Task, ctx *task.Context, bcVM *vm.VM, anon
 // #0:handle_uncaught_error, then the fallback traceback. The slice's own
 // writes are already committed and the commit gate released by the time it
 // runs.
-func (s *Runtime) reportUncaughtException(t *Task, scope *admission.Scope, result types.Result) {
+func (s *Runtime) reportUncaughtException(t *Task, scope *admission.Scope, result types.Result, attemptTicks, executedTicks int64) {
 	t.SetState(task.TaskKilled)
 	handled := false
 	timedOut := false
@@ -1004,7 +1010,7 @@ func (s *Runtime) reportUncaughtException(t *Task, scope *admission.Scope, resul
 	// Every uncaught task exception gets one log record, forked or not, and
 	// whether or not a database hook handled it (including a failure of the hook
 	// task itself). This record is Barn's own; what the player sees is below.
-	s.logTraceback(t, result, stack, handled)
+	s.logTraceback(t, result, stack, handled, attemptTicks, executedTicks)
 	if !handled {
 		// When a database's eval verb catches the error itself — e.g. Test.db
 		// wraps results as {status, result} — the task completes normally and
@@ -1403,8 +1409,8 @@ func (g *sliceGate) acquire(ctx context.Context, store *dbstore.Store, cause, bu
 // binds ctx's transaction to the hold, validates every read so far, publishes
 // the writes so far and moves ctx onto a fresh transaction under the hold
 // (StoreTxn.CommitAndRenewCarryingReads). On failure ctx keeps its
-// transaction. The forks and effects a publication made durable are flushed,
-// as at a suspend-time commit, so a later discard cannot touch them.
+// transaction. A write publication hands off created forks. Even a read-only
+// success releases earlier effects before the irreversible operation proceeds.
 func (s *Runtime) renewUnderGate(ctx *task.Context, st *task.State, gate *sliceGate) (publishedWrites bool, errCode types.ErrorCode) {
 	gate.bind(ctx.StoreTxn)
 	next, publishedWrites, errCode := ctx.StoreTxn.CommitAndRenewCarryingReads()
@@ -1414,8 +1420,8 @@ func (s *Runtime) renewUnderGate(ctx *task.Context, st *task.State, gate *sliceG
 	ctx.StoreTxn = next
 	if publishedWrites {
 		st.CreatedForks = nil
-		builtins.FlushPendingEffects(s.session.NewExecution(ctx, st))
 	}
+	builtins.FlushPendingEffects(s.session.NewExecution(ctx, st))
 	return publishedWrites, types.E_NONE
 }
 
@@ -1632,6 +1638,11 @@ func (s *Runtime) discardCreatedForks(parent *Task) {
 	parent.CreatedForks = nil
 
 	for _, id := range created {
+		// Recovery can interrupt the slice after its store commit but before
+		// the runtime clears CreatedForks. The published row owns the child.
+		if _, published := s.store.TaskRow(id); published {
+			continue
+		}
 		if child := s.taskManager.GetTask(id); child != nil {
 			child.Kill()
 			s.taskManager.RemoveTaskIf(id, child)

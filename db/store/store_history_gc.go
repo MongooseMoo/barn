@@ -93,9 +93,9 @@ func (s *Store) oldestLiveReadTS() (uint64, bool) {
 	return oldest - 1, true
 }
 
-// historyFloor returns the minimum readTS of any currently-live transaction, or
-// the current clock if none is live. A history entry strictly older than the
-// newest-version-<=floor is provably unreachable by any current or future reader
+// historyFloor returns a conservative lower bound on live read timestamps, or
+// the current clock if no live registration was observed. A history entry
+// strictly older than the newest-version-<=floor is unreachable by any reader
 // (future readers begin at readTS>=clock>=floor). When no txn is live the floor
 // is the clock: nothing can be read below it, so everything but each object's
 // newest image is dead.
@@ -107,17 +107,9 @@ func (s *Store) oldestLiveReadTS() (uint64, bool) {
 // cases the returned floor is <= the readTS of every transaction that can read.
 func (s *Store) historyFloor() uint64 {
 	s.readers.floorMu.Lock()
-	min := uint64(0)
-	have := false
-	for i := range s.readers.shards {
-		sh := &s.readers.shards[i]
-		sh.mu.Lock()
-		if oldest := sh.oldest.Load(); oldest != 0 && (!have || oldest-1 < min) {
-			min = oldest - 1
-			have = true
-		}
-		sh.mu.Unlock()
-	}
+	// The gate excludes registration. Deregistration can only advance a shard
+	// minimum, so observing an earlier value conservatively retains history.
+	min, have := s.oldestLiveReadTS()
 	if !have {
 		min = s.clock.Load()
 	}
@@ -274,6 +266,45 @@ func (s *Store) pruneObjectHistory(id types.ObjID, floor uint64) {
 	s.history.mu.Unlock()
 }
 
+// recordAnonymousRetirement runs under store.mu.Lock. Advertise the entry
+// before sampling the floor so a concurrent final reader cannot miss it.
+func (s *Store) recordAnonymousRetirement(id types.ObjID, ts uint64) {
+	h := &s.history
+	h.mu.Lock()
+	lazySet(&h.anonymousRetiredAt, id, ts)
+	h.anonymousRetired = append(h.anonymousRetired, anonymousRetirement{id, ts})
+	h.anonymousDue.Store(h.anonymousRetired[0].ts)
+	h.mu.Unlock()
+	s.pruneAnonymousRetirements()
+}
+
+func (s *Store) pruneAnonymousRetirements() {
+	due := s.history.anonymousDue.Load()
+	if due == 0 {
+		return
+	}
+	if oldest, live := s.oldestLiveReadTS(); live && oldest < due {
+		return
+	}
+	floor := s.historyFloor()
+	if floor < due {
+		return
+	}
+	h := &s.history
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for len(h.anonymousRetired) > 0 && h.anonymousRetired[0].ts <= floor {
+		delete(h.anonymousRetiredAt, h.anonymousRetired[0].id)
+		h.anonymousRetired = h.anonymousRetired[1:]
+	}
+	if len(h.anonymousRetired) == 0 {
+		h.anonymousRetired, h.anonymousRetiredAt = nil, nil
+		h.anonymousDue.Store(0)
+	} else {
+		h.anonymousDue.Store(h.anonymousRetired[0].ts)
+	}
+}
+
 // HistoryStats is a point-in-time count of the superseded object images the
 // store retains and of what holds the live-read floor behind the clock.
 type HistoryStats struct {
@@ -320,6 +351,7 @@ func (tx *StoreTxn) release() {
 	tx.noteEarlyRelease()
 	if tx.store != nil {
 		tx.store.deregisterReadTS(tx.readTS)
+		tx.store.pruneAnonymousRetirements()
 		if tx.store.waifs.pending.Load() {
 			tx.store.pruneWaifHistory()
 		}

@@ -86,6 +86,8 @@ func TestStrtrTranslationPaths(t *testing.T) {
 		{"invalid byte source keeps replacement", strArgs("é\xffa", "\xffA", "zq"), "ézq"},
 		{"multibyte deletion", strArgs("éaéb", "éb", "E"), "eae"},
 		{"multibyte deletion case matters", strArgs("éaéb", "éb", "E", 1), "EaE"},
+		{"long folded map keeps last key and deletes", strArgs("Kk\xffé", "abcdefghijklmnopK\xff", "0123456789ABCDEFg"), "Ggé"},
+		{"long sensitive map distinguishes unicode", strArgs("Kk\xffé", "abcdefghijklmnopK\xff", "0123456789ABCDEFg", 1), "gAé"},
 	}
 	ctx := newTestExecution()
 	for _, tt := range tests {
@@ -107,6 +109,9 @@ func TestStrsubCaseInsensitivePaths(t *testing.T) {
 		{"Grüße GRÜSSE", "grü", "x", "xße xSSE"},
 		{"K1 k2", "k", "m", "m1 m2"},
 		{"é\xc3é", "\xc3", "-", "é-é"},
+		{"élan: kKK", "K", "x", "élan: xxx"},
+		{"éx xé XÉ", "xÉ", "-", "éx - -"},
+		{"éèé", "\xc3", "-", "éèé"},
 		{"aaa", "aa", "b", "ba"},
 	}
 	ctx := newStrsubLimitExecution(defaultMaxStringConcat)
@@ -114,6 +119,32 @@ func TestStrsubCaseInsensitivePaths(t *testing.T) {
 		got := builtinStrsub(ctx, strsubArgs(tt.subject, tt.old, tt.new, false))
 		if got.IsError() || got.Val.Str() != tt.want {
 			t.Fatalf("strsub(%q, %q, %q) = %q (error %s), want %q", tt.subject, tt.old, tt.new, got.Val.Str(), got.Error, tt.want)
+		}
+	}
+}
+
+func TestReverseStringCharacterBoundaries(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"", ""},
+		{"report", "troper"},
+		{"é界🙂", "🙂界é"},
+		{"aé\xff\xc3z", "z\xc3\xfféa"},
+		{"\x80\xc2", "\xc2\x80"},
+	} {
+		got := builtinReverse(newTestExecution(), strArgs(tc.input))
+		if got.IsError() || got.Val.Str() != tc.want {
+			t.Fatalf("reverse(%q) = %q (error %s), want %q", tc.input, got.Val.Str(), got.Error, tc.want)
+		}
+	}
+}
+
+func TestNaturalSortEqualDigitRuns(t *testing.T) {
+	unsorted := strArgs("report12z", "report0012Z", "report2", "report12 a", "report0012a", "report12")
+	want := []string{"report0012a", "report0012Z", "report2", "report12", "report12 a", "report12z"}
+	got := sortCallback(types.NewList(unsorted), types.Value{}, false, true, false)
+	for i, expected := range want {
+		if actual := got.Get(i + 1).Str(); actual != expected {
+			t.Fatalf("natural sort element %d = %q, want %q", i+1, actual, expected)
 		}
 	}
 }

@@ -2,6 +2,7 @@ package admission
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 )
@@ -50,6 +51,87 @@ func TestAdmissionCancellationDoesNotReleaseAnExecutingReservation(t *testing.T)
 	}
 	r.Finish(time.Millisecond, 0)
 	(<-q.Ready()).Finish(0, 0)
+}
+
+func TestAdmissionQueueClearsRemovedRequests(t *testing.T) {
+	for _, remove := range []string{"cancel", "dispatch"} {
+		t.Run(remove, func(t *testing.T) {
+			c := New(Options{Limit: 1})
+			held := <-c.Enqueue(Key{Principal: 1}).Ready()
+			defer held.Finish(0, 0)
+			q := c.Enqueue(Key{Principal: 2})
+			backing := c.queue
+			if remove == "cancel" {
+				if !q.Cancel() {
+					t.Fatal("could not cancel queued request")
+				}
+			} else {
+				held.Finish(0, 0)
+				(<-q.Ready()).Finish(0, 0)
+			}
+			if len(c.queue) != 0 || backing[0] != nil {
+				t.Fatalf("empty queue retains removed request: %p", backing[0])
+			}
+		})
+	}
+}
+
+func TestAdmissionClearsWeightedReserveWhenIdle(t *testing.T) {
+	background := Key{Principal: 7, Group: System, Class: Background}
+	for _, keepInput := range []bool{false, true} {
+		name := "principal and class idle"
+		if keepInput {
+			name = "class idle with active principal"
+		}
+		t.Run(name, func(t *testing.T) {
+			c := New(Options{Limit: 4, PrincipalLimit: 4, SystemWeight: 3, BackgroundWeight: 3})
+			var grants [3]*Reservation
+			for i := range grants {
+				grants[i] = <-c.Enqueue(background).Ready()
+			}
+			var input *Reservation
+			if keepInput {
+				input = <-c.Enqueue(Key{Principal: 7, Group: System, Class: Input}).Ready()
+				defer input.Finish(0, 0)
+			}
+			for _, grant := range grants {
+				grant.Finish(0, 0)
+			}
+			p := c.principals[background.identity()]
+			if got := p.classes[Background].reserved; got != 0 {
+				t.Errorf("idle background class retains %g reserved service", got)
+			}
+			if keepInput && p.reserved <= 0 || !keepInput && p.reserved != 0 {
+				t.Errorf("principal with %d active reservations retains %g reserved service", p.active, p.reserved)
+			}
+		})
+	}
+}
+
+func TestAdmissionOrderKeepsEqualCandidatesStable(t *testing.T) {
+	c := New(Options{Limit: 1})
+	key := Key{Principal: 1, Class: Input}
+	held := <-c.Enqueue(key).Ready()
+	defer held.Finish(0, 0)
+	keys := []Key{key, {Principal: 2}, key, {Principal: 3}}
+	if got, want := c.Order(keys), []int{1, 3, 0, 2}; !slices.Equal(got, want) {
+		t.Fatalf("order = %v, want %v", got, want)
+	}
+}
+
+func BenchmarkAdmissionOrder(b *testing.B) {
+	c := New(Options{Limit: 64})
+	for i := int64(0); i < 64; i++ {
+		<-c.Enqueue(Key{Principal: i}).Ready()
+	}
+	keys := make([]Key, 1024)
+	for i := range keys {
+		keys[i] = Key{Principal: int64((i * 37) % 64)}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		c.Order(keys)
+	}
 }
 
 func TestPrincipalCapDoesNotSerializeAllPrincipals(t *testing.T) {

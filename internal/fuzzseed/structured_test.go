@@ -19,8 +19,8 @@ func TestStructuredBuiltinNamesAreRegistered(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, shape := range builtinShapes {
-		if !registry.Has(shape.name) {
-			t.Errorf("builtin %q is not registered", shape.name)
+		if !registry.Has(shape.callableName()) {
+			t.Errorf("builtin %q is not registered", shape.callableName())
 		}
 	}
 }

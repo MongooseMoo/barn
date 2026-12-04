@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MongooseMoo/barn/internal/isolationprobe"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -291,14 +292,29 @@ func TestWaifPublicationDoesNotMissLastReaderRelease(t *testing.T) {
 	t.Cleanup(reader.Release)
 	w := types.NewWaif(0, 0).SetProperty("n", types.NewInt(0))
 
-	// Stop the publisher after it samples the reader's shard, but before its
-	// floor scan finishes. No production hook or timing delay is needed.
-	lastShard := &s.readers.shards[readTSShardCount-1]
-	lastShard.mu.Lock()
-	shardLocked := true
+	// In ordinary builds, fence the publisher at the real registration gate
+	// after it advertises the history. The Elle build exercises the narrower
+	// race where the reader releases after the floor was already sampled.
+	floorSampled := make(chan struct{})
+	var unblock func()
+	if isolationprobe.Enabled {
+		resume := make(chan struct{})
+		isolationprobe.SetPause(func(point string, _ []string) {
+			if point == "waif/floor-sampled" {
+				close(floorSampled)
+				<-resume
+			}
+		})
+		t.Cleanup(func() { isolationprobe.SetPause(nil) })
+		unblock = func() { close(resume) }
+	} else {
+		lastGate := &s.readers.floorMu.shards[rwLockShardCount-1].mu
+		lastGate.Lock()
+		unblock = lastGate.Unlock
+	}
 	t.Cleanup(func() {
-		if shardLocked {
-			lastShard.mu.Unlock()
+		if unblock != nil {
+			unblock()
 		}
 	})
 	published := make(chan types.ErrorCode, 1)
@@ -324,9 +340,20 @@ func TestWaifPublicationDoesNotMissLastReaderRelease(t *testing.T) {
 			runtime.Gosched()
 		}
 	}
-	waitFor("publisher blocked in the floor scan", func() bool {
+	waitFor("publisher paused after advertising WAIF history", func() bool {
+		if isolationprobe.Enabled {
+			select {
+			case <-floorSampled:
+				return true
+			default:
+				return false
+			}
+		}
 		return blockedIn("(*Store).historyFloor(")
 	})
+	if !s.waifs.pending.Load() {
+		t.Fatal("publisher did not advertise pending WAIF history")
+	}
 
 	released := make(chan struct{})
 	go func() { reader.Release(); close(released) }()
@@ -342,11 +369,11 @@ func TestWaifPublicationDoesNotMissLastReaderRelease(t *testing.T) {
 	remainingReaders := s.readers.shards[0].countLocked(readerTS)
 	s.readers.shards[0].mu.Unlock()
 	if remainingReaders != 0 || !reader.released.Load() {
-		t.Fatal("reader did not deregister while the publisher's floor was stale")
+		t.Fatal("reader did not deregister while publication was paused")
 	}
 
-	lastShard.mu.Unlock()
-	shardLocked = false
+	unblock()
+	unblock = nil
 	select {
 	case ec := <-published:
 		if ec != types.E_NONE {

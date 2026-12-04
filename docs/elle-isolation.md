@@ -190,6 +190,15 @@ The driver also replays the saved checkpoint drop-append history from CI run
 42981299875. Elle 0.2.7 deadlocked on this input; the pinned Elle 0.2.8 must
 reject it with an explicit `false`, exit 1 and an anomaly witness. Its input,
 checker log and witness are retained with the generated histories.
+
+The owned checkpoint capture case holds the numbered-object walk after its
+first object. An actual MOO transaction appends to two ledger properties before
+the walk resumes. The checker sees both committed appends and one MOO
+transaction's two reads from the published and reloaded checkpoint. A healthy
+capture exposes the pre-writer pair. The live-read control exposes a mixed pair
+and must be rejected. The artifact retains the raw history, path counts and
+checker output for each case.
+
 Replay one workload with `--seeds 412 --rounds 40`; a seed reproduces generated
 operations, while worker scheduling can change. Preserve the original EDN to
 replay the exact observed history. `results.json` records the checker commands.

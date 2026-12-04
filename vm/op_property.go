@@ -37,6 +37,7 @@ func (vm *VM) executeGetPropStatic(index int) error {
 func (vm *VM) executeGetPropDynamic() error {
 	propName, err := vm.popDynamicName("property")
 	if err != nil {
+		vm.Pop()
 		return err
 	}
 	return vm.executeGetPropAccess(propName, bytecode.IsBuiltinPropertyName(propName), propWhole)

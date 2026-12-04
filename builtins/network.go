@@ -137,6 +137,7 @@ type httpHeldInput struct {
 	bufferCapacity int // capacity of the owned allocation before advancing buffer
 	invalidCount   int
 	waiters        []httpReadWaiter
+	parser         httpMessageParser
 }
 
 // consumeHTTPBuffer advances only unread bytes. Both immediate and queued reads
@@ -149,6 +150,7 @@ func consumeHTTPBuffer(state *httpHeldInput, consumed int) {
 	if state.bufferCapacity == 0 {
 		state.bufferCapacity = cap(state.buffer)
 	}
+	state.parser = httpMessageParser{}
 	state.buffer = state.buffer[consumed:]
 	if len(state.buffer) == 0 {
 		state.buffer = nil
@@ -480,102 +482,129 @@ type httpHeaderParseResult struct {
 	state         httpHeaderParseState
 }
 
-func parseHTTPHeaders(data []byte, start int) httpHeaderParseResult {
-	headers := make([][2]types.Value, 0)
-	lastHeader := -1
-	contentLength := -1
-	chunked := false
+type httpHeaderParser struct {
+	pos        int
+	lastLength bool
+	result     httpHeaderParseResult
+}
 
-	for pos := start; ; {
-		line, next, ok := readHTTPCRLFLine(data, pos)
+func parseHTTPContentLength(previous int, value []byte) (int, bool) {
+	n, err := strconv.ParseUint(string(bytes.Trim(value, " \t")), 10, strconv.IntSize-1)
+	if err != nil || (previous >= 0 && int(n) != previous) {
+		return 0, false
+	}
+	return int(n), true
+}
+
+func (p *httpHeaderParser) parse(data []byte) httpHeaderParseResult {
+	if p.result.state == httpHeadersComplete {
+		return p.result
+	}
+	for {
+		line, next, ok := readHTTPCRLFLine(data, p.pos)
 		if !ok {
 			return httpHeaderParseResult{state: httpHeadersIncomplete}
 		}
-		pos = next
+		p.pos = next
 		if len(line) == 0 {
-			return httpHeaderParseResult{
-				headers: headers, bodyStart: pos, contentLength: contentLength,
-				chunked: chunked, state: httpHeadersComplete,
-			}
+			p.result.bodyStart = p.pos
+			p.result.state = httpHeadersComplete
+			return p.result
 		}
 
 		if line[0] == ' ' || line[0] == '\t' {
+			if p.lastLength {
+				return httpHeaderParseResult{bodyStart: len(data), state: httpHeadersInvalid}
+			}
+			lastHeader := len(p.result.headers) - 1
 			if lastHeader < 0 {
-				return httpHeaderParseResult{bodyStart: pos, state: httpHeadersInvalid}
+				return httpHeaderParseResult{bodyStart: p.pos, state: httpHeadersInvalid}
 			}
 			continued := EncodeRawToBinary(trimHTTPLeadingWhitespace(line))
-			headers[lastHeader][1] = types.NewStr(headers[lastHeader][1].Str() + continued)
+			previous := &p.result.headers[lastHeader][1]
+			*previous = types.NewStr(previous.Str() + continued)
 			continue
 		}
 
 		colon := bytes.IndexByte(line, ':')
 		if colon <= 0 || !isValidHTTPToken(line[:colon]) {
-			return httpHeaderParseResult{bodyStart: pos, state: httpHeadersInvalid}
+			return httpHeaderParseResult{bodyStart: p.pos, state: httpHeadersInvalid}
 		}
 
-		rawName := string(line[:colon])
+		rawName := strings.ToLower(string(line[:colon]))
+		rawValue := trimHTTPLeadingWhitespace(line[colon+1:])
+		p.lastLength = rawName == "content-length"
 		name := EncodeRawToBinary(line[:colon])
-		value := EncodeRawToBinary(trimHTTPLeadingWhitespace(line[colon+1:]))
-		headers = append(headers, [2]types.Value{types.NewStr(name), types.NewStr(value)})
-		lastHeader = len(headers) - 1
+		value := EncodeRawToBinary(rawValue)
+		p.result.headers = append(p.result.headers, [2]types.Value{types.NewStr(name), types.NewStr(value)})
 
-		switch strings.ToLower(rawName) {
+		switch rawName {
 		case "content-length":
-			n, err := strconv.Atoi(strings.TrimSpace(value))
-			if err == nil && n >= 0 {
-				contentLength = n
+			length, ok := parseHTTPContentLength(p.result.contentLength, rawValue)
+			if !ok {
+				// Invalid length metadata leaves no reliable boundary in the buffer.
+				return httpHeaderParseResult{bodyStart: len(data), state: httpHeadersInvalid}
 			}
+			p.result.contentLength = length
 		case "transfer-encoding":
-			chunked = strings.Contains(strings.ToLower(value), "chunked")
+			p.result.chunked = strings.Contains(strings.ToLower(value), "chunked")
 		}
 	}
 }
 
-// parseHTTPChunkedBody returns a zero offset for incomplete input. A framing
-// error consumes the buffer because subsequent message boundaries are unknown.
-func parseHTTPChunkedBody(data []byte, start int) (bodyText string, consumed int, framingError string) {
-	var body []byte
-	pos := start
+type httpChunkedParser struct {
+	pos      int
+	size     uint64
+	trailers bool
+	body     []byte
+}
 
+// parse returns a zero offset for incomplete input. A framing error consumes
+// the buffer because subsequent message boundaries are unknown.
+func (p *httpChunkedParser) parse(data []byte) (bodyText string, consumed int, framingError string) {
 	for {
-		line, next, complete := readHTTPCRLFLine(data, pos)
-		if !complete {
-			line = data[pos:]
-		}
-		sizeText, _, hasExtension := strings.Cut(string(line), ";")
-		sizeText = strings.TrimSpace(sizeText)
-		size, err := strconv.ParseUint(sizeText, 16, 63)
-		if err != nil {
-			// Until the size field ends, an empty prefix can gain digits and
-			// a partial UTF-8 character can become accepted whitespace.
-			if !complete && !hasExtension && (sizeText == "" || !utf8.ValidString(sizeText)) {
+		if p.trailers {
+			trailer, next, ok := readHTTPCRLFLine(data, p.pos)
+			if !ok {
 				return "", 0, ""
 			}
-			return "", len(data), "INVALID_CHUNK_SIZE"
+			p.pos = next
+			if len(trailer) == 0 {
+				return EncodeRawToBinary(p.body), p.pos, ""
+			}
+			continue
 		}
-		if !complete {
-			return "", 0, ""
-		}
-
-		pos = next
-		if size == 0 {
-			for {
-				trailer, nextTrailer, ok := readHTTPCRLFLine(data, pos)
-				if !ok {
+		if p.size == 0 {
+			line, next, complete := readHTTPCRLFLine(data, p.pos)
+			if !complete {
+				line = data[p.pos:]
+			}
+			sizeText, _, hasExtension := strings.Cut(string(line), ";")
+			sizeText = strings.TrimSpace(sizeText)
+			size, err := strconv.ParseUint(sizeText, 16, 63)
+			if err != nil {
+				// Until the size field ends, an empty prefix can gain digits and
+				// a partial UTF-8 character can become accepted whitespace.
+				if !complete && !hasExtension && (sizeText == "" || !utf8.ValidString(sizeText)) {
 					return "", 0, ""
 				}
-				pos = nextTrailer
-				if len(trailer) == 0 {
-					return EncodeRawToBinary(body), pos, ""
-				}
+				return "", len(data), "INVALID_CHUNK_SIZE"
+			}
+			if !complete {
+				return "", 0, ""
+			}
+			p.pos, p.size = next, size
+			if size == 0 {
+				p.trailers = true
+				continue
 			}
 		}
 
 		// Compare the size to the available data before converting it to int.
-		if size > uint64(len(data)-pos) {
+		if p.size > uint64(len(data)-p.pos) {
 			return "", 0, ""
 		}
-		end := pos + int(size)
+		end := p.pos + int(p.size)
 		delimiter := data[end : end+min(2, len(data)-end)]
 		if !bytes.HasPrefix([]byte("\r\n"), delimiter) {
 			return "", len(data), "STRICT"
@@ -583,82 +612,73 @@ func parseHTTPChunkedBody(data []byte, start int) (bodyText string, consumed int
 		if len(delimiter) < 2 {
 			return "", 0, ""
 		}
-		body = append(body, data[pos:end]...)
-		pos = end + 2
+		p.body = append(p.body, data[p.pos:end]...)
+		p.pos, p.size = end+2, 0
 	}
 }
 
-func parseHTTPRequest(data []byte) (types.Value, int, bool) {
-	line, pos, ok := readHTTPCRLFLine(data, 0)
-	if !ok {
-		return types.None, 0, false
-	}
-	parts := bytes.Fields(line)
-	if (len(parts) != 2 && len(parts) != 3) || !isValidHTTPToken(parts[0]) {
-		return newHTTPErrorValue("INVALID_METHOD"), pos, true
-	}
-	if !isValidHTTPRequestURI(parts[1]) {
-		return newHTTPErrorValue("INVALID_PATH"), pos, true
-	}
-
-	header := parseHTTPHeaders(data, pos)
-	switch header.state {
-	case httpHeadersIncomplete:
-		return types.None, 0, false
-	case httpHeadersInvalid:
-		return newHTTPErrorValue("INVALID_HEADER_TOKEN"), header.bodyStart, true
-	}
-
-	pairs := [][2]types.Value{
-		{types.NewStr("method"), types.NewStr(EncodeRawToBinary(parts[0]))},
-		{types.NewStr("uri"), types.NewStr(EncodeRawToBinary(parts[1]))},
-		{types.NewStr("headers"), types.NewMap(header.headers)},
-	}
-	consumed := header.bodyStart
-	if header.chunked {
-		body, next, framingError := parseHTTPChunkedBody(data, header.bodyStart)
-		if framingError != "" {
-			return newHTTPErrorValue(framingError), next, true
-		}
-		if next == 0 {
-			return types.None, 0, false
-		}
-		pairs = append(pairs, [2]types.Value{types.NewStr("body"), types.NewStr(body)})
-		consumed = next
-	} else if header.contentLength >= 0 {
-		if len(data[header.bodyStart:]) < header.contentLength {
-			return types.None, 0, false
-		}
-		pairs = append(pairs, [2]types.Value{types.NewStr("body"), types.NewStr(EncodeRawToBinary(data[header.bodyStart : header.bodyStart+header.contentLength]))})
-		consumed = header.bodyStart + header.contentLength
-	}
-	return types.NewMap(pairs), consumed, true
+// httpMessageParser retains progress into the same unread input prefix between
+// appends. Replacing or consuming the prefix invalidates its offsets and data.
+type httpMessageParser struct {
+	kind    string
+	fields  [][2]types.Value
+	headers httpHeaderParser
+	chunks  httpChunkedParser
 }
 
-func parseHTTPResponse(data []byte) (types.Value, int, bool) {
-	line, pos, ok := readHTTPCRLFLine(data, 0)
-	if !ok {
-		return types.None, 0, false
+func parseHTTPStartLine(kind string, line []byte) ([][2]types.Value, string) {
+	if kind == "request" {
+		parts := bytes.Fields(line)
+		if (len(parts) != 2 && len(parts) != 3) || !isValidHTTPToken(parts[0]) {
+			return nil, "INVALID_METHOD"
+		}
+		if !isValidHTTPRequestURI(parts[1]) {
+			return nil, "INVALID_PATH"
+		}
+		return [][2]types.Value{
+			{types.NewStr("method"), types.NewStr(EncodeRawToBinary(parts[0]))},
+			{types.NewStr("uri"), types.NewStr(EncodeRawToBinary(parts[1]))},
+		}, ""
 	}
 	if !bytes.HasPrefix(line, []byte("HTTP/")) {
-		return newHTTPErrorValue("INVALID_CONSTANT"), pos, true
+		return nil, "INVALID_CONSTANT"
 	}
 	parts := bytes.Fields(line)
 	if len(parts) < 2 {
-		return newHTTPErrorValue("INVALID_STATUS"), pos, true
+		return nil, "INVALID_STATUS"
 	}
 	statusToken := parts[1]
 	if len(statusToken) != 3 {
-		return newHTTPErrorValue("INVALID_STATUS"), pos, true
+		return nil, "INVALID_STATUS"
 	}
 	for _, b := range statusToken {
 		if b < '0' || b > '9' {
-			return newHTTPErrorValue("INVALID_STATUS"), pos, true
+			return nil, "INVALID_STATUS"
 		}
 	}
 	status, _ := strconv.Atoi(string(statusToken))
+	return [][2]types.Value{{types.NewStr("status"), types.NewInt(int64(status))}}, ""
+}
 
-	header := parseHTTPHeaders(data, pos)
+func (p *httpMessageParser) parse(kind string, data []byte) (types.Value, int, bool) {
+	if p.kind != kind {
+		*p = httpMessageParser{kind: kind}
+	}
+	if p.fields == nil {
+		line, next, ok := readHTTPCRLFLine(data, 0)
+		if !ok {
+			return types.None, 0, false
+		}
+		fields, errCode := parseHTTPStartLine(kind, line)
+		if errCode != "" {
+			return newHTTPErrorValue(errCode), next, true
+		}
+		p.fields = fields
+		p.headers.pos = next
+		p.headers.result.contentLength = -1
+	}
+
+	header := p.headers.parse(data)
 	switch header.state {
 	case httpHeadersIncomplete:
 		return types.None, 0, false
@@ -666,36 +686,33 @@ func parseHTTPResponse(data []byte) (types.Value, int, bool) {
 		return newHTTPErrorValue("INVALID_HEADER_TOKEN"), header.bodyStart, true
 	}
 
-	pairs := [][2]types.Value{
-		{types.NewStr("status"), types.NewInt(int64(status))},
-		{types.NewStr("headers"), types.NewMap(header.headers)},
-	}
 	consumed := header.bodyStart
+	var body string
 	if header.chunked {
-		body, next, framingError := parseHTTPChunkedBody(data, header.bodyStart)
+		if p.chunks.pos == 0 {
+			p.chunks.pos = header.bodyStart
+		}
+		chunkBody, next, framingError := p.chunks.parse(data)
 		if framingError != "" {
 			return newHTTPErrorValue(framingError), next, true
 		}
 		if next == 0 {
 			return types.None, 0, false
 		}
-		pairs = append(pairs, [2]types.Value{types.NewStr("body"), types.NewStr(body)})
+		body = chunkBody
 		consumed = next
 	} else if header.contentLength >= 0 {
 		if len(data[header.bodyStart:]) < header.contentLength {
 			return types.None, 0, false
 		}
-		pairs = append(pairs, [2]types.Value{types.NewStr("body"), types.NewStr(EncodeRawToBinary(data[header.bodyStart : header.bodyStart+header.contentLength]))})
 		consumed = header.bodyStart + header.contentLength
+		body = EncodeRawToBinary(data[header.bodyStart:consumed])
+	}
+	pairs := append(p.fields, [2]types.Value{types.NewStr("headers"), types.NewMap(header.headers)})
+	if header.chunked || header.contentLength >= 0 {
+		pairs = append(pairs, [2]types.Value{types.NewStr("body"), types.NewStr(body)})
 	}
 	return types.NewMap(pairs), consumed, true
-}
-
-func parseHTTPMessage(kind string, data []byte) (types.Value, int, bool) {
-	if kind == "request" {
-		return parseHTTPRequest(data)
-	}
-	return parseHTTPResponse(data)
 }
 
 func takeHTTPMessage(state *httpHeldInput, kind string) (types.Value, bool) {
@@ -703,7 +720,7 @@ func takeHTTPMessage(state *httpHeldInput, kind string) (types.Value, bool) {
 		state.invalidCount--
 		return types.NewInt(0), true
 	}
-	value, consumed, complete := parseHTTPMessage(kind, state.buffer)
+	value, consumed, complete := state.parser.parse(kind, state.buffer)
 	if complete {
 		consumeHTTPBuffer(state, consumed)
 	}
@@ -715,6 +732,7 @@ func bufferHTTPInput(state *httpHeldInput, line string, atFront bool) {
 	if invalid {
 		state.invalidCount++
 	} else if atFront {
+		state.parser = httpMessageParser{}
 		state.buffer = append(append([]byte(nil), decoded...), state.buffer...)
 		state.bufferCapacity = cap(state.buffer)
 	} else {
@@ -841,9 +859,19 @@ func pruneHTTPWaitersLocked(state *httpHeldInput) {
 		return
 	}
 	kept := state.waiters[:0]
-	for _, waiter := range state.waiters {
-		if waiter.task != nil && waiter.task.GetState() == taskpkg.TaskSuspended {
+	for index, waiter := range state.waiters {
+		if waiter.task == nil {
+			continue
+		}
+		switch waiter.task.GetState() {
+		case taskpkg.TaskSuspended:
 			kept = append(kept, waiter)
+		case taskpkg.TaskKilled:
+			// Input can observe the kill before explicit session cleanup.
+			// Only the front waiter owns the buffered request.
+			if index == 0 {
+				resetHTTPReadBuffer(state)
+			}
 		}
 	}
 	clear(state.waiters[len(kept):])
@@ -863,6 +891,13 @@ func (r *Session) HasPendingHTTPRead(player types.ObjID) bool {
 	return len(state.waiters) > 0
 }
 
+func resetHTTPReadBuffer(state *httpHeldInput) {
+	state.buffer = nil
+	state.bufferCapacity = 0
+	state.invalidCount = 0
+	state.parser = httpMessageParser{}
+}
+
 func (r *Session) CancelHTTPReadTask(taskID int64) {
 	stateSet := &r.runtime.heldHTTPInput
 	stateSet.mu.Lock()
@@ -872,21 +907,23 @@ func (r *Session) CancelHTTPReadTask(taskID int64) {
 		if len(state.waiters) == 0 {
 			continue
 		}
-		removed := false
+		killedFront := false
 		kept := state.waiters[:0]
-		for _, waiter := range state.waiters {
+		for index, waiter := range state.waiters {
 			if waiter.task != nil && waiter.task.ID == taskID {
-				removed = true
+				if index == 0 {
+					killedFront = waiter.task.GetState() == taskpkg.TaskKilled
+				}
 				continue
 			}
 			kept = append(kept, waiter)
 		}
 		clear(state.waiters[len(kept):])
 		state.waiters = kept
-		if removed {
-			state.buffer = nil
-			state.bufferCapacity = 0
-			state.invalidCount = 0
+		// Ordinary cancellation can pass the buffered request to a survivor.
+		// A killed front waiter takes its pending request with it.
+		if killedFront || len(state.waiters) == 0 {
+			resetHTTPReadBuffer(state)
 		}
 		held := false
 		if cm := r.host.ConnManager; cm != nil {
@@ -1432,7 +1469,7 @@ func builtinConnectionInfo(ctx *Execution, args []types.Value) types.Result {
 	return types.Ok(result)
 }
 
-// connection_name_lookup(player [, rewrite]) -> int.
+// connection_name_lookup(player [, rewrite]) -> str.
 func builtinConnectionNameLookup(ctx *Execution, args []types.Value) types.Result {
 	cm := hostOf(ctx).ConnManager
 	if cm == nil {
@@ -1458,6 +1495,12 @@ func builtinConnectionNameLookup(ctx *Execution, args []types.Value) types.Resul
 		rewrite = args[1].Truthy()
 	}
 
+	if rewrite && ctx.Context != nil {
+		if !beginIrreversible(ctx, "connection_name_lookup") {
+			return abortedAttempt()
+		}
+		ctx.IrreversibleSideEffect = true
+	}
 	name, err := cm.ConnectionNameLookup(player, rewrite)
 	if err != nil {
 		return types.Err(types.E_INVARG)
@@ -1643,7 +1686,7 @@ func networkDescriptors() []Descriptor {
 		function("listeners", builtinListeners, 0, 1, -1).withCapability(config.Network),
 		function("connected_players", builtinConnectedPlayers, 0, 1, -1),
 		function("connection_name", builtinConnectionName, 1, 2, 1, 0),
-		function("connection_name_lookup", builtinConnectionNameLookup, 1, 2, 1, -1),
+		function("connection_name_lookup", builtinConnectionNameLookup, 1, 2, 1, -1).withEffect(ImplementationOwned),
 		function("boot_player", builtinBootPlayer, 1, 1, 1),
 		function("switch_player", builtinSwitchPlayer, 2, 3, 1, 1, argFlag),
 		function("idle_seconds", builtinIdleSeconds, 1, 1, 1),

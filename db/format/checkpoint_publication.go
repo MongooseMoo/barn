@@ -178,10 +178,10 @@ func prepareCheckpointJournal(outPath, tempPath string, fs checkpointIO) (checkp
 	if err != nil {
 		return checkpointJournal{}, "", err
 	}
-	return prepareHashedCheckpointJournal(outPath, tempPath, staged, fs)
+	return prepareHashedCheckpointJournal(outPath, tempPath, staged, fs, false)
 }
 
-func prepareHashedCheckpointJournal(outPath, tempPath string, staged checkpointGeneration, fs checkpointIO) (journal checkpointJournal, generation string, err error) {
+func prepareHashedCheckpointJournal(outPath, tempPath string, staged checkpointGeneration, fs checkpointIO, replaceStaleSidecar bool) (journal checkpointJournal, generation string, err error) {
 	journal.Version = 1
 	journal.Next = staged.digest
 	if !journal.Next.HasSidecar {
@@ -190,6 +190,13 @@ func prepareHashedCheckpointJournal(outPath, tempPath string, staged checkpointG
 	var previous checkpointGeneration
 	if _, err := os.Lstat(outPath); err == nil {
 		previous, err = hashCheckpointGeneration(outPath)
+		if replaceStaleSidecar && errors.Is(err, errWaifIdentitySidecarMismatch) {
+			// Journal the previous database without its mismatched companion.
+			// Recovery can restore those bytes without reattaching stale IDs.
+			previous.digest = checkpointDigest{Database: previous.database.digest}
+			previous.sidecar = hashedCheckpointFile{}
+			err = nil
+		}
 		if err != nil {
 			return journal, "", fmt.Errorf("validate previous checkpoint: %w", err)
 		}
@@ -370,13 +377,13 @@ func publishCheckpointPair(outPath, tempPath string, fs checkpointIO) error {
 	if err != nil {
 		return fmt.Errorf("prepare checkpoint recovery (staged pair %s): %w", tempPath, err)
 	}
-	return publishHashedCheckpointPair(outPath, tempPath, staged, fs)
+	return publishHashedCheckpointPair(outPath, tempPath, staged, fs, false)
 }
 
 // publishHashedCheckpointPair publishes a staged pair whose digest the caller
 // computed while writing it.
-func publishHashedCheckpointPair(outPath, tempPath string, staged checkpointGeneration, fs checkpointIO) error {
-	_, generation, err := prepareHashedCheckpointJournal(outPath, tempPath, staged, fs)
+func publishHashedCheckpointPair(outPath, tempPath string, staged checkpointGeneration, fs checkpointIO, replaceStaleSidecar bool) error {
+	_, generation, err := prepareHashedCheckpointJournal(outPath, tempPath, staged, fs, replaceStaleSidecar)
 	if err != nil {
 		return fmt.Errorf("prepare checkpoint recovery (staged pair %s, recovery directory %s): %w", tempPath, generation, err)
 	}
@@ -408,7 +415,7 @@ func publishHashedCheckpointPair(outPath, tempPath string, staged checkpointGene
 // pair, or completes the first generation when there was no previous checkpoint.
 // Without a journal this never alters a database or ignores a sidecar mismatch.
 func RecoverCheckpoint(path string) error {
-	release, err := lockCheckpointPath(path)
+	release, err := lockCheckpointWriter(path)
 	if err != nil {
 		return err
 	}

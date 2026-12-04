@@ -83,6 +83,7 @@ any polling scheduler delay; command-created background tasks are not included.
 
 Usage
 -----
+  python scripts/bench_players.py --engine both --players 1,16 --db CHECKPOINT --sound SOUND --barn-exe bin/barn.exe
   python scripts/bench_players.py --engine toast --players 1,16
   python scripts/bench_players.py --engine barn  --players 1,16 --barn-exe bin/barn.exe
   python scripts/bench_players.py --engine toast --players 1 --warmup 1 --measure 3   # smoke
@@ -1092,7 +1093,7 @@ def connect_control(server: Server, proxy: str, user: str, password: str, proxy_
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--engine", choices=["toast", "barn"], required=True)
+    ap.add_argument("--engine", choices=["toast", "barn", "both"], required=True)
     ap.add_argument("--players", default="1,16", help="comma list of concurrency levels (default 1,16)")
     ap.add_argument("--warmup", type=float, default=2.0, help="warm-up seconds per level (default 2)")
     ap.add_argument("--measure", type=float, default=8.0, help="measure seconds per level (default 8)")
@@ -1114,7 +1115,94 @@ def main() -> int:
                          " measured then reads 2-4/s instead of ~70/s")
     ap.add_argument("--keep-db", action="store_true", help="keep the disposable database copy after the run")
     args = ap.parse_args()
+    if args.engine == "both":
+        return run_comparison(args)
+    return run_engine(args)
 
+
+def run_comparison(args: argparse.Namespace) -> int:
+    """Run each engine from its own copy and retain the paired results."""
+    root = (args.out or (REPO_ROOT / ".tmp" / "bench_players" / f"both-{utc_stamp()}")).resolve()
+    root.mkdir(parents=True, exist_ok=False)
+    engines = {}
+    inputs = {}
+    for engine in ("toast", "barn"):
+        out = root / engine
+        engine_args = argparse.Namespace(**(vars(args) | {"engine": engine, "out": out}))
+        errors = []
+        result = 1
+        try:
+            result = run_engine(engine_args)
+        except (Exception, SystemExit) as exc:
+            errors.append(f"{type(exc).__name__}: {exc}")
+        report_path = out / "run.json"
+        try:
+            run = json.loads(report_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            errors.append(f"run.json: {exc}")
+            run = {}
+        if not isinstance(run, dict):
+            errors.append("run.json: expected an engine report object")
+            run = {}
+        fixture = run.get("fixture") or {}
+        source_sha, copy_sha = fixture.get("sha256"), fixture.get("copy_sha256")
+        sound_sha = fixture.get("sound", {}).get("sha256")
+        levels = run.get("levels")
+        if not source_sha or copy_sha != source_sha or (args.sound is not None and not sound_sha):
+            errors.append("missing or unmatched fixture hashes")
+        if not levels:
+            errors.append("missing cohort levels")
+        if run.get("mix") is None:
+            errors.append("missing command mix")
+        for key in ("error", "cleanup_error"):
+            if run.get(key):
+                errors.append(run[key])
+        inputs[engine] = {
+            "checkpoint_sha256": source_sha,
+            "initial_copy_sha256": copy_sha,
+            "sound_sha256": sound_sha,
+            "mix": run.get("mix"),
+            "levels": levels,
+            "roster": [player["obj"] for player in run.get("roster", [])],
+        }
+        engines[engine] = {
+            "exit_code": result,
+            "errors": errors,
+            "identity": run.get("server"),
+            "prepared_checkpoint_sha256": fixture.get("copy_sha256_after_bootstrap", copy_sha),
+            "run": f"{engine}/run.json" if report_path.is_file() else None,
+            "report": f"{engine}/report.md" if (out / "report.md").is_file() else None,
+            "cohorts": [
+                {key: level[key] for key in ("players", "completed_per_s", "p50_ms", "p99_ms",
+                                             "completed", "failed", "broken_connections")}
+                for level in run.get("results", [])
+            ],
+        }
+        if not run or run.get("cleanup_error"):
+            break
+    finished_both = len(engines) == 2
+    inputs_match = finished_both and inputs["toast"] == inputs["barn"]
+    complete = finished_both and all(
+        record["exit_code"] == 0
+        and not record["errors"]
+        and record["identity"] is not None
+        and [level["players"] for level in record["cohorts"]] == inputs[engine]["levels"]
+        and all(not level["failed"] and not level["broken_connections"] for level in record["cohorts"])
+        for engine, record in engines.items()
+    )
+    valid = inputs_match and complete
+    comparison = {
+        "valid": valid, "inputs_match": inputs_match, "inputs": inputs, "engines": engines,
+        "settings": {"warmup_s": args.warmup, "measure_s": args.measure, "settle_s": args.settle,
+                     "command_timeout_s": args.cmd_timeout, "seed_base": SEED_BASE,
+                     "repair": not args.no_repair, "proxy_mode": args.proxy},
+    }
+    (root / "comparison.json").write_text(json.dumps(comparison, indent=2), encoding="utf-8")
+    log(f"wrote {root / 'comparison.json'} (valid={valid})")
+    return int(not valid)
+
+
+def run_engine(args: argparse.Namespace) -> int:
     levels = sorted({int(x) for x in args.players.split(",") if x.strip()})
     if not levels:
         sys.exit("--players needs at least one level")
@@ -1218,6 +1306,7 @@ def main() -> int:
 
         # --- per level --------------------------------------------------------
         results = []
+        record["results"] = results
         for active in levels:
             log(f"=== level {active} players ===")
             bench_conns = []
@@ -1286,8 +1375,7 @@ def main() -> int:
                 c.close()
             bench_conns = []
             time.sleep(1.0)
-        record["results"] = results
-        exit_code = 0
+        exit_code = int(any(level["broken_connections"] for level in results))
     except Exception as exc:  # noqa: BLE001 - report and keep the run record
         record["error"] = f"{type(exc).__name__}: {exc}"
         log(f"ERROR {record['error']}")
@@ -1330,11 +1418,12 @@ def write_report(path: Path, rec: dict) -> None:
     if rec.get("error"):
         lines += [f"**ERROR:** {rec['error']}", ""]
     lines += ["Completion is the disappearance of the input task after its suffix, acknowledged by a nonce-bearing out-of-band probe. Timing includes that extra round trip and any polling scheduler delay. Forked background work is excluded; terminal completion does not prove application-level success.", ""]
-    lines += ["| players | completed/s | completed | failed | p50 | p99 | p99.9 | max |",
-              "|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    lines += ["| players | completed/s | completed | failed | p50 | p99 | p99.9 | max | status |",
+              "|---:|---:|---:|---:|---:|---:|---:|---:|:---|"]
     for r in rec.get("results", []):
+        status = "invalid (broken connection)" if r.get("broken_connections") else "complete"
         lines.append(f"| {r['players']} | {r['completed_per_s']} | {r['completed']} | {r['failed']} | "
-                     f"{r['p50_ms']} ms | {r['p99_ms']} ms | {r['p999_ms']} ms | {r['max_ms']} ms |")
+                     f"{r['p50_ms']} ms | {r['p99_ms']} ms | {r['p999_ms']} ms | {r['max_ms']} ms | {status} |")
     for r in rec.get("results", []):
         lines += ["", f"Per shape at {r['players']} players:", "",
                   "| shape | ok | fail | avg | traceback lines |", "|---|---:|---:|---:|---:|"]
