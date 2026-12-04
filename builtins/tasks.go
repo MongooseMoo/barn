@@ -572,6 +572,7 @@ func builtinYin(ctx *Execution, args []types.Value) types.Result {
 		// same few hot properties, and split at every yin they overlap and keep
 		// losing to each other (1p: 91% of ticks wasted).
 		if ctx.CanSuspend && t.Kind != task.TaskForked && t.TicksLimit-ctx.TicksRemaining >= yinCommitTicks {
+			t.MarkCommitYield()
 			t.SuspendSeconds(0)
 			return types.Suspend(0)
 		}

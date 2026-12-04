@@ -42,6 +42,10 @@ type scheduler struct {
 	lanesInFlight map[any]bool
 	lane          func(*Task) any
 
+	// catalog lists the runtime's unfinished tasks, as Dispatch's caller passes
+	// them. Without it a commit yield is requeued like any other yield.
+	catalog func() []*Task
+
 	// suspend(0) lets work the yielding task started finish its slice before the
 	// task resumes. Each dispatched slice takes the next flight number; a
 	// yielding task records the newest one and waits for every slice at or
@@ -293,16 +297,72 @@ func (s *scheduler) Dispatch(now time.Time, catalog []*Task, claim func(*Task) b
 	for _, item := range starting {
 		go func() {
 			defer s.wg.Done()
-			err := s.run(item.task)
-			s.mu.Lock()
-			s.inFlight--
-			delete(s.lanesInFlight, item.lane)
-			delete(s.flights, item.flight)
-			s.mu.Unlock()
-			done(schedulerResult{Task: item.task, Err: err})
+			for {
+				err := s.run(item.task)
+				unheld := s.commitYieldUnheld(item.task)
+				s.mu.Lock()
+				delete(s.flights, item.flight)
+				if unheld && s.claimCommitYieldLocked(item.task, claim) {
+					// The slot and lane stay taken; the next slice is a new flight.
+					s.flightSeq++
+					item.flight = s.flightSeq
+					s.flights[item.flight] = item.task
+					s.mu.Unlock()
+					done(schedulerResult{Task: item.task, Err: err})
+					continue
+				}
+				s.inFlight--
+				delete(s.lanesInFlight, item.lane)
+				s.mu.Unlock()
+				done(schedulerResult{Task: item.task, Err: err})
+				return
+			}
 		}()
 	}
 	return len(starting)
+}
+
+// commitYieldUnheld reports whether t's slice just ended at a yin() that
+// yielded only to commit (task.State.MarkCommitYield) and no task t forked or
+// resumed holds its next slice back. Such a yield is not a MOO suspension:
+// Toast's yin() returns at once there and the task runs on. Requeued, the task
+// gave up its dispatch slot at every commit and queued behind all other ready
+// work for one; a yin()-heavy command (hundreds of commits) spent seconds of a
+// busy server's time there. Only t's own slices fork or resume tasks, so while
+// t is between slices no new readier relation to it can appear, and this scan
+// runs without the scheduler mutex every readiness scan and slice handoff
+// needs.
+func (s *scheduler) commitYieldUnheld(t *Task) bool {
+	if s.catalog == nil || !t.TakeCommitYield() {
+		return false
+	}
+	now := time.Now()
+	for _, other := range s.catalog() {
+		if other != nil && other.PendingReadier(now) == &t.State {
+			return false
+		}
+	}
+	return true
+}
+
+// claimCommitYieldLocked claims t's next slice for the worker that ran the
+// last one, keeping its slot and lane, when every other rule a requeued task
+// meets still lets it run now: it is queued and due, no slice of its fork
+// family that was running when it yielded is still running, and nothing holds
+// it. The slice still goes through admission.
+func (s *scheduler) claimCommitYieldLocked(t *Task, claim func(*Task) bool) bool {
+	if t.GetState() != task.TaskQueued {
+		return false
+	}
+	now := time.Now()
+	if deadline := t.ReadyDeadline(now); deadline.IsZero() || deadline.After(now) {
+		return false
+	}
+	if s.yieldHeldLocked(t) || t.Held() || !claim(t) {
+		return false
+	}
+	delete(s.yieldBarriers, t)
+	return true
 }
 
 // soloLane is shared by every task that cannot share a batch and names no
@@ -328,6 +388,9 @@ func (s *scheduler) laneOf(t *Task) any {
 func (s *scheduler) heldLocked(lane any) bool {
 	return s.inFlight >= s.workers || (lane != nil && s.lanesInFlight[lane])
 }
+
+// SetCatalog is configured at runtime construction, before dispatch starts.
+func (s *scheduler) SetCatalog(catalog func() []*Task) { s.catalog = catalog }
 
 // SetLane is configured at runtime construction, before dispatch starts. lane
 // narrows the exclusion of a task that cannot share a batch: tasks returning

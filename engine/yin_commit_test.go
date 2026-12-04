@@ -231,3 +231,62 @@ return before;
 		t.Fatalf("write_value = %v (%v), want 11", written, ec)
 	}
 }
+
+// A commit at yin() is not a MOO suspension: Toast's yin() returns at once
+// there and the task runs on. So the worker that ran the slice before the yin
+// runs the slice after it, and ready work queued meanwhile does not run in
+// between: with one worker, a task queued during the command's second slice
+// runs only after the command returns. Requeued at each commit, the command
+// waited behind such work for a worker every time, and a command with
+// hundreds of commits (Mongoose's look in a crowded room) took seconds to
+// finish on a busy server.
+func TestYinCommitKeepsItsWorker(t *testing.T) {
+	store := newYinCommitStore(t)
+	var s *Runtime
+	var other *Task
+	var queueOther builtins.BuiltinFunc = func(ctx *builtins.Execution, args []types.Value) types.Result {
+		s.QueueTask(other)
+		return types.Ok(types.NewInt(0))
+	}
+	s = newYinCommitRuntime(t, store, testBuiltinSlot("queue_other", 0, 0, []int64{}, &queueOther))
+	defer s.Stop()
+
+	owner, otherOwner := types.ObjID(7807), types.ObjID(7808)
+	ticks, seconds := foregroundTaskLimits(nil)
+	command := NewTaskFull(3207, owner, compileTestProgram(t, s.registry, `
+for i in [1..10000]
+endfor
+yin();
+queue_other();
+for i in [1..10000]
+endfor
+yin();
+return #0.write_value;
+`), ticks, seconds)
+	command.Context.IsWizard = true
+	other = NewTaskFull(3208, otherOwner, compileTestProgram(t, s.registry, `#0.write_value = 1;`), ticks, seconds)
+	other.Context.IsWizard = true
+	defer removeTasksForOwner(s, owner)
+	defer removeTasksForOwner(s, otherOwner)
+
+	if err := s.runTask(command); err != nil {
+		t.Fatalf("runTask failed: %v", err)
+	}
+	if state := command.GetState(); state == task.TaskCompleted {
+		t.Fatal("first slice completed; want it to end at the first yin")
+	}
+	for deadline := time.Now().Add(5 * time.Second); command.GetState() != task.TaskCompleted || other.GetState() != task.TaskCompleted; {
+		if time.Now().After(deadline) {
+			t.Fatalf("command %v, other %v; want both completed", command.GetState(), other.GetState())
+		}
+		if s.DispatchReady() == 0 {
+			select {
+			case <-s.ScheduleChanged():
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}
+	if got := command.Result.Val; got.Type() != types.TYPE_INT || got.Int() != 0 {
+		t.Fatalf("command returned %v; want 0: the task queued during its second slice ran before its third", got)
+	}
+}

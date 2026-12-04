@@ -292,6 +292,9 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 	defer gate.drop()
 
 retryAttempt:
+	// A commit yield is the slice's ending; only the attempt that ends it says
+	// whether it was one (builtinYin marks it).
+	t.TakeCommitYield()
 	if err := taskCtx.Err(); err != nil {
 		t.SetState(task.TaskKilled)
 		return err
@@ -485,6 +488,7 @@ retryAttempt:
 		if ownsScope {
 			if wait := scope.Yield(t.PauseCPUExecution); wait > 0 {
 				metrics.ObserveRuntime(metrics.Readmission, id, wait, 0)
+				tl.noteReadmission(wait)
 			}
 		}
 		// Count-only early-abort check for the conflict census; it does nothing

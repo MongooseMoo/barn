@@ -139,9 +139,13 @@ type State struct {
 	admissionPending bool // selected by one dispatcher, not yet executing
 	pendingInput     int  // injected events that have not finished their first slice
 	waitingForInput  bool // only a zero-delay continuation observes this fence
-	cancelRequested  bool // explicit kill, distinct from an uncaught MOO exception
-	killContext      context.Context
-	cancelKill       context.CancelFunc
+	// commitYield marks a slice that ended at a yin() only to commit
+	// (builtins yinCommitTicks): not a MOO suspension, so the task keeps its
+	// dispatch slot for its next slice.
+	commitYield     bool
+	cancelRequested bool // explicit kill, distinct from an uncaught MOO exception
+	killContext     context.Context
+	cancelKill      context.CancelFunc
 	// createdAnonymous lists the anonymous objects this task created since its
 	// last slice boundary took them (engine finalization fast path).
 	createdAnonymous []types.ObjID
@@ -800,6 +804,23 @@ func (t *State) PrepareYieldRequeue(sequence int64, now time.Time) {
 		t.WakeTime = now
 	}
 	t.QueueSeq = sequence
+}
+
+// MarkCommitYield records that the current slice is ending at a yin() that
+// yields only to commit.
+func (t *State) MarkCommitYield() {
+	t.Mu.Lock()
+	t.commitYield = true
+	t.Mu.Unlock()
+}
+
+// TakeCommitYield reports and clears MarkCommitYield.
+func (t *State) TakeCommitYield() bool {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	marked := t.commitYield
+	t.commitYield = false
+	return marked
 }
 
 // ForkFamily identifies a task together with every task forked from it,
