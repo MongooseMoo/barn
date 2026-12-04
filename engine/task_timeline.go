@@ -54,6 +54,17 @@ type TaskTimeline struct {
 	Retries       int
 	Slices        []TimelineSlice
 	DroppedSlices int
+	// Totals over every slice, dropped ones included: time inside slices, in
+	// the VM, waiting for background admission, and the longest wait between
+	// one slice's end and the next one's start. ElapsedNS less SliceWallNS is
+	// the time the task spent between slices.
+	SliceWallNS     int64
+	VMNS            int64
+	AdmissionWaitNS int64
+	MaxGapNS        int64
+	// ReadmissionNS is the part of VMNS the task spent lending its admission
+	// reservation at tick checkpoints and waiting to get it back.
+	ReadmissionNS int64
 }
 
 // TimelineSlice is one slice: AtNS after the timeline's start it began, after
@@ -109,6 +120,8 @@ type taskTimeline struct {
 	// pendingAdmission is the background admission wait before the slice
 	// about to begin.
 	pendingAdmission time.Duration
+	// lastEnd is the latest slice's end, for MaxGapNS.
+	lastEnd time.Time
 }
 
 // noteAdmissionWait records the background admission wait before the next
@@ -119,6 +132,16 @@ func (tl *taskTimeline) noteAdmissionWait(wait time.Duration) {
 	}
 	tl.mu.Lock()
 	tl.pendingAdmission = wait
+	tl.mu.Unlock()
+}
+
+// noteReadmission records a readmission wait inside the current slice.
+func (tl *taskTimeline) noteReadmission(wait time.Duration) {
+	if tl == nil {
+		return
+	}
+	tl.mu.Lock()
+	tl.tl.ReadmissionNS += int64(wait)
 	tl.mu.Unlock()
 }
 
@@ -182,6 +205,10 @@ func (tl *taskTimeline) beginSlice(started time.Time, queue time.Duration) {
 	if tl.tl.Start.IsZero() {
 		tl.tl.Start = started
 	}
+	if !tl.lastEnd.IsZero() {
+		tl.tl.MaxGapNS = max(tl.tl.MaxGapNS, int64(started.Sub(tl.lastEnd)))
+	}
+	tl.tl.AdmissionWaitNS += int64(admissionWait)
 	tl.sliceStart = started
 	sl := TimelineSlice{
 		AtNS:            int64(started.Sub(tl.tl.Start)),
@@ -268,6 +295,7 @@ func (tl *taskTimeline) endAttempt(outcome string, wall time.Duration, ticks int
 	if outcome == "lost" || outcome == "lost-at-boundary" {
 		tl.tl.Retries++
 	}
+	tl.tl.VMNS += int64(wall)
 	a := tl.attemptLocked()
 	if a == nil {
 		return
@@ -293,6 +321,8 @@ func (tl *taskTimeline) endSlice() {
 	defer tl.mu.Unlock()
 	if sl := tl.currentLocked(); sl != nil {
 		sl.WallNS = int64(now.Sub(tl.sliceStart))
+		tl.tl.SliceWallNS += sl.WallNS
+		tl.lastEnd = now
 		for i := range sl.Attempts {
 			if sl.Attempts[i].Outcome == "running" {
 				sl.Attempts[i].Outcome = "error"
@@ -519,8 +549,9 @@ func FormatTaskTimelineSummary(tl TaskTimeline, keep int) string {
 func timelineDur(ns int64) string { return time.Duration(ns).Round(10 * time.Microsecond).String() }
 
 func writeTimelineHeader(b *strings.Builder, tl TaskTimeline) {
-	fmt.Fprintf(b, "task %d #%d:%s (verb on #%d) state=%s elapsed=%s retries=%d slices=%d",
-		tl.TaskID, tl.This, tl.Verb, tl.VerbLoc, tl.State, timelineDur(tl.ElapsedNS), tl.Retries, len(tl.Slices)+tl.DroppedSlices)
+	fmt.Fprintf(b, "task %d #%d:%s (verb on #%d) state=%s elapsed=%s retries=%d slices=%d in_slices=%s vm=%s readmission=%s admission_wait=%s max_gap=%s",
+		tl.TaskID, tl.This, tl.Verb, tl.VerbLoc, tl.State, timelineDur(tl.ElapsedNS), tl.Retries, len(tl.Slices)+tl.DroppedSlices,
+		timelineDur(tl.SliceWallNS), timelineDur(tl.VMNS), timelineDur(tl.ReadmissionNS), timelineDur(tl.AdmissionWaitNS), timelineDur(tl.MaxGapNS))
 }
 
 func writeTimelineSlice(b *strings.Builder, sl TimelineSlice) {
