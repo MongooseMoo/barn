@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/MongooseMoo/barn/metrics"
@@ -325,6 +326,43 @@ func TestWaitForResetContextEnds(t *testing.T) {
 	if got := callInt(t, m, 0, "example.counter"); got != 1 {
 		t.Fatalf("counter after: %d", got)
 	}
+}
+
+func TestPoolWaitCancellationReleasesCaller(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Model an outstanding reset without instantiating a guest or running
+		// guest code. Only cancellation can wake the caller before cleanup.
+		g := &generation{resetting: 1, functions: map[string]*function{"read": {}}}
+		m := &Manager{modules: map[string]*generation{"test": g}, calls: make(chan struct{}, 1)}
+		g.ready.L = &m.mu
+		defer func() {
+			m.mu.Lock()
+			g.resetting = 0
+			g.ready.Broadcast()
+			m.mu.Unlock()
+		}()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		result := make(chan types.Result, 1)
+		go func() { result <- m.Call(ctx, 1, "test.read", nil) }()
+		synctest.Wait()
+		if g.refs != 1 || len(m.calls) != 1 {
+			t.Fatal("caller did not reach the pool wait")
+		}
+		cancel()
+		synctest.Wait()
+		select {
+		case got := <-result:
+			if got.Error != types.E_QUOTA {
+				t.Fatalf("canceled call = %+v, want E_QUOTA", got)
+			}
+		default:
+			t.Fatal("caller still waiting after cancellation")
+		}
+		if g.resetting != 1 || g.refs != 0 || len(m.calls) != 0 || len(m.principals) != 0 {
+			t.Fatal("caller did not release its quota without interfering with the reset")
+		}
+	})
 }
 
 // Concurrent calls never leave more than PoolGuests guests pooled, and every

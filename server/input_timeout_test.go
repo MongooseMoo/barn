@@ -1,7 +1,10 @@
 package server
 
 import (
+	"bytes"
+	"errors"
 	"io"
+	"net"
 	"testing"
 	"time"
 
@@ -45,6 +48,79 @@ func TestUnauthenticatedReadDeadlineUsesToastStrictSecondBoundary(t *testing.T) 
 	if remaining <= cm.connectTimeout || remaining > cm.connectTimeout+time.Second {
 		t.Fatalf("read deadline remaining = %v, want Toast strict-second window (%v, %v]",
 			remaining, cm.connectTimeout, cm.connectTimeout+time.Second)
+	}
+}
+
+type countingReadDeadlineConn struct {
+	net.Conn
+	zeroCalls int
+	clearErr  error
+}
+
+func (c *countingReadDeadlineConn) SetReadDeadline(deadline time.Time) error {
+	if deadline.IsZero() {
+		c.zeroCalls++
+		if c.clearErr != nil {
+			return c.clearErr
+		}
+	}
+	return c.Conn.SetReadDeadline(deadline)
+}
+
+func TestTCPReadDeadlineClearsAfterLoginAndBinaryWake(t *testing.T) {
+	socket := &countingReadDeadlineConn{Conn: &fakeConn{bytes.NewReader(nil)}}
+	transport := NewTCPTransport(socket)
+	conn := NewConnection(1, transport)
+	defer conn.Close()
+
+	if err := transport.SetReadDeadline(time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	transport.clearReadDeadline()
+	transport.clearReadDeadline()
+	if socket.zeroCalls != 1 {
+		t.Fatalf("clears after login deadline = %d, want 1", socket.zeroCalls)
+	}
+
+	conn.WakeInputReader()
+	socket.clearErr = errors.New("temporary clear failure")
+	transport.clearReadDeadline()
+	socket.clearErr = nil
+	transport.clearReadDeadline()
+	transport.clearReadDeadline()
+	if socket.zeroCalls != 3 {
+		t.Fatalf("clears after wake and failed clear = %d, want 3", socket.zeroCalls)
+	}
+}
+
+func TestInputClearsTCPReadDeadlineOnlyOnce(t *testing.T) {
+	for _, outbound := range []bool{false, true} {
+		name := "logged in"
+		if outbound {
+			name = "outbound"
+		}
+		t.Run(name, func(t *testing.T) {
+			store := dbstore.NewStore()
+			runtime := engine.NewRuntime(store)
+			defer runtime.Stop()
+			processor := NewInputProcessor(store, runtime)
+			manager := NewConnectionManager(7777)
+			processor.SetConnectionManager(manager)
+			processor.Start()
+			defer processor.Stop()
+
+			socket := &countingReadDeadlineConn{Conn: &fakeConn{bytes.NewReader([]byte("x\ny\nz\n"))}}
+			conn := manager.NewConnectionFromTransport(NewTCPTransport(socket))
+			conn.noInitialInput = true
+			conn.outbound = outbound
+			if !outbound {
+				conn.SetPlayer(2)
+			}
+			processor.HandleConnection(conn)
+			if socket.zeroCalls != 1 {
+				t.Fatalf("socket deadline clears = %d, want 1", socket.zeroCalls)
+			}
+		})
 	}
 }
 

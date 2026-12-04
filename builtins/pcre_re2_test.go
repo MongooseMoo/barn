@@ -6,6 +6,7 @@ import (
 	"regexp/syntax"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MongooseMoo/barn/types"
 )
@@ -176,11 +177,11 @@ func pcreMatchBothEngines(t *testing.T, ctx *Execution, pattern, subject string,
 	ref := *re
 	ref.re2, ref.prefilter = nil, nil
 	sub := types.NewStr(subject)
-	got := pcreMatch(ctx, re, sub, findAll)
-	want := pcreMatch(ctx, &ref, sub, findAll)
+	got := pcreMatch(ctx, re, sub, findAll, time.Now().Add(pcreMatchTimeout))
+	want := pcreMatch(ctx, &ref, sub, findAll, time.Now().Add(pcreMatchTimeout))
 	if want.Error == types.E_INVARG && got.Error == types.E_NONE && pcreIsASCII(subject) {
-		// regexp2 hit pcreMatchTimeout, its only E_INVARG on an ASCII
-		// subject; Go's linear-time regexp has no timeout to hit.
+		// regexp2 hit a timeout, its only E_INVARG on an ASCII subject.
+		// The faster Go regexp path may finish within the same budget.
 		return
 	}
 	if got.Error != want.Error || got.Val.String() != want.Val.String() {

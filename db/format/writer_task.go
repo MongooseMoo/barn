@@ -71,7 +71,7 @@ func (w *Writer) writeQueuedTask(t task.Snapshot) error {
 	}
 	st := checkpointTaskStartSeconds(t.StartTime)
 
-	if _, err := fmt.Fprintf(w.w, "0 %d %d %d\n", firstLineno, st, t.ID); err != nil {
+	if err := w.writeIntFields('\n', 0, int64(firstLineno), st, t.ID); err != nil {
 		return err
 	}
 
@@ -134,7 +134,10 @@ func (w *Writer) writeInterruptedTasks() error {
 			}
 			status = interrupted.ExecCommandName
 		}
-		if err := w.writeString(fmt.Sprintf("%d %s", interrupted.ID, status)); err != nil {
+		if err := checkCheckpointLine(status); err != nil {
+			return err
+		}
+		if err := w.writeIntLine("", interrupted.ID, " "+status); err != nil {
 			return err
 		}
 		if err := w.writeValue(interrupted.TaskLocal); err != nil {
@@ -176,6 +179,10 @@ func (w *Writer) writeInterruptedTasks() error {
 // definer as an object, so the number is that type's code.
 const activationDefinerType = TypeObj
 
+func (w *Writer) writeActivationFields(this, player, programmer, verbLoc types.ObjID) error {
+	return w.writeIntFields('\n', int64(this), -7, -8, int64(player), -9, int64(programmer), int64(verbLoc), -10, activationDefinerType)
+}
+
 // writeActivationAsPI writes activation in Program Info format
 // Format:
 //
@@ -198,7 +205,7 @@ func (w *Writer) writeActivationAsPI(t task.Snapshot) error {
 	vloc := t.VerbLoc
 	verb := t.VerbName
 	verbname := t.VerbName
-	thisValue := types.NewObj(thisObj)
+	thisValue := types.None
 
 	if len(t.CallStack) > 0 {
 		frame := t.CallStack[0]
@@ -211,10 +218,12 @@ func (w *Writer) writeActivationAsPI(t task.Snapshot) error {
 		if verbname == "" {
 			verbname = verb
 		}
-		if !frame.ThisValue.IsNone() {
-			thisValue = frame.ThisValue
-		}
+		thisValue = frame.ThisValue
 	}
+	thisValue = checkpointActivationReceiver(thisObj, thisValue)
+	verbLocValue := checkpointActivationReference(vloc)
+	thisObj = checkpointLegacyActivationID(thisObj, thisValue)
+	vloc = checkpointLegacyActivationID(vloc, verbLocValue)
 
 	// Compatibility sentinel written by Toast's write_activ_as_pi.
 	if err := w.writeValue(types.NewInt(-111)); err != nil {
@@ -227,7 +236,7 @@ func (w *Writer) writeActivationAsPI(t task.Snapshot) error {
 	}
 
 	// temp_vloc (typed)
-	if err := w.writeValue(types.NewObj(vloc)); err != nil {
+	if err := w.writeValue(verbLocValue); err != nil {
 		return err
 	}
 
@@ -237,8 +246,7 @@ func (w *Writer) writeActivationAsPI(t task.Snapshot) error {
 	}
 
 	// Header: {this} {unused1} {unused2} {player} {unused3} {programmer} {vloc} {unused4} {vloc type}
-	if _, err := fmt.Fprintf(w.w, "%d -7 -8 %d -9 %d %d -10 %d\n",
-		thisObj, player, programmer, vloc, activationDefinerType); err != nil {
+	if err := w.writeActivationFields(thisObj, player, programmer, vloc); err != nil {
 		return err
 	}
 

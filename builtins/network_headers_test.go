@@ -7,6 +7,37 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func parseHTTPMessage(kind string, data []byte) (types.Value, int, bool) {
+	var parser httpMessageParser
+	return parser.parse(kind, data)
+}
+
+func TestHTTPContentLengthValidation(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		previous int
+		value    string
+		length   int
+		ok       bool
+	}{
+		{"zero", -1, "0", 0, true},
+		{"optional whitespace", -1, " 12\t", 12, true},
+		{"equal repeated value", 12, "012", 12, true},
+		{"different repeated value", 12, "13", 0, false},
+		{"negative", -1, "-1", 0, false},
+		{"signed", -1, "+2", 0, false},
+		{"nondigit", -1, "abc", 0, false},
+		{"empty", -1, "", 0, false},
+		{"overflow", -1, "9223372036854775808", 0, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if length, ok := parseHTTPContentLength(test.previous, []byte(test.value)); length != test.length || ok != test.ok {
+				t.Fatalf("length=%d accepted=%v, want %d %v", length, ok, test.length, test.ok)
+			}
+		})
+	}
+}
+
 func TestParseHTTPHeadersReturnPaths(t *testing.T) {
 	for _, test := range []struct {
 		name          string
@@ -24,8 +55,6 @@ func TestParseHTTPHeadersReturnPaths(t *testing.T) {
 		{name: "binary value", data: "X: \x01\t\r\n\r\n", state: "complete", bodyStart: 9, contentLength: -1, headers: [][2]string{{"X", "~01~09"}}},
 		{name: "zero length", data: "Content-Length: 0\r\n\r\n", state: "complete", bodyStart: 21, contentLength: 0, headers: [][2]string{{"Content-Length", "0"}}},
 		{name: "length and chunked", data: "content-length: 4\r\nTransfer-Encoding: CHUNKED\r\n\r\n", state: "complete", bodyStart: 49, contentLength: 4, chunked: true, headers: [][2]string{{"content-length", "4"}, {"Transfer-Encoding", "CHUNKED"}}},
-		{name: "invalid length ignored", data: "Content-Length: nope\r\n\r\n", state: "complete", bodyStart: 24, contentLength: -1, headers: [][2]string{{"Content-Length", "nope"}}},
-		{name: "negative length ignored", data: "Content-Length: -1\r\n\r\n", state: "complete", bodyStart: 22, contentLength: -1, headers: [][2]string{{"Content-Length", "-1"}}},
 		{name: "incomplete empty", state: "incomplete"},
 		{name: "incomplete CRLF", data: "X: a\r", state: "incomplete"},
 		{name: "incomplete blank line", data: "X: a\r\n\r", state: "incomplete"},
@@ -37,7 +66,8 @@ func TestParseHTTPHeadersReturnPaths(t *testing.T) {
 		{name: "invalid after valid header", data: "X: a\r\nBad Name: b\r\n\r\n", state: "invalid", bodyStart: 19},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			result := parseHTTPHeaders([]byte(test.data), test.start)
+			parser := httpHeaderParser{pos: test.start, result: httpHeaderParseResult{contentLength: -1}}
+			result := parser.parse([]byte(test.data))
 			wantState := map[string]httpHeaderParseState{
 				"complete": httpHeadersComplete, "incomplete": httpHeadersIncomplete, "invalid": httpHeadersInvalid,
 			}[test.state]

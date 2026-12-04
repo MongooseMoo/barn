@@ -50,6 +50,72 @@ func TestWaifContainmentSeesPrivateWrites(t *testing.T) {
 	}
 }
 
+func TestWaifPropertyWalksUseTheCompleteStagedImage(t *testing.T) {
+	for _, mode := range []string{"delete", "rename"} {
+		t.Run(mode, func(t *testing.T) {
+			s := dbstore.NewStore()
+			direct := s.DirectTxn()
+			class, ec := direct.CreateObject(nil, 0)
+			if ec != types.E_NONE {
+				t.Fatal(ec)
+			}
+			for _, name := range []string{":edge", ":keep"} {
+				if ec := direct.DefineProperty(class, name, dbstore.NewProperty(types.NewInt(0), 0, dbstore.PropRead|dbstore.PropWrite, false, true)); ec != types.E_NONE {
+					t.Fatal(ec)
+				}
+			}
+			container, child := types.NewWaif(class, 0), types.NewWaif(class, 0)
+			s.RegisterWaif(class, container)
+			s.RegisterWaif(class, child)
+			if ec := direct.SetWaifProperty(container, "edge", child); ec != types.E_NONE {
+				t.Fatal(ec)
+			}
+			if ec := direct.SetWaifProperty(container, "keep", types.NewInt(7)); ec != types.E_NONE {
+				t.Fatal(ec)
+			}
+			tx := s.BeginSnapshot(0)
+			defer tx.Release()
+			if found, ec := containsWaif(tx, container, child); ec != types.E_NONE || !found {
+				t.Fatalf("initial containment = %v, %v; want true", found, ec)
+			}
+
+			switch mode {
+			case "delete":
+				ec = tx.DeleteDefinedProperty(class, ":edge")
+			case "rename":
+				ec = tx.RenameProperty(class, ":edge", ":moved")
+			}
+			if ec != types.E_NONE {
+				t.Fatal(ec)
+			}
+			wantChild := mode == "rename"
+			props, ec := tx.WaifProperties(container)
+			if ec != types.E_NONE {
+				t.Fatal(ec)
+			}
+			if _, exists := props["edge"]; exists {
+				t.Error("enumerated map resurrected the old key")
+			}
+			if moved, exists := props["moved"]; exists != wantChild || (wantChild && !moved.Equal(child)) {
+				t.Errorf("renamed value = %v, present %v; want child present = %v", moved, exists, wantChild)
+			}
+			if keep, ok := props["keep"]; !ok || !keep.Equal(types.NewInt(7)) {
+				t.Errorf("unchanged value = %v, present %v", keep, ok)
+			}
+
+			props["edge"] = child
+			delete(props, "moved")
+			delete(props, "keep")
+			if found, ec := containsWaif(tx, container, child); ec != types.E_NONE || found != wantChild {
+				t.Errorf("staged containment = %v, %v; want %v", found, ec, wantChild)
+			}
+			if image, ec := tx.WaifProperties(container); ec != types.E_NONE || !image["keep"].Equal(types.NewInt(7)) {
+				t.Errorf("mutating returned map changed the transaction image: %v, %v", image, ec)
+			}
+		})
+	}
+}
+
 func TestWaifRootCaptureIncludesCachedAndStagedImages(t *testing.T) {
 	s := dbstore.NewStore()
 	tx := s.BeginSnapshot(0)

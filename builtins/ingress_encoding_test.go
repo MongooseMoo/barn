@@ -37,9 +37,9 @@ func TestCurlEncodesRawBytesAndEnforcesEncodedQuota(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-
-	newInlineCtx := func(limit int) *Execution {
+	newInlineCtx := func(t *testing.T, limit int) *Execution {
 		ctx, _ := threadedCtx()
+		allowCurlTestEndpoint(t, ctx, server)
 		ctx.ThreadMode = false
 		ctx.BeforeIrreversibleEffect = nil
 		if limit > 0 {
@@ -49,7 +49,7 @@ func TestCurlEncodesRawBytesAndEnforcesEncodedQuota(t *testing.T) {
 	}
 
 	t.Run("encodes body and repeated response headers", func(t *testing.T) {
-		ctx := newInlineCtx(0)
+		ctx := newInlineCtx(t, 0)
 		res := admitTestBuiltin("curl", ctx, []types.Value{types.NewStr(server.URL + "/raw"), types.NewInt(1)})
 		if res.Flow != types.FlowNormal || res.Val.Type() != types.TYPE_MAP {
 			t.Fatalf("curl(/raw) = %+v, want response map", res)
@@ -79,11 +79,11 @@ func TestCurlEncodesRawBytesAndEnforcesEncodedQuota(t *testing.T) {
 
 	t.Run("enforces quota on encoded body expansion", func(t *testing.T) {
 		// "a\r\n" is 3 raw bytes but expands to "a~0D~0A" (7 bytes).
-		over := admitTestBuiltin("curl", newInlineCtx(6), []types.Value{types.NewStr(server.URL + "/expand-body")})
+		over := admitTestBuiltin("curl", newInlineCtx(t, 6), []types.Value{types.NewStr(server.URL + "/expand-body")})
 		if !over.IsError() || over.Error != types.E_QUOTA {
 			t.Fatalf("curl body over encoded quota = %+v, want E_QUOTA", over)
 		}
-		at := admitTestBuiltin("curl", newInlineCtx(7), []types.Value{types.NewStr(server.URL + "/expand-body")})
+		at := admitTestBuiltin("curl", newInlineCtx(t, 7), []types.Value{types.NewStr(server.URL + "/expand-body")})
 		if at.Flow != types.FlowNormal {
 			t.Fatalf("curl body at encoded quota = %+v, want normal", at)
 		}
@@ -98,17 +98,17 @@ func TestCurlEncodesRawBytesAndEnforcesEncodedQuota(t *testing.T) {
 
 	t.Run("enforces quota on encoded header expansion", func(t *testing.T) {
 		args := []types.Value{types.NewStr(server.URL + "/expand-header"), types.NewInt(1)}
-		unlimited := admitTestBuiltin("curl", newInlineCtx(0), args)
+		unlimited := admitTestBuiltin("curl", newInlineCtx(t, 0), args)
 		want, ok := unlimited.Val.MapGet(types.NewStr("headers"))
 		if !ok || !strings.Contains(want.Str(), "Content-Type: ~7E~7E~7E~7E~0D~0A") {
 			t.Fatalf("curl escaped headers = %q", want.Str())
 		}
 		limit := len(want.Str())
-		over := admitTestBuiltin("curl", newInlineCtx(limit-1), args)
+		over := admitTestBuiltin("curl", newInlineCtx(t, limit-1), args)
 		if !over.IsError() || over.Error != types.E_QUOTA {
 			t.Fatalf("curl header over encoded quota = %+v, want E_QUOTA", over)
 		}
-		at := admitTestBuiltin("curl", newInlineCtx(limit), args)
+		at := admitTestBuiltin("curl", newInlineCtx(t, limit), args)
 		if at.Flow != types.FlowNormal {
 			t.Fatalf("curl header at encoded quota = %+v, want normal", at)
 		}
@@ -200,12 +200,16 @@ func TestIngressBuiltinsRoundTripThroughCheckpoint(t *testing.T) {
 	defer server.Close()
 
 	ctx, _ := threadedCtx()
+	allowCurlTestEndpoint(t, ctx, server)
 	ctx.ThreadMode = false
 	ctx.BeforeIrreversibleEffect = nil
 
 	curlRes := admitTestBuiltin("curl", ctx, []types.Value{types.NewStr(server.URL), types.NewInt(1)})
 	if !curlRes.IsNormal() {
 		t.Fatalf("curl failed: %+v", curlRes)
+	}
+	if body, ok := curlRes.Val.MapGet(types.NewStr("body")); !ok || body.Str() != "hello~0D~0Aworld~0Atrailing~0D~7Etilde~00~FF" {
+		t.Fatalf("curl body = %v", body)
 	}
 
 	t.Setenv("BARN_CHECKPOINT_ENV", "env\r\nline\r~ok")

@@ -3,9 +3,14 @@ package builtins
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	neturl "net/url"
+	"sync"
 	"time"
 
 	"github.com/MongooseMoo/barn/config"
@@ -37,6 +42,8 @@ func builtinCurl(ctx *Execution, args []types.Value) types.Result {
 		parent = context.Background()
 	}
 	caller := ctx.Task
+	policy, programmer := ctx.RuntimeOptions.OutboundAllowlist, ctx.Programmer
+	session := ctx.Session
 	request := func() types.Result {
 		requestCtx := parent
 		if caller != nil {
@@ -50,7 +57,13 @@ func builtinCurl(ctx *Execution, args []types.Value) types.Result {
 			}
 			requestCtx = ctx
 		}
-		return curlRequest(requestCtx, rawURL, includeHeaders, timeout, stringLimit)
+		transport := session.runtime.curl.transportFor(policy)
+		if transport == nil {
+			return curlErrorMap("builtin session is closed")
+		}
+		requestCtx = context.WithValue(requestCtx, curlAuditKey{}, &curlAudit{programmer: programmer})
+		client := &http.Client{Timeout: timeout, Transport: transport}
+		return curlRequest(requestCtx, rawURL, includeHeaders, stringLimit, client)
 	}
 	// curl() is a threaded builtin (see threaded.go). Threaded, the request is
 	// issued after this slice commits and releases the commit gate; inline, it
@@ -75,7 +88,81 @@ func curlTimeout(seconds int64) time.Duration {
 	return time.Duration(min(seconds, maxCurlTimeoutSeconds)) * time.Second
 }
 
-func curlRequest(ctx context.Context, rawURL string, includeHeaders bool, timeout time.Duration, stringLimit int) types.Result {
+type curlAuditKey struct{}
+
+type curlAudit struct {
+	programmer types.ObjID
+	warn       sync.Once
+}
+
+type curlTransportCache struct {
+	mu        sync.Mutex
+	policy    *config.OutboundPolicy
+	transport *http.Transport
+	closed    bool
+}
+
+func (cache *curlTransportCache) transportFor(policy *config.OutboundPolicy) *http.Transport {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.closed {
+		return nil
+	}
+	if cache.transport != nil && cache.policy == policy {
+		return cache.transport
+	}
+	if cache.transport != nil {
+		cache.transport.CloseIdleConnections()
+	}
+	cache.policy = policy
+	cache.transport = newCurlTransport(curlDialer(policy))
+	return cache.transport
+}
+
+func (cache *curlTransportCache) close() {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	cache.closed = true
+	if cache.transport != nil {
+		cache.transport.CloseIdleConnections()
+		cache.transport = nil
+	}
+}
+
+func curlDialer(policy *config.OutboundPolicy) net.Dialer {
+	dialer := policy.Dialer(func(ctx context.Context, addr netip.AddrPort) {
+		if audit, ok := ctx.Value(curlAuditKey{}).(*curlAudit); ok {
+			audit.warn.Do(func() {
+				slog.Warn("outbound destination refused", "builtin", "curl",
+					"destination", addr.String(), "programmer", int64(audit.programmer))
+			})
+		}
+	})
+	dialer.Timeout = 30 * time.Second
+	dialer.KeepAlive = 30 * time.Second
+	return dialer
+}
+
+func newCurlTransport(dialer net.Dialer) *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = dialer.DialContext
+	transport.Proxy = func(req *http.Request) (*neturl.URL, error) {
+		return checkedCurlProxy(http.ProxyFromEnvironment(req))
+	}
+	return transport
+}
+
+func checkedCurlProxy(proxy *neturl.URL, err error) (*neturl.URL, error) {
+	if err != nil {
+		return nil, err
+	}
+	if proxy != nil {
+		return nil, errors.New("curl cannot verify outbound destinations through the configured HTTP proxy")
+	}
+	return nil, nil
+}
+
+func curlRequest(ctx context.Context, rawURL string, includeHeaders bool, stringLimit int, client *http.Client) types.Result {
 	parsed, err := neturl.Parse(rawURL)
 	if err != nil {
 		return curlErrorMap(err.Error())
@@ -87,7 +174,6 @@ func curlRequest(ctx context.Context, rawURL string, includeHeaders bool, timeou
 	if err != nil {
 		return curlErrorMap(err.Error())
 	}
-	client := &http.Client{Timeout: timeout}
 	resp, err := client.Do(req)
 	if err != nil {
 		return curlErrorMap(err.Error())

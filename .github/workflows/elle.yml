@@ -105,10 +105,10 @@ jobs:
         include:
           - shard: healthy
             prechecks: true
-            cases: 'checkpoint-drop-append lifecycle-healthy lifecycle-finished-task-index held fault-hot-map-carry-after-prune seeds'
+            cases: 'checkpoint-drop-append lifecycle-healthy lifecycle-finished-task-index held fault-hot-map-carry-after-prune seeds checkpoint-owned-capture'
           - shard: faults-1
             prechecks: false
-            cases: 'fault-property-reads fault-scalar-reads fault-verb-reads fault-relationship-reads fault-waif-reads fault-map-key-reads fault-map-key-rebase fault-map-key-capture fault-commit-exclusion fault-valid-reads'
+            cases: 'fault-property-reads fault-scalar-reads fault-verb-reads fault-relationship-reads fault-waif-reads fault-map-key-reads fault-map-key-rebase fault-map-key-capture fault-commit-exclusion fault-valid-reads fault-checkpoint-live-reads'
           - shard: faults-2
             prechecks: false
             cases: 'fault-ring-reads fault-map-key-metadata fault-map-key-presence fault-map-key-whole-read fault-hot-map-carry fault-hot-memo-guard fault-property-scans fault-property-shapes fault-verb-scans fault-verb-memo fault-players-read'
@@ -126,6 +126,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          # The self-hosted runners share one home directory; concurrent jobs
+          # rewriting ~/.m2/toolchains.xml fail setup-java's XML read.
+          settings-path: ${{ runner.temp }}
       - name: Load pinned checker
         id: checker
         uses: ./.github/actions/elle-cli
@@ -144,6 +147,7 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_check_elle.py' -v
           go test -tags elle ./engine -run '^TestElleRecorder' -count=1
           go test -tags elle ./db/store -run '^TestVerbDispatchAfterPublicationClockSwap$' -count=1 -v
+          go test -tags elle ./server -run '^TestCheckpointMaterializationAllowsRuntimeCommit$' -count=1 -v
       - name: Check histories
         env:
           ELLE_JAR: ${{ steps.checker.outputs.jar }}

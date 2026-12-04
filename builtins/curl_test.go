@@ -6,12 +6,23 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/MongooseMoo/barn/config"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
+
+func allowCurlTestEndpoint(t *testing.T, ctx *Execution, server *httptest.Server) {
+	t.Helper()
+	options, err := config.Parse(strings.NewReader("OUTBOUND_ALLOWLIST = "+server.Listener.Addr().String()), "curl test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx.RuntimeOptions = options
+}
 
 func TestCurlTimeoutCapsLargeValues(t *testing.T) {
 	for _, seconds := range []int64{300, 301, math.MaxInt64} {
@@ -32,6 +43,7 @@ func TestCurlUsesEffectiveStringQuota(t *testing.T) {
 
 	t.Run("cached, inline", func(t *testing.T) {
 		ctx, _ := threadedCtx()
+		allowCurlTestEndpoint(t, ctx, server)
 		ctx.ThreadMode = false
 		ctx.BeforeIrreversibleEffect = nil
 		ctx.Session.applyServerOptionsSnapshot(&task.PendingServerOptions{MaxStringConcat: 3})
@@ -50,6 +62,7 @@ func TestCurlUsesEffectiveStringQuota(t *testing.T) {
 
 	t.Run("staged, threaded", func(t *testing.T) {
 		ctx, caller := threadedCtx()
+		allowCurlTestEndpoint(t, ctx, server)
 		ctx.Session.applyServerOptionsSnapshot(&task.PendingServerOptions{MaxStringConcat: 100})
 		deferServerOptions(ctx, &task.PendingServerOptions{MaxStringConcat: 3})
 		result := admitTestBuiltin("curl", ctx, []types.Value{types.NewStr(server.URL + "/abcd")})
@@ -88,6 +101,7 @@ func TestThreadedCurlCancelsInFlightRequest(t *testing.T) {
 			defer close(release)
 
 			ctx, caller := threadedCtx()
+			allowCurlTestEndpoint(t, ctx, server)
 			runtimeCtx, stopRuntime := context.WithCancel(context.Background())
 			defer stopRuntime()
 			host := ctx.Session.Host()

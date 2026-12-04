@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"sync/atomic"
 	"syscall"
 )
 
@@ -19,7 +20,9 @@ import (
 // pointers (buf_base is 0, buf_end is len(buf)).
 type stdioStream struct {
 	file *os.File
-	buf  []byte // _IO_buf_base..._IO_buf_end; nil until allocated
+	// Set for nonregular handles, whose OS reads may need interruption.
+	closeState *atomic.Uint32
+	buf        []byte // _IO_buf_base..._IO_buf_end; nil until allocated
 
 	rbase, rptr, rend int // _IO_read_base, _IO_read_ptr, _IO_read_end
 	wbase, wptr, wend int // _IO_write_base, _IO_write_ptr, _IO_write_end
@@ -91,6 +94,13 @@ func (s *stdioStream) doallocbuf() {
 
 // sysread is _IO_SYSREAD: read(2), returning -1 on an error.
 func (s *stdioStream) sysread(p []byte) int {
+	if s.closeState != nil {
+		if !s.closeState.CompareAndSwap(fileReadIdle, fileReadActive) {
+			s.errno = os.ErrClosed
+			return -1
+		}
+		defer s.closeState.CompareAndSwap(fileReadActive, fileReadIdle)
+	}
 	n, err := s.file.Read(p)
 	if n > 0 {
 		return n

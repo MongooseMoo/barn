@@ -134,6 +134,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          # The self-hosted runners share one home directory; concurrent jobs
+          # rewriting ~/.m2/toolchains.xml fail setup-java's XML read.
+          settings-path: ${{ runner.temp }}
       - name: Load pinned checker
         id: checker
         uses: ./.github/actions/elle-cli
@@ -255,6 +258,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          # The self-hosted runners share one home directory; concurrent jobs
+          # rewriting ~/.m2/toolchains.xml fail setup-java's XML read.
+          settings-path: ${{ runner.temp }}
       - name: Load pinned checker
         id: checker
         uses: ./.github/actions/elle-cli

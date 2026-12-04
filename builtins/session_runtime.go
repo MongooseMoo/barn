@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/MongooseMoo/barn/coverage"
 	"github.com/MongooseMoo/barn/internal/wasmbuiltins"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
@@ -13,6 +14,8 @@ import (
 // sessionRuntime owns the mutable resources created by builtin calls. Keeping
 // it private prevents callers from bypassing Session's lifecycle.
 type sessionRuntime struct {
+	coverage coverage.Registry
+
 	files struct {
 		mu      sync.Mutex
 		nextID  int64
@@ -49,6 +52,7 @@ type sessionRuntime struct {
 	}
 	background backgroundHandleTable
 	pcre       pcreStatsCache
+	curl       curlTransportCache
 	// Keep cold extension state separate from native caches and their locks.
 	wasm *wasmSessionState
 }
@@ -81,6 +85,7 @@ func (s *Session) Close() error {
 		return nil
 	}
 	r := s
+	r.runtime.curl.close()
 	var closeErrors []error
 	r.runtime.wasm.mu.Lock()
 	r.runtime.wasm.closed = true

@@ -1,0 +1,158 @@
+package engine
+
+import (
+	"testing"
+	"time"
+
+	dbstore "github.com/MongooseMoo/barn/db/store"
+	"github.com/MongooseMoo/barn/task"
+	"github.com/MongooseMoo/barn/types"
+	"github.com/MongooseMoo/barn/vm"
+)
+
+func TestGCParkWaitObservesNewExecutionLease(t *testing.T) {
+	rt := NewRuntime(dbstore.NewStore())
+	t.Cleanup(rt.Stop)
+	release := rt.requestGCHandshake()
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	if !rt.awaitGCParked(0) {
+		t.Fatal("empty lease set was not ready")
+	}
+	running := NewTask(17, 0, 1000, 1)
+	if !rt.acquireTaskExecution(running) {
+		t.Fatal("could not acquire a new lease")
+	}
+	defer rt.releaseTaskExecution(running.ID)
+	if rt.awaitGCParked(0) {
+		t.Fatal("an earlier ready observation ignored the newly acquired lease")
+	}
+
+	continued := make(chan struct{})
+	machine := &vm.VM{Task: &running.State}
+	go func() {
+		rt.parkForGC(running.ID, machine)
+		close(continued)
+	}()
+	if !rt.awaitGCParked(time.Second) {
+		t.Fatal("new lease did not report its parked VM")
+	}
+	select {
+	case <-continued:
+		t.Fatal("VM resumed before the handshake released it")
+	default:
+	}
+	release()
+	release = nil
+	select {
+	case <-continued:
+	case <-time.After(time.Second):
+		t.Fatal("VM did not resume after releasing the handshake")
+	}
+}
+
+func TestEvalWakesAtTimedSuspension(t *testing.T) {
+	rt := NewRuntime(dbstore.NewStore())
+	t.Cleanup(rt.Stop)
+	out := rt.Eval(types.ObjNothing, []string{"suspend(0.02); return 5;"})
+	if out.Panic != nil || out.Result.IsError() || !out.Result.Val.Equal(types.NewInt(5)) {
+		t.Fatalf("timed eval = %+v, want 5", out)
+	}
+}
+
+func TestEvalWakesOnExternalTaskKill(t *testing.T) {
+	rt := NewRuntime(dbstore.NewStore())
+	t.Cleanup(rt.Stop)
+	finished := make(chan EvalOutcome, 1)
+	go func() {
+		finished <- rt.Eval(types.ObjNothing, []string{"suspend(30); return 5;"})
+	}()
+
+	deadline := time.Now().Add(time.Second)
+	var suspended *Task
+	for suspended == nil && time.Now().Before(deadline) {
+		for _, running := range rt.taskManager.Unfinished() {
+			if running.GetState() == task.TaskSuspended {
+				suspended = running
+				break
+			}
+		}
+		if suspended == nil {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	if suspended == nil {
+		t.Fatal("eval did not suspend")
+	}
+	suspended.Kill()
+	select {
+	case out := <-finished:
+		if out.Panic != nil || out.Result.Error != types.E_INVARG {
+			t.Fatalf("killed eval = %+v, want E_INVARG", out)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("eval waited for its original wake time after kill")
+	}
+}
+
+func TestFinalizationBarrierHonorsNoWaitAndDeadline(t *testing.T) {
+	rt := NewRuntime(dbstore.NewStore())
+	t.Cleanup(rt.Stop)
+	barrier := &rt.lifecycle.SweepMu
+	barrier.Lock()
+	defer barrier.Unlock()
+	for _, patience := range []time.Duration{0, time.Millisecond} {
+		if barrier.TryLockFor(patience) {
+			t.Fatalf("acquired an already-held barrier with patience %s", patience)
+		}
+	}
+}
+
+func BenchmarkRuntimeWakeWaits(b *testing.B) {
+	b.Run("gc_lease_release", func(b *testing.B) {
+		rt := NewRuntime(dbstore.NewStore())
+		b.Cleanup(rt.Stop)
+		running := NewTask(17, 0, 1000, 1)
+		b.ReportAllocs()
+		for b.Loop() {
+			if !rt.acquireTaskExecution(running) {
+				b.Fatal("could not acquire a lease")
+			}
+			release := rt.requestGCHandshake()
+			time.AfterFunc(250*time.Microsecond, func() { rt.releaseTaskExecution(running.ID) })
+			parked := rt.awaitGCParked(time.Second)
+			release()
+			if !parked {
+				b.Fatal("GC wait missed the released lease")
+			}
+		}
+	})
+	b.Run("barrier_release", func(b *testing.B) {
+		rt := NewRuntime(dbstore.NewStore())
+		b.Cleanup(rt.Stop)
+		b.ReportAllocs()
+		for b.Loop() {
+			rt.lifecycle.SweepMu.Lock()
+			time.AfterFunc(250*time.Microsecond, rt.lifecycle.SweepMu.Unlock)
+			if !rt.lifecycle.SweepMu.TryLockFor(time.Second) {
+				b.Fatal("could not acquire the barrier after release")
+			}
+			rt.lifecycle.SweepMu.Unlock()
+		}
+	})
+	b.Run("timed_eval", func(b *testing.B) {
+		rt := NewRuntime(dbstore.NewStore())
+		b.Cleanup(rt.Stop)
+		source := []string{"suspend(0.02); return 5;"}
+		b.ReportAllocs()
+		for b.Loop() {
+			out := rt.Eval(types.ObjNothing, source)
+			if out.Panic != nil || out.Result.IsError() || !out.Result.Val.Equal(types.NewInt(5)) {
+				b.Fatalf("timed eval = %+v, want 5", out)
+			}
+		}
+	})
+}

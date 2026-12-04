@@ -11,14 +11,15 @@ func (vm *VM) executeMakeList() error {
 		vm.Push(types.NewEmptyList())
 		return nil
 	}
+	if count == 1 {
+		// Toast's singleton opcode has no quota check.
+		vm.Push(types.NewSingletonList(vm.Pop()))
+		return nil
+	}
 	elements := vm.PopN(int(count))
 	result := types.NewList(elements)
-	// A one-element list is Toast's OP_MAKE_SINGLETON_LIST, which no limit
-	// checks; the first element of a list literal or a spliced argument list.
-	if count > 1 {
-		if errCode := vm.Builtins.CheckListLimitForTask(vm.Context, result); errCode != types.E_NONE {
-			return vm.quotaError("list too large")
-		}
+	if errCode := vm.Builtins.CheckListLimitForTask(vm.Context, result); errCode != types.E_NONE {
+		return vm.quotaError("list too large")
 	}
 	vm.Push(result)
 	return nil
@@ -32,7 +33,7 @@ func (vm *VM) executeMakeMap() error {
 		val := vm.Pop()
 		key := vm.Pop()
 		if !types.IsValidMapKey(key) {
-			return newMooError(types.E_TYPE, "invalid map key type")
+			return mapLiteralKeyTypeError(key)
 		}
 		pairs[i] = [2]types.Value{key, val}
 	}
@@ -43,6 +44,11 @@ func (vm *VM) executeMakeMap() error {
 	}
 	vm.Push(result)
 	return nil
+}
+
+func mapLiteralKeyTypeError(key types.Value) MooError {
+	return typeMismatchError(key.Type(), types.TYPE_STR, types.TYPE_INT, types.TYPE_OBJ,
+		types.TYPE_ERR, types.TYPE_FLOAT, types.TYPE_ANON, types.TYPE_WAIF, types.TYPE_BOOL)
 }
 
 func (vm *VM) executeCheckMapLimit() error {
@@ -75,7 +81,8 @@ func (vm *VM) executeListAppend() error {
 	listVal := vm.Pop()
 
 	if listVal.Type() != types.TYPE_LIST {
-		return newMooError(types.E_TYPE, "LIST_APPEND requires a list")
+		// Toast OP_LIST_ADD_TAIL: PUSH_TYPE_MISMATCH(1, list.type, TYPE_LIST).
+		return typeMismatchError(listVal.Type(), types.TYPE_LIST)
 	}
 
 	// Append (COW). list.Append maintains the cached byte-size incrementally so
@@ -95,12 +102,14 @@ func (vm *VM) executeListExtend() error {
 	srcVal := vm.Pop()
 	listVal := vm.Pop()
 
-	if listVal.Type() != types.TYPE_LIST {
-		return newMooError(types.E_TYPE, "LIST_EXTEND requires a list base")
-	}
-
+	// Toast OP_LIST_APPEND reports the tail's type before the base's:
+	// PUSH_TYPE_MISMATCH(1, tail.type != TYPE_LIST ? tail.type : list.type,
+	// TYPE_LIST) (execute.cc).
 	if srcVal.Type() != types.TYPE_LIST {
-		return newMooError(types.E_TYPE, "splice requires a list operand")
+		return typeMismatchError(srcVal.Type(), types.TYPE_LIST)
+	}
+	if listVal.Type() != types.TYPE_LIST {
+		return typeMismatchError(listVal.Type(), types.TYPE_LIST)
 	}
 
 	// Concat (COW). list.Concat maintains the cached byte-size incrementally so
@@ -117,9 +126,11 @@ func (vm *VM) executeListExtend() error {
 func (vm *VM) executeSplice() error {
 	val := vm.Pop()
 
-	// Standalone @expr: operand must be a list, otherwise E_TYPE.
+	// Standalone @expr: operand must be a list, otherwise E_TYPE. Toast
+	// OP_CHECK_LIST_FOR_SPLICE: PUSH_TYPE_MISMATCH(1, type, TYPE_LIST), so the
+	// value is {{132}, got type code}.
 	if val.Type() != types.TYPE_LIST {
-		return newMooError(types.E_TYPE, "splice (@) requires a list operand")
+		return typeMismatchError(val.Type(), types.TYPE_LIST)
 	}
 
 	vm.Push(val)

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"sort"
 	"strings"
@@ -50,13 +51,26 @@ type Compiler struct {
 
 // New constructs a compiler for one builtin registry layout.
 func New(builtinIDs map[string]int) *Compiler {
+	return NewWithReservedBuiltinIDs(builtinIDs, nil)
+}
+
+// NewWithReservedBuiltinIDs preserves named ABI slots in layout fingerprints
+// without making unavailable builtins resolvable in source.
+func NewWithReservedBuiltinIDs(builtinIDs, reservedIDs map[string]int) *Compiler {
 	snapshot := make(map[string]int, len(builtinIDs))
 	for name, id := range builtinIDs {
 		snapshot[canonicalIdentifier(name)] = id
 	}
-	ids := make([]int, 0, len(snapshot))
-	names := make([]string, 0, len(snapshot))
-	for name, id := range snapshot {
+	layoutIDs := snapshot
+	if len(reservedIDs) > 0 {
+		layoutIDs = maps.Clone(snapshot)
+		for name, id := range reservedIDs {
+			layoutIDs[canonicalIdentifier(name)] = id
+		}
+	}
+	ids := make([]int, 0, len(layoutIDs))
+	names := make([]string, 0, len(layoutIDs))
+	for name, id := range layoutIDs {
 		ids = append(ids, id)
 		names = append(names, name)
 	}
@@ -69,7 +83,7 @@ func New(builtinIDs map[string]int) *Compiler {
 	entries := make([]layoutEntry, 0, len(names))
 	var size int
 	for _, name := range names {
-		id := snapshot[name]
+		id := layoutIDs[name]
 		line := fmt.Sprintf("%s:%d\n", name, id)
 		entries = append(entries, layoutEntry{id: id, line: line})
 		size += len(line)
@@ -105,6 +119,25 @@ func (c *Compiler) Accepts(program *bytecode.Program) bool {
 	return program != nil && (program.BuiltinLayout == [32]byte{} || program.BuiltinLayout == c.layout || c.olderLayouts[program.BuiltinLayout])
 }
 
+// RanAs reports whether a task saved with fingerprint ran program, compiled
+// here from the same source. Appending builtins changes the layout, and so
+// every program's fingerprint, without changing any ID a program uses (see
+// Accepts); a fingerprint taken under an older layout of this registry is
+// accepted when the program is otherwise the same.
+func (c *Compiler) RanAs(program *bytecode.Program, fingerprint [32]byte) bool {
+	if program.Fingerprint() == fingerprint {
+		return true
+	}
+	older := *program
+	for layout := range c.olderLayouts {
+		older.BuiltinLayout = layout
+		if older.Fingerprint() == fingerprint {
+			return true
+		}
+	}
+	return false
+}
+
 // CompileMOO parses, lowers, source-attaches, and caches one MOO verb body.
 // It hashes the full source to find the cache entry; callers on the verb-call
 // hot path should hold a precomputed key and use CompileMOOWithKey instead.
@@ -130,7 +163,7 @@ func (c *Compiler) CompileMOOWithKey(sourceLines []string, key sourcekey.Key) (*
 		if len(diagnostics) != 0 {
 			return nil, diagnostics
 		}
-		return c.compileParsedMOO(sourceLines, source, program)
+		return c.compileParsedMOO(sourceLines, source, program, loweringOptions{})
 	})
 }
 
@@ -143,7 +176,7 @@ func (c *Compiler) ParseValidatedMOO(sourceLines []string) (string, *ir.Program,
 		return "", nil, diagnostics
 	}
 	_, diagnostics = c.compileWithKey(sourcekey.Of(sourceLines), func() (*bytecode.Program, []Diagnostic) {
-		return c.compileParsedMOO(sourceLines, source, program)
+		return c.compileParsedMOO(sourceLines, source, program, loweringOptions{})
 	})
 	if len(diagnostics) != 0 {
 		return "", nil, diagnostics
@@ -166,7 +199,7 @@ func (c *Compiler) compileWithKey(key sourcekey.Key, compile func() (*bytecode.P
 }
 
 func (c *Compiler) parseMOO(source string) (*ir.Program, []Diagnostic) {
-	program, parseErrors := parser.NewParser(source).ParseProgramWithDiagnostics(func(name string, pos ir.Position) error {
+	program, parseErrors := parser.NewParser(source).ParseValidatedProgramWithDiagnostics(func(name string, pos ir.Position) error {
 		if _, ok := c.builtinIDs[canonicalIdentifier(name)]; !ok {
 			return &UnknownBuiltinError{Name: name, Position: pos}
 		}
@@ -175,16 +208,21 @@ func (c *Compiler) parseMOO(source string) (*ir.Program, []Diagnostic) {
 	if len(parseErrors) != 0 {
 		diagnostics := make([]Diagnostic, len(parseErrors))
 		for i, err := range parseErrors {
-			diagnostics[i] = syntaxDiagnostic(err)
+			var validation *ir.ValidationError
+			if errors.As(err.Detail, &validation) {
+				diagnostics[i] = compileDiagnostic(validation)
+			} else {
+				diagnostics[i] = syntaxDiagnostic(err)
+			}
 		}
 		return nil, diagnostics
 	}
 	return program, nil
 }
 
-func (c *Compiler) compileParsedMOO(sourceLines []string, source string, program *ir.Program) (*bytecode.Program, []Diagnostic) {
+func (c *Compiler) compileParsedMOO(sourceLines []string, source string, program *ir.Program, opts loweringOptions) (*bytecode.Program, []Diagnostic) {
 	elseIfArms := parser.ElseIfArms(source, program)
-	lower, compiled, err := lowerProgram(c.builtinIDs, numberStatements(program, elseIfArms), program, false)
+	lower, compiled, err := lowerProgram(c.builtinIDs, numberStatements(program, elseIfArms), program, opts)
 	if err == nil {
 		compiled.ForkSources, err = forkSources(elseIfArms, lower.forks)
 	}

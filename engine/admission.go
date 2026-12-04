@@ -57,8 +57,9 @@ func sharedCommitWaitObserver(scope *admission.Scope, id metrics.Identity, waits
 }
 
 // WithCheckpointBarrier captures tasks and store state at one cooperative
-// boundary. The callback must not execute MOO hooks. Mutable WAIF graphs must
-// be frozen during capture before file encoding can proceed outside the barrier.
+// boundary. The callback must not execute MOO hooks. It must own unversioned
+// objects and register the checkpoint's historical view before releasing the
+// barrier.
 func (s *Runtime) WithCheckpointBarrier(write func() error) error {
 	resume, err := s.admission.Pause(s.ctx)
 	if err != nil {

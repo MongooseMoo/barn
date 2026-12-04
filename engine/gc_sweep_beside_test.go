@@ -65,7 +65,7 @@ func newBesideFixture(t *testing.T) *besideFixture {
 		}
 		f.rt.Stop()
 	})
-	f.run(`c = create(-1);
+	f.run(`c = create(#-1);
 add_verb(c, {#0, "xd", "new"}, {"this", "none", "this"});
 set_verb_code(c, "new", {"return new_waif();"});
 add_verb(c, {#0, "xd", ":recycle"}, {"this", "none", "this"});
