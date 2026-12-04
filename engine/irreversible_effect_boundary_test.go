@@ -76,6 +76,92 @@ func assertCommitGateReleased(t *testing.T, store *dbstore.Store) {
 	}
 }
 
+func TestTaskCanceledAtIrreversibleBoundaryDoesNotRetry(t *testing.T) {
+	store := newBoundaryTestStore(t)
+	var cancelAtBoundary builtins.BuiltinFunc = func(ctx *builtins.Execution, _ []types.Value) types.Result {
+		before := ctx.BeforeIrreversibleEffect
+		ctx.BeforeIrreversibleEffect = func(builtin string) bool {
+			ctx.Task.Kill()
+			return before(builtin)
+		}
+		return types.Ok(types.NewInt(0))
+	}
+	rt := newTestRuntimeWithBuiltins(t, store, testBuiltinSlot("cancel_at_boundary", 0, 0, nil, &cancelAtBoundary))
+	ticks, seconds := foregroundTaskLimits(nil)
+	queued := NewTaskFull(3105, 0, compileTestProgram(t, rt.registry, `
+#0.write_value = 42;
+cancel_at_boundary();
+add_verb(#0, {#0, "rxd", "canceled_probe"}, {"this", "none", "this"});
+`), ticks, seconds)
+	held, err := store.AcquireExclusive(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Release()
+	if err := rt.runTask(queued); err != nil || queued.GetState() != task.TaskKilled {
+		t.Fatalf("task state = %v, error = %v, want killed without a Go error", queued.GetState(), err)
+	}
+	if retries := store.CommitRetries(); retries != 0 {
+		t.Fatalf("canceled boundary counted %d retries", retries)
+	}
+	assertCanceledBoundaryUnpublished(t, store)
+}
+
+func TestStandaloneHookCanceledAtIrreversibleBoundary(t *testing.T) {
+	store := newBoundaryTestStore(t)
+	var rt *Runtime
+	var createdForks []int64
+	var cancelAtBoundary builtins.BuiltinFunc = func(ctx *builtins.Execution, _ []types.Value) types.Result {
+		createdForks = slices.Clone(ctx.Task.CreatedForks)
+		before := ctx.BeforeIrreversibleEffect
+		ctx.BeforeIrreversibleEffect = func(builtin string) bool {
+			rt.cancel() // Runtime.Stop begins by canceling this context.
+			return before(builtin)
+		}
+		return types.Ok(types.NewInt(0))
+	}
+	rt = newTestRuntimeWithBuiltins(t, store, testBuiltinSlot("cancel_at_boundary", 0, 0, nil, &cancelAtBoundary))
+	admissionVerb(t, store, "canceling_hook", `
+#0.write_value = 42;
+fork (60)
+  return 0;
+endfork
+cancel_at_boundary();
+add_verb(#0, {#0, "rxd", "canceled_probe"}, {"this", "none", "this"});
+`)
+	held, err := store.AcquireExclusive(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Release()
+	done := make(chan types.Result, 1)
+	go func() { done <- rt.CallVerbWithArgstr(0, "canceling_hook", nil, 0, "") }()
+	select {
+	case result := <-done:
+		if result.Error != types.E_INTRPT {
+			t.Fatalf("hook result = %+v, want E_INTRPT", result)
+		}
+	case <-time.After(3 * time.Second):
+		held.Release()
+		<-done
+		t.Fatal("canceled hook still waited on another owner's gate")
+	}
+	if len(createdForks) != 1 || rt.GetTask(createdForks[0]) != nil {
+		t.Fatalf("canceled hook did not discard its staged fork: %v", createdForks)
+	}
+	assertCanceledBoundaryUnpublished(t, store)
+}
+
+func assertCanceledBoundaryUnpublished(t *testing.T, store *dbstore.Store) {
+	t.Helper()
+	if got, code := store.DirectTxn().PropertyValue(0, "write_value"); code != types.E_NONE || got.Int() != 0 {
+		t.Fatalf("canceled boundary published write_value = %v (%v)", got, code)
+	}
+	if _, err := store.DirectTxn().FindVerbOnObject(0, "canceled_probe"); err == nil {
+		t.Fatal("canceled boundary performed its irreversible effect")
+	}
+}
+
 func TestStandaloneHookHoldsCommitGateAfterCoarseBuiltin(t *testing.T) {
 	for _, entry := range []string{"CallVerb", "CallVerbWithArgstr"} {
 		t.Run(entry, func(t *testing.T) {

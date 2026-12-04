@@ -526,23 +526,26 @@ retryAttempt:
 	}
 
 	if ctx.ConflictRetryRequested {
-		// The attempt stopped itself at its first irreversible effect because its
-		// reads were already stale (BeforeIrreversibleEffect above). Nothing
-		// external has happened and nothing was committed, so re-run it from the
-		// top. The gate the hook took is released first: the retry gambles
-		// optimistically again and re-checks at its own boundary, so the gate is
-		// only ever held from a passed boundary to that attempt's commit. Holding
-		// it across the re-execution would deadlock any ordinary commit the task
-		// body issues before reaching the boundary. The bounded escalation above
-		// remains the backstop against a writer that keeps winning.
+		// The attempt stopped before its first irreversible effect. Discard it
+		// on cancellation and retry it on validation loss. Release the gate
+		// before any retry, which may commit before it reaches its own boundary.
 		ctx.ConflictRetryRequested = false
-		metrics.ObserveRuntime(metrics.RetryWaste, id, vmElapsed, attemptTicks)
-		tl.endAttempt("lost-at-boundary", vmElapsed, attemptTicks, ctx.StoreTxn, waits)
-		rerunTicks += attemptTicks
-		lostAttemptTicks = attemptTicks
+		cancelErr := taskCtx.Err()
+		if cancelErr != nil {
+			tl.endAttempt("canceled-at-boundary", vmElapsed, attemptTicks, ctx.StoreTxn, waits)
+		} else {
+			metrics.ObserveRuntime(metrics.RetryWaste, id, vmElapsed, attemptTicks)
+			tl.endAttempt("lost-at-boundary", vmElapsed, attemptTicks, ctx.StoreTxn, waits)
+		}
 		gate.release(ctx.StoreTxn)
 		s.discardCreatedForks(t)
 		builtins.DiscardPendingEffects(s.session.NewExecution(ctx, &t.State))
+		if cancelErr != nil {
+			t.SetState(task.TaskKilled)
+			return cancelErr
+		}
+		rerunTicks += attemptTicks
+		lostAttemptTicks = attemptTicks
 		s.store.NoteCommitRetry()
 		attempt++
 		goto retryAttempt
