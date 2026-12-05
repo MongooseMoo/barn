@@ -312,7 +312,7 @@ func builtinAddProperty(ctx *Execution, args []types.Value) types.Result {
 // Removes property from object
 func builtinDeleteProperty(ctx *Execution, args []types.Value) types.Result {
 	objVal := args[0]
-	if !isObjectRef(objVal) {
+	if objVal.Type() != types.TYPE_OBJ {
 		return types.Err(types.E_TYPE)
 	}
 
