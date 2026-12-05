@@ -41,17 +41,15 @@ func (l *Lexer) readString() Token {
 			return l.readNULToken()
 		}
 		if l.ch == '\n' || l.ch == 0 {
-			tok.Type = TOKEN_ILLEGAL
-			tok.Value = "Missing quote"
-			if l.lexicalError == nil {
-				l.lexicalError = &ParseError{Position: tok.Position, Msg: tok.Value}
-			}
-			return tok
+			l.quoteErrors = append(l.quoteErrors, &ParseError{Position: tok.Position, Msg: "Missing quote"})
+			break
 		}
 		decoded = append(decoded, l.ch)
 		l.readChar()
 	}
-	l.readChar() // skip closing "
+	if l.ch == '"' {
+		l.readChar()
+	}
 
 	tok.Value = l.input[start:l.position] // Store the full quoted string
 	tok.Literal = string(decoded)
