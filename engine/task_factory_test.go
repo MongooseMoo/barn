@@ -199,33 +199,99 @@ func TestCreateForkedTaskUsesCurrentProgrammer(t *testing.T) {
 	}
 }
 
+// newSiblingForks creates n forks of one verb on one object that have not
+// run, each forked by its own parent task, and returns them with the parents.
+// fromCommand makes each parent a player's command.
+func newSiblingForks(t *testing.T, s *Runtime, n int, fromCommand bool) (forks, parents []*Task) {
+	t.Helper()
+	program := compileTestProgram(t, s.registry, "x = 1; y = 2; return x + y;")
+	for i := 0; i < n; i++ {
+		parent := NewTaskFull(int64(6102+i), 3, program, 1000, 1)
+		parent.FromCommand = fromCommand
+		forkID := s.CreateForkedTask(&parent.State, &types.ForkInfo{
+			Body:      &bytecode.ForkBody{Parent: program, Offset: 0, Length: len(program.Code)},
+			ThisObj:   7,
+			ThisValue: types.NewObj(7),
+			Player:    3,
+			Caller:    3,
+			Verb:      "_enqueue",
+			VerbLoc:   7,
+		})
+		t.Cleanup(func() { s.taskManager.RemoveTask(forkID) })
+		forks = append(forks, s.taskManager.GetTask(forkID))
+		parents = append(parents, parent)
+	}
+	return forks, parents
+}
+
 // The scheduler asks for a task's lane on every scan. Extracting the fork body
 // to answer cost 4.8% of all CPU on the Mongoose workload.
 func TestForkFirstRunLaneDoesNotExtractTheForkBody(t *testing.T) {
-	store := dbstore.NewStore()
-	s := NewRuntime(store)
+	s := NewRuntime(dbstore.NewStore())
 	defer s.Stop()
+	background, _ := newSiblingForks(t, s, 1, false)
+	commanded, parents := newSiblingForks(t, s, 1, true)
 
-	program := compileTestProgram(t, s.registry, "x = 1; y = 2; return x + y;")
-	parent := NewTaskFull(6102, 3, program, 1000, 1)
-	forkID := s.CreateForkedTask(&parent.State, &types.ForkInfo{
-		Body:      &bytecode.ForkBody{Parent: program, Offset: 0, Length: len(program.Code)},
-		ThisObj:   7,
-		ThisValue: types.NewObj(7),
-		Player:    3,
-		Caller:    3,
-		Verb:      "tick",
-		VerbLoc:   7,
-	})
-	defer s.taskManager.RemoveTask(forkID)
-	forked := s.taskManager.GetTask(forkID)
-
-	if got, want := forkFirstRunLane(forked), any(forkLane{this: 7, verb: "tick"}); got != want {
-		t.Fatalf("lane = %v, want %v", got, want)
+	if got, want := forkFirstRunLane(background[0]), any(forkLane{this: 7, verb: "_enqueue"}); got != want {
+		t.Fatalf("background fork lane = %v, want %v", got, want)
 	}
 	// Boxing the key is the one allocation; extracting a program is many.
-	if allocs := testing.AllocsPerRun(100, func() { forkFirstRunLane(forked) }); allocs > 1 {
+	if allocs := testing.AllocsPerRun(100, func() { forkFirstRunLane(background[0]) }); allocs > 1 {
 		t.Fatalf("forkFirstRunLane allocates %.0f times per call, want at most 1", allocs)
+	}
+	if got := forkFirstRunLane(commanded[0]); got != any(commanded[0]) {
+		t.Fatalf("command's fork lane = %v, want the fork's own task", got)
+	}
+	if allocs := testing.AllocsPerRun(100, func() { forkFirstRunLane(commanded[0]) }); allocs != 0 {
+		t.Fatalf("forkFirstRunLane allocates %.0f times per call for a command's fork, want none", allocs)
+	}
+	parents[0].SetState(task.TaskCompleted)
+	if got, want := forkFirstRunLane(commanded[0]), any(forkLane{this: 7, verb: "_enqueue"}); got != want {
+		t.Fatalf("finished command's fork lane = %v, want %v", got, want)
+	}
+}
+
+// dispatchFirstRuns enqueues forks that have not run and reports how many of
+// them one dispatch starts at once.
+func dispatchFirstRuns(t *testing.T, forks []*Task) int {
+	t.Helper()
+	release := make(chan struct{})
+	sched := newScheduler(len(forks), taskIsConflictRetryable, func(*Task) error {
+		<-release
+		return nil
+	})
+	t.Cleanup(sched.Stop)
+	sched.SetLane(forkFirstRunLane)
+	for _, f := range forks {
+		if taskIsConflictRetryable(f) {
+			t.Fatalf("fork %d counts as batch-retryable; this test needs first runs", f.ID)
+		}
+		sched.Enqueue(f)
+	}
+	settled := make(chan struct{}, len(forks))
+	n := sched.Dispatch(time.Now(), nil, func(*Task) bool { return true }, func(schedulerResult) { settled <- struct{}{} })
+	close(release)
+	for i := 0; i < n; i++ {
+		<-settled
+	}
+	return n
+}
+
+// A command waits for its fork's first slice, so with one lane per verb every
+// say waited behind the other players' $events:_enqueue deliveries, and at 16
+// players one delivery that kept losing commits held them all past the
+// harness's 10 s deadline. Forks of players' commands start side by side;
+// background forks of one verb still start one at a time.
+func TestCommandForkFirstRunsDispatchTogether(t *testing.T) {
+	s := NewRuntime(dbstore.NewStore())
+	defer s.Stop()
+	commanded, _ := newSiblingForks(t, s, 3, true)
+	if n := dispatchFirstRuns(t, commanded); n != len(commanded) {
+		t.Fatalf("dispatched %d sibling forks of commands at once, want %d", n, len(commanded))
+	}
+	background, _ := newSiblingForks(t, s, 3, false)
+	if n := dispatchFirstRuns(t, background); n != 1 {
+		t.Fatalf("dispatched %d sibling background forks at once, want 1", n)
 	}
 }
 
