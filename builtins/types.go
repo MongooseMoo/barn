@@ -3,7 +3,6 @@ package builtins
 import (
 	"fmt"
 	"math"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -292,16 +291,11 @@ func builtinEqual(ctx *Execution, args []types.Value) types.Result {
 // strictEqual performs case-sensitive deep equality comparison
 // This is used by equal() builtin, not by == operator
 func strictEqual(a, b types.Value) bool {
-	if equal, handled := types.BoolIntEqual(a, b); handled {
-		return equal
-	}
-
 	// For maps, do case-sensitive comparison of keys and values
 	if a.Type() == types.TYPE_MAP && b.Type() == types.TYPE_MAP {
 		return types.MapEntriesEqual(a, b, func(key, val, otherKey, otherVal types.Value, found bool) (equal, ordered bool) {
-			equal = found && strictEqual(key, otherKey) && strictEqual(val, otherVal)
-			return equal, !equal && boolIntMapKey(key)
-		}, sortedPairsStrictEqual)
+			return found && strictEqual(key, otherKey) && strictEqual(val, otherVal), false
+		}, orderedPairsStrictEqual)
 	}
 
 	// For lists, recursively check with strictEqual
@@ -326,17 +320,7 @@ func strictEqual(a, b types.Value) bool {
 	return a.Equal(b)
 }
 
-// boolIntMapKey reports whether k is a map key BoolIntEqual can match to a
-// key of another type: a bool, or the int 0 or 1.
-func boolIntMapKey(k types.Value) bool {
-	return k.Type() == types.TYPE_BOOL || k.Type() == types.TYPE_INT && (k.Int() == 0 || k.Int() == 1)
-}
-
-// sortedPairsStrictEqual compares two maps of equal length pair by pair in
-// comparePairKeys order.
-func sortedPairsStrictEqual(aPairs, bPairs [][2]types.Value) bool {
-	sortPairs(aPairs)
-	sortPairs(bPairs)
+func orderedPairsStrictEqual(aPairs, bPairs [][2]types.Value) bool {
 	for i, ap := range aPairs {
 		bp := bPairs[i]
 		if !strictEqual(ap[0], bp[0]) || !strictEqual(ap[1], bp[1]) {
@@ -344,62 +328,6 @@ func sortedPairsStrictEqual(aPairs, bPairs [][2]types.Value) bool {
 		}
 	}
 	return true
-}
-
-// sortPairs sorts key-value pairs by key for consistent comparison
-func sortPairs(pairs [][2]types.Value) {
-	sort.Slice(pairs, func(i, j int) bool {
-		return comparePairKeys(pairs[i][0], pairs[j][0]) < 0
-	})
-}
-
-// comparePairKeys compares two keys for sorting
-// Order: INT (0) < OBJ (1) < FLOAT (2) < ERR (3) < STR (4)
-// This matches MOO/ToastStunt map key ordering
-func comparePairKeys(a, b types.Value) int {
-	typeOrder := func(v types.Value) int {
-		switch v.Type() {
-		case types.TYPE_INT:
-			return 0
-		case types.TYPE_OBJ:
-			return 1
-		case types.TYPE_FLOAT:
-			return 2
-		case types.TYPE_ERR:
-			return 3
-		case types.TYPE_STR:
-			return 4
-		default:
-			return 5
-		}
-	}
-
-	aOrder := typeOrder(a)
-	bOrder := typeOrder(b)
-	if aOrder != bOrder {
-		return aOrder - bOrder
-	}
-
-	// Same type, compare values
-	switch a.Type() {
-	case types.TYPE_INT:
-		if a.Int() < b.Int() {
-			return -1
-		} else if a.Int() > b.Int() {
-			return 1
-		}
-		return 0
-	case types.TYPE_STR:
-		return strings.Compare(a.Str(), b.Str())
-	case types.TYPE_ERR:
-		if a.Code() < b.Code() {
-			return -1
-		} else if a.Code() > b.Code() {
-			return 1
-		}
-		return 0
-	}
-	return 0
 }
 
 // ============================================================================
