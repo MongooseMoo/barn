@@ -479,7 +479,12 @@ func builtinDistance(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 	b := args[1]
-	dimensions := min(a.Len(), b.Len())
+	// The first endpoint determines the dimensions; extra coordinates in
+	// the second are ignored, but every required coordinate must be present.
+	dimensions := a.Len()
+	if b.Len() < dimensions {
+		return types.Err(types.E_TYPE)
+	}
 	var scale, sumSquares float64
 	for i := 1; i <= dimensions; i++ {
 		var av float64
