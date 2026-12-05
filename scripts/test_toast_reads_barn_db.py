@@ -75,6 +75,15 @@ class WalkTest(unittest.TestCase):
             self.assertIn(f"$server_options.{name} = 0;", first)
         self.assertTrue(first.endswith("return load_server_options();"))
 
+    def test_walk_clears_protect_flags_before_adding_properties(self):
+        # Mongoose's #0:bf_add_property announces an event that queues a
+        # delivery keyed by task ids into a property the walk reads.
+        first = walk_inputs(0)[0]
+        clear = first.index("$server_options.(p) = 0;")
+        reload = first.index("load_server_options();", clear)
+        self.assertLess(reload, first.index("add_property("))
+        self.assertIn('index(p, "protect_") == 1', first)
+
     def test_inputs_name_each_object_and_kind(self):
         lines = walk_inputs(1)
         self.assertEqual(lines[1], 'return {"M0", max_object()};')

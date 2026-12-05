@@ -269,7 +269,6 @@ func (s *Server) LoadDatabase() error {
 	// load_server_protect_function_flags(). The MOO may refresh these later by
 	// calling load_server_options().
 	s.runtime.Session().LoadServerOptionsFromStore(s.store)
-	s.runtime.Session().LoadProtectedBuiltinsFromStore(s.store)
 
 	s.runtime.LoadQueuedTasks(database.QueuedTasks)
 	if err := s.runtime.LoadSuspendedTasks(database.SuspendedTasks); err != nil {
