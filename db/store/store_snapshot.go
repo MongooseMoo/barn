@@ -343,10 +343,20 @@ func (p *anonSerializationPlan) rewriteValue(v types.Value) (types.Value, bool) 
 		if p.sealed {
 			panic("checkpoint rewriter received a WAIF absent from its captured roots")
 		}
-		rewritten := types.NewWaifWithIdentity(v.Class(), v.Owner(), identity)
+		classID := v.Class()
+		var image *types.WaifImage
+		if p.domain != nil {
+			image = p.image(v)
+			if image != nil && image.InvalidClass() {
+				classID = types.ObjNothing
+			}
+		} else {
+			classID = v.LatestWaifClass()
+		}
+		rewritten := types.NewWaifWithIdentity(classID, v.Owner(), identity)
 		p.waifRewrite[identity] = rewritten
 		if p.domain != nil {
-			if image := p.image(v); image != nil {
+			if image != nil {
 				for name, property := range image.Properties() {
 					next, _ := p.rewriteValue(property)
 					rewritten.SetProperty(name, next)

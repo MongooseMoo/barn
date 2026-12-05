@@ -11,9 +11,91 @@ import (
 )
 
 type waifTxnImage struct {
-	value  types.Value
-	base   *types.WaifImage
-	staged map[string]types.Value
+	value        types.Value
+	base         *types.WaifImage
+	staged       map[string]types.Value
+	checkedClass *Object
+	invalidClass bool
+}
+
+func (image *waifTxnImage) class() types.ObjID {
+	if image.invalidClass || image.base.InvalidClass() {
+		return types.ObjNothing
+	}
+	return image.value.Class()
+}
+
+// WaifClass reports the class in the caller's WAIF image.
+func (tx *StoreTxn) WaifClass(value types.Value) (types.ObjID, types.ErrorCode) {
+	image, ec := tx.waifImage(value)
+	if ec != types.E_NONE {
+		return types.ObjNothing, ec
+	}
+	return image.class(), types.E_NONE
+}
+
+// SyncWaifProperties lazily discards overrides whose class slots have gone.
+// Observing a dead class also invalidates this WAIF image permanently.
+func (tx *StoreTxn) SyncWaifProperties(value types.Value) (types.ObjID, types.ErrorCode) {
+	if tx == nil || tx.store == nil {
+		return types.ObjNothing, types.E_INVARG
+	}
+	var image *waifTxnImage
+	var ec types.ErrorCode
+	if tx.direct {
+		tx.store.mu.Lock()
+		defer tx.store.mu.Unlock()
+		image, ec = tx.waifImageLocked(value)
+	} else {
+		image, ec = tx.waifImage(value)
+	}
+	if ec != types.E_NONE {
+		return types.ObjNothing, ec
+	}
+	classID := image.class()
+	if classID == types.ObjNothing {
+		return classID, types.E_NONE
+	}
+	var class *Object
+	if tx.direct {
+		class = tx.store.liveObjectLocked(classID)
+	} else {
+		class = tx.object(classID)
+	}
+	exists := validLiveObject(class)
+	tx.markExistenceRead(classID, class, exists)
+	if !exists {
+		image.invalidClass = true
+		image.staged = make(map[string]types.Value)
+		classID = types.ObjNothing
+	} else if class != image.checkedClass || tx.owned[classID] != 0 {
+		tx.markPropertyShapeScan(classID, class)
+		image.checkedClass = class
+		hasSlot := func(name string) bool {
+			_, ok := class.properties.lookup(":" + name)
+			return ok
+		}
+		if image.staged == nil {
+			image.base.VisitPropertyNames(func(name string) {
+				if !hasSlot(name) {
+					if image.staged == nil {
+						image.staged = image.base.Properties()
+					}
+					delete(image.staged, name)
+				}
+			})
+		} else {
+			for name := range image.staged {
+				if !hasSlot(name) {
+					delete(image.staged, name)
+				}
+			}
+		}
+	}
+	if tx.direct && image.staged != nil {
+		tx.store.publishWaifLocked(image, tx.store.bumpClockLocked())
+	}
+	return classID, types.E_NONE
 }
 
 // cachedWaifImage is the image a non-direct tx already holds for value, or
@@ -29,8 +111,14 @@ func (tx *StoreTxn) cachedWaifImage(value types.Value) *waifTxnImage {
 // waifImage is waifImageLocked for a caller holding no store lock: a cached
 // image needs none, and a first read takes store.mu.RLock.
 func (tx *StoreTxn) waifImage(value types.Value) (*waifTxnImage, types.ErrorCode) {
+	if tx == nil || tx.store == nil {
+		return nil, types.E_INVARG
+	}
 	if image := tx.cachedWaifImage(value); image != nil {
 		return image, types.E_NONE
+	}
+	if tx.locked {
+		return tx.waifImageLocked(value)
 	}
 	shard := ptrShard(tx)
 	tx.store.mu.RLockShard(shard)
@@ -178,11 +266,10 @@ func moveWaifProperties(properties map[string]types.Value, moves []waifMove) {
 	}
 }
 
-// moveWaifValues stages a rename (or, with to "", a delete) of objID's
+// moveWaifValues stages a rename of objID's
 // property from on every live WAIF of objID and its descendant classes, so
 // the value follows the name (Toast renames the WAIF propdefs in place,
-// rename_waif_prop_recursively, db_properties.cc:233-249; a delete drops the
-// value, remove_prop2 and update_waif_propdefs, waif.cc:412-575).
+// rename_waif_prop_recursively, db_properties.cc:233-249).
 func (tx *StoreTxn) moveWaifValues(objID types.ObjID, from, to string) {
 	move, ok := newWaifMove(from, to)
 	if !ok {
@@ -219,12 +306,12 @@ func (tx *StoreTxn) moveWaifValues(objID types.ObjID, from, to string) {
 	}
 }
 
-// moveUnstagedWaifValuesLocked publishes this txn's renames and deletes of
+// moveUnstagedWaifValuesLocked publishes this txn's renames of
 // WAIF class properties, at ts, on the WAIFs it did not read: one another
 // task published after this txn walked the class. The definitions are already
 // published, so the live subtrees are this commit's.
 func (tx *StoreTxn) moveUnstagedWaifValuesLocked(ts uint64) {
-	if tx.staged == nil || (len(tx.staged.propertyRenames) == 0 && len(tx.staged.propertyDefinitionDeletes) == 0) {
+	if tx.staged == nil || len(tx.staged.propertyRenames) == 0 {
 		return
 	}
 	s := tx.store
@@ -250,9 +337,6 @@ func (tx *StoreTxn) moveUnstagedWaifValuesLocked(ts uint64) {
 	}
 	for key, rename := range tx.staged.propertyRenames {
 		add(key.objID, rename.from, rename.to)
-	}
-	for key, name := range tx.staged.propertyDefinitionDeletes {
-		add(key.objID, name, "")
 	}
 	if len(moves) == 0 {
 		return
@@ -344,7 +428,7 @@ func (q *waifHistoryQueue) Pop() any {
 func (s *Store) publishWaifLocked(image *waifTxnImage, ts uint64) {
 	s.waifs.mu.Lock()
 	defer s.waifs.mu.Unlock()
-	image.value.PublishWaifImage(s.waifs.domain, ts, image.staged)
+	image.value.PublishWaifImage(s.waifs.domain, ts, image.staged, image.invalidClass || image.base.InvalidClass())
 	image.base, _ = image.value.WaifImageAt(s.waifs.domain, ts)
 	image.staged = nil
 	// Advertise history before sampling the reader floor. A last reader that

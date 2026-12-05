@@ -16,13 +16,13 @@ func TestWaifImageScalarWritesPreserveReferenceGraphMemo(t *testing.T) {
 	properties := before.Properties()
 	properties["n"] = NewInt(1)
 	epoch := WaifGraphEpoch()
-	w.PublishWaifImage(domain, 1, properties)
+	w.PublishWaifImage(domain, 1, properties, false)
 	w.PruneWaifImages(domain, 1)
 	if WaifGraphEpoch() != epoch {
 		t.Fatal("scalar publication invalidated unchanged WAIF reference graph")
 	}
 	properties["child"] = NewWaif(0, 0)
-	w.PublishWaifImage(domain, 2, properties)
+	w.PublishWaifImage(domain, 2, properties, false)
 	if WaifGraphEpoch() == epoch {
 		t.Fatal("reference publication did not invalidate graph")
 	}

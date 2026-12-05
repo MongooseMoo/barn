@@ -1,0 +1,109 @@
+name: waif_class_lifetime
+description: WAIF overrides synchronize with the current class when properties are accessed.
+requires:
+  builtins: [create, recreate, recycle, renumber, chparent, add_property, delete_property, add_verb, set_verb_code, new_waif, valid]
+
+tests:
+  - name: waif_override_after_{change}_{access}
+    table:
+      columns: [change, access, remove_step, restore_step, read_mid, expected]
+      rows:
+        - [reparent, read, 'chparent(c, $nothing);', 'chparent(c, p2);', 1, 2]
+        - [reparent, unread, 'chparent(c, $nothing);', 'chparent(c, p2);', 0, 99]
+        - [define, read, 'chparent(c, $nothing);', 'add_property(c, ":x", 2, {player, "rc"});', 1, 2]
+        - [define, unread, 'chparent(c, $nothing);', 'add_property(c, ":x", 2, {player, "rc"});', 0, 99]
+        - [recycle_parent, read, 'recycle(p1);', 'add_property(c, ":x", 2, {player, "rc"});', 1, 2]
+        - [recycle_parent, unread, 'recycle(p1);', 'add_property(c, ":x", 2, {player, "rc"});', 0, 99]
+        - [delete_definition, read, 'delete_property(p1, ":x");', 'add_property(p1, ":x", 2, {player, "rc"});', 1, 2]
+        - [delete_definition, unread, 'delete_property(p1, ":x");', 'add_property(p1, ":x", 2, {player, "rc"});', 0, 99]
+    steps:
+      - run: |
+          p1 = create($nothing);
+          p2 = create($nothing);
+          add_property(p1, ":x", 1, {player, "rc"});
+          add_property(p2, ":x", 2, {player, "rc"});
+          c = create(p1);
+          add_verb(c, {player, "rxd", "make"}, {"this", "none", "this"});
+          set_verb_code(c, 1, {"return new_waif();"});
+          w = c:make();
+          w.x = 99;
+          {remove_step}
+          missing = 1;
+          if ({read_mid})
+            missing = (`w.x ! ANY') == E_PROPNF;
+          endif
+          {restore_step}
+          result = {missing, w.x == {expected}};
+          recycle(c);
+          if (valid(p1)) recycle(p1); endif
+          recycle(p2);
+          return result;
+        as: wizard
+        expect:
+          value: [1, 1]
+  - name: invalidated_waif_class_after_{change}
+    table:
+      columns: [change, change_step]
+      rows:
+        - [recycle, 'recycle(c);']
+        - [renumber, 'moved = renumber(c);']
+    steps:
+      - run: |
+          hole = create($nothing);
+          c = create($nothing);
+          add_property(c, ":x", 1, {player, "rc"});
+          add_verb(c, {player, "rxd", "make"}, {"this", "none", "this"});
+          set_verb_code(c, 1, {"return new_waif();"});
+          w = c:make();
+          w.x = 42;
+          recycle(hole);
+          moved = $nothing;
+          {change_step}
+          class_invalid = w.class == $nothing;
+          read_invalid = (`w.x ! ANY') == E_INVIND;
+          write_invalid = 0;
+          try
+            w.x = 43;
+          except e (ANY)
+            write_invalid = e[1] == E_INVIND;
+          endtry
+          if (valid(moved)) recycle(moved); endif
+          return {class_invalid, read_invalid, write_invalid};
+        as: wizard
+        expect:
+          value: [1, 1, 1]
+  - name: prior_access_controls_class_reincarnation_{access}
+    table:
+      columns: [access, read_mid, expected]
+      rows:
+        - [read, 1, 1]
+        - [unread, 0, 0]
+    steps:
+      - run: |
+          c = create($nothing);
+          guard = create($nothing);
+          add_property(c, ":x", 1, {player, "rc"});
+          add_verb(c, {player, "rxd", "make"}, {"this", "none", "this"});
+          set_verb_code(c, 1, {"return new_waif();"});
+          w = c:make();
+          w.x = 42;
+          recycle(c);
+          if ({read_mid})
+            invalid_before = (w.class == $nothing);
+          else
+            invalid_before = 1;
+          endif
+          recreate(c, $nothing);
+          add_property(c, ":x", 2, {player, "rc"});
+          observed = {w.class, `w.x ! ANY'};
+          if ({expected})
+            matches = observed == {$nothing, E_INVIND};
+          else
+            matches = observed == {c, 42};
+          endif
+          recycle(c);
+          recycle(guard);
+          return {invalid_before, matches};
+        as: wizard
+        expect:
+          value: [1, 1]

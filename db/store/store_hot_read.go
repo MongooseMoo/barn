@@ -379,7 +379,9 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 	if len(tx.waifs) > 0 {
 		next.waifs = make(map[types.WaifIdentity]*waifTxnImage, len(tx.waifs))
 		for id, image := range tx.waifs {
-			next.waifs[id] = &waifTxnImage{value: image.value, base: image.base, staged: maps.Clone(image.staged)}
+			next.waifs[id] = &waifTxnImage{
+				value: image.value, base: image.base, staged: maps.Clone(image.staged), invalidClass: image.invalidClass,
+			}
 		}
 	}
 	// Keyed dependencies and writes are carried per key; validateReads checks the
