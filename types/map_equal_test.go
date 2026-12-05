@@ -271,3 +271,38 @@ func TestMapEqualityFingerprintRejectsOnlyDifferentContents(t *testing.T) {
 		t.Fatalf("cold fingerprint comparison allocates %v times", allocs)
 	}
 }
+
+func TestMapEqualityProofsSurviveFingerprintAndUpdates(t *testing.T) {
+	base := mapEqualCases()[2].left()
+	for _, original := range []Value{base, forcedIndexed(base)} {
+		if !original.Equal(original) {
+			t.Fatal("ordinary map is not equal to itself")
+		}
+		m := original.goMap()
+		if got := m.equalityProof.Load() & mapEqualityFlags; got != mapEqualityFlags {
+			t.Fatalf("self comparison proofs = %#x, want %#x", got, mapEqualityFlags)
+		}
+		if m.index != nil {
+			if got := m.stringMismatchProof(); got < firstMapFingerprint || got&mapEqualityFlags != 0 {
+				t.Fatalf("indexed fingerprint = %#x", got)
+			}
+			if got := m.equalityProof.Load() & mapEqualityFlags; got != mapEqualityFlags {
+				t.Fatalf("fingerprint replaced equality proofs: %#x", got)
+			}
+		}
+		key := NewStr("nested")
+		withNaN := original.MapSet(key, NewList([]Value{NewFloat(math.NaN())}))
+		for i := 0; i < 2; i++ {
+			if withNaN.Equal(withNaN) {
+				t.Fatal("map containing a nested NaN compared equal to itself")
+			}
+		}
+		if got := withNaN.goMap().equalityProof.Load() & mapEqualitySelf; got != 0 {
+			t.Fatalf("NaN map cached a successful self comparison: %#x", got)
+		}
+		restored := withNaN.MapDelete(key)
+		if !restored.Equal(restored) || !restored.Equal(original) {
+			t.Fatal("removing the NaN did not restore equality")
+		}
+	}
+}
