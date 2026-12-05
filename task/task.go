@@ -1169,6 +1169,25 @@ func (t *State) resumeLocked(value types.Value) bool {
 	return true
 }
 
+// PendingWakeValue returns the value waiting to be delivered to the VM.
+func (t *State) PendingWakeValue() types.Value {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	return t.WakeValue
+}
+
+// TakeWakeValue transfers the pending value and its error handling to the VM.
+func (t *State) TakeWakeValue() (types.Value, bool) {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	value, errorAsValue := t.WakeValue, t.WakeErrorAsValue
+	if !value.IsNone() {
+		t.WakeValue = types.None
+		t.WakeErrorAsValue = false
+	}
+	return value, errorAsValue
+}
+
 // SetWakeValue sets the value suspend() returns when the task's VM resumes.
 func (t *State) SetWakeValue(value types.Value) {
 	t.Mu.Lock()
