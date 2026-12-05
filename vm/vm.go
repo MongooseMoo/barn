@@ -46,9 +46,12 @@ type VM struct {
 	// PendingFinalizations retains direct finalizable identities as frames leave
 	// scope. Ordinary GC still owns them during normal operation; shutdown uses
 	// this lossless record after the final activation has already been popped.
-	PendingFinalizations       []types.Value
-	pendingWaifIDs             map[types.WaifIdentity]pendingWaifQueues
-	pendingFinalizationAnonIDs map[types.ObjID]struct{}
+	PendingFinalizations []types.Value
+	pendingWaifIDs       map[types.WaifIdentity]pendingWaifQueues
+	// Recently traversed immutable collections. Any queue drain invalidates
+	// them because the next encounter may need to refill that queue.
+	recentFinalizationCandidates [4]types.Value
+	pendingFinalizationAnonIDs   map[types.ObjID]struct{}
 
 	// builtinExec is the Execution handed to every builtin call from this VM,
 	// created lazily with its service closures bound once and rebound to the
@@ -286,20 +289,16 @@ type StackFrame struct {
 }
 
 func (frame *StackFrame) noteFinalizationRoot(value types.Value) {
-	if frame.noNonLocalFinalizationRoots && value.MayHoldFinalizable() {
-		frame.noNonLocalFinalizationRoots = false
-	}
+	frame.noNonLocalFinalizationRoots = frame.noNonLocalFinalizationRoots && !value.CouldHoldFinalizable()
 }
 
 func (frame *StackFrame) setLocal(index int, value types.Value) {
 	frame.Locals[index] = value
-	if value.CouldHoldFinalizable() {
-		frame.noteFinalizationLocal(index, value)
-	}
+	frame.noteFinalizationLocal(index, value)
 }
 
 func (frame *StackFrame) noteFinalizationLocal(index int, value types.Value) {
-	if frame.tracksFinalizationLocals && value.MayHoldFinalizable() {
+	if value.CouldHoldFinalizable() {
 		frame.localFinalizationCandidates |= uint64(1) << uint(index)
 	}
 }
@@ -640,7 +639,7 @@ func boolInt(b bool) int64 {
 // variable's previous value goes out of scope on assignment. Shared by the
 // SET_VAR fast path and Execute's SET_VAR case.
 func (vm *VM) releaseLocal(previous types.Value) {
-	if previous.MayHoldFinalizable() {
+	if previous.CouldHoldFinalizable() {
 		vm.collectPendingFinalizationsFromValue(previous)
 	}
 }

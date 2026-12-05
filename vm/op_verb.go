@@ -307,13 +307,11 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 	frame.SavedThreadMode = savedThreadMode
 	bindTypeConstants(frame)
 	frame.tracksFinalizationLocals = len(frame.Locals) <= 64
-	frame.noNonLocalFinalizationRoots = !thisValue.MayHoldFinalizable() && !savedThisValue.MayHoldFinalizable()
-	if argsList.IsNone() {
-		for _, argument := range args {
-			frame.noteFinalizationRoot(argument)
-		}
-	} else {
-		frame.noteFinalizationRoot(argsList)
+	frame.noNonLocalFinalizationRoots = true
+	frame.noteFinalizationRoot(thisValue)
+	frame.noteFinalizationRoot(savedThisValue)
+	for _, argument := range args {
+		frame.noteFinalizationRoot(argument)
 	}
 
 	// Pre-populate built-in variables using their compiler-resolved slots.

@@ -6,7 +6,7 @@ import (
 )
 
 func TestListSliceKeepsCleanProofWithoutResolvingColdSource(t *testing.T) {
-	base := NewList([]Value{NewInt(1), NewInt(2)})
+	base := NewList([]Value{NewInt(1), NewInt(2), NewInt(3)})
 	selected := base.Slice(1, 1)
 	if base.sliceList().cachedFinalizableState() != finalizableUnknown || selected.sliceList().cachedFinalizableState() != finalizableNone {
 		t.Fatal("slicing a cold list should resolve only the selected elements")

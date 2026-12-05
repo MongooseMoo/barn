@@ -31,9 +31,9 @@ var emptyStrRep = &strRep{}
 // NewStr creates a string value.
 func NewStr(s string) Value {
 	if s == "" {
-		return Value{tag: TYPE_STR, ref: unsafe.Pointer(emptyStrRep)}
+		return Value{tag: int32(TYPE_STR), ref: unsafe.Pointer(emptyStrRep)}
 	}
-	return Value{tag: TYPE_STR, ref: unsafe.Pointer(&strRep{val: s})}
+	return Value{tag: int32(TYPE_STR), ref: unsafe.Pointer(&strRep{val: s})}
 }
 
 func foldASCII(s string) string {
@@ -179,7 +179,7 @@ func compareFoldedASCII(a, b string) int {
 
 // strValue boxes an existing strRep into a Value.
 func strValue(r *strRep) Value {
-	return Value{tag: TYPE_STR, ref: unsafe.Pointer(r)}
+	return Value{tag: int32(TYPE_STR), ref: unsafe.Pointer(r)}
 }
 
 func growStringCap(needed int) int {
@@ -266,14 +266,14 @@ func (v Value) ListIndexOfString(needle string, caseMatters bool) int {
 	items := v.sliceList().elements
 	if caseMatters {
 		for i, item := range items {
-			if item.tag == TYPE_STR && item.strRep().str() == needle {
+			if item.tag == int32(TYPE_STR) && item.strRep().str() == needle {
 				return i + 1
 			}
 		}
 		return 0
 	}
 	for i, item := range items {
-		if item.tag == TYPE_STR && equalStrings(needle, item.strRep().str()) {
+		if item.tag == int32(TYPE_STR) && equalStrings(needle, item.strRep().str()) {
 			return i + 1
 		}
 	}

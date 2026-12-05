@@ -139,5 +139,5 @@ func (w WeakWaif) Value() (Value, bool) {
 	if p == nil {
 		return Value{}, false
 	}
-	return Value{tag: TYPE_WAIF, ref: unsafe.Pointer(p)}, true
+	return Value{tag: int32(TYPE_WAIF), ref: unsafe.Pointer(p), finalization: valueContainsFinalizers}, true
 }

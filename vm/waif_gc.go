@@ -33,6 +33,7 @@ func (vm *VM) TakePendingWaifs() []types.Value {
 	pending := append([]types.Value(nil), vm.PendingWaifs...)
 	vm.PendingWaifs = nil
 	vm.pendingWaifIDs = nil
+	clear(vm.recentFinalizationCandidates[:])
 	return pending
 }
 

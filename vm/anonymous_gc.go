@@ -274,10 +274,13 @@ func releasePendingFinalizationScratch(scratch *pendingFinalizationScratch) {
 // collectPendingFinalizationRoots reuses the VM's identity index so scratch
 // holds only new WAIF roots. The deferred WAIF queue drains independently, so
 // it sees every candidate even when the finalization ledger already has it.
-func (vm *VM) collectPendingFinalizationRoots(value types.Value, refs map[types.ObjID]struct{}, waifs *[]types.Value) {
-	value.VisitDirectFinalizationRefs(func(ref types.Value) {
+func (vm *VM) collectPendingFinalizationRoots(value types.Value, scratch **pendingFinalizationScratch) {
+	value.VisitKnownFinalizableRefs(func(ref types.Value) {
 		if ref.IsAnonymous() {
-			refs[ref.ID()] = struct{}{}
+			id := ref.ID()
+			if _, seen := vm.pendingFinalizationAnonIDs[id]; !seen {
+				ensurePendingFinalizationScratch(scratch).refs[id] = struct{}{}
+			}
 			return
 		}
 		if vm.pendingWaifIDs == nil {
@@ -294,9 +297,34 @@ func (vm *VM) collectPendingFinalizationRoots(value types.Value, refs map[types.
 			vm.PendingWaifs = append(vm.PendingWaifs, ref)
 		}
 		if seen&waifPendingFinalization == 0 {
-			*waifs = append(*waifs, ref)
+			collection := ensurePendingFinalizationScratch(scratch)
+			collection.waifs = append(collection.waifs, ref)
 		}
 	})
+	switch value.Type() {
+	case types.TYPE_LIST, types.TYPE_MAP:
+		copy(vm.recentFinalizationCandidates[1:], vm.recentFinalizationCandidates[:3])
+		vm.recentFinalizationCandidates[0] = value
+	}
+}
+
+func (vm *VM) hasRecentFinalizationCandidate(value types.Value) bool {
+	switch value.Type() {
+	case types.TYPE_LIST, types.TYPE_MAP:
+		for _, previous := range vm.recentFinalizationCandidates {
+			if value == previous {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func ensurePendingFinalizationScratch(scratch **pendingFinalizationScratch) *pendingFinalizationScratch {
+	if *scratch == nil {
+		*scratch = pendingFinalizationScratchPool.Get().(*pendingFinalizationScratch)
+	}
+	return *scratch
 }
 
 // collectPendingFinalizationsFromFrame records, for a frame about to be
@@ -311,18 +339,13 @@ func (vm *VM) collectPendingFinalizationsFromFrame(frame *StackFrame) {
 		return
 	}
 	var scratch *pendingFinalizationScratch
-	var previous types.Value
 	frame.visitFinalizableCandidates(func(value types.Value) {
-		// Consecutive aliases have the same direct roots. Compare the value
-		// representation so distinct containers still get their own walk.
-		if value == previous {
+		// Adjacent aliases often cross a callee/caller boundary. Both queues
+		// already contain their roots until one of the consumers drains them.
+		if vm.hasRecentFinalizationCandidate(value) {
 			return
 		}
-		previous = value
-		if scratch == nil {
-			scratch = pendingFinalizationScratchPool.Get().(*pendingFinalizationScratch)
-		}
-		vm.collectPendingFinalizationRoots(value, scratch.refs, &scratch.waifs)
+		vm.collectPendingFinalizationRoots(value, &scratch)
 	})
 	if scratch != nil {
 		vm.appendPendingFinalizationRoots(scratch.refs, scratch.waifs)
@@ -332,22 +355,15 @@ func (vm *VM) collectPendingFinalizationsFromFrame(frame *StackFrame) {
 
 // collectPendingFinalizationsFromValue records both pending lists from one walk.
 func (vm *VM) collectPendingFinalizationsFromValue(value types.Value) {
-	if !value.MayHoldFinalizable() {
+	if vm.hasRecentFinalizationCandidate(value) || !value.MayHoldFinalizable() {
 		return
 	}
-	if value.Type() != types.TYPE_WAIF {
-		// Small anonymous-only collections already keep their scratch on the
-		// stack. Preserve that path rather than paying pool overhead.
-		refs := make(map[types.ObjID]struct{})
-		var waifs []types.Value
-		vm.collectPendingFinalizationRoots(value, refs, &waifs)
-		vm.appendPendingFinalizationRoots(refs, waifs)
-		return
+	var scratch *pendingFinalizationScratch
+	vm.collectPendingFinalizationRoots(value, &scratch)
+	if scratch != nil {
+		vm.appendPendingFinalizationRoots(scratch.refs, scratch.waifs)
+		releasePendingFinalizationScratch(scratch)
 	}
-	scratch := pendingFinalizationScratchPool.Get().(*pendingFinalizationScratch)
-	vm.collectPendingFinalizationRoots(value, scratch.refs, &scratch.waifs)
-	vm.appendPendingFinalizationRoots(scratch.refs, scratch.waifs)
-	releasePendingFinalizationScratch(scratch)
 }
 
 func (vm *VM) appendPendingFinalizationRoots(refs map[types.ObjID]struct{}, waifs []types.Value) {
@@ -395,6 +411,7 @@ func (vm *VM) TakePendingFinalizationValues() []types.Value {
 	vm.PendingFinalizations = nil
 	vm.pendingWaifIDs = nil
 	vm.pendingFinalizationAnonIDs = nil
+	clear(vm.recentFinalizationCandidates[:])
 	return values
 }
 
@@ -416,6 +433,7 @@ func (vm *VM) PruneSuspendedPendingFinalizations() {
 	vm.PendingFinalizations = kept
 	vm.pendingWaifIDs = nil
 	vm.pendingFinalizationAnonIDs = nil
+	clear(vm.recentFinalizationCandidates[:])
 }
 
 // AutoRecycleOrphanAnonymousWith recycles anonymous objects that are not reachable

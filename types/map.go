@@ -166,7 +166,7 @@ func (h *flatMapHeader) entries() []flatEntry {
 }
 
 func flatMapValue(h *flatMapHeader) Value {
-	return Value{tag: TYPE_MAP, n: uint64(h.count), ref: unsafe.Pointer(h)}
+	return Value{tag: int32(TYPE_MAP), n: uint64(h.count), ref: unsafe.Pointer(h), finalization: uint8(h.finalizable ^ finalizableNone)}
 }
 
 func (h *flatMapHeader) mapBytes() int {
@@ -1299,7 +1299,7 @@ func flatIndexMatched(v Value, n *mapIndex, visit func(key, val, otherKey, other
 
 // mapValue boxes a goMap into a Value.
 func mapValue(m *goMap) Value {
-	return Value{tag: TYPE_MAP, ref: unsafe.Pointer(m)}
+	return Value{tag: int32(TYPE_MAP), ref: unsafe.Pointer(m), finalization: uint8(m.finalizable ^ finalizableNone)}
 }
 
 // emptyMap is the payload of every map NewEmptyMap and NewMap build with no

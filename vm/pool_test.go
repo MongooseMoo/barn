@@ -30,6 +30,7 @@ func dirtyVM(machine *VM) {
 	machine.PendingWaifs = []types.Value{types.NewInt(1)}
 	machine.PendingFinalizations = []types.Value{types.NewInt(2)}
 	machine.pendingWaifIDs = map[types.WaifIdentity]pendingWaifQueues{}
+	machine.recentFinalizationCandidates[0] = types.NewSingletonList(types.NewWaif(1, 1))
 	machine.pendingFinalizationAnonIDs = map[types.ObjID]struct{}{}
 	machine.builtinExec = machine.Builtins.NewExecution(machine.Context, machine.Task)
 	machine.builtinPendingFinalizations = func() []types.Value { return nil }

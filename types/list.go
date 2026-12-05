@@ -36,6 +36,9 @@ const (
 	finalizableMaybe               // holds (or may hold) an anon/WAIF reference
 )
 
+// The inline encoding leaves the zero value available for ordinary scalars.
+const valueContainsFinalizers = uint8(finalizableMaybe ^ finalizableNone)
+
 // finalizableAfterAdd combines a container's cached state with a value being
 // added to it. Adding can never remove a taint, so a tainted container stays
 // tainted and any finalizable value taints the result; a clean container
@@ -65,23 +68,18 @@ func finalizableAfterRemove(container int8) int8 {
 // cache the answer per header and propagate it through append/set/concat so
 // hot paths that overwrite plain data never rescan it.
 func (v Value) MayHoldFinalizable() bool {
-	switch v.tag {
-	case TYPE_ANON, TYPE_WAIF:
-		return true
-	case TYPE_LIST, TYPE_MAP:
-		return v.containerMayHoldFinalizable()
-	}
-	return false
+	return v.finalization == valueContainsFinalizers ||
+		v.finalization != 0 && v.containerMayHoldFinalizable()
 }
 
-// CouldHoldFinalizable is a cheap filter for callers doing an exact
-// MayHoldFinalizable check only when needed. References may be plain strings.
-func (v Value) CouldHoldFinalizable() bool { return v.ref != nil || v.tag == TYPE_ANON }
+// CouldHoldFinalizable reads the proof supplied at construction. Cold
+// collections are candidates until MayHoldFinalizable inspects their contents.
+func (v Value) CouldHoldFinalizable() bool { return v.finalization != 0 }
 
 // Keep container cache resolution out of the scalar path so callers scanning
 // plain frame locals can inline the tag check.
 func (v Value) containerMayHoldFinalizable() bool {
-	switch v.tag {
+	switch TypeCode(v.tag) {
 	case TYPE_LIST:
 		return v.sliceList().mayHoldFinalizable()
 	case TYPE_MAP:
@@ -138,7 +136,7 @@ func newSliceListSized(elements []Value, byteSize int) *sliceList {
 
 // listValue boxes a sliceList into a Value.
 func listValue(sl *sliceList) Value {
-	return Value{tag: TYPE_LIST, ref: unsafe.Pointer(sl)}
+	return Value{tag: int32(TYPE_LIST), ref: unsafe.Pointer(sl), finalization: uint8(sl.finalizableInitial ^ finalizableNone)}
 }
 
 func (s *sliceList) Len() int {
@@ -259,7 +257,18 @@ func (s *sliceList) equal(other *sliceList) bool {
 
 // NewList creates a list value.
 func NewList(elements []Value) Value {
-	return listValue(newSliceList(elements))
+	list := newSliceList(elements)
+	if len(elements) <= 2 {
+		state := finalizableNone
+		for _, value := range elements {
+			if value.CouldHoldFinalizable() {
+				state = finalizableUnknown
+				break
+			}
+		}
+		list.finalizableInitial = state
+	}
+	return listValue(list)
 }
 
 // NewSingletonList stores the header and its one immutable element together.
@@ -269,6 +278,9 @@ func NewSingletonList(element Value) Value {
 		element [1]Value
 	}{element: [1]Value{element}}
 	holder.list.elements = holder.element[:]
+	if !element.CouldHoldFinalizable() {
+		holder.list.finalizableInitial = finalizableNone
+	}
 	return listValue(&holder.list)
 }
 
@@ -283,6 +295,9 @@ func newSliceList2(first, second Value) *sliceList {
 		elements [2]Value
 	}{elements: [2]Value{first, second}}
 	holder.list.elements = holder.elements[:]
+	if !first.CouldHoldFinalizable() && !second.CouldHoldFinalizable() {
+		holder.list.finalizableInitial = finalizableNone
+	}
 	return &holder.list
 }
 
