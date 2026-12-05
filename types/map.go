@@ -1017,6 +1017,11 @@ func entriesEqual(a, b Value, match func(key, val, otherKey, otherVal Value, fou
 		}
 		var equal bool
 		equal, ordered = match(key, val, otherKey, otherVal, found)
+		if !equal && (key.Type() == TYPE_BOOL || key.Type() == TYPE_INT && (key.Int() == 0 || key.Int() == 1)) {
+			// Lookup distinguishes key types. Ordered equality can pair a
+			// boolean with its integer equivalent in the other map.
+			ordered = true
+		}
 		stringMismatch = !equal && key.Type() == TYPE_STR
 		return equal
 	}) {

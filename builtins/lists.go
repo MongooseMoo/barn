@@ -266,9 +266,6 @@ func builtinIsMember(ctx *Execution, args []types.Value) types.Result {
 }
 
 func memberEqual(a, b types.Value, caseMatters bool) bool {
-	if equal, handled := types.BoolIntEqual(a, b); handled {
-		return equal
-	}
 	if caseMatters {
 		return strictEqual(a, b)
 	}
@@ -632,6 +629,7 @@ func uniqueKey(value types.Value, position int) uniqueBucketKey {
 		key.scalar = uint64(value.ErrCode())
 	case types.TYPE_BOOL:
 		key.kind = uniqueScalar
+		key.typeCode = types.TYPE_INT
 		if value.Bool() {
 			key.scalar = 1
 		}
