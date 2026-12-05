@@ -748,6 +748,7 @@ func (s *Runtime) collectAllGCRefs() (anonRefs map[types.ObjID]struct{}, waifRef
 		case task.TaskRunning:
 			return nil, nil, false
 		}
+		collectWakeRoots(t, anonRefs, waifSet)
 		if exec := t.VM(); exec != nil {
 			vm.CollectAnonymousRefsFromVM(exec, anonRefs)
 			vm.CollectWaifsFromVMInto(exec, waifSet)
@@ -781,6 +782,7 @@ func (s *Runtime) collectExplicitGlobalGCSiblingRefs(exclude *task.State) (anonR
 		case task.TaskRunning:
 			return nil, false
 		}
+		collectWakeRoots(sibling, anonRefs, nil)
 		if exec := sibling.VM(); exec != nil {
 			vm.CollectAnonymousRefsFromVM(exec, anonRefs)
 		}
@@ -823,12 +825,22 @@ func (s *Runtime) collectSiblingGCRefs(exclude *task.State) (anonRefs map[types.
 		if state == task.TaskRunning {
 			return nil, nil, false
 		}
+		collectWakeRoots(queued, anonRefs, waifSet)
 		if exec := queued.VM(); exec != nil {
 			vm.CollectAnonymousRefsFromVM(exec, anonRefs)
 			vm.CollectWaifsFromVMInto(exec, waifSet)
 		}
 	}
 	return anonRefs, waifSet.Values, true
+}
+
+// collectWakeRoots covers values kept in scheduler state until the VM resumes.
+func collectWakeRoots(t *Task, anonRefs map[types.ObjID]struct{}, waifs *types.WaifSet) {
+	value := t.PendingWakeValue()
+	types.CollectAnonymousRefs(value, anonRefs, true)
+	if waifs != nil {
+		waifs.AddReachable(value, true)
+	}
 }
 
 func (s *Runtime) isWizard(objID types.ObjID) bool {
