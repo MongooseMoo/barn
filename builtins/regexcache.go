@@ -289,7 +289,7 @@ func cachedMOORightmostPattern(pattern string, caseSensitive bool) (*mooRegexp, 
 }
 
 func compileMOOPattern(pattern string, caseSensitive, anchored bool) regexpCacheEntry {
-	pat, extended, err := translateMOOPattern(pattern)
+	pat, extended, err := translateMOOPattern(pattern, caseSensitive)
 	if err != nil {
 		return regexpCacheEntry{err: err}
 	}
@@ -308,7 +308,7 @@ func compileMOOPattern(pattern string, caseSensitive, anchored bool) regexpCache
 }
 
 func compileMOORightmostPattern(pattern string, caseSensitive bool) regexpCacheEntry {
-	pat, extended, err := translateMOOPattern(pattern)
+	pat, extended, err := translateMOOPattern(pattern, caseSensitive)
 	if err != nil {
 		return regexpCacheEntry{err: err}
 	}

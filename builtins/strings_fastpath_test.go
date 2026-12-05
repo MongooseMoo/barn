@@ -1,10 +1,40 @@
 package builtins
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/MongooseMoo/barn/types"
 )
+
+func TestFoldSingleByteSearchBlocks(t *testing.T) {
+	// Put every possible byte in every lane, with other matching and
+	// nonmatching bytes nearby. Invalid high bytes must compare unchanged.
+	needles := []string{"ACT", "aCT!", "A", "@", "`", "\xff", "\xffA"}
+	for b := 0; b < 256; b++ {
+		for padding := 0; padding < 8; padding++ {
+			pad := strings.Repeat("x", padding)
+			haystack := pad + "Ac" + string(byte(b)) + "!aCt!AXT!AC\xff\xffA" + pad
+			for _, needle := range needles {
+				first, last := -1, -1
+				for i := 0; i+len(needle) <= len(haystack); i++ {
+					if equalFoldSingleByte(haystack[i:i+len(needle)], needle) {
+						if first < 0 {
+							first = i
+						}
+						last = i
+					}
+				}
+				if got := indexFoldSingleByte(haystack, needle); got != first {
+					t.Fatalf("forward %q in %q = %d, want %d", needle, haystack, got, first)
+				}
+				if got := lastIndexFoldSingleByte(haystack, needle); got != last {
+					t.Fatalf("reverse %q in %q = %d, want %d", needle, haystack, got, last)
+				}
+			}
+		}
+	}
+}
 
 // These cases cover both the one-byte-per-character paths of index, rindex,
 // strtr and case-insensitive strsub and their character paths: an invalid high
@@ -124,15 +154,19 @@ func TestStrsubCaseInsensitivePaths(t *testing.T) {
 }
 
 func TestReverseStringCharacterBoundaries(t *testing.T) {
+	ctx := newTestExecution()
 	for _, tc := range []struct{ input, want string }{
 		{"", ""},
+		{"\xff", "\xff"},
 		{"report", "troper"},
 		{"é界🙂", "🙂界é"},
 		{"aé\xff\xc3z", "z\xc3\xfféa"},
 		{"\x80\xc2", "\xc2\x80"},
+		{strings.Repeat("a", 126) + "é", "é" + strings.Repeat("a", 126)},
+		{strings.Repeat("a", 126) + "é\xff", "\xffé" + strings.Repeat("a", 126)},
 	} {
-		got := builtinReverse(newTestExecution(), strArgs(tc.input))
-		if got.IsError() || got.Val.Str() != tc.want {
+		got, found := ctx.Session.CallByNameWithExecution("reverse", ctx, strArgs(tc.input))
+		if !found || got.IsError() || got.Val.Str() != tc.want {
 			t.Fatalf("reverse(%q) = %q (error %s), want %q", tc.input, got.Val.Str(), got.Error, tc.want)
 		}
 	}

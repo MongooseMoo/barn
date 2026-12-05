@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/MongooseMoo/barn/config"
 	"github.com/MongooseMoo/barn/types"
@@ -419,18 +420,32 @@ func sortLess(a, b types.Value, natural bool) bool {
 // reverse(list) -> list
 // reverse(str) -> str
 func builtinReverse(ctx *Execution, args []types.Value) types.Result {
-	switch args[0].Type() {
+	value := args[0]
+	switch value.Type() {
 	case types.TYPE_LIST:
-		v := args[0]
-		// Copy and reverse list elements.
-		elements := make([]types.Value, v.Len())
-		for i := 1; i <= v.Len(); i++ {
-			elements[v.Len()-i] = v.Get(i)
-		}
-		return types.Ok(types.NewList(elements))
+		return types.Ok(value.Reverse())
 	case types.TYPE_STR:
-		// Reverse characters, keeping each character's raw bytes intact.
-		s := args[0].Str()
+		s := value.Str()
+		if len(s) <= 1 {
+			return types.Ok(value)
+		}
+		var buffer [128]byte
+		if len(s) <= len(buffer) {
+			out := buffer[:len(s)]
+			for end := len(s); end > 0; {
+				dst := len(s) - end
+				if last := s[end-1]; last < utf8.RuneSelf {
+					out[dst] = last
+					end--
+					continue
+				}
+				start := charStartBefore(s, end)
+				copy(out[dst:], s[start:end])
+				end = start
+			}
+			return types.Ok(types.NewStr(string(out)))
+		}
+		// Keep large strings in a single output buffer.
 		var b strings.Builder
 		b.Grow(len(s))
 		for end := len(s); end > 0; {

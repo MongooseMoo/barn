@@ -334,6 +334,23 @@ func (v Value) Append(value Value) Value {
 // Elements returns the backing element slice (for iteration; do not mutate).
 func (v Value) Elements() []Value { return v.sliceList().elements }
 
+// Reverse returns the list in reverse order without modifying the source.
+func (v Value) Reverse() Value {
+	source := v.sliceList()
+	n := len(source.elements)
+	if n <= 1 {
+		return v
+	}
+	elements := make([]Value, n)
+	for i, element := range source.elements {
+		elements[n-1-i] = element
+	}
+	// Reordering keeps both cached properties valid, including a cold cache.
+	result := newSliceListSized(elements, int(source.byteSize.Load()))
+	result.finalizableInitial = source.cachedFinalizableState()
+	return listValue(result)
+}
+
 // ByteSize returns the cached ValueBytes of the list (O(1) after first use).
 func (v Value) ByteSize() int { return v.sliceList().byteSizeOf() }
 
