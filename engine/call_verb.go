@@ -254,6 +254,7 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 	var ownRow dbstore.TaskRow
 	var hasOwnRow bool
 	var sweepTask *Task
+	var t *Task
 	// Recover from panics in compile/execute to avoid crashing the server
 	defer func() {
 		if r := recover(); r != nil {
@@ -265,6 +266,10 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 				slog.String("panic", fmt.Sprint(r)),
 				slog.String("go_stack", string(debug.Stack())))
 			result = types.Err(types.E_NONE)
+			if t != nil && ownedCtx != nil {
+				s.discardCreatedForks(t)
+				builtins.DiscardPendingEffects(s.session.NewExecution(ownedCtx, &t.State))
+			}
 			if sweepTask != nil && sweepTask.GetState() != task.TaskCompleted {
 				sweepTask.Result = result
 				sweepTask.SetState(task.TaskKilled)
@@ -298,7 +303,7 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 	// publish ownership at the earliest safe entry. Anonymous/waif arguments are
 	// roots even during trace, lookup, and compile, before a VM frame exists to be
 	// scanned by GC.
-	t := &Task{State: task.State{
+	t = &Task{State: task.State{
 		Owner:       player,
 		Programmer:  player, // Will be updated to verb owner if verb found
 		CallStack:   make([]types.ActivationFrame, 0),
