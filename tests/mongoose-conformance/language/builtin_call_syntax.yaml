@@ -1,0 +1,20 @@
+name: builtin_call_syntax
+description: Built-in calls require a bare name and support ordinary arguments and postfix indexing.
+tests:
+  - name: parenthesized_builtin_name_is_not_callable
+    steps:
+      - run: |
+          return {
+            eval("return (length)({1, 2, 3});"),
+            eval("return ((typeof))(1);")
+          };
+        as: wizard
+        expect:
+          value: [[0, ['Line 1:  syntax error']], [0, ['Line 1:  syntax error']]]
+  - name: grouping_and_bare_builtin_calls_remain_valid
+    steps:
+      - run: |
+          return eval("(x) = 1; ({a}) = {2}; return {(length(({1, 2, 3}))), typeof((1)), (mapkeys([1 -> 2]))[1], x, a};");
+        as: wizard
+        expect:
+          value: [1, [3, 0, 1, 1, 2]]

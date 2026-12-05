@@ -253,13 +253,6 @@ func (p *Parser) parseForStatement() (ir.Stmt, error) {
 			return nil, fmt.Errorf("expected ')' after for loop expression")
 		}
 		p.nextToken() // consume ')'
-	case TOKEN_LBRACE:
-		// List literal iteration: for x in {expr, ...} or {start..end}
-		// Parse the list/map expression directly
-		container, err = p.ParseExpression(PREC_LOWEST)
-		if err != nil {
-			return nil, err
-		}
 	default:
 		return nil, fmt.Errorf("expected '[' or '(' after 'in' in for loop")
 	}
