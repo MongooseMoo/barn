@@ -380,7 +380,7 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 		next.waifs = make(map[types.WaifIdentity]*waifTxnImage, len(tx.waifs))
 		for id, image := range tx.waifs {
 			next.waifs[id] = &waifTxnImage{
-				value: image.value, base: image.base, staged: maps.Clone(image.staged), invalidClass: image.invalidClass,
+				value: image.value, base: image.base, staged: maps.Clone(image.staged), names: maps.Clone(image.names), invalidClass: image.invalidClass,
 			}
 		}
 	}

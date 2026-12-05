@@ -16,6 +16,7 @@ tests:
         - [recycle_parent, unread, 'recycle(p1);', 'add_property(c, ":x", 2, {player, "rc"});', 0, 99]
         - [delete_definition, read, 'delete_property(p1, ":x");', 'add_property(p1, ":x", 2, {player, "rc"});', 1, 2]
         - [delete_definition, unread, 'delete_property(p1, ":x");', 'add_property(p1, ":x", 2, {player, "rc"});', 0, 99]
+        - [delete_and_reconstruct_name, unread, 'delete_property(p1, ":x");', 'add_property(p1, ":" + "x", 2, {player, "rc"});', 0, 2]
     steps:
       - run: |
           p1 = create($nothing);

@@ -12,9 +12,10 @@ type WaifDomain struct{ _ byte }
 
 // WaifImage is an immutable property image owned by one publication clock.
 type WaifImage struct {
-	timestamp    uint64
-	properties   map[string]Value
-	invalidClass bool
+	timestamp     uint64
+	properties    map[string]Value
+	propertyNames map[string]string
+	invalidClass  bool
 }
 
 func (i *WaifImage) Timestamp() uint64                  { return i.timestamp }
@@ -35,6 +36,9 @@ func (i *WaifImage) VisitPropertyNames(visit func(string)) {
 
 // InvalidClass reports whether a WAIF access observed that the class was gone.
 func (i *WaifImage) InvalidClass() bool { return i.invalidClass }
+
+func (i *WaifImage) PropertyNames() map[string]string { return maps.Clone(i.propertyNames) }
+func (i *WaifImage) PropertyName(key string) string   { return i.propertyNames[key] }
 
 // LatestWaifClass reports the class for a caller holding a publication barrier.
 // Readers of an older snapshot use that snapshot's WAIF image instead.
@@ -70,14 +74,14 @@ func (v Value) WaifImageAt(domain *WaifDomain, timestamp uint64) (*WaifImage, bo
 
 // PublishWaifImage is called under the owning store's publication lock after
 // validation. Copying the map prevents a transaction retaining a mutable alias.
-func (v Value) PublishWaifImage(domain *WaifDomain, timestamp uint64, properties map[string]Value, invalidClass bool) {
+func (v Value) PublishWaifImage(domain *WaifDomain, timestamp uint64, properties map[string]Value, propertyNames map[string]string, invalidClass bool) {
 	w := v.waifRep()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.domain != domain || len(w.images) == 0 || timestamp <= w.images[len(w.images)-1].timestamp {
 		panic("invalid WAIF publication domain or timestamp")
 	}
-	image := &WaifImage{timestamp: timestamp, properties: maps.Clone(properties), invalidClass: invalidClass}
+	image := &WaifImage{timestamp: timestamp, properties: maps.Clone(properties), propertyNames: maps.Clone(propertyNames), invalidClass: invalidClass}
 	referencesChanged := !waifImageReferencesEqual(w.images[len(w.images)-1], image)
 	w.images = append(w.images, image)
 	w.properties = image.properties
