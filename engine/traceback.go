@@ -2,6 +2,9 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"log/slog"
 	"strings"
 
@@ -59,16 +62,43 @@ func tbFrames(stack []types.ActivationFrame) []tbFrame {
 // interleave with other tasks' output and cannot be reassembled afterwards.
 func tracebackAttrs(result types.Result, stack []types.ActivationFrame) []any {
 	message := result.ErrorMessage()
+	code := types.NewErr(result.Error).String()
+	frames := tbFrames(stack)
 	attrs := []any{
-		slog.String("error", types.NewErr(result.Error).String()),
+		slog.String("error", code),
 		slog.String("error_msg", message),
 		slog.String("traceback", strings.Join(task.FormatTraceback(stack, message), "\n")),
-		slog.Any("frames", tbFrames(stack)),
+		slog.Any("frames", frames),
+		slog.String("fingerprint", tracebackFingerprint(code, frames)),
 	}
 	if result.Reason != types.ExceptionReasonUnknown {
 		attrs = append(attrs, slog.String("error_reason", result.Reason.String()))
 	}
 	return attrs
+}
+
+// The on-disk encoding is a length-prefixed error code followed by frames in
+// traceback order. Each frame encodes its verb location, length-prefixed verb
+// name, then a tag (1 for source text, 0 for fallback line number) and its
+// payload. Integers and string byte lengths are eight bytes, big-endian.
+func tracebackFingerprint(code string, frames []tbFrame) string {
+	data := appendFingerprintString(nil, code)
+	for _, frame := range frames {
+		data = binary.BigEndian.AppendUint64(data, uint64(frame.VerbLoc))
+		data = appendFingerprintString(data, frame.Verb)
+		if frame.Source != "" {
+			data = appendFingerprintString(append(data, 1), frame.Source)
+		} else {
+			data = binary.BigEndian.AppendUint64(append(data, 0), uint64(frame.Line))
+		}
+	}
+	digest := sha256.Sum256(data)
+	return hex.EncodeToString(digest[:8])
+}
+
+func appendFingerprintString(data []byte, value string) []byte {
+	data = binary.BigEndian.AppendUint64(data, uint64(len(value)))
+	return append(data, value...)
 }
 
 // SendTracebackToPlayer sends a formatted traceback through the server-owned output hook.
