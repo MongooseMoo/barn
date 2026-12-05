@@ -85,7 +85,6 @@ func copyRetryVM(source *VM) VM {
 	copy.PendingWaifs = slices.Clone(source.PendingWaifs)
 	copy.PendingFinalizations = slices.Clone(source.PendingFinalizations)
 	copy.pendingWaifIDs = maps.Clone(source.pendingWaifIDs)
-	copy.pendingFinalizationWaifIDs = maps.Clone(source.pendingFinalizationWaifIDs)
 	copy.pendingFinalizationAnonIDs = maps.Clone(source.pendingFinalizationAnonIDs)
 	copy.yieldResult.CallStack = slices.Clone(source.yieldResult.CallStack)
 	for i := range copy.yieldResult.CallStack {

@@ -74,7 +74,7 @@ func NewWaifWithIdentity(class ObjID, owner ObjID, identity WaifIdentity) Value 
 }
 
 func newWaifWithIdentity(class ObjID, owner ObjID, identity WaifIdentity) Value {
-	return Value{tag: TYPE_WAIF, ref: unsafe.Pointer(&waifRep{
+	return Value{tag: int32(TYPE_WAIF), finalization: valueContainsFinalizers, ref: unsafe.Pointer(&waifRep{
 		identity: identity,
 		class:    class,
 		owner:    owner,

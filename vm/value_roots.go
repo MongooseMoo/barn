@@ -1,6 +1,10 @@
 package vm
 
-import "github.com/MongooseMoo/barn/types"
+import (
+	"math/bits"
+
+	"github.com/MongooseMoo/barn/types"
+)
 
 type valueRootKind uint8
 
@@ -71,26 +75,36 @@ func (frame *StackFrame) visitFinalizableCandidates(visit func(types.Value)) {
 	if frame == nil {
 		return
 	}
-	for _, value := range frame.Locals {
-		if value.MayHoldFinalizable() {
-			visit(value)
+	if frame.tracksFinalizationLocals {
+		for remaining := frame.localFinalizationCandidates; remaining != 0; remaining &= remaining - 1 {
+			if value := frame.Locals[bits.TrailingZeros64(remaining)]; value.MayHoldFinalizable() {
+				visit(value)
+			}
+		}
+	} else {
+		for _, value := range frame.Locals {
+			if value.MayHoldFinalizable() {
+				visit(value)
+			}
 		}
 	}
-	for _, value := range frame.Args {
-		if value.MayHoldFinalizable() {
-			visit(value)
+	if !frame.noNonLocalFinalizationRoots {
+		for _, value := range frame.Args {
+			if value.MayHoldFinalizable() {
+				visit(value)
+			}
 		}
-	}
-	if frame.ThisValue.MayHoldFinalizable() {
-		visit(frame.ThisValue)
-	}
-	for _, value := range frame.CommandEnvironment {
-		if value.MayHoldFinalizable() {
-			visit(value)
+		if frame.ThisValue.MayHoldFinalizable() {
+			visit(frame.ThisValue)
 		}
-	}
-	if frame.SavedThisValue.MayHoldFinalizable() {
-		visit(frame.SavedThisValue)
+		for _, value := range frame.CommandEnvironment {
+			if value.MayHoldFinalizable() {
+				visit(value)
+			}
+		}
+		if frame.SavedThisValue.MayHoldFinalizable() {
+			visit(frame.SavedThisValue)
+		}
 	}
 	if frame.CallerValue != nil && frame.CallerValue.MayHoldFinalizable() {
 		visit(*frame.CallerValue)
