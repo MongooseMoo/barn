@@ -112,7 +112,7 @@ func (s *Store) reseedInheritedPropertiesLocked(obj *Object, oldParents []types.
 		if !ancestorChangeTouches(current, lost, gained, other) {
 			continue
 		}
-		current = s.republishForMutation(current)
+		current = s.republishForMutation(current, ts)
 		applyAncestorChange(current, obj, lost, gained, other, ts)
 		stampObjectProperties(current, ts)
 		s.refreshDirectRefs(id)
