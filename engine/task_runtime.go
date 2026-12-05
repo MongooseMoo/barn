@@ -1505,12 +1505,24 @@ type forkLane struct {
 	verb string
 }
 
-// forkFirstRunLane narrows the solo batch of a fork's first run to its
-// siblings. Forks of one verb on one object contend on that object's state (a
-// scheduler's worker pool all rewrite its queue), so running them together only
-// repeats their slices. Forks of unrelated verbs are as independent as the
-// commands that made them, and a first run that does lose a commit is rebuilt
-// (forkFirstRunRebuilder).
+// forkFirstRunLane narrows the solo batch of a fork's first run. Forks of one
+// verb on one object contend on that object's state (a scheduler's worker pool
+// all rewrite its queue), so running them together only repeats their slices,
+// and they run one at a time. Forks of unrelated verbs are as independent as
+// the commands that made them, and a first run that does lose a commit is
+// rebuilt (forkFirstRunRebuilder).
+//
+// A fork that a player's unfinished command made runs in a lane of its own.
+// That command's next slice waits for the fork's first one
+// (task.State.PendingReadier), as Toast runs a task forked with no delay
+// before the slice that forked it resumes; in a shared lane it also waited for
+// every sibling queued ahead. Toast runs each forked task when its time comes,
+// whatever its siblings do. Mongoose's $events:_enqueue forks one delivery per
+// announcing task and every say announces, so at 16 players one delivery that
+// kept losing commits held the lane for seconds while the waiting says timed
+// out. Background forks keep the shared lane: Mongoose #9655:arm timers firing
+// side by side raised 1-player aborts from 1% to 8-10% and wasted seconds of
+// slot time.
 //
 // The scheduler asks this for every ready task on every scan, so it must not
 // extract the fork body: CreateForkedTask already refused a fork without one.
@@ -1520,6 +1532,11 @@ func forkFirstRunLane(t *Task) any {
 	}
 	if saved := t.VM(); saved == nil || saved.IsYielded() {
 		return nil
+	}
+	if readier := t.Readier(); readier != nil && readier.FromCommand {
+		if state := readier.GetState(); state != task.TaskCompleted && state != task.TaskKilled {
+			return t
+		}
 	}
 	return forkLane{this: t.ForkInfo.ThisObj, verb: t.ForkInfo.Verb}
 }

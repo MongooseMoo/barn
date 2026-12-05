@@ -95,7 +95,18 @@ def walk_inputs(max_object: int) -> list[str]:
     def guarded(key: str, body: str) -> str:
         return (f'try o = #{key[1:]}; if (!valid(o)) return {{"{key}", "invalid"}}; endif {body} '
                 f'except e (ANY) return {{"{key}", "raised", e[1], e[2]}}; endtry')
-    lines = [preamble(WALK_TICKS, WALK_SECONDS, WALK_OPTIONS), 'return {"M0", max_object()};']
+    # The walk reads the world; it must not run the world's code. Both engines
+    # load $server_options' protect_ flags at startup and redirect a protected
+    # builtin to #0:bf_<name> (Toast functions.cc call_bi_func), and Mongoose
+    # protects add_property with a wrapper that announces an event, which
+    # queues a delivery under task ids into a property the walk then reads
+    # (Toast's ids are random, Barn's are not). So the first input clears
+    # every protect_ flag and reloads before the preamble's add_property; the
+    # walk then calls only the real builtins, as the wizard it runs as.
+    lines = ['for a in ({$server_options, @ancestors($server_options)}) for p in (properties(a)) '
+             'if (index(p, "protect_") == 1 && $server_options.(p)) $server_options.(p) = 0; endif '
+             'endfor endfor load_server_options(); '
+             + preamble(WALK_TICKS, WALK_SECONDS, WALK_OPTIONS), 'return {"M0", max_object()};']
     for n in range(max_object + 1):
         lines.append(guarded(f"O{n}", f'return {{"O{n}", o.name, o.owner, {{is_player(o), o.programmer, '
                                        'o.wizard, o.r, o.w, o.f}, parents(o), o.location, o.contents};'))

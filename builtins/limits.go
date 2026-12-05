@@ -259,10 +259,14 @@ func (r *Session) loadServerOptions(findProperty propertyReader, findDefined pro
 	return snapshot.Loaded
 }
 
-// LoadServerOptionsFromStore reads limits from $server_options object and caches them.
-// This is called at server startup and when no task transaction is active.
+// LoadServerOptionsFromStore reads limits from $server_options object and caches them,
+// and the protected-builtin flags with them: Toast's load_server_options() starts
+// with load_server_protect_function_flags() (functions.cc), and every startup
+// (server, emergency mode, barn eval, offline-checkpoint) runs it before any verb.
+// This is called at startup and when no task transaction is active.
 // Returns the number of options successfully loaded.
 func (r *Session) LoadServerOptionsFromStore(store *dbstore.Store) int {
+	r.LoadProtectedBuiltinsFromStore(store)
 	if store == nil {
 		return r.loadServerOptions(nil, nil)
 	}
