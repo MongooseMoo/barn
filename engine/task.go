@@ -28,18 +28,6 @@ type Task struct {
 	waiting atomic.Pointer[waitingMark]
 }
 
-// Kill cancels the task, then releases any delayed scheduler ownership.
-func (t *Task) Kill() {
-	t.State.Kill()
-	t.dropWaiting()
-}
-
-func (t *Task) dropWaiting() {
-	if mark := t.waiting.Load(); mark != nil {
-		mark.owner.removeWaiting(t)
-	}
-}
-
 func NewTask(id int64, owner types.ObjID, ticks int64, seconds float64) *Task {
 	t := &Task{}
 	t.Init(id, owner, ticks, seconds)
@@ -55,6 +43,18 @@ func NewTaskFull(id int64, owner types.ObjID, program *bytecode.Program, ticks i
 	t.Context.Programmer = owner
 	t.Context.TicksRemaining = ticks
 	return t
+}
+
+// Kill cancels the task, then releases any delayed scheduler ownership.
+func (t *Task) Kill() {
+	t.State.Kill()
+	t.dropWaiting()
+}
+
+func (t *Task) dropWaiting() {
+	if mark := t.waiting.Load(); mark != nil {
+		mark.owner.removeWaiting(t)
+	}
 }
 
 // VM loads the saved interpreter under the same lock as task state. It is a

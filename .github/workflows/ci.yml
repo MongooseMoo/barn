@@ -317,13 +317,13 @@ jobs:
             --candidate-root="${{ github.workspace }}" \
             --moo-suite-root="${{ github.workspace }}/tests/mongoose-conformance" \
             --moo-suite-path=builtins/move_accept_containment.yaml \
+            --moo-suite-path=builtins/kill_delayed_fork.yaml \
             --moo-suite-path=builtins/chr_simplex.yaml \
             --moo-suite-path=builtins/move_false_accept_owner.yaml \
             --moo-suite-path=root/empty_notifications.yaml \
             --moo-suite-path=builtins/eval_error_unwind.yaml \
             --moo-suite-path=builtins/queued_eval_fork_name.yaml \
             --moo-suite-path=builtins/clear_property_metadata.yaml \
-            --moo-suite-path=builtins/kill_delayed_fork.yaml \
             --moo-suite-path=builtins/finished_tasks_anonymous_receiver.yaml \
             --moo-suite-path=builtins/substitute_trailing_percent.yaml \
             --moo-suite-path=builtins/match_moo_pattern_syntax.yaml \
