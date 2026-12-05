@@ -198,7 +198,7 @@ func TestMapEqualEquivalentStringKeyRepresentations(t *testing.T) {
 		}
 	}
 
-	// The ordered tree retains the first key when two raw keys fold alike.
+	// Equality retains the first key when two raw keys fold alike.
 	unicodeKey, asciiKey := NewStr("K"), NewStr("K")
 	one, two, three := NewInt(1), NewInt(2), NewInt(3)
 	left := NewMap([][2]Value{{unicodeKey, one}, {asciiKey, two}})
@@ -206,6 +206,9 @@ func TestMapEqualEquivalentStringKeyRepresentations(t *testing.T) {
 	reversed := NewMap([][2]Value{{asciiKey, two}, {unicodeKey, one}})
 	if !left.Equal(sameOrder) || !sameOrder.Equal(left) || left.Equal(reversed) || reversed.Equal(left) {
 		t.Fatal("map equality did not preserve the ordered representative of folded keys")
+	}
+	if pairs := left.AppendPairs(nil); len(pairs) != 2 || pairs[0][0].Str() != "K" || pairs[1][0].Str() != "K" {
+		t.Fatalf("equality's folded representative affected serialization: %v", pairs)
 	}
 }
 

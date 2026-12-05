@@ -169,6 +169,7 @@ jobs:
             if [ "$FUZZ_TARGET" = FuzzCheckpointResumeEquivalence ]; then
               # The coordinator can report a killed worker without recording a
               # crash input. Keep bounded cgroup samples with the retained logs.
+              export BARN_CHECKPOINT_HEAP_LOGS="$logs" BARN_CHECKPOINT_HEAP_ATTEMPT="$run"
               observer=(python3 scripts/memory_check.py --observe-runner
                 --output "$logs/runner-memory-$(printf %03d "$run").log" --)
             fi

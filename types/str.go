@@ -144,7 +144,7 @@ func equalStrings(a, b string) bool {
 		// A non-ASCII rune or control escape can match different bytes and
 		// can change the length. Check the original strings for UTF-8 validity.
 		if left|right >= utf8.RuneSelf || left == '~' || right == '~' {
-			return compareFoldedASCII(normalizeBinaryString(a), normalizeBinaryString(b)) == 0
+			return equalNormalizedStrings(a, b)
 		}
 		return false
 	}
@@ -191,11 +191,16 @@ func canonicalFoldRune(r rune) rune {
 	return canonical
 }
 
-func compareFoldedASCII(a, b string) int {
-	if strings.EqualFold(a, b) && utf8.ValidString(a) && utf8.ValidString(b) {
-		return 0
-	}
+func equalNormalizedStrings(a, b string) bool {
+	a, b = normalizeBinaryString(a), normalizeBinaryString(b)
+	return equalFoldedASCII(a, b) || equalFoldedUTF8(a, b)
+}
 
+func equalFoldedUTF8(a, b string) bool {
+	return strings.EqualFold(a, b) && utf8.ValidString(a) && utf8.ValidString(b)
+}
+
+func compareFoldedASCII(a, b string) int {
 	n := len(a)
 	if len(b) < n {
 		n = len(b)
