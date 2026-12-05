@@ -43,6 +43,24 @@ func TestAnonymousChildMembershipSnapshotsPreserveAttachmentOrder(t *testing.T) 
 	}
 }
 
+func TestAnonymousChildCreationKeepsUnreadParentSnapshot(t *testing.T) {
+	s := oneBodyStore(t)
+	live := s.DirectTxn()
+	old := s.BeginSnapshot(0)
+	defer old.Release()
+
+	anon, ec := live.CreateObject([]types.ObjID{0}, 0, true)
+	if ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if got, ec := old.AnonymousChildren(0); ec != types.E_NONE || len(got) != 0 {
+		t.Fatalf("old parent membership = %v, %v; want empty", got, ec)
+	}
+	if got, ec := live.AnonymousChildren(0); ec != types.E_NONE || !slices.Equal(got, []types.ObjID{anon}) {
+		t.Fatalf("live parent membership = %v, %v; want [%d]", got, ec, anon)
+	}
+}
+
 func TestRecycleAnonymousDropsLiveMembershipAndImage(t *testing.T) {
 	s := oneBodyStore(t)
 	direct := s.DirectTxn()
