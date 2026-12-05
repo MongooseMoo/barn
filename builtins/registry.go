@@ -89,6 +89,8 @@ type builtinEntry struct {
 	optionSig  *Signature
 	visibility Visibility
 	lineSync   bool
+	info       types.Value
+	optionInfo types.Value
 	// protectedSite is the VM's call site for the bf_ wrapper, filled on the
 	// first redirected call (see Execution.PushProtectedVerb).
 	protectedSite atomic.Value
@@ -104,6 +106,9 @@ type Registry struct {
 	// the same arg-validation behavior the closure provided.
 	funcs    map[string]BuiltinFunc
 	nameToID map[string]int
+
+	functionInfoList    types.Value
+	functionInfoOptions []functionInfoOption
 
 	sourceCompiler *compiler.Compiler
 }

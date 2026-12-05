@@ -1,11 +1,11 @@
 package builtins
 
 import (
+	"cmp"
 	"fmt"
 	"log/slog"
 	"os"
-
-	"sort"
+	"slices"
 
 	"github.com/MongooseMoo/barn/types"
 )
@@ -121,6 +121,54 @@ func functionArgError(sig Signature, args []types.Value, code types.ErrorCode) t
 	}
 }
 
+type functionInfoOption struct {
+	index int
+	entry *builtinEntry
+}
+
+// prepareFunctionInfo builds immutable MOO lists after capability filtering.
+func (r *Registry) prepareFunctionInfo() {
+	visible := make([]*builtinEntry, 0, len(r.nameToID))
+	for _, entry := range r.entries {
+		if entry != nil && entry.visibility != Hidden {
+			visible = append(visible, entry)
+		}
+	}
+	slices.SortFunc(visible, func(a, b *builtinEntry) int {
+		return cmp.Compare(a.name, b.name)
+	})
+
+	entries := make([]types.Value, len(visible))
+	for i, entry := range visible {
+		entry.info = functionInfoEntry(entry.name, entry.sig)
+		entries[i] = entry.info
+		if entry.optionSig != nil {
+			entry.optionInfo = functionInfoEntry(entry.name, *entry.optionSig)
+			r.functionInfoOptions = append(r.functionInfoOptions, functionInfoOption{i, entry})
+		}
+	}
+	r.functionInfoList = types.NewList(entries)
+}
+
+func (r *Registry) allFunctionInfo(ctx *Execution) types.Value {
+	if r.nameToID == nil {
+		return types.NewEmptyList()
+	}
+	var entries []types.Value
+	for _, option := range r.functionInfoOptions {
+		if option.entry.signature(ctx) == option.entry.optionSig {
+			if entries == nil {
+				entries = slices.Clone(r.functionInfoList.Elements())
+			}
+			entries[option.index] = option.entry.optionInfo
+		}
+	}
+	if entries != nil {
+		return types.NewList(entries)
+	}
+	return r.functionInfoList
+}
+
 func builtinFunctionInfo(ctx *Execution, args []types.Value) types.Result {
 	r := ctx.Registry
 	if r == nil {
@@ -132,19 +180,7 @@ func builtinFunctionInfo(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	if len(args) == 0 {
-		names := make([]string, 0, len(r.funcs))
-		for name := range r.funcs {
-			if r.entries[r.nameToID[name]].visibility == Hidden {
-				continue
-			}
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		entries := make([]types.Value, 0, len(names))
-		for _, name := range names {
-			entries = append(entries, functionInfoEntry(name, *r.entries[r.nameToID[name]].signature(ctx)))
-		}
-		return types.Ok(types.NewList(entries))
+		return types.Ok(r.allFunctionInfo(ctx))
 	}
 
 	if args[0].Type() != types.TYPE_STR {
@@ -155,7 +191,11 @@ func builtinFunctionInfo(ctx *Execution, args []types.Value) types.Result {
 	if !found || r.entries[id].visibility == Hidden {
 		return types.Err(types.E_INVARG)
 	}
-	return types.Ok(functionInfoEntry(name, *r.entries[id].signature(ctx)))
+	entry := r.entries[id]
+	if entry.signature(ctx) == entry.optionSig {
+		return types.Ok(entry.optionInfo)
+	}
+	return types.Ok(entry.info)
 }
 
 // debugCallFunction gates temporary call_function failure logging (shares the
