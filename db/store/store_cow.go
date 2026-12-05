@@ -494,14 +494,14 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 			casMaxID(&s.ids.max, id)
 			s.publishLocked(id, w.img)
 		case w.old != nil:
-			s.replaceImageLocked(id, w.old, w.img)
+			s.replaceImageLocked(id, w.old, w.img, ts)
 		}
 	}
 	for id, img := range writes.joined {
 		// An anonymous object's image is the object itself, changed in place. No
 		// entry publishes a joined id, so its slot still holds the image replaced.
 		if old := s.liveObjectLocked(id); old != img {
-			s.replaceImageLocked(id, old, img)
+			s.replaceImageLocked(id, old, img, ts)
 		}
 	}
 	// Each WAIF guards its own images with its own mutex. The store's WAIF history
@@ -608,21 +608,7 @@ func buildImageForVerbArgs(old *Object, target *Verb) (*Object, *Verb) {
 
 // replaceImageLocked publishes img in id's slot and keeps old, the image it
 // replaces, in history.
-func (s *Store) replaceImageLocked(id types.ObjID, old, img *Object) {
-	s.rememberOldImageLocked(old)
+func (s *Store) replaceImageLocked(id types.ObjID, old, img *Object, ts uint64) {
+	s.recordNumberedHistory(old, ts)
 	s.publishLocked(id, img)
-}
-
-// rememberOldImageLocked stashes an already-immutable old published image as the
-// history node for its id (no clone — under COW the replaced image IS a complete
-// immutable snapshot). history.mu guards the shared history map against concurrent
-// shared-lock committers. A same-ts newest entry is replaced, as in
-// withHistoryEntry.
-func (s *Store) rememberOldImageLocked(old *Object) {
-	if old == nil {
-		return
-	}
-	s.history.mu.Lock()
-	s.history.byID[old.id] = withHistoryEntry(s.history.byID[old.id], objectHistory{ts: objectVersion(old), obj: old})
-	s.history.mu.Unlock()
 }

@@ -1,8 +1,11 @@
 package builtins
 
 import (
+	"encoding/binary"
 	"errors"
+	"math/bits"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -199,7 +202,22 @@ func equalFoldSingleByte(a, b string) bool {
 // both strings hold only one-byte characters and needle is non-empty.
 func indexFoldSingleByte(haystack, needle string) int {
 	first := asciiLower(needle[0])
-	for i := 0; i+len(needle) <= len(haystack); i++ {
+	starts := len(haystack) - len(needle) + 1
+	i := 0
+	if starts >= 8 {
+		lastOffset := len(needle) - 1
+		firstByte := newFoldedSearchByte(first)
+		lastByte := newFoldedSearchByte(asciiLower(needle[lastOffset]))
+		for ; starts-i >= 8; i += 8 {
+			for matches := matchingEnds(haystack[i:], lastOffset, firstByte, lastByte); matches != 0; matches &= matches - 1 {
+				pos := i + bits.TrailingZeros64(matches)/8
+				if equalFoldSingleByte(haystack[pos+1:pos+len(needle)], needle[1:]) {
+					return pos
+				}
+			}
+		}
+	}
+	for ; i < starts; i++ {
 		if asciiLower(haystack[i]) == first && equalFoldSingleByte(haystack[i+1:i+len(needle)], needle[1:]) {
 			return i
 		}
@@ -211,12 +229,56 @@ func indexFoldSingleByte(haystack, needle string) int {
 // folding; both strings hold only one-byte characters and needle is non-empty.
 func lastIndexFoldSingleByte(haystack, needle string) int {
 	first := asciiLower(needle[0])
-	for i := len(haystack) - len(needle); i >= 0; i-- {
+	i := len(haystack) - len(needle)
+	if i >= 7 {
+		lastOffset := len(needle) - 1
+		firstByte := newFoldedSearchByte(first)
+		lastByte := newFoldedSearchByte(asciiLower(needle[lastOffset]))
+		for ; i >= 7; i -= 8 {
+			start := i - 7
+			for matches := matchingEnds(haystack[start:], lastOffset, firstByte, lastByte); matches != 0; {
+				bit := 63 - bits.LeadingZeros64(matches)
+				pos := start + bit/8
+				if equalFoldSingleByte(haystack[pos+1:pos+len(needle)], needle[1:]) {
+					return pos
+				}
+				matches &^= uint64(1) << bit
+			}
+		}
+	}
+	for ; i >= 0; i-- {
 		if asciiLower(haystack[i]) == first && equalFoldSingleByte(haystack[i+1:i+len(needle)], needle[1:]) {
 			return i
 		}
 	}
 	return -1
+}
+
+type foldedSearchByte struct {
+	foldMask uint64
+	repeated uint64
+}
+
+func newFoldedSearchByte(lower byte) foldedSearchByte {
+	var foldMask uint64
+	// Setting bit 5 matches exactly the two cases of an ASCII letter.
+	if lower >= 'a' && lower <= 'z' {
+		foldMask = 0x2020202020202020
+	}
+	return foldedSearchByte{foldMask: foldMask, repeated: uint64(lower) * 0x0101010101010101}
+}
+
+// matchingEnds sets one high bit per candidate start where both ends of the
+// needle match. The caller has checked that all eight candidates fit.
+func matchingEnds(s string, lastOffset int, first, last foldedSearchByte) uint64 {
+	const lowBits = 0x7f7f7f7f7f7f7f7f
+	const highBits = 0x8080808080808080
+	starts := binary.LittleEndian.Uint64([]byte(s))
+	ends := binary.LittleEndian.Uint64([]byte(s[lastOffset:]))
+	diff := ((starts | first.foldMask) ^ first.repeated) | ((ends | last.foldMask) ^ last.repeated)
+	// Adding 0x7f sets the high bit for a nonzero low seven bits.
+	// Masking before addition prevents any carry into another byte.
+	return ^(((diff & lowBits) + lowBits) | diff) & highBits
 }
 
 // searchChars tests each character start of haystack from character index
@@ -1162,53 +1224,52 @@ func buildMatchResult(subject string, loc []int) types.Value {
 // errMOOPatternMisplacedEOL reports a '$' that Toast's regex compiler rejects.
 var errMOOPatternMisplacedEOL = errors.New("misplaced $ in MOO pattern")
 
-// regexp2 gives \b and \B Unicode semantics even in its RE2 mode. Keep the
-// existing ASCII boundary behavior when a pattern moves to the extended engine.
-var mooBoundaryEscape = regexp.MustCompile(`\\(?:\\|[bB])`)
-
-func extendMOORegexpBoundaries(pattern string) string {
-	const boundary = "(?-i:(?:(?<![a-zA-Z0-9_])(?=[a-zA-Z0-9_])|(?<=[a-zA-Z0-9_])(?![a-zA-Z0-9_])))"
-	return mooBoundaryEscape.ReplaceAllStringFunc(pattern, func(escape string) string {
-		switch escape {
-		case "\\b":
-			return boundary
-		case "\\B":
-			return "(?!" + boundary + ")"
-		default:
-			return escape
-		}
-	})
-}
+const (
+	mooWord      = "[a-zA-Z0-9]"
+	mooNonWord   = "[^a-zA-Z0-9]"
+	mooWordStart = "(?<!" + mooWord + ")(?=" + mooWord + ")"
+	mooWordEnd   = "(?<=" + mooWord + ")(?!" + mooWord + ")"
+)
 
 // translateMOOPattern returns a pattern for RE2, or for the extended engine
-// when it needs directional assertions or numbered backreferences.
-func translateMOOPattern(pattern string) (string, bool, error) {
-	var result strings.Builder
+// when it needs word assertions or numbered backreferences.
+func translateMOOPattern(pattern string, caseSensitive bool) (string, bool, error) {
+	result := make([]byte, 0, len(pattern))
 	extended := false
 	beginning := true // start of pattern, group, or alternative
 	captures, maxReference := 0, 0
 	i := 0
-	inClass := false // inside [...] — MOO gives '%' no special meaning there
-	classStart := -1 // index of the first member position (after '[' or '[^')
+	atomStart := 0
+	var groupStarts []int
 	for i < len(pattern) {
-		if inClass {
-			c := pattern[i]
-			switch {
-			case c == ']' && i == classStart:
-				// ']' immediately after '[' or '[^' is a literal member.
-				result.WriteString("\\]")
-			case c == ']':
-				inClass = false
-				result.WriteByte(']')
-			case c == '\\':
-				// Literal backslash member; Go would read it as an escape.
-				result.WriteString("\\\\")
-			default:
-				// Everything else — including '%' — is a literal or has
-				// identical class semantics ('^' '-') in MOO and Go.
-				result.WriteByte(c)
+		if strings.ContainsRune("*+?", rune(pattern[i])) {
+			if beginning {
+				return "", false, errors.New("quantifier without an atom in MOO pattern")
 			}
-			i++
+			end := i + 1
+			for end < len(pattern) && strings.ContainsRune("*+?", rune(pattern[end])) {
+				end++
+			}
+			// Each additional quantifier applies greedily to the preceding
+			// expression, including its quantifier.
+			if end-i > 1 {
+				groups := strings.Repeat("(?:", end-i-1)
+				result = slices.Insert(result, atomStart, []byte(groups)...)
+			}
+			result = append(result, pattern[i])
+			for i++; i < end; i++ {
+				result = append(result, ')', pattern[i])
+			}
+			continue
+		}
+		atomStart = len(result)
+		if pattern[i] == '[' {
+			var err error
+			result, i, err = appendMOORegexpClass(result, pattern, i, caseSensitive)
+			if err != nil {
+				return "", false, err
+			}
+			beginning = false
 			continue
 		}
 		if pattern[i] == '%' && i+1 == len(pattern) {
@@ -1224,53 +1285,50 @@ func translateMOOPattern(pattern string) (string, bool, error) {
 			c := pattern[i+1]
 			switch c {
 			case 'w': // word constituent
-				result.WriteString("[a-zA-Z0-9_]")
+				result = append(result, "(?-i:"+mooWord+")"...)
 			case 'W': // non-word constituent
-				result.WriteString("[^a-zA-Z0-9_]")
-			case 'b': // word boundary
-				result.WriteString("\\b")
-			case 'B': // not a word boundary
-				result.WriteString("\\B")
+				result = append(result, "(?-i:"+mooNonWord+")"...)
+			case 'b': // buffer edge or word transition
+				extended = true
+				result = append(result, "(?-i:\\A|\\z|"+mooWordStart+"|"+mooWordEnd+")"...)
+			case 'B': // interior word transition
+				extended = true
+				result = append(result, "(?-i:(?<="+mooNonWord+")(?="+mooWord+")|(?<="+mooWord+")(?="+mooNonWord+"))"...)
 			case '<': // beginning of a word
 				extended = true
-				result.WriteString("(?-i:(?<![a-zA-Z0-9])(?=[a-zA-Z0-9]))")
+				result = append(result, "(?-i:"+mooWordStart+")"...)
 			case '>': // end of a word
 				extended = true
-				result.WriteString("(?-i:(?<=[a-zA-Z0-9])(?![a-zA-Z0-9]))")
+				result = append(result, "(?-i:"+mooWordEnd+")"...)
 			case '(': // start capture group
 				captures++
-				result.WriteByte('(')
+				groupStarts = append(groupStarts, atomStart)
+				result = append(result, '(')
 			case ')': // end capture group
-				result.WriteByte(')')
+				if len(groupStarts) == 0 {
+					return "", false, errors.New("unmatched close parenthesis in MOO pattern")
+				}
+				atomStart = groupStarts[len(groupStarts)-1]
+				groupStarts = groupStarts[:len(groupStarts)-1]
+				result = append(result, ')')
 			case '|': // alternation
-				result.WriteByte('|')
+				result = append(result, '|')
 			case '1', '2', '3', '4', '5', '6', '7', '8', '9':
 				extended = true
 				maxReference = max(maxReference, int(c-'0'))
-				result.WriteString("\\k<")
-				result.WriteByte(c)
-				result.WriteByte('>')
+				result = append(result, '\\', 'k', '<', c, '>')
 			default:
 				// Any other escaped char is that literal character.
-				result.WriteString(regexp.QuoteMeta(string(c)))
+				_, size := utf8.DecodeRuneInString(pattern[i+1:])
+				result = append(result, regexp.QuoteMeta(pattern[i+1:i+1+size])...)
+				i += size - 1
 			}
 			beginning = c == '(' || c == '|'
 			i += 2
 		} else {
-			// Regular character - escape if special in Go regex
-			// EXCEPT chars that have the same meaning in MOO and Go regex:
-			// ^ $ [ ] are passed through (anchors and character classes)
-			// . + * ? also pass through (they work the same in MOO and Go)
 			c := pattern[i]
 			if c == '^' && !beginning {
 				return "", false, errors.New("misplaced ^ in MOO pattern")
-			}
-			if c == '[' {
-				inClass = true
-				classStart = i + 1
-				if i+1 < len(pattern) && pattern[i+1] == '^' {
-					classStart = i + 2
-				}
 			}
 			if c == '$' {
 				// Toast's regexpr.c (Reol, under RE_CONTEXT_INDEP_OPS) accepts
@@ -1282,17 +1340,15 @@ func translateMOOPattern(pattern string) (string, bool, error) {
 				}
 			}
 			if strings.ContainsRune("{}()|\\", rune(c)) {
-				result.WriteByte('\\')
+				result = append(result, '\\')
 			}
-			result.WriteByte(c)
+			_, size := utf8.DecodeRuneInString(pattern[i:])
+			result = append(result, pattern[i:i+size]...)
 			beginning = false
-			i++
+			i += size
 		}
 	}
-	translated := result.String()
-	if extended {
-		translated = extendMOORegexpBoundaries(translated)
-	}
+	translated := string(result)
 	if maxReference > captures {
 		// Toast compiles references to undefined registers successfully.
 		// Define them in an unreachable branch so the engine does likewise
@@ -1300,6 +1356,54 @@ func translateMOOPattern(pattern string) (string, bool, error) {
 		translated = "(?:" + translated + ")(?:(?!)" + strings.Repeat("()", maxReference-captures) + ")?"
 	}
 	return translated, extended, nil
+}
+
+func appendMOORegexpClass(result []byte, pattern string, start int, caseSensitive bool) ([]byte, int, error) {
+	result = append(result, '[')
+	i := start + 1
+	if i < len(pattern) && pattern[i] == '^' {
+		result = append(result, '^')
+		i++
+	}
+	first := i
+	var previous rune = -1
+	inRange := false
+	for i < len(pattern) && (pattern[i] != ']' || i == first) {
+		member, size := utf8.DecodeRuneInString(pattern[i:])
+		i += size
+		if !caseSensitive && 'A' <= member && member <= 'Z' {
+			member += 'a' - 'A'
+		}
+		switch {
+		case inRange:
+			// The first endpoint was already included as a member.
+			if previous < member {
+				result = append(result, '-')
+				result = appendMOORegexpClassMember(result, member)
+			}
+			previous = -1
+			inRange = false
+		case member == '-' && previous >= 0:
+			inRange = true
+		default:
+			result = appendMOORegexpClassMember(result, member)
+			previous = member
+		}
+	}
+	if i == len(pattern) {
+		return nil, 0, errors.New("unclosed character class in MOO pattern")
+	}
+	if inRange {
+		result = appendMOORegexpClassMember(result, '-')
+	}
+	return append(result, ']'), i + 1, nil
+}
+
+func appendMOORegexpClassMember(result []byte, member rune) []byte {
+	if strings.ContainsRune("[]^-\\", member) {
+		result = append(result, '\\')
+	}
+	return utf8.AppendRune(result, member)
 }
 
 func stringsDescriptors() []Descriptor {

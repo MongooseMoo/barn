@@ -122,24 +122,8 @@ func builtinToint(ctx *Execution, args []types.Value) types.Result {
 		return types.Ok(types.NewInt(0))
 
 	case types.TYPE_STR:
-		// Parse string as integer first. If that fails, parse as float and truncate.
-		// Per MOO semantics: returns 0 for unparseable strings (not E_INVARG).
-		str := strings.TrimSpace(val.Str())
-		i, err := strconv.ParseInt(str, 10, 64)
-		if err == nil {
-			return types.Ok(types.NewInt(i))
-		}
-		// On a pure-numeric overflow, ParseInt returns the saturated
-		// MaxInt64/MinInt64 together with ErrRange. MOO's strtoll-based toint()
-		// clamps the same way, so honor that value rather than falling through
-		// to the float path (which would wrap to the wrong extreme).
-		if numErr, ok := err.(*strconv.NumError); ok && numErr.Err == strconv.ErrRange {
-			return types.Ok(types.NewInt(i))
-		}
-		if f, ferr := strconv.ParseFloat(str, 64); ferr == nil {
-			return types.Ok(types.NewInt(int64(f)))
-		}
-		return types.Ok(types.NewInt(0))
+		i, _ := toastParseNumber(val.Str(), true)
+		return types.Ok(types.NewInt(i))
 
 	default:
 		// Cannot convert this type to int
@@ -173,9 +157,8 @@ func builtinTofloat(ctx *Execution, args []types.Value) types.Result {
 
 	case types.TYPE_STR:
 		// tofloat requires a complete, finite number.
-		str := strings.TrimSpace(val.Str())
-		f, consumed := cStrtod(str)
-		if consumed == 0 || consumed != len(str) || math.IsInf(f, 0) || math.IsNaN(f) {
+		f, ok := toastParseFloat(val.Str())
+		if !ok || math.IsInf(f, 0) || math.IsNaN(f) {
 			return types.Err(types.E_INVARG)
 		}
 		return types.Ok(types.NewFloat(f))
@@ -189,10 +172,13 @@ func builtinTofloat(ctx *Execution, args []types.Value) types.Result {
 // builtinToliteral converts a value to its MOO literal string representation
 // toliteral(value) -> str
 func builtinToliteral(ctx *Execution, args []types.Value) types.Result {
-	resultStr := publicLiteral(args[0])
-
-	// Check string length limit (update from load_server_options cache first)
+	// Render at most one byte past the quota so an exact fit still succeeds.
 	ctx.Session.UpdateContextLimits(ctx.Context)
+	maxBytes := math.MaxInt
+	if limit := ctx.MaxStringConcat; limit > 0 && limit < math.MaxInt {
+		maxBytes = limit + 1
+	}
+	resultStr := args[0].PublicLiteralPrefix(maxBytes)
 	if ctx.CheckStringLimit(len(resultStr)) != types.E_NONE {
 		return ctx.spaceResult()
 	}
@@ -203,33 +189,7 @@ func builtinToliteral(ctx *Execution, args []types.Value) types.Result {
 // PublicLiteral renders value as toliteral() does, the form Toast's
 // unparse_value gives error messages.
 func PublicLiteral(value types.Value) string {
-	return publicLiteral(value)
-}
-
-func publicLiteral(value types.Value) string {
-	switch value.Type() {
-	case types.TYPE_ANON:
-		return "*anonymous*"
-	case types.TYPE_WAIF:
-		return fmt.Sprintf("[[class = #%d, owner = #%d]]", value.Class(), value.Owner())
-	case types.TYPE_LIST:
-		elements := value.Elements()
-		parts := make([]string, len(elements))
-		for i := range elements {
-			parts[i] = publicLiteral(elements[i])
-		}
-		return "{" + strings.Join(parts, ", ") + "}"
-	case types.TYPE_MAP:
-		// Tree order — Toast's toliteral walks the rbtree with no re-sort.
-		pairs := value.Pairs()
-		parts := make([]string, len(pairs))
-		for i := range pairs {
-			parts[i] = publicLiteral(pairs[i][0]) + " -> " + publicLiteral(pairs[i][1])
-		}
-		return "[" + strings.Join(parts, ", ") + "]"
-	default:
-		return value.String()
-	}
+	return value.PublicLiteralPrefix(math.MaxInt)
 }
 
 // builtinToobj converts a value to an object reference
@@ -259,19 +219,9 @@ func builtinToobj(ctx *Execution, args []types.Value) types.Result {
 		return types.Ok(types.NewObj(0))
 
 	case types.TYPE_STR:
-		str := strings.TrimSpace(val.Str())
-		// Parse "#123" format
-		if len(str) > 0 && str[0] == '#' {
-			str = strings.TrimLeft(str[1:], " \t\n\v\f\r")
-		}
-		i, err := strconv.ParseInt(str, 10, 64)
-		if err != nil {
-			if numErr, ok := err.(*strconv.NumError); ok && numErr.Err == strconv.ErrRange {
-				return types.Ok(types.NewObj(types.ObjID(i)))
-			}
-			// Invalid string - return #0 per MOO semantics
-			return types.Ok(types.NewObj(0))
-		}
+		str := strings.TrimLeft(val.Str(), " ")
+		str, _ = strings.CutPrefix(str, "#")
+		i, _ := toastParseNumber(str, false)
 		return types.Ok(types.NewObj(types.ObjID(i)))
 
 	default:
@@ -306,11 +256,32 @@ func strictEqual(a, b types.Value) bool {
 
 	// For lists, recursively check with strictEqual
 	if a.Type() == types.TYPE_LIST && b.Type() == types.TYPE_LIST {
-		if a.Len() != b.Len() {
+		left, right := a.Elements(), b.Elements()
+		if len(left) != len(right) {
 			return false
 		}
-		for i := 1; i <= a.Len(); i++ {
-			if !strictEqual(a.Get(i), b.Get(i)) {
+		for i, item := range left {
+			other := right[i]
+			if item.Type() == other.Type() {
+				switch item.Type() {
+				case types.TYPE_INT, types.TYPE_OBJ, types.TYPE_ANON, types.TYPE_ERR, types.TYPE_BOOL:
+					if item != other && !item.Equal(other) {
+						return false
+					}
+					continue
+				case types.TYPE_FLOAT:
+					if item.Float() != other.Float() {
+						return false
+					}
+					continue
+				case types.TYPE_STR:
+					if item.Str() != other.Str() {
+						return false
+					}
+					continue
+				}
+			}
+			if !strictEqual(item, other) {
 				return false
 			}
 		}

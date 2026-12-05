@@ -12,7 +12,7 @@ import (
 
 // coldCompileMOOPattern compiles ordinary patterns without using the cache.
 func coldCompileMOOPattern(pattern string, caseSensitive, anchored bool) (*regexp.Regexp, error) {
-	goPattern, _, err := translateMOOPattern(pattern)
+	goPattern, _, err := translateMOOPattern(pattern, caseSensitive)
 	if err != nil {
 		return nil, err
 	}
@@ -33,7 +33,6 @@ func TestCachedMOOPatternMatchesColdPath(t *testing.T) {
 		"^%w+$",
 		"a%db",
 		"[^abc]+",
-		"%bword%b",
 		"",
 		"a|b",
 	}

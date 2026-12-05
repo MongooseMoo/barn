@@ -385,6 +385,10 @@ func builtinChr(ctx *Execution, args []types.Value) types.Result {
 	// Toast registers chr() with an arity of 0..N. Keep the empty call and
 	// variadic forms valid; appendValue also deliberately handles nested lists.
 	var out strings.Builder
+	limit := ctx.Session.maxStringConcatFor(ctx.Context)
+	fits := func(size int) bool {
+		return limit <= 0 || size <= limit-out.Len()
+	}
 
 	var appendValue func(v types.Value) types.ErrorCode
 	appendValue = func(v types.Value) types.ErrorCode {
@@ -397,16 +401,16 @@ func builtinChr(ctx *Execution, args []types.Value) types.Result {
 			if !ctx.IsWizard && (n < 32 || n > 254) {
 				return types.E_INVARG
 			}
-			// chr() yields the RAW byte for the code point. The ~XX binary
-			// notation is the job of encode_binary(), not chr(). A NUL cannot
-			// live inside a MOO string, so chr(0) contributes nothing.
-			if n != 0 {
-				out.WriteByte(byte(n))
+			if !fits(1) {
+				return types.E_QUOTA
 			}
+			out.WriteByte(byte(n))
 		case types.TYPE_STR:
-			for _, b := range []byte(v.Str()) {
-				out.WriteByte(b)
+			s := v.Str()
+			if !fits(len(s)) {
+				return types.E_QUOTA
 			}
+			out.WriteString(s)
 		case types.TYPE_LIST:
 			for i := 1; i <= v.Len(); i++ {
 				if err := appendValue(v.Get(i)); err != types.E_NONE {
@@ -420,17 +424,20 @@ func builtinChr(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	for _, arg := range args {
-		if err := appendValue(arg); err != types.E_NONE {
+		err := appendValue(arg)
+		if err == types.E_QUOTA {
+			return ctx.spaceResult()
+		}
+		if err != types.E_NONE {
 			return types.Err(err)
 		}
 	}
-	// Toast list.cc bf_chr builds into a stream; past max_string_concat that is
-	// make_space_pack().
-	if ctx.Session.CheckStringLengthForTask(ctx.Context, out.Len()) != types.E_NONE {
-		return ctx.spaceResult()
+	// Toast validates the whole input before copying the stream as a C string.
+	s := out.String()
+	if nul := strings.IndexByte(s, 0); nul >= 0 {
+		s = strings.Clone(s[:nul])
 	}
-
-	return types.Ok(types.NewStr(out.String()))
+	return types.Ok(types.NewStr(s))
 }
 
 func builtinAllMembers(ctx *Execution, args []types.Value) types.Result {
@@ -582,26 +589,23 @@ func builtinRelativeHeading(ctx *Execution, args []types.Value) types.Result {
 
 func builtinSimplexNoise(ctx *Execution, args []types.Value) types.Result {
 	coords := args[0].Elements()
-	if len(coords) == 0 || len(coords) > 4 {
-		return types.Ok(types.NewErr(types.E_TYPE))
-	}
-	values := make([]float64, len(coords))
-	for i, coord := range coords {
+	for _, coord := range coords {
 		if coord.Type() != types.TYPE_FLOAT {
 			return types.Err(types.E_TYPE)
 		}
-		values[i] = coord.Float()
 	}
 	var noise float64
-	switch len(values) {
+	switch len(coords) {
 	case 1:
-		noise = simplex1(values[0])
+		noise = simplex1(coords[0].Float())
 	case 2:
-		noise = simplex2(values[0], values[1])
+		noise = simplex2(coords[0].Float(), coords[1].Float())
 	case 3:
-		noise = simplex3(values[0], values[1], values[2])
+		noise = simplex3(coords[0].Float(), coords[1].Float(), coords[2].Float())
 	case 4:
-		noise = simplex4(values[0], values[1], values[2], values[3])
+		noise = simplex4(coords[0].Float(), coords[1].Float(), coords[2].Float(), coords[3].Float())
+	default:
+		return types.Ok(types.NewErr(types.E_TYPE))
 	}
 	return types.Ok(types.NewFloat(noise))
 }

@@ -94,9 +94,9 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 	var entryPairsBuf [8][2]types.Value
 	var entryPairs [][2]types.Value
 	if len(re.groupKeys) <= len(entryPairsBuf) {
-		entryPairs = entryPairsBuf[:len(re.groupKeys)]
+		entryPairs = entryPairsBuf[:0]
 	} else {
-		entryPairs = make([][2]types.Value, len(re.groupKeys))
+		entryPairs = make([][2]types.Value, 0, len(re.groupKeys))
 	}
 	var maxLoops uint32
 	// Toast resumes each pass at the end of the previous match
@@ -164,8 +164,14 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 				return pcreTooManyIterations(loops)
 			}
 		}
+		entryPairs = entryPairs[:0]
 		for i, key := range re.groupKeys {
-			entryPairs[i] = [2]types.Value{key, buildPcreCapture(text, offsets, loc[2*i], loc[2*i+1])}
+			groupStart, groupEnd := loc[2*i], loc[2*i+1]
+			// Only named captures appear when they did not participate.
+			if groupStart < 0 && i > 0 && re.groups[i-1] == "" {
+				continue
+			}
+			entryPairs = append(entryPairs, [2]types.Value{key, buildPcreCapture(text, offsets, groupStart, groupEnd)})
 		}
 		matchMap := types.NewMap(entryPairs)
 		if listLimit > 0 {
@@ -336,7 +342,7 @@ var (
 // participate.
 func buildPcreCapture(subject string, offsets []int, start, end int) types.Value {
 	if start < 0 {
-		return types.NewCaptureMap(pcreMatchKey, "", pcrePositionKey, 0, 0, false)
+		return types.NewCaptureMap(pcreMatchKey, "", pcrePositionKey, 0, -1, true)
 	}
 	byteStart, byteEnd := start, end
 	if offsets != nil {
