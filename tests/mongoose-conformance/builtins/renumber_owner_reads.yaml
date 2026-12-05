@@ -1,0 +1,88 @@
+name: renumber_owner_reads
+description: Renumber rewrites owners on other objects during the same task slice.
+requires:
+  builtins: [create, recycle, renumber, add_property, add_verb, property_info, set_property_info, verb_info, next_recycled_object, server_log]
+
+tests:
+  - name: observes_rewritten_owners_before_and_after_renumber
+    steps:
+      - run: |
+          hole = create($nothing);
+          target = create($nothing);
+          other = create($nothing);
+          other.owner = target;
+          add_property(other, "p", 1, {target, "r"});
+          add_property(other, "survivor", target, {player, "rw"});
+          add_verb(other, {target, "rxd", "v"}, {"this", "none", "this"});
+          recycle(hole);
+          return {hole, target, other};
+        as: wizard
+        capture: fixture
+      - run: |
+          f = {fixture};
+          other = f[3];
+          before = {other.owner, property_info(other, "p")[1], verb_info(other, "v")[1]};
+          moved = renumber(f[2]);
+          after = {other.owner, property_info(other, "p")[1], verb_info(other, "v")[1]};
+          other.survivor = moved;
+          return {before == {f[2], f[2], f[2]}, moved < f[2], after == {moved, moved, moved}};
+        as: wizard
+        expect:
+          value: [1, 1, 1]
+    cleanup:
+      - run: |
+          other = {fixture}[3];
+          if (valid(other) && valid(other.survivor)) recycle(other.survivor); endif
+          for obj in ({fixture})
+            if (valid(obj)) recycle(obj); endif
+          endfor
+        as: wizard
+  - name: observes_staged_{owner_case}_ownership_and_value_after_renumber
+    table:
+      columns: [owner_case, recycled_owner]
+      rows:
+        - [moving, 0]
+        - [recycled, 1]
+    steps:
+      - run: |
+          hole = create($nothing);
+          target = create($nothing);
+          other = create($nothing);
+          add_property(other, "p", 1, {target, "r"});
+          add_property(other, "q", 2, {player, "r"});
+          add_property(other, "survivor", target, {player, "rw"});
+          recycle(hole);
+          return {hole, target, other};
+        as: wizard
+        capture: fixture
+      - run: |
+          f = {fixture};
+          other = f[3];
+          hole = next_recycled_object();
+          server_log("renumber_owner_reads boundary");
+          other.owner = {recycled_owner} ? hole | f[2];
+          other.p = 12;
+          set_property_info(other, "q", {f[2], "w"});
+          moved = renumber(f[2]);
+          expected_owner = {recycled_owner} ? $nothing | moved;
+          other.survivor = moved;
+          return {moved == hole, other.owner == expected_owner, property_info(other, "p")[1] == moved, other.p == 12, property_info(other, "q") == {moved, "w"}};
+        as: wizard
+        expect:
+          value: [1, 1, 1, 1, 1]
+      - run: |
+          other = {fixture}[3];
+          moved = other.survivor;
+          expected_owner = {recycled_owner} ? $nothing | moved;
+          return {other.owner == expected_owner, property_info(other, "p")[1] == moved, other.p == 12, property_info(other, "q") == {moved, "w"}};
+        as: wizard
+        expect:
+          value: [1, 1, 1, 1]
+    cleanup:
+      - run: |
+          other = {fixture}[3];
+          if (valid(other) && valid(other.survivor)) recycle(other.survivor); endif
+          for obj in ({fixture})
+            if (valid(obj)) recycle(obj); endif
+          endfor
+        as: wizard
