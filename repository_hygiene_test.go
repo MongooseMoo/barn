@@ -8,78 +8,24 @@ import (
 )
 
 func TestRootRepositoryHygiene(t *testing.T) {
-	obsolete := []string{
-		"barn_look_me.txt",
-		"barn_look_output.txt",
-		"check_programmers.txt",
-		"create_test_verb.txt",
-		"sample_trace.txt",
-		"toast_look_me.txt",
-		"toast_look_output.txt",
-		"toast_test.txt",
-		"test_caller_perms.txt",
-		"test_catch.txt",
-		"test_catch2.txt",
-		"test_catch_expr.txt",
-		"test_connect.txt",
-		"test_debug_limit.txt",
-		"test_exact_mimic.txt",
-		"test_exact_mimic2.txt",
-		"test_exact_mimic3.txt",
-		"test_hook_error.txt",
-		"test_is_clear.txt",
-		"test_limit_boundary.txt",
-		"test_limit_debug.txt",
-		"test_news.txt",
-		"test_object_bytes.txt",
-		"test_object_bytes_full.txt",
-		"test_pass_simple.txt",
-		"test_primit2.txt",
-		"test_primitives.txt",
-		"test_prop_check.txt",
-		"test_queued_format.txt",
-		"test_range.txt",
-		"test_simple.txt",
-		"test_simple_error.txt",
-		"test_simple_limit.txt",
-		"test_toast_range.txt",
-		"test_toast_simple.txt",
-		"test_toast_wildcard.txt",
-		"test_traceback.txt",
-		"test_value_bytes_check.txt",
-		"test_vb.txt",
-		"test_vb2.txt",
-		"test_verb_multiline.txt",
-		"test_waif_nested.txt",
-		"test_wildcard.txt",
-	}
-	args := append([]string{"ls-files", "--"}, obsolete...)
-	output, err := exec.Command("git", args...).CombinedOutput()
-	if err != nil {
-		t.Fatalf("list obsolete tracked files: %v\n%s", err, output)
-	}
-	if tracked := strings.TrimSpace(string(output)); tracked != "" {
-		t.Errorf("obsolete root debug artifacts are still tracked:\n%s", tracked)
-	}
-
-	// Rule, not list: no tracked file at the repository root may match a scratch
-	// pattern. Agent notes belong in notes/, experiment artifacts in experiments/,
-	// transcripts and probe databases nowhere.
+	// Root scratch belongs in the cleanup workflow, not in the index.
 	scratchPatterns := []string{
-		"notes-*.md", "*.exe~", "*.exe", "*.stackdump", "nul.#*", "NUL.#*",
+		"notes-*.md", "*.exe~", "*.exe", "*.stackdump", "nul.#*",
 		"test_*.txt", "tmp_*.txt", "toast_*.txt", "toast_*.err", "toast_*.out",
 		"server_*.err", "server_*.out", "*.cpu", "*.mem", "*_results.txt",
+		"*_look_*.txt", "check_*.txt", "create_test_*.txt", "*_trace.txt",
+		"*.db.new", "*.waifids", "main.py", "hg.html", "compare.sh",
 	}
-	output, err = exec.Command("git", "ls-files", "--", ".").CombinedOutput()
+	output, err := exec.Command("git", "ls-files", "-z", "--", ".").CombinedOutput()
 	if err != nil {
 		t.Fatalf("list tracked files: %v\n%s", err, output)
 	}
-	for _, path := range strings.Split(strings.TrimSpace(string(output)), "\n") {
+	for _, path := range strings.Split(string(output), "\x00") {
 		if path == "" || strings.Contains(path, "/") {
 			continue
 		}
 		for _, pattern := range scratchPatterns {
-			if ok, _ := filepath.Match(pattern, path); ok {
+			if ok, _ := filepath.Match(pattern, strings.ToLower(path)); ok {
 				t.Errorf("tracked root file %q matches scratch pattern %q; move it under notes/, experiments/, or delete it", path, pattern)
 			}
 		}
@@ -140,7 +86,7 @@ func TestRootRepositoryHygiene(t *testing.T) {
 		"libstdc++-6.dll",
 		"libwinpthread-1.dll",
 	}
-	args = append([]string{"ls-files", "--error-unmatch", "--"}, protected...)
+	args := append([]string{"ls-files", "--error-unmatch", "--"}, protected...)
 	if output, err := exec.Command("git", args...).CombinedOutput(); err != nil {
 		t.Fatalf("protected fixtures and runtime DLLs must remain tracked: %v\n%s", err, output)
 	}
