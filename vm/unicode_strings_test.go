@@ -62,6 +62,13 @@ func TestUnicodeStringSearchBuiltins(t *testing.T) {
 	expectMOO(t, `return strtr("café", "é", "e");`, `"cafe"`)
 }
 
+func TestStringMembershipUsesIndexPositions(t *testing.T) {
+	expectMOO(t, `s = "éab"; return {index(s, "b"), "b" in s, s["b" in s], "B" in "€b"};`, `{3, 3, "b", 2}`)
+	expectMOO(t, `return {"aB" in "zABab", "k" in "éK", "é" in "CAFÉ", "z" in "é", "" in "", "" in "é"};`, `{2, 2, 4, 0, 1, 1}`)
+	expectMOO(t, "return {\"\xe9\" in \"a\xe9\", \"\xe9\" in \"a\xea\", \"B\" in \"é\xe9b\"};", `{2, 0, 3}`)
+	expectMOOError(t, `return 1 in "abc";`, types.E_TYPE)
+}
+
 func TestUnicodeStringMatchPositions(t *testing.T) {
 	expectMOO(t, `m = match("naïve", "ï"); return {m[1], m[2]};`, `{3, 3}`)
 	expectMOO(t, `m = match("é€xé€", "€"); return {m[1], m[2]};`, `{2, 2}`)

@@ -129,20 +129,25 @@ func builtinIndex(ctx *Execution, args []types.Value) types.Result {
 		}
 	}
 
-	// Positions count characters.
-	haystack, needle := args[0].Str(), args[1].Str()
-	hayLen, needleLen := args[0].StrCharLen(), args[1].StrCharLen()
+	return types.Ok(types.NewInt(StringIndex(args[0], args[1], caseSensitive, offset)))
+}
+
+// StringIndex returns the 1-based character position relative to a nonnegative
+// character offset, or zero if the needle is absent. Both values must be strings.
+func StringIndex(haystackValue, needleValue types.Value, caseSensitive bool, offset int) int64 {
+	haystack, needle := haystackValue.Str(), needleValue.Str()
+	hayLen, needleLen := haystackValue.StrCharLen(), needleValue.StrCharLen()
 
 	// Start searching from position (offset + 1) in 1-based terms
 	// which is offset in 0-based terms
 	startIdx := offset
 
 	if needleLen == 0 && startIdx <= hayLen {
-		return types.Ok(types.NewInt(1))
+		return 1
 	}
 
 	if startIdx >= hayLen {
-		return types.Ok(types.NewInt(0))
+		return 0
 	}
 
 	// i is the 0-based character index of the first match at or after
@@ -163,10 +168,10 @@ func builtinIndex(ctx *Execution, args []types.Value) types.Result {
 		i = searchChars(haystack, needle, !caseSensitive, startIdx, types.CharByteOffset(haystack, startIdx), hayLen-needleLen)
 	}
 	if i < 0 {
-		return types.Ok(types.NewInt(0))
+		return 0
 	}
 	// i is 0-based and at least offset, so the position i+1-offset is >= 1.
-	return types.Ok(types.NewInt(int64(i + 1 - offset)))
+	return int64(i + 1 - offset)
 }
 
 // charSize returns the byte length of the character starting at s[p].

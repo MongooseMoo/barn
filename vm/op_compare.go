@@ -1,8 +1,10 @@
 package vm
 
 import (
-	"github.com/MongooseMoo/barn/types"
 	"strings"
+
+	"github.com/MongooseMoo/barn/builtins"
+	"github.com/MongooseMoo/barn/types"
 )
 
 // Comparison operations
@@ -194,13 +196,7 @@ func (vm *VM) executeIn() error {
 
 	case types.TYPE_STR:
 		if element.Type() == types.TYPE_STR {
-			haystack := strings.ToLower(collection.Str())
-			needle := strings.ToLower(element.Str())
-			if pos := strings.Index(haystack, needle); pos >= 0 {
-				vm.Push(types.NewInt(int64(pos + 1)))
-			} else {
-				vm.Push(types.NewInt(0))
-			}
+			vm.Push(types.NewInt(builtins.StringIndex(collection, element, false, 0)))
 			return nil
 		}
 		return newMooError(types.E_TYPE, "invalid element type for 'in' with string")
