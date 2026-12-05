@@ -1,27 +1,47 @@
 package types
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+)
 
 // StringPrefix returns up to maxBytes bytes of the MOO literal representation.
 // A byte limit can end in the middle of a UTF-8 rune.
 func (v Value) StringPrefix(maxBytes int) string {
+	return v.literalPrefix(maxBytes, false)
+}
+
+// PublicLiteralPrefix returns up to maxBytes bytes of the toliteral() spelling.
+// It hides anonymous object IDs and describes waifs by class and owner.
+func (v Value) PublicLiteralPrefix(maxBytes int) string {
+	return v.literalPrefix(maxBytes, true)
+}
+
+func (v Value) literalPrefix(maxBytes int, public bool) string {
 	if maxBytes <= 0 {
 		return ""
 	}
-	f := literalFormatter{limit: maxBytes}
+	f := literalFormatter{limit: maxBytes, public: public}
 	f.value(v)
 	return f.text.String()
 }
 
 type literalFormatter struct {
-	text  strings.Builder
-	limit int
+	text   strings.Builder
+	limit  int
+	public bool
 }
 
 func (f *literalFormatter) write(s string) bool {
 	n := min(len(s), f.limit-f.text.Len())
 	f.text.WriteString(s[:n])
 	return f.text.Len() < f.limit
+}
+
+func (f *literalFormatter) writeInt(prefix string, n int64) bool {
+	var scratch [22]byte // A two-byte prefix and a signed 64-bit integer.
+	digits := strconv.AppendInt(append(scratch[:0], prefix...), n, 10)
+	return f.write(string(digits))
 }
 
 func (f *literalFormatter) value(v Value) {
@@ -40,7 +60,7 @@ func (f *literalFormatter) value(v Value) {
 			if i > 0 && !f.write(", ") {
 				return
 			}
-			if item.IsNone() {
+			if !f.public && item.IsNone() {
 				f.write("0")
 			} else {
 				f.value(item)
@@ -52,6 +72,25 @@ func (f *literalFormatter) value(v Value) {
 			first := true
 			f.mapEntries(v.mapToastRoot(), &first)
 			f.write("]")
+		}
+	case TYPE_INT:
+		f.writeInt("", v.Int())
+	case TYPE_OBJ:
+		f.writeInt("#", int64(v.ID()))
+	case TYPE_ANON:
+		if f.public {
+			f.write("*anonymous*")
+		} else {
+			f.writeInt("*#", int64(v.ID()))
+		}
+	case TYPE_WAIF:
+		if !f.public {
+			f.write(v.String())
+			return
+		}
+		if f.write("[[class = ") && f.writeInt("#", int64(v.Class())) &&
+			f.write(", owner = ") && f.writeInt("#", int64(v.Owner())) {
+			f.write("]]")
 		}
 	default:
 		f.write(v.String())

@@ -38,19 +38,24 @@ func ExpandBuiltinFrames(stack []ActivationFrame) []ActivationFrame {
 	result := make([]ActivationFrame, 0, size)
 	for index, frame := range stack {
 		if index > 0 && frame.BuiltinCaller != "" {
-			result = append(result, ActivationFrame{
-				This: ObjNothing, ThisValue: None, Programmer: ObjNothing,
-				VerbLoc: ObjNothing, Player: frame.Player,
-				Verb: frame.BuiltinCaller, StoredVerb: frame.BuiltinCaller,
-				LineNumber: frame.BuiltinPC, IsBuiltinFrame: true,
-				RuntimeVariables:        frame.RuntimeVariables,
-				RuntimeVariableSnapshot: frame.RuntimeVariableSnapshot,
-			})
+			result = append(result, frame.BuiltinActivation())
 		}
 		frame.BuiltinCaller, frame.BuiltinPC = "", 0
 		result = append(result, frame)
 	}
 	return result
+}
+
+// BuiltinActivation supplies the synthetic continuation entry that sits below
+// this activation. Callers check whether BuiltinCaller is set first.
+func (a *ActivationFrame) BuiltinActivation() ActivationFrame {
+	return ActivationFrame{
+		This: ObjNothing, ThisValue: None, Programmer: ObjNothing,
+		VerbLoc: ObjNothing, Player: a.Player,
+		Verb: a.BuiltinCaller, StoredVerb: a.BuiltinCaller,
+		LineNumber: a.BuiltinPC, IsBuiltinFrame: true,
+		RuntimeVariables: a.RuntimeVariables, RuntimeVariableSnapshot: a.RuntimeVariableSnapshot,
+	}
 }
 
 // TracebackVerb returns the stored verb name spec without requiring callers to

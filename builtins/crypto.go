@@ -1573,18 +1573,18 @@ func bcryptBase64Encode(data []byte) string {
 
 func cryptoDescriptors() []Descriptor {
 	return []Descriptor{
-		function("encode_base64", builtinEncodeBase64, 1, 2, 2, -1),
-		function("decode_base64", builtinDecodeBase64, 1, 2, 2, -1),
-		function("encode_binary", builtinEncodeBinary, 0, -1),
-		function("decode_binary", builtinDecodeBinary, 1, 2, 2, -1),
-		function("crypt", builtinCrypt, 1, 2, 2, 2),
-		function("string_hash", builtinStringHash, 1, 3, 2, 2, -1),
-		function("binary_hash", builtinBinaryHash, 1, 3, 2, 2, -1),
-		function("value_hash", builtinValueHash, 1, 3, -1, 2, -1),
-		function("string_hmac", builtinStringHmac, 2, 4, 2, 2, 2, -1),
-		function("binary_hmac", builtinBinaryHmac, 2, 4, 2, 2, 2, -1),
-		function("value_hmac", builtinValueHmac, 2, 4, -1, 2, 2, -1),
-		function("salt", builtinSalt, 2, 2, 2, 2),
-		function("random_bytes", builtinRandomBytes, 1, 1, 0),
+		function("encode_base64", Ambient, builtinEncodeBase64, 1, 2, 2, -1),
+		function("decode_base64", Ambient, builtinDecodeBase64, 1, 2, 2, -1),
+		function("encode_binary", Ambient, builtinEncodeBinary, 0, -1),
+		function("decode_binary", Ambient, builtinDecodeBinary, 1, 2, 2, -1),
+		function("crypt", Ambient, builtinCrypt, 1, 2, 2, 2),
+		function("string_hash", Pure, builtinStringHash, 1, 3, 2, 2, -1),
+		function("binary_hash", Pure, builtinBinaryHash, 1, 3, 2, 2, -1),
+		function("value_hash", Ambient, builtinValueHash, 1, 3, -1, 2, -1),
+		function("string_hmac", Pure, builtinStringHmac, 2, 4, 2, 2, 2, -1),
+		function("binary_hmac", Pure, builtinBinaryHmac, 2, 4, 2, 2, 2, -1),
+		function("value_hmac", Ambient, builtinValueHmac, 2, 4, -1, 2, 2, -1),
+		function("salt", Pure, builtinSalt, 2, 2, 2, 2),
+		function("random_bytes", Ambient, builtinRandomBytes, 1, 1, 0),
 	}
 }

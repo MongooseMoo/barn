@@ -88,9 +88,12 @@ func (vm *VM) executeCallBuiltin(funcID int) error {
 		return VMException{Code: types.E_INVARG}
 	}
 
-	// Sync task call-stack line numbers only for builtins that expose them.
-	if vm.Builtins.Registry().NeedsLineSyncByID(funcID) {
-		vm.syncTaskLineNumbers()
+	// A line-less callers() does not need to resolve or write source lines.
+	registry := vm.Builtins.Registry()
+	if registry.NeedsLineSyncByID(funcID) {
+		if registry.NameByID(funcID) != "callers" || (len(args) == 1 && args[0].Truthy()) {
+			vm.syncTaskLineNumbers()
+		}
 	}
 
 	execution := vm.builtinExecution()

@@ -1,0 +1,38 @@
+name: delete_property_numbered_receiver
+description: delete_property rejects anonymous receivers and deletes numbered objects' local properties.
+requires:
+  builtins:
+    - add_property
+    - create
+    - delete_property
+    - recycle
+tests:
+  - name: rejects_anonymous_receiver_before_lookup
+    permission: wizard
+    statement: |
+      p = create($nothing);
+      add_property(p, "foo", 7, {player, "rw"});
+      a = create(p, 1);
+      result = {`delete_property(a, "foo") ! ANY' == E_TYPE,
+                `delete_property(a, "missing") ! ANY' == E_TYPE, a.foo};
+      recycle(a);
+      recycle(p);
+      return result;
+    expect:
+      value: [1, 1, 7]
+
+  - name: numbered_receiver_error_order_and_deletion
+    permission: wizard
+    statement: |
+      p = create($nothing);
+      add_property(p, "foo", 7, {player, "rw"});
+      c = create(p);
+      result = {`delete_property(c, "foo") ! ANY' == E_PROPNF,
+                `delete_property(#-1, 1) ! ANY' == E_TYPE,
+                `delete_property(#-1, "foo") ! ANY' == E_INVARG,
+                delete_property(p, "foo"), `c.foo ! ANY' == E_PROPNF};
+      recycle(c);
+      recycle(p);
+      return result;
+    expect:
+      value: [1, 1, 1, 0, 1]
