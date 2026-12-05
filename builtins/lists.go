@@ -244,24 +244,21 @@ func builtinIsMember(ctx *Execution, args []types.Value) types.Result {
 		return types.Ok(types.NewInt(0))
 
 	case types.TYPE_MAP:
-		collection := args[1]
-		// For maps, is_member searches for a VALUE and returns the 1-based
-		// tree-order position of its key, or 0 if not found (Toast ismember
-		// iterates the rbtree; no separate sort exists there).
-		// This is case-SENSITIVE for string values (uses strictEqual)
-		pairs := collection.Pairs()
-		for i, pair := range pairs {
-			if eq, handled := promoteMemberEqual(ctx, value, pair[1]); handled {
-				if eq {
-					return types.Ok(types.NewInt(int64(i + 1)))
-				}
-				continue
+		// Map membership returns the first matching value's 1-based position
+		// in the map's tree order.
+		var position, match int64
+		args[1].VisitMapPairs(func(_ types.Value, item types.Value) bool {
+			position++
+			equal, handled := promoteMemberEqual(ctx, value, item)
+			if !handled {
+				equal = memberEqual(item, value, caseMatters)
 			}
-			if memberEqual(pair[1], value, caseMatters) {
-				return types.Ok(types.NewInt(int64(i + 1)))
+			if equal {
+				match = position
 			}
-		}
-		return types.Ok(types.NewInt(0))
+			return !equal
+		})
+		return types.Ok(types.NewInt(match))
 
 	default:
 		return types.Err(types.E_INVARG)
@@ -919,15 +916,12 @@ func builtinSlice(ctx *Execution, args []types.Value) types.Result {
 
 	case types.TYPE_STR:
 		// String key for map lookups
-		key := index.Str()
-
-		for j := 1; j <= list.Len(); j++ {
-			elem := list.Get(j)
+		for _, elem := range list.Elements() {
 			if elem.Type() != types.TYPE_MAP {
 				return types.Err(types.E_INVARG)
 			}
 
-			val, found := elem.MapGet(types.NewStr(key))
+			val, found := elem.MapGet(index)
 			if found {
 				result = append(result, val)
 			} else if hasDefault {
