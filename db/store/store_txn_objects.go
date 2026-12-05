@@ -240,6 +240,7 @@ func (tx *StoreTxn) CreateObject(parents []types.ObjID, owner types.ObjID, anony
 
 	st := tx.ensureStage()
 	lazySet(&st.createdObjects, newID, cloneObjectForReadTxn(obj))
+	tx.recordCreationTombstone(newID, st)
 	lazySet(&tx.objects, newID, obj)
 	tx.beforeFirstOwn()
 	lazySet(&tx.owned, newID, facetsAll)
@@ -261,6 +262,29 @@ func (tx *StoreTxn) CreateObject(parents []types.ObjID, owner types.ObjID, anony
 		tx.maxObjID = newID
 	}
 	return newID, types.E_NONE
+}
+
+func (tx *StoreTxn) recordCreationTombstone(id types.ObjID, st *txnStagedWrites) {
+	s := tx.store
+	if s.load(id) == nil {
+		return
+	}
+	// Coarse operations can install an image and then finish mutating it under
+	// the write lock. Read its fields under the same lock as a snapshot lookup.
+	if !tx.locked {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+	}
+	previous := s.load(id)
+	if previous == nil || !previous.recycled {
+		return
+	}
+	// A coarse flush can have published this task's recycle after readTS.
+	cached := tx.objects[id]
+	if version := objectVersion(previous); version <= tx.readTS ||
+		(cached != nil && cached.recycled && objectVersion(cached) == version) {
+		lazySet(&st.createdOver, id, previous)
+	}
 }
 
 // MaxObject returns the highest non-anonymous id visible to this txn, including its own

@@ -218,16 +218,13 @@ func (s *Store) Recreate(id types.ObjID, parent types.ObjID, owner types.ObjID) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	// Both a loaded empty slot and an in-memory tombstone must fall
+	// inside the current numbered range. A reset may have shortened it.
+	if id <= 0 || int64(id) > s.ids.max.Load() {
+		return fmt.Errorf("object #%d does not exist", id)
+	}
 	obj := s.load(id)
-	if obj == nil {
-		// A slot loaded as recycled holds no placeholder (AddRecycledSlot), so
-		// an empty slot up to max_object() is as recyclable as one this process
-		// recycled: Toast accepts any invalid id in 1..db_last_used_objid()
-		// (objects.cc bf_recreate).
-		if id <= 0 || int64(id) > s.ids.max.Load() {
-			return fmt.Errorf("object #%d does not exist", id)
-		}
-	} else if !obj.recycled {
+	if obj != nil && !obj.recycled {
 		return fmt.Errorf("object #%d is not recycled", id)
 	}
 	if parent != types.ObjNothing && !validLiveObject(s.load(parent)) {
