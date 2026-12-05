@@ -80,7 +80,7 @@ func TestMayHoldFinalizableNestedAndLazy(t *testing.T) {
 // header. Before this held, `l = {@l, x}` re-scanned the whole list at each
 // SET_VAR because each appended header inherited Unknown from its parent.
 func TestMayHoldFinalizableDerivedFromUnscannedSource(t *testing.T) {
-	l := NewList([]Value{NewInt(1)})
+	l := NewList([]Value{NewInt(1), NewInt(2), NewInt(3)})
 	if l.sliceList().cachedFinalizableState() != finalizableUnknown {
 		t.Fatal("NewList should start unscanned")
 	}
@@ -91,11 +91,11 @@ func TestMayHoldFinalizableDerivedFromUnscannedSource(t *testing.T) {
 		}
 	}
 	for name, derived := range map[string]Value{
-		"Set":      NewList([]Value{NewInt(1), NewInt(2)}).Set(1, NewInt(0)),
-		"Slice":    NewList([]Value{NewInt(1), NewInt(2)}).Slice(1, 1),
-		"Concat":   NewList([]Value{NewInt(1)}).Concat(NewList([]Value{NewInt(2)})),
-		"InsertAt": NewList([]Value{NewInt(1)}).InsertAt(1, NewInt(0)),
-		"DeleteAt": NewList([]Value{NewInt(1), NewInt(2)}).DeleteAt(1),
+		"Set":      NewList([]Value{NewInt(1), NewInt(2), NewInt(3)}).Set(1, NewInt(0)),
+		"Slice":    NewList([]Value{NewInt(1), NewInt(2), NewInt(3)}).Slice(1, 1),
+		"Concat":   NewList([]Value{NewInt(1), NewInt(2), NewInt(3)}).Concat(NewList([]Value{NewInt(2)})),
+		"InsertAt": NewList([]Value{NewInt(1), NewInt(2), NewInt(3)}).InsertAt(1, NewInt(0)),
+		"DeleteAt": NewList([]Value{NewInt(1), NewInt(2), NewInt(3)}).DeleteAt(1),
 	} {
 		if derived.sliceList().cachedFinalizableState() != finalizableNone {
 			t.Fatalf("%s from an unscanned clean source should be proven clean", name)
