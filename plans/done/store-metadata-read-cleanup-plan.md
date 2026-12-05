@@ -44,11 +44,11 @@ Allowed remaining hits must be recorded explicitly, for example:
 Status: complete.
 
 Work:
-- Write this plan to `plans/store-metadata-read-cleanup-plan.md`.
+- Write the metadata read cleanup plan.
 - Commit the plan before implementation.
 
 Gates:
-- `git diff --check -- plans/store-metadata-read-cleanup-plan.md`
+- `git diff --check -- plans/done/store-metadata-read-cleanup-plan.md`
 
 ## Phase 1 - First Metadata Read Slice
 

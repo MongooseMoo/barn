@@ -146,6 +146,21 @@ Where things are:
 The Windows DLLs at the repository root (SQLite, PCRE, Argon2, Nettle and the
 MinGW runtime) are required there; leave them tracked.
 
+## Housekeeping
+
+Active plans live in `plans/`. See [completed plans](plans/done/README.md) for
+their delivery records. Agent task notes live in `agent-notes/`.
+
+Use PowerShell to report root scratch, delete untracked scratch on request, or
+move old root notes into `notes/archive/<year>/`. An existing note with the
+same archive name stops the operation before any files are changed.
+
+```powershell
+.\scripts\clean-scratch.ps1
+.\scripts\clean-scratch.ps1 -Force
+.\scripts\clean-scratch.ps1 -ArchiveNotes
+```
+
 ## Further reading
 
 - [`spec/`](spec/README.md): the MOO language and builtins as ToastStunt implements them

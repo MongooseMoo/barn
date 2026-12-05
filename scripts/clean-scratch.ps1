@@ -30,11 +30,33 @@ param(
 
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
-Set-Location -LiteralPath $repoRoot
+
+# Git quotes unusual names without -z. Read the UTF-8 bytes independently of
+# the console encoding so tracked filenames remain protected in Windows PowerShell.
+$gitInfo = New-Object System.Diagnostics.ProcessStartInfo
+$gitInfo.FileName = (Get-Command git -CommandType Application).Source
+$gitInfo.Arguments = 'ls-files -z -- .'
+$gitInfo.WorkingDirectory = $repoRoot
+$gitInfo.UseShellExecute = $false
+$gitInfo.RedirectStandardOutput = $true
+$git = [System.Diagnostics.Process]::Start($gitInfo)
+try {
+    $encoding = [System.Text.UTF8Encoding]::new($false, $true)
+    $reader = [System.IO.StreamReader]::new($git.StandardOutput.BaseStream, $encoding, $false)
+    try {
+        $trackedPaths = $reader.ReadToEnd()
+    } finally {
+        $reader.Dispose()
+    }
+    $git.WaitForExit()
+    if ($git.ExitCode -ne 0) { throw "git ls-files failed (exit $($git.ExitCode)); scratch was left alone." }
+} finally {
+    $git.Dispose()
+}
 
 $tracked = @{}
-foreach ($line in (& git ls-files)) {
-    if ($line -and -not $line.Contains("/")) { $tracked[$line] = $true }
+foreach ($path in $trackedPaths.Split([char]0)) {
+    if ($path -and -not $path.Contains("/")) { $tracked[$path] = $true }
 }
 
 $scratchPatterns = @(
@@ -69,19 +91,38 @@ foreach ($f in ($scratch | Sort-Object Length -Descending | Select-Object -First
 if ($scratch.Count -gt 15) { Write-Host ("  ... and {0} more" -f ($scratch.Count - 15)) }
 Write-Host ("Untracked agent notes: {0} files" -f $notes.Count)
 
+if ($ArchiveNotes -and $notes.Count -gt 0) {
+    $archive = Join-Path $repoRoot ("notes/archive/{0}" -f (Get-Date).Year)
+    foreach ($f in $notes) {
+        $destination = Join-Path $archive $f.Name
+        if (Test-Path -LiteralPath $destination) { throw "Archive destination already exists: $destination" }
+    }
+}
+
 if ($Force) {
-    foreach ($f in $scratch) { Remove-Item -LiteralPath $f.FullName -Force -Confirm:$false }
+    foreach ($f in $scratch) {
+        if ($env:OS -eq "Windows_NT" -and $f.Name -like "nul.#*") {
+            # The verbatim path keeps Windows from resolving this filename as NUL.
+            $literalPath = if ($f.FullName.StartsWith('\\')) {
+                '\\?\UNC\' + $f.FullName.Substring(2)
+            } else {
+                '\\?\' + $f.FullName
+            }
+            if ($f.IsReadOnly) { [System.IO.File]::SetAttributes($literalPath, [System.IO.FileAttributes]::Normal) }
+            [System.IO.File]::Delete($literalPath)
+        } else {
+            Remove-Item -LiteralPath $f.FullName -Force -Confirm:$false
+        }
+    }
     Write-Host ("Deleted {0} scratch files." -f $scratch.Count)
 } else {
     Write-Host "Dry run: pass -Force to delete the scratch files above."
 }
 
 if ($ArchiveNotes -and $notes.Count -gt 0) {
-    $year = (Get-Date).Year
-    $archive = Join-Path $repoRoot ("notes/archive/{0}" -f $year)
     New-Item -ItemType Directory -Force -Path $archive | Out-Null
     foreach ($f in $notes) {
-        Move-Item -LiteralPath $f.FullName -Destination (Join-Path $archive $f.Name) -Force
+        [System.IO.File]::Move($f.FullName, (Join-Path $archive $f.Name))
     }
     Write-Host ("Archived {0} notes into {1}." -f $notes.Count, $archive)
 } elseif ($notes.Count -gt 0) {
