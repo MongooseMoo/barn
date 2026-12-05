@@ -146,7 +146,11 @@ func canonicalFoldRune(r rune) rune {
 
 func equalNormalizedStrings(a, b string) bool {
 	a, b = normalizeBinaryString(a), normalizeBinaryString(b)
-	return equalFoldedASCII(a, b) || strings.EqualFold(a, b) && utf8.ValidString(a) && utf8.ValidString(b)
+	return equalFoldedASCII(a, b) || equalFoldedUTF8(a, b)
+}
+
+func equalFoldedUTF8(a, b string) bool {
+	return strings.EqualFold(a, b) && utf8.ValidString(a) && utf8.ValidString(b)
 }
 
 func compareFoldedASCII(a, b string) int {
