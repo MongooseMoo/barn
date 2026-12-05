@@ -36,10 +36,11 @@ func cIsSpace(c byte) bool {
 	return c == ' ' || (c >= '\t' && c <= '\r')
 }
 
-// toastParseNumber is Toast's parse_number(str, &n, 0) (numbers.cc:81-97):
+// toastParseNumber is Toast's parse_number (numbers.cc:64-81):
 // strtoimax base 10 (leading isspace, sign, digits, clamped on overflow),
-// followed only by ' '.
-func toastParseNumber(s string) (int64, bool) {
+// with a strtod retry at a decimal point, exponent, or absent integer prefix
+// when tryFloat is set. Only ASCII spaces may follow the number.
+func toastParseNumber(s string, tryFloat bool) (int64, bool) {
 	i := 0
 	for i < len(s) && cIsSpace(s[i]) {
 		i++
@@ -61,13 +62,15 @@ func toastParseNumber(s string) (int64, bool) {
 		}
 		i++
 	}
-	if i == start {
-		return 0, false
-	}
-	for ; i < len(s); i++ {
-		if s[i] != ' ' {
+	if tryFloat && (i == start || (i < len(s) && strings.ContainsRune(".eE", rune(s[i])))) {
+		f, consumed := cStrtod(s)
+		if !toastNumberComplete(s, consumed) {
 			return 0, false
 		}
+		return int64(f), true
+	}
+	if i == start || !toastNumberComplete(s, i) {
+		return 0, false
 	}
 	switch {
 	case neg && (overflow || mag > 1<<63):
@@ -78,6 +81,10 @@ func toastParseNumber(s string) (int64, bool) {
 		return math.MaxInt64, true
 	}
 	return int64(mag), true
+}
+
+func toastNumberComplete(s string, consumed int) bool {
+	return consumed > 0 && strings.TrimLeft(s[consumed:], " ") == ""
 }
 
 // toastParseFloat is Toast's parse_float (numbers.cc:116-135): skip ' ', take
@@ -93,13 +100,8 @@ func toastParseFloat(s string) (float64, bool) {
 		i++
 	}
 	f, n := cStrtod(s[i:])
-	if n == 0 {
+	if !toastNumberComplete(s[i:], n) {
 		return 0, false
-	}
-	for _, c := range []byte(s[i+n:]) {
-		if c != ' ' {
-			return 0, false
-		}
 	}
 	if neg {
 		f = -f
@@ -213,11 +215,11 @@ func cStrtod(s string) (float64, int) {
 // sqliteStringToMOO is string_to_moo_type (sqlite.cc:48-81) for non-NULL text.
 func sqliteStringToMOO(s string, parseObjects, sanitize bool) types.Value {
 	if parseObjects && len(s) > 0 && s[0] == '#' {
-		if n, ok := toastParseNumber(s[1:]); ok {
+		if n, ok := toastParseNumber(s[1:], false); ok {
 			return types.NewObj(types.ObjID(n))
 		}
 	}
-	if n, ok := toastParseNumber(s); ok {
+	if n, ok := toastParseNumber(s, false); ok {
 		return types.NewInt(n)
 	}
 	if f, ok := toastParseFloat(s); ok {
