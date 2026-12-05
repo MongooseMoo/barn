@@ -321,7 +321,6 @@ jobs:
             --moo-suite-path=root/empty_notifications.yaml \
             --moo-suite-path=builtins/eval_error_unwind.yaml \
             --moo-suite-path=builtins/clear_property_metadata.yaml \
-            --moo-suite-path=builtins/delete_property_numbered_receiver.yaml \
             --moo-suite-path=builtins/substitute_trailing_percent.yaml \
             --moo-suite-path=builtins/recycle_unrelated_tasks.yaml \
             --moo-suite-path=builtins/file_writelines.yaml \
@@ -336,6 +335,7 @@ jobs:
             --fail-on-unexpected-skip --strict-markers \
             --admission-evidence-output="${{ github.workspace }}/notifications-admission.json" \
             --admission-evidence-context="barn-notifications:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${GITHUB_SHA}" \
+            --moo-suite-path=builtins/delete_property_numbered_receiver.yaml \
             --junitxml="${{ github.workspace }}/notifications-results.xml" -q
 
           # The Mongoose coverage oracle enables numeric promotion, unlike the stock oracle above.
