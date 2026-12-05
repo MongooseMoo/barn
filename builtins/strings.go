@@ -1048,14 +1048,14 @@ func builtinSubstitute(ctx *Execution, args []types.Value) types.Result {
 	subjectText := matchResult.Get(4).Str()
 	subjectView := types.CharViewOf(subjectText)
 	subjectLen := subjectView.Len()
-	validRange := func(start, end int, allowUnused bool) bool {
-		if allowUnused && start == 0 && end == -1 {
+	validRange := func(start, end int) bool {
+		if start == 0 && end == -1 {
 			return true
 		}
 		return start >= 1 && start <= subjectLen+1 && end >= 0 && end <= subjectLen && start-1 <= end
 	}
 
-	if !validRange(int(startVal), int(endVal), false) {
+	if !validRange(int(startVal), int(endVal)) {
 		return types.Err(types.E_INVARG)
 	}
 	if subs.Len() != 9 {
@@ -1076,7 +1076,7 @@ func builtinSubstitute(ctx *Execution, args []types.Value) types.Result {
 		}
 		start := int(groupRange.Get(1).Int())
 		end := int(groupRange.Get(2).Int())
-		if !validRange(start, end, true) {
+		if !validRange(start, end) {
 			return types.Err(types.E_INVARG)
 		}
 		groupRanges[i-1] = [2]int{start, end}

@@ -125,6 +125,25 @@ func TestSubstituteUnusedCaptureSubstitutesEmptyString(t *testing.T) {
 	}
 }
 
+func TestSubstituteUnusedFullMatchSubstitutesEmptyString(t *testing.T) {
+	ctx := newTestExecution()
+	groups := make([]types.Value, 9)
+	for i := range groups {
+		groups[i] = unusedMatchGroup
+	}
+	match := types.NewList([]types.Value{
+		types.NewInt(0),
+		types.NewInt(-1),
+		types.NewList(groups),
+		types.NewStr(""),
+	})
+
+	res := admitTestBuiltin("substitute", ctx, []types.Value{types.NewStr("%0"), match})
+	if !res.IsNormal() || res.Val.Type() != types.TYPE_STR || res.Val.Str() != "" {
+		t.Fatalf("substitute returned %+v, want an empty string", res)
+	}
+}
+
 func TestSubstituteChecksPendingStringLimitBeforeExpansion(t *testing.T) {
 	ctx := newTestExecution()
 	subject := strings.Repeat("a", 1021)
