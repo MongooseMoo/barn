@@ -39,9 +39,68 @@ over 106 MB. This branch removes three of them. The remaining 51 ms over the
 pre-#392 baseline is the one pass over the previous generation, plus the
 journal write and directory syncs that recovery needs.
 
-`barn.checkpoint_last_ms` also includes `#0:checkpoint_started` and
-`#0:checkpoint_finished` hooks and the task snapshot. Those are unchanged by
-this work, so the deltas above carry over to the metric.
+At both historical revisions `barn.checkpoint_last_ms` starts after
+`#0:checkpoint_started` returns and includes task and connection snapshots,
+the checkpoint writer, and `#0:checkpoint_finished`. The direct writer timings
+above measure only the checkpoint writer.
+
+## Follow-up on the original Mongoose snapshot
+
+The archived `mongoose.db.new` is 106,067,660 bytes with SHA-256
+`489ff8d14884392dcfba6cd88d407e53a2140c03d4f0cc4b1b19cf2afd8a031e`,
+matching the [earlier Mongoose experiment](../2026-10-04-bench-players-toast-vs-barn.md).
+Both historical revisions loaded version 17 with 53,276 objects. With the
+restored task queues intact, both checkpoints failed before updating
+`barn.checkpoint_last_ms`:
+
+```text
+ab78a08  write queued task 43199186: write rtenv: runtime environment has 3 names for 38 values
+800174d  write queued task 1343132458: write rtenv: runtime environment has 3 names for 38 values
+```
+
+The test invoked the ordinary server checkpoint after `Server.LoadDatabase`,
+without starting listeners or background scheduling. The snapshot copy was
+kept byte-identical and each trial wrote into its own disposable directory.
+
+For a controlled comparison, the [measurement harness](checkpoint_metric_test.go.txt)
+excluded queued forks whose environment-name and value counts differed, only
+in the test process and before starting the checkpoint. Both forks `43199186`
+and `1343132458` have three names for 38 values. The loader's own warnings
+about unrestorable suspended tasks remain visible in the trial logs.
+
+To reproduce, copy the harness into `server/checkpoint_metric_experiment_test.go`
+in each historical checkout and build it with `go test -c -o /path/to/metric.test
+./server`. Run from each fresh disposable trial directory containing the copied
+fixture, using the corresponding test binary:
+
+```sh
+CHECKPOINT_FILTER_INVALID_FORKS=1 CHECKPOINT_FIXTURE="$PWD/mongoose.db.new" \
+  GOMAXPROCS=4 /path/to/metric.test -test.v -test.run '^TestMeasureCheckpointMetric$' \
+  -test.count=1 -test.timeout=90s
+```
+
+Omit `CHECKPOINT_FILTER_INVALID_FORKS` to repeat the unchanged-input check.
+The first checkpoint creates the previous generation. The second replaces it.
+These are sequential WSL2 Debian trials on Linux/amd64, ext4, Go 1.27.1 and an
+AMD Ryzen 9 5950X. The run order was `ab78a08`, `800174d`, `800174d`, `ab78a08`,
+`ab78a08`, `800174d`, with a fresh process and non-reflink input copy each time.
+
+| Trial | Revision | First publication, ms | Replacing publication, ms |
+|---|---|---:|---:|
+| 1 | `ab78a08` | 8322 | 7015 |
+| 2 | `800174d` | 7484 | 9829 |
+| 3 | `800174d` | 7650 | 9516 |
+| 4 | `ab78a08` | 9391 | 7591 |
+| 5 | `ab78a08` | 9423 | 9971 |
+| 6 | `800174d` | 7592 | 7240 |
+
+All six runs completed and the six input copies and source retained the
+fixture SHA-256. The replacing checkpoint wrote 105,880,379 bytes in each
+trial. The replacement medians were 7,591 ms at `ab78a08` and 9,516 ms at
+`800174d`. The observed ranges overlap, and one pair went in the opposite
+direction. These samples describe the historical metric on the snapshot after
+two in-memory task exclusions. They provide no precise estimate of the cost
+of SHA-256 alone.
 
 ## Where the pause goes on this branch
 
@@ -57,6 +116,12 @@ Only serialization needs the barrier. About 80% of the pause is file work on
 an already-serialized snapshot.
 
 ## Decisions
+
+The ordinary publication decision shipped in [#478](https://github.com/MongooseMoo/barn/pull/478).
+The subsequent [capture split](https://github.com/MongooseMoo/barn/pull/641)
+and [materialization change](https://github.com/MongooseMoo/barn/pull/1656)
+also moved ordinary checkpoint work outside admission. Terminal checkpoints
+keep the barrier through publication.
 
 **Publication can move outside `WithCheckpointBarrier`; do it as a separate
 change.** Once `Writer.WriteDatabase` returns, the barrier's reasons are gone.
