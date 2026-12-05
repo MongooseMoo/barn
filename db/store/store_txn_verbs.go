@@ -2,7 +2,6 @@ package store
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/MongooseMoo/barn/types"
 )
@@ -243,7 +242,7 @@ func (tx *StoreTxn) walkVerb(objID types.ObjID, verbName string, requireExecute 
 	sc.steps = sc.steps[:0]
 	stack := append(sc.stack[:0], objID)
 
-	searchLower := strings.ToLower(verbName)
+	searchLower := types.FoldASCII(verbName)
 
 	var found *Verb
 	definer := types.ObjNothing
@@ -316,7 +315,7 @@ func (tx *StoreTxn) findVerbOnObject(objID types.ObjID, verbName string) (*Objec
 		return nil, -1, fmt.Errorf("verb not found: %s", verbName)
 	}
 	tx.markVerbScan(objID, obj)
-	searchLower := strings.ToLower(verbName)
+	searchLower := types.FoldASCII(verbName)
 	for index, verb := range obj.verbList {
 		// Toast verbcasecmp begins with a pointer check, so the names string
 		// verbs() returned for this verb matches it even when it holds several
@@ -413,7 +412,7 @@ func (tx *StoreTxn) FindParentVerb(verbLoc types.ObjID, verbName string) (VerbVi
 	// through verbLoc does (ChangeParents moves the version a scan mark holds).
 	tx.markVerbScan(verbLoc, verbLocObj)
 	stack := pushVerbParents(sc.stack[:0], verbLocObj.parents)
-	searchLower := strings.ToLower(verbName)
+	searchLower := types.FoldASCII(verbName)
 
 	var found *Verb
 	definer := types.ObjNothing

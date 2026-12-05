@@ -1,0 +1,43 @@
+name: name_ascii_case_folding
+description: Property and verb names fold ASCII letters and preserve other bytes and display spelling.
+tests:
+  - name: property_names_fold_only_ascii_letters
+    steps:
+      - run: |
+          o = create(#-1);
+          upper = chr(195, 137);
+          lower = chr(195, 169);
+          add_property(o, "caf" + upper, 1, {player, "rc"});
+          before = {o.("CAF" + upper), `o.("caf" + lower) ! E_PROPNF => 99', encode_binary(properties(o)[1])};
+          duplicate = `add_property(o, "CAF" + upper, 3, {player, "rc"}) ! E_INVARG => 1';
+          add_property(o, "caf" + lower, 2, {player, "rc"});
+          set_property_info(o, "CaF" + upper, {player, "rc", "CaF" + upper});
+          c = create(o);
+          inherited = {c.("CAF" + upper), c.("CAF" + lower)};
+          recycle(c);
+          delete_property(o, ("CAF" + lower));
+          after = {o.("CAF" + upper), encode_binary(properties(o)[1])};
+          recycle(o);
+          return {before, duplicate, inherited, after};
+        expect:
+          value: [[1, 99, "caf~C3~89"], 1, [1, 2], [1, "CaF~C3~89"]]
+  - name: verb_names_fold_only_ascii_letters
+    steps:
+      - run: |
+          o = create(#-1);
+          upper = chr(195, 137);
+          lower = chr(195, 169);
+          add_verb(o, {player, "rxd", "caf" + upper}, {"this", "none", "this"});
+          set_verb_code(o, 1, {"return 1;"});
+          before = {o:("CAF" + upper)(), `o:("caf" + lower)() ! E_VERBNF => 99', encode_binary(verbs(o)[1]), encode_binary(verb_info(o, ("CAF" + upper))[3])};
+          add_verb(o, {player, "rxd", "caf" + lower}, {"this", "none", "this"});
+          set_verb_code(o, "CAF" + lower, {"return 2;"});
+          c = create(o);
+          inherited = {c:("CAF" + upper)(), c:("CAF" + lower)()};
+          recycle(c);
+          delete_verb(o, ("CAF" + lower));
+          after = {o:("CAF" + upper)(), encode_binary(verbs(o)[1])};
+          recycle(o);
+          return {before, inherited, after};
+        expect:
+          value: [[1, 99, "caf~C3~89", "caf~C3~89"], [1, 2], [1, "caf~C3~89"]]

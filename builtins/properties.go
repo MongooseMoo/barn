@@ -1,8 +1,6 @@
 package builtins
 
 import (
-	"strings"
-
 	"github.com/MongooseMoo/barn/bytecode"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/types"
@@ -160,7 +158,7 @@ func builtinSetPropertyInfo(ctx *Execution, args []types.Value) types.Result {
 		if !prop.Defined {
 			return types.Err(types.E_INVARG)
 		}
-		if !strings.EqualFold(newName, propName) {
+		if !types.EqualFoldASCII(newName, propName) {
 			if bytecode.IsBuiltinPropertyName(newName) {
 				return types.Err(types.E_INVARG)
 			}

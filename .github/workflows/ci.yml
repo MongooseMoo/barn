@@ -328,6 +328,7 @@ jobs:
             --moo-suite-path=language/pass_activation.yaml \
             --moo-suite-path=server/resume_error_traceback.yaml \
             --server-command "${{ github.workspace }}/bin/barn serve --db {db} --listen tcp://127.0.0.1:{port} --config=${{ github.workspace }}/profiles/barn/outbound-on.conf --profile-id=barn-linux-testdb-outbound-on --profile-manifest={manifest} --log-dir=${{ github.workspace }}/notifications-logs" \
+            --moo-suite-path=builtins/name_ascii_case_folding.yaml \
             --server-db="${{ github.workspace }}/.tmp/conformance/db/Test.db" \
             --server-db-dir="${{ github.workspace }}/.tmp/conformance/db/startup" \
             --moo-host=127.0.0.1 \

@@ -36,7 +36,8 @@ func NewStr(s string) Value {
 	return Value{tag: TYPE_STR, ref: unsafe.Pointer(&strRep{val: s})}
 }
 
-func foldASCII(s string) string {
+// FoldASCII lowercases ASCII letters and preserves every other byte.
+func FoldASCII(s string) string {
 	firstUpper := -1
 	for i := 0; i < len(s); i++ {
 		if s[i] >= 'A' && s[i] <= 'Z' {
@@ -57,9 +58,9 @@ func foldASCII(s string) string {
 	return string(folded)
 }
 
-// equalFoldedASCII reports whether foldASCII(a) == foldASCII(b) without
+// EqualFoldASCII reports whether FoldASCII(a) == FoldASCII(b) without
 // building either folded string.
-func equalFoldedASCII(a, b string) bool {
+func EqualFoldASCII(a, b string) bool {
 	if len(a) != len(b) {
 		return false
 	}
@@ -119,7 +120,7 @@ func equalStrings(a, b string) bool {
 func StringEqualityKey(value string) string {
 	value = normalizeBinaryString(value)
 	if !utf8.ValidString(value) {
-		return foldASCII(value)
+		return FoldASCII(value)
 	}
 	for _, r := range value {
 		if canonicalFoldRune(r) != r {
@@ -146,7 +147,7 @@ func canonicalFoldRune(r rune) rune {
 
 func equalNormalizedStrings(a, b string) bool {
 	a, b = normalizeBinaryString(a), normalizeBinaryString(b)
-	return equalFoldedASCII(a, b) || equalFoldedUTF8(a, b)
+	return EqualFoldASCII(a, b) || equalFoldedUTF8(a, b)
 }
 
 func equalFoldedUTF8(a, b string) bool {
