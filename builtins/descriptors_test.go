@@ -13,7 +13,7 @@ func descriptorStub(_ *Execution, _ []types.Value) types.Result {
 }
 
 func testDescriptor(name string) Descriptor {
-	return Descriptor{Name: name, Implementation: descriptorStub, Signature: &Signature{MinArgs: 0, MaxArgs: 0, ArgTypes: []int64{}}, Visibility: Public, Effect: Transactional, Capability: config.Core}
+	return Descriptor{Name: name, Implementation: descriptorStub, Signature: &Signature{MinArgs: 0, MaxArgs: 0, ArgTypes: []int64{}}, Visibility: Public, Effect: Transactional, Determinism: Pure, Capability: config.Core}
 }
 
 func TestDescriptorConstructionRejectsInvalid(t *testing.T) {
@@ -29,6 +29,8 @@ func TestDescriptorConstructionRejectsInvalid(t *testing.T) {
 		{"type", func(d *Descriptor) { d.Signature.MaxArgs = 1; d.Signature.ArgTypes = []int64{999} }},
 		{"visibility", func(d *Descriptor) { d.Visibility = 0 }},
 		{"effect", func(d *Descriptor) { d.Effect = 0 }},
+		{"missing determinism", func(d *Descriptor) { d.Determinism = 0 }},
+		{"unknown determinism", func(d *Descriptor) { d.Determinism = Ambient + 1 }},
 		{"capability", func(d *Descriptor) { d.Capability = 0 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

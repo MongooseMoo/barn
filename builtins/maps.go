@@ -151,10 +151,10 @@ func builtinMapmerge(ctx *Execution, args []types.Value) types.Result {
 
 func mapsDescriptors() []Descriptor {
 	return []Descriptor{
-		function("mapkeys", builtinMapkeys, 1, 1, 10),
-		function("mapvalues", builtinMapvalues, 1, -1, 10),
-		function("mapdelete", builtinMapdelete, 2, 2, 10, -1),
-		function("maphaskey", builtinMaphaskey, 2, 3, 10, -1, argFlag),
-		function("mapmerge", builtinMapmerge, 2, 2, 10, 10).plainArityError().hidden().withCapability(config.BarnExtensions),
+		function("mapkeys", Pure, builtinMapkeys, 1, 1, 10),
+		function("mapvalues", Pure, builtinMapvalues, 1, -1, 10),
+		function("mapdelete", Ambient, builtinMapdelete, 2, 2, 10, -1),
+		function("maphaskey", Pure, builtinMaphaskey, 2, 3, 10, -1, argFlag),
+		function("mapmerge", Ambient, builtinMapmerge, 2, 2, 10, 10).plainArityError().hidden().withCapability(config.BarnExtensions),
 	}
 }

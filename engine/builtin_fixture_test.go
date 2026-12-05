@@ -14,7 +14,7 @@ import (
 // Test callbacks can be wired after runtime construction (some capture the
 // runtime), while the complete registry layout is fixed before any execution.
 func testBuiltinSlot(name string, min, max int64, argTypes []int64, callback *builtins.BuiltinFunc) builtins.Descriptor {
-	return builtins.Descriptor{Name: name, Signature: &builtins.Signature{MinArgs: min, MaxArgs: max, ArgTypes: argTypes}, Visibility: builtins.Hidden, Effect: builtins.Transactional, Capability: config.Core,
+	return builtins.Descriptor{Name: name, Signature: &builtins.Signature{MinArgs: min, MaxArgs: max, ArgTypes: argTypes}, Visibility: builtins.Hidden, Effect: builtins.Transactional, Determinism: builtins.Ambient, Capability: config.Core,
 		Implementation: func(ctx *builtins.Execution, args []types.Value) types.Result { return (*callback)(ctx, args) },
 	}
 }

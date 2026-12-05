@@ -115,7 +115,7 @@ func processANSITags(input types.Value, remove bool) types.Result {
 
 func ansiDescriptors() []Descriptor {
 	return []Descriptor{
-		function("parse_ansi", builtinParseAnsi, 1, 1, 2),
-		function("remove_ansi", builtinRemoveAnsi, 1, 1, 2),
+		function("parse_ansi", Ambient, builtinParseAnsi, 1, 1, 2),
+		function("remove_ansi", Pure, builtinRemoveAnsi, 1, 1, 2),
 	}
 }

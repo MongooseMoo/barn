@@ -105,3 +105,25 @@ fixtures allow callbacks to capture their runtime without changing its registry.
 Leading argument-count and positional-type checks already guaranteed by dispatch
 are omitted from leaf implementations. Semantic checks and their order remain
 in the implementation. The construction helpers never run during a call.
+
+## Determinism
+
+Every `Descriptor` declares what its native implementation and any
+option-dependent admission can observe when computing a result or error.
+Choose the highest class a reachable path needs.
+
+| Class | Inputs |
+| --- | --- |
+| `Pure` | Explicit arguments only. For example, `abs()` and `salt()` use the supplied values, including the random-data argument to `salt()`. |
+| `Snapshot` | Explicit arguments and the task's store transaction, including its staged state. For example, `parents()` and `players()` read through that transaction. |
+| `Ambient` | Any other input, including task authority or identity, runtime options or quotas, live store reads, the clock, random state, host resources, or arbitrary code reached through dynamic evaluation. For example, zero-argument `ctime()` reads the clock, and `sqrt()` has option-dependent numeric admission. |
+
+The class describes the native builtin. A protected-builtin redirect runs a
+separate MOO verb, whose behavior is outside the native descriptor. A result
+classification grants no permission to skip an effect, replay a write, or
+cache a call. The separate effect policy remains the authority for irreversible
+boundaries. Every `Irreversible` descriptor is `Ambient`.
+
+Catalog construction rejects missing and unknown classes, including for
+unavailable or disabled descriptors. The exhaustive test pins every builtin's
+class, including `eval` and `pass`. The VM call path does not read this field.
