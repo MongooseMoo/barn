@@ -321,6 +321,7 @@ jobs:
             --moo-suite-path=builtins/chr_simplex.yaml \
             --moo-suite-path=builtins/move_false_accept_owner.yaml \
             --moo-suite-path=builtins/pcre_optional_captures.yaml \
+            --moo-suite-path=language/numeric_literal_negation.yaml \
             --moo-suite-path=root/empty_notifications.yaml \
             --moo-suite-path=builtins/queued_fork_id.yaml \
             --moo-suite-path=builtins/eval_error_unwind.yaml \
