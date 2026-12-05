@@ -718,9 +718,10 @@ func TestMongooseRealWorkload(t *testing.T) {
 			"endfor",
 			"return {length(repaired), repaired};",
 		}, "\n")
-		homeOut := s.EvalCommandOutput(2, homeRepair)
+		homeOutcome := s.Eval(2, strings.Split(homeRepair, "\n"))
+		homeOut := homeOutcome.CommandOutput()
 		if !strings.HasPrefix(homeOut, "{1, {") {
-			t.Fatalf("snapshot home repair failed: %s", homeOut)
+			t.Fatalf("snapshot home repair failed: %s stack=%s", homeOut, realCommandFrames(homeOutcome.Result.CallStack))
 		}
 		t.Logf("snapshot home repair (as #2) {count, players moved to $player_start}: %s", homeOut)
 		var out string
