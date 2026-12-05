@@ -11,7 +11,7 @@ func (s *Store) attachChildToParentsLocked(childID types.ObjID, parents []types.
 			continue
 		}
 		if anonymous {
-			parent.anonymousChildren = append(parent.anonymousChildren, childID)
+			parent.anonymousChildren.add(childID)
 			continue
 		}
 		parent.children = append(parent.children, childID)
@@ -71,7 +71,7 @@ func (s *Store) ChangeParents(objID types.ObjID, newParents []types.ObjID) types
 		}
 		oldParent = s.republishForMutation(oldParent)
 		if obj.anonymous {
-			oldParent.anonymousChildren = removeObjID(oldParent.anonymousChildren, objID)
+			oldParent.anonymousChildren.remove(objID)
 		}
 		oldParent.children = removeObjID(oldParent.children, objID)
 		if oldParent.chparentChildren != nil {

@@ -1513,6 +1513,20 @@ func (v Value) MapDelete(key Value) Value {
 // Keys returns all keys in tree traversal order.
 func (v Value) Keys() []Value { return v.mapKeys() }
 
+// VisitMapKeysInInsertionOrder walks a map's keys in the order they were added.
+func (v Value) VisitMapKeysInInsertionOrder(visit func(Value)) {
+	if v.n != 0 || v.goMap().index == nil {
+		for _, entry := range v.flatEntries() {
+			visit(entry.key)
+		}
+		return
+	}
+	m := v.goMap()
+	for _, entry := range m.insertionIndexEntries() {
+		visit(entry.key)
+	}
+}
+
 // Pairs returns all key-value pairs in tree traversal order.
 func (v Value) Pairs() [][2]Value { return v.mapPairsList() }
 

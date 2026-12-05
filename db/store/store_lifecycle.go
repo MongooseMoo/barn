@@ -178,7 +178,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 		if validLiveObject(parent) {
 			parent = s.republishForMutation(parent)
 			if obj.anonymous {
-				parent.anonymousChildren = removeObjID(parent.anonymousChildren, id)
+				parent.anonymousChildren.remove(id)
 			}
 			if !outOfBand {
 				parent.children = removeObjID(parent.children, id)
@@ -601,7 +601,7 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 		}
 		relationship := replaceObjID(anon.parents, oldID, newID)
 		relationship = replaceObjID(anon.children, oldID, newID) || relationship
-		relationship = replaceObjID(anon.anonymousChildren, oldID, newID) || relationship
+		relationship = anon.anonymousChildren.replace(oldID, newID) || relationship
 		if anon.chparentChildren != nil && anon.chparentChildren[oldID] {
 			delete(anon.chparentChildren, oldID)
 			anon.chparentChildren[newID] = true

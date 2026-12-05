@@ -162,7 +162,7 @@ func (tx *StoreTxn) AdoptLiveRelationships(objIDs ...types.ObjID) types.ErrorCod
 		obj.parents = append([]types.ObjID(nil), live.parents...)
 		obj.children = append([]types.ObjID(nil), live.children...)
 		obj.contents = append([]types.ObjID(nil), live.contents...)
-		obj.anonymousChildren = append([]types.ObjID(nil), live.anonymousChildren...)
+		obj.anonymousChildren = live.anonymousChildren
 		obj.chparentChildren = make(map[types.ObjID]bool, len(live.chparentChildren))
 		for id, tracked := range live.chparentChildren {
 			obj.chparentChildren[id] = tracked

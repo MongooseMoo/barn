@@ -326,7 +326,7 @@ func (tx *StoreTxn) AnonymousChildren(objID types.ObjID) ([]types.ObjID, types.E
 		return nil, types.E_INVIND
 	}
 	tx.markObjectRelationshipRead(objID, obj)
-	return append([]types.ObjID(nil), obj.anonymousChildren...), types.E_NONE
+	return obj.anonymousChildren.ids(), types.E_NONE
 }
 
 func (tx *StoreTxn) Contents(objID types.ObjID) ([]types.ObjID, types.ErrorCode) {

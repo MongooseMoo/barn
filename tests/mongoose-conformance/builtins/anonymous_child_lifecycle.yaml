@@ -1,0 +1,33 @@
+name: anonymous_child_lifecycle
+description: Anonymous children retain ordinary inheritance and stay hidden from children().
+tests:
+  - name: anonymous_child_lifecycle_growing_parent
+    permission: wizard
+    steps:
+      - run: |
+          parent = create($nothing);
+          extra = create($nothing);
+          anons = {};
+          try
+            for i in [1..12]
+              anons = {@anons, create({parent, extra}, player, 1)};
+            endfor
+            add_property(parent, "anon_probe", 41, {player, "r"});
+            before = {length(children(parent)), parents(anons[1]) == {parent, extra},
+                      anons[1].anon_probe, anons[$].anon_probe};
+            recycle(anons[6]);
+            delete_property(parent, "anon_probe");
+            return {@before, valid(anons[6]), valid(anons[7]),
+                    `anons[7].anon_probe ! E_PROPNF' == E_PROPNF,
+                    length(children(extra))};
+          finally
+            for anon in (anons)
+              if (valid(anon))
+                recycle(anon);
+              endif
+            endfor
+            recycle(parent);
+            recycle(extra);
+          endtry
+        expect:
+          value: [0, 1, 41, 41, 0, 1, 1, 0]

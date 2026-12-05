@@ -243,8 +243,7 @@ func appendMapIndexEntries(entries []*indexedMapEntry, n *mapIndex) []*indexedMa
 func (m *goMap) insertionEntries() []mapEntry {
 	entries := make([]mapEntry, m.count)
 	if m.index != nil {
-		ordered := appendMapIndexEntries(make([]*indexedMapEntry, 0, m.count), m.index)
-		slices.SortFunc(ordered, func(a, b *indexedMapEntry) int { return cmp.Compare(a.seq, b.seq) })
+		ordered := m.insertionIndexEntries()
 		for i, e := range ordered {
 			entries[i] = e.mapEntry
 		}
@@ -254,4 +253,10 @@ func (m *goMap) insertionEntries() []mapEntry {
 		entries[i] = m.flat[i].mapEntry
 	}
 	return entries
+}
+
+func (m *goMap) insertionIndexEntries() []*indexedMapEntry {
+	ordered := appendMapIndexEntries(make([]*indexedMapEntry, 0, m.count), m.index)
+	slices.SortFunc(ordered, func(a, b *indexedMapEntry) int { return cmp.Compare(a.seq, b.seq) })
+	return ordered
 }

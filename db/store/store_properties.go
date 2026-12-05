@@ -244,7 +244,7 @@ func inheritanceSubtree(id types.ObjID, object func(types.ObjID) *Object) ([]typ
 		if current == nil {
 			continue
 		}
-		for _, childID := range append(append([]types.ObjID(nil), current.children...), current.anonymousChildren...) {
+		for _, childID := range append(append([]types.ObjID(nil), current.children...), current.anonymousChildren.ids()...) {
 			if !in[childID] && object(childID) != nil {
 				in[childID] = true
 				subtree = append(subtree, childID)
@@ -464,7 +464,7 @@ func (s *Store) propagatePropertyToDescendantsLocked(images commitImages, objID 
 		}
 		// Anonymous children get the slot too (Toast insert_prop_recursively,
 		// db_properties.cc:162-166, :176-179).
-		for _, anonID := range current.anonymousChildren {
+		for _, anonID := range current.anonymousChildren.ids() {
 			anon := images.view(anonID)
 			if !validLiveObject(anon) {
 				continue
@@ -516,7 +516,7 @@ func (s *Store) removeInheritedPropertyLocked(images commitImages, objID types.O
 		}
 		// Anonymous children lose the slot too (Toast remove_prop_recursively,
 		// db_properties.cc:325-328, :340-341).
-		for _, anonID := range current.anonymousChildren {
+		for _, anonID := range current.anonymousChildren.ids() {
 			anon := images.view(anonID)
 			if !validLiveObject(anon) {
 				continue
@@ -563,7 +563,7 @@ func (s *Store) renameInheritedPropertiesLocked(images commitImages, objID types
 				queue = append(queue, childID)
 			}
 		}
-		for _, anonID := range current.anonymousChildren {
+		for _, anonID := range current.anonymousChildren.ids() {
 			if anon := images.view(anonID); validLiveObject(anon) {
 				move(anon)
 			}

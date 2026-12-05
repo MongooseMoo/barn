@@ -52,7 +52,7 @@ type Object struct {
 
 	// anonymousChildren tracks anonymous children created from this parent
 	// Used for invalidation when parent hierarchy changes
-	anonymousChildren []types.ObjID
+	anonymousChildren anonymousChildSet
 
 	scalarVersion       uint64
 	relationshipVersion uint64
