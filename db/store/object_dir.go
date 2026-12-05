@@ -113,17 +113,22 @@ func (d *objectDir) getOrCreate(id types.ObjID) *objectSlot {
 // ascending id.
 func (d *objectDir) forEach(fn func(id types.ObjID, slot *objectSlot) bool) {
 	segs := d.segs()
-	for si, seg := range segs {
+	forEachSlot(segs, 0, types.ObjID(len(segs))<<dirSegShift, fn)
+}
+
+// forEachSlot visits allocated slots in the half-open numbered range.
+func forEachSlot(segs []*dirSegment, start, end types.ObjID, fn func(types.ObjID, *objectSlot) bool) {
+	end = min(end, types.ObjID(len(segs))<<dirSegShift)
+	for id := start; id < end; {
+		base := id &^ dirSegMask
+		seg := segs[id>>dirSegShift]
+		next := min(base+dirSegSize, end)
 		if seg == nil {
+			id = next
 			continue
 		}
-		base := si << dirSegShift
-		for off := 0; off < dirSegSize; off++ {
-			slot := seg.slots[off].Load()
-			if slot == nil {
-				continue
-			}
-			if !fn(types.ObjID(base|off), slot) {
+		for ; id < next; id++ {
+			if slot := seg.slots[id&dirSegMask].Load(); slot != nil && !fn(id, slot) {
 				return
 			}
 		}

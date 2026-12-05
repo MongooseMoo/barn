@@ -364,3 +364,15 @@ func (tx *StoreTxn) IsRecycled(id types.ObjID) bool {
 	obj := tx.object(id)
 	return obj != nil && obj.recycled && !obj.anonymous
 }
+
+// VisitRecycledObjects walks published numbered tombstones at or above start
+// in ID order. The callback runs with the shared Store lock held.
+func (s *Store) VisitRecycledObjects(start types.ObjID, visit func(types.ObjID) bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	upper := s.NextID()
+	forEachSlot(s.dir.segs(), max(0, start), upper, func(id types.ObjID, slot *objectSlot) bool {
+		obj := slot.ptr.Load()
+		return obj == nil || !obj.recycled || obj.anonymous || visit(id)
+	})
+}
