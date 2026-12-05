@@ -1,10 +1,12 @@
 package builtins
 
 import (
+	"cmp"
 	"math"
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/MongooseMoo/barn/config"
 	"github.com/MongooseMoo/barn/types"
@@ -224,6 +226,9 @@ func builtinIsMember(ctx *Execution, args []types.Value) types.Result {
 		if value.Type() == types.TYPE_STR {
 			return types.Ok(types.NewInt(int64(args[1].ListIndexOfString(value.Str(), caseMatters))))
 		}
+		if index, handled := args[1].ListIndexOfScalar(value, ctx != nil && ctx.RuntimeOptions.PromoteNumbers); handled {
+			return types.Ok(types.NewInt(int64(index)))
+		}
 		// Find value in list (case-sensitive for strings)
 		for i, item := range args[1].Elements() {
 			if eq, handled := promoteMemberEqual(ctx, value, item); handled {
@@ -239,24 +244,21 @@ func builtinIsMember(ctx *Execution, args []types.Value) types.Result {
 		return types.Ok(types.NewInt(0))
 
 	case types.TYPE_MAP:
-		collection := args[1]
-		// For maps, is_member searches for a VALUE and returns the 1-based
-		// tree-order position of its key, or 0 if not found (Toast ismember
-		// iterates the rbtree; no separate sort exists there).
-		// This is case-SENSITIVE for string values (uses strictEqual)
-		pairs := collection.Pairs()
-		for i, pair := range pairs {
-			if eq, handled := promoteMemberEqual(ctx, value, pair[1]); handled {
-				if eq {
-					return types.Ok(types.NewInt(int64(i + 1)))
-				}
-				continue
+		// Map membership returns the first matching value's 1-based position
+		// in the map's tree order.
+		var position, match int64
+		args[1].VisitMapPairs(func(_ types.Value, item types.Value) bool {
+			position++
+			equal, handled := promoteMemberEqual(ctx, value, item)
+			if !handled {
+				equal = memberEqual(item, value, caseMatters)
 			}
-			if memberEqual(pair[1], value, caseMatters) {
-				return types.Ok(types.NewInt(int64(i + 1)))
+			if equal {
+				match = position
 			}
-		}
-		return types.Ok(types.NewInt(0))
+			return !equal
+		})
+		return types.Ok(types.NewInt(match))
 
 	default:
 		return types.Err(types.E_INVARG)
@@ -337,7 +339,7 @@ func sortCallback(list, keys types.Value, useKeys, natural, reverse bool) types.
 
 	n := sortList.Len()
 	if n == 0 {
-		return types.NewList([]types.Value{})
+		return types.NewEmptyList()
 	}
 	if useKeys && list.Len() != keys.Len() {
 		return types.NewErr(types.E_INVARG)
@@ -352,6 +354,18 @@ func sortCallback(list, keys types.Value, useKeys, natural, reverse bool) types.
 		if t != keyType || t == types.TYPE_LIST || t == types.TYPE_MAP ||
 			t == types.TYPE_ANON || t == types.TYPE_WAIF {
 			return types.NewErr(types.E_TYPE)
+		}
+	}
+
+	// Keep the small-list insertion sort and its compact index buffer.
+	if n > 12 {
+		switch {
+		case keyType == types.TYPE_INT && !useKeys:
+			return sortIntegers(list, reverse)
+		case keyType == types.TYPE_INT:
+			return sortByKeys(list, keysElements, reverse, types.Value.Int, cmp.Compare[int64])
+		case keyType == types.TYPE_STR && !natural:
+			return sortByKeys(list, keysElements, reverse, types.Value.Str, strcasecmp)
 		}
 	}
 
@@ -387,7 +401,51 @@ func sortCallback(list, keys types.Value, useKeys, natural, reverse bool) types.
 	for p, it := range idx {
 		result[p] = elements[it]
 	}
-	return types.NewList(result)
+	return list.WithPermutedElements(result)
+}
+
+func sortIntegers(list types.Value, reverse bool) types.Value {
+	elements := list.Elements()
+	keys := make([]int64, len(elements))
+	for i, value := range elements {
+		keys[i] = value.Int()
+	}
+	slices.Sort(keys)
+	if reverse {
+		slices.Reverse(keys)
+	}
+	result := make([]types.Value, len(keys))
+	for i, key := range keys {
+		result[i] = types.NewInt(key)
+	}
+	return list.WithPermutedElements(result)
+}
+
+func sortByKeys[K any](list types.Value, keys []types.Value, reverse bool, key func(types.Value) K, compare func(K, K) int) types.Value {
+	type item struct {
+		key   K
+		index int
+	}
+	items := make([]item, len(keys))
+	for i, value := range keys {
+		items[i] = item{key: key(value), index: i}
+	}
+	slices.SortFunc(items, func(a, b item) int {
+		if order := compare(a.key, b.key); order != 0 {
+			return order
+		}
+		// Use the original position to retain the stable ascending order.
+		return cmp.Compare(a.index, b.index)
+	})
+	if reverse {
+		slices.Reverse(items)
+	}
+	result := make([]types.Value, len(items))
+	elements := list.Elements()
+	for i, item := range items {
+		result[i] = elements[item.index]
+	}
+	return list.WithPermutedElements(result)
 }
 
 // sortLess implements Toast's VarCompare (list.cc:980-1006): numeric ordering for
@@ -419,18 +477,32 @@ func sortLess(a, b types.Value, natural bool) bool {
 // reverse(list) -> list
 // reverse(str) -> str
 func builtinReverse(ctx *Execution, args []types.Value) types.Result {
-	switch args[0].Type() {
+	value := args[0]
+	switch value.Type() {
 	case types.TYPE_LIST:
-		v := args[0]
-		// Copy and reverse list elements.
-		elements := make([]types.Value, v.Len())
-		for i := 1; i <= v.Len(); i++ {
-			elements[v.Len()-i] = v.Get(i)
-		}
-		return types.Ok(types.NewList(elements))
+		return types.Ok(value.Reverse())
 	case types.TYPE_STR:
-		// Reverse characters, keeping each character's raw bytes intact.
-		s := args[0].Str()
+		s := value.Str()
+		if len(s) <= 1 {
+			return types.Ok(value)
+		}
+		var buffer [128]byte
+		if len(s) <= len(buffer) {
+			out := buffer[:len(s)]
+			for end := len(s); end > 0; {
+				dst := len(s) - end
+				if last := s[end-1]; last < utf8.RuneSelf {
+					out[dst] = last
+					end--
+					continue
+				}
+				start := charStartBefore(s, end)
+				copy(out[dst:], s[start:end])
+				end = start
+			}
+			return types.Ok(types.NewStr(string(out)))
+		}
+		// Keep large strings in a single output buffer.
 		var b strings.Builder
 		b.Grow(len(s))
 		for end := len(s); end > 0; {
@@ -844,15 +916,12 @@ func builtinSlice(ctx *Execution, args []types.Value) types.Result {
 
 	case types.TYPE_STR:
 		// String key for map lookups
-		key := index.Str()
-
-		for j := 1; j <= list.Len(); j++ {
-			elem := list.Get(j)
+		for _, elem := range list.Elements() {
 			if elem.Type() != types.TYPE_MAP {
 				return types.Err(types.E_INVARG)
 			}
 
-			val, found := elem.MapGet(types.NewStr(key))
+			val, found := elem.MapGet(index)
 			if found {
 				result = append(result, val)
 			} else if hasDefault {

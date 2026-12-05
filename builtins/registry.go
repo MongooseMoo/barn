@@ -111,6 +111,7 @@ type Registry struct {
 	functionInfoOptions []functionInfoOption
 
 	sourceCompiler *compiler.Compiler
+	verbCodeCache  [256][4]atomic.Pointer[verbCodeCacheEntry]
 }
 
 // NewRegistry constructs Barn's default base registry. VM clients contribute

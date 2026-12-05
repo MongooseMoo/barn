@@ -622,11 +622,12 @@ func (t *State) GetCallStack() []types.ActivationFrame {
 	return stack
 }
 
-// ExpandedCallStack returns an owned snapshot with native continuation frames.
-func (t *State) ExpandedCallStack() []types.ActivationFrame {
+// VisitCallStack gives visit a read-only view of the stack for the duration
+// of the callback. Visit must not retain the slice or acquire the task lock.
+func (t *State) VisitCallStack(visit func([]types.ActivationFrame)) {
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
-	return types.ExpandBuiltinFrames(t.CallStack)
+	visit(t.CallStack)
 }
 
 // CallStackProgrammer returns the programmer of the frame depth below the top
@@ -1502,16 +1503,21 @@ func (t *State) toQueuedTaskInfoLocked(topFrame *types.ActivationFrame, includeV
 		// Before its first yield a fork has only its creation environment.
 		// Once it yields, the selected activation has the locals for this row.
 		if t.ForkInfo != nil && topFrame.RuntimeVariableSnapshot == nil && topFrame.RuntimeVariables.Type() != types.TYPE_MAP {
-			variablePairs := make([][2]types.Value, 0, len(t.ForkInfo.Variables))
+			forkIDName := types.RuntimeVariableName(t.ForkInfo.VarName)
+			variablePairs := make([][2]types.Value, 0, len(t.ForkInfo.Variables)+1)
 			for name, value := range t.ForkInfo.Variables {
 				// Toast's make_rt_var_map lists bound variables only.
 				if value.IsUnbound() {
 					continue
 				}
-				variablePairs = append(variablePairs, [2]types.Value{
-					types.NewStr(types.RuntimeVariableName(name)),
-					value,
-				})
+				name = types.RuntimeVariableName(name)
+				if name != forkIDName {
+					variablePairs = append(variablePairs, [2]types.Value{types.NewStr(name), value})
+				}
+			}
+			if forkIDName != "" {
+				// The fork variable holds the child's ID in its queued environment.
+				variablePairs = append(variablePairs, [2]types.Value{types.NewStr(forkIDName), types.NewInt(t.ID)})
 			}
 			values = append(values, types.NewMap(variablePairs))
 		} else {

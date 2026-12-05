@@ -246,7 +246,11 @@ func (s *sliceList) equal(other *sliceList) bool {
 		return false
 	}
 	for i := range s.elements {
-		if !s.elements[i].Equal(other.elements[i]) {
+		a, b := s.elements[i], other.elements[i]
+		if TypeCode(a.tag) == TYPE_INT && TypeCode(b.tag) == TYPE_INT && a.n == b.n {
+			continue
+		}
+		if !a.Equal(b) {
 			return false
 		}
 	}
@@ -254,6 +258,15 @@ func (s *sliceList) equal(other *sliceList) bool {
 }
 
 // ---- constructors ------------------------------------------------------
+
+// WithPermutedElements takes ownership of elements, an exact permutation of v's
+// list elements. Reordering preserves the byte size and finalization metadata.
+func (v Value) WithPermutedElements(elements []Value) Value {
+	source := v.sliceList()
+	result := newSliceListSized(elements, int(source.byteSize.Load()))
+	result.finalizableInitial = source.cachedFinalizableState()
+	return listValue(result)
+}
 
 // NewList creates a list value.
 func NewList(elements []Value) Value {
@@ -268,6 +281,20 @@ func NewList(elements []Value) Value {
 		}
 		list.finalizableInitial = state
 	}
+	return listValue(list)
+}
+
+// NewObjectList creates a list of numbered object values.
+func NewObjectList(ids []ObjID) Value {
+	if len(ids) == 0 {
+		return NewEmptyList()
+	}
+	elements := make([]Value, len(ids))
+	for i, id := range ids {
+		elements[i] = NewObj(id)
+	}
+	list := newSliceListSized(elements, listVarOverhead+len(ids)*valueVarSize)
+	list.finalizableInitial = finalizableNone
 	return listValue(list)
 }
 
@@ -318,6 +345,38 @@ func NewEmptyList() Value {
 
 // ---- Value-level list API (list-typed methods keep their natural names) --
 
+// ListIndexOfScalar finds the first equal scalar in a list. The second result
+// reports whether the needle was handled. Numeric promotion and mixed
+// Boolean/integer equality stay with the caller for needles they can affect.
+func (v Value) ListIndexOfScalar(needle Value, promote bool) (int, bool) {
+	switch TypeCode(needle.tag) {
+	case TYPE_INT:
+		if promote || needle.n <= 1 {
+			return 0, false
+		}
+	case TYPE_FLOAT:
+		if promote {
+			return 0, false
+		}
+		f := needle.Float()
+		for i, item := range v.Elements() {
+			if TypeCode(item.tag) == TYPE_FLOAT && item.Float() == f {
+				return i + 1, true
+			}
+		}
+		return 0, true
+	case TYPE_OBJ, TYPE_ERR, TYPE_ANON:
+	default:
+		return 0, false
+	}
+	for i, item := range v.Elements() {
+		if item.tag == needle.tag && item.n == needle.n {
+			return i + 1, true
+		}
+	}
+	return 0, true
+}
+
 // Get returns the 1-based list element, or None if out of bounds.
 func (v Value) Get(index int) Value { return v.sliceList().get(index) }
 
@@ -333,6 +392,23 @@ func (v Value) Append(value Value) Value {
 
 // Elements returns the backing element slice (for iteration; do not mutate).
 func (v Value) Elements() []Value { return v.sliceList().elements }
+
+// Reverse returns the list in reverse order without modifying the source.
+func (v Value) Reverse() Value {
+	source := v.sliceList()
+	n := len(source.elements)
+	if n <= 1 {
+		return v
+	}
+	elements := make([]Value, n)
+	for i, element := range source.elements {
+		elements[n-1-i] = element
+	}
+	// Reordering keeps both cached properties valid, including a cold cache.
+	result := newSliceListSized(elements, int(source.byteSize.Load()))
+	result.finalizableInitial = source.cachedFinalizableState()
+	return listValue(result)
+}
 
 // ByteSize returns the cached ValueBytes of the list (O(1) after first use).
 func (v Value) ByteSize() int { return v.sliceList().byteSizeOf() }

@@ -315,48 +315,47 @@ func builtinCallers(ctx *Execution, args []types.Value) types.Result {
 		return types.Ok(types.NewList([]types.Value{}))
 	}
 
-	t := ctx.Task
-	if t == nil {
-		if ctx.Verb == "" {
-			return types.Ok(syntheticEvalCallers(ctx, includeLineNumbers))
+	var result []types.Value
+	var anonymousRows []int
+	var rootEval, rootEvalCurrent bool
+	ctx.Task.VisitCallStack(func(stack []types.ActivationFrame) {
+		top := len(stack) - 1
+		result = make([]types.Value, 0, len(stack))
+		for i := top; i >= 0; i-- {
+			frame := &stack[i]
+			hasBuiltin := i > 0 && frame.BuiltinCaller != ""
+			if frame.IsEvalFrame && !hasBuiltin && (i == 0 || !stack[i-1].IsBuiltinFrame) {
+				rootEval, rootEvalCurrent = true, i == top
+				break
+			}
+			// Skip the current verb, while retaining its builtin continuation.
+			if i != top {
+				if !ctx.IsWizard && frame.ThisValue.Type() == types.TYPE_ANON {
+					anonymousRows = append(anonymousRows, len(result))
+				}
+				result = append(result, frame.ToList(includeLineNumbers, false))
+			}
+			if hasBuiltin {
+				builtin := frame.BuiltinActivation()
+				result = append(result, builtin.ToList(includeLineNumbers, false))
+			}
 		}
-		return types.Ok(types.NewList([]types.Value{}))
-	}
+	})
 
-	stack := t.ExpandedCallStack()
-
-	// callers() returns the call stack EXCLUDING the current frame,
-	// ordered most-recent-first (immediate caller first).
-	// The current frame is the top of the stack (last element).
-	//
-	// If the current (top) frame is the root eval frame, we're at the eval top
-	// level. Return synthetic eval wrapper frames (matching Toast behavior). An
-	// eval() call's activation has its builtin entry below it and is walked
-	// like any other.
-	if top := len(stack) - 1; top >= 0 && rootEvalFrame(stack, top) {
-		return types.Ok(syntheticEvalCallers(ctx, includeLineNumbers))
-	}
-
-	result := make([]types.Value, 0, len(stack))
-	for i := len(stack) - 2; i >= 0; i-- {
-		frame := stack[i]
+	// Ownership and location reads run outside the task lock.
+	for _, i := range anonymousRows {
+		frame := types.ActivationFrame{ThisValue: result[i].Get(1)}
 		redactAnonymousThis(ctx, &frame)
-
-		// At the eval boundary, expose the eval activation the way Toast does:
-		// the eval'd user-code frame followed by the two synthetic eval wrapper
-		// frames (bf_eval builtin marker + root "eval" command frame).
-		if rootEvalFrame(stack, i) {
-			result = append(result, evalUserCodeFrame(ctx, includeLineNumbers))
-			result = append(result, evalWrapperFrames(ctx, includeLineNumbers)...)
-			break
+		if frame.ThisValue.ID() == types.ObjNothing {
+			result[i] = result[i].Set(1, frame.ThisValue)
 		}
-
-		result = append(result, frame.ToList(includeLineNumbers, false))
 	}
-
-	// Top-level eval compatibility: return two eval wrapper frames.
-	if len(result) == 0 && ctx.Verb == "" {
+	if rootEvalCurrent || (!rootEval && len(result) == 0 && ctx.Verb == "") {
 		return types.Ok(syntheticEvalCallers(ctx, includeLineNumbers))
+	}
+	if rootEval {
+		result = append(result, evalUserCodeFrame(ctx, includeLineNumbers))
+		result = append(result, evalWrapperFrames(ctx, includeLineNumbers)...)
 	}
 
 	return types.Ok(types.NewList(result))
@@ -371,14 +370,6 @@ func redactAnonymousThis(ctx *Execution, frame *types.ActivationFrame) {
 	if errCode != types.E_NONE || owner != ctx.Programmer {
 		frame.ThisValue = types.NewAnon(types.ObjNothing)
 	}
-}
-
-// rootEvalFrame reports whether stack[i] is the eval frame of a command-line
-// ";" eval, which has no builtin entry below it, rather than an eval() call's
-// activation (Toast's setup_activ_for_eval activation, whose builtin entry
-// ExpandBuiltinFrames inserted at i-1).
-func rootEvalFrame(stack []types.ActivationFrame, i int) bool {
-	return stack[i].IsEvalFrame && (i == 0 || !stack[i-1].IsBuiltinFrame)
 }
 
 // evalWrapperFrames returns the two activation frames Toast reports beneath the

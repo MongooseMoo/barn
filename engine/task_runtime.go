@@ -792,6 +792,14 @@ func (s *Runtime) launchSlice(t *Task, ctx *task.Context, bcVM *vm.VM, preempt f
 			return bcVM, result, errors.New("task has no compiled program")
 		}
 
+		launchVerb := t.launchVerb
+		// Tasks created without a selected verb still use the legacy lookup.
+		if !launchVerb.set && t.VerbName != "" && !t.IntrinsicEval {
+			if verb, _, err := ctx.StoreTxn.FindVerb(t.This, t.VerbName); err == nil {
+				launchVerb = launchMetadataFor(verb)
+			}
+		}
+
 		// Update Context for permissions and builtins
 		if t.VerbName != "" {
 			ctx.Player = t.Owner
@@ -802,14 +810,15 @@ func (s *Runtime) launchSlice(t *Task, ctx *task.Context, bcVM *vm.VM, preempt f
 
 			// Push initial activation frame for traceback support
 			t.PushFrame(types.ActivationFrame{
-				This:       t.This,
-				ThisValue:  types.None, // explicit None: zero Value{} is int 0 post-de-box; ToList would render this as 0
-				Player:     t.Owner,
-				Programmer: t.Programmer,
-				Caller:     t.Caller,
-				Verb:       t.VerbName,
-				VerbLoc:    t.VerbLoc,
-				LineNumber: 1,
+				This:            t.This,
+				ThisValue:       types.None, // explicit None: zero Value{} is int 0 post-de-box; ToList would render this as 0
+				Player:          t.Owner,
+				Programmer:      t.Programmer,
+				Caller:          t.Caller,
+				Verb:            t.VerbName,
+				StoredVerbNames: launchVerb.names,
+				VerbLoc:         t.VerbLoc,
+				LineNumber:      1,
 			})
 		}
 
@@ -844,12 +853,10 @@ func (s *Runtime) launchSlice(t *Task, ctx *task.Context, bcVM *vm.VM, preempt f
 			// Prepare frame first, then set ALL variables before execution
 			frame := bcVM.PrepareVerbFrame(prog, t.This, t.Owner, t.Caller, t.VerbName, t.VerbLoc, argList)
 
-			// Set verb debug flag from the actual verb permissions, and record the
-			// verb's stored name spec (incl. wildcards) for printed tracebacks.
-			if taskVerb, _, vErr := ctx.StoreTxn.FindVerb(t.This, t.VerbName); vErr == nil {
-				frame.VerbDebug = taskVerb.Perms.Has(dbstore.VerbDebug)
-				frame.StoredVerbNames = taskVerb.Names
-				frame.CodeInstall = taskVerb.Install
+			if launchVerb.set {
+				frame.VerbDebug = launchVerb.debug
+				frame.StoredVerbNames = launchVerb.names
+				frame.CodeInstall = launchVerb.install
 			}
 
 			// Set verb context variables
@@ -1718,6 +1725,7 @@ func (s *Runtime) ExecuteVerbTaskSyncWithStart(player types.ObjID, match *comman
 	t.Context.IsWizard = s.isWizard(match.Verb.Owner)
 
 	t.VerbName = cmd.Verb
+	t.launchVerb = launchMetadataFor(match.Verb)
 	t.VerbLoc = match.VerbLoc
 	t.This = match.This
 	t.Caller = player
