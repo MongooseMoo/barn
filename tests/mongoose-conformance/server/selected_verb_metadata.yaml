@@ -1,0 +1,47 @@
+name: selected_verb_metadata
+tests:
+  - name: command_and_hooks_use_selected_verb_debug_flag
+    permission: wizard
+    steps:
+      - allocate_port:
+          capture: port
+      - run: |
+          h = create($nothing);
+          pl = create($nothing);
+          room = create($nothing);
+          set_player_flag(pl, 1);
+          move(pl, room, 1);
+          add_property(h, "fixtures", {pl, room}, {player, ""});
+          add_verb(h, {player, "r", "do_login_command skipped_login"}, {"this", "none", "this"});
+          add_verb(h, {player, "rxd", "do_login_command selected_login"}, {"this", "none", "this"});
+          set_verb_code(h, "selected_login", {"if (!args) return 0; endif", "try x = 1 / 0; except (E_DIV) return this.fixtures[1]; endtry", "return 0;"});
+          add_verb(h, {player, "r", "do_command skipped_hook"}, {"this", "none", "this"});
+          add_verb(h, {player, "rxd", "do_command selected_hook"}, {"this", "none", "this"});
+          set_verb_code(h, "selected_hook", {"if (argstr == \"metadata\")", "try x = 1 / 0; except (E_DIV) notify(player, \"hook selected\"); endtry", "endif", "return 0;"});
+          add_verb(pl, {player, "rx", "metadata skipped_command"}, {"any", "with", "any"});
+          add_verb(pl, {player, "rxd", "metadata selected_command"}, {"none", "none", "none"});
+          set_verb_code(pl, "selected_command", {"try x = 1 / 0; except (E_DIV) notify(player, \"command selected\"); endtry"});
+          listen(h, {port}, ["print-messages" -> 0]);
+          return h;
+        capture: handler
+      - new_connection:
+          capture: client
+          port: "{port}"
+      - send:
+          connection: client
+          text: connect metadata
+      - send:
+          connection: client
+          text: metadata
+        expect:
+          output: [hook selected, command selected]
+      - close_connection: client
+    cleanup:
+      - run: |
+          h = {handler};
+          try unlisten({port}); except (ANY) endtry
+          if (valid(h))
+            for obj in (h.fixtures) recycle(obj); endfor
+            recycle(h);
+          endif
+          return 0;
