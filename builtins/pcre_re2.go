@@ -278,6 +278,7 @@ func compilePCRERE2(p *pcrePattern, pattern string, caseSensitive bool) {
 		}
 		if re, err := regexp.Compile(prefix + form.pattern); err == nil && re.NumSubexp() == len(p.groups) {
 			p.re2, p.re2Contextual, p.re2Dollar = re, form.contextual, form.dollar
+			p.re2Nullable = pcreRE2Nullable(parsed)
 			if !form.contextual {
 				if lead, ok := pcreRE2LeadingLiteral(parsed); ok {
 					p.re2Prefix = lead

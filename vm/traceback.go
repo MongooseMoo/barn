@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"math"
 	"strings"
 
 	"github.com/MongooseMoo/barn/types"
@@ -14,7 +15,7 @@ import (
 // only when includeEvalFrame is set — i.e. when the error is caught at, or
 // unwinds to, the eval boundary rather than being caught by a verb above it
 // (matching ToastStunt).
-func (vm *VM) buildTraceback(includeEvalFrame bool) types.Value {
+func (vm *VM) buildTraceback(includeEvalFrame bool, maxDepth int) types.Value {
 	if vm.Context == nil || vm.Task == nil {
 		return types.NewList([]types.Value{})
 	}
@@ -22,24 +23,33 @@ func (vm *VM) buildTraceback(includeEvalFrame bool) types.Value {
 	if includeVariables {
 		vm.snapshotTaskRuntimeVariables()
 	}
-	stack := types.ExpandBuiltinFrames(vm.Task.GetCallStack())
-	frames := make([]types.Value, 0, len(stack))
-	for i := len(stack) - 1; i >= 0; i-- {
-		f := stack[i]
-		if f.IsEvalFrame && !includeEvalFrame {
-			break
+	var frames []types.Value
+	vm.Task.VisitCallStack(func(stack []types.ActivationFrame) {
+		frames = make([]types.Value, 0, min(len(stack), maxDepth))
+		for i := len(stack) - 1; i >= 0 && len(frames) < maxDepth; i-- {
+			frame := &stack[i]
+			if frame.IsEvalFrame && !includeEvalFrame {
+				break
+			}
+			if !frame.ServerInitiated || frame.IsEvalFrame {
+				display := *frame
+				if i < len(vm.Frames) {
+					display.LineNumber = stackFrameLine(vm.Frames[i])
+				}
+				if display.ThisValue.Type() == types.TYPE_ANON {
+					display.ThisValue = types.NewAnon(types.ObjNothing)
+				}
+				frames = append(frames, display.ToList(true, includeVariables))
+			}
+			if frame.IsEvalFrame || len(frames) == maxDepth {
+				break
+			}
+			if i > 0 && frame.BuiltinCaller != "" {
+				builtin := frame.BuiltinActivation()
+				frames = append(frames, builtin.ToList(true, includeVariables))
+			}
 		}
-		if f.ServerInitiated && !f.IsEvalFrame {
-			continue
-		}
-		if f.ThisValue.Type() == types.TYPE_ANON {
-			f.ThisValue = types.NewAnon(types.ObjNothing)
-		}
-		frames = append(frames, f.ToList(true, includeVariables))
-		if f.IsEvalFrame {
-			break
-		}
-	}
+	})
 	return types.NewList(frames)
 }
 
@@ -82,46 +92,22 @@ func (vm *VM) activationFramesForException(value types.Value) []types.Activation
 	return stack
 }
 
-// limitExceptionTraceback excludes activations outside the nearest matching
-// except handler. Finally handlers run without ending error propagation.
-func (vm *VM) limitExceptionTraceback(traceback types.Value, code types.Value) types.Value {
-	depth := 0
+// tracebackBoundary finds the nearest matching except arm above or at the
+// eval boundary. Its depth counts verb activations, and bounds the number of
+// entries returned, including any builtin continuation entries.
+func (vm *VM) tracebackBoundary(code types.Value) (includeEvalFrame bool, maxDepth int) {
 	for i := len(vm.Frames) - 1; i >= 0; i-- {
 		frame := vm.Frames[i]
-		depth++
 		for j := len(frame.ExceptStack) - 1; j >= 0; j-- {
 			if vm.handlerMatches(frame, &frame.ExceptStack[j], code) {
-				if depth < traceback.Len() {
-					return types.NewList(traceback.Elements()[:depth])
-				}
-				return traceback
+				return frame.IsEvalFrame, len(vm.Frames) - i
 			}
 		}
 		if frame.IsEvalFrame {
 			break
 		}
 	}
-	return traceback
-}
-
-// matchingExceptAboveEvalFrame reports whether some frame strictly above the
-// nearest eval frame has an except handler that matches code. When true, that
-// verb catches the error before it reaches the eval boundary, so the eval'd-code
-// activation is not part of the traceback. Finally handlers are ignored: they run
-// and re-raise, so they do not stop propagation toward the eval frame.
-func (vm *VM) matchingExceptAboveEvalFrame(code types.Value) bool {
-	for i := len(vm.Frames) - 1; i >= 0; i-- {
-		frame := vm.Frames[i]
-		if frame.IsEvalFrame {
-			return false
-		}
-		for j := range frame.ExceptStack {
-			if vm.handlerMatches(frame, &frame.ExceptStack[j], code) {
-				return true
-			}
-		}
-	}
-	return false
+	return true, math.MaxInt
 }
 
 // snapshotActivationFrames captures the current VM call chain as activation

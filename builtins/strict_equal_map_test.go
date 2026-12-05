@@ -52,10 +52,9 @@ func BenchmarkStrictEqualMap(b *testing.B) {
 	}
 }
 
-// TestStrictEqualMapMatchesSortedComparison checks equal() on maps against
-// sortedPairsStrictEqual, the comparison it made for every map pair before it
-// paired entries by key.
-func TestStrictEqualMapMatchesSortedComparison(t *testing.T) {
+// TestStrictEqualMapMatchesOrderedComparison checks the direct key pairing
+// fast path against walking both maps in lookup-tree order.
+func TestStrictEqualMapMatchesOrderedComparison(t *testing.T) {
 	keys := []types.Value{
 		types.NewInt(-1), types.NewInt(0), types.NewInt(1), types.NewInt(2),
 		types.NewBool(false), types.NewBool(true),
@@ -70,7 +69,7 @@ func TestStrictEqualMapMatchesSortedComparison(t *testing.T) {
 		types.NewInt(0), types.NewInt(1), types.NewBool(false), types.NewBool(true),
 		types.NewStr("x"), types.NewStr("X"), types.NewFloat(1),
 	}
-	// Swapping a bool key for its int twin (or back) is the case the sorted
+	// Swapping a bool key for its int twin (or back) is a case the ordered
 	// comparison can still call equal.
 	twin := func(k types.Value) types.Value {
 		switch {
@@ -130,17 +129,17 @@ func TestStrictEqualMapMatchesSortedComparison(t *testing.T) {
 		if a.Len() != b.Len() {
 			continue
 		}
-		want := sortedPairsStrictEqual(a.Pairs(), b.Pairs())
+		want := orderedPairsStrictEqual(a.Pairs(), b.Pairs())
 		if want {
 			outcomes[1]++
 		} else {
 			outcomes[0]++
 		}
 		if got := strictEqual(a, b); got != want {
-			t.Fatalf("equal(%s, %s) = %v, sorted comparison %v", a, b, got, want)
+			t.Fatalf("equal(%s, %s) = %v, ordered comparison %v", a, b, got, want)
 		}
-		if got, want := strictEqual(b, a), sortedPairsStrictEqual(b.Pairs(), a.Pairs()); got != want {
-			t.Fatalf("equal(%s, %s) = %v, sorted comparison %v", b, a, got, want)
+		if got, want := strictEqual(b, a), orderedPairsStrictEqual(b.Pairs(), a.Pairs()); got != want {
+			t.Fatalf("equal(%s, %s) = %v, ordered comparison %v", b, a, got, want)
 		}
 	}
 	if outcomes[0] < 1000 || outcomes[1] < 1000 {

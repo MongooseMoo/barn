@@ -5,6 +5,7 @@ import (
 	"sync/atomic"
 
 	"github.com/MongooseMoo/barn/bytecode"
+	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 	"github.com/MongooseMoo/barn/vm"
@@ -14,8 +15,9 @@ import (
 // inline State; only the engine owns the saved interpreter and catalog binding.
 type Task struct {
 	task.State
-	machine *vm.VM
-	catalog *TaskManager
+	launchVerb verbLaunchMetadata
+	machine    *vm.VM
+	catalog    *TaskManager
 	// profileContext holds the goroutine labels for this task's immutable
 	// identity. Only the holder of the execution lease accesses it.
 	profileContext context.Context
@@ -26,6 +28,23 @@ type Task struct {
 	// (scheduler.go, pushWaitingLocked). It lets a scheduling scan pass over a
 	// task that is not due without taking the task's lock.
 	waiting atomic.Pointer[waitingMark]
+}
+
+// verbLaunchMetadata describes the verb whose code was compiled for the task.
+type verbLaunchMetadata struct {
+	names   []string
+	install *types.CodeInstall
+	debug   bool
+	set     bool
+}
+
+func launchMetadataFor(verb dbstore.VerbView) verbLaunchMetadata {
+	return verbLaunchMetadata{
+		names:   verb.Names,
+		install: verb.Install,
+		debug:   verb.Perms.Has(dbstore.VerbDebug),
+		set:     true,
+	}
 }
 
 func NewTask(id int64, owner types.ObjID, ticks int64, seconds float64) *Task {
