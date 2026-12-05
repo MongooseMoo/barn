@@ -3,7 +3,6 @@ package builtins
 import (
 	"bytes"
 	"encoding/json/jsontext"
-	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -35,12 +34,12 @@ func builtinGenerateJson(ctx *Execution, args []types.Value) types.Result {
 	}
 	disableBinaryEscapes := len(args) == 3 && args[2].Truthy()
 
-	// HTML characters and U+2028/U+2029 are escaped, invalid UTF-8 becomes
-	// U+FFFD, and a map may repeat a member name ([1 -> x, "1" -> y]).
+	// A map may repeat a member name ([1 -> x, "1" -> y]). Preserve
+	// explicitly encoded binary tabs in raw string tokens.
 	var buf bytes.Buffer
 	enc := jsontext.NewEncoder(&buf,
-		jsontext.EscapeForHTML(true),
 		jsontext.EscapeForJS(true),
+		jsontext.PreserveRawStrings(true),
 		jsontext.AllowInvalidUTF8(true),
 		jsontext.AllowDuplicateNames(true))
 	g := jsonGenerator{
@@ -57,7 +56,6 @@ func builtinGenerateJson(ctx *Execution, args []types.Value) types.Result {
 	// The encoder ends each top-level value with a newline.
 	data := bytes.TrimSuffix(buf.Bytes(), []byte{'\n'})
 	// Convert lowercase \uxxxx escapes to uppercase \uXXXX for MOO compatibility
-	// Also convert \t to a \u escape to match MOO behavior
 	return types.Ok(types.NewStr(normalizeJSONEscapes(data)))
 }
 
@@ -68,31 +66,49 @@ type jsonGenerator struct {
 	embeddedTypes        bool
 	disableBinaryEscapes bool
 	maxBytes             int64
-	extraTabBytes        int64
 }
 
 func (g *jsonGenerator) token(t jsontext.Token) types.ErrorCode {
-	var extraTabBytes int64
-	if t.Kind() == '"' {
-		text := t.String()
-		tabs := int64(strings.Count(text, "\t"))
-		// A tab takes six normalized bytes, five more than its input byte.
-		// Other escapes can only increase the token's minimum width.
-		minimumSize := g.enc.OutputOffset() + g.extraTabBytes + int64(len(text)) + 2 + 5*tabs
-		if g.maxBytes > 0 && minimumSize > g.maxBytes {
-			return types.E_QUOTA
-		}
-		extraTabBytes = 4 * tabs
-	}
 	if err := g.enc.WriteToken(t); err != nil {
 		return types.E_INVARG
 	}
-	g.extraTabBytes += extraTabBytes
 	return g.checkSize()
 }
 
+func (g *jsonGenerator) raw(v jsontext.Value) types.ErrorCode {
+	if err := g.enc.WriteValue(v); err != nil {
+		return types.E_INVARG
+	}
+	return g.checkSize()
+}
+
+func (g *jsonGenerator) writeString(text string, binaryTabs []int) types.ErrorCode {
+	// A raw tab takes two bytes and a binary tab takes six. Other escapes
+	// can only increase the token's minimum width.
+	minimumSize := g.enc.OutputOffset() + int64(len(text)) + 2 + int64(strings.Count(text, "\t")) + 4*int64(len(binaryTabs))
+	if g.maxBytes > 0 && minimumSize > g.maxBytes {
+		return types.E_QUOTA
+	}
+	if len(binaryTabs) == 0 {
+		return g.token(jsontext.String(text))
+	}
+
+	encoded := []byte{'"'}
+	start := 0
+	for _, tab := range binaryTabs {
+		// AppendQuote substitutes U+FFFD for invalid UTF-8, like WriteToken.
+		quoted, _ := jsontext.AppendQuote(nil, text[start:tab])
+		encoded = append(encoded, quoted[1:len(quoted)-1]...)
+		encoded = append(encoded, `\u0009`...)
+		start = tab + 1
+	}
+	quoted, _ := jsontext.AppendQuote(nil, text[start:])
+	encoded = append(encoded, quoted[1:]...)
+	return g.raw(encoded)
+}
+
 func (g *jsonGenerator) checkSize() types.ErrorCode {
-	size := g.enc.OutputOffset() + g.extraTabBytes
+	size := g.enc.OutputOffset()
 	if g.enc.StackDepth() == 0 {
 		size-- // The encoder's trailing newline is discarded.
 	}
@@ -112,17 +128,10 @@ func (g *jsonGenerator) write(v types.Value) types.ErrorCode {
 		if code != types.E_NONE {
 			return code
 		}
-		if err := g.enc.WriteValue(jsontext.Value(s)); err != nil {
-			return types.E_INVARG
-		}
-		return g.checkSize()
+		return g.raw(jsontext.Value(s))
 
 	case types.TYPE_STR:
-		text, code := g.stringText(v.Str())
-		if code != types.E_NONE {
-			return code
-		}
-		return g.token(jsontext.String(text))
+		return g.writeMOOString(v.Str())
 
 	case types.TYPE_BOOL:
 		return g.token(jsontext.Bool(v.Bool()))
@@ -132,7 +141,7 @@ func (g *jsonGenerator) write(v types.Value) types.ErrorCode {
 		if code != types.E_NONE {
 			return code
 		}
-		return g.token(jsontext.String(s))
+		return g.writeString(s, nil)
 
 	case types.TYPE_LIST:
 		if code := g.token(jsontext.BeginArray); code != types.E_NONE {
@@ -151,13 +160,8 @@ func (g *jsonGenerator) write(v types.Value) types.ErrorCode {
 		}
 		// Walk in the same tree order as Pairs without materializing a slice.
 		code := types.E_NONE
-		v.VisitMapPairs(func(keyValue, value types.Value) bool {
-			key, err := g.memberName(keyValue)
-			code = err
-			if code != types.E_NONE {
-				return false
-			}
-			if code = g.token(jsontext.String(key)); code != types.E_NONE {
+		v.VisitMapPairs(func(key, value types.Value) bool {
+			if code = g.writeMemberName(key); code != types.E_NONE {
 				return false
 			}
 			code = g.write(value)
@@ -168,8 +172,9 @@ func (g *jsonGenerator) write(v types.Value) types.ErrorCode {
 		}
 		return g.token(jsontext.EndObject)
 
+	case types.TYPE_WAIF:
+		return types.E_INVARG
 	default:
-		// Unsupported types (WAIF)
 		return types.E_TYPE
 	}
 }
@@ -193,14 +198,21 @@ func (g *jsonGenerator) scalarText(v types.Value) (string, types.ErrorCode) {
 	return id, types.E_NONE
 }
 
-// memberName is the JSON object member name for a MOO map key.
-func (g *jsonGenerator) memberName(key types.Value) (string, types.ErrorCode) {
-	// Anonymous objects as map keys are invalid for JSON encoding.
-	if isObjectRef(key) && key.IsAnonymous() {
-		return "", types.E_INVARG
-	}
+func (g *jsonGenerator) writeMemberName(key types.Value) types.ErrorCode {
 	if key.Type() == types.TYPE_STR {
-		return g.stringText(key.Str())
+		return g.writeMOOString(key.Str())
+	}
+	name, code := g.memberName(key)
+	if code != types.E_NONE {
+		return code
+	}
+	return g.writeString(name, nil)
+}
+
+// memberName is the JSON object member name for a non-string MOO map key.
+func (g *jsonGenerator) memberName(key types.Value) (string, types.ErrorCode) {
+	if key.Type() == types.TYPE_WAIF || (isObjectRef(key) && key.IsAnonymous()) {
+		return "", types.E_INVARG
 	}
 	if !g.embeddedTypes {
 		return key.String(), types.E_NONE
@@ -221,25 +233,25 @@ func (g *jsonGenerator) memberName(key types.Value) (string, types.ErrorCode) {
 	}
 }
 
-func (g *jsonGenerator) stringText(s string) (string, types.ErrorCode) {
+func (g *jsonGenerator) writeMOOString(s string) types.ErrorCode {
 	limit := int64(-1)
 	if g.maxBytes > 0 {
 		// Even an unescaped JSON string needs its two enclosing quotes.
-		limit = g.maxBytes - g.enc.OutputOffset() - g.extraTabBytes - 2
+		limit = g.maxBytes - g.enc.OutputOffset() - 2
 		if limit < 0 {
-			return "", types.E_QUOTA
+			return types.E_QUOTA
 		}
 	}
-	s, ok := decodeBinaryEscapes(s, g.disableBinaryEscapes, limit)
+	s, binaryTabs, ok := decodeBinaryEscapes(s, g.disableBinaryEscapes, limit)
 	if !ok {
-		return "", types.E_QUOTA
+		return types.E_QUOTA
 	}
 	if g.embeddedTypes {
 		if _, tag := splitEmbeddedType(s); tag != "" {
 			s += "|str"
 		}
 	}
-	return s, types.E_NONE
+	return g.writeString(s, binaryTabs)
 }
 
 // formatJSONFloat formats a float with a decimal point for whole numbers
@@ -248,7 +260,7 @@ func formatJSONFloat(f float64) (string, types.ErrorCode) {
 	if math.IsNaN(f) || math.IsInf(f, 0) {
 		return "", types.E_FLOAT
 	}
-	s := fmt.Sprintf("%g", f)
+	s := strconv.FormatFloat(f, 'g', 15, 64)
 	if !strings.ContainsAny(s, ".eE") {
 		s += ".0"
 	}
@@ -504,12 +516,8 @@ func parseEmbeddedType(text, tag string) (types.Value, bool) {
 	return types.None, false
 }
 
-// normalizeJSONEscapes converts JSON escapes to match MOO behavior:
-// - \uxxxx -> \uXXXX (uppercase hex)
-// - \t -> \u0009 (tab as unicode escape)
+// normalizeJSONEscapes uppercases Unicode hex digits in the encoder's buffer.
 func normalizeJSONEscapes(data []byte) string {
-	var result strings.Builder
-	start := 0
 	for offset := 0; offset < len(data); {
 		next := bytes.IndexByte(data[offset:], '\\')
 		if next < 0 {
@@ -517,39 +525,27 @@ func normalizeJSONEscapes(data []byte) string {
 		}
 		i := offset + next
 		offset = i + 2 // Skip the entire escape, including an escaped backslash.
-		switch data[i+1] {
-		case 'u':
-			// The encoder emits four hex digits after a Unicode escape.
+		if data[i+1] == 'u' {
 			offset += 4
 			for j := i + 2; j < offset; j++ {
 				if data[j] >= 'a' && data[j] <= 'f' {
 					data[j] -= 'a' - 'A'
 				}
 			}
-		case 't':
-			if start == 0 {
-				result.Grow(len(data) + 4)
-			}
-			result.Write(data[start:i])
-			result.WriteString("\\u0009")
-			start = offset
 		}
 	}
-	if start == 0 {
-		return string(data)
-	}
-	result.Write(data[start:])
-	return result.String()
+	return string(data)
 }
 
 // decodeBinaryEscapes converts MOO binary escapes (~XX) to actual bytes
 // Only decodes control characters (0x00-0x1F) so JSON can escape them as \uXXXX
 // Other escapes (~20-~7F, ~80-~FF) stay as literal text
 // A backslash before a tilde is removed in either mode, leaving a literal tilde.
-func decodeBinaryEscapes(s string, disabled bool, limit int64) (string, bool) {
+// Return the byte offsets of binary tabs so they retain their JSON spelling.
+func decodeBinaryEscapes(s string, disabled bool, limit int64) (string, []int, bool) {
 	tilde := strings.IndexByte(s, '~')
 	if tilde < 0 {
-		return s, limit < 0 || int64(len(s)) <= limit
+		return s, nil, limit < 0 || int64(len(s)) <= limit
 	}
 	// Include a possible backslash immediately before the first tilde.
 	start := tilde
@@ -557,9 +553,10 @@ func decodeBinaryEscapes(s string, disabled bool, limit int64) (string, bool) {
 		start--
 	}
 	if limit >= 0 && int64(start) >= limit {
-		return "", false
+		return "", nil, false
 	}
 	var result strings.Builder
+	var binaryTabs []int
 	capacity := len(s)
 	if limit >= 0 && limit < int64(capacity) {
 		capacity = int(limit)
@@ -569,7 +566,7 @@ func decodeBinaryEscapes(s string, disabled bool, limit int64) (string, bool) {
 	i := start
 	for i < len(s) {
 		if limit >= 0 && int64(result.Len()) == limit {
-			return "", false
+			return "", nil, false
 		}
 		if i+1 < len(s) && s[i] == '\\' && s[i+1] == '~' {
 			result.WriteByte('~')
@@ -584,6 +581,9 @@ func decodeBinaryEscapes(s string, disabled bool, limit int64) (string, bool) {
 				b := byte(hex1<<4 | hex2)
 				// Only decode control characters (0x00-0x1F)
 				if b < 0x20 {
+					if b == '\t' {
+						binaryTabs = append(binaryTabs, result.Len())
+					}
 					result.WriteByte(b)
 					i += 3
 					continue
@@ -594,7 +594,7 @@ func decodeBinaryEscapes(s string, disabled bool, limit int64) (string, bool) {
 		result.WriteByte(s[i])
 		i++
 	}
-	return result.String(), true
+	return result.String(), binaryTabs, true
 }
 
 // cStrtol is C's strtol(s, &end, 10) on a 64-bit long: optional leading

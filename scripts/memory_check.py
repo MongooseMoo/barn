@@ -85,7 +85,7 @@ def observe_runner_memory(command, output, membership=Path("/proc/self/cgroup"),
         evidence["cgroup_error"] = str(error) or "no cgroup v2 membership"
 
     def sample():
-        observed = {"monotonic_ns": time.monotonic_ns(), "errors": {}}
+        observed = {"monotonic_ns": time.monotonic_ns(), "unix_time_ns": time.time_ns(), "errors": {}}
         if group is not None:
             for name in ("memory.current", "memory.max", "memory.events", "memory.stat"):
                 try:

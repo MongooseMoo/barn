@@ -3,6 +3,7 @@ package types
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func BenchmarkStringEqual(b *testing.B) {
@@ -34,7 +35,9 @@ func TestStringEqualityMatchesNormalizedComparison(t *testing.T) {
 		for _, left := range inputs {
 			for _, right := range inputs {
 				a, b := prefix+left, prefix+right
-				want := compareFoldedASCII(normalizeBinaryString(a), normalizeBinaryString(b)) == 0
+				normalizedA, normalizedB := normalizeBinaryString(a), normalizeBinaryString(b)
+				want := compareFoldedASCII(normalizedA, normalizedB) == 0 ||
+					strings.EqualFold(normalizedA, normalizedB) && utf8.ValidString(normalizedA) && utf8.ValidString(normalizedB)
 				if got := NewStr(a).Equal(NewStr(b)); got != want {
 					t.Errorf("Equal(%q, %q) = %v, want %v", a, b, got, want)
 				}
@@ -88,7 +91,10 @@ func TestCompareFoldedMapKeys(t *testing.T) {
 	}{
 		{"#10040:apply_heat", "#10040:apply_physics", -1},
 		{"apply_heat", "APPLY_HEAT", 0},
-		{"K", "K", 0},
+		{"K", "K", -1},
+		{"É", "Ê", -1},
+		{"Ê", "é", -1},
+		{"É", "é", -1},
 		{"\xff", "\xfe", 1},
 		{"\xff", "�", 1},
 	} {

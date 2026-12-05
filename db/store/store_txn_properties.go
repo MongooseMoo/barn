@@ -104,8 +104,9 @@ func (tx *StoreTxn) stagePropertyValueKey(objID types.ObjID, name, canonicalKey 
 		if len(st.propertyDeletes) > 0 {
 			delete(st.propertyDeletes, key)
 		}
-		if _, stagedDefine := st.propertyDefines[key]; stagedDefine {
-			lazySet(&st.propertyDefines, key, propertyDefine{name: name, prop: prop})
+		if def, stagedDefine := st.propertyDefines[key]; stagedDefine {
+			def.prop = prop
+			st.propertyDefines[key] = def
 			return nil
 		}
 	}
@@ -674,8 +675,9 @@ func (tx *StoreTxn) SetPropertyInfo(objID types.ObjID, name string, owner *types
 		key := propertyWriteKey{objID: objID, name: actualName}
 		if st := tx.staged; st != nil {
 			delete(st.propertyDeletes, key)
-			if _, stagedDefine := st.propertyDefines[key]; stagedDefine {
-				lazySet(&st.propertyDefines, key, propertyDefine{name: actualName, prop: prop})
+			if def, stagedDefine := st.propertyDefines[key]; stagedDefine {
+				def.prop = prop
+				st.propertyDefines[key] = def
 				return types.E_NONE
 			}
 		}

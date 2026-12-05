@@ -22,6 +22,7 @@ import (
 // same way whether or not each of its suspended tasks is written to a
 // checkpoint, reloaded and restored before it resumes.
 func FuzzCheckpointResumeEquivalence(f *testing.F) {
+	observeCheckpointWorkerHeap(f.Context())
 	fuzzseed.AddChoices(f)
 	for _, seed := range checkpointResumeSeeds {
 		f.Add(decodeChoices(f, seed))

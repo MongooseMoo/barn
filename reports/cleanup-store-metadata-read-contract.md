@@ -24,7 +24,7 @@ Runtime gates:
 ## Iteration 1 - Phase 1 VM, movement, and chparent metadata reads
 
 Slice read:
-- `plans/store-metadata-read-cleanup-plan.md`
+- [Store metadata read cleanup plan](../plans/done/store-metadata-read-cleanup-plan.md)
 - `db/store.go`
 - `vm/op_property.go`
 - `builtins/objects_movement.go`
@@ -83,7 +83,7 @@ Next slice:
 ## Iteration 2 - Phase 2 permission-heavy metadata reads
 
 Slice read:
-- `plans/store-metadata-read-cleanup-plan.md`
+- [Store metadata read cleanup plan](../plans/done/store-metadata-read-cleanup-plan.md)
 - `builtins/objects.go`
 - `builtins/objects_players.go`
 - `builtins/properties.go`
@@ -152,7 +152,7 @@ Next slice:
 ## Iteration 3 - Phase 3 name reads and world-scan queries
 
 Slice read:
-- `plans/store-metadata-read-cleanup-plan.md`
+- [Store metadata read cleanup plan](../plans/done/store-metadata-read-cleanup-plan.md)
 - `db/store.go`
 - `builtins/objects_hierarchy.go`
 - `server/matcher.go`
