@@ -59,3 +59,9 @@ Use the `holders after the forced GC` line to compare the remaining numbered his
 | Baseline 2 | 1,769/1,769 | 0/0 | 58/s | 1,548 ms | 491 / 2,689 MiB | 14,311 |
 
 All four cohorts passed, and both input files kept their original hashes. The candidate drained numbered history to zero in both runs and ended with 93–216 MiB lower observed RSS. Candidate goodput was lower in both pairs, and candidate p99 was higher in both pairs. One-minute host load at launch was 6.31, 10.99, 6.19 and 32.51 in run order. The maximum exclusive gate hold by `#1007:s_run` for wasted work was 3.343 s in baseline 1 and 5.201 s and 4.957 s in the candidates. The run found the history reclamation and the latency difference, and leaves the cause of the latency difference open.
+
+### CPU profile follow-up
+
+The same frozen binaries ran sequentially with a 20-second measurement window and `BARN_MONGOOSE_CPUPROFILE` pointing to separate files. Candidate and baseline completed 1,075/1,075 and 1,110/1,110 commands, respectively, with zero failed or unsettled commands. Goodput was 53/s and 55/s. Candidate p99 was 4,670 ms and baseline p99 was 4,865 ms. In this pair, the maximum `#1007:s_run` exclusive hold for wasted work was 3.997 s on the candidate and 4.247 s on baseline.
+
+The candidate profile contains 149.71 s of CPU samples and `go tool pprof -top -cum -focus='NumberedHistory|NumberedRetirements'` reported `Focus expression matched no samples`. `StoreTxn.release` accounts for 0.04 s cumulative on the candidate and 0.03 s of 144.71 s on baseline. The CPU profiles include runtime startup and drain and cannot measure time blocked on locks. The p99 direction reversed in the profiled pair. Reclamation is reproducible in the original comparison, while a causal command-latency effect remains unestablished. Raw profiles, cumulative tables and command logs are retained privately under `/tmp/barn-461-reclaim.k3j7Xi`.
