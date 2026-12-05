@@ -612,6 +612,10 @@ func toastLookupDoubleRotate(root *toastLookupNode, dir int) *toastLookupNode {
 }
 
 func toastLookupInsert(root *toastLookupNode, entry mapEntry) *toastLookupNode {
+	return insertMapLookupEntry(root, entry, CompareMapKeys)
+}
+
+func insertMapLookupEntry(root *toastLookupNode, entry mapEntry, compare func(Value, Value) int) *toastLookupNode {
 	if root == nil {
 		return &toastLookupNode{entry: entry}
 	}
@@ -645,7 +649,7 @@ func toastLookupInsert(root *toastLookupNode, entry mapEntry) *toastLookupNode {
 			}
 		}
 
-		comparison := toastMapCompare(current.entry.key, entry.key, false)
+		comparison := compare(current.entry.key, entry.key)
 		if comparison == 0 {
 			break
 		}
@@ -981,7 +985,7 @@ func equalOrderedMapPairs(left, right [][2]Value) bool {
 
 // MapEntriesEqual compares two maps by pairing keys. match can request an
 // ordered comparison when it recognizes another possible match. equalOrdered
-// receives two equal-length pair lists in lookup-tree order. Either map can
+// receives two equal-length pair lists in the historical equality order. Either map can
 // supply the first key and value passed to match. The comparison may reject
 // unequal ordinary string-keyed integer maps without calling either function.
 func MapEntriesEqual(a, b Value, match func(key, val, otherKey, otherVal Value, found bool) (equal, ordered bool), equalOrdered func(left, right [][2]Value) bool) bool {
@@ -1026,7 +1030,7 @@ func entriesEqual(a, b Value, match func(key, val, otherKey, otherVal Value, fou
 	if !ordered {
 		return false
 	}
-	left, right := a.mapPairsList(), b.mapPairsList()
+	left, right := a.mapEqualityPairs(), b.mapEqualityPairs()
 	if len(left) != len(right) {
 		return false
 	}
@@ -1037,6 +1041,33 @@ func entriesEqual(a, b Value, match func(key, val, otherKey, otherVal Value, fou
 		}
 	}
 	return equalOrdered(left, right)
+}
+
+// mapEqualityPairs preserves the historical Unicode-folded representatives
+// used by map equality. Only equality walks this temporary tree. Lookup,
+// iteration, and serialization use the ASCII-folded order of stored keys.
+func (v Value) mapEqualityPairs() [][2]Value {
+	if mapStringMismatchProof(v) != mapOrderedKeys {
+		return v.mapPairsList()
+	}
+	var root *toastLookupNode
+	if v.n != 0 {
+		for _, entry := range v.flatMap().entries() {
+			root = insertMapLookupEntry(root, entry.mapEntry, compareMapEqualityKeys)
+		}
+	} else {
+		for _, entry := range v.goMap().insertionEntries() {
+			root = insertMapLookupEntry(root, entry, compareMapEqualityKeys)
+		}
+	}
+	return root.appendInOrder(make([][2]Value, 0, v.Len()))
+}
+
+func compareMapEqualityKeys(a, b Value) int {
+	if a.Type() == TYPE_STR && b.Type() == TYPE_STR && equalFoldedUTF8(a.Str(), b.Str()) {
+		return 0
+	}
+	return CompareMapKeys(a, b)
 }
 
 const (
@@ -1103,8 +1134,8 @@ func (m *goMap) stringMismatchProof() uint32 {
 	return proof
 }
 
-// Map lookup folds only ASCII. Ordered keys can also fold Unicode, and == can
-// match a binary escape to its control byte.
+// Map lookup and order fold only ASCII. String equality also folds Unicode
+// and can match a binary escape to its control byte.
 func mapStringKeyNeedsOrder(key Value) bool {
 	if key.Type() != TYPE_STR {
 		return false
@@ -1638,17 +1669,18 @@ func (n *toastLookupNode) appendPairs(pairs [][2]Value, first, last int) [][2]Va
 // order as Pairs. Iterators can retain these snapshots without allocating a
 // pair container for every entry. The caller owns both returned slices.
 func (v Value) MapColumns() (values, keys []Value) {
-	keys = make([]Value, v.Len())
-	return v.mapValueColumn(keys), keys
+	root := v.mapToastRoot()
+	keys = make([]Value, root.subtreeSize())
+	return root.valueColumn(keys), keys
 }
 
 // MapValues returns a fresh slice of values in the same tree order as Pairs.
 func (v Value) MapValues() []Value {
-	return v.mapValueColumn(nil)
+	return v.mapToastRoot().valueColumn(nil)
 }
 
-func (v Value) mapValueColumn(keys []Value) []Value {
-	values := make([]Value, v.Len())
+func (root *toastLookupNode) valueColumn(keys []Value) []Value {
+	values := make([]Value, root.subtreeSize())
 	i := 0
 	var visit func(*toastLookupNode)
 	visit = func(node *toastLookupNode) {
@@ -1663,7 +1695,7 @@ func (v Value) mapValueColumn(keys []Value) []Value {
 		i++
 		visit(node.link[1])
 	}
-	visit(v.mapToastRoot())
+	visit(root)
 	return values
 }
 
