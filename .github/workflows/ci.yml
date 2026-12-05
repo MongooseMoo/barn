@@ -335,6 +335,7 @@ jobs:
             --fail-on-unexpected-skip --strict-markers \
             --admission-evidence-output="${{ github.workspace }}/notifications-admission.json" \
             --admission-evidence-context="barn-notifications:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${GITHUB_SHA}" \
+            --moo-suite-path=builtins/delete_property_numbered_receiver.yaml \
             --junitxml="${{ github.workspace }}/notifications-results.xml" -q
 
           # The Mongoose coverage oracle enables numeric promotion, unlike the stock oracle above.
