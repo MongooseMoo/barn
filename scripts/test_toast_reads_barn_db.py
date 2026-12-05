@@ -43,7 +43,7 @@ class WalkTest(unittest.TestCase):
             output = Path(temp)
             source = output / "fixture.db"
             source.write_text("synthetic fixture", encoding="utf-8")
-            args = SimpleNamespace(path=source, out=output, toast=Path("toast"))
+            args = SimpleNamespace(path=source, out=output, toast=Path("toast"), toast_loadable=False)
             finding = {"kind": "walk", "records": [
                 {"kind": "P", "barn": "synthetic Barn property", "toast": "synthetic Toast property"},
             ]}

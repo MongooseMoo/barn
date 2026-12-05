@@ -89,6 +89,8 @@ type builtinEntry struct {
 	optionSig  *Signature
 	visibility Visibility
 	lineSync   bool
+	info       types.Value
+	optionInfo types.Value
 	// protectedSite is the VM's call site for the bf_ wrapper, filled on the
 	// first redirected call (see Execution.PushProtectedVerb).
 	protectedSite atomic.Value
@@ -105,7 +107,11 @@ type Registry struct {
 	funcs    map[string]BuiltinFunc
 	nameToID map[string]int
 
+	functionInfoList    types.Value
+	functionInfoOptions []functionInfoOption
+
 	sourceCompiler *compiler.Compiler
+	verbCodeCache  [256][4]atomic.Pointer[verbCodeCacheEntry]
 }
 
 // NewRegistry constructs Barn's default base registry. VM clients contribute

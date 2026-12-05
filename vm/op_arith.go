@@ -289,45 +289,23 @@ func (vm *VM) executeMod() error {
 	if (!aIsInt && !aIsFloat) || (!bIsInt && !bIsFloat) {
 		return arithTypeMismatch(a.Type(), b.Type())
 	}
-	// PROMOTE_NUMBERS: mixed int/float -> promote both to float, then run the
-	// floored float modulo (same algorithm as the float/float branch below).
-	// Zero divisor -> E_DIV.
-	if aIsInt != bIsInt && vm.promoting() {
+	// Mixed operands use the same float operation when promotion is enabled.
+	if aIsInt != bIsInt && !vm.promoting() {
+		return arithTypeMismatch(a.Type(), b.Type())
+	}
+	if aIsFloat || bIsFloat {
 		af, _ := numericToFloat(a)
 		bf, _ := numericToFloat(b)
 		if bf == 0 {
 			return newMooError(types.E_DIV, "modulo by zero")
 		}
-		result := math.Mod(af, bf)
-		if result != 0 && (result < 0) != (bf < 0) {
-			result += bf
-		}
-		vm.Push(types.NewFloat(result))
+		// The second remainder preserves MOO rounding and the divisor's zero sign.
+		vm.Push(types.NewFloat(math.Mod(math.Mod(af, bf)+bf, bf)))
 		return nil
 	}
-	if aIsInt != bIsInt {
-		return arithTypeMismatch(a.Type(), b.Type())
-	}
 
-	// Check for division by zero
-	if bIsInt && b.Int() == 0 {
+	if b.Int() == 0 {
 		return newMooError(types.E_DIV, "modulo by zero")
-	}
-	if bIsFloat && b.Float() == 0 {
-		return newMooError(types.E_DIV, "modulo by zero")
-	}
-
-	// Both are floats.
-	if aIsFloat {
-		af := a.Float()
-		bf := b.Float()
-		result := math.Mod(af, bf)
-		// Floored modulo: result sign matches divisor
-		if result != 0 && (result < 0) != (bf < 0) {
-			result += bf
-		}
-		vm.Push(types.NewFloat(result))
-		return nil
 	}
 
 	// Both ints — floored modulo

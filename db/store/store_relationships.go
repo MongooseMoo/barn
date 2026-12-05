@@ -69,7 +69,7 @@ func (s *Store) ChangeParents(objID types.ObjID, newParents []types.ObjID) types
 		if !validLiveObject(oldParent) {
 			continue
 		}
-		oldParent = s.republishForMutation(oldParent)
+		oldParent = s.republishForMutation(oldParent, ts)
 		if obj.anonymous {
 			oldParent.anonymousChildren = removeObjID(oldParent.anonymousChildren, objID)
 		}
@@ -80,13 +80,13 @@ func (s *Store) ChangeParents(objID types.ObjID, newParents []types.ObjID) types
 		stampObjectRelationship(oldParent, ts)
 	}
 
-	obj = s.republishForMutation(obj)
+	obj = s.republishForMutation(obj, ts)
 	oldParents := obj.parents
 	obj.parents = append([]types.ObjID(nil), newParents...)
 	for _, parentID := range obj.parents {
 		// republish the new parent so attachChildToParentsLocked (which mutates
 		// parent.children via s.load) writes the fresh image, not a shared alias.
-		s.republishForMutation(s.load(parentID))
+		s.republishForMutation(s.load(parentID), ts)
 	}
 	s.attachChildToParentsLocked(objID, obj.parents, obj.anonymous, true)
 	s.reseedInheritedPropertiesLocked(obj, oldParents, ts)

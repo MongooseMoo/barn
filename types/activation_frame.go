@@ -38,19 +38,24 @@ func ExpandBuiltinFrames(stack []ActivationFrame) []ActivationFrame {
 	result := make([]ActivationFrame, 0, size)
 	for index, frame := range stack {
 		if index > 0 && frame.BuiltinCaller != "" {
-			result = append(result, ActivationFrame{
-				This: ObjNothing, ThisValue: None, Programmer: ObjNothing,
-				VerbLoc: ObjNothing, Player: frame.Player,
-				Verb: frame.BuiltinCaller, StoredVerb: frame.BuiltinCaller,
-				LineNumber: frame.BuiltinPC, IsBuiltinFrame: true,
-				RuntimeVariables:        frame.RuntimeVariables,
-				RuntimeVariableSnapshot: frame.RuntimeVariableSnapshot,
-			})
+			result = append(result, frame.BuiltinActivation())
 		}
 		frame.BuiltinCaller, frame.BuiltinPC = "", 0
 		result = append(result, frame)
 	}
 	return result
+}
+
+// BuiltinActivation supplies the synthetic continuation entry that sits below
+// this activation. Callers check whether BuiltinCaller is set first.
+func (a *ActivationFrame) BuiltinActivation() ActivationFrame {
+	return ActivationFrame{
+		This: ObjNothing, ThisValue: None, Programmer: ObjNothing,
+		VerbLoc: ObjNothing, Player: a.Player,
+		Verb: a.BuiltinCaller, StoredVerb: a.BuiltinCaller,
+		LineNumber: a.BuiltinPC, IsBuiltinFrame: true,
+		RuntimeVariables: a.RuntimeVariables, RuntimeVariableSnapshot: a.RuntimeVariableSnapshot,
+	}
 }
 
 // TracebackVerb returns the stored verb name spec without requiring callers to
@@ -62,15 +67,18 @@ func (a *ActivationFrame) TracebackVerb() string {
 	return strings.Join(a.StoredVerbNames, " ")
 }
 
+// Receiver returns the typed MOO value bound to this in the activation.
+func (a *ActivationFrame) Receiver() Value {
+	if !a.ThisValue.IsNone() {
+		return a.ThisValue
+	}
+	return NewObj(a.This)
+}
+
 // ToList converts an activation frame to a MOO list for stack observers.
 // Format: {this, verb_name, programmer, verb_loc, player [, line_number] [, variables]}.
 // For primitive/anonymous targets, ThisValue carries the real "this" value.
 func (a *ActivationFrame) ToList(includeLineNumbers, includeVariables bool) Value {
-	thisVal := NewObj(a.This)
-	if !a.ThisValue.IsNone() {
-		thisVal = a.ThisValue
-	}
-
 	size := 5
 	if includeLineNumbers {
 		size++
@@ -79,7 +87,7 @@ func (a *ActivationFrame) ToList(includeLineNumbers, includeVariables bool) Valu
 		size++
 	}
 	values := make([]Value, size)
-	values[0] = thisVal
+	values[0] = a.Receiver()
 	values[1] = NewStr(a.Verb)
 	values[2] = NewObj(a.Programmer)
 	values[3] = NewObj(a.VerbLoc)

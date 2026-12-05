@@ -132,6 +132,14 @@ All runs on the workstation's WSL Debian, recorded in
   one in `call_function("create", ...)`'s): Toast booted on both copies, one
   task omitted for each.
 
+- The nightly `ToastReadsBarnDatabase` job also converts a fixed Barn-written
+  fixture. This exercises path-dependent variable clearing, WAIF indexed
+  assignment, and suspended `create`, `recreate`, and `recycle` callbacks,
+  directly and through `call_function`. It checks each omitted task and
+  reason against the fixture test, compares the source world's records with
+  the converted world loaded by Toast, and checks that Toast loads the
+  remaining task count.
+
 **Not verified:** the lane on a GitHub runner; resuming the converted copy on the `0ff6fd7` build (only
 loading it was run there); the command on the Mongoose dump; how many tasks of
 the live game are in Barn's frame form at a given checkpoint.

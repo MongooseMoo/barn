@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"strings"
@@ -918,7 +917,7 @@ func (p *InputProcessor) processCommand(input command.InputEvent) {
 		}
 
 		if huhMatch := command.FindHuhVerb(p.store, player, location, usePlayerHuh); huhMatch != nil {
-			p.executeCommandMatch(conn, player, cmd, huhMatch, outputSuffix, "I couldn't understand that.")
+			p.executeCommandMatch(conn, player, cmd, huhMatch, outputSuffix)
 			return
 		}
 		conn.SetLastInputTaskID(0)
@@ -929,18 +928,11 @@ func (p *InputProcessor) processCommand(input command.InputEvent) {
 		return
 	}
 
-	p.executeCommandMatch(conn, player, cmd, match, outputSuffix, fmt.Sprintf("[%s has no code]", strings.Join(match.Verb.Names, " ")))
+	p.executeCommandMatch(conn, player, cmd, match, outputSuffix)
 }
 
-func (p *InputProcessor) executeCommandMatch(conn *Connection, player types.ObjID, cmd *command.ParsedCommand, match *command.VerbMatch, outputSuffix string, emptyMessage string) {
+func (p *InputProcessor) executeCommandMatch(conn *Connection, player types.ObjID, cmd *command.ParsedCommand, match *command.VerbMatch, outputSuffix string) {
 	err := p.runtime.ExecuteVerbTaskSyncWithStart(player, match, cmd, outputSuffix, p.commandTaskStarted(conn, cmd.Diagnostic))
-	if errors.Is(err, engine.ErrCommandVerbNoCode) {
-		_ = conn.sendCommandResponse(emptyMessage, cmd.Diagnostic)
-		if outputSuffix != "" {
-			_ = conn.Send(outputSuffix)
-		}
-		return
-	}
 	if err != nil {
 		_ = conn.sendCommandResponse(err.Error(), cmd.Diagnostic)
 		if outputSuffix != "" {

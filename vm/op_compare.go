@@ -1,8 +1,10 @@
 package vm
 
 import (
-	"github.com/MongooseMoo/barn/types"
 	"strings"
+
+	"github.com/MongooseMoo/barn/builtins"
+	"github.com/MongooseMoo/barn/types"
 )
 
 // Comparison operations
@@ -10,14 +12,6 @@ import (
 func (vm *VM) executeEq() error {
 	b := vm.Pop()
 	a := vm.Pop()
-	if eq, ok := types.BoolIntEqual(a, b); ok {
-		if eq {
-			vm.Push(types.NewInt(1))
-		} else {
-			vm.Push(types.NewInt(0))
-		}
-		return nil
-	}
 	if eq, ok := vm.promoteNumericEqual(a, b); ok {
 		if eq {
 			vm.Push(types.NewInt(1))
@@ -37,14 +31,6 @@ func (vm *VM) executeEq() error {
 func (vm *VM) executeNe() error {
 	b := vm.Pop()
 	a := vm.Pop()
-	if eq, ok := types.BoolIntEqual(a, b); ok {
-		if eq {
-			vm.Push(types.NewInt(0))
-		} else {
-			vm.Push(types.NewInt(1))
-		}
-		return nil
-	}
 	if eq, ok := vm.promoteNumericEqual(a, b); ok {
 		if eq {
 			vm.Push(types.NewInt(0))
@@ -161,12 +147,6 @@ func (vm *VM) listIndex(element, list types.Value) int {
 		return 0
 	}
 	for i, item := range items {
-		if eq, handled := types.BoolIntEqual(element, item); handled {
-			if eq {
-				return i + 1
-			}
-			continue
-		}
 		// PROMOTE_NUMBERS: mixed int/float membership compares as doubles
 		// (mongoose utils.cc coercion; `1 in {1.0}` is 1 under promote).
 		if eq, handled := vm.promoteNumericEqual(element, item); handled {
@@ -194,13 +174,7 @@ func (vm *VM) executeIn() error {
 
 	case types.TYPE_STR:
 		if element.Type() == types.TYPE_STR {
-			haystack := strings.ToLower(collection.Str())
-			needle := strings.ToLower(element.Str())
-			if pos := strings.Index(haystack, needle); pos >= 0 {
-				vm.Push(types.NewInt(int64(pos + 1)))
-			} else {
-				vm.Push(types.NewInt(0))
-			}
+			vm.Push(types.NewInt(builtins.StringIndex(collection, element, false, 0)))
 			return nil
 		}
 		return newMooError(types.E_TYPE, "invalid element type for 'in' with string")
@@ -217,13 +191,6 @@ func (vm *VM) executeIn() error {
 		// keys are not searched. (Review finding F27 mis-claimed key search.)
 		pairs := collection.Pairs()
 		for i, pair := range pairs {
-			if eq, handled := types.BoolIntEqual(element, pair[1]); handled {
-				if eq {
-					vm.Push(types.NewInt(int64(i + 1)))
-					return nil
-				}
-				continue
-			}
 			// PROMOTE_NUMBERS: mixed int/float values also match (see LIST case).
 			if eq, handled := vm.promoteNumericEqual(element, pair[1]); handled {
 				if eq {

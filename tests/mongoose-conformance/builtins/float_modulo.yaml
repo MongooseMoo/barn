@@ -1,0 +1,11 @@
+name: float_modulo
+description: Floating-point modulo uses the divisor sign and MOO rounding.
+tests:
+  - name: rounding_and_signed_zero
+    steps:
+      - run: >-
+          return {tostr(-2.0 % 1.0), tostr(2.0 % -1.0),
+          tostr(-1.0e-300 % 1.0), tostr(1.0e-300 % -1.0),
+          tostr(1.0e-20 % 1.0), tostr(1.0e-10 % 1.0)};
+        expect:
+          value: ["0.0", "-0.0", "0.0", "-0.0", "0.0", "1.00000008274037e-10"]

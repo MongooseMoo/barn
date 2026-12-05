@@ -2,15 +2,17 @@ package task
 
 import (
 	"fmt"
-	"github.com/MongooseMoo/barn/types"
 	"strings"
+
+	dbstore "github.com/MongooseMoo/barn/db/store"
+	"github.com/MongooseMoo/barn/types"
 )
 
 // FormatTraceback formats a call stack and error into a Toast-style traceback
 // Toast format:
 //
-//	#<verb_loc>:<verb> (this == #<this>), line <N>:  <error message>
-//	... called from #<verb_loc>:<verb> (this == #<this>), line <N>
+//	<verb_loc>:<verb> [(this == <this>)], line <N>:  <error message>
+//	... called from <verb_loc>:<verb> [(this == <this>)], line <N>
 //	(End of traceback)
 func FormatTraceback(stack []types.ActivationFrame, message string) []string {
 	if len(stack) == 0 {
@@ -46,22 +48,22 @@ func FormatTraceback(stack []types.ActivationFrame, message string) []string {
 			continue
 		}
 
-		var line string
-		if i == len(stack)-1 {
-			// Top frame - where the error occurred - include error message
-			line = fmt.Sprintf("#%d:%s (this == #%d), line %d:  %s",
-				frame.VerbLoc,
-				verbName,
-				frame.This,
-				frame.LineNumber,
-				message)
+		location := types.NewObj(frame.VerbLoc)
+		locationText := "*anonymous*"
+		if frame.VerbLoc >= dbstore.AnonymousIdentityBase {
+			location = types.NewAnon(frame.VerbLoc)
 		} else {
-			// Lower frames - show as "called from"
-			line = fmt.Sprintf("... called from #%d:%s (this == #%d), line %d",
-				frame.VerbLoc,
-				verbName,
-				frame.This,
-				frame.LineNumber)
+			locationText = location.String()
+		}
+		origin := locationText + ":" + verbName
+		if location.Equal(frame.Receiver()) {
+			origin += " (this == " + locationText + ")"
+		}
+		line := fmt.Sprintf("%s, line %d", origin, frame.LineNumber)
+		if i == len(stack)-1 {
+			line += ":  " + message
+		} else {
+			line = "... called from " + line
 		}
 		lines = append(lines, line)
 

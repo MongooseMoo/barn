@@ -129,6 +129,63 @@ func TestHashAndHMACRejectEmptyAlgorithm(t *testing.T) {
 	}
 }
 
+func TestCryptoDigestFormattingAndErrors(t *testing.T) {
+	const hexDigest = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"
+	const binaryDigest = "~BA~78~16~BF~8F~01~CF~EA~41~41~40~DE~5D~AE~22~23~B0~03~61~A3~96~17~7A~9C~B4~10~FF~61~F2~00~15~AD"
+	ctx := newTestExecution()
+	tests := []struct {
+		name string
+		args []types.Value
+		want string
+		err  types.ErrorCode
+	}{
+		{"string_hash", []types.Value{types.NewStr("abc"), types.NewStr("sHa256")}, hexDigest, types.E_NONE},
+		{"binary_hash", []types.Value{types.NewStr("a~62c"), types.NewStr("SHA256"), types.NewInt(1)}, binaryDigest, types.E_NONE},
+		{"string_hash", []types.Value{types.NewStr("abc"), types.NewStr("ſHA256")}, "", types.E_INVARG},
+		{"string_hmac", []types.Value{types.NewStr("a~00b"), types.NewStr("~6bey")}, "AF3B2348870A13B9FED3F4C0A9C30B1E95356EF285374AB682FFE24970B689E6", types.E_NONE},
+		{"binary_hmac", []types.Value{types.NewStr("~X0"), types.NewStr("key"), types.NewInt(1)}, "", types.E_TYPE},
+		{"binary_hmac", []types.Value{types.NewStr("~X0"), types.NewStr("key"), types.NewStr("SHA256")}, "", types.E_INVARG},
+		{"string_hmac", []types.Value{types.NewStr("abc"), types.NewStr("~F"), types.NewStr("SHA256")}, "", types.E_INVARG},
+		{"binary_hash", []types.Value{types.NewStr("~F"), types.NewInt(1)}, "", types.E_TYPE},
+	}
+	for _, test := range tests {
+		result := admitTestBuiltin(test.name, ctx, test.args)
+		if result.Error != test.err || (test.err == types.E_NONE && result.Val.Str() != test.want) {
+			t.Errorf("%s%v returned %v/error %v, want %q/error %v", test.name, test.args, result.Val, result.Error, test.want, test.err)
+		}
+	}
+}
+
+func BenchmarkCryptoBuiltins(b *testing.B) {
+	plain := types.NewStr("The quick brown fox jumps over the lazy dog")
+	escaped := types.NewStr("abc~00def~FFghi~09jkl~0Amnopqrstuvwxyz")
+	sha := types.NewStr("SHA256")
+	ctx := newTestExecution()
+	workloads := []struct {
+		name string
+		call func(*Execution, []types.Value) types.Result
+		args []types.Value
+	}{
+		{"StringHashSHA256", builtinStringHash, []types.Value{plain, sha}},
+		{"StringHashMD5", builtinStringHash, []types.Value{plain, types.NewStr("MD5")}},
+		{"BinaryHash", builtinBinaryHash, []types.Value{escaped, sha}},
+		{"StringHmac", builtinStringHmac, []types.Value{plain, types.NewStr("key"), sha}},
+		{"BinaryHmac", builtinBinaryHmac, []types.Value{escaped, types.NewStr("key~00"), sha}},
+		{"DecodeFull", builtinDecodeBinary, []types.Value{escaped, types.NewInt(1)}},
+		{"DecodeGrouped", builtinDecodeBinary, []types.Value{escaped}},
+	}
+	for _, workload := range workloads {
+		b.Run(workload.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if result := workload.call(ctx, workload.args); result.IsError() {
+					b.Fatalf("builtin failed: %v", result)
+				}
+			}
+		})
+	}
+}
+
 func TestHashAndHMACResultsIgnoreStringConcatLimit(t *testing.T) {
 	ctx := newTestExecution()
 	ctx.PendingEffects = []task.PendingEffect{{

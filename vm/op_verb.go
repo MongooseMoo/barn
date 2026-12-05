@@ -190,7 +190,7 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 
 	// Look up verb via store (with inheritance)
 	lookupVerbName := verbName
-	if isWaif && !strings.HasPrefix(lookupVerbName, ":") {
+	if isWaif {
 		lookupVerbName = ":" + lookupVerbName
 		nameValue = types.None
 	}
@@ -306,6 +306,13 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 	frame.SavedIsWizard = savedIsWizard
 	frame.SavedThreadMode = savedThreadMode
 	bindTypeConstants(frame)
+	frame.tracksFinalizationLocals = len(frame.Locals) <= 64
+	frame.noNonLocalFinalizationRoots = true
+	frame.noteFinalizationRoot(thisValue)
+	frame.noteFinalizationRoot(savedThisValue)
+	for _, argument := range args {
+		frame.noteFinalizationRoot(argument)
+	}
 
 	// Pre-populate built-in variables using their compiler-resolved slots.
 	// For waif/primitive/anonymous targets, "this" is the actual value, not NewObj(objID).
@@ -696,6 +703,7 @@ func copyCommandLocals(dst, src *StackFrame) {
 			SetLocalBySlot(dst, slot, value)
 		} else {
 			dst.CommandEnvironment[index] = value
+			dst.noteFinalizationRoot(value)
 		}
 	}
 }

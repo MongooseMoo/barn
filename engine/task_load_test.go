@@ -53,6 +53,11 @@ func TestLoadQueuedTaskRetainsTypedAnonymousReceiver(t *testing.T) {
 	if !frame.ThisValue.Identical(want) || frame.VerbLoc != definition || !queued.Context.ThisValue.Identical(want) {
 		t.Fatalf("VM/context activation = %v, %v, %v", frame.ThisValue, frame.VerbLoc, queued.Context.ThisValue)
 	}
+	var invocation lagInvocation
+	invocation.capture(frame, queued.Programmer)
+	if invocation.receiver != types.ObjNothing || !invocation.this.Identical(want) {
+		t.Fatalf("restored fork record receiver = #%d, this = %v", invocation.receiver, invocation.this)
+	}
 	stack := queued.GetCallStack()
 	if len(stack) != 1 || !stack[0].ThisValue.Identical(want) || stack[0].VerbLoc != definition {
 		t.Fatalf("task call stack = %+v, want the anonymous activation", stack)

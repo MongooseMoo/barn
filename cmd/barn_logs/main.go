@@ -15,6 +15,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -38,6 +39,7 @@ type record struct {
 	Traceback string
 	GoStack   string
 	Frames    []frame
+	Player    *int64
 	Extra     map[string]any
 }
 
@@ -45,6 +47,7 @@ type frame struct {
 	VerbLoc int64  `json:"verbloc"`
 	Verb    string `json:"verb"`
 	This    int64  `json:"this"`
+	Player  *int64 `json:"player"`
 	Line    int    `json:"line"`
 	Source  string `json:"source"`
 }
@@ -55,10 +58,10 @@ func main() {
 
 // options are what the flags of one invocation set.
 type options struct {
-	dir, run, level    string
-	limit              int
-	raw, runtimeReport bool
-	taskID, commandID  int64
+	dir, run, level           string
+	limit                     int
+	raw, group, runtimeReport bool
+	taskID, commandID         int64
 }
 
 func newRootCommand() *cobra.Command {
@@ -70,6 +73,7 @@ Exits 1 when the run logged an error, so it can be used as a check; 2 when the
 log cannot be read.`
 	root.Example = `  barn_logs                 # warnings and errors from the last run
   barn_logs --level error   # only the failures
+  barn_logs --group         # group repeated MOO tracebacks
   barn_logs --run list      # available runs
   barn_logs --run run-20260711-234422.jsonl -n 20`
 	root.Args = cobra.NoArgs
@@ -79,14 +83,17 @@ log cannot be read.`
 	flags.StringVarP(&o.level, "level", "l", "warn", "Minimum `level` to report: debug, info, warn, error")
 	flags.IntVarP(&o.limit, "last", "n", 0, "Show only the last `N` records (0 = all)")
 	flags.BoolVar(&o.raw, "json", false, "Print the matching records as JSON instead of formatting them")
+	flags.BoolVar(&o.group, "group", false, "Group matching MOO traceback records by fingerprint")
 	flags.BoolVar(&o.runtimeReport, "runtime", false, "Summarize runtime phases, terminal exceptions and threaded lifecycle (ignores --level and -n)")
 	flags.Int64Var(&o.taskID, "task", -1, "With --runtime, select one task `id` (-1 = all)")
 	flags.Int64Var(&o.commandID, "command", -1, "With --runtime, select one received command `id` (-1 = all)")
-	root.RunE = cli.RunE(func(*cobra.Command, []string) error { return report(o) })
+	root.RunE = cli.RunE(func(cmd *cobra.Command, _ []string) error {
+		return report(o, cmd.OutOrStdout())
+	})
 	return root
 }
 
-func report(o options) error {
+func report(o options, out io.Writer) error {
 	if o.run == "list" {
 		listRuns(o.dir)
 		return nil
@@ -127,7 +134,14 @@ func report(o options) error {
 		records = records[len(records)-o.limit:]
 	}
 
-	if len(records) == 0 {
+	if o.group {
+		if err := printTracebackGroups(out, groupTracebacks(records), o.raw); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return cli.Exit(2)
+		}
+	}
+
+	if len(records) == 0 && !o.group {
 		fmt.Printf("nothing at or above %s in %s\n", strings.ToUpper(o.level), path)
 		return nil
 	}
@@ -136,6 +150,9 @@ func report(o options) error {
 	for _, rec := range records {
 		if rec.Level == "ERROR" {
 			failed = true
+		}
+		if o.group {
+			continue
 		}
 		if o.raw {
 			line, _ := json.Marshal(rec.Extra)
@@ -191,7 +208,7 @@ func readRecords(path string, minLevel int) ([]record, error) {
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 
 	for scanner.Scan() {
-		var raw map[string]any
+		var raw map[string]json.RawMessage
 		if err := json.Unmarshal(scanner.Bytes(), &raw); err != nil {
 			continue // a truncated final line from a killed server is not an error
 		}
@@ -207,26 +224,31 @@ func readRecords(path string, minLevel int) ([]record, error) {
 	return records, nil
 }
 
-func parse(raw map[string]any) record {
+func parse(raw map[string]json.RawMessage) record {
 	rec := record{Extra: map[string]any{}}
 	for key, value := range raw {
 		switch key {
 		case "time":
-			rec.Time, _ = value.(string)
+			_ = json.Unmarshal(value, &rec.Time)
 		case "level":
-			rec.Level, _ = value.(string)
+			_ = json.Unmarshal(value, &rec.Level)
 		case "msg":
-			rec.Msg, _ = value.(string)
+			_ = json.Unmarshal(value, &rec.Msg)
 		case "traceback":
-			rec.Traceback, _ = value.(string)
+			_ = json.Unmarshal(value, &rec.Traceback)
 		case "go_stack":
-			rec.GoStack, _ = value.(string)
+			_ = json.Unmarshal(value, &rec.GoStack)
 		case "frames":
-			if encoded, err := json.Marshal(value); err == nil {
-				_ = json.Unmarshal(encoded, &rec.Frames)
-			}
+			_ = json.Unmarshal(value, &rec.Frames)
 		default:
-			rec.Extra[key] = value
+			var attr any
+			_ = json.Unmarshal(value, &attr)
+			rec.Extra[key] = attr
+		}
+	}
+	if player, ok := raw["player"]; ok {
+		if err := json.Unmarshal(player, &rec.Player); err != nil {
+			rec.Player = nil
 		}
 	}
 	return rec

@@ -8,9 +8,9 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
-	"encoding/hex"
 	"fmt"
 	"hash"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -223,10 +223,9 @@ func AppendRawToBinary(result *strings.Builder, data []byte) {
 
 // encodeByte writes a byte to the builder, escaping non-printable chars
 func encodeByte(result *strings.Builder, b byte) {
-	if b == '~' {
-		result.WriteString("~7E")
-	} else if b < 32 || b > 126 {
-		result.WriteString(encodeByteHex(b))
+	if b == '~' || b < 32 || b > 126 {
+		escaped := [3]byte{'~', hexDigits[b>>4], hexDigits[b&0xF]}
+		result.Write(escaped[:])
 	} else {
 		result.WriteByte(b)
 	}
@@ -262,11 +261,7 @@ func encodeRawToBinaryBounded(data []byte, limit int) (string, bool) {
 	return result.String(), true
 }
 
-// encodeByteHex encodes a byte as ~XX
-func encodeByteHex(b byte) string {
-	const hexDigits = "0123456789ABCDEF"
-	return string([]byte{'~', hexDigits[b>>4], hexDigits[b&0xF]})
-}
+const hexDigits = "0123456789ABCDEF"
 
 // builtinDecodeBinary decodes a ~XX binary-encoded string
 // decode_binary(str) -> list grouping printable chars as strings, non-printable as ints
@@ -298,7 +293,8 @@ func builtinDecodeBinary(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	// Decode the binary string
-	bytes, hasErr := decodeBinaryString(str.Str())
+	var scratch [64]byte
+	bytes, hasErr := appendDecodedBinary(scratch[:0], str.Str())
 	if hasErr {
 		return types.Err(types.E_INVARG)
 	}
@@ -309,9 +305,9 @@ func builtinDecodeBinary(ctx *Execution, args []types.Value) types.Result {
 
 	if fullyNumeric {
 		// Return all bytes as individual integers
-		var elements []types.Value
-		for _, b := range bytes {
-			elements = append(elements, types.NewInt(int64(b)))
+		elements := make([]types.Value, len(bytes))
+		for i, b := range bytes {
+			elements[i] = types.NewInt(int64(b))
 		}
 		result := types.NewList(elements)
 		// Check size limit
@@ -324,26 +320,20 @@ func builtinDecodeBinary(ctx *Execution, args []types.Value) types.Result {
 	// Group printable ASCII and horizontal tabs as strings. Toast keeps tab in
 	// the surrounding string run even though the other control bytes are ints.
 	var elements []types.Value
-	var currentStr strings.Builder
-
-	flushString := func() {
-		if currentStr.Len() > 0 {
-			elements = append(elements, types.NewStr(currentStr.String()))
-			currentStr.Reset()
-		}
-	}
-
-	for _, b := range bytes {
+	runStart := 0
+	for i, b := range bytes {
 		if b == '\t' || (b >= 32 && b <= 126) {
-			// Printable ASCII - accumulate into string
-			currentStr.WriteByte(b)
-		} else {
-			// Non-printable - flush any accumulated string, then add as int
-			flushString()
-			elements = append(elements, types.NewInt(int64(b)))
+			continue
 		}
+		if runStart < i {
+			elements = append(elements, types.NewStr(string(bytes[runStart:i])))
+		}
+		elements = append(elements, types.NewInt(int64(b)))
+		runStart = i + 1
 	}
-	flushString() // Flush any remaining string
+	if runStart < len(bytes) {
+		elements = append(elements, types.NewStr(string(bytes[runStart:])))
+	}
 
 	result := types.NewList(elements)
 	// Check size limit
@@ -356,26 +346,30 @@ func builtinDecodeBinary(ctx *Execution, args []types.Value) types.Result {
 
 // decodeBinaryString decodes a ~XX encoded string
 func decodeBinaryString(s string) ([]byte, bool) {
-	var result []byte
-	i := 0
-	for i < len(s) {
-		if s[i] == '~' {
-			if i+2 >= len(s) {
-				return nil, true // Error: incomplete escape
-			}
-			hi := hexValue(s[i+1])
-			lo := hexValue(s[i+2])
-			if hi < 0 || lo < 0 {
-				return nil, true // Error: invalid hex
-			}
-			result = append(result, byte(hi<<4|lo))
-			i += 3
-		} else {
-			result = append(result, s[i])
-			i++
+	return appendDecodedBinary(nil, s)
+}
+
+func appendDecodedBinary(result []byte, s string) ([]byte, bool) {
+	for {
+		escape := strings.IndexByte(s, '~')
+		if escape < 0 {
+			return append(result, s...), false
 		}
+		if len(s)-escape < 3 {
+			return nil, true
+		}
+		hi := hexValue(s[escape+1])
+		lo := hexValue(s[escape+2])
+		if hi < 0 || lo < 0 {
+			return nil, true
+		}
+		if cap(result)-len(result) < len(s) {
+			result = slices.Grow(result, len(s))
+		}
+		result = append(result, s[:escape]...)
+		result = append(result, byte(hi<<4|lo))
+		s = s[escape+3:]
 	}
-	return result, false
 }
 
 // hexValue returns the value of a hex digit, or -1 if invalid
@@ -1025,25 +1019,69 @@ func generateRandomSalt(length int) string {
 // HASHING BUILTINS
 // ============================================================================
 
-// getHasher returns a hash.Hash for the given algorithm name
-func getHasher(algo string) (hash.Hash, bool) {
-	switch strings.ToLower(algo) {
-	case "md5":
-		return md5.New(), true
-	case "sha1":
-		return sha1.New(), true
-	case "sha224":
-		return sha256.New224(), true
-	case "sha256":
-		return sha256.New(), true
-	case "sha384":
-		return sha512.New384(), true
-	case "sha512":
-		return sha512.New(), true
-	case "ripemd160":
-		return ripemd160.New(), true
+type hashAlgorithm uint8
+
+const (
+	hashUnknown hashAlgorithm = iota
+	hashMD5
+	hashSHA1
+	hashSHA224
+	hashSHA256
+	hashSHA384
+	hashSHA512
+	hashRIPEMD160
+)
+
+func parseHashAlgorithm(name string) hashAlgorithm {
+	// Keep the old lowercase matching behavior: Unicode folding would also
+	// accept a long s in place of an ASCII s without the byte-length check.
+	switch {
+	case len(name) == 6 && strings.EqualFold(name, "sha256"):
+		return hashSHA256
+	case strings.EqualFold(name, "md5"):
+		return hashMD5
+	case len(name) == 4 && strings.EqualFold(name, "sha1"):
+		return hashSHA1
+	case len(name) == 6 && strings.EqualFold(name, "sha224"):
+		return hashSHA224
+	case len(name) == 6 && strings.EqualFold(name, "sha384"):
+		return hashSHA384
+	case len(name) == 6 && strings.EqualFold(name, "sha512"):
+		return hashSHA512
+	case strings.EqualFold(name, "ripemd160"):
+		return hashRIPEMD160
 	default:
-		return nil, false
+		return hashUnknown
+	}
+}
+
+func (algo hashAlgorithm) digest(data []byte, binaryOutput bool) types.Result {
+	switch algo {
+	case hashMD5:
+		sum := md5.Sum(data)
+		return formatDigest(sum[:], binaryOutput)
+	case hashSHA1:
+		sum := sha1.Sum(data)
+		return formatDigest(sum[:], binaryOutput)
+	case hashSHA224:
+		sum := sha256.Sum224(data)
+		return formatDigest(sum[:], binaryOutput)
+	case hashSHA256:
+		sum := sha256.Sum256(data)
+		return formatDigest(sum[:], binaryOutput)
+	case hashSHA384:
+		sum := sha512.Sum384(data)
+		return formatDigest(sum[:], binaryOutput)
+	case hashSHA512:
+		sum := sha512.Sum512(data)
+		return formatDigest(sum[:], binaryOutput)
+	case hashRIPEMD160:
+		h := ripemd160.New()
+		h.Write(data)
+		var sum [ripemd160.Size]byte
+		return formatDigest(h.Sum(sum[:0]), binaryOutput)
+	default:
+		return types.Err(types.E_INVARG)
 	}
 }
 
@@ -1070,20 +1108,7 @@ func builtinStringHash(ctx *Execution, args []types.Value) types.Result {
 		binaryOutput = args[2].Truthy()
 	}
 
-	hasher, ok := getHasher(algo)
-	if !ok {
-		return types.Err(types.E_INVARG)
-	}
-
-	hasher.Write([]byte(str.Str()))
-	hashBytes := hasher.Sum(nil)
-
-	// Toast exempts hash results from max_string_concat; do not apply CheckStringLimit here.
-	if binaryOutput {
-		// Return all bytes as ~XX encoded string (each byte = 3 chars)
-		return types.Ok(types.NewStr(encodeAllBinaryStr(hashBytes)))
-	}
-	return types.Ok(types.NewStr(strings.ToUpper(hex.EncodeToString(hashBytes))))
+	return parseHashAlgorithm(algo).digest([]byte(str.Str()), binaryOutput)
 }
 
 // builtinBinaryHash hashes a binary string with specified algorithm
@@ -1111,25 +1136,13 @@ func builtinBinaryHash(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	// Decode binary string
-	bytes, hasErr := decodeBinaryString(str.Str())
+	var scratch [64]byte
+	bytes, hasErr := appendDecodedBinary(scratch[:0], str.Str())
 	if hasErr {
 		return types.Err(types.E_INVARG)
 	}
 
-	hasher, ok := getHasher(algo)
-	if !ok {
-		return types.Err(types.E_INVARG)
-	}
-
-	hasher.Write(bytes)
-	hashBytes := hasher.Sum(nil)
-
-	// Toast exempts hash results from max_string_concat; do not apply CheckStringLimit here.
-	if binaryOutput {
-		// Return all bytes as ~XX encoded string (each byte = 3 chars)
-		return types.Ok(types.NewStr(encodeAllBinaryStr(hashBytes)))
-	}
-	return types.Ok(types.NewStr(strings.ToUpper(hex.EncodeToString(hashBytes))))
+	return parseHashAlgorithm(algo).digest(bytes, binaryOutput)
 }
 
 // builtinValueHash hashes any MOO value with specified algorithm
@@ -1150,8 +1163,8 @@ func builtinValueHash(ctx *Execution, args []types.Value) types.Result {
 		binaryOutput = args[2].Truthy()
 	}
 
-	hasher, ok := getHasher(algo)
-	if !ok {
+	algorithm := parseHashAlgorithm(algo)
+	if algorithm == hashUnknown {
 		return types.Err(types.E_INVARG)
 	}
 
@@ -1166,15 +1179,7 @@ func builtinValueHash(ctx *Execution, args []types.Value) types.Result {
 	if ctx.Session.CheckStringLengthForTask(ctx.Context, len(literal)) != types.E_NONE {
 		return ctx.spaceResult()
 	}
-	hasher.Write([]byte(literal))
-	hashBytes := hasher.Sum(nil)
-
-	// Toast exempts hash results from max_string_concat; do not apply CheckStringLimit here.
-	if binaryOutput {
-		// Return all bytes as ~XX encoded string (each byte = 3 chars)
-		return types.Ok(types.NewStr(encodeAllBinaryStr(hashBytes)))
-	}
-	return types.Ok(types.NewStr(strings.ToUpper(hex.EncodeToString(hashBytes))))
+	return algorithm.digest([]byte(literal), binaryOutput)
 }
 
 // ============================================================================
@@ -1219,21 +1224,12 @@ func builtinStringHmac(ctx *Execution, args []types.Value) types.Result {
 		binaryOutput = args[3].Truthy()
 	}
 
-	h, ok := getHmacFunc(algo)
+	h, ok := parseHashAlgorithm(algo).hmacFunc()
 	if !ok {
 		return types.Err(types.E_INVARG)
 	}
 
-	mac := hmac.New(h, key)
-	mac.Write([]byte(str.Str()))
-	hashBytes := mac.Sum(nil)
-
-	// Toast exempts HMAC results from max_string_concat; do not apply CheckStringLimit here.
-	if binaryOutput {
-		// Return all bytes as ~XX encoded string (each byte = 3 chars)
-		return types.Ok(types.NewStr(encodeAllBinaryStr(hashBytes)))
-	}
-	return types.Ok(types.NewStr(strings.ToUpper(hex.EncodeToString(hashBytes))))
+	return computeHmac(h, key, []byte(str.Str()), binaryOutput)
 }
 
 // builtinBinaryHmac computes HMAC for a binary string
@@ -1276,21 +1272,12 @@ func builtinBinaryHmac(ctx *Execution, args []types.Value) types.Result {
 		binaryOutput = args[3].Truthy()
 	}
 
-	h, ok := getHmacFunc(algo)
+	h, ok := parseHashAlgorithm(algo).hmacFunc()
 	if !ok {
 		return types.Err(types.E_INVARG)
 	}
 
-	mac := hmac.New(h, key)
-	mac.Write(data)
-	hashBytes := mac.Sum(nil)
-
-	// Toast exempts HMAC results from max_string_concat; do not apply CheckStringLimit here.
-	if binaryOutput {
-		// Return all bytes as ~XX encoded string (each byte = 3 chars)
-		return types.Ok(types.NewStr(encodeAllBinaryStr(hashBytes)))
-	}
-	return types.Ok(types.NewStr(strings.ToUpper(hex.EncodeToString(hashBytes))))
+	return computeHmac(h, key, data, binaryOutput)
 }
 
 // builtinValueHmac computes HMAC for any MOO value
@@ -1321,7 +1308,7 @@ func builtinValueHmac(ctx *Execution, args []types.Value) types.Result {
 		binaryOutput = args[3].Truthy()
 	}
 
-	h, ok := getHmacFunc(algo)
+	h, ok := parseHashAlgorithm(algo).hmacFunc()
 	if !ok {
 		return types.Err(types.E_INVARG)
 	}
@@ -1332,34 +1319,31 @@ func builtinValueHmac(ctx *Execution, args []types.Value) types.Result {
 	if ctx.Session.CheckStringLengthForTask(ctx.Context, len(literal)) != types.E_NONE {
 		return ctx.spaceResult()
 	}
-	mac := hmac.New(h, key)
-	mac.Write([]byte(literal))
-	hashBytes := mac.Sum(nil)
-
-	// Toast exempts HMAC results from max_string_concat; do not apply CheckStringLimit here.
-	if binaryOutput {
-		// Return all bytes as ~XX encoded string (each byte = 3 chars)
-		return types.Ok(types.NewStr(encodeAllBinaryStr(hashBytes)))
-	}
-	return types.Ok(types.NewStr(strings.ToUpper(hex.EncodeToString(hashBytes))))
+	return computeHmac(h, key, []byte(literal), binaryOutput)
 }
 
-// getHmacFunc returns a hash constructor for HMAC
-func getHmacFunc(algo string) (func() hash.Hash, bool) {
-	switch strings.ToLower(algo) {
-	case "md5":
+func computeHmac(newHash func() hash.Hash, key, data []byte, binaryOutput bool) types.Result {
+	mac := hmac.New(newHash, key)
+	mac.Write(data)
+	var sum [sha512.Size]byte
+	return formatDigest(mac.Sum(sum[:0]), binaryOutput)
+}
+
+func (algo hashAlgorithm) hmacFunc() (func() hash.Hash, bool) {
+	switch algo {
+	case hashMD5:
 		return md5.New, true
-	case "sha1":
+	case hashSHA1:
 		return sha1.New, true
-	case "sha224":
+	case hashSHA224:
 		return sha256.New224, true
-	case "sha256":
+	case hashSHA256:
 		return sha256.New, true
-	case "sha384":
+	case hashSHA384:
 		return sha512.New384, true
-	case "sha512":
+	case hashSHA512:
 		return sha512.New, true
-	case "ripemd160":
+	case hashRIPEMD160:
 		return ripemd160.New, true
 	default:
 		return nil, false
@@ -1543,14 +1527,17 @@ func builtinRandomBytes(ctx *Execution, args []types.Value) types.Result {
 	return types.Ok(types.NewStr(resultStr))
 }
 
-// encodeAllBinaryStr encodes ALL bytes as ~XX format (for hash binary output)
-// Unlike EncodeRawToBinary, this doesn't leave printable ASCII unencoded
-func encodeAllBinaryStr(data []byte) string {
-	var result strings.Builder
+// Toast exempts digest output from max_string_concat in both output formats.
+func formatDigest(data []byte, binaryOutput bool) types.Result {
+	var scratch [3 * sha512.Size]byte
+	result := scratch[:0]
 	for _, b := range data {
-		result.WriteString(encodeByteHex(b))
+		if binaryOutput {
+			result = append(result, '~')
+		}
+		result = append(result, hexDigits[b>>4], hexDigits[b&0xF])
 	}
-	return result.String()
+	return types.Ok(types.NewStr(string(result)))
 }
 
 // bcryptBase64Encode encodes 16 bytes to 22 characters using bcrypt's radix64 alphabet
@@ -1586,18 +1573,18 @@ func bcryptBase64Encode(data []byte) string {
 
 func cryptoDescriptors() []Descriptor {
 	return []Descriptor{
-		function("encode_base64", builtinEncodeBase64, 1, 2, 2, -1),
-		function("decode_base64", builtinDecodeBase64, 1, 2, 2, -1),
-		function("encode_binary", builtinEncodeBinary, 0, -1),
-		function("decode_binary", builtinDecodeBinary, 1, 2, 2, -1),
-		function("crypt", builtinCrypt, 1, 2, 2, 2),
-		function("string_hash", builtinStringHash, 1, 3, 2, 2, -1),
-		function("binary_hash", builtinBinaryHash, 1, 3, 2, 2, -1),
-		function("value_hash", builtinValueHash, 1, 3, -1, 2, -1),
-		function("string_hmac", builtinStringHmac, 2, 4, 2, 2, 2, -1),
-		function("binary_hmac", builtinBinaryHmac, 2, 4, 2, 2, 2, -1),
-		function("value_hmac", builtinValueHmac, 2, 4, -1, 2, 2, -1),
-		function("salt", builtinSalt, 2, 2, 2, 2),
-		function("random_bytes", builtinRandomBytes, 1, 1, 0),
+		function("encode_base64", Ambient, builtinEncodeBase64, 1, 2, 2, -1),
+		function("decode_base64", Ambient, builtinDecodeBase64, 1, 2, 2, -1),
+		function("encode_binary", Ambient, builtinEncodeBinary, 0, -1),
+		function("decode_binary", Ambient, builtinDecodeBinary, 1, 2, 2, -1),
+		function("crypt", Ambient, builtinCrypt, 1, 2, 2, 2),
+		function("string_hash", Pure, builtinStringHash, 1, 3, 2, 2, -1),
+		function("binary_hash", Pure, builtinBinaryHash, 1, 3, 2, 2, -1),
+		function("value_hash", Ambient, builtinValueHash, 1, 3, -1, 2, -1),
+		function("string_hmac", Pure, builtinStringHmac, 2, 4, 2, 2, 2, -1),
+		function("binary_hmac", Pure, builtinBinaryHmac, 2, 4, 2, 2, 2, -1),
+		function("value_hmac", Ambient, builtinValueHmac, 2, 4, -1, 2, 2, -1),
+		function("salt", Pure, builtinSalt, 2, 2, 2, 2),
+		function("random_bytes", Ambient, builtinRandomBytes, 1, 1, 0),
 	}
 }

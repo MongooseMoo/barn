@@ -1682,18 +1682,18 @@ func builtinReadHTTP(ctx *Execution, args []types.Value) types.Result {
 
 func networkDescriptors() []Descriptor {
 	return []Descriptor{
-		function("notify", builtinNotify, 2, 4, 1, 2, -1, -1),
-		function("listeners", builtinListeners, 0, 1, -1).withCapability(config.Network),
-		function("connected_players", builtinConnectedPlayers, 0, 1, -1),
-		function("connection_name", builtinConnectionName, 1, 2, 1, 0),
-		function("connection_name_lookup", builtinConnectionNameLookup, 1, 2, 1, -1).withEffect(ImplementationOwned),
-		function("boot_player", builtinBootPlayer, 1, 1, 1),
-		function("switch_player", builtinSwitchPlayer, 2, 3, 1, 1, argFlag),
-		function("idle_seconds", builtinIdleSeconds, 1, 1, 1),
-		function("connected_seconds", builtinConnectedSeconds, 1, 1, 1),
-		function("connection_info", builtinConnectionInfo, 1, 1, 1),
-		function("set_connection_option", builtinSetConnectionOption, 3, 3, 1, 2, -1).withEffect(Irreversible),
-		function("connection_option", builtinConnectionOption, 2, 2, -1, -1).plainArityError().hidden().withCapability(config.BarnExtensions),
-		function("read_http", builtinReadHTTP, 1, 2, 2, 1).withEffect(Irreversible),
+		function("notify", Ambient, builtinNotify, 2, 4, 1, 2, -1, -1),
+		function("listeners", Ambient, builtinListeners, 0, 1, -1).withCapability(config.Network),
+		function("connected_players", Ambient, builtinConnectedPlayers, 0, 1, -1),
+		function("connection_name", Ambient, builtinConnectionName, 1, 2, 1, 0),
+		function("connection_name_lookup", Ambient, builtinConnectionNameLookup, 1, 2, 1, -1).withEffect(ImplementationOwned),
+		function("boot_player", Ambient, builtinBootPlayer, 1, 1, 1),
+		function("switch_player", Ambient, builtinSwitchPlayer, 2, 3, 1, 1, argFlag),
+		function("idle_seconds", Ambient, builtinIdleSeconds, 1, 1, 1),
+		function("connected_seconds", Ambient, builtinConnectedSeconds, 1, 1, 1),
+		function("connection_info", Ambient, builtinConnectionInfo, 1, 1, 1),
+		function("set_connection_option", Ambient, builtinSetConnectionOption, 3, 3, 1, 2, -1).withEffect(Irreversible),
+		function("connection_option", Ambient, builtinConnectionOption, 2, 2, -1, -1).plainArityError().hidden().withCapability(config.BarnExtensions),
+		function("read_http", Ambient, builtinReadHTTP, 1, 2, 2, 1).withEffect(Irreversible),
 	}
 }

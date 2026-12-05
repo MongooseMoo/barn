@@ -1,0 +1,44 @@
+name: numeric_string_conversions
+description: Numeric conversions use MOO string syntax and whitespace rules.
+tests:
+  - name: integer_decimal_prefix_and_whitespace
+    steps:
+      - as: wizard
+        run: >-
+          tab = chr(9); nl = chr(10);
+          return {toint("1_000"), toint("0x1p2"), toint("0x10"),
+          toint("123" + tab), toint(tab + "123"), toint("123.9" + tab),
+          toint("123" + nl), toint(nl + "123"), toint("123 "),
+          toint(" 123"), toint("1.5e2"), toint("1.5e2" + tab),
+          toint("1e+2"), toint("123a"), toint("-.5e2"), toint("1e"),
+          toint("999999999999999999999999"), toint("-999999999999999999999999")};
+        expect:
+          value: [0, 0, 0, 0, 123, 0, 0, 123, 123, 123, 150, 0, 100, 0, -50, 0, 9223372036854775807, -9223372036854775808]
+  - name: object_prefix_and_whitespace
+    steps:
+      - as: wizard
+        run: >-
+          tab = chr(9); nl = chr(10);
+          results = {toobj("#5"), toobj(" #5 "), toobj(tab + "#5"),
+          toobj("#5" + tab), toobj("#" + tab + "5"), toobj(tab + "5"),
+          toobj("5" + tab), toobj("# 5"), toobj("#+5"), toobj("#-5"),
+          toobj("#1_0"), toobj("5.9"), toobj(nl + "#5"), toobj("#5" + nl)};
+          rendered = {}; for result in (results) rendered = {@rendered, tostr(result)}; endfor return rendered;
+        expect:
+          value: ['#5', '#5', '#0', '#0', '#5', '#5', '#0', '#5', '#5', '#-5', '#0', '#0', '#0', '#0']
+  - name: float_sign_and_whitespace
+    steps:
+      - as: wizard
+        run: >-
+          tab = chr(9); nl = chr(10);
+          results = {`tofloat("--5") ! ANY', `tofloat("- 5") ! ANY',
+          `tofloat("-+5") ! ANY', `tofloat("-" + tab + "5") ! ANY',
+          `tofloat("5" + tab) ! ANY', `tofloat(tab + "5") ! ANY',
+          `tofloat(tab + "-5") ! ANY', `tofloat("5" + nl) ! ANY',
+          `tofloat(nl + "5") ! ANY', `tofloat("1_000") ! ANY',
+          `tofloat("0x1p2") ! ANY', `tofloat("0x10") ! ANY',
+          `tofloat(" 5 ") ! ANY', `tofloat("--") ! ANY',
+          `tofloat("--0") ! ANY', `tofloat("-" + tab + "-5") ! ANY'};
+          rendered = {}; for result in (results) rendered = {@rendered, result == E_INVARG ? "E_INVARG" | result}; endfor return rendered;
+        expect:
+          value: [5.0, -5.0, -5.0, -5.0, E_INVARG, 5.0, -5.0, E_INVARG, 5.0, E_INVARG, 4.0, 16.0, 5.0, E_INVARG, 0.0, 5.0]

@@ -222,6 +222,6 @@ func curlErrorMap(message string) types.Result {
 
 func curlDescriptors() []Descriptor {
 	return []Descriptor{
-		function("curl", builtinCurl, 1, 3, 2, -1, 0).withEffect(ImplementationOwned).withCapability(config.Network),
+		function("curl", Ambient, builtinCurl, 1, 3, 2, -1, 0).withEffect(ImplementationOwned).withCapability(config.Network),
 	}
 }

@@ -78,6 +78,7 @@ TIMEOUT = 7200
 
 BARN_FORM = "Toast could not load this checkpoint: task kept in Barn's frame form"
 WROTE_RE = re.compile(r"^wrote .*: (\d+) queued, (\d+) suspended or interrupted tasks", re.M)
+OMITTED_RE = re.compile(r"^omitted task (\d+): ", re.M)
 READ_RE = re.compile(r"^read: (\d+) queued, (\d+) suspended or interrupted tasks", re.M)
 TOAST_TASKS_RE = re.compile(r"^TOAST TASKS (\d+) (queued|suspended|interrupted) tasks$", re.M)
 REPAIR_RE = re.compile(r"VALIDATE: (?!Phase \d|Check for |Done through #)")
@@ -329,9 +330,11 @@ def first_difference(toast: str, barn: str, width: int = 300) -> tuple[str, str]
     return cut(toast), cut(barn)
 
 
-def run_case(name: str, source_db: Path, work: Path, barn_bin: Path, toast: str, program: str | None) -> dict:
-    """Barn writes source_db (after running program, if any); both engines
-    load identical copies of the written file. Returns the case's facts."""
+def run_case(name: str, source_db: Path, work: Path, barn_bin: Path, toast: str, program: str | None,
+             *, toast_loadable: bool = False) -> dict:
+    """Compare the Barn-written file in both engines. For a Toast-loadable
+    conversion, compare the input world in Barn with the converted world in
+    Toast, and compare task counts after conversion."""
     work.mkdir(parents=True, exist_ok=True)
     case: dict = {"name": name, "findings": []}
     written = work / "barn.db"
@@ -341,7 +344,8 @@ def run_case(name: str, source_db: Path, work: Path, barn_bin: Path, toast: str,
         (work / "world.moo").write_text(program, encoding="utf-8", newline="\n")
         run = f" --run {to_wsl(work / 'world.moo')}"
     log_dir = work / "writer-log"
-    writer = run_wsl(f"set -euo pipefail; {to_wsl(barn_bin)} offline-checkpoint --db {to_wsl(written)}{run} "
+    conversion = " --toast-loadable" if toast_loadable else ""
+    writer = run_wsl(f"set -euo pipefail; {to_wsl(barn_bin)} offline-checkpoint --db {to_wsl(written)}{run}{conversion} "
                      f"--log-dir={to_wsl(log_dir)} --log-level=warn", TIMEOUT)
     (work / "writer.txt").write_text(f"exit {writer.returncode}\n{writer.stdout}\n--- STDERR ---\n{writer.stderr}",
                                      encoding="utf-8")
@@ -353,19 +357,29 @@ def run_case(name: str, source_db: Path, work: Path, barn_bin: Path, toast: str,
     case["file"] = {"size": checkpoint.stat().st_size, "sha256": sha256(checkpoint)}
     case["tasks"] = {"barn wrote": [int(wrote[1]), int(wrote[2])]}
     reasons = barn_form_tasks(log_dir)
+    if toast_loadable:
+        omitted = sorted(int(task_id) for task_id in OMITTED_RE.findall(writer.stdout))
+        case["omitted"] = len(omitted)
+        if omitted != sorted({task["task_id"] for task in reasons}):
+            case["findings"].append({"kind": "omission report differs from Barn-frame tasks"})
+        reasons = []
     if reasons:
         case["findings"].append({"kind": "barn-form task", "tasks": reasons})
 
-    # Every reader loads its own copy; each copy's digest is recorded.
+    # Every reader loads its own copy. Only Barn's world walk uses the source
+    # database when comparing across a conversion.
     copies = {}
+    checkpoint_digest = (case["file"]["size"], case["file"]["sha256"])
+    input_digest = (source_db.stat().st_size, sha256(source_db)) if toast_loadable else checkpoint_digest
     for reader in ("barn", "toast", "readback"):
         copy = work / f"{reader}-in.db"
-        shutil.copyfile(checkpoint, copy)
+        original = toast_loadable and reader == "barn"
+        shutil.copyfile(source_db if original else checkpoint, copy)
         copies[reader] = {"size": copy.stat().st_size, "sha256": sha256(copy)}
+        if (copies[reader]["size"], copies[reader]["sha256"]) != (input_digest if original else checkpoint_digest):
+            case["error"] = f"{reader}'s database copy differs from its source"
+            return case
     case["copies"] = copies
-    if len({(c["size"], c["sha256"]) for c in copies.values()} | {(case["file"]["size"], case["file"]["sha256"])}) != 1:
-        case["error"] = "the copies of the written file differ"
-        return case
 
     readback = run_wsl(f"set -euo pipefail; d=$(mktemp -d); trap 'rm -rf \"$d\"' EXIT; "
                        f"cp {to_wsl(work / 'readback-in.db')} \"$d/in.db\"; "
@@ -379,7 +393,7 @@ def run_case(name: str, source_db: Path, work: Path, barn_bin: Path, toast: str,
     else:
         case["tasks"]["barn read"] = [int(read[1]), int(read[2])]
 
-    max_object = object_count(checkpoint)
+    max_object = max(object_count(checkpoint), object_count(source_db)) if toast_loadable else object_count(checkpoint)
     lines = walk_inputs(max_object)
     case["object headers"] = max_object + 1
     write_inputs(work / "barn_in.txt", lines, "barn")
@@ -542,6 +556,8 @@ def main() -> int:
     worlds_cmd.add_argument("--seed", default="", help="order the corpus worlds by sha256(seed + origin); the nightly passes its run id")
     database_cmd = sub.add_parser("database", help="one existing database; prints counts only")
     database_cmd.add_argument("path", type=Path)
+    database_cmd.add_argument("--toast-loadable", action="store_true",
+                              help="compare the input world with its Toast-loadable conversion")
     for cmd in (worlds_cmd, database_cmd):
         cmd.add_argument("--toast", default=TOAST, help="Toast binary (path inside WSL on Windows)")
         cmd.add_argument("--barn-linux", type=Path, help="prebuilt linux barn (default: cross-compile now)")
@@ -642,7 +658,8 @@ def database_main(args, barn_bin: Path, header: list[str]) -> int:
     outside args.out's case directory."""
     formats = go_formats()  # before the long run, so a failure here costs nothing
     (args.out / DATA_READ_MARKER).touch()
-    case = run_case("database", args.path, args.out / "case", barn_bin, args.toast, None)
+    case = run_case("database", args.path, args.out / "case", barn_bin, args.toast, None,
+                    toast_loadable=args.toast_loadable)
     lines = ["# Toast reads the Barn-written checkpoint of one database", "",
              f"- input: {args.path.stat().st_size} bytes, sha256 `{sha256(args.path)}`"]
     if "file" in case:
@@ -651,6 +668,8 @@ def database_main(args, barn_bin: Path, header: list[str]) -> int:
             lines.append(f"- {reader} loaded a copy: {copy['size']} bytes, sha256 `{copy['sha256']}`")
     counts: dict = {"object headers": case.get("object headers"), "objects": case.get("objects"), "records compared": case.get("records"),
                     "tasks": case.get("tasks"), "toast repairs": case.get("toast_repairs")}
+    if args.toast_loadable:
+        counts["tasks omitted for Toast"] = case.get("omitted")
     for finding in case["findings"]:
         if finding["kind"] == "walk":
             by_kind: dict[str, int] = {}

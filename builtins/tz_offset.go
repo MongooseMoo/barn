@@ -65,6 +65,6 @@ func builtinTZOffset(_ *Execution, args []types.Value) types.Result {
 
 func tzOffsetDescriptors() []Descriptor {
 	return []Descriptor{
-		function("tz_offset", builtinTZOffset, 1, 2, 2, 0).withCapability(config.BarnExtensions),
+		function("tz_offset", Ambient, builtinTZOffset, 1, 2, 2, 0).withCapability(config.BarnExtensions),
 	}
 }

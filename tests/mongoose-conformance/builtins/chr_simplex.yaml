@@ -1,0 +1,28 @@
+name: chr_simplex
+description: String termination and simplex coordinate validation.
+requires:
+  builtins: [chr, simplex_noise]
+tests:
+  - name: chr_truncates_at_first_nul
+    permission: wizard
+    code: 'return {chr(65, 0, 66), chr(65, {66, {0, 67}}, 68), chr(0, 65)};'
+    expect:
+      value: [A, AB, '']
+
+  - name: chr_validates_after_first_nul
+    permission: wizard
+    code: 'chr(0, {65, 999})'
+    expect:
+      error: E_INVARG
+
+  - name: simplex_checks_types_before_length
+    permission: programmer
+    code: 'return {`simplex_noise({1, 2, 3, 4, 5}) ! E_TYPE => "raised"'', `simplex_noise({1.0, 2.0, 3.0, 4.0, 5.0}) ! E_TYPE => "raised"'' == E_TYPE, `simplex_noise({}) ! E_TYPE => "raised"'' == E_TYPE};'
+    expect:
+      value: [raised, 1, 1]
+
+  - name: simplex_dispatches_all_four_dimensions
+    permission: programmer
+    code: 'return {simplex_noise({0.1}), simplex_noise({0.1, 0.2}), simplex_noise({0.1, 0.2, 0.3}), simplex_noise({0.1, 0.2, 0.3, 0.4})};'
+    expect:
+      value: [0.19182597975, 0.478096434538969, 0.581748411080564, 0.221290776393544]

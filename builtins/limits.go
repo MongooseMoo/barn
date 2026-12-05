@@ -491,6 +491,6 @@ func (ctx *Execution) checkOutputValueLimits(v types.Value) types.ErrorCode {
 
 func limitsDescriptors() []Descriptor {
 	return []Descriptor{
-		function("value_bytes", builtinValueBytes, 1, 1, -1),
+		function("value_bytes", Pure, builtinValueBytes, 1, 1, -1),
 	}
 }

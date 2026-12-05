@@ -123,10 +123,6 @@ func (s *Runtime) runServerVerbTask(objID types.ObjID, verbName string, args []t
 	if len(diagnostics) > 0 {
 		return types.Result{}, fmt.Errorf("compile %s on #%d: %s", verbName, defObjID, diagnostics[0].Error())
 	}
-	if len(verb.Code) == 0 {
-		return types.Result{}, fmt.Errorf("verb %s on #%d has no code", verbName, defObjID)
-	}
-
 	taskID := s.newTaskID()
 	ticks, seconds := foregroundTaskLimits(s.store)
 	t := NewTaskFull(taskID, player, program, ticks, seconds)
@@ -137,6 +133,7 @@ func (s *Runtime) runServerVerbTask(objID types.ObjID, verbName string, args []t
 	t.Context.IsWizard = s.isWizard(verb.Owner)
 	t.Context.ServerInitiated = true
 	t.VerbName = verbName
+	t.launchVerb = launchMetadataFor(verb)
 	t.VerbLoc = defObjID
 	t.This = objID
 	t.Caller = types.ObjNothing
@@ -207,6 +204,7 @@ func (s *Runtime) CreateLoginHookTask(objID types.ObjID, verbName string, args [
 	t.Context.IsWizard = s.isWizard(verb.Owner)
 	t.Context.ServerInitiated = true
 	t.VerbName = verbName
+	t.launchVerb = launchMetadataFor(verb)
 	t.VerbLoc = defObjID
 	t.This = objID
 	t.Caller = types.ObjNothing

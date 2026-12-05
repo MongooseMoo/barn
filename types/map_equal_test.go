@@ -198,7 +198,7 @@ func TestMapEqualEquivalentStringKeyRepresentations(t *testing.T) {
 		}
 	}
 
-	// The ordered tree retains the first key when two raw keys fold alike.
+	// Equality retains the first key when two raw keys fold alike.
 	unicodeKey, asciiKey := NewStr("K"), NewStr("K")
 	one, two, three := NewInt(1), NewInt(2), NewInt(3)
 	left := NewMap([][2]Value{{unicodeKey, one}, {asciiKey, two}})
@@ -206,6 +206,9 @@ func TestMapEqualEquivalentStringKeyRepresentations(t *testing.T) {
 	reversed := NewMap([][2]Value{{asciiKey, two}, {unicodeKey, one}})
 	if !left.Equal(sameOrder) || !sameOrder.Equal(left) || left.Equal(reversed) || reversed.Equal(left) {
 		t.Fatal("map equality did not preserve the ordered representative of folded keys")
+	}
+	if pairs := left.AppendPairs(nil); len(pairs) != 2 || pairs[0][0].Str() != "K" || pairs[1][0].Str() != "K" {
+		t.Fatalf("equality's folded representative affected serialization: %v", pairs)
 	}
 }
 
@@ -266,5 +269,40 @@ func TestMapEqualityFingerprintRejectsOnlyDifferentContents(t *testing.T) {
 		}
 	}); allocs != 0 {
 		t.Fatalf("cold fingerprint comparison allocates %v times", allocs)
+	}
+}
+
+func TestMapEqualityProofsSurviveFingerprintAndUpdates(t *testing.T) {
+	base := mapEqualCases()[2].left()
+	for _, original := range []Value{base, forcedIndexed(base)} {
+		if !original.Equal(original) {
+			t.Fatal("ordinary map is not equal to itself")
+		}
+		m := original.goMap()
+		if got := m.equalityProof.Load() & mapEqualityFlags; got != mapEqualityFlags {
+			t.Fatalf("self comparison proofs = %#x, want %#x", got, mapEqualityFlags)
+		}
+		if m.index != nil {
+			if got := m.stringMismatchProof(); got < firstMapFingerprint || got&mapEqualityFlags != 0 {
+				t.Fatalf("indexed fingerprint = %#x", got)
+			}
+			if got := m.equalityProof.Load() & mapEqualityFlags; got != mapEqualityFlags {
+				t.Fatalf("fingerprint replaced equality proofs: %#x", got)
+			}
+		}
+		key := NewStr("nested")
+		withNaN := original.MapSet(key, NewList([]Value{NewFloat(math.NaN())}))
+		for i := 0; i < 2; i++ {
+			if withNaN.Equal(withNaN) {
+				t.Fatal("map containing a nested NaN compared equal to itself")
+			}
+		}
+		if got := withNaN.goMap().equalityProof.Load() & mapEqualitySelf; got != 0 {
+			t.Fatalf("NaN map cached a successful self comparison: %#x", got)
+		}
+		restored := withNaN.MapDelete(key)
+		if !restored.Equal(restored) || !restored.Equal(original) {
+			t.Fatal("removing the NaN did not restore equality")
+		}
 	}
 }

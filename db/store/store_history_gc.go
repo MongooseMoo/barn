@@ -93,12 +93,11 @@ func (s *Store) oldestLiveReadTS() (uint64, bool) {
 	return oldest - 1, true
 }
 
-// historyFloor returns a conservative lower bound on live read timestamps, or
-// the current clock if no live registration was observed. A history entry
+// historyFloor returns the lowest observed live read timestamp capped at the
+// current committed clock. A history entry
 // strictly older than the newest-version-<=floor is unreachable by any reader
 // (future readers begin at readTS>=clock>=floor). When no txn is live the floor
-// is the clock: nothing can be read below it, so everything but each object's
-// newest image is dead.
+// is the clock, and history whose superseding image has reached it is dead.
 //
 // Using the clock as the no-live-txn floor is safe against a txn that begins
 // concurrently because readers.floorMu makes the floor scan exclusive with the
@@ -109,12 +108,72 @@ func (s *Store) historyFloor() uint64 {
 	s.readers.floorMu.Lock()
 	// The gate excludes registration. Deregistration can only advance a shard
 	// minimum, so observing an earlier value conservatively retains history.
-	min, have := s.oldestLiveReadTS()
-	if !have {
-		min = s.clock.Load()
+	oldest, have := s.oldestLiveReadTS()
+	floor := s.clock.Load()
+	if have && oldest < floor {
+		floor = oldest
 	}
 	s.readers.floorMu.Unlock()
-	return min
+	return floor
+}
+
+type numberedRetirement struct {
+	id types.ObjID
+	ts uint64
+}
+
+// recordNumberedHistory tracks the publication after which none of this ID's
+// history is readable. Publications serialize under store.mu or commitMu. Each
+// moves its touched IDs to the tail at that publication's timestamp, and keeps
+// the previous published image available even before the shared commit clock
+// advances. A reader release sees the advertised work before either path samples
+// the floor.
+func (s *Store) recordNumberedHistory(old *Object, ts uint64) {
+	if old == nil || old.anonymous || objectVersion(old) == ts {
+		return
+	}
+	h := &s.history
+	h.mu.Lock()
+	h.byID[old.id] = withHistoryEntry(h.byID[old.id], objectHistory{ts: objectVersion(old), obj: old})
+	if entry := h.numberedByID[old.id]; entry != nil {
+		entry.Value.(*numberedRetirement).ts = ts
+		h.numberedRetired.MoveToBack(entry)
+	} else {
+		retired := &numberedRetirement{id: old.id, ts: ts}
+		lazySet(&h.numberedByID, old.id, h.numberedRetired.PushBack(retired))
+	}
+	h.numberedDue.Store(h.numberedRetired.Front().Value.(*numberedRetirement).ts)
+	h.mu.Unlock()
+}
+
+func (s *Store) pruneNumberedRetirements() {
+	due := s.history.numberedDue.Load()
+	if due == 0 {
+		return
+	}
+	if oldest, live := s.oldestLiveReadTS(); live && oldest < due {
+		return
+	}
+	floor := s.historyFloor()
+	if floor >= due {
+		s.history.mu.Lock()
+		s.history.pruneNumberedRetirementsLocked(floor)
+		s.history.mu.Unlock()
+	}
+}
+
+func (h *historyIndex) pruneNumberedRetirementsLocked(floor uint64) {
+	for entry := h.numberedRetired.Front(); entry != nil; entry = h.numberedRetired.Front() {
+		retired := entry.Value.(*numberedRetirement)
+		if retired.ts > floor {
+			h.numberedDue.Store(retired.ts)
+			return
+		}
+		delete(h.byID, retired.id)
+		delete(h.numberedByID, retired.id)
+		h.numberedRetired.Remove(entry)
+	}
+	h.numberedDue.Store(0)
 }
 
 // pruneHistoryBelowFloorLocked drops the dead old versions of object id from
@@ -126,9 +185,9 @@ func (s *Store) historyFloor() uint64 {
 // entry is the newest version a reader at exactly floor still needs, so keep it
 // and everything after it, dropping [0:k). If no entry has ts<=floor (k undefined)
 // every entry is still needed by some reader below floor — keep all. Reslicing
-// forward (entries[k:]) leaves the backing array intact for any objectLocked walk
-// that already captured the old header; the dropped entries become unreachable
-// only once no header references them, so Go's GC reclaims them with no data race.
+// forward (entries[k:]) leaves the backing array intact for an objectLocked walk
+// that already captured the old header. A retained suffix can still pin that
+// array until the history is copied or retired.
 func pruneHistoryBelowFloorLocked(entries []objectHistory, floor uint64) []objectHistory {
 	if len(entries) == 0 {
 		return entries
@@ -239,6 +298,9 @@ func pruneHistoryToReaders(entries []objectHistory, readers []uint64, clock uint
 // tracking, history is pruned to the floor only.
 func (s *Store) pruneObjectHistory(id types.ObjID, floor uint64) {
 	s.history.mu.Lock()
+	if due := s.history.numberedDue.Load(); due != 0 && floor >= due {
+		s.history.pruneNumberedRetirementsLocked(floor)
+	}
 	remaining := 0
 	if entries, ok := s.history.byID[id]; ok {
 		pruned := pruneHistoryBelowFloorLocked(entries, floor)
@@ -351,6 +413,7 @@ func (tx *StoreTxn) release() {
 	tx.noteEarlyRelease()
 	if tx.store != nil {
 		tx.store.deregisterReadTS(tx.readTS)
+		tx.store.pruneNumberedRetirements()
 		tx.store.pruneAnonymousRetirements()
 		if tx.store.waifs.pending.Load() {
 			tx.store.pruneWaifHistory()

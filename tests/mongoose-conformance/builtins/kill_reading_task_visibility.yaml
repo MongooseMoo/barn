@@ -1,0 +1,54 @@
+name: kill_reading_task_visibility
+description: Killing a task blocked in read() removes it from the caller's queued_tasks().
+requires:
+  builtins: [queued_tasks, read, task_id, kill_task, create, add_property, recycle]
+
+tests:
+  - name: kill_task_removes_reading_task_from_callers_queued_tasks
+    permission: wizard
+    steps:
+      - run: |
+          holder = create($nothing);
+          add_property(holder, "tid", 0, {player, "rw"});
+          return holder;
+        capture: holder
+      - new_connection:
+          capture: worker
+      - send:
+          connection: worker
+          text: "connect Wizard"
+      - send:
+          connection: worker
+          text: '; {holder}.tid = task_id(); read(player);'
+      - run: |
+          for row in (queued_tasks())
+            if (row[1] == {holder}.tid)
+              return 1;
+            endif
+          endfor
+          return 0;
+        expect:
+          value: 1
+        poll_ms: 3000
+      - run: |
+          tid = {holder}.tid;
+          seen_before = 0;
+          for row in (queued_tasks())
+            if (row[1] == tid)
+              seen_before = 1;
+            endif
+          endfor
+          kill_task(tid);
+          seen_after = 0;
+          for row in (queued_tasks())
+            if (row[1] == tid)
+              seen_after = 1;
+            endif
+          endfor
+          return {seen_before, seen_after};
+        expect:
+          value: [1, 0]
+    cleanup:
+      - run: |
+          `kill_task({holder}.tid) ! E_INVARG';
+          recycle({holder});

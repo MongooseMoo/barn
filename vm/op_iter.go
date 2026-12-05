@@ -37,7 +37,7 @@ func (vm *VM) executeForListLoadValue() error {
 	}
 	value := values.Get(int(frame.Locals[cursorSlot].Int()))
 	vm.releaseLocal(frame.Locals[valueSlot])
-	frame.Locals[valueSlot] = value
+	frame.setLocal(valueSlot, value)
 	return nil
 }
 
@@ -61,8 +61,8 @@ func (vm *VM) executeForListLoadColumns() error {
 	// names are legal; the key/index assignment must win, as in the pair opcode.
 	vm.releaseLocal(frame.Locals[valueSlot])
 	vm.releaseLocal(frame.Locals[indexSlot])
-	frame.Locals[valueSlot] = value
-	frame.Locals[indexSlot] = key
+	frame.setLocal(valueSlot, value)
+	frame.setLocal(indexSlot, key)
 	return nil
 }
 
@@ -222,7 +222,7 @@ func (vm *VM) executeScatter() error {
 			value = val.Get(position + offset)
 		}
 		vm.releaseLocal(frame.Locals[local])
-		frame.Locals[local] = value
+		frame.setLocal(local, value)
 	}
 	return nil
 }
@@ -234,13 +234,14 @@ func (vm *VM) executeScatter() error {
 func SetLocalByName(frame *StackFrame, prog *bytecode.Program, name string, value types.Value) {
 	for i, varName := range prog.VarNames {
 		if strings.EqualFold(varName, name) {
-			frame.Locals[i] = value
+			frame.setLocal(i, value)
 			return
 		}
 	}
 	for index, commandName := range task.CommandVariableNames {
 		if strings.EqualFold(name, commandName) {
 			frame.CommandEnvironment[index] = value
+			frame.noteFinalizationRoot(value)
 			return
 		}
 	}
@@ -250,6 +251,6 @@ func SetLocalByName(frame *StackFrame, prog *bytecode.Program, name string, valu
 // means the program does not reference that built-in variable.
 func SetLocalBySlot(frame *StackFrame, slot int, value types.Value) {
 	if slot != 0 {
-		frame.Locals[slot-1] = value
+		frame.setLocal(slot-1, value)
 	}
 }

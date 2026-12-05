@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"io"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -54,7 +53,12 @@ func (v Value) BeginWaifRecycle() bool {
 func NewWaif(class ObjID, owner ObjID) Value {
 	var identity WaifIdentity
 	waifIdentitySource.Lock()
-	_, err := io.ReadFull(waifIdentitySource.reader, identity.swiss[:])
+	reader := waifIdentitySource.reader
+	random, err := reader.Peek(waifIdentitySize)
+	if err == nil {
+		copy(identity.swiss[:], random)
+		_, err = reader.Discard(waifIdentitySize)
+	}
 	waifIdentitySource.Unlock()
 	if err != nil {
 		panic(fmt.Sprintf("mint WAIF identity: %v", err))
@@ -70,11 +74,10 @@ func NewWaifWithIdentity(class ObjID, owner ObjID, identity WaifIdentity) Value 
 }
 
 func newWaifWithIdentity(class ObjID, owner ObjID, identity WaifIdentity) Value {
-	return Value{tag: TYPE_WAIF, ref: unsafe.Pointer(&waifRep{
-		identity:   identity,
-		class:      class,
-		owner:      owner,
-		properties: make(map[string]Value),
+	return Value{tag: int32(TYPE_WAIF), finalization: valueContainsFinalizers, ref: unsafe.Pointer(&waifRep{
+		identity: identity,
+		class:    class,
+		owner:    owner,
 	})}
 }
 
@@ -178,7 +181,13 @@ func (v Value) WaifIdentity() WaifIdentity { return v.waifRep().identity }
 // This is intentionally the only lifecycle hook exposed for waifRep: callers
 // can observe liveness without keeping the backing allocation alive.
 func (v Value) AddWaifCleanup(cleanup func()) {
-	runtime.AddCleanup(v.waifRep(), func(func()) { cleanup() }, cleanup)
+	AddWaifCleanup(v, func(run func()) { run() }, cleanup)
+}
+
+// AddWaifCleanup runs cleanup with arg after v becomes unreachable. Neither
+// cleanup nor arg may retain v, directly or indirectly.
+func AddWaifCleanup[T any](v Value, cleanup func(T), arg T) {
+	runtime.AddCleanup(v.waifRep(), cleanup, arg)
 }
 
 // PropertyNames returns the names of all properties set on this waif.

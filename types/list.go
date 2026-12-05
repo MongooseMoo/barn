@@ -36,6 +36,9 @@ const (
 	finalizableMaybe               // holds (or may hold) an anon/WAIF reference
 )
 
+// The inline encoding leaves the zero value available for ordinary scalars.
+const valueContainsFinalizers = uint8(finalizableMaybe ^ finalizableNone)
+
 // finalizableAfterAdd combines a container's cached state with a value being
 // added to it. Adding can never remove a taint, so a tainted container stays
 // tainted and any finalizable value taints the result; a clean container
@@ -65,19 +68,18 @@ func finalizableAfterRemove(container int8) int8 {
 // cache the answer per header and propagate it through append/set/concat so
 // hot paths that overwrite plain data never rescan it.
 func (v Value) MayHoldFinalizable() bool {
-	switch v.tag {
-	case TYPE_ANON, TYPE_WAIF:
-		return true
-	case TYPE_LIST, TYPE_MAP:
-		return v.containerMayHoldFinalizable()
-	}
-	return false
+	return v.finalization == valueContainsFinalizers ||
+		v.finalization != 0 && v.containerMayHoldFinalizable()
 }
+
+// CouldHoldFinalizable reads the proof supplied at construction. Cold
+// collections are candidates until MayHoldFinalizable inspects their contents.
+func (v Value) CouldHoldFinalizable() bool { return v.finalization != 0 }
 
 // Keep container cache resolution out of the scalar path so callers scanning
 // plain frame locals can inline the tag check.
 func (v Value) containerMayHoldFinalizable() bool {
-	switch v.tag {
+	switch TypeCode(v.tag) {
 	case TYPE_LIST:
 		return v.sliceList().mayHoldFinalizable()
 	case TYPE_MAP:
@@ -134,7 +136,7 @@ func newSliceListSized(elements []Value, byteSize int) *sliceList {
 
 // listValue boxes a sliceList into a Value.
 func listValue(sl *sliceList) Value {
-	return Value{tag: TYPE_LIST, ref: unsafe.Pointer(sl)}
+	return Value{tag: int32(TYPE_LIST), ref: unsafe.Pointer(sl), finalization: uint8(sl.finalizableInitial ^ finalizableNone)}
 }
 
 func (s *sliceList) Len() int {
@@ -244,7 +246,11 @@ func (s *sliceList) equal(other *sliceList) bool {
 		return false
 	}
 	for i := range s.elements {
-		if !s.elements[i].Equal(other.elements[i]) {
+		a, b := s.elements[i], other.elements[i]
+		if TypeCode(a.tag) == TYPE_INT && TypeCode(b.tag) == TYPE_INT && a.n == b.n {
+			continue
+		}
+		if !a.Equal(b) {
 			return false
 		}
 	}
@@ -253,9 +259,43 @@ func (s *sliceList) equal(other *sliceList) bool {
 
 // ---- constructors ------------------------------------------------------
 
+// WithPermutedElements takes ownership of elements, an exact permutation of v's
+// list elements. Reordering preserves the byte size and finalization metadata.
+func (v Value) WithPermutedElements(elements []Value) Value {
+	source := v.sliceList()
+	result := newSliceListSized(elements, int(source.byteSize.Load()))
+	result.finalizableInitial = source.cachedFinalizableState()
+	return listValue(result)
+}
+
 // NewList creates a list value.
 func NewList(elements []Value) Value {
-	return listValue(newSliceList(elements))
+	list := newSliceList(elements)
+	if len(elements) <= 2 {
+		state := finalizableNone
+		for _, value := range elements {
+			if value.CouldHoldFinalizable() {
+				state = finalizableUnknown
+				break
+			}
+		}
+		list.finalizableInitial = state
+	}
+	return listValue(list)
+}
+
+// NewObjectList creates a list of numbered object values.
+func NewObjectList(ids []ObjID) Value {
+	if len(ids) == 0 {
+		return NewEmptyList()
+	}
+	elements := make([]Value, len(ids))
+	for i, id := range ids {
+		elements[i] = NewObj(id)
+	}
+	list := newSliceListSized(elements, listVarOverhead+len(ids)*valueVarSize)
+	list.finalizableInitial = finalizableNone
+	return listValue(list)
 }
 
 // NewSingletonList stores the header and its one immutable element together.
@@ -265,6 +305,9 @@ func NewSingletonList(element Value) Value {
 		element [1]Value
 	}{element: [1]Value{element}}
 	holder.list.elements = holder.element[:]
+	if !element.CouldHoldFinalizable() {
+		holder.list.finalizableInitial = finalizableNone
+	}
 	return listValue(&holder.list)
 }
 
@@ -279,6 +322,9 @@ func newSliceList2(first, second Value) *sliceList {
 		elements [2]Value
 	}{elements: [2]Value{first, second}}
 	holder.list.elements = holder.elements[:]
+	if !first.CouldHoldFinalizable() && !second.CouldHoldFinalizable() {
+		holder.list.finalizableInitial = finalizableNone
+	}
 	return &holder.list
 }
 
@@ -299,6 +345,38 @@ func NewEmptyList() Value {
 
 // ---- Value-level list API (list-typed methods keep their natural names) --
 
+// ListIndexOfScalar finds the first equal scalar in a list. The second result
+// reports whether the needle was handled. Numeric promotion and mixed
+// Boolean/integer equality stay with the caller for needles they can affect.
+func (v Value) ListIndexOfScalar(needle Value, promote bool) (int, bool) {
+	switch TypeCode(needle.tag) {
+	case TYPE_INT:
+		if promote || needle.n <= 1 {
+			return 0, false
+		}
+	case TYPE_FLOAT:
+		if promote {
+			return 0, false
+		}
+		f := needle.Float()
+		for i, item := range v.Elements() {
+			if TypeCode(item.tag) == TYPE_FLOAT && item.Float() == f {
+				return i + 1, true
+			}
+		}
+		return 0, true
+	case TYPE_OBJ, TYPE_ERR, TYPE_ANON:
+	default:
+		return 0, false
+	}
+	for i, item := range v.Elements() {
+		if item.tag == needle.tag && item.n == needle.n {
+			return i + 1, true
+		}
+	}
+	return 0, true
+}
+
 // Get returns the 1-based list element, or None if out of bounds.
 func (v Value) Get(index int) Value { return v.sliceList().get(index) }
 
@@ -314,6 +392,23 @@ func (v Value) Append(value Value) Value {
 
 // Elements returns the backing element slice (for iteration; do not mutate).
 func (v Value) Elements() []Value { return v.sliceList().elements }
+
+// Reverse returns the list in reverse order without modifying the source.
+func (v Value) Reverse() Value {
+	source := v.sliceList()
+	n := len(source.elements)
+	if n <= 1 {
+		return v
+	}
+	elements := make([]Value, n)
+	for i, element := range source.elements {
+		elements[n-1-i] = element
+	}
+	// Reordering keeps both cached properties valid, including a cold cache.
+	result := newSliceListSized(elements, int(source.byteSize.Load()))
+	result.finalizableInitial = source.cachedFinalizableState()
+	return listValue(result)
+}
 
 // ByteSize returns the cached ValueBytes of the list (O(1) after first use).
 func (v Value) ByteSize() int { return v.sliceList().byteSizeOf() }

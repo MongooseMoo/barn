@@ -62,6 +62,7 @@ type pcrePattern struct {
 	re2             *regexp.Regexp
 	re2Contextual   bool
 	re2Dollar       bool
+	re2Nullable     bool
 	re2Prefix       pcreLiteral
 	re2Literals     []pcreLiteral
 	prefilter       *regexp.Regexp
@@ -289,7 +290,7 @@ func cachedMOORightmostPattern(pattern string, caseSensitive bool) (*mooRegexp, 
 }
 
 func compileMOOPattern(pattern string, caseSensitive, anchored bool) regexpCacheEntry {
-	pat, extended, err := translateMOOPattern(pattern)
+	pat, extended, err := translateMOOPattern(pattern, caseSensitive)
 	if err != nil {
 		return regexpCacheEntry{err: err}
 	}
@@ -308,7 +309,7 @@ func compileMOOPattern(pattern string, caseSensitive, anchored bool) regexpCache
 }
 
 func compileMOORightmostPattern(pattern string, caseSensitive bool) regexpCacheEntry {
-	pat, extended, err := translateMOOPattern(pattern)
+	pat, extended, err := translateMOOPattern(pattern, caseSensitive)
 	if err != nil {
 		return regexpCacheEntry{err: err}
 	}

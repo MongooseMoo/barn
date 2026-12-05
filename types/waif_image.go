@@ -18,7 +18,12 @@ type WaifImage struct {
 
 func (i *WaifImage) Timestamp() uint64                  { return i.timestamp }
 func (i *WaifImage) Property(name string) (Value, bool) { v, ok := i.properties[name]; return v, ok }
-func (i *WaifImage) Properties() map[string]Value       { return maps.Clone(i.properties) }
+func (i *WaifImage) Properties() map[string]Value {
+	if i.properties == nil {
+		return make(map[string]Value)
+	}
+	return maps.Clone(i.properties)
+}
 func (i *WaifImage) VisitValues(visit func(Value)) {
 	for _, value := range i.properties {
 		visit(value)
@@ -139,5 +144,5 @@ func (w WeakWaif) Value() (Value, bool) {
 	if p == nil {
 		return Value{}, false
 	}
-	return Value{tag: TYPE_WAIF, ref: unsafe.Pointer(p)}, true
+	return Value{tag: int32(TYPE_WAIF), ref: unsafe.Pointer(p), finalization: valueContainsFinalizers}, true
 }

@@ -207,6 +207,7 @@ func (s *Runtime) loadQueuedTask(saved *dbformat.QueuedTask) error {
 	machine.TickLimit = ticks
 	configureVMStackLimit(machine, s.session)
 	frame := machine.PrepareVerbFrame(prog, saved.This, saved.Player, saved.Player, saved.Verb, saved.VerbLoc, nil)
+	frame.StoredVerb = saved.StoredVerb
 	thisValue := types.None
 	if saved.This >= dbstore.AnonymousIdentityBase {
 		thisValue = types.NewAnon(saved.This)

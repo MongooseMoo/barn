@@ -41,7 +41,7 @@ func (s *Store) createAnonymous(parents []types.ObjID, owner types.ObjID) (types
 	// their children lists, so an in-flight read transaction keeps the pre-create
 	// parent image (COW history).
 	for _, parentID := range obj.parents {
-		s.republishForMutation(s.load(parentID))
+		s.republishForMutation(s.load(parentID), ts)
 	}
 	// Anonymous objects live out-of-band in s.anonObjects, never in the
 	// numbered directory (see the field comment in store_core.go and
@@ -102,8 +102,8 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 	// simply raises E_PROPNF). The anon is only invalidated when recycled itself.
 
 	outOfBand := s.anonObjects[id] == obj
-	obj = s.republishForMutation(obj)
 	ts := s.bumpClockLocked()
+	obj = s.republishForMutation(obj, ts)
 	s.noteWaifRootsChanged()
 	s.noteResolutionShapeChanged()
 	objParents := append([]types.ObjID(nil), obj.parents...)
@@ -130,7 +130,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 				newChildParents = append(newChildParents, pid)
 			}
 		}
-		child = s.republishForMutation(child)
+		child = s.republishForMutation(child, ts)
 		oldChildParents := child.parents
 		child.parents = newChildParents
 		// Toast reparents each child through db_change_parents (bf_recycle,
@@ -144,7 +144,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 		for _, newParentID := range objParents {
 			newParent := s.load(newParentID)
 			if validLiveObject(newParent) && !slices.Contains(newParent.children, childID) {
-				newParent = s.republishForMutation(newParent)
+				newParent = s.republishForMutation(newParent, ts)
 				newParent.children = append(newParent.children, childID)
 				stampObjectRelationship(newParent, ts)
 			}
@@ -154,7 +154,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 	for _, contentID := range obj.contents {
 		content := s.load(contentID)
 		if validLiveObject(content) {
-			content = s.republishForMutation(content)
+			content = s.republishForMutation(content, ts)
 			content.location = types.ObjNothing
 			stampObjectRelationship(content, ts)
 		}
@@ -164,7 +164,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 	if obj.location != types.ObjNothing {
 		oldLoc := s.load(obj.location)
 		if validLiveObject(oldLoc) {
-			oldLoc = s.republishForMutation(oldLoc)
+			oldLoc = s.republishForMutation(oldLoc, ts)
 			oldLoc.contents = removeObjID(oldLoc.contents, id)
 			stampObjectRelationship(oldLoc, ts)
 		}
@@ -176,7 +176,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 	for _, parentID := range obj.parents {
 		parent := s.load(parentID)
 		if validLiveObject(parent) {
-			parent = s.republishForMutation(parent)
+			parent = s.republishForMutation(parent, ts)
 			if obj.anonymous {
 				parent.anonymousChildren = removeObjID(parent.anonymousChildren, id)
 			}
@@ -235,8 +235,8 @@ func (s *Store) Recreate(id types.ObjID, parent types.ObjID, owner types.ObjID) 
 	}
 
 	// Reset object to fresh state
-	s.rememberObjectLocked(obj)
 	ts := s.bumpClockLocked()
+	s.rememberObjectLocked(obj, ts)
 	s.noteResolutionShapeChanged()
 	newObj := NewObject(id, owner)
 	if parent != types.ObjNothing {
@@ -249,7 +249,7 @@ func (s *Store) Recreate(id types.ObjID, parent types.ObjID, owner types.ObjID) 
 	s.publishLocked(id, newObj)
 	s.ids.recycled = removeRecycledID(s.ids.recycled, id)
 	if parent != types.ObjNothing {
-		s.republishForMutation(s.load(parent))
+		s.republishForMutation(s.load(parent), ts)
 		s.attachChildToParentsLocked(id, newObj.parents, false, false)
 		stampObjectRelationship(s.load(parent), ts)
 	}
@@ -309,20 +309,74 @@ func isPlayerImage(obj *Object) bool {
 
 // Players reads numbered player membership from the transaction's view.
 func (tx *StoreTxn) Players() []types.ObjID {
+	return slices.Clone(tx.playerListView().ids)
+}
+
+// PlayersList returns the immutable MOO list of numbered player objects.
+func (tx *StoreTxn) PlayersList() types.Value {
+	return tx.playerListView().list
+}
+
+type playerListSnapshot struct {
+	changeTS uint64
+	ids      []types.ObjID
+	list     types.Value
+}
+
+func newPlayerList(ids []types.ObjID, changeTS uint64) playerListSnapshot {
+	values := make([]types.Value, len(ids))
+	for i, id := range ids {
+		values[i] = types.NewObj(id)
+	}
+	return playerListSnapshot{changeTS: changeTS, ids: ids, list: types.NewList(values)}
+}
+
+func (tx *StoreTxn) playerListView() playerListSnapshot {
 	s := tx.store
+	changeTS := s.playersChangeTS.Load()
+	cached := s.playerList.Load()
 	if tx.direct {
+		if cached != nil && cached.changeTS == changeTS && changeTS <= s.readTimestamp() {
+			return *cached
+		}
 		// Pin the committed timestamp so concurrent numbered commits can
 		// publish during the scan without exposing partial membership.
 		snapshot := s.BeginSnapshot(0)
 		defer snapshot.Release()
-		return snapshot.Players()
-	}
-	if !tx.locked {
-		s.mu.RLock()
-		defer s.mu.RUnlock()
+		return snapshot.playerListView()
 	}
 	if !tx.live() {
 		tx.readPlayers = true
+	}
+	if tx.locked || tx.overlapsHold || tx.staged != nil || tx.liveMutated || changeTS > tx.readTS {
+		return newPlayerList(tx.scanPlayers(), changeTS)
+	}
+
+	// Build from committed images only. The caller pins the history used by
+	// the scan. A later generation can never reuse this result.
+	if cached == nil || cached.changeTS != changeTS {
+		view := StoreTxn{store: s, readTS: tx.readTS}
+		built := newPlayerList(view.scanPlayers(), changeTS)
+		if s.playersChangeTS.Load() == changeTS {
+			s.playerList.CompareAndSwap(cached, &built)
+		}
+		cached = &built
+	}
+	// A transaction can explicitly adopt or forget live objects outside a
+	// staged write. Use its existing view if one of those changes membership.
+	for id, obj := range tx.objects {
+		if _, member := slices.BinarySearch(cached.ids, id); member != isPlayerImage(obj) {
+			return newPlayerList(tx.scanPlayers(), changeTS)
+		}
+	}
+	return *cached
+}
+
+func (tx *StoreTxn) scanPlayers() []types.ObjID {
+	s := tx.store
+	if !tx.locked {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
 	}
 
 	result := []types.ObjID{}
@@ -431,11 +485,11 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 	// Note: renumbering does NOT invalidate anonymous descendants in ToastStunt.
 
 	// Update the object's ID
-	if recycledTarget != nil {
-		s.rememberObjectLocked(recycledTarget)
-	}
-	s.rememberObjectLocked(obj)
 	ts := s.bumpClockLocked()
+	if recycledTarget != nil {
+		s.rememberObjectLocked(recycledTarget, ts)
+	}
+	s.rememberObjectLocked(obj, ts)
 	s.noteWaifRootsChanged()
 	s.noteResolutionShapeChanged()
 	tombstone := NewObject(oldID, obj.owner)
@@ -495,7 +549,7 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 		writable := other == renumbered || other.anonymous
 		makeWritable := func() {
 			if !writable {
-				other = s.republishNumberedForMutation(other)
+				other = s.republishNumberedForMutation(other, ts)
 				s.pruneObjectHistory(other.id, floor)
 				writable = true
 			}
@@ -664,28 +718,40 @@ func (s *Store) RegisterWaif(classID types.ObjID, waif types.Value) {
 	s.waifRegistryMu.Lock()
 	if s.waifRegistry == nil {
 		s.waifRegistry = make(map[types.ObjID]map[types.WaifIdentity]types.WeakWaif)
+		s.waifRegistryStore = weak.Make(s)
 	}
 
-	if s.waifRegistry[classID] == nil {
-		s.waifRegistry[classID] = make(map[types.WaifIdentity]types.WeakWaif)
+	waifs := s.waifRegistry[classID]
+	if waifs == nil {
+		waifs = make(map[types.WaifIdentity]types.WeakWaif)
+		s.waifRegistry[classID] = waifs
 	}
 
-	if _, registered := s.waifRegistry[classID][identity]; registered {
+	if _, registered := waifs[identity]; registered {
 		s.waifRegistryMu.Unlock()
 		return
 	}
-	s.waifRegistry[classID][identity] = waif.WeakWaif()
+	waifs[identity] = waif.WeakWaif()
+	registry := s.waifRegistryStore
 	s.waifRegistryMu.Unlock()
 
-	// The cleanup must not reach the waif (AddWaifCleanup's contract), and the
-	// store reaches every waif it holds, so the cleanup refers to the store
-	// weakly. A strong reference pinned the store and the waif forever.
-	registry := weak.Make(s)
-	waif.AddWaifCleanup(func() {
-		if s := registry.Value(); s != nil {
-			s.unregisterWaif(classID, identity)
-		}
+	types.AddWaifCleanup(waif, waifRegistration.remove, waifRegistration{
+		store: registry, classID: classID, identity: identity,
 	})
+}
+
+// The cleanup argument must not reach the WAIF. The Store can hold the WAIF
+// through world state, so capture the weak Store handle.
+type waifRegistration struct {
+	store    weak.Pointer[Store]
+	classID  types.ObjID
+	identity types.WaifIdentity
+}
+
+func (registration waifRegistration) remove() {
+	if s := registration.store.Value(); s != nil {
+		s.unregisterWaif(registration.classID, registration.identity)
+	}
 }
 
 func (s *Store) unregisterWaif(classID types.ObjID, identity types.WaifIdentity) {

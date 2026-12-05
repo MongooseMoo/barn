@@ -89,10 +89,14 @@ func TestPcreMatchGroupKeysUsePCRENumbering(t *testing.T) {
 	if _, ok := entry.MapGet(types.NewStr("1")); ok {
 		t.Fatalf("unnamed group took .NET number 1: %v", entry)
 	}
-	// Non-participating group: empty match, empty position.
+	// Omitting an unmatched unnamed group leaves the later group's key intact.
 	got = pcreMatchList(t, "b", `(a)?(b)`, 0, 0)
-	if m, pos := pcreCapture(t, got.Get(1), "1"); m != "" || len(pos) != 0 {
-		t.Fatalf("non-participating group = %q %v", m, pos)
+	entry = got.Get(1)
+	if _, ok := entry.MapGet(types.NewStr("1")); ok {
+		t.Fatalf("non-participating group 1 is present: %v", entry)
+	}
+	if m, pos := pcreCapture(t, entry, "2"); m != "b" || !reflect.DeepEqual(pos, []int64{1, 1}) {
+		t.Fatalf("group 2 = %q %v, want b at [1 1]", m, pos)
 	}
 }
 

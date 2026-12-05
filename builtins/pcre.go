@@ -94,9 +94,9 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 	var entryPairsBuf [8][2]types.Value
 	var entryPairs [][2]types.Value
 	if len(re.groupKeys) <= len(entryPairsBuf) {
-		entryPairs = entryPairsBuf[:len(re.groupKeys)]
+		entryPairs = entryPairsBuf[:0]
 	} else {
-		entryPairs = make([][2]types.Value, len(re.groupKeys))
+		entryPairs = make([][2]types.Value, 0, len(re.groupKeys))
 	}
 	var maxLoops uint32
 	// Toast resumes each pass at the end of the previous match
@@ -164,8 +164,14 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 				return pcreTooManyIterations(loops)
 			}
 		}
+		entryPairs = entryPairs[:0]
 		for i, key := range re.groupKeys {
-			entryPairs[i] = [2]types.Value{key, buildPcreCapture(text, offsets, loc[2*i], loc[2*i+1])}
+			groupStart, groupEnd := loc[2*i], loc[2*i+1]
+			// Only named captures appear when they did not participate.
+			if groupStart < 0 && i > 0 && re.groups[i-1] == "" {
+				continue
+			}
+			entryPairs = append(entryPairs, [2]types.Value{key, buildPcreCapture(text, offsets, groupStart, groupEnd)})
 		}
 		matchMap := types.NewMap(entryPairs)
 		if listLimit > 0 {
@@ -336,7 +342,7 @@ var (
 // participate.
 func buildPcreCapture(subject string, offsets []int, start, end int) types.Value {
 	if start < 0 {
-		return types.NewCaptureMap(pcreMatchKey, "", pcrePositionKey, 0, 0, false)
+		return types.NewCaptureMap(pcreMatchKey, "", pcrePositionKey, 0, -1, true)
 	}
 	byteStart, byteEnd := start, end
 	if offsets != nil {
@@ -390,11 +396,80 @@ func builtinPcreReplace(ctx *Execution, args []types.Value) types.Result {
 }
 
 func pcreReplace(ctx *Execution, re *pcrePattern, source string, parts []pcrsPart, global bool, deadline time.Time) types.Result {
+	if pcreIsASCII(source) {
+		newline := (re.re2Dollar || re.prefilterDollar) && strings.IndexByte(source, '\n') >= 0
+		if re.re2 != nil && (!re.re2Dollar || !newline) {
+			if !pcreHasLiteral(source, re.re2Literals) {
+				return pcreReplaceResult(ctx, source, deadline)
+			}
+			// A subsequent search on a suffix loses left context, and the
+			// existing regexp2 restart rules handle zero-width matches.
+			if !re.re2Nullable && (!global || !re.re2Contextual) {
+				return pcreReplaceRE2(ctx, re, source, parts, global, deadline)
+			}
+		}
+		if re.prefilter != nil && (!re.prefilterDollar || !newline) {
+			if time.Until(deadline) <= 0 {
+				return types.Err(types.E_INVARG)
+			}
+			if !pcreHasLiteral(source, re.prefilterLiterals) || !re.prefilter.MatchString(source) {
+				return pcreReplaceResult(ctx, source, deadline)
+			}
+		}
+		return pcreReplaceRegexp2(ctx, re, source, source, nil, parts, global, deadline)
+	}
 	text, ok := pcreSubjectRunes(source)
 	if !ok {
 		return types.Err(types.E_INVARG)
 	}
-	offsets := pcreByteOffsets(source)
+	return pcreReplaceRegexp2(ctx, re, source, text, pcreByteOffsets(source), parts, global, deadline)
+}
+
+func pcreReplaceRE2(ctx *Execution, re *pcrePattern, source string, parts []pcrsPart, global bool, deadline time.Time) types.Result {
+	var out strings.Builder
+	last := 0
+	for {
+		if time.Until(deadline) <= 0 {
+			return types.Err(types.E_INVARG)
+		}
+		search := last
+		if len(re.re2Prefix.s) > 0 {
+			skip := pcreIndexLiteral(source[search:], re.re2Prefix)
+			if skip < 0 {
+				break
+			}
+			search += skip
+		}
+		loc := re.re2.FindStringSubmatchIndex(source[search:])
+		if loc == nil {
+			break
+		}
+		if time.Until(deadline) <= 0 {
+			return types.Err(types.E_INVARG)
+		}
+		out.WriteString(source[last : search+loc[0]])
+		for _, part := range parts {
+			out.WriteString(part.text)
+			if i := part.group * 2; i >= 0 && i+1 < len(loc) && loc[i] >= 0 {
+				out.WriteString(source[search+loc[i] : search+loc[i+1]])
+			}
+		}
+		if ec := ctx.Session.CheckStringLengthForTask(ctx.Context, out.Len()); ec != types.E_NONE {
+			return types.Err(ec)
+		}
+		last = search + loc[1]
+		if !global || last == len(source) {
+			break
+		}
+	}
+	if last == 0 {
+		return pcreReplaceResult(ctx, source, deadline)
+	}
+	out.WriteString(source[last:])
+	return pcreReplaceResult(ctx, out.String(), deadline)
+}
+
+func pcreReplaceRegexp2(ctx *Execution, re *pcrePattern, source, text string, offsets []int, parts []pcrsPart, global bool, deadline time.Time) types.Result {
 	byteAt := func(i int) int {
 		if offsets == nil {
 			return i
@@ -405,9 +480,6 @@ func pcreReplace(ctx *Execution, re *pcrePattern, source string, parts []pcrsPar
 	// the string limit applies as the result grows, not after an unbounded
 	// result has been built.
 	var out strings.Builder
-	quota := func() types.ErrorCode {
-		return ctx.Session.CheckStringLengthForTask(ctx.Context, out.Len())
-	}
 	if time.Until(deadline) <= 0 {
 		return types.Err(types.E_INVARG)
 	}
@@ -428,7 +500,7 @@ func pcreReplace(ctx *Execution, re *pcrePattern, source string, parts []pcrsPar
 				out.WriteString(source[byteAt(g.Index):byteAt(g.Index+g.Length)])
 			}
 		}
-		if errCode := quota(); errCode != types.E_NONE {
+		if errCode := ctx.Session.CheckStringLengthForTask(ctx.Context, out.Len()); errCode != types.E_NONE {
 			return types.Err(errCode)
 		}
 		last = byteAt(m.Index + m.Length)
@@ -444,13 +516,20 @@ func pcreReplace(ctx *Execution, re *pcrePattern, source string, parts []pcrsPar
 		return types.Err(types.E_INVARG)
 	}
 	out.WriteString(source[last:])
-	if errCode := quota(); errCode != types.E_NONE {
+	return pcreReplaceResult(ctx, out.String(), deadline)
+}
+
+func pcreReplaceResult(ctx *Execution, result string, deadline time.Time) types.Result {
+	if time.Until(deadline) <= 0 {
+		return types.Err(types.E_INVARG)
+	}
+	if errCode := ctx.Session.CheckStringLengthForTask(ctx.Context, len(result)); errCode != types.E_NONE {
 		return types.Err(errCode)
 	}
 	if time.Until(deadline) <= 0 {
 		return types.Err(types.E_INVARG)
 	}
-	return types.Ok(types.NewStr(out.String()))
+	return types.Ok(types.NewStr(result))
 }
 
 // pcrsPart is one literal run of a replacement template followed by the
@@ -655,8 +734,8 @@ func builtinPcreCacheStats(ctx *Execution, args []types.Value) types.Result {
 
 func pcreDescriptors() []Descriptor {
 	return []Descriptor{
-		function("pcre_cache_stats", builtinPcreCacheStats, 0, 0),
-		function("pcre_match", builtinPcreMatch, 2, 4, 2, 2, argFlag, argFlag),
-		function("pcre_replace", builtinPcreReplace, 2, 2, 2, 2),
+		function("pcre_cache_stats", Ambient, builtinPcreCacheStats, 0, 0),
+		function("pcre_match", Ambient, builtinPcreMatch, 2, 4, 2, 2, argFlag, argFlag),
+		function("pcre_replace", Ambient, builtinPcreReplace, 2, 2, 2, 2),
 	}
 }

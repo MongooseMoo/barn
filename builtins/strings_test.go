@@ -10,7 +10,7 @@ import (
 )
 
 func TestMooPatternPercentEscapesAreLiteralByDefault(t *testing.T) {
-	pattern, _, err := translateMOOPattern("%.")
+	pattern, _, err := translateMOOPattern("%.", true)
 	if err != nil {
 		t.Fatalf("translateMOOPattern failed: %v", err)
 	}
@@ -25,7 +25,7 @@ func TestMooPatternPercentEscapesAreLiteralByDefault(t *testing.T) {
 		t.Fatalf("%q matched non-dot character", pattern)
 	}
 
-	pattern, _, err = translateMOOPattern("%d")
+	pattern, _, err = translateMOOPattern("%d", true)
 	if err != nil {
 		t.Fatalf("translateMOOPattern failed: %v", err)
 	}
@@ -36,17 +36,13 @@ func TestMooPatternPercentEscapesAreLiteralByDefault(t *testing.T) {
 }
 
 func TestMooPatternPercentWordBoundaryEscapes(t *testing.T) {
-	pattern, _, err := translateMOOPattern("%bbar")
+	re, err := cachedMOOPattern("%bbar", true, false)
 	if err != nil {
-		t.Fatalf("translateMOOPattern failed: %v", err)
+		t.Fatal(err)
 	}
-	re, err := regexp.Compile(pattern)
-	if err != nil {
-		t.Fatalf("compiled pattern %q failed: %v", pattern, err)
-	}
-	loc := re.FindStringIndex("foo bar")
-	if loc == nil || loc[0] != 4 || loc[1] != 7 {
-		t.Fatalf("%%bbar matched %v, want [4 7]", loc)
+	loc, err := re.find("foo bar")
+	if err != nil || loc == nil || loc[0] != 4 || loc[1] != 7 {
+		t.Fatalf("%%bbar matched %v (error %v), want [4 7]", loc, err)
 	}
 }
 
@@ -122,6 +118,25 @@ func TestSubstituteUnusedCaptureSubstitutesEmptyString(t *testing.T) {
 	got := res.Val.Str()
 	if got != "group=[]" {
 		t.Fatalf("substitute result = %q, want group=[]", got)
+	}
+}
+
+func TestSubstituteUnusedFullMatchSubstitutesEmptyString(t *testing.T) {
+	ctx := newTestExecution()
+	groups := make([]types.Value, 9)
+	for i := range groups {
+		groups[i] = unusedMatchGroup
+	}
+	match := types.NewList([]types.Value{
+		types.NewInt(0),
+		types.NewInt(-1),
+		types.NewList(groups),
+		types.NewStr(""),
+	})
+
+	res := admitTestBuiltin("substitute", ctx, []types.Value{types.NewStr("%0"), match})
+	if !res.IsNormal() || res.Val.Type() != types.TYPE_STR || res.Val.Str() != "" {
+		t.Fatalf("substitute returned %+v, want an empty string", res)
 	}
 }
 

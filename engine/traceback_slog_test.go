@@ -41,13 +41,55 @@ func captureRecords(t *testing.T, emit func()) []map[string]any {
 func sampleStack() []types.ActivationFrame {
 	return []types.ActivationFrame{
 		{
-			This: 2, VerbLoc: 2, Verb: "look", StoredVerb: "look",
+			This: 2, ThisValue: types.None, VerbLoc: 2, Verb: "look", StoredVerb: "look",
 			Player: 2, Programmer: 2, LineNumber: 12, SourceLine: "this:look_self();",
 		},
 		{
-			This: 10, VerbLoc: 10, Verb: "look_self", StoredVerb: "look_self",
+			This: 10, ThisValue: types.None, VerbLoc: 10, Verb: "look_self", StoredVerb: "look_self",
 			Player: 2, Programmer: 2, LineNumber: 3, SourceLine: `x = 1 + "a";`,
 		},
+	}
+}
+
+func TestLoggedTracebackFingerprint(t *testing.T) {
+	const pinned = "fb66a3c7e680cb87"
+	s := &Runtime{}
+	stack := []types.ActivationFrame{
+		{VerbLoc: types.ObjNothing, Verb: "internal_eval", IsEvalFrame: true, LineNumber: 9},
+		{VerbLoc: 42, Verb: "look", StoredVerb: "look* here", LineNumber: 21, SourceLine: "raise(E_TYPE);"},
+	}
+	tk := &Task{State: task.State{ID: 7, This: 100}}
+	result := types.Result{Error: types.E_TYPE, CallStack: stack}
+	records := captureRecords(t, func() {
+		s.logTraceback(tk, result, stack, false, 0, 0)
+		tk.ID, tk.This = 8, 200
+		for i := range stack {
+			stack[i].This, stack[i].Player, stack[i].Programmer = 200, 9, 17
+		}
+		s.logTraceback(tk, result, stack, false, 0, 0)
+
+		stack[1].LineNumber++
+		s.logCallVerbTraceback(tk.This, "look", result, 9)
+		s.SendTracebackToPlayer(9, result, nil)
+
+		stack[1].SourceLine = "return raise(E_TYPE);"
+		s.logTraceback(tk, result, stack, false, 0, 0)
+		stack[1].SourceLine = "raise(E_TYPE);"
+		stack[0].LineNumber++
+		s.logTraceback(tk, result, stack, false, 0, 0)
+	})
+	if len(records) != 6 {
+		t.Fatalf("got %d records, want 6", len(records))
+	}
+	for i, rec := range records[:4] {
+		if got := rec["fingerprint"]; got != pinned {
+			t.Errorf("record %d fingerprint = %v, want %s", i, got, pinned)
+		}
+	}
+	for i, rec := range records[4:] {
+		if got, _ := rec["fingerprint"].(string); got == "" || got == pinned {
+			t.Errorf("record %d fingerprint = %q, want a different fingerprint", i+4, got)
+		}
 	}
 }
 

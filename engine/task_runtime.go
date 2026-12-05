@@ -68,8 +68,6 @@ const escalateAfterAttempts = 63
 // them. To be tuned against the real-workload gate.
 const escalateAfterWastedTicks = 200_000
 
-var ErrCommandVerbNoCode = errors.New("command verb has no code")
-
 var debugRetry = os.Getenv("BARN_DEBUG_RETRY") != ""
 
 // runTask executes a task's code using the bytecode VM
@@ -392,6 +390,9 @@ retryAttempt:
 		t.Kill()
 		return context.Canceled
 	case hasOwnRow && ownRow.Status == dbstore.TaskRowQueued:
+		// A timer-woken task can observe the row before the commit's
+		// observer applies it. Select coverage from the same row as its value.
+		s.session.Coverage().Adopt(ownRow.By, t.ID, ownRow.CoverageSession)
 		t.SetWakeValue(ownRow.Value)
 	}
 	if gate.held() {
@@ -804,6 +805,14 @@ func (s *Runtime) launchSlice(t *Task, ctx *task.Context, bcVM *vm.VM, preempt f
 			return bcVM, result, errors.New("task has no compiled program")
 		}
 
+		launchVerb := t.launchVerb
+		// Tasks created without a selected verb still use the legacy lookup.
+		if !launchVerb.set && t.VerbName != "" && !t.IntrinsicEval {
+			if verb, _, err := ctx.StoreTxn.FindVerb(t.This, t.VerbName); err == nil {
+				launchVerb = launchMetadataFor(verb)
+			}
+		}
+
 		// Update Context for permissions and builtins
 		if t.VerbName != "" {
 			ctx.Player = t.Owner
@@ -814,14 +823,15 @@ func (s *Runtime) launchSlice(t *Task, ctx *task.Context, bcVM *vm.VM, preempt f
 
 			// Push initial activation frame for traceback support
 			t.PushFrame(types.ActivationFrame{
-				This:       t.This,
-				ThisValue:  types.None, // explicit None: zero Value{} is int 0 post-de-box; ToList would render this as 0
-				Player:     t.Owner,
-				Programmer: t.Programmer,
-				Caller:     t.Caller,
-				Verb:       t.VerbName,
-				VerbLoc:    t.VerbLoc,
-				LineNumber: 1,
+				This:            t.This,
+				ThisValue:       types.None, // explicit None: zero Value{} is int 0 post-de-box; ToList would render this as 0
+				Player:          t.Owner,
+				Programmer:      t.Programmer,
+				Caller:          t.Caller,
+				Verb:            t.VerbName,
+				StoredVerbNames: launchVerb.names,
+				VerbLoc:         t.VerbLoc,
+				LineNumber:      1,
 			})
 		}
 
@@ -856,12 +866,10 @@ func (s *Runtime) launchSlice(t *Task, ctx *task.Context, bcVM *vm.VM, preempt f
 			// Prepare frame first, then set ALL variables before execution
 			frame := bcVM.PrepareVerbFrame(prog, t.This, t.Owner, t.Caller, t.VerbName, t.VerbLoc, argList)
 
-			// Set verb debug flag from the actual verb permissions, and record the
-			// verb's stored name spec (incl. wildcards) for printed tracebacks.
-			if taskVerb, _, vErr := ctx.StoreTxn.FindVerb(t.This, t.VerbName); vErr == nil {
-				frame.VerbDebug = taskVerb.Perms.Has(dbstore.VerbDebug)
-				frame.StoredVerbNames = taskVerb.Names
-				frame.CodeInstall = taskVerb.Install
+			if launchVerb.set {
+				frame.VerbDebug = launchVerb.debug
+				frame.StoredVerbNames = launchVerb.names
+				frame.CodeInstall = launchVerb.install
 			}
 
 			// Set verb context variables
@@ -1011,12 +1019,14 @@ func (s *Runtime) reportUncaughtException(t *Task, scope *admission.Scope, resul
 			formattedValues = append(formattedValues, types.NewStr(line))
 		}
 		handlerMessage := types.NewStr(result.ErrorMessage())
+		handlerCode := types.NewErr(result.Error)
 		handlerValue := types.NewInt(0)
 		if result.Val.Type() == types.TYPE_LIST && result.Val.Len() >= 3 {
+			handlerCode = result.Val.Get(1)
 			handlerValue = result.Val.Get(3)
 		}
 		handlerResult, handlerErr := s.runServerVerbTask(0, "handle_uncaught_error", []types.Value{
-			types.NewErr(result.Error),
+			handlerCode,
 			handlerMessage,
 			handlerValue,
 			types.NewList(stackValues),
@@ -1718,10 +1728,6 @@ func (s *Runtime) ExecuteVerbTaskSyncWithStart(player types.ObjID, match *comman
 	if len(diagnostics) > 0 {
 		return fmt.Errorf("verb compile error: %s", diagnostics[0].Error())
 	}
-	if len(match.Verb.Code) == 0 {
-		return ErrCommandVerbNoCode
-	}
-
 	taskID := s.newTaskID()
 	ticks, seconds := foregroundTaskLimits(s.store)
 	t := NewTaskFull(taskID, player, program, ticks, seconds)
@@ -1732,6 +1738,7 @@ func (s *Runtime) ExecuteVerbTaskSyncWithStart(player types.ObjID, match *comman
 	t.Context.IsWizard = s.isWizard(match.Verb.Owner)
 
 	t.VerbName = cmd.Verb
+	t.launchVerb = launchMetadataFor(match.Verb)
 	t.VerbLoc = match.VerbLoc
 	t.This = match.This
 	t.Caller = player

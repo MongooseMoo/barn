@@ -74,7 +74,7 @@ func builtinGCStats(ctx *Execution, args []types.Value) types.Result {
 
 func gcDescriptors() []Descriptor {
 	return []Descriptor{
-		function("run_gc", builtinRunGC, 0, 0).withEffect(ImplementationOwned),
-		function("gc_stats", builtinGCStats, 0, 0),
+		function("run_gc", Ambient, builtinRunGC, 0, 0).withEffect(ImplementationOwned),
+		function("gc_stats", Ambient, builtinGCStats, 0, 0),
 	}
 }

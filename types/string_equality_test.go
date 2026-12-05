@@ -3,6 +3,7 @@ package types
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func BenchmarkStringEqual(b *testing.B) {
@@ -34,7 +35,7 @@ func TestStringEqualityMatchesNormalizedComparison(t *testing.T) {
 		for _, left := range inputs {
 			for _, right := range inputs {
 				a, b := prefix+left, prefix+right
-				want := compareFoldedASCII(normalizeBinaryString(a), normalizeBinaryString(b)) == 0
+				want := referenceStringEqual(a, b)
 				if got := NewStr(a).Equal(NewStr(b)); got != want {
 					t.Errorf("Equal(%q, %q) = %v, want %v", a, b, got, want)
 				}
@@ -57,6 +58,37 @@ func TestStringEqualityFoldsASCIIWithoutFoldingRawHighBytes(t *testing.T) {
 	if NewStr(string([]byte{0xC0})).Equal(NewStr(string([]byte{0xE0}))) {
 		t.Fatal("distinct raw high bytes should not compare equal")
 	}
+}
+
+func TestShortStringEqualityMatchesNormalizedComparison(t *testing.T) {
+	inputs := []string{
+		"ab~09xyz", "ab\txyz", "ab~09xy~", "ab\txy~09", "abKdef", "abKdef",
+		"abcÀdef", "abcàdef", "Æbcd~0A", "æbcd\n", "a~09\txyz", "a\t~09xyz",
+	}
+	for _, left := range inputs {
+		for _, right := range inputs {
+			want := referenceStringEqual(left, right)
+			if got := equalStrings(left, right); got != want {
+				t.Fatalf("equalStrings(%q, %q) = %t, want %t", left, right, got, want)
+			}
+		}
+	}
+	for left := range 256 {
+		for right := range 256 {
+			a := "abc" + string([]byte{byte(left)}) + "defg"
+			b := "ABC" + string([]byte{byte(right)}) + "DEFG"
+			want := referenceStringEqual(a, b)
+			if got := equalStrings(a, b); got != want {
+				t.Fatalf("equalStrings(%q, %q) = %t, want %t", a, b, got, want)
+			}
+		}
+	}
+}
+
+func referenceStringEqual(a, b string) bool {
+	a, b = normalizeBinaryString(a), normalizeBinaryString(b)
+	return foldASCII(a) == foldASCII(b) ||
+		utf8.ValidString(a) && utf8.ValidString(b) && strings.EqualFold(a, b)
 }
 
 func TestStringEqualityTreatsBinaryControlEscapesAsBytes(t *testing.T) {
@@ -88,7 +120,10 @@ func TestCompareFoldedMapKeys(t *testing.T) {
 	}{
 		{"#10040:apply_heat", "#10040:apply_physics", -1},
 		{"apply_heat", "APPLY_HEAT", 0},
-		{"K", "K", 0},
+		{"K", "K", -1},
+		{"É", "Ê", -1},
+		{"Ê", "é", -1},
+		{"É", "é", -1},
 		{"\xff", "\xfe", 1},
 		{"\xff", "�", 1},
 	} {
