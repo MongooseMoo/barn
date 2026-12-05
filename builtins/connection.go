@@ -485,14 +485,14 @@ func outboundConnectTimeout(ctx *Execution) time.Duration {
 
 func connectionDescriptors() []Descriptor {
 	return []Descriptor{
-		function("listen", builtinListen, 2, 3, 1, -1, 10).withEffect(Irreversible).withCapability(config.Network),
-		function("unlisten", builtinUnlisten, 1, 2, -1, -1).withEffect(Irreversible).withCapability(config.Network),
-		function("connection_options", builtinConnectionOptions, 1, 2, 1, 2),
-		function("open_network_connection", builtinOpenNetworkConnection, 2, 3, 2, 0, 10).withEffect(Irreversible).withCapability(config.Network),
-		function("flush_input", builtinFlushInput, 1, 2, 1, -1).withEffect(Irreversible),
-		function("force_input", builtinForceInput, 2, 3, 1, 2, -1).withEffect(Irreversible),
-		function("read", builtinRead, 0, 2, 1, -1).withEffect(ImplementationOwned),
-		function("buffered_output_length", builtinBufferedOutputLength, 0, 1, 1),
-		function("output_delimiters", builtinOutputDelimiters, 1, 1, 1),
+		function("listen", Ambient, builtinListen, 2, 3, 1, -1, 10).withEffect(Irreversible).withCapability(config.Network),
+		function("unlisten", Ambient, builtinUnlisten, 1, 2, -1, -1).withEffect(Irreversible).withCapability(config.Network),
+		function("connection_options", Ambient, builtinConnectionOptions, 1, 2, 1, 2),
+		function("open_network_connection", Ambient, builtinOpenNetworkConnection, 2, 3, 2, 0, 10).withEffect(Irreversible).withCapability(config.Network),
+		function("flush_input", Ambient, builtinFlushInput, 1, 2, 1, -1).withEffect(Irreversible),
+		function("force_input", Ambient, builtinForceInput, 2, 3, 1, 2, -1).withEffect(Irreversible),
+		function("read", Ambient, builtinRead, 0, 2, 1, -1).withEffect(ImplementationOwned),
+		function("buffered_output_length", Ambient, builtinBufferedOutputLength, 0, 1, 1),
+		function("output_delimiters", Ambient, builtinOutputDelimiters, 1, 1, 1),
 	}
 }

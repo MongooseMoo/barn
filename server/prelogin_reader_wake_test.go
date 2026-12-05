@@ -37,7 +37,7 @@ func TestPreloginBinaryOutputDoesNotExpireLogin(t *testing.T) {
 	parked := make(chan struct{})
 	registry, err := builtins.NewRegistryFromDescriptors(config.DefaultCapabilities(), append(vm.Descriptors(), builtins.Descriptor{
 		Name: "wait_for_reader", Signature: &builtins.Signature{MinArgs: 0, MaxArgs: 0}, Visibility: builtins.Hidden,
-		Effect: builtins.Transactional, Capability: config.Core, Implementation: func(_ *builtins.Execution, _ []types.Value) types.Result {
+		Effect: builtins.Transactional, Determinism: builtins.Ambient, Capability: config.Core, Implementation: func(_ *builtins.Execution, _ []types.Value) types.Result {
 			select {
 			case <-parked:
 				return types.Ok(types.NewInt(1))

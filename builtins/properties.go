@@ -494,12 +494,12 @@ func parsePerms(s string) (dbstore.PropertyPerms, types.ErrorCode) {
 
 func propertiesDescriptors() []Descriptor {
 	return []Descriptor{
-		function("properties", builtinProperties, 1, 1, -1),
-		function("property_info", builtinPropertyInfo, 2, 2, -1, 2),
-		function("set_property_info", builtinSetPropertyInfo, 3, 3, -1, 2, 4),
-		function("add_property", builtinAddProperty, 4, 4, -1, 2, -1, 4),
-		function("delete_property", builtinDeleteProperty, 2, 2, -1, 2),
-		function("clear_property", builtinClearProperty, 2, 2, -1, 2),
-		function("is_clear_property", builtinIsClearProperty, 2, 2, -1, 2),
+		function("properties", Ambient, builtinProperties, 1, 1, -1),
+		function("property_info", Ambient, builtinPropertyInfo, 2, 2, -1, 2),
+		function("set_property_info", Ambient, builtinSetPropertyInfo, 3, 3, -1, 2, 4),
+		function("add_property", Ambient, builtinAddProperty, 4, 4, -1, 2, -1, 4),
+		function("delete_property", Ambient, builtinDeleteProperty, 2, 2, -1, 2),
+		function("clear_property", Ambient, builtinClearProperty, 2, 2, -1, 2),
+		function("is_clear_property", Ambient, builtinIsClearProperty, 2, 2, -1, 2),
 	}
 }

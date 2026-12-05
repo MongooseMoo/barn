@@ -859,16 +859,16 @@ func builtinDisassemble(ctx *Execution, args []types.Value) types.Result {
 
 func verbsDescriptors() []Descriptor {
 	return []Descriptor{
-		function("respond_to", builtinRespondTo, 2, 2, -1, 2),
-		function("verbs", builtinVerbs, 1, 1, -1),
-		function("verb_info", builtinVerbInfo, 2, 2, -1, -1),
-		function("verb_args", builtinVerbArgs, 2, 2, -1, -1),
-		function("verb_code", builtinVerbCode, 2, 4, -1, -1, -1, -1),
-		function("add_verb", builtinAddVerb, 3, 3, -1, 4, 4),
-		function("delete_verb", builtinDeleteVerb, 2, 2, -1, -1),
-		function("set_verb_info", builtinSetVerbInfo, 3, 3, -1, -1, 4),
-		function("set_verb_args", builtinSetVerbArgs, 3, 3, -1, -1, 4),
-		function("set_verb_code", builtinSetVerbCode, 3, 3, -1, -1, 4),
-		function("disassemble", builtinDisassemble, 2, 2, -1, -1),
+		function("respond_to", Ambient, builtinRespondTo, 2, 2, -1, 2),
+		function("verbs", Ambient, builtinVerbs, 1, 1, -1),
+		function("verb_info", Ambient, builtinVerbInfo, 2, 2, -1, -1),
+		function("verb_args", Ambient, builtinVerbArgs, 2, 2, -1, -1),
+		function("verb_code", Ambient, builtinVerbCode, 2, 4, -1, -1, -1, -1),
+		function("add_verb", Ambient, builtinAddVerb, 3, 3, -1, 4, 4),
+		function("delete_verb", Ambient, builtinDeleteVerb, 2, 2, -1, -1),
+		function("set_verb_info", Ambient, builtinSetVerbInfo, 3, 3, -1, -1, 4),
+		function("set_verb_args", Ambient, builtinSetVerbArgs, 3, 3, -1, -1, 4),
+		function("set_verb_code", Ambient, builtinSetVerbCode, 3, 3, -1, -1, 4),
+		function("disassemble", Ambient, builtinDisassemble, 2, 2, -1, -1),
 	}
 }
