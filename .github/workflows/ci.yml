@@ -316,6 +316,7 @@ jobs:
           uv run --project moo-conformance-tests --frozen moo-conformance \
             --candidate-root="${{ github.workspace }}" \
             --moo-suite-root="${{ github.workspace }}/tests/mongoose-conformance" \
+            --moo-suite-path=builtins/bool_int_equality.yaml \
             --moo-suite-path=builtins/move_accept_containment.yaml \
             --moo-suite-path=builtins/move_false_accept_owner.yaml \
             --moo-suite-path=root/empty_notifications.yaml \
@@ -324,7 +325,6 @@ jobs:
             --moo-suite-path=builtins/substitute_trailing_percent.yaml \
             --moo-suite-path=builtins/recycle_unrelated_tasks.yaml \
             --moo-suite-path=builtins/file_writelines.yaml \
-            --moo-suite-path=builtins/bool_int_equality.yaml \
             --moo-suite-path=language/pass_activation.yaml \
             --moo-suite-path=server/resume_error_traceback.yaml \
             --server-command "${{ github.workspace }}/bin/barn serve --db {db} --listen tcp://127.0.0.1:{port} --config=${{ github.workspace }}/profiles/barn/outbound-on.conf --profile-id=barn-linux-testdb-outbound-on --profile-manifest={manifest} --log-dir=${{ github.workspace }}/notifications-logs" \
