@@ -77,7 +77,8 @@ func TestGunrayEmbeddedJSON(t *testing.T) {
 		{`"|float"`, types.NewFloat(0)},
 		{`"12.5trail|float"`, types.NewFloat(12.5)},
 		{`"12e+trail|float"`, types.NewFloat(12)},
-		{`"\n-0x1.8trail|float"`, types.NewFloat(-1.5)},
+		// The short newline escape becomes ~0A before the numeric conversion.
+		{`"\n-0x1.8trail|float"`, types.NewFloat(0)},
 	} {
 		t.Run(tc.text, func(t *testing.T) {
 			got := admitTestBuiltin("parse_json", ctx, []types.Value{types.NewStr(tc.text), mode})

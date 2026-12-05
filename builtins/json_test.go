@@ -219,9 +219,7 @@ func TestParseJsonNullMapsToENone(t *testing.T) {
 }
 
 // ToastStunt 2.8 parse_json fails when two members of one object map to the
-// same MOO key (handle_end_map in json.cc). These are its test_json.rb cases,
-// less the two whose collision depends on Toast decoding escapes to byte
-// escape text; Barn's keys are compared as Barn decodes them.
+// same MOO key (handle_end_map in json.cc).
 func TestParseJsonRejectsDuplicateObjectKeys(t *testing.T) {
 	tests := []struct {
 		json string
@@ -303,7 +301,7 @@ func TestParseJsonToastEscapeSemantics(t *testing.T) {
 	}{
 		{name: "escaped backslash before t", json: `"a\\temp"`, want: `a\temp`},
 		{name: "tab short escape", json: `"a\tb"`, want: "a\tb"},
-		{name: "tab unicode escape", json: `"a\u0009b"`, want: "a\tb"},
+		{name: "tab unicode escape", json: `"a\u0009b"`, want: "a~09b"},
 		{name: "newline short escape", json: `"a\nb"`, want: "a~0Ab"},
 		{name: "windows path", json: `"C:\\temp"`, want: `C:\temp`},
 		{name: "backspace short escape", json: `"a\bb"`, want: "a~08b"},
@@ -313,7 +311,7 @@ func TestParseJsonToastEscapeSemantics(t *testing.T) {
 		{name: "private use character", json: `"\uE000"`, want: "~EE~80~80"},
 		// The v1 decoder's internal escape marker began with this text and
 		// decoded such a string to "~0A"; it is ordinary text.
-		{name: "old escape marker text", json: `"\uE000barn-json-control-0-n~0A"`, want: "~EE~80~80barn-json-control-0-n~7E0A"},
+		{name: "old escape marker text", json: `"\uE000barn-json-control-0-n~0A"`, want: "~EE~80~80barn-json-control-0-n~0A"},
 	}
 
 	ctx := newTestExecution()
