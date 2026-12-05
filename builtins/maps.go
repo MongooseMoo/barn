@@ -60,7 +60,7 @@ func builtinMapdelete(ctx *Execution, args []types.Value) types.Result {
 			if _, found := result.MapGet(key); !found {
 				exceptionList := types.NewList([]types.Value{
 					types.NewErr(types.E_RANGE),
-					types.NewStr("Key " + publicLiteral(key) + " not found in map"),
+					types.NewStr("Key " + PublicLiteral(key) + " not found in map"),
 					key,
 				})
 				return types.Result{
