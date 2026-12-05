@@ -986,8 +986,9 @@ func equalOrderedMapPairs(left, right [][2]Value) bool {
 // MapEntriesEqual compares two maps by pairing keys. match can request an
 // ordered comparison when it recognizes another possible match. equalOrdered
 // receives two equal-length pair lists in the historical equality order. Either map can
-// supply the first key and value passed to match. The comparison may reject
-// unequal ordinary string-keyed integer maps without calling either function.
+// supply the first key and value passed to match. Both MOO equality modes
+// agree on identical ordinary keys and integer values, so the comparison can
+// resolve those pairs without calling match.
 func MapEntriesEqual(a, b Value, match func(key, val, otherKey, otherVal Value, found bool) (equal, ordered bool), equalOrdered func(left, right [][2]Value) bool) bool {
 	return entriesEqual(a, b, match, equalOrdered)
 }
@@ -1014,6 +1015,19 @@ func entriesEqual(a, b Value, match func(key, val, otherKey, otherVal Value, fou
 		if mapStringKeyNeedsOrder(key) {
 			ordered = true
 			return false
+		}
+		if found && val.Type() == TYPE_INT && otherVal.Type() == TYPE_INT && val.n == otherVal.n {
+			// Lookup already paired the integer key, or paired ASCII string
+			// keys case-insensitively. Only identical spelling is accepted by
+			// both comparators.
+			switch key.Type() {
+			case TYPE_INT:
+				return true
+			case TYPE_STR:
+				if key.Str() == otherKey.Str() {
+					return true
+				}
+			}
 		}
 		var equal bool
 		equal, ordered = match(key, val, otherKey, otherVal, found)
@@ -1242,6 +1256,8 @@ func indexPairMatched(n, o *mapIndex, depth uint, visit func(key, val, otherKey,
 			found := false
 			switch {
 			case o == nil:
+			case i < len(o.entries) && o.entries[i].hash == e.hash:
+				match, found = o.entries[i].entry, true
 			case o.entries != nil:
 				match, found = mapIndexLeafGet(o, e.hash)
 			default:
