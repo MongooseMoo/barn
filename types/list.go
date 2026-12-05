@@ -284,6 +284,20 @@ func NewList(elements []Value) Value {
 	return listValue(list)
 }
 
+// NewObjectList creates a list of numbered object values.
+func NewObjectList(ids []ObjID) Value {
+	if len(ids) == 0 {
+		return NewEmptyList()
+	}
+	elements := make([]Value, len(ids))
+	for i, id := range ids {
+		elements[i] = NewObj(id)
+	}
+	list := newSliceListSized(elements, listVarOverhead+len(ids)*valueVarSize)
+	list.finalizableInitial = finalizableNone
+	return listValue(list)
+}
+
 // NewSingletonList stores the header and its one immutable element together.
 func NewSingletonList(element Value) Value {
 	holder := struct {
