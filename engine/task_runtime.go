@@ -998,12 +998,14 @@ func (s *Runtime) reportUncaughtException(t *Task, scope *admission.Scope, resul
 			formattedValues = append(formattedValues, types.NewStr(line))
 		}
 		handlerMessage := types.NewStr(result.ErrorMessage())
+		handlerCode := types.NewErr(result.Error)
 		handlerValue := types.NewInt(0)
 		if result.Val.Type() == types.TYPE_LIST && result.Val.Len() >= 3 {
+			handlerCode = result.Val.Get(1)
 			handlerValue = result.Val.Get(3)
 		}
 		handlerResult, handlerErr := s.runServerVerbTask(0, "handle_uncaught_error", []types.Value{
-			types.NewErr(result.Error),
+			handlerCode,
 			handlerMessage,
 			handlerValue,
 			types.NewList(stackValues),
