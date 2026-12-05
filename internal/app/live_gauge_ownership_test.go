@@ -2,12 +2,11 @@ package app
 
 import (
 	"encoding/json"
-	"expvar"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -15,6 +14,7 @@ import (
 	dbformat "github.com/MongooseMoo/barn/db/format"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/internal/listener"
+	"github.com/MongooseMoo/barn/metrics"
 	"github.com/MongooseMoo/barn/server"
 )
 
@@ -34,14 +34,20 @@ func TestDebugLiveGaugesBelongToTheirServer(t *testing.T) {
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
-	newServer := func() *server.Server {
+	type instance struct {
+		*server.Server
+		scrape http.Handler
+	}
+	newServer := func() instance {
 		srv, err := server.NewServerWithOptions(path, []listener.Spec{{Port: 1}}, 0, config.DefaultOptions())
 		if err != nil {
 			t.Fatal(err)
 		}
-		return srv
+		recorder := metrics.NewOperator("test", "test", srv.TaskCounts, srv.ConnectionCounts)
+		srv.SetMetrics(recorder)
+		return instance{srv, operatorMux(newLifecycle(), recorder.Handler())}
 	}
-	load := func(srv *server.Server) func() {
+	load := func(srv instance) func() {
 		if err := srv.LoadDatabase(); err != nil {
 			t.Fatal(err)
 		}
@@ -51,14 +57,7 @@ func TestDebugLiveGaugesBelongToTheirServer(t *testing.T) {
 	}
 	first, second := newServer(), newServer()
 	stopFirst := load(first)
-	global := expvar.Get("barn.commit_retries")
-	if global == nil {
-		t.Fatal("existing process gauge is missing")
-	}
-	if _, err := strconv.ParseInt(global.String(), 10, 64); err != nil {
-		t.Fatalf("existing process gauge is not an integer: %v", err)
-	}
-	scrape := func(srv *server.Server, want any) {
+	scrape := func(srv instance, want any) {
 		recorder := httptest.NewRecorder()
 		debugMux(srv.Store, srv.DiagnosticGauges).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/debug/vars", nil))
 		var values map[string]any
@@ -81,4 +80,31 @@ func TestDebugLiveGaugesBelongToTheirServer(t *testing.T) {
 	stopFirst()
 	second.Store().NoteCommitRetry()
 	scrape(second, float64(2))
+	assertMetric := func(srv instance, sample string) {
+		t.Helper()
+		response := httptest.NewRecorder()
+		srv.scrape.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), sample+"\n") {
+			t.Fatalf("operator scrape status %d missing %q", response.Code, sample)
+		}
+	}
+	out := second.Runtime().Eval(0, []string{"return 11;"})
+	if out.Panic != nil || out.Result.Val.Int() != 11 {
+		t.Fatalf("eval outcome = %+v", out)
+	}
+	assertMetric(first, `barn_tasks_started_total{kind="system"} 0`)
+	assertMetric(second, `barn_tasks_started_total{kind="system"} 1`)
+	assertMetric(second, `barn_tasks_completed_total{kind="system",outcome="ok"} 1`)
+	for _, path := range []string{"/debug/vars", "/debug/pprof/", "/debug/loglevel"} {
+		response := httptest.NewRecorder()
+		second.scrape.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusNotFound {
+			t.Fatalf("operator served %s with %d", path, response.Code)
+		}
+	}
+	response := httptest.NewRecorder()
+	debugMux(second.Store, second.DiagnosticGauges).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("debug mux served /metrics with %d", response.Code)
+	}
 }

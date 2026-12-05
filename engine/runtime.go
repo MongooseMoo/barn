@@ -43,6 +43,8 @@ type Runtime struct {
 	gcParked                map[int64]*vm.VM // task id -> VM parked at its tick checkpoint; under mu
 	nextTaskID              int64
 	registry                *builtins.Registry
+	metrics                 Recorder
+	uncaughtExceptions      atomic.Int64
 	session                 *builtins.Session
 	store                   *dbstore.Store
 	pendingFinalizationSink func([]types.Value)
@@ -250,7 +252,6 @@ const maxTaskID = math.MaxInt32
 // the highest loaded id (task_load.go), wraps to 1 after maxTaskID, and skips
 // ids the catalog still holds, such as a loaded queued or suspended task.
 func (s *Runtime) newTaskID() int64 {
-	metrics.TasksStarted.Add(1)
 	for {
 		id := atomic.AddInt64(&s.nextTaskID, 1)
 		if id > maxTaskID {

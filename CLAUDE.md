@@ -324,10 +324,9 @@ it read has since been rewritten (count only, execution is unchanged), and
 `SavableTicks` sums the ticks from that detection to the loss (per key too). Tracking
 costs time and memory on every transaction, so it is off by default.
 
-Counters: `barn.tasks_started`, `barn.tasks_killed`, `barn.uncaught_exceptions`,
-`barn.panics_recovered` (nonzero = a Barn bug), `barn.checkpoints`,
-`barn.checkpoint_last_ms`, `barn.gc_sweeps`, `barn.gc_sweep_last_ms`,
-`barn.tasks_live`, `barn.connections_live`.
+The passive operator listener serves per-server task, connection, checkpoint,
+GC, and recovered-panic metrics. See [Operator and debug HTTP listeners](docs/operator-http.md)
+for the scrape contract.
 
 ### Rules when touching logging
 

@@ -3,8 +3,11 @@ package server
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +18,7 @@ import (
 	dbformat "github.com/MongooseMoo/barn/db/format"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/engine"
+	"github.com/MongooseMoo/barn/metrics"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 	"github.com/MongooseMoo/barn/vm"
@@ -329,6 +333,8 @@ func TestCheckpointPublicationFailureRunsFailureHookAfterResume(t *testing.T) {
 	rt := engine.NewRuntimeWithOptions(store, config.Options{AdmissionLimit: 1})
 	defer rt.Stop()
 	server := &Server{store: store, runtime: rt, connManager: NewConnectionManager(0), dbPath: filepath.Join(t.TempDir(), "failure.db")}
+	operator := metrics.NewOperator("test", "test", server.TaskCounts, server.ConnectionCounts)
+	server.SetMetrics(operator)
 	publishErr := errors.New("publication failed after admission resumed")
 	err := server.checkpointWith(checkpointProbeFactory(nil, nil, func() error {
 		finished := make(chan engine.EvalOutcome, 1)
@@ -349,6 +355,16 @@ func TestCheckpointPublicationFailureRunsFailureHookAfterResume(t *testing.T) {
 	value, code := store.DirectTxn().PropertyValue(0, "finished")
 	if code != types.E_NONE || value.Int() != 0 {
 		t.Fatalf("failure hook value=%v code=%v", value, code)
+	}
+	response := httptest.NewRecorder()
+	operator.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	for _, sample := range []string{
+		`barn_checkpoints_total{outcome="error"} 1`, `barn_checkpoints_total{outcome="ok"} 0`,
+		"barn_checkpoint_duration_seconds_count 1", "barn_checkpoint_last_success_timestamp_seconds 0",
+	} {
+		if !strings.Contains(response.Body.String(), sample+"\n") {
+			t.Errorf("checkpoint failure scrape is missing %q", sample)
+		}
 	}
 }
 

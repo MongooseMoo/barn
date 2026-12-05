@@ -26,6 +26,8 @@ type Task struct {
 	// (scheduler.go, pushWaitingLocked). It lets a scheduling scan pass over a
 	// task that is not due without taking the task's lock.
 	waiting atomic.Pointer[waitingMark]
+	// measurement carries the operator clocks under State.Mu.
+	measurement *taskMeasurement
 }
 
 func NewTask(id int64, owner types.ObjID, ticks int64, seconds float64) *Task {
@@ -70,9 +72,12 @@ func (t *Task) SetVM(machine *vm.VM) {
 
 // TaskSettled updates the existing unfinished index while State.Mu is held.
 // It must never acquire the catalog mutex or a runtime lock.
-func (t *Task) TaskSettled(settled bool) {
+func (t *Task) TaskSettled(settled, canceled bool) {
 	if t.catalog != nil {
 		t.catalog.noteFinished(t, settled)
+		if settled {
+			t.finishMeasuredTask(canceled)
+		}
 	}
 }
 

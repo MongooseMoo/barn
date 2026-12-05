@@ -149,7 +149,7 @@ func (s *Runtime) logCallVerbTraceback(objID types.ObjID, verbName string, resul
 	// Hook errors can carry caller input, including login payloads. Keep the
 	// native reason for the message without logging that exception value.
 	result.Val = types.None
-	metrics.UncaughtExceptions.Add(1)
+	s.uncaughtExceptions.Add(1)
 	attrs := append([]any{
 		slog.Int64("this", int64(objID)),
 		slog.String("verb", verbName),

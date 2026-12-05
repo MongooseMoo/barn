@@ -66,7 +66,7 @@ func TestRunListsProfilesToConfiguredOutput(t *testing.T) {
 
 func TestOperatorProbesFollowLifecycle(t *testing.T) {
 	state := newLifecycle()
-	mux := operatorMux(state)
+	mux := operatorMux(state, nil)
 
 	assertProbe := func(method, path string, want int) {
 		t.Helper()
@@ -96,7 +96,7 @@ func TestOperatorProbesFollowLifecycle(t *testing.T) {
 }
 
 func TestOperatorMuxDoesNotExposeDebugRoutes(t *testing.T) {
-	mux := operatorMux(newLifecycle())
+	mux := operatorMux(newLifecycle(), nil)
 	for _, path := range []string{"/debug/vars", "/debug/pprof/", "/debug/loglevel"} {
 		res := httptest.NewRecorder()
 		mux.ServeHTTP(res, httptest.NewRequest(http.MethodGet, path, nil))

@@ -809,7 +809,7 @@ func TestAcceptedConnectionIsPublishedWithListenerMetadata(t *testing.T) {
 	}
 
 	localAddr := &net.TCPAddr{IP: net.ParseIP("192.0.2.1"), Port: 43210}
-	conn := cm.newConnectionFromTransport(newRecordingTransport("accepted"), record, localAddr)
+	conn := cm.newConnectionFromTransport(newRecordingTransport("accepted"), record, localAddr, nil)
 	published := cm.GetConnection(types.ObjID(-conn.ID))
 	if published != conn {
 		t.Fatalf("published connection = %v, want %v", published, conn)
