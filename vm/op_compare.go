@@ -211,23 +211,36 @@ func (vm *VM) executeIn() error {
 		// → case-insensitive, hence .Equal here. Do NOT change this to search
 		// keys: conformance map.yaml is_member("FOO",["FOO"->"BAR"]) == 0 proves
 		// keys are not searched. (Review finding F27 mis-claimed key search.)
-		var position, found int64
-		collection.VisitMapPairs(func(_, value types.Value) bool {
-			position++
-			equal, handled := types.BoolIntEqual(element, value)
-			if !handled {
-				// PROMOTE_NUMBERS: mixed int/float values also match (see LIST case).
-				equal, handled = vm.promoteNumericEqual(element, value)
+		pairs := func(yield func(int, [2]types.Value) bool) {
+			i := 0
+			collection.VisitMapPairs(func(key, value types.Value) bool {
+				next := yield(i, [2]types.Value{key, value})
+				i++
+				return next
+			})
+		}
+		for i, pair := range pairs {
+			if eq, handled := types.BoolIntEqual(element, pair[1]); handled {
+				if eq {
+					vm.Push(types.NewInt(int64(i + 1)))
+					return nil
+				}
+				continue
 			}
-			if !handled {
-				equal = value.Equal(element)
+			// PROMOTE_NUMBERS: mixed int/float values also match (see LIST case).
+			if eq, handled := vm.promoteNumericEqual(element, pair[1]); handled {
+				if eq {
+					vm.Push(types.NewInt(int64(i + 1)))
+					return nil
+				}
+				continue
 			}
-			if equal {
-				found = position
+			if pair[1].Equal(element) {
+				vm.Push(types.NewInt(int64(i + 1)))
+				return nil
 			}
-			return !equal
-		})
-		vm.Push(types.NewInt(found))
+		}
+		vm.Push(types.NewInt(0))
 		return nil
 
 	default:
