@@ -1,0 +1,94 @@
+package store
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/MongooseMoo/barn/types"
+)
+
+func TestChangeParentsRetainsOnlyPreOperationImage(t *testing.T) {
+	s, ids := immutFixture(t, 4)
+	child, shared, oldParent, newParent := ids[0], ids[1], ids[2], ids[3]
+	mustOK(t, s.ChangeParents(child, []types.ObjID{shared, oldParent}))
+	before := s.BeginSnapshot(0)
+	defer before.Release()
+	prior := s.load(shared)
+
+	mustOK(t, s.ChangeParents(child, []types.ObjID{newParent, shared}))
+	assertRelationshipHistory(t, s, shared, prior)
+	after := s.BeginSnapshot(0)
+	defer after.Release()
+	mustOK(t, s.DirectTxn().SetObjectName(shared, "after reparent"))
+	for _, sample := range []struct {
+		tx      *StoreTxn
+		parents []types.ObjID
+	}{{before, []types.ObjID{shared, oldParent}}, {after, []types.ObjID{newParent, shared}}} {
+		children, code := sample.tx.Children(shared)
+		if code != types.E_NONE || !slices.Equal(children, []types.ObjID{child}) {
+			t.Errorf("shared parent children = %v (%v), want [%v]", children, code, child)
+		}
+		parents, code := sample.tx.Parents(child)
+		if code != types.E_NONE || !slices.Equal(parents, sample.parents) {
+			t.Errorf("child parents = %v (%v), want %v", parents, code, sample.parents)
+		}
+	}
+}
+
+func TestRecycleRetainsOnlyPreOperationImages(t *testing.T) {
+	s, ids := immutFixture(t, 4)
+	target, parent, branch, leaf := ids[0], ids[1], ids[2], ids[3]
+	mustOK(t, s.ChangeParents(target, []types.ObjID{parent}))
+	mustOK(t, s.ChangeParents(branch, []types.ObjID{target}))
+	mustOK(t, s.ChangeParents(leaf, []types.ObjID{target, branch}))
+	// Reattach branch last so recycle reaches leaf directly, then reaches it
+	// again when removing target's inherited slot through branch.
+	mustOK(t, s.ChangeParents(branch, []types.ObjID{target}))
+	tx := s.DirectTxn()
+	mustOK(t, tx.MoveObject(target, parent, 0))
+	mustOK(t, tx.MoveObject(leaf, target, 0))
+	mustOK(t, tx.DefineProperty(target, "discarded", NewProperty(types.NewInt(13), 0, PropRead, false, true)))
+	before := s.BeginSnapshot(0)
+	defer before.Release()
+	priorParent, priorLeaf := s.load(parent), s.load(leaf)
+
+	if err := tx.RecycleLiveObject(target); err != nil {
+		t.Fatal(err)
+	}
+	assertRelationshipHistory(t, s, parent, priorParent)
+	assertRelationshipHistory(t, s, leaf, priorLeaf)
+	after := s.BeginSnapshot(0)
+	defer after.Release()
+	mustOK(t, tx.SetObjectName(parent, "after recycle"))
+	mustOK(t, tx.SetObjectName(leaf, "after recycle"))
+	if children, code := before.Children(parent); code != types.E_NONE || !slices.Equal(children, []types.ObjID{target}) {
+		t.Errorf("old parent children = %v (%v), want [%v]", children, code, target)
+	}
+	if children, code := after.Children(parent); code != types.E_NONE || !slices.Equal(children, []types.ObjID{leaf, branch}) {
+		t.Errorf("new parent children = %v (%v), want [%v %v]", children, code, leaf, branch)
+	}
+	if at, code := before.Location(leaf); code != types.E_NONE || at != target {
+		t.Errorf("old leaf location = %v (%v), want %v", at, code, target)
+	}
+	if at, code := after.Location(leaf); code != types.E_NONE || at != types.ObjNothing {
+		t.Errorf("new leaf location = %v (%v), want nothing", at, code)
+	}
+	if _, code := before.FindProperty(leaf, "discarded"); code != types.E_NONE {
+		t.Errorf("old inherited slot: %v", code)
+	}
+	if _, code := after.FindProperty(leaf, "discarded"); code != types.E_PROPNF {
+		t.Errorf("new inherited slot: %v, want E_PROPNF", code)
+	}
+}
+
+func assertRelationshipHistory(t *testing.T, s *Store, id types.ObjID, before *Object) {
+	t.Helper()
+	entries := s.history.byID[id]
+	if len(entries) != 1 {
+		t.Errorf("object #%d retained %d images, want one pre-operation image", id, len(entries))
+		return
+	}
+	if entries[0].obj != before || entries[0].ts != objectVersion(before) {
+		t.Errorf("object #%d did not retain the original image at version %d", id, objectVersion(before))
+	}
+}

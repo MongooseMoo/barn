@@ -102,8 +102,9 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 	// simply raises E_PROPNF). The anon is only invalidated when recycled itself.
 
 	outOfBand := s.anonObjects[id] == obj
-	obj = s.republishForMutation(obj)
 	ts := s.bumpClockLocked()
+	writable := s.relationshipWritableImages()
+	obj = writable(obj)
 	s.noteWaifRootsChanged()
 	s.noteResolutionShapeChanged()
 	objParents := append([]types.ObjID(nil), obj.parents...)
@@ -130,21 +131,21 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 				newChildParents = append(newChildParents, pid)
 			}
 		}
-		child = s.republishForMutation(child)
+		child = writable(child)
 		oldChildParents := child.parents
 		child.parents = newChildParents
 		// Toast reparents each child through db_change_parents (bf_recycle,
 		// objects.cc), so the child and its descendants lose the slots of the
 		// properties the recycled object defined. Reseed while obj is still
 		// live so its defined names count as lost ancestry.
-		s.reseedInheritedPropertiesLocked(child, oldChildParents, ts)
+		s.reseedInheritedPropertiesLocked(child, oldChildParents, ts, writable)
 		stampObjectRelationship(child, ts)
 		stampObjectProperties(child, ts)
 
 		for _, newParentID := range objParents {
 			newParent := s.load(newParentID)
 			if validLiveObject(newParent) && !slices.Contains(newParent.children, childID) {
-				newParent = s.republishForMutation(newParent)
+				newParent = writable(newParent)
 				newParent.children = append(newParent.children, childID)
 				stampObjectRelationship(newParent, ts)
 			}
@@ -154,7 +155,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 	for _, contentID := range obj.contents {
 		content := s.load(contentID)
 		if validLiveObject(content) {
-			content = s.republishForMutation(content)
+			content = writable(content)
 			content.location = types.ObjNothing
 			stampObjectRelationship(content, ts)
 		}
@@ -164,7 +165,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 	if obj.location != types.ObjNothing {
 		oldLoc := s.load(obj.location)
 		if validLiveObject(oldLoc) {
-			oldLoc = s.republishForMutation(oldLoc)
+			oldLoc = writable(oldLoc)
 			oldLoc.contents = removeObjID(oldLoc.contents, id)
 			stampObjectRelationship(oldLoc, ts)
 		}
@@ -176,7 +177,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 	for _, parentID := range obj.parents {
 		parent := s.load(parentID)
 		if validLiveObject(parent) {
-			parent = s.republishForMutation(parent)
+			parent = writable(parent)
 			if obj.anonymous {
 				parent.anonymousChildren = removeObjID(parent.anonymousChildren, id)
 			}
