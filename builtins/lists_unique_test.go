@@ -14,7 +14,7 @@ func TestBuiltinUniquePreservesValueEquality(t *testing.T) {
 	otherWaif := types.NewWaif(1, 2)
 	nan := types.NewFloat(math.NaN())
 	values := []types.Value{
-		types.NewInt(1), types.NewInt(1),
+		types.NewInt(1), types.NewInt(1), types.NewBool(true),
 		types.NewFloat(0), types.NewFloat(math.Copysign(0, -1)),
 		types.NewStr("hello"), types.NewStr("HELLO"),
 		types.NewList([]types.Value{types.NewInt(2)}), types.NewList([]types.Value{types.NewInt(2)}),
@@ -31,6 +31,9 @@ func TestBuiltinUniquePreservesValueEquality(t *testing.T) {
 	got := result.Val
 	if got.Len() != 9 {
 		t.Fatalf("unique() returned %d values, want 9", got.Len())
+	}
+	if !got.Get(1).Identical(types.NewInt(1)) {
+		t.Error("unique() did not keep the first occurrence of equivalent integer and Boolean values")
 	}
 	if got.Get(3).Str() != "hello" {
 		t.Errorf("unique() kept %q for the string bucket, want the first occurrence %q", got.Get(3).Str(), "hello")
