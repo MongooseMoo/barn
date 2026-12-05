@@ -318,6 +318,7 @@ jobs:
             --candidate-root="${{ github.workspace }}" \
             --moo-suite-root="${{ github.workspace }}/tests/mongoose-conformance" \
             --moo-suite-path=builtins/move_accept_containment.yaml \
+            --moo-suite-path=language/map_in_string_order.yaml \
             --moo-suite-path=builtins/chr_simplex.yaml \
             --moo-suite-path=builtins/move_false_accept_owner.yaml \
             --moo-suite-path=builtins/pcre_optional_captures.yaml \

@@ -211,29 +211,23 @@ func (vm *VM) executeIn() error {
 		// → case-insensitive, hence .Equal here. Do NOT change this to search
 		// keys: conformance map.yaml is_member("FOO",["FOO"->"BAR"]) == 0 proves
 		// keys are not searched. (Review finding F27 mis-claimed key search.)
-		pairs := collection.Pairs()
-		for i, pair := range pairs {
-			if eq, handled := types.BoolIntEqual(element, pair[1]); handled {
-				if eq {
-					vm.Push(types.NewInt(int64(i + 1)))
-					return nil
-				}
-				continue
+		var position, found int64
+		collection.VisitMapPairs(func(_, value types.Value) bool {
+			position++
+			equal, handled := types.BoolIntEqual(element, value)
+			if !handled {
+				// PROMOTE_NUMBERS: mixed int/float values also match (see LIST case).
+				equal, handled = vm.promoteNumericEqual(element, value)
 			}
-			// PROMOTE_NUMBERS: mixed int/float values also match (see LIST case).
-			if eq, handled := vm.promoteNumericEqual(element, pair[1]); handled {
-				if eq {
-					vm.Push(types.NewInt(int64(i + 1)))
-					return nil
-				}
-				continue
+			if !handled {
+				equal = value.Equal(element)
 			}
-			if pair[1].Equal(element) {
-				vm.Push(types.NewInt(int64(i + 1)))
-				return nil
+			if equal {
+				found = position
 			}
-		}
-		vm.Push(types.NewInt(0))
+			return !equal
+		})
+		vm.Push(types.NewInt(found))
 		return nil
 
 	default:
@@ -311,19 +305,7 @@ func compareValues(a, b types.Value, promote bool) (int, error) {
 	bIsStr := b.Type() == types.TYPE_STR
 
 	if aIsStr && bIsStr {
-		// MOO's relational operators (<, <=, >, >=) compare strings
-		// case-INSENSITIVELY (case folded before ordering), matching ToastStunt's
-		// mystrcasecmp. Strings that differ only in case compare as equal here.
-		// (== / != have their own case-insensitive path; equal()/strcmp() stay
-		// case-sensitive.)
-		al := strings.ToLower(a.Str())
-		bl := strings.ToLower(b.Str())
-		if al < bl {
-			return -1, nil
-		} else if al > bl {
-			return 1, nil
-		}
-		return 0, nil
+		return compareStringOrder(a.Str(), b.Str()), nil
 	}
 
 	// Object comparison (by ID)
@@ -371,4 +353,39 @@ func compareValues(a, b types.Value, promote bool) (int, error) {
 	}
 
 	return 0, newMooErrorf(types.E_TYPE, "cannot compare %s and %s", a.Type().String(), b.Type().String())
+}
+
+// compareStringOrder compares the lowercased spellings. A difference in the
+// ASCII prefix determines the result without copying either operand.
+func compareStringOrder(a, b string) int {
+	n := min(len(a), len(b))
+	for i := range n {
+		left, right := a[i], b[i]
+		if left|right >= 0x80 {
+			// Retain Unicode lowercasing and its treatment of invalid UTF-8.
+			return strings.Compare(strings.ToLower(a[i:]), strings.ToLower(b[i:]))
+		}
+		if left == right {
+			continue
+		}
+		if left >= 'A' && left <= 'Z' {
+			left += 'a' - 'A'
+		}
+		if right >= 'A' && right <= 'Z' {
+			right += 'a' - 'A'
+		}
+		if left < right {
+			return -1
+		}
+		if left > right {
+			return 1
+		}
+	}
+	if len(a) < len(b) {
+		return -1
+	}
+	if len(a) > len(b) {
+		return 1
+	}
+	return 0
 }
