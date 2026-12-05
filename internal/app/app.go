@@ -22,6 +22,7 @@ import (
 	"github.com/MongooseMoo/barn/db/format"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/internal/dbtool"
+	"github.com/MongooseMoo/barn/internal/flightrecorder"
 	"github.com/MongooseMoo/barn/internal/listener"
 	"github.com/MongooseMoo/barn/logging"
 	"github.com/MongooseMoo/barn/profile"
@@ -97,6 +98,7 @@ func debugMux(store func() *dbstore.Store, gauges func() (map[string]int64, bool
 	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
 	mux.HandleFunc("/debug/pprof/moo", mooProfileHandler)
 	mux.HandleFunc("/debug/conflict-census", conflictCensusHandler(store))
+	mux.HandleFunc("GET /debug/flightrecorder", flightrecorder.ServeHTTP)
 
 	return mux
 }
@@ -204,6 +206,8 @@ type Config struct {
 	ListProfiles                                                               bool
 	LogLevel, LogDir, DebugAddr, OperatorAddr                                  string
 	ReopenLog                                                                  func() error
+	FlightRecorderEnabled                                                      bool
+	FlightRecorder                                                             flightrecorder.Config
 	TraceEnabled                                                               bool
 	TraceFilter                                                                string
 	VerbCode, ListVerbs, ObjectInfo, Eval, DumpObjectRaw, VerbLookup, Ancestry string
@@ -222,7 +226,7 @@ type Config struct {
 }
 
 func DefaultConfig() Config {
-	return Config{DatabasePath: "Test.db", Port: 7777, ProfileRegistry: "profiles/barn/profiles.json", LogLevel: "info", LogDir: "logs", DebugAddr: "127.0.0.1:0", OperatorAddr: "127.0.0.1:0", CheckpointInterval: 3600}
+	return Config{DatabasePath: "Test.db", Port: 7777, ProfileRegistry: "profiles/barn/profiles.json", LogLevel: "info", LogDir: "logs", DebugAddr: "127.0.0.1:0", OperatorAddr: "127.0.0.1:0", CheckpointInterval: 3600, FlightRecorder: flightrecorder.DefaultConfig()}
 }
 
 // Run executes a configured Barn invocation. It never terminates the process;
@@ -233,6 +237,14 @@ func Run(ctx context.Context, cfg Config, out, errOut io.Writer) error {
 	}
 	if errOut == nil {
 		errOut = io.Discard
+	}
+	if cfg.FlightRecorderEnabled {
+		cfg.FlightRecorder.Directory = cfg.LogDir
+		recorder, err := flightrecorder.Start(cfg.FlightRecorder)
+		if err != nil {
+			return err
+		}
+		defer recorder.Stop()
 	}
 	if cfg.ListProfiles {
 		registry, err := profile.LoadRegistry(cfg.ProfileRegistry)

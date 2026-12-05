@@ -150,6 +150,19 @@ Go CPU flat/cumulative reports and labels, and MOO ticks/wall profiles and label
 It defaults to `-Profile Both`; choose `Go` or `MOO` for a single collector. Go
 and MOO are captured sequentially, so the two profiles cover different windows.
 
+Enable `barn serve --flight-recorder` to retain a rolling Go execution trace.
+On the debug listener, `GET /debug/flightrecorder` downloads the retained
+window as a trace file. The route returns 404 when the recorder is off, which
+is the default. Inspect a downloaded file with `go tool trace flight.trace`.
+
+The defaults are `--flight-recorder-min-age=5s`,
+`--flight-recorder-max-bytes=33554432`, and
+`--flight-recorder-checkpoint-threshold=1s`. Go treats the byte flag as a
+window size hint. A slow checkpoint or recovered Go task panic queues a
+snapshot in `--log-dir`, with a shared 30-second cooldown. Barn keeps the
+newest five automatic snapshots. An empty log directory disables automatic
+files while keeping the debug download available.
+
 ```powershell
 ./scripts/capture-mongoose-debug.ps1 -RunDir <run> -DebugUrl http://127.0.0.1:<port> -Seconds 10
 go run ./cmd/barn_logs -dir <log-directory> -level warn
