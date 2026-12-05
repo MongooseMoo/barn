@@ -1,0 +1,32 @@
+name: queued_fork_id
+description: Extended queued tasks report the child task ID in the fork variable.
+requires:
+  builtins: [queued_tasks, kill_task, maphaskey]
+tests:
+  - name: queued_fork_id_overwrites_bound_and_unbound_variables
+    permission: wizard
+    statement: |
+      bound = 999;
+      fork bound (60)
+        return bound;
+      endfork
+      fork unbound (60)
+        return unbound;
+      endfork
+      try
+        bound_matches = 0;
+        unbound_matches = 0;
+        for q in (queued_tasks(1))
+          if (q[1] == bound)
+            bound_matches = maphaskey(q[11], "bound") && q[11]["bound"] == bound;
+          elseif (q[1] == unbound)
+            unbound_matches = maphaskey(q[11], "unbound") && q[11]["unbound"] == unbound;
+          endif
+        endfor
+        return {bound_matches, unbound_matches};
+      finally
+        kill_task(bound);
+        kill_task(unbound);
+      endtry
+    expect:
+      value: [1, 1]
