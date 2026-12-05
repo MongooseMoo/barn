@@ -21,6 +21,21 @@ func (tx *StoreTxn) ObjectExists(objID types.ObjID) types.ErrorCode {
 	return ec
 }
 
+// readableObject uses one image for existence, ownership, flags and enumeration.
+func (tx *StoreTxn) readableObject(objID, programmer types.ObjID, wizard bool) (*Object, types.ErrorCode) {
+	obj, ec := tx.existingObject(objID)
+	if ec != types.E_NONE {
+		return nil, types.E_INVARG
+	}
+	if !wizard {
+		tx.markObjectScalarRead(objID, obj)
+	}
+	if !ObjectAllows(obj.owner, obj.flags, programmer, wizard, FlagRead) {
+		return nil, types.E_PERM
+	}
+	return obj, types.E_NONE
+}
+
 // existingObject is ObjectExists returning the transaction's view of objID
 // when it exists, so a caller that goes on to read the object need not fetch
 // it again.
