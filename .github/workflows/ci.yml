@@ -323,6 +323,7 @@ jobs:
             --moo-suite-path=builtins/clear_property_metadata.yaml \
             --moo-suite-path=builtins/substitute_trailing_percent.yaml \
             --moo-suite-path=builtins/recycle_unrelated_tasks.yaml \
+            --moo-suite-path=builtins/queued_fork_id.yaml \
             --moo-suite-path=builtins/file_writelines.yaml \
             --moo-suite-path=language/pass_activation.yaml \
             --moo-suite-path=server/resume_error_traceback.yaml \
