@@ -1,6 +1,7 @@
 package builtins
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/MongooseMoo/barn/types"
@@ -124,15 +125,19 @@ func TestStrsubCaseInsensitivePaths(t *testing.T) {
 }
 
 func TestReverseStringCharacterBoundaries(t *testing.T) {
+	ctx := newTestExecution()
 	for _, tc := range []struct{ input, want string }{
 		{"", ""},
+		{"\xff", "\xff"},
 		{"report", "troper"},
 		{"é界🙂", "🙂界é"},
 		{"aé\xff\xc3z", "z\xc3\xfféa"},
 		{"\x80\xc2", "\xc2\x80"},
+		{strings.Repeat("a", 126) + "é", "é" + strings.Repeat("a", 126)},
+		{strings.Repeat("a", 126) + "é\xff", "\xffé" + strings.Repeat("a", 126)},
 	} {
-		got := builtinReverse(newTestExecution(), strArgs(tc.input))
-		if got.IsError() || got.Val.Str() != tc.want {
+		got, found := ctx.Session.CallByNameWithExecution("reverse", ctx, strArgs(tc.input))
+		if !found || got.IsError() || got.Val.Str() != tc.want {
 			t.Fatalf("reverse(%q) = %q (error %s), want %q", tc.input, got.Val.Str(), got.Error, tc.want)
 		}
 	}
