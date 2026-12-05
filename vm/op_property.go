@@ -3,6 +3,7 @@ package vm
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
 	"github.com/MongooseMoo/barn/builtins"
@@ -264,14 +265,24 @@ func (vm *VM) executeGetPropAccess(propName string, builtin bool, access propAcc
 // propertyNotFound is E_PROPNF for a property an object lacks, raised as Toast
 // PUSH_X_NOT_FOUND does: the message names the object and the property, and
 // the value is {object, name}.
+// The message is built from the value only when something reads it: a handler
+// such as `x.(name) ! E_PROPNF => 0' never does.
 func propertyNotFound(objVal types.Value, propName string) MooError {
+	return MooError{
+		Code:            types.E_PROPNF,
+		detailFromValue: propertyNotFoundDetail,
+		publicDetail:    true,
+		value:           types.NewList([]types.Value{objVal, types.NewStr(propName)}),
+	}
+}
+
+func propertyNotFoundDetail(value types.Value) string {
+	objVal, propName := value.Get(1), value.Get(2)
 	object := "*anonymous*"
 	if objVal.Type() == types.TYPE_OBJ {
-		object = fmt.Sprintf("#%d", objVal.ID())
+		object = "#" + strconv.FormatInt(int64(objVal.ID()), 10)
 	}
-	return newMooErrorf(types.E_PROPNF, "Property not found: %s.%s", object, propName).
-		withMessage().
-		withValue(types.NewList([]types.Value{objVal, types.NewStr(propName)}))
+	return "Property not found: " + object + "." + propName.Str()
 }
 
 // getWaifProp handles property read on a waif value.

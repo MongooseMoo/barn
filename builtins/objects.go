@@ -335,11 +335,11 @@ func builtinRecycle(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_ARGS)
 	}
 
-	if !isObjectRef(args[0]) {
+	objID, ok := objectArg(args[0])
+	if !ok {
 		return types.Err(types.E_TYPE)
 	}
 
-	objID := args[0].ID()
 	if !validForRead(ctx, objID) {
 		// Object doesn't exist or was already recycled - both are E_INVARG.
 		return types.Err(types.E_INVARG)

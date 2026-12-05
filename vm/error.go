@@ -19,7 +19,9 @@ type MooError struct {
 
 	detailFormat string
 	detailArgs   []any
-	publicDetail bool
+	// detailFromValue, when set, derives the detail from value on demand.
+	detailFromValue func(types.Value) string
+	publicDetail    bool
 	// value is the caught error list's third element; the zero Value is the
 	// integer 0 every error without one carries.
 	value types.Value
@@ -39,6 +41,9 @@ func (e annotatedError) Unwrap() error {
 }
 
 func (e MooError) detail() string {
+	if e.detailFromValue != nil {
+		return e.detailFromValue(e.value)
+	}
 	if e.detailFormat != "" {
 		return fmt.Sprintf(e.detailFormat, e.detailArgs...)
 	}

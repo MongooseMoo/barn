@@ -139,13 +139,12 @@ func builtinNewWaif(ctx *Execution, args []types.Value) types.Result {
 // Requires wizard permissions
 func builtinObjectBytes(ctx *Execution, args []types.Value) types.Result {
 	// Check argument type
-	objVal := args[0]
-	if !isObjectRef(objVal) {
+	objID, ok := objectArg(args[0])
+	if !ok {
 		return types.Err(types.E_TYPE)
 	}
 
 	// Check if object is valid (not recycled)
-	objID := objVal.ID()
 	if objID == types.ObjNothing {
 		return types.Err(types.E_INVIND)
 	}

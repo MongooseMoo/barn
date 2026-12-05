@@ -563,7 +563,7 @@ func builtinYin(ctx *Execution, args []types.Value) types.Result {
 		return types.Ok(types.NewInt(0))
 	}
 
-	if ctx.TicksRemaining >= minTicks && int64(t.SecondsLeft()) >= minSeconds {
+	if ctx.TicksRemaining >= minTicks && t.SecondsLeftAtLeast(minSeconds) {
 		// A yield is always Toast-legal here, so a root-VM task that has run
 		// yinCommitTicks in this slice yields for 0 seconds and commits: a long
 		// command becomes short transactions that rarely lose. The root VM's

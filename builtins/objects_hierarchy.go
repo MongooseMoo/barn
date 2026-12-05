@@ -128,7 +128,9 @@ func builtinChparent(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	objVal := args[0]
-	if !isObjectRef(objVal) {
+	if objVal.Type() == types.TYPE_WAIF {
+		objVal = types.NewObj(waifObjectArg)
+	} else if !isObjectRef(objVal) {
 		return types.Err(types.E_TYPE)
 	}
 
@@ -363,8 +365,8 @@ func builtinChparents(ctx *Execution, args []types.Value) types.Result {
 // builtinAncestors implements ancestors(object [, include_self])
 // Returns list of all ancestors in inheritance order
 func builtinAncestors(ctx *Execution, args []types.Value) types.Result {
-	objVal := args[0]
-	if !isObjectRef(objVal) {
+	objID, ok := objectArg(args[0])
+	if !ok {
 		return types.Err(types.E_TYPE)
 	}
 
@@ -373,7 +375,7 @@ func builtinAncestors(ctx *Execution, args []types.Value) types.Result {
 		includeSelf = args[1].Truthy()
 	}
 
-	ancestorIDs, errCode := readTxn(ctx).Ancestors(objVal.ID(), includeSelf)
+	ancestorIDs, errCode := readTxn(ctx).Ancestors(objID, includeSelf)
 	if errCode != types.E_NONE {
 		return types.Err(types.E_INVARG)
 	}
@@ -384,8 +386,8 @@ func builtinAncestors(ctx *Execution, args []types.Value) types.Result {
 // builtinDescendants implements descendants(object [, include_self])
 // Returns list of all descendants in inheritance order
 func builtinDescendants(ctx *Execution, args []types.Value) types.Result {
-	objVal := args[0]
-	if !isObjectRef(objVal) {
+	objID, ok := objectArg(args[0])
+	if !ok {
 		return types.Err(types.E_TYPE)
 	}
 
@@ -394,7 +396,7 @@ func builtinDescendants(ctx *Execution, args []types.Value) types.Result {
 		includeSelf = args[1].Truthy()
 	}
 
-	descendantIDs, errCode := readTxn(ctx).Descendants(objVal.ID(), includeSelf)
+	descendantIDs, errCode := readTxn(ctx).Descendants(objID, includeSelf)
 	if errCode != types.E_NONE {
 		return types.Err(types.E_INVARG)
 	}
@@ -407,7 +409,10 @@ func builtinDescendants(ctx *Execution, args []types.Value) types.Result {
 // when return_object is truthy.
 func builtinIsa(ctx *Execution, args []types.Value) types.Result {
 	objVal := args[0]
-	if !isObjectRef(objVal) {
+	if objVal.Type() == types.TYPE_WAIF {
+		// Toast bf_isa (objects.cc) tests a waif by its class.
+		objVal = types.NewObj(objVal.Class())
+	} else if !isObjectRef(objVal) {
 		return types.Err(types.E_TYPE)
 	}
 

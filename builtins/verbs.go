@@ -70,8 +70,8 @@ func unparsePrepSpec(prepStr string) string {
 // builtinRespondTo: respond_to(object, verb_name) → INT
 // Returns 1 if the object has the verb (directly or via inheritance), 0 otherwise
 func builtinRespondTo(ctx *Execution, args []types.Value) types.Result {
-	objVal := args[0]
-	if !isObjectRef(objVal) {
+	objID, ok := objectArg(args[0])
+	if !ok {
 		return types.Err(types.E_TYPE)
 	}
 
@@ -80,7 +80,6 @@ func builtinRespondTo(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 
-	objID := objVal.ID()
 	if errCode := objectExistsForRead(ctx, objID); errCode != types.E_NONE {
 		return types.Err(types.E_INVARG)
 	}
@@ -116,12 +115,11 @@ func builtinRespondTo(ctx *Execution, args []types.Value) types.Result {
 // builtinVerbs: verbs(object) → LIST
 // Returns list of verb names defined on object
 func builtinVerbs(ctx *Execution, args []types.Value) types.Result {
-	objVal := args[0]
-	if !isObjectRef(objVal) {
+	objID, ok := objectArg(args[0])
+	if !ok {
 		return types.Err(types.E_TYPE)
 	}
 
-	objID := objVal.ID()
 	if errCode := objectExistsForRead(ctx, objID); errCode != types.E_NONE {
 		return types.Err(types.E_INVARG)
 	}
@@ -150,12 +148,11 @@ func builtinVerbs(ctx *Execution, args []types.Value) types.Result {
 // Returns {owner, perms, names}
 // name-or-index can be a string (verb name) or integer (1-based index)
 func builtinVerbInfo(ctx *Execution, args []types.Value) types.Result {
-	objVal := args[0]
-	if !isObjectRef(objVal) {
+	objID, ok := objectArg(args[0])
+	if !ok {
 		return types.Err(types.E_TYPE)
 	}
 
-	objID := objVal.ID()
 	if errCode := verbDescriptorAndObjectError(ctx, objID, args[1]); errCode != types.E_NONE {
 		return types.Err(errCode)
 	}
@@ -219,11 +216,11 @@ func builtinVerbArgs(ctx *Execution, args []types.Value) types.Result {
 // verb_code() and verb_ast(): E_TYPE unless an object, then the descriptor and
 // object checks, then E_VERBNF, then E_PERM unless the caller may read it.
 func readableDescribedVerb(ctx *Execution, objVal, desc types.Value) (dbstore.VerbView, types.ErrorCode) {
-	if !isObjectRef(objVal) {
+	objID, ok := objectArg(objVal)
+	if !ok {
 		return dbstore.VerbView{}, types.E_TYPE
 	}
 
-	objID := objVal.ID()
 	if errCode := verbDescriptorAndObjectError(ctx, objID, desc); errCode != types.E_NONE {
 		return dbstore.VerbView{}, errCode
 	}
@@ -815,12 +812,11 @@ func findDescribedVerbForRead(ctx *Execution, objID types.ObjID, desc types.Valu
 // builtinDisassemble: disassemble(object, name) → LIST
 // Returns bytecode disassembly (wizard only)
 func builtinDisassemble(ctx *Execution, args []types.Value) types.Result {
-	objVal := args[0]
-	if !isObjectRef(objVal) {
+	objID, ok := objectArg(args[0])
+	if !ok {
 		return types.Err(types.E_TYPE)
 	}
 
-	objID := objVal.ID()
 	if errCode := verbDescriptorAndObjectError(ctx, objID, args[1]); errCode != types.E_NONE {
 		return types.Err(errCode)
 	}
