@@ -246,7 +246,11 @@ func (s *sliceList) equal(other *sliceList) bool {
 		return false
 	}
 	for i := range s.elements {
-		if !s.elements[i].Equal(other.elements[i]) {
+		a, b := s.elements[i], other.elements[i]
+		if TypeCode(a.tag) == TYPE_INT && TypeCode(b.tag) == TYPE_INT && a.n == b.n {
+			continue
+		}
+		if !a.Equal(b) {
 			return false
 		}
 	}
@@ -317,6 +321,38 @@ func NewEmptyList() Value {
 }
 
 // ---- Value-level list API (list-typed methods keep their natural names) --
+
+// ListIndexOfScalar finds the first equal scalar in a list. The second result
+// reports whether the needle was handled. Numeric promotion and mixed
+// Boolean/integer equality stay with the caller for needles they can affect.
+func (v Value) ListIndexOfScalar(needle Value, promote bool) (int, bool) {
+	switch TypeCode(needle.tag) {
+	case TYPE_INT:
+		if promote || needle.n <= 1 {
+			return 0, false
+		}
+	case TYPE_FLOAT:
+		if promote {
+			return 0, false
+		}
+		f := needle.Float()
+		for i, item := range v.Elements() {
+			if TypeCode(item.tag) == TYPE_FLOAT && item.Float() == f {
+				return i + 1, true
+			}
+		}
+		return 0, true
+	case TYPE_OBJ, TYPE_ERR, TYPE_ANON:
+	default:
+		return 0, false
+	}
+	for i, item := range v.Elements() {
+		if item.tag == needle.tag && item.n == needle.n {
+			return i + 1, true
+		}
+	}
+	return 0, true
+}
 
 // Get returns the 1-based list element, or None if out of bounds.
 func (v Value) Get(index int) Value { return v.sliceList().get(index) }
