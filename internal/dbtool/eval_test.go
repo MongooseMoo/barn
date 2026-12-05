@@ -199,6 +199,28 @@ func TestEvalFileNestedVerbSeesEvalCallers(t *testing.T) {
 	}
 }
 
+// A database that already marks a builtin protected and defines its #0:bf_<name>
+// wrapper redirects the very first call of a new eval session, before any MOO
+// code runs load_server_options(): Toast loads the protect flags at startup
+// (functions.cc load_server_options -> load_server_protect_function_flags), in
+// emergency mode too. Barn's eval session used to load only the limits, so the
+// first add_property of scripts/fuzz_differential.py's walk preamble skipped
+// Mongoose's #0:bf_add_property on Barn and ran it on Toast.
+func TestEvalSessionLoadsProtectedBuiltinsAtStart(t *testing.T) {
+	store := evalStore(t)
+	setup := `add_property($server_options, "protect_valid", 1, {player, "r"}); add_verb(#0, {player, "rxd", "bf_valid"}, {"this", "none", "this"}); set_verb_code(#0, "bf_valid", {"return valid(args[1]) + 10;"}); return 1;`
+	if out, errOut, err := runEval(t, store, setup); err != nil || out != "=> 1\n" {
+		t.Fatalf("setup: %q %q %v", out, errOut, err)
+	}
+	out, errOut, err := runEval(t, store, `valid(#0)`)
+	if err != nil {
+		t.Fatalf("eval: %v\nstderr: %s", err, errOut)
+	}
+	if out != "=> 11\n" {
+		t.Fatalf("first call of a new session: got %q, want the #0:bf_valid result \"=> 11\\n\"", out)
+	}
+}
+
 // A protected builtin called from a frame whose `this` is not #0 is redirected
 // to #0:bf_<name>, and load_server_options() on an earlier line governs later
 // lines of the same file.
