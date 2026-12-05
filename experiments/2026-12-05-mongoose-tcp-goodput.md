@@ -54,3 +54,19 @@ The Barn 16-player server log shows at least six measured input tasks with uncau
 | 05:57:28.780 | 2119892538 | `#71` | `home` | `E_NACC` |
 
 The Barn log also records `E_FLOAT` in `#16077:tissue_n2` background tasks and in foreground `home` tasks near cohort boundaries. The acknowledged terminal metrics above include native input failures. Measuring committed goodput requires a common command-outcome signal on both engines and remains open in #265.
+
+### Probe check on both engines
+
+The same executable hashes were also run against disposable copies of `engine/testdata/toast-command-environment.db`. The TCP client sent one ordinary input at a time using the benchmark's actual completion probe. Test verbs separately logged their task IDs and the temporary exception and timeout callbacks logged `task_id()`, `queue_info(player)["last_input_task_id"]`, and the reason. Both engines returned an acknowledgement with an empty command body in all seven scenarios.
+
+| Scenario | Independent observation |
+| --- | --- |
+| Normal return | The foreground command ran, and neither error callback ran. |
+| Error caught inside the command | The `except (E_NACC)` path returned, and neither error callback ran. |
+| Uncaught error handled by the world | `handle_uncaught_error` logged `E_NACC` and returned `1`, suppressing client output. |
+| Foreground yields while a fork returns | The child logged a distinct task ID before the foreground acknowledgement. |
+| Foreground yields while a fork raises | The callback logged `E_NACC` while `last_input_task_id` pointed at the foreground task. |
+| Foreground and fork exhaust ticks | Both invocations of `handle_task_timeout` logged `"ticks"` while `last_input_task_id` pointed at the same foreground task. |
+| Fork kills the suspended foreground | The child logged after `kill_task(parent_id)`. Neither error callback ran and the foreground never reached its post-suspend marker. |
+
+The Toast exception callback ran with the failed task ID. Barn used a separate callback task ID for both foreground and background errors, so the two IDs available inside that callback cannot attribute the failure to the foreground reliably across engines. The killed case also confirms that a zero-error observation is insufficient. The driver exposes `committed_goodput_valid: false` in its JSON reports while retaining terminal metrics and transport status.
