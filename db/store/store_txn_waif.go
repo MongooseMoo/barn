@@ -89,6 +89,12 @@ func (tx *StoreTxn) SyncWaifProperties(value types.Value) (types.ObjID, types.Er
 			if !wasStaged {
 				old = image.base.PropertyName(name)
 			}
+			if old == "" && current == "" {
+				// Directly supplied slots need not have a name in property order.
+				if _, exists := class.properties.lookup(":" + name); exists {
+					return
+				}
+			}
 			if current == "" || old != "" && unsafe.StringData(old) != unsafe.StringData(current) {
 				image.stage()
 				delete(image.staged, name)
@@ -138,7 +144,7 @@ func (tx *StoreTxn) waifDefinitionNames(class *Object) map[string]string {
 		}
 		tx.markObjectRelationshipRead(id, obj)
 		tx.markPropertyShapeScan(id, obj)
-		for _, name := range obj.propOrder[:min(obj.propDefsCount, len(obj.propOrder))] {
+		for _, name := range obj.propOrder {
 			if strings.HasPrefix(name, ":") {
 				key := propertyNameKey(name[1:])
 				if names[key] == "" {
