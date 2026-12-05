@@ -9,69 +9,30 @@ import (
 
 // matchVerbNameLowered reports whether search matches the MOO verb name
 // pattern, where * marks the minimum abbreviation point: "co*nnect" matches
-// "co", "con", ..., "connect" (at least the prefix before *, and no more than
-// the full name). Both sides must already be lowercased: dispatch pre-lowers
+// "co", "con", ..., "connect". Additional asterisks are also skipped, and
+// a trailing asterisk accepts any remaining suffix. Dispatch pre-lowers
 // the search once and matches against Verb.lowerNames, keeping the per-alias
 // hot loop free of ToLower allocations.
 func matchVerbNameLowered(pattern, search string) bool {
-
-	// Strip leading colon from the pattern when present.
-	// Waif verb names are stored with a ":" prefix (e.g. ":abbrev*iation").
-	// Waif call dispatch in executeCallVerb also prepends ":" to the lookup name.
-	// This means both the stored pattern and the lookup name carry ":" and both must
-	// be stripped before comparison — otherwise HasPrefix(":abbrev", "abbrev")
-	// is false and ":abbrev*iation" never matches the lookup ":abbrev".
-	//
-	// The search colon is stripped only when the pattern also has one, preserving
-	// Toast's rule that non-colon verb names (e.g. "*test") do NOT match
-	// colon-prefixed waif lookups.
-	if strings.HasPrefix(pattern, ":") {
-		pattern = pattern[1:]
-		if strings.HasPrefix(search, ":") {
-			search = search[1:]
-		} else {
-			// Waif-only verb (":xxx") must not respond to regular object calls.
+	searchPos := 0
+	canAbbreviate := false
+	for patternPos := 0; patternPos < len(pattern); patternPos++ {
+		if pattern[patternPos] == '*' {
+			if patternPos == len(pattern)-1 {
+				return true
+			}
+			canAbbreviate = true
+			continue
+		}
+		if searchPos == len(search) {
+			return canAbbreviate
+		}
+		if pattern[patternPos] != search[searchPos] {
 			return false
 		}
+		searchPos++
 	}
-
-	// Find the wildcard position
-	starPos := strings.Index(pattern, "*")
-	if starPos == -1 {
-		// No wildcard, exact match required
-		return pattern == search
-	}
-
-	// Special case: catch-all "*" verb matches any verb name
-	if pattern == "*" {
-		return true
-	}
-
-	// MOO wildcard semantics:
-	// Pattern "get_conj*ugation" matches any search that:
-	// 1. Starts with the prefix "get_conj" (required minimum)
-	// 2. Is a prefix of the full name "get_conjugation" (remove the *)
-	//
-	// Valid: "get_conj", "get_conju", "get_conjug", "get_conjugation"
-	// Invalid: "get_con", "get_conjugate"
-
-	prefix := pattern[:starPos] // "get_conj" - required minimum
-
-	// Trailing star: the verb name matches any requested name that begins with
-	// the pre-star prefix (e.g. "audittrail*" matches "audittrailing_suffix").
-	if starPos == len(pattern)-1 {
-		return strings.HasPrefix(search, prefix)
-	}
-
-	full := pattern[:starPos] + pattern[starPos+1:] // "get_conjugation" - full name
-
-	// Search must start with the required prefix
-	if !strings.HasPrefix(search, prefix) {
-		return false
-	}
-
-	// Search must be a prefix of the full name
-	return strings.HasPrefix(full, search)
+	return searchPos == len(search)
 }
 
 type VerbCandidate struct {
