@@ -6,6 +6,18 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+var simplexBenchmarkResult types.Result
+
+func BenchmarkSimplexNoise3D(b *testing.B) {
+	args := []types.Value{types.NewList([]types.Value{
+		types.NewFloat(0.1), types.NewFloat(0.2), types.NewFloat(0.3),
+	})}
+	b.ReportAllocs()
+	for b.Loop() {
+		simplexBenchmarkResult = builtinSimplexNoise(nil, args)
+	}
+}
+
 func TestChrReturnsRawByteString(t *testing.T) {
 	ctx := newTestExecution()
 	ctx.IsWizard = true
