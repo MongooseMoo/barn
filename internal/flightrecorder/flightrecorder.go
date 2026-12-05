@@ -159,7 +159,11 @@ func (r *Recorder) writeFile(path string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer os.Remove(file.Name())
+	defer func() {
+		if err := os.Remove(file.Name()); err != nil && !os.IsNotExist(err) {
+			r.logger.Warn("remove temporary flight recorder snapshot", "path", file.Name(), "err", err)
+		}
+	}()
 	r.writeMu.Lock()
 	size, err := r.trace.WriteTo(file)
 	r.writeMu.Unlock()

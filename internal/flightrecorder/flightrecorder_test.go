@@ -2,6 +2,7 @@ package flightrecorder
 
 import (
 	"bytes"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -122,5 +123,25 @@ func TestKeepsFiveNewestAutomaticSnapshots(t *testing.T) {
 	}
 	if entries[keepSnapshots].Name() != unrelated {
 		t.Fatal("retention deleted the unrelated trace")
+	}
+}
+
+func TestFailedRenameCleansTemporarySnapshot(t *testing.T) {
+	config := DefaultConfig()
+	config.Directory = t.TempDir()
+	var log bytes.Buffer
+	recorder := newTestRecorder(t, config, &log)
+	destination := filepath.Join(config.Directory, "destination")
+	if err := os.Mkdir(destination, 0700); err != nil {
+		t.Fatal(err)
+	}
+	_, err := recorder.writeFile(destination)
+	var renameErr *os.LinkError
+	if !errors.As(err, &renameErr) || renameErr.Op != "rename" || renameErr.New != destination {
+		t.Fatalf("snapshot error = %v, want the destination rename failure", err)
+	}
+	entries, err := os.ReadDir(config.Directory)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "destination" {
+		t.Fatalf("failed rename left %v, %v", entries, err)
 	}
 }
