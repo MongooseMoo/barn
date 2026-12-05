@@ -1,6 +1,7 @@
 package types
 
 import (
+	"iter"
 	"sync/atomic"
 	"unsafe"
 )
@@ -256,6 +257,25 @@ func (s *sliceList) equal(other *sliceList) bool {
 // NewList creates a list value.
 func NewList(elements []Value) Value {
 	return listValue(newSliceList(elements))
+}
+
+// NewStringList builds a list of immutable strings with at most capacity
+// elements. The string representations share an allocation and keep the
+// supplied strings' original backing bytes.
+func NewStringList(capacity int, names iter.Seq[string]) Value {
+	if capacity == 0 {
+		return NewEmptyList()
+	}
+	reps := make([]strRep, capacity)
+	elements := make([]Value, 0, capacity)
+	for name := range names {
+		rep := &reps[len(elements)]
+		rep.val = name
+		elements = append(elements, Value{tag: TYPE_STR, ref: unsafe.Pointer(rep)})
+	}
+	list := newSliceList(elements)
+	list.finalizableInitial = finalizableNone
+	return listValue(list)
 }
 
 // NewSingletonList stores the header and its one immutable element together.

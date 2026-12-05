@@ -45,6 +45,9 @@ type Object struct {
 	// Object lifecycle
 	recycled  bool
 	anonymous bool
+	// A builder may preserve leading dump names with missing or inherited
+	// slots. Such images still filter the names for enumeration.
+	propOrderNeedsFilter bool
 
 	// chparentChildren tracks children that were added via chparent() rather than create()
 	// This is used for property conflict checking - only chparent-added children are checked
