@@ -28,6 +28,7 @@ func (s *Runtime) applyTaskRows(rows []dbstore.PublishedTaskRow) {
 		switch row.Status {
 		case dbstore.TaskRowKilled:
 			if t.KillAtRow(row.Version) {
+				s.session.Coverage().Finished(row.ID)
 				s.session.CancelHTTPReadTask(row.ID)
 			}
 		case dbstore.TaskRowQueued:
@@ -35,6 +36,9 @@ func (s *Runtime) applyTaskRows(rows []dbstore.PublishedTaskRow) {
 			if by := s.taskManager.GetTask(row.By); by != nil && row.By != 0 {
 				readier = &by.State
 			}
+			// A recording resumer checked eligibility under the commit gate.
+			// Adopt before making a suspended task visible to the scheduler.
+			s.session.Coverage().Adopt(row.By, row.ID, row.CoverageSession)
 			s.scheduler.ResumeAtRow(t, row.Version, row.Value, readier, now)
 		default:
 			t.NoteRowVersion(row.Version)

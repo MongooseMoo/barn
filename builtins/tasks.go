@@ -124,8 +124,8 @@ func builtinKillTask(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_PERM)
 	}
 	row.Status, row.Value, row.By = dbstore.TaskRowKilled, types.None, ctx.TaskID
+	row.CoverageSession = 0
 	ctx.StoreTxn.StageTaskRow(taskID, row)
-	ctx.Session.Coverage().Finished(taskID)
 	return types.Ok(types.NewInt(0))
 }
 
@@ -199,8 +199,23 @@ func builtinResume(ctx *Execution, args []types.Value) types.Result {
 	if row.Owner != ctx.Programmer && !ctx.IsWizard {
 		return types.Err(types.E_PERM)
 	}
-	if errCode := ctx.Session.Coverage().Adopt(ctx.TaskID, taskID); errCode != types.E_NONE {
-		return types.Err(errCode)
+	registry := ctx.Session.Coverage()
+	row.CoverageSession = 0
+	if registry.Contains(ctx.TaskID) {
+		// Other coverage starts and stops use the same gate. Competing
+		// task-row publications cannot adopt the target between this check
+		// and the application of this row. The gate may renew StoreTxn.
+		if !beginIrreversible(ctx, "resume") {
+			return abortedAttempt()
+		}
+		if ctx.StoreTxn.ValidationFailed() {
+			return types.Err(types.E_INVARG)
+		}
+		sessionID, errCode := registry.ResumeSession(ctx.TaskID, taskID)
+		if errCode != types.E_NONE {
+			return types.Err(errCode)
+		}
+		row.CoverageSession = sessionID
 	}
 	// The value goes to the resumed task.
 	escapeFinalizers(ctx, value)
