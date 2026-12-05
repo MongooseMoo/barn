@@ -281,10 +281,13 @@ func builtinFloatstr(ctx *Execution, args []types.Value) types.Result {
 	if args[1].Type() != types.TYPE_INT {
 		return types.Err(types.E_TYPE)
 	}
-	precision := int(args[1].Int())
-	if precision < 0 || precision > 20 {
+	// ToastStunt converts the MOO integer to a signed 32-bit int before clamping.
+	const maxPrecision = 21
+	precision := int(int32(args[1].Int()))
+	if precision < 0 {
 		return types.Err(types.E_INVARG)
 	}
+	precision = min(precision, maxPrecision)
 
 	scientific := false
 	if len(args) == 3 {
