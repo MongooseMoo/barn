@@ -253,6 +253,15 @@ func (s *sliceList) equal(other *sliceList) bool {
 
 // ---- constructors ------------------------------------------------------
 
+// WithPermutedElements takes ownership of elements, an exact permutation of v's
+// list elements. Reordering preserves the byte size and finalization metadata.
+func (v Value) WithPermutedElements(elements []Value) Value {
+	source := v.sliceList()
+	result := newSliceListSized(elements, int(source.byteSize.Load()))
+	result.finalizableInitial = source.cachedFinalizableState()
+	return listValue(result)
+}
+
 // NewList creates a list value.
 func NewList(elements []Value) Value {
 	return listValue(newSliceList(elements))

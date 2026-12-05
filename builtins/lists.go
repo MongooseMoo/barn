@@ -338,7 +338,7 @@ func sortCallback(list, keys types.Value, useKeys, natural, reverse bool) types.
 
 	n := sortList.Len()
 	if n == 0 {
-		return types.NewList([]types.Value{})
+		return types.NewEmptyList()
 	}
 	if useKeys && list.Len() != keys.Len() {
 		return types.NewErr(types.E_INVARG)
@@ -360,11 +360,11 @@ func sortCallback(list, keys types.Value, useKeys, natural, reverse bool) types.
 	if n > 12 {
 		switch {
 		case keyType == types.TYPE_INT && !useKeys:
-			return sortIntegers(keysElements, reverse)
+			return sortIntegers(list, reverse)
 		case keyType == types.TYPE_INT:
-			return sortByKeys(list.Elements(), keysElements, reverse, types.Value.Int, cmp.Compare[int64])
+			return sortByKeys(list, keysElements, reverse, types.Value.Int, cmp.Compare[int64])
 		case keyType == types.TYPE_STR && !natural:
-			return sortByKeys(list.Elements(), keysElements, reverse, types.Value.Str, strcasecmp)
+			return sortByKeys(list, keysElements, reverse, types.Value.Str, strcasecmp)
 		}
 	}
 
@@ -400,10 +400,11 @@ func sortCallback(list, keys types.Value, useKeys, natural, reverse bool) types.
 	for p, it := range idx {
 		result[p] = elements[it]
 	}
-	return types.NewList(result)
+	return list.WithPermutedElements(result)
 }
 
-func sortIntegers(elements []types.Value, reverse bool) types.Value {
+func sortIntegers(list types.Value, reverse bool) types.Value {
+	elements := list.Elements()
 	keys := make([]int64, len(elements))
 	for i, value := range elements {
 		keys[i] = value.Int()
@@ -416,10 +417,10 @@ func sortIntegers(elements []types.Value, reverse bool) types.Value {
 	for i, key := range keys {
 		result[i] = types.NewInt(key)
 	}
-	return types.NewList(result)
+	return list.WithPermutedElements(result)
 }
 
-func sortByKeys[K any](elements, keys []types.Value, reverse bool, key func(types.Value) K, compare func(K, K) int) types.Value {
+func sortByKeys[K any](list types.Value, keys []types.Value, reverse bool, key func(types.Value) K, compare func(K, K) int) types.Value {
 	type item struct {
 		key   K
 		index int
@@ -439,10 +440,11 @@ func sortByKeys[K any](elements, keys []types.Value, reverse bool, key func(type
 		slices.Reverse(items)
 	}
 	result := make([]types.Value, len(items))
+	elements := list.Elements()
 	for i, item := range items {
 		result[i] = elements[item.index]
 	}
-	return types.NewList(result)
+	return list.WithPermutedElements(result)
 }
 
 // sortLess implements Toast's VarCompare (list.cc:980-1006): numeric ordering for
