@@ -32,6 +32,130 @@ func hasConflict(conflicts []ReadConflict, kind ConflictKind, objID types.ObjID,
 	return false
 }
 
+func TestRenumberOwnerAdoptionKeepsStaleSlotDependencies(t *testing.T) {
+	for _, changed := range []string{"p", "other"} {
+		t.Run(changed, func(t *testing.T) {
+			s := NewStore()
+			for _, id := range []types.ObjID{1, 2, 3} {
+				if err := s.Add(NewObject(id, 1)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			d := s.DirectTxn()
+			for _, name := range []string{"p", "other"} {
+				owner := types.ObjID(1)
+				if name == "p" {
+					owner = 3
+				}
+				if ec := d.DefineProperty(2, name, NewProperty(types.NewInt(0), owner, PropRead, false, true)); ec != types.E_NONE {
+					t.Fatal(ec)
+				}
+			}
+			tx := s.BeginSnapshot(0)
+			defer tx.Release()
+			if _, ok, ec := tx.LocalProperty(2, changed); !ok || ec != types.E_NONE {
+				t.Fatalf("read #2.%s: %v", changed, ec)
+			}
+			if ec := d.SetPropertyValue(2, changed, types.NewInt(1)); ec != types.E_NONE {
+				t.Fatal(ec)
+			}
+			tx.PrepareLiveMutation()
+			if err := tx.RenumberLiveObject(3, 0); err != nil {
+				t.Fatal(err)
+			}
+			tx.MarkLiveMutated()
+			if p, ok, ec := tx.LocalProperty(2, "p"); !ok || ec != types.E_NONE || p.Owner != 0 {
+				t.Fatalf("same-slice #2.p: %+v, found=%v, error=%v", p, ok, ec)
+			}
+			if p, ok, ec := tx.LocalProperty(2, changed); !ok || ec != types.E_NONE || p.Value.Int() != 0 {
+				t.Fatalf("snapshot #2.%s: %+v, found=%v, error=%v", changed, p, ok, ec)
+			}
+			if ec := tx.SetObjectName(1, "private"); ec != types.E_NONE {
+				t.Fatal(ec)
+			}
+			if ec := tx.Commit(); ec == types.E_NONE || !hasConflict(tx.Conflicts(), ConflictProperty, 2, changed) {
+				t.Fatalf("commit = %v, conflicts = %+v; want stale #2.%s", ec, tx.Conflicts(), changed)
+			}
+		})
+	}
+}
+
+func TestRenumberMovesAndRewritesStagedPropertyDefinitions(t *testing.T) {
+	s := NewStore()
+	for _, id := range []types.ObjID{1, 2} {
+		if err := s.Add(NewObject(id, 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	for id, owner := range map[types.ObjID]types.ObjID{1: 0, 2: 2} {
+		if ec := tx.DefineProperty(id, "staged", NewProperty(types.NewInt(12), owner, PropRead, false, true)); ec != types.E_NONE {
+			t.Fatal(ec)
+		}
+	}
+	// The builtin flushes definitions before renumber. Exercise the Store
+	// method's existing ability to move a definition still in its write set.
+	if err := tx.RenumberLiveObject(2, 0); err != nil {
+		t.Fatal(err)
+	}
+	tx.MoveStagedObjectWrites(2, 0)
+	tx.ForgetObject(2)
+	if ec := tx.AdoptLiveObject(0); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	tx.ApplyStagedObjectWrites(0)
+	for id, owner := range map[types.ObjID]types.ObjID{1: types.ObjNothing, 0: 0} {
+		p, ok, ec := tx.LocalProperty(id, "staged")
+		if !ok || ec != types.E_NONE || p.Owner != owner || p.Value.Int() != 12 {
+			t.Errorf("#%d.staged: %+v, found=%v, error=%v; want owner #%d and value 12", id, p, ok, ec, owner)
+		}
+		write := tx.staged.propertyDefines[propertyWriteKey{objID: id, name: "staged"}]
+		if write.prop.owner != owner {
+			t.Errorf("#%d.staged write owner = #%d; want #%d", id, write.prop.owner, owner)
+		}
+	}
+}
+
+func TestRenumberOwnerAdoptionCarriesKeyedDependency(t *testing.T) {
+	for _, stale := range []bool{false, true} {
+		t.Run(map[bool]string{false: "current", true: "stale"}[stale], func(t *testing.T) {
+			s := mapKeyStore(t, kv("a", 1))
+			const moving, destination types.ObjID = 2, 1
+			if err := s.Add(NewObject(moving, moving)); err != nil {
+				t.Fatal(err)
+			}
+			owner := moving
+			d := s.DirectTxn()
+			if ec := d.SetPropertyInfo(0, "m", &owner, nil); ec != types.E_NONE {
+				t.Fatal(ec)
+			}
+			tx := s.BeginSnapshot(0)
+			defer tx.Release()
+			if v, ok := keyedRead(t, tx, "a"); !ok || v.Int() != 1 || len(tx.mapKeys) != 1 {
+				t.Fatalf("keyed read = %v, found=%v, marked slots=%d", v, ok, len(tx.mapKeys))
+			}
+			if stale {
+				if ec := d.SetPropertyValue(0, "m", types.NewMap([][2]types.Value{kv("a", 2)})); ec != types.E_NONE {
+					t.Fatal(ec)
+				}
+			}
+			if err := tx.RenumberLiveObject(moving, destination); err != nil {
+				t.Fatal(err)
+			}
+			tx.MarkLiveMutated()
+			if ec := tx.SetObjectName(0, "private"); ec != types.E_NONE {
+				t.Fatal(ec)
+			}
+			if stale {
+				mustLose(t, tx, ConflictProperty)
+			} else {
+				mustCommit(t, tx)
+			}
+		})
+	}
+}
+
 // TestRenumberPropertyOwnerFixInvalidatesConcurrentSlotRead is the history
 // FuzzStoreCommitsMatchSerialReplay found (rapid seed 6666356451387711135):
 // #0 is recycled, a transaction sets an inherited slot owned by #0, renumber(#3)

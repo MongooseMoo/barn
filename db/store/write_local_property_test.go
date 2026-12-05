@@ -133,6 +133,16 @@ func TestWriteLocalPropertyMatchesStepwiseWrite(t *testing.T) {
 			{onChild, "aliases", types.NewInt(3), allow},
 			{onParent, "aliases", types.NewInt(4), allow},
 		}},
+		{"alternating cached writes", []step{
+			{onChild, "aliases", types.NewInt(3), allow},
+			{onParent, "aliases", types.NewInt(4), allow},
+			{onChild, "aliases", types.NewInt(5), allow},
+			{onParent, "aliases", types.NewInt(6), allow},
+			{onChild, "aliases", types.NewInt(7), allow},
+			{onParent, "ALIASES", types.NewInt(8), allow},
+			{onParent, "aliases", strList("a", "b"), allow},
+			{onParent, "ALIASES", types.NewInt(9), allow},
+		}},
 		{"not local", []step{{onParent, "nope", types.NewInt(1), allow}}},
 		{"refused", []step{{onParent, "aliases", types.NewInt(1), refuse}}},
 		{"refused after a write", []step{

@@ -244,24 +244,21 @@ func builtinIsMember(ctx *Execution, args []types.Value) types.Result {
 		return types.Ok(types.NewInt(0))
 
 	case types.TYPE_MAP:
-		collection := args[1]
-		// For maps, is_member searches for a VALUE and returns the 1-based
-		// tree-order position of its key, or 0 if not found (Toast ismember
-		// iterates the rbtree; no separate sort exists there).
-		// This is case-SENSITIVE for string values (uses strictEqual)
-		pairs := collection.Pairs()
-		for i, pair := range pairs {
-			if eq, handled := promoteMemberEqual(ctx, value, pair[1]); handled {
-				if eq {
-					return types.Ok(types.NewInt(int64(i + 1)))
-				}
-				continue
+		// Map membership returns the first matching value's 1-based position
+		// in the map's tree order.
+		var position, match int64
+		args[1].VisitMapPairs(func(_ types.Value, item types.Value) bool {
+			position++
+			equal, handled := promoteMemberEqual(ctx, value, item)
+			if !handled {
+				equal = memberEqual(item, value, caseMatters)
 			}
-			if memberEqual(pair[1], value, caseMatters) {
-				return types.Ok(types.NewInt(int64(i + 1)))
+			if equal {
+				match = position
 			}
-		}
-		return types.Ok(types.NewInt(0))
+			return !equal
+		})
+		return types.Ok(types.NewInt(match))
 
 	default:
 		return types.Err(types.E_INVARG)
@@ -269,9 +266,6 @@ func builtinIsMember(ctx *Execution, args []types.Value) types.Result {
 }
 
 func memberEqual(a, b types.Value, caseMatters bool) bool {
-	if equal, handled := types.BoolIntEqual(a, b); handled {
-		return equal
-	}
 	if caseMatters {
 		return strictEqual(a, b)
 	}
@@ -635,6 +629,7 @@ func uniqueKey(value types.Value, position int) uniqueBucketKey {
 		key.scalar = uint64(value.ErrCode())
 	case types.TYPE_BOOL:
 		key.kind = uniqueScalar
+		key.typeCode = types.TYPE_INT
 		if value.Bool() {
 			key.scalar = 1
 		}
@@ -919,15 +914,12 @@ func builtinSlice(ctx *Execution, args []types.Value) types.Result {
 
 	case types.TYPE_STR:
 		// String key for map lookups
-		key := index.Str()
-
-		for j := 1; j <= list.Len(); j++ {
-			elem := list.Get(j)
+		for _, elem := range list.Elements() {
 			if elem.Type() != types.TYPE_MAP {
 				return types.Err(types.E_INVARG)
 			}
 
-			val, found := elem.MapGet(types.NewStr(key))
+			val, found := elem.MapGet(index)
 			if found {
 				result = append(result, val)
 			} else if hasDefault {
@@ -961,17 +953,17 @@ func builtinValidateStringLines(ctx *Execution, args []types.Value) types.Result
 
 func listsDescriptors() []Descriptor {
 	return []Descriptor{
-		function("listappend", builtinListappend, 2, 3, 4, -1, 0),
-		function("listinsert", builtinListinsert, 2, 3, 4, -1, 0),
-		function("listdelete", builtinListdelete, 2, 2, 4, 0),
-		function("listset", builtinListset, 3, 3, 4, -1, 0),
-		function("setadd", builtinSetadd, 2, 2, 4, -1),
-		function("setremove", builtinSetremove, 2, 2, 4, -1),
-		function("is_member", builtinIsMember, 2, 3, -1, -1, argFlag),
-		function("sort", builtinSort, 1, 4, 4, 4, argFlag, argFlag),
-		function("reverse", builtinReverse, 1, 1, -1),
-		function("unique", builtinUnique, 1, 1, 4).plainArityError().hidden().withCapability(config.BarnExtensions),
-		function("slice", builtinSlice, 1, 3, 4, -1, -1),
-		function("validate_string_lines", builtinValidateStringLines, 1, 1, 4).withCapability(config.BarnExtensions),
+		function("listappend", Ambient, builtinListappend, 2, 3, 4, -1, 0),
+		function("listinsert", Ambient, builtinListinsert, 2, 3, 4, -1, 0),
+		function("listdelete", Ambient, builtinListdelete, 2, 2, 4, 0),
+		function("listset", Ambient, builtinListset, 3, 3, 4, -1, 0),
+		function("setadd", Ambient, builtinSetadd, 2, 2, 4, -1),
+		function("setremove", Ambient, builtinSetremove, 2, 2, 4, -1),
+		function("is_member", Ambient, builtinIsMember, 2, 3, -1, -1, argFlag),
+		function("sort", Ambient, builtinSort, 1, 4, 4, 4, argFlag, argFlag),
+		function("reverse", Pure, builtinReverse, 1, 1, -1),
+		function("unique", Pure, builtinUnique, 1, 1, 4).plainArityError().hidden().withCapability(config.BarnExtensions),
+		function("slice", Pure, builtinSlice, 1, 3, 4, -1, -1),
+		function("validate_string_lines", Pure, builtinValidateStringLines, 1, 1, 4).withCapability(config.BarnExtensions),
 	}
 }

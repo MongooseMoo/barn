@@ -1528,9 +1528,9 @@ func boundedASTOutput(fn BuiltinFunc) BuiltinFunc {
 
 func astDescriptors() []Descriptor {
 	return []Descriptor{
-		function("parse_ast", boundedASTOutput(builtinParseAST), 1, 1, 4),
-		function("verb_ast", boundedASTOutput(builtinVerbAST), 2, 2, -1, -1),
-		function("validate_ast", builtinValidateAST, 1, 1, -1),
-		function("unparse_ast", boundedASTOutput(builtinUnparseAST), 1, 3, 4, -1, -1),
+		function("parse_ast", Ambient, boundedASTOutput(builtinParseAST), 1, 1, 4),
+		function("verb_ast", Ambient, boundedASTOutput(builtinVerbAST), 2, 2, -1, -1),
+		function("validate_ast", Ambient, builtinValidateAST, 1, 1, -1),
+		function("unparse_ast", Ambient, boundedASTOutput(builtinUnparseAST), 1, 3, 4, -1, -1),
 	}
 }

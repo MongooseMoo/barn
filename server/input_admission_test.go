@@ -69,7 +69,7 @@ func TestAdmissionCapOneForcedInputCannotBlockItsOwnLane(t *testing.T) {
 	var processor *InputProcessor
 	flooded := make(chan struct{})
 	registry, err := builtins.NewRegistryFromDescriptors(config.DefaultCapabilities(), append(vm.Descriptors(), builtins.Descriptor{
-		Name: "flood_input_test", Signature: &builtins.Signature{MinArgs: 0, MaxArgs: 0}, Visibility: builtins.Hidden, Effect: builtins.Transactional, Capability: config.Core,
+		Name: "flood_input_test", Signature: &builtins.Signature{MinArgs: 0, MaxArgs: 0}, Visibility: builtins.Hidden, Effect: builtins.Transactional, Determinism: builtins.Ambient, Capability: config.Core,
 		Implementation: func(_ *builtins.Execution, _ []types.Value) types.Result {
 			for i := 0; i < 1024; i++ {
 				processor.ForceInput(player, "eval return 1;", false, nil)
@@ -362,7 +362,7 @@ func TestTerminalCheckpointPublicationHoldsBackgroundActivation(t *testing.T) {
 			}
 			effect := make(chan struct{}, 1)
 			registry, err := builtins.NewRegistryFromDescriptors(config.DefaultCapabilities(), append(vm.Descriptors(), builtins.Descriptor{
-				Name: "terminal_effect_probe", Signature: &builtins.Signature{MinArgs: 0, MaxArgs: 0}, Visibility: builtins.Hidden, Effect: builtins.Transactional, Capability: config.Core,
+				Name: "terminal_effect_probe", Signature: &builtins.Signature{MinArgs: 0, MaxArgs: 0}, Visibility: builtins.Hidden, Effect: builtins.Transactional, Determinism: builtins.Ambient, Capability: config.Core,
 				Implementation: func(_ *builtins.Execution, _ []types.Value) types.Result {
 					select {
 					case effect <- struct{}{}:

@@ -318,6 +318,7 @@ jobs:
             --candidate-root="${{ github.workspace }}" \
             --moo-suite-path=language/stack_observation.yaml \
             --moo-suite-root="${{ github.workspace }}/tests/mongoose-conformance" \
+            --moo-suite-path=builtins/bool_int_equality.yaml \
             --moo-suite-path=builtins/move_accept_containment.yaml \
             --moo-suite-path=builtins/kill_delayed_fork.yaml \
             --moo-suite-path=builtins/chr_simplex.yaml \
@@ -328,12 +329,14 @@ jobs:
             --moo-suite-path=builtins/eval_error_unwind.yaml \
             --moo-suite-path=builtins/queued_eval_fork_name.yaml \
             --moo-suite-path=builtins/clear_property_metadata.yaml \
+            --moo-suite-path=builtins/renumber_owner_reads.yaml \
             --moo-suite-path=builtins/finished_tasks_anonymous_receiver.yaml \
             --moo-suite-path=builtins/substitute_trailing_percent.yaml \
             --moo-suite-path=builtins/match_moo_pattern_syntax.yaml \
             --moo-suite-path=builtins/recycle_unrelated_tasks.yaml \
             --moo-suite-path=builtins/floatstr_precision.yaml \
             --moo-suite-path=builtins/file_writelines.yaml \
+            --moo-suite-path=builtins/generate_json_output.yaml \
             --moo-suite-path=builtins/kill_reading_task_visibility.yaml \
             --moo-suite-path=language/pass_activation.yaml \
             --moo-suite-path=language/traceback_receiver.yaml \

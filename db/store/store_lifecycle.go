@@ -309,20 +309,74 @@ func isPlayerImage(obj *Object) bool {
 
 // Players reads numbered player membership from the transaction's view.
 func (tx *StoreTxn) Players() []types.ObjID {
+	return slices.Clone(tx.playerListView().ids)
+}
+
+// PlayersList returns the immutable MOO list of numbered player objects.
+func (tx *StoreTxn) PlayersList() types.Value {
+	return tx.playerListView().list
+}
+
+type playerListSnapshot struct {
+	changeTS uint64
+	ids      []types.ObjID
+	list     types.Value
+}
+
+func newPlayerList(ids []types.ObjID, changeTS uint64) playerListSnapshot {
+	values := make([]types.Value, len(ids))
+	for i, id := range ids {
+		values[i] = types.NewObj(id)
+	}
+	return playerListSnapshot{changeTS: changeTS, ids: ids, list: types.NewList(values)}
+}
+
+func (tx *StoreTxn) playerListView() playerListSnapshot {
 	s := tx.store
+	changeTS := s.playersChangeTS.Load()
+	cached := s.playerList.Load()
 	if tx.direct {
+		if cached != nil && cached.changeTS == changeTS && changeTS <= s.readTimestamp() {
+			return *cached
+		}
 		// Pin the committed timestamp so concurrent numbered commits can
 		// publish during the scan without exposing partial membership.
 		snapshot := s.BeginSnapshot(0)
 		defer snapshot.Release()
-		return snapshot.Players()
-	}
-	if !tx.locked {
-		s.mu.RLock()
-		defer s.mu.RUnlock()
+		return snapshot.playerListView()
 	}
 	if !tx.live() {
 		tx.readPlayers = true
+	}
+	if tx.locked || tx.overlapsHold || tx.staged != nil || tx.liveMutated || changeTS > tx.readTS {
+		return newPlayerList(tx.scanPlayers(), changeTS)
+	}
+
+	// Build from committed images only. The caller pins the history used by
+	// the scan. A later generation can never reuse this result.
+	if cached == nil || cached.changeTS != changeTS {
+		view := StoreTxn{store: s, readTS: tx.readTS}
+		built := newPlayerList(view.scanPlayers(), changeTS)
+		if s.playersChangeTS.Load() == changeTS {
+			s.playerList.CompareAndSwap(cached, &built)
+		}
+		cached = &built
+	}
+	// A transaction can explicitly adopt or forget live objects outside a
+	// staged write. Use its existing view if one of those changes membership.
+	for id, obj := range tx.objects {
+		if _, member := slices.BinarySearch(cached.ids, id); member != isPlayerImage(obj) {
+			return newPlayerList(tx.scanPlayers(), changeTS)
+		}
+	}
+	return *cached
+}
+
+func (tx *StoreTxn) scanPlayers() []types.ObjID {
+	s := tx.store
+	if !tx.locked {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
 	}
 
 	result := []types.ObjID{}
@@ -430,6 +484,10 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 
 	// Note: renumbering does NOT invalidate anonymous descendants in ToastStunt.
 
+	// Owner rewrites can change slot versions. Materialize keyed dependencies
+	// before carrying them over those changes.
+	tx.degradeMapKeysVia(DegradeLiveMutation)
+
 	// Update the object's ID
 	ts := s.bumpClockLocked()
 	if recycledTarget != nil {
@@ -472,16 +530,7 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 	// (src/db_objects.cc:666-669, applied identically to verbdef owners at
 	// 671-675 and propval owners at 679-683): an owner equal to the freed new id
 	// is cleared to NOTHING, and an owner equal to the old id becomes the new id.
-	rewriteOwner := func(o types.ObjID) types.ObjID {
-		switch o {
-		case newID:
-			return types.ObjNothing
-		case oldID:
-			return newID
-		default:
-			return o
-		}
-	}
+	rewriteOwner := func(owner types.ObjID) types.ObjID { return renumberOwner(owner, oldID, newID) }
 
 	// No snapshot can register until this operation releases s.mu. Use one
 	// floor throughout the walk and preserve only each pre-renumber image.
@@ -566,8 +615,14 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 			}
 		}
 		if ownerTouched {
+			if other != renumbered {
+				tx.adoptRenumberOwnersLocked(other, rewriteOwner, ts)
+			}
 			makeWritable()
-			other.owner = rewriteOwner(other.owner)
+			if owner := rewriteOwner(other.owner); owner != other.owner {
+				other.owner = owner
+				stampObjectScalar(other, ts)
+			}
 			// A rewritten verb or slot gets a new version, as a committed write
 			// of it does, so a transaction that read the old owner fails
 			// validation instead of committing over the rewrite.
@@ -575,10 +630,12 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 				if owner := rewriteOwner(v.owner); owner != v.owner {
 					v.owner = owner
 					stampVerb(v, ts)
+					stampObjectVerbs(other, ts)
 				}
 			}
-			rewritePropertyOwners(other, rewriteOwner, ts)
-			stampObjectAll(other, ts)
+			if rewritePropertyOwners(other, rewriteOwner, ts) {
+				other.propertyVersion = ts
+			}
 		}
 		return true
 	})
@@ -599,6 +656,7 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 		if anon == nil {
 			continue
 		}
+		tx.adoptRenumberOwnersLocked(anon, rewriteOwner, ts)
 		relationship := replaceObjID(anon.parents, oldID, newID)
 		relationship = replaceObjID(anon.children, oldID, newID) || relationship
 		relationship = replaceObjID(anon.anonymousChildren, oldID, newID) || relationship
@@ -625,6 +683,17 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 	}
 
 	return nil
+}
+
+func renumberOwner(owner, oldID, newID types.ObjID) types.ObjID {
+	switch owner {
+	case oldID:
+		return newID
+	case newID:
+		return types.ObjNothing
+	default:
+		return owner
+	}
 }
 
 // replaceObjID replaces every oldID in ids with newID in place and reports
@@ -664,28 +733,40 @@ func (s *Store) RegisterWaif(classID types.ObjID, waif types.Value) {
 	s.waifRegistryMu.Lock()
 	if s.waifRegistry == nil {
 		s.waifRegistry = make(map[types.ObjID]map[types.WaifIdentity]types.WeakWaif)
+		s.waifRegistryStore = weak.Make(s)
 	}
 
-	if s.waifRegistry[classID] == nil {
-		s.waifRegistry[classID] = make(map[types.WaifIdentity]types.WeakWaif)
+	waifs := s.waifRegistry[classID]
+	if waifs == nil {
+		waifs = make(map[types.WaifIdentity]types.WeakWaif)
+		s.waifRegistry[classID] = waifs
 	}
 
-	if _, registered := s.waifRegistry[classID][identity]; registered {
+	if _, registered := waifs[identity]; registered {
 		s.waifRegistryMu.Unlock()
 		return
 	}
-	s.waifRegistry[classID][identity] = waif.WeakWaif()
+	waifs[identity] = waif.WeakWaif()
+	registry := s.waifRegistryStore
 	s.waifRegistryMu.Unlock()
 
-	// The cleanup must not reach the waif (AddWaifCleanup's contract), and the
-	// store reaches every waif it holds, so the cleanup refers to the store
-	// weakly. A strong reference pinned the store and the waif forever.
-	registry := weak.Make(s)
-	waif.AddWaifCleanup(func() {
-		if s := registry.Value(); s != nil {
-			s.unregisterWaif(classID, identity)
-		}
+	types.AddWaifCleanup(waif, waifRegistration.remove, waifRegistration{
+		store: registry, classID: classID, identity: identity,
 	})
+}
+
+// The cleanup argument must not reach the WAIF. The Store can hold the WAIF
+// through world state, so capture the weak Store handle.
+type waifRegistration struct {
+	store    weak.Pointer[Store]
+	classID  types.ObjID
+	identity types.WaifIdentity
+}
+
+func (registration waifRegistration) remove() {
+	if s := registration.store.Value(); s != nil {
+		s.unregisterWaif(registration.classID, registration.identity)
+	}
 }
 
 func (s *Store) unregisterWaif(classID types.ObjID, identity types.WaifIdentity) {
