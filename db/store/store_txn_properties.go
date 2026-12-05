@@ -407,7 +407,7 @@ func (tx *StoreTxn) ReadableProperties(objID, programmer types.ObjID, wizard boo
 
 func (obj *Object) definedPropertyNames(yield func(string) bool) {
 	for _, name := range obj.propOrder {
-		if (!obj.propOrderNeedsFilter || definesProperty(obj, name)) && !yield(name) {
+		if definesProperty(obj, name) && !yield(name) {
 			return
 		}
 	}
