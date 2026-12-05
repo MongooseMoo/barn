@@ -22,7 +22,7 @@ func TestBuildTracebackInvalidatesAnonymousThis(t *testing.T) {
 	machine := NewVM(nil, nil)
 	machine.Context = ctx
 	machine.Task = taskValue
-	traceback := machine.buildTraceback(false, 1)
+	traceback := machine.buildTraceback(1)
 	thisValue := traceback.Get(1).Get(1)
 	if thisValue.Type() != types.TYPE_ANON {
 		t.Fatalf("traceback this type = %v, want ANON", thisValue.Type())
