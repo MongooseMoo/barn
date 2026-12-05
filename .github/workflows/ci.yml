@@ -335,6 +335,7 @@ jobs:
             --server-db="${{ github.workspace }}/.tmp/conformance/db/Test.db" \
             --server-db-dir="${{ github.workspace }}/.tmp/conformance/db/startup" \
             --moo-host=127.0.0.1 \
+            --moo-suite-path=server/nonfinite_fork_delay.yaml \
             --oracle-profile-manifest="${{ github.workspace }}/profiles/toast/stock-wsl-testdb.json" \
             --fail-on-unexpected-skip --strict-markers \
             --admission-evidence-output="${{ github.workspace }}/notifications-admission.json" \
