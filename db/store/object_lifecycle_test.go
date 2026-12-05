@@ -2,10 +2,79 @@ package store
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/MongooseMoo/barn/types"
 )
+
+func TestObjectsOwnedByTracksLiveDirectorySlots(t *testing.T) {
+	const owner types.ObjID = 8
+	s := NewStore()
+	for _, id := range []types.ObjID{4097, 64, 63} {
+		if err := s.Add(NewObject(id, owner)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.AddRecycledSlot(65)
+	old := s.BeginSnapshot(0)
+	defer old.Release()
+	requireOwned := func(want ...types.ObjID) {
+		t.Helper()
+		if got := s.ObjectsOwnedBy(owner); !slices.Equal(got, want) {
+			t.Fatalf("ObjectsOwnedBy(%d) = %v, want %v", owner, got, want)
+		}
+	}
+	requireCleared := func(id types.ObjID) {
+		t.Helper()
+		seg := s.dir.segs()[int(id)>>dirSegShift]
+		off := int(id) & dirSegMask
+		if seg.liveMask[off/64].Load()&(uint64(1)<<(off%64)) != 0 {
+			t.Fatalf("invalid slot #%d still set in the live directory bitmap", id)
+		}
+	}
+	requireOwned(63, 64, 4097)
+
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	if handled, ec := tx.RecycleObject(63); !handled || ec != types.E_NONE {
+		t.Fatalf("staged recycle: handled = %v, error = %v", handled, ec)
+	}
+	created, ec := tx.CreateObject(nil, owner)
+	if ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	requireOwned(63, 64, 4097)
+	if ec := tx.Commit(); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	requireOwned(64, 4097, created)
+	requireCleared(63)
+
+	if err := s.Recycle(64); err != nil {
+		t.Fatal(err)
+	}
+	requireCleared(64)
+	if err := s.Recreate(65, types.ObjNothing, owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Renumber(4097, 31); err != nil {
+		t.Fatal(err)
+	}
+	requireOwned(31, 65, created)
+	requireCleared(4097)
+	if ec := s.DirectTxn().SetObjectOwner(65, owner+1); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec := s.DirectTxn().SetObjectFlag(31, FlagInvalid, true); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	requireOwned(created)
+	requireCleared(31)
+	if !old.Valid(63) || !old.Valid(64) || !old.Valid(4097) || old.Valid(65) {
+		t.Fatal("membership changes altered the historical object view")
+	}
+}
 
 func TestCreateInheritedBasePreservesSlotMetadata(t *testing.T) {
 	for _, anonymous := range []bool{false, true} {
