@@ -31,7 +31,8 @@ import (
 // Registry holds the recordings of one runtime and which tasks belong to them.
 // The zero value is ready to use.
 type Registry struct {
-	mu sync.Mutex
+	mu          sync.Mutex
+	nextSession uint64
 	// members maps a task ID to the recording it belongs to (Toast's
 	// coverage_tasks).
 	members map[int64]*session
@@ -42,6 +43,7 @@ type Registry struct {
 
 // session is one recording: Toast's CoverageSession.
 type session struct {
+	id      uint64
 	owner   int64
 	closed  bool
 	entries map[entryID]*entry
@@ -117,7 +119,8 @@ func (r *Registry) Start(taskID int64) (*Recording, types.ErrorCode) {
 	if r.members[taskID] != nil {
 		return nil, types.E_INVARG
 	}
-	s := &session{owner: taskID, entries: make(map[entryID]*entry)}
+	r.nextSession++
+	s := &session{id: r.nextSession, owner: taskID, entries: make(map[entryID]*entry)}
 	r.setLocked(taskID, s)
 	return &Recording{session: s}, types.E_NONE
 }
@@ -154,24 +157,43 @@ func (r *Registry) Inherit(parent, child int64) {
 	}
 }
 
-// Adopt makes target, a task resumer is resuming, a member of resumer's
-// recording. A target that belongs to another recording cannot be combined
-// with it: E_INVARG, and resume() fails (Toast's do_resume).
-func (r *Registry) Adopt(resumer, target int64) types.ErrorCode {
+// Contains reports whether taskID currently belongs to a recording.
+func (r *Registry) Contains(taskID int64) bool {
 	if r == nil || r.count.Load() == 0 {
-		return types.E_NONE
+		return false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	s := r.members[resumer]
+	return r.members[taskID] != nil
+}
+
+// ResumeSession identifies the recording that target will join on publication.
+// A target in another recording cannot be resumed by a recording task. The
+// caller holds the commit gate through task-row publication.
+func (r *Registry) ResumeSession(resumer, target int64) (uint64, types.ErrorCode) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s, other := r.members[resumer], r.members[target]
 	if s == nil {
-		return types.E_NONE
+		return 0, types.E_NONE
 	}
-	if other := r.members[target]; other != nil && other != s {
-		return types.E_INVARG
+	if other != nil && other != s {
+		return 0, types.E_INVARG
 	}
-	r.setLocked(target, s)
-	return types.E_NONE
+	return s.id, types.E_NONE
+}
+
+// Adopt makes the target of a committed resume a member of the recording
+// selected at the call. A recording that closed in the meantime stays closed.
+func (r *Registry) Adopt(resumer, target int64, sessionID uint64) {
+	if r == nil || sessionID == 0 || r.count.Load() == 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if s := r.members[resumer]; s != nil && s.id == sessionID && r.members[target] == nil {
+		r.setLocked(target, s)
+	}
 }
 
 // Finished records that taskID ended or was killed. The owner's recording ends

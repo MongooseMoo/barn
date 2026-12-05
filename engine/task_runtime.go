@@ -385,6 +385,9 @@ retryAttempt:
 		t.Kill()
 		return context.Canceled
 	case hasOwnRow && ownRow.Status == dbstore.TaskRowQueued:
+		// A timer-woken task can observe the row before the commit's
+		// observer applies it. Select coverage from the same row as its value.
+		s.session.Coverage().Adopt(ownRow.By, t.ID, ownRow.CoverageSession)
 		t.SetWakeValue(ownRow.Value)
 	}
 	if gate.held() {
