@@ -728,7 +728,7 @@ func (vm *VM) resume() types.Result {
 // traceback, #0:handle_uncaught_error's stack argument and the log record.
 // Call it while the raising frame is still current.
 func (vm *VM) uncaughtStackSnapshot(err error) []types.ActivationFrame {
-	if caught, _ := vm.errorObservation(err); caught {
+	if caught, _, _ := vm.errorObservation(raisedCodeOf(err)); caught {
 		return nil
 	}
 	var pending VMException
@@ -1150,21 +1150,23 @@ func (vm *VM) secondsLimitResult() types.Result {
 
 // syncTaskLineNumbers updates the task's CallStack line numbers from the VM's
 // current frame IPs.  This must be called before any code that reads
-// task.CallStack line numbers (callers(), task_stack(), traceback building).
+// persisted task.CallStack line numbers (callers() and task_stack()).
 func (vm *VM) syncTaskLineNumbers() {
 	if vm.Context == nil || vm.Task == nil {
 		return
 	}
 	lineNumbers := make([]int, len(vm.Frames))
 	for i, frame := range vm.Frames {
-		line := 1
-		if frame.Program != nil {
-			ip := max(frame.IP-1, 0)
-			line = max(frame.Program.LineForIP(ip), 1)
-		}
-		lineNumbers[i] = line
+		lineNumbers[i] = stackFrameLine(frame)
 	}
 	vm.Task.UpdateCallStackLineNumbers(lineNumbers)
+}
+
+func stackFrameLine(frame *StackFrame) int {
+	if frame.Program == nil {
+		return 1
+	}
+	return max(frame.Program.LineForIP(max(frame.IP-1, 0)), 1)
 }
 
 // snapshotTaskRuntimeVariables retains locals without allocating MOO maps.
@@ -1642,30 +1644,28 @@ restartUnwind:
 	errCode := errorCode(err)
 	reason := exceptionReason(err)
 	exceptionValue := types.None
-	var vmErr VMException
-	if errors.As(err, &vmErr) {
+	if vmErr, ok := asVMException(err); ok {
 		exceptionValue = vmErr.Value
 	}
 	// An abort has no exception value to build and no handler catches it.
 	_, aborting := err.(unreportedAbort)
 
-	if _, observe := vm.errorObservation(err); observe && !aborting && (exceptionValue.Type() != types.TYPE_LIST || exceptionValue.Len() != 4) {
-		// Snapshot traceback BEFORE any unwinding.  Sync line numbers first so
-		// the traceback contains accurate call-site lines.
-		vm.syncTaskLineNumbers()
-		// Toast includes the eval'd-code activation in the traceback when the error
-		// is caught at (or unwinds to) the eval frame, but not when a verb above the
-		// eval frame catches it first. Decide which case we're in before unwinding.
-		code := raisedCode(errCode, exceptionValue)
-		traceback := vm.buildTraceback(!vm.matchingExceptAboveEvalFrame(code))
-		traceback = vm.limitExceptionTraceback(traceback, code)
+	code := raisedCode(errCode, exceptionValue)
+	if _, observe, maxDepth := vm.errorObservation(code); observe && !aborting && (exceptionValue.Type() != types.TYPE_LIST || exceptionValue.Len() != 4) {
+		// Resolve the boundary and capture the visible entries before unwinding.
+		includeEvalFrame := false
+		if maxDepth == 0 {
+			includeEvalFrame, maxDepth = vm.tracebackBoundary(code)
+		} else {
+			includeEvalFrame = vm.Frames[len(vm.Frames)-maxDepth].IsEvalFrame
+		}
+		traceback := vm.buildTraceback(includeEvalFrame, maxDepth)
 
 		// Build or augment the 4-element exception value: {code, message, value, traceback}
 		if exceptionValue.IsNone() {
 			message := errCode.Message()
 			value := types.NewInt(0)
-			var native MooError
-			if errors.As(err, &native) {
+			if native, ok := asMooError(err); ok {
 				if native.publicDetail {
 					message = native.detail()
 				}

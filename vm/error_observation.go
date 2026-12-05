@@ -1,34 +1,36 @@
 package vm
 
 import (
-	"errors"
-
 	"github.com/MongooseMoo/barn/bytecode"
 	"github.com/MongooseMoo/barn/types"
 )
 
 // errorObservation inspects handlers before unwinding destroys the stack.
 // Finally blocks retain the original error; unnamed except handlers discard it.
-func (vm *VM) errorObservation(err error) (caught, observe bool) {
-	code := raisedCodeOf(err)
+func (vm *VM) errorObservation(code types.Value) (caught, observe bool, tracebackDepth int) {
+	aboveEval := true
 	for frameIndex := len(vm.Frames) - 1; frameIndex >= 0; frameIndex-- {
 		frame := vm.Frames[frameIndex]
 		for i := len(frame.ExceptStack) - 1; i >= 0; i-- {
 			handler := &frame.ExceptStack[i]
 			if handler.Type == bytecode.HandlerFinally {
 				// Preserve the originating activation before finally unwinds it.
-				return true, true
+				return true, true, 0
 			}
 			if vm.handlerMatches(frame, handler, code) {
-				return true, handler.VarIndex >= 0
+				if aboveEval {
+					tracebackDepth = len(vm.Frames) - frameIndex
+				}
+				return true, handler.VarIndex >= 0, tracebackDepth
 			}
 		}
 		// Recycling may consume or replace the exception during unwinding.
 		if frame.RecycleContinuation != nil {
-			return false, true
+			return false, true, 0
 		}
+		aboveEval = aboveEval && !frame.IsEvalFrame
 	}
-	return false, true
+	return false, true, 0
 }
 
 // uncaught reports whether no except handler still held by any frame catches
@@ -58,9 +60,10 @@ func raisedCode(code types.ErrorCode, exception types.Value) types.Value {
 
 func raisedCodeOf(err error) types.Value {
 	code := errorCode(err)
-	var vmErr VMException
-	if code == types.E_NONE && errors.As(err, &vmErr) {
-		return raisedCode(code, vmErr.Value)
+	if code == types.E_NONE {
+		if vmErr, ok := asVMException(err); ok {
+			return raisedCode(code, vmErr.Value)
+		}
 	}
 	return types.NewErr(code)
 }
