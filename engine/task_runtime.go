@@ -772,11 +772,9 @@ func (s *Runtime) launchSlice(t *Task, ctx *task.Context, bcVM *vm.VM, preempt f
 		lagInfo.capture(bcVM.CurrentFrame(), ctx.Programmer)
 		lagInfo.resumed = bcVM.IsYielded()
 		if bcVM.IsYielded() {
-			// If this task was read()-suspended, deliver the input line
-			if !t.WakeValue.IsNone() {
-				bcVM.SetResumeValue(t.WakeValue, t.WakeErrorAsValue)
-				t.WakeValue = types.None // Consume — don't leak into future suspends
-				t.WakeErrorAsValue = false
+			// Deliver the pending value while the execution lease protects the handoff.
+			if value, errorAsValue := t.TakeWakeValue(); !value.IsNone() {
+				bcVM.SetResumeValue(value, errorAsValue)
 			}
 			// Resume after suspend
 			result = bcVM.Resume()
