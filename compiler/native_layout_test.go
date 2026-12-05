@@ -183,6 +183,10 @@ func TestNativeLayoutContinuationClearsAcrossLabels(t *testing.T) {
 			[]clearState{{-1, 13, "", false}}},
 		{"short circuit", "x = 1; y = abs(1 && x); return y;",
 			[]clearState{{-1, 10, "", true}}},
+		// The handler's return ends the path through its cleared `this`; the
+		// call after endtry is reached only by the jump, which clears nothing.
+		{"returning handler", "try x = 1; except (E_INVARG) return this; endtry answer = this:park(); if (answer) return answer; endif",
+			[]clearState{{-1, 23, "", false}}},
 		{"fork and try", "x = 1; fork (0) return abs(x); endfork try y = abs(x); finally z = abs(x); endtry return y;",
 			[]clearState{{-1, 13, "", false}, {-1, 21, "x", false}, {0, 4, "x", false}}},
 	} {
