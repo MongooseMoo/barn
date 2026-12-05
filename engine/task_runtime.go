@@ -68,8 +68,6 @@ const escalateAfterAttempts = 63
 // them. To be tuned against the real-workload gate.
 const escalateAfterWastedTicks = 200_000
 
-var ErrCommandVerbNoCode = errors.New("command verb has no code")
-
 var debugRetry = os.Getenv("BARN_DEBUG_RETRY") != ""
 
 // runTask executes a task's code using the bytecode VM
@@ -1705,10 +1703,6 @@ func (s *Runtime) ExecuteVerbTaskSyncWithStart(player types.ObjID, match *comman
 	if len(diagnostics) > 0 {
 		return fmt.Errorf("verb compile error: %s", diagnostics[0].Error())
 	}
-	if len(match.Verb.Code) == 0 {
-		return ErrCommandVerbNoCode
-	}
-
 	taskID := s.newTaskID()
 	ticks, seconds := foregroundTaskLimits(s.store)
 	t := NewTaskFull(taskID, player, program, ticks, seconds)
