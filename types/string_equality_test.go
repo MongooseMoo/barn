@@ -59,6 +59,28 @@ func TestStringEqualityFoldsASCIIWithoutFoldingRawHighBytes(t *testing.T) {
 	}
 }
 
+func TestShortStringEqualityMatchesNormalizedComparison(t *testing.T) {
+	inputs := []string{"ab~09xyz", "ab\txyz", "ab~09xy~", "ab\txy~09", "abKdef", "abKdef", "Æbcd~0A", "æbcd\n", "a~09\txyz", "a\t~09xyz"}
+	for _, left := range inputs {
+		for _, right := range inputs {
+			want := compareFoldedASCII(normalizeBinaryString(left), normalizeBinaryString(right)) == 0
+			if got := equalStrings(left, right); got != want {
+				t.Fatalf("equalStrings(%q, %q) = %t, want %t", left, right, got, want)
+			}
+		}
+	}
+	for left := range 256 {
+		for right := range 256 {
+			a := "abc" + string([]byte{byte(left)}) + "defg"
+			b := "ABC" + string([]byte{byte(right)}) + "DEFG"
+			want := compareFoldedASCII(a, b) == 0
+			if got := equalStrings(a, b); got != want {
+				t.Fatalf("equalStrings(%q, %q) = %t, want %t", a, b, got, want)
+			}
+		}
+	}
+}
+
 func TestStringEqualityTreatsBinaryControlEscapesAsBytes(t *testing.T) {
 	if !NewStr("a~09b").Equal(NewStr("a\tb")) {
 		t.Fatal("MOO binary tab escape should equal a literal tab byte")

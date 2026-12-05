@@ -306,11 +306,32 @@ func strictEqual(a, b types.Value) bool {
 
 	// For lists, recursively check with strictEqual
 	if a.Type() == types.TYPE_LIST && b.Type() == types.TYPE_LIST {
-		if a.Len() != b.Len() {
+		left, right := a.Elements(), b.Elements()
+		if len(left) != len(right) {
 			return false
 		}
-		for i := 1; i <= a.Len(); i++ {
-			if !strictEqual(a.Get(i), b.Get(i)) {
+		for i, item := range left {
+			other := right[i]
+			if item.Type() == other.Type() {
+				switch item.Type() {
+				case types.TYPE_INT, types.TYPE_OBJ, types.TYPE_ANON, types.TYPE_ERR, types.TYPE_BOOL:
+					if item != other {
+						return false
+					}
+					continue
+				case types.TYPE_FLOAT:
+					if item.Float() != other.Float() {
+						return false
+					}
+					continue
+				case types.TYPE_STR:
+					if item.Str() != other.Str() {
+						return false
+					}
+					continue
+				}
+			}
+			if !strictEqual(item, other) {
 				return false
 			}
 		}
