@@ -44,6 +44,21 @@ func TestJSONEscapedBackslashRoundTrip(t *testing.T) {
 	}
 }
 
+func TestJSONMixedEscapes(t *testing.T) {
+	ctx := newTestExecution()
+	input := types.NewStr("\u2028" + `\u001a` + "~1Aé" + "\xff")
+	result := admitTestBuiltin("generate_json", ctx, []types.Value{input})
+	const wantJSON = `"\u2028\\u001a\u001Aé�"`
+	if !result.IsNormal() || result.Val.Str() != wantJSON {
+		t.Fatalf("generate_json: %+v, want %q", result, wantJSON)
+	}
+	result = admitTestBuiltin("parse_json", ctx, []types.Value{result.Val})
+	const wantMOO = `~E2~80~A8\u001a~1A~C3~A9~EF~BF~BD`
+	if !result.IsNormal() || result.Val.Str() != wantMOO {
+		t.Fatalf("parse_json: %+v, want %q", result, wantMOO)
+	}
+}
+
 func TestJSONTaskValueQuotas(t *testing.T) {
 	const encodedRawTabSize = len(`"\t"`)
 	const encodedBinaryTabSize = len(`"\u0009"`)

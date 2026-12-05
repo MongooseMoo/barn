@@ -622,11 +622,12 @@ func (t *State) GetCallStack() []types.ActivationFrame {
 	return stack
 }
 
-// ExpandedCallStack returns an owned snapshot with native continuation frames.
-func (t *State) ExpandedCallStack() []types.ActivationFrame {
+// VisitCallStack gives visit a read-only view of the stack for the duration
+// of the callback. Visit must not retain the slice or acquire the task lock.
+func (t *State) VisitCallStack(visit func([]types.ActivationFrame)) {
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
-	return types.ExpandBuiltinFrames(t.CallStack)
+	visit(t.CallStack)
 }
 
 // CallStackProgrammer returns the programmer of the frame depth below the top
