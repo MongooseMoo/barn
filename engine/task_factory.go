@@ -133,6 +133,7 @@ func (s *Runtime) runServerVerbTask(objID types.ObjID, verbName string, args []t
 	t.Context.IsWizard = s.isWizard(verb.Owner)
 	t.Context.ServerInitiated = true
 	t.VerbName = verbName
+	t.launchVerb = launchMetadataFor(verb)
 	t.VerbLoc = defObjID
 	t.This = objID
 	t.Caller = types.ObjNothing
@@ -203,6 +204,7 @@ func (s *Runtime) CreateLoginHookTask(objID types.ObjID, verbName string, args [
 	t.Context.IsWizard = s.isWizard(verb.Owner)
 	t.Context.ServerInitiated = true
 	t.VerbName = verbName
+	t.launchVerb = launchMetadataFor(verb)
 	t.VerbLoc = defObjID
 	t.This = objID
 	t.Caller = types.ObjNothing
