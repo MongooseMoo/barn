@@ -249,6 +249,7 @@ func NewRegistryFromDescriptors(capabilities config.Capabilities, descriptors []
 		}
 	}
 	r.sourceCompiler = compiler.NewWithReservedBuiltinIDs(r.nameToID, reserved)
+	r.prepareFunctionInfo()
 	return r, nil
 }
 
