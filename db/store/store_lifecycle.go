@@ -664,28 +664,40 @@ func (s *Store) RegisterWaif(classID types.ObjID, waif types.Value) {
 	s.waifRegistryMu.Lock()
 	if s.waifRegistry == nil {
 		s.waifRegistry = make(map[types.ObjID]map[types.WaifIdentity]types.WeakWaif)
+		s.waifRegistryStore = weak.Make(s)
 	}
 
-	if s.waifRegistry[classID] == nil {
-		s.waifRegistry[classID] = make(map[types.WaifIdentity]types.WeakWaif)
+	waifs := s.waifRegistry[classID]
+	if waifs == nil {
+		waifs = make(map[types.WaifIdentity]types.WeakWaif)
+		s.waifRegistry[classID] = waifs
 	}
 
-	if _, registered := s.waifRegistry[classID][identity]; registered {
+	if _, registered := waifs[identity]; registered {
 		s.waifRegistryMu.Unlock()
 		return
 	}
-	s.waifRegistry[classID][identity] = waif.WeakWaif()
+	waifs[identity] = waif.WeakWaif()
+	registry := s.waifRegistryStore
 	s.waifRegistryMu.Unlock()
 
-	// The cleanup must not reach the waif (AddWaifCleanup's contract), and the
-	// store reaches every waif it holds, so the cleanup refers to the store
-	// weakly. A strong reference pinned the store and the waif forever.
-	registry := weak.Make(s)
-	waif.AddWaifCleanup(func() {
-		if s := registry.Value(); s != nil {
-			s.unregisterWaif(classID, identity)
-		}
+	types.AddWaifCleanup(waif, waifRegistration.remove, waifRegistration{
+		store: registry, classID: classID, identity: identity,
 	})
+}
+
+// The cleanup argument must not reach the WAIF. The Store can hold the WAIF
+// through world state, so capture the weak Store handle.
+type waifRegistration struct {
+	store    weak.Pointer[Store]
+	classID  types.ObjID
+	identity types.WaifIdentity
+}
+
+func (registration waifRegistration) remove() {
+	if s := registration.store.Value(); s != nil {
+		s.unregisterWaif(registration.classID, registration.identity)
+	}
 }
 
 func (s *Store) unregisterWaif(classID types.ObjID, identity types.WaifIdentity) {
