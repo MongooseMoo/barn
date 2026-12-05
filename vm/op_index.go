@@ -155,19 +155,23 @@ func (vm *VM) executeRangeSet() error {
 	coll := vm.CurrentFrame().Locals[varIdx]
 
 	// Perform range assignment based on collection type
+	if value.Type() != coll.Type() {
+		return typeMismatchError(value.Type(), coll.Type())
+	}
+	if coll.Type() == types.TYPE_LIST || coll.Type() == types.TYPE_STR {
+		if end.Type() != types.TYPE_INT {
+			return typeMismatchError(end.Type(), types.TYPE_INT)
+		}
+		if start.Type() != types.TYPE_INT {
+			return typeMismatchError(start.Type(), types.TYPE_INT)
+		}
+	}
 	var newColl types.Value
 	switch coll.Type() {
 	case types.TYPE_LIST:
-		if start.Type() != types.TYPE_INT || end.Type() != types.TYPE_INT {
-			return newMooError(types.E_TYPE, "range indices must be integers")
-		}
 		startIdx := start.Int()
 		endIdx := end.Int()
 
-		// Value must be a list
-		if value.Type() != types.TYPE_LIST {
-			return newMooError(types.E_TYPE, "list range assignment requires a list value")
-		}
 		length := coll.Len()
 
 		if err := checkRangeSetBounds(startIdx, endIdx, int64(length), "list"); err != nil {
@@ -178,16 +182,9 @@ func (vm *VM) executeRangeSet() error {
 		newColl = coll.ReplaceListRange(prefixLen, listRangeSuffixOffset(endIdx, length), value)
 
 	case types.TYPE_STR:
-		if start.Type() != types.TYPE_INT || end.Type() != types.TYPE_INT {
-			return newMooError(types.E_TYPE, "range indices must be integers")
-		}
 		startIdx := start.Int()
 		endIdx := end.Int()
 
-		// Value must be a string
-		if value.Type() != types.TYPE_STR {
-			return newMooError(types.E_TYPE, "string range assignment requires a string value")
-		}
 		newStr := value
 
 		s := coll.Str()
@@ -216,12 +213,12 @@ func (vm *VM) executeRangeSet() error {
 	case types.TYPE_MAP:
 		// Toast execute.cc EOP_RANGESET: the value type, then the bound
 		// types, then the keys. There is no from > to check.
-		if value.Type() != types.TYPE_MAP {
-			return newMooError(types.E_TYPE, "map range assignment requires a map value")
-		}
 		newMap := value
-		if !types.IsValidMapKey(start) || !types.IsValidMapKey(end) {
-			return newMooError(types.E_TYPE, "range indices must be integers or map keys")
+		if !types.IsValidMapKey(end) {
+			return mapLiteralKeyTypeError(end)
+		}
+		if !types.IsValidMapKey(start) {
+			return mapLiteralKeyTypeError(start)
 		}
 		startIdx := coll.KeyPosition(start)
 		if startIdx == 0 {
@@ -240,7 +237,7 @@ func (vm *VM) executeRangeSet() error {
 		newColl = types.NewMap(result)
 
 	default:
-		return newMooErrorf(types.E_TYPE, "cannot range-assign to %s", coll.Type().String())
+		return typeMismatchError(coll.Type(), types.TYPE_LIST, types.TYPE_MAP, types.TYPE_STR)
 	}
 
 	// Check size limits on the result
