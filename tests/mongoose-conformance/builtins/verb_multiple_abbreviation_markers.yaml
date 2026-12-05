@@ -1,0 +1,16 @@
+name: verb_multiple_abbreviation_markers
+description: Verb lookup recognizes every asterisk in an alias as an abbreviation marker.
+tests:
+  - name: verb_multiple_abbreviation_markers
+    steps:
+      - run: |
+          o = create($nothing);
+          add_verb(o, {player, "rxd", "a*b*c f**oo"}, {"this", "none", "this"});
+          set_verb_code(o, 1, {"return 42;"});
+          add_verb(o, {player, "rxd", "x*y*"}, {"this", "none", "this"});
+          set_verb_code(o, 2, {"return 43;"});
+          results = {o:a(), o:ab(), o:abc(), o:f(), o:fo(), o:foo(), o:x(), o:xy(), o:xysuffix(), verb_info(o, "abc")[3], verb_info(o, "xysuffix")[3], `o:("ab*c")() ! E_VERBNF => "missing"', `o:("f*o")() ! E_VERBNF => "missing"', `o:xwrong() ! E_VERBNF => "missing"'};
+          recycle(o);
+          return results;
+        expect:
+          value: [42, 42, 42, 42, 42, 42, 43, 43, 43, "a*b*c f**oo", "x*y*", "missing", "missing", "missing"]
