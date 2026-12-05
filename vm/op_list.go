@@ -1,8 +1,40 @@
 package vm
 
 import (
+	"github.com/MongooseMoo/barn/bytecode"
 	"github.com/MongooseMoo/barn/types"
 )
+
+// fastListPair consumes MAKE_LIST 1, a tick-free local or constant load, and
+// LIST_APPEND without allocating the singleton prefix. The encoded instructions
+// are still used at tick checkpoints, under coverage, and on errors.
+func (vm *VM) fastListPair(frame *StackFrame, code []byte, ip int) int {
+	if len(code)-ip < 5 || code[ip+1] != 1 || code[ip+4] != byte(bytecode.OP_LIST_APPEND) || vm.SP == 0 {
+		return 0
+	}
+	var second types.Value
+	switch bytecode.OpCode(code[ip+2]) {
+	case bytecode.OP_GET_VAR:
+		second = frame.Locals[code[ip+3]]
+		if second.IsUnbound() {
+			return 0
+		}
+	case bytecode.OP_PUSH:
+		second = frame.Program.Constants[code[ip+3]]
+	default:
+		return 0
+	}
+	if !vm.fastTick() {
+		return 0
+	}
+	pair := types.NewList2(vm.Stack[vm.SP-1], second)
+	if vm.Builtins.CheckListLimitForTask(vm.Context, pair) != types.E_NONE {
+		vm.Ticks--
+		return 0
+	}
+	vm.Stack[vm.SP-1] = pair
+	return 5
+}
 
 func (vm *VM) executeMakeList() error {
 	count := vm.FetchByte()
