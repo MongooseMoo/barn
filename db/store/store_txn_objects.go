@@ -239,8 +239,8 @@ func (tx *StoreTxn) CreateObject(parents []types.ObjID, owner types.ObjID, anony
 	stampObjectAll(obj, tx.readTS)
 
 	st := tx.ensureStage()
-	lazySet(&st.createdObjects, newID, cloneObjectForReadTxn(obj))
 	tx.recordCreationTombstone(newID, st)
+	lazySet(&st.createdObjects, newID, cloneObjectForReadTxn(obj))
 	lazySet(&tx.objects, newID, obj)
 	tx.beforeFirstOwn()
 	lazySet(&tx.owned, newID, facetsAll)
