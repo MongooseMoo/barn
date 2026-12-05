@@ -2,8 +2,9 @@ package parser
 
 import (
 	"errors"
-	"github.com/MongooseMoo/barn/ir"
 	"strings"
+
+	"github.com/MongooseMoo/barn/ir"
 )
 
 // ErrNULInSource identifies bytes that canonical MOO source cannot represent.
@@ -11,13 +12,16 @@ var ErrNULInSource = errors.New("NUL byte is not representable in MOO source")
 
 // Lexer tokenizes MOO source code
 type Lexer struct {
-	input        string
-	position     int  // current position in input (points to current char)
-	readPosition int  // current reading position in input (after current char)
-	ch           byte // current char under examination
-	line         int
-	column       int
-	lexicalError *ParseError
+	input           string
+	position        int  // current position in input (points to current char)
+	readPosition    int  // current reading position in input (after current char)
+	ch              byte // current char under examination
+	line            int
+	column          int
+	lexicalError    *ParseError
+	quoteErrors     []*ParseError
+	quoteAtEOF      bool
+	malformedNumber *ParseError
 	// highByteEnd records that the program text ended at a byte above 127.
 	highByteEnd bool
 }
@@ -87,6 +91,9 @@ func (l *Lexer) readNULToken() Token {
 // NextToken returns the next token from the input
 func (l *Lexer) NextToken() Token {
 	var tok Token
+	if l.malformedNumber != nil {
+		return Token{Type: TOKEN_EOF, Position: l.malformedNumber.Position}
+	}
 
 	// Consume whitespace and consecutive block comments to a fixed point.
 	// Comments do not nest; a slash followed by anything else remains division.
@@ -141,7 +148,9 @@ func (l *Lexer) NextToken() Token {
 		// Toast reports unexpected-EOF errors on a phantom final line
 		// (numLines+1). Source is joined with "\n" and has no trailing
 		// newline, so l.line == numLines here; +1 matches Toast's behavior.
-		tok.Position.Line = l.line + 1
+		if !l.quoteAtEOF {
+			tok.Position.Line++
+		}
 	case '(':
 		tok.Type = TOKEN_LPAREN
 		tok.Value = string(l.ch)
@@ -388,61 +397,34 @@ func (l *Lexer) readNumber() Token {
 	}
 
 	start := l.position
+	tok.Type = TOKEN_INT
 	if l.ch == '.' {
 		tok.Type = TOKEN_FLOAT
 		l.readChar()
-		for isDigit(l.ch) {
-			l.readChar()
-		}
-		if l.ch == 'e' || l.ch == 'E' {
-			l.readChar()
-			if l.ch == '+' || l.ch == '-' {
-				l.readChar()
-			}
-			for isDigit(l.ch) {
-				l.readChar()
-			}
-		}
-		tok.Value = l.input[start:l.position]
-		return tok
 	}
-
-	// Read digits. readNumber is only entered on a leading digit; MOO has no
-	// negative numeric literals (see the '-' case in NextToken), so there is
-	// no negative sign to consume here.
 	for isDigit(l.ch) {
 		l.readChar()
 	}
 
-	// Check for decimal point (float)
-	if l.ch == '.' && l.peekChar() != '.' {
+	if tok.Type == TOKEN_INT && l.ch == '.' && l.peekChar() != '.' {
 		tok.Type = TOKEN_FLOAT
 		l.readChar() // skip '.'
 		for isDigit(l.ch) {
 			l.readChar()
 		}
-		// Check for exponent
-		if l.ch == 'e' || l.ch == 'E' {
-			l.readChar()
-			if l.ch == '+' || l.ch == '-' {
-				l.readChar()
-			}
-			for isDigit(l.ch) {
-				l.readChar()
-			}
-		}
-	} else if l.ch == 'e' || l.ch == 'E' {
-		// Float with exponent but no decimal point
+	}
+	if l.ch == 'e' || l.ch == 'E' {
 		tok.Type = TOKEN_FLOAT
 		l.readChar()
 		if l.ch == '+' || l.ch == '-' {
 			l.readChar()
 		}
+		if !isDigit(l.ch) {
+			return l.stopAtMalformedNumber(tok.Position, "Malformed floating-point literal")
+		}
 		for isDigit(l.ch) {
 			l.readChar()
 		}
-	} else {
-		tok.Type = TOKEN_INT
 	}
 
 	tok.Value = l.input[start:l.position]
@@ -468,13 +450,22 @@ func (l *Lexer) readObjectLiteral() Token {
 		l.readChar()
 	}
 
-	// Read digits
+	if !isDigit(l.ch) {
+		return l.stopAtMalformedNumber(tok.Position, "Malformed object number")
+	}
 	for isDigit(l.ch) {
 		l.readChar()
 	}
 
 	tok.Value = l.input[start:l.position]
 	return tok
+}
+
+// A malformed number ends the token stream. The parser decides whether the
+// preceding tokens already form a complete program.
+func (l *Lexer) stopAtMalformedNumber(pos ir.Position, message string) Token {
+	l.malformedNumber = &ParseError{Position: pos, Msg: message}
+	return Token{Type: TOKEN_EOF, Position: pos}
 }
 
 // readIdentifier reads an identifier or keyword
