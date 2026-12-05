@@ -177,10 +177,25 @@ func (tx *StoreTxn) findProperty(objID types.ObjID, name string) (Property, stri
 // findPropertyFrom is findProperty given root, the transaction's view of objID
 // as an existence check just fetched it, or nil to fetch it here.
 func (tx *StoreTxn) findPropertyFrom(objID types.ObjID, root *Object, name string) (Property, string, types.ErrorCode) {
+	ownedRoot := len(tx.owned) != 0 && tx.owned[objID] != 0
+	var local *propertySlotLookup
+	if ownedRoot {
+		if root == nil {
+			root = tx.object(objID)
+		}
+		if validLiveObject(root) {
+			key, prop, ok := root.properties.find(name)
+			if ok && !prop.clear {
+				tx.markPropertyReadKey(objID, key, prop)
+				return prop, key, types.E_NONE
+			}
+			local = &propertySlotLookup{prop: prop, found: ok}
+		}
+	}
 	// A live transaction reads the store as it is now, which no memo
 	// describes. A writer's entries never pass through an object it owns
 	// (storePropResolve, propStepsCurrent).
-	cacheable := !tx.live()
+	cacheable := !ownedRoot && !tx.live()
 	key := propResolveKey{objID: objID, name: name}
 	if cache := tx.propResolve; cacheable && cache != nil {
 		if entry, ok := cache.entries[key]; ok {
@@ -239,11 +254,11 @@ func (tx *StoreTxn) findPropertyFrom(objID types.ObjID, root *Object, name strin
 			}
 		}
 	}
-	prop, actualName, ec, steps := tx.walkProperty(objID, root, nameKey)
+	prop, actualName, ec, steps := tx.walkPropertyFromSlot(objID, root, nameKey, local)
 	if cacheable {
 		tx.storePropResolve(key, nameKey, steps, nil, prop, ec)
 	}
-	if memoActive {
+	if memoActive && !ownedRoot {
 		tx.storePropMemo(memoKey, steps, ec)
 	}
 	return prop, actualName, ec
@@ -258,6 +273,16 @@ func (tx *StoreTxn) findPropertyFrom(objID types.ObjID, root *Object, name strin
 // when not nil, is the transaction's view of objID, used instead of fetching
 // it again. key is the canonical (propertyNameKey) name.
 func (tx *StoreTxn) walkProperty(objID types.ObjID, root *Object, key string) (Property, string, types.ErrorCode, []propWalkStep) {
+	return tx.walkPropertyFromSlot(objID, root, key, nil)
+}
+
+type propertySlotLookup struct {
+	prop  Property
+	found bool
+}
+
+// walkPropertyFromSlot can reuse a lookup already made on the root.
+func (tx *StoreTxn) walkPropertyFromSlot(objID types.ObjID, root *Object, key string, local *propertySlotLookup) (Property, string, types.ErrorCode, []propWalkStep) {
 	var sc *propScratch
 	if tx.direct {
 		sc = directPropScratch.Get().(*propScratch)
@@ -297,7 +322,14 @@ func (tx *StoreTxn) walkProperty(objID types.ObjID, root *Object, key string) (P
 			continue
 		}
 
-		if prop, ok := current.properties.lookup(key); ok {
+		var slot propertySlotLookup
+		if head == 0 && local != nil {
+			slot = *local
+		} else {
+			slot.prop, slot.found = current.properties.lookup(key)
+		}
+		if slot.found {
+			prop := slot.prop
 			actualName := key
 			sc.steps = append(sc.steps, propWalkStep{
 				id: currentID, obj: current, valid: true,
@@ -523,7 +555,7 @@ func (tx *StoreTxn) writeLocalSlot(objID types.ObjID, obj *Object, actualName st
 }
 
 func (tx *StoreTxn) recordLastPropWrite(objID types.ObjID, queryName, canonicalKey string, obj *Object, pw *propertyWrite, baseIdx int32, setIdx int) {
-	if pw == nil || tx.live() || tx.diag != nil || tx.trackNewReads {
+	if tx.live() || tx.diag != nil || tx.trackNewReads {
 		return
 	}
 	if tx.mapKeys[propertyReadKey{objID: objID, name: canonicalKey}] != nil {
@@ -532,10 +564,19 @@ func (tx *StoreTxn) recordLastPropWrite(objID types.ObjID, queryName, canonicalK
 	if tx.staged != nil && len(tx.staged.propertyRenames) > 0 {
 		return
 	}
+	if pw == nil {
+		if tx.staged == nil {
+			return
+		}
+		if _, defined := tx.staged.propertyDefines[propertyWriteKey{objID: objID, name: canonicalKey}]; !defined {
+			return
+		}
+	}
 	if tx.lastPropWrite == nil {
 		tx.lastPropWrite = &lastPropWriteCache{}
 	}
-	*tx.lastPropWrite = lastPropWriteCache{
+	cache := tx.lastPropWrite
+	cache.slots[cache.next] = localPropWrite{
 		objID:     objID,
 		queryName: queryName,
 		key:       canonicalKey,
@@ -544,35 +585,47 @@ func (tx *StoreTxn) recordLastPropWrite(objID types.ObjID, queryName, canonicalK
 		baseIdx:   baseIdx,
 		setIdx:    setIdx,
 	}
+	cache.next = 1 - cache.next
 }
 
-func (tx *StoreTxn) writeLocalPropertyFast(lp *lastPropWriteCache, value types.Value) types.Value {
+func (tx *StoreTxn) cachedLocalProperty(objID types.ObjID, name string) *localPropWrite {
+	if tx.lastPropWrite == nil || tx.diag != nil || tx.trackNewReads {
+		return nil
+	}
+	for i := range tx.lastPropWrite.slots {
+		lp := &tx.lastPropWrite.slots[i]
+		if lp.obj != nil && lp.objID == objID && lp.queryName == name {
+			return lp
+		}
+	}
+	return nil
+}
+
+func (tx *StoreTxn) writeLocalPropertyFast(lp *localPropWrite, prop *Property, def *propertyDefine, value types.Value) types.Value {
 	pw := lp.pw
-	prev := pw.prop.value
+	prev := prop.value
 	if lp.obj.anonymous {
 		// As SetPropertyValue: a value written into an anonymous object escapes.
 		tx.store.MarkFinalizersEscaped(value)
 	}
-	if !pw.prop.clear && prev.Identical(value) {
+	if !prop.clear && prev.Identical(value) {
 		if tx.store != nil {
 			tx.store.propertyWriteElisions.Add(1)
 		}
 		return prev
 	}
-	if pw.hasOrig && !pw.orig.clear && pw.orig.value.Identical(value) {
-		pw.prop.clear = false
-		pw.prop.value = value
-		lp.obj.properties.updateAt(lp.key, lp.baseIdx, lp.setIdx, pw.prop)
+	prop.clear = false
+	prop.value = value
+	lp.obj.properties.updateAt(lp.key, lp.baseIdx, lp.setIdx, *prop)
+	if def != nil {
+		tx.staged.propertyDefines[propertyWriteKey{objID: lp.objID, name: lp.key}] = *def
+	} else if pw.hasOrig && !pw.orig.clear && pw.orig.value.Identical(value) {
 		delete(tx.propertyWrites, propertyWriteKey{objID: lp.objID, name: lp.key})
-		lp.pw = nil
+		tx.clearLastPropWrite()
 		if tx.store != nil {
 			tx.store.propertyWriteElisions.Add(1)
 		}
-		return prev
 	}
-	pw.prop.clear = false
-	pw.prop.value = value
-	lp.obj.properties.updateAt(lp.key, lp.baseIdx, lp.setIdx, pw.prop)
 	return prev
 }
 
@@ -624,11 +677,22 @@ func (tx *StoreTxn) WriteLocalProperty(objID types.ObjID, name string, value typ
 		}
 		return view.Value, LocalWriteDone, types.E_NONE, nil
 	}
-	if lp := tx.lastPropWrite; lp != nil && lp.pw != nil && lp.objID == objID && lp.queryName == name && tx.diag == nil && !tx.trackNewReads {
-		if err := check(lp.pw.prop.View(lp.key)); err != nil {
-			return types.None, LocalWriteRefused, types.E_NONE, err
+	if lp := tx.cachedLocalProperty(objID, name); lp != nil {
+		if pw := lp.pw; pw != nil {
+			if err := check(pw.prop.View(lp.key)); err != nil {
+				return types.None, LocalWriteRefused, types.E_NONE, err
+			}
+			return tx.writeLocalPropertyFast(lp, &pw.prop, nil, value), LocalWriteDone, types.E_NONE, nil
 		}
-		return tx.writeLocalPropertyFast(lp, value), LocalWriteDone, types.E_NONE, nil
+		// Definitions keep their spelling and value in the staged map.
+		if st := tx.staged; st != nil {
+			if def, ok := st.propertyDefines[propertyWriteKey{objID: objID, name: lp.key}]; ok {
+				if err := check(def.prop.View(lp.key)); err != nil {
+					return types.None, LocalWriteRefused, types.E_NONE, err
+				}
+				return tx.writeLocalPropertyFast(lp, &def.prop, &def, value), LocalWriteDone, types.E_NONE, nil
+			}
+		}
 	}
 	obj, ec := tx.existingObject(objID)
 	if ec != types.E_NONE {
