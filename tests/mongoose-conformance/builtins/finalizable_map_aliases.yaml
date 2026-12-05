@@ -1,0 +1,30 @@
+name: finalizable_map_aliases
+description: A WAIF retained by multiple entries and an old map alias remains callable after replacement and deletion.
+requires:
+  builtins: [new_waif]
+tests:
+  - name: map_replacement_and_aliases_keep_waifs_live
+    permission: wizard
+    steps:
+      - run: |
+          c = create($nothing);
+          try
+            add_verb(c, {player, "rxd", "make"}, {"this", "none", "this"});
+            set_verb_code(c, "make", {"return new_waif();"});
+            add_verb(c, {player, "rxd", ":ping"}, {"this", "none", "this"});
+            set_verb_code(c, ":ping", {"return 42;"});
+            w = c:make();
+            m = [];
+            for i in [1..32]
+              m[i] = w;
+            endfor
+            old = m;
+            w = 0;
+            m[1] = c:make();
+            m = mapdelete(m, 2);
+            return {old[1] == m[32], old[1] == m[1], old[2]:ping(), m[1]:ping(), m[32]:ping()};
+          finally
+            recycle(c);
+          endtry
+        expect:
+          value: [1, 0, 42, 42, 42]
