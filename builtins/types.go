@@ -189,10 +189,13 @@ func builtinTofloat(ctx *Execution, args []types.Value) types.Result {
 // builtinToliteral converts a value to its MOO literal string representation
 // toliteral(value) -> str
 func builtinToliteral(ctx *Execution, args []types.Value) types.Result {
-	resultStr := publicLiteral(args[0])
-
-	// Check string length limit (update from load_server_options cache first)
+	// Render at most one byte past the quota so an exact fit still succeeds.
 	ctx.Session.UpdateContextLimits(ctx.Context)
+	maxBytes := math.MaxInt
+	if limit := ctx.MaxStringConcat; limit > 0 && limit < math.MaxInt {
+		maxBytes = limit + 1
+	}
+	resultStr := args[0].PublicLiteralPrefix(maxBytes)
 	if ctx.CheckStringLimit(len(resultStr)) != types.E_NONE {
 		return ctx.spaceResult()
 	}
@@ -203,33 +206,7 @@ func builtinToliteral(ctx *Execution, args []types.Value) types.Result {
 // PublicLiteral renders value as toliteral() does, the form Toast's
 // unparse_value gives error messages.
 func PublicLiteral(value types.Value) string {
-	return publicLiteral(value)
-}
-
-func publicLiteral(value types.Value) string {
-	switch value.Type() {
-	case types.TYPE_ANON:
-		return "*anonymous*"
-	case types.TYPE_WAIF:
-		return fmt.Sprintf("[[class = #%d, owner = #%d]]", value.Class(), value.Owner())
-	case types.TYPE_LIST:
-		elements := value.Elements()
-		parts := make([]string, len(elements))
-		for i := range elements {
-			parts[i] = publicLiteral(elements[i])
-		}
-		return "{" + strings.Join(parts, ", ") + "}"
-	case types.TYPE_MAP:
-		// Tree order — Toast's toliteral walks the rbtree with no re-sort.
-		pairs := value.Pairs()
-		parts := make([]string, len(pairs))
-		for i := range pairs {
-			parts[i] = publicLiteral(pairs[i][0]) + " -> " + publicLiteral(pairs[i][1])
-		}
-		return "[" + strings.Join(parts, ", ") + "]"
-	default:
-		return value.String()
-	}
+	return value.PublicLiteralPrefix(math.MaxInt)
 }
 
 // builtinToobj converts a value to an object reference
