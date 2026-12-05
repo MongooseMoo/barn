@@ -192,12 +192,17 @@ func (tx *StoreTxn) findPropertyFrom(objID types.ObjID, root *Object, name strin
 			local = &propertySlotLookup{prop: prop, found: ok}
 		}
 	}
-	// A live transaction reads the store as it is now, which no memo
-	// describes. A writer's entries never pass through an object it owns
-	// (storePropResolve, propStepsCurrent).
-	cacheable := !ownedRoot && !tx.live()
+	// A live transaction reads the store as it is now, which no memo describes.
+	cacheable := !tx.live()
+	cache := tx.propResolve
+	if cacheable && ownedRoot && cache != nil && cache.ownedGeneration != 0 &&
+		cache.ownedNames == 0 && !cache.hasOwnedRead {
+		// A provider write followed by one read need not enter the memo.
+		cache.hasOwnedRead = true
+		cacheable = false
+	}
 	key := propResolveKey{objID: objID, name: name}
-	if cache := tx.propResolve; cacheable && cache != nil {
+	if cacheable && cache != nil {
 		if entry, ok := cache.entries[key]; ok {
 			if !entry.current(tx, root) {
 				delete(cache.entries, key)
@@ -240,11 +245,7 @@ func (tx *StoreTxn) findPropertyFrom(objID types.ObjID, root *Object, name strin
 					tx.storePropResolve(key, nameKey, steps, nil, prop, ec)
 				}
 			} else {
-				var unowned bool
-				prop, ec, unowned, hit = tx.replayPropMemo(nameKey, memo)
-				if hit && unowned {
-					tx.storePropResolve(key, nameKey, nil, memo, prop, ec)
-				}
+				prop, ec, hit = tx.replayPropMemo(key, nameKey, memo, cacheable)
 			}
 			if hit {
 				if ec != types.E_NONE {
@@ -516,6 +517,8 @@ func (tx *StoreTxn) SetPropertyValue(objID types.ObjID, name string, value types
 		defined: false,
 		version: inherited.version,
 	}
+	// The lookup above can file an owned-path resolution for the old view.
+	tx.invalidateOwnedPropResolve()
 	obj.properties.put(inheritedName, override)
 	tx.stagePropertyValueKey(objID, inheritedName, inheritedName, override, value, Property{}, false)
 	return types.E_NONE
@@ -613,6 +616,9 @@ func (tx *StoreTxn) writeLocalPropertyFast(lp *localPropWrite, prop *Property, d
 			tx.store.propertyWriteElisions.Add(1)
 		}
 		return prev
+	}
+	if cache := tx.propResolve; cache != nil && cache.ownedGeneration != 0 {
+		cache.invalidateOwnedPropValue(lp.key)
 	}
 	prop.clear = false
 	prop.value = value
