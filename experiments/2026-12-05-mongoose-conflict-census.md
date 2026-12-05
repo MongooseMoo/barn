@@ -15,6 +15,10 @@
 
 The tracked run ended with `PASS`. The subsequent control stopped before measurement at `snapshot home repair failed: {2, {E_INVIND, "Invalid indirection", 0}}`. Host CPU samples around the tracked run were 40% and 100%, and around the control they were 100% and 60%. These runs provide no idle-host estimate of tracking overhead. Three valid measured pairs remain outstanding. Both modes also retain the baseline typed conflict records and per-key counters, so an on/off comparison would only measure the additional cost of optional tracking.
 
+Three shorter retries on the same checkpoint completed the same startup repair and passed. The failing control log contains only the generic exception result, so it cannot distinguish a nonexistent receiver in a property expression from one in a verb call, including a nested call from a room's `accept`. The harness now retains the native error message and structured frames if the same repair fails again. [MOO property values](https://brn227.brown.wmich.edu/Barn/files/docs/lambdamoo/pm1.8.1/ProgrammersManual_24.html), [MOO verb calls](https://lambda.moo.mud.org/pub/MOO/html/ProgrammersManual_25.html).
+
+The follow-up comparison waited eight minutes for a quiet start on the same host. Across 40 pre-run windows, mean processor use ranged from 21.24% to 78.33%. The chosen admission criteria were a mean of at most 12.5% and a peak of at most 20% across six native processor samples spaced two seconds apart. No window qualified, so no additional measurement started. An idle period on the fixture workstation or a dedicated machine with access to the same pinned inputs is required for the three controlled pairs.
+
 ## Keys above 5% of 16-player losses
 
 | Key | Losses | Share of lost commits | Losses per command | Sole mismatch | Stale at first read |
