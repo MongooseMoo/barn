@@ -315,6 +315,7 @@ jobs:
           cp -R moo-conformance-tests/src/moo_conformance/_db/. .tmp/conformance/db/
           uv run --project moo-conformance-tests --frozen moo-conformance \
             --moo-suite-path=language/waif_verb_prefix.yaml \
+            --moo-suite-path=builtins/finalizable_map_aliases.yaml \
             --candidate-root="${{ github.workspace }}" \
             --moo-suite-root="${{ github.workspace }}/tests/mongoose-conformance" \
             --moo-suite-path=builtins/move_accept_containment.yaml \
