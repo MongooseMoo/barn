@@ -499,7 +499,6 @@ func builtinLocations(ctx *Execution, args []types.Value) types.Result {
 
 	var (
 		baseID      types.ObjID
-		hasBase     bool
 		checkParent bool
 	)
 	if len(args) >= 2 {
@@ -507,7 +506,6 @@ func builtinLocations(ctx *Execution, args []types.Value) types.Result {
 			return types.Err(types.E_TYPE)
 		}
 		baseID = args[1].ID()
-		hasBase = true
 	}
 	if len(args) == 3 {
 		var ok bool
@@ -524,7 +522,7 @@ func builtinLocations(ctx *Execution, args []types.Value) types.Result {
 			break
 		}
 
-		if hasBase {
+		if baseID != 0 {
 			if !checkParent && locID == baseID {
 				break
 			}
@@ -598,14 +596,10 @@ func builtinNextRecycledObject(ctx *Execution, args []types.Value) types.Result 
 
 	start := types.ObjID(-1)
 	if len(args) == 1 {
-		switch args[0].Type() {
-		case types.TYPE_OBJ, types.TYPE_ANON:
-			start = args[0].ID()
-		case types.TYPE_INT:
-			start = types.ObjID(args[0].Int())
-		default:
+		if args[0].Type() != types.TYPE_OBJ {
 			return types.Err(types.E_TYPE)
 		}
+		start = args[0].ID()
 		// Toast rejects every negative start (objects.cc:1285), so the scan
 		// below never walks up from a large negative id.
 		if start < 0 {
@@ -747,7 +741,7 @@ func objectsHierarchyDescriptors() []Descriptor {
 		function("locate_by_name", Ambient, builtinLocateByName, 1, 2, 2, argFlag),
 		function("locations", Snapshot, builtinLocations, 1, 3, 1, 1, argFlag),
 		function("owned_objects", Ambient, builtinOwnedObjects, 1, 1, 1),
-		{Name: "next_recycled_object", Implementation: builtinNextRecycledObject, Signature: &Signature{MinArgs: 0, MaxArgs: 1, ArgTypes: []int64{1}, Alternatives: map[int][]int64{0: {0}}}, Visibility: Public, Effect: Transactional, Determinism: Ambient, Capability: config.Core},
+		function("next_recycled_object", Ambient, builtinNextRecycledObject, 0, 1, 1),
 		function("recycled_objects", Ambient, builtinRecycledObjects, 0, 0),
 		function("recreate", Ambient, builtinRecreate, 2, 3, 1, 1, 1),
 		function("waif_stats", Ambient, builtinWaifStats, 0, 0),
