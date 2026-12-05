@@ -179,3 +179,57 @@ Full independent `go test ./vm ./types ./compiler -count=1`
 finished with `ok` for VM (270.027s), types (6.209s) and compiler
 (1.815s). The separately added native restart regression passed
 its focused run. The follow-up is committed on the same branch.
+
+## Medium range reads
+
+Isolate the medium-slice cost while preserving copied ownership,
+retained-value lifetimes, and native bytecode behavior.
+
+The original workload repeatedly reads the same exact bounds from
+the same immutable list. The latest paired differential measured
+177.50 ms Barn / 52.92 ms Toast. The slice allocation profile places
+97.91% of allocated bytes in the copied element backing. Using a
+view would keep unselected Go references and the whole backing alive.
+List identity comparisons are structural, and copy-on-write list
+operations preserve the existing visible elements. Try a per-VM
+one-entry weak memo for repeated immutable slices, retaining copied
+ownership and bypassing finalizable results.
+
+Ten paired Go samples show 42.936 → 3.062 ms (−92.87%) and
+60,237 → 243 allocations for repeated medium reads. Repeated
+large reads fall from 115.641 → 1.572 ms. Small, changing-bound,
+changing-source, and large changing-bound cases show no significant
+timing or allocation regression. The first access only records a
+non-owning admission hint. Matching reads resolve weak source and
+result identity, and the copy is recreated if either is gone.
+
+The actual 200,000-call differential now reports 20.53 ms Barn and
+56.69 ms Toast, with all 63 values matching. Managed stock Toast
+and Barn each report `5 passed` including admission, a retained
+WAIF remaining usable, the unselected WAIF being finalized, and
+copied aliases surviving subsequent writes. Ten repetitions of
+the direct types regressions passed, including Go collection of
+a discarded source and of an unused result held only by the memo.
+
+Current master and #1814, #1793, #1799, #1798 and #1818 merged
+cleanly in merge-tree checks. Draft `slice-pr-update.md` is in
+the campaign directory. #1295 stays open for its 16 KB allocation
+target even though the original medium read now beats the oracle.
+
+`sliceList` is the only TYPE_LIST representation. Small inline
+holders also store ordinary 24-byte Values. The 16 KB estimate
+cannot describe a separately owned flat 1,000-element result on
+amd64; the measured 24,624 bytes consists of that owned backing
+and its header. Weak slice memoization changes only repeated
+reads and does not discount the physical write result storage.
+
+The initial checkpoint regression exhausted the 100-tick source
+fixture budget while building its list, before reaching suspend.
+The fixture now uses a literal list and exercises the same memo
+path within the existing budget.
+
+The corrected native checkpoint regression passed, including
+restoring a warm-read task and reading after source mutation.
+Focused VM, types and compiler tests passed. The final types
+holdout then passed 20 repetitions, including a simulated admission
+address reuse while preserving exact weak source identity.

@@ -357,7 +357,7 @@ func (vm *VM) executeRange() error {
 			return newMooError(types.E_RANGE, "list range end out of range")
 		}
 
-		vm.Push(collection.Slice(int(startIdx), int(endIdx)))
+		vm.Push(collection.SliceWithMemo(int(startIdx), int(endIdx), &vm.listSliceMemo))
 		return nil
 
 	case types.TYPE_STR:

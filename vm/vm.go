@@ -76,6 +76,7 @@ type VM struct {
 	// handleErrorWithReason aborts the task when it is not ticksOK.
 	handlerTick tickOutcome
 
+	listSliceMemo            types.ListSliceMemo
 	lastWaifClassPropertyKey string
 }
 
