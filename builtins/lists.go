@@ -224,6 +224,9 @@ func builtinIsMember(ctx *Execution, args []types.Value) types.Result {
 		if value.Type() == types.TYPE_STR {
 			return types.Ok(types.NewInt(int64(args[1].ListIndexOfString(value.Str(), caseMatters))))
 		}
+		if index, handled := args[1].ListIndexOfScalar(value, ctx != nil && ctx.RuntimeOptions.PromoteNumbers); handled {
+			return types.Ok(types.NewInt(int64(index)))
+		}
 		// Find value in list (case-sensitive for strings)
 		for i, item := range args[1].Elements() {
 			if eq, handled := promoteMemberEqual(ctx, value, item); handled {
