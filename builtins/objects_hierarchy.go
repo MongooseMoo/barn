@@ -587,12 +587,10 @@ func builtinRecycledObjects(ctx *Execution, args []types.Value) types.Result {
 		return res
 	}
 	out := make([]types.Value, 0)
-	upper := store.NextID()
-	for id := types.ObjID(0); id < upper; id++ {
-		if store.DirectTxn().IsRecycled(id) {
-			out = append(out, types.NewObj(id))
-		}
-	}
+	store.VisitRecycledObjects(0, func(id types.ObjID) bool {
+		out = append(out, types.NewObj(id))
+		return true
+	})
 	return types.Ok(types.NewList(out))
 }
 
@@ -629,17 +627,12 @@ func builtinNextRecycledObject(ctx *Execution, args []types.Value) types.Result 
 	if len(args) == 1 && start > store.DirectTxn().MaxObject() {
 		return types.Err(types.E_INVARG)
 	}
-	upper := store.NextID()
-	scanStart := start + 1
-	if len(args) == 1 {
-		scanStart = start
-	}
-	for id := scanStart; id < upper; id++ {
-		if store.DirectTxn().IsRecycled(id) {
-			return types.Ok(types.NewObj(id))
-		}
-	}
-	return types.Ok(types.NewInt(0))
+	result := types.NewInt(0)
+	store.VisitRecycledObjects(start, func(id types.ObjID) bool {
+		result = types.NewObj(id)
+		return false
+	})
+	return types.Ok(result)
 }
 
 func builtinRecreate(ctx *Execution, args []types.Value) types.Result {

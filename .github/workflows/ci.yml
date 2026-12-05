@@ -329,6 +329,7 @@ jobs:
             --moo-suite-path=builtins/finished_tasks_anonymous_receiver.yaml \
             --moo-suite-path=builtins/substitute_trailing_percent.yaml \
             --moo-suite-path=builtins/match_moo_pattern_syntax.yaml \
+            --moo-suite-path=builtins/recycled_object_scan.yaml \
             --moo-suite-path=builtins/recycle_unrelated_tasks.yaml \
             --moo-suite-path=builtins/floatstr_precision.yaml \
             --moo-suite-path=builtins/file_writelines.yaml \
