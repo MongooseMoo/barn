@@ -17,7 +17,7 @@ func TestRejectStringAcrossSourceLines(t *testing.T) {
 		if program != nil || len(diagnostics) != 2 {
 			t.Fatalf("source=%q program=%v diagnostics=%v", source, program, diagnostics)
 		}
-		for i, want := range []string{"Line 1:  Missing quote", "Line 2:  syntax error"} {
+		for i, want := range []string{"Line 1:  Missing quote", "Line 1:  syntax error"} {
 			if diagnostics[i].Error() != want {
 				t.Fatalf("source=%q diagnostic=%v want=%q", source, diagnostics[i], want)
 			}

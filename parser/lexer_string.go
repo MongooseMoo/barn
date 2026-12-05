@@ -42,6 +42,8 @@ func (l *Lexer) readString() Token {
 		}
 		if l.ch == '\n' || l.ch == 0 {
 			l.quoteErrors = append(l.quoteErrors, &ParseError{Position: tok.Position, Msg: "Missing quote"})
+			// At EOF the string consumes Toast's implicit final newline.
+			l.quoteAtEOF = l.ch == 0
 			break
 		}
 		decoded = append(decoded, l.ch)
@@ -53,5 +55,11 @@ func (l *Lexer) readString() Token {
 
 	tok.Value = l.input[start:l.position] // Store the full quoted string
 	tok.Literal = string(decoded)
+	if l.ch == '\n' {
+		// Toast consumes this newline while reading the string, before its
+		// whitespace scanner can count it toward the diagnostic line.
+		l.line--
+		l.readChar()
+	}
 	return tok
 }

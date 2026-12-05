@@ -20,6 +20,7 @@ type Lexer struct {
 	column          int
 	lexicalError    *ParseError
 	quoteErrors     []*ParseError
+	quoteAtEOF      bool
 	malformedNumber *ParseError
 	// highByteEnd records that the program text ended at a byte above 127.
 	highByteEnd bool
@@ -147,7 +148,9 @@ func (l *Lexer) NextToken() Token {
 		// Toast reports unexpected-EOF errors on a phantom final line
 		// (numLines+1). Source is joined with "\n" and has no trailing
 		// newline, so l.line == numLines here; +1 matches Toast's behavior.
-		tok.Position.Line = l.line + 1
+		if !l.quoteAtEOF {
+			tok.Position.Line++
+		}
 	case '(':
 		tok.Type = TOKEN_LPAREN
 		tok.Value = string(l.ch)
