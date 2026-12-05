@@ -53,8 +53,8 @@ type goMap struct {
 	index    *mapIndex
 	count    int
 	rootOnce sync.Once
-	// equalityProof caches the ordered-key check and can rule out equality
-	// for indexed maps with ordinary string keys and integer values.
+	// equalityProof caches facts about immutable contents. Its low bits
+	// hold the mismatch fingerprint; the high bits hold independent proofs.
 	equalityProof atomic.Uint32
 	root          *toastLookupNode
 	// finalizable caches whether any key or value (transitively) is an
@@ -967,7 +967,20 @@ func (v Value) mapPairsList() [][2]Value {
 // mapEqual is MOO map ==. The common case can pair entries by map key without
 // building either lookup tree.
 func mapEqual(a, b Value) bool {
-	return entriesEqual(a, b, matchEqualMapEntries, equalOrderedMapPairs)
+	var same *goMap
+	if a.ref == b.ref && a.n == 0 {
+		same = a.goMap()
+		if same.equalityProof.Load()&mapEqualitySelf != 0 {
+			return true
+		}
+	}
+	equal := entriesEqual(a, b, matchEqualMapEntries, equalOrderedMapPairs)
+	if equal && same != nil {
+		// Do not infer reflexivity from identity: keys or nested values
+		// can contain NaN. Cache only the operator's successful comparison.
+		same.equalityProof.Or(mapEqualitySelf)
+	}
+	return equal
 }
 
 func matchEqualMapEntries(key, val, otherKey, otherVal Value, found bool) (equal, ordered bool) {
@@ -983,8 +996,9 @@ func equalOrderedMapPairs(left, right [][2]Value) bool {
 	return true
 }
 
-// MapEntriesEqual compares two maps by pairing keys. match can request an
-// ordered comparison when it recognizes another possible match. equalOrdered
+// MapEntriesEqual compares maps for strict MOO equality by pairing keys.
+// match rejects missing pairs but can request an ordered comparison when it
+// recognizes another possible match. equalOrdered
 // receives two equal-length pair lists in the historical equality order. Either map can
 // supply the first key and value passed to match. Both MOO equality modes
 // agree on identical ordinary keys and integer values, so the comparison can
@@ -1001,18 +1015,22 @@ func entriesEqual(a, b Value, match func(key, val, otherKey, otherVal Value, fou
 	if count == 0 {
 		return true
 	}
+	var am, bm *goMap
+	var leftProof, rightProof uint32
 	if a.n == 0 && b.n == 0 {
-		am, bm := a.goMap(), b.goMap()
+		am, bm = a.goMap(), b.goMap()
+		leftProof, rightProof = am.equalityProof.Load(), bm.equalityProof.Load()
 		if am.index != nil && bm.index != nil {
-			left, right := am.equalityProof.Load(), bm.equalityProof.Load()
+			left, right := leftProof&^mapEqualityFlags, rightProof&^mapEqualityFlags
 			if left >= firstMapFingerprint && right >= firstMapFingerprint && left != right {
 				return false
 			}
 		}
 	}
+	plain := leftProof&rightProof&mapEqualityPlain != 0
 	var ordered, stringMismatch bool
 	if allMatched(a, b, func(key, val, otherKey, otherVal Value, found bool) bool {
-		if mapStringKeyNeedsOrder(key) {
+		if !plain && mapStringKeyNeedsOrder(key) {
 			ordered = true
 			return false
 		}
@@ -1034,6 +1052,15 @@ func entriesEqual(a, b Value, match func(key, val, otherKey, otherVal Value, fou
 		stringMismatch = !equal && key.Type() == TYPE_STR
 		return equal
 	}) {
+		// The unordered walk paired every key by lookup and saw no
+		// special string key. Lookup cannot pair a special key with an
+		// ordinary one, and the maps have equal lengths.
+		if am != nil && !plain {
+			am.equalityProof.Or(mapEqualityPlain)
+			if am != bm {
+				bm.equalityProof.Or(mapEqualityPlain)
+			}
+		}
 		return true
 	}
 	// A plain string key can have a Unicode or escaped counterpart, and the
@@ -1091,6 +1118,12 @@ const (
 	firstMapFingerprint
 )
 
+const (
+	mapEqualitySelf  uint32 = 1 << 31
+	mapEqualityPlain uint32 = 1 << 30
+	mapEqualityFlags        = mapEqualitySelf | mapEqualityPlain
+)
+
 func mapStringMismatchProof(v Value) uint32 {
 	if v.n != 0 {
 		for _, entry := range v.flatMap().entries() {
@@ -1114,7 +1147,7 @@ func (m *goMap) stringMismatchProof() uint32 {
 		}
 		return mapNoFingerprint
 	}
-	if proof := m.equalityProof.Load(); proof != mapEqualityUnchecked {
+	if proof := m.equalityProof.Load() &^ mapEqualityFlags; proof != mapEqualityUnchecked {
 		return proof
 	}
 	var fingerprint uint32
@@ -1139,12 +1172,14 @@ func (m *goMap) stringMismatchProof() uint32 {
 	case !fingerprintable:
 		proof = mapNoFingerprint
 	default:
-		proof = fingerprint
+		proof = fingerprint &^ mapEqualityFlags
 		if proof < firstMapFingerprint {
 			proof += firstMapFingerprint
 		}
 	}
-	m.equalityProof.Store(proof)
+	// Concurrent scans derive the same fingerprint. Preserve other proofs
+	// that a successful comparison may have published in the meantime.
+	m.equalityProof.Or(proof)
 	return proof
 }
 
@@ -1271,14 +1306,14 @@ func indexPairMatched(n, o *mapIndex, depth uint, visit func(key, val, otherKey,
 	case o == nil || o.entries != nil:
 		// n's keys below here would all sit in o's single leaf, if anywhere.
 		for _, child := range n.children {
-			if !indexPairMatched(child, o, depth+1, visit) {
+			if child != nil && !indexPairMatched(child, o, depth+1, visit) {
 				return false
 			}
 		}
 		return true
 	default:
 		for i, child := range n.children {
-			if !indexPairMatched(child, o.children[i], depth+1, visit) {
+			if child != nil && !indexPairMatched(child, o.children[i], depth+1, visit) {
 				return false
 			}
 		}
@@ -1349,10 +1384,8 @@ func mapValue(m *goMap) Value {
 	return Value{tag: TYPE_MAP, ref: unsafe.Pointer(m)}
 }
 
-// emptyMap is the payload of every map NewEmptyMap and NewMap build with no
-// pairs. A map is immutable once built; the only lazily written state is the
-// lookup tree, which is resolved here so readers of the shared payload never
-// write to it, and finalizableResolved, which a known finalizable never reads.
+// emptyMap is the shared payload for empty maps. Resolve the lookup tree
+// here and start with a known finalizable state.
 var emptyMap = func() *goMap {
 	m := &goMap{finalizable: finalizableNone, byteSize: listVarOverhead}
 	m.toastRoot()
