@@ -188,8 +188,7 @@ func builtinChparent(ctx *Execution, args []types.Value) types.Result {
 		}
 	}
 
-	// Check for property conflicts: only chparent-added descendants of obj
-	// cannot define properties that are also defined on new_parent or its ancestors.
+	// Descendants cannot define properties defined by the new parent's ancestry.
 	if newParentVal.ID() != types.ObjNothing {
 		newParentProps, errCode := readTxn(ctx).DefinedPropertyNamesInAncestry(newParentVal.ID())
 		if errCode != types.E_NONE {
@@ -340,8 +339,7 @@ func builtinChparents(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	// Check for property conflicts: only chparent-added descendants of obj
-	// cannot define properties that are also defined on new parents or their ancestors.
+	// Descendants cannot define properties defined by the new parents' ancestry.
 	conflict, errCode = tx.HasChparentDescendantPropertyConflict(objVal.ID(), allNewParentProps)
 	if errCode != types.E_NONE {
 		return types.Err(errCode)
