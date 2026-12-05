@@ -41,11 +41,11 @@ func captureRecords(t *testing.T, emit func()) []map[string]any {
 func sampleStack() []types.ActivationFrame {
 	return []types.ActivationFrame{
 		{
-			This: 2, VerbLoc: 2, Verb: "look", StoredVerb: "look",
+			This: 2, ThisValue: types.None, VerbLoc: 2, Verb: "look", StoredVerb: "look",
 			Player: 2, Programmer: 2, LineNumber: 12, SourceLine: "this:look_self();",
 		},
 		{
-			This: 10, VerbLoc: 10, Verb: "look_self", StoredVerb: "look_self",
+			This: 10, ThisValue: types.None, VerbLoc: 10, Verb: "look_self", StoredVerb: "look_self",
 			Player: 2, Programmer: 2, LineNumber: 3, SourceLine: `x = 1 + "a";`,
 		},
 	}

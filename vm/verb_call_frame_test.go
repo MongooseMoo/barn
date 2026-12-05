@@ -96,7 +96,8 @@ func TestVerbCallFrameFieldsFromNewAndPooledFrames(t *testing.T) {
 			"Caller": types.ObjID(4), "VerbLoc": types.ObjID(1), "Args": args, "IsVerbCall": true,
 			"VerbDebug": true, "SavedThisObj": types.ObjID(7), "SavedThisValue": types.NewInt(9),
 			"SavedVerb": "outer", "SavedProgrammer": types.ObjID(8), "SavedIsWizard": true,
-			"SavedThreadMode": true, "localsOnStack": true,
+			"SavedThreadMode": true, "localsOnStack": true, "tracksFinalizationLocals": true,
+			"noNonLocalFinalizationRoots": true,
 		}
 		checked := map[string]bool{"Program": true, "Locals": true, "LoopStack": true, "ExceptStack": true, "CommandEnvironment": true}
 		if frame.Program == nil || len(frame.Locals) != frame.Program.NumLocals {
@@ -123,4 +124,41 @@ func TestVerbCallFrameFieldsFromNewAndPooledFrames(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestNestedVerbLocalInvalidatesFinalizationProof(t *testing.T) {
+	store := newBytecodeVerbStore()
+	root := types.NewWaif(1, 1)
+	object := dbstore.NewObjectBuilder(1)
+	object.SetOwner(0)
+	object.SetParents([]types.ObjID{0})
+	object.SetProperty("reference", dbstore.NewProperty(types.NewList([]types.Value{root}), 0, dbstore.PropRead, false, true))
+	if err := store.Add(object.Build()); err != nil {
+		t.Fatal(err)
+	}
+	permissions := dbstore.VerbRead | dbstore.VerbExecute | dbstore.VerbDebug
+	code := []string{"held = this.reference; return length(held);"}
+	if _, ec := store.AddVerb(1, dbstore.NewVerb([]string{"probe"}, 0, permissions, dbstore.VerbArgs{}, code)); ec != types.E_NONE {
+		t.Fatalf("add #1:probe: %v", ec)
+	}
+	registry := BuildVMRegistry()
+	program, diagnostics := registry.Compiler().CompileMOO([]string{"return 0;"})
+	if len(diagnostics) != 0 {
+		t.Fatalf("compile caller: %v", diagnostics)
+	}
+	machine := NewVM(store, newTestSession(registry))
+	machine.Context = task.NewContext()
+	machine.beginProgram(program)
+	outer := machine.CurrentFrame()
+	if err := machine.startVerbCall(types.NewObj(1), "probe", nil); err != nil {
+		t.Fatal(err)
+	}
+	if callee := machine.CurrentFrame(); callee == outer || !callee.tracksFinalizationLocals || callee.localFinalizationCandidates != 0 || !callee.noNonLocalFinalizationRoots {
+		t.Fatal("callee must start with a plain frame proof")
+	}
+	if result := machine.ExecuteLoop(); result.Flow != types.FlowReturn {
+		t.Fatalf("result = %+v, want return", result)
+	}
+	assertValuesEqual(t, "pending frame roots", machine.PendingFinalizations, []types.Value{root})
+	assertValuesEqual(t, "pending WAIFs", machine.PendingWaifs, []types.Value{root})
 }

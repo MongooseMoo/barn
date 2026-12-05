@@ -317,16 +317,24 @@ jobs:
             --candidate-root="${{ github.workspace }}" \
             --moo-suite-root="${{ github.workspace }}/tests/mongoose-conformance" \
             --moo-suite-path=builtins/move_accept_containment.yaml \
+            --moo-suite-path=builtins/chr_simplex.yaml \
             --moo-suite-path=builtins/move_false_accept_owner.yaml \
             --moo-suite-path=root/empty_notifications.yaml \
+            --moo-suite-path=builtins/queued_fork_id.yaml \
             --moo-suite-path=builtins/eval_error_unwind.yaml \
+            --moo-suite-path=builtins/queued_eval_fork_name.yaml \
             --moo-suite-path=builtins/clear_property_metadata.yaml \
+            --moo-suite-path=builtins/finished_tasks_anonymous_receiver.yaml \
             --moo-suite-path=builtins/substitute_trailing_percent.yaml \
+            --moo-suite-path=builtins/match_moo_pattern_syntax.yaml \
             --moo-suite-path=builtins/recycle_unrelated_tasks.yaml \
+            --moo-suite-path=builtins/floatstr_precision.yaml \
             --moo-suite-path=builtins/file_writelines.yaml \
             --moo-suite-path=builtins/kill_reading_task_visibility.yaml \
             --moo-suite-path=language/pass_activation.yaml \
+            --moo-suite-path=language/traceback_receiver.yaml \
             --moo-suite-path=server/resume_error_traceback.yaml \
+            --moo-suite-path=builtins/numeric_string_conversions.yaml \
             --server-command "${{ github.workspace }}/bin/barn serve --db {db} --listen tcp://127.0.0.1:{port} --config=${{ github.workspace }}/profiles/barn/outbound-on.conf --profile-id=barn-linux-testdb-outbound-on --profile-manifest={manifest} --log-dir=${{ github.workspace }}/notifications-logs" \
             --moo-suite-path=builtins/name_ascii_case_folding.yaml \
             --server-db="${{ github.workspace }}/.tmp/conformance/db/Test.db" \

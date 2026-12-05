@@ -33,6 +33,8 @@ import (
 //     scalars. It is a real pointer-typed field so the garbage collector keeps
 //     the payload alive and may relocate it. NEVER store a uintptr here — the
 //     GC would not trace it.
+//   - finalization: the construction-time proof for anonymous and WAIF roots.
+//     Cold collections still resolve their contents through their own cache.
 //
 // The struct is three machine words (24 bytes on 64-bit). Constructing a scalar
 // Value is zero-alloc.
@@ -43,16 +45,17 @@ import (
 // is represented EXPLICITLY by None and tested with IsNone. Do not treat the
 // zero value as none.
 type Value struct {
-	ref unsafe.Pointer
-	n   uint64
-	tag TypeCode
+	ref          unsafe.Pointer
+	n            uint64
+	tag          int32
+	finalization uint8
 }
 
 // Internal tags, deliberately negative so they never collide with — and are
 // never confused for — a persisted TypeCode (all of which are >= 0).
 const (
-	tagNone    TypeCode = -1 // replaces interface-nil: CLEAR / OOB Get / empty Result.Val
-	tagUnbound TypeCode = -2 // replaces the old UnboundValue marker
+	tagNone    = -1 // replaces interface-nil: CLEAR / OOB Get / empty Result.Val
+	tagUnbound = -2 // replaces the old UnboundValue marker
 )
 
 // None is the explicit "no value" sentinel. It stands in for every place the
@@ -77,25 +80,27 @@ func (v Value) Type() TypeCode {
 	if v.tag < 0 {
 		return TYPE_INT
 	}
-	return v.tag
+	return TypeCode(v.tag)
 }
 
 // ---- scalar constructors (zero-alloc) ----------------------------------
 
 // NewInt creates an integer value.
-func NewInt(i int64) Value { return Value{tag: TYPE_INT, n: uint64(i)} }
+func NewInt(i int64) Value { return Value{tag: int32(TYPE_INT), n: uint64(i)} }
 
 // NewFloat creates a floating-point value, storing the IEEE-754 bits verbatim.
-func NewFloat(f float64) Value { return Value{tag: TYPE_FLOAT, n: math.Float64bits(f)} }
+func NewFloat(f float64) Value { return Value{tag: int32(TYPE_FLOAT), n: math.Float64bits(f)} }
 
 // NewObj creates a (regular) object reference.
-func NewObj(id ObjID) Value { return Value{tag: TYPE_OBJ, n: uint64(id)} }
+func NewObj(id ObjID) Value { return Value{tag: int32(TYPE_OBJ), n: uint64(id)} }
 
 // NewAnon creates an anonymous object reference (type code TYPE_ANON).
-func NewAnon(id ObjID) Value { return Value{tag: TYPE_ANON, n: uint64(id)} }
+func NewAnon(id ObjID) Value {
+	return Value{tag: int32(TYPE_ANON), n: uint64(id), finalization: valueContainsFinalizers}
+}
 
 // NewErr creates an error value.
-func NewErr(code ErrorCode) Value { return Value{tag: TYPE_ERR, n: uint64(code)} }
+func NewErr(code ErrorCode) Value { return Value{tag: int32(TYPE_ERR), n: uint64(code)} }
 
 // NewBool creates a boolean value.
 func NewBool(b bool) Value {
@@ -103,7 +108,7 @@ func NewBool(b bool) Value {
 	if b {
 		n = 1
 	}
-	return Value{tag: TYPE_BOOL, n: n}
+	return Value{tag: int32(TYPE_BOOL), n: n}
 }
 
 // ---- scalar accessors --------------------------------------------------
@@ -121,7 +126,7 @@ func (v Value) Obj() ObjID { return ObjID(v.n) }
 func (v Value) ID() ObjID { return ObjID(v.n) }
 
 // IsAnonymous reports whether this object reference is anonymous.
-func (v Value) IsAnonymous() bool { return v.tag == TYPE_ANON }
+func (v Value) IsAnonymous() bool { return v.tag == int32(TYPE_ANON) }
 
 // ErrCode returns the error code (only meaningful when Type()==TYPE_ERR).
 func (v Value) ErrCode() ErrorCode { return ErrorCode(v.n) }
@@ -144,7 +149,7 @@ func (v Value) IsInf() bool { return math.IsInf(math.Float64frombits(v.n), 0) }
 // non-empty lists/maps are truthy; objects, errors, waifs, none and unbound are
 // not.
 func (v Value) Truthy() bool {
-	switch v.tag {
+	switch TypeCode(v.tag) {
 	case TYPE_INT:
 		return int64(v.n) != 0
 	case TYPE_FLOAT:
@@ -166,7 +171,7 @@ func (v Value) Truthy() bool {
 
 // String returns the MOO literal representation of the value.
 func (v Value) String() string {
-	switch v.tag {
+	switch TypeCode(v.tag) {
 	case TYPE_INT:
 		return strconv.FormatInt(int64(v.n), 10)
 	case TYPE_FLOAT:
@@ -230,11 +235,11 @@ func BoolIntEqual(left, right Value) (equal bool, handled bool) {
 // float 1.0 and str "1" are all different); strings compare case-insensitively;
 // NaN is never equal to anything (IEEE 754).
 func (v Value) Equal(other Value) bool {
-	switch v.tag {
+	switch TypeCode(v.tag) {
 	case TYPE_INT:
-		return other.tag == TYPE_INT && v.n == other.n
+		return other.tag == int32(TYPE_INT) && v.n == other.n
 	case TYPE_FLOAT:
-		if other.tag != TYPE_FLOAT {
+		if other.tag != int32(TYPE_FLOAT) {
 			return false
 		}
 		a := math.Float64frombits(v.n)
@@ -251,17 +256,17 @@ func (v Value) Equal(other Value) bool {
 		// flag"; regression guarded by TestReview_ObjEqualIgnoresAnonFlag.)
 		return v.tag == other.tag && v.n == other.n
 	case TYPE_ERR:
-		return other.tag == TYPE_ERR && v.n == other.n
+		return other.tag == int32(TYPE_ERR) && v.n == other.n
 	case TYPE_BOOL:
-		return other.tag == TYPE_BOOL && v.n == other.n
+		return other.tag == int32(TYPE_BOOL) && v.n == other.n
 	case TYPE_STR:
-		return other.tag == TYPE_STR && equalStrings(v.strRep().str(), other.strRep().str())
+		return other.tag == int32(TYPE_STR) && equalStrings(v.strRep().str(), other.strRep().str())
 	case TYPE_LIST:
-		return other.tag == TYPE_LIST && v.sliceList().equal(other.sliceList())
+		return other.tag == int32(TYPE_LIST) && v.sliceList().equal(other.sliceList())
 	case TYPE_MAP:
-		return other.tag == TYPE_MAP && mapEqual(v, other)
+		return other.tag == int32(TYPE_MAP) && mapEqual(v, other)
 	case TYPE_WAIF:
-		return other.tag == TYPE_WAIF && v.waifRep().equal(other.waifRep())
+		return other.tag == int32(TYPE_WAIF) && v.waifRep().equal(other.waifRep())
 	case tagNone:
 		return other.tag == tagNone
 	case tagUnbound:
@@ -281,7 +286,7 @@ func (v Value) Identical(other Value) bool {
 	if v.tag != other.tag {
 		return false
 	}
-	switch v.tag {
+	switch TypeCode(v.tag) {
 	case TYPE_INT, TYPE_OBJ, TYPE_ANON, TYPE_ERR, TYPE_BOOL, TYPE_FLOAT:
 		return v.n == other.n
 	case TYPE_STR:
@@ -347,7 +352,7 @@ func asciiHex(b byte) (byte, bool) {
 // Len returns the length of a string (bytes), list (elements), or map (entries).
 // For any other type it returns 0.
 func (v Value) Len() int {
-	switch v.tag {
+	switch TypeCode(v.tag) {
 	case TYPE_STR:
 		return v.strRep().byteLen()
 	case TYPE_LIST:
@@ -376,12 +381,12 @@ func (v Value) Len() int {
 var payloadTag [1]struct{}
 
 func (v Value) strRep() *strRep {
-	_ = payloadTag[v.tag^TYPE_STR]
+	_ = payloadTag[v.tag^int32(TYPE_STR)]
 	return (*strRep)(v.ref)
 }
 
 func (v Value) sliceList() *sliceList {
-	_ = payloadTag[v.tag^TYPE_LIST]
+	_ = payloadTag[v.tag^int32(TYPE_LIST)]
 	return (*sliceList)(v.ref)
 }
 
@@ -390,16 +395,16 @@ func (v Value) isFlatMap() bool {
 }
 
 func (v Value) flatMap() *flatMapHeader {
-	_ = payloadTag[uint64(v.tag^TYPE_MAP)|(1-min(v.n, 1))]
+	_ = payloadTag[uint64(v.tag^int32(TYPE_MAP))|(1-min(v.n, 1))]
 	return (*flatMapHeader)(v.ref)
 }
 
 func (v Value) goMap() *goMap {
-	_ = payloadTag[uint64(v.tag^TYPE_MAP)|v.n]
+	_ = payloadTag[uint64(v.tag^int32(TYPE_MAP))|v.n]
 	return (*goMap)(v.ref)
 }
 
 func (v Value) waifRep() *waifRep {
-	_ = payloadTag[v.tag^TYPE_WAIF]
+	_ = payloadTag[v.tag^int32(TYPE_WAIF)]
 	return (*waifRep)(v.ref)
 }

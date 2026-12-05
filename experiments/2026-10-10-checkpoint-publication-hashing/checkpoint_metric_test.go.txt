@@ -1,0 +1,58 @@
+package server
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/MongooseMoo/barn/internal/listener"
+	"github.com/MongooseMoo/barn/metrics"
+)
+
+func TestMeasureCheckpointMetric(t *testing.T) {
+	input := os.Getenv("CHECKPOINT_FIXTURE")
+	if input == "" {
+		t.Fatal("CHECKPOINT_FIXTURE must name a disposable database copy")
+	}
+	output := input + ".new"
+	if _, err := os.Lstat(output); !os.IsNotExist(err) {
+		t.Fatalf("expected fresh run directory, output lookup returned %v", err)
+	}
+
+	srv, err := NewServer(input, []listener.Spec{{}}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.cancel()
+	if err := srv.LoadDatabase(); err != nil {
+		t.Fatal(err)
+	}
+	if os.Getenv("CHECKPOINT_FILTER_INVALID_FORKS") == "1" {
+		queued, _ := srv.runtime.TaskSnapshots()
+		for _, snapshot := range queued {
+			fork := snapshot.Fork
+			if fork != nil && len(fork.VariableNames) != len(fork.Variables) {
+				fmt.Printf("excluded-invalid-fork id=%d names=%d values=%d\n", snapshot.ID, len(fork.VariableNames), len(fork.Variables))
+				if err := srv.runtime.KillTask(snapshot.ID, snapshot.Owner); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	for _, phase := range []string{"warmup", "replace"} {
+		previousCount := metrics.Checkpoints.Value()
+		if err := srv.checkpoint(); err != nil {
+			t.Fatalf("%s checkpoint: %v", phase, err)
+		}
+		if got := metrics.Checkpoints.Value(); got != previousCount+1 {
+			t.Fatalf("%s checkpoint count = %d, previous count = %d", phase, got, previousCount)
+		}
+		info, err := os.Stat(output)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Printf("checkpoint-metric phase=%s barn.checkpoint_last_ms=%d output=%s bytes=%d\n",
+			phase, metrics.CheckpointLastMs.Value(), filepath.Base(output), info.Size())
+	}
+}

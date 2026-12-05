@@ -1,0 +1,17 @@
+name: floatstr_precision
+description: floatstr narrows precision to signed 32 bits and caps it at 21.
+tests:
+  - name: caps_fixed_and_scientific_precision
+    steps:
+      - run: >-
+          return {floatstr(1.5, 20), floatstr(1.5, 21), floatstr(1.5, 22),
+          floatstr(1.5, 2147483647), floatstr(1.5, 21, 1), floatstr(1.5, 22, 1)};
+        expect:
+          value: ["1.50000000000000000000", "1.500000000000000000000", "1.500000000000000000000", "1.500000000000000000000", "1.500000000000000000000e+00", "1.500000000000000000000e+00"]
+  - name: checks_range_after_signed_narrowing
+    steps:
+      - run: >-
+          return {`floatstr(1.5, -1) ! ANY', `floatstr(1.5, 2147483648) ! ANY',
+          floatstr(1.5, 4294967296), floatstr(1.5, -4294967295)};
+        expect:
+          value: [E_INVARG, E_INVARG, "2", "1.5"]

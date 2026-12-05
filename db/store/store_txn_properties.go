@@ -170,6 +170,22 @@ func (tx *StoreTxn) FindLiveProperty(objID types.ObjID, name string) (PropertyVi
 	return prop.View(actualName), types.E_NONE
 }
 
+// FindLivePropertyWithClearState resolves the property's value and permissions
+// while checking the clear state of the receiver's slot in the same object image.
+func (tx *StoreTxn) FindLivePropertyWithClearState(objID types.ObjID, name string) (PropertyView, bool, types.ErrorCode) {
+	obj, ec := tx.existingObject(objID)
+	if ec != types.E_NONE {
+		return PropertyView{}, false, ec
+	}
+	prop, key, ec := tx.findPropertyFrom(objID, obj, name)
+	if ec != types.E_NONE {
+		return PropertyView{}, false, ec
+	}
+	// Resolution has already marked the receiver's slot or the missing shape.
+	local, exists := obj.properties.lookup(key)
+	return prop.View(key), !exists || (!local.defined && local.clear), types.E_NONE
+}
+
 func (tx *StoreTxn) findProperty(objID types.ObjID, name string) (Property, string, types.ErrorCode) {
 	return tx.findPropertyFrom(objID, nil, name)
 }
@@ -844,6 +860,54 @@ func (tx *StoreTxn) ClearPropertyOverride(objID types.ObjID, name string) types.
 	if prop.defined {
 		return types.E_INVARG
 	}
+	tx.stagePropertyClear(objID, obj, actualName, prop)
+	return types.E_NONE
+}
+
+// ClearLivePropertyOverride checks authority against the resolved property and
+// clears the receiver's slot. A missing receiver is reported as E_INVARG.
+func (tx *StoreTxn) ClearLivePropertyOverride(objID types.ObjID, name string, programmer types.ObjID) types.ErrorCode {
+	if tx.direct {
+		return tx.store.writeNow(func(w *StoreTxn) types.ErrorCode { return w.ClearLivePropertyOverride(objID, name, programmer) })
+	}
+	obj, ec := tx.existingObject(objID)
+	if ec != types.E_NONE {
+		return types.E_INVARG
+	}
+	prop, key, ec := tx.findPropertyFrom(objID, obj, name)
+	if ec != types.E_NONE {
+		return ec
+	}
+	if !tx.AllowsProperty(programmer, prop.View(key), PropWrite) {
+		return types.E_PERM
+	}
+	local, exists := obj.properties.lookup(key)
+	if exists && local.defined {
+		return types.E_INVARG
+	}
+	tx.clearLastPropWrite()
+	obj = tx.mutableFacetsOf(objID, obj, facetProperties)
+	if !exists {
+		// Preserve the enumeration dependency recorded by LocalProperty and
+		// ClearPropertyOverride when the receiver has no local slot.
+		tx.markPropertyScan(objID, obj)
+		return types.E_NONE
+	}
+	tx.stagePropertyClear(objID, obj, key, local)
+	return types.E_NONE
+}
+
+// AllowsProperty checks live wizard authority only when the slot's owner or
+// permission bits do not already authorize the programmer.
+func (tx *StoreTxn) AllowsProperty(programmer types.ObjID, prop PropertyView, permission PropertyPerms) bool {
+	if programmer == prop.Owner || prop.Perms.Has(permission) {
+		return true
+	}
+	wizard, ec := tx.HasObjectFlag(programmer, FlagWizard)
+	return ec == types.E_NONE && wizard
+}
+
+func (tx *StoreTxn) stagePropertyClear(objID types.ObjID, obj *Object, actualName string, prop Property) {
 	// Clearing changes only the value's source. The inherited slot still owns
 	// per-object permissions/ownership, which property_info and checkpoints need.
 	prop.value = types.None
@@ -854,5 +918,4 @@ func (tx *StoreTxn) ClearPropertyOverride(objID types.ObjID, name string) types.
 		delete(tx.staged.propertyDeletes, key)
 	}
 	lazySet(&tx.propertyWrites, key, &propertyWrite{name: actualName, prop: prop})
-	return types.E_NONE
 }

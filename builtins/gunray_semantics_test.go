@@ -126,7 +126,7 @@ func TestGunrayMOOPatterns(t *testing.T) {
 		{name: "backreference with trailing digit", subject: "aa2", pattern: "%(a%)%12", start: 1, end: 3},
 		{name: "case insensitive backreference", subject: "éaA", pattern: "%(a%)%1", start: 2, end: 3, subStart: 2, subEnd: 2},
 		{name: "ASCII boundary with backreference", subject: "éaa", pattern: "%b%(a%)%1", start: 2, end: 3, subStart: 2, subEnd: 2},
-		{name: "ASCII non-boundary with backreference", subject: "éaa", pattern: "%B%(a%)%1"},
+		{name: "Interior ASCII word boundary with backreference", subject: "éaa", pattern: "%B%(a%)%1", start: 2, end: 3, subStart: 2, subEnd: 2},
 		{name: "class with backreference", subject: "éaa", pattern: "%(%w%)%1", flags: 1, start: 2, end: 3, subStart: 2, subEnd: 2},
 		{name: "negated class with backreference", subject: "éaa", pattern: "%W%(a%)%1", flags: 1, start: 1, end: 3, subStart: 2, subEnd: 2},
 		{name: "unequal backreference", subject: "ab", pattern: "%(a%)%1", flags: 1},
