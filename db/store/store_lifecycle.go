@@ -309,20 +309,74 @@ func isPlayerImage(obj *Object) bool {
 
 // Players reads numbered player membership from the transaction's view.
 func (tx *StoreTxn) Players() []types.ObjID {
+	return slices.Clone(tx.playerListView().ids)
+}
+
+// PlayersList returns the immutable MOO list of numbered player objects.
+func (tx *StoreTxn) PlayersList() types.Value {
+	return tx.playerListView().list
+}
+
+type playerListSnapshot struct {
+	changeTS uint64
+	ids      []types.ObjID
+	list     types.Value
+}
+
+func newPlayerList(ids []types.ObjID, changeTS uint64) playerListSnapshot {
+	values := make([]types.Value, len(ids))
+	for i, id := range ids {
+		values[i] = types.NewObj(id)
+	}
+	return playerListSnapshot{changeTS: changeTS, ids: ids, list: types.NewList(values)}
+}
+
+func (tx *StoreTxn) playerListView() playerListSnapshot {
 	s := tx.store
+	changeTS := s.playersChangeTS.Load()
+	cached := s.playerList.Load()
 	if tx.direct {
+		if cached != nil && cached.changeTS == changeTS && changeTS <= s.readTimestamp() {
+			return *cached
+		}
 		// Pin the committed timestamp so concurrent numbered commits can
 		// publish during the scan without exposing partial membership.
 		snapshot := s.BeginSnapshot(0)
 		defer snapshot.Release()
-		return snapshot.Players()
-	}
-	if !tx.locked {
-		s.mu.RLock()
-		defer s.mu.RUnlock()
+		return snapshot.playerListView()
 	}
 	if !tx.live() {
 		tx.readPlayers = true
+	}
+	if tx.locked || tx.overlapsHold || tx.staged != nil || tx.liveMutated || changeTS > tx.readTS {
+		return newPlayerList(tx.scanPlayers(), changeTS)
+	}
+
+	// Build from committed images only. The caller pins the history used by
+	// the scan. A later generation can never reuse this result.
+	if cached == nil || cached.changeTS != changeTS {
+		view := StoreTxn{store: s, readTS: tx.readTS}
+		built := newPlayerList(view.scanPlayers(), changeTS)
+		if s.playersChangeTS.Load() == changeTS {
+			s.playerList.CompareAndSwap(cached, &built)
+		}
+		cached = &built
+	}
+	// A transaction can explicitly adopt or forget live objects outside a
+	// staged write. Use its existing view if one of those changes membership.
+	for id, obj := range tx.objects {
+		if _, member := slices.BinarySearch(cached.ids, id); member != isPlayerImage(obj) {
+			return newPlayerList(tx.scanPlayers(), changeTS)
+		}
+	}
+	return *cached
+}
+
+func (tx *StoreTxn) scanPlayers() []types.ObjID {
+	s := tx.store
+	if !tx.locked {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
 	}
 
 	result := []types.ObjID{}
