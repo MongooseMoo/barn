@@ -430,6 +430,10 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 
 	// Note: renumbering does NOT invalidate anonymous descendants in ToastStunt.
 
+	// Owner rewrites can change slot versions. Materialize keyed dependencies
+	// before carrying them over those changes.
+	tx.degradeMapKeysVia(DegradeLiveMutation)
+
 	// Update the object's ID
 	if recycledTarget != nil {
 		s.rememberObjectLocked(recycledTarget)
@@ -472,16 +476,7 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 	// (src/db_objects.cc:666-669, applied identically to verbdef owners at
 	// 671-675 and propval owners at 679-683): an owner equal to the freed new id
 	// is cleared to NOTHING, and an owner equal to the old id becomes the new id.
-	rewriteOwner := func(o types.ObjID) types.ObjID {
-		switch o {
-		case newID:
-			return types.ObjNothing
-		case oldID:
-			return newID
-		default:
-			return o
-		}
-	}
+	rewriteOwner := func(owner types.ObjID) types.ObjID { return renumberOwner(owner, oldID, newID) }
 
 	// No snapshot can register until this operation releases s.mu. Use one
 	// floor throughout the walk and preserve only each pre-renumber image.
@@ -566,8 +561,14 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 			}
 		}
 		if ownerTouched {
+			if other != renumbered {
+				tx.adoptRenumberOwnersLocked(other, rewriteOwner, ts)
+			}
 			makeWritable()
-			other.owner = rewriteOwner(other.owner)
+			if owner := rewriteOwner(other.owner); owner != other.owner {
+				other.owner = owner
+				stampObjectScalar(other, ts)
+			}
 			// A rewritten verb or slot gets a new version, as a committed write
 			// of it does, so a transaction that read the old owner fails
 			// validation instead of committing over the rewrite.
@@ -575,10 +576,12 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 				if owner := rewriteOwner(v.owner); owner != v.owner {
 					v.owner = owner
 					stampVerb(v, ts)
+					stampObjectVerbs(other, ts)
 				}
 			}
-			rewritePropertyOwners(other, rewriteOwner, ts)
-			stampObjectAll(other, ts)
+			if rewritePropertyOwners(other, rewriteOwner, ts) {
+				other.propertyVersion = ts
+			}
 		}
 		return true
 	})
@@ -599,6 +602,7 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 		if anon == nil {
 			continue
 		}
+		tx.adoptRenumberOwnersLocked(anon, rewriteOwner, ts)
 		relationship := replaceObjID(anon.parents, oldID, newID)
 		relationship = replaceObjID(anon.children, oldID, newID) || relationship
 		relationship = replaceObjID(anon.anonymousChildren, oldID, newID) || relationship
@@ -625,6 +629,17 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 	}
 
 	return nil
+}
+
+func renumberOwner(owner, oldID, newID types.ObjID) types.ObjID {
+	switch owner {
+	case oldID:
+		return newID
+	case newID:
+		return types.ObjNothing
+	default:
+		return owner
+	}
 }
 
 // replaceObjID replaces every oldID in ids with newID in place and reports
