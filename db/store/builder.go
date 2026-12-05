@@ -211,7 +211,10 @@ func (b *ObjectBuilder) Build() *Object {
 func definedPropOrder(obj *Object) []string {
 	keep := 0
 	for i, name := range obj.propOrder {
-		if i < obj.propDefsCount || definesProperty(obj, name) {
+		if definesProperty(obj, name) {
+			keep++
+		} else if i < obj.propDefsCount {
+			obj.propOrderNeedsFilter = true
 			keep++
 		}
 	}

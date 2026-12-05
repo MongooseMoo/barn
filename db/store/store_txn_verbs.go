@@ -349,6 +349,23 @@ func (tx *StoreTxn) VerbNames(objID types.ObjID) ([]string, types.ErrorCode) {
 	return names, types.E_NONE
 }
 
+// ReadableVerbs returns the receiver's ordered own verb names.
+func (tx *StoreTxn) ReadableVerbs(objID, programmer types.ObjID, wizard bool) (types.Value, types.ErrorCode) {
+	obj, ec := tx.readableObject(objID, programmer, wizard)
+	if ec != types.E_NONE {
+		return types.None, ec
+	}
+	tx.markVerbScan(objID, obj)
+	if len(obj.verbList) == 0 {
+		return types.NewEmptyList(), types.E_NONE
+	}
+	values := make([]types.Value, len(obj.verbList))
+	for i, verb := range obj.verbList {
+		values[i] = types.NewStr(verb.NamesString())
+	}
+	return types.NewList(values), types.E_NONE
+}
+
 func (tx *StoreTxn) VerbByIndex(objID types.ObjID, index int) (VerbView, types.ErrorCode) {
 	obj := tx.object(objID)
 	if !validLiveObject(obj) {
