@@ -6,7 +6,7 @@ command mix the in-process Barn harness uses (engine/mongoose_real_bench_test.go
 look 35 / say 30 / i 10 / @who 10 / home 15), closed-loop per connection
 (each connection waits for its command to finish before sending the next),
 60 s settle after each level's logins, 2 s warm-up then 8 s measurement per
-player level, and reports completions/s,
+player level, and reports terminal acknowledgements/s,
 p50, p99, p99.9 and max latency. The same code path targets either engine so
 the two numbers are apples to apples.
 
@@ -80,6 +80,8 @@ command's completion. A nonce-bearing out-of-band probe on the disposable copy
 acknowledges when the connection's last input task no longer has a task_stack.
 Native command dispatch is unchanged. Timing includes the probe round trip and
 any polling scheduler delay; command-created background tasks are not included.
+The acknowledgement carries no foreground result. Validity and exit status
+cover the terminal comparison, and committed-goodput validity is false.
 
 Usage
 -----
@@ -1190,16 +1192,17 @@ def run_comparison(args: argparse.Namespace) -> int:
         and all(not level["failed"] and not level["broken_connections"] for level in record["cohorts"])
         for engine, record in engines.items()
     )
-    valid = inputs_match and complete
+    terminal_valid = inputs_match and complete
     comparison = {
-        "valid": valid, "inputs_match": inputs_match, "inputs": inputs, "engines": engines,
+        "valid": terminal_valid, "committed_goodput_valid": False,
+        "inputs_match": inputs_match, "inputs": inputs, "engines": engines,
         "settings": {"warmup_s": args.warmup, "measure_s": args.measure, "settle_s": args.settle,
                      "command_timeout_s": args.cmd_timeout, "seed_base": SEED_BASE,
                      "repair": not args.no_repair, "proxy_mode": args.proxy},
     }
     (root / "comparison.json").write_text(json.dumps(comparison, indent=2), encoding="utf-8")
-    log(f"wrote {root / 'comparison.json'} (valid={valid})")
-    return int(not valid)
+    log(f"wrote {root / 'comparison.json'} (terminal valid={terminal_valid}, committed goodput valid=False)")
+    return int(not terminal_valid)
 
 
 def run_engine(args: argparse.Namespace) -> int:
@@ -1242,6 +1245,7 @@ def run_engine(args: argparse.Namespace) -> int:
     log(f"run dir {run_dir}")
     record: dict = {
         "issue": 265, "engine": args.engine, "started_utc": stamp, "fixture": fixture,
+        "committed_goodput_valid": False,
         "mix": [{"name": n, "line": l, "weight": w} for n, l, w in SHAPES],
         "seed_base": SEED_BASE, "warmup_s": args.warmup, "measure_s": args.measure,
         "levels": levels, "port": args.port, "repair": not args.no_repair, "proxy_mode": args.proxy,
@@ -1365,7 +1369,7 @@ def run_engine(args: argparse.Namespace) -> int:
                 "broken_connections": [st.broken for st in stats if st.broken],
             }
             results.append(level_result)
-            log(f"players={active} completed={level_result['completed_per_s']}/s count={completed} failed={failed} "
+            log(f"players={active} terminal={level_result['completed_per_s']}/s count={completed} transport_failed={failed} "
                 f"p50={level_result['p50_ms']}ms p99={level_result['p99_ms']}ms p99.9={level_result['p999_ms']}ms max={level_result['max_ms']}ms")
             for row in shape_rows:
                 log(f"  shape {row['shape']:<10} ok={row['ok']:<6} fail={row['fail']:<4} avg={row['avg_ms']} ms tracebacks={row['traceback_lines']}")
@@ -1417,8 +1421,8 @@ def write_report(path: Path, rec: dict) -> None:
               f"- roster: " + " ".join(f"#{e['obj']}" for e in rec.get("roster", [])), ""]
     if rec.get("error"):
         lines += [f"**ERROR:** {rec['error']}", ""]
-    lines += ["Completion is the disappearance of the input task after its suffix, acknowledged by a nonce-bearing out-of-band probe. Timing includes that extra round trip and any polling scheduler delay. Forked background work is excluded; terminal completion does not prove application-level success.", ""]
-    lines += ["| players | completed/s | completed | failed | p50 | p99 | p99.9 | max | status |",
+    lines += ["Committed goodput is unverified. The nonce-bearing probe acknowledges input task disappearance without returning the foreground task's outcome. Terminal latencies include the probe round trip and polling scheduler delay. Forked background work is outside the measured input task.", ""]
+    lines += ["| players | terminal/s | terminal acknowledgements | transport failures | terminal p50 | terminal p99 | terminal p99.9 | terminal max | transport status |",
               "|---:|---:|---:|---:|---:|---:|---:|---:|:---|"]
     for r in rec.get("results", []):
         status = "invalid (broken connection)" if r.get("broken_connections") else "complete"
@@ -1426,7 +1430,7 @@ def write_report(path: Path, rec: dict) -> None:
                      f"{r['p50_ms']} ms | {r['p99_ms']} ms | {r['p999_ms']} ms | {r['max_ms']} ms | {status} |")
     for r in rec.get("results", []):
         lines += ["", f"Per shape at {r['players']} players:", "",
-                  "| shape | ok | fail | avg | traceback lines |", "|---|---:|---:|---:|---:|"]
+                  "| shape | terminal acknowledgements | transport failures | terminal avg | traceback lines |", "|---|---:|---:|---:|---:|"]
         for s in r["shapes"]:
             lines.append(f"| {s['shape']} | {s['ok']} | {s['fail']} | {s['avg_ms']} ms | {s['traceback_lines']} |")
         if r.get("broken_connections"):

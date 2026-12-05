@@ -1,0 +1,25 @@
+name: match_moo_pattern_syntax
+description: MOO word syntax, stacked quantifiers, and bracket expressions.
+requires:
+  builtins: [match, rmatch]
+tests:
+  - name: ascii_word_constituents
+    code: '{match("_", "%w"), match("_", "%W")[1..2], match("a_b", "%w+")[1..2], rmatch("a_b", "%w+")[1..2]}'
+    expect:
+      value: [[], [1, 1], [1, 1], [3, 3]]
+  - name: buffer_edges_and_interior_word_transitions
+    code: '{match("!", "%b!%b")[1..2], match("_foo_", "%bfoo%b")[1..2], match("afoo", "%Bfoo"), match(" foo", "%Bfoo")[1..2], rmatch(" foo foo", "%Bfoo%B")[1..2], rmatch("foo", "%Bfoo"), rmatch("aa", "%ba")[1..2]}'
+    expect:
+      value: [[1, 1], [2, 4], [], [2, 4], [2, 4], [], [1, 1]]
+  - name: stacked_greedy_quantifiers
+    code: '{match("aaa", "a+?")[1..2], match("aaa", "a*?")[1..2], match("aaa", "a??")[1..2], match("aaa", "a++")[1..2], match("a", "%(a%)*?")[3][1], rmatch("aa-aa", "a++")[1..2]}'
+    expect:
+      value: [[1, 3], [1, 3], [1, 1], [1, 3], [1, 1], [5, 5]]
+  - name: bracket_class_members_and_ranges
+    code: '{match("a", "[[:alpha:]]"), match("a]", "[[:alpha:]]")[1..2], match("a", "[z-a]"), match("z", "[z-a]")[1..2], match("a", "[a--z]")[1..2], match("-", "[a--z]"), match("z", "[a--z]")[1..2], rmatch("a-z", "[a--z]")[1..2]}'
+    expect:
+      value: [[], [1, 2], [], [1, 1], [1, 1], [], [1, 1], [3, 3]]
+  - name: bracket_ranges_use_folded_endpoints_when_case_is_ignored
+    code: '{match("a", "[Z-a]"), match("z", "[Z-a]")[1..2], match("a", "[Z-a]", 1)[1..2], match("z", "[Z-a]", 1), match("z", "[^z-a]"), match("-", "[a-]")[1..2]}'
+    expect:
+      value: [[], [1, 1], [1, 1], [], [], [1, 1]]

@@ -41,7 +41,7 @@ func (s *Store) createAnonymous(parents []types.ObjID, owner types.ObjID) (types
 	// their children lists, so an in-flight read transaction keeps the pre-create
 	// parent image (COW history).
 	for _, parentID := range obj.parents {
-		s.republishForMutation(s.load(parentID))
+		s.republishForMutation(s.load(parentID), ts)
 	}
 	// Anonymous objects live out-of-band in s.anonObjects, never in the
 	// numbered directory (see the field comment in store_core.go and
@@ -102,8 +102,8 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 	// simply raises E_PROPNF). The anon is only invalidated when recycled itself.
 
 	outOfBand := s.anonObjects[id] == obj
-	obj = s.republishForMutation(obj)
 	ts := s.bumpClockLocked()
+	obj = s.republishForMutation(obj, ts)
 	s.noteWaifRootsChanged()
 	s.noteResolutionShapeChanged()
 	objParents := append([]types.ObjID(nil), obj.parents...)
@@ -130,7 +130,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 				newChildParents = append(newChildParents, pid)
 			}
 		}
-		child = s.republishForMutation(child)
+		child = s.republishForMutation(child, ts)
 		oldChildParents := child.parents
 		child.parents = newChildParents
 		// Toast reparents each child through db_change_parents (bf_recycle,
@@ -144,7 +144,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 		for _, newParentID := range objParents {
 			newParent := s.load(newParentID)
 			if validLiveObject(newParent) && !slices.Contains(newParent.children, childID) {
-				newParent = s.republishForMutation(newParent)
+				newParent = s.republishForMutation(newParent, ts)
 				newParent.children = append(newParent.children, childID)
 				newParent.childrenVersion = ts
 				stampObjectRelationship(newParent, ts)
@@ -155,7 +155,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 	for _, contentID := range obj.contents {
 		content := s.load(contentID)
 		if validLiveObject(content) {
-			content = s.republishForMutation(content)
+			content = s.republishForMutation(content, ts)
 			content.location = types.ObjNothing
 			stampObjectRelationship(content, ts)
 		}
@@ -165,7 +165,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 	if obj.location != types.ObjNothing {
 		oldLoc := s.load(obj.location)
 		if validLiveObject(oldLoc) {
-			oldLoc = s.republishForMutation(oldLoc)
+			oldLoc = s.republishForMutation(oldLoc, ts)
 			oldLoc.contents = removeObjID(oldLoc.contents, id)
 			stampObjectRelationship(oldLoc, ts)
 		}
@@ -177,7 +177,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 	for _, parentID := range obj.parents {
 		parent := s.load(parentID)
 		if validLiveObject(parent) {
-			parent = s.republishForMutation(parent)
+			parent = s.republishForMutation(parent, ts)
 			if obj.anonymous {
 				parent.anonymousChildren.remove(id)
 			}
@@ -236,8 +236,8 @@ func (s *Store) Recreate(id types.ObjID, parent types.ObjID, owner types.ObjID) 
 	}
 
 	// Reset object to fresh state
-	s.rememberObjectLocked(obj)
 	ts := s.bumpClockLocked()
+	s.rememberObjectLocked(obj, ts)
 	s.noteResolutionShapeChanged()
 	newObj := NewObject(id, owner)
 	if parent != types.ObjNothing {
@@ -250,7 +250,7 @@ func (s *Store) Recreate(id types.ObjID, parent types.ObjID, owner types.ObjID) 
 	s.publishLocked(id, newObj)
 	s.ids.recycled = removeRecycledID(s.ids.recycled, id)
 	if parent != types.ObjNothing {
-		s.republishForMutation(s.load(parent))
+		s.republishForMutation(s.load(parent), ts)
 		s.attachChildToParentsLocked(id, newObj.parents, false, false, ts)
 		stampObjectRelationship(s.load(parent), ts)
 	}
@@ -432,11 +432,11 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 	// Note: renumbering does NOT invalidate anonymous descendants in ToastStunt.
 
 	// Update the object's ID
-	if recycledTarget != nil {
-		s.rememberObjectLocked(recycledTarget)
-	}
-	s.rememberObjectLocked(obj)
 	ts := s.bumpClockLocked()
+	if recycledTarget != nil {
+		s.rememberObjectLocked(recycledTarget, ts)
+	}
+	s.rememberObjectLocked(obj, ts)
 	s.noteWaifRootsChanged()
 	s.noteResolutionShapeChanged()
 	tombstone := NewObject(oldID, obj.owner)
@@ -496,7 +496,7 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 		writable := other == renumbered || other.anonymous
 		makeWritable := func() {
 			if !writable {
-				other = s.republishNumberedForMutation(other)
+				other = s.republishNumberedForMutation(other, ts)
 				s.pruneObjectHistory(other.id, floor)
 				writable = true
 			}

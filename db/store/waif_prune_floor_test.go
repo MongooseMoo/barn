@@ -56,12 +56,14 @@ func TestReleaseBehindOlderReaderDoesNotScanTheFloor(t *testing.T) {
 // and a shard that empties.
 func TestOldestLiveReadTSFollowsTheRegistry(t *testing.T) {
 	s := NewStore()
+	const committedClock = 200
+	s.clock.Store(committedClock)
 	rng := rand.New(rand.NewSource(3))
 	live := map[uint64]int{}
 	var order []uint64
 	for step := 0; step < 5000; step++ {
 		if len(order) == 0 || rng.Intn(5) < 3 {
-			ts := uint64(rng.Intn(200))
+			ts := uint64(rng.Intn(committedClock))
 			s.registerReadTS(ts)
 			live[ts]++
 			order = append(order, ts)

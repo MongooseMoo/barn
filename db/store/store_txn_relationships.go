@@ -248,58 +248,58 @@ func (tx *StoreTxn) NumberedChildren(objID types.ObjID) ([]types.ObjID, types.Er
 // creates is visible before commit. An invalid start object is E_INVIND; an ancestor
 // that is invalid is still listed but not descended through.
 func (tx *StoreTxn) Ancestors(objID types.ObjID, includeSelf bool) ([]types.ObjID, types.ErrorCode) {
-	parents, ec := tx.Parents(objID)
-	if ec != types.E_NONE {
-		return nil, ec
-	}
-	result := make([]types.ObjID, 0)
-	seen := make(map[types.ObjID]bool)
-	if includeSelf {
-		result = append(result, objID)
-		seen[objID] = true
-	}
-	queue := append([]types.ObjID(nil), parents...)
-	for len(queue) > 0 {
-		currentID := queue[0]
-		queue = queue[1:]
-		if seen[currentID] {
-			continue
-		}
-		seen[currentID] = true
-		result = append(result, currentID)
-		if p, ec := tx.Parents(currentID); ec == types.E_NONE {
-			queue = append(queue, p...)
-		}
-	}
-	return result, types.E_NONE
+	return tx.walkHierarchy(objID, includeSelf, false)
 }
 
 // Descendants is the child-direction counterpart of Ancestors (read-your-writes).
 func (tx *StoreTxn) Descendants(objID types.ObjID, includeSelf bool) ([]types.ObjID, types.ErrorCode) {
-	children, ec := tx.Children(objID)
-	if ec != types.E_NONE {
-		return nil, ec
+	return tx.walkHierarchy(objID, includeSelf, true)
+}
+
+func (tx *StoreTxn) walkHierarchy(objID types.ObjID, includeSelf, descendants bool) ([]types.ObjID, types.ErrorCode) {
+	currentID, current := objID, tx.object(objID)
+	if !validLiveObject(current) {
+		return nil, types.E_INVIND
 	}
-	result := make([]types.ObjID, 0)
-	seen := make(map[types.ObjID]bool)
+	var inline [ancestorWalkInline]types.ObjID
+	result := inline[:0]
+	var seen map[types.ObjID]struct{}
 	if includeSelf {
 		result = append(result, objID)
-		seen[objID] = true
 	}
-	queue := append([]types.ObjID(nil), children...)
-	for len(queue) > 0 {
-		currentID := queue[0]
-		queue = queue[1:]
-		if seen[currentID] {
-			continue
+	// The result also serves as the queue. Deduplicating on insertion keeps
+	// the first breadth-first encounter of each ID, including dangling edges.
+	for head := len(result); ; head++ {
+		if validLiveObject(current) {
+			tx.markObjectRelationshipRead(currentID, current)
+			edges := current.parents
+			if descendants {
+				edges = current.children
+			}
+			for _, id := range edges {
+				if seen == nil && len(result) == len(inline) {
+					seen = make(map[types.ObjID]struct{}, len(result))
+					for _, queued := range result {
+						seen[queued] = struct{}{}
+					}
+				}
+				if seen != nil {
+					if _, exists := seen[id]; exists {
+						continue
+					}
+					seen[id] = struct{}{}
+				} else if slices.Contains(result, id) {
+					continue
+				}
+				result = append(result, id)
+			}
 		}
-		seen[currentID] = true
-		result = append(result, currentID)
-		if c, ec := tx.Children(currentID); ec == types.E_NONE {
-			queue = append(queue, c...)
+		if head == len(result) {
+			return append([]types.ObjID{}, result...), types.E_NONE
 		}
+		currentID = result[head]
+		current = tx.object(currentID)
 	}
-	return result, types.E_NONE
 }
 
 // HasAncestor reports whether ancestorID is objID itself or reachable by walking objID's

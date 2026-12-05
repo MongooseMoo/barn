@@ -174,6 +174,7 @@ class ComparisonTests(unittest.TestCase):
                     self.assertEqual(bench.main(), int(scenario != "valid"))
                 pair = json.loads((output / "comparison.json").read_text())
                 self.assertEqual(pair["valid"], scenario == "valid")
+                self.assertIs(pair["committed_goodput_valid"], False)
                 self.assertEqual(pair["inputs_match"], scenario in ("valid", "broken cohort"))
                 self.assertEqual(observed, ["toast"] if scenario == "cleanup failure" else ["toast", "barn"])
                 for engine in observed:
@@ -206,8 +207,12 @@ class BootstrapScheduleTests(unittest.TestCase):
             server.assert_not_called()
             report = json.loads((out / "run.json").read_text())
             self.assertEqual(report["fixture"]["sha256"], bench.sha256_file(source))
+            self.assertIs(report["committed_goodput_valid"], False)
             self.assertIn("changed saved task scheduling", report["error"])
             self.assertEqual((out / "run.db").read_bytes(), b"original")
+            markdown = (out / "report.md").read_text(encoding="utf-8")
+            self.assertIn("Committed goodput is unverified", markdown)
+            self.assertIn("terminal acknowledgements | transport failures", markdown)
 
     def bootstrap(self, root, before, after):
         database = root / "run.db"

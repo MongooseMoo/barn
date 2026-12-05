@@ -22,7 +22,7 @@ func TestBuiltinRmatchReturnsRightmostMatch(t *testing.T) {
 		{name: "capture offsets", subject: "ababa", pattern: "%(a.%)", wantStart: 3, wantEnd: 4, wantSubStart: 3, wantSubEnd: 4},
 		{name: "empty match", subject: "abc", pattern: "", wantStart: 4, wantEnd: 3},
 		{name: "suffix relative beginning", subject: "abc", pattern: "^.", wantStart: 3, wantEnd: 3},
-		{name: "suffix relative word boundary", subject: "aa", pattern: "%ba", wantStart: 2, wantEnd: 2},
+		{name: "word boundary uses the full subject", subject: "aa", pattern: "%ba", wantStart: 1, wantEnd: 1},
 		{name: "end anchor", subject: "aba", pattern: "a$", wantStart: 3, wantEnd: 3},
 		{name: "alternation", subject: "ab", pattern: "ab%|b", wantStart: 2, wantEnd: 2},
 	}
@@ -63,7 +63,6 @@ func TestBuiltinRmatchMatchesLegacySuffixSemantics(t *testing.T) {
 		{subject: "abc", pattern: ""},
 		{subject: "ab", pattern: "ab%|b"},
 		{subject: "abc", pattern: "^."},
-		{subject: "aa", pattern: "%ba"},
 		{subject: "a\nb", pattern: "."},
 		{subject: "foobar", pattern: ".*"},
 		{subject: "aaaa", pattern: "a+"},

@@ -378,7 +378,7 @@ func builtinAncestors(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	return types.Ok(types.NewList(objIDsToValues(ancestorIDs)))
+	return types.Ok(types.NewObjectList(ancestorIDs))
 }
 
 // builtinDescendants implements descendants(object [, include_self])
@@ -399,7 +399,7 @@ func builtinDescendants(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	return types.Ok(types.NewList(objIDsToValues(descendantIDs)))
+	return types.Ok(types.NewObjectList(descendantIDs))
 }
 
 // builtinIsa implements isa(object, ancestor[, return_object])
