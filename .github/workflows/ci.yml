@@ -317,6 +317,7 @@ jobs:
             --candidate-root="${{ github.workspace }}" \
             --moo-suite-root="${{ github.workspace }}/tests/mongoose-conformance" \
             --moo-suite-path=builtins/move_accept_containment.yaml \
+            --moo-suite-path=builtins/chr_simplex.yaml \
             --moo-suite-path=builtins/move_false_accept_owner.yaml \
             --moo-suite-path=root/empty_notifications.yaml \
             --moo-suite-path=builtins/eval_error_unwind.yaml \
