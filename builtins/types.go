@@ -315,7 +315,7 @@ func strictEqual(a, b types.Value) bool {
 			if item.Type() == other.Type() {
 				switch item.Type() {
 				case types.TYPE_INT, types.TYPE_OBJ, types.TYPE_ANON, types.TYPE_ERR, types.TYPE_BOOL:
-					if item != other {
+					if item != other && !item.Equal(other) {
 						return false
 					}
 					continue

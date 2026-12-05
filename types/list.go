@@ -245,7 +245,7 @@ func (s *sliceList) equal(other *sliceList) bool {
 	}
 	for i := range s.elements {
 		a, b := s.elements[i], other.elements[i]
-		if a.tag == TYPE_INT && b.tag == TYPE_INT && a.n == b.n {
+		if TypeCode(a.tag) == TYPE_INT && TypeCode(b.tag) == TYPE_INT && a.n == b.n {
 			continue
 		}
 		if !a.Equal(b) {
@@ -303,27 +303,11 @@ func NewEmptyList() Value {
 
 // ---- Value-level list API (list-typed methods keep their natural names) --
 
-// Get returns the 1-based list element, or None if out of bounds.
-func (v Value) Get(index int) Value { return v.sliceList().get(index) }
-
-// Set returns a new list with the 1-based element set (COW).
-func (v Value) Set(index int, value Value) Value {
-	return listValue(v.sliceList().set(index, value))
-}
-
-// Append returns a new list with value appended (COW).
-func (v Value) Append(value Value) Value {
-	return listValue(v.sliceList().append(value))
-}
-
-// Elements returns the backing element slice (for iteration; do not mutate).
-func (v Value) Elements() []Value { return v.sliceList().elements }
-
 // ListIndexOfScalar finds the first equal scalar in a list. The second result
 // reports whether the needle was handled. Numeric promotion and mixed
 // Boolean/integer equality stay with the caller for needles they can affect.
 func (v Value) ListIndexOfScalar(needle Value, promote bool) (int, bool) {
-	switch needle.tag {
+	switch TypeCode(needle.tag) {
 	case TYPE_INT:
 		if promote || needle.n <= 1 {
 			return 0, false
@@ -334,7 +318,7 @@ func (v Value) ListIndexOfScalar(needle Value, promote bool) (int, bool) {
 		}
 		f := needle.Float()
 		for i, item := range v.Elements() {
-			if item.tag == TYPE_FLOAT && item.Float() == f {
+			if TypeCode(item.tag) == TYPE_FLOAT && item.Float() == f {
 				return i + 1, true
 			}
 		}
@@ -350,6 +334,22 @@ func (v Value) ListIndexOfScalar(needle Value, promote bool) (int, bool) {
 	}
 	return 0, true
 }
+
+// Get returns the 1-based list element, or None if out of bounds.
+func (v Value) Get(index int) Value { return v.sliceList().get(index) }
+
+// Set returns a new list with the 1-based element set (COW).
+func (v Value) Set(index int, value Value) Value {
+	return listValue(v.sliceList().set(index, value))
+}
+
+// Append returns a new list with value appended (COW).
+func (v Value) Append(value Value) Value {
+	return listValue(v.sliceList().append(value))
+}
+
+// Elements returns the backing element slice (for iteration; do not mutate).
+func (v Value) Elements() []Value { return v.sliceList().elements }
 
 // ByteSize returns the cached ValueBytes of the list (O(1) after first use).
 func (v Value) ByteSize() int { return v.sliceList().byteSizeOf() }
