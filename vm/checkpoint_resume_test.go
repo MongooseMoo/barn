@@ -617,6 +617,19 @@ func TestCheckpointReloadsSuspendInFirstArgumentBeforeSplice(t *testing.T) {
 	}
 }
 
+func TestCheckpointReloadsSuspendInListSelfAppend(t *testing.T) {
+	source := `v = {1}; v = {@v, suspend(0), @{2, 3}}; return v;`
+	registry := newCheckpointResumeRegistry(t)
+	program, diagnostics := registry.Compiler().CompileMOO([]string{source})
+	if len(diagnostics) != 0 {
+		t.Fatal(diagnostics)
+	}
+	results, _, checkpoints := runCheckpointResumeCase(t, registry, program, checkpointSuspendedVM, sourceFuzzTicks, true)
+	if checkpoints != 1 || len(results) != 1 || results[0].Flow != types.FlowReturn || results[0].Val.String() != "{1, 0, 2, 3}" {
+		t.Fatalf("%d checkpoints, results %v; want one checkpoint and {1, 0, 2, 3}", checkpoints, results)
+	}
+}
+
 func TestCheckpointKeepsNestedSmallVerbArguments(t *testing.T) {
 	source := `
 add_verb(#0, {#0, "rxd", "inner"}, {"this", "none", "this"});

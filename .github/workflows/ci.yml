@@ -362,6 +362,7 @@ jobs:
             --moo-suite-path=server/nonfinite_fork_delay.yaml \
             --oracle-profile-manifest="${{ github.workspace }}/profiles/toast/stock-wsl-testdb.json" \
             --fail-on-unexpected-skip --strict-markers \
+            --moo-suite-path=language/list_self_append_order.yaml \
             --admission-evidence-output="${{ github.workspace }}/notifications-admission.json" \
             --admission-evidence-context="barn-notifications:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${GITHUB_SHA}" \
             --moo-suite-path=builtins/delete_property_numbered_receiver.yaml \
