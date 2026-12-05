@@ -734,8 +734,8 @@ func builtinPcreCacheStats(ctx *Execution, args []types.Value) types.Result {
 
 func pcreDescriptors() []Descriptor {
 	return []Descriptor{
-		function("pcre_cache_stats", builtinPcreCacheStats, 0, 0),
-		function("pcre_match", builtinPcreMatch, 2, 4, 2, 2, argFlag, argFlag),
-		function("pcre_replace", builtinPcreReplace, 2, 2, 2, 2),
+		function("pcre_cache_stats", Ambient, builtinPcreCacheStats, 0, 0),
+		function("pcre_match", Ambient, builtinPcreMatch, 2, 4, 2, 2, argFlag, argFlag),
+		function("pcre_replace", Ambient, builtinPcreReplace, 2, 2, 2, 2),
 	}
 }

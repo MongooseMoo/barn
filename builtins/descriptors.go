@@ -27,6 +27,15 @@ const (
 	ImplementationOwned
 )
 
+// Determinism describes the inputs needed to reproduce a builtin's result.
+type Determinism uint8
+
+const (
+	Pure     Determinism = iota + 1 // Arguments only.
+	Snapshot                        // Arguments and the task's store transaction.
+	Ambient                         // May depend on inputs outside the transaction.
+)
+
 // Signature describes public argument admission. ArgTypes checks the positional
 // prefix; an omitted variadic tail admits any type, as MOO registration does.
 // Alternatives express exceptional positional unions without a name switch.
@@ -82,6 +91,7 @@ type Descriptor struct {
 	Signature      *Signature
 	Visibility     Visibility
 	Effect         EffectPolicy
+	Determinism    Determinism
 	LineSync       bool
 	Capability     config.Capabilities
 	unavailable    bool
@@ -90,10 +100,10 @@ type Descriptor struct {
 // function describes ordinary public, transactional core functions. These
 // helpers run only while assembling a catalog; dispatch still reads the single
 // validated signature and implementation stored in its existing entry.
-func function(name string, fn BuiltinFunc, minArgs, maxArgs int64, argTypes ...int64) Descriptor {
+func function(name string, determinism Determinism, fn BuiltinFunc, minArgs, maxArgs int64, argTypes ...int64) Descriptor {
 	return Descriptor{Name: name, Implementation: fn,
 		Signature:  &Signature{MinArgs: minArgs, MaxArgs: maxArgs, ArgTypes: argTypes},
-		Visibility: Public, Effect: Transactional, Capability: config.Core}
+		Visibility: Public, Effect: Transactional, Determinism: determinism, Capability: config.Core}
 }
 
 func (d Descriptor) withEffect(effect EffectPolicy) Descriptor { d.Effect = effect; return d }
@@ -143,6 +153,9 @@ func (d Descriptor) validate() error {
 	}
 	if d.Effect < Transactional || d.Effect > ImplementationOwned {
 		return bad("invalid effect policy")
+	}
+	if d.Determinism < Pure || d.Determinism > Ambient {
+		return bad("invalid determinism")
 	}
 	if d.Capability == 0 || d.Capability & ^config.DefaultCapabilities() != 0 {
 		return bad("invalid capability")

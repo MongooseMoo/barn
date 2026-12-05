@@ -43,7 +43,7 @@ func coverageDescriptors() []Descriptor {
 	// A recording lives outside the task's transaction, so a slice that
 	// started or stopped one cannot be re-run.
 	return []Descriptor{
-		function("coverage_start", builtinCoverageStart, 0, 0).withEffect(Irreversible).withCapability(config.BarnExtensions),
-		function("coverage_stop", builtinCoverageStop, 0, 0).withEffect(Irreversible).withCapability(config.BarnExtensions),
+		function("coverage_start", Ambient, builtinCoverageStart, 0, 0).withEffect(Irreversible).withCapability(config.BarnExtensions),
+		function("coverage_stop", Ambient, builtinCoverageStop, 0, 0).withEffect(Irreversible).withCapability(config.BarnExtensions),
 	}
 }

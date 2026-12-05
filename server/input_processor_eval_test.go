@@ -122,7 +122,7 @@ func TestIntrinsicEvalFramesErrorResultsExactlyOnce(t *testing.T) {
 
 func TestIntrinsicEvalFramesRecoveredPanicExactlyOnce(t *testing.T) {
 	got := runIntrinsicEvalWithBuiltins(t, `eval_test_panic(); return 1;`, builtins.Descriptor{
-		Name: "eval_test_panic", Signature: &builtins.Signature{MinArgs: 0, MaxArgs: 0, ArgTypes: []int64{}}, Visibility: builtins.Hidden, Effect: builtins.Transactional, Capability: config.Core,
+		Name: "eval_test_panic", Signature: &builtins.Signature{MinArgs: 0, MaxArgs: 0, ArgTypes: []int64{}}, Visibility: builtins.Hidden, Effect: builtins.Transactional, Determinism: builtins.Ambient, Capability: config.Core,
 		Implementation: func(_ *builtins.Execution, _ []types.Value) types.Result {
 			panic("induced eval panic")
 		},

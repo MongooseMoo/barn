@@ -30,7 +30,7 @@ func TestPlayerReaderReadsAheadWhileExecutionStaysOrdered(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	registry, err := builtins.NewRegistryFromDescriptors(config.DefaultCapabilities(), append(vm.Descriptors(), builtins.Descriptor{
 		Name: "reader_wait", Signature: &builtins.Signature{MinArgs: 0, MaxArgs: 0}, Visibility: builtins.Hidden,
-		Effect: builtins.Transactional, Capability: config.Core, Implementation: func(_ *builtins.Execution, _ []types.Value) types.Result {
+		Effect: builtins.Transactional, Determinism: builtins.Ambient, Capability: config.Core, Implementation: func(_ *builtins.Execution, _ []types.Value) types.Result {
 			close(started)
 			<-release
 			return types.Ok(types.NewInt(1))
@@ -182,7 +182,7 @@ func TestPlayerCommandDiagnostics(t *testing.T) {
 	}
 	attempts := 0
 	registry, err := builtins.NewRegistryFromDescriptors(config.DefaultCapabilities(), append(vm.Descriptors(), builtins.Descriptor{
-		Name: "command_retry", Signature: &builtins.Signature{MinArgs: 0, MaxArgs: 0}, Visibility: builtins.Hidden, Effect: builtins.Transactional, Capability: config.Core,
+		Name: "command_retry", Signature: &builtins.Signature{MinArgs: 0, MaxArgs: 0}, Visibility: builtins.Hidden, Effect: builtins.Transactional, Determinism: builtins.Ambient, Capability: config.Core,
 		Implementation: func(_ *builtins.Execution, _ []types.Value) types.Result {
 			attempts++
 			if attempts == 1 {
