@@ -1,0 +1,28 @@
+name: location_and_recycle_arguments
+tests:
+  - name: zero_location_base_uses_the_full_chain
+    permission: wizard
+    statement: |
+      c = create(#0);
+      direct = create(#-1);
+      nested = create(#-1);
+      move(c, #0);
+      move(direct, #0);
+      move(nested, c);
+      return {locations(direct, #0) == locations(direct) ? 1 | 0, #0 in locations(direct, #0),
+              locations(nested, #0, 1) == locations(nested) ? 1 | 0, c in locations(nested, #0, 1),
+              locations(nested, c), locations(nested, c, 1)};
+    expect:
+      value: [1, 1, 1, 1, [], []]
+
+  - name: next_recycled_object_requires_an_object_start
+    permission: wizard
+    statement: |
+      r = create(#-1);
+      recycle(r);
+      return {function_info("next_recycled_object"), next_recycled_object(r) == r ? 1 | 0,
+              typeof(next_recycled_object()) == typeof(r) ? 1 | 0,
+              `next_recycled_object(#-1) ! ANY', `next_recycled_object(0) ! ANY',
+              `next_recycled_object(2147483648) ! ANY', `next_recycled_object(9223372036854775808) ! ANY'};
+    expect:
+      value: [["next_recycled_object", 0, 1, [1]], 1, 1, E_INVARG, E_TYPE, E_TYPE, E_TYPE]
