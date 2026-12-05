@@ -20,11 +20,18 @@ agent-notes/automatic-machine.md in the main checkout.
 - scripts/goodput_series.py + test: parses the harness's result line, makes
   the point, finds a change (newest 3-10 points vs the 8-20 before, at least
   10% worse, one-sided rank test below 1 in 100).
-- Fixture: C:\Users\Q\projects\mongoose\db\mongoose.db.new.2026-11-12T0055
-  (432344132 bytes) and sound.sqlite.2026-11-09T2239, copied there on
-  2026-11-12 from barn-d6's session scratchpad and the main checkout's
-  files/sqlite; the workflow checks both checksums. The runners reach them
-  under /mnt/c.
+- Fixture: C:\Users\Q\projects\mongoose\db\mongoose.db.new.2026-12-04T0627
+  (456375371 bytes) and sound.sqlite.2026-11-09T2239; the workflow checks both
+  checksums. The workstation runners reach them under /mnt/c. The six
+  mongoose.world guests (barn-ci, barn-ci-02 to -06) hold root:runner 0440
+  copies in /var/lib/barn-fixtures with a symlink at the same /mnt/c path; a
+  new pin needs its copy there before it merges (upload with
+  `scp -J root@mongoose.world -P 2282N ... root@127.0.0.1:`, N = 3 to 8; only
+  the workstation key is authorized on the guests). The pin moved from the
+  2026-11-12T0055 snapshot on 2026-12-04: that snapshot predates the room
+  `sight_for` narrowing of `forbids("see_inside")`, so its #330 look in #1902
+  asked all 286 handlers about each of 281 objects. The alarm compares points
+  on one fixture only, so the series restarts.
 - Labels goodput-alarm, conformance-suite-alarm and needs-decision created
   in the repository on 2026-11-12 (the last two are used by workflows
   already on master and did not exist).
