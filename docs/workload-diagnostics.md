@@ -75,6 +75,21 @@ test executable must run from `engine/`. Its file sandbox switches to the reposi
 root. Use an isolated worktree: setup copies the catalog into `files/sqlite/`.
 No source checkpoint is opened for writing.
 
+The [Goodput series workflow](../.github/workflows/goodput-series.yml) uses
+the completion harness at 1 and 16 players. Each completed run must report
+`failed=0` and `unsettled_at_return=0` at both levels. A command counts toward
+goodput only after terminal acknowledgement. The series takes the median
+of five runs on the workflow's pinned checkpoint and sound catalog. The
+[historical completion baseline](../experiments/2026-10-04-mongoose-completion-baseline.md)
+records the measurements used after the harness switched to terminal acknowledgement.
+
+The series has no fixed commands-per-second pass floor. Its post-merge alarm
+tracks 16-player goodput, 16-player p99 latency and one-player p50 latency.
+It looks for a change of at least 10% in the worse direction and a one-sided
+rank-test probability below 0.01, comparing 3–10 recent points against 8–20
+prior points. These are alarm thresholds. An incomplete run fails the harness
+regardless of the throughput recorded so far.
+
 The harness restores queued and suspended tasks after preparing its host and
 boot caches, before starting dispatch, using the same runtime loaders as the
 server. It reports restored/input counts. Native restore warnings remain in
