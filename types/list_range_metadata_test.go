@@ -5,6 +5,43 @@ import (
 	"testing"
 )
 
+func TestReverseListPreservesMetadata(t *testing.T) {
+	first, last := NewInt(1), NewStr("last")
+	for _, tc := range []struct {
+		name   string
+		middle Value
+		warm   bool
+		state  int8
+	}{
+		{"cold", NewInt(2), false, finalizableUnknown},
+		{"clean", NewInt(2), true, finalizableNone},
+		{"finalizable", NewSingletonList(NewAnon(123)), true, finalizableMaybe},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := NewList([]Value{first, tc.middle, last})
+			var size int64
+			if tc.warm {
+				size = int64(source.ByteSize())
+				_ = source.MayHoldFinalizable()
+			}
+			got := source.Reverse()
+			if !got.Equal(NewList([]Value{last, tc.middle, first})) || source.Get(1) != first || source.Get(3) != last {
+				t.Fatal("reversal changed the source or returned the wrong order")
+			}
+			for _, list := range []Value{source, got} {
+				if list.sliceList().byteSize.Load() != size || list.sliceList().cachedFinalizableState() != tc.state {
+					t.Fatalf("list size cache or finalization cache changed: %v", list)
+				}
+			}
+		})
+	}
+	for _, list := range []Value{NewEmptyList(), NewSingletonList(first)} {
+		if list.Reverse() != list {
+			t.Fatal("reversing a trivial list should reuse it")
+		}
+	}
+}
+
 func TestListSliceKeepsCleanProofWithoutResolvingColdSource(t *testing.T) {
 	base := NewList([]Value{NewInt(1), NewInt(2)})
 	selected := base.Slice(1, 1)
