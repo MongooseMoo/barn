@@ -1642,8 +1642,7 @@ restartUnwind:
 	errCode := errorCode(err)
 	reason := exceptionReason(err)
 	exceptionValue := types.None
-	var vmErr VMException
-	if errors.As(err, &vmErr) {
+	if vmErr, ok := asVMException(err); ok {
 		exceptionValue = vmErr.Value
 	}
 	// An abort has no exception value to build and no handler catches it.
@@ -1664,12 +1663,11 @@ restartUnwind:
 		if exceptionValue.IsNone() {
 			message := errCode.Message()
 			value := types.NewInt(0)
-			var native MooError
-			if errors.As(err, &native) {
+			if native, ok := asMooError(err); ok {
 				if native.publicDetail {
 					message = native.detail()
 				}
-				value = native.value
+				value = native.errValue()
 			}
 			exceptionValue = types.NewList([]types.Value{
 				types.NewErr(errCode),

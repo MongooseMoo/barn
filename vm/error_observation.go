@@ -1,8 +1,6 @@
 package vm
 
 import (
-	"errors"
-
 	"github.com/MongooseMoo/barn/bytecode"
 	"github.com/MongooseMoo/barn/types"
 )
@@ -58,9 +56,10 @@ func raisedCode(code types.ErrorCode, exception types.Value) types.Value {
 
 func raisedCodeOf(err error) types.Value {
 	code := errorCode(err)
-	var vmErr VMException
-	if code == types.E_NONE && errors.As(err, &vmErr) {
-		return raisedCode(code, vmErr.Value)
+	if code == types.E_NONE {
+		if vmErr, ok := asVMException(err); ok {
+			return raisedCode(code, vmErr.Value)
+		}
 	}
 	return types.NewErr(code)
 }
