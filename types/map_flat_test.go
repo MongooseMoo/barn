@@ -41,6 +41,52 @@ func TestMapKeyMatchesAgreesWithKeyHash(t *testing.T) {
 	}
 }
 
+func TestMapOrderedReadsPreserveDistinctStringKeys(t *testing.T) {
+	ordered := []string{"Name", "É", "Ê", "é", "\xff"}
+	pairs := make([][2]Value, 0, mapFlatLimit+len(ordered))
+	for i := len(ordered) - 1; i >= 0; i-- {
+		pairs = append(pairs, [2]Value{NewStr(ordered[i]), NewInt(int64(i + 1))})
+	}
+	compact := NewMap(pairs)
+	for i := range mapFlatLimit {
+		pairs = append(pairs, [2]Value{NewInt(int64(i)), NewInt(int64(i))})
+	}
+	bulk := NewMap(pairs)
+	for _, tc := range []struct {
+		name string
+		m    Value
+	}{
+		{"compact", compact},
+		{"bulk", bulk},
+		{"indexed", bulk.MapSet(NewInt(0), NewInt(42))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := tc.m
+			values, keys := m.MapColumns()
+			mapKeys, mapValues, pairs := m.Keys(), m.MapValues(), m.AppendPairs(nil)
+			for _, length := range []int{len(keys), len(values), len(mapKeys), len(mapValues), len(pairs)} {
+				if length != m.Len() {
+					t.Fatalf("ordered length = %d, map length = %d", length, m.Len())
+				}
+			}
+			offset := m.Len() - len(ordered)
+			for i, key := range ordered {
+				position := offset + i
+				lookup, found := m.MapGet(NewStr(key))
+				want := int64(i + 1)
+				if !found || lookup.Int() != want || keys[position].Str() != key ||
+					mapKeys[position].Str() != key || values[position].Int() != want ||
+					mapValues[position].Int() != want || pairs[position][0].Str() != key || pairs[position][1].Int() != want {
+					t.Errorf("ordered entry %d does not match lookup of %q -> %d", position, key, want)
+				}
+			}
+			if value, found := m.MapGet(NewStr("nAME")); !found || value.Int() != 1 {
+				t.Error("ASCII case variant did not resolve to the stored key")
+			}
+		})
+	}
+}
+
 func TestSmallMapsAreFlatAndLargeMapsAreIndexed(t *testing.T) {
 	pairs := make([][2]Value, mapFlatLimit+1)
 	for i := range pairs {

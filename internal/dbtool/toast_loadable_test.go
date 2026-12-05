@@ -34,10 +34,11 @@ var barnFrameTaskShapes = []struct {
 	{"pass", "#0.thing:pp();", ""},
 	{"path-dependent clear", "n = 1; m = n; while ((n = suspend()) == 0) endwhile", "depends on the path into its block"},
 	{"create", "create(#0.p);", "create: stock Toast does not resume"},
-	{"call_function create", `call_function("create", #0.p);`, "create: stock Toast does not resume"},
+	{"call_function create", `call_function("create", #0.p);`, ":initialize): call_function: stock Toast does not resume"},
 	{"recreate", "recreate(#0.gone, #0.p);", "recreate: stock Toast does not resume"},
+	{"call_function recreate", `call_function("recreate", #0.gone2, #0.p);`, ":initialize): call_function: stock Toast does not resume"},
 	{"recycle", "recycle(#0.rc);", "recycle: stock Toast does not resume"},
-	{"call_function recycle", `call_function("recycle", #0.rc2);`, "recycle: stock Toast does not resume"},
+	{"call_function recycle", `call_function("recycle", #0.rc2);`, ":recycle): call_function: stock Toast does not resume"},
 	{"WAIF index set", "w = #0.wv; w[1] = 2;", "is not paused at a call"},
 }
 
@@ -51,6 +52,9 @@ var barnFrameTaskWorld = []string{
 	`gone = create(#-1);`,
 	`recycle(gone);`,
 	`add_property(#0, "gone", gone, {#3, "rw"});`,
+	`gone2 = create(#-1);`,
+	`recycle(gone2);`,
+	`add_property(#0, "gone2", gone2, {#3, "rw"});`,
 	`for name in ({"rc", "rc2"})`,
 	`  o = create(#-1);`,
 	`  add_verb(o, {#3, "xd", "recycle"}, {"this", "none", "this"});`,
@@ -176,9 +180,15 @@ func TestOfflineCheckpointToastLoadableOmitsOnlyBarnFormTasks(t *testing.T) {
 		t.Fatalf("omitted %v, want the Barn-form tasks %v; output:\n%s", omitted, barnForm, out.String())
 	}
 	for _, shape := range barnFrameTaskShapes {
-		if shape.reason != "" && !slices.ContainsFunc(reasons, func(reason string) bool { return strings.Contains(reason, shape.reason) }) {
-			t.Errorf("no omitted task gives the %s reason %q; output:\n%s", shape.name, shape.reason, out.String())
+		if shape.reason == "" {
+			continue
 		}
+		index := slices.IndexFunc(reasons, func(reason string) bool { return strings.Contains(reason, shape.reason) })
+		if index == -1 {
+			t.Errorf("no omitted task gives the %s reason %q; output:\n%s", shape.name, shape.reason, out.String())
+			continue
+		}
+		reasons = slices.Delete(reasons, index, index+1)
 	}
 	want := fmt.Sprintf(": 0 queued, %d suspended or interrupted tasks, 0 connections, %d tasks omitted for Toast", len(toastForm), len(barnForm))
 	if !strings.Contains(out.String(), want) {

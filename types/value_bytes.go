@@ -69,7 +69,7 @@ func ListBytes(elements []Value) int {
 		if uint(e.tag) < 64 && sizedTags>>uint(e.tag)&1 == 0 {
 			continue
 		}
-		switch e.tag {
+		switch TypeCode(e.tag) {
 		case tagNone:
 			size += RefusedArgListBytes
 			continue

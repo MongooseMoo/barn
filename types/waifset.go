@@ -38,7 +38,7 @@ func NewWaifSet(existing []Value) *WaifSet {
 // Add records v if it is a waif not already present and reports whether it
 // was newly added.
 func (s *WaifSet) Add(v Value) bool {
-	if v.tag != TYPE_WAIF {
+	if v.tag != int32(TYPE_WAIF) {
 		return false
 	}
 	id := v.WaifIdentity()
@@ -58,7 +58,7 @@ func (s *WaifSet) Add(v Value) bool {
 
 // Has reports whether v is a waif already present in the set.
 func (s *WaifSet) Has(v Value) bool {
-	if s == nil || v.tag != TYPE_WAIF {
+	if s == nil || v.tag != int32(TYPE_WAIF) {
 		return false
 	}
 	if _, ok := s.seen[v.WaifIdentity()]; ok {

@@ -31,9 +31,9 @@ var emptyStrRep = &strRep{}
 // NewStr creates a string value.
 func NewStr(s string) Value {
 	if s == "" {
-		return Value{tag: TYPE_STR, ref: unsafe.Pointer(emptyStrRep)}
+		return Value{tag: int32(TYPE_STR), ref: unsafe.Pointer(emptyStrRep)}
 	}
-	return Value{tag: TYPE_STR, ref: unsafe.Pointer(&strRep{val: s})}
+	return Value{tag: int32(TYPE_STR), ref: unsafe.Pointer(&strRep{val: s})}
 }
 
 func foldASCII(s string) string {
@@ -107,7 +107,7 @@ func equalStrings(a, b string) bool {
 		// A non-ASCII rune or control escape can match different bytes and
 		// can change the length. Check the original strings for UTF-8 validity.
 		if left|right >= utf8.RuneSelf || left == '~' || right == '~' {
-			return compareFoldedASCII(normalizeBinaryString(a), normalizeBinaryString(b)) == 0
+			return equalNormalizedStrings(a, b)
 		}
 		return false
 	}
@@ -144,11 +144,16 @@ func canonicalFoldRune(r rune) rune {
 	return canonical
 }
 
-func compareFoldedASCII(a, b string) int {
-	if strings.EqualFold(a, b) && utf8.ValidString(a) && utf8.ValidString(b) {
-		return 0
-	}
+func equalNormalizedStrings(a, b string) bool {
+	a, b = normalizeBinaryString(a), normalizeBinaryString(b)
+	return equalFoldedASCII(a, b) || equalFoldedUTF8(a, b)
+}
 
+func equalFoldedUTF8(a, b string) bool {
+	return strings.EqualFold(a, b) && utf8.ValidString(a) && utf8.ValidString(b)
+}
+
+func compareFoldedASCII(a, b string) int {
 	n := len(a)
 	if len(b) < n {
 		n = len(b)
@@ -179,7 +184,7 @@ func compareFoldedASCII(a, b string) int {
 
 // strValue boxes an existing strRep into a Value.
 func strValue(r *strRep) Value {
-	return Value{tag: TYPE_STR, ref: unsafe.Pointer(r)}
+	return Value{tag: int32(TYPE_STR), ref: unsafe.Pointer(r)}
 }
 
 func growStringCap(needed int) int {
@@ -266,14 +271,14 @@ func (v Value) ListIndexOfString(needle string, caseMatters bool) int {
 	items := v.sliceList().elements
 	if caseMatters {
 		for i, item := range items {
-			if item.tag == TYPE_STR && item.strRep().str() == needle {
+			if item.tag == int32(TYPE_STR) && item.strRep().str() == needle {
 				return i + 1
 			}
 		}
 		return 0
 	}
 	for i, item := range items {
-		if item.tag == TYPE_STR && equalStrings(needle, item.strRep().str()) {
+		if item.tag == int32(TYPE_STR) && equalStrings(needle, item.strRep().str()) {
 			return i + 1
 		}
 	}

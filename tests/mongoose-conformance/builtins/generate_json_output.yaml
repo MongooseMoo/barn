@@ -1,0 +1,31 @@
+name: generate_json_output
+description: JSON serialization preserves MOO errors and the oracle's output spelling.
+requires:
+  builtins: [generate_json, new_waif]
+tests:
+  - name: waif_values_and_keys_are_invalid
+    permission: wizard
+    steps:
+      - run: |
+          c = create($nothing);
+          add_verb(c, {player, "xd", "make"}, {"this", "none", "this"});
+          set_verb_code(c, "make", {"return new_waif();"});
+          try
+            w = c:make();
+            return {`generate_json(w) ! ANY', `generate_json([w -> 1]) ! ANY', `generate_json({w}, "embedded-types") ! ANY', `generate_json([w -> 1], "embedded-types") ! ANY'};
+          finally
+            recycle(c);
+          endtry
+        expect:
+          value: [E_INVARG, E_INVARG, E_INVARG, E_INVARG]
+  - name: html_characters_and_floats
+    code: >-
+      {generate_json("<script>&'"), generate_json(["<>&" -> "<>&"], "embedded-types"), generate_json(1.0 / 3.0), generate_json(1000000.5)}
+    expect:
+      value: ['"<script>&''"', '{"<>&":"<>&"}', '0.333333333333333', '1000000.5']
+  - name: distinguish_raw_tabs_from_binary_tabs
+    permission: wizard
+    code: >-
+      {generate_json("~09"), generate_json("a" + chr(9) + "b"), generate_json([chr(9) -> "~09"], "embedded-types"), generate_json("~09" + chr(9), "common-subset", 1)}
+    expect:
+      value: ['"\u0009"', '"a\tb"', '{"\t":"\u0009"}', '"~09\t"']

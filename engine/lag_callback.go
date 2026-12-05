@@ -46,7 +46,7 @@ func (info *lagInvocation) capture(frame *vm.StackFrame, programmer types.ObjID)
 		info.this = types.NewObj(frame.This)
 		if !frame.ThisValue.IsNone() {
 			info.this = frame.ThisValue
-			if frame.ThisValue.Type() == types.TYPE_OBJ && frame.ThisValue.IsAnonymous() {
+			if frame.ThisValue.IsAnonymous() {
 				info.receiver = types.ObjNothing
 			}
 		}

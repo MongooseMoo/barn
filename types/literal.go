@@ -28,7 +28,7 @@ func (f *literalFormatter) value(v Value) {
 	if f.text.Len() == f.limit {
 		return
 	}
-	switch v.tag {
+	switch TypeCode(v.tag) {
 	case TYPE_STR:
 		f.quoted(v.Str())
 	case TYPE_LIST:
