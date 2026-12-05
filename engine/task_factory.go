@@ -280,9 +280,10 @@ func (s *Runtime) CreateForkedTask(parent *task.State, forkInfo *types.ForkInfo)
 	delay := forkInfo.Delay
 	if math.IsNaN(delay) || math.IsInf(delay, 1) {
 		// Stock 64-bit Toast's fork timer converts NaN and +Inf to the
-		// minimum signed seconds offset. Keep the visible queued deadline
-		// and make the child eligible as soon as its parent yields.
-		t.StartTime = time.Unix(now.Unix()+math.MinInt64, int64(now.Nanosecond()))
+		// minimum signed seconds offset. The nonfinite microsecond
+		// conversion never rounds that visible deadline up as a finite
+		// timer's ordinary fractional component can.
+		t.StartTime = time.Unix(now.Unix()+math.MinInt64, 0)
 	} else {
 		t.StartTime = task.StartAfter(now, delay)
 	}
