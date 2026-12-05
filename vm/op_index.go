@@ -142,6 +142,53 @@ func (vm *VM) startWaifIndexCall(collection types.Value, name string, args []typ
 	return err
 }
 
+// fastRangeSetIntPair applies a pair literal to a local range when its
+// assignment value is immediately discarded. The normal instructions handle
+// checkpoints, errors, and any program that uses the assignment value.
+func (vm *VM) fastRangeSetIntPair(frame *StackFrame, code []byte, ip int, first, second types.Value) int {
+	// Following DUP: load the bounds, charge the store tick, assign, and pop.
+	if len(code)-ip < 10 ||
+		bytecode.OpCode(code[ip+1]) != bytecode.OP_GET_VAR ||
+		bytecode.OpCode(code[ip+3]) != bytecode.OP_GET_VAR ||
+		bytecode.OpCode(code[ip+5]) != bytecode.OP_TICKS || code[ip+6] != 1 ||
+		bytecode.OpCode(code[ip+7]) != bytecode.OP_RANGE_SET ||
+		bytecode.OpCode(code[ip+9]) != bytecode.OP_POP ||
+		first.Type() != types.TYPE_INT || second.Type() != types.TYPE_INT {
+		return 0
+	}
+	slot := code[ip+8]
+	base := frame.Locals[slot]
+	start, end := frame.Locals[code[ip+2]], frame.Locals[code[ip+4]]
+	if base.Type() != types.TYPE_LIST || start.Type() != types.TYPE_INT || end.Type() != types.TYPE_INT {
+		return 0
+	}
+	length := base.Len()
+	if start.Int() > int64(length)+1 || end.Int() < 0 {
+		return 0
+	}
+	prefix := int(max(start.Int(), 1) - 1)
+	suffix := listRangeSuffixOffset(end.Int(), length)
+	if prefix == 0 && suffix == length {
+		return 0
+	}
+	limit := vm.Builtins.ListValueLimitForTask(vm.Context)
+	if limit > 0 && types.ListBytes([]types.Value{first, second}) > limit {
+		return 0
+	}
+	if !vm.fastTick() {
+		return 0
+	}
+	result := base.ReplaceListRangeWithIntPair(prefix, suffix, first.Int(), second.Int())
+	if limit > 0 && result.ByteSize() > limit {
+		vm.Ticks--
+		return 0
+	}
+	vm.releaseLocal(base)
+	frame.setLocal(int(slot), result)
+	vm.SP--
+	return 10
+}
+
 func (vm *VM) executeRangeSet() error {
 	// Bytecode: OP_RANGE_SET <varIdx:byte>
 	// Stack: [... value_copy start end] (end on top)

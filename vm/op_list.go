@@ -27,7 +27,13 @@ func (vm *VM) fastListPair(frame *StackFrame, code []byte, ip int) int {
 	if !vm.fastTick() {
 		return 0
 	}
-	pair := types.NewList2(vm.Stack[vm.SP-1], second)
+	first := vm.Stack[vm.SP-1]
+	if len(code)-ip > 5 && bytecode.OpCode(code[ip+5]) == bytecode.OP_DUP {
+		if width := vm.fastRangeSetIntPair(frame, code, ip+5, first, second); width != 0 {
+			return 5 + width
+		}
+	}
+	pair := types.NewList2(first, second)
 	if vm.Builtins.CheckListLimitForTask(vm.Context, pair) != types.E_NONE {
 		vm.Ticks--
 		return 0

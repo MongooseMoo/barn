@@ -103,3 +103,79 @@ reported `ok` for all three packages (VM 220.086s, types 5.675s,
 compiler 1.165s). Managed #1814 projection additionally reports
 `12 passed`, including admission. The independent change merges
 cleanly with current master. The PR draft uses `Refs #1295`.
+
+## Range and slicing follow-up
+
+Profile the remaining range costs on the literal branch. Use the
+historical candidate read-only and preserve snapshot, quota, and
+continuation behavior.
+
+The historical checkout is at the pre-fix implementation and its
+living note stops at investigation. #1640 supplied exact-size flat
+range copies, full replacement reuse, and incremental metadata.
+
+Range profiling on the literal candidate confirms two distinct
+remaining costs. The million-range loop sampled 57.57% of allocated
+bytes in the three-value result and 42.14% in the two-value
+replacement. Large range replacement puts 99.10% of allocated bytes
+in the result representation. The medium read profile put 91.24%
+inclusive CPU in the copied slice, including 57.23% in allocation,
+25.87% in typed copy, and subsequent GC work. Contiguous 1,000-element
+results have a 24,000-byte element-storage floor on amd64 before
+header and allocator rounding.
+
+Disassembly shows the measured loop builds an integer pair and
+uses it once in a local range assignment whose expression value
+is discarded immediately. The trial recognizes that encoded path
+at fast dispatch, leaves the bytecode unchanged, checks both
+quotas, and declines at either tick slow path. The shared types
+constructor still copies exactly the retained spans and keeps
+its metadata rules. Ordinary expression results, partial
+execution, property writebacks, and errors use the normal opcodes.
+
+Eight alternating trial samples gave a 45.23% median improvement
+on the 1M range loop (730.9 to 400.3 ms, p=0.001), with broad timing
+spread during concurrent CI load. Per-run allocation dropped from
+2.001M to 1.003M and from 213.7 to 122.3 MiB. The three other range
+timings, pair literal and integer control had no significant
+movement. Large-range allocations dropped from 7,043 to 5,047
+including setup. Stock managed Toast passed all 8 range checks
+including admission. Exact-tree verification now covers replacement
+and result quotas separately and observes the original operands
+when the second charged instruction hits a checkpoint.
+
+The setup-free large-range types benchmark confirms `24 bytes/Value`,
+`24,624 B/op` and `2 allocs/op` in all five runs. The VM's original
+large fixture also builds 1,000 entries each benchmark iteration,
+so amortizing totals over 2,000 writes includes roughly 0.52 setup
+allocations per write. The result itself reaches two allocations.
+The suggested 16 KB target remains below the 24 KB flat payload
+floor, even if a future implementation combines the header and
+backing. The medium slice still allocates and bulk-copies a
+contiguous result. Sharing the source would retain discarded
+references and needs a separately designed ownership change.
+
+Nine alternating comparisons reran the original unmodified issue
+benchmark at its reviewed revision on the same Debian Go 1.27.1
+amd64-v3 host. Historical, literal-only, and range-follow-up medians
+were 838.9, 498.3 and 312.9 ms. The candidate reaches 2.68×
+historical speed and 1.003M allocations, satisfying both 1M gates.
+Candidate and stock managed Toast each passed 8 range checks.
+All 63 final differential results matched. Final Barn/Toast
+ratios were 1.01× medium assignment, 1.13× large assignment,
+1.12× pair literals, and 3.35× medium slicing. The medium slice
+parity and large byte gates remain open.
+
+The native checkpoint test passed after a completed fused write and
+with suspension in the replacement pair. The exact quota tests also
+passed. Merge-tree checks were clean with current master and
+#1814, #1793, #1799, #1800, and #1818. Focused VM, types and compiler
+tests passed in the #1814 range projection, and its managed session
+reported `13 passed` with admission and the splice-order cases.
+The PR update draft is
+`E:/barn-campaign-1295-literal/range-pr-update.md`.
+
+Full independent `go test ./vm ./types ./compiler -count=1`
+finished with `ok` for VM (270.027s), types (6.209s) and compiler
+(1.815s). The separately added native restart regression passed
+its focused run. The follow-up is committed on the same branch.

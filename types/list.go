@@ -423,17 +423,30 @@ func (v Value) Slice(start, end int) Value {
 // suffixStart (a zero-based offset), with replacement between them. The
 // caller supplies valid offsets. The kept regions can overlap.
 func (v Value) ReplaceListRange(prefixLen, suffixStart int, replacement Value) Value {
-	base, insert := v.sliceList(), replacement.sliceList()
-	prefix, suffix := base.elements[:prefixLen], base.elements[suffixStart:]
-	kept := len(prefix) + len(suffix)
-	if kept == 0 {
+	base := v.sliceList()
+	if prefixLen == 0 && suffixStart == len(base.elements) {
 		return replacement
 	}
-	length := kept + len(insert.elements)
+	insert := replacement.sliceList()
+	return base.replaceRange(prefixLen, suffixStart, insert.elements, insert)
+}
+
+// ReplaceListRangeWithIntPair replaces part of a list without allocating the
+// temporary list for the two integer replacements. The caller retains at least
+// one element of the base list and has already checked the pair's quota.
+func (v Value) ReplaceListRangeWithIntPair(prefixLen, suffixStart int, first, second int64) Value {
+	return v.sliceList().replaceRange(prefixLen, suffixStart, []Value{NewInt(first), NewInt(second)}, nil)
+}
+
+// A nil insert means elements contains two integers without a list header.
+func (base *sliceList) replaceRange(prefixLen, suffixStart int, elements []Value, insert *sliceList) Value {
+	prefix, suffix := base.elements[:prefixLen], base.elements[suffixStart:]
+	kept := len(prefix) + len(suffix)
+	length := kept + len(elements)
 	if length == 2 {
 		var values [2]Value
 		n := copy(values[:], prefix)
-		n += copy(values[n:], insert.elements)
+		n += copy(values[n:], elements)
 		copy(values[n:], suffix)
 		// Resolve only the retained values, without scanning a cold source.
 		out := newSliceList2(values[0], values[1])
@@ -453,10 +466,13 @@ func (v Value) ReplaceListRange(prefixLen, suffixStart int, replacement Value) V
 		out = newSliceList(make([]Value, length))
 	}
 	n := copy(out.elements, prefix)
-	n += copy(out.elements[n:], insert.elements)
+	n += copy(out.elements[n:], elements)
 	copy(out.elements[n:], suffix)
 
-	size := insert.byteSizeOf()
+	size := listVarOverhead + 2*valueVarSize
+	if insert != nil {
+		size = insert.byteSizeOf()
+	}
 	cachedBaseSize := int(base.byteSize.Load())
 	if removed := suffixStart - prefixLen; removed >= 0 && removed <= kept && cachedBaseSize != 0 {
 		size += cachedBaseSize - listVarOverhead
@@ -472,7 +488,7 @@ func (v Value) ReplaceListRange(prefixLen, suffixStart int, replacement Value) V
 		}
 	}
 	out.byteSize.Store(int64(size))
-	if insert.mayHoldFinalizable() {
+	if insert != nil && insert.mayHoldFinalizable() {
 		out.finalizableInitial = finalizableMaybe
 	} else if !base.mayHoldFinalizable() {
 		out.finalizableInitial = finalizableNone
