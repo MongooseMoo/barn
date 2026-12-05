@@ -172,10 +172,13 @@ func builtinTofloat(ctx *Execution, args []types.Value) types.Result {
 // builtinToliteral converts a value to its MOO literal string representation
 // toliteral(value) -> str
 func builtinToliteral(ctx *Execution, args []types.Value) types.Result {
-	resultStr := publicLiteral(args[0])
-
-	// Check string length limit (update from load_server_options cache first)
+	// Render at most one byte past the quota so an exact fit still succeeds.
 	ctx.Session.UpdateContextLimits(ctx.Context)
+	maxBytes := math.MaxInt
+	if limit := ctx.MaxStringConcat; limit > 0 && limit < math.MaxInt {
+		maxBytes = limit + 1
+	}
+	resultStr := args[0].PublicLiteralPrefix(maxBytes)
 	if ctx.CheckStringLimit(len(resultStr)) != types.E_NONE {
 		return ctx.spaceResult()
 	}
@@ -186,33 +189,7 @@ func builtinToliteral(ctx *Execution, args []types.Value) types.Result {
 // PublicLiteral renders value as toliteral() does, the form Toast's
 // unparse_value gives error messages.
 func PublicLiteral(value types.Value) string {
-	return publicLiteral(value)
-}
-
-func publicLiteral(value types.Value) string {
-	switch value.Type() {
-	case types.TYPE_ANON:
-		return "*anonymous*"
-	case types.TYPE_WAIF:
-		return fmt.Sprintf("[[class = #%d, owner = #%d]]", value.Class(), value.Owner())
-	case types.TYPE_LIST:
-		elements := value.Elements()
-		parts := make([]string, len(elements))
-		for i := range elements {
-			parts[i] = publicLiteral(elements[i])
-		}
-		return "{" + strings.Join(parts, ", ") + "}"
-	case types.TYPE_MAP:
-		// Tree order — Toast's toliteral walks the rbtree with no re-sort.
-		pairs := value.Pairs()
-		parts := make([]string, len(pairs))
-		for i := range pairs {
-			parts[i] = publicLiteral(pairs[i][0]) + " -> " + publicLiteral(pairs[i][1])
-		}
-		return "[" + strings.Join(parts, ", ") + "]"
-	default:
-		return value.String()
-	}
+	return value.PublicLiteralPrefix(math.MaxInt)
 }
 
 // builtinToobj converts a value to an object reference
@@ -279,11 +256,32 @@ func strictEqual(a, b types.Value) bool {
 
 	// For lists, recursively check with strictEqual
 	if a.Type() == types.TYPE_LIST && b.Type() == types.TYPE_LIST {
-		if a.Len() != b.Len() {
+		left, right := a.Elements(), b.Elements()
+		if len(left) != len(right) {
 			return false
 		}
-		for i := 1; i <= a.Len(); i++ {
-			if !strictEqual(a.Get(i), b.Get(i)) {
+		for i, item := range left {
+			other := right[i]
+			if item.Type() == other.Type() {
+				switch item.Type() {
+				case types.TYPE_INT, types.TYPE_OBJ, types.TYPE_ANON, types.TYPE_ERR, types.TYPE_BOOL:
+					if item != other && !item.Equal(other) {
+						return false
+					}
+					continue
+				case types.TYPE_FLOAT:
+					if item.Float() != other.Float() {
+						return false
+					}
+					continue
+				case types.TYPE_STR:
+					if item.Str() != other.Str() {
+						return false
+					}
+					continue
+				}
+			}
+			if !strictEqual(item, other) {
 				return false
 			}
 		}
