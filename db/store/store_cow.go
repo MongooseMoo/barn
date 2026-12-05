@@ -254,6 +254,7 @@ func applyHeadWrites(img *Object, w *objectWrites, renames []propertyRename, ts 
 		}
 		if len(rel.childrenDeltas) > 0 {
 			img.children = applyChildrenDeltas(img.children, rel.childrenDeltas)
+			img.childrenVersion = ts
 		}
 		img.relationshipVersion = ts
 	}
