@@ -35,8 +35,8 @@ concurrency:
 env:
   ISSUE: ${{ inputs.issue_number }}
   # The goodput harness inputs, as in goodput-series.yml.
-  FIXTURE: /mnt/c/Users/Q/projects/mongoose/db/mongoose.db.new.2026-12-04T0627
-  FIXTURE_SHA256: 9f149f62fcb3fcfed28484b03102ef59644ba4a2ebd7623d256aa6fc925a0e82
+  FIXTURE: /mnt/c/Users/Q/projects/mongoose/db/mongoose.db.new.2026-12-05T0632
+  FIXTURE_SHA256: e85cfba2c0a33dea5cca01dbad3a760b680bbb73b32712970c7625eed54be12d
   SOUND_DB: /mnt/c/Users/Q/projects/mongoose/db/sound.sqlite.2026-11-09T2239
   SOUND_DB_SHA256: 0fcdc8d7f909d3e57a801ec1089b69c86fb390b4dc1d85331e25e68e00639318
   IDLE_LOAD: 8
