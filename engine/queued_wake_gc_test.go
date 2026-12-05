@@ -43,18 +43,28 @@ func TestQueuedResumePayloadSurvivesSweeps(t *testing.T) {
 			// Submit the payload to the same deferred sweep used for values
 			// handed off by a completed task. Hold the receiver queued until
 			// the batch drains, rather than depending on scheduler timing.
-			requested := time.Now()
+			rt.lifecycle.SweepMu.Lock()
+			rt.lifecycle.Mu.Lock()
+			before := len(rt.lifecycle.PendingWaifs) + len(rt.lifecycle.PendingAnonGC)
+			rt.lifecycle.Mu.Unlock()
 			rt.AdoptPendingFinalizations([]types.Value{payload})
+			rt.lifecycle.Mu.Lock()
+			after := len(rt.lifecycle.PendingWaifs) + len(rt.lifecycle.PendingAnonGC)
+			rt.lifecycle.Mu.Unlock()
+			rt.lifecycle.SweepMu.Unlock()
+			if after != before+1 {
+				t.Fatalf("deferred batch size after adoption = %d, want %d", after, before+1)
+			}
+			deadline := time.Now().Add(3 * time.Second)
 			for {
 				rt.flushDeferredGC()
 				rt.lifecycle.Mu.Lock()
-				swept := rt.lifecycle.LastGCSweep.After(requested) &&
-					!rt.lifecycle.GCRunning && !rt.deferredWorkPendingLocked()
+				swept := !rt.lifecycle.GCRunning && !rt.deferredWorkPendingLocked()
 				rt.lifecycle.Mu.Unlock()
 				if swept {
 					break
 				}
-				if time.Since(requested) > 3*time.Second {
+				if time.Now().After(deadline) {
 					t.Fatal("deferred sweep did not finish while receiver was queued")
 				}
 				time.Sleep(time.Millisecond)
