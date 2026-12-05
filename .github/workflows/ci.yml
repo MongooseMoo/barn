@@ -321,6 +321,7 @@ jobs:
             --moo-suite-root="${{ github.workspace }}/tests/mongoose-conformance" \
             --moo-suite-path=builtins/bool_int_equality.yaml \
             --moo-suite-path=builtins/move_accept_containment.yaml \
+            --moo-suite-path=builtins/kill_delayed_fork.yaml \
             --moo-suite-path=builtins/chr_simplex.yaml \
             --moo-suite-path=builtins/distance_arguments.yaml \
             --moo-suite-path=builtins/move_false_accept_owner.yaml \

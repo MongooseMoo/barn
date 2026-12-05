@@ -266,6 +266,8 @@ func dispatchFirstRuns(t *testing.T, forks []*Task) int {
 		if taskIsConflictRetryable(f) {
 			t.Fatalf("fork %d counts as batch-retryable; this test needs first runs", f.ID)
 		}
+		// Transfer the fixture from the runtime's queue to this scheduler.
+		f.dropWaiting()
 		sched.Enqueue(f)
 	}
 	settled := make(chan struct{}, len(forks))

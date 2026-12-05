@@ -119,11 +119,13 @@ func runUntilTerminal(t *testing.T, s *Runtime, target *Task) {
 func TestForkedFirstRunRetriesLostCommit(t *testing.T) {
 	store := newConflictTestStore(t)
 	var conflictOnce builtins.BuiltinFunc
-	s := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, 1, testBuiltinSlot("conflict_once", 0, 0, []int64{}, &conflictOnce))
+	s := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, 1, testBuiltinSlot("conflict_once", 1, 1, []int64{int64(types.TYPE_INT)}, &conflictOnce))
 	defer s.Stop()
 
 	conflictCalls := 0
+	var delayed []*Task
 	conflictOnce = func(ctx *builtins.Execution, args []types.Value) types.Result {
+		delayed = append(delayed, s.GetTask(args[0].Int()))
 		conflictCalls++
 		if conflictCalls == 1 {
 			// Another task's commit lands after this slice's snapshot. Deliberately
@@ -140,7 +142,10 @@ func TestForkedFirstRunRetriesLostCommit(t *testing.T) {
 	parent := NewTaskFull(3101, owner, compileTestProgram(t, s.registry, `
 fork (0)
   before = #0.v;
-  conflict_once();
+  fork future (60)
+    return 2;
+  endfork
+  conflict_once(future);
   #0.v = before + 1;
 endfork
 return 0;
@@ -169,6 +174,20 @@ return 0;
 	if got := readRootV(t, store); got != 51 {
 		t.Fatalf("#0.v = %d, want 51 (retry read the competing write)", got)
 	}
+	if len(delayed) != 2 || delayed[0] == nil || delayed[1] == nil {
+		t.Fatalf("observed delayed forks = %v, want one in each attempt", delayed)
+	}
+	if s.GetTask(delayed[0].ID) != nil || delayed[0].waiting.Load() != nil {
+		t.Fatal("the failed attempt retained its delayed fork")
+	}
+	if _, exists := store.TaskRow(delayed[0].ID); exists {
+		t.Fatal("the failed attempt published its delayed fork")
+	}
+	if _, exists := store.TaskRow(delayed[1].ID); !exists {
+		t.Fatal("the successful attempt did not publish its delayed fork")
+	}
+	assertQueueOwnsOnly(t, s.scheduler.waiting, delayed[1])
+	assertNextDelayedFork(t, s, delayed[1])
 }
 
 // The competing writer commits first; the resumed slice restores and retries.

@@ -66,6 +66,18 @@ func NewTaskFull(id int64, owner types.ObjID, program *bytecode.Program, ticks i
 	return t
 }
 
+// Kill cancels the task, then releases any delayed scheduler ownership.
+func (t *Task) Kill() {
+	t.State.Kill()
+	t.dropWaiting()
+}
+
+func (t *Task) dropWaiting() {
+	if mark := t.waiting.Load(); mark != nil {
+		mark.owner.removeWaiting(t)
+	}
+}
+
 // VM loads the saved interpreter under the same lock as task state. It is a
 // leaf operation: callers may hold runtime/catalog locks. Inspecting the VM's
 // frames still requires the runtime's execution lease or GC quiescence.
