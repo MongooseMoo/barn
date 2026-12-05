@@ -1,0 +1,46 @@
+name: numeric_literal_negation
+description: A chain of minus operators folds over a numeric literal and still executes over a variable.
+tests:
+  - name: negative_literal_ticks_and_nonliteral_control
+    steps:
+      - run: |
+          results = {};
+          for expr in ({"-5", "--5", "---5", "-(-5)", "--1.5", "--0.0", "--x"})
+            result = eval("x = 5; t = ticks_left(); a = " + expr + "; b = ticks_left(); return t - b;");
+            results = {@results, result};
+          endfor
+          return results;
+        as: wizard
+        expect:
+          value: [[1, 3], [1, 3], [1, 3], [1, 3], [1, 3], [1, 3], [1, 5]]
+  - name: negative_literal_boundaries_and_signed_zero
+    steps:
+      - run: |
+          values = eval("return {--9223372036854775807, -(-9223372036854775808), ---1.5, tostr(--0.0), tostr(---0.0), tostr(-(-0.0))};");
+          return {values, eval("return tostr(--0.0);"), eval("return tostr(---0.0);"), eval("return tostr(-(-0.0));")};
+        as: wizard
+        expect:
+          value: [[1, [9223372036854775807, -9223372036854775808, -1.5, '0.0', '0.0', '0.0']], [1, '0.0'], [1, '-0.0'], [1, '0.0']]
+  - name: negative_literal_verb_code_is_folded
+    steps:
+      - run: |
+          obj = create($nothing);
+          add_verb(obj, {player, "xd", "probe"}, {"this", "none", "this"});
+          results = {};
+          for expr in ({"--5", "---5", "-(-5)", "--1.5", "--0.0", "---0.0", "-(-9223372036854775808)", "(--5).name"})
+            errors = set_verb_code(obj, "probe", {"return " + expr + ";"});
+            results = {@results, {errors, verb_code(obj, "probe"), verb_code(obj, "probe", 1, 1)}};
+          endfor
+          recycle(obj);
+          return results;
+        as: wizard
+        expect:
+          value:
+            - [[], ['return 5;'], ['return 5;']]
+            - [[], ['return -5;'], ['return -5;']]
+            - [[], ['return 5;'], ['return 5;']]
+            - [[], ['return 1.5;'], ['return 1.5;']]
+            - [[], ['return 0.0;'], ['return 0.0;']]
+            - [[], ['return -0.0;'], ['return -0.0;']]
+            - [[], ['return -9223372036854775808;'], ['return -9223372036854775808;']]
+            - [[], ['return 5 .name;'], ['return 5 .name;']]
