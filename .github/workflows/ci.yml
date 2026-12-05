@@ -333,10 +333,10 @@ jobs:
             --moo-suite-path=builtins/floatstr_precision.yaml \
             --moo-suite-path=builtins/file_writelines.yaml \
             --moo-suite-path=builtins/kill_reading_task_visibility.yaml \
-            --moo-suite-path=language/map_in_string_order.yaml \
             --moo-suite-path=language/pass_activation.yaml \
             --moo-suite-path=language/traceback_receiver.yaml \
             --moo-suite-path=server/resume_error_traceback.yaml \
+            --moo-suite-path=language/map_in_string_order.yaml \
             --moo-suite-path=builtins/numeric_string_conversions.yaml \
             --server-command "${{ github.workspace }}/bin/barn serve --db {db} --listen tcp://127.0.0.1:{port} --config=${{ github.workspace }}/profiles/barn/outbound-on.conf --profile-id=barn-linux-testdb-outbound-on --profile-manifest={manifest} --log-dir=${{ github.workspace }}/notifications-logs" \
             --server-db="${{ github.workspace }}/.tmp/conformance/db/Test.db" \
