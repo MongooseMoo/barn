@@ -1,6 +1,7 @@
 package store
 
 import (
+	"container/list"
 	"context"
 	"fmt"
 	"github.com/MongooseMoo/barn/internal/commitgate"
@@ -303,8 +304,11 @@ type readerRegistry struct {
 // historyIndex holds each object's superseded images, for readers whose
 // snapshot predates the live image. See store_history_gc.go.
 type historyIndex struct {
-	mu   sync.Mutex // guards byID appends from concurrent COW committers
-	byID map[types.ObjID][]objectHistory
+	mu              sync.Mutex // guards byID and both retirement queues
+	byID            map[types.ObjID][]objectHistory
+	numberedRetired list.List // one entry per ID, ordered by superseding publication
+	numberedByID    map[types.ObjID]*list.Element
+	numberedDue     atomic.Uint64
 	// An old snapshot must distinguish an identity that was recycled after
 	// it began from one that was already retired. Keep timestamps only while
 	// a registered reader can see that distinction.
@@ -819,24 +823,14 @@ func withHistoryEntry(entries []objectHistory, entry objectHistory) []objectHist
 	return replaced
 }
 
-func (s *Store) rememberObjectLocked(obj *Object) {
+func (s *Store) rememberObjectLocked(obj *Object, ts uint64) {
 	if obj == nil {
 		return
 	}
-	s.history.byID[obj.id] = withHistoryEntry(s.history.byID[obj.id], objectHistory{
-		ts:  objectVersion(obj),
-		obj: cloneObjectForReadTxn(obj),
-	})
+	s.recordNumberedHistory(cloneObjectForReadTxn(obj), ts)
 
-	// History GC: prune this object's now-dead old versions below the
-	// live-read floor. The coarse path holds store.mu.Lock (exclusive), so this is
-	// safe against objectLocked and the decentralized committer (both hold only
-	// store.mu.RLock); pruneObjectHistory takes history.mu as a leaf lock (always
-	// nested inside store.mu — no lock-order inversion). The just-appended entry
-	// carries the pre-mutation version; the caller stamps a strictly-newer version
-	// onto the live image right after, so the live (current) image is never in
-	// history and never pruned. Keeping the newest history entry <= floor preserves
-	// every live reader's snapshot.
+	// The coarse path holds store.mu.Lock until the replacement is visible, so a
+	// new snapshot cannot register between advancing the clock and publication.
 	s.pruneObjectHistory(obj.id, s.historyFloor())
 }
 
@@ -855,7 +849,7 @@ func (s *Store) rememberObjectLocked(obj *Object) {
 // Callers MUST mutate the RETURNED image, not the object they passed in. Anonymous
 // objects have no COW slot and no history: the fresh image is republished into
 // s.anonObjects and a pre-existing aliaser keeps the old immutable image.
-func (s *Store) republishForMutation(old *Object) *Object {
+func (s *Store) republishForMutation(old *Object, ts uint64) *Object {
 	if old == nil {
 		return nil
 	}
@@ -867,21 +861,17 @@ func (s *Store) republishForMutation(old *Object) *Object {
 		// it. Return it unchanged for the caller to mutate as before.
 		return old
 	}
-	fresh := s.republishNumberedForMutation(old)
+	fresh := s.republishNumberedForMutation(old, ts)
 	s.pruneObjectHistory(old.id, s.historyFloor())
 	return fresh
 }
 
 // republishNumberedForMutation republishes and records a numbered image under
 // s.mu.Lock. The caller prunes that history at a safe reader floor.
-func (s *Store) republishNumberedForMutation(old *Object) *Object {
+func (s *Store) republishNumberedForMutation(old *Object, ts uint64) *Object {
 	fresh := cloneObjectForReadTxn(old)
 	s.publishLocked(old.id, fresh)
-	// Retain the OLD (now superseded, immutable) image as the history node — no
-	// clone needed, mirroring rememberObjectLocked minus the copy. Touching
-	// s.history.byID directly is safe: the caller holds s.mu.Lock (exclusive), which
-	// excludes the decentralized committers that guard it with history.mu.
-	s.history.byID[old.id] = withHistoryEntry(s.history.byID[old.id], objectHistory{ts: objectVersion(old), obj: old})
+	s.recordNumberedHistory(old, ts)
 	return fresh
 }
 
