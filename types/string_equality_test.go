@@ -35,9 +35,7 @@ func TestStringEqualityMatchesNormalizedComparison(t *testing.T) {
 		for _, left := range inputs {
 			for _, right := range inputs {
 				a, b := prefix+left, prefix+right
-				normalizedA, normalizedB := normalizeBinaryString(a), normalizeBinaryString(b)
-				want := compareFoldedASCII(normalizedA, normalizedB) == 0 ||
-					strings.EqualFold(normalizedA, normalizedB) && utf8.ValidString(normalizedA) && utf8.ValidString(normalizedB)
+				want := referenceStringEqual(a, b)
 				if got := NewStr(a).Equal(NewStr(b)); got != want {
 					t.Errorf("Equal(%q, %q) = %v, want %v", a, b, got, want)
 				}
@@ -63,10 +61,13 @@ func TestStringEqualityFoldsASCIIWithoutFoldingRawHighBytes(t *testing.T) {
 }
 
 func TestShortStringEqualityMatchesNormalizedComparison(t *testing.T) {
-	inputs := []string{"ab~09xyz", "ab\txyz", "ab~09xy~", "ab\txy~09", "abKdef", "abKdef", "Æbcd~0A", "æbcd\n", "a~09\txyz", "a\t~09xyz"}
+	inputs := []string{
+		"ab~09xyz", "ab\txyz", "ab~09xy~", "ab\txy~09", "abKdef", "abKdef",
+		"abcÀdef", "abcàdef", "Æbcd~0A", "æbcd\n", "a~09\txyz", "a\t~09xyz",
+	}
 	for _, left := range inputs {
 		for _, right := range inputs {
-			want := compareFoldedASCII(normalizeBinaryString(left), normalizeBinaryString(right)) == 0
+			want := referenceStringEqual(left, right)
 			if got := equalStrings(left, right); got != want {
 				t.Fatalf("equalStrings(%q, %q) = %t, want %t", left, right, got, want)
 			}
@@ -76,12 +77,18 @@ func TestShortStringEqualityMatchesNormalizedComparison(t *testing.T) {
 		for right := range 256 {
 			a := "abc" + string([]byte{byte(left)}) + "defg"
 			b := "ABC" + string([]byte{byte(right)}) + "DEFG"
-			want := compareFoldedASCII(a, b) == 0
+			want := referenceStringEqual(a, b)
 			if got := equalStrings(a, b); got != want {
 				t.Fatalf("equalStrings(%q, %q) = %t, want %t", a, b, got, want)
 			}
 		}
 	}
+}
+
+func referenceStringEqual(a, b string) bool {
+	a, b = normalizeBinaryString(a), normalizeBinaryString(b)
+	return foldASCII(a) == foldASCII(b) ||
+		utf8.ValidString(a) && utf8.ValidString(b) && strings.EqualFold(a, b)
 }
 
 func TestStringEqualityTreatsBinaryControlEscapesAsBytes(t *testing.T) {

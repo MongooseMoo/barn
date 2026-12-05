@@ -106,7 +106,7 @@ func equalStrings(a, b string) bool {
 				return false
 			}
 		}
-		return compareFoldedASCII(normalizeBinaryString(a), normalizeBinaryString(b)) == 0
+		return equalNormalizedStrings(a, b)
 	}
 	if len(a) != len(b) {
 		longer := a
