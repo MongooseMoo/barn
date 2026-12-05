@@ -341,6 +341,7 @@ jobs:
             --moo-suite-path=language/pass_activation.yaml \
             --moo-suite-path=builtins/pcre_small_syntax.yaml \
             --moo-suite-path=language/traceback_receiver.yaml \
+            --moo-suite-path=language/range_type_errors.yaml \
             --moo-suite-path=server/resume_error_traceback.yaml \
             --moo-suite-path=builtins/numeric_string_conversions.yaml \
             --server-command "${{ github.workspace }}/bin/barn serve --db {db} --listen tcp://127.0.0.1:{port} --config=${{ github.workspace }}/profiles/barn/outbound-on.conf --profile-id=barn-linux-testdb-outbound-on --profile-manifest={manifest} --log-dir=${{ github.workspace }}/notifications-logs" \
