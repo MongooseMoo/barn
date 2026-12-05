@@ -318,6 +318,7 @@ jobs:
             --moo-suite-root="${{ github.workspace }}/tests/mongoose-conformance" \
             --moo-suite-path=builtins/move_accept_containment.yaml \
             --moo-suite-path=builtins/chr_simplex.yaml \
+            --moo-suite-path=builtins/distance_arguments.yaml \
             --moo-suite-path=builtins/move_false_accept_owner.yaml \
             --moo-suite-path=root/empty_notifications.yaml \
             --moo-suite-path=builtins/queued_fork_id.yaml \
