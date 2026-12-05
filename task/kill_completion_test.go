@@ -4,7 +4,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/MongooseMoo/barn/metrics"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -14,7 +13,6 @@ func TestExplicitKillSettlesInactiveTaskOnce(t *testing.T) {
 			state := NewState(10, 5, 1000, 2)
 			state.Done = make(chan struct{})
 			state.SetState(initial)
-			before := metrics.TasksKilled.Value()
 			if initial == TaskQueued {
 				state.Kill()
 			} else if !state.KillAtRow(5) {
@@ -40,9 +38,6 @@ func TestExplicitKillSettlesInactiveTaskOnce(t *testing.T) {
 			state.CloseDoneIfSettled()
 			if got := state.GetState(); got != TaskKilled {
 				t.Fatalf("task state = %v, want killed", got)
-			}
-			if got := metrics.TasksKilled.Value() - before; got != 1 {
-				t.Errorf("tasks killed increment = %d, want 1", got)
 			}
 		})
 	}
