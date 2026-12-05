@@ -317,6 +317,7 @@ jobs:
             --moo-suite-path=language/waif_verb_prefix.yaml \
             --candidate-root="${{ github.workspace }}" \
             --moo-suite-root="${{ github.workspace }}/tests/mongoose-conformance" \
+            --moo-suite-path=builtins/map_key_lookup.yaml \
             --moo-suite-path=builtins/move_accept_containment.yaml \
             --moo-suite-path=builtins/chr_simplex.yaml \
             --moo-suite-path=builtins/move_false_accept_owner.yaml \

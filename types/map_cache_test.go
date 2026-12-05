@@ -81,29 +81,6 @@ func getWithCaseInsensitiveAllocs(t *testing.T, size int) float64 {
 	return allocs
 }
 
-func BenchmarkMapGetWithCase(b *testing.B) {
-	for _, size := range []int{100, 1_000, 5_000} {
-		m := newBenchmarkMap(size)
-		key := NewStr(fmt.Sprintf("key-%d", size/2))
-
-		b.Run(fmt.Sprintf("size=%d/case-insensitive", size), func(b *testing.B) {
-			b.ReportAllocs()
-			for b.Loop() {
-				m.GetWithCase(key, false)
-			}
-		})
-
-		b.Run(fmt.Sprintf("size=%d/case-sensitive", size), func(b *testing.B) {
-			m.GetWithCase(key, true) // Build the ordered lookup tree outside the timer.
-			b.ResetTimer()
-			b.ReportAllocs()
-			for b.Loop() {
-				m.GetWithCase(key, true)
-			}
-		})
-	}
-}
-
 func newBenchmarkMap(size int) Value {
 	pairs := make([][2]Value, size)
 	for i := range pairs {

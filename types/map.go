@@ -60,6 +60,7 @@ type goMap struct {
 	// finalizable caches whether any key or value (transitively) is an
 	// anonymous object or WAIF; see finalizableUnknown/None/Maybe.
 	finalizable         int8 // immutable constructor-supplied proof
+	lookupHazards       mapLookupHazard
 	finalizableResolved atomic.Int32
 	// byteSize caches ValueBytes(map) (always > 0 when known; 0 = not
 	// computed). set/delete derive the new map's size from the old one, so
@@ -445,6 +446,7 @@ func buildIndexedFromFlat(flat []flatEntry, fin int8, byteSize int, added *mapEn
 			entry = *added
 		}
 		hash := keyHash(entry.key)
+		p.lookupHazards |= mapKeyLookupHazard(entry.key)
 		builder.put(&p.index, hash, indexedMapEntry{mapEntry: entry, seq: uint64(i)}, maphash.Comparable(mapIndexSeed, hash))
 	}
 	p.nextSeq = uint64(p.count)
@@ -719,7 +721,6 @@ func (m *goMap) toastRoot() *toastLookupNode {
 	return m.root
 }
 
-// get returns the value for a key, or (None, false) if absent.
 func (m *goMap) get(k Value) (Value, bool) {
 	if m.index == nil {
 		if i := m.flatFind(k); i >= 0 {
@@ -732,6 +733,18 @@ func (m *goMap) get(k Value) (Value, bool) {
 		return e.val, true
 	}
 	return None, false
+}
+
+func (m *goMap) getEntry(k Value) (mapEntry, bool) {
+	if m.index == nil {
+		if i := m.flatFind(k); i >= 0 {
+			return m.flat[i].mapEntry, true
+		}
+		return mapEntry{}, false
+	}
+	hash := keyHash(k)
+	entry, ok := mapIndexGet(m.index, hash, maphash.Comparable(mapIndexSeed, hash))
+	return entry.mapEntry, ok
 }
 
 func (h *flatMapHeader) set(k, v Value) Value {
@@ -822,7 +835,7 @@ func (m *goMap) set(k, v Value) Value {
 		bytes -= ValueBytes(old.key) + ValueBytes(old.val)
 	}
 	entry := indexedMapEntry{mapEntry: mapEntry{key: k, val: v}, seq: seq}
-	return mapValue(&goMap{nextSeq: nextSeq, index: mapIndexSet(m.index, hash, entry, bits, 0, true), count: count, finalizable: fin, byteSize: bytes})
+	return mapValue(&goMap{nextSeq: nextSeq, index: mapIndexSet(m.index, hash, entry, bits, 0, true), count: count, finalizable: fin, lookupHazards: m.lookupHazards | mapKeyLookupHazard(k), byteSize: bytes})
 }
 
 func (m *goMap) delete(k Value) Value {
@@ -856,7 +869,7 @@ func (m *goMap) delete(k Value) Value {
 	}
 
 	bytes := m.mapBytes() - ValueBytes(old.key) - ValueBytes(old.val)
-	return mapValue(&goMap{nextSeq: m.nextSeq, index: mapIndexDelete(m.index, hash, bits), count: m.count - 1, finalizable: finalizableAfterRemove(m.finalizableState()), byteSize: bytes})
+	return mapValue(&goMap{nextSeq: m.nextSeq, index: mapIndexDelete(m.index, hash, bits), count: m.count - 1, finalizable: finalizableAfterRemove(m.finalizableState()), lookupHazards: m.lookupHazards, byteSize: bytes})
 }
 
 func (v Value) mapBytes() int {
@@ -1388,14 +1401,16 @@ func NewMap(pairs [][2]Value) Value {
 	// earlier one in place.
 	flat := make([]flatEntry, len(pairs))
 	bytes := listVarOverhead
+	var lookupHazards mapLookupHazard
 	for i, p := range pairs {
 		flat[i] = newFlatEntry(p[0], p[1])
 		bytes += ValueBytes(p[0]) + ValueBytes(p[1])
+		lookupHazards |= mapKeyLookupHazard(p[0])
 	}
 	if bulk, ok := newBulkIndex(flat); ok {
-		return mapValue(&goMap{flat: flat, bulk: bulk, count: len(flat), byteSize: bytes})
+		return mapValue(&goMap{flat: flat, bulk: bulk, count: len(flat), lookupHazards: lookupHazards, byteSize: bytes})
 	}
-	m := &goMap{byteSize: listVarOverhead}
+	m := &goMap{lookupHazards: lookupHazards, byteSize: listVarOverhead}
 	builder := mapBuilder{blockSize: min(32, len(pairs))}
 	for _, p := range pairs {
 		hash := keyHash(p[0])
@@ -1492,6 +1507,17 @@ func (v Value) MapGet(key Value) (Value, bool) {
 		return None, false
 	}
 	return v.goMap().get(key)
+}
+
+func (v Value) mapGetEntry(key Value) (mapEntry, bool) {
+	if v.n != 0 {
+		entries := v.flatMap().entries()
+		if i := flatSliceFind(entries, key); i >= 0 {
+			return entries[i].mapEntry, true
+		}
+		return mapEntry{}, false
+	}
+	return v.goMap().getEntry(key)
 }
 
 // MapSet returns a new map with key set to val (COW).
@@ -1726,13 +1752,69 @@ func (v Value) PairsInInsertionOrder() [][2]Value {
 	return pairs
 }
 
-// GetWithCase returns a map value using Toast's tree topology and configurable
-// string-key case handling. Map builtins use this path; direct indexing uses MapGet.
+// GetWithCase returns a map value with configurable string-key case handling.
+// Use the canonical index when its result agrees with the ordered lookup.
 func (v Value) GetWithCase(key Value, caseSensitive bool) (Value, bool) {
-	if !caseSensitive && key.Type() == TYPE_STR {
+	if !caseSensitive && key.tag == int32(TYPE_STR) {
 		return v.MapGet(key)
 	}
+	switch TypeCode(key.tag) {
+	case TYPE_STR:
+		if entry, ok := v.mapGetEntry(key); ok && entry.key.Str() == key.Str() {
+			return entry.val, true
+		}
+		return None, false
+	case TYPE_INT, TYPE_OBJ, TYPE_BOOL, TYPE_ANON, TYPE_WAIF:
+		return v.MapGet(key)
+	case TYPE_FLOAT:
+		if !key.IsNaN() && !v.hasMapLookupHazard(mapNaNKey) {
+			return v.MapGet(key)
+		}
+	case TYPE_ERR:
+		if key.n <= uint64(E_INTRPT) && !v.hasMapLookupHazard(mapUnknownErrorKey) {
+			return v.MapGet(key)
+		}
+	}
+	return v.getWithCaseFromTree(key, caseSensitive)
+}
 
+// Exceptional entries can affect the tree search even for an ordinary query of
+// that type. Keep that behavior. Large maps carry a conservative proof across
+// updates; inline maps can check the same condition with a bounded scan.
+type mapLookupHazard uint8
+
+const (
+	mapNaNKey mapLookupHazard = 1 << iota
+	mapUnknownErrorKey
+)
+
+func mapKeyLookupHazard(key Value) mapLookupHazard {
+	switch key.Type() {
+	case TYPE_FLOAT:
+		if key.IsNaN() {
+			return mapNaNKey
+		}
+	case TYPE_ERR:
+		if key.n > uint64(E_INTRPT) {
+			return mapUnknownErrorKey
+		}
+	}
+	return 0
+}
+
+func (v Value) hasMapLookupHazard(hazard mapLookupHazard) bool {
+	if v.n == 0 {
+		return v.goMap().lookupHazards&hazard != 0
+	}
+	for _, entry := range v.flatMap().entries() {
+		if mapKeyLookupHazard(entry.key)&hazard != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (v Value) getWithCaseFromTree(key Value, caseSensitive bool) (Value, bool) {
 	root := v.mapToastRoot()
 	for root != nil {
 		comparison := toastMapCompare(root.entry.key, key, caseSensitive)
