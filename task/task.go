@@ -1502,16 +1502,21 @@ func (t *State) toQueuedTaskInfoLocked(topFrame *types.ActivationFrame, includeV
 		// Before its first yield a fork has only its creation environment.
 		// Once it yields, the selected activation has the locals for this row.
 		if t.ForkInfo != nil && topFrame.RuntimeVariableSnapshot == nil && topFrame.RuntimeVariables.Type() != types.TYPE_MAP {
-			variablePairs := make([][2]types.Value, 0, len(t.ForkInfo.Variables))
+			forkIDName := types.RuntimeVariableName(t.ForkInfo.VarName)
+			variablePairs := make([][2]types.Value, 0, len(t.ForkInfo.Variables)+1)
 			for name, value := range t.ForkInfo.Variables {
 				// Toast's make_rt_var_map lists bound variables only.
 				if value.IsUnbound() {
 					continue
 				}
-				variablePairs = append(variablePairs, [2]types.Value{
-					types.NewStr(types.RuntimeVariableName(name)),
-					value,
-				})
+				name = types.RuntimeVariableName(name)
+				if name != forkIDName {
+					variablePairs = append(variablePairs, [2]types.Value{types.NewStr(name), value})
+				}
+			}
+			if forkIDName != "" {
+				// The fork variable holds the child's ID in its queued environment.
+				variablePairs = append(variablePairs, [2]types.Value{types.NewStr(forkIDName), types.NewInt(t.ID)})
 			}
 			values = append(values, types.NewMap(variablePairs))
 		} else {
