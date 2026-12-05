@@ -1,6 +1,7 @@
 package builtins
 
 import (
+	"cmp"
 	"math"
 	"slices"
 	"strings"
@@ -341,7 +342,7 @@ func sortCallback(list, keys types.Value, useKeys, natural, reverse bool) types.
 
 	n := sortList.Len()
 	if n == 0 {
-		return types.NewList([]types.Value{})
+		return types.NewEmptyList()
 	}
 	if useKeys && list.Len() != keys.Len() {
 		return types.NewErr(types.E_INVARG)
@@ -356,6 +357,18 @@ func sortCallback(list, keys types.Value, useKeys, natural, reverse bool) types.
 		if t != keyType || t == types.TYPE_LIST || t == types.TYPE_MAP ||
 			t == types.TYPE_ANON || t == types.TYPE_WAIF {
 			return types.NewErr(types.E_TYPE)
+		}
+	}
+
+	// Keep the small-list insertion sort and its compact index buffer.
+	if n > 12 {
+		switch {
+		case keyType == types.TYPE_INT && !useKeys:
+			return sortIntegers(list, reverse)
+		case keyType == types.TYPE_INT:
+			return sortByKeys(list, keysElements, reverse, types.Value.Int, cmp.Compare[int64])
+		case keyType == types.TYPE_STR && !natural:
+			return sortByKeys(list, keysElements, reverse, types.Value.Str, strcasecmp)
 		}
 	}
 
@@ -391,7 +404,51 @@ func sortCallback(list, keys types.Value, useKeys, natural, reverse bool) types.
 	for p, it := range idx {
 		result[p] = elements[it]
 	}
-	return types.NewList(result)
+	return list.WithPermutedElements(result)
+}
+
+func sortIntegers(list types.Value, reverse bool) types.Value {
+	elements := list.Elements()
+	keys := make([]int64, len(elements))
+	for i, value := range elements {
+		keys[i] = value.Int()
+	}
+	slices.Sort(keys)
+	if reverse {
+		slices.Reverse(keys)
+	}
+	result := make([]types.Value, len(keys))
+	for i, key := range keys {
+		result[i] = types.NewInt(key)
+	}
+	return list.WithPermutedElements(result)
+}
+
+func sortByKeys[K any](list types.Value, keys []types.Value, reverse bool, key func(types.Value) K, compare func(K, K) int) types.Value {
+	type item struct {
+		key   K
+		index int
+	}
+	items := make([]item, len(keys))
+	for i, value := range keys {
+		items[i] = item{key: key(value), index: i}
+	}
+	slices.SortFunc(items, func(a, b item) int {
+		if order := compare(a.key, b.key); order != 0 {
+			return order
+		}
+		// Use the original position to retain the stable ascending order.
+		return cmp.Compare(a.index, b.index)
+	})
+	if reverse {
+		slices.Reverse(items)
+	}
+	result := make([]types.Value, len(items))
+	elements := list.Elements()
+	for i, item := range items {
+		result[i] = elements[item.index]
+	}
+	return list.WithPermutedElements(result)
 }
 
 // sortLess implements Toast's VarCompare (list.cc:980-1006): numeric ordering for
