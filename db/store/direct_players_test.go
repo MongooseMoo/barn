@@ -34,6 +34,55 @@ func TestDirectPlayersDoesNotWaitForPublicationLock(t *testing.T) {
 	}
 }
 
+func TestPlayersSharesOnlyCommittedMembership(t *testing.T) {
+	s := NewStore()
+	for _, id := range []types.ObjID{9, 3, 7} {
+		builder := NewObjectBuilder(id)
+		if id != 7 {
+			builder.SetFlags(FlagUser)
+		}
+		if err := s.Add(builder.Build()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	direct := s.DirectTxn()
+	base := direct.PlayersList()
+	if got := base.Elements(); !slices.Equal(got, []types.Value{types.NewObj(3), types.NewObj(9)}) {
+		t.Fatalf("loaded players = %v", got)
+	}
+	ids := direct.Players()
+	ids[0] = 100
+	if got := direct.Players(); !slices.Equal(got, []types.ObjID{3, 9}) {
+		t.Fatalf("Go caller changed shared players: %v", got)
+	}
+
+	old := s.BeginSnapshot(0)
+	defer old.Release()
+	if got := old.PlayersList(); got != base || !old.readPlayers {
+		t.Fatalf("old snapshot did not reuse the committed list and mark the read")
+	}
+	writer := s.BeginSnapshot(0)
+	defer writer.Release()
+	if ec := writer.SetObjectFlag(7, FlagUser, true); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if got := writer.Players(); !slices.Equal(got, []types.ObjID{3, 7, 9}) {
+		t.Fatalf("staged promoted player missing: %v", got)
+	}
+	if got := direct.PlayersList(); got != base {
+		t.Fatal("staged player replaced the committed list")
+	}
+	if ec := writer.Commit(); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if got := direct.Players(); !slices.Equal(got, []types.ObjID{3, 7, 9}) {
+		t.Fatalf("fresh committed players = %v", got)
+	}
+	if got := old.Players(); !slices.Equal(got, []types.ObjID{3, 9}) {
+		t.Fatalf("historical players = %v", got)
+	}
+}
+
 func BenchmarkDirectPlayersConcurrentCommit(b *testing.B) {
 	s := NewStore()
 	for id := types.ObjID(0); id < 8192; id++ {

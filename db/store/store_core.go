@@ -409,6 +409,7 @@ type Store struct {
 	clock atomic.Uint64
 	// playersChangeTS is the most recent numbered player membership change.
 	playersChangeTS atomic.Uint64
+	playerList      atomic.Pointer[playerListSnapshot]
 	// history holds superseded object images (historyIndex).
 	history historyIndex
 	// waifs versions WAIF images (waifVersions).
