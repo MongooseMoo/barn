@@ -1,0 +1,31 @@
+name: finished_tasks_anonymous_receiver
+requires:
+  builtins: [finished_tasks]
+tests:
+  - name: resumed_anonymous_verb_uses_nothing_as_receiver
+    permission: wizard
+    steps:
+      - run: create($nothing)
+        capture: parent
+      - run: |
+          add_verb({parent}, {player, "rxd", "finished_receiver_probe"}, {"this", "none", "this"});
+          return set_verb_code({parent}, "finished_receiver_probe", {"suspend(0);", "return 7;"});
+        expect:
+          value: []
+      - run: |
+          anon = create({parent}, player, 1);
+          add_property({parent}, "expected_receiver", anon, {player, "r"});
+          return anon:finished_receiver_probe();
+        expect:
+          value: 7
+      - run: |
+          for r in (finished_tasks())
+            if (r["verb"] == "finished_receiver_probe")
+              return {r["this"] == {parent}.expected_receiver, r["object"] == {parent}, r["receiver"] == #-1};
+            endif
+          endfor
+          return {};
+        expect:
+          value: [1, 1, 1]
+    cleanup:
+      - run: recycle({parent})
