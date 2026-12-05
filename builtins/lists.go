@@ -1,6 +1,7 @@
 package builtins
 
 import (
+	"cmp"
 	"math"
 	"slices"
 	"strings"
@@ -355,6 +356,18 @@ func sortCallback(list, keys types.Value, useKeys, natural, reverse bool) types.
 		}
 	}
 
+	// Keep the small-list insertion sort and its compact index buffer.
+	if n > 12 {
+		switch {
+		case keyType == types.TYPE_INT && !useKeys:
+			return sortIntegers(keysElements, reverse)
+		case keyType == types.TYPE_INT:
+			return sortByKeys(list.Elements(), keysElements, reverse, types.Value.Int, cmp.Compare[int64])
+		case keyType == types.TYPE_STR && !natural:
+			return sortByKeys(list.Elements(), keysElements, reverse, types.Value.Str, strcasecmp)
+		}
+	}
+
 	// Sort indices so a keys-driven sort can map back into list.
 	idx := make([]int, n)
 	for i := range idx {
@@ -386,6 +399,48 @@ func sortCallback(list, keys types.Value, useKeys, natural, reverse bool) types.
 	elements := list.Elements()
 	for p, it := range idx {
 		result[p] = elements[it]
+	}
+	return types.NewList(result)
+}
+
+func sortIntegers(elements []types.Value, reverse bool) types.Value {
+	keys := make([]int64, len(elements))
+	for i, value := range elements {
+		keys[i] = value.Int()
+	}
+	slices.Sort(keys)
+	if reverse {
+		slices.Reverse(keys)
+	}
+	result := make([]types.Value, len(keys))
+	for i, key := range keys {
+		result[i] = types.NewInt(key)
+	}
+	return types.NewList(result)
+}
+
+func sortByKeys[K any](elements, keys []types.Value, reverse bool, key func(types.Value) K, compare func(K, K) int) types.Value {
+	type item struct {
+		key   K
+		index int
+	}
+	items := make([]item, len(keys))
+	for i, value := range keys {
+		items[i] = item{key: key(value), index: i}
+	}
+	slices.SortFunc(items, func(a, b item) int {
+		if order := compare(a.key, b.key); order != 0 {
+			return order
+		}
+		// Use the original position to retain the stable ascending order.
+		return cmp.Compare(a.index, b.index)
+	})
+	if reverse {
+		slices.Reverse(items)
+	}
+	result := make([]types.Value, len(items))
+	for i, item := range items {
+		result[i] = elements[item.index]
 	}
 	return types.NewList(result)
 }
