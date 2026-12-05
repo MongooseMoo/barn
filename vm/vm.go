@@ -1679,13 +1679,10 @@ restartUnwind:
 	code := raisedCode(errCode, exceptionValue)
 	if _, observe, maxDepth := vm.errorObservation(code); observe && !aborting && (exceptionValue.Type() != types.TYPE_LIST || exceptionValue.Len() != 4) {
 		// Resolve the boundary and capture the visible entries before unwinding.
-		includeEvalFrame := false
 		if maxDepth == 0 {
-			includeEvalFrame, maxDepth = vm.tracebackBoundary(code)
-		} else {
-			includeEvalFrame = vm.Frames[len(vm.Frames)-maxDepth].IsEvalFrame
+			maxDepth = vm.tracebackBoundary(code)
 		}
-		traceback := vm.buildTraceback(includeEvalFrame, maxDepth)
+		traceback := vm.buildTraceback(maxDepth)
 
 		// Build or augment the 4-element exception value: {code, message, value, traceback}
 		if exceptionValue.IsNone() {
