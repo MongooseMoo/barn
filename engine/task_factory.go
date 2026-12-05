@@ -434,6 +434,7 @@ func (s *Runtime) resumeReadingTask(player types.ObjID, value types.Value) bool 
 // terminal tasks are removed; suspended/queued/running tasks are left intact.
 func (s *Runtime) CleanupFinishedTasks() {
 	for _, t := range s.taskManager.cleanupCompletedTasks() {
+		t.dropWaiting()
 		if ctx := t.ContextValue(); ctx != nil {
 			ctx.CommandDiagnostic.TaskFinished(t.ID, t.GetState().String())
 		}
@@ -484,7 +485,11 @@ func (s *Runtime) TaskSnapshotsWithRefusals() (queued, suspended []task.Snapshot
 
 	tasks := s.taskManager.Snapshot()
 	slices.SortFunc(tasks, func(a, b *Task) int { return cmp.Compare(a.ID, b.ID) })
-	sort.Stable(taskQueue(tasks))
+	sort.SliceStable(tasks, func(i, j int) bool {
+		a, aWake, aSeq := tasks[i].SchedulingSnapshot()
+		b, bWake, bSeq := tasks[j].SchedulingSnapshot()
+		return taskScheduleLess(taskScheduleOrder(a, aWake), aSeq, taskScheduleOrder(b, bWake), bSeq)
+	})
 	for _, t := range tasks {
 		snapshot := t.PersistenceSnapshot()
 		if snapshot.State == task.TaskCompleted || snapshot.State == task.TaskKilled {
