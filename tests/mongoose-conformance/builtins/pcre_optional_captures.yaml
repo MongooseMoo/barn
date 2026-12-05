@@ -9,7 +9,10 @@ tests:
       return m == {["0" -> ["match" -> "Ac", "position" -> {1, 2}],
                     "1" -> ["match" -> "A", "position" -> {1, 1}],
                     "3" -> ["match" -> "c", "position" -> {2, 2}],
-                    "suffix" -> ["match" -> "", "position" -> {0, -1}]]};
+                    "suffix" -> ["match" -> "", "position" -> {0, -1}]]}
+             && pcre_match("b", "(a)?(b)", 0, 0)
+                == {["0" -> ["match" -> "b", "position" -> {1, 1}],
+                     "2" -> ["match" -> "b", "position" -> {1, 1}]]};
     expect:
       value: true
   - name: pcre_optional_captures_vary_across_matches
