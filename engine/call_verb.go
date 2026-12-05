@@ -84,6 +84,10 @@ func (s *Runtime) CallVerbInContext(objID types.ObjID, verbName string, args []t
 
 	savedThisObj := parentCtx.ThisObj
 	savedThisValue := parentCtx.ThisValue
+	callerValue := types.NewObj(caller)
+	if !savedThisValue.IsNone() {
+		callerValue = savedThisValue
+	}
 	savedVerb := parentCtx.Verb
 	savedProgrammer := parentCtx.Programmer
 	savedIsWizard := parentCtx.IsWizard
@@ -124,15 +128,16 @@ func (s *Runtime) CallVerbInContext(objID types.ObjID, verbName string, args []t
 
 	if parentTask != nil {
 		parentTask.PushFrame(types.ActivationFrame{
-			This:       objID,
-			ThisValue:  frameThisValue,
-			Player:     player,
-			Programmer: verb.Owner,
-			Caller:     caller,
-			Verb:       verbName,
-			VerbLoc:    defObjID,
-			Args:       args,
-			LineNumber: 1,
+			This:            objID,
+			ThisValue:       frameThisValue,
+			Player:          player,
+			Programmer:      verb.Owner,
+			Caller:          caller,
+			Verb:            verbName,
+			StoredVerbNames: verb.Names,
+			VerbLoc:         defObjID,
+			Args:            args,
+			LineNumber:      1,
 		})
 	}
 
@@ -167,6 +172,11 @@ func (s *Runtime) CallVerbInContext(objID types.ObjID, verbName string, args []t
 	configureVMStackLimit(bcVM, s.session)
 
 	frame := bcVM.PrepareVerbFrame(prog, objID, player, caller, verbName, defObjID, args)
+	frame.ThisValue = frameThisValue
+	if !savedThisValue.IsNone() {
+		// This VM has no caller frame below the callback activation.
+		frame.CallerValue = &callerValue
+	}
 	frame.IsVerbCall = true
 	frame.VerbDebug = verb.Perms.Has(dbstore.VerbDebug)
 	frame.StoredVerbNames = verb.Names
@@ -179,7 +189,7 @@ func (s *Runtime) CallVerbInContext(objID types.ObjID, verbName string, args []t
 	frame.SavedThreadMode = savedThreadMode
 	vm.SetLocalByName(frame, prog, "this", thisVal)
 	vm.SetLocalByName(frame, prog, "player", types.NewObj(player))
-	vm.SetLocalByName(frame, prog, "caller", types.NewObj(caller))
+	vm.SetLocalByName(frame, prog, "caller", callerValue)
 	vm.SetLocalByName(frame, prog, "verb", types.NewStr(verbName))
 	vm.SetLocalByName(frame, prog, "args", types.NewList(args))
 	vm.SetLocalByName(frame, prog, "argstr", types.NewStr(""))
