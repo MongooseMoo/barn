@@ -395,7 +395,14 @@ func (tx *StoreTxn) ReadableProperties(objID, programmer types.ObjID, wizard boo
 		return types.None, ec
 	}
 	tx.markPropertyScan(objID, obj)
-	return types.NewStringList(len(obj.propOrder), obj.definedPropertyNames), types.E_NONE
+	if len(obj.propOrder) == 0 {
+		return types.NewEmptyList(), types.E_NONE
+	}
+	values := make([]types.Value, 0, len(obj.propOrder))
+	for name := range obj.definedPropertyNames {
+		values = append(values, types.NewStr(name))
+	}
+	return types.NewList(values), types.E_NONE
 }
 
 func (obj *Object) definedPropertyNames(yield func(string) bool) {

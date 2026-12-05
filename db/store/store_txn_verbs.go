@@ -356,13 +356,14 @@ func (tx *StoreTxn) ReadableVerbs(objID, programmer types.ObjID, wizard bool) (t
 		return types.None, ec
 	}
 	tx.markVerbScan(objID, obj)
-	return types.NewStringList(len(obj.verbList), func(yield func(string) bool) {
-		for _, verb := range obj.verbList {
-			if !yield(verb.NamesString()) {
-				return
-			}
-		}
-	}), types.E_NONE
+	if len(obj.verbList) == 0 {
+		return types.NewEmptyList(), types.E_NONE
+	}
+	values := make([]types.Value, len(obj.verbList))
+	for i, verb := range obj.verbList {
+		values[i] = types.NewStr(verb.NamesString())
+	}
+	return types.NewList(values), types.E_NONE
 }
 
 func (tx *StoreTxn) VerbByIndex(objID types.ObjID, index int) (VerbView, types.ErrorCode) {
