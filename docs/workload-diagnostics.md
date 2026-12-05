@@ -42,7 +42,11 @@ For a paired 1- and 16-player comparison, use the same command with
 sequentially on separate copies using the same completion probe. Each engine
 retains its own report and executable identity. The paired `comparison.json`
 checks source checkpoint and sound-catalog hashes, mix, levels and roster. It
-marks the comparison invalid if either engine has an incomplete cohort.
+marks terminal validity false if either engine has an incomplete cohort.
+`valid` and the exit code describe terminal validity. Both reports expose
+`committed_goodput_valid: false` because the terminal probe carries no
+foreground outcome. A handled exception or killed task can receive the same
+acknowledgement as a normal return.
 The current TCP backends still run Toast in WSL and Barn on Windows.
 
 The diagnostic opt-in also selects debug logging for Barn. Read the command
