@@ -297,11 +297,13 @@ func builtinParseJson(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	// Read just one JSON value and ignore what follows it, as Toast does:
-	// parse_json("12abc") returns 12. Invalid UTF-8 becomes U+FFFD. The
-	// decoder rejects an object that repeats a member name.
-	decoder := jsontext.NewDecoder(strings.NewReader(strVal.Str()), jsontext.AllowInvalidUTF8(true))
+	// parse_json("12abc") returns 12. Object names are checked after MOO
+	// string and type decoding, which can preserve distinct JSON spellings.
+	decoder := jsontext.NewDecoder(strings.NewReader(stripJSONComments(strVal.Str())),
+		jsontext.AllowInvalidUTF8(true), jsontext.AllowDuplicateNames(true))
 	parser := jsonParser{
 		decoder: decoder, embeddedTypes: embeddedTypes,
+		maxDepth:    int(serverIntOption(ctx, "json_max_parse_depth", 1000)),
 		stringLimit: ctx.Session.maxStringConcatFor(ctx.Context),
 		listLimit:   ctx.Session.ListValueLimitForTask(ctx.Context),
 		mapLimit:    ctx.Session.MapValueLimitForTask(ctx.Context),
@@ -316,12 +318,16 @@ func builtinParseJson(ctx *Execution, args []types.Value) types.Result {
 type jsonParser struct {
 	decoder                          *jsontext.Decoder
 	embeddedTypes                    bool
+	maxDepth                         int
 	stringLimit, listLimit, mapLimit int
 }
 
 // read consumes the next JSON value and checks its size as it is constructed.
 func (p *jsonParser) read() types.Result {
 	decoder := p.decoder
+	if decoder.PeekKind() == '"' {
+		return p.readString()
+	}
 	token, err := decoder.ReadToken()
 	if err != nil {
 		return types.Err(types.E_INVARG)
@@ -341,10 +347,10 @@ func (p *jsonParser) read() types.Result {
 		}
 		return types.Ok(value)
 
-	case '"':
-		return p.readString(token.String())
-
 	case '[':
+		if decoder.StackDepth() > p.maxDepth {
+			return types.Err(types.E_INVARG)
+		}
 		// JSON array becomes MOO list
 		elements := make([]types.Value, 0)
 		size := types.ListBytes(nil)
@@ -368,17 +374,15 @@ func (p *jsonParser) read() types.Result {
 		return types.Ok(types.NewList(elements))
 
 	case '{':
+		if decoder.StackDepth() > p.maxDepth {
+			return types.Err(types.E_INVARG)
+		}
 		// JSON object becomes MOO map; names take the same conversion as strings.
 		var inlinePairs [8][2]types.Value
 		pairs := inlinePairs[:0]
 		size := ValueBytes(types.NewEmptyMap())
 		for decoder.PeekKind() != '}' {
-			name, err := decoder.ReadToken()
-			if err != nil {
-				return types.Err(types.E_INVARG)
-			}
-			// Convert the name first: the next decoder call voids the token.
-			key := p.readString(name.String())
+			key := p.readString()
 			if key.IsError() {
 				return key
 			}
@@ -425,8 +429,20 @@ func jsonNumberToMOO(text string) (types.Value, bool) {
 	return types.NewFloat(floating), true
 }
 
-// readString converts a decoded JSON string or object member name.
-func (p *jsonParser) readString(s string) types.Result {
+// readString preserves the escape spelling until MOO string conversion.
+func (p *jsonParser) readString() types.Result {
+	raw, err := p.decoder.ReadValue()
+	if err != nil || raw.Kind() != '"' {
+		return types.Err(types.E_INVARG)
+	}
+	limit := p.stringLimit
+	if p.embeddedTypes {
+		limit = 0
+	}
+	s, ok := decodeMOOJSONString(raw[1:len(raw)-1], limit)
+	if !ok {
+		return types.Err(types.E_QUOTA)
+	}
 	if p.embeddedTypes {
 		text, tag := splitEmbeddedType(s)
 		if tag == "str" {
@@ -435,49 +451,10 @@ func (p *jsonParser) readString(s string) types.Result {
 			return types.Ok(parsed)
 		}
 	}
-	return encodeJSONDecodedBytes(s, p.stringLimit)
-}
-
-// encodeJSONDecodedBytes writes decoded JSON text as a MOO string: a tab
-// stays a tab, a tilde and every other control or non-ASCII byte become a
-// ~XX binary escape.
-func encodeJSONDecodedBytes(s string, limit int) types.Result {
-	if limit > 0 && len(s) > limit {
+	if p.embeddedTypes && p.stringLimit > 0 && len(s) > p.stringLimit {
 		return types.Err(types.E_QUOTA)
 	}
-	firstEscape := 0
-	for firstEscape < len(s) && !needsMOOBinaryEscape(s[firstEscape]) {
-		firstEscape++
-	}
-	if firstEscape == len(s) {
-		return types.Ok(types.NewStr(s))
-	}
-
-	const hex = "0123456789ABCDEF"
-	var result strings.Builder
-	result.Grow(len(s))
-	result.WriteString(s[:firstEscape])
-	for i := firstEscape; i < len(s); i++ {
-		b := s[i]
-		if needsMOOBinaryEscape(b) {
-			if limit > 0 && result.Len()+3 > limit {
-				return types.Err(types.E_QUOTA)
-			}
-			result.WriteByte('~')
-			result.WriteByte(hex[b>>4])
-			result.WriteByte(hex[b&15])
-		} else {
-			if limit > 0 && result.Len() == limit {
-				return types.Err(types.E_QUOTA)
-			}
-			result.WriteByte(b)
-		}
-	}
-	return types.Ok(types.NewStr(result.String()))
-}
-
-func needsMOOBinaryEscape(b byte) bool {
-	return b != '\t' && (b == '~' || b < 32 || b > 126)
+	return types.Ok(types.NewStr(s))
 }
 
 // splitEmbeddedType recognizes the final annotation, even on an empty prefix.
@@ -506,12 +483,10 @@ func parseEmbeddedType(text, tag string) (types.Value, bool) {
 		// Toast: strtol() of the text after an optional '#'.
 		return types.NewObj(types.ObjID(cStrtol(strings.TrimPrefix(text, "#")))), true
 	case "err":
-		if text == "" {
-			return types.NewErr(types.E_NONE), true
-		}
 		if errCode, ok := types.ErrorFromString(text); ok {
 			return types.NewErr(errCode), true
 		}
+		return types.NewErr(types.E_NONE), true
 	}
 	return types.None, false
 }
