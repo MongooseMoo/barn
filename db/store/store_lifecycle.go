@@ -195,6 +195,9 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 	obj.recycled = true
 	obj.flags = obj.flags.Set(FlagRecycled | FlagInvalid)
 	stampObjectAll(obj, ts)
+	if !outOfBand {
+		s.dir.setLive(id, false)
+	}
 
 	// Track for potential reuse. An anonymous object's id is its permanent
 	// identity (see AddAnonymous), so it is never reused.
