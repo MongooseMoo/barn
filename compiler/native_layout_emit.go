@@ -241,6 +241,12 @@ func (s *nativeVector) annotateContinuationClears() {
 					latestClear[op.slot] = op.at
 				} else if op.kind == nativeReducePut {
 					unbound &^= 1 << op.slot
+				} else if op.kind == nativeReduceEnd && !op.try {
+					// A return outside a try body ends the activation
+					// (execute.cc OP_RETURN unwinds only to a finally
+					// marker), so nothing falls through it: what follows is
+					// reached only by a jump, which carries no clear.
+					unbound = 0
 				}
 				nextOp++
 			}

@@ -534,6 +534,70 @@ func TestExportRefusesPathDependentPushClear(t *testing.T) {
 	}
 }
 
+// An except handler that returns shares a Toast basic block with the code
+// after its endtry: Toast splits blocks only at jump sources (code_gen.cc
+// BYTECODE_REDUCE_REF), so the handler's push of `this` before its return is
+// an OP_PUSH_CLEAR, and the endtry label lies between it and the call below.
+// The return ends the activation, so no path carries that clear to the call:
+// the frame paused in outer's verb call is written in Toast's form with
+// `this` bound, and the task finishes as it would have.
+func TestExportWritesCallAfterReturningHandlerInToastForm(t *testing.T) {
+	store := newToastExportStore(t, map[string]string{
+		"outer": "try\nx = 1;\nexcept (E_INVARG)\nreturn this;\nendtry\n" +
+			"answer = this:park();\nif (answer)\n#0.log = {this, answer};\nendif",
+		"park": "suspend(100);\nreturn 1;",
+	})
+	rt := newTestRuntimeWithBuiltins(t, store)
+	suspended := pauseBarnTask(t, rt, "#0:outer();")
+	rt.Stop()
+	if len(suspended) != 1 {
+		t.Fatalf("suspended = %d, want 1", len(suspended))
+	}
+	var outer *task.VMFrameSnapshot
+	for index, frame := range suspended[0].VM.Frames {
+		if frame.Native == nil {
+			t.Fatalf("frame %d (%s) was kept in Barn's form", index, frame.Verb)
+		}
+		if frame.Verb == "outer" {
+			outer = &suspended[0].VM.Frames[index]
+		}
+	}
+	if outer == nil || !slices.ContainsFunc(outer.Program.VarNames, func(name string) bool { return strings.EqualFold(name, "this") }) {
+		t.Fatalf("outer frame missing or holds `this` unbound: %+v", outer)
+	}
+
+	path := filepath.Join(t.TempDir(), "barn.db")
+	if err := dbformat.WriteCheckpoint(path, store, nil, suspended, nil); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := dbformat.LoadDatabase(path + ".new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reloaded.SuspendedTasks) != 1 {
+		t.Fatalf("reloaded suspended tasks = %d, want 1", len(reloaded.SuspendedTasks))
+	}
+	resumedStore, err := reloaded.NewStoreFromDatabase()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed := newTestRuntimeWithBuiltins(t, resumedStore)
+	defer resumed.Stop()
+	reloaded.SuspendedTasks[0].Snapshot.StartTime = time.Now().Add(-time.Second)
+	if err := resumed.LoadSuspendedTasks(reloaded.SuspendedTasks); err != nil {
+		t.Fatal(err)
+	}
+	restored := resumed.GetTask(reloaded.SuspendedTasks[0].Snapshot.ID)
+	if restored == nil {
+		t.Fatal("task was not restored")
+	}
+	driveNativeImportedContinuation(t, resumed, restored)
+	want := types.NewList([]types.Value{types.NewObj(0), types.NewInt(1)})
+	if got, code := resumedStore.DirectTxn().PropertyValue(0, "log"); code != types.E_NONE || !got.Equal(want) {
+		t.Fatalf("#0.log = %s (%s), want %s", got, code, want)
+	}
+}
+
 // The option for a file to hand back to Toast leaves Barn-form tasks out and
 // names each one; without it (the live checkpoint) every task is kept.
 func TestToastLoadableCheckpointOmitsBarnFormTasks(t *testing.T) {
