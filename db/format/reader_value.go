@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"fmt"
+	"io"
+
 	"github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/types"
 	"math"
@@ -68,6 +70,25 @@ func (database *Database) readNestedValueAfterType(r *bufio.Reader, typeCode, de
 			return types.None, err
 		}
 		return database.loadedStrBytes(bytes.TrimSuffix(line, []byte{'\n'})), nil
+
+	case TypeCountedStr: // STR holding a newline: byte length, bytes, newline
+		length, err := readInt(r)
+		if err != nil {
+			return types.None, fmt.Errorf("read counted string length: %w", err)
+		}
+		if length < 0 {
+			return types.None, fmt.Errorf("invalid counted string length %d", length)
+		}
+		// The buffer grows only as bytes arrive, so a corrupt length fails at
+		// end of file instead of allocating it up front.
+		var text bytes.Buffer
+		if _, err := io.CopyN(&text, r, int64(length)); err != nil {
+			return types.None, fmt.Errorf("read counted string of %d bytes: %w", length, err)
+		}
+		if end, err := r.ReadByte(); err != nil || end != '\n' {
+			return types.None, fmt.Errorf("counted string of %d bytes is not followed by a newline", length)
+		}
+		return database.loadedStrBytes(text.Bytes()), nil
 
 	case 3: // ERR
 		errCode, err := readInt(r)

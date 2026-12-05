@@ -28,6 +28,10 @@ const (
 	TypeAnon    = 12
 	TypeWaif    = 13
 	TypeBool    = 14
+	// TypeCountedStr is a string value holding a newline, which cannot be
+	// written as one line: its byte length follows, then the bytes and a
+	// newline (Toast db_io.cc DBIO_COUNTED_STR).
+	TypeCountedStr = 127
 )
 
 // Writer handles serialization of MOO databases to v17 format
@@ -287,10 +291,23 @@ func (w *Writer) writeNestedValue(v types.Value, depth int) error {
 		return w.writeObjID(v.Obj())
 
 	case types.TYPE_STR:
+		s := v.Str()
+		if strings.Contains(s, "\n") {
+			if err := w.writeInt(TypeCountedStr); err != nil {
+				return err
+			}
+			if err := w.writeInt(len(s)); err != nil {
+				return err
+			}
+			if _, err := w.w.WriteString(s); err != nil {
+				return err
+			}
+			return w.w.WriteByte('\n')
+		}
 		if err := w.writeInt(TypeStr); err != nil {
 			return err
 		}
-		return w.writeDBString(v.Str())
+		return w.writeDBString(s)
 
 	case types.TYPE_ERR:
 		if err := w.writeInt(TypeErr); err != nil {

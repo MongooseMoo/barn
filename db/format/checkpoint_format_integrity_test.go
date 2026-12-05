@@ -34,7 +34,9 @@ func TestCheckpointFormatVerbSourceFraming(t *testing.T) {
 	}
 }
 
-func TestCheckpointFormatRejectsLineBreaks(t *testing.T) {
+// Names have no type code, so a name holding a newline still cannot be
+// written; Toast writes it as a bare line that its reader cannot read back.
+func TestCheckpointFormatRejectsLineBreaksInNames(t *testing.T) {
 	for _, text := range []string{"one\ntwo", "one\n"} {
 		t.Run(fmt.Sprintf("%q", text), func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "checkpoint.db")
@@ -53,8 +55,8 @@ func TestCheckpointFormatRejectsLineBreaks(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if code := txn.SetPropertyValue(0, "text", types.NewStr(text)); code != types.E_NONE {
-				t.Fatalf("set property: %v", code)
+			if code := txn.SetObjectName(0, text); code != types.E_NONE {
+				t.Fatalf("set name: %v", code)
 			}
 			if err := WriteCheckpoint(path, objectStore, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "contains a newline") {
 				t.Fatalf("write checkpoint: %v", err)
