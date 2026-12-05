@@ -1103,8 +1103,8 @@ func (m *goMap) stringMismatchProof() uint32 {
 	return proof
 }
 
-// Map lookup folds only ASCII. Ordered keys can also fold Unicode, and == can
-// match a binary escape to its control byte.
+// Map lookup and order fold only ASCII. String equality also folds Unicode
+// and can match a binary escape to its control byte.
 func mapStringKeyNeedsOrder(key Value) bool {
 	if key.Type() != TYPE_STR {
 		return false
@@ -1638,17 +1638,18 @@ func (n *toastLookupNode) appendPairs(pairs [][2]Value, first, last int) [][2]Va
 // order as Pairs. Iterators can retain these snapshots without allocating a
 // pair container for every entry. The caller owns both returned slices.
 func (v Value) MapColumns() (values, keys []Value) {
-	keys = make([]Value, v.Len())
-	return v.mapValueColumn(keys), keys
+	root := v.mapToastRoot()
+	keys = make([]Value, root.subtreeSize())
+	return root.valueColumn(keys), keys
 }
 
 // MapValues returns a fresh slice of values in the same tree order as Pairs.
 func (v Value) MapValues() []Value {
-	return v.mapValueColumn(nil)
+	return v.mapToastRoot().valueColumn(nil)
 }
 
-func (v Value) mapValueColumn(keys []Value) []Value {
-	values := make([]Value, v.Len())
+func (root *toastLookupNode) valueColumn(keys []Value) []Value {
+	values := make([]Value, root.subtreeSize())
 	i := 0
 	var visit func(*toastLookupNode)
 	visit = func(node *toastLookupNode) {
@@ -1663,7 +1664,7 @@ func (v Value) mapValueColumn(keys []Value) []Value {
 		i++
 		visit(node.link[1])
 	}
-	visit(v.mapToastRoot())
+	visit(root)
 	return values
 }
 
