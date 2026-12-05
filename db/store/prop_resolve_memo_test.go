@@ -510,8 +510,8 @@ func TestPropResolveMemoRenewalCarriesDependency(t *testing.T) {
 // A writing transaction files the resolutions it takes from the store memo, and
 // those it walks itself, in its own memo when their path is unowned, so repeat
 // reads neither walk nor consult the store memo, and leave the walk's exact read
-// set. A later write on the path drops the record, and a walk through the
-// object it privatized is never filed.
+// set. A later write on the path causes a fresh resolution. Successful owned
+// paths can be filed with the private-mutation generation.
 func TestPropResolveWriterRepeatReadsUseTxnRecord(t *testing.T) {
 	for _, name := range []string{"p", "nosuch"} {
 		for _, fromStoreMemo := range []bool{true, false} {
@@ -564,8 +564,8 @@ func TestPropResolveWriterRepeatReadsUseTxnRecord(t *testing.T) {
 				}
 				requireSameReadSet(t, "writer repeat reads", want, snapshotReadSet(user))
 
-				// A write on the path: the transaction reads it back, by a
-				// walk that is not filed, with the read set of a transaction
+				// A write on the path: the transaction reads it back with
+				// the read set of a transaction
 				// that walked before and after the same writes.
 				pathName, pathValue := "x", types.NewInt(5)
 				if name == "p" {
@@ -590,8 +590,12 @@ func TestPropResolveWriterRepeatReadsUseTxnRecord(t *testing.T) {
 					if !sameProp(prop, wantProp) || actual != wantName || ec != wantEC {
 						t.Fatalf("read %d after path write = (%+v, %q, %v), want (%+v, %q, %v)", i, prop, actual, ec, wantProp, wantName, wantEC)
 					}
-					if _, props := user.resolveCacheLenForTest(); props != 0 {
-						t.Fatalf("property memo filed a walk through owned #1 (%d entries)", props)
+					wantEntries := 0
+					if name == "p" {
+						wantEntries = 1
+					}
+					if _, props := user.resolveCacheLenForTest(); props != wantEntries {
+						t.Fatalf("memo holds %d entries after owned read, want %d", props, wantEntries)
 					}
 				}
 				if name == "p" && prop.value.Str() != "own" {
@@ -600,6 +604,95 @@ func TestPropResolveWriterRepeatReadsUseTxnRecord(t *testing.T) {
 				requireSameReadSet(t, "writer after path write", want, snapshotReadSet(user))
 			})
 		}
+	}
+}
+
+func TestPropResolveOwnedReceiverReusesExactReadsUntilMutation(t *testing.T) {
+	for _, warm := range []bool{false, true} {
+		name := "walk"
+		if warm {
+			name = "store memo"
+		}
+		t.Run(name, func(t *testing.T) {
+			s := propMemoStore(t)
+			prepare := func(tx *StoreTxn) {
+				if _, outcome, ec, err := tx.WriteLocalProperty(2, "w", types.NewInt(4), func(PropertyView) error { return nil }); outcome != LocalWriteDone || ec != types.E_NONE || err != nil {
+					t.Fatalf("write unrelated slot: outcome=%v code=%v err=%v", outcome, ec, err)
+				}
+			}
+			_, _, _, want := walkReference(t, s, 2, "p", prepare)
+			if warm {
+				warmPropMemo(t, s, 2, "p")
+			} else {
+				s.resetPropResolveMemoForTest()
+			}
+			tx := s.BeginSnapshot(0)
+			defer tx.Release()
+			prepare(tx)
+			key := propResolveKey{objID: 2, name: "p"}
+			read := func(want string) {
+				t.Helper()
+				p, _, ec := tx.findProperty(2, "p")
+				if ec != types.E_NONE || p.value.Str() != want {
+					t.Fatalf("read = %v (%v), want %q", p.value, ec, want)
+				}
+			}
+			prime := func(want string) propResolveEntry {
+				t.Helper()
+				read(want)
+				read(want)
+				entry := tx.propResolve.entries[key]
+				if entry.ownedGeneration == 0 || !entry.current(tx, nil) {
+					t.Fatal("successful inherited path through the owned receiver was not cached")
+				}
+				return entry
+			}
+			entry := prime("root")
+			requireSameReadSet(t, "first two inherited reads", want, snapshotReadSet(tx))
+			tx.walk.prop.steps = tx.walk.prop.steps[:0]
+			read("root")
+			if len(tx.walk.prop.steps) != 0 {
+				t.Fatal("repeat inherited read walked or replayed the path")
+			}
+			requireSameReadSet(t, "cached inherited read", want, snapshotReadSet(tx))
+			if _, outcome, ec, err := tx.WriteLocalProperty(2, "w", types.NewInt(5), func(PropertyView) error { return nil }); outcome != LocalWriteDone || ec != types.E_NONE || err != nil {
+				t.Fatalf("repeat unrelated write: outcome=%v code=%v err=%v", outcome, ec, err)
+			}
+			if !entry.current(tx, nil) {
+				t.Fatal("cached write to another property invalidated the path")
+			}
+			read("root")
+
+			write := func(value string) {
+				t.Helper()
+				if _, outcome, ec, err := tx.WriteLocalProperty(0, "p", types.NewStr(value), func(PropertyView) error { return nil }); outcome != LocalWriteDone || ec != types.E_NONE || err != nil {
+					t.Fatalf("write: outcome=%v code=%v err=%v", outcome, ec, err)
+				}
+			}
+			write("first")
+			if entry.current(tx, nil) {
+				t.Fatal("owned path survived a slow write to its provider")
+			}
+			entry = prime("first")
+			write("second")
+			if entry.current(tx, nil) {
+				t.Fatal("owned path survived a cached write to its provider")
+			}
+			read("second")
+			write("third")
+			read("third")
+			if entry, filed := tx.propResolve.entries[key]; filed && entry.current(tx, nil) {
+				t.Fatal("filed an owned memo after only one read between writes")
+			}
+			if ec := tx.SetPropertyValue(1, "p", types.NewStr("child")); ec != types.E_NONE {
+				t.Fatal(ec)
+			}
+			prime("child")
+			if ec := tx.ClearPropertyOverride(1, "p"); ec != types.E_NONE {
+				t.Fatal(ec)
+			}
+			read("third")
+		})
 	}
 }
 

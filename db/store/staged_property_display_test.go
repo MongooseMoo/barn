@@ -75,3 +75,70 @@ func TestStagedPropertyWritePreservesDisplayName(t *testing.T) {
 		})
 	}
 }
+
+func TestAlternatingStagedPropertyWritesAndRename(t *testing.T) {
+	s, ids := immutFixture(t, 1)
+	id := ids[0]
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	for _, name := range []string{"Alpha", "Bravo"} {
+		if ec := tx.DefineProperty(id, name, NewProperty(types.NewInt(0), 0, PropRead, false, true)); ec != types.E_NONE {
+			t.Fatal(ec)
+		}
+	}
+	write := func(name string, previous, next int64) {
+		t.Helper()
+		old, outcome, ec, err := tx.WriteLocalProperty(id, name, types.NewInt(next), func(PropertyView) error { return nil })
+		if outcome != LocalWriteDone || ec != types.E_NONE || err != nil || !old.Identical(types.NewInt(previous)) {
+			t.Fatalf("write %s: old=%v outcome=%v code=%v err=%v", name, old, outcome, ec, err)
+		}
+	}
+	write("Alpha", 0, 1)
+	write("Bravo", 0, 2)
+	if tx.cachedLocalProperty(id, "Alpha") == nil || tx.cachedLocalProperty(id, "Bravo") == nil {
+		t.Fatal("alternating definitions did not retain both write entries")
+	}
+	write("Alpha", 1, 3)
+	write("Bravo", 2, 4)
+	if ec := tx.RenameProperty(id, "alpha", "Charlie"); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if _, outcome, _, _ := tx.WriteLocalProperty(id, "Alpha", types.NewInt(9), func(PropertyView) error { return nil }); outcome != LocalWriteNotLocal {
+		t.Fatalf("write to the old definition name had outcome %v", outcome)
+	}
+	write("Charlie", 3, 5)
+	write("Bravo", 4, 6)
+	mustCommit(t, tx)
+	if names, ec := s.DirectTxn().DefinedPropertyNames(id); ec != types.E_NONE || !slices.Equal(names, []string{"Charlie", "Bravo"}) {
+		t.Fatalf("published names = %v, code = %v", names, ec)
+	}
+	for name, want := range map[string]int64{"charlie": 5, "bravo": 6} {
+		if value, ec := s.DirectTxn().PropertyValue(id, name); ec != types.E_NONE || !value.Identical(types.NewInt(want)) {
+			t.Fatalf("published %s = %v, code = %v", name, value, ec)
+		}
+	}
+}
+
+func TestOwnedPropertyReadStillConflicts(t *testing.T) {
+	s, ids := immutFixture(t, 1)
+	id := ids[0]
+	for _, name := range []string{"watched", "other"} {
+		if ec := s.DirectTxn().DefineProperty(id, name, NewProperty(types.NewInt(0), 0, PropRead, false, true)); ec != types.E_NONE {
+			t.Fatal(ec)
+		}
+	}
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	if ec := tx.SetPropertyValue(id, "other", types.NewInt(1)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if v, ec := tx.FindLiveProperty(id, "WATCHED"); ec != types.E_NONE || !v.Value.Identical(types.NewInt(0)) {
+		t.Fatalf("read = %v, code = %v", v.Value, ec)
+	}
+	if ec := s.DirectTxn().SetPropertyValue(id, "watched", types.NewInt(2)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec := tx.Commit(); ec != types.E_INVARG || !tx.ValidationFailed() {
+		t.Fatalf("commit = %v, validation failed = %v", ec, tx.ValidationFailed())
+	}
+}
