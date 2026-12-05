@@ -336,6 +336,7 @@ jobs:
             --moo-host=127.0.0.1 \
             --oracle-profile-manifest="${{ github.workspace }}/profiles/toast/stock-wsl-testdb.json" \
             --fail-on-unexpected-skip --strict-markers \
+            --moo-suite-path=language/list_self_append_order.yaml \
             --admission-evidence-output="${{ github.workspace }}/notifications-admission.json" \
             --admission-evidence-context="barn-notifications:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${GITHUB_SHA}" \
             --junitxml="${{ github.workspace }}/notifications-results.xml" -q

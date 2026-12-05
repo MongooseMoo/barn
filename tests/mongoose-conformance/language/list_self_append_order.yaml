@@ -1,0 +1,63 @@
+name: list_self_append_order
+description: A leading list splice checks its operand before running the rest of the list.
+tests:
+  - name: list_self_append_error_precedence
+    steps:
+      - run: |
+          v = 42;
+          observed = 0;
+          try
+            v = {@v, 1 / 0};
+          except e (ANY)
+            observed = e[1];
+          endtry
+          return {observed == E_TYPE, observed == E_DIV};
+        expect:
+          value: [1, 0]
+  - name: list_ordinary_splice_error_precedence
+    steps:
+      - run: |
+          v = 42;
+          observed = 0;
+          try
+            result = {@v, 1 / 0};
+          except e (ANY)
+            observed = e[1];
+          endtry
+          return {observed == E_TYPE, observed == E_DIV};
+        expect:
+          value: [1, 0]
+  - name: list_self_append_leading_splice_blocks_side_effect
+    steps:
+      - run: |
+          v = 42;
+          side = 0;
+          try
+            v = {@v, (side = 1)};
+          except (E_TYPE)
+          endtry
+          return {v, side};
+        expect:
+          value: [42, 0]
+  - name: list_self_append_empty_and_valid_splices
+    steps:
+      - run: |
+          v = {1};
+          v = {@v};
+          v = {@v, 2, @{3, 4}, 5};
+          other = {@v, 6};
+          return {v, other};
+        expect:
+          value: [[1, 2, 3, 4, 5], [1, 2, 3, 4, 5, 6]]
+  - name: list_self_append_charges_splice_before_suffix
+    steps:
+      - run: |
+          a = {0};
+          b = {0};
+          first = ticks_left();
+          a = {@a, ticks_left()};
+          second = ticks_left();
+          c = {@b, ticks_left()};
+          return (first - a[2]) == (second - c[2]);
+        expect:
+          value: 1

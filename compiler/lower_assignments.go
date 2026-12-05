@@ -547,32 +547,22 @@ func (c *lowerer) compileExprStmt(n *ir.ExprStmt) error {
 						idx := c.declareVariable(ident.Name)
 						c.emit(bytecode.OP_GET_VAR)
 						c.emitLocal(idx)
-						// Toast checks the leading @v with one
-						// CHECK_LIST_FOR_SPLICE tick. The first append
-						// carries it (Toast's own append opcodes are
-						// free); a lone {@v} uses OP_SPLICE itself.
-						if len(list.Elements) == 1 {
-							c.emit(bytecode.OP_SPLICE)
-						}
+						// Validate @v and charge its splice tick before
+						// evaluating any suffix element, as compileList does.
+						c.emit(bytecode.OP_SPLICE)
 						if c.importLayout != nil {
 							// v's value is the list Toast holds after splicing @v.
 							c.importLayout.markListPrefix(c, list)
 						}
-						for i, elem := range list.Elements[1:] {
+						for _, elem := range list.Elements[1:] {
 							if splice, ok := elem.(*ir.SpliceExpr); ok {
 								if err := c.compileNode(splice.Expr); err != nil {
 									return err
-								}
-								if i == 0 {
-									c.emitTicks(1)
 								}
 								c.emit(bytecode.OP_LIST_EXTEND)
 							} else {
 								if err := c.compileNode(elem); err != nil {
 									return err
-								}
-								if i == 0 {
-									c.emitTicks(1)
 								}
 								c.emit(bytecode.OP_LIST_APPEND)
 							}
