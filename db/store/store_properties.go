@@ -3,7 +3,6 @@ package store
 import (
 	"github.com/MongooseMoo/barn/types"
 	"maps"
-	"strings"
 )
 
 func (s *Store) copyInheritedPropertiesLocked(parents []types.ObjID, owner types.ObjID) propTable {
@@ -75,7 +74,7 @@ func inheritedSlot(from Property, owner types.ObjID) Property {
 }
 
 func propertyNameKey(name string) string {
-	return strings.ToLower(name)
+	return types.FoldASCII(name)
 }
 
 // PropertyNameKey exposes the canonical property-map key form for external
@@ -601,7 +600,7 @@ func renameSlots(obj *Object, renames []propertyRename, inherited bool, ts uint6
 	}
 	for i, name := range obj.propOrder {
 		for _, rename := range renames {
-			if strings.EqualFold(name, rename.from) {
+			if types.EqualFoldASCII(name, rename.from) {
 				obj.propOrder[i] = rename.to
 				break
 			}
@@ -615,7 +614,7 @@ func renameSlots(obj *Object, renames []propertyRename, inherited bool, ts uint6
 func removeStringFold(items []string, value string) []string {
 	result := make([]string, 0, len(items))
 	for _, item := range items {
-		if !strings.EqualFold(item, value) {
+		if !types.EqualFoldASCII(item, value) {
 			result = append(result, item)
 		}
 	}

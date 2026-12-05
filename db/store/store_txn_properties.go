@@ -447,7 +447,7 @@ func (tx *StoreTxn) TruthyPropertiesWithPrefixInAncestry(objID types.ObjID, pref
 	result := make(map[string]bool)
 	seenObjects := make(map[types.ObjID]bool)
 	decidedNames := make(map[string]bool)
-	lowerPrefix := strings.ToLower(prefix)
+	lowerPrefix := propertyNameKey(prefix)
 	queue := []types.ObjID{objID}
 
 	for len(queue) > 0 {
@@ -464,7 +464,7 @@ func (tx *StoreTxn) TruthyPropertiesWithPrefixInAncestry(objID types.ObjID, pref
 		}
 		tx.markPropertyScan(currentID, current)
 		for propName, prop := range current.properties.all() {
-			if !strings.HasPrefix(strings.ToLower(propName), lowerPrefix) {
+			if !strings.HasPrefix(propertyNameKey(propName), lowerPrefix) {
 				continue
 			}
 			tx.markPropertyRead(currentID, propName, prop)
