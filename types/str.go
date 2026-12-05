@@ -286,6 +286,9 @@ func (s *strRep) appendRep(other *strRep) *strRep {
 	if otherLen == 0 {
 		return s
 	}
+	if n == 0 {
+		return other
+	}
 
 	needed := n + otherLen
 	if s.watermark != nil && cap(s.data) >= needed &&

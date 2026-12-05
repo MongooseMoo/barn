@@ -18,7 +18,7 @@ import (
 // appended past it), the backing has spare capacity, and it atomically claims
 // the next slot. It then writes the previously-uncommitted slot and returns a
 // NEW header — never mutating its own (possibly aliased) header. A nil watermark
-// always copies, so any list not produced by Append's growth path is append-safe.
+// always copies. Append and Concat may give their result an append frontier.
 type sliceList struct {
 	elements  []Value
 	byteSize  atomic.Int64
@@ -403,19 +403,33 @@ func (v Value) ByteSize() int { return v.sliceList().byteSizeOf() }
 // either side is empty the result equals the other side, and lists are
 // immutable, so that side is returned as is.
 func (v Value) Concat(other Value) Value {
-	a := v.sliceList().elements
-	b := other.sliceList().elements
+	left, right := v.sliceList(), other.sliceList()
+	a, b := left.elements, right.elements
 	if len(a) == 0 {
 		return other
 	}
 	if len(b) == 0 {
 		return v
 	}
-	newElems := make([]Value, len(a)+len(b))
-	copy(newElems, a)
-	copy(newElems[len(a):], b)
-	out := newSliceListSized(newElems, v.ByteSize()+other.ByteSize()-listVarOverhead)
-	fa, fb := v.sliceList().finalizableState(), other.sliceList().finalizableState()
+	n := len(a)
+	needed := n + len(b)
+	watermark := left.watermark
+	fa, fb := left.finalizableState(), right.finalizableState()
+	var elements []Value
+	// A retained prefix would keep references in its backing array alive even
+	// beyond its own length. Give a finalizable suffix independent storage.
+	if fb == finalizableNone && watermark != nil && cap(a) >= needed &&
+		watermark.CompareAndSwap(int64(n), int64(needed)) {
+		elements = a[:needed]
+		copy(elements[n:], b)
+	} else {
+		// Force append to copy the prefix into a backing array with growth room.
+		elements = append(a[:n:n], b...)
+		watermark = new(atomic.Int64)
+		watermark.Store(int64(needed))
+	}
+	out := newSliceListSized(elements, left.byteSizeOf()+right.byteSizeOf()-listVarOverhead)
+	out.watermark = watermark
 	switch {
 	case fa == finalizableMaybe || fb == finalizableMaybe:
 		out.finalizableInitial = finalizableMaybe
