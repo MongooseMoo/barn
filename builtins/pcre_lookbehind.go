@@ -16,6 +16,8 @@ var errPCREVariableLookbehind = errors.New("lookbehind assertion is not fixed le
 var errPCREQuantifierTooBig = errors.New("number too big in {} quantifier")
 
 var errPCREGroupNesting = errors.New("parentheses are too deeply nested")
+var errPCREBranchResetNames = errors.New("conflicting names in branch reset capture")
+var errPCRENamedReference = errors.New("invalid named backreference")
 
 // The default PCRE2 compile limit applies to all parenthesized groups.
 const pcreMaxGroupDepth = 250
@@ -38,42 +40,47 @@ const pcreMaxLookbehind = 65535
 // spend seconds per call on them. Constructs this scanner does not recognize
 // are left for regexp2 to judge. The same pass rejects a {} quantifier count
 // above PCRE2's limit, which Toast also reports as a compile error.
-func scanPCREPattern(pattern string) (string, []string, error) {
+func scanPCREPattern(pattern string) (string, []string, bool, error) {
 	// The first pass records capture group widths, so a back reference
 	// inside a lookbehind can use the width of a group defined after it.
 	sizer := &pcreWidthScanner{p: pattern, names: map[string]int{}}
 	sizer.scan()
 	if sizer.err != nil {
-		return "", nil, sizer.err
+		return "", nil, false, sizer.err
 	}
-	checker := &pcreWidthScanner{p: pattern, names: sizer.names, groupLens: sizer.groupLens, check: true}
+	checker := &pcreWidthScanner{
+		p: pattern, names: sizer.names, groupLens: sizer.groupLens, check: true, branchReset: sizer.branchReset,
+	}
 	checker.scan()
 	if checker.err != nil {
-		return "", nil, checker.err
+		return "", nil, false, checker.err
 	}
-	if sizer.quoteEnd != 0 {
-		sizer.translated.WriteString(pattern[sizer.quoteEnd:])
-		pattern = sizer.translated.String()
+	if checker.translatedEnd != 0 {
+		checker.translated.WriteString(pattern[checker.translatedEnd:])
+		pattern = checker.translated.String()
 	}
-	return pattern, sizer.groups, nil
+	return pattern, sizer.groups, sizer.branchReset, nil
 }
 
 // pcreWidthScanner computes the character width of pattern pieces: a
 // non-negative count, or -1 when the piece can match strings of different
 // lengths.
 type pcreWidthScanner struct {
-	p          string
-	i          int
-	extended   bool
-	check      bool
-	err        error
-	ncap       int
-	depth      int
-	groupLens  map[int]int
-	names      map[string]int
-	groups     []string
-	translated strings.Builder
-	quoteEnd   int
+	p             string
+	i             int
+	extended      bool
+	multiline     bool
+	noAutoCapture bool
+	check         bool
+	branchReset   bool
+	err           error
+	ncap          int
+	depth         int
+	groupLens     map[int]int
+	names         map[string]int
+	groups        []string
+	translated    strings.Builder
+	translatedEnd int
 }
 
 func (s *pcreWidthScanner) scan() {
@@ -81,7 +88,7 @@ func (s *pcreWidthScanner) scan() {
 		s.groupLens = map[int]int{}
 	}
 	for s.i < len(s.p) && s.err == nil {
-		s.alternation()
+		s.alternation(false)
 		if s.i < len(s.p) && s.p[s.i] == ')' {
 			s.i++ // unbalanced; regexp2 reports it
 		}
@@ -90,12 +97,19 @@ func (s *pcreWidthScanner) scan() {
 
 // alternation parses branches up to an unconsumed ')' or the end and returns
 // each branch's width.
-func (s *pcreWidthScanner) alternation() []int {
+func (s *pcreWidthScanner) alternation(resetCaptures bool) []int {
+	base := s.ncap
 	widths := []int{s.sequence()}
+	maxCapture := s.ncap
 	for s.i < len(s.p) && s.p[s.i] == '|' && s.err == nil {
 		s.i++
+		if resetCaptures {
+			s.ncap = base
+		}
 		widths = append(widths, s.sequence())
+		maxCapture = max(maxCapture, s.ncap)
 	}
+	s.ncap = maxCapture
 	return widths
 }
 
@@ -161,11 +175,19 @@ func (s *pcreWidthScanner) atom() (prefix, width int, atom bool) {
 	case '\\':
 		return s.escape()
 	case '[':
-		s.i = skipPCREClass(s.p, s.i, s.translateQuote) + 1
+		s.i = skipPCREClass(s.p, s.i, s.translateQuote, func(pos int, escape byte) {
+			s.translate(pos, pos+2, pcreWhitespace(escape, true))
+		}) + 1
 		return 0, 1, true
 	case '(':
 		return s.group()
-	case '^', '$':
+	case '$':
+		if !s.multiline {
+			s.translate(s.i, s.i+1, pcreBeforeFinalNewline)
+		}
+		s.i++
+		return 0, 0, true
+	case '^':
 		s.i++
 		return 0, 0, true
 	}
@@ -182,8 +204,14 @@ func (s *pcreWidthScanner) escape() (prefix, width int, atom bool) {
 	c := s.p[s.i]
 	s.i++
 	switch c {
-	case 'b', 'B', 'A', 'Z', 'z', 'G', 'K':
+	case 'Z':
+		s.translate(s.i-2, s.i, pcreBeforeFinalNewline)
 		return 0, 0, true
+	case 'b', 'B', 'A', 'z', 'G', 'K':
+		return 0, 0, true
+	case 's', 'S':
+		s.translate(s.i-2, s.i, pcreWhitespace(c, false))
+		return 0, 1, true
 	case 'X', 'R', 'C':
 		return 0, -1, true
 	case 'Q':
@@ -217,11 +245,15 @@ func (s *pcreWidthScanner) escape() (prefix, width int, atom bool) {
 	case 'g':
 		return 0, s.backrefG(), true
 	case 'k':
+		start := s.i - 2
 		if s.i < len(s.p) {
 			if close := closingDelim(s.p[s.i]); close != 0 {
 				if end := strings.IndexByte(s.p[s.i+1:], close); end >= 0 {
 					name := s.p[s.i+1 : s.i+1+end]
 					s.i += end + 2
+					if s.branchReset {
+						s.translateNamedReference(start, name)
+					}
 					return 0, s.namedRef(name), true
 				}
 			}
@@ -264,11 +296,11 @@ func pcreQuotedLiteral(pattern string, start int) (string, int) {
 // translateQuote emits literal atoms that work both inside and outside a
 // character class. In particular, a quoted digit cannot join a backreference.
 func (s *pcreWidthScanner) translateQuote(start, end int, quoted string) {
-	if s.check {
+	if !s.check {
 		return
 	}
 	const hex = "0123456789abcdef"
-	s.translated.WriteString(s.p[s.quoteEnd:start])
+	s.translated.WriteString(s.p[s.translatedEnd:start])
 	for i := 0; i < len(quoted); i++ {
 		b := quoted[i]
 		if b < utf8.RuneSelf {
@@ -278,7 +310,16 @@ func (s *pcreWidthScanner) translateQuote(start, end int, quoted string) {
 		}
 		s.translated.WriteByte(b)
 	}
-	s.quoteEnd = end
+	s.translatedEnd = end
+}
+
+func (s *pcreWidthScanner) translate(start, end int, replacement string) {
+	if !s.check {
+		return
+	}
+	s.translated.WriteString(s.p[s.translatedEnd:start])
+	s.translated.WriteString(replacement)
+	s.translatedEnd = end
 }
 
 func isHexDigit(c byte) bool {
@@ -454,7 +495,8 @@ func (s *pcreWidthScanner) group() (prefix, width int, atom bool) {
 	}
 	s.depth++
 	defer func() { s.depth-- }()
-	rest := s.p[s.i+1:]
+	start := s.i
+	rest := s.p[start+1:]
 	switch {
 	case strings.HasPrefix(rest, "?#"):
 		if end := strings.IndexByte(rest, ')'); end >= 0 {
@@ -482,7 +524,12 @@ func (s *pcreWidthScanner) group() (prefix, width int, atom bool) {
 			}
 		}
 		return 0, 0, true
-	case strings.HasPrefix(rest, "?:") || strings.HasPrefix(rest, "?>") || strings.HasPrefix(rest, "?|"):
+	case strings.HasPrefix(rest, "?|"):
+		s.branchReset = true
+		s.i += 3
+		s.translate(start, s.i, "(?:")
+		return 0, groupWidth(s.groupBody(true)), true
+	case strings.HasPrefix(rest, "?:") || strings.HasPrefix(rest, "?>"):
 		s.i += 3
 		return 0, groupWidth(s.body()), true
 	case strings.HasPrefix(rest, "?P<"):
@@ -499,6 +546,11 @@ func (s *pcreWidthScanner) group() (prefix, width int, atom bool) {
 		}
 		name := rest[3:end]
 		s.i += end + 2
+		if s.check && (!pcreCaptureName(name) || s.names[name] == 0) {
+			s.err = errPCRENamedReference
+			return 0, -1, false
+		}
+		s.translateNamedReference(start, name)
 		return 0, s.namedRef(name), true
 	case strings.HasPrefix(rest, "?("):
 		return s.conditional()
@@ -506,9 +558,15 @@ func (s *pcreWidthScanner) group() (prefix, width int, atom bool) {
 		return s.flagGroup()
 	}
 	s.i++
+	if s.noAutoCapture {
+		return 0, groupWidth(s.body()), true
+	}
 	n := s.noteCapture("")
+	if s.branchReset {
+		s.translateCapture(start, n)
+	}
 	w := groupWidth(s.body())
-	s.groupLens[n] = w
+	s.noteCaptureWidth(n, w)
 	return 0, w, true
 }
 
@@ -516,16 +574,27 @@ func (s *pcreWidthScanner) group() (prefix, width int, atom bool) {
 func (s *pcreWidthScanner) noteCapture(name string) int {
 	s.ncap++
 	if !s.check {
-		s.groups = append(s.groups, name)
+		if s.ncap > len(s.groups) {
+			s.groups = append(s.groups, name)
+		} else if name != "" {
+			if previous := s.groups[s.ncap-1]; previous != "" && previous != name {
+				s.err = errPCREBranchResetNames
+			}
+			s.groups[s.ncap-1] = name
+		}
 	}
 	return s.ncap
 }
 
 // body parses a group's alternation and its closing parenthesis.
 func (s *pcreWidthScanner) body() []int {
-	saved := s.extended
-	widths := s.alternation()
-	s.extended = saved
+	return s.groupBody(false)
+}
+
+func (s *pcreWidthScanner) groupBody(resetCaptures bool) []int {
+	extended, multiline, noAutoCapture := s.extended, s.multiline, s.noAutoCapture
+	widths := s.alternation(resetCaptures)
+	s.extended, s.multiline, s.noAutoCapture = extended, multiline, noAutoCapture
 	if s.i < len(s.p) && s.p[s.i] == ')' {
 		s.i++
 	}
@@ -533,6 +602,7 @@ func (s *pcreWidthScanner) body() []int {
 }
 
 func (s *pcreWidthScanner) capture(skip int, close byte) (prefix, width int, atom bool) {
+	start := s.i
 	s.i += skip // past "(" and the group's prefix
 	end := strings.IndexByte(s.p[s.i:], close)
 	if end < 0 {
@@ -545,9 +615,54 @@ func (s *pcreWidthScanner) capture(skip int, close byte) (prefix, width int, ato
 	if _, ok := s.names[name]; !ok {
 		s.names[name] = n
 	}
+	if s.branchReset && s.check {
+		if !pcreCaptureName(name) || s.names[name] != n {
+			s.err = errPCREBranchResetNames
+			return 0, -1, false
+		}
+		s.translateCapture(start, n)
+	}
 	w := groupWidth(s.body())
-	s.groupLens[n] = w
+	s.noteCaptureWidth(n, w)
 	return 0, w, true
+}
+
+func pcreCaptureName(name string) bool {
+	if name == "" || name[0] >= '0' && name[0] <= '9' {
+		return false
+	}
+	for _, c := range name {
+		if c != '_' && !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') && !(c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *pcreWidthScanner) translateCapture(start, n int) {
+	if s.check {
+		s.translate(start, s.i, "(?<"+strconv.Itoa(n)+">")
+	}
+}
+
+func (s *pcreWidthScanner) translateNamedReference(start int, name string) {
+	if !s.check {
+		return
+	}
+	if s.branchReset && s.names[name] != 0 {
+		name = strconv.Itoa(s.names[name])
+	}
+	s.translate(start, s.i, "\\k<"+name+">")
+}
+
+func (s *pcreWidthScanner) noteCaptureWidth(n, width int) {
+	if s.check {
+		return
+	}
+	if previous, ok := s.groupLens[n]; ok && previous != width {
+		width = -1
+	}
+	s.groupLens[n] = width
 }
 
 // conditional handles (?(condition)yes|no). A missing no-branch matches the
@@ -584,10 +699,10 @@ func (s *pcreWidthScanner) flagGroup() (prefix, width int, atom bool) {
 		}
 		return 0, -1, true
 	}
-	extended := s.extended
+	extended, multiline, noAutoCapture := s.extended, s.multiline, s.noAutoCapture
 	flags := s.p[s.i+2 : j]
 	if strings.HasPrefix(flags, "^") {
-		extended = false
+		extended, multiline, noAutoCapture = false, false, false
 	}
 	on := true
 	for k := 0; k < len(flags); k++ {
@@ -596,16 +711,20 @@ func (s *pcreWidthScanner) flagGroup() (prefix, width int, atom bool) {
 			on = false
 		case 'x':
 			extended = on
+		case 'm':
+			multiline = on
+		case 'n':
+			noAutoCapture = on
 		}
 	}
 	s.i = j + 1
 	if s.p[j] == ')' {
-		s.extended = extended // lasts to the end of the enclosing group
+		s.extended, s.multiline, s.noAutoCapture = extended, multiline, noAutoCapture
 		return 0, 0, false
 	}
-	saved := s.extended
-	s.extended = extended
+	oldExtended, oldMultiline, oldNoAutoCapture := s.extended, s.multiline, s.noAutoCapture
+	s.extended, s.multiline, s.noAutoCapture = extended, multiline, noAutoCapture
 	w := groupWidth(s.body())
-	s.extended = saved
+	s.extended, s.multiline, s.noAutoCapture = oldExtended, oldMultiline, oldNoAutoCapture
 	return 0, w, true
 }

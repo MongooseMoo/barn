@@ -227,9 +227,11 @@ func pcreMatchLocations(re *pcrePattern, m *regexp2.Match, loc []int) []int {
 	loc = loc[:0]
 	loc = appendPcreGroup(loc, &m.Group)
 	unnamed := 0
-	for _, name := range re.groups {
+	for i, name := range re.groups {
 		var g *regexp2.Group
-		if name == "" {
+		if re.sequentialGroups {
+			g = m.GroupByNumber(i + 1)
+		} else if name == "" {
 			unnamed++
 			g = m.GroupByNumber(unnamed)
 		} else {
@@ -525,6 +527,9 @@ func pcreGroupByNumber(re *pcrePattern, m *regexp2.Match, n int) *regexp2.Group 
 	}
 	if n > len(re.groups) {
 		return nil
+	}
+	if re.sequentialGroups {
+		return m.GroupByNumber(n)
 	}
 	if name := re.groups[n-1]; name != "" {
 		return m.GroupByName(name)
