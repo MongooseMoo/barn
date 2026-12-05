@@ -102,32 +102,6 @@ func (e VMException) Error() string {
 	return e.Code.String()
 }
 
-func asVMException(err error) (VMException, bool) {
-	switch e := err.(type) {
-	case VMException:
-		return e, true
-	case MooError:
-		return VMException{}, false
-	default:
-		var target VMException
-		ok := errors.As(err, &target)
-		return target, ok
-	}
-}
-
-func asMooError(err error) (MooError, bool) {
-	switch e := err.(type) {
-	case MooError:
-		return e, true
-	case VMException:
-		return MooError{}, false
-	default:
-		var target MooError
-		ok := errors.As(err, &target)
-		return target, ok
-	}
-}
-
 // unreportedAbort is what a finished finally body re-raises for a
 // task.PendingAbort reason: the task goes on ending, running enclosing
 // finally bodies, with no error for a handler to catch or for
