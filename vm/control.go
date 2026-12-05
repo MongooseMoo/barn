@@ -39,6 +39,7 @@ func NewForkVM(store *dbstore.Store, session *builtins.Session, taskID int64, fo
 		forkInfo.ThisObj, forkInfo.Player, forkInfo.Caller,
 		forkInfo.Verb, forkInfo.VerbLoc, nil)
 	frame.ThisValue = forkInfo.ThisValue
+	frame.StoredVerb = forkInfo.StoredVerb
 	// Mark as verb-call so syncTaskLineNumbers includes this frame
 	// when syncing line numbers to the task's CallStack.
 	frame.IsVerbCall = true
@@ -153,6 +154,11 @@ func (vm *VM) executeFork(wide, wideLocal bool) error {
 	playerObj := frame.Player
 	callerObj := frame.Caller
 	verbStr := frame.Verb
+	storedVerb := storedVerbName(frame)
+	if frame.IsEvalFrame {
+		// A fork inherits eval's display name without an eval return continuation.
+		storedVerb = "Input to EVAL"
+	}
 	thisValue := frame.ThisValue
 
 	body := &bytecode.ForkBody{Parent: frame.Program, Offset: forkBodyIP, Length: forkBodyLen}
@@ -166,7 +172,7 @@ func (vm *VM) executeFork(wide, wideLocal bool) error {
 		Player:      playerObj,
 		Caller:      callerObj,
 		Verb:        verbStr,
-		StoredVerb:  storedVerbName(frame),
+		StoredVerb:  storedVerb,
 		VerbLoc:     frame.VerbLoc,
 		Debug:       frame.VerbDebug,
 		VerbNames:   frame.coverageNames(),
