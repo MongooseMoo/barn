@@ -74,6 +74,10 @@ func (v Value) MayHoldFinalizable() bool {
 	return false
 }
 
+// CouldHoldFinalizable is a cheap filter for callers doing an exact
+// MayHoldFinalizable check only when needed. References may be plain strings.
+func (v Value) CouldHoldFinalizable() bool { return v.ref != nil || v.tag == TYPE_ANON }
+
 // Keep container cache resolution out of the scalar path so callers scanning
 // plain frame locals can inline the tag check.
 func (v Value) containerMayHoldFinalizable() bool {

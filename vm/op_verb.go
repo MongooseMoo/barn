@@ -306,6 +306,15 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 	frame.SavedIsWizard = savedIsWizard
 	frame.SavedThreadMode = savedThreadMode
 	bindTypeConstants(frame)
+	frame.tracksFinalizationLocals = len(frame.Locals) <= 64
+	frame.noNonLocalFinalizationRoots = !thisValue.MayHoldFinalizable() && !savedThisValue.MayHoldFinalizable()
+	if argsList.IsNone() {
+		for _, argument := range args {
+			frame.noteFinalizationRoot(argument)
+		}
+	} else {
+		frame.noteFinalizationRoot(argsList)
+	}
 
 	// Pre-populate built-in variables using their compiler-resolved slots.
 	// For waif/primitive/anonymous targets, "this" is the actual value, not NewObj(objID).
@@ -696,6 +705,7 @@ func copyCommandLocals(dst, src *StackFrame) {
 			SetLocalBySlot(dst, slot, value)
 		} else {
 			dst.CommandEnvironment[index] = value
+			dst.noteFinalizationRoot(value)
 		}
 	}
 }

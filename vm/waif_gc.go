@@ -4,19 +4,25 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-func (vm *VM) recordPendingWaif(v types.Value) {
-	if vm.pendingWaifIDs == nil {
-		vm.pendingWaifIDs = make(map[types.WaifIdentity]struct{}, len(vm.PendingWaifs))
-		for _, existing := range vm.PendingWaifs {
-			vm.pendingWaifIDs[existing.WaifIdentity()] = struct{}{}
+type pendingWaifQueues uint8
+
+const (
+	waifPendingRelease pendingWaifQueues = 1 << iota
+	waifPendingFinalization
+)
+
+// A drain invalidates this index. Rebuild both memberships lazily from the
+// independently ordered queues when the running VM next sees a WAIF.
+func (vm *VM) indexPendingWaifs() {
+	vm.pendingWaifIDs = make(map[types.WaifIdentity]pendingWaifQueues, len(vm.PendingWaifs))
+	for _, existing := range vm.PendingWaifs {
+		vm.pendingWaifIDs[existing.WaifIdentity()] = waifPendingRelease
+	}
+	for _, existing := range vm.PendingFinalizations {
+		if existing.Type() == types.TYPE_WAIF {
+			vm.pendingWaifIDs[existing.WaifIdentity()] |= waifPendingFinalization
 		}
 	}
-	id := v.WaifIdentity()
-	if _, exists := vm.pendingWaifIDs[id]; exists {
-		return
-	}
-	vm.pendingWaifIDs[id] = struct{}{}
-	vm.PendingWaifs = append(vm.PendingWaifs, v)
 }
 
 // TakePendingWaifs returns waifs whose frame references have gone out of scope.

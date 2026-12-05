@@ -280,18 +280,20 @@ func (vm *VM) collectPendingFinalizationRoots(value types.Value, refs map[types.
 			refs[ref.ID()] = struct{}{}
 			return
 		}
-		vm.recordPendingWaif(ref)
-		if vm.pendingFinalizationWaifIDs == nil {
-			vm.pendingFinalizationWaifIDs = make(map[types.WaifIdentity]struct{})
-			for _, value := range vm.PendingFinalizations {
-				if value.Type() == types.TYPE_WAIF {
-					vm.pendingFinalizationWaifIDs[value.WaifIdentity()] = struct{}{}
-				}
-			}
+		if vm.pendingWaifIDs == nil {
+			vm.indexPendingWaifs()
 		}
 		id := ref.WaifIdentity()
-		if _, exists := vm.pendingFinalizationWaifIDs[id]; !exists {
-			vm.pendingFinalizationWaifIDs[id] = struct{}{}
+		const both = waifPendingRelease | waifPendingFinalization
+		seen := vm.pendingWaifIDs[id]
+		if seen == both {
+			return
+		}
+		vm.pendingWaifIDs[id] = both
+		if seen&waifPendingRelease == 0 {
+			vm.PendingWaifs = append(vm.PendingWaifs, ref)
+		}
+		if seen&waifPendingFinalization == 0 {
 			*waifs = append(*waifs, ref)
 		}
 	})
@@ -300,9 +302,14 @@ func (vm *VM) collectPendingFinalizationRoots(value types.Value, refs map[types.
 // collectPendingFinalizationsFromFrame records, for a frame about to be
 // popped, the waifs leaving scope (vm.PendingWaifs) and the direct
 // finalization roots it held (vm.PendingFinalizations) in one pass. Frames
-// that hold no finalizable value — the overwhelming majority — cost one
-// MayHoldFinalizable check per slot and allocate nothing.
+// with complete proofs and no candidate or auxiliary roots need no walk.
 func (vm *VM) collectPendingFinalizationsFromFrame(frame *StackFrame) {
+	if frame != nil && frame.tracksFinalizationLocals && frame.localFinalizationCandidates == 0 &&
+		frame.noNonLocalFinalizationRoots && frame.CallerValue == nil &&
+		len(frame.PendingReasons) == 0 && len(frame.LoopStack) == 0 &&
+		frame.MoveContinuation == nil && frame.RecycleContinuation == nil {
+		return
+	}
 	var scratch *pendingFinalizationScratch
 	var previous types.Value
 	frame.visitFinalizableCandidates(func(value types.Value) {
@@ -386,7 +393,7 @@ func (vm *VM) TakePendingFinalizationValues() []types.Value {
 	}
 	values := CollectPendingFinalizationValues(vm.Store, vm)
 	vm.PendingFinalizations = nil
-	vm.pendingFinalizationWaifIDs = nil
+	vm.pendingWaifIDs = nil
 	vm.pendingFinalizationAnonIDs = nil
 	return values
 }
@@ -407,7 +414,7 @@ func (vm *VM) PruneSuspendedPendingFinalizations() {
 		}
 	}
 	vm.PendingFinalizations = kept
-	vm.pendingFinalizationWaifIDs = nil
+	vm.pendingWaifIDs = nil
 	vm.pendingFinalizationAnonIDs = nil
 }
 

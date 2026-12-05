@@ -47,8 +47,7 @@ type VM struct {
 	// scope. Ordinary GC still owns them during normal operation; shutdown uses
 	// this lossless record after the final activation has already been popped.
 	PendingFinalizations       []types.Value
-	pendingWaifIDs             map[types.WaifIdentity]struct{}
-	pendingFinalizationWaifIDs map[types.WaifIdentity]struct{}
+	pendingWaifIDs             map[types.WaifIdentity]pendingWaifQueues
 	pendingFinalizationAnonIDs map[types.ObjID]struct{}
 
 	// builtinExec is the Execution handed to every builtin call from this VM,
@@ -275,6 +274,34 @@ type StackFrame struct {
 	// allocLocals) and must be released on pop; frames restored from a
 	// snapshot own their Locals slice.
 	localsOnStack bool
+	// Privately initialized nested verb frames track which locals may need a
+	// finalization scan. Externally initialized and wide frames scan all locals.
+	tracksFinalizationLocals bool
+	// Sticky until pop. Scalar overwrites can bypass bookkeeping because the
+	// visitor checks each marked slot's current value before collecting it.
+	localFinalizationCandidates uint64
+	// Covers original arguments, both receivers and the inherited command
+	// environment. Pending reasons, loops and continuations are separate.
+	noNonLocalFinalizationRoots bool
+}
+
+func (frame *StackFrame) noteFinalizationRoot(value types.Value) {
+	if frame.noNonLocalFinalizationRoots && value.MayHoldFinalizable() {
+		frame.noNonLocalFinalizationRoots = false
+	}
+}
+
+func (frame *StackFrame) setLocal(index int, value types.Value) {
+	frame.Locals[index] = value
+	if value.CouldHoldFinalizable() {
+		frame.noteFinalizationLocal(index, value)
+	}
+}
+
+func (frame *StackFrame) noteFinalizationLocal(index int, value types.Value) {
+	if frame.tracksFinalizationLocals && value.MayHoldFinalizable() {
+		frame.localFinalizationCandidates |= uint64(1) << uint(index)
+	}
 }
 
 // NewVM creates a new virtual machine
@@ -585,7 +612,7 @@ func (vm *VM) fastForListLoad(cur *StackFrame, code []byte, ip int) bool {
 	}
 	valueIdx := code[ip+3]
 	vm.releaseLocal(cur.Locals[valueIdx])
-	cur.Locals[valueIdx] = list.Get(int(cur.Locals[code[ip+2]].Int()))
+	cur.setLocal(int(valueIdx), list.Get(int(cur.Locals[code[ip+2]].Int())))
 	return true
 }
 
@@ -598,7 +625,7 @@ func (vm *VM) fastForListLoadValue(cur *StackFrame, code []byte, ip int) bool {
 	valueIdx := code[ip+3]
 	value := list.Get(int(cur.Locals[code[ip+2]].Int()))
 	vm.releaseLocal(cur.Locals[valueIdx])
-	cur.Locals[valueIdx] = value
+	cur.setLocal(int(valueIdx), value)
 	return true
 }
 
@@ -884,14 +911,14 @@ func (vm *VM) executeLoop() types.Result {
 				if vm.fastTick() {
 					idx := code[ip+1]
 					vm.releaseLocal(cur.Locals[idx])
-					cur.Locals[idx] = vm.Pop()
+					cur.setLocal(int(idx), vm.Pop())
 					ip += 2
 					continue
 				}
 			case fkSetLocal:
 				idx := code[ip+1]
 				vm.releaseLocal(cur.Locals[idx])
-				cur.Locals[idx] = vm.Pop()
+				cur.setLocal(int(idx), vm.Pop())
 				ip += 2
 				continue
 			case fkAdd:
@@ -1302,7 +1329,7 @@ func (vm *VM) execute(op bytecode.OpCode, zeroTickPrefix bool) error {
 		idx := vm.fetchLocal()
 		frame := vm.CurrentFrame()
 		vm.releaseLocal(frame.Locals[idx])
-		frame.Locals[idx] = vm.Pop()
+		frame.setLocal(idx, vm.Pop())
 
 	case bytecode.OP_PUSH_INT:
 		frame := vm.CurrentFrame()
@@ -1490,7 +1517,7 @@ func (vm *VM) execute(op bytecode.OpCode, zeroTickPrefix bool) error {
 			elem = elem.Get(1)
 		}
 		vm.releaseLocal(frame.Locals[valueIdx])
-		frame.Locals[valueIdx] = elem
+		frame.setLocal(int(valueIdx), elem)
 
 	case bytecode.OP_FOR_LIST_LOAD_KV:
 		// for-in k,v element load, fused: elem={value,key}=normalizedList[idx];
@@ -1510,8 +1537,8 @@ func (vm *VM) execute(op bytecode.OpCode, zeroTickPrefix bool) error {
 		}
 		vm.releaseLocal(frame.Locals[valueIdx])
 		vm.releaseLocal(frame.Locals[indexIdx])
-		frame.Locals[valueIdx] = pair.Get(1)
-		frame.Locals[indexIdx] = pair.Get(2)
+		frame.setLocal(int(valueIdx), pair.Get(1))
+		frame.setLocal(int(indexIdx), pair.Get(2))
 
 	case bytecode.OP_RETURN_NONE:
 		return vm.Return(types.NewInt(0))
@@ -1751,7 +1778,7 @@ restartUnwind:
 					}
 					if vm.handlerTick == ticksOK {
 						vm.releaseLocal(frame.Locals[handler.VarIndex])
-						frame.Locals[handler.VarIndex] = exceptionValue
+						frame.setLocal(handler.VarIndex, exceptionValue)
 					}
 				}
 

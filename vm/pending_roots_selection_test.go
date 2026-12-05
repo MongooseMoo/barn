@@ -74,6 +74,10 @@ func TestPendingFinalizationManyWaifs(t *testing.T) {
 			byValue.collectPendingFinalizationsFromValue(list)
 			assertValuesEqual(t, "restored PendingWaifs", byValue.PendingWaifs, distinct)
 			assertValuesEqual(t, "retained PendingFinalizations", byValue.PendingFinalizations, want)
+			byValue.TakePendingFinalizationValues()
+			byValue.collectPendingFinalizationsFromValue(list)
+			assertValuesEqual(t, "retained PendingWaifs", byValue.PendingWaifs, distinct)
+			assertValuesEqual(t, "restored PendingFinalizations", byValue.PendingFinalizations, want)
 
 			byFrame := &VM{}
 			byFrame.collectPendingFinalizationsFromFrame(&StackFrame{Locals: []types.Value{list, distinct[0]}})

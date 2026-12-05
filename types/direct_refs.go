@@ -18,9 +18,10 @@ func (v Value) VisitDirectFinalizationRefs(visit func(Value)) {
 		if !v.MayHoldFinalizable() {
 			return
 		}
-		for _, pair := range v.Pairs() {
-			pair[0].VisitDirectFinalizationRefs(visit)
-			pair[1].VisitDirectFinalizationRefs(visit)
-		}
+		v.VisitMapPairs(func(key, value Value) bool {
+			key.VisitDirectFinalizationRefs(visit)
+			value.VisitDirectFinalizationRefs(visit)
+			return true
+		})
 	}
 }
