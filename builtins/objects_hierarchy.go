@@ -1,8 +1,6 @@
 package builtins
 
 import (
-	"sort"
-
 	"github.com/MongooseMoo/barn/config"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/types"
@@ -568,9 +566,6 @@ func builtinOwnedObjects(ctx *Execution, args []types.Value) types.Result {
 	for _, id := range ownedIDs {
 		out = append(out, types.NewObj(id))
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].ID() < out[j].ID()
-	})
 	return types.Ok(types.NewList(out))
 }
 
