@@ -18,7 +18,7 @@ import (
 // appended past it), the backing has spare capacity, and it atomically claims
 // the next slot. It then writes the previously-uncommitted slot and returns a
 // NEW header — never mutating its own (possibly aliased) header. A nil watermark
-// always copies, so any list not produced by Append's growth path is append-safe.
+// always copies. Append and Concat may give their result an append frontier.
 type sliceList struct {
 	elements  []Value
 	byteSize  atomic.Int64
@@ -35,6 +35,9 @@ const (
 	finalizableNone                // proven free of anon/WAIF references
 	finalizableMaybe               // holds (or may hold) an anon/WAIF reference
 )
+
+// The inline encoding leaves the zero value available for ordinary scalars.
+const valueContainsFinalizers = uint8(finalizableMaybe ^ finalizableNone)
 
 // finalizableAfterAdd combines a container's cached state with a value being
 // added to it. Adding can never remove a taint, so a tainted container stays
@@ -65,19 +68,18 @@ func finalizableAfterRemove(container int8) int8 {
 // cache the answer per header and propagate it through append/set/concat so
 // hot paths that overwrite plain data never rescan it.
 func (v Value) MayHoldFinalizable() bool {
-	switch v.tag {
-	case TYPE_ANON, TYPE_WAIF:
-		return true
-	case TYPE_LIST, TYPE_MAP:
-		return v.containerMayHoldFinalizable()
-	}
-	return false
+	return v.finalization == valueContainsFinalizers ||
+		v.finalization != 0 && v.containerMayHoldFinalizable()
 }
+
+// CouldHoldFinalizable reads the proof supplied at construction. Cold
+// collections are candidates until MayHoldFinalizable inspects their contents.
+func (v Value) CouldHoldFinalizable() bool { return v.finalization != 0 }
 
 // Keep container cache resolution out of the scalar path so callers scanning
 // plain frame locals can inline the tag check.
 func (v Value) containerMayHoldFinalizable() bool {
-	switch v.tag {
+	switch TypeCode(v.tag) {
 	case TYPE_LIST:
 		return v.sliceList().mayHoldFinalizable()
 	case TYPE_MAP:
@@ -134,7 +136,7 @@ func newSliceListSized(elements []Value, byteSize int) *sliceList {
 
 // listValue boxes a sliceList into a Value.
 func listValue(sl *sliceList) Value {
-	return Value{tag: TYPE_LIST, ref: unsafe.Pointer(sl)}
+	return Value{tag: int32(TYPE_LIST), ref: unsafe.Pointer(sl), finalization: uint8(sl.finalizableInitial ^ finalizableNone)}
 }
 
 func (s *sliceList) Len() int {
@@ -244,7 +246,11 @@ func (s *sliceList) equal(other *sliceList) bool {
 		return false
 	}
 	for i := range s.elements {
-		if !s.elements[i].Equal(other.elements[i]) {
+		a, b := s.elements[i], other.elements[i]
+		if TypeCode(a.tag) == TYPE_INT && TypeCode(b.tag) == TYPE_INT && a.n == b.n {
+			continue
+		}
+		if !a.Equal(b) {
 			return false
 		}
 	}
@@ -253,9 +259,43 @@ func (s *sliceList) equal(other *sliceList) bool {
 
 // ---- constructors ------------------------------------------------------
 
+// WithPermutedElements takes ownership of elements, an exact permutation of v's
+// list elements. Reordering preserves the byte size and finalization metadata.
+func (v Value) WithPermutedElements(elements []Value) Value {
+	source := v.sliceList()
+	result := newSliceListSized(elements, int(source.byteSize.Load()))
+	result.finalizableInitial = source.cachedFinalizableState()
+	return listValue(result)
+}
+
 // NewList creates a list value.
 func NewList(elements []Value) Value {
-	return listValue(newSliceList(elements))
+	list := newSliceList(elements)
+	if len(elements) <= 2 {
+		state := finalizableNone
+		for _, value := range elements {
+			if value.CouldHoldFinalizable() {
+				state = finalizableUnknown
+				break
+			}
+		}
+		list.finalizableInitial = state
+	}
+	return listValue(list)
+}
+
+// NewObjectList creates a list of numbered object values.
+func NewObjectList(ids []ObjID) Value {
+	if len(ids) == 0 {
+		return NewEmptyList()
+	}
+	elements := make([]Value, len(ids))
+	for i, id := range ids {
+		elements[i] = NewObj(id)
+	}
+	list := newSliceListSized(elements, listVarOverhead+len(ids)*valueVarSize)
+	list.finalizableInitial = finalizableNone
+	return listValue(list)
 }
 
 // NewSingletonList stores the header and its one immutable element together.
@@ -265,6 +305,9 @@ func NewSingletonList(element Value) Value {
 		element [1]Value
 	}{element: [1]Value{element}}
 	holder.list.elements = holder.element[:]
+	if !element.CouldHoldFinalizable() {
+		holder.list.finalizableInitial = finalizableNone
+	}
 	return listValue(&holder.list)
 }
 
@@ -279,6 +322,9 @@ func newSliceList2(first, second Value) *sliceList {
 		elements [2]Value
 	}{elements: [2]Value{first, second}}
 	holder.list.elements = holder.elements[:]
+	if !first.CouldHoldFinalizable() && !second.CouldHoldFinalizable() {
+		holder.list.finalizableInitial = finalizableNone
+	}
 	return &holder.list
 }
 
@@ -299,6 +345,38 @@ func NewEmptyList() Value {
 
 // ---- Value-level list API (list-typed methods keep their natural names) --
 
+// ListIndexOfScalar finds the first equal scalar in a list. The second result
+// reports whether the needle was handled. Numeric promotion and mixed
+// Boolean/integer equality stay with the caller for needles they can affect.
+func (v Value) ListIndexOfScalar(needle Value, promote bool) (int, bool) {
+	switch TypeCode(needle.tag) {
+	case TYPE_INT:
+		if promote || needle.n <= 1 {
+			return 0, false
+		}
+	case TYPE_FLOAT:
+		if promote {
+			return 0, false
+		}
+		f := needle.Float()
+		for i, item := range v.Elements() {
+			if TypeCode(item.tag) == TYPE_FLOAT && item.Float() == f {
+				return i + 1, true
+			}
+		}
+		return 0, true
+	case TYPE_OBJ, TYPE_ERR, TYPE_ANON:
+	default:
+		return 0, false
+	}
+	for i, item := range v.Elements() {
+		if item.tag == needle.tag && item.n == needle.n {
+			return i + 1, true
+		}
+	}
+	return 0, true
+}
+
 // Get returns the 1-based list element, or None if out of bounds.
 func (v Value) Get(index int) Value { return v.sliceList().get(index) }
 
@@ -315,6 +393,23 @@ func (v Value) Append(value Value) Value {
 // Elements returns the backing element slice (for iteration; do not mutate).
 func (v Value) Elements() []Value { return v.sliceList().elements }
 
+// Reverse returns the list in reverse order without modifying the source.
+func (v Value) Reverse() Value {
+	source := v.sliceList()
+	n := len(source.elements)
+	if n <= 1 {
+		return v
+	}
+	elements := make([]Value, n)
+	for i, element := range source.elements {
+		elements[n-1-i] = element
+	}
+	// Reordering keeps both cached properties valid, including a cold cache.
+	result := newSliceListSized(elements, int(source.byteSize.Load()))
+	result.finalizableInitial = source.cachedFinalizableState()
+	return listValue(result)
+}
+
 // ByteSize returns the cached ValueBytes of the list (O(1) after first use).
 func (v Value) ByteSize() int { return v.sliceList().byteSizeOf() }
 
@@ -322,19 +417,33 @@ func (v Value) ByteSize() int { return v.sliceList().byteSizeOf() }
 // either side is empty the result equals the other side, and lists are
 // immutable, so that side is returned as is.
 func (v Value) Concat(other Value) Value {
-	a := v.sliceList().elements
-	b := other.sliceList().elements
+	left, right := v.sliceList(), other.sliceList()
+	a, b := left.elements, right.elements
 	if len(a) == 0 {
 		return other
 	}
 	if len(b) == 0 {
 		return v
 	}
-	newElems := make([]Value, len(a)+len(b))
-	copy(newElems, a)
-	copy(newElems[len(a):], b)
-	out := newSliceListSized(newElems, v.ByteSize()+other.ByteSize()-listVarOverhead)
-	fa, fb := v.sliceList().finalizableState(), other.sliceList().finalizableState()
+	n := len(a)
+	needed := n + len(b)
+	watermark := left.watermark
+	fa, fb := left.finalizableState(), right.finalizableState()
+	var elements []Value
+	// A retained prefix would keep references in its backing array alive even
+	// beyond its own length. Give a finalizable suffix independent storage.
+	if fb == finalizableNone && watermark != nil && cap(a) >= needed &&
+		watermark.CompareAndSwap(int64(n), int64(needed)) {
+		elements = a[:needed]
+		copy(elements[n:], b)
+	} else {
+		// Force append to copy the prefix into a backing array with growth room.
+		elements = append(a[:n:n], b...)
+		watermark = new(atomic.Int64)
+		watermark.Store(int64(needed))
+	}
+	out := newSliceListSized(elements, left.byteSizeOf()+right.byteSizeOf()-listVarOverhead)
+	out.watermark = watermark
 	switch {
 	case fa == finalizableMaybe || fb == finalizableMaybe:
 		out.finalizableInitial = finalizableMaybe
@@ -387,17 +496,30 @@ func (v Value) Slice(start, end int) Value {
 // suffixStart (a zero-based offset), with replacement between them. The
 // caller supplies valid offsets. The kept regions can overlap.
 func (v Value) ReplaceListRange(prefixLen, suffixStart int, replacement Value) Value {
-	base, insert := v.sliceList(), replacement.sliceList()
-	prefix, suffix := base.elements[:prefixLen], base.elements[suffixStart:]
-	kept := len(prefix) + len(suffix)
-	if kept == 0 {
+	base := v.sliceList()
+	if prefixLen == 0 && suffixStart == len(base.elements) {
 		return replacement
 	}
-	length := kept + len(insert.elements)
+	insert := replacement.sliceList()
+	return base.replaceRange(prefixLen, suffixStart, insert.elements, insert)
+}
+
+// ReplaceListRangeWithIntPair replaces part of a list without allocating the
+// temporary list for the two integer replacements. The caller retains at least
+// one element of the base list and has already checked the pair's quota.
+func (v Value) ReplaceListRangeWithIntPair(prefixLen, suffixStart int, first, second int64) Value {
+	return v.sliceList().replaceRange(prefixLen, suffixStart, []Value{NewInt(first), NewInt(second)}, nil)
+}
+
+// A nil insert means elements contains two integers without a list header.
+func (base *sliceList) replaceRange(prefixLen, suffixStart int, elements []Value, insert *sliceList) Value {
+	prefix, suffix := base.elements[:prefixLen], base.elements[suffixStart:]
+	kept := len(prefix) + len(suffix)
+	length := kept + len(elements)
 	if length == 2 {
 		var values [2]Value
 		n := copy(values[:], prefix)
-		n += copy(values[n:], insert.elements)
+		n += copy(values[n:], elements)
 		copy(values[n:], suffix)
 		// Resolve only the retained values, without scanning a cold source.
 		out := newSliceList2(values[0], values[1])
@@ -417,10 +539,13 @@ func (v Value) ReplaceListRange(prefixLen, suffixStart int, replacement Value) V
 		out = newSliceList(make([]Value, length))
 	}
 	n := copy(out.elements, prefix)
-	n += copy(out.elements[n:], insert.elements)
+	n += copy(out.elements[n:], elements)
 	copy(out.elements[n:], suffix)
 
-	size := insert.byteSizeOf()
+	size := listVarOverhead + 2*valueVarSize
+	if insert != nil {
+		size = insert.byteSizeOf()
+	}
 	cachedBaseSize := int(base.byteSize.Load())
 	if removed := suffixStart - prefixLen; removed >= 0 && removed <= kept && cachedBaseSize != 0 {
 		size += cachedBaseSize - listVarOverhead
@@ -436,7 +561,7 @@ func (v Value) ReplaceListRange(prefixLen, suffixStart int, replacement Value) V
 		}
 	}
 	out.byteSize.Store(int64(size))
-	if insert.mayHoldFinalizable() {
+	if insert != nil && insert.mayHoldFinalizable() {
 		out.finalizableInitial = finalizableMaybe
 	} else if !base.mayHoldFinalizable() {
 		out.finalizableInitial = finalizableNone

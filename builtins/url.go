@@ -75,7 +75,7 @@ func fromHex(b byte) (byte, bool) {
 
 func urlDescriptors() []Descriptor {
 	return []Descriptor{
-		function("url_encode", builtinUrlEncode, 1, 1, 2),
-		function("url_decode", builtinUrlDecode, 1, 1, 2),
+		function("url_encode", Ambient, builtinUrlEncode, 1, 1, 2),
+		function("url_decode", Pure, builtinUrlDecode, 1, 1, 2),
 	}
 }

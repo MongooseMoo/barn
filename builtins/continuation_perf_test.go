@@ -94,6 +94,22 @@ func TestSortOptimizationMatchesOriginalCallback(t *testing.T) {
 			}
 		}
 	}
+
+	integers, strings := make([]types.Value, 32), make([]types.Value, 32)
+	for i := range integers {
+		integers[i] = types.NewInt(int64((i*7)%13 - 6))
+		strings[i] = types.NewStr([]string{"a", "A", "b", "B"}[(i*7)%4])
+	}
+	for _, elements := range [][]types.Value{integers, strings} {
+		list := types.NewList(elements)
+		for _, reverse := range []bool{false, true} {
+			got := sortCallback(list, types.None, false, false, reverse)
+			want := originalSortCallback(list, types.None, false, false, reverse)
+			if got.String() != want.String() {
+				t.Fatalf("reverse=%v got=%s want=%s", reverse, got, want)
+			}
+		}
+	}
 }
 
 var callbackBenchmarkResult types.Value

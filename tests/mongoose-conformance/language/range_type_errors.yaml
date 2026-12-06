@@ -1,0 +1,62 @@
+name: range_type_errors
+tests:
+  - name: reported_list_range_assignment_error
+    statement: |
+      l = {"abc", "def"};
+      try
+        l["Y"..2] = "X";
+        l[24..3] = "Y";
+        return l;
+      except e (ANY)
+        return e[1..3];
+      endtry
+    expect:
+      value: [E_TYPE, "Type mismatch (expected list; got string)", [[132], 2]]
+
+  - name: range_assignment_reports_replacement_before_bounds
+    statement: |
+      l = {"abc"};
+      errors = {};
+      try
+        l[1..1] = "X";
+      except e (ANY)
+        errors = {@errors, e[1..3]};
+      endtry
+      try
+        l["Y"..1] = {"X"};
+      except e (ANY)
+        errors = {@errors, e[1..3]};
+      endtry
+      try
+        l["Y"..1.0] = {"X"};
+      except e (ANY)
+        errors = {@errors, e[1..3]};
+      endtry
+      return errors;
+    expect:
+      value: [[E_TYPE, "Type mismatch (expected list; got string)", [[132], 2]], [E_TYPE, "Type mismatch (expected integer; got string)", [[0], 2]], [E_TYPE, "Type mismatch (expected integer; got float)", [[0], 9]]]
+
+  - name: string_map_and_noncollection_assignment_errors
+    statement: |
+      s = "abc";
+      m = [1 -> "a"];
+      n = 1;
+      errors = {};
+      try
+        s["Y"..1] = {"X"};
+      except e (ANY)
+        errors = {@errors, e[1..3]};
+      endtry
+      try
+        m[{}..1] = [];
+      except e (ANY)
+        errors = {@errors, e[1..3]};
+      endtry
+      try
+        n[1..1] = 2;
+      except e (ANY)
+        errors = {@errors, e[1..3]};
+      endtry
+      return errors;
+    expect:
+      value: [[E_TYPE, "Type mismatch (expected string; got list)", [[130], 4]], [E_TYPE, "Type mismatch (expected string, integer, object, error, float, anonymous object, waif or bool; got list)", [[130, 0, 1, 3, 9, 140, 141, 14], 4]], [E_TYPE, "Type mismatch (expected list, map or string; got integer)", [[132, 138, 130], 0]]]

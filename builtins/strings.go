@@ -1,8 +1,11 @@
 package builtins
 
 import (
+	"encoding/binary"
 	"errors"
+	"math/bits"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -129,20 +132,25 @@ func builtinIndex(ctx *Execution, args []types.Value) types.Result {
 		}
 	}
 
-	// Positions count characters.
-	haystack, needle := args[0].Str(), args[1].Str()
-	hayLen, needleLen := args[0].StrCharLen(), args[1].StrCharLen()
+	return types.Ok(types.NewInt(StringIndex(args[0], args[1], caseSensitive, offset)))
+}
+
+// StringIndex returns the 1-based character position relative to a nonnegative
+// character offset, or zero if the needle is absent. Both values must be strings.
+func StringIndex(haystackValue, needleValue types.Value, caseSensitive bool, offset int) int64 {
+	haystack, needle := haystackValue.Str(), needleValue.Str()
+	hayLen, needleLen := haystackValue.StrCharLen(), needleValue.StrCharLen()
 
 	// Start searching from position (offset + 1) in 1-based terms
 	// which is offset in 0-based terms
 	startIdx := offset
 
 	if needleLen == 0 && startIdx <= hayLen {
-		return types.Ok(types.NewInt(1))
+		return 1
 	}
 
 	if startIdx >= hayLen {
-		return types.Ok(types.NewInt(0))
+		return 0
 	}
 
 	// i is the 0-based character index of the first match at or after
@@ -163,10 +171,10 @@ func builtinIndex(ctx *Execution, args []types.Value) types.Result {
 		i = searchChars(haystack, needle, !caseSensitive, startIdx, types.CharByteOffset(haystack, startIdx), hayLen-needleLen)
 	}
 	if i < 0 {
-		return types.Ok(types.NewInt(0))
+		return 0
 	}
 	// i is 0-based and at least offset, so the position i+1-offset is >= 1.
-	return types.Ok(types.NewInt(int64(i + 1 - offset)))
+	return int64(i + 1 - offset)
 }
 
 // charSize returns the byte length of the character starting at s[p].
@@ -194,7 +202,22 @@ func equalFoldSingleByte(a, b string) bool {
 // both strings hold only one-byte characters and needle is non-empty.
 func indexFoldSingleByte(haystack, needle string) int {
 	first := asciiLower(needle[0])
-	for i := 0; i+len(needle) <= len(haystack); i++ {
+	starts := len(haystack) - len(needle) + 1
+	i := 0
+	if starts >= 8 {
+		lastOffset := len(needle) - 1
+		firstByte := newFoldedSearchByte(first)
+		lastByte := newFoldedSearchByte(asciiLower(needle[lastOffset]))
+		for ; starts-i >= 8; i += 8 {
+			for matches := matchingEnds(haystack[i:], lastOffset, firstByte, lastByte); matches != 0; matches &= matches - 1 {
+				pos := i + bits.TrailingZeros64(matches)/8
+				if equalFoldSingleByte(haystack[pos+1:pos+len(needle)], needle[1:]) {
+					return pos
+				}
+			}
+		}
+	}
+	for ; i < starts; i++ {
 		if asciiLower(haystack[i]) == first && equalFoldSingleByte(haystack[i+1:i+len(needle)], needle[1:]) {
 			return i
 		}
@@ -206,12 +229,56 @@ func indexFoldSingleByte(haystack, needle string) int {
 // folding; both strings hold only one-byte characters and needle is non-empty.
 func lastIndexFoldSingleByte(haystack, needle string) int {
 	first := asciiLower(needle[0])
-	for i := len(haystack) - len(needle); i >= 0; i-- {
+	i := len(haystack) - len(needle)
+	if i >= 7 {
+		lastOffset := len(needle) - 1
+		firstByte := newFoldedSearchByte(first)
+		lastByte := newFoldedSearchByte(asciiLower(needle[lastOffset]))
+		for ; i >= 7; i -= 8 {
+			start := i - 7
+			for matches := matchingEnds(haystack[start:], lastOffset, firstByte, lastByte); matches != 0; {
+				bit := 63 - bits.LeadingZeros64(matches)
+				pos := start + bit/8
+				if equalFoldSingleByte(haystack[pos+1:pos+len(needle)], needle[1:]) {
+					return pos
+				}
+				matches &^= uint64(1) << bit
+			}
+		}
+	}
+	for ; i >= 0; i-- {
 		if asciiLower(haystack[i]) == first && equalFoldSingleByte(haystack[i+1:i+len(needle)], needle[1:]) {
 			return i
 		}
 	}
 	return -1
+}
+
+type foldedSearchByte struct {
+	foldMask uint64
+	repeated uint64
+}
+
+func newFoldedSearchByte(lower byte) foldedSearchByte {
+	var foldMask uint64
+	// Setting bit 5 matches exactly the two cases of an ASCII letter.
+	if lower >= 'a' && lower <= 'z' {
+		foldMask = 0x2020202020202020
+	}
+	return foldedSearchByte{foldMask: foldMask, repeated: uint64(lower) * 0x0101010101010101}
+}
+
+// matchingEnds sets one high bit per candidate start where both ends of the
+// needle match. The caller has checked that all eight candidates fit.
+func matchingEnds(s string, lastOffset int, first, last foldedSearchByte) uint64 {
+	const lowBits = 0x7f7f7f7f7f7f7f7f
+	const highBits = 0x8080808080808080
+	starts := binary.LittleEndian.Uint64([]byte(s))
+	ends := binary.LittleEndian.Uint64([]byte(s[lastOffset:]))
+	diff := ((starts | first.foldMask) ^ first.repeated) | ((ends | last.foldMask) ^ last.repeated)
+	// Adding 0x7f sets the high bit for a nonzero low seven bits.
+	// Masking before addition prevents any carry into another byte.
+	return ^(((diff & lowBits) + lowBits) | diff) & highBits
 }
 
 // searchChars tests each character start of haystack from character index
@@ -1048,14 +1115,14 @@ func builtinSubstitute(ctx *Execution, args []types.Value) types.Result {
 	subjectText := matchResult.Get(4).Str()
 	subjectView := types.CharViewOf(subjectText)
 	subjectLen := subjectView.Len()
-	validRange := func(start, end int, allowUnused bool) bool {
-		if allowUnused && start == 0 && end == -1 {
+	validRange := func(start, end int) bool {
+		if start == 0 && end == -1 {
 			return true
 		}
 		return start >= 1 && start <= subjectLen+1 && end >= 0 && end <= subjectLen && start-1 <= end
 	}
 
-	if !validRange(int(startVal), int(endVal), false) {
+	if !validRange(int(startVal), int(endVal)) {
 		return types.Err(types.E_INVARG)
 	}
 	if subs.Len() != 9 {
@@ -1076,7 +1143,7 @@ func builtinSubstitute(ctx *Execution, args []types.Value) types.Result {
 		}
 		start := int(groupRange.Get(1).Int())
 		end := int(groupRange.Get(2).Int())
-		if !validRange(start, end, true) {
+		if !validRange(start, end) {
 			return types.Err(types.E_INVARG)
 		}
 		groupRanges[i-1] = [2]int{start, end}
@@ -1157,53 +1224,52 @@ func buildMatchResult(subject string, loc []int) types.Value {
 // errMOOPatternMisplacedEOL reports a '$' that Toast's regex compiler rejects.
 var errMOOPatternMisplacedEOL = errors.New("misplaced $ in MOO pattern")
 
-// regexp2 gives \b and \B Unicode semantics even in its RE2 mode. Keep the
-// existing ASCII boundary behavior when a pattern moves to the extended engine.
-var mooBoundaryEscape = regexp.MustCompile(`\\(?:\\|[bB])`)
-
-func extendMOORegexpBoundaries(pattern string) string {
-	const boundary = "(?-i:(?:(?<![a-zA-Z0-9_])(?=[a-zA-Z0-9_])|(?<=[a-zA-Z0-9_])(?![a-zA-Z0-9_])))"
-	return mooBoundaryEscape.ReplaceAllStringFunc(pattern, func(escape string) string {
-		switch escape {
-		case "\\b":
-			return boundary
-		case "\\B":
-			return "(?!" + boundary + ")"
-		default:
-			return escape
-		}
-	})
-}
+const (
+	mooWord      = "[a-zA-Z0-9]"
+	mooNonWord   = "[^a-zA-Z0-9]"
+	mooWordStart = "(?<!" + mooWord + ")(?=" + mooWord + ")"
+	mooWordEnd   = "(?<=" + mooWord + ")(?!" + mooWord + ")"
+)
 
 // translateMOOPattern returns a pattern for RE2, or for the extended engine
-// when it needs directional assertions or numbered backreferences.
-func translateMOOPattern(pattern string) (string, bool, error) {
-	var result strings.Builder
+// when it needs word assertions or numbered backreferences.
+func translateMOOPattern(pattern string, caseSensitive bool) (string, bool, error) {
+	result := make([]byte, 0, len(pattern))
 	extended := false
 	beginning := true // start of pattern, group, or alternative
 	captures, maxReference := 0, 0
 	i := 0
-	inClass := false // inside [...] — MOO gives '%' no special meaning there
-	classStart := -1 // index of the first member position (after '[' or '[^')
+	atomStart := 0
+	var groupStarts []int
 	for i < len(pattern) {
-		if inClass {
-			c := pattern[i]
-			switch {
-			case c == ']' && i == classStart:
-				// ']' immediately after '[' or '[^' is a literal member.
-				result.WriteString("\\]")
-			case c == ']':
-				inClass = false
-				result.WriteByte(']')
-			case c == '\\':
-				// Literal backslash member; Go would read it as an escape.
-				result.WriteString("\\\\")
-			default:
-				// Everything else — including '%' — is a literal or has
-				// identical class semantics ('^' '-') in MOO and Go.
-				result.WriteByte(c)
+		if strings.ContainsRune("*+?", rune(pattern[i])) {
+			if beginning {
+				return "", false, errors.New("quantifier without an atom in MOO pattern")
 			}
-			i++
+			end := i + 1
+			for end < len(pattern) && strings.ContainsRune("*+?", rune(pattern[end])) {
+				end++
+			}
+			// Each additional quantifier applies greedily to the preceding
+			// expression, including its quantifier.
+			if end-i > 1 {
+				groups := strings.Repeat("(?:", end-i-1)
+				result = slices.Insert(result, atomStart, []byte(groups)...)
+			}
+			result = append(result, pattern[i])
+			for i++; i < end; i++ {
+				result = append(result, ')', pattern[i])
+			}
+			continue
+		}
+		atomStart = len(result)
+		if pattern[i] == '[' {
+			var err error
+			result, i, err = appendMOORegexpClass(result, pattern, i, caseSensitive)
+			if err != nil {
+				return "", false, err
+			}
+			beginning = false
 			continue
 		}
 		if pattern[i] == '%' && i+1 == len(pattern) {
@@ -1219,53 +1285,50 @@ func translateMOOPattern(pattern string) (string, bool, error) {
 			c := pattern[i+1]
 			switch c {
 			case 'w': // word constituent
-				result.WriteString("[a-zA-Z0-9_]")
+				result = append(result, "(?-i:"+mooWord+")"...)
 			case 'W': // non-word constituent
-				result.WriteString("[^a-zA-Z0-9_]")
-			case 'b': // word boundary
-				result.WriteString("\\b")
-			case 'B': // not a word boundary
-				result.WriteString("\\B")
+				result = append(result, "(?-i:"+mooNonWord+")"...)
+			case 'b': // buffer edge or word transition
+				extended = true
+				result = append(result, "(?-i:\\A|\\z|"+mooWordStart+"|"+mooWordEnd+")"...)
+			case 'B': // interior word transition
+				extended = true
+				result = append(result, "(?-i:(?<="+mooNonWord+")(?="+mooWord+")|(?<="+mooWord+")(?="+mooNonWord+"))"...)
 			case '<': // beginning of a word
 				extended = true
-				result.WriteString("(?-i:(?<![a-zA-Z0-9])(?=[a-zA-Z0-9]))")
+				result = append(result, "(?-i:"+mooWordStart+")"...)
 			case '>': // end of a word
 				extended = true
-				result.WriteString("(?-i:(?<=[a-zA-Z0-9])(?![a-zA-Z0-9]))")
+				result = append(result, "(?-i:"+mooWordEnd+")"...)
 			case '(': // start capture group
 				captures++
-				result.WriteByte('(')
+				groupStarts = append(groupStarts, atomStart)
+				result = append(result, '(')
 			case ')': // end capture group
-				result.WriteByte(')')
+				if len(groupStarts) == 0 {
+					return "", false, errors.New("unmatched close parenthesis in MOO pattern")
+				}
+				atomStart = groupStarts[len(groupStarts)-1]
+				groupStarts = groupStarts[:len(groupStarts)-1]
+				result = append(result, ')')
 			case '|': // alternation
-				result.WriteByte('|')
+				result = append(result, '|')
 			case '1', '2', '3', '4', '5', '6', '7', '8', '9':
 				extended = true
 				maxReference = max(maxReference, int(c-'0'))
-				result.WriteString("\\k<")
-				result.WriteByte(c)
-				result.WriteByte('>')
+				result = append(result, '\\', 'k', '<', c, '>')
 			default:
 				// Any other escaped char is that literal character.
-				result.WriteString(regexp.QuoteMeta(string(c)))
+				_, size := utf8.DecodeRuneInString(pattern[i+1:])
+				result = append(result, regexp.QuoteMeta(pattern[i+1:i+1+size])...)
+				i += size - 1
 			}
 			beginning = c == '(' || c == '|'
 			i += 2
 		} else {
-			// Regular character - escape if special in Go regex
-			// EXCEPT chars that have the same meaning in MOO and Go regex:
-			// ^ $ [ ] are passed through (anchors and character classes)
-			// . + * ? also pass through (they work the same in MOO and Go)
 			c := pattern[i]
 			if c == '^' && !beginning {
 				return "", false, errors.New("misplaced ^ in MOO pattern")
-			}
-			if c == '[' {
-				inClass = true
-				classStart = i + 1
-				if i+1 < len(pattern) && pattern[i+1] == '^' {
-					classStart = i + 2
-				}
 			}
 			if c == '$' {
 				// Toast's regexpr.c (Reol, under RE_CONTEXT_INDEP_OPS) accepts
@@ -1277,17 +1340,15 @@ func translateMOOPattern(pattern string) (string, bool, error) {
 				}
 			}
 			if strings.ContainsRune("{}()|\\", rune(c)) {
-				result.WriteByte('\\')
+				result = append(result, '\\')
 			}
-			result.WriteByte(c)
+			_, size := utf8.DecodeRuneInString(pattern[i:])
+			result = append(result, pattern[i:i+size]...)
 			beginning = false
-			i++
+			i += size
 		}
 	}
-	translated := result.String()
-	if extended {
-		translated = extendMOORegexpBoundaries(translated)
-	}
+	translated := string(result)
 	if maxReference > captures {
 		// Toast compiles references to undefined registers successfully.
 		// Define them in an unreachable branch so the engine does likewise
@@ -1297,24 +1358,72 @@ func translateMOOPattern(pattern string) (string, bool, error) {
 	return translated, extended, nil
 }
 
+func appendMOORegexpClass(result []byte, pattern string, start int, caseSensitive bool) ([]byte, int, error) {
+	result = append(result, '[')
+	i := start + 1
+	if i < len(pattern) && pattern[i] == '^' {
+		result = append(result, '^')
+		i++
+	}
+	first := i
+	var previous rune = -1
+	inRange := false
+	for i < len(pattern) && (pattern[i] != ']' || i == first) {
+		member, size := utf8.DecodeRuneInString(pattern[i:])
+		i += size
+		if !caseSensitive && 'A' <= member && member <= 'Z' {
+			member += 'a' - 'A'
+		}
+		switch {
+		case inRange:
+			// The first endpoint was already included as a member.
+			if previous < member {
+				result = append(result, '-')
+				result = appendMOORegexpClassMember(result, member)
+			}
+			previous = -1
+			inRange = false
+		case member == '-' && previous >= 0:
+			inRange = true
+		default:
+			result = appendMOORegexpClassMember(result, member)
+			previous = member
+		}
+	}
+	if i == len(pattern) {
+		return nil, 0, errors.New("unclosed character class in MOO pattern")
+	}
+	if inRange {
+		result = appendMOORegexpClassMember(result, '-')
+	}
+	return append(result, ']'), i + 1, nil
+}
+
+func appendMOORegexpClassMember(result []byte, member rune) []byte {
+	if strings.ContainsRune("[]^-\\", member) {
+		result = append(result, '\\')
+	}
+	return utf8.AppendRune(result, member)
+}
+
 func stringsDescriptors() []Descriptor {
 	return []Descriptor{
-		function("length", builtinLength, 1, 1, -1),
-		function("strsub", builtinStrsub, 3, 4, 2, 2, 2, -1),
-		function("strtr", builtinStrtr, 3, 4, 2, 2, 2, -1),
-		function("index", builtinIndex, 2, 4, 2, 2, -1, 0),
-		function("rindex", builtinRindex, 2, 4, 2, 2, -1, 0),
-		function("strcmp", builtinStrcmp, 2, 2, 2, 2),
-		function("upcase", builtinUpcase, 1, 1, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
-		function("downcase", builtinDowncase, 1, 1, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
-		function("capitalize", builtinCapitalize, 1, 1, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
-		function("explode", builtinExplode, 1, 3, 2, 2, argFlag),
-		function("implode", builtinImplode, 1, 2, 4, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
-		function("trim", builtinTrim, 1, 2, 2, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
-		function("ltrim", builtinLtrim, 1, 2, 2, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
-		function("rtrim", builtinRtrim, 1, 2, 2, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
-		function("match", builtinMatch, 2, 3, 2, 2, -1),
-		function("rmatch", builtinRmatch, 2, 3, 2, 2, -1),
-		function("substitute", builtinSubstitute, 2, 2, 2, 4),
+		function("length", Pure, builtinLength, 1, 1, -1),
+		function("strsub", Ambient, builtinStrsub, 3, 4, 2, 2, 2, -1),
+		function("strtr", Ambient, builtinStrtr, 3, 4, 2, 2, 2, -1),
+		function("index", Pure, builtinIndex, 2, 4, 2, 2, -1, 0),
+		function("rindex", Pure, builtinRindex, 2, 4, 2, 2, -1, 0),
+		function("strcmp", Pure, builtinStrcmp, 2, 2, 2, 2),
+		function("upcase", Pure, builtinUpcase, 1, 1, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
+		function("downcase", Pure, builtinDowncase, 1, 1, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
+		function("capitalize", Pure, builtinCapitalize, 1, 1, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
+		function("explode", Ambient, builtinExplode, 1, 3, 2, 2, argFlag),
+		function("implode", Ambient, builtinImplode, 1, 2, 4, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
+		function("trim", Pure, builtinTrim, 1, 2, 2, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
+		function("ltrim", Pure, builtinLtrim, 1, 2, 2, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
+		function("rtrim", Pure, builtinRtrim, 1, 2, 2, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
+		function("match", Pure, builtinMatch, 2, 3, 2, 2, -1),
+		function("rmatch", Pure, builtinRmatch, 2, 3, 2, 2, -1),
+		function("substitute", Ambient, builtinSubstitute, 2, 2, 2, 4),
 	}
 }

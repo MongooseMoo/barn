@@ -27,11 +27,17 @@ func TestConnectionCountMatchesLivePlayerList(t *testing.T) {
 		}
 	}
 	checkCount(2)
+	if open, players := manager.connectionCounts(); open != 2 || players != 1 {
+		t.Fatalf("operator connections = %d, players = %d; want 2 and 1", open, players)
+	}
 	// The disconnect event has not removed this map entry yet.
 	if err := second.Close(); err != nil {
 		t.Fatal(err)
 	}
 	checkCount(1)
+	if open, players := manager.connectionCounts(); open != 1 || players != 1 {
+		t.Fatalf("closed pre-login connection: open = %d, players = %d; want 1 and 1", open, players)
+	}
 }
 
 func BenchmarkConnectionContention(b *testing.B) {

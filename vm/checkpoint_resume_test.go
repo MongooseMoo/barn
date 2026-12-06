@@ -22,6 +22,7 @@ import (
 // same way whether or not each of its suspended tasks is written to a
 // checkpoint, reloaded and restored before it resumes.
 func FuzzCheckpointResumeEquivalence(f *testing.F) {
+	observeCheckpointWorkerHeap(f.Context())
 	fuzzseed.AddChoices(f)
 	for _, seed := range checkpointResumeSeeds {
 		f.Add(decodeChoices(f, seed))
@@ -613,6 +614,19 @@ func TestCheckpointReloadsSuspendInFirstArgumentBeforeSplice(t *testing.T) {
 		if skip != "" || difference != "" {
 			t.Errorf("%s: difference %q, skip %q; want neither", source, difference, skip)
 		}
+	}
+}
+
+func TestCheckpointReloadsSuspendInListSelfAppend(t *testing.T) {
+	source := `v = {1}; v = {@v, suspend(0), @{2, 3}}; return v;`
+	registry := newCheckpointResumeRegistry(t)
+	program, diagnostics := registry.Compiler().CompileMOO([]string{source})
+	if len(diagnostics) != 0 {
+		t.Fatal(diagnostics)
+	}
+	results, _, checkpoints := runCheckpointResumeCase(t, registry, program, checkpointSuspendedVM, sourceFuzzTicks, true)
+	if checkpoints != 1 || len(results) != 1 || results[0].Flow != types.FlowReturn || results[0].Val.String() != "{1, 0, 2, 3}" {
+		t.Fatalf("%d checkpoints, results %v; want one checkpoint and {1, 0, 2, 3}", checkpoints, results)
 	}
 }
 

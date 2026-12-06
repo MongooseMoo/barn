@@ -1,9 +1,12 @@
 package engine
 
 import (
+	"slices"
 	"testing"
 
+	"github.com/MongooseMoo/barn/command"
 	dbstore "github.com/MongooseMoo/barn/db/store"
+	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -42,6 +45,94 @@ func TestRunServerVerbTaskRunsBeforeReturning(t *testing.T) {
 	}
 	if value.Type() != types.TYPE_INT || value.Int() != 1 {
 		t.Fatalf("started = %v, want 1 before RunServerVerbTask returns", value)
+	}
+}
+
+func TestEmptyVerbsCompleteAsTasks(t *testing.T) {
+	store := dbstore.NewStore()
+	addServerVerbTestObject(t, store, 0, dbstore.FlagWizard)
+	const player types.ObjID = 2
+	addServerVerbTestObject(t, store, player, dbstore.FlagUser|dbstore.FlagWizard)
+	for _, name := range []string{"do_command", "quiet"} {
+		_, errCode := store.AddVerb(0, dbstore.NewVerb([]string{name}, player,
+			dbstore.VerbRead|dbstore.VerbExecute,
+			dbstore.VerbArgs{This: "none", Prep: "none", That: "none"}, nil))
+		if errCode != types.E_NONE {
+			t.Fatalf("add %s: %v", name, errCode)
+		}
+	}
+
+	rt := NewRuntime(store)
+	t.Cleanup(rt.Stop)
+	t.Run("server hook", func(t *testing.T) {
+		var started *Task
+		result, err := rt.RunServerVerbTaskWithArgstr(0, "do_command", nil, player, "quiet", func(id int64) {
+			started = rt.taskManager.GetTask(id)
+		})
+		if err != nil {
+			t.Fatalf("run empty server hook: %v", err)
+		}
+		if result.Val.Type() != types.TYPE_INT || result.Val.Int() != 0 {
+			t.Fatalf("empty server hook returned %v, want integer 0", result)
+		}
+		if started == nil || started.GetState() != task.TaskCompleted {
+			t.Fatalf("empty server hook did not start and complete: %v", started)
+		}
+	})
+	t.Run("command verb", func(t *testing.T) {
+		verb, definer, err := store.DirectTxn().FindCallableVerb(0, "quiet")
+		if err != nil {
+			t.Fatalf("find command verb: %v", err)
+		}
+		match := &command.VerbMatch{Verb: verb, This: 0, VerbLoc: definer}
+		var started *Task
+		err = rt.ExecuteVerbTaskSyncWithStart(player, match, command.ParseCommand("quiet"), "", func(id int64) {
+			started = rt.taskManager.GetTask(id)
+		})
+		if err != nil {
+			t.Fatalf("run empty command verb: %v", err)
+		}
+		if started == nil || started.GetState() != task.TaskCompleted {
+			t.Fatalf("empty command verb did not start and complete: %v", started)
+		}
+	})
+}
+
+func TestServerHookKeepsSelectedCodeInstallation(t *testing.T) {
+	store := dbstore.NewStore()
+	addServerVerbTestObject(t, store, 0, dbstore.FlagWizard)
+	args := dbstore.VerbArgs{This: "this", Prep: "none", That: "this"}
+	store.AddVerb(0, dbstore.NewVerb([]string{"hook", "skipped"}, 0, dbstore.VerbRead, args, nil))
+	names := []string{"hook", "selected"}
+	store.AddVerb(0, dbstore.NewVerb(names, 0, dbstore.VerbRead|dbstore.VerbExecute|dbstore.VerbDebug, args, nil))
+	txn := store.DirectTxn()
+	if code := txn.SetVerbCode(0, "selected", []string{"suspend();"}); code != types.E_NONE {
+		t.Fatalf("install original hook: %v", code)
+	}
+	selected, _, err := txn.FindCallableVerb(0, "hook")
+	if err != nil || selected.Install == nil {
+		t.Fatalf("find selected hook installation: %v, %v", selected.Install, err)
+	}
+
+	rt := NewRuntime(store)
+	t.Cleanup(rt.Stop)
+	var started *Task
+	_, err = rt.RunServerVerbTaskWithArgstr(0, "hook", nil, 0, "", func(id int64) {
+		started = rt.taskManager.GetTask(id)
+		if code := txn.SetVerbCode(0, "selected", []string{"return 0;"}); code != types.E_NONE {
+			t.Errorf("replace selected hook before launch: %v", code)
+		}
+	})
+	if err != nil || started == nil {
+		t.Fatalf("launch selected hook: %v", err)
+	}
+	machine := started.VM()
+	if machine == nil || !machine.IsYielded() {
+		t.Fatal("the original hook must suspend")
+	}
+	frame := machine.CurrentFrame()
+	if frame == nil || !frame.VerbDebug || !slices.Equal(frame.StoredVerbNames, names) || frame.CodeInstall != selected.Install || !frame.CodeInstall.Replaced() {
+		t.Fatalf("suspended frame did not preserve the selected hook's metadata: %+v", frame)
 	}
 }
 

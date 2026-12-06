@@ -1,0 +1,57 @@
+name: traceback_receiver
+description: Printed traceback frames annotate the receiver only when it equals the verb location.
+tests:
+  - name: uncaught_traceback_typed_receiver_{kind}
+    table:
+      columns: [kind, call, verb, suffix]
+      rows:
+        - [numbered, 'this.tb_parent:tb_raise()', 'tb_raise', ' (this == %s)']
+        - [inherited, 'this.tb_child:tb_raise()', 'tb_raise', '']
+        - [anonymous, 'create(this.tb_parent, 1):tb_raise()', 'tb_raise', '']
+        - [primitive, '\"hi\":tb_raise()', 'tb_raise', '']
+        - [waif, 'this.tb_parent:tb_waif():tb_raise()', ':tb_raise', '']
+    steps:
+      - run: |
+          add_property(#0, "tb_saved", verb_code(#0, "handle_uncaught_error"), {#0, ""});
+          add_property(#0, "tb_lines", {}, {#0, ""});
+          set_verb_code(#0, "handle_uncaught_error", {"#0.tb_lines = args[5];", "return 1;"});
+          parent = create($waif);
+          add_property(player, "tb_parent", parent, {player, ""});
+          add_property(player, "tb_child", create(parent), {player, ""});
+          add_verb(parent, {player, "xd", "tb_raise"}, {"this", "none", "this"});
+          add_verb(parent, {player, "xd", ":tb_raise"}, {"this", "none", "this"});
+          add_verb(parent, {player, "xd", "tb_waif"}, {"this", "none", "this"});
+          set_verb_code(parent, "tb_raise", {"raise(E_INVARG);"});
+          set_verb_code(parent, ":tb_raise", {"raise(E_INVARG);"});
+          set_verb_code(parent, "tb_waif", {"return new_waif();"});
+          add_property(#0, "str_proto", parent, {#0, ""});
+          add_verb(player, {player, "xd", "tb_driver"}, {"any", "none", "none"});
+          set_verb_code(player, "tb_driver", {"{call};"});
+          return 1;
+        as: wizard
+        expect:
+          value: 1
+      - command: tb_driver
+      - run: |
+          parent = tostr(player.tb_parent);
+          suffix = strsub("{suffix}", "%s", parent);
+          return #0.tb_lines == {
+            parent + ":{verb}" + suffix + ", line 1:  Invalid argument",
+            "... called from " + tostr(player) + ":tb_driver (this == " + tostr(player) + "), line 1",
+            "(End of traceback)"
+          } || #0.tb_lines;
+        as: wizard
+        expect:
+          value: 1
+    cleanup:
+      - run: |
+          set_verb_code(#0, "handle_uncaught_error", #0.tb_saved);
+          delete_property(#0, "tb_saved");
+          delete_property(#0, "tb_lines");
+          delete_property(#0, "str_proto");
+          delete_verb(player, "tb_driver");
+          recycle(player.tb_child);
+          recycle(player.tb_parent);
+          delete_property(player, "tb_child");
+          delete_property(player, "tb_parent");
+        as: wizard

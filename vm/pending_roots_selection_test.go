@@ -56,14 +56,19 @@ func TestPendingFinalizationManyWaifs(t *testing.T) {
 			want := append([]types.Value{types.NewAnon(7)}, distinct...)
 
 			scratchVM := &VM{}
-			refs := make(map[types.ObjID]struct{})
-			var collected []types.Value
-			scratchVM.collectPendingFinalizationRoots(list, refs, &collected)
-			assertValuesEqual(t, "scratch WAIFs", collected, distinct)
-			scratchVM.appendPendingFinalizationRoots(refs, collected)
-			collected = collected[:0]
-			scratchVM.collectPendingFinalizationRoots(list, refs, &collected)
-			assertValuesEqual(t, "scratch already-recorded WAIFs", collected, nil)
+			var scratch *pendingFinalizationScratch
+			scratchVM.collectPendingFinalizationRoots(list, &scratch)
+			if scratch == nil {
+				t.Fatal("new roots must open scratch collection")
+			}
+			assertValuesEqual(t, "scratch WAIFs", scratch.waifs, distinct)
+			scratchVM.appendPendingFinalizationRoots(scratch.refs, scratch.waifs)
+			releasePendingFinalizationScratch(scratch)
+			scratch = nil
+			scratchVM.collectPendingFinalizationRoots(list, &scratch)
+			if scratch != nil {
+				t.Fatal("already-recorded roots should skip scratch allocation")
+			}
 
 			byValue := &VM{}
 			byValue.collectPendingFinalizationsFromValue(list)
@@ -74,6 +79,10 @@ func TestPendingFinalizationManyWaifs(t *testing.T) {
 			byValue.collectPendingFinalizationsFromValue(list)
 			assertValuesEqual(t, "restored PendingWaifs", byValue.PendingWaifs, distinct)
 			assertValuesEqual(t, "retained PendingFinalizations", byValue.PendingFinalizations, want)
+			byValue.TakePendingFinalizationValues()
+			byValue.collectPendingFinalizationsFromValue(list)
+			assertValuesEqual(t, "retained PendingWaifs", byValue.PendingWaifs, distinct)
+			assertValuesEqual(t, "restored PendingFinalizations", byValue.PendingFinalizations, want)
 
 			byFrame := &VM{}
 			byFrame.collectPendingFinalizationsFromFrame(&StackFrame{Locals: []types.Value{list, distinct[0]}})
@@ -99,4 +108,25 @@ func assertValuesEqual(t *testing.T, label string, got, want []types.Value) {
 			t.Fatalf("%s[%d]=%v want %v", label, i, got[i], want[i])
 		}
 	}
+}
+
+func TestRecentFinalizationCandidatesResetAcrossIndependentDrains(t *testing.T) {
+	first := types.NewWaif(1, 1)
+	second := types.NewWaif(1, 1)
+	list := types.NewSingletonList(first)
+	mapping := types.NewMap([][2]types.Value{{types.NewInt(1), second}})
+	machine := &VM{}
+	frame := &StackFrame{Locals: []types.Value{list, mapping, list}}
+	machine.collectPendingFinalizationsFromFrame(frame)
+	assertValuesEqual(t, "initial WAIFs", machine.TakePendingWaifs(), []types.Value{first, second})
+
+	machine.releaseLocal(mapping)
+	machine.collectPendingFinalizationsFromFrame(frame)
+	assertValuesEqual(t, "refilled WAIFs", machine.PendingWaifs, []types.Value{second, first})
+	assertValuesEqual(t, "retained finalizations", machine.PendingFinalizations, []types.Value{first, second})
+
+	machine.TakePendingFinalizationValues()
+	machine.collectPendingFinalizationsFromFrame(frame)
+	assertValuesEqual(t, "retained WAIFs", machine.PendingWaifs, []types.Value{second, first})
+	assertValuesEqual(t, "refilled finalizations", machine.PendingFinalizations, []types.Value{first, second})
 }

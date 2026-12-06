@@ -281,10 +281,13 @@ func builtinFloatstr(ctx *Execution, args []types.Value) types.Result {
 	if args[1].Type() != types.TYPE_INT {
 		return types.Err(types.E_TYPE)
 	}
-	precision := int(args[1].Int())
-	if precision < 0 || precision > 20 {
+	// ToastStunt converts the MOO integer to a signed 32-bit int before clamping.
+	const maxPrecision = 21
+	precision := int(int32(args[1].Int()))
+	if precision < 0 {
 		return types.Err(types.E_INVARG)
 	}
+	precision = min(precision, maxPrecision)
 
 	scientific := false
 	if len(args) == 3 {
@@ -382,6 +385,10 @@ func builtinChr(ctx *Execution, args []types.Value) types.Result {
 	// Toast registers chr() with an arity of 0..N. Keep the empty call and
 	// variadic forms valid; appendValue also deliberately handles nested lists.
 	var out strings.Builder
+	limit := ctx.Session.maxStringConcatFor(ctx.Context)
+	fits := func(size int) bool {
+		return limit <= 0 || size <= limit-out.Len()
+	}
 
 	var appendValue func(v types.Value) types.ErrorCode
 	appendValue = func(v types.Value) types.ErrorCode {
@@ -394,16 +401,16 @@ func builtinChr(ctx *Execution, args []types.Value) types.Result {
 			if !ctx.IsWizard && (n < 32 || n > 254) {
 				return types.E_INVARG
 			}
-			// chr() yields the RAW byte for the code point. The ~XX binary
-			// notation is the job of encode_binary(), not chr(). A NUL cannot
-			// live inside a MOO string, so chr(0) contributes nothing.
-			if n != 0 {
-				out.WriteByte(byte(n))
+			if !fits(1) {
+				return types.E_QUOTA
 			}
+			out.WriteByte(byte(n))
 		case types.TYPE_STR:
-			for _, b := range []byte(v.Str()) {
-				out.WriteByte(b)
+			s := v.Str()
+			if !fits(len(s)) {
+				return types.E_QUOTA
 			}
+			out.WriteString(s)
 		case types.TYPE_LIST:
 			for i := 1; i <= v.Len(); i++ {
 				if err := appendValue(v.Get(i)); err != types.E_NONE {
@@ -417,17 +424,20 @@ func builtinChr(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	for _, arg := range args {
-		if err := appendValue(arg); err != types.E_NONE {
+		err := appendValue(arg)
+		if err == types.E_QUOTA {
+			return ctx.spaceResult()
+		}
+		if err != types.E_NONE {
 			return types.Err(err)
 		}
 	}
-	// Toast list.cc bf_chr builds into a stream; past max_string_concat that is
-	// make_space_pack().
-	if ctx.Session.CheckStringLengthForTask(ctx.Context, out.Len()) != types.E_NONE {
-		return ctx.spaceResult()
+	// Toast validates the whole input before copying the stream as a C string.
+	s := out.String()
+	if nul := strings.IndexByte(s, 0); nul >= 0 {
+		s = strings.Clone(s[:nul])
 	}
-
-	return types.Ok(types.NewStr(out.String()))
+	return types.Ok(types.NewStr(s))
 }
 
 func builtinAllMembers(ctx *Execution, args []types.Value) types.Result {
@@ -469,7 +479,12 @@ func builtinDistance(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 	b := args[1]
-	dimensions := min(a.Len(), b.Len())
+	// The first endpoint determines the dimensions; extra coordinates in
+	// the second are ignored, but every required coordinate must be present.
+	dimensions := a.Len()
+	if b.Len() < dimensions {
+		return types.Err(types.E_TYPE)
+	}
 	var scale, sumSquares float64
 	for i := 1; i <= dimensions; i++ {
 		var av float64
@@ -579,65 +594,62 @@ func builtinRelativeHeading(ctx *Execution, args []types.Value) types.Result {
 
 func builtinSimplexNoise(ctx *Execution, args []types.Value) types.Result {
 	coords := args[0].Elements()
-	if len(coords) == 0 || len(coords) > 4 {
-		return types.Ok(types.NewErr(types.E_TYPE))
-	}
-	values := make([]float64, len(coords))
-	for i, coord := range coords {
+	for _, coord := range coords {
 		if coord.Type() != types.TYPE_FLOAT {
 			return types.Err(types.E_TYPE)
 		}
-		values[i] = coord.Float()
 	}
 	var noise float64
-	switch len(values) {
+	switch len(coords) {
 	case 1:
-		noise = simplex1(values[0])
+		noise = simplex1(coords[0].Float())
 	case 2:
-		noise = simplex2(values[0], values[1])
+		noise = simplex2(coords[0].Float(), coords[1].Float())
 	case 3:
-		noise = simplex3(values[0], values[1], values[2])
+		noise = simplex3(coords[0].Float(), coords[1].Float(), coords[2].Float())
 	case 4:
-		noise = simplex4(values[0], values[1], values[2], values[3])
+		noise = simplex4(coords[0].Float(), coords[1].Float(), coords[2].Float(), coords[3].Float())
+	default:
+		return types.Ok(types.NewErr(types.E_TYPE))
 	}
 	return types.Ok(types.NewFloat(noise))
 }
 
 func mathDescriptors() []Descriptor {
 	return []Descriptor{
-		function("all_members", builtinAllMembers, 2, 2, -1, 4),
-		function("chr", builtinChr, 0, -1),
-		function("abs", builtinAbs, 1, 1, -2),
-		function("min", builtinMin, 1, -1, -2),
-		function("max", builtinMax, 1, -1, -2),
-		function("random", builtinRandom, 0, 2, 0, 0),
-		function("frandom", builtinFrandom, 1, 2, 9, 9),
-		function("reseed_random", builtinReseedRandom, 0, 0).withEffect(Irreversible),
-		function("sqrt", builtinSqrt, 1, 1, 9).promotedFloat(),
-		function("sin", builtinSin, 1, 1, 9).promotedFloat(),
-		function("cos", builtinCos, 1, 1, 9).promotedFloat(),
-		function("tan", builtinTan, 1, 1, 9).promotedFloat(),
-		function("asin", builtinAsin, 1, 1, 9).promotedFloat(),
-		function("acos", builtinAcos, 1, 1, 9).promotedFloat(),
-		function("acosh", builtinAcosh, 1, 1, 9).promotedFloat(),
-		function("atan", builtinAtan, 1, 2, 9, 9).promotedFloat(),
-		function("atan2", builtinAtan2, 2, 2, 9, 9).promotedFloat(),
-		function("asinh", builtinAsinh, 1, 1, 9).promotedFloat(),
-		function("atanh", builtinAtanh, 1, 1, 9).promotedFloat(),
-		function("sinh", builtinSinh, 1, 1, 9).promotedFloat(),
-		function("cosh", builtinCosh, 1, 1, 9).promotedFloat(),
-		function("tanh", builtinTanh, 1, 1, 9).promotedFloat(),
-		function("exp", builtinExp, 1, 1, 9).promotedFloat(),
-		function("log", builtinLog, 1, 1, 9).promotedFloat(),
-		function("log10", builtinLog10, 1, 1, 9).promotedFloat(),
-		function("cbrt", builtinCbrt, 1, 1, 9).promotedFloat(),
-		function("round", builtinRound, 1, 1, 9).promotedFloat(),
-		function("ceil", builtinCeil, 1, 1, 9).promotedFloat(),
-		function("floor", builtinFloor, 1, 1, 9).promotedFloat(),
-		function("trunc", builtinTrunc, 1, 1, 9).promotedFloat(),
-		function("floatstr", builtinFloatstr, 2, 3, 9, 0, -1),
-		function("distance", builtinDistance, 2, 2, 4, 4),
-		function("relative_heading", builtinRelativeHeading, 2, 2, 4, 4),
-		function("simplex_noise", builtinSimplexNoise, 1, 1, 4),
+		function("all_members", Ambient, builtinAllMembers, 2, 2, -1, 4),
+		function("chr", Ambient, builtinChr, 0, -1),
+		function("abs", Pure, builtinAbs, 1, 1, -2),
+		function("min", Pure, builtinMin, 1, -1, -2),
+		function("max", Pure, builtinMax, 1, -1, -2),
+		function("random", Ambient, builtinRandom, 0, 2, 0, 0),
+		function("frandom", Ambient, builtinFrandom, 1, 2, 9, 9),
+		function("reseed_random", Ambient, builtinReseedRandom, 0, 0).withEffect(Irreversible),
+		function("sqrt", Ambient, builtinSqrt, 1, 1, 9).promotedFloat(),
+		function("sin", Ambient, builtinSin, 1, 1, 9).promotedFloat(),
+		function("cos", Ambient, builtinCos, 1, 1, 9).promotedFloat(),
+		function("tan", Ambient, builtinTan, 1, 1, 9).promotedFloat(),
+		function("asin", Ambient, builtinAsin, 1, 1, 9).promotedFloat(),
+		function("acos", Ambient, builtinAcos, 1, 1, 9).promotedFloat(),
+		function("acosh", Ambient, builtinAcosh, 1, 1, 9).promotedFloat(),
+		function("atan", Ambient, builtinAtan, 1, 2, 9, 9).promotedFloat(),
+		function("atan2", Ambient, builtinAtan2, 2, 2, 9, 9).promotedFloat(),
+		function("asinh", Ambient, builtinAsinh, 1, 1, 9).promotedFloat(),
+		function("atanh", Ambient, builtinAtanh, 1, 1, 9).promotedFloat(),
+		function("sinh", Ambient, builtinSinh, 1, 1, 9).promotedFloat(),
+		function("cosh", Ambient, builtinCosh, 1, 1, 9).promotedFloat(),
+		function("tanh", Ambient, builtinTanh, 1, 1, 9).promotedFloat(),
+		function("exp", Ambient, builtinExp, 1, 1, 9).promotedFloat(),
+		function("log", Ambient, builtinLog, 1, 1, 9).promotedFloat(),
+		function("log10", Ambient, builtinLog10, 1, 1, 9).promotedFloat(),
+		function("cbrt", Ambient, builtinCbrt, 1, 1, 9).promotedFloat(),
+		function("round", Ambient, builtinRound, 1, 1, 9).promotedFloat(),
+		function("ceil", Ambient, builtinCeil, 1, 1, 9).promotedFloat(),
+		function("floor", Ambient, builtinFloor, 1, 1, 9).promotedFloat(),
+		function("trunc", Ambient, builtinTrunc, 1, 1, 9).promotedFloat(),
+		function("floatstr", Pure, builtinFloatstr, 2, 3, 9, 0, -1),
+		function("distance", Pure, builtinDistance, 2, 2, 4, 4),
+		function("relative_heading", Pure, builtinRelativeHeading, 2, 2, 4, 4),
+		function("simplex_noise", Pure, builtinSimplexNoise, 1, 1, 4),
 	}
 }

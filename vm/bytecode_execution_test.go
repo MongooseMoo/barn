@@ -790,6 +790,42 @@ func TestBytecodeScatterBindsEveryTargetBeforeDefaults(t *testing.T) {
 	}
 }
 
+func TestBytecodeScatterAt255Targets(t *testing.T) {
+	const targetCount = 255
+	targets := make([]string, targetCount)
+	values := make([]string, targetCount+1)
+	for i := range targets {
+		targets[i] = "a" + strconv.Itoa(i+1)
+	}
+	for i := range values {
+		values[i] = strconv.Itoa(i + 1)
+	}
+	withoutRest := "{" + strings.Join(targets, ",") + "}"
+	targets[targetCount-1] = "@tail"
+	withRest := "{" + strings.Join(targets, ",") + "}"
+
+	// Stock Toast accepts excess input without a rest target at exactly 255
+	// targets. Its one-byte absent-rest operand wraps to zero, bypassing the
+	// excess-argument check, while the binding loop still starts at position one.
+	cases := []struct {
+		name, lhs, last, want string
+		rhsLength             int
+	}{
+		{"no_rest_exact", withoutRest, "a255", "{1, 254, 255}", targetCount},
+		{"no_rest_excess", withoutRest, "a255", "{1, 254, 255}", targetCount + 1},
+		{"rest_exact", withRest, "tail", "{1, 254, {255}}", targetCount},
+		{"rest_excess", withRest, "tail", "{1, 254, {255, 256}}", targetCount + 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			source := tc.lhs + " = {" + strings.Join(values[:tc.rhsLength], ",") + "}; return {a1, a254, " + tc.last + "};"
+			if got := runBytecodeProgram(t, source, nil, nil); got.Flow != types.FlowReturn || got.Val.String() != tc.want {
+				t.Errorf("flow %v value %v, want return value %s", got.Flow, got.Val, tc.want)
+			}
+		})
+	}
+}
+
 func newBytecodeVerbStore() *dbstore.Store {
 	store := dbstore.NewStore()
 	rootBuilder := dbstore.NewObjectBuilder(0)

@@ -18,7 +18,12 @@ type WaifImage struct {
 
 func (i *WaifImage) Timestamp() uint64                  { return i.timestamp }
 func (i *WaifImage) Property(name string) (Value, bool) { v, ok := i.properties[name]; return v, ok }
-func (i *WaifImage) Properties() map[string]Value       { return maps.Clone(i.properties) }
+func (i *WaifImage) Properties() map[string]Value {
+	if i.properties == nil {
+		return make(map[string]Value)
+	}
+	return maps.Clone(i.properties)
+}
 func (i *WaifImage) VisitValues(visit func(Value)) {
 	for _, value := range i.properties {
 		visit(value)
@@ -29,12 +34,27 @@ func (i *WaifImage) VisitValues(visit func(Value)) {
 // Detached constructor state predates every publication on that clock.
 func (v Value) WaifImageAt(domain *WaifDomain, timestamp uint64) (*WaifImage, bool) {
 	w := v.waifRep()
+	w.mu.RLock()
+	if w.domain != nil {
+		image, ok := w.imageAtLocked(domain, timestamp)
+		w.mu.RUnlock()
+		return image, ok
+	}
+	w.mu.RUnlock()
+
+	// Another reader may attach the WAIF before we acquire the write lock.
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.domain == nil {
 		w.domain = domain
 		w.images = []*WaifImage{{properties: maps.Clone(w.properties)}}
-	} else if w.domain != domain {
+	}
+	return w.imageAtLocked(domain, timestamp)
+}
+
+// imageAtLocked requires the caller to hold the payload's read or write lock.
+func (w *waifRep) imageAtLocked(domain *WaifDomain, timestamp uint64) (*WaifImage, bool) {
+	if w.domain != domain {
 		return nil, false
 	}
 	for n := len(w.images) - 1; n >= 0; n-- {
@@ -139,5 +159,5 @@ func (w WeakWaif) Value() (Value, bool) {
 	if p == nil {
 		return Value{}, false
 	}
-	return Value{tag: TYPE_WAIF, ref: unsafe.Pointer(p)}, true
+	return Value{tag: int32(TYPE_WAIF), ref: unsafe.Pointer(p), finalization: valueContainsFinalizers}, true
 }

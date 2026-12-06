@@ -72,7 +72,7 @@ func TestTracebackRuntimeVariablesFollowServerOption(t *testing.T) {
 			Program: &bytecode.Program{VarNames: []string{"local", "unbound"}},
 			Locals:  []types.Value{types.NewInt(42)},
 		})
-		traceback := machine.buildTraceback(false)
+		traceback := machine.buildTraceback(1)
 		frame := traceback.Get(1)
 		wantLength := 6
 		if enabled {

@@ -21,9 +21,11 @@ import (
 	"github.com/MongooseMoo/barn/config"
 	"github.com/MongooseMoo/barn/db/format"
 	dbstore "github.com/MongooseMoo/barn/db/store"
+	"github.com/MongooseMoo/barn/internal/buildinfo"
 	"github.com/MongooseMoo/barn/internal/dbtool"
 	"github.com/MongooseMoo/barn/internal/listener"
 	"github.com/MongooseMoo/barn/logging"
+	"github.com/MongooseMoo/barn/metrics"
 	"github.com/MongooseMoo/barn/profile"
 	"github.com/MongooseMoo/barn/server"
 	"github.com/MongooseMoo/barn/trace"
@@ -383,6 +385,9 @@ func Run(ctx context.Context, cfg Config, out, errOut io.Writer) error {
 		state.Failed()
 		return fmt.Errorf("create server: %w", err)
 	}
+	build := buildinfo.Current()
+	operatorMetrics := metrics.NewOperator(build.String, build.Revision, srv.TaskCounts, srv.ConnectionCounts)
+	srv.SetMetrics(operatorMetrics)
 	srv.SetLogReopener(cfg.ReopenLog)
 	// Managed clients use a TCP connection as their startup signal. Publish
 	// complete profile evidence before reserving a connectable game socket.
@@ -423,7 +428,7 @@ func Run(ctx context.Context, cfg Config, out, errOut io.Writer) error {
 		}
 	}
 	if cfg.OperatorAddr != "off" && cfg.OperatorAddr != "" {
-		operatorSrv, err := startHTTPEndpoint("operator", cfg.OperatorAddr, operatorMux(state))
+		operatorSrv, err := startHTTPEndpoint("operator", cfg.OperatorAddr, operatorMux(state, operatorMetrics.Handler()))
 		if err != nil {
 			slog.Warn("operator endpoint unavailable", slog.Any("err", err))
 		} else {

@@ -84,6 +84,10 @@ func (s *Runtime) CallVerbInContext(objID types.ObjID, verbName string, args []t
 
 	savedThisObj := parentCtx.ThisObj
 	savedThisValue := parentCtx.ThisValue
+	callerValue := types.NewObj(caller)
+	if !savedThisValue.IsNone() {
+		callerValue = savedThisValue
+	}
 	savedVerb := parentCtx.Verb
 	savedProgrammer := parentCtx.Programmer
 	savedIsWizard := parentCtx.IsWizard
@@ -124,15 +128,16 @@ func (s *Runtime) CallVerbInContext(objID types.ObjID, verbName string, args []t
 
 	if parentTask != nil {
 		parentTask.PushFrame(types.ActivationFrame{
-			This:       objID,
-			ThisValue:  frameThisValue,
-			Player:     player,
-			Programmer: verb.Owner,
-			Caller:     caller,
-			Verb:       verbName,
-			VerbLoc:    defObjID,
-			Args:       args,
-			LineNumber: 1,
+			This:            objID,
+			ThisValue:       frameThisValue,
+			Player:          player,
+			Programmer:      verb.Owner,
+			Caller:          caller,
+			Verb:            verbName,
+			StoredVerbNames: verb.Names,
+			VerbLoc:         defObjID,
+			Args:            args,
+			LineNumber:      1,
 		})
 	}
 
@@ -167,6 +172,11 @@ func (s *Runtime) CallVerbInContext(objID types.ObjID, verbName string, args []t
 	configureVMStackLimit(bcVM, s.session)
 
 	frame := bcVM.PrepareVerbFrame(prog, objID, player, caller, verbName, defObjID, args)
+	frame.ThisValue = frameThisValue
+	if !savedThisValue.IsNone() {
+		// This VM has no caller frame below the callback activation.
+		frame.CallerValue = &callerValue
+	}
 	frame.IsVerbCall = true
 	frame.VerbDebug = verb.Perms.Has(dbstore.VerbDebug)
 	frame.StoredVerbNames = verb.Names
@@ -179,7 +189,7 @@ func (s *Runtime) CallVerbInContext(objID types.ObjID, verbName string, args []t
 	frame.SavedThreadMode = savedThreadMode
 	vm.SetLocalByName(frame, prog, "this", thisVal)
 	vm.SetLocalByName(frame, prog, "player", types.NewObj(player))
-	vm.SetLocalByName(frame, prog, "caller", types.NewObj(caller))
+	vm.SetLocalByName(frame, prog, "caller", callerValue)
 	vm.SetLocalByName(frame, prog, "verb", types.NewStr(verbName))
 	vm.SetLocalByName(frame, prog, "args", types.NewList(args))
 	vm.SetLocalByName(frame, prog, "argstr", types.NewStr(""))
@@ -254,10 +264,11 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 	var ownRow dbstore.TaskRow
 	var hasOwnRow bool
 	var sweepTask *Task
+	var t *Task
 	// Recover from panics in compile/execute to avoid crashing the server
 	defer func() {
 		if r := recover(); r != nil {
-			metrics.PanicsRecovered.Add(1)
+			s.noteRecoveredPanic()
 			slog.Error("panic in verb call",
 				slog.Int64("this", int64(objID)),
 				slog.String("verb", verbName),
@@ -265,8 +276,13 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 				slog.String("panic", fmt.Sprint(r)),
 				slog.String("go_stack", string(debug.Stack())))
 			result = types.Err(types.E_NONE)
+			if t != nil && ownedCtx != nil {
+				s.discardCreatedForks(t)
+				builtins.DiscardPendingEffects(s.session.NewExecution(ownedCtx, &t.State))
+			}
 			if sweepTask != nil && sweepTask.GetState() != task.TaskCompleted {
 				sweepTask.Result = result
+				sweepTask.setMetricOutcome(metrics.TaskPanic)
 				sweepTask.SetState(task.TaskKilled)
 			}
 		}
@@ -298,7 +314,7 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 	// publish ownership at the earliest safe entry. Anonymous/waif arguments are
 	// roots even during trace, lookup, and compile, before a VM frame exists to be
 	// scanned by GC.
-	t := &Task{State: task.State{
+	t = &Task{State: task.State{
 		Owner:       player,
 		Programmer:  player, // Will be updated to verb owner if verb found
 		CallStack:   make([]types.ActivationFrame, 0),
@@ -524,6 +540,9 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 			return result
 		}
 		if result.Flow == types.FlowException {
+			if !result.Unreported {
+				t.setMetricOutcome(metrics.TaskMOOError)
+			}
 			t.SetState(task.TaskKilled)
 		} else {
 			t.SetState(task.TaskCompleted)

@@ -29,8 +29,8 @@ func dirtyVM(machine *VM) {
 	machine.Resumable = true
 	machine.PendingWaifs = []types.Value{types.NewInt(1)}
 	machine.PendingFinalizations = []types.Value{types.NewInt(2)}
-	machine.pendingWaifIDs = map[types.WaifIdentity]struct{}{}
-	machine.pendingFinalizationWaifIDs = map[types.WaifIdentity]struct{}{}
+	machine.pendingWaifIDs = map[types.WaifIdentity]pendingWaifQueues{}
+	machine.recentFinalizationCandidates[0] = types.NewSingletonList(types.NewWaif(1, 1))
 	machine.pendingFinalizationAnonIDs = map[types.ObjID]struct{}{}
 	machine.builtinExec = machine.Builtins.NewExecution(machine.Context, machine.Task)
 	machine.builtinPendingFinalizations = func() []types.Value { return nil }
@@ -44,6 +44,9 @@ func dirtyVM(machine *VM) {
 	machine.prof = profileState{parent: NewVM(nil, nil), ticks: 7, entry: "#1:x"}
 	machine.handlerTick = ticksExhausted
 	machine.wideLocals = true
+	list := types.NewList(make([]types.Value, 32))
+	list.SliceWithMemo(1, 32, &machine.listSliceMemo)
+	list.SliceWithMemo(1, 32, &machine.listSliceMemo)
 	machine.lastWaifClassPropertyKey = ":dirty"
 }
 
@@ -118,6 +121,9 @@ func TestResetClearsUnexportedFields(t *testing.T) {
 	}
 	if machine.retryCheckpoint != nil {
 		t.Error("retryCheckpoint not cleared")
+	}
+	if machine.listSliceMemo != (types.ListSliceMemo{}) {
+		t.Error("listSliceMemo not cleared")
 	}
 	if machine.lastWaifClassPropertyKey != "" {
 		t.Errorf("lastWaifClassPropertyKey not cleared: %q", machine.lastWaifClassPropertyKey)

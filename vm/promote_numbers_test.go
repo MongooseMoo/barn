@@ -120,6 +120,24 @@ func TestPromoteNumbers_PromoteMod(t *testing.T) {
 	requirePromoteFloat(t, runBytecodeProgram(t, "return 5.0 % 2;", nil, promoteCtx()), 1.0)
 }
 
+func TestPromoteNumbers_ModuloRoundsLikeFloatModulo(t *testing.T) {
+	for _, tc := range []struct {
+		code string
+		want float64
+	}{
+		{"return -1.0e-300 % 1;", 0},
+		{"return 2 % -1.0;", math.Copysign(0, -1)},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			result := runBytecodeProgram(t, tc.code, nil, promoteCtx())
+			requirePromoteFloat(t, result, tc.want)
+			if math.Signbit(result.Val.Float()) != math.Signbit(tc.want) {
+				t.Fatalf("value = %v, want %v", result.Val.Float(), tc.want)
+			}
+		})
+	}
+}
+
 func TestPromoteNumbers_PromotePow(t *testing.T) {
 	// 2 ^ 1.5 = sqrt(8) ~ 2.8284...
 	requirePromoteFloat(t, runBytecodeProgram(t, "return 2 ^ 1.5;", nil, promoteCtx()), math.Pow(2, 1.5))

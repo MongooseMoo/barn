@@ -1,20 +1,16 @@
 package vm
 
 import (
+	"math"
 	"strings"
 
 	"github.com/MongooseMoo/barn/types"
 )
 
-// buildTraceback returns a MOO list of stack frames suitable for the 4th
-// element of a caught exception value.  Frames are ordered innermost-first
-// (the verb where the error occurred comes first).  Eval infrastructure below
-// the eval'd-code activation (the bf_eval marker and the verb that called
-// eval()) is always excluded.  The eval'd-code activation itself is included
-// only when includeEvalFrame is set — i.e. when the error is caught at, or
-// unwinds to, the eval boundary rather than being caught by a verb above it
-// (matching ToastStunt).
-func (vm *VM) buildTraceback(includeEvalFrame bool) types.Value {
+// buildTraceback emits the innermost activations through the catching
+// activation. A builtin row joins two visible activations and does not
+// consume the activation bound.
+func (vm *VM) buildTraceback(maxDepth int) types.Value {
 	if vm.Context == nil || vm.Task == nil {
 		return types.NewList([]types.Value{})
 	}
@@ -22,24 +18,34 @@ func (vm *VM) buildTraceback(includeEvalFrame bool) types.Value {
 	if includeVariables {
 		vm.snapshotTaskRuntimeVariables()
 	}
-	stack := types.ExpandBuiltinFrames(vm.Task.GetCallStack())
-	frames := make([]types.Value, 0, len(stack))
-	for i := len(stack) - 1; i >= 0; i-- {
-		f := stack[i]
-		if f.IsEvalFrame && !includeEvalFrame {
-			break
+	var frames []types.Value
+	vm.Task.VisitCallStack(func(stack []types.ActivationFrame) {
+		bottom := max(0, len(stack)-maxDepth)
+		frames = make([]types.Value, 0, len(stack)-bottom)
+		for i := len(stack) - 1; i >= bottom; i-- {
+			frame := &stack[i]
+			if !frame.ServerInitiated || frame.IsEvalFrame {
+				display := *frame
+				if i < len(vm.Frames) {
+					display.LineNumber = stackFrameLine(vm.Frames[i])
+				}
+				if display.ThisValue.Type() == types.TYPE_ANON {
+					display.ThisValue = types.NewAnon(types.ObjNothing)
+				}
+				frames = append(frames, display.ToList(true, includeVariables))
+			}
+			// A command eval has no calling builtin. User eval (including
+			// through call_function) has a builtin continuation and can
+			// propagate to a handler below its activation.
+			if frame.IsEvalFrame && frame.BuiltinCaller == "" {
+				break
+			}
+			if i > bottom && frame.BuiltinCaller != "" {
+				builtin := frame.BuiltinActivation()
+				frames = append(frames, builtin.ToList(true, includeVariables))
+			}
 		}
-		if f.ServerInitiated && !f.IsEvalFrame {
-			continue
-		}
-		if f.ThisValue.Type() == types.TYPE_ANON {
-			f.ThisValue = types.NewAnon(types.ObjNothing)
-		}
-		frames = append(frames, f.ToList(true, includeVariables))
-		if f.IsEvalFrame {
-			break
-		}
-	}
+	})
 	return types.NewList(frames)
 }
 
@@ -82,46 +88,18 @@ func (vm *VM) activationFramesForException(value types.Value) []types.Activation
 	return stack
 }
 
-// limitExceptionTraceback excludes activations outside the nearest matching
-// except handler. Finally handlers run without ending error propagation.
-func (vm *VM) limitExceptionTraceback(traceback types.Value, code types.Value) types.Value {
-	depth := 0
+// tracebackBoundary finds the nearest matching except arm. Finally handlers
+// do not stop propagation, so the bound is still measured to the catcher.
+func (vm *VM) tracebackBoundary(code types.Value) int {
 	for i := len(vm.Frames) - 1; i >= 0; i-- {
 		frame := vm.Frames[i]
-		depth++
 		for j := len(frame.ExceptStack) - 1; j >= 0; j-- {
 			if vm.handlerMatches(frame, &frame.ExceptStack[j], code) {
-				if depth < traceback.Len() {
-					return types.NewList(traceback.Elements()[:depth])
-				}
-				return traceback
-			}
-		}
-		if frame.IsEvalFrame {
-			break
-		}
-	}
-	return traceback
-}
-
-// matchingExceptAboveEvalFrame reports whether some frame strictly above the
-// nearest eval frame has an except handler that matches code. When true, that
-// verb catches the error before it reaches the eval boundary, so the eval'd-code
-// activation is not part of the traceback. Finally handlers are ignored: they run
-// and re-raise, so they do not stop propagation toward the eval frame.
-func (vm *VM) matchingExceptAboveEvalFrame(code types.Value) bool {
-	for i := len(vm.Frames) - 1; i >= 0; i-- {
-		frame := vm.Frames[i]
-		if frame.IsEvalFrame {
-			return false
-		}
-		for j := range frame.ExceptStack {
-			if vm.handlerMatches(frame, &frame.ExceptStack[j], code) {
-				return true
+				return len(vm.Frames) - i
 			}
 		}
 	}
-	return false
+	return math.MaxInt
 }
 
 // snapshotActivationFrames captures the current VM call chain as activation

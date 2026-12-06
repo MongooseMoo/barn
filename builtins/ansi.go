@@ -1,91 +1,121 @@
 package builtins
 
 import (
-	"regexp"
 	"strings"
 
 	"github.com/MongooseMoo/barn/types"
 )
 
-var ansiTagRe = regexp.MustCompile(`\[([^\[\]]+)\]`)
+// Both builtins apply one substitution pass per tag in this order. A pass
+// visits matches in its input, so a newly exposed tag can match a later pass.
+var ansiTags = [...]struct {
+	tag  string
+	code string
+}{
+	{"[red]", "\x1b[31m"},
+	{"[green]", "\x1b[32m"},
+	{"[yellow]", "\x1b[33m"},
+	{"[blue]", "\x1b[34m"},
+	{"[purple]", "\x1b[35m"},
+	{"[cyan]", "\x1b[36m"},
+	{"[normal]", "\x1b[0m"},
+	{"[inverse]", "\x1b[7m"},
+	{"[underline]", "\x1b[4m"},
+	{"[bold]", "\x1b[1m"},
+	{"[bright]", "\x1b[1m"},
+	{"[unbold]", "\x1b[22m"},
+	{"[blink]", "\x1b[5m"},
+	{"[unblink]", "\x1b[25m"},
+	{"[magenta]", "\x1b[35m"},
+	{"[unbright]", "\x1b[22m"},
+	{"[white]", "\x1b[37m"},
+	{"[gray]", "\x1b[1;30m"},
+	{"[grey]", "\x1b[1;30m"},
+	{"[beep]", "\a"},
+	{"[black]", "\x1b[30m"},
+	{"[b:black]", "\x1b[40m"},
+	{"[b:red]", "\x1b[41m"},
+	{"[b:green]", "\x1b[42m"},
+	{"[b:yellow]", "\x1b[43m"},
+	{"[b:blue]", "\x1b[44m"},
+	{"[b:magenta]", "\x1b[45m"},
+	{"[b:purple]", "\x1b[45m"},
+	{"[b:cyan]", "\x1b[46m"},
+	{"[b:white]", "\x1b[47m"},
+}
 
 // Toast's random tag selects among six entries, with purple and magenta
 // contributing the same escape sequence.
-var ansiRandomPalette = [...]string{"red", "green", "yellow", "blue", "purple", "magenta"}
+var ansiRandomPalette = [...]string{"\x1b[31m", "\x1b[32m", "\x1b[33m", "\x1b[34m", "\x1b[35m", "\x1b[35m"}
 
-var ansiTags = map[string]string{
-	"black":     "\x1b[30m",
-	"red":       "\x1b[31m",
-	"green":     "\x1b[32m",
-	"yellow":    "\x1b[33m",
-	"blue":      "\x1b[34m",
-	"purple":    "\x1b[35m",
-	"magenta":   "\x1b[35m",
-	"cyan":      "\x1b[36m",
-	"white":     "\x1b[37m",
-	"gray":      "\x1b[90m",
-	"grey":      "\x1b[90m",
-	"b:black":   "\x1b[40m",
-	"b:red":     "\x1b[41m",
-	"b:green":   "\x1b[42m",
-	"b:yellow":  "\x1b[43m",
-	"b:blue":    "\x1b[44m",
-	"b:purple":  "\x1b[45m",
-	"b:magenta": "\x1b[45m",
-	"b:cyan":    "\x1b[46m",
-	"b:white":   "\x1b[47m",
-	"bold":      "\x1b[1m",
-	"unbold":    "\x1b[22m",
-	"bright":    "\x1b[1m",
-	"unbright":  "\x1b[22m",
-	"underline": "\x1b[4m",
-	"inverse":   "\x1b[7m",
-	"blink":     "\x1b[5m",
-	"unblink":   "\x1b[25m",
-	"normal":    "\x1b[0m",
-	"beep":      "\a",
-	"random":    "",
-	"null":      "",
+func replaceANSITag(s, tag string, replacement func() string) string {
+	var result strings.Builder
+	written := 0
+	for start := 0; start+len(tag) <= len(s); {
+		offset := strings.IndexByte(s[start:], '[')
+		if offset < 0 {
+			break
+		}
+		start += offset
+		end := start + len(tag)
+		if end <= len(s) && equalFoldSingleByte(s[start:end], tag) {
+			result.WriteString(s[written:start])
+			result.WriteString(replacement())
+			written = end
+			start = end
+		} else {
+			start++
+		}
+	}
+	if written == 0 {
+		return s
+	}
+	result.WriteString(s[written:])
+	return result.String()
 }
 
 func builtinParseAnsi(ctx *Execution, args []types.Value) types.Result {
-	s := args[0]
-	ok := s.Type() == types.TYPE_STR
-	if !ok {
-		return types.Err(types.E_TYPE)
-	}
-	converted := ansiTagRe.ReplaceAllStringFunc(s.Str(), func(tag string) string {
-		name := strings.ToLower(tag[1 : len(tag)-1])
-		if name == "random" {
-			name = ansiRandomPalette[sharedRandom.int64N(int64(len(ansiRandomPalette)))]
-		}
-		if code, ok := ansiTags[name]; ok {
-			return code
-		}
-		return tag
-	})
-	return types.Ok(types.NewStr(converted))
+	return processANSITags(args[0], false)
 }
 
 func builtinRemoveAnsi(ctx *Execution, args []types.Value) types.Result {
-	s := args[0]
-	ok := s.Type() == types.TYPE_STR
-	if !ok {
+	return processANSITags(args[0], true)
+}
+
+func processANSITags(input types.Value, remove bool) types.Result {
+	if input.Type() != types.TYPE_STR {
 		return types.Err(types.E_TYPE)
 	}
-	strippedTags := ansiTagRe.ReplaceAllStringFunc(s.Str(), func(tag string) string {
-		name := strings.ToLower(tag[1 : len(tag)-1])
-		if _, ok := ansiTags[name]; ok {
-			return ""
+
+	s := input.Str()
+	if !strings.ContainsRune(s, '[') {
+		return types.Ok(input)
+	}
+	empty := func() string { return "" }
+	for _, entry := range ansiTags {
+		replacement := entry.code
+		if remove {
+			replacement = ""
 		}
-		return tag
-	})
-	return types.Ok(types.NewStr(strippedTags))
+		s = replaceANSITag(s, entry.tag, func() string { return replacement })
+	}
+	random := empty
+	if !remove {
+		random = func() string {
+			return ansiRandomPalette[sharedRandom.int64N(int64(len(ansiRandomPalette)))]
+		}
+	}
+	s = replaceANSITag(s, "[random]", random)
+	s = replaceANSITag(s, "[null]", empty)
+	if !remove {
+		s = replaceANSITag(s, "[null]", empty)
+	}
+	return types.Ok(types.NewStr(s))
 }
 
 func ansiDescriptors() []Descriptor {
 	return []Descriptor{
-		function("parse_ansi", builtinParseAnsi, 1, 1, 2),
-		function("remove_ansi", builtinRemoveAnsi, 1, 1, 2),
+		function("parse_ansi", Ambient, builtinParseAnsi, 1, 1, 2),
+		function("remove_ansi", Pure, builtinRemoveAnsi, 1, 1, 2),
 	}
 }

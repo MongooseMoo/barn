@@ -1,0 +1,11 @@
+name: queued_eval_fork_name
+description: A queued fork created inside eval has the eval verb name.
+requires:
+  builtins: [eval, queued_tasks, kill_task]
+tests:
+  - name: queued_eval_fork_verb_name
+    permission: wizard
+    statement: |
+      return eval("fork cid (60) return 1; endfork for q in (queued_tasks()) if (q[1] == cid) kill_task(cid); return q[7]; endif endfor kill_task(cid); return 0;");
+    expect:
+      value: [1, "Input to EVAL"]

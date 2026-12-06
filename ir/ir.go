@@ -159,6 +159,30 @@ type LiteralExpr struct {
 func (e *LiteralExpr) Position() Position { return e.Pos }
 func (e *LiteralExpr) exprNode()          {}
 
+// NumericLiteral recognizes integer and float literals through unary minus.
+// Each negation follows the literal's type, preserving integer wrap and signed zero.
+func NumericLiteral(expr Expr) (LiteralExpr, bool) {
+	switch e := expr.(type) {
+	case *LiteralExpr:
+		if e.Kind == LiteralInt || e.Kind == LiteralFloat {
+			return *e, true
+		}
+	case *UnaryExpr:
+		if e.Operator == UnaryNegate {
+			if literal, ok := NumericLiteral(e.Operand); ok {
+				literal.Pos = e.Pos
+				if literal.Kind == LiteralInt {
+					literal.IntValue = -literal.IntValue
+				} else {
+					literal.FloatValue = -literal.FloatValue
+				}
+				return literal, true
+			}
+		}
+	}
+	return LiteralExpr{}, false
+}
+
 type IdentifierExpr struct {
 	Pos  Position
 	Name string

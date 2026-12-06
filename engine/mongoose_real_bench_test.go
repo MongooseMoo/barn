@@ -718,9 +718,10 @@ func TestMongooseRealWorkload(t *testing.T) {
 			"endfor",
 			"return {length(repaired), repaired};",
 		}, "\n")
-		homeOut := s.EvalCommandOutput(2, homeRepair)
+		homeOutcome := s.Eval(2, strings.Split(homeRepair, "\n"))
+		homeOut := homeOutcome.CommandOutput()
 		if !strings.HasPrefix(homeOut, "{1, {") {
-			t.Fatalf("snapshot home repair failed: %s", homeOut)
+			t.Fatalf("snapshot home repair failed: %s native=%q stack=%s", homeOut, homeOutcome.Result.ErrorMessage(), realCommandFrames(homeOutcome.Result.CallStack))
 		}
 		t.Logf("snapshot home repair (as #2) {count, players moved to $player_start}: %s", homeOut)
 		var out string
@@ -964,7 +965,7 @@ func TestMongooseRealWorkload(t *testing.T) {
 		renewed0, refused0, declined0 := store.HotReadStats()
 		before := sampleCommitCounters(store)
 		waits0 := sampleWaitCounters(s, store)
-		uncaught0 := metrics.UncaughtExceptions.Value()
+		uncaught0 := s.uncaughtExceptions.Load()
 		var samples []memSample
 		var held []string
 		stopSampling, sampled := make(chan struct{}), make(chan struct{})
@@ -1058,7 +1059,7 @@ func TestMongooseRealWorkload(t *testing.T) {
 			t.Errorf("%d commands left without terminal flush acknowledgement; measurement is invalid", unsettled)
 		}
 		t.Logf("players=%d goodput=%.0f/s failed=%d uncaught=%d abort=%.2f%% elided=%d p50=%s p99=%s p999=%s max=%s allocs/op=%.0f bytes/op=%.0f GCs=%d",
-			active, goodput, failed, metrics.UncaughtExceptions.Value()-uncaught0, abortRate, delta.elided,
+			active, goodput, failed, s.uncaughtExceptions.Load()-uncaught0, abortRate, delta.elided,
 			latStr(pick(0.50)), latStr(pick(0.99)), latStr(pick(0.999)), latStr(maxLat),
 			allocsPerOp, bytesPerOp, m1.NumGC-m0.NumGC)
 		if memStats {

@@ -177,7 +177,7 @@ rg -n "NewWriter\(|WriteDatabase\(|SetPendingFinalizations|SetTasks|snapshot\(|s
 Gate:
 
 ```powershell
-git diff --check -- plans/db-store-format-package-plan.md
+git diff --check -- plans/done/db-store-format-package-plan.md
 ```
 
 ## Phase 1 - Same-Package Store File Split

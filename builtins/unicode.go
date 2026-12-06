@@ -335,12 +335,12 @@ func builtinGraphemes(ctx *Execution, args []types.Value) types.Result {
 
 func unicodeDescriptors() []Descriptor {
 	return []Descriptor{
-		function("ord", builtinOrd, 1, 1, 2).withCapability(config.BarnExtensions),
-		function("tochar", builtinTochar, 1, 1, -1).withCapability(config.BarnExtensions),
-		function("charname", builtinCharname, 1, 1, 2).withCapability(config.BarnExtensions),
-		function("encode_chars", builtinEncodeChars, 2, 2, -1, 2).withCapability(config.BarnExtensions),
-		function("decode_chars", builtinDecodeChars, 2, 3, 2, 2, -1).withCapability(config.BarnExtensions),
-		function("string_width", builtinStringWidth, 1, 1, 2).withCapability(config.BarnExtensions),
-		function("graphemes", builtinGraphemes, 1, 1, 2).withCapability(config.BarnExtensions),
+		function("ord", Pure, builtinOrd, 1, 1, 2).withCapability(config.BarnExtensions),
+		function("tochar", Pure, builtinTochar, 1, 1, -1).withCapability(config.BarnExtensions),
+		function("charname", Pure, builtinCharname, 1, 1, 2).withCapability(config.BarnExtensions),
+		function("encode_chars", Ambient, builtinEncodeChars, 2, 2, -1, 2).withCapability(config.BarnExtensions),
+		function("decode_chars", Ambient, builtinDecodeChars, 2, 3, 2, 2, -1).withCapability(config.BarnExtensions),
+		function("string_width", Pure, builtinStringWidth, 1, 1, 2).withCapability(config.BarnExtensions),
+		function("graphemes", Ambient, builtinGraphemes, 1, 1, 2).withCapability(config.BarnExtensions),
 	}
 }

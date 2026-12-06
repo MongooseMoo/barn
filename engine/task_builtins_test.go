@@ -288,8 +288,8 @@ func TestCallersStackAllocation(t *testing.T) {
 		want      types.Value
 		maxAllocs float64
 	}{
-		{name: "ordinary", want: types.NewList([]types.Value{wantCaller}), maxAllocs: 6},
-		{name: "move continuation", builtin: "move", want: types.NewList([]types.Value{wantMove, wantCaller}), maxAllocs: 9},
+		{name: "ordinary", want: types.NewList([]types.Value{wantCaller}), maxAllocs: 5},
+		{name: "move continuation", builtin: "move", want: types.NewList([]types.Value{wantMove, wantCaller}), maxAllocs: 8},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.builtin != "" {
@@ -313,7 +313,7 @@ func TestCallersStackAllocation(t *testing.T) {
 	}
 }
 
-// BenchmarkCallersFormatting includes the task snapshot and builtin dispatch.
+// BenchmarkCallersFormatting includes reading the task stack and builtin dispatch.
 func BenchmarkCallersFormatting(b *testing.B) {
 	for _, tt := range []struct {
 		name        string

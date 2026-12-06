@@ -1,8 +1,6 @@
 package builtins
 
 import (
-	"strings"
-
 	"github.com/MongooseMoo/barn/bytecode"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/types"
@@ -20,29 +18,11 @@ func builtinProperties(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 
-	objID := objVal.ID()
-	if errCode := objectExistsForRead(ctx, objID); errCode != types.E_NONE {
-		return types.Err(types.E_INVARG)
-	}
-	allowed, errCode := objectAllowsForRead(ctx, objID, dbstore.FlagRead)
-	if errCode != types.E_NONE {
-		return types.Err(errCode)
-	}
-	if !allowed {
-		return types.Err(types.E_PERM)
-	}
-
-	names, err := definedPropertyNamesForRead(ctx, objID)
+	list, err := readTxn(ctx).ReadableProperties(objVal.ID(), ctx.Programmer, ctx.IsWizard)
 	if err != types.E_NONE {
 		return types.Err(err)
 	}
-
-	values := make([]types.Value, 0, len(names))
-	for _, name := range names {
-		values = append(values, types.NewStr(name))
-	}
-
-	return types.Ok(types.NewList(values))
+	return types.Ok(list)
 }
 
 // builtinPropertyInfo implements property_info(object, name)
@@ -62,31 +42,28 @@ func builtinPropertyInfo(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 
-	// Toast bf_prop_info (src/property.cc) reports E_INVARG for any object that
-	// is not valid, including #-1 and other negative or never-created numbers.
 	objID := objVal.ID()
-	if errCode := objectExistsForRead(ctx, objID); errCode != types.E_NONE {
-		return types.Err(types.E_INVARG)
-	}
+	txn := readTxn(ctx)
 
 	// Toast db_find_property (src/db_properties.cc) finds a built-in property
 	// first, and bf_prop_info (src/property.cc) reports E_PROPNF for it, even
 	// when a loaded database also defines a property with that name.
 	if bytecode.IsBuiltinPropertyName(nameVal.Str()) {
+		if txn.ObjectExists(objID) != types.E_NONE {
+			return types.Err(types.E_INVARG)
+		}
 		return types.Err(types.E_PROPNF)
 	}
 
-	// Find property (with inheritance)
-	prop, err := findPropertyForRead(ctx, objID, nameVal.Str())
+	prop, err := txn.FindLiveProperty(objID, nameVal.Str())
+	if err == types.E_INVIND {
+		return types.Err(types.E_INVARG)
+	}
 	if err != types.E_NONE {
 		return types.Err(err)
 	}
 
-	// Check read permission (unless wizard or owner)
-	hasWizard, errCode := hasObjectFlagForRead(ctx, ctx.Programmer, dbstore.FlagWizard)
-	isWizard := errCode == types.E_NONE && hasWizard
-	isOwner := ctx.Programmer == prop.Owner
-	if !isWizard && !isOwner && !prop.Perms.Has(dbstore.PropRead) {
+	if !txn.AllowsProperty(ctx.Programmer, prop, dbstore.PropRead) {
 		return types.Err(types.E_PERM)
 	}
 
@@ -160,7 +137,7 @@ func builtinSetPropertyInfo(ctx *Execution, args []types.Value) types.Result {
 		if !prop.Defined {
 			return types.Err(types.E_INVARG)
 		}
-		if !strings.EqualFold(newName, propName) {
+		if !types.EqualFoldASCII(newName, propName) {
 			if bytecode.IsBuiltinPropertyName(newName) {
 				return types.Err(types.E_INVARG)
 			}
@@ -312,7 +289,7 @@ func builtinAddProperty(ctx *Execution, args []types.Value) types.Result {
 // Removes property from object
 func builtinDeleteProperty(ctx *Execution, args []types.Value) types.Result {
 	objVal := args[0]
-	if !isObjectRef(objVal) {
+	if objVal.Type() != types.TYPE_OBJ {
 		return types.Err(types.E_TYPE)
 	}
 
@@ -369,44 +346,17 @@ func builtinClearProperty(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	objID := objVal.ID()
-	// Toast bf_clear_prop raises E_INVARG for every invalid object, never
-	// E_INVIND: #-1 and never-created numbers as well as recycled ones.
-	if objectExistsForRead(ctx, objID) != types.E_NONE {
-		return types.Err(types.E_INVARG)
-	}
-
 	propName := nameVal.Str()
+	txn := readTxn(ctx)
 
-	// Check if it's a built-in property - return E_PERM
 	if bytecode.IsBuiltinPropertyName(propName) {
+		if txn.ObjectExists(objID) != types.E_NONE {
+			return types.Err(types.E_INVARG)
+		}
 		return types.Err(types.E_PERM)
 	}
 
-	// Find property in chain; Toast bf_clear_prop reports a missing property
-	// before any permission check.
-	foundProp, err := findPropertyForRead(ctx, objID, propName)
-	if err != types.E_NONE {
-		return types.Err(err)
-	}
-
-	// Check write permission (unless wizard or owner)
-	hasWizard, errCode := hasObjectFlagForRead(ctx, ctx.Programmer, dbstore.FlagWizard)
-	isWizard := errCode == types.E_NONE && hasWizard
-	isOwner := ctx.Programmer == foundProp.Owner
-	if !isWizard && !isOwner && !foundProp.Perms.Has(dbstore.PropWrite) {
-		return types.Err(types.E_PERM)
-	}
-
-	// Check if property is defined on this object - E_INVARG if so
-	prop, defined, defErr := localPropertyForRead(ctx, objID, propName)
-	if defErr != types.E_NONE {
-		return types.Err(defErr)
-	}
-	if defined && prop.Defined {
-		return types.Err(types.E_INVARG)
-	}
-
-	clearErr := readTxn(ctx).ClearPropertyOverride(objID, propName)
+	clearErr := txn.ClearLivePropertyOverride(objID, propName, ctx.Programmer)
 	if clearErr != types.E_NONE {
 		return types.Err(clearErr)
 	}
@@ -442,7 +392,7 @@ func builtinIsClearProperty(ctx *Execution, args []types.Value) types.Result {
 		return types.Ok(types.NewInt(0))
 	}
 
-	definingProp, err := txn.FindLiveProperty(objID, propName)
+	definingProp, isClear, err := txn.FindLivePropertyWithClearState(objID, propName)
 	if err == types.E_INVIND {
 		return types.Err(types.E_INVARG)
 	}
@@ -450,17 +400,7 @@ func builtinIsClearProperty(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(err)
 	}
 
-	isClear, clearErr := txn.PropertyClearState(objID, propName)
-	if clearErr != types.E_NONE {
-		return types.Err(clearErr)
-	}
-
-	// NOW check read permission (unless wizard or owner)
-	hasWizard, errCode := txn.HasObjectFlag(ctx.Programmer, dbstore.FlagWizard)
-	isWizard := errCode == types.E_NONE && hasWizard
-	isOwner := ctx.Programmer == definingProp.Owner
-	hasReadPerm := definingProp.Perms.Has(dbstore.PropRead)
-	if !isWizard && !isOwner && !hasReadPerm {
+	if !txn.AllowsProperty(ctx.Programmer, definingProp, dbstore.PropRead) {
 		return types.Err(types.E_PERM)
 	}
 
@@ -494,12 +434,12 @@ func parsePerms(s string) (dbstore.PropertyPerms, types.ErrorCode) {
 
 func propertiesDescriptors() []Descriptor {
 	return []Descriptor{
-		function("properties", builtinProperties, 1, 1, -1),
-		function("property_info", builtinPropertyInfo, 2, 2, -1, 2),
-		function("set_property_info", builtinSetPropertyInfo, 3, 3, -1, 2, 4),
-		function("add_property", builtinAddProperty, 4, 4, -1, 2, -1, 4),
-		function("delete_property", builtinDeleteProperty, 2, 2, -1, 2),
-		function("clear_property", builtinClearProperty, 2, 2, -1, 2),
-		function("is_clear_property", builtinIsClearProperty, 2, 2, -1, 2),
+		function("properties", Ambient, builtinProperties, 1, 1, -1),
+		function("property_info", Ambient, builtinPropertyInfo, 2, 2, -1, 2),
+		function("set_property_info", Ambient, builtinSetPropertyInfo, 3, 3, -1, 2, 4),
+		function("add_property", Ambient, builtinAddProperty, 4, 4, -1, 2, -1, 4),
+		function("delete_property", Ambient, builtinDeleteProperty, 2, 2, -1, 2),
+		function("clear_property", Ambient, builtinClearProperty, 2, 2, -1, 2),
+		function("is_clear_property", Ambient, builtinIsClearProperty, 2, 2, -1, 2),
 	}
 }

@@ -21,6 +21,21 @@ func (tx *StoreTxn) ObjectExists(objID types.ObjID) types.ErrorCode {
 	return ec
 }
 
+// readableObject uses one image for existence, ownership, flags and enumeration.
+func (tx *StoreTxn) readableObject(objID, programmer types.ObjID, wizard bool) (*Object, types.ErrorCode) {
+	obj, ec := tx.existingObject(objID)
+	if ec != types.E_NONE {
+		return nil, types.E_INVARG
+	}
+	if !wizard {
+		tx.markObjectScalarRead(objID, obj)
+	}
+	if !ObjectAllows(obj.owner, obj.flags, programmer, wizard, FlagRead) {
+		return nil, types.E_PERM
+	}
+	return obj, types.E_NONE
+}
+
 // existingObject is ObjectExists returning the transaction's view of objID
 // when it exists, so a caller that goes on to read the object need not fetch
 // it again.
@@ -239,7 +254,9 @@ func (tx *StoreTxn) CreateObject(parents []types.ObjID, owner types.ObjID, anony
 	stampObjectAll(obj, tx.readTS)
 
 	st := tx.ensureStage()
+	tx.recordCreationTombstone(newID, st)
 	lazySet(&st.createdObjects, newID, cloneObjectForReadTxn(obj))
+	tx.invalidateOwnedPropResolve()
 	lazySet(&tx.objects, newID, obj)
 	tx.beforeFirstOwn()
 	lazySet(&tx.owned, newID, facetsAll)
@@ -261,6 +278,29 @@ func (tx *StoreTxn) CreateObject(parents []types.ObjID, owner types.ObjID, anony
 		tx.maxObjID = newID
 	}
 	return newID, types.E_NONE
+}
+
+func (tx *StoreTxn) recordCreationTombstone(id types.ObjID, st *txnStagedWrites) {
+	s := tx.store
+	if s.load(id) == nil {
+		return
+	}
+	// Coarse operations can install an image and then finish mutating it under
+	// the write lock. Read its fields under the same lock as a snapshot lookup.
+	if !tx.locked {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+	}
+	previous := s.load(id)
+	if previous == nil || !previous.recycled {
+		return
+	}
+	// A coarse flush can have published this task's recycle after readTS.
+	cached := tx.objects[id]
+	if version := objectVersion(previous); version <= tx.readTS ||
+		(cached != nil && cached.recycled && objectVersion(cached) == version) {
+		lazySet(&st.createdOver, id, previous)
+	}
 }
 
 // MaxObject returns the highest non-anonymous id visible to this txn, including its own
@@ -338,4 +378,16 @@ func (tx *StoreTxn) IsRecycled(id types.ObjID) bool {
 	}
 	obj := tx.object(id)
 	return obj != nil && obj.recycled && !obj.anonymous
+}
+
+// VisitRecycledObjects walks published numbered tombstones at or above start
+// in ID order. The callback runs with the shared Store lock held.
+func (s *Store) VisitRecycledObjects(start types.ObjID, visit func(types.ObjID) bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	upper := s.NextID()
+	forEachSlot(s.dir.segs(), max(0, start), upper, func(id types.ObjID, slot *objectSlot) bool {
+		obj := slot.ptr.Load()
+		return obj == nil || !obj.recycled || obj.anonymous || visit(id)
+	})
 }

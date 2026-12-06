@@ -743,8 +743,6 @@ func builtinVerbCacheStats(ctx *Execution, args []types.Value) types.Result {
 // builtinResetMaxObject implements reset_max_object()
 // Recomputes max/high-water object IDs from current live objects.
 func builtinResetMaxObject(ctx *Execution, args []types.Value) types.Result {
-	store := ctx.Store
-
 	if len(args) != 0 {
 		return types.Err(types.E_ARGS)
 	}
@@ -752,7 +750,10 @@ func builtinResetMaxObject(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_PERM)
 	}
 
-	store.ResetMaxObject()
+	if res, ok := beforeCoarse(ctx, "reset_max_object"); !ok {
+		return res
+	}
+	readTxn(ctx).ResetMaxObject()
 	return types.Ok(types.NewInt(0))
 }
 
@@ -965,30 +966,30 @@ func builtinReadStdin(ctx *Execution, args []types.Value) types.Result {
 
 func systemDescriptors() []Descriptor {
 	return []Descriptor{
-		function("background_test", builtinBackgroundTest, 2, 2, 2, 0).plainArityError().withCapability(config.BackgroundTasks),
-		function("db_disk_size", builtinDbDiskSize, 0, 0),
-		function("dump_database", builtinDumpDatabase, 0, 0),
-		function("getenv", builtinGetenv, 1, 1, 2),
-		function("read_stdin", builtinReadStdin, 0, 0).hidden().withEffect(Irreversible).withCapability(config.ProcessStdin),
+		function("background_test", Ambient, builtinBackgroundTest, 2, 2, 2, 0).plainArityError().withCapability(config.BackgroundTasks),
+		function("db_disk_size", Ambient, builtinDbDiskSize, 0, 0),
+		function("dump_database", Ambient, builtinDumpDatabase, 0, 0),
+		function("getenv", Ambient, builtinGetenv, 1, 1, 2),
+		function("read_stdin", Ambient, builtinReadStdin, 0, 0).hidden().withEffect(Irreversible).withCapability(config.ProcessStdin),
 		spellcheckDescriptor(),
-		function("shutdown", builtinShutdown, 0, 2, 2, -1).withEffect(CommitGateReentrant),
-		function("task_local", builtinTaskLocal, 0, 0),
-		function("set_task_local", builtinSetTaskLocal, 1, 1, -1),
-		function("task_id", builtinTaskID, 0, 0),
-		function("ticks_left", builtinTicksLeft, 0, 0),
-		function("seconds_left", builtinSecondsLeft, 0, 0),
-		function("usage", builtinUsage, 0, 0),
-		function("malloc_stats", builtinMallocStats, 0, 0).plainArityError().withCapability(config.AllocatorStats),
-		function("memory_usage", builtinMemoryUsage, 0, 0),
-		function("log_cache_stats", builtinLogCacheStats, 0, 0).withEffect(ImplementationOwned),
-		function("exec", builtinExec, 1, 3, 4, 2, 4).withEffect(ImplementationOwned),
-		function("server_log", builtinServerLog, 1, 2, 2, -1).withEffect(Irreversible),
-		function("server_version", builtinServerVersion, 0, 1, -1),
-		function("time", builtinTime, 0, 0),
-		function("ftime", builtinFtime, 0, 1, 0),
-		function("ctime", builtinCtime, 0, 1, 0),
-		function("load_server_options", builtinLoadServerOptions, 0, 0),
-		function("verb_cache_stats", builtinVerbCacheStats, 0, 0).withEffect(ImplementationOwned),
-		function("reset_max_object", builtinResetMaxObject, 0, 0).withEffect(Irreversible),
+		function("shutdown", Ambient, builtinShutdown, 0, 2, 2, -1).withEffect(CommitGateReentrant),
+		function("task_local", Ambient, builtinTaskLocal, 0, 0),
+		function("set_task_local", Ambient, builtinSetTaskLocal, 1, 1, -1),
+		function("task_id", Ambient, builtinTaskID, 0, 0),
+		function("ticks_left", Ambient, builtinTicksLeft, 0, 0),
+		function("seconds_left", Ambient, builtinSecondsLeft, 0, 0),
+		function("usage", Ambient, builtinUsage, 0, 0),
+		function("malloc_stats", Ambient, builtinMallocStats, 0, 0).plainArityError().withCapability(config.AllocatorStats),
+		function("memory_usage", Ambient, builtinMemoryUsage, 0, 0),
+		function("log_cache_stats", Ambient, builtinLogCacheStats, 0, 0).withEffect(ImplementationOwned),
+		function("exec", Ambient, builtinExec, 1, 3, 4, 2, 4).withEffect(ImplementationOwned),
+		function("server_log", Ambient, builtinServerLog, 1, 2, 2, -1).withEffect(Irreversible),
+		function("server_version", Ambient, builtinServerVersion, 0, 1, -1),
+		function("time", Ambient, builtinTime, 0, 0),
+		function("ftime", Ambient, builtinFtime, 0, 1, 0),
+		function("ctime", Ambient, builtinCtime, 0, 1, 0),
+		function("load_server_options", Ambient, builtinLoadServerOptions, 0, 0),
+		function("verb_cache_stats", Ambient, builtinVerbCacheStats, 0, 0).withEffect(ImplementationOwned),
+		function("reset_max_object", Ambient, builtinResetMaxObject, 0, 0).withEffect(Irreversible),
 	}
 }

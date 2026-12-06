@@ -77,7 +77,8 @@ func TestGunrayEmbeddedJSON(t *testing.T) {
 		{`"|float"`, types.NewFloat(0)},
 		{`"12.5trail|float"`, types.NewFloat(12.5)},
 		{`"12e+trail|float"`, types.NewFloat(12)},
-		{`"\n-0x1.8trail|float"`, types.NewFloat(-1.5)},
+		// The short newline escape becomes ~0A before the numeric conversion.
+		{`"\n-0x1.8trail|float"`, types.NewFloat(0)},
 	} {
 		t.Run(tc.text, func(t *testing.T) {
 			got := admitTestBuiltin("parse_json", ctx, []types.Value{types.NewStr(tc.text), mode})
@@ -126,7 +127,7 @@ func TestGunrayMOOPatterns(t *testing.T) {
 		{name: "backreference with trailing digit", subject: "aa2", pattern: "%(a%)%12", start: 1, end: 3},
 		{name: "case insensitive backreference", subject: "éaA", pattern: "%(a%)%1", start: 2, end: 3, subStart: 2, subEnd: 2},
 		{name: "ASCII boundary with backreference", subject: "éaa", pattern: "%b%(a%)%1", start: 2, end: 3, subStart: 2, subEnd: 2},
-		{name: "ASCII non-boundary with backreference", subject: "éaa", pattern: "%B%(a%)%1"},
+		{name: "Interior ASCII word boundary with backreference", subject: "éaa", pattern: "%B%(a%)%1", start: 2, end: 3, subStart: 2, subEnd: 2},
 		{name: "class with backreference", subject: "éaa", pattern: "%(%w%)%1", flags: 1, start: 2, end: 3, subStart: 2, subEnd: 2},
 		{name: "negated class with backreference", subject: "éaa", pattern: "%W%(a%)%1", flags: 1, start: 1, end: 3, subStart: 2, subEnd: 2},
 		{name: "unequal backreference", subject: "ab", pattern: "%(a%)%1", flags: 1},

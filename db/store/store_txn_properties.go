@@ -104,8 +104,9 @@ func (tx *StoreTxn) stagePropertyValueKey(objID types.ObjID, name, canonicalKey 
 		if len(st.propertyDeletes) > 0 {
 			delete(st.propertyDeletes, key)
 		}
-		if _, stagedDefine := st.propertyDefines[key]; stagedDefine {
-			lazySet(&st.propertyDefines, key, propertyDefine{name: name, prop: prop})
+		if def, stagedDefine := st.propertyDefines[key]; stagedDefine {
+			def.prop = prop
+			st.propertyDefines[key] = def
 			return nil
 		}
 	}
@@ -169,6 +170,22 @@ func (tx *StoreTxn) FindLiveProperty(objID types.ObjID, name string) (PropertyVi
 	return prop.View(actualName), types.E_NONE
 }
 
+// FindLivePropertyWithClearState resolves the property's value and permissions
+// while checking the clear state of the receiver's slot in the same object image.
+func (tx *StoreTxn) FindLivePropertyWithClearState(objID types.ObjID, name string) (PropertyView, bool, types.ErrorCode) {
+	obj, ec := tx.existingObject(objID)
+	if ec != types.E_NONE {
+		return PropertyView{}, false, ec
+	}
+	prop, key, ec := tx.findPropertyFrom(objID, obj, name)
+	if ec != types.E_NONE {
+		return PropertyView{}, false, ec
+	}
+	// Resolution has already marked the receiver's slot or the missing shape.
+	local, exists := obj.properties.lookup(key)
+	return prop.View(key), !exists || (!local.defined && local.clear), types.E_NONE
+}
+
 func (tx *StoreTxn) findProperty(objID types.ObjID, name string) (Property, string, types.ErrorCode) {
 	return tx.findPropertyFrom(objID, nil, name)
 }
@@ -176,12 +193,32 @@ func (tx *StoreTxn) findProperty(objID types.ObjID, name string) (Property, stri
 // findPropertyFrom is findProperty given root, the transaction's view of objID
 // as an existence check just fetched it, or nil to fetch it here.
 func (tx *StoreTxn) findPropertyFrom(objID types.ObjID, root *Object, name string) (Property, string, types.ErrorCode) {
-	// A live transaction reads the store as it is now, which no memo
-	// describes. A writer's entries never pass through an object it owns
-	// (storePropResolve, propStepsCurrent).
+	ownedRoot := len(tx.owned) != 0 && tx.owned[objID] != 0
+	var local *propertySlotLookup
+	if ownedRoot {
+		if root == nil {
+			root = tx.object(objID)
+		}
+		if validLiveObject(root) {
+			key, prop, ok := root.properties.find(name)
+			if ok && !prop.clear {
+				tx.markPropertyReadKey(objID, key, prop)
+				return prop, key, types.E_NONE
+			}
+			local = &propertySlotLookup{prop: prop, found: ok}
+		}
+	}
+	// A live transaction reads the store as it is now, which no memo describes.
 	cacheable := !tx.live()
+	cache := tx.propResolve
+	if cacheable && ownedRoot && cache != nil && cache.ownedGeneration != 0 &&
+		cache.ownedNames == 0 && !cache.hasOwnedRead {
+		// A provider write followed by one read need not enter the memo.
+		cache.hasOwnedRead = true
+		cacheable = false
+	}
 	key := propResolveKey{objID: objID, name: name}
-	if cache := tx.propResolve; cacheable && cache != nil {
+	if cacheable && cache != nil {
 		if entry, ok := cache.entries[key]; ok {
 			if !entry.current(tx, root) {
 				delete(cache.entries, key)
@@ -224,11 +261,7 @@ func (tx *StoreTxn) findPropertyFrom(objID types.ObjID, root *Object, name strin
 					tx.storePropResolve(key, nameKey, steps, nil, prop, ec)
 				}
 			} else {
-				var unowned bool
-				prop, ec, unowned, hit = tx.replayPropMemo(nameKey, memo)
-				if hit && unowned {
-					tx.storePropResolve(key, nameKey, nil, memo, prop, ec)
-				}
+				prop, ec, hit = tx.replayPropMemo(key, nameKey, memo, cacheable)
 			}
 			if hit {
 				if ec != types.E_NONE {
@@ -238,11 +271,11 @@ func (tx *StoreTxn) findPropertyFrom(objID types.ObjID, root *Object, name strin
 			}
 		}
 	}
-	prop, actualName, ec, steps := tx.walkProperty(objID, root, nameKey)
+	prop, actualName, ec, steps := tx.walkPropertyFromSlot(objID, root, nameKey, local)
 	if cacheable {
 		tx.storePropResolve(key, nameKey, steps, nil, prop, ec)
 	}
-	if memoActive {
+	if memoActive && !ownedRoot {
 		tx.storePropMemo(memoKey, steps, ec)
 	}
 	return prop, actualName, ec
@@ -257,6 +290,16 @@ func (tx *StoreTxn) findPropertyFrom(objID types.ObjID, root *Object, name strin
 // when not nil, is the transaction's view of objID, used instead of fetching
 // it again. key is the canonical (propertyNameKey) name.
 func (tx *StoreTxn) walkProperty(objID types.ObjID, root *Object, key string) (Property, string, types.ErrorCode, []propWalkStep) {
+	return tx.walkPropertyFromSlot(objID, root, key, nil)
+}
+
+type propertySlotLookup struct {
+	prop  Property
+	found bool
+}
+
+// walkPropertyFromSlot can reuse a lookup already made on the root.
+func (tx *StoreTxn) walkPropertyFromSlot(objID types.ObjID, root *Object, key string, local *propertySlotLookup) (Property, string, types.ErrorCode, []propWalkStep) {
 	var sc *propScratch
 	if tx.direct {
 		sc = directPropScratch.Get().(*propScratch)
@@ -296,7 +339,14 @@ func (tx *StoreTxn) walkProperty(objID types.ObjID, root *Object, key string) (P
 			continue
 		}
 
-		if prop, ok := current.properties.lookup(key); ok {
+		var slot propertySlotLookup
+		if head == 0 && local != nil {
+			slot = *local
+		} else {
+			slot.prop, slot.found = current.properties.lookup(key)
+		}
+		if slot.found {
+			prop := slot.prop
 			actualName := key
 			sc.steps = append(sc.steps, propWalkStep{
 				id: currentID, obj: current, valid: true,
@@ -380,13 +430,36 @@ func (tx *StoreTxn) DefinedPropertyNames(objID types.ObjID) ([]string, types.Err
 	}
 	tx.markPropertyScan(objID, obj)
 
-	names := make([]string, 0, obj.properties.count())
-	for _, name := range obj.propOrder {
-		if prop, ok := obj.properties.lookup(propertyNameKey(name)); ok && prop.defined {
-			names = append(names, name)
-		}
+	names := make([]string, 0, len(obj.propOrder))
+	for name := range obj.definedPropertyNames {
+		names = append(names, name)
 	}
 	return names, types.E_NONE
+}
+
+// ReadableProperties returns the receiver's ordered own property names.
+func (tx *StoreTxn) ReadableProperties(objID, programmer types.ObjID, wizard bool) (types.Value, types.ErrorCode) {
+	obj, ec := tx.readableObject(objID, programmer, wizard)
+	if ec != types.E_NONE {
+		return types.None, ec
+	}
+	tx.markPropertyScan(objID, obj)
+	if len(obj.propOrder) == 0 {
+		return types.NewEmptyList(), types.E_NONE
+	}
+	values := make([]types.Value, 0, len(obj.propOrder))
+	for name := range obj.definedPropertyNames {
+		values = append(values, types.NewStr(name))
+	}
+	return types.NewList(values), types.E_NONE
+}
+
+func (obj *Object) definedPropertyNames(yield func(string) bool) {
+	for _, name := range obj.propOrder {
+		if definesProperty(obj, name) && !yield(name) {
+			return
+		}
+	}
 }
 
 func (tx *StoreTxn) TruthyPropertiesWithPrefixInAncestry(objID types.ObjID, prefix string) (map[string]bool, types.ErrorCode) {
@@ -397,7 +470,7 @@ func (tx *StoreTxn) TruthyPropertiesWithPrefixInAncestry(objID types.ObjID, pref
 	result := make(map[string]bool)
 	seenObjects := make(map[types.ObjID]bool)
 	decidedNames := make(map[string]bool)
-	lowerPrefix := strings.ToLower(prefix)
+	lowerPrefix := propertyNameKey(prefix)
 	queue := []types.ObjID{objID}
 
 	for len(queue) > 0 {
@@ -414,7 +487,7 @@ func (tx *StoreTxn) TruthyPropertiesWithPrefixInAncestry(objID types.ObjID, pref
 		}
 		tx.markPropertyScan(currentID, current)
 		for propName, prop := range current.properties.all() {
-			if !strings.HasPrefix(strings.ToLower(propName), lowerPrefix) {
+			if !strings.HasPrefix(propertyNameKey(propName), lowerPrefix) {
 				continue
 			}
 			tx.markPropertyRead(currentID, propName, prop)
@@ -483,6 +556,8 @@ func (tx *StoreTxn) SetPropertyValue(objID types.ObjID, name string, value types
 		defined: false,
 		version: inherited.version,
 	}
+	// The lookup above can file an owned-path resolution for the old view.
+	tx.invalidateOwnedPropResolve()
 	obj.properties.put(inheritedName, override)
 	tx.stagePropertyValueKey(objID, inheritedName, inheritedName, override, value, Property{}, false)
 	return types.E_NONE
@@ -522,7 +597,7 @@ func (tx *StoreTxn) writeLocalSlot(objID types.ObjID, obj *Object, actualName st
 }
 
 func (tx *StoreTxn) recordLastPropWrite(objID types.ObjID, queryName, canonicalKey string, obj *Object, pw *propertyWrite, baseIdx int32, setIdx int) {
-	if pw == nil || tx.live() || tx.diag != nil || tx.trackNewReads {
+	if tx.live() || tx.diag != nil || tx.trackNewReads {
 		return
 	}
 	if tx.mapKeys[propertyReadKey{objID: objID, name: canonicalKey}] != nil {
@@ -531,10 +606,19 @@ func (tx *StoreTxn) recordLastPropWrite(objID types.ObjID, queryName, canonicalK
 	if tx.staged != nil && len(tx.staged.propertyRenames) > 0 {
 		return
 	}
+	if pw == nil {
+		if tx.staged == nil {
+			return
+		}
+		if _, defined := tx.staged.propertyDefines[propertyWriteKey{objID: objID, name: canonicalKey}]; !defined {
+			return
+		}
+	}
 	if tx.lastPropWrite == nil {
 		tx.lastPropWrite = &lastPropWriteCache{}
 	}
-	*tx.lastPropWrite = lastPropWriteCache{
+	cache := tx.lastPropWrite
+	cache.slots[cache.next] = localPropWrite{
 		objID:     objID,
 		queryName: queryName,
 		key:       canonicalKey,
@@ -543,35 +627,50 @@ func (tx *StoreTxn) recordLastPropWrite(objID types.ObjID, queryName, canonicalK
 		baseIdx:   baseIdx,
 		setIdx:    setIdx,
 	}
+	cache.next = 1 - cache.next
 }
 
-func (tx *StoreTxn) writeLocalPropertyFast(lp *lastPropWriteCache, value types.Value) types.Value {
+func (tx *StoreTxn) cachedLocalProperty(objID types.ObjID, name string) *localPropWrite {
+	if tx.lastPropWrite == nil || tx.diag != nil || tx.trackNewReads {
+		return nil
+	}
+	for i := range tx.lastPropWrite.slots {
+		lp := &tx.lastPropWrite.slots[i]
+		if lp.obj != nil && lp.objID == objID && lp.queryName == name {
+			return lp
+		}
+	}
+	return nil
+}
+
+func (tx *StoreTxn) writeLocalPropertyFast(lp *localPropWrite, prop *Property, def *propertyDefine, value types.Value) types.Value {
 	pw := lp.pw
-	prev := pw.prop.value
+	prev := prop.value
 	if lp.obj.anonymous {
 		// As SetPropertyValue: a value written into an anonymous object escapes.
 		tx.store.MarkFinalizersEscaped(value)
 	}
-	if !pw.prop.clear && prev.Identical(value) {
+	if !prop.clear && prev.Identical(value) {
 		if tx.store != nil {
 			tx.store.propertyWriteElisions.Add(1)
 		}
 		return prev
 	}
-	if pw.hasOrig && !pw.orig.clear && pw.orig.value.Identical(value) {
-		pw.prop.clear = false
-		pw.prop.value = value
-		lp.obj.properties.updateAt(lp.key, lp.baseIdx, lp.setIdx, pw.prop)
+	if cache := tx.propResolve; cache != nil && cache.ownedGeneration != 0 {
+		cache.invalidateOwnedPropValue(lp.key)
+	}
+	prop.clear = false
+	prop.value = value
+	lp.obj.properties.updateAt(lp.key, lp.baseIdx, lp.setIdx, *prop)
+	if def != nil {
+		tx.staged.propertyDefines[propertyWriteKey{objID: lp.objID, name: lp.key}] = *def
+	} else if pw.hasOrig && !pw.orig.clear && pw.orig.value.Identical(value) {
 		delete(tx.propertyWrites, propertyWriteKey{objID: lp.objID, name: lp.key})
-		lp.pw = nil
+		tx.clearLastPropWrite()
 		if tx.store != nil {
 			tx.store.propertyWriteElisions.Add(1)
 		}
-		return prev
 	}
-	pw.prop.clear = false
-	pw.prop.value = value
-	lp.obj.properties.updateAt(lp.key, lp.baseIdx, lp.setIdx, pw.prop)
 	return prev
 }
 
@@ -623,11 +722,22 @@ func (tx *StoreTxn) WriteLocalProperty(objID types.ObjID, name string, value typ
 		}
 		return view.Value, LocalWriteDone, types.E_NONE, nil
 	}
-	if lp := tx.lastPropWrite; lp != nil && lp.pw != nil && lp.objID == objID && lp.queryName == name && tx.diag == nil && !tx.trackNewReads {
-		if err := check(lp.pw.prop.View(lp.key)); err != nil {
-			return types.None, LocalWriteRefused, types.E_NONE, err
+	if lp := tx.cachedLocalProperty(objID, name); lp != nil {
+		if pw := lp.pw; pw != nil {
+			if err := check(pw.prop.View(lp.key)); err != nil {
+				return types.None, LocalWriteRefused, types.E_NONE, err
+			}
+			return tx.writeLocalPropertyFast(lp, &pw.prop, nil, value), LocalWriteDone, types.E_NONE, nil
 		}
-		return tx.writeLocalPropertyFast(lp, value), LocalWriteDone, types.E_NONE, nil
+		// Definitions keep their spelling and value in the staged map.
+		if st := tx.staged; st != nil {
+			if def, ok := st.propertyDefines[propertyWriteKey{objID: objID, name: lp.key}]; ok {
+				if err := check(def.prop.View(lp.key)); err != nil {
+					return types.None, LocalWriteRefused, types.E_NONE, err
+				}
+				return tx.writeLocalPropertyFast(lp, &def.prop, &def, value), LocalWriteDone, types.E_NONE, nil
+			}
+		}
 	}
 	obj, ec := tx.existingObject(objID)
 	if ec != types.E_NONE {
@@ -674,8 +784,9 @@ func (tx *StoreTxn) SetPropertyInfo(objID types.ObjID, name string, owner *types
 		key := propertyWriteKey{objID: objID, name: actualName}
 		if st := tx.staged; st != nil {
 			delete(st.propertyDeletes, key)
-			if _, stagedDefine := st.propertyDefines[key]; stagedDefine {
-				lazySet(&st.propertyDefines, key, propertyDefine{name: actualName, prop: prop})
+			if def, stagedDefine := st.propertyDefines[key]; stagedDefine {
+				def.prop = prop
+				st.propertyDefines[key] = def
 				return types.E_NONE
 			}
 		}
@@ -842,6 +953,54 @@ func (tx *StoreTxn) ClearPropertyOverride(objID types.ObjID, name string) types.
 	if prop.defined {
 		return types.E_INVARG
 	}
+	tx.stagePropertyClear(objID, obj, actualName, prop)
+	return types.E_NONE
+}
+
+// ClearLivePropertyOverride checks authority against the resolved property and
+// clears the receiver's slot. A missing receiver is reported as E_INVARG.
+func (tx *StoreTxn) ClearLivePropertyOverride(objID types.ObjID, name string, programmer types.ObjID) types.ErrorCode {
+	if tx.direct {
+		return tx.store.writeNow(func(w *StoreTxn) types.ErrorCode { return w.ClearLivePropertyOverride(objID, name, programmer) })
+	}
+	obj, ec := tx.existingObject(objID)
+	if ec != types.E_NONE {
+		return types.E_INVARG
+	}
+	prop, key, ec := tx.findPropertyFrom(objID, obj, name)
+	if ec != types.E_NONE {
+		return ec
+	}
+	if !tx.AllowsProperty(programmer, prop.View(key), PropWrite) {
+		return types.E_PERM
+	}
+	local, exists := obj.properties.lookup(key)
+	if exists && local.defined {
+		return types.E_INVARG
+	}
+	tx.clearLastPropWrite()
+	obj = tx.mutableFacetsOf(objID, obj, facetProperties)
+	if !exists {
+		// Preserve the enumeration dependency recorded by LocalProperty and
+		// ClearPropertyOverride when the receiver has no local slot.
+		tx.markPropertyScan(objID, obj)
+		return types.E_NONE
+	}
+	tx.stagePropertyClear(objID, obj, key, local)
+	return types.E_NONE
+}
+
+// AllowsProperty checks live wizard authority only when the slot's owner or
+// permission bits do not already authorize the programmer.
+func (tx *StoreTxn) AllowsProperty(programmer types.ObjID, prop PropertyView, permission PropertyPerms) bool {
+	if programmer == prop.Owner || prop.Perms.Has(permission) {
+		return true
+	}
+	wizard, ec := tx.HasObjectFlag(programmer, FlagWizard)
+	return ec == types.E_NONE && wizard
+}
+
+func (tx *StoreTxn) stagePropertyClear(objID types.ObjID, obj *Object, actualName string, prop Property) {
 	// Clearing changes only the value's source. The inherited slot still owns
 	// per-object permissions/ownership, which property_info and checkpoints need.
 	prop.value = types.None
@@ -852,5 +1011,4 @@ func (tx *StoreTxn) ClearPropertyOverride(objID types.ObjID, name string) types.
 		delete(tx.staged.propertyDeletes, key)
 	}
 	lazySet(&tx.propertyWrites, key, &propertyWrite{name: actualName, prop: prop})
-	return types.E_NONE
 }

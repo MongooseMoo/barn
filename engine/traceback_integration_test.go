@@ -232,6 +232,46 @@ func TestUncaughtForkInvokesDatabaseErrorHandler(t *testing.T) {
 	}
 }
 
+func TestUncaughtHandlerReceivesRaisedCode(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		raise string
+		code  types.Value
+		msg   string
+		value types.Value
+	}{
+		{"integer", `raise(123, "boom", 42);`, types.NewInt(123), "boom", types.NewInt(42)},
+		{"string", `raise("oops", "msg", {9});`, types.NewStr("oops"), "msg", types.NewList([]types.Value{types.NewInt(9)})},
+		{"defaults", `raise(123);`, types.NewInt(123), "123", types.NewInt(0)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := dbstore.NewStore()
+			addServerVerbTestObject(t, store, 0, dbstore.FlagWizard)
+			addServerVerbTestObject(t, store, 2, dbstore.FlagUser|dbstore.FlagWizard)
+			if errCode := store.DirectTxn().DefineProperty(0, "handled_args", dbstore.NewProperty(
+				types.NewEmptyList(), 0, dbstore.PropRead|dbstore.PropWrite, false, true,
+			)); errCode != types.E_NONE {
+				t.Fatalf("define handled_args: %v", errCode)
+			}
+			admissionVerb(t, store, "handle_uncaught_error", "this.handled_args = args[1..3];", "return 1;")
+			admissionVerb(t, store, "boom", tc.raise)
+			s := NewRuntime(store)
+			t.Cleanup(s.Stop)
+			if _, err := s.RunServerVerbTask(0, "boom", nil, 2); err != nil {
+				t.Fatalf("run boom: %v", err)
+			}
+			got, errCode := store.DirectTxn().PropertyValue(0, "handled_args")
+			if errCode != types.E_NONE {
+				t.Fatalf("read handled_args: %v", errCode)
+			}
+			want := types.NewList([]types.Value{tc.code, types.NewStr(tc.msg), tc.value})
+			if !got.Equal(want) {
+				t.Errorf("handle_uncaught_error args[1..3] = %s, want %s", got, want)
+			}
+		})
+	}
+}
+
 func TestTruthyTaskTimeoutHandlerSuppressesGenericExceptionFallback(t *testing.T) {
 	store := dbstore.NewStore()
 	addServerVerbTestObject(t, store, 0, dbstore.FlagWizard)

@@ -10,7 +10,7 @@ import (
 )
 
 func TestJSONOverQuotaStringDoesNotGrowEncoderOutput(t *testing.T) {
-	for _, text := range []string{"abcd", "\t"} {
+	for _, text := range []string{"abcd", "\tx", "~09"} {
 		var output bytes.Buffer
 		g := jsonGenerator{enc: jsontext.NewEncoder(&output), maxBytes: 4}
 		if code := g.write(types.NewStr(text)); code != types.E_QUOTA {
@@ -44,20 +44,38 @@ func TestJSONEscapedBackslashRoundTrip(t *testing.T) {
 	}
 }
 
+func TestJSONMixedEscapes(t *testing.T) {
+	ctx := newTestExecution()
+	input := types.NewStr("\u2028" + `\u001a` + "~1Aé" + "\xff")
+	result := admitTestBuiltin("generate_json", ctx, []types.Value{input})
+	const wantJSON = `"\u2028\\u001a\u001Aé�"`
+	if !result.IsNormal() || result.Val.Str() != wantJSON {
+		t.Fatalf("generate_json: %+v, want %q", result, wantJSON)
+	}
+	result = admitTestBuiltin("parse_json", ctx, []types.Value{result.Val})
+	const wantMOO = `~E2~80~A8\u001a~1Aé�`
+	if !result.IsNormal() || result.Val.Str() != wantMOO {
+		t.Fatalf("parse_json: %+v, want %q", result, wantMOO)
+	}
+}
+
 func TestJSONTaskValueQuotas(t *testing.T) {
-	const encodedTabSize = len(`"\u0009"`)
-	const encodedCollectionSize = len(`{"\u0009":[1.5,"\u0009"]}`)
+	const encodedRawTabSize = len(`"\t"`)
+	const encodedBinaryTabSize = len(`"\u0009"`)
+	const encodedCollectionSize = len(`{"\u0009":[1.5,"\t"]}`)
 	listSize := ValueBytes(types.NewList([]types.Value{types.NewInt(1)}))
 	mapSize := ValueBytes(types.NewMap([][2]types.Value{{types.NewStr("k"), types.NewInt(1)}}))
 	tab := types.NewStr("\t")
+	binaryTab := types.NewStr("~09")
 	list := types.NewList([]types.Value{types.NewFloat(1.5), tab})
-	collection := types.NewMap([][2]types.Value{{tab, list}})
+	collection := types.NewMap([][2]types.Value{{binaryTab, list}})
 	for _, tc := range []struct {
 		name, builtin, mode              string
 		input                            types.Value
 		stringLimit, listLimit, mapLimit int
 	}{
-		{"generate scalar", "generate_json", "", tab, encodedTabSize, 0, 0},
+		{"generate raw tab", "generate_json", "", tab, encodedRawTabSize, 0, 0},
+		{"generate binary tab", "generate_json", "", binaryTab, encodedBinaryTabSize, 0, 0},
 		{"generate collection", "generate_json", "embedded-types", collection, encodedCollectionSize, 0, 0},
 		{"parse string", "parse_json", "", types.NewStr(`"\u0000"`), 3, 0, 0},
 		{"parse typed string", "parse_json", "embedded-types", types.NewStr(`"\u0000|str"`), 3, 0, 0},
@@ -216,9 +234,7 @@ func TestParseJsonNullMapsToENone(t *testing.T) {
 }
 
 // ToastStunt 2.8 parse_json fails when two members of one object map to the
-// same MOO key (handle_end_map in json.cc). These are its test_json.rb cases,
-// less the two whose collision depends on Toast decoding escapes to byte
-// escape text; Barn's keys are compared as Barn decodes them.
+// same MOO key (handle_end_map in json.cc).
 func TestParseJsonRejectsDuplicateObjectKeys(t *testing.T) {
 	tests := []struct {
 		json string
@@ -300,7 +316,7 @@ func TestParseJsonToastEscapeSemantics(t *testing.T) {
 	}{
 		{name: "escaped backslash before t", json: `"a\\temp"`, want: `a\temp`},
 		{name: "tab short escape", json: `"a\tb"`, want: "a\tb"},
-		{name: "tab unicode escape", json: `"a\u0009b"`, want: "a\tb"},
+		{name: "tab unicode escape", json: `"a\u0009b"`, want: "a~09b"},
 		{name: "newline short escape", json: `"a\nb"`, want: "a~0Ab"},
 		{name: "windows path", json: `"C:\\temp"`, want: `C:\temp`},
 		{name: "backspace short escape", json: `"a\bb"`, want: "a~08b"},
@@ -310,7 +326,7 @@ func TestParseJsonToastEscapeSemantics(t *testing.T) {
 		{name: "private use character", json: `"\uE000"`, want: "~EE~80~80"},
 		// The v1 decoder's internal escape marker began with this text and
 		// decoded such a string to "~0A"; it is ordinary text.
-		{name: "old escape marker text", json: `"\uE000barn-json-control-0-n~0A"`, want: "~EE~80~80barn-json-control-0-n~7E0A"},
+		{name: "old escape marker text", json: `"\uE000barn-json-control-0-n~0A"`, want: "~EE~80~80barn-json-control-0-n~0A"},
 	}
 
 	ctx := newTestExecution()

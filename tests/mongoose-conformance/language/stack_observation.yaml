@@ -1,0 +1,112 @@
+name: stack_observation
+tests:
+  - name: stack_observation_bound_catch_frame_order_and_lines
+    statement: |
+      parent = create($nothing);
+      child = create(parent);
+      add_verb(parent, {player, "rxd", "inner"}, {"this", "none", "this"});
+      set_verb_code(parent, "inner", {"x = 1;", "return x / 0;"});
+      add_verb(parent, {player, "rxd", "middle"}, {"this", "none", "this"});
+      set_verb_code(parent, "middle", {"try", "  this:inner();", "except e (E_DIV)", "  return e[4];", "endtry"});
+      add_verb(parent, {player, "rxd", "outer"}, {"this", "none", "this"});
+      set_verb_code(parent, "outer", {"return this:middle();"});
+      frames = child:outer();
+      return {length(frames), frames[1][1] == child, frames[1][2], frames[1][4] == parent, frames[1][6], frames[2][1] == child, frames[2][2], frames[2][4] == parent, frames[2][6]};
+    expect:
+      value: [2, 1, inner, 1, 2, 1, middle, 1, 2]
+
+  - name: stack_observation_callers_optional_lines_and_receiver
+    statement: |
+      parent = create($nothing);
+      child = create(parent);
+      add_verb(parent, {player, "rxd", "reader"}, {"this", "none", "this"});
+      set_verb_code(parent, "reader", {"return {callers()[1], callers(0)[1], callers(1)[1], call_function(\"callers\", 1)[1]};"});
+      add_verb(parent, {player, "rxd", "driver"}, {"this", "none", "this"});
+      set_verb_code(parent, "driver", {"x = 1;", "return this:reader();"});
+      rows = child:driver();
+      return {length(rows[1]), rows[1] == rows[2], rows[1][1] == child, rows[1][2], rows[1][4] == parent, length(rows[3]), rows[3][6], rows[3] == rows[4]};
+    expect:
+      value: [5, 1, 1, driver, 1, 6, 2, 1]
+
+  - name: move_accept_traceback_includes_catching_verb
+    statement: |
+      dest = create($nothing);
+      driver = create($nothing);
+      thing = create($nothing);
+      add_verb(dest, {player, "rxd", "accept"}, {"this", "none", "this"});
+      set_verb_code(dest, "accept", {"return 1 / 0;"});
+      add_verb(driver, {player, "rxd", "driver"}, {"this", "none", "this"});
+      set_verb_code(driver, "driver", {"try", "  move(args[1], args[2]);", "except e (E_DIV)", "  return e[4];", "endtry"});
+      add_verb(driver, {player, "rxd", "outer"}, {"this", "none", "this"});
+      set_verb_code(driver, "outer", {"return this:driver(@args);"});
+      rows = driver:outer(thing, dest);
+      names = {}; lines = {};
+      for row in (rows) names = {@names, row[2]}; lines = {@lines, row[6]}; endfor
+      return {names, lines};
+    expect:
+      value: [[accept, move, driver], [1, 2, 2]]
+  - name: create_initialize_traceback_includes_catching_verb
+    statement: |
+      parent = create($nothing);
+      driver = create($nothing);
+      add_verb(parent, {player, "rxd", "initialize"}, {"this", "none", "this"});
+      set_verb_code(parent, "initialize", {"return 1 / 0;"});
+      add_verb(driver, {player, "rxd", "driver"}, {"this", "none", "this"});
+      set_verb_code(driver, "driver", {"try", "  create(args[1]);", "except e (E_DIV)", "  return e[4];", "endtry"});
+      rows = driver:driver(parent);
+      names = {}; lines = {};
+      for row in (rows) names = {@names, row[2]}; lines = {@lines, row[6]}; endfor
+      return {names, lines};
+    expect:
+      value: [[initialize, create, driver], [1, 2, 2]]
+  - name: recycle_traceback_includes_catching_verb
+    statement: |
+      thing = create($nothing);
+      driver = create($nothing);
+      add_verb(thing, {player, "rxd", "recycle"}, {"this", "none", "this"});
+      set_verb_code(thing, "recycle", {"return 1 / 0;"});
+      add_verb(driver, {player, "rxd", "driver"}, {"this", "none", "this"});
+      set_verb_code(driver, "driver", {"try", "  recycle(args[1]);", "except e (E_DIV)", "  return e[4];", "endtry"});
+      rows = driver:driver(thing);
+      names = {}; lines = {};
+      for row in (rows) names = {@names, row[2]}; lines = {@lines, row[6]}; endfor
+      return {names, lines};
+    expect:
+      value: [[recycle, recycle, driver], [1, 2, 2]]
+  - name: nested_builtin_traceback_counts_each_transition
+    statement: |
+      dest = create($nothing);
+      parent = create($nothing);
+      driver = create($nothing);
+      add_verb(dest, {player, "rxd", "accept"}, {"this", "none", "this"});
+      set_verb_code(dest, "accept", {"return 1 / 0;"});
+      add_verb(parent, {player, "rxd", "initialize"}, {"this", "none", "this"});
+      set_verb_code(parent, "initialize", {"return call_function(\"move\", this, args[1]);"});
+      add_verb(driver, {player, "rxd", "driver"}, {"this", "none", "this"});
+      set_verb_code(driver, "driver", {"try", "  create(args[1], player, {args[2]});", "except e (E_DIV)", "  return e[4];", "endtry"});
+      rows = driver:driver(parent, dest);
+      names = {}; lines = {};
+      for row in (rows) names = {@names, row[2]}; lines = {@lines, row[6]}; endfor
+      return {names, lines};
+    expect:
+      value: [[accept, call_function, initialize, create, driver], [1, 2, 1, 2, 2]]
+  - name: user_eval_traceback_reaches_catching_verb
+    statement: |
+      driver = create($nothing);
+      add_verb(driver, {player, "rxd", "driver"}, {"this", "none", "this"});
+      set_verb_code(driver, "driver", {"try", "  eval(\"return 1 / 0;\");", "except e (E_DIV)", "  return e[4];", "endtry"});
+      rows = driver:driver();
+      names = {}; lines = {};
+      for row in (rows) names = {@names, row[2]}; lines = {@lines, row[6]}; endfor
+      return {names, lines};
+    expect:
+      value: [["", eval, driver], [1, 2, 2]]
+  - name: user_eval_catcher_keeps_its_own_frame_only
+    statement: |
+      result = eval("try return 1 / 0; except e (E_DIV) return e[4]; endtry");
+      rows = result[2];
+      names = {}; lines = {};
+      for row in (rows) names = {@names, row[2]}; lines = {@lines, row[6]}; endfor
+      return {names, lines};
+    expect:
+      value: [[""], [2]]

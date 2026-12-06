@@ -53,8 +53,8 @@ type goMap struct {
 	index    *mapIndex
 	count    int
 	rootOnce sync.Once
-	// equalityProof caches the ordered-key check and can rule out equality
-	// for indexed maps with ordinary string keys and integer values.
+	// equalityProof caches facts about immutable contents. Its low bits
+	// hold the mismatch fingerprint; the high bits hold independent proofs.
 	equalityProof atomic.Uint32
 	root          *toastLookupNode
 	// finalizable caches whether any key or value (transitively) is an
@@ -106,7 +106,7 @@ func mapKeyMatches(a, b Value) bool {
 	case TYPE_ANON, TYPE_ERR, TYPE_BOOL:
 		return specialMapKeyScalar(a) == specialMapKeyScalar(b)
 	case TYPE_STR:
-		return equalFoldedASCII(a.Str(), b.Str())
+		return EqualFoldASCII(a.Str(), b.Str())
 	case TYPE_FLOAT:
 		fa, fb := a.Float(), b.Float()
 		if fa == 0 {
@@ -166,7 +166,7 @@ func (h *flatMapHeader) entries() []flatEntry {
 }
 
 func flatMapValue(h *flatMapHeader) Value {
-	return Value{tag: TYPE_MAP, n: uint64(h.count), ref: unsafe.Pointer(h)}
+	return Value{tag: int32(TYPE_MAP), n: uint64(h.count), ref: unsafe.Pointer(h), finalization: uint8(h.finalizable ^ finalizableNone)}
 }
 
 func (h *flatMapHeader) mapBytes() int {
@@ -612,6 +612,10 @@ func toastLookupDoubleRotate(root *toastLookupNode, dir int) *toastLookupNode {
 }
 
 func toastLookupInsert(root *toastLookupNode, entry mapEntry) *toastLookupNode {
+	return insertMapLookupEntry(root, entry, CompareMapKeys)
+}
+
+func insertMapLookupEntry(root *toastLookupNode, entry mapEntry, compare func(Value, Value) int) *toastLookupNode {
 	if root == nil {
 		return &toastLookupNode{entry: entry}
 	}
@@ -645,7 +649,7 @@ func toastLookupInsert(root *toastLookupNode, entry mapEntry) *toastLookupNode {
 			}
 		}
 
-		comparison := toastMapCompare(current.entry.key, entry.key, false)
+		comparison := compare(current.entry.key, entry.key)
 		if comparison == 0 {
 			break
 		}
@@ -682,7 +686,7 @@ func keyHash(v Value) mapHash {
 		return mapHash{typeCode: v.Type(), scalar: uint64(v.Obj())}
 	}
 	if v.Type() == TYPE_STR {
-		return mapHash{typeCode: v.Type(), text: foldASCII(v.Str())}
+		return mapHash{typeCode: v.Type(), text: FoldASCII(v.Str())}
 	}
 	if v.Type() == TYPE_FLOAT {
 		f := v.Float()
@@ -963,7 +967,20 @@ func (v Value) mapPairsList() [][2]Value {
 // mapEqual is MOO map ==. The common case can pair entries by map key without
 // building either lookup tree.
 func mapEqual(a, b Value) bool {
-	return entriesEqual(a, b, matchEqualMapEntries, equalOrderedMapPairs)
+	var same *goMap
+	if a.ref == b.ref && a.n == 0 {
+		same = a.goMap()
+		if same.equalityProof.Load()&mapEqualitySelf != 0 {
+			return true
+		}
+	}
+	equal := entriesEqual(a, b, matchEqualMapEntries, equalOrderedMapPairs)
+	if equal && same != nil {
+		// Do not infer reflexivity from identity: keys or nested values
+		// can contain NaN. Cache only the operator's successful comparison.
+		same.equalityProof.Or(mapEqualitySelf)
+	}
+	return equal
 }
 
 func matchEqualMapEntries(key, val, otherKey, otherVal Value, found bool) (equal, ordered bool) {
@@ -979,11 +996,13 @@ func equalOrderedMapPairs(left, right [][2]Value) bool {
 	return true
 }
 
-// MapEntriesEqual compares two maps by pairing keys. match can request an
-// ordered comparison when it recognizes another possible match. equalOrdered
-// receives two equal-length pair lists in lookup-tree order. Either map can
-// supply the first key and value passed to match. The comparison may reject
-// unequal ordinary string-keyed integer maps without calling either function.
+// MapEntriesEqual compares maps for strict MOO equality by pairing keys.
+// match rejects missing pairs but can request an ordered comparison when it
+// recognizes another possible match. equalOrdered
+// receives two equal-length pair lists in the historical equality order. Either map can
+// supply the first key and value passed to match. Both MOO equality modes
+// agree on identical ordinary keys and integer values, so the comparison can
+// resolve those pairs without calling match.
 func MapEntriesEqual(a, b Value, match func(key, val, otherKey, otherVal Value, found bool) (equal, ordered bool), equalOrdered func(left, right [][2]Value) bool) bool {
 	return entriesEqual(a, b, match, equalOrdered)
 }
@@ -996,26 +1015,57 @@ func entriesEqual(a, b Value, match func(key, val, otherKey, otherVal Value, fou
 	if count == 0 {
 		return true
 	}
+	var am, bm *goMap
+	var leftProof, rightProof uint32
 	if a.n == 0 && b.n == 0 {
-		am, bm := a.goMap(), b.goMap()
+		am, bm = a.goMap(), b.goMap()
+		leftProof, rightProof = am.equalityProof.Load(), bm.equalityProof.Load()
 		if am.index != nil && bm.index != nil {
-			left, right := am.equalityProof.Load(), bm.equalityProof.Load()
+			left, right := leftProof&^mapEqualityFlags, rightProof&^mapEqualityFlags
 			if left >= firstMapFingerprint && right >= firstMapFingerprint && left != right {
 				return false
 			}
 		}
 	}
+	plain := leftProof&rightProof&mapEqualityPlain != 0
 	var ordered, stringMismatch bool
 	if allMatched(a, b, func(key, val, otherKey, otherVal Value, found bool) bool {
-		if mapStringKeyNeedsOrder(key) {
+		if !plain && mapStringKeyNeedsOrder(key) {
 			ordered = true
 			return false
 		}
+		if found && val.Type() == TYPE_INT && otherVal.Type() == TYPE_INT && val.n == otherVal.n {
+			// Lookup already paired the integer key, or paired ASCII string
+			// keys case-insensitively. Only identical spelling is accepted by
+			// both comparators.
+			switch key.Type() {
+			case TYPE_INT:
+				return true
+			case TYPE_STR:
+				if key.Str() == otherKey.Str() {
+					return true
+				}
+			}
+		}
 		var equal bool
 		equal, ordered = match(key, val, otherKey, otherVal, found)
+		if !equal && (key.Type() == TYPE_BOOL || key.Type() == TYPE_INT && (key.Int() == 0 || key.Int() == 1)) {
+			// Lookup distinguishes key types. Ordered equality can pair a
+			// boolean with its integer equivalent in the other map.
+			ordered = true
+		}
 		stringMismatch = !equal && key.Type() == TYPE_STR
 		return equal
 	}) {
+		// The unordered walk paired every key by lookup and saw no
+		// special string key. Lookup cannot pair a special key with an
+		// ordinary one, and the maps have equal lengths.
+		if am != nil && !plain {
+			am.equalityProof.Or(mapEqualityPlain)
+			if am != bm {
+				bm.equalityProof.Or(mapEqualityPlain)
+			}
+		}
 		return true
 	}
 	// A plain string key can have a Unicode or escaped counterpart, and the
@@ -1026,7 +1076,7 @@ func entriesEqual(a, b Value, match func(key, val, otherKey, otherVal Value, fou
 	if !ordered {
 		return false
 	}
-	left, right := a.mapPairsList(), b.mapPairsList()
+	left, right := a.mapEqualityPairs(), b.mapEqualityPairs()
 	if len(left) != len(right) {
 		return false
 	}
@@ -1039,11 +1089,44 @@ func entriesEqual(a, b Value, match func(key, val, otherKey, otherVal Value, fou
 	return equalOrdered(left, right)
 }
 
+// mapEqualityPairs preserves the historical Unicode-folded representatives
+// used by map equality. Only equality walks this temporary tree. Lookup,
+// iteration, and serialization use the ASCII-folded order of stored keys.
+func (v Value) mapEqualityPairs() [][2]Value {
+	if mapStringMismatchProof(v) != mapOrderedKeys {
+		return v.mapPairsList()
+	}
+	var root *toastLookupNode
+	if v.n != 0 {
+		for _, entry := range v.flatMap().entries() {
+			root = insertMapLookupEntry(root, entry.mapEntry, compareMapEqualityKeys)
+		}
+	} else {
+		for _, entry := range v.goMap().insertionEntries() {
+			root = insertMapLookupEntry(root, entry, compareMapEqualityKeys)
+		}
+	}
+	return root.appendInOrder(make([][2]Value, 0, v.Len()))
+}
+
+func compareMapEqualityKeys(a, b Value) int {
+	if a.Type() == TYPE_STR && b.Type() == TYPE_STR && equalFoldedUTF8(a.Str(), b.Str()) {
+		return 0
+	}
+	return CompareMapKeys(a, b)
+}
+
 const (
 	mapEqualityUnchecked uint32 = iota
 	mapOrderedKeys
 	mapNoFingerprint
 	firstMapFingerprint
+)
+
+const (
+	mapEqualitySelf  uint32 = 1 << 31
+	mapEqualityPlain uint32 = 1 << 30
+	mapEqualityFlags        = mapEqualitySelf | mapEqualityPlain
 )
 
 func mapStringMismatchProof(v Value) uint32 {
@@ -1069,7 +1152,7 @@ func (m *goMap) stringMismatchProof() uint32 {
 		}
 		return mapNoFingerprint
 	}
-	if proof := m.equalityProof.Load(); proof != mapEqualityUnchecked {
+	if proof := m.equalityProof.Load() &^ mapEqualityFlags; proof != mapEqualityUnchecked {
 		return proof
 	}
 	var fingerprint uint32
@@ -1094,17 +1177,19 @@ func (m *goMap) stringMismatchProof() uint32 {
 	case !fingerprintable:
 		proof = mapNoFingerprint
 	default:
-		proof = fingerprint
+		proof = fingerprint &^ mapEqualityFlags
 		if proof < firstMapFingerprint {
 			proof += firstMapFingerprint
 		}
 	}
-	m.equalityProof.Store(proof)
+	// Concurrent scans derive the same fingerprint. Preserve other proofs
+	// that a successful comparison may have published in the meantime.
+	m.equalityProof.Or(proof)
 	return proof
 }
 
-// Map lookup folds only ASCII. Ordered keys can also fold Unicode, and == can
-// match a binary escape to its control byte.
+// Map lookup and order fold only ASCII. String equality also folds Unicode
+// and can match a binary escape to its control byte.
 func mapStringKeyNeedsOrder(key Value) bool {
 	if key.Type() != TYPE_STR {
 		return false
@@ -1211,6 +1296,8 @@ func indexPairMatched(n, o *mapIndex, depth uint, visit func(key, val, otherKey,
 			found := false
 			switch {
 			case o == nil:
+			case i < len(o.entries) && o.entries[i].hash == e.hash:
+				match, found = o.entries[i].entry, true
 			case o.entries != nil:
 				match, found = mapIndexLeafGet(o, e.hash)
 			default:
@@ -1224,14 +1311,14 @@ func indexPairMatched(n, o *mapIndex, depth uint, visit func(key, val, otherKey,
 	case o == nil || o.entries != nil:
 		// n's keys below here would all sit in o's single leaf, if anywhere.
 		for _, child := range n.children {
-			if !indexPairMatched(child, o, depth+1, visit) {
+			if child != nil && !indexPairMatched(child, o, depth+1, visit) {
 				return false
 			}
 		}
 		return true
 	default:
 		for i, child := range n.children {
-			if !indexPairMatched(child, o.children[i], depth+1, visit) {
+			if child != nil && !indexPairMatched(child, o.children[i], depth+1, visit) {
 				return false
 			}
 		}
@@ -1299,13 +1386,11 @@ func flatIndexMatched(v Value, n *mapIndex, visit func(key, val, otherKey, other
 
 // mapValue boxes a goMap into a Value.
 func mapValue(m *goMap) Value {
-	return Value{tag: TYPE_MAP, ref: unsafe.Pointer(m)}
+	return Value{tag: int32(TYPE_MAP), ref: unsafe.Pointer(m), finalization: uint8(m.finalizable ^ finalizableNone)}
 }
 
-// emptyMap is the payload of every map NewEmptyMap and NewMap build with no
-// pairs. A map is immutable once built; the only lazily written state is the
-// lookup tree, which is resolved here so readers of the shared payload never
-// write to it, and finalizableResolved, which a known finalizable never reads.
+// emptyMap is the shared payload for empty maps. Resolve the lookup tree
+// here and start with a known finalizable state.
 var emptyMap = func() *goMap {
 	m := &goMap{finalizable: finalizableNone, byteSize: listVarOverhead}
 	m.toastRoot()
@@ -1638,17 +1723,18 @@ func (n *toastLookupNode) appendPairs(pairs [][2]Value, first, last int) [][2]Va
 // order as Pairs. Iterators can retain these snapshots without allocating a
 // pair container for every entry. The caller owns both returned slices.
 func (v Value) MapColumns() (values, keys []Value) {
-	keys = make([]Value, v.Len())
-	return v.mapValueColumn(keys), keys
+	root := v.mapToastRoot()
+	keys = make([]Value, root.subtreeSize())
+	return root.valueColumn(keys), keys
 }
 
 // MapValues returns a fresh slice of values in the same tree order as Pairs.
 func (v Value) MapValues() []Value {
-	return v.mapValueColumn(nil)
+	return v.mapToastRoot().valueColumn(nil)
 }
 
-func (v Value) mapValueColumn(keys []Value) []Value {
-	values := make([]Value, v.Len())
+func (root *toastLookupNode) valueColumn(keys []Value) []Value {
+	values := make([]Value, root.subtreeSize())
 	i := 0
 	var visit func(*toastLookupNode)
 	visit = func(node *toastLookupNode) {
@@ -1663,7 +1749,7 @@ func (v Value) mapValueColumn(keys []Value) []Value {
 		i++
 		visit(node.link[1])
 	}
-	visit(v.mapToastRoot())
+	visit(root)
 	return values
 }
 

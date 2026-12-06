@@ -143,9 +143,9 @@ func wasmInfo(info wasmbuiltins.Info) types.Value {
 
 func wasmDescriptors() []Descriptor {
 	return []Descriptor{
-		function("wasm_call", builtinWASMCall, 1, -1, int64(types.TYPE_STR)).withCapability(config.BarnExtensions),
-		function("wasm_modules", builtinWASMModules, 0, 0).withCapability(config.BarnExtensions),
-		function("wasm_load", builtinWASMLoad, 1, 1, int64(types.TYPE_STR)).withEffect(ImplementationOwned).withCapability(config.BarnExtensions),
-		function("wasm_unload", builtinWASMUnload, 1, 1, int64(types.TYPE_STR)).withEffect(ImplementationOwned).withCapability(config.BarnExtensions),
+		function("wasm_call", Ambient, builtinWASMCall, 1, -1, int64(types.TYPE_STR)).withCapability(config.BarnExtensions),
+		function("wasm_modules", Ambient, builtinWASMModules, 0, 0).withCapability(config.BarnExtensions),
+		function("wasm_load", Ambient, builtinWASMLoad, 1, 1, int64(types.TYPE_STR)).withEffect(ImplementationOwned).withCapability(config.BarnExtensions),
+		function("wasm_unload", Ambient, builtinWASMUnload, 1, 1, int64(types.TYPE_STR)).withEffect(ImplementationOwned).withCapability(config.BarnExtensions),
 	}
 }

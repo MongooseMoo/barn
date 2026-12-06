@@ -8,6 +8,7 @@ import (
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/parser"
 	"github.com/MongooseMoo/barn/preposition"
+	"github.com/MongooseMoo/barn/sourcekey"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -120,28 +121,11 @@ func builtinVerbs(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 
-	if errCode := objectExistsForRead(ctx, objID); errCode != types.E_NONE {
-		return types.Err(types.E_INVARG)
-	}
-	allowed, errCode := objectAllowsForRead(ctx, objID, dbstore.FlagRead)
+	list, errCode := readTxn(ctx).ReadableVerbs(objID, ctx.Programmer, ctx.IsWizard)
 	if errCode != types.E_NONE {
 		return types.Err(errCode)
 	}
-	if !allowed {
-		return types.Err(types.E_PERM)
-	}
-
-	names, errCode := verbNamesForRead(ctx, objID)
-	if errCode != types.E_NONE {
-		return types.Err(errCode)
-	}
-
-	values := make([]types.Value, 0, len(names))
-	for _, name := range names {
-		values = append(values, types.NewStr(name))
-	}
-
-	return types.Ok(types.NewList(values))
+	return types.Ok(list)
 }
 
 // builtinVerbInfo: verb_info(object, name-or-index) → LIST
@@ -248,14 +232,47 @@ func builtinVerbCode(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(errCode)
 	}
 
+	fullyParen := len(args) >= 3 && args[2].Truthy()
+	unindented := len(args) >= 4 && !args[3].Truthy()
+	if ctx.Registry == nil || !verb.CodeKey.IsSet() {
+		return types.Ok(formatVerbCode(verb.Code, fullyParen, unindented))
+	}
+	return types.Ok(ctx.Registry.displayVerbCode(verb, fullyParen, unindented))
+}
+
+type verbCodeCacheEntry struct {
+	key   sourcekey.Key
+	lines types.Value
+}
+
+func (r *Registry) displayVerbCode(verb dbstore.VerbView, fullyParen, unindented bool) types.Value {
+	mode := 0
+	if fullyParen {
+		mode |= 1
+	}
+	if unindented {
+		mode |= 2
+	}
+	// Use the snapshot's content key. A staged edit and an older snapshot may
+	// both refer to the same verb identity while carrying different source.
+	// Hash bucket collisions only replace entries, and each entry is immutable.
+	slot := &r.verbCodeCache[verb.CodeKey.Uint64()%uint64(len(r.verbCodeCache))][mode]
+	if entry := slot.Load(); entry != nil && entry.key == verb.CodeKey {
+		return entry.lines
+	}
+	lines := formatVerbCode(verb.Code, fullyParen, unindented)
+	slot.Store(&verbCodeCacheEntry{key: verb.CodeKey, lines: lines})
+	return lines
+}
+
+func formatVerbCode(sourceLines []string, fullyParen, unindented bool) types.Value {
 	// Toast reconstructs canonical source from the parsed verb program. Preserve
 	// raw legacy source only when it cannot be parsed.
-	sourceLines := verb.Code
 	source := strings.Join(sourceLines, "\n")
 	if program, err := parser.NewParser(source).ParseProgram(); err == nil {
 		sourceLines, _ = parser.FormatMOOWith(program, parser.FormatOptions{
-			FullyParenthesized: len(args) >= 3 && args[2].Truthy(),
-			Unindented:         len(args) >= 4 && !args[3].Truthy(),
+			FullyParenthesized: fullyParen,
+			Unindented:         unindented,
 			ElseIfArms:         parser.ElseIfArms(source, program),
 			ToastFloats:        true,
 		})
@@ -267,7 +284,7 @@ func builtinVerbCode(ctx *Execution, args []types.Value) types.Result {
 		lines[i] = types.NewStr(line)
 	}
 
-	return types.Ok(types.NewList(lines))
+	return types.NewList(lines)
 }
 
 // builtinAddVerb: add_verb(object, info, args) → INT
@@ -855,16 +872,16 @@ func builtinDisassemble(ctx *Execution, args []types.Value) types.Result {
 
 func verbsDescriptors() []Descriptor {
 	return []Descriptor{
-		function("respond_to", builtinRespondTo, 2, 2, -1, 2),
-		function("verbs", builtinVerbs, 1, 1, -1),
-		function("verb_info", builtinVerbInfo, 2, 2, -1, -1),
-		function("verb_args", builtinVerbArgs, 2, 2, -1, -1),
-		function("verb_code", builtinVerbCode, 2, 4, -1, -1, -1, -1),
-		function("add_verb", builtinAddVerb, 3, 3, -1, 4, 4),
-		function("delete_verb", builtinDeleteVerb, 2, 2, -1, -1),
-		function("set_verb_info", builtinSetVerbInfo, 3, 3, -1, -1, 4),
-		function("set_verb_args", builtinSetVerbArgs, 3, 3, -1, -1, 4),
-		function("set_verb_code", builtinSetVerbCode, 3, 3, -1, -1, 4),
-		function("disassemble", builtinDisassemble, 2, 2, -1, -1),
+		function("respond_to", Ambient, builtinRespondTo, 2, 2, -1, 2),
+		function("verbs", Ambient, builtinVerbs, 1, 1, -1),
+		function("verb_info", Ambient, builtinVerbInfo, 2, 2, -1, -1),
+		function("verb_args", Ambient, builtinVerbArgs, 2, 2, -1, -1),
+		function("verb_code", Ambient, builtinVerbCode, 2, 4, -1, -1, -1, -1),
+		function("add_verb", Ambient, builtinAddVerb, 3, 3, -1, 4, 4),
+		function("delete_verb", Ambient, builtinDeleteVerb, 2, 2, -1, -1),
+		function("set_verb_info", Ambient, builtinSetVerbInfo, 3, 3, -1, -1, 4),
+		function("set_verb_args", Ambient, builtinSetVerbArgs, 3, 3, -1, -1, 4),
+		function("set_verb_code", Ambient, builtinSetVerbCode, 3, 3, -1, -1, 4),
+		function("disassemble", Ambient, builtinDisassemble, 2, 2, -1, -1),
 	}
 }

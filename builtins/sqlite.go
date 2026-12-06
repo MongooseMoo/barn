@@ -855,14 +855,14 @@ func builtinSqliteInterrupt(ctx *Execution, args []types.Value) types.Result {
 
 func sqliteDescriptors() []Descriptor {
 	return []Descriptor{
-		function("sqlite_open", builtinSqliteOpen, 1, 2, 2, 0).withEffect(Irreversible).withCapability(config.SQLite),
-		function("sqlite_close", builtinSqliteClose, 1, 1, 0).withEffect(Irreversible).withCapability(config.SQLite),
-		function("sqlite_handles", builtinSqliteHandles, 0, 0).withCapability(config.SQLite),
-		function("sqlite_info", builtinSqliteInfo, 1, 1, 0).withCapability(config.SQLite),
-		function("sqlite_query", builtinSqliteQuery, 2, 3, 0, 2, -1).withEffect(ImplementationOwned).withCapability(config.SQLite),
-		function("sqlite_execute", builtinSqliteExecute, 3, 3, 0, 2, 4).withEffect(ImplementationOwned).withCapability(config.SQLite),
-		function("sqlite_last_insert_row_id", builtinSqliteLastInsertRowID, 1, 1, 0).withCapability(config.SQLite),
-		function("sqlite_limit", builtinSqliteLimit, 3, 3, 0, -1, 0).withEffect(Irreversible).withCapability(config.SQLite),
-		function("sqlite_interrupt", builtinSqliteInterrupt, 1, 1, 0).withEffect(Irreversible).withCapability(config.SQLite),
+		function("sqlite_open", Ambient, builtinSqliteOpen, 1, 2, 2, 0).withEffect(Irreversible).withCapability(config.SQLite),
+		function("sqlite_close", Ambient, builtinSqliteClose, 1, 1, 0).withEffect(Irreversible).withCapability(config.SQLite),
+		function("sqlite_handles", Ambient, builtinSqliteHandles, 0, 0).withCapability(config.SQLite),
+		function("sqlite_info", Ambient, builtinSqliteInfo, 1, 1, 0).withCapability(config.SQLite),
+		function("sqlite_query", Ambient, builtinSqliteQuery, 2, 3, 0, 2, -1).withEffect(ImplementationOwned).withCapability(config.SQLite),
+		function("sqlite_execute", Ambient, builtinSqliteExecute, 3, 3, 0, 2, 4).withEffect(ImplementationOwned).withCapability(config.SQLite),
+		function("sqlite_last_insert_row_id", Ambient, builtinSqliteLastInsertRowID, 1, 1, 0).withCapability(config.SQLite),
+		function("sqlite_limit", Ambient, builtinSqliteLimit, 3, 3, 0, -1, 0).withEffect(Irreversible).withCapability(config.SQLite),
+		function("sqlite_interrupt", Ambient, builtinSqliteInterrupt, 1, 1, 0).withEffect(Irreversible).withCapability(config.SQLite),
 	}
 }

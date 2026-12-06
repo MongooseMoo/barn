@@ -169,6 +169,7 @@ jobs:
             if [ "$FUZZ_TARGET" = FuzzCheckpointResumeEquivalence ]; then
               # The coordinator can report a killed worker without recording a
               # crash input. Keep bounded cgroup samples with the retained logs.
+              export BARN_CHECKPOINT_HEAP_LOGS="$logs" BARN_CHECKPOINT_HEAP_ATTEMPT="$run"
               observer=(python3 scripts/memory_check.py --observe-runner
                 --output "$logs/runner-memory-$(printf %03d "$run").log" --)
             fi
@@ -481,6 +482,19 @@ jobs:
           path: .fuzz/retained
       - *comparison-toast
       - *comparison-barn
+      - name: Compare the Toast-loadable checkpoint with its source world
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/toast-loadable-fixture"
+          evidence=toast-reads-barn-db/toast-loadable
+          mkdir -p "$fixture"
+          BARN_TOAST_LOADABLE_KEEP="$fixture" go test -count=1 ./internal/dbtool \
+            -run '^TestOfflineCheckpointToastLoadableOmitsOnlyBarnFormTasks$'
+          python3 scripts/toast_reads_barn_db.py database "$fixture/barn-frame-tasks.db.new" \
+            --toast-loadable --toast "$TOAST_BIN" --barn-linux bin/barn --out "$evidence"
+          grep '^omitted task ' "$fixture/convert-output.txt" > "$evidence/expected-omissions.txt"
+          grep '^omitted task ' "$evidence/case/writer.txt" > "$evidence/omissions.txt"
+          diff -u "$evidence/expected-omissions.txt" "$evidence/omissions.txt"
       # The retained world corpus outgrew this step's limit (run 45396507340
       # stopped at its 3,977th world with no results), so the script starts no
       # world after 25 minutes and each cycle's run id orders the corpus anew.

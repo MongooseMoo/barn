@@ -36,6 +36,8 @@ type TaskRow struct {
 	Value   types.Value
 	By      int64
 	Version uint64
+	// CoverageSession is the recording selected by resume(), or zero.
+	CoverageSession uint64
 }
 
 // Live reports whether the row names a task kill_task() and resume() can find.

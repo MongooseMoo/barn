@@ -42,7 +42,11 @@ For a paired 1- and 16-player comparison, use the same command with
 sequentially on separate copies using the same completion probe. Each engine
 retains its own report and executable identity. The paired `comparison.json`
 checks source checkpoint and sound-catalog hashes, mix, levels and roster. It
-marks the comparison invalid if either engine has an incomplete cohort.
+marks terminal validity false if either engine has an incomplete cohort.
+`valid` and the exit code describe terminal validity. Both reports expose
+`committed_goodput_valid: false` because the terminal probe carries no
+foreground outcome. A handled exception or killed task can receive the same
+acknowledgement as a normal return.
 The current TCP backends still run Toast in WSL and Barn on Windows.
 
 The diagnostic opt-in also selects debug logging for Barn. Read the command
@@ -74,6 +78,21 @@ acknowledgement. Run Go tests from the repository root with `./engine`; a prebui
 test executable must run from `engine/`. Its file sandbox switches to the repository
 root. Use an isolated worktree: setup copies the catalog into `files/sqlite/`.
 No source checkpoint is opened for writing.
+
+The [Goodput series workflow](../.github/workflows/goodput-series.yml) uses
+the completion harness at 1 and 16 players. Each completed run must report
+`failed=0` and `unsettled_at_return=0` at both levels. A command counts toward
+goodput only after terminal acknowledgement. The series takes the median
+of five runs on the workflow's pinned checkpoint and sound catalog. The
+[historical completion baseline](../experiments/2026-10-04-mongoose-completion-baseline.md)
+records the measurements used after the harness switched to terminal acknowledgement.
+
+The series has no fixed commands-per-second pass floor. Its post-merge alarm
+tracks 16-player goodput, 16-player p99 latency and one-player p50 latency.
+It looks for a change of at least 10% in the worse direction and a one-sided
+rank-test probability below 0.01, comparing 3–10 recent points against 8–20
+prior points. These are alarm thresholds. An incomplete run fails the harness
+regardless of the throughput recorded so far.
 
 The harness restores queued and suspended tasks after preparing its host and
 boot caches, before starting dispatch, using the same runtime loaders as the
