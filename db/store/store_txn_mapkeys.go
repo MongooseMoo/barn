@@ -48,6 +48,13 @@ type mapKeyState struct {
 	// writeback has not consumed yet.
 	pendingBase    types.Value
 	hasPendingBase bool
+	// pendingReads counts keyed read fetches whose entry has not been reported
+	// yet: the VM holds each fetched map while it evaluates the index, which may
+	// renew the transaction or cross the effect boundary. Until the entry is
+	// reported, baseline must stay the map those fetches returned, or the entry
+	// cannot be told from an own write. A fetch whose index raises an error
+	// never reports; the count then only keeps this slot conservative.
+	pendingReads int
 	// sizeLimit is the smallest positive map-size limit a keyed write here
 	// was checked against: a map of that many bytes or more is E_QUOTA. The
 	// map built at commit is held to it. Zero means none.
@@ -124,6 +131,8 @@ func (tx *StoreTxn) MapPropertyForKey(objID types.ObjID, name string, forWrite b
 	st := tx.mapKeyStateFor(objID, actualName, prop)
 	if forWrite {
 		st.pendingBase, st.hasPendingBase = prop.value, true
+	} else {
+		st.pendingReads++
 	}
 	return prop.View(actualName), true, types.E_NONE
 }
@@ -140,6 +149,15 @@ func (tx *StoreTxn) ObserveMapKey(objID types.ObjID, name string, captured, key 
 	if st == nil {
 		return
 	}
+	if st.pendingReads > 0 {
+		st.pendingReads--
+	}
+	st.observe(captured, key)
+}
+
+// observe records the entry at key in captured, a map fetched while baseline
+// was the slot's original value.
+func (st *mapKeyState) observe(captured, key types.Value) {
 	if isolationprobe.Fault("map-key-capture") && st.wrote(key) {
 		return // restore the pre-fix classification after index side effects
 	}
@@ -223,7 +241,7 @@ func (tx *StoreTxn) SetPropertyMapKey(objID types.ObjID, name string, key, next 
 	if current, present := prop.value.MapGet(key); present && current.Identical(value) && !st.wrote(key) {
 		// Same-value elision, per key: the entry already holds value, so the
 		// write is dropped and the transaction depends on that entry instead.
-		tx.ObserveMapKey(objID, actualName, prop.value, key)
+		st.observe(prop.value, key)
 		if tx.store != nil {
 			tx.store.propertyWriteElisions.Add(1)
 		}
@@ -284,11 +302,13 @@ func (tx *StoreTxn) degradeMapKey(rkey propertyReadKey, st *mapKeyState, via Deg
 // base over entries other commits changed, so its slot degrades to a whole read
 // here. A carried read of an entry this transaction wrote takes the value the
 // boundary is about to publish; every other carried read keeps the value the
-// boundary validates against the live map.
+// boundary validates against the live map. A keyed read whose entry is not yet
+// reported holds the map as the snapshot had it, so its slot degrades too: the
+// boundary then validates that map whole, and the whole read stays after it.
 func (tx *StoreTxn) boundaryMapKeys() map[propertyReadKey]*mapKeyState {
 	var carried map[propertyReadKey]*mapKeyState
 	for rkey, st := range tx.mapKeys {
-		if st.hasPendingBase {
+		if st.hasPendingBase || st.pendingReads > 0 {
 			tx.degradeMapKey(rkey, st, DegradeBoundary)
 			continue
 		}
