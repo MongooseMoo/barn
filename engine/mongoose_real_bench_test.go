@@ -177,7 +177,7 @@ func (m *benchConnManager) RemoveListener(listener.Descriptor) error { return ni
 func (m *benchConnManager) OpenNetworkConnection(builtins.OutboundConnection) (types.ObjID, error) {
 	return types.ObjNothing, fmt.Errorf("bench: no outbound")
 }
-func (m *benchConnManager) ConnectionNameLookup(types.ObjID, bool) (string, error) {
+func (m *benchConnManager) ConnectionNameLookup(context.Context, types.ObjID, bool) (string, error) {
 	return "bench-harness", nil
 }
 

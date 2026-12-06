@@ -2,6 +2,7 @@ package builtins
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net"
 	"sort"
@@ -34,7 +35,9 @@ type ConnectionManager interface {
 	// address in the requested family and a *TLSHandshakeError when TLS was
 	// requested and the handshake failed.
 	OpenNetworkConnection(request OutboundConnection) (types.ObjID, error)
-	ConnectionNameLookup(player types.ObjID, rewrite bool) (string, error)
+	// ConnectionNameLookup resolves the connection's remote address; ctx
+	// cancels a reverse lookup that has not answered.
+	ConnectionNameLookup(ctx context.Context, player types.ObjID, rewrite bool) (string, error)
 }
 
 // OutboundConnection is an open_network_connection() request (Toast
@@ -1495,17 +1498,34 @@ func builtinConnectionNameLookup(ctx *Execution, args []types.Value) types.Resul
 		rewrite = args[1].Truthy()
 	}
 
+	// Runtime shutdown cancels a lookup that has not answered; Toast's
+	// callback discards its result once shutdown is triggered. A task kill
+	// does not: Toast's background lookup runs, and rewrites, to completion.
+	parent := hostOf(ctx).RuntimeContext
+	if parent == nil {
+		parent = context.Background()
+	}
+	lookup := func() types.Result {
+		name, err := cm.ConnectionNameLookup(parent, player, rewrite)
+		if err != nil {
+			return types.Err(types.E_INVARG)
+		}
+		return types.Ok(types.NewStr(name))
+	}
+	// Toast bf_name_lookup always goes through background_thread(). Threaded,
+	// the reverse lookup starts after this slice commits and releases the
+	// commit gate, and the task suspends until it answers; inline, a rewrite
+	// is an irreversible effect inside the slice.
+	if threadedCall(ctx) {
+		return runInBackground(ctx, lookup)
+	}
 	if rewrite && ctx.Context != nil {
 		if !beginIrreversible(ctx, "connection_name_lookup") {
 			return abortedAttempt()
 		}
 		ctx.IrreversibleSideEffect = true
 	}
-	name, err := cm.ConnectionNameLookup(player, rewrite)
-	if err != nil {
-		return types.Err(types.E_INVARG)
-	}
-	return types.Ok(types.NewStr(name))
+	return lookup()
 }
 
 // set_connection_option(conn, option, value) -> int.

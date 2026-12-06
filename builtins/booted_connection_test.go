@@ -1,7 +1,9 @@
 package builtins
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/MongooseMoo/barn/types"
 )
@@ -101,6 +103,88 @@ func TestConnectionNameLookupSkipsRewriteOnRetry(t *testing.T) {
 	result := admitTestBuiltin("connection_name_lookup", ctx, []types.Value{types.NewObj(7), types.NewInt(1)})
 	if result.Flow != types.FlowAbortAttempt || manager.nameLookups != 0 {
 		t.Fatalf("lookup after retry requested = %+v, calls = %d", result, manager.nameLookups)
+	}
+}
+
+// Toast bf_name_lookup always runs the lookup through background_thread()
+// (server.cc), so a slow resolver suspends only the calling task. A threaded
+// connection_name_lookup must not take the exclusive commit gate or run the
+// resolver inside the slice: it suspends, starts the lookup once the slice
+// commits, and resumes the task with the name (issue #1922).
+func TestThreadedConnectionNameLookupRunsOffTheCommitGate(t *testing.T) {
+	for _, rewrite := range []int64{0, 1} {
+		ctx, taskValue := threadedCtx()
+		crossings := 0
+		ctx.BeforeIrreversibleEffect = func(string) bool {
+			crossings++
+			return false
+		}
+		started := make(chan struct{})
+		release := make(chan struct{})
+		manager := &stubConnManager{conn: &stubConn{id: 1}, lookup: func(context.Context) (string, error) {
+			close(started)
+			<-release
+			return "resolved.example", nil
+		}}
+		configureTestHost(ctx.Session, func(host *Host) { host.ConnManager = manager })
+
+		done := make(chan types.Result, 1)
+		go func() {
+			done <- admitTestBuiltin("connection_name_lookup", ctx, []types.Value{types.NewObj(7), types.NewInt(rewrite)})
+		}()
+		var result types.Result
+		select {
+		case result = <-done:
+		case <-time.After(time.Second):
+			close(release)
+			t.Fatalf("rewrite %d: connection_name_lookup ran the resolver inside the slice (gate crossings = %d)", rewrite, crossings)
+		}
+		if result.Flow != types.FlowSuspend || crossings != 0 || ctx.IrreversibleSideEffect {
+			t.Fatalf("rewrite %d: result = %+v, crossings = %d, irreversible = %v; want a suspension off the gate",
+				rewrite, result, crossings, ctx.IrreversibleSideEffect)
+		}
+		select {
+		case <-started:
+			t.Fatalf("rewrite %d: lookup started before the slice committed", rewrite)
+		default:
+		}
+		FlushPendingEffects(ctx)
+		<-started
+		close(release)
+		waitForSQLiteResume(t, taskValue)
+		if got := taskValue.WakeValue; got.Type() != types.TYPE_STR || got.Str() != "resolved.example" {
+			t.Fatalf("rewrite %d: wake value = %v, want \"resolved.example\"", rewrite, got)
+		}
+	}
+}
+
+// Toast's name-lookup callback discards its result once the server is
+// shutting down; Barn's lookup runs under the runtime context, so shutdown
+// cancels a resolver that has not answered.
+func TestThreadedConnectionNameLookupCancelledByShutdown(t *testing.T) {
+	ctx, taskValue := threadedCtx()
+	t.Cleanup(taskValue.Kill)
+	runContext, shutdown := context.WithCancel(context.Background())
+	t.Cleanup(shutdown)
+	cancelled := make(chan struct{})
+	manager := &stubConnManager{conn: &stubConn{id: 1}, lookup: func(lookupCtx context.Context) (string, error) {
+		<-lookupCtx.Done()
+		close(cancelled)
+		return "", lookupCtx.Err()
+	}}
+	configureTestHost(ctx.Session, func(host *Host) {
+		host.ConnManager = manager
+		host.RuntimeContext = runContext
+	})
+	if result := admitTestBuiltin("connection_name_lookup", ctx, []types.Value{types.NewObj(7), types.NewInt(1)}); result.Flow != types.FlowSuspend {
+		t.Fatalf("connection_name_lookup = %+v, want suspension", result)
+	}
+	FlushPendingEffects(ctx)
+	shutdown()
+	select {
+	case <-cancelled:
+	case <-time.After(time.Second):
+		t.Fatal("runtime shutdown did not cancel the name lookup")
 	}
 }
 
