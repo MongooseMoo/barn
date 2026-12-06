@@ -9,7 +9,6 @@ import (
 
 	"github.com/MongooseMoo/barn/bytecode"
 	"github.com/MongooseMoo/barn/internal/isolationprobe"
-	"github.com/MongooseMoo/barn/metrics"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -175,6 +174,8 @@ type State struct {
 	rowVersion uint64
 
 	settlement SettlementObserver
+	// Published only by an installed metrics recorder at physical handoff.
+	executionHandoffUnixNano atomic.Int64
 
 	// Mu protects state and, when embedded in an executable task, its saved VM.
 	Mu sync.RWMutex
@@ -183,7 +184,20 @@ type State struct {
 // SettlementObserver receives transitions while Mu is held. It may update a
 // leaf index but must not acquire runtime or catalog locks.
 type SettlementObserver interface {
-	TaskSettled(bool)
+	TaskSettled(settled, canceled bool)
+	TaskBecameQueued(eligibleAt time.Time)
+	TaskExecutionChanged(active bool, readier *State)
+}
+
+func (t *State) RecordExecutionHandoff(at time.Time) {
+	t.executionHandoffUnixNano.Store(at.UnixNano())
+}
+
+func (t *State) ExecutionHandoff() time.Time {
+	if n := t.executionHandoffUnixNano.Load(); n != 0 {
+		return time.Unix(0, n)
+	}
+	return time.Time{}
 }
 
 // BindSchedulingLocked binds the containing task and its scheduling signal.
@@ -408,21 +422,22 @@ func (t *State) SettledLocked() bool {
 	return t.Status.finished() && !t.executionActive
 }
 
+// ExecutionActiveLocked reports whether the caller's locked task has a lease.
+func (t *State) ExecutionActiveLocked() bool { return t.executionActive }
+
 // setStateLocked is the only place a registered task's state changes, so the
 // manager's index of unfinished tasks stays exact. The caller holds t.Mu.
 func (t *State) setStateLocked(state TaskState) {
 	was := t.SettledLocked()
-	// An explicit kill and the worker's cancellation unwind can both set
-	// TaskKilled. Count the transition once.
-	if state == TaskKilled && t.Status != TaskKilled {
-		metrics.TasksKilled.Add(1)
-	}
 	if state == TaskRunning && t.Status != TaskRunning {
 		t.started = true
 		t.hasStartFrame = len(t.CallStack) > 0
 		if t.hasStartFrame {
 			t.startFrame = t.CallStack[len(t.CallStack)-1]
 		}
+	}
+	if t.settlement != nil && state == TaskQueued && t.Status != TaskQueued {
+		t.settlement.TaskBecameQueued(time.Time{})
 	}
 	t.Status = state
 	if state != TaskQueued {
@@ -435,13 +450,17 @@ func (t *State) setStateLocked(state TaskState) {
 // the same reason. The caller holds t.Mu.
 func (t *State) setExecutionActiveLocked(active bool) {
 	was := t.SettledLocked()
+	changed := t.executionActive != active
 	t.executionActive = active
+	if changed && t.settlement != nil {
+		t.settlement.TaskExecutionChanged(active, t.readier)
+	}
 	t.noteSettledLocked(was)
 }
 
 func (t *State) noteSettledLocked(was bool) {
 	if now := t.SettledLocked(); now != was && t.settlement != nil {
-		t.settlement.TaskSettled(now)
+		t.settlement.TaskSettled(now, t.cancelRequested)
 	}
 }
 
@@ -1354,7 +1373,17 @@ func (t *State) WakeDue(now time.Time) bool {
 func (t *State) ResumeDue(now time.Time) bool {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
-	return t.wakeDueLocked(now) && t.resumeLocked(t.WakeValue)
+	if !t.wakeDueLocked(now) {
+		return false
+	}
+	eligibleAt := t.WakeTime
+	if !t.resumeLocked(t.WakeValue) {
+		return false
+	}
+	if t.settlement != nil {
+		t.settlement.TaskBecameQueued(eligibleAt)
+	}
+	return true
 }
 
 func (t *State) wakeDueLocked(now time.Time) bool {

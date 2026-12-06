@@ -12,6 +12,19 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func installWaifCounter(t *testing.T, store *dbstore.Store) types.Value {
+	t.Helper()
+	direct := store.DirectTxn()
+	if ec := direct.DefineProperty(0, ":count", dbstore.NewProperty(types.NewInt(0), 0, dbstore.PropRead|dbstore.PropWrite, false, true)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	w := types.NewWaif(0, 0).SetProperty("count", types.NewInt(0))
+	if ec := direct.DefineProperty(0, "holder", dbstore.NewProperty(w, 0, dbstore.PropRead|dbstore.PropWrite, false, true)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	return w
+}
+
 // A lost commit discards private WAIF writes together with object writes.
 func TestLostCommitRetryDoesNotReapplyWaifWrite(t *testing.T) {
 	store := newConflictTestStore(t)
@@ -63,10 +76,7 @@ return w.count;`)
 
 func TestConcurrentWaifIncrementsRetryWithoutDirtyReads(t *testing.T) {
 	store := newConflictTestStore(t)
-	w := types.NewWaif(0, 0).SetProperty("count", types.NewInt(0))
-	if ec := store.DirectTxn().DefineProperty(0, "holder", dbstore.NewProperty(w, 0, dbstore.PropRead|dbstore.PropWrite, false, true)); ec != types.E_NONE {
-		t.Fatal(ec)
-	}
+	w := installWaifCounter(t, store)
 	var barrier builtins.BuiltinFunc
 	s := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, 2, testBuiltinSlot("waif_barrier", 0, 0, []int64{}, &barrier))
 	defer s.Stop()
@@ -130,10 +140,7 @@ func TestWaifOnlyWritesPublishAtSuspendAndNestedEvalSharesView(t *testing.T) {
 	if ec := store.DirectTxn().SetObjectFlag(0, dbstore.FlagProgrammer, true); ec != types.E_NONE {
 		t.Fatal(ec)
 	}
-	w := types.NewWaif(0, 0).SetProperty("count", types.NewInt(0))
-	if ec := store.DirectTxn().DefineProperty(0, "holder", dbstore.NewProperty(w, 0, dbstore.PropRead|dbstore.PropWrite, false, true)); ec != types.E_NONE {
-		t.Fatal(ec)
-	}
+	w := installWaifCounter(t, store)
 	s := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, 1)
 	defer s.Stop()
 	ticks, seconds := foregroundTaskLimits(nil)
@@ -156,10 +163,7 @@ func TestWaifOnlyWritesPublishAtSuspendAndNestedEvalSharesView(t *testing.T) {
 
 func TestWaifConflictRetriesBeforeIrreversibleEffect(t *testing.T) {
 	store := newConflictTestStore(t)
-	w := types.NewWaif(0, 0).SetProperty("count", types.NewInt(0))
-	if ec := store.DirectTxn().DefineProperty(0, "holder", dbstore.NewProperty(w, 0, dbstore.PropRead|dbstore.PropWrite, false, true)); ec != types.E_NONE {
-		t.Fatal(ec)
-	}
+	w := installWaifCounter(t, store)
 	attempts, effects := 0, 0
 	var interfere, effect builtins.BuiltinFunc
 	interfere = func(ctx *builtins.Execution, args []types.Value) types.Result {

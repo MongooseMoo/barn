@@ -324,6 +324,7 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 	next.scalarReads = maps.Clone(tx.scalarReads)
 	next.readPlayers = tx.readPlayers
 	next.relationshipReads = maps.Clone(tx.relationshipReads)
+	next.childrenReads = maps.Clone(tx.childrenReads)
 	next.propertyReads = maps.Clone(tx.propertyReads)
 	for _, key := range drop {
 		delete(next.propertyReads, key)
@@ -379,7 +380,9 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 	if len(tx.waifs) > 0 {
 		next.waifs = make(map[types.WaifIdentity]*waifTxnImage, len(tx.waifs))
 		for id, image := range tx.waifs {
-			next.waifs[id] = &waifTxnImage{value: image.value, base: image.base, staged: maps.Clone(image.staged)}
+			next.waifs[id] = &waifTxnImage{
+				value: image.value, base: image.base, staged: maps.Clone(image.staged), names: maps.Clone(image.names), invalidClass: image.invalidClass,
+			}
 		}
 	}
 	// Keyed dependencies and writes are carried per key; validateReads checks the

@@ -162,14 +162,18 @@ func (tx *StoreTxn) AdoptLiveRelationships(objIDs ...types.ObjID) types.ErrorCod
 		obj.parents = append([]types.ObjID(nil), live.parents...)
 		obj.children = append([]types.ObjID(nil), live.children...)
 		obj.contents = append([]types.ObjID(nil), live.contents...)
-		obj.anonymousChildren = append([]types.ObjID(nil), live.anonymousChildren...)
+		obj.anonymousChildren = live.anonymousChildren
 		obj.chparentChildren = make(map[types.ObjID]bool, len(live.chparentChildren))
 		for id, tracked := range live.chparentChildren {
 			obj.chparentChildren[id] = tracked
 		}
 		tx.owned[objID] |= facetContents | facetChildren // fresh slices
 		obj.relationshipVersion = live.relationshipVersion
+		obj.childrenVersion = live.childrenVersion
 		lazySet(&tx.relationshipReads, objID, live.relationshipVersion)
+		if _, read := tx.childrenReads[objID]; read {
+			tx.childrenReads[objID] = live.childrenVersion
+		}
 	}
 	return types.E_NONE
 }
@@ -183,6 +187,7 @@ func (tx *StoreTxn) ForgetObject(objID types.ObjID) {
 	lazySet(&tx.objects, objID, nil)
 	delete(tx.scalarReads, objID)
 	delete(tx.relationshipReads, objID)
+	delete(tx.childrenReads, objID)
 	delete(tx.propertyScans, objID)
 	delete(tx.propertyShapeScans, objID)
 	delete(tx.verbScans, objID)
@@ -463,6 +468,7 @@ func (tx *StoreTxn) ApplyStagedObjectWrites(objID types.ObjID) {
 	tx.applyTailWrites(obj, w, tx.readTS, true)
 	obj.scalarVersion = adopted.scalarVersion
 	obj.relationshipVersion = adopted.relationshipVersion
+	obj.childrenVersion = adopted.childrenVersion
 	obj.propertyVersion = adopted.propertyVersion
 	obj.propertyShapeVersion = adopted.propertyShapeVersion
 	obj.verbVersion = adopted.verbVersion

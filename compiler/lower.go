@@ -47,6 +47,7 @@ type lowerer struct {
 	err                   error                // First overflow/limit error; checked at Compile boundaries
 	importLayout          *barnImportLayout    // Set only while converting a native checkpoint.
 	forks                 []*ir.ForkStmt       // Fork statements in the order their instructions were emitted
+	spellings             map[string]string    // Canonical name -> Toast's spelling (sourceSpellings); nil keeps the first declared
 	// bound holds the variables a finished top-level `name = expr;` statement
 	// assigned: every later read of one finds it bound (MOO never unbinds a
 	// variable), so the read cannot raise E_VARNF. See compileCallArgs.
@@ -57,6 +58,9 @@ type loweringOptions struct {
 	importing             bool
 	legacyLoopResults     bool
 	keepPerConstructTemps bool
+	// declaredSpellings names each variable as lowering first declares it,
+	// as Barn did before sourceSpellings: Rebuild only, for a task saved then.
+	declaredSpellings bool
 }
 
 // MatchLegacyLoopResults rebuilds the earlier loop layout and returns a
@@ -72,6 +76,25 @@ func (c *Compiler) MatchLegacyLoopResults(source []string, origin bytecode.Origi
 	program, err = c.rebuild(source, origin, opts)
 	if err == nil && matches(program) {
 		return program
+	}
+	return nil
+}
+
+// MatchDeclaredSpellings rebuilds source with each variable spelled as
+// lowering first declared it, as Barn named variables before it took Toast's
+// spelling (sourceSpellings), in the current layout and then each earlier
+// loop layout. It returns a candidate only if it matches the saved frame, so a
+// task saved before that change restores with the names it ran under.
+func (c *Compiler) MatchDeclaredSpellings(source []string, origin bytecode.Origin, matches func(*bytecode.Program) bool) *bytecode.Program {
+	for _, opts := range []loweringOptions{
+		{declaredSpellings: true},
+		{declaredSpellings: true, legacyLoopResults: true},
+		{declaredSpellings: true, legacyLoopResults: true, keepPerConstructTemps: true},
+	} {
+		program, err := c.rebuild(source, origin, opts)
+		if err == nil && matches(program) {
+			return program
+		}
 	}
 	return nil
 }
@@ -111,6 +134,9 @@ func lowerWithOptions(registry map[string]int, lines *statementLines, program *i
 	lower.lines = lines
 	lower.wideLocals = wideLocals
 	lower.legacyLoopResults = opts.legacyLoopResults
+	if !opts.declaredSpellings {
+		lower.spellings = sourceSpellings(program)
+	}
 	lower.reuseTemps = reuseTemps
 	if opts.importing {
 		lower.importLayout = newBarnImportLayout()

@@ -1470,10 +1470,11 @@ func builtinUnparseAST(ctx *Execution, args []types.Value) types.Result {
 		return astRaise(b.message(), types.NewInt(0))
 	}
 	lines, err := parser.FormatUncheckedWith(program, parser.FormatOptions{
-		FullyParenthesized: len(args) >= 2 && args[1].Truthy(),
-		Unindented:         len(args) >= 3 && !args[2].Truthy(),
-		ElseIfArms:         map[*ir.IfStmt]bool{},
-		ToastFloats:        true,
+		FullyParenthesized:  len(args) >= 2 && args[1].Truthy(),
+		Unindented:          len(args) >= 3 && !args[2].Truthy(),
+		ElseIfArms:          map[*ir.IfStmt]bool{},
+		ToastFloats:         true,
+		FoldNumericNegation: true,
 	})
 	if err != nil {
 		return astRaise(err.Error(), types.NewInt(0))

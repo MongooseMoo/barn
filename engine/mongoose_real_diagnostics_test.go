@@ -2,11 +2,38 @@ package engine
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	dbformat "github.com/MongooseMoo/barn/db/format"
 	"github.com/MongooseMoo/barn/types"
 )
+
+func TestMongooseHomeRepairReadRetainsInvalidReceiver(t *testing.T) {
+	database, err := dbformat.LoadDatabase(filepath.Join("..", "Test_conf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, _ := database.NewStoreFromDatabase()
+	s := NewRuntime(store)
+	defer s.Stop()
+
+	bad := s.Eval(2, []string{"p = #999999;", mongooseHomeRepairRead, "return h;"})
+	if bad.Result.Flow != types.FlowException || bad.Result.Error != types.E_INVIND {
+		t.Fatalf("invalid receiver returned %s, want E_INVIND", bad.CommandOutput())
+	}
+	if got := mongooseHomeRepairReadFailure(bad.Result); !strings.HasPrefix(got, `{"home read", #999999, 0, {E_INVIND,`) {
+		t.Fatalf("private diagnostic = %s, want the receiver, failed validity and original error", got)
+	}
+	if got := bad.CommandOutput(); strings.Contains(got, "999999") {
+		t.Fatalf("rendered eval leaked the private receiver: %s", got)
+	}
+	missing := s.Eval(2, []string{"p = create($nothing);", mongooseHomeRepairRead, "return h == $nothing;"})
+	if got := missing.CommandOutput(); got != "{1, 1}" {
+		t.Fatalf("missing home returned %s, want unchanged fallback", got)
+	}
+}
 
 func TestMongooseResidentSampleUnits(t *testing.T) {
 	for _, tc := range []struct {

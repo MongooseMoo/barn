@@ -7,6 +7,54 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func TestNumberedChildrenReadSurvivesRenewal(t *testing.T) {
+	for _, boundary := range []string{"hot", "commit", "own-publication"} {
+		t.Run(boundary, func(t *testing.T) {
+			s, counter, parent := hotReadFixture(t)
+			tx := s.BeginSnapshot(0)
+			defer tx.Release()
+			if _, ec := tx.NumberedChildren(parent); ec != types.E_NONE {
+				t.Fatal(ec)
+			}
+			if boundary == "own-publication" {
+				if _, ec := tx.CreateObject([]types.ObjID{parent}, 0); ec != types.E_NONE {
+					t.Fatal(ec)
+				}
+			}
+			var next *StoreTxn
+			if boundary == "hot" {
+				commitValue(t, s, counter, "handle", types.NewInt(7))
+				var ec types.ErrorCode
+				_, ec, next = tx.FindPropertyRenewing(counter, "handle")
+				if ec != types.E_NONE || next == tx {
+					t.Fatalf("hot renewal = %v, same transaction = %t", ec, next == tx)
+				}
+			} else {
+				var ec types.ErrorCode
+				next, _, ec = tx.CommitAndRenewCarryingReads()
+				if ec != types.E_NONE {
+					t.Fatal(ec)
+				}
+			}
+			defer next.Release()
+			if ec := next.validateReads(); ec != types.E_NONE {
+				t.Fatalf("renewal left a stale read: %v %+v", ec, next.Conflicts())
+			}
+			if _, ec := s.DirectTxn().CreateObject([]types.ObjID{parent}, 0); ec != types.E_NONE {
+				t.Fatal(ec)
+			}
+			if ec := next.SetObjectName(counter, "depends on children"); ec != types.E_NONE {
+				t.Fatal(ec)
+			}
+			ec := next.Commit()
+			conflicts := next.Conflicts()
+			if ec != types.E_INVARG || len(conflicts) != 1 || conflicts[0].Kind != ConflictChildren || conflicts[0].ObjID != parent {
+				t.Fatalf("renewed commit after numbered create: %v %+v", ec, conflicts)
+			}
+		})
+	}
+}
+
 func TestBoundaryRenewCarriesPropertyMemoMiss(t *testing.T) {
 	s := propMemoStore(t)
 	warmPropMemo(t, s, 2, "missing")

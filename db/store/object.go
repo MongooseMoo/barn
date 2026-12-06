@@ -46,16 +46,16 @@ type Object struct {
 	recycled  bool
 	anonymous bool
 
-	// chparentChildren tracks children that were added via chparent() rather than create()
-	// This is used for property conflict checking - only chparent-added children are checked
+	// chparentChildren records the numbered children attached via chparent().
 	chparentChildren map[types.ObjID]bool
 
 	// anonymousChildren tracks anonymous children created from this parent
 	// Used for invalidation when parent hierarchy changes
-	anonymousChildren []types.ObjID
+	anonymousChildren anonymousChildSet
 
 	scalarVersion       uint64
 	relationshipVersion uint64
+	childrenVersion     uint64
 	propertyVersion     uint64
 	// propertyShapeVersion moves only when the SET of slots on this object
 	// changes (define, delete, a first override of an inherited property).

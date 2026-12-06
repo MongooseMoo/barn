@@ -493,9 +493,13 @@ func rebuildSnapshot(snapshot *task.VMSnapshot, session *builtins.Session) (*tas
 				return nil, mismatch(err.Error())
 			}
 			if !compile.RanAs(program, frame.Rebuild.Fingerprint) {
-				program = compile.MatchLegacyLoopResults(frame.Program.Source, frame.Program.Origin, func(candidate *bytecode.Program) bool {
+				ranAs := func(candidate *bytecode.Program) bool {
 					return compile.RanAs(candidate, frame.Rebuild.Fingerprint)
-				})
+				}
+				program = compile.MatchLegacyLoopResults(frame.Program.Source, frame.Program.Origin, ranAs)
+				if program == nil {
+					program = compile.MatchDeclaredSpellings(frame.Program.Source, frame.Program.Origin, ranAs)
+				}
 				if program == nil {
 					return nil, mismatch("compiling its source no longer gives the program the task ran")
 				}

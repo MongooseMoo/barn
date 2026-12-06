@@ -21,6 +21,21 @@ func (tx *StoreTxn) ObjectExists(objID types.ObjID) types.ErrorCode {
 	return ec
 }
 
+// readableObject uses one image for existence, ownership, flags and enumeration.
+func (tx *StoreTxn) readableObject(objID, programmer types.ObjID, wizard bool) (*Object, types.ErrorCode) {
+	obj, ec := tx.existingObject(objID)
+	if ec != types.E_NONE {
+		return nil, types.E_INVARG
+	}
+	if !wizard {
+		tx.markObjectScalarRead(objID, obj)
+	}
+	if !ObjectAllows(obj.owner, obj.flags, programmer, wizard, FlagRead) {
+		return nil, types.E_PERM
+	}
+	return obj, types.E_NONE
+}
+
 // existingObject is ObjectExists returning the transaction's view of objID
 // when it exists, so a caller that goes on to read the object need not fetch
 // it again.
@@ -306,7 +321,7 @@ func (tx *StoreTxn) MaxObject() types.ObjID {
 // parents' children (commutative deltas) and stages the recycled tombstone. It records a
 // relationship read on the object — the conflict guard: a concurrent move-into or
 // create-under it must conflict this recycle (so do NOT ForgetObject). Returns
-// handled=false for a COMPLEX object (has children or contents), so the caller falls
+// handled=false for an object with numbered or anonymous children or contents, so the caller falls
 // back to the coarse store.Recycle (which reparents children). Anonymous objects are not
 // routed here. ids.recycled is appended at commit time (under RLock), not here.
 func (tx *StoreTxn) RecycleObject(id types.ObjID) (handled bool, ec types.ErrorCode) {
@@ -318,7 +333,7 @@ func (tx *StoreTxn) RecycleObject(id types.ObjID) (handled bool, ec types.ErrorC
 		return false, types.E_INVIND
 	}
 	tx.markObjectRelationshipRead(id, obj)
-	if len(obj.children) > 0 || len(obj.contents) > 0 {
+	if len(obj.children) > 0 || obj.anonymousChildren.len() > 0 || len(obj.contents) > 0 {
 		return false, types.E_NONE // complex: caller uses coarse recycle
 	}
 	tx.privateVerbShape = true
@@ -363,4 +378,16 @@ func (tx *StoreTxn) IsRecycled(id types.ObjID) bool {
 	}
 	obj := tx.object(id)
 	return obj != nil && obj.recycled && !obj.anonymous
+}
+
+// VisitRecycledObjects walks published numbered tombstones at or above start
+// in ID order. The callback runs with the shared Store lock held.
+func (s *Store) VisitRecycledObjects(start types.ObjID, visit func(types.ObjID) bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	upper := s.NextID()
+	forEachSlot(s.dir.segs(), max(0, start), upper, func(id types.ObjID, slot *objectSlot) bool {
+		obj := slot.ptr.Load()
+		return obj == nil || !obj.recycled || obj.anonymous || visit(id)
+	})
 }

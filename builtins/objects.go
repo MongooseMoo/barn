@@ -335,11 +335,11 @@ func builtinRecycle(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_ARGS)
 	}
 
-	if !isObjectRef(args[0]) {
+	objID, ok := objectArg(args[0])
+	if !ok {
 		return types.Err(types.E_TYPE)
 	}
 
-	objID := args[0].ID()
 	if !validForRead(ctx, objID) {
 		// Object doesn't exist or was already recycled - both are E_INVARG.
 		return types.Err(types.E_INVARG)
@@ -438,9 +438,6 @@ func FinishRecycleLifecycle(ctx *Execution, request RecycleLifecycleRequest, hoo
 		}
 	}
 
-	// Note: recycling does NOT invalidate anonymous descendants in ToastStunt;
-	// they remain valid (property access through the recycled parent raises
-	// E_PROPNF).
 	for _, contentID := range oldContents {
 		content := moveObjectReferenceForRead(ctx, contentID)
 		if ec := applyRecycleMove(ctx, contentID, objID); ec != types.E_NONE {
@@ -503,6 +500,11 @@ func FinishRecycleLifecycle(ctx *Execution, request RecycleLifecycleRequest, hoo
 			// error as the live recycle below for an invalid object.
 			return types.Err(types.E_INVARG)
 		}
+		anonymousChildren, errCode := tx.AnonymousChildren(objID)
+		if errCode != types.E_NONE {
+			return types.Err(types.E_INVARG)
+		}
+		children = append(children, anonymousChildren...)
 		if err := tx.RecycleLiveObject(objID); err != nil {
 			return types.Err(types.E_INVARG)
 		}
@@ -522,6 +524,13 @@ func FinishRecycleLifecycle(ctx *Execution, request RecycleLifecycleRequest, hoo
 		}
 		if errCode := tx.AdoptLiveRelationships(liveAdoptIDs...); errCode != types.E_NONE {
 			return types.Err(errCode)
+		}
+		for _, child := range anonymousChildren {
+			if store.DirectTxn().Valid(child) {
+				if errCode := tx.AdoptLiveVerbs(child); errCode != types.E_NONE {
+					return types.Err(errCode)
+				}
+			}
 		}
 		for _, child := range children {
 			parents, errCode := tx.Parents(child)

@@ -90,34 +90,55 @@ func (tx *StoreTxn) HasChparentDescendantPropertyConflict(objID types.ObjID, nam
 	if !validLiveObject(obj) {
 		return false, types.E_INVIND
 	}
+	if len(names) == 0 {
+		return false, types.E_NONE
+	}
 
-	visited := make(map[types.ObjID]bool)
-	var check func(*Object) bool
-	check = func(current *Object) bool {
-		if current == nil || visited[current.id] {
-			return false
-		}
-		visited[current.id] = true
-		tx.markObjectRelationshipRead(current.id, current)
-		for childID := range current.chparentChildren {
-			child := tx.object(childID)
-			if !validLiveObject(child) {
-				continue
-			}
-			tx.markPropertyScan(childID, child)
-			for name, prop := range child.properties.all() {
-				if prop.defined && names[propertyNameKey(name)] {
-					return true
-				}
-			}
-			if check(child) {
+	definesConflictingProperty := func(current *Object) bool {
+		tx.markPropertyScan(current.id, current)
+		for name, prop := range current.properties.all() {
+			if prop.defined && names[propertyNameKey(name)] {
 				return true
 			}
 		}
 		return false
 	}
 
-	return check(obj), types.E_NONE
+	visited := make(map[types.ObjID]bool)
+	var check func(*Object) bool
+	check = func(current *Object) bool {
+		if visited[current.id] {
+			return false
+		}
+		visited[current.id] = true
+		if current != obj && definesConflictingProperty(current) {
+			return true
+		}
+		tx.markObjectRelationshipRead(current.id, current)
+		for _, childID := range current.children {
+			child := tx.object(childID)
+			if validLiveObject(child) && check(child) {
+				return true
+			}
+		}
+		return false
+	}
+
+	if check(obj) {
+		return true, types.E_NONE
+	}
+	// Toast checks the numbered subtree and the moved object's anonymous
+	// children separately. Only definitions participate, including for anon.
+	anonymousChildren, errCode := tx.AnonymousChildren(objID)
+	if errCode != types.E_NONE {
+		return false, errCode
+	}
+	for _, childID := range anonymousChildren {
+		if child := tx.object(childID); validLiveObject(child) && definesConflictingProperty(child) {
+			return true, types.E_NONE
+		}
+	}
+	return false, types.E_NONE
 }
 
 // ReseedInheritedProperties brings the txn's view of objID, whose parents were
@@ -324,7 +345,7 @@ func (tx *StoreTxn) propagateDefinedProperty(objID types.ObjID, name string, pro
 		// Anonymous children get the slot too (Toast insert_prop_recursively,
 		// db_properties.cc:162-166, :176-179). The staged write puts the anon id
 		// in the write set, which routes the commit to the exclusive path.
-		for _, anonID := range current.anonymousChildren {
+		for _, anonID := range current.anonymousChildren.ids() {
 			anon := tx.object(anonID)
 			if !validLiveObject(anon) {
 				continue
@@ -429,7 +450,6 @@ func (tx *StoreTxn) DeleteDefinedProperty(objID types.ObjID, name string) types.
 	}
 
 	tx.removeInheritedProperty(objID, actualName)
-	tx.moveWaifValues(objID, actualName, "")
 	return types.E_NONE
 }
 
@@ -490,7 +510,7 @@ func (tx *StoreTxn) renameInheritedProperty(objID types.ObjID, from, to string) 
 		// position, so it renames the definition only). The staged writes put
 		// the anon ids in the write footprint, which routes the commit to the
 		// exclusive path.
-		for _, anonID := range current.anonymousChildren {
+		for _, anonID := range current.anonymousChildren.ids() {
 			if anon := tx.object(anonID); validLiveObject(anon) {
 				move(anonID, anon)
 			}
@@ -546,7 +566,7 @@ func (tx *StoreTxn) removeInheritedProperty(objID types.ObjID, name string) {
 		// Anonymous children lose the slot too (Toast remove_prop_recursively,
 		// db_properties.cc:325-328, :340-341). The staged delete puts the anon id
 		// in the write footprint, which routes the commit to the coarse path.
-		for _, anonID := range current.anonymousChildren {
+		for _, anonID := range current.anonymousChildren.ids() {
 			anon := tx.object(anonID)
 			if !validLiveObject(anon) {
 				continue

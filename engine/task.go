@@ -28,6 +28,8 @@ type Task struct {
 	// (scheduler.go, pushWaitingLocked). It lets a scheduling scan pass over a
 	// task that is not due without taking the task's lock.
 	waiting atomic.Pointer[waitingMark]
+	// measurement carries the operator clocks under State.Mu.
+	measurement *taskMeasurement
 }
 
 // verbLaunchMetadata describes the verb whose code was compiled for the task.
@@ -64,6 +66,18 @@ func NewTaskFull(id int64, owner types.ObjID, program *bytecode.Program, ticks i
 	return t
 }
 
+// Kill cancels the task, then releases any delayed scheduler ownership.
+func (t *Task) Kill() {
+	t.State.Kill()
+	t.dropWaiting()
+}
+
+func (t *Task) dropWaiting() {
+	if mark := t.waiting.Load(); mark != nil {
+		mark.owner.removeWaiting(t)
+	}
+}
+
 // VM loads the saved interpreter under the same lock as task state. It is a
 // leaf operation: callers may hold runtime/catalog locks. Inspecting the VM's
 // frames still requires the runtime's execution lease or GC quiescence.
@@ -89,9 +103,12 @@ func (t *Task) SetVM(machine *vm.VM) {
 
 // TaskSettled updates the existing unfinished index while State.Mu is held.
 // It must never acquire the catalog mutex or a runtime lock.
-func (t *Task) TaskSettled(settled bool) {
+func (t *Task) TaskSettled(settled, canceled bool) {
 	if t.catalog != nil {
 		t.catalog.noteFinished(t, settled)
+		if settled {
+			t.finishMeasuredTask(canceled)
+		}
 	}
 }
 

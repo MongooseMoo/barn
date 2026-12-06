@@ -355,3 +355,49 @@ func TestRebuildRefusesTamperedLegacyFrame(t *testing.T) {
 		}
 	}
 }
+
+// A task saved while Barn named each variable as lowering first declared it
+// (before it took Toast's spelling) restores with those names and runs on.
+func TestTaskSavedWithDeclaredSpellingsRestores(t *testing.T) {
+	registry := rebuildRegistry(t)
+	source := "r = 0; for X in ({1, 2}) suspend(0); r = r + x; endfor return r;"
+	lines := strings.Split(source, "\n")
+	var declared *bytecode.Program
+	registry.Compiler().MatchDeclaredSpellings(lines, bytecode.Origin{}, func(candidate *bytecode.Program) bool {
+		declared = candidate
+		return true
+	})
+	current, diagnostics := registry.Compiler().CompileMOO(lines)
+	if len(diagnostics) != 0 || declared == nil {
+		t.Fatalf("compile: %v, declared program %v", diagnostics, declared)
+	}
+	if !slices.Contains(declared.VarNames, "X") || !slices.Contains(current.VarNames, "x") {
+		t.Fatalf("declared names %v, current %v; want X then x", declared.VarNames, current.VarNames)
+	}
+
+	snapshot := reloadSuspended(t, registry, source)
+	frame := &snapshot.Frames[0]
+	rebuild := *frame.Rebuild
+	rebuild.Fingerprint = declared.Fingerprint()
+	frame.Rebuild = &rebuild
+	frame.Program.VarNames = slices.Clone(frame.Program.VarNames)
+	for index, name := range frame.Program.VarNames {
+		if strings.EqualFold(name, "x") {
+			frame.Program.VarNames[index] = "X"
+		}
+	}
+	machine, err := restoreReloaded(t, registry, snapshot)
+	if err != nil {
+		t.Fatalf("restore task saved with declared spellings: %v", err)
+	}
+	if got := machine.CurrentFrame().Program.VarNames; !slices.Equal(got, declared.VarNames) {
+		t.Fatalf("restored names %v, want %v", got, declared.VarNames)
+	}
+	machine.Task = task.NewState(1, machine.Context.Player, machine.TickLimit, 1)
+	if result := machine.Resume(); result.Flow != types.FlowSuspend {
+		t.Fatalf("expected the second suspension, got %+v", result)
+	}
+	if result := machine.Resume(); result.Flow != types.FlowReturn || !result.Val.Equal(types.NewInt(3)) {
+		t.Fatalf("resumed task returned %+v, want 3", result)
+	}
+}

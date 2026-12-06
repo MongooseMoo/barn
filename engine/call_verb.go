@@ -268,7 +268,7 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 	// Recover from panics in compile/execute to avoid crashing the server
 	defer func() {
 		if r := recover(); r != nil {
-			metrics.PanicsRecovered.Add(1)
+			s.noteRecoveredPanic()
 			slog.Error("panic in verb call",
 				slog.Int64("this", int64(objID)),
 				slog.String("verb", verbName),
@@ -282,6 +282,7 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 			}
 			if sweepTask != nil && sweepTask.GetState() != task.TaskCompleted {
 				sweepTask.Result = result
+				sweepTask.setMetricOutcome(metrics.TaskPanic)
 				sweepTask.SetState(task.TaskKilled)
 			}
 		}
@@ -539,6 +540,9 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 			return result
 		}
 		if result.Flow == types.FlowException {
+			if !result.Unreported {
+				t.setMetricOutcome(metrics.TaskMOOError)
+			}
 			t.SetState(task.TaskKilled)
 		} else {
 			t.SetState(task.TaskCompleted)

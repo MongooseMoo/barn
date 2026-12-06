@@ -1,0 +1,17 @@
+name: map_in_string_order
+description: Map value membership returns the first position in key order; ordinary relational strings fold ASCII case.
+tests:
+  - name: map_membership_uses_value_position_in_key_order
+    code: |
+      { "a" in ["z" -> "A", 9 -> "a", "a" -> 3], 3 in ["z" -> "A", 9 -> "a", "a" -> 3],
+        "z" in ["z" -> "A", 9 -> "a", "a" -> 3], 9 in [8 -> 7, 4 -> 8, 12 -> 9],
+        7 in [8 -> 7, 4 -> 8, 12 -> 9], 1 in [] }
+    expect:
+      value: [1, 2, 0, 3, 2, 0]
+  - name: ascii_string_order_and_binary_escape_spelling
+    code: |
+      { "a" < "B", "a" <= "A", "a" > "A", "a" >= "A",
+        "Alpha_String_Value_123456" < "Alpha_String_Value_123457",
+        "a" < "a~00", "A~fF" >= "a~Ff", "a~10" < "A~2F" }
+    expect:
+      value: [1, 1, 0, 1, 1, 1, 1, 1]

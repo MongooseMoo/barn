@@ -14,9 +14,11 @@ w = class:make();
 missing = {` + "`w.:foo ! ANY', `w.(\":foo\") ! ANY'" + `};
 add_property(class, "::foo", 9, {#0, "r"});
 w = class:make();
-return {w.foo, @missing, w.:foo, w.(":foo")};`
+defaults = {w.foo, w.("FoO"), @missing, w.:foo, w.(":FoO")};
+w.("FoO") = 12;
+return {@defaults, w.foo, w.("FOO")};`
 	results := runSourceFuzzWorld(t, newSourceFuzzWorld(t), source, sourceFuzzPrincipals[0])
-	if got, want := sourceFuzzOutcome(results[0]), "{5, E_PROPNF, E_PROPNF, 9, 9}"; got != want {
+	if got, want := sourceFuzzOutcome(results[0]), "{5, 5, E_PROPNF, E_PROPNF, 9, 9, 12, 12}"; got != want {
 		t.Fatalf("got %s, want %s", got, want)
 	}
 }

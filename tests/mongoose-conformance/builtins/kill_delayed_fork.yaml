@@ -1,0 +1,31 @@
+name: kill_delayed_fork
+description: Killing one delayed fork leaves the other queued.
+tests:
+  - name: kill_delayed_fork_keeps_survivor
+    permission: wizard
+    steps:
+      - run: |
+          fork victim (60)
+            return 1;
+          endfork
+          fork survivor (120)
+            return 2;
+          endfork
+          try
+            before = {};
+            for queued in (queued_tasks())
+              before = {@before, queued[1]};
+            endfor
+            kill_task(victim);
+            after = {};
+            for queued in (queued_tasks())
+              after = {@after, queued[1]};
+            endfor
+            return {!!(victim in before), !!(survivor in before),
+                    !!(victim in after), !!(survivor in after)};
+          finally
+            `kill_task(victim) ! E_INVARG';
+            `kill_task(survivor) ! E_INVARG';
+          endtry
+        expect:
+          value: [1, 1, 0, 1]
