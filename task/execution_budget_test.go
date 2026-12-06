@@ -75,3 +75,32 @@ func TestSecondsLeftIsWholeSecondsOfItimer(t *testing.T) {
 		}
 	}
 }
+
+// yin's check, SecondsLeftAtLeast(n), answers exactly as SecondsLeft() >= n,
+// both from the wall-clock bound early in a slice and from the CPU clock
+// when the bound is too close to n.
+func TestSecondsLeftAtLeastMatchesSecondsLeft(t *testing.T) {
+	cases := []time.Duration{0, cpuTick, cpuTick + time.Nanosecond, time.Second + cpuTick + time.Nanosecond,
+		2*time.Second + cpuTick + time.Nanosecond, 3 * time.Second}
+	for _, spent := range cases {
+		state := NewState(1, 0, 1000, 3)
+		state.cpu.spent = spent
+		for n := int64(0); n <= 4; n++ {
+			if got, want := state.SecondsLeftAtLeast(n), int64(state.SecondsLeft()) >= n; got != want {
+				t.Errorf("spent %v, n %d: SecondsLeftAtLeast = %v, want %v", spent, n, got, want)
+			}
+		}
+	}
+	state := NewState(1, 0, 1000, 3)
+	if !state.BeginCPUExecution() {
+		t.Fatal("could not start the CPU clock")
+	}
+	defer state.EndCPUExecution()
+	// A fresh 3-second slice has 2 whole seconds left whatever the clock's
+	// tick, and never 4.
+	for n, want := range map[int64]bool{0: true, 1: true, 2: true, 4: false} {
+		if got := state.SecondsLeftAtLeast(n); got != want {
+			t.Errorf("fresh slice, n %d: SecondsLeftAtLeast = %v, want %v", n, got, want)
+		}
+	}
+}

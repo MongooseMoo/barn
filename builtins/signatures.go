@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"slices"
 
@@ -21,6 +22,25 @@ func functionInfoEntry(name string, sig Signature) types.Value {
 		types.NewInt(sig.MaxArgs),
 		types.NewList(argTypes),
 	})
+}
+
+// waifObjectArg is the object number a waif stands for where Toast accepts it
+// as an object (Var::is_object() admits OBJ, ANON and WAIF) and then checks it
+// with is_valid (db_objects.cc), which reads the waif pointer as an object
+// number no database reaches: every validity check on it fails.
+const waifObjectArg = types.ObjID(math.MaxInt64)
+
+// objectArg is the object number a builtin taking Toast's is_object() argument
+// works on: an OBJ or ANON reference's own number, or waifObjectArg for a waif.
+// ok is false for any other type (E_TYPE).
+func objectArg(v types.Value) (id types.ObjID, ok bool) {
+	switch v.Type() {
+	case types.TYPE_OBJ, types.TYPE_ANON:
+		return v.ID(), true
+	case types.TYPE_WAIF:
+		return waifObjectArg, true
+	}
+	return 0, false
 }
 
 // isObjectRef reports whether v is an object reference (regular or anonymous).
