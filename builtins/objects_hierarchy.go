@@ -378,7 +378,7 @@ func builtinAncestors(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	return types.Ok(types.NewList(objIDsToValues(ancestorIDs)))
+	return types.Ok(types.NewObjectList(ancestorIDs))
 }
 
 // builtinDescendants implements descendants(object [, include_self])
@@ -399,7 +399,7 @@ func builtinDescendants(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	return types.Ok(types.NewList(objIDsToValues(descendantIDs)))
+	return types.Ok(types.NewObjectList(descendantIDs))
 }
 
 // builtinIsa implements isa(object, ancestor[, return_object])
@@ -748,21 +748,21 @@ func builtinWaifOwnerCount(ctx *Execution, args []types.Value) types.Result {
 
 func objectsHierarchyDescriptors() []Descriptor {
 	return []Descriptor{
-		function("parent", builtinParent, 1, 1, -1),
-		function("parents", builtinParents, 1, 1, -1),
-		function("children", builtinChildren, 1, 1, -1),
-		function("ancestors", builtinAncestors, 1, 2, -1, -1),
-		function("descendants", builtinDescendants, 1, 2, -1, -1),
-		function("isa", builtinIsa, 2, 3, -1, -1, argFlag),
-		function("chparent", builtinChparent, 2, 2, -1, 1),
-		function("chparents", builtinChparents, 2, 2, -1, 4),
-		function("locate_by_name", builtinLocateByName, 1, 2, 2, argFlag),
-		function("locations", builtinLocations, 1, 3, 1, 1, argFlag),
-		function("owned_objects", builtinOwnedObjects, 1, 1, 1),
-		{Name: "next_recycled_object", Implementation: builtinNextRecycledObject, Signature: &Signature{MinArgs: 0, MaxArgs: 1, ArgTypes: []int64{1}, Alternatives: map[int][]int64{0: {0}}}, Visibility: Public, Effect: Transactional, Capability: config.Core},
-		function("recycled_objects", builtinRecycledObjects, 0, 0),
-		function("recreate", builtinRecreate, 2, 3, 1, 1, 1),
-		function("waif_stats", builtinWaifStats, 0, 0),
-		function("waif_owner_count", builtinWaifOwnerCount, 1, 1, 1).withCapability(config.BarnExtensions),
+		function("parent", Snapshot, builtinParent, 1, 1, -1),
+		function("parents", Snapshot, builtinParents, 1, 1, -1),
+		function("children", Snapshot, builtinChildren, 1, 1, -1),
+		function("ancestors", Snapshot, builtinAncestors, 1, 2, -1, -1),
+		function("descendants", Snapshot, builtinDescendants, 1, 2, -1, -1),
+		function("isa", Snapshot, builtinIsa, 2, 3, -1, -1, argFlag),
+		function("chparent", Ambient, builtinChparent, 2, 2, -1, 1),
+		function("chparents", Ambient, builtinChparents, 2, 2, -1, 4),
+		function("locate_by_name", Ambient, builtinLocateByName, 1, 2, 2, argFlag),
+		function("locations", Snapshot, builtinLocations, 1, 3, 1, 1, argFlag),
+		function("owned_objects", Ambient, builtinOwnedObjects, 1, 1, 1),
+		{Name: "next_recycled_object", Implementation: builtinNextRecycledObject, Signature: &Signature{MinArgs: 0, MaxArgs: 1, ArgTypes: []int64{1}, Alternatives: map[int][]int64{0: {0}}}, Visibility: Public, Effect: Transactional, Determinism: Ambient, Capability: config.Core},
+		function("recycled_objects", Ambient, builtinRecycledObjects, 0, 0),
+		function("recreate", Ambient, builtinRecreate, 2, 3, 1, 1, 1),
+		function("waif_stats", Ambient, builtinWaifStats, 0, 0),
+		function("waif_owner_count", Ambient, builtinWaifOwnerCount, 1, 1, 1).withCapability(config.BarnExtensions),
 	}
 }

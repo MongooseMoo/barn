@@ -18,7 +18,8 @@ import (
 //     and (?:) groups, alternation, and greedy or lazy quantifiers. regexp2's
 //     RE2 mode defines \d \w \s as Go does (ECMA digit and word classes,
 //     RE2SpaceClass, regexp2 syntax/charclass.go), and both choose the match a
-//     backtracking engine would choose (leftmost-first).
+//     backtracking engine would choose (leftmost-first). The translator
+//     expands PCRE whitespace classes to include vertical tab.
 //   - prefilter: when the pattern also has lookaround, the same pattern with
 //     every lookaround removed. A zero-width assertion only rejects matches,
 //     so the relaxed pattern matches wherever the original does, and a subject
@@ -58,17 +59,20 @@ func pcreRE2Translate(pattern string, dropLookaround bool) (form pcreRE2Form, ok
 			switch {
 			case e == 'b' || e == 'B':
 				form.contextual = true
+			case e == 's' || e == 'S':
+				out.WriteString(pcreWhitespace(e, false))
+				i++
+				continue
 			case !pcreRE2Escape(e):
 				return form, false
 			}
 			out.WriteString(pattern[i : i+2])
 			i++
 		case c == '[':
-			end, ok := pcreRE2Class(pattern, i)
+			end, ok := pcreRE2Class(pattern, i, &out)
 			if !ok {
 				return form, false
 			}
-			out.WriteString(pattern[i : end+1])
 			i = end
 		case c == '(':
 			rest := pattern[i+1:]
@@ -140,8 +144,9 @@ func pcreRE2Escape(e byte) bool {
 // pattern[start]. It refuses a leading ']', a nested '[' (POSIX classes and
 // regexp2's class subtraction), \b and \B (backspace in a class), and any
 // escape outside the shared subset.
-func pcreRE2Class(pattern string, start int) (int, bool) {
+func pcreRE2Class(pattern string, start int, out *strings.Builder) (int, bool) {
 	i := start + 1
+	last := start
 	if i < len(pattern) && pattern[i] == '^' {
 		i++
 	}
@@ -157,8 +162,14 @@ func pcreRE2Class(pattern string, start int) (int, bool) {
 			if i+1 >= len(pattern) || !pcreRE2Escape(pattern[i+1]) {
 				return 0, false
 			}
+			if e := pattern[i+1]; e == 's' || e == 'S' {
+				out.WriteString(pattern[last:i])
+				out.WriteString(pcreWhitespace(e, true))
+				last = i + 2
+			}
 			i++
 		case c == ']':
+			out.WriteString(pattern[last : i+1])
 			return i, true
 		}
 	}
@@ -178,7 +189,7 @@ func pcreRE2GroupEnd(pattern string, start int) (int, bool) {
 			}
 			i++
 		case '[':
-			i = skipPCREClass(pattern, i, nil)
+			i = skipPCREClass(pattern, i, nil, nil)
 		case '(':
 			depth++
 		case ')':
@@ -278,6 +289,7 @@ func compilePCRERE2(p *pcrePattern, pattern string, caseSensitive bool) {
 		}
 		if re, err := regexp.Compile(prefix + form.pattern); err == nil && re.NumSubexp() == len(p.groups) {
 			p.re2, p.re2Contextual, p.re2Dollar = re, form.contextual, form.dollar
+			p.re2Nullable = pcreRE2Nullable(parsed)
 			if !form.contextual {
 				if lead, ok := pcreRE2LeadingLiteral(parsed); ok {
 					p.re2Prefix = lead

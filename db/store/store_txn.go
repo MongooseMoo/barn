@@ -115,12 +115,15 @@ type txnMeta struct {
 	readClocks    map[propertyReadKey]uint64
 }
 
-// lastPropWriteCache caches the single most recently staged local property
-// write so repeated assignments to the same slot (e.g. loop counters) update
-// the staged *propertyWrite and private propTable slot without re-hashing
-// StoreTxn maps. Cleared on any operation that can alter the object view,
-// ownership, slot metadata, or staged map.
+// lastPropWriteCache keeps the two most recently recorded local slots, so
+// alternating assignments reuse the staged write and the private slot.
+// Operations that change bindings, slot metadata or staging clear it.
 type lastPropWriteCache struct {
+	slots [2]localPropWrite
+	next  int
+}
+
+type localPropWrite struct {
 	objID     types.ObjID
 	queryName string
 	key       string
@@ -231,7 +234,7 @@ func (tx *StoreTxn) ensureMeta() *txnMeta {
 
 func (tx *StoreTxn) clearLastPropWrite() {
 	if tx != nil && tx.lastPropWrite != nil {
-		tx.lastPropWrite.pw = nil
+		*tx.lastPropWrite = lastPropWriteCache{}
 	}
 }
 

@@ -3,7 +3,6 @@ package store
 import (
 	"github.com/MongooseMoo/barn/types"
 	"maps"
-	"strings"
 )
 
 func (s *Store) copyInheritedPropertiesLocked(parents []types.ObjID, owner types.ObjID) propTable {
@@ -75,7 +74,7 @@ func inheritedSlot(from Property, owner types.ObjID) Property {
 }
 
 func propertyNameKey(name string) string {
-	return strings.ToLower(name)
+	return types.FoldASCII(name)
 }
 
 // PropertyNameKey exposes the canonical property-map key form for external
@@ -95,7 +94,7 @@ func PropertyNameKey(name string) string {
 // through obj, and keeps the rest as they are: a read that resolves a clear slot
 // of it through obj records obj's rewritten slot. A descendant with no slot to
 // lose or gain is left alone.
-func (s *Store) reseedInheritedPropertiesLocked(obj *Object, oldParents []types.ObjID, ts uint64) {
+func (s *Store) reseedInheritedPropertiesLocked(obj *Object, oldParents []types.ObjID, ts uint64, writable func(*Object) *Object) {
 	object := func(id types.ObjID) *Object {
 		if o := s.liveObjectLocked(id); validLiveObject(o) {
 			return o
@@ -112,7 +111,7 @@ func (s *Store) reseedInheritedPropertiesLocked(obj *Object, oldParents []types.
 		if !ancestorChangeTouches(current, lost, gained, other) {
 			continue
 		}
-		current = s.republishForMutation(current)
+		current = writable(current)
 		applyAncestorChange(current, obj, lost, gained, other, ts)
 		stampObjectProperties(current, ts)
 		s.refreshDirectRefs(id)
@@ -601,7 +600,7 @@ func renameSlots(obj *Object, renames []propertyRename, inherited bool, ts uint6
 	}
 	for i, name := range obj.propOrder {
 		for _, rename := range renames {
-			if strings.EqualFold(name, rename.from) {
+			if types.EqualFoldASCII(name, rename.from) {
 				obj.propOrder[i] = rename.to
 				break
 			}
@@ -615,7 +614,7 @@ func renameSlots(obj *Object, renames []propertyRename, inherited bool, ts uint6
 func removeStringFold(items []string, value string) []string {
 	result := make([]string, 0, len(items))
 	for _, item := range items {
-		if !strings.EqualFold(item, value) {
+		if !types.EqualFoldASCII(item, value) {
 			result = append(result, item)
 		}
 	}

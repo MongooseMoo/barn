@@ -196,7 +196,7 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 
 	// Look up verb via store (with inheritance)
 	lookupVerbName := verbName
-	if isWaif && !strings.HasPrefix(lookupVerbName, ":") {
+	if isWaif {
 		lookupVerbName = ":" + lookupVerbName
 		nameValue = types.None
 	}

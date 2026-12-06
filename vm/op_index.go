@@ -146,6 +146,53 @@ func (vm *VM) startWaifIndexCall(collection types.Value, name string, args []typ
 	return err
 }
 
+// fastRangeSetIntPair applies a pair literal to a local range when its
+// assignment value is immediately discarded. The normal instructions handle
+// checkpoints, errors, and any program that uses the assignment value.
+func (vm *VM) fastRangeSetIntPair(frame *StackFrame, code []byte, ip int, first, second types.Value) int {
+	// Following DUP: load the bounds, charge the store tick, assign, and pop.
+	if len(code)-ip < 10 ||
+		bytecode.OpCode(code[ip+1]) != bytecode.OP_GET_VAR ||
+		bytecode.OpCode(code[ip+3]) != bytecode.OP_GET_VAR ||
+		bytecode.OpCode(code[ip+5]) != bytecode.OP_TICKS || code[ip+6] != 1 ||
+		bytecode.OpCode(code[ip+7]) != bytecode.OP_RANGE_SET ||
+		bytecode.OpCode(code[ip+9]) != bytecode.OP_POP ||
+		first.Type() != types.TYPE_INT || second.Type() != types.TYPE_INT {
+		return 0
+	}
+	slot := code[ip+8]
+	base := frame.Locals[slot]
+	start, end := frame.Locals[code[ip+2]], frame.Locals[code[ip+4]]
+	if base.Type() != types.TYPE_LIST || start.Type() != types.TYPE_INT || end.Type() != types.TYPE_INT {
+		return 0
+	}
+	length := base.Len()
+	if start.Int() > int64(length)+1 || end.Int() < 0 {
+		return 0
+	}
+	prefix := int(max(start.Int(), 1) - 1)
+	suffix := listRangeSuffixOffset(end.Int(), length)
+	if prefix == 0 && suffix == length {
+		return 0
+	}
+	limit := vm.Builtins.ListValueLimitForTask(vm.Context)
+	if limit > 0 && types.ListBytes([]types.Value{first, second}) > limit {
+		return 0
+	}
+	if !vm.fastTick() {
+		return 0
+	}
+	result := base.ReplaceListRangeWithIntPair(prefix, suffix, first.Int(), second.Int())
+	if limit > 0 && result.ByteSize() > limit {
+		vm.Ticks--
+		return 0
+	}
+	vm.releaseLocal(base)
+	frame.setLocal(int(slot), result)
+	vm.SP--
+	return 10
+}
+
 func (vm *VM) executeRangeSet() error {
 	// Bytecode: OP_RANGE_SET <varIdx:byte>
 	// Stack: [... value_copy start end] (end on top)
@@ -159,19 +206,23 @@ func (vm *VM) executeRangeSet() error {
 	coll := vm.CurrentFrame().Locals[varIdx]
 
 	// Perform range assignment based on collection type
+	if value.Type() != coll.Type() {
+		return typeMismatchError(value.Type(), coll.Type())
+	}
+	if coll.Type() == types.TYPE_LIST || coll.Type() == types.TYPE_STR {
+		if end.Type() != types.TYPE_INT {
+			return typeMismatchError(end.Type(), types.TYPE_INT)
+		}
+		if start.Type() != types.TYPE_INT {
+			return typeMismatchError(start.Type(), types.TYPE_INT)
+		}
+	}
 	var newColl types.Value
 	switch coll.Type() {
 	case types.TYPE_LIST:
-		if start.Type() != types.TYPE_INT || end.Type() != types.TYPE_INT {
-			return newMooError(types.E_TYPE, "range indices must be integers")
-		}
 		startIdx := start.Int()
 		endIdx := end.Int()
 
-		// Value must be a list
-		if value.Type() != types.TYPE_LIST {
-			return newMooError(types.E_TYPE, "list range assignment requires a list value")
-		}
 		length := coll.Len()
 
 		if err := checkRangeSetBounds(startIdx, endIdx, int64(length), "list"); err != nil {
@@ -182,16 +233,9 @@ func (vm *VM) executeRangeSet() error {
 		newColl = coll.ReplaceListRange(prefixLen, listRangeSuffixOffset(endIdx, length), value)
 
 	case types.TYPE_STR:
-		if start.Type() != types.TYPE_INT || end.Type() != types.TYPE_INT {
-			return newMooError(types.E_TYPE, "range indices must be integers")
-		}
 		startIdx := start.Int()
 		endIdx := end.Int()
 
-		// Value must be a string
-		if value.Type() != types.TYPE_STR {
-			return newMooError(types.E_TYPE, "string range assignment requires a string value")
-		}
 		newStr := value
 
 		s := coll.Str()
@@ -220,12 +264,12 @@ func (vm *VM) executeRangeSet() error {
 	case types.TYPE_MAP:
 		// Toast execute.cc EOP_RANGESET: the value type, then the bound
 		// types, then the keys. There is no from > to check.
-		if value.Type() != types.TYPE_MAP {
-			return newMooError(types.E_TYPE, "map range assignment requires a map value")
-		}
 		newMap := value
-		if !types.IsValidMapKey(start) || !types.IsValidMapKey(end) {
-			return newMooError(types.E_TYPE, "range indices must be integers or map keys")
+		if !types.IsValidMapKey(end) {
+			return mapLiteralKeyTypeError(end)
+		}
+		if !types.IsValidMapKey(start) {
+			return mapLiteralKeyTypeError(start)
 		}
 		startIdx := coll.KeyPosition(start)
 		if startIdx == 0 {
@@ -244,7 +288,7 @@ func (vm *VM) executeRangeSet() error {
 		newColl = types.NewMap(result)
 
 	default:
-		return newMooErrorf(types.E_TYPE, "cannot range-assign to %s", coll.Type().String())
+		return typeMismatchError(coll.Type(), types.TYPE_LIST, types.TYPE_MAP, types.TYPE_STR)
 	}
 
 	// Check size limits on the result
@@ -314,7 +358,7 @@ func (vm *VM) executeRange() error {
 			return newMooError(types.E_RANGE, "list range end out of range")
 		}
 
-		vm.Push(collection.Slice(int(startIdx), int(endIdx)))
+		vm.Push(collection.SliceWithMemo(int(startIdx), int(endIdx), &vm.listSliceMemo))
 		return nil
 
 	case types.TYPE_STR:

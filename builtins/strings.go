@@ -1,7 +1,9 @@
 package builtins
 
 import (
+	"encoding/binary"
 	"errors"
+	"math/bits"
 	"regexp"
 	"slices"
 	"strings"
@@ -200,7 +202,22 @@ func equalFoldSingleByte(a, b string) bool {
 // both strings hold only one-byte characters and needle is non-empty.
 func indexFoldSingleByte(haystack, needle string) int {
 	first := asciiLower(needle[0])
-	for i := 0; i+len(needle) <= len(haystack); i++ {
+	starts := len(haystack) - len(needle) + 1
+	i := 0
+	if starts >= 8 {
+		lastOffset := len(needle) - 1
+		firstByte := newFoldedSearchByte(first)
+		lastByte := newFoldedSearchByte(asciiLower(needle[lastOffset]))
+		for ; starts-i >= 8; i += 8 {
+			for matches := matchingEnds(haystack[i:], lastOffset, firstByte, lastByte); matches != 0; matches &= matches - 1 {
+				pos := i + bits.TrailingZeros64(matches)/8
+				if equalFoldSingleByte(haystack[pos+1:pos+len(needle)], needle[1:]) {
+					return pos
+				}
+			}
+		}
+	}
+	for ; i < starts; i++ {
 		if asciiLower(haystack[i]) == first && equalFoldSingleByte(haystack[i+1:i+len(needle)], needle[1:]) {
 			return i
 		}
@@ -212,12 +229,56 @@ func indexFoldSingleByte(haystack, needle string) int {
 // folding; both strings hold only one-byte characters and needle is non-empty.
 func lastIndexFoldSingleByte(haystack, needle string) int {
 	first := asciiLower(needle[0])
-	for i := len(haystack) - len(needle); i >= 0; i-- {
+	i := len(haystack) - len(needle)
+	if i >= 7 {
+		lastOffset := len(needle) - 1
+		firstByte := newFoldedSearchByte(first)
+		lastByte := newFoldedSearchByte(asciiLower(needle[lastOffset]))
+		for ; i >= 7; i -= 8 {
+			start := i - 7
+			for matches := matchingEnds(haystack[start:], lastOffset, firstByte, lastByte); matches != 0; {
+				bit := 63 - bits.LeadingZeros64(matches)
+				pos := start + bit/8
+				if equalFoldSingleByte(haystack[pos+1:pos+len(needle)], needle[1:]) {
+					return pos
+				}
+				matches &^= uint64(1) << bit
+			}
+		}
+	}
+	for ; i >= 0; i-- {
 		if asciiLower(haystack[i]) == first && equalFoldSingleByte(haystack[i+1:i+len(needle)], needle[1:]) {
 			return i
 		}
 	}
 	return -1
+}
+
+type foldedSearchByte struct {
+	foldMask uint64
+	repeated uint64
+}
+
+func newFoldedSearchByte(lower byte) foldedSearchByte {
+	var foldMask uint64
+	// Setting bit 5 matches exactly the two cases of an ASCII letter.
+	if lower >= 'a' && lower <= 'z' {
+		foldMask = 0x2020202020202020
+	}
+	return foldedSearchByte{foldMask: foldMask, repeated: uint64(lower) * 0x0101010101010101}
+}
+
+// matchingEnds sets one high bit per candidate start where both ends of the
+// needle match. The caller has checked that all eight candidates fit.
+func matchingEnds(s string, lastOffset int, first, last foldedSearchByte) uint64 {
+	const lowBits = 0x7f7f7f7f7f7f7f7f
+	const highBits = 0x8080808080808080
+	starts := binary.LittleEndian.Uint64([]byte(s))
+	ends := binary.LittleEndian.Uint64([]byte(s[lastOffset:]))
+	diff := ((starts | first.foldMask) ^ first.repeated) | ((ends | last.foldMask) ^ last.repeated)
+	// Adding 0x7f sets the high bit for a nonzero low seven bits.
+	// Masking before addition prevents any carry into another byte.
+	return ^(((diff & lowBits) + lowBits) | diff) & highBits
 }
 
 // searchChars tests each character start of haystack from character index
@@ -1347,22 +1408,22 @@ func appendMOORegexpClassMember(result []byte, member rune) []byte {
 
 func stringsDescriptors() []Descriptor {
 	return []Descriptor{
-		function("length", builtinLength, 1, 1, -1),
-		function("strsub", builtinStrsub, 3, 4, 2, 2, 2, -1),
-		function("strtr", builtinStrtr, 3, 4, 2, 2, 2, -1),
-		function("index", builtinIndex, 2, 4, 2, 2, -1, 0),
-		function("rindex", builtinRindex, 2, 4, 2, 2, -1, 0),
-		function("strcmp", builtinStrcmp, 2, 2, 2, 2),
-		function("upcase", builtinUpcase, 1, 1, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
-		function("downcase", builtinDowncase, 1, 1, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
-		function("capitalize", builtinCapitalize, 1, 1, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
-		function("explode", builtinExplode, 1, 3, 2, 2, argFlag),
-		function("implode", builtinImplode, 1, 2, 4, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
-		function("trim", builtinTrim, 1, 2, 2, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
-		function("ltrim", builtinLtrim, 1, 2, 2, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
-		function("rtrim", builtinRtrim, 1, 2, 2, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
-		function("match", builtinMatch, 2, 3, 2, 2, -1),
-		function("rmatch", builtinRmatch, 2, 3, 2, 2, -1),
-		function("substitute", builtinSubstitute, 2, 2, 2, 4),
+		function("length", Pure, builtinLength, 1, 1, -1),
+		function("strsub", Ambient, builtinStrsub, 3, 4, 2, 2, 2, -1),
+		function("strtr", Ambient, builtinStrtr, 3, 4, 2, 2, 2, -1),
+		function("index", Pure, builtinIndex, 2, 4, 2, 2, -1, 0),
+		function("rindex", Pure, builtinRindex, 2, 4, 2, 2, -1, 0),
+		function("strcmp", Pure, builtinStrcmp, 2, 2, 2, 2),
+		function("upcase", Pure, builtinUpcase, 1, 1, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
+		function("downcase", Pure, builtinDowncase, 1, 1, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
+		function("capitalize", Pure, builtinCapitalize, 1, 1, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
+		function("explode", Ambient, builtinExplode, 1, 3, 2, 2, argFlag),
+		function("implode", Ambient, builtinImplode, 1, 2, 4, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
+		function("trim", Pure, builtinTrim, 1, 2, 2, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
+		function("ltrim", Pure, builtinLtrim, 1, 2, 2, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
+		function("rtrim", Pure, builtinRtrim, 1, 2, 2, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
+		function("match", Pure, builtinMatch, 2, 3, 2, 2, -1),
+		function("rmatch", Pure, builtinRmatch, 2, 3, 2, 2, -1),
+		function("substitute", Ambient, builtinSubstitute, 2, 2, 2, 4),
 	}
 }

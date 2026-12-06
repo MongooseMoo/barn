@@ -1,6 +1,7 @@
 package types
 
 import (
+	"encoding/binary"
 	"strings"
 	"sync/atomic"
 	"unicode"
@@ -36,7 +37,8 @@ func NewStr(s string) Value {
 	return Value{tag: int32(TYPE_STR), ref: unsafe.Pointer(&strRep{val: s})}
 }
 
-func foldASCII(s string) string {
+// FoldASCII lowercases ASCII letters and preserves every other byte.
+func FoldASCII(s string) string {
 	firstUpper := -1
 	for i := 0; i < len(s); i++ {
 		if s[i] >= 'A' && s[i] <= 'Z' {
@@ -57,9 +59,9 @@ func foldASCII(s string) string {
 	return string(folded)
 }
 
-// equalFoldedASCII reports whether foldASCII(a) == foldASCII(b) without
+// EqualFoldASCII reports whether FoldASCII(a) == FoldASCII(b) without
 // building either folded string.
-func equalFoldedASCII(a, b string) bool {
+func EqualFoldASCII(a, b string) bool {
 	if len(a) != len(b) {
 		return false
 	}
@@ -82,6 +84,42 @@ func equalFoldedASCII(a, b string) bool {
 }
 
 func equalStrings(a, b string) bool {
+	if len(a) == 8 && len(b) == 8 {
+		left := binary.LittleEndian.Uint64([]byte(a))
+		right := binary.LittleEndian.Uint64([]byte(b))
+		diff := left ^ right
+		if diff == 0 {
+			return true
+		}
+		const caseBits = 0x2020202020202020
+		if (left|right)&byteHighBits == 0 {
+			if diff&^caseBits == 0 {
+				// Each differing byte is the same with bit 5 cleared.
+				// ASCII 'A'..'Z' sets the high bit in the first sum
+				// and leaves it clear in the second.
+				upper := left & right
+				letters := (upper + 0x3f3f3f3f3f3f3f3f) &^ (upper + 0x2525252525252525) & byteHighBits
+				if (diff<<2)&^letters == 0 {
+					return true
+				}
+			}
+			if plainASCIIWords(left, right) {
+				return false
+			}
+		}
+		return equalNormalizedStrings(a, b)
+	}
+	if len(a) != len(b) {
+		longer := a
+		if len(b) > len(a) {
+			longer = b
+		}
+		// A plain ASCII string has one rune for every byte. The shorter
+		// operand cannot gain runes by decoding escapes or folding case.
+		if len(longer) == 8 && plainASCIIWords(binary.LittleEndian.Uint64([]byte(longer)), 0) {
+			return false
+		}
+	}
 	// Shared storage is already equal at the same length. For short
 	// strings with separate storage, compare once in the loop below.
 	// Keep the optimized byte comparison for longer identical strings.
@@ -114,12 +152,22 @@ func equalStrings(a, b string) bool {
 	return len(a) == len(b)
 }
 
+const byteHighBits = 0x8080808080808080
+
+// plainASCIIWords reports whether every byte is below tilde. Tilde can
+// introduce an escape, and bytes above DEL can participate in Unicode folding.
+func plainASCIIWords(a, b uint64) bool {
+	const twoPerByte = 0x0202020202020202
+	// With all bytes below 128, adding two sets the high bit at '~' and DEL.
+	return (a|b|(a+twoPerByte)|(b+twoPerByte))&byteHighBits == 0
+}
+
 // StringEqualityKey returns the same key for any two strings that compare
 // equal under Value.Equal. Callers must still use Equal to resolve collisions.
 func StringEqualityKey(value string) string {
 	value = normalizeBinaryString(value)
 	if !utf8.ValidString(value) {
-		return foldASCII(value)
+		return FoldASCII(value)
 	}
 	for _, r := range value {
 		if canonicalFoldRune(r) != r {
@@ -146,7 +194,7 @@ func canonicalFoldRune(r rune) rune {
 
 func equalNormalizedStrings(a, b string) bool {
 	a, b = normalizeBinaryString(a), normalizeBinaryString(b)
-	return equalFoldedASCII(a, b) || equalFoldedUTF8(a, b)
+	return EqualFoldASCII(a, b) || equalFoldedUTF8(a, b)
 }
 
 func equalFoldedUTF8(a, b string) bool {

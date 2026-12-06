@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"sort"
 	"time"
@@ -133,6 +134,7 @@ func (s *Runtime) runServerVerbTask(objID types.ObjID, verbName string, args []t
 	t.Context.IsWizard = s.isWizard(verb.Owner)
 	t.Context.ServerInitiated = true
 	t.VerbName = verbName
+	t.launchVerb = launchMetadataFor(verb)
 	t.VerbLoc = defObjID
 	t.This = objID
 	t.Caller = types.ObjNothing
@@ -203,6 +205,7 @@ func (s *Runtime) CreateLoginHookTask(objID types.ObjID, verbName string, args [
 	t.Context.IsWizard = s.isWizard(verb.Owner)
 	t.Context.ServerInitiated = true
 	t.VerbName = verbName
+	t.launchVerb = launchMetadataFor(verb)
 	t.VerbLoc = defObjID
 	t.This = objID
 	t.Caller = types.ObjNothing
@@ -275,7 +278,17 @@ func (s *Runtime) CreateForkedTask(parent *task.State, forkInfo *types.ForkInfo)
 	s.populateContextDependencies(t.Context)
 	t.SetVM(vm.NewForkVM(s.store, s.session, taskID, forkInfo, forkProg, ticks))
 
-	t.StartTime = task.StartAfter(time.Now(), forkInfo.Delay)
+	now := time.Now()
+	delay := forkInfo.Delay
+	if math.IsNaN(delay) || math.IsInf(delay, 1) {
+		// Stock 64-bit Toast's fork timer converts NaN and +Inf to the
+		// minimum signed seconds offset. The nonfinite microsecond
+		// conversion never rounds that visible deadline up as a finite
+		// timer's ordinary fractional component can.
+		t.StartTime = time.Unix(now.Unix()+math.MinInt64, 0)
+	} else {
+		t.StartTime = task.StartAfter(now, delay)
+	}
 	t.Kind = task.TaskForked
 	t.IsForked = true
 	t.ForkInfo = forkInfo

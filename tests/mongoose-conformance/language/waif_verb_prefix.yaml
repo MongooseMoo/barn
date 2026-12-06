@@ -1,0 +1,24 @@
+name: waif_verb_prefix
+description: WAIF calls prepend one colon to the lookup name and preserve the supplied name in the callee.
+requires:
+  builtins: [new_waif]
+tests:
+  - name: normal_and_explicit_colon_prefixed_waif_verbs
+    permission: wizard
+    steps:
+      - run: |
+          c = create($nothing);
+          try
+            add_verb(c, {player, "rxd", "make"}, {"this", "none", "this"});
+            set_verb_code(c, "make", {"return new_waif();"});
+            add_verb(c, {player, "rxd", ":foo"}, {"this", "none", "this"});
+            set_verb_code(c, ":foo", {"return {verb, 1};"});
+            add_verb(c, {player, "rxd", "::foo"}, {"this", "none", "this"});
+            set_verb_code(c, "::foo", {"return {verb, 2};"});
+            w = c:make();
+            return {w:foo(), w:(":foo")()};
+          finally
+            recycle(c);
+          endtry
+        expect:
+          value: [["foo", 1], [":foo", 2]]

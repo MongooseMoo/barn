@@ -73,7 +73,7 @@ func (s *Store) HasVerbNameInAncestry(objID types.ObjID, name string) bool {
 
 	visited := make(map[types.ObjID]bool)
 	queue := []types.ObjID{objID}
-	searchLower := strings.ToLower(name)
+	searchLower := types.FoldASCII(name)
 	for len(queue) > 0 {
 		currentID := queue[0]
 		queue = queue[1:]
@@ -146,7 +146,7 @@ func (s *Store) findVerbOnObjectLocked(objID types.ObjID, verbName string) (*Ver
 
 	// Definition-order scan (as StoreTxn.findVerbOnObject) so colliding
 	// aliases resolve to the first-declared verb.
-	searchLower := strings.ToLower(verbName)
+	searchLower := types.FoldASCII(verbName)
 	for _, verb := range obj.verbList {
 		// The whole names string from verbs() matches, as in findVerbOnObject.
 		if verb.isNamesString(verbName) {
@@ -169,8 +169,8 @@ func (s *Store) AddVerb(objID types.ObjID, verb Verb) (int, types.ErrorCode) {
 	if obj == nil {
 		return 0, types.E_INVIND
 	}
-	obj = s.republishForMutation(obj)
 	ts := s.bumpClockLocked()
+	obj = s.republishForMutation(obj, ts)
 	verbPtr := cloneVerbForReadTxn(&verb)
 	verbPtr.id = nextVerbID.Add(1)
 	stampVerb(verbPtr, ts)
@@ -233,8 +233,8 @@ func (s *Store) deleteResolvedVerbLocked(resolved ResolvedVerb) types.ErrorCode 
 	}
 
 	obj := s.liveObjectLocked(resolved.objID)
-	obj = s.republishForMutation(obj)
 	ts := s.bumpClockLocked()
+	obj = s.republishForMutation(obj, ts)
 	deleteVerbAtIndex(obj, resolved.index)
 	stampObjectVerbs(obj, ts)
 	s.noteVerbShapeChanged()
@@ -294,14 +294,14 @@ func (s *Store) setVerbInfo(objID types.ObjID, find func() *Verb, owner types.Ob
 		return types.E_VERBNF
 	}
 
-	obj = s.republishForMutation(obj)
+	ts := s.bumpClockLocked()
+	obj = s.republishForMutation(obj, ts)
 	// Re-resolve verb from the fresh image so we edit the republished node, not the
 	// old (now-immutable) one.
 	verb := find()
 	if verb == nil {
 		return types.E_VERBNF
 	}
-	ts := s.bumpClockLocked()
 	verb.owner = owner
 	verb.perms = perms
 	verb.names = append([]string(nil), names...)
@@ -339,22 +339,22 @@ func (s *Store) setVerbArgs(objID types.ObjID, find func() *Verb, argSpec VerbAr
 		return types.E_VERBNF
 	}
 	old := s.load(objID)
+	ts := s.bumpClockLocked()
 	if old != nil && !old.anonymous {
 		fresh, selected := buildImageForVerbArgs(old, verb)
 		// Match republishForMutation's numbered-object publication/history/prune
 		// ordering. The exclusive lock excludes decentralized publishers.
 		s.publishLocked(old.id, fresh)
-		s.history.byID[old.id] = withHistoryEntry(s.history.byID[old.id], objectHistory{ts: objectVersion(old), obj: old})
+		s.recordNumberedHistory(old, ts)
 		s.pruneObjectHistory(old.id, s.historyFloor())
 		verb = selected // never mutate the resolved node from the old image
 	} else {
 		// Keep the existing anonymous/out-of-band behavior unchanged.
-		s.republishForMutation(old)
+		s.republishForMutation(old, ts)
 		if verb = find(); verb == nil {
 			return types.E_VERBNF
 		}
 	}
-	ts := s.bumpClockLocked()
 	verb.argSpec = argSpec
 	stampVerb(verb, ts)
 	stampObjectVerbs(s.load(objID), ts)

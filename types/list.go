@@ -246,7 +246,11 @@ func (s *sliceList) equal(other *sliceList) bool {
 		return false
 	}
 	for i := range s.elements {
-		if !s.elements[i].Equal(other.elements[i]) {
+		a, b := s.elements[i], other.elements[i]
+		if TypeCode(a.tag) == TYPE_INT && TypeCode(b.tag) == TYPE_INT && a.n == b.n {
+			continue
+		}
+		if !a.Equal(b) {
 			return false
 		}
 	}
@@ -254,6 +258,15 @@ func (s *sliceList) equal(other *sliceList) bool {
 }
 
 // ---- constructors ------------------------------------------------------
+
+// WithPermutedElements takes ownership of elements, an exact permutation of v's
+// list elements. Reordering preserves the byte size and finalization metadata.
+func (v Value) WithPermutedElements(elements []Value) Value {
+	source := v.sliceList()
+	result := newSliceListSized(elements, int(source.byteSize.Load()))
+	result.finalizableInitial = source.cachedFinalizableState()
+	return listValue(result)
+}
 
 // NewList creates a list value.
 func NewList(elements []Value) Value {
@@ -268,6 +281,20 @@ func NewList(elements []Value) Value {
 		}
 		list.finalizableInitial = state
 	}
+	return listValue(list)
+}
+
+// NewObjectList creates a list of numbered object values.
+func NewObjectList(ids []ObjID) Value {
+	if len(ids) == 0 {
+		return NewEmptyList()
+	}
+	elements := make([]Value, len(ids))
+	for i, id := range ids {
+		elements[i] = NewObj(id)
+	}
+	list := newSliceListSized(elements, listVarOverhead+len(ids)*valueVarSize)
+	list.finalizableInitial = finalizableNone
 	return listValue(list)
 }
 
@@ -317,6 +344,38 @@ func NewEmptyList() Value {
 }
 
 // ---- Value-level list API (list-typed methods keep their natural names) --
+
+// ListIndexOfScalar finds the first equal scalar in a list. The second result
+// reports whether the needle was handled. Numeric promotion and mixed
+// Boolean/integer equality stay with the caller for needles they can affect.
+func (v Value) ListIndexOfScalar(needle Value, promote bool) (int, bool) {
+	switch TypeCode(needle.tag) {
+	case TYPE_INT:
+		if promote || needle.n <= 1 {
+			return 0, false
+		}
+	case TYPE_FLOAT:
+		if promote {
+			return 0, false
+		}
+		f := needle.Float()
+		for i, item := range v.Elements() {
+			if TypeCode(item.tag) == TYPE_FLOAT && item.Float() == f {
+				return i + 1, true
+			}
+		}
+		return 0, true
+	case TYPE_OBJ, TYPE_ERR, TYPE_ANON:
+	default:
+		return 0, false
+	}
+	for i, item := range v.Elements() {
+		if item.tag == needle.tag && item.n == needle.n {
+			return i + 1, true
+		}
+	}
+	return 0, true
+}
 
 // Get returns the 1-based list element, or None if out of bounds.
 func (v Value) Get(index int) Value { return v.sliceList().get(index) }
@@ -423,17 +482,30 @@ func (v Value) Slice(start, end int) Value {
 // suffixStart (a zero-based offset), with replacement between them. The
 // caller supplies valid offsets. The kept regions can overlap.
 func (v Value) ReplaceListRange(prefixLen, suffixStart int, replacement Value) Value {
-	base, insert := v.sliceList(), replacement.sliceList()
-	prefix, suffix := base.elements[:prefixLen], base.elements[suffixStart:]
-	kept := len(prefix) + len(suffix)
-	if kept == 0 {
+	base := v.sliceList()
+	if prefixLen == 0 && suffixStart == len(base.elements) {
 		return replacement
 	}
-	length := kept + len(insert.elements)
+	insert := replacement.sliceList()
+	return base.replaceRange(prefixLen, suffixStart, insert.elements, insert)
+}
+
+// ReplaceListRangeWithIntPair replaces part of a list without allocating the
+// temporary list for the two integer replacements. The caller retains at least
+// one element of the base list and has already checked the pair's quota.
+func (v Value) ReplaceListRangeWithIntPair(prefixLen, suffixStart int, first, second int64) Value {
+	return v.sliceList().replaceRange(prefixLen, suffixStart, []Value{NewInt(first), NewInt(second)}, nil)
+}
+
+// A nil insert means elements contains two integers without a list header.
+func (base *sliceList) replaceRange(prefixLen, suffixStart int, elements []Value, insert *sliceList) Value {
+	prefix, suffix := base.elements[:prefixLen], base.elements[suffixStart:]
+	kept := len(prefix) + len(suffix)
+	length := kept + len(elements)
 	if length == 2 {
 		var values [2]Value
 		n := copy(values[:], prefix)
-		n += copy(values[n:], insert.elements)
+		n += copy(values[n:], elements)
 		copy(values[n:], suffix)
 		// Resolve only the retained values, without scanning a cold source.
 		out := newSliceList2(values[0], values[1])
@@ -453,10 +525,13 @@ func (v Value) ReplaceListRange(prefixLen, suffixStart int, replacement Value) V
 		out = newSliceList(make([]Value, length))
 	}
 	n := copy(out.elements, prefix)
-	n += copy(out.elements[n:], insert.elements)
+	n += copy(out.elements[n:], elements)
 	copy(out.elements[n:], suffix)
 
-	size := insert.byteSizeOf()
+	size := listVarOverhead + 2*valueVarSize
+	if insert != nil {
+		size = insert.byteSizeOf()
+	}
 	cachedBaseSize := int(base.byteSize.Load())
 	if removed := suffixStart - prefixLen; removed >= 0 && removed <= kept && cachedBaseSize != 0 {
 		size += cachedBaseSize - listVarOverhead
@@ -472,7 +547,7 @@ func (v Value) ReplaceListRange(prefixLen, suffixStart int, replacement Value) V
 		}
 	}
 	out.byteSize.Store(int64(size))
-	if insert.mayHoldFinalizable() {
+	if insert != nil && insert.mayHoldFinalizable() {
 		out.finalizableInitial = finalizableMaybe
 	} else if !base.mayHoldFinalizable() {
 		out.finalizableInitial = finalizableNone

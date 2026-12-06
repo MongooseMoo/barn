@@ -1,0 +1,56 @@
+name: typed_callback_caller
+description: Create and recycle callbacks receive the exact receiver of the invoking verb.
+tests:
+  - name: callbacks_observe_typed_caller
+    steps:
+      - run: |
+          receiver = create($waif);
+          target = create($nothing);
+          add_property(target, "callback_caller", {}, {player, ""});
+          add_verb(target, {player, "xd", "initialize"}, {"this", "none", "this"});
+          set_verb_code(target, "initialize", {"this.callback_caller = {caller, typeof(caller)};"});
+          add_verb(target, {player, "xd", "exitfunc"}, {"this", "none", "this"});
+          set_verb_code(target, "exitfunc", {"this.callback_caller = {caller == args[1].expected_caller, typeof(caller)};"});
+          failing = create($nothing);
+          add_verb(failing, {player, "xd", "recycle"}, {"this", "none", "this"});
+          set_verb_code(failing, "recycle", {"raise(E_DIV);"});
+          for name in ({"create_probe", ":create_probe"})
+            add_verb(receiver, {player, "xd", name}, {"this", "none", "this"});
+            set_verb_code(receiver, name, {
+              "child = create(args[1]);",
+              "observed = child.callback_caller;",
+              "recycle(child);",
+              "departing = create($nothing);",
+              "add_property(departing, \"expected_caller\", this, {player, \"\"});",
+              "move(departing, args[1]);",
+              "recycle(departing);",
+              "normal_exit = args[1].callback_caller;",
+              "args[1].callback_caller = {};",
+              "departing = create(args[2]);",
+              "add_property(departing, \"expected_caller\", this, {player, \"\"});",
+              "move(departing, args[1]);",
+              "caught = 0;",
+              "try recycle(departing); except (E_DIV) caught = 1; endtry",
+              "return {{observed[1] == this, observed[2]}, normal_exit, {caught, args[1].callback_caller}};"
+            });
+          endfor
+          add_verb(receiver, {player, "xd", "make_waif"}, {"this", "none", "this"});
+          set_verb_code(receiver, "make_waif", {"return new_waif();"});
+          add_verb(receiver, {player, "xd", "callback_driver"}, {"this", "none", "this"});
+          set_verb_code(receiver, "callback_driver", {
+            "anon = create(this, 1);",
+            "waif = this:make_waif();",
+            "return {this:create_probe(@args), anon:create_probe(@args), waif:create_probe(@args), \"sample\":create_probe(@args)};"
+          });
+          add_property(#0, "str_proto", receiver, {player, ""});
+          result = receiver:callback_driver(target, failing);
+          delete_property(#0, "str_proto");
+          recycle(target);
+          delete_verb(failing, "recycle");
+          recycle(failing);
+          recycle(receiver);
+          return result;
+        as: wizard
+        expect:
+          # On a raising recycle hook, Barn retains its synchronous cleanup callback.
+          value: [[[1, 1], [1, 1], [1, [1, 1]]], [[1, 12], [1, 12], [1, [1, 12]]], [[1, 13], [1, 13], [1, [1, 13]]], [[1, 2], [1, 2], [1, [1, 2]]]]

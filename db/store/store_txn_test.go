@@ -236,6 +236,72 @@ func TestHasAncestorWalksMultipleInheritanceAndTracksReads(t *testing.T) {
 	}
 }
 
+func TestHierarchyWalkOrderAndRelationshipReads(t *testing.T) {
+	store := NewStore()
+	if err := store.Add(NewObject(0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	live := store.DirectTxn()
+	create := func(parents ...types.ObjID) types.ObjID {
+		t.Helper()
+		id, code := live.CreateObject(parents, 0)
+		if code != types.E_NONE {
+			t.Fatal(code)
+		}
+		return id
+	}
+	left, right := create(0), create(0)
+	wantDescendants := []types.ObjID{0, left, right}
+	for range ancestorWalkInline {
+		wantDescendants = append(wantDescendants, create(left))
+	}
+	diamond := create(right, left)
+	wantDescendants = append(wantDescendants, diamond)
+
+	t.Run("ancestors", func(t *testing.T) {
+		tx := store.BeginSnapshot(0)
+		defer tx.Release()
+		want := []types.ObjID{right, left, 0}
+		got, code := tx.Ancestors(diamond, false)
+		if code != types.E_NONE || !slices.Equal(got, want) {
+			t.Fatalf("Ancestors = %v, %v, want %v", got, code, want)
+		}
+		if len(tx.relationshipReads) != len(want)+1 {
+			t.Fatalf("unexpected relationship reads: %v", tx.relationshipReads)
+		}
+		for _, id := range append(want, diamond) {
+			if _, ok := tx.relationshipReads[id]; !ok {
+				t.Errorf("missing relationship read of #%d", id)
+			}
+		}
+	})
+
+	t.Run("descendants", func(t *testing.T) {
+		tx := store.BeginSnapshot(0)
+		defer tx.Release()
+		// The diamond parent's breadth-first encounter is through left.
+		got, code := tx.Descendants(0, true)
+		if code != types.E_NONE || !slices.Equal(got, wantDescendants) {
+			t.Fatalf("Descendants = %v, %v, want %v", got, code, wantDescendants)
+		}
+		if len(tx.relationshipReads) != len(wantDescendants) {
+			t.Fatalf("unexpected relationship reads: %v", tx.relationshipReads)
+		}
+		for _, id := range wantDescendants {
+			if _, ok := tx.relationshipReads[id]; !ok {
+				t.Errorf("missing relationship read of #%d", id)
+			}
+		}
+	})
+
+	if got, code := live.Ancestors(0, false); code != types.E_NONE || got == nil || len(got) != 0 {
+		t.Errorf("Ancestors at parentless root = %v, %v, want empty list", got, code)
+	}
+	if got, code := live.Descendants(diamond+1, false); got != nil || code != types.E_INVIND {
+		t.Errorf("Descendants of missing object = %v, %v, want nil, E_INVIND", got, code)
+	}
+}
+
 func TestTransactionRelationshipReadInvalidatesCommit(t *testing.T) {
 	store := NewStore()
 	if err := store.Add(NewObject(0, 0)); err != nil {

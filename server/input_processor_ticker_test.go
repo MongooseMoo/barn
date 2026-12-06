@@ -22,7 +22,7 @@ func TestInputDispatchContinuesDuringBackgroundTask(t *testing.T) {
 	release := make(chan struct{})
 	registry, err := builtins.NewRegistryFromDescriptors(config.DefaultCapabilities(), append(vm.Descriptors(), builtins.Descriptor{
 		Name: "wait_for_input_test", Signature: &builtins.Signature{MinArgs: 0, MaxArgs: 0},
-		Visibility: builtins.Hidden, Effect: builtins.Transactional, Capability: config.Core,
+		Visibility: builtins.Hidden, Effect: builtins.Transactional, Determinism: builtins.Ambient, Capability: config.Core,
 		Implementation: func(_ *builtins.Execution, _ []types.Value) types.Result {
 			started <- struct{}{}
 			<-release
