@@ -9,6 +9,7 @@ import (
 	"github.com/MongooseMoo/barn/types"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // ForkBodyProgram extracts the fork body sub-program described by a bytecode
@@ -230,6 +231,39 @@ var singleExceptCodes = func() (table [256][1]types.ErrorCode) {
 	return table
 }()
 
+// exceptCodeSets interns the codes list of each multi-code clause, keyed by its
+// code bytes, so entering such a try, such as `x.p ! E_PROPNF, E_INVIND', does
+// not allocate it again. The set of distinct lists is bounded by the programs
+// loaded; handlers only read their codes.
+var exceptCodeSets struct {
+	sync.RWMutex
+	m map[string][]types.ErrorCode
+}
+
+func multiExceptCodes(raw []byte) []types.ErrorCode {
+	exceptCodeSets.RLock()
+	codes, ok := exceptCodeSets.m[string(raw)]
+	exceptCodeSets.RUnlock()
+	if ok {
+		return codes
+	}
+	codes = make([]types.ErrorCode, len(raw))
+	for i, b := range raw {
+		codes[i] = types.ErrorCode(b)
+	}
+	exceptCodeSets.Lock()
+	if exceptCodeSets.m == nil {
+		exceptCodeSets.m = make(map[string][]types.ErrorCode)
+	}
+	if existing, ok := exceptCodeSets.m[string(raw)]; ok {
+		codes = existing
+	} else {
+		exceptCodeSets.m[string(raw)] = codes
+	}
+	exceptCodeSets.Unlock()
+	return codes
+}
+
 // executeTryExcept handles OP_TRY_EXCEPT: push exception handlers onto ExceptStack
 func (vm *VM) executeTryExcept(wide, wideLocal bool) error {
 	frame := vm.CurrentFrame()
@@ -244,10 +278,8 @@ func (vm *VM) executeTryExcept(wide, wideLocal bool) error {
 		if numCodes == 1 {
 			codes = singleExceptCodes[vm.FetchByte()][:]
 		} else {
-			codes = make([]types.ErrorCode, numCodes)
-			for j := 0; j < numCodes; j++ {
-				codes[j] = types.ErrorCode(vm.FetchByte())
-			}
+			codes = multiExceptCodes(frame.Program.Code[frame.IP : frame.IP+numCodes])
+			frame.IP += numCodes
 		}
 
 		var varOperand int

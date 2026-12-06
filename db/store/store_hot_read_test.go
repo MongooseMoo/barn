@@ -436,7 +436,7 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 		"direct":       declines, "gateExempt": declines, "validationFail": declines, "privateVerbShape": declines,
 		"terminalErr": declines, "liveMutated": declines, "maxObjID": declines, "highWaterID": declines, "mapKeys": carried,
 		"verbResolve": fresh, "verbResolveGen": fresh, "verbSites": fresh, "propResolve": fresh,
-		"trackNewReads": fresh, "lossCounted": fresh, "sampleReadClocks": fresh,
+		"trackNewReads": fresh, "carriedReads": carried, "lossCounted": fresh, "sampleReadClocks": fresh,
 		"readPlayers": carried,  // Renewal is declined when players() changed after either clock.
 		"walk":        fresh,    // Every field of txnWalkScratch is accounted for below.
 		"staged":      declines, // Every field of txnStagedWrites is accounted for below.

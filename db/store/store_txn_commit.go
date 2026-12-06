@@ -192,6 +192,7 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 		store.mu.RUnlock()
 	}
 
+	next.carriedReads = true
 	next.scalarReads = scalarReads
 	next.readPlayers = tx.readPlayers
 	next.relationshipReads = relationshipReads
