@@ -235,6 +235,24 @@ func realCommandFrames(stack []types.ActivationFrame) string {
 	return string(encoded)
 }
 
+// Sample the receiver only on the failing property read. Preserve the original
+// exception, including its traceback, in a payload for the private failure log.
+const mongooseHomeRepairRead = "  try\n" +
+	"    h = `p.home ! E_PROPNF => $nothing';\n" +
+	"  except error (E_INVIND)\n" +
+	"    raise(error[1], error[2], {\"home read\", p, valid(p), error});\n" +
+	"  endtry"
+
+func mongooseHomeRepairReadFailure(result types.Result) string {
+	if result.Error == types.E_INVIND && result.Val.Type() == types.TYPE_LIST && result.Val.Len() == 4 {
+		payload := result.Val.Get(3)
+		if payload.Type() == types.TYPE_LIST && payload.Len() == 4 && payload.Get(1).Equal(types.NewStr("home read")) {
+			return payload.String()
+		}
+	}
+	return "unavailable"
+}
+
 func (c *realCommandCompletion) capture(s *Runtime, id int64) {
 	c.runtime = s
 	c.task = s.GetTask(id)
@@ -721,7 +739,7 @@ func TestMongooseRealWorkload(t *testing.T) {
 		homeRepair := strings.Join([]string{
 			"repaired = {};",
 			"for p in (players())",
-			"  h = `p.home ! E_PROPNF => $nothing';",
+			mongooseHomeRepairRead,
 			"  if (typeof(h) == OBJ && valid(h) && h != $player_start && !`h:accept(p) ! E_VERBNF => 0' && $player_start:accept(p))",
 			"    p.home = $player_start; repaired = {@repaired, p};",
 			"  endif",
@@ -731,7 +749,7 @@ func TestMongooseRealWorkload(t *testing.T) {
 		homeOutcome := s.Eval(2, strings.Split(homeRepair, "\n"))
 		homeOut := homeOutcome.CommandOutput()
 		if !strings.HasPrefix(homeOut, "{1, {") {
-			t.Fatalf("snapshot home repair failed: %s native=%q stack=%s", homeOut, homeOutcome.Result.ErrorMessage(), realCommandFrames(homeOutcome.Result.CallStack))
+			t.Fatalf("snapshot home repair failed: %s native=%q stack=%s home_read=%s", homeOut, homeOutcome.Result.ErrorMessage(), realCommandFrames(homeOutcome.Result.CallStack), mongooseHomeRepairReadFailure(homeOutcome.Result))
 		}
 		t.Logf("snapshot home repair (as #2) {count, players moved to $player_start}: %s", homeOut)
 		var out string
