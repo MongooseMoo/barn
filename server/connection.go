@@ -170,9 +170,16 @@ func (c *Connection) Flush() error {
 	return c.flushLocked()
 }
 
+// outputBatcher is a transport that can write several notes with one flush:
+// TCPTransport and the transports that embed it, such as the telnet WebSocket.
+type outputBatcher interface {
+	outputBatchSize([]task.PendingNotification) int
+	writeOutputBatch([]task.PendingNotification) (int, error)
+}
+
 // flushLocked requires outputMu.
 func (c *Connection) flushLocked() error {
-	tcp, _ := c.transport.(*TCPTransport)
+	tcp, _ := c.transport.(outputBatcher)
 	for i := 0; i < len(c.outputBuffer); {
 		msg := c.outputBuffer[i]
 		var batchSize int
