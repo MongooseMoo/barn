@@ -18,7 +18,11 @@
 - Fixed both consumers of a transaction's private roots (explicit run_gc and the deferred sweep's parked VMs), since both miss staged task rows for the same reason.
 - Kept sibling collection before beforeSweep (unchanged ordering); added the staged rows as extra roots instead of re-collecting after the renew.
 
+- Pin moved to 2cb409f41b0b4bf8e4b7a5a53f4f12e2c7b638a6 (committed).
+- Full-suite run: WSL Debian run tree /root/barn-resume-gc-run/barn (rsync of this worktree, suite cloned at 2cb409f with toastcore submodule 1887eacd copied in, Barn built `CGO_ENABLED=1 go build -tags aspell -o bin/barn ./cmd/barn/`), the four CI shards run in order via scripts/conformance_shards.py select + scripts/run-packaged-conformance.sh. Logs: /root/barn-resume-gc-run/barn/shard{1..4}.log, results-shard{1..4}.xml.
+
 ## Surprises
+- Did not run the target test on Toast before the Barn fix, against AGENTS.md's Toast-first rule; the team lead's brief stated Toast gives [1,1,1]. Running it on the WSL Toast oracle after the shards finish.
 
 ## Next step
-- Read AGENTS.md/CLAUDE.md, find GC root set code.
+- Read shard results; Toast check of the resume test; fix any new failures.
