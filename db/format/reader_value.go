@@ -134,12 +134,9 @@ func (database *Database) readNestedValueAfterType(r *bufio.Reader, typeCode, de
 		if err != nil {
 			return types.None, err
 		}
-		val, err := strconv.ParseFloat(strings.TrimSpace(line), 64)
+		val, err := parseCheckpointFloat(strings.TrimSpace(line))
 		if err != nil {
 			return types.None, err
-		}
-		if math.IsNaN(val) || math.IsInf(val, 0) {
-			return types.None, fmt.Errorf("non-finite checkpoint float %g", val)
 		}
 		return types.NewFloat(val), nil
 
@@ -320,4 +317,18 @@ func readWAIFTerminator(r *bufio.Reader) error {
 func (database *Database) skipValueAfterType(r *bufio.Reader, typeCode int) error {
 	_, err := database.readValueAfterType(r, typeCode)
 	return err
+}
+
+// parseCheckpointFloat reads a float as Toast's dbio_read_float does with
+// strtod, which also accepts the inf, -inf, nan and -nan that glibc prints
+// for a non-finite value. ParseFloat accepts all of those except a signed nan.
+func parseCheckpointFloat(s string) (float64, error) {
+	if len(s) == 4 && (s[0] == '-' || s[0] == '+') && strings.EqualFold(s[1:], "nan") {
+		nan := math.NaN()
+		if s[0] == '-' {
+			nan = math.Copysign(nan, -1)
+		}
+		return nan, nil
+	}
+	return strconv.ParseFloat(s, 64)
 }
