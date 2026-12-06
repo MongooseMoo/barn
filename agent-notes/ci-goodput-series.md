@@ -36,11 +36,17 @@ agent-notes/automatic-machine.md in the main checkout.
   (471275870 bytes) and sound.sqlite.2026-11-09T2239; the workflow checks both
   checksums. The workstation runners reach them under /mnt/c. The six
   mongoose.world guests (barn-ci, barn-ci-02 to -06) hold root:runner 0440
-  copies in /var/lib/barn-fixtures with a symlink at the same /mnt/c path; a
-  new pin needs its copy there before it merges (upload with
-  `scp -J root@mongoose.world -P 2282N ... root@127.0.0.1:`, N = 3 to 8; only
-  the workstation key is authorized on the guests). The old pin must stay at
-  its path too: the re-pin gate measures both. The pin moved from the
+  copies in /var/lib/barn-fixtures with a symlink at the same /mnt/c path;
+  hylozoist's PR runners read its own C: copy. Nobody copies a new pin by
+  hand: the workstation's scheduled task "Barn - Fixture distribution" runs
+  `scripts/distribute_fixture.py sync` every 5 minutes (log
+  `%LOCALAPPDATA%\barn\fixture-sync.log`). It reads the pin on master and on
+  every open same-repo PR head and uploads any missing dump to each host,
+  checked against the pinned SHA-256 (only the workstation key is authorized
+  on the guests). `scripts/distribute_fixture.py check` lists what is
+  missing. The fixture must exist in the workstation's directory first. The
+  old pin must stay at its path too: the re-pin gate measures both. The pin
+  moved from the
   2026-11-12T0055 snapshot on 2026-12-04: that snapshot predates the room
   `sight_for` narrowing of `forbids("see_inside")`, so its #330 look in #1902
   asked all 286 handlers about each of 281 objects. The alarm compares points
