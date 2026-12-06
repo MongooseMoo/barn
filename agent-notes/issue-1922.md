@@ -52,4 +52,6 @@ Toast-observable behaviour. PR, auto-merge, watch to merged.
 ## Surprises
 
 ## Next step
-Read the issue and verify the defect on master.
+PR #1940 open on branch claude/issue-1922, auto-merge queued (merge queue sets
+the method). Watch `gh pr checks 1940`; fix any red check on the branch; done
+when GitHub shows #1940 merged.
