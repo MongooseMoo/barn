@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -15,7 +16,7 @@ func TestLoadQueuedTaskWithEmptyBody(t *testing.T) {
 	defer rt.Stop()
 	rt.LoadQueuedTasks([]*dbformat.QueuedTask{{
 		ID: 9001, StartTime: time.Now().Add(time.Hour).Unix(),
-		Player: 2, Programmer: 2, This: 0, VerbLoc: 0, Verb: "empty-fork",
+		Player: 2, Programmer: 2, This: 0, ThisValue: types.NewObj(0), VerbLoc: 0, Verb: "empty-fork",
 	}})
 	queued := rt.GetTask(9001)
 	if queued == nil || queued.GetState() != task.TaskQueued {
@@ -41,7 +42,7 @@ func TestLoadQueuedTaskRetainsTypedAnonymousReceiver(t *testing.T) {
 	defer rt.Stop()
 	rt.LoadQueuedTasks([]*dbformat.QueuedTask{{
 		ID: 9003, StartTime: time.Now().Add(time.Hour).Unix(),
-		Player: 2, Programmer: 2, This: receiver, VerbLoc: definition, Verb: "anonymous-fork",
+		Player: 2, Programmer: 2, This: receiver, ThisValue: types.NewAnon(receiver), VerbLoc: definition, Verb: "anonymous-fork",
 		Code: []string{"return 1;"}, FirstLine: 1,
 	}})
 	queued := rt.GetTask(9003)
@@ -61,6 +62,64 @@ func TestLoadQueuedTaskRetainsTypedAnonymousReceiver(t *testing.T) {
 	stack := queued.GetCallStack()
 	if len(stack) != 1 || !stack[0].ThisValue.Identical(want) || stack[0].VerbLoc != definition {
 		t.Fatalf("task call stack = %+v, want the anonymous activation", stack)
+	}
+}
+
+// Issue #1914: a queued fork whose `this` is a WAIF keeps it through a
+// checkpoint, as Toast's read_activ_as_pi keeps the typed _this Var
+// (execute.cc). The reader used to keep only object references and fall back
+// to the legacy receiver number.
+func TestCheckpointedQueuedForkKeepsWaifReceiver(t *testing.T) {
+	store := protectedRedirectStore(t)
+	receiver := types.NewWaif(1, 2)
+	queued := task.Snapshot{
+		ID: 9004, State: task.TaskQueued, StartTime: time.Now().Add(time.Hour), Owner: 2,
+		Programmer: 2, This: 1, VerbLoc: 1, VerbName: "waif-fork", ReadingPlayer: types.ObjNothing,
+		CallStack: []types.ActivationFrame{{
+			This: 1, ThisValue: receiver, Player: 2, Programmer: 2, VerbLoc: 1, Verb: "waif-fork",
+		}},
+		Fork: &task.ForkSnapshot{
+			Variables:     map[string]types.Value{"this": receiver},
+			VariableNames: []string{"this"},
+			SourceLines:   []string{"return this;"},
+			FirstLine:     1,
+		},
+	}
+	path := filepath.Join(t.TempDir(), "checkpoint.db")
+	if err := dbformat.WriteCheckpoint(path, store, []task.Snapshot{queued}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	database, err := dbformat.LoadDatabase(path + ".new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(database.QueuedTasks) != 1 {
+		t.Fatalf("queued tasks = %d, want 1", len(database.QueuedTasks))
+	}
+	loaded, err := database.NewStoreFromDatabase()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := NewRuntime(loaded)
+	defer rt.Stop()
+	rt.LoadQueuedTasks(database.QueuedTasks)
+	restored := rt.GetTask(9004)
+	if restored == nil || restored.VM() == nil || restored.VM().CurrentFrame() == nil {
+		t.Fatal("WAIF fork was not restored as an executable task")
+	}
+	isReceiver := func(value types.Value) bool {
+		return value.Type() == types.TYPE_WAIF && value.Class() == 1
+	}
+	frame := restored.VM().CurrentFrame()
+	if !isReceiver(frame.ThisValue) || !isReceiver(restored.Context.ThisValue) || frame.This != 1 {
+		t.Fatalf("VM/context activation = #%d %v, %v", frame.This, frame.ThisValue, restored.Context.ThisValue)
+	}
+	if restored.ForkInfo == nil || !isReceiver(restored.ForkInfo.ThisValue) {
+		t.Fatalf("fork info this = %+v", restored.ForkInfo)
+	}
+	stack := restored.GetCallStack()
+	if len(stack) != 1 || !isReceiver(stack[0].ThisValue) || stack[0].This != 1 {
+		t.Fatalf("task call stack = %+v, want the WAIF activation", stack)
 	}
 }
 
@@ -94,7 +153,7 @@ func TestLoadQueuedTaskNumbersBodyFromItsFirstLine(t *testing.T) {
 	defer rt.Stop()
 	rt.LoadQueuedTasks([]*dbformat.QueuedTask{{
 		ID: 9002, StartTime: time.Now().Add(time.Hour).Unix(),
-		Player: 2, Programmer: 2, This: 0, VerbLoc: 0, Verb: "numbered-fork",
+		Player: 2, Programmer: 2, This: 0, ThisValue: types.NewObj(0), VerbLoc: 0, Verb: "numbered-fork",
 		Code: []string{"x = 1;", "return 1 + \"a\";"}, FirstLine: 12,
 	}})
 	queued := rt.GetTask(9002)

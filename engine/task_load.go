@@ -8,7 +8,6 @@ import (
 	"time"
 
 	dbformat "github.com/MongooseMoo/barn/db/format"
-	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 	"github.com/MongooseMoo/barn/vm"
@@ -183,10 +182,18 @@ func (s *Runtime) loadQueuedTask(saved *dbformat.QueuedTask) error {
 	t.VerbName = saved.Verb
 	t.VerbLoc = saved.VerbLoc
 	t.ForkCreator = s
+	// The saved receiver is Toast's typed _this. A numbered object is carried
+	// by This alone, as a live call on one leaves ThisValue None; an anonymous
+	// object, WAIF or primitive receiver is the fork's this value.
+	thisValue := saved.ThisValue
+	if thisValue.Type() == types.TYPE_OBJ {
+		thisValue = types.None
+	}
 	t.ForkInfo = &types.ForkInfo{
 		SourceLines: append([]string(nil), saved.Code...),
 		FirstLine:   saved.FirstLine,
 		ThisObj:     saved.This,
+		ThisValue:   thisValue,
 		Player:      saved.Player,
 		Caller:      saved.Player,
 		Verb:        saved.Verb,
@@ -196,6 +203,7 @@ func (s *Runtime) loadQueuedTask(saved *dbformat.QueuedTask) error {
 	}
 
 	t.Context.ThisObj = saved.This
+	t.Context.ThisValue = thisValue
 	t.Context.Player = saved.Player
 	t.Context.Programmer = saved.Programmer
 	t.Context.Verb = saved.Verb
@@ -208,12 +216,7 @@ func (s *Runtime) loadQueuedTask(saved *dbformat.QueuedTask) error {
 	configureVMStackLimit(machine, s.session)
 	frame := machine.PrepareVerbFrame(prog, saved.This, saved.Player, saved.Player, saved.Verb, saved.VerbLoc, nil)
 	frame.StoredVerb = saved.StoredVerb
-	thisValue := types.None
-	if saved.This >= dbstore.AnonymousIdentityBase {
-		thisValue = types.NewAnon(saved.This)
-		frame.ThisValue = thisValue
-		t.Context.ThisValue = thisValue
-	}
+	frame.ThisValue = thisValue
 	// The fork runs with the debug flag read from its activation line, as
 	// Toast's read_activ_as_pi and do_forked_task do. That number is the
 	// definer's type code in a file Toast or Barn wrote, so the fork runs
