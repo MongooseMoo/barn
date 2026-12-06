@@ -291,12 +291,13 @@ func (s *strRep) appendRep(other *strRep) *strRep {
 		return other
 	}
 
+	chars := s.appendedCharCount(other)
 	needed := n + otherLen
 	if s.watermark != nil && cap(s.data) >= needed &&
 		s.watermark.CompareAndSwap(int64(n), int64(needed)) {
 		extended := s.data[:needed]
 		other.copyTo(extended[n:])
-		return &strRep{data: extended, watermark: s.watermark}
+		return &strRep{data: extended, watermark: s.watermark, chars: chars}
 	}
 
 	buf := make([]byte, n, growStringCap(needed))
@@ -304,7 +305,26 @@ func (s *strRep) appendRep(other *strRep) *strRep {
 	buf = other.appendTo(buf)
 	wm := new(atomic.Int64)
 	wm.Store(int64(needed))
-	return &strRep{data: buf, watermark: wm}
+	return &strRep{data: buf, watermark: wm, chars: chars}
+}
+
+// appendedCharCount returns a safe cached count for two non-empty operands,
+// or zero when the result must be counted lazily.
+func (s *strRep) appendedCharCount(other *strRep) int64 {
+	chars := atomic.LoadInt64(&s.chars)
+	if chars == 0 {
+		return 0
+	}
+	right := other.str()
+	if !utf8.RuneStart(right[0]) {
+		left := s.str()
+		if left[len(left)-1] >= utf8.RuneSelf {
+			// The continuation byte could complete a rune split at the join.
+			return 0
+		}
+	}
+	// Counting a cold suffix only visits the bytes being appended.
+	return chars + int64(other.charCount())
 }
 
 // Str returns the string content (old StrValue.Value()).
