@@ -54,6 +54,24 @@ func TestSQLiteCacheConfiguration(t *testing.T) {
 	}
 }
 
+func TestWebSocketCompressionConfiguration(t *testing.T) {
+	if DefaultOptions().WebSocketCompression {
+		t.Fatal("default WEBSOCKET_COMPRESSION should be disabled")
+	}
+	for value, want := range map[string]bool{"0": false, "1": true} {
+		options, err := Parse(strings.NewReader("WEBSOCKET_COMPRESSION = "+value+"\n"), "ws.conf")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if options.WebSocketCompression != want {
+			t.Fatalf("WEBSOCKET_COMPRESSION = %s parsed as %v", value, options.WebSocketCompression)
+		}
+	}
+	if _, err := Parse(strings.NewReader("WEBSOCKET_COMPRESSION = yes"), "ws.conf"); err == nil {
+		t.Fatal("accepted yes")
+	}
+}
+
 func TestConflictCensusConfiguration(t *testing.T) {
 	if DefaultOptions().ConflictCensus {
 		t.Fatal("default CONFLICT_CENSUS should be disabled")
