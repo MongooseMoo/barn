@@ -158,8 +158,7 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 			thisValue = objVal // "this" = the anonymous ObjValue itself
 		}
 	case types.TYPE_WAIF:
-		objID = objVal.Class() // Verb lookup goes to the waif's class
-		thisValue = objVal     // "this" = the waif itself
+		thisValue = objVal // "this" = the waif itself
 		isWaif = true
 	default:
 		// Check for primitive prototype dispatch (str, int, float, list, map, err, bool)
@@ -181,6 +180,13 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 	}
 
 	txn := vm.Context.StoreTxn
+	if isWaif {
+		var ec types.ErrorCode
+		objID, ec = txn.WaifClass(objVal)
+		if ec != types.E_NONE {
+			return newMooError(ec, "WAIF class read")
+		}
+	}
 
 	// Check object validity
 	if !validForRead(txn, objID) {

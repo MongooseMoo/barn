@@ -124,10 +124,14 @@ func (vm *VM) executeIndexSet(mapLiteral bool) error {
 }
 
 func (vm *VM) startWaifIndexCall(collection types.Value, name string, args []types.Value) error {
-	if vm.Store == nil || !validForRead(vm.Context.StoreTxn, collection.Class()) {
+	if vm.Store == nil {
 		return newMooError(types.E_INVIND, "invalid waif class")
 	}
-	owner, errCode := vm.Context.StoreTxn.ObjectOwner(collection.Class())
+	classID, errCode := vm.Context.StoreTxn.WaifClass(collection)
+	if errCode != types.E_NONE || !validForRead(vm.Context.StoreTxn, classID) {
+		return newMooError(types.E_INVIND, "invalid waif class")
+	}
+	owner, errCode := vm.Context.StoreTxn.ObjectOwner(classID)
 	if errCode != types.E_NONE {
 		return newMooError(errCode, "invalid waif class")
 	}
