@@ -22,7 +22,7 @@ set -uo pipefail
 copy() {
   local source=$1 sha=$2 dest=$3
   if [ ! -e "$source" ]; then
-    echo "::error::$source is not on $RUNNER_NAME; copy it there (see agent-notes/ci-goodput-series.md)."
+    echo "::error::$source is not on $RUNNER_NAME; run scripts/distribute_fixture.py check on the workstation."
     return 1
   fi
   mkdir -p "$(dirname "$dest")" &&
