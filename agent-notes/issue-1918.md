@@ -63,6 +63,20 @@ merge when CI is green.
   not follow VM-held anonymous objects to their WAIFs. Not verified as a live
   defect (no test written); reported to the caller.
 
+## PR and conformance
+- Barn PR MongooseMoo/barn#1944 opened, auto-merge queued (merge queue).
+- The defect is Toast-observable (a live WAIF's :recycle runs) and no
+  conformance test covered it. Writing two tests in
+  `language/waif.yaml` in a moo-conformance-tests worktree
+  (`C:/Users/Q/code/mct-issue-1918`, branch `claude/waif-held-by-anonymous`
+  from origin/main), CRLF preserved:
+  `waif_held_by_rooted_anonymous_object_is_not_recycled` and
+  `waif_held_by_anonymous_object_under_rooted_waif_is_not_recycled`.
+  Stock WSL Toast (`make conformance-toast ... K=waif_held_by`): 3 passed
+  (admission + both). Barn on this branch (`make conformance BIN=bin-linux`):
+  3 passed. Barn master fails the same scenario in the engine Go test.
+- Order: Barn CI checks out the suite's current main, so the conformance PR
+  merges only after #1944 merges, or every Barn PR on master would go red.
+
 ## Next step
-Run gofmt/vet/tests (store, engine, vm, types; race on store+engine), commit,
-push, PR, auto-merge, watch CI.
+Watch #1944 to merged; then open and merge the conformance PR.
