@@ -119,3 +119,19 @@ func assertVersionKey(t *testing.T, ctx *Execution, build buildinfo.Info, key st
 		t.Errorf("server_version(%q) = %s, want %s", key, result.Val.String(), want.String())
 	}
 }
+
+func BenchmarkServerVersionNoArgs(b *testing.B) {
+	ctx := newTestExecution()
+	keyed, found := ctx.Session.CallByNameWithExecution("server_version", ctx, []types.Value{types.NewStr("string")})
+	if !found || !keyed.IsNormal() || keyed.Val.Type() != types.TYPE_STR {
+		b.Fatal("server_version(\"string\") did not return a version string")
+	}
+	want := keyed.Val.Str()
+
+	for b.Loop() {
+		result, found := ctx.Session.CallByNameWithExecution("server_version", ctx, nil)
+		if !found || !result.IsNormal() || result.Val.Type() != types.TYPE_STR || result.Val.Str() != want {
+			b.Fatalf("server_version() = %v, want %q", result, want)
+		}
+	}
+}
