@@ -271,10 +271,11 @@ func formatVerbCode(sourceLines []string, fullyParen, unindented bool) types.Val
 	source := strings.Join(sourceLines, "\n")
 	if program, err := parser.NewParser(source).ParseProgram(); err == nil {
 		sourceLines, _ = parser.FormatMOOWith(program, parser.FormatOptions{
-			FullyParenthesized: fullyParen,
-			Unindented:         unindented,
-			ElseIfArms:         parser.ElseIfArms(source, program),
-			ToastFloats:        true,
+			FullyParenthesized:  fullyParen,
+			Unindented:          unindented,
+			ElseIfArms:          parser.ElseIfArms(source, program),
+			ToastFloats:         true,
+			FoldNumericNegation: true,
 		})
 	}
 
