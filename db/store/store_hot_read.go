@@ -321,6 +321,7 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 		next.Release()
 		return nil
 	}
+	next.carriedReads = true
 	next.scalarReads = maps.Clone(tx.scalarReads)
 	next.readPlayers = tx.readPlayers
 	next.relationshipReads = maps.Clone(tx.relationshipReads)

@@ -39,6 +39,17 @@ func (tx *StoreTxn) validateReadsLocked() types.ErrorCode {
 		tx.meta.conflicts = tx.meta.conflicts[:0]
 	}
 	errCode := types.E_NONE
+	if tx.snapshotStillCurrentLocked() {
+		// Nothing has been published since the snapshot, so no object, property,
+		// verb, memo shape or player read can be stale. WAIF images, keyed map
+		// reads and external state are checked as always.
+		tx.validateMapKeysLocked(&errCode)
+		if !isolationprobe.Fault("waif-reads") {
+			tx.validateWaifsLocked(&errCode)
+		}
+		tx.validateExternalReadLocked(&errCode)
+		return errCode
+	}
 	if !isolationprobe.Fault("scalar-reads") {
 		tx.validateObjectReadsLocked(&errCode, ConflictScalar, tx.scalarReads)
 	}
@@ -76,6 +87,19 @@ func (tx *StoreTxn) validateReadsLocked() types.ErrorCode {
 	tx.validateExternalReadLocked(&errCode)
 	tx.validatePlayerReadLocked(&errCode)
 	return errCode
+}
+
+// snapshotStillCurrentLocked reports whether the store clock is still at this
+// transaction's snapshot. Every publication moves the clock once its images
+// are in place (publishStagedLocked, bumpClock), and the locks the caller
+// holds exclude a publication in flight, so an unmoved clock means every
+// clock-versioned read the transaction made is still the live version. A
+// transaction whose snapshot may hold part of an exclusive attempt
+// (overlapsHold), that mutated the live store itself, or that carries reads
+// made on an earlier snapshot is always checked in full.
+func (tx *StoreTxn) snapshotStillCurrentLocked() bool {
+	return !tx.overlapsHold && !tx.liveMutated && !tx.carriedReads && tx.readTS != 0 &&
+		tx.store.clock.Load() == tx.readTS
 }
 
 func (tx *StoreTxn) validatePlayerReadLocked(errCode *types.ErrorCode) {

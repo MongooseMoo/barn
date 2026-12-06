@@ -220,6 +220,18 @@ func (tx *StoreTxn) Parents(objID types.ObjID) ([]types.ObjID, types.ErrorCode) 
 	return append([]types.ObjID(nil), obj.parents...), types.E_NONE
 }
 
+// ParentsView is Parents without the copy, for a caller that only reads the
+// list before its next call into tx: the slice is the object image's own and
+// must not be modified or kept.
+func (tx *StoreTxn) ParentsView(objID types.ObjID) ([]types.ObjID, types.ErrorCode) {
+	obj := tx.object(objID)
+	if !validLiveObject(obj) {
+		return nil, types.E_INVIND
+	}
+	tx.markObjectRelationshipRead(objID, obj)
+	return obj.parents, types.E_NONE
+}
+
 func (tx *StoreTxn) Children(objID types.ObjID) ([]types.ObjID, types.ErrorCode) {
 	obj := tx.object(objID)
 	if !validLiveObject(obj) {
