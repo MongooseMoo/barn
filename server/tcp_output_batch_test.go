@@ -135,7 +135,9 @@ func TestTCPCommittedNotificationsShareOneWrite(t *testing.T) {
 	}
 }
 
-func TestTCPBufferedOutputKeepsDeadlineAndDiagnosticBoundaries(t *testing.T) {
+// Batches split only where the writer buffer is full; a command-timed note
+// joins its neighbours.
+func TestTCPBufferedOutputSplitsAtWriterSize(t *testing.T) {
 	socket := &batchOutputSocket{}
 	conn := NewConnection(1, NewTCPTransport(socket))
 	t.Cleanup(func() { _ = conn.Close() })
@@ -156,7 +158,7 @@ func TestTCPBufferedOutputKeepsDeadlineAndDiagnosticBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := strings.Join([]string{first, second, third, "diagnosed", "last", "two", ""}, "\r\n")
-	if socket.bytes.String() != want || socket.calls != 4 || len(socket.deadline) != 8 {
+	if socket.bytes.String() != want || socket.calls != 2 || len(socket.deadline) != 4 {
 		t.Fatalf("batched output wrote %d bytes in %d writes with %d deadline changes", socket.bytes.Len(), socket.calls, len(socket.deadline))
 	}
 }

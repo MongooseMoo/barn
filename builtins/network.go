@@ -77,7 +77,9 @@ type Connection interface {
 	ConnectionID() int64
 	Done() <-chan struct{}
 	Send(message string) error
-	SendNotification(taskpkg.PendingNotification) error
+	// SendNotification delivers notes in order; the transport may write a
+	// run of them together.
+	SendNotification(...taskpkg.PendingNotification) error
 	Buffer(message string)
 	Flush() error
 	RemoteAddr() string

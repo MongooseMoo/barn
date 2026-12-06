@@ -16,10 +16,10 @@ type snapshotBlockingConn struct {
 	release <-chan struct{}
 }
 
-func (c *snapshotBlockingConn) SendNotification(note task.PendingNotification) error {
+func (c *snapshotBlockingConn) SendNotification(notes ...task.PendingNotification) error {
 	close(c.entered)
 	<-c.release
-	return c.evalCommandStubConn.SendNotification(note)
+	return c.evalCommandStubConn.SendNotification(notes...)
 }
 
 type snapshotBlockingConnManager struct {
