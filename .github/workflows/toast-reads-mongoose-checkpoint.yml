@@ -97,7 +97,7 @@ jobs:
     # Pull requests use their own pool (PR_CHECKPOINT_RUNNER_LABELS), which can
     # include machines kept out of the workstation pool's goodput series.
     runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || (github.event_name == 'pull_request' && vars.PR_CHECKPOINT_RUNNER_LABELS) || vars.WORKSTATION_RUNNER_LABELS || '["ubuntu-latest"]') }}
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -109,12 +109,25 @@ jobs:
           cache: ${{ runner.environment == 'github-hosted' }}
 
       # The pin is goodput-series.yml's, read from it so the two cannot drift.
+      # A new pin reaches the hosts outside the workstation through
+      # scripts/distribute_fixture.py, which the workstation runs every five
+      # minutes; the copy to every host takes about 40 minutes, so wait for it.
       - name: Copy the database and check it is the pinned one
         run: |
           set -euo pipefail
           pin() { awk -v key="$1:" '$1 == key { print $2 }' .github/workflows/goodput-series.yml; }
+          fixture=$(pin FIXTURE)
+          for _ in $(seq 120); do
+            [ -e "$fixture" ] && break
+            echo "$fixture is not on $RUNNER_NAME yet; waiting for scripts/distribute_fixture.py."
+            sleep 30
+          done
+          if [ ! -e "$fixture" ]; then
+            echo "::error::$fixture did not reach $RUNNER_NAME within 60 minutes; run scripts/distribute_fixture.py check on the workstation."
+            exit 1
+          fi
           mkdir -p "$RUNNER_TEMP/trbd"
-          cp "$(pin FIXTURE)" "$RUNNER_TEMP/trbd/mongoose.db"
+          cp "$fixture" "$RUNNER_TEMP/trbd/mongoose.db"
           echo "$(pin FIXTURE_SHA256)  $RUNNER_TEMP/trbd/mongoose.db" | sha256sum --check --quiet
 
       - name: Read Mongoose Toast pin
