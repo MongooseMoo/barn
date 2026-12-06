@@ -50,22 +50,14 @@ import (
 // up identical to an uncached run and committed-write conflict detection is
 // unaffected.
 //
-// CORRECTNESS: neither per-transaction memo ever files or answers a walk
-// through an object the transaction owns. Every staging path (SetPropertyValue,
-// DefineProperty, SetVerbCode, CreateObject, MoveObject, RecycleObject, ...)
-// goes through mutableObject/privatizeCached first, which marks the object
-// owned, and a private copy is then mutated in place, so a
-// pointer check alone could not see the transaction's own later writes. Entries
-// are filed only when every step is unowned (storeVerbResolve,
-// storePropResolve), and a writer's hit re-checks that every step is still
-// unowned (verbStepsCurrent, propResolveEntry.current). An unowned object in tx.objects
-// is a shared IMMUTABLE published image (or a read clone nothing writes), whose
-// properties, verbs and parents cannot change under us, so unrelated writes
-// leave such a walk exact, and the transaction's own writes are always read
-// back by a real walk. (A successful FlushStagedToLive publishes the staged
-// writes, re-clones every cached object from current live and resets tx.owned;
-// it invalidates the memo explicitly, and the fresh clones it installs are
-// unowned, so nothing can be mutated in place without a new privatizeCached.)
+// CORRECTNESS: an unowned object in tx.objects is an immutable published
+// image or read clone. Local verb records and property records on unowned
+// paths check that their bindings are still unowned, since a private copy can
+// be mutated in place. A successful property resolution through a private
+// object can be reused at the same private-mutation generation because the
+// original walk or replay already made its marks. Mutable access, staged
+// creation and the fast slot writer advance that generation. Live adoption,
+// flush and other replacements of bindings or read sets clear the memo.
 //
 // Adopting or forgetting an object clears the memo before replacing an
 // unowned binding. Local walk records also verify their object pointers.
@@ -232,10 +224,11 @@ type propResolveEntry struct {
 	steps []propWalkStep
 	// Writers can reuse the immutable path after recording its exact marks.
 	// Unowned bindings stay unchanged until invalidateResolveCaches.
-	memo *propMemoEntry
-	key  string // the canonical name every found step read
-	prop Property
-	ec   types.ErrorCode // E_PROPNF records a negative resolution
+	memo            *propMemoEntry
+	key             string // the canonical name every found step read
+	prop            Property
+	ec              types.ErrorCode // E_PROPNF records a negative resolution
+	ownedGeneration uint64
 }
 
 // propResolveCache holds only one snapshot's memo records. Release returns
@@ -243,6 +236,11 @@ type propResolveEntry struct {
 type propResolveCache struct {
 	entries map[propResolveKey]propResolveEntry
 	steps   []propWalkStep
+	// Nonzero once a resolution through a private object is filed.
+	ownedGeneration uint64
+	ownedName       string
+	ownedNames      uint8
+	hasOwnedRead    bool
 }
 
 var propResolveCachePool = sync.Pool{New: func() any {
@@ -253,6 +251,35 @@ func (cache *propResolveCache) clear() {
 	clear(cache.entries)
 	clear(cache.steps)
 	cache.steps = cache.steps[:0]
+	cache.ownedGeneration = 0
+	cache.ownedName = ""
+	cache.ownedNames = 0
+	cache.hasOwnedRead = false
+}
+
+// invalidateOwnedPropResolve invalidates results that could depend on a
+// private object while keeping records for immutable paths.
+func (tx *StoreTxn) invalidateOwnedPropResolve() {
+	if cache := tx.propResolve; cache != nil && cache.ownedGeneration != 0 {
+		cache.invalidateOwned()
+	}
+}
+
+func (cache *propResolveCache) invalidateOwned() {
+	cache.ownedGeneration++
+	cache.ownedName = ""
+	cache.ownedNames = 0
+	cache.hasOwnedRead = false
+}
+
+// A cached slot write changes only that property's value and clear state.
+// A memo holding one canonical name can survive writes to a different slot.
+func (cache *propResolveCache) invalidateOwnedPropValue(name string) {
+	if cache.ownedNames == 0 {
+		cache.hasOwnedRead = false
+	} else if cache.ownedNames > 1 || cache.ownedName == name {
+		cache.invalidateOwned()
+	}
 }
 
 // verbMemoActive gates the store-global verb dispatch memo. A memo entry names
@@ -355,6 +382,10 @@ func (tx *StoreTxn) anyPropStepOwned(steps []propWalkStep) bool {
 }
 
 func (entry *propResolveEntry) current(tx *StoreTxn, root *Object) bool {
+	if entry.ownedGeneration != 0 {
+		cache := tx.propResolve
+		return cache != nil && cache.ownedGeneration == entry.ownedGeneration
+	}
 	if entry.memo == nil {
 		return tx.propStepsCurrent(entry.steps, root)
 	}
@@ -664,15 +695,20 @@ func (tx *StoreTxn) storeVerbResolve(key verbResolveKey, steps []verbWalkStep, v
 	}
 }
 
-// storePropResolve files a resolution in the per-transaction property memo,
-// unless its walk passed through an object the transaction owns. A writer
+// storePropResolve files a resolution in the per-transaction property memo.
+// A successful owned path is valid until the next private mutation. A writer
 // files a key only from its second resolution on: a reader's entries also
 // replace the clock-validated memo's marks, but a writer's only save repeat
 // work, and an entry for a key read once is a map slot and a path copy spent
 // for nothing.
 func (tx *StoreTxn) storePropResolve(key propResolveKey, nameKey string, steps []propWalkStep, memo *propMemoEntry, prop Property, ec types.ErrorCode) {
+	var owned bool
 	if len(tx.owned) > 0 {
-		if !tx.notePropSeen(key) || tx.anyPropStepOwned(steps) {
+		if !tx.notePropSeen(key) {
+			return
+		}
+		owned = tx.anyPropStepOwned(steps)
+		if owned && ec != types.E_NONE {
 			return
 		}
 	}
@@ -683,15 +719,39 @@ func (tx *StoreTxn) storePropResolve(key propResolveKey, nameKey string, steps [
 	} else if len(cache.entries) >= resolveCacheCap {
 		cache.clear()
 	}
+	var generation uint64
+	if owned {
+		// In a write/read loop the first read following invalidation may be
+		// the only read of this generation. Avoid immediately re-filing it.
+		if cache.ownedGeneration != 0 && cache.ownedNames == 0 && !cache.hasOwnedRead {
+			cache.hasOwnedRead = true
+			return
+		}
+		if cache.ownedGeneration == 0 {
+			cache.ownedGeneration = 1
+		}
+		if cache.ownedNames == 0 {
+			cache.ownedName = nameKey
+			cache.ownedNames = 1
+		} else if cache.ownedName != nameKey {
+			cache.ownedNames = 2
+		}
+		generation = cache.ownedGeneration
+		// The first resolution already recorded the walk's reads. Binding
+		// changes clear the memo, and mutations change the generation, so
+		// an owned entry has no path to retain or replay.
+		steps = nil
+	}
 	start := len(cache.steps)
 	cache.steps = append(cache.steps, steps...)
 	end := len(cache.steps)
 	cache.entries[key] = propResolveEntry{
-		steps: cache.steps[start:end:end],
-		memo:  memo,
-		key:   nameKey,
-		prop:  prop,
-		ec:    ec,
+		steps:           cache.steps[start:end:end],
+		memo:            memo,
+		key:             nameKey,
+		prop:            prop,
+		ec:              ec,
+		ownedGeneration: generation,
 	}
 }
 
@@ -850,21 +910,22 @@ func (tx *StoreTxn) readPropMemo(key propResolveKey, root *Object, entry *propMe
 //
 // One pass over the path fetches each object and looks up each slot it needs
 // once. After validating the path, replayPropSteps records the marks.
-// An entirely unowned path can be reused in the per-transaction memo.
-func (tx *StoreTxn) replayPropMemo(name string, entry *propMemoEntry) (prop Property, ec types.ErrorCode, cacheable, hit bool) {
+// File unowned paths by reference, and copy successful owned paths into the
+// transaction memo with the private-mutation generation.
+func (tx *StoreTxn) replayPropMemo(key propResolveKey, name string, entry *propMemoEntry, file bool) (prop Property, ec types.ErrorCode, hit bool) {
 	sc := &tx.walkScratch().prop
 	if sc.inUse {
 		sc = &propScratch{}
 	}
 	steps := sc.steps[:0]
-	cacheable = true
+	unowned := true
 	for i, st := range entry.path {
 		obj := tx.object(st.id)
 		owned := tx.owned[st.id] != 0
-		cacheable = cacheable && !owned
+		unowned = unowned && !owned
 		if validLiveObject(obj) != st.valid {
 			sc.steps = steps[:0]
-			return Property{}, types.E_NONE, false, false
+			return Property{}, types.E_NONE, false
 		}
 		if !st.valid {
 			steps = append(steps, propWalkStep{id: st.id, obj: obj})
@@ -878,7 +939,7 @@ func (tx *StoreTxn) replayPropMemo(name string, entry *propMemoEntry) (prop Prop
 		if found != st.found {
 			// Unreachable for an unowned object while the clock holds.
 			sc.steps = steps[:0]
-			return Property{}, types.E_NONE, false, false
+			return Property{}, types.E_NONE, false
 		}
 		if !found {
 			steps = append(steps, propWalkStep{id: st.id, obj: obj, valid: true})
@@ -887,11 +948,11 @@ func (tx *StoreTxn) replayPropMemo(name string, entry *propMemoEntry) (prop Prop
 		if owned {
 			if slot.clear != (i != entry.holder) {
 				sc.steps = steps[:0]
-				return Property{}, types.E_NONE, false, false
+				return Property{}, types.E_NONE, false
 			}
 		} else if i == entry.holder && slot.clear {
 			sc.steps = steps[:0]
-			return Property{}, types.E_NONE, false, false
+			return Property{}, types.E_NONE, false
 		}
 		steps = append(steps, propWalkStep{id: st.id, obj: obj, valid: true, found: true, version: slot.version})
 		if i == entry.target {
@@ -905,9 +966,17 @@ func (tx *StoreTxn) replayPropMemo(name string, entry *propMemoEntry) (prop Prop
 	tx.replayPropSteps(name, steps)
 	sc.steps = steps[:0]
 	if entry.holder < 0 {
-		return Property{}, types.E_PROPNF, cacheable, true
+		prop = Property{}
+		ec = types.E_PROPNF
 	}
-	return prop, types.E_NONE, cacheable, true
+	if file {
+		if unowned {
+			tx.storePropResolve(key, name, nil, entry, prop, ec)
+		} else {
+			tx.storePropResolve(key, name, steps, nil, prop, ec)
+		}
+	}
+	return prop, ec, true
 }
 
 func (tx *StoreTxn) notePropMemoHit(key propResolveKey) {

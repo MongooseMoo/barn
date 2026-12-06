@@ -95,7 +95,7 @@ func PropertyNameKey(name string) string {
 // through obj, and keeps the rest as they are: a read that resolves a clear slot
 // of it through obj records obj's rewritten slot. A descendant with no slot to
 // lose or gain is left alone.
-func (s *Store) reseedInheritedPropertiesLocked(obj *Object, oldParents []types.ObjID, ts uint64) {
+func (s *Store) reseedInheritedPropertiesLocked(obj *Object, oldParents []types.ObjID, ts uint64, writable func(*Object) *Object) {
 	object := func(id types.ObjID) *Object {
 		if o := s.liveObjectLocked(id); validLiveObject(o) {
 			return o
@@ -112,7 +112,7 @@ func (s *Store) reseedInheritedPropertiesLocked(obj *Object, oldParents []types.
 		if !ancestorChangeTouches(current, lost, gained, other) {
 			continue
 		}
-		current = s.republishForMutation(current, ts)
+		current = writable(current)
 		applyAncestorChange(current, obj, lost, gained, other, ts)
 		stampObjectProperties(current, ts)
 		s.refreshDirectRefs(id)

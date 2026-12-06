@@ -239,7 +239,7 @@ func builtinCallFunction(ctx *Execution, args []types.Value) types.Result {
 
 func signaturesDescriptors() []Descriptor {
 	return []Descriptor{
-		function("call_function", builtinCallFunction, 1, -1, 2).withLineSync(),
-		function("function_info", builtinFunctionInfo, 0, 1, 2),
+		function("call_function", Ambient, builtinCallFunction, 1, -1, 2).withLineSync(),
+		function("function_info", Ambient, builtinFunctionInfo, 0, 1, 2),
 	}
 }

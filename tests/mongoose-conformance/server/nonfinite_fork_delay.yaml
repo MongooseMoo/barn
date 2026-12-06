@@ -1,0 +1,66 @@
+name: nonfinite_fork_delay
+requires:
+  builtins: [sqlite_open, sqlite_query, sqlite_close, queued_tasks, kill_task]
+tests:
+  - name: ordinary_nonfinite_producers
+    permission: wizard
+    statement: |
+      return {`0 ^ -1 ! ANY', `1e300 * 1e300 ! ANY', `tofloat("inf") ! ANY', `tofloat("nan") ! ANY'};
+    expect:
+      value: [E_DIV, E_FLOAT, E_INVARG, E_INVARG]
+  - name: sqlite_nonfinite_delays_queue_or_report_error
+    permission: wizard
+    statement: |
+      db = sqlite_open(":memory:", 2);
+      vals = sqlite_query(db, "SELECT 'inf', '-inf', 'nan', '0.125', '-0.125'")[1];
+      sqlite_close(db);
+      r = {};
+      for delay in (vals)
+        outcome = 0;
+        earliest = time() - 9223372036854775807 - 1;
+        try
+          fork child (delay)
+            return;
+          endfork
+          for entry in (queued_tasks())
+            if (entry[1] == child)
+              if (entry[2] >= earliest && entry[2] <= time() - 9223372036854775807 - 1)
+                outcome = "minimum offset";
+              else
+                outcome = entry[2] < 0 ? "negative deadline" | (entry[2] > time() + 1 ? "future" | "current");
+              endif
+            endif
+          endfor
+          kill_task(child);
+        except e (ANY)
+          outcome = e[1];
+        endtry
+        r = {@r, {typeof(delay) == FLOAT, outcome}};
+      endfor
+      return r;
+    expect:
+      value: [[1, "minimum offset"], [1, E_INVARG], [1, "minimum offset"], [1, "current"], [1, E_INVARG]]
+  - name: nonfinite_due_forks_run_after_the_parent_yields
+    permission: wizard
+    statement: |
+      o = create($nothing);
+      add_property(o, "positive", 0, {player, ""});
+      add_property(o, "nan", 0, {player, ""});
+      db = sqlite_open(":memory:", 2);
+      vals = sqlite_query(db, "SELECT 'inf', 'nan'")[1];
+      sqlite_close(db);
+      fork positive (vals[1])
+        o.positive = 1;
+      endfork
+      fork nan (vals[2])
+        o.nan = 1;
+      endfork
+      before = {o.positive, o.nan};
+      suspend(0.05);
+      after = {o.positive, o.nan};
+      try kill_task(positive); except (E_INVARG) endtry
+      try kill_task(nan); except (E_INVARG) endtry
+      recycle(o);
+      return {before, after};
+    expect:
+      value: [[0, 0], [1, 1]]

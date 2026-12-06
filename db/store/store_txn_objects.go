@@ -240,6 +240,7 @@ func (tx *StoreTxn) CreateObject(parents []types.ObjID, owner types.ObjID, anony
 
 	st := tx.ensureStage()
 	lazySet(&st.createdObjects, newID, cloneObjectForReadTxn(obj))
+	tx.invalidateOwnedPropResolve()
 	lazySet(&tx.objects, newID, obj)
 	tx.beforeFirstOwn()
 	lazySet(&tx.owned, newID, facetsAll)

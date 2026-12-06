@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 	"unsafe"
+	"weak"
 )
 
 // objectSlot is the per-id storage cell in Store.dir. The published image
@@ -409,6 +410,7 @@ type Store struct {
 	clock atomic.Uint64
 	// playersChangeTS is the most recent numbered player membership change.
 	playersChangeTS atomic.Uint64
+	playerList      atomic.Pointer[playerListSnapshot]
 	// history holds superseded object images (historyIndex).
 	history historyIndex
 	// waifs versions WAIF images (waifVersions).
@@ -510,8 +512,9 @@ type Store struct {
 	// Live waifs by class. Weak, so the registry roots nothing; a class
 	// property rename or delete reaches every WAIF of the class through it.
 	// Class migrations take the store lock first, then the registry read lock.
-	waifRegistryMu sync.RWMutex
-	waifRegistry   map[types.ObjID]map[types.WaifIdentity]types.WeakWaif
+	waifRegistryMu    sync.RWMutex
+	waifRegistry      map[types.ObjID]map[types.WaifIdentity]types.WeakWaif
+	waifRegistryStore weak.Pointer[Store]
 	// verbCacheStats is verb_cache_stats()'s current interval: the
 	// verbCacheCleared bit plus the miss count. One word, so a clear, a miss and
 	// a consume each take effect whole.

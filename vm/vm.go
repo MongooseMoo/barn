@@ -76,6 +76,7 @@ type VM struct {
 	// handleErrorWithReason aborts the task when it is not ticksOK.
 	handlerTick tickOutcome
 
+	listSliceMemo            types.ListSliceMemo
 	lastWaifClassPropertyKey string
 }
 
@@ -425,6 +426,7 @@ const (
 	fkForListCheck
 	fkForListLoadValue
 	fkCheckArgs
+	fkMakeList
 )
 
 var fastKinds = func() (t [256]uint8) {
@@ -457,6 +459,7 @@ var fastKinds = func() (t [256]uint8) {
 	t[bytecode.OP_FOR_LIST_CHECK_WIDE] = fkForListCheck
 	t[bytecode.OP_FOR_LIST_LOAD_VALUE] = fkForListLoadValue
 	t[bytecode.OP_CHECK_ARGS] = fkCheckArgs
+	t[bytecode.OP_MAKE_LIST] = fkMakeList
 	return t
 }()
 
@@ -1016,6 +1019,11 @@ func (vm *VM) executeLoop() types.Result {
 				// Tick-free; a prefix below the smallest limit needs nothing else.
 				if vm.argsBelowSmallestLimit(int(code[ip+1])) {
 					ip += 2
+					continue
+				}
+			case fkMakeList:
+				if width := vm.fastListPair(cur, code, ip); width != 0 {
+					ip += width
 					continue
 				}
 			}
