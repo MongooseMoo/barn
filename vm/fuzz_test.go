@@ -364,8 +364,14 @@ func checkLiteralRoundTrip(t *testing.T, store *dbstore.Store, session *builtins
 
 func literalReadsBack(value types.Value) bool {
 	switch value.Type() {
-	case types.TYPE_INT, types.TYPE_OBJ, types.TYPE_ERR, types.TYPE_STR, types.TYPE_BOOL:
+	case types.TYPE_INT, types.TYPE_OBJ, types.TYPE_ERR, types.TYPE_BOOL:
 		return true
+	case types.TYPE_STR:
+		// toliteral escapes only '"' and '\\' (Toast list.cc unparse_value),
+		// and a string literal cannot cross a source line (Toast parser.y
+		// "Missing quote"), so a string holding a newline, which chr(10)
+		// makes, has no literal that reads back, in Toast as in Barn.
+		return !strings.Contains(value.Str(), "\n")
 	case types.TYPE_LIST:
 		for _, element := range value.Elements() {
 			if !literalReadsBack(element) {
