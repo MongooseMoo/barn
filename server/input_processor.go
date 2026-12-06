@@ -768,20 +768,13 @@ func (p *InputProcessor) processPreLogin(input command.InputEvent) {
 		return
 	}
 
-	// One login task per connection. If a login task is already in flight, do
-	// NOT spawn a parallel do_login_command. A read()-suspended login task would
-	// have already consumed this line via deliverToReadingTask (run earlier in
-	// processInput), so reaching here with a live login task means it is
-	// suspended on something other than read() (e.g. suspend()) — the line is
-	// dropped rather than starting a competing login. This is the explicit guard
-	// against the parallel-spawn race that otherwise orphans the first task.
-	if id := conn.GetLoginTaskID(); id != 0 {
-		if p.runtime.IsTaskLive(id) {
-			return
-		}
-		conn.SetLoginTaskID(0) // Stale ID for a task that already finished.
-	}
-
+	// A read()-suspended login task has already taken this line through
+	// deliverToReadingTask (run earlier in processInput), and each login task
+	// runs synchronously to its first suspension, so a line never races a
+	// login task that is about to read. A login task suspended for any other
+	// reason (suspend(), a threaded builtin such as connection_name_lookup())
+	// does not hold the line: Toast run_ready_tasks (tasks.cc) runs a new
+	// do_login_task for it.
 	line, ok := p.loginCommand(conn, input.Line)
 	if !ok {
 		return

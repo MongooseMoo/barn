@@ -50,6 +50,29 @@ Toast-observable behaviour. PR, auto-merge, watch to merged.
   mode, and the scheduling difference is only visible as interleaving.
 
 ## Surprises
+- CI red on PR #1940: MOO conformance shard 2/4, all 5 cases of
+  server/toastcore_interactive_lifecycle.yaml (first login times out; look,
+  say, inventory get no output). Cause chain: ToastCore #0:do_login_command
+  (toastcore.db line ~54453) calls $login:connection_name_lookup(player), which
+  (#10:46) calls connection_name_lookup(connection, 1). That call now suspends
+  the login task, as in Toast (ToastCore's own docs say do_login_command must
+  use switch_player() for this reason). Barn's login path mishandles a
+  suspended do_login_command: server/input_processor.go processPreLogin
+  (lines 771-783 before the fix) drops every input line while any login task is
+  live, so the harness's "connect wizard" line was dropped while the
+  connect-time do_login_command("") sat suspended in the lookup. Toast
+  run_ready_tasks (tasks.cc ~1673-1770, origin/master) routes a line to the
+  task only when tq->reading; otherwise it runs a new do_login_task for the line
+  whatever other login task is suspended. In ToastCore the second
+  do_login_command skips the lookup ($login.name_lookup_players already holds
+  the connection) and logs in. Fix: remove the drop guard; read()-suspended
+  tasks still take the line first through deliverToReadingTask, and
+  CreateLoginHookTask runs each task synchronously to its first suspension, so
+  the read()-race the guard was added for (2026-06-22) stays closed.
+- Test server/read_login_test.go TestLoginLineStartsNewTaskWhileEarlierLoginSuspended
+  red before ("connection player = #-1 logged in = false"), green after;
+  go vet ./server and go test ./server -count=1 ok (TestReadBasedLoginNoParallelSpawnRace
+  still passes).
 
 ## Next step
 PR #1940 open on branch claude/issue-1922, auto-merge queued (merge queue sets

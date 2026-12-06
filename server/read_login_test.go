@@ -172,6 +172,36 @@ func TestReadBasedLoginNoParallelSpawnRace(t *testing.T) {
 	}
 }
 
+// Toast run_ready_tasks (tasks.cc) hands a line to a login task only while it
+// is reading; otherwise the line starts a new do_login_task, whatever other
+// login task is suspended. ToastCore's do_login_command suspends in its
+// threaded connection_name_lookup() on the connect-time empty line, and the
+// player's "connect" line must still log in (issue #1922).
+func TestLoginLineStartsNewTaskWhileEarlierLoginSuspended(t *testing.T) {
+	s, conn, _ := loginTestSetup(t, []string{
+		`if (argstr == "")`,
+		`  suspend(30);`,
+		`  return 0;`,
+		`endif`,
+		`switch_player(player, #2);`,
+		`return #2;`,
+	})
+	connID := conn.ID
+	preLoginPlayer := types.ObjID(-connID)
+	deliver := func(line string) {
+		s.processInput(command.InputEvent{ConnID: connID, Player: preLoginPlayer, Line: line})
+	}
+
+	deliver("")
+	if n := countLiveLoginTasks(s.runtime, preLoginPlayer); n != 1 {
+		t.Fatalf("after the connect-time line, %d live login tasks, want the suspended one", n)
+	}
+	deliver("connect")
+	if got := conn.GetPlayer(); got != 2 || !conn.IsLoggedIn() {
+		t.Fatalf("connection player = #%d logged in = %v, want #2 (line dropped behind the suspended login task)", got, conn.IsLoggedIn())
+	}
+}
+
 // TestReadBasedLoginDisconnectMidReadLeavesNoOrphan verifies that disconnecting
 // while the login task is suspended on read() wakes it with E_INVARG, so no orphan
 // lingers to swallow input for a connID later reused by another connection.
