@@ -81,7 +81,7 @@ func TestExceptionReasonNestedBuiltinResultBridge(t *testing.T) {
 			calls := 0
 			descriptors := append(Descriptors(), builtins.Descriptor{
 				Name: "native_guard_probe", Signature: &builtins.Signature{MinArgs: 0, MaxArgs: 0},
-				Visibility: builtins.Public, Effect: builtins.Transactional, Capability: config.Core,
+				Visibility: builtins.Public, Effect: builtins.Transactional, Determinism: builtins.Pure, Capability: config.Core,
 				Implementation: func(_ *builtins.Execution, _ []types.Value) types.Result {
 					calls++
 					_, result := reasonFrameProgram(t, `return #0:test_return();`)

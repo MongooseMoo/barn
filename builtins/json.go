@@ -3,7 +3,6 @@ package builtins
 import (
 	"bytes"
 	"encoding/json/jsontext"
-	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -57,7 +56,7 @@ func builtinGenerateJson(ctx *Execution, args []types.Value) types.Result {
 	// The encoder ends each top-level value with a newline.
 	data := bytes.TrimSuffix(buf.Bytes(), []byte{'\n'})
 	// Convert lowercase \uxxxx escapes to uppercase \uXXXX for MOO compatibility
-	return types.Ok(types.NewStr(normalizeJSONEscapes(string(data))))
+	return types.Ok(types.NewStr(normalizeJSONEscapes(data)))
 }
 
 // jsonGenerator writes MOO values as JSON tokens.
@@ -148,8 +147,8 @@ func (g *jsonGenerator) write(v types.Value) types.ErrorCode {
 		if code := g.token(jsontext.BeginArray); code != types.E_NONE {
 			return code
 		}
-		for i := 1; i <= v.Len(); i++ {
-			if code := g.write(v.Get(i)); code != types.E_NONE {
+		for _, element := range v.Elements() {
+			if code := g.write(element); code != types.E_NONE {
 				return code
 			}
 		}
@@ -159,15 +158,17 @@ func (g *jsonGenerator) write(v types.Value) types.ErrorCode {
 		if code := g.token(jsontext.BeginObject); code != types.E_NONE {
 			return code
 		}
-		// Tree order — Toast's generate_json iterates the rbtree (mapforeach)
-		// with no re-sort, and Pairs() is that traversal.
-		for _, pair := range v.Pairs() {
-			if code := g.writeMemberName(pair[0]); code != types.E_NONE {
-				return code
+		// Walk in the same tree order as Pairs without materializing a slice.
+		code := types.E_NONE
+		v.VisitMapPairs(func(key, value types.Value) bool {
+			if code = g.writeMemberName(key); code != types.E_NONE {
+				return false
 			}
-			if code := g.write(pair[1]); code != types.E_NONE {
-				return code
-			}
+			code = g.write(value)
+			return code == types.E_NONE
+		})
+		if code != types.E_NONE {
+			return code
 		}
 		return g.token(jsontext.EndObject)
 
@@ -190,10 +191,11 @@ func (g *jsonGenerator) scalarText(v types.Value) (string, types.ErrorCode) {
 	if v.IsAnonymous() {
 		return "", types.E_INVARG
 	}
+	id := "#" + strconv.FormatInt(int64(v.ID()), 10)
 	if g.embeddedTypes {
-		return fmt.Sprintf("#%d|obj", v.ID()), types.E_NONE
+		id += "|obj"
 	}
-	return fmt.Sprintf("#%d", v.ID()), types.E_NONE
+	return id, types.E_NONE
 }
 
 func (g *jsonGenerator) writeMemberName(key types.Value) types.ErrorCode {
@@ -218,7 +220,7 @@ func (g *jsonGenerator) memberName(key types.Value) (string, types.ErrorCode) {
 	// In embedded mode, keys get type annotations
 	switch key.Type() {
 	case types.TYPE_INT:
-		return fmt.Sprintf("%d|int", key.Int()), types.E_NONE
+		return strconv.FormatInt(key.Int(), 10) + "|int", types.E_NONE
 	case types.TYPE_FLOAT:
 		s, code := formatJSONFloat(key.Float())
 		return s + "|float", code
@@ -295,11 +297,13 @@ func builtinParseJson(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	// Read just one JSON value and ignore what follows it, as Toast does:
-	// parse_json("12abc") returns 12. Invalid UTF-8 becomes U+FFFD. The
-	// decoder rejects an object that repeats a member name.
-	decoder := jsontext.NewDecoder(strings.NewReader(strVal.Str()), jsontext.AllowInvalidUTF8(true))
+	// parse_json("12abc") returns 12. Object names are checked after MOO
+	// string and type decoding, which can preserve distinct JSON spellings.
+	decoder := jsontext.NewDecoder(strings.NewReader(stripJSONComments(strVal.Str())),
+		jsontext.AllowInvalidUTF8(true), jsontext.AllowDuplicateNames(true))
 	parser := jsonParser{
 		decoder: decoder, embeddedTypes: embeddedTypes,
+		maxDepth:    int(serverIntOption(ctx, "json_max_parse_depth", 1000)),
 		stringLimit: ctx.Session.maxStringConcatFor(ctx.Context),
 		listLimit:   ctx.Session.ListValueLimitForTask(ctx.Context),
 		mapLimit:    ctx.Session.MapValueLimitForTask(ctx.Context),
@@ -314,12 +318,16 @@ func builtinParseJson(ctx *Execution, args []types.Value) types.Result {
 type jsonParser struct {
 	decoder                          *jsontext.Decoder
 	embeddedTypes                    bool
+	maxDepth                         int
 	stringLimit, listLimit, mapLimit int
 }
 
 // read consumes the next JSON value and checks its size as it is constructed.
 func (p *jsonParser) read() types.Result {
 	decoder := p.decoder
+	if decoder.PeekKind() == '"' {
+		return p.readString()
+	}
 	token, err := decoder.ReadToken()
 	if err != nil {
 		return types.Err(types.E_INVARG)
@@ -339,10 +347,10 @@ func (p *jsonParser) read() types.Result {
 		}
 		return types.Ok(value)
 
-	case '"':
-		return p.readString(token.String())
-
 	case '[':
+		if decoder.StackDepth() > p.maxDepth {
+			return types.Err(types.E_INVARG)
+		}
 		// JSON array becomes MOO list
 		elements := make([]types.Value, 0)
 		size := types.ListBytes(nil)
@@ -366,16 +374,15 @@ func (p *jsonParser) read() types.Result {
 		return types.Ok(types.NewList(elements))
 
 	case '{':
+		if decoder.StackDepth() > p.maxDepth {
+			return types.Err(types.E_INVARG)
+		}
 		// JSON object becomes MOO map; names take the same conversion as strings.
-		pairs := make([][2]types.Value, 0)
+		var inlinePairs [8][2]types.Value
+		pairs := inlinePairs[:0]
 		size := ValueBytes(types.NewEmptyMap())
 		for decoder.PeekKind() != '}' {
-			name, err := decoder.ReadToken()
-			if err != nil {
-				return types.Err(types.E_INVARG)
-			}
-			// Convert the name first: the next decoder call voids the token.
-			key := p.readString(name.String())
+			key := p.readString()
 			if key.IsError() {
 				return key
 			}
@@ -422,8 +429,20 @@ func jsonNumberToMOO(text string) (types.Value, bool) {
 	return types.NewFloat(floating), true
 }
 
-// readString converts a decoded JSON string or object member name.
-func (p *jsonParser) readString(s string) types.Result {
+// readString preserves the escape spelling until MOO string conversion.
+func (p *jsonParser) readString() types.Result {
+	raw, err := p.decoder.ReadValue()
+	if err != nil || raw.Kind() != '"' {
+		return types.Err(types.E_INVARG)
+	}
+	limit := p.stringLimit
+	if p.embeddedTypes {
+		limit = 0
+	}
+	s, ok := decodeMOOJSONString(raw[1:len(raw)-1], limit)
+	if !ok {
+		return types.Err(types.E_QUOTA)
+	}
 	if p.embeddedTypes {
 		text, tag := splitEmbeddedType(s)
 		if tag == "str" {
@@ -432,29 +451,10 @@ func (p *jsonParser) readString(s string) types.Result {
 			return types.Ok(parsed)
 		}
 	}
-	return encodeJSONDecodedBytes(s, p.stringLimit)
-}
-
-// encodeJSONDecodedBytes writes decoded JSON text as a MOO string: a tab
-// stays a tab, a tilde and every other control or non-ASCII byte become a
-// ~XX binary escape.
-func encodeJSONDecodedBytes(s string, limit int) types.Result {
-	var result strings.Builder
-	for i := 0; i < len(s); i++ {
-		b := s[i]
-		if b != '\t' && (b == '~' || b < 32 || b > 126) {
-			if limit > 0 && result.Len()+3 > limit {
-				return types.Err(types.E_QUOTA)
-			}
-			fmt.Fprintf(&result, "~%02X", b)
-		} else {
-			if limit > 0 && result.Len() == limit {
-				return types.Err(types.E_QUOTA)
-			}
-			result.WriteByte(b)
-		}
+	if p.embeddedTypes && p.stringLimit > 0 && len(s) > p.stringLimit {
+		return types.Err(types.E_QUOTA)
 	}
-	return types.Ok(types.NewStr(result.String()))
+	return types.Ok(types.NewStr(s))
 }
 
 // splitEmbeddedType recognizes the final annotation, even on an empty prefix.
@@ -483,40 +483,33 @@ func parseEmbeddedType(text, tag string) (types.Value, bool) {
 		// Toast: strtol() of the text after an optional '#'.
 		return types.NewObj(types.ObjID(cStrtol(strings.TrimPrefix(text, "#")))), true
 	case "err":
-		if text == "" {
-			return types.NewErr(types.E_NONE), true
-		}
 		if errCode, ok := types.ErrorFromString(text); ok {
 			return types.NewErr(errCode), true
 		}
+		return types.NewErr(types.E_NONE), true
 	}
 	return types.None, false
 }
 
-// normalizeJSONEscapes uppercases the hexadecimal digits of Unicode escapes.
-func normalizeJSONEscapes(s string) string {
-	var result strings.Builder
-	i := 0
-	for i < len(s) {
-		if i+1 < len(s) && s[i] == '\\' {
-			next := s[i+1]
-			if next == 'u' && i+5 < len(s) {
-				// The encoder emits four hex digits after a Unicode escape.
-				hex := s[i+2 : i+6]
-				result.WriteString("\\u")
-				result.WriteString(strings.ToUpper(hex))
-				i += 6
-			} else {
-				// Other escape sequences pass through unchanged
-				result.WriteString(s[i : i+2])
-				i += 2
+// normalizeJSONEscapes uppercases Unicode hex digits in the encoder's buffer.
+func normalizeJSONEscapes(data []byte) string {
+	for offset := 0; offset < len(data); {
+		next := bytes.IndexByte(data[offset:], '\\')
+		if next < 0 {
+			break
+		}
+		i := offset + next
+		offset = i + 2 // Skip the entire escape, including an escaped backslash.
+		if data[i+1] == 'u' {
+			offset += 4
+			for j := i + 2; j < offset; j++ {
+				if data[j] >= 'a' && data[j] <= 'f' {
+					data[j] -= 'a' - 'A'
+				}
 			}
-		} else {
-			result.WriteByte(s[i])
-			i++
 		}
 	}
-	return result.String()
+	return string(data)
 }
 
 // decodeBinaryEscapes converts MOO binary escapes (~XX) to actual bytes
@@ -525,9 +518,27 @@ func normalizeJSONEscapes(s string) string {
 // A backslash before a tilde is removed in either mode, leaving a literal tilde.
 // Return the byte offsets of binary tabs so they retain their JSON spelling.
 func decodeBinaryEscapes(s string, disabled bool, limit int64) (string, []int, bool) {
+	tilde := strings.IndexByte(s, '~')
+	if tilde < 0 {
+		return s, nil, limit < 0 || int64(len(s)) <= limit
+	}
+	// Include a possible backslash immediately before the first tilde.
+	start := tilde
+	if start > 0 && s[start-1] == '\\' {
+		start--
+	}
+	if limit >= 0 && int64(start) >= limit {
+		return "", nil, false
+	}
 	var result strings.Builder
 	var binaryTabs []int
-	i := 0
+	capacity := len(s)
+	if limit >= 0 && limit < int64(capacity) {
+		capacity = int(limit)
+	}
+	result.Grow(capacity)
+	result.WriteString(s[:start])
+	i := start
 	for i < len(s) {
 		if limit >= 0 && int64(result.Len()) == limit {
 			return "", nil, false
@@ -607,7 +618,7 @@ func hexDigit(c byte) (int, bool) {
 
 func jsonDescriptors() []Descriptor {
 	return []Descriptor{
-		function("generate_json", builtinGenerateJson, 1, 3, -1, 2, -1),
-		function("parse_json", builtinParseJson, 1, 2, 2, 2),
+		function("generate_json", Ambient, builtinGenerateJson, 1, 3, -1, 2, -1),
+		function("parse_json", Ambient, builtinParseJson, 1, 2, 2, 2),
 	}
 }

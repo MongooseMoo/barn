@@ -179,7 +179,7 @@ func (t propTable) lookup(key string) (Property, bool) {
 
 // find resolves a property slot by case-insensitive name. The table is
 // keyed canonically (propertyNameKey), so this is at most two lookups: one
-// with the name as given (the common all-lowercase case — strings.ToLower
+// with the name as given (the common all-lowercase case — propertyNameKey
 // returns its input unchanged, so key == name and the second is skipped)
 // and one with the lowered form. The returned string is the CANONICAL key;
 // display case lives only in propOrder (see the note on Object.properties).

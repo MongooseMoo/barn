@@ -438,9 +438,6 @@ func FinishRecycleLifecycle(ctx *Execution, request RecycleLifecycleRequest, hoo
 		}
 	}
 
-	// Note: recycling does NOT invalidate anonymous descendants in ToastStunt;
-	// they remain valid (property access through the recycled parent raises
-	// E_PROPNF).
 	for _, contentID := range oldContents {
 		content := moveObjectReferenceForRead(ctx, contentID)
 		if ec := applyRecycleMove(ctx, contentID, objID); ec != types.E_NONE {
@@ -503,6 +500,11 @@ func FinishRecycleLifecycle(ctx *Execution, request RecycleLifecycleRequest, hoo
 			// error as the live recycle below for an invalid object.
 			return types.Err(types.E_INVARG)
 		}
+		anonymousChildren, errCode := tx.AnonymousChildren(objID)
+		if errCode != types.E_NONE {
+			return types.Err(types.E_INVARG)
+		}
+		children = append(children, anonymousChildren...)
 		if err := tx.RecycleLiveObject(objID); err != nil {
 			return types.Err(types.E_INVARG)
 		}
@@ -522,6 +524,13 @@ func FinishRecycleLifecycle(ctx *Execution, request RecycleLifecycleRequest, hoo
 		}
 		if errCode := tx.AdoptLiveRelationships(liveAdoptIDs...); errCode != types.E_NONE {
 			return types.Err(errCode)
+		}
+		for _, child := range anonymousChildren {
+			if store.DirectTxn().Valid(child) {
+				if errCode := tx.AdoptLiveVerbs(child); errCode != types.E_NONE {
+					return types.Err(errCode)
+				}
+			}
 		}
 		for _, child := range children {
 			parents, errCode := tx.Parents(child)
@@ -663,11 +672,11 @@ func builtinMaxObject(ctx *Execution, args []types.Value) types.Result {
 
 func objectsDescriptors() []Descriptor {
 	return []Descriptor{
-		function("create", builtinCreate, 1, 4, -1, -1, -1, -1),
-		function("recycle", builtinRecycle, 1, 1, -1),
+		function("create", Ambient, builtinCreate, 1, 4, -1, -1, -1, -1),
+		function("recycle", Ambient, builtinRecycle, 1, 1, -1),
 		// Stock Toast registers valid(ANY); the Mongoose fork registers
 		// valid(ANY [, STR]) (objects.cc register_function("valid", 1, 2, ...)).
-		function("valid", builtinValid, 1, 1, -1).incarnationArgs(int64(types.TYPE_STR)),
-		function("max_object", builtinMaxObject, 0, 0),
+		function("valid", Ambient, builtinValid, 1, 1, -1).incarnationArgs(int64(types.TYPE_STR)),
+		function("max_object", Snapshot, builtinMaxObject, 0, 0),
 	}
 }

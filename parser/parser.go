@@ -121,6 +121,7 @@ func (p *Parser) ParseExpression(prec int) (ir.Expr, error) {
 	defer func() { p.syntaxDepth-- }()
 	// Parse prefix expression
 	var left ir.Expr
+	var bareIdentifier *ir.IdentifierExpr
 	var err error
 
 	switch p.current.Type {
@@ -158,11 +159,11 @@ func (p *Parser) ParseExpression(prec int) (ir.Expr, error) {
 		}
 
 	case TOKEN_IDENTIFIER:
-		// Parse identifier
-		left = &ir.IdentifierExpr{
+		bareIdentifier = &ir.IdentifierExpr{
 			Pos:  p.current.Position,
 			Name: p.current.Value,
 		}
+		left = bareIdentifier
 		p.nextToken()
 
 	case TOKEN_CARET:
@@ -351,10 +352,10 @@ func (p *Parser) ParseExpression(prec int) (ir.Expr, error) {
 
 		switch p.current.Type {
 		case TOKEN_LPAREN:
-			// Function call: identifier(args)
-			// Only parse as function call if left is an identifier
+			// A grouped identifier has the same IR type but came from
+			// another parse frame. Only a bare token starts a call.
 			ident, ok := left.(*ir.IdentifierExpr)
-			if !ok {
+			if !ok || ident != bareIdentifier {
 				return nil, fmt.Errorf("cannot call non-identifier")
 			}
 			p.nextToken() // consume '('

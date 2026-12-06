@@ -253,6 +253,18 @@ func (tx *StoreTxn) MoveStagedObjectWrites(oldID, newID types.ObjID) {
 	}
 	tx.invalidateResolveCaches()
 	for key, write := range tx.propertyWrites {
+		owner := renumberOwner(write.prop.owner, oldID, newID)
+		if write.hasOrig {
+			write.orig.owner = renumberOwner(write.orig.owner, oldID, newID)
+		}
+		if owner != write.prop.owner {
+			write.prop.owner = owner
+			tx.rewriteStagedPropertyOwner(key, owner)
+		}
+	}
+	// Move keys after rewriting owners. A key inserted during a map range
+	// may be visited again, and rewriting a moved owner twice clears it.
+	for key, write := range tx.propertyWrites {
 		if key.objID != oldID {
 			continue
 		}
@@ -261,12 +273,18 @@ func (tx *StoreTxn) MoveStagedObjectWrites(oldID, newID types.ObjID) {
 		lazySet(&tx.propertyWrites, key, write)
 	}
 	if st := tx.staged; st != nil {
+		for id, write := range st.scalarWrites {
+			if owner := renumberOwner(write.owner, oldID, newID); write.ownerSet && owner != write.owner {
+				write.owner = owner
+				st.scalarWrites[id] = write
+				if view := tx.objects[id]; view != nil {
+					view.owner = owner
+				}
+			}
+		}
 		if write, ok := st.scalarWrites[oldID]; ok {
 			delete(st.scalarWrites, oldID)
-			if write.ownerSet && write.owner == oldID {
-				write.owner = newID
-			}
-			lazySet(&st.scalarWrites, newID, write)
+			st.scalarWrites[newID] = write
 		}
 		for key, write := range st.verbWrites {
 			if key.objID != oldID {
@@ -275,6 +293,13 @@ func (tx *StoreTxn) MoveStagedObjectWrites(oldID, newID types.ObjID) {
 			delete(st.verbWrites, key)
 			key.objID = newID
 			lazySet(&st.verbWrites, key, write)
+		}
+		for key, prop := range st.propertyDefines {
+			if owner := renumberOwner(prop.prop.owner, oldID, newID); owner != prop.prop.owner {
+				prop.prop.owner = owner
+				st.propertyDefines[key] = prop
+				tx.rewriteStagedPropertyOwner(key, owner)
+			}
 		}
 		for key, prop := range st.propertyDefines {
 			if key.objID != oldID {
@@ -307,6 +332,107 @@ func (tx *StoreTxn) MoveStagedObjectWrites(oldID, newID types.ObjID) {
 			delete(st.propertyDeletes, key)
 			key.objID = newID
 			lazySet(&st.propertyDeletes, key, actualName)
+		}
+	}
+}
+
+func (tx *StoreTxn) rewriteStagedPropertyOwner(key propertyWriteKey, owner types.ObjID) {
+	// Staging already made the slots private. A forgotten binding is restored
+	// from the amended write set when the moved object is adopted.
+	if view := tx.objects[key.objID]; view != nil {
+		if prop, ok := view.properties.lookup(key.name); ok {
+			prop.owner = owner
+			view.properties.put(key.name, prop)
+		}
+	}
+}
+
+// adoptRenumberVersion carries only dependencies on the version that renumber
+// replaced. A prior concurrent change must still invalidate this transaction.
+func adoptRenumberVersion[K comparable](reads map[K]uint64, key K, view, before, after uint64) uint64 {
+	if view != before {
+		return view
+	}
+	if version, read := reads[key]; read {
+		if version != before {
+			return view
+		}
+		reads[key] = after
+	}
+	return after
+}
+
+// adoptRenumberOwnersLocked overlays only the owners changed by this operation.
+// Keep the snapshot's values, code, and unrelated facets, including staged
+// values and code. Staged owners are rewritten separately from their write set.
+func (tx *StoreTxn) adoptRenumberOwnersLocked(live *Object, rewrite func(types.ObjID) types.ObjID, ts uint64) {
+	if tx.live() {
+		return
+	}
+	id := live.id
+	var view *Object
+	bindView := func() bool {
+		if view != nil {
+			return true
+		}
+		base, cached := tx.objects[id]
+		if !cached {
+			base = tx.objectLocked(id)
+		}
+		if !validLiveObject(base) {
+			return false
+		}
+		view = cloneObjectForReadTxn(base)
+		lazySet(&tx.objects, id, view)
+		lazySet(&tx.owned, id, facetsAll)
+		return true
+	}
+	if owner := rewrite(live.owner); owner != live.owner {
+		if !bindView() {
+			return
+		}
+		if st := tx.staged; st == nil || !st.scalarWrites[id].ownerSet {
+			view.owner = rewrite(view.owner)
+		}
+		view.scalarVersion = adoptRenumberVersion(tx.scalarReads, id, view.scalarVersion, live.scalarVersion, ts)
+	}
+	for index, verb := range live.verbList {
+		owner := rewrite(verb.owner)
+		if owner == verb.owner {
+			continue
+		}
+		if !bindView() {
+			return
+		}
+		view.verbVersion = adoptRenumberVersion(tx.verbScans, id, view.verbVersion, live.verbVersion, ts)
+		var local *Verb
+		if index < len(view.verbList) && view.verbList[index].id == verb.id {
+			local = view.verbList[index]
+		} else {
+			local = view.verbByID(verb.id)
+		}
+		if local != nil {
+			local.owner = rewrite(local.owner)
+			key := verbKey{objID: id, id: verb.id}
+			local.version = adoptRenumberVersion(tx.verbReads, key, local.version, verb.version, ts)
+		}
+	}
+	for name, prop := range live.properties.all() {
+		owner := rewrite(prop.owner)
+		if owner == prop.owner {
+			continue
+		}
+		if !bindView() {
+			return
+		}
+		view.propertyVersion = adoptRenumberVersion(tx.propertyScans, id, view.propertyVersion, live.propertyVersion, ts)
+		if local, ok := view.properties.lookup(name); ok {
+			if tx.propertyWrites[propertyWriteKey{objID: id, name: name}] == nil {
+				local.owner = rewrite(local.owner)
+			}
+			key := propertyReadKey{objID: id, name: name}
+			local.version = adoptRenumberVersion(tx.propertyReads, key, local.version, prop.version, ts)
+			view.properties.put(name, local)
 		}
 	}
 }

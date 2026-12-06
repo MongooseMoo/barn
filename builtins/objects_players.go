@@ -13,13 +13,7 @@ func builtinPlayers(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_ARGS)
 	}
 
-	playerIDs := readTxn(ctx).Players()
-	result := make([]types.Value, len(playerIDs))
-	for i, id := range playerIDs {
-		result[i] = types.NewObj(id)
-	}
-
-	return types.Ok(types.NewList(result))
+	return types.Ok(readTxn(ctx).PlayersList())
 }
 
 // builtinIsPlayer implements is_player(object)
@@ -117,8 +111,8 @@ func builtinSetPlayerFlag(ctx *Execution, args []types.Value) types.Result {
 
 func objectsPlayersDescriptors() []Descriptor {
 	return []Descriptor{
-		function("is_player", builtinIsPlayer, 1, 1, 1),
-		function("set_player_flag", builtinSetPlayerFlag, 2, 2, 1, -1),
-		function("players", builtinPlayers, 0, 0),
+		function("is_player", Snapshot, builtinIsPlayer, 1, 1, 1),
+		function("set_player_flag", Ambient, builtinSetPlayerFlag, 2, 2, 1, -1),
+		function("players", Snapshot, builtinPlayers, 0, 0),
 	}
 }

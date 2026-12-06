@@ -83,6 +83,7 @@ func (tx *StoreTxn) mutableFacetsOf(objID types.ObjID, obj *Object, facets objec
 	if obj == nil {
 		return nil
 	}
+	tx.invalidateOwnedPropResolve()
 	if tx.owned[objID] == 0 {
 		tx.beforeFirstOwn()
 		obj = tx.privatizeCached(objID, obj)

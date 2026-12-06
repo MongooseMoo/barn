@@ -20,10 +20,10 @@ func (v Value) VisitKnownFinalizableRefs(visit func(Value)) {
 			elem.VisitDirectFinalizationRefs(visit)
 		}
 	case TYPE_MAP:
-		v.VisitMapPairs(func(key, value Value) bool {
+		visitPair := func(key, value Value) {
 			key.VisitDirectFinalizationRefs(visit)
 			value.VisitDirectFinalizationRefs(visit)
-			return true
-		})
+		}
+		v.visitMapFinalizablePairsInOrder(visitPair)
 	}
 }

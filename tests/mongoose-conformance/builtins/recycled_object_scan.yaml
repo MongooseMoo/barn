@@ -1,0 +1,30 @@
+name: recycled_object_scan
+description: Recycled numbered slots remain ordered and respect the current high-water bound.
+tests:
+  - name: recycled_scan_order_inclusive_start_and_reset
+    steps:
+      - run: |
+          base = toint(max_object());
+          a = create(#1);
+          b = create(#1);
+          c = create(#1);
+          recycle(c);
+          recycle(a);
+          tail = {};
+          for id in (recycled_objects())
+            if (toint(id) > base)
+              tail = {@tail, id};
+            endif
+          endfor
+          before = {tail == {a, c}, next_recycled_object(a) == a,
+                    next_recycled_object(b) == c, next_recycled_object(c) == c};
+          reset_max_object();
+          after = {next_recycled_object(b) == 0,
+                   `next_recycled_object(c) ! E_INVARG',
+                   `next_recycled_object(#-1) ! E_INVARG',
+                   (a in recycled_objects()) > 0, !(c in recycled_objects())};
+          recycle(b);
+          return {before, after};
+        as: wizard
+        expect:
+          value: [[1, 1, 1, 1], [1, E_INVARG, E_INVARG, 1, 1]]

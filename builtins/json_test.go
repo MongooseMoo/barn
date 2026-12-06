@@ -44,6 +44,21 @@ func TestJSONEscapedBackslashRoundTrip(t *testing.T) {
 	}
 }
 
+func TestJSONMixedEscapes(t *testing.T) {
+	ctx := newTestExecution()
+	input := types.NewStr("\u2028" + `\u001a` + "~1Aé" + "\xff")
+	result := admitTestBuiltin("generate_json", ctx, []types.Value{input})
+	const wantJSON = `"\u2028\\u001a\u001Aé�"`
+	if !result.IsNormal() || result.Val.Str() != wantJSON {
+		t.Fatalf("generate_json: %+v, want %q", result, wantJSON)
+	}
+	result = admitTestBuiltin("parse_json", ctx, []types.Value{result.Val})
+	const wantMOO = `~E2~80~A8\u001a~1Aé�`
+	if !result.IsNormal() || result.Val.Str() != wantMOO {
+		t.Fatalf("parse_json: %+v, want %q", result, wantMOO)
+	}
+}
+
 func TestJSONTaskValueQuotas(t *testing.T) {
 	const encodedRawTabSize = len(`"\t"`)
 	const encodedBinaryTabSize = len(`"\u0009"`)
@@ -219,9 +234,7 @@ func TestParseJsonNullMapsToENone(t *testing.T) {
 }
 
 // ToastStunt 2.8 parse_json fails when two members of one object map to the
-// same MOO key (handle_end_map in json.cc). These are its test_json.rb cases,
-// less the two whose collision depends on Toast decoding escapes to byte
-// escape text; Barn's keys are compared as Barn decodes them.
+// same MOO key (handle_end_map in json.cc).
 func TestParseJsonRejectsDuplicateObjectKeys(t *testing.T) {
 	tests := []struct {
 		json string
@@ -303,7 +316,7 @@ func TestParseJsonToastEscapeSemantics(t *testing.T) {
 	}{
 		{name: "escaped backslash before t", json: `"a\\temp"`, want: `a\temp`},
 		{name: "tab short escape", json: `"a\tb"`, want: "a\tb"},
-		{name: "tab unicode escape", json: `"a\u0009b"`, want: "a\tb"},
+		{name: "tab unicode escape", json: `"a\u0009b"`, want: "a~09b"},
 		{name: "newline short escape", json: `"a\nb"`, want: "a~0Ab"},
 		{name: "windows path", json: `"C:\\temp"`, want: `C:\temp`},
 		{name: "backspace short escape", json: `"a\bb"`, want: "a~08b"},
@@ -313,7 +326,7 @@ func TestParseJsonToastEscapeSemantics(t *testing.T) {
 		{name: "private use character", json: `"\uE000"`, want: "~EE~80~80"},
 		// The v1 decoder's internal escape marker began with this text and
 		// decoded such a string to "~0A"; it is ordinary text.
-		{name: "old escape marker text", json: `"\uE000barn-json-control-0-n~0A"`, want: "~EE~80~80barn-json-control-0-n~7E0A"},
+		{name: "old escape marker text", json: `"\uE000barn-json-control-0-n~0A"`, want: "~EE~80~80barn-json-control-0-n~0A"},
 	}
 
 	ctx := newTestExecution()

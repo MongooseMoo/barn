@@ -43,6 +43,8 @@ type Runtime struct {
 	gcParked                map[int64]*vm.VM // task id -> VM parked at its tick checkpoint; under mu
 	nextTaskID              int64
 	registry                *builtins.Registry
+	metrics                 Recorder
+	uncaughtExceptions      atomic.Int64
 	session                 *builtins.Session
 	store                   *dbstore.Store
 	pendingFinalizationSink func([]types.Value)
@@ -250,7 +252,6 @@ const maxTaskID = math.MaxInt32
 // the highest loaded id (task_load.go), wraps to 1 after maxTaskID, and skips
 // ids the catalog still holds, such as a loaded queued or suspended task.
 func (s *Runtime) newTaskID() int64 {
-	metrics.TasksStarted.Add(1)
 	for {
 		id := atomic.AddInt64(&s.nextTaskID, 1)
 		if id > maxTaskID {
@@ -748,6 +749,7 @@ func (s *Runtime) collectAllGCRefs() (anonRefs map[types.ObjID]struct{}, waifRef
 		case task.TaskRunning:
 			return nil, nil, false
 		}
+		collectWakeRoots(t, anonRefs, waifSet)
 		if exec := t.VM(); exec != nil {
 			vm.CollectAnonymousRefsFromVM(exec, anonRefs)
 			vm.CollectWaifsFromVMInto(exec, waifSet)
@@ -781,6 +783,7 @@ func (s *Runtime) collectExplicitGlobalGCSiblingRefs(exclude *task.State) (anonR
 		case task.TaskRunning:
 			return nil, false
 		}
+		collectWakeRoots(sibling, anonRefs, nil)
 		if exec := sibling.VM(); exec != nil {
 			vm.CollectAnonymousRefsFromVM(exec, anonRefs)
 		}
@@ -823,12 +826,22 @@ func (s *Runtime) collectSiblingGCRefs(exclude *task.State) (anonRefs map[types.
 		if state == task.TaskRunning {
 			return nil, nil, false
 		}
+		collectWakeRoots(queued, anonRefs, waifSet)
 		if exec := queued.VM(); exec != nil {
 			vm.CollectAnonymousRefsFromVM(exec, anonRefs)
 			vm.CollectWaifsFromVMInto(exec, waifSet)
 		}
 	}
 	return anonRefs, waifSet.Values, true
+}
+
+// collectWakeRoots covers values kept in scheduler state until the VM resumes.
+func collectWakeRoots(t *Task, anonRefs map[types.ObjID]struct{}, waifs *types.WaifSet) {
+	value := t.PendingWakeValue()
+	types.CollectAnonymousRefs(value, anonRefs, true)
+	if waifs != nil {
+		waifs.AddReachable(value, true)
+	}
 }
 
 func (s *Runtime) isWizard(objID types.ObjID) bool {

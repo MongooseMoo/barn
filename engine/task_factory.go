@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"sort"
 	"time"
@@ -277,7 +278,17 @@ func (s *Runtime) CreateForkedTask(parent *task.State, forkInfo *types.ForkInfo)
 	s.populateContextDependencies(t.Context)
 	t.SetVM(vm.NewForkVM(s.store, s.session, taskID, forkInfo, forkProg, ticks))
 
-	t.StartTime = task.StartAfter(time.Now(), forkInfo.Delay)
+	now := time.Now()
+	delay := forkInfo.Delay
+	if math.IsNaN(delay) || math.IsInf(delay, 1) {
+		// Stock 64-bit Toast's fork timer converts NaN and +Inf to the
+		// minimum signed seconds offset. The nonfinite microsecond
+		// conversion never rounds that visible deadline up as a finite
+		// timer's ordinary fractional component can.
+		t.StartTime = time.Unix(now.Unix()+math.MinInt64, 0)
+	} else {
+		t.StartTime = task.StartAfter(now, delay)
+	}
 	t.Kind = task.TaskForked
 	t.IsForked = true
 	t.ForkInfo = forkInfo
@@ -436,6 +447,7 @@ func (s *Runtime) resumeReadingTask(player types.ObjID, value types.Value) bool 
 // terminal tasks are removed; suspended/queued/running tasks are left intact.
 func (s *Runtime) CleanupFinishedTasks() {
 	for _, t := range s.taskManager.cleanupCompletedTasks() {
+		t.dropWaiting()
 		if ctx := t.ContextValue(); ctx != nil {
 			ctx.CommandDiagnostic.TaskFinished(t.ID, t.GetState().String())
 		}
@@ -486,7 +498,11 @@ func (s *Runtime) TaskSnapshotsWithRefusals() (queued, suspended []task.Snapshot
 
 	tasks := s.taskManager.Snapshot()
 	slices.SortFunc(tasks, func(a, b *Task) int { return cmp.Compare(a.ID, b.ID) })
-	sort.Stable(taskQueue(tasks))
+	sort.SliceStable(tasks, func(i, j int) bool {
+		a, aWake, aSeq := tasks[i].SchedulingSnapshot()
+		b, bWake, bSeq := tasks[j].SchedulingSnapshot()
+		return taskScheduleLess(taskScheduleOrder(a, aWake), aSeq, taskScheduleOrder(b, bWake), bSeq)
+	})
 	for _, t := range tasks {
 		snapshot := t.PersistenceSnapshot()
 		if snapshot.State == task.TaskCompleted || snapshot.State == task.TaskKilled {

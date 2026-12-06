@@ -87,7 +87,7 @@ func TestShortStringEqualityMatchesNormalizedComparison(t *testing.T) {
 
 func referenceStringEqual(a, b string) bool {
 	a, b = normalizeBinaryString(a), normalizeBinaryString(b)
-	return foldASCII(a) == foldASCII(b) ||
+	return FoldASCII(a) == FoldASCII(b) ||
 		utf8.ValidString(a) && utf8.ValidString(b) && strings.EqualFold(a, b)
 }
 

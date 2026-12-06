@@ -43,6 +43,21 @@ type regexpCacheKey struct {
 // raises E_INVARG on a PCRE2 match-limit failure, as Barn does on timeout.
 const pcreMatchTimeout = 2 * time.Second
 
+const pcreBeforeFinalNewline = "(?=\\n?\\z)"
+
+// pcreWhitespace spells the default PCRE ASCII whitespace classes. The
+// complement must also work as a member of a larger bracket class.
+func pcreWhitespace(escape byte, inClass bool) string {
+	set := "\\x09-\\x0d\\x20"
+	if escape == 'S' {
+		set = "\\x00-\\x08\\x0e-\\x1f\\x21-\U0010ffff"
+	}
+	if inClass {
+		return set
+	}
+	return "[" + set + "]"
+}
+
 // pcrePattern is a compiled pcre_match()/pcre_replace() pattern. Toast runs
 // these on PCRE2, so lookaround, backreferences and (?P<name>) groups must
 // work; Go's RE2 regexp rejects all three, hence regexp2. groups lists the
@@ -55,13 +70,15 @@ const pcreMatchTimeout = 2 * time.Second
 // ASCII subjects (pcre_re2.go); groupKeys are the result map's keys, "0" and
 // then one per entry of groups.
 type pcrePattern struct {
-	re        *regexp2.Regexp
-	groups    []string
-	groupKeys []types.Value
+	re               *regexp2.Regexp
+	groups           []string
+	groupKeys        []types.Value
+	sequentialGroups bool
 
 	re2             *regexp.Regexp
 	re2Contextual   bool
 	re2Dollar       bool
+	re2Nullable     bool
 	re2Prefix       pcreLiteral
 	re2Literals     []pcreLiteral
 	prefilter       *regexp.Regexp
@@ -112,15 +129,15 @@ func cachedPCREPattern(pattern string, caseSensitive bool) (*pcrePattern, error)
 	if !caseSensitive {
 		opts |= regexp2.IgnoreCase
 	}
-	compiledPattern, groups, err := scanPCREPattern(pattern)
+	compiledPattern, groups, sequentialGroups, err := scanPCREPattern(pattern)
 	var re *regexp2.Regexp
 	if err == nil {
 		re, err = regexp2.Compile(compiledPattern, opts)
 	}
 	if err == nil {
 		re.MatchTimeout = pcreMatchTimeout
-		p := &pcrePattern{re: re, groups: groups, groupKeys: pcreGroupKeys(groups)}
-		compilePCRERE2(p, compiledPattern, caseSensitive)
+		p := &pcrePattern{re: re, groups: groups, groupKeys: pcreGroupKeys(groups), sequentialGroups: sequentialGroups}
+		compilePCRERE2(p, pattern, caseSensitive)
 		entry = regexpCacheEntry{pcre: p}
 	} else {
 		entry = regexpCacheEntry{err: err}
@@ -138,7 +155,7 @@ func cachedPCREPattern(pattern string, caseSensitive bool) (*pcrePattern, error)
 
 // skipPCREClass returns the index of the ']' closing the character class that
 // opens at pattern[start], honoring a leading ']' or '^]' literal and escapes.
-func skipPCREClass(pattern string, start int, onQuote func(start, end int, quoted string)) int {
+func skipPCREClass(pattern string, start int, onQuote func(start, end int, quoted string), onWhitespace func(int, byte)) int {
 	i := start + 1
 	if i < len(pattern) && pattern[i] == '^' {
 		i++
@@ -156,6 +173,9 @@ func skipPCREClass(pattern string, start int, onQuote func(start, end int, quote
 				}
 				i = end - 1
 			} else {
+				if onWhitespace != nil && i+1 < len(pattern) && (pattern[i+1] == 's' || pattern[i+1] == 'S') {
+					onWhitespace(i, pattern[i+1])
+				}
 				i++
 			}
 		case '[':

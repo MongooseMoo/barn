@@ -99,9 +99,9 @@ func (s *WaifSet) AddReachable(v Value, retained bool) {
 		if !v.MayHoldFinalizable() {
 			return
 		}
-		for _, pair := range v.Pairs() {
-			s.AddReachable(pair[0], retained)
-			s.AddReachable(pair[1], retained)
-		}
+		v.visitMapFinalizablePairsInOrder(func(key, value Value) {
+			s.AddReachable(key, retained)
+			s.AddReachable(value, retained)
+		})
 	}
 }

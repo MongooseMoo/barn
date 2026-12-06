@@ -46,8 +46,7 @@ type Object struct {
 	recycled  bool
 	anonymous bool
 
-	// chparentChildren tracks children that were added via chparent() rather than create()
-	// This is used for property conflict checking - only chparent-added children are checked
+	// chparentChildren records the numbered children attached via chparent().
 	chparentChildren map[types.ObjID]bool
 
 	// anonymousChildren tracks anonymous children created from this parent

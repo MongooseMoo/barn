@@ -384,35 +384,20 @@ func (s *nativeVector) finish(vector int) NativeVectorLayout {
 	return l
 }
 
-func nativeNumeric(e ir.Expr) (kind ir.LiteralKind, integer int64, floating float64, ok bool) {
-	switch e := e.(type) {
-	case *ir.LiteralExpr:
-		if e.Kind == ir.LiteralInt {
-			return e.Kind, e.IntValue, 0, true
-		}
-		if e.Kind == ir.LiteralFloat {
-			return e.Kind, 0, e.FloatValue, true
-		}
-	case *ir.UnaryExpr:
-		if e.Operator == ir.UnaryNegate {
-			kind, integer, floating, ok = nativeNumeric(e.Operand)
-			return kind, -integer, -floating, ok
-		}
-	}
-	return 0, 0, 0, false
-}
 func (s *nativeVector) number(e ir.Expr) bool {
-	kind, integer, floating, ok := nativeNumeric(e)
+	literal, ok := ir.NumericLiteral(e)
 	if !ok {
 		return false
 	}
-	if kind == ir.LiteralInt {
+	if literal.Kind == ir.LiteralInt {
+		integer := literal.IntValue
 		if integer >= -10 && integer <= 97 {
 			s.emit(1)
 		} else {
 			s.literal(fmt.Sprintf("i:%d", integer))
 		}
 	} else {
+		floating := literal.FloatValue
 		if floating == 0 {
 			floating = 0
 		}

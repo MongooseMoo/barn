@@ -55,6 +55,30 @@ func (s *Store) hasDescendantLocked(obj *Object, descendantID types.ObjID) bool 
 	return false
 }
 
+// relationshipWritableImages gives one coarse relationship operation its own
+// numbered images. While the operation holds s.mu, readers cannot observe or
+// retain those images, so only their pre-operation versions belong in history.
+func (s *Store) relationshipWritableImages(ts uint64) func(*Object) *Object {
+	var images map[types.ObjID]*Object
+	var floor uint64
+	return func(old *Object) *Object {
+		if old == nil || old.anonymous {
+			return old
+		}
+		if fresh := images[old.id]; fresh != nil {
+			return fresh
+		}
+		if images == nil {
+			images = make(map[types.ObjID]*Object)
+			floor = s.historyFloor()
+		}
+		fresh := s.republishNumberedForMutation(old, ts)
+		s.pruneObjectHistory(old.id, floor)
+		images[old.id] = fresh
+		return fresh
+	}
+}
+
 func (s *Store) ChangeParents(objID types.ObjID, newParents []types.ObjID) types.ErrorCode {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -65,6 +89,7 @@ func (s *Store) ChangeParents(objID types.ObjID, newParents []types.ObjID) types
 	}
 
 	ts := s.bumpClockLocked()
+	writable := s.relationshipWritableImages(ts)
 	s.noteWaifRootsChanged()
 	s.noteResolutionShapeChanged()
 	for _, oldParentID := range obj.parents {
@@ -72,7 +97,7 @@ func (s *Store) ChangeParents(objID types.ObjID, newParents []types.ObjID) types
 		if !validLiveObject(oldParent) {
 			continue
 		}
-		oldParent = s.republishForMutation(oldParent, ts)
+		oldParent = writable(oldParent)
 		if obj.anonymous {
 			oldParent.anonymousChildren.remove(objID)
 		}
@@ -83,16 +108,16 @@ func (s *Store) ChangeParents(objID types.ObjID, newParents []types.ObjID) types
 		stampObjectRelationship(oldParent, ts)
 	}
 
-	obj = s.republishForMutation(obj, ts)
+	obj = writable(obj)
 	oldParents := obj.parents
 	obj.parents = append([]types.ObjID(nil), newParents...)
 	for _, parentID := range obj.parents {
 		// republish the new parent so attachChildToParentsLocked (which mutates
 		// parent.children via s.load) writes the fresh image, not a shared alias.
-		s.republishForMutation(s.load(parentID), ts)
+		writable(s.load(parentID))
 	}
 	s.attachChildToParentsLocked(objID, obj.parents, obj.anonymous, true, ts)
-	s.reseedInheritedPropertiesLocked(obj, oldParents, ts)
+	s.reseedInheritedPropertiesLocked(obj, oldParents, ts, writable)
 	stampObjectRelationship(obj, ts)
 	stampObjectProperties(obj, ts)
 	// A verb walk that scanned obj went on to these parents; its scan mark is

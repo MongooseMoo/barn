@@ -171,6 +171,18 @@ func verbCacheStatsVector(word uint64) []int64 {
 
 // ResetMaxObject recomputes max_object() and allocation high-water marks from live objects.
 func (s *Store) ResetMaxObject() {
+	s.resetMaxObject()
+}
+
+// ResetMaxObject refreshes the calling task's allocator bounds after the reset.
+func (tx *StoreTxn) ResetMaxObject() {
+	max, highWater := tx.store.resetMaxObject()
+	if !tx.direct {
+		tx.maxObjID, tx.highWaterID = max, highWater
+	}
+}
+
+func (s *Store) resetMaxObject() (max, highWater types.ObjID) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -201,4 +213,5 @@ func (s *Store) ResetMaxObject() {
 		}
 	}
 	s.ids.recycled = recycled
+	return maxNonAnon, maxAny
 }

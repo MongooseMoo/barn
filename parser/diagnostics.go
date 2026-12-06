@@ -69,29 +69,35 @@ func (p *Parser) parseProgramWithDiagnostics(checkBuiltin func(string, ir.Positi
 	p.checkBuiltin = checkBuiltin
 	defer func() { p.collecting = false; p.checkBuiltin = nil }()
 	var statements []ir.Stmt
+	var syntaxError *ParseError
 	for p.current.Type != TOKEN_EOF {
 		stmt, err := p.parseStatement()
 		if p.lexer.lexicalError != nil {
-			p.diagnostics = append(p.diagnostics, p.lexer.lexicalError)
-			if p.lexer.lexicalError.Msg == "Missing quote" {
-				// Toast reports the lexical error before the resulting syntax error.
-				p.diagnostics = append(p.diagnostics, &ParseError{Position: p.lexer.lexicalError.Position, Msg: "syntax error"})
-			}
-			return nil, p.orderedDiagnostics()
+			break
 		}
 		if err != nil {
-			var parseError *ParseError
-			if errors.As(err, &parseError) {
-				p.diagnostics = append(p.diagnostics, parseError)
-			} else {
-				p.diagnostics = append(p.diagnostics, &ParseError{Position: p.current.Position, Msg: "syntax error", Detail: err})
+			if !errors.As(err, &syntaxError) {
+				syntaxError = &ParseError{Position: p.current.Position, Msg: "syntax error", Detail: err}
 			}
-			return nil, p.orderedDiagnostics()
+			break
 		}
 		statements = append(statements, stmt)
 	}
+	for _, quoteError := range p.lexer.quoteErrors {
+		// A lookahead token beyond the syntax error was never parsed.
+		if syntaxError == nil || quoteError.Position.Offset <= syntaxError.Position.Offset {
+			p.diagnostics = append(p.diagnostics, quoteError)
+		}
+	}
+	if malformed := p.lexer.malformedNumber; malformed != nil &&
+		(syntaxError == nil || malformed.Position.Offset <= syntaxError.Position.Offset) {
+		p.diagnostics = append(p.diagnostics, malformed)
+	}
 	if p.lexer.lexicalError != nil {
 		p.diagnostics = append(p.diagnostics, p.lexer.lexicalError)
+	}
+	if syntaxError != nil {
+		p.diagnostics = append(p.diagnostics, syntaxError)
 	}
 	if len(p.diagnostics) != 0 {
 		return nil, p.orderedDiagnostics()

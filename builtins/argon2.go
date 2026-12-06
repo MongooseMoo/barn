@@ -158,7 +158,7 @@ func builtinArgon2Verify(ctx *Execution, args []types.Value) types.Result {
 
 func argon2Descriptors() []Descriptor {
 	return []Descriptor{
-		function("argon2", builtinArgon2, 2, 5, 2, 2, 0, 0, 0),
-		function("argon2_verify", builtinArgon2Verify, 2, 2, 2, 2),
+		function("argon2", Ambient, builtinArgon2, 2, 5, 2, 2, 0, 0, 0),
+		function("argon2_verify", Ambient, builtinArgon2Verify, 2, 2, 2, 2),
 	}
 }

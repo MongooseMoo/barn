@@ -167,8 +167,8 @@ func builtinObjectBytes(ctx *Execution, args []types.Value) types.Result {
 
 func objectsMiscDescriptors() []Descriptor {
 	return []Descriptor{
-		function("renumber", builtinRenumber, 1, 1, 1),
-		function("new_waif", builtinNewWaif, 0, 0),
-		function("object_bytes", builtinObjectBytes, 1, 1, -1),
+		function("renumber", Ambient, builtinRenumber, 1, 1, 1),
+		function("new_waif", Ambient, builtinNewWaif, 0, 0),
+		function("object_bytes", Ambient, builtinObjectBytes, 1, 1, -1),
 	}
 }

@@ -244,7 +244,7 @@ func NewVerb(names []string, owner types.ObjID, perms VerbPerms, argSpec VerbArg
 func loweredNames(names []string) []string {
 	lower := make([]string, len(names))
 	for i, n := range names {
-		lower[i] = strings.ToLower(n)
+		lower[i] = types.FoldASCII(n)
 	}
 	return lower
 }

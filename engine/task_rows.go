@@ -28,6 +28,7 @@ func (s *Runtime) applyTaskRows(rows []dbstore.PublishedTaskRow) {
 		switch row.Status {
 		case dbstore.TaskRowKilled:
 			if t.KillAtRow(row.Version) {
+				t.dropWaiting()
 				s.session.Coverage().Finished(row.ID)
 				s.session.CancelHTTPReadTask(row.ID)
 			}

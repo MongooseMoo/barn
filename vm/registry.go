@@ -28,7 +28,7 @@ func Descriptors() []builtins.Descriptor {
 
 func vmDescriptors() []builtins.Descriptor {
 	return []builtins.Descriptor{
-		builtins.Descriptor{Name: "eval", Signature: &builtins.Signature{MinArgs: 1, MaxArgs: -1, ArgTypes: []int64{2}}, Visibility: builtins.Public, Effect: builtins.Transactional, Capability: config.Core, Implementation: func(ctx *builtins.Execution, args []types.Value) types.Result {
+		builtins.Descriptor{Name: "eval", Signature: &builtins.Signature{MinArgs: 1, MaxArgs: -1, ArgTypes: []int64{2}}, Visibility: builtins.Public, Effect: builtins.Transactional, Determinism: builtins.Ambient, Capability: config.Core, Implementation: func(ctx *builtins.Execution, args []types.Value) types.Result {
 			if len(args) < 1 {
 				return types.Err(types.E_ARGS)
 			}
@@ -92,7 +92,7 @@ func vmDescriptors() []builtins.Descriptor {
 			return ctx.PushEval(prog)
 		}},
 
-		builtins.Descriptor{Name: "pass", Signature: &builtins.Signature{MinArgs: 0, MaxArgs: -1, ArgTypes: []int64{}}, Visibility: builtins.Public, Effect: builtins.Transactional, Capability: config.Core, Implementation: func(ctx *builtins.Execution, args []types.Value) types.Result {
+		builtins.Descriptor{Name: "pass", Signature: &builtins.Signature{MinArgs: 0, MaxArgs: -1, ArgTypes: []int64{}}, Visibility: builtins.Public, Effect: builtins.Transactional, Determinism: builtins.Ambient, Capability: config.Core, Implementation: func(ctx *builtins.Execution, args []types.Value) types.Result {
 			if ctx.PushPass == nil {
 				return types.Err(types.E_INVIND)
 			}
