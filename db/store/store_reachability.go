@@ -451,19 +451,9 @@ func (s *Store) persistentWaifRootSet(retained bool) *types.WaifSet {
 	// reference publication or history retirement moves the graph epoch, so
 	// the entry stored below is already stale and the next call recomputes.
 	closure := types.NewWaifSet(nil)
-	var anons map[types.ObjID]struct{} // made on the first anonymous reference
-	var queue []types.ObjID
-	reach := func(id types.ObjID) {
-		if anons == nil {
-			anons = make(map[types.ObjID]struct{})
-		}
-		if _, seen := anons[id]; !seen {
-			anons[id] = struct{}{}
-			queue = append(queue, id)
-		}
-	}
+	walk := waifAnonymousWalk{set: closure, retained: retained}
 	for _, waif := range top {
-		closure.AddReachableReportingAnonymous(waif, retained, reach)
+		walk.add(waif)
 	}
 	if len(anonSeeds) > 0 {
 		seeds := make(map[types.ObjID]struct{})
@@ -471,32 +461,76 @@ func (s *Store) persistentWaifRootSet(retained bool) *types.WaifSet {
 			types.CollectAnonymousRefs(ref, seeds, retained)
 		}
 		for id := range seeds {
-			reach(id)
+			walk.reach(id)
 		}
 	}
-	if len(queue) > 0 {
-		// A live anonymous object's values keep their WAIFs alive, as Toast's
-		// reference counts do; follow them through anonymous objects that are
-		// themselves reached. Anonymous images are read under the store lock.
-		s.mu.RLock()
-		for len(queue) > 0 {
-			id := queue[0]
-			queue = queue[1:]
-			obj := s.lookupAnonymousLocked(id)
-			if obj == nil {
-				continue
-			}
-			closure.AddReachableReportingAnonymous(obj.lastMove, retained, reach)
-			for _, prop := range obj.properties.all() {
-				closure.AddReachableReportingAnonymous(prop.value, retained, reach)
-			}
-		}
-		s.mu.RUnlock()
-	}
+	walk.drain(s)
 	if retained {
 		s.waifRoots.cache.Store(&persistentWaifRootsEntry{epoch: epoch, top: top, anonSeeds: anonSeeds, graphEpoch: graphEpoch, closure: closure})
 	}
 	return closure
+}
+
+// waifAnonymousWalk adds to set every WAIF reachable from the values and
+// anonymous objects given to it, following WAIF properties and the values of
+// live anonymous objects: a live anonymous object's values keep their WAIFs
+// alive, as Toast's reference counts do.
+type waifAnonymousWalk struct {
+	set      *types.WaifSet
+	retained bool
+	seen     map[types.ObjID]struct{} // made on the first anonymous reference
+	queue    []types.ObjID
+}
+
+func (w *waifAnonymousWalk) reach(id types.ObjID) {
+	if w.seen == nil {
+		w.seen = make(map[types.ObjID]struct{})
+	}
+	if _, seen := w.seen[id]; !seen {
+		w.seen[id] = struct{}{}
+		w.queue = append(w.queue, id)
+	}
+}
+
+func (w *waifAnonymousWalk) add(value types.Value) {
+	w.set.AddReachableReportingAnonymous(value, w.retained, w.reach)
+}
+
+// drain follows every anonymous object reached so far. Anonymous images are
+// read under the store lock, taken only when there is one to read.
+func (w *waifAnonymousWalk) drain(s *Store) {
+	if len(w.queue) == 0 {
+		return
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for len(w.queue) > 0 {
+		id := w.queue[0]
+		w.queue = w.queue[1:]
+		obj := s.lookupAnonymousLocked(id)
+		if obj == nil {
+			continue
+		}
+		w.add(obj.lastMove)
+		for _, prop := range obj.properties.all() {
+			w.add(prop.value)
+		}
+	}
+}
+
+// AddReachableWaifs adds to set every WAIF reachable from values and from the
+// live anonymous objects anons names, through WAIF properties and anonymous
+// objects' values, over retained WAIF images. Members of set (and its base)
+// are not expanded again.
+func (s *Store) AddReachableWaifs(set *types.WaifSet, values []types.Value, anons map[types.ObjID]struct{}) {
+	walk := waifAnonymousWalk{set: set, retained: true}
+	for _, value := range values {
+		walk.add(value)
+	}
+	for id := range anons {
+		walk.reach(id)
+	}
+	walk.drain(s)
 }
 
 // finalizerKey is the identity of a WAIF or anonymous object.

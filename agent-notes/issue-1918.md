@@ -58,10 +58,21 @@ merge when CI is green.
   go test -race store/engine pass.
 
 ## Surprises
-- Same class, VM side, not fixed here: `engine/waif_lifecycle.go` `liveWaifs`
-  adds VM roots with `CollectWaifsFromVMInto` (AddReachable), which also does
-  not follow VM-held anonymous objects to their WAIFs. Not verified as a live
-  defect (no test written); reported to the caller.
+- Same class, task side (second PR, branch `claude/issue-1918-task-roots`):
+  `engine/runtime.go` `collectAllGCRefs` adds each unfinished task's WAIFs with
+  `vm.CollectWaifsFromVMInto` (AddReachable) and its anonymous ids separately;
+  `liveWaifs` never receives those anonymous ids, so a WAIF a task reaches only
+  through an anonymous object is judged dead.
+  - Confirmed by `TestWaifHeldByTaskHeldAnonymousIsNotRecycled` (registered
+    background task, crossing two `suspend(0)`): on master after #1944,
+    `{c.hits, typeof(held)} = {1, 13}`, want `{0, 13}`. Control: an anonymous
+    object alone held by the local survives.
+  - `runSuspendOrderTask` does not register its task as a GC root (even the
+    anonymous object is recycled across suspend under it); task-root tests
+    must use `CreateBackgroundTask`.
+  - A temporary conformance probe of the same bodies passed both stock WSL
+    Toast and Barn over the real server (sweep timing missed the window), so
+    no conformance test is added for this half; probe deleted.
 
 ## PR and conformance
 - Barn PR MongooseMoo/barn#1944 opened, auto-merge queued (merge queue).
@@ -78,5 +89,24 @@ merge when CI is green.
 - Order: Barn CI checks out the suite's current main, so the conformance PR
   merges only after #1944 merges, or every Barn PR on master would go red.
 
+- #1944 merged. Conformance #330 updated with main and queued for auto-merge
+  by the coordinator.
+
+## Task-held fix (branch claude/issue-1918-task-roots)
+- `db/store/store_reachability.go`: the WAIF/anonymous walk is the
+  `waifAnonymousWalk` helper, shared by `persistentWaifRootSet` and the new
+  `Store.AddReachableWaifs(set, values, anons)`.
+- `engine/waif_lifecycle.go`: `liveWaifs` takes anonymous roots and expands the
+  sibling WAIFs and those anonymous objects through `AddReachableWaifs`;
+  `pendingWaifAnonRoots` = siblingAnon plus each batch entry's
+  `DirectRoots.AnonRefs`. Callers: `flushDeferredGCBarrier` and `oracleCheck`
+  (`engine/finalization_oracle_on.go`, build tag finalizationoracle).
+- `decideConfined` (finalization_fast.go) is also anonymous-blind for
+  `ownWaifs`, but a WAIF written into an anonymous object is marked escaped at
+  commit, so it never reaches the confined path; not changed, not tested.
+- Checks: TestWaifHeldByTaskHeldAnonymousIsNotRecycled passes (3 runs);
+  go vet (also -tags finalizationoracle); go test store/engine/types/vm;
+  go test -tags finalizationoracle ./engine; go test -race store/engine.
+
 ## Next step
-Watch #1944 to merged; then open and merge the conformance PR.
+PR "Fixes #1918", auto-merge, watch to merged.

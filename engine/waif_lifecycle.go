@@ -24,16 +24,41 @@ func waifInList(needle types.Value, haystack []types.Value) bool {
 }
 
 // liveWaifs returns the identity set of every waif reachable from persistent
-// state, the supplied sibling references, and the given VMs.
-func (s *Runtime) liveWaifs(siblingWaifs []types.Value, rootVMs ...*vm.VM) *types.WaifSet {
+// state, the supplied sibling references, the anonymous objects in anonRoots,
+// and the given VMs. A WAIF reached through a live anonymous object a task
+// holds is live, as Toast's reference counts keep it.
+func (s *Runtime) liveWaifs(siblingWaifs []types.Value, anonRoots map[types.ObjID]struct{}, rootVMs ...*vm.VM) *types.WaifSet {
 	live := types.NewWaifSetOver(s.store.PersistentWaifRootSet())
-	for _, waif := range siblingWaifs {
-		live.Add(waif)
+	values := siblingWaifs
+	anons := anonRoots
+	if len(rootVMs) > 0 {
+		values = append([]types.Value(nil), siblingWaifs...)
+		anons = make(map[types.ObjID]struct{}, len(anonRoots))
+		for id := range anonRoots {
+			anons[id] = struct{}{}
+		}
+		for _, exec := range rootVMs {
+			vm.CollectWaifsFromVM(exec, &values)
+			vm.CollectAnonymousRefsFromVM(exec, anons)
+		}
 	}
-	for _, exec := range rootVMs {
-		vm.CollectWaifsFromVMInto(exec, live)
-	}
+	s.store.AddReachableWaifs(live, values, anons)
 	return live
+}
+
+// pendingWaifAnonRoots is siblingAnon together with the anonymous objects the
+// finished tasks of a WAIF batch held directly.
+func pendingWaifAnonRoots(siblingAnon map[types.ObjID]struct{}, batch []finalization.PendingWaif) map[types.ObjID]struct{} {
+	roots := make(map[types.ObjID]struct{}, len(siblingAnon))
+	for id := range siblingAnon {
+		roots[id] = struct{}{}
+	}
+	for _, entry := range batch {
+		for id := range entry.DirectRoots.AnonRefs {
+			roots[id] = struct{}{}
+		}
+	}
+	return roots
 }
 
 // pendingWaifEntry is one waif awaiting a deferred liveness check, together with
@@ -331,7 +356,7 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 		for _, entry := range waifBatch {
 			roots = append(roots, entry.OwnRefs...)
 		}
-		live := s.liveWaifs(roots)
+		live := s.liveWaifs(roots, pendingWaifAnonRoots(siblingAnon, waifBatch))
 		for index, entry := range waifBatch {
 			if live.Has(entry.Waif) || !entry.Waif.BeginWaifRecycle() {
 				continue
