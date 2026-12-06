@@ -56,7 +56,7 @@ func (s *Store) createAnonymous(parents []types.ObjID, owner types.ObjID) (types
 	// The identity comes from the anonymous counter (AnonymousIdentityBase), so
 	// neither max_object() nor the next numbered create() moves.
 	s.anonObjects[newID] = obj
-	s.attachChildToParentsLocked(newID, obj.parents, true, false)
+	s.attachChildToParentsLocked(newID, obj.parents, true, false, ts)
 	for _, parentID := range obj.parents {
 		stampObjectRelationship(s.load(parentID), ts)
 	}
@@ -97,9 +97,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 		return fmt.Errorf("object #%d does not exist", id)
 	}
 
-	// Note: recycling an object does NOT invalidate anonymous descendants in
-	// ToastStunt; they remain valid (property access through a recycled parent
-	// simply raises E_PROPNF). The anon is only invalidated when recycled itself.
+	// Keep the retired image live until its children's inherited slots are reseeded.
 
 	outOfBand := s.anonObjects[id] == obj
 	ts := s.bumpClockLocked()
@@ -114,23 +112,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 			continue
 		}
 
-		newChildParents := []types.ObjID{}
-		seen := make(map[types.ObjID]bool)
-		for _, pid := range child.parents {
-			if pid == id {
-				for _, op := range objParents {
-					if !seen[op] {
-						seen[op] = true
-						newChildParents = append(newChildParents, op)
-					}
-				}
-				continue
-			}
-			if !seen[pid] {
-				seen[pid] = true
-				newChildParents = append(newChildParents, pid)
-			}
-		}
+		newChildParents := parentsAfterRecycle(child.parents, id, objParents)
 		child = writable(child)
 		oldChildParents := child.parents
 		child.parents = newChildParents
@@ -147,10 +129,29 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 			if validLiveObject(newParent) && !slices.Contains(newParent.children, childID) {
 				newParent = writable(newParent)
 				newParent.children = append(newParent.children, childID)
+				newParent.childrenVersion = ts
 				stampObjectRelationship(newParent, ts)
 			}
 		}
 	}
+
+	// Anonymous children have private read copies and live outside the numbered
+	// directory. Reseed before retiring the old parent, just as for numbered children.
+	var anonymousChildren []types.ObjID
+	for _, childID := range obj.anonymousChildren.ids() {
+		child := s.liveObjectLocked(childID)
+		if !validLiveObject(child) {
+			continue
+		}
+		oldParents := child.parents
+		child.parents = parentsAfterRecycle(oldParents, id, objParents)
+		s.reseedInheritedPropertiesLocked(child, oldParents, ts, writable)
+		stampObjectRelationship(child, ts)
+		stampObjectProperties(child, ts)
+		stampObjectVerbs(child, ts)
+		anonymousChildren = append(anonymousChildren, childID)
+	}
+	obj.anonymousChildren = anonymousChildSet{}
 
 	for _, contentID := range obj.contents {
 		content := s.load(contentID)
@@ -179,10 +180,13 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 		if validLiveObject(parent) {
 			parent = writable(parent)
 			if obj.anonymous {
-				parent.anonymousChildren = removeObjID(parent.anonymousChildren, id)
+				parent.anonymousChildren.remove(id)
+			}
+			for _, childID := range anonymousChildren {
+				parent.anonymousChildren.add(childID)
 			}
 			if !outOfBand {
-				parent.children = removeObjID(parent.children, id)
+				removeNumberedChild(parent, id, ts)
 			}
 			stampObjectRelationship(parent, ts)
 		}
@@ -196,6 +200,9 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 	obj.recycled = true
 	obj.flags = obj.flags.Set(FlagRecycled | FlagInvalid)
 	stampObjectAll(obj, ts)
+	if !outOfBand {
+		s.dir.setLive(id, false)
+	}
 
 	// Track for potential reuse. An anonymous object's id is its permanent
 	// identity (see AddAnonymous), so it is never reused.
@@ -213,22 +220,39 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 	return nil
 }
 
+// parentsAfterRecycle substitutes the retired parent's parents in place and
+// keeps the first occurrence of each surviving parent.
+func parentsAfterRecycle(parents []types.ObjID, retired types.ObjID, replacement []types.ObjID) []types.ObjID {
+	result := make([]types.ObjID, 0, len(parents))
+	seen := make(map[types.ObjID]bool)
+	for _, parent := range parents {
+		candidates := []types.ObjID{parent}
+		if parent == retired {
+			candidates = replacement
+		}
+		for _, candidate := range candidates {
+			if !seen[candidate] {
+				seen[candidate] = true
+				result = append(result, candidate)
+			}
+		}
+	}
+	return result
+}
+
 // Recreate recreates a recycled object slot.
 // Returns error if object is not recycled.
 func (s *Store) Recreate(id types.ObjID, parent types.ObjID, owner types.ObjID) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	// Both a loaded empty slot and an in-memory tombstone must fall
+	// inside the current numbered range. A reset may have shortened it.
+	if id <= 0 || int64(id) > s.ids.max.Load() {
+		return fmt.Errorf("object #%d does not exist", id)
+	}
 	obj := s.load(id)
-	if obj == nil {
-		// A slot loaded as recycled holds no placeholder (AddRecycledSlot), so
-		// an empty slot up to max_object() is as recyclable as one this process
-		// recycled: Toast accepts any invalid id in 1..db_last_used_objid()
-		// (objects.cc bf_recreate).
-		if id <= 0 || int64(id) > s.ids.max.Load() {
-			return fmt.Errorf("object #%d does not exist", id)
-		}
-	} else if !obj.recycled {
+	if obj != nil && !obj.recycled {
 		return fmt.Errorf("object #%d is not recycled", id)
 	}
 	if parent != types.ObjNothing && !validLiveObject(s.load(parent)) {
@@ -251,7 +275,7 @@ func (s *Store) Recreate(id types.ObjID, parent types.ObjID, owner types.ObjID) 
 	s.ids.recycled = removeRecycledID(s.ids.recycled, id)
 	if parent != types.ObjNothing {
 		s.republishForMutation(s.load(parent), ts)
-		s.attachChildToParentsLocked(id, newObj.parents, false, false)
+		s.attachChildToParentsLocked(id, newObj.parents, false, false, ts)
 		stampObjectRelationship(s.load(parent), ts)
 	}
 
@@ -565,6 +589,7 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 			if cid == oldID {
 				makeWritable()
 				other.children[i] = newID
+				other.childrenVersion = ts
 				stampObjectRelationship(other, ts)
 			}
 		}
@@ -659,8 +684,11 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 		}
 		tx.adoptRenumberOwnersLocked(anon, rewriteOwner, ts)
 		relationship := replaceObjID(anon.parents, oldID, newID)
-		relationship = replaceObjID(anon.children, oldID, newID) || relationship
-		relationship = replaceObjID(anon.anonymousChildren, oldID, newID) || relationship
+		if replaceObjID(anon.children, oldID, newID) {
+			anon.childrenVersion = ts
+			relationship = true
+		}
+		relationship = anon.anonymousChildren.replace(oldID, newID) || relationship
 		if anon.chparentChildren != nil && anon.chparentChildren[oldID] {
 			delete(anon.chparentChildren, oldID)
 			anon.chparentChildren[newID] = true

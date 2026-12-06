@@ -1,20 +1,23 @@
 package store
 
 import (
+	"slices"
+
 	"github.com/MongooseMoo/barn/types"
 )
 
-func (s *Store) attachChildToParentsLocked(childID types.ObjID, parents []types.ObjID, anonymous bool, chparent bool) {
+func (s *Store) attachChildToParentsLocked(childID types.ObjID, parents []types.ObjID, anonymous bool, chparent bool, ts uint64) {
 	for _, parentID := range parents {
 		parent := s.load(parentID)
 		if !validLiveObject(parent) {
 			continue
 		}
 		if anonymous {
-			parent.anonymousChildren = append(parent.anonymousChildren, childID)
+			parent.anonymousChildren.add(childID)
 			continue
 		}
 		parent.children = append(parent.children, childID)
+		parent.childrenVersion = ts
 		if chparent {
 			if parent.chparentChildren == nil {
 				parent.chparentChildren = make(map[types.ObjID]bool)
@@ -96,9 +99,9 @@ func (s *Store) ChangeParents(objID types.ObjID, newParents []types.ObjID) types
 		}
 		oldParent = writable(oldParent)
 		if obj.anonymous {
-			oldParent.anonymousChildren = removeObjID(oldParent.anonymousChildren, objID)
+			oldParent.anonymousChildren.remove(objID)
 		}
-		oldParent.children = removeObjID(oldParent.children, objID)
+		removeNumberedChild(oldParent, objID, ts)
 		if oldParent.chparentChildren != nil {
 			delete(oldParent.chparentChildren, objID)
 		}
@@ -113,7 +116,7 @@ func (s *Store) ChangeParents(objID types.ObjID, newParents []types.ObjID) types
 		// parent.children via s.load) writes the fresh image, not a shared alias.
 		writable(s.load(parentID))
 	}
-	s.attachChildToParentsLocked(objID, obj.parents, obj.anonymous, true)
+	s.attachChildToParentsLocked(objID, obj.parents, obj.anonymous, true, ts)
 	s.reseedInheritedPropertiesLocked(obj, oldParents, ts, writable)
 	stampObjectRelationship(obj, ts)
 	stampObjectProperties(obj, ts)
@@ -124,6 +127,15 @@ func (s *Store) ChangeParents(objID types.ObjID, newParents []types.ObjID) types
 		stampObjectRelationship(s.load(parentID), ts)
 	}
 	return types.E_NONE
+}
+
+// removeNumberedChild preserves the numbered version when membership is unchanged.
+func removeNumberedChild(parent *Object, id types.ObjID, ts uint64) {
+	if !slices.Contains(parent.children, id) {
+		return
+	}
+	parent.children = removeObjID(parent.children, id)
+	parent.childrenVersion = ts
 }
 
 func removeObjID(slice []types.ObjID, id types.ObjID) []types.ObjID {

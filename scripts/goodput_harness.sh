@@ -61,7 +61,7 @@ run() {
       tail -c 16M -- "$BARN_MONGOOSE_LOG_DIR/latest.jsonl" > "$stage/latest.jsonl" || return
     fi
     printf 'commit=%s\nsample=%s\nexit=%s\nfixture_sha256=%s\nsound_db_sha256=%s\nmax_bytes_per_log=16777216\n' \
-      "$GITHUB_SHA" "$label" "$status" "$sha" "${SOUND_DB_SHA256:-}" > "$stage/run.txt" || return
+      "$MEASURED_SHA" "$label" "$status" "$sha" "${SOUND_DB_SHA256:-}" > "$stage/run.txt" || return
     tar -czf "$bundle" -C "$stage" . || return
     mv -T -- "$bundle" "$store/run-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.tar.gz" || return
     find "$store" -maxdepth 1 -type f -name 'run-*.tar.gz' -printf '%T@ %f\n' \

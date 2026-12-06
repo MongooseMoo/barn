@@ -71,6 +71,8 @@ type FormatOptions struct {
 	// display code this way. Without it a float is spelled exactly, so
 	// source that is parsed again (stored verb code) keeps its values.
 	ToastFloats bool
+	// FoldNumericNegation displays negated numbers as Toast literals.
+	FoldNumericNegation bool
 }
 
 // ElseIfArms returns the IfStmts written as elseif arms. It also recognizes
@@ -339,12 +341,24 @@ func (f *mooFormatter) expr(expr ir.Expr, parentPrecedence int, fullyParenthesiz
 		return canonicalIdentifierName(f.name(e.Pos, e.Name))
 
 	case *ir.UnaryExpr:
+		if f.options.FoldNumericNegation {
+			if literal, ok := ir.NumericLiteral(e); ok {
+				var result string
+				if literal.Kind == ir.LiteralInt {
+					result = strconv.FormatInt(literal.IntValue, 10)
+				} else {
+					result = f.literal(&literal)
+				}
+				if parentPrecedence > precedenceUnary && strings.HasPrefix(result, "-") {
+					return "(" + result + ")"
+				}
+				return result
+			}
+		}
 		op := f.unaryOp(e.Operator)
 		operand := f.expr(e.Operand, precedenceUnary, fullyParenthesized)
 		result := op + operand
-		// Toast's parser folds minus into a number literal, and a literal is
-		// not bracketed by fully-paren mode, so neither is a negated number.
-		forced := fullyParenthesized && parentPrecedence != precedenceLowest && !isNegatedNumber(e)
+		forced := fullyParenthesized && parentPrecedence != precedenceLowest
 		if parentPrecedence > precedenceUnary || forced {
 			return "(" + result + ")"
 		}
@@ -468,13 +482,6 @@ func (f *mooFormatter) expr(expr ir.Expr, parentPrecedence int, fullyParenthesiz
 	}
 }
 
-// isNegatedNumber reports whether e is minus applied to an integer or float
-// literal, which Toast's parser compiles as one negative literal.
-func isNegatedNumber(e *ir.UnaryExpr) bool {
-	lit, ok := e.Operand.(*ir.LiteralExpr)
-	return ok && e.Operator == ir.UnaryNegate && (lit.Kind == ir.LiteralInt || lit.Kind == ir.LiteralFloat)
-}
-
 // isSystemObject reports whether expr is the literal #0, which Toast spells
 // `$' before a property or verb name.
 func isSystemObject(expr ir.Expr) bool {
@@ -494,7 +501,8 @@ func (f *mooFormatter) property(e *ir.PropertyExpr, fullyParenthesized bool) str
 
 	// Otherwise use obj.property syntax
 	base := f.expr(e.Expr, precedenceProperty, fullyParenthesized)
-	if lit, ok := e.Expr.(*ir.LiteralExpr); ok && lit.Kind == ir.LiteralInt {
+	// A folded nonnegative integer is also printed bare.
+	if lit, ok := ir.NumericLiteral(e.Expr); ok && lit.Kind == ir.LiteralInt && !strings.HasPrefix(base, "(") {
 		// Digits followed by a dot would lex as a float (Toast unparse.cc).
 		base += " "
 	}

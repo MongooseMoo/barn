@@ -8,6 +8,59 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func TestAnonymousChildMembershipSnapshotsPreserveAttachmentOrder(t *testing.T) {
+	s := oneBodyStore(t)
+	live := s.DirectTxn()
+	original := make([]types.ObjID, 64)
+	for i := range original {
+		var errCode types.ErrorCode
+		original[i], errCode = live.CreateObject([]types.ObjID{0}, 0, true)
+		if errCode != types.E_NONE {
+			t.Fatal(errCode)
+		}
+	}
+	old := s.BeginSnapshot(0)
+	defer old.Release()
+
+	if err := s.Recycle(original[10]); err != nil {
+		t.Fatal(err)
+	}
+	// Detaching and attaching an earlier ID puts it last in traversal order.
+	if ec := s.ChangeParents(original[3], nil); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec := s.ChangeParents(original[3], []types.ObjID{0}); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	want := append(slices.Clone(original[:3]), original[4:10]...)
+	want = append(want, original[11:]...)
+	want = append(want, original[3])
+	if got, ec := old.AnonymousChildren(0); ec != types.E_NONE || !slices.Equal(got, original) {
+		t.Fatalf("old children %v, %v; want %v", got, ec, original)
+	}
+	if got, ec := live.AnonymousChildren(0); ec != types.E_NONE || !slices.Equal(got, want) {
+		t.Fatalf("live children %v, %v; want %v", got, ec, want)
+	}
+}
+
+func TestAnonymousChildCreationKeepsUnreadParentSnapshot(t *testing.T) {
+	s := oneBodyStore(t)
+	live := s.DirectTxn()
+	old := s.BeginSnapshot(0)
+	defer old.Release()
+
+	anon, ec := live.CreateObject([]types.ObjID{0}, 0, true)
+	if ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if got, ec := old.AnonymousChildren(0); ec != types.E_NONE || len(got) != 0 {
+		t.Fatalf("old parent membership = %v, %v; want empty", got, ec)
+	}
+	if got, ec := live.AnonymousChildren(0); ec != types.E_NONE || !slices.Equal(got, []types.ObjID{anon}) {
+		t.Fatalf("live parent membership = %v, %v; want [%d]", got, ec, anon)
+	}
+}
+
 func TestRecycleAnonymousDropsLiveMembershipAndImage(t *testing.T) {
 	s := oneBodyStore(t)
 	direct := s.DirectTxn()

@@ -428,7 +428,7 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 		"readTS":        fresh, "store": fresh, "released": fresh, "locked": fresh,
 		"objects": restaged, "owned": restaged, "propertyWrites": restaged,
 		"lastPropWrite": fresh, // Rebuilt or left empty after re-staging.
-		"scalarReads":   carried, "relationshipReads": carried, "propertyReads": carried,
+		"scalarReads":   carried, "relationshipReads": carried, "childrenReads": carried, "propertyReads": carried,
 		"propertyScans": carried, "propertyShapeScans": carried, "verbReads": carried,
 		"verbScans": carried, "externalRead": carried, "waifs": carried, "usedVerbMemo": carried,
 		"verbMemoDisabled": carried, "usedPropMemo": carried, "propMemoDisabled": carried,
@@ -449,7 +449,7 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 	checkStruct("txnStagedWrites", reflect.TypeFor[txnStagedWrites](), map[string]string{
 		"scalarWrites": declines, "relationshipWrites": declines, "propertyDefines": declines,
 		"propertyDefinitionDeletes": declines, "propertyRenames": declines, "propertyDeletes": declines,
-		"verbWrites": declines, "verbDeletes": declines, "createdObjects": declines,
+		"verbWrites": declines, "verbDeletes": declines, "createdObjects": declines, "createdOver": declines,
 		"recycleWrites": declines, "taskWrites": declines,
 	})
 	checkStruct("txnMeta", reflect.TypeFor[txnMeta](), map[string]string{

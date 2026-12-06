@@ -8,7 +8,6 @@ import (
 // errorObservation inspects handlers before unwinding destroys the stack.
 // Finally blocks retain the original error; unnamed except handlers discard it.
 func (vm *VM) errorObservation(code types.Value) (caught, observe bool, tracebackDepth int) {
-	aboveEval := true
 	for frameIndex := len(vm.Frames) - 1; frameIndex >= 0; frameIndex-- {
 		frame := vm.Frames[frameIndex]
 		for i := len(frame.ExceptStack) - 1; i >= 0; i-- {
@@ -18,17 +17,13 @@ func (vm *VM) errorObservation(code types.Value) (caught, observe bool, tracebac
 				return true, true, 0
 			}
 			if vm.handlerMatches(frame, handler, code) {
-				if aboveEval {
-					tracebackDepth = len(vm.Frames) - frameIndex
-				}
-				return true, handler.VarIndex >= 0, tracebackDepth
+				return true, handler.VarIndex >= 0, len(vm.Frames) - frameIndex
 			}
 		}
 		// Recycling may consume or replace the exception during unwinding.
 		if frame.RecycleContinuation != nil {
 			return false, true, 0
 		}
-		aboveEval = aboveEval && !frame.IsEvalFrame
 	}
 	return false, true, 0
 }

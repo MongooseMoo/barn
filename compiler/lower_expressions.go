@@ -44,16 +44,9 @@ func (c *lowerer) compileUnary(n *ir.UnaryExpr) error {
 	// Toast folds a negated float literal before constant-pool insertion. This is
 	// observable for signed zero: a standalone -0.0 keeps its sign, while an
 	// earlier +0.0 constant wins the pool's equality-based zero deduplication.
-	// Integer literals fold the same way, so `-5` is one tick-free push rather
-	// than a push and an OP_UNARY_MINUS.
 	if n.Operator == ir.UnaryNegate {
-		if literal, ok := n.Operand.(*ir.LiteralExpr); ok && literal.Kind == ir.LiteralFloat {
-			c.emitConstant(types.NewFloat(-literal.FloatValue))
-			return nil
-		}
-		if literal, ok := n.Operand.(*ir.LiteralExpr); ok && literal.Kind == ir.LiteralInt {
-			c.emitIntLiteral(-literal.IntValue)
-			return nil
+		if literal, ok := ir.NumericLiteral(n); ok {
+			return c.compileLiteral(&literal)
 		}
 	}
 

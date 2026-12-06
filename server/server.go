@@ -12,13 +12,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"weak"
 
 	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/config"
 	dbformat "github.com/MongooseMoo/barn/db/format"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/engine"
+	"github.com/MongooseMoo/barn/internal/flightrecorder"
 	"github.com/MongooseMoo/barn/internal/listener"
 	"github.com/MongooseMoo/barn/metrics"
 	"github.com/MongooseMoo/barn/task"
@@ -55,6 +55,7 @@ type Server struct {
 	ctx                 context.Context
 	cancel              context.CancelFunc
 	lifecycle           LifecycleObserver
+	metrics             Recorder
 	reopenLog           func() error
 }
 
@@ -69,6 +70,29 @@ type LifecycleObserver interface {
 
 // SetLifecycleObserver installs a per-server lifecycle observer.
 func (s *Server) SetLifecycleObserver(observer LifecycleObserver) { s.lifecycle = observer }
+
+type Recorder interface {
+	engine.Recorder
+	ConnectionAccepted(metrics.Protocol)
+	CheckpointFinished(start, end time.Time, ok bool)
+}
+
+// SetMetrics binds a recorder before loading the database or serving players.
+func (s *Server) SetMetrics(recorder Recorder) {
+	s.metrics = recorder
+	s.connManager.metrics = recorder
+}
+
+func (s *Server) TaskCounts() metrics.TaskCounts {
+	if runtime := s.Runtime(); runtime != nil {
+		return runtime.TaskCounts()
+	}
+	return metrics.TaskCounts{}
+}
+
+func (s *Server) ConnectionCounts() (open, players int) {
+	return s.connManager.connectionCounts()
+}
 
 // SetLogReopener installs the named log's reopen operation before serving.
 func (s *Server) SetLogReopener(reopen func() error) { s.reopenLog = reopen }
@@ -137,6 +161,7 @@ func (s *Server) LoadDatabase() error {
 	s.store.SetConflictCensusTracking(s.options.ConflictCensus)
 	s.loadedStore.Store(s.store)
 	s.runtime = engine.NewRuntimeWithRegistry(s.store, s.options, s.registry)
+	s.runtime.SetMetrics(s.metrics)
 	s.loadedRuntime.Store(s.runtime)
 	s.input = NewInputProcessor(s.store, s.runtime)
 	s.checkpointedConns = append([]dbformat.ActiveConnection(nil), database.ActiveConnections...)
@@ -279,34 +304,7 @@ func (s *Server) LoadDatabase() error {
 	slog.Info("database loaded",
 		slog.Int("version", database.Version),
 		slog.Int("objects", len(database.Objects)))
-	s.publishGauges()
 	return nil
-}
-
-var (
-	publishServerGauges sync.Once
-	gaugedServer        atomic.Pointer[weak.Pointer[Server]]
-)
-
-func (s *Server) publishGauges() {
-	// Point the entire process-wide gauge set at one server. An abandoned
-	// load-only server can be collected even if no replacement is loaded.
-	owner := weak.Make(s)
-	gaugedServer.Store(&owner)
-	publishServerGauges.Do(registerServerGauges)
-}
-
-func registerServerGauges() {
-	for name, read := range diagnosticGauges {
-		metrics.PublishGauge(name, func() int64 {
-			if owner := gaugedServer.Load(); owner != nil {
-				if s := owner.Value(); s != nil {
-					return read(s)
-				}
-			}
-			return 0
-		})
-	}
 }
 
 // GetStore returns the object store
@@ -525,6 +523,7 @@ func (s *Server) checkpointWith(begin checkpointFactory, ordinary bool, mode che
 
 	if err := s.dumpCheckpoint(begin, ordinary, mode); err != nil {
 		_ = s.callCheckpointFinished(false)
+		flightrecorder.Checkpoint(time.Since(start))
 		return err
 	}
 
@@ -534,16 +533,20 @@ func (s *Server) checkpointWith(begin checkpointFactory, ordinary bool, mode che
 	}
 
 	elapsed := time.Since(start)
-	metrics.Checkpoints.Add(1)
-	metrics.CheckpointLastMs.Set(elapsed.Milliseconds())
 
 	slog.Info("checkpoint complete", slog.Int64("duration_ms", elapsed.Milliseconds()))
+	flightrecorder.Checkpoint(elapsed)
 	return nil
 }
 
 // dumpCheckpoint writes a consistent snapshot without invoking checkpoint hooks.
 // Signal shutdown, like MOO server database shutdown, only dumps current state.
 func (s *Server) dumpCheckpoint(begin checkpointFactory, ordinary bool, mode checkpointMode) (resultErr error) {
+	published := false
+	if s.metrics != nil {
+		started := time.Now()
+		defer func() { s.metrics.CheckpointFinished(started, time.Now(), published && resultErr == nil) }()
+	}
 	if ordinary {
 		// A dump attempt makes ordinary output eligible even when staging fails.
 		// Panic dumps use a separate namespace and do not change this.
@@ -576,8 +579,11 @@ func (s *Server) dumpCheckpoint(begin checkpointFactory, ordinary bool, mode che
 		if err := checkpoint.Serialize(); err != nil {
 			return err
 		}
-		return checkpoint.Publish()
+		if err := checkpoint.Publish(); err != nil {
+			return err
+		}
 	}
+	published = true
 	return nil
 }
 
@@ -637,7 +643,9 @@ func (s *Server) shutdownWithCheckpoint(begin checkpointFactory) error {
 	if s.checkpointInterval > 0 || signalShutdown {
 		var err error
 		if signalShutdown {
+			start := time.Now()
 			err = s.dumpCheckpoint(begin, true, checkpointTerminal)
+			flightrecorder.Checkpoint(time.Since(start))
 		} else {
 			err = s.checkpointWith(begin, true, checkpointTerminal)
 		}

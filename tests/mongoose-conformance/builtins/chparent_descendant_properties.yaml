@@ -1,0 +1,74 @@
+name: chparent_descendant_properties
+description: Reparenting checks descendants' property definitions and preserves anonymous inheritance.
+requires:
+  builtins: [create, recycle, chparent, chparents, parents, add_property, valid]
+
+tests:
+  - name: rejects_{attachment}_{operation}_property_conflict
+    table:
+      columns: [attachment, operation, child_setup, change_parent]
+      rows:
+        - [created, single, 'child = create(root);', 'chparent(root, prospective)']
+        - [created, multiple, 'child = create(root);', 'chparents(root, {prospective})']
+        - [reparented, single, 'child = create($nothing); chparent(child, root);', 'chparent(root, prospective)']
+        - [reparented, multiple, 'child = create($nothing); chparents(child, {root});', 'chparents(root, {prospective})']
+        - [grandchild, single, 'branch = create(root); child = create(branch);', 'chparent(root, prospective)']
+        - [grandchild, multiple, 'branch = create(root); child = create(branch);', 'chparents(root, {prospective})']
+    steps:
+      - run: |
+          root = create($nothing);
+          prospective = create($nothing);
+          branch = $nothing;
+          {child_setup}
+          add_property(child, "clash", 1, {player, "r"});
+          add_property(prospective, "CLASH", 2, {player, "r"});
+          return {root, prospective, branch, child};
+        as: wizard
+        capture: fixtures
+      - run: |
+          {root, prospective, branch, child} = {fixtures};
+          before = parents(root);
+          result = `{change_parent} ! ANY';
+          return {result == E_INVARG, parents(root) == before, child.clash == 1};
+        as: wizard
+        expect:
+          value: [1, 1, 1]
+    cleanup:
+      - run: |
+          {root, prospective, branch, child} = {fixtures};
+          recycle(child);
+          if (valid(branch)) recycle(branch); endif
+          recycle(root);
+          recycle(prospective);
+        as: wizard
+  - name: anonymous_child_inherits_after_{operation}_reparent
+    table:
+      columns: [operation, change_parent]
+      rows:
+        - [single, 'chparent(root, prospective)']
+        - [multiple, 'chparents(root, {prospective})']
+    steps:
+      - run: |
+          root = create($nothing);
+          prospective = create($nothing);
+          add_property(root, "retained", 1, {player, "rw"});
+          add_property(prospective, "added", 2, {player, "r"});
+          return {root, prospective};
+        as: wizard
+        capture: fixtures
+      - run: |
+          {root, prospective} = {fixtures};
+          child = create(root, player, 1);
+          child.retained = 3;
+          define_result = `add_property(child, "added", 4, {player, "r"}) ! ANY';
+          {change_parent};
+          return {define_result == E_TYPE, valid(child), child.retained == 3, child.added == 2};
+        as: wizard
+        expect:
+          value: [1, 1, 1, 1]
+    cleanup:
+      - run: |
+          {root, prospective} = {fixtures};
+          recycle(root);
+          recycle(prospective);
+        as: wizard

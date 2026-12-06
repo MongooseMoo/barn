@@ -19,6 +19,20 @@ func TestVariableNotFoundErrorValue(t *testing.T) {
 		{"read", "try x; except e (ANY) return e[3]; endtry", `{#-1, "x"}`},
 		{"assignment base", "try y[1] = 2; except e (ANY) return e[3]; endtry", `{#-1, "y"}`},
 		{"other errors keep 0", "try 1 / 0; except e (ANY) return e[3]; endtry", "0"},
+		// Nightly fuzz ToastDifferential input (issue #1934). Toast names a
+		// variable as its parser first interns it (parser.y find_id): an
+		// assignment's target before its value, and a loop, fork or except
+		// variable or an optional scatter target after what follows it.
+		{"fuzz input 1934", "try l = {{.1, L}, {3, 4}}; l[$][^..$] = {}; l[^][$vv..^] =l[$][^..$] = {}; except e (ANY) return e[1..3]; endtry", `{E_VARNF, "Variable not found: l", {#-1, "l"}}`},
+		{"assignment target first", "try x = (L = l); except e (ANY) return e[2]; endtry", `"Variable not found: L"`},
+		{"scatter target first", "try {a, B} = {b}; except e (ANY) return e[2]; endtry", `"Variable not found: B"`},
+		{"scatter rest first", "try {a, @B} = {b}; except e (ANY) return e[2]; endtry", `"Variable not found: B"`},
+		{"optional target after default", "try {a, ?B = b} = {1}; except e (ANY) return e[2]; endtry", `"Variable not found: b"`},
+		{"for after collection", "try for X in ({x}) endfor except e (ANY) return e[2]; endtry", `"Variable not found: x"`},
+		{"range for after bounds", "try for X in [1..x] endfor except e (ANY) return e[2]; endtry", `"Variable not found: x"`},
+		{"for after body", "try for V, K in ({}) k; endfor return k; except e (ANY) return e[2]; endtry", `"Variable not found: k"`},
+		{"except variable after body", "try try 1; except E (ANY) e; endtry return e; except err (ANY) return err[2]; endtry", `"Variable not found: e"`},
+		{"first read", "try x = L; l = 1; except e (ANY) return e[2]; endtry", `"Variable not found: L"`},
 	}
 
 	for _, test := range tests {

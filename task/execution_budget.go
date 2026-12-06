@@ -13,9 +13,13 @@ import (
 type executionCPU struct {
 	clock   threadCPUClock
 	started time.Duration
-	spent   time.Duration
-	active  bool
-	failed  bool
+	// wallStarted is the monotonic wall time at started. A thread's CPU time
+	// over an interval never exceeds the interval's wall time, so the wall
+	// clock gives SecondsLeftAtLeast a lower bound without a clock syscall.
+	wallStarted time.Time
+	spent       time.Duration
+	active      bool
+	failed      bool
 }
 
 // BeginCPUExecution binds the calling goroutine to a thread for this VM entry.
@@ -36,6 +40,7 @@ func (t *State) BeginCPUExecution() bool {
 		now, err = clock.read()
 		if err == nil {
 			t.cpu.clock, t.cpu.started, t.cpu.active = clock, now, true
+			t.cpu.wallStarted = time.Now()
 			return true
 		}
 		clock.close()
@@ -88,6 +93,29 @@ func (t *State) SecondsLeft() float64 {
 		return 0
 	}
 	return math.Floor((remaining + cpuTick).Seconds())
+}
+
+// cpuClockSlack covers a thread CPU clock that advances in coarse steps
+// (Windows GetThreadTimes counts whole scheduler quanta, about 15.6 ms), so
+// two readings can differ by more than the wall time between them.
+const cpuClockSlack = 100 * time.Millisecond
+
+// SecondsLeftAtLeast reports whether SecondsLeft() >= n. yin() asks this on
+// every call; while the wall time since the slice started leaves at least n
+// seconds, the CPU balance must too, and the thread CPU clock (a system call
+// on Linux) is not read.
+func (t *State) SecondsLeftAtLeast(n int64) bool {
+	t.Mu.RLock()
+	if t.cpu.active && !t.cpu.failed {
+		bound := time.Duration(t.SecondsLimit*float64(time.Second)) - t.cpu.spent -
+			time.Since(t.cpu.wallStarted) - cpuClockSlack
+		if bound > 0 && int64(math.Floor((bound+cpuTick).Seconds())) >= n {
+			t.Mu.RUnlock()
+			return true
+		}
+	}
+	t.Mu.RUnlock()
+	return int64(t.SecondsLeft()) >= n
 }
 
 // SecondsExhausted reports whether the task has spent its CPU seconds limit.

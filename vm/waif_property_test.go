@@ -88,6 +88,9 @@ func TestWaifPropertyWalksUseTheCompleteStagedImage(t *testing.T) {
 			if ec != types.E_NONE {
 				t.Fatal(ec)
 			}
+			if _, ec := tx.SyncWaifProperties(container); ec != types.E_NONE {
+				t.Fatal(ec)
+			}
 			wantChild := mode == "rename"
 			props, ec := tx.WaifProperties(container)
 			if ec != types.E_NONE {

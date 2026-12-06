@@ -1,0 +1,20 @@
+name: for_collection_syntax
+description: For loops enclose collection expressions in parentheses and ranges in brackets.
+tests:
+  - name: bare_braces_do_not_start_for_collection
+    steps:
+      - run: |
+          return {
+            eval("for x in {1, 2} return x; endfor"),
+            eval("for x in {1, 2} + {3} return x; endfor")
+          };
+        as: wizard
+        expect:
+          value: [[0, ['Line 1:  syntax error']], [0, ['Line 1:  syntax error']]]
+  - name: parenthesized_collections_and_bracketed_ranges_remain_valid
+    steps:
+      - run: |
+          return eval("l = r = m = 0; for x in ({1, 2}) l = l + x; endfor for x in [1..3] r = r + x; endfor for x, k in ([10 -> 20]) m = x - k; endfor return {l, r, m};");
+        as: wizard
+        expect:
+          value: [1, [3, 6, 10]]

@@ -229,6 +229,20 @@ func (tx *StoreTxn) Children(objID types.ObjID) ([]types.ObjID, types.ErrorCode)
 	return append([]types.ObjID(nil), obj.children...), types.E_NONE
 }
 
+// NumberedChildren records only the numbered membership exposed by children().
+func (tx *StoreTxn) NumberedChildren(objID types.ObjID) ([]types.ObjID, types.ErrorCode) {
+	obj := tx.object(objID)
+	if !validLiveObject(obj) {
+		return nil, types.E_INVIND
+	}
+	if !tx.live() {
+		if _, exists := tx.childrenReads[objID]; !exists {
+			lazySet(&tx.childrenReads, objID, obj.childrenVersion)
+		}
+	}
+	return append([]types.ObjID(nil), obj.children...), types.E_NONE
+}
+
 // Ancestors returns objID's ancestors in breadth-first parent order, resolving each hop
 // through the txn (read-your-writes) so a chain built by this task's own decentralized
 // creates is visible before commit. An invalid start object is E_INVIND; an ancestor
@@ -326,7 +340,7 @@ func (tx *StoreTxn) AnonymousChildren(objID types.ObjID) ([]types.ObjID, types.E
 		return nil, types.E_INVIND
 	}
 	tx.markObjectRelationshipRead(objID, obj)
-	return append([]types.ObjID(nil), obj.anonymousChildren...), types.E_NONE
+	return obj.anonymousChildren.ids(), types.E_NONE
 }
 
 func (tx *StoreTxn) Contents(objID types.ObjID) ([]types.ObjID, types.ErrorCode) {

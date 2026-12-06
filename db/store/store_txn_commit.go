@@ -79,6 +79,7 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 	for id, version := range tx.relationshipReads {
 		relationshipReads[id] = version
 	}
+	childrenReads := maps.Clone(tx.childrenReads)
 	propertyReads := make(map[propertyReadKey]uint64, len(tx.propertyReads))
 	for key, version := range tx.propertyReads {
 		propertyReads[key] = version
@@ -128,6 +129,7 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 			if !validLiveObject(live) {
 				delete(scalarReads, id)
 				delete(relationshipReads, id)
+				delete(childrenReads, id)
 				delete(propertyScans, id)
 				delete(propertyShapeScans, id)
 				delete(verbScans, id)
@@ -148,6 +150,9 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 			}
 			if _, ok := relationshipReads[id]; ok {
 				relationshipReads[id] = live.relationshipVersion
+			}
+			if _, ok := childrenReads[id]; ok {
+				childrenReads[id] = live.childrenVersion
 			}
 			if _, ok := propertyScans[id]; ok {
 				propertyScans[id] = live.propertyVersion
@@ -190,6 +195,7 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 	next.scalarReads = scalarReads
 	next.readPlayers = tx.readPlayers
 	next.relationshipReads = relationshipReads
+	next.childrenReads = childrenReads
 	next.propertyReads = propertyReads
 	next.propertyScans = propertyScans
 	next.propertyShapeScans = propertyShapeScans
@@ -487,7 +493,7 @@ func (tx *StoreTxn) preflightStagedToLiveLocked(writes *writeSet) types.ErrorCod
 	// deliberately participates in the validation-conflict retry contract.
 	if st != nil {
 		for id := range st.createdObjects {
-			if slot := s.dir.slot(id); slot != nil && slot.ptr.Load() != nil {
+			if s.load(id) != st.createdOver[id] || s.ids.anonymousIssued(id) {
 				m := tx.ensureMeta()
 				m.conflicts = append(m.conflicts[:0], ReadConflict{Kind: ConflictObjectID, ObjID: id})
 				tx.lostValidation()

@@ -44,6 +44,7 @@ func (tx *StoreTxn) validateReadsLocked() types.ErrorCode {
 	}
 	if !isolationprobe.Fault("relationship-reads") {
 		tx.validateObjectReadsLocked(&errCode, ConflictRelationship, tx.relationshipReads)
+		tx.validateObjectReadsLocked(&errCode, ConflictChildren, tx.childrenReads)
 	}
 	earlier := errCode
 	firstProperty := 0
@@ -111,6 +112,8 @@ func objectReadVersion(kind ConflictKind, obj *Object) uint64 {
 		return obj.scalarVersion
 	case ConflictRelationship:
 		return obj.relationshipVersion
+	case ConflictChildren:
+		return obj.childrenVersion
 	case ConflictPropertyScan:
 		return obj.propertyVersion
 	case ConflictPropertyShape:

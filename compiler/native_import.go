@@ -47,7 +47,7 @@ func (c *Compiler) rebuild(source []string, origin bytecode.Origin, opts lowerin
 	} else {
 		var compiled *bytecode.Program
 		var diagnostics []Diagnostic
-		if opts.legacyLoopResults {
+		if opts.legacyLoopResults || opts.declaredSpellings {
 			text := strings.Join(source, "\n")
 			parsed, parseDiagnostics := c.parseMOO(text)
 			diagnostics = parseDiagnostics

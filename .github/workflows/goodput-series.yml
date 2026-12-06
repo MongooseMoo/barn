@@ -26,8 +26,9 @@ on:
   pull_request:
     paths:
       - .github/workflows/goodput-series.yml
-      - scripts/goodput_series.py
+      - scripts/goodput_admission.py
       - scripts/goodput_harness.sh
+      - scripts/goodput_series.py
 
 permissions:
   contents: read
@@ -47,6 +48,7 @@ env:
   # Other jobs share these CPUs. A point is taken only when the 1-minute load
   # average is below this; otherwise the run records nothing.
   IDLE_LOAD: 8
+  # How long the re-pin comparison waits for that load before each run.
   IDLE_WAIT_MINUTES: 30
   # The harness's settings for every run (scripts/goodput_harness.sh sets
   # BARN_MONGOOSE_PLAYERS from LEVELS).
@@ -56,9 +58,39 @@ env:
   BARN_MONGOOSE_GOGC: '400'
 
 jobs:
+  admission:
+    name: Wait for merge work to finish
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 33
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      ref: ${{ steps.idle.outputs.ref }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Resolve the measurement revision when the queue is idle
+        id: idle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRODUCTION: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/master' }}
+        run: |
+          set -euo pipefail
+          sha=$(python3 scripts/goodput_admission.py --repo "$GITHUB_REPOSITORY" --wait-minutes 30)
+          if [ -n "$sha" ]; then
+            if [ "$PRODUCTION" != true ]; then sha=$GITHUB_SHA; fi
+            echo "ref=$sha" >> "$GITHUB_OUTPUT"
+          fi
+
   measure:
     name: Measure goodput and latency at 1 and 16 players
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: admission
+    if: needs.admission.outputs.ref
     # FIXTURE and SOUND_DB live on the workstation's C: drive.
     runs-on: ${{ fromJSON(vars.WORKSTATION_RUNNER_LABELS || '["ubuntu-latest"]') }}
     timeout-minutes: 90
@@ -67,58 +99,74 @@ jobs:
       # write: dispatch alarm-investigate.yml on a newly opened alarm issue.
       actions: write
       issues: write
+      pull-requests: read
+    env:
+      MEASURED_SHA: ${{ needs.admission.outputs.ref }}
+      EXPECTED_MASTER: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && needs.admission.outputs.ref || '' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          ref: ${{ needs.admission.outputs.ref }}
+
+      - name: Check merge queue and host load
+        id: idle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha=$(python3 scripts/goodput_admission.py --repo "$GITHUB_REPOSITORY" \
+            --expected "$EXPECTED_MASTER" --load-limit "$IDLE_LOAD")
+          if [ -n "$sha" ]; then echo "ready=true" >> "$GITHUB_OUTPUT"; fi
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        if: steps.idle.outputs.ready
         with:
           go-version-file: go.mod
           cache: ${{ runner.environment == 'github-hosted' }}
 
       - name: Copy the database and check it is the pinned one
+        if: steps.idle.outputs.ready
         run: |
           set -euo pipefail
           bash scripts/goodput_harness.sh copy "$FIXTURE" "$FIXTURE_SHA256" "$RUNNER_TEMP/goodput/mongoose.db"
           bash scripts/goodput_harness.sh copy "$SOUND_DB" "$SOUND_DB_SHA256" "$RUNNER_TEMP/goodput/sound.sqlite"
 
       - name: Build the harness
+        if: steps.idle.outputs.ready
         run: go test -c -o "$RUNNER_TEMP/goodput/engine.test" ./engine
-
-      - name: Wait for the machine to be idle
-        id: idle
-        run: |
-          set -euo pipefail
-          if load=$(bash scripts/goodput_harness.sh idle); then
-            echo "load=$load" >> "$GITHUB_OUTPUT"
-            echo "1-minute load average $load; measuring."
-          else
-            echo "::notice::Load average stayed at or above $IDLE_LOAD for $IDLE_WAIT_MINUTES minutes (now $load); no point taken."
-          fi
 
       # The harness runs from the checkout's engine directory and copies the
       # sound catalog into the checkout's files/ directory.
       # The load is checked again before every run, not only before the first: on
       # 2026-11-14 a point was taken at load 6.44 and its runs then shared the CPUs
       # with jobs that started meanwhile (load 9.5 to 14.4 after them), and that
-      # point helped open the false alarm #829. A run that cannot start idle ends
-      # the step without a point.
+      # point helped open the false alarm #829. These checks release the worker
+      # when merge work arrives or load is too high.
       - name: Run the harness
         id: harness
-        if: steps.idle.outputs.load
+        if: steps.idle.outputs.ready
         working-directory: engine
         env:
+          GH_TOKEN: ${{ github.token }}
           BARN_MONGOOSE_SOUND_DB: ${{ runner.temp }}/goodput/sound.sqlite
         run: |
           set -uo pipefail
+          admission() {
+            python3 ../scripts/goodput_admission.py --repo "$GITHUB_REPOSITORY" \
+              --expected "$EXPECTED_MASTER" --load-limit "$IDLE_LOAD"
+          }
           for run in $(seq "$RUNS"); do
-            if [ "$run" -gt 1 ] && ! load=$(bash ../scripts/goodput_harness.sh idle); then
-              echo "::notice::Load average stayed at or above $IDLE_LOAD for $IDLE_WAIT_MINUTES minutes before run $run (now $load); no point taken."
-              exit 0
-            fi
-            bash ../scripts/goodput_harness.sh run "$RUNNER_TEMP/goodput/engine.test" "$RUNNER_TEMP/goodput/mongoose.db"               "$FIXTURE_SHA256" "$RUNNER_TEMP/goodput/run-$run.txt" "run $run" || exit
+            sha=$(admission) || exit 1
+            if [ -z "$sha" ]; then exit 0; fi
+            load=$(cut -d' ' -f1 /proc/loadavg)
+            if [ "$run" -eq 1 ]; then echo "load=$load" >> "$GITHUB_OUTPUT"; fi
+            env -u GH_TOKEN bash ../scripts/goodput_harness.sh run \
+              "$RUNNER_TEMP/goodput/engine.test" "$RUNNER_TEMP/goodput/mongoose.db" \
+              "$FIXTURE_SHA256" "$RUNNER_TEMP/goodput/run-$run.txt" "run $run" || exit
           done
+          sha=$(admission) || exit 1
+          if [ -z "$sha" ]; then exit 0; fi
           echo "complete=true" >> "$GITHUB_OUTPUT"
 
       - name: Make the point
@@ -127,13 +175,16 @@ jobs:
           set -euo pipefail
           python3 scripts/goodput_series.py point --commit "$(git rev-parse HEAD)" \
             --measured-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --fixture "$FIXTURE_SHA256" \
-            --load "${{ steps.idle.outputs.load }}" --levels "$LEVELS" \
+            --load "${{ steps.harness.outputs.load }}" --levels "$LEVELS" \
             "$RUNNER_TEMP"/goodput/run-*.txt > "$RUNNER_TEMP/goodput/point.json"
           cat "$RUNNER_TEMP/goodput/point.json"
 
       - name: Remove the database copy and the harness output
-        if: always()
-        run: find "$RUNNER_TEMP/goodput" -mindepth 1 ! -name point.json -delete
+        if: always() && steps.idle.outputs.ready
+        run: |
+          if [ -d "$RUNNER_TEMP/goodput" ]; then
+            find "$RUNNER_TEMP/goodput" -mindepth 1 ! -name point.json -delete
+          fi
 
       # A pull request's point is not part of the series: its artifact is
       # named apart, and the comparison reads runs on master only.
@@ -146,7 +197,7 @@ jobs:
           retention-days: 90
 
       - name: Compare the newest points with the ones before them
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && steps.harness.outputs.complete
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
@@ -164,10 +215,20 @@ jobs:
   # level is more than the alarm's SHIFT below the old one's.
   repin:
     name: Compare goodput on the old and new pinned fixtures
-    needs: measure
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    # After measure so the two never share the workstation; measure is skipped
+    # when the merge queue never cleared, and the comparison must still run.
+    needs: [admission, measure]
+    if: >-
+      !cancelled() && github.event_name == 'pull_request'
+      && needs.admission.result == 'success' && needs.measure.result != 'failure'
     runs-on: ${{ fromJSON(vars.WORKSTATION_RUNNER_LABELS || '["ubuntu-latest"]') }}
     timeout-minutes: 150
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    env:
+      MEASURED_SHA: ${{ github.event.pull_request.base.sha }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -231,6 +292,7 @@ jobs:
         env:
           BARN_MONGOOSE_SOUND_DB: ${{ runner.temp }}/repin/sound.sqlite
           BASE_FIXTURE_SHA256: ${{ steps.pins.outputs.sha256 }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -uo pipefail
           for run in $(seq "$RUNS"); do
@@ -239,9 +301,14 @@ jobs:
                 echo "::error::Load average stayed at or above $IDLE_LOAD for $IDLE_WAIT_MINUTES minutes before $side run $run (now $load); the fixtures were not compared."
                 exit 1
               fi
+              admitted=$(python3 "$GITHUB_WORKSPACE/scripts/goodput_admission.py" --repo "$GITHUB_REPOSITORY") || exit 1
+              if [ -z "$admitted" ]; then
+                echo "::error::Merge work was present before $side run $run; the fixtures were not compared."
+                exit 1
+              fi
               sha=$FIXTURE_SHA256
               [ "$side" = base ] && sha=$BASE_FIXTURE_SHA256
-              bash "$GITHUB_WORKSPACE/scripts/goodput_harness.sh" run "$RUNNER_TEMP/repin/engine.test" "$RUNNER_TEMP/repin/$side.db" \
+              env -u GH_TOKEN bash "$GITHUB_WORKSPACE/scripts/goodput_harness.sh" run "$RUNNER_TEMP/repin/engine.test" "$RUNNER_TEMP/repin/$side.db" \
                 "$sha" "$RUNNER_TEMP/repin/$side-$run.txt" "$side $run" || exit
             done
           done

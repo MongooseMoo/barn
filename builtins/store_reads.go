@@ -153,7 +153,7 @@ func parentsForRead(ctx *Execution, objID types.ObjID) ([]types.ObjID, types.Err
 }
 
 func childrenForRead(ctx *Execution, objID types.ObjID) ([]types.ObjID, types.ErrorCode) {
-	return readTxn(ctx).Children(objID)
+	return readTxn(ctx).NumberedChildren(objID)
 }
 
 func locationForRead(ctx *Execution, objID types.ObjID) (types.ObjID, types.ErrorCode) {
@@ -198,10 +198,6 @@ func serverIntOptionIn(txn *dbstore.StoreTxn, name string, defallt int32) int32 
 
 func localPropertyForRead(ctx *Execution, objID types.ObjID, name string) (dbstore.PropertyView, bool, types.ErrorCode) {
 	return readTxn(ctx).LocalProperty(objID, name)
-}
-
-func verbNamesForRead(ctx *Execution, objID types.ObjID) ([]string, types.ErrorCode) {
-	return readTxn(ctx).VerbNames(objID)
 }
 
 func findVerbForRead(ctx *Execution, objID types.ObjID, name string) (dbstore.VerbView, types.ObjID, error) {

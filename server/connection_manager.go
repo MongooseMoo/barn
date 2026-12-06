@@ -11,6 +11,7 @@ import (
 	dbformat "github.com/MongooseMoo/barn/db/format"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/internal/listener"
+	"github.com/MongooseMoo/barn/metrics"
 	"github.com/MongooseMoo/barn/types"
 	"log/slog"
 	"net"
@@ -65,6 +66,7 @@ type ConnectionManager struct {
 	optionStore            *dbstore.Store
 	listeners              map[listenerKey]*listenerRecord
 	setupConns             map[net.Conn]struct{}
+	metrics                interface{ ConnectionAccepted(metrics.Protocol) }
 	// outboundTLSRoots verifies outbound TLS servers; nil means the system
 	// roots. Tests set it to trust a generated certificate.
 	outboundTLSRoots *x509.CertPool
@@ -374,6 +376,7 @@ func (cm *ConnectionManager) acceptConnections(record *listenerRecord) {
 		}
 		cm.connectionSetupWG.Add(1)
 		cm.setupConns[socket] = struct{}{}
+		cm.recordAccepted(record.protocol)
 		cm.mu.Unlock()
 
 		go func() {
@@ -390,6 +393,7 @@ func (cm *ConnectionManager) acceptConnections(record *listenerRecord) {
 
 // handleNewConnection handles a new TCP connection
 func (cm *ConnectionManager) handleNewConnection(record *listenerRecord, socket net.Conn) {
+	accepted := socket
 	if record.tlsConfig != nil {
 		_ = socket.SetDeadline(time.Now().Add(cm.connectTimeout))
 		tlsSocket := tls.Server(socket, record.tlsConfig)
@@ -403,7 +407,7 @@ func (cm *ConnectionManager) handleNewConnection(record *listenerRecord, socket 
 	}
 
 	transport := NewTCPTransport(socket)
-	conn := cm.newConnectionFromTransport(transport, record, socket.LocalAddr())
+	conn := cm.newConnectionFromTransport(transport, record, socket.LocalAddr(), accepted)
 
 	slog.Info("new connection", slog.String("addr", conn.RemoteAddr()), slog.Int64("conn_id", conn.ID))
 
@@ -454,7 +458,7 @@ func (cm *ConnectionManager) handleWebSocketRequest(record *listenerRecord, w ht
 		transport = NewWebSocketTransport(wsConn, r.RemoteAddr)
 	}
 	localAddr, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
-	conn := cm.newConnectionFromTransport(transport, record, localAddr)
+	conn := cm.newConnectionFromTransport(transport, record, localAddr, nil)
 
 	slog.Info("new connection", slog.String("protocol", string(record.protocol)), slog.String("addr", conn.RemoteAddr()), slog.Int64("conn_id", conn.ID))
 
@@ -477,12 +481,12 @@ func (cm *ConnectionManager) handleConnection(conn *Connection) {
 
 // NewConnectionFromTransport creates a connection from any transport (for testing)
 func (cm *ConnectionManager) NewConnectionFromTransport(transport Transport) *Connection {
-	return cm.newConnectionFromTransport(transport, nil, nil)
+	return cm.newConnectionFromTransport(transport, nil, nil, nil)
 }
 
 // newConnectionFromTransport constructs and fully initializes a connection
 // before publishing it through the manager's lookup maps.
-func (cm *ConnectionManager) newConnectionFromTransport(transport Transport, record *listenerRecord, localAddr net.Addr) *Connection {
+func (cm *ConnectionManager) newConnectionFromTransport(transport Transport, record *listenerRecord, localAddr net.Addr, accepted net.Conn) *Connection {
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
 
@@ -495,6 +499,11 @@ func (cm *ConnectionManager) newConnectionFromTransport(transport Transport, rec
 	if record != nil {
 		conn.SetListener(record.object, record.descriptorPort, record.printMessages)
 		conn.webSocket = record.protocol == listener.ProtocolWebSocket || record.protocol == listener.ProtocolSecureWebSocket
+		if accepted != nil {
+			delete(cm.setupConns, accepted)
+		} else {
+			cm.recordAccepted(record.protocol)
+		}
 	} else {
 		conn.printMessages = true
 	}
@@ -504,6 +513,22 @@ func (cm *ConnectionManager) newConnectionFromTransport(transport Transport, rec
 	cm.playerConns[types.ObjID(-connID)] = conn
 
 	return conn
+}
+
+func (cm *ConnectionManager) recordAccepted(protocol listener.Protocol) {
+	if cm.metrics == nil {
+		return
+	}
+	switch protocol {
+	case listener.ProtocolTCP:
+		cm.metrics.ConnectionAccepted(metrics.TCP)
+	case listener.ProtocolTLS:
+		cm.metrics.ConnectionAccepted(metrics.TLS)
+	case listener.ProtocolWebSocket:
+		cm.metrics.ConnectionAccepted(metrics.WebSocket)
+	case listener.ProtocolSecureWebSocket:
+		cm.metrics.ConnectionAccepted(metrics.SecureWebSocket)
+	}
 }
 
 // CheckpointConnections returns the active player/listener pairs in connection
@@ -580,6 +605,23 @@ func (cm *ConnectionManager) ConnectionCount() int64 {
 		}
 	}
 	return count
+}
+
+func (cm *ConnectionManager) connectionCounts() (open, players int) {
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
+	open = len(cm.setupConns)
+	for _, conn := range cm.connections {
+		if conn.ctx.Err() == nil {
+			open++
+		}
+	}
+	for _, conn := range cm.playerConns {
+		if !conn.ConnectionTime.IsZero() && conn.ctx.Err() == nil {
+			players++
+		}
+	}
+	return open, players
 }
 
 // ConnectedPlayers returns list of connected player ObjIDs.

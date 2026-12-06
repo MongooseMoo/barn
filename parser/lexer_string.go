@@ -41,19 +41,25 @@ func (l *Lexer) readString() Token {
 			return l.readNULToken()
 		}
 		if l.ch == '\n' || l.ch == 0 {
-			tok.Type = TOKEN_ILLEGAL
-			tok.Value = "Missing quote"
-			if l.lexicalError == nil {
-				l.lexicalError = &ParseError{Position: tok.Position, Msg: tok.Value}
-			}
-			return tok
+			l.quoteErrors = append(l.quoteErrors, &ParseError{Position: tok.Position, Msg: "Missing quote"})
+			// At EOF the string consumes Toast's implicit final newline.
+			l.quoteAtEOF = l.ch == 0
+			break
 		}
 		decoded = append(decoded, l.ch)
 		l.readChar()
 	}
-	l.readChar() // skip closing "
+	if l.ch == '"' {
+		l.readChar()
+	}
 
 	tok.Value = l.input[start:l.position] // Store the full quoted string
 	tok.Literal = string(decoded)
+	if l.ch == '\n' {
+		// Toast consumes this newline while reading the string, before its
+		// whitespace scanner can count it toward the diagnostic line.
+		l.line--
+		l.readChar()
+	}
 	return tok
 }

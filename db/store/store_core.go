@@ -634,6 +634,9 @@ func (s *Store) slotFor(id types.ObjID) *objectSlot {
 // commit).
 func (s *Store) publishLocked(id types.ObjID, obj *Object) {
 	prev := s.slotFor(id).ptr.Swap(obj)
+	if live := validLiveObject(obj); live != validLiveObject(prev) {
+		s.dir.setLive(id, live)
+	}
 	if isPlayerImage(prev) != isPlayerImage(obj) {
 		s.playersChangeTS.Store(objectVersion(obj))
 	}
@@ -912,6 +915,9 @@ func stampVerb(verb *Verb, ts uint64) {
 func stampObjectAll(obj *Object, ts uint64) {
 	stampObjectScalar(obj, ts)
 	stampObjectRelationship(obj, ts)
+	if obj != nil {
+		obj.childrenVersion = ts
+	}
 	stampObjectProperties(obj, ts)
 	stampObjectVerbs(obj, ts)
 }
@@ -1094,12 +1100,10 @@ func (s *Store) ObjectsOwnedBy(owner types.ObjID) []types.ObjID {
 	defer s.mu.RUnlock()
 
 	result := make([]types.ObjID, 0)
-	s.dir.forEach(func(_ types.ObjID, slot *objectSlot) bool {
-		obj := slot.ptr.Load()
-		if obj != nil && validLiveObject(obj) && obj.owner == owner {
+	s.dir.forEachLiveObject(func(obj *Object) {
+		if obj.owner == owner {
 			result = append(result, obj.id)
 		}
-		return true
 	})
 	return result
 }

@@ -153,6 +153,9 @@ func (s *scheduler) ResumeAtRow(t *Task, version uint64, value types.Value, read
 // is in it, so a scan may read them here instead of locking the task.
 type waitingMark struct {
 	owner *scheduler
+	// index is updated by the heap under owner.mu.
+	index int
+	seq   int64
 	// order is the heap's ordering key: the wake time when there is one,
 	// otherwise the start time.
 	order time.Time
@@ -162,16 +165,32 @@ type waitingMark struct {
 }
 
 func (s *scheduler) pushWaitingLocked(t *Task) {
-	start, wake, _ := t.SchedulingSnapshot()
-	mark := &waitingMark{owner: s, order: start, due: start}
-	if !wake.IsZero() {
-		mark.order = wake
+	if old := t.waiting.Load(); old != nil && old.owner == s {
+		heap.Remove(&s.waiting, old.index)
 	}
+	start, wake, seq := t.SchedulingSnapshot()
+	mark := &waitingMark{owner: s, seq: seq, order: taskScheduleOrder(start, wake), due: start}
 	if wake.After(start) {
 		mark.due = wake
 	}
 	t.waiting.Store(mark)
+	// Registration is visible before Enqueue. A kill before the mark was
+	// visible is caught here, while a later kill can remove this heap entry.
+	if state := t.GetState(); state == task.TaskKilled || state == task.TaskCompleted {
+		t.waiting.Store(nil)
+		delete(s.yieldBarriers, t)
+		return
+	}
 	heap.Push(&s.waiting, t)
+}
+
+func (s *scheduler) removeWaiting(t *Task) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if mark := t.waiting.Load(); mark != nil && mark.owner == s {
+		heap.Remove(&s.waiting, mark.index)
+		delete(s.yieldBarriers, t)
+	}
 }
 
 // inWaitingLocked reports whether t is in this scheduler's heap.
@@ -435,9 +454,6 @@ func (s *scheduler) readyLocked(now time.Time, catalog []*Task) []*Task {
 			break
 		}
 		heap.Pop(&s.waiting)
-		if s.inWaitingLocked(t) {
-			t.waiting.Store(nil)
-		}
 		if t.GetState() == task.TaskQueued && !seen[t.ID] {
 			if deadline := t.ReadyDeadline(now); blocked[&t.State] || deadline.IsZero() || deadline.After(now) {
 				s.pending = append(s.pending, t)
@@ -619,23 +635,35 @@ func (s *scheduler) Run(batch []*Task) []schedulerResult {
 
 type taskQueue []*Task
 
-func (q taskQueue) Len() int { return len(q) }
-func (q taskQueue) Less(i, j int) bool {
-	a, aw, as := q[i].SchedulingSnapshot()
-	b, bw, bs := q[j].SchedulingSnapshot()
-	if !aw.IsZero() {
-		a = aw
+func taskScheduleOrder(start, wake time.Time) time.Time {
+	if !wake.IsZero() {
+		return wake
 	}
-	if !bw.IsZero() {
-		b = bw
-	}
+	return start
+}
+
+func taskScheduleLess(a time.Time, aSeq int64, b time.Time, bSeq int64) bool {
 	if a.Equal(b) {
-		return as < bs
+		return aSeq < bSeq
 	}
 	return a.Before(b)
 }
-func (q taskQueue) Swap(i, j int) { q[i], q[j] = q[j], q[i] }
-func (q *taskQueue) Push(x any)   { *q = append(*q, x.(*Task)) }
+
+func (q taskQueue) Len() int { return len(q) }
+func (q taskQueue) Less(i, j int) bool {
+	a, b := q[i].waiting.Load(), q[j].waiting.Load()
+	return taskScheduleLess(a.order, a.seq, b.order, b.seq)
+}
+func (q taskQueue) Swap(i, j int) {
+	q[i], q[j] = q[j], q[i]
+	q[i].waiting.Load().index = i
+	q[j].waiting.Load().index = j
+}
+func (q *taskQueue) Push(x any) {
+	t := x.(*Task)
+	t.waiting.Load().index = len(*q)
+	*q = append(*q, t)
+}
 
 // Pop hands the last task to container/heap and clears its slot. The scheduler
 // outlives any one drain, so a slot left populated past len would keep the
@@ -644,6 +672,7 @@ func (q *taskQueue) Pop() any {
 	old := *q
 	n := len(old)
 	x := old[n-1]
+	x.waiting.Store(nil)
 	old[n-1] = nil
 	*q = old[:n-1]
 	return x

@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/MongooseMoo/barn/engine/internal/finalization"
-	"github.com/MongooseMoo/barn/metrics"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 	"github.com/MongooseMoo/barn/vm"
@@ -305,11 +304,13 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 	s.lifecycle.Mu.Unlock()
 
 	sweepStart := time.Now()
+	completed := false
 	defer func() {
 		cost := time.Since(sweepStart)
+		if s.metrics != nil {
+			s.metrics.SweepFinished(cost, completed)
+		}
 		s.admission.NoteMaintenance(cost)
-		metrics.GCSweeps.Add(1)
-		metrics.GCSweepLastMs.Set(cost.Milliseconds())
 		s.lifecycle.Mu.Lock()
 		s.lifecycle.LastGCCost = cost
 		s.lifecycle.GCRunning = false
@@ -380,6 +381,7 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 			}
 		}()
 		vm.RecycleOrphanAnonymousBatch(s.store, s.session, anonBatch, siblingAnon)
+		completed = true
 	} else {
 		s.lifecycle.Mu.Lock()
 		for _, request := range anonBatch {

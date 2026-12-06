@@ -15,6 +15,7 @@ import (
 type objectReadSet struct {
 	scalarReads        map[types.ObjID]uint64
 	relationshipReads  map[types.ObjID]uint64
+	childrenReads      map[types.ObjID]uint64
 	propertyReads      map[propertyReadKey]uint64
 	propertyScans      map[types.ObjID]uint64
 	propertyShapeScans map[types.ObjID]uint64
@@ -46,6 +47,7 @@ type txnStagedWrites struct {
 	verbWrites                map[verbKey]verbWrite
 	verbDeletes               []verbDelete
 	createdObjects            map[types.ObjID]*Object
+	createdOver               map[types.ObjID]*Object // numbered tombstones the staged creates may replace
 	recycleWrites             map[types.ObjID]bool
 	taskWrites                map[int64]TaskRow
 }
@@ -85,6 +87,7 @@ func (s *txnStagedWrites) clear() {
 	clear(s.verbWrites)
 	s.verbDeletes = s.verbDeletes[:0]
 	clear(s.createdObjects)
+	clear(s.createdOver)
 	clear(s.recycleWrites)
 }
 
@@ -464,7 +467,7 @@ func (tx *StoreTxn) mustValidateReads() bool {
 // readPublishedAfter reports whether any read recorded in the read set saw a
 // version published after clock. These are the versions validation checks.
 func (tx *StoreTxn) readPublishedAfter(clock uint64) bool {
-	for _, reads := range [...]map[types.ObjID]uint64{tx.scalarReads, tx.relationshipReads, tx.propertyScans, tx.propertyShapeScans, tx.verbScans} {
+	for _, reads := range [...]map[types.ObjID]uint64{tx.scalarReads, tx.relationshipReads, tx.childrenReads, tx.propertyScans, tx.propertyShapeScans, tx.verbScans} {
 		for _, version := range reads {
 			if version > clock {
 				return true

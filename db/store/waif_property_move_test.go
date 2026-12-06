@@ -6,10 +6,8 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-// A WAIF's values are keyed by its class's ":" property names, so a rename of
-// the class property moves the value and a delete drops it (Toast
-// rename_waif_prop_recursively, db_properties.cc:233-249; update_waif_propdefs,
-// waif.cc:412-575), on the class and every descendant class.
+// A rename moves a WAIF override immediately. A delete drops it when the WAIF
+// next synchronizes with its class while the definition is absent.
 
 type waifMoveFixture struct {
 	s             *Store
@@ -90,14 +88,95 @@ func TestWaifValuesGoWithDeletedClassProperty(t *testing.T) {
 				if ec := tx.DeleteDefinedProperty(f.class, ":a"); ec != types.E_NONE {
 					return ec
 				}
+				if _, ec := tx.SyncWaifProperties(f.w); ec != types.E_NONE {
+					return ec
+				}
 				wantWaif(t, tx, "w in txn", f.w, map[string]int64{"a": -1, "b": 20})
 				return tx.DefineProperty(f.class, ":a", NewProperty(types.NewInt(7), 0, PropRead|PropWrite, false, true))
 			})
 			tx := f.s.BeginSnapshot(0)
 			defer tx.Release()
 			wantWaif(t, tx, "w", f.w, map[string]int64{"a": -1, "b": 20})
-			wantWaif(t, tx, "v", f.v, map[string]int64{"a": -1})
+			wantWaif(t, tx, "v", f.v, map[string]int64{"a": 30})
 		})
+	}
+}
+
+func TestWaifClassShapeReadConflictsWithReparent(t *testing.T) {
+	f := newWaifMoveFixture(t)
+	old := f.s.BeginSnapshot(0)
+	defer old.Release()
+	if class, ec := old.SyncWaifProperties(f.v); class != f.sub || ec != types.E_NONE {
+		t.Fatalf("class before reparent: #%d / %v", class, ec)
+	}
+	wantWaif(t, old, "old", f.v, map[string]int64{"a": 30})
+	if ec := f.s.ChangeParents(f.sub, nil); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	wantWaif(t, old, "old after reparent", f.v, map[string]int64{"a": 30})
+	mustSetWaif(t, old, f.v, "a", 31)
+	mustLose(t, old, ConflictPropertyShape)
+
+	fresh := f.s.BeginSnapshot(0)
+	defer fresh.Release()
+	if class, ec := fresh.SyncWaifProperties(f.v); class != f.sub || ec != types.E_NONE {
+		t.Fatalf("class after reparent: #%d / %v", class, ec)
+	}
+	wantWaif(t, fresh, "fresh", f.v, map[string]int64{"a": -1})
+	mustCommit(t, fresh)
+}
+
+func TestObservedDeadWaifClassSurvivesReuseAndCheckpoint(t *testing.T) {
+	f := newWaifMoveFixture(t)
+	// Keep the recycled class number inside the live numbered range.
+	mustCreate(t, f.s.DirectTxn(), 0, false)
+	beforeCheckpoint := f.s.CaptureCheckpoint([]types.Value{f.v})
+	defer beforeCheckpoint.Close()
+	older := f.s.BeginSnapshot(0)
+	defer older.Release()
+	if err := f.s.Recycle(f.sub); err != nil {
+		t.Fatal(err)
+	}
+	observer := f.s.BeginSnapshot(0)
+	defer observer.Release()
+	if class, ec := observer.SyncWaifProperties(f.v); class != types.ObjNothing || ec != types.E_NONE {
+		t.Fatalf("invalidated class: #%d / %v", class, ec)
+	}
+	mustCommit(t, observer)
+	if err := f.s.Recreate(f.sub, f.class, 0); err != nil {
+		t.Fatal(err)
+	}
+	if class, ec := older.SyncWaifProperties(f.v); class != f.sub || ec != types.E_NONE {
+		t.Fatalf("older class: #%d / %v", class, ec)
+	}
+	wantWaif(t, older, "older", f.v, map[string]int64{"a": 30})
+
+	fresh := f.s.BeginSnapshot(0)
+	defer fresh.Release()
+	if class, ec := fresh.WaifClass(f.v); class != types.ObjNothing || ec != types.E_NONE {
+		t.Fatalf("class after reuse: #%d / %v", class, ec)
+	}
+	wantWaif(t, fresh, "fresh", f.v, map[string]int64{"a": -1})
+	_, rewrite := f.s.SnapshotWithRoots([]types.Value{f.v})
+	if class := rewrite.Rewrite(f.v).Class(); class != types.ObjNothing {
+		t.Fatalf("checkpoint class: #%d, want #-1", class)
+	}
+	afterCheckpoint := f.s.CaptureCheckpoint([]types.Value{f.v})
+	defer afterCheckpoint.Close()
+	for _, tc := range []struct {
+		capture *CheckpointCapture
+		class   types.ObjID
+	}{
+		{beforeCheckpoint, f.sub},
+		{afterCheckpoint, types.ObjNothing},
+	} {
+		_, rewrite, err := tc.capture.Materialize()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if class := rewrite.Rewrite(f.v).Class(); class != tc.class {
+			t.Errorf("captured class = #%d, want #%d", class, tc.class)
+		}
 	}
 }
 
