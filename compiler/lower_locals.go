@@ -51,6 +51,9 @@ func (c *lowerer) declareVariable(name string) int {
 
 	// Add to global variable table
 	displayName := name
+	if spelling, ok := c.spellings[key]; ok {
+		displayName = spelling
+	}
 	if _, isTypeName := builtinConstants[key]; isTypeName {
 		displayName = key
 	}
