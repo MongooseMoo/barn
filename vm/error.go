@@ -19,9 +19,13 @@ type MooError struct {
 
 	detailFormat string
 	detailArgs   []any
-	// detailFromValue, when set, derives the detail from value on demand.
-	detailFromValue func(types.Value) string
-	publicDetail    bool
+	// notFound marks E_PROPNF for property notFoundName of notFoundObj: its
+	// value and message are built from those only when read (errValue,
+	// detail), since a handler such as `x.(name) ! E_PROPNF => 0' reads neither.
+	notFound     bool
+	notFoundObj  types.Value
+	notFoundName string
+	publicDetail bool
 	// value is the caught error list's third element; the zero Value is the
 	// integer 0 every error without one carries.
 	value types.Value
@@ -41,13 +45,21 @@ func (e annotatedError) Unwrap() error {
 }
 
 func (e MooError) detail() string {
-	if e.detailFromValue != nil {
-		return e.detailFromValue(e.value)
+	if e.notFound {
+		return propertyNotFoundDetail(e.notFoundObj, e.notFoundName)
 	}
 	if e.detailFormat != "" {
 		return fmt.Sprintf(e.detailFormat, e.detailArgs...)
 	}
 	return e.Detail
+}
+
+// errValue is the caught error list's third element.
+func (e MooError) errValue() types.Value {
+	if e.notFound {
+		return types.NewList([]types.Value{e.notFoundObj, types.NewStr(e.notFoundName)})
+	}
+	return e.value
 }
 
 // withValue sets the value a handler sees as the error list's third element.
@@ -88,32 +100,6 @@ type VMException struct {
 
 func (e VMException) Error() string {
 	return e.Code.String()
-}
-
-func asVMException(err error) (VMException, bool) {
-	switch e := err.(type) {
-	case VMException:
-		return e, true
-	case MooError:
-		return VMException{}, false
-	default:
-		var target VMException
-		ok := errors.As(err, &target)
-		return target, ok
-	}
-}
-
-func asMooError(err error) (MooError, bool) {
-	switch e := err.(type) {
-	case MooError:
-		return e, true
-	case VMException:
-		return MooError{}, false
-	default:
-		var target MooError
-		ok := errors.As(err, &target)
-		return target, ok
-	}
 }
 
 // unreportedAbort is what a finished finally body re-raises for a
@@ -305,6 +291,50 @@ func errorCode(err error) types.ErrorCode {
 		return mooErr.Code
 	}
 	return extractErrorCode(err)
+}
+
+// asVMException is errors.As(err, &target) for a VMException target, without
+// the heap-allocated target errors.As needs for the shapes the VM itself
+// raises; any other shape goes through errors.As.
+func asVMException(err error) (VMException, bool) {
+	for unwrapped := err; ; {
+		switch e := unwrapped.(type) {
+		case nil:
+			return VMException{}, false
+		case VMException:
+			return e, true
+		case MooError:
+			return VMException{}, false
+		case annotatedError:
+			unwrapped = e.err
+			continue
+		}
+		break
+	}
+	var target VMException
+	ok := errors.As(err, &target)
+	return target, ok
+}
+
+// asMooError is asVMException for a MooError target.
+func asMooError(err error) (MooError, bool) {
+	for unwrapped := err; ; {
+		switch e := unwrapped.(type) {
+		case nil:
+			return MooError{}, false
+		case MooError:
+			return e, true
+		case VMException:
+			return MooError{}, false
+		case annotatedError:
+			unwrapped = e.err
+			continue
+		}
+		break
+	}
+	var target MooError
+	ok := errors.As(err, &target)
+	return target, ok
 }
 
 // annotateError wraps an error with source line information if available.

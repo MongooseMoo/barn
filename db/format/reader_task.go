@@ -179,7 +179,7 @@ func (queued *QueuedTask) persistenceSnapshot() task.Snapshot {
 		ReadingPlayer: types.ObjNothing,
 		CallStack: []types.ActivationFrame{{
 			This:       queued.This,
-			ThisValue:  types.NewObj(queued.This),
+			ThisValue:  queued.ThisValue,
 			Player:     queued.Player,
 			Programmer: queued.Programmer,
 			VerbLoc:    queued.VerbLoc,
@@ -203,9 +203,12 @@ func (database *Database) readQueuedTaskActivation(r *bufio.Reader, task *Queued
 	if database.Version >= 11 { // DBV_This
 		if tempThis, err := database.readValue(r); err != nil {
 			return fmt.Errorf("read activation this value: %w", err)
-		} else if id, ok := asObjID(tempThis); ok {
-			task.This = id
-			hasThis = true
+		} else {
+			task.ThisValue = tempThis
+			if id, ok := asObjID(tempThis); ok {
+				task.This = id
+				hasThis = true
+			}
 		}
 	}
 	if database.Version >= 13 { // DBV_Anon
@@ -234,6 +237,9 @@ func (database *Database) readQueuedTaskActivation(r *bufio.Reader, task *Queued
 	}
 	if !hasThis {
 		task.This = thisObj
+	}
+	if database.Version < 11 { // DBV_This
+		task.ThisValue = types.NewObj(thisObj)
 	}
 	task.Player = player
 	task.Programmer = programmer

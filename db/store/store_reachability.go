@@ -204,13 +204,31 @@ func (s *Store) publishDirectRefs(holders []directRefHolder, grantSeq uint64) {
 // indexedWaifTop returns the WAIFs live directory objects hold directly, in
 // first-seen order over holders by id.
 func (s *Store) indexedWaifTop() []types.Value {
+	top, _ := s.indexedWaifRoots()
+	return top
+}
+
+// indexedWaifRoots returns indexedWaifTop and, from the same index snapshot,
+// the anonymous seeds of persistentAnonymousReachability: numbered holders'
+// direct anonymous references and their last_move references (which may reach
+// an anonymous object through a WAIF).
+func (s *Store) indexedWaifRoots() (top, anonSeeds []types.Value) {
 	set := types.NewWaifSet(nil)
 	for _, holder := range s.directRefs.snapshot() {
 		for _, ref := range holder.refs {
+			if ref.IsAnonymous() {
+				if !holder.anonymous {
+					anonSeeds = append(anonSeeds, ref)
+				}
+				continue
+			}
 			set.Add(ref)
 		}
+		if !holder.anonymous {
+			anonSeeds = append(anonSeeds, holder.lastMoveRefs...)
+		}
 	}
-	return set.Values
+	return set.Values, anonSeeds
 }
 
 // ExpandCommittedAnonymousReachability expands only edges a checkpoint writes.
@@ -368,8 +386,9 @@ func (s *Store) AnonymousRecycleCandidates(reachable map[types.ObjID]struct{}, m
 type persistentWaifRootsEntry struct {
 	epoch      uint64
 	top        []types.Value // waifs held directly in property values (through lists/maps), no closure expansion
+	anonSeeds  []types.Value // numbered holders' direct anonymous and last_move references
 	graphEpoch uint64
-	closure    *types.WaifSet // top expanded through waif properties; read-only once published
+	closure    *types.WaifSet // top and anonSeeds expanded through waif and anonymous-object values; read-only once published
 }
 
 // propertyValueMayHoldFinalizable reports whether obj's slot for name currently
@@ -391,7 +410,8 @@ func (s *Store) PersistentWaifRoots() []types.Value {
 }
 
 // PersistentWaifRootSet returns the identity set of every waif reachable from
-// a live object's property values. The set is immutable and shared: layer
+// a live object's property values, through WAIFs and through the anonymous
+// objects persistent state reaches. The set is immutable and shared: layer
 // additions on it with types.NewWaifSetOver.
 //
 // Two memos, because the two inputs change at different rates. The top-level
@@ -419,11 +439,11 @@ func (s *Store) persistentWaifRootSet(retained bool) *types.WaifSet {
 		s.mu.RUnlock()
 		return entry.closure
 	}
-	var top []types.Value
+	var top, anonSeeds []types.Value
 	if entry != nil && entry.epoch == epoch {
-		top = entry.top
+		top, anonSeeds = entry.top, entry.anonSeeds
 	} else {
-		top = s.indexedWaifTop()
+		top, anonSeeds = s.indexedWaifRoots()
 	}
 	s.mu.RUnlock()
 
@@ -431,13 +451,86 @@ func (s *Store) persistentWaifRootSet(retained bool) *types.WaifSet {
 	// reference publication or history retirement moves the graph epoch, so
 	// the entry stored below is already stale and the next call recomputes.
 	closure := types.NewWaifSet(nil)
+	walk := waifAnonymousWalk{set: closure, retained: retained}
 	for _, waif := range top {
-		closure.AddReachable(waif, retained)
+		walk.add(waif)
 	}
+	if len(anonSeeds) > 0 {
+		seeds := make(map[types.ObjID]struct{})
+		for _, ref := range anonSeeds {
+			types.CollectAnonymousRefs(ref, seeds, retained)
+		}
+		for id := range seeds {
+			walk.reach(id)
+		}
+	}
+	walk.drain(s)
 	if retained {
-		s.waifRoots.cache.Store(&persistentWaifRootsEntry{epoch: epoch, top: top, graphEpoch: graphEpoch, closure: closure})
+		s.waifRoots.cache.Store(&persistentWaifRootsEntry{epoch: epoch, top: top, anonSeeds: anonSeeds, graphEpoch: graphEpoch, closure: closure})
 	}
 	return closure
+}
+
+// waifAnonymousWalk adds to set every WAIF reachable from the values and
+// anonymous objects given to it, following WAIF properties and the values of
+// live anonymous objects: a live anonymous object's values keep their WAIFs
+// alive, as Toast's reference counts do.
+type waifAnonymousWalk struct {
+	set      *types.WaifSet
+	retained bool
+	seen     map[types.ObjID]struct{} // made on the first anonymous reference
+	queue    []types.ObjID
+}
+
+func (w *waifAnonymousWalk) reach(id types.ObjID) {
+	if w.seen == nil {
+		w.seen = make(map[types.ObjID]struct{})
+	}
+	if _, seen := w.seen[id]; !seen {
+		w.seen[id] = struct{}{}
+		w.queue = append(w.queue, id)
+	}
+}
+
+func (w *waifAnonymousWalk) add(value types.Value) {
+	w.set.AddReachableReportingAnonymous(value, w.retained, w.reach)
+}
+
+// drain follows every anonymous object reached so far. Anonymous images are
+// read under the store lock, taken only when there is one to read.
+func (w *waifAnonymousWalk) drain(s *Store) {
+	if len(w.queue) == 0 {
+		return
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for len(w.queue) > 0 {
+		id := w.queue[0]
+		w.queue = w.queue[1:]
+		obj := s.lookupAnonymousLocked(id)
+		if obj == nil {
+			continue
+		}
+		w.add(obj.lastMove)
+		for _, prop := range obj.properties.all() {
+			w.add(prop.value)
+		}
+	}
+}
+
+// AddReachableWaifs adds to set every WAIF reachable from values and from the
+// live anonymous objects anons names, through WAIF properties and anonymous
+// objects' values, over retained WAIF images. Members of set (and its base)
+// are not expanded again.
+func (s *Store) AddReachableWaifs(set *types.WaifSet, values []types.Value, anons map[types.ObjID]struct{}) {
+	walk := waifAnonymousWalk{set: set, retained: true}
+	for _, value := range values {
+		walk.add(value)
+	}
+	for id := range anons {
+		walk.reach(id)
+	}
+	walk.drain(s)
 }
 
 // finalizerKey is the identity of a WAIF or anonymous object.

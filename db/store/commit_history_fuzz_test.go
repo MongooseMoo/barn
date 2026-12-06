@@ -25,6 +25,15 @@ import (
 //     its snapshot, however many commits land after it;
 //   - reads carried across a boundary are still current at the final commit.
 //
+// Property reads go through FindPropertyRenewing, as the VM's do, and every
+// property slot starts hot, so a stale read may move the transaction to the
+// current clock; the replay at the commit point reads plainly and must give
+// the same results. #0.m holds a map read and written per key as the VM's
+// keyed access does: a fetch of the map, later the entry it reads (with other
+// operations of the transaction in between, and a read of #0.a just before,
+// as in #0.m[#0.a]), and keyed assignments that also set #0.a (#1859). A fetch
+// still unread at a boundary is dropped, as when its index expression raises.
+//
 // The store records no dependency for an object that does not exist in the
 // transaction's view (Valid, store_txn_objects.go:39-53), so an operation on
 // such an object is not compared against the commit point.
@@ -39,9 +48,16 @@ func FuzzStoreCommitsMatchSerialReplay(f *testing.F) {
 }
 
 var (
-	historyProps = []string{"a", "b", "c"}
-	historyVerbs = []string{"v0", "v1"}
+	historyProps   = []string{"a", "b", "c", "m"}
+	historyVerbs   = []string{"v0", "v1"}
+	historyMapKeys = []string{"x", "y", "z"}
 )
+
+// historyCapture is a keyed fetch of #0.m whose entry is not read yet.
+type historyCapture struct {
+	value types.Value
+	keyed bool
+}
 
 type historyReadKind uint8
 
@@ -145,6 +161,10 @@ const (
 	opRecycle
 	opDeleteVerb
 	opSetVerbCode
+	opMapFetch    // the map of #0.m[key], before the key is evaluated
+	opMapEntry    // [key] of the most recent unread fetch
+	opMapWrite    // #0.m[key] = value
+	lastHistoryOp = opMapWrite
 )
 
 type historyOp struct {
@@ -167,11 +187,83 @@ func (op historyOp) String() string {
 }
 
 // apply runs op on tx and returns its rendered result. On the replay store,
-// forceID makes a create allocate the id the original commit published.
-func (op *historyOp) apply(tx *StoreTxn, forceID func(types.ObjID)) string {
+// forceID makes a create allocate the id the original commit published. caps
+// holds the transaction's unread keyed fetches. With renew, property reads go
+// through FindPropertyRenewing, as the VM's do, and apply returns the
+// transaction to use from then on; the replay reads plainly, since renewal
+// must not show at the commit point.
+func (op *historyOp) apply(tx *StoreTxn, forceID func(types.ObjID), caps *[]historyCapture, renew bool) (string, *StoreTxn) {
 	switch op.kind {
 	case opRead:
-		return historyRead(tx, op.read)
+		if op.read.kind == readProp {
+			return historyReadProp(tx, op.read.obj, op.read.name, renew)
+		}
+		return historyRead(tx, op.read), tx
+	case opMapEntry:
+		// The index expression reads hot #0.a, which may renew the transaction
+		// between the fetch and the entry, as #0.m[#0.a] can (#1859).
+		a, tx := historyReadProp(tx, 0, "a", renew)
+		return "a=" + a + " " + op.applyEntry(tx, caps), tx
+	case opMapWrite:
+		// Like the commit in #1859 that moves #0.a and an entry of #0.m together.
+		if ec := tx.SetPropertyValue(0, "a", types.NewInt(op.value)); ec != types.E_NONE {
+			return ec.String(), tx
+		}
+	}
+	return op.applyOne(tx, forceID, caps), tx
+}
+
+// historyReadProp is historyRead of objID.name, renewing tx at a stale hot read
+// when renew is set.
+func historyReadProp(tx *StoreTxn, objID types.ObjID, name string, renew bool) (string, *StoreTxn) {
+	if !renew {
+		return historyRead(tx, historyReadKey{kind: readProp, obj: objID, name: name}), tx
+	}
+	p, ec, tx := tx.FindPropertyRenewing(objID, name)
+	if ec != types.E_NONE {
+		return ec.String(), tx
+	}
+	return fmt.Sprintf("%s owner=%d clear=%v defined=%v", p.Value, p.Owner, p.Clear, p.Defined), tx
+}
+
+// applyEntry reads the entry op names from the most recent unread fetch.
+func (op *historyOp) applyEntry(tx *StoreTxn, caps *[]historyCapture) string {
+	if len(*caps) == 0 {
+		return "no fetch"
+	}
+	c := (*caps)[len(*caps)-1]
+	*caps = (*caps)[:len(*caps)-1]
+	if c.value.Type() != types.TYPE_MAP {
+		return "E_TYPE"
+	}
+	key := types.NewStr(op.name)
+	if c.keyed {
+		tx.ObserveMapKey(op.obj, "m", c.value, key)
+	}
+	v, ok := c.value.MapGet(key)
+	return fmt.Sprint(v, ok)
+}
+
+// applyOne runs every op that cannot renew the transaction.
+func (op *historyOp) applyOne(tx *StoreTxn, forceID func(types.ObjID), caps *[]historyCapture) string {
+	switch op.kind {
+	case opMapFetch:
+		view, keyed, ec := tx.MapPropertyForKey(op.obj, "m", false)
+		if ec != types.E_NONE {
+			return ec.String()
+		}
+		*caps = append(*caps, historyCapture{value: view.Value, keyed: keyed})
+		return "fetched"
+	case opMapWrite:
+		view, _, ec := tx.MapPropertyForKey(op.obj, "m", true)
+		if ec != types.E_NONE {
+			return ec.String()
+		}
+		if view.Value.Type() != types.TYPE_MAP {
+			return "E_TYPE"
+		}
+		key := types.NewStr(op.name)
+		return tx.SetPropertyMapKey(op.obj, "m", key, view.Value.MapSet(key, types.NewInt(op.value)), 0).String()
 	case opCreate:
 		if !tx.Valid(op.obj) {
 			return "no parent"
@@ -206,6 +298,8 @@ func (op *historyOp) apply(tx *StoreTxn, forceID func(types.ObjID)) string {
 
 type historyTxn struct {
 	tx *StoreTxn
+	// caps are the keyed fetches whose entry is not read yet.
+	caps []historyCapture
 	// ops is the current segment: everything since the snapshot or the last
 	// boundary.
 	ops []historyOp
@@ -239,6 +333,16 @@ func newHistoryStore(t *rapid.T) *Store {
 		id := types.ObjID(id)
 		if ec := d.DefineProperty(id, name, NewProperty(types.NewInt(0), id, PropRead|PropWrite, false, true)); ec != types.E_NONE {
 			t.Fatalf("define #%d.%s: %s", id, name, ec)
+		}
+	}
+	m := types.NewMap([][2]types.Value{{types.NewStr("x"), types.NewInt(0)}, {types.NewStr("y"), types.NewInt(0)}})
+	if ec := d.DefineProperty(0, "m", NewProperty(m, 0, PropRead|PropWrite, false, true)); ec != types.E_NONE {
+		t.Fatalf("define #0.m: %s", ec)
+	}
+	// Every property slot starts hot, so a stale read of one renews.
+	for id := types.ObjID(0); id <= 3; id++ {
+		for _, name := range historyProps {
+			s.MarkHotProperty(id, name)
 		}
 	}
 	if _, ec := s.AddVerb(1, historyVerb("v0")); ec != types.E_NONE {
@@ -318,8 +422,8 @@ func (h *commitHistory) drawObject(label string) types.ObjID {
 func (h *commitHistory) drawOp() historyOp {
 	t := h.t
 	// Draws past the last kind are reads too, so about a third of ops read.
-	kind := historyOpKind(rapid.IntRange(0, int(opSetVerbCode)+3).Draw(t, "op"))
-	if kind > opSetVerbCode {
+	kind := historyOpKind(rapid.IntRange(0, int(lastHistoryOp)+3).Draw(t, "op"))
+	if kind > lastHistoryOp {
 		kind = opRead
 	}
 	op := historyOp{
@@ -338,6 +442,9 @@ func (h *commitHistory) drawOp() historyOp {
 		}
 	case opDeleteVerb, opSetVerbCode:
 		op.name = rapid.SampledFrom(historyVerbs).Draw(t, "verb")
+	case opMapFetch, opMapEntry, opMapWrite:
+		op.obj = 0
+		op.name = rapid.SampledFrom(historyMapKeys).Draw(t, "key")
 	default:
 		op.name = rapid.SampledFrom(historyProps).Draw(t, "prop")
 	}
@@ -350,7 +457,13 @@ func (h *commitHistory) operate(slot int) {
 	// tx.object records no read, so peeking leaves the read set as op makes it.
 	op.absent = !validLiveObject(ht.tx.object(op.obj))
 	unwritten := !ht.tx.HasWrites()
-	op.result = op.apply(ht.tx, nil)
+	var next *StoreTxn
+	op.result, next = op.apply(ht.tx, nil, &ht.caps, true)
+	if next != ht.tx {
+		// Renewed at the current clock, which the serial store holds.
+		ht.tx = next
+		ht.begin = h.committedDump(h.ref)
+	}
 	if op.kind == opRead && unwritten {
 		if want, ok := ht.begin.reads[op.read]; ok && op.result != want {
 			h.t.Fatalf("txn %d read %+v = %q, but its snapshot held %q", slot, op.read, op.result, want)
@@ -442,12 +555,16 @@ func (h *commitHistory) replay(slot int, ht *historyTxn) {
 		h.ref.ids.highWater.Store(int64(id) - 1)
 	}
 	highWater := h.ref.highWater()
+	var caps []historyCapture
 	for i := range ht.ops {
 		op := ht.ops[i]
 		if op.absent {
+			if op.kind == opMapEntry && len(caps) > 0 {
+				caps = caps[:len(caps)-1] // the transaction read this fetch's entry
+			}
 			continue
 		}
-		got := op.apply(tx, forceID)
+		got, _ := op.apply(tx, forceID, &caps, false)
 		if op.kind == opCreate && op.created != ht.ops[i].created {
 			h.t.Fatalf("replay created #%d, commit published #%d", op.created, ht.ops[i].created)
 		}

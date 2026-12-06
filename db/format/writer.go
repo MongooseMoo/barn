@@ -173,12 +173,23 @@ func (w *Writer) writeIntFields(end byte, first int64, rest ...int64) error {
 }
 
 // writeFloat writes a float with %.19g format followed by newline
-// This matches ToastStunt's DBL_DIG + 4 = 19 significant digits
+// This matches ToastStunt's DBL_DIG + 4 = 19 significant digits. A MOO value
+// can be non-finite (simplex_noise returns inf.0 for a large coordinate), and
+// Toast's dbio_write_float prints those as glibc does: inf, -inf, nan, -nan.
 func (w *Writer) writeFloat(f float64) error {
-	if math.IsNaN(f) || math.IsInf(f, 0) {
-		return fmt.Errorf("non-finite checkpoint float %g", f)
+	var buf []byte
+	switch {
+	case math.IsInf(f, 1):
+		buf = append(w.numBuf[:0], "inf"...)
+	case math.IsInf(f, -1):
+		buf = append(w.numBuf[:0], "-inf"...)
+	case math.IsNaN(f) && math.Signbit(f):
+		buf = append(w.numBuf[:0], "-nan"...)
+	case math.IsNaN(f):
+		buf = append(w.numBuf[:0], "nan"...)
+	default:
+		buf = strconv.AppendFloat(w.numBuf[:0], f, 'g', 19, 64)
 	}
-	buf := strconv.AppendFloat(w.numBuf[:0], f, 'g', 19, 64)
 	buf = append(buf, '\n')
 	_, err := w.w.Write(buf)
 	return err

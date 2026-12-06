@@ -91,24 +91,43 @@ func TestCheckpointStringPreservesTrailingCarriageReturns(t *testing.T) {
 	}
 }
 
-func TestCheckpointFormatFiniteFloats(t *testing.T) {
+// A MOO float can be non-finite: Toast's simplex_noise({3e+300}) returns
+// inf.0, and Toast checkpoints a suspended task or property holding it. Toast
+// writes such a float with printf %.19g (glibc's inf, -inf, nan, -nan) and
+// reads it back with strtod, so both directions must accept those spellings.
+func TestCheckpointFormatNonFiniteFloats(t *testing.T) {
 	database := &Database{Version: 17}
-	for _, f := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), 1.25} {
-		t.Run(fmt.Sprint(f), func(t *testing.T) {
-			bad := math.IsNaN(f) || math.IsInf(f, 0)
-			r := bufio.NewReader(strings.NewReader(fmt.Sprintf("%d\n%g\n", TypeFloat, f)))
-			value, err := database.readValue(r)
-			if bad {
-				if err == nil || !strings.Contains(err.Error(), "non-finite checkpoint float") {
-					t.Fatalf("read float: %v", err)
-				}
-			} else if err != nil || value.Float() != f {
-				t.Fatalf("read float = %v, %v", value, err)
-			}
-			writer := NewWriter(&bytes.Buffer{}, store.Snapshot{})
-			err = writer.writeValue(types.NewFloat(f))
-			if (err != nil) != bad {
+	for _, tc := range []struct {
+		value float64
+		text  string
+	}{
+		{math.Inf(1), "inf"},
+		{math.Inf(-1), "-inf"},
+		{math.NaN(), "nan"},
+		{math.Copysign(math.NaN(), -1), "-nan"},
+		{1.25, "1.25"},
+	} {
+		t.Run(tc.text, func(t *testing.T) {
+			var out bytes.Buffer
+			writer := NewWriter(&out, store.Snapshot{})
+			if err := writer.writeValue(types.NewFloat(tc.value)); err != nil {
 				t.Fatalf("write float: %v", err)
+			}
+			if err := writer.w.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			want := fmt.Sprintf("%d\n%s\n", TypeFloat, tc.text)
+			if out.String() != want {
+				t.Fatalf("wrote %q, want %q", out.String(), want)
+			}
+			value, err := database.readValue(bufio.NewReader(strings.NewReader(want)))
+			if err != nil {
+				t.Fatalf("read float: %v", err)
+			}
+			got := value.Float()
+			same := got == tc.value || (math.IsNaN(got) && math.IsNaN(tc.value))
+			if !same || math.Signbit(got) != math.Signbit(tc.value) {
+				t.Fatalf("read %q = %v, want %v", want, got, tc.value)
 			}
 		})
 	}

@@ -1,6 +1,7 @@
 package builtins
 
 import (
+	"context"
 	"strings"
 	"sync"
 	"testing"
@@ -108,6 +109,7 @@ type stubConnManager struct {
 	dialed      OutboundConnection
 	dialErr     error
 	nameLookups int
+	lookup      func(context.Context) (string, error)
 }
 
 type stubSwitch struct {
@@ -162,7 +164,10 @@ func (m *stubConnManager) OpenNetworkConnection(request OutboundConnection) (typ
 	}
 	return types.ObjID(-8), nil
 }
-func (m *stubConnManager) ConnectionNameLookup(player types.ObjID, rewrite bool) (string, error) {
+func (m *stubConnManager) ConnectionNameLookup(ctx context.Context, player types.ObjID, rewrite bool) (string, error) {
+	if m.lookup != nil {
+		return m.lookup(ctx)
+	}
 	m.nameLookups++
 	return "lookup", nil
 }

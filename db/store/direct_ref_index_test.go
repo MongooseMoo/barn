@@ -65,7 +65,7 @@ func sameWaif(a, b types.Value) bool { return a.WaifIdentity() == b.WaifIdentity
 
 // indexCoverage records whether the drive ever gave the walks something to find,
 // so a vacuous run cannot pass.
-type indexCoverage struct{ anons, waifs bool }
+type indexCoverage struct{ anons, waifs, anonWaifs bool }
 
 func (c *indexCoverage) require(t *testing.T, s *Store, step string) {
 	t.Helper()
@@ -82,12 +82,32 @@ func (c *indexCoverage) require(t *testing.T, s *Store, step string) {
 	}
 	c.waifs = c.waifs || len(wantTop) > 0
 	for _, retained := range []bool{true, false} {
+		// The root set also holds what every persistently reachable anonymous
+		// object's values reach (issue #1918).
 		want := types.NewWaifSet(nil)
 		for _, waif := range wantTop {
 			want.AddReachable(waif, retained)
 		}
-		if got := s.persistentWaifRootSet(retained).Values; !slices.EqualFunc(got, want.Values, sameWaif) {
-			t.Fatalf("%s: WAIF root set (retained=%v) = %v, full scan %v", step, retained, got, want.Values)
+		before := want.Len()
+		reachable := fullScanAnonymousReachability(s, retained)
+		s.mu.RLock()
+		for id := range reachable {
+			if obj := s.lookupAnonymousLocked(id); obj != nil {
+				want.AddReachable(obj.lastMove, retained)
+				for _, prop := range obj.properties.all() {
+					want.AddReachable(prop.value, retained)
+				}
+			}
+		}
+		s.mu.RUnlock()
+		c.anonWaifs = c.anonWaifs || want.Len() > before
+		got := s.persistentWaifRootSet(retained)
+		same := got.Len() == want.Len()
+		for _, waif := range want.Values {
+			same = same && got.Has(waif)
+		}
+		if !same {
+			t.Fatalf("%s: WAIF root set (retained=%v) = %v, full scan %v", step, retained, got.Values, want.Values)
 		}
 	}
 }
@@ -138,6 +158,8 @@ func TestDirectRefIndexMatchesFullScan(t *testing.T) {
 	step("numbered holds anonymous")
 	commitWrite(t, s, func(tx *StoreTxn) types.ErrorCode { return tx.SetPropertyValue(x1, "p", types.NewAnon(x2)) })
 	step("anonymous holds anonymous")
+	commitWrite(t, s, func(tx *StoreTxn) types.ErrorCode { return tx.SetPropertyValue(x2, "p", types.NewWaif(a, 0)) })
+	step("reachable anonymous holds a WAIF")
 
 	w := types.NewWaif(a, 0)
 	w.SetProperty("child", types.NewAnon(x3))
@@ -199,8 +221,8 @@ func TestDirectRefIndexMatchesFullScan(t *testing.T) {
 	s.AddAnonymous(loaded(s.NextAnonymousID(), true, types.NewWaif(spare, 0)))
 	step("load anonymous")
 
-	if !cov.anons || !cov.waifs {
-		t.Fatalf("vacuous drive: anonymous refs seen %v, WAIF refs seen %v", cov.anons, cov.waifs)
+	if !cov.anons || !cov.waifs || !cov.anonWaifs {
+		t.Fatalf("vacuous drive: anonymous refs seen %v, WAIF refs seen %v, anonymous-held WAIFs seen %v", cov.anons, cov.waifs, cov.anonWaifs)
 	}
 }
 

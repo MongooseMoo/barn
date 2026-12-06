@@ -372,8 +372,15 @@ retryAttempt:
 	// Release any txn left on this context from a previous attempt/run before
 	// beginning a fresh one, so its readTS deregisters from the history-GC floor
 	// promptly.
-	ctx.StoreTxn.Release()
-	ctx.StoreTxn = s.store.BeginSnapshot(0)
+	prev := ctx.StoreTxn
+	prev.Release()
+	if spent := ctx.SpentStoreTxn; spent != nil {
+		ctx.SpentStoreTxn = nil
+		if prev == nil || prev.IsDirect() {
+			prev = spent
+		}
+	}
+	ctx.StoreTxn = s.store.BeginSnapshotAfter(prev)
 	ctx.StoreTxn.SetConflictLabel(t.This, t.VerbName)
 	ctx.StoreTxn.SetConflictOrigin(t.VerbLoc, attempt+1)
 	ctx.StoreTxn.SetCommitWaitObserver(sharedCommitWaitObserver(scope, id, waits))
@@ -670,6 +677,12 @@ retryAttempt:
 	}
 	// Completion hooks and finalizers own their transactions. A suspended VM
 	// gets its next snapshot at the start of its next attempt.
+	// A slice that yielded only to commit continues at once, and its next slice
+	// takes over this one's maps; no other task keeps them (a suspended or
+	// finished task would hold them, and the images they cache, for nothing).
+	if committed && t.CommitYieldMarked() {
+		ctx.SpentStoreTxn = ctx.StoreTxn
+	}
 	ctx.StoreTxn = s.store.DirectTxn()
 	// The grant this attempt committed under, if any: values it published
 	// under that grant may still be confined (types.FinalizerTag).

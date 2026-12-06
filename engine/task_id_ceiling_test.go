@@ -7,6 +7,7 @@ import (
 
 	dbformat "github.com/MongooseMoo/barn/db/format"
 	dbstore "github.com/MongooseMoo/barn/db/store"
+	"github.com/MongooseMoo/barn/types"
 )
 
 // A Toast checkpoint holds tasks with random ids up to 2^31-1. After loading
@@ -18,7 +19,7 @@ func TestNewTaskIDWrapsAtToastCeilingAndSkipsLoadedTasks(t *testing.T) {
 	defer s.Stop()
 	later := time.Now().Add(time.Hour).Unix()
 	for _, id := range []int64{maxTaskID - 1, 1} {
-		saved := &dbformat.QueuedTask{ID: id, StartTime: later, Verb: "loaded", Code: []string{"return 1;"}}
+		saved := &dbformat.QueuedTask{ID: id, StartTime: later, Verb: "loaded", ThisValue: types.NewObj(0), Code: []string{"return 1;"}}
 		if err := s.loadQueuedTask(saved); err != nil {
 			t.Fatalf("load task %d: %v", id, err)
 		}

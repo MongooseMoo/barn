@@ -46,7 +46,7 @@ func builtinParents(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	parentIDs, errCode := parentsForRead(ctx, objVal.ID())
+	parentIDs, errCode := readTxn(ctx).ParentsView(objVal.ID())
 	if errCode != types.E_NONE {
 		return types.Err(types.E_INVARG)
 	}

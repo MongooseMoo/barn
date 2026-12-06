@@ -963,7 +963,7 @@ func dialOutbound(ctx context.Context, family, network string, request builtins.
 	return tlsSocket, nil
 }
 
-func (cm *ConnectionManager) ConnectionNameLookup(player types.ObjID, rewrite bool) (string, error) {
+func (cm *ConnectionManager) ConnectionNameLookup(ctx context.Context, player types.ObjID, rewrite bool) (string, error) {
 	connIface := cm.GetConnection(player)
 	conn, ok := connIface.(*Connection)
 	if !ok || conn == nil {
@@ -985,7 +985,7 @@ func (cm *ConnectionManager) ConnectionNameLookup(player types.ObjID, rewrite bo
 	// and never surfaces a lookup error to MOO — so we keep the (string, error)
 	// error channel reserved for "connection not found" above.
 	resolved := host
-	names, lookupErr := net.LookupAddr(host)
+	names, lookupErr := net.DefaultResolver.LookupAddr(ctx, host)
 	lookupOK := lookupErr == nil && len(names) > 0
 	if lookupOK {
 		resolved = strings.TrimSuffix(names[0], ".")

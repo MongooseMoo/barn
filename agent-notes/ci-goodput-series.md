@@ -17,6 +17,18 @@ agent-notes/automatic-machine.md in the main checkout.
   scripts/goodput_series.py compares the newest points with the ones before
   them and opens one issue labelled goodput-alarm on a lasting change for the
   worse. It stops nothing.
+- scripts/goodput_harness.sh: the shared pieces both jobs use (copy a pinned
+  database and check its checksum, wait for an idle machine, one harness run
+  that prints only the result line's numbers and keeps failed output private).
+- Job `repin` (pull requests only, after `measure`): when the pull request
+  changes FIXTURE or FIXTURE_SHA256 (base pin read from the base commit's
+  workflow file with the same awk `pin()` the other workflows use), it builds
+  the base commit's engine test binary once, runs it RUNS times on each
+  fixture alternating (base, head, base, ...), and `goodput_series.py repin`
+  fails the job when the head fixture's median goodput at either level is
+  more than SHIFT (10%) below the base fixture's. Without a pin change it
+  prints a notice and measures nothing. A missing fixture or a machine that
+  stays busy fails the job; it never skips.
 - scripts/goodput_series.py + test: parses the harness's result line, makes
   the point, finds a change (newest 3-10 points vs the 8-20 before, at least
   10% worse, one-sided rank test below 1 in 100).
@@ -27,7 +39,8 @@ agent-notes/automatic-machine.md in the main checkout.
   copies in /var/lib/barn-fixtures with a symlink at the same /mnt/c path; a
   new pin needs its copy there before it merges (upload with
   `scp -J root@mongoose.world -P 2282N ... root@127.0.0.1:`, N = 3 to 8; only
-  the workstation key is authorized on the guests). The pin moved from the
+  the workstation key is authorized on the guests). The old pin must stay at
+  its path too: the re-pin gate measures both. The pin moved from the
   2026-11-12T0055 snapshot on 2026-12-04: that snapshot predates the room
   `sight_for` narrowing of `forbids("see_inside")`, so its #330 look in #1902
   asked all 286 handlers about each of 281 objects. The alarm compares points
@@ -64,7 +77,16 @@ agent-notes/automatic-machine.md in the main checkout.
 - A new dump makes a new series: points carry the fixture's checksum and
   only points on the newest fixture are compared (barn-d6: per-command
   allocations rose from about 34k to 43-45k between two dumps).
-- The pull_request trigger on the two files exists so a change to the
+- A fixture re-pin is gated on goodput (2026-12-05). The alarm compares
+  points on one fixture only, so a re-pin restarts the series and hides
+  whatever the new world costs: #1678 moved the pin from 2026-11-12T0055 to
+  2026-12-05T0646 and master's 16-player goodput fell from about 755/s to
+  about 69/s (1 player 68/s to 41/s) with no alarm. The cause was the world
+  (Mongoose's $events shared map), not Barn. Q: "the whole point of the
+  goodput alarm is to prevent this". The gate holds the engine fixed (the
+  base commit's) so only the database differs, alternates runs so machine
+  drift falls on both sides, and reuses the alarm's 10% SHIFT.
+- The pull_request trigger on the workflow and its scripts exists so a change to the
   measurement runs once before it merges; such a point is named apart and is
   not in the series.
 

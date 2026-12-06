@@ -204,12 +204,11 @@ class FileTest(unittest.TestCase):
 
     def test_public_reason_shows_only_go_format_strings(self):
         formats = go_formats()
-        reason = ("frame 0 (#123:secret_verb): which variables Toast holds unbound at the call "
-                  "depends on the path into its block")
+        reason = "frame 0 (#123:secret_verb): call has no Toast continuation in the frame's vector"
         shown = public_reason(reason, formats)
         self.assertNotIn("123", shown)
         self.assertNotIn("secret_verb", shown)
-        self.assertTrue(shown.endswith("depends on the path into its block"), shown)
+        self.assertTrue(shown.endswith("call has no Toast continuation in the frame's vector"), shown)
         self.assertEqual(public_reason("player Alice's own words", formats),
                          "(not a fixed string in the Go source; not shown)")
 

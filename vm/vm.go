@@ -1700,7 +1700,7 @@ restartUnwind:
 				if native.publicDetail {
 					message = native.detail()
 				}
-				value = native.value
+				value = native.errValue()
 			}
 			exceptionValue = types.NewList([]types.Value{
 				types.NewErr(errCode),

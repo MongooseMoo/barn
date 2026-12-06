@@ -496,3 +496,56 @@ func TestMapKeyLiveMutationDegradesToWholeReads(t *testing.T) {
 		t.Fatal("degrade recorded no whole read")
 	}
 }
+
+// BenchmarkMapKeyRead is the store's half of #0.m[key] in one transaction:
+// the keyed fetch and the entry it reports.
+func BenchmarkMapKeyRead(b *testing.B) {
+	s := NewStore()
+	if err := s.Add(NewObject(0, 0)); err != nil {
+		b.Fatal(err)
+	}
+	pairs := [][2]types.Value{kv("a", 1), kv("b", 2), kv("c", 3)}
+	if ec := s.DirectTxn().DefineProperty(0, "m", NewProperty(types.NewMap(pairs), 0, PropRead|PropWrite, false, true)); ec != types.E_NONE {
+		b.Fatal(ec)
+	}
+	key := types.NewStr("b")
+	b.ReportAllocs()
+	for b.Loop() {
+		tx := s.BeginSnapshot(0)
+		for range 16 {
+			view, _, _ := tx.MapPropertyForKey(0, "m", false)
+			tx.ObserveMapKey(0, "m", view.Value, key)
+		}
+		tx.Release()
+	}
+}
+
+// #0.m[side_effect()]: the map is fetched, then the index expression crosses
+// the irreversible-effect boundary. An entry another commit changed before the
+// boundary must lose the boundary or the final commit; the old entry must never
+// commit beside what the task did after the boundary (#1859).
+func TestMapKeyBoundaryInsideAKeyedReadKeepsTheEntryDependency(t *testing.T) {
+	s := mapKeyStore(t, kv("a", 1), kv("b", 99))
+	ta := s.BeginSnapshot(0)
+	captured, keyed, ec := ta.MapPropertyForKey(0, "m", false)
+	if ec != types.E_NONE || !keyed {
+		t.Fatalf("keyed fetch = %v, keyed %v", ec, keyed)
+	}
+	commitKeyed(t, s, "b", 777)
+	next, _, ec := ta.CommitAndRenewCarryingReads()
+	if ec != types.E_NONE {
+		if !ta.ValidationFailed() {
+			t.Fatalf("boundary = %v without a lost validation", ec)
+		}
+		ta.Release()
+		return
+	}
+	defer next.Release()
+	key := types.NewStr("b")
+	v, _ := captured.Value.MapGet(key)
+	next.ObserveMapKey(0, "m", captured.Value, key)
+	keyedWrite(t, next, "out", v.Int())
+	if ec := next.Commit(); ec == types.E_NONE {
+		t.Fatalf("committed m[\"b\"] = %v from before the boundary; live is 777", v)
+	}
+}

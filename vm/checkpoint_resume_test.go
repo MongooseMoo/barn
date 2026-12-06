@@ -10,7 +10,6 @@ import (
 
 	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/bytecode"
-	"github.com/MongooseMoo/barn/compiler"
 	dbformat "github.com/MongooseMoo/barn/db/format"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/internal/fuzzseed"
@@ -406,9 +405,8 @@ const checkpointValueBudget = 64 << 20
 // store the way engine.Runtime.loadSuspendedTask does, through the import of
 // Toast's frames. A task ExportNativeSnapshot refuses fails the case: the
 // runtime keeps such a task in Barn's frame form, and Toast cannot load the
-// checkpoint that holds it. The refusals by design are
-// compiler.ErrPathDependentClear (engine TestExportRefusesPathDependentPushClear)
-// and ErrToastLosesObjectContinuation (TestExportRefusesObjectContinuation):
+// checkpoint that holds it. The refusal by design is
+// ErrToastLosesObjectContinuation (TestExportRefusesObjectContinuation):
 // such a task is written in Barn's frame form, as the runtime writes it, and
 // must still resume the same. The restored VM keeps the task's state and tick
 // count: a snapshot carries no ticks, and the fuzz driver's budget spans the
@@ -421,7 +419,7 @@ func checkpointSuspendedVM(t *testing.T, machine *VM, store *dbstore.Store, fork
 		t.Fatalf("task has %d activations for %d VM frames; the driver must push each task's root activation", len(snapshot.CallStack), len(snapshot.VM.Frames))
 	}
 	exported, err := ExportNativeSnapshot(snapshot.VM, snapshot.CallStack, machine.Builtins.Registry().Compiler())
-	if errors.Is(err, compiler.ErrPathDependentClear) || errors.Is(err, ErrToastLosesObjectContinuation) {
+	if errors.Is(err, ErrToastLosesObjectContinuation) {
 		restored, reloadedStore, restoredForks, _ := reloadCheckpoint(t, machine, store, forks, snapshot)
 		return restored, reloadedStore, restoredForks
 	}

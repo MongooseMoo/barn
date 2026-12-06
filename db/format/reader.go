@@ -121,9 +121,13 @@ func (database *Database) NewStoreFromDatabase() (*store.Store, error) {
 
 // QueuedTask represents a task waiting to run
 type QueuedTask struct {
-	ID         int64
-	StartTime  int64
-	This       types.ObjID
+	ID        int64
+	StartTime int64
+	This      types.ObjID
+	// ThisValue is the activation's typed receiver (Toast's a->_this): an
+	// object, anonymous object, WAIF or primitive value. Files older than
+	// DBV_This store none, and it is the object This, as Toast reads them.
+	ThisValue  types.Value
 	Player     types.ObjID
 	Programmer types.ObjID
 	VerbLoc    types.ObjID

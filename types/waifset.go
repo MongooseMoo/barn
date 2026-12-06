@@ -74,17 +74,29 @@ func (s *WaifSet) Len() int { return len(s.Values) }
 // Already-present waifs (including the overlay base) are not expanded again.
 // retained selects all retained property images instead of current properties.
 func (s *WaifSet) AddReachable(v Value, retained bool) {
+	s.AddReachableReportingAnonymous(v, retained, nil)
+}
+
+// AddReachableReportingAnonymous is AddReachable that also passes the id of
+// every anonymous object reference it meets to anon, without following it. A
+// waif already present is not expanded again, so its anonymous references are
+// reported only on the walk that added it.
+func (s *WaifSet) AddReachableReportingAnonymous(v Value, retained bool, anon func(ObjID)) {
 	switch v.Type() {
+	case TYPE_ANON:
+		if anon != nil {
+			anon(v.ID())
+		}
 	case TYPE_WAIF:
 		if !s.Add(v) {
 			return
 		}
 		if retained {
-			v.VisitRetainedWaifValues(func(prop Value) { s.AddReachable(prop, true) })
+			v.VisitRetainedWaifValues(func(prop Value) { s.AddReachableReportingAnonymous(prop, true, anon) })
 		} else {
 			for _, name := range v.PropertyNames() {
 				if prop, ok := v.GetProperty(name); ok {
-					s.AddReachable(prop, false)
+					s.AddReachableReportingAnonymous(prop, false, anon)
 				}
 			}
 		}
@@ -93,15 +105,15 @@ func (s *WaifSet) AddReachable(v Value, retained bool) {
 			return
 		}
 		for _, elem := range v.Elements() {
-			s.AddReachable(elem, retained)
+			s.AddReachableReportingAnonymous(elem, retained, anon)
 		}
 	case TYPE_MAP:
 		if !v.MayHoldFinalizable() {
 			return
 		}
 		v.visitMapFinalizablePairsInOrder(func(key, value Value) {
-			s.AddReachable(key, retained)
-			s.AddReachable(value, retained)
+			s.AddReachableReportingAnonymous(key, retained, anon)
+			s.AddReachableReportingAnonymous(value, retained, anon)
 		})
 	}
 }

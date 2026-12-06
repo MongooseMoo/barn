@@ -32,7 +32,7 @@ var barnFrameTaskShapes = []struct {
 	{"call_function eval", `call_function("eval", "suspend();");`, ""},
 	{"move exitfunc", "move(#0.thing, #0.room2);", ""},
 	{"pass", "#0.thing:pp();", ""},
-	{"path-dependent clear", "n = 1; m = n; while ((n = suspend()) == 0) endwhile", "depends on the path into its block"},
+	{"path-dependent clear", "n = 1; m = n; while ((n = suspend()) == 0) endwhile", ""},
 	{"create", "create(#0.p);", "create: stock Toast does not resume"},
 	{"call_function create", `call_function("create", #0.p);`, ":initialize): call_function: stock Toast does not resume"},
 	{"recreate", "recreate(#0.gone, #0.p);", "recreate: stock Toast does not resume"},

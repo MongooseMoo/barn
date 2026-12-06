@@ -264,24 +264,18 @@ func (vm *VM) executeGetPropAccess(propName string, builtin bool, access propAcc
 // propertyNotFound is E_PROPNF for a property an object lacks, raised as Toast
 // PUSH_X_NOT_FOUND does: the message names the object and the property, and
 // the value is {object, name}.
-// The message is built from the value only when something reads it: a handler
+// The value and message are built only when something reads them: a handler
 // such as `x.(name) ! E_PROPNF => 0' never does.
 func propertyNotFound(objVal types.Value, propName string) MooError {
-	return MooError{
-		Code:            types.E_PROPNF,
-		detailFromValue: propertyNotFoundDetail,
-		publicDetail:    true,
-		value:           types.NewList([]types.Value{objVal, types.NewStr(propName)}),
-	}
+	return MooError{Code: types.E_PROPNF, notFound: true, notFoundObj: objVal, notFoundName: propName, publicDetail: true}
 }
 
-func propertyNotFoundDetail(value types.Value) string {
-	objVal, propName := value.Get(1), value.Get(2)
+func propertyNotFoundDetail(objVal types.Value, propName string) string {
 	object := "*anonymous*"
 	if objVal.Type() == types.TYPE_OBJ {
 		object = "#" + strconv.FormatInt(int64(objVal.ID()), 10)
 	}
-	return "Property not found: " + object + "." + propName.Str()
+	return "Property not found: " + object + "." + propName
 }
 
 // getWaifProp handles property read on a waif value.

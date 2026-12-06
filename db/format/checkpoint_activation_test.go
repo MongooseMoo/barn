@@ -23,10 +23,12 @@ func TestQueuedActivationPrefersTypedReferences(t *testing.T) {
 		version       int
 		fields        string
 		this, verbLoc types.ObjID
+		thisValue     types.Value
 	}{
-		{"typed", 17, fmt.Sprintf("%d\n11\n%d\n12\n0\n", TypeAnon, TypeAnon), store.LoadedAnonymousIdentity(11), store.LoadedAnonymousIdentity(12)},
-		{"legacy", 10, "", 3, 4},
-		{"typed value without an object reference", 17, "0\n10\n0\n20\n0\n", 3, 4},
+		{"typed", 17, fmt.Sprintf("%d\n11\n%d\n12\n0\n", TypeAnon, TypeAnon), store.LoadedAnonymousIdentity(11), store.LoadedAnonymousIdentity(12), types.NewAnon(store.LoadedAnonymousIdentity(11))},
+		{"legacy", 10, "", 3, 4, types.NewObj(3)},
+		// Toast's read_activ_as_pi keeps any typed _this (issue #1914).
+		{"typed value without an object reference", 17, "0\n10\n0\n20\n0\n", 3, 4, types.NewInt(10)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			database := &Database{Version: test.version}
@@ -37,6 +39,9 @@ func TestQueuedActivationPrefersTypedReferences(t *testing.T) {
 			}
 			if queued.This != test.this || queued.VerbLoc != test.verbLoc {
 				t.Errorf("activation = (%d, %d), want (%d, %d)", queued.This, queued.VerbLoc, test.this, test.verbLoc)
+			}
+			if !queued.ThisValue.Identical(test.thisValue) {
+				t.Errorf("activation this = %v, want %v", queued.ThisValue, test.thisValue)
 			}
 		})
 	}

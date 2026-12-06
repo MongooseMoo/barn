@@ -6,7 +6,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import datetime  # noqa: E402
 
 from goodput_series import (LOAD_AFTER, after_close, change, findings, issue, milliseconds, point,  # noqa: E402
-                            run_results)
+                            repin, run_results)
 
 # The line engine/mongoose_real_bench_test.go logs per player level, inside go test -v output.
 OUTPUT = """=== RUN   TestMongooseRealWorkload
@@ -130,6 +130,43 @@ class FindingsTests(unittest.TestCase):
         self.assertEqual(made["labels"], ["goodput-alarm"])
         self.assertIn("- reason one", made["body"])
         self.assertIn("Nothing has been stopped", made["body"])
+
+
+class RepinTests(unittest.TestCase):
+    def test_the_drop_that_re_pin_1678_hid_fails(self):
+        # 2026-11-12T0055 to 2026-12-05T0646: about 755/s to 69/s at 16 players.
+        rows = repin([output(755), output(760), output(750)], [output(69), output(70), output(68)], ["16"])
+        self.assertEqual(len(rows), 1)
+        level, before, after, shift, worse = rows[0]
+        self.assertEqual((level, before, after), ("16", 755.0, 69.0))
+        self.assertAlmostEqual(shift, -0.9086, places=3)
+        self.assertTrue(worse)
+
+    def test_a_drop_at_either_level_fails(self):
+        base = [output(800)]
+        slow_one = [OUTPUT.replace("goodput=209/s", "goodput=150/s").format(goodput=800, failed=0)]
+        rows = repin(base, slow_one, ["1", "16"])
+        self.assertEqual([(level, worse) for level, *_, worse in rows], [("1", True), ("16", False)])
+
+    def test_noise_within_the_threshold_passes(self):
+        rows = repin([output(value) for value in (800, 760, 892)], [output(value) for value in (745, 830, 707)], ["16"])
+        self.assertEqual(rows[0][1:3], (800.0, 745.0))
+        self.assertFalse(rows[0][4])
+
+    def test_exactly_the_threshold_passes_and_just_beyond_it_fails(self):
+        self.assertFalse(repin([output(1000)], [output(900)], ["16"])[0][4])
+        self.assertTrue(repin([output(1000)], [output(899)], ["16"])[0][4])
+
+    def test_a_gain_passes(self):
+        self.assertFalse(repin([output(700)], [output(900)], ["16"])[0][4])
+
+    def test_failed_commands_on_the_new_fixture_raise(self):
+        with self.assertRaisesRegex(ValueError, "3 commands failed"):
+            repin([output()], [output(failed=3)], ["16"])
+
+    def test_no_base_goodput_raises(self):
+        with self.assertRaisesRegex(ValueError, "median goodput at 16 players is 0/s"):
+            repin([output(0)], [output(10)], ["16"])
 
 
 if __name__ == "__main__":

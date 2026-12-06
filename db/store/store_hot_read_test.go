@@ -436,7 +436,7 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 		"direct":       declines, "gateExempt": declines, "validationFail": declines, "privateVerbShape": declines,
 		"terminalErr": declines, "liveMutated": declines, "maxObjID": declines, "highWaterID": declines, "mapKeys": carried,
 		"verbResolve": fresh, "verbResolveGen": fresh, "verbSites": fresh, "propResolve": fresh,
-		"trackNewReads": fresh, "lossCounted": fresh, "sampleReadClocks": fresh,
+		"trackNewReads": fresh, "carriedReads": carried, "lossCounted": fresh, "sampleReadClocks": fresh,
 		"readPlayers": carried,  // Renewal is declined when players() changed after either clock.
 		"walk":        fresh,    // Every field of txnWalkScratch is accounted for below.
 		"staged":      declines, // Every field of txnStagedWrites is accounted for below.
@@ -460,4 +460,90 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 		"verbMemoHits": carried, "verbMemoSeen": fresh, "propMemoHits": carried,
 		"newReads": fresh, "conflicts": fresh, "conflictLabel": carried, "readClocks": fresh,
 	})
+}
+
+// #0.m[#0.handle]: the map is fetched, then the index expression reads a stale
+// hot property and renews. The entry later taken from the fetched map was read
+// at the old snapshot; a commit that changed it before the renewal must lose
+// the task's commit (or keep the renewal from happening), never let the old
+// entry commit beside the new counter (#1859).
+func TestRenewalInsideAKeyedReadKeepsTheEntryDependency(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		pairs [][2]types.Value
+	}{
+		{name: "entry changed", pairs: [][2]types.Value{kv("a", 1), kv("b", 1)}},
+		{name: "entry added", pairs: [][2]types.Value{kv("a", 1)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := hotMapStore(t, tc.pairs...)
+			tx := s.BeginSnapshot(0)
+			captured, keyed, ec := tx.MapPropertyForKey(0, "m", false)
+			if ec != types.E_NONE || !keyed {
+				t.Fatalf("keyed fetch = %v, keyed %v", ec, keyed)
+			}
+			commitKeyed(t, s, "b", 99)
+			next := renewAtHotRead(t, s, tx)
+			defer next.Release()
+			key := types.NewStr("b")
+			v, present := captured.Value.MapGet(key)
+			next.ObserveMapKey(0, "m", captured.Value, key)
+			if !present {
+				v = types.NewInt(-1)
+			}
+			if ec := next.SetPropertyValue(0, "handle", v); ec != types.E_NONE {
+				t.Fatal(ec)
+			}
+			if ec := next.Commit(); ec == types.E_NONE {
+				t.Fatalf("committed m[\"b\"] = %v from the old snapshot beside the renewed counter", v)
+			}
+		})
+	}
+}
+
+// A keyed fetch in flight does not keep a renewal from happening when the map
+// it fetched is still the current one; the entry read afterwards is still a
+// dependency.
+func TestRenewalInsideAKeyedReadOfAnUnchangedMap(t *testing.T) {
+	s := hotMapStore(t, kv("a", 1), kv("b", 1))
+	tx := s.BeginSnapshot(0)
+	captured, _, _ := tx.MapPropertyForKey(0, "m", false)
+	next := renewAtHotRead(t, s, tx)
+	defer next.Release()
+	if next == tx {
+		t.Fatalf("not renewed although the fetched map is unchanged")
+	}
+	next.ObserveMapKey(0, "m", captured.Value, types.NewStr("b"))
+	if ec := next.SetPropertyValue(0, "handle", types.NewInt(7)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	commitKeyed(t, s, "b", 3)
+	mustLose(t, next, ConflictMapKey)
+}
+
+// After renewal the renewed transaction sees the map as it is at the new clock
+// with its own keyed writes on it: an entry another commit changed before the
+// renewal reads as that commit left it, and the commit keeps both (#1859).
+func TestRenewalRebasesKeyedWritesOntoTheCurrentMap(t *testing.T) {
+	s := hotMapStore(t, kv("a", 1), kv("b", 1))
+	tx := s.BeginSnapshot(0)
+	keyedWrite(t, tx, "a", 2)
+	commitKeyed(t, s, "b", 99)
+	next := renewAtHotRead(t, s, tx)
+	defer next.Release()
+	if next == tx {
+		t.Fatalf("a transaction with a keyed write was not renewed")
+	}
+	if b, _ := keyedRead(t, next, "b"); b.Int() != 99 {
+		t.Fatalf("m[\"b\"] after renewal = %v, want 99", b)
+	}
+	if a, _ := keyedRead(t, next, "a"); a.Int() != 2 {
+		t.Fatalf("m[\"a\"] after renewal = %v, want the own write 2", a)
+	}
+	mustCommit(t, next)
+	for key, want := range map[string]int64{"a": 2, "b": 99} {
+		if got, _ := liveEntry(t, s, key); got != want {
+			t.Fatalf("live m[%q] = %d, want %d", key, got, want)
+		}
+	}
 }

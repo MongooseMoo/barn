@@ -20,12 +20,6 @@ const (
 	nativeFinallyType = 8
 )
 
-// ErrPathDependentClear is ExportNativeFrame's refusal of a call reached both
-// with and without a variable unbound by Toast's OP_PUSH_CLEAR
-// (NativeContinuation.ClearUnknown): the frame does not say which path the
-// task took, so the task stays in Barn's frame form.
-var ErrPathDependentClear = errors.New("which variables Toast holds unbound at the call depends on the path into its block")
-
 // ExportNativeFrame is ConvertNativeFrame's inverse over the same tables: it
 // returns frame as Toast holds the same activation paused at the same call,
 // in the form the checkpoint reader produces from a Toast file, and the Toast
@@ -49,9 +43,13 @@ func (c *Compiler) ExportNativeFrame(frame task.VMFrameSnapshot, top bool) (task
 	described, offset, outer := resolved.described, resolved.offset, resolved.outer
 	node, site, siteVector := resolved.node, resolved.site, resolved.siteVector
 	layout, languageVersion := resolved.layout, resolved.languageVersion
-	if site.ClearUnknown {
-		return frame, 0, ErrPathDependentClear
-	}
+	// A call reached both with and without a variable unbound by Toast's
+	// OP_PUSH_CLEAR (site.ClearUnknown, with Cleared empty) is written with
+	// every variable bound, as Toast holds it on the path that jumped past the
+	// clear. On the other path the variable is dead there: the clear marks the
+	// last push before a store or end in a block Toast splits only at jump
+	// sources (code_gen.cc BYTECODE_REDUCE_REF), so control runs straight from
+	// the call to that store without reading it. Barn holds its value on both.
 
 	// What Barn holds, by the Toast origin it was computed from.
 	barn := importing.calls[node]

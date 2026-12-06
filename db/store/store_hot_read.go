@@ -321,6 +321,7 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 		next.Release()
 		return nil
 	}
+	next.carriedReads = true
 	next.scalarReads = maps.Clone(tx.scalarReads)
 	next.readPlayers = tx.readPlayers
 	next.relationshipReads = maps.Clone(tx.relationshipReads)
@@ -393,11 +394,17 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 		if isolationprobe.Fault("hot-map-carry") {
 			c.reads = nil // omit the observations made before the hot renewal
 		}
-		// With nothing written, next sees the slot as it is at the new clock, so an
-		// entry read from here on is told from the snapshot's by that map. The
-		// version stays: a degrade then records a whole read at the original.
-		if obj := next.object(rkey.objID); len(c.written) == 0 && validLiveObject(obj) {
+		// next sees the slot as it is at the new clock (its keyed writes are
+		// rebased onto it by restagePropertyValue), so an entry read from here on
+		// is told from the snapshot's by that map. The version stays: a degrade
+		// then records a whole read at the original. A keyed fetch whose entry is
+		// not reported yet holds the old map, so the slot must not have moved.
+		if obj := next.object(rkey.objID); validLiveObject(obj) {
 			if _, prop, ok := obj.properties.find(rkey.name); ok {
+				if c.pendingReads > 0 && !types.SameMapValue(prop.value, c.baseline) {
+					next.Release()
+					return nil
+				}
 				c.baseline = prop.value
 			}
 		}
@@ -418,7 +425,7 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 			return nil
 		}
 	}
-	if !sameStagedPropertyValues(tx.propertyWrites, next.propertyWrites) {
+	if !next.sameStagedPropertyValues(tx.propertyWrites) {
 		next.Release()
 		return nil
 	}
@@ -451,11 +458,14 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 // restagePropertyValue stages write on tx as it was staged on the transaction
 // being renewed. A slot written only through keyed assignments is staged as
 // SetPropertyMapKey stages it, with no whole read, so commit still rebases its
-// entries onto the live map; every other write is SetPropertyValue.
+// entries onto the live map; its written entries are set on tx's map, so the
+// entries other commits changed read as they are at tx's clock. Every other
+// write is SetPropertyValue.
 func (tx *StoreTxn) restagePropertyValue(key propertyWriteKey, write *propertyWrite) bool {
 	rkey := propertyReadKey(key)
 	_, whole := tx.propertyReads[rkey]
-	if st := tx.mapKeys[rkey]; st == nil || len(st.written) == 0 || whole {
+	st := tx.mapKeys[rkey]
+	if st == nil || len(st.written) == 0 || whole {
 		return tx.SetPropertyValue(key.objID, write.name, write.prop.value) == types.E_NONE
 	}
 	obj := tx.mutableFacets(key.objID, facetProperties)
@@ -463,29 +473,62 @@ func (tx *StoreTxn) restagePropertyValue(key propertyWriteKey, write *propertyWr
 		return false
 	}
 	actualName, prop, ok := obj.properties.find(write.name)
-	if !ok {
+	if !ok || prop.value.Type() != types.TYPE_MAP {
 		return false
 	}
 	before := prop
-	prop.value = write.prop.value
+	value := write.prop.value
+	if !types.SameMapValue(prop.value, write.orig.value) {
+		value = prop.value
+		for _, k := range st.written {
+			if v, present := write.prop.value.MapGet(k); present {
+				value = value.MapSet(k, v)
+			}
+		}
+	}
+	prop.value = value
 	obj.properties.put(actualName, prop)
-	tx.stagePropertyValueKey(key.objID, actualName, key.name, prop, write.prop.value, before, true)
+	tx.stagePropertyValueKey(key.objID, actualName, key.name, prop, value, before, true)
 	return true
 }
 
-// sameStagedPropertyValues reports whether re-staging produced the writes it
-// started from. A write staged by anything but SetPropertyValue (an owner or
-// permission change) does not come back the same, which refuses the renewal.
-func sameStagedPropertyValues(want, got map[propertyWriteKey]*propertyWrite) bool {
+// sameStagedPropertyValues reports whether re-staging on tx produced the writes
+// it started from. A write staged by anything but SetPropertyValue (an owner or
+// permission change) does not come back the same, which refuses the renewal. A
+// slot written only through keyed assignments is the same when its written
+// entries are.
+func (tx *StoreTxn) sameStagedPropertyValues(want map[propertyWriteKey]*propertyWrite) bool {
+	got := tx.propertyWrites
 	if len(want) != len(got) {
 		return false
 	}
 	for key, w := range want {
 		g, ok := got[key]
-		if !ok || g.name != w.name || !g.prop.value.Identical(w.prop.value) ||
+		if !ok || g.name != w.name || !tx.sameStagedValue(key, w.prop.value, g.prop.value) ||
 			g.prop.owner != w.prop.owner || g.prop.perms != w.prop.perms ||
 			g.prop.clear != w.prop.clear || g.prop.defined != w.prop.defined ||
 			g.hasOrig != w.hasOrig {
+			return false
+		}
+	}
+	return true
+}
+
+// sameStagedValue compares the values two stagings of key wrote: whole, or at
+// the written entries of a slot written only through keyed assignments.
+func (tx *StoreTxn) sameStagedValue(key propertyWriteKey, want, got types.Value) bool {
+	if want.Identical(got) {
+		return true
+	}
+	rkey := propertyReadKey(key)
+	st := tx.mapKeys[rkey]
+	if _, whole := tx.propertyReads[rkey]; whole || st == nil || len(st.written) == 0 {
+		return false
+	}
+	for _, k := range st.written {
+		w, wPresent := want.MapGet(k)
+		g, gPresent := got.MapGet(k)
+		if wPresent != gPresent || (wPresent && !w.Identical(g)) {
 			return false
 		}
 	}

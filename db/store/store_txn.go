@@ -209,7 +209,11 @@ type StoreTxn struct {
 	// trackNewReads is set for the one lookup FindPropertyRenewing makes;
 	// newReads then lists the property slots that lookup read for the first
 	// time in this txn. See store_hot_read.go.
-	trackNewReads    bool
+	trackNewReads bool
+	// carriedReads is set on a transaction renewed with reads made on an
+	// earlier snapshot, whose marks an unmoved clock does not vouch for
+	// (snapshotStillCurrentLocked).
+	carriedReads     bool
 	lossCounted      bool
 	sampleReadClocks bool
 }

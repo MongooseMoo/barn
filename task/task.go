@@ -838,6 +838,13 @@ func (t *State) MarkCommitYield() {
 	t.Mu.Unlock()
 }
 
+// CommitYieldMarked reports MarkCommitYield without clearing it.
+func (t *State) CommitYieldMarked() bool {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	return t.commitYield
+}
+
 // TakeCommitYield reports and clears MarkCommitYield.
 func (t *State) TakeCommitYield() bool {
 	t.Mu.Lock()

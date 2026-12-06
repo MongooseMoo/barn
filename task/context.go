@@ -76,6 +76,11 @@ type Context struct {
 	// Reads and writes use this view; the runtime publishes its writes on commit.
 	StoreTxn *dbstore.StoreTxn
 
+	// SpentStoreTxn is the released snapshot of a slice that ended at a commit
+	// yield, kept only so the next slice's BeginSnapshotAfter can take over its
+	// emptied read maps instead of growing new ones.
+	SpentStoreTxn *dbstore.StoreTxn
+
 	// LiveStoreMutated is set after a task mutates Store directly outside
 	// StoreTxn. Validation conflicts after this point must not retry the task
 	// body, because the direct mutation cannot be rolled back.

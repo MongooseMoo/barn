@@ -65,7 +65,7 @@ func TestRestoredForkCanonicalEnvironmentRoundtrip(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			saved := &dbformat.QueuedTask{ID: 8821, StartTime: time.Now().Add(time.Hour).Unix(),
-				This: 7, Player: 3, Programmer: 4, VerbLoc: 9, Verb: "restored",
+				This: 7, ThisValue: types.NewObj(7), Player: 3, Programmer: 4, VerbLoc: 9, Verb: "restored",
 				Code: []string{test.source}, Variables: map[string]types.Value{
 					test.savedName: types.NewInt(73), "parent_only": types.NewInt(99), "player": types.NewObj(444),
 				}}
@@ -105,7 +105,7 @@ func TestRestoredForkCanonicalEnvironmentRoundtrip(t *testing.T) {
 }
 
 func TestRestoredForkAbsentLocalIsUnbound(t *testing.T) {
-	saved := &dbformat.QueuedTask{ID: 8822, This: 0, Player: 0, Programmer: 0, VerbLoc: 0, Verb: "restored", Debug: true,
+	saved := &dbformat.QueuedTask{ID: 8822, This: 0, ThisValue: types.NewObj(0), Player: 0, Programmer: 0, VerbLoc: 0, Verb: "restored", Debug: true,
 		Code: []string{"return missing;"}, Variables: map[string]types.Value{}}
 	runtime, loaded := loadedForkForTest(t, saved)
 	frame := loaded.VM().CurrentFrame()
@@ -121,7 +121,7 @@ func TestRestoredForkAbsentLocalIsUnbound(t *testing.T) {
 }
 
 func TestRestoredForkAbsentPredefinedLocalIsUnbound(t *testing.T) {
-	saved := &dbformat.QueuedTask{ID: 8824, This: 0, Player: 0, Programmer: 0, VerbLoc: 0, Verb: "restored", Debug: true,
+	saved := &dbformat.QueuedTask{ID: 8824, This: 0, ThisValue: types.NewObj(0), Player: 0, Programmer: 0, VerbLoc: 0, Verb: "restored", Debug: true,
 		Code: []string{"return STR;"}, Variables: map[string]types.Value{}}
 	runtime, loaded := loadedForkForTest(t, saved)
 	frame := loaded.VM().CurrentFrame()
@@ -139,7 +139,7 @@ func TestRestoredForkAbsentPredefinedLocalIsUnbound(t *testing.T) {
 func TestRestoredForkRejectsAmbiguousSavedCaseWithoutQueueing(t *testing.T) {
 	runtime := NewRuntime(dbstore.NewStore())
 	defer runtime.Stop()
-	saved := &dbformat.QueuedTask{ID: 8825, Code: []string{"return used;"},
+	saved := &dbformat.QueuedTask{ID: 8825, ThisValue: types.NewObj(0), Code: []string{"return used;"},
 		Variables: map[string]types.Value{"used": types.NewInt(73), "USED": types.NewInt(74)}}
 	err := runtime.loadQueuedTask(saved)
 	if err == nil || !strings.Contains(err.Error(), "ambiguous saved local") {
@@ -151,7 +151,7 @@ func TestRestoredForkRejectsAmbiguousSavedCaseWithoutQueueing(t *testing.T) {
 }
 
 func TestRestoredForkCanonicalValuesDoNotAliasSavedMap(t *testing.T) {
-	saved := &dbformat.QueuedTask{ID: 8826, Code: []string{"return used;"},
+	saved := &dbformat.QueuedTask{ID: 8826, ThisValue: types.NewObj(0), Code: []string{"return used;"},
 		Variables: map[string]types.Value{"USED": types.NewInt(73), "parent_only": types.NewInt(99)}}
 	_, loaded := loadedForkForTest(t, saved)
 	saved.Variables["USED"] = types.NewInt(1)
@@ -164,7 +164,7 @@ func TestRestoredForkCanonicalValuesDoNotAliasSavedMap(t *testing.T) {
 }
 
 func TestRestoredForkAbsentLocalRoundtripPreservesUnbound(t *testing.T) {
-	saved := &dbformat.QueuedTask{ID: 8823, This: 0, Player: 0, Programmer: 0, VerbLoc: 0, Verb: "restored", Debug: true,
+	saved := &dbformat.QueuedTask{ID: 8823, This: 0, ThisValue: types.NewObj(0), Player: 0, Programmer: 0, VerbLoc: 0, Verb: "restored", Debug: true,
 		Code: []string{"return `missing ! E_VARNF => 91';"}, Variables: map[string]types.Value{}}
 	for checkpoint := 0; checkpoint < 2; checkpoint++ {
 		runtime, loaded := loadedForkForTest(t, saved)
