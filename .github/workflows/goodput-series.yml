@@ -39,8 +39,8 @@ concurrency:
 
 env:
   # On the workstation that hosts the runners; a runner without them fails.
-  FIXTURE: /mnt/c/Users/Q/projects/mongoose/db/mongoose.db.new.2026-12-05T0646
-  FIXTURE_SHA256: 800ccbb07e786f8e1d286f1b3b22207d1da28990b7f7153cf5c5c3f7c8b3d6bf
+  FIXTURE: /mnt/c/Users/Q/projects/mongoose/db/mongoose.db.new.2026-12-06T0050
+  FIXTURE_SHA256: 61b6e03db71caa5664c8deb80d6c611c6f98af0e491dc4948a3a4621dcb2b6b5
   SOUND_DB: /mnt/c/Users/Q/projects/mongoose/db/sound.sqlite.2026-11-09T2239
   SOUND_DB_SHA256: 0fcdc8d7f909d3e57a801ec1089b69c86fb390b4dc1d85331e25e68e00639318
   RUNS: 5

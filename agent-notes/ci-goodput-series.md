@@ -32,8 +32,8 @@ agent-notes/automatic-machine.md in the main checkout.
 - scripts/goodput_series.py + test: parses the harness's result line, makes
   the point, finds a change (newest 3-10 points vs the 8-20 before, at least
   10% worse, one-sided rank test below 1 in 100).
-- Fixture: C:\Users\Q\projects\mongoose\db\mongoose.db.new.2026-12-05T0646
-  (459811382 bytes) and sound.sqlite.2026-11-09T2239; the workflow checks both
+- Fixture: C:\Users\Q\projects\mongoose\db\mongoose.db.new.2026-12-06T0050
+  (471275870 bytes) and sound.sqlite.2026-11-09T2239; the workflow checks both
   checksums. The workstation runners reach them under /mnt/c. The six
   mongoose.world guests (barn-ci, barn-ci-02 to -06) hold root:runner 0440
   copies in /var/lib/barn-fixtures with a symlink at the same /mnt/c path; a
@@ -45,6 +45,13 @@ agent-notes/automatic-machine.md in the main checkout.
   `sight_for` narrowing of `forbids("see_inside")`, so its #330 look in #1902
   asked all 286 handlers about each of 281 objects. The alarm compares points
   on one fixture only, so the series restarts.
+- The 2026-12-05T0646 pin cost master about 9x at 16 players (755/s on
+  2026-11-12T0055, 69/s on 0646) and the alarm could not see it. The cause
+  was the world: every say wrote $events.deliveries (93.7% of lost commits).
+  The live fix went in at about 08:10 UTC on 2026-12-05; on 2026-12-06T0050,
+  taken after it, the same master build measured 16p 297/283/288 against
+  85/68 on 0646 (WSL, CI settings, alternating rounds), 1p 31/42/37 against
+  19/19/24. The pin moved to 0050 on 2026-12-06.
 - Labels goodput-alarm, conformance-suite-alarm and needs-decision created
   in the repository on 2026-11-12 (the last two are used by workflows
   already on master and did not exist).
