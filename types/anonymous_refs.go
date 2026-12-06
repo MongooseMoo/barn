@@ -37,11 +37,28 @@ func collectAnonymousRefs(value Value, out map[ObjID]struct{}, visitedWaifs map[
 			collectAnonymousRefs(elem, out, visitedWaifs, retained)
 		}
 	case TYPE_MAP:
+		visitPair := func(key, val Value) {
+			collectAnonymousRefs(key, out, visitedWaifs, retained)
+			collectAnonymousRefs(val, out, visitedWaifs, retained)
+		}
+		// With no shared WAIF visited set, each key and value expands
+		// independently and contributes to the union of anonymous IDs.
+		if visitedWaifs == nil && value.visitStoredMapPairs(func(entry mapEntry) bool {
+			return mapKeyHasTreeOrder(entry.key)
+		}) {
+			value.visitStoredMapPairs(func(entry mapEntry) bool {
+				visitPair(entry.key, entry.val)
+				return true
+			})
+			return
+		}
+		if value.visitMapFinalizablePairs(visitPair) {
+			return
+		}
 		// Use the same pairs as the checkpoint writer, including its handling
 		// of equivalent keys, without attaching a lookup tree to the live map.
 		for _, pair := range value.AppendPairs(nil) {
-			collectAnonymousRefs(pair[0], out, visitedWaifs, retained)
-			collectAnonymousRefs(pair[1], out, visitedWaifs, retained)
+			visitPair(pair[0], pair[1])
 		}
 	}
 }

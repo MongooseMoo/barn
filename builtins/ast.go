@@ -254,33 +254,12 @@ func literalNode(value types.Value) types.Value {
 	return astNode("literal", astField("value", value))
 }
 
-// numericLiteral is the value of a number literal after the parser's folding
-// of unary minus into INT and FLOAT literals (fork parser.y, '-' expr).
-func numericLiteral(expr ir.Expr) (types.Value, bool) {
-	switch e := expr.(type) {
-	case *ir.LiteralExpr:
-		switch e.Kind {
-		case ir.LiteralInt:
-			return types.NewInt(e.IntValue), true
-		case ir.LiteralFloat:
-			return types.NewFloat(e.FloatValue), true
-		}
-	case *ir.UnaryExpr:
-		if e.Operator == ir.UnaryNegate {
-			if value, ok := numericLiteral(e.Operand); ok {
-				if value.Type() == types.TYPE_INT {
-					return types.NewInt(-value.Int()), true
-				}
-				return types.NewFloat(-value.Float()), true
-			}
-		}
-	}
-	return types.Value{}, false
-}
-
 func (w *astWriter) expr(expr ir.Expr) (types.Value, error) {
-	if value, ok := numericLiteral(expr); ok {
-		return literalNode(value), nil
+	if literal, ok := ir.NumericLiteral(expr); ok {
+		if literal.Kind == ir.LiteralInt {
+			return literalNode(types.NewInt(literal.IntValue)), nil
+		}
+		return literalNode(types.NewFloat(literal.FloatValue)), nil
 	}
 	switch e := expr.(type) {
 	case *ir.LiteralExpr:

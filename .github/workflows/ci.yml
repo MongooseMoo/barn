@@ -315,6 +315,7 @@ jobs:
           cp -R moo-conformance-tests/src/moo_conformance/_db/. .tmp/conformance/db/
           uv run --project moo-conformance-tests --frozen moo-conformance \
             --moo-suite-path=language/waif_verb_prefix.yaml \
+            --moo-suite-path=builtins/finalizable_map_aliases.yaml \
             --candidate-root="${{ github.workspace }}" \
             --moo-suite-path=language/stack_observation.yaml \
             --moo-suite-root="${{ github.workspace }}/tests/mongoose-conformance" \
@@ -324,6 +325,7 @@ jobs:
             --moo-suite-path=builtins/distance_arguments.yaml \
             --moo-suite-path=builtins/move_false_accept_owner.yaml \
             --moo-suite-path=builtins/pcre_optional_captures.yaml \
+            --moo-suite-path=language/numeric_literal_negation.yaml \
             --moo-suite-path=root/empty_notifications.yaml \
             --moo-suite-path=builtins/queued_fork_id.yaml \
             --moo-suite-path=builtins/eval_error_unwind.yaml \
@@ -331,6 +333,7 @@ jobs:
             --moo-suite-path=builtins/clear_property_metadata.yaml \
             --moo-suite-path=builtins/renumber_owner_reads.yaml \
             --moo-suite-path=builtins/finished_tasks_anonymous_receiver.yaml \
+            --moo-suite-path=builtins/reset_max_object_reuse.yaml \
             --moo-suite-path=builtins/substitute_trailing_percent.yaml \
             --moo-suite-path=builtins/match_moo_pattern_syntax.yaml \
             --moo-suite-path=builtins/typed_callback_caller.yaml \

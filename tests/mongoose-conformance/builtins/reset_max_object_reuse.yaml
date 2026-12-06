@@ -1,0 +1,118 @@
+name: reset_max_object_reuse
+description: Creation reuses the first trailing numbered slot after recycle and reset.
+requires:
+  builtins: [create, recycle, reset_max_object, valid, max_object, recreate, toobj, toint, server_log, chparent, renumber]
+
+tests:
+  - name: create_reuses_first_recycled_id_after_reset_{count}
+    table:
+      columns: [count]
+      rows:
+        - [1]
+        - [20]
+    steps:
+      - run: |
+          before = max_object();
+          first = toobj(toint(before) + 1);
+          objs = {};
+          for i in [1..{count}]
+            objs = {@objs, create($nothing)};
+          endfor
+          was_valid = valid(objs[1]);
+          for obj in (objs)
+            recycle(obj);
+          endfor
+          now_invalid = !valid(objs[1]);
+          reset_result = reset_max_object();
+          reset_max = max_object();
+          again = create($nothing);
+          result = {objs[1] == first, was_valid, now_invalid, reset_result == 0, reset_max == before, again == first, valid(again)};
+          recycle(again);
+          reset_max_object();
+          return result;
+        as: wizard
+        expect:
+          value: [1, 1, 1, 1, 1, 1, 1]
+  - name: recreate_rejects_a_live_number_and_reuses_an_interior_recycled_slot
+    steps:
+      - run: |
+          lower = create($nothing);
+          upper = create($nothing);
+          when_live = `recreate(lower, $nothing) ! ANY';
+          recycle(lower);
+          vacant = !valid(lower);
+          again = recreate(lower, $nothing);
+          result = {when_live == E_INVARG, vacant, again == lower, valid(lower), valid(upper)};
+          recycle(again);
+          recycle(upper);
+          reset_max_object();
+          return result;
+        as: wizard
+        expect:
+          value: [1, 1, 1, 1, 1]
+  - name: recreate_rejects_the_recycled_trailing_id_after_reset
+    steps:
+      - run: |
+          trailing = create($nothing);
+          recycle(trailing);
+          reset_max_object();
+          attempt = `recreate(trailing, $nothing) ! ANY';
+          invalid = !valid(trailing);
+          if (!invalid) recycle(trailing); endif
+          return {attempt == E_INVARG, invalid};
+        as: wizard
+        expect:
+          value: [1, 1]
+  - name: reset_sees_recycle_staged_after_an_earlier_irreversible_effect
+    steps:
+      - run: |
+          before = max_object();
+          trailing = create($nothing);
+          server_log("reset_max_object_reuse boundary");
+          recycle(trailing);
+          reset_max_object();
+          reset_max = max_object();
+          again = create($nothing);
+          result = {reset_max == before, again == trailing, valid(again)};
+          recycle(again);
+          reset_max_object();
+          return result;
+        as: wizard
+        expect:
+          value: [1, 1, 1]
+  - name: reset_reuses_a_number_after_recycling_an_object_with_children
+    steps:
+      - run: |
+          child = create($nothing);
+          trailing = create($nothing);
+          chparent(child, trailing);
+          recycle(trailing);
+          reset_max_object();
+          again = create($nothing);
+          result = {again == trailing, valid(again), valid(child)};
+          recycle(again);
+          recycle(child);
+          reset_max_object();
+          return result;
+        as: wizard
+        expect:
+          value: [1, 1, 1]
+  - name: reset_reuses_the_old_number_after_renumber
+    steps:
+      - run: |
+          hole = create($nothing);
+          survivor = create($nothing);
+          trailing = create($nothing);
+          recycle(hole);
+          moved = renumber(trailing);
+          reset_max_object();
+          again = create($nothing);
+          result = {moved < survivor, again == trailing, valid(again), valid(moved)};
+          recycle(again);
+          recycle(moved);
+          recycle(survivor);
+          reset_max_object();
+          return result;
+        as: wizard
+        expect:
+          value: [1, 1, 1, 1]

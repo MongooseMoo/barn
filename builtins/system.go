@@ -743,8 +743,6 @@ func builtinVerbCacheStats(ctx *Execution, args []types.Value) types.Result {
 // builtinResetMaxObject implements reset_max_object()
 // Recomputes max/high-water object IDs from current live objects.
 func builtinResetMaxObject(ctx *Execution, args []types.Value) types.Result {
-	store := ctx.Store
-
 	if len(args) != 0 {
 		return types.Err(types.E_ARGS)
 	}
@@ -752,7 +750,10 @@ func builtinResetMaxObject(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_PERM)
 	}
 
-	store.ResetMaxObject()
+	if res, ok := beforeCoarse(ctx, "reset_max_object"); !ok {
+		return res
+	}
+	readTxn(ctx).ResetMaxObject()
 	return types.Ok(types.NewInt(0))
 }
 

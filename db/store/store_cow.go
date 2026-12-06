@@ -488,10 +488,15 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 			}
 			s.appendRecycledID(id)
 		}
-		switch {
-		case w.created != nil:
-			// ids.highWater was raised at allocation.
+		if w.created != nil {
+			// A reset may have rewound highWater since this transaction
+			// allocated the ID. Reserve the published number again.
+			casMaxID(&s.ids.highWater, id)
 			casMaxID(&s.ids.max, id)
+			w.old = s.load(id)
+		}
+		switch {
+		case w.created != nil && w.old == nil:
 			s.publishLocked(id, w.img)
 		case w.old != nil:
 			s.replaceImageLocked(id, w.old, w.img, ts)
