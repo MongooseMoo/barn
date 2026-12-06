@@ -2,6 +2,7 @@ package engine
 
 import (
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -10,11 +11,20 @@ import (
 	"github.com/MongooseMoo/barn/command"
 	"github.com/MongooseMoo/barn/config"
 	dbstore "github.com/MongooseMoo/barn/db/store"
+	"github.com/MongooseMoo/barn/internal/flightrecorder"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
 
 func TestExecuteVerbTaskSyncReturnsRecoveredTaskPanic(t *testing.T) {
+	traceConfig := flightrecorder.DefaultConfig()
+	traceConfig.Directory = t.TempDir()
+	recorder, err := flightrecorder.Start(traceConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(recorder.Stop)
+
 	store := dbstore.NewStore()
 	addServerVerbTestObject(t, store, 2, dbstore.FlagUser|dbstore.FlagWizard)
 	store.AddVerb(2, dbstore.NewVerb([]string{"panic-command"}, 2,
@@ -34,9 +44,14 @@ func TestExecuteVerbTaskSyncReturnsRecoveredTaskPanic(t *testing.T) {
 		t.Fatal("command verb was not found")
 	}
 
-	err := runtime.ExecuteVerbTaskSync(2, match, cmd, "")
+	err = runtime.ExecuteVerbTaskSync(2, match, cmd, "")
 	if err == nil || !strings.Contains(err.Error(), "internal panic: command task exploded") {
 		t.Fatalf("ExecuteVerbTaskSync error = %v, want recovered panic", err)
+	}
+	recorder.Stop()
+	files, err := os.ReadDir(traceConfig.Directory)
+	if err != nil || len(files) != 1 || !strings.HasSuffix(files[0].Name(), "-panic.trace") {
+		t.Fatalf("recovered task panic files = %v, %v", files, err)
 	}
 }
 

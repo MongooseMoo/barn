@@ -19,6 +19,7 @@ package engine
 //   BARN_MONGOOSE_PLAYERS     comma list of concurrency levels (default 1,4,16)
 //   BARN_MONGOOSE_WARMUP      warm-up window   (default 2s)
 //   BARN_MONGOOSE_MEASURE     measure window   (default 8s)
+//   BARN_MONGOOSE_FLIGHT_RECORDER=1 records the Go trace window without writing snapshots
 //   BARN_MONGOOSE_COMPLETION_TIMEOUT terminal-drain deadline per command (default 10s)
 //   BARN_MONGOOSE_PROMOTE     "0" disables PROMOTE_NUMBERS (default ON, as deployed)
 //   BARN_MONGOOSE_STALE_READS non-empty samples the clock at property reads, so the
@@ -74,6 +75,7 @@ import (
 	dbformat "github.com/MongooseMoo/barn/db/format"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/internal/admission"
+	"github.com/MongooseMoo/barn/internal/flightrecorder"
 	"github.com/MongooseMoo/barn/internal/leakcheck"
 	"github.com/MongooseMoo/barn/internal/listener"
 	"github.com/MongooseMoo/barn/internal/mooprof"
@@ -502,6 +504,14 @@ func TestMongooseRealWorkload(t *testing.T) {
 			slog.SetDefault(priorLogger)
 			logging.Level.Set(priorLevel)
 		})
+	}
+	if os.Getenv("BARN_MONGOOSE_FLIGHT_RECORDER") == "1" {
+		recorder, err := flightrecorder.Start(flightrecorder.DefaultConfig())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(recorder.Stop)
+		t.Log("Go flight recorder enabled")
 	}
 	dbPath := os.Getenv("BARN_MONGOOSE_DB")
 	if dbPath == "" {

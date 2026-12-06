@@ -55,6 +55,10 @@ func newRootCommand() *cobra.Command {
 	b.logs = cli.AddLogFlags(flags, b.cfg.LogLevel)
 	flags.StringVar(&b.cfg.LogDir, "log-dir", b.cfg.LogDir, "JSON log file `dir`ectory (empty disables the file sink)")
 	flags.StringVar(&b.logFile, "log-file", "", "Append text logs to `file` instead of stderr (USR1 reopens on POSIX)")
+	flags.BoolVar(&b.cfg.FlightRecorderEnabled, "flight-recorder", false, "Keep a recent Go execution trace for diagnostics")
+	flags.DurationVar(&b.cfg.FlightRecorder.MinAge, "flight-recorder-min-age", b.cfg.FlightRecorder.MinAge, "Target recorded `duration`")
+	flags.Uint64Var(&b.cfg.FlightRecorder.MaxBytes, "flight-recorder-max-bytes", b.cfg.FlightRecorder.MaxBytes, "Target trace window in `bytes`")
+	flags.DurationVar(&b.cfg.FlightRecorder.CheckpointThreshold, "flight-recorder-checkpoint-threshold", b.cfg.FlightRecorder.CheckpointThreshold, "Capture when a checkpoint exceeds this `duration`")
 	flags.IntVar(&b.gomem, "gomemlimit-mib", 0, "Go soft memory limit in `MiB` (0 leaves it unset)")
 	flags.IntVar(&b.gogc, "gogc", -1, "Go GC target `percent`age (-1 keeps $GOGC or Barn's default)")
 

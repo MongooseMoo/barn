@@ -18,6 +18,7 @@ import (
 	dbformat "github.com/MongooseMoo/barn/db/format"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/engine"
+	"github.com/MongooseMoo/barn/internal/flightrecorder"
 	"github.com/MongooseMoo/barn/internal/listener"
 	"github.com/MongooseMoo/barn/metrics"
 	"github.com/MongooseMoo/barn/task"
@@ -522,6 +523,7 @@ func (s *Server) checkpointWith(begin checkpointFactory, ordinary bool, mode che
 
 	if err := s.dumpCheckpoint(begin, ordinary, mode); err != nil {
 		_ = s.callCheckpointFinished(false)
+		flightrecorder.Checkpoint(time.Since(start))
 		return err
 	}
 
@@ -533,6 +535,7 @@ func (s *Server) checkpointWith(begin checkpointFactory, ordinary bool, mode che
 	elapsed := time.Since(start)
 
 	slog.Info("checkpoint complete", slog.Int64("duration_ms", elapsed.Milliseconds()))
+	flightrecorder.Checkpoint(elapsed)
 	return nil
 }
 
@@ -640,7 +643,9 @@ func (s *Server) shutdownWithCheckpoint(begin checkpointFactory) error {
 	if s.checkpointInterval > 0 || signalShutdown {
 		var err error
 		if signalShutdown {
+			start := time.Now()
 			err = s.dumpCheckpoint(begin, true, checkpointTerminal)
+			flightrecorder.Checkpoint(time.Since(start))
 		} else {
 			err = s.checkpointWith(begin, true, checkpointTerminal)
 		}
