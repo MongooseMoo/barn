@@ -151,6 +151,20 @@ func (tx *StoreTxn) StagedTaskRow(id int64) (TaskRow, bool) {
 	return row, staged
 }
 
+// VisitStagedTaskRowValues visits the value of every task row this
+// transaction has staged and not yet published. A resume() value waits there
+// until the commit hands it to the resumed task, so it is a GC root of the
+// transaction's owner. The owner goroutine must not be using the transaction
+// meanwhile.
+func (tx *StoreTxn) VisitStagedTaskRowValues(visit func(types.Value)) {
+	if tx == nil || tx.staged == nil {
+		return
+	}
+	for _, row := range tx.staged.taskWrites {
+		visit(row.Value)
+	}
+}
+
 // StageTaskRow writes task id's row at this transaction's commit. The direct
 // transaction publishes it at once.
 func (tx *StoreTxn) StageTaskRow(id int64, row TaskRow) {

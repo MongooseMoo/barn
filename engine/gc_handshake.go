@@ -105,18 +105,21 @@ func (s *Runtime) leasesParkedLocked() bool {
 	return true
 }
 
-// collectParkedRoots adds a parked VM's roots: its own values and the property
-// values only its transaction holds (staged writes, anonymous read copies).
+// collectParkedRoots adds a parked VM's roots: its own values, the property
+// values only its transaction holds (staged writes, anonymous read copies) and
+// the resume() values in its staged task rows.
 func collectParkedRoots(exec *vm.VM, anon map[types.ObjID]struct{}, waifs *types.WaifSet) {
 	vm.CollectAnonymousRefsFromVM(exec, anon)
 	vm.CollectWaifsFromVMInto(exec, waifs)
 	if exec.Context == nil {
 		return
 	}
-	exec.Context.StoreTxn.VisitPrivatePropertyValues(func(value types.Value) {
+	visit := func(value types.Value) {
 		types.CollectAnonymousRefs(value, anon, true)
 		waifs.AddReachable(value, true)
-	})
+	}
+	exec.Context.StoreTxn.VisitPrivatePropertyValues(visit)
+	exec.Context.StoreTxn.VisitStagedTaskRowValues(visit)
 }
 
 // addParkedHistoryRoots adds what each parked snapshot is served from history

@@ -160,6 +160,13 @@ func newRuntimeWithRegistry(store *dbstore.Store, options config.Options, worker
 		if !ok {
 			return nil
 		}
+		// resume() hands its value to the target only when this transaction
+		// commits; until then the staged row is the value's only holder.
+		if ctx != nil {
+			ctx.StoreTxn.VisitStagedTaskRowValues(func(value types.Value) {
+				types.CollectAnonymousRefs(value, siblingAnon, true)
+			})
+		}
 		if !beforeSweep() {
 			return nil
 		}
