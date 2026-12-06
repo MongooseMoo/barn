@@ -126,8 +126,8 @@ func TestParseHTTPMessageHeaderStatesAndConsumption(t *testing.T) {
 					result := mustMapValue(t, value)
 					if test.errorCode != "" {
 						errorValue, ok := result.MapGet(types.NewStr("error"))
-						if !ok || errorValue.Type() != types.TYPE_LIST || len(errorValue.Elements()) != 1 || errorValue.Get(1).Str() != test.errorCode {
-							t.Fatalf("error result=%v, want %s", result, test.errorCode)
+						if !ok || errorValue.Type() != types.TYPE_LIST || len(errorValue.Elements()) != 2 || errorValue.Get(1).Str() != test.errorCode || errorValue.Get(2).Str() != httpErrorDescription(test.errorCode) {
+							t.Fatalf("error result=%v, want {%s, %s}", result, test.errorCode, httpErrorDescription(test.errorCode))
 						}
 						return
 					}

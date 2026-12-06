@@ -554,3 +554,222 @@ func TestKilledHTTPReadClearsBufferAndAllowsFreshParse(t *testing.T) {
 		t.Fatalf("got foo header %q", got)
 	}
 }
+
+func TestReadHTTPCaseInsensitiveTypeAndPermBeforeInvarg(t *testing.T) {
+	// Non-wizard targeting an unconnected object they do not own must get E_PERM
+	// (not E_INVARG), even with uppercase type strings.
+	ctx := newReadHTTPTestExecution(t, 2, 3, false, 50, 0)
+	// Replace connection manager with one that has no connection for #7.
+	configureTestHost(ctx.Session, func(host *Host) {
+		host.ConnManager = &stubConnManager{}
+	})
+
+	for _, kind := range []string{"REQUEST", "RESPONSE", "Request", "rEsPoNsE"} {
+		result := builtinReadHTTP(ctx, []types.Value{types.NewStr(kind), types.NewObj(7)})
+		if !result.IsError() || result.Error != types.E_PERM {
+			t.Fatalf("read_http(%q, #7) = %#v, want E_PERM", kind, result)
+		}
+	}
+
+	// Invalid type still raises E_INVARG before permission checks.
+	if result := builtinReadHTTP(ctx, []types.Value{types.NewStr("bogus"), types.NewObj(7)}); !result.IsError() || result.Error != types.E_INVARG {
+		t.Fatalf("read_http(bogus, #7) = %#v, want E_INVARG", result)
+	}
+
+	// Uppercase type succeeds for an authorized live connection and normalizes kind.
+	authCtx := newReadHTTPTestExecution(t, 2, 2, false, 51, 0)
+	if result := builtinReadHTTP(authCtx, []types.Value{types.NewStr("REQUEST"), types.NewObj(7)}); result.Flow != types.FlowSuspend {
+		t.Fatalf("read_http(REQUEST, #7) = %#v, want suspend", result)
+	}
+	if handled, _ := authCtx.Session.HandleHeldInput(7, 7, "GET /upper HTTP/1.1~0D~0A~0D~0A", false); !handled {
+		t.Fatal("expected input to be handled by uppercase REQUEST waiter")
+	}
+	if got := mustStringAt(t, mustMapValue(t, authCtx.Task.WakeValue), "uri"); got != "/upper" {
+		t.Fatalf("got uri %q, want /upper", got)
+	}
+}
+
+type closedStubConn struct {
+	*stubConn
+	done <-chan struct{}
+}
+
+func (c closedStubConn) Done() <-chan struct{} { return c.done }
+
+func TestReadHTTPRejectsClosedConnectionViaLiveCheck(t *testing.T) {
+	ctx := newReadHTTPTestExecution(t, 2, 2, true, 52, 52)
+	closed := make(chan struct{})
+	close(closed)
+	configureTestHost(ctx.Session, func(host *Host) {
+		host.ConnManager = &stubConnManager{conn: closedStubConn{
+			stubConn: &stubConn{id: 7, lastInputTaskID: 52},
+			done:     closed,
+		}}
+	})
+
+	if result := builtinReadHTTP(ctx, []types.Value{types.NewStr("request"), types.NewObj(7)}); !result.IsError() || result.Error != types.E_INVARG {
+		t.Fatalf("explicit read_http on closed connection = %#v, want E_INVARG", result)
+	}
+	if result := builtinReadHTTP(ctx, []types.Value{types.NewStr("request")}); !result.IsError() || result.Error != types.E_INVARG {
+		t.Fatalf("implicit read_http on closed connection = %#v, want E_INVARG", result)
+	}
+}
+
+func TestParseHTTPEmptyBodyOmitsBodyKey(t *testing.T) {
+	cases := []struct {
+		name string
+		kind string
+		raw  string
+	}{
+		{"request content-length 0", "request", "POST / HTTP/1.1\r\nContent-Length: 0\r\n\r\n"},
+		{"request empty chunked", "request", "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"},
+		{"response content-length 0", "response", "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"},
+		{"response empty chunked", "response", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			value, consumed, complete := parseHTTPMessage(tc.kind, []byte(tc.raw))
+			if !complete || consumed != len(tc.raw) {
+				t.Fatalf("complete=%v consumed=%d, want true %d", complete, consumed, len(tc.raw))
+			}
+			m := mustMapValue(t, value)
+			if _, hasBody := m.MapGet(types.NewStr("body")); hasBody {
+				t.Fatalf("expected empty body to omit body key, got %v", value)
+			}
+		})
+	}
+}
+
+func TestParseHTTPVersionValidation(t *testing.T) {
+	cases := []struct {
+		name    string
+		kind    string
+		raw     string
+		wantErr string
+	}{
+		{"valid request 1.1", "request", "GET / HTTP/1.1\r\n\r\n", ""},
+		{"valid request 2.0", "request", "GET / HTTP/2.0\r\n\r\n", ""},
+		{"invalid request non-HTTP", "request", "GET / NOT_HTTP\r\n\r\n", "INVALID_CONSTANT"},
+		{"invalid request major 0", "request", "GET / HTTP/0.9\r\n\r\n", "INVALID_VERSION"},
+		{"invalid request minor alpha", "request", "GET / HTTP/1.x\r\n\r\n", "INVALID_VERSION"},
+		{"invalid request major too large", "request", "GET / HTTP/1000.0\r\n\r\n", "INVALID_VERSION"},
+		{"invalid request missing dot", "request", "GET / HTTP/11\r\n\r\n", "INVALID_VERSION"},
+		{"valid response 1.1", "response", "HTTP/1.1 200 OK\r\n\r\n", ""},
+		{"invalid response major 0", "response", "HTTP/0.9 200 OK\r\n\r\n", "INVALID_VERSION"},
+		{"invalid response minor alpha", "response", "HTTP/1.x 200 OK\r\n\r\n", "INVALID_VERSION"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			value, _, complete := parseHTTPMessage(tc.kind, []byte(tc.raw))
+			if !complete {
+				t.Fatalf("expected complete parse for %q", tc.raw)
+			}
+			if tc.wantErr == "" {
+				if _, hasErr := mustMapValue(t, value).MapGet(types.NewStr("error")); hasErr {
+					t.Fatalf("unexpected error for %q: %v", tc.raw, value)
+				}
+				return
+			}
+			if want := newHTTPErrorValue(tc.wantErr); !value.Equal(want) {
+				t.Fatalf("got %v, want %v", value, want)
+			}
+		})
+	}
+}
+
+func TestParseHTTPHeaderOverflowAndBodyLimits(t *testing.T) {
+	t.Run("incomplete start line exceeds header limit", func(t *testing.T) {
+		raw := "GET /" + strings.Repeat("a", httpMaxHeaderSize)
+		value, consumed, complete := parseHTTPMessage("request", []byte(raw))
+		if !complete || consumed != len(raw) {
+			t.Fatalf("complete=%v consumed=%d, want true %d", complete, consumed, len(raw))
+		}
+		if want := newHTTPErrorValue("HEADER_OVERFLOW"); !value.Equal(want) {
+			t.Fatalf("got %v, want %v", value, want)
+		}
+	})
+
+	t.Run("endless header lines exceed header limit", func(t *testing.T) {
+		var b strings.Builder
+		b.WriteString("GET / HTTP/1.1\r\n")
+		for b.Len() <= httpMaxHeaderSize {
+			b.WriteString("X-Pad: " + strings.Repeat("x", 1024) + "\r\n")
+		}
+		raw := b.String()
+		value, consumed, complete := parseHTTPMessage("request", []byte(raw))
+		if !complete || consumed != len(raw) {
+			t.Fatalf("complete=%v consumed=%d, want true %d", complete, consumed, len(raw))
+		}
+		if want := newHTTPErrorValue("HEADER_OVERFLOW"); !value.Equal(want) {
+			t.Fatalf("got %v, want %v", value, want)
+		}
+	})
+
+	t.Run("huge content-length rejected immediately without waiting for body", func(t *testing.T) {
+		var parser httpMessageParser
+		raw := []byte("POST / HTTP/1.1\r\nContent-Length: 999999999999\r\n\r\n")
+		value, consumed, complete := parser.parseWithLimit("request", raw, 1024)
+		if !complete || consumed != len(raw) {
+			t.Fatalf("complete=%v consumed=%d, want true %d", complete, consumed, len(raw))
+		}
+		if want := newHTTPErrorValue("CB_body"); !value.Equal(want) {
+			t.Fatalf("got %v, want %v", value, want)
+		}
+	})
+
+	t.Run("huge chunk size rejected immediately without buffering", func(t *testing.T) {
+		var parser httpMessageParser
+		raw := []byte("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n7FFFFFFFFFFFFFFF\r\n")
+		value, consumed, complete := parser.parseWithLimit("request", raw, 1024)
+		if !complete || consumed != len(raw) {
+			t.Fatalf("complete=%v consumed=%d, want true %d", complete, consumed, len(raw))
+		}
+		if want := newHTTPErrorValue("CB_body"); !value.Equal(want) {
+			t.Fatalf("got %v, want %v", value, want)
+		}
+	})
+
+	t.Run("chunked body exceeding max_string_concat rejected", func(t *testing.T) {
+		var parser httpMessageParser
+		raw := []byte("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nabcd\r\n4\r\nefgh\r\n0\r\n\r\n")
+		value, consumed, complete := parser.parseWithLimit("request", raw, 6)
+		if !complete || consumed != len(raw) {
+			t.Fatalf("complete=%v consumed=%d, want true %d", complete, consumed, len(raw))
+		}
+		if want := newHTTPErrorValue("CB_body"); !value.Equal(want) {
+			t.Fatalf("got %v, want %v", value, want)
+		}
+	})
+
+	t.Run("chunked trailers exceeding header limit rejected", func(t *testing.T) {
+		var b strings.Builder
+		b.WriteString("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n")
+		for b.Len() <= httpMaxHeaderSize+100 {
+			b.WriteString("X-Trailer: " + strings.Repeat("t", 1024) + "\r\n")
+		}
+		raw := []byte(b.String())
+		value, consumed, complete := parseHTTPMessage("request", raw)
+		if !complete || consumed != len(raw) {
+			t.Fatalf("complete=%v consumed=%d, want true %d", complete, consumed, len(raw))
+		}
+		if want := newHTTPErrorValue("HEADER_OVERFLOW"); !value.Equal(want) {
+			t.Fatalf("got %v, want %v", value, want)
+		}
+	})
+
+	t.Run("bufferHTTPInputWithLimit caps total buffer without unbounded append", func(t *testing.T) {
+		state := &httpHeldInput{}
+		huge := strings.Repeat("a", httpMaxHeaderSize+2048)
+		bufferHTTPInputWithLimit(state, huge, false, 1024)
+		if len(state.buffer) != 0 {
+			t.Fatalf("expected buffer cleared on overflow, got %d bytes", len(state.buffer))
+		}
+		value, complete := takeHTTPMessageWithLimit(state, "request", 1024)
+		if !complete {
+			t.Fatal("expected overflow error message immediately")
+		}
+		if want := newHTTPErrorValue("HEADER_OVERFLOW"); !value.Equal(want) {
+			t.Fatalf("got %v, want %v", value, want)
+		}
+	})
+}
