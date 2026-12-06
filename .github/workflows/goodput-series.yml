@@ -27,6 +27,7 @@ on:
     paths:
       - .github/workflows/goodput-series.yml
       - scripts/goodput_series.py
+      - scripts/goodput_harness.sh
 
 permissions:
   contents: read
@@ -47,6 +48,12 @@ env:
   # average is below this; otherwise the run records nothing.
   IDLE_LOAD: 8
   IDLE_WAIT_MINUTES: 30
+  # The harness's settings for every run (scripts/goodput_harness.sh sets
+  # BARN_MONGOOSE_PLAYERS from LEVELS).
+  BARN_MONGOOSE_BENCH: '1'
+  BARN_MONGOOSE_WARMUP: 5s
+  BARN_MONGOOSE_MEASURE: 30s
+  BARN_MONGOOSE_GOGC: '400'
 
 jobs:
   measure:
@@ -73,11 +80,8 @@ jobs:
       - name: Copy the database and check it is the pinned one
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/goodput"
-          cp "$FIXTURE" "$RUNNER_TEMP/goodput/mongoose.db"
-          cp "$SOUND_DB" "$RUNNER_TEMP/goodput/sound.sqlite"
-          echo "$FIXTURE_SHA256  $RUNNER_TEMP/goodput/mongoose.db" | sha256sum --check --quiet
-          echo "$SOUND_DB_SHA256  $RUNNER_TEMP/goodput/sound.sqlite" | sha256sum --check --quiet
+          bash scripts/goodput_harness.sh copy "$FIXTURE" "$FIXTURE_SHA256" "$RUNNER_TEMP/goodput/mongoose.db"
+          bash scripts/goodput_harness.sh copy "$SOUND_DB" "$SOUND_DB_SHA256" "$RUNNER_TEMP/goodput/sound.sqlite"
 
       - name: Build the harness
         run: go test -c -o "$RUNNER_TEMP/goodput/engine.test" ./engine
@@ -86,16 +90,12 @@ jobs:
         id: idle
         run: |
           set -euo pipefail
-          for _ in $(seq $((IDLE_WAIT_MINUTES * 2))); do
-            load=$(cut -d' ' -f1 /proc/loadavg)
-            if awk -v load="$load" -v limit="$IDLE_LOAD" 'BEGIN { exit !(load < limit) }'; then
-              echo "load=$load" >> "$GITHUB_OUTPUT"
-              echo "1-minute load average $load; measuring."
-              exit 0
-            fi
-            sleep 30
-          done
-          echo "::notice::Load average stayed at or above $IDLE_LOAD for $IDLE_WAIT_MINUTES minutes (now $load); no point taken."
+          if load=$(bash scripts/goodput_harness.sh idle); then
+            echo "load=$load" >> "$GITHUB_OUTPUT"
+            echo "1-minute load average $load; measuring."
+          else
+            echo "::notice::Load average stayed at or above $IDLE_LOAD for $IDLE_WAIT_MINUTES minutes (now $load); no point taken."
+          fi
 
       # The harness runs from the checkout's engine directory and copies the
       # sound catalog into the checkout's files/ directory.
@@ -109,77 +109,15 @@ jobs:
         if: steps.idle.outputs.load
         working-directory: engine
         env:
-          BARN_MONGOOSE_BENCH: '1'
-          BARN_MONGOOSE_PLAYERS: ${{ env.LEVELS }}
-          BARN_MONGOOSE_WARMUP: 5s
-          BARN_MONGOOSE_MEASURE: 30s
-          BARN_MONGOOSE_GOGC: '400'
+          BARN_MONGOOSE_SOUND_DB: ${{ runner.temp }}/goodput/sound.sqlite
         run: |
           set -uo pipefail
-          umask 077
-          export BARN_MONGOOSE_DB="$RUNNER_TEMP/goodput/mongoose.db"
-          export BARN_MONGOOSE_SOUND_DB="$RUNNER_TEMP/goodput/sound.sqlite"
-          keep_failure() (
-            local store="$HOME/.local/state/barn/goodput-failures"
-            local stage bundle
-            install -d -m 0700 -- "$store" || return
-            stage=$(mktemp -d "$RUNNER_TEMP/goodput/failure-XXXXXX") || return
-            bundle=$(mktemp "$store/.failure-XXXXXX") || return
-            trap 'rm -f -- "$bundle"' EXIT
-            tail -c 16M -- "$out" > "$stage/harness.txt" || return
-            if [ -n "${BARN_MONGOOSE_LOG_DIR:-}" ] && [ -f "$BARN_MONGOOSE_LOG_DIR/latest.jsonl" ]; then
-              tail -c 16M -- "$BARN_MONGOOSE_LOG_DIR/latest.jsonl" > "$stage/latest.jsonl" || return
-            fi
-            printf 'commit=%s\nsample=%s\nexit=%s\nfixture_sha256=%s\nsound_db_sha256=%s\nmax_bytes_per_log=16777216\n' \
-              "$GITHUB_SHA" "$run" "$status" "$FIXTURE_SHA256" "$SOUND_DB_SHA256" > "$stage/run.txt" || return
-            tar -czf "$bundle" -C "$stage" . || return
-            mv -T -- "$bundle" "$store/run-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.tar.gz" || return
-            find "$store" -maxdepth 1 -type f -name 'run-*.tar.gz' -printf '%T@ %f\n' \
-              | sort -nr | tail -n +11 | cut -d ' ' -f2- \
-              | while IFS= read -r archive; do rm -- "$store/$archive" || exit; done
-          )
-          idle() {
-            for _ in $(seq $((IDLE_WAIT_MINUTES * 2))); do
-              load=$(cut -d' ' -f1 /proc/loadavg)
-              awk -v load="$load" -v limit="$IDLE_LOAD" 'BEGIN { exit !(load < limit) }' && return 0
-              sleep 30
-            done
-            return 1
-          }
           for run in $(seq "$RUNS"); do
-            if [ "$run" -gt 1 ] && ! idle; then
+            if [ "$run" -gt 1 ] && ! load=$(bash ../scripts/goodput_harness.sh idle); then
               echo "::notice::Load average stayed at or above $IDLE_LOAD for $IDLE_WAIT_MINUTES minutes before run $run (now $load); no point taken."
               exit 0
             fi
-            echo "run $run: load $(cut -d' ' -f1 /proc/loadavg) before it"
-            out="$RUNNER_TEMP/goodput/run-$run.txt"
-            # An opt-in diagnostic run gets its own temporary JSON collector.
-            if [ -n "${BARN_MONGOOSE_LOG_DIR:-}" ]; then
-              export BARN_MONGOOSE_LOG_DIR="$RUNNER_TEMP/goodput/run-$run-logs"
-            fi
-            started=$(date +%s)
-            # The step's shell is `bash -e`: a failing command outside a
-            # condition ends the step on the spot, so the harness's status and
-            # an empty grep are caught here, and the run's verdict below prints.
-            status=0
-            "$RUNNER_TEMP/goodput/engine.test" -test.run '^TestMongooseRealWorkload$' -test.v -test.timeout 20m > "$out" 2>&1 || status=$?
-            # Numbers and the test's verdict only; the rest can name players.
-            measures='players=[0-9]+ goodput=[0-9]+/s failed=[0-9]+ uncaught=[0-9]+ abort=[0-9.]+% elided=[0-9]+'
-            timings='p50=[0-9.]+(us|ms|s) p99=[0-9.]+(us|ms|s) p999=[0-9.]+(us|ms|s) max=[0-9.]+(us|ms|s)'
-            allocs='allocs/op=[0-9]+ bytes/op=[0-9]+ GCs=[0-9]+'
-            verdict='^(--- (PASS|FAIL): TestMongooseRealWorkload|PASS$|FAIL$|panic:)'
-            grep -oE "$measures $timings $allocs\$|$verdict" "$out" | sed "s/^/run $run: /" || true
-            load_after=$(cut -d' ' -f1 /proc/loadavg)
-            echo "load_after=$load_after" >> "$out"
-            echo "run $run: exit $status after $(( $(date +%s) - started )) s, load $load_after"
-            if [ "$status" -ne 0 ]; then
-              if keep_failure >/dev/null 2>&1; then
-                echo "::error::Harness run $run failed. Private evidence: ~/.local/state/barn/goodput-failures/run-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.tar.gz on $RUNNER_NAME."
-              else
-                echo "::error::Harness run $run failed, and private evidence could not be saved on $RUNNER_NAME."
-              fi
-              exit "$status"
-            fi
+            bash ../scripts/goodput_harness.sh run "$RUNNER_TEMP/goodput/engine.test" "$RUNNER_TEMP/goodput/mongoose.db"               "$FIXTURE_SHA256" "$RUNNER_TEMP/goodput/run-$run.txt" "run $run" || exit
           done
           echo "complete=true" >> "$GITHUB_OUTPUT"
 
@@ -215,3 +153,108 @@ jobs:
           python3 scripts/goodput_series.py check --repo "$GITHUB_REPOSITORY"
           --newest "$RUNNER_TEMP/goodput/point.json"
           --open-issue "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+  # A new pin starts a new series (the alarm compares points on one fixture
+  # only), so a slower world could arrive unseen with the pull request that pins
+  # it: #1678 moved the pin from 2026-11-12T0055 to 2026-12-05T0646 and master's
+  # goodput fell from about 755/s to 69/s at 16 players and from 68/s to 41/s at
+  # one player with no alarm. A pull request that changes FIXTURE or
+  # FIXTURE_SHA256 therefore measures the base commit's engine on both fixtures,
+  # runs alternating, and fails when the new fixture's median goodput at either
+  # level is more than the alarm's SHIFT below the old one's.
+  repin:
+    name: Compare goodput on the old and new pinned fixtures
+    needs: measure
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ fromJSON(vars.WORKSTATION_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+
+      - name: Compare the base and head pins
+        id: pins
+        run: |
+          set -euo pipefail
+          pin() { awk -v key="$1:" '$1 == key { print $2 }' base/.github/workflows/goodput-series.yml; }
+          base_fixture=$(pin FIXTURE)
+          base_sha=$(pin FIXTURE_SHA256)
+          if [ -z "$base_fixture" ] || [ -z "$base_sha" ]; then
+            echo "::error::The base commit's goodput-series.yml names no FIXTURE or FIXTURE_SHA256."
+            exit 1
+          fi
+          if [ "$base_fixture" = "$FIXTURE" ] && [ "$base_sha" = "$FIXTURE_SHA256" ]; then
+            echo "::notice::This pull request does not change the pinned fixture ($FIXTURE_SHA256); no re-pin comparison."
+            exit 0
+          fi
+          {
+            echo "changed=true"
+            echo "fixture=$base_fixture"
+            echo "sha256=$base_sha"
+          } >> "$GITHUB_OUTPUT"
+          echo "Pinned fixture changes from $base_fixture ($base_sha) to $FIXTURE ($FIXTURE_SHA256)."
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        if: steps.pins.outputs.changed
+        with:
+          go-version-file: base/go.mod
+          cache: ${{ runner.environment == 'github-hosted' }}
+
+      - name: Copy both databases and check them against their pins
+        if: steps.pins.outputs.changed
+        env:
+          BASE_FIXTURE: ${{ steps.pins.outputs.fixture }}
+          BASE_FIXTURE_SHA256: ${{ steps.pins.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          bash scripts/goodput_harness.sh copy "$BASE_FIXTURE" "$BASE_FIXTURE_SHA256" "$RUNNER_TEMP/repin/base.db"
+          bash scripts/goodput_harness.sh copy "$FIXTURE" "$FIXTURE_SHA256" "$RUNNER_TEMP/repin/head.db"
+          bash scripts/goodput_harness.sh copy "$SOUND_DB" "$SOUND_DB_SHA256" "$RUNNER_TEMP/repin/sound.sqlite"
+
+      - name: Build the base commit's harness
+        if: steps.pins.outputs.changed
+        working-directory: base
+        run: go test -c -o "$RUNNER_TEMP/repin/engine.test" ./engine
+
+      # Every run must start idle: a gate that skips would let the new pin in
+      # unmeasured, so a busy machine fails the job instead (re-run it later).
+      - name: Run the harness on both databases, alternating
+        if: steps.pins.outputs.changed
+        working-directory: base/engine
+        env:
+          BARN_MONGOOSE_SOUND_DB: ${{ runner.temp }}/repin/sound.sqlite
+          BASE_FIXTURE_SHA256: ${{ steps.pins.outputs.sha256 }}
+        run: |
+          set -uo pipefail
+          for run in $(seq "$RUNS"); do
+            for side in base head; do
+              if ! load=$(bash "$GITHUB_WORKSPACE/scripts/goodput_harness.sh" idle); then
+                echo "::error::Load average stayed at or above $IDLE_LOAD for $IDLE_WAIT_MINUTES minutes before $side run $run (now $load); the fixtures were not compared."
+                exit 1
+              fi
+              sha=$FIXTURE_SHA256
+              [ "$side" = base ] && sha=$BASE_FIXTURE_SHA256
+              bash "$GITHUB_WORKSPACE/scripts/goodput_harness.sh" run "$RUNNER_TEMP/repin/engine.test" "$RUNNER_TEMP/repin/$side.db" \
+                "$sha" "$RUNNER_TEMP/repin/$side-$run.txt" "$side $run" || exit
+            done
+          done
+
+      - name: Compare goodput on the two databases
+        if: steps.pins.outputs.changed
+        env:
+          BASE_FIXTURE_SHA256: ${{ steps.pins.outputs.sha256 }}
+        run: >-
+          python3 scripts/goodput_series.py repin --levels "$LEVELS"
+          --base-fixture "$BASE_FIXTURE_SHA256" --head-fixture "$FIXTURE_SHA256"
+          --base "$RUNNER_TEMP"/repin/base-*.txt --head "$RUNNER_TEMP"/repin/head-*.txt
+
+      - name: Remove the database copies and the harness output
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/repin"

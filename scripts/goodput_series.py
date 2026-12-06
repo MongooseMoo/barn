@@ -166,6 +166,25 @@ def past_points(repo):
     return sorted(points, key=lambda p: p["measured_at"])
 
 
+def repin(base_outputs, head_outputs, levels):
+    """Goodput on a newly pinned fixture against the old one, the same engine running on both.
+
+    A new pin restarts the series, so the alarm above cannot see a slower world arrive
+    with it. Returns one (players, base median, head median, shift as a fraction, worse)
+    per level; worse is True when the head fixture's median is more than SHIFT below the
+    base fixture's. Raises as point() does for a run without a level or with failed commands.
+    """
+    was, now = point(base_outputs, levels), point(head_outputs, levels)
+    rows = []
+    for level in levels:
+        before, after = was[level]["goodput"], now[level]["goodput"]
+        if before <= 0:
+            raise ValueError(f"the base fixture's median goodput at {level} players is {before:g}/s")
+        shift = (after - before) / before
+        rows.append((level, before, after, shift, shift < -SHIFT))
+    return rows
+
+
 def after_close(points, closed):
     """Points measured after the newest alarm issue was closed (all of them when none was).
 
@@ -189,7 +208,26 @@ def main():
     check.add_argument("--repo", required=True, help="owner/name")
     check.add_argument("--open-issue", metavar="RUN_URL", help="report an alarm as an issue naming this run")
     check.add_argument("--newest", type=Path, help="this run's point, which no finished run holds yet")
+    gate = commands.add_parser("repin", help="fail when a newly pinned fixture gives lower goodput than the old one")
+    gate.add_argument("--levels", default="1,16")
+    gate.add_argument("--base-fixture", required=True, help="sha256 of the old pinned database")
+    gate.add_argument("--head-fixture", required=True, help="sha256 of the new pinned database")
+    gate.add_argument("--base", nargs="+", type=Path, required=True, help="harness outputs on the old database")
+    gate.add_argument("--head", nargs="+", type=Path, required=True, help="harness outputs on the new database")
     args = parser.parse_args()
+
+    if args.command == "repin":
+        read = [[path.read_text(encoding="utf-8", errors="replace") for path in paths] for paths in (args.base, args.head)]
+        rows = repin(*read, args.levels.split(","))
+        print(f"base fixture {args.base_fixture}: {len(args.base)} runs; head fixture {args.head_fixture}: {len(args.head)} runs")
+        for level, before, after, shift, worse in rows:
+            print(f"{level} players: median goodput {before:g}/s on the base fixture, {after:g}/s on the head fixture "
+                  f"({shift:+.1%}){' - more than ' + format(SHIFT, '.0%') + ' lower' if worse else ''}")
+        if any(worse for *_, worse in rows):
+            print(f"::error::The newly pinned fixture lowers goodput by more than {SHIFT:.0%}; "
+                  f"the new pin would hide a slower world from the goodput alarm.")
+            return 1
+        return 0
 
     if args.command == "point":
         outputs = [path.read_text(encoding="utf-8", errors="replace") for path in args.outputs]
