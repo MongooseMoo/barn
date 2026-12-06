@@ -340,11 +340,15 @@ func TestBarnSuspendedTaskShapesCheckpointAsToastFrames(t *testing.T) {
 
 const (
 	toastFormProgram = "#0.log = {@#0.log, \"toast\"};\nsuspend(100);\n#0.log = {@#0.log, \"toast resumed\"};"
-	// Paused where the variables Toast holds unbound depend on the path taken
-	// (TestExportRefusesPathDependentPushClear), which Barn does not write in
-	// Toast's form.
-	barnFormProgram = "n = 1;\nm = n;\n#0.other = {@#0.other, \"body\"};\nwhile ((n = suspend(100)) == 0)\nbreak;\nendwhile\n#0.other = {@#0.other, \"resumed\"};"
+	// Paused in the :initialize a create calls (barnFormVerbs), a continuation
+	// stock Toast does not resume from its checkpoint, so Barn keeps the task
+	// in its own frame form.
+	barnFormProgram = "#0.other = {@#0.other, \"body\"};\ncreate(#0);\n#0.other = {@#0.other, \"resumed\"};"
 )
+
+// barnFormVerbs are the verbs barnFormProgram needs: the new child's
+// inherited :initialize suspends.
+var barnFormVerbs = map[string]string{"initialize": "suspend(100);"}
 
 // pauseMixedTasks starts one task in a shape Toast can hold and one it
 // cannot, lets both suspend, and returns the checkpoint's snapshots.
@@ -378,7 +382,7 @@ func pauseMixedTasks(t *testing.T, rt *Runtime) []task.Snapshot {
 // whole in Barn's frame form beside the Toast-form ones, and Barn reloads and
 // finishes all of them.
 func TestCheckpointKeepsBarnFormTaskBesideToastFormTasks(t *testing.T) {
-	store := newToastExportStore(t, nil)
+	store := newToastExportStore(t, barnFormVerbs)
 	if code := store.DirectTxn().DefineProperty(0, "other", dbstore.NewProperty(types.NewList(nil), 2, dbstore.PropRead|dbstore.PropWrite, false, true)); code != types.E_NONE {
 		t.Fatalf("define #0.other: %s", code)
 	}
@@ -427,17 +431,15 @@ func TestCheckpointKeepsBarnFormTaskBesideToastFormTasks(t *testing.T) {
 }
 
 func TestBarnFrameCheckpointPreservesDisabledVerbDebug(t *testing.T) {
-	store := newToastExportStore(t, nil)
+	store := newToastExportStore(t, barnFormVerbs)
 	_, code := store.AddVerb(0, dbstore.NewVerb([]string{"park"}, 2,
 		dbstore.VerbRead|dbstore.VerbExecute,
 		dbstore.VerbArgs{This: "this", Prep: "none", That: "this"},
 		[]string{
-			// The variable cleared before the suspend depends on the path.
-			"n = 1;",
-			"m = n;",
-			"while ((n = suspend(100)) == 0)",
-			"break;",
-			"endwhile",
+			// The create's :initialize suspends: Barn keeps the task in its
+			// own frame form.
+			"m = 1;",
+			"create(#0);",
 			"#0.log = {m, 1 / 0};",
 		}))
 	if code != types.E_NONE {
@@ -450,7 +452,7 @@ func TestBarnFrameCheckpointPreservesDisabledVerbDebug(t *testing.T) {
 		t.Fatalf("suspended tasks = %d, want 1", len(suspended))
 	}
 	frames := suspended[0].VM.Frames
-	if frame := frames[len(frames)-1]; frame.Verb != "park" || frame.Native != nil || frame.VerbDebug {
+	if frame := frames[len(frames)-2]; frame.Verb != "park" || frame.Native != nil || frame.VerbDebug {
 		t.Fatalf("suspended frame verb=%q native=%v debug=%v, want Barn-form park without debug",
 			frame.Verb, frame.Native != nil, frame.VerbDebug)
 	}
@@ -468,7 +470,7 @@ func TestBarnFrameCheckpointPreservesDisabledVerbDebug(t *testing.T) {
 	}
 	saved := reloaded.SuspendedTasks[0].Snapshot
 	frames = saved.VM.Frames
-	if frame := frames[len(frames)-1]; frame.Verb != "park" || frame.Native != nil || frame.VerbDebug {
+	if frame := frames[len(frames)-2]; frame.Verb != "park" || frame.Native != nil || frame.VerbDebug {
 		t.Errorf("reloaded frame verb=%q native=%v debug=%v, want Barn-form park without debug",
 			frame.Verb, frame.Native != nil, frame.VerbDebug)
 	}
@@ -517,20 +519,56 @@ func TestExportedFrameUnbindsVariablesToastPushCleared(t *testing.T) {
 }
 
 // A jump into the call's basic block between a cleared push and the call
-// makes the cleared set depend on the path; the task stays in Barn's form.
-func TestExportRefusesPathDependentPushClear(t *testing.T) {
+// makes the cleared set depend on the path. `n` is pushed (into m) and stored
+// again in the while condition's block, whose loop top lies between: on the
+// first pass the condition's call sees n cleared, on later passes bound. On
+// both paths the next use of n is that store, so the frame is written in
+// Toast's form with n bound, and the task finishes as it would have.
+func TestExportWritesPathDependentPushClearBound(t *testing.T) {
 	store := newToastExportStore(t, nil)
 	rt := newTestRuntimeWithBuiltins(t, store)
-	// `n` is pushed (into m) and stored again in the while condition's block,
-	// whose loop top lies between: on the first pass the condition's call sees
-	// n cleared, on later passes bound.
-	suspended := pauseBarnTask(t, rt, "n = 1;\nm = n;\nwhile ((n = suspend(100)) == 0)\nendwhile\n#0.log = {m, n};")
+	suspended := pauseBarnTask(t, rt, "n = 1;\nm = n;\nwhile ((n = suspend(100)) == 0)\nbreak;\nendwhile\n#0.log = {m, n};")
 	rt.Stop()
-	if len(suspended) != 1 {
-		t.Fatalf("suspended = %d, want 1", len(suspended))
+	if len(suspended) != 1 || len(suspended[0].VM.Frames) != 1 {
+		t.Fatalf("suspended = %d, want 1 task with 1 frame", len(suspended))
 	}
-	if suspended[0].VM.Frames[0].Native != nil {
-		t.Fatal("path-dependent frame was written in Toast's form")
+	frame := suspended[0].VM.Frames[0]
+	if frame.Native == nil {
+		t.Fatal("path-dependent frame was kept in Barn's form")
+	}
+	if !slices.ContainsFunc(frame.Program.VarNames, func(name string) bool { return strings.EqualFold(name, "n") }) {
+		t.Fatalf("exported variables %v, want n bound", frame.Program.VarNames)
+	}
+
+	path := filepath.Join(t.TempDir(), "barn.db")
+	if err := dbformat.WriteCheckpoint(path, store, nil, suspended, nil); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := dbformat.LoadDatabase(path + ".new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reloaded.SuspendedTasks) != 1 || reloaded.SuspendedTasks[0].Snapshot.VM.Frames[0].Native == nil {
+		t.Fatalf("reloaded %d tasks, want the one in Toast's form", len(reloaded.SuspendedTasks))
+	}
+	resumedStore, err := reloaded.NewStoreFromDatabase()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed := newTestRuntimeWithBuiltins(t, resumedStore)
+	defer resumed.Stop()
+	reloaded.SuspendedTasks[0].Snapshot.StartTime = time.Now().Add(-time.Second)
+	if err := resumed.LoadSuspendedTasks(reloaded.SuspendedTasks); err != nil {
+		t.Fatal(err)
+	}
+	restored := resumed.GetTask(reloaded.SuspendedTasks[0].Snapshot.ID)
+	if restored == nil {
+		t.Fatal("task was not restored")
+	}
+	driveNativeImportedContinuation(t, resumed, restored)
+	want := types.NewList([]types.Value{types.NewInt(1), types.NewInt(0)})
+	if got, code := resumedStore.DirectTxn().PropertyValue(0, "log"); code != types.E_NONE || !got.Equal(want) {
+		t.Fatalf("#0.log = %s (%s), want %s", got, code, want)
 	}
 }
 
@@ -601,7 +639,7 @@ func TestExportWritesCallAfterReturningHandlerInToastForm(t *testing.T) {
 // The option for a file to hand back to Toast leaves Barn-form tasks out and
 // names each one; without it (the live checkpoint) every task is kept.
 func TestToastLoadableCheckpointOmitsBarnFormTasks(t *testing.T) {
-	store := newToastExportStore(t, nil)
+	store := newToastExportStore(t, barnFormVerbs)
 	if code := store.DirectTxn().DefineProperty(0, "other", dbstore.NewProperty(types.NewList(nil), 2, dbstore.PropRead|dbstore.PropWrite, false, true)); code != types.E_NONE {
 		t.Fatalf("define #0.other: %s", code)
 	}

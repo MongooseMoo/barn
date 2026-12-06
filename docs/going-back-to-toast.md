@@ -84,10 +84,16 @@ read. Reasons that a test has produced (`internal/dbtool/toast_loadable_test.go`
   called (`initialize`, the object's `recycle`), directly or through
   `call_function`: `ErrToastLosesObjectContinuation`. Stock Toast does not
   resume its own form of these continuations correctly (issue #981).
-- A call whose unbound variables depend on the path into its block:
-  `compiler.ErrPathDependentClear`.
 - A task suspended in a WAIF's `_set_index` verb (`w[i] = v`):
   "instruction position N is not paused at a call".
+
+A call whose variables Toast holds unbound depend on the path into its block
+(a jump lands between an `OP_PUSH_CLEAR` and the call) was refused until
+2026-12-06; it is now written in Toast's form with those variables bound, as
+Toast holds them on the path that skipped the clear. On the other path they are
+dead at the call (the next use is a store), so both paths continue the same.
+The live Mongoose world's 2026-12-06T0050 dump held one such task; Toast
+loads Barn's checkpoint of it.
 
 Other refusals exist in `compiler/native_export.go` and `vm/persistence.go`
 (builtin continuations with no Toast form, operand stacks Barn no longer
