@@ -321,7 +321,7 @@ func (tx *StoreTxn) MaxObject() types.ObjID {
 // parents' children (commutative deltas) and stages the recycled tombstone. It records a
 // relationship read on the object — the conflict guard: a concurrent move-into or
 // create-under it must conflict this recycle (so do NOT ForgetObject). Returns
-// handled=false for a COMPLEX object (has children or contents), so the caller falls
+// handled=false for an object with numbered or anonymous children or contents, so the caller falls
 // back to the coarse store.Recycle (which reparents children). Anonymous objects are not
 // routed here. ids.recycled is appended at commit time (under RLock), not here.
 func (tx *StoreTxn) RecycleObject(id types.ObjID) (handled bool, ec types.ErrorCode) {
@@ -333,7 +333,7 @@ func (tx *StoreTxn) RecycleObject(id types.ObjID) (handled bool, ec types.ErrorC
 		return false, types.E_INVIND
 	}
 	tx.markObjectRelationshipRead(id, obj)
-	if len(obj.children) > 0 || len(obj.contents) > 0 {
+	if len(obj.children) > 0 || len(obj.anonymousChildren) > 0 || len(obj.contents) > 0 {
 		return false, types.E_NONE // complex: caller uses coarse recycle
 	}
 	tx.privateVerbShape = true

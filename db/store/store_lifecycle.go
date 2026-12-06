@@ -97,9 +97,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 		return fmt.Errorf("object #%d does not exist", id)
 	}
 
-	// Note: recycling an object does NOT invalidate anonymous descendants in
-	// ToastStunt; they remain valid (property access through a recycled parent
-	// simply raises E_PROPNF). The anon is only invalidated when recycled itself.
+	// Keep the retired image live until its children's inherited slots are reseeded.
 
 	outOfBand := s.anonObjects[id] == obj
 	ts := s.bumpClockLocked()
@@ -114,23 +112,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 			continue
 		}
 
-		newChildParents := []types.ObjID{}
-		seen := make(map[types.ObjID]bool)
-		for _, pid := range child.parents {
-			if pid == id {
-				for _, op := range objParents {
-					if !seen[op] {
-						seen[op] = true
-						newChildParents = append(newChildParents, op)
-					}
-				}
-				continue
-			}
-			if !seen[pid] {
-				seen[pid] = true
-				newChildParents = append(newChildParents, pid)
-			}
-		}
+		newChildParents := parentsAfterRecycle(child.parents, id, objParents)
 		child = writable(child)
 		oldChildParents := child.parents
 		child.parents = newChildParents
@@ -151,6 +133,24 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 			}
 		}
 	}
+
+	// Anonymous children have private read copies and live outside the numbered
+	// directory. Reseed before retiring the old parent, just as for numbered children.
+	var anonymousChildren []types.ObjID
+	for _, childID := range obj.anonymousChildren {
+		child := s.liveObjectLocked(childID)
+		if !validLiveObject(child) {
+			continue
+		}
+		oldParents := child.parents
+		child.parents = parentsAfterRecycle(oldParents, id, objParents)
+		s.reseedInheritedPropertiesLocked(child, oldParents, ts, writable)
+		stampObjectRelationship(child, ts)
+		stampObjectProperties(child, ts)
+		stampObjectVerbs(child, ts)
+		anonymousChildren = append(anonymousChildren, childID)
+	}
+	obj.anonymousChildren = nil
 
 	for _, contentID := range obj.contents {
 		content := s.load(contentID)
@@ -180,6 +180,11 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 			parent = writable(parent)
 			if obj.anonymous {
 				parent.anonymousChildren = removeObjID(parent.anonymousChildren, id)
+			}
+			for _, childID := range anonymousChildren {
+				if !slices.Contains(parent.anonymousChildren, childID) {
+					parent.anonymousChildren = append(parent.anonymousChildren, childID)
+				}
 			}
 			if !outOfBand {
 				parent.children = removeObjID(parent.children, id)
@@ -214,6 +219,26 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 	s.refreshDirectRefs(id)
 
 	return nil
+}
+
+// parentsAfterRecycle substitutes the retired parent's parents in place and
+// keeps the first occurrence of each surviving parent.
+func parentsAfterRecycle(parents []types.ObjID, retired types.ObjID, replacement []types.ObjID) []types.ObjID {
+	result := make([]types.ObjID, 0, len(parents))
+	seen := make(map[types.ObjID]bool)
+	for _, parent := range parents {
+		candidates := []types.ObjID{parent}
+		if parent == retired {
+			candidates = replacement
+		}
+		for _, candidate := range candidates {
+			if !seen[candidate] {
+				seen[candidate] = true
+				result = append(result, candidate)
+			}
+		}
+	}
+	return result
 }
 
 // Recreate recreates a recycled object slot.
