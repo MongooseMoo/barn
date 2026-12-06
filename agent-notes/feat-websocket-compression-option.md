@@ -26,5 +26,14 @@ Q (2026-12-06): make WebSocket compression a Barn option ("this should probably 
 ## Where per-line messages come from
 `notify` queues a task's lines until commit (`builtins/network.go:1111-1116`); commit publishes them one at a time (`builtins/pending_effects.go:85-93` -> `SendNotification` -> `TCPTransport.WriteOutput`, which flushes per line, `server/transport.go:294-300`). `TCPTransport.writeOutputBatch` (`server/transport.go:348`) already writes several notes with one flush, used today only for no-flush buffered output. Publishing a task's committed lines per connection as one batch gives one message per command, with no MOO-side change.
 
+## Batch publish (Q 2026-12-06: "make it so"; paused by Q's question)
+- Decision: `SendNotification(notes ...PendingNotification)` (one implementation; single-line callers unchanged). The commit step (`builtins/pending_effects.go`) hands each connection its run of committed lines in one call; `Connection.SendNotification` buffers them and flushes once through `writeOutputBatch`; `outputBatchSize` stops excluding command-timed notes, and the batch path records `Output` for each delivered note.
+- Timing is unchanged: every committed slice publishes (`engine/task_runtime.go:671-673`), suspend is a commit, and `renewUnderGate` publishes before irreversible effects (`:1460`). A suspending countdown still sends each line live.
+- State: failing tests committed, not pushed: `builtins/network_test.go` TestCommittedNotificationsReachConnectionTogether, `server/tcp_output_batch_test.go` TestTCPCommittedNotificationsShareOneWrite. Implementation not started; Q interrupted to ask about suspending tasks.
+- `TestTCPBufferedOutputKeepsDeadlineAndDiagnosticBoundaries` asserts command-timed notes break batches; it changes with the implementation.
+
+## Later knob (Q)
+Shared compressor or a window over 32 KB is impossible with permessage-deflate (window bits 8-15, per-connection history). Needs app-level compression (e.g. zstd with a trained dictionary) decoded in the client.
+
 ## Next step
 Larger gains need Barn's output written as fewer, larger messages. Not done: it changes output timing and is beyond the option Q asked for. Reported to Q.

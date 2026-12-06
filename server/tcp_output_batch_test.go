@@ -111,6 +111,30 @@ func (c *batchOutputSocket) SetWriteDeadline(deadline time.Time) error {
 	return nil
 }
 
+// A command's committed lines arrive in one SendNotification call and leave
+// in one write, command timing included; a trailing no-flush line stays queued.
+func TestTCPCommittedNotificationsShareOneWrite(t *testing.T) {
+	socket := &batchOutputSocket{}
+	conn := NewConnection(1, NewTCPTransport(socket))
+	t.Cleanup(func() { _ = conn.Close() })
+	diagnostic := &metrics.Command{ConnectionID: 1}
+	err := conn.SendNotification(
+		task.PendingNotification{Message: "one", CommandDiagnostic: diagnostic},
+		task.PendingNotification{Message: "two", CommandDiagnostic: diagnostic},
+		task.PendingNotification{Message: "three", CommandDiagnostic: diagnostic},
+		task.PendingNotification{Message: "held", NoFlush: true, CommandDiagnostic: diagnostic},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := socket.bytes.String(); got != "one\r\ntwo\r\nthree\r\n" || socket.calls != 1 {
+		t.Fatalf("wire output %q in %d writes, want three lines in one", got, socket.calls)
+	}
+	if len(conn.outputBuffer) != 1 || conn.outputBuffer[0].Message != "held" || conn.BufferedOutputLength() != 6 {
+		t.Fatalf("pending output = %+v, want the no-flush line", conn.outputBuffer)
+	}
+}
+
 func TestTCPBufferedOutputKeepsDeadlineAndDiagnosticBoundaries(t *testing.T) {
 	socket := &batchOutputSocket{}
 	conn := NewConnection(1, NewTCPTransport(socket))
