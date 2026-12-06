@@ -53,28 +53,15 @@ func MatchObject(store *dbstore.Store, player types.ObjID, location types.ObjID,
 		roomContents = contents
 	}
 
-	exact, prefix := findMatches(store, inventory, roomContents, nameLower)
-	if len(exact) > 0 {
-		if len(exact) == 1 {
-			return exact[0]
-		}
-		return types.ObjAmbiguous
-	}
-	if len(prefix) > 0 {
-		if len(prefix) == 1 {
-			return prefix[0]
-		}
-		return types.ObjAmbiguous
-	}
-
-	return types.ObjFailedMatch
+	return findMatch(store, inventory, roomContents, nameLower)
 }
 
-// findMatches collects, in one pass over inventory then room, the objects whose
-// name or an alias equals searchLower and those for which one has it as a
-// prefix, both case-insensitively.
-func findMatches(store *dbstore.Store, inventory []types.ObjID, room []types.ObjID, searchLower string) (exact, prefix []types.ObjID) {
-	scan := func(objs []types.ObjID) {
+// findMatch scans inventory then room. A unique exact match takes precedence
+// over any prefix matches, so only a second distinct exact match can end the scan.
+func findMatch(store *dbstore.Store, inventory []types.ObjID, room []types.ObjID, searchLower string) types.ObjID {
+	var exact, prefix types.ObjID
+	var foundExact, foundPrefix, ambiguousPrefix bool
+	for _, objs := range [2][]types.ObjID{inventory, room} {
 		for _, objID := range objs {
 			name, errCode := store.DirectTxn().ObjectName(objID)
 			if errCode != types.E_NONE {
@@ -90,16 +77,30 @@ func findMatches(store *dbstore.Store, inventory []types.ObjID, room []types.Obj
 				})
 			}
 			if isExact {
-				exact = appendUniqueMatch(exact, objID)
+				if foundExact && exact != objID {
+					return types.ObjAmbiguous
+				}
+				exact, foundExact = objID, true
 			}
 			if isPrefix {
-				prefix = appendUniqueMatch(prefix, objID)
+				if !foundPrefix {
+					prefix, foundPrefix = objID, true
+				} else if prefix != objID {
+					ambiguousPrefix = true
+				}
 			}
 		}
 	}
-	scan(inventory)
-	scan(room)
-	return exact, prefix
+	if foundExact {
+		return exact
+	}
+	if ambiguousPrefix {
+		return types.ObjAmbiguous
+	}
+	if foundPrefix {
+		return prefix
+	}
+	return types.ObjFailedMatch
 }
 
 // lowerEquals reports strings.ToLower(s) == lower without allocating for ASCII s.
@@ -141,13 +142,4 @@ func isASCII(s string) bool {
 		}
 	}
 	return true
-}
-
-func appendUniqueMatch(matches []types.ObjID, objID types.ObjID) []types.ObjID {
-	for _, existing := range matches {
-		if existing == objID {
-			return matches
-		}
-	}
-	return append(matches, objID)
 }

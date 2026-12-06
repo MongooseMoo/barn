@@ -1,11 +1,78 @@
 package command
 
 import (
+	"fmt"
 	"testing"
 
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/types"
 )
+
+func TestMatchObjectCountsDistinctObjects(t *testing.T) {
+	store := dbstore.NewStore()
+	addCommandTestObject(t, store, 2, "player", types.ObjNothing, []types.ObjID{4})
+	addCommandTestObject(t, store, 3, "room", types.ObjNothing, []types.ObjID{4, 5, 6})
+	addCommandTestObject(t, store, 4, "lamp shade", 2, nil)
+	addCommandTestObject(t, store, 5, "lamp base", 3, nil)
+	addCommandTestObject(t, store, 6, "reading light", 3, nil)
+	for id, names := range map[types.ObjID][]string{
+		4: {"lamp shade", "LAMP SHADE", "lantern", "LANTERN", "lantern case"},
+		5: {"reading light"},
+		6: {"lamp"},
+	} {
+		aliases := make([]types.Value, len(names))
+		for i, name := range names {
+			aliases[i] = types.NewStr(name)
+		}
+		property := dbstore.NewProperty(types.NewList(aliases), 2, dbstore.PropRead, false, true)
+		if code := store.DirectTxn().DefineProperty(id, "aliases", property); code != types.E_NONE {
+			t.Fatalf("define aliases on #%d: %v", id, code)
+		}
+	}
+
+	for _, test := range []struct {
+		name string
+		want types.ObjID
+	}{
+		{"lamp", 6}, // Exact alias after two partial matches.
+		{"lamp shade", 4},
+		{"lamp sh", 4},
+		{"lantern", 4},
+		{"lan", 4},
+		{"lam", types.ObjAmbiguous},
+		{"reading light", types.ObjAmbiguous},
+		{"candle", types.ObjFailedMatch},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := MatchObject(store, 2, 3, test.name); got != test.want {
+				t.Fatalf("MatchObject(%q) = #%d, want #%d", test.name, got, test.want)
+			}
+		})
+	}
+}
+
+func BenchmarkParsePlayerCommandSharedPrefix(b *testing.B) {
+	for _, size := range []int{128, 1024, 8192} {
+		b.Run(fmt.Sprint(size), func(b *testing.B) {
+			store := dbstore.NewStore()
+			contents := make([]types.ObjID, size)
+			addCommandTestObject(b, store, 2, "player", 3, nil)
+			for i := range contents {
+				id := types.ObjID(i + 4)
+				contents[i] = id
+				addCommandTestObject(b, store, id, fmt.Sprintf("lamp %d", i), 3, nil)
+			}
+			addCommandTestObject(b, store, 3, "room", types.ObjNothing, contents)
+			b.ReportAllocs()
+			for b.Loop() {
+				cmd := ParsePlayerCommand(store, 2, 3, "look lamp")
+				if cmd.Dobj != types.ObjAmbiguous {
+					b.Fatalf("Dobj = #%d, want AMBIGUOUS", cmd.Dobj)
+				}
+			}
+		})
+	}
+}
 
 func TestParsePlayerCommandResolvesObjects(t *testing.T) {
 	store := dbstore.NewStore()
@@ -70,7 +137,7 @@ func TestFindHuhVerbUsesPlayerWhenEnabled(t *testing.T) {
 	}
 }
 
-func addCommandTestObject(t *testing.T, store *dbstore.Store, id types.ObjID, name string, location types.ObjID, contents []types.ObjID) {
+func addCommandTestObject(t testing.TB, store *dbstore.Store, id types.ObjID, name string, location types.ObjID, contents []types.ObjID) {
 	t.Helper()
 	builder := dbstore.NewObjectBuilder(id)
 	builder.SetName(name)
