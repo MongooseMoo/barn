@@ -71,6 +71,8 @@ type FormatOptions struct {
 	// display code this way. Without it a float is spelled exactly, so
 	// source that is parsed again (stored verb code) keeps its values.
 	ToastFloats bool
+	// FoldNumericNegation displays negated numbers as Toast literals.
+	FoldNumericNegation bool
 }
 
 // ElseIfArms returns the IfStmts written as elseif arms. It also recognizes
@@ -339,17 +341,19 @@ func (f *mooFormatter) expr(expr ir.Expr, parentPrecedence int, fullyParenthesiz
 		return canonicalIdentifierName(f.name(e.Pos, e.Name))
 
 	case *ir.UnaryExpr:
-		if literal, ok := ir.NumericLiteral(e); ok {
-			var result string
-			if literal.Kind == ir.LiteralInt {
-				result = strconv.FormatInt(literal.IntValue, 10)
-			} else {
-				result = f.literal(&literal)
+		if f.options.FoldNumericNegation {
+			if literal, ok := ir.NumericLiteral(e); ok {
+				var result string
+				if literal.Kind == ir.LiteralInt {
+					result = strconv.FormatInt(literal.IntValue, 10)
+				} else {
+					result = f.literal(&literal)
+				}
+				if parentPrecedence > precedenceUnary && strings.HasPrefix(result, "-") {
+					return "(" + result + ")"
+				}
+				return result
 			}
-			if parentPrecedence > precedenceUnary && strings.HasPrefix(result, "-") {
-				return "(" + result + ")"
-			}
-			return result
 		}
 		op := f.unaryOp(e.Operator)
 		operand := f.expr(e.Operand, precedenceUnary, fullyParenthesized)
