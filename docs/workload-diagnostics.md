@@ -87,6 +87,14 @@ of five runs on the workflow's pinned checkpoint and sound catalog. The
 [historical completion baseline](../experiments/2026-10-04-mongoose-completion-baseline.md)
 records the measurements used after the harness switched to terminal acknowledgement.
 
+A hosted job waits up to 30 minutes for the master merge queue and its
+unfinished workflows to clear. It resolves the latest landed master for
+production runs. The workstation checks merge activity and local load
+before setup and each sample, and checks again before accepting the point.
+When the queue becomes busy or the load reaches the limit, the worker
+releases its slot and the next existing trigger can try again. A point
+requires all five samples to complete.
+
 The series has no fixed commands-per-second pass floor. Its post-merge alarm
 tracks 16-player goodput, 16-player p99 latency and one-player p50 latency.
 It looks for a change of at least 10% in the worse direction and a one-sided
@@ -153,6 +161,19 @@ Find the actual private debug listener in the run log. The existing
 Go CPU flat/cumulative reports and labels, and MOO ticks/wall profiles and labels.
 It defaults to `-Profile Both`; choose `Go` or `MOO` for a single collector. Go
 and MOO are captured sequentially, so the two profiles cover different windows.
+
+Enable `barn serve --flight-recorder` to retain a rolling Go execution trace.
+On the debug listener, `GET /debug/flightrecorder` downloads the retained
+window as a trace file. The route returns 404 when the recorder is off, which
+is the default. Inspect a downloaded file with `go tool trace flight.trace`.
+
+The defaults are `--flight-recorder-min-age=5s`,
+`--flight-recorder-max-bytes=33554432`, and
+`--flight-recorder-checkpoint-threshold=1s`. Go treats the byte flag as a
+window size hint. A slow checkpoint or recovered Go task panic queues a
+snapshot in `--log-dir`, with a shared 30-second cooldown. Barn keeps the
+newest five automatic snapshots. An empty log directory disables automatic
+files while keeping the debug download available.
 
 ```powershell
 ./scripts/capture-mongoose-debug.ps1 -RunDir <run> -DebugUrl http://127.0.0.1:<port> -Seconds 10

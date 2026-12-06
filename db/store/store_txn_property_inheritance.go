@@ -90,34 +90,55 @@ func (tx *StoreTxn) HasChparentDescendantPropertyConflict(objID types.ObjID, nam
 	if !validLiveObject(obj) {
 		return false, types.E_INVIND
 	}
+	if len(names) == 0 {
+		return false, types.E_NONE
+	}
 
-	visited := make(map[types.ObjID]bool)
-	var check func(*Object) bool
-	check = func(current *Object) bool {
-		if current == nil || visited[current.id] {
-			return false
-		}
-		visited[current.id] = true
-		tx.markObjectRelationshipRead(current.id, current)
-		for childID := range current.chparentChildren {
-			child := tx.object(childID)
-			if !validLiveObject(child) {
-				continue
-			}
-			tx.markPropertyScan(childID, child)
-			for name, prop := range child.properties.all() {
-				if prop.defined && names[propertyNameKey(name)] {
-					return true
-				}
-			}
-			if check(child) {
+	definesConflictingProperty := func(current *Object) bool {
+		tx.markPropertyScan(current.id, current)
+		for name, prop := range current.properties.all() {
+			if prop.defined && names[propertyNameKey(name)] {
 				return true
 			}
 		}
 		return false
 	}
 
-	return check(obj), types.E_NONE
+	visited := make(map[types.ObjID]bool)
+	var check func(*Object) bool
+	check = func(current *Object) bool {
+		if visited[current.id] {
+			return false
+		}
+		visited[current.id] = true
+		if current != obj && definesConflictingProperty(current) {
+			return true
+		}
+		tx.markObjectRelationshipRead(current.id, current)
+		for _, childID := range current.children {
+			child := tx.object(childID)
+			if validLiveObject(child) && check(child) {
+				return true
+			}
+		}
+		return false
+	}
+
+	if check(obj) {
+		return true, types.E_NONE
+	}
+	// Toast checks the numbered subtree and the moved object's anonymous
+	// children separately. Only definitions participate, including for anon.
+	anonymousChildren, errCode := tx.AnonymousChildren(objID)
+	if errCode != types.E_NONE {
+		return false, errCode
+	}
+	for _, childID := range anonymousChildren {
+		if child := tx.object(childID); validLiveObject(child) && definesConflictingProperty(child) {
+			return true, types.E_NONE
+		}
+	}
+	return false, types.E_NONE
 }
 
 // ReseedInheritedProperties brings the txn's view of objID, whose parents were

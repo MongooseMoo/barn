@@ -253,7 +253,8 @@ tests:
       - run: 'return {o}:spawn();'
         expect:
           value: 1
-      - run: 'suspend(0); return {o}.result;'
+      - run: 'return {o}.result;'
+        poll_ms: 5000
         expect:
           value: 0
     cleanup:

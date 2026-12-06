@@ -81,7 +81,9 @@ func TestConcurrentReadierHandoffPreservesForkOrder(t *testing.T) {
 		if len(batch) != 1 || batch[0] != child {
 			t.Fatalf("attempt %d: parent overtook its fork during execution handoff", attempt)
 		}
-		// Drain the parent's retained queue entry before the next trial.
+		// This fixture selects tasks without dispatching them. Complete the
+		// parent so the readiness scan drops its barrier and retained entry.
+		parent.SetState(task.TaskCompleted)
 		s.scheduler.Ready(time.Now(), nil)
 	}
 }

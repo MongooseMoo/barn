@@ -315,12 +315,14 @@ jobs:
           cp -R moo-conformance-tests/src/moo_conformance/_db/. .tmp/conformance/db/
           uv run --project moo-conformance-tests --frozen moo-conformance \
             --moo-suite-path=language/waif_verb_prefix.yaml \
+            --moo-suite-path=builtins/waif_class_lifetime.yaml \
             --moo-suite-path=builtins/finalizable_map_aliases.yaml \
             --candidate-root="${{ github.workspace }}" \
             --moo-suite-path=language/stack_observation.yaml \
             --moo-suite-root="${{ github.workspace }}/tests/mongoose-conformance" \
             --moo-suite-path=builtins/bool_int_equality.yaml \
             --moo-suite-path=builtins/move_accept_containment.yaml \
+            --moo-suite-path=builtins/kill_delayed_fork.yaml \
             --moo-suite-path=builtins/chr_simplex.yaml \
             --moo-suite-path=builtins/distance_arguments.yaml \
             --moo-suite-path=builtins/move_false_accept_owner.yaml \
@@ -328,13 +330,17 @@ jobs:
             --moo-suite-path=language/numeric_literal_negation.yaml \
             --moo-suite-path=root/empty_notifications.yaml \
             --moo-suite-path=builtins/queued_fork_id.yaml \
+            --moo-suite-path=language/literal_diagnostics.yaml \
             --moo-suite-path=builtins/eval_error_unwind.yaml \
+            --moo-suite-path=builtins/recycled_object_scan.yaml \
             --moo-suite-path=builtins/queued_eval_fork_name.yaml \
+            --moo-suite-path=builtins/chparent_descendant_properties.yaml \
             --moo-suite-path=builtins/clear_property_metadata.yaml \
             --moo-suite-path=builtins/renumber_owner_reads.yaml \
             --moo-suite-path=builtins/finished_tasks_anonymous_receiver.yaml \
             --moo-suite-path=builtins/reset_max_object_reuse.yaml \
             --moo-suite-path=builtins/substitute_trailing_percent.yaml \
+            --moo-suite-path=builtins/map_key_lookup.yaml \
             --moo-suite-path=builtins/match_moo_pattern_syntax.yaml \
             --moo-suite-path=builtins/typed_callback_caller.yaml \
             --moo-suite-path=builtins/recycle_unrelated_tasks.yaml \
@@ -344,13 +350,14 @@ jobs:
             --moo-suite-path=builtins/file_writelines.yaml \
             --moo-suite-path=builtins/generate_json_output.yaml \
             --moo-suite-path=builtins/kill_reading_task_visibility.yaml \
-            --moo-suite-path=builtins/waif_class_lifetime.yaml \
+            --moo-suite-path=builtins/json_text_decoding.yaml \
             --moo-suite-path=language/pass_activation.yaml \
             --moo-suite-path=builtins/pcre_small_syntax.yaml \
             --moo-suite-path=language/traceback_receiver.yaml \
             --moo-suite-path=language/range_type_errors.yaml \
             --moo-suite-path=server/resume_error_traceback.yaml \
             --moo-suite-path=builtins/numeric_string_conversions.yaml \
+            --moo-suite-path=builtins/location_and_recycle_arguments.yaml \
             --server-command "${{ github.workspace }}/bin/barn serve --db {db} --listen tcp://127.0.0.1:{port} --config=${{ github.workspace }}/profiles/barn/outbound-on.conf --profile-id=barn-linux-testdb-outbound-on --profile-manifest={manifest} --log-dir=${{ github.workspace }}/notifications-logs" \
             --moo-suite-path=builtins/name_ascii_case_folding.yaml \
             --server-db="${{ github.workspace }}/.tmp/conformance/db/Test.db" \
@@ -360,6 +367,7 @@ jobs:
             --moo-suite-path=server/nonfinite_fork_delay.yaml \
             --oracle-profile-manifest="${{ github.workspace }}/profiles/toast/stock-wsl-testdb.json" \
             --fail-on-unexpected-skip --strict-markers \
+            --moo-suite-path=language/list_self_append_order.yaml \
             --admission-evidence-output="${{ github.workspace }}/notifications-admission.json" \
             --admission-evidence-context="barn-notifications:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${GITHUB_SHA}" \
             --moo-suite-path=builtins/delete_property_numbered_receiver.yaml \

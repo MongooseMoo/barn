@@ -61,12 +61,27 @@ func (v Value) LatestWaifClass() ObjID {
 // Detached constructor state predates every publication on that clock.
 func (v Value) WaifImageAt(domain *WaifDomain, timestamp uint64) (*WaifImage, bool) {
 	w := v.waifRep()
+	w.mu.RLock()
+	if w.domain != nil {
+		image, ok := w.imageAtLocked(domain, timestamp)
+		w.mu.RUnlock()
+		return image, ok
+	}
+	w.mu.RUnlock()
+
+	// Another reader may attach the WAIF before we acquire the write lock.
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.domain == nil {
 		w.domain = domain
 		w.images = []*WaifImage{{properties: maps.Clone(w.properties)}}
-	} else if w.domain != domain {
+	}
+	return w.imageAtLocked(domain, timestamp)
+}
+
+// imageAtLocked requires the caller to hold the payload's read or write lock.
+func (w *waifRep) imageAtLocked(domain *WaifDomain, timestamp uint64) (*WaifImage, bool) {
+	if w.domain != domain {
 		return nil, false
 	}
 	for n := len(w.images) - 1; n >= 0; n-- {

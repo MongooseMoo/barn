@@ -66,10 +66,13 @@ func probeHandler(ok func() bool, success, unavailable string) http.HandlerFunc 
 	}
 }
 
-func operatorMux(state *lifecycle) *http.ServeMux {
+func operatorMux(state *lifecycle, scrape http.Handler) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/livez", probeHandler(state.live, "ok", "stopped"))
 	mux.HandleFunc("/readyz", probeHandler(state.ready, "ready", "not ready"))
+	if scrape != nil {
+		mux.Handle("GET /metrics", scrape)
+	}
 	return mux
 }
 
