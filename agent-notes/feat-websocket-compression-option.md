@@ -18,5 +18,13 @@ Q (2026-12-06): make WebSocket compression a Barn option ("this should probably 
 - 103 of 112 messages were under 128 bytes (3377 of 5847 payload bytes). The telnet WebSocket wraps the conn in `websocket.NetConn` (`server/websocket_telnet.go:20`), so each Barn write is one message.
 - coder/websocket compresses with `flate.BestSpeed` (`compress.go:156`). Go's BestSpeed writes a flush under 128 bytes as a Huffman-only block with its own table, or stored if <=16 bytes, and resets history (`compress/flate/deflate.go:342-353`). Small messages cannot use the shared window, whatever the threshold.
 
+## Longer session (49 commands: looks, inventory, who, look me, exits, help)
+- Off: 20867 wire bytes, 305 messages, 11325 of 20005 payload bytes in messages under 128.
+- On: 13845 wire bytes, 34% less.
+- Estimate with one message per command (python zlib level 1, shared window, sync flush per message; not Go's encoder): about 2711, 87% less.
+
+## Where per-line messages come from
+`notify` queues a task's lines until commit (`builtins/network.go:1111-1116`); commit publishes them one at a time (`builtins/pending_effects.go:85-93` -> `SendNotification` -> `TCPTransport.WriteOutput`, which flushes per line, `server/transport.go:294-300`). `TCPTransport.writeOutputBatch` (`server/transport.go:348`) already writes several notes with one flush, used today only for no-flush buffered output. Publishing a task's committed lines per connection as one batch gives one message per command, with no MOO-side change.
+
 ## Next step
 Larger gains need Barn's output written as fewer, larger messages. Not done: it changes output timing and is beyond the option Q asked for. Reported to Q.
