@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
 	"net"
 	"sort"
 	"strconv"
@@ -139,6 +140,7 @@ type httpHeldInput struct {
 	buffer         []byte
 	bufferCapacity int // capacity of the owned allocation before advancing buffer
 	invalidCount   int
+	overflowCode   string
 	waiters        []httpReadWaiter
 	parser         httpMessageParser
 }
@@ -463,10 +465,64 @@ func readHTTPCRLFLine(data []byte, start int) ([]byte, int, bool) {
 	return nil, 0, false
 }
 
+const httpMaxHeaderSize = 80 * 1024
+
+var httpErrorDescriptions = map[string]string{
+	"OK":                     "success",
+	"CB_message_begin":       "the on_message_begin callback failed",
+	"CB_path":                "the on_path callback failed",
+	"CB_query_string":        "the on_query_string callback failed",
+	"CB_url":                 "the on_url callback failed",
+	"CB_fragment":            "the on_fragment callback failed",
+	"CB_header_field":        "the on_header_field callback failed",
+	"CB_header_value":        "the on_header_value callback failed",
+	"CB_headers_complete":    "the on_headers_complete callback failed",
+	"CB_body":                "the on_body callback failed",
+	"CB_message_complete":    "the on_message_complete callback failed",
+	"INVALID_EOF_STATE":      "stream ended at an unexpected time",
+	"HEADER_OVERFLOW":        "too many header bytes seen; overflow detected",
+	"CLOSED_CONNECTION":      "data received after completed connection: close message",
+	"INVALID_VERSION":        "invalid HTTP version",
+	"INVALID_STATUS":         "invalid HTTP status code",
+	"INVALID_METHOD":         "invalid HTTP method",
+	"INVALID_URL":            "invalid URL",
+	"INVALID_HOST":           "invalid host",
+	"INVALID_PORT":           "invalid port",
+	"INVALID_PATH":           "invalid path",
+	"INVALID_QUERY_STRING":   "invalid query string",
+	"INVALID_FRAGMENT":       "invalid fragment",
+	"LF_EXPECTED":            "LF character expected",
+	"INVALID_HEADER_TOKEN":   "invalid character in header",
+	"INVALID_CONTENT_LENGTH": "invalid character in content-length header",
+	"INVALID_CHUNK_SIZE":     "invalid character in chunk size header",
+	"INVALID_CONSTANT":       "invalid constant string",
+	"INVALID_INTERNAL_STATE": "encountered unexpected internal state",
+	"STRICT":                 "strict mode assertion failed",
+	"UNKNOWN":                "an unknown error occurred",
+}
+
+func httpErrorDescription(code string) string {
+	if desc, ok := httpErrorDescriptions[code]; ok {
+		return desc
+	}
+	return httpErrorDescriptions["UNKNOWN"]
+}
+
 func newHTTPErrorValue(code string) types.Value {
 	return types.NewMap([][2]types.Value{
-		{types.NewStr("error"), types.NewList([]types.Value{types.NewStr(code)})},
+		{types.NewStr("error"), types.NewList([]types.Value{
+			types.NewStr(code),
+			types.NewStr(httpErrorDescription(code)),
+		})},
 	})
+}
+
+func (r *Session) httpMaxBodyBytes() int {
+	limit := r.GetMaxStringConcat()
+	if limit <= 0 {
+		return defaultMaxStringConcat
+	}
+	return limit
 }
 
 type httpHeaderParseState uint8
@@ -475,6 +531,7 @@ const (
 	httpHeadersIncomplete httpHeaderParseState = iota
 	httpHeadersComplete
 	httpHeadersInvalid
+	httpHeadersOverflow
 )
 
 type httpHeaderParseResult struct {
@@ -485,9 +542,15 @@ type httpHeaderParseResult struct {
 	state         httpHeaderParseState
 }
 
+type httpHeaderEntry struct {
+	name  string
+	value strings.Builder
+}
+
 type httpHeaderParser struct {
 	pos        int
 	lastLength bool
+	entries    []httpHeaderEntry
 	result     httpHeaderParseResult
 }
 
@@ -506,10 +569,26 @@ func (p *httpHeaderParser) parse(data []byte) httpHeaderParseResult {
 	for {
 		line, next, ok := readHTTPCRLFLine(data, p.pos)
 		if !ok {
+			if len(data) > httpMaxHeaderSize {
+				return httpHeaderParseResult{bodyStart: len(data), state: httpHeadersOverflow}
+			}
 			return httpHeaderParseResult{state: httpHeadersIncomplete}
+		}
+		if next > httpMaxHeaderSize {
+			return httpHeaderParseResult{bodyStart: len(data), state: httpHeadersOverflow}
 		}
 		p.pos = next
 		if len(line) == 0 {
+			if len(p.entries) > 0 {
+				p.result.headers = make([][2]types.Value, len(p.entries))
+				for i := range p.entries {
+					p.result.headers[i] = [2]types.Value{
+						types.NewStr(p.entries[i].name),
+						types.NewStr(p.entries[i].value.String()),
+					}
+				}
+				p.entries = nil
+			}
 			p.result.bodyStart = p.pos
 			p.result.state = httpHeadersComplete
 			return p.result
@@ -519,13 +598,12 @@ func (p *httpHeaderParser) parse(data []byte) httpHeaderParseResult {
 			if p.lastLength {
 				return httpHeaderParseResult{bodyStart: len(data), state: httpHeadersInvalid}
 			}
-			lastHeader := len(p.result.headers) - 1
+			lastHeader := len(p.entries) - 1
 			if lastHeader < 0 {
 				return httpHeaderParseResult{bodyStart: p.pos, state: httpHeadersInvalid}
 			}
 			continued := EncodeRawToBinary(trimHTTPLeadingWhitespace(line))
-			previous := &p.result.headers[lastHeader][1]
-			*previous = types.NewStr(previous.Str() + continued)
+			p.entries[lastHeader].value.WriteString(continued)
 			continue
 		}
 
@@ -539,7 +617,8 @@ func (p *httpHeaderParser) parse(data []byte) httpHeaderParseResult {
 		p.lastLength = rawName == "content-length"
 		name := EncodeRawToBinary(line[:colon])
 		value := EncodeRawToBinary(rawValue)
-		p.result.headers = append(p.result.headers, [2]types.Value{types.NewStr(name), types.NewStr(value)})
+		p.entries = append(p.entries, httpHeaderEntry{name: name})
+		p.entries[len(p.entries)-1].value.WriteString(value)
 
 		switch rawName {
 		case "content-length":
@@ -556,10 +635,12 @@ func (p *httpHeaderParser) parse(data []byte) httpHeaderParseResult {
 }
 
 type httpChunkedParser struct {
-	pos      int
-	size     uint64
-	trailers bool
-	body     []byte
+	pos          int
+	size         uint64
+	trailers     bool
+	trailerBytes int
+	maxBodyBytes int
+	body         []byte
 }
 
 // parse returns a zero offset for incomplete input. A framing error consumes
@@ -569,18 +650,34 @@ func (p *httpChunkedParser) parse(data []byte) (bodyText string, consumed int, f
 		if p.trailers {
 			trailer, next, ok := readHTTPCRLFLine(data, p.pos)
 			if !ok {
+				if p.trailerBytes+(len(data)-p.pos) > httpMaxHeaderSize {
+					return "", len(data), "HEADER_OVERFLOW"
+				}
 				return "", 0, ""
+			}
+			p.trailerBytes += next - p.pos
+			if p.trailerBytes > httpMaxHeaderSize {
+				return "", len(data), "HEADER_OVERFLOW"
 			}
 			p.pos = next
 			if len(trailer) == 0 {
-				return EncodeRawToBinary(p.body), p.pos, ""
+				encoded := EncodeRawToBinary(p.body)
+				if p.maxBodyBytes > 0 && len(encoded) > p.maxBodyBytes {
+					return "", len(data), "CB_body"
+				}
+				return encoded, p.pos, ""
 			}
 			continue
 		}
 		if p.size == 0 {
 			line, next, complete := readHTTPCRLFLine(data, p.pos)
 			if !complete {
+				if len(data)-p.pos > httpMaxHeaderSize {
+					return "", len(data), "HEADER_OVERFLOW"
+				}
 				line = data[p.pos:]
+			} else if next-p.pos > httpMaxHeaderSize {
+				return "", len(data), "HEADER_OVERFLOW"
 			}
 			sizeText, _, hasExtension := strings.Cut(string(line), ";")
 			sizeText = strings.TrimSpace(sizeText)
@@ -595,6 +692,9 @@ func (p *httpChunkedParser) parse(data []byte) (bodyText string, consumed int, f
 			}
 			if !complete {
 				return "", 0, ""
+			}
+			if p.maxBodyBytes > 0 && (size > uint64(p.maxBodyBytes) || uint64(len(p.body))+size > uint64(p.maxBodyBytes)) {
+				return "", len(data), "CB_body"
 			}
 			p.pos, p.size = next, size
 			if size == 0 {
@@ -629,6 +729,34 @@ type httpMessageParser struct {
 	chunks  httpChunkedParser
 }
 
+// parseHTTPVersion validates major.minor after the "HTTP/" prefix, matching
+// ToastStunt's http_parser.c (major 1..999 with first digit 1..9, minor 0..999).
+func parseHTTPVersion(version []byte) bool {
+	dot := bytes.IndexByte(version, '.')
+	if dot <= 0 || dot >= len(version)-1 {
+		return false
+	}
+	majorBytes := version[:dot]
+	minorBytes := version[dot+1:]
+	if len(majorBytes) > 3 || len(minorBytes) > 3 {
+		return false
+	}
+	if majorBytes[0] < '1' || majorBytes[0] > '9' {
+		return false
+	}
+	for _, b := range majorBytes[1:] {
+		if b < '0' || b > '9' {
+			return false
+		}
+	}
+	for _, b := range minorBytes {
+		if b < '0' || b > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func parseHTTPStartLine(kind string, line []byte) ([][2]types.Value, string) {
 	if kind == "request" {
 		parts := bytes.Fields(line)
@@ -637,6 +765,14 @@ func parseHTTPStartLine(kind string, line []byte) ([][2]types.Value, string) {
 		}
 		if !isValidHTTPRequestURI(parts[1]) {
 			return nil, "INVALID_PATH"
+		}
+		if len(parts) == 3 {
+			if !bytes.HasPrefix(parts[2], []byte("HTTP/")) {
+				return nil, "INVALID_CONSTANT"
+			}
+			if !parseHTTPVersion(parts[2][5:]) {
+				return nil, "INVALID_VERSION"
+			}
 		}
 		return [][2]types.Value{
 			{types.NewStr("method"), types.NewStr(EncodeRawToBinary(parts[0]))},
@@ -647,6 +783,9 @@ func parseHTTPStartLine(kind string, line []byte) ([][2]types.Value, string) {
 		return nil, "INVALID_CONSTANT"
 	}
 	parts := bytes.Fields(line)
+	if !parseHTTPVersion(parts[0][5:]) {
+		return nil, "INVALID_VERSION"
+	}
 	if len(parts) < 2 {
 		return nil, "INVALID_STATUS"
 	}
@@ -664,13 +803,23 @@ func parseHTTPStartLine(kind string, line []byte) ([][2]types.Value, string) {
 }
 
 func (p *httpMessageParser) parse(kind string, data []byte) (types.Value, int, bool) {
+	return p.parseWithLimit(kind, data, defaultMaxStringConcat)
+}
+
+func (p *httpMessageParser) parseWithLimit(kind string, data []byte, maxBodyBytes int) (types.Value, int, bool) {
 	if p.kind != kind {
 		*p = httpMessageParser{kind: kind}
 	}
 	if p.fields == nil {
 		line, next, ok := readHTTPCRLFLine(data, 0)
 		if !ok {
+			if len(data) > httpMaxHeaderSize {
+				return newHTTPErrorValue("HEADER_OVERFLOW"), len(data), true
+			}
 			return types.None, 0, false
+		}
+		if next > httpMaxHeaderSize {
+			return newHTTPErrorValue("HEADER_OVERFLOW"), len(data), true
 		}
 		fields, errCode := parseHTTPStartLine(kind, line)
 		if errCode != "" {
@@ -685,6 +834,8 @@ func (p *httpMessageParser) parse(kind string, data []byte) (types.Value, int, b
 	switch header.state {
 	case httpHeadersIncomplete:
 		return types.None, 0, false
+	case httpHeadersOverflow:
+		return newHTTPErrorValue("HEADER_OVERFLOW"), header.bodyStart, true
 	case httpHeadersInvalid:
 		return newHTTPErrorValue("INVALID_HEADER_TOKEN"), header.bodyStart, true
 	}
@@ -694,6 +845,7 @@ func (p *httpMessageParser) parse(kind string, data []byte) (types.Value, int, b
 	if header.chunked {
 		if p.chunks.pos == 0 {
 			p.chunks.pos = header.bodyStart
+			p.chunks.maxBodyBytes = maxBodyBytes
 		}
 		chunkBody, next, framingError := p.chunks.parse(data)
 		if framingError != "" {
@@ -705,25 +857,40 @@ func (p *httpMessageParser) parse(kind string, data []byte) (types.Value, int, b
 		body = chunkBody
 		consumed = next
 	} else if header.contentLength >= 0 {
+		if maxBodyBytes > 0 && header.contentLength > maxBodyBytes {
+			return newHTTPErrorValue("CB_body"), len(data), true
+		}
 		if len(data[header.bodyStart:]) < header.contentLength {
 			return types.None, 0, false
 		}
 		consumed = header.bodyStart + header.contentLength
 		body = EncodeRawToBinary(data[header.bodyStart:consumed])
+		if maxBodyBytes > 0 && len(body) > maxBodyBytes {
+			return newHTTPErrorValue("CB_body"), consumed, true
+		}
 	}
 	pairs := append(p.fields, [2]types.Value{types.NewStr("headers"), types.NewMap(header.headers)})
-	if header.chunked || header.contentLength >= 0 {
+	if body != "" {
 		pairs = append(pairs, [2]types.Value{types.NewStr("body"), types.NewStr(body)})
 	}
 	return types.NewMap(pairs), consumed, true
 }
 
 func takeHTTPMessage(state *httpHeldInput, kind string) (types.Value, bool) {
+	return takeHTTPMessageWithLimit(state, kind, defaultMaxStringConcat)
+}
+
+func takeHTTPMessageWithLimit(state *httpHeldInput, kind string, maxBodyBytes int) (types.Value, bool) {
+	if state.overflowCode != "" {
+		code := state.overflowCode
+		resetHTTPReadBuffer(state)
+		return newHTTPErrorValue(code), true
+	}
 	if state.invalidCount > 0 {
 		state.invalidCount--
 		return types.NewInt(0), true
 	}
-	value, consumed, complete := state.parser.parse(kind, state.buffer)
+	value, consumed, complete := state.parser.parseWithLimit(kind, state.buffer, maxBodyBytes)
 	if complete {
 		consumeHTTPBuffer(state, consumed)
 	}
@@ -731,10 +898,37 @@ func takeHTTPMessage(state *httpHeldInput, kind string) (types.Value, bool) {
 }
 
 func bufferHTTPInput(state *httpHeldInput, line string, atFront bool) {
+	bufferHTTPInputWithLimit(state, line, atFront, defaultMaxStringConcat)
+}
+
+func bufferHTTPInputWithLimit(state *httpHeldInput, line string, atFront bool, maxBodyBytes int) {
 	decoded, invalid := decodeBinaryString(line)
 	if invalid {
 		state.invalidCount++
-	} else if atFront {
+		return
+	}
+	if state.overflowCode != "" {
+		return
+	}
+	if maxBodyBytes <= 0 {
+		maxBodyBytes = defaultMaxStringConcat
+	}
+	maxBufferBytes := httpMaxHeaderSize + maxBodyBytes
+	if maxBufferBytes < httpMaxHeaderSize {
+		maxBufferBytes = math.MaxInt
+	}
+	if len(decoded) > maxBufferBytes || len(state.buffer) > maxBufferBytes-len(decoded) {
+		if state.parser.headers.result.state != httpHeadersComplete {
+			state.overflowCode = "HEADER_OVERFLOW"
+		} else {
+			state.overflowCode = "CB_body"
+		}
+		state.buffer = nil
+		state.bufferCapacity = 0
+		state.parser = httpMessageParser{}
+		return
+	}
+	if atFront {
 		state.parser = httpMessageParser{}
 		state.buffer = append(append([]byte(nil), decoded...), state.buffer...)
 		state.bufferCapacity = cap(state.buffer)
@@ -749,10 +943,11 @@ func bufferHTTPInput(state *httpHeldInput, line string, atFront bool) {
 
 func (r *Session) collectHTTPWakeupsLocked(player types.ObjID, connectionID int64, state *httpHeldInput) []httpWake {
 	pruneHTTPWaitersLocked(state)
+	maxBodyBytes := r.httpMaxBodyBytes()
 	wakes := make([]httpWake, 0)
 	for len(state.waiters) > 0 {
 		waiter := state.waiters[0]
-		value, complete := takeHTTPMessage(state, waiter.kind)
+		value, complete := takeHTTPMessageWithLimit(state, waiter.kind, maxBodyBytes)
 		if !complete {
 			break
 		}
@@ -762,7 +957,7 @@ func (r *Session) collectHTTPWakeupsLocked(player types.ObjID, connectionID int6
 	}
 
 	compactHTTPBuffer(state)
-	if !r.heldInputEnabled(connectionID) && len(state.buffer) == 0 && state.invalidCount == 0 && len(state.waiters) == 0 {
+	if !r.heldInputEnabled(connectionID) && len(state.buffer) == 0 && state.invalidCount == 0 && state.overflowCode == "" && len(state.waiters) == 0 {
 		delete(r.runtime.heldHTTPInput.byPlayer, player)
 	}
 	return wakes
@@ -812,7 +1007,7 @@ func (r *Session) HandleHeldInput(player types.ObjID, connectionID int64, line s
 			commands.mu.Unlock()
 			return nil, true
 		}
-		bufferHTTPInput(state, line, atFront)
+		bufferHTTPInputWithLimit(state, line, atFront, r.httpMaxBodyBytes())
 		return r.collectHTTPWakeupsLocked(player, connectionID, state), true
 	}()
 	if !handled {
@@ -833,10 +1028,11 @@ func (r *Session) prepareHTTPRead(player types.ObjID, connectionID int64, kind s
 
 	state := r.getOrCreateHeldHTTPInput(player)
 	pruneHTTPWaitersLocked(state)
+	maxBodyBytes := r.httpMaxBodyBytes()
 	for {
-		if value, complete := takeHTTPMessage(state, kind); complete {
+		if value, complete := takeHTTPMessageWithLimit(state, kind, maxBodyBytes); complete {
 			compactHTTPBuffer(state)
-			if !r.heldInputEnabled(connectionID) && len(state.buffer) == 0 && len(state.waiters) == 0 && state.invalidCount == 0 {
+			if !r.heldInputEnabled(connectionID) && len(state.buffer) == 0 && len(state.waiters) == 0 && state.invalidCount == 0 && state.overflowCode == "" {
 				delete(stateSet.byPlayer, player)
 			}
 			return value, true
@@ -845,7 +1041,7 @@ func (r *Session) prepareHTTPRead(player types.ObjID, connectionID int64, kind s
 		if !queued {
 			break
 		}
-		bufferHTTPInput(state, line, false)
+		bufferHTTPInputWithLimit(state, line, false, maxBodyBytes)
 	}
 
 	if t != nil {
@@ -898,6 +1094,7 @@ func resetHTTPReadBuffer(state *httpHeldInput) {
 	state.buffer = nil
 	state.bufferCapacity = 0
 	state.invalidCount = 0
+	state.overflowCode = ""
 	state.parser = httpMessageParser{}
 }
 
@@ -1654,15 +1851,18 @@ func builtinReadHTTP(ctx *Execution, args []types.Value) types.Result {
 		connection = args[1].ID()
 	}
 
-	if typeStr != "request" && typeStr != "response" {
-		return types.Err(types.E_INVARG)
-	}
-	conn := resolveConnection(ctx, connection)
-	if conn == nil {
+	var kind string
+	switch {
+	case strings.EqualFold(typeStr, "request"):
+		kind = "request"
+	case strings.EqualFold(typeStr, "response"):
+		kind = "response"
+	default:
 		return types.Err(types.E_INVARG)
 	}
 
-	// Permission checks (from ToastStunt bf_read_http).
+	// Permission checks precede live-connection checks (matching ToastStunt
+	// bf_read_http -> make_parsing_http_*_task).
 	if len(args) > 1 {
 		// With explicit connection: require wizard or owner of connection.
 		if !ctx.IsWizard {
@@ -1674,10 +1874,16 @@ func builtinReadHTTP(ctx *Execution, args []types.Value) types.Result {
 	} else {
 		// The implicit form is reserved for the wizard task spawned by this
 		// connection's most recent input event.
-		inputConn, tracksInputTask := conn.(lastInputTaskConnection)
-		if !ctx.IsWizard || ctx.Task == nil || !tracksInputTask || inputConn.LastInputTaskID() != ctx.Task.ID {
+		rawConn := resolveConnection(ctx, connection)
+		inputConn, tracksInputTask := rawConn.(lastInputTaskConnection)
+		if !ctx.IsWizard || ctx.Task == nil || rawConn == nil || !tracksInputTask || inputConn.LastInputTaskID() != ctx.Task.ID {
 			return types.Err(types.E_PERM)
 		}
+	}
+
+	conn := resolveLiveConnection(ctx, connection)
+	if conn == nil {
+		return types.Err(types.E_INVARG)
 	}
 	mgr := taskManagerOf(ctx)
 	if mgr == nil {
@@ -1692,7 +1898,7 @@ func builtinReadHTTP(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	value, complete := ctx.Session.prepareHTTPRead(connection, conn.ConnectionID(), typeStr, t)
+	value, complete := ctx.Session.prepareHTTPRead(connection, conn.ConnectionID(), kind, t)
 	if complete {
 		return types.Ok(value)
 	}
