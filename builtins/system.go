@@ -496,6 +496,10 @@ func builtinServerVersion(ctx *Execution, args []types.Value) types.Result {
 }
 
 func serverVersion(ctx *Execution, args []types.Value, build buildinfo.Info) types.Result {
+	if len(args) == 0 {
+		return types.Ok(types.NewStr(build.String))
+	}
+
 	options := ctx.RuntimeOptions
 	featureNames := options.FeatureNames()
 	if ctx.Registry != nil {
@@ -573,9 +577,6 @@ func serverVersion(ctx *Execution, args []types.Value, build buildinfo.Info) typ
 	}
 	all := types.NewList(versionInfo)
 
-	if len(args) == 0 {
-		return types.Ok(types.NewStr(build.String))
-	}
 	if len(args) != 1 {
 		return types.Err(types.E_ARGS)
 	}
