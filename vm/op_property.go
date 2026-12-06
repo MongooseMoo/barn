@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"strconv"
-	"strings"
 
 	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/bytecode"
@@ -282,8 +281,9 @@ func propertyNotFoundDetail(objVal types.Value, propName string) string {
 // getWaifProp handles property read on a waif value.
 // Reads a waif property, falling back to the waif's class object.
 func (vm *VM) getWaifProp(waif types.Value, propName string) error {
+	key := dbstore.PropertyNameKey(propName)
 	// Special waif properties
-	switch strings.ToLower(propName) {
+	switch key {
 	case "owner":
 		vm.Push(types.NewObj(waif.Owner()))
 		return nil
@@ -307,7 +307,7 @@ func (vm *VM) getWaifProp(waif types.Value, propName string) error {
 	}
 
 	// Check waif's own properties first
-	val, ok, ec := vm.Context.StoreTxn.WaifProperty(waif, dbstore.PropertyNameKey(propName))
+	val, ok, ec := vm.Context.StoreTxn.WaifProperty(waif, key)
 	if ec != types.E_NONE {
 		return fmt.Errorf("%s: WAIF property read", ec)
 	}
@@ -323,7 +323,7 @@ func (vm *VM) getWaifProp(waif types.Value, propName string) error {
 
 	// Toast waif_get_prop prefixes every name, one already starting with a
 	// colon included: w.(":foo") and w.:foo read the class property "::foo".
-	prop, errCode := vm.Context.StoreTxn.FindLiveProperty(waif.Class(), vm.waifClassPropertyKey(propName))
+	prop, errCode := vm.Context.StoreTxn.FindLiveProperty(waif.Class(), vm.waifClassPropertyKey(key))
 	if errCode != types.E_NONE {
 		return newMooErrorf(types.E_PROPNF, "property not found: %s", propName)
 	}
@@ -451,8 +451,9 @@ func (vm *VM) executeSetPropNamed(propName string, builtin bool) error {
 // setWaifProp handles property assignment on a waif value.
 // Assigns a waif property and returns the copied waif value.
 func (vm *VM) setWaifProp(waif types.Value, propName string, value types.Value) error {
+	key := dbstore.PropertyNameKey(propName)
 	// These properties cannot be set on waifs
-	switch strings.ToLower(propName) {
+	switch key {
 	case "owner", "class", "wizard", "programmer":
 		return newMooErrorf(types.E_PERM, "cannot set .%s on a waif", propName)
 	}
@@ -469,7 +470,6 @@ func (vm *VM) setWaifProp(waif types.Value, propName string, value types.Value) 
 	// class (Toast waif_put_prop, waif.cc:737-830) before the containment
 	// error; the lookup is a read, so a rename or delete of the definition
 	// committed meanwhile conflicts with it.
-	key := dbstore.PropertyNameKey(propName)
 	previous, held, ec := txn.WaifProperty(waif, key)
 	if ec != types.E_NONE {
 		return fmt.Errorf("%s: WAIF property read", ec)
@@ -497,7 +497,7 @@ func (vm *VM) setWaifProp(waif types.Value, propName string, value types.Value) 
 		if errCode := objectExistsForRead(txn, classID); errCode != types.E_NONE {
 			return newMooErrorf(types.E_INVIND, "invalid waif class #%d", classID)
 		}
-		if _, errCode := findPropertyForRead(txn, classID, vm.waifClassPropertyKey(propName)); errCode != types.E_NONE {
+		if _, errCode := findPropertyForRead(txn, classID, vm.waifClassPropertyKey(key)); errCode != types.E_NONE {
 			return newMooErrorf(types.E_PROPNF, "property not found: %s", propName)
 		}
 	}

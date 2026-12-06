@@ -1,8 +1,6 @@
 package builtins
 
 import (
-	"sort"
-
 	"github.com/MongooseMoo/barn/config"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/types"
@@ -190,8 +188,7 @@ func builtinChparent(ctx *Execution, args []types.Value) types.Result {
 		}
 	}
 
-	// Check for property conflicts: only chparent-added descendants of obj
-	// cannot define properties that are also defined on new_parent or its ancestors.
+	// Descendants cannot define properties defined by the new parent's ancestry.
 	if newParentVal.ID() != types.ObjNothing {
 		newParentProps, errCode := readTxn(ctx).DefinedPropertyNamesInAncestry(newParentVal.ID())
 		if errCode != types.E_NONE {
@@ -342,8 +339,7 @@ func builtinChparents(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	// Check for property conflicts: only chparent-added descendants of obj
-	// cannot define properties that are also defined on new parents or their ancestors.
+	// Descendants cannot define properties defined by the new parents' ancestry.
 	conflict, errCode = tx.HasChparentDescendantPropertyConflict(objVal.ID(), allNewParentProps)
 	if errCode != types.E_NONE {
 		return types.Err(errCode)
@@ -506,7 +502,6 @@ func builtinLocations(ctx *Execution, args []types.Value) types.Result {
 
 	var (
 		baseID      types.ObjID
-		hasBase     bool
 		checkParent bool
 	)
 	if len(args) >= 2 {
@@ -514,7 +509,6 @@ func builtinLocations(ctx *Execution, args []types.Value) types.Result {
 			return types.Err(types.E_TYPE)
 		}
 		baseID = args[1].ID()
-		hasBase = true
 	}
 	if len(args) == 3 {
 		var ok bool
@@ -531,7 +525,7 @@ func builtinLocations(ctx *Execution, args []types.Value) types.Result {
 			break
 		}
 
-		if hasBase {
+		if baseID != 0 {
 			if !checkParent && locID == baseID {
 				break
 			}
@@ -573,9 +567,6 @@ func builtinOwnedObjects(ctx *Execution, args []types.Value) types.Result {
 	for _, id := range ownedIDs {
 		out = append(out, types.NewObj(id))
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].ID() < out[j].ID()
-	})
 	return types.Ok(types.NewList(out))
 }
 
@@ -592,12 +583,10 @@ func builtinRecycledObjects(ctx *Execution, args []types.Value) types.Result {
 		return res
 	}
 	out := make([]types.Value, 0)
-	upper := store.NextID()
-	for id := types.ObjID(0); id < upper; id++ {
-		if store.DirectTxn().IsRecycled(id) {
-			out = append(out, types.NewObj(id))
-		}
-	}
+	store.VisitRecycledObjects(0, func(id types.ObjID) bool {
+		out = append(out, types.NewObj(id))
+		return true
+	})
 	return types.Ok(types.NewList(out))
 }
 
@@ -610,14 +599,10 @@ func builtinNextRecycledObject(ctx *Execution, args []types.Value) types.Result 
 
 	start := types.ObjID(-1)
 	if len(args) == 1 {
-		switch args[0].Type() {
-		case types.TYPE_OBJ, types.TYPE_ANON:
-			start = args[0].ID()
-		case types.TYPE_INT:
-			start = types.ObjID(args[0].Int())
-		default:
+		if args[0].Type() != types.TYPE_OBJ {
 			return types.Err(types.E_TYPE)
 		}
+		start = args[0].ID()
 		// Toast rejects every negative start (objects.cc:1285), so the scan
 		// below never walks up from a large negative id.
 		if start < 0 {
@@ -634,17 +619,12 @@ func builtinNextRecycledObject(ctx *Execution, args []types.Value) types.Result 
 	if len(args) == 1 && start > store.DirectTxn().MaxObject() {
 		return types.Err(types.E_INVARG)
 	}
-	upper := store.NextID()
-	scanStart := start + 1
-	if len(args) == 1 {
-		scanStart = start
-	}
-	for id := scanStart; id < upper; id++ {
-		if store.DirectTxn().IsRecycled(id) {
-			return types.Ok(types.NewObj(id))
-		}
-	}
-	return types.Ok(types.NewInt(0))
+	result := types.NewInt(0)
+	store.VisitRecycledObjects(start, func(id types.ObjID) bool {
+		result = types.NewObj(id)
+		return false
+	})
+	return types.Ok(result)
 }
 
 func builtinRecreate(ctx *Execution, args []types.Value) types.Result {
@@ -764,7 +744,7 @@ func objectsHierarchyDescriptors() []Descriptor {
 		function("locate_by_name", Ambient, builtinLocateByName, 1, 2, 2, argFlag),
 		function("locations", Snapshot, builtinLocations, 1, 3, 1, 1, argFlag),
 		function("owned_objects", Ambient, builtinOwnedObjects, 1, 1, 1),
-		{Name: "next_recycled_object", Implementation: builtinNextRecycledObject, Signature: &Signature{MinArgs: 0, MaxArgs: 1, ArgTypes: []int64{1}, Alternatives: map[int][]int64{0: {0}}}, Visibility: Public, Effect: Transactional, Determinism: Ambient, Capability: config.Core},
+		function("next_recycled_object", Ambient, builtinNextRecycledObject, 0, 1, 1),
 		function("recycled_objects", Ambient, builtinRecycledObjects, 0, 0),
 		function("recreate", Ambient, builtinRecreate, 2, 3, 1, 1, 1),
 		function("waif_stats", Ambient, builtinWaifStats, 0, 0),

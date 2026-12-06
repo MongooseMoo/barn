@@ -121,28 +121,11 @@ func builtinVerbs(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 
-	if errCode := objectExistsForRead(ctx, objID); errCode != types.E_NONE {
-		return types.Err(types.E_INVARG)
-	}
-	allowed, errCode := objectAllowsForRead(ctx, objID, dbstore.FlagRead)
+	list, errCode := readTxn(ctx).ReadableVerbs(objID, ctx.Programmer, ctx.IsWizard)
 	if errCode != types.E_NONE {
 		return types.Err(errCode)
 	}
-	if !allowed {
-		return types.Err(types.E_PERM)
-	}
-
-	names, errCode := verbNamesForRead(ctx, objID)
-	if errCode != types.E_NONE {
-		return types.Err(errCode)
-	}
-
-	values := make([]types.Value, 0, len(names))
-	for _, name := range names {
-		values = append(values, types.NewStr(name))
-	}
-
-	return types.Ok(types.NewList(values))
+	return types.Ok(list)
 }
 
 // builtinVerbInfo: verb_info(object, name-or-index) → LIST

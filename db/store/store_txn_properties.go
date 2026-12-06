@@ -430,13 +430,36 @@ func (tx *StoreTxn) DefinedPropertyNames(objID types.ObjID) ([]string, types.Err
 	}
 	tx.markPropertyScan(objID, obj)
 
-	names := make([]string, 0, obj.properties.count())
-	for _, name := range obj.propOrder {
-		if prop, ok := obj.properties.lookup(propertyNameKey(name)); ok && prop.defined {
-			names = append(names, name)
-		}
+	names := make([]string, 0, len(obj.propOrder))
+	for name := range obj.definedPropertyNames {
+		names = append(names, name)
 	}
 	return names, types.E_NONE
+}
+
+// ReadableProperties returns the receiver's ordered own property names.
+func (tx *StoreTxn) ReadableProperties(objID, programmer types.ObjID, wizard bool) (types.Value, types.ErrorCode) {
+	obj, ec := tx.readableObject(objID, programmer, wizard)
+	if ec != types.E_NONE {
+		return types.None, ec
+	}
+	tx.markPropertyScan(objID, obj)
+	if len(obj.propOrder) == 0 {
+		return types.NewEmptyList(), types.E_NONE
+	}
+	values := make([]types.Value, 0, len(obj.propOrder))
+	for name := range obj.definedPropertyNames {
+		values = append(values, types.NewStr(name))
+	}
+	return types.NewList(values), types.E_NONE
+}
+
+func (obj *Object) definedPropertyNames(yield func(string) bool) {
+	for _, name := range obj.propOrder {
+		if definesProperty(obj, name) && !yield(name) {
+			return
+		}
+	}
 }
 
 func (tx *StoreTxn) TruthyPropertiesWithPrefixInAncestry(objID types.ObjID, prefix string) (map[string]bool, types.ErrorCode) {
@@ -447,7 +470,7 @@ func (tx *StoreTxn) TruthyPropertiesWithPrefixInAncestry(objID types.ObjID, pref
 	result := make(map[string]bool)
 	seenObjects := make(map[types.ObjID]bool)
 	decidedNames := make(map[string]bool)
-	lowerPrefix := strings.ToLower(prefix)
+	lowerPrefix := propertyNameKey(prefix)
 	queue := []types.ObjID{objID}
 
 	for len(queue) > 0 {
@@ -464,7 +487,7 @@ func (tx *StoreTxn) TruthyPropertiesWithPrefixInAncestry(objID types.ObjID, pref
 		}
 		tx.markPropertyScan(currentID, current)
 		for propName, prop := range current.properties.all() {
-			if !strings.HasPrefix(strings.ToLower(propName), lowerPrefix) {
+			if !strings.HasPrefix(propertyNameKey(propName), lowerPrefix) {
 				continue
 			}
 			tx.markPropertyRead(currentID, propName, prop)

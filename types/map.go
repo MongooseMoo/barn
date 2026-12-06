@@ -106,7 +106,7 @@ func mapKeyMatches(a, b Value) bool {
 	case TYPE_ANON, TYPE_ERR, TYPE_BOOL:
 		return specialMapKeyScalar(a) == specialMapKeyScalar(b)
 	case TYPE_STR:
-		return equalFoldedASCII(a.Str(), b.Str())
+		return EqualFoldASCII(a.Str(), b.Str())
 	case TYPE_FLOAT:
 		fa, fb := a.Float(), b.Float()
 		if fa == 0 {
@@ -686,7 +686,7 @@ func keyHash(v Value) mapHash {
 		return mapHash{typeCode: v.Type(), scalar: uint64(v.Obj())}
 	}
 	if v.Type() == TYPE_STR {
-		return mapHash{typeCode: v.Type(), text: foldASCII(v.Str())}
+		return mapHash{typeCode: v.Type(), text: FoldASCII(v.Str())}
 	}
 	if v.Type() == TYPE_FLOAT {
 		f := v.Float()

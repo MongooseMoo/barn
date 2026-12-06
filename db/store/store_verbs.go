@@ -73,7 +73,7 @@ func (s *Store) HasVerbNameInAncestry(objID types.ObjID, name string) bool {
 
 	visited := make(map[types.ObjID]bool)
 	queue := []types.ObjID{objID}
-	searchLower := strings.ToLower(name)
+	searchLower := types.FoldASCII(name)
 	for len(queue) > 0 {
 		currentID := queue[0]
 		queue = queue[1:]
@@ -146,7 +146,7 @@ func (s *Store) findVerbOnObjectLocked(objID types.ObjID, verbName string) (*Ver
 
 	// Definition-order scan (as StoreTxn.findVerbOnObject) so colliding
 	// aliases resolve to the first-declared verb.
-	searchLower := strings.ToLower(verbName)
+	searchLower := types.FoldASCII(verbName)
 	for _, verb := range obj.verbList {
 		// The whole names string from verbs() matches, as in findVerbOnObject.
 		if verb.isNamesString(verbName) {

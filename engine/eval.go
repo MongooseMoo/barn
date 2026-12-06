@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/MongooseMoo/barn/compiler"
-	"github.com/MongooseMoo/barn/metrics"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 	"github.com/MongooseMoo/barn/vm"
@@ -76,7 +75,7 @@ func (s *Runtime) StartEval(player types.ObjID, source []string, complete func(E
 	}
 	defer func() {
 		if r := recover(); r != nil {
-			metrics.PanicsRecovered.Add(1)
+			s.noteRecoveredPanic()
 			slog.Error("panic in eval", slog.Int64("player", int64(player)), slog.String("panic", fmt.Sprint(r)), slog.String("go_stack", string(debug.Stack())))
 			finish(EvalOutcome{Panic: fmt.Errorf("%v", r)})
 		}

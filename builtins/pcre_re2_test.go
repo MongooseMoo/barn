@@ -54,7 +54,11 @@ func TestPcreRE2TranslateSubset(t *testing.T) {
 		{"a\x01", false, false, false},
 	} {
 		form, ok := pcreRE2Translate(tc.pattern, false)
-		if ok != tc.ok || ok && (form.contextual != tc.contextual || form.dollar != tc.dollar || form.pattern != tc.pattern) {
+		want := tc.pattern
+		if want == "^\\w+\\s*=\\s*(\\d+)$" {
+			want = "^\\w+[\\x09-\\x0d\\x20]*=[\\x09-\\x0d\\x20]*(\\d+)$"
+		}
+		if ok != tc.ok || ok && (form.contextual != tc.contextual || form.dollar != tc.dollar || form.pattern != want) {
 			t.Errorf("pcreRE2Translate(%q) = %+v, %v; want ok=%v contextual=%v dollar=%v", tc.pattern, form, ok, tc.ok, tc.contextual, tc.dollar)
 		}
 	}

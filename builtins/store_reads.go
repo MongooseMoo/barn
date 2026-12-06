@@ -196,10 +196,6 @@ func localPropertyForRead(ctx *Execution, objID types.ObjID, name string) (dbsto
 	return readTxn(ctx).LocalProperty(objID, name)
 }
 
-func verbNamesForRead(ctx *Execution, objID types.ObjID) ([]string, types.ErrorCode) {
-	return readTxn(ctx).VerbNames(objID)
-}
-
 func findVerbForRead(ctx *Execution, objID types.ObjID, name string) (dbstore.VerbView, types.ObjID, error) {
 	return readTxn(ctx).FindVerb(objID, name)
 }

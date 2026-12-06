@@ -34,7 +34,9 @@ func TestNativeCatalogPreservesHistoricalContract(t *testing.T) {
 	// preserve wizard checks before crossing the irreversible-effect boundary.
 	// call_function gained LineSync so dynamically called stack readers see
 	// the same source lines as direct builtin calls.
-	const expected = "1321ccf0b86798a44359d3b34d6d8ee612113220989e73f2de562bd6693b2958"
+	// next_recycled_object stopped admitting an integer alternative for its
+	// optional object argument. The public type code and native ID stay the same.
+	const expected = "b210abf47a8bcc0760cad91c0fdd794cb75271c2b5631659d13585cce5178101"
 	type contract struct {
 		Name       string
 		Signature  *Signature

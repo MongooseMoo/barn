@@ -488,7 +488,7 @@ func (tx *StoreTxn) preflightStagedToLiveLocked(writes *writeSet) types.ErrorCod
 	// deliberately participates in the validation-conflict retry contract.
 	if st != nil {
 		for id := range st.createdObjects {
-			if slot := s.dir.slot(id); slot != nil && slot.ptr.Load() != nil {
+			if s.load(id) != st.createdOver[id] || s.ids.anonymousIssued(id) {
 				m := tx.ensureMeta()
 				m.conflicts = append(m.conflicts[:0], ReadConflict{Kind: ConflictObjectID, ObjID: id})
 				tx.lostValidation()

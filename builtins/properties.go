@@ -1,8 +1,6 @@
 package builtins
 
 import (
-	"strings"
-
 	"github.com/MongooseMoo/barn/bytecode"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/types"
@@ -20,29 +18,11 @@ func builtinProperties(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 
-	objID := objVal.ID()
-	if errCode := objectExistsForRead(ctx, objID); errCode != types.E_NONE {
-		return types.Err(types.E_INVARG)
-	}
-	allowed, errCode := objectAllowsForRead(ctx, objID, dbstore.FlagRead)
-	if errCode != types.E_NONE {
-		return types.Err(errCode)
-	}
-	if !allowed {
-		return types.Err(types.E_PERM)
-	}
-
-	names, err := definedPropertyNamesForRead(ctx, objID)
+	list, err := readTxn(ctx).ReadableProperties(objVal.ID(), ctx.Programmer, ctx.IsWizard)
 	if err != types.E_NONE {
 		return types.Err(err)
 	}
-
-	values := make([]types.Value, 0, len(names))
-	for _, name := range names {
-		values = append(values, types.NewStr(name))
-	}
-
-	return types.Ok(types.NewList(values))
+	return types.Ok(list)
 }
 
 // builtinPropertyInfo implements property_info(object, name)
@@ -157,7 +137,7 @@ func builtinSetPropertyInfo(ctx *Execution, args []types.Value) types.Result {
 		if !prop.Defined {
 			return types.Err(types.E_INVARG)
 		}
-		if !strings.EqualFold(newName, propName) {
+		if !types.EqualFoldASCII(newName, propName) {
 			if bytecode.IsBuiltinPropertyName(newName) {
 				return types.Err(types.E_INVARG)
 			}

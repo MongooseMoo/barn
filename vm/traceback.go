@@ -7,15 +7,10 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-// buildTraceback returns a MOO list of stack frames suitable for the 4th
-// element of a caught exception value.  Frames are ordered innermost-first
-// (the verb where the error occurred comes first).  Eval infrastructure below
-// the eval'd-code activation (the bf_eval marker and the verb that called
-// eval()) is always excluded.  The eval'd-code activation itself is included
-// only when includeEvalFrame is set — i.e. when the error is caught at, or
-// unwinds to, the eval boundary rather than being caught by a verb above it
-// (matching ToastStunt).
-func (vm *VM) buildTraceback(includeEvalFrame bool, maxDepth int) types.Value {
+// buildTraceback emits the innermost activations through the catching
+// activation. A builtin row joins two visible activations and does not
+// consume the activation bound.
+func (vm *VM) buildTraceback(maxDepth int) types.Value {
 	if vm.Context == nil || vm.Task == nil {
 		return types.NewList([]types.Value{})
 	}
@@ -25,12 +20,10 @@ func (vm *VM) buildTraceback(includeEvalFrame bool, maxDepth int) types.Value {
 	}
 	var frames []types.Value
 	vm.Task.VisitCallStack(func(stack []types.ActivationFrame) {
-		frames = make([]types.Value, 0, min(len(stack), maxDepth))
-		for i := len(stack) - 1; i >= 0 && len(frames) < maxDepth; i-- {
+		bottom := max(0, len(stack)-maxDepth)
+		frames = make([]types.Value, 0, len(stack)-bottom)
+		for i := len(stack) - 1; i >= bottom; i-- {
 			frame := &stack[i]
-			if frame.IsEvalFrame && !includeEvalFrame {
-				break
-			}
 			if !frame.ServerInitiated || frame.IsEvalFrame {
 				display := *frame
 				if i < len(vm.Frames) {
@@ -41,10 +34,13 @@ func (vm *VM) buildTraceback(includeEvalFrame bool, maxDepth int) types.Value {
 				}
 				frames = append(frames, display.ToList(true, includeVariables))
 			}
-			if frame.IsEvalFrame || len(frames) == maxDepth {
+			// A command eval has no calling builtin. User eval (including
+			// through call_function) has a builtin continuation and can
+			// propagate to a handler below its activation.
+			if frame.IsEvalFrame && frame.BuiltinCaller == "" {
 				break
 			}
-			if i > 0 && frame.BuiltinCaller != "" {
+			if i > bottom && frame.BuiltinCaller != "" {
 				builtin := frame.BuiltinActivation()
 				frames = append(frames, builtin.ToList(true, includeVariables))
 			}
@@ -92,22 +88,18 @@ func (vm *VM) activationFramesForException(value types.Value) []types.Activation
 	return stack
 }
 
-// tracebackBoundary finds the nearest matching except arm above or at the
-// eval boundary. Its depth counts verb activations, and bounds the number of
-// entries returned, including any builtin continuation entries.
-func (vm *VM) tracebackBoundary(code types.Value) (includeEvalFrame bool, maxDepth int) {
+// tracebackBoundary finds the nearest matching except arm. Finally handlers
+// do not stop propagation, so the bound is still measured to the catcher.
+func (vm *VM) tracebackBoundary(code types.Value) int {
 	for i := len(vm.Frames) - 1; i >= 0; i-- {
 		frame := vm.Frames[i]
 		for j := len(frame.ExceptStack) - 1; j >= 0; j-- {
 			if vm.handlerMatches(frame, &frame.ExceptStack[j], code) {
-				return frame.IsEvalFrame, len(vm.Frames) - i
+				return len(vm.Frames) - i
 			}
 		}
-		if frame.IsEvalFrame {
-			break
-		}
 	}
-	return true, math.MaxInt
+	return math.MaxInt
 }
 
 // snapshotActivationFrames captures the current VM call chain as activation

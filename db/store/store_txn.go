@@ -46,6 +46,7 @@ type txnStagedWrites struct {
 	verbWrites                map[verbKey]verbWrite
 	verbDeletes               []verbDelete
 	createdObjects            map[types.ObjID]*Object
+	createdOver               map[types.ObjID]*Object // numbered tombstones the staged creates may replace
 	recycleWrites             map[types.ObjID]bool
 	taskWrites                map[int64]TaskRow
 }
@@ -85,6 +86,7 @@ func (s *txnStagedWrites) clear() {
 	clear(s.verbWrites)
 	s.verbDeletes = s.verbDeletes[:0]
 	clear(s.createdObjects)
+	clear(s.createdOver)
 	clear(s.recycleWrites)
 }
 

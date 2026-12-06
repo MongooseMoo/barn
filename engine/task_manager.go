@@ -2,9 +2,11 @@ package engine
 
 import (
 	"sync"
+	"time"
 
 	"github.com/MongooseMoo/barn/coverage"
 	dbstore "github.com/MongooseMoo/barn/db/store"
+	"github.com/MongooseMoo/barn/metrics"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
@@ -14,6 +16,7 @@ type TaskManager struct {
 	tasks           map[int64]*Task
 	mu              sync.RWMutex
 	scheduleChanged chan struct{}
+	metrics         Recorder
 
 	// unfinished holds the catalog's unsettled tasks, including terminal tasks
 	// whose physical slice is still running. State's settlement notifications
@@ -114,6 +117,26 @@ func (m *TaskManager) registerTask(t *Task, withRow bool) {
 	t.Mu.Lock()
 	t.BindSchedulingLocked(t, m.scheduleChanged)
 	t.catalog = m
+	if m.metrics != nil && t.measurement == nil && !t.SettledLocked() {
+		kind := metrics.CommandTask
+		switch {
+		case t.Kind == task.TaskForked:
+			kind = metrics.ForkTask
+		case t.Kind == task.TaskSuspendedTask:
+			kind = metrics.RestoredTask
+		case t.IntrinsicEval || t.Context != nil && t.Context.ServerInitiated:
+			kind = metrics.SystemTask
+		}
+		registeredAt := time.Now()
+		t.measurement = &taskMeasurement{kind: kind, registeredAt: registeredAt, outcome: metrics.TaskAborted}
+		if t.ExecutionActiveLocked() {
+			t.measurement.activeAt = registeredAt
+		}
+		if t.Status == task.TaskQueued {
+			t.TaskBecameQueued(registeredAt)
+		}
+		m.metrics.TaskStarted(kind)
+	}
 	m.noteFinished(t, t.SettledLocked())
 	t.Mu.Unlock()
 	m.NotifyScheduleChange()

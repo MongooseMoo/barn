@@ -1,0 +1,40 @@
+name: literal_diagnostics
+description: Exact diagnostics for malformed object and floating-point literals and missing quotes.
+tests:
+  - name: malformed_numeric_literal_eval
+    steps:
+      - run: |
+          return {eval("#"), eval("#-"), eval("1e"), eval("1e+"), eval(".5e")};
+        as: wizard
+        expect:
+          value:
+            - [0, ['Line 1:  Malformed object number']]
+            - [0, ['Line 1:  Malformed object number']]
+            - [0, ['Line 1:  Malformed floating-point literal']]
+            - [0, ['Line 1:  Malformed floating-point literal']]
+            - [0, ['Line 1:  Malformed floating-point literal']]
+  - name: malformed_numeric_and_unclosed_string_verb
+    steps:
+      - run: |
+          obj = create($nothing);
+          add_verb(obj, {player, "xd", "probe"}, {"this", "none", "this"});
+          results = {set_verb_code(obj, "probe", {"x = #;", "y = 1;"}),
+                     set_verb_code(obj, "probe", {"x = 1e+;", "y = 1;"}),
+                     set_verb_code(obj, "probe", {"\"abc", ";"}),
+                     set_verb_code(obj, "probe", {"x = \"abc", "+ 1;"})};
+          recycle(obj);
+          return results;
+        as: wizard
+        expect:
+          value:
+            - ['Line 1:  Malformed object number', 'Line 1:  syntax error']
+            - ['Line 1:  Malformed floating-point literal', 'Line 1:  syntax error']
+            - ['Line 1:  Missing quote']
+            - ['Line 1:  Missing quote']
+  - name: valid_literal_neighbors
+    steps:
+      - run: |
+          return eval("return {#1, #-1, 1e2, 1e+2, .5e1, \"abc\"};");
+        as: wizard
+        expect:
+          value: [1, ['#1', '#-1', 100.0, 100.0, 5.0, 'abc']]

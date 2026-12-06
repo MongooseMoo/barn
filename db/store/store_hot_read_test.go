@@ -449,7 +449,7 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 	checkStruct("txnStagedWrites", reflect.TypeFor[txnStagedWrites](), map[string]string{
 		"scalarWrites": declines, "relationshipWrites": declines, "propertyDefines": declines,
 		"propertyDefinitionDeletes": declines, "propertyRenames": declines, "propertyDeletes": declines,
-		"verbWrites": declines, "verbDeletes": declines, "createdObjects": declines,
+		"verbWrites": declines, "verbDeletes": declines, "createdObjects": declines, "createdOver": declines,
 		"recycleWrites": declines, "taskWrites": declines,
 	})
 	checkStruct("txnMeta", reflect.TypeFor[txnMeta](), map[string]string{

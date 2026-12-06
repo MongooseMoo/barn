@@ -137,7 +137,8 @@ func (s *Runtime) runTaskAdmitted(t *Task, scope *admission.Scope, ownsScope boo
 	// must have relinquished both admission and physical ownership first.
 	defer func() {
 		if r := recover(); r != nil {
-			metrics.PanicsRecovered.Add(1)
+			s.noteRecoveredPanic()
+			t.setMetricOutcome(metrics.TaskPanic)
 			t.SetState(task.TaskKilled)
 			retErr = fmt.Errorf("internal panic: %v", r)
 		}
@@ -246,7 +247,8 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 	// Recover from panics to avoid crashing the server
 	defer func() {
 		if r := recover(); r != nil {
-			metrics.PanicsRecovered.Add(1)
+			s.noteRecoveredPanic()
+			t.setMetricOutcome(metrics.TaskPanic)
 			slog.Error("panic in task",
 				slog.Int64("task_id", t.ID),
 				slog.Int64("this", int64(t.This)),
@@ -713,6 +715,9 @@ retryAttempt:
 	}
 
 	if result.Flow == types.FlowException {
+		if !result.Unreported {
+			t.setMetricOutcome(metrics.TaskMOOError)
+		}
 		metrics.TerminalException(id, result.Error, result.Reason, t.IntrinsicEval, committed)
 	}
 
@@ -785,11 +790,9 @@ func (s *Runtime) launchSlice(t *Task, ctx *task.Context, bcVM *vm.VM, preempt f
 		lagInfo.capture(bcVM.CurrentFrame(), ctx.Programmer)
 		lagInfo.resumed = bcVM.IsYielded()
 		if bcVM.IsYielded() {
-			// If this task was read()-suspended, deliver the input line
-			if !t.WakeValue.IsNone() {
-				bcVM.SetResumeValue(t.WakeValue, t.WakeErrorAsValue)
-				t.WakeValue = types.None // Consume — don't leak into future suspends
-				t.WakeErrorAsValue = false
+			// Deliver the pending value while the execution lease protects the handoff.
+			if value, errorAsValue := t.TakeWakeValue(); !value.IsNone() {
+				bcVM.SetResumeValue(value, errorAsValue)
 			}
 			// Resume after suspend
 			result = bcVM.Resume()
@@ -1008,7 +1011,7 @@ func (s *Runtime) reportUncaughtException(t *Task, scope *admission.Scope, resul
 		// Count every uncaught task exception here, before #0:handle_uncaught_error
 		// gets its chance: a handled error is still an uncaught one, and on the real
 		// Mongoose workload each one is a global write to $wiz_utils.traceback_log.
-		metrics.UncaughtExceptions.Add(1)
+		s.uncaughtExceptions.Add(1)
 		stackValues := make([]types.Value, 0, len(stack))
 		for i := len(stack) - 1; i >= 0; i-- {
 			stackValues = append(stackValues, stack[i].ToList(true, s.session.IncludeRTVars(t.Context)))

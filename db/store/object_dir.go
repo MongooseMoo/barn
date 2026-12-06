@@ -1,6 +1,7 @@
 package store
 
 import (
+	"math/bits"
 	"sync"
 	"sync/atomic"
 
@@ -29,7 +30,8 @@ const (
 )
 
 type dirSegment struct {
-	slots [dirSegSize]atomic.Pointer[objectSlot]
+	slots    [dirSegSize]atomic.Pointer[objectSlot]
+	liveMask [dirSegSize / 64]atomic.Uint64
 }
 
 type objectDir struct {
@@ -109,21 +111,26 @@ func (d *objectDir) getOrCreate(id types.ObjID) *objectSlot {
 	return cell.Load()
 }
 
-// forEach visits every live slot. fn returns false to stop early. Iteration order is
+// forEach visits every allocated slot. fn returns false to stop early. Iteration order is
 // ascending id.
 func (d *objectDir) forEach(fn func(id types.ObjID, slot *objectSlot) bool) {
 	segs := d.segs()
-	for si, seg := range segs {
+	forEachSlot(segs, 0, types.ObjID(len(segs))<<dirSegShift, fn)
+}
+
+// forEachSlot visits allocated slots in the half-open numbered range.
+func forEachSlot(segs []*dirSegment, start, end types.ObjID, fn func(types.ObjID, *objectSlot) bool) {
+	end = min(end, types.ObjID(len(segs))<<dirSegShift)
+	for id := start; id < end; {
+		base := id &^ dirSegMask
+		seg := segs[id>>dirSegShift]
+		next := min(base+dirSegSize, end)
 		if seg == nil {
+			id = next
 			continue
 		}
-		base := si << dirSegShift
-		for off := 0; off < dirSegSize; off++ {
-			slot := seg.slots[off].Load()
-			if slot == nil {
-				continue
-			}
-			if !fn(types.ObjID(base|off), slot) {
+		for ; id < next; id++ {
+			if slot := seg.slots[id&dirSegMask].Load(); slot != nil && !fn(id, slot) {
 				return
 			}
 		}
@@ -132,4 +139,39 @@ func (d *objectDir) forEach(fn func(id types.ObjID, slot *objectSlot) bool) {
 
 func (d *objectDir) len() int {
 	return int(d.count.Load())
+}
+
+// setLive records a validity transition for an already allocated slot.
+// Like publication of the slot image, the caller holds the store write lock
+// or the store read lock and commitMu.
+func (d *objectDir) setLive(id types.ObjID, live bool) {
+	seg := d.segs()[int(id)>>dirSegShift]
+	off := int(id) & dirSegMask
+	mask := uint64(1) << (off % 64)
+	if live {
+		seg.liveMask[off/64].Or(mask)
+	} else {
+		seg.liveMask[off/64].And(^mask)
+	}
+}
+
+// forEachLiveObject visits currently valid images in ascending ID order.
+// The caller holds the store lock. With a shared lock, a publisher can replace
+// the image before the corresponding bit changes, so check the image too.
+// Historical reads must use forEach.
+func (d *objectDir) forEachLiveObject(visit func(*Object)) {
+	for _, seg := range d.segs() {
+		if seg == nil {
+			continue
+		}
+		for i := range seg.liveMask {
+			for word := seg.liveMask[i].Load(); word != 0; word &= word - 1 {
+				offset := 64*i + bits.TrailingZeros64(word)
+				obj := seg.slots[offset].Load().ptr.Load()
+				if validLiveObject(obj) {
+					visit(obj)
+				}
+			}
+		}
+	}
 }
