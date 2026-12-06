@@ -333,7 +333,7 @@ func (tx *StoreTxn) RecycleObject(id types.ObjID) (handled bool, ec types.ErrorC
 		return false, types.E_INVIND
 	}
 	tx.markObjectRelationshipRead(id, obj)
-	if len(obj.children) > 0 || len(obj.anonymousChildren) > 0 || len(obj.contents) > 0 {
+	if len(obj.children) > 0 || obj.anonymousChildren.len() > 0 || len(obj.contents) > 0 {
 		return false, types.E_NONE // complex: caller uses coarse recycle
 	}
 	tx.privateVerbShape = true

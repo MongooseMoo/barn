@@ -345,7 +345,7 @@ func (tx *StoreTxn) propagateDefinedProperty(objID types.ObjID, name string, pro
 		// Anonymous children get the slot too (Toast insert_prop_recursively,
 		// db_properties.cc:162-166, :176-179). The staged write puts the anon id
 		// in the write set, which routes the commit to the exclusive path.
-		for _, anonID := range current.anonymousChildren {
+		for _, anonID := range current.anonymousChildren.ids() {
 			anon := tx.object(anonID)
 			if !validLiveObject(anon) {
 				continue
@@ -511,7 +511,7 @@ func (tx *StoreTxn) renameInheritedProperty(objID types.ObjID, from, to string) 
 		// position, so it renames the definition only). The staged writes put
 		// the anon ids in the write footprint, which routes the commit to the
 		// exclusive path.
-		for _, anonID := range current.anonymousChildren {
+		for _, anonID := range current.anonymousChildren.ids() {
 			if anon := tx.object(anonID); validLiveObject(anon) {
 				move(anonID, anon)
 			}
@@ -567,7 +567,7 @@ func (tx *StoreTxn) removeInheritedProperty(objID types.ObjID, name string) {
 		// Anonymous children lose the slot too (Toast remove_prop_recursively,
 		// db_properties.cc:325-328, :340-341). The staged delete puts the anon id
 		// in the write footprint, which routes the commit to the coarse path.
-		for _, anonID := range current.anonymousChildren {
+		for _, anonID := range current.anonymousChildren.ids() {
 			anon := tx.object(anonID)
 			if !validLiveObject(anon) {
 				continue

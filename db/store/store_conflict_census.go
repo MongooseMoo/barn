@@ -92,6 +92,8 @@ const (
 	ConflictPropertyMemoShape
 	// ConflictPlayers is a stale read of the numbered player set.
 	ConflictPlayers
+	// ConflictChildren is the numbered membership observed by children().
+	ConflictChildren
 )
 
 var conflictKindNames = [...]string{
@@ -111,6 +113,7 @@ var conflictKindNames = [...]string{
 
 	ConflictPropertyMemoShape: "property-memo-shape",
 	ConflictPlayers:           "players",
+	ConflictChildren:          "children",
 }
 
 func (k ConflictKind) String() string {

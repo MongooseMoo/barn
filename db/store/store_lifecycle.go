@@ -56,7 +56,7 @@ func (s *Store) createAnonymous(parents []types.ObjID, owner types.ObjID) (types
 	// The identity comes from the anonymous counter (AnonymousIdentityBase), so
 	// neither max_object() nor the next numbered create() moves.
 	s.anonObjects[newID] = obj
-	s.attachChildToParentsLocked(newID, obj.parents, true, false)
+	s.attachChildToParentsLocked(newID, obj.parents, true, false, ts)
 	for _, parentID := range obj.parents {
 		stampObjectRelationship(s.load(parentID), ts)
 	}
@@ -129,6 +129,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 			if validLiveObject(newParent) && !slices.Contains(newParent.children, childID) {
 				newParent = writable(newParent)
 				newParent.children = append(newParent.children, childID)
+				newParent.childrenVersion = ts
 				stampObjectRelationship(newParent, ts)
 			}
 		}
@@ -137,7 +138,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 	// Anonymous children have private read copies and live outside the numbered
 	// directory. Reseed before retiring the old parent, just as for numbered children.
 	var anonymousChildren []types.ObjID
-	for _, childID := range obj.anonymousChildren {
+	for _, childID := range obj.anonymousChildren.ids() {
 		child := s.liveObjectLocked(childID)
 		if !validLiveObject(child) {
 			continue
@@ -150,7 +151,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 		stampObjectVerbs(child, ts)
 		anonymousChildren = append(anonymousChildren, childID)
 	}
-	obj.anonymousChildren = nil
+	obj.anonymousChildren = anonymousChildSet{}
 
 	for _, contentID := range obj.contents {
 		content := s.load(contentID)
@@ -179,15 +180,13 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 		if validLiveObject(parent) {
 			parent = writable(parent)
 			if obj.anonymous {
-				parent.anonymousChildren = removeObjID(parent.anonymousChildren, id)
+				parent.anonymousChildren.remove(id)
 			}
 			for _, childID := range anonymousChildren {
-				if !slices.Contains(parent.anonymousChildren, childID) {
-					parent.anonymousChildren = append(parent.anonymousChildren, childID)
-				}
+				parent.anonymousChildren.add(childID)
 			}
 			if !outOfBand {
-				parent.children = removeObjID(parent.children, id)
+				removeNumberedChild(parent, id, ts)
 			}
 			stampObjectRelationship(parent, ts)
 		}
@@ -276,7 +275,7 @@ func (s *Store) Recreate(id types.ObjID, parent types.ObjID, owner types.ObjID) 
 	s.ids.recycled = removeRecycledID(s.ids.recycled, id)
 	if parent != types.ObjNothing {
 		s.republishForMutation(s.load(parent), ts)
-		s.attachChildToParentsLocked(id, newObj.parents, false, false)
+		s.attachChildToParentsLocked(id, newObj.parents, false, false, ts)
 		stampObjectRelationship(s.load(parent), ts)
 	}
 
@@ -590,6 +589,7 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 			if cid == oldID {
 				makeWritable()
 				other.children[i] = newID
+				other.childrenVersion = ts
 				stampObjectRelationship(other, ts)
 			}
 		}
@@ -684,8 +684,11 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 		}
 		tx.adoptRenumberOwnersLocked(anon, rewriteOwner, ts)
 		relationship := replaceObjID(anon.parents, oldID, newID)
-		relationship = replaceObjID(anon.children, oldID, newID) || relationship
-		relationship = replaceObjID(anon.anonymousChildren, oldID, newID) || relationship
+		if replaceObjID(anon.children, oldID, newID) {
+			anon.childrenVersion = ts
+			relationship = true
+		}
+		relationship = anon.anonymousChildren.replace(oldID, newID) || relationship
 		if anon.chparentChildren != nil && anon.chparentChildren[oldID] {
 			delete(anon.chparentChildren, oldID)
 			anon.chparentChildren[newID] = true

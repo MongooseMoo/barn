@@ -305,7 +305,6 @@ func cloneObjectNonVerbState(obj *Object) *Object {
 	clone.children = append([]types.ObjID(nil), obj.children...)
 	clone.contents = append([]types.ObjID(nil), obj.contents...)
 	clone.propOrder = append([]string(nil), obj.propOrder...)
-	clone.anonymousChildren = append([]types.ObjID(nil), obj.anonymousChildren...)
 
 	clone.properties = obj.properties.clone()
 	// Every writer of chparentChildren makes the map when it is nil.
