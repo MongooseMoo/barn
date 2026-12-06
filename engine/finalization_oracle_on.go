@@ -68,7 +68,7 @@ func (s *Runtime) oracleCheck(siblingAnon map[types.ObjID]struct{}, siblingWaifs
 		for _, entry := range waifBatch {
 			roots = append(roots, entry.OwnRefs...)
 		}
-		live := s.liveWaifs(roots)
+		live := s.liveWaifs(roots, pendingWaifAnonRoots(siblingAnon, waifBatch))
 		for _, waif := range waifs {
 			finalizationOracle.checked.Add(1)
 			if live.Has(waif) {
