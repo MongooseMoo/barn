@@ -1109,12 +1109,11 @@ func builtinSubstitute(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	if matchResult.Get(4).Type() != types.TYPE_STR {
+	subject := matchResult.Get(4)
+	if subject.Type() != types.TYPE_STR {
 		return types.Err(types.E_INVARG)
 	}
-	subjectText := matchResult.Get(4).Str()
-	subjectView := types.CharViewOf(subjectText)
-	subjectLen := subjectView.Len()
+	subjectLen := subject.StrCharLen()
 	validRange := func(start, end int) bool {
 		if start == 0 && end == -1 {
 			return true
@@ -1149,9 +1148,16 @@ func builtinSubstitute(ctx *Execution, args []types.Value) types.Result {
 		groupRanges[i-1] = [2]int{start, end}
 	}
 
+	var subjectView types.CharView
+	indexed := false
 	extract := func(start, end int) string {
-		if start == 0 && end == -1 {
+		// Empty ranges and the unused marker both have no text to extract.
+		if start-1 == end {
 			return ""
+		}
+		if !indexed {
+			subjectView = types.NewCharView(subject)
+			indexed = true
 		}
 		return subjectView.Slice(start-1, end)
 	}
