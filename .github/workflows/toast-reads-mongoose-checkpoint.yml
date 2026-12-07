@@ -48,7 +48,7 @@ jobs:
   tested:
     name: Check for an earlier pass
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ${{ fromJSON(vars.GATE_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || vars.GATE_RUNNER_LABELS || '["ubuntu-latest"]') }}
     outputs:
       hit: ${{ steps.tree.outputs.hit }}
       pins: ${{ steps.pins.outputs.digest }}
@@ -78,7 +78,7 @@ jobs:
   record:
     name: Record pass
     needs: [tested, compare]
-    runs-on: ${{ fromJSON(vars.GATE_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || vars.GATE_RUNNER_LABELS || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

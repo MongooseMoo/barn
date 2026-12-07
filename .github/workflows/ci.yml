@@ -25,7 +25,7 @@ jobs:
   # as success.
   tested:
     name: Check for an earlier pass
-    runs-on: ${{ fromJSON(vars.GATE_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || vars.GATE_RUNNER_LABELS || '["ubuntu-latest"]') }}
     outputs:
       hit: ${{ steps.tree.outputs.hit }}
       suite: ${{ steps.suite.outputs.sha }}
@@ -584,7 +584,7 @@ jobs:
     name: Cross-engine checkpoint restart
     needs: [tested, cross-engine-session]
     if: always() && needs.tested.outputs.hit != 'true'
-    runs-on: ${{ fromJSON(vars.GATE_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || vars.GATE_RUNNER_LABELS || '["ubuntu-latest"]') }}
     steps:
       - name: Every session passed
         env:
@@ -598,7 +598,7 @@ jobs:
   record:
     name: Record pass
     needs: [tested, go, conformance, cross-engine]
-    runs-on: ${{ fromJSON(vars.GATE_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || vars.GATE_RUNNER_LABELS || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
