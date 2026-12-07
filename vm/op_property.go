@@ -35,12 +35,21 @@ func (vm *VM) executeGetPropStatic(index int) error {
 }
 
 func (vm *VM) executeGetPropDynamic() error {
-	propName, err := vm.popDynamicName("property")
+	propName, err := vm.popDynamicPropertyName()
 	if err != nil {
 		vm.Pop()
 		return err
 	}
 	return vm.executeGetPropAccess(propName, bytecode.IsBuiltinPropertyName(propName), propWhole)
+}
+
+// Toast chooses the expected type from the rejected operand's type, even
+// when the rejected value is the receiver and the property name is valid.
+func propertyTypeMismatch(got types.TypeCode) MooError {
+	if got == types.TYPE_STR {
+		return typeMismatchError(got, types.TYPE_OBJ)
+	}
+	return typeMismatchError(got, types.TYPE_STR)
 }
 
 // propAccess says how a GET_PROP-family instruction reaches a defined property.
@@ -201,7 +210,7 @@ func (vm *VM) executeGetPropAccess(propName string, builtin bool, access propAcc
 
 	// Check if it's an object reference
 	if !isObjLike(objVal) {
-		return newMooError(types.E_TYPE, "property access requires an object")
+		return propertyTypeMismatch(objVal.Type())
 	}
 
 	objID := objVal.ID()
@@ -366,7 +375,7 @@ func (vm *VM) executeSetPropStatic(index int) error {
 }
 
 func (vm *VM) executeSetPropDynamic() error {
-	propName, err := vm.popDynamicName("property")
+	propName, err := vm.popDynamicPropertyName()
 	if err != nil {
 		return err
 	}
@@ -390,7 +399,7 @@ func (vm *VM) executeSetPropNamed(propName string, builtin bool) error {
 
 	// Check if it's an object reference
 	if !isObjLike(objVal) {
-		return newMooError(types.E_TYPE, "property assignment requires an object")
+		return propertyTypeMismatch(objVal.Type())
 	}
 
 	objID := objVal.ID()

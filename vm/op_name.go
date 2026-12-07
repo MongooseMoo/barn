@@ -34,10 +34,10 @@ func staticNameAt(program *bytecode.Program, index int, kind string) (string, er
 	return name.Str(), nil
 }
 
-func (vm *VM) popDynamicName(kind string) (string, error) {
+func (vm *VM) popDynamicPropertyName() (string, error) {
 	name := vm.Pop()
 	if name.Type() != types.TYPE_STR {
-		return "", newMooErrorf(types.E_TYPE, "dynamic %s name must be a string", kind)
+		return "", typeMismatchError(name.Type(), types.TYPE_STR)
 	}
 	return name.Str(), nil
 }

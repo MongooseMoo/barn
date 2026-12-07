@@ -87,7 +87,7 @@ func forkDelaySeconds(delay types.Value) (float64, error) {
 		}
 		return delay.Float(), nil
 	}
-	return 0, newMooError(types.E_TYPE, "fork delay must be numeric")
+	return 0, typeMismatchError(delay.Type(), types.TYPE_INT, types.TYPE_FLOAT)
 }
 
 // executeFork handles OP_FORK: evaluate delay, then yield to the execution engine.

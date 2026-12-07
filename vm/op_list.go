@@ -71,7 +71,7 @@ func (vm *VM) executeMakeMap() error {
 		val := vm.Pop()
 		key := vm.Pop()
 		if !types.IsValidMapKey(key) {
-			return mapLiteralKeyTypeError(key)
+			return mapKeyTypeMismatch(key)
 		}
 		pairs[i] = [2]types.Value{key, val}
 	}
@@ -84,7 +84,7 @@ func (vm *VM) executeMakeMap() error {
 	return nil
 }
 
-func mapLiteralKeyTypeError(key types.Value) MooError {
+func mapKeyTypeMismatch(key types.Value) MooError {
 	return typeMismatchError(key.Type(), types.TYPE_STR, types.TYPE_INT, types.TYPE_OBJ,
 		types.TYPE_ERR, types.TYPE_FLOAT, types.TYPE_ANON, types.TYPE_WAIF, types.TYPE_BOOL)
 }
