@@ -7,9 +7,8 @@ import (
 )
 
 // builtinExecution returns the VM's reusable Execution, bound to the current
-// Context and Task. The service closures are allocated once per VM rather than
-// once per builtin call; only the DeferredGC-dependent PendingFinalizations
-// hook is re-selected per call.
+// session, context, and task. The service closures are allocated once per VM.
+// The DeferredGC-dependent PendingFinalizations hook is re-selected per call.
 func (vm *VM) builtinExecution() *builtins.Execution {
 	execution := vm.builtinExec
 	if execution == nil {
@@ -39,6 +38,10 @@ func (vm *VM) builtinExecution() *builtins.Execution {
 		}
 		vm.builtinExec = execution
 	} else {
+		if execution.Session != vm.Builtins {
+			execution.Session = vm.Builtins
+			execution.Registry = vm.Builtins.Registry()
+		}
 		execution.Rebind(vm.Context, vm.Task)
 	}
 	execution.CanSuspend = vm.Resumable
