@@ -213,6 +213,19 @@ func (r *Registry) GetID(name string) (int, bool) {
 	return id, ok
 }
 
+// lookupID resolves a MOO builtin name, with an exact lookup for canonical names.
+func (r *Registry) lookupID(name string) (int, bool) {
+	if id, ok := r.nameToID[name]; ok {
+		return id, true
+	}
+	folded := types.FoldASCII(name)
+	if folded == name {
+		return 0, false
+	}
+	id, ok := r.nameToID[folded]
+	return id, ok
+}
+
 // CallByIDWithExecution calls a builtin with explicitly supplied runtime services.
 func (s *Session) CallByIDWithExecution(id int, ctx *Execution, args []types.Value) types.Result {
 	r := s.registry
@@ -229,7 +242,7 @@ func (s *Session) CallByIDWithExecution(id int, ctx *Execution, args []types.Val
 // CallByNameWithExecution calls a named builtin with explicit runtime services.
 func (s *Session) CallByNameWithExecution(name string, ctx *Execution, args []types.Value) (types.Result, bool) {
 	r := s.registry
-	id, ok := r.nameToID[name]
+	id, ok := r.lookupID(name)
 	if !ok {
 		return types.Result{}, false
 	}
