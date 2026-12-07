@@ -345,7 +345,12 @@ func InstructionStackEffect(op OpCode, operand []byte) (pops, pushes int, err er
 		OP_BITOR, OP_BITAND, OP_BITXOR, OP_SHL, OP_SHR,
 		OP_INDEX, OP_PUSH_REF, OP_LIST_RANGE, OP_LIST_APPEND, OP_LIST_EXTEND, OP_GET_PROP_DYNAMIC:
 		return 2, 1, nil
-	case OP_GET_PROP_KEYED, OP_ITER_PREP, OP_ITER_PREP_COLUMNS:
+	case OP_ITER_PREP:
+		if operand[0] == IterPrepLazy {
+			return 1, 3, nil
+		}
+		return 1, 2, nil
+	case OP_GET_PROP_KEYED, OP_ITER_PREP_COLUMNS:
 		return 1, 2, nil
 	case OP_INDEX_SET, OP_SET_PROP_WIDE:
 		return 2, 0, nil
@@ -619,7 +624,7 @@ func verifyInstruction(program *Program, instruction decodedInstruction, boundar
 			return fmt.Errorf("invalid index marker %d", operand[0])
 		}
 	case OP_ITER_PREP:
-		if operand[0] > 1 {
+		if operand[0] > IterPrepLazy {
 			return fmt.Errorf("invalid iteration flag %d", operand[0])
 		}
 	}

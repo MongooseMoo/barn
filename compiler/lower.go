@@ -32,6 +32,7 @@ type lowerer struct {
 	handlerDepth          int                  // Active handlers in the current activation
 	tempCount             int                  // Counter for unique temporary variable names
 	legacyLoopResults     bool                 // Rebuild only: keep old persisted loop code and slots.
+	eagerStringLoops      bool                 // Rebuild only: use the previous iterator setup.
 	reuseTemps            bool                 // Free each construct's temporaries when it ends (see acquireTemp)
 	liveTemps             int                  // Temporaries held by unfinished constructs, when reuseTemps
 	wideLocals            bool                 // Local operands are uint16 behind OP_WIDE_LOCALS (see lowerProgram)
@@ -56,6 +57,7 @@ type lowerer struct {
 
 type loweringOptions struct {
 	importing             bool
+	eagerStringLoops      bool
 	legacyLoopResults     bool
 	keepPerConstructTemps bool
 	// declaredSpellings names each variable as lowering first declares it,
@@ -67,8 +69,13 @@ type loweringOptions struct {
 // candidate only if it matches the saved frame. Before temporary reuse,
 // exhausting the narrow slots selected wide operands directly.
 func (c *Compiler) MatchLegacyLoopResults(source []string, origin bytecode.Origin, matches func(*bytecode.Program) bool) *bytecode.Program {
-	opts := loweringOptions{legacyLoopResults: true}
+	opts := loweringOptions{eagerStringLoops: true}
 	program, err := c.rebuild(source, origin, opts)
+	if err == nil && matches(program) {
+		return program
+	}
+	opts.legacyLoopResults = true
+	program, err = c.rebuild(source, origin, opts)
 	if err == nil && matches(program) {
 		return program
 	}
@@ -87,7 +94,7 @@ func (c *Compiler) MatchLegacyLoopResults(source []string, origin bytecode.Origi
 // task saved before that change restores with the names it ran under.
 func (c *Compiler) MatchDeclaredSpellings(source []string, origin bytecode.Origin, matches func(*bytecode.Program) bool) *bytecode.Program {
 	for _, opts := range []loweringOptions{
-		{declaredSpellings: true},
+		{declaredSpellings: true, eagerStringLoops: true},
 		{declaredSpellings: true, legacyLoopResults: true},
 		{declaredSpellings: true, legacyLoopResults: true, keepPerConstructTemps: true},
 	} {
@@ -134,6 +141,7 @@ func lowerWithOptions(registry map[string]int, lines *statementLines, program *i
 	lower.lines = lines
 	lower.wideLocals = wideLocals
 	lower.legacyLoopResults = opts.legacyLoopResults
+	lower.eagerStringLoops = opts.eagerStringLoops || opts.legacyLoopResults
 	if !opts.declaredSpellings {
 		lower.spellings = sourceSpellings(program)
 	}

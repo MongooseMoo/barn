@@ -47,7 +47,7 @@ func (c *Compiler) rebuild(source []string, origin bytecode.Origin, opts lowerin
 	} else {
 		var compiled *bytecode.Program
 		var diagnostics []Diagnostic
-		if opts.legacyLoopResults || opts.declaredSpellings {
+		if opts.eagerStringLoops || opts.legacyLoopResults || opts.declaredSpellings {
 			text := strings.Join(source, "\n")
 			parsed, parseDiagnostics := c.parseMOO(text)
 			diagnostics = parseDiagnostics
@@ -191,21 +191,27 @@ func (c *Compiler) ConvertNativeFrame(saved task.VMFrameSnapshot, vector int, to
 		if value.projection == importCursor {
 			container = values[NativeValueOrigin{Kind: NativeLoopContainer, Node: value.origin.Node}]
 		}
+		if container.Type() == types.TYPE_STR {
+			length := int64(container.Len())
+			if int64(container.StrCharLen()) != length {
+				return types.None, fmt.Errorf("unsupported native byte-string iteration: normalized columns are not byte-equivalent")
+			}
+			cursor := values[NativeValueOrigin{Kind: NativeLoopCursor, Node: value.origin.Node}]
+			if cursor.Type() != types.TYPE_INT || cursor.Int() < 2 || cursor.Int()-1 > length {
+				return types.None, fmt.Errorf("native iteration cursor is invalid")
+			}
+			switch value.projection {
+			case importValues:
+				return container, nil
+			case importKeys, importCursor:
+				return types.NewInt(cursor.Int() - 1), nil
+			case importLength:
+				return types.NewInt(length), nil
+			}
+		}
 		column, keys, code := container.IterationColumns()
 		if code != types.E_NONE {
 			return types.None, fmt.Errorf("native iteration container is invalid")
-		}
-		if container.Type() == types.TYPE_STR {
-			bytes := container.Str()
-			if column.Len() != len(bytes) {
-				return types.None, fmt.Errorf("unsupported native byte-string iteration: normalized columns are not byte-equivalent")
-			}
-			for index := range len(bytes) {
-				element := column.Get(index + 1)
-				if element.Type() != types.TYPE_STR || element.Str() != bytes[index:index+1] {
-					return types.None, fmt.Errorf("unsupported native byte-string iteration: normalized columns are not byte-equivalent")
-				}
-			}
 		}
 		switch value.projection {
 		case importValues:

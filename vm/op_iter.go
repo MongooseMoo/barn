@@ -1,18 +1,26 @@
 package vm
 
 import (
+	"strings"
+	"unicode/utf8"
+
 	"github.com/MongooseMoo/barn/bytecode"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
-	"strings"
 )
 
 // executeIterPrepColumns retains list snapshots directly. Map values and keys
 // use separate lists, and string indexes are derived from the loop cursor.
 // All state remains ordinary Values, so suspension, GC roots, and checkpoint
 // persistence use the same mechanisms as other compiler temporaries.
-func (vm *VM) executeIterPrepColumns() error {
+func (vm *VM) executeIterPrepColumns(lazy bool) error {
 	container := vm.Pop()
+	if lazy && container.Type() == types.TYPE_STR {
+		vm.Push(types.NewInt(int64(container.Len())))
+		vm.Push(container)
+		vm.Push(types.NewInt(0))
+		return nil
+	}
 	values, keys, code := container.IterationColumns()
 	if code != types.E_NONE {
 		if frame := vm.CurrentFrame(); frame == nil || frame.VerbDebug {
@@ -20,6 +28,9 @@ func (vm *VM) executeIterPrepColumns() error {
 		}
 		values = types.NewList(nil)
 		keys = types.NewInt(0)
+	}
+	if lazy {
+		vm.Push(types.NewInt(int64(values.Len())))
 	}
 	vm.Push(values)
 	vm.Push(keys)
@@ -32,10 +43,10 @@ func (vm *VM) executeForListLoadValue() error {
 	valueSlot := vm.fetchLocal()
 	frame := vm.CurrentFrame()
 	values := frame.Locals[valuesSlot]
-	if values.Type() != types.TYPE_LIST {
-		return newMooError(types.E_TYPE, "for loop iterator is not a list")
+	value, err := iterationValue(frame, values, cursorSlot)
+	if err != nil {
+		return err
 	}
-	value := values.Get(int(frame.Locals[cursorSlot].Int()))
 	vm.releaseLocal(frame.Locals[valueSlot])
 	frame.setLocal(valueSlot, value)
 	return nil
@@ -49,13 +60,17 @@ func (vm *VM) executeForListLoadColumns() error {
 	keysSlot := vm.fetchLocal()
 	frame := vm.CurrentFrame()
 	values, keys := frame.Locals[valuesSlot], frame.Locals[keysSlot]
-	if values.Type() != types.TYPE_LIST {
-		return newMooError(types.E_TYPE, "for loop iterator is not a list")
+	key := frame.Locals[cursorSlot]
+	value, err := iterationValue(frame, values, cursorSlot)
+	if err != nil {
+		return err
 	}
-	cursor := frame.Locals[cursorSlot]
-	value, key := values.Get(int(cursor.Int())), cursor
-	if keys.Type() == types.TYPE_LIST {
-		key = keys.Get(int(cursor.Int()))
+	switch {
+	case values.Type() == types.TYPE_STR:
+		key = types.NewInt(keys.Int() + 1)
+		frame.Locals[keysSlot] = key
+	case keys.Type() == types.TYPE_LIST:
+		key = keys.Get(int(key.Int()))
 	}
 	// Capture both values before overwriting either local. Duplicate variable
 	// names are legal; the key/index assignment must win, as in the pair opcode.
@@ -64,6 +79,31 @@ func (vm *VM) executeForListLoadColumns() error {
 	frame.setLocal(valueSlot, value)
 	frame.setLocal(indexSlot, key)
 	return nil
+}
+
+// A string cursor names the first byte on entry and the last byte during the
+// body. The ordinary loop increment advances it to the next initial byte.
+func iterationValue(frame *StackFrame, values types.Value, cursorSlot int) (types.Value, error) {
+	cursor := frame.Locals[cursorSlot].Int()
+	switch values.Type() {
+	case types.TYPE_LIST:
+		return values.Get(int(cursor)), nil
+	case types.TYPE_STR:
+		if cursor < 1 || cursor > int64(values.Len()) {
+			return types.None, newMooError(types.E_RANGE, "invalid string iterator cursor")
+		}
+		text := values.Str()
+		start := int(cursor) - 1
+		_, width := utf8.DecodeRuneInString(text[start:])
+		if width == 1 {
+			return types.NewStr(string([]byte{text[start]})), nil
+		}
+		end := start + width
+		frame.Locals[cursorSlot] = types.NewInt(int64(end))
+		return types.NewStr(strings.Clone(text[start:end])), nil
+	default:
+		return types.None, newMooError(types.E_TYPE, "for loop iterator is not a list or string")
+	}
 }
 
 // executeIterPrep handles saved OP_ITER_PREP bytecode's pair representation.
@@ -80,8 +120,7 @@ func (vm *VM) executeForListLoadColumns() error {
 //   - String + no index: push list of single-char strings, push 0
 //   - String + has index: push list of {char, position} pairs, push 1
 //   - Other: E_TYPE in debug verbs; otherwise skip the loop
-func (vm *VM) executeIterPrep() error {
-	hasIndex := vm.FetchByte() != 0
+func (vm *VM) executeIterPrep(hasIndex bool) error {
 	container := vm.Pop()
 
 	switch container.Type() {
