@@ -2,6 +2,7 @@ package builtins
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -161,6 +162,60 @@ func TestSubstituteChecksPendingStringLimitBeforeExpansion(t *testing.T) {
 	result = admitTestBuiltin("substitute", ctx, []types.Value{types.NewStr("%0%0%q"), match.Val})
 	if result.Flow != types.FlowException || result.Error != types.E_QUOTA {
 		t.Fatalf("substitute over pending byte limit = flow %v error %v, want E_QUOTA", result.Flow, result.Error)
+	}
+}
+
+func TestSubstituteMultibyteSubject(t *testing.T) {
+	ctx := newTestExecution()
+	match := admitTestBuiltin("match", ctx, []types.Value{types.NewStr("é猫x"), types.NewStr("%(.%)x")})
+	if !match.IsNormal() || match.Val.Len() != 4 {
+		t.Fatalf("match returned %+v, want a match result", match)
+	}
+	// A zero-width capture at the end of the subject is valid as well.
+	groups := match.Val.Get(3).Set(3, types.NewList([]types.Value{types.NewInt(4), types.NewInt(3)}))
+	match.Val = match.Val.Set(3, groups)
+
+	for _, tc := range []struct {
+		template string
+		want     string
+	}{
+		{template: "OK", want: "OK"},
+		{template: "%%", want: "%"},
+		{template: "[%0:%1:%2:%3:%1]", want: "[猫x:猫:::猫]"},
+	} {
+		result := admitTestBuiltin("substitute", ctx, []types.Value{types.NewStr(tc.template), match.Val})
+		if !result.IsNormal() || result.Val.Str() != tc.want {
+			t.Errorf("substitute(%q) returned %+v, want %q", tc.template, result, tc.want)
+		}
+	}
+
+	// The ninth capture is invalid in character positions, but valid in bytes.
+	groups = groups.Set(9, types.NewList([]types.Value{types.NewInt(1), types.NewInt(4)}))
+	invalidMatch := match.Val.Set(3, groups)
+	result := admitTestBuiltin("substitute", ctx, []types.Value{types.NewStr("OK"), invalidMatch})
+	if result.Flow != types.FlowException || result.Error != types.E_INVARG {
+		t.Errorf("substitute with malformed unused capture returned %+v, want E_INVARG", result)
+	}
+}
+
+func BenchmarkSubstituteLiteral(b *testing.B) {
+	for _, size := range []int{64, 4096, 32768} {
+		b.Run(strconv.Itoa(size), func(b *testing.B) {
+			ctx := newTestExecution()
+			subject := types.NewStr("é" + strings.Repeat("a", size-len("é")))
+			match := admitTestBuiltin("match", ctx, []types.Value{subject, types.NewStr("^.")})
+			if !match.IsNormal() || match.Val.Len() != 4 {
+				b.Fatalf("match returned %+v, want a match result", match)
+			}
+			args := []types.Value{types.NewStr("OK"), match.Val}
+			b.ReportAllocs()
+			for b.Loop() {
+				result := admitTestBuiltin("substitute", ctx, args)
+				if !result.IsNormal() || result.Val.Str() != "OK" {
+					b.Fatalf("substitute returned %+v, want OK", result)
+				}
+			}
+		})
 	}
 }
 
