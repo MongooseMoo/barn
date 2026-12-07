@@ -84,7 +84,10 @@ func SplitChars(s string) []string {
 // StrCharLen returns the character count of a TYPE_STR value. The count is
 // cached on the string's immutable payload.
 func (v Value) StrCharLen() int {
-	r := v.strRep()
+	return v.strRep().charCount()
+}
+
+func (r *strRep) charCount() int {
 	if r == emptyStrRep {
 		return 0
 	}
