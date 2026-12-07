@@ -123,8 +123,8 @@ def build_barn_linux(dest: Path) -> None:
     subprocess.run(["go", "build", "-o", str(dest), "./cmd/barn"], cwd=REPO, env=env, check=True)
 
 
-def run_wsl(script: str, timeout: int) -> subprocess.CompletedProcess:
-    return subprocess.run(WSL + [script], capture_output=True, text=True, encoding="utf-8",
+def run_wsl(script: str, timeout: int, *, stdout=subprocess.PIPE, stderr=subprocess.PIPE) -> subprocess.CompletedProcess:
+    return subprocess.run(WSL + [script], stdout=stdout, stderr=stderr, text=True, encoding="utf-8",
                           errors="replace", timeout=timeout)
 
 

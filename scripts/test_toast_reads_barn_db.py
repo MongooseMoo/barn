@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import fuzz_report
-from fuzz_differential import MAX_LINE, results
+from fuzz_differential import MAX_LINE, iter_results, results
 from toast_reads_barn_db import (BARN_FORM, DATA_READ_MARKER, failure_line, REPAIR_RE, RECORD_RE, SEEDS, TOAST_TASKS_RE, barn_form_tasks,
                                  divergence_section, first_difference, go_formats, load_worlds,
                                  object_count, order_worlds, parse_literal, public_reason, same_record, walk_inputs)
@@ -44,12 +44,15 @@ class WalkTest(unittest.TestCase):
             source = output / "fixture.db"
             source.write_text("synthetic fixture", encoding="utf-8")
             args = SimpleNamespace(path=source, out=output, toast=Path("toast"), toast_loadable=False)
-            finding = {"kind": "walk", "records": [
-                {"kind": "P", "barn": "synthetic Barn property", "toast": "synthetic Toast property"},
-            ]}
+            for lane in ("barn", "toast"):
+                (output / f"{lane}_stdout.txt").write_text(
+                    f'=> 0\n=> {{"M0", #0}}\n=> {{"P0", "synthetic {lane} property"}}\n', encoding="utf-8")
+            case = {"findings": []}
+            toast_reads_barn_db.compare_walk(case, output, 3, 0, keep_details=False)
+            self.assertEqual(case["findings"], [{"kind": "walk", "counts": {"P": 1}}])
             stdout = io.StringIO()
             with patch.object(toast_reads_barn_db, "go_formats", return_value=[]), \
-                 patch.object(toast_reads_barn_db, "run_case", return_value={"findings": [finding]}), \
+                 patch.object(toast_reads_barn_db, "run_case", return_value=case), \
                  contextlib.redirect_stdout(stdout):
                 status = toast_reads_barn_db.database_main(args, Path("barn"), [])
 
@@ -58,8 +61,29 @@ class WalkTest(unittest.TestCase):
             self.assertEqual(summary["outcome"], "divergence")
             self.assertEqual(summary["differing records"], {"P": 1})
             self.assertIn('"P": 1', stdout.getvalue())
-            self.assertNotIn("synthetic Barn property", stdout.getvalue())
-            self.assertNotIn("synthetic Toast property", stdout.getvalue())
+            self.assertNotIn("synthetic barn property", stdout.getvalue())
+            self.assertNotIn("synthetic toast property", stdout.getvalue())
+
+    def test_walk_keeps_generated_world_details_and_detects_missing_records(self):
+        with tempfile.TemporaryDirectory() as temp:
+            work = Path(temp)
+            barn, toast = work / "barn_stdout.txt", work / "toast_stdout.txt"
+            initial = '=> 0\n=> {"M0", #0}\n'
+            barn.write_bytes((initial + '=> {"V0", "barn\nbody"}\n').replace("\n", "\r\n").encode())
+            toast.write_text('Toast banner\n' + initial + '=> {"V0", "toast\nbody"}\nBye.\n', encoding="utf-8")
+            case = {"findings": []}
+            toast_reads_barn_db.compare_walk(case, work, 3, 0, keep_details=True)
+            self.assertEqual(case["records"], 2)
+            self.assertEqual(case["objects"], 1)
+            self.assertEqual(case["findings"], [{"kind": "walk", "counts": {"V": 1}, "records": [
+                {"input": 2, "key": "V0", "kind": "V", "toast": '=> {"V0", "toast\nbody"}',
+                 "barn": '=> {"V0", "barn\nbody"}'},
+            ]}])
+
+            toast.write_text(initial, encoding="utf-8")
+            case = {"findings": []}
+            toast_reads_barn_db.compare_walk(case, work, 3, 0, keep_details=False)
+            self.assertEqual(case, {"findings": [], "error": "result records: toast 2, barn 3, inputs 3"})
 
     def test_every_input_fits_one_emergency_line(self):
         lines = walk_inputs(99999)
@@ -99,6 +123,23 @@ class WalkTest(unittest.TestCase):
         self.assertEqual(RECORD_RE.fullmatch(records[2]).groups()[:2], ("O", "0"))
         self.assertEqual(TOAST_TASKS_RE.findall(TOAST_STDOUT),
                          [("1", "queued"), ("1", "suspended"), ("0", "interrupted")])
+
+    def test_record_stream_yields_before_fetching_the_rest(self):
+        def transcript():
+            yield "banner\n"
+            yield '=> {"P0", "first\n'
+            yield 'record"}\n'
+            yield "#0 <- outside the result\n"
+            yield "notification continuation\n"
+            yield "=> second\n"
+            yield "-- skipped\n"
+            yield "Bye.\n"
+
+        source = transcript()
+        records = iter_results(source)
+        self.assertEqual(next(records), '=> {"P0", "first\nrecord"}')
+        self.assertEqual(next(source), "notification continuation\n")
+        self.assertEqual(list(records), ["=> second"])
 
     def test_repair_lines_exclude_phase_banners(self):
         self.assertIsNone(REPAIR_RE.search("Nov 20 22:45:12: VALIDATE: Phase 1: Check for invalid objects ..."))
