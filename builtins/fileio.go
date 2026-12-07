@@ -1247,7 +1247,7 @@ func builtinFileCountLines(ctx *Execution, args []types.Value) types.Result {
 // occurs in it, and the line Toast returns, without its newline and cut at
 // its first NUL byte (str_dup of the line, src/fileio.cc:1538-1543). Only
 // limit bytes of the line and the bytes needed to see a match spanning
-// pieces are kept, so a long nonmatching line costs no memory.
+// pieces are kept. The scratch slices are reused between lines.
 type fileGrepLine struct {
 	needle  []byte
 	limit   int
@@ -1255,16 +1255,33 @@ type fileGrepLine struct {
 	matched bool
 	cut     bool
 	tooLong bool
-	output  strings.Builder
+	output  []byte
+}
+
+func (g *fileGrepLine) reset(limit int) {
+	g.limit = limit
+	g.overlap = g.overlap[:0]
+	g.matched = len(g.needle) == 0
+	g.cut = false
+	g.tooLong = false
+	g.output = g.output[:0]
 }
 
 func (g *fileGrepLine) take(piece []byte) {
 	if !g.matched {
-		g.overlap = append(g.overlap, piece...)
-		g.matched = bytes.Contains(g.overlap, g.needle)
-		retain := min(len(g.needle)-1, len(g.overlap))
-		copy(g.overlap, g.overlap[len(g.overlap)-retain:])
-		g.overlap = g.overlap[:retain]
+		search := piece
+		if len(g.overlap) > 0 {
+			g.overlap = append(g.overlap, piece...)
+			search = g.overlap
+		}
+		g.matched = bytes.Contains(search, g.needle)
+		if !g.matched {
+			if piece[len(piece)-1] == '\n' {
+				return
+			}
+			retain := min(len(g.needle)-1, len(search))
+			g.overlap = append(g.overlap[:0], search[len(search)-retain:]...)
+		}
 	}
 	if g.cut || g.tooLong {
 		return
@@ -1273,11 +1290,11 @@ func (g *fileGrepLine) take(piece []byte) {
 	if nul := bytes.IndexByte(piece, 0); nul >= 0 {
 		piece, g.cut = piece[:nul], true
 	}
-	if g.limit >= 0 && len(piece) > g.limit-g.output.Len() {
+	if g.limit >= 0 && len(piece) > g.limit-len(g.output) {
 		g.tooLong = true
 		return
 	}
-	g.output.Write(piece)
+	g.output = append(g.output, piece...)
 }
 
 // builtinFileGrep is Toast's file_grep (src/fileio.cc:1501-1557): rewind, then
@@ -1313,7 +1330,8 @@ func builtinFileGrep(ctx *Execution, args []types.Value) types.Result {
 	}
 	defer h.positionMu.Unlock()
 	s.rewind()
-	needle := []byte(args[1].Str())
+	line := fileGrepLine{needle: []byte(args[1].Str())}
+	take := line.take
 	out := make([]types.Value, 0)
 	lineNum := int64(0)
 	listLimit := ctx.Session.ListValueLimitForTask(ctx.Context)
@@ -1321,9 +1339,8 @@ func builtinFileGrep(ctx *Execution, args []types.Value) types.Result {
 	stringLimit := fileStringLimit(ctx)
 	emptyEntry := types.NewList([]types.Value{types.NewStr(""), types.NewInt(0)})
 	for {
-		line := &fileGrepLine{needle: needle, matched: len(needle) == 0,
-			limit: fileListStringLimit(stringLimit, listLimit, listSize, emptyEntry)}
-		if !s.getline(line.take) {
+		line.reset(fileListStringLimit(stringLimit, listLimit, listSize, emptyEntry))
+		if !s.getline(take) {
 			break
 		}
 		lineNum++
@@ -1333,7 +1350,7 @@ func builtinFileGrep(ctx *Execution, args []types.Value) types.Result {
 		if line.tooLong {
 			return types.Err(types.E_QUOTA)
 		}
-		entry := types.NewList([]types.Value{types.NewStr(line.output.String()), types.NewInt(lineNum)})
+		entry := types.NewList([]types.Value{types.NewStr(string(line.output)), types.NewInt(lineNum)})
 		listSize += types.ValueBytes(entry)
 		if listLimit > 0 && listSize > listLimit {
 			return types.Err(types.E_QUOTA)

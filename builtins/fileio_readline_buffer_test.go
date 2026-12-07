@@ -132,6 +132,56 @@ func TestFileGrepReadsLongMatchedLineWithoutConsumingTail(t *testing.T) {
 	requireFileString(t, builtinFileReadline(ctx, []types.Value{id}), "tail")
 }
 
+func TestFileGrepReusesScratchAcrossLines(t *testing.T) {
+	one := strings.Repeat("a", 4094) + "needle"
+	two := "second needle"
+	data := one + "\x00hidden\n" + strings.Repeat("b", 8192) + "\n" + two + "\nthird needle"
+	ctx, id := readlineFixture(t, data, "r-tf")
+	result := builtinFileGrep(ctx, []types.Value{id, types.NewStr("needle"), types.NewInt(1)})
+	if !result.IsNormal() || result.Val.Len() != 3 {
+		t.Fatalf("file_grep = %v, want three matches", result)
+	}
+	for i, want := range []struct {
+		text string
+		line int64
+	}{{one, 1}, {two, 3}, {"third needle", 4}} {
+		entry := result.Val.Elements()[i].Elements()
+		if len(entry) != 2 || entry[0].Str() != want.text || entry[1].Int() != want.line {
+			t.Fatalf("match %d differs from expected line %d and its text", i, want.line)
+		}
+	}
+}
+
+func TestFileGrepNonmatchingAllocations(t *testing.T) {
+	const lines = 512
+	ctx, id := readlineFixture(t, strings.Repeat(strings.Repeat("x", 199)+"\n", lines), "r-tf")
+	args := []types.Value{id, types.NewStr("missing")}
+	allocations := testing.AllocsPerRun(3, func() {
+		result := builtinFileGrep(ctx, args)
+		if !result.IsNormal() || result.Val.Len() != 0 {
+			t.Fatalf("file_grep = %v, want an empty list", result)
+		}
+	})
+	// Allow fixed per-call work and scratch growth for pieces split by stdio.
+	if allocations > 32 {
+		t.Fatalf("file_grep allocated %.0f times for %d nonmatching lines", allocations, lines)
+	}
+}
+
+func BenchmarkFileGrepNonmatching(b *testing.B) {
+	data := strings.Repeat(strings.Repeat("x", 199)+"\n", 50000)
+	ctx, id := readlineFixture(b, data, "r-tf")
+	args := []types.Value{id, types.NewStr("missing")}
+	b.ReportAllocs()
+	b.SetBytes(int64(len(data)))
+	for b.Loop() {
+		result := builtinFileGrep(ctx, args)
+		if !result.IsNormal() || result.Val.Len() != 0 {
+			b.Fatalf("file_grep = %v, want an empty list", result)
+		}
+	}
+}
+
 func TestFileScansDoNotRunWhenEffectBoundaryRefuses(t *testing.T) {
 	for _, name := range []string{"file_count_lines", "file_grep"} {
 		t.Run(name, func(t *testing.T) {
