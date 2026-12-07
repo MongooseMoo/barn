@@ -64,3 +64,20 @@ sets of arm medians, WSL load and Windows CPU readings in the experiment.
 
 Wait for real-workload admission on Empiricist. Preserve all admitted
 attempts and publish in-tree only the fixed-format measurements and verdicts.
+
+## Draft PR
+
+**Title** Record quiet-host flight recorder benchmark results
+
+Four `bench_differ.py` arms on Hylozoist compared the same Barn binary with
+recording off/on/on/off. Each arm exited `0` with `50/50` probes per engine
+and matching values. Peak sampled WSL load was `0.46`, with zero active CI
+workers at each observation. Five of the six workloads whose recorder-off
+medians exceeded 30 ms took 0.4–3.1% longer with recording. Integer formatting
+took 7.4% less time in this comparison.
+
+The 1-player and 16-player real Mongoose cohorts are awaiting a quiet window
+on Empiricist. The comparison will record completed, failed and unsettled
+commands, goodput, latency, allocations and host load for each arm.
+
+Refs #425
