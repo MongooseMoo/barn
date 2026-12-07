@@ -24,6 +24,7 @@ import (
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 	"github.com/MongooseMoo/barn/vm"
+	"github.com/coder/websocket"
 )
 
 // Server represents the MOO server
@@ -132,11 +133,15 @@ func NewServerWithOptions(dbPath string, listenerSpecs []listener.Spec, checkpoi
 		return nil, fmt.Errorf("construct builtin registry: %w", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	connManager := NewConnectionManager(int(listenerSpecs[0].Port))
+	if options.WebSocketCompression {
+		connManager.websocketCompression = websocket.CompressionContextTakeover
+	}
 
 	return &Server{
 		dbPath:             dbPath,
 		listenerSpecs:      append([]listener.Spec(nil), listenerSpecs...),
-		connManager:        NewConnectionManager(int(listenerSpecs[0].Port)),
+		connManager:        connManager,
 		checkpointInterval: time.Duration(checkpointIntervalSec) * time.Second,
 		options:            options,
 		registry:           registry,

@@ -80,18 +80,18 @@ func FlushPendingEffects(ctx *Execution) {
 		}
 	}
 
-	for _, effect := range pending {
+	for i := 0; i < len(pending); i++ {
+		effect := pending[i]
 		switch effect.Kind {
 		case task.PendingEffectNotification:
-			note := effect.Notification
-			conn := resolveConnection(ctx, note.Player)
-			if conn == nil {
-				continue
+			// A run of notifications goes to each connection in one call, in
+			// order, so the transport can write a command's output together.
+			end := i + 1
+			for end < len(pending) && pending[end].Kind == task.PendingEffectNotification {
+				end++
 			}
-			trace.Notify(note.Player)
-			if err := conn.SendNotification(note); err != nil {
-				setErr(types.E_INVARG)
-			}
+			publishNotifications(ctx, pending[i:end], setErr)
+			i = end - 1
 		case task.PendingEffectConnectionSwitch:
 			cm := hostOf(ctx).ConnManager
 			if cm == nil {
@@ -138,6 +138,32 @@ func FlushPendingEffects(ctx *Execution) {
 	}
 	if firstErr != types.E_NONE {
 		ctx.Logger().Warn("deferred effect flush failed", "error", firstErr.String())
+	}
+}
+
+// publishNotifications sends a run of committed notifications, grouped by
+// player in first-appearance order with each player's notes kept in order.
+func publishNotifications(ctx *Execution, run []task.PendingEffect, setErr func(types.ErrorCode)) {
+	var players []types.ObjID
+	notes := map[types.ObjID][]task.PendingNotification{}
+	for _, effect := range run {
+		note := effect.Notification
+		if _, seen := notes[note.Player]; !seen {
+			players = append(players, note.Player)
+		}
+		notes[note.Player] = append(notes[note.Player], note)
+	}
+	for _, player := range players {
+		conn := resolveConnection(ctx, player)
+		if conn == nil {
+			continue
+		}
+		for range notes[player] {
+			trace.Notify(player)
+		}
+		if err := conn.SendNotification(notes[player]...); err != nil {
+			setErr(types.E_INVARG)
+		}
 	}
 }
 

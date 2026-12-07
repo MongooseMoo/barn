@@ -59,6 +59,8 @@ type stubConn struct {
 	buffered        []string
 	outbound        bool
 	lastInputTaskID int64
+	// notificationCalls is the number of notes in each SendNotification call.
+	notificationCalls []int
 }
 
 func (c *stubConn) ConnectionID() int64 { return c.id }
@@ -71,12 +73,18 @@ func (c *stubConn) Send(message string) error {
 	c.sent = append(c.sent, message)
 	return nil
 }
-func (c *stubConn) SendNotification(note task.PendingNotification) error {
-	if note.NoFlush {
-		c.Buffer(note.Message)
-		return nil
+func (c *stubConn) SendNotification(notes ...task.PendingNotification) error {
+	c.notificationCalls = append(c.notificationCalls, len(notes))
+	for _, note := range notes {
+		if note.NoFlush {
+			c.Buffer(note.Message)
+			continue
+		}
+		if err := c.Send(note.Message); err != nil {
+			return err
+		}
 	}
-	return c.Send(note.Message)
+	return nil
 }
 func (c *stubConn) Buffer(message string) {
 	c.buffered = append(c.buffered, message)
@@ -223,6 +231,28 @@ func TestNotifyReturnAndProgrammerPermissions(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A task's committed lines for one connection reach it in one call, so the
+// transport can write them together (one WebSocket message per command).
+func TestCommittedNotificationsReachConnectionTogether(t *testing.T) {
+	conn := &stubConn{id: 7}
+	ctx := ctxWithConnManager(&stubConnManager{conn: conn})
+	ctx.Player = 7
+	ctx.Programmer = 7
+	ctx.StoreTxn = ctx.Store.BeginSnapshot(0)
+	for _, line := range []string{"one", "two", "three"} {
+		if res := admitTestBuiltin("notify", ctx, []types.Value{types.NewObj(7), types.NewStr(line)}); res.IsError() {
+			t.Fatalf("notify failed: %v", res.Error)
+		}
+	}
+	FlushPendingEffects(ctx)
+	if len(conn.notificationCalls) != 1 || conn.notificationCalls[0] != 3 {
+		t.Fatalf("SendNotification calls = %v, want one call with 3 notes", conn.notificationCalls)
+	}
+	if strings.Join(conn.sent, ",") != "one,two,three" {
+		t.Fatalf("sent = %#v", conn.sent)
 	}
 }
 

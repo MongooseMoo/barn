@@ -103,15 +103,15 @@ func (c *benchConnection) ConnectionID() int64 { return c.id }
 // Simulated benchmark players remain connected throughout the workload.
 func (c *benchConnection) Done() <-chan struct{} { return nil }
 
-func (c *benchConnection) Send(string) error                                  { return nil }
-func (c *benchConnection) SendNotification(taskpkg.PendingNotification) error { return nil }
-func (c *benchConnection) Buffer(string)                                      {}
-func (c *benchConnection) Flush() error                                       { return nil }
-func (c *benchConnection) RemoteAddr() string                                 { return "bench-harness" }
-func (c *benchConnection) LocalAddr() string                                  { return "" }
-func (c *benchConnection) GetOutputPrefix() string                            { return "" }
-func (c *benchConnection) GetOutputSuffix() string                            { return "" }
-func (c *benchConnection) BufferedOutputLength() int                          { return 0 }
+func (c *benchConnection) Send(string) error                                     { return nil }
+func (c *benchConnection) SendNotification(...taskpkg.PendingNotification) error { return nil }
+func (c *benchConnection) Buffer(string)                                         {}
+func (c *benchConnection) Flush() error                                          { return nil }
+func (c *benchConnection) RemoteAddr() string                                    { return "bench-harness" }
+func (c *benchConnection) LocalAddr() string                                     { return "" }
+func (c *benchConnection) GetOutputPrefix() string                               { return "" }
+func (c *benchConnection) GetOutputSuffix() string                               { return "" }
+func (c *benchConnection) BufferedOutputLength() int                             { return 0 }
 func (c *benchConnection) ConnectedSeconds() int64 {
 	return int64(time.Since(c.connectedAt).Seconds())
 }

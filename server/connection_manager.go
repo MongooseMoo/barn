@@ -74,6 +74,9 @@ type ConnectionManager struct {
 	closing          bool
 	listenPort       int
 	connectTimeout   time.Duration
+	// websocketCompression is what WebSocket listeners accept of a client's
+	// permessage-deflate offer (WEBSOCKET_COMPRESSION).
+	websocketCompression websocket.CompressionMode
 }
 
 // NewConnectionManager creates a new connection manager
@@ -443,7 +446,9 @@ func (cm *ConnectionManager) handleWebSocketRequest(record *listenerRecord, w ht
 	cm.mu.Unlock()
 	defer cm.connectionSetupWG.Done()
 
-	wsConn, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: record.originPatterns})
+	wsConn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		OriginPatterns: record.originPatterns, CompressionMode: cm.websocketCompression,
+	})
 	if err != nil {
 		slog.Warn("websocket upgrade error", slog.String("addr", r.RemoteAddr),
 			slog.String("origin", r.Header.Get("Origin")), slog.String("host", r.Host), slog.Any("err", err))

@@ -102,6 +102,8 @@ func Parse(r io.Reader, source string) (Options, error) {
 			booleanOption = &options.ValidIncarnation
 		case "CONFLICT_CENSUS":
 			booleanOption = &options.ConflictCensus
+		case "WEBSOCKET_COMPRESSION":
+			booleanOption = &options.WebSocketCompression
 		default:
 			return Options{}, parseError(source, lineNumber, fmt.Sprintf("unknown option %s", key))
 		}

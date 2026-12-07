@@ -332,12 +332,12 @@ func (t *TCPTransport) bufferOutput(msg string, newline bool) error {
 }
 
 // outputBatchSize selects complete notes that fit a single writer flush.
-// A diagnostic note keeps its own write and first-output timestamp.
+// A command's first-output time is the time its batch was written.
 func (t *TCPTransport) outputBatchSize(notes []task.PendingNotification) int {
 	remaining := t.writer.Size()
 	for i, note := range notes {
 		size := note.ByteLength()
-		if note.CommandDiagnostic != nil || size == 0 || size > remaining {
+		if size == 0 || size > remaining {
 			return i
 		}
 		remaining -= size

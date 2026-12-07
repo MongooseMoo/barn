@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net"
+	"slices"
 	"sync"
 	"time"
 
@@ -105,37 +106,51 @@ func (c *Connection) sendCommandResponse(message string, diagnostic *metrics.Com
 	return c.SendNotification(task.PendingNotification{Message: message, CommandDiagnostic: diagnostic})
 }
 
-func (c *Connection) SendNotification(note task.PendingNotification) error {
-	// A notification with no text and no newline cannot establish a response.
-	if note.Message == "" && note.NoNewline {
-		note.CommandDiagnostic = nil
-	}
-	var started time.Time
-	if note.CommandDiagnostic != nil {
-		started = time.Now()
-	}
-	if validator, ok := c.transport.(OutputValidator); ok {
-		if err := validator.ValidateOutput(note.Message); err != nil {
-			note.CommandDiagnostic.Output(c.ID, started, err)
-			return err
+// SendNotification queues notes in order and flushes through the last one
+// that is not no-flush, so a run of lines leaves in as few writes as the
+// transport allows. Trailing no-flush notes stay queued. A note the transport
+// refuses is skipped; the first such error is returned.
+func (c *Connection) SendNotification(notes ...task.PendingNotification) error {
+	validator, _ := c.transport.(OutputValidator)
+	var refused error
+	accepted := make([]task.PendingNotification, 0, len(notes))
+	for _, note := range notes {
+		// A notification with no text and no newline cannot establish a response.
+		if note.Message == "" && note.NoNewline {
+			note.CommandDiagnostic = nil
 		}
+		if validator != nil {
+			if err := validator.ValidateOutput(note.Message); err != nil {
+				note.CommandDiagnostic.Output(c.ID, time.Now(), err)
+				if refused == nil {
+					refused = err
+				}
+				continue
+			}
+		}
+		note.CommandDiagnostic.Committed(c.ID)
+		accepted = append(accepted, note)
 	}
-	note.CommandDiagnostic.Committed(c.ID)
 	c.outputMu.Lock()
 	defer c.outputMu.Unlock()
-	if note.NoFlush {
+	flushThrough := -1
+	for _, note := range accepted {
 		c.outputBuffer = append(c.outputBuffer, note)
 		c.outputBytes += note.ByteLength()
-		return nil
-	}
-	if len(c.outputBuffer) > 0 {
-		if err := c.flushLocked(); err != nil {
-			note.CommandDiagnostic.Output(c.ID, started, err)
-			return err
+		if !note.NoFlush {
+			flushThrough = len(c.outputBuffer)
 		}
 	}
-	err := c.transport.WriteOutput(note.Message, !note.NoNewline)
-	note.CommandDiagnostic.Output(c.ID, started, err)
+	if flushThrough < 0 {
+		return refused
+	}
+	held := slices.Clone(c.outputBuffer[flushThrough:])
+	c.outputBuffer = c.outputBuffer[:flushThrough]
+	err := c.flushLocked()
+	c.outputBuffer = append(c.outputBuffer, held...)
+	if refused != nil {
+		return refused
+	}
 	return err
 }
 
@@ -155,9 +170,16 @@ func (c *Connection) Flush() error {
 	return c.flushLocked()
 }
 
+// outputBatcher is a transport that can write several notes with one flush:
+// TCPTransport and the transports that embed it, such as the telnet WebSocket.
+type outputBatcher interface {
+	outputBatchSize([]task.PendingNotification) int
+	writeOutputBatch([]task.PendingNotification) (int, error)
+}
+
 // flushLocked requires outputMu.
 func (c *Connection) flushLocked() error {
-	tcp, _ := c.transport.(*TCPTransport)
+	tcp, _ := c.transport.(outputBatcher)
 	for i := 0; i < len(c.outputBuffer); {
 		msg := c.outputBuffer[i]
 		var batchSize int
@@ -167,7 +189,15 @@ func (c *Connection) flushLocked() error {
 		var delivered int
 		var err error
 		if batchSize > 1 {
-			delivered, err = tcp.writeOutputBatch(c.outputBuffer[i : i+batchSize])
+			batch := c.outputBuffer[i : i+batchSize]
+			started := time.Now()
+			delivered, err = tcp.writeOutputBatch(batch)
+			for _, note := range batch[:delivered] {
+				note.CommandDiagnostic.Output(c.ID, started, nil)
+			}
+			if err != nil && delivered < len(batch) {
+				batch[delivered].CommandDiagnostic.Output(c.ID, started, err)
+			}
 		} else {
 			var started time.Time
 			if msg.CommandDiagnostic != nil {

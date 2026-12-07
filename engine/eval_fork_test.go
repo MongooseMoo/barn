@@ -32,11 +32,16 @@ func (c *evalCommandStubConn) Send(message string) error {
 	c.sent = append(c.sent, message)
 	return c.sendErr
 }
-func (c *evalCommandStubConn) SendNotification(note task.PendingNotification) error {
-	if note.NoFlush {
-		return nil
+func (c *evalCommandStubConn) SendNotification(notes ...task.PendingNotification) error {
+	for _, note := range notes {
+		if note.NoFlush {
+			continue
+		}
+		if err := c.Send(note.Message); err != nil {
+			return err
+		}
 	}
-	return c.Send(note.Message)
+	return nil
 }
 func (c *evalCommandStubConn) Buffer(message string)     {}
 func (c *evalCommandStubConn) Flush() error              { return nil }
