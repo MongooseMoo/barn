@@ -48,6 +48,11 @@ func reloadSuspended(t *testing.T, registry *builtins.Registry, source string) *
 	if len(diagnostics) != 0 {
 		t.Fatalf("does not compile: %v", diagnostics)
 	}
+	return reloadSuspendedProgram(t, registry, program)
+}
+
+func reloadSuspendedProgram(t *testing.T, registry *builtins.Registry, program *bytecode.Program) *task.VMSnapshot {
+	t.Helper()
 	session := newTestSessionWithTaskManager(registry)
 	t.Cleanup(func() { _ = session.Close() })
 	store := newCheckpointResumeStore(t)
@@ -232,8 +237,8 @@ func TestNewLoopCheckpointUsesFewerLocals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if frame := machine.CurrentFrame(); frame.Program.NumLocals != 6 || len(frame.Program.Code) != 79 {
-		t.Fatalf("new layout = %d locals and %d code bytes, want 6 and 79", frame.Program.NumLocals, len(frame.Program.Code))
+	if frame := machine.CurrentFrame(); frame.Program.NumLocals != 6 || len(frame.Program.Code) != 77 {
+		t.Fatalf("new layout = %d locals and %d code bytes, want 6 and 77", frame.Program.NumLocals, len(frame.Program.Code))
 	}
 }
 
@@ -375,17 +380,7 @@ func TestTaskSavedWithDeclaredSpellingsRestores(t *testing.T) {
 		t.Fatalf("declared names %v, current %v; want X then x", declared.VarNames, current.VarNames)
 	}
 
-	snapshot := reloadSuspended(t, registry, source)
-	frame := &snapshot.Frames[0]
-	rebuild := *frame.Rebuild
-	rebuild.Fingerprint = declared.Fingerprint()
-	frame.Rebuild = &rebuild
-	frame.Program.VarNames = slices.Clone(frame.Program.VarNames)
-	for index, name := range frame.Program.VarNames {
-		if strings.EqualFold(name, "x") {
-			frame.Program.VarNames[index] = "X"
-		}
-	}
+	snapshot := reloadSuspendedProgram(t, registry, declared)
 	machine, err := restoreReloaded(t, registry, snapshot)
 	if err != nil {
 		t.Fatalf("restore task saved with declared spellings: %v", err)

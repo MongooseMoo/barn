@@ -19,9 +19,11 @@ The cursor, source, and character position remain ordinary locals, so in-memory 
 
 The opcode space is exhausted. The length-and-columns mode uses the existing iterator instruction's mode operand. Its two previous modes keep their original behavior.
 
+First PR-head CI failed two checkpoint tests. The new loop bytecode uses 77 bytes instead of 79, and the declared-spelling fixture mixed a current instruction pointer with a historical program fingerprint. The fixture now runs and saves the actual historical program. Both tests and the lazy iteration regressions passed together.
+
 # Next step
 
-Commit the implementation and watch checks after the parent publishes the PR.
+Publish the fixture correction and watch the resulting PR head.
 
 # PR draft
 
