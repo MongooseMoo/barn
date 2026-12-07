@@ -152,7 +152,7 @@ const (
 	OP_LENGTH                                       // Pop coll; push length
 	OP_INDEX_MARKER                                 // Pop coll; push resolved ^/$ marker value [marker:byte]
 	OP_SPLICE                                       // Pop value; push back if list, raise E_TYPE otherwise
-	OP_ITER_PREP                                    // Pop container; push normalized list + isPairs flag [hasIndex:byte]
+	OP_ITER_PREP                                    // Pop container; prepare iterator [mode:byte]
 	OP_LIST_RANGE                                   // Pop end, start; push {start..end} list
 	OP_LIST_APPEND                                  // Pop elem, list; push list with elem appended
 	OP_LIST_EXTEND                                  // Pop src, list; push list with all elements of src appended
@@ -252,6 +252,10 @@ const (
 // Loop exits carry an absolute target and the number of enclosing handlers
 // retained at that target. Ordinary branches keep their historical meaning.
 const OP_UNWIND_JUMP OpCode = OP_SET_PROP_KEYED + 1
+
+// IterPrepLazy pushes iteration length, values, and keys. Modes 0 and 1
+// retain the previous plain-list and pair-list semantics.
+const IterPrepLazy byte = 2
 
 // TicksUnchecked is a retired OP_TICKS flag bit. It marked a charge that,
 // like a Toast extended opcode before 2.8, decremented the budget without

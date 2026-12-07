@@ -273,11 +273,18 @@ func (c *lowerer) compileCollectionLoop(n *ir.CollectionLoopStmt) error {
 	if err := c.compileNode(n.Collection); err != nil {
 		return err
 	}
-	c.emit(bytecode.OP_ITER_PREP_COLUMNS)
-	// Stack: [values, keys-or-zero]. Map keys stay rooted even when the loop
-	// does not bind them, preserving their lifetime across suspension.
+	if c.eagerStringLoops {
+		c.emit(bytecode.OP_ITER_PREP_COLUMNS)
+	} else {
+		c.emit(bytecode.OP_ITER_PREP)
+		c.emitByte(bytecode.IterPrepLazy)
+	}
+	// Map keys stay rooted even when the loop does not bind them.
 	c.emitStoreLocal(keysVar)
 	c.emitStoreLocal(listVar)
+	if !c.eagerStringLoops {
+		c.emitStoreLocal(lenVar)
+	}
 
 	// idx = 1
 	if op, ok := bytecode.MakeImmediateOpcode(1); ok {
@@ -285,11 +292,12 @@ func (c *lowerer) compileCollectionLoop(n *ir.CollectionLoopStmt) error {
 	}
 	c.emitStoreLocal(idxVar)
 
-	// len = length(list)
-	c.emit(bytecode.OP_GET_VAR)
-	c.emitLocal(listVar)
-	c.emit(bytecode.OP_LENGTH)
-	c.emitStoreLocal(lenVar)
+	if c.eagerStringLoops {
+		c.emit(bytecode.OP_GET_VAR)
+		c.emitLocal(listVar)
+		c.emit(bytecode.OP_LENGTH)
+		c.emitStoreLocal(lenVar)
+	}
 
 	// Loop start
 	c.beginLoop(n.Label, n.Value, n.Index)

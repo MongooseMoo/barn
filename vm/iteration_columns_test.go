@@ -1,6 +1,8 @@
 package vm
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/MongooseMoo/barn/bytecode"
@@ -8,6 +10,97 @@ import (
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
+
+func TestLazyStringLoopOriginalBytesAndPositions(t *testing.T) {
+	input := "aé\xff界🙂"
+	for _, tc := range []struct {
+		name, bindings, appendResult string
+	}{
+		{"value", "ch", "out = {@out, ch};"},
+		{"indexed", "ch, i", "out = {@out, {ch, i}}; i = 99;"},
+		{"duplicate", "i, i", "out = {@out, i}; i = 99;"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			registry := BuildVMRegistry()
+			source := fmt.Sprintf("s = args[1]; out = {}; for %s in (s) s[1..$] = \"x\"; %s continue; endfor return out;", tc.bindings, tc.appendResult)
+			program, diagnostics := registry.Compiler().CompileMOO([]string{source})
+			if len(diagnostics) != 0 {
+				t.Fatal(diagnostics)
+			}
+			m := NewVM(dbstore.NewStore(), newTestSession(registry))
+			result := m.RunWithVerbContext(program, 0, 0, 0, "iterate", 0, []types.Value{types.NewStr(input)})
+			if result.Flow != types.FlowReturn || result.Val.Type() != types.TYPE_LIST || result.Val.Len() != 5 {
+				t.Fatalf("result = %+v", result)
+			}
+			for i, want := range []string{"a", "é", "\xff", "界", "🙂"} {
+				value := result.Val.Get(i + 1)
+				switch tc.name {
+				case "indexed":
+					if value.Get(2).Int() != int64(i+1) {
+						t.Fatalf("position %d: %v", i+1, value)
+					}
+					value = value.Get(1)
+				case "duplicate":
+					if value.Type() != types.TYPE_INT || value.Int() != int64(i+1) {
+						t.Fatalf("position %d: %v", i+1, value)
+					}
+					continue
+				}
+				if value.Type() != types.TYPE_STR || value.Str() != want {
+					t.Fatalf("position %d: got %q, want %q", i+1, value, want)
+				}
+			}
+		})
+	}
+}
+
+func TestLazyStringLoopSurvivesCheckpoint(t *testing.T) {
+	source := `s = "éa界"; out = {}; for ch, i in (s) s = ""; suspend(0); out = {@out, {ch, i}}; endfor return out;`
+	for _, tc := range []struct {
+		name       string
+		checkpoint checkpointFunc
+	}{
+		{"Barn", checkpointSuspendedVMInBarnForm},
+		{"native", checkpointSuspendedVM},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			difference, skip := checkpointResumeDifference(t, source, tc.checkpoint, sourceFuzzTicks, false)
+			if difference != "" || skip != "" {
+				t.Fatalf("difference %q, skip %q; want neither", difference, skip)
+			}
+		})
+	}
+}
+
+func BenchmarkStringLoop(b *testing.B) {
+	for _, tc := range []struct{ name, code string }{
+		{"first", "for ch in (args[1]) return ch; endfor return 0;"},
+		{"first_indexed", "for ch, i in (args[1]) return ch; endfor return 0;"},
+		{"full", "for ch in (args[1]) endfor return ch;"},
+		{"full_indexed", "for ch, i in (args[1]) endfor return ch;"},
+		{"direct", "return args[1][1];"},
+	} {
+		for _, size := range []int{64, 4096, 65536} {
+			b.Run(fmt.Sprintf("%s/%d", tc.name, size), func(b *testing.B) {
+				program, registry := compileBench(b, tc.code)
+				store := newBenchStore(b)
+				args := []types.Value{types.NewStr(strings.Repeat("a", size))}
+				b.ReportAllocs()
+				b.ResetTimer()
+				for i := 0; i < b.N; i++ {
+					m := NewVM(store, newTestSession(registry))
+					m.Context = task.NewContext()
+					m.Context.TicksRemaining = 1 << 30
+					m.TickLimit = 1 << 30
+					result := m.RunWithVerbContext(program, 0, 0, 0, "iter", 0, args)
+					if result.Flow != types.FlowReturn || result.Val.Type() != types.TYPE_STR || result.Val.Str() != "a" {
+						b.Fatalf("result = %+v", result)
+					}
+				}
+			})
+		}
+	}
+}
 
 func TestValueOnlyMapIterationRetainsKeyRoots(t *testing.T) {
 	key := types.NewWaif(0, 0)

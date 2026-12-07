@@ -223,14 +223,13 @@ func nativeOperand(wanted NativeValueOrigin, values nativeHeld) (types.Value, er
 // the container, and the 1-based next index, or for a map the next key
 // (CLEAR after its last element). Barn's cursor names the current element,
 // 1-based. A map comes back from its key and value columns. A list's value
-// column is the list itself. A string's column is its characters and keeps no
-// mark that it was a string, so its container is written as the list of those
-// characters: Toast then binds the same elements Barn would have.
+// column is the list itself. A Barn string is exported as a list of characters
+// because Toast's native string iterator binds individual bytes.
 func nativeLoopOperand(wanted NativeValueOrigin, values nativeHeld) (types.Value, error) {
 	container := NativeValueOrigin{Kind: NativeLoopContainer, Node: wanted.Node}
 	column, heldValues := values[nativeHeldKey{container, importValues}]
 	keys, heldKeys := values[nativeHeldKey{container, importKeys}]
-	if !heldValues || !heldKeys || column.Type() != types.TYPE_LIST {
+	if !heldValues || !heldKeys || (column.Type() != types.TYPE_LIST && column.Type() != types.TYPE_STR) {
 		return types.None, fmt.Errorf("loop iteration columns are not held")
 	}
 	isMap := keys.Type() == types.TYPE_LIST
@@ -238,6 +237,10 @@ func nativeLoopOperand(wanted NativeValueOrigin, values nativeHeld) (types.Value
 		return types.None, fmt.Errorf("loop key and value columns differ in length")
 	}
 	if wanted.Kind == NativeLoopContainer {
+		if column.Type() == types.TYPE_STR {
+			characters, _, _ := column.IterationColumns()
+			return characters, nil
+		}
 		if !isMap {
 			return column, nil
 		}
@@ -250,6 +253,9 @@ func nativeLoopOperand(wanted NativeValueOrigin, values nativeHeld) (types.Value
 	cursor, held := values[nativeHeldKey{NativeValueOrigin{Kind: NativeLoopCursor, Node: wanted.Node}, importCursor}]
 	if !held || cursor.Type() != types.TYPE_INT || cursor.Int() < 1 || cursor.Int() > int64(column.Len()) {
 		return types.None, fmt.Errorf("loop cursor is not held or out of range")
+	}
+	if column.Type() == types.TYPE_STR {
+		return types.NewInt(int64(types.CharCount(column.Str()[:int(cursor.Int())])) + 1), nil
 	}
 	if !isMap {
 		return types.NewInt(cursor.Int() + 1), nil
@@ -371,6 +377,10 @@ var errNativeProgramLayoutMismatch = errors.New("program is not the compile the 
 func (c *Compiler) nativeCallSite(program *bytecode.Program, ip int) (*nativeCallSiteResult, error) {
 	opts := loweringOptions{importing: true}
 	site, err := c.nativeCallSiteWithLowering(program, ip, opts)
+	if errors.Is(err, errNativeProgramLayoutMismatch) {
+		opts.eagerStringLoops = true
+		site, err = c.nativeCallSiteWithLowering(program, ip, opts)
+	}
 	if errors.Is(err, errNativeProgramLayoutMismatch) {
 		opts.legacyLoopResults = true
 		return c.nativeCallSiteWithLowering(program, ip, opts)

@@ -292,10 +292,15 @@ func (s *barnImportLayout) flush(c *lowerer) {
 			prior.origin.Aux++
 			s.locals[target] = prior
 		}
-	case op == bytecode.OP_ITER_PREP_COLUMNS:
+	case op == bytecode.OP_ITER_PREP_COLUMNS || (op == bytecode.OP_ITER_PREP && operands[0] == bytecode.IterPrepLazy):
 		container := barnImportValue{origin: NativeValueOrigin{Kind: NativeLoopContainer, Node: node}, projection: importValues}
 		keys := container
 		keys.projection = importKeys
+		if op == bytecode.OP_ITER_PREP {
+			length := container
+			length.projection = importLength
+			s.stack = append(s.stack, length)
+		}
 		s.stack = append(s.stack, container, keys)
 		return
 	case op == bytecode.OP_LENGTH:

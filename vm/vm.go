@@ -1594,9 +1594,13 @@ func (vm *VM) execute(op bytecode.OpCode, zeroTickPrefix bool) error {
 
 	// Iteration preparation
 	case bytecode.OP_ITER_PREP:
-		return vm.executeIterPrep()
+		mode := vm.FetchByte()
+		if mode == bytecode.IterPrepLazy {
+			return vm.executeIterPrepColumns(true)
+		}
+		return vm.executeIterPrep(mode != 0)
 	case bytecode.OP_ITER_PREP_COLUMNS:
-		return vm.executeIterPrepColumns()
+		return vm.executeIterPrepColumns(false)
 	case bytecode.OP_FOR_LIST_LOAD_COLUMNS:
 		return vm.executeForListLoadColumns()
 	case bytecode.OP_FOR_LIST_LOAD_VALUE:
