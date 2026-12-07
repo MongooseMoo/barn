@@ -207,7 +207,7 @@ func builtinFunctionInfo(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 	name := args[0].Str()
-	id, found := r.nameToID[name]
+	id, found := r.lookupID(name)
 	if !found || r.entries[id].visibility == Hidden {
 		return types.Err(types.E_INVARG)
 	}
@@ -234,7 +234,8 @@ func builtinCallFunction(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 	name := args[0].Str()
-	result, found := ctx.Session.CallByNameWithExecution(name, ctx, args[1:])
+	r := ctx.Session.registry
+	id, found := r.lookupID(name)
 	if !found {
 		// execute.cc bf_call_function: make_raise_pack(E_INVARG, "Unknown
 		// built-in function", <name>).
@@ -244,12 +245,13 @@ func builtinCallFunction(ctx *Execution, args []types.Value) types.Result {
 			Val:   types.NewList([]types.Value{types.NewErr(types.E_INVARG), types.NewStr("Unknown built-in function"), args[0]}),
 		}
 	}
+	result := ctx.Session.CallByIDWithExecution(id, ctx, args[1:])
 	if debugCallFunction && result.Flow == types.FlowException {
 		slog.Warn("DEBUG-CALLFN", slog.String("fn", name),
 			slog.String("error", types.NewErr(result.Error).String()),
 			slog.Int("nargs", len(args)-1))
 	}
-	if name == "max_object" && result.IsNormal() {
+	if r.entries[id].name == "max_object" && result.IsNormal() {
 		if result.Val.Type() == types.TYPE_INT {
 			return types.Ok(types.NewObj(types.ObjID(result.Val.Int())))
 		}

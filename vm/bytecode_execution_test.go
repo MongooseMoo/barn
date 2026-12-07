@@ -166,6 +166,27 @@ func TestComputedVerbCallEvaluatesNameBeforeArguments(t *testing.T) {
 	}
 }
 
+func TestDynamicBuiltinNamesFoldASCII(t *testing.T) {
+	store := newBytecodeVerbStore()
+	ctx := task.NewContext()
+	ctx.Programmer = 0
+	result := runBytecodeProgram(t, `
+		return {
+		    `+"`"+`function_info("TOSTR") ! ANY',
+		    `+"`"+`call_function("TOSTR", 42) ! ANY',
+		    `+"`"+`call_function("Max_Object") ! ANY',
+		    `+"`"+`call_function("CALL_FUNCTION", "EVAL", "return 73;") ! ANY',
+		    `+"`"+`function_info("ticKs_left") ! ANY',
+		    `+"`"+`call_function("ticKs_left") ! ANY',
+		    `+"`"+`call_function("LENGTH", 42) ! ANY',
+		    `+"`"+`call_function("LENGTH") ! ANY'
+		};`, store, ctx)
+	const want = `{{"tostr", 0, -1, {}}, "42", #0, {1, 73}, E_INVARG, E_INVARG, E_TYPE, E_ARGS}`
+	if result.Flow != types.FlowReturn || result.Val.String() != want {
+		t.Fatalf("dynamic builtin results = %v, want %s", result, want)
+	}
+}
+
 func TestCallFunctionCallersReportsLiveSourceLine(t *testing.T) {
 	for _, tc := range []struct{ name, expression string }{
 		{"direct", "callers(1)"},
