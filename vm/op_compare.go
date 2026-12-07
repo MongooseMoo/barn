@@ -177,7 +177,6 @@ func (vm *VM) executeIn() error {
 			vm.Push(types.NewInt(builtins.StringIndex(collection, element, false, 0)))
 			return nil
 		}
-		return newMooError(types.E_TYPE, "invalid element type for 'in' with string")
 
 	case types.TYPE_MAP:
 		// For maps, `in` searches the map's VALUES (not keys) and returns the
@@ -214,9 +213,8 @@ func (vm *VM) executeIn() error {
 		vm.Push(types.NewInt(0))
 		return nil
 
-	default:
-		return newMooError(types.E_TYPE, "'in' requires list, string, or map")
 	}
+	return typeMismatchError(collection.Type(), types.TYPE_LIST, types.TYPE_MAP)
 }
 
 // promoteNumericEqual implements PROMOTE_NUMBERS == / != semantics (do_equals):
@@ -336,7 +334,7 @@ func compareValues(a, b types.Value, promote bool) (int, error) {
 		return 0, nil
 	}
 
-	return 0, newMooErrorf(types.E_TYPE, "cannot compare %s and %s", a.Type().String(), b.Type().String())
+	return 0, typeMismatchError(b.Type(), a.Type())
 }
 
 // compareStringOrder compares the lowercased spellings. A difference in the

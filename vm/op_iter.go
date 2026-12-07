@@ -16,7 +16,7 @@ func (vm *VM) executeIterPrepColumns() error {
 	values, keys, code := container.IterationColumns()
 	if code != types.E_NONE {
 		if frame := vm.CurrentFrame(); frame == nil || frame.VerbDebug {
-			return newMooError(types.E_TYPE, "for loop requires list, map, or string")
+			return typeMismatchError(container.Type(), types.TYPE_STR, types.TYPE_LIST, types.TYPE_MAP)
 		}
 		values = types.NewList(nil)
 		keys = types.NewInt(0)
@@ -143,7 +143,7 @@ func (vm *VM) executeIterPrep() error {
 			vm.Push(types.NewInt(0))
 			return nil
 		}
-		return newMooError(types.E_TYPE, "for loop requires list, map, or string")
+		return typeMismatchError(container.Type(), types.TYPE_STR, types.TYPE_LIST, types.TYPE_MAP)
 	}
 
 	return nil

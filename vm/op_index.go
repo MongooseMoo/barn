@@ -64,14 +64,28 @@ func (vm *VM) executeIndex() error {
 // included, raises E_TYPE before the index is checked, so x[i][j] = v on a
 // string x is E_TYPE whatever i is.
 func (vm *VM) executePushRef() error {
-	switch collectionType := vm.Peek(1).Type(); collectionType {
-	case types.TYPE_LIST, types.TYPE_MAP, types.TYPE_WAIF:
-		return vm.executeIndex()
+	index, collectionType := vm.Peek(0), vm.Peek(1).Type()
+	var mismatch error
+	switch collectionType {
+	case types.TYPE_LIST:
+		if index.Type() != types.TYPE_INT {
+			mismatch = typeMismatchError(index.Type(), types.TYPE_INT)
+		}
+	case types.TYPE_MAP:
+		if !types.IsValidMapKey(index) {
+			mismatch = mapKeyTypeMismatch(index)
+		}
+	case types.TYPE_WAIF:
+		// The index handler validates its own argument.
 	default:
+		mismatch = typeMismatchError(collectionType, types.TYPE_LIST, types.TYPE_MAP, types.TYPE_WAIF)
+	}
+	if mismatch != nil {
 		vm.Pop() // index
 		vm.Pop() // collection
-		return newMooErrorf(types.E_TYPE, "cannot assign into an element of %s", collectionType.String())
+		return mismatch
 	}
+	return vm.executeIndex()
 }
 
 func (vm *VM) executeIndexSet(mapLiteral bool) error {
@@ -102,7 +116,7 @@ func (vm *VM) executeIndexSet(mapLiteral bool) error {
 			// Only literal insertion carries a zero-tick prefix; Toast
 			// reports the allowed key types for MAP_INSERT, not INDEXSET.
 			if mapLiteral && coll.Type() == types.TYPE_MAP && !types.IsValidMapKey(index) {
-				return mapLiteralKeyTypeError(index)
+				return mapKeyTypeMismatch(index)
 			}
 			return newMooError(types.E_TYPE, "invalid index assignment")
 		case types.E_RANGE:
@@ -266,10 +280,10 @@ func (vm *VM) executeRangeSet() error {
 		// types, then the keys. There is no from > to check.
 		newMap := value
 		if !types.IsValidMapKey(end) {
-			return mapLiteralKeyTypeError(end)
+			return mapKeyTypeMismatch(end)
 		}
 		if !types.IsValidMapKey(start) {
-			return mapLiteralKeyTypeError(start)
+			return mapKeyTypeMismatch(start)
 		}
 		startIdx := coll.KeyPosition(start)
 		if startIdx == 0 {
@@ -338,11 +352,16 @@ func (vm *VM) executeRange() error {
 	start := vm.Pop()
 	collection := vm.Pop()
 
+	if collection.Type() == types.TYPE_LIST || collection.Type() == types.TYPE_STR {
+		if end.Type() != types.TYPE_INT {
+			return typeMismatchError(end.Type(), types.TYPE_INT)
+		}
+		if start.Type() != types.TYPE_INT {
+			return typeMismatchError(start.Type(), types.TYPE_INT)
+		}
+	}
 	switch collection.Type() {
 	case types.TYPE_LIST:
-		if start.Type() != types.TYPE_INT || end.Type() != types.TYPE_INT {
-			return newMooError(types.E_TYPE, "range indices must be integers")
-		}
 		startIdx := start.Int()
 		endIdx := end.Int()
 		length := int64(collection.Len())
@@ -362,9 +381,6 @@ func (vm *VM) executeRange() error {
 		return nil
 
 	case types.TYPE_STR:
-		if start.Type() != types.TYPE_INT || end.Type() != types.TYPE_INT {
-			return newMooError(types.E_TYPE, "range indices must be integers")
-		}
 		startIdx := start.Int()
 		endIdx := end.Int()
 		s := collection.Str()
@@ -393,7 +409,14 @@ func (vm *VM) executeRange() error {
 		// on the bounds. from sorting after to gives [] whatever the keys;
 		// otherwise a missing key raises E_RANGE.
 		if !types.IsValidMapKey(start) || !types.IsValidMapKey(end) {
-			return newMooError(types.E_TYPE, "range indices must be integers or map keys")
+			// Toast selects the upper bound if it is a collection, even
+			// when it is an anonymous object and only the lower bound is invalid.
+			switch end.Type() {
+			case types.TYPE_LIST, types.TYPE_MAP, types.TYPE_ANON:
+				return mapKeyTypeMismatch(end)
+			default:
+				return mapKeyTypeMismatch(start)
+			}
 		}
 		if types.CompareMapKeys(start, end) > 0 {
 			vm.Push(types.NewEmptyMap())
@@ -412,7 +435,7 @@ func (vm *VM) executeRange() error {
 		return nil
 
 	default:
-		return newMooErrorf(types.E_TYPE, "cannot slice %s", collection.Type().String())
+		return typeMismatchError(collection.Type(), types.TYPE_LIST, types.TYPE_MAP, types.TYPE_STR)
 	}
 }
 
@@ -441,7 +464,7 @@ func (vm *VM) executeIndexMarker() error {
 	}
 	if marker == bytecode.RangeMarkerFirst || marker == bytecode.RangeMarkerLast {
 		if coll.Type() != types.TYPE_LIST && coll.Type() != types.TYPE_STR && coll.Type() != types.TYPE_MAP {
-			return newMooError(types.E_TYPE, "invalid range marker context")
+			return typeMismatchError(coll.Type(), types.TYPE_STR, types.TYPE_LIST, types.TYPE_MAP)
 		}
 		if marker == bytecode.RangeMarkerFirst {
 			vm.Push(types.NewInt(firstIndex(coll)))
@@ -494,7 +517,7 @@ func (vm *VM) executeIndexMarker() error {
 		return nil
 
 	default:
-		return newMooError(types.E_TYPE, "invalid index marker context")
+		return typeMismatchError(coll.Type(), types.TYPE_STR, types.TYPE_LIST, types.TYPE_MAP)
 	}
 }
 

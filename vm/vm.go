@@ -1464,8 +1464,11 @@ func (vm *VM) execute(op bytecode.OpCode, zeroTickPrefix bool) error {
 		frame := vm.CurrentFrame()
 		if op != bytecode.OP_FOR_LIST_CHECK_WIDE {
 			from, to := frame.Locals[valueIdx], frame.Locals[endIdx]
-			if (to.Type() != types.TYPE_INT && to.Type() != types.TYPE_OBJ) || from.Type() != to.Type() {
-				return newMooError(types.E_TYPE, "range bounds must both be integers or both objects")
+			if to.Type() != types.TYPE_INT && to.Type() != types.TYPE_OBJ {
+				return typeMismatchError(to.Type(), types.TYPE_INT, types.TYPE_OBJ)
+			}
+			if from.Type() != to.Type() {
+				return typeMismatchError(from.Type(), types.TYPE_INT, types.TYPE_OBJ)
 			}
 		}
 		cmp, err := compareValues(frame.Locals[valueIdx], frame.Locals[endIdx], vm.promoting())

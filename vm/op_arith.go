@@ -431,5 +431,5 @@ func (vm *VM) executeNeg() error {
 		return nil
 	}
 
-	return newMooError(types.E_TYPE, "invalid operand for unary -")
+	return typeMismatchError(a.Type(), types.TYPE_INT, types.TYPE_FLOAT)
 }
