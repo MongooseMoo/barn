@@ -489,7 +489,7 @@ func builtinExplode(ctx *Execution, args []types.Value) types.Result {
 			return types.Err(types.E_TYPE)
 		}
 		if args[1].Str() != "" {
-			delim = string([]byte{args[1].Str()[0]})
+			delim = args[1].Str()[:1]
 		}
 	}
 
@@ -504,10 +504,12 @@ func builtinExplode(ctx *Execution, args []types.Value) types.Result {
 		return ctx.spaceResult()
 	}
 
-	// Count and size only the pieces that will appear in the result.
+	// Charge each retained piece against the list limit before constructing it.
 	emptyStringBytes := types.ValueBytes(types.NewStr(""))
-	count := 0
+	var values []types.Value
+	consumed := 0
 	for part := range strings.SplitSeq(s, delim) {
+		consumed += len(part) + len(delim)
 		if !adjacent && part == "" {
 			continue
 		}
@@ -517,14 +519,18 @@ func builtinExplode(ctx *Execution, args []types.Value) types.Result {
 			}
 			remaining -= emptyStringBytes + len(part)
 		}
-		count++
-	}
-
-	values := make([]types.Value, 0, count)
-	for part := range strings.SplitSeq(s, delim) {
-		if adjacent || part != "" {
-			values = append(values, types.NewStr(part))
+		// Once enough pieces have been seen, use their density to reduce
+		// slice growth. Bound the speculative capacity for uneven inputs.
+		if len(values) == 32 {
+			estimated := min(len(s)/(consumed/(len(values)+1)), 2048)
+			if limit > 0 {
+				estimated = min(estimated, len(values)+1+remaining/emptyStringBytes)
+			}
+			if estimated > cap(values) {
+				values = slices.Grow(values, estimated-len(values))
+			}
 		}
+		values = append(values, types.NewStr(part))
 	}
 
 	return types.Ok(types.NewList(values))
@@ -798,9 +804,18 @@ func strtrSingleByte(s, from, to string, caseSensitive bool) string {
 		}
 	}
 
+	first := 0
+	for first < len(s) && table[s[first]] == keep {
+		first++
+	}
+	if first == len(s) {
+		return s
+	}
+
 	var result strings.Builder
 	result.Grow(len(s))
-	for i := 0; i < len(s); i++ {
+	result.WriteString(s[:first])
+	for i := first; i < len(s); i++ {
 		c := s[i]
 		switch entry := table[c]; entry {
 		case keep:
@@ -832,11 +847,7 @@ func replaceAllCaseInsensitive(ctx *Execution, s, old, new string, singleByte bo
 	if old == "" {
 		return s, ctx.CheckStringLimit(len(s))
 	}
-	lo, up := asciiLower(old[0]), asciiUpper(old[0])
-	anyASCIIMayMatch := old[0] >= utf8.RuneSelf
-
 	var result strings.Builder
-	result.Grow(len(s))
 	// s[last:start] is unmatched text not yet copied to result.
 	last := 0
 	for last < len(s) {
@@ -847,18 +858,15 @@ func replaceAllCaseInsensitive(ctx *Execution, s, old, new string, singleByte bo
 				start, n = last+k, len(old)
 			}
 		} else {
-			for q := last; q < len(s); q += charSize(s, q) {
-				if !foldedCharPrefixCandidate(s[q], lo, up, anyASCIIMayMatch) {
-					continue
-				}
-				if m := charPrefixLen(s[q:], old, true); m >= 0 {
-					start, n = q, m
-					break
-				}
+			if k, size := indexFoldChar(s[last:], old); k >= 0 {
+				start, n = last+k, size
 			}
 		}
 		if start < 0 {
 			break
+		}
+		if last == 0 {
+			result.Grow(len(s))
 		}
 		result.WriteString(s[last:start])
 		if errCode := ctx.CheckStringLimit(result.Len() + len(new)); errCode != types.E_NONE {
@@ -866,6 +874,12 @@ func replaceAllCaseInsensitive(ctx *Execution, s, old, new string, singleByte bo
 		}
 		result.WriteString(new)
 		last = start + n
+	}
+	if last == 0 {
+		if errCode := ctx.CheckStringLimit(len(s)); errCode != types.E_NONE {
+			return "", errCode
+		}
+		return s, types.E_NONE
 	}
 	result.WriteString(s[last:])
 
@@ -875,6 +889,19 @@ func replaceAllCaseInsensitive(ctx *Execution, s, old, new string, singleByte bo
 		return "", errCode
 	}
 	return result.String(), types.E_NONE
+}
+
+func indexFoldChar(s, old string) (start, size int) {
+	lo, up := asciiLower(old[0]), asciiUpper(old[0])
+	anyASCIIMayMatch := old[0] >= utf8.RuneSelf
+	for q := 0; q < len(s); q += charSize(s, q) {
+		if foldedCharPrefixCandidate(s[q], lo, up, anyASCIIMayMatch) {
+			if n := charPrefixLen(s[q:], old, true); n >= 0 {
+				return q, n
+			}
+		}
+	}
+	return -1, 0
 }
 
 // ============================================================================
