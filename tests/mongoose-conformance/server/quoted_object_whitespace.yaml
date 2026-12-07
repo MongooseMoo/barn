@@ -1,0 +1,29 @@
+name: quoted_object_whitespace
+description: Match direct and indirect object names with the whitespace preserved by command tokenization.
+requires:
+  builtins: [create, recycle, move, add_verb, set_verb_code, delete_verb, notify, toliteral]
+tests:
+  - name: quoted_object_whitespace
+    permission: wizard
+    steps:
+      - run: |
+          obj = create($nothing);
+          obj.name = " red ball ";
+          move(obj, player);
+          add_verb(player, {player, "xd", "reviewobject"}, {"any", "none", "none"});
+          set_verb_code(player, "reviewobject", {"notify(player, toliteral({dobjstr, dobj}));"});
+          add_verb(player, {player, "xd", "reviewpair"}, {"any", "in", "any"});
+          set_verb_code(player, "reviewpair", {"notify(player, toliteral({dobjstr, dobj == #-3, iobjstr, iobj.name}));"});
+          return obj;
+        capture: ball
+      - command: 'reviewobject " me "'
+        expect:
+          output: '{" me ", #-3}'
+      - command: 'reviewpair " " in " red ball "'
+        expect:
+          output: '{" ", 0, " red ball ", " red ball "}'
+      - command: 'reviewpair " #10 " in " red ball "'
+        expect:
+          output: '{" #10 ", 1, " red ball ", " red ball "}'
+    cleanup:
+      - run: 'delete_verb(player, "reviewobject"); delete_verb(player, "reviewpair"); recycle({ball});'
