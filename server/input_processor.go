@@ -133,9 +133,11 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 	if p.connManager != nil {
 		connectTimeout = p.connManager.connectTimeout
 	}
-	if value, ok := getServerOption(p.store.DirectTxn(), 0, "connect_timeout"); ok {
+	if value, ok := getServerOption(p.store.DirectTxn(), conn.ListenerObject(), "connect_timeout"); ok {
+		connectTimeout = 0
 		if value.Type() == types.TYPE_INT && value.Int() > 0 {
-			connectTimeout = time.Duration(value.Int()) * time.Second
+			const maxTimeoutSeconds = int64(1<<63-1) / int64(time.Second)
+			connectTimeout = time.Duration(min(value.Int(), maxTimeoutSeconds)) * time.Second
 		}
 	}
 
@@ -165,7 +167,7 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 
 		if deadlineTransport != nil {
 			// Toast times out only inbound connections that have not logged in.
-			if conn.IsLoggedIn() || conn.IsOutbound() {
+			if conn.IsLoggedIn() || conn.IsOutbound() || connectTimeout <= 0 {
 				readDeadline = time.Time{}
 				if deadlineClearer != nil {
 					deadlineClearer.clearReadDeadline()
@@ -218,13 +220,10 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 		if err != nil {
 			// Binary output can wake a reader even before authentication (Mongoose
 			// Telnet negotiation). Its early deadline is not a connect timeout.
-			if netErr, ok := err.(net.Error); ok && netErr.Timeout() && !readDeadline.IsZero() && time.Now().Before(readDeadline) {
-				continue
-			}
-			if netErr, ok := err.(net.Error); ok && netErr.Timeout() && conn.IsLoggedIn() {
-				continue
-			}
-			if netErr, ok := err.(net.Error); ok && netErr.Timeout() && !conn.IsLoggedIn() {
+			if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+				if readDeadline.IsZero() || time.Now().Before(readDeadline) || conn.IsLoggedIn() {
+					continue
+				}
 				done := make(chan struct{})
 				p.EnqueueInput(command.InputEvent{
 					ConnID:    conn.ID,
@@ -608,9 +607,9 @@ func (p *InputProcessor) processLoginTimeout(input command.InputEvent) {
 	if conn == nil || conn.IsLoggedIn() {
 		return
 	}
-	_ = conn.Send("*** Timed-out waiting for login. ***")
 	conn.setDisconnectHook("")
 	p.callUserHook(conn.ListenerObject(), "user_disconnected", types.ObjID(-conn.ID))
+	sendDisconnectMessage(conn, p.store, "timeout_msg", "*** Timed-out waiting for login. ***")
 }
 
 func (p *InputProcessor) processOutOfBand(input command.InputEvent) {
