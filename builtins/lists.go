@@ -856,11 +856,16 @@ func builtinSlice(ctx *Execution, args []types.Value) types.Result {
 				}
 				result = append(result, elem.Get(i))
 			case types.TYPE_STR:
-				cv := types.NewCharView(elem)
-				if i > cv.Len() {
+				length := elem.StrCharLen()
+				if i > length {
 					return types.Err(types.E_RANGE)
 				}
-				result = append(result, types.NewStr(cv.At(i-1)))
+				s := elem.Str()
+				if length == len(s) {
+					result = append(result, types.NewStr(s[i-1:i]))
+				} else {
+					result = append(result, types.NewStr(types.CharSlice(s, i-1, i)))
+				}
 			default:
 				return types.Err(types.E_INVARG)
 			}
