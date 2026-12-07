@@ -110,6 +110,8 @@ func TestStrtrTranslationPaths(t *testing.T) {
 		{"high bytes match only themselves", strArgs("a\xffA", "\xffa", "zq"), "qzQ"},
 		{"high byte replacement keeps no case", strArgs("A", "a", "\xff"), "\xff"},
 		{"empty from", strArgs("abc", "", "x"), "abc"},
+		{"no translated bytes", strArgs("a\xffBc", "dE", "xy"), "a\xffBc"},
+		{"first translated byte after kept prefix", strArgs("prefix:B", "b", "x"), "prefix:X"},
 		{"multibyte case of source kept", strArgs("Äbc", "ä", "ö"), "Öbc"},
 		{"kelvin folds to k", strArgs("xK", "k", "m"), "xM"},
 		{"invalid byte in multibyte string", strArgs("é\xff", "\xff", "z", 1), "éz"},
@@ -142,6 +144,7 @@ func TestStrsubCaseInsensitivePaths(t *testing.T) {
 		{"élan: kKK", "K", "x", "élan: xxx"},
 		{"éx xé XÉ", "xÉ", "-", "éx - -"},
 		{"éèé", "\xc3", "-", "éèé"},
+		{"", "absent", "-", ""},
 		{"aaa", "aa", "b", "ba"},
 	}
 	ctx := newStrsubLimitExecution(defaultMaxStringConcat)

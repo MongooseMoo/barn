@@ -199,6 +199,20 @@ func TestExplodeChecksPendingListLimit(t *testing.T) {
 	}
 }
 
+func TestExplodeSplitsOnFirstDelimiterByte(t *testing.T) {
+	ctx := newTestExecution()
+	result := admitTestBuiltin("explode", ctx, strArgs("\xc3abc\xc3\xc3def\xc3", "éunused", 1))
+	want := []string{"", "abc", "", "def", ""}
+	if !result.IsNormal() || result.Val.Len() != len(want) {
+		t.Fatalf("explode returned %+v, want %d pieces", result, len(want))
+	}
+	for i, piece := range want {
+		if got := result.Val.Get(i + 1).Str(); got != piece {
+			t.Errorf("explode piece %d = %q, want %q", i+1, got, piece)
+		}
+	}
+}
+
 func TestRindexNegativeOffsetBeforeNeedleReturnsZero(t *testing.T) {
 	result := admitTestBuiltin("rindex", newTestExecution(), []types.Value{
 		types.NewStr("aaaa"),

@@ -110,3 +110,18 @@ func BenchmarkStringBuiltinWork(b *testing.B) {
 		}
 	})
 }
+
+func BenchmarkStringNoMatchAndSplit(b *testing.B) {
+	b.Run("strsub_ascii_no_match", func(b *testing.B) {
+		benchStringBuiltin(b, builtinStrsub, strsubArgs(stringBenchSubject, "cat", "dog", false)...)
+	})
+	b.Run("strsub_unicode_no_match", func(b *testing.B) {
+		benchStringBuiltin(b, builtinStrsub, strsubArgs(stringBenchUnicodeSubject, "cat", "dog", false)...)
+	})
+	b.Run("strtr_ascii_no_match", func(b *testing.B) {
+		benchStringBuiltin(b, builtinStrtr, strArgs(stringBenchSubject, "0123456789", "ABCDEFGHIJ")...)
+	})
+	b.Run("explode_words", func(b *testing.B) {
+		benchStringBuiltin(b, builtinExplode, strArgs(stringBenchSubject, " ")...)
+	})
+}
