@@ -255,6 +255,42 @@ func TestEvalFileRedirectsProtectedBuiltins(t *testing.T) {
 	}
 }
 
+// Toast's emergency mode checks its wizard before every command and moves to
+// the lowest-numbered wizard when an earlier command took the flag away
+// (server.cc emergency_mode). Issue #1999: ToastDifferential probe F07367
+// recycled #0, then F07373 renumbered #2 to #0 and the wizard #3 to #2. Toast
+// went on as #2; the tool kept evaluating as the vanished #3, so every later
+// probe raised E_PERM.
+func TestEvalFileFollowsWizardRenumberedAway(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "renumber.moo")
+	lines := []string{
+		`recycle(#0); return player;`,
+		`return {renumber(#2), renumber(#3), player};`,
+		`return {player, caller_perms(), valid(#3), eval("return 1;")};`,
+		`return player;`,
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if err := EvalFile(&out, &errOut, evalStore(t), path, config.DefaultOptions()); err != nil {
+		t.Fatalf("EvalFile: %v\nstderr: %s", err, errOut.String())
+	}
+	want := strings.Join([]string{
+		"=> #3",
+		"=> {#0, #2, #3}",
+		"** Object #3 is not a wizard...",
+		"** Now running emergency commands as #2 ...",
+		"",
+		"=> {#2, #2, 0, {1, 1}}",
+		"=> #2",
+		"-- skipped",
+	}, "\n") + "\n"
+	if got := out.String(); got != want {
+		t.Fatalf("EvalFile output:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 func TestEvalFileReportsCompileErrorsPerLine(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mixed.moo")
 	if err := os.WriteFile(path, []byte("1 +\n2 + 2\nx = 1; return x;\n"), 0o644); err != nil {

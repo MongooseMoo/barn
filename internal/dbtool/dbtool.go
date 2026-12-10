@@ -246,6 +246,7 @@ func DumpObjInfo(out, errOut io.Writer, store *dbstore.Store, spec string) error
 // suspend behave in the tool exactly as they do on the server.
 type EvalSession struct {
 	runtime *engine.Runtime
+	store   *dbstore.Store
 	wizard  types.ObjID
 }
 
@@ -263,7 +264,7 @@ func NewEvalSession(store *dbstore.Store, options config.Options) (*EvalSession,
 		return nil, fmt.Errorf("configure WASM builtins: %w", err)
 	}
 	runtime.Session().LoadServerOptionsFromStore(store)
-	return &EvalSession{runtime: runtime, wizard: wizard}, nil
+	return &EvalSession{runtime: runtime, store: store, wizard: wizard}, nil
 }
 
 func (s *EvalSession) Close() error {
@@ -302,6 +303,26 @@ func firstWizard(store *dbstore.Store) (types.ObjID, bool) {
 		}
 	}
 	return types.ObjNothing, false
+}
+
+// recheckWizard repeats the check Toast's emergency mode makes before every
+// command (server.cc emergency_mode): when an earlier input left the session's
+// wizard without the wizard flag (cleared it, recycled the object, or
+// renumbered it away), later inputs run as the lowest-numbered wizard instead,
+// announced with Toast's own two lines. With no wizard left the session keeps
+// its object, so the input fails the way it would have before.
+func (s *EvalSession) recheckWizard(diagOut io.Writer) {
+	txn := s.store.DirectTxn()
+	if isWizard, errCode := txn.HasObjectFlag(s.wizard, dbstore.FlagWizard); errCode == types.E_NONE && isWizard {
+		return
+	}
+	wizard, ok := firstWizard(s.store)
+	if !ok {
+		return
+	}
+	fmt.Fprintf(diagOut, "** Object #%d is not a wizard...\n", s.wizard)
+	fmt.Fprintf(diagOut, "** Now running emergency commands as #%d ...\n\n", wizard)
+	s.wizard = wizard
 }
 
 // eval runs one input: the lines of one program. The input is compiled as a
@@ -367,6 +388,7 @@ func resultLine(outcome engine.EvalOutcome) string {
 // instead. Print reports whether the input compiled and, if it did, whether
 // the program completed.
 func (s *EvalSession) Print(out, diagOut io.Writer, source []string) (compiled, ran bool) {
+	s.recheckWizard(diagOut)
 	outcome, err := s.eval(source)
 	if err != nil {
 		fmt.Fprintf(diagOut, "Compile error: %v\n", err)
