@@ -30,6 +30,14 @@ const pcreMaxQuantifier = 65535
 // branch fails with "lookbehind is too complicated".
 const pcreMaxLookbehind = 65535
 
+// pcreMaxGroupNumber is PCRE2 10.42's MAX_GROUP_NUMBER: a longer \ digit run
+// is not read as a back reference.
+const pcreMaxGroupNumber = 65535
+
+// errPCREOctalTooBig is PCRE2's compile failure for an octal escape above
+// \377 in 8-bit non-UTF mode, which is how Toast compiles patterns.
+var errPCREOctalTooBig = errors.New(`octal value is greater than \377 in 8-bit non-UTF-8 mode`)
+
 // scanPCREPattern records capture numbering, translates quoted text for
 // regexp2, and applies PCRE2 10.42's lookbehind rule, which Toast
 // links (Debian libpcre2-8 10.42): every top-level branch of a lookbehind must
@@ -261,19 +269,40 @@ func (s *pcreWidthScanner) escape() (prefix, width int, atom bool) {
 		return 0, 1, true
 	}
 	if c >= '1' && c <= '9' {
+		// PCRE2 10.42 pcre2_compile.c PARSE_ESCAPE / read_number: a decimal
+		// number above MAX_GROUP_NUMBER (65535) is not a group reference.
+		// Then \8 and \9 are the literal digit, and any other digit starts
+		// an octal escape of at most three digits. regexp2 would read the
+		// whole digit run as a group number, so both are translated.
 		start := s.i - 1
+		n, isRef := int(c-'0'), true
 		for s.i < len(s.p) && s.p[s.i] >= '0' && s.p[s.i] <= '9' {
+			if isRef {
+				n = n*10 + int(s.p[s.i]-'0')
+				isRef = n <= pcreMaxGroupNumber
+			}
 			s.i++
 		}
-		n, _ := strconv.Atoi(s.p[start:s.i])
-		if n < 10 || c >= '8' || n <= len(s.groupLens) {
+		if isRef && (n < 10 || c >= '8' || n <= len(s.groupLens)) {
 			return 0, s.numberedRef(n), true
+		}
+		if c >= '8' {
+			s.i = start + 1
+			s.translate(start-1, s.i, string(c))
+			return 0, 1, true
 		}
 		// An octal escape: at most three octal digits are one character.
 		s.i = start
+		v := 0
 		for d := 0; d < 3 && s.i < len(s.p) && s.p[s.i] >= '0' && s.p[s.i] <= '7'; d++ {
+			v = v*8 + int(s.p[s.i]-'0')
 			s.i++
 		}
+		if v > 0xff {
+			s.err = errPCREOctalTooBig
+			return 0, 1, true
+		}
+		s.translate(start-1, s.i, `\x`+strconv.FormatInt(int64(v)|0x100, 16)[1:])
 		return 0, 1, true
 	}
 	if c >= utf8.RuneSelf {

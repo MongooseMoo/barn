@@ -235,3 +235,45 @@ func TestPcreReplaceTemplateIsPcrs(t *testing.T) {
 		}
 	}
 }
+
+// TestPcreMatchDigitEscapes pins PCRE2 10.42's reading of \ followed by
+// digits (pcre2_compile.c read_number, MAX_GROUP_NUMBER 65535), each result
+// checked against Toast (#1995). A digit run above 65535 is not a group
+// number: after it \8 and \9 are the literal digit, and other digits start an
+// octal escape of at most three digits, which must not exceed \377. regexp2
+// read every run as a group number, so Barn raised E_INVARG for
+// pcre_match("", "#2[map]\\\9223372036854775807") where Toast returned {}.
+func TestPcreMatchDigitEscapes(t *testing.T) {
+	matches := []struct{ subject, pattern, match string }{
+		{"a9223372036854775807b", `a\9223372036854775807b`, "a9223372036854775807b"},
+		{`#2[map]\9223372036854775807`, `#2\[map\]\\\9223372036854775807`, `#2[map]\9223372036854775807`},
+		{"G7777", `\1077777`, "G7777"},
+		{"\"94967296", `\4294967296`, "\"94967296"},
+		{"@000", `\100000`, "@000"},
+		{"xS4", `x\1234`, "xS4"},
+		{"aa", `(a)\1`, "aa"},
+	}
+	for _, tc := range matches {
+		got := pcreMatchList(t, tc.subject, tc.pattern, 1, 1)
+		if got.Len() != 1 {
+			t.Fatalf("pcre_match(%q, %q) = %v, want one match", tc.subject, tc.pattern, got)
+		}
+		if match, _ := pcreCapture(t, got.Get(1), "0"); match != tc.match {
+			t.Fatalf("pcre_match(%q, %q) matched %q, want %q", tc.subject, tc.pattern, match, tc.match)
+		}
+	}
+	for _, pattern := range []string{`\65536`, `\65535`, `x\407`} {
+		res := admitTestBuiltin("pcre_match", newTestExecution(), []types.Value{types.NewStr("x"), types.NewStr(pattern)})
+		if res.Error != types.E_INVARG {
+			t.Fatalf("pcre_match(\"x\", %q) = %v, want E_INVARG", pattern, res)
+		}
+	}
+	// The fuzz program's subject is empty, which Toast answers with {} once
+	// the pattern compiles.
+	res := admitTestBuiltin("pcre_match", newTestExecution(), []types.Value{
+		types.NewStr(""), types.NewStr(`#2[map]\\\9223372036854775807`), types.NewInt(1), types.NewInt(69),
+	})
+	if !res.IsNormal() || res.Val.Len() != 0 {
+		t.Fatalf("pcre_match(\"\", ...) = %v, want {}", res)
+	}
+}
