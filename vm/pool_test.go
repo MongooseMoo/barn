@@ -167,6 +167,65 @@ func TestResetScrubsBackingArrays(t *testing.T) {
 	}
 }
 
+func TestResetReusesBuiltinExecutionAcrossSessions(t *testing.T) {
+	firstRegistry := BuildVMRegistry()
+	firstStore := dbstore.NewStore()
+	machine := NewVM(firstStore, newTestSession(firstRegistry))
+	machine.Context = task.NewContext()
+	machine.Context.Store = firstStore
+	machine.Task = task.NewState(1, 0, 30000, 1)
+	machine.Resumable = true
+	execution := machine.builtinExecution()
+	if execution.PendingFinalizations == nil || !execution.CanSuspend {
+		t.Fatal("first execution did not bind synchronous finalization and suspension")
+	}
+
+	// Exercise the reset used by ReleaseVM directly because sync.Pool may
+	// discard an item or return a different one on the next AcquireVM.
+	machine.reset()
+	if machine.builtinExec != execution || machine.builtinPendingFinalizations == nil {
+		t.Fatal("reset discarded reusable builtin execution or its callback")
+	}
+	if execution.Context != nil || execution.Task != nil || execution.Session != nil || execution.Registry != nil {
+		t.Error("pooled execution retained a task context, task, session, or registry")
+	}
+	if execution.PendingFinalizations != nil || execution.CanSuspend {
+		t.Error("pooled execution retained finalization or suspension state")
+	}
+
+	secondRegistry := BuildVMRegistry()
+	secondSession := newTestSession(secondRegistry)
+	secondStore := dbstore.NewStore()
+	secondContext := task.NewContext()
+	secondContext.DeferredGC = true
+	secondTask := task.NewState(2, 0, 30000, 1)
+	machine.Store, machine.Builtins = secondStore, secondSession
+	machine.Context, machine.Task = secondContext, secondTask
+	program, diagnostics := secondRegistry.Compiler().CompileMOO([]string{"return task_id();"})
+	if len(diagnostics) != 0 {
+		t.Fatalf("compile failed: %v", diagnostics)
+	}
+	result := machine.Run(program)
+	if result.Flow != types.FlowReturn || result.Val != types.NewInt(2) {
+		t.Fatalf("task_id() in second session = %+v, want return 2", result)
+	}
+	if machine.builtinExec != execution {
+		t.Fatal("second session allocated a new builtin execution")
+	}
+	if execution.Context != secondContext || execution.Task != secondTask || execution.Store != secondStore ||
+		execution.Session != secondSession || execution.Registry != secondRegistry {
+		t.Error("builtin execution was not rebound to the second task, store, session, and registry")
+	}
+	if execution.PendingFinalizations != nil || execution.CanSuspend {
+		t.Error("second execution enabled inline finalization or suspension")
+	}
+
+	secondContext.DeferredGC = false
+	if machine.builtinExecution().PendingFinalizations == nil {
+		t.Error("inline finalization callback was not restored when deferred GC was disabled")
+	}
+}
+
 func TestAcquireVMReturnsCleanVM(t *testing.T) {
 	store := dbstore.NewStore()
 	registry := BuildVMRegistry()
@@ -272,5 +331,27 @@ func TestPooledStackReuseDoesNotCorruptPriorResult(t *testing.T) {
 
 	if after := first.Val.String(); after != before {
 		t.Errorf("earlier result mutated by pooled VM reuse: %s -> %s", before, after)
+	}
+}
+
+func BenchmarkPooledVMBuiltin(b *testing.B) {
+	store := dbstore.NewStore()
+	registry := BuildVMRegistry()
+	session := newTestSession(registry)
+	ctx := task.NewContext()
+	ctx.TaskID = 7
+	program, diagnostics := registry.Compiler().CompileMOO([]string{"return task_id();"})
+	if len(diagnostics) != 0 {
+		b.Fatalf("compile failed: %v", diagnostics)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		machine := AcquireVM(store, session)
+		machine.Context = ctx
+		result := machine.Run(program)
+		ReleaseVM(machine)
+		if result.Flow != types.FlowReturn || result.Val != types.NewInt(7) {
+			b.Fatalf("task_id() = %+v, want return 7", result)
+		}
 	}
 }

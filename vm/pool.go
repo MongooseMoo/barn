@@ -72,10 +72,9 @@ func ReleaseVM(machine *VM) {
 	vmPool.Put(machine)
 }
 
-// reset scrubs a VM back to fresh-NewVM state, keeping only the two backing
-// arrays. The whole-struct assignment is deliberate: every field not named here
-// gets its zero value, so a field added to VM later cannot be silently left
-// dirty across a reuse.
+// reset scrubs a VM back to fresh-NewVM state while retaining reusable storage
+// and VM-bound callbacks. The whole-struct assignment gives each other VM
+// field its zero value, including fields added later.
 func (vm *VM) reset() {
 	// Zero the used region of the stack and every frame pointer first: a pooled
 	// VM must not keep values (and through them whole object graphs) alive.
@@ -91,16 +90,27 @@ func (vm *VM) reset() {
 	// Unbound rather than zero: allocLocals hands free slots out as they are.
 	fillUnbound(vm.localStack[:cap(vm.localStack)])
 
+	execution := vm.builtinExec
+	if execution != nil {
+		execution.Rebind(nil, nil)
+		execution.Session = nil
+		execution.Registry = nil
+		execution.PendingFinalizations = nil
+		execution.CanSuspend = false
+	}
+
 	stack := vm.Stack[:0]
 	frames := vm.Frames[:0]
 	locals := vm.localStack[:0]
 	pool := vm.framePool // recycled frames are already zeroed
 	*vm = VM{
-		Stack:         stack,
-		Frames:        frames,
-		localStack:    locals,
-		framePool:     pool,
-		TickLimit:     defaultTickLimit,
-		MaxStackDepth: defaultMaxStackDepth,
+		Stack:                       stack,
+		Frames:                      frames,
+		localStack:                  locals,
+		framePool:                   pool,
+		TickLimit:                   defaultTickLimit,
+		MaxStackDepth:               defaultMaxStackDepth,
+		builtinExec:                 execution,
+		builtinPendingFinalizations: vm.builtinPendingFinalizations,
 	}
 }
