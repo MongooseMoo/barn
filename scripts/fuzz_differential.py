@@ -44,6 +44,7 @@ from __future__ import annotations
 import argparse
 import ast
 import hashlib
+import io
 import json
 import queue
 import re
@@ -51,6 +52,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -261,13 +263,21 @@ def probe(key: str, source: str) -> str:
 
 def results(stdout: str) -> list[str]:
     """One engine's result record per input, in input order."""
-    records: list[str] = []
-    for line in stdout.split("\n"):
+    return list(iter_results(io.StringIO(stdout)))
+
+
+def iter_results(lines: Iterable[str]) -> Iterator[str]:
+    """Read physical lines with their endings, retaining just one logical record."""
+    record: list[str] = []
+    for line in lines:
         if RECORD_START.match(line):
-            records.append(line)
-        elif records:
-            records[-1] += "\n" + line
-    return [r.rstrip("\n") for r in records if not NOT_A_RESULT.match(r)]
+            if record:
+                yield "".join(record).rstrip("\n")
+            record = [] if NOT_A_RESULT.match(line) else [line]
+        elif record:
+            record.append(line)
+    if record:
+        yield "".join(record).rstrip("\n")
 
 
 def outcome(key: str, record: str | None) -> str | None:

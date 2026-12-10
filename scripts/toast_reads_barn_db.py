@@ -58,12 +58,14 @@ import shutil
 import subprocess
 import sys
 import time
+from collections import deque
+from itertools import zip_longest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bench_differ import (REPO, TOAST, build_barn_linux, lane_scripts, run_wsl, sha256,  # noqa: E402
                           to_wsl, write_inputs)
-from fuzz_differential import MAX_LINE, preamble, render_choices, results  # noqa: E402
+from fuzz_differential import MAX_LINE, iter_results, preamble, render_choices  # noqa: E402
 
 # The walk reads every property and verb of every object in one input each,
 # so it gets the largest budget both engines accept. One object's property
@@ -330,6 +332,41 @@ def first_difference(toast: str, barn: str, width: int = 300) -> tuple[str, str]
     return cut(toast), cut(barn)
 
 
+def compare_walk(case: dict, work: Path, inputs: int, max_object: int, *, keep_details: bool) -> None:
+    toast_count = barn_count = 0
+    m0 = None
+    counts: dict[str, int] = {}
+    differing = []
+    with ((work / "toast_stdout.txt").open(encoding="utf-8", errors="replace") as toast,
+          (work / "barn_stdout.txt").open(encoding="utf-8", errors="replace") as barn):
+        for index, (t, b) in enumerate(zip_longest(iter_results(toast), iter_results(barn))):
+            toast_count += t is not None
+            barn_count += b is not None
+            if index == 1 and b is not None:
+                m0 = re.fullmatch(r'=> \{"M0", #(-?\d+)\}', b)
+            if index == 0 or t is None or b is None or same_record(t, b):
+                continue
+            m = RECORD_RE.fullmatch(b) or RECORD_RE.fullmatch(t)
+            kind = m[1] if m else "?"
+            counts[kind] = counts.get(kind, 0) + 1
+            if keep_details:
+                differing.append({"input": index, "key": m[1] + m[2] if m else "?", "kind": kind,
+                                  "toast": t, "barn": b})
+    if toast_count != inputs or barn_count != inputs:
+        case["error"] = f"result records: toast {toast_count}, barn {barn_count}, inputs {inputs}"
+        return
+    if not m0 or int(m0[1]) > max_object:
+        case["error"] = f"barn's max_object() is past #{max_object}, the file's last object header"
+        return
+    case["objects"] = int(m0[1]) + 1
+    case["records"] = inputs - 1
+    if counts:
+        finding = {"kind": "walk", "counts": counts}
+        if keep_details:
+            finding["records"] = differing
+        case["findings"].append(finding)
+
+
 def run_case(name: str, source_db: Path, work: Path, barn_bin: Path, toast: str, program: str | None,
              *, toast_loadable: bool = False) -> dict:
     """Compare the Barn-written file in both engines. For a Toast-loadable
@@ -410,55 +447,49 @@ def run_case(name: str, source_db: Path, work: Path, barn_bin: Path, toast: str,
                                            work / "toast_count_in.txt")["toast"]
                               + " && { grep -E '^[0-9]+ (queued|suspended|interrupted) tasks$' \"$d/out.db\""
                               " || true; } | sed 's/^/TOAST TASKS /'")
-    records = {}
     for lane, script in scripts.items():
-        proc = run_wsl(script, TIMEOUT)
-        (work / f"{lane}_raw.txt").write_text(f"exit {proc.returncode}\n{proc.stdout}\n--- STDERR ---\n{proc.stderr}",
-                                              encoding="utf-8")
+        stdout_path = work / f"{lane}_stdout.txt"
+        stderr_path = work / f"{lane}_stderr.txt"
+        with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
+            proc = run_wsl(script, TIMEOUT, stdout=stdout, stderr=stderr)
         if proc.returncode != 0:
             if lane != "barn":
-                case["findings"].append({"kind": "toast refused the file", "exit": proc.returncode,
-                                         # Toast's errlog lines begin "*** ".
-                                         "log": [l for l in proc.stderr.splitlines() if "*** " in l][-5:]})
+                # Toast's errlog lines begin "*** ".
+                with stderr_path.open(encoding="utf-8", errors="replace") as stderr:
+                    log = deque((line.rstrip("\n") for line in stderr if "*** " in line), maxlen=5)
+                case["findings"].append({"kind": "toast refused the file", "exit": proc.returncode, "log": list(log)})
             else:
                 case["error"] = f"barn eval exited {proc.returncode}"
             return case
         if lane == "toast_count":
-            counts = {kind: int(n) for n, kind in reversed(TOAST_TASKS_RE.findall(proc.stdout))}
+            counts = {}
+            with stdout_path.open(encoding="utf-8", errors="replace") as stdout:
+                for line in stdout:
+                    match = TOAST_TASKS_RE.match(line)
+                    if match:
+                        counts.setdefault(match[2], int(match[1]))
             case["tasks"]["toast read"] = [counts.get("queued"), (counts.get("suspended") or 0)
                                            + (counts.get("interrupted") or 0)]
             continue
-        records[lane] = results(proc.stdout)
         if lane == "toast":
             # Toast's load prints VALIDATE phase banners and "Done through #N"
             # progress every time; any other VALIDATE line is a repair of
             # what Barn wrote (db_file.cc).
-            repairs = [l for l in proc.stderr.splitlines() if REPAIR_RE.search(l)]
-            case["toast_repairs"] = len(repairs)
-            if repairs:
-                case["findings"].append({"kind": "toast repaired the file", "log": repairs[:5]})
+            repair_count = 0
+            repairs = []
+            with stderr_path.open(encoding="utf-8", errors="replace") as stderr:
+                for line in stderr:
+                    if REPAIR_RE.search(line):
+                        repair_count += 1
+                        if len(repairs) < 5:
+                            repairs.append(line.rstrip("\n"))
+            case["toast_repairs"] = repair_count
+            if repair_count:
+                case["findings"].append({"kind": "toast repaired the file", "log": repairs})
 
     if len({tuple(v) for v in case["tasks"].values()}) != 1:
         case["findings"].append({"kind": "task counts", "counts": case["tasks"]})
-    if any(len(records[lane]) != len(lines) for lane in records):
-        case["error"] = (f"result records: toast {len(records['toast'])}, barn {len(records['barn'])}, "
-                         f"inputs {len(lines)}")
-        return case
-    # Toast's max_object() is compared with the other records below.
-    m0 = re.fullmatch(r'=> \{"M0", #(-?\d+)\}', records["barn"][1])
-    if not m0 or int(m0[1]) > max_object:
-        case["error"] = f"barn's max_object() is past #{max_object}, the file's last object header"
-        return case
-    case["objects"] = int(m0[1]) + 1
-    differing = []
-    for index, (t, b) in enumerate(zip(records["toast"][1:], records["barn"][1:]), 1):
-        if not same_record(t, b):
-            m = RECORD_RE.fullmatch(b) or RECORD_RE.fullmatch(t)
-            differing.append({"input": index, "key": m[1] + m[2] if m else "?", "kind": m[1] if m else "?",
-                              "toast": t, "barn": b})
-    case["records"] = len(lines) - 1
-    if differing:
-        case["findings"].append({"kind": "walk", "records": differing})
+    compare_walk(case, work, len(lines), max_object, keep_details=program is not None)
     return case
 
 
@@ -672,10 +703,7 @@ def database_main(args, barn_bin: Path, header: list[str]) -> int:
         counts["tasks omitted for Toast"] = case.get("omitted")
     for finding in case["findings"]:
         if finding["kind"] == "walk":
-            by_kind: dict[str, int] = {}
-            for record in finding["records"]:
-                by_kind[record["kind"]] = by_kind.get(record["kind"], 0) + 1
-            counts["differing records"] = by_kind
+            counts["differing records"] = finding["counts"]
         elif finding["kind"] == "barn-form task":
             reasons: dict[str, int] = {}
             for task in finding["tasks"]:
