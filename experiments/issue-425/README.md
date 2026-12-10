@@ -71,5 +71,59 @@ Test.db fingerprints matched between arms. These are the Barn medians:
 WSL one-minute load was 35.40 → 21.80 off and 20.85 → 18.48 on.
 Seven workloads lasting at least 30 ms in the control had raw median
 increases of 0.6–5.1%. The different host loads and one pair limit what
-can be attributed to the recorder. The real-workload and differential
-idle comparisons remain open.
+can be attributed to the recorder.
+
+### Quiet differential comparison
+
+On 2026-12-07 UTC, Hylozoist ran four arms in off/on/on/off order in
+Debian WSL on an AMD Ryzen 7 7840U with 16 logical CPUs. Both lanes ran
+sequentially in each arm. The driver used five interleaved samples per
+workload and timed each evaluation in MOO. It exited `0` in all four arms.
+Each engine parsed `50/50` probes in every arm. All evals succeeded and
+the result values matched across engines and arms.
+
+| Arm | UTC start → end | One-minute WSL load start → end | Mean Windows CPU before → after |
+| --- | --- | ---: | ---: |
+| Off 1 | 01:31:23 → 01:31:43 | 0.25 → 0.33 | 1.4% → 2.4% |
+| On 1 | 01:31:49 → 01:32:05 | 0.28 → 0.37 | 3.1% → 1.7% |
+| On 2 | 01:32:10 → 01:32:26 | 0.34 → 0.42 | 2.8% → 2.1% |
+| Off 2 | 01:32:32 → 01:32:47 | 0.39 → 0.46 | 1.9% → 2.6% |
+
+Windows CPU values are means of five one-second samples on either side
+of each arm. The five-second WSL observations recorded zero active CI
+workers throughout. The maximum observed one-minute load was 0.46.
+
+Barn used Go 1.27.1 at source revision
+`e74aebf2d74ec3d7271e5047c23e3a278aefbe71`. The driver was passed the
+stock Debian WSL Toast executable at its copied path. The three inputs
+had these SHA-256 digests in each arm.
+
+| Input | SHA-256 |
+| --- | --- |
+| Linux Barn executable | `c2a54a8c66995dbbb486af5319a8312d4431ef45941362ce7515557eaa3d71da` |
+| Stock Toast executable | `61dd1799d82f75e33cb9c42fe48bd1966199ad83fda2f6298e3a7f872cc613dd` |
+| `Test.db` from moo-conformance-tests | `1a3f23ebb549e02ccf5341668425118fcdc935b977096add87bc2a8ef29d408e` |
+
+Each cell is an arm's median in-MOO duration in milliseconds. The
+percentage uses the mean of the two arm medians for each recorder state.
+
+| Workload | Off 1 | On 1 | On 2 | Off 2 | On vs. off |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Integer arithmetic | 114.727 | 118.729 | 119.098 | 122.226 | +0.4% |
+| Nested loops | 140.283 | 144.451 | 147.199 | 145.013 | +2.2% |
+| Float arithmetic | 119.739 | 124.370 | 124.983 | 122.668 | +2.9% |
+| Absolute value | 16.424 | 15.642 | 15.387 | 16.621 | −6.1% |
+| Property reads | 99.738 | 106.038 | 102.136 | 103.852 | +2.3% |
+| List indexing | 37.486 | 39.145 | 39.369 | 38.653 | +3.1% |
+| Integer formatting | 172.831 | 160.141 | 161.466 | 174.507 | −7.4% |
+| String concatenation | 2.971 | 2.931 | 3.337 | 2.902 | +6.7% |
+| List append | 2.520 | 2.196 | 2.199 | 2.114 | −5.1% |
+| No-op | 0.008 | 0.008 | 0.008 | 0.007 | +11.4% |
+
+Of the six workloads with recorder-off medians above 30 ms, five had
+observed increases of 0.4–3.1% and integer formatting was 7.4% lower.
+The integer arithmetic control moved from 114.727 ms to 122.226 ms from
+the first to the last arm. The no-op median was about 8 microseconds.
+These results describe the ten expressions on this machine. The real
+player workload measures a separate effect on command completion and
+end-to-end harness latency.
