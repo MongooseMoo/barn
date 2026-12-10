@@ -40,7 +40,7 @@ jobs:
   # extended run always run.
   tested:
     name: Check for an earlier pass
-    runs-on: ${{ fromJSON(vars.GATE_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || vars.GATE_RUNNER_LABELS || '["ubuntu-latest"]') }}
     outputs:
       hit: ${{ steps.tree.outputs.hit }}
     steps:
@@ -61,7 +61,7 @@ jobs:
     # The pass record stands for the PR configuration; an extended run uses
     # other seeds and parameters and must not populate it.
     if: github.event_name != 'schedule' && !inputs.extended
-    runs-on: ${{ fromJSON(vars.GATE_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || vars.GATE_RUNNER_LABELS || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -79,7 +79,7 @@ jobs:
     name: Checkpoint durability campaign
     needs: [tested, campaign-runs]
     if: always() && needs.tested.outputs.hit != 'true'
-    runs-on: ${{ fromJSON(vars.GATE_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || vars.GATE_RUNNER_LABELS || '["ubuntu-latest"]') }}
     steps:
       - name: Require every campaign run
         env:
@@ -92,7 +92,7 @@ jobs:
     name: Checkpoint stage schedule and negative controls
     needs: [tested, stage-runs]
     if: always() && needs.tested.outputs.hit != 'true'
-    runs-on: ${{ fromJSON(vars.GATE_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || vars.GATE_RUNNER_LABELS || '["ubuntu-latest"]') }}
     steps:
       - name: Require every stage run
         env:
