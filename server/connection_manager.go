@@ -689,25 +689,7 @@ func (cm *ConnectionManager) BootPlayer(player types.ObjID) error {
 	}
 
 	conn.setDisconnectHook("user_disconnected")
-	// A quiet listener still flushes its queued application output before closing.
-	if conn.Flush() == nil && conn.PrintMessages() {
-		message := types.NewStr("*** Disconnected ***")
-		if optionStore != nil {
-			if custom, ok := getServerOption(optionStore.DirectTxn(), conn.ListenerObject(), "boot_msg"); ok {
-				message = custom
-			}
-		}
-		switch message.Type() {
-		case types.TYPE_STR:
-			_ = conn.Send(message.Str())
-		case types.TYPE_LIST:
-			for _, line := range message.Elements() {
-				if line.Type() == types.TYPE_STR && conn.Send(line.Str()) != nil {
-					break
-				}
-			}
-		}
-	}
+	sendDisconnectMessage(conn, optionStore, "boot_msg", "*** Disconnected ***")
 	_ = conn.Close()
 	return nil
 }
@@ -715,6 +697,7 @@ func (cm *ConnectionManager) BootPlayer(player types.ObjID) error {
 func (cm *ConnectionManager) RecyclePlayer(player types.ObjID) error {
 	cm.mu.Lock()
 	conn := cm.playerConns[player]
+	optionStore := cm.optionStore
 	cm.mu.Unlock()
 
 	if conn == nil {
@@ -722,9 +705,32 @@ func (cm *ConnectionManager) RecyclePlayer(player types.ObjID) error {
 	}
 
 	conn.setDisconnectHook("")
-	_ = conn.Send("*** Recycled ***")
+	sendDisconnectMessage(conn, optionStore, "recycle_msg", "*** Recycled ***")
 	_ = conn.Close()
 	return nil
+}
+
+func sendDisconnectMessage(conn *Connection, store *dbstore.Store, option, fallback string) {
+	// A quiet listener still flushes its queued application output before closing.
+	if conn.Flush() != nil || !conn.PrintMessages() {
+		return
+	}
+	message := types.NewStr(fallback)
+	if store != nil {
+		if custom, ok := getServerOption(store.DirectTxn(), conn.ListenerObject(), option); ok {
+			message = custom
+		}
+	}
+	switch message.Type() {
+	case types.TYPE_STR:
+		_ = conn.Send(message.Str())
+	case types.TYPE_LIST:
+		for _, line := range message.Elements() {
+			if line.Type() == types.TYPE_STR && conn.Send(line.Str()) != nil {
+				break
+			}
+		}
+	}
 }
 
 func (cm *ConnectionManager) ListenerInfos() []listener.Info {

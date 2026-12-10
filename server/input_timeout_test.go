@@ -51,6 +51,60 @@ func TestUnauthenticatedReadDeadlineUsesToastStrictSecondBoundary(t *testing.T) 
 	}
 }
 
+func TestUnauthenticatedReadDeadlineUsesListenerServerOptions(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		option types.Value
+		want   time.Duration
+	}{
+		{name: "system fallback", option: types.None, want: 9 * time.Second},
+		{name: "listener override", option: types.NewInt(2), want: 2 * time.Second},
+		{name: "zero disables timeout", option: types.NewInt(0)},
+		{name: "negative integer disables timeout", option: types.NewInt(-1)},
+		{name: "non-integer disables timeout", option: types.NewStr("2")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store := dbstore.NewStore()
+			system := addTestObject(t, store, 0, dbstore.FlagWizard)
+			listener := addTestObject(t, store, 10, 0)
+			tx := store.DirectTxn()
+			for object, timeout := range map[types.ObjID]types.Value{system: types.NewInt(9), listener: test.option} {
+				if timeout.IsNone() {
+					continue
+				}
+				for name, value := range map[string]types.Value{"server_options": types.NewObj(object), "connect_timeout": timeout} {
+					if code := tx.DefineProperty(object, name, dbstore.NewProperty(value, system, dbstore.PropRead, false, true)); code != types.E_NONE {
+						t.Fatalf("define %s on #%d: %v", name, object, code)
+					}
+				}
+			}
+			rt := engine.NewRuntime(store)
+			defer rt.Stop()
+			processor := NewInputProcessor(store, rt)
+			cm := NewConnectionManager(7777)
+			processor.SetConnectionManager(cm)
+			processor.Start()
+			defer processor.Stop()
+
+			transport := &deadlineProbeTransport{}
+			conn := cm.NewConnectionFromTransport(transport)
+			conn.SetListener(listener, 7777, true)
+			conn.noInitialInput = true
+			processor.HandleConnection(conn)
+
+			if test.want == 0 {
+				if !transport.deadline.IsZero() {
+					t.Fatalf("deadline = %v, want no deadline", transport.deadline)
+				}
+				return
+			}
+			if remaining := transport.deadline.Sub(transport.recordedAt); remaining <= test.want || remaining > test.want+time.Second {
+				t.Fatalf("deadline remaining = %v, want (%v, %v]", remaining, test.want, test.want+time.Second)
+			}
+		})
+	}
+}
+
 type countingReadDeadlineConn struct {
 	net.Conn
 	zeroCalls int
