@@ -226,7 +226,7 @@ func (s *sliceList) slice(start, end int) *sliceList {
 		end = len(s.elements)
 	}
 	if start > end {
-		return newSliceList([]Value{})
+		return emptyList
 	}
 	newElems := make([]Value, end-start+1)
 	copy(newElems, s.elements[start-1:end])
@@ -455,7 +455,8 @@ func (v Value) Concat(other Value) Value {
 
 // InsertAt returns a new list with value inserted at the 1-based index (COW).
 func (v Value) InsertAt(index int, value Value) Value {
-	elements := v.sliceList().elements
+	source := v.sliceList()
+	elements := source.elements
 	if index < 1 {
 		index = 1
 	}
@@ -468,22 +469,32 @@ func (v Value) InsertAt(index int, value Value) Value {
 	newElems[idx0] = value
 	copy(newElems[idx0+1:], elements[idx0:])
 	out := newSliceList(newElems)
-	out.finalizableInitial = finalizableAfterAdd(v.sliceList().finalizableState(), value)
+	if size := int(source.byteSize.Load()); size > 0 {
+		out.byteSize.Store(int64(size + ValueBytes(value)))
+	}
+	out.finalizableInitial = finalizableAfterAdd(source.finalizableState(), value)
 	return listValue(out)
 }
 
 // DeleteAt returns a new list with the 1-based element removed (COW).
 func (v Value) DeleteAt(index int) Value {
-	elements := v.sliceList().elements
+	source := v.sliceList()
+	elements := source.elements
 	if index < 1 || index > len(elements) {
 		return v // Out of bounds - unchanged
+	}
+	if len(elements) == 1 {
+		return NewEmptyList()
 	}
 	newElems := make([]Value, len(elements)-1)
 	idx0 := index - 1
 	copy(newElems[:idx0], elements[:idx0])
 	copy(newElems[idx0:], elements[idx0+1:])
 	out := newSliceList(newElems)
-	out.finalizableInitial = finalizableAfterRemove(v.sliceList().finalizableState())
+	if size := int(source.byteSize.Load()); size > 0 {
+		out.byteSize.Store(int64(size - ValueBytes(elements[idx0])))
+	}
+	out.finalizableInitial = finalizableAfterRemove(source.finalizableState())
 	return listValue(out)
 }
 
