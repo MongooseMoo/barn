@@ -675,15 +675,23 @@ func (vm *VM) borrowCallArgs(argc int) []types.Value {
 	return args
 }
 
+// ownCallArgs takes custody of borrowed VM operands or a protected builtin's
+// raw arguments. Protected dispatch runs before native arity validation.
 func ownCallArgs(program *bytecode.Program, args []types.Value) ([]types.Value, types.Value) {
 	if program.BuiltinSlots.Args == 0 {
 		return append([]types.Value(nil), args...), types.None
 	}
-	if len(args) == 1 {
-		list := types.NewSingletonList(args[0])
-		return splicedArgs(list), list
+	var list types.Value
+	switch len(args) {
+	case 0:
+		list = types.NewEmptyList()
+	case 1:
+		list = types.NewSingletonList(args[0])
+	case 2:
+		list = types.NewList2(args[0], args[1])
+	default:
+		list = types.NewList(append([]types.Value(nil), args...))
 	}
-	list := types.NewList2(args[0], args[1])
 	return splicedArgs(list), list
 }
 

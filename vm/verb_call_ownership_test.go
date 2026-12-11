@@ -4,10 +4,37 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/MongooseMoo/barn/bytecode"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
+
+func TestOwnCallArgsPreservesAllBorrowedValues(t *testing.T) {
+	for _, slot := range []int{0, 1} {
+		program := new(bytecode.Program)
+		program.BuiltinSlots.Args = slot
+		for _, count := range []int{0, 1, 2, 4} {
+			borrowed := make([]types.Value, count, 4)
+			for i := range borrowed {
+				borrowed[i] = types.NewInt(int64(i + 1))
+			}
+			want := slices.Clone(borrowed)
+			args, list := ownCallArgs(program, borrowed)
+			clear(borrowed)
+			if !slices.Equal(args, want) {
+				t.Fatalf("args slot %d with %d values: got %v, want %v", slot, count, args, want)
+			}
+			if slot == 0 {
+				if !list.IsNone() {
+					t.Fatalf("unused args slot allocated %v", list)
+				}
+			} else if list.Type() != types.TYPE_LIST || !slices.Equal(list.Elements(), want) {
+				t.Fatalf("args slot with %d values: got %v, want %v", count, list, want)
+			}
+		}
+	}
+}
 
 func TestVerbCallOwnsOneFinalizableArgumentAcrossSuspend(t *testing.T) {
 	for _, tc := range []struct {
