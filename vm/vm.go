@@ -1056,6 +1056,9 @@ func (vm *VM) executeLoop() types.Result {
 			}
 		}
 		vm.syncContextTicks()
+		if op == bytecode.OP_MAKE_MAP && vm.tryBatchMapLiteral(cur) {
+			continue
+		}
 		err = vm.execute(op, zeroTickPrefix)
 		if err != nil {
 			switch err.(type) {
