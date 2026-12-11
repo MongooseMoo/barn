@@ -1,4 +1,6 @@
 <!-- codex-stop: 01a2626f-104e-7011-9041-8076ffea49f4 -->
+- [x] Identify a supported driver build with the same effective variable limit as Toast | Evidence: the upstream generator emitted a CGO-free Linux amd64 build from the pinned source with 250000 as the compile-time limit.
+- [x] Verify real bindings and the managed comparison before drafting the production change | Evidence: the prototype returned 7 bound at parameter 250000 and passed the 1024-operation comparison. Production pinning requires a released driver artifact.
 - [x] Enumerate and verify all 17 reported SQLite cases | Evidence: stock Toast, Mongoose Toast, and Barn each reported 29 passed and two 32-bit-only skips.
 - [x] Identify the remaining effective limit constraint | Evidence: stock Toast accepts parameter 32767, Barn rejects it, and the supported limit API clamps to the compiled maximum of 32766.
 - [x] Verify overlap with #2014 and record the handoff | Evidence: #2014 is in the tested base. No code change or production PR needed for the 17 original rows.
@@ -72,3 +74,55 @@ this turn ran the complete directed packaged selection and the bounded
 parameter test. No source fix within supported SQLite interfaces was
 identified. The evidence can go in the existing issue if publication is
 authorized.
+
+## Driver follow-up
+
+SQLite documents `SQLITE_MAX_VARIABLE_NUMBER` as a compile-time bound.
+The driver does not expose a runtime option that raises it. Its vendoring
+manifest pins `modernc.org/libsqlite3` 1.16.0 and `libsqlite_vec` 0.8.0.
+The upstream build path is to pass the C macro in `libsqlite3`'s generator
+and have modernc's driver vendor the regenerated, target-specific code.
+Barn's executable build continues to require its CGO-free path.
+
+The documented managed runner passed the fresh bounded sample on stock
+Toast and Barn. Each reported 19 passed including admission. Sixteen
+batches asserted 1,024 exact literal outputs for in-memory prepared and
+direct SQL, signed integer bindings, missing bindings, mixed object and
+numeric text, REAL rounding and statement order. The seed is a fixed
+ordinary SQL matrix rather than the historical unrestricted #980 generator.
+The sample and managed XML are in `.tmp/986`. The boundary test confirms
+that stock Toast binds value 7 at actual index 250000 and rejects 250001.
+
+The upstream `libsqlite3` generator input patch is committed on local
+`barn-sqlite-wide-variables` in `.tmp/986/libsqlite3-build` and exported as
+`.tmp/986/libsqlite3-max-variable-number.patch`. The generator produced the
+Linux amd64 artifacts with CGO-free flags and the 250000 cap. Compiling Barn
+against that target with an isolated module overlay retained the existing
+driver and vector extension. The managed run reported 21 passed, covering
+capability admission, 1024 generated results, preparing the cutoff and
+binding a nonzero value in slot 250000. The focused builtin run returned
+`ok` for sqlite-vec and the signed limit conversion. The original managed
+selection on the prototype reported 29 passed with the same two 32-bit
+skips. Raw evidence is under `.tmp/986`, including `transpile.log`,
+`barn-wide.xml`, and `barn-wide-originals.xml`.
+
+## Production handoff
+
+Upstream generator submission draft: **Build SQLite with 250,000 host
+parameters**. Set `SQLITE_MAX_VARIABLE_NUMBER` in the ordinary library and
+testfixture generation paths, retaining the other flags. The generated
+Linux amd64 library accepted and bound parameter 250000 and rejected
+250001 through Barn's managed SQLite API.
+
+Barn PR draft after the upstream release: **Match Toast's effective SQLite
+parameter limit**. Pin the regenerated driver and its matching libc and
+vector dependencies. Add the boundary conformance fixture from
+`.tmp/986/cases/sqlite_variable_boundary.yaml`. The verified Linux
+prototype reported and accepted 250000, rejected 250001, and passed the
+ordinary generated comparison. Refs #986.
+
+The production dependency is still unmodified. The upstream generator
+change needs publication and compatible generated packages for the Windows,
+Linux, and other active targets before Barn can pin it. The temporary
+module path and one-platform output are proof artifacts and must stay out
+of the production `go.mod`.
