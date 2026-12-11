@@ -550,11 +550,14 @@ func (s *Runtime) publishShutdown() {
 			s.lifecycle.Mu.Unlock()
 			return
 		}
-		pending := s.takeDeferredFinalizationRootsLocked()
-		pending = append(pending, s.lifecycle.PendingShutdownRoots...)
+		waifs, anons := s.lifecycle.PendingWaifs, s.lifecycle.PendingAnonGC
+		s.lifecycle.PendingWaifs = nil
+		s.lifecycle.PendingAnonGC = nil
+		pending := s.lifecycle.PendingShutdownRoots
 		s.lifecycle.PendingShutdownRoots = nil
 		s.lifecycle.Mu.Unlock()
-		s.appendPendingFinalizations(pending)
+		deferred := s.deferredFinalizationRoots(waifs, anons)
+		s.appendPendingFinalizations(append(deferred, pending...))
 
 		s.lifecycle.Mu.Lock()
 		if len(s.lifecycle.PendingShutdownRoots) != 0 || len(s.lifecycle.PendingWaifs) != 0 || len(s.lifecycle.PendingAnonGC) != 0 {

@@ -8,6 +8,7 @@ import (
 
 	"github.com/MongooseMoo/barn/builtins"
 	dbstore "github.com/MongooseMoo/barn/db/store"
+	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 	"github.com/MongooseMoo/barn/vm"
 )
@@ -85,6 +86,63 @@ func TestHeldStartupFinalizationSurvivesFlushUntilReleased(t *testing.T) {
 	runtime.ReleaseStartupFinalization()
 	if recycled != 1 {
 		t.Fatalf("loaded WAIF recycled %d times after release, want 1", recycled)
+	}
+}
+
+func TestBeginShutdownCanonicalizesDeferredRoots(t *testing.T) {
+	store := dbstore.NewStore()
+	if err := store.Add(dbstore.NewObject(0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	tx := store.DirectTxn()
+	newAnon := func() types.Value {
+		t.Helper()
+		id, ec := tx.CreateObject([]types.ObjID{0}, 0, true)
+		if ec != types.E_NONE {
+			t.Fatalf("create anonymous object: %v", ec)
+		}
+		return types.NewAnon(id)
+	}
+	taskOwnedAnon, capturedAnon, persistentAnon, orphanAnon := newAnon(), newAnon(), newAnon(), newAnon()
+	persistentWaif, capturedWaif := types.NewWaif(0, 0), types.NewWaif(0, 0)
+	for name, value := range map[string]types.Value{"anon": persistentAnon, "waif": persistentWaif} {
+		if ec := tx.DefineProperty(0, name, dbstore.NewProperty(value, 0, dbstore.PropRead, false, true)); ec != types.E_NONE {
+			t.Fatalf("define %s: %v", name, ec)
+		}
+	}
+
+	runtime := NewRuntime(store)
+	t.Cleanup(runtime.Stop)
+	runtime.HoldFinalizationUntilStarted()
+	runtime.SetPendingFinalizationSink(store.AppendPendingFinalizations)
+	ctx := task.NewContext()
+	completed := NewTask(1, 0, 1000, 10)
+	completed.SetState(task.TaskCompleted)
+	exec := vm.NewVM(store, runtime.session)
+	exec.Task = &completed.State
+	exec.Push(capturedWaif)
+	exec.Push(capturedAnon)
+	runtime.deferPendingWaifs(ctx, []types.Value{persistentWaif}, exec)
+	runtime.deferAnonGC(ctx, taskOwnedAnon.ID(), nil)
+	runtime.deferAnonGC(ctx, persistentAnon.ID(), vm.NewVM(store, runtime.session))
+
+	select {
+	case <-runtime.BeginShutdown(nil):
+	case <-time.After(time.Second):
+		t.Fatal("shutdown roots were not published")
+	}
+	got := store.TakePendingFinalizations()
+	for _, want := range []types.Value{capturedWaif, capturedAnon, orphanAnon} {
+		found := false
+		for _, root := range got {
+			found = found || root.Equal(want)
+		}
+		if !found {
+			t.Errorf("checkpoint pending roots %v omit %v", got, want)
+		}
+	}
+	if len(got) != 3 {
+		t.Errorf("checkpoint pending roots = %v, want only the captured WAIF and two orphan anonymous objects", got)
 	}
 }
 

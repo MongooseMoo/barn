@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"sort"
 	"time"
 
 	"github.com/MongooseMoo/barn/engine/internal/finalization"
@@ -9,19 +8,6 @@ import (
 	"github.com/MongooseMoo/barn/types"
 	"github.com/MongooseMoo/barn/vm"
 )
-
-func sameWaif(a, b types.Value) bool {
-	return a.Equal(b)
-}
-
-func waifInList(needle types.Value, haystack []types.Value) bool {
-	for _, candidate := range haystack {
-		if sameWaif(needle, candidate) {
-			return true
-		}
-	}
-	return false
-}
 
 // liveWaifs returns the identity set of every waif reachable from persistent
 // state, the supplied sibling references, the anonymous objects in anonRoots,
@@ -318,6 +304,10 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 	siblingWaifs = s.addParkedHistoryRoots(siblingAnon, siblingWaifs)
 
 	s.lifecycle.Mu.Lock()
+	if s.lifecycle.ShutdownRequested {
+		s.lifecycle.Mu.Unlock()
+		return
+	}
 	waifBatch := s.lifecycle.PendingWaifs
 	anonBatch := s.lifecycle.PendingAnonGC
 	s.lifecycle.PendingWaifs = nil
@@ -408,59 +398,51 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 		vm.RecycleOrphanAnonymousBatch(s.store, s.session, anonBatch, siblingAnon)
 		completed = true
 	} else {
+		roots := s.deferredFinalizationRoots(nil, anonBatch)
 		s.lifecycle.Mu.Lock()
-		for _, request := range anonBatch {
-			if !request.TaskOwned {
-				s.lifecycle.PendingShutdownRoots = append(s.lifecycle.PendingShutdownRoots, s.anonymousRequestRootValues(request)...)
-			}
-		}
+		s.lifecycle.PendingShutdownRoots = append(s.lifecycle.PendingShutdownRoots, roots...)
 		s.lifecycle.Mu.Unlock()
 	}
 }
 
-func anonymousRootValues(refs map[types.ObjID]struct{}) []types.Value {
-	ids := make([]types.ObjID, 0, len(refs))
-	for id := range refs {
-		ids = append(ids, id)
+// deferredFinalizationRoots converts a claimed batch to checkpoint roots.
+// The committed graph walk runs outside the lifecycle lock.
+func (s *Runtime) deferredFinalizationRoots(waifBatch []finalization.PendingWaif, anonBatch []vm.AnonGCRequest) []types.Value {
+	if len(waifBatch) == 0 && len(anonBatch) == 0 {
+		return nil
 	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	values := make([]types.Value, 0, len(ids))
-	for _, id := range ids {
-		values = append(values, types.NewAnon(id))
+	direct := vm.DirectFinalizationRoots{AnonRefs: make(map[types.ObjID]struct{})}
+	waifs := types.NewWaifSet(nil)
+	for _, entry := range waifBatch {
+		waifs.Add(entry.Waif)
+		for _, waif := range entry.DirectRoots.Waifs {
+			waifs.Add(waif)
+		}
+		for id := range entry.DirectRoots.AnonRefs {
+			direct.AnonRefs[id] = struct{}{}
+		}
 	}
-	return values
-}
-
-func (s *Runtime) anonymousRequestRootValues(request vm.AnonGCRequest) []types.Value {
-	refs := make(map[types.ObjID]struct{}, len(request.OwnRefs))
-	for id := range request.OwnRefs {
-		refs[id] = struct{}{}
-	}
-	for _, id := range s.store.AnonymousRecycleCandidates(map[types.ObjID]struct{}{}, request.MinID) {
-		refs[id] = struct{}{}
-	}
-	return anonymousRootValues(refs)
-}
-
-func (s *Runtime) takeDeferredFinalizationRootsLocked() []types.Value {
-	refs := make(map[types.ObjID]struct{})
-	for _, request := range s.lifecycle.PendingAnonGC {
+	direct.Waifs = waifs.Values
+	var floor types.ObjID
+	hasFloor := false
+	for _, request := range anonBatch {
 		if request.TaskOwned {
 			continue
 		}
-		for _, value := range s.anonymousRequestRootValues(request) {
-			refs[value.ID()] = struct{}{}
+		if !hasFloor || request.MinID < floor {
+			floor = request.MinID
+			hasFloor = true
+		}
+		for id := range request.OwnRefs {
+			direct.AnonRefs[id] = struct{}{}
 		}
 	}
-	values := anonymousRootValues(refs)
-	for _, entry := range s.lifecycle.PendingWaifs {
-		if !waifInList(entry.Waif, values) {
-			values = append(values, entry.Waif)
+	if hasFloor {
+		for _, id := range s.store.AnonymousRecycleCandidates(s.store.CommittedAnonymousReachability(), floor) {
+			direct.AnonRefs[id] = struct{}{}
 		}
 	}
-	s.lifecycle.PendingWaifs = nil
-	s.lifecycle.PendingAnonGC = nil
-	return values
+	return vm.CanonicalizePendingFinalizationValues(s.store, direct)
 }
 
 // AdoptPendingFinalizations transfers values loaded from the database into the
