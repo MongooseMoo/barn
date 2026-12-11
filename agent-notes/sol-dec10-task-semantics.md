@@ -36,3 +36,9 @@ Coordinator publishes. The managed XML and admission records are in
 manifests, three successful checks and the lifecycle fault log, which
 reports that the parent observed `{194, 0}` while the handler was held.
 Seed 412 recorded 481 suspend, 14 fork and 494 verb memo paths.
+
+## CI follow-up
+
+PR #2036 CI reported `TestKillAndResumeRefusals: result = flow E_NONE`. The refusal fixture performed a self-kill before it could return its other observations. Managed Toast's `self_kill_preserves_prior_writes_and_skips_handlers_and_continuation` case and the server's `TestIntrinsicEvalFramesSelfTerminationAsAborted` independently cover self-kill. All five independent kill and resume refusal calls remain in the task-row test.
+
+The focused rerun reported `ok github.com/MongooseMoo/barn/engine 0.220s` and `ok github.com/MongooseMoo/barn/server 0.164s`.
