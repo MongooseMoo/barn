@@ -232,6 +232,7 @@ func TestProtectedBuiltinThisZeroRunsRealBuiltin(t *testing.T) {
 	ctx := newTestExecutionForSession(s)
 	ctx.Store = store
 	ctx.ThisObj = types.ObjID(0)
+	ctx.ThisValue = types.NewObj(0)
 	ctx.IsWizard = false
 
 	res := s.CallByIDWithExecution(id, ctx, []types.Value{types.NewInt(-5)})
