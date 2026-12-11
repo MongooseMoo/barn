@@ -445,7 +445,7 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 		"diag":        carried,
 	})
 	checkStruct("txnWalkScratch", reflect.TypeFor[txnWalkScratch](), map[string]string{
-		"verb": fresh, "prop": fresh, "propSeen": fresh,
+		"verb": fresh, "prop": fresh, "descendants": fresh, "propSeen": fresh,
 	})
 	checkStruct("txnStagedWrites", reflect.TypeFor[txnStagedWrites](), map[string]string{
 		"scalarWrites": declines, "relationshipWrites": declines, "propertyDefines": declines,
@@ -469,6 +469,41 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 // at the old snapshot; a commit that changed it before the renewal must lose
 // the task's commit (or keep the renewal from happening), never let the old
 // entry commit beside the new counter (#1859).
+func TestRenewalStartsWithFreshPropertyDescendantScratch(t *testing.T) {
+	s, _, parent := hotReadFixture(t)
+	child, ec := s.DirectTxn().CreateObject([]types.ObjID{parent}, 0)
+	if ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	checkWalk := func(tx *StoreTxn) {
+		t.Helper()
+		var visited []types.ObjID
+		tx.walkPropertyDescendants(parent, false, func(id types.ObjID, _ *Object) bool {
+			visited = append(visited, id)
+			return false
+		})
+		if len(visited) != 1 || visited[0] != child {
+			t.Fatalf("descendants = %v, want [%d]", visited, child)
+		}
+	}
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	checkWalk(tx)
+	checkWalk(tx) // A repeated walk must reset the visited set.
+	if tx.walk == nil || len(tx.walk.descendants.stack) == 0 || tx.walk.descendants.inUse {
+		t.Fatal("completed walk did not leave reusable descendant scratch")
+	}
+	next := tx.renewAtCurrentClock(nil)
+	if next == nil {
+		t.Fatal("renewal of unchanged relationship reads was refused")
+	}
+	defer next.Release()
+	if next.walk != nil {
+		t.Fatal("renewal carried disposable walk scratch")
+	}
+	checkWalk(next)
+}
+
 func TestRenewalInsideAKeyedReadKeepsTheEntryDependency(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
