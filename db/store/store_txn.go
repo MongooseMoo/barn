@@ -29,7 +29,6 @@ type objectReadSet struct {
 type txnWalkScratch struct {
 	verb     verbScratch
 	prop     propScratch
-	parent   plainScratch
 	propSeen *[16]uint64
 }
 

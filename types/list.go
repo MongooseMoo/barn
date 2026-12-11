@@ -270,6 +270,9 @@ func (v Value) WithPermutedElements(elements []Value) Value {
 
 // NewList creates a list value.
 func NewList(elements []Value) Value {
+	if len(elements) == 0 {
+		return NewEmptyList()
+	}
 	list := newSliceList(elements)
 	if len(elements) <= 2 {
 		state := finalizableNone

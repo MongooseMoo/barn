@@ -444,7 +444,7 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 		"diag":        carried,
 	})
 	checkStruct("txnWalkScratch", reflect.TypeFor[txnWalkScratch](), map[string]string{
-		"verb": fresh, "prop": fresh, "parent": fresh, "propSeen": fresh,
+		"verb": fresh, "prop": fresh, "propSeen": fresh,
 	})
 	checkStruct("txnStagedWrites", reflect.TypeFor[txnStagedWrites](), map[string]string{
 		"scalarWrites": declines, "relationshipWrites": declines, "propertyDefines": declines,

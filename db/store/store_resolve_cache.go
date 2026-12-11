@@ -163,20 +163,12 @@ type propScratch struct {
 	inUse   bool
 }
 
-// plainScratch is the stack and visited set for the parent-verb walk.
-type plainScratch struct {
-	stack   []types.ObjID
-	visited objIDSet
-	inUse   bool
-}
-
 // The direct transaction is shared between goroutines, so its walks cannot use
 // its own scratch: each takes one from these pools and puts it back. A direct
 // walk's steps are never read (its memos are off), so it returns none.
 var (
-	directVerbScratch  = sync.Pool{New: func() any { return new(verbScratch) }}
-	directPropScratch  = sync.Pool{New: func() any { return new(propScratch) }}
-	directPlainScratch = sync.Pool{New: func() any { return new(plainScratch) }}
+	directVerbScratch = sync.Pool{New: func() any { return new(verbScratch) }}
+	directPropScratch = sync.Pool{New: func() any { return new(propScratch) }}
 )
 
 // verbResolveKey keys the verb memo by the QUERIED name, verbatim. Storing the
@@ -189,6 +181,7 @@ type verbResolveKey struct {
 	objID          types.ObjID
 	name           string
 	requireExecute bool
+	parentOnly     bool
 }
 
 type verbResolveEntry struct {
@@ -640,7 +633,7 @@ func (tx *StoreTxn) materializeVerbMemoMarks() {
 	}
 	tx.usedVerbMemo = false
 	for _, key := range hits {
-		tx.walkVerb(key.objID, key.name, key.requireExecute)
+		tx.walkVerb(key)
 	}
 }
 

@@ -83,6 +83,7 @@ type forkBodyRange struct{ ip, length int }
 // atomically; what a slot holds belongs to the VM.
 type CallSites struct {
 	slots []atomic.Value
+	pass  atomic.Value
 }
 
 // NewCallSites returns a table for a program with n constants.
@@ -97,6 +98,14 @@ func (c *CallSites) Slot(index int) *atomic.Value {
 		return nil
 	}
 	return &c.slots[index]
+}
+
+// Pass returns the slot shared by pass calls in the program.
+func (c *CallSites) Pass() *atomic.Value {
+	if c == nil {
+		return nil
+	}
+	return &c.pass
 }
 
 // IsBuiltinPropertyName reports whether name, in any case, is one of the
