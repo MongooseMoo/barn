@@ -361,26 +361,20 @@ func (tx *StoreTxn) moveWaifValues(objID types.ObjID, from, to string) {
 		tx.store.mu.RLock()
 		defer tx.store.mu.RUnlock()
 	}
-	tx.store.waifRegistryMu.RLock()
-	defer tx.store.waifRegistryMu.RUnlock()
 	for _, class := range classes {
-		for _, weak := range tx.store.waifRegistry[class] {
-			value, alive := weak.Value()
-			if !alive {
-				continue
-			}
+		tx.store.visitClassWaifs(class, func(_ types.WaifIdentity, value types.Value) {
 			image, ec := tx.waifImageLocked(value)
 			if ec != types.E_NONE {
-				continue
+				return
 			}
 			if image.staged == nil {
 				if _, held := image.base.Property(move.from); !held {
-					continue
+					return
 				}
 				image.stage()
 			}
 			moveWaifProperties(image, []waifMove{move})
-		}
+		})
 	}
 }
 
@@ -419,20 +413,14 @@ func (tx *StoreTxn) moveUnstagedWaifValuesLocked(ts uint64) {
 	if len(moves) == 0 {
 		return
 	}
-	s.waifRegistryMu.RLock()
-	defer s.waifRegistryMu.RUnlock()
 	for class, classMoves := range moves {
-		for identity, weak := range s.waifRegistry[class] {
+		s.visitClassWaifs(class, func(identity types.WaifIdentity, value types.Value) {
 			if _, read := tx.waifs[identity]; read {
-				continue
-			}
-			value, alive := weak.Value()
-			if !alive {
-				continue
+				return
 			}
 			live, ok := value.WaifImageAt(s.waifs.domain, s.readTimestamp())
 			if !ok {
-				continue
+				return
 			}
 			for _, move := range classMoves {
 				if _, held := live.Property(move.from); held {
@@ -443,7 +431,7 @@ func (tx *StoreTxn) moveUnstagedWaifValuesLocked(ts uint64) {
 					break
 				}
 			}
-		}
+		})
 	}
 }
 
