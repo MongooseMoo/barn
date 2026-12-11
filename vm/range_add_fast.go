@@ -1,0 +1,115 @@
+package vm
+
+import (
+	"math"
+
+	"github.com/MongooseMoo/barn/bytecode"
+	"github.com/MongooseMoo/barn/types"
+)
+
+// fastRangeAdd runs complete iterations of a scalar range sum using the
+// existing bytecode. Stop before any instruction that can report exhaustion
+// or sample/preempt, so the normal dispatcher still owns that instruction.
+func (vm *VM) fastRangeAdd(frame *StackFrame, code []byte, ip int) bool {
+	const iterationTicks = 3 // range check, addition, assignment
+	ticks := min(vm.TickLimit-vm.Ticks-1, 1023-(vm.Ticks&1023))
+	if ticks < iterationTicks || len(code)-ip < 26 {
+		return false
+	}
+	next, end, visible := code[ip+1], code[ip+2], code[ip+10]
+	if bytecode.OpCode(code[ip+7]) != bytecode.OP_GET_VAR || code[ip+8] != next ||
+		bytecode.OpCode(code[ip+9]) != bytecode.OP_SET_LOCAL ||
+		bytecode.OpCode(code[ip+11]) != bytecode.OP_FOR_RANGE_NEXT_WIDE ||
+		code[ip+12] != next || code[ip+13] != end || wideOperand(code, ip+14) != 0 ||
+		bytecode.OpCode(code[ip+18]) != bytecode.OP_GET_VAR ||
+		next == end || visible == next || visible == end {
+		return false
+	}
+	dst := code[ip+19]
+	if dst == next || dst == end || dst == visible ||
+		int(max(next, end, visible, dst)) >= len(frame.Locals) {
+		return false
+	}
+	lower, upper := frame.Locals[next], frame.Locals[end]
+	if lower.Type() != types.TYPE_INT || upper.Type() != types.TYPE_INT ||
+		lower.Int() > upper.Int() || upper.Int() == math.MaxInt64 ||
+		frame.Locals[visible].CouldHoldFinalizable() {
+		return false
+	}
+	op := bytecode.OpCode(code[ip+20])
+	sum := frame.Locals[dst]
+	var rhs types.Value
+	var useCursor bool
+	add := ip + 21
+	switch {
+	case bytecode.IsImmediateInt(op):
+		rhs = types.NewInt(int64(bytecode.GetImmediateValue(op)))
+	case op == bytecode.OP_PUSH:
+		index := int(code[ip+21])
+		if index >= len(frame.Program.Constants) {
+			return false
+		}
+		rhs = frame.Program.Constants[index]
+		add++
+	case op == bytecode.OP_GET_VAR:
+		slot := code[ip+21]
+		if slot == dst || slot == next || int(slot) >= len(frame.Locals) {
+			return false
+		}
+		useCursor = slot == visible
+		rhs = frame.Locals[slot]
+		add++
+	default:
+		return false
+	}
+	back := add + 3
+	if len(code)-back < 5 ||
+		bytecode.OpCode(code[add]) != bytecode.OP_STRING_APPEND ||
+		bytecode.OpCode(code[add+1]) != bytecode.OP_SET_VAR || code[add+2] != dst ||
+		bytecode.OpCode(code[back]) != bytecode.OP_LOOP_WIDE ||
+		wideOperand(code, back+1) != back+5-ip ||
+		wideOperand(code, ip+3) != back+5-(ip+7) {
+		return false
+	}
+
+	start, cursor, bound := lower.Int(), lower.Int(), upper.Int()
+	count := ticks / iterationTicks
+	switch {
+	case sum.Type() == types.TYPE_INT && (useCursor || rhs.Type() == types.TYPE_INT):
+		total := sum.Int()
+		if useCursor {
+			for ; count > 0 && cursor <= bound; count-- {
+				total += cursor
+				cursor++
+			}
+		} else {
+			addend := rhs.Int()
+			for ; count > 0 && cursor <= bound; count-- {
+				total += addend
+				cursor++
+			}
+		}
+		sum = types.NewInt(total)
+	case sum.Type() == types.TYPE_FLOAT && !useCursor && rhs.Type() == types.TYPE_FLOAT:
+		total, addend := sum.Float(), rhs.Float()
+		for ; count > 0 && cursor <= bound; count-- {
+			next := total + addend
+			if math.IsInf(next, 0) || math.IsNaN(next) {
+				break
+			}
+			total = next
+			cursor++
+		}
+		sum = types.NewFloat(total)
+	default:
+		return false
+	}
+	if cursor == start {
+		return false
+	}
+	frame.Locals[dst] = sum
+	frame.Locals[visible] = types.NewInt(cursor - 1)
+	frame.Locals[next] = types.NewInt(cursor)
+	vm.Ticks += (cursor - start) * iterationTicks
+	return true
+}
