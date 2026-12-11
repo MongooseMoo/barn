@@ -68,3 +68,35 @@ func TestBeginSnapshotAfterLeavesALiveTransaction(t *testing.T) {
 		t.Fatalf("maps moved from a transaction still in use")
 	}
 }
+
+func TestBeginSnapshotAfterKeepsEmptyVerbResolveStorage(t *testing.T) {
+	s := siteWorld(t)
+	prev := s.BeginSnapshot(0)
+	defer prev.Release()
+	if _, _, err := prev.findVerb(2, "look", true); err != nil {
+		t.Fatal(err)
+	}
+	if len(prev.verbResolve) == 0 {
+		t.Fatal("the original lookup filed no resolution")
+	}
+	mustOK(t, prev.SetObjectName(3, "changed"))
+	mustCommit(t, prev)
+	prev.Release()
+	if prev.verbResolve == nil || len(prev.verbResolve) != 0 {
+		t.Fatal("commit did not keep the empty resolution map")
+	}
+	_, definer, err := s.DirectTxn().findVerb(2, "look", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustOK(t, s.DirectTxn().SetVerbCode(definer, "look", []string{"return 42;"}))
+	next := s.BeginSnapshotAfter(prev)
+	defer next.Release()
+	if prev.verbResolve != nil || next.verbResolve == nil || len(next.verbResolve) != 0 {
+		t.Fatal("the next slice did not take the empty resolution map")
+	}
+	verb, _, err := next.findVerb(2, "look", true)
+	if err != nil || verb == nil || len(verb.code) != 1 || verb.code[0] != "return 42;" {
+		t.Fatalf("the next slice did not see current code: %v", err)
+	}
+}

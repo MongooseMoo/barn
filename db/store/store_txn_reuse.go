@@ -29,7 +29,10 @@ func (s *Store) BeginSnapshotAfter(prev *StoreTxn) *StoreTxn {
 	tx.verbReads, prev.verbReads = reusableMap(prev.verbReads), nil
 	tx.verbScans, prev.verbScans = reusableMap(prev.verbScans), nil
 	tx.objects, prev.objects = reusableMap(prev.objects), nil
-	tx.verbResolve, prev.verbResolve = reusableMap(prev.verbResolve), nil
+	// Commit also clears the bounded verb cache. Its empty backing is still
+	// useful to the next slice; the call-site generation belongs to this one.
+	tx.verbResolve, prev.verbResolve = prev.verbResolve, nil
+	clear(tx.verbResolve)
 	if pm := prev.meta; pm != nil {
 		seen := reusableMap(pm.verbMemoSeen)
 		if seen != nil || cap(pm.verbMemoHits) > 0 || cap(pm.propMemoHits) > 0 {

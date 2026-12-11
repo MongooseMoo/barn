@@ -68,6 +68,12 @@ const escalateAfterAttempts = 63
 // them. To be tuned against the real-workload gate.
 const escalateAfterWastedTicks = 200_000
 
+// A foreground command gets a larger cumulative retry budget. This leaves
+// occasional expensive losses optimistic while bounding repeated full-slice
+// replays before the regular attempt limit.
+const escalateAfterCommandRetryTicks = 4_000_000
+const escalateAfterCommandRetryWall = 2 * time.Second
+
 var debugRetry = os.Getenv("BARN_DEBUG_RETRY") != ""
 
 // runTask executes a task's code using the bytecode VM
@@ -181,6 +187,7 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 	var executedTicks int64
 	// rerunTicks sums the ticks of the attempts this slice discarded and re-ran.
 	var rerunTicks int64
+	var rerunVMWall time.Duration
 	// The task's timeline, while diagnostics tracking is on (task_timeline.go).
 	tl := s.timelineFor(t)
 	gate := sliceGate{holds: &s.gateHolds, key: gateHolderKey{This: t.This, Verb: t.VerbName}, tracked: tl != nil}
@@ -313,11 +320,10 @@ retryAttempt:
 	// a frameless E_INVARG no serial execution produces (issue #296).
 	// A forked task's slice whose last attempt lost after wasting
 	// escalateAfterWastedTicks takes the gate too, so it does not lose that
-	// much work again. Player commands are left out: at 16 players heavy
-	// commands that escalated this way serialized the server (goodput 215/s
-	// -> 149/s), while the slices that fall into 1-player abort storms are
-	// forked background jobs.
-	wastedWork := t.IsForked && attempt > 0 && lostAttemptTicks >= escalateAfterWastedTicks
+	// much work again. Commands keep retrying after individual losses, but a
+	// sustained sequence of losses spends a larger cumulative budget.
+	wastedWork := (t.IsForked && lostAttemptTicks >= escalateAfterWastedTicks) ||
+		(t.FromCommand && (rerunTicks >= escalateAfterCommandRetryTicks || rerunVMWall >= escalateAfterCommandRetryWall))
 	tl.beginAttempt(time.Now())
 	if (attempt >= escalateAfterAttempts || !retryState.canRetry || wastedWork) && !gate.held() {
 		cause := gateCauseRetryBudget
@@ -567,6 +573,7 @@ retryAttempt:
 			return cancelErr
 		}
 		rerunTicks += attemptTicks
+		rerunVMWall += vmElapsed
 		lostAttemptTicks = attemptTicks
 		s.store.NoteCommitRetry()
 		attempt++
@@ -611,6 +618,7 @@ retryAttempt:
 				metrics.ObserveRuntime(metrics.RetryWaste, id, vmElapsed, attemptTicks)
 				tl.endAttempt("lost", vmElapsed, attemptTicks, ctx.StoreTxn, waits)
 				rerunTicks += attemptTicks
+				rerunVMWall += vmElapsed
 				lostAttemptTicks = attemptTicks
 				s.discardCreatedForks(t)
 				if isolationprobe.Fault("pending-effect-retry") {

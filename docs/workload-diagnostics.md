@@ -147,10 +147,21 @@ For a separate Go CPU run, set `BARN_MONGOOSE_CPUPROFILE` to an output path.
 Its interval excludes database loading but includes runtime startup, warmup,
 measurement, drain, idle and teardown. Inspect flat and cumulative samples and
 `moo.verb`/`moo.task` labels; root labels are not the currently executing nested
-verb. `BARN_MONGOOSE_MEMPROFILE` is an end-of-run heap snapshot. Use
-`-inuse_space` for retained memory and `-alloc_space` for churn; the latter also
-includes loading. Keep collection settings explicit and don't present an
-instrumented diagnostic run as an uninstrumented performance comparison.
+verb. `BARN_MONGOOSE_MEMPROFILE` writes an end-of-run heap snapshot and paired
+profiles before and after each measured player level. Use `-inuse_space` on
+the final profile for retained memory. For allocation churn in the 16-player
+window, subtract the paired cumulative profiles:
+
+```powershell
+go tool pprof -top -cum -alloc_space -base C:\new-evidence\workload.heap-players16-before C:\new-evidence\workload.heap-players16-after
+```
+
+The endpoints follow Go collections outside the timed command window. The
+profile is a process-wide sample, so it also includes background work during
+the window. The harness reports deferred GC sweep service separately from
+admission waits. That counter records execution of claimed sweeps and excludes
+their rendezvous and root collection. Keep collection settings explicit and
+don't present an instrumented run as an uninstrumented timing comparison.
 Anchor numeric task IDs with `^` and `$` when filtering labels; a bare numeric
 filter can be interpreted as a numeric range instead of an exact label value.
 

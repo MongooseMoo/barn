@@ -3,6 +3,7 @@ package engine
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/config"
@@ -150,6 +151,7 @@ func TestCommandExpensiveLostAttemptRetriesOptimistically(t *testing.T) {
 		return call == 1
 	})
 	queued := NewTaskFull(8121, 0, compileTestProgram(t, f.s.registry, wastedWorkBody(2*escalateAfterWastedTicks)+"return before;\n"), wastedWorkTicksLimit, 120)
+	queued.FromCommand = true
 	queued.Context.IsWizard = true
 	queued.This, queued.VerbName = 7, "long_job"
 	runSQLiteTaskToCompletion(t, f.s, queued)
@@ -164,5 +166,41 @@ func TestCommandExpensiveLostAttemptRetriesOptimistically(t *testing.T) {
 	}
 	if holds := f.s.GateHolds(); len(holds) != 0 {
 		t.Fatalf("holds=%+v, want none", holds)
+	}
+}
+
+func TestCommandSustainedRetryWorkEscalates(t *testing.T) {
+	var f *wastedWorkFixture
+	var previousTicks int64
+	f = newWastedWorkFixture(t, func(call int, _ *builtins.Execution) bool {
+		if previousTicks >= escalateAfterCommandRetryTicks {
+			return false
+		}
+		previousTicks += f.used[call-1]
+		return true
+	})
+	queued := NewTaskFull(8121, 0, compileTestProgram(t, f.s.registry, wastedWorkBody(500_000)+"return before;\n"), wastedWorkTicksLimit, 120)
+	queued.FromCommand = true
+	queued.Context.IsWizard = true
+	runSQLiteTaskToCompletion(t, f.s, queued)
+	if f.store.CommitRetries() < 2 || f.store.CommitEscalations() != 1 || queued.Result.Flow != types.FlowReturn {
+		t.Fatalf("retries=%d escalations=%d result=%+v", f.store.CommitRetries(), f.store.CommitEscalations(), queued.Result)
+	}
+}
+
+func TestCommandSlowLowTickRetriesEscalate(t *testing.T) {
+	f := newWastedWorkFixture(t, func(call int, _ *builtins.Execution) bool {
+		if call == 1 {
+			time.Sleep(escalateAfterCommandRetryWall + 10*time.Millisecond)
+			return true
+		}
+		return false
+	})
+	queued := NewTaskFull(8121, 0, compileTestProgram(t, f.s.registry, wastedWorkBody(1)+"return before;\n"), wastedWorkTicksLimit, 120)
+	queued.FromCommand = true
+	queued.Context.IsWizard = true
+	runSQLiteTaskToCompletion(t, f.s, queued)
+	if f.store.CommitRetries() != 1 || f.store.CommitEscalations() != 1 || readRootV(t, f.store) != 11 {
+		t.Fatalf("retries=%d escalations=%d v=%d", f.store.CommitRetries(), f.store.CommitEscalations(), readRootV(t, f.store))
 	}
 }
