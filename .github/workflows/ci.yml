@@ -188,9 +188,7 @@ jobs:
 
       - name: Install Aspell build and dictionary dependencies
         if: runner.environment == 'github-hosted'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libaspell-dev aspell-en
+        run: bash scripts/install-ci-packages.sh libaspell-dev aspell-en
 
       - name: Build barn
         run: CGO_ENABLED=1 go build -tags aspell -o bin/barn ./cmd/barn/
@@ -555,9 +553,10 @@ jobs:
       # the same set, so both builds have the same builtins.
       - name: Install Toast's build dependencies
         if: runner.environment == 'github-hosted'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bison gperf nettle-dev libargon2-dev libaspell-dev aspell-en libcurl4-openssl-dev libjemalloc-dev libpcre2-dev libsqlite3-dev libssl-dev
+        run: >-
+          bash scripts/install-ci-packages.sh bison gperf nettle-dev libargon2-dev
+          libaspell-dev aspell-en libcurl4-openssl-dev libjemalloc-dev libpcre2-dev
+          libsqlite3-dev libssl-dev
 
       - name: Test Aspell-enabled Barn
         if: matrix.session == 'barn-first-suite'
