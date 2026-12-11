@@ -160,7 +160,7 @@ func newCheckpointResumeRegistry(t *testing.T) *builtins.Registry {
 	for i := range descriptors {
 		name, call := descriptors[i].Name, descriptors[i].Implementation
 		descriptors[i].Implementation = func(ctx *builtins.Execution, args []types.Value) types.Result {
-			if reason := unrepeatableCall(name, len(args)); reason != "" {
+			if reason := unrepeatableCall(name, args); reason != "" {
 				t.Skipf("%s() %s, so two runs of the program need not agree; the call was not made, so the case has no result to check", name, reason)
 			}
 			return call(ctx, args)
@@ -169,23 +169,25 @@ func newCheckpointResumeRegistry(t *testing.T) *builtins.Registry {
 	return newRegistryOrFatal(t, structuredFuzzCapabilities, descriptors)
 }
 
-// unrepeatableCall returns why a call of the named builtin with argc
+// unrepeatableCall returns why a call of the named builtin with these
 // arguments can return a different value each time a program runs, or "" if
 // its result depends only on the program and the database. A non-wizard's
 // call of a wizard-only builtin is E_PERM in both runs, but the world-history
 // lane runs as a wizard, so those are named too.
-func unrepeatableCall(name string, argc int) string {
+func unrepeatableCall(name string, args []types.Value) string {
 	switch name {
 	case "time", "ftime", "seconds_left":
 		return "reads the clock"
 	case "ctime":
-		if argc == 0 {
+		if len(args) == 0 {
 			return "reads the clock"
 		}
 	case "random", "frandom", "random_bytes":
 		return "draws random numbers"
 	case "crypt":
-		if argc == 1 {
+		// The DES path generates a salt if fewer than two bytes were supplied.
+		shortSalt := len(args) == 2 && args[1].Type() == types.TYPE_STR && len(args[1].Str()) < 2
+		if (len(args) == 1 || shortSalt) && args[0].Type() == types.TYPE_STR {
 			return "draws a random salt"
 		}
 	case "queued_tasks":
@@ -230,7 +232,10 @@ func TestCheckpointRestoredForkKeepsVerbLineNumbers(t *testing.T) {
 // two runs' clock readings were reported as a checkpoint difference. A call
 // that reads the clock or draws random numbers now skips the case.
 func TestCheckpointResumeSkipsUnrepeatableCall(t *testing.T) {
-	for _, call := range []string{"ftime()", "time()", "ctime()", "random()", "frandom(1.0, 2.0)", "random_bytes(4)", "crypt(\"a\")", "seconds_left()"} {
+	for _, call := range []string{
+		"ftime()", "time()", "ctime()", "random()", "frandom(1.0, 2.0)", "random_bytes(4)", "seconds_left()",
+		`crypt("example")`, `crypt("example", "")`, `crypt("example", "x")`,
+	} {
 		var run *testing.T
 		t.Run(call, func(t *testing.T) {
 			run = t
@@ -241,9 +246,11 @@ func TestCheckpointResumeSkipsUnrepeatableCall(t *testing.T) {
 			t.Errorf("%s: a case calling it was checked, not skipped", call)
 		}
 	}
-	difference, skip := checkpointResumeDifference(t, "suspend();\nreturn {ctime(0), crypt(\"a\", \"ab\")};", checkpointSuspendedVM, sourceFuzzTicks, false)
-	if difference != "" || skip != "" {
-		t.Fatalf("repeatable calls: difference %q, skip %q; want neither", difference, skip)
+	for _, call := range []string{`{ctime(0), crypt("example", "ab")}`, `crypt(1)`, `crypt("example", 1)`} {
+		difference, skip := checkpointResumeDifference(t, "suspend();\nreturn "+call+";", checkpointSuspendedVM, sourceFuzzTicks, false)
+		if difference != "" || skip != "" {
+			t.Errorf("%s: difference %q, skip %q; want neither", call, difference, skip)
+		}
 	}
 }
 
