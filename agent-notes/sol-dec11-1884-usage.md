@@ -37,4 +37,14 @@ The final fixture also gives a second ordinary player permission to query the di
 
 Report a background queue's usage from the scheduler's ready and admitted-slice boundaries. A delayed fork appears under the programmer who queued it, including for a disconnected player. Usage follows activation, completed work and idle reset. Managed Toast and the combined Barn candidate agreed on the disconnected queue and passed admission. The candidate also passed the existing connection and reader cases.
 
-Refs #1884.
+Closes #1884.
+
+## Closure audit
+
+The original issue reports two failures. Ordinary programmers could receive E_PERM when asking for another player's count, and wizard callers received an incomplete map. The final managed fixture tests an ordinary cross-player count of one and all thirteen exact keys and types. Toast's actual key spellings are `input_suspended` and `reading_task_id`. The issue's `suspended` and `vm` labels refer to these fields.
+
+Under ordinary held input, both servers accounted for five bytes from a physical line and three from a forced line. Both reported eight bytes with boolean `input_suspended = false`, returned the lines in order, and then exposed the live reader's task ID. Barn's focused transport test separately observes suspension on capacity wait and clearing when capacity is released.
+
+Toast's queue high-water policy includes forced lines when deciding whether to suspend network reads. Barn reports waits on the transport's own event and byte budget, which forced lines bypass. This can produce different boolean values at saturation, even though the field is correctly named, typed, and wired to the live suspension state. Toast also uses a serial queue position across input and background work. Barn observes its independent execution paths. Those policies are distinct from the requested access and schema, and the verified ordinary observations agree.
+
+Managed Toast and Barn each returned five passed, two deselected, including admission. Final receipts are `/tmp/barn-1884-closure-toast-final.xml` and `/tmp/barn-1884-closure-barn-final.xml`.
