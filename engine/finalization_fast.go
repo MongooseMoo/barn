@@ -171,7 +171,8 @@ func (s *Runtime) recycleConfinedDead(ctx *task.Context, dead []types.Value) {
 			}
 			gcCtx := s.gcRecycleContext(ctx)
 			s.acquireSweepContext(gcCtx)
-			_ = recycleFn(s.session.NewExecution(gcCtx, nil), []types.Value{value})
+			execution := s.session.NewExecution(gcCtx, nil)
+			_ = execution.RecycleOrphanAnonymous(recycleFn, value)
 			s.releaseSweepContext(gcCtx)
 			if view, ok := s.store.Get(value.ID()); !ok || !view.Anonymous {
 				s.oracleNoteFastDead(value)
