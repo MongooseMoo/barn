@@ -4,6 +4,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/MongooseMoo/barn/builtins"
@@ -41,6 +42,53 @@ func TestRunTaskSettlesDeferredAnonymousGCAfterExecutionLeaseRelease(t *testing.
 	if pending != 0 {
 		t.Fatalf("pending anonymous GC batches after synchronous runTask = %d, want 0", pending)
 	}
+}
+
+func TestDeferredGCPreservesRootsCreatedByWaifRecycle(t *testing.T) {
+	store := newWaifRecycleStore(t, `if (typeof(this.child) == WAIF)
+		#9.kept = this.child;
+		held = create(#9, 1);
+		suspend();
+		return valid(held);
+	else
+		#9.recycled = #9.recycled + 1;
+	endif`)
+	tx := store.DirectTxn()
+	for _, name := range []string{":child", "kept", "recycled"} {
+		if ec := tx.DefineProperty(9, name, dbstore.NewProperty(types.NewInt(0), 3, dbstore.PropRead|dbstore.PropWrite, false, true)); ec != types.E_NONE {
+			t.Fatalf("define %s: %v", name, ec)
+		}
+	}
+	orphan, ec := tx.CreateObject([]types.ObjID{9}, 3, true)
+	if ec != types.E_NONE {
+		t.Fatalf("create orphan: %v", ec)
+	}
+	held := store.NextAnonymousID()
+	child := types.NewWaif(9, 3)
+	parent := types.NewWaif(9, 3).SetProperty("child", child)
+
+	synctest.Test(t, func(t *testing.T) {
+		runtime := NewRuntime(store)
+		t.Cleanup(runtime.Stop)
+		runtime.HoldFinalizationUntilStarted()
+		runtime.AdoptPendingFinalizations([]types.Value{parent, child})
+		ctx := task.NewContext()
+		ctx.Player, ctx.Programmer, ctx.IsWizard = 3, 3, true
+		runtime.deferAnonGC(ctx, orphan, nil)
+		// The maintenance timer cannot become due while the synchronous startup
+		// sweep is running on this goroutine in the fake clock.
+		runtime.ReleaseStartupFinalization()
+
+		if value, ec := tx.PropertyValue(9, "kept"); ec != types.E_NONE || !value.Equal(child) {
+			t.Fatalf("recycle hook did not store the child: %v (%v)", value, ec)
+		}
+		if value, ec := tx.PropertyValue(9, "recycled"); ec != types.E_NONE || !value.Equal(types.NewInt(0)) {
+			t.Errorf("child recycle count = %v (%v), want 0", value, ec)
+		}
+		if !tx.Valid(held) || tx.Valid(orphan) {
+			t.Errorf("anonymous held valid = %t, orphan valid = %t, want true and false", tx.Valid(held), tx.Valid(orphan))
+		}
+	})
 }
 
 func TestRunTaskPanicAfterGCDeferralStillSettlesAfterLeaseRelease(t *testing.T) {
