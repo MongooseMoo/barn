@@ -30,31 +30,36 @@ func addTestVerb(store *dbstore.Store, objID types.ObjID, name string, code ...s
 
 func TestDoLoginCommandDispatchesOnListenerWithArgstr(t *testing.T) {
 	store := dbstore.NewStore()
-	system := addTestObject(t, store, 0, dbstore.FlagWizard)
+	system := addTestObject(t, store, 0, dbstore.FlagUser|dbstore.FlagWizard)
 	addTestObject(t, store, 2, dbstore.FlagUser|dbstore.FlagWizard)
 	addTestObject(t, store, 3, dbstore.FlagUser)
 	listener := addTestObject(t, store, 10, dbstore.FlagWizard)
+	parent := addTestObject(t, store, 11, dbstore.FlagWizard)
+	if code := store.ChangeParents(listener, []types.ObjID{parent}); code != types.E_NONE {
+		t.Fatal(code)
+	}
 
 	addTestVerb(store, system, "do_login_command", "return #3;")
-	addTestVerb(store, listener, "do_login_command",
+	addTestVerb(store, parent, "do_login_command",
 		`if (length(args) == 2 && args[2] == "two words" && argstr == "connect \"two words\"")`,
-		"  return #2;",
+		"  return #0;",
 		"else",
 		"  return #3;",
 		"endif",
 	)
 
 	rt := engine.NewRuntime(store)
+	t.Cleanup(rt.Stop)
 	s := NewInputProcessor(store, rt)
-	conn := NewConnection(2, stubTransport{})
+	cm := NewConnectionManager(0)
+	s.SetConnectionManager(cm)
+	conn := cm.NewConnectionFromTransport(stubTransport{})
+	t.Cleanup(func() { _ = conn.Close() })
 	conn.SetListener(10, 7789, true)
 
-	player, err := s.callDoLoginCommand(conn, `connect "two words"`)
-	if err != nil {
-		t.Fatalf("callDoLoginCommand: %v", err)
-	}
-	if player != 2 {
-		t.Fatalf("login returned #%d, want #2 from listener handler", player)
+	s.dispatchLoginCommand(conn, `connect "two words"`)
+	if player := conn.GetPlayer(); !conn.IsLoggedIn() || player != 0 {
+		t.Fatalf("connection player = #%d, want #0 from inherited listener handler", player)
 	}
 }
 

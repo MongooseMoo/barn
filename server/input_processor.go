@@ -824,8 +824,12 @@ func (p *InputProcessor) dispatchLoginCommand(conn *Connection, line string) {
 		if p.connManager == nil || p.connManager.getConnectionByConnID(conn.ID) != conn {
 			return
 		}
-		player := p.interpretLoginResult(conn, result)
-		if player > 0 {
+		// A switch inside the callback already assigned the connection identity.
+		if conn.IsLoggedIn() {
+			return
+		}
+		player := p.interpretLoginResult(result.Val)
+		if player >= 0 {
 			p.loginPlayer(conn, player, player > maxBeforeLogin)
 		}
 	}
@@ -833,9 +837,6 @@ func (p *InputProcessor) dispatchLoginCommand(conn *Connection, line string) {
 	_, err := p.runtime.CreateLoginHookTask(handler, "do_login_command", args, connID, line, onStart, onComplete)
 	if err != nil {
 		// The verb exists (checked above) but could not be compiled/dispatched.
-		// Do NOT fall back to the synchronous callDoLoginCommand path: that path
-		// runs the verb without read() support and would silently regress the
-		// very bug this change fixes. Surface the failure instead.
 		conn.SetLoginTaskID(0)
 		slog.Warn("login task dispatch failed",
 			slog.Int64("this", int64(handler)),

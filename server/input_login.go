@@ -2,7 +2,6 @@ package server
 
 import (
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"strings"
@@ -11,7 +10,6 @@ import (
 	"github.com/MongooseMoo/barn/command"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/engine"
-	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/trace"
 	"github.com/MongooseMoo/barn/types"
 )
@@ -41,91 +39,17 @@ func (s *InputProcessor) loginCommand(conn *Connection, line string) (string, bo
 	return line, true
 }
 
-// callDoLoginCommand calls #0:do_login_command with the given line.
-// Returns the player ObjID if login succeeded, or a negative value on failure.
-func (s *InputProcessor) callDoLoginCommand(conn *Connection, line string) (types.ObjID, error) {
-	handler := conn.ListenerObject()
-	if errCode := s.store.DirectTxn().ObjectExists(handler); errCode != types.E_NONE {
-		return types.ObjID(-1), fmt.Errorf("listener object not found")
+// interpretLoginResult accepts a valid numbered player, including #0.
+func (s *InputProcessor) interpretLoginResult(value types.Value) types.ObjID {
+	if value.Type() != types.TYPE_OBJ || value.Obj() < 0 {
+		return types.ObjNothing
 	}
-
-	if !s.store.HasLocalVerb(handler, "do_login_command") {
-		// Preserve the MOO login contract: when #0:do_login_command (the listener handler) does
-		// not exist, do_login_task initializes result to TYPE_INT 0 and the verb
-		// call leaves it unchanged (verified against toaststunt/src/tasks.cc:884). The login
-		// predicate then fails because result is not a user object
-		// (tasks.cc:921 `result.type == TYPE_OBJ && is_user(result.v.obj)`), so
-		// the connection is NOT logged in — no player is assigned and MOO does
-		// NOT substitute a default wizard. Return a negative ObjID (login refused).
-		return types.ObjID(-1), nil
+	player := value.Obj()
+	isPlayer, err := s.store.DirectTxn().HasObjectFlag(player, dbstore.FlagUser)
+	if err != types.E_NONE || !isPlayer {
+		return types.ObjNothing
 	}
-
-	connID := types.ObjID(-conn.ID)
-
-	words := command.CommandWordList(line)
-	args := make([]types.Value, len(words))
-	for i, word := range words {
-		args[i] = types.NewStr(word)
-	}
-
-	result := s.runtime.CallVerbWithArgstr(handler, "do_login_command", args, connID, line)
-
-	if result.Flow == types.FlowException {
-		lines := task.FormatTraceback(result.CallStack, result.ErrorMessage())
-		for _, line := range lines {
-			_ = conn.Send(line)
-		}
-		return types.ObjID(-1), nil
-	}
-
-	if result.Val.Type() == types.TYPE_OBJ || result.Val.Type() == types.TYPE_ANON {
-		playerID := result.Val.Obj()
-		if playerID > 0 {
-			hasPlayerFlag, errCode := s.store.DirectTxn().HasObjectFlag(playerID, dbstore.FlagUser)
-			if errCode == types.E_NONE && hasPlayerFlag {
-				return playerID, nil
-			}
-		}
-	}
-
-	// Check if switch_player was called during the verb execution
-	currentPlayer := conn.GetPlayer()
-	if currentPlayer > 0 {
-		return currentPlayer, nil
-	}
-
-	return types.ObjID(-1), nil
-}
-
-// interpretLoginResult maps a completed do_login_command task result to a
-// player ObjID (or a negative value when login did not succeed). It mirrors the
-// tail of callDoLoginCommand and is used by the deferred (read()-resumable)
-// login path, where the result arrives asynchronously after the task finishes.
-func (s *InputProcessor) interpretLoginResult(conn *Connection, result types.Result) types.ObjID {
-	if result.Flow == types.FlowException {
-		lines := task.FormatTraceback(result.CallStack, result.ErrorMessage())
-		for _, line := range lines {
-			_ = conn.Send(line)
-		}
-		return types.ObjID(-1)
-	}
-
-	if result.Val.Type() == types.TYPE_OBJ || result.Val.Type() == types.TYPE_ANON {
-		playerID := result.Val.Obj()
-		if playerID > 0 {
-			hasPlayerFlag, errCode := s.store.DirectTxn().HasObjectFlag(playerID, dbstore.FlagUser)
-			if errCode == types.E_NONE && hasPlayerFlag {
-				return playerID
-			}
-		}
-	}
-
-	// switch_player may have logged the connection in during verb execution.
-	if currentPlayer := conn.GetPlayer(); currentPlayer > 0 {
-		return currentPlayer
-	}
-
-	return types.ObjID(-1)
+	return player
 }
 
 // callDoBlankCommand calls #0:do_blank_command and returns whether login should proceed.
