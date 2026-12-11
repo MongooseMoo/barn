@@ -627,21 +627,7 @@ func getBuiltinProperty(txn *dbstore.StoreTxn, objID types.ObjID, name string) (
 	case "f":
 		return boolPropertyValue(txn, objID, dbstore.FlagFertile)
 	case "a":
-		var (
-			hasFlag     bool
-			isAnonymous bool
-			flagErr     types.ErrorCode
-			anonErr     types.ErrorCode
-		)
-		hasFlag, flagErr = txn.HasObjectFlag(objID, dbstore.FlagAnonymous)
-		isAnonymous, anonErr = txn.ObjectIsAnonymous(objID)
-		if flagErr != types.E_NONE || anonErr != types.E_NONE {
-			return types.None, false
-		}
-		if hasFlag || isAnonymous {
-			return types.NewInt(1), true
-		}
-		return types.NewInt(0), true
+		return boolPropertyValue(txn, objID, dbstore.FlagAnonymous)
 	default:
 		return types.None, false
 	}
@@ -683,7 +669,7 @@ func setBuiltinProperty(session *builtins.Session, txn *dbstore.StoreTxn, objID 
 		}
 		return true, txn.SetObjectName(objID, value.Str())
 	case "owner":
-		if !isObjLike(value) {
+		if value.Type() != types.TYPE_OBJ {
 			return true, types.E_TYPE
 		}
 		if ctx != nil && !ctx.IsWizard {
