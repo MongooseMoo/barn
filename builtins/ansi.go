@@ -6,8 +6,8 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-// Both builtins apply one substitution pass per tag in this order. A pass
-// visits matches in its input, so a newly exposed tag can match a later pass.
+// The removal fallback processes tags in this order. A pass visits matches
+// in its input, so a newly exposed tag can match a later pass.
 var ansiTags = [...]struct {
 	tag  string
 	code string
@@ -48,7 +48,17 @@ var ansiTags = [...]struct {
 // contributing the same escape sequence.
 var ansiRandomPalette = [...]string{"\x1b[31m", "\x1b[32m", "\x1b[33m", "\x1b[34m", "\x1b[35m", "\x1b[35m"}
 
-func replaceANSITag(s, tag string, replacement func() string) string {
+var ansiCodes = func() map[string]string {
+	codes := make(map[string]string, len(ansiTags)+2)
+	for _, entry := range ansiTags {
+		codes[entry.tag] = entry.code
+	}
+	codes["[null]"] = ""
+	codes["[random]"] = ""
+	return codes
+}()
+
+func stripANSITag(s, tag string) string {
 	var result strings.Builder
 	written := 0
 	for start := 0; start+len(tag) <= len(s); {
@@ -60,7 +70,6 @@ func replaceANSITag(s, tag string, replacement func() string) string {
 		end := start + len(tag)
 		if end <= len(s) && equalFoldSingleByte(s[start:end], tag) {
 			result.WriteString(s[written:start])
-			result.WriteString(replacement())
 			written = end
 			start = end
 		} else {
@@ -88,27 +97,66 @@ func processANSITags(input types.Value, remove bool) types.Result {
 	}
 
 	s := input.Str()
-	if !strings.ContainsRune(s, '[') {
+	start := strings.IndexByte(s, '[')
+	if start < 0 {
 		return types.Ok(input)
 	}
-	empty := func() string { return "" }
-	for _, entry := range ansiTags {
-		replacement := entry.code
-		if remove {
-			replacement = ""
+	var result strings.Builder
+	var folded [len("[b:magenta]")]byte
+	written := 0
+	removedNull := false
+	for start < len(s) {
+		end := strings.IndexAny(s[start+1:], "[]")
+		if end < 0 {
+			break
 		}
-		s = replaceANSITag(s, entry.tag, func() string { return replacement })
-	}
-	random := empty
-	if !remove {
-		random = func() string {
-			return ansiRandomPalette[sharedRandom.int64N(int64(len(ansiRandomPalette)))]
+		end += start + 1
+		if s[end] == '[' {
+			if remove {
+				// Deleting an inner tag can expose a tag for a later pass.
+				for _, entry := range ansiTags {
+					s = stripANSITag(s, entry.tag)
+				}
+				return types.Ok(types.NewStr(stripANSITag(stripANSITag(s, "[random]"), "[null]")))
+			}
+			start = end
+			continue
 		}
+		end++
+		if end-start <= len(folded) {
+			for i := 0; i < end-start; i++ {
+				folded[i] = asciiLower(s[start+i])
+			}
+			tag := folded[:end-start]
+			if code, ok := ansiCodes[string(tag)]; ok {
+				if written == 0 {
+					result.Grow(len(s))
+				}
+				result.WriteString(s[written:start])
+				if !remove {
+					if string(tag) == "[random]" {
+						code = ansiRandomPalette[sharedRandom.int64N(int64(len(ansiRandomPalette)))]
+					}
+					removedNull = removedNull || string(tag) == "[null]"
+					result.WriteString(code)
+				}
+				written = end
+			}
+		}
+		next := strings.IndexByte(s[end:], '[')
+		if next < 0 {
+			break
+		}
+		start = end + next
 	}
-	s = replaceANSITag(s, "[random]", random)
-	s = replaceANSITag(s, "[null]", empty)
-	if !remove {
-		s = replaceANSITag(s, "[null]", empty)
+	if written == 0 {
+		return types.Ok(input)
+	}
+	result.WriteString(s[written:])
+	s = result.String()
+	if removedNull {
+		// Parse historically performs one more pass to remove exposed null tags.
+		s = stripANSITag(s, "[null]")
 	}
 	return types.Ok(types.NewStr(s))
 }
