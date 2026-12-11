@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net"
 	"strings"
-	"time"
 
 	"github.com/MongooseMoo/barn/command"
 	dbstore "github.com/MongooseMoo/barn/db/store"
@@ -256,10 +255,7 @@ func (s *InputProcessor) loginPlayer(conn *Connection, player types.ObjID, newly
 	}
 	if !alreadyLoggedIn && !crossListener {
 		conn.SetPlayer(player)
-		conn.ConnectionTime = time.Now()
 		cm.playerConns[player] = conn
-	} else if alreadyLoggedIn && conn.ConnectionTime.IsZero() {
-		conn.ConnectionTime = time.Now()
 	}
 
 	cm.mu.Unlock()
@@ -316,7 +312,6 @@ func (s *InputProcessor) loginPlayer(conn *Connection, player types.ObjID, newly
 				return
 			}
 			conn.SetPlayer(player)
-			conn.ConnectionTime = time.Now()
 			cm.playerConns[player] = conn
 			cm.mu.Unlock()
 			hook = "user_connected"
