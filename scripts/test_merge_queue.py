@@ -1,6 +1,10 @@
 import unittest
+from contextlib import redirect_stdout
 from datetime import datetime, timezone
+from io import StringIO
+from unittest.mock import patch
 
+import merge_queue
 from merge_queue import pools, problems, superseded
 
 
@@ -29,6 +33,72 @@ class SupersededTest(unittest.TestCase):
         runs = [run(1, "merge_group", "CI", "gh-readonly-queue/master/pr-1"),
                 run(2, "workflow_dispatch", "Fuzz", "master")]
         self.assertEqual([], superseded(runs, {}))
+
+
+class JepsenCancellationTest(unittest.TestCase):
+    original = dict(run(83, "pull_request", "Jepsen checkpoint", "fix/a"),
+                    path=".github/workflows/jepsen.yml", run_attempt=1, status="queued")
+    cancelled = {"name": "Stage run (healthy)", "status": "completed", "conclusion": "cancelled"}
+    summary = {"name": "Checkpoint stage schedule and negative controls", "status": "queued"}
+
+    def sweep(self, current=None, jobs=None, stale=True, errors=(None, None)):
+        output = StringIO()
+        with (patch.object(merge_queue, "collect", side_effect=[
+                  {"stale": [self.original]}, {"stale": [self.original] if stale else []}]),
+              patch.object(merge_queue, "request_cancellation", side_effect=errors) as request,
+              patch.object(merge_queue, "gh", return_value=current or self.original),
+              patch.object(merge_queue, "paged", return_value=jobs if jobs is not None else
+                           [self.cancelled, self.summary]) as get_jobs,
+              patch.object(merge_queue.time, "sleep") as wait, redirect_stdout(output)):
+            status = merge_queue.cancel_superseded(merge_queue.REPO, "master")
+        return status, [call.args[1] for call in request.call_args_list], output.getvalue(), wait, get_jobs
+
+    def test_accepted_force_request_is_separate_from_terminal_confirmation(self):
+        status, endpoints, output, wait, get_jobs = self.sweep()
+        self.assertEqual(0, status)
+        self.assertEqual(["cancel", "force-cancel"], endpoints)
+        wait.assert_called_once_with(300)
+        get_jobs.assert_called_once_with(
+            "repos/MongooseMoo/barn/actions/runs/83/attempts/1/jobs", "jobs")
+        self.assertIn("83: force-cancellation request accepted", output)
+        self.assertNotIn("completed/cancelled", output)
+
+    def test_completed_or_current_or_new_attempt_cannot_force_cancel(self):
+        for current, stale in [
+            (dict(self.original, status="completed", conclusion="cancelled"), True),
+            (self.original, False),
+            (dict(self.original, run_attempt=2), True),
+            (dict(self.original, status="in_progress"), True),
+        ]:
+            with self.subTest(current=current, stale=stale):
+                _, endpoints, output, _, _ = self.sweep(current=current, stale=stale)
+                self.assertEqual(["cancel"], endpoints)
+                self.assertEqual(current["status"] == "completed", "completed/cancelled" in output)
+
+    def test_missing_jobs_cleanup_running_jobs_and_no_cancelled_job_are_excluded(self):
+        for jobs in [[], [self.cancelled], [self.summary],
+                     [self.cancelled, dict(self.summary, status="in_progress")],
+                     [self.cancelled, self.summary, {"name": "Cleanup", "status": "queued"}]]:
+            with self.subTest(jobs=jobs):
+                self.assertEqual(["cancel"], self.sweep(jobs=jobs)[1])
+
+    def test_normal_rejection_never_escalates(self):
+        status, endpoints, _, wait, get_jobs = self.sweep(errors=("HTTP 409",))
+        self.assertEqual((1, ["cancel"]), (status, endpoints))
+        wait.assert_not_called()
+        get_jobs.assert_not_called()
+
+    def test_only_reviewed_queued_summary_names_are_eligible_for_each_workflow(self):
+        for path, name, eligible in [
+            (".github/workflows/elle.yml", "Serializable histories and negative control", True),
+            (".github/workflows/ci.yml", "Cross-engine checkpoint restart", True),
+            (".github/workflows/ci.yml", "MOO conformance suite", False),
+            (".github/workflows/ci.yml", self.summary["name"], False),
+        ]:
+            with self.subTest(path=path, name=name):
+                self.assertEqual(eligible, merge_queue.orphaned_summaries(
+                    dict(self.original, path=path),
+                    [self.cancelled, {"name": name, "status": "queued"}]))
 
 
 class ProblemsTest(unittest.TestCase):
