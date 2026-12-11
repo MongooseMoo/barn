@@ -56,11 +56,10 @@ func applyChildrenDeltas(children []types.ObjID, deltas []contentsDelta) []types
 	return result
 }
 
-// applyContentsDeltas applies deltas in order to a copy-on-each-op contents slice.
-// removeObjID and insertObjIDAtMOOPosition both return fresh slices, so the input
-// (an immutable published image's contents) is never mutated.
+// applyContentsDeltas preserves the published contents backing. Cap the borrowed
+// slice because insertion at the end can otherwise append into that backing.
 func applyContentsDeltas(contents []types.ObjID, deltas []contentsDelta) []types.ObjID {
-	result := contents
+	result := slices.Clip(contents)
 	for _, d := range deltas {
 		if d.add {
 			if !slices.Contains(result, d.id) {

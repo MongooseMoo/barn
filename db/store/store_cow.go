@@ -194,9 +194,10 @@ func (tx *StoreTxn) writesByObject() writeSet {
 // ownImage gives w an image of id that this commit may change: a clone of the
 // created base with every version at ts, the anonymous object itself (anonymous
 // objects have no slot and are changed in place, under store.mu.Lock), or a
-// clone of the published image, which w.old keeps for history. The clone shares
-// the published image's verb nodes; applyTailWrites copies one before changing it.
-func (s *Store) ownImage(id types.ObjID, w *objectWrites, ts uint64, shareUnchanged bool) {
+// clone of the published image, which w.old keeps for history. Numbered images
+// detach only collections the commit can edit in place. Relationship deltas
+// build replacement lists, and a recycle replaces the discarded collections.
+func (s *Store) ownImage(id types.ObjID, w *objectWrites, ts uint64, renames []propertyRename, walkProperties bool) {
 	if w.created != nil {
 		w.img = cloneObjectForReadTxn(w.created)
 		stampObjectAll(w.img, ts)
@@ -208,17 +209,17 @@ func (s *Store) ownImage(id types.ObjID, w *objectWrites, ts uint64, shareUnchan
 		return
 	}
 	w.old = live
-	if shareUnchanged {
-		// Ingestion detached caller inputs. These writes replace scalar fields
-		// or property slots only, so the other published facets stay shared.
-		img := *live
-		if len(w.props) > 0 {
-			img.properties = live.properties.clone()
-		}
-		w.img = &img
-		return
+	img := *live
+	if walkProperties || len(w.props)+len(w.defines)+len(w.defDeletes)+len(w.propDeletes)+len(renames) > 0 {
+		img.properties = live.properties.clone()
 	}
-	w.img = cloneObjectSharingVerbs(live)
+	if len(w.defines)+len(renames) > 0 {
+		img.propOrder = slices.Clone(live.propOrder)
+	}
+	if len(w.verbCode)+len(w.verbDeletes) > 0 {
+		img.verbList = sharedVerbList(live.verbList)
+	}
+	w.img = &img
 }
 
 // applyHeadWrites applies w's scalar, relationship and property-definition
@@ -390,7 +391,7 @@ func (c commitImages) own(obj *Object) *Object {
 		return img
 	}
 	var w objectWrites
-	c.s.ownImage(obj.id, &w, c.ts, false)
+	c.s.ownImage(obj.id, &w, c.ts, nil, true)
 	if c.writes.joined == nil {
 		c.writes.joined = make(map[types.ObjID]*Object, c.joinHint)
 	}
@@ -421,17 +422,16 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 	// A definition change, or a slot deleted, moves where some property walk
 	// stops; so do the per-object events found below.
 	propShapeDirty := st != nil && len(st.propertyDefines)+len(st.propertyDefinitionDeletes)+len(st.propertyRenames)+len(st.propertyDeletes) > 0
+	// The live inheritance walk may touch a staged descendant even when its
+	// own writes leave its properties alone.
+	walkProperties := walkLive && st != nil && len(st.propertyDefines)+len(st.propertyDefinitionDeletes)+len(st.propertyRenames) > 0
 	for i := range writes.entries {
 		w := &writes.entries[i]
 		renames := tx.renamesOf(w.id)
-		// A live inheritance walk may modify any staged descendant's slots,
-		// including one whose own writes are scalar-only. Keep its full copy.
-		shareUnchanged := !walkLive && !w.hasRelationship && !w.recycle &&
-			len(w.defDeletes)+len(w.defines)+len(w.propDeletes)+len(w.verbCode)+len(w.verbDeletes)+len(renames) == 0
-		s.ownImage(w.id, w, ts, shareUnchanged)
+		s.ownImage(w.id, w, ts, renames, walkProperties)
 		applyHeadWrites(w.img, w, renames, ts)
 	}
-	if walkLive && st != nil {
+	if walkProperties {
 		images := commitImages{s: s, writes: writes, ts: ts}
 		// Each definer's own children are the least the walk can join.
 		for key := range st.propertyDefinitionDeletes {
