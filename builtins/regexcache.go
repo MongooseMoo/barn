@@ -37,10 +37,10 @@ type regexpCacheKey struct {
 	rawPCRE       bool
 }
 
-// pcreMatchTimeout is the overall elapsed budget checked between match calls
-// and the approximate regexp2 limit for each in-flight call. The cached
-// regexp2 pattern is shared and its timeout is fixed at compilation. Toast
-// raises E_INVARG on a PCRE2 match-limit failure, as Barn does on timeout.
+// pcreMatchTimeout is the elapsed budget checked around pattern preparation
+// and between match calls. Compilation and matching can only be checked after
+// they return. The shared regexp2 pattern also has an approximate timeout per
+// call, fixed when compiled. Barn returns E_INVARG on timeout.
 const pcreMatchTimeout = 2 * time.Second
 
 const pcreBeforeFinalNewline = "(?=\\n?\\z)"

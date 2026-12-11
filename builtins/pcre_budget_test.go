@@ -1,12 +1,31 @@
 package builtins
 
 import (
+	"regexp"
 	"testing"
 	"time"
 
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
+
+func TestPcrePrefilterMissHonorsExpiredDeadline(t *testing.T) {
+	re := pcrePattern{prefilter: regexp.MustCompile("b")}
+	ctx := newTestExecution()
+	subject := types.NewStr("a")
+	expired := time.Now().Add(-time.Second)
+	for _, literals := range [][]pcreLiteral{nil, {{s: "b"}}} {
+		re.prefilterLiterals = literals
+		result := pcreMatch(ctx, &re, subject, true, expired)
+		if !result.IsError() || result.Error != types.E_INVARG {
+			t.Errorf("prefilter miss with expired deadline = %+v, want E_INVARG", result)
+		}
+		result = pcreMatch(ctx, &re, subject, true, time.Now().Add(time.Minute))
+		if !result.IsNormal() || result.Val.Type() != types.TYPE_LIST || result.Val.Len() != 0 {
+			t.Errorf("prefilter miss within deadline = %+v, want an empty list", result)
+		}
+	}
+}
 
 func TestPcreMatchChecksResultListBudget(t *testing.T) {
 	for _, mode := range []struct {
