@@ -26,6 +26,7 @@ type sqliteHandle struct {
 	id      int64
 	path    string
 	options int64 // sqlite_open's option bits (sqlite_raw.go)
+	runtime *sessionRuntime
 	db      *sql.DB
 	conn    *sql.Conn
 	rawDB   uintptr // the connection's sqlite3*, for interrupt and limits
@@ -126,10 +127,14 @@ func sqliteExecOrQuery(handle *sqliteHandle, sqlText string, params types.Value,
 		return types.Err(types.E_INVARG), !readOnly, 0
 	}
 	workStart := time.Now()
+	shutDown := false
 	defer func() {
 		workElapsed := time.Since(workStart)
 		// Release the slot before diagnostic logging can perform disk I/O.
 		endSQLiteOperation(handle)
+		if shutDown {
+			closeSQLiteConnection(handle)
+		}
 		metrics.ObserveRuntime(metrics.SQLiteHandleWait, id, handleWait, 0)
 		metrics.ObserveRuntime(metrics.SQLiteWork, id, workElapsed, 0)
 	}()
@@ -140,7 +145,12 @@ func sqliteExecOrQuery(handle *sqliteHandle, sqlText string, params types.Value,
 	if store != nil {
 		epoch = store.ExternalWrites()
 	}
-	result, shareable := sqliteRunSQL(handle, sqlText, params, includeHeaders, store != nil, readOnly)
+	result, shareable, attachmentRejected := sqliteRunSQL(handle, sqlText, params, includeHeaders, store != nil, readOnly)
+	if attachmentRejected {
+		// The new attachment is already part of this connection. Retire it
+		// before releasing the operation slot so no other caller can use it.
+		shutDown = detachSQLiteHandle(handle.runtime, handle)
+	}
 	if !shareable {
 		if readOnly {
 			return types.Result{}, false, 0
@@ -507,6 +517,7 @@ func builtinSqliteOpen(ctx *Execution, args []types.Value) types.Result {
 	// Toast allocates the handle before sqlite3_open and deallocates it when
 	// the open fails (sqlite.cc:258-273), so a failed open still uses a number.
 	handle := newSQLiteHandle(0, path, nil, nil)
+	handle.runtime = ctx.Session.runtime
 	handle.options = options
 	handle.id = rt.nextID
 	rt.nextID++
@@ -516,7 +527,7 @@ func builtinSqliteOpen(ctx *Execution, args []types.Value) types.Result {
 	rt.mu.Unlock()
 	cleanup := func() {
 		rt.mu.Lock()
-		removeSQLiteHandleLocked(ctx, handle.id)
+		removeSQLiteHandleLocked(ctx.Session.runtime, handle.id)
 		rt.mu.Unlock()
 		if handle.conn != nil {
 			_ = handle.conn.Close()
@@ -579,12 +590,46 @@ func builtinSqliteOpen(ctx *Execution, args []types.Value) types.Result {
 
 // removeSQLiteHandleLocked forgets a live handle or an in-progress open.
 // Numbering restarts when both the registry and reservations are empty.
-func removeSQLiteHandleLocked(ctx *Execution, id int64) {
-	rt := &ctx.Session.runtime.sqlite
+func removeSQLiteHandleLocked(runtime *sessionRuntime, id int64) {
+	rt := &runtime.sqlite
 	delete(rt.handles, id)
 	rt.order.erase(id)
 	if len(rt.order.list) == 0 {
 		rt.nextID = 1
+	}
+}
+
+// detachSQLiteHandle closes the operation gate and claims ownership of the
+// connection close. The caller must let any active operation finish first.
+func detachSQLiteHandle(runtime *sessionRuntime, handle *sqliteHandle) bool {
+	ownsClose := true
+	if runtime != nil {
+		rt := &runtime.sqlite
+		rt.mu.Lock()
+		defer rt.mu.Unlock()
+		ownsClose = rt.handles[handle.id] == handle
+		if ownsClose {
+			removeSQLiteHandleLocked(runtime, handle.id)
+		}
+	}
+	// Session shutdown can already own the connection while its operation
+	// gate is still open. Close the gate even if shutdown will close SQLite.
+	handle.mu.Lock()
+	defer handle.mu.Unlock()
+	if handle.closed {
+		return false
+	}
+	handle.closed = true
+	handle.cond.Broadcast()
+	return ownsClose
+}
+
+func closeSQLiteConnection(handle *sqliteHandle) {
+	if handle.conn != nil {
+		_ = handle.conn.Close()
+	}
+	if handle.db != nil {
+		_ = handle.db.Close()
 	}
 }
 
@@ -604,29 +649,16 @@ func builtinSqliteClose(ctx *Execution, args []types.Value) types.Result {
 	return runInBackground(ctx, func() types.Result {
 		// The deferred operation owns detachment and cleanup together.
 		// Another close may already have detached this handle and reused its ID.
-		rt := &ctx.Session.runtime.sqlite
-		rt.mu.Lock()
-		if rt.handles[handle.id] != handle {
-			rt.mu.Unlock()
+		if !detachSQLiteHandle(ctx.Session.runtime, handle) {
 			return types.Err(types.E_INVARG)
 		}
 		handle.mu.Lock()
-		handle.closed = true
-		handle.cond.Broadcast()
-		removeSQLiteHandleLocked(ctx, handle.id)
-		rt.mu.Unlock()
-
 		for handle.activeOps > 0 {
 			handle.cond.Wait()
 		}
 		handle.mu.Unlock()
 
-		if handle.conn != nil {
-			_ = handle.conn.Close()
-		}
-		if handle.db != nil {
-			_ = handle.db.Close()
-		}
+		closeSQLiteConnection(handle)
 		return types.Ok(types.NewInt(0))
 	})
 }
