@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"hash"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -265,7 +266,7 @@ const hexDigits = "0123456789ABCDEF"
 
 // builtinDecodeBinary decodes a ~XX binary-encoded string
 // decode_binary(str) -> list grouping printable chars as strings, non-printable as ints
-// decode_binary(str, "as_str") -> str (raw bytes as string)
+// decode_binary(str, truthy) -> list containing each byte as an integer
 func builtinDecodeBinary(ctx *Execution, args []types.Value) types.Result {
 	str := args[0]
 	ok := str.Type() == types.TYPE_STR
@@ -273,34 +274,13 @@ func builtinDecodeBinary(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 
-	// Second arg controls output format:
-	// - 0 or omitted: group printable as strings, non-printable as ints
-	// - 1 (truthy): return all bytes as individual ints
-	// - "as_str": return raw bytes as string
-	fullyNumeric := false
-	asStr := false
-	if len(args) == 2 {
-		switch args[1].Type() {
-		case types.TYPE_STR:
-			if args[1].Str() == "as_str" {
-				asStr = true
-			}
-		case types.TYPE_INT:
-			if args[1].Int() != 0 {
-				fullyNumeric = true
-			}
-		}
-	}
+	fullyNumeric := len(args) == 2 && args[1].Truthy()
 
 	// Decode the binary string
 	var scratch [64]byte
 	bytes, hasErr := appendDecodedBinary(scratch[:0], str.Str())
 	if hasErr {
 		return types.Err(types.E_INVARG)
-	}
-
-	if asStr {
-		return types.Ok(types.NewStr(string(bytes)))
 	}
 
 	if fullyNumeric {
@@ -1163,23 +1143,22 @@ func builtinValueHash(ctx *Execution, args []types.Value) types.Result {
 		binaryOutput = args[2].Truthy()
 	}
 
-	algorithm := parseHashAlgorithm(algo)
-	if algorithm == hashUnknown {
-		return types.Err(types.E_INVARG)
-	}
-
-	// Hash the public literal representation. Anonymous object identity is not
-	// observable, so every ANON value hashes as *anonymous*.
-	literal := args[0].String()
-	if args[0].Type() == types.TYPE_ANON {
-		literal = "*anonymous*"
-	}
-	// Toast crypto.cc bf_value_hash unparses the value into a stream; past
-	// max_string_concat that is make_space_pack().
-	if ctx.Session.CheckStringLengthForTask(ctx.Context, len(literal)) != types.E_NONE {
+	literal, fits := valueDigestLiteral(ctx, args[0])
+	if !fits {
 		return ctx.spaceResult()
 	}
-	return algorithm.digest([]byte(literal), binaryOutput)
+	return parseHashAlgorithm(algo).digest([]byte(literal), binaryOutput)
+}
+
+// Value digests use the same public spelling as toliteral. Bound the render
+// to one byte beyond the task quota to distinguish overflow from an exact fit.
+func valueDigestLiteral(ctx *Execution, value types.Value) (string, bool) {
+	limit := ctx.Session.maxStringConcatFor(ctx.Context)
+	if limit <= 0 || limit == math.MaxInt {
+		return PublicLiteral(value), true
+	}
+	literal := value.PublicLiteralPrefix(limit + 1)
+	return literal, len(literal) <= limit
 }
 
 // ============================================================================
@@ -1215,10 +1194,6 @@ func builtinStringHmac(ctx *Execution, args []types.Value) types.Result {
 		}
 		algo = algoVal.Str()
 	}
-	if strings.EqualFold(algo, "md5") {
-		return types.Err(types.E_INVARG)
-	}
-
 	binaryOutput := false
 	if len(args) >= 4 {
 		binaryOutput = args[3].Truthy()
@@ -1288,11 +1263,6 @@ func builtinValueHmac(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 
-	key, hasErr := decodeBinaryString(keyVal.Str())
-	if hasErr {
-		return types.Err(types.E_INVARG)
-	}
-
 	algo := "sha256"
 	if len(args) >= 3 {
 		algoVal := args[2]
@@ -1308,17 +1278,19 @@ func builtinValueHmac(ctx *Execution, args []types.Value) types.Result {
 		binaryOutput = args[3].Truthy()
 	}
 
+	literal, fits := valueDigestLiteral(ctx, args[0])
+	if !fits {
+		return ctx.spaceResult()
+	}
+	key, hasErr := decodeBinaryString(keyVal.Str())
+	if hasErr {
+		return types.Err(types.E_INVARG)
+	}
 	h, ok := parseHashAlgorithm(algo).hmacFunc()
 	if !ok {
 		return types.Err(types.E_INVARG)
 	}
 
-	// Toast crypto.cc bf_value_hmac unparses the value into a stream; past
-	// max_string_concat that is make_space_pack().
-	literal := args[0].String()
-	if ctx.Session.CheckStringLengthForTask(ctx.Context, len(literal)) != types.E_NONE {
-		return ctx.spaceResult()
-	}
 	return computeHmac(h, key, []byte(literal), binaryOutput)
 }
 
@@ -1331,20 +1303,10 @@ func computeHmac(newHash func() hash.Hash, key, data []byte, binaryOutput bool) 
 
 func (algo hashAlgorithm) hmacFunc() (func() hash.Hash, bool) {
 	switch algo {
-	case hashMD5:
-		return md5.New, true
 	case hashSHA1:
 		return sha1.New, true
-	case hashSHA224:
-		return sha256.New224, true
 	case hashSHA256:
 		return sha256.New, true
-	case hashSHA384:
-		return sha512.New384, true
-	case hashSHA512:
-		return sha512.New, true
-	case hashRIPEMD160:
-		return ripemd160.New, true
 	default:
 		return nil, false
 	}
