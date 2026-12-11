@@ -171,6 +171,9 @@ func TestReadStdinErrorResumesAsLiteralValue(t *testing.T) {
 	if got := readTask.GetState(); got != task.TaskSuspended {
 		t.Fatalf("read_stdin task state = %v, want TaskSuspended", got)
 	}
+	if !readTask.RetryStateSnapshot().WakeErrorAsValue {
+		t.Fatal("read_stdin suspension did not publish the literal error mode")
+	}
 
 	if _, err := io.WriteString(writer, "a-prefixed input\n"); err != nil {
 		t.Fatalf("WriteString failed: %v", err)
@@ -191,6 +194,9 @@ func TestReadStdinErrorResumesAsLiteralValue(t *testing.T) {
 	}
 	if got := readTask.Result.Val; got.Type() != types.TYPE_ERR || got.ErrCode() != types.E_NACC {
 		t.Fatalf("read_stdin result = %v, want literal E_NACC", got)
+	}
+	if readTask.RetryStateSnapshot().WakeErrorAsValue {
+		t.Fatal("read_stdin resumption did not consume the literal error mode")
 	}
 }
 

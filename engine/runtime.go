@@ -626,11 +626,11 @@ func (s *Runtime) SetTaskOutputFlusher(flusher func(types.ObjID, string)) {
 
 // flushTaskOutput consumes the input command suffix at its first return or
 // suspension. Resumed tasks still flush output, but never repeat the suffix.
-func (s *Runtime) flushTaskOutput(t *Task) {
+func (s *Runtime) flushTaskOutput(t *Task, suffixOnly bool) {
 	if s.taskOutputFlusher != nil {
-		suffix := t.CommandOutputSuffix
-		t.CommandOutputSuffix = ""
-		s.taskOutputFlusher(t.Owner, suffix)
+		if suffix := t.TakeCommandOutputSuffix(); !suffixOnly || suffix != "" {
+			s.taskOutputFlusher(t.Owner, suffix)
+		}
 	}
 }
 
@@ -712,7 +712,7 @@ func (s *Runtime) settleTaskResult(t *Task, err error) {
 			slog.Any("err", err))
 	}
 
-	s.flushTaskOutput(t)
+	s.flushTaskOutput(t, false)
 
 	// runTask returns nil for both suspend/yield and terminal completion.
 	// Only signal Done when the task has actually terminated (Completed or
