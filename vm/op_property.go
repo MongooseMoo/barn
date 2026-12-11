@@ -377,6 +377,8 @@ func (vm *VM) executeSetPropStatic(index int) error {
 func (vm *VM) executeSetPropDynamic() error {
 	propName, err := vm.popDynamicPropertyName()
 	if err != nil {
+		vm.Pop() // receiver
+		vm.Pop() // assignment value
 		return err
 	}
 	return vm.executeSetPropNamed(propName, bytecode.IsBuiltinPropertyName(propName))
