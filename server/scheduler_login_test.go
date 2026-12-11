@@ -63,6 +63,38 @@ func TestDoLoginCommandDispatchesOnListenerWithArgstr(t *testing.T) {
 	}
 }
 
+func TestDoLoginCommandExplicitSwitchCompletesWithBanner(t *testing.T) {
+	store := dbstore.NewStore()
+	addTestObject(t, store, 0, dbstore.FlagWizard)
+	addTestObject(t, store, 2, dbstore.FlagUser|dbstore.FlagWizard)
+	addTestObject(t, store, 3, dbstore.FlagUser)
+	addTestVerb(store, 0, "do_login_command", "switch_player(player, #2);", "return #3;")
+	rt := engine.NewRuntime(store)
+	t.Cleanup(rt.Stop)
+	processor := NewInputProcessor(store, rt)
+	t.Cleanup(processor.Stop)
+	cm := NewConnectionManager(7777)
+	processor.SetConnectionManager(cm)
+	setTestConnectionManager(rt.Session(), cm)
+	transport := newRecordingTransport("client")
+	conn := cm.NewConnectionFromTransport(transport)
+	t.Cleanup(func() { _ = conn.Close() })
+	processor.dispatchLoginCommand(conn, "connect wizard")
+	if player := conn.GetPlayer(); !conn.IsLoggedIn() || player != 2 {
+		t.Fatalf("connection player = #%d, want explicit #2", player)
+	}
+	lines := transport.writtenLines()
+	banners := 0
+	for _, line := range lines {
+		if line == "*** Connected ***" {
+			banners++
+		}
+	}
+	if banners != 1 {
+		t.Fatalf("connection output = %q, want one connected banner", lines)
+	}
+}
+
 func TestLoginPlayerRunsOnlyListenerCreatedHookForNewPlayer(t *testing.T) {
 	store := dbstore.NewStore()
 	system := addTestObject(t, store, 0, dbstore.FlagWizard)

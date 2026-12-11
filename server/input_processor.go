@@ -824,11 +824,12 @@ func (p *InputProcessor) dispatchLoginCommand(conn *Connection, line string) {
 		if p.connManager == nil || p.connManager.getConnectionByConnID(conn.ID) != conn {
 			return
 		}
-		// A switch inside the callback already assigned the connection identity.
-		if conn.IsLoggedIn() {
-			return
+		// Complete an explicit switch using the player it installed. The
+		// already-logged-in path still sends the login completion banner.
+		player := conn.inputPlayer()
+		if player < 0 {
+			player = p.interpretLoginResult(result.Val)
 		}
-		player := p.interpretLoginResult(result.Val)
 		if player >= 0 {
 			p.loginPlayer(conn, player, player > maxBeforeLogin)
 		}
