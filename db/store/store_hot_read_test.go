@@ -429,6 +429,7 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 		"objects": restaged, "owned": restaged, "propertyWrites": restaged,
 		"lastPropWrite": fresh, // Rebuilt or left empty after re-staging.
 		"scalarReads":   carried, "relationshipReads": carried, "childrenReads": carried, "propertyReads": carried,
+		"locationReads": carried,
 		"propertyScans": carried, "propertyShapeScans": carried, "verbReads": carried,
 		"verbScans": carried, "externalRead": carried, "waifs": carried, "usedVerbMemo": carried,
 		"verbMemoDisabled": carried, "usedPropMemo": carried, "propMemoDisabled": carried,
@@ -457,7 +458,8 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 		"exclusiveGrant":     declines, "grantSeq": declines,
 		"gateWait": carried, "commitContext": carried, "taskReads": carried,
 		"externalEpoch": carried, "holdClock": carried,
-		"verbMemoHits": carried, "verbMemoSeen": fresh, "propMemoHits": carried,
+		"objectEstimate": fresh, // The read dependencies carry, but the memo belongs to its original image.
+		"verbMemoHits":   carried, "verbMemoSeen": fresh, "propMemoHits": carried,
 		"newReads": fresh, "conflicts": fresh, "conflictLabel": carried, "readClocks": fresh,
 	})
 }

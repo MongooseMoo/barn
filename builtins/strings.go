@@ -3,6 +3,7 @@ package builtins
 import (
 	"encoding/binary"
 	"errors"
+	"math"
 	"math/bits"
 	"regexp"
 	"slices"
@@ -549,24 +550,49 @@ func builtinImplode(ctx *Execution, args []types.Value) types.Result {
 		delimiter = args[1].Str()
 	}
 
-	// Convert list elements to strings
-	parts := make([]string, list.Len())
-	for i := 1; i <= list.Len(); i++ {
-		elem := list.Get(i)
+	elems := list.Elements()
+	limit := ctx.Session.maxStringConcatFor(ctx.Context)
+	if limit <= 0 {
+		limit = math.MaxInt
+	}
+	length, tooLong := 0, false
+	for i, elem := range elems {
 		if elem.Type() != types.TYPE_STR {
 			return types.Err(types.E_TYPE)
 		}
-		parts[i-1] = elem.Str()
+		// Keep validating types after the result is known to be too long.
+		if tooLong {
+			continue
+		}
+		if i > 0 {
+			if len(delimiter) > limit-length {
+				tooLong = true
+				continue
+			}
+			length += len(delimiter)
+		}
+		size := len(elem.Str())
+		if size > limit-length {
+			tooLong = true
+			continue
+		}
+		length += size
 	}
-
-	result := strings.Join(parts, delimiter)
-
-	// Check string limit
-	if ctx.Session.CheckStringLimitForTask(ctx.Context, result) != types.E_NONE {
+	if tooLong {
 		return ctx.spaceResult()
 	}
-
-	return types.Ok(types.NewStr(result))
+	if len(elems) == 1 {
+		return types.Ok(elems[0])
+	}
+	var result strings.Builder
+	result.Grow(length)
+	for i, elem := range elems {
+		if i > 0 {
+			result.WriteString(delimiter)
+		}
+		result.WriteString(elem.Str())
+	}
+	return types.Ok(types.NewStr(result.String()))
 }
 
 // builtinTrim removes leading and trailing characters
@@ -938,7 +964,7 @@ func builtinMatch(ctx *Execution, args []types.Value) types.Result {
 		return types.Ok(types.NewEmptyList())
 	}
 
-	return types.Ok(buildMatchResult(subject, loc))
+	return types.Ok(buildMatchResult(args[0], types.NewCharView(args[0]), loc))
 }
 
 // builtinRmatch implements rmatch(subject, pattern [, case_matters]) -> list
@@ -961,28 +987,30 @@ func builtinRmatch(ctx *Execution, args []types.Value) types.Result {
 	if err != nil {
 		return types.Err(types.E_INVARG)
 	}
+	var view types.CharView
 	if re.extended == nil {
-		ascii := isASCII(subject)
+		view = types.NewCharView(args[0])
+		singleByte := view.Len() == len(subject)
 		scan := re
 		if !requiresSuffixScan {
 			scan = re.anchored
 		}
 		// Patterns that see the start of each suffix as the start of the text
-		// scan every suffix, as do non-ASCII subjects (stepping by
+		// scan every suffix, as do multibyte subjects (stepping by
 		// character). Otherwise the anchored match at the rightmost feasible
 		// start is what the greedy-prefix search finds, so try starts from
 		// the end until a budget runs out (unless the attempts left would
 		// cost less than that search), then run that search instead.
 		budget := -1
-		if !requiresSuffixScan && ascii {
+		if !requiresSuffixScan && singleByte {
 			budget = 4 + len(subject)/64
 		}
-		loc, finished := rmatchScan(subject, scan, ascii, budget)
+		loc, finished := rmatchScan(subject, view, scan, singleByte, budget)
 		if finished {
 			if loc == nil {
-				return types.Ok(types.NewList([]types.Value{}))
+				return types.Ok(types.NewEmptyList())
 			}
-			return types.Ok(buildMatchResult(subject, loc))
+			return types.Ok(buildMatchResult(args[0], view, loc))
 		}
 	}
 
@@ -994,7 +1022,7 @@ func builtinRmatch(ctx *Execution, args []types.Value) types.Result {
 		return types.Ok(types.NewEmptyList())
 	}
 	if re.extended != nil {
-		return types.Ok(buildMatchResult(subject, loc))
+		return types.Ok(buildMatchResult(args[0], types.NewCharView(args[0]), loc))
 	}
 	// Drop the greedy-prefix match and promote its wrapper capture to the full
 	// match. The remaining captures are the original MOO pattern's captures.
@@ -1002,19 +1030,19 @@ func builtinRmatch(ctx *Execution, args []types.Value) types.Result {
 	copy(loc[2:], loc[4:])
 	loc = loc[:len(loc)-2]
 
-	return types.Ok(buildMatchResult(subject, loc))
+	return types.Ok(buildMatchResult(args[0], view, loc))
 }
 
 // rmatchScan tries the anchored pattern re at each start in subject from the
-// end toward the beginning, stepping by byte when ascii and by character
+// end toward the beginning, stepping by byte when singleByte and by character
 // otherwise, and returns the first match with offsets into subject. Starts
 // whose first byte cannot begin a match are skipped. A non-negative budget
-// (ASCII subjects only) is spent by rmatchAttemptCost before each attempt.
+// (single-byte subjects only) is spent by rmatchAttemptCost before each attempt.
 // When it would go negative and the attempts left, priced by rmatchScanCost,
 // cost more than len(subject) units, the scan stops and reports finished
 // false; otherwise it finishes unbudgeted.
 //
-// On an ASCII subject a pattern whose matches span at most maxLen bytes is
+// On a single-byte subject a pattern whose matches span at most maxLen bytes is
 // tried on the next maxLen+1 bytes only: the match cannot reach further, and
 // the one byte past its longest reach is all an end-of-line or word-boundary
 // assertion there looks at, so the result is the same as on the whole suffix.
@@ -1024,18 +1052,9 @@ func builtinRmatch(ctx *Execution, args []types.Value) types.Result {
 // subject byte plus a fixed cost. A budget of 4 + len(subject)/64 therefore
 // and the one pricing pass (about 1 ns per byte) bound the work a fallback
 // throws away at about 136 ns plus 4% of that search.
-func rmatchScan(subject string, re *mooRegexp, ascii bool, budget int) (loc []int, finished bool) {
-	var cv types.CharView
-	k := len(subject)
-	if !ascii {
-		cv = types.CharViewOf(subject)
-		k = cv.Len()
-	}
-	for ; k >= 0; k-- {
-		i := k
-		if !ascii {
-			i = cv.ByteOffset(k)
-		}
+func rmatchScan(subject string, view types.CharView, re *mooRegexp, singleByte bool, budget int) (loc []int, finished bool) {
+	for k := view.Len(); k >= 0; k-- {
+		i := view.ByteOffset(k)
 		if re.firstBytes != nil && (i == len(subject) || !re.firstBytes[subject[i]]) {
 			continue
 		}
@@ -1048,7 +1067,7 @@ func rmatchScan(subject string, re *mooRegexp, ascii bool, budget int) (loc []in
 			}
 		}
 		end := len(subject)
-		if ascii && re.maxLen >= 0 {
+		if singleByte && re.maxLen >= 0 {
 			end = min(end, i+re.maxLen+1)
 		}
 		loc := re.FindStringSubmatchIndex(subject[i:end])
@@ -1091,15 +1110,6 @@ func rmatchScanCost(subject string, re *mooRegexp, from, limit int) int {
 		}
 	}
 	return total
-}
-
-func isASCII(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= 0x80 {
-			return false
-		}
-	}
-	return true
 }
 
 // builtinSubstitute implements substitute(template, match_result) -> str
@@ -1222,36 +1232,26 @@ func builtinSubstitute(ctx *Execution, args []types.Value) types.Result {
 
 // unusedMatchGroup is the {0, -1} range of a capture group that took no part
 // in a match. Lists are immutable values, so every match result shares it.
-var unusedMatchGroup = types.NewList([]types.Value{types.NewInt(0), types.NewInt(-1)})
+var unusedMatchGroup = types.NewList2(types.NewInt(0), types.NewInt(-1))
 
 // buildMatchResult converts regexp byte offsets into MOO's 1-based character
 // positions. Go's regexp matches only at rune boundaries and treats an invalid
 // byte as a one-byte rune, so every offset starts a character.
-func buildMatchResult(subject string, loc []int) types.Value {
-	cv := types.CharViewOf(subject)
+func buildMatchResult(subject types.Value, cv types.CharView, loc []int) types.Value {
 	start := types.NewInt(int64(cv.CharIndexOfByte(loc[0]) + 1))
 	end := types.NewInt(int64(cv.CharIndexOfByte(loc[1])))
-	subs := make([]types.Value, 9)
-	for i := 0; i < 9; i++ {
-		subStart := int64(0)
-		subEnd := int64(-1)
-		subIdx := i + 1
-		if subIdx*2+1 < len(loc) && loc[subIdx*2] >= 0 {
-			subStart = int64(cv.CharIndexOfByte(loc[subIdx*2]) + 1)
-			subEnd = int64(cv.CharIndexOfByte(loc[subIdx*2+1]))
-		}
-		if subStart == 0 && subEnd == -1 {
+	var subs [9]types.Value
+	for i := range subs {
+		offset := (i + 1) * 2
+		if offset+1 >= len(loc) || loc[offset] < 0 {
 			subs[i] = unusedMatchGroup
 			continue
 		}
-		subs[i] = types.NewList([]types.Value{types.NewInt(subStart), types.NewInt(subEnd)})
+		subStart := types.NewInt(int64(cv.CharIndexOfByte(loc[offset]) + 1))
+		subEnd := types.NewInt(int64(cv.CharIndexOfByte(loc[offset+1])))
+		subs[i] = types.NewList2(subStart, subEnd)
 	}
-	return types.NewList([]types.Value{
-		start,
-		end,
-		types.NewList(subs),
-		types.NewStr(subject),
-	})
+	return types.NewList4(start, end, types.NewList9(subs), subject)
 }
 
 // errMOOPatternMisplacedEOL reports a '$' that Toast's regex compiler rejects.

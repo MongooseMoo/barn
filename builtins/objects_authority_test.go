@@ -42,18 +42,22 @@ func newObjectAuthorityFixture(t *testing.T, targetFlags, parentFlags dbstore.Ob
 
 func TestChangeParentsRequiresObjectControlAndParentFertility(t *testing.T) {
 	tests := []struct {
-		name        string
-		programmer  types.ObjID
-		isWizard    bool
-		targetFlags dbstore.ObjectFlags
-		parentFlags dbstore.ObjectFlags
-		want        types.ErrorCode
+		name          string
+		programmer    types.ObjID
+		isWizard      bool
+		targetFlags   dbstore.ObjectFlags
+		parentFlags   dbstore.ObjectFlags
+		foreignParent bool
+		want          types.ErrorCode
 	}{
 		{name: "owner", programmer: 2, parentFlags: 0, want: types.E_NONE},
 		{name: "wizard", programmer: 4, isWizard: true, parentFlags: 0, want: types.E_NONE},
-		{name: "writable target and fertile parent", programmer: 3, targetFlags: dbstore.FlagWrite, parentFlags: dbstore.FlagFertile, want: types.E_NONE},
+		{name: "effective wizard despite stale context", programmer: 4, want: types.E_NONE},
+		{name: "cached wizard flag grants no control", programmer: 3, isWizard: true, parentFlags: dbstore.FlagFertile, want: types.E_PERM},
+		{name: "writable target and fertile parent", programmer: 3, targetFlags: dbstore.FlagWrite, parentFlags: dbstore.FlagFertile, want: types.E_PERM},
 		{name: "uncontrolled target", programmer: 3, parentFlags: dbstore.FlagFertile, want: types.E_PERM},
-		{name: "infertile parent", programmer: 3, targetFlags: dbstore.FlagWrite, want: types.E_PERM},
+		{name: "owner and foreign infertile parent", programmer: 2, foreignParent: true, want: types.E_PERM},
+		{name: "owner and foreign fertile parent", programmer: 2, parentFlags: dbstore.FlagFertile, foreignParent: true, want: types.E_NONE},
 	}
 
 	for _, builtin := range []struct {
@@ -71,6 +75,11 @@ func TestChangeParentsRequiresObjectControlAndParentFertility(t *testing.T) {
 			for _, test := range tests {
 				t.Run(test.name, func(t *testing.T) {
 					ctx, target, oldParent, newParent := newObjectAuthorityFixture(t, test.targetFlags, test.parentFlags)
+					if test.foreignParent {
+						if ec := ctx.Store.DirectTxn().SetObjectOwner(newParent, 3); ec != types.E_NONE {
+							t.Fatalf("set foreign parent owner: %s", ec)
+						}
+					}
 					ctx.Programmer = test.programmer
 					ctx.IsWizard = test.isWizard
 

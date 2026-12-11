@@ -6,6 +6,21 @@ import (
 	"testing"
 )
 
+func TestInlineListsKeepFinalizableMetadata(t *testing.T) {
+	integer := NewInt(1)
+	anonymous := NewAnon(9)
+	four := NewList4(integer, integer, integer, anonymous)
+	nine := NewList9([9]Value{integer, integer, integer, integer, integer, integer, integer, integer, four})
+	for _, list := range []Value{four, nine} {
+		if !list.CouldHoldFinalizable() || !list.MayHoldFinalizable() {
+			t.Fatalf("list lost its finalizable element: %v", list)
+		}
+		if got, want := ValueBytes(list), uncachedListBytes(list); got != want {
+			t.Fatalf("list size = %d, want %d", got, want)
+		}
+	}
+}
+
 func TestListMutationByteSize(t *testing.T) {
 	first, last := NewInt(1), NewStr("last")
 	removed := NewList2(NewStr("nested"), NewAnon(9))

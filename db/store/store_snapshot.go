@@ -2,10 +2,11 @@ package store
 
 import (
 	"context"
-	"github.com/MongooseMoo/barn/internal/commitgate"
+	"slices"
 	"sort"
 	"strconv"
 
+	"github.com/MongooseMoo/barn/internal/commitgate"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -54,6 +55,21 @@ type Snapshot struct {
 	AllObjects           []*SnapshotObject
 	PropertyNames        map[types.ObjID][]string
 	PendingFinalizations []types.Value
+	serializedNames      map[types.ObjID][]string
+}
+
+// PropertyNameList is a read-only view of ordered snapshot names.
+type PropertyNameList struct{ names []string }
+
+func (n PropertyNameList) Len() int        { return len(n.names) }
+func (n PropertyNameList) At(i int) string { return n.names[i] }
+
+// OrderedPropertyNames works with both ordinary and serialization snapshots.
+func (s Snapshot) OrderedPropertyNames(id types.ObjID) PropertyNameList {
+	if s.serializedNames != nil {
+		return PropertyNameList{names: s.serializedNames[id]}
+	}
+	return PropertyNameList{names: s.PropertyNames[id]}
 }
 
 // SnapshotValueRewriter applies the anonymous identity-to-serialization mapping
@@ -466,6 +482,27 @@ func (s *Store) snapshotPropertyNamesLocked(obj *Object, scratch *propertyNameSc
 }
 
 func snapshotPropertyNames(obj *Object, scratch *propertyNameScratch, parent func(types.ObjID) *Object) []string {
+	slots := obj.properties.s
+	if obj.propDefsCount == 0 && len(obj.parents) == 1 && slots != nil && slots.base != nil &&
+		len(slots.over) == 0 && len(slots.gone) == 0 {
+		key := inheritedPropertyNames{parent: obj.parents[0], shape: slots.base.shape}
+		if names, found := scratch.inherited[key]; found {
+			if scratch.shareNames {
+				return names
+			}
+			return slices.Clone(names)
+		}
+		names := collectSnapshotPropertyNames(obj, scratch, parent)
+		if scratch.inherited == nil {
+			scratch.inherited = make(map[inheritedPropertyNames][]string)
+		}
+		scratch.inherited[key] = names
+		return names
+	}
+	return collectSnapshotPropertyNames(obj, scratch, parent)
+}
+
+func collectSnapshotPropertyNames(obj *Object, scratch *propertyNameScratch, parent func(types.ObjID) *Object) []string {
 	if scratch.seen == nil {
 		scratch.seen = make(map[string]uint32)
 		scratch.visited = make(map[types.ObjID]uint32)
@@ -503,6 +540,13 @@ type propertyNameScratch struct {
 	seen       map[string]uint32
 	visited    map[types.ObjID]uint32
 	extra      []string
+	inherited  map[inheritedPropertyNames][]string
+	shareNames bool
+}
+
+type inheritedPropertyNames struct {
+	parent types.ObjID
+	shape  *propShape
 }
 
 func (p *propertyNameScratch) isSeen(key string) bool { return p.seen[key] == p.generation }

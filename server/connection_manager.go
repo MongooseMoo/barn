@@ -40,7 +40,6 @@ type listenerRecord struct {
 	tls            bool
 	tlsConfig      *tls.Config
 	httpServer     *http.Server
-	primary        bool
 	accepting      bool
 	done           chan struct{}
 }
@@ -168,9 +167,7 @@ func (cm *ConnectionManager) StartAccepting() {
 	}
 }
 
-// CloseListeners closes listener admission and every bound listener, including
-// startup-owned primary listeners. RemoveListener preserves the MOO-level
-// rule that primary listeners cannot be removed at runtime.
+// CloseListeners closes listener admission and every remaining bound listener.
 func (cm *ConnectionManager) CloseListeners() {
 	cm.mu.Lock()
 	cm.closing = true
@@ -312,7 +309,6 @@ func (cm *ConnectionManager) registerListener(socket net.Listener, spec listener
 		iface:          spec.Interface,
 		tls:            spec.Protocol == listener.ProtocolTLS || spec.Protocol == listener.ProtocolSecureWebSocket,
 		tlsConfig:      tlsConfig,
-		primary:        primary,
 		done:           make(chan struct{}),
 	}
 	if desc.Protocol == listener.ProtocolWebSocket || desc.Protocol == listener.ProtocolSecureWebSocket {
@@ -333,7 +329,7 @@ func (cm *ConnectionManager) registerListener(socket net.Listener, spec listener
 	if _, exists := cm.listeners[key]; exists {
 		cm.mu.Unlock()
 		_ = socket.Close()
-		return listener.Descriptor{}, fmt.Errorf("listener already exists for %s", formatListenerDescriptor(desc))
+		return listener.Descriptor{}, duplicateListenerError(desc)
 	}
 	cm.listeners[key] = record
 	cm.mu.Unlock()
@@ -622,16 +618,16 @@ func (cm *ConnectionManager) connectionCounts() (open, players int) {
 		}
 	}
 	for _, conn := range cm.playerConns {
-		if !conn.ConnectionTime.IsZero() && conn.ctx.Err() == nil {
+		if !conn.loginTimestamp().IsZero() && conn.ctx.Err() == nil {
 			players++
 		}
 	}
 	return open, players
 }
 
-// ConnectedPlayers returns list of connected player ObjIDs.
+// ConnectedPlayers returns connected player ObjIDs in newest connection order.
 // When showAll is false (default), only connections that have completed login
-// (non-zero ConnectionTime) are included, matching Toast's semantics.
+// are included, matching Toast's semantics.
 // When showAll is true, all connections including unlogged ones are returned.
 func (cm *ConnectionManager) ConnectedPlayers(showAll bool) []types.ObjID {
 	cm.mu.Lock()
@@ -639,11 +635,11 @@ func (cm *ConnectionManager) ConnectedPlayers(showAll bool) []types.ObjID {
 
 	type connectedPlayer struct {
 		player types.ObjID
-		conn   *Connection
+		id     int64
 	}
 	connected := make([]connectedPlayer, 0, len(cm.playerConns))
 	for player, conn := range cm.playerConns {
-		if !showAll && conn.ConnectionTime.IsZero() {
+		if !showAll && conn.loginTimestamp().IsZero() {
 			continue
 		}
 		// A booted connection is closed at once but leaves playerConns only
@@ -652,22 +648,13 @@ func (cm *ConnectionManager) ConnectedPlayers(showAll bool) []types.ObjID {
 		if conn.ctx.Err() != nil {
 			continue
 		}
-		connected = append(connected, connectedPlayer{player: player, conn: conn})
+		connected = append(connected, connectedPlayer{player: player, id: conn.ID})
 	}
 
-	sort.SliceStable(connected, func(i, j int) bool {
-		left := connected[i].conn.ConnectionTime
-		right := connected[j].conn.ConnectionTime
-		if left.Equal(right) {
-			return connected[i].player < connected[j].player
-		}
-		if left.IsZero() {
-			return false
-		}
-		if right.IsZero() {
-			return true
-		}
-		return left.After(right)
+	// The ID is assigned at registration and stays with the physical connection
+	// when login or SwitchPlayer updates the player and login timestamp.
+	sort.Slice(connected, func(i, j int) bool {
+		return connected[i].id > connected[j].id
 	})
 
 	players := make([]types.ObjID, 0, len(connected))
@@ -712,7 +699,14 @@ func (cm *ConnectionManager) RecyclePlayer(player types.ObjID) error {
 
 func sendDisconnectMessage(conn *Connection, store *dbstore.Store, option, fallback string) {
 	// A quiet listener still flushes its queued application output before closing.
-	if conn.Flush() != nil || !conn.PrintMessages() {
+	if conn.Flush() != nil {
+		return
+	}
+	sendServerMessage(conn, store, option, fallback)
+}
+
+func sendServerMessage(conn *Connection, store *dbstore.Store, option, fallback string) {
+	if !conn.PrintMessages() {
 		return
 	}
 	message := types.NewStr(fallback)
@@ -800,6 +794,19 @@ func (cm *ConnectionManager) addListener(spec listener.Spec, primary bool) (list
 }
 
 func (cm *ConnectionManager) listenAndRegister(spec listener.Spec, primary bool, tlsConfig *tls.Config) (listener.Descriptor, error) {
+	desc := listener.Descriptor{Protocol: spec.Protocol, Port: spec.Port, IPv6: spec.IPv6, Path: spec.Path}
+	duplicate := func() bool {
+		// Only startup-owned port-zero listeners use the OS-assigned descriptor.
+		if primary && spec.Port == 0 {
+			return false
+		}
+		cm.mu.RLock()
+		defer cm.mu.RUnlock()
+		return cm.listeners[listenerKeyFromDescriptor(desc)] != nil
+	}
+	if duplicate() {
+		return listener.Descriptor{}, duplicateListenerError(desc)
+	}
 	if spec.Interface == "" && spec.IPv6 {
 		spec.Interface = "::"
 	}
@@ -813,6 +820,9 @@ func (cm *ConnectionManager) listenAndRegister(spec listener.Spec, primary bool,
 	}
 	socket, err := net.Listen(network, addr)
 	if err != nil {
+		if duplicate() {
+			return listener.Descriptor{}, duplicateListenerError(desc)
+		}
 		return listener.Descriptor{}, err
 	}
 	return cm.registerListener(socket, spec, primary, tlsConfig)
@@ -825,10 +835,6 @@ func (cm *ConnectionManager) RemoveListener(desc listener.Descriptor) error {
 	if record == nil {
 		cm.mu.Unlock()
 		return fmt.Errorf("listener not found")
-	}
-	if record.primary {
-		cm.mu.Unlock()
-		return fmt.Errorf("cannot remove primary listener")
 	}
 	delete(cm.listeners, key)
 	wait := record.accepting
@@ -1062,6 +1068,10 @@ func formatListenerDescriptor(desc listener.Descriptor) string {
 	return fmt.Sprintf("%s://:%d%s", protocol, desc.Port, path)
 }
 
+func duplicateListenerError(desc listener.Descriptor) error {
+	return fmt.Errorf("listener already exists for %s", formatListenerDescriptor(desc))
+}
+
 func isWebSocketUpgrade(r *http.Request) bool {
 	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 		return false
@@ -1074,9 +1084,16 @@ func isWebSocketUpgrade(r *http.Request) bool {
 	return false
 }
 
-// SwitchPlayer switches a connection from one player to another
-// This is used during login to switch from negative connection ID to actual player
+// SwitchPlayer installs the new connection identity without sending a banner.
 func (cm *ConnectionManager) SwitchPlayer(oldPlayer, newPlayer types.ObjID) error {
+	return cm.SwitchPlayerWithOptions(oldPlayer, newPlayer, true)
+}
+
+// SwitchPlayerWithOptions publishes a switch and any requested listener banners.
+func (cm *ConnectionManager) SwitchPlayerWithOptions(oldPlayer, newPlayer types.ObjID, silent bool) error {
+	if oldPlayer == newPlayer {
+		return fmt.Errorf("old and new player are the same")
+	}
 	cm.mu.Lock()
 
 	conn := cm.playerConns[oldPlayer]
@@ -1098,12 +1115,18 @@ func (cm *ConnectionManager) SwitchPlayer(oldPlayer, newPlayer types.ObjID) erro
 	// connected_players() requires (server.cc); a login that suspended in
 	// do_login_command never reaches loginPlayer to stamp it.
 	conn.SetPlayer(newPlayer)
-	conn.ConnectionTime = time.Now()
 	cm.playerConns[newPlayer] = conn
 	enqueue := cm.connectionEventHandler
+	optionStore := cm.optionStore
 	cm.mu.Unlock()
-	if existing != nil && existing != conn {
+	if existing != nil {
+		if !silent {
+			sendServerMessage(existing, optionStore, "redirect_from_msg", "*** Redirecting connection to new port ***")
+			sendServerMessage(conn, optionStore, "redirect_to_msg", "*** Redirecting old connection to this port ***")
+		}
 		_ = existing.Close()
+	} else if !silent {
+		sendServerMessage(conn, optionStore, "connect_msg", "*** Connected ***")
 	}
 	if enqueue != nil {
 		notify := func(player types.ObjID, hook string) {
@@ -1112,9 +1135,7 @@ func (cm *ConnectionManager) SwitchPlayer(oldPlayer, newPlayer types.ObjID) erro
 		if reconnecting {
 			notify(newPlayer, "user_reconnected")
 		} else {
-			if oldPlayer != newPlayer {
-				notify(oldPlayer, "user_disconnected")
-			}
+			notify(oldPlayer, "user_disconnected")
 			notify(newPlayer, "user_connected")
 		}
 	}

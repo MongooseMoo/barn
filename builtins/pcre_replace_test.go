@@ -21,6 +21,20 @@ func TestPcreReplaceFastPathText(t *testing.T) {
 		{"ab", "s/x*/X/g", "XaXbX"},
 		{"", "s/x*/X/g", "X"},
 		{"aaa", `s/\ba/X/g`, "Xaa"},
+		{"a\nb", "s/^b/X/m", "a X"},
+		{"a\nb", "s/a.b/X/s", "X"},
+		{"abc", "s/ a b /X/x", "Xc"},
+		{"aaaa", "s/a{1,3}?/X/U", "Xa"},
+		{"aaa", "s/a # comment\n +/X/xU", "Xaa"},
+		{"aaaa", "s/a{1,3} ?/X/xU", "Xa"},
+		{"aaa", "s/a+/X/U", "Xaa"},
+		{"aaa", "s/a+/X/", "X"},
+		{"abc", `s/a/\$1/`, "$1bc"},
+		{"abc", `s/a/\x41\n/`, "A bc"},
+		{"abc", `s/a/$1\n/T`, `$1\nbc`},
+		{"abc", `s/b/\\/`, "a\\c"},
+		{"abc", `s/b/X\0Y/`, "aX"},
+		{"a\téb", "s/z/X/", "a   b"},
 	} {
 		result := admitTestBuiltin("pcre_replace", newTestExecution(), []types.Value{
 			types.NewStr(tc.subject), types.NewStr(tc.spec),
@@ -46,12 +60,35 @@ func TestPcreReplaceFastPathLimits(t *testing.T) {
 			t.Fatalf("invalid test replacement %q", tc.template)
 		}
 		ctx := newTestExecution()
-		ctx.Session.applyServerOptionsSnapshot(&task.PendingServerOptions{MaxStringConcat: 2})
-		if r := pcreReplace(ctx, re, tc.source, parts, true, time.Now().Add(time.Minute)); !r.IsError() || r.Error != types.E_QUOTA {
-			t.Errorf("replace %q under string limit = %+v, want E_QUOTA", tc.pattern, r)
+		for _, catchable := range []bool{false, true} {
+			ctx.Session.applyServerOptionsSnapshot(&task.PendingServerOptions{MaxStringConcat: 2, MaxConcatCatchable: catchable})
+			result := pcreReplace(ctx, re, tc.source, parts, true, time.Now().Add(time.Minute))
+			checkPcreSpaceResult(t, result, catchable)
 		}
 		if r := pcreReplace(ctx, re, tc.source, parts, true, time.Now().Add(-time.Second)); !r.IsError() || r.Error != types.E_INVARG {
 			t.Errorf("replace %q after deadline = %+v, want E_INVARG", tc.pattern, r)
 		}
+	}
+}
+
+func TestPcreMatchUsesQuotaPolicy(t *testing.T) {
+	ctx := newTestExecution()
+	args := []types.Value{types.NewStr("ab"), types.NewStr(".")}
+	for _, catchable := range []bool{false, true} {
+		ctx.Session.applyServerOptionsSnapshot(&task.PendingServerOptions{MaxListValueBytes: 8, MaxConcatCatchable: catchable})
+		checkPcreSpaceResult(t, builtinPcreMatch(ctx, args), catchable)
+	}
+}
+
+func checkPcreSpaceResult(t *testing.T, result types.Result, catchable bool) {
+	t.Helper()
+	if catchable {
+		if !result.IsError() || result.Error != types.E_QUOTA {
+			t.Fatalf("catchable quota yielded %+v, want E_QUOTA", result)
+		}
+		return
+	}
+	if result.Flow != types.FlowException || result.Reason != types.ExceptionReasonSecondsBudget {
+		t.Fatalf("uncatchable quota yielded %+v, want seconds abort", result)
 	}
 }

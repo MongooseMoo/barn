@@ -48,16 +48,16 @@ var errPCREOctalTooBig = errors.New(`octal value is greater than \377 in 8-bit n
 // spend seconds per call on them. Constructs this scanner does not recognize
 // are left for regexp2 to judge. The same pass rejects a {} quantifier count
 // above PCRE2's limit, which Toast also reports as a compile error.
-func scanPCREPattern(pattern string) (string, []string, bool, error) {
+func scanPCREPattern(pattern string, ungreedy bool) (string, []string, bool, error) {
 	// The first pass records capture group widths, so a back reference
 	// inside a lookbehind can use the width of a group defined after it.
-	sizer := &pcreWidthScanner{p: pattern, names: map[string]int{}}
+	sizer := &pcreWidthScanner{p: pattern, names: map[string]int{}, ungreedy: ungreedy}
 	sizer.scan()
 	if sizer.err != nil {
 		return "", nil, false, sizer.err
 	}
 	checker := &pcreWidthScanner{
-		p: pattern, names: sizer.names, groupLens: sizer.groupLens, check: true, branchReset: sizer.branchReset,
+		p: pattern, names: sizer.names, groupLens: sizer.groupLens, check: true, branchReset: sizer.branchReset, ungreedy: ungreedy,
 	}
 	checker.scan()
 	if checker.err != nil {
@@ -79,6 +79,7 @@ type pcreWidthScanner struct {
 	extended      bool
 	multiline     bool
 	noAutoCapture bool
+	ungreedy      bool
 	check         bool
 	branchReset   bool
 	err           error
@@ -144,24 +145,30 @@ func capWidth(w int) int {
 	return min(w, pcreMaxLookbehind+1)
 }
 
-func (s *pcreWidthScanner) sequence() int {
-	total := 0
-	for s.i < len(s.p) && s.err == nil {
+func (s *pcreWidthScanner) skipExtendedTrivia() {
+	for s.extended && s.i < len(s.p) {
 		c := s.p[s.i]
-		if c == '|' || c == ')' {
-			break
-		}
-		if s.extended && (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v') {
+		if strings.IndexByte(" \t\n\r\f\v", c) >= 0 {
 			s.i++
 			continue
 		}
-		if s.extended && c == '#' {
-			if nl := strings.IndexByte(s.p[s.i:], '\n'); nl >= 0 {
-				s.i += nl + 1
-			} else {
-				s.i = len(s.p)
-			}
-			continue
+		if c != '#' {
+			return
+		}
+		if nl := strings.IndexByte(s.p[s.i:], '\n'); nl >= 0 {
+			s.i += nl + 1
+		} else {
+			s.i = len(s.p)
+		}
+	}
+}
+
+func (s *pcreWidthScanner) sequence() int {
+	total := 0
+	for s.i < len(s.p) && s.err == nil {
+		s.skipExtendedTrivia()
+		if s.i == len(s.p) || s.p[s.i] == '|' || s.p[s.i] == ')' {
+			break
 		}
 		prefix, w, atom := s.atom()
 		s.i = min(s.i, len(s.p)) // an unterminated construct ends the pattern
@@ -422,9 +429,7 @@ func (s *pcreWidthScanner) namedRef(name string) int {
 
 // quantify applies a following quantifier to an item of width w.
 func (s *pcreWidthScanner) quantify(w int) int {
-	for s.extended && s.i < len(s.p) && strings.IndexByte(" \t\n\r\f\v", s.p[s.i]) >= 0 {
-		s.i++
-	}
+	s.skipExtendedTrivia()
 	if s.i >= len(s.p) {
 		return w
 	}
@@ -448,8 +453,17 @@ func (s *pcreWidthScanner) quantify(w int) int {
 	default:
 		return w
 	}
+	end := s.i
+	if s.ungreedy {
+		s.skipExtendedTrivia()
+	}
 	if s.i < len(s.p) && (s.p[s.i] == '+' || s.p[s.i] == '?') {
+		if s.ungreedy && s.p[s.i] == '?' {
+			s.translate(s.i, s.i+1, "")
+		}
 		s.i++
+	} else if s.ungreedy && lo != hi {
+		s.translate(end, end, "?")
 	}
 	if w == 0 {
 		return 0

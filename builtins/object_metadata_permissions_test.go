@@ -156,23 +156,25 @@ func TestObjectMetadataBuiltinsDenyUnauthorizedProgrammerWithoutMutation(t *test
 func TestObjectMetadataBuiltinsAllowOwnerObjectFlagAndWizard(t *testing.T) {
 	accessors := []struct {
 		name      string
-		configure func(*metadataPermissionFixture, dbstore.ObjectFlags)
+		configure func(*testing.T, *metadataPermissionFixture)
 	}{
 		{
 			name: "owner",
-			configure: func(f *metadataPermissionFixture, _ dbstore.ObjectFlags) {
+			configure: func(_ *testing.T, f *metadataPermissionFixture) {
 				f.ctx.Programmer = f.owner
 				f.ctx.Player = f.owner
 			},
 		},
 		{
 			name:      "object_flag",
-			configure: func(_ *metadataPermissionFixture, _ dbstore.ObjectFlags) {},
+			configure: func(*testing.T, *metadataPermissionFixture) {},
 		},
 		{
 			name: "wizard",
-			configure: func(f *metadataPermissionFixture, _ dbstore.ObjectFlags) {
-				f.ctx.IsWizard = true
+			configure: func(t *testing.T, f *metadataPermissionFixture) {
+				if ec := f.ctx.StoreTxn.SetObjectFlag(f.ctx.Programmer, dbstore.FlagWizard, true); ec != types.E_NONE {
+					t.Fatalf("set wizard flag: %v", ec)
+				}
 			},
 		},
 	}
@@ -185,7 +187,7 @@ func TestObjectMetadataBuiltinsAllowOwnerObjectFlagAndWizard(t *testing.T) {
 					flag = test.requiredFlag
 				}
 				f := newMetadataPermissionFixture(t, flag)
-				accessor.configure(&f, test.requiredFlag)
+				accessor.configure(t, &f)
 				result := test.call(f)
 				if !result.IsNormal() {
 					t.Fatalf("authorized call = %+v, want success", result)

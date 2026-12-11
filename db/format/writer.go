@@ -467,7 +467,9 @@ func (w *Writer) waifClassPropKeys(class *store.SnapshotObject) []string {
 		return keys
 	}
 	var keys []string
-	for _, name := range w.snapshot.PropertyNames[class.ID] {
+	names := w.snapshot.OrderedPropertyNames(class.ID)
+	for i := range names.Len() {
+		name := names.At(i)
 		if len(name) > 0 && name[0] == ':' {
 			keys = append(keys, store.PropertyNameKey(name[1:]))
 		}

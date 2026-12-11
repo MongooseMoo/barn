@@ -429,6 +429,11 @@ type propSharePool struct {
 	bases  map[uint64][]*propBase
 	// supplies is scratch for setFromSlots.
 	supplies []int32
+	// Shape and base lookups borrow these buffers. New interned entries own
+	// copies so the next lookup can overwrite the scratch space.
+	keys   []string
+	owners []types.ObjID
+	perms  []PropertyPerms
 }
 
 func newPropSharePool() *propSharePool {
@@ -440,8 +445,7 @@ func newPropSharePool() *propSharePool {
 	}
 }
 
-// shape returns the shared shape for keys, which must be sorted. It keeps
-// keys when it makes a new shape.
+// shape returns the shared shape for keys, which must be sorted.
 func (p *propSharePool) shape(keys []string) *propShape {
 	var h maphash.Hash
 	h.SetSeed(p.seed)
@@ -455,7 +459,7 @@ func (p *propSharePool) shape(keys []string) *propShape {
 			return candidate
 		}
 	}
-	shape := &propShape{keys: keys, index: make(map[string]int32, len(keys))}
+	shape := &propShape{keys: slices.Clone(keys), index: make(map[string]int32, len(keys))}
 	for i, key := range keys {
 		shape.index[key] = int32(i)
 	}
@@ -464,8 +468,15 @@ func (p *propSharePool) shape(keys []string) *propShape {
 	return shape
 }
 
+func (p *propSharePool) shapeFromScratch(keys []string) *propShape {
+	shape := p.shape(keys)
+	clear(keys)
+	p.keys = keys[:0]
+	return shape
+}
+
 // base returns the shared base for a shape and its per-slot owners and
-// perms. It keeps the slices when it makes a new base.
+// perms.
 func (p *propSharePool) base(shape *propShape, owners []types.ObjID, perms []PropertyPerms) *propBase {
 	var h maphash.Hash
 	h.SetSeed(p.seed)
@@ -483,7 +494,7 @@ func (p *propSharePool) base(shape *propShape, owners []types.ObjID, perms []Pro
 			return candidate
 		}
 	}
-	base := &propBase{shape: shape, owners: owners, perms: perms}
+	base := &propBase{shape: shape, owners: slices.Clone(owners), perms: slices.Clone(perms)}
 	p.bases[sum] = append(p.bases[sum], base)
 	return base
 }
@@ -530,7 +541,7 @@ func (p *propSharePool) Layout(names []string) *SlotLayout {
 		}
 		return int(a.at - b.at)
 	})
-	keys := make([]string, 0, len(order))
+	keys := slices.Grow(p.keys[:0], len(order))
 	from := make([]int32, 0, len(order))
 	for i, entry := range order {
 		if i > 0 && order[i-1].key == entry.key {
@@ -539,7 +550,7 @@ func (p *propSharePool) Layout(names []string) *SlotLayout {
 		keys = append(keys, entry.key)
 		from = append(from, entry.at)
 	}
-	return &SlotLayout{shape: p.shape(keys), from: from, slots: len(names)}
+	return &SlotLayout{shape: p.shapeFromScratch(keys), from: from, slots: len(names)}
 }
 
 // tableFromLayout builds the shared table of an object whose positional slots
@@ -632,6 +643,10 @@ candidates:
 	return base
 }
 
+func (t propTable) needsSharing() bool {
+	return t.s != nil && t.s.base == nil && len(t.s.over) != 0
+}
+
 // share moves this table onto a shared base from pool: its slot names and
 // each slot's owner and perms go to the base, and only the slots that are
 // not plain placeholders stay private. What the table reads as is unchanged.
@@ -641,28 +656,28 @@ candidates:
 // run while another goroutine can read the table.
 func (t propTable) share(pool *propSharePool) {
 	s := t.s
-	if s == nil || s.base != nil || len(s.over) == 0 {
+	if !t.needsSharing() {
 		return
 	}
-	keys := make([]string, 0, len(s.over))
+	keys := slices.Grow(pool.keys[:0], len(s.over))
 	for key := range s.over {
 		keys = append(keys, key)
 	}
 	slices.Sort(keys)
-	shape := pool.shape(keys)
+	shape := pool.shapeFromScratch(keys)
 
-	owners := make([]types.ObjID, len(shape.keys))
-	perms := make([]PropertyPerms, len(shape.keys))
+	pool.owners = slices.Grow(pool.owners[:0], len(shape.keys))[:len(shape.keys)]
+	pool.perms = slices.Grow(pool.perms[:0], len(shape.keys))[:len(shape.keys)]
 	private := 0
 	for i, key := range shape.keys {
 		prop := s.over[key]
-		owners[i] = prop.owner
-		perms[i] = prop.perms
+		pool.owners[i] = prop.owner
+		pool.perms[i] = prop.perms
 		if !isBasePlaceholder(prop) {
 			private++
 		}
 	}
-	base := pool.base(shape, owners, perms)
+	base := pool.base(shape, pool.owners, pool.perms)
 
 	var set []setSlot
 	if private > 0 {

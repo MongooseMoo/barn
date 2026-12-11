@@ -15,6 +15,7 @@ import (
 type objectReadSet struct {
 	scalarReads        map[types.ObjID]uint64
 	relationshipReads  map[types.ObjID]uint64
+	locationReads      map[types.ObjID]locationRead
 	childrenReads      map[types.ObjID]uint64
 	propertyReads      map[propertyReadKey]uint64
 	propertyScans      map[types.ObjID]uint64
@@ -27,9 +28,10 @@ type objectReadSet struct {
 // per-writer repeat-read bloom filter for a transaction. Keeping these out of
 // StoreTxn shrinks every short-lived snapshot by ~360 bytes.
 type txnWalkScratch struct {
-	verb     verbScratch
-	prop     propScratch
-	propSeen *[16]uint64
+	verb        verbScratch
+	prop        propScratch
+	descendants plainScratch
+	propSeen    *[16]uint64
 }
 
 // txnStagedWrites holds staged write maps other than propertyWrites (which stays
@@ -107,6 +109,9 @@ type txnMeta struct {
 	externalEpoch uint64
 	holdClock     uint64
 	verbMemoHits  []verbResolveKey
+
+	objectEstimate objectByteEstimate
+
 	// verbMemoSeen holds, per memo entry, what recordVerbMemoHit has already
 	// recorded for this txn. It is dropped wherever the scan marks are.
 	verbMemoSeen  map[*verbDispatchMemoEntry]uint8
@@ -475,6 +480,11 @@ func (tx *StoreTxn) readPublishedAfter(clock uint64) bool {
 			if version > clock {
 				return true
 			}
+		}
+	}
+	for _, read := range tx.locationReads {
+		if read.version > clock {
+			return true
 		}
 	}
 	for _, version := range tx.propertyReads {

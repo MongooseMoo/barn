@@ -236,7 +236,7 @@ func (s *sliceList) slice(start, end int) *sliceList {
 	state := s.cachedFinalizableState()
 	out.finalizableInitial = finalizableAfterRemove(state)
 	if state == finalizableUnknown {
-		out.finalizableState()
+		out.finalizableInitial = out.finalizableState()
 	}
 	return out
 }
@@ -319,6 +319,24 @@ func NewList2(first, second Value) Value {
 	return listValue(newSliceList2(first, second))
 }
 
+// NewSmallList copies up to six literal elements into the list allocation.
+func NewSmallList(values []Value) Value {
+	holder := new(struct {
+		list     sliceList
+		elements [6]Value
+	})
+	holder.list.elements = holder.elements[:len(values):len(values)]
+	copy(holder.list.elements, values)
+	holder.list.finalizableInitial = finalizableNone
+	for _, value := range values {
+		if value.CouldHoldFinalizable() {
+			holder.list.finalizableInitial = finalizableUnknown
+			break
+		}
+	}
+	return listValue(&holder.list)
+}
+
 func newSliceList2(first, second Value) *sliceList {
 	holder := struct {
 		list     sliceList
@@ -329,6 +347,35 @@ func newSliceList2(first, second Value) *sliceList {
 		holder.list.finalizableInitial = finalizableNone
 	}
 	return &holder.list
+}
+
+// NewList4 stores the header and its four immutable elements together.
+func NewList4(first, second, third, fourth Value) Value {
+	holder := struct {
+		list     sliceList
+		elements [4]Value
+	}{elements: [4]Value{first, second, third, fourth}}
+	return inlineListValue(&holder.list, holder.elements[:])
+}
+
+// NewList9 stores the header and its nine immutable elements together.
+func NewList9(elements [9]Value) Value {
+	holder := struct {
+		list     sliceList
+		elements [9]Value
+	}{elements: elements}
+	return inlineListValue(&holder.list, holder.elements[:])
+}
+
+func inlineListValue(list *sliceList, elements []Value) Value {
+	list.elements = elements
+	for _, item := range elements {
+		if item.CouldHoldFinalizable() {
+			return listValue(list)
+		}
+	}
+	list.finalizableInitial = finalizableNone
+	return listValue(list)
 }
 
 // emptyList is the one empty list header every empty list value shares. Its

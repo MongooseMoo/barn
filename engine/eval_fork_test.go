@@ -82,7 +82,7 @@ func (m *evalCommandStubConnManager) BootPlayer(player types.ObjID) error {
 func (m *evalCommandStubConnManager) RecyclePlayer(player types.ObjID) error {
 	return nil
 }
-func (m *evalCommandStubConnManager) SwitchPlayer(oldPlayer, newPlayer types.ObjID) error {
+func (m *evalCommandStubConnManager) SwitchPlayerWithOptions(oldPlayer, newPlayer types.ObjID, silent bool) error {
 	return nil
 }
 func (m *evalCommandStubConnManager) GetListenPort() int { return 0 }

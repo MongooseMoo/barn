@@ -38,23 +38,14 @@ func setAtIndex(session *builtins.Session, ctx *task.Context, coll types.Value, 
 			return types.None, types.E_TYPE
 		}
 		i := int(index.Int())
-		s := coll.Str()
-		if i < 1 || i > coll.StrCharLen() {
+		length := coll.StrCharLen()
+		if i < 1 || i > length {
 			return types.None, types.E_RANGE
 		}
 		if value.StrCharLen() != 1 {
 			return types.None, types.E_INVARG
 		}
-		start, end := i-1, i
-		if !coll.StrIsSingleByte() {
-			start = types.CharByteOffset(s, start)
-			end = start + types.CharByteOffset(s[start:], 1)
-		}
-		newStr := s[:start] + value.Str() + s[end:]
-		if err := session.CheckStringLimitForTask(ctx, newStr); err != types.E_NONE {
-			return types.None, err
-		}
-		return types.NewStr(newStr), types.E_NONE
+		return spliceString(session, ctx, coll, value, length, i-1, i)
 
 	case types.TYPE_MAP:
 		if !types.IsValidMapKey(index) {
@@ -69,6 +60,26 @@ func setAtIndex(session *builtins.Session, ctx *task.Context, coll types.Value, 
 	default:
 		return types.None, types.E_TYPE
 	}
+}
+
+// spliceString accepts character offsets and checks the resulting byte length
+// before allocating or reusing the result.
+func spliceString(session *builtins.Session, ctx *task.Context, base, replacement types.Value, length, prefix, suffix int) (types.Value, types.ErrorCode) {
+	s := base.Str()
+	prefixEnd, suffixStart := prefix, suffix
+	if len(s) != length {
+		prefixEnd = types.CharByteOffset(s, prefix)
+		if prefix <= suffix {
+			suffixStart = prefixEnd + types.CharByteOffset(s[prefixEnd:], suffix-prefix)
+		} else {
+			suffixStart = types.CharByteOffset(s, suffix)
+		}
+	}
+	size := prefixEnd + len(replacement.Str()) + len(s) - suffixStart
+	if code := session.CheckStringLengthForTask(ctx, size); code != types.E_NONE {
+		return types.None, code
+	}
+	return base.SpliceStr(prefixEnd, suffixStart, length-suffix+prefix, replacement), types.E_NONE
 }
 
 // containsWaif reports whether val transitively refers to the target waif,
