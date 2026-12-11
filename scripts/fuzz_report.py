@@ -231,7 +231,10 @@ def memory_reports(path, target, commit):
     if data["verdict"] == "incomplete":
         [result] = report("memory replay incomplete: " + json.dumps(data)[-TAIL_LIMIT:], "./vm", target, commit)
         result["first_error"] = "memory replay incomplete: " + str(data.get("error") or [
-            {"input": row["input_path"], "verdict": row["verdict"]} for row in data["records"]
+            {"input": row["input_path"], "verdict": row["verdict"], "attempts": [
+                {key: attempt[key] for key in ("verdict", "exit_code", "error", "log_tail", "log_error")
+                 if key in attempt} for attempt in row.get("attempts", [])]}
+            for row in data["records"]
             if row["verdict"] in ("incomplete", "inconclusive")])
         reports.append({**result, "count": 1})
     return reports

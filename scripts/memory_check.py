@@ -204,20 +204,30 @@ def replay_attempt(binary, source, directory, timeout):
                        BARN_LEAK_OUTPUT=str(directory.resolve()))
     command = [str(binary.resolve()), "-test.run=^TestMemorySourceReplay$", "-test.count=1",
                "-test.v", "-test.timeout=20s"]
+    attempt = {"verdict": "incomplete", "evidence": str(directory)}
+    log_path = directory / "go.log"
     try:
-        with (directory / "go.log").open("w") as log:
-            code = subprocess.run(command, cwd=ROOT / "vm", env=environment, stdout=log,
-                                  stderr=subprocess.STDOUT, timeout=timeout, check=False).returncode
+        with log_path.open("w") as log:
+            attempt["exit_code"] = subprocess.run(command, cwd=ROOT / "vm", env=environment, stdout=log,
+                                                  stderr=subprocess.STDOUT, timeout=timeout, check=False).returncode
         result = json.loads((directory / "replay.json").read_text())
-        output = (directory / "go.log").read_text()
+        output = log_path.read_text(errors="replace")
         verdict = result["verdict"]
-        marker = "--- PASS: TestMemorySourceReplay" if verdict == "healthy" else "--- FAIL: TestMemorySourceReplay"
-        expected = 0 if verdict == "healthy" else 1
-        if verdict not in ("healthy", "leak", "heap-candidate") or code != expected or marker not in output:
+        expected = {"healthy": (0, "PASS"), "leak": (1, "FAIL"),
+                    "heap-candidate": (1, "FAIL"), "skipped": (0, "SKIP")}.get(verdict)
+        code = attempt["exit_code"]
+        if expected is None or code != expected[0] or not any(
+            line.startswith(f"--- {expected[1]}: TestMemorySourceReplay (") for line in output.splitlines()
+        ):
             raise ValueError(f"incomplete test: exit={code}, verdict={verdict}")
-        return {"verdict": verdict, "exit_code": code, "result": result, "evidence": str(directory)}
-    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
-        return {"verdict": "incomplete", "error": str(error), "evidence": str(directory)}
+        attempt.update(verdict=verdict, result=result)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
+        attempt["error"] = str(error)
+        try:
+            attempt["log_tail"] = log_path.read_text(errors="replace")[-2000:]
+        except OSError as log_error:
+            attempt["log_error"] = str(log_error)
+    return attempt
 
 
 def replay(args):
@@ -268,10 +278,12 @@ def replay(args):
             rows.append({"input_path": str(record), "sha256": digest, "attempts": attempts, "verdict": verdict})
             result["elapsed_seconds"] = time.monotonic() - started
             report.write_text(json.dumps(result, indent=2) + "\n")
-        if rows:
-            result["verdict"] = ("finding" if any(r["verdict"] in ("leak", "retained-growth") for r in rows)
-                                 else "incomplete" if any(r["verdict"] != "healthy" for r in rows) else "healthy")
-        else:
+        verdicts = {row["verdict"] for row in rows} - {"skipped"}
+        if verdicts & {"leak", "retained-growth"}:
+            result["verdict"] = "finding"
+        elif verdicts == {"healthy"}:
+            result["verdict"] = "healthy"
+        elif not verdicts:
             result["error"] = "no native input completed memory replay within the budget"
     result["elapsed_seconds"] = time.monotonic() - started
     result["runner_after"] = runner_context(args.output / "runner-after", Path("/proc/self/cgroup"))
