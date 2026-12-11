@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"net"
 	"slices"
 	"sync"
@@ -96,6 +97,34 @@ func (c *Connection) ConnectionID() int64 { return c.ID }
 
 // Done exposes the physical connection's existing lifetime.
 func (c *Connection) Done() <-chan struct{} { return c.ctx.Done() }
+
+// SetClientEcho negotiates echo through the ordered output path for Telnet streams.
+func (c *Connection) SetClientEcho(enabled bool) {
+	switch c.transport.(type) {
+	case *TCPTransport, *webSocketTelnetTransport:
+		verb := byte(tnWILL)
+		if enabled {
+			verb = tnWONT
+		}
+		_ = c.SendNotification(task.PendingNotification{
+			Message: string([]byte{tnIAC, verb, tnEcho}), NoNewline: true,
+		})
+	}
+}
+
+// SetKeepAliveConfig applies TCP settings to a raw socket or its TLS wrapper.
+func (c *Connection) SetKeepAliveConfig(config net.KeepAliveConfig) error {
+	if transport, ok := c.transport.(*TCPTransport); ok {
+		socket := transport.conn
+		if encrypted, ok := socket.(*tls.Conn); ok {
+			socket = encrypted.NetConn()
+		}
+		if tcp, ok := socket.(*net.TCPConn); ok {
+			return tcp.SetKeepAliveConfig(config)
+		}
+	}
+	return nil
+}
 
 // Send flushes buffered output and sends a line to the connection.
 func (c *Connection) Send(message string) error {

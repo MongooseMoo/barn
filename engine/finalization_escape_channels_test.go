@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/config"
 	"github.com/MongooseMoo/barn/types"
 )
@@ -70,6 +71,11 @@ func runEscapeScenarioWith(t *testing.T, capabilities config.Capabilities, kind,
 	options := config.DefaultOptions()
 	options.BuiltinCapabilities = &capabilities
 	rt := newTestRuntimeWithWorkersAndBuiltins(t, store, options, 4)
+	return runEscapeScenarioOn(t, rt, kind, body)
+}
+
+func runEscapeScenarioOn(t *testing.T, rt *Runtime, kind, body string) types.Value {
+	t.Helper()
 	runSuspendOrderTask(t, rt, escapeFixtureSetup)
 	rt.lifecycle.Mu.Lock()
 	rt.lifecycle.LastGCCost = cheapGCSweep
@@ -265,12 +271,47 @@ suspend(0);
 return c.hits;`, 0, "the finished-tasks record holds the value")
 }
 
-func TestConfinedEscapeBySetConnectionOption(t *testing.T) {
-	forEachKind(t, bothKinds, `v = MAKE;
-`+"`set_connection_option(#0, \"x\", v) ! ANY'"+`;
+func TestNormalizedConnectionOptionsDoNotRetainFinalizableValues(t *testing.T) {
+	for _, kind := range bothKinds {
+		t.Run(kind, func(t *testing.T) {
+			rt := newTestRuntimeWithWorkersAndBuiltins(t, newConflictTestStore(t), config.DefaultOptions(), 4)
+			configureTestHost(rt.Session(), func(host *builtins.Host) {
+				host.ConnManager = newBenchConnManager([]types.ObjID{0})
+			})
+			got := runEscapeScenarioOn(t, rt, kind, `v = MAKE;
+for option in ({"binary", "hold-input", "disable-oob", "client-echo"})
+  set_connection_option(#0, option, {v});
+  if (connection_option(#0, option) != 1)
+    return option;
+  endif
+endfor
+set_connection_option(#0, "flush-command", v);
+if (connection_option(#0, "flush-command") != "")
+  return "flush-command";
+endif
+set_connection_option(#0, "keep-alive", ["idle" -> v, "extra" -> v]);
+if (connection_option(#0, "keep-alive") != ["enabled" -> 1, "idle" -> 300, "interval" -> 120, "count" -> 5])
+  return "keep-alive";
+endif
+set_connection_option(#0, "intrinsic-commands", {".Pr"});
+if (`+"`set_connection_option(#0, \"intrinsic-commands\", {v}) ! E_INVARG'"+` != E_INVARG ||
+    connection_option(#0, "intrinsic-commands") != {".program"})
+  return "intrinsic-commands";
+endif
 v = 0;
 suspend(0);
-return c.hits;`, 0, "a connection would keep the option value")
+return 1;`)
+			if !got.Equal(types.NewInt(1)) {
+				t.Fatalf("connection option was not normalized: %v", got)
+			}
+			rt.lifecycle.Mu.Lock()
+			rt.lifecycle.LastGCCost = 0
+			rt.lifecycle.Mu.Unlock()
+			rt.flushDeferredGCBarrier(maintenanceBarrierPatience, false)
+			got = runSuspendOrderTask(t, rt, "return #0.c.hits;").Result.Val
+			wantRecycleCount(t, got, 1, "only canonical option values remain on the open connection")
+		})
+	}
 }
 
 // Without any channel the value is recycled at the boundary: the controls for

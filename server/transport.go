@@ -29,6 +29,7 @@ const (
 	tnWILL = 251
 	tnSB   = 250 // Subnegotiation Begin
 	tnSE   = 240 // Subnegotiation End
+	tnEcho = 1
 )
 
 // Telnet state machine states, matching ToastStunt's implementation
