@@ -559,6 +559,7 @@ func TestConnectionNameFormats(t *testing.T) {
 		listen: 7777,
 	})
 	ctx.Player = 7
+	ctx.Programmer = 7
 
 	// Contract per Toast bf_connection_name (server.cc), verified live
 	// 2026-07-01 and captured in conformance connection_name_semantics.yaml:
