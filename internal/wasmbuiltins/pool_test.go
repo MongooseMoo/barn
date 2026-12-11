@@ -211,6 +211,70 @@ func TestCloseWaitsForBackgroundReset(t *testing.T) {
 	}
 }
 
+type resetDeadlineGate struct {
+	context.Context
+	entered, proceed chan struct{}
+}
+
+func (ctx resetDeadlineGate) Deadline() (time.Time, bool) {
+	close(ctx.entered)
+	<-ctx.proceed
+	return ctx.Context.Deadline()
+}
+
+func TestCloseCancelsBackgroundResetBeforeDisposal(t *testing.T) {
+	m := poolManager(t, "example")
+	g := m.modules["example"]
+	guest := g.pool[0]
+	gate := resetDeadlineGate{m.resetCtx, make(chan struct{}), make(chan struct{})}
+	m.resetCtx = gate
+	defer func() {
+		if gate.proceed != nil {
+			close(gate.proceed)
+		}
+	}()
+	callInt(t, m, 0, "example.counter")
+	select {
+	case <-gate.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Call did not start its background reset")
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- m.Close() }()
+	select {
+	case <-gate.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not cancel the reset context")
+	}
+	m.mu.Lock()
+	refs, resetting := g.refs, g.resetting
+	m.mu.Unlock()
+	if refs != 1 || resetting != 1 {
+		t.Fatalf("reset reached disposal early: refs=%d resetting=%d", refs, resetting)
+	}
+	select {
+	case err := <-closed:
+		t.Fatalf("Close returned while the reset owned the guest: %v", err)
+	default:
+	}
+	close(gate.proceed)
+	gate.proceed = nil
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not finish after reset cancellation")
+	}
+	if g.refs != 0 || g.resetting != 0 || len(g.pool) != 0 {
+		t.Fatalf("after close: refs=%d resetting=%d pool=%d", g.refs, g.resetting, len(g.pool))
+	}
+	if _, err := guest.Call(context.Background(), "counter"); err == nil {
+		t.Fatal("discarded guest accepted a call after Close")
+	}
+}
+
 // inFlightReset takes module's pooled guest and accounts it as a reset in
 // flight, as Call's release does, so a test decides when it finishes with
 // m.releaseReset.

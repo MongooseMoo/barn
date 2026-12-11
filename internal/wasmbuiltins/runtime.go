@@ -52,6 +52,8 @@ type Manager struct {
 	calls      chan struct{}
 	closeOnce  sync.Once
 	closeErr   error
+	resetCtx   context.Context
+	stopResets context.CancelFunc
 }
 
 type generation struct {
@@ -96,7 +98,12 @@ func Open(directory string) (*Manager, error) {
 		_ = root.Close()
 		return nil, fmt.Errorf("compile WIT parser: %w", err)
 	}
-	return &Manager{root: root, modules: make(map[string]*generation), loads: make(chan struct{}, 1), calls: make(chan struct{}, 8)}, nil
+	resetCtx, stopResets := context.WithCancel(context.Background())
+	return &Manager{
+		root: root, modules: make(map[string]*generation),
+		loads: make(chan struct{}, 1), calls: make(chan struct{}, 8),
+		resetCtx: resetCtx, stopResets: stopResets,
+	}, nil
 }
 
 // LoadAll loads the operator directory at startup. The caller closes the manager
@@ -460,7 +467,7 @@ func (m *Manager) Call(ctx context.Context, principal int64, target string, args
 		}
 		// The goroutine inherits the call's generation reference and active
 		// count, so unload and Close wait for it.
-		go func() { m.releaseReset(g, guest, resetGuest(guest)) }()
+		go func() { m.releaseReset(g, guest, m.resetGuest(guest)) }()
 	}()
 	defer func() {
 		if p := recover(); p != nil {
@@ -552,16 +559,15 @@ func (m *Manager) Call(ctx context.Context, principal int64, target string, args
 // resetGuest restores a guest after a successful call and reports whether it
 // may be reused. A refusal means the guest must be closed.
 // It runs on its own goroutine, so a panic is recovered here as a refusal.
-func resetGuest(inst *component.Instance) (ok bool) {
+func (m *Manager) resetGuest(inst *component.Instance) (ok bool) {
 	defer func() {
 		if p := recover(); p != nil {
 			logPanic("reset", p)
 			ok = false
 		}
 	}()
-	// Reset is background pool maintenance. Wazy observes the context at
-	// entry, and its synchronous restore may finish after the deadline.
-	ctx, cancel := context.WithTimeout(context.Background(), CallTimeout)
+	// Reset belongs to the manager, independently of any individual caller.
+	ctx, cancel := context.WithTimeout(m.resetCtx, CallTimeout)
 	defer cancel()
 	return inst.Reset(ctx) == nil && ctx.Err() == nil
 }
@@ -631,6 +637,7 @@ func (m *Manager) Close() error {
 	m.closeOnce.Do(func() {
 		m.mu.Lock()
 		m.closed = true
+		m.stopResets()
 		var dispose []*generation
 		for name, g := range m.modules {
 			delete(m.modules, name)
