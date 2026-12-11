@@ -236,7 +236,11 @@ func (vm *VM) executeGetPropAccess(propName string, builtin bool, access propAcc
 		// with that name (Toast db_find_property checks them first), so serve
 		// them from the built-in path directly, skipping the inheritance walk.
 		if builtin {
-			if val, ok := getBuiltinProperty(txn, objID, propName); ok {
+			key, _ := bytecode.BuiltinPropertyKey(propName)
+			if !vm.Context.IsWizard && vm.Builtins.IsProtectedBuiltinForTask(vm.Context, key) {
+				return newMooError(types.E_PERM, "property not readable")
+			}
+			if val, ok := getBuiltinProperty(txn, objID, key); ok {
 				vm.Push(val)
 				return nil
 			}
@@ -558,9 +562,8 @@ func findPropertyForRead(txn *dbstore.StoreTxn, objID types.ObjID, name string) 
 	return txn.FindProperty(objID, name)
 }
 
-// getBuiltinProperty returns server-maintained object properties.
-func getBuiltinProperty(txn *dbstore.StoreTxn, objID types.ObjID, name string) (types.Value, bool) {
-	key, _ := bytecode.BuiltinPropertyKey(name)
+// getBuiltinProperty returns server-maintained object properties by canonical key.
+func getBuiltinProperty(txn *dbstore.StoreTxn, objID types.ObjID, key string) (types.Value, bool) {
 	switch key {
 	case "name":
 		// Shared box built when the name was written — no strRep per read.
