@@ -40,8 +40,11 @@ type InputProcessor struct {
 // Transport readers bound outstanding events independently of execution.
 // Forced input must never block the dispatcher behind a VM awaiting admission.
 type inputLane struct {
-	queue []command.InputEvent // guarded by workersMu
-	ready chan struct{}
+	// Queue and usage are guarded by workersMu.
+	queue      []command.InputEvent
+	ready      chan struct{}
+	processing bool
+	usage      time.Duration
 }
 
 func NewInputProcessor(store *dbstore.Store, runtime *engine.Runtime) *InputProcessor {
@@ -116,7 +119,7 @@ func (p *InputProcessor) EnqueueInput(evt command.InputEvent) {
 // Each connection's worker executes its input in order.
 func (p *InputProcessor) HandleConnection(conn *Connection) {
 	trace.Connection("NEW", conn.ID, types.ObjID(-conn.ID))
-	buffer := newTransportInputBuffer()
+	buffer := conn.inputBuffer
 
 	defer func() {
 		done := make(chan struct{})
@@ -354,6 +357,28 @@ func (p *InputProcessor) routePendingInputsLocked() {
 	}
 }
 
+// QueueInputInfo reports bytes waiting in the input lane and whole seconds of
+// input work since the lane was last idle. An idle lane has usage -1.
+func (p *InputProcessor) QueueInputInfo(player types.ObjID, connectionID int64) (int64, int64) {
+	p.workersMu.Lock()
+	defer p.workersMu.Unlock()
+	p.routePendingInputsLocked()
+	lane := p.workers[connectionID]
+	if lane == nil {
+		return 0, -1
+	}
+	var size int64
+	for _, input := range lane.queue {
+		if isPendingLine(input, player, connectionID) {
+			size += int64(len(input.Line))
+		}
+	}
+	if !lane.processing && len(lane.queue) == 0 {
+		return size, -1
+	}
+	return size, int64(lane.usage / time.Second)
+}
+
 func (p *InputProcessor) dispatchLocked(input command.InputEvent) {
 	if p.ctx.Err() != nil {
 		input.Complete()
@@ -490,13 +515,20 @@ func (p *InputProcessor) connectionWorker(connID int64, ch *inputLane) {
 			input := ch.queue[0]
 			ch.queue[0] = command.InputEvent{}
 			ch.queue = ch.queue[1:]
+			ch.processing = true
 			p.workersMu.Unlock()
+			start := time.Now()
 			p.processInput(input)
+			p.workersMu.Lock()
+			ch.processing = false
+			ch.usage += time.Since(start)
+			p.workersMu.Unlock()
 			if input.IsDisconnect {
 				return
 			}
 			continue
 		}
+		ch.usage = 0
 		if connID < 0 {
 			// Synthetic force_input login lanes have no transport disconnect.
 			delete(p.workers, connID)
@@ -871,7 +903,7 @@ func (p *InputProcessor) processCommand(input command.InputEvent) {
 	cmd := command.ParsePlayerCommand(p.store, player, location, input.Line)
 	cmd.Diagnostic = input.Diagnostic
 	input.Diagnostic.Classify("command")
-	if cmd.Verb == "" {
+	if len(cmd.Words) == 0 {
 		return
 	}
 
@@ -885,11 +917,7 @@ func (p *InputProcessor) processCommand(input command.InputEvent) {
 		_ = conn.Send(outputPrefix)
 	}
 
-	commandWords := cmd.Words
-	if len(commandWords) == 0 {
-		commandWords = append([]string{cmd.Verb}, cmd.Args...)
-	}
-	handled, _ := p.callDoCommand(conn.ListenerObject(), player, commandWords, input.Line, p.commandTaskStarted(conn, input.Diagnostic))
+	handled, _ := p.callDoCommand(conn.ListenerObject(), player, cmd.Words, input.Line, p.commandTaskStarted(conn, input.Diagnostic))
 	if handled {
 		if outputSuffix != "" {
 			_ = conn.Send(outputSuffix)
@@ -934,22 +962,25 @@ func (p *InputProcessor) executeCommandMatch(conn *Connection, player types.ObjI
 }
 
 func (p *InputProcessor) executeBeforeDoCommandIntrinsic(conn *Connection, player, location types.ObjID, cmd *command.ParsedCommand) bool {
-	switch command.LookupIntrinsic(cmd.Verb, command.IntrinsicBeforeDoCommand) {
+	intrinsic := command.LookupIntrinsic(cmd.Verb, command.IntrinsicBeforeDoCommand)
+	switch intrinsic {
 	case command.IntrinsicProgram:
 		programmer, _ := p.store.DirectTxn().HasObjectFlag(player, dbstore.FlagProgrammer)
-		if !programmer || !p.runtime.Session().IntrinsicProgramEnabled(conn.ID) {
+		if !programmer || !p.runtime.Session().IntrinsicCommandEnabled(conn.ID, ".program") {
 			return false
 		}
 		p.startProgrammingMode(conn, player, location, cmd.Argstr, cmd.Diagnostic)
 		return true
-	case command.IntrinsicPrefix:
+	case command.IntrinsicPrefix, command.IntrinsicSuffix:
+		if !p.runtime.Session().IntrinsicCommandEnabled(conn.ID, cmd.Verb) {
+			return false
+		}
 		conn.mu.Lock()
-		conn.outputPrefix = cmd.Argstr
-		conn.mu.Unlock()
-		return true
-	case command.IntrinsicSuffix:
-		conn.mu.Lock()
-		conn.outputSuffix = cmd.Argstr
+		if intrinsic == command.IntrinsicPrefix {
+			conn.outputPrefix = cmd.Argstr
+		} else {
+			conn.outputSuffix = cmd.Argstr
+		}
 		conn.mu.Unlock()
 		return true
 	default:
@@ -996,7 +1027,7 @@ func (p *InputProcessor) processProgrammingInput(conn *Connection, line string, 
 		conn.mu.Unlock()
 		return false
 	}
-	if strings.TrimSpace(line) != "." {
+	if line != "." {
 		if mode.Overflow {
 			conn.mu.Unlock()
 			return true
@@ -1025,7 +1056,7 @@ func (p *InputProcessor) processProgrammingInput(conn *Connection, line string, 
 	if mode.Overflow {
 		return true
 	}
-	if !p.runtime.Session().IntrinsicProgramEnabled(conn.ID) {
+	if !p.runtime.Session().IntrinsicCommandEnabled(conn.ID, ".program") {
 		sendProgrammingError(conn, types.E_PERM, diagnostic)
 		return true
 	}
@@ -1065,7 +1096,7 @@ func (p *InputProcessor) commitProgramming(conn *Connection, mode *programmingMo
 		return types.E_INTRPT
 	}
 	defer grant.Release()
-	if !p.runtime.Session().IntrinsicProgramEnabled(conn.ID) {
+	if !p.runtime.Session().IntrinsicCommandEnabled(conn.ID, ".program") {
 		return types.E_PERM
 	}
 	cm.mu.Lock()

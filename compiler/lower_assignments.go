@@ -53,10 +53,12 @@ func (c *lowerer) compileAssign(n *ir.AssignExpr) error {
 		c.emit(bytecode.OP_GET_VAR)
 		c.emitLocal(objectVar)
 		if target.Name != "" {
+			c.program.PropertyAssignmentResults = append(c.program.PropertyAssignmentResults, c.currentOffset())
 			c.emitStaticNameOperation(bytecode.OP_SET_PROP, bytecode.OP_SET_PROP_WIDE, target.Name)
 		} else {
 			c.emit(bytecode.OP_GET_VAR)
 			c.emitLocal(nameVar)
+			c.program.PropertyAssignmentResults = append(c.program.PropertyAssignmentResults, c.currentOffset())
 			c.emit(bytecode.OP_SET_PROP_DYNAMIC)
 		}
 		return nil

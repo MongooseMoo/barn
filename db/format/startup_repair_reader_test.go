@@ -128,6 +128,13 @@ func TestLoadDatabaseRepairsBrokenFixturesAndLogs(t *testing.T) {
 				if database.Objects[3].Location() != 2 {
 					t.Fatalf("object #3 location = %d, want 2", database.Objects[3].Location())
 				}
+				s, err := database.NewStoreFromDatabase()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !s.DirectTxn().HasContentDescendant(2, 3) {
+					t.Fatal("cycle check missed the repaired location of #3 in #2")
+				}
 			},
 		},
 	}

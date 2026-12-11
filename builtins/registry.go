@@ -42,6 +42,9 @@ type Execution struct {
 	// ProfileParent supplies the caller's live frames and sampling baselines
 	// when a builtin starts a nested execution.
 	ProfileParent mooprof.Parent
+
+	// collectingOrphan marks one runtime-owned anonymous recycle call.
+	collectingOrphan bool
 }
 
 // NewExecution binds task state and an optional concrete task to this session.

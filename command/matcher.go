@@ -17,10 +17,14 @@ func MatchObject(store *dbstore.Store, player types.ObjID, location types.ObjID,
 
 	// Handle #<number> syntax
 	if strings.HasPrefix(name, "#") {
-		numStr := name[1:]
-		num, err := strconv.ParseInt(numStr, 10, 64)
-		if err != nil {
-			return types.ObjFailedMatch
+		var num int64
+		// Toast's strtol accepts a bare # as object zero.
+		if len(name) > 1 {
+			var err error
+			num, err = strconv.ParseInt(name[1:], 10, 64)
+			if err != nil {
+				return types.ObjFailedMatch
+			}
 		}
 		if num < 0 {
 			return types.ObjFailedMatch

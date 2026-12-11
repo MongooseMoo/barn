@@ -2,6 +2,7 @@ package store
 
 import (
 	"testing"
+	"time"
 
 	"github.com/MongooseMoo/barn/types"
 )
@@ -105,8 +106,24 @@ func TestNumberedHistoryKeepsUnpublishedRetirement(t *testing.T) {
 	ts := s.clock.Load() + 1
 	newImage.setName("replacement")
 	stampObjectScalar(newImage, ts)
-	s.replaceImageLocked(0, old, newImage, ts)
-	before.Release()
+	writes := writeSet{entries: []objectWrites{{id: 0, old: old, img: newImage}}}
+	s.publishObjectImages(&writes, ts)
+	// A release cannot retire a timestamp that the commit has yet to publish.
+	// Holding the floor gate proves it also avoids the unnecessary scan.
+	s.readers.floorMu.Lock()
+	released := make(chan struct{})
+	go func() {
+		before.Release()
+		close(released)
+	}()
+	select {
+	case <-released:
+		s.readers.floorMu.Unlock()
+	case <-time.After(5 * time.Second):
+		s.readers.floorMu.Unlock()
+		<-released
+		t.Fatal("release waited for the floor gate before the replacement was visible")
+	}
 	if got := s.historyLen(0); got != 1 {
 		t.Fatalf("retained %d images before the new publication was visible, want 1", got)
 	}
@@ -114,7 +131,7 @@ func TestNumberedHistoryKeepsUnpublishedRetirement(t *testing.T) {
 		t.Fatalf("floor %d crossed unpublished timestamp %d", got, ts)
 	}
 	s.clock.Store(ts)
-	s.pruneObjectHistory(0, s.historyFloor())
+	s.pruneNumberedRetirements()
 	if got := s.historyLen(0); got != 0 {
 		t.Fatalf("retained %d images after publishing the replacement", got)
 	}

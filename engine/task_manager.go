@@ -4,6 +4,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/coverage"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/metrics"
@@ -24,6 +25,14 @@ type TaskManager struct {
 	// lock and never the other way round.
 	unfinishedMu sync.Mutex
 	unfinished   map[int64]*Task
+
+	// readingMu is a leaf lock like unfinishedMu. Cached queue sequence
+	// allows input lookup without acquiring the locks of waiting tasks.
+	readingMu sync.RWMutex
+	readers   map[types.ObjID]map[*Task]int64
+
+	// queueAdmission serializes a quota check with the corresponding enqueue.
+	queueAdmission sync.Mutex
 
 	// coverage, when set, is told when each task finishes, which ends the
 	// coverage_start() recording it owns or takes it out of the one it is in.
@@ -118,6 +127,9 @@ func (m *TaskManager) registerTask(t *Task, withRow bool) {
 	t.Mu.Lock()
 	t.BindSchedulingLocked(t, m.scheduleChanged)
 	t.catalog = m
+	if player := t.ReadWaiterLocked(); player != types.ObjNothing {
+		m.updateReadWaiter(t, types.ObjNothing, player, t.QueueSeq)
+	}
 	if m.metrics != nil && t.measurement == nil && !t.SettledLocked() {
 		kind := metrics.CommandTask
 		switch {
@@ -174,9 +186,36 @@ func (m *TaskManager) forget(t *Task) {
 // forgetLocked detaches t with both m.mu and t.Mu held.
 func (m *TaskManager) forgetLocked(t *Task) {
 	if t.catalog == m {
+		if player := t.ReadWaiterLocked(); player != types.ObjNothing {
+			m.updateReadWaiter(t, player, types.ObjNothing, t.QueueSeq)
+		}
 		t.catalog = nil
 	}
 	m.noteFinished(t, true)
+}
+
+func (m *TaskManager) updateReadWaiter(t *Task, previous, player types.ObjID, queueSeq int64) {
+	m.readingMu.Lock()
+	defer m.readingMu.Unlock()
+	if previous != types.ObjNothing && previous != player {
+		waiters := m.readers[previous]
+		delete(waiters, t)
+		if len(waiters) == 0 {
+			delete(m.readers, previous)
+		}
+	}
+	if player == types.ObjNothing {
+		return
+	}
+	if m.readers == nil {
+		m.readers = make(map[types.ObjID]map[*Task]int64)
+	}
+	waiters := m.readers[player]
+	if waiters == nil {
+		waiters = make(map[*Task]int64)
+		m.readers[player] = waiters
+	}
+	waiters[t] = queueSeq
 }
 
 // RemoveTask removes a task from the manager
@@ -262,21 +301,43 @@ func (m *TaskManager) GetQueuedTasks() []*task.State {
 	return tasks
 }
 
+func (m *TaskManager) withBackgroundQueueSlot(txn *dbstore.StoreTxn, programmer types.ObjID, enqueue func()) bool {
+	limit := builtins.QueuedTaskLimit(txn, programmer)
+	m.queueAdmission.Lock()
+	defer m.queueAdmission.Unlock()
+	if limit == 0 {
+		return false
+	}
+	if limit >= 0 {
+		for _, t := range m.Unfinished() {
+			if owner, queued := t.BackgroundQueueOwner(); !queued || owner != programmer {
+				continue
+			}
+			if row, staged := txn.StagedTaskRow(t.ID); staged && !row.Live() {
+				continue // The calling attempt already killed this task.
+			}
+			limit--
+			if limit == 0 {
+				return false
+			}
+		}
+	}
+	enqueue()
+	return true
+}
+
 // FindReadingTask returns the oldest suspended task that is read()ing from the
 // given player. QueueSeq provides FIFO order; task ID breaks equal-sequence ties.
 // Returns nil if no task is currently reading from that player.
 func (m *TaskManager) FindReadingTask(player types.ObjID) *Task {
+	m.readingMu.RLock()
+	defer m.readingMu.RUnlock()
 	var oldest *Task
-	var oldestQueueSeq, oldestID int64
-	for _, t := range m.Unfinished() {
-		queueSeq, id, ok := t.ReadingOrder(player)
-		if !ok {
-			continue
-		}
-		if oldest == nil || queueSeq < oldestQueueSeq || queueSeq == oldestQueueSeq && id < oldestID {
+	var oldestQueueSeq int64
+	for t, queueSeq := range m.readers[player] {
+		if oldest == nil || queueSeq < oldestQueueSeq || queueSeq == oldestQueueSeq && t.ID < oldest.ID {
 			oldest = t
 			oldestQueueSeq = queueSeq
-			oldestID = id
 		}
 	}
 	return oldest

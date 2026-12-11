@@ -250,9 +250,6 @@ func (vm *VM) executeRangeSet() error {
 		startIdx := start.Int()
 		endIdx := end.Int()
 
-		newStr := value
-
-		s := coll.Str()
 		strLen := int64(coll.StrCharLen())
 
 		if err := checkRangeSetBounds(startIdx, endIdx, strLen, "string"); err != nil {
@@ -268,12 +265,11 @@ func (vm *VM) executeRangeSet() error {
 		}
 		suffixStart := int(min(endIdx, strLen))
 
-		// Build new string: s[1..start-1] + newStr + s[end+1..$]
-		if !coll.StrIsSingleByte() {
-			prefixEnd = types.CharByteOffset(s, prefixEnd)
-			suffixStart = types.CharByteOffset(s, suffixStart)
+		var code types.ErrorCode
+		newColl, code = spliceString(vm.Builtins, vm.Context, coll, value, int(strLen), prefixEnd, suffixStart)
+		if code != types.E_NONE {
+			return vm.quotaError("string too long")
 		}
-		newColl = types.NewStr(s[:prefixEnd] + newStr.Str() + s[suffixStart:])
 
 	case types.TYPE_MAP:
 		// Toast execute.cc EOP_RANGESET: the value type, then the bound
@@ -310,10 +306,6 @@ func (vm *VM) executeRangeSet() error {
 	case types.TYPE_LIST:
 		if errCode := vm.Builtins.CheckListLimitForTask(vm.Context, newColl); errCode != types.E_NONE {
 			return vm.quotaError("list too large")
-		}
-	case types.TYPE_STR:
-		if errCode := vm.Builtins.CheckStringLimitForTask(vm.Context, newColl.Str()); errCode != types.E_NONE {
-			return vm.quotaError("string too long")
 		}
 	case types.TYPE_MAP:
 		if errCode := vm.Builtins.CheckMapLimitForTask(vm.Context, newColl); errCode != types.E_NONE {
@@ -556,16 +548,16 @@ func (vm *VM) executeListRange() error {
 		distance = uint64(start) - uint64(end)
 		step = -1
 	}
-	// Bound the allocation before constructing the list. The quota is exclusive.
+	// Bound the allocation before constructing the list. Like ordinary lists,
+	// a range whose byte size exactly reaches the configured quota fits.
 	overhead := types.ValueBytes(types.NewList(nil))
 	itemBytes := types.ValueBytes(types.NewInt(0))
 	maxItems := uint64((int(^uint(0)>>1) - overhead) / itemBytes)
 	if vm.Builtins != nil {
 		if limit := vm.Builtins.ListValueLimitForTask(vm.Context); limit > 0 {
-			if limit <= overhead {
-				return newMooError(types.E_QUOTA, "list too large")
+			if limit < overhead || distance >= uint64((limit-overhead)/itemBytes) {
+				return vm.quotaError("list too large")
 			}
-			maxItems = uint64((limit - overhead - 1) / itemBytes)
 		}
 	}
 	if distance >= maxItems {

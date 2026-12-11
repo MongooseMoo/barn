@@ -109,6 +109,7 @@ type stubConnManager struct {
 	listen      int
 	infos       []listener.Info
 	added       listener.Spec
+	listenErr   error
 	removed     listener.Descriptor
 	boots       []types.ObjID
 	switches    []stubSwitch
@@ -123,6 +124,7 @@ type stubConnManager struct {
 type stubSwitch struct {
 	oldPlayer types.ObjID
 	newPlayer types.ObjID
+	silent    bool
 }
 
 func (m *stubConnManager) GetConnection(player types.ObjID) Connection { return m.conn }
@@ -135,8 +137,8 @@ func (m *stubConnManager) BootPlayer(player types.ObjID) error {
 	return nil
 }
 func (m *stubConnManager) RecyclePlayer(player types.ObjID) error { return nil }
-func (m *stubConnManager) SwitchPlayer(oldPlayer, newPlayer types.ObjID) error {
-	m.switches = append(m.switches, stubSwitch{oldPlayer: oldPlayer, newPlayer: newPlayer})
+func (m *stubConnManager) SwitchPlayerWithOptions(oldPlayer, newPlayer types.ObjID, silent bool) error {
+	m.switches = append(m.switches, stubSwitch{oldPlayer: oldPlayer, newPlayer: newPlayer, silent: silent})
 	m.switchedOld = oldPlayer
 	m.switchedNew = newPlayer
 	return nil
@@ -154,6 +156,9 @@ func (m *stubConnManager) ListenerInfos() []listener.Info {
 }
 func (m *stubConnManager) AddListener(spec listener.Spec) (listener.Descriptor, error) {
 	m.added = spec
+	if m.listenErr != nil {
+		return listener.Descriptor{}, m.listenErr
+	}
 	return listener.Descriptor{
 		Protocol: listener.NormalizeProtocol(spec.Protocol),
 		Port:     spec.Port,
@@ -367,11 +372,8 @@ func TestNoFlushNotifyDropsLineThatOverflowsQueuedOutput(t *testing.T) {
 	}
 
 	FlushPendingEffects(ctx)
-	if len(conn.buffered) != 2 || conn.buffered[1] != "small" {
-		t.Fatalf("buffered after flush = %d lines, want the first oversized line and small", len(conn.buffered))
-	}
-	if len(conn.sent) != 1 {
-		t.Fatalf("sent after flush = %d lines, want the flushing line", len(conn.sent))
+	if len(conn.buffered) != 0 || len(conn.sent) != 3 || conn.sent[0] != big.Str() || conn.sent[1] != "small" || conn.sent[2] != big.Str() {
+		t.Fatalf("after publication: sent=%d buffered=%d, want all three accepted lines in order", len(conn.sent), len(conn.buffered))
 	}
 }
 
@@ -391,7 +393,7 @@ func TestNoFlushNotifyCountsConnectionBufferAsQueuedOutput(t *testing.T) {
 	}
 }
 
-func TestNotifyDefersNoFlushBufferUntilTransactionFlush(t *testing.T) {
+func TestNotifySendsAcceptedNoFlushOutputAtPublication(t *testing.T) {
 	conn := &stubConn{id: 7}
 	store := dbstore.NewStore()
 	ctx := ctxWithConnManager(&stubConnManager{conn: conn})
@@ -403,16 +405,13 @@ func TestNotifyDefersNoFlushBufferUntilTransactionFlush(t *testing.T) {
 	if res.IsError() {
 		t.Fatalf("notify failed: %v", res.Error)
 	}
-	if len(conn.buffered) != 0 {
-		t.Fatalf("buffered before flush = %#v, want none", conn.buffered)
+	if len(conn.sent) != 0 || len(conn.buffered) != 0 {
+		t.Fatalf("before publication: sent=%q buffered=%q, want no output", conn.sent, conn.buffered)
 	}
 
 	FlushPendingEffects(ctx)
-	if len(conn.sent) != 0 {
-		t.Fatalf("sent after no-flush notify = %#v, want none", conn.sent)
-	}
-	if len(conn.buffered) != 1 || conn.buffered[0] != "held" {
-		t.Fatalf("buffered after flush = %#v, want held", conn.buffered)
+	if len(conn.buffered) != 0 || len(conn.sent) != 1 || conn.sent[0] != "held" {
+		t.Fatalf("after publication: sent=%q buffered=%q, want held delivered", conn.sent, conn.buffered)
 	}
 }
 
@@ -475,11 +474,12 @@ func TestBootPlayerDefersUntilAfterNotifications(t *testing.T) {
 func TestSwitchPlayerDefersUntilTransactionFlush(t *testing.T) {
 	manager := &stubConnManager{conn: &stubConn{id: 7}}
 	store := dbstore.NewStore()
+	addTxnObject(t, store, 8, 8, dbstore.FlagUser)
 	ctx := ctxWithConnManager(manager)
 	ctx.IsWizard = true
 	ctx.StoreTxn = store.BeginSnapshot(0)
 
-	res := admitTestBuiltin("switch_player", ctx, []types.Value{types.NewObj(7), types.NewObj(8)})
+	res := admitTestBuiltin("switch_player", ctx, []types.Value{types.NewObj(7), types.NewObj(8), types.NewInt(1)})
 	if res.IsError() {
 		t.Fatalf("switch_player failed: %v", res.Error)
 	}
@@ -494,8 +494,8 @@ func TestSwitchPlayerDefersUntilTransactionFlush(t *testing.T) {
 	if len(manager.switches) != 1 {
 		t.Fatalf("switches after flush = %#v, want one", manager.switches)
 	}
-	if manager.switches[0].oldPlayer != 7 || manager.switches[0].newPlayer != 8 {
-		t.Fatalf("switch = %#v, want 7->8", manager.switches[0])
+	if manager.switches[0] != (stubSwitch{oldPlayer: 7, newPlayer: 8, silent: true}) {
+		t.Fatalf("switch = %#v, want silent 7->8", manager.switches[0])
 	}
 	if len(ctx.PendingEffects) != 0 {
 		t.Fatalf("pending effects after flush = %d, want 0", len(ctx.PendingEffects))
@@ -505,6 +505,7 @@ func TestSwitchPlayerDefersUntilTransactionFlush(t *testing.T) {
 func TestDiscardPendingConnectionSwitchesDropsDeferredSwitch(t *testing.T) {
 	manager := &stubConnManager{conn: &stubConn{id: 7}}
 	store := dbstore.NewStore()
+	addTxnObject(t, store, 8, 8, dbstore.FlagUser)
 	ctx := ctxWithConnManager(manager)
 	ctx.IsWizard = true
 	ctx.StoreTxn = store.BeginSnapshot(0)
@@ -530,6 +531,7 @@ func TestSwitchPlayerReturnsNoValueOnSuccess(t *testing.T) {
 
 	ctx := ctxWithConnManager(manager)
 	ctx.IsWizard = true
+	addTxnObject(t, ctx.Store, 3, 3, dbstore.FlagUser)
 
 	res := admitTestBuiltin("switch_player", ctx, []types.Value{
 		types.NewObj(2),
@@ -559,6 +561,7 @@ func TestConnectionNameFormats(t *testing.T) {
 		listen: 7777,
 	})
 	ctx.Player = 7
+	ctx.Programmer = 7
 
 	// Contract per Toast bf_connection_name (server.cc), verified live
 	// 2026-07-01 and captured in conformance connection_name_semantics.yaml:
@@ -675,6 +678,7 @@ func TestListenBuildsListenerSpecFromOptions(t *testing.T) {
 
 	ctx := ctxWithConnManager(manager)
 	ctx.IsWizard = true
+	addTxnObject(t, ctx.Store, 42, 42)
 
 	res := builtinListen(ctx, []types.Value{
 		types.NewObj(42),
@@ -712,6 +716,7 @@ func TestRuntimeListenerZeroDescriptorFlowsThroughBuiltins(t *testing.T) {
 	}
 	ctx := ctxWithConnManager(manager)
 	ctx.IsWizard = true
+	addTxnObject(t, ctx.Store, 42, 42)
 
 	t.Run("listen returns requested descriptor", func(t *testing.T) {
 		res := builtinListen(ctx, []types.Value{
@@ -760,6 +765,7 @@ func TestListenBuildsIPv6ListenerSpec(t *testing.T) {
 
 	ctx := ctxWithConnManager(manager)
 	ctx.IsWizard = true
+	addTxnObject(t, ctx.Store, 42, 42)
 
 	res := builtinListen(ctx, []types.Value{
 		types.NewObj(42),
@@ -785,6 +791,7 @@ func TestListenBuildsTLSListenerSpec(t *testing.T) {
 
 	ctx := ctxWithConnManager(manager)
 	ctx.IsWizard = true
+	addTxnObject(t, ctx.Store, 42, 42)
 
 	res := builtinListen(ctx, []types.Value{
 		types.NewObj(42),
@@ -819,6 +826,7 @@ func TestListenBuildsWebSocketListenerSpec(t *testing.T) {
 
 	ctx := ctxWithConnManager(manager)
 	ctx.IsWizard = true
+	addTxnObject(t, ctx.Store, 42, 42)
 
 	res := builtinListen(ctx, []types.Value{
 		types.NewObj(42),
