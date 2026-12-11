@@ -40,8 +40,11 @@ type InputProcessor struct {
 // Transport readers bound outstanding events independently of execution.
 // Forced input must never block the dispatcher behind a VM awaiting admission.
 type inputLane struct {
-	queue []command.InputEvent // guarded by workersMu
-	ready chan struct{}
+	// Queue and usage are guarded by workersMu.
+	queue      []command.InputEvent
+	ready      chan struct{}
+	processing bool
+	usage      time.Duration
 }
 
 func NewInputProcessor(store *dbstore.Store, runtime *engine.Runtime) *InputProcessor {
@@ -116,7 +119,7 @@ func (p *InputProcessor) EnqueueInput(evt command.InputEvent) {
 // Each connection's worker executes its input in order.
 func (p *InputProcessor) HandleConnection(conn *Connection) {
 	trace.Connection("NEW", conn.ID, types.ObjID(-conn.ID))
-	buffer := newTransportInputBuffer()
+	buffer := conn.inputBuffer
 
 	defer func() {
 		done := make(chan struct{})
@@ -354,6 +357,28 @@ func (p *InputProcessor) routePendingInputsLocked() {
 	}
 }
 
+// QueueInputInfo reports bytes waiting in the input lane and whole seconds of
+// input work since the lane was last idle. An idle lane has usage -1.
+func (p *InputProcessor) QueueInputInfo(player types.ObjID, connectionID int64) (int64, int64) {
+	p.workersMu.Lock()
+	defer p.workersMu.Unlock()
+	p.routePendingInputsLocked()
+	lane := p.workers[connectionID]
+	if lane == nil {
+		return 0, -1
+	}
+	var size int64
+	for _, input := range lane.queue {
+		if isPendingLine(input, player, connectionID) {
+			size += int64(len(input.Line))
+		}
+	}
+	if !lane.processing && len(lane.queue) == 0 {
+		return size, -1
+	}
+	return size, int64(lane.usage / time.Second)
+}
+
 func (p *InputProcessor) dispatchLocked(input command.InputEvent) {
 	if p.ctx.Err() != nil {
 		input.Complete()
@@ -490,13 +515,20 @@ func (p *InputProcessor) connectionWorker(connID int64, ch *inputLane) {
 			input := ch.queue[0]
 			ch.queue[0] = command.InputEvent{}
 			ch.queue = ch.queue[1:]
+			ch.processing = true
 			p.workersMu.Unlock()
+			start := time.Now()
 			p.processInput(input)
+			p.workersMu.Lock()
+			ch.processing = false
+			ch.usage += time.Since(start)
+			p.workersMu.Unlock()
 			if input.IsDisconnect {
 				return
 			}
 			continue
 		}
+		ch.usage = 0
 		if connID < 0 {
 			// Synthetic force_input login lanes have no transport disconnect.
 			delete(p.workers, connID)
