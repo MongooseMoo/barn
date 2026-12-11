@@ -65,7 +65,10 @@ func (tx *StoreTxn) FindWaifClassProperty(value types.Value, name string, readOv
 		prop, ec := tx.FindLiveProperty(classID, name)
 		return classID, prop, types.E_NONE, ec
 	}
-	prop, actualName, ec := tx.findPropertyFrom(classID, class, name)
+	// Keep repeated class reads in the transaction resolver, even when it
+	// owns the class. The resolver records and invalidates the same dependencies
+	// as it does for other property reads.
+	prop, actualName, ec := tx.resolvePropertyFrom(classID, class, name, true)
 	if ec != types.E_NONE {
 		return classID, PropertyView{}, types.E_NONE, ec
 	}

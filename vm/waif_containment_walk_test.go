@@ -88,6 +88,30 @@ func TestWaifClassPropertySpellingStillValidatesEachLookup(t *testing.T) {
 	vm.Context.StoreTxn = direct
 	read("value", 7)
 
+	owned := s.BeginSnapshot(0)
+	defer owned.Release()
+	vm.Context.StoreTxn = owned
+	if ec := owned.SetObjectName(class, "owned class"); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	for range 3 {
+		read("value", 7)
+	}
+	if ec := owned.SetPropertyValue(class, ":value", types.NewInt(13)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	for range 3 {
+		read("value", 13)
+	}
+	if ec := owned.RenameProperty(class, ":value", ":local"); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	var lookupErr MooError
+	if err := vm.getWaifProp(w, "value"); !errors.As(err, &lookupErr) || lookupErr.Code != types.E_PROPNF {
+		t.Errorf("read old class property name = %v; want E_PROPNF", err)
+	}
+	read("local", 13)
+
 	tx := s.BeginSnapshot(0)
 	defer tx.Release()
 	vm.Context.StoreTxn = tx

@@ -193,9 +193,13 @@ func (tx *StoreTxn) findProperty(objID types.ObjID, name string) (Property, stri
 // findPropertyFrom is findProperty given root, the transaction's view of objID
 // as an existence check just fetched it, or nil to fetch it here.
 func (tx *StoreTxn) findPropertyFrom(objID types.ObjID, root *Object, name string) (Property, string, types.ErrorCode) {
+	return tx.resolvePropertyFrom(objID, root, name, false)
+}
+
+func (tx *StoreTxn) resolvePropertyFrom(objID types.ObjID, root *Object, name string, preferMemo bool) (Property, string, types.ErrorCode) {
 	ownedRoot := len(tx.owned) != 0 && tx.owned[objID] != 0
 	var local *propertySlotLookup
-	if ownedRoot {
+	if ownedRoot && (!preferMemo || tx.live()) {
 		if root == nil {
 			root = tx.object(objID)
 		}
