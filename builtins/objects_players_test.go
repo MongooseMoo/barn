@@ -116,12 +116,9 @@ func TestPlayersSnapshotRejectsConcurrentMembershipChange(t *testing.T) {
 	for _, change := range []string{"promote", "clear", "create", "recycle", "renumber"} {
 		t.Run(change, func(t *testing.T) {
 			store := dbstore.NewStore()
-			for _, id := range []types.ObjID{0, 2} {
-				if err := store.Add(dbstore.NewObject(id, 0)); err != nil {
-					t.Fatal(err)
-				}
-			}
 			const obj types.ObjID = 2
+			addTxnObject(t, store, 0, 0, dbstore.FlagWizard)
+			addTxnObject(t, store, obj, 0)
 			direct := store.DirectTxn()
 			var want []types.ObjID
 			switch change {
@@ -141,7 +138,7 @@ func TestPlayersSnapshotRejectsConcurrentMembershipChange(t *testing.T) {
 			writer := newTestExecution()
 			writer.Store = store
 			writer.StoreTxn = store.BeginSnapshot(0)
-			writer.IsWizard = true
+			writer.Programmer = 0
 			t.Cleanup(writer.StoreTxn.Release)
 			switch change {
 			case "recycle":
