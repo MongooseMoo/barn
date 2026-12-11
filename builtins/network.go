@@ -376,14 +376,14 @@ func (r *Session) ConnectionOptionTruthy(connectionID int64, name string) bool {
 	return ok && value.Truthy()
 }
 
-// IntrinsicProgramEnabled reports whether this socket admits .program.
-func (r *Session) IntrinsicProgramEnabled(connectionID int64) bool {
+// IntrinsicCommandEnabled reports whether the socket admits the canonical command name.
+func (r *Session) IntrinsicCommandEnabled(connectionID int64, name string) bool {
 	value, _ := r.getConnectionOption(connectionID, "intrinsic-commands")
 	if value.Type() != types.TYPE_LIST {
 		return false
 	}
 	for i := 1; i <= value.Len(); i++ {
-		if value.Get(i).Str() == ".program" {
+		if value.Get(i).Str() == name {
 			return true
 		}
 	}
