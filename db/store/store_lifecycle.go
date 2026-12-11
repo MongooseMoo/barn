@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"github.com/MongooseMoo/barn/types"
 	"slices"
-	"weak"
 )
 
 // createAnonymous creates an anonymous object as a child of parents, owned by owner.
@@ -752,100 +751,4 @@ func rewritePropertyOwners(obj *Object, rewrite func(types.ObjID) types.ObjID, t
 		}
 	}
 	return changed
-}
-
-// RegisterWaif registers a waif with its class object, and unregisters it when
-// the waif is collected.
-func (s *Store) RegisterWaif(classID types.ObjID, waif types.Value) {
-	identity := waif.WaifIdentity()
-	s.waifRegistryMu.Lock()
-	if s.waifRegistry == nil {
-		s.waifRegistry = make(map[types.ObjID]map[types.WaifIdentity]types.WeakWaif)
-		s.waifRegistryStore = weak.Make(s)
-	}
-
-	waifs := s.waifRegistry[classID]
-	if waifs == nil {
-		waifs = make(map[types.WaifIdentity]types.WeakWaif)
-		s.waifRegistry[classID] = waifs
-	}
-
-	if _, registered := waifs[identity]; registered {
-		s.waifRegistryMu.Unlock()
-		return
-	}
-	waifs[identity] = waif.WeakWaif()
-	registry := s.waifRegistryStore
-	s.waifRegistryMu.Unlock()
-
-	types.AddWaifCleanup(waif, waifRegistration.remove, waifRegistration{
-		store: registry, classID: classID, identity: identity,
-	})
-}
-
-// The cleanup argument must not reach the WAIF. The Store can hold the WAIF
-// through world state, so capture the weak Store handle.
-type waifRegistration struct {
-	store    weak.Pointer[Store]
-	classID  types.ObjID
-	identity types.WaifIdentity
-}
-
-func (registration waifRegistration) remove() {
-	if s := registration.store.Value(); s != nil {
-		s.unregisterWaif(registration.classID, registration.identity)
-	}
-}
-
-func (s *Store) unregisterWaif(classID types.ObjID, identity types.WaifIdentity) {
-	s.waifRegistryMu.Lock()
-	defer s.waifRegistryMu.Unlock()
-	waifs := s.waifRegistry[classID]
-	delete(waifs, identity)
-	if len(waifs) == 0 {
-		delete(s.waifRegistry, classID)
-	}
-}
-
-// WaifCount returns the total number of live waifs across all classes.
-func (s *Store) WaifCount() int {
-	s.waifRegistryMu.RLock()
-	defer s.waifRegistryMu.RUnlock()
-
-	count := 0
-	for _, waifs := range s.waifRegistry {
-		count += len(waifs)
-	}
-	return count
-}
-
-// WaifCountByClass returns a map of class ID to waif count.
-func (s *Store) WaifCountByClass() map[types.ObjID]int {
-	s.waifRegistryMu.RLock()
-	defer s.waifRegistryMu.RUnlock()
-
-	result := make(map[types.ObjID]int)
-	for classID, waifs := range s.waifRegistry {
-		if len(waifs) != 0 {
-			result[classID] = len(waifs)
-		}
-	}
-	return result
-}
-
-// WaifCountByOwner returns how many registered waifs that are still reachable
-// have the given owner.
-func (s *Store) WaifCountByOwner(owner types.ObjID) int {
-	s.waifRegistryMu.RLock()
-	defer s.waifRegistryMu.RUnlock()
-
-	count := 0
-	for _, waifs := range s.waifRegistry {
-		for _, weak := range waifs {
-			if waif, alive := weak.Value(); alive && waif.Owner() == owner {
-				count++
-			}
-		}
-	}
-	return count
 }

@@ -160,6 +160,7 @@ func (tx *StoreTxn) HasObjectFlag(objID types.ObjID, flag ObjectFlags) (bool, ty
 func (tx *StoreTxn) ObjectIsAnonymous(objID types.ObjID) (bool, types.ErrorCode) {
 	obj := tx.object(objID)
 	if !validLiveObject(obj) {
+		tx.markExistenceRead(objID, obj, false)
 		return false, types.E_INVIND
 	}
 	tx.markObjectScalarRead(objID, obj)
