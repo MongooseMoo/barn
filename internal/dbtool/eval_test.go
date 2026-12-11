@@ -157,6 +157,13 @@ func TestEvalExpressionReportsUncaughtError(t *testing.T) {
 	}
 }
 
+func TestEvalExpressionReportsSelfTermination(t *testing.T) {
+	out, diagnostics, err := runEval(t, evalStore(t), "return `kill_task(task_id()) ! ANY';")
+	if err != nil || diagnostics != "" || out != "=> *Aborted*\n" {
+		t.Fatalf("EvalExpression = (%q, %q, %v), want unreported abort", out, diagnostics, err)
+	}
+}
+
 func TestEvalExpressionRejectsUncompilableInput(t *testing.T) {
 	out, errOut, err := runEval(t, evalStore(t), "1 +")
 	if err == nil {
