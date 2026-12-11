@@ -62,7 +62,7 @@ func builtinCreate(ctx *Execution, args []types.Value) types.Result {
 	initArgsSeen := false
 	for i := 1; i < len(args); i++ {
 		switch args[i].Type() {
-		case types.TYPE_OBJ, types.TYPE_ANON:
+		case types.TYPE_OBJ:
 			// ObjNum is owner - only valid before anonymous flag and initArgs
 			if anonymousSeen {
 				return types.Err(types.E_TYPE)
@@ -107,7 +107,6 @@ func builtinCreate(ctx *Execution, args []types.Value) types.Result {
 	// -1 ($nothing) in a list is E_INVARG
 	// Other negative IDs and non-existent objects are E_INVARG.
 	validParents := []types.ObjID{}
-	seenParents := make(map[types.ObjID]bool)
 	for _, parentID := range parents {
 		if parentID < -1 {
 			return types.Err(types.E_INVARG)
@@ -120,43 +119,24 @@ func builtinCreate(ctx *Execution, args []types.Value) types.Result {
 			// $nothing as solo parent means "no parent" - skip it
 			continue
 		}
-		// Check for duplicate parents
-		if seenParents[parentID] {
-			return types.Err(types.E_INVARG)
-		}
-		seenParents[parentID] = true
 		if !validForRead(ctx, parentID) {
 			return types.Err(types.E_INVARG)
 		}
-		// Permission check deferred until after anonymous flag is parsed
 		validParents = append(validParents, parentID)
 	}
 	parents = validParents
 
-	duplicateProps, errCode := readTxn(ctx).HasDuplicateDefinedPropertyAmong(parents)
-	if errCode != types.E_NONE {
-		return types.Err(errCode)
-	}
-	if duplicateProps {
+	// Anonymous objects cannot have $nothing as owner.
+	if anonymous && owner == types.ObjNothing {
 		return types.Err(types.E_INVARG)
 	}
-
-	// Validate owner if explicitly specified. An owner other than $nothing
-	// must be a valid object; -2, -3 and the other negative numbers are not
-	// (Toast objects.cc bf_create: !valid(owner) && owner != NOTHING).
+	if ownerSpecified && owner != types.ObjNothing &&
+		(owner < types.ObjNothing || !validForRead(ctx, owner)) {
+		return types.Err(types.E_INVARG)
+	}
 	programmerIsWizard := ctx.IsWizard
-	if ownerSpecified {
-		if owner < types.ObjNothing {
-			return types.Err(types.E_INVARG)
-		} else if owner != types.ObjNothing && !validForRead(ctx, owner) {
-			return types.Err(types.E_INVARG)
-		} else if owner == types.ObjNothing && !programmerIsWizard {
-			// Only wizards can specify $nothing as owner (makes object own itself)
-			return types.Err(types.E_PERM)
-		} else if owner != ctx.Programmer && !programmerIsWizard {
-			// Non-wizards can only specify themselves as owner or get E_PERM
-			return types.Err(types.E_PERM)
-		}
+	if owner != ctx.Programmer && !programmerIsWizard {
+		return types.Err(types.E_PERM)
 	}
 
 	// Check permissions for creating from each parent
@@ -190,8 +170,19 @@ func builtinCreate(ctx *Execution, args []types.Value) types.Result {
 		}
 	}
 
-	// Anonymous objects cannot have $nothing as owner
-	if anonymous && owner == types.ObjNothing {
+	// Parent conflicts are reported only after owner and parent permissions.
+	seenParents := make(map[types.ObjID]bool)
+	for _, parentID := range parents {
+		if seenParents[parentID] {
+			return types.Err(types.E_INVARG)
+		}
+		seenParents[parentID] = true
+	}
+	duplicateProps, errCode := readTxn(ctx).HasDuplicateDefinedPropertyAmong(parents)
+	if errCode != types.E_NONE {
+		return types.Err(errCode)
+	}
+	if duplicateProps {
 		return types.Err(types.E_INVARG)
 	}
 
