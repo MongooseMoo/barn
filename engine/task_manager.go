@@ -43,12 +43,13 @@ func (m *TaskManager) SetTaskRows(store *dbstore.Store) {
 func registrationRow(t *Task) (dbstore.TaskRow, bool) {
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
-	// The owner is the programmer kill_task() and resume() check (ownEndRow):
-	// for a fork not yet started, the programmer that forked it.
-	row := dbstore.TaskRow{Owner: t.Owner, Status: dbstore.TaskRowRunning}
-	if t.IsForked {
-		row.Owner = t.Programmer
+	// Task control checks the launch programmer: the verb owner for commands
+	// and hooks, or the programmer that scheduled a fork.
+	owner := t.Programmer
+	if owner == types.ObjNothing {
+		owner = t.Owner
 	}
+	row := dbstore.TaskRow{Owner: owner, Status: dbstore.TaskRowRunning}
 	switch {
 	case t.ID == 0 || t.Status == task.TaskCompleted || t.Status == task.TaskKilled:
 		return row, false
