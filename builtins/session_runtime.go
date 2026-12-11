@@ -37,7 +37,7 @@ type sessionRuntime struct {
 	connectionOptions struct {
 		mu            sync.RWMutex
 		byConnection  map[int64]map[string]types.Value
-		flushDefaults map[int64]string
+		flushDefaults map[int64]types.Value
 	}
 	heldCommands struct {
 		mu       sync.Mutex

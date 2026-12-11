@@ -252,13 +252,15 @@ func defaultIntrinsicCommands() types.Value {
 
 const defaultFlushCommand = ".flush"
 
+var defaultFlushCommandValue = types.NewStr(defaultFlushCommand)
+
 func defaultConnectionOptions() map[string]types.Value {
 	return map[string]types.Value{
 		"hold-input":         types.NewInt(0),
 		"client-echo":        types.NewInt(1),
 		"disable-oob":        types.NewInt(0),
 		"binary":             types.NewInt(0),
-		"flush-command":      types.NewStr(defaultFlushCommand),
+		"flush-command":      defaultFlushCommandValue,
 		"keep-alive":         types.NewInt(0),
 		"intrinsic-commands": defaultIntrinsicCommands(),
 	}
@@ -270,7 +272,7 @@ func (r *Session) getConnectionOptions(connectionID int64) map[string]types.Valu
 	defer state.mu.RUnlock()
 	out := defaultConnectionOptions()
 	if command, ok := state.flushDefaults[connectionID]; ok {
-		out["flush-command"] = types.NewStr(command)
+		out["flush-command"] = command
 	}
 	// Copy under the read lock: setConnectionOption mutates the stored map in
 	// place, so releasing before the copy races a concurrent writer.
@@ -292,10 +294,10 @@ func (r *Session) getConnectionOption(connectionID int64, name string) (types.Va
 	if name == "flush-command" {
 		command, ok := state.flushDefaults[connectionID]
 		state.mu.RUnlock()
-		if !ok {
-			command = defaultFlushCommand
+		if ok {
+			return command, true
 		}
-		return types.NewStr(command), true
+		return defaultFlushCommandValue, true
 	}
 	state.mu.RUnlock()
 
@@ -392,9 +394,9 @@ func (r *Session) InitializeConnectionFlushCommand(connectionID int64, command s
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	if state.flushDefaults == nil {
-		state.flushDefaults = make(map[int64]string)
+		state.flushDefaults = make(map[int64]types.Value)
 	}
-	state.flushDefaults[connectionID] = command
+	state.flushDefaults[connectionID] = types.NewStr(command)
 }
 
 // MatchesFlushCommand reports whether a socket text line invokes its flush command.
