@@ -235,6 +235,15 @@ func (t *State) IsReadingFrom(player types.ObjID) bool {
 	return ok
 }
 
+// IsSuspendedInputReader reports whether input owns this suspension.
+// Input waiters appear in queued_tasks() but are separate from queue_info()'s
+// background task count.
+func (t *State) IsSuspendedInputReader() bool {
+	t.Mu.RLock()
+	defer t.Mu.RUnlock()
+	return t.Status == TaskSuspended && (t.ReadingPlayer != types.ObjNothing || t.IsHTTPReadSuspended)
+}
+
 // ReadingOrder atomically snapshots the deterministic order of a matching
 // read()-suspended task. QueueSeq is the primary FIFO key; ID makes selection
 // deterministic for tasks that have the same (including default-zero) sequence.

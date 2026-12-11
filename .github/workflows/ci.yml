@@ -330,6 +330,7 @@ jobs:
             --moo-suite-path=language/numeric_literal_negation.yaml \
             --moo-suite-path=root/empty_notifications.yaml \
             --moo-suite-path=builtins/queued_fork_id.yaml \
+            --moo-suite-path=builtins/queue_info_observation.yaml \
             --moo-suite-path=language/literal_diagnostics.yaml \
             --moo-suite-path=builtins/eval_error_unwind.yaml \
             --moo-suite-path=builtins/recycled_object_scan.yaml \
