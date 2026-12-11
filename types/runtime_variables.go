@@ -1,6 +1,10 @@
 package types
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/MongooseMoo/barn/internal/moonames"
+)
 
 // CommandVariableNames are inherited even by verbs that do not reference them.
 var CommandVariableNames = [...]string{"argstr", "dobjstr", "iobjstr", "prepstr", "dobj", "iobj"}
@@ -23,11 +27,7 @@ var TypeConstants = map[string]Value{
 
 // BuiltinVariableNames are the variables Toast binds in every activation,
 // spelled and ordered as its sym_table.cc new_builtin_names does.
-var BuiltinVariableNames = [...]string{
-	"NUM", "OBJ", "STR", "LIST", "ERR", "player", "this", "caller", "verb", "args",
-	"argstr", "dobj", "dobjstr", "prepstr", "iobj", "iobjstr",
-	"INT", "FLOAT", "MAP", "ANON", "WAIF", "BOOL", "true", "false",
-}
+var BuiltinVariableNames = moonames.BuiltinVariables
 
 // FrameBuiltins holds an activation's values for the built-in variables its
 // program does not name; those live outside the frame's locals.

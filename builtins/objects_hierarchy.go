@@ -10,6 +10,9 @@ import (
 // Returns the first parent of an object
 func builtinParent(ctx *Execution, args []types.Value) types.Result {
 	objVal := args[0]
+	if objVal.Type() == types.TYPE_WAIF {
+		return types.Err(types.E_INVARG)
+	}
 	if !isObjectRef(objVal) {
 		return types.Err(types.E_TYPE)
 	}
@@ -250,7 +253,7 @@ func builtinChparents(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	objVal := args[0]
-	if !isObjectRef(objVal) {
+	if !isObjectRef(objVal) && objVal.Type() != types.TYPE_WAIF {
 		return types.Err(types.E_TYPE)
 	}
 
@@ -267,6 +270,9 @@ func builtinChparents(ctx *Execution, args []types.Value) types.Result {
 		if elem.Type() != types.TYPE_OBJ {
 			return types.Err(types.E_TYPE)
 		}
+	}
+	if objVal.Type() == types.TYPE_WAIF {
+		return types.Err(types.E_INVARG)
 	}
 
 	// Toast (objects.cc bf_chparent_chparents) checks in whole-list phases:
@@ -377,7 +383,7 @@ func builtinAncestors(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	return types.Ok(types.NewObjectList(ancestorIDs))
+	return types.Ok(hierarchyObjectList(ancestorIDs, args[0], includeSelf))
 }
 
 // builtinDescendants implements descendants(object [, include_self])
@@ -398,7 +404,17 @@ func builtinDescendants(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	return types.Ok(types.NewObjectList(descendantIDs))
+	return types.Ok(hierarchyObjectList(descendantIDs, args[0], includeSelf))
+}
+
+func hierarchyObjectList(ids []types.ObjID, receiver types.Value, includeSelf bool) types.Value {
+	if includeSelf && receiver.Type() == types.TYPE_ANON && len(ids) > 0 {
+		// The walk puts self first. It is the only anonymous value.
+		values := objIDsToValues(ids)
+		values[0] = receiver
+		return types.NewList(values)
+	}
+	return types.NewObjectList(ids)
 }
 
 // builtinIsa implements isa(object, ancestor[, return_object])
@@ -420,7 +436,7 @@ func builtinIsa(ctx *Execution, args []types.Value) types.Result {
 	case types.TYPE_LIST:
 		for i := 1; i <= args[1].Len(); i++ {
 			parentVal := args[1].Get(i)
-			if !isObjectRef(parentVal) {
+			if parentVal.Type() != types.TYPE_OBJ {
 				return types.Err(types.E_TYPE)
 			}
 			ancestors = append(ancestors, parentVal.ID())

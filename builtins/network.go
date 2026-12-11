@@ -109,6 +109,15 @@ type lastInputTaskConnection interface {
 	LastInputTaskID() int64
 }
 
+type queueStateConnection interface {
+	ListenerObject() types.ObjID
+	InputSuspended() bool
+}
+
+type queueInputObserver interface {
+	QueueInputInfo(player types.ObjID, connectionID int64) (bytes, usage int64)
+}
+
 // InputForcer allows builtins to inject input lines into a player's stream.
 // Implemented by the execution engine to avoid import cycles.
 type InputForcer interface {
@@ -376,14 +385,14 @@ func (r *Session) ConnectionOptionTruthy(connectionID int64, name string) bool {
 	return ok && value.Truthy()
 }
 
-// IntrinsicProgramEnabled reports whether this socket admits .program.
-func (r *Session) IntrinsicProgramEnabled(connectionID int64) bool {
+// IntrinsicCommandEnabled reports whether the socket admits the canonical command name.
+func (r *Session) IntrinsicCommandEnabled(connectionID int64, name string) bool {
 	value, _ := r.getConnectionOption(connectionID, "intrinsic-commands")
 	if value.Type() != types.TYPE_LIST {
 		return false
 	}
 	for i := 1; i <= value.Len(); i++ {
-		if value.Get(i).Str() == ".program" {
+		if value.Get(i).Str() == name {
 			return true
 		}
 	}
@@ -1090,6 +1099,31 @@ func (r *Session) HasPendingHTTPRead(player types.ObjID) bool {
 	}
 	pruneHTTPWaitersLocked(state)
 	return len(state.waiters) > 0
+}
+
+func (r *Session) queueHTTPReader(player types.ObjID) int64 {
+	stateSet := &r.runtime.heldHTTPInput
+	stateSet.mu.Lock()
+	defer stateSet.mu.Unlock()
+	if state := stateSet.byPlayer[player]; state != nil {
+		for _, waiter := range state.waiters {
+			if waiter.task != nil && waiter.task.GetState() == taskpkg.TaskSuspended {
+				return waiter.task.ID
+			}
+		}
+	}
+	return 0
+}
+
+func (r *Session) heldInputBytes(player types.ObjID) int64 {
+	state := &r.runtime.heldCommands
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	var size int64
+	for _, line := range state.byPlayer[player] {
+		size += int64(len(line))
+	}
+	return size
 }
 
 func resetHTTPReadBuffer(state *httpHeldInput) {

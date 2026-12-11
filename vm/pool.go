@@ -18,10 +18,9 @@ import (
 //
 // Acquire/Release recycle those backing arrays. A pooled VM is only ever handed
 // back by a call site that has proven nothing outlives the call — see ReleaseVM's
-// refusal conditions and the audit notes on each call site. The task VMs
-// (engine/task_runtime.go, task_factory.go, task_load.go) are deliberately NOT
-// pooled: they are stored on the engine task via SetVM and resumed after a
-// suspend, and are walked for GC roots by other goroutines.
+// refusal conditions and the audit notes on each call site. The runtime returns
+// task VMs only after terminal finalization, detachment from the task, and
+// physical lease release. Suspended tasks retain their VM for the next slice.
 const (
 	// defaultTickLimit and defaultMaxStackDepth are the values NewVM has always
 	// installed; a recycled VM must come back indistinguishable from a fresh one.

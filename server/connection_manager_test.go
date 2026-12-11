@@ -761,6 +761,41 @@ func TestCloseListenersClosesPrimaryListeners(t *testing.T) {
 	}
 }
 
+func TestRemoveStartupListenerReleasesOnlyItsLoopbackPort(t *testing.T) {
+	cm := NewConnectionManager(0)
+	t.Cleanup(cm.CloseListeners)
+	if err := cm.BindListeners([]listenercfg.Spec{
+		{Protocol: listenercfg.ProtocolTCP, Interface: "127.0.0.1", Object: 0},
+		{Protocol: listenercfg.ProtocolTCP, Interface: "127.0.0.1", Object: 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cm.StartAccepting()
+	port := int64(cm.GetListenPort())
+	startup := listenercfg.Descriptor{Protocol: listenercfg.ProtocolTCP, Port: port}
+	if err := cm.RemoveListener(startup); err != nil {
+		t.Fatalf("remove startup port: %v", err)
+	}
+	if err := cm.RemoveListener(startup); err == nil {
+		t.Fatal("removed the same listener twice")
+	}
+	if current := cm.ListenerInfos(); len(current) != 1 || current[0].Object != 1 {
+		t.Fatalf("remaining listeners = %+v, want object #1 only", current)
+	}
+	if _, err := cm.AddListener(listenercfg.Spec{
+		Protocol: listenercfg.ProtocolTCP, Interface: "127.0.0.1", Port: port, Object: 2,
+	}); err != nil {
+		t.Fatalf("rebind startup port %d: %v", port, err)
+	}
+	if current := cm.ListenerInfos(); len(current) != 2 {
+		t.Fatalf("after rebind, listeners = %+v, want two", current)
+	}
+	cm.CloseListeners()
+	if current := cm.ListenerInfos(); len(current) != 0 {
+		t.Fatalf("after shutdown, listeners = %+v, want none", current)
+	}
+}
+
 func TestCloseListenersWaitsForAcceptLoops(t *testing.T) {
 	cm := NewConnectionManager(7777)
 	listener := newBlockingListener()
