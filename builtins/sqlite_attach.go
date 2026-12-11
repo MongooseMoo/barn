@@ -125,7 +125,7 @@ func wrapSQLiteAttachment(sql, literal string, hasLiteral bool) (string, bool) {
 		start, end = sqliteAttachmentToken(sql, end)
 	}
 	depth := 0
-	for i, end = start, end; i < end; i, end = sqliteAttachmentToken(sql, end) {
+	for i = start; i < end; i, end = sqliteAttachmentToken(sql, end) {
 		token := sql[i:end]
 		switch token {
 		case "(":
