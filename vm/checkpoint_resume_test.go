@@ -160,7 +160,7 @@ func newCheckpointResumeRegistry(t *testing.T) *builtins.Registry {
 	for i := range descriptors {
 		name, call := descriptors[i].Name, descriptors[i].Implementation
 		descriptors[i].Implementation = func(ctx *builtins.Execution, args []types.Value) types.Result {
-			if reason := unrepeatableCall(name, len(args)); reason != "" {
+			if reason := unrepeatableCall(name, args); reason != "" {
 				t.Skipf("%s() %s, so two runs of the program need not agree; the call was not made, so the case has no result to check", name, reason)
 			}
 			return call(ctx, args)
@@ -169,12 +169,13 @@ func newCheckpointResumeRegistry(t *testing.T) *builtins.Registry {
 	return newRegistryOrFatal(t, structuredFuzzCapabilities, descriptors)
 }
 
-// unrepeatableCall returns why a call of the named builtin with argc
-// arguments can return a different value each time a program runs, or "" if
-// its result depends only on the program and the database. A non-wizard's
-// call of a wizard-only builtin is E_PERM in both runs, but the world-history
-// lane runs as a wizard, so those are named too.
-func unrepeatableCall(name string, argc int) string {
+// unrepeatableCall returns why a call of the named builtin with args can
+// return a different value each time a program runs, or "" if its result
+// depends only on the program and the database. A non-wizard's call of a
+// wizard-only builtin is E_PERM in both runs, but the world-history lane runs
+// as a wizard, so those are named too.
+func unrepeatableCall(name string, args []types.Value) string {
+	argc := len(args)
 	switch name {
 	case "time", "ftime", "seconds_left":
 		return "reads the clock"
@@ -185,7 +186,9 @@ func unrepeatableCall(name string, argc int) string {
 	case "random", "frandom", "random_bytes":
 		return "draws random numbers"
 	case "crypt":
-		if argc == 1 {
+		// Toast's bf_crypt (crypto.cc) draws a random two-character salt
+		// when no salt is given or the salt is shorter than two bytes.
+		if argc == 1 || (argc == 2 && args[1].Type() == types.TYPE_STR && len(args[1].Str()) < 2) {
 			return "draws a random salt"
 		}
 	case "queued_tasks":
@@ -230,7 +233,7 @@ func TestCheckpointRestoredForkKeepsVerbLineNumbers(t *testing.T) {
 // two runs' clock readings were reported as a checkpoint difference. A call
 // that reads the clock or draws random numbers now skips the case.
 func TestCheckpointResumeSkipsUnrepeatableCall(t *testing.T) {
-	for _, call := range []string{"ftime()", "time()", "ctime()", "random()", "frandom(1.0, 2.0)", "random_bytes(4)", "crypt(\"a\")", "seconds_left()"} {
+	for _, call := range []string{"ftime()", "time()", "ctime()", "random()", "frandom(1.0, 2.0)", "random_bytes(4)", "crypt(\"a\")", "crypt(\"a\", \"\")", "crypt(\"a\", \" \")", "seconds_left()"} {
 		var run *testing.T
 		t.Run(call, func(t *testing.T) {
 			run = t
