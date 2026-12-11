@@ -131,6 +131,37 @@ func TestBufferedOutputCapacityCanonicalization(t *testing.T) {
 	}
 }
 
+func TestValueLimitsAndStackDepthUseSigned32BitOptions(t *testing.T) {
+	ctx := newOutputCapacityExecution(t, types.None)
+	for name, value := range map[string]int64{
+		"max_string_concat":    1<<32 + 1,
+		"max_list_value_bytes": 1<<32 + 1100,
+		"max_map_value_bytes":  1<<32 - 1,
+		"max_stack_depth":      1<<32 + 60,
+	} {
+		p := dbstore.NewProperty(types.NewInt(value), 0, dbstore.PropRead, false, true)
+		if ec := ctx.StoreTxn.DefineProperty(1, name, p); ec != types.E_NONE {
+			t.Fatalf("define %s: %v", name, ec)
+		}
+	}
+	ctx.Session.LoadServerOptionsFromStore(ctx.Store)
+	if got := ctx.Session.GetMaxStringConcat(); got != minStringConcatLimit {
+		t.Errorf("wrapped string minimum = %d, want %d", got, minStringConcatLimit)
+	}
+	if got := ctx.Session.GetMaxListValueBytes(); got != 1100 {
+		t.Errorf("wrapped list limit = %d, want 1100", got)
+	}
+	if got := ctx.Session.GetMaxMapValueBytes(); got != maxMapValueBytesLimit {
+		t.Errorf("wrapped negative map limit = %d, want %d", got, maxMapValueBytesLimit)
+	}
+	if got := ctx.Session.GetMaxStackDepth(ctx.Store); got != 60 {
+		t.Errorf("live wrapped stack depth = %d, want 60", got)
+	}
+	if got := ctx.Session.GetMaxStackDepth(nil); got != 60 {
+		t.Errorf("cached wrapped stack depth = %d, want 60", got)
+	}
+}
+
 func TestBufferedOutputCapacityReloadIsTaskLocalUntilCommit(t *testing.T) {
 	ctx := newOutputCapacityExecution(t, types.NewInt(3000))
 	ctx.Session.LoadServerOptionsFromStore(ctx.Store)

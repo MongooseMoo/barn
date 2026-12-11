@@ -274,27 +274,25 @@ func sqliteErrmsg(tls *libc.TLS, db uintptr) types.Result {
 
 var errSQLiteOutOfMemory = types.Ok(types.NewStr("out of memory"))
 
-func sqliteRunSQL(handle *sqliteHandle, sqlText string, params types.Value, headers, track, readOnly bool) (types.Result, bool) {
+func sqliteRunSQL(handle *sqliteHandle, sqlText string, params types.Value, headers, track, readOnly bool) (result types.Result, shareable bool, attachmentRejected bool) {
 	tls, db := handle.rawTLS, handle.rawDB
 	// A read inside a transaction can observe rows that are later rolled back.
 	autocommit := !track || sqlite3.Xsqlite3_get_autocommit(tls, db) != 0
 	if readOnly && !autocommit {
-		return types.Result{}, false
+		return types.Result{}, false, false
 	}
 	program := sqlitePreparation{tls: tls, db: db, track: track && autocommit}
 	if !program.open(sqlText) {
-		return errSQLiteOutOfMemory, false
+		return errSQLiteOutOfMemory, false, false
 	}
 	defer program.close()
 
-	var result types.Result
-	var shareable bool
 	if params.Type() == types.TYPE_LIST {
 		result, shareable = sqliteRawExecute(&program, params.Elements(), handle.options, readOnly)
 	} else {
 		result, shareable = sqliteRawQuery(&program, handle.options, headers, readOnly)
 	}
-	return result, autocommit && shareable
+	return result, autocommit && shareable, program.attachmentRejected
 }
 
 // sqliteRawQuery follows sqlite3_exec (sqlite.cc:485-508). Ordinary batches
@@ -314,7 +312,7 @@ func sqliteRawQuery(program *sqlitePreparation, options int64, headers, readOnly
 		stmt, rc, canShare := program.prepare(readOnly)
 		shareable = shareable && canShare
 		if rc != sqlite3.SQLITE_OK {
-			return sqliteErrmsg(program.tls, program.db), false
+			return sqliteQueryError(program, rc), false
 		}
 		if stmt == 0 {
 			continue
@@ -325,7 +323,7 @@ func sqliteRawQuery(program *sqlitePreparation, options int64, headers, readOnly
 				return types.Result{}, false
 			}
 		} else {
-			rows, rc = sqliteQueryRows(program.tls, stmt, rows, options, headers)
+			rows, rc = sqliteQueryRows(program, stmt, rows, options, headers)
 			if rc != sqlite3.SQLITE_OK {
 				return sqliteQueryError(program, rc), shareable
 			}
@@ -333,7 +331,7 @@ func sqliteRawQuery(program *sqlitePreparation, options int64, headers, readOnly
 	}
 	for i, stmt := range prepared {
 		var rc int32
-		rows, rc = sqliteQueryRows(program.tls, stmt, rows, options, headers)
+		rows, rc = sqliteQueryRows(program, stmt, rows, options, headers)
 		prepared[i] = 0 // sqliteQueryRows finalized this statement.
 		if rc != sqlite3.SQLITE_OK {
 			return sqliteQueryError(program, rc), true
@@ -343,14 +341,22 @@ func sqliteRawQuery(program *sqlitePreparation, options int64, headers, readOnly
 }
 
 func sqliteQueryError(program *sqlitePreparation, rc int32) types.Result {
+	if program.err != "" {
+		return types.Ok(types.NewStr(program.err))
+	}
 	if rc == sqlite3.SQLITE_NOMEM {
 		return errSQLiteOutOfMemory
 	}
 	return sqliteErrmsg(program.tls, program.db)
 }
 
-func sqliteQueryRows(tls *libc.TLS, stmt uintptr, rows []types.Value, options int64, headers bool) ([]types.Value, int32) {
-	rc := sqlite3.Xsqlite3_step(tls, stmt)
+func sqliteQueryRows(program *sqlitePreparation, stmt uintptr, rows []types.Value, options int64, headers bool) ([]types.Value, int32) {
+	tls := program.tls
+	rc := program.step(stmt)
+	if program.attachmentRejected {
+		sqlite3.Xsqlite3_finalize(tls, stmt)
+		return nil, rc
+	}
 	columns := sqlite3.Xsqlite3_column_count(tls, stmt)
 	for rc == sqlite3.SQLITE_ROW {
 		row := make([]types.Value, 0, columns)
@@ -403,10 +409,10 @@ func sqliteBindParameter(tls *libc.TLS, stmt uintptr, index int32, value types.V
 
 // sqliteRawExecute is sqlite_execute_thread_callback (sqlite.cc:369-452).
 func sqliteRawExecute(program *sqlitePreparation, params []types.Value, options int64, readOnly bool) (types.Result, bool) {
-	tls, db := program.tls, program.db
+	tls := program.tls
 	stmt, rc, shareable := program.prepare(readOnly)
 	if rc != sqlite3.SQLITE_OK {
-		return sqliteErrmsg(tls, db), false
+		return sqliteQueryError(program, rc), false
 	}
 	// Empty text prepares to no statement; binding and stepping it fail with
 	// SQLITE_MISUSE without setting an error, so errmsg is "not an error".
@@ -425,9 +431,9 @@ func sqliteRawExecute(program *sqlitePreparation, params []types.Value, options 
 		sqliteBindParameter(tls, stmt, int32(i+1), param)
 	}
 
-	rc = sqlite3.Xsqlite3_step(tls, stmt)
+	rc = program.step(stmt)
 	if rc != sqlite3.SQLITE_OK && rc != sqlite3.SQLITE_DONE && rc != sqlite3.SQLITE_ROW {
-		return sqliteErrmsg(tls, db), shareable
+		return sqliteQueryError(program, rc), shareable
 	}
 	columns := sqlite3.Xsqlite3_column_count(tls, stmt)
 	rows := make([]types.Value, 0)
@@ -587,6 +593,15 @@ func sqliteSetUpConnection(tls *libc.TLS, db uintptr, limits map[int64]int64, ca
 	if rc := sqlite3.Xsqlite3_create_function_v2(tls, db, sqliteRegexpName, 2,
 		sqlite3.SQLITE_UTF8|sqlite3.SQLITE_DETERMINISTIC, db, sqliteRegexpFn, 0, 0, sqliteRegexpDestroyFn); rc != sqlite3.SQLITE_OK {
 		return fmt.Errorf("registering SQLite REGEXP: %s", libc.GoString(sqlite3.Xsqlite3_errstr(tls, rc)))
+	}
+	attachmentName := sqliteCString(tls, sqliteAttachmentFunction)
+	if attachmentName == 0 {
+		return fmt.Errorf("allocating SQLite attachment function name")
+	}
+	defer sqlite3.Xsqlite3_free(tls, attachmentName)
+	if rc := sqlite3.Xsqlite3_create_function_v2(tls, db, attachmentName, 1,
+		sqlite3.SQLITE_UTF8|sqlite3.SQLITE_DIRECTONLY, 0, sqliteAttachmentPathFn, 0, 0, 0); rc != sqlite3.SQLITE_OK {
+		return fmt.Errorf("registering SQLite attachment path function: %s", libc.GoString(sqlite3.Xsqlite3_errstr(tls, rc)))
 	}
 	for category, value := range limits {
 		sqliteApplyLimit(db, category, value)

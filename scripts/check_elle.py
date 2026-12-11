@@ -18,7 +18,7 @@ FAULTS = ["property-reads", "scalar-reads", "verb-reads", "relationship-reads",
           "commit-exclusion", "valid-reads", "ring-reads", "map-key-metadata",
           "map-key-presence", "map-key-whole-read", "hot-map-carry",
           "hot-memo-guard", "property-scans", "property-shapes", "verb-scans",
-          "verb-memo", "players-read"]
+          "verb-memo", "players-read", "resolution-absence"]
 
 
 def verdict(output, history):
@@ -102,9 +102,12 @@ def check_isolation_cases(args, cases):
         # Every fault targets append read-modify-write isolation; blind-write
         # register checking is required for healthy cases only.
         for model in ("list-append",) if fault else ("list-append", "rw-register"):
-            record, failures = check_history(args.java, args.jar, case / f"{model}.edn", case, {
+            details = {
                 "case": label, "seed": seed, "model": model, "fault": fault,
-                "go_command": command})
+                "go_command": command}
+            if fault == "resolution-absence":
+                details["witness_terms"] = ("definition-dispatch-recreate", "definition-ledger")
+            record, failures = check_history(args.java, args.jar, case / f"{model}.edn", case, details)
             results.append(record)
             errors.extend(failures)
         if fault == "hot-memo-guard":

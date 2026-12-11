@@ -102,14 +102,14 @@ func (tx *StoreTxn) SetVerbCode(objID types.ObjID, name string, lines []string) 
 	// set_verb_code operates only on a verb DEFINED ON THIS OBJECT (Toast
 	// bf_set_verb_code -> find_described_verb -> db_find_defined_verb;
 	// src/verbs.cc:528). Inherited verb -> E_VERBNF, ancestor untouched.
-	if _, _, err := tx.findVerbOnObject(objID, name); err != nil {
+	if _, _, err := tx.findVerbOnObject(objID, name, -1); err != nil {
 		return types.E_VERBNF
 	}
 	// stageVerbCode changes the verb in the txn-private copy. Privatize the object
 	// and re-resolve: findVerbOnObject reads through tx.object, so the re-resolve
 	// returns the copy and the verb's index in it.
 	tx.mutableFacets(objID, facetVerbs)
-	obj, index, err := tx.findVerbOnObject(objID, name)
+	obj, index, err := tx.findVerbOnObject(objID, name, -1)
 	if err != nil {
 		return types.E_VERBNF
 	}
@@ -260,6 +260,7 @@ func (tx *StoreTxn) walkVerb(objID types.ObjID, verbName string, requireExecute 
 		// (a:verb()) finds the anonymous entry node, then walks its numbered parents.
 		obj := tx.object(current)
 		if !validLiveObject(obj) {
+			tx.markResolutionAbsence(current, obj)
 			sc.steps = append(sc.steps, verbWalkStep{id: current, obj: obj})
 			continue
 		}
@@ -289,17 +290,30 @@ func (tx *StoreTxn) walkVerb(objID types.ObjID, verbName string, requireExecute 
 // when the name resolves only to an inherited verb. Matching honors aliases and
 // the `*` wildcard, exactly like FindVerb but limited to this one object.
 func (tx *StoreTxn) FindVerbOnObject(objID types.ObjID, verbName string) (VerbView, error) {
-	obj, index, err := tx.findVerbOnObject(objID, verbName)
+	verb, _, err := tx.FindDefinedVerb(objID, verbName, -1)
+	return verb, err
+}
+
+// FindDefinedVerb finds the first own verb matching the name or numericIndex.
+// Pass -1 to match only by name. The returned index identifies the matched verb.
+func (tx *StoreTxn) FindDefinedVerb(objID types.ObjID, verbName string, numericIndex int) (VerbView, int, error) {
+	obj, index, err := tx.findVerbOnObject(objID, verbName, numericIndex)
 	if err != nil {
-		return VerbView{}, err
+		return VerbView{}, -1, err
 	}
-	return obj.verbList[index].View(), nil
+	return obj.verbList[index].View(), index, nil
 }
 
 // ResolveVerbOnObject resolves verbName against the transaction's current
 // object view and returns an opaque reference for exact staged deletion.
 func (tx *StoreTxn) ResolveVerbOnObject(objID types.ObjID, verbName string) (ResolvedVerb, error) {
-	obj, index, err := tx.findVerbOnObject(objID, verbName)
+	return tx.ResolveDefinedVerb(objID, verbName, -1)
+}
+
+// ResolveDefinedVerb resolves the first own verb matching the name or
+// numericIndex for an exact staged deletion. Pass -1 to match only by name.
+func (tx *StoreTxn) ResolveDefinedVerb(objID types.ObjID, verbName string, numericIndex int) (ResolvedVerb, error) {
+	obj, index, err := tx.findVerbOnObject(objID, verbName, numericIndex)
 	if err != nil {
 		return ResolvedVerb{}, err
 	}
@@ -307,9 +321,8 @@ func (tx *StoreTxn) ResolveVerbOnObject(objID types.ObjID, verbName string) (Res
 }
 
 // findVerbOnObject returns the view of objID it searched and the index of the
-// first verb, in definition order, whose name or alias matches verbName: Toast
-// resolves alias collisions by definition order.
-func (tx *StoreTxn) findVerbOnObject(objID types.ObjID, verbName string) (*Object, int, error) {
+// first verb, in definition order, whose index, name or alias matches.
+func (tx *StoreTxn) findVerbOnObject(objID types.ObjID, verbName string, numericIndex int) (*Object, int, error) {
 	obj := tx.object(objID)
 	if !validLiveObject(obj) {
 		return nil, -1, fmt.Errorf("verb not found: %s", verbName)
@@ -320,7 +333,7 @@ func (tx *StoreTxn) findVerbOnObject(objID types.ObjID, verbName string) (*Objec
 		// Toast verbcasecmp begins with a pointer check, so the names string
 		// verbs() returned for this verb matches it even when it holds several
 		// names or a "*", while a typed literal with the same text does not.
-		if verb.isNamesString(verbName) {
+		if index == numericIndex || verb.isNamesString(verbName) {
 			tx.markVerbRead(objID, verb)
 			return obj, index, nil
 		}
@@ -408,6 +421,7 @@ func (tx *StoreTxn) ResolveVerbByIndex(objID types.ObjID, index int) (ResolvedVe
 func (tx *StoreTxn) FindParentVerb(verbLoc types.ObjID, verbName string) (VerbView, types.ObjID, error) {
 	verbLocObj := tx.object(verbLoc)
 	if !validLiveObject(verbLocObj) {
+		tx.markResolutionAbsence(verbLoc, verbLocObj)
 		return VerbView{}, types.ObjNothing, fmt.Errorf("defining object #%d not found", verbLoc)
 	}
 
@@ -443,6 +457,7 @@ func (tx *StoreTxn) FindParentVerb(verbLoc types.ObjID, verbName string) (VerbVi
 
 		obj := tx.object(current)
 		if !validLiveObject(obj) {
+			tx.markResolutionAbsence(current, obj)
 			continue
 		}
 		tx.markVerbScan(current, obj)

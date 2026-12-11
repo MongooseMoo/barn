@@ -1,7 +1,7 @@
 name: reset_max_object_reuse
 description: Creation reuses the first trailing numbered slot after recycle and reset.
 requires:
-  builtins: [create, recycle, reset_max_object, valid, max_object, recreate, toobj, toint, server_log, chparent, renumber]
+  builtins: [create, recycle, reset_max_object, valid, max_object, recreate, toobj, toint, server_log, chparent, renumber, add_verb, set_verb_code, parent]
 
 tests:
   - name: create_reuses_first_recycled_id_after_reset_{count}
@@ -63,6 +63,42 @@ tests:
         as: wizard
         expect:
           value: [1, 1]
+  - name: recreate_checks_validity_owner_and_parent_fertility
+    steps:
+      - run: |
+          programmer = create($nothing);
+          fertile = create($nothing);
+          fertile.f = 1;
+          closed = create($nothing);
+          first = create($nothing);
+          second = create($nothing);
+          third = create($nothing);
+          retired_owner = create($nothing);
+          add_verb(programmer, {programmer, "rxd", "run"}, {"this", "none", "this"});
+          set_verb_code(programmer, "run", {"return recreate(@args);"});
+          for obj in ({first, second, third, retired_owner})
+            recycle(obj);
+          endfor
+          try
+            live = `programmer:run(closed, fertile) ! ANY';
+            invalid_parent = `programmer:run(first, retired_owner, player) ! ANY';
+            invalid_owner = `programmer:run(first, fertile, player) ! ANY';
+            infertile = `programmer:run(first, closed) ! ANY';
+            first_ok = programmer:run(first, fertile) == first;
+            second_ok = programmer:run(second, fertile, retired_owner) == second;
+            third_ok = recreate(third, $nothing, $nothing) == third;
+            return {live, invalid_parent, invalid_owner, infertile, first_ok,
+                    second_ok, third_ok, first.owner == programmer,
+                    second.owner == programmer, third.owner == player,
+                    parent(first) == fertile, parent(second) == fertile};
+          finally
+            for obj in ({first, second, third, retired_owner, closed, fertile, programmer})
+              if (valid(obj)) recycle(obj); endif
+            endfor
+          endtry
+        as: wizard
+        expect:
+          value: [E_INVARG, E_INVARG, E_PERM, E_PERM, 1, 1, 1, 1, 1, 1, 1, 1]
   - name: reset_sees_recycle_staged_after_an_earlier_irreversible_effect
     steps:
       - run: |

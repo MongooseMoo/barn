@@ -871,7 +871,7 @@ func (p *InputProcessor) processCommand(input command.InputEvent) {
 	cmd := command.ParsePlayerCommand(p.store, player, location, input.Line)
 	cmd.Diagnostic = input.Diagnostic
 	input.Diagnostic.Classify("command")
-	if cmd.Verb == "" {
+	if len(cmd.Words) == 0 {
 		return
 	}
 
@@ -885,11 +885,7 @@ func (p *InputProcessor) processCommand(input command.InputEvent) {
 		_ = conn.Send(outputPrefix)
 	}
 
-	commandWords := cmd.Words
-	if len(commandWords) == 0 {
-		commandWords = append([]string{cmd.Verb}, cmd.Args...)
-	}
-	handled, _ := p.callDoCommand(conn.ListenerObject(), player, commandWords, input.Line, p.commandTaskStarted(conn, input.Diagnostic))
+	handled, _ := p.callDoCommand(conn.ListenerObject(), player, cmd.Words, input.Line, p.commandTaskStarted(conn, input.Diagnostic))
 	if handled {
 		if outputSuffix != "" {
 			_ = conn.Send(outputSuffix)

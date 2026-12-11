@@ -1,0 +1,31 @@
+name: connection_query_authority
+description: Connection queries apply their permission and connection checks in MOO order.
+requires:
+  builtins: [create, recycle, add_verb, set_verb_code, connection_name, connection_name_lookup, connection_info, connection_options, buffered_output_length]
+
+tests:
+  - name: distinguishes_permission_and_missing_connection
+    permission: wizard
+    steps:
+      - run: |
+          caller = create($nothing);
+          offline = create($nothing);
+          add_verb(caller, {caller, "rxd", "probe"}, {"this", "none", "this"});
+          set_verb_code(caller, "probe", {
+            "target = args[1];",
+            "return {`connection_name(target) ! ANY',",
+            "`connection_name_lookup(target) ! ANY',",
+            "`connection_info(target) ! ANY',",
+            "`connection_options(target) ! ANY',",
+            "`connection_options(target, \"binary\") ! ANY',",
+            "`buffered_output_length(target) ! ANY'};"
+          });
+          try
+            return {typeof(connection_info(player)) == MAP,
+                    caller:probe(player), caller:probe(offline)};
+          finally
+            recycle(caller);
+            recycle(offline);
+          endtry
+        expect:
+          value: [1, [E_PERM, E_PERM, E_PERM, E_PERM, E_PERM, E_PERM], [E_PERM, E_PERM, E_INVARG, E_INVARG, E_INVARG, E_INVARG]]

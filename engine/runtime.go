@@ -109,6 +109,11 @@ func newRuntimeWithRegistry(store *dbstore.Store, options config.Options, worker
 		cancel:                cancel,
 	}
 	host := builtins.Host{TaskManager: manager, RuntimeContext: ctx}
+	host.TrySuspend = func(execution *builtins.Execution, seconds float64) bool {
+		return manager.withBackgroundQueueSlot(execution.StoreTxn, execution.Programmer, func() {
+			execution.Task.SuspendSeconds(seconds)
+		})
+	}
 	host.VerbCaller = func(objID types.ObjID, verbName string, args []types.Value, execution *builtins.Execution) types.Result {
 		var tc *task.Context
 		if execution != nil {
