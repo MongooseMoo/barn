@@ -32,6 +32,9 @@ This is a wall-time budget, not a measured CPU overhead percentage. Every initia
 finding needs a second matching replay in another process before reporting.
 Insufficient confirmation time, timeout, missing records, build failure and
 inconclusive results remain incomplete, and cycle acceptance rejects them.
+A case skipped by the existing source-fuzz bounds is recorded as skipped with
+its Go log. A batch with only skipped cases remains incomplete. A healthy batch
+requires a completed healthy replay and no incomplete or inconclusive cases.
 
 Each replay keeps its original Go corpus record, decoded source, commands and
 toolchain, sample series, before/after heap profiles, full stacks and native leak

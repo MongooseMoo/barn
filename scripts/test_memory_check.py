@@ -135,6 +135,9 @@ class MemoryEvidenceTests(unittest.TestCase):
         corpus.mkdir(parents=True)
         raw = (mc.ROOT / "scripts/fixtures/memory/source").read_bytes()
         (corpus / "public-input").write_bytes(raw)
+        oversized = ('go test fuzz v1\n' + 'string(' + json.dumps(
+            'return generate_json("' + 'a' * (17 * 1024) + '");') + ')\n').encode()
+        (corpus / "oversized-input").write_bytes(oversized)
         command = [os.sys.executable, str(mc.ROOT / "scripts/memory_check.py"), "--cache", str(cache),
                    "--target", target, "--output", str(self.root / "evidence"), "--seconds", "60"]
         run = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -145,9 +148,24 @@ class MemoryEvidenceTests(unittest.TestCase):
         for boundary in ("runner_before", "runner_after"):
             self.assertIn("not attributable", result[boundary]["runner_scope"])
             self.assertTrue((self.root / "evidence" / boundary.replace("_", "-")).is_dir())
-        record = result["records"][0]
+        records = {record["verdict"]: record for record in result["records"]}
+        record = records["healthy"]
         self.assertEqual(Path(record["input_path"]).read_bytes(), raw)
         self.assertEqual(len(record["attempts"][0]["result"]["samples"]), 7)
+        skipped = records["skipped"]
+        self.assertEqual(Path(skipped["input_path"]).read_bytes(), oversized)
+        attempt = skipped["attempts"][0]
+        self.assertEqual(attempt["exit_code"], 0)
+        self.assertIn("over the 16384-byte bound", (Path(attempt["evidence"]) / "go.log").read_text())
+
+        (corpus / "public-input").unlink()
+        command[command.index("--output") + 1] = str(self.root / "skips-only")
+        run = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             timeout=75, check=False, text=True)
+        self.assertEqual(run.returncode, 2, run.stdout)
+        result = json.loads((self.root / "skips-only/results.json").read_text())
+        self.assertEqual(result["verdict"], "incomplete")
+        self.assertEqual([row["verdict"] for row in result["records"]], ["skipped"])
 
     def test_report_requires_two_matching_replays_and_preserves_exact_record(self):
         record = self.root / "input"
@@ -208,6 +226,22 @@ class MemoryEvidenceTests(unittest.TestCase):
         finding = memory_reports(report, "FuzzSourceExecution", "test-revision")[0]
         self.assertEqual(finding["kind"], "infrastructure")
         self.assertEqual(finding["first_error"], "memory replay incomplete: replay build exited 1")
+
+    def test_missing_replay_report_keeps_go_failure(self):
+        def run(command, **kwargs):
+            kwargs["stdout"].write("panic: runtime failed\n")
+            return SimpleNamespace(returncode=2)
+
+        with patch.object(mc.subprocess, "run", side_effect=run):
+            attempt = mc.replay_attempt(self.root / "test", self.root / "input", self.root / "attempt", 1)
+        self.assertEqual(attempt["verdict"], "incomplete")
+        self.assertEqual(attempt["exit_code"], 2)
+        self.assertIn("replay.json", attempt["error"])
+        report = self.root / "results.json"
+        report.write_text(json.dumps({"verdict": "incomplete", "records": [
+            {"input_path": "input", "verdict": "incomplete", "attempts": [attempt]}]}))
+        finding = memory_reports(report, "FuzzSourceExecution", "test-revision")[0]
+        self.assertIn("panic: runtime failed", finding["first_error"])
 
 
 if __name__ == "__main__":
