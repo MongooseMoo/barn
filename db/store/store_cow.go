@@ -191,14 +191,16 @@ func (tx *StoreTxn) writesByObject() writeSet {
 	return writes
 }
 
-// ownImage gives w an image of id that this commit may change: a clone of the
+// ownImage gives w an image of id that this commit may change: the detached
 // created base with every version at ts, the anonymous object itself (anonymous
 // objects have no slot and are changed in place, under store.mu.Lock), or a
 // clone of the published image, which w.old keeps for history. The clone shares
 // the published image's verb nodes; applyTailWrites copies one before changing it.
 func (s *Store) ownImage(id types.ObjID, w *objectWrites, ts uint64, shareUnchanged bool) {
 	if w.created != nil {
-		w.img = cloneObjectForReadTxn(w.created)
+		// Publication starts after all fallible checks and consumes the staged
+		// writes. The transaction's read-your-writes image is a separate object.
+		w.img = w.created
 		stampObjectAll(w.img, ts)
 		return
 	}
