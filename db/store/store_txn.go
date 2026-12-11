@@ -120,6 +120,7 @@ type txnMeta struct {
 	conflicts     []ReadConflict
 	conflictLabel ConflictLabel
 	readClocks    map[propertyReadKey]uint64
+	valueSizes    types.ValueSizer
 	// WAIF class resolutions belong to this snapshot and are rebuilt after
 	// renewing. The dependency read sets are carried and validated separately.
 	waifClasses map[types.ObjID]*waifClassDefinitions

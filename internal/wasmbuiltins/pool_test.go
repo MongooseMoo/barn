@@ -211,6 +211,70 @@ func TestCloseWaitsForBackgroundReset(t *testing.T) {
 	}
 }
 
+type resetDeadlineGate struct {
+	context.Context
+	entered, proceed chan struct{}
+}
+
+func (ctx resetDeadlineGate) Deadline() (time.Time, bool) {
+	close(ctx.entered)
+	<-ctx.proceed
+	return ctx.Context.Deadline()
+}
+
+func TestCloseCancelsBackgroundResetBeforeDisposal(t *testing.T) {
+	m := poolManager(t, "example")
+	g := m.modules["example"]
+	guest := g.pool[0]
+	gate := resetDeadlineGate{m.resetCtx, make(chan struct{}), make(chan struct{})}
+	m.resetCtx = gate
+	defer func() {
+		if gate.proceed != nil {
+			close(gate.proceed)
+		}
+	}()
+	callInt(t, m, 0, "example.counter")
+	select {
+	case <-gate.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Call did not start its background reset")
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- m.Close() }()
+	select {
+	case <-gate.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not cancel the reset context")
+	}
+	m.mu.Lock()
+	refs, resetting := g.refs, g.resetting
+	m.mu.Unlock()
+	if refs != 1 || resetting != 1 {
+		t.Fatalf("reset reached disposal early: refs=%d resetting=%d", refs, resetting)
+	}
+	select {
+	case err := <-closed:
+		t.Fatalf("Close returned while the reset owned the guest: %v", err)
+	default:
+	}
+	close(gate.proceed)
+	gate.proceed = nil
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not finish after reset cancellation")
+	}
+	if g.refs != 0 || g.resetting != 0 || len(g.pool) != 0 {
+		t.Fatalf("after close: refs=%d resetting=%d pool=%d", g.refs, g.resetting, len(g.pool))
+	}
+	if _, err := guest.Call(context.Background(), "counter"); err == nil {
+		t.Fatal("discarded guest accepted a call after Close")
+	}
+}
+
 // inFlightReset takes module's pooled guest and accounts it as a reset in
 // flight, as Call's release does, so a test decides when it finishes with
 // m.releaseReset.
@@ -325,6 +389,46 @@ func TestWaitForResetContextEnds(t *testing.T) {
 	}
 	if got := callInt(t, m, 0, "example.counter"); got != 1 {
 		t.Fatalf("counter after: %d", got)
+	}
+}
+
+func TestCanceledPoolWaiterLeavesOtherCallerWaiting(t *testing.T) {
+	m := poolManager(t, "example")
+	g, guest := inFlightReset(t, m, "example")
+	released := false
+	defer func() {
+		if !released {
+			m.releaseReset(g, guest, true)
+		}
+	}()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	canceled, other := make(chan types.Result, 1), make(chan types.Result, 1)
+	go func() { canceled <- m.Call(ctx, 1, "example.counter", nil) }()
+	go func() { other <- m.Call(context.Background(), 1, "example.counter", nil) }()
+	waitRefs(t, m, g, 3)
+	cancel()
+	if got := callResult(t, canceled); got.Error != types.E_QUOTA {
+		t.Fatalf("canceled call = %+v, want E_QUOTA", got)
+	}
+	m.mu.Lock()
+	refs, resets, principal := g.refs, g.resetting, m.principals[1]
+	m.mu.Unlock()
+	if refs != 2 || resets != 1 || principal != 1 || len(m.calls) != 1 {
+		t.Fatalf("after cancellation: refs=%d resets=%d principal=%d calls=%d, want reset and one waiter", refs, resets, principal, len(m.calls))
+	}
+	select {
+	case got := <-other:
+		t.Fatalf("other caller completed before reset: %+v", got)
+	default:
+	}
+	m.releaseReset(g, guest, true)
+	released = true
+	if got := callResult(t, other); got.IsError() || got.Val.Int() != 1 {
+		t.Fatalf("other call after reset = %+v, want 1", got)
+	}
+	if pool := pooled(t, m, "example"); len(pool) != 1 || pool[0] != guest {
+		t.Fatalf("other caller did not reuse the reset guest: %v", pool)
 	}
 }
 

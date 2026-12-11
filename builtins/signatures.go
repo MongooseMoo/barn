@@ -84,12 +84,12 @@ func flagArg(v types.Value) (truth, ok bool) {
 	return v.Truthy(), true
 }
 
-func validateFunctionArgs(sig Signature, args []types.Value) types.ErrorCode {
+func validateFunctionArgs(sig Signature, args []types.Value) (code types.ErrorCode, index int, expectedType int64) {
 	if int64(len(args)) < sig.MinArgs {
-		return types.E_ARGS
+		return types.E_ARGS, 0, 0
 	}
 	if sig.MaxArgs >= 0 && int64(len(args)) > sig.MaxArgs {
-		return types.E_ARGS
+		return types.E_ARGS, 0, 0
 	}
 	for i, expected := range sig.ArgTypes {
 		if i >= len(args) {
@@ -106,22 +106,39 @@ func validateFunctionArgs(sig Signature, args []types.Value) types.ErrorCode {
 			continue
 		}
 		if !valueMatchesFunctionArgType(args[i], expected) {
-			return types.E_TYPE
+			return types.E_TYPE, i, expected
 		}
 	}
 	if sig.VariadicType != nil {
 		for i := len(sig.ArgTypes); i < len(args); i++ {
 			if !valueMatchesFunctionArgType(args[i], *sig.VariadicType) {
-				return types.E_TYPE
+				return types.E_TYPE, i, *sig.VariadicType
 			}
 		}
 	}
-	return types.E_NONE
+	return types.E_NONE, 0, 0
 }
 
-func functionArgError(sig Signature, args []types.Value, code types.ErrorCode) types.Result {
-	if code != types.E_ARGS || sig.PlainArityError {
-		return types.Err(code)
+func functionArgTypeError(function string, position int, expected int64, actual types.Value) types.Result {
+	var expectedName string
+	switch expected {
+	case argNumeric:
+		expectedName = "number"
+	case argFlag:
+		expectedName = "integer or boolean"
+	default:
+		expectedName = types.TypeCode(expected).ToastName()
+	}
+	message := fmt.Sprintf("Type mismatch (args[%d] of %s() expected %s; got %s)", position, function, expectedName, actual.Type().ToastName())
+	return types.Raise(types.NewErr(types.E_TYPE), message, types.NewInt(0))
+}
+
+func functionArgError(name string, sig Signature, args []types.Value, code types.ErrorCode, index int, expectedType int64) types.Result {
+	if code == types.E_TYPE {
+		return functionArgTypeError(name, index+1, expectedType, args[index])
+	}
+	if sig.PlainArityError {
+		return types.Err(types.E_ARGS)
 	}
 	// functions.cc call_bi_func: "expected MIN-MAX" whenever the bounds differ
 	// (a variadic MAX of -1 prints as "MIN--1"), "expected N" otherwise.

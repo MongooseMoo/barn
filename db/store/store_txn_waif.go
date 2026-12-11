@@ -3,6 +3,7 @@ package store
 import (
 	"container/heap"
 	"maps"
+	"slices"
 	"strings"
 	"unsafe"
 
@@ -20,7 +21,8 @@ type waifTxnImage struct {
 }
 
 type waifClassDefinitions struct {
-	names map[string]string
+	names         map[string]string
+	overflowSlots []string
 }
 
 func (image *waifTxnImage) stage() {
@@ -49,8 +51,13 @@ func (tx *StoreTxn) WaifClass(value types.Value) (types.ObjID, types.ErrorCode) 
 // SyncWaifProperties lazily discards overrides whose class slots have gone.
 // Observing a dead class also invalidates this WAIF image permanently.
 func (tx *StoreTxn) SyncWaifProperties(value types.Value) (types.ObjID, types.ErrorCode) {
+	_, class, errCode := tx.syncWaifProperties(value)
+	return class, errCode
+}
+
+func (tx *StoreTxn) syncWaifProperties(value types.Value) (*waifTxnImage, types.ObjID, types.ErrorCode) {
 	if tx == nil || tx.store == nil {
-		return types.ObjNothing, types.E_INVARG
+		return nil, types.ObjNothing, types.E_INVARG
 	}
 	var image *waifTxnImage
 	var ec types.ErrorCode
@@ -62,11 +69,11 @@ func (tx *StoreTxn) SyncWaifProperties(value types.Value) (types.ObjID, types.Er
 		image, ec = tx.waifImage(value)
 	}
 	if ec != types.E_NONE {
-		return types.ObjNothing, ec
+		return nil, types.ObjNothing, ec
 	}
 	classID := image.class()
 	if classID == types.ObjNothing {
-		return classID, types.E_NONE
+		return image, classID, types.E_NONE
 	}
 	var class *Object
 	if tx.direct {
@@ -116,7 +123,7 @@ func (tx *StoreTxn) SyncWaifProperties(value types.Value) (types.ObjID, types.Er
 	if tx.direct && image.staged != nil {
 		tx.store.publishWaifLocked(image, tx.store.bumpClockLocked())
 	}
-	return classID, types.E_NONE
+	return image, classID, types.E_NONE
 }
 
 func (tx *StoreTxn) resolveWaifClass(class *Object) *waifClassDefinitions {
@@ -135,7 +142,8 @@ func (tx *StoreTxn) resolveWaifClass(class *Object) *waifClassDefinitions {
 	if cached := (*classes)[class.id]; cached != nil {
 		return cached
 	}
-	resolved := &waifClassDefinitions{names: tx.waifDefinitionNames(class)}
+	resolved := &waifClassDefinitions{}
+	resolved.names = tx.waifDefinitionNames(class, &resolved.overflowSlots)
 	lazySet(classes, class.id, resolved)
 	return resolved
 }
@@ -149,18 +157,20 @@ func (tx *StoreTxn) invalidateWaifClasses() {
 // waifDefinitionNames retains the original definition-name strings. Toast
 // reconciles slots by name identity, so a literal reused by the program can
 // retain an override while a freshly constructed equal name replaces it.
-func (tx *StoreTxn) waifDefinitionNames(class *Object) map[string]string {
+func (tx *StoreTxn) waifDefinitionNames(class *Object, overflow *[]string) map[string]string {
 	var names map[string]string
 	visited := make(map[types.ObjID]bool)
-	queue := []types.ObjID{class.id}
-	for i := 0; i < len(queue); i++ {
-		id := queue[i]
+	stack := []types.ObjID{class.id}
+	for len(stack) != 0 {
+		last := len(stack) - 1
+		id := stack[last]
+		stack = stack[:last]
 		if visited[id] {
 			continue
 		}
 		visited[id] = true
 		obj := class
-		if i != 0 {
+		if id != class.id {
 			if tx.direct {
 				obj = tx.store.liveObjectLocked(id)
 			} else {
@@ -176,11 +186,20 @@ func (tx *StoreTxn) waifDefinitionNames(class *Object) map[string]string {
 			if strings.HasPrefix(name, ":") {
 				key := propertyNameKey(name[1:])
 				if names[key] == "" {
+					// Stock 64-bit Toast has three 32-bit slot bitmap words.
+					// Definitions beyond the bitmap always occupy a Var.
+					const bitmapSlots = 96
+					if overflow != nil && len(names) >= bitmapSlots {
+						*overflow = append(*overflow, key)
+					}
 					lazySet(&names, key, name)
 				}
 			}
 		}
-		queue = append(queue, obj.parents...)
+		// Toast lays out WAIF slots in depth-first ancestor order.
+		for _, parent := range slices.Backward(obj.parents) {
+			stack = append(stack, parent)
+		}
 	}
 	return names
 }
@@ -267,6 +286,38 @@ func (tx *StoreTxn) WaifProperties(value types.Value) (map[string]types.Value, t
 		return maps.Clone(image.staged), types.E_NONE
 	}
 	return image.base.Properties(), types.E_NONE
+}
+
+// ValueBytes measures mutable WAIF slots in this transaction's view. Any
+// collection sizes that depend on the view disappear with this transaction.
+func (tx *StoreTxn) ValueBytes(value types.Value) int {
+	if tx == nil || !value.MayHoldFinalizable() {
+		return types.ValueBytes(value)
+	}
+	if tx.direct {
+		var sizer types.ValueSizer
+		return sizer.Bytes(value, tx.valueSizeWaifProperties)
+	}
+	return tx.ensureMeta().valueSizes.Bytes(value, tx.valueSizeWaifProperties)
+}
+
+func (tx *StoreTxn) valueSizeWaifProperties(value types.Value) map[string]types.Value {
+	image, class, errCode := tx.syncWaifProperties(value)
+	if errCode != types.E_NONE || class == types.ObjNothing {
+		return nil
+	}
+	var properties map[string]types.Value
+	if image.staged != nil {
+		properties = maps.Clone(image.staged)
+	} else {
+		properties = image.base.Properties()
+	}
+	for _, name := range image.checkedClass.overflowSlots {
+		if _, assigned := properties[name]; !assigned {
+			lazySet(&properties, name, types.None)
+		}
+	}
+	return properties
 }
 
 func (tx *StoreTxn) SetWaifProperty(value types.Value, name string, next types.Value) types.ErrorCode {

@@ -403,7 +403,7 @@ func TestVerbCallSiteRecordFollowsResolveGeneration(t *testing.T) {
 	}
 
 	key := verbResolveKey{objID: 2, name: "look", requireExecute: true}
-	tx.storeVerbMemoUse(key, tx.verbResolve[key])
+	tx.storeVerbResolveEntry(key, tx.verbResolve[key])
 	if current() {
 		t.Fatal("overwriting the site's key left the copy current")
 	}
@@ -420,7 +420,7 @@ func TestVerbCallSiteRecordFollowsResolveGeneration(t *testing.T) {
 	}
 	tx.findVerb(2, "overflow", true)
 	if current() {
-		t.Fatal("replacing the full records map left the copy current")
+		t.Fatal("clearing the full records map left the copy current")
 	}
 }
 
@@ -450,8 +450,8 @@ func TestVerbWalkOverwriteMovesResolveGeneration(t *testing.T) {
 	}
 }
 
-// Filing a dispatch memo record under a new key when the map is full replaces
-// the map, so it must also move the generation.
+// Filing a dispatch memo record under a new key when the map is full clears
+// its records, so it must also move the generation.
 func TestVerbMemoUseOverflowMovesResolveGeneration(t *testing.T) {
 	s := siteWorld(t)
 	warm := s.BeginSnapshot(0)
@@ -471,9 +471,9 @@ func TestVerbMemoUseOverflowMovesResolveGeneration(t *testing.T) {
 	}
 	tx.findVerb(3, "look", true) // a memo hit filed under a new key
 	if _, ok := tx.verbResolve[verbResolveKey{objID: 2, name: "look", requireExecute: true}]; ok {
-		t.Fatal("the memo hit did not replace the full records map")
+		t.Fatal("the memo hit did not clear the full records map")
 	}
 	if record.gen == tx.verbResolveGen {
-		t.Fatal("replacing the full records map from a memo hit left the copy current")
+		t.Fatal("clearing the full records map from a memo hit left the copy current")
 	}
 }

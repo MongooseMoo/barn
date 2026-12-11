@@ -39,12 +39,16 @@ func immutFixture(t testing.TB, n int) (*Store, []types.ObjID) {
 func TestMovePublishesNewImageNotInPlace(t *testing.T) {
 	s, ids := immutFixture(t, 3)
 	roomA, roomB, thing := ids[0], ids[1], ids[2]
+	if ec := s.DirectTxn().DefineProperty(roomB, "light", NewProperty(types.NewInt(1), 0, PropRead, false, true)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
 	if ec := s.DirectTxn().MoveObject(thing, roomA, 0); ec != types.E_NONE {
 		t.Fatalf("initial move: %v", ec)
 	}
 
 	oldThing := s.load(thing)
 	oldA := s.load(roomA)
+	oldB := s.load(roomB)
 	thingLocBefore := oldThing.location
 	aContentsBefore := append([]types.ObjID(nil), oldA.contents...)
 
@@ -65,6 +69,9 @@ func TestMovePublishesNewImageNotInPlace(t *testing.T) {
 	}
 	if got := s.load(thing).location; got != roomB {
 		t.Errorf("new `thing` image has wrong location: got %v want %v", got, roomB)
+	}
+	if s.load(roomB).properties.s != oldB.properties.s {
+		t.Error("moving into room B copied its unchanged property table")
 	}
 }
 
@@ -255,6 +262,9 @@ func TestAddVerbPublishesNewImage(t *testing.T) {
 func TestSetVerbCodePublishesNewImage(t *testing.T) {
 	s, ids := immutFixture(t, 1)
 	id := ids[0]
+	if ec := s.DirectTxn().DefineProperty(id, "light", NewProperty(types.NewInt(1), 0, PropRead, false, true)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
 	v := NewVerb([]string{"look"}, 0, VerbRead|VerbExecute, VerbArgs{This: "this", Prep: "none", That: "none"}, []string{"return 1;"})
 	if _, ec := s.AddVerb(id, v); ec != types.E_NONE {
 		t.Fatalf("AddVerb: %v", ec)
@@ -269,6 +279,9 @@ func TestSetVerbCodePublishesNewImage(t *testing.T) {
 		t.Errorf("SetVerbCode mutated published verb node in place: %v -> %v", codeBefore, oldVerb.code)
 	}
 	assertRepublished(t, s, id, old, "SetVerbCode")
+	if s.load(id).properties.s != old.properties.s {
+		t.Error("changing verb code copied the unchanged property table")
+	}
 }
 
 func TestDeleteVerbPublishesNewImage(t *testing.T) {

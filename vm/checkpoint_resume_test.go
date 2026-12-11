@@ -338,7 +338,7 @@ func runPersistentStateObserver(t *testing.T, store *dbstore.Store, session *bui
 	machine := newSourceFuzzVM(store, session, 1, defaultTickLimit)
 	// The observer is harness code with its own execution allowance.
 	machine.Task.SecondsLimit = 60
-	machine.Context.IsWizard = true
+	runAs(machine, 2, true)
 	result := machine.RunWithVerbContext(program, types.ObjNothing, machine.Context.Player, types.ObjNothing, "", types.ObjNothing, args)
 	if result.Flow != types.FlowReturn {
 		t.Fatalf("observer ended with flow %v error %v: %v", result.Flow, result.Error, result.Val)

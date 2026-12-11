@@ -171,14 +171,17 @@ func (vm *VM) fastRangeSetIntPair(frame *StackFrame, code []byte, ip int, first,
 		bytecode.OpCode(code[ip+5]) != bytecode.OP_TICKS || code[ip+6] != 1 ||
 		bytecode.OpCode(code[ip+7]) != bytecode.OP_RANGE_SET ||
 		bytecode.OpCode(code[ip+9]) != bytecode.OP_POP ||
-		first.Type() != types.TYPE_INT || second.Type() != types.TYPE_INT {
+		!first.IsInt() || !second.IsInt() {
 		return 0
 	}
 	slot := code[ip+8]
 	base := frame.Locals[slot]
 	start, end := frame.Locals[code[ip+2]], frame.Locals[code[ip+4]]
-	if base.Type() != types.TYPE_LIST || start.Type() != types.TYPE_INT || end.Type() != types.TYPE_INT {
+	if base.Type() != types.TYPE_LIST || !start.IsInt() || !end.IsInt() {
 		return 0
+	}
+	if base.MayHoldFinalizable() {
+		return 0 // The full opcode checks WAIF sizes in the current snapshot.
 	}
 	length := base.Len()
 	if start.Int() > int64(length)+1 || end.Int() < 0 {

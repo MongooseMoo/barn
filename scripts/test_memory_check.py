@@ -75,6 +75,43 @@ class MemoryEvidenceTests(unittest.TestCase):
         self.assertIn("cgroup_error", evidence)
         self.assertNotIn("memory.events", evidence["before"])
 
+    def test_runner_stall_pressure_and_gap_preserve_worker_exit(self):
+        membership = self.root / "membership"
+        membership.write_text("0::/runner\n")
+        group = self.root / "cgroup/runner"
+        group.mkdir(parents=True)
+        output = self.root / "runner-memory-001.log"
+        for resource in ("cpu", "memory", "io"):
+            (group / f"{resource}.pressure").write_text("some avg10=0.00 total=10\n")
+        (group / "cpu.stat").write_text("nr_throttled 2\n")
+
+        def wait_for_child(*, timeout):
+            if not (group / "memory.current").exists():
+                (group / "memory.current").write_text("100\n")
+                raise subprocess.TimeoutExpired("child", timeout)
+            (group / "io.pressure").write_text("some avg10=4.00 total=90\n")
+            (group / "cpu.stat").write_text("nr_throttled 4\n")
+            return 2
+
+        with (
+            patch.object(mc.subprocess, "Popen") as launch,
+            patch.object(mc.time, "monotonic_ns", side_effect=[0, 65_000_000_000, 66_000_000_000]),
+            patch.object(mc.time, "time_ns", side_effect=[100, 200, 300]),
+        ):
+            launch.return_value.__enter__.return_value.wait.side_effect = wait_for_child
+            status = mc.observe_runner_memory(["child"], output, membership, group.parent)
+        evidence = json.loads(output.read_text())
+        self.assertEqual((status, evidence["exit_code"]), (2, 2))
+        self.assertEqual(evidence["longest_sample_gap"], {
+            "elapsed_ns": 65_000_000_000,
+            "from_unix_time_ns": 100,
+            "to_unix_time_ns": 200,
+        })
+        self.assertEqual(evidence["before"]["cpu.stat"], "nr_throttled 2")
+        self.assertEqual(evidence["after"]["cpu.stat"], "nr_throttled 4")
+        self.assertEqual(evidence["before"]["io.pressure"], "some avg10=0.00 total=10")
+        self.assertEqual(evidence["after"]["io.pressure"], "some avg10=4.00 total=90")
+
     def test_negative_correctness_exit_cannot_hide_memory_failures(self):
         for boundary in ("before", "after"):
             directory = self.root / "process-42" / boundary

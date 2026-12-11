@@ -1,6 +1,8 @@
 package vm
 
 import (
+	"encoding/binary"
+
 	"github.com/MongooseMoo/barn/bytecode"
 	"github.com/MongooseMoo/barn/types"
 )
@@ -9,37 +11,104 @@ import (
 // LIST_APPEND without allocating the singleton prefix. The encoded instructions
 // are still used at tick checkpoints, under coverage, and on errors.
 func (vm *VM) fastListPair(frame *StackFrame, code []byte, ip int) int {
-	if len(code)-ip < 5 || code[ip+1] != 1 || code[ip+4] != byte(bytecode.OP_LIST_APPEND) || vm.SP == 0 {
+	if len(code)-ip < 4 || code[ip+1] != 1 || vm.SP == 0 {
 		return 0
 	}
-	var second types.Value
-	switch bytecode.OpCode(code[ip+2]) {
-	case bytecode.OP_GET_VAR:
-		second = frame.Locals[code[ip+3]]
-		if second.IsUnbound() {
-			return 0
-		}
-	case bytecode.OP_PUSH:
-		second = frame.Program.Constants[code[ip+3]]
-	default:
-		return 0
-	}
-	if !vm.fastTick() {
+	second, next := passiveListTail(frame, code, ip+2)
+	if next == 0 {
 		return 0
 	}
 	first := vm.Stack[vm.SP-1]
-	if len(code)-ip > 5 && bytecode.OpCode(code[ip+5]) == bytecode.OP_DUP {
-		if width := vm.fastRangeSetIntPair(frame, code, ip+5, first, second); width != 0 {
-			return 5 + width
+	if !vm.fastTick() {
+		return 0
+	}
+	if next < len(code) && bytecode.OpCode(code[next]) == bytecode.OP_DUP {
+		if width := vm.fastRangeSetIntPair(frame, code, next, first, second); width != 0 {
+			return next - ip + width
 		}
 	}
-	pair := types.NewList2(first, second)
-	if vm.Builtins.CheckListLimitForTask(vm.Context, pair) != types.E_NONE {
+	var list types.Value
+	if third, end := passiveListTail(frame, code, next); end != 0 {
+		list, next = passiveListLiteral(frame, code, end, first, second, third)
+	} else {
+		list = types.NewList2(first, second)
+	}
+	if vm.Builtins.CheckListLimitForTask(vm.Context, list) != types.E_NONE {
 		vm.Ticks--
 		return 0
 	}
-	vm.Stack[vm.SP-1] = pair
-	return 5
+	// Each append adds a positive byte size. If this prefix fits, so did
+	// each of its earlier appends. Nonpassive and unbound loads stay native.
+	vm.Stack[vm.SP-1] = list
+	return next - ip
+}
+
+func passiveListLiteral(frame *StackFrame, code []byte, next int, first, second, third types.Value) (types.Value, int) {
+	storage := [6]types.Value{first, second, third}
+	values := storage[:3]
+	for {
+		value, end := passiveListTail(frame, code, next)
+		if end == 0 {
+			return types.NewSmallList(values), next
+		}
+		if len(values) == len(storage) {
+			return longPassiveListLiteral(frame, code, end, values, value)
+		}
+		values = append(values, value)
+		next = end
+	}
+}
+
+func longPassiveListLiteral(frame *StackFrame, code []byte, next int, prefix []types.Value, last types.Value) (types.Value, int) {
+	values := make([]types.Value, len(prefix)+1, len(prefix)*2)
+	copy(values, prefix)
+	values[len(prefix)] = last
+	for {
+		value, end := passiveListTail(frame, code, next)
+		if end == 0 {
+			return types.NewList(values), next
+		}
+		values = append(values, value)
+		next = end
+	}
+}
+
+func passiveListTail(frame *StackFrame, code []byte, at int) (types.Value, int) {
+	if at >= len(code) {
+		return types.None, 0
+	}
+	op := bytecode.OpCode(code[at])
+	width := 2
+	switch {
+	case bytecode.IsImmediateInt(op):
+		width = 1
+	case op == bytecode.OP_PUSH_INT:
+		width = 9
+	case op == bytecode.OP_PUSH_WIDE:
+		width = 3
+	case op == bytecode.OP_PUSH || op == bytecode.OP_GET_VAR:
+	default:
+		return types.None, 0
+	}
+	end := at + width
+	if end >= len(code) || code[end] != byte(bytecode.OP_LIST_APPEND) {
+		return types.None, 0
+	}
+	switch op {
+	case bytecode.OP_GET_VAR:
+		value := frame.Locals[code[at+1]]
+		if value.IsUnbound() {
+			return types.None, 0
+		}
+		return value, end + 1
+	case bytecode.OP_PUSH:
+		return frame.Program.Constants[code[at+1]], end + 1
+	case bytecode.OP_PUSH_WIDE:
+		return frame.Program.Constants[binary.BigEndian.Uint16(code[at+1:end])], end + 1
+	case bytecode.OP_PUSH_INT:
+		return types.NewInt(int64(binary.BigEndian.Uint64(code[at+1 : end]))), end + 1
+	}
+	return types.NewInt(int64(bytecode.GetImmediateValue(op))), end + 1
 }
 
 func (vm *VM) executeMakeList() error {

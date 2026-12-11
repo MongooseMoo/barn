@@ -11,6 +11,9 @@ check   Compare the shards' JUnit testcases with the full selection's
         collect-only output: every collected test in exactly one shard, the
         admission test in every shard, nothing a shard ran that was not
         collected. A shard rule can then never drop a test silently.
+check-execution
+        Require the default and supplemental Barn reports together to cover
+        the runnable packaged cases.
 
 Files are dealt to shards in path order, one unit at a time. A unit is a set of
 files joined by a capability name (`provides`/`assumes`): the suite's capability
@@ -171,6 +174,55 @@ def merge(paths):
     return merged
 
 
+def check_execution(default_report, supplemental_report, tests_dir=None):
+    from moo_conformance.conditions import parse_skip_conditions
+    from moo_conformance.execution_ledger import (
+        CaseOutcome,
+        ExecutionLedgerError,
+        enforce_execution_surface,
+        parse_junit_report,
+    )
+    from moo_conformance.plugin import conformance_case_id, discover_yaml_tests, get_tests_dir
+
+    if tests_dir is None:
+        tests_dir = get_tests_dir()
+    tests_dir = Path(tests_dir).resolve()
+    cases = {
+        conformance_case_id(path, test, tests_dir): test
+        for path, _suite, test in discover_yaml_tests(test_dir=tests_dir)
+    }
+    outcomes = parse_junit_report(default_report)
+    for case_id, result in parse_junit_report(supplemental_report).items():
+        if case_id not in outcomes or case_id not in cases:
+            raise ExecutionLedgerError(f"supplemental report has an unexpected case: {case_id}")
+        if result.status in {"failed", "error"} or (
+            result.status == "passed" and outcomes[case_id].status == "skipped"
+        ):
+            outcomes[case_id] = result
+
+    # Barn runs on 64-bit profiles. Require the managed report to show that
+    # the runner took the actual architecture condition declared by this case.
+    arch_exclusions = set()
+    for case_id, test in cases.items():
+        outcome = outcomes.get(case_id)
+        if outcome is None or outcome.status != "skipped" or test.skip_if is None:
+            continue
+        for condition in parse_skip_conditions(test.skip_if):
+            if (
+                condition.target == "feature"
+                and condition.name == "64bit"
+                and condition.skip_when_present
+                and outcome == CaseOutcome("skipped", condition.skip_reason)
+            ):
+                arch_exclusions.add(case_id)
+                break
+    for case_id in arch_exclusions:
+        del outcomes[case_id]
+
+    ledger = enforce_execution_surface({"Barn profile union": outcomes}, cases.keys() - arch_exclusions)
+    return ledger["executed_cases"], len(arch_exclusions)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -184,6 +236,9 @@ def main(argv=None):
     check_cmd = commands.add_parser("check", help="check shard reports against a collect-only listing")
     check_cmd.add_argument("--collected", required=True, help="output of moo-conformance --collect-only -q")
     check_cmd.add_argument("reports", nargs="+", metavar="SHARD=JUNIT")
+    execution_cmd = commands.add_parser("check-execution", help="check execution across Barn profiles")
+    execution_cmd.add_argument("--default", required=True, type=Path)
+    execution_cmd.add_argument("--supplemental", required=True, type=Path)
     args = parser.parse_args(argv)
 
     if args.command == "select":
@@ -193,6 +248,15 @@ def main(argv=None):
         return 0
     if args.command == "merge":
         ET.ElementTree(merge(args.reports)).write(args.out, encoding="utf-8", xml_declaration=True)
+        return 0
+    if args.command == "check-execution":
+        from moo_conformance.execution_ledger import ExecutionLedgerError
+
+        try:
+            executed, excluded = check_execution(args.default, args.supplemental)
+        except ExecutionLedgerError as exc:
+            execution_cmd.exit(1, f"{exc}\n")
+        print(f"Barn profiles executed {executed} cases; {excluded} require a 32-bit build")
         return 0
     shards = {}
     for report in args.reports:

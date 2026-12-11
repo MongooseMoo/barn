@@ -1,0 +1,79 @@
+package engine
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/MongooseMoo/barn/builtins"
+	"github.com/MongooseMoo/barn/config"
+	"github.com/MongooseMoo/barn/task"
+	"github.com/MongooseMoo/barn/types"
+)
+
+func TestDirectKillStopsInlineCurlContinuation(t *testing.T) {
+	for _, command := range []string{`curl(%q, 0, 30)`, `call_function("curl", %q, 0, 30)`} {
+		t.Run(strings.SplitN(command, "(", 2)[0], func(t *testing.T) {
+			entered, cancelled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+				close(entered)
+				select {
+				case <-req.Context().Done():
+					close(cancelled)
+				case <-release:
+				}
+			}))
+			defer server.Close()
+			defer close(release)
+			options, err := config.Parse(strings.NewReader("OUTBOUND_ALLOWLIST = "+server.Listener.Addr().String()), "inline curl cancellation")
+			if err != nil {
+				t.Fatal(err)
+			}
+			store := newConflictTestStore(t)
+			var continued atomic.Bool
+			suffix := builtins.BuiltinFunc(func(_ *builtins.Execution, _ []types.Value) types.Result {
+				continued.Store(true)
+				return types.Ok(types.NewInt(0))
+			})
+			rt := newTestRuntimeWithWorkersAndBuiltins(t, store, options, 2, testBuiltinSlot("observe_suffix", 0, 0, nil, &suffix))
+			code := fmt.Sprintf(`set_thread_mode(0); #0.v = 5; try %s; finally observe_suffix(); #0.v = 99; endtry return 0;`, fmt.Sprintf(command, server.URL))
+			ticks, seconds := foregroundTaskLimits(store)
+			victim := NewTaskFull(8801, 0, compileTestProgram(t, rt.registry, code), ticks, seconds)
+			victim.Context.IsWizard = true
+			rt.taskManager.RegisterTask(victim)
+			done := make(chan error, 1)
+			go func() { done <- rt.runTask(victim) }()
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("loopback request did not start")
+			}
+			if got := readRootV(t, store); got != 5 {
+				t.Fatalf("pre-request publication = %d, want 5", got)
+			}
+			if err := rt.KillTask(victim.ID, 0); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-cancelled:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the server did not observe request cancellation")
+			}
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("killed task did not settle")
+			}
+			if got := readRootV(t, store); got != 5 || continued.Load() || victim.GetState() != task.TaskKilled {
+				t.Fatalf("stored value=%d suffix ran=%t task=%v; want 5, false, killed", got, continued.Load(), victim.GetState())
+			}
+		})
+	}
+}

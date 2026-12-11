@@ -29,3 +29,21 @@ func TestMapLiteralReportsInvalidKeyType(t *testing.T) {
 		})
 	}
 }
+
+func TestMapLiteralSelectsFirstEvaluatedError(t *testing.T) {
+	for _, tc := range []struct {
+		name, value, want string
+	}{
+		{"missing range endpoint", "m[1..3]", `{E_RANGE, "Range error", 0}`},
+		{"reversed range", "m[2..1]", `{E_TYPE, "Type mismatch (expected string; got float)", {{130}, 9}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := "m = [1 -> 10, 2 -> 20]; try return [1.5.contents -> " + tc.value +
+				"]; except e (ANY) return e[1..3]; endtry"
+			result := runBytecodeProgram(t, source, nil, nil)
+			if result.Flow != types.FlowReturn || result.Val.String() != tc.want {
+				t.Fatalf("result = flow %v, value %s, want %s", result.Flow, result.Val, tc.want)
+			}
+		})
+	}
+}

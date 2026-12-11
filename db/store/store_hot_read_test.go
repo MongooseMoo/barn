@@ -101,6 +101,39 @@ func TestStaleHotReadRenewsTheTransaction(t *testing.T) {
 
 // A current hot read, and a stale read of a property that is not hot, leave the
 // transaction alone.
+func TestHotRenewalPreservesMeasuredWaifCollection(t *testing.T) {
+	s, counter, _ := hotReadFixture(t)
+	if ec := s.DirectTxn().DefineProperty(counter, ":n", NewProperty(types.NewInt(0), 0, PropRead|PropWrite, false, true)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	w := types.NewWaif(counter, 0).SetProperty("n", types.NewInt(5))
+	list := types.NewSingletonList(w)
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	if ec := tx.SetWaifProperty(w, "n", types.NewStr("hello")); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	size := tx.ValueBytes(list)
+	if size != 126 {
+		t.Fatalf("first size = %d, want 126", size)
+	}
+	if ec := tx.SetWaifProperty(w, "n", types.NewInt(5)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	commitValue(t, s, counter, "handle", types.NewInt(7))
+	_, ec, next := tx.FindPropertyRenewing(counter, "handle")
+	if ec != types.E_NONE || next == tx {
+		t.Fatalf("hot read did not renew the transaction: %v", ec)
+	}
+	defer next.Release()
+	if got := next.ValueBytes(list); got != size {
+		t.Fatalf("renewed alias size = %d, want first size %d", got, size)
+	}
+	if got := next.ValueBytes(types.NewSingletonList(w)); got != 120 {
+		t.Fatalf("new alias size = %d, want current size 120", got)
+	}
+}
+
 func TestHotRenewalRebuildsWaifClassCacheAndValidatesDependencies(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
@@ -511,6 +544,7 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 		"objectEstimate": fresh, // The read dependencies carry, but the memo belongs to its original image.
 		"verbMemoHits":   carried, "verbMemoSeen": fresh, "propMemoHits": carried,
 		"newReads": fresh, "conflicts": fresh, "conflictLabel": carried, "readClocks": fresh,
+		"valueSizes":  carried,
 		"waifClasses": fresh,
 	})
 }

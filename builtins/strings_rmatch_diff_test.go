@@ -13,11 +13,13 @@ import (
 // suffix-context patterns and non-ASCII subjects, and one greedy-prefix search
 // otherwise. The differential test holds the current builtin to its results.
 func masterRmatchForTest(subject, pattern string, caseSensitive bool) types.Result {
+	subjectValue := types.NewStr(subject)
+	view := types.NewCharView(subjectValue)
 	re, requiresSuffixScan, err := cachedMOORightmostPattern(pattern, caseSensitive)
 	if err != nil {
 		return types.Err(types.E_INVARG)
 	}
-	if !requiresSuffixScan && re.extended == nil && !isASCII(subject) {
+	if !requiresSuffixScan && re.extended == nil && strings.IndexFunc(subject, func(r rune) bool { return r >= 128 }) >= 0 {
 		re, err = cachedMOOPattern(pattern, caseSensitive, true)
 		if err != nil {
 			return types.Err(types.E_INVARG)
@@ -25,9 +27,8 @@ func masterRmatchForTest(subject, pattern string, caseSensitive bool) types.Resu
 		requiresSuffixScan = true
 	}
 	if requiresSuffixScan {
-		cv := types.CharViewOf(subject)
-		for k := cv.Len(); k >= 0; k-- {
-			i := cv.ByteOffset(k)
+		for k := view.Len(); k >= 0; k-- {
+			i := view.ByteOffset(k)
 			loc := re.FindStringSubmatchIndex(subject[i:])
 			if loc == nil {
 				continue
@@ -37,7 +38,7 @@ func masterRmatchForTest(subject, pattern string, caseSensitive bool) types.Resu
 					loc[j] += i
 				}
 			}
-			return types.Ok(buildMatchResult(subject, loc))
+			return types.Ok(buildMatchResult(subjectValue, view, loc))
 		}
 		return types.Ok(types.NewList([]types.Value{}))
 	}
@@ -49,12 +50,12 @@ func masterRmatchForTest(subject, pattern string, caseSensitive bool) types.Resu
 		return types.Ok(types.NewList([]types.Value{}))
 	}
 	if re.extended != nil {
-		return types.Ok(buildMatchResult(subject, loc))
+		return types.Ok(buildMatchResult(subjectValue, view, loc))
 	}
 	loc[0], loc[1] = loc[2], loc[3]
 	copy(loc[2:], loc[4:])
 	loc = loc[:len(loc)-2]
-	return types.Ok(buildMatchResult(subject, loc))
+	return types.Ok(buildMatchResult(subjectValue, view, loc))
 }
 
 var rmatchDiffSubjectPieces = []string{
@@ -115,6 +116,7 @@ func TestBuiltinRmatchBudgetFallbackKeepsResult(t *testing.T) {
 		{"ax" + strings.Repeat("a", 20000), "a.*x"},
 		{strings.Repeat("ab", 10000), "a.*z"},
 		{"needle" + strings.Repeat("n", 20000), "needle"},
+		{"ax" + strings.Repeat("\xffa", 10000), "a.*x"},
 	}
 	for _, tc := range tests {
 		got := admitTestBuiltin("rmatch", ctx, []types.Value{types.NewStr(tc.subject), types.NewStr(tc.pattern)})
