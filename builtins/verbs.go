@@ -14,26 +14,13 @@ import (
 
 // matchArgSpec validates argument spec string (this/none/any)
 func matchArgSpec(s string) bool {
-	lower := strings.ToLower(s)
-	return lower == "this" || lower == "none" || lower == "any"
+	return s == "this" || s == "none" || s == "any"
 }
 
-// matchPrepSpec validates and returns prep index or -1 if invalid
-func matchPrepSpec(s string) int {
-	prep, ok := preposition.ParseAlias(s)
-	if !ok {
-		return -1
-	}
-	if prep == preposition.None || prep == preposition.Any {
-		return -2 // Special value for none/any
-	}
-	return int(prep)
-}
-
-// canonicalSetterPrepSpec accepts named prepositions and unsigned decimal
+// canonicalVerbPrepSpec accepts named prepositions and unsigned decimal
 // table indices. Signs, whitespace, trailing text and overflowing indices are
 // invalid; MOO code can use the first out-of-range error to end enumeration.
-func canonicalSetterPrepSpec(s string) (string, bool) {
+func canonicalVerbPrepSpec(s string) (string, bool) {
 	if prep, ok := preposition.Parse(s); ok {
 		return prep.Canonical()
 	}
@@ -54,6 +41,22 @@ func canonicalSetterPrepSpec(s string) (string, bool) {
 		return "", false
 	}
 	return prep.Canonical()
+}
+
+func validateVerbArgs(args types.Value) (dbstore.VerbArgs, types.ErrorCode) {
+	if args.Type() != types.TYPE_LIST || args.Len() != 3 {
+		return dbstore.VerbArgs{}, types.E_TYPE
+	}
+	dobj, prep, iobj := args.Get(1), args.Get(2), args.Get(3)
+	if dobj.Type() != types.TYPE_STR || prep.Type() != types.TYPE_STR || iobj.Type() != types.TYPE_STR {
+		return dbstore.VerbArgs{}, types.E_TYPE
+	}
+	this, that := types.FoldASCII(dobj.Str()), types.FoldASCII(iobj.Str())
+	prepSpec, ok := canonicalVerbPrepSpec(prep.Str())
+	if !ok || !matchArgSpec(this) || !matchArgSpec(that) {
+		return dbstore.VerbArgs{}, types.E_INVARG
+	}
+	return dbstore.VerbArgs{This: this, Prep: prepSpec, That: that}, types.E_NONE
 }
 
 // unparsePrepSpec returns the full prep string for a prep value stored in verb
@@ -307,17 +310,9 @@ func builtinAddVerb(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(errCode)
 	}
 
-	argsList := args[2]
-	if argsList.Type() != types.TYPE_LIST || argsList.Len() != 3 {
-		return types.Err(types.E_TYPE)
-	}
-	dobjVal, prepVal, iobjVal := argsList.Get(1), argsList.Get(2), argsList.Get(3)
-	if dobjVal.Type() != types.TYPE_STR || prepVal.Type() != types.TYPE_STR || iobjVal.Type() != types.TYPE_STR {
-		return types.Err(types.E_TYPE)
-	}
-	dobjStr, prepStr, iobjStr := dobjVal.Str(), prepVal.Str(), iobjVal.Str()
-	if !matchArgSpec(dobjStr) || matchPrepSpec(prepStr) == -1 || !matchArgSpec(iobjStr) {
-		return types.Err(types.E_INVARG)
+	argSpec, errCode := validateVerbArgs(args[2])
+	if errCode != types.E_NONE {
+		return types.Err(errCode)
 	}
 
 	objVal := args[0]
@@ -372,11 +367,7 @@ func builtinAddVerb(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	// Create the verb
-	verb := dbstore.NewVerb(names, ownerID, perms, dbstore.VerbArgs{
-		This: dobjStr,
-		Prep: prepStr,
-		That: iobjStr,
-	}, []string{})
+	verb := dbstore.NewVerbWithNamesString(names, ownerID, perms, argSpec, nil)
 
 	index, errCode := store.AddVerb(objID, verb)
 	if errCode != types.E_NONE {
@@ -497,7 +488,7 @@ func builtinSetVerbInfo(ctx *Execution, args []types.Value) types.Result {
 		return res
 	}
 
-	errCode = store.SetVerbInfoByIndex(objID, index, ownerID, perms, names)
+	errCode = store.SetVerbInfoByIndexWithNamesString(objID, index, ownerID, perms, names)
 	if errCode != types.E_NONE {
 		return types.Err(errCode)
 	}
@@ -537,18 +528,9 @@ func builtinSetVerbArgs(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	argsList := args[2]
-	if argsList.Type() != types.TYPE_LIST || argsList.Len() != 3 {
-		return types.Err(types.E_TYPE)
-	}
-	dobjVal, prepVal, iobjVal := argsList.Get(1), argsList.Get(2), argsList.Get(3)
-	if dobjVal.Type() != types.TYPE_STR || prepVal.Type() != types.TYPE_STR || iobjVal.Type() != types.TYPE_STR {
-		return types.Err(types.E_TYPE)
-	}
-	dobjStr, iobjStr := dobjVal.Str(), iobjVal.Str()
-	prepStr, ok := canonicalSetterPrepSpec(prepVal.Str())
-	if !ok || !matchArgSpec(dobjStr) || !matchArgSpec(iobjStr) {
-		return types.Err(types.E_INVARG)
+	argSpec, errCode := validateVerbArgs(args[2])
+	if errCode != types.E_NONE {
+		return types.Err(errCode)
 	}
 
 	verb, index, errCode := resolveDescribedVerbForRead(ctx, objID, desc)
@@ -568,11 +550,6 @@ func builtinSetVerbArgs(ctx *Execution, args []types.Value) types.Result {
 		return res
 	}
 
-	argSpec := dbstore.VerbArgs{
-		This: dobjStr,
-		Prep: prepStr,
-		That: iobjStr,
-	}
 	errCode = store.SetVerbArgsByIndex(objID, index, argSpec)
 	if errCode != types.E_NONE {
 		return types.Err(errCode)
@@ -689,27 +666,22 @@ func validVerbPerms(s string) bool {
 // list of a numbered-object owner, a flags string and a names string (else
 // E_TYPE); a valid owner, rwxd flags and at least one name (else E_INVARG).
 // Only spaces separate verb names; a tab is part of a name.
-func validateVerbInfo(ctx *Execution, info types.Value) (types.ObjID, dbstore.VerbPerms, []string, types.ErrorCode) {
+func validateVerbInfo(ctx *Execution, info types.Value) (types.ObjID, dbstore.VerbPerms, string, types.ErrorCode) {
 	if info.Type() != types.TYPE_LIST || info.Len() != 3 {
-		return 0, 0, nil, types.E_TYPE
+		return 0, 0, "", types.E_TYPE
 	}
 	owner, flags, names := info.Get(1), info.Get(2), info.Get(3)
 	if owner.Type() != types.TYPE_OBJ || flags.Type() != types.TYPE_STR || names.Type() != types.TYPE_STR {
-		return 0, 0, nil, types.E_TYPE
+		return 0, 0, "", types.E_TYPE
 	}
 	if !validForRead(ctx, owner.ID()) || !validVerbPerms(flags.Str()) {
-		return 0, 0, nil, types.E_INVARG
+		return 0, 0, "", types.E_INVARG
 	}
-	split := strings.FieldsFunc(names.Str(), func(r rune) bool { return r == ' ' })
-	if len(split) == 0 {
-		return 0, 0, nil, types.E_INVARG
+	nameString := strings.TrimLeft(names.Str(), " ")
+	if nameString == "" {
+		return 0, 0, "", types.E_INVARG
 	}
-	if len(split) == 1 {
-		// strings.Join reuses a sole alias as the canonical descriptor.
-		// Give it an identity distinct from the caller's input string.
-		split[0] = strings.Clone(split[0])
-	}
-	return owner.ID(), parseVerbPerms(flags.Str()), split, types.E_NONE
+	return owner.ID(), parseVerbPerms(flags.Str()), nameString, types.E_NONE
 }
 
 // verbDescriptorError mirrors Toast validate_verb_descriptor (src/verbs.cc:216-226):
