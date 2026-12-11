@@ -101,6 +101,39 @@ func TestStaleHotReadRenewsTheTransaction(t *testing.T) {
 
 // A current hot read, and a stale read of a property that is not hot, leave the
 // transaction alone.
+func TestHotRenewalPreservesMeasuredWaifCollection(t *testing.T) {
+	s, counter, _ := hotReadFixture(t)
+	if ec := s.DirectTxn().DefineProperty(counter, ":n", NewProperty(types.NewInt(0), 0, PropRead|PropWrite, false, true)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	w := types.NewWaif(counter, 0).SetProperty("n", types.NewInt(5))
+	list := types.NewSingletonList(w)
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	if ec := tx.SetWaifProperty(w, "n", types.NewStr("hello")); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	size := tx.ValueBytes(list)
+	if size != 126 {
+		t.Fatalf("first size = %d, want 126", size)
+	}
+	if ec := tx.SetWaifProperty(w, "n", types.NewInt(5)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	commitValue(t, s, counter, "handle", types.NewInt(7))
+	_, ec, next := tx.FindPropertyRenewing(counter, "handle")
+	if ec != types.E_NONE || next == tx {
+		t.Fatalf("hot read did not renew the transaction: %v", ec)
+	}
+	defer next.Release()
+	if got := next.ValueBytes(list); got != size {
+		t.Fatalf("renewed alias size = %d, want first size %d", got, size)
+	}
+	if got := next.ValueBytes(types.NewSingletonList(w)); got != 120 {
+		t.Fatalf("new alias size = %d, want current size 120", got)
+	}
+}
+
 func TestHotReadRenewsOnlyWhenHotAndStale(t *testing.T) {
 	s, counter, other := hotReadFixture(t)
 
@@ -445,7 +478,7 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 		"diag":        carried,
 	})
 	checkStruct("txnWalkScratch", reflect.TypeFor[txnWalkScratch](), map[string]string{
-		"verb": fresh, "prop": fresh, "parent": fresh, "propSeen": fresh,
+		"verb": fresh, "prop": fresh, "descendants": fresh, "propSeen": fresh,
 	})
 	checkStruct("txnStagedWrites", reflect.TypeFor[txnStagedWrites](), map[string]string{
 		"scalarWrites": declines, "relationshipWrites": declines, "propertyDefines": declines,
@@ -461,6 +494,7 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 		"objectEstimate": fresh, // The read dependencies carry, but the memo belongs to its original image.
 		"verbMemoHits":   carried, "verbMemoSeen": fresh, "propMemoHits": carried,
 		"newReads": fresh, "conflicts": fresh, "conflictLabel": carried, "readClocks": fresh,
+		"valueSizes": carried,
 	})
 }
 
@@ -469,6 +503,41 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 // at the old snapshot; a commit that changed it before the renewal must lose
 // the task's commit (or keep the renewal from happening), never let the old
 // entry commit beside the new counter (#1859).
+func TestRenewalStartsWithFreshPropertyDescendantScratch(t *testing.T) {
+	s, _, parent := hotReadFixture(t)
+	child, ec := s.DirectTxn().CreateObject([]types.ObjID{parent}, 0)
+	if ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	checkWalk := func(tx *StoreTxn) {
+		t.Helper()
+		var visited []types.ObjID
+		tx.walkPropertyDescendants(parent, false, func(id types.ObjID, _ *Object) bool {
+			visited = append(visited, id)
+			return false
+		})
+		if len(visited) != 1 || visited[0] != child {
+			t.Fatalf("descendants = %v, want [%d]", visited, child)
+		}
+	}
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	checkWalk(tx)
+	checkWalk(tx) // A repeated walk must reset the visited set.
+	if tx.walk == nil || len(tx.walk.descendants.stack) == 0 || tx.walk.descendants.inUse {
+		t.Fatal("completed walk did not leave reusable descendant scratch")
+	}
+	next := tx.renewAtCurrentClock(nil)
+	if next == nil {
+		t.Fatal("renewal of unchanged relationship reads was refused")
+	}
+	defer next.Release()
+	if next.walk != nil {
+		t.Fatal("renewal carried disposable walk scratch")
+	}
+	checkWalk(next)
+}
+
 func TestRenewalInsideAKeyedReadKeepsTheEntryDependency(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

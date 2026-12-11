@@ -284,6 +284,8 @@ func TestExecutionContextOwnershipSurvivesDuplicateAcquisitionUntilLastRelease(t
 
 	rt.acquireExecutionContext(ctx, 92001)
 	rt.acquireExecutionContext(ctx, 92002)
+	rt.acquireExecutionContext(ctx, 92002)
+	rt.acquireExecutionContext(ctx, 92003)
 	if ownerID, ok := rt.executionContextOwner(ctx); ok {
 		t.Fatalf("mismatched context ownership resolved to %d, want fail-closed ambiguity", ownerID)
 	}
@@ -292,10 +294,21 @@ func TestExecutionContextOwnershipSurvivesDuplicateAcquisitionUntilLastRelease(t
 		t.Fatalf("unknown-owner release changed ambiguous claim = (claimed %v, attributable %v)", claimed, attributable)
 	}
 	rt.releaseExecutionContext(ctx, 92001)
+	if _, claimed, attributable := rt.executionContextClaim(ctx); !claimed || attributable {
+		t.Fatalf("two remaining owners = (claimed %v, attributable %v), want ambiguity", claimed, attributable)
+	}
+	rt.releaseExecutionContext(ctx, 92003)
 	if ownerID, ok := rt.executionContextOwner(ctx); !ok || ownerID != 92002 {
 		t.Fatalf("unique owner after first mismatched release = (%d, %v), want (92002, true)", ownerID, ok)
 	}
 	rt.releaseExecutionContext(ctx, 92002)
+	if ownerID, ok := rt.executionContextOwner(ctx); !ok || ownerID != 92002 {
+		t.Fatalf("remaining duplicate owner = (%d, %v), want (92002, true)", ownerID, ok)
+	}
+	rt.releaseExecutionContext(ctx, 92002)
+	if _, claimed, _ := rt.executionContextClaim(ctx); claimed {
+		t.Fatal("context still claimed after all releases")
+	}
 }
 
 func TestAmbiguousExecutionContextMakesExplicitGCNoOp(t *testing.T) {

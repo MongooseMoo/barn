@@ -83,3 +83,36 @@ Batch eligible scalar additions and bounded list reads within the normal tick ch
 All results matched the pinned Toast oracle. All 22 direct VM holdouts completed on all six interleaved arms. Managed admission, tick and restart selection reported 73 passes. The focused VM, builtin and store race checks passed. Pinned Elle accepted both healthy histories and rejected three missing-read controls.
 
 Closes #278.
+
+## Integration with #2073
+
+The merge had one unresolved registry hunk. Regular builtin dispatch and
+the native unary path now use the same task-aware protection and actual
+numbered receiver classifier. The regression exercises classification at
+shortcut admission. Master’s verb argument ownership, parent dispatch
+cache, descendant scratch renewal and native argument diagnostics are
+preserved. Focused VM, builtins and store race tests passed. Managed Barn
+reported `73 passed, 2 deselected`, including capability admission. Pinned
+Elle seed 412 accepted both healthy histories and rejected the five selected
+controls (property, scalar, validity and relationship reads, and verb memo).
+The healthy manifest recorded 812 parallel publications, 860 exclusive
+gates, 7 hot renewals and 384 verb memo hits.
+
+The baseline/candidate/candidate/baseline comparison matched all 35 values
+in every arm. The candidate arms measured `0.1555×/0.1454×` integer,
+`0.1367×/0.1330×` float, `0.1257×/0.1278×` nested, `0.0751×/0.0744×` list
+index, and `0.9684×/1.0774×` property access. Each meets the original 1.2×
+gate. The four matched `BenchmarkVM` arms completed 22 rows, three repeats
+each. Raw receipts are under `.tmp/b8-landed-2073`, `.tmp/b8-landed-2073-differ`
+and `.tmp/b8-landed-2073-elle`.
+
+Four holdouts were selected for follow-up after running slower in both
+initial candidate arms. The targeted
+six-arm repeat added the previously accepted B8 binary to the current-master
+and integrated comparisons. The integrated and current-master timings
+overlapped across repetitions for all four rows. For example, conditional
+chain medians were 126.58/115.21 ms on current master, 117.19/123.27 ms on
+the accepted B8 head, and 120.53/120.03 ms after integration. Allocation
+counts for that row stayed at 21. This repeat does not establish a slowdown
+introduced by the integration. The individual samples are in `residual-*.log`
+alongside the full holdout run.

@@ -440,6 +440,13 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 		if tx.meta.conflictLabel.Obj != types.ObjNothing || tx.meta.conflictLabel.Verb != "" {
 			next.ensureMeta().conflictLabel = tx.meta.conflictLabel
 		}
+		if len(tx.waifs) > 0 {
+			// An internal renewal keeps the same attempt, including first
+			// measurements of collection aliases. Its WAIF reads and writes
+			// have already carried through validation above.
+			next.ensureMeta().valueSizes = tx.meta.valueSizes
+			tx.meta.valueSizes = types.ValueSizer{}
+		}
 	}
 	if tx.diag != nil && next.diag != nil {
 		// Re-staging recorded the current site; the sites the writes were

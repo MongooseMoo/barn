@@ -7,7 +7,7 @@ import (
 
 // sliceList is the heap payload behind a TYPE_LIST Value.
 //
-// byteSize atomically caches ValueBytes(list); zero means "not yet computed".
+// byteSize atomically caches cachedValueBytes(list); zero means "not yet computed".
 // Normal list sizes are positive. An overflowed zero size is safe to recompute.
 //
 // watermark enables amortized-O(1) append without copying, safely under value
@@ -105,16 +105,22 @@ func (s *sliceList) finalizableState() int8 {
 		return state
 	}
 	state := finalizableNone
-	for _, e := range s.elements {
-		if e.MayHoldFinalizable() {
-			state = finalizableMaybe
-			break
-		}
+	if listElementsMayHoldFinalizable(s.elements) {
+		state = finalizableMaybe
 	}
 	// Concurrent cold readers may duplicate this immutable scan. They publish
 	// the same result without making unrelated lists wait for one another.
 	s.finalizable.Store(int32(state))
 	return state
+}
+
+func listElementsMayHoldFinalizable(elements []Value) bool {
+	for _, element := range elements {
+		if element.MayHoldFinalizable() {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *sliceList) mayHoldFinalizable() bool {
@@ -151,7 +157,7 @@ func (s *sliceList) byteSizeOf() int {
 	}
 	size := listVarOverhead
 	for _, e := range s.elements {
-		size += ValueBytes(e)
+		size += cachedValueBytes(e)
 	}
 	s.byteSize.Store(int64(size))
 	return size
@@ -175,7 +181,7 @@ func (s *sliceList) set(i int, v Value) *sliceList {
 	newElems[i-1] = v
 	var out *sliceList
 	if size := int(s.byteSize.Load()); size > 0 {
-		out = newSliceListSized(newElems, size-ValueBytes(s.elements[i-1])+ValueBytes(v))
+		out = newSliceListSized(newElems, size-cachedValueBytes(s.elements[i-1])+cachedValueBytes(v))
 	} else {
 		out = newSliceList(newElems)
 	}
@@ -185,7 +191,7 @@ func (s *sliceList) set(i int, v Value) *sliceList {
 
 func (s *sliceList) append(v Value) *sliceList {
 	n := len(s.elements)
-	bs := s.byteSizeOf() + ValueBytes(v)
+	bs := s.byteSizeOf() + cachedValueBytes(v)
 	fin := finalizableAfterAdd(s.finalizableState(), v)
 
 	// In-place fast path: this header owns the frontier of the backing array
@@ -270,6 +276,9 @@ func (v Value) WithPermutedElements(elements []Value) Value {
 
 // NewList creates a list value.
 func NewList(elements []Value) Value {
+	if len(elements) == 0 {
+		return NewEmptyList()
+	}
 	list := newSliceList(elements)
 	if len(elements) <= 2 {
 		state := finalizableNone
@@ -457,7 +466,8 @@ func (v Value) Reverse() Value {
 	return listValue(result)
 }
 
-// ByteSize returns the cached ValueBytes of the list (O(1) after first use).
+// ByteSize returns the cached structural size of the list, excluding mutable
+// WAIF slot values. Use ValueBytes or a ValueSizer to include those values.
 func (v Value) ByteSize() int { return v.sliceList().byteSizeOf() }
 
 // Concat returns a new list with all elements of other appended (COW). When
@@ -465,36 +475,40 @@ func (v Value) ByteSize() int { return v.sliceList().byteSizeOf() }
 // immutable, so that side is returned as is.
 func (v Value) Concat(other Value) Value {
 	left, right := v.sliceList(), other.sliceList()
-	a, b := left.elements, right.elements
-	if len(a) == 0 {
+	if len(left.elements) == 0 {
 		return other
 	}
-	if len(b) == 0 {
+	if len(right.elements) == 0 {
 		return v
 	}
+	return left.concat(right.elements, right.byteSizeOf()-listVarOverhead, right.finalizableState())
+}
+
+func (left *sliceList) concat(tail []Value, tailBytes int, tailFinalizable int8) Value {
+	a := left.elements
 	n := len(a)
-	needed := n + len(b)
+	needed := n + len(tail)
 	watermark := left.watermark
-	fa, fb := left.finalizableState(), right.finalizableState()
+	fa := left.finalizableState()
 	var elements []Value
 	// A retained prefix would keep references in its backing array alive even
 	// beyond its own length. Give a finalizable suffix independent storage.
-	if fb == finalizableNone && watermark != nil && cap(a) >= needed &&
+	if tailFinalizable == finalizableNone && watermark != nil && cap(a) >= needed &&
 		watermark.CompareAndSwap(int64(n), int64(needed)) {
 		elements = a[:needed]
-		copy(elements[n:], b)
+		copy(elements[n:], tail)
 	} else {
 		// Force append to copy the prefix into a backing array with growth room.
-		elements = append(a[:n:n], b...)
+		elements = append(a[:n:n], tail...)
 		watermark = new(atomic.Int64)
 		watermark.Store(int64(needed))
 	}
-	out := newSliceListSized(elements, left.byteSizeOf()+right.byteSizeOf()-listVarOverhead)
+	out := newSliceListSized(elements, left.byteSizeOf()+tailBytes)
 	out.watermark = watermark
 	switch {
-	case fa == finalizableMaybe || fb == finalizableMaybe:
+	case fa == finalizableMaybe || tailFinalizable == finalizableMaybe:
 		out.finalizableInitial = finalizableMaybe
-	case fa == finalizableNone && fb == finalizableNone:
+	case fa == finalizableNone && tailFinalizable == finalizableNone:
 		out.finalizableInitial = finalizableNone
 	}
 	return listValue(out)
@@ -517,7 +531,7 @@ func (v Value) InsertAt(index int, value Value) Value {
 	copy(newElems[idx0+1:], elements[idx0:])
 	out := newSliceList(newElems)
 	if size := int(source.byteSize.Load()); size > 0 {
-		out.byteSize.Store(int64(size + ValueBytes(value)))
+		out.byteSize.Store(int64(size + cachedValueBytes(value)))
 	}
 	out.finalizableInitial = finalizableAfterAdd(source.finalizableState(), value)
 	return listValue(out)
@@ -539,7 +553,7 @@ func (v Value) DeleteAt(index int) Value {
 	copy(newElems[idx0:], elements[idx0+1:])
 	out := newSliceList(newElems)
 	if size := int(source.byteSize.Load()); size > 0 {
-		out.byteSize.Store(int64(size - ValueBytes(elements[idx0])))
+		out.byteSize.Store(int64(size - cachedValueBytes(elements[idx0])))
 	}
 	out.finalizableInitial = finalizableAfterRemove(source.finalizableState())
 	return listValue(out)
@@ -558,6 +572,10 @@ func (v Value) ReplaceListRange(prefixLen, suffixStart int, replacement Value) V
 	if prefixLen == 0 && suffixStart == len(base.elements) {
 		return replacement
 	}
+	if prefixLen == len(base.elements) && suffixStart == prefixLen &&
+		(replacement.Len() == 0 || prefixLen+replacement.Len() > 3) {
+		return v.Concat(replacement)
+	}
 	insert := replacement.sliceList()
 	return base.replaceRange(prefixLen, suffixStart, insert.elements, insert)
 }
@@ -566,7 +584,12 @@ func (v Value) ReplaceListRange(prefixLen, suffixStart int, replacement Value) V
 // temporary list for the two integer replacements. The caller retains at least
 // one element of the base list and has already checked the pair's quota.
 func (v Value) ReplaceListRangeWithIntPair(prefixLen, suffixStart int, first, second int64) Value {
-	return v.sliceList().replaceRange(prefixLen, suffixStart, []Value{NewInt(first), NewInt(second)}, nil)
+	base := v.sliceList()
+	elements := []Value{NewInt(first), NewInt(second)}
+	if prefixLen > 1 && prefixLen == len(base.elements) && suffixStart == prefixLen {
+		return base.concat(elements, 2*valueVarSize, finalizableNone)
+	}
+	return base.replaceRange(prefixLen, suffixStart, elements, nil)
 }
 
 // A nil insert means elements contains two integers without a list header.
@@ -608,19 +631,29 @@ func (base *sliceList) replaceRange(prefixLen, suffixStart int, elements []Value
 	if removed := suffixStart - prefixLen; removed >= 0 && removed <= kept && cachedBaseSize != 0 {
 		size += cachedBaseSize - listVarOverhead
 		for _, element := range base.elements[prefixLen:suffixStart] {
-			size -= ValueBytes(element)
+			size -= cachedValueBytes(element)
 		}
 	} else {
 		for _, element := range prefix {
-			size += ValueBytes(element)
+			size += cachedValueBytes(element)
 		}
 		for _, element := range suffix {
-			size += ValueBytes(element)
+			size += cachedValueBytes(element)
 		}
 	}
 	out.byteSize.Store(int64(size))
 	if insert != nil && insert.mayHoldFinalizable() {
 		out.finalizableInitial = finalizableMaybe
+	} else if base.cachedFinalizableState() == finalizableNone {
+		out.finalizableInitial = finalizableNone
+	} else if suffixStart-prefixLen > kept {
+		// Removing most of the base leaves fewer values to inspect than
+		// resolving its metadata. References in the discarded range do not
+		// contribute to the result's finalization proof.
+		out.finalizableInitial = finalizableNone
+		if listElementsMayHoldFinalizable(prefix) || listElementsMayHoldFinalizable(suffix) {
+			out.finalizableInitial = finalizableMaybe
+		}
 	} else if !base.mayHoldFinalizable() {
 		out.finalizableInitial = finalizableNone
 	}

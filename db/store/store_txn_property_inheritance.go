@@ -299,7 +299,7 @@ func (tx *StoreTxn) walkPropertyDescendants(objID types.ObjID, anonymous bool, v
 		scratch = directPlainScratch.Get().(*plainScratch)
 		defer directPlainScratch.Put(scratch)
 	} else {
-		scratch = &tx.walkScratch().parent
+		scratch = &tx.walkScratch().descendants
 		if scratch.inUse {
 			scratch = new(plainScratch)
 		}

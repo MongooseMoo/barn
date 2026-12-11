@@ -15,6 +15,22 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func curlTestOptions(name string, value types.Value) types.Value {
+	return types.NewMap([][2]types.Value{{types.NewStr(name), value}})
+}
+
+func requireCurlWorkerError(t *testing.T, result types.Value, code types.ErrorCode, text string) {
+	t.Helper()
+	if result.Type() != types.TYPE_MAP {
+		t.Fatalf("curl value = %v, want an error map", result)
+	}
+	err, _ := result.MapGet(types.NewStr("error"))
+	message, _ := result.MapGet(types.NewStr("message"))
+	if err != types.NewErr(code) || message.Type() != types.TYPE_STR || message.Str() == "" || !strings.Contains(message.Str(), text) {
+		t.Fatalf("curl error map = %v, want %v and a message containing %q", result, code, text)
+	}
+}
+
 func allowCurlTestEndpoint(t *testing.T, ctx *Execution, server *httptest.Server) {
 	t.Helper()
 	options, err := config.Parse(strings.NewReader("OUTBOUND_ALLOWLIST = "+server.Listener.Addr().String()), "curl test")
@@ -24,14 +40,20 @@ func allowCurlTestEndpoint(t *testing.T, ctx *Execution, server *httptest.Server
 	ctx.RuntimeOptions = options
 }
 
-func TestCurlTimeoutCapsLargeValues(t *testing.T) {
-	for _, seconds := range []int64{300, 301, math.MaxInt64} {
-		if got := curlTimeout(seconds); got != 300*time.Second {
-			t.Fatalf("curl timeout for %d seconds = %v", seconds, got)
+func TestCurlTimeoutValidatesBeforeConversion(t *testing.T) {
+	ctx := newTestExecution()
+	args := []types.Value{types.NewStr("http://fixture.invalid"), types.NewInt(0), types.NewInt(300)}
+	if got, result := parseCurlOptions(ctx, args); result.IsError() || got.timeout != 300*time.Second {
+		t.Fatalf("maximum timeout = %v, %+v", got.timeout, result)
+	}
+	for _, seconds := range []int64{0, 301, math.MaxInt64} {
+		args[2] = types.NewInt(seconds)
+		if _, result := parseCurlOptions(ctx, args); !result.IsError() || result.Error != types.E_INVARG || result.Val.Get(3).Int() != seconds {
+			t.Fatalf("curl timeout for %d seconds = %+v, want E_INVARG with supplied value", seconds, result)
 		}
 	}
-	if got := curlTimeout(0); got != 5*time.Second {
-		t.Fatalf("default curl timeout = %v", got)
+	if got, result := parseCurlOptions(ctx, args[:1]); result.IsError() || got.timeout != 60*time.Second {
+		t.Fatalf("default curl timeout = %v, %+v", got.timeout, result)
 	}
 }
 
@@ -48,11 +70,8 @@ func TestCurlUsesEffectiveStringQuota(t *testing.T) {
 		ctx.BeforeIrreversibleEffect = nil
 		ctx.Session.applyServerOptionsSnapshot(&task.PendingServerOptions{MaxStringConcat: 3})
 		atLimit := admitTestBuiltin("curl", ctx, []types.Value{types.NewStr(server.URL + "/abc")})
-		if atLimit.Flow != types.FlowNormal || atLimit.Val.Type() != types.TYPE_MAP {
-			t.Fatalf("body at limit = %+v, want response map", atLimit)
-		}
-		if body, ok := atLimit.Val.MapGet(types.NewStr("body")); !ok || body.Str() != "abc" {
-			t.Fatalf("body at limit = %v, want abc", body)
+		if atLimit.Flow != types.FlowNormal || atLimit.Val.Type() != types.TYPE_STR || atLimit.Val.Str() != "abc" {
+			t.Fatalf("body at limit = %+v, want abc", atLimit)
 		}
 		overLimit := admitTestBuiltin("curl", ctx, []types.Value{types.NewStr(server.URL + "/abcd")})
 		if !overLimit.IsError() || overLimit.Error != types.E_QUOTA {
@@ -82,6 +101,49 @@ func TestCurlUsesEffectiveStringQuota(t *testing.T) {
 	})
 }
 
+func TestCurlOptionsRedirectAndJSON(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/redirect":
+			http.Redirect(w, r, "/final", http.StatusFound)
+		case "/final":
+			_, _ = io.WriteString(w, "final")
+		case "/json":
+			body, err := io.ReadAll(r.Body)
+			if err != nil || r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" || string(body) != `{"item":3}` {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, _ = io.WriteString(w, "accepted")
+		}
+	}))
+	defer server.Close()
+	ctx, _ := threadedCtx()
+	allowCurlTestEndpoint(t, ctx, server)
+	ctx.ThreadMode = false
+	ctx.BeforeIrreversibleEffect = nil
+	for _, tc := range []struct {
+		follow int64
+		status int64
+		path   string
+	}{{0, 302, "/redirect"}, {1, 200, "/final"}} {
+		options := curlTestOptions("full", types.NewInt(1)).MapSet(types.NewStr("follow_redirects"), types.NewInt(tc.follow))
+		got := admitTestBuiltin("curl", ctx, []types.Value{types.NewStr(server.URL + "/redirect"), options})
+		if !got.IsNormal() || got.Val.Type() != types.TYPE_MAP {
+			t.Fatalf("follow_redirects=%d returned %+v, want response map", tc.follow, got)
+		}
+		code, _ := got.Val.MapGet(types.NewStr("status"))
+		url, _ := got.Val.MapGet(types.NewStr("url"))
+		if code.Int() != tc.status || url.Str() != server.URL+tc.path {
+			t.Fatalf("follow_redirects=%d returned %v, want status %d and path %s", tc.follow, got.Val, tc.status, tc.path)
+		}
+	}
+	options := curlTestOptions("json", curlTestOptions("item", types.NewInt(3)))
+	if got := admitTestBuiltin("curl", ctx, []types.Value{types.NewStr(server.URL + "/json"), options}); !got.IsNormal() || got.Val.Str() != "accepted" {
+		t.Fatalf("JSON request returned %+v, want accepted", got)
+	}
+}
+
 func TestThreadedCurlCancelsInFlightRequest(t *testing.T) {
 	for _, reason := range []string{"task kill", "runtime stop"} {
 		t.Run(reason, func(t *testing.T) {
@@ -108,7 +170,7 @@ func TestThreadedCurlCancelsInFlightRequest(t *testing.T) {
 			host.RuntimeContext = runtimeCtx
 			ctx.Session.ConfigureHost(host)
 			result := admitTestBuiltin("curl", ctx, []types.Value{
-				types.NewStr(server.URL), types.NewInt(0), types.NewInt(math.MaxInt64),
+				types.NewStr(server.URL), types.NewInt(0), types.NewInt(300),
 			})
 			if result.Flow != types.FlowSuspend {
 				t.Fatalf("curl flow = %v, want suspend", result.Flow)

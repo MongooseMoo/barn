@@ -33,7 +33,7 @@ func (vm *VM) builtinExecution() *builtins.Execution {
 		execution.PushPass = func(args []types.Value) types.Result {
 			// Builtin operands may borrow storage on the VM stack. A verb
 			// activation keeps its arguments until it returns.
-			if err := vm.startPass(append([]types.Value(nil), args...), types.None); err != nil {
+			if err := vm.startPass(append([]types.Value(nil), args...), types.None, false); err != nil {
 				result := types.Err(errorCode(err))
 				result.Reason = exceptionReason(err)
 				return result

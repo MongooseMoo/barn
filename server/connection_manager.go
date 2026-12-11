@@ -818,7 +818,8 @@ func (cm *ConnectionManager) listenAndRegister(spec listener.Spec, primary bool,
 	if spec.IPv6 {
 		network = "tcp6"
 	}
-	socket, err := net.Listen(network, addr)
+	listen := net.ListenConfig{KeepAlive: -1}
+	socket, err := listen.Listen(context.Background(), network, addr)
 	if err != nil {
 		if duplicate() {
 			return listener.Descriptor{}, duplicateListenerError(desc)
@@ -894,7 +895,7 @@ func (cm *ConnectionManager) ExpireEarliestOutboundConnect(checkpointDue time.Ti
 // host name (Go's default). Toast verifies the chain only (options.h
 // VERIFY_TLS_PEERS; network.cc SSL_CTX_set_verify, SSL_set_tlsext_host_name,
 // no host check): a deliberate difference.
-func (cm *ConnectionManager) OpenNetworkConnection(request builtins.OutboundConnection) (types.ObjID, error) {
+func (cm *ConnectionManager) OpenNetworkConnection(ctx context.Context, request builtins.OutboundConnection) (types.ObjID, error) {
 	family, network := "ip4", "tcp4"
 	if request.IPv6 {
 		family, network = "ip6", "tcp6"
@@ -904,7 +905,12 @@ func (cm *ConnectionManager) OpenNetworkConnection(request builtins.OutboundConn
 		cm.mu.Unlock()
 		return types.ObjNothing, fmt.Errorf("server shutting down")
 	}
-	dialCtx, cancel := context.WithTimeout(context.Background(), request.Timeout)
+	dialCtx, cancel := context.WithTimeout(ctx, request.Timeout)
+	defer cancel()
+	if err := dialCtx.Err(); err != nil {
+		cm.mu.Unlock()
+		return types.ObjNothing, err
+	}
 	deadline, _ := dialCtx.Deadline()
 	dial := &pendingDial{deadline: deadline, cancel: cancel}
 	cm.pendingDials[dial] = struct{}{}
@@ -912,17 +918,19 @@ func (cm *ConnectionManager) OpenNetworkConnection(request builtins.OutboundConn
 	socket, err := dialOutbound(dialCtx, family, network, request, cm.outboundTLSRoots)
 	cm.mu.Lock()
 	delete(cm.pendingDials, dial)
-	cm.mu.Unlock()
-	cancel()
 	if err != nil {
+		cm.mu.Unlock()
 		return types.ObjNothing, err
 	}
-
-	cm.mu.Lock()
 	if cm.closing {
 		cm.mu.Unlock()
 		_ = socket.Close()
 		return types.ObjNothing, fmt.Errorf("server shutting down")
+	}
+	if err := dialCtx.Err(); err != nil {
+		cm.mu.Unlock()
+		_ = socket.Close()
+		return types.ObjNothing, err
 	}
 	connID := cm.nextConnID
 	cm.nextConnID++
@@ -954,6 +962,9 @@ func (cm *ConnectionManager) OpenNetworkConnection(request builtins.OutboundConn
 func dialOutbound(ctx context.Context, family, network string, request builtins.OutboundConnection, roots *x509.CertPool) (net.Conn, error) {
 	addresses, err := net.DefaultResolver.LookupIP(ctx, family, request.Host)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		detail := err.Error()
 		var dnsErr *net.DNSError
 		var addrErr *net.AddrError
@@ -964,7 +975,7 @@ func dialOutbound(ctx context.Context, family, network string, request builtins.
 		}
 		return nil, &builtins.HostLookupError{Detail: detail, Err: err}
 	}
-	var dialer net.Dialer
+	dialer := net.Dialer{KeepAlive: -1}
 	socket, err := dialer.DialContext(ctx, network, net.JoinHostPort(addresses[0].String(), fmt.Sprintf("%d", request.Port)))
 	if err != nil || !request.TLS {
 		return socket, err

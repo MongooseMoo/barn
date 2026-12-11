@@ -32,6 +32,21 @@ func TestCollectionAssignmentBaseReassignedByOperand(t *testing.T) {
 		{"nested range assigns base", "l = {{1, 2, 3}, 4}; l[1][l = 2..3] = {\"y\"}; return l;", `{{1, "y"}, 4}`},
 		{"dollar uses held base", "l = {1, 2, 3}; l[$ - (l = 1)] = 0; return l;", "{1, 0, 3}"},
 		{"map key assigns base", "l = [\"a\" -> 1]; l[(l = 3) && \"b\"] = 2; return l;", `["a" -> 1, "b" -> 2]`},
+		{
+			"map range does not use a key inserted by its own bound",
+			`m = ["c" -> 10]; try m[(m["b"] = "b").."c"] = ["x" -> 5]; return m; except e (ANY) return e[1..3]; endtry`,
+			`{E_RANGE, "Range error", 0}`,
+		},
+		{
+			"map range error precedes enclosing index key type check",
+			`m = ["c" -> 10]; try m[m[(m["b"] = "b").."c"] = ["x" -> 5]] = 0; return m; except e (ANY) return e[1..3]; endtry`,
+			`{E_RANGE, "Range error", 0}`,
+		},
+		{
+			"map range replaces existing keys after its bound mutates the base",
+			`m = ["b" -> 1, "c" -> 2]; m[(m["b"] = "b").."c"] = ["x" -> 5]; return m;`,
+			`["x" -> 5]`,
+		},
 		{"other case spelling", "l = {1, 2, 3}; l[L = 2] = 4; return L;", "{1, 4, 3}"},
 		{
 			"index assignment ticks",

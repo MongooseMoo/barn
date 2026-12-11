@@ -37,6 +37,82 @@ func liveSlotVersion(t *testing.T, s *Store, id types.ObjID, name string) uint64
 	return prop.version
 }
 
+func TestPropertyClearAndMetadataElisionsRetainDependencies(t *testing.T) {
+	store, parent, child := elisionFixture(t)
+	direct := store.DirectTxn()
+	mustDefine(t, direct, parent, "marker", 0)
+	originalVersion := liveSlotVersion(t, store, child, "aliases")
+	rw := PropRead | PropWrite
+	clearer, metadata := store.BeginSnapshot(0), store.BeginSnapshot(0)
+	defer clearer.Release()
+	defer metadata.Release()
+	if ec := clearer.ClearLivePropertyOverride(child, "aliases", 0); ec != types.E_NONE {
+		t.Fatalf("clear inherited slot: %v", ec)
+	}
+	if ec := metadata.SetPropertyInfo(child, "aliases", nil, &rw); ec != types.E_NONE {
+		t.Fatalf("write unchanged metadata: %v", ec)
+	}
+	for _, tx := range []*StoreTxn{clearer, metadata} {
+		if tx.HasWrites() || tx.owned[child] != 0 {
+			t.Fatal("same-state operation cloned or wrote the slot")
+		}
+	}
+	if ec := direct.ClearPropertyOverride(child, "aliases"); ec != types.E_NONE {
+		t.Fatalf("direct clear: %v", ec)
+	}
+	if ec := direct.SetPropertyInfo(child, "aliases", nil, &rw); ec != types.E_NONE {
+		t.Fatalf("direct metadata: %v", ec)
+	}
+	if got := liveSlotVersion(t, store, child, "aliases"); got != originalVersion {
+		t.Fatalf("direct no-ops changed version %d to %d", originalVersion, got)
+	}
+	if ec := direct.SetPropertyValue(child, "aliases", strList("concurrent")); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	for _, tx := range []*StoreTxn{clearer, metadata} {
+		if ec := tx.SetPropertyValue(parent, "marker", types.NewInt(1)); ec != types.E_NONE {
+			t.Fatal(ec)
+		}
+		mustLose(t, tx, ConflictProperty)
+	}
+}
+
+func TestPropertyElisionComparesWholeSlotState(t *testing.T) {
+	store, parent, child := elisionFixture(t)
+	tx := store.BeginSnapshot(0)
+	defer tx.Release()
+	rw, r := PropRead|PropWrite, PropRead
+	if ec := tx.SetPropertyValue(child, "aliases", strList("temporary")); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec := tx.ClearPropertyOverride(child, "aliases"); ec != types.E_NONE || tx.HasWrites() {
+		t.Fatalf("set then clear = %v, staged writes = %t", ec, tx.HasWrites())
+	}
+	if ec := tx.SetPropertyInfo(parent, "aliases", nil, &r); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec := tx.SetPropertyInfo(parent, "aliases", nil, &rw); ec != types.E_NONE || tx.HasWrites() {
+		t.Fatalf("restored permissions = %v, staged writes = %t", ec, tx.HasWrites())
+	}
+	allow := func(PropertyView) error { return nil }
+	if _, outcome, ec, err := tx.WriteLocalProperty(parent, "aliases", strList("temporary"), allow); ec != types.E_NONE || err != nil || outcome != LocalWriteDone {
+		t.Fatalf("stage temporary value: %v / %v / %v", ec, err, outcome)
+	}
+	if ec := tx.SetPropertyInfo(parent, "aliases", nil, &r); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	for _, value := range []types.Value{strList("other"), strList("a", "b")} {
+		if _, outcome, ec, err := tx.WriteLocalProperty(parent, "aliases", value, allow); ec != types.E_NONE || err != nil || outcome != LocalWriteDone {
+			t.Fatalf("restore value: %v / %v / %v", ec, err, outcome)
+		}
+	}
+	mustCommit(t, tx)
+	got, ok, ec := store.DirectTxn().LocalProperty(parent, "aliases")
+	if ec != types.E_NONE || !ok || got.Perms != r || !got.Value.Identical(strList("a", "b")) {
+		t.Fatalf("published slot = %v, found %t, error %v", got, ok, ec)
+	}
+}
+
 // A write of an Identical value to a non-clear slot stages nothing, clones
 // nothing, commits as a read-only txn, and leaves the slot version alone.
 func TestSetPropertyValueSameValueIsElided(t *testing.T) {

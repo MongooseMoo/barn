@@ -188,9 +188,7 @@ jobs:
 
       - name: Install Aspell build and dictionary dependencies
         if: runner.environment == 'github-hosted'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libaspell-dev aspell-en
+        run: bash scripts/install-ci-packages.sh libaspell-dev aspell-en
 
       - name: Build barn
         run: CGO_ENABLED=1 go build -tags aspell -o bin/barn ./cmd/barn/
@@ -223,6 +221,7 @@ jobs:
       # The suite owns the working DB copy and switches to bundled startup DBs.
       # scripts/conformance_suite_alarm.py times this step by name.
       - name: Run conformance suite
+        timeout-minutes: 20
         run: |
           mapfile -t selection < conformance-shard-args.txt
           bash scripts/run-packaged-conformance.sh "barn-ci:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${GITHUB_SHA}:barn-linux-testdb-outbound-on" "${selection[@]}"
@@ -332,6 +331,7 @@ jobs:
             --moo-suite-path=root/empty_notifications.yaml \
             --moo-suite-path=builtins/queued_fork_id.yaml \
             --moo-suite-path=builtins/queue_info_observation.yaml \
+            --moo-suite-path=builtins/queue_background_usage.yaml \
             --moo-suite-path=language/literal_diagnostics.yaml \
             --moo-suite-path=builtins/eval_error_unwind.yaml \
             --moo-suite-path=builtins/recycled_object_scan.yaml \
@@ -503,6 +503,15 @@ jobs:
           done
           python3 scripts/conformance_shards.py check --collected conformance-collected.txt "${reports[@]}"
 
+      - name: Require execution across Barn profiles
+        if: needs.conformance-shard.result == 'success'
+        run: |
+          set -euo pipefail
+          uv run --project moo-conformance-tests --frozen python scripts/test_conformance_shards.py ExecutionTests
+          uv run --project moo-conformance-tests --frozen python scripts/conformance_shards.py check-execution \
+            --default conformance-results.xml \
+            --supplemental shards/conformance-shard-3/outbound-off-results.xml
+
       - name: Every shard passed
         if: always()
         env:
@@ -555,9 +564,10 @@ jobs:
       # the same set, so both builds have the same builtins.
       - name: Install Toast's build dependencies
         if: runner.environment == 'github-hosted'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bison gperf nettle-dev libargon2-dev libaspell-dev aspell-en libcurl4-openssl-dev libjemalloc-dev libpcre2-dev libsqlite3-dev libssl-dev
+        run: >-
+          bash scripts/install-ci-packages.sh bison gperf nettle-dev libargon2-dev
+          libaspell-dev aspell-en libcurl4-openssl-dev libjemalloc-dev libpcre2-dev
+          libsqlite3-dev libssl-dev
 
       - name: Test Aspell-enabled Barn
         if: matrix.session == 'barn-first-suite'
@@ -582,9 +592,18 @@ jobs:
           enable-cache: true
 
       - name: Restart each engine on the other's checkpoint
+        id: restart
         env:
           SESSION: ${{ matrix.session }}
+          BARN_CHECKPOINT_EVIDENCE_DIR: ${{ github.workspace }}/.tmp/checkpoint-evidence
         run: bash scripts/cross-engine-checkpoint.sh --session "$SESSION" bin/barn toaststunt/build/moo moo-conformance-tests
+
+      - name: Upload failed checkpoint lifecycle
+        if: failure() && steps.restart.outcome == 'failure'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: checkpoint-lifecycle-${{ matrix.session }}
+          path: .tmp/checkpoint-evidence/${{ matrix.session }}.jsonl
 
   cross-engine:
     name: Cross-engine checkpoint restart

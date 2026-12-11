@@ -111,6 +111,20 @@ func builtinSetPropertyInfo(ctx *Execution, args []types.Value) types.Result {
 	if bytecode.IsBuiltinPropertyName(propName) {
 		return types.Err(types.E_PROPNF)
 	}
+	// The property's w flag, its owner or a wizard may change its metadata.
+	// Only a wizard may change the owner.
+	allowed := func(txn *dbstore.StoreTxn, prop dbstore.PropertyView) bool {
+		if owner != prop.Owner {
+			return txn.IsWizard(ctx.Programmer)
+		}
+		return txn.AllowsProperty(ctx.Programmer, prop, dbstore.PropWrite)
+	}
+	if !renamed {
+		if ec := readTxn(ctx).SetPropertyInfoChecked(objID, propName, &owner, &perms, allowed); ec != types.E_NONE {
+			return types.Err(ec)
+		}
+		return types.Ok(types.NewInt(0))
+	}
 	prop, ok, err := localPropertyForRead(ctx, objID, propName)
 	if err != types.E_NONE {
 		return types.Err(err)
@@ -122,8 +136,7 @@ func builtinSetPropertyInfo(ctx *Execution, args []types.Value) types.Result {
 	// Toast db_property_allows(h, progr, PF_WRITE) (src/db_properties.cc:747-752):
 	// the property's w flag, its owner or a wizard. Only a wizard may change the
 	// owner (src/property.cc:174-176).
-	if ((!prop.Perms.Has(dbstore.PropWrite) && ctx.Programmer != prop.Owner) || owner != prop.Owner) &&
-		!isEffectiveWizard(ctx) {
+	if !allowed(readTxn(ctx), prop) {
 		return types.Err(types.E_PERM)
 	}
 
@@ -132,31 +145,28 @@ func builtinSetPropertyInfo(ctx *Execution, args []types.Value) types.Result {
 	// and unless the name changes only its case, not to a built-in property name
 	// or one defined on the object, an ancestor or a descendant. A refused rename
 	// is E_INVARG and changes nothing.
-	if renamed {
-		newName := args[2].Get(3).Str()
-		if !prop.Defined {
+	newName := args[2].Get(3).Str()
+	if !prop.Defined {
+		return types.Err(types.E_INVARG)
+	}
+	if !types.EqualFoldASCII(newName, propName) {
+		if bytecode.IsBuiltinPropertyName(newName) {
 			return types.Err(types.E_INVARG)
 		}
-		if !types.EqualFoldASCII(newName, propName) {
-			if bytecode.IsBuiltinPropertyName(newName) {
-				return types.Err(types.E_INVARG)
-			}
-			_, exists, err := localPropertyForRead(ctx, objID, newName)
-			if err != types.E_NONE {
-				return types.Err(err)
-			}
-			if _, ancestorErr := findPropertyForRead(ctx, objID, newName); exists || ancestorErr == types.E_NONE ||
-				readTxn(ctx).HasDefinedPropertyInDescendants(objID, newName) {
-				return types.Err(types.E_INVARG)
-			}
+		_, exists, err := localPropertyForRead(ctx, objID, newName)
+		if err != types.E_NONE {
+			return types.Err(err)
 		}
-		if errCode := readTxn(ctx).RenameProperty(objID, propName, newName); errCode != types.E_NONE {
-			return types.Err(errCode)
+		if _, ancestorErr := findPropertyForRead(ctx, objID, newName); exists || ancestorErr == types.E_NONE ||
+			readTxn(ctx).HasDefinedPropertyInDescendants(objID, newName) {
+			return types.Err(types.E_INVARG)
 		}
-		propName = newName
+	}
+	if errCode := readTxn(ctx).RenameProperty(objID, propName, newName); errCode != types.E_NONE {
+		return types.Err(errCode)
 	}
 
-	errCode = readTxn(ctx).SetPropertyInfo(objID, propName, &owner, &perms)
+	errCode = readTxn(ctx).SetPropertyInfo(objID, newName, &owner, &perms)
 	if errCode != types.E_NONE {
 		return types.Err(errCode)
 	}

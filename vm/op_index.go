@@ -180,6 +180,9 @@ func (vm *VM) fastRangeSetIntPair(frame *StackFrame, code []byte, ip int, first,
 	if base.Type() != types.TYPE_LIST || !start.IsInt() || !end.IsInt() {
 		return 0
 	}
+	if base.MayHoldFinalizable() {
+		return 0 // The full opcode checks WAIF sizes in the current snapshot.
+	}
 	length := base.Len()
 	if start.Int() > int64(length)+1 || end.Int() < 0 {
 		return 0

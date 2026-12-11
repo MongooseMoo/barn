@@ -61,10 +61,13 @@ func (tx *StoreTxn) FindCallableVerbAt(site *VerbCallSite, objID types.ObjID, ve
 }
 
 func (tx *StoreTxn) findCallableVerbAt(site *VerbCallSite, objID types.ObjID, verbName string) (*Verb, types.ObjID, error) {
+	return tx.findVerbAt(site, verbResolveKey{objID: objID, name: verbName, requireExecute: true})
+}
+
+func (tx *StoreTxn) findVerbAt(site *VerbCallSite, key verbResolveKey) (*Verb, types.ObjID, error) {
 	if site == nil || tx.live() {
-		return tx.findVerb(objID, verbName, true)
+		return tx.findVerbByKey(key)
 	}
-	key := verbResolveKey{objID: objID, name: verbName, requireExecute: true}
 	if tx.verbSites == nil {
 		tx.verbSites = new([verbSiteSlots]verbSiteRecord)
 	}
@@ -79,7 +82,7 @@ func (tx *StoreTxn) findCallableVerbAt(site *VerbCallSite, objID types.ObjID, ve
 		}
 		return tx.resolveVerbByWalk(key, true)
 	}
-	verb, definer, err := tx.findVerb(objID, verbName, true)
+	verb, definer, err := tx.findVerbByKey(key)
 	if local, ok := tx.verbResolve[key]; ok && local.memo != nil {
 		*record = verbSiteRecord{site: site, gen: tx.verbResolveGen, key: key, local: local}
 	}

@@ -38,3 +38,39 @@ func TestBuiltinAuthorityUsesEffectiveProgrammerTransaction(t *testing.T) {
 		}
 	}
 }
+
+func TestSetPropertyInfoUsesEffectiveProgrammerInWriterAndSnapshot(t *testing.T) {
+	for _, direct := range []bool{false, true} {
+		name := "snapshot"
+		if direct {
+			name = "direct writer"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, target, _, _ := newObjectAuthorityFixture(t, 0, 0)
+			live := ctx.Store.DirectTxn()
+			if ec := live.DefineProperty(target, "label", dbstore.NewProperty(types.NewInt(0), 2, dbstore.PropRead, false, true)); ec != types.E_NONE {
+				t.Fatal(ec)
+			}
+			ctx.Programmer = 3
+			if direct {
+				ctx.Programmer = 4
+				ctx.StoreTxn = live
+			} else {
+				ctx.StoreTxn = ctx.Store.BeginSnapshot(0)
+				t.Cleanup(ctx.StoreTxn.Release)
+				if ec := ctx.StoreTxn.SetObjectFlag(ctx.Programmer, dbstore.FlagWizard, true); ec != types.E_NONE {
+					t.Fatal(ec)
+				}
+			}
+			args := []types.Value{types.NewObj(target), types.NewStr("label"),
+				types.NewList([]types.Value{types.NewObj(3), types.NewStr("r")})}
+			if got := admitTestBuiltin("set_property_info", ctx, args); got.IsError() {
+				t.Fatalf("set_property_info: %v", got)
+			}
+			prop, ec := readTxn(ctx).FindProperty(target, "label")
+			if ec != types.E_NONE || prop.Owner != 3 {
+				t.Fatalf("property after change: %+v (%v)", prop, ec)
+			}
+		})
+	}
+}

@@ -54,6 +54,8 @@ type scheduler struct {
 	flightSeq     int64
 	flights       map[int64]*Task
 	yieldBarriers map[*Task]int64
+
+	backgroundUsage map[types.ObjID]*backgroundQueueUsage
 }
 
 // newScheduler starts a scheduler with workerCount workers.
@@ -507,7 +509,9 @@ func (s *scheduler) readyLocked(now time.Time, catalog []*Task) []*Task {
 	}
 	// Toast appends newly admitted work to an existing background queue. Its
 	// time-zero external completion priority does not displace admitted work.
-	return append(admitted, ready...)
+	ready = append(admitted, ready...)
+	s.refreshBackgroundQueueUsageLocked(ready)
+	return ready
 }
 
 // A task that forked/resumed ready work and yielded must observe that work's

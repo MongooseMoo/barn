@@ -46,6 +46,15 @@ func TestUnaryValueUsesNativeRegistrationAndCurrentProtection(t *testing.T) {
 	if _, ok := s.TryUnaryValue(id, prog, ctx, types.NewInt(1)); ok {
 		t.Fatal("shortcut handled a call requiring protected dispatch")
 	}
+	ctx.ThisObj, ctx.ThisValue = 0, types.NewStr("label")
+	if _, ok := s.TryUnaryValue(id, prog, ctx, types.NewInt(1)); ok {
+		t.Fatal("shortcut classified the lookup object as the actual receiver")
+	}
+	ctx.ThisValue = types.NewObj(0)
+	if got, ok := s.TryUnaryValue(id, prog, ctx, types.NewInt(1)); !ok || got.Int() != int64(types.TYPE_INT) {
+		t.Fatalf("numbered system receiver dispatch = %v / %v", got, ok)
+	}
+	ctx.ThisObj, ctx.ThisValue = 1, types.None
 	ctx.ServerOptions = nil
 	descriptors := Descriptors()
 	descriptors[id].Implementation = func(*builtins.Execution, []types.Value) types.Result {

@@ -1,0 +1,53 @@
+name: queue_background_usage
+requires: {config: [managed_server]}
+tests:
+  - name: disconnected_queue_usage_follows_ready_background_work
+    steps:
+      - run: |
+          worker = create($nothing);
+          observer = create($nothing);
+          set_player_flag(worker, 1);
+          set_player_flag(observer, 1);
+          add_property(#0, "queue_usage_fixture", {worker, 0, -2, -2, observer}, {player, "rw"});
+          add_verb(#0, {player, "rxd", "queue_usage_probe"}, {"this", "none", "this"});
+          set_verb_code(#0, "queue_usage_probe", {"q = queue_info(args[1]);",
+              "data = #0.queue_usage_fixture;",
+              "data[3] = q[\"usage\"]; data[4] = q[\"num_bg_tasks\"];",
+              "#0.queue_usage_fixture = data;"});
+          set_task_perms(worker);
+          fork job (6)
+            #0:queue_usage_probe(worker);
+          endfork
+          #0.queue_usage_fixture[2] = job;
+          return 1;
+        as: wizard
+        expect: {value: 1}
+      - run: |
+          q = queue_info(#0.queue_usage_fixture[1]);
+          return {q["connected"] == false, q["usage"], q["num_bg_tasks"]};
+        as: wizard
+        expect: {value: [1, -1, 1]}
+      - run: |
+          data = #0.queue_usage_fixture;
+          set_task_perms(data[5]);
+          return queue_info(data[1]);
+        as: wizard
+        expect: {value: 1}
+      - run: |
+          return #0.queue_usage_fixture[3..4];
+        as: wizard
+        expect: {value: [0, 0]}
+        poll_ms: 10000
+      - run: |
+          return queue_info(#0.queue_usage_fixture[1]);
+        as: wizard
+        expect: {value: 0}
+        poll_ms: 2000
+    cleanup:
+      - run: |
+          try kill_task(#0.queue_usage_fixture[2]); except (ANY) endtry
+          try recycle(#0.queue_usage_fixture[1]); except (ANY) endtry
+          try recycle(#0.queue_usage_fixture[5]); except (ANY) endtry
+          try delete_property(#0, "queue_usage_fixture"); except (ANY) endtry
+          try delete_verb(#0, "queue_usage_probe"); except (ANY) endtry
+        as: wizard
