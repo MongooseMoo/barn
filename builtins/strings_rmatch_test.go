@@ -111,7 +111,8 @@ func legacyRmatchForTest(subject, pattern string) types.Value {
 	if best == nil {
 		return types.NewList(nil)
 	}
-	return buildMatchResult(subject, best)
+	value := types.NewStr(subject)
+	return buildMatchResult(value, types.NewCharView(value), best)
 }
 
 func TestBuiltinRmatchLargeInputHasBoundedAllocations(t *testing.T) {
