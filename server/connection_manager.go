@@ -629,7 +629,7 @@ func (cm *ConnectionManager) connectionCounts() (open, players int) {
 	return open, players
 }
 
-// ConnectedPlayers returns list of connected player ObjIDs.
+// ConnectedPlayers returns connected player ObjIDs in newest connection order.
 // When showAll is false (default), only connections that have completed login
 // (non-zero ConnectionTime) are included, matching Toast's semantics.
 // When showAll is true, all connections including unlogged ones are returned.
@@ -655,19 +655,10 @@ func (cm *ConnectionManager) ConnectedPlayers(showAll bool) []types.ObjID {
 		connected = append(connected, connectedPlayer{player: player, conn: conn})
 	}
 
-	sort.SliceStable(connected, func(i, j int) bool {
-		left := connected[i].conn.ConnectionTime
-		right := connected[j].conn.ConnectionTime
-		if left.Equal(right) {
-			return connected[i].player < connected[j].player
-		}
-		if left.IsZero() {
-			return false
-		}
-		if right.IsZero() {
-			return true
-		}
-		return left.After(right)
+	// The ID is assigned at registration and stays with the physical connection
+	// when login or SwitchPlayer updates the player and login timestamp.
+	sort.Slice(connected, func(i, j int) bool {
+		return connected[i].conn.ID > connected[j].conn.ID
 	})
 
 	players := make([]types.ObjID, 0, len(connected))
