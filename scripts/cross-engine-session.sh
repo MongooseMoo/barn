@@ -26,7 +26,7 @@ shift 4
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 oracle="$repo/profiles/toast/stock-wsl-testdb.json"
 
-barn_command="$barn serve --db {db} --listen tcp://127.0.0.1:{port} --config=$repo/profiles/barn/outbound-on.conf --profile-id=barn-linux-testdb-outbound-on --profile-manifest={manifest}"
+barn_command="$repo/scripts/managed-conformance-barn.sh --fixture-launch $barn $repo/profiles/barn/outbound-on.conf {server_dir} {port} fixture_ports={fixture_ports} --db {db} --profile-id=barn-linux-testdb-outbound-on --profile-manifest={manifest}"
 toast_command="$toast {db} {db}.new -p {port}"
 
 case "$direction" in
