@@ -2,7 +2,7 @@
 - [x] Identify and measure the original B8 rows on matched Barn and pinned Toast. | Evidence: every arm parsed 25/25 results per engine with all paired values equal.
 - [x] Verify any optimization through tick, VM holdout, and checkpoint coverage. | Evidence: 73 managed Barn passes, focused VM race suite, and all 22 holdouts in all four arms.
 - [x] Record each row against the 1.2× threshold and draft the delivery. | Evidence: all five original rows pass in both candidate arms, with property access at 1.19× and 1.18× and 5/5 matching values in each arm.
-- [ ] Verify the selected builtin dispatch, its holdouts, and transaction read controls.
+- [x] Verify the selected builtin dispatch, its holdouts, and transaction read controls. | Evidence: six 22-row arms reported PASS; managed Barn passed 73 cases; pinned Elle returned two healthy acceptances and three negative-control rejections.
 
 ## Goal
 
@@ -26,7 +26,7 @@ The final VM race suite reported `ok 4.006s`, including both batching boundary t
 
 All 22 final BenchmarkVM rows completed across four arms. The mean arm medians for direct holdouts include list index 76.56→3.68 ms, string concat 1.17→1.53 ms, property name 132.84→152.45 ms, map index assignment 1,268.63→1,446.98 ms and list index assignment 426.16→485.18 ms. These runs measure direct VM execution and include a shared-host workload. They do not establish which changes account for the slower rows. Raw timings and allocations remain in `.tmp/b8-final-holdouts`.
 
-## PR draft
+## Initial PR draft
 
 Batch scalar range additions and bounded list reads within tick checkpoints
 
@@ -57,3 +57,29 @@ The focused race run for the filtered experiment passed VM (2.624s) and builtins
 The selected version attempts the scalar result inside the ordinary call handler after VM charging and preemption. This keeps one tick path for all calls. In `.tmp/b8-unary-generic-compare`, the two candidate arms reproduced the original property result 5/5 each at 1.19× and 1.18×, down from 1.56× and 1.59× on the prior head. The paired `typeof` control reached 1.38× and 1.37× from 1.90× and 1.91×. The ordinary `abs` control took 31.86 and 31.58 ms versus 30.27 and 30.44 ms on the prior head. The remaining four original rows all passed with matched values. Both candidate arms recorded 0.15–0.16× for integers, 0.16× for floats, 0.14× for nested loops and 0.09× for list indexing.
 
 The first attempted final holdout run used a candidate executable built before the main loop's range prefilters were transferred. The incomplete cohort is retained in `.tmp/b8-unary-generic-holdouts`. The staged source now matches the measured detached candidate across `vm` and `builtins`; the corrected holdout cohort is `.tmp/b8-unary-final-holdouts`.
+
+All six corrected Windows holdout arms reported `PASS`, with three measurements on each of 22 rows. String concatenation arm medians were 1.113/1.147 ms on the original baseline, 1.527/1.654 ms on the previous PR, and 1.151/1.231 ms on the selected version. Each used 10,052 allocations. Map assignment medians were 1,121/1,388 ms, 1,178/1,482 ms, and 1,139/1,259 ms, respectively. Its host-sensitive timing bands overlap, with the selected version beating the preceding PR arm in both halves and no increase in allocation count. Direct property plus `typeof` was 214.7/233.0 ms on original, 232.0/239.1 ms on previous and 188.2/206.5 ms on selected, with allocations down from 31 to 21. Standalone `.name` remained slower than original (123.5/132.2 ms original, 135.2/140.4 ms previous, 134.8/146.3 ms selected).
+
+The four-arm property ablation held the candidate constant and removed only its snapshot shortcut with a Go overlay. `.name` medians were 139.80/132.65 ms with the shortcut and 135.99/135.31 ms with it removed. The defined-property controls were 225.61/223.55 ms and 224.04/222.29 ms, respectively. The `.name` result reversed across arms, so the additional comparison does not attribute the original-to-candidate change to the snapshot predicate. Retain `.tmp/b8-direct-name-ablation` and the historical holdout variation. Retain the measured 1.3–1.6 ms rise in the unrelated Linux `abs` control as a remaining tradeoff of the faster ordinary call path.
+
+The selected version's focused Go race command reported `ok` for VM (3.146s), builtins (1.637s) and store (2.002s). This selection includes the foreign builtin-layout rejection, ordinary dispatch parity, native resume and fork source lines, and snapshot name dependency checks. Managed Barn including `test_capability_admission` reported `73 passed, 2 deselected` in 30.45s. The JUnit report is `.tmp/b8-unary-final-barn.xml`.
+
+Pinned Elle returned `true` for healthy list-append and register histories, and `false` for the property-read, scalar-read and validity-read negative controls. Seed 412's manifests recorded 812 parallel publications, 860 exclusive gates and 11 hot renewals. The raw histories, manifests, verdicts and witnesses are under `.tmp/b8-unary-elle`.
+
+## Updated PR draft
+
+Speed up B8 tight loops without changing VM ticks
+
+Batch eligible scalar additions and bounded list reads within the normal tick checkpoints. Reuse the already-authorized snapshot name observation. Let the ordinary builtin handler use the native `typeof` value operation when the registered implementation and signature match, the program uses the admitted builtin layout, and the current task has no protected redirect. Keep ordinary VM charging and preemption. Reject string accumulators early in the scalar-range matcher.
+
+| Original B8 workload | Barn/Toast, two candidate arms |
+| --- | --- |
+| Integer arithmetic | 0.15×, 0.16× |
+| Float arithmetic | 0.16×, 0.16× |
+| Nested loops | 0.14×, 0.14× |
+| List indexing | 0.09×, 0.09× |
+| Property access | 1.19×, 1.18× |
+
+All results matched the pinned Toast oracle. All 22 direct VM holdouts completed on all six interleaved arms. Managed admission, tick and restart selection reported 73 passes. The focused VM, builtin and store race checks passed. Pinned Elle accepted both healthy histories and rejected three missing-read controls.
+
+Closes #278.
