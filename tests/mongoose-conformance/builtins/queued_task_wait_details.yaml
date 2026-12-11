@@ -1,0 +1,97 @@
+name: queued_task_wait_details
+description: Queued task rows distinguish input reads, indefinitely suspended tasks, and delayed forks.
+requires:
+  builtins: [queued_tasks, task_id, kill_task, read, read_http, suspend, create, recycle, add_property, delete_property, add_verb, set_verb_code]
+
+tests:
+  - name: input_read_rows_belong_to_the_connection_player
+    permission: wizard
+    steps:
+      - run: |
+          add_property(#0, "queued_wait_player", #-1, {player, "rw"});
+          return 1;
+      - new_connection:
+          capture: reader
+      - send:
+          connection: reader
+          text: "connect Programmer"
+      - send:
+          connection: reader
+          text: ";#0.queued_wait_player = player;"
+      - run: |
+          return valid(#0.queued_wait_player);
+        expect:
+          value: 1
+        poll_ms: 3000
+      - run: |
+          reader = #0.queued_wait_player;
+          o = create($nothing);
+          add_verb(o, {player, "xd", "reading"}, {"this", "none", "this"});
+          set_verb_code(o, "reading", {"if (args[2]) return read_http(\"request\", args[1]); endif", "return read(args[1]);"});
+          add_verb(o, {reader, "xd", "visible"}, {"this", "none", "this"});
+          set_verb_code(o, "visible", {"n = queued_tasks(0, 1);", "for q in (queued_tasks()) if (q[1] == args[1]) return {q[5] == task_perms(), n == length(queued_tasks())}; endif endfor", "return {0, 0};"});
+          fork delayed (60)
+            return 1;
+          endfork
+          results = {};
+          for is_http in ({0, 1})
+            fork blocked (0)
+              o:reading(reader, is_http);
+            endfork
+            result = {};
+            for attempt in [1..50]
+              before_delayed = 1;
+              found = 0;
+              for q in (queued_tasks())
+                if (q[1] == delayed) before_delayed = 0; endif
+                if (q[1] == blocked && q[7] == "reading")
+                  found = 1;
+                  result = {q[2], q[5] == reader, q[10] > 0, before_delayed, @o:visible(blocked)};
+                endif
+              endfor
+              if (found) break; endif
+              suspend(0.02);
+            endfor
+            results = {@results, result};
+            `kill_task(blocked) ! E_INVARG';
+          endfor
+          kill_task(delayed);
+          recycle(o);
+          return results;
+        expect:
+          value: [[-1, 1, 1, 1, 1, 1], [-1, 1, 1, 1, 1, 1]]
+    cleanup:
+      - run: "delete_property(#0, \"queued_wait_player\");"
+
+  - name: indefinite_suspend_uses_maximum_timestamp_and_positive_bytes
+    permission: wizard
+    statement: |
+      o = create($nothing);
+      add_verb(o, {player, "xd", "waiting"}, {"this", "none", "this"});
+      set_verb_code(o, "waiting", {"suspend();"});
+      fork delayed (60)
+        return 1;
+      endfork
+      fork blocked (0)
+        o:waiting();
+      endfork
+      result = {};
+      for attempt in [1..50]
+        fork_has_bytes = 0;
+        found = 0;
+        for q in (queued_tasks())
+          if (q[1] == delayed) fork_has_bytes = q[10] > 0; endif
+          if (q[1] == blocked && q[7] == "waiting")
+            found = 1;
+            result = {q[2], q[10] > 0, fork_has_bytes};
+          endif
+        endfor
+        if (found) break; endif
+        suspend(0.02);
+      endfor
+      `kill_task(blocked) ! E_INVARG';
+      kill_task(delayed);
+      recycle(o);
+      return result;
+    expect:
+      value: [9223372036854775807, 1, 1]
