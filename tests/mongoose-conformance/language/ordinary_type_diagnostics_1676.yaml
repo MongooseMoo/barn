@@ -1,0 +1,36 @@
+name: ordinary_type_diagnostics_1676
+tests:
+  - name: arithmetic_error_operand_type
+    statement: |
+      result = {};
+      try
+        return E_PERM * 1.5;
+      except e (E_TYPE)
+        result = {@result, e[1..3]};
+      endtry
+      try
+        return 2 - E_PERM;
+      except e (E_TYPE)
+        result = {@result, e[1..3]};
+      endtry
+      return result;
+    expect:
+      value:
+        - [E_TYPE, "Type mismatch (expected integer or float; got error)", [[0, 9], 3]]
+        - [E_TYPE, "Type mismatch (expected integer or float; got error)", [[0, 9], 3]]
+
+  - name: object_argument_list_and_integer_diagnostics
+    statement: |
+      result = {};
+      for input in ({{17}, 17})
+        try
+          set_task_perms(input);
+        except e (E_TYPE)
+          result = {@result, e[1..3]};
+        endtry
+      endfor
+      return result;
+    expect:
+      value:
+        - [E_TYPE, "Type mismatch (args[1] of set_task_perms() expected object; got list)", 0]
+        - [E_TYPE, "Type mismatch (args[1] of set_task_perms() expected object; got integer)", 0]

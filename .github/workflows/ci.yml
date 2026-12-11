@@ -360,6 +360,7 @@ jobs:
             --moo-suite-path=builtins/pcre_small_syntax.yaml \
             --moo-suite-path=language/traceback_receiver.yaml \
             --moo-suite-path=language/range_type_errors.yaml \
+            --moo-suite-path=language/ordinary_type_diagnostics_1676.yaml \
             --moo-suite-path=server/resume_error_traceback.yaml \
             --moo-suite-path=language/map_in_string_order.yaml \
             --moo-suite-path=builtins/numeric_string_conversions.yaml \
