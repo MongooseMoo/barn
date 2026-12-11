@@ -77,6 +77,17 @@ func TestWaifClassPropertySpellingStillValidatesEachLookup(t *testing.T) {
 	read(":value", 9)
 	read("value", 7)
 
+	private := s.BeginSnapshot(0)
+	defer private.Release()
+	vm.Context.StoreTxn = private
+	if ec := private.SetWaifProperty(w, "value", types.NewInt(11)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	read("VaLuE", 11)
+	read(":value", 9)
+	vm.Context.StoreTxn = direct
+	read("value", 7)
+
 	tx := s.BeginSnapshot(0)
 	defer tx.Release()
 	vm.Context.StoreTxn = tx

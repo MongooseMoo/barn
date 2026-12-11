@@ -47,15 +47,17 @@ func (tx *StoreTxn) WaifClass(value types.Value) (types.ObjID, types.ErrorCode) 
 // SyncWaifProperties lazily discards overrides whose class slots have gone.
 // Observing a dead class also invalidates this WAIF image permanently.
 func (tx *StoreTxn) SyncWaifProperties(value types.Value) (types.ObjID, types.ErrorCode) {
-	classID, _, ec := tx.syncWaifProperties(value)
+	_, classID, _, ec := tx.syncWaifProperties(value)
 	return classID, ec
 }
 
 // FindWaifClassProperty reconciles the WAIF and resolves the class property
-// against the class image already fetched for the existence check. The first
-// error code is for reconciliation and the second is for the class lookup.
-func (tx *StoreTxn) FindWaifClassProperty(value types.Value, name string) (types.ObjID, PropertyView, types.ErrorCode, types.ErrorCode) {
-	classID, class, ec := tx.syncWaifProperties(value)
+// against the class image already fetched for the existence check. A read can
+// take its override from the same private image, using name without its initial
+// class-property colon. The first error is for reconciliation, the second
+// for class lookup.
+func (tx *StoreTxn) FindWaifClassProperty(value types.Value, name string, readOverride bool) (types.ObjID, PropertyView, types.ErrorCode, types.ErrorCode) {
+	image, classID, class, ec := tx.syncWaifProperties(value)
 	if ec != types.E_NONE || classID == types.ObjNothing {
 		return classID, PropertyView{}, ec, types.E_INVIND
 	}
@@ -67,12 +69,17 @@ func (tx *StoreTxn) FindWaifClassProperty(value types.Value, name string) (types
 	if ec != types.E_NONE {
 		return classID, PropertyView{}, types.E_NONE, ec
 	}
+	if readOverride && len(name) != 0 && name[0] == ':' {
+		if value, held := image.property(name[1:]); held {
+			prop.value = value
+		}
+	}
 	return classID, prop.View(actualName), types.E_NONE, types.E_NONE
 }
 
-func (tx *StoreTxn) syncWaifProperties(value types.Value) (types.ObjID, *Object, types.ErrorCode) {
+func (tx *StoreTxn) syncWaifProperties(value types.Value) (*waifTxnImage, types.ObjID, *Object, types.ErrorCode) {
 	if tx == nil || tx.store == nil {
-		return types.ObjNothing, nil, types.E_INVARG
+		return nil, types.ObjNothing, nil, types.E_INVARG
 	}
 	var image *waifTxnImage
 	var ec types.ErrorCode
@@ -84,11 +91,11 @@ func (tx *StoreTxn) syncWaifProperties(value types.Value) (types.ObjID, *Object,
 		image, ec = tx.waifImage(value)
 	}
 	if ec != types.E_NONE {
-		return types.ObjNothing, nil, ec
+		return nil, types.ObjNothing, nil, ec
 	}
 	classID := image.class()
 	if classID == types.ObjNothing {
-		return classID, nil, types.E_NONE
+		return image, classID, nil, types.E_NONE
 	}
 	var class *Object
 	if tx.direct {
@@ -139,7 +146,7 @@ func (tx *StoreTxn) syncWaifProperties(value types.Value) (types.ObjID, *Object,
 	if tx.direct && image.staged != nil {
 		tx.store.publishWaifLocked(image, tx.store.bumpClockLocked())
 	}
-	return classID, class, types.E_NONE
+	return image, classID, class, types.E_NONE
 }
 
 // waifDefinitionNames retains the original definition-name strings. Toast
@@ -242,12 +249,16 @@ func (tx *StoreTxn) WaifProperty(value types.Value, name string) (types.Value, b
 	if ec != types.E_NONE {
 		return types.Value{}, false, ec
 	}
+	v, ok := image.property(name)
+	return v, ok, types.E_NONE
+}
+
+func (image *waifTxnImage) property(name string) (types.Value, bool) {
 	if image.staged != nil {
 		v, ok := image.staged[name]
-		return v, ok, types.E_NONE
+		return v, ok
 	}
-	v, ok := image.base.Property(name)
-	return v, ok, types.E_NONE
+	return image.base.Property(name)
 }
 
 // WaifProperties supplies a detached property map for recursive value walks.

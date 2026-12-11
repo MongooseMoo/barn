@@ -313,20 +313,23 @@ func (vm *VM) getWaifProp(waif types.Value, propName string) error {
 	if vm.Store == nil {
 		return propertyNotFound(waif, propName)
 	}
-	prop, err := vm.waifPropertyDescriptor(waif, key, propName)
+	prop, err := vm.waifPropertyDescriptor(waif, key, propName, true)
 	if err != nil {
 		return err
 	}
 	if err := vm.checkPropertyReadPerm(prop); err != nil {
 		return err
 	}
-	val, held, ec := vm.Context.StoreTxn.WaifProperty(waif, key)
-	if ec != types.E_NONE {
-		return newMooError(ec, "WAIF property read")
-	}
-	if held {
-		vm.Push(val)
-		return nil
+	// Direct reads keep the live instance lookup after the permission check.
+	// A task already obtained its value from the reconciled private image.
+	if txn := vm.Context.StoreTxn; txn.IsDirect() {
+		val, held, ec := txn.WaifProperty(waif, key)
+		if ec != types.E_NONE {
+			return newMooError(ec, "WAIF property read")
+		}
+		if held {
+			prop.Value = val
+		}
 	}
 	vm.Push(prop.Value)
 	return nil
@@ -335,9 +338,9 @@ func (vm *VM) getWaifProp(waif types.Value, propName string) error {
 // waifPropertyDescriptor supplies the current class default and its access
 // metadata. An instance override supplies a value only. When the class slot
 // is chown, the effective property owner is the owner of the WAIF instance.
-func (vm *VM) waifPropertyDescriptor(waif types.Value, key, propName string) (dbstore.PropertyView, error) {
+func (vm *VM) waifPropertyDescriptor(waif types.Value, key, propName string, readOverride bool) (dbstore.PropertyView, error) {
 	// Toast prefixes every name, including one already starting with a colon.
-	classID, prop, syncErr, ec := vm.Context.StoreTxn.FindWaifClassProperty(waif, vm.waifClassPropertyKey(key))
+	classID, prop, syncErr, ec := vm.Context.StoreTxn.FindWaifClassProperty(waif, vm.waifClassPropertyKey(key), readOverride)
 	if syncErr != types.E_NONE {
 		return dbstore.PropertyView{}, newMooError(syncErr, "WAIF class read")
 	}
@@ -485,7 +488,7 @@ func (vm *VM) setWaifProp(waif types.Value, propName string, value types.Value) 
 		}
 		return newMooErrorf(types.E_PERM, "cannot set .%s on a waif", propName)
 	}
-	prop, err := vm.waifPropertyDescriptor(waif, key, propName)
+	prop, err := vm.waifPropertyDescriptor(waif, key, propName, false)
 	if err != nil {
 		return err
 	}
