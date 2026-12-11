@@ -1,5 +1,7 @@
 """cross-engine-checkpoint.sh runs all four sessions, or the one --session names."""
 
+import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -17,6 +19,13 @@ for arg in "$@"; do
     case "$arg" in --candidate-root=*) kind=local ;; esac
 done
 echo "$direction-$kind" >> "$(dirname "$0")/../sessions.log"
+if [ -n "${BARN_CHECKPOINT_LOG_DIR:-}" ]; then
+    mkdir -p "$BARN_CHECKPOINT_LOG_DIR/1234"
+    printf '%s\n' '{"time":"now","level":"INFO","msg":"initiating shutdown","message":"private input"}' \
+        '{"msg":"private command","data":"private input"}' \
+        '{"msg":"checkpoint complete","duration_ms":7,"path":"private database"}' \
+        '{"msg":' > "$BARN_CHECKPOINT_LOG_DIR/1234/latest.jsonl"
+fi
 [ "$direction-$kind" != "${FAIL_SESSION:-}" ]
 """
 
@@ -57,10 +66,67 @@ class CrossEngineCheckpointTests(unittest.TestCase):
                 self.assertEqual(sessions, [session])
 
     def test_a_failed_session_fails_the_script_after_the_rest_ran(self):
-        import os
         result, sessions = self.run_script(env={**os.environ, "FAIL_SESSION": "barn-first-local"})
         self.assertEqual(result.returncode, 1)
         self.assertEqual(len(sessions), 4)
+
+    def test_failed_session_keeps_only_barn_lifecycle_records(self):
+        evidence = self.root / "evidence"
+        result, sessions = self.run_script(env={
+            **os.environ,
+            "FAIL_SESSION": "barn-first-local",
+            "BARN_CHECKPOINT_EVIDENCE_DIR": str(evidence),
+        })
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(len(sessions), 4)
+        retained = evidence / "barn-first-local.jsonl"
+        self.assertEqual(list(evidence.iterdir()), [retained])
+        records = [json.loads(line) for line in retained.read_text().splitlines()]
+        self.assertEqual(records, [
+            {"process": "1234", "time": "now", "level": "INFO", "msg": "initiating shutdown"},
+            {"process": "1234", "msg": "checkpoint complete", "duration_ms": 7},
+        ])
+        self.assertEqual(list((self.root / ".tmp").iterdir()), [])
+
+    def test_failed_session_capture_preserves_barn_process_identity(self):
+        scripts = self.root / "scripts"
+        session = SCRIPT.with_name("cross-engine-session.sh")
+        shutil.copy(session, scripts / session.name)
+        fake_uv = scripts / "uv"
+        fake_uv.write_text("""#!/usr/bin/env python3
+import shlex
+import subprocess
+import sys
+
+command = sys.argv[sys.argv.index("--server-command") + 1]
+command = command.format(db="Test.db", port=12345, manifest="profile.json")
+subprocess.run(shlex.split(command), check=True)
+sys.exit(1)
+""", newline="\n")
+        fake_uv.chmod(0o755)
+        barn = self.root / "barn"
+        barn.write_text("""#!/usr/bin/env bash
+set -eu
+test "$1" = serve
+for argument in "$@"; do
+    case "$argument" in --log-dir=*) log_dir="${argument#--log-dir=}" ;; esac
+done
+test "${log_dir##*/}" = "$$"
+mkdir -p "$log_dir"
+printf '%s\n' '{"msg":"shutdown complete"}' > "$log_dir/latest.jsonl"
+""", newline="\n")
+        barn.chmod(0o755)
+        evidence = self.root / "evidence with spaces"
+        result, _ = self.run_script("--session", "barn-first-local", env={
+            **os.environ,
+            "PATH": str(scripts) + os.pathsep + os.environ["PATH"],
+            "BARN_CHECKPOINT_EVIDENCE_DIR": str(evidence),
+        })
+        self.assertEqual(result.returncode, 1, result.stderr)
+        retained = evidence / "barn-first-local.jsonl"
+        row = json.loads(retained.read_text())
+        self.assertEqual(row["msg"], "shutdown complete")
+        self.assertTrue(row["process"].isdigit())
 
     def test_an_unknown_session_is_a_usage_error(self):
         result, sessions = self.run_script("--session", "sideways")

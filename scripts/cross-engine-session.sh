@@ -28,6 +28,11 @@ oracle="$repo/profiles/toast/stock-wsl-testdb.json"
 
 barn_command="$barn serve --db {db} --listen tcp://127.0.0.1:{port} --config=$repo/profiles/barn/outbound-on.conf --profile-id=barn-linux-testdb-outbound-on --profile-manifest={manifest}"
 toast_command="$toast {db} {db}.new -p {port}"
+if [ -n "${BARN_CHECKPOINT_LOG_DIR:-}" ]; then
+    # Keep one private log per child. exec keeps Barn as the process the
+    # managed harness signals and waits for.
+    barn_command="bash -c 'exec \"\$@\" \"--log-dir=\$BARN_CHECKPOINT_LOG_DIR/\$\$\"' barn $barn_command"
+fi
 
 case "$direction" in
     barn-first)
