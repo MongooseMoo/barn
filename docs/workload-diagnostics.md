@@ -43,13 +43,29 @@ sequentially on separate copies using the same completion probe. Each engine
 retains its own report and executable identity. The paired `comparison.json`
 checks source checkpoint and sound-catalog hashes, mix, levels and roster. It
 marks terminal validity false if either engine has an incomplete cohort.
-`valid` and the exit code describe terminal validity. Both reports expose
-`committed_goodput_valid: false` because the terminal probe carries no
-foreground outcome. A handled exception or killed task can receive the same
-acknowledgement as a normal return.
+`valid` describes terminal acknowledgement validity. A handled exception or
+killed task can receive the same acknowledgement as a normal return. For a
+committed-goodput comparison, build the observer in WSL using Clang with its
+BPF target and the libbpf development headers and library:
+
+```sh
+clang -target bpf -O2 -g -I/usr/include/x86_64-linux-gnu -c scripts/toast_outcomes.bpf.c -o /tmp/toast-outcomes.bpf.o
+cc -O2 scripts/toast_outcomes.c -lbpf -o /tmp/toast-outcomes
+```
+
+Add `--toast-outcome-observer /tmp/toast-outcomes` to the paired command. The
+observer attaches to the disposable Toast child by PID and checks the pinned
+x86-64 executable hash before reading its task IDs and interpreter outcomes.
+The harness enables Barn's structured task diagnostics for this comparison.
+The paired command exits nonzero if either terminal or committed-goodput
+validation fails. Each cohort lists successful, aborted and unknown outcomes
+separately. Committed p50/p99 use the TCP completion latency of successful
+commands. A lost outcome or an observed suspension without a subsequent
+terminal outcome invalidates the comparison.
 The current TCP backends still run Toast in WSL and Barn on Windows.
 
-The diagnostic opt-in also selects debug logging for Barn. Read the command
+Barn-only runs with `BARN_RUNTIME_DIAGNOSTICS=1` also classify native outcomes.
+The diagnostic opt-in selects debug logging for Barn. Read the command
 records in `logs/` with `barn_logs --runtime --command ID`. The harness's terminal
 latencies include an out-of-band completion probe and its scheduling delay;
 use the command's `first_output` stage for time to first response. Inspect native
