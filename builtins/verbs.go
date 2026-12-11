@@ -413,7 +413,8 @@ func builtinDeleteVerb(ctx *Execution, args []types.Value) types.Result {
 	resolveDescriptor := func() (dbstore.ResolvedVerb, bool) {
 		switch descVal.Type() {
 		case types.TYPE_STR:
-			resolved, err := resolveVerbOnObjectForRead(ctx, objID, descVal.Str())
+			name := descVal.Str()
+			resolved, err := readTxn(ctx).ResolveDefinedVerb(objID, name, numericVerbNameIndex(ctx, name))
 			return resolved, err == nil
 		case types.TYPE_INT:
 			resolved, errCode := resolveVerbByIndexForRead(ctx, objID, int(descVal.Int())-1)
@@ -477,7 +478,7 @@ func builtinSetVerbInfo(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(errCode)
 	}
 
-	verb, errCode := findDescribedVerbForRead(ctx, objID, desc)
+	verb, index, errCode := resolveDescribedVerbForRead(ctx, objID, desc)
 	if errCode != types.E_NONE {
 		return types.Err(errCode)
 	}
@@ -496,11 +497,7 @@ func builtinSetVerbInfo(ctx *Execution, args []types.Value) types.Result {
 		return res
 	}
 
-	if desc.Type() == types.TYPE_INT {
-		errCode = store.SetVerbInfoByIndex(objID, int(desc.Int())-1, ownerID, perms, names)
-	} else {
-		errCode = store.SetVerbInfo(objID, desc.Str(), ownerID, perms, names)
-	}
+	errCode = store.SetVerbInfoByIndex(objID, index, ownerID, perms, names)
 	if errCode != types.E_NONE {
 		return types.Err(errCode)
 	}
@@ -554,7 +551,7 @@ func builtinSetVerbArgs(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	verb, errCode := findDescribedVerbForRead(ctx, objID, desc)
+	verb, index, errCode := resolveDescribedVerbForRead(ctx, objID, desc)
 	if errCode != types.E_NONE {
 		return types.Err(errCode)
 	}
@@ -576,11 +573,7 @@ func builtinSetVerbArgs(ctx *Execution, args []types.Value) types.Result {
 		Prep: prepStr,
 		That: iobjStr,
 	}
-	if desc.Type() == types.TYPE_INT {
-		errCode = store.SetVerbArgsByIndex(objID, int(desc.Int())-1, argSpec)
-	} else {
-		errCode = store.SetVerbArgs(objID, desc.Str(), argSpec)
-	}
+	errCode = store.SetVerbArgsByIndex(objID, index, argSpec)
 	if errCode != types.E_NONE {
 		return types.Err(errCode)
 	}
@@ -626,7 +619,7 @@ func builtinSetVerbCode(ctx *Execution, args []types.Value) types.Result {
 	if errCode := verbDescriptorAndObjectError(ctx, objID, args[1]); errCode != types.E_NONE {
 		return types.Err(errCode)
 	}
-	verb, errCode := findDescribedVerbForRead(ctx, objID, args[1])
+	verb, index, errCode := resolveDescribedVerbForRead(ctx, objID, args[1])
 	if errCode != types.E_NONE {
 		return types.Err(errCode)
 	}
@@ -664,17 +657,8 @@ func builtinSetVerbCode(ctx *Execution, args []types.Value) types.Result {
 		storedLines[index] = strings.TrimLeft(storedLines[index], " \t")
 	}
 
-	switch args[1].Type() {
-	case types.TYPE_STR:
-		errCode := readTxn(ctx).SetVerbCode(objID, args[1].Str(), storedLines)
-		if errCode != types.E_NONE {
-			return types.Err(errCode)
-		}
-	case types.TYPE_INT:
-		errCode := readTxn(ctx).SetVerbCodeByIndex(objID, int(args[1].Int())-1, storedLines)
-		if errCode != types.E_NONE {
-			return types.Err(errCode)
-		}
+	if errCode := readTxn(ctx).SetVerbCodeByIndex(objID, index, storedLines); errCode != types.E_NONE {
+		return types.Err(errCode)
 	}
 
 	// Return empty list (success)
@@ -817,14 +801,55 @@ func verbAtIndexForRead(ctx *Execution, objID types.ObjID, index int64) (dbstore
 // findDescribedVerbForRead mirrors Toast find_described_verb (src/verbs.cc:229-237)
 // for a descriptor verbDescriptorError accepted: a verb defined on objID itself.
 func findDescribedVerbForRead(ctx *Execution, objID types.ObjID, desc types.Value) (dbstore.VerbView, types.ErrorCode) {
+	verb, _, errCode := resolveDescribedVerbForRead(ctx, objID, desc)
+	return verb, errCode
+}
+
+func resolveDescribedVerbForRead(ctx *Execution, objID types.ObjID, desc types.Value) (dbstore.VerbView, int, types.ErrorCode) {
 	if desc.Type() == types.TYPE_INT {
-		return verbAtIndexForRead(ctx, objID, desc.Int())
+		verb, errCode := verbAtIndexForRead(ctx, objID, desc.Int())
+		return verb, int(desc.Int()) - 1, errCode
 	}
-	verb, err := findVerbOnObjectForRead(ctx, objID, desc.Str())
+	name := desc.Str()
+	verb, index, err := readTxn(ctx).FindDefinedVerb(objID, name, numericVerbNameIndex(ctx, name))
 	if err != nil {
-		return verb, types.E_VERBNF
+		return verb, -1, types.E_VERBNF
 	}
-	return verb, types.E_NONE
+	return verb, index, types.E_NONE
+}
+
+func numericVerbNameIndex(ctx *Execution, name string) int {
+	index := 0
+	if name != "" {
+		digits := name
+		if name[0] == '+' || name[0] == '-' {
+			digits = name[1:]
+		}
+		if digits == "" {
+			return -1
+		}
+		for i := range len(digits) {
+			if digits[i] < '0' || digits[i] > '9' {
+				return -1
+			}
+		}
+		// Toast uses strtol with a complete decimal string and stores the
+		// result in a C int. ParseInt saturates at the signed-long bounds.
+		parsed, _ := strconv.ParseInt(name, 10, 64)
+		index = int(int32(parsed))
+		if index < 0 {
+			return -1
+		}
+	}
+	options, errCode := findPropertyForRead(ctx, 0, "server_options")
+	if errCode != types.E_NONE || options.Value.Type() != types.TYPE_OBJ {
+		return -1
+	}
+	flag, errCode := findPropertyForRead(ctx, options.Value.Obj(), "support_numeric_verbname_strings")
+	if errCode != types.E_NONE || !flag.Value.Truthy() {
+		return -1
+	}
+	return index
 }
 
 // builtinDisassemble: disassemble(object, name) → LIST
