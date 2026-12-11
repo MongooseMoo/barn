@@ -56,19 +56,41 @@ func applyChildrenDeltas(children []types.ObjID, deltas []contentsDelta) []types
 	return result
 }
 
-// applyContentsDeltas applies deltas in order to a copy-on-each-op contents slice.
-// removeObjID and insertObjIDAtMOOPosition both return fresh slices, so the input
-// (an immutable published image's contents) is never mutated.
+// applyContentsDeltas applies each insertion at its position in the edit stream.
+// Consecutive removals only depend on membership, so one pass keeps their
+// survivors in the order of the current immutable image.
 func applyContentsDeltas(contents []types.ObjID, deltas []contentsDelta) []types.ObjID {
-	result := contents
-	for _, d := range deltas {
+	// An insertion at the end must allocate before writing to published storage.
+	result := slices.Clip(contents)
+	for i := 0; i < len(deltas); {
+		d := deltas[i]
+		i++
 		if d.add {
 			if !slices.Contains(result, d.id) {
 				result = insertObjIDAtMOOPosition(result, d.id, d.position)
 			}
-		} else {
-			result = removeObjID(result, d.id)
+			continue
 		}
+		if i == len(deltas) || deltas[i].add {
+			result = removeObjID(result, d.id)
+			continue
+		}
+
+		start := i - 1
+		for i < len(deltas) && !deltas[i].add {
+			i++
+		}
+		removed := make(map[types.ObjID]struct{}, i-start)
+		for _, edit := range deltas[start:i] {
+			removed[edit.id] = struct{}{}
+		}
+		survivors := make([]types.ObjID, 0, max(0, len(result)-len(removed)))
+		for _, id := range result {
+			if _, drop := removed[id]; !drop {
+				survivors = append(survivors, id)
+			}
+		}
+		result = survivors
 	}
 	return result
 }

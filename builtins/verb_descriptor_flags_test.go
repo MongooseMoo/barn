@@ -45,6 +45,63 @@ func TestVerbFlagLettersAcceptEitherCase(t *testing.T) {
 	}
 }
 
+func TestNumericVerbNameUsesCurrentOptionAndDefinitionOrder(t *testing.T) {
+	ctx, store := verbMetadataTxnTestContext(t)
+	addTxnObject(t, store, 1, 0)
+	for _, prop := range []struct {
+		obj   types.ObjID
+		name  string
+		value types.Value
+	}{
+		{0, "server_options", types.NewObj(1)},
+		{1, "support_numeric_verbname_strings", types.NewInt(0)},
+	} {
+		if errCode := store.DirectTxn().DefineProperty(prop.obj, prop.name, dbstore.NewProperty(
+			prop.value, 0, dbstore.PropRead|dbstore.PropWrite, false, true,
+		)); errCode != types.E_NONE {
+			t.Fatalf("define %s: %v", prop.name, errCode)
+		}
+	}
+	if _, errCode := store.AddVerb(0, dbstore.NewVerb([]string{"second", "0"}, 0,
+		dbstore.VerbRead, dbstore.VerbArgs{This: "this", Prep: "none", That: "this"}, nil)); errCode != types.E_NONE {
+		t.Fatalf("add second verb: %v", errCode)
+	}
+	ctx.StoreTxn.Release()
+	ctx.StoreTxn = store.BeginSnapshot(0)
+	t.Cleanup(ctx.StoreTxn.Release)
+
+	zero := types.NewStr("0")
+	if got := mustVerbInfo(t, ctx, zero)[2].Str(); got != "second 0" {
+		t.Fatalf("disabled option selected %q, want second 0", got)
+	}
+	if errCode := ctx.StoreTxn.SetPropertyValue(1, "support_numeric_verbname_strings", types.NewStr("enabled")); errCode != types.E_NONE {
+		t.Fatalf("enable numeric descriptors: %v", errCode)
+	}
+	if got := mustVerbInfo(t, ctx, zero)[2].Str(); got != "look" {
+		t.Fatalf("enabled option selected %q, want look", got)
+	}
+	for _, builtin := range []string{"disassemble", "verb_ast"} {
+		got := admitTestBuiltin(builtin, ctx, []types.Value{types.NewObj(0), types.NewStr("+00")})
+		if got.IsError() || got.Val.Type() != types.TYPE_LIST || got.Val.Len() == 0 {
+			t.Errorf("%s with numeric descriptor = %v, want look's nonempty code representation", builtin, got)
+		}
+	}
+	code := types.NewList([]types.Value{types.NewStr("return 17;")})
+	if result := admitTestBuiltin("set_verb_code", ctx, []types.Value{types.NewObj(0), zero, code}); result.IsError() {
+		t.Fatalf("set_verb_code with numeric descriptor: %v", result.Error)
+	}
+	got := admitTestBuiltin("verb_code", ctx, []types.Value{types.NewObj(0), types.NewStr("look")})
+	if got.IsError() || !got.Val.Equal(code) {
+		t.Fatalf("look code = %v, want %v", got, code)
+	}
+	if result := admitTestBuiltin("delete_verb", ctx, []types.Value{types.NewObj(0), zero}); result.IsError() {
+		t.Fatalf("delete_verb with numeric descriptor: %v", result.Error)
+	}
+	if got := mustVerbInfo(t, ctx, zero)[2].Str(); got != "second 0" {
+		t.Fatalf("after deletion selected %q, want second 0", got)
+	}
+}
+
 // Toast validate_verb_descriptor and find_described_verb (src/verbs.cc:216-237):
 // an INT descriptor <= 0 is E_INVARG and an index past the last verb is E_VERBNF.
 func TestVerbDescriptorIntegerErrors(t *testing.T) {
