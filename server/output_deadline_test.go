@@ -196,6 +196,38 @@ func TestTCPOutputDeadlinePreservesFramingAndClearsAfterSuccess(t *testing.T) {
 	}
 }
 
+func TestNativeTCPOutputRearmsAfterIdleDeadlineExpires(t *testing.T) {
+	local, remote, cleanup := idleTransportPair(t, false)
+	defer cleanup()
+	transport := NewTCPTransport(local)
+	defer transport.Close()
+	if _, ok := local.(*net.TCPConn); !ok {
+		t.Fatalf("fixture socket has type %T, want plain TCP", local)
+	}
+	if err := transport.WriteOutput("first", true); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate sitting idle past the previous write's deadline without
+	// sleeping for the full allowance. Incoming lines still use read deadlines.
+	if err := local.SetWriteDeadline(time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(remote, "incoming\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := transport.ReadLine(); err != nil || got != "incoming" {
+		t.Fatalf("read with expired idle write deadline = %q, %v", got, err)
+	}
+	if err := transport.WriteOutput("second", true); err != nil {
+		t.Fatalf("write after idle = %v", err)
+	}
+	want := "first\r\nsecond\r\n"
+	got := make([]byte, len(want))
+	if _, err := io.ReadFull(remote, got); err != nil || string(got) != want {
+		t.Fatalf("wire output = %q, %v, want %q", got, err, want)
+	}
+}
+
 func TestTCPOutputDeadlineSetupFailureClosesConnection(t *testing.T) {
 	for _, test := range []struct {
 		name     string
