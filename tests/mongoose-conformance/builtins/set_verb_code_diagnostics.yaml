@@ -1,0 +1,27 @@
+name: set_verb_code_diagnostics
+description: A missing statement terminator is diagnosed and leaves the verb executable.
+tests:
+  - name: set_verb_code_missing_semicolon
+    permission: programmer
+    steps:
+      - run: create($nothing)
+        capture: obj
+      - run: |
+          add_verb({obj}, {player, "rxd", "v"}, {"this", "none", "this"});
+          return set_verb_code({obj}, 1, {"return 42;"});
+        expect:
+          value: []
+      - run: 'return toliteral(set_verb_code({obj}, 1, {"return 1"}));'
+        expect:
+          value: '{"Line 2:  syntax error"}'
+      - run: 'return toliteral(set_verb_code({obj}, 1, {"x = 1", "return x;"}));'
+        expect:
+          value: '{"Line 2:  syntax error"}'
+      - run: 'return toliteral(verb_code({obj}, 1));'
+        expect:
+          value: '{"return 42;"}'
+      - run: 'return {obj}:v();'
+        expect:
+          value: 42
+    cleanup:
+      - run: recycle({obj})

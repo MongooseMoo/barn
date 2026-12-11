@@ -73,11 +73,12 @@ func builtinQueuedTasks(ctx *Execution, args []types.Value) types.Result {
 	if countMode {
 		return types.Ok(types.NewInt(count))
 	}
-	// Toast returns waiting tasks in ascending start-time order (earliest
-	// first). It never sorts in bf_queued_tasks (tasks.cc:2571-2581); the
-	// ordering comes from waiting_tasks, which enqueue_waiting keeps sorted
-	// ascending by start_tv (tasks.cc:1193-1204). Match that here.
+	// Toast lists connection readers ahead of the waiting queue, which
+	// enqueue_waiting keeps in ascending start-time order.
 	sort.SliceStable(snapshots, func(i, j int) bool {
+		if snapshots[i].Reading != snapshots[j].Reading {
+			return snapshots[i].Reading
+		}
 		if !snapshots[i].StartTime.Equal(snapshots[j].StartTime) {
 			return snapshots[i].StartTime.Before(snapshots[j].StartTime)
 		}

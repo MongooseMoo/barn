@@ -641,15 +641,7 @@ func builtinSetVerbCode(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_PERM)
 	}
 
-	// Compile the code. Toast verb_code() returns source without semicolons for
-	// many DB-loaded verbs; accept that form when restoring saved verb code.
-	registry := ctx.Registry
-	compileSource, program, diagnostics := registry.Compiler().ParseValidatedMOO(lines)
-	if len(diagnostics) > 0 {
-		if normalized := normalizeVerbSourceLines(lines); normalized != nil {
-			compileSource, program, diagnostics = registry.Compiler().ParseValidatedMOO(normalized)
-		}
-	}
+	compileSource, program, diagnostics := ctx.Registry.Compiler().ParseValidatedMOO(lines)
 	if len(diagnostics) > 0 {
 		// Return compile errors
 		errVals := make([]types.Value, len(diagnostics))
@@ -679,45 +671,6 @@ func builtinSetVerbCode(ctx *Execution, args []types.Value) types.Result {
 
 	// Return empty list (success)
 	return types.Ok(types.NewList([]types.Value{}))
-}
-
-func normalizeVerbSourceLines(lines []string) []string {
-	normalized := make([]string, len(lines))
-	changed := false
-	for i, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		normalized[i] = line
-		if trimmed == "" || strings.HasSuffix(trimmed, ";") {
-			continue
-		}
-		lower := strings.ToLower(trimmed)
-		switch {
-		case lower == "else" || lower == "try" || lower == "finally":
-			continue
-		case strings.HasPrefix(lower, "if ") || strings.HasPrefix(lower, "if("):
-			continue
-		case strings.HasPrefix(lower, "elseif ") || strings.HasPrefix(lower, "elseif("):
-			continue
-		case strings.HasPrefix(lower, "for ") || strings.HasPrefix(lower, "for("):
-			continue
-		case strings.HasPrefix(lower, "while ") || strings.HasPrefix(lower, "while("):
-			continue
-		case strings.HasPrefix(lower, "fork ") || strings.HasPrefix(lower, "fork("):
-			continue
-		case strings.HasPrefix(lower, "except"):
-			continue
-		case strings.HasPrefix(lower, "endif") || strings.HasPrefix(lower, "endfor") ||
-			strings.HasPrefix(lower, "endwhile") || strings.HasPrefix(lower, "endfork") ||
-			strings.HasPrefix(lower, "endtry"):
-			continue
-		}
-		normalized[i] = line + ";"
-		changed = true
-	}
-	if !changed {
-		return nil
-	}
-	return normalized
 }
 
 // parseVerbPerms converts permission string like "rxd" to VerbPerms. Toast

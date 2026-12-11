@@ -90,17 +90,18 @@ func objIDsToValues(ids []types.ObjID) []types.Value {
 }
 
 // authorizeParentChange applies Toast's controls2/fertility rule against the
-// task's transaction view. The effective programmer must control the object
-// (own it, be a wizard, or have write access), and every proposed parent must
-// be owned, fertile, or wizard-authorized. An empty parent set therefore still
-// requires control of the object being changed.
+// task's transaction view. The effective programmer must own the object or
+// be a wizard. Each proposed parent must be owned, fertile, or wizard-authorized.
+// An empty parent set still requires control of the object being changed.
 func authorizeParentChange(ctx *Execution, objID types.ObjID, parentIDs []types.ObjID) types.ErrorCode {
-	controlsObject, errCode := objectAllowsForRead(ctx, objID, dbstore.FlagWrite)
-	if errCode != types.E_NONE {
-		return errCode
-	}
-	if !controlsObject {
-		return types.E_PERM
+	if !isEffectiveWizard(ctx) {
+		owner, errCode := objectOwnerForRead(ctx, objID)
+		if errCode != types.E_NONE {
+			return errCode
+		}
+		if owner != ctx.Programmer {
+			return types.E_PERM
+		}
 	}
 	for _, parentID := range parentIDs {
 		allowsChild, errCode := objectAllowsForRead(ctx, parentID, dbstore.FlagFertile)
@@ -545,8 +546,6 @@ func builtinLocations(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinOwnedObjects(ctx *Execution, args []types.Value) types.Result {
-	store := ctx.Store
-
 	if len(args) != 1 {
 		return types.Err(types.E_ARGS)
 	}
@@ -557,17 +556,11 @@ func builtinOwnedObjects(ctx *Execution, args []types.Value) types.Result {
 	if !validForRead(ctx, owner.ID()) {
 		return types.Err(types.E_INVIND)
 	}
-	// Scans committed live state; flush staged decentralized creates so an object this task
-	// just created is attributed to its owner. Rare introspection builtin, not a hot path.
+	// Flush staged topology before scanning the live numbered directory.
 	if res, ok := beforeCoarse(ctx, "owned_objects"); !ok {
 		return res
 	}
-	ownedIDs := store.ObjectsOwnedBy(owner.ID())
-	out := make([]types.Value, 0, len(ownedIDs))
-	for _, id := range ownedIDs {
-		out = append(out, types.NewObj(id))
-	}
-	return types.Ok(types.NewList(out))
+	return types.Ok(types.NewList(objIDsToValues(readTxn(ctx).CoarseObjectsOwnedBy(owner.ID()))))
 }
 
 func builtinRecycledObjects(ctx *Execution, args []types.Value) types.Result {

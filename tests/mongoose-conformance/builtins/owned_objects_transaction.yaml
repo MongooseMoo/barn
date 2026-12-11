@@ -1,0 +1,41 @@
+name: owned_objects_transaction
+description: Ownership queries reflect both sides of a transfer and keep numeric object order.
+requires:
+  builtins: [create, owned_objects, recycle]
+
+tests:
+  - name: reflects_staged_and_committed_owner_transfers
+    steps:
+      - run: |
+          old = create($nothing);
+          new = create($nothing);
+          a = create($nothing, old);
+          b = create($nothing, new);
+          c = create($nothing, old);
+          d = create($nothing, new);
+          return {old, new, a, b, c, d};
+        as: wizard
+        capture: fixtures
+      - run: |
+          {old, new, a, b, c, d} = {fixtures};
+          before = {owned_objects(old) == {a, c}, owned_objects(new) == {b, d}};
+          c.owner = new;
+          b.owner = old;
+          return {@before, owned_objects(old) == {a, b}, owned_objects(new) == {c, d}};
+        as: wizard
+        expect:
+          value: [1, 1, 1, 1]
+      - run: |
+          {old, new, a, b, c, d} = {fixtures};
+          return {owned_objects(old) == {a, b}, owned_objects(new) == {c, d}};
+        as: wizard
+        expect:
+          value: [1, 1]
+    cleanup:
+      - run: |
+          for obj in ({fixtures}[3..6])
+            recycle(obj);
+          endfor
+          recycle({fixtures}[1]);
+          recycle({fixtures}[2]);
+        as: wizard
