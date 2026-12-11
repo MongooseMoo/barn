@@ -2,6 +2,8 @@
 - [x] Trace remaining cost and establish matched baseline | Evidence: original flat backing and paired allocation measurements below.
 - [x] Measure and verify improvement including holdouts and conformance | Evidence: matched Go and differential benchmarks, managed verdicts and race checks.
 - [x] Prepare local commit and draft | Evidence: this tracked note contains the draft.
+- [x] Compare the four original differential rows and the million-write workload with the historical revision | Evidence: both same-host tables below and complete raw receipts.
+- [x] Verify whether ordinary interior writes can avoid the copy under the existing ownership and list representation | Evidence: ownership audit, measured flat result size, explicit gates, and checkpoint alias regression.
 
 ## Goal
 
@@ -41,3 +43,41 @@ Route tail-only range insertions through the existing append frontier, with exac
 One hundred inserts into a 1,000-value list fell from 2,760,384 to 45,768 allocated bytes. Managed Barn and Toast both reported 28 passing cases, and paired differential benchmarks matched all 15 results in each run. The original interior assignment retains its flat backing cost.
 
 Refs #1295
+
+## Historical comparison and interior ownership
+
+The benchmark program named BenchmarkVM/list_range_set_1M is byte-for-byte the same in the issue revision and this candidate. Both executables and tests were built on the same Debian WSL Ryzen 9 5950X host using Go 1.27.1. Linux git cannot interpret the Windows gitdir link of the detached reference worktree directly. Verified both revisions with git.exe and disabled Go VCS stamping symmetrically for the benchmark builds.
+
+OP_GET_VAR copies a Value header into the VM stack, and OP_SET_VAR and OP_SET_LOCAL release the previous local and store the new header. A slot's next overwrite therefore says nothing about aliases held in another local, a list, a map, a database property, a frame or a checkpoint. The append frontier authorizes only previously uninitialized positions. A late runtime size error on the fast pair path also requires retaining the original list for the normal instruction path.
+
+TestListRangeTailPreservesCheckpointAliases exercises a resumed list with two successful appends from the same prefix and an alias to the original. It passed alongside the existing quota, tick/checkpoint operand and restart tests (`ok github.com/MongooseMoo/barn/vm 0.730s`).
+
+The original benchmark harness gives the entire million-write task a one-second allowance. Native controls completed one round (historical 947.31/1,239.55 ms at 1/16 Go processors, candidate 385.35/349.92 ms), then the next historical sample returned E_MAXREC. To avoid bias toward successful historical samples close to the limit, repeat both revisions with an identical extended task allowance in temporary test overlays. The operation count, timed region, interpreter, tick budget and production source remain identical to their respective revisions.
+
+### Same-host acceptance results
+
+Alternating five complete samples at each Go processor setting, with the task allowance extended from 1 to 30 seconds on both revisions. Byte and allocation counts are medians:
+
+| VM benchmark | Original ms, min / median / max | Candidate ms, min / median / max | Speedup | Allocations before → after | Bytes before → after |
+| --- | --- | --- | ---: | ---: | ---: |
+| One Go processor | 788.08 / 854.03 / 935.60 | 278.89 / 289.99 / 328.37 | 2.95x | 9,000,028 → 1,002,956 | 392,017,832 → 128,283,200 |
+| 16 Go processors | 691.49 / 737.86 / 749.66 | 235.99 / 262.29 / 301.42 | 2.81x | 9,000,087 → 1,002,995 | 392,034,760 → 128,301,352 |
+
+The exact original differential rows each completed five repetitions per engine, with matching values in all 20 comparisons on each revision. Durations are milliseconds, expressed as medians:
+
+| Original workload | Historical Barn | Historical Toast | Ratio | Candidate Barn | Candidate Toast | Ratio |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Medium slice, 200k | 264.36 | 53.22 | 4.97x | 21.62 | 54.69 | 0.40x |
+| Medium interior assignment, 100k | 641.44 | 125.25 | 5.12x | 137.57 | 129.20 | 1.06x |
+| Large interior assignment, 20k | 446.98 | 105.31 | 4.24x | 132.09 | 110.29 | 1.20x |
+| Two-element literal, 500k | 134.75 | 54.48 | 2.47x | 68.70 | 57.73 | 1.19x |
+
+The million-write allocation and greater-than-2.5x wall-time goals pass in both configurations. The four differential workloads are near or faster than Toast in this run. The reported large interior operation has dropped from about 12 allocations per write and 59.4 KB reported originally to two allocations and 24,624 B in direct native measurements. Its allocation-count goal passes. Its approximate 16 KB per result goal remains. A retained 1,000-element flat result must own 1,000 24-byte Values before any header, padding or allocator rounding, and the measured allocation is consistent with that lower bound.
+
+### Bounded choices for the remaining bytes
+
+Keep the flat layout and target only an explicitly private scalar builder. Its backing must first be proven fresh and unescaped by the compiler/VM, with mutation going through that owner only after quota and tick checks. Any copy into another value, a callback, a frame snapshot or checkpoint, or an exported Elements borrow would have to end that ownership. The current Value and VM opcode interfaces do not carry such a proof. This option can improve a proven local loop without changing read APIs, and aliased cases would still allocate a flat copy.
+
+To reduce allocations for aliased producers too, prototype immutable chunks for large lists. A same-length narrow write could copy the changed chunks and their index while keeping other chunks shared. Elements currently exposes one contiguous backing slice to consumers. A prototype would have to avoid eagerly flattening the new representation for indexing, VM iteration, equality and finalization, and materialize a normal sequence for checkpoint serialization. Explicit alias coverage would have to distinguish retained from dropped WAIF/anonymous roots. Read/index/iteration, nested finalization, and native checkpoint holdouts would determine whether the gain justifies the representation change. The current task includes no representation change.
+
+Raw historical and candidate outputs are in .tmp/1295-historical-million-extended.txt and .tmp/1295-exact-four-{historical,range}. Temporary benchmark overlays changed only the test allowance.
