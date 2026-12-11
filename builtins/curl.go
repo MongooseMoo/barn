@@ -77,7 +77,15 @@ func builtinCurl(ctx *Execution, args []types.Value) types.Result {
 		}
 		ctx.IrreversibleSideEffect = true
 	}
-	return request()
+	result := request()
+	if caller != nil && ctx.Context != nil && caller.CancellationRequested() &&
+		ctx.SliceContext != nil && ctx.SliceContext.Err() != nil {
+		// A direct task kill can cancel the HTTP request without publishing a
+		// task row. Unwind the killed slice before its MOO continuation runs.
+		ctx.ConflictRetryRequested = true
+		return abortedAttempt()
+	}
+	return result
 }
 
 func curlTimeout(seconds int64) time.Duration {
