@@ -333,7 +333,7 @@ func (cm *ConnectionManager) registerListener(socket net.Listener, spec listener
 	if _, exists := cm.listeners[key]; exists {
 		cm.mu.Unlock()
 		_ = socket.Close()
-		return listener.Descriptor{}, fmt.Errorf("listener already exists for %s", formatListenerDescriptor(desc))
+		return listener.Descriptor{}, duplicateListenerError(desc)
 	}
 	cm.listeners[key] = record
 	cm.mu.Unlock()
@@ -800,6 +800,19 @@ func (cm *ConnectionManager) addListener(spec listener.Spec, primary bool) (list
 }
 
 func (cm *ConnectionManager) listenAndRegister(spec listener.Spec, primary bool, tlsConfig *tls.Config) (listener.Descriptor, error) {
+	desc := listener.Descriptor{Protocol: spec.Protocol, Port: spec.Port, IPv6: spec.IPv6, Path: spec.Path}
+	duplicate := func() bool {
+		// Only startup-owned port-zero listeners use the OS-assigned descriptor.
+		if primary && spec.Port == 0 {
+			return false
+		}
+		cm.mu.RLock()
+		defer cm.mu.RUnlock()
+		return cm.listeners[listenerKeyFromDescriptor(desc)] != nil
+	}
+	if duplicate() {
+		return listener.Descriptor{}, duplicateListenerError(desc)
+	}
 	if spec.Interface == "" && spec.IPv6 {
 		spec.Interface = "::"
 	}
@@ -813,6 +826,9 @@ func (cm *ConnectionManager) listenAndRegister(spec listener.Spec, primary bool,
 	}
 	socket, err := net.Listen(network, addr)
 	if err != nil {
+		if duplicate() {
+			return listener.Descriptor{}, duplicateListenerError(desc)
+		}
 		return listener.Descriptor{}, err
 	}
 	return cm.registerListener(socket, spec, primary, tlsConfig)
@@ -1060,6 +1076,10 @@ func formatListenerDescriptor(desc listener.Descriptor) string {
 		return fmt.Sprintf("%s://:%d", protocol, desc.Port)
 	}
 	return fmt.Sprintf("%s://:%d%s", protocol, desc.Port, path)
+}
+
+func duplicateListenerError(desc listener.Descriptor) error {
+	return fmt.Errorf("listener already exists for %s", formatListenerDescriptor(desc))
 }
 
 func isWebSocketUpgrade(r *http.Request) bool {
