@@ -22,6 +22,7 @@ type elleDefinitionScenario struct {
 	name, setup, read, write string
 	memo                     bool
 	writerPropMemo           bool
+	coarseWrite              bool
 }
 
 var elleDefinitionScenarios = []elleDefinitionScenario{
@@ -44,6 +45,17 @@ var elleDefinitionScenarios = []elleDefinitionScenario{
 	{name: "players", read: `v=#O in players() ? {TOKEN} | {};`, write: `set_player_flag(#O,1);`},
 	{name: "object-absent", setup: `recycle(#O);`, read: `v=valid(#O) ? {TOKEN} | {};`, write: `recreate(#O,#-1);`},
 	{name: "verb-index-missing", read: "v=`verb_info(#O,1)[3] ! E_VERBNF => \"\"'; v=v == \"probe\" ? {TOKEN} | {};", write: `add_verb(#O,{#0,"rxd","probe"},{"this","none","none"});`},
+	{name: "dispatch-recreate", setup: `add_verb(#P,{#0,"rxd","probe"},{"this","none","none"}); recycle(#O);`, read: `v=elle_callable(#O) ? {TOKEN} | {};`, write: `recreate(#O,#P);`, coarseWrite: true},
+}
+
+// Ask the task's real resolver directly. A MOO call or respond_to() checks
+// receiver validity first and would independently record the missing read.
+func elleCallable(ctx *builtins.Execution, args []types.Value) types.Result {
+	_, _, err := ctx.StoreTxn.FindCallableVerb(args[0].Obj(), "probe")
+	if err != nil {
+		return types.Ok(types.NewInt(0))
+	}
+	return types.Ok(types.NewInt(1))
 }
 
 func elleDefinitionWorld(t *testing.T, store *dbstore.Store) {
@@ -149,7 +161,7 @@ func (d *elleDefinitions) run(t *testing.T, rt *Runtime, id *int64) {
 		}
 		readLedger := `v=#0.elle_definition_ledger; elle_observe("r","definition-ledger",v);`
 		writer := `elle_definition(0);` + readLedger + read + replace.Replace(scenario.write)
-		if scenario.memo {
+		if scenario.memo || scenario.coarseWrite {
 			// A coarse shape mutation can publish the earlier observations at
 			// renewal. Record the dependency with the mutation's append as well.
 			writer += readLedger

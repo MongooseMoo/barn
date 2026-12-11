@@ -337,6 +337,7 @@ jobs:
             --moo-suite-path=builtins/chparent_descendant_properties.yaml \
             --moo-suite-path=builtins/clear_property_metadata.yaml \
             --moo-suite-path=builtins/renumber_owner_reads.yaml \
+            --moo-suite-path=builtins/owned_objects_transaction.yaml \
             --moo-suite-path=builtins/finished_tasks_anonymous_receiver.yaml \
             --moo-suite-path=builtins/reset_max_object_reuse.yaml \
             --moo-suite-path=builtins/substitute_trailing_percent.yaml \
@@ -345,6 +346,7 @@ jobs:
             --moo-suite-path=builtins/typed_callback_caller.yaml \
             --moo-suite-path=builtins/recycle_unrelated_tasks.yaml \
             --moo-suite-path=builtins/anonymous_child_lifecycle.yaml \
+            --moo-suite-path=builtins/connection_query_authority.yaml \
             --moo-suite-path=builtins/floatstr_precision.yaml \
             --moo-suite-path=language/builtin_call_syntax.yaml \
             --moo-suite-path=language/for_collection_syntax.yaml \
