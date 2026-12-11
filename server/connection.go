@@ -64,6 +64,7 @@ type Connection struct {
 	// command received on this connection. read_http() uses it to ensure that
 	// only that input's wizard task can use the implicit connection form.
 	lastInputTaskID int64
+	inputBuffer     *transportInputBuffer
 	// disconnected is closed once processDisconnect has run for this
 	// connection (hook included). Created lazily under mu.
 	disconnected chan struct{}
@@ -83,6 +84,7 @@ func NewConnection(id int64, transport Transport) *Connection {
 		player:         types.ObjID(-1), // Not logged in yet
 		loggedIn:       false,
 		outputBuffer:   make([]task.PendingNotification, 0),
+		inputBuffer:    newTransportInputBuffer(),
 		listenerObject: 0,
 		connectedAt:    time.Now(),
 		lastInput:      time.Now(),
@@ -373,6 +375,12 @@ func (c *Connection) LastInputTaskID() int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.lastInputTaskID
+}
+
+// InputSuspended reports that this connection's reader is waiting for capacity
+// in the transport input buffer.
+func (c *Connection) InputSuspended() bool {
+	return c.inputBuffer != nil && c.inputBuffer.suspended()
 }
 
 // SetLastInputTaskID records the task spawned by this connection's latest input.

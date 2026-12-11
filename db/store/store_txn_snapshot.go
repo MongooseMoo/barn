@@ -28,16 +28,23 @@ func (tx *StoreTxn) object(objID types.ObjID) *Object {
 
 	// A writeNow writer's caller already holds store.mu.Lock.
 	if !tx.locked {
-		shard := ptrShard(tx)
-		tx.store.mu.RLockShard(shard)
-		obj := tx.objectLocked(objID)
-		tx.store.mu.RUnlockShard(shard)
+		obj := tx.readObject(objID)
 		lazySet(&tx.objects, objID, obj)
 		return obj
 	}
 
 	obj := tx.objectLocked(objID)
 	lazySet(&tx.objects, objID, obj)
+	return obj
+}
+
+// readObject resolves an image at readTS without retaining it in the task
+// cache. The lock also excludes coarse writers while they finish an image.
+func (tx *StoreTxn) readObject(objID types.ObjID) *Object {
+	shard := ptrShard(tx)
+	tx.store.mu.RLockShard(shard)
+	obj := tx.objectLocked(objID)
+	tx.store.mu.RUnlockShard(shard)
 	return obj
 }
 
