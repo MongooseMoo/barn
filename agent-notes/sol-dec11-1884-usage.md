@@ -1,5 +1,5 @@
 <!-- codex-stop: 01a2627b-688e-7ed1-932b-637e861e4800 -->
-- [ ] Verify Toast queue usage and time against ordinary staged queues
+- [x] Verify Toast queue usage and time against ordinary staged queues | Evidence: managed Toast passed both checks including admission
 - [ ] Implement and verify remaining Barn accounting gaps
 - [ ] Commit and draft
 
@@ -26,3 +26,15 @@ Pinned Elle accepted the candidate's seed-412 list-append and register histories
 ## Next step
 
 After #2057 merges, integrate through master and add the verified observer and programmer-count consumer. When input and the background scheduler are active simultaneously, report the larger measured position from their independent schedulers. Exact relative serial usage in that case and forced-input transport backpressure remain distinct from the background scheduler change.
+
+The tested consumer patch is saved at `.tmp/queue-usage-consumer.patch` in this worktree. #2057 is in the merge group. The dry merge of #2057 and #2089 conflicts only in `server/input_processor.go` because #2089 substitutes `lane.pending()` for direct queue access while #2057 added observations there. This follow-up does not touch that file.
+
+The final fixture also gives a second ordinary player permission to query the disconnected worker and observes a public count of one. The extended stock Toast session passed two checks and the combined Barn session passed five. Their receipts are `/tmp/barn-1884-usage-toast-cross-player.xml` and `/tmp/barn-1884-usage-candidate-cross-player.xml`.
+
+## PR draft
+
+**Title** Report background queue usage and count tasks under their programmer
+
+Report a background queue's usage from the scheduler's ready and admitted-slice boundaries. A delayed fork appears under the programmer who queued it, including for a disconnected player. Usage follows activation, completed work and idle reset. Managed Toast and the combined Barn candidate agreed on the disconnected queue and passed admission. The candidate also passed the existing connection and reader cases.
+
+Refs #1884.
