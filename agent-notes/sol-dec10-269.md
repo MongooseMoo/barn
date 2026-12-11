@@ -92,3 +92,43 @@ and landed portable outputs have different bytes across revisions. Current
 running and held modes share the same quiescent portable bytes. The report
 is in `experiments/2026-12-11-mongoose-checkpoint-concurrency.md`, and raw
 comparisons and failed cohorts are under `.tmp/269`.
+
+## Player acceptance follow-up
+
+Use the already verified #265/#396 October 13 fixture and catalog and the
+established gameplay harness. Coordinate Mac mini and WSL availability before
+starting timed workloads. Verify socket outcomes and checkpoint/reload
+observations on matched controls.
+
+#265's observed run supplies the native outcome decoder, terminal probe,
+roster, and the exact October 13 T0505 source with the October 11 T0348
+sound backup. Both local source files match its documented hashes. #396
+used a different archive and its quiet Toast result is host qualification
+evidence, not a performance control for this fixture. The #425 and #427
+Empiricist controllers still wait behind active CI workers. The Mac Linux
+guest is released and has no free root disk, so one owned arm at a time
+will use pre-staged disposable inputs and capture checkpoints on tmpfs.
+
+The Mac pilot verified fixture and catalog, restored all 54 schedule rows,
+and logged in the #2 TCP player. Its available guest memory fell to 30,912
+KiB, and it completed one foreground `say` in 13,063.87 ms. One checkpoint
+completed in 18,136 ms and reloaded both properties as 30. The 12-second
+window missed the replacement checkpoint and is ineligible for comparative
+latency. Keep the raw log, memory/load samples, exceptions, and initial
+partial-catalog refusal under `.tmp/269/players`.
+
+The approved Empiricist queue is active in command session 73768 with raw
+admission receipts at `/root/.local/state/barn/issue-269-quiet.OUK6CxOA`.
+It requires two accepted #425 arms and six accepted #427 arms, both
+controllers exited, WSL load below 8, zero CI workers, and Windows processor
+mean at most 20% at both boundaries. The receipt at 01:03:30 reported
+`load=6.64 workers=4 completed425=0 completed427=0 active425=1 active427=1`.
+The prepared Windows arms alternate running and held admission with the
+same binary, fixture, catalog, command mix, phase instrumentation and
+native outcome decoder. No measurement can start before those receipts.
+
+Remaining **player acceptance**: read the queued cohort's status, verify
+socket outcomes and latencies by phase, committed probe and reload bounds,
+and retain any loaded or failed samples. Keep #269 open until the eligible
+comparison is complete. The independent #266 source audit lives under
+`.tmp/269/266-audit.md`.

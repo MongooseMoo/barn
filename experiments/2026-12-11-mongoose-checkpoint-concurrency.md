@@ -144,3 +144,34 @@ and raw writer receipts. Archive SHA-256 values are:
 
 - `linux-evidence.tgz` `b9ee2432d5c0089f1c33009455c8195daf8cf993400a4593c04f47dc2fb71c4f`
 - `native-evidence.tgz` `5ef445ade5a005da05c0a44cc99cbcf000c4113301a059724762929c5c45ec52`
+
+## Player-socket pilot on the October 13 archive
+
+The #265 TCP driver ran on the older October 13 T0505 source
+(`8893bfcd765736f0b5ae8198ddd950b15cd659d5c15d0481b9482c165f5cc4e8`)
+with its matching October 11 T0348 catalog
+(`ba15182e25c60e9795c10f8f9479095ff4d22ea9bf2a03d7d061446cfca241e4`).
+The same offline account bootstrap preserved all 54 task schedule rows.
+The driver logged in the real `#2` roster player and repaired the running
+world's sound handle. Its read/write probe is a wizard-controlled numbered
+object whose two properties advance together in one MOO transaction.
+
+The 3.5 GiB Mac Linux guest pilot is ineligible for matched player latency.
+It sampled only 30,912 KiB of available RAM and roughly 1.9 GiB of occupied
+swap, with zero observed CI workers. During 12 seconds of submissions it
+acknowledged one committed `say` in 13,063.87 ms with zero transport failures
+and zero unknown native outcomes. The first requested checkpoint completed
+in 18,136 ms, so the short submission window could not request a replacement
+before drain. The barrier measurement was 4,673.03 ms, of which 2,349.91 ms
+was measured before the admission drain returned and 30.64 ms in the
+store capture call. These values include shared-host memory pressure.
+
+The one published generation reloaded both probe properties as `30`, within
+the capture bounds from the last pre-capture writer receipt and first
+post-capture write (`[30, 31)`). The pilot recorded 90 monotone consecutive
+writes and 89 matching reads, including 60 writes and 59 reads entirely
+inside materialization. The server also logged background `s_run` `E_FLOAT`
+and `handle_uncaught_error` `E_PROPNF`; none belonged to the one measured
+foreground task. Phase receipts, structured exceptions and the failed
+second-publication criterion are retained. A prior launch refused a partial
+catalog copy at SHA-256 admission and ran no commands.
