@@ -6,6 +6,21 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func (vm *VM) fastUnaryBuiltin(id int) bool {
+	ctx := vm.Context
+	if vm.SP == 0 || vm.Builtins == nil || ctx == nil ||
+		ctx.BuiltinTicksConsumed != 0 || ctx.ConflictRetryRequested ||
+		(ctx.Store != nil && ctx.StoreTxn == nil) {
+		return false
+	}
+	value, ok := vm.Builtins.TryUnaryValue(id, vm.CurrentFrame().Program, ctx, vm.Stack[vm.SP-1])
+	if !ok {
+		return false
+	}
+	vm.Stack[vm.SP-1] = value
+	return true
+}
+
 // builtinExecution returns the VM's reusable Execution, bound to the current
 // session, context, and task. The service closures are allocated once per VM.
 // The DeferredGC-dependent PendingFinalizations hook is re-selected per call.
@@ -61,6 +76,10 @@ func (vm *VM) builtinExecution() *builtins.Execution {
 //go:noinline
 func (vm *VM) executeCallBuiltin(funcID int) error {
 	argc := vm.FetchByte()
+	if argc == 1 && funcID >= 0 && funcID <= 255 &&
+		vm.Builtins.HasUnaryValue(byte(funcID)) && vm.fastUnaryBuiltin(funcID) {
+		return nil
+	}
 
 	var args []types.Value
 	if argc == 0xFF {

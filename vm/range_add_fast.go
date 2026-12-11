@@ -117,3 +117,11 @@ func validScalarRangePrelude(code []byte, ip int, next, end, visible byte) bool 
 		bytecode.OpCode(code[ip+18]) == bytecode.OP_GET_VAR &&
 		next != end && visible != next && visible != end
 }
+
+func scalarRangeNumericTarget(frame *StackFrame, code []byte, ip int) bool {
+	if bytecode.OpCode(code[ip+18]) != bytecode.OP_GET_VAR || int(code[ip+19]) >= len(frame.Locals) {
+		return false
+	}
+	kind := frame.Locals[code[ip+19]].Type()
+	return kind == types.TYPE_INT || kind == types.TYPE_FLOAT
+}

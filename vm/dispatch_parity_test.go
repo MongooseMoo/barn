@@ -25,6 +25,7 @@ var dispatchParityCorpus = []struct {
 	{"int_loop", "x = 0; for i in [1..500]; x = x + i; endfor; return x;"},
 	{"nested_loop", "c = 0; for i in [1..30]; for j in [1..30]; c = c + 1; endfor; endfor; return c;"},
 	{"float_loop", "x = 0.0; for i in [1..200]; x = x + 1.5; endfor; return x;"},
+	{"native_unary_call", "x = 0; for i in [1..500]; x = typeof(i); endfor; return {x, ticks_left()};"},
 	{"mixed_add_promotes_or_errors", "x = 1; return x + 2.5;"},
 	{"string_add", `s = "a"; for i in [1..50]; s = s + "b"; endfor; return s;`},
 	{"list_build", "l = {}; for i in [1..100]; l = {@l, i}; endfor; return l;"},
@@ -276,6 +277,7 @@ func TestDispatchFastPathTickLimitExact(t *testing.T) {
 	}{
 		{"for_range", "c = 0; for i in [1..1000]; c = c + 1; endfor; return c;", 100},
 		{"while", "i = 0; while (i < 1000) i = i + 1; endwhile; return i;", 100},
+		{"native_unary", "return typeof(1);", 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			m, compile := newParityVM(t)

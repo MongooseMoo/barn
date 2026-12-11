@@ -223,22 +223,18 @@ func (vm *VM) executeGetPropAccess(propName string, builtin bool, access propAcc
 	// same store call that looks the property up, so the object is fetched
 	// once; built-in names and keyed reads check it here.
 	txn := vm.Context.StoreTxn
+	// A successful name read already validates existence and marks the
+	// scalar in a snapshot. Keep the standard path for other spellings,
+	// absent objects, and any read that may need a protection check.
+	if builtin && propName == "name" && vm.Context.IsWizard && txn != nil && !txn.IsDirect() {
+		if name, ec := txn.ObjectNameValue(objID); ec == types.E_NONE {
+			vm.Push(name)
+			return nil
+		}
+	}
 	var prop dbstore.PropertyView
 	var errCode types.ErrorCode
 	if builtin || access != propWhole {
-		var key string
-		if builtin {
-			key, _ = bytecode.BuiltinPropertyKey(propName)
-			// A successful name read already validates existence and marks
-			// the scalar in a snapshot. Leave absent objects and protected
-			// reads to the ordinary path below.
-			if key == "name" && vm.Context.IsWizard && txn != nil && !txn.IsDirect() {
-				if name, ec := txn.ObjectNameValue(objID); ec == types.E_NONE {
-					vm.Push(name)
-					return nil
-				}
-			}
-		}
 		if errCode := objectExistsForRead(txn, objID); errCode != types.E_NONE {
 			return newMooErrorf(types.E_INVIND, "invalid object #%d", objID)
 		}
@@ -247,6 +243,7 @@ func (vm *VM) executeGetPropAccess(propName string, builtin bool, access propAcc
 		// with that name (Toast db_find_property checks them first), so serve
 		// them from the built-in path directly, skipping the inheritance walk.
 		if builtin {
+			key, _ := bytecode.BuiltinPropertyKey(propName)
 			if !vm.Context.IsWizard && vm.Builtins.IsProtectedBuiltinForTask(vm.Context, key) {
 				return newMooError(types.E_PERM, "property not readable")
 			}

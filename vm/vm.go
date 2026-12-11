@@ -1005,10 +1005,12 @@ func (vm *VM) executeLoop() types.Result {
 				if op == bytecode.OP_FOR_RANGE_CHECK_WIDE && len(code)-ip >= 26 &&
 					(bytecode.OpCode(code[ip+21]) == bytecode.OP_STRING_APPEND ||
 						bytecode.OpCode(code[ip+22]) == bytecode.OP_STRING_APPEND) &&
+					scalarRangeNumericTarget(cur, code, ip) &&
 					vm.fastRangeAdd(cur, code, ip) {
 					continue
 				}
 				if op == bytecode.OP_FOR_RANGE_CHECK_WIDE && len(code)-ip >= 34 &&
+					bytecode.OpCode(code[ip+21]) == bytecode.OP_GET_VAR && code[ip+22] == code[ip+10] &&
 					(bytecode.OpCode(code[ip+24]) == bytecode.OP_MOD ||
 						bytecode.OpCode(code[ip+25]) == bytecode.OP_MOD ||
 						bytecode.OpCode(code[ip+32]) == bytecode.OP_MOD) &&

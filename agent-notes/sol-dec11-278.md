@@ -1,7 +1,8 @@
 <!-- codex-stop: 01a2627b-688e-7ed1-932b-637e861e4800 -->
 - [x] Identify and measure the original B8 rows on matched Barn and pinned Toast. | Evidence: every arm parsed 25/25 results per engine with all paired values equal.
 - [x] Verify any optimization through tick, VM holdout, and checkpoint coverage. | Evidence: 73 managed Barn passes, focused VM race suite, and all 22 holdouts in all four arms.
-- [x] Record each row against the 1.2× threshold and draft the delivery. | Evidence: four rows pass and property access remains above the threshold.
+- [x] Record each row against the 1.2× threshold and draft the delivery. | Evidence: all five original rows pass in both candidate arms, with property access at 1.19× and 1.18× and 5/5 matching values in each arm.
+- [ ] Verify the selected builtin dispatch, its holdouts, and transaction read controls.
 
 ## Goal
 
@@ -40,3 +41,19 @@ Recognize existing range-add and bounded scalar list-read bytecode. Complete a c
 | Property access | 1.56×, 1.57× | Open |
 
 Refs #278. Keep the issue open for property access, whose remaining profile includes the ordinary builtin admission and dispatch path.
+
+## Builtin dispatch follow-up
+
+Trace the successful single-argument builtin and retest the direct holdouts in matched arms.
+
+The registered native `typeof` admits one argument of any type and reads no execution state. The experiment identifies the actual implementation and signature at registry construction, reuses the native value operation, and checks the current program layout and the same task-aware protection guard before use. Replacement, unavailable and protected registrations stay on normal dispatch. The VM admits the shortcut only for the ordinary one-argument opcode, charges its exact two ticks, and falls back before a clock checkpoint, tick limit, or pending builtin state.
+
+The first matched unary experiment brought the original property row to 1.18× and 1.15× and the separate `typeof` control to 1.15× and 1.13× from 1.89×. Its unrelated `abs` control slowed from 30.50–31.17 ms to 34.33–35.16 ms. Keep that cohort in `.tmp/b8-unary-compare`. The next version filters unregistered unary shortcuts before entering the VM helper and avoids repeated range decoding for string accumulators.
+
+The filtered arms put property access at 1.04× and 1.01×, `typeof` at 1.18× and 1.06×, and the other four original rows below 0.17×. Both engines matched all values. Host load rose in the last half; the `abs` control ranged from 30.88 to 34.48 ms on the old branch and 35.04 to 35.30 ms in the candidate. A dedicated holdout comparison now includes original master, the previous PR head, and the new candidate so we can observe which regressions reproduce.
+
+The focused race run for the filtered experiment passed VM (2.624s) and builtins (1.855s). The regression verifies the current task's protection snapshot, ordinary `typeof` ticks, and a custom registration retaining the same builtin name and ID. The three-source holdout has already reproduced the string concatenation overhead on the previous PR and its removal by the early numeric guard. A second dispatch placement tests whether the ordinary builtin handler can recover unrelated-call cost while holding the property gate.
+
+The selected version attempts the scalar result inside the ordinary call handler after VM charging and preemption. This keeps one tick path for all calls. In `.tmp/b8-unary-generic-compare`, the two candidate arms reproduced the original property result 5/5 each at 1.19× and 1.18×, down from 1.56× and 1.59× on the prior head. The paired `typeof` control reached 1.38× and 1.37× from 1.90× and 1.91×. The ordinary `abs` control took 31.86 and 31.58 ms versus 30.27 and 30.44 ms on the prior head. The remaining four original rows all passed with matched values. Both candidate arms recorded 0.15–0.16× for integers, 0.16× for floats, 0.14× for nested loops and 0.09× for list indexing.
+
+The first attempted final holdout run used a candidate executable built before the main loop's range prefilters were transferred. The incomplete cohort is retained in `.tmp/b8-unary-generic-holdouts`. The staged source now matches the measured detached candidate across `vm` and `builtins`; the corrected holdout cohort is `.tmp/b8-unary-final-holdouts`.
