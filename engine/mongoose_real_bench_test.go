@@ -624,6 +624,12 @@ func TestMongooseRealWorkload(t *testing.T) {
 	}
 	s.Session().LoadServerOptionsFromStore(store)
 	s.Session().LoadProtectedBuiltinsFromStore(store)
+	if dir := os.Getenv("BARN_MONGOOSE_REPLAY_CAPTURE_DIR"); dir != "" {
+		if err := s.EnableReplayCapture(dir); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { t.Logf("replay capture outcomes: %s", replayOutcomes.String()) })
+	}
 	s.LoadQueuedTasks(database.QueuedTasks)
 	if err := s.LoadSuspendedTasks(database.SuspendedTasks); err != nil {
 		t.Fatalf("restore checkpoint continuations before dispatch: %v", err)

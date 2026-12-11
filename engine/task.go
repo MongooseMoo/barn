@@ -30,6 +30,9 @@ type Task struct {
 	waiting atomic.Pointer[waitingMark]
 	// measurement carries the operator clocks under State.Mu.
 	measurement *taskMeasurement
+	replayStart *replayStart
+	replayNote  string
+	playback    *replayPlayback
 }
 
 // verbLaunchMetadata describes the verb whose code was compiled for the task.

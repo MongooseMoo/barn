@@ -1,6 +1,9 @@
 package builtins
 
-import "github.com/MongooseMoo/barn/coverage"
+import (
+	"github.com/MongooseMoo/barn/coverage"
+	"github.com/MongooseMoo/barn/task"
+)
 
 // Session owns the mutable process state and host capabilities used while
 // executing builtins. Multiple sessions may share one dispatch Registry
@@ -54,4 +57,14 @@ func (s *Session) Host() Host {
 // during startup, before builtin execution begins.
 func (s *Session) ConfigureHost(host Host) {
 	s.host = host
+}
+
+// ReplayOptions identifies the immutable server options cached by this session.
+func (s *Session) ReplayOptions() *task.PendingServerOptions {
+	return s.runtime.serverOptions.Load()
+}
+
+// RestoreReplayOptions seeds a private offline session before it executes.
+func (s *Session) RestoreReplayOptions(options *task.PendingServerOptions) {
+	s.applyServerOptionsSnapshot(options)
 }

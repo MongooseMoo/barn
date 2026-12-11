@@ -116,6 +116,7 @@ type txnMeta struct {
 	conflicts     []ReadConflict
 	conflictLabel ConflictLabel
 	readClocks    map[propertyReadKey]uint64
+	replayReads   *ReplayReads
 }
 
 // lastPropWriteCache keeps the two most recently recorded local slots, so

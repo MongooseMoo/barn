@@ -89,11 +89,13 @@ type builtinEntry struct {
 	sig    Signature
 	// optionSig is sig.optionSignature(), used while sig.optionEnabled; nil
 	// when sig names no runtime option.
-	optionSig  *Signature
-	visibility Visibility
-	lineSync   bool
-	info       types.Value
-	optionInfo types.Value
+	optionSig   *Signature
+	visibility  Visibility
+	lineSync    bool
+	determinism Determinism
+	effect      EffectPolicy
+	info        types.Value
+	optionInfo  types.Value
 	// protectedSite is the VM's call site for the bf_ wrapper, filled on the
 	// first redirected call (see Execution.PushProtectedVerb).
 	protectedSite atomic.Value
@@ -150,11 +152,13 @@ func (r *Registry) install(d Descriptor) {
 		}
 	}
 	entry := &builtinEntry{
-		name:       name,
-		bfName:     types.NewStr("bf_" + name),
-		fn:         invoke,
-		lineSync:   d.LineSync,
-		visibility: d.Visibility,
+		name:        name,
+		bfName:      types.NewStr("bf_" + name),
+		fn:          invoke,
+		lineSync:    d.LineSync,
+		visibility:  d.Visibility,
+		determinism: d.Determinism,
+		effect:      d.Effect,
 	}
 
 	// The validation-wrapping closure is preserved ONLY in the funcs map, for
@@ -274,6 +278,22 @@ func (s *Session) dispatch(e *builtinEntry, ctx *Execution, args []types.Value) 
 	if err := validateFunctionArgs(*sig, args); err != types.E_NONE {
 		return functionArgError(*sig, args, err)
 	}
+	if ctx != nil && ctx.Context != nil && ctx.ReplayTape != nil {
+		tape := ctx.ReplayTape
+		if e.effect != Transactional {
+			tape.Refuse("effectful builtin")
+			if tape.Playback {
+				return types.Err(types.E_INVARG)
+			}
+		} else if e.determinism == Ambient {
+			if tape.Playback {
+				return tape.Next(e.name, args)
+			}
+			result := e.fn(ctx, args)
+			tape.Record(e.name, args, result)
+			return result
+		}
+	}
 	return e.fn(ctx, args)
 }
 
@@ -343,6 +363,16 @@ func (s *Session) maybeProtectedRedirect(e *builtinEntry, ctx *Execution, args [
 func (r *Registry) Get(name string) (BuiltinFunc, bool) {
 	fn, ok := r.funcs[name]
 	return fn, ok
+}
+
+// IsReplayAmbient reports whether the selected registry admits a taped result.
+func (r *Registry) IsReplayAmbient(name string) bool {
+	id, ok := r.nameToID[name]
+	if !ok {
+		return false
+	}
+	entry := r.entries[id]
+	return entry.determinism == Ambient && entry.effect == Transactional
 }
 
 // NameByID returns the name of the builtin with ID id, or "" when there is none.

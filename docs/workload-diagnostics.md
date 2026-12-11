@@ -175,6 +175,37 @@ snapshot in `--log-dir`, with a shared 30-second cooldown. Barn keeps the
 newest five automatic snapshots. An empty log directory disables automatic
 files while keeping the debug download available.
 
+### Offline replay of failed commands
+
+Start the server with `barn serve --replay-capture --log-dir <private-directory>`
+to capture eligible failed foreground command verbs. Capture is off by
+default. Keep the log directory private and restrict its Windows ACL when
+running on Windows. A bundle contains the command strings, whole object
+images including properties and source, and captured ambient builtin
+values. Treat it as database content. Barn keeps the newest 20 bundles
+under the directory's `replay` subdirectory.
+
+Run `barn replay <bundle>` (or `barn -replay <bundle>`) using the same
+commit and Go toolchain. The offline runtime loads only the bundle's
+recorded numbered images, runs one ordinary VM slice with the recorded
+tick budget, and compares its error code, traceback and ticks. A lookup
+missing from the recorded images or a difference in the ambient call
+sequence fails the replay. The bundle's database exception handler and
+external effects do not run during replay.
+
+The original traceback records the bundle path or an ineligibility reason.
+The `barn.replay_capture` expvar reports capture and refusal counts. Capture
+excludes resumed tasks, forked tasks and children, live writes, transaction
+renewals, external effects and identity-bearing images. A read of an
+ordinary numbered object can still make the full image ineligible when
+one of its unrelated properties holds a WAIF or anonymous identity.
+
+For a disposable real-workload diagnostic, set
+`BARN_MONGOOSE_REPLAY_CAPTURE_DIR` to the private run directory before
+invoking `TestMongooseRealWorkload`. Preserve its final replay counter
+record, completion denominators, fixture hashes, and host-load receipts.
+Compare capture-off and capture-on runs with identical inputs.
+
 ```powershell
 ./scripts/capture-mongoose-debug.ps1 -RunDir <run> -DebugUrl http://127.0.0.1:<port> -Seconds 10
 go run ./cmd/barn_logs -dir <log-directory> -level warn

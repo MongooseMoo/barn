@@ -52,6 +52,8 @@ type Runtime struct {
 	tracebackSender         func(types.ObjID, types.Result, *metrics.Command)
 	taskOutputFlusher       func(types.ObjID, string)
 	options                 config.Options
+	replayDir               string
+	replayMu                sync.Mutex
 	gateHolds               gateHoldStats
 	slowTimelines           slowTimelines
 	mu                      sync.Mutex
