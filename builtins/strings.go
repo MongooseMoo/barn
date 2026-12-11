@@ -1305,12 +1305,15 @@ func translateMOOPattern(pattern string, caseSensitive bool) (string, bool, erro
 			beginning = false
 			continue
 		}
-		if pattern[i] == '%' && i+1 == len(pattern) {
-			// A trailing escape has nothing to quote; Toast's regex compiler
-			// rejects it and match()/rmatch() raise E_INVARG.
-			return "", false, errors.New("trailing % in pattern")
-		}
 		if pattern[i] == '%' {
+			if i+1 == len(pattern) {
+				return "", false, errors.New("trailing % in pattern")
+			}
+			if i+2 == len(pattern) && pattern[i+1] == '\\' {
+				// Toast's translation forwards this backslash to its regex
+				// compiler, where it has no character to escape.
+				return "", false, errors.New("trailing backslash escape in MOO pattern")
+			}
 			// MOO regex (ToastStunt's Spencer "rx") uses '%' as the escape
 			// character. Only a small set of '% + char' sequences are special;
 			// EVERY other one is the literal following character. In particular
