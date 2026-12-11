@@ -63,6 +63,9 @@ func (s *Store) ShareLoadedPropertySlots(pool *PropSharePool) {
 // shareCreatedProperties moves a new object's table onto a shared base. The
 // table must not yet be visible to any other goroutine.
 func (s *Store) shareCreatedProperties(props propTable) {
+	if !props.needsSharing() {
+		return
+	}
 	s.propPool.mu.Lock()
 	defer s.propPool.mu.Unlock()
 	props.share(s.propPool.pool)

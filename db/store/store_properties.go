@@ -15,7 +15,8 @@ func (s *Store) copyInheritedPropertiesLocked(parents []types.ObjID, owner types
 func copyInheritedProperties(parents []types.ObjID, owner types.ObjID, object func(types.ObjID) *Object) propTable {
 	var result propTable
 	visited := make(map[types.ObjID]bool)
-	queue := append([]types.ObjID(nil), parents...)
+	var inline [8]types.ObjID
+	queue := append(inline[:0], parents...)
 
 	for len(queue) > 0 {
 		currentID := queue[0]
@@ -35,7 +36,7 @@ func copyInheritedProperties(parents []types.ObjID, owner types.ObjID, object fu
 				result = propTable{s: &propState{base: base}}
 				continue
 			}
-			result = newPropTable(0)
+			result = newPropTable(current.properties.count())
 		}
 		for name, prop := range current.properties.all() {
 			// Keys are canonical on every object, so a direct hit suffices.
@@ -46,7 +47,7 @@ func copyInheritedProperties(parents []types.ObjID, owner types.ObjID, object fu
 				// A later ancestor or parent adds a name. Build the union through
 				// the ordinary representation so shareCreatedProperties interns
 				// the complete shape, rather than retaining private placeholders.
-				union := newPropTable(result.count() + 1)
+				union := newPropTable(result.count() + current.properties.count())
 				for key, slot := range result.all() {
 					union.put(key, slot)
 				}
