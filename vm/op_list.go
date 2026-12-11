@@ -24,10 +24,15 @@ func (vm *VM) fastListPair(frame *StackFrame, code []byte, ip int) int {
 	default:
 		return 0
 	}
+	first := vm.Stack[vm.SP-1]
+	if len(code)-ip >= 14 && code[ip+7] == byte(bytecode.OP_LIST_APPEND) {
+		if width := vm.fastIntListFive(frame, code[ip:], first, second); width != 0 {
+			return width
+		}
+	}
 	if !vm.fastTick() {
 		return 0
 	}
-	first := vm.Stack[vm.SP-1]
 	if len(code)-ip > 5 && bytecode.OpCode(code[ip+5]) == bytecode.OP_DUP {
 		if width := vm.fastRangeSetIntPair(frame, code, ip+5, first, second); width != 0 {
 			return 5 + width
@@ -40,6 +45,49 @@ func (vm *VM) fastListPair(frame *StackFrame, code []byte, ip int) int {
 	}
 	vm.Stack[vm.SP-1] = pair
 	return 5
+}
+
+// fastIntListFive fuses a singleton followed by four passive integer loads
+// and appends. The normal instructions keep quota-error order and provide
+// the original operand stack at a tick checkpoint.
+func (vm *VM) fastIntListFive(frame *StackFrame, code []byte, first, second types.Value) int {
+	if !first.IsInt() || !second.IsInt() {
+		return 0
+	}
+	// Only MAKE_LIST 1 charges a tick. These loads and tail appends are free.
+	ticks := vm.Ticks + 1
+	if ticks >= vm.TickLimit || ticks&1023 == 0 {
+		return 0
+	}
+	values := [5]int64{first.Int(), second.Int()}
+	for i := 2; i < len(values); i++ {
+		at := 2 + 3*(i-1)
+		if code[at+2] != byte(bytecode.OP_LIST_APPEND) {
+			return 0
+		}
+		var value types.Value
+		switch bytecode.OpCode(code[at]) {
+		case bytecode.OP_GET_VAR:
+			value = frame.Locals[code[at+1]]
+		case bytecode.OP_PUSH:
+			value = frame.Program.Constants[code[at+1]]
+		default:
+			return 0
+		}
+		if !value.IsInt() {
+			return 0
+		}
+		values[i] = value.Int()
+	}
+	list := types.NewIntList5(values)
+	if vm.Builtins.CheckListLimitForTask(vm.Context, list) != types.E_NONE {
+		return 0
+	}
+	// Integer elements have fixed positive sizes, so a fitting final result
+	// proves that each intermediate append also fits.
+	vm.Ticks = ticks
+	vm.Stack[vm.SP-1] = list
+	return 14
 }
 
 func (vm *VM) executeMakeList() error {

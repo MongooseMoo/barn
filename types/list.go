@@ -316,6 +316,21 @@ func NewList2(first, second Value) Value {
 	return listValue(newSliceList2(first, second))
 }
 
+// NewIntList5 constructs an immutable five-integer list in a single allocation.
+func NewIntList5(values [5]int64) Value {
+	holder := new(struct {
+		list     sliceList
+		elements [5]Value
+	})
+	for i, value := range values {
+		holder.elements[i] = NewInt(value)
+	}
+	holder.list.elements = holder.elements[:]
+	holder.list.byteSize.Store(listVarOverhead + 5*valueVarSize)
+	holder.list.finalizableInitial = finalizableNone
+	return listValue(&holder.list)
+}
+
 func newSliceList2(first, second Value) *sliceList {
 	holder := struct {
 		list     sliceList

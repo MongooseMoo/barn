@@ -73,6 +73,9 @@ func (v Value) IsNone() bool { return v.tag == tagNone }
 // IsUnbound reports whether v is the unbound-local marker.
 func (v Value) IsUnbound() bool { return v.tag == tagUnbound }
 
+// IsInt reports a MOO integer, excluding the internal sentinels.
+func (v Value) IsInt() bool { return v.tag == int32(TYPE_INT) }
+
 // Type returns the MOO type code. The internal sentinels (none/unbound) are not
 // externally observable and report TYPE_INT, preserving the old UnboundValue
 // behavior; callers distinguish them with IsNone/IsUnbound.
