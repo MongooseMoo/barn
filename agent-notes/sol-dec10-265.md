@@ -1,5 +1,5 @@
 <!-- codex-stop: 01a2627b-688e-7ed1-932b-637e861e4800 -->
-- [ ] Trace terminal accounting on both engines and repair the existing harness
+- [x] Trace terminal accounting on both engines and repair the existing harness | Evidence: native Toast return sequence 0, 1, 2 then 0 with incomplete 0; Barn TCP diagnostic results {7: committed, 8: aborted, 10: committed}; 24 focused tests passed.
 - [ ] Measure valid matched 1-player and 16-player TCP runs and preserve evidence
 
 ## Goal
@@ -20,4 +20,22 @@ Preserve native command dispatch. The exact outcome has to come from the native 
 
 ## Next step
 
-Choose whether the acceptable Toast oracle may be rebuilt from the pinned source in an isolated directory with a measurement-only native outcome event, or must remain the existing executable. The latter cannot supply committed goodput through its current public outcome surface. Keep terminal-only results distinct while that choice is unresolved.
+The benchmark requires the existing executable. Keep terminal acknowledgements distinct from native outcomes and preserve refused fixture preparations.
+
+The exact executable is required. Investigate read-only external native tracing of the owned benchmark child before changing any harness accounting. If the installed host cannot do that, establish the blocker and complete the independent Barn path.
+
+The pinned executable is an unstripped x86-64 PIE with `run_interpreter` and `current_task_id` symbols. WSL supports attached uprobes. bpftrace could not compile without `linux/kconfig.h`; libbpf attached without changing kernel settings or the executable. The fixture's eval verb catches errors, so it was replaced for the abort calibration by a normal command verb with debug enabled. Native observations were `outcome 1852236253 0` for success, `outcome 14159531 1` for an uncaught abort, and `outcome 445267866 2` then `outcome 445267866 0` for suspension and resumption, with `incomplete 0`. Sequential 2,000-command control/traced/control medians were 160406/168334/139556 ns, while the respective p99 values were 273860/259021/204305 ns on the small disposable fixture. Raw pilot source and output are under `.tmp/issue-265`. The benchmark still needs to correlate measured command IDs and add a barrier for outcome records buffered by the native observer.
+
+The harness now records foreground and acknowledgement fork task IDs and keeps the measured samples. Toast uses the fork's native return as the barrier before choosing the input's last interpreter outcome. Barn checks the exact command task's native terminal state and the owning command's completion event. The qualified wrapper was also tested on the disposable small TCP fixture, with `outcome 1336328030 0`, `outcome 1526154392 1`, `outcome 1086530435 2`, `outcome 1086530435 0` and `incomplete 0`. The focused Python test run returned `Ran 24 tests ... OK`.
+
+The October and December matched runs in `.tmp/issue-265/matched-20261010` and `.tmp/issue-265/matched-20261206` refused both fixture preparations with `offline bootstrap changed saved task scheduling; original copy and rejected .boot output retained`. Both comparisons recorded both validity flags false. Qualify a disposable source with a schedule-preserving benchmark login before publishing gameplay throughput.
+
+The Windows Barn TCP calibration returned `normal 7; abort 8; suspended/resumed 10` and `{7: 'committed', 8: 'aborted', 10: 'committed'}` from native task and command diagnostics. Its structured log is in `.tmp/issue-265/barn-calibration-a3yjl6yr/logs/latest.jsonl`. The observed October schedule changed two interrupted tasks into time-zero suspensions and four indefinite suspended task deadlines from 9223372036854775807 to -1. The December run also introduced queued task 742773752. These retained witnesses identify a fixture preparation blocker independent of native accounting.
+
+The Windows harness launched the owned WSL listener, attached the observer, and shut down both processes using a separate disposable checkpoint. Its capture in `.tmp/issue-265/windows-toast-sqirzy33` recorded `outcome 1390786644 0` and `incomplete 0`. The wrapper's NAT hostname entry was written to a private bind mount.
+
+## PR draft
+
+**Title** Measure native command outcomes in the TCP benchmark
+
+**Body** Correlate each acknowledged input with its foreground task and native outcome. The pinned Toast executable uses a PID-scoped observer. Barn uses its structured command diagnostics. The harness reports successful, aborted and unknown commands separately, preserves the per-command evidence and computes successful-command p50/p99. Focused Python tests and disposable native TCP controls cover normal return, uncaught abort and suspended resumption. Refs #265.

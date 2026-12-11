@@ -21,6 +21,7 @@ class ToastCleanupTests(unittest.TestCase):
         server.pid_file = root / "toast.pid"
         server.port = 7777
         server.proc = None
+        server.observer = None
         server.log_file = None
         return server
 
@@ -276,6 +277,7 @@ class BarnDiagnosticLaunchTests(unittest.TestCase):
             server.db_copy = Path(root) / "run.db"
             server.exe = Path(root) / "barn.exe"
             server.host, server.port = "127.0.0.1", 7777
+            server.observe = False
             server.identity = {}
             with (patch.dict(os.environ, {"BARN_RUNTIME_DIAGNOSTICS": "1"}),
                   patch.object(bench.subprocess, "Popen") as launch,
@@ -385,11 +387,13 @@ class CommandCompletionTests(unittest.TestCase):
         conn = ScriptedConnection([
             bench.SUFFIX_TAG, "old output", bench.PREFIX_TAG, "before",
             bench.SUFFIX_TAG, "after", bench.SUFFIX_TAG,
-            "===BP-DONE=== stale", "===BP-DONE=== nonce",
+            "===BP-DONE=== stale 1 2", "===BP-DONE=== nonce 123 456",
         ])
+        task_ids = []
         with patch.object(bench.uuid, "uuid4", return_value=Mock(hex="nonce")):
-            body = bench.completed_command(conn, "look", 1)
+            body = bench.completed_command(conn, "look", 1, task_ids)
         self.assertEqual(body, ["before", "after"])
+        self.assertEqual(task_ids, [123, 456])
         self.assertEqual(conn.sent, ["look", "#$#bench-terminal nonce"])
 
     def test_warmup_timeout_stops_the_connection(self):
@@ -400,6 +404,33 @@ class CommandCompletionTests(unittest.TestCase):
         self.assertIsNotNone(stats.broken)
         self.assertEqual(conn.sent.count("look"), 1)
         self.assertEqual(stats.shapes[0].ok, 0)
+
+
+class NativeOutcomeTests(unittest.TestCase):
+    def test_toast_uses_last_outcome_before_marker_and_requires_complete_stream(self):
+        with tempfile.TemporaryDirectory() as directory:
+            events = Path(directory) / "toast-outcomes.txt"
+            source = ("READY\noutcome 10 0\noutcome 10 2\noutcome 20 0\n"
+                      "outcome 10 1\noutcome 21 0\noutcome 11 2\noutcome 22 0\n"
+                      "outcome 12 2\noutcome 12 0\noutcome 23 0\n")
+            markers = {20: 10, 21: 10, 22: 11, 23: 12}
+            events.write_text(source + "incomplete 0\n")
+            self.assertEqual(bench.toast_outcomes(events, markers), {21: "aborted", 23: "committed"})
+            events.write_text(source)
+            with self.assertRaises(ValueError):
+                bench.toast_outcomes(events, markers)
+
+    def test_barn_requires_both_the_exact_task_and_finished_command(self):
+        with tempfile.TemporaryDirectory() as directory:
+            events = Path(directory) / "latest.jsonl"
+            records = [
+                {"command_id": 1, "stage": "task_finished", "task_id": 20, "state": "killed"},
+                {"command_id": 1, "stage": "task_finished", "task_id": 21, "state": "completed"},
+                {"command_id": 1, "stage": "finished"},
+                {"command_id": 2, "stage": "task_finished", "task_id": 22, "state": "completed"},
+            ]
+            events.write_text("".join(json.dumps({"msg": "player command", **row}) + "\n" for row in records))
+            self.assertEqual(bench.barn_outcomes(events, {20, 22}), {20: "aborted"})
 
 
 if __name__ == "__main__":
