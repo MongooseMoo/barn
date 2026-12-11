@@ -500,20 +500,8 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 			casMaxID(&s.ids.max, id)
 			w.old = s.load(id)
 		}
-		switch {
-		case w.created != nil && w.old == nil:
-			s.publishLocked(id, w.img)
-		case w.old != nil:
-			s.replaceImageLocked(id, w.old, w.img, ts)
-		}
 	}
-	for id, img := range writes.joined {
-		// An anonymous object's image is the object itself, changed in place. No
-		// entry publishes a joined id, so its slot still holds the image replaced.
-		if old := s.liveObjectLocked(id); old != img {
-			s.replaceImageLocked(id, old, img, ts)
-		}
-	}
+	trimNumberedHistory := s.publishObjectImages(writes, ts)
 	// Each WAIF guards its own images with its own mutex. The store's WAIF history
 	// mutex serializes publication bookkeeping with pruning. A
 	// publication that changes a WAIF's references advances types.WaifGraphEpoch
@@ -522,7 +510,7 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 	tx.moveUnstagedWaifValuesLocked(ts)
 	for _, image := range tx.waifs {
 		if image.staged != nil {
-			s.publishWaifLocked(image, ts)
+			s.recordWaifPublication(image, ts)
 		}
 	}
 	// Stamp both resolution memos before making these images visible to new
@@ -546,18 +534,15 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 		isolationprobe.Pause("commit/verb-shape-visible")
 	}
 
-	// History GC: prune each touched object's versions below the live-read floor.
-	// pruneObjectHistory takes history.mu (serializing with objectLocked's header
-	// capture). A snapshot that began while the images above were being published
-	// reads just below ts and is served the images this commit replaced. It
-	// registered before the clock moved, so the floor sampled here is at or below
-	// it and the prune keeps those images.
-	floor := s.historyFloor()
-	for i := range writes.entries {
-		s.pruneObjectHistory(writes.entries[i].id, floor)
+	// A registered committer below the first retirement can still need every
+	// just-replaced image. Its Release will check for complete retirements.
+	if trimNumberedHistory {
+		s.prunePublishedHistory(writes)
+	} else if tx.locked || s.history.numberedDue.Load() <= tx.readTS {
+		s.pruneNumberedRetirements()
 	}
-	for id := range writes.joined {
-		s.pruneObjectHistory(id, floor)
+	if tx.locked || s.waifs.due.Load() <= tx.readTS {
+		s.pruneWaifHistory()
 	}
 	if waifRootsDirty {
 		// The index first, then the epoch, after the publishes, so a scan that
@@ -616,9 +601,27 @@ func buildImageForVerbArgs(old *Object, target *Verb) (*Object, *Verb) {
 	return img, ownVerbAt(img, index)
 }
 
-// replaceImageLocked publishes img in id's slot and keeps old, the image it
-// replaces, in history.
-func (s *Store) replaceImageLocked(id types.ObjID, old, img *Object, ts uint64) {
-	s.recordNumberedHistory(old, ts)
-	s.publishLocked(id, img)
+// publishObjectImages records numbered history and replaces the slots while
+// holding the same history lock readers use to capture historical images.
+func (s *Store) publishObjectImages(writes *writeSet, ts uint64) (trimHistory bool) {
+	h := &s.history
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for i := range writes.entries {
+		w := &writes.entries[i]
+		if w.old != nil || w.created != nil {
+			trimHistory = h.recordNumberedHistoryLocked(w.old, ts) || trimHistory
+			s.publishLocked(w.id, w.img)
+		}
+	}
+	for id, img := range writes.joined {
+		// An anonymous joined image was already changed in place. A numbered
+		// joined image still has its previous version in the directory.
+		if old := s.liveObjectLocked(id); old != img {
+			trimHistory = h.recordNumberedHistoryLocked(old, ts) || trimHistory
+			s.publishLocked(id, img)
+		}
+	}
+	h.advertiseNumberedRetirementsLocked()
+	return trimHistory
 }
