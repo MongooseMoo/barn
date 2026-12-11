@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -220,6 +221,88 @@ func TestRuntimeTLSListenerReadsKeyPairAtEachHandshake(t *testing.T) {
 		if got := served(); string(got) != string(second.Certificate.Certificate[0]) {
 			t.Fatal("connection after replacing the files was not served the new certificate")
 		}
+	}
+}
+
+func TestTLSListenerReadsReplacementWithSameSizeAndMtime(t *testing.T) {
+	certPath, keyPath := writeSelfSignedCertificate(t)
+	pair := listenerKeyPair{certPath: certPath, keyPath: keyPath}
+	first, err := pair.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(certPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep the private key and all certificate fields except the serial number.
+	template := *first.Leaf
+	template.SerialNumber = big.NewInt(2)
+	der, err := x509.CreateCertificate(rand.Reader, &template, &template, template.PublicKey, first.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(certPath, before.ModTime(), before.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(certPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, after) || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
+		t.Fatal("certificate rewrite changed file identity, size, or modification time")
+	}
+	second, err := pair.read()
+	if err != nil || second.Leaf.SerialNumber.Int64() != 2 {
+		t.Fatalf("next certificate read = %v, want certificate serial 2", err)
+	}
+}
+
+func TestTLSListenerFollowsReplacedKeySymlink(t *testing.T) {
+	certPath, keyPath := writeSelfSignedCertificate(t)
+	dir := filepath.Dir(certPath)
+	link := filepath.Join(dir, "key-link")
+	if err := os.Symlink(keyPath, link); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		t.Fatal(err)
+	}
+	pair := listenerKeyPair{certPath: certPath, keyPath: link}
+	if _, err := pair.read(); err != nil {
+		t.Fatal(err)
+	}
+	// A link replacement that still exists but now points to a directory fails
+	// the very next read even though the old key's target remains readable.
+	newLink := filepath.Join(dir, "replacement")
+	if err := os.Symlink(dir, newLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(newLink, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pair.read(); err == nil {
+		t.Fatal("read succeeded after the key link was replaced by a directory link")
+	}
+}
+
+func TestTLSListenerRejectsReadPermissionRemoval(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires an unprivileged POSIX test process")
+	}
+	certPath, keyPath := writeSelfSignedCertificate(t)
+	pair := listenerKeyPair{certPath: certPath, keyPath: keyPath}
+	if _, err := pair.read(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(keyPath, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pair.read(); !os.IsPermission(err) {
+		t.Fatalf("read after permission removal = %v, want permission error", err)
 	}
 }
 
