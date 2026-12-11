@@ -117,6 +117,20 @@ func TestIndefiniteSuspendNotAutoWokenThenResumeRuns(t *testing.T) {
 		t.Fatalf("indefinite suspend reported WakeDue=true; it must never auto-wake")
 	}
 
+	savedVM := tk.VM()
+	if savedVM == nil || !savedVM.IsYielded() {
+		t.Fatal("indefinite suspend did not retain the yielded VM")
+	}
+	for range 16 {
+		out := s.Eval(types.ObjNothing, []string{"return 7;"})
+		if out.Panic != nil || !out.Result.Val.Equal(types.NewInt(7)) {
+			t.Fatalf("unrelated eval while a task is suspended = %+v", out)
+		}
+	}
+	if tk.VM() != savedVM || !savedVM.IsYielded() || tk.PersistenceSnapshot().VM == nil {
+		t.Fatal("unrelated completions disturbed the saved continuation")
+	}
+
 	// The scheduler must NOT auto-wake an indefinitely-suspended task.
 	s.ProcessReadyTasks()
 	if got := tk.GetState(); got != task.TaskSuspended {
@@ -136,6 +150,9 @@ func TestIndefiniteSuspendNotAutoWokenThenResumeRuns(t *testing.T) {
 	s.ProcessReadyTasks()
 	if got := tk.GetState(); got != task.TaskCompleted {
 		t.Fatalf("after resume + ProcessReadyTasks: state = %v, want TaskCompleted", got)
+	}
+	if tk.VM() != nil || !tk.Result.Val.Equal(types.NewInt(42)) {
+		t.Fatalf("resumed task did not detach its VM or preserve its result: %+v", tk.Result)
 	}
 }
 

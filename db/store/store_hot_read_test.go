@@ -462,6 +462,7 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 		"objects": restaged, "owned": restaged, "propertyWrites": restaged,
 		"lastPropWrite": fresh, // Rebuilt or left empty after re-staging.
 		"scalarReads":   carried, "relationshipReads": carried, "childrenReads": carried, "propertyReads": carried,
+		"locationReads": carried,
 		"propertyScans": carried, "propertyShapeScans": carried, "verbReads": carried,
 		"verbScans": carried, "externalRead": carried, "waifs": carried, "usedVerbMemo": carried,
 		"verbMemoDisabled": carried, "usedPropMemo": carried, "propMemoDisabled": carried,

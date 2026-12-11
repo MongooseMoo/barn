@@ -82,6 +82,13 @@ func (tx *StoreTxn) Valid(objID types.ObjID) bool {
 // the hold ends.
 const absentObjectRead = ^uint64(0)
 
+// markResolutionAbsence records a numbered object skipped by an ancestry walk.
+func (tx *StoreTxn) markResolutionAbsence(id types.ObjID, obj *Object) {
+	if !isolationprobe.Fault("resolution-absence") {
+		tx.markExistenceRead(id, obj, false)
+	}
+}
+
 // markExistenceRead records that validity depends on the same object image or
 // on there still being no valid object at this id.
 func (tx *StoreTxn) markExistenceRead(objID types.ObjID, obj *Object, exists bool) {
@@ -221,9 +228,9 @@ func (tx *StoreTxn) SetObjectFlag(objID types.ObjID, flag ObjectFlags, enabled b
 // by `owner`, committing on the decentralized MVCC path. It atomically allocates the id
 // (immediately usable by the rest of the verb), builds the object's inherited-property
 // image THROUGH the txn (recording the ancestor read deps that are its conflict
-// footprint), records a PRISTINE base image in createdObjects (commit rebuilds from a
-// clone + this id's staged self-writes, so published memory never aliases txn state),
-// caches it for read-your-writes, and stages a commutative children-add on each parent.
+// footprint), saves a detached base in createdObjects for publication, caches a
+// separate read-your-writes image, and stages a commutative children-add on each
+// parent. Commit applies this object's staged writes to the detached base.
 // Anonymous creation is coarse from any txn (out-of-band, no slot: a staged create is
 // published into the numbered directory). Retry-safe: on retry the whole txn is dropped
 // and a fresh id is allocated (the abandoned id is wasted, never a live slot).

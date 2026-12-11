@@ -134,7 +134,7 @@ func (s *Runtime) loadSuspendedTask(saved task.Snapshot) error {
 			// Toast writes an indefinite suspension's start time as INTNUM_MAX
 			// (tasks.cc enqueue_suspended_task, write_suspended_task), which a
 			// time.Time cannot compare: time.Unix(MaxInt64, 0) reads as long
-			// past. Barn writes IndefiniteSuspendStartTime for the same state.
+			// past. Older Barn wrote IndefiniteSuspendStartTime for the same state.
 			// Older 64-bit Toast servers wrote INTNUM_MAX through "%d" as -1;
 			// Toast's reader treats a negative start time as indefinite
 			// (tasks.cc read_task_queue).

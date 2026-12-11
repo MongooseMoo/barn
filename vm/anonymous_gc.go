@@ -509,7 +509,8 @@ func RecycleOrphanAnonymousBatch(store *dbstore.Store, session *builtins.Session
 
 	recycleFrozenAnonymousCandidates(requests, frozenCandidates, func(request AnonGCRequest, id types.ObjID) {
 		// Best-effort cleanup: recycle() handles missing/already-invalid objects.
-		_ = recycleFn(session.NewExecution(request.Ctx, request.Task), []types.Value{types.NewAnon(id)})
+		execution := session.NewExecution(request.Ctx, request.Task)
+		_ = execution.RecycleOrphanAnonymous(recycleFn, types.NewAnon(id))
 	})
 }
 

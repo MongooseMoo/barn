@@ -325,6 +325,7 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 	next.scalarReads = maps.Clone(tx.scalarReads)
 	next.readPlayers = tx.readPlayers
 	next.relationshipReads = maps.Clone(tx.relationshipReads)
+	next.locationReads = maps.Clone(tx.locationReads)
 	next.childrenReads = maps.Clone(tx.childrenReads)
 	next.propertyReads = maps.Clone(tx.propertyReads)
 	for _, key := range drop {

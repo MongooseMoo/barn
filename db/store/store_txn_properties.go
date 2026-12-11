@@ -335,6 +335,7 @@ func (tx *StoreTxn) walkPropertyFromSlot(objID types.ObjID, root *Object, key st
 			current = tx.object(currentID)
 		}
 		if !validLiveObject(current) {
+			tx.markResolutionAbsence(currentID, current)
 			sc.steps = append(sc.steps, propWalkStep{id: currentID, obj: current})
 			continue
 		}
@@ -883,7 +884,8 @@ func (tx *StoreTxn) RenameProperty(objID types.ObjID, from, to string) types.Err
 	renameSlots(obj, []propertyRename{{from: actualName, to: to}}, false, 0)
 
 	st := tx.ensureStage()
-	if def, staged := st.propertyDefines[oldKey]; staged {
+	def, stagedDefine := st.propertyDefines[oldKey]
+	if stagedDefine {
 		// A property this txn defined is published under its new name.
 		delete(st.propertyDefines, oldKey)
 		def.name = to
@@ -902,7 +904,7 @@ func (tx *StoreTxn) RenameProperty(objID types.ObjID, from, to string) types.Err
 		}
 	}
 
-	tx.renameInheritedProperty(objID, actualName, to)
+	tx.renameInheritedProperty(objID, actualName, to, stagedDefine)
 	tx.moveWaifValues(objID, actualName, to)
 	return types.E_NONE
 }

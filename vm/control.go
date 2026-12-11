@@ -29,9 +29,10 @@ func ForkBodyProgram(forkInfo *types.ForkInfo) *bytecode.Program {
 // the extracted fork body with the parent's variables copied in. It is a pure
 // function of forkInfo, which is what lets a first run that loses its commit be
 // re-executed from scratch exactly like a fresh task. The caller attaches the
-// child's Context and Task and starts it with ExecuteLoop.
+// child's Context and Task and starts it with ExecuteLoop. Its backing storage
+// can be returned to the VM pool after the child has been detached.
 func NewForkVM(store *dbstore.Store, session *builtins.Session, taskID int64, forkInfo *types.ForkInfo, forkProg *bytecode.Program, ticks int64) *VM {
-	childVM := NewVM(store, session)
+	childVM := AcquireVM(store, session)
 	childVM.TickLimit = ticks
 	childVM.MaxStackDepth = session.GetMaxStackDepth(store)
 

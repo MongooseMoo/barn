@@ -102,11 +102,10 @@ func (e VMException) Error() string {
 	return e.Code.String()
 }
 
-// unreportedAbort is what a finished finally body re-raises for a
-// task.PendingAbort reason: the task goes on ending, running enclosing
-// finally bodies, with no error for a handler to catch or for
-// #0:handle_uncaught_error to be told about.
-type unreportedAbort struct{}
+// unreportedAbort carries no MOO error. A task.PendingAbort unwinds through
+// enclosing finally bodies after an uncaught error has already been reported.
+// A task that explicitly kills itself skips those bodies (Toast FIN_ABORT).
+type unreportedAbort struct{ skipFinally bool }
 
 func (unreportedAbort) Error() string { return "task aborted" }
 

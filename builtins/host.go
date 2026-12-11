@@ -60,6 +60,7 @@ type Host struct {
 	ConnManager      ConnectionManager
 	InputForcer      InputForcer
 	TaskManager      TaskManager
+	TrySuspend       func(*Execution, float64) bool
 	RuntimeContext   context.Context
 	ProcessStdin     *ProcessStdin
 	RunGC            GCHook

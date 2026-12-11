@@ -8,6 +8,20 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func TestMatchObjectBareNumberSignChecksObjectZero(t *testing.T) {
+	store := dbstore.NewStore()
+	if got := MatchObject(store, 2, 3, "#"); got != types.ObjFailedMatch {
+		t.Fatalf("bare # with missing object zero = #%d, want failed match", got)
+	}
+	addCommandTestObject(t, store, 0, "root", types.ObjNothing, nil)
+	if got := MatchObject(store, 2, 3, "#"); got != 0 {
+		t.Fatalf("bare # = #%d, want #0", got)
+	}
+	if got := MatchObject(store, 2, 3, "#0x"); got != types.ObjFailedMatch {
+		t.Fatalf("#0x = #%d, want failed match", got)
+	}
+}
+
 func TestMatchObjectCountsDistinctObjects(t *testing.T) {
 	store := dbstore.NewStore()
 	addCommandTestObject(t, store, 2, "player", types.ObjNothing, []types.ObjID{4})

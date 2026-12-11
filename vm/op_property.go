@@ -1,9 +1,7 @@
 package vm
 
 import (
-	"fmt"
 	"math"
-	"strconv"
 
 	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/bytecode"
@@ -183,7 +181,7 @@ func (vm *VM) executeSetPropKeyed() error {
 				limit++
 			}
 			if errCode := txn.SetPropertyMapKey(objID, propName, key, value, limit); errCode != types.E_NONE {
-				return fmt.Errorf("%s: property not set: %s", errCode, propName)
+				return newMooErrorf(errCode, "property not set: %s", propName)
 			}
 			if previous, exists := view.Value.MapGet(key); exists {
 				vm.releaseLocal(previous)
@@ -236,7 +234,11 @@ func (vm *VM) executeGetPropAccess(propName string, builtin bool, access propAcc
 		// with that name (Toast db_find_property checks them first), so serve
 		// them from the built-in path directly, skipping the inheritance walk.
 		if builtin {
-			if val, ok := getBuiltinProperty(txn, objID, propName); ok {
+			key, _ := bytecode.BuiltinPropertyKey(propName)
+			if !vm.Context.IsWizard && vm.Builtins.IsProtectedBuiltinForTask(vm.Context, key) {
+				return newMooError(types.E_PERM, "property not readable")
+			}
+			if val, ok := getBuiltinProperty(txn, objID, key); ok {
 				vm.Push(val)
 				return nil
 			}
@@ -280,11 +282,7 @@ func propertyNotFound(objVal types.Value, propName string) MooError {
 }
 
 func propertyNotFoundDetail(objVal types.Value, propName string) string {
-	object := "*anonymous*"
-	if objVal.Type() == types.TYPE_OBJ {
-		object = "#" + strconv.FormatInt(int64(objVal.ID()), 10)
-	}
-	return "Property not found: " + object + "." + propName
+	return "Property not found: " + builtins.PublicLiteral(objVal) + "." + propName
 }
 
 // getWaifProp handles property read on a waif value.
@@ -296,7 +294,7 @@ func (vm *VM) getWaifProp(waif types.Value, propName string) error {
 		var ec types.ErrorCode
 		classID, ec = vm.Context.StoreTxn.SyncWaifProperties(waif)
 		if ec != types.E_NONE {
-			return fmt.Errorf("%s: WAIF class read", ec)
+			return newMooError(ec, "WAIF class read")
 		}
 	}
 	// Special waif properties
@@ -311,34 +309,48 @@ func (vm *VM) getWaifProp(waif types.Value, propName string) error {
 		vm.Push(types.NewInt(0))
 		return nil
 	}
-	if classID == types.ObjNothing {
-		return newMooError(types.E_INVIND, "invalid waif class")
+	if vm.Store == nil {
+		return propertyNotFound(waif, propName)
 	}
-
-	// Check waif's own properties first
-	val, ok, ec := vm.Context.StoreTxn.WaifProperty(waif, key)
+	prop, err := vm.waifPropertyDescriptor(waif, classID, key, propName)
+	if err != nil {
+		return err
+	}
+	if err := vm.checkPropertyReadPerm(prop); err != nil {
+		return err
+	}
+	val, held, ec := vm.Context.StoreTxn.WaifProperty(waif, key)
 	if ec != types.E_NONE {
-		return fmt.Errorf("%s: WAIF property read", ec)
+		return newMooError(ec, "WAIF property read")
 	}
-	if ok {
+	if held {
 		vm.Push(val)
 		return nil
 	}
-
-	// Fall back to waif instance properties defined on the class with a colon prefix.
-	if vm.Store == nil {
-		return newMooErrorf(types.E_PROPNF, "property not found: %s", propName)
-	}
-
-	// Toast waif_get_prop prefixes every name, one already starting with a
-	// colon included: w.(":foo") and w.:foo read the class property "::foo".
-	prop, errCode := vm.Context.StoreTxn.FindLiveProperty(classID, vm.waifClassPropertyKey(key))
-	if errCode != types.E_NONE {
-		return newMooErrorf(types.E_PROPNF, "property not found: %s", propName)
-	}
-
 	vm.Push(prop.Value)
 	return nil
+}
+
+// waifPropertyDescriptor supplies the current class default and its access
+// metadata. An instance override supplies a value only. When the class slot
+// is chown, the effective property owner is the owner of the WAIF instance.
+func (vm *VM) waifPropertyDescriptor(waif types.Value, classID types.ObjID, key, propName string) (dbstore.PropertyView, error) {
+	if classID == types.ObjNothing {
+		return dbstore.PropertyView{}, newMooError(types.E_INVIND, "invalid waif class")
+	}
+	// Toast prefixes every name, including one already starting with a colon.
+	prop, ec := vm.Context.StoreTxn.FindLiveProperty(classID, vm.waifClassPropertyKey(key))
+	switch ec {
+	case types.E_NONE:
+		if prop.Perms.Has(dbstore.PropChown) {
+			prop.Owner = waif.Owner()
+		}
+		return prop, nil
+	case types.E_PROPNF:
+		return dbstore.PropertyView{}, propertyNotFound(waif, propName)
+	default:
+		return dbstore.PropertyView{}, newMooErrorf(types.E_INVIND, "invalid waif class #%d", classID)
+	}
 }
 
 func (vm *VM) waifClassPropertyKey(name string) string {
@@ -377,6 +389,8 @@ func (vm *VM) executeSetPropStatic(index int) error {
 func (vm *VM) executeSetPropDynamic() error {
 	propName, err := vm.popDynamicPropertyName()
 	if err != nil {
+		vm.Pop() // receiver
+		vm.Pop() // assignment value
 		return err
 	}
 	return vm.executeSetPropNamed(propName, bytecode.IsBuiltinPropertyName(propName))
@@ -417,7 +431,7 @@ func (vm *VM) executeSetPropNamed(propName string, builtin bool) error {
 		// Check for built-in property assignment first
 		if isBuiltin, errCode := setBuiltinProperty(vm.Builtins, txn, objID, propName, value, vm.Context); isBuiltin {
 			if errCode != types.E_NONE {
-				return fmt.Errorf("%s: cannot set built-in property %s", errCode, propName)
+				return newMooErrorf(errCode, "cannot set built-in property %s", propName)
 			}
 			return nil
 		}
@@ -430,11 +444,11 @@ func (vm *VM) executeSetPropNamed(propName string, builtin bool) error {
 	case dbstore.LocalWriteNoObject:
 		return newMooErrorf(types.E_INVIND, "invalid object #%d", objID)
 	case dbstore.LocalWriteLookupFailed:
-		return fmt.Errorf("%s: invalid object #%d", errCode, objID)
+		return newMooErrorf(errCode, "invalid object #%d", objID)
 	case dbstore.LocalWriteRefused:
 		return err
 	case dbstore.LocalWriteFailed:
-		return fmt.Errorf("%s: property not set: %s", errCode, propName)
+		return newMooErrorf(errCode, "property not set: %s", propName)
 	}
 	// LocalWriteNotLocal: resolve the inherited definition below.
 
@@ -451,71 +465,50 @@ func (vm *VM) executeSetPropNamed(propName string, builtin bool) error {
 
 	errCode = txn.SetPropertyValue(objID, propName, value)
 	if errCode != types.E_NONE {
-		return fmt.Errorf("%s: property not set: %s", errCode, propName)
+		return newMooErrorf(errCode, "property not set: %s", propName)
 	}
 	vm.releaseLocal(inheritedProp.Value)
 	return nil
 }
 
 // setWaifProp handles property assignment on a waif value.
-// Assigns a waif property and returns the copied waif value.
 func (vm *VM) setWaifProp(waif types.Value, propName string, value types.Value) error {
 	key := dbstore.PropertyNameKey(propName)
 	txn := vm.Context.StoreTxn
 	classID, ec := txn.SyncWaifProperties(waif)
 	if ec != types.E_NONE {
-		return fmt.Errorf("%s: WAIF class read", ec)
+		return newMooError(ec, "WAIF class read")
 	}
 	// These properties cannot be set on waifs
 	switch key {
 	case "owner", "class", "wizard", "programmer":
 		return newMooErrorf(types.E_PERM, "cannot set .%s on a waif", propName)
 	}
-	if classID == types.ObjNothing {
-		return newMooError(types.E_INVIND, "invalid waif class")
+	prop, err := vm.waifPropertyDescriptor(waif, classID, key, propName)
+	if err != nil {
+		return err
+	}
+	if err := vm.checkPropertyWritePerm(prop); err != nil {
+		return err
 	}
 
 	// Check for self-reference (circular reference)
 	contains, ec := containsWaif(txn, value, waif)
 	if ec != types.E_NONE {
-		return fmt.Errorf("%s: WAIF containment read", ec)
-	}
-
-	// The overrides have been reconciled with the class. Look up a property
-	// with no override before reporting a containment error.
-	previous, held, ec := txn.WaifProperty(waif, key)
-	if ec != types.E_NONE {
-		return fmt.Errorf("%s: WAIF property read", ec)
-	}
-	if !contains && (held || txn.IsDirect()) {
-		replaced, ec := txn.ReplaceWaifProperty(waif, key, value)
-		if ec != types.E_NONE {
-			return fmt.Errorf("%s: WAIF property write", ec)
-		}
-		if replaced {
-			vm.releaseLocal(previous)
-			return nil
-		}
-	}
-	if txn.IsDirect() {
-		// The live image can change between operations. Retain its recheck
-		// after trying to replace a held value.
-		_, held, ec = txn.WaifProperty(waif, key)
-		if ec != types.E_NONE {
-			return fmt.Errorf("%s: WAIF property read", ec)
-		}
-	}
-	if !held {
-		if _, errCode := findPropertyForRead(txn, classID, vm.waifClassPropertyKey(key)); errCode != types.E_NONE {
-			return newMooErrorf(types.E_PROPNF, "property not found: %s", propName)
-		}
+		return newMooError(ec, "WAIF containment read")
 	}
 	if contains {
 		return newMooError(types.E_RECMOVE, "value contains the waif itself")
 	}
-
+	previous, held, ec := txn.WaifProperty(waif, key)
+	if ec != types.E_NONE {
+		return newMooError(ec, "WAIF property read")
+	}
 	if ec := txn.SetWaifProperty(waif, key, value); ec != types.E_NONE {
-		return fmt.Errorf("%s: WAIF property write", ec)
+		return newMooError(ec, "WAIF property write")
+	}
+	if held {
+		vm.releaseLocal(previous)
 	}
 
 	return nil
@@ -565,9 +558,8 @@ func findPropertyForRead(txn *dbstore.StoreTxn, objID types.ObjID, name string) 
 	return txn.FindProperty(objID, name)
 }
 
-// getBuiltinProperty returns server-maintained object properties.
-func getBuiltinProperty(txn *dbstore.StoreTxn, objID types.ObjID, name string) (types.Value, bool) {
-	key, _ := bytecode.BuiltinPropertyKey(name)
+// getBuiltinProperty returns server-maintained object properties by canonical key.
+func getBuiltinProperty(txn *dbstore.StoreTxn, objID types.ObjID, key string) (types.Value, bool) {
 	switch key {
 	case "name":
 		// Shared box built when the name was written — no strRep per read.

@@ -19,6 +19,7 @@ type CheckpointCapture struct {
 	tx        *StoreTxn
 	segments  []*dirSegment
 	bound     types.ObjID
+	count     int
 	maxObject types.ObjID
 	anonymous map[types.ObjID]*Object
 	roots     []types.Value
@@ -43,6 +44,7 @@ func (s *Store) CaptureCheckpoint(roots []types.Value) *CheckpointCapture {
 	c := &CheckpointCapture{
 		tx: tx, segments: s.dir.segs(),
 		bound: s.highWater(), maxObject: s.maxObjectID(),
+		count:     s.dir.len(),
 		anonymous: make(map[types.ObjID]*Object, len(s.anonObjects)),
 		roots:     cloneValues(roots), pending: cloneValues(s.pendingFinalizations),
 	}
@@ -174,24 +176,40 @@ func (p *anonSerializationPlan) visitValue(v types.Value, anon map[types.ObjID]s
 	}
 }
 
-// Materialize walks immutable numbered history with only short per-object
-// locks. All supplied external roots are eagerly frozen into the returned memo,
+// Materialize walks immutable numbered history. All supplied external roots
+// are eagerly frozen into the returned memo,
 // which remains usable after Close. Errors do not silently fall back to live
 // WAIF properties; the owner must Close on success and failure.
 func (c *CheckpointCapture) Materialize() (Snapshot, SnapshotValueRewriter, error) {
-	return c.materialize(nil)
+	return c.materialize(false)
 }
 
-func (c *CheckpointCapture) materialize(beforeObject func(types.ObjID)) (Snapshot, SnapshotValueRewriter, error) {
+// MaterializeForSerialization stores property names behind OrderedPropertyNames
+// so siblings can share immutable name lists during checkpoint writing.
+func (c *CheckpointCapture) MaterializeForSerialization() (Snapshot, SnapshotValueRewriter, error) {
+	return c.materialize(true)
+}
+
+func (c *CheckpointCapture) materialize(shareNames bool) (Snapshot, SnapshotValueRewriter, error) {
 	if c == nil || c.tx == nil {
 		return Snapshot{}, SnapshotValueRewriter{}, errors.New("closed checkpoint capture")
 	}
-	snapshot := Snapshot{MaxObject: c.maxObject, Objects: make(map[types.ObjID]*SnapshotObject), PropertyNames: make(map[types.ObjID][]string)}
+	propertyNames := make(map[types.ObjID][]string, c.count)
+	snapshot := Snapshot{
+		MaxObject:  c.maxObject,
+		Objects:    make(map[types.ObjID]*SnapshotObject, c.count),
+		AllObjects: make([]*SnapshotObject, 0, c.count),
+	}
+	if shareNames {
+		snapshot.serializedNames = propertyNames
+	} else {
+		snapshot.PropertyNames = propertyNames
+	}
 	p := &anonSerializationPlan{
 		rewrite: make(map[types.ObjID]types.ObjID), waifRewrite: make(map[types.WaifIdentity]types.Value),
 		images: make(map[types.WaifIdentity]*types.WaifImage), domain: c.tx.store.waifs.domain, readTS: c.tx.readTS,
 	}
-	var names propertyNameScratch
+	names := propertyNameScratch{shareNames: shareNames}
 	seen := make(map[types.ObjID]struct{})
 	waifs := make(map[types.WaifIdentity]struct{})
 	visit := func(v types.Value) { p.visit(v, seen, waifs, c.object) }
@@ -207,10 +225,14 @@ func (c *CheckpointCapture) materialize(beforeObject func(types.ObjID)) (Snapsho
 			if segment.slots[off].Load() == nil {
 				continue
 			}
-			if beforeObject != nil {
-				beforeObject(id)
+			obj := c.anonymous[id]
+			if obj == nil {
+				if isolationprobe.Fault("checkpoint-live-reads") {
+					obj = c.object(id)
+				} else {
+					obj = c.tx.readObject(id)
+				}
 			}
-			obj := c.object(id)
 			if obj == nil {
 				continue
 			}
@@ -225,12 +247,18 @@ func (c *CheckpointCapture) materialize(beforeObject func(types.ObjID)) (Snapsho
 				snapshot.AllObjects = append(snapshot.AllObjects, snapshot.Objects[id])
 			}
 			if validLiveObject(obj) {
-				snapshot.PropertyNames[id] = snapshotPropertyNames(obj, &names, c.parentObject)
+				propertyNames[id] = snapshotPropertyNames(obj, &names, c.parentObject)
 			}
 			if !obj.recycled && !obj.anonymous {
 				visit(obj.lastMove)
-				for _, prop := range obj.properties.all() {
-					visit(prop.value)
+				// Shared base slots are clear placeholders without values.
+				if slots := obj.properties.s; slots != nil {
+					for _, slot := range slots.set {
+						visit(slot.prop.value)
+					}
+					for _, prop := range slots.over {
+						visit(prop.value)
+					}
 				}
 			}
 		}
@@ -284,7 +312,7 @@ func (c *CheckpointCapture) materialize(beforeObject func(types.ObjID)) (Snapsho
 		so.ID = serial.serialID
 		p.rewriteSnapshotObject(so)
 		snapshot.AnonymousObjects = append(snapshot.AnonymousObjects, so)
-		snapshot.PropertyNames[serial.serialID] = snapshotPropertyNames(obj, &names, c.parentObject)
+		propertyNames[serial.serialID] = snapshotPropertyNames(obj, &names, c.parentObject)
 	}
 	if p.err != nil {
 		return Snapshot{}, SnapshotValueRewriter{}, p.err
