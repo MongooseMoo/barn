@@ -10,6 +10,9 @@ import (
 // Returns the first parent of an object
 func builtinParent(ctx *Execution, args []types.Value) types.Result {
 	objVal := args[0]
+	if objVal.Type() == types.TYPE_WAIF {
+		return types.Err(types.E_INVARG)
+	}
 	if !isObjectRef(objVal) {
 		return types.Err(types.E_TYPE)
 	}
@@ -249,7 +252,7 @@ func builtinChparents(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	objVal := args[0]
-	if !isObjectRef(objVal) {
+	if !isObjectRef(objVal) && objVal.Type() != types.TYPE_WAIF {
 		return types.Err(types.E_TYPE)
 	}
 
@@ -266,6 +269,9 @@ func builtinChparents(ctx *Execution, args []types.Value) types.Result {
 		if elem.Type() != types.TYPE_OBJ {
 			return types.Err(types.E_TYPE)
 		}
+	}
+	if objVal.Type() == types.TYPE_WAIF {
+		return types.Err(types.E_INVARG)
 	}
 
 	// Toast (objects.cc bf_chparent_chparents) checks in whole-list phases:
