@@ -4,6 +4,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/coverage"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/metrics"
@@ -29,6 +30,9 @@ type TaskManager struct {
 	// allows input lookup without acquiring the locks of waiting tasks.
 	readingMu sync.RWMutex
 	readers   map[types.ObjID]map[*Task]int64
+
+	// queueAdmission serializes a quota check with the corresponding enqueue.
+	queueAdmission sync.Mutex
 
 	// coverage, when set, is told when each task finishes, which ends the
 	// coverage_start() recording it owns or takes it out of the one it is in.
@@ -295,6 +299,31 @@ func (m *TaskManager) GetQueuedTasks() []*task.State {
 		}
 	}
 	return tasks
+}
+
+func (m *TaskManager) withBackgroundQueueSlot(txn *dbstore.StoreTxn, programmer types.ObjID, enqueue func()) bool {
+	limit := builtins.QueuedTaskLimit(txn, programmer)
+	m.queueAdmission.Lock()
+	defer m.queueAdmission.Unlock()
+	if limit == 0 {
+		return false
+	}
+	if limit >= 0 {
+		for _, t := range m.Unfinished() {
+			if owner, queued := t.BackgroundQueueOwner(); !queued || owner != programmer {
+				continue
+			}
+			if row, staged := txn.StagedTaskRow(t.ID); staged && !row.Live() {
+				continue // The calling attempt already killed this task.
+			}
+			limit--
+			if limit == 0 {
+				return false
+			}
+		}
+	}
+	enqueue()
+	return true
 }
 
 // FindReadingTask returns the oldest suspended task that is read()ing from the

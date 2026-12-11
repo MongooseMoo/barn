@@ -610,6 +610,29 @@ func (t *State) ListedByQueuedTasks() bool {
 	return false
 }
 
+// BackgroundQueueOwner reports the programmer charged for a pending background
+// task. Executing tasks and connection input waits are outside this queue.
+func (t *State) BackgroundQueueOwner() (types.ObjID, bool) {
+	t.Mu.RLock()
+	defer t.Mu.RUnlock()
+	switch t.Status {
+	case TaskSuspended:
+		if t.ReadingPlayer != types.ObjNothing || t.IsHTTPReadSuspended || t.IsExecSuspended {
+			return 0, false
+		}
+	case TaskQueued:
+		if !t.wokenUnrun && t.Kind != TaskSuspendedTask && (t.Kind != TaskForked || t.started) {
+			return 0, false
+		}
+	default:
+		return 0, false
+	}
+	if n := len(t.CallStack); n > 0 {
+		return t.CallStack[n-1].Programmer, true
+	}
+	return t.Programmer, true
+}
+
 // TryClaimQueued atomically takes the execution claim for a queued task.
 // Dispatchers must claim a task before handing it to runTask so two concurrent
 // scheduling paths cannot execute the same saved VM.
