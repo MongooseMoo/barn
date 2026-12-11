@@ -94,12 +94,14 @@ const sqliteNativeWord = unsafe.Sizeof(uintptr(0))
 // sqlitePreparation owns the SQL text, prepare outputs, and authorizer state
 // for one operation. The caller owns each returned statement until finalize.
 type sqlitePreparation struct {
-	tls       *libc.TLS
-	db        uintptr
-	memory    uintptr
-	next, end uintptr
-	track     bool
-	err       string
+	tls                *libc.TLS
+	db                 uintptr
+	memory             uintptr
+	next, end          uintptr
+	track              bool
+	err                string
+	attachmentPaths    []*confinedSQLitePath
+	attachmentRejected bool
 }
 
 func (p *sqlitePreparation) open(sqlText string) bool {

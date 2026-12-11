@@ -2,6 +2,7 @@ package builtins
 
 import (
 	"strings"
+	"sync"
 	"unsafe"
 
 	"github.com/MongooseMoo/barn/types"
@@ -10,6 +11,10 @@ import (
 )
 
 const sqliteAttachmentFunction = "barn_sqlite_attachment_path"
+
+// The Go state is reachable only while stepping an attachment on a pinned
+// connection. The connection operation slot serializes access to its state.
+var sqliteAttachmentOperations sync.Map // sqlite3* -> *sqlitePreparation
 
 // sqliteAttachmentPath resolves the filename value SQLite computed from the
 // ATTACH expression, including bound parameters, before it can open the file.
@@ -27,16 +32,24 @@ func sqliteAttachmentPath(tls *libc.TLS, ctx uintptr, _ int32, argv uintptr) {
 	path := string(sqliteCBytes(text, int(sqlite3.Xsqlite3_value_bytes(tls, arg))))
 	message := ""
 	if path != "" && path != ":memory:" {
-		confined, ec := prepareConfinedSQLitePath(path)
+		operation, active := sqliteAttachmentOperations.Load(sqlite3.Xsqlite3_context_db_handle(tls, ctx))
 		switch {
-		case ec != types.E_NONE:
-			message = ec.String() + ": invalid SQLite attachment path"
-		case confined.unopenable:
-			message = errSQLiteOpenDeferred.Error()
+		case !active:
+			message = "SQLite attachment has no active confinement check"
 		default:
-			path = confined.openPath
+			prep := operation.(*sqlitePreparation)
+			confined, ec := prepareConfinedSQLitePath(path)
+			switch {
+			case ec != types.E_NONE:
+				message = ec.String() + ": invalid SQLite attachment path"
+			case confined.unopenable:
+				confined.close()
+				message = errSQLiteOpenDeferred.Error()
+			default:
+				prep.attachmentPaths = append(prep.attachmentPaths, confined)
+				path = confined.openPath
+			}
 		}
-		confined.close()
 	}
 	if message != "" {
 		p := sqliteCString(tls, message)
@@ -55,6 +68,31 @@ func sqliteAttachmentPath(tls *libc.TLS, ctx uintptr, _ int32, argv uintptr) {
 	}
 	defer sqlite3.Xsqlite3_free(tls, p)
 	sqlite3.Xsqlite3_result_text(tls, ctx, p, int32(len(path)), sqlite3.SQLITE_TRANSIENT)
+}
+
+func (p *sqlitePreparation) step(stmt uintptr) int32 {
+	if sqliteCWords(p.memory, 4)[2] != sqliteAuthExecutingAttach {
+		return sqlite3.Xsqlite3_step(p.tls, stmt)
+	}
+	sqliteAttachmentOperations.Store(p.db, p)
+	defer sqliteAttachmentOperations.Delete(p.db)
+	rc := sqlite3.Xsqlite3_step(p.tls, stmt)
+	if !p.verifyAttachmentPaths() {
+		return sqlite3.SQLITE_AUTH
+	}
+	return rc
+}
+
+func (p *sqlitePreparation) verifyAttachmentPaths() bool {
+	for _, path := range p.attachmentPaths {
+		if err := path.verifyPostOpen(); err != nil {
+			p.attachmentRejected = true
+			p.err = "E_INVARG: invalid SQLite attachment path after open"
+		}
+		path.close()
+	}
+	p.attachmentPaths = nil
+	return !p.attachmentRejected
 }
 
 var sqliteAttachmentPathFn = *(*uintptr)(unsafe.Pointer(&struct {

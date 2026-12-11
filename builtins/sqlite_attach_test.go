@@ -5,8 +5,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/MongooseMoo/barn/types"
+	"modernc.org/libc"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 func TestSQLiteAttachmentConfinement(t *testing.T) {
@@ -52,5 +55,61 @@ func TestSQLiteAttachmentConfinement(t *testing.T) {
 	}
 	if got := execute("ATTACH ? AS invalid_execute", types.NewStr(" ")); !strings.Contains(got, want) {
 		t.Fatalf("invalid bound path = %s, want %q", got, want)
+	}
+}
+
+// The schema expression runs after the filename. Closing the confinement
+// descriptor simulates a post-open validation failure with a regular in-root
+// database and without changing the filesystem.
+func sqliteCloseAttachmentRoot(tls *libc.TLS, ctx uintptr, _ int32, _ uintptr) {
+	if op, ok := sqliteAttachmentOperations.Load(sqlite3.Xsqlite3_context_db_handle(tls, ctx)); ok {
+		paths := op.(*sqlitePreparation).attachmentPaths
+		if len(paths) == 1 {
+			_ = paths[0].root.Close()
+		}
+	}
+	const schema = "attached"
+	p := sqliteCString(tls, schema)
+	if p == 0 {
+		sqlite3.Xsqlite3_result_error_nomem(tls, ctx)
+		return
+	}
+	defer sqlite3.Xsqlite3_free(tls, p)
+	sqlite3.Xsqlite3_result_text(tls, ctx, p, int32(len(schema)), sqlite3.SQLITE_TRANSIENT)
+}
+
+var sqliteCloseAttachmentRootFn = *(*uintptr)(unsafe.Pointer(&struct {
+	f func(*libc.TLS, uintptr, int32, uintptr)
+}{sqliteCloseAttachmentRoot}))
+
+func TestSQLiteAttachmentPostOpenRejectionClosesHandle(t *testing.T) {
+	t.Chdir(t.TempDir())
+	ctx := sqliteWizardCtx()
+	defer sqliteCloseAllHandles(ctx)
+	id := sqliteMustResult(t, builtinSqliteOpen(ctx, []types.Value{types.NewStr(":memory:")}))
+	handle, ec := getSQLiteHandle(ctx, id)
+	if ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	tls, db := handle.rawTLS, handle.rawDB
+	name := sqliteCString(tls, "close_attachment_root")
+	rc := sqlite3.Xsqlite3_create_function_v2(tls, db, name, 0, sqlite3.SQLITE_UTF8, 0, sqliteCloseAttachmentRootFn, 0, 0, 0)
+	sqlite3.Xsqlite3_free(tls, name)
+	if rc != sqlite3.SQLITE_OK {
+		t.Fatalf("registering validation failure helper: %d", rc)
+	}
+
+	const want = "invalid SQLite attachment path after open"
+	if got := sqliteRunText(t, ctx, id.Int(), "ATTACH 'test.db' AS close_attachment_root()"); !strings.Contains(got, want) {
+		t.Fatalf("post-open validation result = %s, want %q", got, want)
+	}
+	if _, err := os.Stat(filepath.Join("files", "test.db")); err != nil {
+		t.Fatalf("stat the database SQLite opened before rejection: %v", err)
+	}
+	if _, ec := getSQLiteHandle(ctx, id); ec != types.E_INVARG {
+		t.Fatalf("lookup rejected handle = %s, want E_INVARG", ec)
+	}
+	if err := handle.conn.Raw(func(any) error { return nil }); err == nil {
+		t.Fatal("rejected connection is still open")
 	}
 }
