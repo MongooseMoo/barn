@@ -16,6 +16,12 @@ The follow-up fetches all jobs for the same attempt. It requires a cancelled sib
 
 References: [GitHub workflow cancellation](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-cancellation) · [Force cancel an Actions run](https://docs.github.com/en/rest/actions/workflow-runs#force-cancel-a-workflow-run)
 
+## Artifact follow-up
+
+Of seven terminal attempt-1 runs, four had no conformance artifacts (48755403608, 48752108334, 48752086855, 48755924909). Run 48744984874 published a partial aggregate from two shards with 8,556 case records and 31 skips. Two other runs had all four shard artifact names but no aggregate. For 48747968758, shard 3's upload lacked JUnit XML, leaving a local partial merge of three shards with 11,827 case records and 9 skips. For 48747165422 all four shard jobs passed and all four XMLs survived. The local merge has 14,762 case records and 34 skips. Neither local merge supplies a CI aggregate coverage verdict. All three XML reports recorded zero failures and errors in the available cases.
+
+Metadata, original artifact files and the two local merges are under `.tmp`, indexed by `.tmp/force-cancel-artifacts.md`. The missing aggregates confirm why the automated force path excludes the evidence-producing MOO conformance job. No workflow was rerun or modified.
+
 ## PR draft
 
 **Finish superseded cancellations blocked by queued read-only summaries**
