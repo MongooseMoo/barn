@@ -957,8 +957,7 @@ func builtinReadStdin(ctx *Execution, args []types.Value) types.Result {
 	if mgr == nil {
 		return types.Err(types.E_INVARG)
 	}
-	t.WakeErrorAsValue = true
-	t.SuspendSeconds(-1)
+	t.SuspendIndefiniteWithWakeErrorValue()
 	if !stdin.ReadLineAsync(t) {
 		return types.Err(types.E_INVARG)
 	}

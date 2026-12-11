@@ -105,22 +105,21 @@ type State struct {
 	StmtIndex      int                // Current statement index (for suspend/resume), guarded by Mu
 
 	// Verb context (set for verb tasks)
-	VerbName            string
-	VerbLoc             types.ObjID   // Object where verb is defined (for traceback)
-	This                types.ObjID   // Object this verb is called on
-	Caller              types.ObjID   // Object that invoked the verb
-	Argstr              string        // Full argument string
-	Args                []string      // Arguments as word list
-	VerbArgsValues      []types.Value // Typed arguments for server-initiated verb calls
-	Dobjstr             string        // Direct object string
-	Dobj                types.ObjID   // Direct object
-	Prepstr             string        // Preposition string
-	Iobjstr             string        // Indirect object string
-	Iobj                types.ObjID   // Indirect object
-	CommandOutputSuffix string        // Connection output suffix for raw command framing
-	FromCommand         bool          // True if dispatched by the command parser (top-level command verb)
-	IntrinsicEval       bool          // Result is returned to the eval caller, not the uncaught-error hook
-	Done                chan struct{} // Closed when task finishes; nil if fire-and-forget
+	VerbName       string
+	VerbLoc        types.ObjID   // Object where verb is defined (for traceback)
+	This           types.ObjID   // Object this verb is called on
+	Caller         types.ObjID   // Object that invoked the verb
+	Argstr         string        // Full argument string
+	Args           []string      // Arguments as word list
+	VerbArgsValues []types.Value // Typed arguments for server-initiated verb calls
+	Dobjstr        string        // Direct object string
+	Dobj           types.ObjID   // Direct object
+	Prepstr        string        // Preposition string
+	Iobjstr        string        // Indirect object string
+	Iobj           types.ObjID   // Indirect object
+	FromCommand    bool          // True if dispatched by the command parser (top-level command verb)
+	IntrinsicEval  bool          // Result is returned to the eval caller, not the uncaught-error hook
+	Done           chan struct{} // Closed when task finishes; nil if fire-and-forget
 
 	// OnComplete, when set, is invoked exactly once with the task's terminal
 	// result after the task finishes (returns or raises) — never on a suspend
@@ -131,9 +130,10 @@ type State struct {
 
 	Programmer types.ObjID // Permission context (usually same as Owner)
 
-	doneClosed      bool // guards Done against double-close
-	resultPending   bool // terminal callback taken, not yet run; Done waits (CloseDoneIfSettled)
-	scheduleChanged chan<- struct{}
+	doneClosed          bool   // guards Done against double-close
+	resultPending       bool   // terminal callback taken, not yet run; Done waits (CloseDoneIfSettled)
+	commandOutputSuffix string // Connection output suffix for raw command framing, guarded by Mu.
+	scheduleChanged     chan<- struct{}
 	// holdUntil keeps the next slice from being dispatched until it is
 	// closed (boot_player: until the booted connection's disconnect is processed).
 	holdUntil        <-chan struct{}
@@ -1091,6 +1091,14 @@ func (t *State) SuspendIndefinite() {
 	t.suspendIndefiniteLocked()
 }
 
+// SuspendIndefiniteWithWakeErrorValue lets the waiter return an error as a value.
+func (t *State) SuspendIndefiniteWithWakeErrorValue() {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	t.WakeErrorAsValue = true
+	t.suspendIndefiniteLocked()
+}
+
 // SuspendExec installs the cancellation hook and the wait in one transition.
 func (t *State) SuspendExec(command string, cancel context.CancelFunc) bool {
 	t.Mu.Lock()
@@ -1220,6 +1228,22 @@ func (t *State) SetWakeValue(value types.Value) {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
 	t.WakeValue = value
+}
+
+// SetCommandOutputSuffix sets the framing suffix before the command runs.
+func (t *State) SetCommandOutputSuffix(suffix string) {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	t.commandOutputSuffix = suffix
+}
+
+// TakeCommandOutputSuffix consumes the framing suffix once across slices.
+func (t *State) TakeCommandOutputSuffix() string {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	suffix := t.commandOutputSuffix
+	t.commandOutputSuffix = ""
+	return suffix
 }
 
 // NoteRowVersion records that the task has seen version of its store row.
