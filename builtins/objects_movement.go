@@ -160,7 +160,7 @@ func ApplyMoveLifecycle(ctx *Execution, what, where types.Value, position int64)
 	moveTxn := tx
 	// The accept hook can mutate both containment and the live store. Check for
 	// cycles after it returns, on the same view that will apply the move. The
-	// optimistic check records the relationship reads for commit validation.
+	// optimistic check records the destination's location chain for validation.
 	if ctx.LiveStoreMutated {
 		tx.PrepareLiveMutation()
 		moveTxn = ctx.Store.DirectTxn()
