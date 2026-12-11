@@ -530,6 +530,13 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 	renumbered := cloneObjectForReadTxn(obj)
 	renumbered.id = newID
 	stampObjectAll(renumbered, ts)
+	// Validation keys property slots by object number and name. Two objects
+	// can have matching slot versions from a shared inherited definition.
+	// Reusing a number must invalidate reads of its previous occupant.
+	for name, prop := range renumbered.properties.all() {
+		prop.version = ts
+		renumbered.properties.put(name, prop)
+	}
 
 	// Move in store
 	if isPlayerImage(obj) {
