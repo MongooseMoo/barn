@@ -35,8 +35,9 @@ type sessionRuntime struct {
 	protected         atomic.Pointer[protectedSet]
 	serverOptions     atomic.Pointer[task.PendingServerOptions]
 	connectionOptions struct {
-		mu           sync.RWMutex
-		byConnection map[int64]map[string]types.Value
+		mu            sync.RWMutex
+		byConnection  map[int64]map[string]types.Value
+		flushDefaults map[int64]string
 	}
 	heldCommands struct {
 		mu       sync.Mutex
@@ -146,6 +147,7 @@ func (s *Session) Close() error {
 
 	r.runtime.connectionOptions.mu.Lock()
 	r.runtime.connectionOptions.byConnection = make(map[int64]map[string]types.Value)
+	r.runtime.connectionOptions.flushDefaults = nil
 	r.runtime.connectionOptions.mu.Unlock()
 
 	r.runtime.heldCommands.mu.Lock()

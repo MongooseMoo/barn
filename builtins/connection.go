@@ -90,7 +90,7 @@ func builtinFlushInput(ctx *Execution, args []types.Value) types.Result {
 	if conn != nil {
 		connectionID = conn.ConnectionID()
 	}
-	lines := ctx.Session.flushHeldCommands(player)
+	lines := ctx.Session.FlushHeldCommands(player)
 	if queue, ok := hostOf(ctx).InputForcer.(pendingInputQueue); ok {
 		lines = append(lines, queue.FlushPendingInput(player, connectionID)...)
 	}

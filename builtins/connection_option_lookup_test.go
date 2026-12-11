@@ -13,7 +13,7 @@ func TestSingleConnectionOptionReadsPreserveValues(t *testing.T) {
 	expected := map[string]types.Value{
 		"binary": types.NewInt(0), "hold-input": types.NewInt(0),
 		"client-echo": types.NewInt(1), "disable-oob": types.NewInt(0),
-		"keep-alive": types.NewInt(0), "flush-command": types.NewStr(""),
+		"keep-alive": types.NewInt(0), "flush-command": types.NewStr(".flush"),
 		"intrinsic-commands": types.NewList([]types.Value{
 			types.NewStr(".program"), types.NewStr("PREFIX"), types.NewStr("SUFFIX"),
 			types.NewStr("OUTPUTPREFIX"), types.NewStr("OUTPUTSUFFIX"),
@@ -22,9 +22,9 @@ func TestSingleConnectionOptionReadsPreserveValues(t *testing.T) {
 	for _, stored := range []bool{false, true} {
 		if stored {
 			ctx.Session.setConnectionOption(7, nil, "binary", types.NewInt(1))
-			ctx.Session.setConnectionOption(7, nil, "flush-command", types.NewStr(".flush"))
+			ctx.Session.setConnectionOption(7, nil, "flush-command", types.NewStr(".clear"))
 			expected["binary"] = types.NewInt(1)
-			expected["flush-command"] = types.NewStr(".flush")
+			expected["flush-command"] = types.NewStr(".clear")
 		}
 		for name, want := range expected {
 			args := []types.Value{types.NewObj(7), types.NewStr(name)}
