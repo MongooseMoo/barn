@@ -15,6 +15,7 @@ import (
 type objectReadSet struct {
 	scalarReads        map[types.ObjID]uint64
 	relationshipReads  map[types.ObjID]uint64
+	locationReads      map[types.ObjID]locationRead
 	childrenReads      map[types.ObjID]uint64
 	propertyReads      map[propertyReadKey]uint64
 	propertyScans      map[types.ObjID]uint64
@@ -476,6 +477,11 @@ func (tx *StoreTxn) readPublishedAfter(clock uint64) bool {
 			if version > clock {
 				return true
 			}
+		}
+	}
+	for _, read := range tx.locationReads {
+		if read.version > clock {
+			return true
 		}
 	}
 	for _, version := range tx.propertyReads {

@@ -1,9 +1,7 @@
 package vm
 
 import (
-	"fmt"
 	"math"
-	"strconv"
 
 	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/bytecode"
@@ -183,7 +181,7 @@ func (vm *VM) executeSetPropKeyed() error {
 				limit++
 			}
 			if errCode := txn.SetPropertyMapKey(objID, propName, key, value, limit); errCode != types.E_NONE {
-				return fmt.Errorf("%s: property not set: %s", errCode, propName)
+				return newMooErrorf(errCode, "property not set: %s", propName)
 			}
 			if previous, exists := view.Value.MapGet(key); exists {
 				vm.releaseLocal(previous)
@@ -236,7 +234,11 @@ func (vm *VM) executeGetPropAccess(propName string, builtin bool, access propAcc
 		// with that name (Toast db_find_property checks them first), so serve
 		// them from the built-in path directly, skipping the inheritance walk.
 		if builtin {
-			if val, ok := getBuiltinProperty(txn, objID, propName); ok {
+			key, _ := bytecode.BuiltinPropertyKey(propName)
+			if !vm.Context.IsWizard && vm.Builtins.IsProtectedBuiltinForTask(vm.Context, key) {
+				return newMooError(types.E_PERM, "property not readable")
+			}
+			if val, ok := getBuiltinProperty(txn, objID, key); ok {
 				vm.Push(val)
 				return nil
 			}
@@ -280,11 +282,7 @@ func propertyNotFound(objVal types.Value, propName string) MooError {
 }
 
 func propertyNotFoundDetail(objVal types.Value, propName string) string {
-	object := "*anonymous*"
-	if objVal.Type() == types.TYPE_OBJ {
-		object = "#" + strconv.FormatInt(int64(objVal.ID()), 10)
-	}
-	return "Property not found: " + object + "." + propName
+	return "Property not found: " + builtins.PublicLiteral(objVal) + "." + propName
 }
 
 // getWaifProp handles property read on a waif value.
@@ -296,7 +294,7 @@ func (vm *VM) getWaifProp(waif types.Value, propName string) error {
 		var ec types.ErrorCode
 		classID, ec = vm.Context.StoreTxn.SyncWaifProperties(waif)
 		if ec != types.E_NONE {
-			return fmt.Errorf("%s: WAIF class read", ec)
+			return newMooError(ec, "WAIF class read")
 		}
 	}
 	// Special waif properties
@@ -312,7 +310,7 @@ func (vm *VM) getWaifProp(waif types.Value, propName string) error {
 		return nil
 	}
 	if vm.Store == nil {
-		return newMooErrorf(types.E_PROPNF, "property not found: %s", propName)
+		return propertyNotFound(waif, propName)
 	}
 	prop, err := vm.waifPropertyDescriptor(waif, classID, key, propName)
 	if err != nil {
@@ -323,7 +321,7 @@ func (vm *VM) getWaifProp(waif types.Value, propName string) error {
 	}
 	val, held, ec := vm.Context.StoreTxn.WaifProperty(waif, key)
 	if ec != types.E_NONE {
-		return fmt.Errorf("%s: WAIF property read", ec)
+		return newMooError(ec, "WAIF property read")
 	}
 	if held {
 		vm.Push(val)
@@ -349,7 +347,7 @@ func (vm *VM) waifPropertyDescriptor(waif types.Value, classID types.ObjID, key,
 		}
 		return prop, nil
 	case types.E_PROPNF:
-		return dbstore.PropertyView{}, newMooErrorf(ec, "property not found: %s", propName)
+		return dbstore.PropertyView{}, propertyNotFound(waif, propName)
 	default:
 		return dbstore.PropertyView{}, newMooErrorf(types.E_INVIND, "invalid waif class #%d", classID)
 	}
@@ -391,6 +389,8 @@ func (vm *VM) executeSetPropStatic(index int) error {
 func (vm *VM) executeSetPropDynamic() error {
 	propName, err := vm.popDynamicPropertyName()
 	if err != nil {
+		vm.Pop() // receiver
+		vm.Pop() // assignment value
 		return err
 	}
 	return vm.executeSetPropNamed(propName, bytecode.IsBuiltinPropertyName(propName))
@@ -431,7 +431,7 @@ func (vm *VM) executeSetPropNamed(propName string, builtin bool) error {
 		// Check for built-in property assignment first
 		if isBuiltin, errCode := setBuiltinProperty(vm.Builtins, txn, objID, propName, value, vm.Context); isBuiltin {
 			if errCode != types.E_NONE {
-				return fmt.Errorf("%s: cannot set built-in property %s", errCode, propName)
+				return newMooErrorf(errCode, "cannot set built-in property %s", propName)
 			}
 			return nil
 		}
@@ -444,11 +444,11 @@ func (vm *VM) executeSetPropNamed(propName string, builtin bool) error {
 	case dbstore.LocalWriteNoObject:
 		return newMooErrorf(types.E_INVIND, "invalid object #%d", objID)
 	case dbstore.LocalWriteLookupFailed:
-		return fmt.Errorf("%s: invalid object #%d", errCode, objID)
+		return newMooErrorf(errCode, "invalid object #%d", objID)
 	case dbstore.LocalWriteRefused:
 		return err
 	case dbstore.LocalWriteFailed:
-		return fmt.Errorf("%s: property not set: %s", errCode, propName)
+		return newMooErrorf(errCode, "property not set: %s", propName)
 	}
 	// LocalWriteNotLocal: resolve the inherited definition below.
 
@@ -465,7 +465,7 @@ func (vm *VM) executeSetPropNamed(propName string, builtin bool) error {
 
 	errCode = txn.SetPropertyValue(objID, propName, value)
 	if errCode != types.E_NONE {
-		return fmt.Errorf("%s: property not set: %s", errCode, propName)
+		return newMooErrorf(errCode, "property not set: %s", propName)
 	}
 	vm.releaseLocal(inheritedProp.Value)
 	return nil
@@ -477,7 +477,7 @@ func (vm *VM) setWaifProp(waif types.Value, propName string, value types.Value) 
 	txn := vm.Context.StoreTxn
 	classID, ec := txn.SyncWaifProperties(waif)
 	if ec != types.E_NONE {
-		return fmt.Errorf("%s: WAIF class read", ec)
+		return newMooError(ec, "WAIF class read")
 	}
 	// These properties cannot be set on waifs
 	switch key {
@@ -495,17 +495,17 @@ func (vm *VM) setWaifProp(waif types.Value, propName string, value types.Value) 
 	// Check for self-reference (circular reference)
 	contains, ec := containsWaif(txn, value, waif)
 	if ec != types.E_NONE {
-		return fmt.Errorf("%s: WAIF containment read", ec)
+		return newMooError(ec, "WAIF containment read")
 	}
 	if contains {
 		return newMooError(types.E_RECMOVE, "value contains the waif itself")
 	}
 	previous, held, ec := txn.WaifProperty(waif, key)
 	if ec != types.E_NONE {
-		return fmt.Errorf("%s: WAIF property read", ec)
+		return newMooError(ec, "WAIF property read")
 	}
 	if ec := txn.SetWaifProperty(waif, key, value); ec != types.E_NONE {
-		return fmt.Errorf("%s: WAIF property write", ec)
+		return newMooError(ec, "WAIF property write")
 	}
 	if held {
 		vm.releaseLocal(previous)
@@ -558,9 +558,8 @@ func findPropertyForRead(txn *dbstore.StoreTxn, objID types.ObjID, name string) 
 	return txn.FindProperty(objID, name)
 }
 
-// getBuiltinProperty returns server-maintained object properties.
-func getBuiltinProperty(txn *dbstore.StoreTxn, objID types.ObjID, name string) (types.Value, bool) {
-	key, _ := bytecode.BuiltinPropertyKey(name)
+// getBuiltinProperty returns server-maintained object properties by canonical key.
+func getBuiltinProperty(txn *dbstore.StoreTxn, objID types.ObjID, key string) (types.Value, bool) {
 	switch key {
 	case "name":
 		// Shared box built when the name was written — no strRep per read.

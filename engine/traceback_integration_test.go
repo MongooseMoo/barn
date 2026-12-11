@@ -329,3 +329,95 @@ func TestTruthyTaskTimeoutHandlerSuppressesGenericExceptionFallback(t *testing.T
 		t.Fatalf("fallback traceback sends = %d, want 0 after truthy timeout handler", fallbacks)
 	}
 }
+
+func TestUncaughtReportingUsesStructuredExceptionReason(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		reason   types.ExceptionReason
+		resource string
+		line     string
+	}{
+		{name: "ordinary"},
+		{name: "tick budget", reason: types.ExceptionReasonTickBudget, resource: "ticks", line: "Task ran out of ticks"},
+		{name: "seconds budget", reason: types.ExceptionReasonSecondsBudget, resource: "seconds"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := dbstore.NewStore()
+			addServerVerbTestObject(t, store, 0, dbstore.FlagWizard)
+			addServerVerbTestObject(t, store, 2, dbstore.FlagUser|dbstore.FlagWizard)
+			for _, property := range []string{"handled_args", "timeout_args"} {
+				if errCode := store.DirectTxn().DefineProperty(0, property, dbstore.NewProperty(
+					types.NewEmptyList(), 2, dbstore.PropRead|dbstore.PropWrite, false, true,
+				)); errCode != types.E_NONE {
+					t.Fatalf("define %s: %v", property, errCode)
+				}
+			}
+			admissionVerb(t, store, "handle_uncaught_error", "this.handled_args = args;", "return 0;")
+			admissionVerb(t, store, "handle_task_timeout", "this.timeout_args = args;", "return 0;")
+			s := NewRuntime(store)
+			t.Cleanup(s.Stop)
+
+			eval := NewTaskFull(1, 2, nil, 100, 5)
+			eval.VerbName = "eval"
+			s.populateContextDependencies(eval.Context)
+			const message = "ordinary recursion error"
+			payload := types.NewInt(17)
+			result := types.Err(types.E_MAXREC)
+			if tc.reason == types.ExceptionReasonUnknown {
+				result = types.Raise(types.NewErr(types.E_MAXREC), message, payload)
+			}
+			result.Reason = tc.reason
+			result.CallStack = []types.ActivationFrame{{Verb: "probe", Programmer: 2, Player: 2, LineNumber: 4}}
+			var lines []string
+			var tracebacks int
+			s.SetTaskLineSender(func(_ types.ObjID, line string, _ *metrics.Command) {
+				lines = append(lines, line)
+			})
+			s.SetTracebackSender(func(types.ObjID, types.Result, *metrics.Command) {
+				tracebacks++
+			})
+			records := captureRecords(t, func() {
+				s.reportUncaughtException(eval, nil, result, 0, 0)
+			})
+
+			readArgs := func(name string) []types.Value {
+				t.Helper()
+				value, errCode := store.DirectTxn().PropertyValue(0, name)
+				if errCode != types.E_NONE || value.Type() != types.TYPE_LIST {
+					t.Fatalf("read %s: %s (%v)", name, value, errCode)
+				}
+				return value.Elements()
+			}
+			errorArgs, timeoutArgs := readArgs("handled_args"), readArgs("timeout_args")
+			if tc.resource == "" {
+				if len(timeoutArgs) != 0 || len(errorArgs) != 5 ||
+					!errorArgs[0].Equal(types.NewErr(types.E_MAXREC)) ||
+					!errorArgs[1].Equal(types.NewStr(message)) ||
+					!errorArgs[2].Equal(payload) {
+					t.Fatalf("ordinary hook args = %v, timeout hook args = %v", errorArgs, timeoutArgs)
+				}
+			} else {
+				if len(errorArgs) != 0 || len(timeoutArgs) != 3 ||
+					!timeoutArgs[0].Equal(types.NewStr(tc.resource)) || len(timeoutArgs[1].Elements()) != 1 ||
+					!strings.Contains(timeoutArgs[2].String(), "line 4") {
+					t.Fatalf("timeout hook args = %v, ordinary hook args = %v", timeoutArgs, errorArgs)
+				}
+			}
+			if tc.line == "" {
+				if len(lines) != 0 || tracebacks != 1 {
+					t.Errorf("fallback lines = %v, tracebacks = %d, want one traceback", lines, tracebacks)
+				}
+			} else if len(lines) != 1 || lines[0] != tc.line || tracebacks != 0 {
+				t.Errorf("fallback lines = %v, tracebacks = %d, want line %q", lines, tracebacks, tc.line)
+			}
+			var wantReason any
+			if tc.resource != "" {
+				wantReason = tc.reason.String()
+			}
+			if len(records) != 1 || records[0]["error"] != "E_MAXREC" ||
+				records[0]["error_msg"] != result.ErrorMessage() || records[0]["error_reason"] != wantReason {
+				t.Errorf("exception records = %#v, want one E_MAXREC with reason %v", records, wantReason)
+			}
+		})
+	}
+}

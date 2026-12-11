@@ -164,6 +164,57 @@ func TestFormatMOOCanonicalizesTypeConstantVariableSpellings(t *testing.T) {
 	}
 }
 
+func TestFormatMOOCanonicalizesVariableSpellingsAcrossBindings(t *testing.T) {
+	source := `foo = 42;
+{ArGs, ?opt = OPT, @ReST} = {3};
+for int, DOBj in ([0 -> 5])
+  continue INT;
+endfor
+for str in [1..1]
+  break STR;
+endfor
+while LoOp (0)
+  continue loop;
+endwhile
+try
+  foo = FOO;
+except MiXeD (E_TYPE)
+  mixed;
+endtry
+fork JoB (60)
+  job;
+endfork
+return TRUE ? PLAYER.FOO:Bar(FOO, opt) | PLAYER;`
+	want := `foo = 42;
+{args, ?OPT = OPT, @ReST} = {3};
+for INT, dobj in ([0 -> 5])
+  continue INT;
+endfor
+for STR in [1..1]
+  break STR;
+endfor
+while loop (0)
+  continue loop;
+endwhile
+try
+  foo = foo;
+except mixed (E_TYPE)
+  mixed;
+endtry
+fork job (60)
+  job;
+endfork
+return true ? player.FOO:Bar(foo, OPT) | player;`
+	program, err := parser.NewParser(source).ParseProgram()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(parser.FormatMOO(program), "\n"); got != want {
+		t.Fatalf("formatted:\n%s\nwant:\n%s", got, want)
+	}
+	assertDirectProgramFormatRoundTrip(t, program)
+}
+
 func assertCanonicalRoundTrip(t *testing.T, source string) {
 	t.Helper()
 	original, err := parser.NewParser(source).ParseProgram()
@@ -206,12 +257,26 @@ func normalizeFormatIR(value reflect.Value, desugarElseIf bool) reflect.Value {
 		for i := 0; i < value.NumField(); i++ {
 			copy.Field(i).Set(normalizeFormatIR(value.Field(i), desugarElseIf))
 		}
-		// Canonical formatting may uppercase type-constant variable names.
-		// Their semantic identity is case-insensitive (compiler/lower_locals.go).
+		// Variable identity is case-insensitive in all IR binding positions.
+		fold := func(fields ...string) {
+			for _, field := range fields {
+				name := copy.FieldByName(field)
+				name.SetString(strings.ToUpper(name.String()))
+			}
+		}
 		switch value.Interface().(type) {
-		case ir.IdentifierExpr, ir.VariableTarget:
-			name := copy.FieldByName("Name")
-			name.SetString(strings.ToUpper(name.String()))
+		case ir.IdentifierExpr, ir.VariableTarget, ir.RequiredBinding, ir.OptionalBinding, ir.RestBinding:
+			fold("Name")
+		case ir.WhileStmt, ir.BreakStmt, ir.ContinueStmt:
+			fold("Label")
+		case ir.CollectionLoopStmt:
+			fold("Value", "Index", "Label")
+		case ir.RangeLoopStmt:
+			fold("Value", "Label")
+		case ir.ExceptionHandler:
+			fold("Variable")
+		case ir.ForkStmt:
+			fold("VarName")
 		case ir.IfStmt:
 			if desugarElseIf {
 				statement := copy.Addr().Interface().(*ir.IfStmt)

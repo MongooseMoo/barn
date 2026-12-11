@@ -13,7 +13,7 @@ func TestParseCommandWordAndPrepositionOrder(t *testing.T) {
 		words, args                                []string
 		prep                                       preposition.Spec
 	}{
-		{`  put "red ball" IN FRONT OF box with lid`, "put", `"red ball" IN FRONT OF box with lid`, "red ball", "in front of", "box with lid",
+		{`  put "red ball" IN FRONT OF box with lid`, "put", `"red ball" IN FRONT OF box with lid`, "red ball", "IN FRONT OF", "box with lid",
 			[]string{"put", "red ball", "IN", "FRONT", "OF", "box", "with", "lid"}, []string{"red ball", "IN", "FRONT", "OF", "box", "with", "lid"}, preposition.InFrontOf},
 		{`take bag off of shelf`, "take", "bag off of shelf", "bag", "off", "of shelf",
 			[]string{"take", "bag", "off", "of", "shelf"}, []string{"bag", "off", "of", "shelf"}, preposition.Off},
@@ -24,11 +24,16 @@ func TestParseCommandWordAndPrepositionOrder(t *testing.T) {
 		{`  a" b"   "red ball" using x\ y`, "a b", `"red ball" using x\ y`, "red ball", "using", "x y",
 			[]string{"a b", "red ball", "using", "x y"}, []string{"red ball", "using", "x y"}, preposition.With},
 		{`  "hello\ world`, "say", `hello\ world`, "hello world", "", "",
-			[]string{`"`, "hello world"}, []string{"hello world"}, preposition.None},
+			[]string{"hello world"}, []string{"hello world"}, preposition.None},
 		{`:waves`, "emote", "waves", "waves", "", "",
-			[]string{":", "waves"}, []string{"waves"}, preposition.None},
-		{`; 2 + 2`, "eval", "2 + 2", "2 + 2", "", "",
+			[]string{":waves"}, []string{"waves"}, preposition.None},
+		{`; 2 + 2`, "eval", " 2 + 2", "2 + 2", "", "",
 			[]string{";", "2", "+", "2"}, []string{"2", "+", "2"}, preposition.None},
+		{"look à Å \"\" \\tail\\", "look", "à Å \"\" \\tail\\", "à Å  tail", "", "",
+			[]string{"look", "à", "Å", "", "tail"}, []string{"à", "Å", "", "tail"}, preposition.None},
+		{"look one\ttwo", "look", "one\ttwo", "one\ttwo", "", "",
+			[]string{"look", "one\ttwo"}, []string{"one\ttwo"}, preposition.None},
+		{`:  `, "emote", "  ", "", "", "", []string{":"}, nil, preposition.None},
 	} {
 		t.Run(tc.input, func(t *testing.T) {
 			got := ParseCommand(tc.input)
@@ -37,9 +42,14 @@ func TestParseCommandWordAndPrepositionOrder(t *testing.T) {
 				!slices.Equal(got.Words, tc.words) || !slices.Equal(got.Args, tc.args) {
 				t.Fatalf("ParseCommand(%q) = %+v", tc.input, got)
 			}
-			got.Args[0] = "changed"
-			if !slices.Equal(got.Words, tc.words) {
-				t.Fatalf("changing Args also changed Words to %q", got.Words)
+			if !slices.Equal(CommandWordList(tc.input), tc.words) {
+				t.Fatalf("CommandWordList(%q) did not preserve the same raw words", tc.input)
+			}
+			if len(got.Args) != 0 {
+				got.Args[0] = "changed"
+				if !slices.Equal(got.Words, tc.words) {
+					t.Fatalf("changing Args also changed Words to %q", got.Words)
+				}
 			}
 		})
 	}

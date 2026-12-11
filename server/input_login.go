@@ -274,9 +274,6 @@ func (s *InputProcessor) loginPlayer(conn *Connection, player types.ObjID, newly
 	// Call hooks on the runtime goroutine.
 	if alreadyLoggedIn {
 		slog.Warn("already logged in via switch_player", slog.Int64("conn_id", conn.ID), slog.Int64("player", int64(player)))
-		if conn.ListenerObject() == 0 || conn.PrintMessages() {
-			_ = conn.Send(s.connectMessage())
-		}
 		if newlyCreated {
 			s.callUserHook(conn.ListenerObject(), "user_created", player)
 		}

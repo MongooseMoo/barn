@@ -53,3 +53,48 @@ func TestQueueInfoReportsLastInputTaskID(t *testing.T) {
 		t.Fatalf("queue_info last_input_task_id = %v, %t; want 913", got, ok)
 	}
 }
+
+func TestQueueInfoPublicCountAndHTTPReaderVisibility(t *testing.T) {
+	const player types.ObjID = 7
+	ctx := ctxWithConnManager(&stubConnManager{conn: &stubConn{id: int64(player)}})
+	ctx.Programmer = 4
+	reader := suspendedHTTPWaiter(33).task
+	configureTestHost(ctx.Session, func(host *Host) {
+		host.TaskManager = queuedTasksHost{tasks: []*task.State{task.NewState(22, player, 1000, 1), reader}}
+	})
+	get := func() types.Value {
+		t.Helper()
+		result := admitTestBuiltin("queue_info", ctx, []types.Value{types.NewObj(player)})
+		if result.IsError() {
+			t.Fatalf("queue_info: %v", result.Error)
+		}
+		return result.Val
+	}
+	if _, complete := ctx.Session.prepareHTTPRead(player, int64(player), "request", reader); complete {
+		t.Fatal("HTTP read unexpectedly completed")
+	}
+	if got := get(); got.Type() != types.TYPE_INT || got.Int() != 1 {
+		t.Fatalf("ordinary programmer received %v, want public count 1", got)
+	}
+	ctx.IsWizard = true
+	assertReading := func(reading bool, id int64) {
+		t.Helper()
+		info := get()
+		for _, check := range []struct {
+			key  string
+			want types.Value
+		}{
+			{"parsing", types.NewBool(reading)},
+			{"reading", types.NewBool(reading)},
+			{"reading_task_id", types.NewInt(id)},
+		} {
+			got, exists := info.MapGet(types.NewStr(check.key))
+			if !exists || got.Type() != check.want.Type() || !got.Equal(check.want) {
+				t.Errorf("%s = %v (%v), want %v", check.key, got, exists, check.want)
+			}
+		}
+	}
+	assertReading(true, reader.ID)
+	reader.Kill()
+	assertReading(false, 0)
+}
