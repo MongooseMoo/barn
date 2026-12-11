@@ -88,19 +88,23 @@ class CrossEngineCheckpointTests(unittest.TestCase):
         ])
         self.assertEqual(list((self.root / ".tmp").iterdir()), [])
 
-    def test_failed_session_capture_preserves_barn_process_identity(self):
+    def test_failed_session_capture_preserves_barn_process_identity_and_startup_args(self):
         scripts = self.root / "scripts"
         session = SCRIPT.with_name("cross-engine-session.sh")
         shutil.copy(session, scripts / session.name)
+        launcher = SCRIPT.with_name("cross-engine-logged-barn.sh")
+        shutil.copy(launcher, scripts / launcher.name).chmod(0o755)
         fake_uv = scripts / "uv"
         fake_uv.write_text("""#!/usr/bin/env python3
 import shlex
 import subprocess
 import sys
 
-command = sys.argv[sys.argv.index("--server-command") + 1]
+command = sys.argv[sys.argv.index("--restart-server-command") + 1]
 command = command.format(db="Test.db", port=12345, manifest="profile.json")
-subprocess.run(shlex.split(command), check=True)
+argv = shlex.split(command)
+argv[1:1] = ["--start-line", "one; $literal {braces}", "--start-script", "callback startup.moo"]
+subprocess.run(argv, check=True)
 sys.exit(1)
 """, newline="\n")
         fake_uv.chmod(0o755)
@@ -108,6 +112,10 @@ sys.exit(1)
         barn.write_text("""#!/usr/bin/env bash
 set -eu
 test "$1" = serve
+test "$2" = --start-line
+test "$3" = 'one; $literal {braces}'
+test "$4" = --start-script
+test "$5" = 'callback startup.moo'
 for argument in "$@"; do
     case "$argument" in --log-dir=*) log_dir="${argument#--log-dir=}" ;; esac
 done
@@ -117,13 +125,13 @@ printf '%s\n' '{"msg":"shutdown complete"}' > "$log_dir/latest.jsonl"
 """, newline="\n")
         barn.chmod(0o755)
         evidence = self.root / "evidence with spaces"
-        result, _ = self.run_script("--session", "barn-first-local", env={
+        result, _ = self.run_script("--session", "toast-first-local", env={
             **os.environ,
             "PATH": str(scripts) + os.pathsep + os.environ["PATH"],
             "BARN_CHECKPOINT_EVIDENCE_DIR": str(evidence),
         })
         self.assertEqual(result.returncode, 1, result.stderr)
-        retained = evidence / "barn-first-local.jsonl"
+        retained = evidence / "toast-first-local.jsonl"
         row = json.loads(retained.read_text())
         self.assertEqual(row["msg"], "shutdown complete")
         self.assertTrue(row["process"].isdigit())

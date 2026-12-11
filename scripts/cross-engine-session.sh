@@ -26,12 +26,14 @@ shift 4
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 oracle="$repo/profiles/toast/stock-wsl-testdb.json"
 
-barn_command="$barn serve --db {db} --listen tcp://127.0.0.1:{port} --config=$repo/profiles/barn/outbound-on.conf --profile-id=barn-linux-testdb-outbound-on --profile-manifest={manifest}"
+barn_arguments="--db {db} --listen tcp://127.0.0.1:{port} --config=$repo/profiles/barn/outbound-on.conf --profile-id=barn-linux-testdb-outbound-on --profile-manifest={manifest}"
+barn_command="$barn serve $barn_arguments"
 toast_command="$toast {db} {db}.new -p {port}"
 if [ -n "${BARN_CHECKPOINT_LOG_DIR:-}" ]; then
-    # Keep one private log per child. exec keeps Barn as the process the
-    # managed harness signals and waits for.
-    barn_command="bash -c 'exec \"\$@\" \"--log-dir=\$BARN_CHECKPOINT_LOG_DIR/\$\$\"' barn $barn_command"
+    # The harness inserts startup options immediately after the executable.
+    # Let the launcher forward them as serve arguments, not shell options.
+    export BARN_CHECKPOINT_BINARY="$barn"
+    barn_command="\"$repo/scripts/cross-engine-logged-barn.sh\" $barn_arguments"
 fi
 
 case "$direction" in
