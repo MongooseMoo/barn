@@ -125,6 +125,9 @@ func (s *ValueSizer) bytes(v Value, properties func(Value) map[string]Value) int
 			for _, e := range v.Elements() {
 				size += s.bytes(e, properties)
 			}
+			// Warm the shared structural cache for incremental list edits.
+			// The measured total may also include view-dependent WAIF slots.
+			v.ByteSize()
 		} else {
 			v.VisitMapPairs(func(key, value Value) bool {
 				size += MapEntryOverhead + s.bytes(key, properties) + s.bytes(value, properties)
