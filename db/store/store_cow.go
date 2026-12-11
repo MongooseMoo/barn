@@ -478,8 +478,12 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 		// A slot added or its clear flag flipped, a numbered object recycled
 		// (walks through it now skip it) or created (a walk may name it as a
 		// parent it skipped while the id held nothing).
-		if w.propShape || (w.recycle && w.old != nil) || (w.created != nil && !w.created.anonymous) {
+		numberedCreation := w.created != nil && !w.created.anonymous
+		if w.propShape || (w.recycle && w.old != nil) || numberedCreation {
 			propShapeDirty = true
+		}
+		if numberedCreation {
+			verbShapeDirty = true
 		}
 		if w.recycle {
 			// Only a numbered object that existed before can be in a memoized

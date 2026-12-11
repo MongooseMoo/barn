@@ -24,7 +24,6 @@ func (s *Store) createAnonymous(parents []types.ObjID, owner types.ObjID) (types
 	obj := NewObject(newID, owner)
 	obj.parents = append([]types.ObjID(nil), parents...)
 	obj.anonymous = true
-	obj.flags = obj.flags.Set(FlagAnonymous)
 	// Record that an anonymous object was created so the orphan-anon GC
 	// fast-path can detect creations since a task's floor without s.mu.
 	s.anonCreations.Add(1)

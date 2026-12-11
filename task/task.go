@@ -105,22 +105,21 @@ type State struct {
 	StmtIndex      int                // Current statement index (for suspend/resume), guarded by Mu
 
 	// Verb context (set for verb tasks)
-	VerbName            string
-	VerbLoc             types.ObjID   // Object where verb is defined (for traceback)
-	This                types.ObjID   // Object this verb is called on
-	Caller              types.ObjID   // Object that invoked the verb
-	Argstr              string        // Full argument string
-	Args                []string      // Arguments as word list
-	VerbArgsValues      []types.Value // Typed arguments for server-initiated verb calls
-	Dobjstr             string        // Direct object string
-	Dobj                types.ObjID   // Direct object
-	Prepstr             string        // Preposition string
-	Iobjstr             string        // Indirect object string
-	Iobj                types.ObjID   // Indirect object
-	CommandOutputSuffix string        // Connection output suffix for raw command framing
-	FromCommand         bool          // True if dispatched by the command parser (top-level command verb)
-	IntrinsicEval       bool          // Result is returned to the eval caller, not the uncaught-error hook
-	Done                chan struct{} // Closed when task finishes; nil if fire-and-forget
+	VerbName       string
+	VerbLoc        types.ObjID   // Object where verb is defined (for traceback)
+	This           types.ObjID   // Object this verb is called on
+	Caller         types.ObjID   // Object that invoked the verb
+	Argstr         string        // Full argument string
+	Args           []string      // Arguments as word list
+	VerbArgsValues []types.Value // Typed arguments for server-initiated verb calls
+	Dobjstr        string        // Direct object string
+	Dobj           types.ObjID   // Direct object
+	Prepstr        string        // Preposition string
+	Iobjstr        string        // Indirect object string
+	Iobj           types.ObjID   // Indirect object
+	FromCommand    bool          // True if dispatched by the command parser (top-level command verb)
+	IntrinsicEval  bool          // Result is returned to the eval caller, not the uncaught-error hook
+	Done           chan struct{} // Closed when task finishes; nil if fire-and-forget
 
 	// OnComplete, when set, is invoked exactly once with the task's terminal
 	// result after the task finishes (returns or raises) — never on a suspend
@@ -131,9 +130,10 @@ type State struct {
 
 	Programmer types.ObjID // Permission context (usually same as Owner)
 
-	doneClosed      bool // guards Done against double-close
-	resultPending   bool // terminal callback taken, not yet run; Done waits (CloseDoneIfSettled)
-	scheduleChanged chan<- struct{}
+	doneClosed          bool   // guards Done against double-close
+	resultPending       bool   // terminal callback taken, not yet run; Done waits (CloseDoneIfSettled)
+	commandOutputSuffix string // Connection output suffix for raw command framing, guarded by Mu.
+	scheduleChanged     chan<- struct{}
 	// holdUntil keeps the next slice from being dispatched until it is
 	// closed (boot_player: until the booted connection's disconnect is processed).
 	holdUntil        <-chan struct{}
@@ -233,6 +233,15 @@ func (t *State) ForkNotStarted() bool {
 func (t *State) IsReadingFrom(player types.ObjID) bool {
 	_, _, ok := t.ReadingOrder(player)
 	return ok
+}
+
+// IsSuspendedInputReader reports whether input owns this suspension.
+// Input waiters appear in queued_tasks() but are separate from queue_info()'s
+// background task count.
+func (t *State) IsSuspendedInputReader() bool {
+	t.Mu.RLock()
+	defer t.Mu.RUnlock()
+	return t.Status == TaskSuspended && (t.ReadingPlayer != types.ObjNothing || t.IsHTTPReadSuspended)
 }
 
 // ReadingOrder atomically snapshots the deterministic order of a matching
@@ -581,6 +590,29 @@ func (t *State) ListedByQueuedTasks() bool {
 		return t.Kind == TaskForked || t.resumed
 	}
 	return false
+}
+
+// BackgroundQueueOwner reports the programmer charged for a pending background
+// task. Executing tasks and connection input waits are outside this queue.
+func (t *State) BackgroundQueueOwner() (types.ObjID, bool) {
+	t.Mu.RLock()
+	defer t.Mu.RUnlock()
+	switch t.Status {
+	case TaskSuspended:
+		if t.ReadingPlayer != types.ObjNothing || t.IsHTTPReadSuspended || t.IsExecSuspended {
+			return 0, false
+		}
+	case TaskQueued:
+		if !t.wokenUnrun && t.Kind != TaskSuspendedTask && (t.Kind != TaskForked || t.started) {
+			return 0, false
+		}
+	default:
+		return 0, false
+	}
+	if n := len(t.CallStack); n > 0 {
+		return t.CallStack[n-1].Programmer, true
+	}
+	return t.Programmer, true
 }
 
 // TryClaimQueued atomically takes the execution claim for a queued task.
@@ -1091,6 +1123,14 @@ func (t *State) SuspendIndefinite() {
 	t.suspendIndefiniteLocked()
 }
 
+// SuspendIndefiniteWithWakeErrorValue lets the waiter return an error as a value.
+func (t *State) SuspendIndefiniteWithWakeErrorValue() {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	t.WakeErrorAsValue = true
+	t.suspendIndefiniteLocked()
+}
+
 // SuspendExec installs the cancellation hook and the wait in one transition.
 func (t *State) SuspendExec(command string, cancel context.CancelFunc) bool {
 	t.Mu.Lock()
@@ -1220,6 +1260,22 @@ func (t *State) SetWakeValue(value types.Value) {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
 	t.WakeValue = value
+}
+
+// SetCommandOutputSuffix sets the framing suffix before the command runs.
+func (t *State) SetCommandOutputSuffix(suffix string) {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	t.commandOutputSuffix = suffix
+}
+
+// TakeCommandOutputSuffix consumes the framing suffix once across slices.
+func (t *State) TakeCommandOutputSuffix() string {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	suffix := t.commandOutputSuffix
+	t.commandOutputSuffix = ""
+	return suffix
 }
 
 // NoteRowVersion records that the task has seen version of its store row.
@@ -1456,13 +1512,15 @@ func (t *State) ToQueuedTaskInfo(includeVariables bool) types.Value {
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
 	frame := t.queuedTaskFrameLocked()
-	return t.toQueuedTaskInfoLocked(&frame, includeVariables)
+	start, _ := t.queuedTaskStartLocked(&frame)
+	return t.toQueuedTaskInfoLocked(&frame, start, includeVariables)
 }
 
 // QueuedTaskEntry carries the receiver for visibility checks and, in list mode,
 // the immutable sorting keys and MOO row from the same activation.
 type QueuedTaskEntry struct {
 	StartTime time.Time
+	Reading   bool
 	QueueSeq  int64
 	ID        int64
 	This      types.Value
@@ -1475,15 +1533,32 @@ func (t *State) QueuedTaskSnapshot(programmer *types.ObjID, includeVariables, co
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
 	frame := t.queuedTaskFrameLocked()
+	start, reading := t.queuedTaskStartLocked(&frame)
 	if programmer != nil && frame.Programmer != *programmer {
 		return QueuedTaskEntry{}, false
 	}
 	entry := QueuedTaskEntry{This: frame.ThisValue}
 	if !countOnly {
-		entry.StartTime, entry.QueueSeq, entry.ID = t.queuedStartLocked(), t.QueueSeq, t.ID
-		entry.Info = t.toQueuedTaskInfoLocked(&frame, includeVariables)
+		entry.StartTime, entry.Reading, entry.QueueSeq, entry.ID = start, reading, t.QueueSeq, t.ID
+		entry.Info = t.toQueuedTaskInfoLocked(&frame, start, includeVariables)
 	}
 	return entry, true
+}
+
+// queuedTaskStartLocked publishes a reader under its connection's player,
+// replacing the programmer from the copied frame only for this listing.
+func (t *State) queuedTaskStartLocked(frame *types.ActivationFrame) (time.Time, bool) {
+	if t.Status == TaskSuspended && !t.wokenUnrun {
+		switch {
+		case t.ReadingPlayer != types.ObjNothing:
+			frame.Programmer = t.ReadingPlayer
+			return time.Unix(-1, 0), true
+		case t.IsHTTPReadSuspended:
+			frame.Programmer = t.HTTPReadConnection
+			return time.Unix(-1, 0), true
+		}
+	}
+	return t.queuedStartLocked(), false
 }
 
 // queuedStartLocked is Toast's start_tv for the task: the wake time of a task
@@ -1512,7 +1587,7 @@ func (t *State) queuedTaskFrameLocked() types.ActivationFrame {
 	}
 }
 
-func (t *State) toQueuedTaskInfoLocked(topFrame *types.ActivationFrame, includeVariables bool) types.Value {
+func (t *State) toQueuedTaskInfoLocked(topFrame *types.ActivationFrame, start time.Time, includeVariables bool) types.Value {
 	// Toast lists stored verb names, or "Input to EVAL" for an eval activation.
 	verbName := topFrame.TracebackVerb()
 	if topFrame.IsEvalFrame {
@@ -1525,10 +1600,11 @@ func (t *State) toQueuedTaskInfoLocked(topFrame *types.ActivationFrame, includeV
 		thisVal = types.NewObj(topFrame.This)
 	}
 
-	// Estimate bytes (0 for now, can be calculated later if needed)
-	bytes := int64(0)
-
-	startValue := types.NewInt(t.queuedStartLocked().Add(500 * time.Millisecond).Unix())
+	startSeconds := start.Add(500 * time.Millisecond).Unix()
+	if start.Equal(IndefiniteSuspendStartTime) {
+		startSeconds = math.MaxInt64
+	}
+	startValue := types.NewInt(startSeconds)
 	// An exec waiter is in Toast's external queue, listed by listing_closure
 	// with a status string and never with variables (tasks.cc).
 	execWaiter := t.IsExecSuspended && t.ExecCommandName != ""
@@ -1552,7 +1628,7 @@ func (t *State) toQueuedTaskInfoLocked(topFrame *types.ActivationFrame, includeV
 		types.NewStr(verbName),            // [7] verb_name
 		types.NewInt(int64(line)),         // [8] line_number
 		thisVal,                           // [9] this
-		types.NewInt(bytes),               // [10] bytes
+		types.NewInt(t.queuedTaskBytesLocked(topFrame)), // [10] bytes
 	}
 	if includeVariables && !execWaiter {
 		// Before its first yield a fork has only its creation environment.

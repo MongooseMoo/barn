@@ -1,0 +1,44 @@
+name: create_validation_order
+description: Create validates owner type and checks permissions before parent conflicts.
+requires:
+  builtins: [create, recycle, add_property, add_verb, set_verb_code]
+
+tests:
+  - name: anonymous_value_is_not_an_owner
+    permission: wizard
+    steps:
+      - run: |
+          anonymous = create($nothing, 1);
+          return `create($nothing, anonymous) ! ANY';
+        expect:
+          value: E_TYPE
+
+  - name: permissions_precede_parent_conflicts
+    permission: wizard
+    steps:
+      - run: |
+          programmer = create($nothing);
+          closed = create($nothing);
+          open = create($nothing);
+          open.f = 1;
+          add_property(closed, "clash", 1, {player, "r"});
+          add_property(open, "clash", 2, {player, "r"});
+          add_verb(programmer, {programmer, "xd", "probe"}, {"this", "none", "this"});
+          set_verb_code(programmer, "probe", {
+            "{closed, open, other} = args;",
+            "return {`create($nothing, $nothing, 1) ! ANY',",
+            "`create({closed, closed}) ! ANY',",
+            "`create({open, open}, other) ! ANY',",
+            "`create({closed, open}) ! ANY',",
+            "`create({open, open}) ! ANY'};"
+          });
+          try
+            return {programmer:probe(closed, open, player),
+                    `create({closed, open}) ! ANY'};
+          finally
+            recycle(programmer);
+            recycle(closed);
+            recycle(open);
+          endtry
+        expect:
+          value: [[E_INVARG, E_PERM, E_PERM, E_PERM, E_INVARG], E_INVARG]

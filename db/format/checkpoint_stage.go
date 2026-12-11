@@ -217,7 +217,7 @@ func (c *Checkpoint) Serialize() error {
 	state := view.state
 	if view.store != nil {
 		defer view.store.Close()
-		snapshot, rewriter, err := view.store.Materialize()
+		snapshot, rewriter, err := view.store.MaterializeForSerialization()
 		view.store.Close()
 		if err != nil {
 			return fmt.Errorf("materialize database checkpoint: %w", err)

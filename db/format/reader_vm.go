@@ -21,8 +21,8 @@ func (database *Database) readSuspendedTask(r *bufio.Reader) (*SuspendedTask, er
 		return nil, fmt.Errorf("read task header: %w", err)
 	}
 	fields := strings.Fields(header)
-	if len(fields) < 3 {
-		return nil, fmt.Errorf("parse task header %q: expected time, id, and value type", header)
+	if len(fields) < 2 || len(fields) > 3 {
+		return nil, fmt.Errorf("parse task header %q: expected time, id, and optional value type", header)
 	}
 	start, err := strconv.ParseInt(fields[0], 10, 64)
 	if err != nil {
@@ -32,49 +32,29 @@ func (database *Database) readSuspendedTask(r *bufio.Reader) (*SuspendedTask, er
 	if err != nil {
 		return nil, fmt.Errorf("parse task id: %w", err)
 	}
-	typeCode, err := strconv.Atoi(fields[2])
-	if err != nil {
-		return nil, fmt.Errorf("parse wake value type: %w", err)
-	}
-	wakeValue, err := database.readValueAfterType(r, typeCode)
-	if err != nil {
-		return nil, fmt.Errorf("read wake value: %w", err)
-	}
-	taskLocal, err := database.readValue(r)
-	if err != nil {
-		return nil, fmt.Errorf("read task-local value: %w", err)
-	}
-
-	vmHeader, err := readLine(r)
-	if err != nil {
-		return nil, fmt.Errorf("read VM header: %w", err)
-	}
-	var top, rootVector, ready, maxStack int
-	if n, scanErr := fmt.Sscanf(vmHeader, "%d %d %d %d", &top, &rootVector, &ready, &maxStack); scanErr != nil || n != 4 {
-		return nil, fmt.Errorf("parse VM header %q", vmHeader)
-	}
-	if top < 0 || top == math.MaxInt {
-		return nil, fmt.Errorf("invalid top activation %d", top)
-	}
-
-	vmSnapshot := &task.VMSnapshot{
-		MaxStackDepth:    maxStack,
-		Frames:           make([]task.VMFrameSnapshot, 0, min(top+1, maxTrustedCount)),
-		NativeRootVector: rootVector,
-		NativeFunctionID: ready,
-	}
-	callStack := make([]types.ActivationFrame, 0, min(top+1, maxTrustedCount))
-	for i := 0; i <= top; i++ {
-		frame, activation, err := database.readVMFrame(r)
+	wakeValue := types.NewInt(0)
+	if len(fields) == 3 {
+		typeCode, err := strconv.Atoi(fields[2])
 		if err != nil {
-			return nil, fmt.Errorf("read activation %d: %w", i, err)
+			return nil, fmt.Errorf("parse wake value type: %w", err)
 		}
-		vmSnapshot.Frames = append(vmSnapshot.Frames, frame)
-		callStack = append(callStack, activation)
+		wakeValue, err = database.readValueAfterType(r, typeCode)
+		if err != nil {
+			return nil, fmt.Errorf("read wake value: %w", err)
+		}
 	}
 
+	taskLocal, vmSnapshot, callStack, err := database.readSavedVM(r)
+	if err != nil {
+		return nil, err
+	}
+	startTime := time.Unix(start, 0)
+	if start < 0 {
+		// Older 64-bit Toast builds wrote the indefinite timeout through %d.
+		startTime = task.IndefiniteSuspendStartTime
+	}
 	state := task.TaskSuspended
-	if ready != 0 {
+	if vmSnapshot.NativeFunctionID != 0 {
 		state = task.TaskQueued
 	}
 	root := callStack[0]
@@ -82,7 +62,7 @@ func (database *Database) readSuspendedTask(r *bufio.Reader) (*SuspendedTask, er
 		ID:            id,
 		Owner:         root.Player,
 		State:         state,
-		StartTime:     time.Unix(start, 0),
+		StartTime:     startTime,
 		WakeValue:     wakeValue,
 		TaskLocal:     taskLocal,
 		CallStack:     callStack,
@@ -95,20 +75,64 @@ func (database *Database) readSuspendedTask(r *bufio.Reader) (*SuspendedTask, er
 	}}, nil
 }
 
+// readSavedVM reads the VM body shared by suspended and interrupted tasks.
+func (database *Database) readSavedVM(r *bufio.Reader) (types.Value, *task.VMSnapshot, []types.ActivationFrame, error) {
+	taskLocal := types.NewEmptyMap()
+	if database.Version >= 6 { // DBV_TaskLocal
+		var err error
+		taskLocal, err = database.readValue(r)
+		if err != nil {
+			return types.None, nil, nil, fmt.Errorf("read task-local value: %w", err)
+		}
+	}
+	vmHeader, err := readLine(r)
+	if err != nil {
+		return types.None, nil, nil, fmt.Errorf("read VM header: %w", err)
+	}
+	var top, rootVector, functionID int
+	maxStack := 50 // Toast's DEFAULT_MAX_STACK_DEPTH in options.h.
+	n, scanErr := fmt.Sscanf(vmHeader, "%d %d %d %d", &top, &rootVector, &functionID, &maxStack)
+	if (n != 4 || scanErr != nil) && (n != 3 || scanErr != io.EOF) {
+		return types.None, nil, nil, fmt.Errorf("parse VM header %q", vmHeader)
+	}
+	if top < 0 || top == math.MaxInt {
+		return types.None, nil, nil, fmt.Errorf("invalid top activation %d", top)
+	}
+	vmSnapshot := &task.VMSnapshot{
+		MaxStackDepth:    maxStack,
+		Frames:           make([]task.VMFrameSnapshot, 0, min(top+1, maxTrustedCount)),
+		NativeRootVector: rootVector,
+		NativeFunctionID: functionID,
+	}
+	callStack := make([]types.ActivationFrame, 0, min(top+1, maxTrustedCount))
+	for i := 0; i <= top; i++ {
+		frame, activation, err := database.readVMFrame(r)
+		if err != nil {
+			return types.None, nil, nil, fmt.Errorf("read activation %d: %w", i, err)
+		}
+		vmSnapshot.Frames = append(vmSnapshot.Frames, frame)
+		callStack = append(callStack, activation)
+	}
+	return taskLocal, vmSnapshot, callStack, nil
+}
+
 func (database *Database) readVMFrame(r *bufio.Reader) (task.VMFrameSnapshot, types.ActivationFrame, error) {
 	var frame task.VMFrameSnapshot
 	var activation types.ActivationFrame
 
-	version, err := readLine(r)
-	if err != nil {
-		return frame, activation, err
-	}
-	if !strings.HasPrefix(version, "language version ") {
-		return frame, activation, fmt.Errorf("expected language version, got %q", version)
-	}
-	languageVersion, err := strconv.Atoi(strings.TrimPrefix(version, "language version "))
-	if err != nil {
-		return frame, activation, fmt.Errorf("parse language version %q: %w", version, err)
+	languageVersion := database.Version
+	if database.Version >= 3 { // DBV_Float added a language version per frame.
+		version, err := readLine(r)
+		if err != nil {
+			return frame, activation, err
+		}
+		if !strings.HasPrefix(version, "language version ") {
+			return frame, activation, fmt.Errorf("expected language version, got %q", version)
+		}
+		languageVersion, err = strconv.Atoi(strings.TrimPrefix(version, "language version "))
+		if err != nil {
+			return frame, activation, fmt.Errorf("parse language version %q: %w", version, err)
+		}
 	}
 	var source []string
 	for {
@@ -156,21 +180,26 @@ func (database *Database) readVMFrame(r *bufio.Reader) (task.VMFrameSnapshot, ty
 	if err != nil {
 		return frame, activation, fmt.Errorf("read activation sentinel: %w", err)
 	}
-	thisValue, err := database.readValue(r)
-	if err != nil {
-		return frame, activation, fmt.Errorf("read activation receiver: %w", err)
+	var thisValue, verbLocValue types.Value
+	if database.Version >= 11 { // DBV_This
+		thisValue, err = database.readValue(r)
+		if err != nil {
+			return frame, activation, fmt.Errorf("read activation receiver: %w", err)
+		}
 	}
-	verbLocValue, err := database.readValue(r)
-	if err != nil {
-		return frame, activation, fmt.Errorf("read activation verb location: %w", err)
+	if database.Version >= 13 { // DBV_Anon
+		verbLocValue, err = database.readValue(r)
+		if err != nil {
+			return frame, activation, fmt.Errorf("read activation verb location: %w", err)
+		}
 	}
-	threadedLine, err := readLine(r)
-	if err != nil {
-		return frame, activation, fmt.Errorf("read activation thread mode: %w", err)
-	}
-	threaded, err := strconv.Atoi(strings.TrimSpace(threadedLine))
-	if err != nil {
-		return frame, activation, fmt.Errorf("parse activation thread mode %q: %w", threadedLine, err)
+	threaded := true            // Toast's DEFAULT_THREAD_MODE in options.h.
+	if database.Version >= 16 { // DBV_Threaded
+		mode, err := readInt(r)
+		if err != nil {
+			return frame, activation, fmt.Errorf("read activation thread mode: %w", err)
+		}
+		threaded = mode != 0
 	}
 	verbRef, err := readLine(r)
 	if err != nil {
@@ -189,7 +218,9 @@ func (database *Database) readVMFrame(r *bufio.Reader) (task.VMFrameSnapshot, ty
 	if id, ok := asObjID(verbLocValue); ok {
 		verbLoc = id
 	}
-	if thisValue.IsAnonymous() {
+	if database.Version < 11 { // Before DBV_This, recv is the receiver.
+		thisValue = types.NewObj(thisObj)
+	} else if thisValue.IsAnonymous() {
 		thisObj = thisValue.Obj()
 	}
 	for i := 0; i < 4; i++ {
@@ -262,7 +293,7 @@ func (database *Database) readVMFrame(r *bufio.Reader) (task.VMFrameSnapshot, ty
 			VarNames:  append([]string(nil), envNames...),
 			NumLocals: len(envNames),
 		}
-		frame.ThreadMode = threaded != 0
+		frame.ThreadMode = threaded
 		frame.VerbDebug = debug != 0
 	}
 	// Neither encoding stores built-in slots; derive them from the names the

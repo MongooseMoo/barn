@@ -224,3 +224,49 @@ func TestCallVerbInContextPreservesParentBudget(t *testing.T) {
 		})
 	}
 }
+
+func TestCallVerbInContextSharesParentFrameLimit(t *testing.T) {
+	store := newConflictTestStore(t)
+	rt := newTestRuntimeWithBuiltins(t, store)
+	t.Cleanup(rt.Stop)
+	admissionVerb(t, store, "leaf", "return 7;")
+	admissionVerb(t, store, "callback", "return this:leaf();")
+	limit := rt.session.GetMaxStackDepth(store)
+	for _, tc := range []struct {
+		name      string
+		remaining int
+		verb      string
+		wantError bool
+	}{
+		{name: "last frame", remaining: 1, verb: "leaf"},
+		{name: "fits two frames", remaining: 2, verb: "callback"},
+		{name: "cannot start callback", remaining: 0, verb: "leaf", wantError: true},
+		{name: "cannot start callee", remaining: 1, verb: "callback", wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := NewTask(1, 0, 1000, 5)
+			parent.ResetExecutionBudget(1000, 5, time.Now())
+			depth := limit - tc.remaining
+			for range depth {
+				parent.PushFrame(types.ActivationFrame{This: 0, Verb: "parent"})
+			}
+			ctx := task.NewContext()
+			ctx.Store = store
+			ctx.StoreTxn = store.BeginSnapshot(0)
+			defer ctx.StoreTxn.Release()
+			ctx.Player, ctx.Programmer, ctx.ThisObj, ctx.Verb = 0, 0, 0, "parent"
+			ctx.TicksRemaining = 1000
+			result := rt.session.CallVerb(0, tc.verb, nil, rt.session.NewExecution(ctx, &parent.State))
+			if tc.wantError {
+				if result.Flow != types.FlowException || result.Error != types.E_MAXREC || result.Reason != types.ExceptionReasonFrameDepth {
+					t.Fatalf("result = %+v, want frame-depth E_MAXREC", result)
+				}
+			} else if result.Flow != types.FlowReturn || !result.Val.Equal(types.NewInt(7)) {
+				t.Fatalf("result = %+v, want return 7", result)
+			}
+			if stack := parent.GetCallStack(); len(stack) != depth || ctx.Verb != "parent" {
+				t.Fatalf("parent depth = %d and verb = %q, want %d and parent", len(stack), ctx.Verb, depth)
+			}
+		})
+	}
+}

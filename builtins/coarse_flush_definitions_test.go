@@ -8,8 +8,10 @@ import (
 
 func TestRecreateMarksLiveMutationBeforeMove(t *testing.T) {
 	ctx, store := verbMetadataTxnTestContext(t)
-	defer ctx.StoreTxn.Release()
 	store.AddRecycledSlot(1)
+	ctx.StoreTxn.Release()
+	ctx.StoreTxn = store.BeginSnapshot(0)
+	defer func() { ctx.StoreTxn.Release() }()
 
 	obj, destination := types.NewObj(1), types.NewObj(0)
 	if result := builtinRecreate(ctx, []types.Value{obj}); result.IsError() {

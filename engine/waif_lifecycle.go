@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"sort"
 	"time"
 
 	"github.com/MongooseMoo/barn/engine/internal/finalization"
@@ -9,19 +8,6 @@ import (
 	"github.com/MongooseMoo/barn/types"
 	"github.com/MongooseMoo/barn/vm"
 )
-
-func sameWaif(a, b types.Value) bool {
-	return a.Equal(b)
-}
-
-func waifInList(needle types.Value, haystack []types.Value) bool {
-	for _, candidate := range haystack {
-		if sameWaif(needle, candidate) {
-			return true
-		}
-	}
-	return false
-}
 
 // liveWaifs returns the identity set of every waif reachable from persistent
 // state, the supplied sibling references, the anonymous objects in anonRoots,
@@ -318,6 +304,10 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 	siblingWaifs = s.addParkedHistoryRoots(siblingAnon, siblingWaifs)
 
 	s.lifecycle.Mu.Lock()
+	if s.lifecycle.ShutdownRequested {
+		s.lifecycle.Mu.Unlock()
+		return
+	}
 	waifBatch := s.lifecycle.PendingWaifs
 	anonBatch := s.lifecycle.PendingAnonGC
 	s.lifecycle.PendingWaifs = nil
@@ -351,6 +341,7 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 	}()
 	s.oracleCheck(siblingAnon, siblingWaifs, waifBatch, anonBatch)
 
+	waifHookRan := false
 	if len(waifBatch) > 0 {
 		roots := append([]types.Value(nil), siblingWaifs...)
 		for _, entry := range waifBatch {
@@ -358,10 +349,12 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 		}
 		live := s.liveWaifs(roots, pendingWaifAnonRoots(siblingAnon, waifBatch))
 		for index, entry := range waifBatch {
-			if live.Has(entry.Waif) || !entry.Waif.BeginWaifRecycle() {
+			// A preceding hook may have published a reference to this WAIF.
+			if live.Has(entry.Waif) || (waifHookRan && s.store.PersistentWaifRootSet().Has(entry.Waif)) || !entry.Waif.BeginWaifRecycle() {
 				continue
 			}
 			_ = s.callVerbWithArgstr(entry.Waif, ":recycle", nil, types.ObjNothing, "", vmOwnershipSweep, 0, nil)
+			waifHookRan = true
 			s.lifecycle.Mu.Lock()
 			shutdown := s.lifecycle.ShutdownRequested
 			if shutdown {
@@ -389,6 +382,22 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 	}
 
 	if !s.ShutdownRequested() {
+		if waifHookRan && len(anonBatch) != 0 {
+			// Recycle hooks can suspend or publish other tasks, which may hold
+			// anonymous objects that did not exist at the start of this sweep.
+			refreshed, _, quiescent := s.collectAllGCRefs()
+			if !quiescent {
+				s.lifecycle.Mu.Lock()
+				s.lifecycle.PendingAnonGC = append(anonBatch, s.lifecycle.PendingAnonGC...)
+				s.noteDeferredGCQueuedLocked()
+				s.lifecycle.Mu.Unlock()
+				return
+			}
+			s.addParkedHistoryRoots(refreshed, nil)
+			for id := range refreshed {
+				siblingAnon[id] = struct{}{}
+			}
+		}
 		markedContexts := make(map[*task.Context]struct{})
 		for _, req := range anonBatch {
 			if req.Ctx == nil {
@@ -408,59 +417,51 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 		vm.RecycleOrphanAnonymousBatch(s.store, s.session, anonBatch, siblingAnon)
 		completed = true
 	} else {
+		roots := s.deferredFinalizationRoots(nil, anonBatch)
 		s.lifecycle.Mu.Lock()
-		for _, request := range anonBatch {
-			if !request.TaskOwned {
-				s.lifecycle.PendingShutdownRoots = append(s.lifecycle.PendingShutdownRoots, s.anonymousRequestRootValues(request)...)
-			}
-		}
+		s.lifecycle.PendingShutdownRoots = append(s.lifecycle.PendingShutdownRoots, roots...)
 		s.lifecycle.Mu.Unlock()
 	}
 }
 
-func anonymousRootValues(refs map[types.ObjID]struct{}) []types.Value {
-	ids := make([]types.ObjID, 0, len(refs))
-	for id := range refs {
-		ids = append(ids, id)
+// deferredFinalizationRoots converts a claimed batch to checkpoint roots.
+// The committed graph walk runs outside the lifecycle lock.
+func (s *Runtime) deferredFinalizationRoots(waifBatch []finalization.PendingWaif, anonBatch []vm.AnonGCRequest) []types.Value {
+	if len(waifBatch) == 0 && len(anonBatch) == 0 {
+		return nil
 	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	values := make([]types.Value, 0, len(ids))
-	for _, id := range ids {
-		values = append(values, types.NewAnon(id))
+	direct := vm.DirectFinalizationRoots{AnonRefs: make(map[types.ObjID]struct{})}
+	waifs := types.NewWaifSet(nil)
+	for _, entry := range waifBatch {
+		waifs.Add(entry.Waif)
+		for _, waif := range entry.DirectRoots.Waifs {
+			waifs.Add(waif)
+		}
+		for id := range entry.DirectRoots.AnonRefs {
+			direct.AnonRefs[id] = struct{}{}
+		}
 	}
-	return values
-}
-
-func (s *Runtime) anonymousRequestRootValues(request vm.AnonGCRequest) []types.Value {
-	refs := make(map[types.ObjID]struct{}, len(request.OwnRefs))
-	for id := range request.OwnRefs {
-		refs[id] = struct{}{}
-	}
-	for _, id := range s.store.AnonymousRecycleCandidates(map[types.ObjID]struct{}{}, request.MinID) {
-		refs[id] = struct{}{}
-	}
-	return anonymousRootValues(refs)
-}
-
-func (s *Runtime) takeDeferredFinalizationRootsLocked() []types.Value {
-	refs := make(map[types.ObjID]struct{})
-	for _, request := range s.lifecycle.PendingAnonGC {
+	direct.Waifs = waifs.Values
+	var floor types.ObjID
+	hasFloor := false
+	for _, request := range anonBatch {
 		if request.TaskOwned {
 			continue
 		}
-		for _, value := range s.anonymousRequestRootValues(request) {
-			refs[value.ID()] = struct{}{}
+		if !hasFloor || request.MinID < floor {
+			floor = request.MinID
+			hasFloor = true
+		}
+		for id := range request.OwnRefs {
+			direct.AnonRefs[id] = struct{}{}
 		}
 	}
-	values := anonymousRootValues(refs)
-	for _, entry := range s.lifecycle.PendingWaifs {
-		if !waifInList(entry.Waif, values) {
-			values = append(values, entry.Waif)
+	if hasFloor {
+		for _, id := range s.store.AnonymousRecycleCandidates(s.store.CommittedAnonymousReachability(), floor) {
+			direct.AnonRefs[id] = struct{}{}
 		}
 	}
-	s.lifecycle.PendingWaifs = nil
-	s.lifecycle.PendingAnonGC = nil
-	return values
+	return vm.CanonicalizePendingFinalizationValues(s.store, direct)
 }
 
 // AdoptPendingFinalizations transfers values loaded from the database into the

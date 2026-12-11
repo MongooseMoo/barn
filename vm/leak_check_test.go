@@ -66,6 +66,15 @@ func runMemorySourceReplay(t *testing.T, input, out string) {
 	if err := os.WriteFile(filepath.Join(out, "source.moo"), []byte(source), 0600); err != nil {
 		t.Fatal(err)
 	}
+	// The source harness can deliberately skip at its builtin argument bound.
+	// In that case Replay cannot return, and any partial samples remain ineligible.
+	t.Cleanup(func() {
+		if t.Skipped() && !t.Failed() {
+			if err := leakcheck.WriteJSON(filepath.Join(out, "replay.json"), leakcheck.ReplayResult{Verdict: "skipped"}); err != nil {
+				t.Error(err)
+			}
+		}
+	})
 	result, err := leakcheck.Replay(out, func() { executeFuzzSource(t, world, source, structured) }, nil)
 	if err != nil {
 		t.Fatal(err)

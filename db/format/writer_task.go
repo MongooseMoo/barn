@@ -2,15 +2,29 @@ package format
 
 import (
 	"fmt"
+	"math"
+	"time"
+
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
-	"time"
 )
 
 // checkpointTaskStartSeconds rounds to the nearest Unix second, with half
 // seconds rounding up even before the epoch.
 func checkpointTaskStartSeconds(start time.Time) int64 {
 	return start.Add(500 * time.Millisecond).Unix()
+}
+
+func checkpointSuspendedStartSeconds(snapshot task.Snapshot) int64 {
+	// A negative header is the historical Toast encoding. Barn previously
+	// wrote the internal scheduling sentinel directly.
+	if snapshot.State == task.TaskSuspended {
+		seconds := snapshot.StartTime.Unix()
+		if seconds < 0 || seconds == task.IndefiniteSuspendStartTime.Unix() || seconds == math.MaxInt64 {
+			return math.MaxInt64
+		}
+	}
+	return checkpointTaskStartSeconds(snapshot.StartTime)
 }
 
 // SetTaskSnapshots sets queued and suspended task snapshots for serialization.

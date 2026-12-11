@@ -117,6 +117,20 @@ func TestIndefiniteSuspendNotAutoWokenThenResumeRuns(t *testing.T) {
 		t.Fatalf("indefinite suspend reported WakeDue=true; it must never auto-wake")
 	}
 
+	savedVM := tk.VM()
+	if savedVM == nil || !savedVM.IsYielded() {
+		t.Fatal("indefinite suspend did not retain the yielded VM")
+	}
+	for range 16 {
+		out := s.Eval(types.ObjNothing, []string{"return 7;"})
+		if out.Panic != nil || !out.Result.Val.Equal(types.NewInt(7)) {
+			t.Fatalf("unrelated eval while a task is suspended = %+v", out)
+		}
+	}
+	if tk.VM() != savedVM || !savedVM.IsYielded() || tk.PersistenceSnapshot().VM == nil {
+		t.Fatal("unrelated completions disturbed the saved continuation")
+	}
+
 	// The scheduler must NOT auto-wake an indefinitely-suspended task.
 	s.ProcessReadyTasks()
 	if got := tk.GetState(); got != task.TaskSuspended {
@@ -136,6 +150,9 @@ func TestIndefiniteSuspendNotAutoWokenThenResumeRuns(t *testing.T) {
 	s.ProcessReadyTasks()
 	if got := tk.GetState(); got != task.TaskCompleted {
 		t.Fatalf("after resume + ProcessReadyTasks: state = %v, want TaskCompleted", got)
+	}
+	if tk.VM() != nil || !tk.Result.Val.Equal(types.NewInt(42)) {
+		t.Fatalf("resumed task did not detach its VM or preserve its result: %+v", tk.Result)
 	}
 }
 
@@ -171,6 +188,9 @@ func TestReadStdinErrorResumesAsLiteralValue(t *testing.T) {
 	if got := readTask.GetState(); got != task.TaskSuspended {
 		t.Fatalf("read_stdin task state = %v, want TaskSuspended", got)
 	}
+	if !readTask.RetryStateSnapshot().WakeErrorAsValue {
+		t.Fatal("read_stdin suspension did not publish the literal error mode")
+	}
 
 	if _, err := io.WriteString(writer, "a-prefixed input\n"); err != nil {
 		t.Fatalf("WriteString failed: %v", err)
@@ -191,6 +211,9 @@ func TestReadStdinErrorResumesAsLiteralValue(t *testing.T) {
 	}
 	if got := readTask.Result.Val; got.Type() != types.TYPE_ERR || got.ErrCode() != types.E_NACC {
 		t.Fatalf("read_stdin result = %v, want literal E_NACC", got)
+	}
+	if readTask.RetryStateSnapshot().WakeErrorAsValue {
+		t.Fatal("read_stdin resumption did not consume the literal error mode")
 	}
 }
 

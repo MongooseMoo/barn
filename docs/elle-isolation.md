@@ -260,14 +260,18 @@ reject the resulting append history with an anomaly witness:
 | `verb-scans` | validation of verb-list generations | verb enumeration/add and missing-index/add pairs |
 | `verb-memo` | validation of the dispatch shape clock after a memo hit | warmed dispatch/shadow pair |
 | `players-read` | validation of the numbered player set after `players()` | player promotion pair |
+| `resolution-absence` | dependencies for absent objects in ancestry walks | held callable-verb lookup/recreate pair |
 
-The append workload also runs nineteen held definition and membership pairs.
+The append workload also runs twenty held definition and membership pairs.
 Each row has exactly one transition from `{}` to its unique token. The cases
 cover definition creation, deletion and renaming, inherited override, clearing
 and reparenting, and dispatch code replacement, shadowing, deletion and
 reparenting. The remaining cases cover numeric verb selection after an earlier
 verb is deleted, absent object and missing numeric verb observations before
-recreation or addition, and membership in `players()` across a promotion.
+recreation or addition, membership in `players()` across a promotion, and
+callable-verb lookup before and after a recycled receiver is recreated.
+The callable probe uses the task's production resolver directly so that
+the ordinary receiver validity precheck cannot mask a missing walk dependency.
 Presence predicates normalize the actual lookup result as the valid row does.
 Property and dispatch reads return the actual stored list. The
 mutator reads a separate append ledger before changing the observed state,

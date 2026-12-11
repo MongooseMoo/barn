@@ -316,6 +316,7 @@ jobs:
           uv run --project moo-conformance-tests --frozen moo-conformance \
             --moo-suite-path=language/waif_verb_prefix.yaml \
             --moo-suite-path=builtins/waif_class_lifetime.yaml \
+            --moo-suite-path=builtins/waif_arguments.yaml \
             --moo-suite-path=builtins/finalizable_map_aliases.yaml \
             --candidate-root="${{ github.workspace }}" \
             --moo-suite-path=language/stack_observation.yaml \
@@ -330,13 +331,16 @@ jobs:
             --moo-suite-path=language/numeric_literal_negation.yaml \
             --moo-suite-path=root/empty_notifications.yaml \
             --moo-suite-path=builtins/queued_fork_id.yaml \
+            --moo-suite-path=builtins/queue_info_observation.yaml \
             --moo-suite-path=language/literal_diagnostics.yaml \
             --moo-suite-path=builtins/eval_error_unwind.yaml \
             --moo-suite-path=builtins/recycled_object_scan.yaml \
             --moo-suite-path=builtins/queued_eval_fork_name.yaml \
             --moo-suite-path=builtins/chparent_descendant_properties.yaml \
             --moo-suite-path=builtins/clear_property_metadata.yaml \
+            --moo-suite-path=builtins/hierarchy_object_identity.yaml \
             --moo-suite-path=builtins/renumber_owner_reads.yaml \
+            --moo-suite-path=builtins/owned_objects_transaction.yaml \
             --moo-suite-path=builtins/finished_tasks_anonymous_receiver.yaml \
             --moo-suite-path=builtins/reset_max_object_reuse.yaml \
             --moo-suite-path=builtins/substitute_trailing_percent.yaml \
@@ -345,6 +349,7 @@ jobs:
             --moo-suite-path=builtins/typed_callback_caller.yaml \
             --moo-suite-path=builtins/recycle_unrelated_tasks.yaml \
             --moo-suite-path=builtins/anonymous_child_lifecycle.yaml \
+            --moo-suite-path=builtins/connection_query_authority.yaml \
             --moo-suite-path=builtins/floatstr_precision.yaml \
             --moo-suite-path=language/builtin_call_syntax.yaml \
             --moo-suite-path=language/for_collection_syntax.yaml \

@@ -807,6 +807,13 @@ func (vm *VM) SetForkResult(childTaskID int64) {
 	}
 }
 
+// RejectFork resumes a refused fork as a statement error, with no local assignment.
+func (vm *VM) RejectFork(code types.ErrorCode) {
+	if vm.yieldResult.Flow == types.FlowFork && vm.CurrentFrame().VerbDebug {
+		vm.resumeError = code
+	}
+}
+
 // executeLoop is the core execution loop shared by Run() and Resume().
 func (vm *VM) executeLoop() types.Result {
 	if vm.Task != nil && vm.Task.BeginCPUExecution() {
@@ -1056,6 +1063,9 @@ func (vm *VM) executeLoop() types.Result {
 			}
 		}
 		vm.syncContextTicks()
+		if op == bytecode.OP_MAKE_MAP && vm.tryBatchMapLiteral(cur) {
+			continue
+		}
 		err = vm.execute(op, zeroTickPrefix)
 		if err != nil {
 			switch err.(type) {

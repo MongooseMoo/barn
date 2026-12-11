@@ -1,0 +1,50 @@
+name: queued_task_limit
+requires:
+  builtins: [suspend, kill_task, add_property, delete_property]
+tests:
+  - name: queue_limit_counts_pending_fork_and_preserves_failed_fork_destination
+    permission: wizard
+    setup:
+      code: add_property(player, "queued_task_limit", 1, {player, "rw"});
+    statement: |
+      fork held (60) endfork
+      denied = 99; fork_result = E_NONE;
+      try
+        fork denied (60) endfork
+      except e (E_QUOTA)
+        fork_result = e[1];
+      endtry
+      susp_result = `suspend(0) ! E_QUOTA';
+      kill_task(held);
+      if (fork_result == E_NONE) kill_task(denied); endif
+      return {fork_result, denied, susp_result, suspend(0)};
+    expect: {value: [E_QUOTA, 99, E_QUOTA, 0]}
+    teardown:
+      code: delete_property(player, "queued_task_limit");
+
+  - name: queue_limit_option_fallback_and_delay_validation_precedence
+    permission: wizard
+    setup:
+      code: |
+        add_property($server_options, "queued_task_limit", 0, {player, "rw"});
+        add_property(player, "queued_task_limit", -1, {player, "rw"});
+    statement: |
+      result = {};
+      try
+        fork (-1) endfork
+      except e (E_INVARG)
+        result = {@result, e[1]};
+      endtry
+      try
+        fork (60) endfork
+      except e (E_QUOTA)
+        result = {@result, e[1]};
+      endtry
+      result = {@result, `suspend("bad") ! E_TYPE', `suspend(-1) ! E_INVARG', `suspend(0) ! E_QUOTA'};
+      player.queued_task_limit = 1;
+      return {@result, suspend(0)};
+    expect: {value: [E_INVARG, E_QUOTA, E_TYPE, E_INVARG, E_QUOTA, 0]}
+    teardown:
+      code: |
+        delete_property(player, "queued_task_limit");
+        delete_property($server_options, "queued_task_limit");

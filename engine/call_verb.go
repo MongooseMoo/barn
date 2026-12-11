@@ -100,6 +100,14 @@ func (s *Runtime) CallVerbInContext(objID types.ObjID, verbName string, args []t
 		stackDepth = len(parentTask.CallStack)
 		parentTask.Mu.RUnlock()
 	}
+	// The adapter owns a separate VM, but its first activation and its callees
+	// use the remainder of the current task's frame budget.
+	stackRemaining := s.session.GetMaxStackDepth(s.store) - stackDepth
+	if stackRemaining <= 0 {
+		result := types.Err(types.E_MAXREC)
+		result.Reason = types.ExceptionReasonFrameDepth
+		return result
+	}
 	// VM.Return restores the caller on normal return. Other exits can leave
 	// the hook and its callees on the shared task stack.
 	defer func() {
@@ -141,21 +149,8 @@ func (s *Runtime) CallVerbInContext(objID types.ObjID, verbName string, args []t
 		})
 	}
 
-	// Pooled: nothing outlives this call. The VM is never handed to the task
-	// (SetVM is not called here), a FlowSuspend from a nested hook is
-	// returned to the caller and the VM dropped, and ReleaseVM itself declines to
-	// pool a still-yielded VM. Release happens after drainForks, which resumes on
-	// this same VM.
-	//
-	// Consequently a suspend() inside a hook that reaches this path is NOT
-	// honored. The move() hooks (accept/exitfunc/enterfunc) and recycle() no
-	// longer come here from a VM: they run as continuations on the calling task's
-	// own VM (vm/move_lifecycle.go, vm/recycle_lifecycle.go), matching Toast's
-	// do_move/bf_recycle call packs. The hooks that still take this path, and so
-	// remain non-suspendable, are create()'s :initialize and the :exitfunc calls
-	// recycle() makes for the recycled object's contents and location
-	// (builtins/objects.go FinishRecycleLifecycle); Toast runs the latter as
-	// bf_recycle continuations via move_to_nothing.
+	// This adapter is synchronous. Bytecode builtin callbacks that can suspend
+	// use continuations on their owning VM through builtinExecution.
 	bcVM := vm.AcquireVM(s.store, s.session)
 	bcVM.Context = parentCtx
 	bcVM.Task = parentTask
@@ -169,7 +164,7 @@ func (s *Runtime) CallVerbInContext(objID types.ObjID, verbName string, args []t
 	pendingTicks := parentCtx.BuiltinTicksConsumed
 	parentCtx.BuiltinTicksConsumed = 0
 	bcVM.TickLimit = remaining
-	configureVMStackLimit(bcVM, s.session)
+	bcVM.MaxStackDepth = stackRemaining
 
 	frame := bcVM.PrepareVerbFrame(prog, objID, player, caller, verbName, defObjID, args)
 	frame.ThisValue = frameThisValue
