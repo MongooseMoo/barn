@@ -40,7 +40,6 @@ type listenerRecord struct {
 	tls            bool
 	tlsConfig      *tls.Config
 	httpServer     *http.Server
-	primary        bool
 	accepting      bool
 	done           chan struct{}
 }
@@ -168,9 +167,7 @@ func (cm *ConnectionManager) StartAccepting() {
 	}
 }
 
-// CloseListeners closes listener admission and every bound listener, including
-// startup-owned primary listeners. RemoveListener preserves the MOO-level
-// rule that primary listeners cannot be removed at runtime.
+// CloseListeners closes listener admission and every remaining bound listener.
 func (cm *ConnectionManager) CloseListeners() {
 	cm.mu.Lock()
 	cm.closing = true
@@ -312,7 +309,6 @@ func (cm *ConnectionManager) registerListener(socket net.Listener, spec listener
 		iface:          spec.Interface,
 		tls:            spec.Protocol == listener.ProtocolTLS || spec.Protocol == listener.ProtocolSecureWebSocket,
 		tlsConfig:      tlsConfig,
-		primary:        primary,
 		done:           make(chan struct{}),
 	}
 	if desc.Protocol == listener.ProtocolWebSocket || desc.Protocol == listener.ProtocolSecureWebSocket {
@@ -825,10 +821,6 @@ func (cm *ConnectionManager) RemoveListener(desc listener.Descriptor) error {
 	if record == nil {
 		cm.mu.Unlock()
 		return fmt.Errorf("listener not found")
-	}
-	if record.primary {
-		cm.mu.Unlock()
-		return fmt.Errorf("cannot remove primary listener")
 	}
 	delete(cm.listeners, key)
 	wait := record.accepting
