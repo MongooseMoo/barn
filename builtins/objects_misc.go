@@ -26,7 +26,7 @@ func builtinRenumber(ctx *Execution, args []types.Value) types.Result {
 	if !validForRead(ctx, oldID) {
 		return types.Err(types.E_INVARG)
 	}
-	if !ctx.IsWizard {
+	if !isEffectiveWizard(ctx) {
 		return types.Err(types.E_PERM)
 	}
 
@@ -153,7 +153,7 @@ func builtinObjectBytes(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	// Check wizard permissions
-	if !ctx.IsWizard {
+	if !isEffectiveWizard(ctx) {
 		return types.Err(types.E_PERM)
 	}
 

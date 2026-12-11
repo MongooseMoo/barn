@@ -11,9 +11,7 @@ import (
 
 func TestSetPlayerFlagStagesThroughTransaction(t *testing.T) {
 	store := dbstore.NewStore()
-	if err := store.Add(dbstore.NewObject(0, 0)); err != nil {
-		t.Fatalf("Add root failed: %v", err)
-	}
+	addTxnObject(t, store, 0, 0, dbstore.FlagWizard)
 	obj, errCode := store.DirectTxn().CreateObject([]types.ObjID{0}, 0, false)
 	if errCode != types.E_NONE {
 		t.Fatalf("CreateObject failed: %v", errCode)
@@ -22,7 +20,7 @@ func TestSetPlayerFlagStagesThroughTransaction(t *testing.T) {
 	ctx := newTestExecution()
 	ctx.Store = store
 	ctx.StoreTxn = store.BeginSnapshot(0)
-	ctx.IsWizard = true
+	ctx.Programmer = 0
 	if errCode := ctx.StoreTxn.AdoptLiveObject(obj); errCode != types.E_NONE {
 		t.Fatalf("AdoptLiveObject failed: %v", errCode)
 	}
@@ -64,9 +62,7 @@ func TestSetPlayerFlagClearDefersBootThroughTransaction(t *testing.T) {
 	manager := &stubConnManager{conn: &stubConn{id: 7}}
 
 	store := dbstore.NewStore()
-	if err := store.Add(dbstore.NewObject(0, 0)); err != nil {
-		t.Fatalf("Add root failed: %v", err)
-	}
+	addTxnObject(t, store, 0, 0, dbstore.FlagWizard)
 	obj, errCode := store.DirectTxn().CreateObject([]types.ObjID{0}, 0, false)
 	if errCode != types.E_NONE {
 		t.Fatalf("CreateObject failed: %v", errCode)
@@ -78,7 +74,7 @@ func TestSetPlayerFlagClearDefersBootThroughTransaction(t *testing.T) {
 	ctx := ctxWithConnManager(manager)
 	ctx.Store = store
 	ctx.StoreTxn = store.BeginSnapshot(0)
-	ctx.IsWizard = true
+	ctx.Programmer = 0
 
 	res := admitTestBuiltin("set_player_flag", ctx, []types.Value{types.NewObj(obj), types.NewInt(0)})
 	if res.IsError() {

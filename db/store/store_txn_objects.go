@@ -150,6 +150,12 @@ func (tx *StoreTxn) HasObjectFlag(objID types.ObjID, flag ObjectFlags) (bool, ty
 	return flags.Has(flag), types.E_NONE
 }
 
+// IsWizard reports the programmer's wizard flag in this transaction's view.
+func (tx *StoreTxn) IsWizard(programmer types.ObjID) bool {
+	wizard, ec := tx.HasObjectFlag(programmer, FlagWizard)
+	return ec == types.E_NONE && wizard
+}
+
 func (tx *StoreTxn) ObjectIsAnonymous(objID types.ObjID) (bool, types.ErrorCode) {
 	obj := tx.object(objID)
 	if !validLiveObject(obj) {

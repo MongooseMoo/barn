@@ -461,7 +461,7 @@ func builtinLocateByName(ctx *Execution, args []types.Value) types.Result {
 	if len(args) < 1 || len(args) > 2 {
 		return types.Err(types.E_ARGS)
 	}
-	if !ctx.IsWizard {
+	if !isEffectiveWizard(ctx) {
 		return types.Err(types.E_PERM)
 	}
 	if args[0].Type() != types.TYPE_STR {
@@ -637,7 +637,7 @@ func builtinRecreate(ctx *Execution, args []types.Value) types.Result {
 	if len(args) < 1 || len(args) > 3 {
 		return types.Err(types.E_ARGS)
 	}
-	if !ctx.IsWizard {
+	if !isEffectiveWizard(ctx) {
 		return types.Err(types.E_PERM)
 	}
 	obj := args[0]
@@ -725,7 +725,7 @@ func builtinWaifStats(ctx *Execution, args []types.Value) types.Result {
 // themselves; asking about another object number needs a wizard.
 func builtinWaifOwnerCount(ctx *Execution, args []types.Value) types.Result {
 	owner := args[0].ID()
-	if owner != ctx.Programmer && !ctx.IsWizard {
+	if owner != ctx.Programmer && !isEffectiveWizard(ctx) {
 		return types.Err(types.E_PERM)
 	}
 	return types.Ok(types.NewInt(int64(ctx.Store.WaifCountByOwner(owner))))

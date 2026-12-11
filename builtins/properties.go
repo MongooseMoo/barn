@@ -18,7 +18,7 @@ func builtinProperties(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 
-	list, err := readTxn(ctx).ReadableProperties(objVal.ID(), ctx.Programmer, ctx.IsWizard)
+	list, err := readTxn(ctx).ReadableProperties(objVal.ID(), ctx.Programmer, isEffectiveWizard(ctx))
 	if err != types.E_NONE {
 		return types.Err(err)
 	}
@@ -122,8 +122,8 @@ func builtinSetPropertyInfo(ctx *Execution, args []types.Value) types.Result {
 	// Toast db_property_allows(h, progr, PF_WRITE) (src/db_properties.cc:747-752):
 	// the property's w flag, its owner or a wizard. Only a wizard may change the
 	// owner (src/property.cc:174-176).
-	if (!prop.Perms.Has(dbstore.PropWrite) && !ctx.IsWizard && ctx.Programmer != prop.Owner) ||
-		(!ctx.IsWizard && owner != prop.Owner) {
+	if ((!prop.Perms.Has(dbstore.PropWrite) && ctx.Programmer != prop.Owner) || owner != prop.Owner) &&
+		!isEffectiveWizard(ctx) {
 		return types.Err(types.E_PERM)
 	}
 
@@ -232,9 +232,7 @@ func builtinAddProperty(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	// Check permissions: only wizard can set owner to someone else
-	hasWizard, errCode := hasObjectFlagForRead(ctx, ctx.Programmer, dbstore.FlagWizard)
-	isWizard := errCode == types.E_NONE && hasWizard
-	if !isWizard && owner != ctx.Programmer {
+	if owner != ctx.Programmer && !isEffectiveWizard(ctx) {
 		return types.Err(types.E_PERM)
 	}
 	allowed, errCode := objectAllowsForRead(ctx, objID, dbstore.FlagWrite)
