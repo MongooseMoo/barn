@@ -60,9 +60,9 @@ func TestListPairFastPathPreservesTickAndQuota(t *testing.T) {
 	}
 }
 
-func TestFiveIntegerLiteralPreservesQuotaAndTickCheckpoint(t *testing.T) {
-	values := [5]int64{1, 2, 3, 4, 5}
-	want := types.NewIntList5(values)
+func TestPassiveListLiteralPreservesQuotaAndTickCheckpoint(t *testing.T) {
+	values := []types.Value{types.NewInt(1), types.NewStr("two"), types.NewFloat(3.5), types.NewInt(4), types.NewInt(5)}
+	want := types.NewList(values)
 	for _, tc := range []struct {
 		name    string
 		ticks   int64
@@ -72,7 +72,7 @@ func TestFiveIntegerLiteralPreservesQuotaAndTickCheckpoint(t *testing.T) {
 	}{
 		{"exact quota", 0, want.ByteSize(), false, types.E_NONE},
 		{"quota error", 0, want.ByteSize() - 1, false, types.E_QUOTA},
-		{"earlier quota before unbound load", 0, types.NewList2(types.NewInt(1), types.NewInt(2)).ByteSize(), true, types.E_QUOTA},
+		{"earlier quota before unbound load", 0, types.NewList2(values[0], values[1]).ByteSize(), true, types.E_QUOTA},
 		{"unbound load", 0, want.ByteSize(), true, types.E_VARNF},
 		{"checkpoint", 1023, want.ByteSize(), false, types.E_NONE},
 	} {
@@ -119,7 +119,32 @@ func TestFiveIntegerLiteralPreservesQuotaAndTickCheckpoint(t *testing.T) {
 	}
 }
 
-func TestFiveIntegerLiteralNativeCheckpointRestart(t *testing.T) {
+func TestPassiveListLiteralWidths(t *testing.T) {
+	for _, tc := range []struct{ source, want string }{
+		{`a = "a"; return {1, a, 3};`, `{1, "a", 3}`},
+		{`a = {1}; return {a, 2, #3, E_TYPE};`, `{{1}, 2, #3, E_TYPE}`},
+		{`a = 1; return {a, 2, "three", 4.5, 5000000000};`, `{1, 2, "three", 4.5, 5000000000}`},
+		{`a = 1; return {a, a, a, a, a, a};`, `{1, 1, 1, 1, 1, 1}`},
+		{`a = 1; return {a, a, a, a, a, a, a};`, `{1, 1, 1, 1, 1, 1, 1}`},
+		{`a = 1; return {a, a, @{2, 3}, a};`, `{1, 1, 2, 3, 1}`},
+	} {
+		result := runBytecodeProgram(t, tc.source, nil, nil)
+		if result.Flow != types.FlowReturn || result.Val.String() != tc.want {
+			t.Errorf("%s: result = %+v, want %s", tc.source, result, tc.want)
+		}
+	}
+}
+
+func BenchmarkPassiveListLiteralWidths(b *testing.B) {
+	runVMBench(b, []struct{ name, code string }{
+		{"three", `for i in [1..100000]; l = {i, i, i}; endfor; return l[1];`},
+		{"four", `for i in [1..100000]; l = {i, i, i, i}; endfor; return l[1];`},
+		{"five", `for i in [1..100000]; l = {i, i, i, i, i}; endfor; return l[1];`},
+		{"six", `for i in [1..100000]; l = {i, i, i, i, i, i}; endfor; return l[1];`},
+	})
+}
+
+func TestPassiveListLiteralNativeCheckpointRestart(t *testing.T) {
 	for _, source := range []string{
 		`a = 7; saved = {a, a, a, a, a}; suspend(0); return saved;`,
 		`a = 7; return {a, a, suspend(0), a, a};`,
