@@ -139,6 +139,29 @@ func TestInputRoutingKeepsEarlierIngressAheadOfDirectLaneInput(t *testing.T) {
 	}
 }
 
+func TestEstablishedInputDoesNotRequireExclusiveRegistry(t *testing.T) {
+	store := dbstore.NewStore()
+	rt := engine.NewRuntime(store)
+	t.Cleanup(rt.Stop)
+	processor := NewInputProcessor(store, rt)
+	t.Cleanup(processor.cancel)
+	for _, id := range []int64{17, 18} {
+		processor.workers[id] = &inputLane{ready: make(chan struct{}, 1)}
+	}
+	processor.workersMu.RLock()
+	processor.EnqueueInput(command.InputEvent{ConnID: 17, Line: "first"})
+	processor.EnqueueInput(command.InputEvent{ConnID: 18, Line: "other lane"})
+	processor.workersMu.RUnlock()
+	if got := len(processor.inputQueue); got != 0 {
+		t.Fatalf("established lanes used shared ingress with a registry reader: %d queued", got)
+	}
+	for id, want := range map[int64]string{17: "first", 18: "other lane"} {
+		if got, ok := processor.ReadPendingInput(0, id); !ok || got != want {
+			t.Errorf("lane %d input = (%q, %t), want %q", id, got, ok, want)
+		}
+	}
+}
+
 func TestInputWorkerObservesForcedPriorityBeforeItsAlreadyQueuedNextCommand(t *testing.T) {
 	store := dbstore.NewStore()
 	addTestObject(t, store, 0, dbstore.FlagWizard)

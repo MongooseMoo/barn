@@ -7,6 +7,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MongooseMoo/barn/builtins"
@@ -33,14 +34,16 @@ type InputProcessor struct {
 	// so a single connection's lines stay strictly ordered (required by the
 	// read()/login classification in processInput) while different connections run
 	// concurrently. The main run() loop only demuxes events onto these lanes.
-	workersMu sync.Mutex
-	workers   map[int64]*inputLane
+	workersMu      sync.RWMutex
+	workers        map[int64]*inputLane
+	routingIngress atomic.Bool
 }
 
 // Transport readers bound outstanding events independently of execution.
 // Forced input must never block the dispatcher behind a VM awaiting admission.
 type inputLane struct {
-	// Lane state is guarded by workersMu.
+	// Acquire after workersMu when both locks are needed.
+	mu         sync.Mutex
 	events     []command.InputEvent
 	head       int
 	ready      chan struct{}
@@ -163,16 +166,8 @@ func (p *InputProcessor) EnqueueInput(evt command.InputEvent) {
 		evt.Complete()
 		return
 	}
-	if evt.ConnID > 0 && !evt.AtFront && !evt.IsDisconnect && !evt.IsTimeout && evt.UserHook == "" && p.workersMu.TryLock() {
-		// An established lane can accept ordinary input directly when no
-		// earlier ingress is waiting. Contention and backlog use the bounded
-		// ingress path below.
-		if len(p.inputQueue) == 0 && p.workers[evt.ConnID] != nil {
-			p.dispatchLocked(evt)
-			p.workersMu.Unlock()
-			return
-		}
-		p.workersMu.Unlock()
+	if evt.ConnID > 0 && !evt.AtFront && !evt.IsDisconnect && !evt.IsTimeout && evt.UserHook == "" && p.tryEnqueueEstablished(evt) {
+		return
 	}
 	select {
 	case p.inputQueue <- evt:
@@ -183,6 +178,25 @@ func (p *InputProcessor) EnqueueInput(evt command.InputEvent) {
 	case <-p.ctx.Done():
 		evt.Complete()
 	}
+}
+
+func (p *InputProcessor) tryEnqueueEstablished(input command.InputEvent) bool {
+	if !p.workersMu.TryRLock() {
+		return false
+	}
+	defer p.workersMu.RUnlock()
+	lane := p.workers[input.ConnID]
+	if lane == nil || !lane.mu.TryLock() {
+		return false
+	}
+	defer lane.mu.Unlock()
+	// The registry read lock excludes an in-progress ingress transfer. Check
+	// for prior buffered ingress after taking ownership of this lane.
+	if len(p.inputQueue) != 0 || p.ctx.Err() != nil {
+		return false
+	}
+	lane.enqueueReady(input)
+	return true
 }
 
 // HandleConnection reads transport input and serializes it onto the input queue.
@@ -422,9 +436,15 @@ func (p *InputProcessor) routePendingInputs() {
 // Keep the channel-to-lane transfer under the same lock as input dequeue so a
 // builtin always sees pending lines, including those still in the ingress queue.
 func (p *InputProcessor) routePendingInputsLocked() {
-	for pending := len(p.inputQueue); pending > 0; pending-- {
+	pending := len(p.inputQueue)
+	if pending == 0 {
+		return
+	}
+	p.routingIngress.Store(true)
+	for ; pending > 0; pending-- {
 		p.dispatchLocked(<-p.inputQueue)
 	}
+	p.routingIngress.Store(false)
 }
 
 // QueueInputInfo reports bytes waiting in the input lane and whole seconds of
@@ -437,6 +457,8 @@ func (p *InputProcessor) QueueInputInfo(player types.ObjID, connectionID int64) 
 	if lane == nil {
 		return 0, -1
 	}
+	lane.mu.Lock()
+	defer lane.mu.Unlock()
 	var size int64
 	for _, input := range lane.pending() {
 		if isPendingLine(input, player, connectionID) {
@@ -461,9 +483,15 @@ func (p *InputProcessor) dispatchLocked(input command.InputEvent) {
 		p.wg.Add(1)
 		go p.connectionWorker(input.ConnID, ch)
 	}
-	ch.enqueue(input)
+	ch.mu.Lock()
+	ch.enqueueReady(input)
+	ch.mu.Unlock()
+}
+
+func (lane *inputLane) enqueueReady(input command.InputEvent) {
+	lane.enqueue(input)
 	select {
-	case ch.ready <- struct{}{}:
+	case lane.ready <- struct{}{}:
 	default:
 	}
 }
@@ -489,6 +517,8 @@ func (p *InputProcessor) takePendingInput(player types.ObjID, connectionID int64
 	if lane == nil {
 		return command.InputEvent{}, false
 	}
+	lane.mu.Lock()
+	defer lane.mu.Unlock()
 	disableOOB := p.runtime.Session().ConnectionOptionTruthy(connectionID, "disable-oob")
 	pending := lane.pending()
 	for i, input := range pending {
@@ -530,6 +560,8 @@ func (p *InputProcessor) drainPendingInputs(player types.ObjID, connectionID int
 	if lane == nil {
 		return nil
 	}
+	lane.mu.Lock()
+	defer lane.mu.Unlock()
 	var drained []command.InputEvent
 	pending := lane.pending()
 	kept := pending[:0]
@@ -561,45 +593,82 @@ func (p *InputProcessor) connectionWorker(connID int64, ch *inputLane) {
 		if p.workers[connID] == ch {
 			delete(p.workers, connID)
 		}
+		ch.mu.Lock()
+		defer ch.mu.Unlock()
 		for _, input := range ch.pending() {
 			input.Complete()
 		}
 	}()
-	p.workersMu.Lock()
-	for p.ctx.Err() == nil {
-		p.routePendingInputsLocked()
-		if len(ch.pending()) > 0 {
-			input := ch.pop()
-			ch.processing = true
-			p.workersMu.Unlock()
+	var elapsed time.Duration
+	for {
+		input, ok := p.dequeueLane(connID, ch, elapsed)
+		elapsed = 0
+		if ok {
 			start := time.Now()
 			p.processInput(input)
-			elapsed := time.Since(start)
-			// Publish completed usage and choose the next input under the
-			// same acquisition.
-			p.workersMu.Lock()
-			ch.processing = false
-			ch.usage += elapsed
+			elapsed = time.Since(start)
 			if input.IsDisconnect {
-				break
+				ch.mu.Lock()
+				ch.processing = false
+				ch.usage += elapsed
+				ch.mu.Unlock()
+				return
 			}
 			continue
 		}
-		ch.usage = 0
 		if connID < 0 {
-			// Synthetic force_input login lanes have no transport disconnect.
-			delete(p.workers, connID)
-			break
+			return
 		}
-		p.workersMu.Unlock()
 		select {
 		case <-p.ctx.Done():
 			return
 		case <-ch.ready:
 		}
-		p.workersMu.Lock()
 	}
-	p.workersMu.Unlock()
+}
+
+func (p *InputProcessor) dequeueLane(connID int64, lane *inputLane, elapsed time.Duration) (command.InputEvent, bool) {
+	if connID >= 0 {
+		lane.mu.Lock()
+		if p.ctx.Err() != nil {
+			lane.mu.Unlock()
+			return command.InputEvent{}, false
+		}
+		// Read the channel first. A prior receive still bound for this lane
+		// cannot complete its transfer while we hold the lane lock.
+		if pending := lane.pending(); (len(pending) == 0 || !pending[0].IsDisconnect) &&
+			len(p.inputQueue) == 0 && !p.routingIngress.Load() {
+			input, ok := lane.dequeue(elapsed)
+			lane.mu.Unlock()
+			return input, ok
+		}
+		lane.mu.Unlock()
+	}
+	p.workersMu.Lock()
+	defer p.workersMu.Unlock()
+	if p.ctx.Err() != nil {
+		return command.InputEvent{}, false
+	}
+	p.routePendingInputsLocked()
+	lane.mu.Lock()
+	defer lane.mu.Unlock()
+	input, ok := lane.dequeue(elapsed)
+	if !ok && connID < 0 {
+		// Synthetic force_input login lanes have no transport disconnect.
+		delete(p.workers, connID)
+	}
+	return input, ok
+}
+
+func (lane *inputLane) dequeue(elapsed time.Duration) (command.InputEvent, bool) {
+	if len(lane.pending()) == 0 {
+		lane.processing = false
+		lane.usage = 0
+		return command.InputEvent{}, false
+	}
+	lane.processing = true
+	lane.usage += elapsed
+	return lane.pop(), true
 }
 
 func (p *InputProcessor) processInput(input command.InputEvent) {
