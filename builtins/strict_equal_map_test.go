@@ -195,13 +195,17 @@ func TestStrictEqualMapNaNKeyDuringOrderedComparison(t *testing.T) {
 
 func TestStrictEqualMapSamePointerWithNestedNaN(t *testing.T) {
 	for _, original := range []types.Value{types.NewMap(strictEqualBenchPairs(50, false)), strictEqualBenchGrown(50, false)} {
-		if !strictEqual(original, original) || !strictEqual(original, original) {
-			t.Fatal("ordinary map does not compare equal to itself")
+		for attempt := 1; attempt <= 2; attempt++ {
+			if !strictEqual(original, original) {
+				t.Fatalf("ordinary map does not compare equal to itself on comparison %d", attempt)
+			}
 		}
 		key := types.NewStr("nested")
 		withNaN := original.MapSet(key, types.NewList([]types.Value{types.NewFloat(math.NaN())}))
-		if strictEqual(withNaN, withNaN) || strictEqual(withNaN, withNaN) {
-			t.Fatal("map containing a nested NaN compared equal to itself")
+		for attempt := 1; attempt <= 2; attempt++ {
+			if strictEqual(withNaN, withNaN) {
+				t.Fatalf("map containing a nested NaN compared equal to itself on comparison %d", attempt)
+			}
 		}
 		restored := withNaN.MapDelete(key)
 		if !strictEqual(restored, original) || !strictEqual(restored, restored) {
