@@ -24,3 +24,43 @@ tests:
         recycle(dest);
         recycle(driver);
         recycle(owner);
+
+  - name: move_checks_source_and_position_authority
+    permission: wizard
+    setup:
+      code: |
+        owner = create($nothing);
+        thing = create($nothing, owner);
+        marker = create($nothing);
+        foreign = create($nothing);
+        own = create($nothing, owner);
+        driver = create($nothing, owner);
+        add_verb(foreign, {player, "rxd", "accept"}, {"this", "none", "this"});
+        set_verb_code(foreign, "accept", {"return 1;"});
+        add_verb(own, {owner, "rxd", "accept"}, {"this", "none", "this"});
+        set_verb_code(own, "accept", {"return 1;"});
+        add_verb(driver, {owner, "rxd", "run"}, {"this", "none", "this"});
+        set_verb_code(driver, "run", {"return move(@args);"});
+        move(marker, foreign);
+    statement: |
+      invalid = `driver:run(marker, #-2) ! ANY';
+      unowned = `driver:run(marker, foreign) ! ANY';
+      indexed = `driver:run(thing, foreign, 1) ! ANY';
+      untouched = thing.location == $nothing;
+      append = driver:run(thing, foreign);
+      reorder = driver:run(thing, foreign, 1);
+      first = foreign.contents[1] == thing;
+      remove = driver:run(thing, $nothing, 1);
+      insert = driver:run(thing, own, 1);
+      return {invalid, unowned, indexed, untouched, append, reorder,
+              first, remove, insert, thing.location == own};
+    expect:
+      value: [E_INVARG, E_PERM, E_PERM, 1, 0, 0, 1, 0, 0, 1]
+    teardown:
+      code: |
+        recycle(thing);
+        recycle(marker);
+        recycle(foreign);
+        recycle(own);
+        recycle(driver);
+        recycle(owner);

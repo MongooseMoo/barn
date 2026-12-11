@@ -305,34 +305,48 @@ func (vm *VM) getWaifProp(waif types.Value, propName string) error {
 		vm.Push(types.NewInt(0))
 		return nil
 	}
-	if classID == types.ObjNothing {
-		return newMooError(types.E_INVIND, "invalid waif class")
-	}
-
-	// Check waif's own properties first
-	val, ok, ec := vm.Context.StoreTxn.WaifProperty(waif, key)
-	if ec != types.E_NONE {
-		return newMooError(ec, "WAIF property read")
-	}
-	if ok {
-		vm.Push(val)
-		return nil
-	}
-
-	// Fall back to waif instance properties defined on the class with a colon prefix.
 	if vm.Store == nil {
 		return propertyNotFound(waif, propName)
 	}
-
-	// Toast waif_get_prop prefixes every name, one already starting with a
-	// colon included: w.(":foo") and w.:foo read the class property "::foo".
-	prop, errCode := vm.Context.StoreTxn.FindLiveProperty(classID, vm.waifClassPropertyKey(key))
-	if errCode != types.E_NONE {
-		return propertyNotFound(waif, propName)
+	prop, err := vm.waifPropertyDescriptor(waif, classID, key, propName)
+	if err != nil {
+		return err
 	}
-
+	if err := vm.checkPropertyReadPerm(prop); err != nil {
+		return err
+	}
+	val, held, ec := vm.Context.StoreTxn.WaifProperty(waif, key)
+	if ec != types.E_NONE {
+		return newMooError(ec, "WAIF property read")
+	}
+	if held {
+		vm.Push(val)
+		return nil
+	}
 	vm.Push(prop.Value)
 	return nil
+}
+
+// waifPropertyDescriptor supplies the current class default and its access
+// metadata. An instance override supplies a value only. When the class slot
+// is chown, the effective property owner is the owner of the WAIF instance.
+func (vm *VM) waifPropertyDescriptor(waif types.Value, classID types.ObjID, key, propName string) (dbstore.PropertyView, error) {
+	if classID == types.ObjNothing {
+		return dbstore.PropertyView{}, newMooError(types.E_INVIND, "invalid waif class")
+	}
+	// Toast prefixes every name, including one already starting with a colon.
+	prop, ec := vm.Context.StoreTxn.FindLiveProperty(classID, vm.waifClassPropertyKey(key))
+	switch ec {
+	case types.E_NONE:
+		if prop.Perms.Has(dbstore.PropChown) {
+			prop.Owner = waif.Owner()
+		}
+		return prop, nil
+	case types.E_PROPNF:
+		return dbstore.PropertyView{}, propertyNotFound(waif, propName)
+	default:
+		return dbstore.PropertyView{}, newMooErrorf(types.E_INVIND, "invalid waif class #%d", classID)
+	}
 }
 
 func (vm *VM) waifClassPropertyKey(name string) string {
@@ -452,7 +466,6 @@ func (vm *VM) executeSetPropNamed(propName string, builtin bool) error {
 }
 
 // setWaifProp handles property assignment on a waif value.
-// Assigns a waif property and returns the copied waif value.
 func (vm *VM) setWaifProp(waif types.Value, propName string, value types.Value) error {
 	key := dbstore.PropertyNameKey(propName)
 	txn := vm.Context.StoreTxn
@@ -465,8 +478,12 @@ func (vm *VM) setWaifProp(waif types.Value, propName string, value types.Value) 
 	case "owner", "class", "wizard", "programmer":
 		return newMooErrorf(types.E_PERM, "cannot set .%s on a waif", propName)
 	}
-	if classID == types.ObjNothing {
-		return newMooError(types.E_INVIND, "invalid waif class")
+	prop, err := vm.waifPropertyDescriptor(waif, classID, key, propName)
+	if err != nil {
+		return err
+	}
+	if err := vm.checkPropertyWritePerm(prop); err != nil {
+		return err
 	}
 
 	// Check for self-reference (circular reference)
@@ -474,42 +491,18 @@ func (vm *VM) setWaifProp(waif types.Value, propName string, value types.Value) 
 	if ec != types.E_NONE {
 		return newMooError(ec, "WAIF containment read")
 	}
-
-	// The overrides have been reconciled with the class. Look up a property
-	// with no override before reporting a containment error.
+	if contains {
+		return newMooError(types.E_RECMOVE, "value contains the waif itself")
+	}
 	previous, held, ec := txn.WaifProperty(waif, key)
 	if ec != types.E_NONE {
 		return newMooError(ec, "WAIF property read")
 	}
-	if !contains && (held || txn.IsDirect()) {
-		replaced, ec := txn.ReplaceWaifProperty(waif, key, value)
-		if ec != types.E_NONE {
-			return newMooError(ec, "WAIF property write")
-		}
-		if replaced {
-			vm.releaseLocal(previous)
-			return nil
-		}
-	}
-	if txn.IsDirect() {
-		// The live image can change between operations. Retain its recheck
-		// after trying to replace a held value.
-		_, held, ec = txn.WaifProperty(waif, key)
-		if ec != types.E_NONE {
-			return newMooError(ec, "WAIF property read")
-		}
-	}
-	if !held {
-		if _, errCode := findPropertyForRead(txn, classID, vm.waifClassPropertyKey(key)); errCode != types.E_NONE {
-			return propertyNotFound(waif, propName)
-		}
-	}
-	if contains {
-		return newMooError(types.E_RECMOVE, "value contains the waif itself")
-	}
-
 	if ec := txn.SetWaifProperty(waif, key, value); ec != types.E_NONE {
 		return newMooError(ec, "WAIF property write")
+	}
+	if held {
+		vm.releaseLocal(previous)
 	}
 
 	return nil

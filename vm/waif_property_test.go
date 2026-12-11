@@ -25,6 +25,154 @@ func TestWaifWizardAndProgrammerIntrinsicsAreFalse(t *testing.T) {
 	}
 }
 
+func TestWaifPropertyRespectsClassAccess(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		perms      dbstore.PropertyPerms
+		programmer types.ObjID
+		wizard     bool
+		read       bool
+		write      bool
+	}{
+		{name: "private stranger", programmer: 3},
+		{name: "public read", perms: dbstore.PropRead, programmer: 3, read: true},
+		{name: "public write", perms: dbstore.PropWrite, programmer: 3, write: true},
+		{name: "class property owner", programmer: 1, read: true, write: true},
+		{name: "chown class property owner", perms: dbstore.PropChown, programmer: 1},
+		{name: "chown waif owner", perms: dbstore.PropChown, programmer: 2, read: true, write: true},
+		{name: "wizard", programmer: 3, wizard: true, read: true, write: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := dbstore.NewStore()
+			for id := types.ObjID(0); id < 4; id++ {
+				if err := s.Add(dbstore.NewObject(id, id)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			direct := s.DirectTxn()
+			if ec := direct.DefineProperty(0, ":value", dbstore.NewProperty(types.NewInt(10), 1, tc.perms, false, true)); ec != types.E_NONE {
+				t.Fatal(ec)
+			}
+			defaultWaif, overrideWaif := types.NewWaif(0, 2), types.NewWaif(0, 2)
+			if ec := direct.SetWaifProperty(overrideWaif, "value", types.NewInt(20)); ec != types.E_NONE {
+				t.Fatal(ec)
+			}
+			tx := s.BeginSnapshot(0)
+			t.Cleanup(tx.Release)
+			machine := NewVM(s, nil)
+			machine.Context = &task.Context{Store: s, StoreTxn: tx, Programmer: tc.programmer, IsWizard: tc.wizard}
+			for _, instance := range []struct {
+				name string
+				waif types.Value
+				want int64
+			}{{"default", defaultWaif, 10}, {"override", overrideWaif, 20}} {
+				t.Run(instance.name, func(t *testing.T) {
+					err := machine.getWaifProp(instance.waif, "value")
+					if tc.read {
+						if err != nil || !machine.Pop().Equal(types.NewInt(instance.want)) {
+							t.Fatalf("authorized read failed: %v", err)
+						}
+					} else if errorCode(err) != types.E_PERM {
+						t.Fatalf("read error = %v, want E_PERM", err)
+					}
+					err = machine.setWaifProp(instance.waif, "value", types.NewInt(30))
+					if tc.write {
+						if got, held, ec := tx.WaifProperty(instance.waif, "value"); err != nil || ec != types.E_NONE || !held || !got.Equal(types.NewInt(30)) {
+							t.Fatalf("authorized write: value=%v present=%t store=%v err=%v", got, held, ec, err)
+						}
+					} else if errorCode(err) != types.E_PERM {
+						t.Fatalf("write error = %v, want E_PERM", err)
+					} else if value, held, ec := tx.WaifProperty(instance.waif, "value"); ec != types.E_NONE || held != (instance.name == "override") || held && !value.Equal(types.NewInt(instance.want)) {
+						t.Fatalf("denied write changed instance slot: value=%v present=%t store=%v", value, held, ec)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestWaifOverrideWriteConflictsWithPermissionChange(t *testing.T) {
+	s := dbstore.NewStore()
+	if err := s.Add(dbstore.NewObject(0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Add(dbstore.NewObject(1, 1)); err != nil {
+		t.Fatal(err)
+	}
+	direct := s.DirectTxn()
+	if ec := direct.DefineProperty(0, ":value", dbstore.NewProperty(types.NewInt(10), 0, dbstore.PropRead|dbstore.PropWrite, false, true)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	waif := types.NewWaif(0, 0)
+	if ec := direct.SetWaifProperty(waif, "value", types.NewInt(20)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	tx := s.BeginSnapshot(0)
+	t.Cleanup(tx.Release)
+	machine := NewVM(s, nil)
+	machine.Context = &task.Context{Store: s, StoreTxn: tx, Programmer: 1}
+	if err := machine.setWaifProp(waif, "value", types.NewInt(30)); err != nil {
+		t.Fatal(err)
+	}
+	readOnly := dbstore.PropRead
+	if ec := direct.SetPropertyInfo(0, ":value", nil, &readOnly); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec := tx.Commit(); ec != types.E_INVARG || !tx.ValidationFailed() {
+		t.Fatalf("commit = %v, validation failed=%t", ec, tx.ValidationFailed())
+	}
+	if value, held, ec := direct.WaifProperty(waif, "value"); ec != types.E_NONE || !held || !value.Equal(types.NewInt(20)) {
+		t.Fatalf("committed value=%v present=%t store=%v, want 20", value, held, ec)
+	}
+}
+
+func TestWaifPropertyFollowsClassLifecycle(t *testing.T) {
+	s := dbstore.NewStore()
+	direct := s.DirectTxn()
+	parent, ec := direct.CreateObject(nil, 0)
+	if ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	class, ec := direct.CreateObject([]types.ObjID{parent}, 0)
+	if ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	for id, name := range map[types.ObjID]string{parent: ":inherited", class: ":local"} {
+		if ec := direct.DefineProperty(id, name, dbstore.NewProperty(types.NewInt(0), 0, dbstore.PropRead|dbstore.PropWrite, false, true)); ec != types.E_NONE {
+			t.Fatal(ec)
+		}
+	}
+	waif := types.NewWaif(class, 0)
+	s.RegisterWaif(class, waif)
+	machine := NewVM(s, nil)
+	machine.Context = &task.Context{Store: s, StoreTxn: direct}
+	for _, name := range []string{"inherited", "local"} {
+		if err := machine.setWaifProp(waif, name, types.NewInt(10)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkUnavailable := func(name string, want types.ErrorCode) {
+		t.Helper()
+		if err := machine.getWaifProp(waif, name); errorCode(err) != want {
+			t.Errorf("read %s: %v, want %v", name, err, want)
+		}
+		if err := machine.setWaifProp(waif, name, types.NewInt(20)); errorCode(err) != want {
+			t.Errorf("write %s: %v, want %v", name, err, want)
+		}
+	}
+	if ec := s.ChangeParents(class, nil); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	checkUnavailable("inherited", types.E_PROPNF)
+	if err := machine.getWaifProp(waif, "local"); err != nil || !machine.Pop().Equal(types.NewInt(10)) {
+		t.Fatalf("retained override after reparent: %v", err)
+	}
+	if err := s.Recycle(class); err != nil {
+		t.Fatal(err)
+	}
+	checkUnavailable("local", types.E_INVIND)
+}
+
 func TestWaifContainmentSeesPrivateWrites(t *testing.T) {
 	s := dbstore.NewStore()
 	direct := s.DirectTxn()

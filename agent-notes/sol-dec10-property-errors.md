@@ -2,6 +2,7 @@
 - [x] Verify WAIF missing-property diagnostics on managed Toast. | Evidence: the temporary YAML matched exact code, message and payload on read and write; canonical admission and the case passed, as archived in `.tmp/property-errors-toast.xml`.
 - [x] Correct and verify all affected property error paths. | Evidence: baseline reproduced both missing payloads and the untyped built-in write error; focused candidate unit tests passed ten repeats (`ok github.com/MongooseMoo/barn/vm 0.558s`); managed Barn JUnit contains the unchanged WAIF case and canonical admission (`2 passed, 2 deselected`).
 - [x] Commit the verified change and draft the PR. | Evidence: the commit contains this note, `vm/op_property.go`, and `vm/propnf_value_test.go`; the coordinator handoff includes the PR title and body.
+- [x] Integrate #2018 and verify compatibility with #2025. | Evidence: focused VM checks passed ten repeats, both managed lanes passed admission and the WAIF case, and the combined #2025 Go overlay passed all six built-in protection cases.
 
 ## Goal
 
@@ -22,3 +23,13 @@ PR #2018 refactors both WAIF operations and introduces `waifPropertyDescriptor`.
 ## Next step
 
 Hand the commit to the coordinator for publication. Recheck the overlapping WAIF implementation after #2018 integrates.
+
+## Integration after the property permission change
+
+The coordinator reported that PR #2034 conflicts after #2018 merged. Verify the live branch and merge state, then retain class permissions, live-read checks and typed property errors together.
+
+The merge conflicts are confined to the WAIF property VM file. Keep the upstream class descriptor and permission checks before the instance override, and issue the detailed typed missing-property error from the descriptor's E_PROPNF arm. The write-side replacement shortcut was removed upstream in favor of one permission-checked assignment and its matching release.
+
+The focused VM selector passed ten repeats with `ok github.com/MongooseMoo/barn/vm 0.599s`. Managed Toast and Barn each reported two passes and two deselections, with the existing JUnit record-property warning. New JUnit evidence is in `.tmp/property-errors-integration-toast.xml` and `.tmp/property-errors-integration-barn.xml`.
+
+The #2025 patch applied cleanly. A temporary Go overlay combining its source with the resolved branch passed the WAIF diagnostics, class access and typed write checks, plus all six protected built-in read cases. Those patch files were only read from the overlay.

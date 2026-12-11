@@ -341,6 +341,7 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 	}()
 	s.oracleCheck(siblingAnon, siblingWaifs, waifBatch, anonBatch)
 
+	waifHookRan := false
 	if len(waifBatch) > 0 {
 		roots := append([]types.Value(nil), siblingWaifs...)
 		for _, entry := range waifBatch {
@@ -348,10 +349,12 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 		}
 		live := s.liveWaifs(roots, pendingWaifAnonRoots(siblingAnon, waifBatch))
 		for index, entry := range waifBatch {
-			if live.Has(entry.Waif) || !entry.Waif.BeginWaifRecycle() {
+			// A preceding hook may have published a reference to this WAIF.
+			if live.Has(entry.Waif) || (waifHookRan && s.store.PersistentWaifRootSet().Has(entry.Waif)) || !entry.Waif.BeginWaifRecycle() {
 				continue
 			}
 			_ = s.callVerbWithArgstr(entry.Waif, ":recycle", nil, types.ObjNothing, "", vmOwnershipSweep, 0, nil)
+			waifHookRan = true
 			s.lifecycle.Mu.Lock()
 			shutdown := s.lifecycle.ShutdownRequested
 			if shutdown {
@@ -379,6 +382,22 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 	}
 
 	if !s.ShutdownRequested() {
+		if waifHookRan && len(anonBatch) != 0 {
+			// Recycle hooks can suspend or publish other tasks, which may hold
+			// anonymous objects that did not exist at the start of this sweep.
+			refreshed, _, quiescent := s.collectAllGCRefs()
+			if !quiescent {
+				s.lifecycle.Mu.Lock()
+				s.lifecycle.PendingAnonGC = append(anonBatch, s.lifecycle.PendingAnonGC...)
+				s.noteDeferredGCQueuedLocked()
+				s.lifecycle.Mu.Unlock()
+				return
+			}
+			s.addParkedHistoryRoots(refreshed, nil)
+			for id := range refreshed {
+				siblingAnon[id] = struct{}{}
+			}
+		}
 		markedContexts := make(map[*task.Context]struct{})
 		for _, req := range anonBatch {
 			if req.Ctx == nil {
