@@ -81,6 +81,15 @@ func TestFormatMOOPreservesMOOStringLiteralBytes(t *testing.T) {
 	}
 }
 
+func TestFormatMOOPreservesNestedElseIfStructure(t *testing.T) {
+	for _, tc := range []struct{ name, source string }{
+		{"nested if", "if (ready) return 1; else if (waiting) return 2; endif endif"},
+		{"mixed arms", "if (ready) return 1; elseif (done) return 2; else if (waiting) return 3; elseif (again) return 4; else return 5; endif endif"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { assertCanonicalRoundTrip(t, tc.source) })
+	}
+}
+
 func TestFormatMOOToastDecompileForms(t *testing.T) {
 	tests := []struct {
 		name       string
