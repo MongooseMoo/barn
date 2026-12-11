@@ -17,9 +17,11 @@ Toast moves due tasks to the programmer's queue, activates the queue at the mini
 
 The exact submitted #2057 code, in a detached verification tree, passed admission and returned E_TYPE on the oracle fixture's first wizard metadata check. The builtin returned scalar 0 instead of a metadata map because it charged the future fork to the task's connected owner rather than its fork activation programmer. Managed logs are `/tmp/barn-1884-usage-baseline.xml` and `/tmp/barn-1884-usage-toast-final.xml`; the scheduled worktree was untouched.
 
-The scheduler's existing ready selection determines when a background queue becomes active. The runtime knows when a selected slice begins admitted work and finishes. The queue tally uses that boundary and excludes admission wait. The scheduler unit test passed ten race-enabled repetitions before tightening the ready-scan accounting to seed simultaneous new queues in one pass.
+The scheduler's existing ready selection determines when a background queue becomes active. The runtime knows when a selected slice begins admitted work and finishes. The queue tally uses that boundary and excludes admission wait. The final scheduler unit test passed 20 race-enabled repetitions, including continuation credit, idle reset and the second owner's starting position.
 
 The disposable verification tree initially failed to build because copying entire engine files from newer master omitted their new task-quota dependencies. Recreated a combined baseline by merging current master into the detached #2057 verification tree and then applying only scoped changes. The candidate passed all five managed checks, including the previously failing disconnected queue and the prior #2057 connection and reader cases. The live branch remains based on master and does not contain #2057's unpublished commits.
+
+Pinned Elle accepted the candidate's seed-412 list-append and register histories. The healthy task lifecycle schedule passed, and the finished-task-index control was rejected. Histories, logs and manifests are under `/tmp/elle-1884-usage.WWQ4mXbV/checked`. The seed manifest recorded 812 parallel commits, 677 exclusive commits, 14 forks and 481 suspensions.
 
 ## Next step
 
