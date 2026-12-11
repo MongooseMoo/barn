@@ -1,7 +1,7 @@
 name: chparent_descendant_properties
 description: Reparenting checks descendants' property definitions and preserves anonymous inheritance.
 requires:
-  builtins: [create, recycle, chparent, chparents, parents, add_property, valid]
+  builtins: [create, recycle, chparent, chparents, parents, add_property, add_verb, set_verb_code, valid]
 
 tests:
   - name: rejects_{attachment}_{operation}_property_conflict
@@ -40,6 +40,46 @@ tests:
           if (valid(branch)) recycle(branch); endif
           recycle(root);
           recycle(prospective);
+        as: wizard
+
+  - name: checks_{operation}_control_and_fertility
+    table:
+      columns: [operation, change_parent]
+      rows:
+        - [single, "chparent(args[1], args[2])"]
+        - [multiple, "chparents(args[1], {args[2]})"]
+    steps:
+      - run: |
+          owner = create($nothing);
+          writable = create($nothing);
+          writable.w = 1;
+          owned = create($nothing, owner);
+          fertile = create($nothing);
+          fertile.f = 1;
+          infertile = create($nothing);
+          add_verb(owner, {owner, "rxd", "run"}, {"this", "none", "this"});
+          set_verb_code(owner, "run", {"return {change_parent};"});
+          return {owner, writable, owned, fertile, infertile};
+        as: wizard
+        capture: fixtures
+      - run: |
+          {owner, writable, owned, fertile, infertile} = {fixtures};
+          denied = `owner:run(writable, fertile) ! ANY';
+          closed = `owner:run(owned, infertile) ! ANY';
+          allowed = owner:run(owned, fertile);
+          return {denied, closed, allowed, parents(writable) == {},
+                  parents(owned) == {fertile}};
+        as: wizard
+        expect:
+          value: [E_PERM, E_PERM, 0, 1, 1]
+    cleanup:
+      - run: |
+          {owner, writable, owned, fertile, infertile} = {fixtures};
+          recycle(writable);
+          recycle(owned);
+          recycle(fertile);
+          recycle(infertile);
+          recycle(owner);
         as: wizard
   - name: anonymous_child_inherits_after_{operation}_reparent
     table:

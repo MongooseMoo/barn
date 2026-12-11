@@ -278,12 +278,6 @@ func (s *Store) SetVerbInfoByIndex(objID types.ObjID, index int, owner types.Obj
 	return s.setVerbInfo(objID, func() *Verb { return s.indexedVerbLocked(objID, index) }, owner, perms, names, strings.Join(names, " "))
 }
 
-// SetVerbInfoWithNamesString changes a verb's metadata, preserving name spacing.
-func (s *Store) SetVerbInfoWithNamesString(objID types.ObjID, name string, owner types.ObjID, perms VerbPerms, names string) types.ErrorCode {
-	names = strings.Clone(names)
-	return s.setVerbInfo(objID, func() *Verb { return s.definedVerbLocked(objID, name) }, owner, perms, verbAliases(names), names)
-}
-
 // SetVerbInfoByIndexWithNamesString preserves spacing for an indexed verb.
 func (s *Store) SetVerbInfoByIndexWithNamesString(objID types.ObjID, index int, owner types.ObjID, perms VerbPerms, names string) types.ErrorCode {
 	names = strings.Clone(names)

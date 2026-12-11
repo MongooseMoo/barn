@@ -3,7 +3,6 @@ package format
 import (
 	"bufio"
 	"fmt"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -410,37 +409,9 @@ func (database *Database) readInterruptedTask(r *bufio.Reader) (*SuspendedTask, 
 		return nil, fmt.Errorf("parse interrupted task id: %w", err)
 	}
 
-	taskLocal, err := database.readValue(r)
+	taskLocal, vmSnapshot, callStack, err := database.readSavedVM(r)
 	if err != nil {
-		return nil, fmt.Errorf("read task-local value: %w", err)
-	}
-
-	vmHeader, err := readLine(r)
-	if err != nil {
-		return nil, fmt.Errorf("read VM header: %w", err)
-	}
-	var top, rootVector, functionID, maxStack int
-	if n, scanErr := fmt.Sscanf(vmHeader, "%d %d %d %d", &top, &rootVector, &functionID, &maxStack); scanErr != nil || n != 4 {
-		return nil, fmt.Errorf("parse interrupted VM header %q", vmHeader)
-	}
-	if top < 0 || top == math.MaxInt {
-		return nil, fmt.Errorf("invalid interrupted top activation %d", top)
-	}
-
-	vmSnapshot := &task.VMSnapshot{
-		MaxStackDepth:    maxStack,
-		Frames:           make([]task.VMFrameSnapshot, 0, min(top+1, maxTrustedCount)),
-		NativeRootVector: rootVector,
-		NativeFunctionID: functionID,
-	}
-	callStack := make([]types.ActivationFrame, 0, min(top+1, maxTrustedCount))
-	for i := 0; i <= top; i++ {
-		frame, activation, err := database.readVMFrame(r)
-		if err != nil {
-			return nil, fmt.Errorf("read activation %d: %w", i, err)
-		}
-		vmSnapshot.Frames = append(vmSnapshot.Frames, frame)
-		callStack = append(callStack, activation)
+		return nil, err
 	}
 
 	root := callStack[0]

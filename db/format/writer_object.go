@@ -205,12 +205,12 @@ func (w *Writer) writeVerbMetadata(verb store.VerbView) error {
 // Property order is recomputed from the parent chain at dump time to ensure
 // round-trip correctness even when properties are added/modified at runtime.
 func (w *Writer) writeProperties(obj *store.SnapshotObject) error {
-	propNames := w.snapshot.PropertyNames[obj.ID]
+	propNames := w.snapshot.OrderedPropertyNames(obj.ID)
 
 	// Write propdef count (properties defined on this object)
 	propDefsCount := obj.PropDefsCount
-	if propDefsCount > len(propNames) {
-		propDefsCount = len(propNames)
+	if propDefsCount > propNames.Len() {
+		propDefsCount = propNames.Len()
 	}
 	if err := w.writeInt(propDefsCount); err != nil {
 		return err
@@ -219,19 +219,20 @@ func (w *Writer) writeProperties(obj *store.SnapshotObject) error {
 	// Write propdef names for properties defined on this object.
 	// In self-first order, local propdefs are the leading PropDefsCount names.
 	for i := 0; i < propDefsCount; i++ {
-		if err := w.writeDBString(propNames[i]); err != nil {
+		if err := w.writeDBString(propNames.At(i)); err != nil {
 			return err
 		}
 	}
 
 	// Write total property count (including inherited)
-	if err := w.writeInt(len(propNames)); err != nil {
+	if err := w.writeInt(propNames.Len()); err != nil {
 		return err
 	}
 
 	// Write all property values in parent-chain order. The name list carries
 	// display case (from propOrder); the captured table uses canonical keys.
-	for _, name := range propNames {
+	for i := range propNames.Len() {
+		name := propNames.At(i)
 		prop, ok := obj.Property(name)
 		if !ok {
 			// Missing property - write as clear

@@ -1,0 +1,113 @@
+package engine
+
+import (
+	"testing"
+
+	"github.com/MongooseMoo/barn/builtins"
+	dbstore "github.com/MongooseMoo/barn/db/store"
+	"github.com/MongooseMoo/barn/task"
+	"github.com/MongooseMoo/barn/types"
+)
+
+func taskQueueLimitStore(t *testing.T) *dbstore.Store {
+	t.Helper()
+	store := newConflictTestStore(t)
+	limit := dbstore.NewProperty(types.NewInt(1), 0, dbstore.PropRead|dbstore.PropWrite, false, true)
+	if code := store.DirectTxn().DefineProperty(0, "queued_task_limit", limit); code != types.E_NONE {
+		t.Fatal(code)
+	}
+	return store
+}
+
+func TestConcurrentForkAndSuspendShareQueueLimit(t *testing.T) {
+	rt := NewRuntime(taskQueueLimitStore(t))
+	t.Cleanup(rt.Stop)
+	fork := rt.GetTask(rt.CreateForegroundTask(0, compileTestProgram(t, rt.registry, `
+		try fork id (60) endfork return id; except e (E_QUOTA) return e[1]; endtry
+	`)))
+	suspend := rt.GetTask(rt.CreateForegroundTask(0, compileTestProgram(t, rt.registry, "return `suspend(60) ! E_QUOTA';")))
+	start := make(chan struct{})
+	finished := make(chan error, 2)
+	for _, queued := range []*Task{fork, suspend} {
+		go func() {
+			<-start
+			finished <- rt.runTask(queued)
+		}()
+	}
+	close(start)
+	for range 2 {
+		if err := <-finished; err != nil {
+			t.Fatal(err)
+		}
+	}
+	quota := types.NewErr(types.E_QUOTA)
+	if suspend.GetState() == task.TaskSuspended {
+		if fork.Result.Flow != types.FlowReturn || !fork.Result.Val.Equal(quota) {
+			t.Fatalf("fork result = %+v, want E_QUOTA beside admitted suspension", fork.Result)
+		}
+	} else if suspend.Result.Flow != types.FlowReturn || !suspend.Result.Val.Equal(quota) || fork.Result.Val.Type() != types.TYPE_INT {
+		t.Fatalf("fork result = %+v and suspend result = %+v, want fork ID and E_QUOTA", fork.Result, suspend.Result)
+	}
+}
+
+func TestForkQueueLimitFreesDiscardedAttempt(t *testing.T) {
+	store := taskQueueLimitStore(t)
+	attempts := 0
+	conflict := builtins.BuiltinFunc(func(_ *builtins.Execution, _ []types.Value) types.Result {
+		attempts++
+		if attempts == 1 {
+			if code := store.DirectTxn().SetPropertyValue(0, "v", types.NewInt(1)); code != types.E_NONE {
+				return types.Err(code)
+			}
+		}
+		return types.Ok(types.NewInt(0))
+	})
+	rt := newTestRuntimeWithBuiltins(t, store, testBuiltinSlot("force_conflict_once", 0, 0, nil, &conflict))
+	t.Cleanup(rt.Stop)
+	parent := rt.GetTask(rt.CreateForegroundTask(0, compileTestProgram(t, rt.registry, `
+		v = #0.v; fork id (60) endfork force_conflict_once(); return {v, id};
+	`)))
+	if err := rt.runTask(parent); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 2 || parent.Result.Flow != types.FlowReturn || parent.Result.Val.Type() != types.TYPE_LIST {
+		t.Fatalf("attempts = %d, result = %+v, want a retried successful fork", attempts, parent.Result)
+	}
+	id := parent.Result.Val.Get(2).Int()
+	if got := parent.Result.Val.Get(1).Int(); got != 1 || id <= 0 {
+		t.Fatalf("result = %v, want updated value and successful fork ID", parent.Result.Val)
+	}
+	count := 0
+	for _, queued := range rt.taskManager.Unfinished() {
+		if _, counted := queued.BackgroundQueueOwner(); counted {
+			if queued.ID != id {
+				t.Errorf("a discarded fork remained queued as task %d, want only %d", queued.ID, id)
+			}
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("%d background tasks remain queued, want 1", count)
+	}
+}
+
+func TestForkQueueLimitCountsRestoredQueuedContinuation(t *testing.T) {
+	rt := NewRuntime(taskQueueLimitStore(t))
+	t.Cleanup(rt.Stop)
+	// A native checkpoint restores a woken continuation in the runnable queue
+	// without calling Resume on the newly constructed task state.
+	restored := NewTask(9001, 7, 1000, 5)
+	restored.Kind = task.TaskSuspendedTask
+	restored.PushFrame(types.ActivationFrame{Programmer: 0})
+	restored.SetState(task.TaskQueued)
+	rt.taskManager.RegisterTask(restored)
+	parent := rt.GetTask(rt.CreateForegroundTask(0, compileTestProgram(t, rt.registry, `
+		try fork id (60) endfork return id; except e (E_QUOTA) return e[1]; endtry
+	`)))
+	if err := rt.runTask(parent); err != nil {
+		t.Fatal(err)
+	}
+	if !parent.Result.Val.Equal(types.NewErr(types.E_QUOTA)) {
+		t.Fatalf("fork result = %+v, want E_QUOTA beside restored continuation", parent.Result)
+	}
+}

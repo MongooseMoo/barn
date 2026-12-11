@@ -13,7 +13,6 @@ import (
 	"slices"
 	"sort"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -978,21 +977,19 @@ func (s *Runtime) handOffSuspended(t *Task, ctx *task.Context, bcVM *vm.VM, anon
 }
 
 // reportUncaughtException kills a task whose slice ended in an uncaught
-// exception and reports it: the timeout hook for an exhausted fork, then
-// #0:handle_uncaught_error, then the fallback traceback. The slice's own
+// exception and reports it through the appropriate database hook and, if
+// unhandled, the fallback traceback. The slice's own
 // writes are already committed and the commit gate released by the time it
 // runs.
 func (s *Runtime) reportUncaughtException(t *Task, scope *admission.Scope, result types.Result, attemptTicks, executedTicks int64) {
 	t.SetState(task.TaskKilled)
 	handled := false
-	timedOut := false
-	isDatabaseHandler := t.Context.ServerInitiated && t.This == 0 && (t.VerbName == "handle_uncaught_error" || t.VerbName == "handle_task_timeout")
-	if !isDatabaseHandler && t.Result.Error == types.E_MAXREC && resultValueContains(t.Result.Val, "tick") {
-		timedOut = true
-		handled = s.callTaskTimeoutHook(t, scope, "ticks")
-	} else if !isDatabaseHandler && t.Result.Error == types.E_MAXREC && resultValueContains(t.Result.Val, "seconds limit exceeded") {
-		timedOut = true
-		handled = s.callTaskTimeoutHook(t, scope, "seconds")
+	var timeoutResource string
+	switch result.Reason {
+	case types.ExceptionReasonTickBudget:
+		timeoutResource = "ticks"
+	case types.ExceptionReasonSecondsBudget:
+		timeoutResource = "seconds"
 	}
 	// Prefer the activation stack snapshotted at raise time (carried on the
 	// result): the live call stack has already unwound, so it would report the
@@ -1002,13 +999,17 @@ func (s *Runtime) reportUncaughtException(t *Task, scope *admission.Scope, resul
 	if len(stack) == 0 {
 		stack = types.ExpandBuiltinFrames(t.GetCallStack())
 	}
+	isDatabaseHandler := t.Context.ServerInitiated && t.This == 0 && (t.VerbName == "handle_uncaught_error" || t.VerbName == "handle_task_timeout")
+	if !isDatabaseHandler && timeoutResource != "" {
+		handled = s.callTaskTimeoutHook(t, scope, stack, timeoutResource)
+	}
 
 	// Toast gives #0:handle_uncaught_error the first opportunity to handle
 	// every uncaught task exception. A truthy return or a suspended handler
 	// suppresses the fallback traceback. The handler itself runs with database
 	// traceback dispatch disabled, so an error there falls back to the original
 	// task's traceback instead of recursively invoking the same hook.
-	if !handled && !isDatabaseHandler && !timedOut {
+	if !isDatabaseHandler && timeoutResource == "" {
 		// Count every uncaught task exception here, before #0:handle_uncaught_error
 		// gets its chance: a handled error is still an uncaught one, and on the real
 		// Mongoose workload each one is a global write to $wiz_utils.traceback_log.
@@ -1049,7 +1050,7 @@ func (s *Runtime) reportUncaughtException(t *Task, scope *admission.Scope, resul
 		// When a database's eval verb catches the error itself — e.g. Test.db
 		// wraps results as {status, result} — the task completes normally and
 		// never reaches this branch. Tick exhaustion keeps its friendlier line.
-		if t.VerbName == "eval" && t.Result.Error == types.E_MAXREC && resultValueContains(t.Result.Val, "tick") {
+		if t.VerbName == "eval" && result.Reason == types.ExceptionReasonTickBudget {
 			s.sendTaskLine(t.Owner, "Task ran out of ticks", t.Context.CommandDiagnostic)
 		} else {
 			result.CallStack = stack
@@ -1646,11 +1647,7 @@ func cloneContextForRetry(ctx *task.Context) *task.Context {
 	return &clone
 }
 
-func (s *Runtime) callTaskTimeoutHook(t *Task, scope *admission.Scope, resource string) bool {
-	stack := t.Result.CallStack
-	if len(stack) == 0 {
-		stack = types.ExpandBuiltinFrames(t.GetCallStack())
-	}
+func (s *Runtime) callTaskTimeoutHook(t *Task, scope *admission.Scope, stack []types.ActivationFrame, resource string) bool {
 	stackValues := make([]types.Value, 0, len(stack))
 	for i := len(stack) - 1; i >= 0; i-- {
 		stackValues = append(stackValues, stack[i].ToList(true, s.session.IncludeRTVars(t.Context)))
@@ -1666,13 +1663,6 @@ func (s *Runtime) callTaskTimeoutHook(t *Task, scope *admission.Scope, resource 
 		types.NewList(traceValues),
 	}, t.Owner, "", func(id int64) { s.BindCommandDiagnostic(id, t.Context.CommandDiagnostic) }, scope, true)
 	return err == nil && (result.Flow == types.FlowSuspend || (result.Flow != types.FlowException && result.Val.Truthy()))
-}
-
-func resultValueContains(value types.Value, text string) bool {
-	if value.IsNone() {
-		return false
-	}
-	return strings.Contains(strings.ToLower(value.String()), strings.ToLower(text))
 }
 
 func (s *Runtime) sendTaskLine(player types.ObjID, line string, diagnostic *metrics.Command) {
@@ -1707,7 +1697,14 @@ func (s *Runtime) drainForks(t *task.State, bcVM *vm.VM, result types.Result) ty
 	for result.Flow == types.FlowFork {
 		var childID int64
 		if result.ForkInfo != nil {
-			childID = s.CreateForkedTask(t, result.ForkInfo)
+			ctx := bcVM.Context
+			if !s.taskManager.withBackgroundQueueSlot(ctx.StoreTxn, ctx.Programmer, func() {
+				childID = s.CreateForkedTask(t, result.ForkInfo)
+			}) {
+				bcVM.RejectFork(types.E_QUOTA)
+				result = bcVM.Resume()
+				continue
+			}
 		}
 		bcVM.SetForkResult(childID)
 		result = bcVM.Resume()

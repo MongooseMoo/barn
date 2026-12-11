@@ -364,23 +364,43 @@ func TestListRangeChecksQuotaBeforeAllocation(t *testing.T) {
 		{math.MinInt64, math.MaxInt64},
 		{math.MaxInt64, math.MinInt64},
 	} {
-		requireError(t, runListRangeBytecode(bounds[0], bounds[1], nil), types.E_QUOTA)
+		ctx := task.NewContext()
+		ctx.PendingEffects = []task.PendingEffect{{
+			Kind: task.PendingEffectServerOptions,
+			ServerOptions: &task.PendingServerOptions{
+				MaxListValueBytes:  1021,
+				MaxConcatCatchable: true,
+			},
+		}}
+		requireError(t, runListRangeBytecode(bounds[0], bounds[1], ctx), types.E_QUOTA)
 	}
 }
 
-func TestListRangeUsesExclusivePendingQuota(t *testing.T) {
-	for _, limit := range []int{64, 65} {
+func TestListRangeUsesInclusivePendingQuota(t *testing.T) {
+	for _, limit := range []int{31, 63, 64, 65} {
 		ctx := task.NewContext()
 		ctx.PendingEffects = []task.PendingEffect{{
 			Kind:          task.PendingEffectServerOptions,
-			ServerOptions: &task.PendingServerOptions{MaxListValueBytes: limit},
+			ServerOptions: &task.PendingServerOptions{MaxListValueBytes: limit, MaxConcatCatchable: true},
 		}}
 		result := runListRangeBytecode(1, 2, ctx)
-		if limit == 64 {
+		if limit < 64 {
 			requireError(t, result, types.E_QUOTA)
 		} else if result.Flow != types.FlowReturn || result.Val.String() != `{1, 2}` {
 			t.Fatalf("range with byte limit %d = %+v, want {1, 2}", limit, result)
 		}
+	}
+}
+
+func TestListRangeUncatchableQuotaAbortsForSeconds(t *testing.T) {
+	ctx := task.NewContext()
+	ctx.PendingEffects = []task.PendingEffect{{
+		Kind:          task.PendingEffectServerOptions,
+		ServerOptions: &task.PendingServerOptions{MaxListValueBytes: 63},
+	}}
+	result := runListRangeBytecode(1, 2, ctx)
+	if result.Flow != types.FlowException || result.Error != types.E_MAXREC || result.Reason != types.ExceptionReasonSecondsBudget {
+		t.Fatalf("range over uncatchable quota = %+v, want seconds-budget abort", result)
 	}
 }
 

@@ -3,7 +3,6 @@ package command
 import (
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/MongooseMoo/barn/metrics"
 	"github.com/MongooseMoo/barn/preposition"
@@ -36,7 +35,6 @@ func NewParsedCommand() *ParsedCommand {
 
 type prepositionAlias struct {
 	prep      preposition.Spec
-	alias     string
 	remaining []string
 }
 
@@ -47,7 +45,7 @@ var prepositionAliases = func() map[string][]prepositionAlias {
 		for _, alias := range prep.Aliases() {
 			words := strings.Fields(alias)
 			if len(words) != 0 {
-				index[words[0]] = append(index[words[0]], prepositionAlias{prep, alias, words[1:]})
+				index[words[0]] = append(index[words[0]], prepositionAlias{prep, words[1:]})
 			}
 		}
 	}
@@ -55,8 +53,8 @@ var prepositionAliases = func() map[string][]prepositionAlias {
 }()
 
 // findPreposition finds a preposition in the word list
-// Returns the preposition, start and end indexes, and matched alias; none uses indexes -1.
-func findPreposition(words []string) (preposition.Spec, int, int, string) {
+// Returns the preposition and start and end indexes; none uses indexes -1.
+func findPreposition(words []string) (preposition.Spec, int, int) {
 	for i, word := range words {
 		for _, candidate := range prepositionAliases[strings.ToLower(word)] {
 			end := i + 1 + len(candidate.remaining)
@@ -71,17 +69,20 @@ func findPreposition(words []string) (preposition.Spec, int, int, string) {
 				}
 			}
 			if match {
-				return candidate.prep, i, end, candidate.alias
+				return candidate.prep, i, end
 			}
 		}
 	}
 
-	return preposition.None, -1, -1, ""
+	return preposition.None, -1, -1
 }
 
 // tokenizeCommandWords returns the decoded words and the exclusive byte end
 // of the first emitted word in the original input.
 func tokenizeCommandWords(input string) ([]string, int) {
+	if input == "" {
+		return nil, 0
+	}
 	var shortCommand [9]string
 	words := shortCommand[:0]
 	var current strings.Builder
@@ -101,7 +102,6 @@ func tokenizeCommandWords(input string) ([]string, int) {
 				current.WriteByte(input[i+1])
 				i += 2
 			} else {
-				current.WriteByte(ch)
 				i++
 			}
 			continue
@@ -111,11 +111,9 @@ func tokenizeCommandWords(input string) ([]string, int) {
 			i++
 			continue
 		}
-		if unicode.IsSpace(rune(ch)) && !inQuotes {
+		if ch == ' ' && !inQuotes {
 			if transformed {
-				if current.Len() > 0 {
-					words = append(words, current.String())
-				}
+				words = append(words, current.String())
 				current.Reset()
 				transformed = false
 			} else if start < i {
@@ -134,9 +132,7 @@ func tokenizeCommandWords(input string) ([]string, int) {
 		i++
 	}
 	if transformed {
-		if current.Len() > 0 {
-			words = append(words, current.String())
-		}
+		words = append(words, current.String())
 	} else if start < i {
 		words = append(words, input[start:i])
 	}
@@ -147,35 +143,22 @@ func tokenizeCommandWords(input string) ([]string, int) {
 }
 
 func CommandWordList(input string) []string {
-	words, _ := commandLineWords(strings.TrimLeftFunc(input, unicode.IsSpace))
+	words, _ := tokenizeCommandWords(strings.TrimLeft(input, " "))
 	return words
-}
-
-func commandLineWords(input string) ([]string, int) {
-	if input == "" {
-		return nil, 0
-	}
-	switch input[0] {
-	case '"', ':', ';':
-		words := []string{input[:1]}
-		rest, _ := tokenizeCommandWords(input[1:])
-		return append(words, rest...), 1
-	default:
-		return tokenizeCommandWords(input)
-	}
 }
 
 // ParseCommand parses player input into a structured command
 func ParseCommand(input string) *ParsedCommand {
-	input = strings.TrimLeftFunc(input, unicode.IsSpace)
-	originalWords, verbEnd := commandLineWords(input)
+	input = strings.TrimLeft(input, " ")
+	originalWords, verbEnd := tokenizeCommandWords(input)
 	cmd := NewParsedCommand()
 	cmd.Words = originalWords
 
 	if len(originalWords) == 0 {
 		return cmd
 	}
-	cmd.Verb = originalWords[0]
+	// Shortcut expansion affects command dispatch only. The command hook
+	// receives Words just as the player typed them, without shortcut expansion.
 	switch input[0] {
 	case '"':
 		cmd.Verb = "say"
@@ -185,22 +168,18 @@ func ParseCommand(input string) *ParsedCommand {
 		cmd.Verb = "eval"
 	}
 
-	if len(originalWords) == 1 {
-		return cmd
+	if cmd.Verb != "" {
+		cmd.Argstr = input[1:]
+		cmd.Args, _ = tokenizeCommandWords(cmd.Argstr)
+	} else {
+		cmd.Verb = originalWords[0]
+		cmd.Args = slices.Clone(originalWords[1:])
+		cmd.Argstr = strings.TrimLeft(input[verbEnd:], " ")
 	}
-
-	// Rest are arguments
-	restWords := slices.Clone(originalWords[1:])
-	cmd.Args = restWords
-
-	argStart := verbEnd
-	for argStart < len(input) && unicode.IsSpace(rune(input[argStart])) {
-		argStart++
-	}
-	cmd.Argstr = input[argStart:]
 
 	// Find preposition in the argument words
-	prep, prepStart, prepEnd, prepstr := findPreposition(restWords)
+	restWords := cmd.Args
+	prep, prepStart, prepEnd := findPreposition(restWords)
 
 	if prep == preposition.None {
 		// No preposition - everything is the direct object. Build it from the
@@ -210,7 +189,7 @@ func ParseCommand(input string) *ParsedCommand {
 		cmd.Dobjstr = strings.Join(restWords, " ")
 	} else {
 		cmd.Prep = prep
-		cmd.Prepstr = prepstr
+		cmd.Prepstr = strings.Join(restWords[prepStart:prepEnd], " ")
 
 		// Words before preposition are direct object
 		if prepStart > 0 {

@@ -28,12 +28,51 @@ func TestConnectionQueriesTreatBootedConnectionAsGone(t *testing.T) {
 		{"connection_name_lookup", []types.Value{target}},
 		{"set_connection_option", []types.Value{target, types.NewStr("binary"), types.NewInt(1)}},
 		{"connection_options", []types.Value{target}},
+		{"connection_option", []types.Value{target, types.NewStr("binary")}},
 	}
 	for _, tc := range cases {
 		res := admitTestBuiltin(tc.name, ctx, tc.args)
 		if res.Flow != types.FlowException || res.Error != types.E_INVARG {
 			t.Errorf("%s on a booted connection = %+v, want E_INVARG", tc.name, res)
 		}
+	}
+}
+
+func TestConnectionQueryPermissionOrderWithoutConnection(t *testing.T) {
+	target := types.NewObj(7)
+	option := types.NewStr("binary")
+	tests := []struct {
+		name string
+		args []types.Value
+		want types.ErrorCode
+	}{
+		{"connection_name", []types.Value{target}, types.E_PERM},
+		{"connection_name_lookup", []types.Value{target}, types.E_PERM},
+		{"connection_info", []types.Value{target}, types.E_INVARG},
+		{"connection_options", []types.Value{target}, types.E_INVARG},
+		{"connection_options", []types.Value{target, option}, types.E_INVARG},
+		{"connection_option", []types.Value{target, option}, types.E_INVARG},
+		{"buffered_output_length", []types.Value{target}, types.E_INVARG},
+	}
+	hosts := []struct {
+		name    string
+		manager ConnectionManager
+	}{
+		{name: "no connection manager"},
+		{name: "disconnected", manager: &stubConnManager{}},
+	}
+	for _, host := range hosts {
+		t.Run(host.name, func(t *testing.T) {
+			ctx := ctxWithConnManager(host.manager)
+			ctx.Player = target.ID()
+			ctx.Programmer = 8
+			ctx.IsWizard = false
+			for _, test := range tests {
+				if got := admitTestBuiltin(test.name, ctx, test.args); !got.IsError() || got.Error != test.want {
+					t.Errorf("%s = %+v, want %s", test.name, got, test.want)
+				}
+			}
+		})
 	}
 }
 
