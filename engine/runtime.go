@@ -378,11 +378,8 @@ func (s *Runtime) acquireExecutionContext(ctx *task.Context, taskID int64) {
 	}
 	s.mu.Lock()
 	owners := s.lifecycle.ExecutionContexts[ctx]
-	if owners == nil {
-		owners = make(map[int64]int)
-		s.lifecycle.ExecutionContexts[ctx] = owners
-	}
-	owners[taskID]++
+	owners.Acquire(taskID)
+	s.lifecycle.ExecutionContexts[ctx] = owners
 	s.mu.Unlock()
 }
 
@@ -391,13 +388,11 @@ func (s *Runtime) releaseExecutionContext(ctx *task.Context, taskID int64) {
 		return
 	}
 	s.mu.Lock()
-	owners := s.lifecycle.ExecutionContexts[ctx]
-	if count := owners[taskID]; count > 1 {
-		owners[taskID] = count - 1
-	} else if count == 1 {
-		delete(owners, taskID)
-		if len(owners) == 0 {
+	if owners, ok := s.lifecycle.ExecutionContexts[ctx]; ok {
+		if owners.Release(taskID) {
 			delete(s.lifecycle.ExecutionContexts, ctx)
+		} else {
+			s.lifecycle.ExecutionContexts[ctx] = owners
 		}
 	}
 	s.mu.Unlock()
@@ -418,17 +413,7 @@ func (s *Runtime) executionContextClaim(ctx *task.Context) (ownerID int64, claim
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	owners := s.lifecycle.ExecutionContexts[ctx]
-	if len(owners) == 0 {
-		return 0, false, false
-	}
-	if len(owners) != 1 {
-		return 0, true, false
-	}
-	for id := range owners {
-		return id, true, true
-	}
-	return 0, false, false
+	return s.lifecycle.ExecutionContexts[ctx].Claim()
 }
 
 func (s *Runtime) acquireSweepContext(ctx *task.Context) {

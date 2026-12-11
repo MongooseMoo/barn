@@ -183,7 +183,14 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 	var rerunTicks int64
 	// The task's timeline, while diagnostics tracking is on (task_timeline.go).
 	tl := s.timelineFor(t)
-	gate := sliceGate{holds: &s.gateHolds, key: gateHolderKey{This: t.This, Verb: t.VerbName}, tracked: tl != nil}
+	gate := sliceGatePool.Get().(*sliceGate)
+	*gate = sliceGate{holds: &s.gateHolds, key: gateHolderKey{This: t.This, Verb: t.VerbName}, tracked: tl != nil}
+	defer func() {
+		// Later defers drop the grant, detach VM/context callbacks, and
+		// finish diagnostics before the gate becomes available to another slice.
+		*gate = sliceGate{}
+		sliceGatePool.Put(gate)
+	}()
 	// The attempt's shared gate waits, for the timeline; nil (no allocation)
 	// without one.
 	var waits *attemptWaits
@@ -453,7 +460,7 @@ retryAttempt:
 		ctx.StoreTxn.NoteCommitGateWait(gateWait)
 		ctx.StoreTxn.NoteBoundary(builtin)
 		canRerun := canRetry && !ctx.LiveStoreMutated && attempt < maxConflictRetryAttempts
-		publishedWrites, errCode := s.renewUnderGate(ctx, &t.State, &gate)
+		publishedWrites, errCode := s.renewUnderGate(ctx, &t.State, gate)
 		slog.Debug("irreversible-effect boundary",
 			slog.Int64("task_id", t.ID), slog.String("verb", t.VerbName),
 			slog.Duration("gate_wait", gateWait),
@@ -523,7 +530,7 @@ retryAttempt:
 	lagInfo := lagInvocation{definer: t.VerbLoc, verb: t.VerbName, invoked: t.VerbName,
 		this: types.NewObj(t.This), player: ctx.Player, programmer: ctx.Programmer, receiver: t.This}
 	vmStarted := time.Now()
-	bcVM, result, launchErr = s.launchSlice(t, ctx, bcVM, preempt, attempt, sliceEntryTicks, started, execReadyAt, &lagInfo, &gate)
+	bcVM, result, launchErr = s.launchSlice(t, ctx, bcVM, preempt, attempt, sliceEntryTicks, started, execReadyAt, &lagInfo, gate)
 	vmElapsed := time.Since(vmStarted)
 	if launchErr == nil {
 		t.Result = result
@@ -1060,6 +1067,8 @@ func (s *Runtime) reportUncaughtException(t *Task, scope *admission.Scope, resul
 	t.ClearCallStack()
 }
 
+var sliceGatePool = sync.Pool{New: func() any { return new(sliceGate) }}
+
 // sliceGate is one task slice's hold on the store's exclusive commit gate. A
 // slice takes it when it can no longer afford to lose a commit and gives it
 // back once that attempt's commit is decided.
@@ -1505,8 +1514,10 @@ type taskRetryState struct {
 	canRetry bool
 	// rebuildVM restores a continuation or reconstructs a fork's first run.
 	// A fresh task simply reruns its immutable Program.
-	rebuildVM func() *vm.VM
-	saved     task.RetrySnapshot
+	rebuildVM  func() *vm.VM
+	saved      task.RetrySnapshot
+	context    task.Context
+	hasContext bool
 }
 
 // taskIsConflictRetryable admits fresh programs and yielded continuations to
@@ -1601,10 +1612,18 @@ func (s *Runtime) captureTaskRetryState(t *Task) taskRetryState {
 		return taskRetryState{}
 	}
 	saved := t.RetryStateSnapshot()
-	saved.Context = cloneContextForRetry(saved.Context)
 	state := taskRetryState{
 		canRetry: taskIsConflictRetryable(t),
 		saved:    saved,
+	}
+	if saved.Context != nil {
+		state.context = *saved.Context
+		state.hasContext = true
+		state.context.StoreTxn = state.context.Store.DirectTxn()
+		state.context.PendingEffects = nil
+		// The boundary callback belongs to the original attempt.
+		state.context.BeforeIrreversibleEffect = nil
+		state.saved.Context = nil
 	}
 	if machine := t.VM(); machine != nil && machine.IsYielded() {
 		checkpoint := machine.CheckpointForRetry()
@@ -1617,7 +1636,7 @@ func (s *Runtime) captureTaskRetryState(t *Task) taskRetryState {
 	return state
 }
 
-func (state taskRetryState) restore(t *Task) {
+func (state *taskRetryState) restore(t *Task) {
 	if t == nil || !state.canRetry {
 		return
 	}
@@ -1627,23 +1646,12 @@ func (state taskRetryState) restore(t *Task) {
 		t.SetVM(nil)
 	}
 	saved := state.saved
-	saved.Context = cloneContextForRetry(saved.Context)
-	if saved.Context != nil {
-		saved.Context.TaskID = t.ID
+	if state.hasContext {
+		ctx := state.context
+		ctx.TaskID = t.ID
+		saved.Context = &ctx
 	}
 	t.RestoreRetryState(saved)
-}
-
-func cloneContextForRetry(ctx *task.Context) *task.Context {
-	if ctx == nil {
-		return nil
-	}
-	clone := *ctx
-	clone.StoreTxn = clone.Store.DirectTxn()
-	clone.PendingEffects = nil
-	// A boundary callback belongs to its attempt and can keep its retry state alive.
-	clone.BeforeIrreversibleEffect = nil
-	return &clone
 }
 
 func (s *Runtime) callTaskTimeoutHook(t *Task, scope *admission.Scope, resource string) bool {
