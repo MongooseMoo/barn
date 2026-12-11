@@ -101,6 +101,17 @@ func (p *InputProcessor) EnqueueInput(evt command.InputEvent) {
 		evt.Complete()
 		return
 	}
+	if evt.ConnID > 0 && !evt.AtFront && !evt.IsDisconnect && !evt.IsTimeout && evt.UserHook == "" && p.workersMu.TryLock() {
+		// An established lane can accept ordinary input directly when no
+		// earlier ingress is waiting. Contention and backlog use the bounded
+		// ingress path below.
+		if len(p.inputQueue) == 0 && p.workers[evt.ConnID] != nil {
+			p.dispatchLocked(evt)
+			p.workersMu.Unlock()
+			return
+		}
+		p.workersMu.Unlock()
+	}
 	select {
 	case p.inputQueue <- evt:
 		select {

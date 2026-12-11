@@ -113,6 +113,32 @@ func TestAdmissionCapOneForcedInputCannotBlockItsOwnLane(t *testing.T) {
 	}
 }
 
+func TestInputRoutingKeepsEarlierIngressAheadOfDirectLaneInput(t *testing.T) {
+	store := dbstore.NewStore()
+	runtime := engine.NewRuntime(store)
+	t.Cleanup(runtime.Stop)
+	processor := NewInputProcessor(store, runtime)
+	t.Cleanup(processor.cancel)
+	const connID = 17
+	lane := &inputLane{ready: make(chan struct{}, 1)}
+	processor.workers[connID] = lane // Keep the lane parked so the test controls ingress transfer.
+
+	processor.EnqueueInput(command.InputEvent{ConnID: connID, Line: "already routed"})
+	processor.EnqueueInput(command.InputEvent{ConnID: connID, AtFront: true, Line: "priority"})
+	processor.EnqueueInput(command.InputEvent{ConnID: connID, Line: "after priority"})
+	if got := len(processor.inputQueue); got != 2 {
+		t.Fatalf("ingress has %d events, want 2 after routing the first line directly", got)
+	}
+	for i, want := range []string{"priority", "already routed", "after priority"} {
+		if got, ok := processor.ReadPendingInput(0, connID); !ok || got != want {
+			t.Fatalf("pending input %d = (%q, %t), want %q", i, got, ok, want)
+		}
+	}
+	if got, ok := processor.ReadPendingInput(0, connID); ok {
+		t.Fatalf("unexpected pending input %q", got)
+	}
+}
+
 func TestInputStopCompletesAcceptedAndLaterEvents(t *testing.T) {
 	rt := engine.NewRuntime(dbstore.NewStore())
 	defer rt.Stop()
