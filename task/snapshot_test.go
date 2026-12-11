@@ -168,3 +168,55 @@ func TestQueuedTaskInfoRoundsStartTimeLikeCheckpoint(t *testing.T) {
 		t.Fatalf("suspended wake time = %d, want rounded %d", got, want)
 	}
 }
+
+func TestQueuedReadTaskUsesConnectionPlayerUntilWoken(t *testing.T) {
+	const player, programmer types.ObjID = 2, 3
+	for _, http := range []bool{false, true} {
+		tk := NewState(72, programmer, 1000, 1)
+		tk.Status = TaskSuspended
+		tk.StartTime = IndefiniteSuspendStartTime
+		reader, author := types.ObjID(player), types.ObjID(programmer)
+		if http {
+			tk.IsHTTPReadSuspended, tk.HTTPReadConnection = true, player
+		} else {
+			tk.ReadingPlayer = player
+		}
+		if _, visible := tk.QueuedTaskSnapshot(&author, false, true); visible {
+			t.Fatalf("http=%t: reader counted for the verb programmer", http)
+		}
+		row, visible := tk.QueuedTaskSnapshot(&reader, false, false)
+		if !visible || !row.Reading || row.Info.Get(2).Int() != -1 || row.Info.Get(5).Obj() != player {
+			t.Fatalf("http=%t: player got row %+v, visible=%v", http, row, visible)
+		}
+		tk.Status, tk.wokenUnrun = TaskQueued, true
+		tk.WakeTime = time.Unix(200, 0)
+		row, visible = tk.QueuedTaskSnapshot(&author, false, false)
+		if !visible || row.Reading || row.Info.Get(2).Int() != 200 || row.Info.Get(5).Obj() != programmer {
+			t.Fatalf("http=%t: programmer got woken row %+v, visible=%v", http, row, visible)
+		}
+	}
+}
+
+func TestQueuedTaskBytesIncludeRetainedValues(t *testing.T) {
+	tk := NewState(72, 2, 1000, 1)
+	tk.Status = TaskQueued
+	tk.ForkInfo = &types.ForkInfo{Variables: map[string]types.Value{"testing": types.NewStr("short")}}
+	small := tk.ToQueuedTaskInfo(false).Get(10).Int()
+	tk.ForkInfo.Variables["testing"] = types.NewStr("longer retained value")
+	if large := tk.ToQueuedTaskInfo(false).Get(10).Int(); small <= 0 || large <= small {
+		t.Fatalf("fork byte estimates small=%d large=%d", small, large)
+	}
+
+	tk.Status = TaskSuspended
+	frame := types.ActivationFrame{RuntimeVariableSnapshot: &types.RuntimeVariableSnapshot{
+		Names: []string{"testing"}, Values: []types.Value{types.NewStr("short")},
+	}}
+	tk.CallStack = []types.ActivationFrame{frame}
+	small = tk.ToQueuedTaskInfo(false).Get(10).Int()
+	tk.CallStack[0].RuntimeVariableSnapshot = &types.RuntimeVariableSnapshot{
+		Names: []string{"testing"}, Values: []types.Value{types.NewStr("longer retained value")},
+	}
+	if large := tk.ToQueuedTaskInfo(false).Get(10).Int(); small <= 0 || large <= small {
+		t.Fatalf("suspension byte estimates small=%d large=%d", small, large)
+	}
+}

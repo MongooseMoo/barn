@@ -156,15 +156,15 @@ func (vm *VM) executeCallBuiltin(funcID int) error {
 	return nil
 }
 
-// getPrimitivePrototypeFromStore returns the prototype object ID for a primitive value
-// by reading the appropriate property (str_proto, int_proto, etc.) from #0.
-// Returns ObjNothing if no prototype is configured for this type.
-// Primitive prototypes are configured through #0's *_proto properties.
-func getPrimitivePrototypeFromStore(txn *dbstore.StoreTxn, val types.Value) types.ObjID {
+// getVerbPrototypeFromStore reads the numbered prototype configured for a
+// primitive or invalid numbered receiver, or returns ObjNothing.
+func getVerbPrototypeFromStore(txn *dbstore.StoreTxn, val types.Value) types.ObjID {
 	var propName string
 	switch val.Type() {
 	case types.TYPE_INT:
 		propName = "int_proto"
+	case types.TYPE_OBJ:
+		propName = "obj_proto"
 	case types.TYPE_FLOAT:
 		propName = "float_proto"
 	case types.TYPE_STR:
@@ -186,7 +186,7 @@ func getPrimitivePrototypeFromStore(txn *dbstore.StoreTxn, val types.Value) type
 		return types.ObjNothing
 	}
 
-	if isObjLike(propValue) {
+	if propValue.Type() == types.TYPE_OBJ {
 		protoID := propValue.ID()
 		if txn.Valid(protoID) {
 			return protoID

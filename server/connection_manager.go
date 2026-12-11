@@ -40,7 +40,6 @@ type listenerRecord struct {
 	tls            bool
 	tlsConfig      *tls.Config
 	httpServer     *http.Server
-	primary        bool
 	accepting      bool
 	done           chan struct{}
 }
@@ -168,9 +167,7 @@ func (cm *ConnectionManager) StartAccepting() {
 	}
 }
 
-// CloseListeners closes listener admission and every bound listener, including
-// startup-owned primary listeners. RemoveListener preserves the MOO-level
-// rule that primary listeners cannot be removed at runtime.
+// CloseListeners closes listener admission and every remaining bound listener.
 func (cm *ConnectionManager) CloseListeners() {
 	cm.mu.Lock()
 	cm.closing = true
@@ -312,7 +309,6 @@ func (cm *ConnectionManager) registerListener(socket net.Listener, spec listener
 		iface:          spec.Interface,
 		tls:            spec.Protocol == listener.ProtocolTLS || spec.Protocol == listener.ProtocolSecureWebSocket,
 		tlsConfig:      tlsConfig,
-		primary:        primary,
 		done:           make(chan struct{}),
 	}
 	if desc.Protocol == listener.ProtocolWebSocket || desc.Protocol == listener.ProtocolSecureWebSocket {
@@ -629,7 +625,7 @@ func (cm *ConnectionManager) connectionCounts() (open, players int) {
 	return open, players
 }
 
-// ConnectedPlayers returns list of connected player ObjIDs.
+// ConnectedPlayers returns connected player ObjIDs in newest connection order.
 // When showAll is false (default), only connections that have completed login
 // (non-zero ConnectionTime) are included, matching Toast's semantics.
 // When showAll is true, all connections including unlogged ones are returned.
@@ -655,19 +651,10 @@ func (cm *ConnectionManager) ConnectedPlayers(showAll bool) []types.ObjID {
 		connected = append(connected, connectedPlayer{player: player, conn: conn})
 	}
 
-	sort.SliceStable(connected, func(i, j int) bool {
-		left := connected[i].conn.ConnectionTime
-		right := connected[j].conn.ConnectionTime
-		if left.Equal(right) {
-			return connected[i].player < connected[j].player
-		}
-		if left.IsZero() {
-			return false
-		}
-		if right.IsZero() {
-			return true
-		}
-		return left.After(right)
+	// The ID is assigned at registration and stays with the physical connection
+	// when login or SwitchPlayer updates the player and login timestamp.
+	sort.Slice(connected, func(i, j int) bool {
+		return connected[i].conn.ID > connected[j].conn.ID
 	})
 
 	players := make([]types.ObjID, 0, len(connected))
@@ -825,10 +812,6 @@ func (cm *ConnectionManager) RemoveListener(desc listener.Descriptor) error {
 	if record == nil {
 		cm.mu.Unlock()
 		return fmt.Errorf("listener not found")
-	}
-	if record.primary {
-		cm.mu.Unlock()
-		return fmt.Errorf("cannot remove primary listener")
 	}
 	delete(cm.listeners, key)
 	wait := record.accepting

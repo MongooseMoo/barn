@@ -1,0 +1,29 @@
+name: waif_arguments
+requires: {config: [managed_server]}
+tests:
+  - name: waif_isa_and_object_argument_errors
+    permission: wizard
+    statement: |
+      base = create(#-1);
+      c = create(base);
+      add_verb(c, {player, "rxd", "make"}, {"this", "none", "this"});
+      set_verb_code(c, "make", {"return new_waif();"});
+      w = c:make();
+      relation = {isa(w, c), isa(w, base), isa(w, base, 1) == base,
+                  isa(w, {base}, 1) == base, isa(w, #0), `isa(w, w) ! ANY'};
+      obj = {`parent(w) ! ANY', `ancestors(w) ! ANY', `descendants(w) ! ANY',
+             `recycle(w) ! ANY', `object_bytes(w) ! ANY', `chparent(w, base) ! ANY',
+             `chparents(w, {base}) ! ANY', `chparent(w, "invalid") ! ANY',
+             `chparents(w, {"invalid"}) ! ANY'};
+      meta = {`clear_property(w, "x") ! ANY', `verbs(w) ! ANY',
+              `verb_info(w, "make") ! ANY', `verb_info(w, {}) ! ANY',
+              `verb_info(w, 0) ! ANY', `verb_code(w, "make") ! ANY',
+              `verb_code(w, {}) ! ANY', `respond_to(w, "make") ! ANY',
+              `disassemble(w, "make") ! ANY', `disassemble(w, {}) ! ANY'};
+      recycle(c);
+      recycle(base);
+      return {relation, obj, meta};
+    expect:
+      value: [[1, 1, 1, 1, 0, E_TYPE],
+              [E_INVARG, E_INVARG, E_INVARG, E_INVARG, E_INVIND, E_INVARG, E_INVARG, E_TYPE, E_TYPE],
+              [E_INVARG, E_INVARG, E_INVARG, E_TYPE, E_INVARG, E_INVARG, E_TYPE, E_INVARG, E_INVARG, E_TYPE]]

@@ -2,6 +2,7 @@ package builtins
 
 import (
 	dbstore "github.com/MongooseMoo/barn/db/store"
+	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -54,6 +55,15 @@ func (r *Session) IsProtectedBuiltin(name string) bool {
 	}
 	set := r.runtime.protected.Load()
 	return set != nil && set.byName[name]
+}
+
+// IsProtectedBuiltinForTask reads the protection flag for a name using the
+// task's reloaded option snapshot when it has one.
+func (r *Session) IsProtectedBuiltinForTask(ctx *task.Context, name string) bool {
+	if ctx != nil && ctx.ServerOptions != nil && ctx.ServerOptions.ProtectedBuiltins != nil {
+		return ctx.ServerOptions.ProtectedBuiltins[name]
+	}
+	return r.IsProtectedBuiltin(name)
 }
 
 // isProtectedEntry is IsProtectedBuiltin for the dispatch hot path: no string

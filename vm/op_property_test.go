@@ -144,6 +144,47 @@ func TestBuiltinPropertyProtectionOption(t *testing.T) {
 	if _, errCode := setBuiltinProperty(session, store.DirectTxn(), 1, "r", types.NewInt(1), ctx); errCode != types.E_PERM {
 		t.Fatalf("owner setting protected r returned %v, want E_PERM", errCode)
 	}
+
+	machine := NewVM(store, session)
+	machine.Context = ctx
+	ctx.StoreTxn = store.DirectTxn()
+	for _, tt := range []struct {
+		name, key string
+		object    types.ObjID
+		wizard    bool
+		options   *task.PendingServerOptions
+		access    propAccess
+		want      types.ErrorCode
+	}{
+		{name: "owner and mixed-case protected property", key: "R", object: 1, want: types.E_PERM},
+		{name: "wizard reads protected property", key: "R", object: 1, wizard: true},
+		{name: "owner reads unprotected property", key: "name", object: 1},
+		{name: "invalid receiver takes precedence", key: "R", object: 999, want: types.E_INVIND},
+		{
+			name: "reload clears published protection", key: "R", object: 1,
+			options: &task.PendingServerOptions{ProtectedBuiltins: map[string]bool{}},
+		},
+		{
+			name: "reload protects keyed read", key: "Last_Move", object: 1, access: propKeyRead,
+			options: &task.PendingServerOptions{ProtectedBuiltins: map[string]bool{"last_move": true}},
+			want:    types.E_PERM,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx.IsWizard = tt.wizard
+			ctx.ServerOptions = tt.options
+			machine.Push(types.NewObj(tt.object))
+			err := machine.executeGetPropAccess(tt.key, true, tt.access)
+			if tt.want == types.E_NONE {
+				if err != nil {
+					t.Fatal(err)
+				}
+				machine.Pop()
+			} else if err == nil || errorCode(err) != tt.want {
+				t.Fatalf("read returned %v, want %s", err, tt.want)
+			}
+		})
+	}
 }
 
 func builtinPropertyTestStore(t *testing.T, user bool) *dbstore.Store {
