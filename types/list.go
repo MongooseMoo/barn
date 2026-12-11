@@ -316,6 +316,24 @@ func NewList2(first, second Value) Value {
 	return listValue(newSliceList2(first, second))
 }
 
+// NewSmallList copies up to six literal elements into the list allocation.
+func NewSmallList(values []Value) Value {
+	holder := new(struct {
+		list     sliceList
+		elements [6]Value
+	})
+	holder.list.elements = holder.elements[:len(values):len(values)]
+	copy(holder.list.elements, values)
+	holder.list.finalizableInitial = finalizableNone
+	for _, value := range values {
+		if value.CouldHoldFinalizable() {
+			holder.list.finalizableInitial = finalizableUnknown
+			break
+		}
+	}
+	return listValue(&holder.list)
+}
+
 func newSliceList2(first, second Value) *sliceList {
 	holder := struct {
 		list     sliceList
