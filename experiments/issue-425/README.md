@@ -43,6 +43,41 @@ retry logged `say` timeouts with queued and running saved frames. The
 ratios across these arms do not establish flight recorder overhead. Keep
 recording off by default pending a complete comparison on a quiet host.
 
+### Earlier Linux arms on Empiricist
+
+The original controller's raw records show four completed Linux/amd64 arms
+on Empiricist. Every arm restored 40/40 queued and 37/37 suspended tasks,
+exited zero, and reported zero failed and unsettled commands at both player
+counts. Two recorder-on one-player arms each logged two uncaught exceptions.
+Acknowledgement measurements below retain those arms as observed.
+
+| Recorder | Completed at 1p | Completed at 16p | Peak sampled one-minute load | Most active CI workers | Idle-host comparison |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Off 1 | 555 | 3990 | 26.25 | 8 | Excluded |
+| On 1 | 615 | 5105 | 31.95 | 8 | Excluded |
+| On 2 | 1003 | 6724 | 26.14 | 8 | Excluded |
+| Off 2 | 1697 | 9989 | 3.00 | 0 | Eligible |
+
+The fourth arm's Windows CPU mean was 5.8% at admission and 5.2% after
+drain. The first three crossed the load cutoff with CI activity during the
+run. The quiet off arm alone does not establish overhead. Raw results,
+fingerprints and five-second load records remain in
+`/root/.local/state/barn/issue-425-c7YL4lvm` on Empiricist.
+
+The eligible off arm recorded 56.54 acknowledged commands/s at one player
+and 331.22 at 16, using elapsed time through drain. The respective p50/p99
+were 11.57/183.18 ms and 26.00/331.04 ms. The allocation baselines were
+36,628 and 14,648 allocations per command. The quiet on/off rerun uses
+the exact same test binary and inputs. The controller keeps five-second
+load and CI worker samples and checks Windows CPU at each boundary.
+
+Keep the recorder opt-in. The quiet differential results show a small cost
+on several isolated workloads, while the real workload has one quiet
+recorder-off arm. Disk snapshot cost is outside these measurements.
+The default configuration retains a five-second window target and a 32 MiB
+size hint when enabled, with one-second slow-checkpoint capture. The focused
+endpoint, cooldown and retention tests passed on the current branch.
+
 ## Differential microbenchmarks
 
 Use the same Linux Barn binary and stock Toast with
