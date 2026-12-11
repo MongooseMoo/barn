@@ -622,7 +622,7 @@ func (cm *ConnectionManager) connectionCounts() (open, players int) {
 		}
 	}
 	for _, conn := range cm.playerConns {
-		if !conn.ConnectionTime.IsZero() && conn.ctx.Err() == nil {
+		if !conn.loginTimestamp().IsZero() && conn.ctx.Err() == nil {
 			players++
 		}
 	}
@@ -631,7 +631,7 @@ func (cm *ConnectionManager) connectionCounts() (open, players int) {
 
 // ConnectedPlayers returns list of connected player ObjIDs.
 // When showAll is false (default), only connections that have completed login
-// (non-zero ConnectionTime) are included, matching Toast's semantics.
+// are included, matching Toast's semantics.
 // When showAll is true, all connections including unlogged ones are returned.
 func (cm *ConnectionManager) ConnectedPlayers(showAll bool) []types.ObjID {
 	cm.mu.Lock()
@@ -639,11 +639,12 @@ func (cm *ConnectionManager) ConnectedPlayers(showAll bool) []types.ObjID {
 
 	type connectedPlayer struct {
 		player types.ObjID
-		conn   *Connection
+		login  time.Time
 	}
 	connected := make([]connectedPlayer, 0, len(cm.playerConns))
 	for player, conn := range cm.playerConns {
-		if !showAll && conn.ConnectionTime.IsZero() {
+		login := conn.loginTimestamp()
+		if !showAll && login.IsZero() {
 			continue
 		}
 		// A booted connection is closed at once but leaves playerConns only
@@ -652,12 +653,12 @@ func (cm *ConnectionManager) ConnectedPlayers(showAll bool) []types.ObjID {
 		if conn.ctx.Err() != nil {
 			continue
 		}
-		connected = append(connected, connectedPlayer{player: player, conn: conn})
+		connected = append(connected, connectedPlayer{player: player, login: login})
 	}
 
 	sort.SliceStable(connected, func(i, j int) bool {
-		left := connected[i].conn.ConnectionTime
-		right := connected[j].conn.ConnectionTime
+		left := connected[i].login
+		right := connected[j].login
 		if left.Equal(right) {
 			return connected[i].player < connected[j].player
 		}
@@ -1098,7 +1099,6 @@ func (cm *ConnectionManager) SwitchPlayer(oldPlayer, newPlayer types.ObjID) erro
 	// connected_players() requires (server.cc); a login that suspended in
 	// do_login_command never reaches loginPlayer to stamp it.
 	conn.SetPlayer(newPlayer)
-	conn.ConnectionTime = time.Now()
 	cm.playerConns[newPlayer] = conn
 	enqueue := cm.connectionEventHandler
 	cm.mu.Unlock()

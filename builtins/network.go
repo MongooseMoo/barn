@@ -1610,7 +1610,7 @@ func builtinConnectedSeconds(ctx *Execution, args []types.Value) types.Result {
 
 	seconds := conn.ConnectedSeconds()
 	if seconds < 0 {
-		seconds = 0
+		return types.Err(types.E_INVARG)
 	}
 	return types.Ok(types.NewInt(seconds))
 }
