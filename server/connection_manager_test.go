@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -336,6 +337,32 @@ func (t *recordingTransport) isClosed() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.closed
+}
+
+func TestConnectedPlayersUsesAcceptanceOrderAcrossLogin(t *testing.T) {
+	cm := NewConnectionManager(0)
+	older := cm.NewConnectionFromTransport(newRecordingTransport("older"))
+	newer := cm.NewConnectionFromTransport(newRecordingTransport("newer"))
+	newerID := types.ObjID(-newer.ID)
+
+	if err := cm.SwitchPlayer(types.ObjID(-older.ID), 9); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := cm.ConnectedPlayers(true), []types.ObjID{newerID, 9}; !slices.Equal(got, want) {
+		t.Fatalf("connected_players(1) = %v, want %v", got, want)
+	}
+	if got, want := cm.ConnectedPlayers(false), []types.ObjID{9}; !slices.Equal(got, want) {
+		t.Fatalf("connected_players() = %v, want %v", got, want)
+	}
+	if err := cm.SwitchPlayer(newerID, 4); err != nil {
+		t.Fatal(err)
+	}
+	if err := cm.SwitchPlayer(9, 2); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := cm.ConnectedPlayers(false), []types.ObjID{4, 2}; !slices.Equal(got, want) {
+		t.Fatalf("connected_players() after switching players = %v, want %v", got, want)
+	}
 }
 
 func TestCheckpointConnectionsPreservesPlayerListenerPairs(t *testing.T) {
