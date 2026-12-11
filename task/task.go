@@ -502,7 +502,7 @@ func (t *State) publishParkedWakeLocked() {
 		t.parkedWake.Store(&indefiniteParkedWake)
 		return
 	}
-	if current := t.parkedWake.Load(); current != nil && *current == t.WakeTime {
+	if current := t.parkedWake.Load(); current != nil && current.Equal(t.WakeTime) {
 		return
 	}
 	wake := t.WakeTime
