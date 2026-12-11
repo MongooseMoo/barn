@@ -189,6 +189,10 @@ type SettlementObserver interface {
 	TaskExecutionChanged(active bool, readier *State)
 }
 
+type readWaiterObserver interface {
+	TaskReadingChanged(previous, player types.ObjID, queueSeq int64)
+}
+
 func (t *State) RecordExecutionHandoff(at time.Time) {
 	t.executionHandoffUnixNano.Store(at.UnixNano())
 }
@@ -218,7 +222,28 @@ func (t *State) ReadingPlayerValue() types.ObjID {
 func (t *State) SetReadingPlayer(player types.ObjID) {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
+	previous := t.ReadWaiterLocked()
 	t.ReadingPlayer = player
+	t.noteReadWaiterLocked(previous)
+}
+
+// ReadWaiterLocked is the player this task is suspended reading from.
+// The caller holds Mu.
+func (t *State) ReadWaiterLocked() types.ObjID {
+	if t.Status == TaskSuspended {
+		return t.ReadingPlayer
+	}
+	return types.ObjNothing
+}
+
+func (t *State) noteReadWaiterLocked(previous types.ObjID) {
+	player := t.ReadWaiterLocked()
+	if previous == types.ObjNothing && player == types.ObjNothing {
+		return
+	}
+	if observer, ok := t.settlement.(readWaiterObserver); ok {
+		observer.TaskReadingChanged(previous, player, t.QueueSeq)
+	}
 }
 
 // ForkNotStarted reports whether the task is a fork that has not yet begun
@@ -439,7 +464,9 @@ func (t *State) setStateLocked(state TaskState) {
 	if t.settlement != nil && state == TaskQueued && t.Status != TaskQueued {
 		t.settlement.TaskBecameQueued(time.Time{})
 	}
+	previousReader := t.ReadWaiterLocked()
 	t.Status = state
+	t.noteReadWaiterLocked(previousReader)
 	if state != TaskQueued {
 		t.wokenUnrun = false
 	}
@@ -704,6 +731,7 @@ func (t *State) RestoreRetryState(saved RetrySnapshot) {
 	callStack := cloneActivationFrames(saved.CallStack)
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
+	previousReader := t.ReadWaiterLocked()
 	t.Result = types.Result{}
 	t.CallStack = callStack
 	t.TaskLocal = saved.TaskLocal
@@ -719,6 +747,7 @@ func (t *State) RestoreRetryState(saved RetrySnapshot) {
 	// The runtime replays the instruction budget, but retains this slice's
 	// seconds deadline. Only a real wake starts a new background time budget.
 	t.Context = saved.Context
+	t.noteReadWaiterLocked(previousReader)
 }
 
 // ContextValue returns the current execution context pointer safely.
@@ -815,7 +844,12 @@ func (t *State) SetCancelFunc(cancel context.CancelFunc) {
 func (t *State) SetQueueSeq(sequence int64) {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
+	t.setQueueSeqLocked(sequence)
+}
+
+func (t *State) setQueueSeqLocked(sequence int64) {
 	t.QueueSeq = sequence
+	t.noteReadWaiterLocked(t.ReadWaiterLocked())
 }
 
 // PrepareYieldRequeue stamps a zero-delay suspension and its enqueue order as
@@ -827,7 +861,7 @@ func (t *State) PrepareYieldRequeue(sequence int64, now time.Time) {
 	if t.WakeTime.IsZero() {
 		t.WakeTime = now
 	}
-	t.QueueSeq = sequence
+	t.setQueueSeqLocked(sequence)
 }
 
 // MarkCommitYield records that the current slice is ending at a yin() that
@@ -1322,8 +1356,8 @@ func (t *State) resumeAndClaimLocked(value types.Value) bool {
 	if t.Status != TaskSuspended || t.IsExecSuspended || t.executionActive {
 		return false
 	}
-	t.ReadingPlayer = types.ObjNothing
 	t.setStateLocked(TaskRunning)
+	t.ReadingPlayer = types.ObjNothing
 	t.WakeValue = value
 	t.IsHTTPReadSuspended = false
 	if t.StartTime.Equal(IndefiniteSuspendStartTime) {
