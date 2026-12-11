@@ -336,6 +336,7 @@ jobs:
             --moo-suite-path=builtins/queued_eval_fork_name.yaml \
             --moo-suite-path=builtins/chparent_descendant_properties.yaml \
             --moo-suite-path=builtins/clear_property_metadata.yaml \
+            --moo-suite-path=builtins/hierarchy_object_identity.yaml \
             --moo-suite-path=builtins/renumber_owner_reads.yaml \
             --moo-suite-path=builtins/finished_tasks_anonymous_receiver.yaml \
             --moo-suite-path=builtins/reset_max_object_reuse.yaml \

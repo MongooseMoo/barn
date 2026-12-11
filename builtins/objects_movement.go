@@ -193,35 +193,31 @@ func builtinOccupants(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 
-	// Validate all items are valid objects.
-	for i := 1; i <= objectList.Len(); i++ {
-		item := objectList.Get(i)
-		if !isObjectRef(item) {
-			return types.Err(types.E_INVARG)
-		}
-		if !validForRead(ctx, item.ID()) {
-			return types.Err(types.E_INVARG)
-		}
-	}
-
-	// Parse optional args
+	// Validate the parent shape before checking the contents.
 	checkParent := len(args) >= 2
 	var parents []types.ObjID
 	if checkParent {
 		// Second arg can be OBJ or LIST of OBJs
 		switch args[1].Type() {
-		case types.TYPE_OBJ, types.TYPE_ANON:
+		case types.TYPE_OBJ:
 			parents = []types.ObjID{args[1].ID()}
 		case types.TYPE_LIST:
 			for i := 1; i <= args[1].Len(); i++ {
 				item := args[1].Get(i)
-				if !isObjectRef(item) {
+				if item.Type() != types.TYPE_OBJ {
 					return types.Err(types.E_TYPE)
 				}
 				parents = append(parents, item.ID())
 			}
 		default:
 			return types.Err(types.E_TYPE)
+		}
+	}
+
+	for i := 1; i <= objectList.Len(); i++ {
+		item := objectList.Get(i)
+		if item.Type() != types.TYPE_OBJ || !validForRead(ctx, item.ID()) {
+			return types.Err(types.E_INVARG)
 		}
 	}
 
@@ -276,7 +272,7 @@ func builtinOccupants(ctx *Execution, args []types.Value) types.Result {
 
 		// Add to results if both conditions pass
 		if parentMatches && playerMatches {
-			result = append(result, types.NewObj(objID))
+			result = append(result, item)
 		}
 	}
 
