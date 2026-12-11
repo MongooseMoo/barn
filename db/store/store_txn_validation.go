@@ -55,6 +55,7 @@ func (tx *StoreTxn) validateReadsLocked() types.ErrorCode {
 	}
 	if !isolationprobe.Fault("relationship-reads") {
 		tx.validateObjectReadsLocked(&errCode, ConflictRelationship, tx.relationshipReads)
+		tx.validateLocationReadsLocked(&errCode)
 		tx.validateObjectReadsLocked(&errCode, ConflictChildren, tx.childrenReads)
 	}
 	earlier := errCode
@@ -166,6 +167,23 @@ func (tx *StoreTxn) validateObjectReadsLocked(first *types.ErrorCode, kind Confl
 		}
 		if liveVersion := objectReadVersion(kind, live); liveVersion != version {
 			tx.noteConflict(first, types.E_INVARG, ReadConflict{Kind: kind, ObjID: objID, Read: version, Live: liveVersion})
+		}
+	}
+}
+
+func (tx *StoreTxn) validateLocationReadsLocked(first *types.ErrorCode) {
+	for id, read := range tx.locationReads {
+		if tx.createdObject(id) != nil {
+			continue
+		}
+		live := tx.store.liveObjectLocked(id)
+		c := ReadConflict{Kind: ConflictRelationship, ObjID: id, Read: read.version}
+		if !validLiveObject(live) {
+			c.Missing = true
+			tx.noteConflict(first, types.E_INVIND, c)
+		} else if live.location != read.location {
+			c.Live = live.relationshipVersion
+			tx.noteConflict(first, types.E_INVARG, c)
 		}
 	}
 }

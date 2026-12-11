@@ -40,7 +40,7 @@ func TestPcreMatchChecksResultListBudget(t *testing.T) {
 			want := pcreMatchList(t, subject, pattern, 1, mode.all)
 			args := []types.Value{types.NewStr(subject), types.NewStr(pattern), types.NewInt(1), types.NewInt(mode.all)}
 			ctx := newTestExecution()
-			limits := &task.PendingServerOptions{MaxListValueBytes: types.ValueBytes(want)}
+			limits := &task.PendingServerOptions{MaxListValueBytes: types.ValueBytes(want), MaxConcatCatchable: true}
 			ctx.PendingEffects = []task.PendingEffect{{Kind: task.PendingEffectServerOptions, ServerOptions: limits}}
 			if result := admitTestBuiltin("pcre_match", ctx, args); !result.IsNormal() || !result.Val.Equal(want) {
 				t.Fatalf("pcre_match at budget = %+v, want %v", result, want)

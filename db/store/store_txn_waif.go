@@ -361,26 +361,20 @@ func (tx *StoreTxn) moveWaifValues(objID types.ObjID, from, to string) {
 		tx.store.mu.RLock()
 		defer tx.store.mu.RUnlock()
 	}
-	tx.store.waifRegistryMu.RLock()
-	defer tx.store.waifRegistryMu.RUnlock()
 	for _, class := range classes {
-		for _, weak := range tx.store.waifRegistry[class] {
-			value, alive := weak.Value()
-			if !alive {
-				continue
-			}
+		tx.store.visitClassWaifs(class, func(_ types.WaifIdentity, value types.Value) {
 			image, ec := tx.waifImageLocked(value)
 			if ec != types.E_NONE {
-				continue
+				return
 			}
 			if image.staged == nil {
 				if _, held := image.base.Property(move.from); !held {
-					continue
+					return
 				}
 				image.stage()
 			}
 			moveWaifProperties(image, []waifMove{move})
-		}
+		})
 	}
 }
 
@@ -419,31 +413,25 @@ func (tx *StoreTxn) moveUnstagedWaifValuesLocked(ts uint64) {
 	if len(moves) == 0 {
 		return
 	}
-	s.waifRegistryMu.RLock()
-	defer s.waifRegistryMu.RUnlock()
 	for class, classMoves := range moves {
-		for identity, weak := range s.waifRegistry[class] {
+		s.visitClassWaifs(class, func(identity types.WaifIdentity, value types.Value) {
 			if _, read := tx.waifs[identity]; read {
-				continue
-			}
-			value, alive := weak.Value()
-			if !alive {
-				continue
+				return
 			}
 			live, ok := value.WaifImageAt(s.waifs.domain, s.readTimestamp())
 			if !ok {
-				continue
+				return
 			}
 			for _, move := range classMoves {
 				if _, held := live.Property(move.from); held {
 					image := &waifTxnImage{value: value, base: live}
 					image.stage()
 					moveWaifProperties(image, classMoves)
-					s.publishWaifLocked(image, ts)
+					s.recordWaifPublication(image, ts)
 					break
 				}
 			}
-		}
+		})
 	}
 }
 
@@ -477,7 +465,6 @@ type waifHistoryEntry struct {
 	identity types.WaifIdentity
 	weak     types.WeakWaif
 	due      uint64
-	index    int // position in waifHistoryQueue
 }
 
 // waifHistoryQueue is a container/heap ordered by due, so a floor advance
@@ -488,12 +475,9 @@ func (q waifHistoryQueue) Len() int           { return len(q) }
 func (q waifHistoryQueue) Less(i, j int) bool { return q[i].due < q[j].due }
 func (q waifHistoryQueue) Swap(i, j int) {
 	q[i], q[j] = q[j], q[i]
-	q[i].index, q[j].index = i, j
 }
 func (q *waifHistoryQueue) Push(x any) {
-	entry := x.(*waifHistoryEntry)
-	entry.index = len(*q)
-	*q = append(*q, entry)
+	*q = append(*q, x.(*waifHistoryEntry))
 }
 func (q *waifHistoryQueue) Pop() any {
 	old := *q
@@ -507,6 +491,19 @@ func (q *waifHistoryQueue) Pop() any {
 func (s *Store) publishWaifLocked(image *waifTxnImage, ts uint64) {
 	s.waifs.mu.Lock()
 	defer s.waifs.mu.Unlock()
+	s.recordWaifPublicationLocked(image, ts)
+	floor := s.historyFloor()
+	isolationprobe.Pause("waif/floor-sampled")
+	s.pruneWaifHistoryLocked(floor)
+}
+
+func (s *Store) recordWaifPublication(image *waifTxnImage, ts uint64) {
+	s.waifs.mu.Lock()
+	s.recordWaifPublicationLocked(image, ts)
+	s.waifs.mu.Unlock()
+}
+
+func (s *Store) recordWaifPublicationLocked(image *waifTxnImage, ts uint64) {
 	image.value.PublishWaifImage(s.waifs.domain, ts, image.staged, image.names, image.invalidClass || image.base.InvalidClass())
 	image.base, _ = image.value.WaifImageAt(s.waifs.domain, ts)
 	image.staged = nil
@@ -523,16 +520,6 @@ func (s *Store) publishWaifLocked(image *waifTxnImage, ts uint64) {
 		heap.Push(&s.waifs.queue, entry)
 	}
 	entry.weak = image.value.WeakWaif()
-	s.advertiseWaifHistoryLocked()
-	floor := s.historyFloor()
-	isolationprobe.Pause("waif/floor-sampled")
-	if due, retained := image.value.PruneWaifImages(s.waifs.domain, floor); !retained {
-		delete(s.waifs.history, identity)
-		heap.Remove(&s.waifs.queue, entry.index)
-	} else if due != entry.due {
-		entry.due = due
-		heap.Fix(&s.waifs.queue, entry.index)
-	}
 	s.advertiseWaifHistoryLocked()
 }
 
@@ -551,24 +538,22 @@ func (s *Store) advertiseWaifHistoryLocked() {
 // floor has not reached it, without the floor scan's exclusive lock.
 func (s *Store) pruneWaifHistory() {
 	due := s.waifs.due.Load()
-	if due == 0 {
+	if due == 0 || s.clock.Load() < due {
 		return
 	}
 	if oldest, live := s.oldestLiveReadTS(); live && oldest < due {
 		return
 	}
-	if s.historyFloor() < due {
-		return
-	}
 	s.waifs.mu.Lock()
 	defer s.waifs.mu.Unlock()
-	s.pruneWaifHistoryLocked()
+	if due := s.waifs.due.Load(); due != 0 && s.clock.Load() >= due {
+		s.pruneWaifHistoryLocked(s.historyFloor())
+	}
 }
 
 // pruneWaifHistoryLocked visits the histories due at the current floor and no
 // others. A history that keeps superseded images is due again above the floor.
-func (s *Store) pruneWaifHistoryLocked() {
-	floor := s.historyFloor()
+func (s *Store) pruneWaifHistoryLocked(floor uint64) {
 	for len(s.waifs.queue) != 0 && s.waifs.queue[0].due <= floor {
 		entry := s.waifs.queue[0]
 		s.waifs.pruneVisits++

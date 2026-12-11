@@ -22,6 +22,7 @@ func (s *Store) BeginSnapshotAfter(prev *StoreTxn) *StoreTxn {
 	prev.store = nil // consumed: a second BeginSnapshotAfter(prev) begins plainly
 	tx.scalarReads, prev.scalarReads = reusableMap(prev.scalarReads), nil
 	tx.relationshipReads, prev.relationshipReads = reusableMap(prev.relationshipReads), nil
+	tx.locationReads, prev.locationReads = reusableMap(prev.locationReads), nil
 	tx.propertyReads, prev.propertyReads = reusableMap(prev.propertyReads), nil
 	tx.propertyScans, prev.propertyScans = reusableMap(prev.propertyScans), nil
 	tx.propertyShapeScans, prev.propertyShapeScans = reusableMap(prev.propertyShapeScans), nil

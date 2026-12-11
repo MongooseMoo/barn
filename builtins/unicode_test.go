@@ -128,12 +128,12 @@ func TestStringWidthAndGraphemes(t *testing.T) {
 	}
 }
 
-func TestPcreReplacePreservesInvalidBytes(t *testing.T) {
+func TestPcreReplaceSanitizesInvalidBytesAfterMatching(t *testing.T) {
 	for _, tc := range []struct{ subject, spec, want string }{
-		{"caf\xe9 bar", "s/bar/baz/", "caf\xe9 baz"},
-		{"a\xe9b\xffc", "s/b/B/g", "a\xe9B\xffc"},
-		{"x\xe9y", "s/x(.)y/[$1]/", "[\xe9]"},
-		{"é\xe9", "s/é/e/", "e\xe9"},
+		{"caf\xe9 bar", "s/bar/baz/", "caf  baz"},
+		{"a\xe9b\xffc", "s/b/B/g", "a B c"},
+		{"x\xe9y", "s/x(.)y/[$1]/", "[ ]"},
+		{"é\xe9", "s/é/e/", "e "},
 	} {
 		res := admitTestBuiltin("pcre_replace", newTestExecution(), []types.Value{str(tc.subject), str(tc.spec)})
 		if res.Flow != types.FlowNormal || res.Val.Str() != tc.want {

@@ -223,7 +223,8 @@ func (vm *VM) executeScatter() error {
 		return typeMismatchError(val.Type(), types.TYPE_LIST)
 	}
 
-	length := val.Len()
+	elements := val.Elements()
+	length := len(elements)
 	// Toast raises E_ARGS with its default message for either count mismatch.
 	if length < required || (!hasRest && length > targets) {
 		return MooError{Code: types.E_ARGS}
@@ -245,11 +246,8 @@ func (vm *VM) executeScatter() error {
 		var value types.Value
 		switch {
 		case position == rest:
-			elements := make([]types.Value, restLength)
-			for index := range elements {
-				elements[index] = val.Get(position + offset + index)
-			}
-			value = types.NewList(elements)
+			first := position + offset
+			value = val.Slice(first, first+restLength-1)
 			offset += restLength - 1
 		case optional && available == 0:
 			offset--
@@ -258,7 +256,7 @@ func (vm *VM) executeScatter() error {
 			if optional {
 				available--
 			}
-			value = val.Get(position + offset)
+			value = elements[position+offset-1]
 		}
 		vm.releaseLocal(frame.Locals[local])
 		frame.setLocal(local, value)

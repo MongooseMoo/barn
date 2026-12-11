@@ -1,0 +1,58 @@
+name: task_termination_and_caller
+description: Fork roots have no caller, and self-termination aborts the whole task.
+requires:
+  builtins: [kill_task, call_function, task_id, caller_perms, task_perms, suspend, queued_tasks, create, recycle, add_property, add_verb, set_verb_code]
+
+tests:
+  - name: self_kill_preserves_prior_writes_and_skips_handlers_and_continuation
+    permission: wizard
+    statement: |
+      o = create($nothing);
+      add_property(o, "observed", {}, {player, "rw"});
+      add_verb(o, {player, "xd", "stop"}, {"this", "none", "this"});
+      set_verb_code(o, "stop", {
+        "try",
+        "  try this.observed = {1}; `call_function(\"kill_task\", task_id()) ! ANY';",
+        "  except (E_INTRPT) this.observed = {@this.observed, 2};",
+        "  endtry",
+        "finally this.observed = {@this.observed, 3};",
+        "endtry",
+        "this.observed = {@this.observed, 4};"
+      });
+      fork child (0)
+        o:stop();
+        o.observed = {@o.observed, 5};
+      endfork
+      for i in [1..50]
+        suspend(0.02);
+        pending = 0;
+        for row in (queued_tasks())
+          if (row[1] == child) pending = 1; endif
+        endfor
+        if (o.observed && !pending) break; endif
+      endfor
+      answer = o.observed;
+      recycle(o);
+      return answer;
+    expect:
+      value: [1]
+
+  - name: fork_root_has_no_caller_but_nested_verb_sees_fork_programmer
+    permission: wizard
+    statement: |
+      o = create($nothing);
+      add_property(o, "observed", {}, {player, "rw"});
+      add_verb(o, {player, "xd", "observe"}, {"this", "none", "this"});
+      set_verb_code(o, "observe", {"return caller_perms();"});
+      fork (0)
+        o.observed = {caller_perms() == #-1, task_perms() == o:observe()};
+      endfork
+      for i in [1..50]
+        if (o.observed) break; endif
+        suspend(0.02);
+      endfor
+      answer = o.observed;
+      recycle(o);
+      return answer;
+    expect:
+      value: [1, 1]

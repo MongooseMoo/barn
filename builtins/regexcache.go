@@ -35,6 +35,7 @@ type regexpCacheKey struct {
 	anchored      bool
 	rightmost     bool
 	rawPCRE       bool
+	ungreedy      bool
 }
 
 // pcreMatchTimeout is the elapsed budget checked around pattern preparation
@@ -113,7 +114,11 @@ func (p *pcrePattern) MatchString(s string) bool {
 // key space from translated MOO patterns, even when the source text and flags
 // match.
 func cachedPCREPattern(pattern string, caseSensitive bool) (*pcrePattern, error) {
-	key := regexpCacheKey{pattern: pattern, caseSensitive: caseSensitive, rawPCRE: true}
+	return cachedPCREPatternWithMode(pattern, caseSensitive, false)
+}
+
+func cachedPCREPatternWithMode(pattern string, caseSensitive, ungreedy bool) (*pcrePattern, error) {
+	key := regexpCacheKey{pattern: pattern, caseSensitive: caseSensitive, rawPCRE: true, ungreedy: ungreedy}
 
 	regexpCacheMu.RLock()
 	entry, ok := regexpCache[key]
@@ -129,7 +134,7 @@ func cachedPCREPattern(pattern string, caseSensitive bool) (*pcrePattern, error)
 	if !caseSensitive {
 		opts |= regexp2.IgnoreCase
 	}
-	compiledPattern, groups, sequentialGroups, err := scanPCREPattern(pattern)
+	compiledPattern, groups, sequentialGroups, err := scanPCREPattern(pattern, ungreedy)
 	var re *regexp2.Regexp
 	if err == nil {
 		re, err = regexp2.Compile(compiledPattern, opts)
@@ -137,7 +142,9 @@ func cachedPCREPattern(pattern string, caseSensitive bool) (*pcrePattern, error)
 	if err == nil {
 		re.MatchTimeout = pcreMatchTimeout
 		p := &pcrePattern{re: re, groups: groups, groupKeys: pcreGroupKeys(groups), sequentialGroups: sequentialGroups}
-		compilePCRERE2(p, pattern, caseSensitive)
+		if !ungreedy {
+			compilePCRERE2(p, pattern, caseSensitive)
+		}
 		entry = regexpCacheEntry{pcre: p}
 	} else {
 		entry = regexpCacheEntry{err: err}

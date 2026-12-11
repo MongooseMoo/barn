@@ -171,6 +171,9 @@ func (tx *StoreTxn) AdoptLiveRelationships(objIDs ...types.ObjID) types.ErrorCod
 		obj.relationshipVersion = live.relationshipVersion
 		obj.childrenVersion = live.childrenVersion
 		lazySet(&tx.relationshipReads, objID, live.relationshipVersion)
+		if _, read := tx.locationReads[objID]; read {
+			tx.locationReads[objID] = readLocation(live)
+		}
 		if _, read := tx.childrenReads[objID]; read {
 			tx.childrenReads[objID] = live.childrenVersion
 		}
@@ -187,6 +190,7 @@ func (tx *StoreTxn) ForgetObject(objID types.ObjID) {
 	lazySet(&tx.objects, objID, nil)
 	delete(tx.scalarReads, objID)
 	delete(tx.relationshipReads, objID)
+	delete(tx.locationReads, objID)
 	delete(tx.childrenReads, objID)
 	delete(tx.propertyScans, objID)
 	delete(tx.propertyShapeScans, objID)

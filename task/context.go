@@ -173,6 +173,7 @@ func (note PendingNotification) ByteLength() int {
 type PendingConnectionSwitch struct {
 	OldPlayer types.ObjID
 	NewPlayer types.ObjID
+	Silent    bool
 }
 
 type PendingEffectKind uint8
