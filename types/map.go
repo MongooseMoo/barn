@@ -980,18 +980,18 @@ func (v Value) mapPairsList() [][2]Value {
 // mapEqual is MOO map ==. The common case can pair entries by map key without
 // building either lookup tree.
 func mapEqual(a, b Value) bool {
-	var same *goMap
 	if a.ref == b.ref && a.n == 0 {
-		same = a.goMap()
-		if same.equalityProof.Load()&mapEqualitySelf != 0 {
-			return true
-		}
+		return a.goMap().equalityProof.Load()&mapEqualitySelf != 0 || mapSelfEqual(a, mapEqualitySelf, matchEqualMapEntries, equalOrderedMapPairs)
 	}
-	equal := entriesEqual(a, b, matchEqualMapEntries, equalOrderedMapPairs)
-	if equal && same != nil {
+	return compareMapEntries(a, b, matchEqualMapEntries, equalOrderedMapPairs)
+}
+
+func mapSelfEqual(a Value, selfProof uint32, match func(key, val, otherKey, otherVal Value, found bool) (equal, ordered bool), equalOrdered func(left, right [][2]Value) bool) bool {
+	equal := compareMapEntries(a, a, match, equalOrdered)
+	if equal {
 		// Do not infer reflexivity from identity: keys or nested values
-		// can contain NaN. Cache only the operator's successful comparison.
-		same.equalityProof.Or(mapEqualitySelf)
+		// can contain NaN. Cache success for this equality mode only.
+		a.goMap().equalityProof.Or(selfProof)
 	}
 	return equal
 }
@@ -1012,15 +1012,20 @@ func equalOrderedMapPairs(left, right [][2]Value) bool {
 // MapEntriesEqual compares maps for strict MOO equality by pairing keys.
 // match rejects missing pairs but can request an ordered comparison when it
 // recognizes another possible match. equalOrdered
-// receives two equal-length pair lists in the historical equality order. Either map can
-// supply the first key and value passed to match. Both MOO equality modes
+// receives two equal-length pair lists in the historical equality order. Both
+// callbacks must implement MOO strict equality, since a successful strict
+// self-comparison is cached. Either map can supply the first key and value
+// passed to match. Both MOO equality modes
 // agree on identical ordinary keys and integer values, so the comparison can
 // resolve those pairs without calling match.
 func MapEntriesEqual(a, b Value, match func(key, val, otherKey, otherVal Value, found bool) (equal, ordered bool), equalOrdered func(left, right [][2]Value) bool) bool {
-	return entriesEqual(a, b, match, equalOrdered)
+	if a.ref == b.ref && a.n == 0 {
+		return a.goMap().equalityProof.Load()&mapStrictEqualitySelf != 0 || mapSelfEqual(a, mapStrictEqualitySelf, match, equalOrdered)
+	}
+	return compareMapEntries(a, b, match, equalOrdered)
 }
 
-func entriesEqual(a, b Value, match func(key, val, otherKey, otherVal Value, found bool) (equal, ordered bool), equalOrdered func(left, right [][2]Value) bool) bool {
+func compareMapEntries(a, b Value, match func(key, val, otherKey, otherVal Value, found bool) (equal, ordered bool), equalOrdered func(left, right [][2]Value) bool) bool {
 	count := a.Len()
 	if count != b.Len() {
 		return false
@@ -1041,8 +1046,11 @@ func entriesEqual(a, b Value, match func(key, val, otherKey, otherVal Value, fou
 		}
 	}
 	plain := leftProof&rightProof&mapEqualityPlain != 0
+	if plain && am.index == nil && bm.index == nil && alignedIntEntriesEqual(am.flat, bm.flat) {
+		return true
+	}
 	var ordered, stringMismatch bool
-	if allMatched(a, b, func(key, val, otherKey, otherVal Value, found bool) bool {
+	if allMatched(a, b, plain, func(key, val, otherKey, otherVal Value, found bool) bool {
 		if !plain && mapStringKeyNeedsOrder(key) {
 			ordered = true
 			return false
@@ -1137,9 +1145,10 @@ const (
 )
 
 const (
-	mapEqualitySelf  uint32 = 1 << 31
-	mapEqualityPlain uint32 = 1 << 30
-	mapEqualityFlags        = mapEqualitySelf | mapEqualityPlain
+	mapEqualitySelf       uint32 = 1 << 31
+	mapEqualityPlain      uint32 = 1 << 30
+	mapStrictEqualitySelf uint32 = 1 << 29
+	mapEqualityFlags             = mapEqualitySelf | mapEqualityPlain | mapStrictEqualitySelf
 )
 
 func mapStringMismatchProof(v Value) uint32 {
@@ -1240,7 +1249,32 @@ func (m *goMap) hasKey(predicate func(Value) bool) bool {
 	return false
 }
 
-func allMatched(a, b Value, visit func(key, val, otherKey, otherVal Value, found bool) bool) bool {
+// alignedIntEntryEqual handles entries whose exact keys and integer values
+// agree under both equality modes. The caller must rule out ordered string
+// keys because a different stored key can supply their visible value.
+func alignedIntEntryEqual(a, b *mapEntry) bool {
+	if a.val.tag != int32(TYPE_INT) || b.val.tag != int32(TYPE_INT) || a.val.n != b.val.n {
+		return false
+	}
+	switch a.key.Type() {
+	case TYPE_INT:
+		return b.key.Type() == TYPE_INT && a.key.n == b.key.n
+	case TYPE_STR:
+		return b.key.Type() == TYPE_STR && a.key.Str() == b.key.Str()
+	}
+	return false
+}
+
+func alignedIntEntriesEqual(a, b []flatEntry) bool {
+	for i := range a {
+		if !alignedIntEntryEqual(&a[i].mapEntry, &b[i].mapEntry) {
+			return false
+		}
+	}
+	return true
+}
+
+func allMatched(a, b Value, plain bool, visit func(key, val, otherKey, otherVal Value, found bool) bool) bool {
 	var aIdx, bIdx *mapIndex
 	if a.n == 0 {
 		aIdx = a.goMap().index
@@ -1257,7 +1291,7 @@ func allMatched(a, b Value, visit func(key, val, otherKey, otherVal Value, found
 	}
 	if aIdx != nil {
 		if bIdx != nil {
-			return indexPairMatched(aIdx, bIdx, 0, visit)
+			return indexPairMatched(aIdx, bIdx, 0, plain, visit)
 		}
 		return flatIndexMatched(b, aIdx, visit)
 	}
@@ -1296,7 +1330,7 @@ func allMatched(a, b Value, visit func(key, val, otherKey, otherVal Value, found
 // other map's index. Both tries place a key by the same hash bits, so the walk
 // descends them together and never hashes a key; a subtree the two maps share
 // pairs each entry with itself.
-func indexPairMatched(n, o *mapIndex, depth uint, visit func(key, val, otherKey, otherVal Value, found bool) bool) bool {
+func indexPairMatched(n, o *mapIndex, depth uint, plain bool, visit func(key, val, otherKey, otherVal Value, found bool) bool) bool {
 	switch {
 	case n == nil:
 		return true
@@ -1310,6 +1344,9 @@ func indexPairMatched(n, o *mapIndex, depth uint, visit func(key, val, otherKey,
 			switch {
 			case o == nil:
 			case i < len(o.entries) && o.entries[i].hash == e.hash:
+				if plain && alignedIntEntryEqual(&e.entry.mapEntry, &o.entries[i].entry.mapEntry) {
+					continue
+				}
 				match, found = o.entries[i].entry, true
 			case o.entries != nil:
 				match, found = mapIndexLeafGet(o, e.hash)
@@ -1324,14 +1361,14 @@ func indexPairMatched(n, o *mapIndex, depth uint, visit func(key, val, otherKey,
 	case o == nil || o.entries != nil:
 		// n's keys below here would all sit in o's single leaf, if anywhere.
 		for _, child := range n.children {
-			if child != nil && !indexPairMatched(child, o, depth+1, visit) {
+			if child != nil && !indexPairMatched(child, o, depth+1, plain, visit) {
 				return false
 			}
 		}
 		return true
 	default:
 		for i, child := range n.children {
-			if child != nil && !indexPairMatched(child, o.children[i], depth+1, visit) {
+			if child != nil && !indexPairMatched(child, o.children[i], depth+1, plain, visit) {
 				return false
 			}
 		}
