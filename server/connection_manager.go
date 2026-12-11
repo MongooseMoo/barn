@@ -712,7 +712,14 @@ func (cm *ConnectionManager) RecyclePlayer(player types.ObjID) error {
 
 func sendDisconnectMessage(conn *Connection, store *dbstore.Store, option, fallback string) {
 	// A quiet listener still flushes its queued application output before closing.
-	if conn.Flush() != nil || !conn.PrintMessages() {
+	if conn.Flush() != nil {
+		return
+	}
+	sendServerMessage(conn, store, option, fallback)
+}
+
+func sendServerMessage(conn *Connection, store *dbstore.Store, option, fallback string) {
+	if !conn.PrintMessages() {
 		return
 	}
 	message := types.NewStr(fallback)
@@ -1074,9 +1081,16 @@ func isWebSocketUpgrade(r *http.Request) bool {
 	return false
 }
 
-// SwitchPlayer switches a connection from one player to another
-// This is used during login to switch from negative connection ID to actual player
+// SwitchPlayer installs the new connection identity without sending a banner.
 func (cm *ConnectionManager) SwitchPlayer(oldPlayer, newPlayer types.ObjID) error {
+	return cm.SwitchPlayerWithOptions(oldPlayer, newPlayer, true)
+}
+
+// SwitchPlayerWithOptions publishes a switch and any requested listener banners.
+func (cm *ConnectionManager) SwitchPlayerWithOptions(oldPlayer, newPlayer types.ObjID, silent bool) error {
+	if oldPlayer == newPlayer {
+		return fmt.Errorf("old and new player are the same")
+	}
 	cm.mu.Lock()
 
 	conn := cm.playerConns[oldPlayer]
@@ -1101,9 +1115,16 @@ func (cm *ConnectionManager) SwitchPlayer(oldPlayer, newPlayer types.ObjID) erro
 	conn.ConnectionTime = time.Now()
 	cm.playerConns[newPlayer] = conn
 	enqueue := cm.connectionEventHandler
+	optionStore := cm.optionStore
 	cm.mu.Unlock()
-	if existing != nil && existing != conn {
+	if existing != nil {
+		if !silent {
+			sendServerMessage(existing, optionStore, "redirect_from_msg", "*** Redirecting connection to new port ***")
+			sendServerMessage(conn, optionStore, "redirect_to_msg", "*** Redirecting old connection to this port ***")
+		}
 		_ = existing.Close()
+	} else if !silent {
+		sendServerMessage(conn, optionStore, "connect_msg", "*** Connected ***")
 	}
 	if enqueue != nil {
 		notify := func(player types.ObjID, hook string) {
@@ -1112,9 +1133,7 @@ func (cm *ConnectionManager) SwitchPlayer(oldPlayer, newPlayer types.ObjID) erro
 		if reconnecting {
 			notify(newPlayer, "user_reconnected")
 		} else {
-			if oldPlayer != newPlayer {
-				notify(oldPlayer, "user_disconnected")
-			}
+			notify(oldPlayer, "user_disconnected")
 			notify(newPlayer, "user_connected")
 		}
 	}

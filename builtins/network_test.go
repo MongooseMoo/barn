@@ -123,6 +123,7 @@ type stubConnManager struct {
 type stubSwitch struct {
 	oldPlayer types.ObjID
 	newPlayer types.ObjID
+	silent    bool
 }
 
 func (m *stubConnManager) GetConnection(player types.ObjID) Connection { return m.conn }
@@ -135,8 +136,8 @@ func (m *stubConnManager) BootPlayer(player types.ObjID) error {
 	return nil
 }
 func (m *stubConnManager) RecyclePlayer(player types.ObjID) error { return nil }
-func (m *stubConnManager) SwitchPlayer(oldPlayer, newPlayer types.ObjID) error {
-	m.switches = append(m.switches, stubSwitch{oldPlayer: oldPlayer, newPlayer: newPlayer})
+func (m *stubConnManager) SwitchPlayerWithOptions(oldPlayer, newPlayer types.ObjID, silent bool) error {
+	m.switches = append(m.switches, stubSwitch{oldPlayer: oldPlayer, newPlayer: newPlayer, silent: silent})
 	m.switchedOld = oldPlayer
 	m.switchedNew = newPlayer
 	return nil
@@ -475,11 +476,12 @@ func TestBootPlayerDefersUntilAfterNotifications(t *testing.T) {
 func TestSwitchPlayerDefersUntilTransactionFlush(t *testing.T) {
 	manager := &stubConnManager{conn: &stubConn{id: 7}}
 	store := dbstore.NewStore()
+	addTxnObject(t, store, 8, 8, dbstore.FlagUser)
 	ctx := ctxWithConnManager(manager)
 	ctx.IsWizard = true
 	ctx.StoreTxn = store.BeginSnapshot(0)
 
-	res := admitTestBuiltin("switch_player", ctx, []types.Value{types.NewObj(7), types.NewObj(8)})
+	res := admitTestBuiltin("switch_player", ctx, []types.Value{types.NewObj(7), types.NewObj(8), types.NewInt(1)})
 	if res.IsError() {
 		t.Fatalf("switch_player failed: %v", res.Error)
 	}
@@ -494,8 +496,8 @@ func TestSwitchPlayerDefersUntilTransactionFlush(t *testing.T) {
 	if len(manager.switches) != 1 {
 		t.Fatalf("switches after flush = %#v, want one", manager.switches)
 	}
-	if manager.switches[0].oldPlayer != 7 || manager.switches[0].newPlayer != 8 {
-		t.Fatalf("switch = %#v, want 7->8", manager.switches[0])
+	if manager.switches[0] != (stubSwitch{oldPlayer: 7, newPlayer: 8, silent: true}) {
+		t.Fatalf("switch = %#v, want silent 7->8", manager.switches[0])
 	}
 	if len(ctx.PendingEffects) != 0 {
 		t.Fatalf("pending effects after flush = %d, want 0", len(ctx.PendingEffects))
@@ -505,6 +507,7 @@ func TestSwitchPlayerDefersUntilTransactionFlush(t *testing.T) {
 func TestDiscardPendingConnectionSwitchesDropsDeferredSwitch(t *testing.T) {
 	manager := &stubConnManager{conn: &stubConn{id: 7}}
 	store := dbstore.NewStore()
+	addTxnObject(t, store, 8, 8, dbstore.FlagUser)
 	ctx := ctxWithConnManager(manager)
 	ctx.IsWizard = true
 	ctx.StoreTxn = store.BeginSnapshot(0)
@@ -530,6 +533,7 @@ func TestSwitchPlayerReturnsNoValueOnSuccess(t *testing.T) {
 
 	ctx := ctxWithConnManager(manager)
 	ctx.IsWizard = true
+	addTxnObject(t, ctx.Store, 3, 3, dbstore.FlagUser)
 
 	res := admitTestBuiltin("switch_player", ctx, []types.Value{
 		types.NewObj(2),
