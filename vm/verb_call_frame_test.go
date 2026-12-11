@@ -126,6 +126,18 @@ func TestVerbCallFrameFieldsFromNewAndPooledFrames(t *testing.T) {
 	}
 }
 
+func TestInheritedFrameRootsSurviveScalarProofUpdates(t *testing.T) {
+	root := types.NewWaif(1, 1)
+	caller := &StackFrame{Program: &bytecode.Program{}, CommandEnvironment: [6]types.Value{root, types.NewInt(1)}}
+	machine := NewVM(nil, nil)
+	callee := machine.frameFrom(StackFrame{Program: &bytecode.Program{}, tracksFinalizationLocals: true, noNonLocalFinalizationRoots: true})
+	copyCommandLocals(callee, caller)
+	machine.pushFrame(callee)
+	machine.popFrame()
+	assertValuesEqual(t, "pending frame roots", machine.PendingFinalizations, []types.Value{root})
+	assertValuesEqual(t, "pending WAIFs", machine.PendingWaifs, []types.Value{root})
+}
+
 func TestNestedVerbLocalInvalidatesFinalizationProof(t *testing.T) {
 	store := newBytecodeVerbStore()
 	root := types.NewWaif(1, 1)

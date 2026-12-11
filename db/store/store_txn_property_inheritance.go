@@ -291,120 +291,96 @@ func (tx *StoreTxn) copyInheritedProperties(parents []types.ObjID, owner types.O
 	})
 }
 
-// propagateDefinedProperty stages the inherited slot a define gives each
-// descendant, and changes the txn's private view of it. The writeNow writer has
-// no view to keep and publishes under the lock it read under, so the store's own
-// walk gives the descendants their slots (publishStagedLocked).
+// walkPropertyDescendants visits each reachable numbered child once, and visits
+// its anonymous children when the operation also affects their inherited slots.
+func (tx *StoreTxn) walkPropertyDescendants(objID types.ObjID, anonymous bool, visit func(types.ObjID, *Object) bool) bool {
+	var scratch *plainScratch
+	if tx.direct {
+		scratch = directPlainScratch.Get().(*plainScratch)
+		defer directPlainScratch.Put(scratch)
+	} else {
+		scratch = &tx.walkScratch().parent
+		if scratch.inUse {
+			scratch = new(plainScratch)
+		}
+	}
+	scratch.inUse = true
+	defer func() { scratch.inUse = false }()
+	scratch.visited.reset()
+	scratch.visited.add(objID)
+	scratch.stack = append(scratch.stack[:0], objID)
+	for head := 0; head < len(scratch.stack); head++ {
+		id := scratch.stack[head]
+		obj := tx.object(id)
+		if !validLiveObject(obj) {
+			continue
+		}
+		tx.markObjectRelationshipRead(id, obj)
+		for _, childID := range obj.children {
+			if !scratch.visited.add(childID) {
+				continue
+			}
+			if child := tx.object(childID); validLiveObject(child) {
+				if visit(childID, child) {
+					return true
+				}
+				scratch.stack = append(scratch.stack, childID)
+			}
+		}
+		if anonymous {
+			for _, anonID := range obj.anonymousChildren.ids() {
+				if !scratch.visited.add(anonID) {
+					continue
+				}
+				if anon := tx.object(anonID); validLiveObject(anon) && visit(anonID, anon) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// propagateDefinedProperty stages the inherited slot and updates the task's
+// private descendant views. The direct writer leaves propagation to publication.
 func (tx *StoreTxn) propagateDefinedProperty(objID types.ObjID, name string, prop Property) {
 	if tx.locked {
 		return
 	}
-	queue := []types.ObjID{objID}
-	visited := make(map[types.ObjID]bool)
-	for len(queue) > 0 {
-		currentID := queue[0]
-		queue = queue[1:]
-		if visited[currentID] {
-			continue
+	canonical := propertyNameKey(name)
+	tx.walkPropertyDescendants(objID, true, func(id types.ObjID, child *Object) bool {
+		if old, exists := child.properties.lookup(canonical); exists {
+			tx.markPropertyReadKey(id, canonical, old)
+			if old.defined {
+				return false
+			}
+		} else {
+			tx.markPropertyScan(id, child)
 		}
-		visited[currentID] = true
-		current := tx.object(currentID)
-		if !validLiveObject(current) {
-			continue
+		override := inheritedSlot(prop, child.owner)
+		child = tx.mutableFacetsOf(id, child, facetProperties)
+		child.properties.put(canonical, override)
+		key := propertyWriteKey{objID: id, name: canonical}
+		delete(tx.staged.propertyDeletes, key)
+		if write := tx.propertyWrites[key]; write != nil {
+			*write = propertyWrite{name: name, prop: override}
+		} else {
+			lazySet(&tx.propertyWrites, key, &propertyWrite{name: name, prop: override})
 		}
-		tx.markObjectRelationshipRead(currentID, current)
-		for _, childID := range current.children {
-			// child's properties are changed in place below (reseed inherited slot),
-			// so they must be a txn-private copy's own, not a shared alias.
-			child := tx.mutableFacets(childID, facetProperties)
-			if !validLiveObject(child) {
-				continue
-			}
-			if actualName, existing, ok := child.properties.find(name); ok {
-				tx.markPropertyRead(childID, actualName, existing)
-				if existing.defined {
-					queue = append(queue, childID)
-					continue
-				}
-				child.properties.remove(actualName)
-			} else {
-				tx.markPropertyScan(childID, child)
-			}
-			override := inheritedSlot(prop, child.owner)
-			child.properties.put(propertyNameKey(name), override)
-			key := propertyWriteKey{objID: childID, name: propertyNameKey(name)}
-			if tx.staged != nil {
-				delete(tx.staged.propertyDeletes, key)
-			}
-			lazySet(&tx.propertyWrites, key, &propertyWrite{
-				name: name,
-				prop: override,
-			})
-			queue = append(queue, childID)
-		}
-		// Anonymous children get the slot too (Toast insert_prop_recursively,
-		// db_properties.cc:162-166, :176-179). The staged write puts the anon id
-		// in the write set, which routes the commit to the exclusive path.
-		for _, anonID := range current.anonymousChildren.ids() {
-			anon := tx.object(anonID)
-			if !validLiveObject(anon) {
-				continue
-			}
-			if actualName, existing, ok := anon.properties.find(name); ok {
-				tx.markPropertyRead(anonID, actualName, existing)
-				if existing.defined {
-					continue
-				}
-				tx.mutableFacets(anonID, facetProperties).properties.remove(actualName)
-			} else {
-				tx.markPropertyScan(anonID, anon)
-			}
-			override := inheritedSlot(prop, anon.owner)
-			tx.mutableFacets(anonID, facetProperties).properties.put(propertyNameKey(name), override)
-			key := propertyWriteKey{objID: anonID, name: propertyNameKey(name)}
-			if tx.staged != nil {
-				delete(tx.staged.propertyDeletes, key)
-			}
-			lazySet(&tx.propertyWrites, key, &propertyWrite{
-				name: name,
-				prop: override,
-			})
-		}
-	}
+		return false
+	})
 }
 
 func (tx *StoreTxn) HasDefinedPropertyInDescendants(objID types.ObjID, name string) bool {
-	queue := []types.ObjID{objID}
-	visited := make(map[types.ObjID]bool)
-	for len(queue) > 0 {
-		currentID := queue[0]
-		queue = queue[1:]
-		if visited[currentID] {
-			continue
+	canonical := propertyNameKey(name)
+	return tx.walkPropertyDescendants(objID, false, func(id types.ObjID, child *Object) bool {
+		if prop, exists := child.properties.lookup(canonical); exists {
+			tx.markPropertyReadKey(id, canonical, prop)
+			return prop.defined
 		}
-		visited[currentID] = true
-		current := tx.object(currentID)
-		if !validLiveObject(current) {
-			continue
-		}
-		tx.markObjectRelationshipRead(currentID, current)
-		for _, childID := range current.children {
-			child := tx.object(childID)
-			if !validLiveObject(child) {
-				continue
-			}
-			if actualName, prop, ok := child.properties.find(name); ok {
-				tx.markPropertyRead(childID, actualName, prop)
-				if prop.defined {
-					return true
-				}
-			} else {
-				tx.markPropertyScan(childID, child)
-			}
-			queue = append(queue, childID)
-		}
-	}
-	return false
+		tx.markPropertyScan(id, child)
+		return false
+	})
 }
 
 func (tx *StoreTxn) DeleteDefinedProperty(objID types.ObjID, name string) types.ErrorCode {
@@ -449,141 +425,94 @@ func (tx *StoreTxn) DeleteDefinedProperty(objID types.ObjID, name string) types.
 		lazySet(&st.propertyDefinitionDeletes, publishedKey, published)
 	}
 
-	tx.removeInheritedProperty(objID, actualName)
+	tx.removeInheritedProperty(objID, actualName, stagedDefine)
 	return types.E_NONE
 }
 
-// renameInheritedProperty stages the move of each descendant's inherited slot
-// for a rename: the slot under from is deleted and one under to written with
-// its value, owner, perms and clear state. A descendant with no slot under from
-// (this txn cleared it) gets none under to either. As in
-// propagateDefinedProperty, the writeNow writer leaves the descendants to the
-// store's walk.
-func (tx *StoreTxn) renameInheritedProperty(objID types.ObjID, from, to string) {
+// renameInheritedProperty moves each descendant's inherited slot in the
+// private view. The direct writer leaves the descendants to publication.
+func (tx *StoreTxn) renameInheritedProperty(objID types.ObjID, from, to string, stagedDefine bool) {
 	if tx.locked {
 		return
 	}
 	st := tx.ensureStage()
-	move := func(id types.ObjID, obj *Object) {
-		oldKey := propertyWriteKey{objID: id, name: propertyNameKey(from)}
-		newKey := propertyWriteKey{objID: id, name: propertyNameKey(to)}
-		actualName, slot, ok := obj.properties.find(from)
+	oldName, newName := propertyNameKey(from), propertyNameKey(to)
+	tx.walkPropertyDescendants(objID, true, func(id types.ObjID, obj *Object) bool {
+		oldKey := propertyWriteKey{objID: id, name: oldName}
+		newKey := propertyWriteKey{objID: id, name: newName}
+		slot, ok := obj.properties.lookup(oldName)
 		if !ok {
 			tx.markPropertyScan(id, obj)
 			delete(tx.propertyWrites, newKey)
-			lazySet(&st.propertyDeletes, newKey, to)
-			return
+			tx.stageInheritedPropertyDelete(newKey, to, stagedDefine)
+			return false
 		}
-		tx.markPropertyRead(id, actualName, slot)
+		tx.markPropertyReadKey(id, oldName, slot)
 		if slot.defined {
-			return
+			return false
 		}
-		obj = tx.mutableFacets(id, facetProperties)
-		obj.properties.remove(actualName)
-		obj.properties.put(newKey.name, slot)
+		obj = tx.mutableFacetsOf(id, obj, facetProperties)
+		obj.properties.remove(oldName)
+		obj.properties.put(newName, slot)
 		delete(tx.propertyWrites, oldKey)
-		lazySet(&st.propertyDeletes, oldKey, actualName)
+		tx.stageInheritedPropertyDelete(oldKey, oldName, stagedDefine)
 		delete(st.propertyDeletes, newKey)
 		lazySet(&tx.propertyWrites, newKey, &propertyWrite{name: to, prop: slot})
-	}
-	queue := []types.ObjID{objID}
-	visited := make(map[types.ObjID]bool)
-	for len(queue) > 0 {
-		currentID := queue[0]
-		queue = queue[1:]
-		if visited[currentID] {
-			continue
-		}
-		visited[currentID] = true
-		current := tx.object(currentID)
-		if !validLiveObject(current) {
-			continue
-		}
-		tx.markObjectRelationshipRead(currentID, current)
-		for _, childID := range current.children {
-			if child := tx.object(childID); validLiveObject(child) {
-				move(childID, child)
-				queue = append(queue, childID)
-			}
-		}
-		// Anonymous children's slots move too (Toast keeps every slot by
-		// position, so it renames the definition only). The staged writes put
-		// the anon ids in the write footprint, which routes the commit to the
-		// exclusive path.
-		for _, anonID := range current.anonymousChildren.ids() {
-			if anon := tx.object(anonID); validLiveObject(anon) {
-				move(anonID, anon)
-			}
-		}
-	}
+		return false
+	})
 }
 
-// removeInheritedProperty stages the delete of each descendant's inherited slot
-// for a definition delete. As in propagateDefinedProperty, the writeNow writer
-// leaves the descendants to the store's walk.
-func (tx *StoreTxn) removeInheritedProperty(objID types.ObjID, name string) {
+// removeInheritedProperty removes each descendant's inherited slot in the
+// private view. The direct writer leaves the descendants to publication.
+func (tx *StoreTxn) removeInheritedProperty(objID types.ObjID, name string, stagedDefine bool) {
 	if tx.locked {
 		return
 	}
-	queue := []types.ObjID{objID}
-	visited := make(map[types.ObjID]bool)
-	for len(queue) > 0 {
-		currentID := queue[0]
-		queue = queue[1:]
-		if visited[currentID] {
-			continue
+	canonical := propertyNameKey(name)
+	st := tx.ensureStage()
+	tx.walkPropertyDescendants(objID, true, func(id types.ObjID, child *Object) bool {
+		prop, exists := child.properties.lookup(canonical)
+		if !exists {
+			tx.markPropertyScan(id, child)
+			return false
 		}
-		visited[currentID] = true
-		current := tx.object(currentID)
-		if !validLiveObject(current) {
-			continue
+		tx.markPropertyReadKey(id, canonical, prop)
+		if prop.defined {
+			return false
 		}
-		tx.markObjectRelationshipRead(currentID, current)
-		for _, childID := range current.children {
-			// child.properties is changed in place below when it holds an inherited
-			// (non-defined) slot, so it must be a txn-private copy's own.
-			child := tx.mutableFacets(childID, facetProperties)
-			if !validLiveObject(child) {
-				continue
-			}
-			if actualName, prop, ok := child.properties.find(name); ok {
-				tx.markPropertyRead(childID, actualName, prop)
-				if !prop.defined {
-					child.properties.remove(actualName)
-					key := propertyWriteKey{objID: childID, name: propertyNameKey(actualName)}
-					st := tx.ensureStage()
-					delete(st.propertyDefines, key)
-					delete(tx.propertyWrites, key)
-					// The decentralized commit removes the definition from the definer
-					// only; each descendant's slot goes through its own staged delete.
-					lazySet(&st.propertyDeletes, key, actualName)
-				}
-			} else {
-				tx.markPropertyScan(childID, child)
-			}
-			queue = append(queue, childID)
-		}
-		// Anonymous children lose the slot too (Toast remove_prop_recursively,
-		// db_properties.cc:325-328, :340-341). The staged delete puts the anon id
-		// in the write footprint, which routes the commit to the coarse path.
-		for _, anonID := range current.anonymousChildren.ids() {
-			anon := tx.object(anonID)
-			if !validLiveObject(anon) {
-				continue
-			}
-			actualName, prop, ok := anon.properties.find(name)
-			if !ok {
-				tx.markPropertyScan(anonID, anon)
-				continue
-			}
-			tx.markPropertyRead(anonID, actualName, prop)
-			if prop.defined {
-				continue
-			}
-			tx.mutableFacets(anonID, facetProperties).properties.remove(actualName)
-			key := propertyWriteKey{objID: anonID, name: propertyNameKey(actualName)}
-			delete(tx.propertyWrites, key)
-			lazySet(&tx.ensureStage().propertyDeletes, key, actualName)
-		}
+		child = tx.mutableFacetsOf(id, child, facetProperties)
+		child.properties.remove(canonical)
+		key := propertyWriteKey{objID: id, name: canonical}
+		delete(st.propertyDefines, key)
+		delete(tx.propertyWrites, key)
+		tx.stageInheritedPropertyDelete(key, name, stagedDefine)
+		return false
+	})
+}
+
+func (tx *StoreTxn) stageInheritedPropertyDelete(key propertyWriteKey, name string, stagedDefine bool) {
+	if stagedDefine && tx.inheritedSlotAbsentAtSnapshot(key) {
+		return
 	}
+	lazySet(&tx.ensureStage().propertyDeletes, key, name)
+}
+
+func (tx *StoreTxn) inheritedSlotAbsentAtSnapshot(key propertyWriteKey) bool {
+	// An adopted view can be newer than readTS, and anonymous slots do not
+	// retain versioned images. Keep their deletes unless the baseline is known.
+	if tx.liveMutated || key.objID >= AnonymousIdentityBase {
+		return false
+	}
+	if tx.staged.createdObjects[key.objID] != nil {
+		return true
+	}
+	shard := ptrShard(tx)
+	tx.store.mu.RLockShard(shard)
+	obj := tx.objectLocked(key.objID)
+	tx.store.mu.RUnlockShard(shard)
+	if !validLiveObject(obj) {
+		return true
+	}
+	_, exists := obj.properties.lookup(key.name)
+	return !exists
 }

@@ -390,7 +390,7 @@ func (p *jsonParser) read() types.Result {
 			if value.IsError() {
 				return value
 			}
-			size += ValueBytes(key.Val) + ValueBytes(value.Val)
+			size += types.MapEntryOverhead + ValueBytes(key.Val) + ValueBytes(value.Val)
 			if p.mapLimit > 0 && size > p.mapLimit {
 				return types.Err(types.E_QUOTA)
 			}

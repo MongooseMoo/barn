@@ -105,6 +105,8 @@ def check_isolation_cases(args, cases):
             details = {
                 "case": label, "seed": seed, "model": model, "fault": fault,
                 "go_command": command}
+            if fault == "relationship-reads":
+                details["witness_terms"] = ("contents",)
             if fault == "resolution-absence":
                 details["witness_terms"] = ("definition-dispatch-recreate", "definition-ledger")
             record, failures = check_history(args.java, args.jar, case / f"{model}.edn", case, details)

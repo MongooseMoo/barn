@@ -108,6 +108,9 @@ func (vm *VM) executeCallBuiltin(funcID int) error {
 	}
 
 	if result.Flow == types.FlowException {
+		if result.Unreported {
+			return unreportedAbort{skipFinally: true}
+		}
 		if result.Error == types.E_MAXREC && result.Reason == types.ExceptionReasonSecondsBudget {
 			// The task ran out of seconds (make_space_pack's abort included).
 			return secondsAbort{}

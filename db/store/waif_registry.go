@@ -1,0 +1,138 @@
+package store
+
+import (
+	"sync"
+
+	"github.com/MongooseMoo/barn/types"
+)
+
+const (
+	waifRegistryShardCount = 16
+	minWaifRegistrySweep   = 256
+)
+
+type waifRegistryShard struct {
+	mu      sync.RWMutex
+	classes map[types.ObjID]map[types.WaifIdentity]types.WeakWaif
+	entries int
+	sweepAt int
+}
+
+func (s *Store) waifRegistryFor(class types.ObjID) *waifRegistryShard {
+	return &s.waifRegistry[uint64(class)&(waifRegistryShardCount-1)]
+}
+
+// RegisterWaif indexes the value by class for class-property renames and
+// statistics. The registry never owns the WAIF's lifetime.
+func (s *Store) RegisterWaif(class types.ObjID, waif types.Value) {
+	identity, weak := waif.WaifIdentity(), waif.WeakWaif()
+	shard := s.waifRegistryFor(class)
+	shard.mu.Lock()
+	defer shard.mu.Unlock()
+	if shard.entries >= max(minWaifRegistrySweep, shard.sweepAt) {
+		shard.sweepLocked(nil)
+	}
+	values := shard.classes[class]
+	if existing, ok := values[identity]; ok {
+		if existing == weak {
+			return
+		}
+		if _, live := existing.Value(); live {
+			return
+		}
+		// A restored value can reuse the identity of a reclaimed value
+		// before the shard has swept its old weak pointer.
+		values[identity] = weak
+		return
+	}
+	if values == nil {
+		values = make(map[types.WaifIdentity]types.WeakWaif)
+		lazySet(&shard.classes, class, values)
+	}
+	values[identity] = weak
+	shard.entries++
+}
+
+// sweepLocked removes dead weak pointers and optionally visits the live
+// values. The next insertion-driven pass takes at least one full batch or
+// the current live count of new entries, amortizing scans of retained WAIFs.
+func (shard *waifRegistryShard) sweepLocked(visit func(types.ObjID, types.Value)) {
+	live := 0
+	for class, values := range shard.classes {
+		before := len(values)
+		for identity, weak := range values {
+			value, alive := weak.Value()
+			if !alive {
+				delete(values, identity)
+			} else if visit != nil {
+				visit(class, value)
+			}
+		}
+		remaining := len(values)
+		live += remaining
+		if remaining == 0 {
+			delete(shard.classes, class)
+		} else if before >= minWaifRegistrySweep && remaining <= before/4 {
+			// Deleting map entries does not give back the oversized table.
+			compact := make(map[types.WaifIdentity]types.WeakWaif, remaining)
+			for id, weak := range values {
+				compact[id] = weak
+			}
+			shard.classes[class] = compact
+		}
+	}
+	if live == 0 {
+		shard.classes = nil
+	}
+	shard.entries = live
+	shard.sweepAt = max(minWaifRegistrySweep, 2*live)
+}
+
+func (s *Store) visitLiveWaifs(visit func(types.ObjID, types.Value)) int {
+	count := 0
+	for i := range s.waifRegistry {
+		shard := &s.waifRegistry[i]
+		shard.mu.Lock()
+		shard.sweepLocked(visit)
+		count += shard.entries
+		shard.mu.Unlock()
+	}
+	return count
+}
+
+// visitClassWaifs holds the registry read lock until the class walk completes.
+func (s *Store) visitClassWaifs(class types.ObjID, visit func(types.WaifIdentity, types.Value)) {
+	shard := s.waifRegistryFor(class)
+	shard.mu.RLock()
+	defer shard.mu.RUnlock()
+	for id, weak := range shard.classes[class] {
+		if value, alive := weak.Value(); alive {
+			visit(id, value)
+		}
+	}
+}
+
+// WaifCount returns the total number of live waifs across all classes.
+func (s *Store) WaifCount() int {
+	return s.visitLiveWaifs(nil)
+}
+
+// WaifCountByClass returns a map of class ID to live waif count.
+func (s *Store) WaifCountByClass() map[types.ObjID]int {
+	result := make(map[types.ObjID]int)
+	s.visitLiveWaifs(func(class types.ObjID, _ types.Value) {
+		result[class]++
+	})
+	return result
+}
+
+// WaifCountByOwner returns how many registered live waifs have the given owner.
+func (s *Store) WaifCountByOwner(owner types.ObjID) int {
+	count := 0
+	s.visitLiveWaifs(func(_ types.ObjID, value types.Value) {
+		if value.Owner() == owner {
+			count++
+		}
+	})
+	return count
+}

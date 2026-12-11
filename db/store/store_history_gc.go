@@ -118,8 +118,9 @@ func (s *Store) historyFloor() uint64 {
 }
 
 type numberedRetirement struct {
-	id types.ObjID
-	ts uint64
+	id         types.ObjID
+	ts         uint64
+	prev, next *numberedRetirement
 }
 
 // recordNumberedHistory tracks the publication after which none of this ID's
@@ -129,51 +130,90 @@ type numberedRetirement struct {
 // advances. A reader release sees the advertised work before either path samples
 // the floor.
 func (s *Store) recordNumberedHistory(old *Object, ts uint64) {
-	if old == nil || old.anonymous || objectVersion(old) == ts {
-		return
-	}
 	h := &s.history
 	h.mu.Lock()
-	h.byID[old.id] = withHistoryEntry(h.byID[old.id], objectHistory{ts: objectVersion(old), obj: old})
-	if entry := h.numberedByID[old.id]; entry != nil {
-		entry.Value.(*numberedRetirement).ts = ts
-		h.numberedRetired.MoveToBack(entry)
-	} else {
-		retired := &numberedRetirement{id: old.id, ts: ts}
-		lazySet(&h.numberedByID, old.id, h.numberedRetired.PushBack(retired))
-	}
-	h.numberedDue.Store(h.numberedRetired.Front().Value.(*numberedRetirement).ts)
+	h.recordNumberedHistoryLocked(old, ts)
+	h.advertiseNumberedRetirementsLocked()
 	h.mu.Unlock()
+}
+
+// recordNumberedHistoryLocked reports whether the ID has older versions to
+// trim even when its latest retirement is still needed by a reader.
+func (h *historyIndex) recordNumberedHistoryLocked(old *Object, ts uint64) bool {
+	if old == nil || old.anonymous || objectVersion(old) == ts {
+		return false
+	}
+	entries := withHistoryEntry(h.byID[old.id], objectHistory{ts: objectVersion(old), obj: old})
+	h.byID[old.id] = entries
+	entry := h.numberedByID[old.id]
+	if entry == nil {
+		entry = &numberedRetirement{id: old.id}
+		lazySet(&h.numberedByID, old.id, entry)
+	} else if entry != h.numberedLast {
+		h.unlinkNumberedRetirementLocked(entry)
+	}
+	if entry != h.numberedLast {
+		entry.prev = h.numberedLast
+		if h.numberedLast == nil {
+			h.numberedFirst = entry
+		} else {
+			h.numberedLast.next = entry
+		}
+		h.numberedLast = entry
+	}
+	entry.ts = ts
+	return len(entries) > 1
+}
+
+func (h *historyIndex) unlinkNumberedRetirementLocked(entry *numberedRetirement) {
+	if entry.prev == nil {
+		h.numberedFirst = entry.next
+	} else {
+		entry.prev.next = entry.next
+	}
+	if entry.next == nil {
+		h.numberedLast = entry.prev
+	} else {
+		entry.next.prev = entry.prev
+	}
+	entry.prev, entry.next = nil, nil
+}
+
+func (h *historyIndex) advertiseNumberedRetirementsLocked() {
+	due := uint64(0)
+	if h.numberedFirst != nil {
+		due = h.numberedFirst.ts
+	}
+	h.numberedDue.Store(due)
 }
 
 func (s *Store) pruneNumberedRetirements() {
 	due := s.history.numberedDue.Load()
-	if due == 0 {
+	if due == 0 || s.clock.Load() < due {
 		return
 	}
 	if oldest, live := s.oldestLiveReadTS(); live && oldest < due {
 		return
 	}
-	floor := s.historyFloor()
-	if floor >= due {
-		s.history.mu.Lock()
-		s.history.pruneNumberedRetirementsLocked(floor)
-		s.history.mu.Unlock()
+	h := &s.history
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	// The first eligible release takes the exact floor. Other releases recheck
+	// under the same lock, so only one scans for work that has already retired.
+	if due := h.numberedDue.Load(); due != 0 && s.clock.Load() >= due {
+		if floor := s.historyFloor(); floor >= due {
+			h.pruneNumberedRetirementsLocked(floor)
+		}
 	}
 }
 
 func (h *historyIndex) pruneNumberedRetirementsLocked(floor uint64) {
-	for entry := h.numberedRetired.Front(); entry != nil; entry = h.numberedRetired.Front() {
-		retired := entry.Value.(*numberedRetirement)
-		if retired.ts > floor {
-			h.numberedDue.Store(retired.ts)
-			return
-		}
+	for retired := h.numberedFirst; retired != nil && retired.ts <= floor; retired = h.numberedFirst {
 		delete(h.byID, retired.id)
 		delete(h.numberedByID, retired.id)
-		h.numberedRetired.Remove(entry)
+		h.unlinkNumberedRetirementLocked(retired)
 	}
-	h.numberedDue.Store(0)
+	h.advertiseNumberedRetirementsLocked()
 }
 
 // pruneHistoryBelowFloorLocked drops the dead old versions of object id from
@@ -301,16 +341,7 @@ func (s *Store) pruneObjectHistory(id types.ObjID, floor uint64) {
 	if due := s.history.numberedDue.Load(); due != 0 && floor >= due {
 		s.history.pruneNumberedRetirementsLocked(floor)
 	}
-	remaining := 0
-	if entries, ok := s.history.byID[id]; ok {
-		pruned := pruneHistoryBelowFloorLocked(entries, floor)
-		if len(pruned) == 0 {
-			delete(s.history.byID, id)
-		} else if len(pruned) != len(entries) {
-			s.history.byID[id] = pruned
-		}
-		remaining = len(pruned)
-	}
+	remaining := s.history.trimObjectHistoryLocked(id, floor)
 	s.history.mu.Unlock()
 	if !readerPruneDue(remaining) || s.conflicts.tracking.Load() {
 		return
@@ -319,13 +350,61 @@ func (s *Store) pruneObjectHistory(id types.ObjID, floor uint64) {
 	// are kept by the rule above whatever the scan saw.
 	readers, clock := s.liveReadTimestamps()
 	s.history.mu.Lock()
-	if entries, ok := s.history.byID[id]; ok {
+	s.history.pruneObjectToReadersLocked(id, readers, clock)
+	s.history.mu.Unlock()
+}
+
+func (h *historyIndex) trimObjectHistoryLocked(id types.ObjID, floor uint64) int {
+	entries := h.byID[id]
+	if len(entries) < 2 {
+		return len(entries)
+	}
+	pruned := pruneHistoryBelowFloorLocked(entries, floor)
+	if len(pruned) != len(entries) {
+		h.byID[id] = pruned
+	}
+	return len(pruned)
+}
+
+func (h *historyIndex) pruneObjectToReadersLocked(id types.ObjID, readers []uint64, clock uint64) {
+	entries := h.byID[id]
+	if len(entries) > 1 {
 		if pruned := pruneHistoryToReaders(entries, readers, clock); len(pruned) != len(entries) {
-			s.history.byID[id] = pruned
+			h.byID[id] = pruned
 			isolationprobe.Note("reader_prune")
 		}
 	}
-	s.history.mu.Unlock()
+}
+
+func (s *Store) prunePublishedHistory(writes *writeSet) {
+	floor := s.historyFloor()
+	h := &s.history
+	var census []types.ObjID
+	trackReaders := !s.conflicts.tracking.Load()
+	h.mu.Lock()
+	if due := h.numberedDue.Load(); due != 0 && floor >= due {
+		h.pruneNumberedRetirementsLocked(floor)
+	}
+	trim := func(id types.ObjID) {
+		if n := h.trimObjectHistoryLocked(id, floor); trackReaders && readerPruneDue(n) {
+			census = append(census, id)
+		}
+	}
+	for i := range writes.entries {
+		trim(writes.entries[i].id)
+	}
+	for id := range writes.joined {
+		trim(id)
+	}
+	h.mu.Unlock()
+	if len(census) > 0 {
+		readers, clock := s.liveReadTimestamps()
+		h.mu.Lock()
+		for _, id := range census {
+			h.pruneObjectToReadersLocked(id, readers, clock)
+		}
+		h.mu.Unlock()
+	}
 }
 
 // recordAnonymousRetirement runs under store.mu.Lock. Advertise the entry
@@ -342,7 +421,7 @@ func (s *Store) recordAnonymousRetirement(id types.ObjID, ts uint64) {
 
 func (s *Store) pruneAnonymousRetirements() {
 	due := s.history.anonymousDue.Load()
-	if due == 0 {
+	if due == 0 || s.clock.Load() < due {
 		return
 	}
 	if oldest, live := s.oldestLiveReadTS(); live && oldest < due {

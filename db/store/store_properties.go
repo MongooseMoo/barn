@@ -15,7 +15,8 @@ func (s *Store) copyInheritedPropertiesLocked(parents []types.ObjID, owner types
 func copyInheritedProperties(parents []types.ObjID, owner types.ObjID, object func(types.ObjID) *Object) propTable {
 	var result propTable
 	visited := make(map[types.ObjID]bool)
-	queue := append([]types.ObjID(nil), parents...)
+	var inline [8]types.ObjID
+	queue := append(inline[:0], parents...)
 
 	for len(queue) > 0 {
 		currentID := queue[0]
@@ -35,7 +36,7 @@ func copyInheritedProperties(parents []types.ObjID, owner types.ObjID, object fu
 				result = propTable{s: &propState{base: base}}
 				continue
 			}
-			result = newPropTable(0)
+			result = newPropTable(current.properties.count())
 		}
 		for name, prop := range current.properties.all() {
 			// Keys are canonical on every object, so a direct hit suffices.
@@ -46,7 +47,7 @@ func copyInheritedProperties(parents []types.ObjID, owner types.ObjID, object fu
 				// A later ancestor or parent adds a name. Build the union through
 				// the ordinary representation so shareCreatedProperties interns
 				// the complete shape, rather than retaining private placeholders.
-				union := newPropTable(result.count() + 1)
+				union := newPropTable(result.count() + current.properties.count())
 				for key, slot := range result.all() {
 					union.put(key, slot)
 				}
@@ -103,8 +104,9 @@ func (s *Store) reseedInheritedPropertiesLocked(obj *Object, oldParents []types.
 	}
 	subtree, inSubtree := inheritanceSubtree(obj.id, object)
 	lost, gained := changedAncestors(oldParents, obj.parents, object)
-	s.rebuildInheritedSlotsLocked(obj, obj.id, oldParents, object, ts)
-	s.refreshDirectRefs(obj.id)
+	if s.rebuildInheritedSlotsLocked(obj, obj.id, oldParents, object, ts) {
+		s.refreshDirectRefs(obj.id)
+	}
 	others := otherAncestors(obj.id, inSubtree, object)
 	for _, id := range subtree[1:] {
 		current, other := object(id), others(id)
@@ -112,9 +114,11 @@ func (s *Store) reseedInheritedPropertiesLocked(obj *Object, oldParents []types.
 			continue
 		}
 		current = writable(current)
-		applyAncestorChange(current, obj, lost, gained, other, ts)
+		refsChanged := applyAncestorChange(current, obj, lost, gained, other, ts)
 		stampObjectProperties(current, ts)
-		s.refreshDirectRefs(id)
+		if refsChanged {
+			s.refreshDirectRefs(id)
+		}
 	}
 }
 
@@ -142,9 +146,9 @@ func ancestorChangeTouches(obj *Object, lost, gained map[types.ObjID][]string, o
 // rebuildInheritedSlotsLocked rebuilds current's inherited slots from its
 // parents, keeping those of ancestors common to its old and new ancestry, and
 // rewrites each at ts.
-func (s *Store) rebuildInheritedSlotsLocked(current *Object, moved types.ObjID, movedOldParents []types.ObjID, object func(types.ObjID) *Object, ts uint64) {
+func (s *Store) rebuildInheritedSlotsLocked(current *Object, moved types.ObjID, movedOldParents []types.ObjID, object func(types.ObjID) *Object, ts uint64) bool {
 	newProps := s.copyInheritedPropertiesLocked(current.parents, current.owner)
-	keepCommonAncestorSlots(current, newProps, keptInheritedNames(current.id, moved, movedOldParents, object))
+	refsChanged := keepCommonAncestorSlots(current, newProps, keptInheritedNames(current.id, moved, movedOldParents, object))
 	for name, prop := range newProps.all() {
 		if !prop.defined {
 			prop.version = ts
@@ -152,19 +156,23 @@ func (s *Store) rebuildInheritedSlotsLocked(current *Object, moved types.ObjID, 
 		}
 	}
 	current.properties = newProps
+	return refsChanged
 }
 
 // applyAncestorChange removes obj's slots of the properties defined by the
 // ancestors in lost, and gives it a new clear slot, at ts and from moved's
 // slot, of each property defined by those in gained, skipping the ancestors in
-// other. Slots obj defines stay.
-func applyAncestorChange(obj, moved *Object, lost, gained map[types.ObjID][]string, other map[types.ObjID]bool, ts uint64) {
+// other. Slots obj defines stay. New clear slots carry no direct references, so
+// only the removal or replacement of an existing value can change the index.
+func applyAncestorChange(obj, moved *Object, lost, gained map[types.ObjID][]string, other map[types.ObjID]bool, ts uint64) bool {
+	refsChanged := false
 	for ancestorID, names := range lost {
 		if other[ancestorID] {
 			continue
 		}
 		for _, name := range names {
 			if prop, ok := obj.properties.lookup(name); ok && !prop.defined {
+				refsChanged = refsChanged || prop.value.MayHoldFinalizable()
 				obj.properties.remove(name)
 			}
 		}
@@ -178,14 +186,18 @@ func applyAncestorChange(obj, moved *Object, lost, gained map[types.ObjID][]stri
 			if !ok {
 				continue
 			}
-			if prop, ok := obj.properties.lookup(name); ok && prop.defined {
-				continue
+			if prop, ok := obj.properties.lookup(name); ok {
+				if prop.defined {
+					continue
+				}
+				refsChanged = refsChanged || prop.value.MayHoldFinalizable()
 			}
 			slot := inheritedSlot(from, obj.owner)
 			slot.version = ts
 			obj.properties.put(name, slot)
 		}
 	}
+	return refsChanged
 }
 
 // otherAncestors returns, for an object in moved's subtree (inSubtree), the
@@ -243,10 +255,12 @@ func inheritanceSubtree(id types.ObjID, object func(types.ObjID) *Object) ([]typ
 		if current == nil {
 			continue
 		}
-		for _, childID := range append(append([]types.ObjID(nil), current.children...), current.anonymousChildren.ids()...) {
-			if !in[childID] && object(childID) != nil {
-				in[childID] = true
-				subtree = append(subtree, childID)
+		for _, children := range [2][]types.ObjID{current.children, current.anonymousChildren.ids()} {
+			for _, childID := range children {
+				if !in[childID] && object(childID) != nil {
+					in[childID] = true
+					subtree = append(subtree, childID)
+				}
 			}
 		}
 	}
@@ -340,8 +354,10 @@ func keptInheritedNames(id, moved types.ObjID, movedOldParents []types.ObjID, ob
 }
 
 // keepCommonAncestorSlots puts into newProps, built from obj's new parents,
-// obj's existing slot for each name in kept, and every slot obj defines.
-func keepCommonAncestorSlots(obj *Object, newProps propTable, kept map[string]bool) {
+// obj's existing slot for each name in kept, and every slot obj defines. It
+// reports whether a discarded slot may have contained direct references.
+func keepCommonAncestorSlots(obj *Object, newProps propTable, kept map[string]bool) bool {
+	refsChanged := false
 	for name, prop := range obj.properties.all() {
 		if prop.defined {
 			newProps.put(name, prop)
@@ -349,8 +365,11 @@ func keepCommonAncestorSlots(obj *Object, newProps propTable, kept map[string]bo
 		}
 		if _, inherited := newProps.lookup(name); inherited && kept[name] {
 			newProps.put(name, prop)
+		} else {
+			refsChanged = refsChanged || prop.value.MayHoldFinalizable()
 		}
 	}
+	return refsChanged
 }
 
 func (s *Store) findPropertyLocked(objID types.ObjID, name string) (string, Property, types.ErrorCode) {

@@ -68,11 +68,23 @@ const escalateAfterAttempts = 63
 // them. To be tuned against the real-workload gate.
 const escalateAfterWastedTicks = 200_000
 
+// A foreground command gets a larger cumulative retry budget. This leaves
+// occasional expensive losses optimistic while bounding repeated full-slice
+// replays before the regular attempt limit.
+const escalateAfterCommandRetryTicks = 4_000_000
+const escalateAfterCommandRetryWall = 2 * time.Second
+
 var debugRetry = os.Getenv("BARN_DEBUG_RETRY") != ""
 
 // runTask executes a task's code using the bytecode VM
 func (s *Runtime) runTask(t *Task) (retErr error) {
 	defer t.ReleaseAdmission()
+	owner, background := t.BackgroundQueueOwner()
+	var elapsed int64
+	if background {
+		s.scheduler.beginBackgroundQueueSlice(owner)
+		defer func() { s.scheduler.finishBackgroundQueueSlice(owner, elapsed) }()
+	}
 	scope, _, cancel, err := s.enterBackground(t)
 	defer cancel()
 	if err != nil {
@@ -87,7 +99,14 @@ func (s *Runtime) runTask(t *Task) (retErr error) {
 	if t.GetState() == task.TaskQueued && !t.TryClaimQueued() {
 		return nil
 	}
+	var start int64
+	if background {
+		start = time.Now().Unix()
+	}
 	_, err = s.runTaskAdmitted(t, scope, true)
+	if background {
+		elapsed = max(int64(0), time.Now().Unix()-start)
+	}
 	return err
 }
 
@@ -181,9 +200,17 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 	var executedTicks int64
 	// rerunTicks sums the ticks of the attempts this slice discarded and re-ran.
 	var rerunTicks int64
+	var rerunVMWall time.Duration
 	// The task's timeline, while diagnostics tracking is on (task_timeline.go).
 	tl := s.timelineFor(t)
-	gate := sliceGate{holds: &s.gateHolds, key: gateHolderKey{This: t.This, Verb: t.VerbName}, tracked: tl != nil}
+	gate := sliceGatePool.Get().(*sliceGate)
+	*gate = sliceGate{holds: &s.gateHolds, key: gateHolderKey{This: t.This, Verb: t.VerbName}, tracked: tl != nil}
+	defer func() {
+		// Later defers drop the grant, detach VM/context callbacks, and
+		// finish diagnostics before the gate becomes available to another slice.
+		*gate = sliceGate{}
+		sliceGatePool.Put(gate)
+	}()
 	// The attempt's shared gate waits, for the timeline; nil (no allocation)
 	// without one.
 	var waits *attemptWaits
@@ -313,11 +340,10 @@ retryAttempt:
 	// a frameless E_INVARG no serial execution produces (issue #296).
 	// A forked task's slice whose last attempt lost after wasting
 	// escalateAfterWastedTicks takes the gate too, so it does not lose that
-	// much work again. Player commands are left out: at 16 players heavy
-	// commands that escalated this way serialized the server (goodput 215/s
-	// -> 149/s), while the slices that fall into 1-player abort storms are
-	// forked background jobs.
-	wastedWork := t.IsForked && attempt > 0 && lostAttemptTicks >= escalateAfterWastedTicks
+	// much work again. Commands keep retrying after individual losses, but a
+	// sustained sequence of losses spends a larger cumulative budget.
+	wastedWork := (t.IsForked && lostAttemptTicks >= escalateAfterWastedTicks) ||
+		(t.FromCommand && (rerunTicks >= escalateAfterCommandRetryTicks || rerunVMWall >= escalateAfterCommandRetryWall))
 	tl.beginAttempt(time.Now())
 	if (attempt >= escalateAfterAttempts || !retryState.canRetry || wastedWork) && !gate.held() {
 		cause := gateCauseRetryBudget
@@ -458,7 +484,7 @@ retryAttempt:
 		ctx.StoreTxn.NoteCommitGateWait(gateWait)
 		ctx.StoreTxn.NoteBoundary(builtin)
 		canRerun := canRetry && !ctx.LiveStoreMutated && attempt < maxConflictRetryAttempts
-		publishedWrites, errCode := s.renewUnderGate(ctx, &t.State, &gate)
+		publishedWrites, errCode := s.renewUnderGate(ctx, &t.State, gate)
 		slog.Debug("irreversible-effect boundary",
 			slog.Int64("task_id", t.ID), slog.String("verb", t.VerbName),
 			slog.Duration("gate_wait", gateWait),
@@ -528,7 +554,7 @@ retryAttempt:
 	lagInfo := lagInvocation{definer: t.VerbLoc, verb: t.VerbName, invoked: t.VerbName,
 		this: types.NewObj(t.This), player: ctx.Player, programmer: ctx.Programmer, receiver: t.This}
 	vmStarted := time.Now()
-	bcVM, result, launchErr = s.launchSlice(t, ctx, bcVM, preempt, attempt, sliceEntryTicks, started, execReadyAt, &lagInfo, &gate)
+	bcVM, result, launchErr = s.launchSlice(t, ctx, bcVM, preempt, attempt, sliceEntryTicks, started, execReadyAt, &lagInfo, gate)
 	vmElapsed := time.Since(vmStarted)
 	if launchErr == nil {
 		t.Result = result
@@ -548,8 +574,8 @@ retryAttempt:
 	}
 
 	if ctx.ConflictRetryRequested {
-		// The attempt stopped before its first irreversible effect. Discard it
-		// on cancellation and retry it on validation loss. Release the gate
+		// Discard the unpublished attempt on cancellation. On validation loss
+		// the first irreversible effect has not run, so retry. Release the gate
 		// before any retry, which may commit before it reaches its own boundary.
 		ctx.ConflictRetryRequested = false
 		cancelErr := taskCtx.Err()
@@ -567,6 +593,7 @@ retryAttempt:
 			return cancelErr
 		}
 		rerunTicks += attemptTicks
+		rerunVMWall += vmElapsed
 		lostAttemptTicks = attemptTicks
 		s.store.NoteCommitRetry()
 		attempt++
@@ -611,6 +638,7 @@ retryAttempt:
 				metrics.ObserveRuntime(metrics.RetryWaste, id, vmElapsed, attemptTicks)
 				tl.endAttempt("lost", vmElapsed, attemptTicks, ctx.StoreTxn, waits)
 				rerunTicks += attemptTicks
+				rerunVMWall += vmElapsed
 				lostAttemptTicks = attemptTicks
 				s.discardCreatedForks(t)
 				if isolationprobe.Fault("pending-effect-retry") {
@@ -1069,6 +1097,8 @@ func (s *Runtime) reportUncaughtException(t *Task, scope *admission.Scope, resul
 	t.ClearCallStack()
 }
 
+var sliceGatePool = sync.Pool{New: func() any { return new(sliceGate) }}
+
 // sliceGate is one task slice's hold on the store's exclusive commit gate. A
 // slice takes it when it can no longer afford to lose a commit and gives it
 // back once that attempt's commit is decided.
@@ -1514,8 +1544,10 @@ type taskRetryState struct {
 	canRetry bool
 	// rebuildVM restores a continuation or reconstructs a fork's first run.
 	// A fresh task simply reruns its immutable Program.
-	rebuildVM func() *vm.VM
-	saved     task.RetrySnapshot
+	rebuildVM  func() *vm.VM
+	saved      task.RetrySnapshot
+	context    task.Context
+	hasContext bool
 }
 
 // taskIsConflictRetryable admits fresh programs and yielded continuations to
@@ -1610,10 +1642,18 @@ func (s *Runtime) captureTaskRetryState(t *Task) taskRetryState {
 		return taskRetryState{}
 	}
 	saved := t.RetryStateSnapshot()
-	saved.Context = cloneContextForRetry(saved.Context)
 	state := taskRetryState{
 		canRetry: taskIsConflictRetryable(t),
 		saved:    saved,
+	}
+	if saved.Context != nil {
+		state.context = *saved.Context
+		state.hasContext = true
+		state.context.StoreTxn = state.context.Store.DirectTxn()
+		state.context.PendingEffects = nil
+		// The boundary callback belongs to the original attempt.
+		state.context.BeforeIrreversibleEffect = nil
+		state.saved.Context = nil
 	}
 	if machine := t.VM(); machine != nil && machine.IsYielded() {
 		checkpoint := machine.CheckpointForRetry()
@@ -1626,7 +1666,7 @@ func (s *Runtime) captureTaskRetryState(t *Task) taskRetryState {
 	return state
 }
 
-func (state taskRetryState) restore(t *Task) {
+func (state *taskRetryState) restore(t *Task) {
 	if t == nil || !state.canRetry {
 		return
 	}
@@ -1636,23 +1676,12 @@ func (state taskRetryState) restore(t *Task) {
 		t.SetVM(nil)
 	}
 	saved := state.saved
-	saved.Context = cloneContextForRetry(saved.Context)
-	if saved.Context != nil {
-		saved.Context.TaskID = t.ID
+	if state.hasContext {
+		ctx := state.context
+		ctx.TaskID = t.ID
+		saved.Context = &ctx
 	}
 	t.RestoreRetryState(saved)
-}
-
-func cloneContextForRetry(ctx *task.Context) *task.Context {
-	if ctx == nil {
-		return nil
-	}
-	clone := *ctx
-	clone.StoreTxn = clone.Store.DirectTxn()
-	clone.PendingEffects = nil
-	// A boundary callback belongs to its attempt and can keep its retry state alive.
-	clone.BeforeIrreversibleEffect = nil
-	return &clone
 }
 
 func (s *Runtime) callTaskTimeoutHook(t *Task, scope *admission.Scope, stack []types.ActivationFrame, resource string) bool {

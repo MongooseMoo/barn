@@ -13,7 +13,7 @@ func TestLocateByNameSeesStagedObjectChanges(t *testing.T) {
 			ctx := newTestExecution()
 			store := dbstore.NewStore()
 			ctx.Store = store
-			ctx.IsWizard = true
+			ctx.Programmer = 0
 			addTxnObject(t, store, 0, 0, dbstore.FlagWizard)
 			addTxnObject(t, store, 1, 0)
 			if err := store.DirectTxn().SetObjectName(1, "Original"); err != types.E_NONE {

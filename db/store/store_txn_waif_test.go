@@ -42,6 +42,48 @@ func TestWaifTransactionIsolationAndAbort(t *testing.T) {
 	waifNumber(t, s.DirectTxn(), w, 6)
 }
 
+func TestWaifValueSizeMemoIsPrivateToTheSnapshot(t *testing.T) {
+	s := NewStore()
+	if err := s.Add(NewObject(0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if ec := s.DirectTxn().DefineProperty(0, ":n", NewProperty(types.NewInt(0), 0, PropRead|PropWrite, false, true)); ec != types.E_NONE {
+		t.Fatalf("define WAIF slot: %v", ec)
+	}
+	w := types.NewWaif(0, 0).SetProperty("n", types.NewInt(5))
+	list := types.NewList([]types.Value{w, w})
+	m := types.NewMap([][2]types.Value{{types.NewInt(1), list}})
+	check := func(tx *StoreTxn, value types.Value, want int) {
+		t.Helper()
+		if got := tx.ValueBytes(value); got != want {
+			t.Errorf("value size = %d, want %d", got, want)
+		}
+	}
+
+	writer := s.BeginSnapshot(0)
+	if ec := writer.SetWaifProperty(w, "n", types.NewStr("hello")); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	check(writer, w, 94)
+	check(writer, m, 292)
+	if ec := writer.SetWaifProperty(w, "n", types.NewInt(0)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	check(writer, w, 88)
+	check(writer, list, 220)
+	check(writer, m, 292)
+
+	reader := s.BeginSnapshot(0)
+	check(reader, list, 208)
+	check(reader, m, 280)
+	reader.Release()
+	writer.Release() // The larger memoized sizes must not survive the aborted attempt.
+
+	retry := s.BeginSnapshot(0)
+	defer retry.Release()
+	check(retry, m, 280)
+}
+
 func TestWaifFirstReadUsesSnapshotAndMissingReadConflicts(t *testing.T) {
 	s := NewStore()
 	w := types.NewWaif(0, 0).SetProperty("n", types.NewInt(0))

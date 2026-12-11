@@ -13,7 +13,13 @@ func TestSingleConnectionOptionReadsPreserveValues(t *testing.T) {
 	expected := map[string]types.Value{
 		"binary": types.NewInt(0), "hold-input": types.NewInt(0),
 		"client-echo": types.NewInt(1), "disable-oob": types.NewInt(0),
-		"keep-alive": types.NewInt(0), "flush-command": types.NewStr(".flush"),
+		"keep-alive": types.NewMap([][2]types.Value{
+			{types.NewStr("enabled"), types.NewInt(0)},
+			{types.NewStr("idle"), types.NewInt(300)},
+			{types.NewStr("interval"), types.NewInt(120)},
+			{types.NewStr("count"), types.NewInt(5)},
+		}),
+		"flush-command": types.NewStr(".flush"),
 		"intrinsic-commands": types.NewList([]types.Value{
 			types.NewStr(".program"), types.NewStr("PREFIX"), types.NewStr("SUFFIX"),
 			types.NewStr("OUTPUTPREFIX"), types.NewStr("OUTPUTSUFFIX"),

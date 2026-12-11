@@ -500,7 +500,8 @@ def bracketed(conn: LineConn, line: str, timeout: float) -> list[str] | None:
             body.append(got)
 
 
-def completed_command(conn: LineConn, line: str, timeout: float) -> list[str] | None:
+def completed_command(conn: LineConn, line: str, timeout: float,
+                      task_ids: list[int] | None = None) -> list[str] | None:
     """Wait for the command's terminal acknowledgement, retaining post-yield output."""
     nonce = uuid.uuid4().hex
     conn.send_line(line)
@@ -521,7 +522,10 @@ def completed_command(conn: LineConn, line: str, timeout: float) -> list[str] | 
                 probing = True
             continue
         if got.startswith(DONE_TAG + " "):
-            if probing and got == f"{DONE_TAG} {nonce}":
+            fields = got.split()
+            if probing and len(fields) in (2, 4) and fields[1] == nonce:
+                if task_ids is not None and len(fields) == 4:
+                    task_ids.extend(int(field) for field in fields[2:])
                 return body
             continue
         if inside:
@@ -631,7 +635,7 @@ def install_completion_probe(ctl: Control) -> str:
         "while (input_task > 0 && typeof(`task_stack(input_task) ! E_INVARG') == LIST)",
         'suspend(0);',
         'endwhile',
-        f'notify(player, "{DONE_TAG} " + nonce);',
+        f'notify(player, "{DONE_TAG} " + nonce + " " + tostr(input_task) + " " + tostr(task_id()));',
         'endfork',
         'return 0;',
     ]
@@ -712,6 +716,7 @@ class ToastServer(Server):
         self.db_wsl = wsl("wslpath", "-u", db_copy.resolve().as_posix()).strip()
         self.wrapper_wsl = wsl("wslpath", "-u", (REPO_ROOT / "scripts" / "run_toast_wsl.sh").as_posix()).strip()
         self.proc: subprocess.Popen | None = None
+        self.observer: subprocess.Popen | None = None
         self.log_file = None
         self.host = wsl("hostname", "-I").strip().split()[0]
         sha_line = wsl("sha256sum", TOAST_MOO).strip()
@@ -729,12 +734,17 @@ class ToastServer(Server):
         self.log_file = open(self.run_dir / "server.log", "ab")
         db_win = str(self.db_copy).replace("\\", "/")
         pid_wsl = wsl("wslpath", "-u", self.pid_file.resolve().as_posix()).strip()
+        hosts = self.run_dir / "hosts"
+        hosts_wsl = wsl("wslpath", "-u", hosts.as_posix()).strip()
+        wsl("cp", "/etc/hosts", hosts_wsl)
         cmd = [
             "wsl.exe", "-d", WSL_DISTRO, "-u", "root", "-e",
             "env", f"TOAST_MOO={TOAST_MOO}",
             "bash", "-c",
             'set -euo pipefail; printf "%s" "$$" > "$1"; shift; exec "$@"',
-            "bench-toast", pid_wsl, "bash", self.wrapper_wsl, db_win, str(self.port),
+            "bench-toast", pid_wsl, "unshare", "--mount", "--propagation", "private", "bash", "-c",
+            'set -euo pipefail; mount --bind "$1" /etc/hosts; shift; exec "$@"',
+            "bench-hosts", hosts_wsl, "bash", self.wrapper_wsl, db_win, str(self.port),
         ]
         self.identity["command"] = cmd
         self.proc = subprocess.Popen(
@@ -743,7 +753,37 @@ class ToastServer(Server):
         )
         return wait_port(self.host, self.port, 180.0, self.proc)
 
+    def observe(self, executable: str) -> None:
+        wrapper = REPO_ROOT / "scripts" / "observe_toast_outcomes.py"
+        wrapper_wsl = wsl("wslpath", "-u", wrapper.as_posix()).strip()
+        pid = self.pid_file.read_text(encoding="ascii").strip()
+        if not pid.isdecimal() or int(pid) <= 1:
+            raise RuntimeError("invalid recorded Toast PID")
+        path = self.run_dir / "toast-outcomes.txt"
+        with path.open("wb") as out, (self.run_dir / "toast-outcomes.err").open("wb") as err:
+            self.observer = subprocess.Popen(
+                ["wsl.exe", "-d", WSL_DISTRO, "-u", "root", "--exec", "python3", wrapper_wsl,
+                 executable, pid, TOAST_MOO, self.db_wsl],
+                stdin=subprocess.PIPE, stdout=out, stderr=err)
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and self.observer.poll() is None:
+            with path.open(encoding="ascii") as events:
+                if events.readline() == "READY\n":
+                    self.identity["native_outcome_observer"] = executable
+                    return
+            time.sleep(0.025)
+        raise RuntimeError(f"Toast observer failed to attach. See {self.run_dir / 'toast-outcomes.err'}")
+
     def stop(self) -> None:
+        try:
+            if self.observer is not None:
+                self.observer.stdin.close()
+                if self.observer.wait(timeout=10):
+                    raise RuntimeError("Toast outcome observer failed or lost records")
+        finally:
+            self.stop_server()
+
+    def stop_server(self) -> None:
         try:
             if self.pid_file.is_file():
                 pid = self.pid_file.read_text(encoding="ascii").strip()
@@ -765,11 +805,12 @@ class ToastServer(Server):
 class BarnServer(Server):
     engine = "barn"
 
-    def __init__(self, run_dir: Path, db_copy: Path, port: int, exe: Path):
+    def __init__(self, run_dir: Path, db_copy: Path, port: int, exe: Path, observe: bool = False):
         self.run_dir, self.db_copy, self.port, self.exe = run_dir, db_copy, port, exe.resolve()
         self.proc: subprocess.Popen | None = None
         self.log_file = None
         self.host = "127.0.0.1"
+        self.observe = observe
         head = subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"],
                               capture_output=True, text=True).stdout.strip()
         dirty = subprocess.run(["git", "-C", str(REPO_ROOT), "status", "--porcelain",
@@ -798,12 +839,15 @@ class BarnServer(Server):
             "--log-dir", str(self.run_dir / "logs"),
             "--debug-addr", "127.0.0.1:0",
         ]
-        if os.environ.get("BARN_RUNTIME_DIAGNOSTICS") == "1":
+        if self.observe or os.environ.get("BARN_RUNTIME_DIAGNOSTICS") == "1":
             cmd += ["--log-level", "debug"]
+        env = os.environ.copy()
+        if self.observe:
+            env["BARN_RUNTIME_DIAGNOSTICS"] = "1"
         self.identity["command"] = cmd
         self.proc = subprocess.Popen(
             cmd, cwd=str(self.run_dir), stdin=subprocess.DEVNULL,
-            stdout=self.log_file, stderr=subprocess.STDOUT,
+            stdout=self.log_file, stderr=subprocess.STDOUT, env=env,
         )
         return wait_port(self.host, self.port, 180.0, self.proc)
 
@@ -940,6 +984,7 @@ class PlayerStat:
     lats: list[float] = field(default_factory=list)
     broken: str | None = None
     fail_samples: list[str] = field(default_factory=list)
+    task_samples: list[tuple[int, int, float]] = field(default_factory=list)
 
 
 def pick_shape(rng: random.Random, total_weight: int) -> int:
@@ -962,8 +1007,9 @@ def run_window(conns: list[LineConn], rngs: list[random.Random], stats: list[Pla
             sh = pick_shape(rng, total_weight)
             line = SHAPES[sh][1]
             t0 = time.perf_counter()
+            task_ids: list[int] = []
             try:
-                body = completed_command(conn, line, cmd_timeout)
+                body = completed_command(conn, line, cmd_timeout, task_ids)
             except (OSError, ConnectionError) as exc:
                 st.broken = f"{SHAPES[sh][0]}: {exc}"
                 if record:
@@ -983,6 +1029,8 @@ def run_window(conns: list[LineConn], rngs: list[random.Random], stats: list[Pla
             ss.ok += 1
             ss.total_lat += lat
             st.lats.append(lat)
+            input_id, marker_id = task_ids or (0, 0)
+            st.task_samples.append((input_id, marker_id, lat))
             ss.traceback_lines += sum(1 for ln in body if TRACEBACK_RE.match(ln))
 
     threads = [threading.Thread(target=worker, args=(i,), daemon=True) for i in range(len(conns))]
@@ -999,6 +1047,63 @@ def percentile(sorted_vals: list[float], q: float) -> float:
         return 0.0
     idx = min(int(q * len(sorted_vals)), len(sorted_vals) - 1)
     return sorted_vals[idx]
+
+
+def toast_outcomes(path: Path, markers: dict[int, int]) -> dict[int, str]:
+    latest: dict[int, int] = {}
+    outcomes: dict[int, str] = {}
+    seen_markers: set[int] = set()
+    with path.open(encoding="ascii") as events:
+        if events.readline().strip() != "READY":
+            raise ValueError("Toast observer was not ready")
+        for line in events:
+            if line == "incomplete 0\n":
+                return outcomes
+            label, task, verdict = line.split()
+            task_id, code = int(task), int(verdict)
+            if label != "outcome" or code not in (0, 1, 2):
+                raise ValueError(f"invalid Toast outcome record: {line.strip()}")
+            if task_id in markers and code == 0:
+                if task_id in seen_markers:
+                    raise ValueError(f"reused Toast marker task ID in native stream: {task_id}")
+                seen_markers.add(task_id)
+                outcome = latest.pop(markers[task_id], None)
+                if outcome in (0, 1):
+                    outcomes[task_id] = "committed" if outcome == 0 else "aborted"
+            latest[task_id] = code
+    raise ValueError("Toast observer did not confirm a complete stream")
+
+
+def barn_outcomes(path: Path, task_ids: set[int]) -> dict[int, str]:
+    terminal: dict[int, tuple[int, str]] = {}
+    finished = set()
+    with path.open(encoding="utf-8") as events:
+        for line in events:
+            event = json.loads(line)
+            if event.get("msg") != "player command":
+                continue
+            command = event["command_id"]
+            if event["stage"] == "task_finished" and event["task_id"] in task_ids:
+                terminal[event["task_id"]] = command, event["state"]
+            elif event["stage"] == "finished":
+                finished.add(command)
+    return {task: ("committed" if state == "completed" else "aborted")
+            for task, (command, state) in terminal.items()
+            if command in finished and state in ("completed", "killed")}
+
+
+def summarize_commits(result: dict, samples: list, outcomes: dict[int, str], key: int) -> None:
+    latencies = sorted(sample[2] for sample in samples if outcomes.get(sample[key]) == "committed")
+    aborted = sum(outcomes.get(sample[key]) == "aborted" for sample in samples)
+    unknown = len(samples) - len(latencies) - aborted
+    result.update({
+        "committed": len(latencies),
+        "aborted": aborted,
+        "unknown_outcomes": unknown,
+        "committed_per_s": round(len(latencies) / result["elapsed_s"], 1) if result["elapsed_s"] else None,
+        "committed_p50_ms": round(percentile(latencies, 0.50) * 1000, 2) if latencies else None,
+        "committed_p99_ms": round(percentile(latencies, 0.99) * 1000, 2) if latencies else None,
+    })
 
 
 def ms(x: float) -> str:
@@ -1104,6 +1209,7 @@ def main() -> int:
     ap.add_argument("--port", type=int, default=7777, help="listen port; 7777 = $network.port makes $prod() true")
     ap.add_argument("--out", type=Path, default=None, help="run directory (default .tmp/bench_players/<engine>-<ts>)")
     ap.add_argument("--barn-exe", type=Path, default=REPO_ROOT / "bin" / "barn.exe")
+    ap.add_argument("--toast-outcome-observer", help="absolute WSL path to the compiled native outcome observer")
     ap.add_argument("--no-repair", action="store_true", help="skip the two harness snapshot repairs")
     ap.add_argument("--proxy", choices=["immediate", "auto", "never"], default="immediate",
                     help="when to send the PROXY prelude: immediate (default; first bytes on the wire), "
@@ -1170,13 +1276,18 @@ def run_comparison(args: argparse.Namespace) -> int:
         engines[engine] = {
             "exit_code": result,
             "errors": errors,
+            "outcome_error": run.get("outcome_error"),
             "identity": run.get("server"),
+            "committed_goodput_valid": run.get("committed_goodput_valid", False),
             "prepared_checkpoint_sha256": fixture.get("copy_sha256_after_bootstrap", copy_sha),
             "run": f"{engine}/run.json" if report_path.is_file() else None,
             "report": f"{engine}/report.md" if (out / "report.md").is_file() else None,
             "cohorts": [
                 {key: level[key] for key in ("players", "completed_per_s", "p50_ms", "p99_ms",
-                                             "completed", "failed", "broken_connections")}
+                                             "completed", "failed", "broken_connections",
+                                             "committed", "committed_per_s", "committed_p50_ms",
+                                             "committed_p99_ms", "aborted", "unknown_outcomes")
+                 if key in level}
                 for level in run.get("results", [])
             ],
         }
@@ -1193,16 +1304,17 @@ def run_comparison(args: argparse.Namespace) -> int:
         for engine, record in engines.items()
     )
     terminal_valid = inputs_match and complete
+    committed_valid = terminal_valid and all(record["committed_goodput_valid"] for record in engines.values())
     comparison = {
-        "valid": terminal_valid, "committed_goodput_valid": False,
+        "valid": terminal_valid, "committed_goodput_valid": committed_valid,
         "inputs_match": inputs_match, "inputs": inputs, "engines": engines,
         "settings": {"warmup_s": args.warmup, "measure_s": args.measure, "settle_s": args.settle,
                      "command_timeout_s": args.cmd_timeout, "seed_base": SEED_BASE,
                      "repair": not args.no_repair, "proxy_mode": args.proxy},
     }
     (root / "comparison.json").write_text(json.dumps(comparison, indent=2), encoding="utf-8")
-    log(f"wrote {root / 'comparison.json'} (terminal valid={terminal_valid}, committed goodput valid=False)")
-    return int(not terminal_valid)
+    log(f"wrote {root / 'comparison.json'} (terminal valid={terminal_valid}, committed goodput valid={committed_valid})")
+    return int(not terminal_valid or (bool(getattr(args, "toast_outcome_observer", None)) and not committed_valid))
 
 
 def run_engine(args: argparse.Namespace) -> int:
@@ -1254,6 +1366,10 @@ def run_engine(args: argparse.Namespace) -> int:
 
     server: Server | None = None
     bench_conns: list[LineConn] = []
+    observer = getattr(args, "toast_outcome_observer", None)
+    collect_outcomes = bool(observer) or (
+        args.engine == "barn" and os.environ.get("BARN_RUNTIME_DIAGNOSTICS") == "1")
+    samples_by_level = []
     exit_code = 1
     try:
         if supplied_login is None:
@@ -1269,7 +1385,7 @@ def run_engine(args: argparse.Namespace) -> int:
         else:
             if not args.barn_exe.is_file():
                 raise FileNotFoundError(f"barn executable not found: {args.barn_exe} (go build -o bin/ ./cmd/barn)")
-            server = BarnServer(run_dir, db_copy, args.port, args.barn_exe)
+            server = BarnServer(run_dir, db_copy, args.port, args.barn_exe, observe=collect_outcomes)
         record["server"] = server.identity
         t_listen = server.start()
         record["listen_after_s"] = round(t_listen, 3)
@@ -1282,6 +1398,8 @@ def run_engine(args: argparse.Namespace) -> int:
         record["control_identity"] = [str(v) if isinstance(v, MooObj) else v for v in who] if isinstance(who, list) else who
         log(f"control identity {record['control_identity']}")
         record["completion_probe"] = install_completion_probe(ctl)
+        if args.engine == "toast" and observer:
+            server.observe(observer)
         if not args.no_repair:
             rep = apply_repair(ctl)
             record["repair_result"] = rep
@@ -1369,6 +1487,7 @@ def run_engine(args: argparse.Namespace) -> int:
                 "broken_connections": [st.broken for st in stats if st.broken],
             }
             results.append(level_result)
+            samples_by_level.append([sample for st in stats for sample in st.task_samples])
             log(f"players={active} terminal={level_result['completed_per_s']}/s count={completed} transport_failed={failed} "
                 f"p50={level_result['p50_ms']}ms p99={level_result['p99_ms']}ms p99.9={level_result['p999_ms']}ms max={level_result['max_ms']}ms")
             for row in shape_rows:
@@ -1397,6 +1516,32 @@ def run_engine(args: argparse.Namespace) -> int:
             record["cleanup_error"] = f"{type(exc).__name__}: {exc}"
             log(f"CLEANUP ERROR {record['cleanup_error']}")
             exit_code = 1
+        if collect_outcomes and samples_by_level and not record.get("cleanup_error"):
+            try:
+                (run_dir / "command-task-samples.json").write_text(
+                    json.dumps([{"players": level["players"], "samples": [
+                        {"task_id": task, "ack_task_id": marker, "latency_s": latency}
+                        for task, marker, latency in samples]}
+                        for level, samples in zip(record["results"], samples_by_level, strict=True)]),
+                    encoding="utf-8")
+                samples = [sample for level in samples_by_level for sample in level]
+                if args.engine == "toast":
+                    markers = {marker: task for task, marker, _ in samples if marker and task}
+                    if len(markers) != sum(bool(marker and task) for task, marker, _ in samples):
+                        raise ValueError("reused Toast outcome marker task ID")
+                    outcomes = toast_outcomes(run_dir / "toast-outcomes.txt", markers)
+                    key = 1
+                else:
+                    outcomes = barn_outcomes(run_dir / "logs" / "latest.jsonl",
+                                             {task for task, _, _ in samples if task})
+                    key = 0
+                for level, samples in zip(record["results"], samples_by_level, strict=True):
+                    summarize_commits(level, samples, outcomes, key)
+                record["committed_goodput_valid"] = exit_code == 0 and all(
+                    not level["unknown_outcomes"] and level["committed"] for level in record["results"])
+            except (OSError, ValueError, KeyError) as exc:
+                record["outcome_error"] = f"{type(exc).__name__}: {exc}"
+                log(f"OUTCOME ERROR {record['outcome_error']}")
         record["finished_utc"] = utc_stamp()
         (run_dir / "run.json").write_text(json.dumps(record, indent=2, default=str), encoding="utf-8")
         write_report(run_dir / "report.md", record)
@@ -1421,13 +1566,22 @@ def write_report(path: Path, rec: dict) -> None:
               f"- roster: " + " ".join(f"#{e['obj']}" for e in rec.get("roster", [])), ""]
     if rec.get("error"):
         lines += [f"**ERROR:** {rec['error']}", ""]
-    lines += ["Committed goodput is unverified. The nonce-bearing probe acknowledges input task disappearance without returning the foreground task's outcome. Terminal latencies include the probe round trip and polling scheduler delay. Forked background work is outside the measured input task.", ""]
+    if rec.get("outcome_error"):
+        lines += [f"**Outcome error:** {rec['outcome_error']}", ""]
+    verdict = "Committed goodput is verified." if rec["committed_goodput_valid"] else "Committed goodput is unverified."
+    lines += [f"{verdict} Terminal latencies include the probe round trip and polling scheduler delay. Forked background work is outside the measured input task.", ""]
     lines += ["| players | terminal/s | terminal acknowledgements | transport failures | terminal p50 | terminal p99 | terminal p99.9 | terminal max | transport status |",
               "|---:|---:|---:|---:|---:|---:|---:|---:|:---|"]
     for r in rec.get("results", []):
         status = "invalid (broken connection)" if r.get("broken_connections") else "complete"
         lines.append(f"| {r['players']} | {r['completed_per_s']} | {r['completed']} | {r['failed']} | "
                      f"{r['p50_ms']} ms | {r['p99_ms']} ms | {r['p999_ms']} ms | {r['max_ms']} ms | {status} |")
+    if any("committed" in r for r in rec.get("results", [])):
+        lines += ["", "| players | committed/s | committed | aborted | unknown | committed p50 (ms) | committed p99 (ms) |",
+                  "|---:|---:|---:|---:|---:|---:|---:|"]
+        for r in rec["results"]:
+            lines.append(f"| {r['players']} | {r['committed_per_s']} | {r['committed']} | {r['aborted']} | "
+                         f"{r['unknown_outcomes']} | {r['committed_p50_ms']} | {r['committed_p99_ms']} |")
     for r in rec.get("results", []):
         lines += ["", f"Per shape at {r['players']} players:", "",
                   "| shape | terminal acknowledgements | transport failures | terminal avg | traceback lines |", "|---|---:|---:|---:|---:|"]

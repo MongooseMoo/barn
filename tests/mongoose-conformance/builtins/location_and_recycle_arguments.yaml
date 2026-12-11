@@ -26,3 +26,25 @@ tests:
               `next_recycled_object(2147483648) ! ANY', `next_recycled_object(9223372036854775808) ! ANY'};
     expect:
       value: [["next_recycled_object", 0, 1, [1]], 1, 1, E_INVARG, E_TYPE, E_TYPE, E_TYPE]
+
+  - name: next_recycled_object_reports_the_wrong_start_type_before_permissions
+    permission: programmer
+    statement: |
+      try
+        return next_recycled_object(0);
+      except e (ANY)
+        return e[1..3];
+      endtry
+    expect:
+      value: [E_TYPE, "Type mismatch (args[1] of next_recycled_object() expected object; got integer)", 0]
+
+  - name: next_recycled_object_reports_the_same_type_error_by_name
+    permission: wizard
+    statement: |
+      try
+        return call_function("next_recycled_object", "");
+      except e (ANY)
+        return e[1..3];
+      endtry
+    expect:
+      value: [E_TYPE, "Type mismatch (args[1] of next_recycled_object() expected object; got string)", 0]

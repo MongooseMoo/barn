@@ -96,10 +96,9 @@ func TestSocketFlushDrainsLaneAndIngressBeforeLaterInput(t *testing.T) {
 		return command.InputEvent{ConnID: conn.ID, Player: player, Line: text,
 			OnProcessed: func() { completed = append(completed, text) }}
 	}
-	lane := &inputLane{ready: make(chan struct{}, 1), queue: []command.InputEvent{
-		line("look at lamp"),
-		{ConnID: conn.ID, Player: player, UserHook: "user_connected"},
-	}}
+	lane := &inputLane{ready: make(chan struct{}, 1)}
+	lane.enqueue(line("look at lamp"))
+	lane.enqueue(command.InputEvent{ConnID: conn.ID, Player: player, UserHook: "user_connected"})
 	p.workers[conn.ID] = lane
 	p.EnqueueInput(line("inventory"))
 	if !p.flushConnectionInput(conn, ".FlUsH") {
@@ -107,8 +106,8 @@ func TestSocketFlushDrainsLaneAndIngressBeforeLaterInput(t *testing.T) {
 	}
 	p.EnqueueInput(line("look at book"))
 	p.routePendingInputs()
-	if len(lane.queue) != 2 || lane.queue[0].UserHook != "user_connected" || lane.queue[1].Line != "look at book" {
-		t.Fatalf("remaining lane = %+v, want the hook and later input", lane.queue)
+	if pending := lane.pending(); len(pending) != 2 || pending[0].UserHook != "user_connected" || pending[1].Line != "look at book" {
+		t.Fatalf("remaining lane = %+v, want the hook and later input", pending)
 	}
 	if want := []string{"look at lamp", "inventory"}; !reflect.DeepEqual(completed, want) {
 		t.Fatalf("completed = %q, want %q", completed, want)

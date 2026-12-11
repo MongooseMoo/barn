@@ -3,7 +3,82 @@ package engine
 import (
 	"testing"
 	"time"
+
+	"github.com/MongooseMoo/barn/types"
 )
+
+func BenchmarkSchedulingScansWithParkedTasks(b *testing.B) {
+	s := newScheduler(2, func(*Task) bool { return true }, func(*Task) error { return nil })
+	b.Cleanup(s.Stop)
+	now := time.Now()
+	catalog := make([]*Task, 5000)
+	for i := range catalog {
+		candidate := testTask(int64(i+1), now)
+		candidate.Suspend(time.Hour)
+		catalog[i] = candidate
+	}
+	want := catalog[0].WakeTime
+	b.ReportAllocs()
+	for b.Loop() {
+		if ready := s.Ready(now, catalog); len(ready) != 0 {
+			b.Fatalf("selected %d parked tasks", len(ready))
+		}
+		if wake := s.NextWake(now, catalog); !wake.Equal(want) {
+			b.Fatalf("next wake = %v, want %v", wake, want)
+		}
+	}
+}
+
+func TestParkedSuspensionScansRespectTimerUpdatesAndExistingOrder(t *testing.T) {
+	s := newScheduler(2, func(*Task) bool { return true }, func(*Task) error { return nil })
+	t.Cleanup(s.Stop)
+	now := time.Now()
+	earliest := testTask(1, now)
+	earliest.Suspend(time.Hour)
+	later := testTask(2, now)
+	later.Suspend(2 * time.Hour)
+	reader := testTask(3, now)
+	reader.SetReadingPlayer(7)
+	reader.SuspendIndefinite()
+	catalog := []*Task{earliest, later, reader}
+	want := earliest.WakeTime
+
+	later.Mu.Lock()
+	reader.Mu.Lock()
+	done := make(chan time.Time, 1)
+	go func() {
+		s.Ready(now, catalog)
+		done <- s.NextWake(now, catalog)
+	}()
+	select {
+	case got := <-done:
+		reader.Mu.Unlock()
+		later.Mu.Unlock()
+		if !got.Equal(want) {
+			t.Fatalf("next wake = %v, want %v", got, want)
+		}
+	case <-time.After(5 * time.Second):
+		reader.Mu.Unlock()
+		later.Mu.Unlock()
+		<-done
+		t.Fatal("readiness scan locked a later timer or indefinite reader")
+	}
+
+	queued := testTask(4, now)
+	s.Enqueue(queued)
+	if !later.SetSuspendedWakeTime(now.Add(-time.Second)) {
+		t.Fatal("could not update the suspended timer")
+	}
+	earliest.Kill()
+	catalog = append(catalog, queued)
+	ready := s.Ready(now, catalog)
+	if len(ready) != 2 || ready[0] != queued || ready[1] != later {
+		t.Fatalf("ready = %v, want queued work followed by the due suspension", ready)
+	}
+	if !reader.ResumeReadingAndClaim(7, types.NewStr("input")) {
+		t.Fatal("indefinite reader did not wake for its explicit input")
+	}
+}
 
 // A world can hold hundreds of delayed forks. A scheduling scan runs under the
 // scheduler's lock on every dispatch and every wake computation, so it must not

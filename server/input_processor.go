@@ -40,8 +40,70 @@ type InputProcessor struct {
 // Transport readers bound outstanding events independently of execution.
 // Forced input must never block the dispatcher behind a VM awaiting admission.
 type inputLane struct {
-	queue []command.InputEvent // guarded by workersMu
-	ready chan struct{}
+	// Lane state is guarded by workersMu.
+	events     []command.InputEvent
+	head       int
+	ready      chan struct{}
+	processing bool
+	usage      time.Duration
+}
+
+func (lane *inputLane) pending() []command.InputEvent {
+	return lane.events[lane.head:]
+}
+
+func (lane *inputLane) enqueue(input command.InputEvent) {
+	// Reclaim a consumed prefix when it can make room for at least as many
+	// pushes as the events copied. Otherwise let append grow the buffer.
+	if len(lane.events) == cap(lane.events) && lane.head > 0 && lane.head >= len(lane.pending()) {
+		end := copy(lane.events, lane.pending())
+		clear(lane.events[end:])
+		lane.events = lane.events[:end]
+		lane.head = 0
+	}
+	if input.AtFront {
+		at := lane.head
+		for at < len(lane.events) && !isPendingLine(lane.events[at], input.Player, input.ConnID) {
+			at++
+		}
+		lane.events = append(lane.events, command.InputEvent{})
+		copy(lane.events[at+1:], lane.events[at:])
+		lane.events[at] = input
+	} else {
+		lane.events = append(lane.events, input)
+	}
+}
+
+func (lane *inputLane) pop() command.InputEvent {
+	input := lane.events[lane.head]
+	lane.events[lane.head] = command.InputEvent{}
+	lane.head++
+	if lane.head == len(lane.events) {
+		lane.reset()
+	}
+	return input
+}
+
+func (lane *inputLane) keepPending(count int) {
+	end := lane.head + count
+	clear(lane.events[end:])
+	if count == 0 {
+		lane.reset()
+	} else {
+		lane.events = lane.events[:end]
+	}
+}
+
+func (lane *inputLane) reset() {
+	// The ordinary reader has a fixed number of outstanding inputs. Retain
+	// space for that queue and a consumed prefix, but release larger bursts
+	// from force_input when the lane drains.
+	if cap(lane.events) > 2*maxPendingTransportInputs {
+		lane.events = nil
+	} else {
+		lane.events = lane.events[:0]
+	}
+	lane.head = 0
 }
 
 func NewInputProcessor(store *dbstore.Store, runtime *engine.Runtime) *InputProcessor {
@@ -112,6 +174,17 @@ func (p *InputProcessor) EnqueueInput(evt command.InputEvent) {
 		evt.Complete()
 		return
 	}
+	if evt.ConnID > 0 && !evt.AtFront && !evt.IsDisconnect && !evt.IsTimeout && evt.UserHook == "" && p.workersMu.TryLock() {
+		// An established lane can accept ordinary input directly when no
+		// earlier ingress is waiting. Contention and backlog use the bounded
+		// ingress path below.
+		if len(p.inputQueue) == 0 && p.workers[evt.ConnID] != nil {
+			p.dispatchLocked(evt)
+			p.workersMu.Unlock()
+			return
+		}
+		p.workersMu.Unlock()
+	}
 	select {
 	case p.inputQueue <- evt:
 		select {
@@ -127,7 +200,7 @@ func (p *InputProcessor) EnqueueInput(evt command.InputEvent) {
 // Each connection's worker executes its input in order.
 func (p *InputProcessor) HandleConnection(conn *Connection) {
 	trace.Connection("NEW", conn.ID, types.ObjID(-conn.ID))
-	buffer := newTransportInputBuffer()
+	buffer := conn.inputBuffer
 
 	defer func() {
 		done := make(chan struct{})
@@ -391,6 +464,28 @@ func (p *InputProcessor) routePendingInputsLocked() {
 	}
 }
 
+// QueueInputInfo reports bytes waiting in the input lane and whole seconds of
+// input work since the lane was last idle. An idle lane has usage -1.
+func (p *InputProcessor) QueueInputInfo(player types.ObjID, connectionID int64) (int64, int64) {
+	p.workersMu.Lock()
+	defer p.workersMu.Unlock()
+	p.routePendingInputsLocked()
+	lane := p.workers[connectionID]
+	if lane == nil {
+		return 0, -1
+	}
+	var size int64
+	for _, input := range lane.pending() {
+		if isPendingLine(input, player, connectionID) {
+			size += int64(len(input.Line))
+		}
+	}
+	if !lane.processing && len(lane.pending()) == 0 {
+		return size, -1
+	}
+	return size, int64(lane.usage / time.Second)
+}
+
 func (p *InputProcessor) dispatchLocked(input command.InputEvent) {
 	if p.ctx.Err() != nil {
 		input.Complete()
@@ -403,17 +498,7 @@ func (p *InputProcessor) dispatchLocked(input command.InputEvent) {
 		p.wg.Add(1)
 		go p.connectionWorker(input.ConnID, ch)
 	}
-	if input.AtFront {
-		at := 0
-		for at < len(ch.queue) && !isPendingLine(ch.queue[at], input.Player, input.ConnID) {
-			at++
-		}
-		ch.queue = append(ch.queue, command.InputEvent{})
-		copy(ch.queue[at+1:], ch.queue[at:])
-		ch.queue[at] = input
-	} else {
-		ch.queue = append(ch.queue, input)
-	}
+	ch.enqueue(input)
 	select {
 	case ch.ready <- struct{}{}:
 	default:
@@ -442,14 +527,14 @@ func (p *InputProcessor) takePendingInput(player types.ObjID, connectionID int64
 		return command.InputEvent{}, false
 	}
 	disableOOB := p.runtime.Session().ConnectionOptionTruthy(connectionID, "disable-oob")
-	for i, input := range lane.queue {
+	pending := lane.pending()
+	for i, input := range pending {
 		if !isPendingLine(input, player, connectionID) ||
 			(!disableOOB && (input.IsOutOfBand || strings.HasPrefix(input.Line, "#$#"))) {
 			continue
 		}
-		copy(lane.queue[i:], lane.queue[i+1:])
-		lane.queue[len(lane.queue)-1] = command.InputEvent{}
-		lane.queue = lane.queue[:len(lane.queue)-1]
+		copy(pending[i:], pending[i+1:])
+		lane.keepPending(len(pending) - 1)
 		if !disableOOB {
 			input.Line = unquoteInBandInput(input.Line)
 		}
@@ -483,9 +568,10 @@ func (p *InputProcessor) drainPendingInputs(player types.ObjID, connectionID int
 		return nil
 	}
 	var drained []command.InputEvent
-	kept := lane.queue[:0]
+	pending := lane.pending()
+	kept := pending[:0]
 	disableOOB := p.runtime.Session().ConnectionOptionTruthy(connectionID, "disable-oob")
-	for _, input := range lane.queue {
+	for _, input := range pending {
 		if isPendingLine(input, player, connectionID) {
 			if !disableOOB {
 				input.Line = unquoteInBandInput(input.Line)
@@ -495,8 +581,7 @@ func (p *InputProcessor) drainPendingInputs(player types.ObjID, connectionID int
 			kept = append(kept, input)
 		}
 	}
-	clear(lane.queue[len(kept):])
-	lane.queue = kept
+	lane.keepPending(len(kept))
 	return drained
 }
 
@@ -513,32 +598,35 @@ func (p *InputProcessor) connectionWorker(connID int64, ch *inputLane) {
 		if p.workers[connID] == ch {
 			delete(p.workers, connID)
 		}
-		for _, input := range ch.queue {
+		for _, input := range ch.pending() {
 			input.Complete()
 		}
 	}()
-	for {
-		if p.ctx.Err() != nil {
-			return
-		}
-		p.workersMu.Lock()
+	p.workersMu.Lock()
+	for p.ctx.Err() == nil {
 		p.routePendingInputsLocked()
-		if len(ch.queue) > 0 {
-			input := ch.queue[0]
-			ch.queue[0] = command.InputEvent{}
-			ch.queue = ch.queue[1:]
+		if len(ch.pending()) > 0 {
+			input := ch.pop()
+			ch.processing = true
 			p.workersMu.Unlock()
+			start := time.Now()
 			p.processInput(input)
+			elapsed := time.Since(start)
+			// Publish completed usage and choose the next input under the
+			// same acquisition.
+			p.workersMu.Lock()
+			ch.processing = false
+			ch.usage += elapsed
 			if input.IsDisconnect {
-				return
+				break
 			}
 			continue
 		}
+		ch.usage = 0
 		if connID < 0 {
 			// Synthetic force_input login lanes have no transport disconnect.
 			delete(p.workers, connID)
-			p.workersMu.Unlock()
-			return
+			break
 		}
 		p.workersMu.Unlock()
 		select {
@@ -546,7 +634,9 @@ func (p *InputProcessor) connectionWorker(connID int64, ch *inputLane) {
 			return
 		case <-ch.ready:
 		}
+		p.workersMu.Lock()
 	}
+	p.workersMu.Unlock()
 }
 
 func (p *InputProcessor) processInput(input command.InputEvent) {
@@ -861,8 +951,13 @@ func (p *InputProcessor) dispatchLoginCommand(conn *Connection, line string) {
 		if p.connManager == nil || p.connManager.getConnectionByConnID(conn.ID) != conn {
 			return
 		}
-		player := p.interpretLoginResult(conn, result)
-		if player > 0 {
+		// Complete an explicit switch using the player it installed. The
+		// already-logged-in path still sends the login completion banner.
+		player := conn.inputPlayer()
+		if player < 0 {
+			player = p.interpretLoginResult(result.Val)
+		}
+		if player >= 0 {
 			p.loginPlayer(conn, player, player > maxBeforeLogin)
 		}
 	}
@@ -870,9 +965,6 @@ func (p *InputProcessor) dispatchLoginCommand(conn *Connection, line string) {
 	_, err := p.runtime.CreateLoginHookTask(handler, "do_login_command", args, connID, line, onStart, onComplete)
 	if err != nil {
 		// The verb exists (checked above) but could not be compiled/dispatched.
-		// Do NOT fall back to the synchronous callDoLoginCommand path: that path
-		// runs the verb without read() support and would silently regress the
-		// very bug this change fixes. Surface the failure instead.
 		conn.SetLoginTaskID(0)
 		slog.Warn("login task dispatch failed",
 			slog.Int64("this", int64(handler)),

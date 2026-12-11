@@ -120,6 +120,14 @@ func TestIntrinsicEvalFramesErrorResultsExactlyOnce(t *testing.T) {
 	}
 }
 
+func TestIntrinsicEvalFramesSelfTerminationAsAborted(t *testing.T) {
+	got := runIntrinsicEval(t, `try kill_task(task_id()); except (E_INTRPT) return 7; endtry return 8;`)
+	want := []string{evalTestPrefix, "*Aborted*", evalTestSuffix}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("intrinsic eval output = %q, want %q", got, want)
+	}
+}
+
 func TestIntrinsicEvalFramesRecoveredPanicExactlyOnce(t *testing.T) {
 	got := runIntrinsicEvalWithBuiltins(t, `eval_test_panic(); return 1;`, builtins.Descriptor{
 		Name: "eval_test_panic", Signature: &builtins.Signature{MinArgs: 0, MaxArgs: 0, ArgTypes: []int64{}}, Visibility: builtins.Hidden, Effect: builtins.Transactional, Determinism: builtins.Ambient, Capability: config.Core,

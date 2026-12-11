@@ -6,13 +6,16 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/MongooseMoo/barn/command"
 	"github.com/MongooseMoo/barn/config"
+	dbstore "github.com/MongooseMoo/barn/db/store"
 
 	"github.com/MongooseMoo/barn/internal/listener"
 	taskpkg "github.com/MongooseMoo/barn/task"
@@ -26,7 +29,7 @@ type ConnectionManager interface {
 	ConnectedPlayers(showAll bool) []types.ObjID
 	BootPlayer(player types.ObjID) error
 	RecyclePlayer(player types.ObjID) error
-	SwitchPlayer(oldPlayer, newPlayer types.ObjID) error
+	SwitchPlayerWithOptions(oldPlayer, newPlayer types.ObjID, silent bool) error
 	GetListenPort() int
 	ListenerInfos() []listener.Info
 	AddListener(spec listener.Spec) (listener.Descriptor, error)
@@ -35,7 +38,7 @@ type ConnectionManager interface {
 	// connection object. It returns a *HostLookupError when the host has no
 	// address in the requested family and a *TLSHandshakeError when TLS was
 	// requested and the handshake failed.
-	OpenNetworkConnection(request OutboundConnection) (types.ObjID, error)
+	OpenNetworkConnection(ctx context.Context, request OutboundConnection) (types.ObjID, error)
 	// ConnectionNameLookup resolves the connection's remote address; ctx
 	// cancels a reverse lookup that has not answered.
 	ConnectionNameLookup(ctx context.Context, player types.ObjID, rewrite bool) (string, error)
@@ -107,6 +110,15 @@ type inputWakeConnection interface {
 
 type lastInputTaskConnection interface {
 	LastInputTaskID() int64
+}
+
+type queueStateConnection interface {
+	ListenerObject() types.ObjID
+	InputSuspended() bool
+}
+
+type queueInputObserver interface {
+	QueueInputInfo(player types.ObjID, connectionID int64) (bytes, usage int64)
 }
 
 // InputForcer allows builtins to inject input lines into a player's stream.
@@ -240,19 +252,98 @@ func validConnectionOption(name string) bool {
 	}
 }
 
+var intrinsicCommandNames = [...]string{".program", "PREFIX", "SUFFIX", "OUTPUTPREFIX", "OUTPUTSUFFIX"}
+
 func defaultIntrinsicCommands() types.Value {
-	return types.NewList([]types.Value{
-		types.NewStr(".program"),
-		types.NewStr("PREFIX"),
-		types.NewStr("SUFFIX"),
-		types.NewStr("OUTPUTPREFIX"),
-		types.NewStr("OUTPUTSUFFIX"),
+	names := make([]types.Value, 0, len(intrinsicCommandNames))
+	for _, name := range intrinsicCommandNames {
+		names = append(names, types.NewStr(name))
+	}
+	return types.NewList(names)
+}
+
+func normalizeIntrinsicCommands(value types.Value) (types.Value, bool) {
+	switch value.Type() {
+	case types.TYPE_INT:
+		if value.Truthy() {
+			return defaultIntrinsicCommands(), true
+		}
+		return types.NewList(nil), true
+	case types.TYPE_LIST:
+		var enabled [len(intrinsicCommandNames)]bool
+		for i := 1; i <= value.Len(); i++ {
+			entry := value.Get(i)
+			if entry.Type() != types.TYPE_STR {
+				return types.None, false
+			}
+			name := entry.Str()
+			if command.LookupIntrinsic(name, command.IntrinsicBeforeDoCommand) == command.IntrinsicProgram {
+				name = ".program"
+			}
+			index := slices.Index(intrinsicCommandNames[:], name)
+			if index < 0 {
+				return types.None, false
+			}
+			enabled[index] = true
+		}
+		names := make([]types.Value, 0, len(intrinsicCommandNames))
+		for i, name := range intrinsicCommandNames {
+			if enabled[i] {
+				names = append(names, types.NewStr(name))
+			}
+		}
+		return types.NewList(names), true
+	default:
+		return types.None, false
+	}
+}
+
+func keepAliveOption(enabled bool, idle, interval, count int64) types.Value {
+	return types.NewMap([][2]types.Value{
+		{types.NewStr("enabled"), boolInt(enabled)},
+		{types.NewStr("idle"), types.NewInt(idle)},
+		{types.NewStr("interval"), types.NewInt(interval)},
+		{types.NewStr("count"), types.NewInt(count)},
 	})
 }
 
 const defaultFlushCommand = ".flush"
 
 var defaultFlushCommandValue = types.NewStr(defaultFlushCommand)
+
+var defaultKeepAliveOption = keepAliveOption(false, 300, 120, 5)
+
+func normalizeKeepAlive(previous, requested types.Value) (types.Value, bool) {
+	if requested.Type() != types.TYPE_INT && requested.Type() != types.TYPE_MAP {
+		return types.None, false
+	}
+	var settings [3]int64
+	for i, name := range [...]string{"idle", "interval", "count"} {
+		key := types.NewStr(name)
+		value, _ := previous.MapGet(key)
+		settings[i] = value.Int()
+		if requested.Type() == types.TYPE_MAP {
+			if value, ok := requested.GetWithCase(key, false); ok && value.Type() == types.TYPE_INT && value.Int() > 0 {
+				if value.Int() > math.MaxInt32 {
+					return types.None, false
+				}
+				settings[i] = value.Int()
+			}
+		}
+	}
+	return keepAliveOption(requested.Truthy(), settings[0], settings[1], settings[2]), true
+}
+
+func keepAliveConfig(option types.Value) net.KeepAliveConfig {
+	enabled, _ := option.MapGet(types.NewStr("enabled"))
+	idle, _ := option.MapGet(types.NewStr("idle"))
+	interval, _ := option.MapGet(types.NewStr("interval"))
+	count, _ := option.MapGet(types.NewStr("count"))
+	return net.KeepAliveConfig{
+		Enable: enabled.Truthy(), Idle: time.Duration(idle.Int()) * time.Second,
+		Interval: time.Duration(interval.Int()) * time.Second, Count: int(count.Int()),
+	}
+}
 
 func defaultConnectionOptions() map[string]types.Value {
 	return map[string]types.Value{
@@ -261,7 +352,7 @@ func defaultConnectionOptions() map[string]types.Value {
 		"disable-oob":        types.NewInt(0),
 		"binary":             types.NewInt(0),
 		"flush-command":      defaultFlushCommandValue,
-		"keep-alive":         types.NewInt(0),
+		"keep-alive":         defaultKeepAliveOption,
 		"intrinsic-commands": defaultIntrinsicCommands(),
 	}
 }
@@ -302,8 +393,10 @@ func (r *Session) getConnectionOption(connectionID int64, name string) (types.Va
 	state.mu.RUnlock()
 
 	switch name {
-	case "hold-input", "disable-oob", "binary", "keep-alive":
+	case "hold-input", "disable-oob", "binary":
 		return types.NewInt(0), true
+	case "keep-alive":
+		return defaultKeepAliveOption, true
 	case "client-echo":
 		return types.NewInt(1), true
 	case "intrinsic-commands":
@@ -1131,6 +1224,31 @@ func (r *Session) HasPendingHTTPRead(player types.ObjID) bool {
 	return len(state.waiters) > 0
 }
 
+func (r *Session) queueHTTPReader(player types.ObjID) int64 {
+	stateSet := &r.runtime.heldHTTPInput
+	stateSet.mu.Lock()
+	defer stateSet.mu.Unlock()
+	if state := stateSet.byPlayer[player]; state != nil {
+		for _, waiter := range state.waiters {
+			if waiter.task != nil && waiter.task.GetState() == taskpkg.TaskSuspended {
+				return waiter.task.ID
+			}
+		}
+	}
+	return 0
+}
+
+func (r *Session) heldInputBytes(player types.ObjID) int64 {
+	state := &r.runtime.heldCommands
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	var size int64
+	for _, line := range state.byPlayer[player] {
+		size += int64(len(line))
+	}
+	return size
+}
+
 func resetHTTPReadBuffer(state *httpHeldInput) {
 	state.buffer = nil
 	state.bufferCapacity = 0
@@ -1586,30 +1704,35 @@ func builtinSwitchPlayer(ctx *Execution, args []types.Value) types.Result {
 	if !isObjectRef(args[1]) {
 		return types.Err(types.E_TYPE)
 	}
+	silent := false
 	if len(args) == 3 {
-		if _, ok := flagArg(args[2]); !ok {
+		var ok bool
+		if silent, ok = flagArg(args[2]); !ok {
 			return types.Err(types.E_TYPE)
 		}
 	}
 	cm := hostOf(ctx).ConnManager
-	if cm == nil {
+	oldPlayer, newPlayer := args[0].ID(), args[1].ID()
+	if cm == nil || oldPlayer == newPlayer || resolveLiveConnection(ctx, oldPlayer) == nil {
 		return types.Err(types.E_INVARG)
 	}
-	if resolveConnection(ctx, args[0].ID()) == nil {
+	tx := readTxn(ctx)
+	if isUser, err := tx.HasObjectFlag(newPlayer, dbstore.FlagUser); err != types.E_NONE || !isUser {
 		return types.Err(types.E_INVARG)
 	}
-	if ctx != nil && !readTxn(ctx).IsDirect() {
+	if !tx.IsDirect() {
 		enqueuePendingEffect(ctx, taskpkg.PendingEffect{
 			Kind: taskpkg.PendingEffectConnectionSwitch,
 			ConnectionSwitch: taskpkg.PendingConnectionSwitch{
-				OldPlayer: args[0].ID(),
-				NewPlayer: args[1].ID(),
+				OldPlayer: oldPlayer,
+				NewPlayer: newPlayer,
+				Silent:    silent,
 			},
 		})
 		return types.Ok(types.NewInt(0))
 	}
 
-	if err := cm.SwitchPlayer(args[0].ID(), args[1].ID()); err != nil {
+	if err := cm.SwitchPlayerWithOptions(oldPlayer, newPlayer, silent); err != nil {
 		return types.Err(types.E_INVARG)
 	}
 	return types.Ok(types.NewInt(0))
@@ -1654,7 +1777,7 @@ func builtinConnectedSeconds(ctx *Execution, args []types.Value) types.Result {
 
 	seconds := conn.ConnectedSeconds()
 	if seconds < 0 {
-		seconds = 0
+		return types.Err(types.E_INVARG)
 	}
 	return types.Ok(types.NewInt(seconds))
 }
@@ -1771,9 +1894,6 @@ func builtinConnectionNameLookup(ctx *Execution, args []types.Value) types.Resul
 
 // set_connection_option(conn, option, value) -> int.
 func builtinSetConnectionOption(ctx *Execution, args []types.Value) types.Result {
-	// The connection keeps the value for any task to read back. Marked before
-	// any check: a refused call loses nothing by it.
-	escapeFinalizers(ctx, args[2])
 	player, ok := parseConnectionTarget(args[0])
 	if !ok {
 		return types.Err(types.E_TYPE)
@@ -1794,34 +1914,34 @@ func builtinSetConnectionOption(ctx *Execution, args []types.Value) types.Result
 	if !validConnectionOption(name) {
 		return types.Err(types.E_INVARG)
 	}
-	if name == "keep-alive" {
-		switch args[2].Type() {
-		case types.TYPE_INT, types.TYPE_MAP:
-		default:
-			return types.Err(types.E_INVARG)
-		}
-	}
 	// args may be the elements of the caller's list (set_connection_option(@l)),
 	// so a replacement value goes in a local, never back into args.
 	value := args[2]
-	if name == "intrinsic-commands" {
-		if value.Truthy() {
-			if value.Type() == types.TYPE_LIST {
-				allowed := map[string]bool{
-					".program":     true,
-					"PREFIX":       true,
-					"SUFFIX":       true,
-					"OUTPUTPREFIX": true,
-					"OUTPUTSUFFIX": true,
-				}
-				for i := 1; i <= value.Len(); i++ {
-					elem := value.Get(i)
-					if elem.Type() != types.TYPE_STR || !allowed[elem.Str()] {
-						return types.Err(types.E_INVARG)
-					}
-				}
-			} else {
-				value = defaultIntrinsicCommands()
+	switch name {
+	case "binary", "hold-input", "disable-oob", "client-echo":
+		value = boolInt(value.Truthy())
+	case "flush-command":
+		if value.Type() != types.TYPE_STR || strings.HasPrefix(value.Str(), "\x00") {
+			value = types.NewStr("")
+		}
+	case "intrinsic-commands":
+		value, ok = normalizeIntrinsicCommands(value)
+		if !ok {
+			return types.Err(types.E_INVARG)
+		}
+	case "keep-alive":
+		previous, _ := ctx.Session.getConnectionOption(conn.ConnectionID(), name)
+		value, ok = normalizeKeepAlive(previous, value)
+		if !ok {
+			return types.Err(types.E_INVARG)
+		}
+		if tcp, ok := conn.(interface {
+			SetKeepAliveConfig(net.KeepAliveConfig) error
+		}); ok {
+			if err := tcp.SetKeepAliveConfig(keepAliveConfig(value)); err != nil {
+				// A kernel can fail after applying part of a multi-option update.
+				_ = tcp.SetKeepAliveConfig(keepAliveConfig(previous))
+				return types.Err(types.E_INVARG)
 			}
 		}
 	}
@@ -1832,6 +1952,11 @@ func builtinSetConnectionOption(ctx *Execution, args []types.Value) types.Result
 	if name == "binary" {
 		if wakeConn, ok := conn.(inputWakeConnection); ok {
 			wakeConn.WakeInputReader()
+		}
+	}
+	if name == "client-echo" {
+		if telnet, ok := conn.(interface{ SetClientEcho(bool) }); ok {
+			telnet.SetClientEcho(value.Truthy())
 		}
 	}
 	if forcer := hostOf(ctx).InputForcer; name == "hold-input" && !value.Truthy() && forcer != nil {

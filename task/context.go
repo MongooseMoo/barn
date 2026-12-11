@@ -102,11 +102,10 @@ type Context struct {
 	// to act, for the runtime's commit gate accounting.
 	BeforeIrreversibleEffect func(builtin string) bool
 
-	// ConflictRetryRequested is set by BeforeIrreversibleEffect when it stopped
-	// the attempt. Every later irreversible act in the attempt is refused, the
-	// VM unwinds at its next builtin boundary (including from inside a nested
-	// verb-call VM, whose result the calling builtin cannot act on), and the
-	// runtime restores the task's unpublished slice.
+	// ConflictRetryRequested stops an unpublished attempt at a validation or
+	// cancellation boundary. Every later irreversible act is refused, and the
+	// VM unwinds at its next builtin boundary, including from a nested verb-call
+	// VM. The runtime discards a cancelled attempt and retries a validation loss.
 	ConflictRetryRequested bool
 
 	// DeferredGC marks a recycle activation owned by the runtime's deferred
@@ -173,6 +172,7 @@ func (note PendingNotification) ByteLength() int {
 type PendingConnectionSwitch struct {
 	OldPlayer types.ObjID
 	NewPlayer types.ObjID
+	Silent    bool
 }
 
 type PendingEffectKind uint8
