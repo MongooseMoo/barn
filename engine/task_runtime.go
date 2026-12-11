@@ -554,8 +554,8 @@ retryAttempt:
 	}
 
 	if ctx.ConflictRetryRequested {
-		// The attempt stopped before its first irreversible effect. Discard it
-		// on cancellation and retry it on validation loss. Release the gate
+		// Discard the unpublished attempt on cancellation. On validation loss
+		// the first irreversible effect has not run, so retry. Release the gate
 		// before any retry, which may commit before it reaches its own boundary.
 		ctx.ConflictRetryRequested = false
 		cancelErr := taskCtx.Err()
