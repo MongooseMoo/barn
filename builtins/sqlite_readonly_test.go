@@ -140,7 +140,7 @@ func TestSQLitePreparedQueryRecompilesAfterSchemaChange(t *testing.T) {
 		sqlite3.Xsqlite3_finalize(handle.rawTLS, stmt)
 		t.Fatal(err)
 	}
-	rows, rc := sqliteQueryRows(handle.rawTLS, stmt, nil, handle.options, true)
+	rows, rc := sqliteQueryRows(&program, stmt, nil, handle.options, true)
 	if got := types.NewList(rows).String(); rc != sqlite3.SQLITE_OK || got != `{{{"x", 2}, {"y", 3}}}` {
 		t.Fatalf("query after schema change returned rc=%v rows=%s", rc, got)
 	}

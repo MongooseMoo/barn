@@ -56,7 +56,7 @@ func TestFailingCoarseBuiltinsDoNotCrossBoundary(t *testing.T) {
 		{"renumber_type", builtinRenumber, []types.Value{types.NewInt(2)}, types.E_TYPE},
 		{"renumber_invalid", builtinRenumber, []types.Value{types.NewObj(99)}, types.E_INVARG},
 		{"renumber_nonwizard", builtinRenumber, []types.Value{types.NewObj(2)}, types.E_PERM},
-		{"recreate_nonwizard", builtinRecreate, []types.Value{types.NewObj(5), types.NewObj(1)}, types.E_PERM},
+		{"recreate_invalid_slot", builtinRecreate, []types.Value{types.NewObj(5), types.NewObj(1)}, types.E_INVARG},
 		{"recreate_no_args", builtinRecreate, nil, types.E_ARGS},
 		{"chparent_type", builtinChparent, []types.Value{types.NewObj(2), types.NewStr("x")}, types.E_TYPE},
 		{"chparent_invalid", builtinChparent, []types.Value{types.NewObj(99), types.NewObj(1)}, types.E_INVARG},

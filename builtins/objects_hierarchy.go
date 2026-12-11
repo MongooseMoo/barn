@@ -637,29 +637,49 @@ func builtinRecreate(ctx *Execution, args []types.Value) types.Result {
 	if len(args) < 1 || len(args) > 3 {
 		return types.Err(types.E_ARGS)
 	}
-	if !isEffectiveWizard(ctx) {
-		return types.Err(types.E_PERM)
-	}
 	obj := args[0]
-	if !isObjectRef(obj) {
+	if obj.Type() != types.TYPE_OBJ {
 		return types.Err(types.E_TYPE)
 	}
 	parent := types.ObjNothing
-	owner := ctx.Programmer
 	if len(args) >= 2 {
-		if !isObjectRef(args[1]) {
+		if args[1].Type() != types.TYPE_OBJ {
 			return types.Err(types.E_TYPE)
 		}
 		parent = args[1].ID()
 	}
-	if len(args) == 3 {
-		if !isObjectRef(args[2]) {
-			return types.Err(types.E_TYPE)
-		}
+	if len(args) == 3 && args[2].Type() != types.TYPE_OBJ {
+		return types.Err(types.E_TYPE)
+	}
+
+	if obj.ID() <= 0 || obj.ID() > readTxn(ctx).MaxObject() || validForRead(ctx, obj.ID()) {
+		return types.Err(types.E_INVARG)
+	}
+	if parent != types.ObjNothing && !validForRead(ctx, parent) {
+		return types.Err(types.E_INVARG)
+	}
+
+	owner := ctx.Programmer
+	if len(args) == 3 && validForRead(ctx, args[2].ID()) {
 		owner = args[2].ID()
 	}
-	// The checks above use only the arguments and the task, so a failing call
-	// never takes the commit gate (#1298).
+	if owner != ctx.Programmer && !isEffectiveWizard(ctx) {
+		return types.Err(types.E_PERM)
+	}
+	if parent != types.ObjNothing {
+		allowsChild, errCode := objectAllowsForRead(ctx, parent, dbstore.FlagFertile)
+		if errCode != types.E_NONE {
+			return types.Err(errCode)
+		}
+		if !allowsChild {
+			return types.Err(types.E_PERM)
+		}
+	}
+	if !validForRead(ctx, owner) {
+		owner = obj.ID()
+	}
+
+	// The preflight checks read the task's view before taking the commit gate.
 	if res, ok := beforeCoarse(ctx, "recreate"); !ok {
 		return res
 	}

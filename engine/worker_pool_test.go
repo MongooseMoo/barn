@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -235,9 +236,9 @@ func TestProcessReadyTasksFlushesInReadyOrder(t *testing.T) {
 	})
 
 	first := newReadyTestTask(t, s.registry, 2001, 7)
-	first.CommandOutputSuffix = "first"
+	first.SetCommandOutputSuffix("first")
 	second := newReadyTestTask(t, s.registry, 2002, 7)
-	second.CommandOutputSuffix = "second"
+	second.SetCommandOutputSuffix("second")
 	s.QueueTask(first)
 	s.QueueTask(second)
 	defer s.taskManager.RemoveTask(first.ID)
@@ -265,7 +266,7 @@ func TestSuspendedCommandFlushesSuffixOnlyOnce(t *testing.T) {
 	program := compileTestProgram(t, s.registry, "suspend(0); return 1;")
 	queued := NewTaskFull(2010, 7, program, 10000, 5)
 	queued.StartTime = time.Now()
-	queued.CommandOutputSuffix = "end"
+	queued.SetCommandOutputSuffix("end")
 	s.QueueTask(queued)
 	defer s.taskManager.RemoveTask(queued.ID)
 	if got := s.ProcessReadyTasks(); got != 1 || queued.GetState() != task.TaskQueued {
@@ -278,6 +279,40 @@ func TestSuspendedCommandFlushesSuffixOnlyOnce(t *testing.T) {
 	// requeued; each slice's settle then flushes with no suffix.
 	if len(flushed) != 3 || flushed[0] != "end" || flushed[1] != "" || flushed[2] != "" {
 		t.Fatalf("flush suffixes = %#v; want [end empty empty]", flushed)
+	}
+}
+
+func TestConcurrentSliceSettlementFlushesOneCommandSuffix(t *testing.T) {
+	s := newRuntimeWithWorkerCount(dbstore.NewStore(), config.Options{}, 2)
+	t.Cleanup(s.Stop)
+	queued := newReadyTestTask(t, s.registry, 2011, 7)
+	queued.SetCommandOutputSuffix("end")
+	flushed := make(chan string, 2)
+	s.SetTaskOutputFlusher(func(_ types.ObjID, suffix string) { flushed <- suffix })
+
+	// Two slices may settle after the first releases the execution lease.
+	start := make(chan struct{})
+	var workers sync.WaitGroup
+	for range 2 {
+		workers.Go(func() {
+			<-start
+			s.settleTaskResult(queued, nil)
+		})
+	}
+	close(start)
+	workers.Wait()
+	close(flushed)
+	var empty, suffix int
+	for value := range flushed {
+		switch value {
+		case "":
+			empty++
+		case "end":
+			suffix++
+		}
+	}
+	if empty != 1 || suffix != 1 {
+		t.Fatalf("flushed %d empty and %d end suffixes, want one each", empty, suffix)
 	}
 }
 

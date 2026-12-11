@@ -109,6 +109,11 @@ func newRuntimeWithRegistry(store *dbstore.Store, options config.Options, worker
 		cancel:                cancel,
 	}
 	host := builtins.Host{TaskManager: manager, RuntimeContext: ctx}
+	host.TrySuspend = func(execution *builtins.Execution, seconds float64) bool {
+		return manager.withBackgroundQueueSlot(execution.StoreTxn, execution.Programmer, func() {
+			execution.Task.SuspendSeconds(seconds)
+		})
+	}
 	host.VerbCaller = func(objID types.ObjID, verbName string, args []types.Value, execution *builtins.Execution) types.Result {
 		var tc *task.Context
 		if execution != nil {
@@ -629,11 +634,11 @@ func (s *Runtime) SetTaskOutputFlusher(flusher func(types.ObjID, string)) {
 
 // flushTaskOutput consumes the input command suffix at its first return or
 // suspension. Resumed tasks still flush output, but never repeat the suffix.
-func (s *Runtime) flushTaskOutput(t *Task) {
+func (s *Runtime) flushTaskOutput(t *Task, suffixOnly bool) {
 	if s.taskOutputFlusher != nil {
-		suffix := t.CommandOutputSuffix
-		t.CommandOutputSuffix = ""
-		s.taskOutputFlusher(t.Owner, suffix)
+		if suffix := t.TakeCommandOutputSuffix(); !suffixOnly || suffix != "" {
+			s.taskOutputFlusher(t.Owner, suffix)
+		}
 	}
 }
 
@@ -715,7 +720,7 @@ func (s *Runtime) settleTaskResult(t *Task, err error) {
 			slog.Any("err", err))
 	}
 
-	s.flushTaskOutput(t)
+	s.flushTaskOutput(t, false)
 
 	// runTask returns nil for both suspend/yield and terminal completion.
 	// Only signal Done when the task has actually terminated (Completed or

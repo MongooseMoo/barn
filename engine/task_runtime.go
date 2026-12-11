@@ -953,9 +953,7 @@ func (s *Runtime) handOffSuspended(t *Task, ctx *task.Context, bcVM *vm.VM, anon
 	// first run returns or suspends, before any resumption can run. Once the
 	// task is requeued and its lease released a worker may resume it, so a
 	// suffix still pending is sent here, ahead of the resumed slice's output.
-	if t.CommandOutputSuffix != "" {
-		s.flushTaskOutput(t)
-	}
+	s.flushTaskOutput(t, true)
 	// Save VM state for later Resume() via the thread-safe setter, so a
 	// concurrently running sibling scanning saved VMs for orphan GC never races
 	// the write. Lock order is s.mu then the task lock taken inside SetVM,
@@ -1709,7 +1707,14 @@ func (s *Runtime) drainForks(t *task.State, bcVM *vm.VM, result types.Result) ty
 	for result.Flow == types.FlowFork {
 		var childID int64
 		if result.ForkInfo != nil {
-			childID = s.CreateForkedTask(t, result.ForkInfo)
+			ctx := bcVM.Context
+			if !s.taskManager.withBackgroundQueueSlot(ctx.StoreTxn, ctx.Programmer, func() {
+				childID = s.CreateForkedTask(t, result.ForkInfo)
+			}) {
+				bcVM.RejectFork(types.E_QUOTA)
+				result = bcVM.Resume()
+				continue
+			}
 		}
 		bcVM.SetForkResult(childID)
 		result = bcVM.Resume()
@@ -1755,7 +1760,7 @@ func (s *Runtime) ExecuteVerbTaskSyncWithStart(player types.ObjID, match *comman
 	t.Prepstr = cmd.Prepstr
 	t.Iobjstr = cmd.Iobjstr
 	t.Iobj = cmd.Iobj
-	t.CommandOutputSuffix = outputSuffix
+	t.SetCommandOutputSuffix(outputSuffix)
 	t.FromCommand = true
 	t.ForkCreator = s
 

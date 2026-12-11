@@ -36,7 +36,9 @@ func TestNativeCatalogPreservesHistoricalContract(t *testing.T) {
 	// the same source lines as direct builtin calls.
 	// next_recycled_object stopped admitting an integer alternative for its
 	// optional object argument. The public type code and native ID stay the same.
-	const expected = "b210abf47a8bcc0760cad91c0fdd794cb75271c2b5631659d13585cce5178101"
+	// reset_max_object became ImplementationOwned so its wizard check runs
+	// before the builtin crosses the coarse mutation boundary.
+	const expected = "47dc72c0be27bec75ac9ca9d944d0900b96983940f8cff39d55234ced9f64079"
 	type contract struct {
 		Name       string
 		Signature  *Signature

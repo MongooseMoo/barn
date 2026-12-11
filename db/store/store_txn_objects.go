@@ -82,6 +82,13 @@ func (tx *StoreTxn) Valid(objID types.ObjID) bool {
 // the hold ends.
 const absentObjectRead = ^uint64(0)
 
+// markResolutionAbsence records a numbered object skipped by an ancestry walk.
+func (tx *StoreTxn) markResolutionAbsence(id types.ObjID, obj *Object) {
+	if !isolationprobe.Fault("resolution-absence") {
+		tx.markExistenceRead(id, obj, false)
+	}
+}
+
 // markExistenceRead records that validity depends on the same object image or
 // on there still being no valid object at this id.
 func (tx *StoreTxn) markExistenceRead(objID types.ObjID, obj *Object, exists bool) {

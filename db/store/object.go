@@ -177,7 +177,7 @@ const (
 	FlagRead       ObjectFlags = 1 << 4  // 16 - Object is readable
 	FlagWrite      ObjectFlags = 1 << 5  // 32 - Object is writable
 	FlagFertile    ObjectFlags = 1 << 7  // 128 - Can be used as parent
-	FlagAnonymous  ObjectFlags = 1 << 8  // 256 - Anonymous (garbage-collected)
+	FlagAnonymous  ObjectFlags = 1 << 8  // 256 - Can be used as parent for anonymous creation
 	FlagInvalid    ObjectFlags = 1 << 9  // 512 - Object has been invalidated
 	FlagRecycled   ObjectFlags = 1 << 10 // 1024 - Object slot is recycled
 )

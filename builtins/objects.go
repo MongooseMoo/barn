@@ -316,6 +316,18 @@ type RecycleLifecycleRequest struct {
 	OldLocation types.ObjID
 }
 
+// RecycleOrphanAnonymous invokes recycle for a candidate selected by runtime GC.
+// The authority belongs to this invocation, separate from the releasing task
+// and from the execution that runs the object's recycle verb.
+func (ctx *Execution) RecycleOrphanAnonymous(recycle BuiltinFunc, object types.Value) types.Result {
+	if !object.IsAnonymous() {
+		return types.Err(types.E_TYPE)
+	}
+	collector := *ctx
+	collector.collectingOrphan = true
+	return recycle(&collector, []types.Value{object})
+}
+
 func builtinRecycle(ctx *Execution, args []types.Value) types.Result {
 	session := ctx.Session
 	if session == nil {
@@ -335,12 +347,18 @@ func builtinRecycle(ctx *Execution, args []types.Value) types.Result {
 		// Object doesn't exist or was already recycled - both are E_INVARG.
 		return types.Err(types.E_INVARG)
 	}
-	owner, ownerErr := objectOwnerForRead(ctx, objID)
-	if ownerErr != types.E_NONE {
-		return types.Err(ownerErr)
-	}
-	if owner != ctx.Programmer && !isEffectiveWizard(ctx) {
-		return types.Err(types.E_PERM)
+	if ctx.collectingOrphan {
+		if anonymous, ec := objectIsAnonymousForRead(ctx, objID); ec != types.E_NONE || !anonymous {
+			return types.Err(types.E_INVARG)
+		}
+	} else {
+		owner, ownerErr := objectOwnerForRead(ctx, objID)
+		if ownerErr != types.E_NONE {
+			return types.Err(ownerErr)
+		}
+		if owner != ctx.Programmer && !isEffectiveWizard(ctx) {
+			return types.Err(types.E_PERM)
+		}
 	}
 
 	var oldParents []types.ObjID

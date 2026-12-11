@@ -335,6 +335,7 @@ func (tx *StoreTxn) walkPropertyFromSlot(objID types.ObjID, root *Object, key st
 			current = tx.object(currentID)
 		}
 		if !validLiveObject(current) {
+			tx.markResolutionAbsence(currentID, current)
 			sc.steps = append(sc.steps, propWalkStep{id: currentID, obj: current})
 			continue
 		}

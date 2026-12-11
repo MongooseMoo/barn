@@ -17,6 +17,38 @@ import (
 // write to it. Two writers of one row are an ordinary commit conflict: the
 // loser re-runs and reads what the winner wrote.
 
+func TestTaskRegistrationPublishesProgrammerAsOwner(t *testing.T) {
+	const player types.ObjID = 5
+	tests := []struct {
+		name       string
+		programmer types.ObjID
+		forked     bool
+		wantOwner  types.ObjID
+	}{
+		{name: "verb programmer", programmer: 7, wantOwner: 7},
+		{name: "system programmer", programmer: 0, wantOwner: 0},
+		{name: "fork programmer", programmer: 7, forked: true, wantOwner: 7},
+		{name: "missing programmer", programmer: types.ObjNothing, wantOwner: player},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := dbstore.NewStore()
+			manager := NewTaskManager()
+			manager.SetTaskRows(store)
+			target := NewTask(1, player, 500, 5)
+			target.Programmer = tt.programmer
+			target.IsForked = tt.forked
+			target.SetState(task.TaskQueued)
+			manager.RegisterTask(target)
+
+			row, ok := store.TaskRow(target.ID)
+			if !ok || row.Owner != tt.wantOwner || row.Status != dbstore.TaskRowRunning {
+				t.Fatalf("registered row = %+v, present %v; want running with owner #%d", row, ok, tt.wantOwner)
+			}
+		})
+	}
+}
+
 func newRowTask(t *testing.T, s *Runtime, id int64, owner types.ObjID, code string) *Task {
 	t.Helper()
 	ticks, seconds := foregroundTaskLimits(nil)

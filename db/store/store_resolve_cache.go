@@ -132,7 +132,7 @@ type verbWalkStep struct {
 }
 
 // propWalkStep is the property-walk counterpart. `valid` mirrors
-// validLiveObject(obj) (an invalid object is skipped, marking nothing);
+// validLiveObject(obj) (an invalid object records an absence dependency);
 // `found` distinguishes the markPropertyRead case from the markPropertyScan
 // case. A found step keeps only the version the walk read: the name it read
 // is the walk's key, and the memo stores millions of steps, so a whole
@@ -347,6 +347,8 @@ func (tx *StoreTxn) replayVerbSteps(steps []verbWalkStep) {
 	for i := range steps {
 		if steps[i].scanned {
 			tx.markVerbScan(steps[i].id, steps[i].obj)
+		} else {
+			tx.markResolutionAbsence(steps[i].id, steps[i].obj)
 		}
 	}
 }
@@ -401,6 +403,10 @@ func (tx *StoreTxn) replayPropSteps(key string, steps []propWalkStep) {
 	for i := range steps {
 		st := &steps[i]
 		if !st.valid {
+			// The read-only memo also records a checked but unmarked live root.
+			if !validLiveObject(st.obj) {
+				tx.markResolutionAbsence(st.id, st.obj)
+			}
 			continue
 		}
 		if st.found {
@@ -639,22 +645,28 @@ func (tx *StoreTxn) materializeVerbMemoMarks() {
 }
 
 // storeVerbDispatchMemo publishes a walk's result for other transactions.
-// Anonymous objects are never memoized: their ids are recycled constantly and
-// invalidating the memo on each would make it useless. A txn that has mutated
-// the live store has no clean snapshot to tag the entry with.
+// Shared paths contain only verb scans. A walk that skipped an absent object
+// stays transaction-local because replay also needs its absence dependency.
+// Anonymous receivers and transactions that mutated the live store are excluded.
 func (tx *StoreTxn) storeVerbDispatchMemo(key verbResolveKey, verb *Verb, definer types.ObjID, steps []verbWalkStep, err error) {
 	s := tx.store
 	if s == nil || tx.liveMutated || tx.verbMemoDisabled {
 		return
 	}
-	if obj := tx.object(key.objID); obj == nil || obj.anonymous {
+	if len(steps) == 0 || !steps[0].scanned || steps[0].obj.anonymous {
 		return
 	}
-	entry := &verbDispatchMemoEntry{readTS: tx.readTS, found: verb != nil, definer: definer, err: err}
 	for _, step := range steps {
-		if step.scanned {
-			entry.path = append(entry.path, step.id)
+		if !step.scanned {
+			return
 		}
+	}
+	entry := &verbDispatchMemoEntry{
+		readTS: tx.readTS, found: verb != nil, definer: definer, err: err,
+		path: make([]types.ObjID, len(steps)),
+	}
+	for i, step := range steps {
+		entry.path[i] = step.id
 	}
 	if verb != nil {
 		entry.index = -1

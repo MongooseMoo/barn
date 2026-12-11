@@ -260,6 +260,7 @@ func (tx *StoreTxn) walkVerb(objID types.ObjID, verbName string, requireExecute 
 		// (a:verb()) finds the anonymous entry node, then walks its numbered parents.
 		obj := tx.object(current)
 		if !validLiveObject(obj) {
+			tx.markResolutionAbsence(current, obj)
 			sc.steps = append(sc.steps, verbWalkStep{id: current, obj: obj})
 			continue
 		}
@@ -408,6 +409,7 @@ func (tx *StoreTxn) ResolveVerbByIndex(objID types.ObjID, index int) (ResolvedVe
 func (tx *StoreTxn) FindParentVerb(verbLoc types.ObjID, verbName string) (VerbView, types.ObjID, error) {
 	verbLocObj := tx.object(verbLoc)
 	if !validLiveObject(verbLocObj) {
+		tx.markResolutionAbsence(verbLoc, verbLocObj)
 		return VerbView{}, types.ObjNothing, fmt.Errorf("defining object #%d not found", verbLoc)
 	}
 
@@ -443,6 +445,7 @@ func (tx *StoreTxn) FindParentVerb(verbLoc types.ObjID, verbName string) (VerbVi
 
 		obj := tx.object(current)
 		if !validLiveObject(obj) {
+			tx.markResolutionAbsence(current, obj)
 			continue
 		}
 		tx.markVerbScan(current, obj)

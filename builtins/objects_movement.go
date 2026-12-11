@@ -24,9 +24,6 @@ func builtinMove(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_ARGS)
 	}
 
-	// The moved object and its destination name each other through location
-	// and contents, which any task can read, and both go to lifecycle verbs.
-	escapeFinalizers(ctx, args[0], args[1])
 	whatVal := args[0]
 	if !isObjectRef(whatVal) {
 		return types.Err(types.E_TYPE)
@@ -57,6 +54,9 @@ func builtinMove(ctx *Execution, args []types.Value) types.Result {
 	if whereVal.ID() != types.ObjNothing && !validForRead(ctx, whereVal.ID()) {
 		return types.Err(types.E_INVARG)
 	}
+	if errCode := requireMoveControl(ctx, whatVal.ID()); errCode != types.E_NONE {
+		return types.Err(errCode)
+	}
 
 	initialLocation, errCode := locationForRead(ctx, whatVal.ID())
 	if errCode != types.E_NONE {
@@ -66,6 +66,15 @@ func builtinMove(ctx *Execution, args []types.Value) types.Result {
 	// MOO treats a move within the current location as a no-op/reorder: it
 	// neither asks the container to accept the object nor runs lifecycle hooks.
 	sameLocation := whereVal.ID() == initialLocation
+	if position > 0 && !sameLocation && whereVal.ID() != types.ObjNothing {
+		if errCode := requireMoveControl(ctx, whereVal.ID()); errCode != types.E_NONE {
+			return types.Err(errCode)
+		}
+	}
+
+	// The moved object and its destination name each other through location
+	// and contents, which any task can read, and both go to lifecycle verbs.
+	escapeFinalizers(ctx, whatVal, whereVal)
 	if sameLocation && position == 0 {
 		return types.Ok(types.NewInt(0))
 	}
@@ -119,6 +128,20 @@ func builtinMove(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	return types.Ok(types.NewInt(0))
+}
+
+func requireMoveControl(ctx *Execution, id types.ObjID) types.ErrorCode {
+	if isEffectiveWizard(ctx) {
+		return types.E_NONE
+	}
+	owner, errCode := objectOwnerForRead(ctx, id)
+	if errCode != types.E_NONE {
+		return errCode
+	}
+	if owner != ctx.Programmer {
+		return types.E_PERM
+	}
+	return types.E_NONE
 }
 
 // ApplyMoveLifecycle captures the source location immediately before the raw

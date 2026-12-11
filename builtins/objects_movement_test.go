@@ -190,6 +190,7 @@ func TestMoveFallbackRequiresAcceptForNonwizard(t *testing.T) {
 		t.Fatalf("clear wizard flag: %v", ec)
 	}
 	what := createMoveTestObject(t, store)
+	ctx.Programmer = what
 	destination := createMoveTestObject(t, store)
 	requireMoveError(t, builtinMove(ctx, []types.Value{types.NewObj(what), types.NewObj(destination)}), types.E_NACC)
 	if location, code := store.DirectTxn().Location(what); location != types.ObjNothing || code != types.E_NONE {
