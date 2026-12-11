@@ -9,11 +9,13 @@ package vm
 //   go tool pprof -top -nodecount=25 /tmp/cpu.prof
 
 import (
+	"os"
 	"testing"
 
 	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/bytecode"
 	dbstore "github.com/MongooseMoo/barn/db/store"
+	"github.com/MongooseMoo/barn/internal/replay"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
@@ -105,6 +107,7 @@ func BenchmarkVM(b *testing.B) { runVMBench(b, vmBenchWorkloads) }
 func BenchmarkVMMath(b *testing.B) { runVMBench(b, vmMathBenchWorkloads) }
 
 func runVMBench(b *testing.B, workloads []struct{ name, code string }) {
+	traceReplay := os.Getenv("BARN_VM_BENCH_REPLAY_CAPTURE") == "1"
 	for _, w := range workloads {
 		w := w
 		b.Run(w.name, func(b *testing.B) {
@@ -115,12 +118,20 @@ func runVMBench(b *testing.B, workloads []struct{ name, code string }) {
 			for i := 0; i < b.N; i++ {
 				ctx := task.NewContext()
 				ctx.Store = store
+				if traceReplay {
+					ctx.StoreTxn = store.BeginSnapshot(0)
+					ctx.StoreTxn.TraceReplayReads(nil)
+					ctx.ReplayTape = new(replay.Tape)
+				}
 				ctx.TicksRemaining = 1 << 60
 				m := NewVM(store, newTestSession(registry))
 				m.Context = ctx
 				m.Task = task.NewState(1, types.ObjID(0), ctx.TicksRemaining, 1)
 				m.TickLimit = 1 << 60
 				res := m.Run(prog)
+				if traceReplay {
+					ctx.StoreTxn.Release()
+				}
 				if res.Flow == types.FlowException {
 					b.Fatalf("%s raised: %v", w.name, res.Error)
 				}

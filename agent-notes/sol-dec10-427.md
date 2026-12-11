@@ -29,6 +29,14 @@ The staged-write variant, fresh-process check, missing-result and changed-builti
 
 The capture-off historical VM and real-workload comparisons and capture-on workload rates remain pending qualified idle arms. The real-workload harness now accepts a private replay-capture directory and reports counters. Existing #425 admission is using Empiricist, so this branch did not start additional heavy WSL experiments.
 
+The coordinator opened draft PR #2100. Next, reserve a nonoverlapping quiet benchmark window, verify the available fixture and runner capabilities, and record aggregate measurements without committing the bundles.
+
+The #269 worker verified that its Mac mini October checkpoint has no matching sound catalog in its sandbox or runner workspaces. The Linux guest has no host mounts. The staged Mac run therefore uses only public VM test binaries in `/Users/q/barn427-vm.lyntuyxo` after #269 releases the host. Both Darwin arm64 binaries were built successfully from the branch and its parent. The fixture-based run uses the already-verified December checkpoint and November catalog on Empiricist. It is waiting in `/root/.local/state/barn/issue-427-quiet.VZSEudkK` for the #425 controller to finish, load below 8, no active CI workers, and quiet Windows CPU. Each attempt has its own private output.
+
+The strict value test identified that tree-order map serialization changed the native insertion identity. The encoder now records insertion order using the existing map API. Round-trip and malformed-input tests passed, including binary text, negative zero, nested map and rejection of an anonymous value. Rebuilt the candidate VM and Linux binaries. The original real controller had no started arm and was replaced with a fresh evidence directory `/root/.local/state/barn/issue-427-quiet.C1G2iqst`; the old admission receipts were preserved.
+
+The six Mac VM arms completed with exit 0, 22 samples per arm, and peak one-minute loads 1.90–2.55. Capture-off time ranged from −3.23% to +5.26% versus baseline. The ambient-heavy tostr workload rose from 29.69 ms and 14.14 MB per operation off to 52.27 ms and 92.46 MB on. The experiment contains every aggregate. The Mac was released. PR #2100's Elle workflow was still queued, so it had no manifests to retain yet.
+
 ## PR draft
 
 **Title** Replay eligible failed foreground commands offline

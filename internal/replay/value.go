@@ -78,7 +78,7 @@ func encodeValue(v types.Value, depth int) (valueWire, error) {
 		return wire, nil
 	case types.TYPE_MAP:
 		wire := valueWire{Kind: "map", Pairs: make([]valuePair, 0, v.Len())}
-		for _, pair := range v.AppendPairs(nil) {
+		for _, pair := range v.PairsInInsertionOrder() {
 			key, err := encodeValue(pair[0], depth+1)
 			if err != nil {
 				return valueWire{}, err
