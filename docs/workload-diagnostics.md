@@ -102,6 +102,18 @@ rank-test probability below 0.01, comparing 3–10 recent points against 8–20
 prior points. These are alarm thresholds. An incomplete run fails the harness
 regardless of the throughput recorded so far.
 
+When reproducing the historical Windows completion gate from #396, use the
+[archived checkpoint and sound catalog](../experiments/2026-12-10-mongoose-completion-gate.md),
+the five-command mix, two seconds of warm-up and eight seconds of submission.
+Require three complete runs at each level and use their medians. The reference
+floors are **48 acknowledged commands/s at one player** and **51 at 16
+players**, the lowest complete observations in the three post-fix reference
+runs. Every window must have zero failed commands, zero unsettled commands and
+zero uncaught command errors. Divide acknowledged commands by elapsed time
+through drain. The earlier first-suspension rates do not apply to this
+gate. The rolling production series uses its independently pinned inputs and
+alarm criteria above.
+
 The harness restores queued and suspended tasks after preparing its host and
 boot caches, before starting dispatch, using the same runtime loaders as the
 server. It reports restored/input counts. Native restore warnings remain in
