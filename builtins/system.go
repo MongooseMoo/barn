@@ -755,6 +755,7 @@ func builtinResetMaxObject(ctx *Execution, args []types.Value) types.Result {
 		return res
 	}
 	readTxn(ctx).ResetMaxObject()
+	markLiveStoreMutated(ctx)
 	return types.Ok(types.NewInt(0))
 }
 
@@ -991,6 +992,6 @@ func systemDescriptors() []Descriptor {
 		function("ctime", Ambient, builtinCtime, 0, 1, 0),
 		function("load_server_options", Ambient, builtinLoadServerOptions, 0, 0),
 		function("verb_cache_stats", Ambient, builtinVerbCacheStats, 0, 0).withEffect(ImplementationOwned),
-		function("reset_max_object", Ambient, builtinResetMaxObject, 0, 0).withEffect(Irreversible),
+		function("reset_max_object", Ambient, builtinResetMaxObject, 0, 0).withEffect(ImplementationOwned),
 	}
 }
