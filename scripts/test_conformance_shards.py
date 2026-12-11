@@ -1,3 +1,4 @@
+from importlib.util import find_spec
 from pathlib import Path
 import sys
 import tempfile
@@ -5,7 +6,7 @@ import unittest
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from conformance_shards import (ADMISSION, capability_names, check, collected_ids, junit_ids,  # noqa: E402
+from conformance_shards import (ADMISSION, capability_names, check, check_execution, collected_ids, junit_ids,  # noqa: E402
                                 merge, select_args, shard_files, units)
 
 CONF = "moo-conformance-tests.src.moo_conformance.test_conformance"
@@ -157,6 +158,70 @@ class MergeTests(unittest.TestCase):
             out = Path(tmp, "merged.xml")
             ET.ElementTree(root).write(out)
             self.assertEqual(junit_ids(out), [("c", "a"), ("c", "b"), ("c", "d")])
+
+
+@unittest.skipUnless(find_spec("moo_conformance"), "requires the pinned conformance environment")
+class ExecutionTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.suite = self.root / "tests"
+        self.suite.mkdir()
+        (self.suite / "coverage.yaml").write_text(
+            '''name: coverage
+tests:
+  - name: outbound_off
+    skip_if: option.OUTBOUND_NETWORK
+    code: '1'
+    expect: {value: 1}
+  - name: needs_32_bit
+    skip_if: feature.64bit
+    code: '1'
+    expect: {value: 1}
+  - name: ordinary
+    code: '1'
+    expect: {value: 1}
+''', encoding="utf-8")
+
+    def report(self, file, **cases):
+        suite = ET.Element("testsuite")
+        for case, skip in cases.items():
+            testcase = ET.SubElement(suite, "testcase", name=f"test_yaml_conformance[coverage.yaml::{case}]")
+            if skip:
+                ET.SubElement(testcase, "skipped", message=skip)
+        path = self.root / file
+        ET.ElementTree(suite).write(path, encoding="utf-8")
+        return path
+
+    def test_a_case_can_pass_on_a_supplemental_profile(self):
+        default = self.report("default.xml", outbound_off="Incompatible with option: OUTBOUND_NETWORK",
+                              needs_32_bit="Incompatible with feature: 64bit", ordinary=None)
+        supplemental = self.report("off.xml", outbound_off=None)
+        self.assertEqual(check_execution(default, supplemental, self.suite), (2, 1))
+
+    def test_a_misspelled_requirement_cannot_hide_a_case(self):
+        from moo_conformance.execution_ledger import ExecutionLedgerError
+
+        path = self.suite / "coverage.yaml"
+        path.write_text(path.read_text(encoding="utf-8").replace(
+            "  - name: ordinary\n", "  - name: ordinary\n    requires: {builtins: [lenght]}\n"
+        ), encoding="utf-8")
+        default = self.report("default.xml", outbound_off="Incompatible with option: OUTBOUND_NETWORK",
+                              needs_32_bit="Incompatible with feature: 64bit", ordinary="Requires builtin: lenght")
+        supplemental = self.report("off.xml", outbound_off=None)
+        with self.assertRaisesRegex(ExecutionLedgerError, "never executed by any profile: coverage.yaml::ordinary"):
+            check_execution(default, supplemental, self.suite)
+
+    def test_an_architecture_message_requires_a_declared_architecture_condition(self):
+        from moo_conformance.execution_ledger import ExecutionLedgerError
+
+        default = self.report("default.xml", outbound_off="Incompatible with option: OUTBOUND_NETWORK",
+                              needs_32_bit="Incompatible with feature: 64bit",
+                              ordinary="Incompatible with feature: 64bit")
+        supplemental = self.report("off.xml", outbound_off=None)
+        with self.assertRaisesRegex(ExecutionLedgerError, "never executed by any profile: coverage.yaml::ordinary"):
+            check_execution(default, supplemental, self.suite)
 
 
 if __name__ == "__main__":
