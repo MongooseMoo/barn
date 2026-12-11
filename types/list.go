@@ -328,6 +328,35 @@ func newSliceList2(first, second Value) *sliceList {
 	return &holder.list
 }
 
+// NewList4 stores the header and its four immutable elements together.
+func NewList4(first, second, third, fourth Value) Value {
+	holder := struct {
+		list     sliceList
+		elements [4]Value
+	}{elements: [4]Value{first, second, third, fourth}}
+	return inlineListValue(&holder.list, holder.elements[:])
+}
+
+// NewList9 stores the header and its nine immutable elements together.
+func NewList9(elements [9]Value) Value {
+	holder := struct {
+		list     sliceList
+		elements [9]Value
+	}{elements: elements}
+	return inlineListValue(&holder.list, holder.elements[:])
+}
+
+func inlineListValue(list *sliceList, elements []Value) Value {
+	list.elements = elements
+	for _, item := range elements {
+		if item.CouldHoldFinalizable() {
+			return listValue(list)
+		}
+	}
+	list.finalizableInitial = finalizableNone
+	return listValue(list)
+}
+
 // emptyList is the one empty list header every empty list value shares. Its
 // size and finalizable state are set here and never change, and appending to
 // it copies (it has no watermark), so sharing it is indistinguishable from
