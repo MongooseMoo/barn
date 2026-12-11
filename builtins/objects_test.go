@@ -157,9 +157,7 @@ func TestRecyclePropagatesHookErrorAfterDestroyingObject(t *testing.T) {
 
 func TestObjectBytesSeesStagedProperties(t *testing.T) {
 	store := dbstore.NewStore()
-	if err := store.Add(dbstore.NewObject(0, 0)); err != nil {
-		t.Fatalf("Add root failed: %v", err)
-	}
+	addTxnObject(t, store, 0, 0, dbstore.FlagWizard)
 	obj, errCode := store.DirectTxn().CreateObject([]types.ObjID{types.ObjNothing}, 0, false)
 	if errCode != types.E_NONE {
 		t.Fatalf("CreateObject failed: %v", errCode)
@@ -168,7 +166,6 @@ func TestObjectBytesSeesStagedProperties(t *testing.T) {
 	ctx := newTestExecution()
 	ctx.Store = store
 	ctx.StoreTxn = store.BeginSnapshot(0)
-	ctx.IsWizard = true
 	ctx.Programmer = 0
 	ctx.Player = 0
 

@@ -999,8 +999,7 @@ func (tx *StoreTxn) AllowsProperty(programmer types.ObjID, prop PropertyView, pe
 	if programmer == prop.Owner || prop.Perms.Has(permission) {
 		return true
 	}
-	wizard, ec := tx.HasObjectFlag(programmer, FlagWizard)
-	return ec == types.E_NONE && wizard
+	return tx.IsWizard(programmer)
 }
 
 func (tx *StoreTxn) stagePropertyClear(objID types.ObjID, obj *Object, actualName string, prop Property) {

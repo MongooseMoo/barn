@@ -92,10 +92,10 @@ func builtinMove(ctx *Execution, args []types.Value) types.Result {
 			if result.Error != types.E_VERBNF {
 				return result
 			}
-			if !ctx.IsWizard {
+			if !isEffectiveWizard(ctx) {
 				return types.Err(types.E_NACC)
 			}
-		} else if !result.Val.Truthy() && !ctx.IsWizard {
+		} else if !result.Val.Truthy() && !isEffectiveWizard(ctx) {
 			return types.Err(types.E_NACC)
 		}
 	}
@@ -131,7 +131,7 @@ func builtinMove(ctx *Execution, args []types.Value) types.Result {
 }
 
 func requireMoveControl(ctx *Execution, id types.ObjID) types.ErrorCode {
-	if ctx.IsWizard {
+	if isEffectiveWizard(ctx) {
 		return types.E_NONE
 	}
 	owner, errCode := objectOwnerForRead(ctx, id)
