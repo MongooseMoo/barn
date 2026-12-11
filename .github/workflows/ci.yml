@@ -362,6 +362,7 @@ jobs:
             --moo-suite-path=language/traceback_receiver.yaml \
             --moo-suite-path=language/range_type_errors.yaml \
             --moo-suite-path=server/resume_error_traceback.yaml \
+            --moo-suite-path=builtins/server_log_levels.yaml \
             --moo-suite-path=language/map_in_string_order.yaml \
             --moo-suite-path=builtins/numeric_string_conversions.yaml \
             --moo-suite-path=builtins/location_and_recycle_arguments.yaml \
