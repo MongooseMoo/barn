@@ -74,7 +74,7 @@ def runner_context(directory, membership):
 
 def observe_runner_memory(command, output, membership=Path("/proc/self/cgroup"),
                           root=Path("/sys/fs/cgroup"), interval=5):
-    """Keep three bounded shared-runner samples even when the command fails."""
+    """Keep bounded shared-runner resource and scheduling evidence."""
     evidence = {"scope": "shared runner cgroup; no attribution to a PID or input",
                 "interval_seconds": interval}
     try:
@@ -87,7 +87,10 @@ def observe_runner_memory(command, output, membership=Path("/proc/self/cgroup"),
     def sample():
         observed = {"monotonic_ns": time.monotonic_ns(), "unix_time_ns": time.time_ns(), "errors": {}}
         if group is not None:
-            for name in ("memory.current", "memory.max", "memory.events", "memory.stat"):
+            for name in (
+                "memory.current", "memory.max", "memory.events", "memory.stat",
+                "cpu.stat", "cpu.pressure", "memory.pressure", "io.pressure",
+            ):
                 try:
                     value = (group / name).read_text().strip()
                     observed[name] = int(value) if name == "memory.current" else value
@@ -101,9 +104,25 @@ def observe_runner_memory(command, output, membership=Path("/proc/self/cgroup"),
             temporary.write_text(json.dumps(evidence, indent=2) + "\n")
             temporary.replace(output)
         except OSError as error:
-            print(f"::warning::Checkpoint memory evidence unavailable: {error}", file=sys.stderr)
+            print(f"::warning::Runner evidence unavailable: {error}", file=sys.stderr)
 
     evidence["before"] = evidence["highest_sample"] = sample()
+    previous = evidence["before"]
+    evidence["longest_sample_gap"] = {"elapsed_ns": 0}
+
+    def next_sample():
+        nonlocal previous
+        observed = sample()
+        elapsed = observed["monotonic_ns"] - previous["monotonic_ns"]
+        if elapsed > evidence["longest_sample_gap"]["elapsed_ns"]:
+            evidence["longest_sample_gap"] = {
+                "elapsed_ns": elapsed,
+                "from_unix_time_ns": previous["unix_time_ns"],
+                "to_unix_time_ns": observed["unix_time_ns"],
+            }
+        previous = observed
+        return observed
+
     save()
     try:
         child = subprocess.Popen(command)
@@ -118,11 +137,11 @@ def observe_runner_memory(command, output, membership=Path("/proc/self/cgroup"),
                     status = process.wait(timeout=interval)
                     break
                 except subprocess.TimeoutExpired:
-                    observed = sample()
+                    observed = next_sample()
                     if observed.get("memory.current", -1) > evidence["highest_sample"].get("memory.current", -1):
                         evidence["highest_sample"] = observed
                         save()
-    evidence["after"] = sample()
+    evidence["after"] = next_sample()
     evidence["exit_code"] = status if status >= 0 else 128 - status
     save()
     return evidence["exit_code"]
@@ -298,7 +317,7 @@ def main():
     parser.add_argument("--target", choices=["FuzzSourceExecution", "FuzzStructuredSourceExecution"])
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--seconds", type=int, default=60)
-    parser.add_argument("--observe-runner", action="store_true", help="capture runner memory around a command")
+    parser.add_argument("--observe-runner", action="store_true", help="capture runner resource evidence around a command")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.observe_runner:
