@@ -467,6 +467,9 @@ func (s *scheduler) readyLocked(now time.Time, catalog []*Task) []*Task {
 		if t == nil || seen[t.ID] || blocked[&t.State] || s.notDueInWaitingLocked(t, now) {
 			continue
 		}
+		if wake, parked := t.ParkedWake(); parked && (wake.IsZero() || wake.After(now)) {
+			continue
+		}
 		if deadline := t.ReadyDeadline(now); deadline.IsZero() || deadline.After(now) {
 			continue
 		}
@@ -583,6 +586,9 @@ func (s *scheduler) NextWake(now time.Time, catalog []*Task) time.Time {
 		// by their caller. Only saved continuations use catalog admission. A
 		// task in the heap was considered above.
 		if t == nil || s.inWaitingLocked(t) {
+			continue
+		}
+		if wake, parked := t.ParkedWake(); parked && (wake.IsZero() || !next.IsZero() && !wake.Before(next)) {
 			continue
 		}
 		if state, saved := t.catalogContinuation(); state == task.TaskSuspended || saved {

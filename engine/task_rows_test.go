@@ -222,9 +222,9 @@ v = suspend(3600);
 run_other();
 return v;
 `)
-	target.Mu.Lock()
-	target.WakeTime = time.Now().Add(-time.Second) // its timeout is due
-	target.Mu.Unlock()
+	if !target.SetSuspendedWakeTime(time.Now().Add(-time.Second)) {
+		t.Fatal("target was not available for a timer update")
+	}
 	resumer = newRowTask(t, s, 6202, 5, `return resume(6201, "mine");`)
 
 	s.ProcessReadyTasks()
