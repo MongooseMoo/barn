@@ -4,6 +4,7 @@
 - [x] Prepare local commit and draft | Evidence: this tracked note contains the draft.
 - [x] Compare the four original differential rows and the million-write workload with the historical revision | Evidence: both same-host tables below and complete raw receipts.
 - [x] Verify whether ordinary interior writes can avoid the copy under the existing ownership and list representation | Evidence: ownership audit, measured flat result size, explicit gates, and checkpoint alias regression.
+- [x] Measure a bounded interior-sharing experiment against writes, reads, iteration, and aliases | Evidence: paired native and MOO measurements, managed admission, native checkpoint and race results below.
 
 ## Goal
 
@@ -81,3 +82,55 @@ Keep the flat layout and target only an explicitly private scalar builder. Its b
 To reduce allocations for aliased producers too, prototype immutable chunks for large lists. A same-length narrow write could copy the changed chunks and their index while keeping other chunks shared. Elements currently exposes one contiguous backing slice to consumers. A prototype would have to avoid eagerly flattening the new representation for indexing, VM iteration, equality and finalization, and materialize a normal sequence for checkpoint serialization. Explicit alias coverage would have to distinguish retained from dropped WAIF/anonymous roots. Read/index/iteration, nested finalization, and native checkpoint holdouts would determine whether the gain justifies the representation change. The current task includes no representation change.
 
 Raw historical and candidate outputs are in .tmp/1295-historical-million-extended.txt and .tmp/1295-exact-four-{historical,range}. Temporary benchmark overlays changed only the test allowance.
+
+## Bounded interior-sharing experiment
+
+The detached 1295-overlay worktree tests one immutable two-integer overlay for a warm, proven finalizer-free list of at least 128 elements. The flat prefix and suffix remain shared. Repeated assignments at the same offset replace the small overlay header over the original backing, with no dependency chain. A different interior offset falls back to a flat replacement and copies the previous edits into the result. Single-value reads and slices see the patch directly. Existing callers that need Elements' contiguous borrowed slice flatten once per edited value. The experiment adds no runtime VM ownership claim, changes no quota calculations, and does not share a backing containing retained or dropped WAIF/anonymous roots.
+
+The first paired run measured 24,624 B and two allocations versus 96 B and one allocation for a single replacement. However, an indexed pass over 1,000 elements of an ordinary flat list took 1,486 ns baseline and 2,554 ns with overlay support. A write followed by contiguous iteration used 24,624 B and two allocations baseline versus 24,696 B and three with the overlay. The flat indexing path is receiving a streamlined bounds check before the final same-host comparison.
+
+The first checkpoint experiment exhausted its 100-tick fixture budget while constructing the 200-element list and never suspended. The experimental fixture now allows 10,000 ticks to exercise a real checkpoint.
+
+Final same-host native medians across five alternating samples, one Go processor:
+
+| Workload | Flat ns | Overlay ns | Flat bytes/allocs | Overlay bytes/allocs |
+| --- | ---: | ---: | ---: | ---: |
+| One 1,000-element interior write | 7,245 | 75 | 24,624 / 2 | 96 / 1 |
+| 100 writes at one offset, private | 761,849 | 7,038 | 2,462,400 / 200 | 9,600 / 100 |
+| 100 writes at one offset, aliased | 1,033,399 | 7,731 | 2,462,400 / 200 | 9,600 / 100 |
+| 100 alternating adjacent offsets, private | 714,579 | 337,394 | 2,462,400 / 200 | 1,236,800 / 150 |
+| 100 alternating adjacent offsets, aliased | 997,824 | 505,177 | 2,462,400 / 200 | 1,236,800 / 150 |
+| 1,000 index reads, ordinary flat value | 1,511 | 1,927 | 0 / 0 | 0 / 0 |
+| 1,000 index reads, previously edited value | 1,464 | 1,892 | 0 / 0 | 0 / 0 |
+| Contiguous iteration, warm ordinary flat value | 493 | 1,108 | 0 / 0 | 0 / 0 |
+| Contiguous iteration, warm previously edited value | 501 | 1,038 | 0 / 0 | 0 / 0 |
+| Write and immediately iterate through Elements | 7,543 | 8,237 | 24,624 / 2 | 24,696 / 3 |
+| VM 2,000 writes on a 1,000-element list including setup | 33,570,399 | 4,569,205 | 49,373,208 / 5,047 | 431,448 / 3,051 |
+
+All six benchmark workloads matched Toast values in 30 of 30 comparisons on each version. Five interleaved repeats per runtime:
+
+| Original MOO workload or holdout | Current Barn median ms | Experimental Barn median ms | Current Barn/Toast | Experimental Barn/Toast |
+| --- | ---: | ---: | ---: | ---: |
+| Medium range slice, 200k | 21.63 | 21.96 | 0.40x | 0.41x |
+| Medium interior assignment, 100k | 130.81 | 17.42 | 1.01x | 0.13x |
+| Large interior assignment, 20k | 120.42 | 4.78 | 1.10x | 0.04x |
+| Two-element literal, 500k | 65.92 | 65.92 | 1.14x | 1.20x |
+| Ordinary flat index, 200k | 19.98 | 20.67 | 1.21x | 1.32x |
+| Ordinary MOO flat iteration, 200k | 9.97 | 9.54 | 1.35x | 1.28x |
+
+Three further native VM samples of the four exact MOO workloads measured total allocations per complete workload:
+
+| Original workload | Flat bytes / allocs | Overlay bytes / allocs |
+| --- | ---: | ---: |
+| Medium range slice, 200k | 48,104 / 243 | 51,336 / 243 |
+| Medium interior assignment, 100k | 491,269,256 / 200,531 | 10,622,664 / 100,727 |
+| Large interior assignment, 20k | 492,610,008 / 41,100 | 3,023,848 / 21,139 |
+| Two-element literal, 500k | 48,056,256 / 500,509 | 56,056,256 / 500,509 |
+
+Timing ranges overlap for the ordinary MOO indexing and iteration trials. The direct flat read and contiguous iteration regressions did not overlap and apply even to lists that never use the sharing path. Write-plus-contiguous-read also loses the allocation gain, since Elements has to materialize a flat view. These results favor retaining the existing production change over promoting the overlay. A future specialization needs to keep ordinary flat read dispatch out of the cost of interior sharing, or keep the mutation authority local to a proven producer.
+
+The extra overlay pointer also increases the total bytes for the original two-element literal workload by 8 MB despite an unchanged allocation count. That is another cost paid by lists ineligible for sharing.
+
+The experimental types, VM and compiler tests passed, including a real native checkpoint after an interior write, retained aliases, cached quota size, finalization references and concurrent materialization. The focused types race test passed. Managed Toast reported `2 passed, 31 deselected`. The experimental Barn reported `27 passed, 2 skipped, 2 deselected`, including capability admission, direct aliases after repeated and overlapping writes, loop iteration, and packaged range bounds. The two skipped cases were packaged 32-bit variants. The candidate-suite and database root guard rejected the initial cross-checkout fixture paths before collection. The passing run used verified private copies under the experimental checkout.
+
+The production PR retains its tail-growth and wide-removal changes. The detached overlay worktree and .tmp/1295-experiment-* receipts preserve the measured alternative.
