@@ -109,6 +109,7 @@ type stubConnManager struct {
 	listen      int
 	infos       []listener.Info
 	added       listener.Spec
+	listenErr   error
 	removed     listener.Descriptor
 	boots       []types.ObjID
 	switches    []stubSwitch
@@ -154,6 +155,9 @@ func (m *stubConnManager) ListenerInfos() []listener.Info {
 }
 func (m *stubConnManager) AddListener(spec listener.Spec) (listener.Descriptor, error) {
 	m.added = spec
+	if m.listenErr != nil {
+		return listener.Descriptor{}, m.listenErr
+	}
 	return listener.Descriptor{
 		Protocol: listener.NormalizeProtocol(spec.Protocol),
 		Port:     spec.Port,
@@ -670,6 +674,7 @@ func TestListenBuildsListenerSpecFromOptions(t *testing.T) {
 
 	ctx := ctxWithConnManager(manager)
 	ctx.IsWizard = true
+	addTxnObject(t, ctx.Store, 42, 42)
 
 	res := builtinListen(ctx, []types.Value{
 		types.NewObj(42),
@@ -707,6 +712,7 @@ func TestRuntimeListenerZeroDescriptorFlowsThroughBuiltins(t *testing.T) {
 	}
 	ctx := ctxWithConnManager(manager)
 	ctx.IsWizard = true
+	addTxnObject(t, ctx.Store, 42, 42)
 
 	t.Run("listen returns requested descriptor", func(t *testing.T) {
 		res := builtinListen(ctx, []types.Value{
@@ -755,6 +761,7 @@ func TestListenBuildsIPv6ListenerSpec(t *testing.T) {
 
 	ctx := ctxWithConnManager(manager)
 	ctx.IsWizard = true
+	addTxnObject(t, ctx.Store, 42, 42)
 
 	res := builtinListen(ctx, []types.Value{
 		types.NewObj(42),
@@ -780,6 +787,7 @@ func TestListenBuildsTLSListenerSpec(t *testing.T) {
 
 	ctx := ctxWithConnManager(manager)
 	ctx.IsWizard = true
+	addTxnObject(t, ctx.Store, 42, 42)
 
 	res := builtinListen(ctx, []types.Value{
 		types.NewObj(42),
@@ -814,6 +822,7 @@ func TestListenBuildsWebSocketListenerSpec(t *testing.T) {
 
 	ctx := ctxWithConnManager(manager)
 	ctx.IsWizard = true
+	addTxnObject(t, ctx.Store, 42, 42)
 
 	res := builtinListen(ctx, []types.Value{
 		types.NewObj(42),

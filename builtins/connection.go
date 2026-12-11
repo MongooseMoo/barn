@@ -3,6 +3,9 @@ package builtins
 import (
 	"context"
 	"errors"
+	"net"
+	"os"
+	"runtime"
 	"sort"
 	"strings"
 	"syscall"
@@ -347,8 +350,20 @@ func builtinListen(ctx *Execution, args []types.Value) types.Result {
 		}
 	}
 
+	if !validForRead(ctx, spec.Object) {
+		return types.Err(types.E_INVARG)
+	}
 	desc, err := cm.AddListener(spec)
 	if err != nil {
+		var socketError *net.OpError
+		if errors.As(err, &socketError) && socketError.Op == "listen" {
+			// Go's Windows Errno permission match omits Winsock WSAEACCES.
+			const winsockAccessDenied = syscall.Errno(10013)
+			if errors.Is(err, os.ErrPermission) || runtime.GOOS == "windows" && errors.Is(err, winsockAccessDenied) {
+				return types.Err(types.E_PERM)
+			}
+			return types.Err(types.E_QUOTA)
+		}
 		return types.Err(types.E_INVARG)
 	}
 	return types.Ok(listenerDescriptorValue(desc))
