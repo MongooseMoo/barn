@@ -556,16 +556,16 @@ func (vm *VM) executeListRange() error {
 		distance = uint64(start) - uint64(end)
 		step = -1
 	}
-	// Bound the allocation before constructing the list. The quota is exclusive.
+	// Bound the allocation before constructing the list. Like ordinary lists,
+	// a range whose byte size exactly reaches the configured quota fits.
 	overhead := types.ValueBytes(types.NewList(nil))
 	itemBytes := types.ValueBytes(types.NewInt(0))
 	maxItems := uint64((int(^uint(0)>>1) - overhead) / itemBytes)
 	if vm.Builtins != nil {
 		if limit := vm.Builtins.ListValueLimitForTask(vm.Context); limit > 0 {
-			if limit <= overhead {
-				return newMooError(types.E_QUOTA, "list too large")
+			if limit < overhead || distance >= uint64((limit-overhead)/itemBytes) {
+				return vm.quotaError("list too large")
 			}
-			maxItems = uint64((limit - overhead - 1) / itemBytes)
 		}
 	}
 	if distance >= maxItems {
