@@ -155,7 +155,18 @@ func (p *InputProcessor) SetConnectionManager(cm *ConnectionManager) {
 		cm.mu.Lock()
 		cm.connectionEventHandler = p.EnqueueInput
 		cm.optionStore = p.store
+		cm.initializeConnectionOptions = p.initializeConnectionOptions
 		cm.mu.Unlock()
+	}
+}
+
+func (p *InputProcessor) initializeConnectionOptions(connectionID int64) {
+	if p.store == nil {
+		return
+	}
+	value, ok := getServerOption(p.store.DirectTxn(), 0, "default_flush_command")
+	if ok && value.Type() == types.TYPE_STR {
+		p.runtime.Session().InitializeConnectionFlushCommand(connectionID, value.Str())
 	}
 }
 
@@ -275,7 +286,8 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 		var line string
 		var isOutOfBand bool
 		var err error
-		if p.runtime.Session().ConnectionOptionTruthy(conn.ID, "binary") {
+		binaryMode := p.runtime.Session().ConnectionOptionTruthy(conn.ID, "binary")
+		if binaryMode {
 			if binaryTransport, ok := conn.transport.(BinaryTransport); ok {
 				// Toast tests h->binary on bytes already read (network.cc
 				// pull_input). A read that has passed its deadline check can
@@ -334,6 +346,11 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 		received := time.Now()
 		conn.recordInput(received)
 		diagnostic := metrics.NewCommand(conn.ID, int64(conn.inputPlayer()), received, p.commandContext)
+		if !binaryMode && !isOutOfBand && !strings.HasPrefix(line, "#$#") && unquoteInBandInput(line) == line && p.flushConnectionInput(conn, line) {
+			diagnostic.Classify("held_input")
+			diagnostic.FinishInput("processed")
+			continue
+		}
 		size := len(line)
 		if !buffer.acquire(p.ctx, conn.ctx, size) {
 			diagnostic.FinishInput("discarded")
@@ -344,6 +361,26 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 			Diagnostic: diagnostic, OnProcessed: func() { buffer.release(size) },
 		})
 	}
+}
+
+func (p *InputProcessor) flushConnectionInput(conn *Connection, line string) bool {
+	session := p.runtime.Session()
+	if !session.MatchesFlushCommand(conn.ID, line) {
+		return false
+	}
+	pending := p.FlushPendingInput(conn.inputPlayer(), conn.ID)
+	player := conn.inputPlayer()
+	p.connManager.mu.RLock()
+	current := p.connManager.playerConns[player] == conn
+	var held []string
+	if current {
+		held = session.FlushHeldCommands(player)
+	}
+	p.connManager.mu.RUnlock()
+	if current {
+		builtins.ReportFlushedInput(append(held, pending...), conn.Send)
+	}
+	return true
 }
 
 func (p *InputProcessor) run() {

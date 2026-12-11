@@ -307,6 +307,10 @@ func keepAliveOption(enabled bool, idle, interval, count int64) types.Value {
 	})
 }
 
+const defaultFlushCommand = ".flush"
+
+var defaultFlushCommandValue = types.NewStr(defaultFlushCommand)
+
 var defaultKeepAliveOption = keepAliveOption(false, 300, 120, 5)
 
 func normalizeKeepAlive(previous, requested types.Value) (types.Value, bool) {
@@ -347,7 +351,7 @@ func defaultConnectionOptions() map[string]types.Value {
 		"client-echo":        types.NewInt(1),
 		"disable-oob":        types.NewInt(0),
 		"binary":             types.NewInt(0),
-		"flush-command":      types.NewStr(""),
+		"flush-command":      defaultFlushCommandValue,
 		"keep-alive":         defaultKeepAliveOption,
 		"intrinsic-commands": defaultIntrinsicCommands(),
 	}
@@ -357,14 +361,13 @@ func (r *Session) getConnectionOptions(connectionID int64) map[string]types.Valu
 	state := &r.runtime.connectionOptions
 	state.mu.RLock()
 	defer state.mu.RUnlock()
-	existing, ok := state.byConnection[connectionID]
-	if !ok {
-		return defaultConnectionOptions()
+	out := defaultConnectionOptions()
+	if command, ok := state.flushDefaults[connectionID]; ok {
+		out["flush-command"] = command
 	}
 	// Copy under the read lock: setConnectionOption mutates the stored map in
 	// place, so releasing before the copy races a concurrent writer.
-	out := make(map[string]types.Value, len(existing))
-	for k, v := range existing {
+	for k, v := range state.byConnection[connectionID] {
 		out[k] = v
 	}
 	return out
@@ -375,10 +378,17 @@ func (r *Session) getConnectionOptions(connectionID int64) map[string]types.Valu
 func (r *Session) getConnectionOption(connectionID int64, name string) (types.Value, bool) {
 	state := &r.runtime.connectionOptions
 	state.mu.RLock()
-	if existing, ok := state.byConnection[connectionID]; ok {
-		value, found := existing[name]
+	if value, ok := state.byConnection[connectionID][name]; ok {
 		state.mu.RUnlock()
-		return value, found
+		return value, true
+	}
+	if name == "flush-command" {
+		command, ok := state.flushDefaults[connectionID]
+		state.mu.RUnlock()
+		if ok {
+			return command, true
+		}
+		return defaultFlushCommandValue, true
 	}
 	state.mu.RUnlock()
 
@@ -389,8 +399,6 @@ func (r *Session) getConnectionOption(connectionID int64, name string) (types.Va
 		return defaultKeepAliveOption, true
 	case "client-echo":
 		return types.NewInt(1), true
-	case "flush-command":
-		return types.NewStr(""), true
 	case "intrinsic-commands":
 		return defaultIntrinsicCommands(), true
 	default:
@@ -412,7 +420,7 @@ func (r *Session) setConnectionOption(connectionID int64, done <-chan struct{}, 
 	}
 	existing, ok := state.byConnection[connectionID]
 	if !ok {
-		existing = defaultConnectionOptions()
+		existing = make(map[string]types.Value)
 		state.byConnection[connectionID] = existing
 	}
 	existing[name] = value
@@ -446,7 +454,8 @@ func (r *Session) takeHeldCommand(player types.ObjID) (string, bool) {
 	return line, true
 }
 
-func (r *Session) flushHeldCommands(player types.ObjID) []string {
+// FlushHeldCommands discards queued commands and unclaimed held HTTP input.
+func (r *Session) FlushHeldCommands(player types.ObjID) []string {
 	stateSet := &r.runtime.heldHTTPInput
 	stateSet.mu.Lock()
 	defer stateSet.mu.Unlock()
@@ -469,6 +478,30 @@ func (r *Session) ConnectionOptionTruthy(connectionID int64, name string) bool {
 	return ok && value.Truthy()
 }
 
+// InitializeConnectionFlushCommand captures the server's default at acceptance.
+func (r *Session) InitializeConnectionFlushCommand(connectionID int64, command string) {
+	if command == defaultFlushCommand {
+		return
+	}
+	state := &r.runtime.connectionOptions
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.flushDefaults == nil {
+		state.flushDefaults = make(map[int64]types.Value)
+	}
+	state.flushDefaults[connectionID] = types.NewStr(command)
+}
+
+// MatchesFlushCommand reports whether a socket text line invokes its flush command.
+func (r *Session) MatchesFlushCommand(connectionID int64, line string) bool {
+	value, _ := r.getConnectionOption(connectionID, "flush-command")
+	return matchesFlushCommand(value, line)
+}
+
+func matchesFlushCommand(value types.Value, line string) bool {
+	return value.Type() == types.TYPE_STR && value.Str() != "" && strings.EqualFold(line, value.Str())
+}
+
 // IntrinsicCommandEnabled reports whether the socket admits the canonical command name.
 func (r *Session) IntrinsicCommandEnabled(connectionID int64, name string) bool {
 	value, _ := r.getConnectionOption(connectionID, "intrinsic-commands")
@@ -489,6 +522,7 @@ func (r *Session) ForgetConnectionOptions(connectionID int64) {
 	state := &r.runtime.connectionOptions
 	state.mu.Lock()
 	delete(state.byConnection, connectionID)
+	delete(state.flushDefaults, connectionID)
 	state.mu.Unlock()
 }
 
@@ -1059,9 +1093,14 @@ func (r *Session) collectHTTPWakeupsLocked(player types.ObjID, connectionID int6
 }
 
 func (r *Session) HandleHeldInput(player types.ObjID, connectionID int64, line string, atFront bool) (bool, []string) {
-	flush, _ := r.getConnectionOption(connectionID, "flush-command")
-	if flush.Type() == types.TYPE_STR && flush.Str() != "" && strings.EqualFold(line, flush.Str()) {
-		lines := r.flushHeldCommands(player)
+	// The transport handles the inherited flush command at admission. Other
+	// producers retain the existing behavior for explicitly configured commands.
+	state := &r.runtime.connectionOptions
+	state.mu.RLock()
+	flush := state.byConnection[connectionID]["flush-command"]
+	state.mu.RUnlock()
+	if matchesFlushCommand(flush, line) {
+		lines := r.FlushHeldCommands(player)
 		if lines == nil {
 			lines = []string{}
 		}

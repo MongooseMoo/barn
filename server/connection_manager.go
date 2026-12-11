@@ -53,19 +53,20 @@ type listenerKey struct {
 
 // ConnectionManager manages all active connections
 type ConnectionManager struct {
-	connections            map[int64]*Connection
-	playerConns            map[types.ObjID]*Connection // Map player to active connection
-	nextConnID             int64
-	mu                     sync.RWMutex
-	connectionWG           sync.WaitGroup
-	connectionSetupWG      sync.WaitGroup
-	shutdownOnce           sync.Once
-	connectionHandler      func(*Connection)
-	connectionEventHandler func(command.InputEvent)
-	optionStore            *dbstore.Store
-	listeners              map[listenerKey]*listenerRecord
-	setupConns             map[net.Conn]struct{}
-	metrics                interface{ ConnectionAccepted(metrics.Protocol) }
+	connections                 map[int64]*Connection
+	playerConns                 map[types.ObjID]*Connection // Map player to active connection
+	nextConnID                  int64
+	mu                          sync.RWMutex
+	connectionWG                sync.WaitGroup
+	connectionSetupWG           sync.WaitGroup
+	shutdownOnce                sync.Once
+	connectionHandler           func(*Connection)
+	connectionEventHandler      func(command.InputEvent)
+	optionStore                 *dbstore.Store
+	initializeConnectionOptions func(int64)
+	listeners                   map[listenerKey]*listenerRecord
+	setupConns                  map[net.Conn]struct{}
+	metrics                     interface{ ConnectionAccepted(metrics.Protocol) }
 	// outboundTLSRoots verifies outbound TLS servers; nil means the system
 	// roots. Tests set it to trust a generated certificate.
 	outboundTLSRoots *x509.CertPool
@@ -508,12 +509,18 @@ func (cm *ConnectionManager) newConnectionFromTransport(transport Transport, rec
 	} else {
 		conn.printMessages = true
 	}
-	cm.connections[connID] = conn
-	// Register with negative ID during unlogged phase (like toaststunt)
-	// This allows notify() to reach pre-login connections
-	cm.playerConns[types.ObjID(-connID)] = conn
+	cm.registerConnectionLocked(conn)
 
 	return conn
+}
+
+func (cm *ConnectionManager) registerConnectionLocked(conn *Connection) {
+	if cm.initializeConnectionOptions != nil {
+		cm.initializeConnectionOptions(conn.ID)
+	}
+	cm.connections[conn.ID] = conn
+	// The negative connection ID lets notify() reach pre-login connections.
+	cm.playerConns[types.ObjID(-conn.ID)] = conn
 }
 
 func (cm *ConnectionManager) recordAccepted(protocol listener.Protocol) {
@@ -949,8 +956,7 @@ func (cm *ConnectionManager) OpenNetworkConnection(ctx context.Context, request 
 	} else {
 		conn.noInitialInput = true
 	}
-	cm.connections[connID] = conn
-	cm.playerConns[types.ObjID(-connID)] = conn
+	cm.registerConnectionLocked(conn)
 	cm.connectionWG.Add(1)
 	cm.mu.Unlock()
 
