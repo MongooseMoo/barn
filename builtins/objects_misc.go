@@ -26,7 +26,7 @@ func builtinRenumber(ctx *Execution, args []types.Value) types.Result {
 	if !validForRead(ctx, oldID) {
 		return types.Err(types.E_INVARG)
 	}
-	if !ctx.IsWizard {
+	if !isEffectiveWizard(ctx) {
 		return types.Err(types.E_PERM)
 	}
 
@@ -111,11 +111,6 @@ func builtinNewWaif(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVIND)
 	}
 
-	// Check if class object is valid
-	if !validForRead(ctx, callerID) {
-		return types.Err(types.E_INVIND)
-	}
-
 	isAnonymous, errCode := objectIsAnonymousForRead(ctx, callerID)
 	if errCode != types.E_NONE {
 		return types.Err(types.E_INVIND)
@@ -153,7 +148,7 @@ func builtinObjectBytes(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	// Check wizard permissions
-	if !ctx.IsWizard {
+	if !isEffectiveWizard(ctx) {
 		return types.Err(types.E_PERM)
 	}
 

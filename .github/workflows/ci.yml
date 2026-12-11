@@ -188,9 +188,7 @@ jobs:
 
       - name: Install Aspell build and dictionary dependencies
         if: runner.environment == 'github-hosted'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libaspell-dev aspell-en
+        run: bash scripts/install-ci-packages.sh libaspell-dev aspell-en
 
       - name: Build barn
         run: CGO_ENABLED=1 go build -tags aspell -o bin/barn ./cmd/barn/
@@ -331,6 +329,7 @@ jobs:
             --moo-suite-path=language/numeric_literal_negation.yaml \
             --moo-suite-path=root/empty_notifications.yaml \
             --moo-suite-path=builtins/queued_fork_id.yaml \
+            --moo-suite-path=builtins/queue_info_observation.yaml \
             --moo-suite-path=language/literal_diagnostics.yaml \
             --moo-suite-path=builtins/eval_error_unwind.yaml \
             --moo-suite-path=builtins/recycled_object_scan.yaml \
@@ -362,6 +361,7 @@ jobs:
             --moo-suite-path=language/range_type_errors.yaml \
             --moo-suite-path=language/ordinary_type_diagnostics_1676.yaml \
             --moo-suite-path=server/resume_error_traceback.yaml \
+            --moo-suite-path=builtins/server_log_levels.yaml \
             --moo-suite-path=language/map_in_string_order.yaml \
             --moo-suite-path=builtins/numeric_string_conversions.yaml \
             --moo-suite-path=builtins/location_and_recycle_arguments.yaml \
@@ -554,9 +554,10 @@ jobs:
       # the same set, so both builds have the same builtins.
       - name: Install Toast's build dependencies
         if: runner.environment == 'github-hosted'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bison gperf nettle-dev libargon2-dev libaspell-dev aspell-en libcurl4-openssl-dev libjemalloc-dev libpcre2-dev libsqlite3-dev libssl-dev
+        run: >-
+          bash scripts/install-ci-packages.sh bison gperf nettle-dev libargon2-dev
+          libaspell-dev aspell-en libcurl4-openssl-dev libjemalloc-dev libpcre2-dev
+          libsqlite3-dev libssl-dev
 
       - name: Test Aspell-enabled Barn
         if: matrix.session == 'barn-first-suite'

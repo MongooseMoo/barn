@@ -80,3 +80,31 @@ func BenchmarkWidePublication(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkWideRelationshipAndVerbPublication(b *testing.B) {
+	for _, operation := range []string{"Move", "SetVerbCode"} {
+		b.Run(operation, func(b *testing.B) {
+			s := widePublicationStore(b, 1024)
+			if _, ec := s.AddVerb(0, NewVerb([]string{"read"}, 0, VerbExecute, VerbArgs{}, []string{"return 0;"})); ec != types.E_NONE {
+				b.Fatal(ec)
+			}
+			b.ReportAllocs()
+			for i := 0; b.Loop(); i++ {
+				tx := s.BeginSnapshot(0)
+				var ec types.ErrorCode
+				if operation == "Move" {
+					ec = tx.MoveObject(1, types.ObjID(2*(1-i%2)), 0)
+				} else {
+					ec = tx.SetVerbCode(0, "read", []string{"return 1;"})
+				}
+				if ec == types.E_NONE {
+					ec = tx.Commit()
+				}
+				tx.Release()
+				if ec != types.E_NONE {
+					b.Fatal(ec)
+				}
+			}
+		})
+	}
+}

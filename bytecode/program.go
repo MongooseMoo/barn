@@ -41,6 +41,10 @@ type Program struct {
 	// loop header, so line coverage does not record the target for that
 	// arrival. The compiler fills it when it numbers lines Toast's way.
 	ContinueTargets []int
+	// PropertyAssignmentResults lists setters whose saved operand is the result
+	// of a plain property assignment. Collection writebacks discard the setter
+	// result and retain the original RHS. This metadata is rebuilt from source.
+	PropertyAssignmentResults []int
 	// BuiltinPropertyConstants[i] reports whether Constants[i] is a string that
 	// names a built-in property (IsBuiltinPropertyName), so a property read
 	// with a static name need not classify it again. The compiler fills it;
@@ -492,6 +496,12 @@ func (p *Program) extractForkBody(bodyIP, bodyLen int) *Program {
 			continueTargets = append(continueTargets, target-bodyIP)
 		}
 	}
+	var propertyAssignmentResults []int
+	for _, target := range p.PropertyAssignmentResults {
+		if target >= bodyIP && target < bodyEnd {
+			propertyAssignmentResults = append(propertyAssignmentResults, target-bodyIP)
+		}
+	}
 
 	var handlerLines []LineEntry
 	for _, entry := range p.HandlerLines {
@@ -508,17 +518,18 @@ func (p *Program) extractForkBody(bodyIP, bodyLen int) *Program {
 		origin.Fork = p.Origin.Fork + local
 	}
 	return &Program{
-		Origin:          origin,
-		Code:            code,
-		Constants:       p.Constants, // Share constants
-		VarNames:        p.VarNames,  // Share variable names
-		LineInfo:        lineInfo,
-		HandlerLines:    handlerLines,
-		ContinueTargets: continueTargets,
-		NumLocals:       p.NumLocals, // Same local count (inherit all vars)
-		Source:          p.Source,
-		BuiltinSlots:    p.BuiltinSlots,
-		BuiltinLayout:   p.BuiltinLayout,
+		Origin:                    origin,
+		Code:                      code,
+		Constants:                 p.Constants, // Share constants
+		VarNames:                  p.VarNames,  // Share variable names
+		LineInfo:                  lineInfo,
+		HandlerLines:              handlerLines,
+		ContinueTargets:           continueTargets,
+		PropertyAssignmentResults: propertyAssignmentResults,
+		NumLocals:                 p.NumLocals, // Same local count (inherit all vars)
+		Source:                    p.Source,
+		BuiltinSlots:              p.BuiltinSlots,
+		BuiltinLayout:             p.BuiltinLayout,
 		// Same constants, same classification and the same call-site slots.
 		BuiltinPropertyConstants: p.BuiltinPropertyConstants,
 		CallSites:                p.CallSites,

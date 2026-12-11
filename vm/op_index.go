@@ -171,13 +171,13 @@ func (vm *VM) fastRangeSetIntPair(frame *StackFrame, code []byte, ip int, first,
 		bytecode.OpCode(code[ip+5]) != bytecode.OP_TICKS || code[ip+6] != 1 ||
 		bytecode.OpCode(code[ip+7]) != bytecode.OP_RANGE_SET ||
 		bytecode.OpCode(code[ip+9]) != bytecode.OP_POP ||
-		first.Type() != types.TYPE_INT || second.Type() != types.TYPE_INT {
+		!first.IsInt() || !second.IsInt() {
 		return 0
 	}
 	slot := code[ip+8]
 	base := frame.Locals[slot]
 	start, end := frame.Locals[code[ip+2]], frame.Locals[code[ip+4]]
-	if base.Type() != types.TYPE_LIST || start.Type() != types.TYPE_INT || end.Type() != types.TYPE_INT {
+	if base.Type() != types.TYPE_LIST || !start.IsInt() || !end.IsInt() {
 		return 0
 	}
 	length := base.Len()
@@ -250,9 +250,6 @@ func (vm *VM) executeRangeSet() error {
 		startIdx := start.Int()
 		endIdx := end.Int()
 
-		newStr := value
-
-		s := coll.Str()
 		strLen := int64(coll.StrCharLen())
 
 		if err := checkRangeSetBounds(startIdx, endIdx, strLen, "string"); err != nil {
@@ -268,12 +265,11 @@ func (vm *VM) executeRangeSet() error {
 		}
 		suffixStart := int(min(endIdx, strLen))
 
-		// Build new string: s[1..start-1] + newStr + s[end+1..$]
-		if !coll.StrIsSingleByte() {
-			prefixEnd = types.CharByteOffset(s, prefixEnd)
-			suffixStart = types.CharByteOffset(s, suffixStart)
+		var code types.ErrorCode
+		newColl, code = spliceString(vm.Builtins, vm.Context, coll, value, int(strLen), prefixEnd, suffixStart)
+		if code != types.E_NONE {
+			return vm.quotaError("string too long")
 		}
-		newColl = types.NewStr(s[:prefixEnd] + newStr.Str() + s[suffixStart:])
 
 	case types.TYPE_MAP:
 		// Toast execute.cc EOP_RANGESET: the value type, then the bound
@@ -310,10 +306,6 @@ func (vm *VM) executeRangeSet() error {
 	case types.TYPE_LIST:
 		if errCode := vm.Builtins.CheckListLimitForTask(vm.Context, newColl); errCode != types.E_NONE {
 			return vm.quotaError("list too large")
-		}
-	case types.TYPE_STR:
-		if errCode := vm.Builtins.CheckStringLimitForTask(vm.Context, newColl.Str()); errCode != types.E_NONE {
-			return vm.quotaError("string too long")
 		}
 	case types.TYPE_MAP:
 		if errCode := vm.Builtins.CheckMapLimitForTask(vm.Context, newColl); errCode != types.E_NONE {

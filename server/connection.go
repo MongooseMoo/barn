@@ -40,8 +40,7 @@ type Connection struct {
 	// connection_name and the trusted-proxy check both see the announced
 	// client address from then on.
 	proxiedIP       string
-	connectedAt     time.Time
-	ConnectionTime  time.Time // Set when login completes (zero means not yet logged in)
+	loginTime       time.Time // Zero until a player has been assigned.
 	lastInput       time.Time
 	programming     *programmingMode
 	listenerObject  types.ObjID
@@ -64,6 +63,7 @@ type Connection struct {
 	// command received on this connection. read_http() uses it to ensure that
 	// only that input's wizard task can use the implicit connection form.
 	lastInputTaskID int64
+	inputBuffer     *transportInputBuffer
 	// disconnected is closed once processDisconnect has run for this
 	// connection (hook included). Created lazily under mu.
 	disconnected chan struct{}
@@ -83,8 +83,8 @@ func NewConnection(id int64, transport Transport) *Connection {
 		player:         types.ObjID(-1), // Not logged in yet
 		loggedIn:       false,
 		outputBuffer:   make([]task.PendingNotification, 0),
+		inputBuffer:    newTransportInputBuffer(),
 		listenerObject: 0,
-		connectedAt:    time.Now(),
 		lastInput:      time.Now(),
 		ctx:            ctx,
 		cancel:         cancel,
@@ -325,7 +325,7 @@ func (c *Connection) GetPlayer() types.ObjID {
 	return c.player
 }
 
-// SetPlayer sets the player ObjID and marks as logged in
+// SetPlayer sets the player ObjID and starts the login clock.
 func (c *Connection) SetPlayer(player types.ObjID) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -334,6 +334,13 @@ func (c *Connection) SetPlayer(player types.ObjID) {
 	}
 	c.player = player
 	c.loggedIn = true
+	c.loginTime = time.Now()
+}
+
+func (c *Connection) loginTimestamp() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.loginTime
 }
 
 // IsLoggedIn returns whether the connection is logged in
@@ -375,6 +382,12 @@ func (c *Connection) LastInputTaskID() int64 {
 	return c.lastInputTaskID
 }
 
+// InputSuspended reports that this connection's reader is waiting for capacity
+// in the transport input buffer.
+func (c *Connection) InputSuspended() bool {
+	return c.inputBuffer != nil && c.inputBuffer.suspended()
+}
+
 // SetLastInputTaskID records the task spawned by this connection's latest input.
 func (c *Connection) SetLastInputTaskID(id int64) {
 	c.mu.Lock()
@@ -403,15 +416,18 @@ func (c *Connection) BufferedOutputLength() int {
 	return c.outputBytes
 }
 
-// ConnectedSeconds returns how long the connection has been active.
+// ConnectedSeconds returns the elapsed seconds since login or player switch.
+// A negative result means there is no active logged-in connection.
 func (c *Connection) ConnectedSeconds() int64 {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	seconds := time.Since(c.connectedAt).Seconds()
-	if seconds < 0 {
-		return 0
+	since := c.loginTimestamp()
+	if since.IsZero() || c.ctx.Err() != nil {
+		return -1
 	}
-	return int64(seconds)
+	elapsed := time.Since(since)
+	if elapsed < 0 {
+		return -1
+	}
+	return int64(elapsed / time.Second)
 }
 
 // IdleSeconds returns how long since the last input was received.

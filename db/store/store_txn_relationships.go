@@ -60,7 +60,7 @@ func applyChildrenDeltas(children []types.ObjID, deltas []contentsDelta) []types
 // Consecutive removals only depend on membership, so one pass keeps their
 // survivors in the order of the current immutable image.
 func applyContentsDeltas(contents []types.ObjID, deltas []contentsDelta) []types.ObjID {
-	// An insertion at the end must allocate before writing to published storage.
+	// Clip the borrowed slice so an append cannot write into a published image.
 	result := slices.Clip(contents)
 	for i := 0; i < len(deltas); {
 		d := deltas[i]
@@ -192,33 +192,46 @@ func (tx *StoreTxn) MoveObject(whatID, whereID types.ObjID, position int64) type
 	return types.E_NONE
 }
 
-// HasContentDescendant reports whether targetID is objID or lies within objID's
-// contents tree, reading through the txn snapshot and recording relationship reads
-// on every object walked so a concurrent move that would change the answer conflicts
-// this txn (preventing two concurrent moves from each creating a containment cycle).
+// HasContentDescendant follows the target's location chain in the transaction
+// view. Location and contents are reciprocal in a running world and repaired
+// on database load. Only changes to the observed location edges can change the
+// answer, so adding an unrelated item to a visited container can commute.
 func (tx *StoreTxn) HasContentDescendant(objID, targetID types.ObjID) bool {
-	if objID == targetID {
-		return true
-	}
-	queue := []types.ObjID{objID}
-	visited := make(map[types.ObjID]bool)
-	for len(queue) > 0 {
-		currentID := queue[0]
-		queue = queue[1:]
-		if visited[currentID] {
-			continue
-		}
-		visited[currentID] = true
-		if currentID == targetID {
+	visited := make(map[types.ObjID]struct{})
+	for id := targetID; id != types.ObjNothing; {
+		if id == objID {
 			return true
 		}
-		current := tx.object(currentID)
-		if validLiveObject(current) {
-			tx.markObjectRelationshipRead(currentID, current)
-			queue = append(queue, current.contents...)
+		if _, seen := visited[id]; seen {
+			return false
 		}
+		visited[id] = struct{}{}
+		obj := tx.object(id)
+		if !validLiveObject(obj) {
+			tx.markExistenceRead(id, obj, false)
+			return false
+		}
+		if !tx.live() {
+			// Location writes already record the original full relationship
+			// version. The location in that transaction's view can be staged.
+			_, broad := tx.relationshipReads[id]
+			_, read := tx.locationReads[id]
+			if !broad && !read {
+				lazySet(&tx.locationReads, id, readLocation(obj))
+			}
+		}
+		id = obj.location
 	}
 	return false
+}
+
+type locationRead struct {
+	location types.ObjID
+	version  uint64 // The image's relationship version, for overlapping exclusive holds.
+}
+
+func readLocation(obj *Object) locationRead {
+	return locationRead{location: obj.location, version: obj.relationshipVersion}
 }
 
 func (tx *StoreTxn) Parent(objID types.ObjID) (types.ObjID, types.ErrorCode) {

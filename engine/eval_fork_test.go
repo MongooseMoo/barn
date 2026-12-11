@@ -82,7 +82,7 @@ func (m *evalCommandStubConnManager) BootPlayer(player types.ObjID) error {
 func (m *evalCommandStubConnManager) RecyclePlayer(player types.ObjID) error {
 	return nil
 }
-func (m *evalCommandStubConnManager) SwitchPlayer(oldPlayer, newPlayer types.ObjID) error {
+func (m *evalCommandStubConnManager) SwitchPlayerWithOptions(oldPlayer, newPlayer types.ObjID, silent bool) error {
 	return nil
 }
 func (m *evalCommandStubConnManager) GetListenPort() int { return 0 }
@@ -95,7 +95,7 @@ func (m *evalCommandStubConnManager) AddListener(spec listener.Spec) (listener.D
 func (m *evalCommandStubConnManager) RemoveListener(desc listener.Descriptor) error {
 	return nil
 }
-func (m *evalCommandStubConnManager) OpenNetworkConnection(builtins.OutboundConnection) (types.ObjID, error) {
+func (m *evalCommandStubConnManager) OpenNetworkConnection(context.Context, builtins.OutboundConnection) (types.ObjID, error) {
 	return types.ObjNothing, nil
 }
 func (m *evalCommandStubConnManager) ConnectionNameLookup(ctx context.Context, player types.ObjID, rewrite bool) (string, error) {

@@ -34,7 +34,7 @@ package engine
 //   BARN_MONGOOSE_CPUPROFILE  write Go CPU profile (startup, warmup, measurement, drain)
 //   BARN_MONGOOSE_MOOPROFILE prefix for MOO profiles, one per measured player level
 //   BARN_MONGOOSE_LOG_DIR    capture existing debug diagnostics as JSON run logs
-//   BARN_MONGOOSE_MEMPROFILE  write heap profile after the run
+//   BARN_MONGOOSE_MEMPROFILE  write the final heap profile and a pair per measured window
 //   BARN_MONGOOSE_GOGC        GC target percentage; unset (and GOGC unset), the
 //                             server's default config.DefaultGCPercent, as cmd/barn
 //                             applies it; the log line states what is in effect
@@ -154,7 +154,7 @@ func (m *benchConnManager) GetConnection(p types.ObjID) builtins.Connection {
 func (m *benchConnManager) ConnectedPlayers(bool) []types.ObjID { return m.players }
 func (m *benchConnManager) BootPlayer(types.ObjID) error        { return fmt.Errorf("bench: no boot") }
 func (m *benchConnManager) RecyclePlayer(types.ObjID) error     { return nil }
-func (m *benchConnManager) SwitchPlayer(oldPlayer, newPlayer types.ObjID) error {
+func (m *benchConnManager) SwitchPlayerWithOptions(oldPlayer, newPlayer types.ObjID, silent bool) error {
 	return nil
 }
 func (m *benchConnManager) GetListenPort() int { return 7777 }
@@ -174,7 +174,7 @@ func (m *benchConnManager) AddListener(spec listener.Spec) (listener.Descriptor,
 	return listener.Descriptor{Port: spec.Port}, nil
 }
 func (m *benchConnManager) RemoveListener(listener.Descriptor) error { return nil }
-func (m *benchConnManager) OpenNetworkConnection(builtins.OutboundConnection) (types.ObjID, error) {
+func (m *benchConnManager) OpenNetworkConnection(context.Context, builtins.OutboundConnection) (types.ObjID, error) {
 	return types.ObjNothing, fmt.Errorf("bench: no outbound")
 }
 func (m *benchConnManager) ConnectionNameLookup(context.Context, types.ObjID, bool) (string, error) {
@@ -892,6 +892,7 @@ func TestMongooseRealWorkload(t *testing.T) {
 		t.Logf("holders before workload: %s", holders(s, store))
 	}
 
+	memProfile := os.Getenv("BARN_MONGOOSE_MEMPROFILE")
 	for _, active := range levels {
 		players := candidates[:active]
 		cm := newBenchConnManager(players)
@@ -986,6 +987,11 @@ func TestMongooseRealWorkload(t *testing.T) {
 		runWindow(warmup, false)
 
 		runtime.GC()
+		var heapProfilePrefix string
+		if memProfile != "" {
+			heapProfilePrefix = fmt.Sprintf("%s-players%d", memProfile, active)
+			writeRealHeapProfile(t, heapProfilePrefix+"-before")
+		}
 		var m0 runtime.MemStats
 		runtime.ReadMemStats(&m0)
 		store.ResetConflictCensus()
@@ -1037,6 +1043,14 @@ func TestMongooseRealWorkload(t *testing.T) {
 		renewed, refused, declined := store.HotReadStats()
 		var m1 runtime.MemStats
 		runtime.ReadMemStats(&m1)
+		var endHolders string
+		if heapProfilePrefix != "" {
+			if memStats {
+				endHolders = holders(s, store)
+			}
+			runtime.GC()
+			writeRealHeapProfile(t, heapProfilePrefix+"-after")
+		}
 
 		var committed, failed int64
 		var unsettled int64
@@ -1100,8 +1114,11 @@ func TestMongooseRealWorkload(t *testing.T) {
 			for _, line := range held {
 				t.Logf("  holders every 10s: %s", line)
 			}
-			t.Logf("  holders at the end of the window: %s", holders(s, store))
-			runtime.GC()
+			if heapProfilePrefix == "" {
+				endHolders = holders(s, store)
+				runtime.GC()
+			}
+			t.Logf("  holders at the end of the window: %s", endHolders)
 			t.Logf("  memory MiB after the window and a forced GC: %s", readMemSample(t, s))
 			t.Logf("  holders after the forced GC: %s", holders(s, store))
 			// With no commands running, does what the window retained get released?
@@ -1160,21 +1177,25 @@ func TestMongooseRealWorkload(t *testing.T) {
 		}
 	}
 
-	if mp := os.Getenv("BARN_MONGOOSE_MEMPROFILE"); mp != "" {
-		f, err := os.Create(mp)
-		if err != nil {
-			t.Fatalf("create memprofile: %v", err)
-		}
+	if memProfile != "" {
 		runtime.GC()
-		if err := pprof.WriteHeapProfile(f); err != nil {
-			t.Fatalf("write memprofile: %v", err)
-		}
-		f.Close()
+		writeRealHeapProfile(t, memProfile)
 	}
 	_ = strings.TrimSpace("")
 }
 
 // --- memory and GC measurement ----------------------------------------------
+
+func writeRealHeapProfile(t *testing.T, path string) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatalf("create heap profile: %v", err)
+	}
+	if err := errors.Join(pprof.WriteHeapProfile(f), f.Close()); err != nil {
+		t.Fatalf("write heap profile: %v", err)
+	}
+}
 
 // applyBenchGCSettings sets the collector knobs cmd/barn sets from its flags,
 // then logs what the runtime reports, so a run states the settings it measured.
@@ -1372,4 +1393,5 @@ func logWaitCounters(t *testing.T, before, after waitCounters, holds []GateHold)
 	t.Logf("  admission: preemptions=%d readmission_nonzero_waits=%d readmission_total=%s service=%s gate_wait=%s (shared+exclusive, clipped per segment) at_end active=%d queued=%d preempted=%d",
 		a1.Preemptions-a0.Preemptions, readmit.Count, latStr(time.Duration(readmit.TotalNS)),
 		latStr(a1.Service-a0.Service), latStr(a1.GateWait-a0.GateWait), a1.Active, a1.Queued, a1.Preempted)
+	t.Logf("  deferred GC sweep service=%s", latStr(a1.Maintenance-a0.Maintenance))
 }

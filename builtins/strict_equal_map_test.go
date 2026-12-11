@@ -50,6 +50,13 @@ func BenchmarkStrictEqualMap(b *testing.B) {
 			}
 		})
 	}
+	b.Run("Bulk200/SamePtr", func(b *testing.B) {
+		m := types.NewMap(strictEqualBenchPairs(200, false))
+		b.ReportAllocs()
+		for b.Loop() {
+			strictEqual(m, m)
+		}
+	})
 }
 
 // TestStrictEqualMapMatchesOrderedComparison checks the direct key pairing
@@ -182,6 +189,52 @@ func TestStrictEqualMapNaNKeyDuringOrderedComparison(t *testing.T) {
 	for _, maps := range [][2]types.Value{{boolMap, nanMap}, {nanMap, boolMap}, {nanMap, nanMap}, {unicodeMap, unicodeMap}} {
 		if strictEqual(maps[0], maps[1]) {
 			t.Fatal("strict equality accepted a map with a NaN key")
+		}
+	}
+}
+
+func TestStrictEqualMapSamePointerWithNestedNaN(t *testing.T) {
+	for _, original := range []types.Value{types.NewMap(strictEqualBenchPairs(50, false)), strictEqualBenchGrown(50, false)} {
+		for attempt := 1; attempt <= 2; attempt++ {
+			if !strictEqual(original, original) {
+				t.Fatalf("ordinary map does not compare equal to itself on comparison %d", attempt)
+			}
+		}
+		key := types.NewStr("nested")
+		withNaN := original.MapSet(key, types.NewList([]types.Value{types.NewFloat(math.NaN())}))
+		for attempt := 1; attempt <= 2; attempt++ {
+			if strictEqual(withNaN, withNaN) {
+				t.Fatalf("map containing a nested NaN compared equal to itself on comparison %d", attempt)
+			}
+		}
+		restored := withNaN.MapDelete(key)
+		if !strictEqual(restored, original) || !strictEqual(restored, restored) {
+			t.Fatal("removing the NaN did not restore equality")
+		}
+	}
+}
+
+func TestMapEqualityWarmProofPreservesStringCase(t *testing.T) {
+	for _, indexed := range []bool{false, true} {
+		leftPairs := strictEqualBenchPairs(50, false)
+		rightPairs := slices.Clone(leftPairs)
+		rightPairs[0][0] = types.NewStr("K0")
+		build := func(pairs [][2]types.Value) types.Value {
+			if !indexed {
+				return types.NewMap(pairs)
+			}
+			m := types.NewEmptyMap()
+			for _, pair := range pairs {
+				m = m.MapSet(pair[0], pair[1])
+			}
+			return m
+		}
+		left, right := build(leftPairs), build(rightPairs)
+		if !strictEqual(left, left) || !strictEqual(right, right) {
+			t.Fatal("ordinary maps do not compare equal to themselves")
+		}
+		if !left.Equal(right) || strictEqual(left, right) {
+			t.Fatal("warm equality did not preserve case rules for keys")
 		}
 	}
 }

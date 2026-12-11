@@ -1,0 +1,77 @@
+name: exec_argument_and_binary_output
+description: Argument validation and binary pipe output from managed exec().
+requires:
+  builtins: [exec]
+  config: [managed_server]
+
+tests:
+  - name: nonwizard_invalid_command_element
+    permission: programmer
+    code: exec({123})
+    expect:
+      error: E_INVARG
+  - name: nonwizard_empty_command_list
+    permission: programmer
+    code: exec({})
+    expect:
+      error: E_INVARG
+  - name: nonwizard_invalid_program_name
+    permission: programmer
+    statement: |
+      try
+        exec({""});
+      except e (E_INVARG)
+        return e[1..3];
+      endtry
+    expect:
+      value: [E_INVARG, "Invalid path", 0]
+  - name: nonwizard_valid_request_cannot_inspect_program
+    permission: programmer
+    code: exec({"no-such-program"})
+    expect:
+      error: E_PERM
+  - name: nonwizard_invalid_stdin
+    permission: programmer
+    code: exec({"test_io"}, "~ZZ")
+    expect:
+      error: E_INVARG
+  - name: nonwizard_invalid_environment
+    permission: programmer
+    code: exec({"test_io"}, "", {123})
+    expect:
+      error: E_INVARG
+  - name: nonwizard_embedded_nul
+    permission: programmer
+    code: exec({"test_io"}, "x~00y")
+    expect:
+      error: E_INVARG
+  - name: invalid_argument_after_program
+    permission: wizard
+    code: exec({"test_io", 123})
+    expect:
+      error: E_INVARG
+  - name: malformed_input_precedes_file_lookup
+    permission: wizard
+    statement: |
+      try
+        exec({"no-such-program"}, "~ZZ");
+      except e (E_INVARG)
+        return e[1..3];
+      endtry
+    expect:
+      value: [E_INVARG, "Invalid argument", 0]
+  - name: malformed_environment_precedes_file_lookup
+    permission: wizard
+    statement: |
+      try
+        exec({"no-such-program"}, "", {123});
+      except e (E_INVARG)
+        return e[1..3];
+      endtry
+    expect:
+      value: [E_INVARG, "Invalid argument", 0]
+  - name: preserves_crlf_as_binary_stdout
+    permission: wizard
+    code: 'exec({"echo"}, "a~0D~0Ab~0D~0A")'
+    expect:
+      value: [0, "a~0D~0Ab~0D~0A", ""]

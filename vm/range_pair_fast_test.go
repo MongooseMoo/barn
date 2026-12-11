@@ -68,6 +68,15 @@ func TestRangePairFastPathPreservesQuotasAndCheckpointOperands(t *testing.T) {
 	}
 }
 
+func TestRangePairFastPathPreservesUnboundBoundError(t *testing.T) {
+	for _, source := range []string{
+		`l = {1, 2, 3}; a = 7; two = 2; l[missing..two] = {a, a}; return l;`,
+		`l = {1, 2, 3}; a = 7; one = 1; l[one..missing] = {a, a}; return l;`,
+	} {
+		requireError(t, runBytecodeProgram(t, source, nil, nil), types.E_VARNF)
+	}
+}
+
 func TestRangePairNativeCheckpointRestart(t *testing.T) {
 	for _, source := range []string{
 		`l = {1, 2, 3}; a = 7; l[1..2] = {a, a}; suspend(0); return l;`,
