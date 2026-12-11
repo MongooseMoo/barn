@@ -312,6 +312,51 @@ func TestKeyedMapRebaseRespectsTaskValueQuota(t *testing.T) {
 	}
 }
 
+func TestKeyedMapRebaseRechecksWaifSizeInFreshAttempt(t *testing.T) {
+	store := mapKeyVMStore(t)
+	waif := types.NewWaif(0, 0)
+	initial, ec := store.DirectTxn().PropertyValue(0, "m")
+	if ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	initial = initial.MapSet(types.NewStr("waif"), waif)
+	if ec := store.DirectTxn().SetPropertyValue(0, "m", initial); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	left, right := store.BeginSnapshot(0), store.BeginSnapshot(0)
+	defer left.Release()
+	defer right.Release()
+	run := func(tx *dbstore.StoreTxn, key string) {
+		t.Helper()
+		ctx := task.NewContext()
+		ctx.StoreTxn = tx
+		ctx.ServerOptions = &task.PendingServerOptions{MaxMapValueBytes: 1024, MaxConcatCatchable: true}
+		got := runBytecodeProgram(t, fmt.Sprintf(`#0.m[%q]=42; return 1;`, key), store, ctx)
+		if got.Flow != types.FlowReturn || got.Val.Int() != 1 {
+			t.Fatalf("assignment %q = %+v, want successful staging", key, got)
+		}
+	}
+	run(left, "a")
+	run(right, "b")
+	if ec := left.Commit(); ec != types.E_NONE {
+		t.Fatalf("first commit: %v", ec)
+	}
+	if ec := right.Commit(); ec != types.E_INVARG || !right.ValidationFailed() {
+		t.Fatalf("stale map combination = %v, validation failed = %t", ec, right.ValidationFailed())
+	}
+	retry := store.BeginSnapshot(0)
+	defer retry.Release()
+	run(retry, "b")
+	if ec := retry.Commit(); ec != types.E_NONE {
+		t.Fatalf("fresh commit: %v", ec)
+	}
+	published, ec := store.DirectTxn().PropertyValue(0, "m")
+	want := initial.MapSet(types.NewStr("a"), types.NewInt(42)).MapSet(types.NewStr("b"), types.NewInt(42))
+	if ec != types.E_NONE || !published.Identical(want) {
+		t.Fatalf("published = %v (%v), want %v", published, ec, want)
+	}
+}
+
 // playerStateStore gives #0 a property "state": a map keyed by player objects,
 // holding an entry for each of present.
 func playerStateStore(t *testing.T, present ...types.ObjID) *dbstore.Store {

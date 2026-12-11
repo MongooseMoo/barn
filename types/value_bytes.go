@@ -8,7 +8,11 @@ package types
 // own size incrementally: appending to a list is O(1) for size accounting
 // instead of re-walking the whole list on every append.
 
-import "math"
+import (
+	"maps"
+	"math"
+	"weak"
+)
 
 const (
 	// valueVarSize is sizeof(Var) in Toast - the base size for any value.
@@ -19,12 +23,20 @@ const (
 	// MapEntryOverhead is the size of a Toast rbnode excluding its key and
 	// value Vars, which are counted separately.
 	MapEntryOverhead = 24
+	waifVarOverhead  = valueVarSize + 56
 )
 
 // ValueBytes returns the Toast-equivalent byte size of a value.
-// For lists it reads the value's cached size (O(1)); other composite types are
-// walked, matching the previous behaviour exactly.
 func ValueBytes(v Value) int {
+	if !v.MayHoldFinalizable() {
+		return cachedValueBytes(v)
+	}
+	return new(ValueSizer).Bytes(v, nil)
+}
+
+// cachedValueBytes counts the fixed shape of WAIF-bearing values, excluding
+// mutable WAIF slots so shared collection caches cannot retain their sizes.
+func cachedValueBytes(v Value) int {
 	switch v.Type() {
 	case TYPE_INT:
 		return valueVarSize
@@ -41,10 +53,93 @@ func ValueBytes(v Value) int {
 	case TYPE_MAP:
 		return v.mapBytes()
 	case TYPE_WAIF:
-		// Waif Var + class ref (waif properties not included, matches Toast).
-		return listVarOverhead
+		return waifVarOverhead
 	default:
 		return valueVarSize
+	}
+}
+
+// ValueSizer memoizes sizes of collections containing WAIFs in one read
+// view. Keep it with the owner of that view, never on a shared value.
+type ValueSizer struct {
+	collections map[collectionSizeKey]int
+	visiting    map[WaifIdentity]bool
+	cyclic      bool
+}
+
+// A size cache must not keep an intermediate collection (and everything in
+// it) alive after the VM replaces it with the result of an edit.
+type collectionSizeKey struct {
+	ref weak.Pointer[byte]
+	n   uint64
+	tag int32
+}
+
+// Bytes counts mutable WAIF slots using the caller's view. A nil reader
+// observes detached or committed slots.
+func (s *ValueSizer) Bytes(v Value, properties func(Value) map[string]Value) int {
+	if !v.MayHoldFinalizable() {
+		return cachedValueBytes(v)
+	}
+	s.cyclic = false
+	return s.bytes(v, properties)
+}
+
+func (s *ValueSizer) bytes(v Value, properties func(Value) map[string]Value) int {
+	if !v.MayHoldFinalizable() {
+		return cachedValueBytes(v)
+	}
+	switch v.Type() {
+	case TYPE_WAIF:
+		id := v.WaifIdentity()
+		if s.visiting[id] {
+			s.cyclic = true
+			return waifVarOverhead
+		}
+		if s.visiting == nil {
+			s.visiting = make(map[WaifIdentity]bool)
+		}
+		s.visiting[id] = true
+		var slots map[string]Value
+		if properties != nil {
+			slots = properties(v)
+		} else {
+			w := v.waifRep()
+			w.mu.RLock()
+			slots = maps.Clone(w.properties)
+			w.mu.RUnlock()
+		}
+		size := waifVarOverhead
+		for _, slot := range slots {
+			size += s.bytes(slot, properties)
+		}
+		delete(s.visiting, id)
+		return size
+	case TYPE_LIST, TYPE_MAP:
+		key := collectionSizeKey{weak.Make((*byte)(v.ref)), v.n, v.tag}
+		if size := s.collections[key]; size != 0 {
+			return size
+		}
+		size := listVarOverhead
+		if v.Type() == TYPE_LIST {
+			for _, e := range v.Elements() {
+				size += s.bytes(e, properties)
+			}
+		} else {
+			v.VisitMapPairs(func(key, value Value) bool {
+				size += MapEntryOverhead + s.bytes(key, properties) + s.bytes(value, properties)
+				return true
+			})
+		}
+		if !s.cyclic {
+			if s.collections == nil {
+				s.collections = make(map[collectionSizeKey]int)
+			}
+			s.collections[key] = size
+		}
+		return size
+	default:
+		return cachedValueBytes(v)
 	}
 }
 
@@ -65,6 +160,12 @@ const sizedTags = 1<<TYPE_STR | 1<<TYPE_LIST | 1<<TYPE_MAP | 1<<TYPE_FLOAT | 1<<
 // runs on every multi-argument call, so it reads cached collection sizes in
 // place and calls ValueBytes only for an uncached one.
 func ListBytes(elements []Value) int {
+	return ListBytesFor(elements, nil)
+}
+
+// ListBytesFor measures prepared argument elements against the caller's view.
+// The custom sizer is only needed for elements that may contain a WAIF.
+func ListBytesFor(elements []Value, sizeValue func(Value) int) int {
 	size := listVarOverhead + valueVarSize*len(elements)
 	for i := range elements {
 		e := &elements[i]
@@ -77,10 +178,13 @@ func ListBytes(elements []Value) int {
 			size += RefusedArgListBytes
 			continue
 		case TYPE_MAP:
+			if e.MayHoldFinalizable() {
+				break
+			}
 			size += e.mapBytes() - valueVarSize
 			continue
 		case TYPE_LIST:
-			if cached := (*sliceList)(e.ref).byteSize.Load(); cached != 0 {
+			if cached := (*sliceList)(e.ref).byteSize.Load(); cached != 0 && !e.MayHoldFinalizable() {
 				size += int(cached) - valueVarSize
 				continue
 			}
@@ -91,7 +195,11 @@ func ListBytes(elements []Value) int {
 		default:
 			continue
 		}
-		size += ValueBytes(*e) - valueVarSize
+		if sizeValue != nil && e.MayHoldFinalizable() {
+			size += sizeValue(*e) - valueVarSize
+		} else {
+			size += ValueBytes(*e) - valueVarSize
+		}
 	}
 	return size
 }

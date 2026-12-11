@@ -7,7 +7,7 @@ import (
 
 // sliceList is the heap payload behind a TYPE_LIST Value.
 //
-// byteSize atomically caches ValueBytes(list); zero means "not yet computed".
+// byteSize atomically caches cachedValueBytes(list); zero means "not yet computed".
 // Normal list sizes are positive. An overflowed zero size is safe to recompute.
 //
 // watermark enables amortized-O(1) append without copying, safely under value
@@ -151,7 +151,7 @@ func (s *sliceList) byteSizeOf() int {
 	}
 	size := listVarOverhead
 	for _, e := range s.elements {
-		size += ValueBytes(e)
+		size += cachedValueBytes(e)
 	}
 	s.byteSize.Store(int64(size))
 	return size
@@ -175,7 +175,7 @@ func (s *sliceList) set(i int, v Value) *sliceList {
 	newElems[i-1] = v
 	var out *sliceList
 	if size := int(s.byteSize.Load()); size > 0 {
-		out = newSliceListSized(newElems, size-ValueBytes(s.elements[i-1])+ValueBytes(v))
+		out = newSliceListSized(newElems, size-cachedValueBytes(s.elements[i-1])+cachedValueBytes(v))
 	} else {
 		out = newSliceList(newElems)
 	}
@@ -185,7 +185,7 @@ func (s *sliceList) set(i int, v Value) *sliceList {
 
 func (s *sliceList) append(v Value) *sliceList {
 	n := len(s.elements)
-	bs := s.byteSizeOf() + ValueBytes(v)
+	bs := s.byteSizeOf() + cachedValueBytes(v)
 	fin := finalizableAfterAdd(s.finalizableState(), v)
 
 	// In-place fast path: this header owns the frontier of the backing array
@@ -410,7 +410,8 @@ func (v Value) Reverse() Value {
 	return listValue(result)
 }
 
-// ByteSize returns the cached ValueBytes of the list (O(1) after first use).
+// ByteSize returns the cached structural size of the list, excluding mutable
+// WAIF slot values. Use ValueBytes or a ValueSizer to include those values.
 func (v Value) ByteSize() int { return v.sliceList().byteSizeOf() }
 
 // Concat returns a new list with all elements of other appended (COW). When
@@ -470,7 +471,7 @@ func (v Value) InsertAt(index int, value Value) Value {
 	copy(newElems[idx0+1:], elements[idx0:])
 	out := newSliceList(newElems)
 	if size := int(source.byteSize.Load()); size > 0 {
-		out.byteSize.Store(int64(size + ValueBytes(value)))
+		out.byteSize.Store(int64(size + cachedValueBytes(value)))
 	}
 	out.finalizableInitial = finalizableAfterAdd(source.finalizableState(), value)
 	return listValue(out)
@@ -492,7 +493,7 @@ func (v Value) DeleteAt(index int) Value {
 	copy(newElems[idx0:], elements[idx0+1:])
 	out := newSliceList(newElems)
 	if size := int(source.byteSize.Load()); size > 0 {
-		out.byteSize.Store(int64(size - ValueBytes(elements[idx0])))
+		out.byteSize.Store(int64(size - cachedValueBytes(elements[idx0])))
 	}
 	out.finalizableInitial = finalizableAfterRemove(source.finalizableState())
 	return listValue(out)
@@ -561,14 +562,14 @@ func (base *sliceList) replaceRange(prefixLen, suffixStart int, elements []Value
 	if removed := suffixStart - prefixLen; removed >= 0 && removed <= kept && cachedBaseSize != 0 {
 		size += cachedBaseSize - listVarOverhead
 		for _, element := range base.elements[prefixLen:suffixStart] {
-			size -= ValueBytes(element)
+			size -= cachedValueBytes(element)
 		}
 	} else {
 		for _, element := range prefix {
-			size += ValueBytes(element)
+			size += cachedValueBytes(element)
 		}
 		for _, element := range suffix {
-			size += ValueBytes(element)
+			size += cachedValueBytes(element)
 		}
 	}
 	out.byteSize.Store(int64(size))
