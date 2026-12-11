@@ -1,0 +1,59 @@
+name: hierarchy_object_identity
+description: Hierarchy queries keep anonymous self identity and require numbered entries in object lists.
+requires:
+  builtins: [create, recycle, ancestors, descendants, isa, occupants]
+
+tests:
+  - name: ancestors_descendants_and_isa_keep_their_object_types
+    steps:
+      - run: |
+          root = create($nothing);
+          branch = create(root);
+          leaf = create(branch);
+          anonymous = create(branch, 1);
+          try
+            a = ancestors(anonymous, 1);
+            d = descendants(anonymous, 1);
+            return {a == {anonymous, branch, root},
+                    d == {anonymous},
+                    ancestors(anonymous) == {branch, root},
+                    descendants(anonymous) == {},
+                    ancestors(leaf, 1) == {leaf, branch, root},
+                    descendants(root, 1) == {root, branch, leaf},
+                    isa(anonymous, anonymous),
+                    `isa(anonymous, {anonymous}) ! ANY' == E_TYPE,
+                    `isa(leaf, {branch, anonymous}) ! ANY' == E_TYPE,
+                    isa(leaf, {root, branch}, 1) == root};
+          finally
+            recycle(anonymous);
+            recycle(leaf);
+            recycle(branch);
+            recycle(root);
+          endtry
+        as: wizard
+        expect:
+          value: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+
+  - name: occupants_validates_parent_shape_first_and_keeps_numbered_order
+    steps:
+      - run: |
+          root = create($nothing);
+          leaf = create(root);
+          anonymous = create(root, 1);
+          outside = create($nothing);
+          try
+            return {`occupants({$nothing}, "invalid") ! ANY' == E_TYPE,
+                    `occupants({anonymous}, root) ! ANY' == E_INVARG,
+                    `occupants({leaf}, anonymous) ! ANY' == E_TYPE,
+                    `occupants({leaf}, {root, anonymous}) ! ANY' == E_TYPE,
+                    occupants({leaf, outside, root, leaf}, {root}) == {leaf, root, leaf},
+                    occupants({leaf, outside, root}, root, 0, 1) == {outside}};
+          finally
+            recycle(anonymous);
+            recycle(leaf);
+            recycle(root);
+            recycle(outside);
+          endtry
+        as: wizard
+        expect:
+          value: [1, 1, 1, 1, 1, 1]
