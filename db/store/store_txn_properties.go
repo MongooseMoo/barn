@@ -840,6 +840,9 @@ func (tx *StoreTxn) DefineProperty(objID types.ObjID, name string, prop Property
 	copy(obj.propOrder[pos+1:], obj.propOrder[pos:])
 	obj.propOrder[pos] = name
 	obj.propDefsCount++
+	if strings.HasPrefix(name, ":") {
+		tx.invalidateWaifClasses()
+	}
 
 	tx.propagateDefinedProperty(objID, name, prop)
 	return types.E_NONE
@@ -882,6 +885,9 @@ func (tx *StoreTxn) RenameProperty(objID types.ObjID, from, to string) types.Err
 		tx.markPropertyScan(objID, obj)
 	}
 	renameSlots(obj, []propertyRename{{from: actualName, to: to}}, false, 0)
+	if strings.HasPrefix(actualName, ":") || strings.HasPrefix(to, ":") {
+		tx.invalidateWaifClasses()
+	}
 
 	st := tx.ensureStage()
 	if def, staged := st.propertyDefines[oldKey]; staged {
