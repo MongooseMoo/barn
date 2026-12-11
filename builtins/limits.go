@@ -124,6 +124,19 @@ func (r *Session) GetMaxStackDepth(store *dbstore.Store) int {
 	return max(r.runtime.serverOptions.Load().MaxStackDepth, defaultMaxStackDepth)
 }
 
+// QueuedTaskLimit reads the current programmer's override before the server option.
+func QueuedTaskLimit(txn *dbstore.StoreTxn, programmer types.ObjID) int32 {
+	if txn == nil {
+		return -1
+	}
+	if prop, err := txn.FindProperty(programmer, "queued_task_limit"); err == types.E_NONE && prop.Value.Type() == types.TYPE_INT {
+		if limit := int32(prop.Value.Int()); limit >= 0 {
+			return limit
+		}
+	}
+	return serverIntOptionIn(txn, "queued_task_limit", -1)
+}
+
 func findDefinedProperty(objID types.ObjID, name string, store *dbstore.Store) (dbstore.PropertyView, bool) {
 	prop, ok, err := store.DefinedProperty(objID, name)
 	if err != types.E_NONE || !ok {

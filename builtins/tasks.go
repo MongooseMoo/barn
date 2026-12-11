@@ -168,7 +168,13 @@ func builtinSuspend(ctx *Execution, args []types.Value) types.Result {
 	if mgr == nil {
 		return types.Err(types.E_INVARG)
 	}
-	t.SuspendSeconds(seconds)
+	if trySuspend := hostOf(ctx).TrySuspend; trySuspend != nil {
+		if !trySuspend(ctx, seconds) {
+			return types.Err(types.E_QUOTA)
+		}
+	} else {
+		t.SuspendSeconds(seconds)
+	}
 
 	// Return FlowSuspend so the engine knows to pause execution.
 	// The task will be resumed later via resume() builtin

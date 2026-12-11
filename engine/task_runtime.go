@@ -1709,7 +1709,14 @@ func (s *Runtime) drainForks(t *task.State, bcVM *vm.VM, result types.Result) ty
 	for result.Flow == types.FlowFork {
 		var childID int64
 		if result.ForkInfo != nil {
-			childID = s.CreateForkedTask(t, result.ForkInfo)
+			ctx := bcVM.Context
+			if !s.taskManager.withBackgroundQueueSlot(ctx.StoreTxn, ctx.Programmer, func() {
+				childID = s.CreateForkedTask(t, result.ForkInfo)
+			}) {
+				bcVM.RejectFork(types.E_QUOTA)
+				result = bcVM.Resume()
+				continue
+			}
 		}
 		bcVM.SetForkResult(childID)
 		result = bcVM.Resume()
