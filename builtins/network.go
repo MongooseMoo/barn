@@ -1453,10 +1453,6 @@ func builtinConnectedPlayers(ctx *Execution, args []types.Value) types.Result {
 
 // connection_name(player [, method]) -> str.
 func builtinConnectionName(ctx *Execution, args []types.Value) types.Result {
-	if hostOf(ctx).ConnManager == nil {
-		return types.Err(types.E_INVARG)
-	}
-
 	player, ok := parseConnectionTarget(args[0])
 	if !ok {
 		return types.Err(types.E_TYPE)
@@ -1471,7 +1467,14 @@ func builtinConnectionName(ctx *Execution, args []types.Value) types.Result {
 		method = args[1].Int()
 		hasMethod = true
 	}
+	if !ctx.IsWizard && player != ctx.Programmer {
+		return types.Err(types.E_PERM)
+	}
 
+	cm := hostOf(ctx).ConnManager
+	if cm == nil {
+		return types.Err(types.E_INVARG)
+	}
 	conn := resolveLiveConnection(ctx, player)
 	if conn == nil {
 		return types.Err(types.E_INVARG)
@@ -1495,7 +1498,7 @@ func builtinConnectionName(ctx *Execution, args []types.Value) types.Result {
 	default:
 		listenPort, ok := conn.ListenerPort()
 		if !ok {
-			listenPort = int64(hostOf(ctx).ConnManager.GetListenPort())
+			listenPort = int64(cm.GetListenPort())
 		}
 		return types.Ok(types.NewStr(fmt.Sprintf("port %d from %s [%s], port %s", listenPort, name, host, port)))
 	}
@@ -1617,18 +1620,20 @@ func builtinConnectedSeconds(ctx *Execution, args []types.Value) types.Result {
 
 // connection_info(player) -> map.
 func builtinConnectionInfo(ctx *Execution, args []types.Value) types.Result {
-	cm := hostOf(ctx).ConnManager
-	if cm == nil {
-		return types.Err(types.E_INVARG)
-	}
-
 	player, ok := parseConnectionTarget(args[0])
 	if !ok {
 		return types.Err(types.E_TYPE)
 	}
+	cm := hostOf(ctx).ConnManager
+	if cm == nil {
+		return types.Err(types.E_INVARG)
+	}
 	conn := resolveLiveConnection(ctx, player)
 	if conn == nil {
 		return types.Err(types.E_INVARG)
+	}
+	if !ctx.IsWizard && player != ctx.Programmer {
+		return types.Err(types.E_PERM)
 	}
 
 	info, ok := conn.(outboundConnectionInfo)
@@ -1673,11 +1678,6 @@ func builtinConnectionInfo(ctx *Execution, args []types.Value) types.Result {
 
 // connection_name_lookup(player [, rewrite]) -> str.
 func builtinConnectionNameLookup(ctx *Execution, args []types.Value) types.Result {
-	cm := hostOf(ctx).ConnManager
-	if cm == nil {
-		return types.Err(types.E_INVARG)
-	}
-
 	player, ok := parseConnectionTarget(args[0])
 	if !ok {
 		return types.Err(types.E_TYPE)
@@ -1688,7 +1688,8 @@ func builtinConnectionNameLookup(ctx *Execution, args []types.Value) types.Resul
 	if !ctx.IsWizard && player != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
-	if resolveLiveConnection(ctx, player) == nil {
+	cm := hostOf(ctx).ConnManager
+	if cm == nil || resolveLiveConnection(ctx, player) == nil {
 		return types.Err(types.E_INVARG)
 	}
 
@@ -1806,7 +1807,7 @@ func builtinConnectionOption(ctx *Execution, args []types.Value) types.Result {
 	if !ok {
 		return types.Err(types.E_TYPE)
 	}
-	conn := resolveConnection(ctx, player)
+	conn := resolveLiveConnection(ctx, player)
 	if conn == nil {
 		return types.Err(types.E_INVARG)
 	}
