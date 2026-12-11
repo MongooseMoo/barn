@@ -92,7 +92,7 @@ func (database *Database) readSavedVM(r *bufio.Reader) (types.Value, *task.VMSna
 	var top, rootVector, functionID int
 	maxStack := 50 // Toast's DEFAULT_MAX_STACK_DEPTH in options.h.
 	n, scanErr := fmt.Sscanf(vmHeader, "%d %d %d %d", &top, &rootVector, &functionID, &maxStack)
-	if !(n == 4 && scanErr == nil || n == 3 && scanErr == io.EOF) {
+	if (n != 4 || scanErr != nil) && (n != 3 || scanErr != io.EOF) {
 		return types.None, nil, nil, fmt.Errorf("parse VM header %q", vmHeader)
 	}
 	if top < 0 || top == math.MaxInt {
