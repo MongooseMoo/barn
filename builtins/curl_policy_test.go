@@ -68,16 +68,14 @@ func TestCurlDestinationPolicyOffline(t *testing.T) {
 				}()
 				return clientSide, nil
 			}
-			got := curlRequest(context.Background(), "http://"+tc.host, false, 0, client)
+			got := curlRequest(context.Background(), "http://"+tc.host, curlOptions{method: http.MethodGet, maxSize: curlResponseCap, maxRedirects: 1}, 0, client)
 			if tc.allow != "" && tc.requests > 0 {
-				status, _ := got.Val.MapGet(types.NewStr("status"))
-				if status.Int() != 200 {
+				if got.Flow != types.FlowNormal || got.Val.Str() != "ok" {
 					t.Fatalf("expected success, got %v", got)
 				}
 			} else {
-				value, _ := got.Val.MapGet(types.NewStr("error"))
-				if !strings.Contains(value.Str(), config.ErrOutboundDestination.Error()) {
-					t.Fatalf("expected policy error map, got %v", got)
+				if !got.IsError() || got.Error != types.E_INVARG || !strings.Contains(got.ErrorMessage(), config.ErrOutboundDestination.Error()) {
+					t.Fatalf("expected typed policy error, got %v", got)
 				}
 			}
 			if len(connections) != tc.requests {
@@ -96,10 +94,9 @@ func TestCurlRejectsProxyWithoutDirectFallback(t *testing.T) {
 	transport.DialContext = func(context.Context, string, string) (net.Conn, error) {
 		return nil, fmt.Errorf("unexpected dial")
 	}
-	result := curlRequest(context.Background(), "http://example.invalid", false, 0, client)
-	value, _ := result.Val.MapGet(types.NewStr("error"))
-	if !strings.Contains(value.Str(), "configured HTTP proxy") {
-		t.Fatalf("expected proxy error map, got %v", result)
+	result := curlRequest(context.Background(), "http://example.invalid", curlOptions{method: http.MethodGet, maxSize: curlResponseCap}, 0, client)
+	if !result.IsError() || result.Error != types.E_INVARG || !strings.Contains(result.ErrorMessage(), "configured HTTP proxy") {
+		t.Fatalf("expected typed proxy error, got %v", result)
 	}
 }
 

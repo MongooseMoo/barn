@@ -51,6 +51,15 @@ func TestCurlEncodesRawBytesAndEnforcesEncodedQuota(t *testing.T) {
 	t.Run("encodes body and repeated response headers", func(t *testing.T) {
 		ctx := newInlineCtx(t, 0)
 		res := admitTestBuiltin("curl", ctx, []types.Value{types.NewStr(server.URL + "/raw"), types.NewInt(1)})
+		if !res.IsNormal() || res.Val.Type() != types.TYPE_STR || !strings.HasPrefix(res.Val.Str(), "HTTP/1.1 200 OK~0D~0A") || !strings.HasSuffix(res.Val.Str(), "~0D~0A~0D~0A"+wantBody) {
+			t.Fatalf("legacy curl(/raw) = %+v, want raw header block and encoded body", res)
+		}
+		for _, want := range wantHeaders {
+			if !strings.Contains(res.Val.Str(), want) {
+				t.Fatalf("raw curl headers = %q, missing %q", res.Val.Str(), want)
+			}
+		}
+		res = admitTestBuiltin("curl", ctx, []types.Value{types.NewStr(server.URL + "/raw"), curlTestOptions("full", types.NewInt(1))})
 		if res.Flow != types.FlowNormal || res.Val.Type() != types.TYPE_MAP {
 			t.Fatalf("curl(/raw) = %+v, want response map", res)
 		}
@@ -65,12 +74,12 @@ func TestCurlEncodesRawBytesAndEnforcesEncodedQuota(t *testing.T) {
 		if !ok {
 			t.Fatalf("curl(/raw) missing headers key: %v", res.Val)
 		}
-		for _, want := range wantHeaders {
-			if !strings.Contains(headers.Str(), want) {
-				t.Fatalf("curl headers = %q, missing %q", headers.Str(), want)
-			}
+		contentType, _ := headers.MapGet(types.NewStr("Content-Type"))
+		repeated, _ := headers.MapGet(types.NewStr("X-Test"))
+		if contentType.Str() != "text/plain; tag=~7Efoo~09~FF" || !repeated.Equal(types.NewList([]types.Value{types.NewStr("first"), types.NewStr("second")})) {
+			t.Fatalf("curl headers = %v, want encoded content type and ordered repeated test values", headers)
 		}
-		for _, field := range []string{body.Str(), headers.Str()} {
+		for _, field := range []string{body.Str(), contentType.Str()} {
 			if strings.ContainsAny(field, "\r\n\x00\t") {
 				t.Fatalf("encoded curl string still contains raw control bytes: %q", field)
 			}
@@ -87,20 +96,16 @@ func TestCurlEncodesRawBytesAndEnforcesEncodedQuota(t *testing.T) {
 		if at.Flow != types.FlowNormal {
 			t.Fatalf("curl body at encoded quota = %+v, want normal", at)
 		}
-		body, ok := at.Val.MapGet(types.NewStr("body"))
-		if !ok {
-			t.Fatalf("curl body missing: %v", at.Val)
-		}
-		if body.Str() != "a~0D~0A" {
-			t.Fatalf("curl body at encoded quota = %q, want %q", body.Str(), "a~0D~0A")
+		if at.Val.Type() != types.TYPE_STR || at.Val.Str() != "a~0D~0A" {
+			t.Fatalf("curl body at encoded quota = %q, want %q", at.Val.Str(), "a~0D~0A")
 		}
 	})
 
 	t.Run("enforces quota on encoded header expansion", func(t *testing.T) {
 		args := []types.Value{types.NewStr(server.URL + "/expand-header"), types.NewInt(1)}
 		unlimited := admitTestBuiltin("curl", newInlineCtx(t, 0), args)
-		want, ok := unlimited.Val.MapGet(types.NewStr("headers"))
-		if !ok || !strings.Contains(want.Str(), "Content-Type: ~7E~7E~7E~7E~0D~0A") {
+		want := unlimited.Val
+		if !unlimited.IsNormal() || want.Type() != types.TYPE_STR || !strings.Contains(want.Str(), "Content-Type: ~7E~7E~7E~7E~0D~0A") {
 			t.Fatalf("curl escaped headers = %q", want.Str())
 		}
 		limit := len(want.Str())
@@ -112,12 +117,8 @@ func TestCurlEncodesRawBytesAndEnforcesEncodedQuota(t *testing.T) {
 		if at.Flow != types.FlowNormal {
 			t.Fatalf("curl header at encoded quota = %+v, want normal", at)
 		}
-		header, ok := at.Val.MapGet(types.NewStr("headers"))
-		if !ok {
-			t.Fatalf("curl headers missing: %v", at.Val)
-		}
-		if len(header.Str()) != limit {
-			t.Fatalf("curl header length at encoded quota = %d, want %d", len(header.Str()), limit)
+		if at.Val.Type() != types.TYPE_STR || len(at.Val.Str()) != limit {
+			t.Fatalf("curl result length at encoded quota = %d, want %d", len(at.Val.Str()), limit)
 		}
 	})
 }
@@ -204,7 +205,7 @@ func TestIngressBuiltinsRoundTripThroughCheckpoint(t *testing.T) {
 	ctx.ThreadMode = false
 	ctx.BeforeIrreversibleEffect = nil
 
-	curlRes := admitTestBuiltin("curl", ctx, []types.Value{types.NewStr(server.URL), types.NewInt(1)})
+	curlRes := admitTestBuiltin("curl", ctx, []types.Value{types.NewStr(server.URL), curlTestOptions("full", types.NewInt(1))})
 	if !curlRes.IsNormal() {
 		t.Fatalf("curl failed: %+v", curlRes)
 	}
