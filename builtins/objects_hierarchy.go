@@ -51,7 +51,7 @@ func builtinParents(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	return types.Ok(types.NewList(objIDsToValues(parentIDs)))
+	return types.Ok(types.NewObjectList(parentIDs))
 }
 
 // builtinChildren implements children(object)
@@ -73,20 +73,12 @@ func builtinChildren(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	childIDs, errCode := childrenForRead(ctx, objVal.ID())
+	children, errCode := readTxn(ctx).NumberedChildrenList(objVal.ID())
 	if errCode != types.E_NONE {
 		return types.Err(types.E_INVARG)
 	}
 
-	return types.Ok(types.NewList(objIDsToValues(childIDs)))
-}
-
-func objIDsToValues(ids []types.ObjID) []types.Value {
-	values := make([]types.Value, len(ids))
-	for i, id := range ids {
-		values[i] = types.NewObj(id)
-	}
-	return values
+	return types.Ok(children)
 }
 
 // authorizeParentChange applies Toast's controls2/fertility rule against the
@@ -496,52 +488,55 @@ func builtinLocations(ctx *Execution, args []types.Value) types.Result {
 	if !isObjectRef(objVal) {
 		return types.Err(types.E_TYPE)
 	}
-	if !validForRead(ctx, objVal.ID()) {
-		return types.Err(types.E_INVIND)
-	}
-
 	var (
 		baseID      types.ObjID
 		checkParent bool
 	)
+	validArgs := true
 	if len(args) >= 2 {
-		if !isObjectRef(args[1]) {
-			return types.Err(types.E_TYPE)
-		}
-		baseID = args[1].ID()
-	}
-	if len(args) == 3 {
-		var ok bool
-		if checkParent, ok = flagArg(args[2]); !ok {
-			return types.Err(types.E_TYPE)
+		validArgs = isObjectRef(args[1])
+		if validArgs {
+			baseID = args[1].ID()
 		}
 	}
-
-	out := make([]types.Value, 0)
-	currentID := objVal.ID()
-	for {
-		locID, errCode := locationForRead(ctx, currentID)
-		if errCode != types.E_NONE || locID == types.ObjNothing {
-			break
+	if len(args) == 3 && validArgs {
+		checkParent, validArgs = flagArg(args[2])
+	}
+	tx := readTxn(ctx)
+	if !validArgs {
+		// The starting object's validity takes precedence over optional arguments.
+		if !tx.Valid(objVal.ID()) {
+			return types.Err(types.E_INVIND)
 		}
-
+		return types.Err(types.E_TYPE)
+	}
+	locID, errCode := tx.LocationWithExistence(objVal.ID())
+	if errCode != types.E_NONE {
+		return types.Err(types.E_INVIND)
+	}
+	var buffer [8]types.ObjID
+	out := buffer[:0]
+	for locID != types.ObjNothing {
 		if baseID != 0 {
 			if !checkParent && locID == baseID {
 				break
 			}
 			if checkParent {
-				hasAncestor := readTxn(ctx).HasAncestor(locID, baseID)
+				hasAncestor := tx.HasAncestor(locID, baseID)
 				if locID == baseID || hasAncestor {
 					break
 				}
 			}
 		}
 
-		out = append(out, types.NewObj(locID))
-		currentID = locID
+		out = append(out, locID)
+		locID, errCode = tx.Location(locID)
+		if errCode != types.E_NONE {
+			break
+		}
 	}
 
-	return types.Ok(types.NewList(out))
+	return types.Ok(types.NewObjectList(out))
 }
 
 func builtinOwnedObjects(ctx *Execution, args []types.Value) types.Result {

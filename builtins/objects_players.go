@@ -33,12 +33,7 @@ func builtinIsPlayer(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	if !validForRead(ctx, objVal.ID()) {
-		return types.Err(types.E_INVARG)
-	}
-
-	// Anonymous objects cannot be players - E_TYPE per MOO spec
-	isAnonymous, errCode := objectIsAnonymousForRead(ctx, objVal.ID())
+	hasPlayerFlag, isAnonymous, errCode := readTxn(ctx).PlayerStatus(objVal.ID())
 	if errCode != types.E_NONE {
 		return types.Err(types.E_INVARG)
 	}
@@ -46,10 +41,6 @@ func builtinIsPlayer(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 
-	hasPlayerFlag, errCode := hasObjectFlagForRead(ctx, objVal.ID(), dbstore.FlagUser)
-	if errCode != types.E_NONE {
-		return types.Err(types.E_INVARG)
-	}
 	if hasPlayerFlag {
 		return types.Ok(types.NewInt(1))
 	}

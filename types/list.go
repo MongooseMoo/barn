@@ -286,8 +286,17 @@ func NewList(elements []Value) Value {
 
 // NewObjectList creates a list of numbered object values.
 func NewObjectList(ids []ObjID) Value {
-	if len(ids) == 0 {
+	switch len(ids) {
+	case 0:
 		return NewEmptyList()
+	case 1:
+		list := NewSingletonList(NewObj(ids[0]))
+		list.sliceList().byteSize.Store(listVarOverhead + valueVarSize)
+		return list
+	case 2:
+		list := newSliceList2(NewObj(ids[0]), NewObj(ids[1]))
+		list.byteSize.Store(listVarOverhead + 2*valueVarSize)
+		return listValue(list)
 	}
 	elements := make([]Value, len(ids))
 	for i, id := range ids {
