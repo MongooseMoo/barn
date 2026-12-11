@@ -110,15 +110,8 @@ func TaskLimits(txn *dbstore.StoreTxn, background bool) (int64, float64) {
 
 func (r *Session) GetMaxStackDepth(store *dbstore.Store) int {
 	if store != nil {
-		serverOpts, errCode := store.DirectTxn().FindProperty(0, "server_options")
-		if errCode == types.E_NONE && serverOpts.Value.Type() == types.TYPE_OBJ {
-			if option, errCode := store.DirectTxn().FindProperty(serverOpts.Value.Obj(), "max_stack_depth"); errCode == types.E_NONE {
-				if option.Value.Type() == types.TYPE_INT && option.Value.Int() > defaultMaxStackDepth {
-					return int(option.Value.Int())
-				}
-			}
-		}
-		return defaultMaxStackDepth
+		depth := serverIntOptionIn(store.DirectTxn(), "max_stack_depth", defaultMaxStackDepth)
+		return max(int(depth), defaultMaxStackDepth)
 	}
 
 	return max(r.runtime.serverOptions.Load().MaxStackDepth, defaultMaxStackDepth)
@@ -223,7 +216,7 @@ func collectServerOptions(findProperty propertyReader, findDefined propertyReade
 	// Read max_string_concat (searching inheritance chain)
 	if prop, ok := findDefined(serverOptsID, "max_string_concat"); ok {
 		if prop.Value.Type() == types.TYPE_INT {
-			snapshot.MaxStringConcat = canonicalizeLimit(int(prop.Value.Int()), minStringConcatLimit, maxStringConcatLimit)
+			snapshot.MaxStringConcat = canonicalizeLimit(prop.Value.Int(), minStringConcatLimit, maxStringConcatLimit)
 			snapshot.Loaded++
 		}
 	}
@@ -231,7 +224,7 @@ func collectServerOptions(findProperty propertyReader, findDefined propertyReade
 	// Read max_list_value_bytes
 	if prop, ok := findDefined(serverOptsID, "max_list_value_bytes"); ok {
 		if prop.Value.Type() == types.TYPE_INT {
-			snapshot.MaxListValueBytes = canonicalizeLimit(int(prop.Value.Int()), minListValueBytesLimit, maxListValueBytesLimit)
+			snapshot.MaxListValueBytes = canonicalizeLimit(prop.Value.Int(), minListValueBytesLimit, maxListValueBytesLimit)
 			snapshot.Loaded++
 		}
 	}
@@ -239,15 +232,17 @@ func collectServerOptions(findProperty propertyReader, findDefined propertyReade
 	// Read max_map_value_bytes
 	if prop, ok := findDefined(serverOptsID, "max_map_value_bytes"); ok {
 		if prop.Value.Type() == types.TYPE_INT {
-			snapshot.MaxMapValueBytes = canonicalizeLimit(int(prop.Value.Int()), minMapValueBytesLimit, maxMapValueBytesLimit)
+			snapshot.MaxMapValueBytes = canonicalizeLimit(prop.Value.Int(), minMapValueBytesLimit, maxMapValueBytesLimit)
 			snapshot.Loaded++
 		}
 	}
 
 	if prop, ok := findDefined(serverOptsID, "max_stack_depth"); ok {
-		if prop.Value.Type() == types.TYPE_INT && prop.Value.Int() > 0 {
-			snapshot.MaxStackDepth = int(prop.Value.Int())
-			snapshot.Loaded++
+		if prop.Value.Type() == types.TYPE_INT {
+			if depth := int(int32(prop.Value.Int())); depth > 0 {
+				snapshot.MaxStackDepth = depth
+				snapshot.Loaded++
+			}
 		}
 	}
 	if prop, ok := findDefined(serverOptsID, "max_crypt_bcrypt_cost"); ok {
@@ -349,7 +344,9 @@ func (r *Session) maxQueuedOutputFor(ctx *task.Context) int64 {
 	return r.runtime.serverOptions.Load().MaxQueuedOutput
 }
 
-func canonicalizeLimit(value, min, max int) int {
+func canonicalizeLimit(raw int64, min, max int) int {
+	// Toast converts the MOO integer to a signed C int before clamping.
+	value := int(int32(raw))
 	if value > 0 && value < min {
 		return min
 	}
