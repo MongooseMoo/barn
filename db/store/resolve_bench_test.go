@@ -161,6 +161,30 @@ func BenchmarkTxnPopulateVerbMemo(b *testing.B) {
 	}
 }
 
+func BenchmarkTxnPopulateVerbMemoWritingSlices(b *testing.B) {
+	const receivers = 64
+	s := benchChainStore(b, receivers+1, 0)
+	var previous *StoreTxn
+	names := [2]string{"before", "after"}
+	b.ReportAllocs()
+	for i := 0; b.Loop(); i++ {
+		tx := s.BeginSnapshotAfter(previous)
+		for id := range types.ObjID(receivers) {
+			if _, _, err := tx.findVerb(id, "target", true); err != nil {
+				b.Fatal(err)
+			}
+		}
+		if ec := tx.SetObjectName(receivers, names[i%len(names)]); ec != types.E_NONE {
+			b.Fatal(ec)
+		}
+		if ec := tx.Commit(); ec != types.E_NONE {
+			b.Fatal(ec)
+		}
+		tx.Release()
+		previous = tx
+	}
+}
+
 func BenchmarkTxnFindVerbMemoHitWriting(b *testing.B) {
 	tx, leaf := benchMemoHitTxn(b, "target")
 	tx.mutableObject(leaf)

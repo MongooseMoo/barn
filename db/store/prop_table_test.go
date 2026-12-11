@@ -86,7 +86,7 @@ func TestPropTableShareKeepsWhatItReadsAs(t *testing.T) {
 
 func TestPropTableShareGivesSiblingsOneBase(t *testing.T) {
 	pool := newPropSharePool()
-	first, _ := classTable(map[string]Property{"p01": {value: types.NewInt(1), owner: 3, perms: PropRead | PropChown}})
+	first, wantFirst := classTable(map[string]Property{"p01": {value: types.NewInt(1), owner: 3, perms: PropRead | PropChown}})
 	second, _ := classTable(map[string]Property{"p30": {value: types.NewInt(2), owner: 2, perms: PropRead | PropChown}})
 	otherOwner, _ := classTable(map[string]Property{"p01": {value: types.NewInt(1), owner: 77, perms: PropRead | PropChown}})
 
@@ -103,6 +103,10 @@ func TestPropTableShareGivesSiblingsOneBase(t *testing.T) {
 	if otherOwner.s.base.shape != first.s.base.shape {
 		t.Fatalf("the same slot names do not share a shape")
 	}
+	differentShape := newPropTable(1)
+	differentShape.put("different", inheritedSlot(Property{perms: PropRead}, 9))
+	differentShape.share(pool)
+	requireTableMatches(t, first, wantFirst, "after sharing a different shape and owner")
 }
 
 func TestPropTableWritesNeverReachTheBase(t *testing.T) {

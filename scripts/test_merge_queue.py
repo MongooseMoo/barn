@@ -1,7 +1,11 @@
+from contextlib import redirect_stdout
+from io import StringIO
+from subprocess import CompletedProcess
 import unittest
 from datetime import datetime, timezone
+from unittest.mock import call, patch
 
-from merge_queue import pools, problems, superseded
+from merge_queue import cancel_superseded, pools, problems, superseded
 
 
 def run(id, event, name, branch, sha="a", created="2026-12-02T04:00:00Z"):
@@ -29,6 +33,30 @@ class SupersededTest(unittest.TestCase):
         runs = [run(1, "merge_group", "CI", "gh-readonly-queue/master/pr-1"),
                 run(2, "workflow_dispatch", "Fuzz", "master")]
         self.assertEqual([], superseded(runs, {}))
+
+
+class CancelSupersededTest(unittest.TestCase):
+    def test_reports_request_acceptance_and_failure(self):
+        stale = [run(1, "push", "Toast check", "master"),
+                 run(2, "pull_request", "Toast reads", "fix/a")]
+        replies = [CompletedProcess([], 0, "", ""),
+                   CompletedProcess([], 1, "", "gh: Conflict (HTTP 409)\n")]
+        output = StringIO()
+        with (patch("merge_queue.collect", return_value={"stale": stale}),
+              patch("merge_queue.subprocess.run", side_effect=replies) as request,
+              redirect_stdout(output)):
+            self.assertEqual(1, cancel_superseded("owner/repo", "master"))
+
+        self.assertEqual(
+            [call(("gh", "api", "-X", "POST", f"repos/owner/repo/actions/runs/{run_id}/cancel", "--silent"),
+                  text=True, capture_output=True) for run_id in (1, 2)],
+            request.call_args_list,
+        )
+        self.assertEqual([
+            "1 push Toast check on master: cancellation request accepted",
+            "2 pull_request Toast reads on fix/a: failed: gh: Conflict (HTTP 409)",
+            "GitHub accepted cancellation requests for 1 of 2 superseded queued runs",
+        ], output.getvalue().splitlines())
 
 
 class ProblemsTest(unittest.TestCase):

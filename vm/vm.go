@@ -1063,42 +1063,33 @@ func (vm *VM) executeLoop() types.Result {
 			}
 		}
 		vm.syncContextTicks()
+		if op == bytecode.OP_MAKE_MAP && vm.tryBatchMapLiteral(cur) {
+			continue
+		}
 		err = vm.execute(op, zeroTickPrefix)
 		if err != nil {
-			switch err.(type) {
+			switch abort := err.(type) {
 			case secondsAbort:
 				// A size limit without max_concat_catchable: the task ran out of
 				// seconds, whatever its d flag.
 				goto secondsLimit
 			case unreportedAbort:
 				// Not an error of this verb, whatever its d flag: the task is
-				// already ending and only enclosing finally bodies remain.
-				if handled, _, _ := vm.handleErrorWithReason(err); !handled {
-					return types.Result{Flow: types.FlowException, Unreported: true}
+				// already ending. Only a previous uncaught error runs finally.
+				if !abort.skipFinally {
+					if handled, _, _ := vm.handleErrorWithReason(err); handled {
+						continue
+					}
 				}
-				continue
+				return types.Result{Flow: types.FlowException, Val: types.None, Unreported: true}
 			}
-			// Verb debug flag check: when the current frame's VerbDebug is false,
-			// push the error as a value instead of propagating it as an exception.
-			// This applies to ALL errors including explicit raise().
-			// Matches Toast's PUSH_ERROR/RAISE_ERROR macro behavior in execute.cc.
+			// A non-debug verb uses the error as the instruction's value.
 			// An UNWIND_JUMP never falls through (bytecode/verify.go successors),
 			// so the instruction after a failed one may be unverified, or verified
 			// at another stack height; its error must unwind instead.
 			frame := vm.CurrentFrame()
 			if frame != nil && !frame.VerbDebug && op != bytecode.OP_UNWIND_JUMP {
-				var errCode types.ErrorCode
-				if vmErr, ok := err.(VMException); ok {
-					errCode = vmErr.Code
-				} else if mooErr, ok := err.(MooError); ok {
-					errCode = mooErr.Code
-				} else {
-					errCode = errorCode(err)
-					if errCode == types.E_NONE {
-						errCode = types.E_EXEC
-					}
-				}
-				vm.Push(types.NewErr(errCode))
+				vm.recoverNonDebugInstruction(frame, code, ip, err)
 				continue
 			}
 
@@ -1469,20 +1460,23 @@ func (vm *VM) execute(op bytecode.OpCode, zeroTickPrefix bool) error {
 		endIdx := vm.fetchLocal()
 		offset := vm.readControlFlowOperand(op != bytecode.OP_FOR_RANGE_CHECK)
 		frame := vm.CurrentFrame()
+		var checkErr error
 		if op != bytecode.OP_FOR_LIST_CHECK_WIDE {
 			from, to := frame.Locals[valueIdx], frame.Locals[endIdx]
 			if to.Type() != types.TYPE_INT && to.Type() != types.TYPE_OBJ {
-				return typeMismatchError(to.Type(), types.TYPE_INT, types.TYPE_OBJ)
-			}
-			if from.Type() != to.Type() {
-				return typeMismatchError(from.Type(), types.TYPE_INT, types.TYPE_OBJ)
+				checkErr = typeMismatchError(to.Type(), types.TYPE_INT, types.TYPE_OBJ)
+			} else if from.Type() != to.Type() {
+				checkErr = typeMismatchError(from.Type(), types.TYPE_INT, types.TYPE_OBJ)
 			}
 		}
-		cmp, err := compareValues(frame.Locals[valueIdx], frame.Locals[endIdx], vm.promoting())
-		if err != nil {
-			return err
+		var cmp int
+		if checkErr == nil {
+			cmp, checkErr = compareValues(frame.Locals[valueIdx], frame.Locals[endIdx], vm.promoting())
 		}
-		if cmp > 0 {
+		if checkErr != nil && frame.VerbDebug {
+			return checkErr
+		}
+		if checkErr != nil || cmp > 0 {
 			frame.IP += offset
 		}
 

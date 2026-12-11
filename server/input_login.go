@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net"
 	"strings"
-	"time"
 
 	"github.com/MongooseMoo/barn/command"
 	dbstore "github.com/MongooseMoo/barn/db/store"
@@ -256,10 +255,7 @@ func (s *InputProcessor) loginPlayer(conn *Connection, player types.ObjID, newly
 	}
 	if !alreadyLoggedIn && !crossListener {
 		conn.SetPlayer(player)
-		conn.ConnectionTime = time.Now()
 		cm.playerConns[player] = conn
-	} else if alreadyLoggedIn && conn.ConnectionTime.IsZero() {
-		conn.ConnectionTime = time.Now()
 	}
 
 	cm.mu.Unlock()
@@ -274,9 +270,6 @@ func (s *InputProcessor) loginPlayer(conn *Connection, player types.ObjID, newly
 	// Call hooks on the runtime goroutine.
 	if alreadyLoggedIn {
 		slog.Warn("already logged in via switch_player", slog.Int64("conn_id", conn.ID), slog.Int64("player", int64(player)))
-		if conn.ListenerObject() == 0 || conn.PrintMessages() {
-			_ = conn.Send(s.connectMessage())
-		}
 		if newlyCreated {
 			s.callUserHook(conn.ListenerObject(), "user_created", player)
 		}
@@ -319,7 +312,6 @@ func (s *InputProcessor) loginPlayer(conn *Connection, player types.ObjID, newly
 				return
 			}
 			conn.SetPlayer(player)
-			conn.ConnectionTime = time.Now()
 			cm.playerConns[player] = conn
 			cm.mu.Unlock()
 			hook = "user_connected"

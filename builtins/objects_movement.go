@@ -92,10 +92,10 @@ func builtinMove(ctx *Execution, args []types.Value) types.Result {
 			if result.Error != types.E_VERBNF {
 				return result
 			}
-			if !ctx.IsWizard {
+			if !isEffectiveWizard(ctx) {
 				return types.Err(types.E_NACC)
 			}
-		} else if !result.Val.Truthy() && !ctx.IsWizard {
+		} else if !result.Val.Truthy() && !isEffectiveWizard(ctx) {
 			return types.Err(types.E_NACC)
 		}
 	}
@@ -131,7 +131,7 @@ func builtinMove(ctx *Execution, args []types.Value) types.Result {
 }
 
 func requireMoveControl(ctx *Execution, id types.ObjID) types.ErrorCode {
-	if ctx.IsWizard {
+	if isEffectiveWizard(ctx) {
 		return types.E_NONE
 	}
 	owner, errCode := objectOwnerForRead(ctx, id)
@@ -160,7 +160,7 @@ func ApplyMoveLifecycle(ctx *Execution, what, where types.Value, position int64)
 	moveTxn := tx
 	// The accept hook can mutate both containment and the live store. Check for
 	// cycles after it returns, on the same view that will apply the move. The
-	// optimistic check records the relationship reads for commit validation.
+	// optimistic check records the destination's location chain for validation.
 	if ctx.LiveStoreMutated {
 		tx.PrepareLiveMutation()
 		moveTxn = ctx.Store.DirectTxn()
@@ -216,35 +216,31 @@ func builtinOccupants(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 
-	// Validate all items are valid objects.
-	for i := 1; i <= objectList.Len(); i++ {
-		item := objectList.Get(i)
-		if !isObjectRef(item) {
-			return types.Err(types.E_INVARG)
-		}
-		if !validForRead(ctx, item.ID()) {
-			return types.Err(types.E_INVARG)
-		}
-	}
-
-	// Parse optional args
+	// Validate the parent shape before checking the contents.
 	checkParent := len(args) >= 2
 	var parents []types.ObjID
 	if checkParent {
 		// Second arg can be OBJ or LIST of OBJs
 		switch args[1].Type() {
-		case types.TYPE_OBJ, types.TYPE_ANON:
+		case types.TYPE_OBJ:
 			parents = []types.ObjID{args[1].ID()}
 		case types.TYPE_LIST:
 			for i := 1; i <= args[1].Len(); i++ {
 				item := args[1].Get(i)
-				if !isObjectRef(item) {
+				if item.Type() != types.TYPE_OBJ {
 					return types.Err(types.E_TYPE)
 				}
 				parents = append(parents, item.ID())
 			}
 		default:
 			return types.Err(types.E_TYPE)
+		}
+	}
+
+	for i := 1; i <= objectList.Len(); i++ {
+		item := objectList.Get(i)
+		if item.Type() != types.TYPE_OBJ || !validForRead(ctx, item.ID()) {
+			return types.Err(types.E_INVARG)
 		}
 	}
 
@@ -299,7 +295,7 @@ func builtinOccupants(ctx *Execution, args []types.Value) types.Result {
 
 		// Add to results if both conditions pass
 		if parentMatches && playerMatches {
-			result = append(result, types.NewObj(objID))
+			result = append(result, item)
 		}
 	}
 

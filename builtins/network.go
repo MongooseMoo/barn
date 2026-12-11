@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/MongooseMoo/barn/config"
+	dbstore "github.com/MongooseMoo/barn/db/store"
 
 	"github.com/MongooseMoo/barn/internal/listener"
 	taskpkg "github.com/MongooseMoo/barn/task"
@@ -26,7 +27,7 @@ type ConnectionManager interface {
 	ConnectedPlayers(showAll bool) []types.ObjID
 	BootPlayer(player types.ObjID) error
 	RecyclePlayer(player types.ObjID) error
-	SwitchPlayer(oldPlayer, newPlayer types.ObjID) error
+	SwitchPlayerWithOptions(oldPlayer, newPlayer types.ObjID, silent bool) error
 	GetListenPort() int
 	ListenerInfos() []listener.Info
 	AddListener(spec listener.Spec) (listener.Descriptor, error)
@@ -107,6 +108,15 @@ type inputWakeConnection interface {
 
 type lastInputTaskConnection interface {
 	LastInputTaskID() int64
+}
+
+type queueStateConnection interface {
+	ListenerObject() types.ObjID
+	InputSuspended() bool
+}
+
+type queueInputObserver interface {
+	QueueInputInfo(player types.ObjID, connectionID int64) (bytes, usage int64)
 }
 
 // InputForcer allows builtins to inject input lines into a player's stream.
@@ -376,14 +386,14 @@ func (r *Session) ConnectionOptionTruthy(connectionID int64, name string) bool {
 	return ok && value.Truthy()
 }
 
-// IntrinsicProgramEnabled reports whether this socket admits .program.
-func (r *Session) IntrinsicProgramEnabled(connectionID int64) bool {
+// IntrinsicCommandEnabled reports whether the socket admits the canonical command name.
+func (r *Session) IntrinsicCommandEnabled(connectionID int64, name string) bool {
 	value, _ := r.getConnectionOption(connectionID, "intrinsic-commands")
 	if value.Type() != types.TYPE_LIST {
 		return false
 	}
 	for i := 1; i <= value.Len(); i++ {
-		if value.Get(i).Str() == ".program" {
+		if value.Get(i).Str() == name {
 			return true
 		}
 	}
@@ -1092,6 +1102,31 @@ func (r *Session) HasPendingHTTPRead(player types.ObjID) bool {
 	return len(state.waiters) > 0
 }
 
+func (r *Session) queueHTTPReader(player types.ObjID) int64 {
+	stateSet := &r.runtime.heldHTTPInput
+	stateSet.mu.Lock()
+	defer stateSet.mu.Unlock()
+	if state := stateSet.byPlayer[player]; state != nil {
+		for _, waiter := range state.waiters {
+			if waiter.task != nil && waiter.task.GetState() == taskpkg.TaskSuspended {
+				return waiter.task.ID
+			}
+		}
+	}
+	return 0
+}
+
+func (r *Session) heldInputBytes(player types.ObjID) int64 {
+	state := &r.runtime.heldCommands
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	var size int64
+	for _, line := range state.byPlayer[player] {
+		size += int64(len(line))
+	}
+	return size
+}
+
 func resetHTTPReadBuffer(state *httpHeldInput) {
 	state.buffer = nil
 	state.bufferCapacity = 0
@@ -1299,8 +1334,10 @@ func builtinNotify(ctx *Execution, args []types.Value) types.Result {
 		noNewline = true
 	}
 	// Capture framing now: connection options may change before the task's
-	// deferred output is published.
-	note := taskpkg.PendingNotification{Player: player, Message: message, NoFlush: noFlush, NoNewline: noNewline, CommandDiagnostic: ctx.CommandDiagnostic}
+	// deferred output is published. The MOO no_flush argument only controls
+	// admission below. Accepted output is sent at publication even when the
+	// recipient is idle.
+	note := taskpkg.PendingNotification{Player: player, Message: message, NoNewline: noNewline, CommandDiagnostic: ctx.CommandDiagnostic}
 	// Toast enqueue_output (network.cc): with output already queued, a line
 	// that would take the queue past max_queued_output first pushes what the
 	// peer accepts; if the line still does not fit and no_flush forbids
@@ -1453,10 +1490,6 @@ func builtinConnectedPlayers(ctx *Execution, args []types.Value) types.Result {
 
 // connection_name(player [, method]) -> str.
 func builtinConnectionName(ctx *Execution, args []types.Value) types.Result {
-	if hostOf(ctx).ConnManager == nil {
-		return types.Err(types.E_INVARG)
-	}
-
 	player, ok := parseConnectionTarget(args[0])
 	if !ok {
 		return types.Err(types.E_TYPE)
@@ -1471,7 +1504,14 @@ func builtinConnectionName(ctx *Execution, args []types.Value) types.Result {
 		method = args[1].Int()
 		hasMethod = true
 	}
+	if !ctx.IsWizard && player != ctx.Programmer {
+		return types.Err(types.E_PERM)
+	}
 
+	cm := hostOf(ctx).ConnManager
+	if cm == nil {
+		return types.Err(types.E_INVARG)
+	}
 	conn := resolveLiveConnection(ctx, player)
 	if conn == nil {
 		return types.Err(types.E_INVARG)
@@ -1495,7 +1535,7 @@ func builtinConnectionName(ctx *Execution, args []types.Value) types.Result {
 	default:
 		listenPort, ok := conn.ListenerPort()
 		if !ok {
-			listenPort = int64(hostOf(ctx).ConnManager.GetListenPort())
+			listenPort = int64(cm.GetListenPort())
 		}
 		return types.Ok(types.NewStr(fmt.Sprintf("port %d from %s [%s], port %s", listenPort, name, host, port)))
 	}
@@ -1542,30 +1582,35 @@ func builtinSwitchPlayer(ctx *Execution, args []types.Value) types.Result {
 	if !isObjectRef(args[1]) {
 		return types.Err(types.E_TYPE)
 	}
+	silent := false
 	if len(args) == 3 {
-		if _, ok := flagArg(args[2]); !ok {
+		var ok bool
+		if silent, ok = flagArg(args[2]); !ok {
 			return types.Err(types.E_TYPE)
 		}
 	}
 	cm := hostOf(ctx).ConnManager
-	if cm == nil {
+	oldPlayer, newPlayer := args[0].ID(), args[1].ID()
+	if cm == nil || oldPlayer == newPlayer || resolveLiveConnection(ctx, oldPlayer) == nil {
 		return types.Err(types.E_INVARG)
 	}
-	if resolveConnection(ctx, args[0].ID()) == nil {
+	tx := readTxn(ctx)
+	if isUser, err := tx.HasObjectFlag(newPlayer, dbstore.FlagUser); err != types.E_NONE || !isUser {
 		return types.Err(types.E_INVARG)
 	}
-	if ctx != nil && !readTxn(ctx).IsDirect() {
+	if !tx.IsDirect() {
 		enqueuePendingEffect(ctx, taskpkg.PendingEffect{
 			Kind: taskpkg.PendingEffectConnectionSwitch,
 			ConnectionSwitch: taskpkg.PendingConnectionSwitch{
-				OldPlayer: args[0].ID(),
-				NewPlayer: args[1].ID(),
+				OldPlayer: oldPlayer,
+				NewPlayer: newPlayer,
+				Silent:    silent,
 			},
 		})
 		return types.Ok(types.NewInt(0))
 	}
 
-	if err := cm.SwitchPlayer(args[0].ID(), args[1].ID()); err != nil {
+	if err := cm.SwitchPlayerWithOptions(oldPlayer, newPlayer, silent); err != nil {
 		return types.Err(types.E_INVARG)
 	}
 	return types.Ok(types.NewInt(0))
@@ -1610,25 +1655,27 @@ func builtinConnectedSeconds(ctx *Execution, args []types.Value) types.Result {
 
 	seconds := conn.ConnectedSeconds()
 	if seconds < 0 {
-		seconds = 0
+		return types.Err(types.E_INVARG)
 	}
 	return types.Ok(types.NewInt(seconds))
 }
 
 // connection_info(player) -> map.
 func builtinConnectionInfo(ctx *Execution, args []types.Value) types.Result {
-	cm := hostOf(ctx).ConnManager
-	if cm == nil {
-		return types.Err(types.E_INVARG)
-	}
-
 	player, ok := parseConnectionTarget(args[0])
 	if !ok {
 		return types.Err(types.E_TYPE)
 	}
+	cm := hostOf(ctx).ConnManager
+	if cm == nil {
+		return types.Err(types.E_INVARG)
+	}
 	conn := resolveLiveConnection(ctx, player)
 	if conn == nil {
 		return types.Err(types.E_INVARG)
+	}
+	if !ctx.IsWizard && player != ctx.Programmer {
+		return types.Err(types.E_PERM)
 	}
 
 	info, ok := conn.(outboundConnectionInfo)
@@ -1673,11 +1720,6 @@ func builtinConnectionInfo(ctx *Execution, args []types.Value) types.Result {
 
 // connection_name_lookup(player [, rewrite]) -> str.
 func builtinConnectionNameLookup(ctx *Execution, args []types.Value) types.Result {
-	cm := hostOf(ctx).ConnManager
-	if cm == nil {
-		return types.Err(types.E_INVARG)
-	}
-
 	player, ok := parseConnectionTarget(args[0])
 	if !ok {
 		return types.Err(types.E_TYPE)
@@ -1688,7 +1730,8 @@ func builtinConnectionNameLookup(ctx *Execution, args []types.Value) types.Resul
 	if !ctx.IsWizard && player != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
-	if resolveLiveConnection(ctx, player) == nil {
+	cm := hostOf(ctx).ConnManager
+	if cm == nil || resolveLiveConnection(ctx, player) == nil {
 		return types.Err(types.E_INVARG)
 	}
 
@@ -1806,7 +1849,7 @@ func builtinConnectionOption(ctx *Execution, args []types.Value) types.Result {
 	if !ok {
 		return types.Err(types.E_TYPE)
 	}
-	conn := resolveConnection(ctx, player)
+	conn := resolveLiveConnection(ctx, player)
 	if conn == nil {
 		return types.Err(types.E_INVARG)
 	}

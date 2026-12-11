@@ -18,7 +18,7 @@ func builtinProperties(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 
-	list, err := readTxn(ctx).ReadableProperties(objVal.ID(), ctx.Programmer, ctx.IsWizard)
+	list, err := readTxn(ctx).ReadableProperties(objVal.ID(), ctx.Programmer, isEffectiveWizard(ctx))
 	if err != types.E_NONE {
 		return types.Err(err)
 	}
@@ -113,8 +113,11 @@ func builtinSetPropertyInfo(ctx *Execution, args []types.Value) types.Result {
 	}
 	// The property's w flag, its owner or a wizard may change its metadata.
 	// Only a wizard may change the owner.
-	allowed := func(prop dbstore.PropertyView) bool {
-		return ctx.IsWizard || (prop.Perms.Has(dbstore.PropWrite) || ctx.Programmer == prop.Owner) && owner == prop.Owner
+	allowed := func(txn *dbstore.StoreTxn, prop dbstore.PropertyView) bool {
+		if owner != prop.Owner {
+			return txn.IsWizard(ctx.Programmer)
+		}
+		return txn.AllowsProperty(ctx.Programmer, prop, dbstore.PropWrite)
 	}
 	if !renamed {
 		if ec := readTxn(ctx).SetPropertyInfoChecked(objID, propName, &owner, &perms, allowed); ec != types.E_NONE {
@@ -133,7 +136,7 @@ func builtinSetPropertyInfo(ctx *Execution, args []types.Value) types.Result {
 	// Toast db_property_allows(h, progr, PF_WRITE) (src/db_properties.cc:747-752):
 	// the property's w flag, its owner or a wizard. Only a wizard may change the
 	// owner (src/property.cc:174-176).
-	if !allowed(prop) {
+	if !allowed(readTxn(ctx), prop) {
 		return types.Err(types.E_PERM)
 	}
 
@@ -239,9 +242,7 @@ func builtinAddProperty(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	// Check permissions: only wizard can set owner to someone else
-	hasWizard, errCode := hasObjectFlagForRead(ctx, ctx.Programmer, dbstore.FlagWizard)
-	isWizard := errCode == types.E_NONE && hasWizard
-	if !isWizard && owner != ctx.Programmer {
+	if owner != ctx.Programmer && !isEffectiveWizard(ctx) {
 		return types.Err(types.E_PERM)
 	}
 	allowed, errCode := objectAllowsForRead(ctx, objID, dbstore.FlagWrite)
@@ -343,13 +344,16 @@ func builtinDeleteProperty(ctx *Execution, args []types.Value) types.Result {
 // Clears property to inherit from parent
 func builtinClearProperty(ctx *Execution, args []types.Value) types.Result {
 	objVal := args[0]
-	if !isObjectRef(objVal) {
+	if !isObjectRef(objVal) && objVal.Type() != types.TYPE_WAIF {
 		return types.Err(types.E_TYPE)
 	}
 
 	nameVal := args[1]
 	if nameVal.Type() != types.TYPE_STR {
 		return types.Err(types.E_TYPE)
+	}
+	if objVal.Type() == types.TYPE_WAIF {
+		return types.Err(types.E_INVARG)
 	}
 
 	objID := objVal.ID()

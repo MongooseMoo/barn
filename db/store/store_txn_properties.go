@@ -668,6 +668,7 @@ func (tx *StoreTxn) writeLocalPropertyFast(lp *localPropWrite, prop *Property, d
 	if cache := tx.propResolve; cache != nil && cache.ownedGeneration != 0 {
 		cache.invalidateOwnedPropValue(lp.key)
 	}
+	tx.invalidateObjectByteEstimate()
 	prop.clear = false
 	prop.value = value
 	lp.obj.properties.updateAt(lp.key, lp.baseIdx, lp.setIdx, *prop)
@@ -775,9 +776,9 @@ func (tx *StoreTxn) SetPropertyInfo(objID types.ObjID, name string, owner *types
 }
 
 // SetPropertyInfoChecked uses the same local slot for authority and mutation.
-// The optional check must only inspect that view, since a direct write holds
-// the live store lock.
-func (tx *StoreTxn) SetPropertyInfoChecked(objID types.ObjID, name string, owner *types.ObjID, perms *PropertyPerms, allowed func(PropertyView) bool) types.ErrorCode {
+// The optional check reads through the supplied writer and view. A direct
+// write already holds the live store lock.
+func (tx *StoreTxn) SetPropertyInfoChecked(objID types.ObjID, name string, owner *types.ObjID, perms *PropertyPerms, allowed func(*StoreTxn, PropertyView) bool) types.ErrorCode {
 	if tx.direct {
 		return tx.store.writeNow(func(w *StoreTxn) types.ErrorCode {
 			return w.SetPropertyInfoChecked(objID, name, owner, perms, allowed)
@@ -793,7 +794,7 @@ func (tx *StoreTxn) SetPropertyInfoChecked(objID types.ObjID, name string, owner
 		return types.E_PROPNF
 	}
 	tx.markPropertyReadKey(objID, actualName, before)
-	if allowed != nil && !allowed(before.View(actualName)) {
+	if allowed != nil && !allowed(tx, before.View(actualName)) {
 		return types.E_PERM
 	}
 	prop := before
@@ -896,7 +897,8 @@ func (tx *StoreTxn) RenameProperty(objID types.ObjID, from, to string) types.Err
 	renameSlots(obj, []propertyRename{{from: actualName, to: to}}, false, 0)
 
 	st := tx.ensureStage()
-	if def, staged := st.propertyDefines[oldKey]; staged {
+	def, stagedDefine := st.propertyDefines[oldKey]
+	if stagedDefine {
 		// A property this txn defined is published under its new name.
 		delete(st.propertyDefines, oldKey)
 		def.name = to
@@ -915,7 +917,7 @@ func (tx *StoreTxn) RenameProperty(objID types.ObjID, from, to string) types.Err
 		}
 	}
 
-	tx.renameInheritedProperty(objID, actualName, to)
+	tx.renameInheritedProperty(objID, actualName, to, stagedDefine)
 	tx.moveWaifValues(objID, actualName, to)
 	return types.E_NONE
 }
@@ -1012,8 +1014,7 @@ func (tx *StoreTxn) AllowsProperty(programmer types.ObjID, prop PropertyView, pe
 	if programmer == prop.Owner || prop.Perms.Has(permission) {
 		return true
 	}
-	wizard, ec := tx.HasObjectFlag(programmer, FlagWizard)
-	return ec == types.E_NONE && wizard
+	return tx.IsWizard(programmer)
 }
 
 func (tx *StoreTxn) stagePropertyClear(objID types.ObjID, obj *Object, actualName string, prop Property) {

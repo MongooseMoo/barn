@@ -74,10 +74,10 @@ type State struct {
 	TaskLocal    types.Value // Task-local storage (set_task_local/task_local)
 
 	// For suspension/resumption
-	WakeTime   time.Time
-	suspendGen uint64 // Bumped by every Suspend/SuspendIndefinite; see ResumeGeneration
-	QueueSeq   int64  // Monotonic enqueue order for deterministic same-time scheduling
-	readier    *State // Task whose fork or resume() readied this one; retained until physical handoff
+	WakeTime   time.Time // Published suspensions update this with SetSuspendedWakeTime.
+	suspendGen uint64    // Bumped by every Suspend/SuspendIndefinite; see ResumeGeneration
+	QueueSeq   int64     // Monotonic enqueue order for deterministic same-time scheduling
+	readier    *State    // Task whose fork or resume() readied this one; retained until physical handoff
 	// readied counts the tasks whose readier is this one. While it is zero no
 	// task's PendingReadier can name this one, so callers skip that scan.
 	readied             atomic.Int32
@@ -176,6 +176,9 @@ type State struct {
 	settlement SettlementObserver
 	// Published only by an installed metrics recorder at physical handoff.
 	executionHandoffUnixNano atomic.Int64
+	// parkedWake is an immutable hint for a suspended task without a
+	// physical lease. A non-nil zero time denotes an indefinite wait.
+	parkedWake atomic.Pointer[time.Time]
 
 	// Mu protects state and, when embedded in an executable task, its saved VM.
 	Mu sync.RWMutex
@@ -187,6 +190,10 @@ type SettlementObserver interface {
 	TaskSettled(settled, canceled bool)
 	TaskBecameQueued(eligibleAt time.Time)
 	TaskExecutionChanged(active bool, readier *State)
+}
+
+type readWaiterObserver interface {
+	TaskReadingChanged(previous, player types.ObjID, queueSeq int64)
 }
 
 func (t *State) RecordExecutionHandoff(at time.Time) {
@@ -205,6 +212,7 @@ func (t *State) ExecutionHandoff() time.Time {
 func (t *State) BindSchedulingLocked(observer SettlementObserver, changed chan<- struct{}) {
 	t.settlement = observer
 	t.scheduleChanged = changed
+	t.publishParkedWakeLocked()
 }
 
 // ReadingPlayerValue returns the player whose input this task is waiting for.
@@ -218,7 +226,28 @@ func (t *State) ReadingPlayerValue() types.ObjID {
 func (t *State) SetReadingPlayer(player types.ObjID) {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
+	previous := t.ReadWaiterLocked()
 	t.ReadingPlayer = player
+	t.noteReadWaiterLocked(previous)
+}
+
+// ReadWaiterLocked is the player this task is suspended reading from.
+// The caller holds Mu.
+func (t *State) ReadWaiterLocked() types.ObjID {
+	if t.Status == TaskSuspended {
+		return t.ReadingPlayer
+	}
+	return types.ObjNothing
+}
+
+func (t *State) noteReadWaiterLocked(previous types.ObjID) {
+	player := t.ReadWaiterLocked()
+	if previous == types.ObjNothing && player == types.ObjNothing {
+		return
+	}
+	if observer, ok := t.settlement.(readWaiterObserver); ok {
+		observer.TaskReadingChanged(previous, player, t.QueueSeq)
+	}
 }
 
 // ForkNotStarted reports whether the task is a fork that has not yet begun
@@ -233,6 +262,15 @@ func (t *State) ForkNotStarted() bool {
 func (t *State) IsReadingFrom(player types.ObjID) bool {
 	_, _, ok := t.ReadingOrder(player)
 	return ok
+}
+
+// IsSuspendedInputReader reports whether input owns this suspension.
+// Input waiters appear in queued_tasks() but are separate from queue_info()'s
+// background task count.
+func (t *State) IsSuspendedInputReader() bool {
+	t.Mu.RLock()
+	defer t.Mu.RUnlock()
+	return t.Status == TaskSuspended && (t.ReadingPlayer != types.ObjNothing || t.IsHTTPReadSuspended)
 }
 
 // ReadingOrder atomically snapshots the deterministic order of a matching
@@ -429,6 +467,9 @@ func (t *State) ExecutionActiveLocked() bool { return t.executionActive }
 // manager's index of unfinished tasks stays exact. The caller holds t.Mu.
 func (t *State) setStateLocked(state TaskState) {
 	was := t.SettledLocked()
+	if t.Status == TaskSuspended {
+		t.parkedWake.Store(nil)
+	}
 	if state == TaskRunning && t.Status != TaskRunning {
 		t.started = true
 		t.hasStartFrame = len(t.CallStack) > 0
@@ -439,7 +480,9 @@ func (t *State) setStateLocked(state TaskState) {
 	if t.settlement != nil && state == TaskQueued && t.Status != TaskQueued {
 		t.settlement.TaskBecameQueued(time.Time{})
 	}
+	previousReader := t.ReadWaiterLocked()
 	t.Status = state
+	t.noteReadWaiterLocked(previousReader)
 	if state != TaskQueued {
 		t.wokenUnrun = false
 	}
@@ -451,6 +494,9 @@ func (t *State) setStateLocked(state TaskState) {
 func (t *State) setExecutionActiveLocked(active bool) {
 	was := t.SettledLocked()
 	changed := t.executionActive != active
+	if active && t.Status == TaskSuspended {
+		t.parkedWake.Store(nil)
+	}
 	t.executionActive = active
 	if changed && t.settlement != nil {
 		t.settlement.TaskExecutionChanged(active, t.readier)
@@ -471,6 +517,32 @@ func (t *State) notifyScheduleLocked() {
 	case t.scheduleChanged <- struct{}{}:
 	default:
 	}
+}
+
+var indefiniteParkedWake time.Time
+
+// ParkedWake returns a scheduling hint for a physically idle suspension.
+// Ready tasks and unknown deadlines still use the locked readiness checks.
+func (t *State) ParkedWake() (time.Time, bool) {
+	if wake := t.parkedWake.Load(); wake != nil {
+		return *wake, true
+	}
+	return time.Time{}, false
+}
+
+func (t *State) publishParkedWakeLocked() {
+	if t.Status != TaskSuspended || t.executionActive || t.admissionPending {
+		return
+	}
+	if t.WakeTime.IsZero() {
+		t.parkedWake.Store(&indefiniteParkedWake)
+		return
+	}
+	if current := t.parkedWake.Load(); current != nil && current.Equal(t.WakeTime) {
+		return
+	}
+	wake := t.WakeTime
+	t.parkedWake.Store(&wake)
 }
 
 // ReadinessSnapshot explains the task-local gates without changing scheduling.
@@ -538,6 +610,7 @@ func (t *State) SetExecutionActive(active bool) {
 			t.readHandoff = nil
 		}
 		t.setReadierLocked(nil)
+		t.publishParkedWakeLocked()
 		t.notifyScheduleLocked()
 	}
 }
@@ -727,12 +800,14 @@ func (t *State) RestoreRetryState(saved RetrySnapshot) {
 	callStack := cloneActivationFrames(saved.CallStack)
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
+	previousReader := t.ReadWaiterLocked()
 	t.Result = types.Result{}
 	t.CallStack = callStack
 	t.TaskLocal = saved.TaskLocal
 	t.WakeValue = saved.WakeValue
 	t.WakeErrorAsValue = saved.WakeErrorAsValue
 	t.WakeTime = saved.WakeTime
+	t.publishParkedWakeLocked()
 	t.ReadingPlayer = saved.ReadingPlayer
 	t.IsExecSuspended = saved.IsExecSuspended
 	t.IsHTTPReadSuspended = saved.IsHTTPReadSuspended
@@ -742,6 +817,7 @@ func (t *State) RestoreRetryState(saved RetrySnapshot) {
 	// The runtime replays the instruction budget, but retains this slice's
 	// seconds deadline. Only a real wake starts a new background time budget.
 	t.Context = saved.Context
+	t.noteReadWaiterLocked(previousReader)
 }
 
 // ContextValue returns the current execution context pointer safely.
@@ -838,7 +914,12 @@ func (t *State) SetCancelFunc(cancel context.CancelFunc) {
 func (t *State) SetQueueSeq(sequence int64) {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
+	t.setQueueSeqLocked(sequence)
+}
+
+func (t *State) setQueueSeqLocked(sequence int64) {
 	t.QueueSeq = sequence
+	t.noteReadWaiterLocked(t.ReadWaiterLocked())
 }
 
 // PrepareYieldRequeue stamps a zero-delay suspension and its enqueue order as
@@ -850,7 +931,7 @@ func (t *State) PrepareYieldRequeue(sequence int64, now time.Time) {
 	if t.WakeTime.IsZero() {
 		t.WakeTime = now
 	}
-	t.QueueSeq = sequence
+	t.setQueueSeqLocked(sequence)
 }
 
 // MarkCommitYield records that the current slice is ending at a yin() that
@@ -952,6 +1033,9 @@ func (t *State) Readier() *State {
 // slice. Retain the relation through admission and physical execution, including
 // retries and logical suspension. A future delayed fork does not hold its parent.
 func (t *State) PendingReadier(now time.Time) *State {
+	if wake, parked := t.ParkedWake(); parked && (wake.IsZero() || wake.After(now)) {
+		return nil
+	}
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
 	if t.readier == nil || t.readier == t || t.readier.ID == 0 {
@@ -1097,7 +1181,22 @@ func (t *State) suspendUntil(wake time.Time) {
 	t.suspendGen++
 	t.WakeTime = wake
 	t.WakeValue = types.NewInt(0)
+	t.publishParkedWakeLocked()
 	t.notifyScheduleLocked()
+}
+
+// SetSuspendedWakeTime changes an existing suspension's deadline without
+// resetting its generation or pending wake value.
+func (t *State) SetSuspendedWakeTime(wake time.Time) bool {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	if t.Status != TaskSuspended {
+		return false
+	}
+	t.WakeTime = wake
+	t.publishParkedWakeLocked()
+	t.notifyScheduleLocked()
+	return true
 }
 
 // SuspendIndefinite suspends the task with no wake deadline (suspend() with
@@ -1150,6 +1249,7 @@ func (t *State) suspendIndefiniteLocked() {
 	t.suspendGen++
 	t.WakeTime = time.Time{}
 	t.StartTime = IndefiniteSuspendStartTime
+	t.publishParkedWakeLocked()
 	t.notifyScheduleLocked()
 }
 
@@ -1345,8 +1445,8 @@ func (t *State) resumeAndClaimLocked(value types.Value) bool {
 	if t.Status != TaskSuspended || t.IsExecSuspended || t.executionActive {
 		return false
 	}
-	t.ReadingPlayer = types.ObjNothing
 	t.setStateLocked(TaskRunning)
+	t.ReadingPlayer = types.ObjNothing
 	t.WakeValue = value
 	t.IsHTTPReadSuspended = false
 	if t.StartTime.Equal(IndefiniteSuspendStartTime) {
@@ -1503,13 +1603,15 @@ func (t *State) ToQueuedTaskInfo(includeVariables bool) types.Value {
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
 	frame := t.queuedTaskFrameLocked()
-	return t.toQueuedTaskInfoLocked(&frame, includeVariables)
+	start, _ := t.queuedTaskStartLocked(&frame)
+	return t.toQueuedTaskInfoLocked(&frame, start, includeVariables)
 }
 
 // QueuedTaskEntry carries the receiver for visibility checks and, in list mode,
 // the immutable sorting keys and MOO row from the same activation.
 type QueuedTaskEntry struct {
 	StartTime time.Time
+	Reading   bool
 	QueueSeq  int64
 	ID        int64
 	This      types.Value
@@ -1522,15 +1624,32 @@ func (t *State) QueuedTaskSnapshot(programmer *types.ObjID, includeVariables, co
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
 	frame := t.queuedTaskFrameLocked()
+	start, reading := t.queuedTaskStartLocked(&frame)
 	if programmer != nil && frame.Programmer != *programmer {
 		return QueuedTaskEntry{}, false
 	}
 	entry := QueuedTaskEntry{This: frame.ThisValue}
 	if !countOnly {
-		entry.StartTime, entry.QueueSeq, entry.ID = t.queuedStartLocked(), t.QueueSeq, t.ID
-		entry.Info = t.toQueuedTaskInfoLocked(&frame, includeVariables)
+		entry.StartTime, entry.Reading, entry.QueueSeq, entry.ID = start, reading, t.QueueSeq, t.ID
+		entry.Info = t.toQueuedTaskInfoLocked(&frame, start, includeVariables)
 	}
 	return entry, true
+}
+
+// queuedTaskStartLocked publishes a reader under its connection's player,
+// replacing the programmer from the copied frame only for this listing.
+func (t *State) queuedTaskStartLocked(frame *types.ActivationFrame) (time.Time, bool) {
+	if t.Status == TaskSuspended && !t.wokenUnrun {
+		switch {
+		case t.ReadingPlayer != types.ObjNothing:
+			frame.Programmer = t.ReadingPlayer
+			return time.Unix(-1, 0), true
+		case t.IsHTTPReadSuspended:
+			frame.Programmer = t.HTTPReadConnection
+			return time.Unix(-1, 0), true
+		}
+	}
+	return t.queuedStartLocked(), false
 }
 
 // queuedStartLocked is Toast's start_tv for the task: the wake time of a task
@@ -1559,7 +1678,7 @@ func (t *State) queuedTaskFrameLocked() types.ActivationFrame {
 	}
 }
 
-func (t *State) toQueuedTaskInfoLocked(topFrame *types.ActivationFrame, includeVariables bool) types.Value {
+func (t *State) toQueuedTaskInfoLocked(topFrame *types.ActivationFrame, start time.Time, includeVariables bool) types.Value {
 	// Toast lists stored verb names, or "Input to EVAL" for an eval activation.
 	verbName := topFrame.TracebackVerb()
 	if topFrame.IsEvalFrame {
@@ -1572,10 +1691,11 @@ func (t *State) toQueuedTaskInfoLocked(topFrame *types.ActivationFrame, includeV
 		thisVal = types.NewObj(topFrame.This)
 	}
 
-	// Estimate bytes (0 for now, can be calculated later if needed)
-	bytes := int64(0)
-
-	startValue := types.NewInt(t.queuedStartLocked().Add(500 * time.Millisecond).Unix())
+	startSeconds := start.Add(500 * time.Millisecond).Unix()
+	if start.Equal(IndefiniteSuspendStartTime) {
+		startSeconds = math.MaxInt64
+	}
+	startValue := types.NewInt(startSeconds)
 	// An exec waiter is in Toast's external queue, listed by listing_closure
 	// with a status string and never with variables (tasks.cc).
 	execWaiter := t.IsExecSuspended && t.ExecCommandName != ""
@@ -1599,7 +1719,7 @@ func (t *State) toQueuedTaskInfoLocked(topFrame *types.ActivationFrame, includeV
 		types.NewStr(verbName),            // [7] verb_name
 		types.NewInt(int64(line)),         // [8] line_number
 		thisVal,                           // [9] this
-		types.NewInt(bytes),               // [10] bytes
+		types.NewInt(t.queuedTaskBytesLocked(topFrame)), // [10] bytes
 	}
 	if includeVariables && !execWaiter {
 		// Before its first yield a fork has only its creation environment.
