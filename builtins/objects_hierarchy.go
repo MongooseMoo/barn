@@ -10,6 +10,9 @@ import (
 // Returns the first parent of an object
 func builtinParent(ctx *Execution, args []types.Value) types.Result {
 	objVal := args[0]
+	if objVal.Type() == types.TYPE_WAIF {
+		return types.Err(types.E_INVARG)
+	}
 	if !isObjectRef(objVal) {
 		return types.Err(types.E_TYPE)
 	}
@@ -90,17 +93,18 @@ func objIDsToValues(ids []types.ObjID) []types.Value {
 }
 
 // authorizeParentChange applies Toast's controls2/fertility rule against the
-// task's transaction view. The effective programmer must control the object
-// (own it, be a wizard, or have write access), and every proposed parent must
-// be owned, fertile, or wizard-authorized. An empty parent set therefore still
-// requires control of the object being changed.
+// task's transaction view. The effective programmer must own the object or
+// be a wizard. Each proposed parent must be owned, fertile, or wizard-authorized.
+// An empty parent set still requires control of the object being changed.
 func authorizeParentChange(ctx *Execution, objID types.ObjID, parentIDs []types.ObjID) types.ErrorCode {
-	controlsObject, errCode := objectAllowsForRead(ctx, objID, dbstore.FlagWrite)
-	if errCode != types.E_NONE {
-		return errCode
-	}
-	if !controlsObject {
-		return types.E_PERM
+	if !ctx.IsWizard {
+		owner, errCode := objectOwnerForRead(ctx, objID)
+		if errCode != types.E_NONE {
+			return errCode
+		}
+		if owner != ctx.Programmer {
+			return types.E_PERM
+		}
 	}
 	for _, parentID := range parentIDs {
 		allowsChild, errCode := objectAllowsForRead(ctx, parentID, dbstore.FlagFertile)
@@ -249,7 +253,7 @@ func builtinChparents(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	objVal := args[0]
-	if !isObjectRef(objVal) {
+	if !isObjectRef(objVal) && objVal.Type() != types.TYPE_WAIF {
 		return types.Err(types.E_TYPE)
 	}
 
@@ -266,6 +270,9 @@ func builtinChparents(ctx *Execution, args []types.Value) types.Result {
 		if elem.Type() != types.TYPE_OBJ {
 			return types.Err(types.E_TYPE)
 		}
+	}
+	if objVal.Type() == types.TYPE_WAIF {
+		return types.Err(types.E_INVARG)
 	}
 
 	// Toast (objects.cc bf_chparent_chparents) checks in whole-list phases:
@@ -376,7 +383,7 @@ func builtinAncestors(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	return types.Ok(types.NewObjectList(ancestorIDs))
+	return types.Ok(hierarchyObjectList(ancestorIDs, args[0], includeSelf))
 }
 
 // builtinDescendants implements descendants(object [, include_self])
@@ -397,7 +404,17 @@ func builtinDescendants(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	return types.Ok(types.NewObjectList(descendantIDs))
+	return types.Ok(hierarchyObjectList(descendantIDs, args[0], includeSelf))
+}
+
+func hierarchyObjectList(ids []types.ObjID, receiver types.Value, includeSelf bool) types.Value {
+	if includeSelf && receiver.Type() == types.TYPE_ANON && len(ids) > 0 {
+		// The walk puts self first. It is the only anonymous value.
+		values := objIDsToValues(ids)
+		values[0] = receiver
+		return types.NewList(values)
+	}
+	return types.NewObjectList(ids)
 }
 
 // builtinIsa implements isa(object, ancestor[, return_object])
@@ -419,7 +436,7 @@ func builtinIsa(ctx *Execution, args []types.Value) types.Result {
 	case types.TYPE_LIST:
 		for i := 1; i <= args[1].Len(); i++ {
 			parentVal := args[1].Get(i)
-			if !isObjectRef(parentVal) {
+			if parentVal.Type() != types.TYPE_OBJ {
 				return types.Err(types.E_TYPE)
 			}
 			ancestors = append(ancestors, parentVal.ID())
@@ -545,8 +562,6 @@ func builtinLocations(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinOwnedObjects(ctx *Execution, args []types.Value) types.Result {
-	store := ctx.Store
-
 	if len(args) != 1 {
 		return types.Err(types.E_ARGS)
 	}
@@ -557,17 +572,11 @@ func builtinOwnedObjects(ctx *Execution, args []types.Value) types.Result {
 	if !validForRead(ctx, owner.ID()) {
 		return types.Err(types.E_INVIND)
 	}
-	// Scans committed live state; flush staged decentralized creates so an object this task
-	// just created is attributed to its owner. Rare introspection builtin, not a hot path.
+	// Flush staged topology before scanning the live numbered directory.
 	if res, ok := beforeCoarse(ctx, "owned_objects"); !ok {
 		return res
 	}
-	ownedIDs := store.ObjectsOwnedBy(owner.ID())
-	out := make([]types.Value, 0, len(ownedIDs))
-	for _, id := range ownedIDs {
-		out = append(out, types.NewObj(id))
-	}
-	return types.Ok(types.NewList(out))
+	return types.Ok(types.NewList(objIDsToValues(readTxn(ctx).CoarseObjectsOwnedBy(owner.ID()))))
 }
 
 func builtinRecycledObjects(ctx *Execution, args []types.Value) types.Result {
@@ -637,29 +646,49 @@ func builtinRecreate(ctx *Execution, args []types.Value) types.Result {
 	if len(args) < 1 || len(args) > 3 {
 		return types.Err(types.E_ARGS)
 	}
-	if !ctx.IsWizard {
-		return types.Err(types.E_PERM)
-	}
 	obj := args[0]
-	if !isObjectRef(obj) {
+	if obj.Type() != types.TYPE_OBJ {
 		return types.Err(types.E_TYPE)
 	}
 	parent := types.ObjNothing
-	owner := ctx.Programmer
 	if len(args) >= 2 {
-		if !isObjectRef(args[1]) {
+		if args[1].Type() != types.TYPE_OBJ {
 			return types.Err(types.E_TYPE)
 		}
 		parent = args[1].ID()
 	}
-	if len(args) == 3 {
-		if !isObjectRef(args[2]) {
-			return types.Err(types.E_TYPE)
-		}
+	if len(args) == 3 && args[2].Type() != types.TYPE_OBJ {
+		return types.Err(types.E_TYPE)
+	}
+
+	if obj.ID() <= 0 || obj.ID() > readTxn(ctx).MaxObject() || validForRead(ctx, obj.ID()) {
+		return types.Err(types.E_INVARG)
+	}
+	if parent != types.ObjNothing && !validForRead(ctx, parent) {
+		return types.Err(types.E_INVARG)
+	}
+
+	owner := ctx.Programmer
+	if len(args) == 3 && validForRead(ctx, args[2].ID()) {
 		owner = args[2].ID()
 	}
-	// The checks above use only the arguments and the task, so a failing call
-	// never takes the commit gate (#1298).
+	if owner != ctx.Programmer && !ctx.IsWizard {
+		return types.Err(types.E_PERM)
+	}
+	if parent != types.ObjNothing {
+		allowsChild, errCode := objectAllowsForRead(ctx, parent, dbstore.FlagFertile)
+		if errCode != types.E_NONE {
+			return types.Err(errCode)
+		}
+		if !allowsChild {
+			return types.Err(types.E_PERM)
+		}
+	}
+	if !validForRead(ctx, owner) {
+		owner = obj.ID()
+	}
+
+	// The preflight checks read the task's view before taking the commit gate.
 	if res, ok := beforeCoarse(ctx, "recreate"); !ok {
 		return res
 	}

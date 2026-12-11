@@ -3,6 +3,7 @@ package format
 import (
 	"bufio"
 	"bytes"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +14,36 @@ import (
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
+
+func TestSuspendedCheckpointWritesToastIndefiniteTimestamp(t *testing.T) {
+	for _, seconds := range []int64{-1, task.IndefiniteSuspendStartTime.Unix(), math.MaxInt64} {
+		var output bytes.Buffer
+		writer := NewWriter(&output, store.NewStore().Snapshot())
+		writer.SetTaskSnapshots(nil, []task.Snapshot{{
+			ID: 72, State: task.TaskSuspended, StartTime: time.Unix(seconds, 0),
+			ReadingPlayer: types.ObjNothing,
+			VM: &task.VMSnapshot{Frames: []task.VMFrameSnapshot{{
+				Program: bytecode.Program{Source: []string{"suspend();"}},
+			}}},
+		}})
+		if err := writer.writeSuspendedTasks(); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(output.String(), "1 suspended tasks\n9223372036854775807 72 ") {
+			t.Fatalf("saved %d as %q", seconds, output.String())
+		}
+		database := &Database{Version: 17}
+		if err := database.readSuspendedTasks(bufio.NewReader(&output)); err != nil {
+			t.Fatal(err)
+		}
+		if got := database.SuspendedTasks[0].Snapshot.StartTime.Unix(); got != math.MaxInt64 {
+			t.Fatalf("reload of %d returned %d", seconds, got)
+		}
+	}
+}
 
 func TestWriteVMFrameDefinesCompositeOwnedWaifBeforeDirectAlias(t *testing.T) {
 	waif := types.NewWaif(9, 3)

@@ -73,11 +73,12 @@ func builtinQueuedTasks(ctx *Execution, args []types.Value) types.Result {
 	if countMode {
 		return types.Ok(types.NewInt(count))
 	}
-	// Toast returns waiting tasks in ascending start-time order (earliest
-	// first). It never sorts in bf_queued_tasks (tasks.cc:2571-2581); the
-	// ordering comes from waiting_tasks, which enqueue_waiting keeps sorted
-	// ascending by start_tv (tasks.cc:1193-1204). Match that here.
+	// Toast lists connection readers ahead of the waiting queue, which
+	// enqueue_waiting keeps in ascending start-time order.
 	sort.SliceStable(snapshots, func(i, j int) bool {
+		if snapshots[i].Reading != snapshots[j].Reading {
+			return snapshots[i].Reading
+		}
 		if !snapshots[i].StartTime.Equal(snapshots[j].StartTime) {
 			return snapshots[i].StartTime.Before(snapshots[j].StartTime)
 		}
@@ -638,31 +639,58 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
+	background := countBackgroundTasksFor(ctx, mgr, target)
 	if !ctx.IsWizard {
-		if target != ctx.Programmer {
-			return types.Err(types.E_PERM)
-		}
-		return types.Ok(types.NewInt(countBackgroundTasksFor(ctx, mgr, target)))
+		return types.Ok(types.NewInt(background))
 	}
 
-	connected := 0
+	conn := resolveConnection(ctx, target)
+	readerID := ctx.Session.queueHTTPReader(target)
+	parsing := readerID != 0
+	if !parsing {
+		if reader := mgr.FindReadingTaskState(target); reader != nil {
+			readerID = reader.ID
+		}
+	}
+	if conn == nil && target != ctx.Player && background == 0 && readerID == 0 {
+		return types.Ok(types.NewInt(0))
+	}
+	var handler types.ObjID
 	var lastInputTaskID int64
-	if conn := resolveConnection(ctx, target); conn != nil {
-		connected = 1
+	var suspended, holdInput, disableOOB bool
+	var inputBytes int64
+	usage := int64(-1)
+	if conn != nil {
 		if inputConn, ok := conn.(lastInputTaskConnection); ok {
 			lastInputTaskID = inputConn.LastInputTaskID()
 		}
-	} else if target != ctx.Player {
-		// Toast behavior for wizard querying non-connected/nonexistent player.
-		// This is connection-state handling, not a permission decision.
-		return types.Ok(types.NewInt(0))
+		if state, ok := conn.(queueStateConnection); ok {
+			handler = state.ListenerObject()
+			suspended = state.InputSuspended()
+		}
+		connectionID := conn.ConnectionID()
+		holdInput = ctx.Session.ConnectionOptionTruthy(connectionID, "hold-input")
+		disableOOB = ctx.Session.ConnectionOptionTruthy(connectionID, "disable-oob")
+		if observer, ok := hostOf(ctx).InputForcer.(queueInputObserver); ok {
+			inputBytes, usage = observer.QueueInputInfo(target, connectionID)
+		}
 	}
+	inputBytes += ctx.Session.heldInputBytes(target)
 
 	return types.Ok(types.NewMap([][2]types.Value{
 		{types.NewStr("player"), types.NewObj(target)},
-		{types.NewStr("connected"), types.NewInt(int64(connected))},
-		{types.NewStr("num_bg_tasks"), types.NewInt(countBackgroundTasksFor(ctx, mgr, target))},
+		{types.NewStr("handler"), types.NewObj(handler)},
+		{types.NewStr("connected"), types.NewBool(conn != nil)},
+		{types.NewStr("total_input_length"), types.NewInt(inputBytes)},
 		{types.NewStr("last_input_task_id"), types.NewInt(lastInputTaskID)},
+		{types.NewStr("input_suspended"), types.NewBool(suspended)},
+		{types.NewStr("usage"), types.NewInt(usage)},
+		{types.NewStr("num_bg_tasks"), types.NewInt(background)},
+		{types.NewStr("hold_input"), types.NewBool(holdInput)},
+		{types.NewStr("disable_oob"), types.NewBool(disableOOB)},
+		{types.NewStr("reading"), types.NewBool(readerID != 0)},
+		{types.NewStr("parsing"), types.NewBool(parsing)},
+		{types.NewStr("reading_task_id"), types.NewInt(readerID)},
 	}))
 }
 
@@ -674,7 +702,7 @@ func isCallingTask(ctx *Execution, t *task.State) bool {
 func countBackgroundTasksFor(ctx *Execution, tasks TaskLister, player types.ObjID) int64 {
 	count := int64(0)
 	for _, t := range tasks.GetQueuedTasks() {
-		if t.Owner != player || isCallingTask(ctx, t) {
+		if t.Owner != player || isCallingTask(ctx, t) || t.IsSuspendedInputReader() {
 			continue
 		}
 		if ctx.StoreTxn != nil {

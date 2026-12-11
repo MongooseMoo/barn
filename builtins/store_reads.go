@@ -213,10 +213,6 @@ func findVerbOnObjectForRead(ctx *Execution, objID types.ObjID, name string) (db
 	return readTxn(ctx).FindVerbOnObject(objID, name)
 }
 
-func resolveVerbOnObjectForRead(ctx *Execution, objID types.ObjID, name string) (dbstore.ResolvedVerb, error) {
-	return readTxn(ctx).ResolveVerbOnObject(objID, name)
-}
-
 func verbByIndexForRead(ctx *Execution, objID types.ObjID, index int) (dbstore.VerbView, types.ErrorCode) {
 	return readTxn(ctx).VerbByIndex(objID, index)
 }
