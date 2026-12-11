@@ -47,8 +47,32 @@ func (tx *StoreTxn) WaifClass(value types.Value) (types.ObjID, types.ErrorCode) 
 // SyncWaifProperties lazily discards overrides whose class slots have gone.
 // Observing a dead class also invalidates this WAIF image permanently.
 func (tx *StoreTxn) SyncWaifProperties(value types.Value) (types.ObjID, types.ErrorCode) {
+	classID, _, ec := tx.syncWaifProperties(value)
+	return classID, ec
+}
+
+// FindWaifClassProperty reconciles the WAIF and resolves the class property
+// against the class image already fetched for the existence check. The first
+// error code is for reconciliation and the second is for the class lookup.
+func (tx *StoreTxn) FindWaifClassProperty(value types.Value, name string) (types.ObjID, PropertyView, types.ErrorCode, types.ErrorCode) {
+	classID, class, ec := tx.syncWaifProperties(value)
+	if ec != types.E_NONE || classID == types.ObjNothing {
+		return classID, PropertyView{}, ec, types.E_INVIND
+	}
+	if tx.direct {
+		prop, ec := tx.FindLiveProperty(classID, name)
+		return classID, prop, types.E_NONE, ec
+	}
+	prop, actualName, ec := tx.findPropertyFrom(classID, class, name)
+	if ec != types.E_NONE {
+		return classID, PropertyView{}, types.E_NONE, ec
+	}
+	return classID, prop.View(actualName), types.E_NONE, types.E_NONE
+}
+
+func (tx *StoreTxn) syncWaifProperties(value types.Value) (types.ObjID, *Object, types.ErrorCode) {
 	if tx == nil || tx.store == nil {
-		return types.ObjNothing, types.E_INVARG
+		return types.ObjNothing, nil, types.E_INVARG
 	}
 	var image *waifTxnImage
 	var ec types.ErrorCode
@@ -60,11 +84,11 @@ func (tx *StoreTxn) SyncWaifProperties(value types.Value) (types.ObjID, types.Er
 		image, ec = tx.waifImage(value)
 	}
 	if ec != types.E_NONE {
-		return types.ObjNothing, ec
+		return types.ObjNothing, nil, ec
 	}
 	classID := image.class()
 	if classID == types.ObjNothing {
-		return classID, types.E_NONE
+		return classID, nil, types.E_NONE
 	}
 	var class *Object
 	if tx.direct {
@@ -115,7 +139,7 @@ func (tx *StoreTxn) SyncWaifProperties(value types.Value) (types.ObjID, types.Er
 	if tx.direct && image.staged != nil {
 		tx.store.publishWaifLocked(image, tx.store.bumpClockLocked())
 	}
-	return classID, types.E_NONE
+	return classID, class, types.E_NONE
 }
 
 // waifDefinitionNames retains the original definition-name strings. Toast

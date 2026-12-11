@@ -295,30 +295,31 @@ func propertyNotFoundDetail(objVal types.Value, propName string) string {
 // Reads a waif property, falling back to the waif's class object.
 func (vm *VM) getWaifProp(waif types.Value, propName string) error {
 	key := dbstore.PropertyNameKey(propName)
-	classID := waif.Class()
-	if vm.Store != nil {
-		var ec types.ErrorCode
-		classID, ec = vm.Context.StoreTxn.SyncWaifProperties(waif)
-		if ec != types.E_NONE {
-			return fmt.Errorf("%s: WAIF class read", ec)
-		}
-	}
 	// Special waif properties
 	switch key {
-	case "owner":
-		vm.Push(types.NewObj(waif.Owner()))
-		return nil
-	case "class":
-		vm.Push(types.NewObj(classID))
-		return nil
-	case "wizard", "programmer":
-		vm.Push(types.NewInt(0))
+	case "owner", "class", "wizard", "programmer":
+		classID := waif.Class()
+		if vm.Store != nil {
+			var ec types.ErrorCode
+			classID, ec = vm.Context.StoreTxn.SyncWaifProperties(waif)
+			if ec != types.E_NONE {
+				return fmt.Errorf("%s: WAIF class read", ec)
+			}
+		}
+		switch key {
+		case "owner":
+			vm.Push(types.NewObj(waif.Owner()))
+		case "class":
+			vm.Push(types.NewObj(classID))
+		default:
+			vm.Push(types.NewInt(0))
+		}
 		return nil
 	}
 	if vm.Store == nil {
 		return newMooErrorf(types.E_PROPNF, "property not found: %s", propName)
 	}
-	prop, err := vm.waifPropertyDescriptor(waif, classID, key, propName)
+	prop, err := vm.waifPropertyDescriptor(waif, key, propName)
 	if err != nil {
 		return err
 	}
@@ -340,12 +341,15 @@ func (vm *VM) getWaifProp(waif types.Value, propName string) error {
 // waifPropertyDescriptor supplies the current class default and its access
 // metadata. An instance override supplies a value only. When the class slot
 // is chown, the effective property owner is the owner of the WAIF instance.
-func (vm *VM) waifPropertyDescriptor(waif types.Value, classID types.ObjID, key, propName string) (dbstore.PropertyView, error) {
+func (vm *VM) waifPropertyDescriptor(waif types.Value, key, propName string) (dbstore.PropertyView, error) {
+	// Toast prefixes every name, including one already starting with a colon.
+	classID, prop, syncErr, ec := vm.Context.StoreTxn.FindWaifClassProperty(waif, vm.waifClassPropertyKey(key))
+	if syncErr != types.E_NONE {
+		return dbstore.PropertyView{}, fmt.Errorf("%s: WAIF class read", syncErr)
+	}
 	if classID == types.ObjNothing {
 		return dbstore.PropertyView{}, newMooError(types.E_INVIND, "invalid waif class")
 	}
-	// Toast prefixes every name, including one already starting with a colon.
-	prop, ec := vm.Context.StoreTxn.FindLiveProperty(classID, vm.waifClassPropertyKey(key))
 	switch ec {
 	case types.E_NONE:
 		if prop.Perms.Has(dbstore.PropChown) {
@@ -479,16 +483,15 @@ func (vm *VM) executeSetPropNamed(propName string, builtin bool) error {
 func (vm *VM) setWaifProp(waif types.Value, propName string, value types.Value) error {
 	key := dbstore.PropertyNameKey(propName)
 	txn := vm.Context.StoreTxn
-	classID, ec := txn.SyncWaifProperties(waif)
-	if ec != types.E_NONE {
-		return fmt.Errorf("%s: WAIF class read", ec)
-	}
 	// These properties cannot be set on waifs
 	switch key {
 	case "owner", "class", "wizard", "programmer":
+		if _, ec := txn.SyncWaifProperties(waif); ec != types.E_NONE {
+			return fmt.Errorf("%s: WAIF class read", ec)
+		}
 		return newMooErrorf(types.E_PERM, "cannot set .%s on a waif", propName)
 	}
-	prop, err := vm.waifPropertyDescriptor(waif, classID, key, propName)
+	prop, err := vm.waifPropertyDescriptor(waif, key, propName)
 	if err != nil {
 		return err
 	}
