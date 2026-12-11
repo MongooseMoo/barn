@@ -336,13 +336,16 @@ func builtinDeleteProperty(ctx *Execution, args []types.Value) types.Result {
 // Clears property to inherit from parent
 func builtinClearProperty(ctx *Execution, args []types.Value) types.Result {
 	objVal := args[0]
-	if !isObjectRef(objVal) {
+	if !isObjectRef(objVal) && objVal.Type() != types.TYPE_WAIF {
 		return types.Err(types.E_TYPE)
 	}
 
 	nameVal := args[1]
 	if nameVal.Type() != types.TYPE_STR {
 		return types.Err(types.E_TYPE)
+	}
+	if objVal.Type() == types.TYPE_WAIF {
+		return types.Err(types.E_INVARG)
 	}
 
 	objID := objVal.ID()
