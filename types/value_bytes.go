@@ -16,6 +16,9 @@ const (
 	// listVarOverhead is the fixed overhead of a list value: the list Var plus
 	// the length Var (matches Toast's sizeof(Var) + list_sizeof base).
 	listVarOverhead = valueVarSize + valueVarSize
+	// MapEntryOverhead is the size of a Toast rbnode excluding its key and
+	// value Vars, which are counted separately.
+	MapEntryOverhead = 24
 )
 
 // ValueBytes returns the Toast-equivalent byte size of a value.
@@ -74,15 +77,8 @@ func ListBytes(elements []Value) int {
 			size += RefusedArgListBytes
 			continue
 		case TYPE_MAP:
-			if e.n != 0 {
-				if cached := (*flatMapHeader)(e.ref).byteSize; cached > 0 {
-					size += cached - valueVarSize
-					continue
-				}
-			} else if cached := (*goMap)(e.ref).byteSize; cached > 0 {
-				size += cached - valueVarSize
-				continue
-			}
+			size += e.mapBytes() - valueVarSize
+			continue
 		case TYPE_LIST:
 			if cached := (*sliceList)(e.ref).byteSize.Load(); cached != 0 {
 				size += int(cached) - valueVarSize

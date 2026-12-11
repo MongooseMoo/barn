@@ -62,15 +62,16 @@ type goMap struct {
 	finalizable         int8 // immutable constructor-supplied proof
 	lookupHazards       mapLookupHazard
 	finalizableResolved atomic.Int32
-	// byteSize caches ValueBytes(map) (always > 0 when known; 0 = not
-	// computed). set/delete derive the new map's size from the old one, so
+	// byteSize caches the map header and key/value sizes, excluding the node
+	// overhead for this map's own entries. Zero means not computed.
+	// set/delete derive the new map's size from the old one, so
 	// the per-write quota check is O(1) instead of a walk of every pair —
 	// and never through the ordered lookup tree, which a size sum does not
 	// need. Never written after the map is shared.
 	byteSize int
 }
 
-// mapBytes returns the Toast-equivalent byte size of the map, from the cache
+// mapBytes returns the map header and key/value sizes, from the cache
 // when set/delete/NewMap computed it, else by summing the pairs in hash order.
 func (m *goMap) mapBytes() int {
 	if m.byteSize > 0 {
@@ -874,9 +875,10 @@ func (m *goMap) delete(k Value) Value {
 
 func (v Value) mapBytes() int {
 	if v.n != 0 {
-		return v.flatMap().mapBytes()
+		return v.flatMap().mapBytes() + v.Len()*MapEntryOverhead
 	}
-	return v.goMap().mapBytes()
+	m := v.goMap()
+	return m.mapBytes() + m.Len()*MapEntryOverhead
 }
 
 func (v Value) mapMayHoldFinalizable() bool {
