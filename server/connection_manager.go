@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"sort"
 	"strings"
@@ -894,7 +895,8 @@ func (cm *ConnectionManager) OpenNetworkConnection(request builtins.OutboundConn
 	dial := &pendingDial{deadline: deadline, cancel: cancel}
 	cm.pendingDials[dial] = struct{}{}
 	cm.mu.Unlock()
-	socket, err := dialOutbound(dialCtx, family, network, request, cm.outboundTLSRoots)
+	var dialer net.Dialer
+	socket, err := dialOutbound(dialCtx, family, network, request, cm.outboundTLSRoots, net.DefaultResolver.LookupNetIP, dialer.DialContext)
 	cm.mu.Lock()
 	delete(cm.pendingDials, dial)
 	cm.mu.Unlock()
@@ -936,8 +938,16 @@ func (cm *ConnectionManager) OpenNetworkConnection(request builtins.OutboundConn
 	return types.ObjID(-connID), nil
 }
 
-func dialOutbound(ctx context.Context, family, network string, request builtins.OutboundConnection, roots *x509.CertPool) (net.Conn, error) {
-	addresses, err := net.DefaultResolver.LookupIP(ctx, family, request.Host)
+func dialOutbound(ctx context.Context, family, network string, request builtins.OutboundConnection, roots *x509.CertPool,
+	lookup func(context.Context, string, string) ([]netip.Addr, error), dial func(context.Context, string, string) (net.Conn, error),
+) (net.Conn, error) {
+	if request.Port < 1 || request.Port > 65535 {
+		return nil, errors.New("invalid outbound port")
+	}
+	addresses, err := lookup(ctx, family, request.Host)
+	if err == nil && len(addresses) == 0 {
+		err = errors.New("no addresses in the requested family")
+	}
 	if err != nil {
 		detail := err.Error()
 		var dnsErr *net.DNSError
@@ -949,8 +959,11 @@ func dialOutbound(ctx context.Context, family, network string, request builtins.
 		}
 		return nil, &builtins.HostLookupError{Detail: detail, Err: err}
 	}
-	var dialer net.Dialer
-	socket, err := dialer.DialContext(ctx, network, net.JoinHostPort(addresses[0].String(), fmt.Sprintf("%d", request.Port)))
+	destination := netip.AddrPortFrom(addresses[0].Unmap(), uint16(request.Port))
+	if err := request.Policy.CheckDestination(destination); err != nil {
+		return nil, err
+	}
+	socket, err := dial(ctx, network, destination.String())
 	if err != nil || !request.TLS {
 		return socket, err
 	}

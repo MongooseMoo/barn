@@ -49,6 +49,7 @@ type OutboundConnection struct {
 	Timeout time.Duration
 	IPv6    bool
 	TLS     bool
+	Policy  *config.OutboundPolicy
 	// HasListener is the "listener" option: Listener handles the connection
 	// instead of #0, and it gets an initial empty login line.
 	HasListener bool
