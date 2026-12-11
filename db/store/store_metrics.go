@@ -84,41 +84,45 @@ func (tx *StoreTxn) ObjectByteEstimate(objID types.ObjID) (int, types.ErrorCode)
 		count += 32 + len(verb.NamesString()) + 1
 	}
 
+	trackProperties := !tx.live()
 	for name, prop := range obj.properties.all() {
-		tx.markPropertyRead(objID, name, prop)
+		if trackProperties {
+			tx.markPropertyRead(objID, name, prop)
+		}
 		if prop.defined {
 			count += 32 + len(name) + 1
 		}
-		count += 24 + calculateValueBytes(prop.value)
+		count += 24 + estimateObjectValueBytes(prop.value)
 	}
 	return count, types.E_NONE
 }
 
-func calculateValueBytes(v types.Value) int {
-	size := 16
-
+// estimateObjectValueBytes preserves object_bytes overhead for collections
+// and WAIFs. Scalar sizes are shared with value_bytes.
+func estimateObjectValueBytes(v types.Value) int {
 	switch v.Type() {
-	case types.TYPE_STR:
-		size += len(v.Str()) + 1
-	case types.TYPE_FLOAT:
-		size += 8
 	case types.TYPE_LIST:
 		elements := v.Elements()
-		size += len(elements) * 16
+		size := 16 + len(elements)*16
 		for _, elem := range elements {
-			size += calculateValueBytes(elem)
+			size += estimateObjectValueBytes(elem)
 		}
+		return size
 	case types.TYPE_MAP:
-		pairs := v.Pairs()
-		size += len(pairs) * 32
-		for _, pair := range pairs {
-			size += calculateValueBytes(pair[0])
-			size += calculateValueBytes(pair[1])
-		}
+		return estimateObjectMapBytes(v)
 	case types.TYPE_WAIF:
-		size += 64
+		return 80
+	default:
+		return types.ValueBytes(v)
 	}
+}
 
+func estimateObjectMapBytes(v types.Value) int {
+	size := 16
+	v.VisitMapPairs(func(key, value types.Value) bool {
+		size += 32 + estimateObjectValueBytes(key) + estimateObjectValueBytes(value)
+		return true
+	})
 	return size
 }
 
