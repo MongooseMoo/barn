@@ -221,6 +221,7 @@ jobs:
       # The suite owns the working DB copy and switches to bundled startup DBs.
       # scripts/conformance_suite_alarm.py times this step by name.
       - name: Run conformance suite
+        timeout-minutes: 20
         run: |
           mapfile -t selection < conformance-shard-args.txt
           bash scripts/run-packaged-conformance.sh "barn-ci:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${GITHUB_SHA}:barn-linux-testdb-outbound-on" "${selection[@]}"
