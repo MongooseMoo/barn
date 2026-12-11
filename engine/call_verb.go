@@ -72,7 +72,7 @@ func (s *Runtime) CallVerbInContext(objID types.ObjID, verbName string, args []t
 	caller := parentCtx.ThisObj
 
 	thisVal := types.Value(types.NewObj(objID))
-	var frameThisValue types.Value
+	frameThisValue := types.None
 	var isAnonymous bool
 	var anonErr types.ErrorCode
 	isAnonymous, anonErr = parentCtx.StoreTxn.ObjectIsAnonymous(objID)

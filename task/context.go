@@ -27,7 +27,7 @@ type Context struct {
 	Player               types.ObjID // Current player
 	Programmer           types.ObjID // Effective permissions
 	ThisObj              types.ObjID // Current 'this' (might be prototype for primitives)
-	ThisValue            types.Value // Actual value of 'this' (primitive value, or nil for objects)
+	ThisValue            types.Value // Alternate value of 'this'; None uses the numbered ThisObj
 	Verb                 string      // Current verb name
 
 	// ServerOptions is the $server_options snapshot (limits and protected
@@ -222,6 +222,7 @@ func NewContext() *Context {
 		Player:          types.ObjNothing,
 		Programmer:      types.ObjNothing,
 		ThisObj:         types.ObjNothing,
+		ThisValue:       types.None,
 		Verb:            "",
 		IndexContext:    -1,      // -1 means not in an indexing context
 		ThreadMode:      true,    // Toast default: background-capable mode enabled
