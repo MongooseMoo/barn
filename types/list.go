@@ -105,16 +105,22 @@ func (s *sliceList) finalizableState() int8 {
 		return state
 	}
 	state := finalizableNone
-	for _, e := range s.elements {
-		if e.MayHoldFinalizable() {
-			state = finalizableMaybe
-			break
-		}
+	if listElementsMayHoldFinalizable(s.elements) {
+		state = finalizableMaybe
 	}
 	// Concurrent cold readers may duplicate this immutable scan. They publish
 	// the same result without making unrelated lists wait for one another.
 	s.finalizable.Store(int32(state))
 	return state
+}
+
+func listElementsMayHoldFinalizable(elements []Value) bool {
+	for _, element := range elements {
+		if element.MayHoldFinalizable() {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *sliceList) mayHoldFinalizable() bool {
@@ -465,36 +471,40 @@ func (v Value) ByteSize() int { return v.sliceList().byteSizeOf() }
 // immutable, so that side is returned as is.
 func (v Value) Concat(other Value) Value {
 	left, right := v.sliceList(), other.sliceList()
-	a, b := left.elements, right.elements
-	if len(a) == 0 {
+	if len(left.elements) == 0 {
 		return other
 	}
-	if len(b) == 0 {
+	if len(right.elements) == 0 {
 		return v
 	}
+	return left.concat(right.elements, right.byteSizeOf()-listVarOverhead, right.finalizableState())
+}
+
+func (left *sliceList) concat(tail []Value, tailBytes int, tailFinalizable int8) Value {
+	a := left.elements
 	n := len(a)
-	needed := n + len(b)
+	needed := n + len(tail)
 	watermark := left.watermark
-	fa, fb := left.finalizableState(), right.finalizableState()
+	fa := left.finalizableState()
 	var elements []Value
 	// A retained prefix would keep references in its backing array alive even
 	// beyond its own length. Give a finalizable suffix independent storage.
-	if fb == finalizableNone && watermark != nil && cap(a) >= needed &&
+	if tailFinalizable == finalizableNone && watermark != nil && cap(a) >= needed &&
 		watermark.CompareAndSwap(int64(n), int64(needed)) {
 		elements = a[:needed]
-		copy(elements[n:], b)
+		copy(elements[n:], tail)
 	} else {
 		// Force append to copy the prefix into a backing array with growth room.
-		elements = append(a[:n:n], b...)
+		elements = append(a[:n:n], tail...)
 		watermark = new(atomic.Int64)
 		watermark.Store(int64(needed))
 	}
-	out := newSliceListSized(elements, left.byteSizeOf()+right.byteSizeOf()-listVarOverhead)
+	out := newSliceListSized(elements, left.byteSizeOf()+tailBytes)
 	out.watermark = watermark
 	switch {
-	case fa == finalizableMaybe || fb == finalizableMaybe:
+	case fa == finalizableMaybe || tailFinalizable == finalizableMaybe:
 		out.finalizableInitial = finalizableMaybe
-	case fa == finalizableNone && fb == finalizableNone:
+	case fa == finalizableNone && tailFinalizable == finalizableNone:
 		out.finalizableInitial = finalizableNone
 	}
 	return listValue(out)
@@ -558,6 +568,10 @@ func (v Value) ReplaceListRange(prefixLen, suffixStart int, replacement Value) V
 	if prefixLen == 0 && suffixStart == len(base.elements) {
 		return replacement
 	}
+	if prefixLen == len(base.elements) && suffixStart == prefixLen &&
+		(replacement.Len() == 0 || prefixLen+replacement.Len() > 3) {
+		return v.Concat(replacement)
+	}
 	insert := replacement.sliceList()
 	return base.replaceRange(prefixLen, suffixStart, insert.elements, insert)
 }
@@ -566,7 +580,12 @@ func (v Value) ReplaceListRange(prefixLen, suffixStart int, replacement Value) V
 // temporary list for the two integer replacements. The caller retains at least
 // one element of the base list and has already checked the pair's quota.
 func (v Value) ReplaceListRangeWithIntPair(prefixLen, suffixStart int, first, second int64) Value {
-	return v.sliceList().replaceRange(prefixLen, suffixStart, []Value{NewInt(first), NewInt(second)}, nil)
+	base := v.sliceList()
+	elements := []Value{NewInt(first), NewInt(second)}
+	if prefixLen > 1 && prefixLen == len(base.elements) && suffixStart == prefixLen {
+		return base.concat(elements, 2*valueVarSize, finalizableNone)
+	}
+	return base.replaceRange(prefixLen, suffixStart, elements, nil)
 }
 
 // A nil insert means elements contains two integers without a list header.
@@ -621,6 +640,16 @@ func (base *sliceList) replaceRange(prefixLen, suffixStart int, elements []Value
 	out.byteSize.Store(int64(size))
 	if insert != nil && insert.mayHoldFinalizable() {
 		out.finalizableInitial = finalizableMaybe
+	} else if base.cachedFinalizableState() == finalizableNone {
+		out.finalizableInitial = finalizableNone
+	} else if suffixStart-prefixLen > kept {
+		// Removing most of the base leaves fewer values to inspect than
+		// resolving its metadata. References in the discarded range do not
+		// contribute to the result's finalization proof.
+		out.finalizableInitial = finalizableNone
+		if listElementsMayHoldFinalizable(prefix) || listElementsMayHoldFinalizable(suffix) {
+			out.finalizableInitial = finalizableMaybe
+		}
 	} else if !base.mayHoldFinalizable() {
 		out.finalizableInitial = finalizableNone
 	}
