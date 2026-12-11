@@ -104,15 +104,14 @@ func (vm *VM) executeCallVerbNamed(name types.Value, argc int, site *verbCallSit
 			return err
 		}
 	}
-	return vm.startVerbCallResolved(objVal, name.Str(), name, args, argsList, borrowedArgs, nil, site)
+	return vm.startVerbCallResolved(objVal, name.Str(), name, args, argsList, borrowedArgs, nil, site, true)
 }
 
 // verbNotFound is the E_VERBNF a verb call on target raises when no callable
 // verb is named name (a waif call's name carries its ':' prefix).
-func verbNotFound(target types.Value, name string) MooError {
+func verbNotFound(target types.Value, name string, omitReceiver bool) MooError {
 	var err MooError
-	// Toast's PUSH_X_NOT_FOUND sees int -1 as NOTHING in its receiver union.
-	if target.Type() == types.TYPE_INT && target.Int() == int64(types.ObjNothing) {
+	if omitReceiver {
 		err = newMooError(types.E_VERBNF, "Verb not found: "+name)
 	} else {
 		err = newMooErrorf(types.E_VERBNF, "Verb not found: %s:%s()", builtins.PublicLiteral(target), name)
@@ -121,7 +120,7 @@ func verbNotFound(target types.Value, name string) MooError {
 }
 
 func (vm *VM) startVerbCall(objVal types.Value, verbName string, args []types.Value) error {
-	return vm.startVerbCallResolved(objVal, verbName, types.None, args, types.None, false, nil, nil)
+	return vm.startVerbCallResolved(objVal, verbName, types.None, args, types.None, false, nil, nil, false)
 }
 
 // resolvedVerb is a call target the caller has already looked up, through the
@@ -140,8 +139,9 @@ type resolvedVerb struct {
 // the dispatcher owns the input slice, so the frame must take its own copy.
 // site, when not nil,
 // is the static call site making the call; only a call on a plain object
-// number uses it.
-func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameValue types.Value, args []types.Value, argsList types.Value, borrowedArgs bool, resolved *resolvedVerb, site *verbCallSite) error {
+// number uses it. useObjectPrototype is true for MOO's verb-call opcodes;
+// runtime callbacks address their numbered receivers directly.
+func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameValue types.Value, args []types.Value, argsList types.Value, borrowedArgs bool, resolved *resolvedVerb, site *verbCallSite, useObjectPrototype bool) error {
 	if objVal.Type() != types.TYPE_OBJ || objVal.IsAnonymous() {
 		site = nil
 	}
@@ -163,7 +163,7 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 	default:
 		// Check for primitive prototype dispatch (str, int, float, list, map, err, bool)
 		if vm.Store != nil {
-			protoID := getPrimitivePrototypeFromStore(vm.Context.StoreTxn, objVal)
+			protoID := getVerbPrototypeFromStore(vm.Context.StoreTxn, objVal)
 			if protoID != types.ObjNothing {
 				objID = protoID
 				thisValue = objVal // "this" = the primitive value itself
@@ -188,10 +188,18 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 		}
 	}
 
-	// Check object validity
+	// Only invalid numbered receivers can fall back to obj_proto. Keep the
+	// validity observation and do not cache the prototype at their call site.
 	if !validForRead(txn, objID) {
-		vm.Store.NoteVerbCacheMiss()
-		return newMooErrorf(types.E_INVIND, "invalid object #%d", objID)
+		prototype := types.ObjNothing
+		if useObjectPrototype && objVal.Type() == types.TYPE_OBJ {
+			prototype = getVerbPrototypeFromStore(txn, objVal)
+		}
+		if prototype == types.ObjNothing {
+			vm.Store.NoteVerbCacheMiss()
+			return newMooErrorf(types.E_INVIND, "invalid object #%d", objID)
+		}
+		objID, thisValue, site = prototype, objVal, nil
 	}
 
 	// Look up verb via store (with inheritance)
@@ -217,7 +225,11 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 		}
 		if err != nil {
 			vm.Store.NoteVerbCacheMiss()
-			return verbNotFound(objVal, lookupVerbName)
+			// Toast's direct-call error sees both #-1 and integer -1 as
+			// NOTHING in its receiver union.
+			omitReceiver := (objVal.Type() == types.TYPE_OBJ && objVal.ID() == types.ObjNothing) ||
+				(objVal.Type() == types.TYPE_INT && objVal.Int() == int64(types.ObjNothing))
+			return verbNotFound(objVal, lookupVerbName, omitReceiver)
 		}
 	}
 
@@ -432,7 +444,7 @@ func (vm *VM) pushProtectedVerb(name types.Value, slot *atomic.Value, args []typ
 	}
 	threadMode := vm.Context.ThreadMode
 	resolved := resolvedVerb{verb: verb, definer: definer}
-	if err := vm.startVerbCallResolved(types.NewObj(0), name.Str(), name, args, types.None, true, &resolved, site); err != nil {
+	if err := vm.startVerbCallResolved(types.NewObj(0), name.Str(), name, args, types.None, true, &resolved, site, false); err != nil {
 		result := types.Err(errorCode(err))
 		result.Reason = exceptionReason(err)
 		return result, true
@@ -521,7 +533,13 @@ func (vm *VM) startPass(passArgs []types.Value, passList types.Value) error {
 		if parent, _ := txn.Parent(verbLoc); parent == types.ObjNothing {
 			return newMooError(types.E_INVIND, "pass() has no parent object")
 		}
-		return newMooError(types.E_VERBNF, "no parent verb for pass()")
+		// Toast's pass() formats the numeric activation receiver, not its
+		// language-visible this value. Anonymous activations receive as #-1.
+		receiver := frame.This
+		if frame.ThisValue.Type() == types.TYPE_ANON {
+			receiver = types.ObjNothing
+		}
+		return verbNotFound(types.NewObj(receiver), verbName, false)
 	}
 
 	// Compile the parent verb to bytecode, keyed by the store's content key.
