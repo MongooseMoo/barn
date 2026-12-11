@@ -117,6 +117,7 @@ type stubConnManager struct {
 	switchedNew types.ObjID
 	dialed      OutboundConnection
 	dialErr     error
+	dial        func(context.Context) error
 	nameLookups int
 	lookup      func(context.Context) (string, error)
 }
@@ -170,8 +171,11 @@ func (m *stubConnManager) RemoveListener(desc listener.Descriptor) error {
 	m.removed = desc
 	return nil
 }
-func (m *stubConnManager) OpenNetworkConnection(request OutboundConnection) (types.ObjID, error) {
+func (m *stubConnManager) OpenNetworkConnection(ctx context.Context, request OutboundConnection) (types.ObjID, error) {
 	m.dialed = request
+	if m.dial != nil {
+		return types.ObjNothing, m.dial(ctx)
+	}
 	if m.dialErr != nil {
 		return types.ObjNothing, m.dialErr
 	}

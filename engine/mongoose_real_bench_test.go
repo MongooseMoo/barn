@@ -174,7 +174,7 @@ func (m *benchConnManager) AddListener(spec listener.Spec) (listener.Descriptor,
 	return listener.Descriptor{Port: spec.Port}, nil
 }
 func (m *benchConnManager) RemoveListener(listener.Descriptor) error { return nil }
-func (m *benchConnManager) OpenNetworkConnection(builtins.OutboundConnection) (types.ObjID, error) {
+func (m *benchConnManager) OpenNetworkConnection(context.Context, builtins.OutboundConnection) (types.ObjID, error) {
 	return types.ObjNothing, fmt.Errorf("bench: no outbound")
 }
 func (m *benchConnManager) ConnectionNameLookup(context.Context, types.ObjID, bool) (string, error) {
