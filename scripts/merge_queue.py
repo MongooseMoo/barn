@@ -4,10 +4,10 @@ status: each queue entry; the head entry's merge_group jobs with the runner
 each one holds or how long it has waited; what every barn-merge runner is
 running; superseded runs still queued; and the problems among those.
 
-cancel-superseded: cancel queued runs that can no longer matter. A master push
-run is superseded by a newer queued run of the same workflow; a pull_request
-run by a newer commit on its pull request, or by the pull request closing. Only
-queued runs are cancelled; a running job is never killed.
+cancel-superseded: request cancellation for queued runs that can no longer matter.
+A master push run is superseded by a newer queued run of the same workflow; a
+pull_request run by a newer commit on its pull request, or by the pull request
+closing. Only runs reported as queued are selected.
 """
 
 import argparse
@@ -241,10 +241,10 @@ def cancel_superseded(repo, branch):
     for run in stale:
         result = subprocess.run(("gh", "api", "-X", "POST", f"repos/{repo}/actions/runs/{run['id']}/cancel",
                                  "--silent"), text=True, capture_output=True)
-        outcome = "cancelled" if result.returncode == 0 else f"failed: {result.stderr.strip()}"
+        outcome = "cancellation request accepted" if result.returncode == 0 else f"failed: {result.stderr.strip()}"
         failed += result.returncode != 0
         print(f"{run['id']} {run['event']} {run['name']} on {run['head_branch']}: {outcome}")
-    print(f"{len(stale) - failed} of {len(stale)} superseded queued run(s) cancelled")
+    print(f"GitHub accepted cancellation requests for {len(stale) - failed} of {len(stale)} superseded queued runs")
     return 1 if failed else 0
 
 
