@@ -36,7 +36,25 @@ At matched GOGC 400 the candidate completed 4,221 commands with zero failed, uns
 
 ## Next step
 
-Coordinator publication. Keep #461 open for the Windows `look` deadline outcome and per-command pause attribution. The same-fixture TCP comparison belongs to #265. The candidate result establishes a smaller allocation source and reliable Linux terminal completion on the tested fixture.
+Coordinator publication. The Windows deadline and command park attribution follow-up below completes the measured in-process work. The same-fixture TCP comparison belongs to #265.
+
+## Windows deadline follow-up
+
+The prior 22-command failure cohort remains the baseline witness. All 22 failure records say `timeline: not recorded (set BARN_MONGOOSE_STALE_READS=1)`. The failure snapshot can prove an active execution lease and its call path, but its process-wide admission values cannot measure that task's wait. The live timeline tracks admission and readmission for the task, while its VM wall total includes deferred-GC parks. The park itself blocks on the handshake channel in `engine/gc_handshake.go`, and the Go trace associates slices with `moo.slice task=...` regions. The new Windows 70-second comparison uses the same checkpoint, catalog, GC setting and command mix with per-task timelines and structured runtime logging enabled.
+
+The instrumented baseline completed 44,129 of 44,135 commands. All six failures were the same crowded-room look. Each reached its ninth slice within 69–114 ms, then lost 43–48 times in that slice. The visible retry attempts each executed 498,090 ticks and conflicted on `#68987.state`; the task timelines attributed 9.22–9.61 seconds to VM attempts and at most 1.02 ms to task admission or readmission. The census records `#68987:stored@8` as the read and names ordinary `@who`, `say` and `i` callers publishing writes through `#68987:stored@14`. This establishes repeated discarded work as the failure mechanism. It does not identify a particular command's GC park cost.
+
+The existing early escalation after one 200k-tick discarded attempt applies only to forked tasks because doing the same for commands reduced throughput. A tick-only command trial used a separate four-million-tick cumulative budget. It passed the first expensive slice in roughly two seconds but still timed out five looks (`50,301 submitted / 50,296 completed`), all in the twelfth slice. That slice lost on the same property while spending 52,231 ticks and roughly 110–140 ms VM wall per attempt, so its cumulative tick total could remain below four million at the deadline. This failed trial and its Go trace are retained.
+
+The revised command policy takes the existing gate after four million discarded ticks or two seconds of discarded VM wall time in a slice. It preserves the existing fork threshold and the 63-attempt backstop. Focused tests verify a single expensive loss stays optimistic, a sustained tick-heavy loss escalates, and slow low-tick retries escalate and publish the correct value (`ok github.com/MongooseMoo/barn/engine 2.378s`). A 240-second Windows run with the revised policy is in progress.
+
+The trace analysis uses the task ID in the innermost `moo.slice` region. It counts only `Running->Waiting` channel receives with `parkForGC` on that goroutine's transition stack and ends the interval when the same goroutine becomes runnable. The synthetic sweep fixture produced one matched 0.206 ms interval for task 7002 and no unmatched intervals. A VM-start barrier wait is not attributed to deferred GC by this method because checkpoint code also acquires that barrier.
+
+The tick-only Windows trial's trace recorded 562 classified parks on 524 tasks and zero unmatched intervals. Each of the five deadline failures had 4–5 parks totaling 101.297, 285.325, 440.873, 337.437 and 289.503 ms over its trace lifetime. Recorded admission for those tasks was zero and readmission was at most 560 µs. Their timelines show 46–73 retries. This attributes observable GC pauses to individual failed commands and rules out either measured wait as the dominant ten-second interval. The parsed event filter was checked against the unfiltered synthetic trace, and the Windows report and source trace are retained under `.tmp/issue-461/windows-retry-budget/`.
+
+The revised code passed the focused engine race tests (`7.139s` on the final test fixture). Pinned Elle accepted seed 412 in both models and rejected the property-read and commit-exclusion controls. Merge-tree checks against #2047 and master returned zero.
+
+The revised 240-second run finished `submitted=158162 completed=158162 failed=0 unsettled_at_return=0`, with `look ok=55233 fail=0` and zero uncaught errors. The validation run had per-task timing enabled, unlike the original 240-second failure; these runs establish terminal completion on the measured inputs, not a matched throughput comparison. Raw logs remain under `.tmp/issue-461/windows-*`. #265 requires stock transport paths for Barn and the pinned Mongoose Toast oracle, the same fixture checksum and real sound catalog, the fixed look/say/inventory/who/home mix at 1 and 16 players, and a one-command reproduction of committed goodput and p50/p99. The existing TCP completion probe can acknowledge exceptions and explicitly reports `committed_goodput_valid: false`. The in-process evidence establishes the #461 retry fix independently of that still-open TCP comparison.
 
 ## PR draft
 
@@ -50,4 +68,6 @@ The 16-player GOGC 400 candidate settled all 4,221 commands. The paired profile 
 
 The store and focused engine race suites passed. Pinned Elle accepted the healthy seeded and held histories and rejected the faulty memo and pruning histories.
 
-Refs #461.
+The Windows follow-up bounds sustained foreground retries through the existing exclusive gate after four million discarded ticks or two seconds of discarded VM wall time per slice. The instrumented 240-second Windows run settled all 158,162 commands, including all 55,233 looks. Traces attributed at most 441 ms to deferred GC parks on each failed look in the tick-only trial. Admission was zero and readmission was at most 560 µs for those tasks.
+
+Closes #461. The comparable committed-goodput TCP measurement remains with #265.
