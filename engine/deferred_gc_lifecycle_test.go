@@ -4,6 +4,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/MongooseMoo/barn/builtins"
@@ -66,27 +67,28 @@ func TestDeferredGCPreservesRootsCreatedByWaifRecycle(t *testing.T) {
 	child := types.NewWaif(9, 3)
 	parent := types.NewWaif(9, 3).SetProperty("child", child)
 
-	runtime := NewRuntime(store)
-	t.Cleanup(runtime.Stop)
-	runtime.HoldFinalizationUntilStarted()
-	runtime.AdoptPendingFinalizations([]types.Value{parent, child})
-	ctx := task.NewContext()
-	ctx.Player, ctx.Programmer, ctx.IsWizard = 3, 3, true
-	runtime.deferAnonGC(ctx, orphan, nil)
-	runtime.ReleaseStartupFinalization()
-	// Either the synchronous release or maintenance can acquire the barrier.
-	runtime.lifecycle.SweepMu.Lock()
-	runtime.lifecycle.SweepMu.Unlock()
+	synctest.Test(t, func(t *testing.T) {
+		runtime := NewRuntime(store)
+		t.Cleanup(runtime.Stop)
+		runtime.HoldFinalizationUntilStarted()
+		runtime.AdoptPendingFinalizations([]types.Value{parent, child})
+		ctx := task.NewContext()
+		ctx.Player, ctx.Programmer, ctx.IsWizard = 3, 3, true
+		runtime.deferAnonGC(ctx, orphan, nil)
+		// The maintenance timer cannot become due while the synchronous startup
+		// sweep is running on this goroutine in the fake clock.
+		runtime.ReleaseStartupFinalization()
 
-	if value, ec := tx.PropertyValue(9, "kept"); ec != types.E_NONE || !value.Equal(child) {
-		t.Fatalf("recycle hook did not store the child: %v (%v)", value, ec)
-	}
-	if value, ec := tx.PropertyValue(9, "recycled"); ec != types.E_NONE || !value.Equal(types.NewInt(0)) {
-		t.Errorf("child recycle count = %v (%v), want 0", value, ec)
-	}
-	if !tx.Valid(held) || tx.Valid(orphan) {
-		t.Errorf("anonymous held valid = %t, orphan valid = %t, want true and false", tx.Valid(held), tx.Valid(orphan))
-	}
+		if value, ec := tx.PropertyValue(9, "kept"); ec != types.E_NONE || !value.Equal(child) {
+			t.Fatalf("recycle hook did not store the child: %v (%v)", value, ec)
+		}
+		if value, ec := tx.PropertyValue(9, "recycled"); ec != types.E_NONE || !value.Equal(types.NewInt(0)) {
+			t.Errorf("child recycle count = %v (%v), want 0", value, ec)
+		}
+		if !tx.Valid(held) || tx.Valid(orphan) {
+			t.Errorf("anonymous held valid = %t, orphan valid = %t, want true and false", tx.Valid(held), tx.Valid(orphan))
+		}
+	})
 }
 
 func TestRunTaskPanicAfterGCDeferralStillSettlesAfterLeaseRelease(t *testing.T) {
