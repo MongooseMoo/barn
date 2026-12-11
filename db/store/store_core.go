@@ -1096,12 +1096,28 @@ func (tx *StoreTxn) CoarseObjectIDsByNameSubstring(needle string, caseSensitive 
 }
 
 func (s *Store) ObjectsOwnedBy(owner types.ObjID) []types.ObjID {
+	return s.DirectTxn().CoarseObjectsOwnedBy(owner)
+}
+
+// CoarseObjectsOwnedBy scans live numbered objects in ascending order.
+// The caller holds the coarse boundary and has flushed staged topology.
+// Owner writes made since that boundary still override the live owners.
+func (tx *StoreTxn) CoarseObjectsOwnedBy(owner types.ObjID) []types.ObjID {
+	s := tx.store
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	var scalars map[types.ObjID]objectScalarWrite
+	if tx.staged != nil {
+		scalars = tx.staged.scalarWrites
+	}
 	result := make([]types.ObjID, 0)
 	s.dir.forEachLiveObject(func(obj *Object) {
-		if obj.owner == owner {
+		objectOwner := obj.owner
+		if write := scalars[obj.id]; write.ownerSet {
+			objectOwner = write.owner
+		}
+		if objectOwner == owner {
 			result = append(result, obj.id)
 		}
 	})

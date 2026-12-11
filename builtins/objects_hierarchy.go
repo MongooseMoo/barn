@@ -545,8 +545,6 @@ func builtinLocations(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinOwnedObjects(ctx *Execution, args []types.Value) types.Result {
-	store := ctx.Store
-
 	if len(args) != 1 {
 		return types.Err(types.E_ARGS)
 	}
@@ -557,17 +555,11 @@ func builtinOwnedObjects(ctx *Execution, args []types.Value) types.Result {
 	if !validForRead(ctx, owner.ID()) {
 		return types.Err(types.E_INVIND)
 	}
-	// Scans committed live state; flush staged decentralized creates so an object this task
-	// just created is attributed to its owner. Rare introspection builtin, not a hot path.
+	// Flush staged topology before scanning the live numbered directory.
 	if res, ok := beforeCoarse(ctx, "owned_objects"); !ok {
 		return res
 	}
-	ownedIDs := store.ObjectsOwnedBy(owner.ID())
-	out := make([]types.Value, 0, len(ownedIDs))
-	for _, id := range ownedIDs {
-		out = append(out, types.NewObj(id))
-	}
-	return types.Ok(types.NewList(out))
+	return types.Ok(types.NewList(objIDsToValues(readTxn(ctx).CoarseObjectsOwnedBy(owner.ID()))))
 }
 
 func builtinRecycledObjects(ctx *Execution, args []types.Value) types.Result {
