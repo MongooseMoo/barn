@@ -1,7 +1,9 @@
 package engine
 
 import (
+	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -230,6 +232,79 @@ func TestRunPreservesAssociationOrder(t *testing.T) {
 	results := s.Run([]*Task{first, second})
 	if results[0].Task != first || results[1].Task != second || !errors.Is(results[1].Err, wantErr) {
 		t.Fatalf("results = %#v, want ordered task/result association", results)
+	}
+}
+
+func TestRunDuringStopSettlesAcceptedAndUnsentTasks(t *testing.T) {
+	wantErr := errors.New("accepted task result")
+	started, finish := make(chan struct{}), make(chan struct{})
+	s := newScheduler(1, nil, func(task *Task) error {
+		defer task.ReleaseAdmission()
+		if task.ID == 1 {
+			close(started)
+			<-finish
+		}
+		return wantErr
+	})
+	t.Cleanup(s.Stop)
+	finishWorker := sync.OnceFunc(func() { close(finish) })
+	t.Cleanup(finishWorker)
+
+	accepted := testTask(1, time.Time{})
+	firstUnsent := testTask(2, time.Time{})
+	lastUnsent := testTask(3, time.Time{})
+	released := make(chan struct{}, 1)
+	lastUnsent.BindSchedulingLocked(nil, released)
+	batch := []*Task{accepted, firstUnsent, lastUnsent}
+	for _, task := range batch {
+		if !task.ReserveAdmission() {
+			t.Fatalf("could not reserve task %d", task.ID)
+		}
+	}
+
+	runDone := make(chan []schedulerResult, 1)
+	go func() { runDone <- s.Run(batch) }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker did not accept first task")
+	}
+
+	stopDone := make(chan struct{})
+	go func() {
+		s.Stop()
+		close(stopDone)
+	}()
+	select {
+	case <-released:
+	case <-time.After(5 * time.Second):
+		t.Fatal("shutdown left an unsent admission reserved")
+	}
+	if firstUnsent.ReadinessSnapshot().AdmissionPending || lastUnsent.ReadinessSnapshot().AdmissionPending {
+		t.Fatal("unsent admission is still reserved")
+	}
+	if !accepted.ReadinessSnapshot().AdmissionPending {
+		t.Fatal("accepted task released its admission before its worker finished")
+	}
+
+	finishWorker()
+	select {
+	case results := <-runDone:
+		if len(results) != len(batch) {
+			t.Fatalf("got %d results for %d tasks", len(results), len(batch))
+		}
+		for i, expected := range []error{wantErr, context.Canceled, context.Canceled} {
+			if results[i].Task != batch[i] || !errors.Is(results[i].Err, expected) {
+				t.Fatalf("result %d = %+v, want task %d with error %v", i, results[i], batch[i].ID, expected)
+			}
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return after the accepted worker completed")
+	}
+	select {
+	case <-stopDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop did not join the worker")
 	}
 }
 

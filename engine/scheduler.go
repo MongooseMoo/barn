@@ -618,17 +618,31 @@ func (s *scheduler) Plan(ready []*Task) [][]*Task {
 // Run dispatches a batch and returns results in input order.
 func (s *scheduler) Run(batch []*Task) []schedulerResult {
 	results := make(chan schedulerResult, len(batch))
+	sent := 0
+dispatch:
 	for _, t := range batch {
-		s.work <- workItem{task: t, results: results}
+		select {
+		case s.work <- workItem{task: t, results: results}:
+			sent++
+		case <-s.ctx.Done():
+			break dispatch
+		}
 	}
-	byID := make(map[int64]schedulerResult, len(batch))
-	for range batch {
+
+	ordered := make([]schedulerResult, len(batch))
+	for i, t := range batch[sent:] {
+		t.ReleaseAdmission()
+		ordered[sent+i] = schedulerResult{Task: t, Err: s.ctx.Err()}
+	}
+
+	// An accepted item always publishes its actual worker result.
+	byID := make(map[int64]schedulerResult, sent)
+	for range sent {
 		result := <-results
 		byID[result.Task.ID] = result
 	}
-	ordered := make([]schedulerResult, 0, len(batch))
-	for _, t := range batch {
-		ordered = append(ordered, byID[t.ID])
+	for i, t := range batch[:sent] {
+		ordered[i] = byID[t.ID]
 	}
 	return ordered
 }
