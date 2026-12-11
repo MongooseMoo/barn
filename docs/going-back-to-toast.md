@@ -156,10 +156,9 @@ the live game are in Barn's frame form at a given checkpoint.
   `call_function("name", ...)` and fail when they run. `barn toast-check`
   names them (issue #977; the AST builtins exist in `0ff6fd7`, not in older
   Mongoose builds).
-- An indefinitely suspended task's start time is written by Barn as 2^62
-  (`task.IndefiniteSuspendStartTime`) where Toast writes `INTNUM_MAX`; Toast
-  loads it as a timed wake 2^62 seconds away, so it still never wakes on its
-  own. No issue filed; seen by the #976 machine.
+- Barn writes indefinitely suspended tasks with Toast's `INTNUM_MAX`
+  timestamp. Barn can still read older checkpoints that used 2^62 for
+  the same state. The offline conversion rewrites that older timestamp.
 - `ancestors()` of an object with several parents comes out in a different
   order on Barn (breadth first) than on Toast (depth first). Code that
   depends on that order behaves differently after the switch. No issue filed;
