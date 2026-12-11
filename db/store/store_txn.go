@@ -109,6 +109,9 @@ type txnMeta struct {
 	externalEpoch uint64
 	holdClock     uint64
 	verbMemoHits  []verbResolveKey
+
+	objectEstimate objectByteEstimate
+
 	// verbMemoSeen holds, per memo entry, what recordVerbMemoHit has already
 	// recorded for this txn. It is dropped wherever the scan marks are.
 	verbMemoSeen  map[*verbDispatchMemoEntry]uint8
