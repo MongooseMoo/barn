@@ -178,6 +178,10 @@ func serverIntOption(ctx *Execution, name string, defallt int32) int32 {
 // serverIntOptionIn is serverIntOption read through txn; a nil txn has no
 // $server_options.
 func serverIntOptionIn(txn *dbstore.StoreTxn, name string, defallt int32) int32 {
+	return int32(serverInt64OptionIn(txn, name, int64(defallt)))
+}
+
+func serverInt64OptionIn(txn *dbstore.StoreTxn, name string, defallt int64) int64 {
 	if txn == nil {
 		return defallt
 	}
@@ -189,7 +193,7 @@ func serverIntOptionIn(txn *dbstore.StoreTxn, name string, defallt int32) int32 
 	if err != types.E_NONE || prop.Value.Type() != types.TYPE_INT {
 		return defallt
 	}
-	return int32(prop.Value.Int())
+	return prop.Value.Int()
 }
 
 func localPropertyForRead(ctx *Execution, objID types.ObjID, name string) (dbstore.PropertyView, bool, types.ErrorCode) {

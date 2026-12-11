@@ -35,7 +35,7 @@ type ConnectionManager interface {
 	// connection object. It returns a *HostLookupError when the host has no
 	// address in the requested family and a *TLSHandshakeError when TLS was
 	// requested and the handshake failed.
-	OpenNetworkConnection(request OutboundConnection) (types.ObjID, error)
+	OpenNetworkConnection(ctx context.Context, request OutboundConnection) (types.ObjID, error)
 	// ConnectionNameLookup resolves the connection's remote address; ctx
 	// cancels a reverse lookup that has not answered.
 	ConnectionNameLookup(ctx context.Context, player types.ObjID, rewrite bool) (string, error)
