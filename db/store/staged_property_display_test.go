@@ -138,6 +138,9 @@ func TestOwnedPropertyReadStillConflicts(t *testing.T) {
 	if ec := s.DirectTxn().SetPropertyValue(id, "watched", types.NewInt(2)); ec != types.E_NONE {
 		t.Fatal(ec)
 	}
+	if v, ec := tx.FindLiveProperty(id, "WATCHED"); ec != types.E_NONE || !v.Value.Identical(types.NewInt(0)) {
+		t.Fatalf("repeated snapshot read = %v, code = %v", v.Value, ec)
+	}
 	if ec := tx.Commit(); ec != types.E_INVARG || !tx.ValidationFailed() {
 		t.Fatalf("commit = %v, validation failed = %v", ec, tx.ValidationFailed())
 	}

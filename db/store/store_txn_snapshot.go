@@ -235,20 +235,20 @@ func (tx *StoreTxn) markPropertyReadKey(objID types.ObjID, key string, prop Prop
 		}
 		return
 	}
-	if tx.trackNewReads {
-		if _, seen := tx.propertyReads[rkey]; !seen {
+	if version, seen := tx.propertyReads[rkey]; !seen {
+		if tx.trackNewReads {
 			m := tx.ensureMeta()
 			m.newReads = append(m.newReads, rkey)
 		}
-	}
-	if tx.sampleReadClocks {
-		if _, seen := tx.propertyReads[rkey]; !seen {
+		if tx.sampleReadClocks {
 			m := tx.ensureMeta()
 			lazySet(&m.readClocks, rkey, tx.store.clock.Load())
 			if tx.diag != nil {
 				tx.diag.noteRead(rkey, &prop)
 			}
 		}
+	} else if version == prop.version {
+		return
 	}
 	lazySet(&tx.propertyReads, rkey, prop.version)
 }
