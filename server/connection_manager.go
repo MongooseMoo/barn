@@ -811,7 +811,8 @@ func (cm *ConnectionManager) listenAndRegister(spec listener.Spec, primary bool,
 	if spec.IPv6 {
 		network = "tcp6"
 	}
-	socket, err := net.Listen(network, addr)
+	listen := net.ListenConfig{KeepAlive: -1}
+	socket, err := listen.Listen(context.Background(), network, addr)
 	if err != nil {
 		return listener.Descriptor{}, err
 	}
@@ -958,7 +959,7 @@ func dialOutbound(ctx context.Context, family, network string, request builtins.
 		}
 		return nil, &builtins.HostLookupError{Detail: detail, Err: err}
 	}
-	var dialer net.Dialer
+	dialer := net.Dialer{KeepAlive: -1}
 	socket, err := dialer.DialContext(ctx, network, net.JoinHostPort(addresses[0].String(), fmt.Sprintf("%d", request.Port)))
 	if err != nil || !request.TLS {
 		return socket, err
