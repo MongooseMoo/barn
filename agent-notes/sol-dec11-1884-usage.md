@@ -1,0 +1,26 @@
+<!-- codex-stop: 01a2627b-688e-7ed1-932b-637e861e4800 -->
+- [ ] Verify Toast queue usage and time against ordinary staged queues
+- [ ] Implement and verify remaining Barn accounting gaps
+- [ ] Commit and draft
+
+## Goal
+
+Complete the scheduler usage accounting in #1884 after #2057.
+
+## Oracle
+
+The admitted stock Toast run passed both tests. A disconnected ordinary player's queue reports one future fork at usage -1. In the running fork it reports usage 0 and zero queued background tasks; it returns integer 0 after the queue drains. The first attempt observed the same future state but compared the MOO false token with a YAML boolean. The corrected case compares the MOO value directly before returning the tuple.
+
+Toast moves due tasks to the programmer's queue, activates the queue at the minimum active usage (or zero), and charges the integral wall-clock seconds elapsed in each completed scheduler pass. Its queue falls idle when no task can run. Barn has distinct input lanes and a parallel scheduler, so preserve both scheduling policies while reporting their actual work.
+
+## Baseline and production owners
+
+The exact submitted #2057 code, in a detached verification tree, passed admission and returned E_TYPE on the oracle fixture's first wizard metadata check. The builtin returned scalar 0 instead of a metadata map because it charged the future fork to the task's connected owner rather than its fork activation programmer. Managed logs are `/tmp/barn-1884-usage-baseline.xml` and `/tmp/barn-1884-usage-toast-final.xml`; the scheduled worktree was untouched.
+
+The scheduler's existing ready selection determines when a background queue becomes active. The runtime knows when a selected slice begins admitted work and finishes. The queue tally uses that boundary and excludes admission wait. The scheduler unit test passed ten race-enabled repetitions before tightening the ready-scan accounting to seed simultaneous new queues in one pass.
+
+The disposable verification tree initially failed to build because copying entire engine files from newer master omitted their new task-quota dependencies. Recreated a combined baseline by merging current master into the detached #2057 verification tree and then applying only scoped changes. The candidate passed all five managed checks, including the previously failing disconnected queue and the prior #2057 connection and reader cases. The live branch remains based on master and does not contain #2057's unpublished commits.
+
+## Next step
+
+After #2057 merges, integrate through master and add the verified observer and programmer-count consumer. When input and the background scheduler are active simultaneously, report the larger measured position from their independent schedulers. Exact relative serial usage in that case and forced-input transport backpressure remain distinct from the background scheduler change.
