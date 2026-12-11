@@ -102,9 +102,16 @@ func builtinRenumber(ctx *Execution, args []types.Value) types.Result {
 // The waif's class is the caller (the object whose verb called new_waif)
 // The waif's owner is the programmer (task permissions)
 func builtinNewWaif(ctx *Execution, args []types.Value) types.Result {
-	// Get caller (the object whose verb called new_waif)
-	// In barn, ctx.ThisObj is the object whose verb is currently executing
 	callerID := ctx.ThisObj
+	receiver := ctx.ThisValue
+	if !receiver.IsNone() {
+		switch receiver.Type() {
+		case types.TYPE_OBJ, types.TYPE_ANON:
+			callerID = receiver.ID()
+		default:
+			return types.Err(types.E_INVIND)
+		}
+	}
 
 	// Caller must be a valid object (not $nothing or invalid)
 	if callerID < 0 {
@@ -120,7 +127,7 @@ func builtinNewWaif(ctx *Execution, args []types.Value) types.Result {
 	if errCode != types.E_NONE {
 		return types.Err(types.E_INVIND)
 	}
-	if isAnonymous {
+	if isAnonymous || receiver.IsAnonymous() {
 		return types.Err(types.E_INVARG)
 	}
 
