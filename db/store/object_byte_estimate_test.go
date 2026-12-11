@@ -62,6 +62,45 @@ func TestObjectByteEstimateTracksReadDependencies(t *testing.T) {
 	}
 }
 
+func TestRenewalRebuildsObjectByteEstimateAndCarriesReads(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("estimated object changed=%t", changed), func(t *testing.T) {
+			s := objectEstimateStore(t, 1)
+			s.MarkHotProperty(2, "guard")
+			tx := s.BeginSnapshot(0)
+			defer tx.Release()
+			before, ec := tx.ObjectByteEstimate(1)
+			mustOK(t, ec)
+			if tx.meta == nil || tx.meta.objectEstimate.object == nil {
+				t.Fatal("the original estimate did not populate the memo")
+			}
+			if changed {
+				mustOK(t, s.DirectTxn().SetPropertyValue(1, "prop000", types.NewStr("longer")))
+			}
+			mustOK(t, s.DirectTxn().SetPropertyValue(2, "guard", types.NewInt(1)))
+			_, ec, next := tx.FindPropertyRenewing(2, "guard")
+			mustOK(t, ec)
+			defer next.Release()
+			if changed {
+				if next != tx {
+					t.Fatal("renewal crossed a change to the observed object estimate")
+				}
+				return
+			}
+			if next == tx {
+				t.Fatal("renewal refused an unchanged object estimate")
+			}
+			if next.meta != nil && next.meta.objectEstimate.object != nil {
+				t.Fatal("renewal carried the old object estimate memo")
+			}
+			got, ec := next.ObjectByteEstimate(1)
+			if ec != types.E_NONE || got != before || next.meta == nil || next.meta.objectEstimate.object == nil {
+				t.Fatalf("renewed estimate = %d (%v), want rebuilt estimate %d", got, ec, before)
+			}
+		})
+	}
+}
+
 func TestObjectByteEstimateRefreshesAfterLocalChanges(t *testing.T) {
 	s := objectEstimateStore(t, 1)
 	tx := s.BeginSnapshot(0)
