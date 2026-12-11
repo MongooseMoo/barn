@@ -1,6 +1,7 @@
 <!-- codex-stop: 01a2627b-688e-7ed1-932b-637e861e4800 -->
 - [x] Verify queue selection, terminal reporting and summary safety. | Evidence: run 48707670806 is completed/cancelled with the two known Jepsen summary jobs and three previously cancelled sibling jobs.
 - [x] Implement and test the narrow transition with mocked API data. | Evidence: 14 focused tests passed, #2071's 10 tests passed against the candidate, and CLI help retained the same commands and options.
+- [x] Integrate the landed normal cancellation reporting and retain both test suites. | Evidence: `Ran 15 tests`, `OK`, and help lists `{status,cancel-superseded}` with the original options.
 
 ## Goal
 
@@ -12,7 +13,7 @@ The existing command waits once per sweep, and only if GitHub accepted normal ca
 
 The follow-up fetches all jobs for the same attempt. It requires a cancelled sibling and excludes any run containing a nonterminal cleanup job, unknown job or running summary. Current heads, active merge groups, and other workflows retain their existing handling. Both HTTP 202 responses are labelled accepted. A terminal result is printed only if the REST run read confirms completion. No live cancellation was attempted.
 
-#2071 is open and overlaps the cancellation routine and test imports. The dry merge reports only those two file conflicts. Land #2071 first, then keep this routine, whose normal output passes #2071's exact test, and retain both test classes with the combined imports. The ordinary non-Barn path does not add reads or wait time.
+#2071 landed and overlapped the cancellation routine and test imports. The integration keeps its normal request output and exact test alongside the five-minute revalidation tests. The ordinary non-Barn path does not add reads or wait time.
 
 References: [GitHub workflow cancellation](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-cancellation) · [Force cancel an Actions run](https://docs.github.com/en/rest/actions/workflow-runs#force-cancel-a-workflow-run)
 
@@ -27,3 +28,5 @@ Metadata, original artifact files and the two local merges are under `.tmp`, ind
 **Finish superseded cancellations blocked by queued read-only summaries**
 
 After GitHub accepts a normal cancellation, check again after its cancellation window. Force cancellation only for a still-superseded Barn run on the same attempt whose only unfinished jobs are verified read-only summaries. Report an accepted request and a confirmed terminal outcome separately. The command retains its existing options. The focused queue tests and #2071's acceptance-reporting test passed with mocked API calls.
+
+The coordinator prepared a public campaign snapshot for inclusion with this integration.

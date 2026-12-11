@@ -102,3 +102,32 @@ func TestRestoredTimedSuspensionResumedEarlyIsReadyNow(t *testing.T) {
 		t.Fatalf("resumed task's scheduling start %v is after now %v", start, now)
 	}
 }
+
+func TestCheckpointDoesNotReindexInterruptedReader(t *testing.T) {
+	const player types.ObjID = 7
+	_, reloaded := checkpointToastImport(t, func(rt *Runtime, id int64) []task.Snapshot {
+		reader := rt.GetTask(id)
+		reader.SetReadingPlayer(player)
+		if rt.taskManager.FindReadingTask(player) != reader {
+			t.Fatal("suspended reader was missing before checkpoint")
+		}
+		_, suspended := rt.TaskSnapshots()
+		return suspended
+	})
+	saved := reloaded.SuspendedTasks[0].Snapshot
+	if saved.State != task.TaskQueued || !saved.WakeValue.Equal(types.NewErr(types.E_INTRPT)) {
+		t.Fatalf("interrupted reader decoded as state %v with wake %v", saved.State, saved.WakeValue)
+	}
+	store, err := reloaded.NewStoreFromDatabase()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := newTestRuntimeWithBuiltins(t, store)
+	defer rt.Stop()
+	if err := rt.LoadSuspendedTasks(reloaded.SuspendedTasks); err != nil {
+		t.Fatal(err)
+	}
+	if rt.GetTask(saved.ID) == nil || rt.taskManager.FindReadingTask(player) != nil {
+		t.Fatal("restored continuation replaced an input waiter")
+	}
+}

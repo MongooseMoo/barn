@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/MongooseMoo/barn/config"
+	dbstore "github.com/MongooseMoo/barn/db/store"
 
 	"github.com/MongooseMoo/barn/internal/listener"
 	taskpkg "github.com/MongooseMoo/barn/task"
@@ -26,7 +27,7 @@ type ConnectionManager interface {
 	ConnectedPlayers(showAll bool) []types.ObjID
 	BootPlayer(player types.ObjID) error
 	RecyclePlayer(player types.ObjID) error
-	SwitchPlayer(oldPlayer, newPlayer types.ObjID) error
+	SwitchPlayerWithOptions(oldPlayer, newPlayer types.ObjID, silent bool) error
 	GetListenPort() int
 	ListenerInfos() []listener.Info
 	AddListener(spec listener.Spec) (listener.Descriptor, error)
@@ -1581,30 +1582,35 @@ func builtinSwitchPlayer(ctx *Execution, args []types.Value) types.Result {
 	if !isObjectRef(args[1]) {
 		return types.Err(types.E_TYPE)
 	}
+	silent := false
 	if len(args) == 3 {
-		if _, ok := flagArg(args[2]); !ok {
+		var ok bool
+		if silent, ok = flagArg(args[2]); !ok {
 			return types.Err(types.E_TYPE)
 		}
 	}
 	cm := hostOf(ctx).ConnManager
-	if cm == nil {
+	oldPlayer, newPlayer := args[0].ID(), args[1].ID()
+	if cm == nil || oldPlayer == newPlayer || resolveLiveConnection(ctx, oldPlayer) == nil {
 		return types.Err(types.E_INVARG)
 	}
-	if resolveConnection(ctx, args[0].ID()) == nil {
+	tx := readTxn(ctx)
+	if isUser, err := tx.HasObjectFlag(newPlayer, dbstore.FlagUser); err != types.E_NONE || !isUser {
 		return types.Err(types.E_INVARG)
 	}
-	if ctx != nil && !readTxn(ctx).IsDirect() {
+	if !tx.IsDirect() {
 		enqueuePendingEffect(ctx, taskpkg.PendingEffect{
 			Kind: taskpkg.PendingEffectConnectionSwitch,
 			ConnectionSwitch: taskpkg.PendingConnectionSwitch{
-				OldPlayer: args[0].ID(),
-				NewPlayer: args[1].ID(),
+				OldPlayer: oldPlayer,
+				NewPlayer: newPlayer,
+				Silent:    silent,
 			},
 		})
 		return types.Ok(types.NewInt(0))
 	}
 
-	if err := cm.SwitchPlayer(args[0].ID(), args[1].ID()); err != nil {
+	if err := cm.SwitchPlayerWithOptions(oldPlayer, newPlayer, silent); err != nil {
 		return types.Err(types.E_INVARG)
 	}
 	return types.Ok(types.NewInt(0))

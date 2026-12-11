@@ -4,11 +4,11 @@ status: each queue entry; the head entry's merge_group jobs with the runner
 each one holds or how long it has waited; what every barn-merge runner is
 running; superseded runs still queued; and the problems among those.
 
-cancel-superseded: cancel queued runs that can no longer matter. A master push
-run is superseded by a newer queued run of the same workflow; a pull_request
-run by a newer commit on its pull request, or by the pull request closing. Only
-queued runs are cancelled. After normal cancellation, known read-only
-summaries can be force-cancelled if they are still the only queued jobs.
+cancel-superseded: request cancellation for queued runs that can no longer matter.
+A master push run is superseded by a newer queued run of the same workflow; a
+pull_request run by a newer commit on its pull request, or by the pull request
+closing. Only runs reported as queued are selected. After normal cancellation,
+known read-only summaries can be force-cancelled if they are the only queued jobs.
 """
 
 import argparse
