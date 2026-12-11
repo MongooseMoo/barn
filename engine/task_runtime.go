@@ -79,6 +79,12 @@ var debugRetry = os.Getenv("BARN_DEBUG_RETRY") != ""
 // runTask executes a task's code using the bytecode VM
 func (s *Runtime) runTask(t *Task) (retErr error) {
 	defer t.ReleaseAdmission()
+	owner, background := t.BackgroundQueueOwner()
+	var elapsed int64
+	if background {
+		s.scheduler.beginBackgroundQueueSlice(owner)
+		defer func() { s.scheduler.finishBackgroundQueueSlice(owner, elapsed) }()
+	}
 	scope, _, cancel, err := s.enterBackground(t)
 	defer cancel()
 	if err != nil {
@@ -93,7 +99,14 @@ func (s *Runtime) runTask(t *Task) (retErr error) {
 	if t.GetState() == task.TaskQueued && !t.TryClaimQueued() {
 		return nil
 	}
+	var start int64
+	if background {
+		start = time.Now().Unix()
+	}
 	_, err = s.runTaskAdmitted(t, scope, true)
+	if background {
+		elapsed = max(int64(0), time.Now().Unix()-start)
+	}
 	return err
 }
 
