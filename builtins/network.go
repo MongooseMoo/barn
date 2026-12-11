@@ -1299,8 +1299,10 @@ func builtinNotify(ctx *Execution, args []types.Value) types.Result {
 		noNewline = true
 	}
 	// Capture framing now: connection options may change before the task's
-	// deferred output is published.
-	note := taskpkg.PendingNotification{Player: player, Message: message, NoFlush: noFlush, NoNewline: noNewline, CommandDiagnostic: ctx.CommandDiagnostic}
+	// deferred output is published. The MOO no_flush argument only controls
+	// admission below. Accepted output is sent at publication even when the
+	// recipient is idle.
+	note := taskpkg.PendingNotification{Player: player, Message: message, NoNewline: noNewline, CommandDiagnostic: ctx.CommandDiagnostic}
 	// Toast enqueue_output (network.cc): with output already queued, a line
 	// that would take the queue past max_queued_output first pushes what the
 	// peer accepts; if the line still does not fit and no_flush forbids

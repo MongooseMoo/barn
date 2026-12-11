@@ -367,11 +367,8 @@ func TestNoFlushNotifyDropsLineThatOverflowsQueuedOutput(t *testing.T) {
 	}
 
 	FlushPendingEffects(ctx)
-	if len(conn.buffered) != 2 || conn.buffered[1] != "small" {
-		t.Fatalf("buffered after flush = %d lines, want the first oversized line and small", len(conn.buffered))
-	}
-	if len(conn.sent) != 1 {
-		t.Fatalf("sent after flush = %d lines, want the flushing line", len(conn.sent))
+	if len(conn.buffered) != 0 || len(conn.sent) != 3 || conn.sent[0] != big.Str() || conn.sent[1] != "small" || conn.sent[2] != big.Str() {
+		t.Fatalf("after publication: sent=%d buffered=%d, want all three accepted lines in order", len(conn.sent), len(conn.buffered))
 	}
 }
 
@@ -391,7 +388,7 @@ func TestNoFlushNotifyCountsConnectionBufferAsQueuedOutput(t *testing.T) {
 	}
 }
 
-func TestNotifyDefersNoFlushBufferUntilTransactionFlush(t *testing.T) {
+func TestNotifySendsAcceptedNoFlushOutputAtPublication(t *testing.T) {
 	conn := &stubConn{id: 7}
 	store := dbstore.NewStore()
 	ctx := ctxWithConnManager(&stubConnManager{conn: conn})
@@ -403,16 +400,13 @@ func TestNotifyDefersNoFlushBufferUntilTransactionFlush(t *testing.T) {
 	if res.IsError() {
 		t.Fatalf("notify failed: %v", res.Error)
 	}
-	if len(conn.buffered) != 0 {
-		t.Fatalf("buffered before flush = %#v, want none", conn.buffered)
+	if len(conn.sent) != 0 || len(conn.buffered) != 0 {
+		t.Fatalf("before publication: sent=%q buffered=%q, want no output", conn.sent, conn.buffered)
 	}
 
 	FlushPendingEffects(ctx)
-	if len(conn.sent) != 0 {
-		t.Fatalf("sent after no-flush notify = %#v, want none", conn.sent)
-	}
-	if len(conn.buffered) != 1 || conn.buffered[0] != "held" {
-		t.Fatalf("buffered after flush = %#v, want held", conn.buffered)
+	if len(conn.buffered) != 0 || len(conn.sent) != 1 || conn.sent[0] != "held" {
+		t.Fatalf("after publication: sent=%q buffered=%q, want held delivered", conn.sent, conn.buffered)
 	}
 }
 
