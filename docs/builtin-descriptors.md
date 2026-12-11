@@ -61,6 +61,14 @@ separate: the existing hidden extensions remain callable when enabled. Runtime
 feature reporting and profile manifests obtain builtin presence from the actual
 registry, including hidden functions.
 
+Barn's no-argument `function_info()` lists visible functions alphabetically by
+name. Its named form returns the same descriptor as the corresponding list
+entry. Bytecode IDs use descriptor registration order independently. Stock
+Toast lists its registered functions in registration order and exposes a
+different set of extensions. When checking shared builtin signatures across
+profiles, compare the named rows and account for the selected profile and
+runtime options.
+
 The canonical stock WSL Toast oracle does not register `background_test`,
 `malloc_stats`, `read_stdin`, or `finished_tasks`. Barn's default availability of
 these implementations is an explicit extension policy, not a stock Toast claim.
