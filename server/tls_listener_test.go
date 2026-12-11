@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -160,25 +161,29 @@ func TestRuntimeTLSListenerReadsKeyPairAtEachHandshake(t *testing.T) {
 		t.Fatalf("AddListener with key pair not yet on disk: %v", err)
 	}
 	addr := runtimeListenerBoundAddress(t, cm, desc)
+	first, second := selfSignedCertificate(t), selfSignedCertificate(t)
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(first.CertificatePEM) || !roots.AppendCertsFromPEM(second.CertificatePEM) {
+		t.Fatal("load test certificates into the root pool")
+	}
+	config := &tls.Config{RootCAs: roots, ServerName: "localhost"}
 
 	dial := func() (*tls.Conn, error) {
 		dialer := &net.Dialer{Timeout: 2 * time.Second}
-		return tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{InsecureSkipVerify: true})
+		return tls.DialWithDialer(dialer, "tcp", addr, config)
 	}
 	if conn, err := dial(); err == nil {
 		_ = conn.Close()
 		t.Fatal("handshake succeeded with no key pair on disk")
 	}
 
-	install := func() testCertificate {
-		cert := selfSignedCertificate(t)
+	install := func(cert testCertificate) {
 		if err := os.WriteFile(certPath, cert.CertificatePEM, 0o600); err != nil {
 			t.Fatalf("write cert: %v", err)
 		}
 		if err := os.WriteFile(keyPath, cert.PrivateKeyPEM, 0o600); err != nil {
 			t.Fatalf("write key: %v", err)
 		}
-		return cert
 	}
 	served := func() []byte {
 		conn, err := dial()
@@ -189,9 +194,11 @@ func TestRuntimeTLSListenerReadsKeyPairAtEachHandshake(t *testing.T) {
 		return conn.ConnectionState().PeerCertificates[0].Raw
 	}
 
-	first := install()
-	if got := served(); string(got) != string(first.Certificate.Certificate[0]) {
-		t.Fatal("first connection was not served the installed certificate")
+	install(first)
+	for range 4 {
+		if got := served(); string(got) != string(first.Certificate.Certificate[0]) {
+			t.Fatal("connection was not served the installed certificate")
+		}
 	}
 	if err := os.Remove(keyPath); err != nil {
 		t.Fatalf("remove key: %v", err)
@@ -208,9 +215,41 @@ func TestRuntimeTLSListenerReadsKeyPairAtEachHandshake(t *testing.T) {
 		_ = conn.Close()
 		t.Fatal("handshake succeeded with a key that does not match the certificate")
 	}
-	second := install()
-	if got := served(); string(got) != string(second.Certificate.Certificate[0]) {
-		t.Fatal("connection after replacing the files was not served the new certificate")
+	install(second)
+	for range 4 {
+		if got := served(); string(got) != string(second.Certificate.Certificate[0]) {
+			t.Fatal("connection after replacing the files was not served the new certificate")
+		}
+	}
+}
+
+func TestConcurrentTLSListenerReadsShareParsedCertificate(t *testing.T) {
+	certPath, keyPath := writeSelfSignedCertificate(t)
+	pair := listenerKeyPair{certPath: certPath, keyPath: keyPath}
+	const workers = 16
+	var results [workers]*tls.Certificate
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range workers {
+		wg.Go(func() {
+			<-start
+			cert, err := pair.read()
+			if err != nil {
+				t.Errorf("load certificate: %v", err)
+				return
+			}
+			results[i] = cert
+		})
+	}
+	close(start)
+	wg.Wait()
+	if results[0] == nil {
+		t.Fatal("no cached certificate")
+	}
+	for i, result := range results[1:] {
+		if result != results[0] {
+			t.Errorf("reader %d did not reuse the validated certificate", i+1)
+		}
 	}
 }
 
@@ -357,6 +396,24 @@ func BenchmarkTLSListenerKeyPair(b *testing.B) {
 			if _, err := os.ReadFile(keyPath); err != nil {
 				b.Fatal(err)
 			}
+		}
+	})
+	b.Run("concurrent_cold_cache", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			pair := listenerKeyPair{certPath: certPath, keyPath: keyPath}
+			var wg sync.WaitGroup
+			start := make(chan struct{})
+			for range 16 {
+				wg.Go(func() {
+					<-start
+					if _, err := pair.read(); err != nil {
+						b.Error(err)
+					}
+				})
+			}
+			close(start)
+			wg.Wait()
 		}
 	})
 }
