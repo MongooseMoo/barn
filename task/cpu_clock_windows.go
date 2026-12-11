@@ -15,11 +15,10 @@ var cpuTick time.Duration
 
 var getThreadTimes = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetThreadTimes")
 
-type threadCPUClock windows.Handle
+type threadCPUClock uint32
 
 func openThreadCPUClock() (threadCPUClock, error) {
-	thread, err := windows.OpenThread(windows.THREAD_QUERY_LIMITED_INFORMATION, false, windows.GetCurrentThreadId())
-	return threadCPUClock(thread), err
+	return threadCPUClock(windows.GetCurrentThreadId()), nil
 }
 
 // read is called at every 1,024-tick checkpoint, so it must not allocate.
@@ -27,8 +26,19 @@ func openThreadCPUClock() (threadCPUClock, error) {
 // the heap on each call; syscall.SyscallN keeps them alive on the stack, as
 // x/sys's generated wrappers do.
 func (c threadCPUClock) read() (time.Duration, error) {
+	thread := windows.CurrentThread()
+	if uint32(c) != windows.GetCurrentThreadId() {
+		// The active CPU interval keeps its owner bound to this thread ID.
+		// A timer callback needs a real handle, scoped to this query.
+		var err error
+		thread, err = windows.OpenThread(windows.THREAD_QUERY_LIMITED_INFORMATION, false, uint32(c))
+		if err != nil {
+			return 0, err
+		}
+		defer windows.CloseHandle(thread)
+	}
 	var created, exited, kernel, user windows.Filetime
-	ok, _, errno := syscall.SyscallN(getThreadTimes.Addr(), uintptr(c), uintptr(unsafe.Pointer(&created)),
+	ok, _, errno := syscall.SyscallN(getThreadTimes.Addr(), uintptr(thread), uintptr(unsafe.Pointer(&created)),
 		uintptr(unsafe.Pointer(&exited)), uintptr(unsafe.Pointer(&kernel)), uintptr(unsafe.Pointer(&user)))
 	if ok == 0 {
 		return 0, errno
@@ -37,4 +47,4 @@ func (c threadCPUClock) read() (time.Duration, error) {
 	return time.Duration(interval) * (100 * time.Nanosecond), nil
 }
 
-func (c threadCPUClock) close() { _ = windows.CloseHandle(windows.Handle(c)) }
+func (threadCPUClock) close() {}
