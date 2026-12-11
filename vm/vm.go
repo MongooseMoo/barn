@@ -290,7 +290,9 @@ type StackFrame struct {
 }
 
 func (frame *StackFrame) noteFinalizationRoot(value types.Value) {
-	frame.noNonLocalFinalizationRoots = frame.noNonLocalFinalizationRoots && !value.CouldHoldFinalizable()
+	if value.CouldHoldFinalizable() {
+		frame.noNonLocalFinalizationRoots = false
+	}
 }
 
 func (frame *StackFrame) setLocal(index int, value types.Value) {
