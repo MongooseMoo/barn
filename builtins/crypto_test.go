@@ -93,15 +93,53 @@ func TestCryptRoundsHonored(t *testing.T) {
 	}
 }
 
-func TestValueHashHidesAnonymousObjectIdentity(t *testing.T) {
+func TestValueDigestsUsePublicAnonymousLiteral(t *testing.T) {
 	ctx := newTestExecution()
-	first := admitTestBuiltin("value_hash", ctx, []types.Value{types.NewAnon(12)})
-	second := admitTestBuiltin("value_hash", ctx, []types.Value{types.NewAnon(13)})
-	if first.IsError() || second.IsError() {
-		t.Fatalf("value_hash failed: first=%+v second=%+v", first, second)
+	for _, anon := range []types.Value{types.NewAnon(12), types.NewAnon(13)} {
+		for _, tc := range []struct {
+			value   types.Value
+			literal string
+		}{
+			{anon, `*anonymous*`},
+			{types.NewMap([][2]types.Value{{types.NewStr("group"), types.NewList([]types.Value{anon})}}), `["group" -> {*anonymous*}]`},
+		} {
+			for _, operation := range []struct {
+				value, text string
+				options     []types.Value
+			}{
+				{"value_hash", "string_hash", nil},
+				{"value_hmac", "string_hmac", []types.Value{types.NewStr("key")}},
+			} {
+				got := admitTestBuiltin(operation.value, ctx, append([]types.Value{tc.value}, operation.options...))
+				want := admitTestBuiltin(operation.text, ctx, append([]types.Value{types.NewStr(tc.literal)}, operation.options...))
+				if got.IsError() || want.IsError() || !got.Val.Identical(want.Val) {
+					t.Errorf("%s differs from public literal %s", operation.value, tc.literal)
+				}
+			}
+		}
 	}
-	if first.Val.Str() != second.Val.Str() {
-		t.Fatalf("distinct anonymous hashes differ: %q != %q", first.Val.Str(), second.Val.Str())
+}
+
+func TestValueDigestLiteralQuota(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		args  []types.Value
+		limit int
+		want  types.ErrorCode
+	}{
+		{"value_hash", []types.Value{types.NewStr("x")}, 3, types.E_NONE},
+		{"value_hmac", []types.Value{types.NewStr("x"), types.NewStr("key")}, 3, types.E_NONE},
+		{"value_hash", []types.Value{types.NewStr("x"), types.NewStr("unknown")}, 2, types.E_QUOTA},
+		{"value_hmac", []types.Value{types.NewStr("x"), types.NewStr("~X0")}, 2, types.E_QUOTA},
+	} {
+		ctx := newTestExecution()
+		ctx.PendingEffects = []task.PendingEffect{{
+			Kind:          task.PendingEffectServerOptions,
+			ServerOptions: &task.PendingServerOptions{MaxStringConcat: tc.limit, MaxConcatCatchable: true},
+		}}
+		if got := admitTestBuiltin(tc.name, ctx, tc.args); got.Error != tc.want {
+			t.Errorf("%s with limit %d got %v, want %v", tc.name, tc.limit, got.Error, tc.want)
+		}
 	}
 }
 

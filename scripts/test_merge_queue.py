@@ -1,10 +1,11 @@
 from contextlib import redirect_stdout
-from io import StringIO
-from subprocess import CompletedProcess
-import unittest
 from datetime import datetime, timezone
+from io import StringIO
+from subprocess import CalledProcessError, CompletedProcess
+import unittest
 from unittest.mock import call, patch
 
+import merge_queue
 from merge_queue import cancel_superseded, pools, problems, superseded
 
 
@@ -35,7 +36,113 @@ class SupersededTest(unittest.TestCase):
         self.assertEqual([], superseded(runs, {}))
 
 
+class JepsenCancellationTest(unittest.TestCase):
+    original = dict(run(83, "pull_request", "Jepsen checkpoint", "fix/a"),
+                    path=".github/workflows/jepsen.yml", run_attempt=1, status="queued")
+    cancelled = {"name": "Stage run (healthy)", "status": "completed", "conclusion": "cancelled"}
+    summary = {"name": "Checkpoint stage schedule and negative controls", "status": "queued"}
+
+    def sweep(self, current=None, jobs=None, stale=True, errors=(None, None)):
+        output = StringIO()
+        with (patch.object(merge_queue, "collect", side_effect=[
+                  {"stale": [self.original]}, {"stale": [self.original] if stale else []}]),
+              patch.object(merge_queue, "request_cancellation", side_effect=errors) as request,
+              patch.object(merge_queue, "gh", return_value=current or self.original),
+              patch.object(merge_queue, "paged", return_value=jobs if jobs is not None else
+                           [self.cancelled, self.summary]) as get_jobs,
+              patch.object(merge_queue.time, "sleep") as wait, redirect_stdout(output)):
+            status = merge_queue.cancel_superseded(merge_queue.REPO, "master")
+        return status, [call.args[1] for call in request.call_args_list], output.getvalue(), wait, get_jobs
+
+    def test_accepted_force_request_is_separate_from_terminal_confirmation(self):
+        status, endpoints, output, wait, get_jobs = self.sweep()
+        self.assertEqual(0, status)
+        self.assertEqual(["cancel", "force-cancel"], endpoints)
+        wait.assert_called_once_with(300)
+        get_jobs.assert_called_once_with(
+            "repos/MongooseMoo/barn/actions/runs/83/attempts/1/jobs", "jobs")
+        self.assertIn("83: force-cancellation request accepted", output)
+        self.assertNotIn("completed/cancelled", output)
+
+    def test_completed_or_current_or_new_attempt_cannot_force_cancel(self):
+        for current, stale in [
+            (dict(self.original, status="completed", conclusion="cancelled"), True),
+            (self.original, False),
+            (dict(self.original, run_attempt=2), True),
+            (dict(self.original, status="in_progress"), True),
+        ]:
+            with self.subTest(current=current, stale=stale):
+                _, endpoints, output, _, _ = self.sweep(current=current, stale=stale)
+                self.assertEqual(["cancel"], endpoints)
+                self.assertEqual(current["status"] == "completed", "completed/cancelled" in output)
+
+    def test_missing_jobs_cleanup_running_jobs_and_no_cancelled_job_are_excluded(self):
+        for jobs in [[], [self.cancelled], [self.summary],
+                     [self.cancelled, dict(self.summary, status="in_progress")],
+                     [self.cancelled, self.summary, {"name": "Cleanup", "status": "queued"}]]:
+            with self.subTest(jobs=jobs):
+                self.assertEqual(["cancel"], self.sweep(jobs=jobs)[1])
+
+    def test_normal_rejection_never_escalates(self):
+        status, endpoints, _, wait, get_jobs = self.sweep(errors=("HTTP 409",))
+        self.assertEqual((1, ["cancel"]), (status, endpoints))
+        wait.assert_not_called()
+        get_jobs.assert_not_called()
+
+    def test_normal_completion_conflict_rechecks_run_without_escalating(self):
+        error = "gh: Cannot cancel a workflow run that is completed. (HTTP 409)"
+        status, endpoints, output, wait, get_jobs = self.sweep(
+            current=dict(self.original, status="completed", conclusion="success"), errors=(error,))
+        self.assertEqual((0, ["cancel"]), (status, endpoints))
+        self.assertIn("83 pull_request Jepsen checkpoint on fix/a: already completed/success", output)
+        self.assertIn("accepted cancellation requests for 0 of 1", output)
+        self.assertIn("GitHub confirmed 1 superseded run(s) already completed", output)
+        wait.assert_not_called()
+        get_jobs.assert_not_called()
+
+    def test_unconfirmed_completion_conflict_remains_an_error(self):
+        error = "gh: Cannot cancel a workflow run that is completed. (HTTP 409)"
+        for current in [self.original, dict(self.original, status="in_progress"),
+                        dict(self.original, status="completed", run_attempt=2)]:
+            with self.subTest(current=current):
+                status, endpoints, output, wait, get_jobs = self.sweep(current=current, errors=(error,))
+                self.assertEqual((1, ["cancel"]), (status, endpoints))
+                self.assertIn(f"failed: {error}", output)
+                self.assertIn(f"run status check returned {current['status']} (attempt {current['run_attempt']})", output)
+                self.assertNotIn("already completed", output)
+                wait.assert_not_called()
+                get_jobs.assert_not_called()
+
+    def test_only_reviewed_queued_summary_names_are_eligible_for_each_workflow(self):
+        for path, name, eligible in [
+            (".github/workflows/elle.yml", "Serializable histories and negative control", True),
+            (".github/workflows/ci.yml", "Cross-engine checkpoint restart", True),
+            (".github/workflows/ci.yml", "MOO conformance suite", False),
+            (".github/workflows/ci.yml", self.summary["name"], False),
+        ]:
+            with self.subTest(path=path, name=name):
+                self.assertEqual(eligible, merge_queue.orphaned_summaries(
+                    dict(self.original, path=path),
+                    [self.cancelled, {"name": name, "status": "queued"}]))
+
+
 class CancelSupersededTest(unittest.TestCase):
+    def test_failed_completion_read_is_reported_and_sweep_continues(self):
+        stale = [run(1, "push", "Toast check", "master"),
+                 run(2, "pull_request", "Toast reads", "fix/a")]
+        error = "gh: Cannot cancel a workflow run that is completed. (HTTP 409)"
+        output = StringIO()
+        path = "repos/owner/repo/actions/runs/1"
+        with (patch("merge_queue.collect", return_value={"stale": stale}),
+              patch("merge_queue.request_cancellation", side_effect=[error, None]),
+              patch("merge_queue.gh", side_effect=CalledProcessError(
+                  1, ("gh", "api", path), stderr="gh: Server error (HTTP 500)")) as get_run,
+              redirect_stdout(output)):
+            self.assertEqual(1, cancel_superseded("owner/repo", "master"))
+        get_run.assert_called_once_with("api", path)
+        self.assertIn(f"failed: {error}; run status check failed: gh: Server error (HTTP 500)", output.getvalue())
+        self.assertIn("accepted cancellation requests for 1 of 2", output.getvalue())
+
     def test_reports_request_acceptance_and_failure(self):
         stale = [run(1, "push", "Toast check", "master"),
                  run(2, "pull_request", "Toast reads", "fix/a")]

@@ -8,6 +8,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MongooseMoo/barn/builtins"
@@ -79,6 +80,7 @@ type TCPTransport struct {
 	mu        sync.Mutex
 	closeOnce sync.Once
 	closeErr  error
+	closing   atomic.Bool
 	tState    telnetState
 	tCommand  []byte
 	lineBuf   strings.Builder
@@ -305,7 +307,11 @@ func (t *TCPTransport) writeWithDeadline(write func() error) (err error) {
 	defer t.mu.Unlock()
 
 	defer func() {
-		if err == nil {
+		// A plain TCP socket has no other writer: the next output always
+		// overwrites this deadline and idle readers use a separate deadline.
+		// Keep clearing for wrappers (TLS reads can write) and on a close race
+		// so the real socket reports its usual deadline error there.
+		if _, plainTCP := t.conn.(*net.TCPConn); err == nil && (!plainTCP || t.closing.Load()) {
 			err = t.conn.SetWriteDeadline(time.Time{})
 		}
 		if err != nil {
@@ -377,7 +383,10 @@ func (t *TCPTransport) writeOutputBatch(notes []task.PendingNotification) (int, 
 
 // Close interrupts I/O once, independently of the write mutex.
 func (t *TCPTransport) Close() error {
-	t.closeOnce.Do(func() { t.closeErr = t.conn.Close() })
+	t.closeOnce.Do(func() {
+		t.closing.Store(true)
+		t.closeErr = t.conn.Close()
+	})
 	return t.closeErr
 }
 

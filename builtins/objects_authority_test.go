@@ -52,6 +52,8 @@ func TestChangeParentsRequiresObjectControlAndParentFertility(t *testing.T) {
 	}{
 		{name: "owner", programmer: 2, parentFlags: 0, want: types.E_NONE},
 		{name: "wizard", programmer: 4, isWizard: true, parentFlags: 0, want: types.E_NONE},
+		{name: "effective wizard despite stale context", programmer: 4, want: types.E_NONE},
+		{name: "cached wizard flag grants no control", programmer: 3, isWizard: true, parentFlags: dbstore.FlagFertile, want: types.E_PERM},
 		{name: "writable target and fertile parent", programmer: 3, targetFlags: dbstore.FlagWrite, parentFlags: dbstore.FlagFertile, want: types.E_PERM},
 		{name: "uncontrolled target", programmer: 3, parentFlags: dbstore.FlagFertile, want: types.E_PERM},
 		{name: "owner and foreign infertile parent", programmer: 2, foreignParent: true, want: types.E_PERM},

@@ -60,7 +60,7 @@ func applyChildrenDeltas(children []types.ObjID, deltas []contentsDelta) []types
 // Consecutive removals only depend on membership, so one pass keeps their
 // survivors in the order of the current immutable image.
 func applyContentsDeltas(contents []types.ObjID, deltas []contentsDelta) []types.ObjID {
-	// An insertion at the end must allocate before writing to published storage.
+	// Clip the borrowed slice so an append cannot write into a published image.
 	result := slices.Clip(contents)
 	for i := 0; i < len(deltas); {
 		d := deltas[i]

@@ -660,6 +660,7 @@ func (tx *StoreTxn) writeLocalPropertyFast(lp *localPropWrite, prop *Property, d
 	if cache := tx.propResolve; cache != nil && cache.ownedGeneration != 0 {
 		cache.invalidateOwnedPropValue(lp.key)
 	}
+	tx.invalidateObjectByteEstimate()
 	prop.clear = false
 	prop.value = value
 	lp.obj.properties.updateAt(lp.key, lp.baseIdx, lp.setIdx, *prop)
@@ -998,8 +999,7 @@ func (tx *StoreTxn) AllowsProperty(programmer types.ObjID, prop PropertyView, pe
 	if programmer == prop.Owner || prop.Perms.Has(permission) {
 		return true
 	}
-	wizard, ec := tx.HasObjectFlag(programmer, FlagWizard)
-	return ec == types.E_NONE && wizard
+	return tx.IsWizard(programmer)
 }
 
 func (tx *StoreTxn) stagePropertyClear(objID types.ObjID, obj *Object, actualName string, prop Property) {

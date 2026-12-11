@@ -1,9 +1,73 @@
 package types
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 )
+
+func BenchmarkListRangeReplacementWidths(b *testing.B) {
+	for _, length := range []int{64, 1000, 8192} {
+		values := make([]Value, length)
+		for i := range values {
+			values[i] = NewInt(int64(i))
+		}
+		for _, width := range []int{2, length / 2, length - 8} {
+			for _, warm := range []bool{false, true} {
+				b.Run(fmt.Sprintf("%d/remove_%d/warm_%t", length, width, warm), func(b *testing.B) {
+					b.ReportAllocs()
+					base := NewList(values)
+					if warm {
+						base.ByteSize()
+						base.MayHoldFinalizable()
+					}
+					replacement := NewList2(NewInt(91), NewInt(92))
+					prefix := (length - width) / 2
+					for b.Loop() {
+						source := base
+						if !warm {
+							source = NewList(values)
+						}
+						result := source.ReplaceListRange(prefix, prefix+width, replacement)
+						if result.Len() != length-width+2 || result.MayHoldFinalizable() {
+							b.Fatal("invalid range result")
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+func BenchmarkListRangeTailGrowth(b *testing.B) {
+	values := make([]Value, 1000)
+	for i := range values {
+		values[i] = NewInt(int64(i))
+	}
+	base := NewList(values)
+	base.ByteSize()
+	base.MayHoldFinalizable()
+	for _, pair := range []bool{false, true} {
+		b.Run(fmt.Sprintf("literal_pair_%t", pair), func(b *testing.B) {
+			b.ReportAllocs()
+			replacement := NewList2(NewInt(91), NewInt(92))
+			for b.Loop() {
+				result := base
+				for range 100 {
+					end := result.Len()
+					if pair {
+						result = result.ReplaceListRangeWithIntPair(end, end, 91, 92)
+					} else {
+						result = result.ReplaceListRange(end, end, replacement)
+					}
+				}
+				if result.Len() != 1200 || result.Get(1200).Int() != 92 || base.Len() != 1000 {
+					b.Fatal("invalid tail replacement")
+				}
+			}
+		})
+	}
+}
 
 func TestReverseListPreservesMetadata(t *testing.T) {
 	first, last := NewInt(1), NewStr("last")
@@ -124,5 +188,40 @@ func TestReplaceSmallListRangeKeepsColdSourceAndAliases(t *testing.T) {
 				t.Fatalf("small result allocations = %g, want 1", allocs)
 			}
 		})
+	}
+}
+
+func TestReplaceWideListRangeResolvesOnlyKeptFinalizers(t *testing.T) {
+	for _, position := range []int{0, 32, 63} {
+		values := make([]Value, 64)
+		for i := range values {
+			values[i] = NewInt(int64(i))
+		}
+		ref := NewSingletonList(NewWaif(0, 0))
+		values[position] = ref
+		base := NewList(values)
+		insert := NewList2(NewInt(91), NewInt(92))
+		result := base.ReplaceListRange(4, 60, insert)
+		want := NewList(slices.Concat(values[:4], insert.Elements(), values[60:]))
+		if !result.Equal(want) || result.ByteSize() != want.ByteSize() || result.MayHoldFinalizable() != (position != 32) {
+			t.Fatalf("reference at %d: incorrect replacement %v", position, result)
+		}
+		if base.sliceList().cachedFinalizableState() != finalizableUnknown || base.Get(position+1) != ref {
+			t.Fatalf("reference at %d: replacement inspected or modified the source", position)
+		}
+	}
+}
+
+func TestReplaceListRangeTailGrowthPreservesAliases(t *testing.T) {
+	base := NewList([]Value{NewInt(1), NewInt(2), NewInt(3), NewInt(4)})
+	prefix := base.ReplaceListRange(4, 4, NewList2(NewInt(5), NewInt(6)))
+	tainted := prefix.ReplaceListRange(6, 6, NewSingletonList(NewWaif(0, 0)))
+	first := prefix.ReplaceListRangeWithIntPair(6, 6, 21, 22)
+	second := prefix.ReplaceListRangeWithIntPair(6, 6, 31, 32)
+	if tainted.Get(7).Type() != TYPE_WAIF || !tainted.MayHoldFinalizable() ||
+		first.Get(7).Int() != 21 || second.Get(7).Int() != 31 || first.MayHoldFinalizable() || second.MayHoldFinalizable() ||
+		base.Len() != 4 || prefix.String() != "{1, 2, 3, 4, 5, 6}" ||
+		first.ByteSize() != ListBytes(first.Elements()) || second.ByteSize() != ListBytes(second.Elements()) {
+		t.Fatal("tail replacements changed aliases, values, byte size, or finalization")
 	}
 }

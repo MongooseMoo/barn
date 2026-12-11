@@ -196,12 +196,10 @@ func (database *Database) readObjectV4(r *bufio.Reader, slot types.ObjID) (*stor
 	// Read verb metadata
 	for i := 0; i < verbCount; i++ {
 		// Verb name
-		name, err := r.ReadString('\n')
+		name, err := readDBString(r)
 		if err != nil {
 			return nil, err
 		}
-		name = strings.TrimSpace(name)
-		names := strings.Split(name, " ")
 
 		// Owner
 		owner, err := readObjID(r)
@@ -232,7 +230,7 @@ func (database *Database) readObjectV4(r *bufio.Reader, slot types.ObjID) (*stor
 			That: argSpecFromCode(iobj),
 		}
 
-		obj.AppendVerb(store.NewVerb(names, owner, store.VerbPerms(perms&0xF), argSpec, nil))
+		obj.AppendVerb(store.NewVerbWithNamesString(name, owner, store.VerbPerms(perms&0xF), argSpec, nil))
 	}
 
 	propDefs, err := database.readPropDefs(r, objID)

@@ -30,9 +30,10 @@ func (c *countedTCPOutput) SetWriteDeadline(deadline time.Time) error {
 
 func BenchmarkTCPOutputBatch(b *testing.B) {
 	for _, test := range []struct {
-		name  string
-		lines int
-	}{{"Single", 1}, {"Flush16", 16}} {
+		name   string
+		lines  int
+		native bool
+	}{{"Single", 1, false}, {"Flush16", 16, false}, {"NativeSingle", 1, true}, {"NativeFlush16", 16, true}} {
 		b.Run(test.name, func(b *testing.B) {
 			listener, err := net.Listen("tcp4", "127.0.0.1:0")
 			if err != nil {
@@ -56,7 +57,11 @@ func BenchmarkTCPOutputBatch(b *testing.B) {
 			}()
 
 			socket := &countedTCPOutput{Conn: local}
-			conn := NewConnection(1, NewTCPTransport(socket))
+			var output net.Conn = socket
+			if test.native {
+				output = local
+			}
+			conn := NewConnection(1, NewTCPTransport(output))
 			line := strings.Repeat("x", 180)
 			b.ReportAllocs()
 			for b.Loop() {
@@ -79,8 +84,10 @@ func BenchmarkTCPOutputBatch(b *testing.B) {
 			if err := <-drained; err != nil {
 				b.Fatal(err)
 			}
-			b.ReportMetric(float64(socket.writes)/float64(b.N), "writes/op")
-			b.ReportMetric(float64(socket.deadlines)/float64(b.N), "deadline-calls/op")
+			if !test.native {
+				b.ReportMetric(float64(socket.writes)/float64(b.N), "writes/op")
+				b.ReportMetric(float64(socket.deadlines)/float64(b.N), "deadline-calls/op")
+			}
 		})
 	}
 }

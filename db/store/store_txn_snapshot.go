@@ -90,6 +90,7 @@ func (tx *StoreTxn) mutableFacetsOf(objID types.ObjID, obj *Object, facets objec
 	if obj == nil {
 		return nil
 	}
+	tx.invalidateObjectByteEstimate()
 	tx.invalidateOwnedPropResolve()
 	if tx.owned[objID] == 0 {
 		tx.beforeFirstOwn()

@@ -167,9 +167,16 @@ func (tx *StoreTxn) PlayerStatus(objID types.ObjID) (player, anonymous bool, cod
 	return obj.flags.Has(FlagUser), obj.anonymous, types.E_NONE
 }
 
+// IsWizard reports the programmer's wizard flag in this transaction's view.
+func (tx *StoreTxn) IsWizard(programmer types.ObjID) bool {
+	wizard, ec := tx.HasObjectFlag(programmer, FlagWizard)
+	return ec == types.E_NONE && wizard
+}
+
 func (tx *StoreTxn) ObjectIsAnonymous(objID types.ObjID) (bool, types.ErrorCode) {
 	obj := tx.object(objID)
 	if !validLiveObject(obj) {
+		tx.markExistenceRead(objID, obj, false)
 		return false, types.E_INVIND
 	}
 	tx.markObjectScalarRead(objID, obj)

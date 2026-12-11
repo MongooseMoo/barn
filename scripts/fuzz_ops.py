@@ -49,9 +49,9 @@ GUEST_PROBE = (
     '"$(systemctl show $u -p NRestarts --value)" "$(systemctl show $u -p ControlGroup --value)"; done; '
     'printf "slice %s %s\\n" "$(systemctl show barn-fuzz.slice -p MemoryMax --value)" '
     '"$(systemctl show barn-fuzz.slice -p MemoryCurrent --value)"; '
-    # One kernel line per kill, naming its cgroup and task. systemd's "killed
-    # by the OOM killer" lines repeat on daemon-reload and are not kills.
-    'journalctl -q -k --since -24h --no-pager -o short-iso --grep "oom-kill:" | sed "s/^/oom /"; '
+    # One kernel line per kill, including after a guest reboot within the window.
+    # journalctl -k implies the current boot and loses earlier retained events.
+    'journalctl -q _TRANSPORT=kernel --since -24h --no-pager -o short-iso --grep "oom-kill:" | sed "s/^/oom /"; '
     'df -P / | awk "NR==2{print \\"disk\\", \\$5}"; '
     'free -m | awk "NR==2{print \\"memory\\", \\$3, \\$2}"; '
     'cut -d" " -f1-3 /proc/loadavg | sed "s/^/load /"')

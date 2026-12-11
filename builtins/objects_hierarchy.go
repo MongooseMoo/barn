@@ -89,7 +89,7 @@ func builtinChildren(ctx *Execution, args []types.Value) types.Result {
 // be a wizard. Each proposed parent must be owned, fertile, or wizard-authorized.
 // An empty parent set still requires control of the object being changed.
 func authorizeParentChange(ctx *Execution, objID types.ObjID, parentIDs []types.ObjID) types.ErrorCode {
-	if !ctx.IsWizard {
+	if !isEffectiveWizard(ctx) {
 		owner, errCode := objectOwnerForRead(ctx, objID)
 		if errCode != types.E_NONE {
 			return errCode
@@ -473,7 +473,7 @@ func builtinLocateByName(ctx *Execution, args []types.Value) types.Result {
 	if len(args) < 1 || len(args) > 2 {
 		return types.Err(types.E_ARGS)
 	}
-	if !ctx.IsWizard {
+	if !isEffectiveWizard(ctx) {
 		return types.Err(types.E_PERM)
 	}
 	if args[0].Type() != types.TYPE_STR {
@@ -670,7 +670,7 @@ func builtinRecreate(ctx *Execution, args []types.Value) types.Result {
 	if len(args) == 3 && validForRead(ctx, args[2].ID()) {
 		owner = args[2].ID()
 	}
-	if owner != ctx.Programmer && !ctx.IsWizard {
+	if owner != ctx.Programmer && !isEffectiveWizard(ctx) {
 		return types.Err(types.E_PERM)
 	}
 	if parent != types.ObjNothing {
@@ -752,7 +752,7 @@ func builtinWaifStats(ctx *Execution, args []types.Value) types.Result {
 // themselves; asking about another object number needs a wizard.
 func builtinWaifOwnerCount(ctx *Execution, args []types.Value) types.Result {
 	owner := args[0].ID()
-	if owner != ctx.Programmer && !ctx.IsWizard {
+	if owner != ctx.Programmer && !isEffectiveWizard(ctx) {
 		return types.Err(types.E_PERM)
 	}
 	return types.Ok(types.NewInt(int64(ctx.Store.WaifCountByOwner(owner))))

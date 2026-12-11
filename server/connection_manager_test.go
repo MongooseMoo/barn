@@ -932,7 +932,7 @@ func TestOpenNetworkConnectionResolvesOneAddressFamily(t *testing.T) {
 		{"::1", false},
 		{"127.0.0.1", true},
 	} {
-		_, err := cm.OpenNetworkConnection(builtins.OutboundConnection{Host: tc.host, Port: 1, Timeout: time.Second, IPv6: tc.ipv6})
+		_, err := cm.OpenNetworkConnection(t.Context(), builtins.OutboundConnection{Host: tc.host, Port: 1, Timeout: time.Second, IPv6: tc.ipv6})
 		var lookupErr *builtins.HostLookupError
 		if !errors.As(err, &lookupErr) {
 			t.Errorf("OpenNetworkConnection(%q, ipv6=%v) error = %v, want a lookup error", tc.host, tc.ipv6, err)
@@ -1026,40 +1026,61 @@ func handledConnection(t *testing.T, handled chan *Connection) *Connection {
 	}
 }
 
-func TestCloseConnectionsCancelsPendingOutboundDial(t *testing.T) {
-	// A raw loopback peer accepts TCP and then leaves the client's TLS
-	// handshake waiting for a response until the manager cancels it.
-	peer := startOutboundPeer(t, nil)
-	cm := NewConnectionManager(7777)
-	request := builtins.OutboundConnection{
-		Host: "127.0.0.1", Port: int64(peer.addr.Port), TLS: true, Timeout: 30 * time.Second,
-	}
-	done := make(chan error, 1)
-	go func() {
-		_, err := cm.OpenNetworkConnection(request)
-		done <- err
-	}()
-	remote := peer.accept(t)
-	if err := remote.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	var hello [1]byte
-	if _, err := remote.Read(hello[:]); err != nil {
-		t.Fatalf("TLS handshake did not start: %v", err)
-	}
-	cm.CloseConnections("Maintenance")
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("pending outbound error = %v, want context cancellation", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("outbound dial remained pending after connection shutdown")
-	}
-
-	request.IPv6 = true
-	if _, err := cm.OpenNetworkConnection(request); err == nil || err.Error() != "server shutting down" {
-		t.Fatalf("late outbound error = %v, want server shutdown error before address lookup", err)
+func TestCancelPendingOutboundDial(t *testing.T) {
+	for _, reason := range []string{"caller", "shutdown"} {
+		t.Run(reason, func(t *testing.T) {
+			// A raw loopback peer accepts TCP and leaves the TLS handshake
+			// waiting until the caller or the connection manager cancels it.
+			peer := startOutboundPeer(t, nil)
+			cm := NewConnectionManager(7777)
+			request := builtins.OutboundConnection{
+				Host: "127.0.0.1", Port: int64(peer.addr.Port), TLS: true, Timeout: 30 * time.Second,
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				_, err := cm.OpenNetworkConnection(ctx, request)
+				done <- err
+			}()
+			remote := peer.accept(t)
+			if err := remote.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			var hello [1]byte
+			if _, err := remote.Read(hello[:]); err != nil {
+				t.Fatalf("TLS handshake did not start: %v", err)
+			}
+			if reason == "caller" {
+				cancel()
+			} else {
+				cm.CloseConnections("Maintenance")
+			}
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("pending outbound error = %v, want context cancellation", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("outbound dial remained pending after cancellation")
+			}
+			cm.mu.Lock()
+			pending, admitted := len(cm.pendingDials), len(cm.connections)
+			cm.mu.Unlock()
+			if pending != 0 || admitted != 0 {
+				t.Fatalf("cancelled dial remained pending or was admitted: pending=%d admitted=%d", pending, admitted)
+			}
+			if reason == "caller" {
+				if _, err := cm.OpenNetworkConnection(ctx, request); !errors.Is(err, context.Canceled) {
+					t.Fatalf("late outbound error = %v, want caller cancellation before lookup", err)
+				}
+			} else {
+				request.IPv6 = true
+				if _, err := cm.OpenNetworkConnection(t.Context(), request); err == nil || err.Error() != "server shutting down" {
+					t.Fatalf("late outbound error = %v, want server shutdown before address lookup", err)
+				}
+			}
+		})
 	}
 }
 
@@ -1070,7 +1091,7 @@ func TestOpenNetworkConnectionMakesTheDialledSocketItsOwnConnection(t *testing.T
 	peer := startOutboundPeer(t, nil)
 	cm, handled, lines := managerWithHandler(t)
 
-	handle, err := cm.OpenNetworkConnection(builtins.OutboundConnection{Host: "127.0.0.1", Port: int64(peer.addr.Port), Timeout: 5 * time.Second})
+	handle, err := cm.OpenNetworkConnection(t.Context(), builtins.OutboundConnection{Host: "127.0.0.1", Port: int64(peer.addr.Port), Timeout: 5 * time.Second})
 	if err != nil {
 		t.Fatalf("OpenNetworkConnection: %v", err)
 	}
@@ -1141,7 +1162,7 @@ func TestOutboundConnectionWithoutListenerGetsNoInitialLineAndNoTimeout(t *testi
 	defer rt.Stop()
 
 	peer := startOutboundPeer(t, nil)
-	handle, err := cm.OpenNetworkConnection(builtins.OutboundConnection{Host: "127.0.0.1", Port: int64(peer.addr.Port), Timeout: 5 * time.Second})
+	handle, err := cm.OpenNetworkConnection(t.Context(), builtins.OutboundConnection{Host: "127.0.0.1", Port: int64(peer.addr.Port), Timeout: 5 * time.Second})
 	if err != nil {
 		t.Fatalf("OpenNetworkConnection: %v", err)
 	}
@@ -1190,7 +1211,7 @@ func TestOpenNetworkConnectionListenerOption(t *testing.T) {
 	peer := startOutboundPeer(t, nil)
 	cm, handled, _ := managerWithHandler(t)
 
-	_, err := cm.OpenNetworkConnection(builtins.OutboundConnection{Host: "127.0.0.1", Port: int64(peer.addr.Port), Timeout: 5 * time.Second, HasListener: true, Listener: 42})
+	_, err := cm.OpenNetworkConnection(t.Context(), builtins.OutboundConnection{Host: "127.0.0.1", Port: int64(peer.addr.Port), Timeout: 5 * time.Second, HasListener: true, Listener: 42})
 	if err != nil {
 		t.Fatalf("OpenNetworkConnection: %v", err)
 	}
@@ -1221,7 +1242,7 @@ func TestOpenNetworkConnectionTLSHandshakeAndLine(t *testing.T) {
 	cm, handled, _ := managerWithHandler(t)
 	cm.outboundTLSRoots = trustOnly(cert)
 
-	if _, err := cm.OpenNetworkConnection(builtins.OutboundConnection{Host: "127.0.0.1", Port: int64(peer.addr.Port), Timeout: 5 * time.Second, TLS: true}); err != nil {
+	if _, err := cm.OpenNetworkConnection(t.Context(), builtins.OutboundConnection{Host: "127.0.0.1", Port: int64(peer.addr.Port), Timeout: 5 * time.Second, TLS: true}); err != nil {
 		t.Fatalf("OpenNetworkConnection with TLS: %v", err)
 	}
 	remote := peer.accept(t)
@@ -1254,7 +1275,7 @@ func TestOpenNetworkConnectionTLSVerifiesChainAndHostName(t *testing.T) {
 			peer := tlsPeer(t, tc.serve)
 			cm, _, _ := managerWithHandler(t)
 			cm.outboundTLSRoots = tc.roots
-			_, err := cm.OpenNetworkConnection(builtins.OutboundConnection{Host: "127.0.0.1", Port: int64(peer.addr.Port), Timeout: 5 * time.Second, TLS: true})
+			_, err := cm.OpenNetworkConnection(t.Context(), builtins.OutboundConnection{Host: "127.0.0.1", Port: int64(peer.addr.Port), Timeout: 5 * time.Second, TLS: true})
 			var handshakeErr *builtins.TLSHandshakeError
 			if !errors.As(err, &handshakeErr) {
 				t.Fatalf("error = %v, want a TLS handshake error", err)
