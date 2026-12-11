@@ -195,18 +195,34 @@ func TestVerbMemoMaterializedMarksConflictWithConcurrentChparent(t *testing.T) {
 func TestParentVerbLookupConflictsWithConcurrentChparent(t *testing.T) {
 	s := chparentProbeStore(t)
 	addVerbT(t, s, probeVC, []string{"probe"}, VerbRead|VerbExecute)
+	site := NewVerbCallSite()
+	warm := s.BeginSnapshot(0)
+	_, definer, err := warm.FindParentVerbAt(site, probeVC, "probe")
+	requireProbeFrom(t, definer, err, probeVA)
+	_, definer, err = warm.FindCallableVerbAt(site, probeVC, "probe")
+	requireProbeFrom(t, definer, err, probeVC)
+	warm.Release()
 
 	tx := s.BeginSnapshot(0)
 	defer tx.Release()
-	_, definer, err := tx.FindParentVerb(probeVC, "probe")
+	_, definer, err = tx.FindParentVerbAt(site, probeVC, "probe")
 	requireProbeFrom(t, definer, err, probeVA)
-	stageLogWrite(t, tx)
+	if !tx.usedVerbMemo {
+		t.Fatal("parent lookup did not reuse its warmed dispatch memo")
+	}
+	tx.PrepareLiveMutation()
 
 	reparentVC(t, s)
 
+	tx.MarkLiveMutated()
+	stageLogWrite(t, tx)
 	if ec := tx.Commit(); ec == types.E_NONE {
 		t.Fatalf("commit succeeded after a concurrent chparent changed what pass() from #%d finds", probeVC)
 	}
+	next := s.BeginSnapshot(0)
+	defer next.Release()
+	_, definer, err = next.FindParentVerbAt(site, probeVC, "probe")
+	requireProbeFrom(t, definer, err, probeVB)
 }
 
 // A walk depends only on the objects it visited: reparenting an object off the

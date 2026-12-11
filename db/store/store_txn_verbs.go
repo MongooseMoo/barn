@@ -176,8 +176,11 @@ func (tx *StoreTxn) FindCallableVerb(objID types.ObjID, verbName string) (VerbVi
 }
 
 func (tx *StoreTxn) findVerb(objID types.ObjID, verbName string, requireExecute bool) (*Verb, types.ObjID, error) {
+	return tx.findVerbByKey(verbResolveKey{objID: objID, name: verbName, requireExecute: requireExecute})
+}
+
+func (tx *StoreTxn) findVerbByKey(key verbResolveKey) (*Verb, types.ObjID, error) {
 	cacheable := tx.verbMemoActive()
-	key := verbResolveKey{objID: objID, name: verbName, requireExecute: requireExecute}
 	entry := tx.verbResolve[key]
 	if entry.walk != nil && tx.verbStepsCurrent(entry.walk.steps) {
 		tx.replayVerbSteps(entry.walk.steps)
@@ -201,7 +204,7 @@ func (tx *StoreTxn) findVerb(objID types.ObjID, verbName string, requireExecute 
 // resolveVerbByWalk is findVerb past its memos: it walks the ancestry, then
 // records the walk for this txn and, when cacheable, for the store.
 func (tx *StoreTxn) resolveVerbByWalk(key verbResolveKey, cacheable bool) (*Verb, types.ObjID, error) {
-	verb, definer, steps := tx.walkVerb(key.objID, key.name, key.requireExecute)
+	verb, definer, steps := tx.walkVerb(key)
 	var err error
 	if verb == nil {
 		definer = types.ObjNothing
@@ -226,7 +229,7 @@ func pushVerbParents(stack, parents []types.ObjID) []types.ObjID {
 // walkVerb is the depth-first ancestry search behind findVerb. It returns the
 // resolved verb (nil when not found), its definer, and the ordered record of
 // visits the memo needs to reproduce the same read set.
-func (tx *StoreTxn) walkVerb(objID types.ObjID, verbName string, requireExecute bool) (*Verb, types.ObjID, []verbWalkStep) {
+func (tx *StoreTxn) walkVerb(key verbResolveKey) (*Verb, types.ObjID, []verbWalkStep) {
 	var sc *verbScratch
 	if tx.direct {
 		sc = directVerbScratch.Get().(*verbScratch)
@@ -240,9 +243,23 @@ func (tx *StoreTxn) walkVerb(objID types.ObjID, verbName string, requireExecute 
 	sc.inUse = true
 	sc.visited.reset()
 	sc.steps = sc.steps[:0]
-	stack := append(sc.stack[:0], objID)
+	stack := sc.stack[:0]
+	if key.parentOnly {
+		// Read the definer's parent list without matching its own verbs.
+		root := tx.object(key.objID)
+		valid := validLiveObject(root)
+		sc.steps = append(sc.steps, verbWalkStep{id: key.objID, obj: root, scanned: valid})
+		if valid {
+			tx.markVerbScan(key.objID, root)
+			stack = pushVerbParents(stack, root.parents)
+		} else {
+			tx.markResolutionAbsence(key.objID, root)
+		}
+	} else {
+		stack = append(stack, key.objID)
+	}
 
-	searchLower := types.FoldASCII(verbName)
+	searchLower := types.FoldASCII(key.name)
 
 	var found *Verb
 	definer := types.ObjNothing
@@ -266,7 +283,7 @@ func (tx *StoreTxn) walkVerb(objID types.ObjID, verbName string, requireExecute 
 		}
 		sc.steps = append(sc.steps, verbWalkStep{id: current, obj: obj, scanned: true})
 		tx.markVerbScan(current, obj)
-		if verb := obj.findVerbByAlias(searchLower, requireExecute); verb != nil {
+		if verb := obj.findVerbByAlias(searchLower, key.requireExecute); verb != nil {
 			found, definer = verb, current
 			break
 		}
@@ -419,63 +436,15 @@ func (tx *StoreTxn) ResolveVerbByIndex(objID types.ObjID, index int) (ResolvedVe
 // call dispatch (FindCallableVerb). ToastStunt's pass() calls the same
 // db_find_callable_verb lookup obj:verb() dispatch uses.
 func (tx *StoreTxn) FindParentVerb(verbLoc types.ObjID, verbName string) (VerbView, types.ObjID, error) {
-	verbLocObj := tx.object(verbLoc)
-	if !validLiveObject(verbLocObj) {
-		tx.markResolutionAbsence(verbLoc, verbLocObj)
-		return VerbView{}, types.ObjNothing, fmt.Errorf("defining object #%d not found", verbLoc)
-	}
+	return tx.FindParentVerbAt(nil, verbLoc, verbName)
+}
 
-	// Reusable walk scratch (see store_resolve_cache.go): pass() dispatch is hot
-	// enough to reuse the stack and visited set across calls.
-	var sc *plainScratch
-	if tx.direct {
-		sc = directPlainScratch.Get().(*plainScratch)
-		defer directPlainScratch.Put(sc)
-	} else {
-		sc = &tx.walkScratch().parent
-		if sc.inUse {
-			sc = &plainScratch{}
-		}
+// FindParentVerbAt resolves pass() using the caller's optional call site.
+func (tx *StoreTxn) FindParentVerbAt(site *VerbCallSite, verbLoc types.ObjID, verbName string) (VerbView, types.ObjID, error) {
+	key := verbResolveKey{objID: verbLoc, name: verbName, requireExecute: true, parentOnly: true}
+	verb, definer, err := tx.findVerbAt(site, key)
+	if err != nil {
+		return VerbView{}, definer, err
 	}
-	sc.inUse = true
-	sc.visited.reset()
-	// The walk starts from verbLoc's parents, so it depends on them as a walk
-	// through verbLoc does (ChangeParents moves the version a scan mark holds).
-	tx.markVerbScan(verbLoc, verbLocObj)
-	stack := pushVerbParents(sc.stack[:0], verbLocObj.parents)
-	searchLower := types.FoldASCII(verbName)
-
-	var found *Verb
-	definer := types.ObjNothing
-	for len(stack) > 0 {
-		last := len(stack) - 1
-		current := stack[last]
-		stack = stack[:last]
-		if !sc.visited.add(current) {
-			continue
-		}
-
-		obj := tx.object(current)
-		if !validLiveObject(obj) {
-			tx.markResolutionAbsence(current, obj)
-			continue
-		}
-		tx.markVerbScan(current, obj)
-		// Call dispatch (pass()) skips a same-named verb that lacks execute
-		// permission so it never shadows an executable verb further up the chain,
-		// and matches names exactly as walkVerb does for obj:verb() calls.
-		if verb := obj.findVerbByAlias(searchLower, true); verb != nil {
-			found, definer = verb, current
-			break
-		}
-		stack = pushVerbParents(stack, obj.parents)
-	}
-	sc.stack = stack[:0]
-	sc.inUse = false
-
-	if found != nil {
-		tx.markVerbRead(definer, found)
-		return found.View(), definer, nil
-	}
-	return VerbView{}, types.ObjNothing, fmt.Errorf("verb not found: %s", verbName)
+	return verb.View(), definer, nil
 }

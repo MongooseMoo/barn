@@ -28,10 +28,10 @@ type objectReadSet struct {
 // per-writer repeat-read bloom filter for a transaction. Keeping these out of
 // StoreTxn shrinks every short-lived snapshot by ~360 bytes.
 type txnWalkScratch struct {
-	verb     verbScratch
-	prop     propScratch
-	parent   plainScratch
-	propSeen *[16]uint64
+	verb        verbScratch
+	prop        propScratch
+	descendants plainScratch
+	propSeen    *[16]uint64
 }
 
 // txnStagedWrites holds staged write maps other than propertyWrites (which stays

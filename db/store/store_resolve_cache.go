@@ -163,7 +163,7 @@ type propScratch struct {
 	inUse   bool
 }
 
-// plainScratch is the stack and visited set for the parent-verb walk.
+// plainScratch holds the worklist and visited set for property descendant walks.
 type plainScratch struct {
 	stack   []types.ObjID
 	visited objIDSet
@@ -189,6 +189,7 @@ type verbResolveKey struct {
 	objID          types.ObjID
 	name           string
 	requireExecute bool
+	parentOnly     bool
 }
 
 type verbResolveEntry struct {
@@ -643,7 +644,7 @@ func (tx *StoreTxn) materializeVerbMemoMarks() {
 	}
 	tx.usedVerbMemo = false
 	for _, key := range hits {
-		tx.walkVerb(key.objID, key.name, key.requireExecute)
+		tx.walkVerb(key)
 	}
 }
 

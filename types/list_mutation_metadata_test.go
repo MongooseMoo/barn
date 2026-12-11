@@ -77,12 +77,15 @@ func TestListMutationByteSize(t *testing.T) {
 
 func TestListMutationEmptySingleton(t *testing.T) {
 	empty := NewEmptyList()
+	withCapacity := []Value{NewInt(7)}[:0]
 	singleton := NewSingletonList(NewAnon(9))
 	two := NewList2(NewInt(1), NewInt(2))
 	for _, tc := range []struct {
 		name string
 		run  func() Value
 	}{
+		{"nil constructor", func() Value { return NewList(nil) }},
+		{"empty constructor with capacity", func() Value { return NewList(withCapacity) }},
 		{"reversed slice", func() Value { return two.Slice(2, 1) }},
 		{"slice past end", func() Value { return two.Slice(3, 5) }},
 		{"slice before start", func() Value { return two.Slice(-2, 0) }},
