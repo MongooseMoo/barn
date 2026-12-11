@@ -68,10 +68,30 @@ func (s *Store) shareCreatedProperties(props propTable) {
 	props.share(s.propPool.pool)
 }
 
+type objectByteEstimate struct {
+	object *Object
+	id     types.ObjID
+	bytes  int
+}
+
+func (tx *StoreTxn) invalidateObjectByteEstimate() {
+	if tx.meta != nil {
+		tx.meta.objectEstimate = objectByteEstimate{}
+	}
+}
+
 func (tx *StoreTxn) ObjectByteEstimate(objID types.ObjID) (int, types.ErrorCode) {
 	obj := tx.object(objID)
 	if !validLiveObject(obj) {
 		return 0, types.E_INVIND
+	}
+	cacheable := !tx.live() && tx.diag == nil && !tx.trackNewReads
+	if cacheable && tx.meta != nil {
+		if previous := tx.meta.objectEstimate; previous.object == obj && previous.id == objID {
+			// The first estimate installed every read dependency. A change
+			// to the object view or its read set invalidates this entry.
+			return previous.bytes, types.E_NONE
+		}
 	}
 	tx.markObjectScalarRead(objID, obj)
 	tx.markPropertyScan(objID, obj)
@@ -93,6 +113,9 @@ func (tx *StoreTxn) ObjectByteEstimate(objID types.ObjID) (int, types.ErrorCode)
 			count += 32 + len(name) + 1
 		}
 		count += 24 + estimateObjectValueBytes(prop.value)
+	}
+	if cacheable {
+		tx.ensureMeta().objectEstimate = objectByteEstimate{object: obj, id: objID, bytes: count}
 	}
 	return count, types.E_NONE
 }

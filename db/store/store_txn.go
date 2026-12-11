@@ -110,12 +110,13 @@ type txnMeta struct {
 	verbMemoHits  []verbResolveKey
 	// verbMemoSeen holds, per memo entry, what recordVerbMemoHit has already
 	// recorded for this txn. It is dropped wherever the scan marks are.
-	verbMemoSeen  map[*verbDispatchMemoEntry]uint8
-	propMemoHits  []propResolveKey
-	newReads      []propertyReadKey
-	conflicts     []ReadConflict
-	conflictLabel ConflictLabel
-	readClocks    map[propertyReadKey]uint64
+	verbMemoSeen   map[*verbDispatchMemoEntry]uint8
+	propMemoHits   []propResolveKey
+	newReads       []propertyReadKey
+	objectEstimate objectByteEstimate
+	conflicts      []ReadConflict
+	conflictLabel  ConflictLabel
+	readClocks     map[propertyReadKey]uint64
 }
 
 // lastPropWriteCache keeps the two most recently recorded local slots, so

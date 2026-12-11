@@ -303,6 +303,7 @@ func (tx *StoreTxn) invalidateResolveCaches() {
 	}
 	tx.invalidateVerbAndWriteCaches()
 	tx.clearPropResolve()
+	tx.invalidateObjectByteEstimate()
 }
 
 func (tx *StoreTxn) invalidateVerbAndWriteCaches() {

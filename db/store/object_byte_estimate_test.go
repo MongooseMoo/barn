@@ -40,11 +40,15 @@ func TestObjectByteEstimateTracksReadDependencies(t *testing.T) {
 			if err != types.E_NONE {
 				t.Fatal(err)
 			}
-			// A dependent write to a different object forces read validation.
-			if err := stale.SetPropertyValue(2, "guard", types.NewInt(int64(before))); err != types.E_NONE {
+			if err := test.change(s); err != types.E_NONE {
 				t.Fatal(err)
 			}
-			if err := test.change(s); err != types.E_NONE {
+			repeated, err := stale.ObjectByteEstimate(1)
+			if err != types.E_NONE || repeated != before {
+				t.Fatalf("repeated estimate = %d, %v; want %d", repeated, err, before)
+			}
+			// A dependent write to a different object forces read validation.
+			if err := stale.SetPropertyValue(2, "guard", types.NewInt(int64(before))); err != types.E_NONE {
 				t.Fatal(err)
 			}
 			fresh, err := direct.ObjectByteEstimate(1)
@@ -56,6 +60,46 @@ func TestObjectByteEstimateTracksReadDependencies(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestObjectByteEstimateRefreshesAfterLocalChanges(t *testing.T) {
+	s := objectEstimateStore(t, 1)
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	check := func(want int) {
+		t.Helper()
+		for range 2 {
+			got, code := tx.ObjectByteEstimate(1)
+			if code != types.E_NONE || got != want {
+				t.Fatalf("estimate = %d (%v), want %d", got, code, want)
+			}
+		}
+	}
+	before, code := tx.ObjectByteEstimate(1)
+	mustOK(t, code)
+	write := func(value string) {
+		t.Helper()
+		_, outcome, code, err := tx.WriteLocalProperty(1, "prop000", types.NewStr(value), func(PropertyView) error { return nil })
+		if outcome != LocalWriteDone || code != types.E_NONE || err != nil {
+			t.Fatalf("write local property = %v, %v, %v", outcome, code, err)
+		}
+	}
+	write("longer")
+	check(before + 3)
+	if tx.cachedLocalProperty(1, "prop000") == nil {
+		t.Fatal("expected the next write to update the existing slot in place")
+	}
+	write("short")
+	check(before + 2)
+
+	name, code := tx.ObjectName(1)
+	mustOK(t, code)
+	mustOK(t, tx.SetObjectName(1, name+"!"))
+	check(before + 3)
+
+	mustOK(t, s.SetVerbInfoByIndex(1, 0, 0, VerbExecute, []string{"verb000", "alias00"}))
+	mustOK(t, tx.AdoptLiveVerbs(1))
+	check(before + 2)
 }
 
 func TestObjectByteEstimatePreservesValueAccounting(t *testing.T) {
