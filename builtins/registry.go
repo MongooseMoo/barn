@@ -291,7 +291,16 @@ func (e *builtinEntry) signature(ctx *Execution) *Signature {
 // called from a verb whose `this` is not #0 (the bf_ wrapper itself, or any #0
 // verb, runs the real builtin).
 func (s *Session) offersRedirect(e *builtinEntry, ctx *Execution) bool {
-	return ctx != nil && ctx.ThisObj != types.ObjID(0) && s.isProtectedEntryFor(ctx, e)
+	return ctx != nil && !isNumberedSystemReceiver(ctx.ThisObj, ctx.ThisValue) && s.isProtectedEntryFor(ctx, e)
+}
+
+// The VM can use a prototype or class for lookup while keeping the actual
+// receiver separately. Only the actual numbered receiver identifies #0.
+func isNumberedSystemReceiver(lookup types.ObjID, receiver types.Value) bool {
+	if receiver.IsNone() {
+		return lookup == 0
+	}
+	return receiver.Type() == types.TYPE_OBJ && receiver.ID() == 0
 }
 
 // MayRedirectByID reports whether a call of builtin id made now by ctx may be
