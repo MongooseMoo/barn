@@ -236,7 +236,7 @@ func (s *sliceList) slice(start, end int) *sliceList {
 	state := s.cachedFinalizableState()
 	out.finalizableInitial = finalizableAfterRemove(state)
 	if state == finalizableUnknown {
-		out.finalizableState()
+		out.finalizableInitial = out.finalizableState()
 	}
 	return out
 }
