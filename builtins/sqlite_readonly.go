@@ -45,11 +45,19 @@ const (
 	sqliteAuthObserve
 	sqliteAuthSpeculate
 	sqliteAuthChanged
+	sqliteAuthUntracked
+	sqliteAuthAttach
+	sqliteAuthExecutingAttach
 )
 
-func sqliteClassifyAuthorizer(_ *libc.TLS, mode uintptr, action int32, _, _, _, _ uintptr) int32 {
+func sqliteClassifyAuthorizer(tls *libc.TLS, mode uintptr, action int32, filename, detail, _, _ uintptr) int32 {
 	// stmt_readonly misses these actions, which may change connection state.
 	switch action {
+	case sqlite3.SQLITE_FUNCTION:
+		if detail != 0 && libc.GoString(detail) == sqliteAttachmentFunction &&
+			sqliteCWords(mode, 1)[0] != sqliteAuthExecutingAttach {
+			return sqlite3.SQLITE_DENY
+		}
 	case sqlite3.SQLITE_TRANSACTION, sqlite3.SQLITE_SAVEPOINT, sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH, sqlite3.SQLITE_PRAGMA:
 		state := &sqliteCWords(mode, 1)[0]
 		switch *state {
@@ -58,6 +66,17 @@ func sqliteClassifyAuthorizer(_ *libc.TLS, mode uintptr, action int32, _, _, _, 
 			return sqlite3.SQLITE_DENY
 		case sqliteAuthObserve:
 			*state = sqliteAuthChanged
+		}
+		if action == sqlite3.SQLITE_ATTACH && *state != sqliteAuthExecuting && *state != sqliteAuthExecutingAttach {
+			*state = sqliteAuthAttach
+			if filename != 0 {
+				// SQLite owns filename only for the duration of this callback.
+				literal := sqliteCString(tls, libc.GoString(filename))
+				if literal == 0 {
+					return sqlite3.SQLITE_DENY
+				}
+				sqliteCWords(mode, 2)[1] = literal
+			}
 		}
 	}
 	return sqlite3.SQLITE_OK
@@ -80,30 +99,27 @@ type sqlitePreparation struct {
 	memory    uintptr
 	next, end uintptr
 	track     bool
+	err       string
 }
 
 func (p *sqlitePreparation) open(sqlText string) bool {
 	// All addresses passed to SQLite refer to nonmoving native memory.
-	p.memory = sqlite3.Xsqlite3_malloc64(p.tls, uint64(3*sqliteNativeWord)+uint64(len(sqlText))+1)
+	p.memory = sqlite3.Xsqlite3_malloc64(p.tls, uint64(4*sqliteNativeWord)+uint64(len(sqlText))+1)
 	if p.memory == 0 {
 		return false
 	}
-	p.next = p.memory + 3*sqliteNativeWord
+	p.next = p.memory + 4*sqliteNativeWord
 	p.end = p.next + uintptr(len(sqlText))
 	text := sqliteCBytes(p.next, len(sqlText)+1)
 	copy(text, sqlText)
 	text[len(sqlText)] = 0
-	if p.track {
-		sqliteCWords(p.memory, 3)[2] = sqliteAuthExecuting
-		sqlite3.Xsqlite3_set_authorizer(p.tls, p.db, sqliteClassifyAuthorizerFn, p.memory+2*sqliteNativeWord)
-	}
+	sqliteCWords(p.memory, 3)[2] = sqliteAuthExecuting
+	sqlite3.Xsqlite3_set_authorizer(p.tls, p.db, sqliteClassifyAuthorizerFn, p.memory+2*sqliteNativeWord)
 	return true
 }
 
 func (p *sqlitePreparation) close() {
-	if p.track {
-		sqlite3.Xsqlite3_set_authorizer(p.tls, p.db, 0, 0)
-	}
+	sqlite3.Xsqlite3_set_authorizer(p.tls, p.db, 0, 0)
 	sqlite3.Xsqlite3_free(p.tls, p.memory)
 }
 
@@ -112,14 +128,23 @@ func (p *sqlitePreparation) more() bool {
 }
 
 func (p *sqlitePreparation) prepare(speculate bool) (stmt uintptr, rc int32, shareable bool) {
-	out := sqliteCWords(p.memory, 3)
-	out[0], out[1], out[2] = 0, 0, sqliteAuthObserve
+	out := sqliteCWords(p.memory, 4)
+	p.err = ""
+	out[0], out[1], out[2], out[3] = 0, 0, sqliteAuthUntracked, 0
+	if p.track {
+		out[2] = sqliteAuthObserve
+	}
 	if speculate {
 		out[2] = sqliteAuthSpeculate
 	}
 	rc = sqlite3.Xsqlite3_prepare_v2(p.tls, p.db, p.next, -1, p.memory, p.memory+sqliteNativeWord)
 	stmt = out[0]
-	shareable = rc == sqlite3.SQLITE_OK && out[2] != sqliteAuthChanged &&
+	literal := out[3]
+	if literal != 0 {
+		defer sqlite3.Xsqlite3_free(p.tls, literal)
+	}
+	attach := out[2] == sqliteAuthAttach
+	shareable = rc == sqlite3.SQLITE_OK && !attach && out[2] != sqliteAuthChanged &&
 		(stmt == 0 || sqlite3.Xsqlite3_stmt_readonly(p.tls, stmt) != 0)
 	// Keep the same authorizer installed through step. Replacing it expires the
 	// prepared statements. The exact SQL text already passed the explicit
@@ -130,6 +155,30 @@ func (p *sqlitePreparation) prepare(speculate bool) (stmt uintptr, rc int32, sha
 		p.next = tail
 	} else {
 		p.next = p.end
+	}
+	if rc == sqlite3.SQLITE_OK && attach {
+		// Never step the original ATTACH. SQLite resolved its grammar but has
+		// not evaluated its filename or opened any database at prepare time.
+		sql := libc.GoString(sqlite3.Xsqlite3_sql(p.tls, stmt))
+		sqlite3.Xsqlite3_finalize(p.tls, stmt)
+		var filename string
+		if literal != 0 {
+			filename = libc.GoString(literal)
+		}
+		rewritten, ok := wrapSQLiteAttachment(sql, filename, literal != 0)
+		if !ok {
+			p.err = "SQLite attachment filename could not be confined"
+			return 0, sqlite3.SQLITE_AUTH, false
+		}
+		text := sqliteCString(p.tls, rewritten)
+		if text == 0 {
+			return 0, sqlite3.SQLITE_NOMEM, false
+		}
+		defer sqlite3.Xsqlite3_free(p.tls, text)
+		out[0] = 0
+		out[2] = sqliteAuthExecutingAttach
+		rc = sqlite3.Xsqlite3_prepare_v2(p.tls, p.db, text, -1, p.memory, 0)
+		stmt = out[0]
 	}
 	return stmt, rc, shareable
 }

@@ -314,7 +314,7 @@ func sqliteRawQuery(program *sqlitePreparation, options int64, headers, readOnly
 		stmt, rc, canShare := program.prepare(readOnly)
 		shareable = shareable && canShare
 		if rc != sqlite3.SQLITE_OK {
-			return sqliteErrmsg(program.tls, program.db), false
+			return sqliteQueryError(program, rc), false
 		}
 		if stmt == 0 {
 			continue
@@ -343,6 +343,9 @@ func sqliteRawQuery(program *sqlitePreparation, options int64, headers, readOnly
 }
 
 func sqliteQueryError(program *sqlitePreparation, rc int32) types.Result {
+	if program.err != "" {
+		return types.Ok(types.NewStr(program.err))
+	}
 	if rc == sqlite3.SQLITE_NOMEM {
 		return errSQLiteOutOfMemory
 	}
@@ -406,7 +409,7 @@ func sqliteRawExecute(program *sqlitePreparation, params []types.Value, options 
 	tls, db := program.tls, program.db
 	stmt, rc, shareable := program.prepare(readOnly)
 	if rc != sqlite3.SQLITE_OK {
-		return sqliteErrmsg(tls, db), false
+		return sqliteQueryError(program, rc), false
 	}
 	// Empty text prepares to no statement; binding and stepping it fail with
 	// SQLITE_MISUSE without setting an error, so errmsg is "not an error".
@@ -587,6 +590,15 @@ func sqliteSetUpConnection(tls *libc.TLS, db uintptr, limits map[int64]int64, ca
 	if rc := sqlite3.Xsqlite3_create_function_v2(tls, db, sqliteRegexpName, 2,
 		sqlite3.SQLITE_UTF8|sqlite3.SQLITE_DETERMINISTIC, db, sqliteRegexpFn, 0, 0, sqliteRegexpDestroyFn); rc != sqlite3.SQLITE_OK {
 		return fmt.Errorf("registering SQLite REGEXP: %s", libc.GoString(sqlite3.Xsqlite3_errstr(tls, rc)))
+	}
+	attachmentName := sqliteCString(tls, sqliteAttachmentFunction)
+	if attachmentName == 0 {
+		return fmt.Errorf("allocating SQLite attachment function name")
+	}
+	defer sqlite3.Xsqlite3_free(tls, attachmentName)
+	if rc := sqlite3.Xsqlite3_create_function_v2(tls, db, attachmentName, 1,
+		sqlite3.SQLITE_UTF8|sqlite3.SQLITE_DIRECTONLY, 0, sqliteAttachmentPathFn, 0, 0, 0); rc != sqlite3.SQLITE_OK {
+		return fmt.Errorf("registering SQLite attachment path function: %s", libc.GoString(sqlite3.Xsqlite3_errstr(tls, rc)))
 	}
 	for category, value := range limits {
 		sqliteApplyLimit(db, category, value)
