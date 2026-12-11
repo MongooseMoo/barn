@@ -328,6 +328,46 @@ func TestWaitForResetContextEnds(t *testing.T) {
 	}
 }
 
+func TestCanceledPoolWaiterLeavesOtherCallerWaiting(t *testing.T) {
+	m := poolManager(t, "example")
+	g, guest := inFlightReset(t, m, "example")
+	released := false
+	defer func() {
+		if !released {
+			m.releaseReset(g, guest, true)
+		}
+	}()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	canceled, other := make(chan types.Result, 1), make(chan types.Result, 1)
+	go func() { canceled <- m.Call(ctx, 1, "example.counter", nil) }()
+	go func() { other <- m.Call(context.Background(), 1, "example.counter", nil) }()
+	waitRefs(t, m, g, 3)
+	cancel()
+	if got := callResult(t, canceled); got.Error != types.E_QUOTA {
+		t.Fatalf("canceled call = %+v, want E_QUOTA", got)
+	}
+	m.mu.Lock()
+	refs, resets, principal := g.refs, g.resetting, m.principals[1]
+	m.mu.Unlock()
+	if refs != 2 || resets != 1 || principal != 1 || len(m.calls) != 1 {
+		t.Fatalf("after cancellation: refs=%d resets=%d principal=%d calls=%d, want reset and one waiter", refs, resets, principal, len(m.calls))
+	}
+	select {
+	case got := <-other:
+		t.Fatalf("other caller completed before reset: %+v", got)
+	default:
+	}
+	m.releaseReset(g, guest, true)
+	released = true
+	if got := callResult(t, other); got.IsError() || got.Val.Int() != 1 {
+		t.Fatalf("other call after reset = %+v, want 1", got)
+	}
+	if pool := pooled(t, m, "example"); len(pool) != 1 || pool[0] != guest {
+		t.Fatalf("other caller did not reuse the reset guest: %v", pool)
+	}
+}
+
 func TestPoolWaitCancellationReleasesCaller(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		// Model an outstanding reset without instantiating a guest or running
