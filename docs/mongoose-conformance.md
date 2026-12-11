@@ -83,3 +83,31 @@ profile, assertions and admission check, and identify the limit in the evidence
 context and output filenames.
 Collect the terminal summary even when failures occur. Do not classify a failure
 as a baseline failure without reproducing it through this same managed workflow.
+
+## Extreme finite distances
+
+Barn scales coordinate deltas before taking their Euclidean norm. It preserves
+representable finite and subnormal distances and raises `E_FLOAT` when the final
+norm is unrepresentable. This behavior was introduced for [#1292][distance-issue]
+in [#1340][distance-pr] and integrated with the scaled accumulation in
+[#1351][distance-integration].
+
+In a managed comparison, `distance({1e200, 0.0}, {0.0, 0.0})` returned
+`1e+200` on Barn and `inf.0` on pinned stock Toast. Toast squares the deltas
+directly, so the intermediate result overflows. Adding a finite value to
+Toast's result raises `E_FLOAT` before the following property access. Barn's
+finite addition succeeds and the property access on that float raises
+`E_TYPE` with `Type mismatch (expected string; got float)` and value
+`{{130}, 9}`. Both managed profiles passed capability admission and the
+ordinary distance control. [#2136][distance-finding] records the composed
+difference.
+
+Whole-program differential equality still reports the two outcomes as
+different. The same result class can contain unrelated failures, so resolve
+the observed distance behavior in its issue without using that class as an
+exemption.
+
+[distance-issue]: https://github.com/MongooseMoo/barn/issues/1292
+[distance-pr]: https://github.com/MongooseMoo/barn/pull/1340
+[distance-integration]: https://github.com/MongooseMoo/barn/pull/1351
+[distance-finding]: https://github.com/MongooseMoo/barn/issues/2136
