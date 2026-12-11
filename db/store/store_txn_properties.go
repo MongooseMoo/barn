@@ -660,6 +660,7 @@ func (tx *StoreTxn) writeLocalPropertyFast(lp *localPropWrite, prop *Property, d
 	if cache := tx.propResolve; cache != nil && cache.ownedGeneration != 0 {
 		cache.invalidateOwnedPropValue(lp.key)
 	}
+	tx.invalidateObjectByteEstimate()
 	prop.clear = false
 	prop.value = value
 	lp.obj.properties.updateAt(lp.key, lp.baseIdx, lp.setIdx, *prop)
@@ -890,7 +891,8 @@ func (tx *StoreTxn) RenameProperty(objID types.ObjID, from, to string) types.Err
 	}
 
 	st := tx.ensureStage()
-	if def, staged := st.propertyDefines[oldKey]; staged {
+	def, stagedDefine := st.propertyDefines[oldKey]
+	if stagedDefine {
 		// A property this txn defined is published under its new name.
 		delete(st.propertyDefines, oldKey)
 		def.name = to
@@ -909,7 +911,7 @@ func (tx *StoreTxn) RenameProperty(objID types.ObjID, from, to string) types.Err
 		}
 	}
 
-	tx.renameInheritedProperty(objID, actualName, to)
+	tx.renameInheritedProperty(objID, actualName, to, stagedDefine)
 	tx.moveWaifValues(objID, actualName, to)
 	return types.E_NONE
 }

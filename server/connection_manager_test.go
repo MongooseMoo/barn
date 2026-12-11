@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -336,6 +337,32 @@ func (t *recordingTransport) isClosed() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.closed
+}
+
+func TestConnectedPlayersUsesAcceptanceOrderAcrossLogin(t *testing.T) {
+	cm := NewConnectionManager(0)
+	older := cm.NewConnectionFromTransport(newRecordingTransport("older"))
+	newer := cm.NewConnectionFromTransport(newRecordingTransport("newer"))
+	newerID := types.ObjID(-newer.ID)
+
+	if err := cm.SwitchPlayer(types.ObjID(-older.ID), 9); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := cm.ConnectedPlayers(true), []types.ObjID{newerID, 9}; !slices.Equal(got, want) {
+		t.Fatalf("connected_players(1) = %v, want %v", got, want)
+	}
+	if got, want := cm.ConnectedPlayers(false), []types.ObjID{9}; !slices.Equal(got, want) {
+		t.Fatalf("connected_players() = %v, want %v", got, want)
+	}
+	if err := cm.SwitchPlayer(newerID, 4); err != nil {
+		t.Fatal(err)
+	}
+	if err := cm.SwitchPlayer(9, 2); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := cm.ConnectedPlayers(false), []types.ObjID{4, 2}; !slices.Equal(got, want) {
+		t.Fatalf("connected_players() after switching players = %v, want %v", got, want)
+	}
 }
 
 func TestCheckpointConnectionsPreservesPlayerListenerPairs(t *testing.T) {
@@ -731,6 +758,41 @@ func TestCloseListenersClosesPrimaryListeners(t *testing.T) {
 	}
 	if infos := cm.ListenerInfos(); len(infos) != 0 {
 		t.Fatalf("listeners after CloseListeners = %+v, want none", infos)
+	}
+}
+
+func TestRemoveStartupListenerReleasesOnlyItsLoopbackPort(t *testing.T) {
+	cm := NewConnectionManager(0)
+	t.Cleanup(cm.CloseListeners)
+	if err := cm.BindListeners([]listenercfg.Spec{
+		{Protocol: listenercfg.ProtocolTCP, Interface: "127.0.0.1", Object: 0},
+		{Protocol: listenercfg.ProtocolTCP, Interface: "127.0.0.1", Object: 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cm.StartAccepting()
+	port := int64(cm.GetListenPort())
+	startup := listenercfg.Descriptor{Protocol: listenercfg.ProtocolTCP, Port: port}
+	if err := cm.RemoveListener(startup); err != nil {
+		t.Fatalf("remove startup port: %v", err)
+	}
+	if err := cm.RemoveListener(startup); err == nil {
+		t.Fatal("removed the same listener twice")
+	}
+	if current := cm.ListenerInfos(); len(current) != 1 || current[0].Object != 1 {
+		t.Fatalf("remaining listeners = %+v, want object #1 only", current)
+	}
+	if _, err := cm.AddListener(listenercfg.Spec{
+		Protocol: listenercfg.ProtocolTCP, Interface: "127.0.0.1", Port: port, Object: 2,
+	}); err != nil {
+		t.Fatalf("rebind startup port %d: %v", port, err)
+	}
+	if current := cm.ListenerInfos(); len(current) != 2 {
+		t.Fatalf("after rebind, listeners = %+v, want two", current)
+	}
+	cm.CloseListeners()
+	if current := cm.ListenerInfos(); len(current) != 0 {
+		t.Fatalf("after shutdown, listeners = %+v, want none", current)
 	}
 }
 

@@ -1,0 +1,36 @@
+name: verb_code_variable_spelling
+requires:
+  builtins: [add_verb, set_verb_code, verb_code, create, recycle]
+tests:
+  - name: verb_code_spells_each_variable_like_the_toast_symbol_table
+    permission: programmer
+    setup:
+      code: |
+        obj = create($nothing);
+        add_verb(obj, {player, "rxd", "spellings"}, {"this", "none", "this"});
+    statement: |
+      err = set_verb_code(obj, 1, {
+        "foo = 42;",
+        "{ArGs, ?Opt = 7, @ReST} = {3};",
+        "for int, DOBj in ([0 -> 5])", "continue INT;", "endfor",
+        "for str in [1..1]", "break STR;", "endfor",
+        "while LoOp (0)", "continue loop;", "endwhile",
+        "try", "foo = FOO;", "except MiXeD (E_TYPE)", "mixed;", "endtry",
+        "if (FALSE)", "fork JoB (60)", "job;", "endfork", "endif",
+        "return TRUE ? FOO | PLAYER;"
+      });
+      if (err) return err; endif
+      bad_edit = set_verb_code(obj, 1, {"FOO = 0;", "No_Such_Spelling();"});
+      lines = verb_code(obj, 1, 0, 0);
+      roundtrip = set_verb_code(obj, 1, lines);
+      result = obj:spellings();
+      again = verb_code(obj, 1, 0, 0);
+      recycle(obj);
+      return {lines, roundtrip, result, again == lines, bad_edit};
+    expect:
+      value:
+        - ['foo = 42;', '{args, ?Opt = 7, @ReST} = {3};', 'for INT, dobj in ([0 -> 5])', 'continue INT;', endfor, 'for STR in [1..1]', 'break STR;', endfor, 'while loop (0)', 'continue loop;', endwhile, try, 'foo = foo;', 'except mixed (E_TYPE)', 'mixed;', endtry, 'if (false)', 'fork job (60)', 'job;', endfork, endif, 'return true ? foo | player;']
+        - []
+        - 42
+        - 1
+        - ['Line 2:  Unknown built-in function: No_Such_Spelling']

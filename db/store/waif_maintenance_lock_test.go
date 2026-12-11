@@ -32,9 +32,8 @@ func TestWaifMaintenanceDoesNotWaitForObjectStoreLock(t *testing.T) {
 	s.mu.Lock()
 	done := make(chan struct{})
 	go func() {
-		temporary := types.NewWaif(2, 0)
-		s.RegisterWaif(2, temporary)
-		s.unregisterWaif(2, temporary.WaifIdentity())
+		s.RegisterWaif(1, value)
+		s.WaifCount()
 		oldest.Release()
 		close(done)
 	}()

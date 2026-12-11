@@ -304,6 +304,7 @@ func (tx *StoreTxn) invalidateResolveCaches() {
 	tx.invalidateVerbAndWriteCaches()
 	tx.clearPropResolve()
 	tx.invalidateWaifClasses()
+	tx.invalidateObjectByteEstimate()
 }
 
 func (tx *StoreTxn) invalidateVerbAndWriteCaches() {

@@ -3,6 +3,9 @@ package builtins
 import (
 	"context"
 	"errors"
+	"net"
+	"os"
+	"runtime"
 	"sort"
 	"strings"
 	"syscall"
@@ -149,14 +152,14 @@ func builtinBufferedOutputLength(ctx *Execution, args []types.Value) types.Resul
 			return types.Err(types.E_TYPE)
 		}
 		target = args[0].Obj()
-		if !ctx.IsWizard && target != ctx.Programmer {
-			return types.Err(types.E_PERM)
-		}
 	}
 
 	conn := resolveConnection(ctx, target)
 	if conn == nil {
 		return types.Err(types.E_INVARG)
+	}
+	if !ctx.IsWizard && target != ctx.Programmer {
+		return types.Err(types.E_PERM)
 	}
 
 	return types.Ok(types.NewInt(int64(queuedOutputLength(ctx, conn, target))))
@@ -185,12 +188,12 @@ func builtinConnectionOptions(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 	target := args[0].Obj()
-	if !ctx.IsWizard && target != ctx.Programmer {
-		return types.Err(types.E_PERM)
-	}
 	conn := resolveLiveConnection(ctx, target)
 	if conn == nil {
 		return types.Err(types.E_INVARG)
+	}
+	if !ctx.IsWizard && target != ctx.Programmer {
+		return types.Err(types.E_PERM)
 	}
 
 	if len(args) == 2 {
@@ -347,8 +350,20 @@ func builtinListen(ctx *Execution, args []types.Value) types.Result {
 		}
 	}
 
+	if !validForRead(ctx, spec.Object) {
+		return types.Err(types.E_INVARG)
+	}
 	desc, err := cm.AddListener(spec)
 	if err != nil {
+		var socketError *net.OpError
+		if errors.As(err, &socketError) && socketError.Op == "listen" {
+			// Go's Windows Errno permission match omits Winsock WSAEACCES.
+			const winsockAccessDenied = syscall.Errno(10013)
+			if errors.Is(err, os.ErrPermission) || runtime.GOOS == "windows" && errors.Is(err, winsockAccessDenied) {
+				return types.Err(types.E_PERM)
+			}
+			return types.Err(types.E_QUOTA)
+		}
 		return types.Err(types.E_INVARG)
 	}
 	return types.Ok(listenerDescriptorValue(desc))

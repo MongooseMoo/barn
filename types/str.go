@@ -315,13 +315,8 @@ func (s *strRep) appendedCharCount(other *strRep) int64 {
 	if chars == 0 {
 		return 0
 	}
-	right := other.str()
-	if !utf8.RuneStart(right[0]) {
-		left := s.str()
-		if left[len(left)-1] >= utf8.RuneSelf {
-			// The continuation byte could complete a rune split at the join.
-			return 0
-		}
+	if strJoinMayCombine(s.str(), other.str()) {
+		return 0
 	}
 	// Counting a cold suffix only visits the bytes being appended.
 	return chars + int64(other.charCount())
@@ -329,6 +324,33 @@ func (s *strRep) appendedCharCount(other *strRep) int64 {
 
 // Str returns the string content (old StrValue.Value()).
 func (v Value) Str() string { return v.strRep().str() }
+
+// strJoinMayCombine reports whether a continuation byte could complete a
+// malformed rune at the end of left and change the combined character count.
+func strJoinMayCombine(left, right string) bool {
+	return len(left) > 0 && len(right) > 0 &&
+		!utf8.RuneStart(right[0]) && left[len(left)-1] >= utf8.RuneSelf
+}
+
+// SpliceStr retains the bytes before prefixEnd and from suffixStart, inserting
+// replacement between them. Both offsets are character boundaries in v. The
+// caller supplies the total character count of the two retained regions.
+func (v Value) SpliceStr(prefixEnd, suffixStart, keptChars int, replacement Value) Value {
+	s, insert := v.Str(), replacement.Str()
+	if prefixEnd <= suffixStart && s[prefixEnd:suffixStart] == insert {
+		return v
+	}
+	if prefixEnd == 0 && suffixStart == len(s) {
+		return replacement
+	}
+	prefix, suffix := s[:prefixEnd], s[suffixStart:]
+	result := prefix + insert + suffix
+	if strJoinMayCombine(prefix, insert) || strJoinMayCombine(insert, suffix) ||
+		(insert == "" && strJoinMayCombine(prefix, suffix)) {
+		return NewStr(result)
+	}
+	return strValue(&strRep{val: result, chars: int64(keptChars + replacement.StrCharLen())})
+}
 
 // StrAppend returns a new string value with other appended. other must be a
 // string value.

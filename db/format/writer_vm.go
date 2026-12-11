@@ -22,11 +22,10 @@ const (
 )
 
 func (w *Writer) writeSuspendedTask(snapshot task.Snapshot) error {
-	start := snapshot.StartTime
-	if start.IsZero() {
-		start = time.Now()
+	if snapshot.StartTime.IsZero() {
+		snapshot.StartTime = time.Now()
 	}
-	if err := w.writeIntFields(' ', checkpointTaskStartSeconds(start), snapshot.ID); err != nil {
+	if err := w.writeIntFields(' ', checkpointSuspendedStartSeconds(snapshot), snapshot.ID); err != nil {
 		return err
 	}
 	if err := w.writeValue(snapshot.WakeValue); err != nil {

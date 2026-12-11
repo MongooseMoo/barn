@@ -31,7 +31,7 @@ return 0;
 	if err := s.runTask(running); err != nil {
 		t.Fatal(err)
 	}
-	if running.Result.Error != types.E_MAXREC || !resultValueContains(running.Result.Val, "seconds limit exceeded") {
+	if running.Result.Error != types.E_MAXREC || running.Result.Reason != types.ExceptionReasonSecondsBudget {
 		t.Fatalf("result = %+v, want seconds exhaustion", running.Result)
 	}
 	value, errCode := store.DirectTxn().PropertyValue(0, "progress")

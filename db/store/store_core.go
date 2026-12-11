@@ -1,7 +1,6 @@
 package store
 
 import (
-	"container/list"
 	"context"
 	"fmt"
 	"github.com/MongooseMoo/barn/internal/commitgate"
@@ -14,7 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 	"unsafe"
-	"weak"
 )
 
 // objectSlot is the per-id storage cell in Store.dir. The published image
@@ -310,11 +308,12 @@ type readerRegistry struct {
 // historyIndex holds each object's superseded images, for readers whose
 // snapshot predates the live image. See store_history_gc.go.
 type historyIndex struct {
-	mu              sync.Mutex // guards byID and both retirement queues
-	byID            map[types.ObjID][]objectHistory
-	numberedRetired list.List // one entry per ID, ordered by superseding publication
-	numberedByID    map[types.ObjID]*list.Element
-	numberedDue     atomic.Uint64
+	mu            sync.Mutex // guards byID and both retirement queues
+	byID          map[types.ObjID][]objectHistory
+	numberedFirst *numberedRetirement // ordered by superseding publication
+	numberedLast  *numberedRetirement
+	numberedByID  map[types.ObjID]*numberedRetirement
+	numberedDue   atomic.Uint64
 	// An old snapshot must distinguish an identity that was recycled after
 	// it began from one that was already retired. Keep timestamps only while
 	// a registered reader can see that distinction.
@@ -517,9 +516,7 @@ type Store struct {
 	// Live waifs by class. Weak, so the registry roots nothing; a class
 	// property rename or delete reaches every WAIF of the class through it.
 	// Class migrations take the store lock first, then the registry read lock.
-	waifRegistryMu    sync.RWMutex
-	waifRegistry      map[types.ObjID]map[types.WaifIdentity]types.WeakWaif
-	waifRegistryStore weak.Pointer[Store]
+	waifRegistry [waifRegistryShardCount]waifRegistryShard
 	// verbCacheStats is verb_cache_stats()'s current interval: the
 	// verbCacheCleared bit plus the miss count. One word, so a clear, a miss and
 	// a consume each take effect whole.
@@ -1101,12 +1098,28 @@ func (tx *StoreTxn) CoarseObjectIDsByNameSubstring(needle string, caseSensitive 
 }
 
 func (s *Store) ObjectsOwnedBy(owner types.ObjID) []types.ObjID {
+	return s.DirectTxn().CoarseObjectsOwnedBy(owner)
+}
+
+// CoarseObjectsOwnedBy scans live numbered objects in ascending order.
+// The caller holds the coarse boundary and has flushed staged topology.
+// Owner writes made since that boundary still override the live owners.
+func (tx *StoreTxn) CoarseObjectsOwnedBy(owner types.ObjID) []types.ObjID {
+	s := tx.store
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	var scalars map[types.ObjID]objectScalarWrite
+	if tx.staged != nil {
+		scalars = tx.staged.scalarWrites
+	}
 	result := make([]types.ObjID, 0)
 	s.dir.forEachLiveObject(func(obj *Object) {
-		if obj.owner == owner {
+		objectOwner := obj.owner
+		if write := scalars[obj.id]; write.ownerSet {
+			objectOwner = write.owner
+		}
+		if objectOwner == owner {
 			result = append(result, obj.id)
 		}
 	})

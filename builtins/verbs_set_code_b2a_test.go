@@ -60,6 +60,30 @@ func b2aVerbCode(t *testing.T, store *dbstore.Store, objID types.ObjID) []string
 	return view.Code
 }
 
+func TestSetVerbCodeReportsMissingSemicolonOnParserLine(t *testing.T) {
+	ctx, store, objID := b2aTestContext(t)
+	for _, tc := range []struct {
+		name  string
+		lines []types.Value
+	}{
+		{name: "end of source", lines: []types.Value{types.NewStr("return 1")}},
+		{name: "before next statement", lines: []types.Value{types.NewStr("x = 1"), types.NewStr("return x;")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := admitTestBuiltin("set_verb_code", ctx, []types.Value{
+				types.NewObj(objID), types.NewStr("scratch"), types.NewList(tc.lines),
+			})
+			want := types.NewList([]types.Value{types.NewStr("Line 2:  syntax error")})
+			if res.IsError() || !res.Val.Equal(want) {
+				t.Fatalf("set_verb_code = %+v, want %v", res, want)
+			}
+			if code := b2aVerbCode(t, store, objID); len(code) != 1 || code[0] != "x = 1;" {
+				t.Fatalf("verb code changed after rejected edit: %v", code)
+			}
+		})
+	}
+}
+
 func TestSetVerbCodeRejectsUnknownBuiltin_B2a(t *testing.T) {
 	ctx, store, objID := b2aTestContext(t)
 

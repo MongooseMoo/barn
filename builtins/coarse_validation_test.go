@@ -56,7 +56,7 @@ func TestFailingCoarseBuiltinsDoNotCrossBoundary(t *testing.T) {
 		{"renumber_type", builtinRenumber, []types.Value{types.NewInt(2)}, types.E_TYPE},
 		{"renumber_invalid", builtinRenumber, []types.Value{types.NewObj(99)}, types.E_INVARG},
 		{"renumber_nonwizard", builtinRenumber, []types.Value{types.NewObj(2)}, types.E_PERM},
-		{"recreate_nonwizard", builtinRecreate, []types.Value{types.NewObj(5), types.NewObj(1)}, types.E_PERM},
+		{"recreate_invalid_slot", builtinRecreate, []types.Value{types.NewObj(5), types.NewObj(1)}, types.E_INVARG},
 		{"recreate_no_args", builtinRecreate, nil, types.E_ARGS},
 		{"chparent_type", builtinChparent, []types.Value{types.NewObj(2), types.NewStr("x")}, types.E_TYPE},
 		{"chparent_invalid", builtinChparent, []types.Value{types.NewObj(99), types.NewObj(1)}, types.E_INVARG},
@@ -212,16 +212,16 @@ func TestCoarseBuiltinPermissionRevokedBeforeBoundaryRetries(t *testing.T) {
 			},
 		},
 		{
-			name: "chparent_object_write_flag",
+			name: "chparent_object_owner",
 			fn:   builtinChparent,
-			args: []types.Value{types.NewObj(3), types.NewObj(1)},
+			args: []types.Value{types.NewObj(1), types.NewObj(3)},
 			revoke: func(t *testing.T, store *dbstore.Store) {
-				if errCode := store.DirectTxn().SetObjectFlag(3, dbstore.FlagWrite, false); errCode != types.E_NONE {
-					t.Fatalf("revoke write flag: %v", errCode)
+				if errCode := store.DirectTxn().SetObjectOwner(1, 0); errCode != types.E_NONE {
+					t.Fatalf("change object owner: %v", errCode)
 				}
 			},
 			check: func(t *testing.T, store *dbstore.Store) {
-				if parents, errCode := store.DirectTxn().Parents(3); errCode != types.E_NONE || len(parents) != 0 {
+				if parents, errCode := store.DirectTxn().Parents(1); errCode != types.E_NONE || len(parents) != 0 {
 					t.Errorf("chparent ran after its permission was revoked: parents %v, %v", parents, errCode)
 				}
 			},
@@ -246,7 +246,7 @@ func TestCoarseBuiltinPermissionRevokedBeforeBoundaryRetries(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, store, _ := coarseValidationContext(t)
-			addTxnObject(t, store, 3, 0, dbstore.FlagWrite)
+			addTxnObject(t, store, 3, 0, dbstore.FlagWrite|dbstore.FlagFertile)
 			ctx.StoreTxn.Release()
 			ctx.StoreTxn = store.BeginSnapshot(0)
 			defer func() { ctx.StoreTxn.Release() }()
@@ -269,6 +269,18 @@ func TestCoarseBuiltinPermissionRevokedBeforeBoundaryRetries(t *testing.T) {
 			}
 			if ctx.LiveStoreMutated {
 				t.Error("aborted call marked the task live-mutated")
+			}
+			tc.check(t, store)
+
+			ctx.StoreTxn.Release()
+			ctx.StoreTxn = store.BeginSnapshot(0)
+			ctx.ConflictRetryRequested = false
+			ctx.BeforeIrreversibleEffect = func(string) bool {
+				t.Fatal("the fresh attempt crossed the boundary after permission was revoked")
+				return false
+			}
+			if result := tc.fn(ctx, tc.args); result.Flow != types.FlowException || result.Error != types.E_PERM {
+				t.Fatalf("fresh attempt returned %+v, want E_PERM", result)
 			}
 			tc.check(t, store)
 		})

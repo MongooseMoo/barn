@@ -66,14 +66,18 @@ func (vm *VM) executeMakeList() error {
 func (vm *VM) executeMakeMap() error {
 	count := vm.FetchByte()
 	pairs := make([][2]types.Value, count)
+	var mismatch error
 
 	for i := int(count) - 1; i >= 0; i-- {
 		val := vm.Pop()
 		key := vm.Pop()
-		if !types.IsValidMapKey(key) {
-			return mapKeyTypeMismatch(key)
+		if mismatch == nil && !types.IsValidMapKey(key) {
+			mismatch = mapKeyTypeMismatch(key)
 		}
 		pairs[i] = [2]types.Value{key, val}
+	}
+	if mismatch != nil {
+		return mismatch
 	}
 
 	result := types.NewMap(pairs)

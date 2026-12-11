@@ -111,11 +111,6 @@ func builtinNewWaif(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVIND)
 	}
 
-	// Check if class object is valid
-	if !validForRead(ctx, callerID) {
-		return types.Err(types.E_INVIND)
-	}
-
 	isAnonymous, errCode := objectIsAnonymousForRead(ctx, callerID)
 	if errCode != types.E_NONE {
 		return types.Err(types.E_INVIND)

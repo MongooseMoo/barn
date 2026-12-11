@@ -111,7 +111,7 @@ func TestPcreCaptureGroupsScanner(t *testing.T) {
 		`(?#(x(y)(b)`:                    {""},
 		`(?#((((`:                        nil,
 	} {
-		if _, got, _, err := scanPCREPattern(pattern); err != nil || !reflect.DeepEqual(got, want) {
+		if _, got, _, err := scanPCREPattern(pattern, false); err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("scanPCREPattern(%q) groups = %q, err = %v; want %q", pattern, got, err, want)
 		}
 	}
@@ -175,7 +175,7 @@ func TestPcreCommentParensAreNotGroups(t *testing.T) {
 	}
 
 	pattern := `]?"?(?#` + strings.Repeat("(", 3800) + `5)`
-	if _, groups, _, err := scanPCREPattern(pattern); err != nil || len(groups) != 0 {
+	if _, groups, _, err := scanPCREPattern(pattern, false); err != nil || len(groups) != 0 {
 		t.Fatalf("issue #1285 pattern has %d groups, err = %v; want 0", len(groups), err)
 	}
 	res = admitTestBuiltin("pcre_match", newTestExecution(), []types.Value{

@@ -1,0 +1,25 @@
+name: connected_players_order
+description: Visible connections are listed newest physical connection first.
+requires:
+  config: [managed_server]
+  builtins: [connected_players, suspend]
+tests:
+  - name: connected_players_new_prelogin_connection_comes_first
+    steps:
+      - run: return connected_players(1);
+        as: wizard
+        capture: before
+      - new_connection: {capture: prelogin}
+      - run: |
+          before = {before};
+          for attempt in [1..100]
+            current = connected_players(1);
+            if (length(current) == length(before) + 1) break; endif
+            suspend(0.01);
+          endfor
+          return {length(current) == length(before) + 1,
+                  !(current[1] in before),
+                  !(current[1] in connected_players())};
+        as: wizard
+        expect: {value: [1, 1, 1]}
+      - close_connection: prelogin

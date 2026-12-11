@@ -154,7 +154,7 @@ func (m *benchConnManager) GetConnection(p types.ObjID) builtins.Connection {
 func (m *benchConnManager) ConnectedPlayers(bool) []types.ObjID { return m.players }
 func (m *benchConnManager) BootPlayer(types.ObjID) error        { return fmt.Errorf("bench: no boot") }
 func (m *benchConnManager) RecyclePlayer(types.ObjID) error     { return nil }
-func (m *benchConnManager) SwitchPlayer(oldPlayer, newPlayer types.ObjID) error {
+func (m *benchConnManager) SwitchPlayerWithOptions(oldPlayer, newPlayer types.ObjID, silent bool) error {
 	return nil
 }
 func (m *benchConnManager) GetListenPort() int { return 7777 }
