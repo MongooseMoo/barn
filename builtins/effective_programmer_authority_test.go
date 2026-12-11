@@ -113,6 +113,15 @@ func TestLoweredTaskPermissionsUseProgrammerForConnectionAuthority(t *testing.T)
 		{"connection_options", func() types.Result {
 			return admitTestBuiltin("connection_options", ctx, []types.Value{types.NewObj(7)})
 		}},
+		{"connection_name", func() types.Result {
+			return admitTestBuiltin("connection_name", ctx, []types.Value{types.NewObj(7)})
+		}},
+		{"connection_info", func() types.Result {
+			return admitTestBuiltin("connection_info", ctx, []types.Value{types.NewObj(7)})
+		}},
+		{"connection_name_lookup", func() types.Result {
+			return admitTestBuiltin("connection_name_lookup", ctx, []types.Value{types.NewObj(7)})
+		}},
 		{"output_delimiters", func() types.Result { return admitTestBuiltin("output_delimiters", ctx, []types.Value{types.NewObj(7)}) }},
 		{"boot_player", func() types.Result { return admitTestBuiltin("boot_player", ctx, []types.Value{types.NewObj(7)}) }},
 		{"set_connection_option", func() types.Result {

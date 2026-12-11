@@ -149,14 +149,14 @@ func builtinBufferedOutputLength(ctx *Execution, args []types.Value) types.Resul
 			return types.Err(types.E_TYPE)
 		}
 		target = args[0].Obj()
-		if !ctx.IsWizard && target != ctx.Programmer {
-			return types.Err(types.E_PERM)
-		}
 	}
 
 	conn := resolveConnection(ctx, target)
 	if conn == nil {
 		return types.Err(types.E_INVARG)
+	}
+	if !ctx.IsWizard && target != ctx.Programmer {
+		return types.Err(types.E_PERM)
 	}
 
 	return types.Ok(types.NewInt(int64(queuedOutputLength(ctx, conn, target))))
@@ -185,12 +185,12 @@ func builtinConnectionOptions(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 	target := args[0].Obj()
-	if !ctx.IsWizard && target != ctx.Programmer {
-		return types.Err(types.E_PERM)
-	}
 	conn := resolveLiveConnection(ctx, target)
 	if conn == nil {
 		return types.Err(types.E_INVARG)
+	}
+	if !ctx.IsWizard && target != ctx.Programmer {
+		return types.Err(types.E_PERM)
 	}
 
 	if len(args) == 2 {
