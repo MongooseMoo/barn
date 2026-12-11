@@ -316,6 +316,7 @@ jobs:
           uv run --project moo-conformance-tests --frozen moo-conformance \
             --moo-suite-path=language/waif_verb_prefix.yaml \
             --moo-suite-path=builtins/waif_class_lifetime.yaml \
+            --moo-suite-path=builtins/waif_arguments.yaml \
             --moo-suite-path=builtins/finalizable_map_aliases.yaml \
             --candidate-root="${{ github.workspace }}" \
             --moo-suite-path=language/stack_observation.yaml \
