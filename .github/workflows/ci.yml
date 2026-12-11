@@ -501,6 +501,15 @@ jobs:
           done
           python3 scripts/conformance_shards.py check --collected conformance-collected.txt "${reports[@]}"
 
+      - name: Require execution across Barn profiles
+        if: needs.conformance-shard.result == 'success'
+        run: |
+          set -euo pipefail
+          uv run --project moo-conformance-tests --frozen python scripts/test_conformance_shards.py ExecutionTests
+          uv run --project moo-conformance-tests --frozen python scripts/conformance_shards.py check-execution \
+            --default conformance-results.xml \
+            --supplemental shards/conformance-shard-3/outbound-off-results.xml
+
       - name: Every shard passed
         if: always()
         env:
