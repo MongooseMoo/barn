@@ -32,9 +32,10 @@ func builtinPcreMatch(ctx *Execution, args []types.Value) types.Result {
 		findAll = args[3].Truthy()
 	}
 
+	deadline := time.Now().Add(pcreMatchTimeout)
 	re, err := cachedPCREPattern(pattern.Str(), caseMatters)
 	ctx.Session.runtime.pcre.recordLookup(pattern.Str(), caseMatters, err == nil)
-	if err != nil {
+	if err != nil || time.Until(deadline) <= 0 {
 		return types.Err(types.E_INVARG)
 	}
 	// An empty subject always yields no matches (Toast returns {}), even for
@@ -47,11 +48,14 @@ func builtinPcreMatch(ctx *Execution, args []types.Value) types.Result {
 	if subject.Str() == "" {
 		return types.Ok(types.NewEmptyList())
 	}
-	return pcreMatch(ctx, re, subject, findAll, time.Now().Add(pcreMatchTimeout))
+	return pcreMatch(ctx, re, subject, findAll, deadline)
 }
 
 // pcreMatch runs pcre_match's match loop for a non-empty subject.
 func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll bool, deadline time.Time) types.Result {
+	if time.Until(deadline) <= 0 {
+		return types.Err(types.E_INVARG)
+	}
 	text := subject.Str()
 	ascii := pcreIsASCII(text)
 	newline := ascii && (re.prefilterDollar || re.re2Dollar) && strings.IndexByte(text, '\n') >= 0
@@ -61,10 +65,13 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 	if prefiltered {
 		// The prefilter matches wherever the pattern does, so no match starts
 		// before the prefilter's leftmost match.
-		if !pcreHasLiteral(text, re.prefilterLiterals) {
-			return types.Ok(types.NewEmptyList())
+		var first []int
+		if pcreHasLiteral(text, re.prefilterLiterals) {
+			first = re.prefilter.FindStringIndex(text)
 		}
-		first := re.prefilter.FindStringIndex(text)
+		if time.Until(deadline) <= 0 {
+			return types.Err(types.E_INVARG)
+		}
 		if first == nil {
 			return types.Ok(types.NewEmptyList())
 		}
@@ -363,6 +370,7 @@ func builtinPcreReplace(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 
+	deadline := time.Now().Add(pcreMatchTimeout)
 	pattern, replacement, flags, ok := parseSedReplaceSpec(spec.Str())
 	if !ok || pattern == "" {
 		return types.Err(types.E_INVARG)
@@ -394,7 +402,7 @@ func builtinPcreReplace(ctx *Execution, args []types.Value) types.Result {
 		pattern = "(?" + options.String() + ")" + pattern
 	}
 	re, err := cachedPCREPatternWithMode(pattern, !caseInsensitive, ungreedy)
-	if err != nil {
+	if err != nil || time.Until(deadline) <= 0 {
 		return types.Err(types.E_INVARG)
 	}
 
@@ -411,10 +419,13 @@ func builtinPcreReplace(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	return pcreReplace(ctx, re, subject.Str(), parts, global, time.Now().Add(pcreMatchTimeout))
+	return pcreReplace(ctx, re, subject.Str(), parts, global, deadline)
 }
 
 func pcreReplace(ctx *Execution, re *pcrePattern, source string, parts []pcrsPart, global bool, deadline time.Time) types.Result {
+	if time.Until(deadline) <= 0 {
+		return types.Err(types.E_INVARG)
+	}
 	if pcreIsASCII(source) {
 		newline := (re.re2Dollar || re.prefilterDollar) && strings.IndexByte(source, '\n') >= 0
 		if re.re2 != nil && (!re.re2Dollar || !newline) {
