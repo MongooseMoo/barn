@@ -30,3 +30,17 @@ Metadata, original artifact files and the two local merges are under `.tmp`, ind
 After GitHub accepts a normal cancellation, check again after its cancellation window. Force cancellation only for a still-superseded Barn run on the same attempt whose only unfinished jobs are verified read-only summaries. Report an accepted request and a confirmed terminal outcome separately. The command retains its existing options. The focused queue tests and #2071's acceptance-reporting test passed with mocked API calls.
 
 The coordinator prepared a public campaign snapshot for inclusion with this integration.
+
+## Completion during normal cancellation
+
+The live sweep returned the completed-run HTTP 409 for 48767758003,
+48756482099, and 48755894927. GitHub's run endpoint returned attempt 1,
+`completed/success`, `completed/cancelled`, and `completed/success`
+respectively. The sweep now confirms the status and attempt before
+counting this specific rejection as already completed.
+
+Accepted cancellations and confirmed completions have separate counts.
+Other failures retain the error and return a failing status. A failed
+verification prints the cancellation and status-read errors and lets the
+sweep continue. Only accepted cancellations reach the existing summary
+follow-up. The focused mocked tests exercise this without a live mutation.

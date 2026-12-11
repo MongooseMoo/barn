@@ -10,7 +10,7 @@ Deliver the approved priority-ordered campaign for all open Barn issues.
 
 ## State
 
-The campaign started with 147 open issues. At 04:04 Mountain on December 11, GitHub reported 85 open issues and 46 entries in the merge queue. The 53 merged campaign PRs closed 56 issues. Six more issues closed after their fixes were verified on master. #2071 merged with two parents, and #2069 became the queue head.
+The campaign started with 147 open issues. At 04:14 Mountain on December 11, GitHub reported 84 open issues. The 54 merged campaign PRs closed 57 issues. Six more issues closed after their fixes were verified on master. #2069 merged with two parents and closed #1870. #2036 became the queue head and #2114 entered at position 48.
 
 ### Verified deliveries
 
@@ -84,12 +84,12 @@ The #1295 range changes improved the million-write benchmark by 2.81–2.95 time
 
 A normal cancellation request sometimes leaves a superseded workflow queued on its summary jobs. The conformance aggregate also publishes artifacts. Two obsolete CI runs lacked aggregates with surviving shards. The standard merger recovered one full report of 14,762 cases and one partial report of 11,827 cases. #2126 protects artifact-producing jobs and limits force cancellation to verified read-only summaries on a still-superseded attempt.
 
-One #2055 merge-group run timed out waiting for a child to exit. The same selection later passed on that merge group and its parent, 16 cases apiece. A subsequent PR run failed during managed server startup. #2125 separately saw an unrelated package feed return HTTP 403. #2103 addresses that shared setup.
+One #2055 merge-group run timed out waiting for a child to exit. The same selection later passed on that merge group and its parent, 16 cases apiece. A subsequent PR run passed a server argument to Bash and failed during startup. The repaired launcher passed six tests and its managed selection passed 15 cases. #2125 separately saw an unrelated package feed return HTTP 403. #2103 addresses that shared setup.
 
 ## Next step
 
-- Follow #2069 and each subsequent merge group. Verify the merge has two parents and check every linked issue’s state.
-- After #2126 integrates merged #2071, publish the combined queue-script change and verify its checks.
+- Follow #2036 and each subsequent merge group. Verify the merge has two parents and check every linked issue’s state. #2067 entered at position 49. For #2125 the failed package-install job was retried after the workflow completed. GitHub confirmed attempt 2 queued.
+- Follow #2126 through checks and merge. Three workflows completed between queue inspection and normal cancellation, which reported HTTP 409. GitHub confirmed two successes and one cancellation. The script now rechecks such responses and counts confirmed completions separately. All 18 mocked tests passed.
 - Integrate #2062 after #2023, #2115 after #2053, and #2124 after #2076. The flush-command allocation repair in #2115 passed five race-enabled repetitions.
 - Verify #265 after #2084, #461 after #2081, #1842 after #2042, #1884 after #2118, and #1676 after #2109 and #2110. Those PRs reference their issues without a closing keyword.
 - After #2122 merges, verify and close #909, #1094, #1603 and #1662. Twelve historical receipts contain 27 traceback comparisons. Current Barn retained line 11 through two saves. #1119 remains a separate compatibility question.

@@ -23,6 +23,7 @@ from typing import Any
 REPO = "MongooseMoo/barn"
 MERGE_LABEL = "barn-merge"
 CANCELLATION_TIMEOUT_SECONDS = 300
+COMPLETED_CANCELLATION_CONFLICT = "Cannot cancel a workflow run that is completed. (HTTP 409)"
 READ_ONLY_SUMMARIES = {
     ".github/workflows/ci.yml": {"Cross-engine checkpoint restart"},
     ".github/workflows/elle.yml": {"Serializable histories and negative control"},
@@ -263,16 +264,34 @@ def orphaned_summaries(run, jobs):
 def cancel_superseded(repo, branch):
     stale = collect(repo, branch)["stale"]
     accepted = {}
+    already_completed = 0
     failed = False
     for run in stale:
         path = f"repos/{repo}/actions/runs/{run['id']}"
         error = request_cancellation(path, "cancel")
+        label = f"{run['id']} {run['event']} {run['name']} on {run['head_branch']}"
+        if error is not None and error.endswith(COMPLETED_CANCELLATION_CONFLICT):
+            try:
+                current = gh("api", path)
+            except (subprocess.CalledProcessError, json.JSONDecodeError) as exc:
+                error += f"; run status check failed: {(getattr(exc, 'stderr', None) or str(exc)).strip()}"
+            else:
+                status = current.get("status") if isinstance(current, dict) else None
+                attempt = current.get("run_attempt") if isinstance(current, dict) else None
+                if status == "completed" and (run.get("run_attempt") is None or attempt == run["run_attempt"]):
+                    already_completed += 1
+                    terminal = current.get("conclusion")
+                    print(f"{label}: already completed" + (f"/{terminal}" if terminal else ""))
+                    continue
+                error += f"; run status check returned {status or 'unknown'} (attempt {attempt or 'unknown'})"
         if error is None:
             accepted[run["id"]] = run
         failed |= error is not None
         outcome = "cancellation request accepted" if error is None else f"failed: {error}"
-        print(f"{run['id']} {run['event']} {run['name']} on {run['head_branch']}: {outcome}")
+        print(f"{label}: {outcome}")
     print(f"GitHub accepted cancellation requests for {len(accepted)} of {len(stale)} superseded queued runs")
+    if already_completed:
+        print(f"GitHub confirmed {already_completed} superseded run(s) already completed")
 
     candidates = {run_id: run for run_id, run in accepted.items()
                   if repo == REPO and run.get("path") in READ_ONLY_SUMMARIES
