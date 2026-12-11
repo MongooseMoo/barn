@@ -32,11 +32,13 @@ func TestNativeCatalogPreservesHistoricalContract(t *testing.T) {
 	// rewrite crosses the boundary, after authority and connection checks.
 	// verb_cache_stats and log_cache_stats became ImplementationOwned so they
 	// preserve wizard checks before crossing the irreversible-effect boundary.
+	// server_log, coverage_start, coverage_stop, and shutdown became
+	// ImplementationOwned so refused calls leave the slice eligible for retry.
 	// call_function gained LineSync so dynamically called stack readers see
 	// the same source lines as direct builtin calls.
 	// next_recycled_object stopped admitting an integer alternative for its
 	// optional object argument. The public type code and native ID stay the same.
-	const expected = "b210abf47a8bcc0760cad91c0fdd794cb75271c2b5631659d13585cce5178101"
+	const expected = "0362302c3450f6bdb9a6bdb666b9dc1da80e8bb9bf7cf5f2c37bd735104829aa"
 	type contract struct {
 		Name       string
 		Signature  *Signature
