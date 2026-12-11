@@ -934,22 +934,25 @@ func (p *InputProcessor) executeCommandMatch(conn *Connection, player types.ObjI
 }
 
 func (p *InputProcessor) executeBeforeDoCommandIntrinsic(conn *Connection, player, location types.ObjID, cmd *command.ParsedCommand) bool {
-	switch command.LookupIntrinsic(cmd.Verb, command.IntrinsicBeforeDoCommand) {
+	intrinsic := command.LookupIntrinsic(cmd.Verb, command.IntrinsicBeforeDoCommand)
+	switch intrinsic {
 	case command.IntrinsicProgram:
 		programmer, _ := p.store.DirectTxn().HasObjectFlag(player, dbstore.FlagProgrammer)
-		if !programmer || !p.runtime.Session().IntrinsicProgramEnabled(conn.ID) {
+		if !programmer || !p.runtime.Session().IntrinsicCommandEnabled(conn.ID, ".program") {
 			return false
 		}
 		p.startProgrammingMode(conn, player, location, cmd.Argstr, cmd.Diagnostic)
 		return true
-	case command.IntrinsicPrefix:
+	case command.IntrinsicPrefix, command.IntrinsicSuffix:
+		if !p.runtime.Session().IntrinsicCommandEnabled(conn.ID, cmd.Verb) {
+			return false
+		}
 		conn.mu.Lock()
-		conn.outputPrefix = cmd.Argstr
-		conn.mu.Unlock()
-		return true
-	case command.IntrinsicSuffix:
-		conn.mu.Lock()
-		conn.outputSuffix = cmd.Argstr
+		if intrinsic == command.IntrinsicPrefix {
+			conn.outputPrefix = cmd.Argstr
+		} else {
+			conn.outputSuffix = cmd.Argstr
+		}
 		conn.mu.Unlock()
 		return true
 	default:
@@ -996,7 +999,7 @@ func (p *InputProcessor) processProgrammingInput(conn *Connection, line string, 
 		conn.mu.Unlock()
 		return false
 	}
-	if strings.TrimSpace(line) != "." {
+	if line != "." {
 		if mode.Overflow {
 			conn.mu.Unlock()
 			return true
@@ -1025,7 +1028,7 @@ func (p *InputProcessor) processProgrammingInput(conn *Connection, line string, 
 	if mode.Overflow {
 		return true
 	}
-	if !p.runtime.Session().IntrinsicProgramEnabled(conn.ID) {
+	if !p.runtime.Session().IntrinsicCommandEnabled(conn.ID, ".program") {
 		sendProgrammingError(conn, types.E_PERM, diagnostic)
 		return true
 	}
@@ -1065,7 +1068,7 @@ func (p *InputProcessor) commitProgramming(conn *Connection, mode *programmingMo
 		return types.E_INTRPT
 	}
 	defer grant.Release()
-	if !p.runtime.Session().IntrinsicProgramEnabled(conn.ID) {
+	if !p.runtime.Session().IntrinsicCommandEnabled(conn.ID, ".program") {
 		return types.E_PERM
 	}
 	cm.mu.Lock()
