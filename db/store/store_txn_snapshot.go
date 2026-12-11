@@ -274,6 +274,9 @@ func (tx *StoreTxn) markPropertyShapeScan(objID types.ObjID, obj *Object) {
 	if tx == nil || tx.live() || obj == nil {
 		return
 	}
+	if version, ok := tx.propertyShapeScans[objID]; ok && version == obj.propertyShapeVersion {
+		return
+	}
 	lazySet(&tx.propertyShapeScans, objID, obj.propertyShapeVersion)
 }
 
