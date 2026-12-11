@@ -152,7 +152,11 @@ func (f *mooFormatter) fail(pos ir.Position, cause error) string {
 }
 
 func formatMOOChecked(program *ir.Program, fullyParenthesized bool) ([]string, error) {
-	return FormatMOOWith(program, FormatOptions{FullyParenthesized: fullyParenthesized})
+	return FormatMOOWith(program, FormatOptions{
+		FullyParenthesized: fullyParenthesized,
+		// The IR already separates explicit elseif arms from nested ifs.
+		ElseIfArms: map[*ir.IfStmt]bool{},
+	})
 }
 
 func formatLines(program *ir.Program, f *mooFormatter) ([]string, error) {
