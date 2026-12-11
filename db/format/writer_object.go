@@ -180,8 +180,7 @@ func (w *Writer) writeParents(parents []types.ObjID) error {
 
 // writeVerbMetadata writes verb metadata (not code)
 func (w *Writer) writeVerbMetadata(verb store.VerbView) error {
-	// Verb name (all names joined by space)
-	if err := w.writeVerbNames(verb.Names); err != nil {
+	if err := w.writeDBString(verb.NamesString); err != nil {
 		return err
 	}
 
@@ -332,20 +331,6 @@ func (w *Writer) writeVerbCodeSections() error {
 }
 
 // writeVerbNames writes a verb's names joined by single spaces as one line.
-func (w *Writer) writeVerbNames(names []string) error {
-	for i, name := range names {
-		if i > 0 {
-			if err := w.w.WriteByte(' '); err != nil {
-				return err
-			}
-		}
-		if _, err := w.w.WriteString(name); err != nil {
-			return err
-		}
-	}
-	return w.w.WriteByte('\n')
-}
-
 // writeVerbLocation writes a verb program's "#<object>:<index>" line.
 func (w *Writer) writeVerbLocation(id types.ObjID, index int) error {
 	buf := append(w.numBuf[:0], '#')

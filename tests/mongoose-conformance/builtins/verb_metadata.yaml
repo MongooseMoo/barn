@@ -1,0 +1,18 @@
+name: verb_metadata
+requires: {config: [managed_server]}
+tests:
+  - name: verb_names_and_args_are_canonical
+    permission: wizard
+    statement: |
+      vobj = create(#-1);
+      add_verb(vobj, {player, "rxd", "  foo   bar  "}, {"THIS", "NONE", "ANY"});
+      r1 = {verbs(vobj)[1], verb_info(vobj, "foo")[3], verb_args(vobj, 1)};
+      set_verb_info(vobj, 1, {player, "rxd", "  baz   qux  "});
+      set_verb_args(vobj, 1, {"ANY", "IN", "THIS"});
+      r2 = {verbs(vobj)[1], verb_info(vobj, "qux")[3], verb_args(vobj, 1)};
+      r3 = {`add_verb(vobj, {player, "rxd", "np1"}, {"this", "0", "this"}) ! ANY',
+            `set_verb_args(vobj, 1, {"this", "0", "this"}) ! ANY', verb_args(vobj, 1)[2]};
+      recycle(vobj);
+      return {r1, r2, r3};
+    expect:
+      value: [["foo   bar  ", "foo   bar  ", [this, none, any]], ["baz   qux  ", "baz   qux  ", [any, "in/inside/into", this]], [2, 0, "with/using"]]
