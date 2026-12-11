@@ -113,6 +113,91 @@ func TestAdmissionCapOneForcedInputCannotBlockItsOwnLane(t *testing.T) {
 	}
 }
 
+func TestInputRoutingKeepsEarlierIngressAheadOfDirectLaneInput(t *testing.T) {
+	store := dbstore.NewStore()
+	runtime := engine.NewRuntime(store)
+	t.Cleanup(runtime.Stop)
+	processor := NewInputProcessor(store, runtime)
+	t.Cleanup(processor.cancel)
+	const connID = 17
+	lane := &inputLane{ready: make(chan struct{}, 1)}
+	processor.workers[connID] = lane // Keep the lane parked so the test controls ingress transfer.
+
+	processor.EnqueueInput(command.InputEvent{ConnID: connID, Line: "already routed"})
+	processor.EnqueueInput(command.InputEvent{ConnID: connID, AtFront: true, Line: "priority"})
+	processor.EnqueueInput(command.InputEvent{ConnID: connID, Line: "after priority"})
+	if got := len(processor.inputQueue); got != 2 {
+		t.Fatalf("ingress has %d events, want 2 after routing the first line directly", got)
+	}
+	for i, want := range []string{"priority", "already routed", "after priority"} {
+		if got, ok := processor.ReadPendingInput(0, connID); !ok || got != want {
+			t.Fatalf("pending input %d = (%q, %t), want %q", i, got, ok, want)
+		}
+	}
+	if got, ok := processor.ReadPendingInput(0, connID); ok {
+		t.Fatalf("unexpected pending input %q", got)
+	}
+}
+
+func TestInputWorkerObservesForcedPriorityBeforeItsAlreadyQueuedNextCommand(t *testing.T) {
+	store := dbstore.NewStore()
+	addTestObject(t, store, 0, dbstore.FlagWizard)
+	player := addTestObject(t, store, 2, dbstore.FlagUser|dbstore.FlagProgrammer|dbstore.FlagWizard)
+	rt := engine.NewRuntime(store)
+	t.Cleanup(rt.Stop)
+	processor := NewInputProcessor(store, rt)
+	t.Cleanup(processor.Stop)
+	manager := NewConnectionManager(0)
+	conn := manager.NewConnectionFromTransport(newRecordingTransport("priority"))
+	t.Cleanup(func() { _ = conn.Close() })
+	if err := manager.SwitchPlayer(types.ObjID(-conn.ID), player); err != nil {
+		t.Fatal(err)
+	}
+	processor.SetConnectionManager(manager)
+	setTestConnectionManager(rt.Session(), manager)
+
+	first := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	// Start only the lane worker. Its first completion holds the worker while
+	// the direct path and normal priority producer fill their respective queues.
+	processor.dispatch(command.InputEvent{ConnID: conn.ID, Player: player, Line: "eval return 1;", OnProcessed: func() {
+		close(first)
+		<-release
+	}})
+	select {
+	case <-first:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first command did not finish")
+	}
+
+	completed := make(chan string, 2)
+	processor.EnqueueInput(command.InputEvent{ConnID: conn.ID, Player: player, Line: "eval return 2;", OnProcessed: func() {
+		completed <- "ordinary"
+	}})
+	if got := len(processor.inputQueue); got != 0 {
+		t.Fatalf("ordinary command used ingress with an idle routing lock: %d queued", got)
+	}
+	processor.ForceInput(player, "eval return 3;", true, func() { completed <- "priority" })
+	if got := len(processor.inputQueue); got != 1 {
+		t.Fatalf("priority command left %d ingress events, want 1", got)
+	}
+	unblock()
+
+	for _, want := range []string{"priority", "ordinary"} {
+		select {
+		case got := <-completed:
+			if got != want {
+				t.Fatalf("command completed %s first, want %s", got, want)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("%s did not complete", want)
+		}
+	}
+}
+
 func TestInputStopCompletesAcceptedAndLaterEvents(t *testing.T) {
 	rt := engine.NewRuntime(dbstore.NewStore())
 	defer rt.Stop()

@@ -163,6 +163,17 @@ func (p *InputProcessor) EnqueueInput(evt command.InputEvent) {
 		evt.Complete()
 		return
 	}
+	if evt.ConnID > 0 && !evt.AtFront && !evt.IsDisconnect && !evt.IsTimeout && evt.UserHook == "" && p.workersMu.TryLock() {
+		// An established lane can accept ordinary input directly when no
+		// earlier ingress is waiting. Contention and backlog use the bounded
+		// ingress path below.
+		if len(p.inputQueue) == 0 && p.workers[evt.ConnID] != nil {
+			p.dispatchLocked(evt)
+			p.workersMu.Unlock()
+			return
+		}
+		p.workersMu.Unlock()
+	}
 	select {
 	case p.inputQueue <- evt:
 		select {
@@ -554,11 +565,8 @@ func (p *InputProcessor) connectionWorker(connID int64, ch *inputLane) {
 			input.Complete()
 		}
 	}()
-	for {
-		if p.ctx.Err() != nil {
-			return
-		}
-		p.workersMu.Lock()
+	p.workersMu.Lock()
+	for p.ctx.Err() == nil {
 		p.routePendingInputsLocked()
 		if len(ch.pending()) > 0 {
 			input := ch.pop()
@@ -566,12 +574,14 @@ func (p *InputProcessor) connectionWorker(connID int64, ch *inputLane) {
 			p.workersMu.Unlock()
 			start := time.Now()
 			p.processInput(input)
+			elapsed := time.Since(start)
+			// Publish completed usage and choose the next input under the
+			// same acquisition.
 			p.workersMu.Lock()
 			ch.processing = false
-			ch.usage += time.Since(start)
-			p.workersMu.Unlock()
+			ch.usage += elapsed
 			if input.IsDisconnect {
-				return
+				break
 			}
 			continue
 		}
@@ -579,8 +589,7 @@ func (p *InputProcessor) connectionWorker(connID int64, ch *inputLane) {
 		if connID < 0 {
 			// Synthetic force_input login lanes have no transport disconnect.
 			delete(p.workers, connID)
-			p.workersMu.Unlock()
-			return
+			break
 		}
 		p.workersMu.Unlock()
 		select {
@@ -588,7 +597,9 @@ func (p *InputProcessor) connectionWorker(connID int64, ch *inputLane) {
 			return
 		case <-ch.ready:
 		}
+		p.workersMu.Lock()
 	}
+	p.workersMu.Unlock()
 }
 
 func (p *InputProcessor) processInput(input command.InputEvent) {
