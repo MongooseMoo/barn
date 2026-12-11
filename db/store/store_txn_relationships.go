@@ -56,18 +56,41 @@ func applyChildrenDeltas(children []types.ObjID, deltas []contentsDelta) []types
 	return result
 }
 
-// applyContentsDeltas preserves the published contents backing. Cap the borrowed
-// slice because insertion at the end can otherwise append into that backing.
+// applyContentsDeltas applies each insertion at its position in the edit stream.
+// Consecutive removals only depend on membership, so one pass keeps their
+// survivors in the order of the current immutable image.
 func applyContentsDeltas(contents []types.ObjID, deltas []contentsDelta) []types.ObjID {
+	// Clip the borrowed slice so an append cannot write into a published image.
 	result := slices.Clip(contents)
-	for _, d := range deltas {
+	for i := 0; i < len(deltas); {
+		d := deltas[i]
+		i++
 		if d.add {
 			if !slices.Contains(result, d.id) {
 				result = insertObjIDAtMOOPosition(result, d.id, d.position)
 			}
-		} else {
-			result = removeObjID(result, d.id)
+			continue
 		}
+		if i == len(deltas) || deltas[i].add {
+			result = removeObjID(result, d.id)
+			continue
+		}
+
+		start := i - 1
+		for i < len(deltas) && !deltas[i].add {
+			i++
+		}
+		removed := make(map[types.ObjID]struct{}, i-start)
+		for _, edit := range deltas[start:i] {
+			removed[edit.id] = struct{}{}
+		}
+		survivors := make([]types.ObjID, 0, max(0, len(result)-len(removed)))
+		for _, id := range result {
+			if _, drop := removed[id]; !drop {
+				survivors = append(survivors, id)
+			}
+		}
+		result = survivors
 	}
 	return result
 }
