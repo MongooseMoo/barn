@@ -152,10 +152,6 @@ func parentForRead(ctx *Execution, objID types.ObjID) (types.ObjID, types.ErrorC
 	return readTxn(ctx).Parent(objID)
 }
 
-func childrenForRead(ctx *Execution, objID types.ObjID) ([]types.ObjID, types.ErrorCode) {
-	return readTxn(ctx).NumberedChildren(objID)
-}
-
 func locationForRead(ctx *Execution, objID types.ObjID) (types.ObjID, types.ErrorCode) {
 	return readTxn(ctx).Location(objID)
 }

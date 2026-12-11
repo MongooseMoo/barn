@@ -157,6 +157,16 @@ func (tx *StoreTxn) HasObjectFlag(objID types.ObjID, flag ObjectFlags) (bool, ty
 	return flags.Has(flag), types.E_NONE
 }
 
+// PlayerStatus reads existence, identity class, and the player flag from one image.
+func (tx *StoreTxn) PlayerStatus(objID types.ObjID) (player, anonymous bool, code types.ErrorCode) {
+	obj, code := tx.existingObject(objID)
+	if code != types.E_NONE {
+		return false, false, code
+	}
+	tx.markObjectScalarRead(objID, obj)
+	return obj.flags.Has(FlagUser), obj.anonymous, types.E_NONE
+}
+
 // IsWizard reports the programmer's wizard flag in this transaction's view.
 func (tx *StoreTxn) IsWizard(programmer types.ObjID) bool {
 	wizard, ec := tx.HasObjectFlag(programmer, FlagWizard)

@@ -278,6 +278,20 @@ func (tx *StoreTxn) Children(objID types.ObjID) ([]types.ObjID, types.ErrorCode)
 
 // NumberedChildren records only the numbered membership exposed by children().
 func (tx *StoreTxn) NumberedChildren(objID types.ObjID) ([]types.ObjID, types.ErrorCode) {
+	ids, code := tx.numberedChildrenView(objID)
+	return append([]types.ObjID(nil), ids...), code
+}
+
+// NumberedChildrenList boxes the numbered child IDs directly from the read image.
+func (tx *StoreTxn) NumberedChildrenList(objID types.ObjID) (types.Value, types.ErrorCode) {
+	ids, code := tx.numberedChildrenView(objID)
+	if code != types.E_NONE {
+		return types.None, code
+	}
+	return types.NewObjectList(ids), types.E_NONE
+}
+
+func (tx *StoreTxn) numberedChildrenView(objID types.ObjID) ([]types.ObjID, types.ErrorCode) {
 	obj := tx.object(objID)
 	if !validLiveObject(obj) {
 		return nil, types.E_INVIND
@@ -287,7 +301,7 @@ func (tx *StoreTxn) NumberedChildren(objID types.ObjID) ([]types.ObjID, types.Er
 			lazySet(&tx.childrenReads, objID, obj.childrenVersion)
 		}
 	}
-	return append([]types.ObjID(nil), obj.children...), types.E_NONE
+	return obj.children, types.E_NONE
 }
 
 // Ancestors returns objID's ancestors in breadth-first parent order, resolving each hop
@@ -404,8 +418,21 @@ func (tx *StoreTxn) Location(objID types.ObjID) (types.ObjID, types.ErrorCode) {
 	if !validLiveObject(obj) {
 		return types.ObjNothing, types.E_INVIND
 	}
+	return tx.readObjectLocation(objID, obj), types.E_NONE
+}
+
+// LocationWithExistence records the initial existence read of a location traversal.
+func (tx *StoreTxn) LocationWithExistence(objID types.ObjID) (types.ObjID, types.ErrorCode) {
+	obj, code := tx.existingObject(objID)
+	if code != types.E_NONE {
+		return types.ObjNothing, code
+	}
+	return tx.readObjectLocation(objID, obj), types.E_NONE
+}
+
+func (tx *StoreTxn) readObjectLocation(objID types.ObjID, obj *Object) types.ObjID {
 	tx.markObjectRelationshipRead(objID, obj)
-	return obj.location, types.E_NONE
+	return obj.location
 }
 
 func (tx *StoreTxn) LastMove(objID types.ObjID) (types.Value, types.ErrorCode) {
