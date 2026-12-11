@@ -1,6 +1,7 @@
 package builtins
 
 import (
+	"reflect"
 	"sync/atomic"
 
 	"github.com/MongooseMoo/barn/bytecode"
@@ -92,6 +93,7 @@ type builtinEntry struct {
 	optionSig  *Signature
 	visibility Visibility
 	lineSync   bool
+	unaryValue func(types.Value) types.Value
 	info       types.Value
 	optionInfo types.Value
 	// protectedSite is the VM's call site for the bf_ wrapper, filled on the
@@ -163,6 +165,15 @@ func (r *Registry) install(d Descriptor) {
 	// it never pays for the closure indirection.
 	entry.sig = cloneSignature(d.Signature)
 	entry.optionSig = entry.sig.optionSignature()
+	// Bind the scalar implementation only to the actual native function and
+	// its original, unconditional signature. A descriptor can replace a
+	// function while retaining its name or ID.
+	if d.Effect == Transactional && d.Determinism == Pure && !entry.lineSync &&
+		entry.optionSig == nil && entry.sig.MinArgs == 1 && entry.sig.MaxArgs == 1 &&
+		len(entry.sig.ArgTypes) == 1 && entry.sig.ArgTypes[0] == argAny &&
+		reflect.ValueOf(fn).Pointer() == reflect.ValueOf(builtinTypeof).Pointer() {
+		entry.unaryValue = typeOfValue
+	}
 	stored := func(ctx *Execution, args []types.Value) types.Result {
 		sig := entry.signature(ctx)
 		if code, index, expectedType := validateFunctionArgs(*sig, args); code != types.E_NONE {
@@ -291,7 +302,11 @@ func (e *builtinEntry) signature(ctx *Execution) *Signature {
 // called from a verb whose `this` is not #0 (the bf_ wrapper itself, or any #0
 // verb, runs the real builtin).
 func (s *Session) offersRedirect(e *builtinEntry, ctx *Execution) bool {
-	return ctx != nil && !isNumberedSystemReceiver(ctx.ThisObj, ctx.ThisValue) && s.isProtectedEntryFor(ctx, e)
+	return ctx != nil && s.offersRedirectForTask(e, ctx.Context)
+}
+
+func (s *Session) offersRedirectForTask(e *builtinEntry, ctx *taskpkg.Context) bool {
+	return ctx != nil && !isNumberedSystemReceiver(ctx.ThisObj, ctx.ThisValue) && s.isProtectedEntryForTask(ctx, e)
 }
 
 // The VM can use a prototype or class for lookup while keeping the actual
@@ -301,6 +316,31 @@ func isNumberedSystemReceiver(lookup types.ObjID, receiver types.Value) bool {
 		return lookup == 0
 	}
 	return receiver.Type() == types.TYPE_OBJ && receiver.ID() == 0
+}
+
+// TryUnaryValue handles context-free native calls with a single ordinary
+// argument. Potential redirects and all other signatures use regular dispatch.
+func (s *Session) TryUnaryValue(id int, program *bytecode.Program, ctx *taskpkg.Context, arg types.Value) (types.Value, bool) {
+	r := s.registry
+	if id < 0 || id >= len(r.entries) || ctx == nil {
+		return types.None, false
+	}
+	entry := r.entries[id]
+	if entry == nil || entry.unaryValue == nil || !r.sourceCompiler.Accepts(program) ||
+		s.offersRedirectForTask(entry, ctx) {
+		return types.None, false
+	}
+	return entry.unaryValue(arg), true
+}
+
+// HasUnaryValue is the cheap opcode filter. TryUnaryValue still authenticates
+// the call in the current program and task view.
+func (s *Session) HasUnaryValue(id byte) bool {
+	if s == nil || int(id) >= len(s.registry.entries) {
+		return false
+	}
+	entry := s.registry.entries[id]
+	return entry != nil && entry.unaryValue != nil
 }
 
 // MayRedirectByID reports whether a call of builtin id made now by ctx may be

@@ -223,6 +223,15 @@ func (vm *VM) executeGetPropAccess(propName string, builtin bool, access propAcc
 	// same store call that looks the property up, so the object is fetched
 	// once; built-in names and keyed reads check it here.
 	txn := vm.Context.StoreTxn
+	// A successful name read already validates existence and marks the
+	// scalar in a snapshot. Keep the standard path for other spellings,
+	// absent objects, and any read that may need a protection check.
+	if builtin && propName == "name" && vm.Context.IsWizard && txn != nil && !txn.IsDirect() {
+		if name, ec := txn.ObjectNameValue(objID); ec == types.E_NONE {
+			vm.Push(name)
+			return nil
+		}
+	}
 	var prop dbstore.PropertyView
 	var errCode types.ErrorCode
 	if builtin || access != propWhole {
