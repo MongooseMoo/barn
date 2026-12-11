@@ -3,6 +3,7 @@ package builtins
 import (
 	"encoding/binary"
 	"errors"
+	"math"
 	"math/bits"
 	"regexp"
 	"slices"
@@ -549,24 +550,49 @@ func builtinImplode(ctx *Execution, args []types.Value) types.Result {
 		delimiter = args[1].Str()
 	}
 
-	// Convert list elements to strings
-	parts := make([]string, list.Len())
-	for i := 1; i <= list.Len(); i++ {
-		elem := list.Get(i)
+	elems := list.Elements()
+	limit := ctx.Session.maxStringConcatFor(ctx.Context)
+	if limit <= 0 {
+		limit = math.MaxInt
+	}
+	length, tooLong := 0, false
+	for i, elem := range elems {
 		if elem.Type() != types.TYPE_STR {
 			return types.Err(types.E_TYPE)
 		}
-		parts[i-1] = elem.Str()
+		// Keep validating types after the result is known to be too long.
+		if tooLong {
+			continue
+		}
+		if i > 0 {
+			if len(delimiter) > limit-length {
+				tooLong = true
+				continue
+			}
+			length += len(delimiter)
+		}
+		size := len(elem.Str())
+		if size > limit-length {
+			tooLong = true
+			continue
+		}
+		length += size
 	}
-
-	result := strings.Join(parts, delimiter)
-
-	// Check string limit
-	if ctx.Session.CheckStringLimitForTask(ctx.Context, result) != types.E_NONE {
+	if tooLong {
 		return ctx.spaceResult()
 	}
-
-	return types.Ok(types.NewStr(result))
+	if len(elems) == 1 {
+		return types.Ok(elems[0])
+	}
+	var result strings.Builder
+	result.Grow(length)
+	for i, elem := range elems {
+		if i > 0 {
+			result.WriteString(delimiter)
+		}
+		result.WriteString(elem.Str())
+	}
+	return types.Ok(types.NewStr(result.String()))
 }
 
 // builtinTrim removes leading and trailing characters

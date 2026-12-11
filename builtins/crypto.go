@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"hash"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -171,47 +172,63 @@ func builtinEncodeBinary(ctx *Execution, args []types.Value) types.Result {
 		return types.Ok(types.NewStr(""))
 	}
 
-	var result strings.Builder
-
-	// Helper to encode a single value, returns error code or 0 if ok
-	var encodeValue func(v types.Value) types.ErrorCode
-	encodeValue = func(v types.Value) types.ErrorCode {
-		switch v.Type() {
-		case types.TYPE_STR:
-			AppendRawToBinary(&result, []byte(v.Str()))
-		case types.TYPE_INT:
-			if v.Int() < 0 || v.Int() > 255 {
-				return types.E_INVARG
-			}
-			encodeByte(&result, byte(v.Int()))
-		case types.TYPE_LIST:
-			// List can contain strings or integers
-			for i := 1; i <= v.Len(); i++ {
-				if err := encodeValue(v.Get(i)); err != 0 {
-					return err
-				}
-			}
-		default:
-			return types.E_INVARG
-		}
-		return 0
-	}
-
-	// Process all arguments
-	for _, arg := range args {
-		if err := encodeValue(arg); err != 0 {
-			return types.Err(err)
-		}
-	}
-
-	// Check string length limit (update from load_server_options cache first)
 	ctx.Session.UpdateContextLimits(ctx.Context)
-	resultStr := result.String()
-	if ctx.CheckStringLimit(len(resultStr)) != types.E_NONE {
+	limit := ctx.MaxStringConcat
+	if limit <= 0 {
+		limit = math.MaxInt
+	}
+	remaining := limit
+	if !encodeBinaryValues(args, &remaining, nil) {
+		return types.Err(types.E_INVARG)
+	}
+	if remaining < 0 {
 		return ctx.spaceResult()
 	}
+	var result strings.Builder
+	result.Grow(limit - remaining)
+	encodeBinaryValues(args, nil, &result)
+	return types.Ok(types.NewStr(result.String()))
+}
 
-	return types.Ok(types.NewStr(resultStr))
+// In the first pass, measure the output without building it. Even after
+// exceeding the limit, check the remaining value types and integer ranges.
+// The second pass receives only valid values whose output size is known.
+func encodeBinaryValues(values []types.Value, remaining *int, output *strings.Builder) bool {
+	for _, value := range values {
+		switch value.Type() {
+		case types.TYPE_STR:
+			s := value.Str()
+			if output != nil {
+				AppendRawToBinary(output, []byte(s))
+			} else if len(s) > *remaining {
+				*remaining = -1
+			} else {
+				for i := 0; i < len(s); i++ {
+					*remaining -= encodedByteSize(s[i])
+					if *remaining < 0 {
+						break
+					}
+				}
+			}
+		case types.TYPE_INT:
+			n := value.Int()
+			if n < 0 || n > 255 {
+				return false
+			}
+			if output != nil {
+				encodeByte(output, byte(n))
+			} else if *remaining >= 0 {
+				*remaining -= encodedByteSize(byte(n))
+			}
+		case types.TYPE_LIST:
+			if !encodeBinaryValues(value.Elements(), remaining, output) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // AppendRawToBinary appends raw bytes as MOO binary-string text.
@@ -223,12 +240,19 @@ func AppendRawToBinary(result *strings.Builder, data []byte) {
 
 // encodeByte writes a byte to the builder, escaping non-printable chars
 func encodeByte(result *strings.Builder, b byte) {
-	if b == '~' || b < 32 || b > 126 {
+	if encodedByteSize(b) == 3 {
 		escaped := [3]byte{'~', hexDigits[b>>4], hexDigits[b&0xF]}
 		result.Write(escaped[:])
 	} else {
 		result.WriteByte(b)
 	}
+}
+
+func encodedByteSize(b byte) int {
+	if b == '~' || b < 32 || b > 126 {
+		return 3
+	}
+	return 1
 }
 
 // EncodeRawToBinary converts raw bytes to MOO binary-string text (~XX for
@@ -249,11 +273,7 @@ func encodeRawToBinaryBounded(data []byte, limit int) (string, bool) {
 	}
 	var result strings.Builder
 	for _, b := range data {
-		size := 1
-		if b == '~' || b < 32 || b > 126 {
-			size = 3
-		}
-		if size > limit-result.Len() {
+		if encodedByteSize(b) > limit-result.Len() {
 			return "", false
 		}
 		encodeByte(&result, b)
