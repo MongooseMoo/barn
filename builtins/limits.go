@@ -373,7 +373,8 @@ func (r *Session) UpdateContextLimits(ctx *task.Context) {
 // builtinValueBytes implements the value_bytes(value) builtin.
 // Returns the size in bytes of any MOO value.
 func builtinValueBytes(ctx *Execution, args []types.Value) types.Result {
-	size := ValueBytes(args[0])
+	value := args[0]
+	size := readTxn(ctx).ValueBytes(value)
 	return types.Ok(types.NewInt(int64(size)))
 }
 
@@ -413,7 +414,7 @@ func (r *Session) ListValueLimitForTask(ctx *task.Context) int {
 // task's max_list_value_bytes limit (Toast: value_bytes(r) <= limit passes).
 func (r *Session) CheckListLimitForTask(ctx *task.Context, list types.Value) types.ErrorCode {
 	limit := r.ListValueLimitForTask(ctx)
-	if limit > 0 && ValueBytes(list) > limit {
+	if limit > 0 && ValueBytesForTask(ctx, list) > limit {
 		return types.E_QUOTA
 	}
 	return types.E_NONE
@@ -433,10 +434,18 @@ func (r *Session) MapValueLimitForTask(ctx *task.Context) int {
 // falling back to the currently cached max_map_value_bytes limit.
 func (r *Session) CheckMapLimitForTask(ctx *task.Context, m types.Value) types.ErrorCode {
 	limit := r.MapValueLimitForTask(ctx)
-	if limit > 0 && ValueBytes(m) > limit {
+	if limit > 0 && ValueBytesForTask(ctx, m) > limit {
 		return types.E_QUOTA
 	}
 	return types.E_NONE
+}
+
+// ValueBytesForTask measures quotas in the same snapshot as the task's reads.
+func ValueBytesForTask(ctx *task.Context, value types.Value) int {
+	if ctx != nil {
+		return ctx.StoreTxn.ValueBytes(value)
+	}
+	return types.ValueBytes(value)
 }
 
 // CheckStringLength checks if a string length exceeds the max_string_concat

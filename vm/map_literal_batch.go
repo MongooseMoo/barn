@@ -52,6 +52,7 @@ func (vm *VM) tryBatchMapLiteral(frame *StackFrame) bool {
 			return false
 		}
 		if limit > 0 {
+			remaining -= types.MapEntryOverhead
 			keyBytes, valueBytes := types.ValueBytes(key), types.ValueBytes(value)
 			if keyBytes > remaining || valueBytes > remaining-keyBytes {
 				return false
