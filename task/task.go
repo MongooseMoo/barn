@@ -74,10 +74,10 @@ type State struct {
 	TaskLocal    types.Value // Task-local storage (set_task_local/task_local)
 
 	// For suspension/resumption
-	WakeTime   time.Time
-	suspendGen uint64 // Bumped by every Suspend/SuspendIndefinite; see ResumeGeneration
-	QueueSeq   int64  // Monotonic enqueue order for deterministic same-time scheduling
-	readier    *State // Task whose fork or resume() readied this one; retained until physical handoff
+	WakeTime   time.Time // Published suspensions update this with SetSuspendedWakeTime.
+	suspendGen uint64    // Bumped by every Suspend/SuspendIndefinite; see ResumeGeneration
+	QueueSeq   int64     // Monotonic enqueue order for deterministic same-time scheduling
+	readier    *State    // Task whose fork or resume() readied this one; retained until physical handoff
 	// readied counts the tasks whose readier is this one. While it is zero no
 	// task's PendingReadier can name this one, so callers skip that scan.
 	readied             atomic.Int32
@@ -176,6 +176,9 @@ type State struct {
 	settlement SettlementObserver
 	// Published only by an installed metrics recorder at physical handoff.
 	executionHandoffUnixNano atomic.Int64
+	// parkedWake is an immutable hint for a suspended task without a
+	// physical lease. A non-nil zero time denotes an indefinite wait.
+	parkedWake atomic.Pointer[time.Time]
 
 	// Mu protects state and, when embedded in an executable task, its saved VM.
 	Mu sync.RWMutex
@@ -209,6 +212,7 @@ func (t *State) ExecutionHandoff() time.Time {
 func (t *State) BindSchedulingLocked(observer SettlementObserver, changed chan<- struct{}) {
 	t.settlement = observer
 	t.scheduleChanged = changed
+	t.publishParkedWakeLocked()
 }
 
 // ReadingPlayerValue returns the player whose input this task is waiting for.
@@ -463,6 +467,9 @@ func (t *State) ExecutionActiveLocked() bool { return t.executionActive }
 // manager's index of unfinished tasks stays exact. The caller holds t.Mu.
 func (t *State) setStateLocked(state TaskState) {
 	was := t.SettledLocked()
+	if t.Status == TaskSuspended {
+		t.parkedWake.Store(nil)
+	}
 	if state == TaskRunning && t.Status != TaskRunning {
 		t.started = true
 		t.hasStartFrame = len(t.CallStack) > 0
@@ -487,6 +494,9 @@ func (t *State) setStateLocked(state TaskState) {
 func (t *State) setExecutionActiveLocked(active bool) {
 	was := t.SettledLocked()
 	changed := t.executionActive != active
+	if active && t.Status == TaskSuspended {
+		t.parkedWake.Store(nil)
+	}
 	t.executionActive = active
 	if changed && t.settlement != nil {
 		t.settlement.TaskExecutionChanged(active, t.readier)
@@ -507,6 +517,32 @@ func (t *State) notifyScheduleLocked() {
 	case t.scheduleChanged <- struct{}{}:
 	default:
 	}
+}
+
+var indefiniteParkedWake time.Time
+
+// ParkedWake returns a scheduling hint for a physically idle suspension.
+// Ready tasks and unknown deadlines still use the locked readiness checks.
+func (t *State) ParkedWake() (time.Time, bool) {
+	if wake := t.parkedWake.Load(); wake != nil {
+		return *wake, true
+	}
+	return time.Time{}, false
+}
+
+func (t *State) publishParkedWakeLocked() {
+	if t.Status != TaskSuspended || t.executionActive || t.admissionPending {
+		return
+	}
+	if t.WakeTime.IsZero() {
+		t.parkedWake.Store(&indefiniteParkedWake)
+		return
+	}
+	if current := t.parkedWake.Load(); current != nil && current.Equal(t.WakeTime) {
+		return
+	}
+	wake := t.WakeTime
+	t.parkedWake.Store(&wake)
 }
 
 // ReadinessSnapshot explains the task-local gates without changing scheduling.
@@ -574,6 +610,7 @@ func (t *State) SetExecutionActive(active bool) {
 			t.readHandoff = nil
 		}
 		t.setReadierLocked(nil)
+		t.publishParkedWakeLocked()
 		t.notifyScheduleLocked()
 	}
 }
@@ -770,6 +807,7 @@ func (t *State) RestoreRetryState(saved RetrySnapshot) {
 	t.WakeValue = saved.WakeValue
 	t.WakeErrorAsValue = saved.WakeErrorAsValue
 	t.WakeTime = saved.WakeTime
+	t.publishParkedWakeLocked()
 	t.ReadingPlayer = saved.ReadingPlayer
 	t.IsExecSuspended = saved.IsExecSuspended
 	t.IsHTTPReadSuspended = saved.IsHTTPReadSuspended
@@ -995,6 +1033,9 @@ func (t *State) Readier() *State {
 // slice. Retain the relation through admission and physical execution, including
 // retries and logical suspension. A future delayed fork does not hold its parent.
 func (t *State) PendingReadier(now time.Time) *State {
+	if wake, parked := t.ParkedWake(); parked && (wake.IsZero() || wake.After(now)) {
+		return nil
+	}
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
 	if t.readier == nil || t.readier == t || t.readier.ID == 0 {
@@ -1140,7 +1181,22 @@ func (t *State) suspendUntil(wake time.Time) {
 	t.suspendGen++
 	t.WakeTime = wake
 	t.WakeValue = types.NewInt(0)
+	t.publishParkedWakeLocked()
 	t.notifyScheduleLocked()
+}
+
+// SetSuspendedWakeTime changes an existing suspension's deadline without
+// resetting its generation or pending wake value.
+func (t *State) SetSuspendedWakeTime(wake time.Time) bool {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	if t.Status != TaskSuspended {
+		return false
+	}
+	t.WakeTime = wake
+	t.publishParkedWakeLocked()
+	t.notifyScheduleLocked()
+	return true
 }
 
 // SuspendIndefinite suspends the task with no wake deadline (suspend() with
@@ -1193,6 +1249,7 @@ func (t *State) suspendIndefiniteLocked() {
 	t.suspendGen++
 	t.WakeTime = time.Time{}
 	t.StartTime = IndefiniteSuspendStartTime
+	t.publishParkedWakeLocked()
 	t.notifyScheduleLocked()
 }
 
