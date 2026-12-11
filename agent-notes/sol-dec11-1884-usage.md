@@ -1,7 +1,7 @@
 <!-- codex-stop: 01a2627b-688e-7ed1-932b-637e861e4800 -->
 - [x] Verify Toast queue usage and time against ordinary staged queues | Evidence: managed Toast passed both checks including admission
-- [ ] Implement and verify remaining Barn accounting gaps
-- [ ] Commit and draft
+- [x] Implement and verify remaining Barn accounting gaps | Evidence: final Barn managed run passed five checks and scheduler race test passed 20 repetitions
+- [x] Commit and draft | Evidence: independent branch updated through the #2057 master merge
 
 ## Goal
 
@@ -25,9 +25,9 @@ Pinned Elle accepted the candidate's seed-412 list-append and register histories
 
 ## Next step
 
-After #2057 merges, integrate through master and add the verified observer and programmer-count consumer. When input and the background scheduler are active simultaneously, report the larger measured position from their independent schedulers. Exact relative serial usage in that case and forced-input transport backpressure remain distinct from the background scheduler change.
+After #2057 merged, integrated through master and applied the verified observer and programmer-count consumer. The final managed branch run passed five checks, including admission and both queue fixtures, with receipt `/tmp/barn-1884-usage-final.xml`. The workflow selects both fixtures.
 
-The tested consumer patch is saved at `.tmp/queue-usage-consumer.patch` in this worktree. #2057 is in the merge group. The dry merge of #2057 and #2089 conflicts only in `server/input_processor.go` because #2089 substitutes `lane.pending()` for direct queue access while #2057 added observations there. This follow-up does not touch that file.
+When input and the background scheduler are active simultaneously, report the larger measured position from their independent schedulers. Exact relative serial usage in that case and forced-input transport backpressure remain distinct from the background scheduler change. The separate #2089 integration preserves its input-lane storage and #2057 observations.
 
 The final fixture also gives a second ordinary player permission to query the disconnected worker and observes a public count of one. The extended stock Toast session passed two checks and the combined Barn session passed five. Their receipts are `/tmp/barn-1884-usage-toast-cross-player.xml` and `/tmp/barn-1884-usage-candidate-cross-player.xml`.
 
