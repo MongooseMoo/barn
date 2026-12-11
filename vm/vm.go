@@ -1008,6 +1008,13 @@ func (vm *VM) executeLoop() types.Result {
 					vm.fastRangeAdd(cur, code, ip) {
 					continue
 				}
+				if op == bytecode.OP_FOR_RANGE_CHECK_WIDE && len(code)-ip >= 34 &&
+					(bytecode.OpCode(code[ip+24]) == bytecode.OP_MOD ||
+						bytecode.OpCode(code[ip+25]) == bytecode.OP_MOD ||
+						bytecode.OpCode(code[ip+32]) == bytecode.OP_MOD) &&
+					vm.fastRangeIndex(cur, code, ip) {
+					continue
+				}
 				a, b := cur.Locals[code[ip+1]], cur.Locals[code[ip+2]]
 				if a.Type() == types.TYPE_INT && b.Type() == types.TYPE_INT {
 					if vm.fastTick() {

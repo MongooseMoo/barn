@@ -17,12 +17,7 @@ func (vm *VM) fastRangeAdd(frame *StackFrame, code []byte, ip int) bool {
 		return false
 	}
 	next, end, visible := code[ip+1], code[ip+2], code[ip+10]
-	if bytecode.OpCode(code[ip+7]) != bytecode.OP_GET_VAR || code[ip+8] != next ||
-		bytecode.OpCode(code[ip+9]) != bytecode.OP_SET_LOCAL ||
-		bytecode.OpCode(code[ip+11]) != bytecode.OP_FOR_RANGE_NEXT_WIDE ||
-		code[ip+12] != next || code[ip+13] != end || wideOperand(code, ip+14) != 0 ||
-		bytecode.OpCode(code[ip+18]) != bytecode.OP_GET_VAR ||
-		next == end || visible == next || visible == end {
+	if !validScalarRangePrelude(code, ip, next, end, visible) {
 		return false
 	}
 	dst := code[ip+19]
@@ -112,4 +107,13 @@ func (vm *VM) fastRangeAdd(frame *StackFrame, code []byte, ip int) bool {
 	frame.Locals[next] = types.NewInt(cursor)
 	vm.Ticks += (cursor - start) * iterationTicks
 	return true
+}
+
+func validScalarRangePrelude(code []byte, ip int, next, end, visible byte) bool {
+	return bytecode.OpCode(code[ip+7]) == bytecode.OP_GET_VAR && code[ip+8] == next &&
+		bytecode.OpCode(code[ip+9]) == bytecode.OP_SET_LOCAL &&
+		bytecode.OpCode(code[ip+11]) == bytecode.OP_FOR_RANGE_NEXT_WIDE &&
+		code[ip+12] == next && code[ip+13] == end && wideOperand(code, ip+14) == 0 &&
+		bytecode.OpCode(code[ip+18]) == bytecode.OP_GET_VAR &&
+		next != end && visible != next && visible != end
 }
