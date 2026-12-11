@@ -177,6 +177,7 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 		metrics.ObserveRuntime(metrics.ResumeQueue, id, started.Sub(execReadyAt), 0)
 	}
 	var bcVM *vm.VM
+	var retiredVM *vm.VM
 	var sliceTicks int64
 	var executedTicks int64
 	// rerunTicks sums the ticks of the attempts this slice discarded and re-ran.
@@ -240,6 +241,9 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 		}
 		completion.result = t.Result
 		s.releaseTaskExecution(t.ID)
+		// The terminal path has copied finalization roots and detached the
+		// VM. Releasing the lease also waits out scheduler inspections.
+		vm.ReleaseVM(retiredVM)
 		if ownsScope {
 			scope.Finish()
 		}
@@ -281,6 +285,7 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 			machine.ReleaseRetryCheckpoint()
 		}
 		if ctx := t.ContextValue(); ctx != nil {
+			ctx.StoreTxn.SetConflictSiteFunc(nil)
 			ctx.StoreTxn.Release()
 		}
 	}()
@@ -338,6 +343,7 @@ retryAttempt:
 		// restore replaces the task's context, so the release below would not
 		// reach the failed attempt's transaction.
 		if failed := t.ContextValue(); failed != nil {
+			failed.StoreTxn.SetConflictSiteFunc(nil)
 			failed.StoreTxn.Release()
 		}
 		retryState.restore(t)
@@ -702,6 +708,7 @@ retryAttempt:
 		s.settleCompletedTaskFinalizations(ctx, bcVM, anonGCFloor, s.store.AnonCreationCount() != anonFloor, committed, nil)
 		t.SetState(task.TaskKilled)
 		t.SetVM(nil)
+		retiredVM = bcVM
 		return taskCtx.Err()
 	default:
 	}
@@ -758,7 +765,8 @@ retryAttempt:
 	s.settleCompletedTaskFinalizations(ctx, bcVM, anonGCFloor, s.store.AnonCreationCount() != anonFloor, committed, finalize)
 	s.recycleConfinedDead(ctx, finalize.deadValues())
 
-	t.SetVM(nil) // Release VM after completion
+	t.SetVM(nil)
+	retiredVM = bcVM
 
 	return nil
 }
@@ -842,7 +850,7 @@ func (s *Runtime) launchSlice(t *Task, ctx *task.Context, bcVM *vm.VM, preempt f
 		}
 
 		// Create bytecode VM
-		bcVM = vm.NewVM(s.store, s.session)
+		bcVM = vm.AcquireVM(s.store, s.session)
 		bcVM.Context = ctx
 		bcVM.Task = &t.State
 		bcVM.Preempt = preempt
