@@ -26,9 +26,9 @@ func builtinCurl(ctx *Execution, args []types.Value) types.Result {
 	if !ctx.RuntimeOptions.OutboundNetwork {
 		return types.Err(types.E_PERM)
 	}
-	opts, result := parseCurlOptions(ctx, args)
-	if result.IsError() {
-		return result
+	opts, validation := parseCurlOptions(ctx, args)
+	if validation.IsError() {
+		return validation
 	}
 	rawURL := args[0].Str()
 	stringLimit := ctx.Session.maxStringConcatFor(ctx.Context)
@@ -153,14 +153,14 @@ func checkedCurlProxy(proxy *neturl.URL, err error) (*neturl.URL, error) {
 func curlRequest(ctx context.Context, rawURL string, opts curlOptions, stringLimit int, client *http.Client) types.Result {
 	parsed, err := neturl.Parse(rawURL)
 	if err != nil {
-		return curlInvalid(err.Error())
+		return curlErrorMap(types.E_INVARG, err.Error())
 	}
 	if !curlHTTPProtocol(parsed) {
-		return curlInvalid("unsupported protocol")
+		return curlErrorMap(types.E_INVARG, "unsupported protocol")
 	}
 	req, err := http.NewRequestWithContext(ctx, opts.method, rawURL, bytes.NewReader(opts.body))
 	if err != nil {
-		return curlInvalid(err.Error())
+		return curlErrorMap(types.E_INVARG, err.Error())
 	}
 	req.Header = opts.headers.Clone()
 	var headers bytes.Buffer
@@ -186,13 +186,13 @@ func curlRequest(ctx context.Context, rawURL string, opts curlOptions, stringLim
 	resp, err := requestClient.Do(req)
 	if err != nil {
 		if redirectQuota {
-			return curlQuota()
+			return curlResponseQuota(limit, stringLimit)
 		}
 		return curlTransferError(ctx, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if opts.includeHeaders && !appendCurlHeaderBlock(&headers, resp, limit) {
-		return curlQuota()
+		return curlResponseQuota(limit, stringLimit)
 	}
 	remaining := limit - headers.Len()
 	payload, err := io.ReadAll(io.LimitReader(resp.Body, int64(remaining)+1))
@@ -200,7 +200,7 @@ func curlRequest(ctx context.Context, rawURL string, opts curlOptions, stringLim
 		return curlTransferError(ctx, err)
 	}
 	if len(payload) > remaining {
-		return curlQuota()
+		return curlResponseQuota(limit, stringLimit)
 	}
 	if opts.includeHeaders {
 		headers.Write(payload)
@@ -214,7 +214,7 @@ func curlRequest(ctx context.Context, rawURL string, opts curlOptions, stringLim
 			return curlQuota()
 		}
 		if parsed.IsError() {
-			return curlInvalid("Response body is not valid JSON")
+			return curlErrorMap(types.E_INVARG, "Response body is not valid JSON")
 		}
 		body = parsed.Val
 	} else {
@@ -287,11 +287,26 @@ func curlQuota() types.Result {
 	return types.Raise(types.NewErr(types.E_QUOTA), "Response exceeded the maximum allowed size", types.NewInt(0))
 }
 
+func curlResponseQuota(limit, stringLimit int) types.Result {
+	// The caller's string quota remains a language-level quota error.
+	if stringLimit > 0 && limit == stringLimit {
+		return curlQuota()
+	}
+	return curlErrorMap(types.E_QUOTA, "Response exceeded the maximum allowed size")
+}
+
+func curlErrorMap(code types.ErrorCode, message string) types.Result {
+	return types.Ok(types.NewMap([][2]types.Value{
+		{types.NewStr("error"), types.NewErr(code)},
+		{types.NewStr("message"), types.NewStr(message)},
+	}))
+}
+
 func curlTransferError(ctx context.Context, err error) types.Result {
 	if ctx.Err() != nil {
-		return types.Raise(types.NewErr(types.E_INTRPT), "Transfer aborted", types.NewInt(0))
+		return curlErrorMap(types.E_INTRPT, "Transfer aborted")
 	}
-	return curlInvalid(err.Error())
+	return curlErrorMap(types.E_INVARG, err.Error())
 }
 
 func curlDescriptors() []Descriptor {

@@ -74,9 +74,7 @@ func TestCurlDestinationPolicyOffline(t *testing.T) {
 					t.Fatalf("expected success, got %v", got)
 				}
 			} else {
-				if !got.IsError() || got.Error != types.E_INVARG || !strings.Contains(got.ErrorMessage(), config.ErrOutboundDestination.Error()) {
-					t.Fatalf("expected typed policy error, got %v", got)
-				}
+				requireCurlWorkerError(t, got.Val, types.E_INVARG, config.ErrOutboundDestination.Error())
 			}
 			if len(connections) != tc.requests {
 				t.Fatalf("connections = %d, want %d", len(connections), tc.requests)
@@ -95,9 +93,7 @@ func TestCurlRejectsProxyWithoutDirectFallback(t *testing.T) {
 		return nil, fmt.Errorf("unexpected dial")
 	}
 	result := curlRequest(context.Background(), "http://example.invalid", curlOptions{method: http.MethodGet, maxSize: curlResponseCap}, 0, client)
-	if !result.IsError() || result.Error != types.E_INVARG || !strings.Contains(result.ErrorMessage(), "configured HTTP proxy") {
-		t.Fatalf("expected typed proxy error, got %v", result)
-	}
+	requireCurlWorkerError(t, result.Val, types.E_INVARG, "configured HTTP proxy")
 }
 
 func TestCurlTransportRespectsSessionPolicyLifetime(t *testing.T) {

@@ -183,7 +183,7 @@ func readCurlHeaders(headers http.Header, options types.Value) types.Result {
 		}
 		name := key.Str()
 		if name == "" || strings.IndexFunc(name, func(c rune) bool {
-			return !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("!#$%&'*+-.^_`|~", c))
+			return (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && !strings.ContainsRune("!#$%&'*+-.^_`|~", c)
 		}) >= 0 {
 			return types.Raise(types.NewErr(types.E_INVARG), "Invalid header name", key)
 		}

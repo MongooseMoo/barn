@@ -237,9 +237,7 @@ func TestThreadedCurlDefersRequestWithoutCommitGate(t *testing.T) {
 	}
 	FlushPendingEffects(ctx)
 	waitForSQLiteResume(t, taskValue)
-	if taskValue.WakeValue != types.NewErr(types.E_INVARG) {
-		t.Fatalf("wake value = %v, want E_INVARG", taskValue.WakeValue)
-	}
+	requireCurlWorkerError(t, taskValue.WakeValue, types.E_INVARG, "")
 }
 
 // An inline curl() is an irreversible effect inside the slice.
@@ -253,9 +251,10 @@ func TestUnthreadedCurlCrossesIrreversibleBoundary(t *testing.T) {
 	}
 
 	result := admitTestBuiltin("curl", ctx, []types.Value{types.NewStr("http://[")})
-	if !result.IsError() || result.Error != types.E_INVARG {
-		t.Fatalf("curl = %+v, want E_INVARG", result)
+	if !result.IsNormal() {
+		t.Fatalf("curl = %+v, want a normal error-map result", result)
 	}
+	requireCurlWorkerError(t, result.Val, types.E_INVARG, "")
 	if crossings != 1 || !ctx.IrreversibleSideEffect {
 		t.Fatalf("crossings = %d irreversible = %v, want 1 and true", crossings, ctx.IrreversibleSideEffect)
 	}

@@ -19,6 +19,18 @@ func curlTestOptions(name string, value types.Value) types.Value {
 	return types.NewMap([][2]types.Value{{types.NewStr(name), value}})
 }
 
+func requireCurlWorkerError(t *testing.T, result types.Value, code types.ErrorCode, text string) {
+	t.Helper()
+	if result.Type() != types.TYPE_MAP {
+		t.Fatalf("curl value = %v, want an error map", result)
+	}
+	err, _ := result.MapGet(types.NewStr("error"))
+	message, _ := result.MapGet(types.NewStr("message"))
+	if err != types.NewErr(code) || message.Type() != types.TYPE_STR || message.Str() == "" || !strings.Contains(message.Str(), text) {
+		t.Fatalf("curl error map = %v, want %v and a message containing %q", result, code, text)
+	}
+}
+
 func allowCurlTestEndpoint(t *testing.T, ctx *Execution, server *httptest.Server) {
 	t.Helper()
 	options, err := config.Parse(strings.NewReader("OUTBOUND_ALLOWLIST = "+server.Listener.Addr().String()), "curl test")

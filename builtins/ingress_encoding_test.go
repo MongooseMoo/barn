@@ -50,7 +50,7 @@ func TestCurlEncodesRawBytesAndEnforcesEncodedQuota(t *testing.T) {
 
 	t.Run("encodes body and repeated response headers", func(t *testing.T) {
 		ctx := newInlineCtx(t, 0)
-		res := admitTestBuiltin("curl", ctx, []types.Value{types.NewStr(server.URL + "/raw"), types.NewInt(1)})
+		res := admitTestBuiltin("curl", ctx, []types.Value{types.NewStr(server.URL + "/raw"), types.NewStr("include headers")})
 		if !res.IsNormal() || res.Val.Type() != types.TYPE_STR || !strings.HasPrefix(res.Val.Str(), "HTTP/1.1 200 OK~0D~0A") || !strings.HasSuffix(res.Val.Str(), "~0D~0A~0D~0A"+wantBody) {
 			t.Fatalf("legacy curl(/raw) = %+v, want raw header block and encoded body", res)
 		}
