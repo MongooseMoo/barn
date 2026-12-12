@@ -97,16 +97,6 @@ func propTableFromMap(m map[string]Property) propTable {
 	return propTable{s: &propState{over: propChunksFromSorted(slots), overCount: len(slots)}}
 }
 
-// adopt replaces the table's contents. Every alias sees the replacement.
-func (t *propTable) adopt(m map[string]Property) {
-	next := propTableFromMap(m)
-	if t.s == nil {
-		*t = next
-		return
-	}
-	*t.s = *next.s
-}
-
 func (s *propState) baseIndex(key string) (int32, bool) {
 	if s.base == nil {
 		return 0, false
