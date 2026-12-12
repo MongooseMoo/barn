@@ -124,45 +124,47 @@ type trackedRequest struct {
 }
 
 func (g *Gate) Acquire(ctx context.Context, mode Mode) (*Grant, error) {
-	if ctx.Done() != nil {
-		return g.acquireCancelable(ctx, mode)
+	if mode != Exclusive {
+		return g.AcquireSharedInto(ctx, nil)
+	}
+	checkCtx := ctx.Done() != nil
+	if checkCtx {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 	}
 	s := atomic.LoadUint64(&g.state)
-	if mode == Exclusive {
-		if s&(gateSlowBit|gateReaderMask|gateWriterBit) == 0 && atomic.CompareAndSwapUint64(&g.state, s, s+gateGenUnit) {
-			return &Grant{gate: g, mode: Exclusive}, nil
-		}
-		return g.acquireSlow(ctx, Exclusive, nil, false)
-	}
-	if s&(gateSlowBit|gateWriterBit) == 0 && s&gateReaderMask != gateReaderMask && atomic.CompareAndSwapUint64(&g.state, s, s+gateReaderUnit) {
-		return &Grant{gate: g, mode: Shared}, nil
-	}
-	return g.acquireSharedContended(ctx, false)
-}
-
-func (g *Gate) acquireCancelable(ctx context.Context, mode Mode) (*Grant, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if mode == Exclusive {
-		s := atomic.LoadUint64(&g.state)
-		if s&(gateSlowBit|gateReaderMask|gateWriterBit) == 0 && atomic.CompareAndSwapUint64(&g.state, s, s+gateGenUnit) {
-			r := &Grant{gate: g, mode: Exclusive}
+	if s&(gateSlowBit|gateReaderMask|gateWriterBit) == 0 && atomic.CompareAndSwapUint64(&g.state, s, s+gateGenUnit) {
+		r := &Grant{gate: g, mode: Exclusive}
+		if checkCtx {
 			return r.granted(ctx)
 		}
-		return g.acquireSlow(ctx, Exclusive, nil, true)
+		return r, nil
 	}
-	return g.acquireSharedContended(ctx, true)
+	return g.acquireSlow(ctx, Exclusive, nil, checkCtx)
 }
 
-func (g *Gate) acquireSharedContended(ctx context.Context, checkCtx bool) (*Grant, error) {
+// AcquireSharedInto uses caller storage on the shared fast path when provided.
+// A slow-path acquisition returns its own grant. Use the returned grant and
+// keep the caller storage private until that grant has been released.
+func (g *Gate) AcquireSharedInto(ctx context.Context, storage *Grant) (*Grant, error) {
+	checkCtx := ctx.Done() != nil
+	if checkCtx {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 	for {
 		s := atomic.LoadUint64(&g.state)
 		if s&(gateSlowBit|gateWriterBit) != 0 || s&gateReaderMask == gateReaderMask {
 			return g.acquireSlow(ctx, Shared, nil, checkCtx)
 		}
 		if atomic.CompareAndSwapUint64(&g.state, s, s+gateReaderUnit) {
-			r := &Grant{gate: g, mode: Shared}
+			r := storage
+			if r == nil {
+				r = new(Grant)
+			}
+			*r = Grant{gate: g, mode: Shared}
 			if checkCtx {
 				return r.granted(ctx)
 			}

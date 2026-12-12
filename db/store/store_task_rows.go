@@ -214,7 +214,8 @@ func (tx *StoreTxn) publishTaskRowsLocked() []PublishedTaskRow {
 // A transaction without writes reaches this path only if mustValidateReads.
 func (tx *StoreTxn) commitTaskRowsOnly() (published []PublishedTaskRow, errCode types.ErrorCode) {
 	if !tx.gateExempt {
-		grant, err := tx.acquireSharedCommitGate()
+		var storage commitgate.Grant
+		grant, err := tx.acquireSharedCommitGate(&storage)
 		if err != nil {
 			return nil, tx.markTerminal(types.E_INTRPT)
 		}
