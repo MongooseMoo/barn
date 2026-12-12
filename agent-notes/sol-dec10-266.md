@@ -34,18 +34,42 @@ loaded and had materially different catalog conditions.
 
 ## Measurement handoff
 
-Command session 12008 is running the Empiricist admission controller. Its
-receipt directory is `/root/.local/state/barn/issue-266-quiet.zeDvAf4p`.
-The latest verified receipt says `load=5.38 workers=6 completed269=0 active269=1`.
-It stages fixture copies only after #269 records all eight accepted arms and
-its controller exits. Await six `exit=0 loaded=0` results in off/on/on/off/
-off/on order. The matching script in `.tmp/266/summarize.py` verifies the
-roster, catalog, fixture and binary identity, then reports player and
-transaction denominators, paired rates, aborts and keys above 5%. Private
-raw artifacts are preserved under `.tmp/266/arms` and the controller directory.
-No eligible overhead result has been measured in this worktree yet.
+After all eight accepted #269 arms, the census admitted at 20:14 with
+`load=0.27 workers=0 completed269=8 active269=0`. The first off arm
+passed the Go test but recorded `uncaught=1` for the 16-player cohort
+and peak unrelated Windows CPU of 28%. Its native verdict is invalid
+and loaded. The raw result remains in the original evidence directory.
+The private launcher separates runtime-wide uncaught telemetry from
+submitted-command failures and reuses only matching fixture copies.
+The next two retries had valid command outcomes and Windows CPU peaks of
+27% and 28%. All three off trials contribute a descriptive census with no
+idle performance claims. Both hot keys report `stale_at_read=n/a` with
+tracking off. The optional overhead controller stopped during preflight so
+the exact historical primary census comparison can use the next quiet slot.
+That controller has accepted its pre-census master arm. Four census-arm
+attempts were valid but loaded and remain excluded. The next attempt waits
+in preflight. At 21:33 it recorded zero CI workers and Windows CPU at
+22.97% mean and 31.96% peak, above the original limits.
+The descriptive controller completed three tracking-on censuses at 21:44
+and released the workstation. Each started with its own clean file sandbox
+and finished both player levels with zero failed or unsettled commands,
+runtime uncaught errors and census overflow. Windows load excludes all
+three arms from the performance comparison. Complete 16-player tables of
+106, 112 and 109 rows each have the same three keys above 5%. Both shared
+delivery maps and the room-air cache have recorded fixes in Mongoose.
+Private source receipts remain in `.tmp/266/arms` and the controller
+directories. The original shared file sandbox is preserved separately in
+private evidence. Historical census timing and the current combined race
+test remain pending.
 
 ## Mechanism issue drafts for the coordinator
+
+The two shared delivery maps have one Mongoose event-delivery owner. Barn
+#1682 fixed sibling fork admission separately. The completed world-side
+change is documented in Mongoose's `events-no-shared-deliveries` task note,
+event delivery notes and changelog entry 1432. No public issue for that
+world-side change was found. File a follow-up only if the tracking-on
+census identifies an outstanding mechanism.
 
 **Avoid replacing a shared room-air cache map on each miss**
 
