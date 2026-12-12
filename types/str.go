@@ -9,7 +9,7 @@ import (
 	"unsafe"
 )
 
-// strRep is the heap payload behind a TYPE_STR Value.
+// strRep backs append buffers and splice results with a known character count.
 //
 // It keeps the copy-on-write / append-in-place builder semantics of the old
 // StrValue: several headers may share one backing slice, and watermark lets
@@ -24,17 +24,12 @@ type strRep struct {
 	chars int64
 }
 
-// emptyStrRep backs every empty string. A rep without a watermark is never
-// mutated (appendRep copies), so all empty strings can share it; verb frames
-// alone set four empty builtin locals per call.
-var emptyStrRep = &strRep{}
-
 // NewStr creates a string value.
 func NewStr(s string) Value {
 	if s == "" {
-		return Value{tag: int32(TYPE_STR), ref: unsafe.Pointer(emptyStrRep)}
+		return Value{tag: int32(TYPE_STR)}
 	}
-	return Value{tag: int32(TYPE_STR), ref: unsafe.Pointer(&strRep{val: s})}
+	return Value{tag: int32(TYPE_STR), ref: unsafe.Pointer(unsafe.StringData(s)), n: uint64(len(s))}
 }
 
 // FoldASCII lowercases ASCII letters and preserves every other byte.
@@ -253,77 +248,48 @@ func (s *strRep) byteLen() int {
 	return len(s.val)
 }
 
-func (s *strRep) copyTo(dst []byte) {
-	if s.data != nil {
-		copy(dst, s.data)
-		return
-	}
-	copy(dst, s.val)
-}
-
-func (s *strRep) appendTo(dst []byte) []byte {
-	if s.data != nil {
-		return append(dst, s.data...)
-	}
-	return append(dst, s.val...)
-}
-
 // str returns a Go string over the immutable contents of this rep.
 func (s *strRep) str() string {
 	if s.data != nil {
-		// appendRep can only write beyond this slice's length, after claiming
+		// StrAppend can only write beyond this slice's length, after claiming
 		// that suffix. Every byte visible through the returned string is fixed.
 		return unsafe.String(unsafe.SliceData(s.data), len(s.data))
 	}
 	return s.val
 }
 
-// appendRep returns a strRep with other appended, preserving MOO value
-// semantics (aliases keep their old content; the result may reuse uncommitted
-// capacity when this header owns the append frontier).
-func (s *strRep) appendRep(other *strRep) *strRep {
-	n := s.byteLen()
-	otherLen := other.byteLen()
-	if otherLen == 0 {
-		return s
-	}
-	if n == 0 {
-		return other
-	}
-
-	chars := s.appendedCharCount(other)
-	needed := n + otherLen
-	if s.watermark != nil && cap(s.data) >= needed &&
-		s.watermark.CompareAndSwap(int64(n), int64(needed)) {
-		extended := s.data[:needed]
-		other.copyTo(extended[n:])
-		return &strRep{data: extended, watermark: s.watermark, chars: chars}
-	}
-
-	buf := make([]byte, n, growStringCap(needed))
-	s.copyTo(buf)
-	buf = other.appendTo(buf)
-	wm := new(atomic.Int64)
-	wm.Store(int64(needed))
-	return &strRep{data: buf, watermark: wm, chars: chars}
-}
-
 // appendedCharCount returns a safe cached count for two non-empty operands,
 // or zero when the result must be counted lazily.
-func (s *strRep) appendedCharCount(other *strRep) int64 {
-	chars := atomic.LoadInt64(&s.chars)
-	if chars == 0 {
+func (s *strRep) appendedCharCount(left, right string, other Value) int64 {
+	if s == nil {
 		return 0
 	}
-	if strJoinMayCombine(s.str(), other.str()) {
+	chars := atomic.LoadInt64(&s.chars)
+	if chars == 0 || strJoinMayCombine(left, right) {
 		return 0
 	}
 	// Counting a cold suffix only visits the bytes being appended.
-	return chars + int64(other.charCount())
+	return chars + int64(other.StrCharLen())
 }
 
-// Str returns the string content (old StrValue.Value()).
-func (v Value) Str() string { return v.strRep().str() }
+// Str returns the string content.
+func (v Value) Str() string {
+	_ = payloadTag[v.tag^int32(TYPE_STR)]
+	if v.n != 0 {
+		return unsafe.String((*byte)(v.ref), int(v.n))
+	}
+	if v.ref == nil {
+		return ""
+	}
+	return (*strRep)(v.ref).str()
+}
+
+func (v Value) strByteLen() int {
+	if v.n != 0 || v.ref == nil {
+		return int(v.n)
+	}
+	return (*strRep)(v.ref).byteLen()
+}
 
 // strJoinMayCombine reports whether a continuation byte could complete a
 // malformed rune at the end of left and change the combined character count.
@@ -353,9 +319,34 @@ func (v Value) SpliceStr(prefixEnd, suffixStart, keptChars int, replacement Valu
 }
 
 // StrAppend returns a new string value with other appended. other must be a
-// string value.
+// string value. The result may reuse spare capacity after claiming the append
+// frontier, leaving all bytes visible to either operand intact.
 func (v Value) StrAppend(other Value) Value {
-	return strValue(v.strRep().appendRep(other.strRep()))
+	left, right := v.Str(), other.Str()
+	if len(right) == 0 {
+		return v
+	}
+	if len(left) == 0 {
+		return other
+	}
+
+	rep := v.strRep()
+	chars := rep.appendedCharCount(left, right, other)
+	n := len(left)
+	needed := n + len(right)
+	if rep != nil && rep.watermark != nil && cap(rep.data) >= needed &&
+		rep.watermark.CompareAndSwap(int64(n), int64(needed)) {
+		extended := rep.data[:needed]
+		copy(extended[n:], right)
+		return strValue(&strRep{data: extended, watermark: rep.watermark, chars: chars})
+	}
+
+	buf := make([]byte, n, growStringCap(needed))
+	copy(buf, left)
+	buf = append(buf, right...)
+	wm := new(atomic.Int64)
+	wm.Store(int64(needed))
+	return strValue(&strRep{data: buf, watermark: wm, chars: chars})
 }
 
 // ListIndexOfString returns the first string match (one-based), or zero.
@@ -364,14 +355,14 @@ func (v Value) ListIndexOfString(needle string, caseMatters bool) int {
 	items := v.sliceList().elements
 	if caseMatters {
 		for i, item := range items {
-			if item.tag == int32(TYPE_STR) && item.strRep().str() == needle {
+			if item.tag == int32(TYPE_STR) && item.Str() == needle {
 				return i + 1
 			}
 		}
 		return 0
 	}
 	for i, item := range items {
-		if item.tag == int32(TYPE_STR) && equalStrings(needle, item.strRep().str()) {
+		if item.tag == int32(TYPE_STR) && equalStrings(needle, item.Str()) {
 			return i + 1
 		}
 	}

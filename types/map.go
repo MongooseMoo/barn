@@ -1520,14 +1520,13 @@ func NewMap(pairs [][2]Value) Value {
 	return mapValue(m)
 }
 
-// captureMapStorage fuses a 2-entry flatMap with its matched string payload
-// and 2-integer position list into a single heap allocation.
+// captureMapStorage fuses a 2-entry flatMap with its 2-integer position list
+// into a single heap allocation.
 type captureMapStorage struct {
 	header   flatMapHeader
 	entries  [2]flatEntry
 	posList  sliceList
 	posElems [2]Value
-	matchStr strRep
 }
 
 // NewCaptureMap creates the 2-entry map [matchKey -> match, posKey -> {start, end}]
@@ -1560,20 +1559,13 @@ func NewCaptureMap(matchKey Value, match string, posKey Value, start, end int64,
 	}
 	s := new(captureMapStorage)
 	s.header.count = 2
-	var mv Value
-	if match == "" {
-		mv = NewStr("")
-	} else {
-		s.matchStr.val = match
-		mv = strValue(&s.matchStr)
-	}
 	s.posElems = [2]Value{NewInt(start), NewInt(end)}
 	s.posList.elements = s.posElems[:]
 	posBytes := listVarOverhead + 2*valueVarSize
 	s.posList.byteSize.Store(int64(posBytes))
 	s.posList.finalizableInitial = finalizableNone
 	pv := listValue(&s.posList)
-	s.entries[0] = flatEntry{hash: h1, mapEntry: mapEntry{key: matchKey, val: mv}}
+	s.entries[0] = flatEntry{hash: h1, mapEntry: mapEntry{key: matchKey, val: NewStr(match)}}
 	s.entries[1] = flatEntry{hash: h2, mapEntry: mapEntry{key: posKey, val: pv}}
 	s.header.byteSize = listVarOverhead + cachedValueBytes(matchKey) + (valueVarSize + len(match) + 1) + cachedValueBytes(posKey) + posBytes
 	if cleanKeys {
