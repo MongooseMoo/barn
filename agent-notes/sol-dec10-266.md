@@ -1,7 +1,7 @@
 <!-- codex-stop: 01a2626f-104e-7011-9041-8076ffea49f4 -->
 - [x] Verify existing census, tests and mechanism issues against original acceptance | Evidence: audit checked both raw cohorts, the failed same-fixture control, code and named checks.
 - [x] Prepare and queue the matched 1/16-player timing comparison with private fixtures | Evidence: Windows overlay executable built, both source fingerprints matched, admission session registered and waiting.
-- [ ] Record verified results and remaining acceptance.
+- [x] Record verified results and remaining acceptance | Evidence: three isolated censuses are recorded and the follow-up verifies the historical idle pair, combined race check and managed conformance.
 
 ## Goal
 
@@ -59,8 +59,10 @@ three arms from the performance comparison. Complete 16-player tables of
 delivery maps and the room-air cache have recorded fixes in Mongoose.
 Private source receipts remain in `.tmp/266/arms` and the controller
 directories. The original shared file sandbox is preserved separately in
-private evidence. Historical census timing and the current combined race
-test remain pending.
+private evidence. The historical pair and combined race test are recorded in
+the follow-up to #2108. The accepted historical runs completed all 4,518
+submitted commands. The three current censuses and historical pair cover
+separate acceptance requirements.
 
 ## Mechanism issue drafts for the coordinator
 

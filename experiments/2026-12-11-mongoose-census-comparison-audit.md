@@ -179,3 +179,56 @@ passed, as did [the current PR's managed aggregate](https://github.com/MongooseM
 with 14,762 testcases for 14,759 collected rows plus three repeated admission
 checks. The [current hosted race step](https://github.com/MongooseMoo/barn/actions/runs/48743353135/job/149855927428)
 recorded `go test -race ./db/store` passing in 8.766 seconds.
+
+On the integrated #2108 source (`0a90c25411b758dee9a9186c99d5c125a4dce908`),
+`go test -race ./db/store ./engine` exited 0 with Go 1.27.1 on Linux AMD64.
+`db/store` passed in 11.755 seconds and `engine` in 42.854 seconds. The
+[integrated head's managed conformance aggregate](https://github.com/MongooseMoo/barn/actions/runs/48932913787/job/150500955732)
+also passed.
+
+## Idle comparison before and after #420
+
+The historical comparison ran the [#420 merge](https://github.com/MongooseMoo/barn/pull/420)
+(`81b9c4880ceedcc1a8f90957e0b57bddbdaa823c`) against its actual first parent
+(`30398e22ae981c76edb8d2f853a9a4f84877c880`). This comparison measures the
+original typed census, including collecting every mismatch, labeling tasks
+and updating bounded counters. Stale-read tracking was off. The historical
+harness used the same command mix and runner in both arms. The only test
+overlay printed the selected roster before measurement. This old harness
+does not restore persisted queues, unlike the current census above.
+
+The two builds used Go 1.27.1 on Windows AMD64, `GOMAXPROCS=32`, `GOGC=400`,
+five seconds of warmup and 30 seconds of measurement at each player level,
+plus terminal drain. Both used the same period checkpoint and archived sound
+catalog, separate fresh file sandboxes, and exactly the same ordered roster.
+Player 1 used object `#2`; the 16-player cohort used `#2`, `#36`, `#71`,
+`#83`, `#100`, `#106`, `#116`, `#133`, `#180`, `#249`, `#261`, `#319`,
+`#330`, `#527`, `#541` and `#693`.
+
+| Input | SHA-256 |
+| --- | --- |
+| Period checkpoint | `489ff8d14884392dcfba6cd88d407e53a2140c03d4f0cc4b1b19cf2afd8a031e` |
+| Archived sound catalog | `5ac3896689041e2ab4ef1c176e61941f83793444d8a2afb25df454e38ad91034` |
+| First-parent executable | `78ac2607aaf64c4f077862f404c1cdf5927f7d6ef0b2bd737515c599bfea39f7` |
+| Census executable | `6f47951ff7f9b6feede762dbdf97b795891bdf766dbe4be90d521f3c0b8f6c55` |
+
+On December 12 UTC, the accepted first-parent arm admitted at 04:05:52 and
+the census arm at 06:10:04. Both recorded `exit=0 loaded=0 valid=1`. Active
+CI workers were zero in every sample of the accepted arms. Their peak
+in-arm residual Windows CPU estimates were 13.34% and 10.92%. Before and
+after the first-parent arm Windows CPU averaged 7.42% and 6.26%, with peaks
+of 10.10% and 11.73%. Before and after the census arm it averaged 9.36% and
+7.32%, with peaks of 19.80% and 12.67%. Nine otherwise valid loaded arms
+were retained and excluded, two first-parent and seven census attempts.
+
+| Players | First-parent commands / elapsed | Census commands / elapsed | Goodput before → after | Change | Abort rate before → after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1,116 / 30.672749 s | 995 / 31.4706415 s | 36.384 → 31.617/s | −13.10% | 1.27% → 1.55% (+0.28 pp) |
+| 16 | 1,259 / 30.6575868 s | 1,148 / 31.7952118 s | 41.067 → 36.106/s | −12.08% | 3.93% → 4.08% (+0.15 pp) |
+
+All 4,518 submitted commands completed, with zero failed, unsettled or
+uncaught outcomes. One eligible ordered pair, about 124 minutes apart,
+showed lower goodput and slightly higher abort rates with the census.
+These are observed differences for the historical fixture and sampling
+window. A single pair does not isolate the size of a repeatable effect or
+estimate the optional stale-read tracking cost on current master.
