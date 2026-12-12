@@ -67,6 +67,9 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 		// before the prefilter's leftmost match.
 		var first []int
 		if pcreHasLiteral(text, re.prefilterLiterals) {
+			if time.Until(deadline) <= 0 {
+				return types.Err(types.E_INVARG)
+			}
 			first = re.prefilter.FindStringIndex(text)
 		}
 		if time.Until(deadline) <= 0 {
@@ -85,7 +88,7 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 	charLen := len(text)
 	if !ascii {
 		var ok bool
-		if mapped, ok = pcreSubjectRunes(text); !ok {
+		if mapped, ok = pcreSubjectRunes(text); !ok || time.Until(deadline) <= 0 {
 			return types.Err(types.E_INVARG)
 		}
 		if !subject.StrIsSingleByte() {
@@ -132,6 +135,9 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 			} else if len(re.re2Literals) > 0 && !pcreHasLiteral(text[start:], re.re2Literals) {
 				break
 			}
+			if time.Until(deadline) <= 0 {
+				return types.Err(types.E_INVARG)
+			}
 			loc = re.re2.FindStringSubmatchIndex(text[searchStart:])
 			if loc == nil {
 				break
@@ -147,6 +153,9 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 			if runes == nil {
 				runes = []rune(mapped)
 				charLen = len(runes)
+				if time.Until(deadline) <= 0 {
+					return types.Err(types.E_INVARG)
+				}
 			}
 			m, err := re.re.FindRunesMatchStartingAt(runes, start)
 			if err != nil {
@@ -370,8 +379,11 @@ func builtinPcreReplace(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 
-	deadline := time.Now().Add(pcreMatchTimeout)
-	pattern, replacement, flags, ok := parseSedReplaceSpec(spec.Str())
+	return pcreReplaceSpec(ctx, subject.Str(), spec.Str(), time.Now().Add(pcreMatchTimeout))
+}
+
+func pcreReplaceSpec(ctx *Execution, subject, spec string, deadline time.Time) types.Result {
+	pattern, replacement, flags, ok := parseSedReplaceSpec(spec)
 	if !ok || pattern == "" {
 		return types.Err(types.E_INVARG)
 	}
@@ -401,6 +413,9 @@ func builtinPcreReplace(ctx *Execution, args []types.Value) types.Result {
 	if options.Len() > 0 {
 		pattern = "(?" + options.String() + ")" + pattern
 	}
+	if time.Until(deadline) <= 0 {
+		return types.Err(types.E_INVARG)
+	}
 	re, err := cachedPCREPatternWithMode(pattern, !caseInsensitive, ungreedy)
 	if err != nil || time.Until(deadline) <= 0 {
 		return types.Err(types.E_INVARG)
@@ -419,7 +434,7 @@ func builtinPcreReplace(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	return pcreReplace(ctx, re, subject.Str(), parts, global, deadline)
+	return pcreReplace(ctx, re, subject, parts, global, deadline)
 }
 
 func pcreReplace(ctx *Execution, re *pcrePattern, source string, parts []pcrsPart, global bool, deadline time.Time) types.Result {
@@ -439,17 +454,20 @@ func pcreReplace(ctx *Execution, re *pcrePattern, source string, parts []pcrsPar
 			}
 		}
 		if re.prefilter != nil && (!re.prefilterDollar || !newline) {
+			if !pcreHasLiteral(source, re.prefilterLiterals) {
+				return pcreReplaceResult(ctx, source, deadline)
+			}
 			if time.Until(deadline) <= 0 {
 				return types.Err(types.E_INVARG)
 			}
-			if !pcreHasLiteral(source, re.prefilterLiterals) || !re.prefilter.MatchString(source) {
+			if !re.prefilter.MatchString(source) {
 				return pcreReplaceResult(ctx, source, deadline)
 			}
 		}
 		return pcreReplaceRegexp2(ctx, re, source, source, nil, parts, global, deadline)
 	}
 	text, ok := pcreSubjectRunes(source)
-	if !ok {
+	if !ok || time.Until(deadline) <= 0 {
 		return types.Err(types.E_INVARG)
 	}
 	return pcreReplaceRegexp2(ctx, re, source, text, pcreByteOffsets(source), parts, global, deadline)
@@ -469,6 +487,9 @@ func pcreReplaceRE2(ctx *Execution, re *pcrePattern, source string, parts []pcrs
 				break
 			}
 			search += skip
+		}
+		if time.Until(deadline) <= 0 {
+			return types.Err(types.E_INVARG)
 		}
 		loc := re.re2.FindStringSubmatchIndex(source[search:])
 		if loc == nil {
