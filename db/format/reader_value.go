@@ -4,11 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"fmt"
-	"github.com/MongooseMoo/barn/db/store"
-	"github.com/MongooseMoo/barn/types"
 	"math"
 	"strconv"
 	"strings"
+
+	"github.com/MongooseMoo/barn/db/store"
+	"github.com/MongooseMoo/barn/types"
 )
 
 // maxTrustedCount bounds initial allocations based only on an on-disk count.
@@ -90,15 +91,29 @@ func (database *Database) readNestedValueAfterType(r *bufio.Reader, typeCode, de
 		if count == 0 {
 			return loadedEmptyList, nil
 		}
+		if count <= 2 {
+			first, err := database.readListElement(r, depth+1, 0, count)
+			if err != nil {
+				return types.None, err
+			}
+			if count == 1 {
+				return types.NewSingletonList(first), nil
+			}
+			second, err := database.readListElement(r, depth+1, 1, count)
+			if err != nil {
+				return types.None, err
+			}
+			return types.NewList2(first, second), nil
+		}
 		// Do not trust the on-disk count as an allocation size beyond a small
 		// bound. Building a longer result incrementally lets truncated or
 		// corrupt input fail while reading an element instead of attempting an
 		// attacker-controlled allocation.
 		elements := make([]types.Value, 0, min(count, maxTrustedCount))
 		for i := 0; i < count; i++ {
-			element, err := database.readNestedValue(r, depth+1)
+			element, err := database.readListElement(r, depth+1, i, count)
 			if err != nil {
-				return types.None, fmt.Errorf("read list element %d of %d: %w", i, count, err)
+				return types.None, err
 			}
 			elements = append(elements, element)
 		}
@@ -130,11 +145,11 @@ func (database *Database) readNestedValueAfterType(r *bufio.Reader, typeCode, de
 		return types.NewInt(int64(val)), nil
 
 	case 9: // FLOAT
-		line, err := r.ReadString('\n')
+		line, err := readLineBytes(r)
 		if err != nil {
 			return types.None, err
 		}
-		val, err := parseCheckpointFloat(strings.TrimSpace(line))
+		val, err := parseCheckpointFloat(string(bytes.TrimSpace(line)))
 		if err != nil {
 			return types.None, err
 		}
@@ -317,6 +332,14 @@ func readWAIFTerminator(r *bufio.Reader) error {
 func (database *Database) skipValueAfterType(r *bufio.Reader, typeCode int) error {
 	_, err := database.readValueAfterType(r, typeCode)
 	return err
+}
+
+func (database *Database) readListElement(r *bufio.Reader, depth, index, count int) (types.Value, error) {
+	element, err := database.readNestedValue(r, depth)
+	if err != nil {
+		return types.None, fmt.Errorf("read list element %d of %d: %w", index, count, err)
+	}
+	return element, nil
 }
 
 // parseCheckpointFloat reads a float as Toast's dbio_read_float does with
