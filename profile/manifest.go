@@ -84,9 +84,6 @@ func BuildManifest(input BuildInput) (Manifest, error) {
 		features[name] = value
 	}
 	features["runtime.arch_bits"] = strconv.IntSize
-	// feature.ast: the Mongoose fork's syntax-tree builtins; conformance tests
-	// that need them declare `requires: features: [ast]`.
-	features["feature.ast"] = astBuiltinsPresent(input.Registry)
 	for name, value := range suiteFeatures(input) {
 		features[name] = value
 	}
@@ -166,16 +163,6 @@ func parses(source string) bool {
 
 func allBuiltins(registry *builtins.Registry, names ...string) bool {
 	for _, name := range names {
-		if !registry.Has(name) {
-			return false
-		}
-	}
-	return true
-}
-
-// astBuiltinsPresent reports whether all four syntax-tree builtins are installed.
-func astBuiltinsPresent(registry *builtins.Registry) bool {
-	for _, name := range []string{"parse_ast", "verb_ast", "validate_ast", "unparse_ast"} {
 		if !registry.Has(name) {
 			return false
 		}

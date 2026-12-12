@@ -6,7 +6,7 @@ description: >
   Expected values were taken from the fork build in
   profiles/toast/mongoose-0ff6fd7-wsl-testdb.json.
 requires:
-  features: [ast]
+  builtins: [parse_ast]
 tests:
   - name: empty_program_is_empty_list
     permission: programmer

@@ -120,8 +120,10 @@ func TestBuildManifestIncludesChecksumsAndFeatures(t *testing.T) {
 	if manifest.Features["runtime.arch_bits"] == nil {
 		t.Fatalf("missing runtime.arch_bits feature")
 	}
-	if manifest.Features["feature.ast"] != true {
-		t.Fatalf("feature.ast = %#v, want true with the AST builtins installed", manifest.Features["feature.ast"])
+	// The AST conformance files declare `requires: builtins`, which the
+	// harness probes live; no manifest feature stands in for them.
+	if value, ok := manifest.Features["feature.ast"]; ok {
+		t.Fatalf("feature.ast = %#v, want no such feature", value)
 	}
 	for _, name := range []string{"bracketed_first_index_before_property", "unfolded_double_negation", "no_waif_colon_property"} {
 		if manifest.Features["feature."+name] != true {
