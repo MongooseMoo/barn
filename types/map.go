@@ -146,11 +146,13 @@ type flatEntry struct {
 // 24-byte header with its exact-sized [N]flatEntry array into a single heap
 // object, avoiding the 96-byte goMap header and 24-byte slice header.
 type flatMapHeader struct {
-	root                atomic.Pointer[toastLookupNode]
-	byteSize            int
-	finalizableResolved atomic.Int32
-	count               uint8
-	finalizable         int8
+	root     atomic.Pointer[toastLookupNode]
+	byteSize int
+	// metadata holds the resolved finalization state in the low bits and
+	// successful self-comparison proofs in the high bits.
+	metadata    atomic.Uint32
+	count       uint8
+	finalizable int8
 }
 
 // flatMapStorage fuses flatMapHeader with its inline entry array so every
@@ -183,11 +185,12 @@ func (h *flatMapHeader) mapBytes() int {
 }
 
 func (h *flatMapHeader) finalizableState() int8 {
+	const finalizableMask = 0b11
 	if h.finalizable != finalizableUnknown {
 		return h.finalizable
 	}
-	if state := h.finalizableResolved.Load(); state != int32(finalizableUnknown) {
-		return int8(state)
+	if state := int8(h.metadata.Load() & finalizableMask); state != finalizableUnknown {
+		return state
 	}
 	state := finalizableNone
 	for _, e := range h.entries() {
@@ -196,7 +199,8 @@ func (h *flatMapHeader) finalizableState() int8 {
 			break
 		}
 	}
-	h.finalizableResolved.Store(int32(state))
+	// Concurrent resolutions compute the same result from immutable entries.
+	h.metadata.Or(uint32(state))
 	return state
 }
 
@@ -982,18 +986,26 @@ func (v Value) mapPairsList() [][2]Value {
 // mapEqual is MOO map ==. The common case can pair entries by map key without
 // building either lookup tree.
 func mapEqual(a, b Value) bool {
-	if a.ref == b.ref && a.n == 0 {
-		return a.goMap().equalityProof.Load()&mapEqualitySelf != 0 || mapSelfEqual(a, mapEqualitySelf, matchEqualMapEntries, equalOrderedMapPairs)
+	if a.ref == b.ref {
+		proofs := a.mapEqualityProofs()
+		return proofs.Load()&mapEqualitySelf != 0 || mapSelfEqual(a, proofs, mapEqualitySelf, matchEqualMapEntries, equalOrderedMapPairs)
 	}
 	return compareMapEntries(a, b, matchEqualMapEntries, equalOrderedMapPairs)
 }
 
-func mapSelfEqual(a Value, selfProof uint32, match func(key, val, otherKey, otherVal Value, found bool) (equal, ordered bool), equalOrdered func(left, right [][2]Value) bool) bool {
+func (v Value) mapEqualityProofs() *atomic.Uint32 {
+	if v.n != 0 {
+		return &v.flatMap().metadata
+	}
+	return &v.goMap().equalityProof
+}
+
+func mapSelfEqual(a Value, proofs *atomic.Uint32, selfProof uint32, match func(key, val, otherKey, otherVal Value, found bool) (equal, ordered bool), equalOrdered func(left, right [][2]Value) bool) bool {
 	equal := compareMapEntries(a, a, match, equalOrdered)
 	if equal {
 		// Do not infer reflexivity from identity: keys or nested values
 		// can contain NaN. Cache success for this equality mode only.
-		a.goMap().equalityProof.Or(selfProof)
+		proofs.Or(selfProof)
 	}
 	return equal
 }
@@ -1021,8 +1033,9 @@ func equalOrderedMapPairs(left, right [][2]Value) bool {
 // agree on identical ordinary keys and integer values, so the comparison can
 // resolve those pairs without calling match.
 func MapEntriesEqual(a, b Value, match func(key, val, otherKey, otherVal Value, found bool) (equal, ordered bool), equalOrdered func(left, right [][2]Value) bool) bool {
-	if a.ref == b.ref && a.n == 0 {
-		return a.goMap().equalityProof.Load()&mapStrictEqualitySelf != 0 || mapSelfEqual(a, mapStrictEqualitySelf, match, equalOrdered)
+	if a.ref == b.ref {
+		proofs := a.mapEqualityProofs()
+		return proofs.Load()&mapStrictEqualitySelf != 0 || mapSelfEqual(a, proofs, mapStrictEqualitySelf, match, equalOrdered)
 	}
 	return compareMapEntries(a, b, match, equalOrdered)
 }
