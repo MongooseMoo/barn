@@ -237,6 +237,9 @@ type propResolveEntry struct {
 type propResolveCache struct {
 	entries map[propResolveKey]propResolveEntry
 	steps   []propWalkStep
+	// A repeated WAIF read can reuse a successful snapshot resolution that
+	// already recorded both the class existence and property reads.
+	waifRead waifReadMemo
 	// Nonzero once a resolution through a private object is filed.
 	ownedGeneration uint64
 	ownedName       string
@@ -249,6 +252,7 @@ var propResolveCachePool = sync.Pool{New: func() any {
 }}
 
 func (cache *propResolveCache) clear() {
+	cache.waifRead = waifReadMemo{}
 	clear(cache.entries)
 	clear(cache.steps)
 	cache.steps = cache.steps[:0]
@@ -261,13 +265,18 @@ func (cache *propResolveCache) clear() {
 // invalidateOwnedPropResolve invalidates results that could depend on a
 // private object while keeping records for immutable paths.
 func (tx *StoreTxn) invalidateOwnedPropResolve() {
-	if cache := tx.propResolve; cache != nil && cache.ownedGeneration != 0 {
-		cache.invalidateOwned()
+	if cache := tx.propResolve; cache != nil {
+		if cache.ownedGeneration != 0 {
+			cache.invalidateOwned()
+		} else {
+			cache.waifRead = waifReadMemo{}
+		}
 	}
 }
 
 func (cache *propResolveCache) invalidateOwned() {
 	cache.ownedGeneration++
+	cache.waifRead = waifReadMemo{}
 	cache.ownedName = ""
 	cache.ownedNames = 0
 	cache.hasOwnedRead = false

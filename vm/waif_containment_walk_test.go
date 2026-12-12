@@ -115,7 +115,9 @@ func TestWaifClassPropertySpellingStillValidatesEachLookup(t *testing.T) {
 	tx := s.BeginSnapshot(0)
 	defer tx.Release()
 	vm.Context.StoreTxn = tx
-	read("value", 7)
+	for range 4 {
+		read("value", 7)
+	}
 	for name, want := range map[string]types.ErrorCode{"missing": types.E_PROPNF, "value": types.E_RECMOVE} {
 		err := vm.setWaifProp(w, name, w)
 		var mooErr MooError

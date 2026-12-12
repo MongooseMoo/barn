@@ -173,6 +173,65 @@ func TestCachedWaifClassReadStillValidatesAncestorShape(t *testing.T) {
 	mustLose(t, tx, ConflictPropertyShape)
 }
 
+func TestWaifRepeatedReadKeepsCurrentOverrideAndClassMetadata(t *testing.T) {
+	f := newWaifMoveFixture(t)
+	tx := f.s.BeginSnapshot(0)
+	defer tx.Release()
+	read := func(waif types.Value, value int64) PropertyView {
+		t.Helper()
+		_, prop, syncErr, err := tx.FindWaifClassProperty(waif, ":a", true)
+		if syncErr != types.E_NONE || err != types.E_NONE || prop.Value.Int() != value {
+			t.Fatalf("read = %+v, %v / %v, want %d", prop, syncErr, err, value)
+		}
+		return prop
+	}
+	for range 4 {
+		read(f.unwrote, 1)
+	}
+	if tx.propResolve.waifRead.image == nil {
+		t.Fatal("reader never memoized the successful WAIF read")
+	}
+	if ec := tx.SetPropertyValue(f.class, ":a", types.NewInt(7)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	read(f.unwrote, 7)
+	for range 4 {
+		read(f.w, 10)
+	}
+	if tx.propResolve.waifRead.image == nil {
+		t.Fatal("writer never memoized the successful WAIF read")
+	}
+	mustSetWaif(t, tx, f.w, "a", 11)
+	read(f.w, 11)
+	read(f.unwrote, 7)
+	read(f.w, 11)
+	perms := PropertyPerms(0)
+	if ec := tx.SetPropertyInfo(f.class, ":a", nil, &perms); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if got := read(f.w, 11).Perms; got != perms {
+		t.Fatalf("read permissions = %v, want %v", got, perms)
+	}
+	if ec := tx.DeleteDefinedProperty(f.class, ":a"); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if _, _, syncErr, err := tx.FindWaifClassProperty(f.w, ":a", true); syncErr != types.E_NONE || err != types.E_PROPNF {
+		t.Fatalf("deleted property read = %v / %v", syncErr, err)
+	}
+	for range 4 {
+		if _, _, syncErr, err := tx.FindWaifClassProperty(f.w, ":b", true); syncErr != types.E_NONE || err != types.E_NONE {
+			t.Fatalf("read before rebinding class = %v / %v", syncErr, err)
+		}
+	}
+	if tx.propResolve.waifRead.image == nil {
+		t.Fatal("writer did not restore the read memo")
+	}
+	tx.ForgetObject(f.class)
+	if class, _, syncErr, err := tx.FindWaifClassProperty(f.w, ":b", true); class != types.ObjNothing || syncErr != types.E_NONE || err != types.E_INVIND {
+		t.Fatalf("rebound class read = %v / %v / %v", class, syncErr, err)
+	}
+}
+
 func TestObservedDeadWaifClassSurvivesReuseAndCheckpoint(t *testing.T) {
 	f := newWaifMoveFixture(t)
 	// Keep the recycled class number inside the live numbered range.

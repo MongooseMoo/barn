@@ -25,6 +25,25 @@ type waifClassDefinitions struct {
 	overflowSlots []string
 }
 
+type waifReadMemo struct {
+	image      *waifTxnImage
+	classID    types.ObjID
+	name       string
+	view       PropertyView
+	generation uint64
+}
+
+func (memo *waifReadMemo) readOverride() PropertyView {
+	return waifReadWithOverride(memo.image, memo.name, memo.view)
+}
+
+func waifReadWithOverride(image *waifTxnImage, name string, view PropertyView) PropertyView {
+	if value, held := image.property(name[1:]); held {
+		view.Value = value
+	}
+	return view
+}
+
 func (image *waifTxnImage) stage() {
 	if image.staged == nil {
 		image.staged = image.base.Properties()
@@ -61,6 +80,22 @@ func (tx *StoreTxn) SyncWaifProperties(value types.Value) (types.ObjID, types.Er
 // class-property colon. The first error is for reconciliation, the second
 // for class lookup.
 func (tx *StoreTxn) FindWaifClassProperty(value types.Value, name string, readOverride bool) (types.ObjID, PropertyView, types.ErrorCode, types.ErrorCode) {
+	readOverride = readOverride && len(name) != 0 && name[0] == ':'
+	cacheable := readOverride && tx != nil && !tx.live()
+	if cacheable && tx.propResolve != nil {
+		cache := tx.propResolve
+		memo := &cache.waifRead
+		if memo.image != nil && memo.name == name && memo.generation == cache.ownedGeneration {
+			if memo.image.value == value {
+				return memo.classID, memo.readOverride(), types.E_NONE, types.E_NONE
+			}
+			if image := tx.cachedWaifImage(value); image != nil && !image.invalidClass &&
+				image.checkedClass == memo.image.checkedClass {
+				memo.image = image
+				return memo.classID, memo.readOverride(), types.E_NONE, types.E_NONE
+			}
+		}
+	}
 	image, classID, class, ec := tx.syncWaifProperties(value)
 	if ec != types.E_NONE || classID == types.ObjNothing {
 		return classID, PropertyView{}, ec, types.E_INVIND
@@ -76,12 +111,19 @@ func (tx *StoreTxn) FindWaifClassProperty(value types.Value, name string, readOv
 	if ec != types.E_NONE {
 		return classID, PropertyView{}, types.E_NONE, ec
 	}
-	if readOverride && len(name) != 0 && name[0] == ':' {
-		if value, held := image.property(name[1:]); held {
-			prop.value = value
+	view := prop.View(actualName)
+	if readOverride {
+		if cache := tx.propResolve; cacheable && cache != nil {
+			entry, recorded := cache.entries[propResolveKey{objID: classID, name: name}]
+			if recorded && entry.ownedGeneration == cache.ownedGeneration &&
+				(entry.ownedGeneration != 0 || len(tx.owned) == 0) {
+				cache.waifRead = waifReadMemo{image: image, classID: classID, name: name, view: view,
+					generation: entry.ownedGeneration}
+			}
 		}
+		view = waifReadWithOverride(image, name, view)
 	}
-	return classID, prop.View(actualName), types.E_NONE, types.E_NONE
+	return classID, view, types.E_NONE, types.E_NONE
 }
 
 func (tx *StoreTxn) syncWaifProperties(value types.Value) (*waifTxnImage, types.ObjID, *Object, types.ErrorCode) {
@@ -178,6 +220,9 @@ func (tx *StoreTxn) resolveWaifClass(class *Object) *waifClassDefinitions {
 }
 
 func (tx *StoreTxn) invalidateWaifClasses() {
+	if cache := tx.propResolve; cache != nil {
+		cache.waifRead = waifReadMemo{}
+	}
 	if tx.meta != nil {
 		clear(tx.meta.waifClasses)
 	}
