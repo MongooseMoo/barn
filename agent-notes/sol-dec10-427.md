@@ -1,7 +1,7 @@
 <!-- codex-stop: 01a2627b-688e-7ed1-932b-637e861e4800 -->
 - [x] Establish existing replay coverage and scope | Evidence: #426 closed, current implementation and docs inspected.
 - [x] Verify eligible capture and offline replay with ordinary fixtures | Evidence: focused engine/store/CLI-package run exited zero; same bundle matched in a fresh process; effect, fork and invalid inputs were refused.
-- [ ] Record results and acceptance limits
+- [x] Record results and acceptance limits | Evidence: six qualifying real arms, two per state, passed the receipt audit with zero failed or unsettled commands. Results are in experiments/issue-427/README.md.
 
 ## Goal
 
@@ -67,10 +67,23 @@ printed `replay matched`. The raw checker output is under
 `.tmp/issue-427-integrated-elle`; the managed receipt is
 `/tmp/barn-427-integrated-barn.xml`.
 
-The serialized real workload retains the original pre-integration binaries
-and receipts. It is still waiting for the two accepted #425 arms. Any
-observed real-workload timing and eligibility figures apply to those exact
-binaries.
+The serialized queue runs one matched #427 series with the integrated
+candidate and landed control, after the two verified #425 arms and before
+#269 and #266. The prior #427 waiter was retired before launching an arm.
+Its admission, original binaries and fingerprints remain in the private
+evidence directory. The corrected binaries match their staged fingerprints.
+The #425 controller must be quiescent and its atomic pair receipt must
+contain both qualifying arms before #427 starts. #425 recorded both valid
+arms and exited. The first capture-off arm was excluded (`exit=0 loaded=1`)
+after CI workers appeared. The controller then finished the full series,
+and the audit exited zero on six `exit=0 loaded=0` arms with matching
+roster, workload settings and command weights. Both player counts had
+zero failed and unsettled commands in every accepted arm. The two on
+arms recorded zero eligible bundles across 8,021 reportable exceptions.
+The live workload therefore measures capture overhead but has no bundle
+size sample. The ordinary standalone replay verified that an eligible
+bundle matches in a fresh CLI process. The results and accepted cohort
+denominators are in `experiments/issue-427/README.md`.
 
 Master advanced again when the WAIF class memo landed. Its independent
 renewal disposition and replay's disposition now coexist in the field test.

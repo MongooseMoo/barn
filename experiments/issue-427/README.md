@@ -49,5 +49,48 @@ The Mac mini does not have a matching sound catalog for its staged
 checkpoint. The private Empiricist pair uses the Goodput workflow's
 December 6 checkpoint and November 9 sound catalog. It retains submitted,
 acknowledged, failed and unsettled counts, replay eligibility reasons,
-retained bundle sizes, latency and load for each arm. The quiet matched
-arms have not yet been measured.
+retained bundle sizes, latency and load for each arm.
+
+Six qualifying arms ran in baseline, off, on, on, off, baseline order.
+One earlier off attempt finished but was excluded after CI became active.
+The accepted arms had zero active CI workers, peak Linux load at or below
+6.77, and Windows CPU means from 5.39% to 18.32% at the start and end
+checks. They used the same 515 valid player candidates, the same 16
+room placements, and the same command weights and configuration
+(GOMAXPROCS 16, warmup 5 seconds, measurement 30 seconds per cohort).
+The test followed the production command task entry point.
+
+| Players | Mode | Completed by arm | Commands/s | p50 ms | p99 ms | Allocations/command | Bytes/command |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | Baseline | 1,645 / 1,850 | 58.23 | 12.545 | 81.015 | 30,500.5 | 5,256,459.5 |
+| 1 | Off | 1,683 / 1,826 | 58.46 | 12.500 | 71.850 | 28,871.5 | 4,873,690.5 |
+| 1 | On | 1,441 / 1,640 | 51.35 | 14.225 | 109.515 | 42,753 | 7,497,535 |
+| 16 | Baseline | 6,875 / 6,119 | 214.39 | 23.420 | 565.385 | 16,732 | 2,677,350.5 |
+| 16 | Off | 6,564 / 7,133 | 226.66 | 23.800 | 540.450 | 16,458 | 2,634,184 |
+| 16 | On | 6,118 / 6,162 | 203.04 | 24.790 | 635.015 | 18,684 | 2,914,438 |
+
+Each pair of completion counts is shown in run order. All submitted
+commands completed. Failed and unsettled counts were zero in every accepted
+cohort. The other columns are medians across the two arms per state.
+Capture-off median goodput was +0.40% at one player and +5.72% at 16 players,
+within the control arm spreads of 54.82–61.63/s and 201.73–227.05/s.
+Capture-off median p50 changed by −0.36% and +1.62%. Median p99 improved
+11.31% and 4.41%. The two arms per state limit the precision of those
+estimates, especially with background exceptions varying across runs.
+
+Capture-on versus capture-off median goodput fell 12.16% and 10.42%.
+Median p50 rose 13.80% and 4.16%, and p99 rose 52.42% and 17.50%.
+Allocations per command rose 48.08% and 13.53%, and bytes per command rose
+53.84% and 10.64%. Those are observed whole-process costs of the two
+capture-enabled arms, with naturally occurring errors.
+
+The recorder observed 8,021 reportable exception outcomes across both
+capture-on processes. It recorded 8,007 outside foreground commands, nine
+with failed commits, and five native exceptions. None qualified (0/8,021),
+so the workload produced no bundle sizes. The denominator spans the two
+capture-on processes, including setup and background work. The cohort
+metrics sample a shorter window. A separate ordinary foreground fixture
+produced a 3,323-byte eligible bundle after reading an inherited property,
+calling `time()` and `random()`, and raising `E_INVARG`. The standalone CLI
+reported `replay matched` from an empty directory. The real cohort and its
+quiet-host receipts are retained privately.
