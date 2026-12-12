@@ -425,13 +425,19 @@ class ExclusionTests(unittest.TestCase):
         self.assertEqual(exclusion("$server_options.fg_ticks = 1;"), "server_options")
 
     def test_engine_cache_statistics(self):
-        # Issue #2129: Toast's verb cache histogram counts exceed 255, so
-        # encode_binary() raised E_INVARG there; Barn has no verb cache.
+        # As in #2129, a consumer can branch or fail based on the observed stats.
         source = ('encode_binary("", `verb_cache_stats() ! ANY => ("$1 1" != l) >> 3.25 >> #-2 >> '
                   '((9223372036854775808 <= 1 ? #0[E_INVARG..E_VARNF] | {l, @o, @2, @2147483648}) '
                   ">= tofloat(n))', n, n);")
         self.assertEqual(exclusion(source), "verb_cache_stats(): engine cache")
         self.assertEqual(exclusion("return pcre_cache_stats();"), "pcre_cache_stats(): engine cache")
+
+    def test_engine_cache_observers_do_not_exclude_ordinary_operations(self):
+        self.assertEqual(exclusion("return encode_binary(verb_cache_stats());"),
+                         "verb_cache_stats(): engine cache")
+        self.assertIsNone(exclusion("return encode_binary(65);"))
+        self.assertIsNone(exclusion('return pcre_match("abc", "b");'))
+        self.assertIsNone(exclusion("return function_info();"))
 
     def test_plain_program_and_lookalike_names(self):
         self.assertIsNone(exclusion("x = {0..0}; return x[1];"))
