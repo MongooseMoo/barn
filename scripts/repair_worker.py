@@ -552,6 +552,10 @@ def process(args, stage, item):
     if outcome in {"completed", "not-planned"} and stage != "conformance":
         reason = "completed" if outcome == "completed" else "not_planned"
         api(f"repos/{BARN}/issues/{number}", "-X", "PATCH", "-f", "state=closed", "-f", f"state_reason={reason}")
+    elif outcome == "duplicate" and stage == "repair":
+        # repair.md: a cause shared with a named issue or PR. The evidence
+        # just posted states it, so the fuzz reporter stops commenting.
+        label(number, "fuzz-explained", True)
     else:
         label(number, "repair-needs-attention", True)
     return True
@@ -611,6 +615,8 @@ def main():
             "codex-unavailable": "Codex reported a provider error for this item",
             "claude-unavailable": "Claude reported a provider error for this item",
             "repair-needs-attention": "The repair needs a maintainer decision",
+            "fuzz-explained": ("Fuzz finding whose cause is stated on the issue; "
+                               "the fuzz reporter stops commenting on its signature"),
         }
         existing = api(f"repos/{BARN}/labels?per_page=100")
         names = {item["name"] for item in existing}
