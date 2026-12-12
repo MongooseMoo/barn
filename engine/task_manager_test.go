@@ -275,3 +275,61 @@ func TestFindReadingTaskBreaksEqualQueueSequenceByTaskID(t *testing.T) {
 		}
 	}
 }
+
+func TestFindReadingTaskTracksReaderTransitionsWithoutTaskLocks(t *testing.T) {
+	const player types.ObjID = 42
+	manager := NewTaskManager()
+	reader := NewTask(1, 7, 100, 5)
+	reader.SetReadingPlayer(player)
+	reader.SetState(task.TaskSuspended)
+	reader.SetQueueSeq(4)
+	manager.RegisterTask(reader)
+	next := NewTask(2, 7, 100, 5)
+	manager.RegisterTask(next)
+	next.SetReadingPlayer(player)
+	next.SuspendIndefinite()
+	next.SetQueueSeq(5)
+
+	reader.Mu.Lock()
+	done := make(chan *Task, 1)
+	go func() { done <- manager.FindReadingTask(player) }()
+	select {
+	case got := <-done:
+		reader.Mu.Unlock()
+		if got != reader {
+			t.Fatalf("first waiter = %v, want the oldest reader", got)
+		}
+	case <-time.After(5 * time.Second):
+		reader.Mu.Unlock()
+		<-done
+		t.Fatal("looking up the first waiter acquired its task lock")
+	}
+
+	next.SetQueueSeq(3)
+	if manager.FindReadingTask(player) != next {
+		t.Fatal("queue-sequence update did not change the oldest reader")
+	}
+	saved := next.RetryStateSnapshot()
+	next.SetReadingPlayer(12)
+	if manager.FindReadingTask(12) != next || manager.FindReadingTask(player) != reader {
+		t.Fatal("reader was not moved to its new player's bucket")
+	}
+	next.RestoreRetryState(saved)
+	if manager.FindReadingTask(12) != nil || manager.FindReadingTask(player) != next {
+		t.Fatal("retry did not restore the original reader position")
+	}
+	next.Kill()
+	if manager.FindReadingTask(player) != reader {
+		t.Fatal("killing the first reader did not expose its successor")
+	}
+	if !reader.ResumeReadingAndClaim(player, types.NewStr("input")) || manager.FindReadingTask(player) != nil {
+		t.Fatal("claimed reader remained indexed")
+	}
+	reader.SetReadingPlayer(player)
+	reader.SuspendIndefinite()
+	manager.RemoveTask(reader.ID)
+	reader.SuspendIndefinite()
+	if manager.FindReadingTask(player) != nil {
+		t.Fatal("removed reader was added back by a late state change")
+	}
+}

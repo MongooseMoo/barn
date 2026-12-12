@@ -10,6 +10,9 @@ import (
 // Returns the first parent of an object
 func builtinParent(ctx *Execution, args []types.Value) types.Result {
 	objVal := args[0]
+	if objVal.Type() == types.TYPE_WAIF {
+		return types.Err(types.E_INVARG)
+	}
 	if !isObjectRef(objVal) {
 		return types.Err(types.E_TYPE)
 	}
@@ -51,7 +54,7 @@ func builtinParents(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	return types.Ok(types.NewList(objIDsToValues(parentIDs)))
+	return types.Ok(types.NewObjectList(parentIDs))
 }
 
 // builtinChildren implements children(object)
@@ -73,34 +76,27 @@ func builtinChildren(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	childIDs, errCode := childrenForRead(ctx, objVal.ID())
+	children, errCode := readTxn(ctx).NumberedChildrenList(objVal.ID())
 	if errCode != types.E_NONE {
 		return types.Err(types.E_INVARG)
 	}
 
-	return types.Ok(types.NewList(objIDsToValues(childIDs)))
-}
-
-func objIDsToValues(ids []types.ObjID) []types.Value {
-	values := make([]types.Value, len(ids))
-	for i, id := range ids {
-		values[i] = types.NewObj(id)
-	}
-	return values
+	return types.Ok(children)
 }
 
 // authorizeParentChange applies Toast's controls2/fertility rule against the
-// task's transaction view. The effective programmer must control the object
-// (own it, be a wizard, or have write access), and every proposed parent must
-// be owned, fertile, or wizard-authorized. An empty parent set therefore still
-// requires control of the object being changed.
+// task's transaction view. The effective programmer must own the object or
+// be a wizard. Each proposed parent must be owned, fertile, or wizard-authorized.
+// An empty parent set still requires control of the object being changed.
 func authorizeParentChange(ctx *Execution, objID types.ObjID, parentIDs []types.ObjID) types.ErrorCode {
-	controlsObject, errCode := objectAllowsForRead(ctx, objID, dbstore.FlagWrite)
-	if errCode != types.E_NONE {
-		return errCode
-	}
-	if !controlsObject {
-		return types.E_PERM
+	if !isEffectiveWizard(ctx) {
+		owner, errCode := objectOwnerForRead(ctx, objID)
+		if errCode != types.E_NONE {
+			return errCode
+		}
+		if owner != ctx.Programmer {
+			return types.E_PERM
+		}
 	}
 	for _, parentID := range parentIDs {
 		allowsChild, errCode := objectAllowsForRead(ctx, parentID, dbstore.FlagFertile)
@@ -249,7 +245,7 @@ func builtinChparents(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	objVal := args[0]
-	if !isObjectRef(objVal) {
+	if !isObjectRef(objVal) && objVal.Type() != types.TYPE_WAIF {
 		return types.Err(types.E_TYPE)
 	}
 
@@ -266,6 +262,9 @@ func builtinChparents(ctx *Execution, args []types.Value) types.Result {
 		if elem.Type() != types.TYPE_OBJ {
 			return types.Err(types.E_TYPE)
 		}
+	}
+	if objVal.Type() == types.TYPE_WAIF {
+		return types.Err(types.E_INVARG)
 	}
 
 	// Toast (objects.cc bf_chparent_chparents) checks in whole-list phases:
@@ -376,7 +375,7 @@ func builtinAncestors(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	return types.Ok(types.NewObjectList(ancestorIDs))
+	return types.Ok(hierarchyObjectList(ancestorIDs, args[0], includeSelf))
 }
 
 // builtinDescendants implements descendants(object [, include_self])
@@ -397,7 +396,20 @@ func builtinDescendants(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	return types.Ok(types.NewObjectList(descendantIDs))
+	return types.Ok(hierarchyObjectList(descendantIDs, args[0], includeSelf))
+}
+
+func hierarchyObjectList(ids []types.ObjID, receiver types.Value, includeSelf bool) types.Value {
+	if includeSelf && receiver.Type() == types.TYPE_ANON && len(ids) > 0 {
+		// The walk puts self first. It is the only anonymous value.
+		values := make([]types.Value, len(ids))
+		values[0] = receiver
+		for i := 1; i < len(ids); i++ {
+			values[i] = types.NewObj(ids[i])
+		}
+		return types.NewList(values)
+	}
+	return types.NewObjectList(ids)
 }
 
 // builtinIsa implements isa(object, ancestor[, return_object])
@@ -419,7 +431,7 @@ func builtinIsa(ctx *Execution, args []types.Value) types.Result {
 	case types.TYPE_LIST:
 		for i := 1; i <= args[1].Len(); i++ {
 			parentVal := args[1].Get(i)
-			if !isObjectRef(parentVal) {
+			if parentVal.Type() != types.TYPE_OBJ {
 				return types.Err(types.E_TYPE)
 			}
 			ancestors = append(ancestors, parentVal.ID())
@@ -461,7 +473,7 @@ func builtinLocateByName(ctx *Execution, args []types.Value) types.Result {
 	if len(args) < 1 || len(args) > 2 {
 		return types.Err(types.E_ARGS)
 	}
-	if !ctx.IsWizard {
+	if !isEffectiveWizard(ctx) {
 		return types.Err(types.E_PERM)
 	}
 	if args[0].Type() != types.TYPE_STR {
@@ -496,52 +508,55 @@ func builtinLocations(ctx *Execution, args []types.Value) types.Result {
 	if !isObjectRef(objVal) {
 		return types.Err(types.E_TYPE)
 	}
-	if !validForRead(ctx, objVal.ID()) {
-		return types.Err(types.E_INVIND)
-	}
-
 	var (
 		baseID      types.ObjID
 		checkParent bool
 	)
+	validArgs := true
 	if len(args) >= 2 {
-		if !isObjectRef(args[1]) {
-			return types.Err(types.E_TYPE)
-		}
-		baseID = args[1].ID()
-	}
-	if len(args) == 3 {
-		var ok bool
-		if checkParent, ok = flagArg(args[2]); !ok {
-			return types.Err(types.E_TYPE)
+		validArgs = isObjectRef(args[1])
+		if validArgs {
+			baseID = args[1].ID()
 		}
 	}
-
-	out := make([]types.Value, 0)
-	currentID := objVal.ID()
-	for {
-		locID, errCode := locationForRead(ctx, currentID)
-		if errCode != types.E_NONE || locID == types.ObjNothing {
-			break
+	if len(args) == 3 && validArgs {
+		checkParent, validArgs = flagArg(args[2])
+	}
+	tx := readTxn(ctx)
+	if !validArgs {
+		// The starting object's validity takes precedence over optional arguments.
+		if !tx.Valid(objVal.ID()) {
+			return types.Err(types.E_INVIND)
 		}
-
+		return types.Err(types.E_TYPE)
+	}
+	locID, errCode := tx.LocationWithExistence(objVal.ID())
+	if errCode != types.E_NONE {
+		return types.Err(types.E_INVIND)
+	}
+	var buffer [8]types.ObjID
+	out := buffer[:0]
+	for locID != types.ObjNothing {
 		if baseID != 0 {
 			if !checkParent && locID == baseID {
 				break
 			}
 			if checkParent {
-				hasAncestor := readTxn(ctx).HasAncestor(locID, baseID)
+				hasAncestor := tx.HasAncestor(locID, baseID)
 				if locID == baseID || hasAncestor {
 					break
 				}
 			}
 		}
 
-		out = append(out, types.NewObj(locID))
-		currentID = locID
+		out = append(out, locID)
+		locID, errCode = tx.Location(locID)
+		if errCode != types.E_NONE {
+			break
+		}
 	}
 
-	return types.Ok(types.NewList(out))
+	return types.Ok(types.NewObjectList(out))
 }
 
 func builtinOwnedObjects(ctx *Execution, args []types.Value) types.Result {
@@ -559,7 +574,7 @@ func builtinOwnedObjects(ctx *Execution, args []types.Value) types.Result {
 	if res, ok := beforeCoarse(ctx, "owned_objects"); !ok {
 		return res
 	}
-	return types.Ok(types.NewList(objIDsToValues(readTxn(ctx).CoarseObjectsOwnedBy(owner.ID()))))
+	return types.Ok(types.NewObjectList(readTxn(ctx).CoarseObjectsOwnedBy(owner.ID())))
 }
 
 func builtinRecycledObjects(ctx *Execution, args []types.Value) types.Result {
@@ -655,7 +670,7 @@ func builtinRecreate(ctx *Execution, args []types.Value) types.Result {
 	if len(args) == 3 && validForRead(ctx, args[2].ID()) {
 		owner = args[2].ID()
 	}
-	if owner != ctx.Programmer && !ctx.IsWizard {
+	if owner != ctx.Programmer && !isEffectiveWizard(ctx) {
 		return types.Err(types.E_PERM)
 	}
 	if parent != types.ObjNothing {
@@ -737,7 +752,7 @@ func builtinWaifStats(ctx *Execution, args []types.Value) types.Result {
 // themselves; asking about another object number needs a wizard.
 func builtinWaifOwnerCount(ctx *Execution, args []types.Value) types.Result {
 	owner := args[0].ID()
-	if owner != ctx.Programmer && !ctx.IsWizard {
+	if owner != ctx.Programmer && !isEffectiveWizard(ctx) {
 		return types.Err(types.E_PERM)
 	}
 	return types.Ok(types.NewInt(int64(ctx.Store.WaifCountByOwner(owner))))

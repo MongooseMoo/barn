@@ -163,7 +163,7 @@ type propScratch struct {
 	inUse   bool
 }
 
-// plainScratch is the stack and visited set for the parent-verb walk.
+// plainScratch holds the worklist and visited set for property descendant walks.
 type plainScratch struct {
 	stack   []types.ObjID
 	visited objIDSet
@@ -189,6 +189,7 @@ type verbResolveKey struct {
 	objID          types.ObjID
 	name           string
 	requireExecute bool
+	parentOnly     bool
 }
 
 type verbResolveEntry struct {
@@ -236,6 +237,9 @@ type propResolveEntry struct {
 type propResolveCache struct {
 	entries map[propResolveKey]propResolveEntry
 	steps   []propWalkStep
+	// A repeated WAIF read can reuse a successful snapshot resolution that
+	// already recorded both the class existence and property reads.
+	waifRead waifReadMemo
 	// Nonzero once a resolution through a private object is filed.
 	ownedGeneration uint64
 	ownedName       string
@@ -248,6 +252,7 @@ var propResolveCachePool = sync.Pool{New: func() any {
 }}
 
 func (cache *propResolveCache) clear() {
+	cache.waifRead = waifReadMemo{}
 	clear(cache.entries)
 	clear(cache.steps)
 	cache.steps = cache.steps[:0]
@@ -260,13 +265,18 @@ func (cache *propResolveCache) clear() {
 // invalidateOwnedPropResolve invalidates results that could depend on a
 // private object while keeping records for immutable paths.
 func (tx *StoreTxn) invalidateOwnedPropResolve() {
-	if cache := tx.propResolve; cache != nil && cache.ownedGeneration != 0 {
-		cache.invalidateOwned()
+	if cache := tx.propResolve; cache != nil {
+		if cache.ownedGeneration != 0 {
+			cache.invalidateOwned()
+		} else {
+			cache.waifRead = waifReadMemo{}
+		}
 	}
 }
 
 func (cache *propResolveCache) invalidateOwned() {
 	cache.ownedGeneration++
+	cache.waifRead = waifReadMemo{}
 	cache.ownedName = ""
 	cache.ownedNames = 0
 	cache.hasOwnedRead = false
@@ -303,12 +313,14 @@ func (tx *StoreTxn) invalidateResolveCaches() {
 	}
 	tx.invalidateVerbAndWriteCaches()
 	tx.clearPropResolve()
+	tx.invalidateWaifClasses()
+	tx.invalidateObjectByteEstimate()
 }
 
 func (tx *StoreTxn) invalidateVerbAndWriteCaches() {
 	tx.clearLastPropWrite()
 	tx.verbResolveGen++
-	tx.verbResolve = nil
+	clear(tx.verbResolve)
 }
 
 func (tx *StoreTxn) clearPropResolve() {
@@ -499,7 +511,7 @@ func (tx *StoreTxn) lookupVerbDispatchMemo(key verbResolveKey, local verbResolve
 				return nil, types.ObjNothing, local, nil, false
 			}
 			local.memo, local.memoSeen, local.definer = entry, need, types.ObjNothing
-			tx.storeVerbMemoUse(key, local)
+			tx.storeVerbResolveEntry(key, local)
 		}
 		return nil, types.ObjNothing, local, entry.err, true
 	}
@@ -529,20 +541,22 @@ func (tx *StoreTxn) lookupVerbDispatchMemo(key verbResolveKey, local verbResolve
 	if local.memoSeen < need || local.verb != marked {
 		local.memo, local.verb, local.definer = entry, marked, entry.definer
 		local.memoSeen = max(local.memoSeen, need)
-		tx.storeVerbMemoUse(key, local)
+		tx.storeVerbResolveEntry(key, local)
 	}
 	return verb, entry.definer, local, nil, true
 }
 
-// storeVerbMemoUse files the txn's record of a dispatch memo hit.
-func (tx *StoreTxn) storeVerbMemoUse(key verbResolveKey, use verbResolveEntry) {
+// storeVerbResolveEntry files a private resolution or a dispatch memo hit.
+// A whole-cache invalidation empties the existing map so the next burst of
+// lookups can reuse its backing.
+func (tx *StoreTxn) storeVerbResolveEntry(key verbResolveKey, use verbResolveEntry) {
 	if tx.verbResolve == nil {
 		tx.verbResolve = make(map[verbResolveKey]verbResolveEntry)
 	} else if _, present := tx.verbResolve[key]; present {
 		tx.verbResolveGen++
 	} else if len(tx.verbResolve) >= resolveCacheCap {
 		tx.verbResolveGen++
-		tx.verbResolve = make(map[verbResolveKey]verbResolveEntry, resolveCacheCap)
+		clear(tx.verbResolve)
 	}
 	tx.verbResolve[key] = use
 }
@@ -640,7 +654,7 @@ func (tx *StoreTxn) materializeVerbMemoMarks() {
 	}
 	tx.usedVerbMemo = false
 	for _, key := range hits {
-		tx.walkVerb(key.objID, key.name, key.requireExecute)
+		tx.walkVerb(key)
 	}
 }
 
@@ -692,19 +706,11 @@ func (tx *StoreTxn) storeVerbResolve(key verbResolveKey, steps []verbWalkStep, v
 			return
 		}
 	}
-	if tx.verbResolve == nil {
-		tx.verbResolve = make(map[verbResolveKey]verbResolveEntry)
-	} else if len(tx.verbResolve) >= resolveCacheCap {
-		tx.verbResolveGen++
-		tx.verbResolve = make(map[verbResolveKey]verbResolveEntry, resolveCacheCap)
-	} else if _, present := tx.verbResolve[key]; present {
-		tx.verbResolveGen++
-	}
-	tx.verbResolve[key] = verbResolveEntry{
+	tx.storeVerbResolveEntry(key, verbResolveEntry{
 		walk:    &verbWalkRecord{steps: append([]verbWalkStep(nil), steps...), err: err},
 		verb:    verb,
 		definer: definer,
-	}
+	})
 }
 
 // storePropResolve files a resolution in the per-transaction property memo.

@@ -63,15 +63,38 @@ func (s *Store) ShareLoadedPropertySlots(pool *PropSharePool) {
 // shareCreatedProperties moves a new object's table onto a shared base. The
 // table must not yet be visible to any other goroutine.
 func (s *Store) shareCreatedProperties(props propTable) {
+	if !props.needsSharing() {
+		return
+	}
 	s.propPool.mu.Lock()
 	defer s.propPool.mu.Unlock()
 	props.share(s.propPool.pool)
+}
+
+type objectByteEstimate struct {
+	object *Object
+	id     types.ObjID
+	bytes  int
+}
+
+func (tx *StoreTxn) invalidateObjectByteEstimate() {
+	if tx.meta != nil {
+		tx.meta.objectEstimate = objectByteEstimate{}
+	}
 }
 
 func (tx *StoreTxn) ObjectByteEstimate(objID types.ObjID) (int, types.ErrorCode) {
 	obj := tx.object(objID)
 	if !validLiveObject(obj) {
 		return 0, types.E_INVIND
+	}
+	cacheable := !tx.live() && tx.diag == nil && !tx.trackNewReads
+	if cacheable && tx.meta != nil {
+		if previous := tx.meta.objectEstimate; previous.object == obj && previous.id == objID {
+			// The first estimate installed every read dependency. A change
+			// to the object view or its read set invalidates this entry.
+			return previous.bytes, types.E_NONE
+		}
 	}
 	tx.markObjectScalarRead(objID, obj)
 	tx.markPropertyScan(objID, obj)
@@ -84,41 +107,48 @@ func (tx *StoreTxn) ObjectByteEstimate(objID types.ObjID) (int, types.ErrorCode)
 		count += 32 + len(verb.NamesString()) + 1
 	}
 
+	trackProperties := !tx.live()
 	for name, prop := range obj.properties.all() {
-		tx.markPropertyRead(objID, name, prop)
+		if trackProperties {
+			tx.markPropertyRead(objID, name, prop)
+		}
 		if prop.defined {
 			count += 32 + len(name) + 1
 		}
-		count += 24 + calculateValueBytes(prop.value)
+		count += 24 + estimateObjectValueBytes(prop.value)
+	}
+	if cacheable {
+		tx.ensureMeta().objectEstimate = objectByteEstimate{object: obj, id: objID, bytes: count}
 	}
 	return count, types.E_NONE
 }
 
-func calculateValueBytes(v types.Value) int {
-	size := 16
-
+// estimateObjectValueBytes preserves object_bytes overhead for collections
+// and WAIFs. Scalar sizes are shared with value_bytes.
+func estimateObjectValueBytes(v types.Value) int {
 	switch v.Type() {
-	case types.TYPE_STR:
-		size += len(v.Str()) + 1
-	case types.TYPE_FLOAT:
-		size += 8
 	case types.TYPE_LIST:
 		elements := v.Elements()
-		size += len(elements) * 16
+		size := 16 + len(elements)*16
 		for _, elem := range elements {
-			size += calculateValueBytes(elem)
+			size += estimateObjectValueBytes(elem)
 		}
+		return size
 	case types.TYPE_MAP:
-		pairs := v.Pairs()
-		size += len(pairs) * 32
-		for _, pair := range pairs {
-			size += calculateValueBytes(pair[0])
-			size += calculateValueBytes(pair[1])
-		}
+		return estimateObjectMapBytes(v)
 	case types.TYPE_WAIF:
-		size += 64
+		return 80
+	default:
+		return types.ValueBytes(v)
 	}
+}
 
+func estimateObjectMapBytes(v types.Value) int {
+	size := 16
+	v.VisitMapPairs(func(key, value types.Value) bool {
+		size += 32 + estimateObjectValueBytes(key) + estimateObjectValueBytes(value)
+		return true
+	})
 	return size
 }
 

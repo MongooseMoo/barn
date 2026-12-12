@@ -68,10 +68,12 @@ func (vm *VM) resumeMoveLifecycle(state *task.MoveContinuationSnapshot, hookResu
 			if hookResult.Error != types.E_VERBNF {
 				return hookResult
 			}
-			if vm.Context != nil && !vm.Context.IsWizard && state.Where.ID() != types.ObjNothing {
+			if vm.Context != nil && state.Where.ID() != types.ObjNothing &&
+				!vm.Context.StoreTxn.IsWizard(vm.Context.Programmer) {
 				return types.Err(types.E_NACC)
 			}
-		} else if !hookResult.Val.Truthy() && vm.Context != nil && !vm.Context.IsWizard {
+		} else if !hookResult.Val.Truthy() && vm.Context != nil &&
+			!vm.Context.StoreTxn.IsWizard(vm.Context.Programmer) {
 			return types.Err(types.E_NACC)
 		}
 		// accept may have recycled either object; Toast then returns 0 without moving.

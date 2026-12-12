@@ -28,16 +28,23 @@ func (tx *StoreTxn) object(objID types.ObjID) *Object {
 
 	// A writeNow writer's caller already holds store.mu.Lock.
 	if !tx.locked {
-		shard := ptrShard(tx)
-		tx.store.mu.RLockShard(shard)
-		obj := tx.objectLocked(objID)
-		tx.store.mu.RUnlockShard(shard)
+		obj := tx.readObject(objID)
 		lazySet(&tx.objects, objID, obj)
 		return obj
 	}
 
 	obj := tx.objectLocked(objID)
 	lazySet(&tx.objects, objID, obj)
+	return obj
+}
+
+// readObject resolves an image at readTS without retaining it in the task
+// cache. The lock also excludes coarse writers while they finish an image.
+func (tx *StoreTxn) readObject(objID types.ObjID) *Object {
+	shard := ptrShard(tx)
+	tx.store.mu.RLockShard(shard)
+	obj := tx.objectLocked(objID)
+	tx.store.mu.RUnlockShard(shard)
 	return obj
 }
 
@@ -83,6 +90,7 @@ func (tx *StoreTxn) mutableFacetsOf(objID types.ObjID, obj *Object, facets objec
 	if obj == nil {
 		return nil
 	}
+	tx.invalidateObjectByteEstimate()
 	tx.invalidateOwnedPropResolve()
 	if tx.owned[objID] == 0 {
 		tx.beforeFirstOwn()
@@ -136,7 +144,14 @@ func (tx *StoreTxn) ownFacets(objID types.ObjID, obj *Object, facets objectFacet
 	tx.owned[objID] |= missing
 }
 
-func (tx *StoreTxn) objectLocked(objID types.ObjID) *Object {
+func (tx *StoreTxn) objectLocked(objID types.ObjID) (image *Object) {
+	if tx.meta != nil && tx.meta.replayReads != nil {
+		reads := tx.meta.replayReads
+		if !reads.check(objID) {
+			return nil
+		}
+		defer func() { reads.record(objID, image) }()
+	}
 	// Read aliasing: numbered published images (and their history entries)
 	// are IMMUTABLE after publish — every runtime mutation goes through
 	// republishForMutation, which supersedes the slot with a fresh image and never
@@ -235,20 +250,20 @@ func (tx *StoreTxn) markPropertyReadKey(objID types.ObjID, key string, prop Prop
 		}
 		return
 	}
-	if tx.trackNewReads {
-		if _, seen := tx.propertyReads[rkey]; !seen {
+	if version, seen := tx.propertyReads[rkey]; !seen {
+		if tx.trackNewReads {
 			m := tx.ensureMeta()
 			m.newReads = append(m.newReads, rkey)
 		}
-	}
-	if tx.sampleReadClocks {
-		if _, seen := tx.propertyReads[rkey]; !seen {
+		if tx.sampleReadClocks {
 			m := tx.ensureMeta()
 			lazySet(&m.readClocks, rkey, tx.store.clock.Load())
 			if tx.diag != nil {
 				tx.diag.noteRead(rkey, &prop)
 			}
 		}
+	} else if version == prop.version {
+		return
 	}
 	lazySet(&tx.propertyReads, rkey, prop.version)
 }
@@ -265,6 +280,9 @@ func (tx *StoreTxn) markPropertyScan(objID types.ObjID, obj *Object) {
 // validated against propertyShapeVersion, which value writes do not move.
 func (tx *StoreTxn) markPropertyShapeScan(objID types.ObjID, obj *Object) {
 	if tx == nil || tx.live() || obj == nil {
+		return
+	}
+	if version, ok := tx.propertyShapeScans[objID]; ok && version == obj.propertyShapeVersion {
 		return
 	}
 	lazySet(&tx.propertyShapeScans, objID, obj.propertyShapeVersion)

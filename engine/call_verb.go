@@ -72,7 +72,7 @@ func (s *Runtime) CallVerbInContext(objID types.ObjID, verbName string, args []t
 	caller := parentCtx.ThisObj
 
 	thisVal := types.Value(types.NewObj(objID))
-	var frameThisValue types.Value
+	frameThisValue := types.None
 	var isAnonymous bool
 	var anonErr types.ErrorCode
 	isAnonymous, anonErr = parentCtx.StoreTxn.ObjectIsAnonymous(objID)
@@ -546,7 +546,7 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 	vm.ReleaseVM(bcVM)
 
 	// Extract call stack BEFORE popping frames
-	if result.Flow == types.FlowException {
+	if result.Flow == types.FlowException && !result.Unreported {
 		stack := t.GetCallStack()
 		if result.CallStack != nil {
 			stack = result.CallStack
@@ -556,7 +556,7 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 		s.logCallVerbTraceback(objID, verbName, result, player)
 		// Trace exception
 		trace.Exception(objID, verbName, result.Error)
-	} else {
+	} else if !result.Unreported {
 		// Trace return value
 		trace.VerbReturn(objID, verbName, result.Val.Type())
 	}

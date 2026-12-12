@@ -36,6 +36,31 @@ tests:
     expect:
       value: [[E_TYPE, "Type mismatch (expected list; got string)", [[132], 2]], [E_TYPE, "Type mismatch (expected integer; got string)", [[0], 2]], [E_TYPE, "Type mismatch (expected integer; got float)", [[0], 9]]]
 
+  - name: list_range_reports_integer_replacement_and_pair_fallback
+    statement: |
+      items = {17, 23, 29};
+      low = "low";
+      high = 2;
+      first = 7;
+      second = 11;
+      errors = {};
+      try
+        items[low..high] = 7;
+      except e (E_TYPE)
+        errors = {@errors, e[1..3]};
+      endtry
+      try
+        items[low..high] = {first, second};
+      except e (E_TYPE)
+        errors = {@errors, e[1..3]};
+      endtry
+      return {errors, items};
+    expect:
+      value:
+        - - [E_TYPE, "Type mismatch (expected list; got integer)", [[132], 0]]
+          - [E_TYPE, "Type mismatch (expected integer; got string)", [[0], 2]]
+        - [17, 23, 29]
+
   - name: string_map_and_noncollection_assignment_errors
     statement: |
       s = "abc";

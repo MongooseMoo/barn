@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/MongooseMoo/barn/internal/floattext"
+	"github.com/MongooseMoo/barn/internal/moonames"
 	"github.com/MongooseMoo/barn/ir"
 )
 
@@ -138,8 +139,9 @@ func FormatUncheckedWith(program *ir.Program, options FormatOptions) ([]string, 
 }
 
 type mooFormatter struct {
-	err     error
-	options FormatOptions
+	err       error
+	options   FormatOptions
+	spellings map[string]string
 }
 
 func (f *mooFormatter) fail(pos ir.Position, cause error) string {
@@ -150,13 +152,18 @@ func (f *mooFormatter) fail(pos ir.Position, cause error) string {
 }
 
 func formatMOOChecked(program *ir.Program, fullyParenthesized bool) ([]string, error) {
-	return FormatMOOWith(program, FormatOptions{FullyParenthesized: fullyParenthesized})
+	return FormatMOOWith(program, FormatOptions{
+		FullyParenthesized: fullyParenthesized,
+		// The IR already separates explicit elseif arms from nested ifs.
+		ElseIfArms: map[*ir.IfStmt]bool{},
+	})
 }
 
 func formatLines(program *ir.Program, f *mooFormatter) ([]string, error) {
 	if len(program.Statements) == 0 {
 		return []string{}, nil
 	}
+	f.spellings = ir.VariableSpellings(program)
 
 	fullyParenthesized := f.options.FullyParenthesized
 	var lines []string
@@ -232,7 +239,7 @@ func (f *mooFormatter) stmt(stmt ir.Stmt, indent int, fullyParenthesized bool) s
 	case *ir.WhileStmt:
 		var sb strings.Builder
 		if s.Label != "" {
-			sb.WriteString(indentStr + "while " + f.name(s.Pos, s.Label) + " (" + f.expr(s.Condition, precedenceLowest, fullyParenthesized) + ")\n")
+			sb.WriteString(indentStr + "while " + f.varName(s.Pos, s.Label) + " (" + f.expr(s.Condition, precedenceLowest, fullyParenthesized) + ")\n")
 		} else {
 			sb.WriteString(indentStr + "while (" + f.expr(s.Condition, precedenceLowest, fullyParenthesized) + ")\n")
 		}
@@ -246,12 +253,12 @@ func (f *mooFormatter) stmt(stmt ir.Stmt, indent int, fullyParenthesized bool) s
 		var sb strings.Builder
 		sb.WriteString(indentStr + "for ")
 		if s.Label != "" {
-			sb.WriteString(f.name(s.Pos, s.Label) + " ")
+			sb.WriteString(f.varName(s.Pos, s.Label) + " ")
 		}
 		if s.Index != "" {
-			sb.WriteString(f.name(s.Pos, s.Value) + ", " + f.name(s.Pos, s.Index) + " in (" + f.expr(s.Collection, precedenceLowest, fullyParenthesized) + ")\n")
+			sb.WriteString(f.varName(s.Pos, s.Value) + ", " + f.varName(s.Pos, s.Index) + " in (" + f.expr(s.Collection, precedenceLowest, fullyParenthesized) + ")\n")
 		} else {
-			sb.WriteString(f.name(s.Pos, s.Value) + " in (" + f.expr(s.Collection, precedenceLowest, fullyParenthesized) + ")\n")
+			sb.WriteString(f.varName(s.Pos, s.Value) + " in (" + f.expr(s.Collection, precedenceLowest, fullyParenthesized) + ")\n")
 		}
 		for _, bodyStmt := range s.Body {
 			sb.WriteString(f.stmt(bodyStmt, indent+1, fullyParenthesized) + "\n")
@@ -263,9 +270,9 @@ func (f *mooFormatter) stmt(stmt ir.Stmt, indent int, fullyParenthesized bool) s
 		var sb strings.Builder
 		sb.WriteString(indentStr + "for ")
 		if s.Label != "" {
-			sb.WriteString(f.name(s.Pos, s.Label) + " ")
+			sb.WriteString(f.varName(s.Pos, s.Label) + " ")
 		}
-		sb.WriteString(f.name(s.Pos, s.Value) + " in [" + f.expr(s.Start, precedenceLowest, fullyParenthesized) + ".." + f.expr(s.End, precedenceLowest, fullyParenthesized) + "]\n")
+		sb.WriteString(f.varName(s.Pos, s.Value) + " in [" + f.expr(s.Start, precedenceLowest, fullyParenthesized) + ".." + f.expr(s.End, precedenceLowest, fullyParenthesized) + "]\n")
 		for _, bodyStmt := range s.Body {
 			sb.WriteString(f.stmt(bodyStmt, indent+1, fullyParenthesized) + "\n")
 		}
@@ -274,13 +281,13 @@ func (f *mooFormatter) stmt(stmt ir.Stmt, indent int, fullyParenthesized bool) s
 
 	case *ir.BreakStmt:
 		if s.Label != "" {
-			return indentStr + "break " + f.name(s.Pos, s.Label) + ";"
+			return indentStr + "break " + f.varName(s.Pos, s.Label) + ";"
 		}
 		return indentStr + "break;"
 
 	case *ir.ContinueStmt:
 		if s.Label != "" {
-			return indentStr + "continue " + f.name(s.Pos, s.Label) + ";"
+			return indentStr + "continue " + f.varName(s.Pos, s.Label) + ";"
 		}
 		return indentStr + "continue;"
 
@@ -293,7 +300,7 @@ func (f *mooFormatter) stmt(stmt ir.Stmt, indent int, fullyParenthesized bool) s
 		for _, handler := range s.Handlers {
 			sb.WriteString(indentStr + "except ")
 			if handler.Variable != "" {
-				sb.WriteString(f.name(handler.Pos, handler.Variable) + " ")
+				sb.WriteString(f.varName(handler.Pos, handler.Variable) + " ")
 			}
 			sb.WriteString("(")
 			sb.WriteString(f.codes(handler.IsAny, handler.Codes, fullyParenthesized))
@@ -315,7 +322,7 @@ func (f *mooFormatter) stmt(stmt ir.Stmt, indent int, fullyParenthesized bool) s
 		var sb strings.Builder
 		sb.WriteString(indentStr + "fork ")
 		if s.VarName != "" {
-			sb.WriteString(f.name(s.Pos, s.VarName) + " ")
+			sb.WriteString(f.varName(s.Pos, s.VarName) + " ")
 		}
 		sb.WriteString("(" + f.expr(s.Delay, precedenceLowest, fullyParenthesized) + ")\n")
 		for _, bodyStmt := range s.Body {
@@ -338,7 +345,7 @@ func (f *mooFormatter) expr(expr ir.Expr, parentPrecedence int, fullyParenthesiz
 		return f.literal(e)
 
 	case *ir.IdentifierExpr:
-		return canonicalIdentifierName(f.name(e.Pos, e.Name))
+		return f.varName(e.Pos, e.Name)
 
 	case *ir.UnaryExpr:
 		if f.options.FoldNumericNegation {
@@ -546,7 +553,7 @@ func (f *mooFormatter) unaryOp(op ir.UnaryOperator) string {
 func (f *mooFormatter) target(target ir.Target, fullyParenthesized bool) string {
 	switch target := target.(type) {
 	case *ir.VariableTarget:
-		return canonicalIdentifierName(f.name(target.Pos, target.Name))
+		return f.varName(target.Pos, target.Name)
 	case *ir.PropertyTarget:
 		// Toast prints an assigned property like any property, `$name' included.
 		return f.property(&ir.PropertyExpr{Pos: target.Pos, Expr: target.Object, Property: target.Name, PropertyExpr: target.NameExpr}, fullyParenthesized)
@@ -559,14 +566,14 @@ func (f *mooFormatter) target(target ir.Target, fullyParenthesized bool) string 
 		for i, binding := range target.Bindings {
 			switch binding := binding.(type) {
 			case *ir.RequiredBinding:
-				bindings[i] = f.name(binding.Pos, binding.Name)
+				bindings[i] = f.varName(binding.Pos, binding.Name)
 			case *ir.OptionalBinding:
-				bindings[i] = "?" + f.name(binding.Pos, binding.Name)
+				bindings[i] = "?" + f.varName(binding.Pos, binding.Name)
 				if binding.Default != nil {
 					bindings[i] += " = " + f.expr(binding.Default, precedenceLowest, fullyParenthesized)
 				}
 			case *ir.RestBinding:
-				bindings[i] = "@" + f.name(binding.Pos, binding.Name)
+				bindings[i] = "@" + f.varName(binding.Pos, binding.Name)
 			default:
 				return f.fail(ir.Position{}, fmt.Errorf("unsupported binding %T", binding))
 			}
@@ -577,14 +584,16 @@ func (f *mooFormatter) target(target ir.Target, fullyParenthesized bool) string 
 	}
 }
 
-func canonicalIdentifierName(name string) string {
-	upper := strings.ToUpper(name)
-	switch upper {
-	case "INT", "NUM", "OBJ", "STR", "ERR", "LIST", "FLOAT", "MAP", "ANON", "WAIF", "BOOL":
-		return upper
-	default:
-		return name
+func (f *mooFormatter) varName(pos ir.Position, name string) string {
+	name = f.name(pos, name)
+	key := strings.ToUpper(name)
+	if spelling := moonames.BuiltinVariableSpelling(key); spelling != "" {
+		return spelling
 	}
+	if spelling := f.spellings[key]; spelling != "" {
+		return spelling
+	}
+	return name
 }
 
 func (f *mooFormatter) literal(v *ir.LiteralExpr) string {

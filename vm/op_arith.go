@@ -3,6 +3,7 @@ package vm
 import (
 	"math"
 
+	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -86,7 +87,7 @@ func (vm *VM) executeAdd() error {
 		}
 		// Toast's OP_ADD (execute.cc, 6505a7f) rejects a result whose
 		// value_bytes exceeds max_list_value_bytes; equal is allowed.
-		if limit := vm.Builtins.ListValueLimitForTask(vm.Context); limit > 0 && types.ValueBytes(result) > limit {
+		if limit := vm.Builtins.ListValueLimitForTask(vm.Context); limit > 0 && builtins.ValueBytesForTask(vm.Context, result) > limit {
 			return vm.quotaError("list too large")
 		}
 		vm.Push(result)

@@ -1,8 +1,8 @@
-package compiler
+package ir
 
-import "github.com/MongooseMoo/barn/ir"
+import "strings"
 
-// sourceSpellings returns, for each variable of program, the spelling Toast's
+// VariableSpellings returns, for each variable of program, the spelling Toast's
 // parser keeps for it: the one its grammar interns first (parser.y find_id),
 // which names the variable in "Variable not found" errors and saved tasks.
 // Identifiers are interned in source order, except that a loop, fork or except
@@ -10,7 +10,7 @@ import "github.com/MongooseMoo/barn/ir"
 // target after its default. Lowering declares variables in a different order
 // (an assignment's value before its target), so slots keep that order and only
 // the spelling comes from here.
-func sourceSpellings(program *ir.Program) map[string]string {
+func VariableSpellings(program *Program) map[string]string {
 	w := spellingWalker{spellings: make(map[string]string)}
 	w.stmts(program.Statements)
 	return w.spellings
@@ -24,58 +24,58 @@ func (w *spellingWalker) name(name string) {
 	if name == "" {
 		return
 	}
-	key := canonicalIdentifier(name)
+	key := strings.ToUpper(name)
 	if _, ok := w.spellings[key]; !ok {
 		w.spellings[key] = name
 	}
 }
 
-func (w *spellingWalker) stmts(stmts []ir.Stmt) {
+func (w *spellingWalker) stmts(stmts []Stmt) {
 	for _, stmt := range stmts {
 		w.stmt(stmt)
 	}
 }
 
-func (w *spellingWalker) exprs(exprs []ir.Expr) {
+func (w *spellingWalker) exprs(exprs []Expr) {
 	for _, expr := range exprs {
 		w.expr(expr)
 	}
 }
 
-func (w *spellingWalker) stmt(stmt ir.Stmt) {
+func (w *spellingWalker) stmt(stmt Stmt) {
 	switch n := stmt.(type) {
-	case *ir.ExprStmt:
+	case *ExprStmt:
 		w.expr(n.Expr)
-	case *ir.IfStmt:
+	case *IfStmt:
 		w.expr(n.Condition)
 		w.stmts(n.Body)
 		for _, arm := range n.ElseIf {
 			w.stmt(arm)
 		}
 		w.stmts(n.Else)
-	case *ir.WhileStmt:
+	case *WhileStmt:
 		w.expr(n.Condition)
 		w.stmts(n.Body)
 		w.name(n.Label)
-	case *ir.CollectionLoopStmt:
+	case *CollectionLoopStmt:
 		w.expr(n.Collection)
 		w.stmts(n.Body)
 		w.name(n.Value)
 		w.name(n.Index)
 		w.name(n.Label)
-	case *ir.RangeLoopStmt:
+	case *RangeLoopStmt:
 		w.expr(n.Start)
 		w.expr(n.End)
 		w.stmts(n.Body)
 		w.name(n.Value)
 		w.name(n.Label)
-	case *ir.BreakStmt:
+	case *BreakStmt:
 		w.name(n.Label)
-	case *ir.ContinueStmt:
+	case *ContinueStmt:
 		w.name(n.Label)
-	case *ir.ReturnStmt:
+	case *ReturnStmt:
 		w.expr(n.Value)
-	case *ir.TryStmt:
+	case *TryStmt:
 		w.stmts(n.Body)
 		for _, handler := range n.Handlers {
 			w.exprs(handler.Codes)
@@ -85,57 +85,57 @@ func (w *spellingWalker) stmt(stmt ir.Stmt) {
 		if n.Finalizer != nil {
 			w.stmts(n.Finalizer.Body)
 		}
-	case *ir.ForkStmt:
+	case *ForkStmt:
 		w.expr(n.Delay)
 		w.stmts(n.Body)
 		w.name(n.VarName)
 	}
 }
 
-func (w *spellingWalker) expr(expr ir.Expr) {
+func (w *spellingWalker) expr(expr Expr) {
 	switch n := expr.(type) {
-	case *ir.IdentifierExpr:
+	case *IdentifierExpr:
 		w.name(n.Name)
-	case *ir.UnaryExpr:
+	case *UnaryExpr:
 		w.expr(n.Operand)
-	case *ir.BinaryExpr:
+	case *BinaryExpr:
 		w.expr(n.Left)
 		w.expr(n.Right)
-	case *ir.TernaryExpr:
+	case *TernaryExpr:
 		w.expr(n.Condition)
 		w.expr(n.ThenExpr)
 		w.expr(n.ElseExpr)
-	case *ir.IndexExpr:
+	case *IndexExpr:
 		w.expr(n.Expr)
 		w.expr(n.Index)
-	case *ir.RangeExpr:
+	case *RangeExpr:
 		w.expr(n.Expr)
 		w.expr(n.Start)
 		w.expr(n.End)
-	case *ir.PropertyExpr:
+	case *PropertyExpr:
 		w.expr(n.Expr)
 		w.expr(n.PropertyExpr)
-	case *ir.VerbCallExpr:
+	case *VerbCallExpr:
 		w.expr(n.Expr)
 		w.expr(n.VerbExpr)
 		w.exprs(n.Args)
-	case *ir.BuiltinCallExpr:
+	case *BuiltinCallExpr:
 		w.exprs(n.Args)
-	case *ir.SpliceExpr:
+	case *SpliceExpr:
 		w.expr(n.Expr)
-	case *ir.CatchExpr:
+	case *CatchExpr:
 		w.expr(n.Expr)
 		w.exprs(n.Codes)
 		w.expr(n.Default)
-	case *ir.AssignExpr:
+	case *AssignExpr:
 		w.target(n.Target)
 		w.expr(n.Value)
-	case *ir.ListExpr:
+	case *ListExpr:
 		w.exprs(n.Elements)
-	case *ir.ListRangeExpr:
+	case *ListRangeExpr:
 		w.expr(n.Start)
 		w.expr(n.End)
-	case *ir.MapExpr:
+	case *MapExpr:
 		for _, pair := range n.Pairs {
 			w.expr(pair.Key)
 			w.expr(pair.Value)
@@ -143,29 +143,29 @@ func (w *spellingWalker) expr(expr ir.Expr) {
 	}
 }
 
-func (w *spellingWalker) target(target ir.Target) {
+func (w *spellingWalker) target(target Target) {
 	switch n := target.(type) {
-	case *ir.VariableTarget:
+	case *VariableTarget:
 		w.name(n.Name)
-	case *ir.PropertyTarget:
+	case *PropertyTarget:
 		w.expr(n.Object)
 		w.expr(n.NameExpr)
-	case *ir.IndexTarget:
+	case *IndexTarget:
 		w.target(n.Collection)
 		w.expr(n.Index)
-	case *ir.RangeTarget:
+	case *RangeTarget:
 		w.target(n.Collection)
 		w.expr(n.Start)
 		w.expr(n.End)
-	case *ir.DestructuringTarget:
+	case *DestructuringTarget:
 		for _, binding := range n.Bindings {
 			switch b := binding.(type) {
-			case *ir.RequiredBinding:
+			case *RequiredBinding:
 				w.name(b.Name)
-			case *ir.OptionalBinding:
+			case *OptionalBinding:
 				w.expr(b.Default)
 				w.name(b.Name)
-			case *ir.RestBinding:
+			case *RestBinding:
 				w.name(b.Name)
 			}
 		}

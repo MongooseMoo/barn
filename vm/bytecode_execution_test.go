@@ -364,23 +364,43 @@ func TestListRangeChecksQuotaBeforeAllocation(t *testing.T) {
 		{math.MinInt64, math.MaxInt64},
 		{math.MaxInt64, math.MinInt64},
 	} {
-		requireError(t, runListRangeBytecode(bounds[0], bounds[1], nil), types.E_QUOTA)
+		ctx := task.NewContext()
+		ctx.PendingEffects = []task.PendingEffect{{
+			Kind: task.PendingEffectServerOptions,
+			ServerOptions: &task.PendingServerOptions{
+				MaxListValueBytes:  1021,
+				MaxConcatCatchable: true,
+			},
+		}}
+		requireError(t, runListRangeBytecode(bounds[0], bounds[1], ctx), types.E_QUOTA)
 	}
 }
 
-func TestListRangeUsesExclusivePendingQuota(t *testing.T) {
-	for _, limit := range []int{64, 65} {
+func TestListRangeUsesInclusivePendingQuota(t *testing.T) {
+	for _, limit := range []int{31, 63, 64, 65} {
 		ctx := task.NewContext()
 		ctx.PendingEffects = []task.PendingEffect{{
 			Kind:          task.PendingEffectServerOptions,
-			ServerOptions: &task.PendingServerOptions{MaxListValueBytes: limit},
+			ServerOptions: &task.PendingServerOptions{MaxListValueBytes: limit, MaxConcatCatchable: true},
 		}}
 		result := runListRangeBytecode(1, 2, ctx)
-		if limit == 64 {
+		if limit < 64 {
 			requireError(t, result, types.E_QUOTA)
 		} else if result.Flow != types.FlowReturn || result.Val.String() != `{1, 2}` {
 			t.Fatalf("range with byte limit %d = %+v, want {1, 2}", limit, result)
 		}
+	}
+}
+
+func TestListRangeUncatchableQuotaAbortsForSeconds(t *testing.T) {
+	ctx := task.NewContext()
+	ctx.PendingEffects = []task.PendingEffect{{
+		Kind:          task.PendingEffectServerOptions,
+		ServerOptions: &task.PendingServerOptions{MaxListValueBytes: 63},
+	}}
+	result := runListRangeBytecode(1, 2, ctx)
+	if result.Flow != types.FlowException || result.Error != types.E_MAXREC || result.Reason != types.ExceptionReasonSecondsBudget {
+		t.Fatalf("range over uncatchable quota = %+v, want seconds-budget abort", result)
 	}
 }
 
@@ -414,18 +434,31 @@ func TestMapIndexAssignmentUsesPendingMapValueByteLimit(t *testing.T) {
 }
 
 func TestMapLiteralUsesPendingMapValueByteLimit(t *testing.T) {
-	ctx := task.NewContext()
-	resultMap := types.NewMap([][2]types.Value{{types.NewInt(1), types.NewInt(1)}})
-	ctx.PendingEffects = []task.PendingEffect{{
-		Kind: task.PendingEffectServerOptions,
-		ServerOptions: &task.PendingServerOptions{
-			MaxMapValueBytes:   types.ValueBytes(resultMap) - 1,
-			MaxConcatCatchable: true,
-		},
-	}}
-
-	result := runBytecodeProgram(t, `return [1 -> 1];`, nil, ctx)
-	requireError(t, result, types.E_QUOTA)
+	// The 32-byte map base, 24-byte node, and two 16-byte integers total 88.
+	for _, tt := range []struct {
+		name  string
+		limit int
+	}{
+		{name: "below exact size", limit: 87},
+		{name: "at exact size", limit: 88},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := task.NewContext()
+			ctx.PendingEffects = []task.PendingEffect{{
+				Kind: task.PendingEffectServerOptions,
+				ServerOptions: &task.PendingServerOptions{
+					MaxMapValueBytes:   tt.limit,
+					MaxConcatCatchable: true,
+				},
+			}}
+			result := runBytecodeProgram(t, `return [1 -> 1];`, nil, ctx)
+			if tt.limit == 87 {
+				requireError(t, result, types.E_QUOTA)
+			} else if result.Flow != types.FlowReturn || result.Val.String() != "[1 -> 1]" {
+				t.Fatalf("result = %+v, want [1 -> 1]", result)
+			}
+		})
+	}
 }
 
 // Toast EOP_RANGESET checks a map against max_map_value_bytes, not the list limit.

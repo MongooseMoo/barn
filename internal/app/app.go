@@ -209,6 +209,7 @@ type Config struct {
 	LogLevel, LogDir, DebugAddr, OperatorAddr                                  string
 	ReopenLog                                                                  func() error
 	FlightRecorderEnabled                                                      bool
+	ReplayCapture                                                              bool
 	FlightRecorder                                                             flightrecorder.Config
 	TraceEnabled                                                               bool
 	TraceFilter                                                                string
@@ -396,6 +397,12 @@ func Run(ctx context.Context, cfg Config, out, errOut io.Writer) error {
 	if err != nil {
 		state.Failed()
 		return fmt.Errorf("create server: %w", err)
+	}
+	if cfg.ReplayCapture {
+		if err := srv.Runtime().EnableReplayCapture(cfg.LogDir); err != nil {
+			state.Failed()
+			return fmt.Errorf("configure replay capture: %w", err)
+		}
 	}
 	build := buildinfo.Current()
 	operatorMetrics := metrics.NewOperator(build.String, build.Revision, srv.TaskCounts, srv.ConnectionCounts)

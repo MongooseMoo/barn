@@ -757,10 +757,10 @@ func builtinFileWritelines(ctx *Execution, args []types.Value) types.Result {
 // caller, the handle and its mode, then the line and a newline.
 func fileWriteLine(ctx *Execution, handle, line types.Value) types.Result {
 	if handle.Type() != types.TYPE_INT {
-		return fileArgTypeError("file_writeline", 1, types.TYPE_INT, handle)
+		return functionArgTypeError("file_writeline", 1, int64(types.TYPE_INT), handle)
 	}
 	if line.Type() != types.TYPE_STR {
-		return fileArgTypeError("file_writeline", 2, types.TYPE_STR, line)
+		return functionArgTypeError("file_writeline", 2, int64(types.TYPE_STR), line)
 	}
 	if !ctx.IsWizard {
 		return types.Err(types.E_PERM)
@@ -788,12 +788,6 @@ func fileWriteLine(ctx *Execution, handle, line types.Value) types.Result {
 		return fileRaiseErrno(s.errno, h.name)
 	}
 	return types.Ok(types.NewInt(0))
-}
-
-// fileArgTypeError is Toast's make_arg_type_error_pack (src/functions.cc:202-212).
-func fileArgTypeError(function string, position int, expected types.TypeCode, actual types.Value) types.Result {
-	message := fmt.Sprintf("Type mismatch (args[%d] of %s() expected %s; got %s)", position, function, expected.ToastName(), actual.Type().ToastName())
-	return fileRaise(types.E_TYPE, message, types.NewInt(0))
 }
 
 func builtinFileFlush(ctx *Execution, args []types.Value) types.Result {

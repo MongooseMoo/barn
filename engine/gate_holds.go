@@ -17,6 +17,8 @@ import (
 	"github.com/MongooseMoo/barn/vm"
 )
 
+var sliceGatePool = sync.Pool{New: func() any { return new(sliceGate) }}
+
 // sliceGate is one task slice's hold on the store's exclusive commit gate. A
 // slice takes it when it can no longer afford to lose a commit and gives it
 // back once that attempt's commit is decided.

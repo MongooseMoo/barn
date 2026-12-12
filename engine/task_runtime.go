@@ -61,11 +61,23 @@ const escalateAfterAttempts = 63
 // them. To be tuned against the real-workload gate.
 const escalateAfterWastedTicks = 200_000
 
+// A foreground command gets a larger cumulative retry budget. This leaves
+// occasional expensive losses optimistic while bounding repeated full-slice
+// replays before the regular attempt limit.
+const escalateAfterCommandRetryTicks = 4_000_000
+const escalateAfterCommandRetryWall = 2 * time.Second
+
 var debugRetry = os.Getenv("BARN_DEBUG_RETRY") != ""
 
 // runTask executes a task's code using the bytecode VM
 func (s *Runtime) runTask(t *Task) (retErr error) {
 	defer t.ReleaseAdmission()
+	owner, background := t.BackgroundQueueOwner()
+	var elapsed int64
+	if background {
+		s.scheduler.beginBackgroundQueueSlice(owner)
+		defer func() { s.scheduler.finishBackgroundQueueSlice(owner, elapsed) }()
+	}
 	scope, _, cancel, err := s.enterBackground(t)
 	defer cancel()
 	if err != nil {
@@ -80,7 +92,14 @@ func (s *Runtime) runTask(t *Task) (retErr error) {
 	if t.GetState() == task.TaskQueued && !t.TryClaimQueued() {
 		return nil
 	}
+	var start int64
+	if background {
+		start = time.Now().Unix()
+	}
 	_, err = s.runTaskAdmitted(t, scope, true)
+	if background {
+		elapsed = max(int64(0), time.Now().Unix()-start)
+	}
 	return err
 }
 
@@ -171,7 +190,14 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 	var sliceTicks int64
 	// The task's timeline, while diagnostics tracking is on (task_timeline.go).
 	tl := s.timelineFor(t)
-	gate := sliceGate{holds: &s.gateHolds, key: gateHolderKey{This: t.This, Verb: t.VerbName}, tracked: tl != nil}
+	gate := sliceGatePool.Get().(*sliceGate)
+	*gate = sliceGate{holds: &s.gateHolds, key: gateHolderKey{This: t.This, Verb: t.VerbName}, tracked: tl != nil}
+	defer func() {
+		// Later defers drop the grant, detach VM/context callbacks, and
+		// finish diagnostics before the gate becomes available to another slice.
+		*gate = sliceGate{}
+		sliceGatePool.Put(gate)
+	}()
 	// The attempt's shared gate waits, for the timeline; nil (no allocation)
 	// without one.
 	var waits *attemptWaits
@@ -185,7 +211,7 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 	}
 	slice := taskSliceExecution{
 		taskCtx: taskCtx, scope: scope, ownsScope: ownsScope, completion: completion,
-		started: started, execReadyAt: execReadyAt, id: id, timeline: tl, waits: waits, gate: &gate,
+		started: started, execReadyAt: execReadyAt, id: id, timeline: tl, waits: waits, gate: gate,
 	}
 	defer tl.endSlice()
 	defer func() {
@@ -227,10 +253,14 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 		}
 		if slice.executionCtx != nil {
 			slice.executionCtx.BeforeIrreversibleEffect = nil
+			slice.executionCtx.ReplayTape = nil
 			s.releaseExecutionContext(slice.executionCtx, t.ID)
 		}
 		completion.result = t.Result
 		s.releaseTaskExecution(t.ID)
+		// The terminal path has copied finalization roots and detached the
+		// VM. Releasing the lease also waits out scheduler inspections.
+		vm.ReleaseVM(slice.retiredVM)
 		if ownsScope {
 			scope.Finish()
 		}
@@ -272,8 +302,10 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 			machine.ReleaseRetryCheckpoint()
 		}
 		if ctx := t.ContextValue(); ctx != nil {
+			ctx.StoreTxn.SetConflictSiteFunc(nil)
 			ctx.StoreTxn.Release()
 		}
+		t.replayStart = nil
 	}()
 	// Backstop for every early return (suspend hand-off, deadline, panic): the
 	// gate must never outlive this invocation. The common path releases it
@@ -367,7 +399,7 @@ func (s *Runtime) launchSlice(t *Task, ctx *task.Context, bcVM *vm.VM, preempt f
 		}
 
 		// Create bytecode VM
-		bcVM = vm.NewVM(s.store, s.session)
+		bcVM = vm.AcquireVM(s.store, s.session)
 		bcVM.Context = ctx
 		bcVM.Task = &t.State
 		bcVM.Preempt = preempt
@@ -591,8 +623,10 @@ type taskRetryState struct {
 	canRetry bool
 	// rebuildVM restores a continuation or reconstructs a fork's first run.
 	// A fresh task simply reruns its immutable Program.
-	rebuildVM func() *vm.VM
-	saved     task.RetrySnapshot
+	rebuildVM  func() *vm.VM
+	saved      task.RetrySnapshot
+	context    task.Context
+	hasContext bool
 }
 
 // taskIsConflictRetryable admits fresh programs and yielded continuations to
@@ -687,10 +721,18 @@ func (s *Runtime) captureTaskRetryState(t *Task) taskRetryState {
 		return taskRetryState{}
 	}
 	saved := t.RetryStateSnapshot()
-	saved.Context = cloneContextForRetry(saved.Context)
 	state := taskRetryState{
 		canRetry: taskIsConflictRetryable(t),
 		saved:    saved,
+	}
+	if saved.Context != nil {
+		state.context = *saved.Context
+		state.hasContext = true
+		state.context.StoreTxn = state.context.Store.DirectTxn()
+		state.context.PendingEffects = nil
+		// The boundary callback belongs to the original attempt.
+		state.context.BeforeIrreversibleEffect = nil
+		state.saved.Context = nil
 	}
 	if machine := t.VM(); machine != nil && machine.IsYielded() {
 		checkpoint := machine.CheckpointForRetry()
@@ -703,7 +745,7 @@ func (s *Runtime) captureTaskRetryState(t *Task) taskRetryState {
 	return state
 }
 
-func (state taskRetryState) restore(t *Task) {
+func (state *taskRetryState) restore(t *Task) {
 	if t == nil || !state.canRetry {
 		return
 	}
@@ -713,23 +755,12 @@ func (state taskRetryState) restore(t *Task) {
 		t.SetVM(nil)
 	}
 	saved := state.saved
-	saved.Context = cloneContextForRetry(saved.Context)
-	if saved.Context != nil {
-		saved.Context.TaskID = t.ID
+	if state.hasContext {
+		ctx := state.context
+		ctx.TaskID = t.ID
+		saved.Context = &ctx
 	}
 	t.RestoreRetryState(saved)
-}
-
-func cloneContextForRetry(ctx *task.Context) *task.Context {
-	if ctx == nil {
-		return nil
-	}
-	clone := *ctx
-	clone.StoreTxn = clone.Store.DirectTxn()
-	clone.PendingEffects = nil
-	// A boundary callback belongs to its attempt and can keep its retry state alive.
-	clone.BeforeIrreversibleEffect = nil
-	return &clone
 }
 
 func (s *Runtime) callTaskTimeoutHook(t *Task, scope *admission.Scope, stack []types.ActivationFrame, resource string) bool {
@@ -780,6 +811,12 @@ func (s *Runtime) discardCreatedForks(parent *Task) {
 // and resuming the parent until no more forks are pending.
 func (s *Runtime) drainForks(t *task.State, bcVM *vm.VM, result types.Result) types.Result {
 	for result.Flow == types.FlowFork {
+		if tape := bcVM.Context.ReplayTape; tape != nil {
+			tape.Refuse("forked child")
+			if tape.Playback {
+				return types.Err(types.E_INVARG)
+			}
+		}
 		var childID int64
 		if result.ForkInfo != nil {
 			ctx := bcVM.Context
@@ -838,6 +875,14 @@ func (s *Runtime) ExecuteVerbTaskSyncWithStart(player types.ObjID, match *comman
 	t.SetCommandOutputSuffix(outputSuffix)
 	t.FromCommand = true
 	t.ForkCreator = s
+	if s.replayDir != "" {
+		t.replayStart = &replayStart{
+			ID: taskID, Ticks: ticks, Player: player, Programmer: t.Programmer, This: t.This,
+			VerbLoc: t.VerbLoc, Caller: t.Caller, Dobj: t.Dobj, Iobj: t.Iobj, Verb: t.VerbName,
+			Argstr: t.Argstr, Dobjstr: t.Dobjstr, Prepstr: t.Prepstr, Iobjstr: t.Iobjstr, Args: t.Args,
+			Source: match.Verb.Code, Names: match.Verb.Names, Wizard: t.Context.IsWizard, Debug: t.launchVerb.debug,
+		}
+	}
 
 	// Register task
 	t.SetState(task.TaskQueued)

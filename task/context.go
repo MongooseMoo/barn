@@ -8,6 +8,7 @@ import (
 	"github.com/MongooseMoo/barn/coverage"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/internal/admission"
+	"github.com/MongooseMoo/barn/internal/replay"
 	"github.com/MongooseMoo/barn/metrics"
 	"github.com/MongooseMoo/barn/types"
 )
@@ -18,6 +19,7 @@ import (
 // - Current player/programmer (permissions)
 // - Current object and verb (for 'this', 'caller', etc.)
 type Context struct {
+	ReplayTape        *replay.Tape
 	CommandDiagnostic *metrics.Command // process-local, not part of MOO task-local state
 	SliceContext      context.Context  // cancels waits in the current scheduled slice
 	// Admission is borrowed only by synchronous nested VMs, never by forked work.
@@ -27,7 +29,7 @@ type Context struct {
 	Player               types.ObjID // Current player
 	Programmer           types.ObjID // Effective permissions
 	ThisObj              types.ObjID // Current 'this' (might be prototype for primitives)
-	ThisValue            types.Value // Actual value of 'this' (primitive value, or nil for objects)
+	ThisValue            types.Value // Alternate value of 'this'; None uses the numbered ThisObj
 	Verb                 string      // Current verb name
 
 	// ServerOptions is the $server_options snapshot (limits and protected
@@ -102,11 +104,10 @@ type Context struct {
 	// to act, for the runtime's commit gate accounting.
 	BeforeIrreversibleEffect func(builtin string) bool
 
-	// ConflictRetryRequested is set by BeforeIrreversibleEffect when it stopped
-	// the attempt. Every later irreversible act in the attempt is refused, the
-	// VM unwinds at its next builtin boundary (including from inside a nested
-	// verb-call VM, whose result the calling builtin cannot act on), and the
-	// runtime restores the task's unpublished slice.
+	// ConflictRetryRequested stops an unpublished attempt at a validation or
+	// cancellation boundary. Every later irreversible act is refused, and the
+	// VM unwinds at its next builtin boundary, including from a nested verb-call
+	// VM. The runtime discards a cancelled attempt and retries a validation loss.
 	ConflictRetryRequested bool
 
 	// DeferredGC marks a recycle activation owned by the runtime's deferred
@@ -173,6 +174,7 @@ func (note PendingNotification) ByteLength() int {
 type PendingConnectionSwitch struct {
 	OldPlayer types.ObjID
 	NewPlayer types.ObjID
+	Silent    bool
 }
 
 type PendingEffectKind uint8
@@ -222,6 +224,7 @@ func NewContext() *Context {
 		Player:          types.ObjNothing,
 		Programmer:      types.ObjNothing,
 		ThisObj:         types.ObjNothing,
+		ThisValue:       types.None,
 		Verb:            "",
 		IndexContext:    -1,      // -1 means not in an indexing context
 		ThreadMode:      true,    // Toast default: background-capable mode enabled

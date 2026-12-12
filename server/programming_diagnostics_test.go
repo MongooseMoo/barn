@@ -56,11 +56,16 @@ func TestInteractiveProgrammingKeepsOrderedDiagnosticsAndOldBody(t *testing.T) {
 		t.Fatalf("failed programming changed body or retained mode: %+v, %v", view, err)
 	}
 	start()
-	processor.processProgrammingInput(connection, "return 7;", nil)
+	source := []string{"/*", "  .", ". ", "*/", "return 7;"}
+	for _, line := range source {
+		if !processor.processProgrammingInput(connection, line, nil) || connection.programming == nil {
+			t.Fatalf("source line %q ended programming mode", line)
+		}
+	}
 	processor.processProgrammingInput(connection, ".", nil)
 	checkReaders()
 	view, _, err = store.DirectTxn().FindVerb(object, "probe")
-	if err != nil || !reflect.DeepEqual(view.Code, []string{"return 7;"}) {
+	if err != nil || connection.programming != nil || !reflect.DeepEqual(view.Code, source) {
 		t.Fatalf("valid retry was not stored: %+v, %v", view, err)
 	}
 }

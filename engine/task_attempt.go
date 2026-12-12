@@ -31,11 +31,14 @@ type taskSliceExecution struct {
 	gate                 *sliceGate
 	retryState           taskRetryState
 
-	executionCtx                   *task.Context
-	bcVM                           *vm.VM
+	executionCtx *task.Context
+	bcVM         *vm.VM
+	// retiredVM is released once the execution lease is.
+	retiredVM                      *vm.VM
 	sliceEntryTicks, executedTicks int64
 	// rerunTicks counts discarded work; lostAttemptTicks counts the last loss.
 	rerunTicks, lostAttemptTicks int64
+	rerunVMWall                  time.Duration
 }
 
 // runSliceAttempt evaluates, validates, and either finishes this slice or
@@ -59,11 +62,10 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	// a frameless E_INVARG no serial execution produces (issue #296).
 	// A forked task's slice whose last attempt lost after wasting
 	// escalateAfterWastedTicks takes the gate too, so it does not lose that
-	// much work again. Player commands are left out: at 16 players heavy
-	// commands that escalated this way serialized the server (goodput 215/s
-	// -> 149/s), while the slices that fall into 1-player abort storms are
-	// forked background jobs.
-	wastedWork := t.IsForked && attempt > 0 && slice.lostAttemptTicks >= escalateAfterWastedTicks
+	// much work again. Commands keep retrying after individual losses, but a
+	// sustained sequence of losses spends a larger cumulative budget.
+	wastedWork := (t.IsForked && slice.lostAttemptTicks >= escalateAfterWastedTicks) ||
+		(t.FromCommand && (slice.rerunTicks >= escalateAfterCommandRetryTicks || slice.rerunVMWall >= escalateAfterCommandRetryWall))
 	tl.beginAttempt(time.Now())
 	if (attempt >= escalateAfterAttempts || !retryState.canRetry || wastedWork) && !gate.held() {
 		cause := gateCauseRetryBudget
@@ -88,9 +90,10 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 		// restore replaces the task's context, so the release below would not
 		// reach the failed attempt's transaction.
 		if failed := t.ContextValue(); failed != nil {
+			failed.StoreTxn.SetConflictSiteFunc(nil)
 			failed.StoreTxn.Release()
 		}
-		retryState.restore(t)
+		slice.retryState.restore(t)
 		// A failed attempt may have recorded a logical suspend before its
 		// transaction conflict was detected. The physical lease remains held,
 		// while the retry begins a fresh logical running slice.
@@ -136,6 +139,10 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	ctx.StoreTxn.SetCommitWaitObserver(sharedCommitWaitObserver(scope, id, waits))
 	ctx.StoreTxn.SetCommitContext(taskCtx)
 	ctx.SliceContext = taskCtx
+	var capture *replayAttempt
+	if s.replayDir != "" || t.playback != nil {
+		capture = s.beginReplayAttempt(t, ctx)
+	}
 	// The task's own row: a kill that committed since the last slice stops it,
 	// and a resume's value is what its suspend() returns. The attempt's commit
 	// validates the version read here.
@@ -186,6 +193,10 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	// anything this attempt wrote, so none of them commits on that view.
 	canRetry := retryState.canRetry
 	ctx.BeforeIrreversibleEffect = func(builtin string) bool {
+		if t.playback != nil {
+			t.playback.tape.Refuse("external effects")
+			return true
+		}
 		if gate.held() {
 			return false
 		}
@@ -291,10 +302,24 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	if launchErr != nil {
 		return false, launchErr
 	}
+	if t.playback != nil {
+		state := t.playback
+		state.err = capture.reads.Err()
+		if state.err == nil {
+			state.err = state.tape.Err()
+		}
+		if state.err == nil && (capture.txn != ctx.StoreTxn || ctx.LiveStoreMutated ||
+			ctx.IrreversibleSideEffect || len(ctx.PendingEffects) != 0 || capture.txn.ReplayReadWaif()) {
+			state.err = fmt.Errorf("replay used state or effects outside a single isolated slice")
+		}
+		state.result, state.ticks = result, attemptTicks
+		t.SetState(task.TaskCompleted)
+		return false, nil
+	}
 
 	if ctx.ConflictRetryRequested {
-		// The attempt stopped before its first irreversible effect. Discard it
-		// on cancellation and retry it on validation loss. Release the gate
+		// Discard the unpublished attempt on cancellation. On validation loss
+		// the first irreversible effect has not run, so retry. Release the gate
 		// before any retry, which may commit before it reaches its own boundary.
 		ctx.ConflictRetryRequested = false
 		cancelErr := taskCtx.Err()
@@ -312,6 +337,7 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 			return false, cancelErr
 		}
 		slice.rerunTicks += attemptTicks
+		slice.rerunVMWall += vmElapsed
 		slice.lostAttemptTicks = attemptTicks
 		s.store.NoteCommitRetry()
 		return true, nil
@@ -355,6 +381,7 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 				metrics.ObserveRuntime(metrics.RetryWaste, id, vmElapsed, attemptTicks)
 				tl.endAttempt("lost", vmElapsed, attemptTicks, ctx.StoreTxn, waits)
 				slice.rerunTicks += attemptTicks
+				slice.rerunVMWall += vmElapsed
 				slice.lostAttemptTicks = attemptTicks
 				s.discardCreatedForks(t)
 				if isolationprobe.Fault("pending-effect-retry") {
@@ -412,6 +439,13 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	}
 	// Counted only with census tracking on.
 	s.store.NoteSliceAttempts(dbstore.ConflictLabel{Obj: t.VerbLoc, Verb: t.VerbName}, attempt+1, slice.executedTicks, slice.rerunTicks)
+	if s.replayDir != "" {
+		s.captureReplay(t, ctx, capture, result, attemptTicks, committed, len(t.CreatedForks) != 0)
+		ctx.ReplayTape = nil
+		if capture != nil {
+			capture.txn.StopTracingReplayReads()
+		}
+	}
 	slice.bcVM.ReleaseRetryCheckpoint()
 	// Replay uses captured effect inputs, not this attempt's read cache. Release
 	// its timestamp before blocked output can hold back the history floor.
@@ -450,6 +484,7 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 		s.settleCompletedTaskFinalizations(ctx, slice.bcVM, anonGCFloor, s.store.AnonCreationCount() != anonFloor, committed, nil)
 		t.SetState(task.TaskKilled)
 		t.SetVM(nil)
+		slice.retiredVM = slice.bcVM
 		return false, taskCtx.Err()
 	default:
 	}
@@ -506,7 +541,8 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	s.settleCompletedTaskFinalizations(ctx, slice.bcVM, anonGCFloor, s.store.AnonCreationCount() != anonFloor, committed, finalize)
 	s.recycleConfinedDead(ctx, finalize.deadValues())
 
-	t.SetVM(nil) // Release VM after completion
+	t.SetVM(nil)
+	slice.retiredVM = slice.bcVM
 
 	return false, nil
 }

@@ -1,0 +1,48 @@
+name: value_digest_and_binary_flag
+description: Canonical literals, HMAC algorithms and MOO truthiness for binary decoding.
+
+requires:
+  builtins: [value_hash, value_hmac, string_hash, string_hmac, binary_hmac, decode_binary, toliteral]
+
+tests:
+  - name: value_digest_matches_public_literal
+    permission: wizard
+    statement: |
+      value = {"a~00", ["quote" -> {1, 2.5}]};
+      literal = toliteral(value);
+      return value_hash(value, "SHA512", 1) == string_hash(literal, "sha512", 1)
+        && value_hmac(value, "~6bey", "SHA1", 1) == string_hmac(literal, "key", "sha1", 1);
+    expect:
+      value: 1
+
+  - name: hmac_algorithms
+    permission: wizard
+    statement: |
+      for alg in ({"md5", "sha224", "sha384", "sha512", "ripemd160"})
+        if (`string_hmac("x", "key", alg) ! ANY' != E_INVARG
+            || `binary_hmac("x", "key", alg) ! ANY' != E_INVARG
+            || `value_hmac(1, "key", alg) ! ANY' != E_INVARG)
+          return 0;
+        endif
+      endfor
+      return binary_hmac("~78", "key", "SHA256") == string_hmac("x", "key")
+        && value_hmac(1, "key", "SHA1") == string_hmac("1", "key", "sha1");
+    expect:
+      value: 1
+
+  - name: decode_binary_numeric_when_truthy
+    permission: wizard
+    statement: |
+      for flag in ({true, 1.0, {1}, "yes", "as_str", [1 -> 2]})
+        if (decode_binary("A~09b~00", flag) != {65, 9, 98, 0})
+          return 0;
+        endif
+      endfor
+      for flag in ({false, 0.0, {}, "", []})
+        if (decode_binary("A~09b~00", flag) != decode_binary("A~09b~00"))
+          return 0;
+        endif
+      endfor
+      return 1;
+    expect:
+      value: 1
