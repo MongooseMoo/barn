@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"errors"
 	"expvar"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/config"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/internal/buildinfo"
@@ -69,7 +71,7 @@ type replayAttempt struct {
 	txn     *dbstore.StoreTxn
 	reads   *dbstore.ReplayReads
 	tape    replay.Tape
-	options *task.PendingServerOptions
+	options builtins.ReplayOptions
 }
 
 // EnableReplayCapture configures the runtime before serving any tasks.
@@ -146,7 +148,7 @@ func (s *Runtime) captureReplay(t *Task, ctx *task.Context, capture *replayAttem
 		bundle := replayBundle{
 			Version: replayVersion, Revision: info.Revision, GoVersion: info.GoVersion, Start: *t.replayStart,
 			PromoteNumbers: s.options.PromoteNumbers, ValidIncarnation: s.options.ValidIncarnation,
-			Capabilities: s.options.Capabilities(), Options: *capture.options,
+			Capabilities: s.options.Capabilities(), Options: capture.options.Snapshot(),
 			Images: images, Ambient: capture.tape.Calls, Error: result.Error,
 			Traceback: replayTraceback(result), Ticks: ticks,
 			Frames: replayFrames(result.CallStack),
@@ -193,7 +195,11 @@ func (s *Runtime) writeReplayBundle(bundle replayBundle) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer os.Remove(file.Name())
+	defer func() {
+		if err := os.Remove(file.Name()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("failed to remove temporary replay bundle", "err", err)
+		}
+	}()
 	err = json.NewEncoder(file).Encode(bundle)
 	if closeErr := file.Close(); err == nil {
 		err = closeErr

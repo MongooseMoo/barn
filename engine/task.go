@@ -115,6 +115,12 @@ func (t *Task) TaskSettled(settled, canceled bool) {
 	}
 }
 
+func (t *Task) TaskReadingChanged(previous, player types.ObjID, queueSeq int64) {
+	if t.catalog != nil {
+		t.catalog.updateReadWaiter(t, previous, player, queueSeq)
+	}
+}
+
 // PersistenceSnapshot captures state and saved VM in one lock interval. The
 // caller must separately establish that execution cannot mutate VM frames.
 func (t *Task) PersistenceSnapshot() task.Snapshot {

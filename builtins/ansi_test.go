@@ -18,12 +18,15 @@ func TestANSITagPasses(t *testing.T) {
 		{"parse_ansi", "[re[null]d]", "[red]"},
 		{"parse_ansi", "[re[red]d]", "[re\x1b[31md]"},
 		{"parse_ansi", "[blinK][b:red][unknown]", "[blinK]\x1b[41m[unknown]"},
+		{"parse_ansi", "plain ][unused][MAGENTA][b:MAGENTA][nu[NULL]ll][", "plain ][unused]\x1b[35m\x1b[45m["},
 		{"remove_ansi", "[b:[red]blue]", ""},
 		{"remove_ansi", "[b:[magenta]purple]", ""},
 		{"remove_ansi", "[re[red]d]", "[red]"},
 		{"remove_ansi", "[re[blue]d]", "[red]"},
 		{"remove_ansi", "[nu[null]ll]", "[null]"},
 		{"remove_ansi", "[blinK][b:red][unknown]", "[blinK][unknown]"},
+		{"remove_ansi", "plain ][unused][MAGENTA][b:MAGENTA][NULL][", "plain ][unused]["},
+		{"remove_ansi", "[RANDOM]color[normal]", "color"},
 	}
 	ctx := newTestExecution()
 	for _, tc := range testCases {

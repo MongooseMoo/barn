@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	dbstore "github.com/MongooseMoo/barn/db/store"
+	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -38,5 +39,59 @@ func TestPropertyNotFoundErrorValue(t *testing.T) {
 				t.Fatalf("result = flow %v, value %v, error %v; want %s", result.Flow, result.Val, result.Error, test.want)
 			}
 		})
+	}
+}
+
+func TestWaifPropertyNotFoundErrorValue(t *testing.T) {
+	store := dbstore.NewStore()
+	if err := store.Add(dbstore.NewObject(0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	waif := types.NewWaif(0, 0)
+	store.RegisterWaif(0, waif)
+	txn := store.DirectTxn()
+	if ec := txn.DefineProperty(0, "fixture", dbstore.NewProperty(waif, 0, dbstore.PropRead, false, true)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	for _, test := range []struct {
+		name string
+		body string
+	}{
+		{"read", `return w.(name);`},
+		{"write", `w.(name) = 7;`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			source := `w = #0.fixture; name = "Missing_Waif_Property"; try ` + test.body +
+				` except e (E_PROPNF) return e[1..3]; endtry return 0;`
+			want := types.NewList([]types.Value{
+				types.NewErr(types.E_PROPNF),
+				types.NewStr("Property not found: [[class = #0, owner = #0]].Missing_Waif_Property"),
+				types.NewList([]types.Value{waif, types.NewStr("Missing_Waif_Property")}),
+			})
+			result := runBytecodeProgram(t, source, store, nil)
+			if result.Flow != types.FlowReturn || result.Error != types.E_NONE || !result.Val.Equal(want) {
+				t.Fatalf("result = %+v, want %v", result, want)
+			}
+		})
+	}
+}
+
+func TestBuiltinPropertyWriteErrorIsTyped(t *testing.T) {
+	store := dbstore.NewStore()
+	if err := store.Add(dbstore.NewObject(0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	machine := NewVM(store, nil)
+	machine.Context = &task.Context{Store: store, StoreTxn: store.DirectTxn()}
+	machine.Push(types.NewObj(0))
+	machine.Push(types.NewObj(0))
+	err := machine.executeSetPropNamed("location", true)
+	moo, ok := err.(MooError)
+	if !ok || moo.Code != types.E_PERM || moo.Error() != "E_PERM: cannot set built-in property location" {
+		t.Fatalf("assignment returned %T %v, want typed E_PERM with diagnostic detail", err, err)
+	}
+	result := runBytecodeProgram(t, "return `#0.location = #0 ! E_PERM => 42';", store, nil)
+	if result.Flow != types.FlowReturn || result.Error != types.E_NONE || !result.Val.Equal(types.NewInt(42)) {
+		t.Fatalf("caught assignment returned %+v, want 42", result)
 	}
 }

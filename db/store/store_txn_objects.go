@@ -157,9 +157,26 @@ func (tx *StoreTxn) HasObjectFlag(objID types.ObjID, flag ObjectFlags) (bool, ty
 	return flags.Has(flag), types.E_NONE
 }
 
+// PlayerStatus reads existence, identity class, and the player flag from one image.
+func (tx *StoreTxn) PlayerStatus(objID types.ObjID) (player, anonymous bool, code types.ErrorCode) {
+	obj, code := tx.existingObject(objID)
+	if code != types.E_NONE {
+		return false, false, code
+	}
+	tx.markObjectScalarRead(objID, obj)
+	return obj.flags.Has(FlagUser), obj.anonymous, types.E_NONE
+}
+
+// IsWizard reports the programmer's wizard flag in this transaction's view.
+func (tx *StoreTxn) IsWizard(programmer types.ObjID) bool {
+	wizard, ec := tx.HasObjectFlag(programmer, FlagWizard)
+	return ec == types.E_NONE && wizard
+}
+
 func (tx *StoreTxn) ObjectIsAnonymous(objID types.ObjID) (bool, types.ErrorCode) {
 	obj := tx.object(objID)
 	if !validLiveObject(obj) {
+		tx.markExistenceRead(objID, obj, false)
 		return false, types.E_INVIND
 	}
 	tx.markObjectScalarRead(objID, obj)
@@ -228,9 +245,9 @@ func (tx *StoreTxn) SetObjectFlag(objID types.ObjID, flag ObjectFlags, enabled b
 // by `owner`, committing on the decentralized MVCC path. It atomically allocates the id
 // (immediately usable by the rest of the verb), builds the object's inherited-property
 // image THROUGH the txn (recording the ancestor read deps that are its conflict
-// footprint), records a PRISTINE base image in createdObjects (commit rebuilds from a
-// clone + this id's staged self-writes, so published memory never aliases txn state),
-// caches it for read-your-writes, and stages a commutative children-add on each parent.
+// footprint), saves a detached base in createdObjects for publication, caches a
+// separate read-your-writes image, and stages a commutative children-add on each
+// parent. Commit applies this object's staged writes to the detached base.
 // Anonymous creation is coarse from any txn (out-of-band, no slot: a staged create is
 // published into the numbered directory). Retry-safe: on retry the whole txn is dropped
 // and a fresh id is allocated (the abandoned id is wasted, never a live slot).

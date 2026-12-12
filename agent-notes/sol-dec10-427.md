@@ -37,6 +37,41 @@ The strict value test identified that tree-order map serialization changed the n
 
 The six Mac VM arms completed with exit 0, 22 samples per arm, and peak one-minute loads 1.90–2.55. Capture-off time ranged from −3.23% to +5.26% versus baseline. The ambient-heavy tostr workload rose from 29.69 ms and 14.14 MB per operation off to 52.27 ms and 92.46 MB on. The experiment contains every aggregate. The Mac was released. PR #2100's Elle workflow was still queued, so it had no manifests to retain yet.
 
+## Master integration
+
+The only direct conflict was in `txnMeta`. The merge preserves both replay
+read capture and the landed value-size cache. The renewal field test records
+that a renewed transaction begins without a collector; the capture decision
+rejects a renewed attempt. The build job had reported unchecked temporary
+file cleanup and a redundant embedded-value selector. Cleanup now reports
+unexpected removal failures, and the selector is simplified. Focused lint
+reported `0 issues.`
+
+The ordinary foreground fixture also exercises a configured `bf_abs`
+wrapper. Before the fix its original capture returned 17 through the
+wrapper, but playback omitted the protected flag and failed with `different
+ambient builtin call 4 (tostr)`. Capture now verifies the original option
+and protection publications are unchanged and persists both in the bundle.
+Offline initialization restores both. The focused replay and store tests
+passed with the new fixture and additional refusal cases for native stops,
+changed options, WAIF reads, anonymous reads and identity-bearing ambient
+arguments. This change only takes effect in capture and offline replay.
+
+Managed capture-off Barn on the integrated source reported `68 passed, 2
+deselected`, including capability admission. Pinned Elle seed 412 accepted
+both healthy models and rejected property-read, relationship-read,
+verb-memo and hot-memo controls. The healthy manifest recorded 812
+parallel, 860 exclusive gates, five hot renewals and 359 verb memo hits.
+A matching standalone `barn -replay` invocation from an empty directory
+printed `replay matched`. The raw checker output is under
+`.tmp/issue-427-integrated-elle`; the managed receipt is
+`/tmp/barn-427-integrated-barn.xml`.
+
+The serialized real workload retains the original pre-integration binaries
+and receipts. It is still waiting for the two accepted #425 arms. Any
+observed real-workload timing and eligibility figures apply to those exact
+binaries.
+
 ## PR draft
 
 **Title** Replay eligible failed foreground commands offline

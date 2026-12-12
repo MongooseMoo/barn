@@ -57,18 +57,19 @@ type TaskManager interface {
 // every field nil, and each builtin turns a nil capability into its usual MOO
 // error. Ownership lives on the session instance, not in package-global state.
 type Host struct {
-	ConnManager      ConnectionManager
-	InputForcer      InputForcer
-	TaskManager      TaskManager
-	TrySuspend       func(*Execution, float64) bool
-	RuntimeContext   context.Context
-	ProcessStdin     *ProcessStdin
-	RunGC            GCHook
-	AnonymousGCStats AnonymousGCStatsHook
-	Checkpoint       CheckpointHook
-	DatabaseDiskSize DatabaseDiskSizeHook
-	Shutdown         ShutdownHook
-	VerbCaller       VerbCallerFunc
+	ConnManager          ConnectionManager
+	InputForcer          InputForcer
+	TaskManager          TaskManager
+	BackgroundQueueUsage func(types.ObjID) (int64, bool)
+	TrySuspend           func(*Execution, float64) bool
+	RuntimeContext       context.Context
+	ProcessStdin         *ProcessStdin
+	RunGC                GCHook
+	AnonymousGCStats     AnonymousGCStatsHook
+	Checkpoint           CheckpointHook
+	DatabaseDiskSize     DatabaseDiskSizeHook
+	Shutdown             ShutdownHook
+	VerbCaller           VerbCallerFunc
 }
 
 // NoHost explicitly selects a session with no server-provided capabilities.

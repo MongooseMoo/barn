@@ -60,6 +60,9 @@ func TestReview_DeleteVerbOnInheritedVerbReturnsEVERBNF(t *testing.T) {
 
 	// #0: parent with verb "look"
 	parent := mustCreate(t, store, []types.ObjID{types.ObjNothing}, types.ObjNothing)
+	if ec := store.DirectTxn().SetObjectFlag(ctx.Programmer, dbstore.FlagWizard, true); ec != types.E_NONE {
+		t.Fatalf("set wizard flag: %v", ec)
+	}
 	mustAddVerb(t, store, parent, "look", parent, dbstore.VerbRead|dbstore.VerbExecute)
 
 	// #1: child that inherits "look" from parent

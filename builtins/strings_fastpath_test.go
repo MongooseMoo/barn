@@ -207,3 +207,42 @@ func TestMatchUnusedGroupsShared(t *testing.T) {
 		t.Fatalf("no-match = %v (error %s), want {}", none.Val, none.Error)
 	}
 }
+
+func TestMatchResultCharacterOffsetsAndMetadata(t *testing.T) {
+	subject := types.NewStr("éx1 éy2")
+	args := []types.Value{subject, types.NewStr("%([xy]%)%([0-9]%)")}
+	for _, test := range []struct {
+		name  string
+		match func(*Execution, []types.Value) types.Result
+		start int64
+	}{
+		{"match", builtinMatch, 2},
+		{"rmatch", builtinRmatch, 6},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got := test.match(nil, args)
+			result := got.Val
+			if got.IsError() || result.Type() != types.TYPE_LIST || result.Len() != 4 {
+				t.Fatalf("%s = %+v, want a match result", test.name, got)
+			}
+			groups := result.Get(3)
+			if result.CouldHoldFinalizable() || groups.CouldHoldFinalizable() || result.Get(4) != subject {
+				t.Fatalf("match result did not preserve its subject and finalization proof: %s", result)
+			}
+			if result.Get(1).Int() != test.start || result.Get(2).Int() != test.start+1 || groups.Len() != 9 {
+				t.Fatalf("unexpected match ranges: %s", result)
+			}
+			for i := 1; i <= groups.Len(); i++ {
+				start, end := int64(0), int64(-1)
+				if i <= 2 {
+					start = test.start + int64(i-1)
+					end = start
+				}
+				group := groups.Get(i)
+				if group.CouldHoldFinalizable() || !group.Equal(types.NewList2(types.NewInt(start), types.NewInt(end))) {
+					t.Fatalf("capture %d = %s, want {%d, %d} without finalizable values", i, group, start, end)
+				}
+			}
+		})
+	}
+}

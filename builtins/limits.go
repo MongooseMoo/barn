@@ -110,15 +110,8 @@ func TaskLimits(txn *dbstore.StoreTxn, background bool) (int64, float64) {
 
 func (r *Session) GetMaxStackDepth(store *dbstore.Store) int {
 	if store != nil {
-		serverOpts, errCode := store.DirectTxn().FindProperty(0, "server_options")
-		if errCode == types.E_NONE && serverOpts.Value.Type() == types.TYPE_OBJ {
-			if option, errCode := store.DirectTxn().FindProperty(serverOpts.Value.Obj(), "max_stack_depth"); errCode == types.E_NONE {
-				if option.Value.Type() == types.TYPE_INT && option.Value.Int() > defaultMaxStackDepth {
-					return int(option.Value.Int())
-				}
-			}
-		}
-		return defaultMaxStackDepth
+		depth := serverIntOptionIn(store.DirectTxn(), "max_stack_depth", defaultMaxStackDepth)
+		return max(int(depth), defaultMaxStackDepth)
 	}
 
 	return max(r.runtime.serverOptions.Load().MaxStackDepth, defaultMaxStackDepth)
@@ -223,7 +216,7 @@ func collectServerOptions(findProperty propertyReader, findDefined propertyReade
 	// Read max_string_concat (searching inheritance chain)
 	if prop, ok := findDefined(serverOptsID, "max_string_concat"); ok {
 		if prop.Value.Type() == types.TYPE_INT {
-			snapshot.MaxStringConcat = canonicalizeLimit(int(prop.Value.Int()), minStringConcatLimit, maxStringConcatLimit)
+			snapshot.MaxStringConcat = canonicalizeLimit(prop.Value.Int(), minStringConcatLimit, maxStringConcatLimit)
 			snapshot.Loaded++
 		}
 	}
@@ -231,7 +224,7 @@ func collectServerOptions(findProperty propertyReader, findDefined propertyReade
 	// Read max_list_value_bytes
 	if prop, ok := findDefined(serverOptsID, "max_list_value_bytes"); ok {
 		if prop.Value.Type() == types.TYPE_INT {
-			snapshot.MaxListValueBytes = canonicalizeLimit(int(prop.Value.Int()), minListValueBytesLimit, maxListValueBytesLimit)
+			snapshot.MaxListValueBytes = canonicalizeLimit(prop.Value.Int(), minListValueBytesLimit, maxListValueBytesLimit)
 			snapshot.Loaded++
 		}
 	}
@@ -239,15 +232,17 @@ func collectServerOptions(findProperty propertyReader, findDefined propertyReade
 	// Read max_map_value_bytes
 	if prop, ok := findDefined(serverOptsID, "max_map_value_bytes"); ok {
 		if prop.Value.Type() == types.TYPE_INT {
-			snapshot.MaxMapValueBytes = canonicalizeLimit(int(prop.Value.Int()), minMapValueBytesLimit, maxMapValueBytesLimit)
+			snapshot.MaxMapValueBytes = canonicalizeLimit(prop.Value.Int(), minMapValueBytesLimit, maxMapValueBytesLimit)
 			snapshot.Loaded++
 		}
 	}
 
 	if prop, ok := findDefined(serverOptsID, "max_stack_depth"); ok {
-		if prop.Value.Type() == types.TYPE_INT && prop.Value.Int() > 0 {
-			snapshot.MaxStackDepth = int(prop.Value.Int())
-			snapshot.Loaded++
+		if prop.Value.Type() == types.TYPE_INT {
+			if depth := int(int32(prop.Value.Int())); depth > 0 {
+				snapshot.MaxStackDepth = depth
+				snapshot.Loaded++
+			}
 		}
 	}
 	if prop, ok := findDefined(serverOptsID, "max_crypt_bcrypt_cost"); ok {
@@ -349,7 +344,9 @@ func (r *Session) maxQueuedOutputFor(ctx *task.Context) int64 {
 	return r.runtime.serverOptions.Load().MaxQueuedOutput
 }
 
-func canonicalizeLimit(value, min, max int) int {
+func canonicalizeLimit(raw int64, min, max int) int {
+	// Toast converts the MOO integer to a signed C int before clamping.
+	value := int(int32(raw))
 	if value > 0 && value < min {
 		return min
 	}
@@ -376,7 +373,8 @@ func (r *Session) UpdateContextLimits(ctx *task.Context) {
 // builtinValueBytes implements the value_bytes(value) builtin.
 // Returns the size in bytes of any MOO value.
 func builtinValueBytes(ctx *Execution, args []types.Value) types.Result {
-	size := ValueBytes(args[0])
+	value := args[0]
+	size := readTxn(ctx).ValueBytes(value)
 	return types.Ok(types.NewInt(int64(size)))
 }
 
@@ -416,7 +414,7 @@ func (r *Session) ListValueLimitForTask(ctx *task.Context) int {
 // task's max_list_value_bytes limit (Toast: value_bytes(r) <= limit passes).
 func (r *Session) CheckListLimitForTask(ctx *task.Context, list types.Value) types.ErrorCode {
 	limit := r.ListValueLimitForTask(ctx)
-	if limit > 0 && ValueBytes(list) > limit {
+	if limit > 0 && ValueBytesForTask(ctx, list) > limit {
 		return types.E_QUOTA
 	}
 	return types.E_NONE
@@ -436,10 +434,18 @@ func (r *Session) MapValueLimitForTask(ctx *task.Context) int {
 // falling back to the currently cached max_map_value_bytes limit.
 func (r *Session) CheckMapLimitForTask(ctx *task.Context, m types.Value) types.ErrorCode {
 	limit := r.MapValueLimitForTask(ctx)
-	if limit > 0 && ValueBytes(m) > limit {
+	if limit > 0 && ValueBytesForTask(ctx, m) > limit {
 		return types.E_QUOTA
 	}
 	return types.E_NONE
+}
+
+// ValueBytesForTask measures quotas in the same snapshot as the task's reads.
+func ValueBytesForTask(ctx *task.Context, value types.Value) int {
+	if ctx != nil {
+		return ctx.StoreTxn.ValueBytes(value)
+	}
+	return types.ValueBytes(value)
 }
 
 // CheckStringLength checks if a string length exceeds the max_string_concat

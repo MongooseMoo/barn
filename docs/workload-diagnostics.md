@@ -43,13 +43,29 @@ sequentially on separate copies using the same completion probe. Each engine
 retains its own report and executable identity. The paired `comparison.json`
 checks source checkpoint and sound-catalog hashes, mix, levels and roster. It
 marks terminal validity false if either engine has an incomplete cohort.
-`valid` and the exit code describe terminal validity. Both reports expose
-`committed_goodput_valid: false` because the terminal probe carries no
-foreground outcome. A handled exception or killed task can receive the same
-acknowledgement as a normal return.
+`valid` describes terminal acknowledgement validity. A handled exception or
+killed task can receive the same acknowledgement as a normal return. For a
+committed-goodput comparison, build the observer in WSL using Clang with its
+BPF target and the libbpf development headers and library:
+
+```sh
+clang -target bpf -O2 -g -I/usr/include/x86_64-linux-gnu -c scripts/toast_outcomes.bpf.c -o /tmp/toast-outcomes.bpf.o
+cc -O2 scripts/toast_outcomes.c -lbpf -o /tmp/toast-outcomes
+```
+
+Add `--toast-outcome-observer /tmp/toast-outcomes` to the paired command. The
+observer attaches to the disposable Toast child by PID and checks the pinned
+x86-64 executable hash before reading its task IDs and interpreter outcomes.
+The harness enables Barn's structured task diagnostics for this comparison.
+The paired command exits nonzero if either terminal or committed-goodput
+validation fails. Each cohort lists successful, aborted and unknown outcomes
+separately. Committed p50/p99 use the TCP completion latency of successful
+commands. A lost outcome or an observed suspension without a subsequent
+terminal outcome invalidates the comparison.
 The current TCP backends still run Toast in WSL and Barn on Windows.
 
-The diagnostic opt-in also selects debug logging for Barn. Read the command
+Barn-only runs with `BARN_RUNTIME_DIAGNOSTICS=1` also classify native outcomes.
+The diagnostic opt-in selects debug logging for Barn. Read the command
 records in `logs/` with `barn_logs --runtime --command ID`. The harness's terminal
 latencies include an out-of-band completion probe and its scheduling delay;
 use the command's `first_output` stage for time to first response. Inspect native
@@ -102,6 +118,18 @@ rank-test probability below 0.01, comparing 3–10 recent points against 8–20
 prior points. These are alarm thresholds. An incomplete run fails the harness
 regardless of the throughput recorded so far.
 
+When reproducing the historical Windows completion gate from #396, use the
+[archived checkpoint and sound catalog](../experiments/2026-12-10-mongoose-completion-gate.md),
+the five-command mix, two seconds of warm-up and eight seconds of submission.
+Require three complete runs at each level and use their medians. The reference
+floors are **48 acknowledged commands/s at one player** and **51 at 16
+players**, the lowest complete observations in the three post-fix reference
+runs. Every window must have zero failed commands, zero unsettled commands and
+zero uncaught command errors. Divide acknowledged commands by elapsed time
+through drain. The earlier first-suspension rates do not apply to this
+gate. The rolling production series uses its independently pinned inputs and
+alarm criteria above.
+
 The harness restores queued and suspended tasks after preparing its host and
 boot caches, before starting dispatch, using the same runtime loaders as the
 server. It reports restored/input counts. Native restore warnings remain in
@@ -147,10 +175,21 @@ For a separate Go CPU run, set `BARN_MONGOOSE_CPUPROFILE` to an output path.
 Its interval excludes database loading but includes runtime startup, warmup,
 measurement, drain, idle and teardown. Inspect flat and cumulative samples and
 `moo.verb`/`moo.task` labels; root labels are not the currently executing nested
-verb. `BARN_MONGOOSE_MEMPROFILE` is an end-of-run heap snapshot. Use
-`-inuse_space` for retained memory and `-alloc_space` for churn; the latter also
-includes loading. Keep collection settings explicit and don't present an
-instrumented diagnostic run as an uninstrumented performance comparison.
+verb. `BARN_MONGOOSE_MEMPROFILE` writes an end-of-run heap snapshot and paired
+profiles before and after each measured player level. Use `-inuse_space` on
+the final profile for retained memory. For allocation churn in the 16-player
+window, subtract the paired cumulative profiles:
+
+```powershell
+go tool pprof -top -cum -alloc_space -base C:\new-evidence\workload.heap-players16-before C:\new-evidence\workload.heap-players16-after
+```
+
+The endpoints follow Go collections outside the timed command window. The
+profile is a process-wide sample, so it also includes background work during
+the window. The harness reports deferred GC sweep service separately from
+admission waits. That counter records execution of claimed sweeps and excludes
+their rendezvous and root collection. Keep collection settings explicit and
+don't present an instrumented run as an uninstrumented timing comparison.
 Anchor numeric task IDs with `^` and `$` when filtering labels; a bare numeric
 filter can be interpreted as a numeric range instead of an exact label value.
 

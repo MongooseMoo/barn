@@ -80,6 +80,7 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 		relationshipReads[id] = version
 	}
 	childrenReads := maps.Clone(tx.childrenReads)
+	locationReads := maps.Clone(tx.locationReads)
 	propertyReads := make(map[propertyReadKey]uint64, len(tx.propertyReads))
 	for key, version := range tx.propertyReads {
 		propertyReads[key] = version
@@ -129,6 +130,7 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 			if !validLiveObject(live) {
 				delete(scalarReads, id)
 				delete(relationshipReads, id)
+				delete(locationReads, id)
 				delete(childrenReads, id)
 				delete(propertyScans, id)
 				delete(propertyShapeScans, id)
@@ -153,6 +155,9 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 			}
 			if _, ok := childrenReads[id]; ok {
 				childrenReads[id] = live.childrenVersion
+			}
+			if _, ok := locationReads[id]; ok {
+				locationReads[id] = readLocation(live)
 			}
 			if _, ok := propertyScans[id]; ok {
 				propertyScans[id] = live.propertyVersion
@@ -196,6 +201,7 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 	next.scalarReads = scalarReads
 	next.readPlayers = tx.readPlayers
 	next.relationshipReads = relationshipReads
+	next.locationReads = locationReads
 	next.childrenReads = childrenReads
 	next.propertyReads = propertyReads
 	next.propertyScans = propertyScans

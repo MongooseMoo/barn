@@ -24,7 +24,7 @@ func TestPlainValueBundleRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatal(err)
 	}
-	if !got.Value.Identical(want) {
+	if !got.Identical(want) {
 		t.Fatalf("round trip changed value: got %v, want %v", got.Value, want)
 	}
 }

@@ -13,6 +13,7 @@ const maxPendingTransportInputs = 16
 type transportInputBuffer struct {
 	mu           sync.Mutex
 	count, bytes int
+	waiting      bool
 	changed      chan struct{}
 }
 
@@ -21,6 +22,16 @@ func newTransportInputBuffer() *transportInputBuffer {
 }
 
 func (b *transportInputBuffer) acquire(ctx, connection context.Context, size int) bool {
+	// Each buffer has one transport reader. Keep the observed wait state
+	// until that reader is admitted or the connection closes.
+	waited := false
+	defer func() {
+		if waited {
+			b.mu.Lock()
+			b.waiting = false
+			b.mu.Unlock()
+		}
+	}()
 	for {
 		if ctx.Err() != nil || connection.Err() != nil {
 			return false
@@ -34,6 +45,8 @@ func (b *transportInputBuffer) acquire(ctx, connection context.Context, size int
 			b.mu.Unlock()
 			return true
 		}
+		b.waiting = true
+		waited = true
 		b.mu.Unlock()
 		select {
 		case <-ctx.Done():
@@ -43,6 +56,12 @@ func (b *transportInputBuffer) acquire(ctx, connection context.Context, size int
 		case <-b.changed:
 		}
 	}
+}
+
+func (b *transportInputBuffer) suspended() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.waiting
 }
 
 func (b *transportInputBuffer) release(size int) {

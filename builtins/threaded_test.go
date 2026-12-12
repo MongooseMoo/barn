@@ -225,7 +225,7 @@ func TestThreadedBuiltinsRunInlineWhereSuspendIsNotHonored(t *testing.T) {
 func TestThreadedCurlDefersRequestWithoutCommitGate(t *testing.T) {
 	ctx, taskValue := threadedCtx()
 
-	result := admitTestBuiltin("curl", ctx, []types.Value{types.NewStr("file:///etc/passwd")})
+	result := admitTestBuiltin("curl", ctx, []types.Value{types.NewStr("http://[")})
 	if result.Flow != types.FlowSuspend {
 		t.Fatalf("curl flow = %v, want suspend", result.Flow)
 	}
@@ -237,9 +237,7 @@ func TestThreadedCurlDefersRequestWithoutCommitGate(t *testing.T) {
 	}
 	FlushPendingEffects(ctx)
 	waitForSQLiteResume(t, taskValue)
-	if taskValue.WakeValue.Type() != types.TYPE_MAP {
-		t.Fatalf("wake value = %v, want the error map", taskValue.WakeValue)
-	}
+	requireCurlWorkerError(t, taskValue.WakeValue, types.E_INVARG, "")
 }
 
 // An inline curl() is an irreversible effect inside the slice.
@@ -252,10 +250,11 @@ func TestUnthreadedCurlCrossesIrreversibleBoundary(t *testing.T) {
 		return false
 	}
 
-	result := admitTestBuiltin("curl", ctx, []types.Value{types.NewStr("file:///etc/passwd")})
-	if result.Flow != types.FlowNormal || result.Val.Type() != types.TYPE_MAP {
-		t.Fatalf("curl = %+v, want the error map", result)
+	result := admitTestBuiltin("curl", ctx, []types.Value{types.NewStr("http://[")})
+	if !result.IsNormal() {
+		t.Fatalf("curl = %+v, want a normal error-map result", result)
 	}
+	requireCurlWorkerError(t, result.Val, types.E_INVARG, "")
 	if crossings != 1 || !ctx.IrreversibleSideEffect {
 		t.Fatalf("crossings = %d irreversible = %v, want 1 and true", crossings, ctx.IrreversibleSideEffect)
 	}

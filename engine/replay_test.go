@@ -18,6 +18,17 @@ import (
 
 func TestReplayForegroundFailure(t *testing.T) {
 	world := dbstore.NewStore()
+	addServerVerbTestObject(t, world, 0, dbstore.FlagWizard)
+	addServerVerbTestObject(t, world, 3, 0)
+	txn := world.DirectTxn()
+	if ec := txn.DefineProperty(0, "server_options", dbstore.NewProperty(types.NewObj(3), 0, dbstore.PropRead, false, true)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec := txn.DefineProperty(3, "protect_abs", dbstore.NewProperty(types.NewInt(1), 0, dbstore.PropRead, false, true)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	world.AddVerb(0, dbstore.NewVerb([]string{"bf_abs"}, 0, dbstore.VerbExecute|dbstore.VerbDebug,
+		dbstore.VerbArgs{This: "none", Prep: "none", That: "none"}, []string{"return 17;"}))
 	parent := dbstore.NewObjectBuilder(1)
 	parent.SetOwner(2)
 	parent.SetProperty("amount", dbstore.NewProperty(types.NewInt(3), 2, dbstore.PropRead, false, true))
@@ -32,7 +43,7 @@ func TestReplayForegroundFailure(t *testing.T) {
 	player.SetParents([]types.ObjID{1})
 	player.AppendVerb(dbstore.NewVerb([]string{"fail-normal"}, 2, dbstore.VerbExecute|dbstore.VerbDebug,
 		dbstore.VerbArgs{This: "none", Prep: "none", That: "none"},
-		[]string{`message = tostr(this.amount, " ", time(), " ", random(10), " ", valid(#999));`,
+		[]string{`message = tostr(this.amount, " ", time(), " ", random(10), " ", valid(#999), " ", abs(-5));`,
 			`this.amount = 8;`,
 			`raise(E_INVARG, message);`}))
 	if err := world.Add(player.Build()); err != nil {
@@ -40,6 +51,7 @@ func TestReplayForegroundFailure(t *testing.T) {
 	}
 	runtime := NewRuntime(world)
 	defer runtime.Stop()
+	runtime.Session().LoadProtectedBuiltinsFromStore(world)
 	logDir := t.TempDir()
 	if err := runtime.EnableReplayCapture(logDir); err != nil {
 		t.Fatal(err)
@@ -170,6 +182,11 @@ func TestReplayCaptureRefusesEffectsAndForks(t *testing.T) {
 
 func TestReplayCaptureRefusalReasons(t *testing.T) {
 	world := dbstore.NewStore()
+	addServerVerbTestObject(t, world, 2, dbstore.FlagUser|dbstore.FlagWizard)
+	anonymous, ec := world.DirectTxn().CreateObject(nil, 2, true)
+	if ec != types.E_NONE {
+		t.Fatal(ec)
+	}
 	rt := NewRuntime(world)
 	defer rt.Stop()
 	dir := t.TempDir()
@@ -178,23 +195,44 @@ func TestReplayCaptureRefusalReasons(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name        string
-		change      func(*Task, *task.Context, *types.Result)
+		change      func(*testing.T, *Task, *task.Context, *types.Result)
 		commit      bool
 		omitCapture bool
 	}{
 		{"commit failure", nil, false, false},
-		{"seconds limit", func(_ *Task, _ *task.Context, r *types.Result) {
+		{"seconds limit", func(_ *testing.T, _ *Task, _ *task.Context, r *types.Result) {
 			r.Reason = types.ExceptionReasonSecondsBudget
 		}, true, false},
-		{"not foreground command", func(t *Task, _ *task.Context, _ *types.Result) {
+		{"native exception", func(_ *testing.T, _ *Task, _ *task.Context, r *types.Result) {
+			r.Reason = types.ExceptionReasonTickBudget
+		}, true, false},
+		{"not foreground command", func(_ *testing.T, t *Task, _ *task.Context, _ *types.Result) {
 			t.FromCommand = false
 		}, true, false},
 		{"resumed command", nil, true, true},
-		{"live store mutation", func(_ *Task, ctx *task.Context, _ *types.Result) {
+		{"live store mutation", func(_ *testing.T, _ *Task, ctx *task.Context, _ *types.Result) {
 			ctx.LiveStoreMutated = true
 		}, true, false},
-		{"renewed transaction", func(_ *Task, ctx *task.Context, _ *types.Result) {
+		{"renewed transaction", func(_ *testing.T, _ *Task, ctx *task.Context, _ *types.Result) {
 			ctx.StoreTxn = world.BeginSnapshot(0)
+		}, true, false},
+		{"changed server options", func(t *testing.T, _ *Task, _ *task.Context, _ *types.Result) {
+			before := rt.session.ReplayOptions().Snapshot()
+			t.Cleanup(func() { rt.session.RestoreReplayOptions(&before) })
+			rt.session.RestoreReplayOptions(&task.PendingServerOptions{})
+		}, true, false},
+		{"waif read", func(t *testing.T, _ *Task, ctx *task.Context, _ *types.Result) {
+			if class, ec := ctx.StoreTxn.WaifClass(types.NewWaif(2, 2)); ec != types.E_NONE || class != 2 {
+				t.Fatalf("read WAIF class = #%d, %v", class, ec)
+			}
+		}, true, false},
+		{"anonymous object read", func(t *testing.T, _ *Task, ctx *task.Context, _ *types.Result) {
+			if ec := ctx.StoreTxn.ObjectExists(anonymous); ec != types.E_NONE {
+				t.Fatal(ec)
+			}
+		}, true, false},
+		{"identity-bearing ambient builtin", func(_ *testing.T, _ *Task, ctx *task.Context, _ *types.Result) {
+			ctx.ReplayTape.Record("tostr", []types.Value{types.NewAnon(anonymous)}, types.Ok(types.NewStr("anonymous")))
 		}, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -210,7 +248,7 @@ func TestReplayCaptureRefusalReasons(t *testing.T) {
 			}
 			result := types.Err(types.E_INVARG)
 			if tc.change != nil {
-				tc.change(command, ctx, &result)
+				tc.change(t, command, ctx, &result)
 			}
 			defer ctx.StoreTxn.Release()
 			rt.captureReplay(command, ctx, capture, result, 1, tc.commit, false)

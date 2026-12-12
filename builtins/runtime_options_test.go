@@ -1,12 +1,14 @@
 package builtins
 
 import (
+	"context"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/MongooseMoo/barn/config"
 	dbstore "github.com/MongooseMoo/barn/db/store"
+	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -124,17 +126,66 @@ func TestOpenNetworkConnectionUsesServerTimeoutAndRaisesConnectionFailure(t *tes
 	if errCode := txn.DefineProperty(system, "server_options", dbstore.NewProperty(types.NewObj(options), system, dbstore.PropRead, false, true)); errCode != types.E_NONE {
 		t.Fatalf("define server_options: %s", errCode)
 	}
-	if errCode := txn.DefineProperty(options, "outbound_connect_timeout", dbstore.NewProperty(types.NewInt(30), system, dbstore.PropRead, false, true)); errCode != types.E_NONE {
-		t.Fatalf("define outbound_connect_timeout: %s", errCode)
-	}
-
-	result := builtinOpenNetworkConnection(ctx, []types.Value{types.NewStr("127.0.0.1"), types.NewInt(1)})
-	if cm.dialed.Timeout != 30*time.Second {
-		t.Fatalf("dial timeout = %v, want 30s", cm.dialed.Timeout)
-	}
 	want := types.NewList([]types.Value{types.NewErr(types.E_INVARG), types.NewStr("Connection failure"), types.NewStr(syscall.ECONNREFUSED.Error())})
-	if result.Flow != types.FlowException || result.Error != types.E_INVARG || !result.Val.Equal(want) {
-		t.Fatalf("result = %+v, want raise %s", result, want.String())
+	for i, tc := range []struct {
+		setting types.Value
+		seconds time.Duration
+	}{
+		{types.None, 5},
+		{types.NewStr("30"), 5},
+		{types.NewInt(30), 30},
+		{types.NewInt(0), 5},
+		{types.NewInt(-1), 5},
+		{types.NewInt(300), 300},
+		{types.NewInt(301), 300},
+		{types.NewInt(1<<32 + 1), 300},
+	} {
+		const key = "outbound_connect_timeout"
+		var code types.ErrorCode
+		if i == 1 {
+			code = txn.DefineProperty(options, key, dbstore.NewProperty(tc.setting, system, dbstore.PropRead, false, true))
+		} else if i > 1 {
+			code = txn.SetPropertyValue(options, key, tc.setting)
+		}
+		if code != types.E_NONE {
+			t.Fatal(code)
+		}
+		result := builtinOpenNetworkConnection(ctx, []types.Value{types.NewStr("127.0.0.1"), types.NewInt(1)})
+		if cm.dialed.Timeout != tc.seconds*time.Second || result.Flow != types.FlowException || result.Error != types.E_INVARG || !result.Val.Equal(want) {
+			t.Errorf("setting %v: timeout = %v, result = %+v; want %vs and raise %s", tc.setting, cm.dialed.Timeout, result, tc.seconds, want.String())
+		}
+	}
+}
+
+func TestOpenNetworkConnectionCancelsWithTaskOrRuntime(t *testing.T) {
+	for _, kind := range []string{"task kill", "shutdown"} {
+		t.Run(kind, func(t *testing.T) {
+			runtimeCtx, shutdown := context.WithCancel(t.Context())
+			defer shutdown()
+			manager := &stubConnManager{}
+			ctx := wizardNetworkCtx(manager)
+			ctx.Task = &task.State{}
+			configureTestHost(ctx.Session, func(host *Host) { host.RuntimeContext = runtimeCtx })
+			manager.dial = func(dialCtx context.Context) error {
+				if kind == "task kill" {
+					ctx.Task.Kill()
+				} else {
+					shutdown()
+				}
+				select {
+				case <-dialCtx.Done():
+					return dialCtx.Err()
+				case <-time.After(time.Second):
+					t.Fatal("dial context was not cancelled")
+					return nil
+				}
+			}
+			result := builtinOpenNetworkConnection(ctx, []types.Value{types.NewStr("127.0.0.1"), types.NewInt(1)})
+			want := types.NewList([]types.Value{types.NewErr(types.E_INVARG), types.NewStr("Connection failure"), types.NewStr(syscall.ETIMEDOUT.Error())})
+			if result.Error != types.E_INVARG || !result.Val.Equal(want) {
+				t.Fatalf("result = %+v, want raise %s", result, want.String())
+			}
+		})
 	}
 }
 

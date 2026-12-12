@@ -233,7 +233,7 @@ var elleWaves = []string{
 	`v=#11.data; elle_observe("r","property",v); elle_barrier(WAVE); #11.data={@v,TOKEN}; elle_observe("append","property",TOKEN);`,
 	`v=#0:read_row(6,#17); elle_observe("r","name",v); s=#17.name; elle_barrier(WAVE); #17.name=s+" TOKEN"; elle_observe("append","name",TOKEN);`,
 	`v=#0:read_row(5,#16); elle_observe("r","verb-code",v); c=verb_code(#16,1); elle_barrier(WAVE); set_verb_code(#16,1,{@c,"TOKEN;"}); elle_observe("append","verb-code",TOKEN);`,
-	`v=#0:read_row(1,#12); elle_observe("r","contents",v); elle_barrier(WAVE); x=create(#0); x.token=TOKEN; move(x,#12); elle_observe("append","contents",TOKEN);`,
+	`v=#0:read_row(1,#12); elle_observe("r","contents",v); elle_barrier(WAVE); MOVER.token=TOKEN; move(MOVER,#12); elle_observe("append","contents",TOKEN);`,
 	`v=#0:read_row(8,#0); elle_observe("r","waif",v); w=#0.elle_waif; elle_barrier(WAVE); w.data={@v,TOKEN}; elle_observe("append","waif",TOKEN);`,
 	`v=#0:read_row(9,#0); elle_observe("r","map-a",v); elle_barrier(WAVE); #0.elle_map["a"]={@v,TOKEN}; elle_observe("append","map-a",TOKEN);`,
 	`if (TOKEN % 2) v=#0:read_row(9,#0); elle_observe("r","map-a",v); elle_barrier(WAVE); #0.elle_map["a"]={@v,TOKEN}; elle_observe("append","map-a",TOKEN); else v=#0:read_row(10,#0); elle_observe("r","map-b",v); elle_barrier(WAVE); #0.elle_map["b"]={@v,TOKEN}; elle_observe("append","map-b",TOKEN); endif`,
@@ -542,11 +542,23 @@ func TestElleIsolationHistories(t *testing.T) {
 			// commit. Healthy validation retries three of them; the fault that
 			// removes that row's validation deterministically loses their appends.
 			if model == "list-append" && paths["parallel"] {
+				// Prepare the distinct movers before the waves. Publishing a
+				// numbered creation invalidates memoized verb reads and can
+				// make contenders retry even without relationship validation.
+				var movers [4]types.ObjID
+				for worker := range movers {
+					var code types.ErrorCode
+					movers[worker], code = store.DirectTxn().CreateObject([]types.ObjID{0}, 0)
+					if code != types.E_NONE {
+						t.Fatalf("prepare relationship wave mover: %v", code)
+					}
+				}
 				for wave, source := range elleWaves {
 					var batch []*Task
-					for worker := 0; worker < 4; worker++ {
+					for worker, mover := range movers {
 						token := 100 + wave*10 + worker
-						batch = append(batch, elleTask(t, rt, id, strings.NewReplacer("WAVE", strconv.Itoa(wave), "TOKEN", strconv.Itoa(token)).Replace(source)))
+						replacements := strings.NewReplacer("WAVE", strconv.Itoa(wave), "TOKEN", strconv.Itoa(token), "MOVER", fmt.Sprintf("#%d", mover))
+						batch = append(batch, elleTask(t, rt, id, replacements.Replace(source)))
 						id++
 					}
 					elleDrain(t, rt, batch)
