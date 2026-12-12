@@ -59,6 +59,14 @@ Error: internal error: boom
 
 
 HANG = object()
+# A probe Toast panics on: the process prints Toast's real panic line
+# (toast_raw.txt of run 48941805156) and exits 134 after the records before it.
+CRASH = object()
+TOAST_PANIC_LINE = "Dec 12 14:09:55: *** PANIC: Missing END_CATCH in DECOMPILE!\n"
+# Barn's record for a probe it aborted on ticks or seconds: its only top-level
+# error line in barn_raw.txt of run 48941805156 (4834 of them, never
+# "=> *Aborted*").
+BARN_ABORT = "Error: E_MAXREC"
 
 
 class FakeEngine:
@@ -80,6 +88,8 @@ class FakeEngine:
             record = self.outputs[lane][int(m.group(1)) if m else 0]
             if record is HANG:
                 return SimpleNamespace(returncode=124, stdout="\n".join(printed) + "\n", stderr="")
+            if record is CRASH:
+                return SimpleNamespace(returncode=134, stdout="\n".join(printed) + "\n", stderr=TOAST_PANIC_LINE)
             printed.append(record)
         return SimpleNamespace(returncode=0, stdout="\n".join(printed) + "\n", stderr="")
 
@@ -93,7 +103,7 @@ class RawEngine(FakeEngine):
         self.probes = probes
 
     def __call__(self, lane, lines, bound):
-        if HANG in self.outputs[lane] or (self.probes is not None and len(lines) - 1 != self.probes):
+        if HANG in self.outputs[lane] or CRASH in self.outputs[lane] or (self.probes is not None and len(lines) - 1 != self.probes):
             return super().__call__(lane, lines, bound)
         self.calls.append((lane, list(lines), bound))
         return SimpleNamespace(returncode=0, stdout="\n".join(self.outputs[lane]) + "\n", stderr="")
@@ -504,9 +514,13 @@ class ResultTests(unittest.TestCase):
 
 
 class CampaignTests(unittest.TestCase):
-    def run_campaign(self, toast, barn, excluded=None):
+    def run_campaign(self, toast, barn, excluded=None, sources=None, choices=None):
         # These are lane transcripts, including the production preamble result.
-        programs = {f"return {i};": {"origin": f"corpus/{i}", "lane": "corpus"} for i in range(len(toast))}
+        # self.log is what main() printed: the public Actions job log.
+        sources = sources or [f"return {i};" for i in range(len(toast))]
+        programs = {source: {"origin": f"corpus/{i}", "lane": "corpus",
+                             **({"choices": choices[i]} if choices and i in choices else {})}
+                    for i, source in enumerate(sources)}
         lanes_counts = {"corpus": {"records": len(toast), "duplicates": 0, "excluded": 0,
                                    "eligible": len(toast), "completed": 0, "undecodable": []}}
         engine = RawEngine({"toast": ["=> 0"] + toast, "barn": ["=> 0"] + barn}, len(toast))
@@ -519,8 +533,9 @@ class CampaignTests(unittest.TestCase):
                       stdout="fixture-checksum\nToastStunt version fixture\n", stderr="", returncode=0)),
                   patch("fuzz_differential.engine_runner", return_value=engine),
                   patch("fuzz_differential.engine_builtins", return_value=["abs"]),
-                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO())):
+                  contextlib.redirect_stdout(io.StringIO()) as log, contextlib.redirect_stderr(io.StringIO())):
                 code = main()
+            self.log = log.getvalue()
             return code, json.loads((output / "results.json").read_text()), (output / "report.md").read_text()
 
     def test_real_abort_output_cannot_pass_without_completed_comparisons(self):
@@ -588,12 +603,15 @@ class CampaignTests(unittest.TestCase):
 
     def test_one_sided_abort_is_inconclusive(self):
         completed = results(BARN_STDOUT)[1]
-        code, data, _ = self.run_campaign([completed], ["=> *Aborted*"])
+        code, data, _ = self.run_campaign([completed], [BARN_ABORT])
         self.assertEqual(code, 2)
         self.assertEqual(data["rows"][0]["kind"], "aborted on barn")
 
     def test_malformed_and_wrong_key_output_remains_unknown(self):
-        for malformed in ('=> {"F00002", "value", 1}', '=> {"F00001", "value"', "Error: native failure"):
+        # A top-level Barn error other than its tick/seconds abort escaped the
+        # probe's `except e (ANY)`: never an abort.
+        for malformed in ('=> {"F00002", "value", 1}', '=> {"F00001", "value"', "Error: native failure",
+                          "Error: E_TYPE"):
             with self.subTest(malformed=malformed):
                 completed = results(BARN_STDOUT)[1]
                 code, data, _ = self.run_campaign([completed], [malformed])
@@ -620,7 +638,7 @@ class CampaignTests(unittest.TestCase):
         # pinned Toast and Barn aborts it on ticks.
         completed = value("F00001")
         code, data, report = self.run_campaign([completed, HANG, value("F00003")],
-                                               [completed, "=> *Aborted*", value("F00003")])
+                                               [completed, BARN_ABORT, value("F00003")])
         self.assertEqual(code, 0)
         summary = data["summary"]
         self.assertEqual(summary["outcome"], "success")
@@ -645,9 +663,67 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(data["rows"][1]["kind"], "aborted on both")
         self.assertEqual(data["summary"]["timeouts"], {"toast": ["F00002"], "barn": ["F00002"]})
 
+    def test_toast_abort_with_barn_tick_abort_is_aborted_on_both(self):
+        # Run 48941805156: 2122 probes Toast printed "=> *Aborted*" for and
+        # Barn "Error: E_MAXREC" were "unknown", making the run inconclusive.
+        completed = value("F00001")
+        code, data, _ = self.run_campaign([completed, results(TOAST_STDOUT)[-1]], [completed, BARN_ABORT])
+        self.assertEqual(code, 0)
+        self.assertEqual(data["rows"][1]["kind"], "aborted on both")
+        self.assertEqual(data["summary"]["unknown_pairs"], 0)
+        self.assertEqual(data["summary"]["outcome"], "success")
+
+    def test_toast_crash_with_barn_tick_abort_is_aborted_on_both(self):
+        # Run 48941805156: 707 probes Toast panicked on and Barn aborted on
+        # ticks were "unknown".
+        completed = value("F00001")
+        code, data, _ = self.run_campaign([completed, CRASH], [completed, BARN_ABORT])
+        self.assertEqual(code, 0)
+        self.assertEqual(data["summary"]["crashed"], {"toast": ["F00002"], "barn": []})
+        self.assertEqual(data["rows"][1]["kind"], "aborted on both")
+        self.assertEqual(data["rows"][1]["toast_raw"], CRASHED)
+        self.assertEqual(data["summary"]["outcome"], "success")
+
+    def test_barn_tick_abort_with_toast_value_is_aborted_on_barn(self):
+        code, data, _ = self.run_campaign([value("F00001")], [BARN_ABORT])
+        self.assertEqual(code, 2)
+        self.assertEqual(data["rows"][0]["kind"], "aborted on barn")
+
+    def test_toast_crash_source_stays_out_of_the_job_log(self):
+        # Barn is public and the Toast crash is not fixed upstream yet: the
+        # job log names the crashing row, the artifact keeps its program.
+        crash_source = "n = 0; while (1) `n ! ANY'; endwhile"
+        code, data, report = self.run_campaign(
+            [value("F00001"), CRASH], [value("F00001"), BARN_ABORT],
+            sources=["return 0;", crash_source], choices={1: "deadbeef"})
+        self.assertEqual(code, 0)
+        self.assertIn("### F00002 `1`", self.log)
+        self.assertIn("## aborted on both (1)", self.log)
+        self.assertNotIn(crash_source, self.log)
+        self.assertNotIn("deadbeef", self.log)
+        self.assertIn(crash_source, report)
+        self.assertIn("deadbeef", report)
+        self.assertEqual(data["rows"][1]["source"], crash_source)
+
+    def test_toast_crash_with_barn_panic_is_filed_without_its_source(self):
+        crash_source = "return ([])[[^ -> 1]];"
+        toast = [CRASH, '=> {"F00002", "raised", E_RANGE}']
+        barn = [results(BARN_STDOUT)[3], '=> {"F00002", "raised", E_TYPE}']
+        code, data, report = self.run_campaign(toast, barn, sources=[crash_source, "return 1;"])
+        self.assertEqual(code, 1)
+        self.assertEqual(data["summary"]["counts"], {"divergence": 2})
+        self.assertNotIn(crash_source, self.log)
+        self.assertIn(crash_source, report)
+        findings = fuzz_report.report(self.log, "./scripts", "ToastDifferential", "commit")
+        self.assertEqual(len(findings), 2)
+        self.assertTrue(all(f["kind"] == "divergence" for f in findings))
+        self.assertFalse(any(crash_source in json.dumps(f) for f in findings))
+        self.assertEqual(findings[1]["input_text"], "return 1;")
+        self.assertIn("Error: internal error: boom", findings[0]["first_error"])
+
     def test_record_count_error_cannot_hide_recovered_panic(self):
         panic = results(BARN_STDOUT)[3]
-        code, data, _ = self.run_campaign([results(BARN_STDOUT)[1]], [panic, "=> *Aborted*"])
+        code, data, _ = self.run_campaign([results(BARN_STDOUT)[1]], [panic, BARN_ABORT])
         self.assertEqual(code, 1)
         self.assertTrue(data["summary"]["record_errors"])
         self.assertEqual(data["summary"]["recovered_panics"], [panic])

@@ -29,8 +29,9 @@ because tick accounting is not claimed to be Toast-exact.  An input the
 harness killed (TIMED_OUT) counts as aborted on that engine and is also
 listed under ``timeouts`` per engine; one whose engine died of a SIGKILL the
 harness did not send (KILLED, the memory limit) is listed under ``killed``
-instead, and one Toast panicked on (CRASHED) under ``crashed``.  A recovered
-Barn panic is always a
+instead, and one Toast panicked on (CRASHED) under ``crashed``; the report
+printed to stdout (the public job log) withholds the program of such a row,
+which ``<out>/report.md`` keeps.  A recovered Barn panic is always a
 divergence.
 
 Exit status: 0 positive completed coverage with no divergence or unknown outcome,
@@ -93,6 +94,21 @@ TOAST_PANIC_EXIT = 134
 TOAST_PANIC = "*** PANIC:"
 CRASHED = "** crashed: Toast panicked and aborted **"
 ABORTED = ("=> *Aborted*", TIMED_OUT, KILLED, CRASHED)
+# Barn's record for a probe it aborted on ticks or seconds, where Toast prints
+# "=> *Aborted*": the eval tool prints "Error: " + code for a task that did not
+# complete (internal/dbtool/dbtool.go resultLine), and the tick and seconds
+# aborts (vm/vm.go tickLimitResult, secondsLimitResult) leave the VM loop past
+# every except clause with E_MAXREC. Every other E_MAXREC (frame depth, a
+# builtin's, raise()) is caught by the probe's `except e (ANY)` and printed as a
+# "raised" record, so on Barn this line is only that abort. Toast prints
+# "=> *Aborted*" for an uncaught error too (server.cc emergency_mode), so it has
+# no separate line to keep apart.
+BARN_ABORTED = ABORTED + ("Error: E_MAXREC",)
+# barn is a public repository and its job log is public: a program the pinned
+# Toast crashes on stays out of the printed report until the Toast fix lands.
+# report.md and results.json, in the run's artifact, keep it.
+WITHHELD_SOURCE = ("(program withheld from the public job log because Toast crashed on it; "
+                   "report.md and results.json in the run's artifact have it)")
 
 DEFERRED_COMPARISONS = {
     "b594964e16a6b933676a449a39e87c920aa0d86ae1682bca0100ea546b9e0fbd",
@@ -613,9 +629,9 @@ def main() -> int:
         if b_raw.startswith("Error: internal error"):
             # A recovered Go panic is a Barn defect whatever Toast does.
             kind = "divergence"
-        elif t_raw in ABORTED and b_raw in ABORTED:
+        elif t_raw in ABORTED and b_raw in BARN_ABORTED:
             kind = "aborted on both"
-        elif (t_raw in ABORTED and b is not None) or (b_raw in ABORTED and t is not None):
+        elif (t_raw in ABORTED and b is not None) or (b_raw in BARN_ABORTED and t is not None):
             kind = "aborted on " + ("toast" if t is None else "barn")
         elif t is None or b is None:
             kind = "unknown"
@@ -685,26 +701,35 @@ def main() -> int:
             report += [f"## crashed on {lane} ({len(keys)})", "",
                        f"The engine panicked and aborted on this input; its log is in `{lane}_raw.txt`.",
                        "", *(f"- {key}" for key in keys), ""]
-    for kind in ("divergence", "aborted on barn", "aborted on toast", "aborted on both", "unknown"):
-        listed = [r for r in rows if r["kind"] == kind]
-        if listed:
-            report += [f"## {kind} ({len(listed)})", ""]
-            for r in listed:
-                report += [f"### {r['key']} `{Path(r['origin']).name}`", "", f"- lane: `{r['lane']}`"]
-                if "choices" in r:
-                    report.append(f"- choices (hex): `{r['choices']}`")
-                if kind == "divergence":
-                    # scripts/fuzz_report.py opens one issue per class.
-                    report.append(f"- signature: toast {result_class(r['toast'])} / barn {result_class(r['barn'])}")
-                report += ["", "```moo", r["source"], "```", "",
-                           f"- toast: `{r['toast']}`", f"- barn: `{r['barn']}`", ""]
-    text = "\n".join(report)
+    text = "\n".join(report + row_sections(rows, public=False))
     (args.out / "report.md").write_text(text, encoding="utf-8")
     (args.out / "results.json").write_text(json.dumps({"summary": summary, "excluded": excluded, "rows": rows,
                                                        "records": records}, indent=2),
                                            encoding="utf-8")
-    print(text)
+    print("\n".join(report + row_sections(rows, public=True)))
     return status
+
+
+def row_sections(rows: list[dict], public: bool) -> list[str]:
+    """The report's per-row sections. public (the printed job log) withholds
+    the program, and the choice bytes that render it, of a row Toast crashed
+    on (see WITHHELD_SOURCE); its key, class and results stay."""
+    lines = []
+    for kind in ("divergence", "aborted on barn", "aborted on toast", "aborted on both", "unknown"):
+        listed = [r for r in rows if r["kind"] == kind]
+        if listed:
+            lines += [f"## {kind} ({len(listed)})", ""]
+        for r in listed:
+            withheld = public and r["toast_raw"] == CRASHED
+            lines += [f"### {r['key']} `{Path(r['origin']).name}`", "", f"- lane: `{r['lane']}`"]
+            if "choices" in r and not withheld:
+                lines.append(f"- choices (hex): `{r['choices']}`")
+            if kind == "divergence":
+                # scripts/fuzz_report.py opens one issue per class.
+                lines.append(f"- signature: toast {result_class(r['toast'])} / barn {result_class(r['barn'])}")
+            lines += ["", "```moo", WITHHELD_SOURCE if withheld else r["source"], "```", "",
+                      f"- toast: `{r['toast']}`", f"- barn: `{r['barn']}`", ""]
+    return lines
 
 
 if __name__ == "__main__":
