@@ -219,11 +219,22 @@ func sqliteStringToMOO(s string, parseObjects, sanitize bool) types.Value {
 			return types.NewObj(types.ObjID(n))
 		}
 	}
-	if n, ok := toastParseNumber(s, false); ok {
-		return types.NewInt(n)
-	}
-	if f, ok := toastParseFloat(s); ok {
-		return types.NewFloat(f)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if cIsSpace(c) {
+			continue
+		}
+		// C's numeric grammar starts with a sign, dot, digit, inf or nan.
+		// Keep the original input for the existing Toast conversions.
+		if (c >= '0' && c <= '9') || c == '.' || c == '+' || c == '-' || c|0x20 == 'i' || c|0x20 == 'n' {
+			if n, ok := toastParseNumber(s, false); ok {
+				return types.NewInt(n)
+			}
+			if f, ok := toastParseFloat(s); ok {
+				return types.NewFloat(f)
+			}
+		}
+		break
 	}
 	if sanitize {
 		s = strings.ReplaceAll(s, "\n", "\t")
@@ -277,22 +288,34 @@ var errSQLiteOutOfMemory = types.Ok(types.NewStr("out of memory"))
 func sqliteRunSQL(handle *sqliteHandle, sqlText string, params types.Value, headers, track, readOnly bool) (result types.Result, shareable bool, attachmentRejected bool) {
 	tls, db := handle.rawTLS, handle.rawDB
 	// A read inside a transaction can observe rows that are later rolled back.
-	autocommit := !track || sqlite3.Xsqlite3_get_autocommit(tls, db) != 0
+	autocommit := sqlite3.Xsqlite3_get_autocommit(tls, db) != 0
 	if readOnly && !autocommit {
 		return types.Result{}, false, false
 	}
-	program := sqlitePreparation{tls: tls, db: db, track: track && autocommit}
+	initial := sqlitePreparation{handle: handle, tls: tls, db: db, track: track && autocommit, cache: autocommit}
+	program := &handle.preparation
+	*program = initial
+	defer func() { *program = sqlitePreparation{} }()
+	result, shareable = sqliteRunPreparation(program, sqlText, params, handle.options, headers, readOnly)
+	if program.retrySchema {
+		// Retry a stale cached read once with a fresh prepare, before any
+		// row or effect was published. SQLite has already retried internally.
+		*program = initial
+		result, shareable = sqliteRunPreparation(program, sqlText, params, handle.options, headers, readOnly)
+	}
+	return result, (!track || autocommit) && shareable, program.attachmentRejected
+}
+
+func sqliteRunPreparation(program *sqlitePreparation, sqlText string, params types.Value, options int64, headers, readOnly bool) (types.Result, bool) {
 	if !program.open(sqlText) {
-		return errSQLiteOutOfMemory, false, false
+		return errSQLiteOutOfMemory, false
 	}
 	defer program.close()
 
 	if params.Type() == types.TYPE_LIST {
-		result, shareable = sqliteRawExecute(&program, params.Elements(), handle.options, readOnly)
-	} else {
-		result, shareable = sqliteRawQuery(&program, handle.options, headers, readOnly)
+		return sqliteRawExecute(program, params.Elements(), options, readOnly)
 	}
-	return result, autocommit && shareable, program.attachmentRejected
+	return sqliteRawQuery(program, options, headers, readOnly)
 }
 
 // sqliteRawQuery follows sqlite3_exec (sqlite.cc:485-508). Ordinary batches
@@ -303,7 +326,7 @@ func sqliteRawQuery(program *sqlitePreparation, options int64, headers, readOnly
 	prepared := first[:0]
 	defer func() {
 		for _, stmt := range prepared {
-			sqlite3.Xsqlite3_finalize(program.tls, stmt)
+			program.finish(stmt, true)
 		}
 	}()
 	var rows []types.Value
@@ -332,7 +355,7 @@ func sqliteRawQuery(program *sqlitePreparation, options int64, headers, readOnly
 	for i, stmt := range prepared {
 		var rc int32
 		rows, rc = sqliteQueryRows(program, stmt, rows, options, headers)
-		prepared[i] = 0 // sqliteQueryRows finalized this statement.
+		prepared[i] = 0 // sqliteQueryRows finished this statement.
 		if rc != sqlite3.SQLITE_OK {
 			return sqliteQueryError(program, rc), true
 		}
@@ -354,7 +377,7 @@ func sqliteQueryRows(program *sqlitePreparation, stmt uintptr, rows []types.Valu
 	tls := program.tls
 	rc := program.step(stmt)
 	if program.attachmentRejected {
-		sqlite3.Xsqlite3_finalize(tls, stmt)
+		program.finish(stmt, false)
 		return nil, rc
 	}
 	columns := sqlite3.Xsqlite3_column_count(tls, stmt)
@@ -363,7 +386,7 @@ func sqliteQueryRows(program *sqlitePreparation, stmt uintptr, rows []types.Valu
 		for i := int32(0); i < columns; i++ {
 			text := sqlite3.Xsqlite3_column_text(tls, stmt, i)
 			if text == 0 && sqlite3.Xsqlite3_column_type(tls, stmt, i) != sqlite3.SQLITE_NULL {
-				sqlite3.Xsqlite3_finalize(tls, stmt)
+				program.finish(stmt, false)
 				return nil, sqlite3.SQLITE_NOMEM
 			}
 			value := sqliteColumnValue(text, options)
@@ -376,7 +399,7 @@ func sqliteQueryRows(program *sqlitePreparation, stmt uintptr, rows []types.Valu
 		rows = append(rows, types.NewList(row))
 		rc = sqlite3.Xsqlite3_step(tls, stmt)
 	}
-	return rows, sqlite3.Xsqlite3_finalize(tls, stmt)
+	return rows, program.finish(stmt, rc == sqlite3.SQLITE_DONE)
 }
 
 // sqliteBindParameter binds one sqlite_execute parameter as
@@ -416,7 +439,8 @@ func sqliteRawExecute(program *sqlitePreparation, params []types.Value, options 
 	}
 	// Empty text prepares to no statement; binding and stepping it fail with
 	// SQLITE_MISUSE without setting an error, so errmsg is "not an error".
-	defer sqlite3.Xsqlite3_finalize(tls, stmt)
+	reusable := true
+	defer func() { program.finish(stmt, reusable) }()
 	// Execute steps only the first statement. Classification has always
 	// considered the whole input, including an unshareable or invalid tail.
 	for program.track && shareable && program.more() {
@@ -433,6 +457,7 @@ func sqliteRawExecute(program *sqlitePreparation, params []types.Value, options 
 
 	rc = program.step(stmt)
 	if rc != sqlite3.SQLITE_OK && rc != sqlite3.SQLITE_DONE && rc != sqlite3.SQLITE_ROW {
+		reusable = false
 		return sqliteQueryError(program, rc), shareable
 	}
 	columns := sqlite3.Xsqlite3_column_count(tls, stmt)
@@ -446,6 +471,7 @@ func sqliteRawExecute(program *sqlitePreparation, params []types.Value, options 
 		rows = append(rows, types.NewList(row))
 		rc = sqlite3.Xsqlite3_step(tls, stmt)
 	}
+	reusable = rc == sqlite3.SQLITE_DONE
 	return types.Ok(types.NewList(rows)), shareable
 }
 

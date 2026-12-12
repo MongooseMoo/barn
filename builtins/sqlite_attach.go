@@ -72,7 +72,9 @@ func sqliteAttachmentPath(tls *libc.TLS, ctx uintptr, _ int32, argv uintptr) {
 
 func (p *sqlitePreparation) step(stmt uintptr) int32 {
 	if sqliteCWords(p.memory, 4)[2] != sqliteAuthExecutingAttach {
-		return sqlite3.Xsqlite3_step(p.tls, stmt)
+		rc := sqlite3.Xsqlite3_step(p.tls, stmt)
+		p.retrySchema = p.reused && p.candidate.shareable && rc == sqlite3.SQLITE_SCHEMA
+		return rc
 	}
 	sqliteAttachmentOperations.Store(p.db, p)
 	defer sqliteAttachmentOperations.Delete(p.db)

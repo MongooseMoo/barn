@@ -21,13 +21,13 @@ func TestSQLiteStatementShareable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = db.Close() }()
+	t.Cleanup(func() { _ = db.Close() })
 	db.SetMaxOpenConns(1)
 	conn, err := db.Conn(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = conn.Close() }()
+	t.Cleanup(func() { _ = conn.Close() })
 	if _, err := conn.ExecContext(context.Background(), "CREATE TABLE t(x INTEGER)"); err != nil {
 		t.Fatal(err)
 	}
@@ -78,6 +78,18 @@ func TestSQLiteStatementShareable(t *testing.T) {
 	if got := cacheSize(); got != initialCacheSize {
 		t.Fatalf("a declined prepare changed cache_size from %d to %d", initialCacheSize, got)
 	}
+	const insert = "INSERT INTO t VALUES (41)"
+	priorEpoch := store.ExternalWrites()
+	if result, ran, _ := sqliteExecOrQuery(handle, insert, types.None, false, metrics.Identity{}, store, false); !ran || !result.IsNormal() {
+		t.Fatalf("initial write = %+v, ran: %v", result, ran)
+	}
+	if tryQuery(insert) || store.ExternalWrites() != priorEpoch+1 {
+		t.Fatal("cached write ran speculatively or advanced the external epoch twice")
+	}
+	var inserted int
+	if err := conn.QueryRowContext(context.Background(), "SELECT count(*) FROM t").Scan(&inserted); err != nil || inserted != 1 {
+		t.Fatalf("count after speculative retry = %d (%v), want one row", inserted, err)
+	}
 
 	// Inside an open transaction a read can see rows a later ROLLBACK removes.
 	if _, err := conn.ExecContext(context.Background(), "BEGIN"); err != nil {
@@ -89,7 +101,7 @@ func TestSQLiteStatementShareable(t *testing.T) {
 	if _, err := conn.ExecContext(context.Background(), "ROLLBACK"); err != nil {
 		t.Fatal(err)
 	}
-	// Classification leaves no authorizer behind: an ATTACH still runs.
+	// Idle authorizer state lets the driver run this direct test setup call.
 	if _, err := conn.ExecContext(context.Background(), "ATTACH DATABASE ':memory:' AS other"); err != nil {
 		t.Fatalf("ATTACH after classification: %v", err)
 	}
@@ -108,6 +120,7 @@ func sqliteTestNativeHandle(t *testing.T, db *sql.DB, conn *sql.Conn) *sqliteHan
 	}); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = closeSQLiteConnection(handle) })
 	return handle
 }
 
@@ -127,21 +140,26 @@ func TestSQLitePreparedQueryRecompilesAfterSchemaChange(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	handle := sqliteTestNativeHandle(t, db, conn)
-	program := sqlitePreparation{tls: handle.rawTLS, db: handle.rawDB, track: true}
-	if !program.open("SELECT * FROM shape") {
-		t.Fatal("could not open SQL text")
+	const query = "SELECT * FROM shape"
+	first, shareable, _ := sqliteRunSQL(handle, query, types.None, true, true, true)
+	if !shareable || first.Val.String() != `{{{"x", 1}}}` {
+		t.Fatalf("query before schema change = %+v, shareable: %v", first, shareable)
 	}
-	defer program.close()
-	stmt, rc, shareable := program.prepare(true)
-	if rc != sqlite3.SQLITE_OK || !shareable || stmt == 0 {
-		t.Fatalf("prepare returned rc=%v shareable=%v statement=%v", rc, shareable, stmt)
+	stmt := sqlite3.Xsqlite3_next_stmt(handle.rawTLS, handle.rawDB, 0)
+	if stmt == 0 {
+		t.Fatal("query did not retain a native statement")
 	}
 	if _, err := db.ExecContext(ctx, "DROP VIEW shape; CREATE VIEW shape AS SELECT 2 AS x, 3 AS y"); err != nil {
-		sqlite3.Xsqlite3_finalize(handle.rawTLS, stmt)
 		t.Fatal(err)
 	}
-	rows, rc := sqliteQueryRows(&program, stmt, nil, handle.options, true)
-	if got := types.NewList(rows).String(); rc != sqlite3.SQLITE_OK || got != `{{{"x", 2}, {"y", 3}}}` {
-		t.Fatalf("query after schema change returned rc=%v rows=%s", rc, got)
+	updated, shareable, _ := sqliteRunSQL(handle, query, types.None, true, true, true)
+	if !shareable || updated.Val.String() != `{{{"x", 2}, {"y", 3}}}` {
+		t.Fatalf("query after schema change = %+v, shareable: %v", updated, shareable)
+	}
+	if current := sqlite3.Xsqlite3_next_stmt(handle.rawTLS, handle.rawDB, 0); current != stmt {
+		t.Fatal("SQLite did not reuse the original native statement")
+	}
+	if sqlite3.Xsqlite3_stmt_status(handle.rawTLS, stmt, sqlite3.SQLITE_STMTSTATUS_REPREPARE, 0) == 0 {
+		t.Fatal("cached statement did not recompile in SQLite")
 	}
 }

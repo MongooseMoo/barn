@@ -129,15 +129,8 @@ func (s *Session) Close() error {
 			h.cond.Wait()
 		}
 		h.mu.Unlock()
-		if h.conn != nil {
-			if err := h.conn.Close(); err != nil {
-				closeErrors = append(closeErrors, err)
-			}
-		}
-		if h.db != nil {
-			if err := h.db.Close(); err != nil {
-				closeErrors = append(closeErrors, err)
-			}
+		if err := closeSQLiteConnection(h); err != nil {
+			closeErrors = append(closeErrors, err)
 		}
 	}
 
