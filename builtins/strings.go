@@ -1314,6 +1314,69 @@ func translateMOOPattern(pattern string, caseSensitive bool) (string, bool, erro
 				// compiler, where it has no character to escape.
 				return "", false, errors.New("trailing backslash escape in MOO pattern")
 			}
+			if pattern[i+1] == '\\' {
+				// Toast's translation forwards "%\" as a bare backslash, which
+				// its regex compiler reads as quoting the first character of
+				// whatever the rest of the pattern translates to.
+				switch next := pattern[i+2]; next {
+				case '\\':
+					// The rest translates to "\\": the forwarded backslash
+					// quotes one of them (a literal backslash) and the other
+					// quotes what follows, as "%\" would.
+					result = append(result, `\\`...)
+					beginning = false
+					pattern = pattern[:i+1] + pattern[i+2:]
+					continue
+				case '%':
+					if i+3 == len(pattern) {
+						return "", false, errors.New("trailing % in pattern")
+					}
+					escaped := pattern[i+3]
+					if strings.IndexByte(".*+?[^$|()123456789bB<>wW", escaped) >= 0 {
+						// "%X" translates to "\X": a literal backslash, then
+						// X unescaped.
+						result = append(result, `\\`...)
+						beginning = false
+						i += 3
+						continue
+					}
+					if escaped == '\\' {
+						// "%\" forwards a backslash, which the first one
+						// quotes into a literal backslash.
+						result = append(result, `\\`...)
+						beginning = false
+						i += 4
+						continue
+					}
+					// "%X" translates to "X", quoted: the literal X.
+					i += 2
+					continue
+				case '`':
+					result = append(result, `\A`...)
+					beginning = false
+					i += 3
+					continue
+				case '\'':
+					result = append(result, `\z`...)
+					beginning = false
+					i += 3
+					continue
+				case '[':
+					// Toast's translation copies the class verbatim, so the
+					// forwarded backslash quotes its '['.
+					if !mooPatternClassCloses(pattern, i+2) {
+						return "", false, errors.New("unclosed character class in MOO pattern")
+					}
+					result = append(result, `\[`...)
+					beginning = false
+					i += 3
+					continue
+				default:
+					// A quoted character means what "%" before it means.
+					pattern = pattern[:i+1] + pattern[i+2:]
+					continue
+				}
+			}
 			// MOO regex (ToastStunt's Spencer "rx") uses '%' as the escape
 			// character. Only a small set of '% + char' sequences are special;
 			// EVERY other one is the literal following character. In particular
@@ -1392,6 +1455,19 @@ func translateMOOPattern(pattern string, caseSensitive bool) (string, bool, erro
 		translated = "(?:" + translated + ")(?:(?!)" + strings.Repeat("()", maxReference-captures) + ")?"
 	}
 	return translated, extended, nil
+}
+
+// mooPatternClassCloses reports whether Toast's pattern translation finds the
+// ']' that closes the character class opened at pattern[start].
+func mooPatternClassCloses(pattern string, start int) bool {
+	i := start + 1
+	if i < len(pattern) && pattern[i] == '^' {
+		i++
+	}
+	if i < len(pattern) && pattern[i] == ']' {
+		i++
+	}
+	return strings.IndexByte(pattern[i:], ']') >= 0
 }
 
 func appendMOORegexpClass(result []byte, pattern string, start int, caseSensitive bool) ([]byte, int, error) {
