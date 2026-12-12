@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"hash/maphash"
 	"math"
+	"math/bits"
 	"slices"
 	"strings"
 	"sync"
@@ -774,24 +775,6 @@ func (h *flatMapHeader) set(k, v Value) Value {
 	return flatMapValue(result)
 }
 
-func (h *flatMapHeader) delete(k Value) Value {
-	entries := h.entries()
-	i := flatSliceFind(entries, k)
-	if i < 0 {
-		return flatMapValue(h)
-	}
-	if len(entries) == 1 {
-		return mapValue(emptyMap)
-	}
-	result := newFlatMap(len(entries) - 1)
-	dst := result.entries()
-	copy(dst[:i], entries[:i])
-	copy(dst[i:], entries[i+1:])
-	result.finalizable = finalizableAfterRemove(h.finalizableState())
-	result.byteSize = h.mapBytes() - cachedValueBytes(entries[i].key) - cachedValueBytes(entries[i].val)
-	return flatMapValue(result)
-}
-
 func (m *goMap) set(k, v Value) Value {
 	if m.index == nil {
 		if m.bulk != nil {
@@ -837,40 +820,6 @@ func (m *goMap) set(k, v Value) Value {
 	}
 	entry := indexedMapEntry{mapEntry: mapEntry{key: k, val: v}, seq: seq}
 	return mapValue(&goMap{nextSeq: nextSeq, index: mapIndexSet(m.index, hash, entry, bits, 0, true), count: count, finalizable: fin, lookupHazards: m.lookupHazards | mapKeyLookupHazard(k), byteSize: bytes})
-}
-
-func (m *goMap) delete(k Value) Value {
-	if m.index == nil {
-		i := m.flatFind(k)
-		if i < 0 {
-			return mapValue(m)
-		}
-		if m.bulk != nil {
-			return m.indexed().delete(k)
-		}
-		if len(m.flat) == 1 {
-			return mapValue(emptyMap)
-		}
-		result := newFlatMap(len(m.flat) - 1)
-		dst := result.entries()
-		copy(dst[:i], m.flat[:i])
-		copy(dst[i:], m.flat[i+1:])
-		result.finalizable = finalizableAfterRemove(m.finalizableState())
-		result.byteSize = m.mapBytes() - cachedValueBytes(m.flat[i].key) - cachedValueBytes(m.flat[i].val)
-		return flatMapValue(result)
-	}
-	hash := keyHash(k)
-	bits := maphash.Comparable(mapIndexSeed, hash)
-	old, exists := mapIndexGet(m.index, hash, bits)
-	if !exists {
-		return mapValue(m)
-	}
-	if m.count == 1 {
-		return mapValue(emptyMap)
-	}
-
-	bytes := m.mapBytes() - cachedValueBytes(old.key) - cachedValueBytes(old.val)
-	return mapValue(&goMap{nextSeq: m.nextSeq, index: mapIndexDelete(m.index, hash, bits), count: m.count - 1, finalizable: finalizableAfterRemove(m.finalizableState()), lookupHazards: m.lookupHazards, byteSize: bytes})
 }
 
 func (v Value) mapBytes() int {
@@ -1623,10 +1572,127 @@ func (v Value) MapSet(key, val Value) Value {
 
 // MapDelete returns a new map with key removed (COW).
 func (v Value) MapDelete(key Value) Value {
+	result, _ := v.MapDeleteIfPresent(key)
+	return result
+}
+
+// MapDeleteIfPresent returns the updated map and whether key was present.
+func (v Value) MapDeleteIfPresent(key Value) (Value, bool) {
 	if v.n != 0 {
-		return v.flatMap().delete(key)
+		entries := v.flatMap().entries()
+		at := flatSliceFind(entries, key)
+		if at < 0 {
+			return v, false
+		}
+		return v.withoutFlatMapSlots(entries, 1<<at, 1), true
 	}
-	return v.goMap().delete(key)
+	result, _, code := v.deleteMapKeys([]Value{key}, false)
+	return result, code == E_NONE
+}
+
+// MapDeleteKeys removes the keys in order. On an invalid or missing key it
+// returns the original map, the failing key's zero-based position and its error.
+func (v Value) MapDeleteKeys(keys []Value) (Value, int, ErrorCode) {
+	return v.deleteMapKeys(keys, true)
+}
+
+func (v Value) deleteMapKeys(keys []Value, validate bool) (Value, int, ErrorCode) {
+	if len(keys) == 0 {
+		return v, -1, E_NONE
+	}
+	if v.n != 0 {
+		return v.deleteFlatMapKeys(v.flatMap().entries(), keys, validate)
+	}
+	m := v.goMap()
+	if m.index == nil {
+		if m.bulk == nil {
+			return v.deleteFlatMapKeys(m.flat, keys, validate)
+		}
+		if indexed := m.bulk.indexed.Load(); indexed != nil {
+			m = indexed
+		} else {
+			if validate && !IsValidMapKey(keys[0]) {
+				return v, 0, E_TYPE
+			}
+			// A failed lookup must not build the replacement index.
+			if m.flatFind(keys[0]) < 0 {
+				return v, 0, E_RANGE
+			}
+			m = m.indexed()
+		}
+	}
+	var owned map[*mapIndex]struct{}
+	if len(keys) > 1 {
+		owned = make(map[*mapIndex]struct{})
+	}
+	root := m.index
+	removedBytes := 0
+	for i, key := range keys {
+		if validate && !IsValidMapKey(key) {
+			return v, i, E_TYPE
+		}
+		hash := keyHash(key)
+		var pair mapEntry
+		next, found := mapIndexDelete(root, hash, maphash.Comparable(mapIndexSeed, hash), &pair, owned)
+		if !found {
+			return v, i, E_RANGE
+		}
+		root = next
+		removedBytes += cachedValueBytes(pair.key) + cachedValueBytes(pair.val)
+	}
+	if root == nil {
+		return mapValue(emptyMap), -1, E_NONE
+	}
+	result := &goMap{
+		nextSeq: m.nextSeq, index: root, count: m.count - len(keys),
+		finalizable: finalizableAfterRemove(m.finalizableState()), lookupHazards: m.lookupHazards,
+		byteSize: m.mapBytes() - removedBytes,
+	}
+	return mapValue(result), -1, E_NONE
+}
+
+func (v Value) deleteFlatMapKeys(entries []flatEntry, keys []Value, validate bool) (Value, int, ErrorCode) {
+	// A small flat map has at most mapFlatLimit (16) slots. Validate in
+	// argument order and use the mask to recognize repeated keys.
+	var removed uint16
+	for i, key := range keys {
+		if validate && !IsValidMapKey(key) {
+			return v, i, E_TYPE
+		}
+		at := flatSliceFind(entries, key)
+		if at < 0 || removed&(1<<at) != 0 {
+			return v, i, E_RANGE
+		}
+		removed |= 1 << at
+	}
+	return v.withoutFlatMapSlots(entries, removed, len(keys)), -1, E_NONE
+}
+
+func (v Value) withoutFlatMapSlots(entries []flatEntry, removed uint16, count int) Value {
+	if count == len(entries) {
+		return mapValue(emptyMap)
+	}
+	result := newFlatMap(len(entries) - count)
+	if v.n != 0 {
+		h := v.flatMap()
+		result.byteSize = h.mapBytes()
+		result.finalizable = finalizableAfterRemove(h.finalizableState())
+	} else {
+		m := v.goMap()
+		result.byteSize = m.mapBytes()
+		result.finalizable = finalizableAfterRemove(m.finalizableState())
+	}
+	dst := result.entries()
+	start := 0
+	for removed != 0 {
+		at := bits.TrailingZeros16(removed)
+		dst = dst[copy(dst, entries[start:at]):]
+		start = at + 1
+		result.byteSize -= cachedValueBytes(entries[at].key) + cachedValueBytes(entries[at].val)
+		removed &^= 1 << at
+	}
+	copy(dst, entries[start:])
+	return flatMapValue(result)
 }
 
 // Keys returns all keys in tree traversal order.

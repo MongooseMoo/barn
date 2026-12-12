@@ -201,28 +201,53 @@ func mapIndexSet(n *mapIndex, hash mapHash, entry indexedMapEntry, bits uint64, 
 	return n
 }
 
-func mapIndexDelete(n *mapIndex, hash mapHash, bits uint64) *mapIndex {
+// mapIndexDelete removes a key and returns the stored pair in one descent.
+// A batch keeps track of private branch copies so its later deletions can
+// edit them without copying any branch shared with the input map.
+func mapIndexDelete(n *mapIndex, hash mapHash, bits uint64, removed *mapEntry, owned map[*mapIndex]struct{}) (*mapIndex, bool) {
+	if n == nil {
+		return nil, false
+	}
 	if n.entries != nil {
-		if len(n.entries) == 1 {
-			return nil
-		}
-		entries := make([]mapIndexEntry, 0, len(n.entries)-1)
-		for _, e := range n.entries {
-			if e.hash != hash {
-				entries = append(entries, e)
+		for i, e := range n.entries {
+			if e.hash == hash {
+				*removed = e.entry.mapEntry
+				if len(n.entries) == 1 {
+					return nil, true
+				}
+				entries := make([]mapIndexEntry, len(n.entries)-1)
+				copy(entries[:i], n.entries[:i])
+				copy(entries[i:], n.entries[i+1:])
+				return &mapIndex{entries: entries}, true
 			}
 		}
-		return &mapIndex{entries: entries}
+		return n, false
 	}
-	result := cloneMapIndexBranch(n)
-	i := bits & 15
-	result.children[i] = mapIndexDelete(n.children[i], hash, bits>>4)
-	for _, child := range result.children {
-		if child != nil {
-			return result
+	i := int(bits & 15)
+	child, found := mapIndexDelete(n.children[i], hash, bits>>4, removed, owned)
+	if !found {
+		return n, false
+	}
+	if child == nil {
+		empty := true
+		for j, sibling := range n.children {
+			if j != i && sibling != nil {
+				empty = false
+				break
+			}
+		}
+		if empty {
+			return nil, true
 		}
 	}
-	return nil
+	if _, private := owned[n]; !private {
+		n = cloneMapIndexBranch(n)
+		if owned != nil {
+			owned[n] = struct{}{}
+		}
+	}
+	n.children[i] = child
+	return n, true
 }
 
 func appendMapIndexEntries(entries []*indexedMapEntry, n *mapIndex) []*indexedMapEntry {
