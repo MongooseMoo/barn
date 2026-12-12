@@ -100,12 +100,14 @@ class CrossEngineCheckpointTests(unittest.TestCase):
         (profiles / "outbound-on.conf").write_text("OUTBOUND_NETWORK = 1\n")
         fake_uv = scripts / "uv"
         fake_uv.write_text("""#!/usr/bin/env python3
+from pathlib import Path
 import shlex
 import subprocess
 import sys
 
 command = sys.argv[sys.argv.index("--restart-server-command") + 1]
-command = command.format(db="Test.db", port=12345, manifest="profile.json", server_dir=".", fixture_ports="12346")
+server_dir = Path(__file__).resolve().parents[1].as_posix()
+command = command.format(db="Test.db", port=12345, manifest="profile.json", server_dir=server_dir, fixture_ports="12346")
 argv = shlex.split(command)
 argv[1:1] = ["--start-line", "one; $literal {braces}", "--start-script", "callback startup.moo"]
 subprocess.run(argv, check=True)
