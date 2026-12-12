@@ -83,6 +83,16 @@ final samples separately recorded one worker during measurement. Raw logs,
 fingerprints and admission and load samples remain in
 `/root/.local/state/barn/issue-425-quiet.WKSw6W1S` on Empiricist.
 
+Attempt 27-on started at 18:36:34 MST at WSL load 1.60, with no active CI
+workers and mean Windows CPU 9.48%. CI arrived 31 seconds after admission.
+The run finished at peak WSL load 14.49, peak four CI workers, and boundary
+Windows CPU 41.86%. It completed 1,176/1,176 and 5,233/5,233 measured
+commands with zero failures and zero unsettled commands. Its runtime-wide
+uncaught-exception deltas were 420 and 470 respectively. Those deltas
+include background tasks and exceptions handled by the database error
+handler. The harness counts submitted command failures separately, and the
+arm remains excluded from overhead estimates by its load receipts.
+
 Keep the recorder opt-in. The quiet differential results show a small cost
 on several isolated workloads, while the real workload has one quiet
 recorder-off arm. Disk snapshot cost is outside these measurements.

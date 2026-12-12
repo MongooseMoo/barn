@@ -37,13 +37,22 @@ wsl -d Debian --exec bash /mnt/c/Users/Q/code/barn-sol-dec10-425/.tmp/quiet-chai
 
 The controller appends a line for each qualifying arm to `paired.txt` and
 leaves each attempt's `raw.txt`, `load.txt` and `admission.txt` in its own
-directory. Two valid lines indicate a complete pair. Check the controller
+directory. The prior eligible off arm completed at 02:21:26 UTC on December
+7, with the same binary and workload inputs. A qualifying on arm can be
+matched to that baseline with the date separation shown. Record both arm
+paths in `matched-pair.txt` for downstream controllers and verify #425
+quiescence before admitting another workload. Check the controller
 process and any owned `engine.test` child before recovery. If both are gone
 and the pair is incomplete, retain the directory and start the same
 `wsl -d Debian --exec bash .tmp/issue-425-run.sh` command from this worktree.
 A restart writes to a fresh evidence directory. Use
 `.tmp/issue-425-audit.py` with the two Linux arm paths to recheck denominators,
 load, rates, latencies and allocation counts.
+
+Attempt 27-on admitted at 18:36:34 MST, with `load=1.60 workers=0` and
+mean Windows CPU 9.48%. CI began during the run. It recorded peak load
+14.49 and four active workers, then exited `0` with `loaded=1`. At
+18:49:38 MST, attempt 28 remained in admission at `load=2.52 workers=1`.
 
 ## PR draft
 
