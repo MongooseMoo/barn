@@ -107,7 +107,7 @@ func TestChildrenValidatesNumberedMembership(t *testing.T) {
 			if ec != types.E_NONE {
 				t.Fatal(ec)
 			}
-			same := before.Equal(types.NewList(objIDsToValues(current)))
+			same := before.Equal(types.NewObjectList(current))
 			if same != tc.anonymous {
 				t.Fatalf("snapshot children %v, current children %v", before, current)
 			}

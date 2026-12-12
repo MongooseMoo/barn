@@ -325,6 +325,7 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 	next.scalarReads = maps.Clone(tx.scalarReads)
 	next.readPlayers = tx.readPlayers
 	next.relationshipReads = maps.Clone(tx.relationshipReads)
+	next.locationReads = maps.Clone(tx.locationReads)
 	next.childrenReads = maps.Clone(tx.childrenReads)
 	next.propertyReads = maps.Clone(tx.propertyReads)
 	for _, key := range drop {
@@ -438,6 +439,13 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 		}
 		if tx.meta.conflictLabel.Obj != types.ObjNothing || tx.meta.conflictLabel.Verb != "" {
 			next.ensureMeta().conflictLabel = tx.meta.conflictLabel
+		}
+		if len(tx.waifs) > 0 {
+			// An internal renewal keeps the same attempt, including first
+			// measurements of collection aliases. Its WAIF reads and writes
+			// have already carried through validation above.
+			next.ensureMeta().valueSizes = tx.meta.valueSizes
+			tx.meta.valueSizes = types.ValueSizer{}
 		}
 	}
 	if tx.diag != nil && next.diag != nil {

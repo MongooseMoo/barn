@@ -1,6 +1,7 @@
 package builtins
 
 import (
+	"reflect"
 	"sync/atomic"
 
 	"github.com/MongooseMoo/barn/bytecode"
@@ -89,11 +90,14 @@ type builtinEntry struct {
 	sig    Signature
 	// optionSig is sig.optionSignature(), used while sig.optionEnabled; nil
 	// when sig names no runtime option.
-	optionSig  *Signature
-	visibility Visibility
-	lineSync   bool
-	info       types.Value
-	optionInfo types.Value
+	optionSig   *Signature
+	visibility  Visibility
+	lineSync    bool
+	determinism Determinism
+	effect      EffectPolicy
+	unaryValue  func(types.Value) types.Value
+	info        types.Value
+	optionInfo  types.Value
 	// protectedSite is the VM's call site for the bf_ wrapper, filled on the
 	// first redirected call (see Execution.PushProtectedVerb).
 	protectedSite atomic.Value
@@ -150,11 +154,13 @@ func (r *Registry) install(d Descriptor) {
 		}
 	}
 	entry := &builtinEntry{
-		name:       name,
-		bfName:     types.NewStr("bf_" + name),
-		fn:         invoke,
-		lineSync:   d.LineSync,
-		visibility: d.Visibility,
+		name:        name,
+		bfName:      types.NewStr("bf_" + name),
+		fn:          invoke,
+		lineSync:    d.LineSync,
+		visibility:  d.Visibility,
+		determinism: d.Determinism,
+		effect:      d.Effect,
 	}
 
 	// The validation-wrapping closure is preserved ONLY in the funcs map, for
@@ -163,10 +169,19 @@ func (r *Registry) install(d Descriptor) {
 	// it never pays for the closure indirection.
 	entry.sig = cloneSignature(d.Signature)
 	entry.optionSig = entry.sig.optionSignature()
+	// Bind the scalar implementation only to the actual native function and
+	// its original, unconditional signature. A descriptor can replace a
+	// function while retaining its name or ID.
+	if d.Effect == Transactional && d.Determinism == Pure && !entry.lineSync &&
+		entry.optionSig == nil && entry.sig.MinArgs == 1 && entry.sig.MaxArgs == 1 &&
+		len(entry.sig.ArgTypes) == 1 && entry.sig.ArgTypes[0] == argAny &&
+		reflect.ValueOf(fn).Pointer() == reflect.ValueOf(builtinTypeof).Pointer() {
+		entry.unaryValue = typeOfValue
+	}
 	stored := func(ctx *Execution, args []types.Value) types.Result {
 		sig := entry.signature(ctx)
-		if err := validateFunctionArgs(*sig, args); err != types.E_NONE {
-			return functionArgError(*sig, args, err)
+		if code, index, expectedType := validateFunctionArgs(*sig, args); code != types.E_NONE {
+			return functionArgError(entry.name, *sig, args, code, index, expectedType)
 		}
 		return invoke(ctx, args)
 	}
@@ -263,7 +278,7 @@ func (s *Session) CallByNameWithExecution(name string, ctx *Execution, args []ty
 // redirect is evaluated BEFORE argument validation, so a redirected call passes
 // the raw args to #0:bf_<name> unvalidated. Only when the call falls through to
 // the real builtin do we run the same arg-count/type checks the registration
-// closure used to perform (identical E_ARGS/E_TYPE codes).
+// closure performs, including the structured E_ARGS/E_TYPE results.
 func (s *Session) dispatch(e *builtinEntry, ctx *Execution, args []types.Value) types.Result {
 	if s.offersRedirect(e, ctx) {
 		if redirect, ok := s.maybeProtectedRedirect(e, ctx, args); ok {
@@ -271,8 +286,24 @@ func (s *Session) dispatch(e *builtinEntry, ctx *Execution, args []types.Value) 
 		}
 	}
 	sig := e.signature(ctx)
-	if err := validateFunctionArgs(*sig, args); err != types.E_NONE {
-		return functionArgError(*sig, args, err)
+	if code, index, expectedType := validateFunctionArgs(*sig, args); code != types.E_NONE {
+		return functionArgError(e.name, *sig, args, code, index, expectedType)
+	}
+	if ctx != nil && ctx.Context != nil && ctx.ReplayTape != nil {
+		tape := ctx.ReplayTape
+		if e.effect != Transactional {
+			tape.Refuse("effectful builtin")
+			if tape.Playback {
+				return types.Err(types.E_INVARG)
+			}
+		} else if e.determinism == Ambient {
+			if tape.Playback {
+				return tape.Next(e.name, args)
+			}
+			result := e.fn(ctx, args)
+			tape.Record(e.name, args, result)
+			return result
+		}
 	}
 	return e.fn(ctx, args)
 }
@@ -291,7 +322,45 @@ func (e *builtinEntry) signature(ctx *Execution) *Signature {
 // called from a verb whose `this` is not #0 (the bf_ wrapper itself, or any #0
 // verb, runs the real builtin).
 func (s *Session) offersRedirect(e *builtinEntry, ctx *Execution) bool {
-	return ctx != nil && ctx.ThisObj != types.ObjID(0) && s.isProtectedEntryFor(ctx, e)
+	return ctx != nil && s.offersRedirectForTask(e, ctx.Context)
+}
+
+func (s *Session) offersRedirectForTask(e *builtinEntry, ctx *taskpkg.Context) bool {
+	return ctx != nil && !isNumberedSystemReceiver(ctx.ThisObj, ctx.ThisValue) && s.isProtectedEntryForTask(ctx, e)
+}
+
+// The VM can use a prototype or class for lookup while keeping the actual
+// receiver separately. Only the actual numbered receiver identifies #0.
+func isNumberedSystemReceiver(lookup types.ObjID, receiver types.Value) bool {
+	if receiver.IsNone() {
+		return lookup == 0
+	}
+	return receiver.Type() == types.TYPE_OBJ && receiver.ID() == 0
+}
+
+// TryUnaryValue handles context-free native calls with a single ordinary
+// argument. Potential redirects and all other signatures use regular dispatch.
+func (s *Session) TryUnaryValue(id int, program *bytecode.Program, ctx *taskpkg.Context, arg types.Value) (types.Value, bool) {
+	r := s.registry
+	if id < 0 || id >= len(r.entries) || ctx == nil {
+		return types.None, false
+	}
+	entry := r.entries[id]
+	if entry == nil || entry.unaryValue == nil || !r.sourceCompiler.Accepts(program) ||
+		s.offersRedirectForTask(entry, ctx) {
+		return types.None, false
+	}
+	return entry.unaryValue(arg), true
+}
+
+// HasUnaryValue is the cheap opcode filter. TryUnaryValue still authenticates
+// the call in the current program and task view.
+func (s *Session) HasUnaryValue(id byte) bool {
+	if s == nil || int(id) >= len(s.registry.entries) {
+		return false
+	}
+	entry := s.registry.entries[id]
+	return entry != nil && entry.unaryValue != nil
 }
 
 // MayRedirectByID reports whether a call of builtin id made now by ctx may be
@@ -343,6 +412,16 @@ func (s *Session) maybeProtectedRedirect(e *builtinEntry, ctx *Execution, args [
 func (r *Registry) Get(name string) (BuiltinFunc, bool) {
 	fn, ok := r.funcs[name]
 	return fn, ok
+}
+
+// IsReplayAmbient reports whether the selected registry admits a taped result.
+func (r *Registry) IsReplayAmbient(name string) bool {
+	id, ok := r.nameToID[name]
+	if !ok {
+		return false
+	}
+	entry := r.entries[id]
+	return entry.determinism == Ambient && entry.effect == Transactional
 }
 
 // NameByID returns the name of the builtin with ID id, or "" when there is none.

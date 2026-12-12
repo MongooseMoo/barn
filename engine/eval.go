@@ -46,6 +46,9 @@ func (outcome EvalOutcome) CommandOutput() string {
 	// Runtime error: {2, {E_TYPE, "message", value}}
 	result := outcome.Result
 	if result.Flow == types.FlowException {
+		if result.Unreported {
+			return "*Aborted*"
+		}
 		errCode := types.NewErr(result.Error).String()
 		errMsg := result.Error.Message()
 		return fmt.Sprintf("{2, {%s, \"%s\", 0}}", errCode, errMsg)

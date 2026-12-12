@@ -145,13 +145,18 @@ func TestCreateLoginHookTaskUsesServerOriginCaller(t *testing.T) {
 	store.AddVerb(0, dbstore.NewVerb([]string{"do_login_command"}, 0,
 		dbstore.VerbRead|dbstore.VerbExecute,
 		dbstore.VerbArgs{This: "this", Prep: "none", That: "this"},
-		[]string{"#0.login_frame = {this, player, caller, args, argstr};", "return 0;"}))
+		[]string{`#0.login_frame = {this, player, caller, args, argstr, length(args), function_info("abs")[1]};`, "return 0;"}))
 
 	rt := NewRuntime(store)
 	t.Cleanup(rt.Stop)
 	connectionPlayer := types.ObjID(-7)
-	if _, err := rt.CreateLoginHookTask(0, "do_login_command", nil, connectionPlayer, "", nil, nil); err != nil {
+	id, err := rt.CreateLoginHookTask(0, "do_login_command", nil, connectionPlayer, "", nil, nil)
+	if err != nil {
 		t.Fatalf("CreateLoginHookTask: %v", err)
+	}
+	started := rt.taskManager.GetTask(id)
+	if started == nil || !started.Context.ThisValue.IsNone() {
+		t.Fatal("numbered login hook must have no alternate receiver in its builtin context")
 	}
 
 	got, errCode := store.DirectTxn().PropertyValue(0, "login_frame")
@@ -164,6 +169,8 @@ func TestCreateLoginHookTaskUsesServerOriginCaller(t *testing.T) {
 		types.NewObj(types.ObjNothing),
 		types.NewList(nil),
 		types.NewStr(""),
+		types.NewInt(0),
+		types.NewStr("abs"),
 	})
 	if !got.Equal(want) {
 		t.Fatalf("login frame = %s, want %s", got.String(), want.String())

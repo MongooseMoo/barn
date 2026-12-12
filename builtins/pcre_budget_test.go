@@ -1,12 +1,31 @@
 package builtins
 
 import (
+	"regexp"
 	"testing"
 	"time"
 
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
+
+func TestPcrePrefilterMissHonorsExpiredDeadline(t *testing.T) {
+	re := pcrePattern{prefilter: regexp.MustCompile("b")}
+	ctx := newTestExecution()
+	subject := types.NewStr("a")
+	expired := time.Now().Add(-time.Second)
+	for _, literals := range [][]pcreLiteral{nil, {{s: "b"}}} {
+		re.prefilterLiterals = literals
+		result := pcreMatch(ctx, &re, subject, true, expired)
+		if !result.IsError() || result.Error != types.E_INVARG {
+			t.Errorf("prefilter miss with expired deadline = %+v, want E_INVARG", result)
+		}
+		result = pcreMatch(ctx, &re, subject, true, time.Now().Add(time.Minute))
+		if !result.IsNormal() || result.Val.Type() != types.TYPE_LIST || result.Val.Len() != 0 {
+			t.Errorf("prefilter miss within deadline = %+v, want an empty list", result)
+		}
+	}
+}
 
 func TestPcreMatchChecksResultListBudget(t *testing.T) {
 	for _, mode := range []struct {
@@ -21,7 +40,7 @@ func TestPcreMatchChecksResultListBudget(t *testing.T) {
 			want := pcreMatchList(t, subject, pattern, 1, mode.all)
 			args := []types.Value{types.NewStr(subject), types.NewStr(pattern), types.NewInt(1), types.NewInt(mode.all)}
 			ctx := newTestExecution()
-			limits := &task.PendingServerOptions{MaxListValueBytes: types.ValueBytes(want)}
+			limits := &task.PendingServerOptions{MaxListValueBytes: types.ValueBytes(want), MaxConcatCatchable: true}
 			ctx.PendingEffects = []task.PendingEffect{{Kind: task.PendingEffectServerOptions, ServerOptions: limits}}
 			if result := admitTestBuiltin("pcre_match", ctx, args); !result.IsNormal() || !result.Val.Equal(want) {
 				t.Fatalf("pcre_match at budget = %+v, want %v", result, want)

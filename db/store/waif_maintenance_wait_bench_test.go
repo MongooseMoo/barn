@@ -65,8 +65,6 @@ func BenchmarkWaifMaintenanceStoreWait(b *testing.B) {
 					for range 24 {
 						value := types.NewWaif(0, 0)
 						s.RegisterWaif(0, value)
-						// Exercise the cleanup callback's body deterministically.
-						s.unregisterWaif(0, value.WaifIdentity())
 						runtime.KeepAlive(value)
 					}
 					if mode == "registry-with-class-renames" {

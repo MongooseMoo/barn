@@ -82,22 +82,32 @@ func TestBuiltinExecWaitsForChildPastThirtySeconds(t *testing.T) {
 
 func TestBuiltinExecPassesInputWithEnvironmentArgument(t *testing.T) {
 	program := installExecTestBinary(t)
-
-	ctx := newTestExecution()
-	ctx.IsWizard = true
-	result := admitTestBuiltin("exec", ctx, []types.Value{
-		types.NewList([]types.Value{
-			types.NewStr(program),
-			types.NewStr("-test.run=^TestExecInputHelper$"),
-		}),
-		types.NewStr("hello~0a~7e~ff"),
-		types.NewList([]types.Value{types.NewStr("BARN_EXEC_INPUT_HELPER=1")}),
-	})
-	if !result.IsNormal() {
-		t.Fatalf("exec result = flow %v error %v, want normal", result.Flow, result.Error)
-	}
-	if got, want := result.Val.Get(2).Str(), "hello~0A~7E~FF"; got != want {
-		t.Fatalf("child stdin = %q, want %q", got, want)
+	for _, tc := range []struct {
+		name string
+		slot int
+	}{
+		{name: "stdout", slot: 2},
+		{name: "stderr", slot: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := newTestExecution()
+			ctx.IsWizard = true
+			environment := []types.Value{types.NewStr("BARN_EXEC_INPUT_HELPER=1")}
+			if tc.name == "stderr" {
+				environment = append(environment, types.NewStr("BARN_EXEC_OUTPUT_STDERR=1"))
+			}
+			result := admitTestBuiltin("exec", ctx, []types.Value{
+				types.NewList([]types.Value{types.NewStr(program), types.NewStr("-test.run=^TestExecInputHelper$")}),
+				types.NewStr("hello~0d~0a~7e~ff"),
+				types.NewList(environment),
+			})
+			if !result.IsNormal() {
+				t.Fatalf("exec result = flow %v error %v, want normal", result.Flow, result.Error)
+			}
+			if got, want := result.Val.Get(tc.slot).Str(), "hello~0D~0A~7E~FF"; got != want {
+				t.Fatalf("child output = %q, want %q", got, want)
+			}
+		})
 	}
 }
 
@@ -286,8 +296,10 @@ func TestBuiltinExecFailedChecksDoNotCrossIrreversibleBoundary(t *testing.T) {
 	}{
 		{"not wizard", false, []types.Value{cmd(str(program))}, types.E_PERM},
 		{"empty command", true, []types.Value{cmd()}, types.E_INVARG},
-		{"non-string program", true, []types.Value{cmd(types.NewInt(1))}, types.E_TYPE},
-		{"non-string argument", true, []types.Value{cmd(str(program), types.NewInt(1))}, types.E_TYPE},
+		{"non-string program", true, []types.Value{cmd(types.NewInt(1))}, types.E_INVARG},
+		{"non-string argument", true, []types.Value{cmd(str(program), types.NewInt(1))}, types.E_INVARG},
+		{"not wizard with non-string program", false, []types.Value{cmd(types.NewInt(1))}, types.E_INVARG},
+		{"not wizard with unavailable program", false, []types.Value{cmd(str("test_does_not_exist"))}, types.E_PERM},
 		{"missing program", true, []types.Value{cmd(str("test_does_not_exist"))}, types.E_INVARG},
 		{"absolute path", true, []types.Value{cmd(str("/" + program))}, types.E_INVARG},
 		{"parent escape", true, []types.Value{cmd(str("../" + program))}, types.E_INVARG},
@@ -405,7 +417,7 @@ func installExecTestBinary(t *testing.T) string {
 	return program
 }
 
-func TestValidateAndResolvePathUsesServerExecutablesDirectory(t *testing.T) {
+func TestResolveExecProgramUsesServerExecutablesDirectory(t *testing.T) {
 	serverDir := t.TempDir()
 	execDir := filepath.Join(serverDir, "executables")
 	if err := os.Mkdir(execDir, 0o755); err != nil {
@@ -417,7 +429,7 @@ func TestValidateAndResolvePathUsesServerExecutablesDirectory(t *testing.T) {
 	}
 	t.Chdir(serverDir)
 
-	got, failureMessage := validateAndResolvePath("sleep")
+	got, failureMessage := resolveExecProgram("sleep")
 	if failureMessage != "" {
 		t.Fatalf("resolve executables/sleep: %s", failureMessage)
 	}

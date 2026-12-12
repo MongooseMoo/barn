@@ -83,6 +83,13 @@ func BenchmarkMatchResult(b *testing.B) {
 	b.Run("match_none", func(b *testing.B) {
 		benchStringBuiltin(b, builtinMatch, subject, types.NewStr("xyz"))
 	})
+	subject = types.NewStr("The quick brown fox 123 jumps over the lazy dog.")
+	b.Run("match_two_captures", func(b *testing.B) {
+		benchStringBuiltin(b, builtinMatch, subject, types.NewStr("brown %([a-z]+%) %([0-9]+%)"))
+	})
+	b.Run("rmatch_digit_capture", func(b *testing.B) {
+		benchStringBuiltin(b, builtinRmatch, subject, types.NewStr("%([0-9]+%)"))
+	})
 }
 
 func BenchmarkStringBuiltinWork(b *testing.B) {

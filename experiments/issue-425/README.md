@@ -43,6 +43,115 @@ retry logged `say` timeouts with queued and running saved frames. The
 ratios across these arms do not establish flight recorder overhead. Keep
 recording off by default pending a complete comparison on a quiet host.
 
+### Earlier Linux arms on Empiricist
+
+The original controller's raw records show four completed Linux/amd64 arms
+on Empiricist. Every arm restored 40/40 queued and 37/37 suspended tasks,
+exited zero, and reported zero failed and unsettled commands at both player
+counts. Two recorder-on one-player arms each logged two uncaught exceptions.
+Acknowledgement measurements below retain those arms as observed.
+
+| Recorder | Completed at 1p | Completed at 16p | Peak sampled one-minute load | Most active CI workers | Idle-host comparison |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Off 1 | 555 | 3990 | 26.25 | 8 | Excluded |
+| On 1 | 615 | 5105 | 31.95 | 8 | Excluded |
+| On 2 | 1003 | 6724 | 26.14 | 8 | Excluded |
+| Off 2 | 1697 | 9989 | 3.00 | 0 | Eligible |
+
+The fourth arm's Windows CPU mean was 5.8% at admission and 5.2% after
+drain. The first three crossed the load cutoff with CI activity during the
+run. The quiet off arm alone does not establish overhead. Raw results,
+fingerprints and five-second load records remain in
+`/root/.local/state/barn/issue-425-c7YL4lvm` on Empiricist.
+
+The eligible off arm recorded 56.54 acknowledged commands/s at one player
+and 331.22 at 16, using elapsed time through drain. The respective p50/p99
+were 11.57/183.18 ms and 26.00/331.04 ms. The allocation baselines were
+36,628 and 14,648 allocations per command. The quiet on/off rerun uses
+the exact same test binary and inputs. The controller keeps five-second
+load and CI worker samples and checks Windows CPU at each boundary.
+
+### Recovered quiet-host comparison
+
+The resumed controller verified the earlier SHA-256 digests for the engine
+test binary, Mongoose checkpoint and sound catalog. At 17:09 MST on
+December 11, all 26 completed recorder-on attempts had exited zero and
+none qualified for the quiet comparison. The exclusion reasons overlap:
+25 saw an active CI worker, 22 reached one-minute WSL load of at least 8,
+and 24 ended above the 20% mean Windows CPU threshold. Two runs with quiet
+final samples separately recorded one worker during measurement. Raw logs,
+fingerprints and admission and load samples remain in
+`/root/.local/state/barn/issue-425-quiet.WKSw6W1S` on Empiricist.
+
+Attempt 27-on started at 18:36:34 MST at WSL load 1.60, with no active CI
+workers and mean Windows CPU 9.48%. CI arrived 31 seconds after admission.
+The run finished at peak WSL load 14.49, peak four CI workers, and boundary
+Windows CPU 41.86%. It completed 1,176/1,176 and 5,233/5,233 measured
+commands with zero failures and zero unsettled commands. Its runtime-wide
+uncaught-exception deltas were 420 and 470 respectively. Those deltas
+include background tasks and exceptions handled by the database error
+handler. The harness counts submitted command failures separately, and the
+arm remains excluded from overhead estimates by its load receipts.
+
+### Matched quiet real workload
+
+The recovered controller completed sequential on/off arms on Empiricist on
+December 11 MST, using the same Go 1.27.1 Linux binary, checkpoint and sound
+catalog digests as the earlier Linux measurements. Both arms used the
+same five-second warmup, 30-second measurement at each player count, and
+GOGC 400. Both restored 40/40 queued and 37/37 suspended tasks. The controller
+sampled WSL load and CI worker count every five seconds, and measured Windows
+CPU before and after the test process. Both arms exited zero and no sample
+saw a CI worker.
+
+| Recorder | MST start → final load sample | Peak one-minute WSL load | Windows mean CPU before → after |
+| --- | --- | ---: | ---: |
+| On | 19:04:46 → 19:06:52 | 5.75 | 15.43% → 9.88% |
+| Off | 19:07:04 → 19:09:14 | 5.58 | 7.93% → 13.82% |
+
+| Players | Recorder | Completed / submitted | Commands/s through drain | p50 / p99, ms | Allocations/command | Bytes/command | Runtime exception delta |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | On | 1,743 / 1,743 | 58.06 | 12.11 / 77.63 | 33,252 | 5,842,135 | 0 |
+| 1 | Off | 1,835 / 1,835 | 61.14 | 11.89 / 72.25 | 34,614 | 6,049,017 | 523 |
+| 16 | On | 9,808 / 9,808 | 321.46 | 23.61 / 375.03 | 17,085 | 2,650,428 | 543 |
+| 16 | Off | 12,993 / 12,993 | 431.21 | 18.25 / 240.11 | 15,223 | 2,341,287 | 621 |
+
+All four cohorts reported zero failed and unsettled commands. In this pair
+recording coincided with 5.04% and 25.45% lower acknowledged commands/s at
+one and 16 players, respectively. The respective p50 changes were +1.85%
+and +29.37%, p99 changes +7.45% and +56.19%, and allocation-count changes
+−3.93% and +12.23% per command. Bytes per command changed −3.42% and +13.20%.
+
+Both arms logged repeated `E_FLOAT` from `#2478:count_flood` in Mongoose's
+background error handling. The off arm had 1,594 traceback lines with the
+same fingerprint and the on arm had 679. Those whole-run log counts and
+the runtime-wide exception deltas in the table measure different things.
+Both include background activity outside submitted commands. The same
+traceback appeared once in each earlier off/on/on/off arm, so the fresh off
+arm supplies a closer control for this workload than the historical off
+baseline. The arms still differ in background task activity, and one ordered
+pair does not isolate causal recorder cost. The benchmark measured only the
+in-memory recorder. The earlier zero-worker `18-on` arm was excluded because
+Windows CPU reached 21.14% after the test exited and available telemetry
+could not identify the ambient activity.
+
+Keep the recorder opt-in. The observed difference at 16 players, background
+variation, and single ordered real-workload pair give no basis for enabling
+it by default. Raw real-workload logs, input fingerprints, load samples and
+the matched arm receipt are in `/root/.local/state/barn/issue-425-quiet.WKSw6W1S`
+on Empiricist.
+
+## Functional checks
+
+The on-demand route returned a trace accepted by `go tool trace`. The actual
+slow checkpoint emitted a 67,049-byte trace accepted by `go tool trace` and
+logged the second trigger as skipped within the cooldown. The recovered-task
+panic produced a 15,613-byte `panic` trace while preserving the expected task
+error. Focused tests covered disabled HTTP `404` and no file, and retaining
+the newest five traces after six snapshots. The four managed MOO conformance
+shards and their aggregate passed with the default recorder setting off in
+[the implementation PR's CI run](https://github.com/MongooseMoo/barn/actions/runs/47556096675).
+
 ## Differential microbenchmarks
 
 Use the same Linux Barn binary and stock Toast with

@@ -126,8 +126,12 @@ func hasObjectFlagForRead(ctx *Execution, objID types.ObjID, flag dbstore.Object
 	return readTxn(ctx).HasObjectFlag(objID, flag)
 }
 
+func isEffectiveWizard(ctx *Execution) bool {
+	return readTxn(ctx).IsWizard(ctx.Programmer)
+}
+
 func objectAllowsForRead(ctx *Execution, objID types.ObjID, flag dbstore.ObjectFlags) (bool, types.ErrorCode) {
-	if ctx.IsWizard {
+	if isEffectiveWizard(ctx) {
 		return dbstore.ObjectAllows(types.ObjNothing, 0, ctx.Programmer, true, flag), types.E_NONE
 	}
 	owner, errCode := objectOwnerForRead(ctx, objID)
@@ -141,15 +145,11 @@ func objectAllowsForRead(ctx *Execution, objID types.ObjID, flag dbstore.ObjectF
 	if errCode != types.E_NONE {
 		return false, errCode
 	}
-	return dbstore.ObjectAllows(owner, flags, ctx.Programmer, ctx.IsWizard, flag), types.E_NONE
+	return dbstore.ObjectAllows(owner, flags, ctx.Programmer, false, flag), types.E_NONE
 }
 
 func parentForRead(ctx *Execution, objID types.ObjID) (types.ObjID, types.ErrorCode) {
 	return readTxn(ctx).Parent(objID)
-}
-
-func childrenForRead(ctx *Execution, objID types.ObjID) ([]types.ObjID, types.ErrorCode) {
-	return readTxn(ctx).NumberedChildren(objID)
 }
 
 func locationForRead(ctx *Execution, objID types.ObjID) (types.ObjID, types.ErrorCode) {
@@ -178,6 +178,10 @@ func serverIntOption(ctx *Execution, name string, defallt int32) int32 {
 // serverIntOptionIn is serverIntOption read through txn; a nil txn has no
 // $server_options.
 func serverIntOptionIn(txn *dbstore.StoreTxn, name string, defallt int32) int32 {
+	return int32(serverInt64OptionIn(txn, name, int64(defallt)))
+}
+
+func serverInt64OptionIn(txn *dbstore.StoreTxn, name string, defallt int64) int64 {
 	if txn == nil {
 		return defallt
 	}
@@ -189,7 +193,7 @@ func serverIntOptionIn(txn *dbstore.StoreTxn, name string, defallt int32) int32 
 	if err != types.E_NONE || prop.Value.Type() != types.TYPE_INT {
 		return defallt
 	}
-	return int32(prop.Value.Int())
+	return prop.Value.Int()
 }
 
 func localPropertyForRead(ctx *Execution, objID types.ObjID, name string) (dbstore.PropertyView, bool, types.ErrorCode) {
@@ -211,10 +215,6 @@ func findCallableVerbForRead(ctx *Execution, objID types.ObjID, name string) (db
 
 func findVerbOnObjectForRead(ctx *Execution, objID types.ObjID, name string) (dbstore.VerbView, error) {
 	return readTxn(ctx).FindVerbOnObject(objID, name)
-}
-
-func resolveVerbOnObjectForRead(ctx *Execution, objID types.ObjID, name string) (dbstore.ResolvedVerb, error) {
-	return readTxn(ctx).ResolveVerbOnObject(objID, name)
 }
 
 func verbByIndexForRead(ctx *Execution, objID types.ObjID, index int) (dbstore.VerbView, types.ErrorCode) {

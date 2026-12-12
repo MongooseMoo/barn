@@ -102,11 +102,10 @@ func (e VMException) Error() string {
 	return e.Code.String()
 }
 
-// unreportedAbort is what a finished finally body re-raises for a
-// task.PendingAbort reason: the task goes on ending, running enclosing
-// finally bodies, with no error for a handler to catch or for
-// #0:handle_uncaught_error to be told about.
-type unreportedAbort struct{}
+// unreportedAbort carries no MOO error. A task.PendingAbort unwinds through
+// enclosing finally bodies after an uncaught error has already been reported.
+// A task that explicitly kills itself skips those bodies (Toast FIN_ABORT).
+type unreportedAbort struct{ skipFinally bool }
 
 func (unreportedAbort) Error() string { return "task aborted" }
 
@@ -152,10 +151,17 @@ func (vm *VM) quotaError(detail string) error {
 
 // checkArgList checks a call's two or more unspliced arguments.
 func (vm *VM) checkArgList(args []types.Value) error {
-	if size := types.ListBytes(args); size >= builtins.MinListValueBytesLimit {
+	if size := vm.argumentListBytes(args); size >= builtins.MinListValueBytesLimit {
 		return vm.refuseArgList(args, size)
 	}
 	return nil
+}
+
+func (vm *VM) argumentListBytes(args []types.Value) int {
+	if vm.Context != nil && vm.Context.StoreTxn != nil {
+		return types.ListBytesFor(args, vm.Context.StoreTxn.ValueBytes)
+	}
+	return types.ListBytes(args)
 }
 
 // refuseArgList is the error a call with arguments args, together size bytes,
@@ -184,7 +190,7 @@ func (vm *VM) refuseArgList(args []types.Value, size int) error {
 // stack, as a list, are smaller than any max_list_value_bytes: OP_CHECK_ARGS's
 // dispatch fast path. Out of line, like the other fast-path helpers.
 func (vm *VM) argsBelowSmallestLimit(count int) bool {
-	return count <= vm.SP && types.ListBytes(vm.Stack[vm.SP-count:vm.SP]) < builtins.MinListValueBytesLimit
+	return count <= vm.SP && vm.argumentListBytes(vm.Stack[vm.SP-count:vm.SP]) < builtins.MinListValueBytesLimit
 }
 
 // executeCheckArgs runs OP_CHECK_ARGS: the arguments pushed so far, as the
@@ -195,7 +201,7 @@ func (vm *VM) executeCheckArgs() error {
 		panic("stack underflow")
 	}
 	args := vm.Stack[vm.SP-count : vm.SP]
-	size := types.ListBytes(args)
+	size := vm.argumentListBytes(args)
 	if size < builtins.MinListValueBytesLimit || args[0].IsNone() {
 		return nil
 	}

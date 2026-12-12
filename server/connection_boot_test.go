@@ -3,6 +3,7 @@ package server
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/MongooseMoo/barn/types"
 )
@@ -13,6 +14,41 @@ func bootTestConnection(t *testing.T, cm *ConnectionManager, player types.ObjID)
 	conn.SetPlayer(player)
 	t.Cleanup(func() { _ = conn.Close() })
 	return conn
+}
+
+func TestConnectedSecondsUsesActiveLoginClock(t *testing.T) {
+	cm := NewConnectionManager(7777)
+	conn := cm.NewConnectionFromTransport(stubTransport{})
+	t.Cleanup(func() { _ = conn.Close() })
+	if got := conn.ConnectedSeconds(); got >= 0 {
+		t.Fatalf("pre-login age = %d, want unavailable", got)
+	}
+	started := time.Now()
+	if err := cm.SwitchPlayer(types.ObjID(-conn.ID), 8); err != nil {
+		t.Fatal(err)
+	}
+	if got := conn.ConnectedSeconds(); got < 0 || got > int64(time.Since(started)/time.Second) {
+		t.Fatalf("new login age = %d, want age measured from login", got)
+	}
+	conn.mu.Lock()
+	conn.loginTime = time.Now().Add(-time.Hour)
+	conn.mu.Unlock()
+	if got := conn.ConnectedSeconds(); got < 3600 {
+		t.Fatalf("aged login = %d seconds, want at least an hour", got)
+	}
+	started = time.Now()
+	if err := cm.SwitchPlayer(8, 9); err != nil {
+		t.Fatal(err)
+	}
+	if got := conn.ConnectedSeconds(); got < 0 || got > int64(time.Since(started)/time.Second) {
+		t.Fatalf("switched login age = %d, want age measured from the switch", got)
+	}
+	if err := cm.BootPlayer(9); err != nil {
+		t.Fatal(err)
+	}
+	if got := conn.ConnectedSeconds(); got >= 0 {
+		t.Fatalf("booted connection age = %d, want unavailable", got)
+	}
 }
 
 // A task that boots a player and then yields must not see the player as

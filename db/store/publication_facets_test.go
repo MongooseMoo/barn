@@ -2,10 +2,19 @@ package store
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/MongooseMoo/barn/types"
 )
+
+func TestPublishedContentsAppendPreservesBacking(t *testing.T) {
+	backing := []types.ObjID{1, 2, 3}
+	got := applyContentsDeltas(backing[:2], []contentsDelta{{add: true, id: 4}})
+	if !slices.Equal(got, []types.ObjID{1, 2, 4}) || !slices.Equal(backing, []types.ObjID{1, 2, 3}) {
+		t.Fatalf("contents = %v, original backing = %v", got, backing)
+	}
+}
 
 func TestSimplePublicationPreservesBorrowedFacetsAndOldReaders(t *testing.T) {
 	for _, propertyWrite := range []bool{false, true} {

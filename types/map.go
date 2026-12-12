@@ -62,15 +62,16 @@ type goMap struct {
 	finalizable         int8 // immutable constructor-supplied proof
 	lookupHazards       mapLookupHazard
 	finalizableResolved atomic.Int32
-	// byteSize caches ValueBytes(map) (always > 0 when known; 0 = not
-	// computed). set/delete derive the new map's size from the old one, so
+	// byteSize caches the map header and key/value sizes, excluding the node
+	// overhead for this map's own entries. Zero means not computed.
+	// set/delete derive the new map's size from the old one, so
 	// the per-write quota check is O(1) instead of a walk of every pair —
 	// and never through the ordered lookup tree, which a size sum does not
 	// need. Never written after the map is shared.
 	byteSize int
 }
 
-// mapBytes returns the Toast-equivalent byte size of the map, from the cache
+// mapBytes returns the map header and key/value sizes, from the cache
 // when set/delete/NewMap computed it, else by summing the pairs in hash order.
 func (m *goMap) mapBytes() int {
 	if m.byteSize > 0 {
@@ -78,7 +79,7 @@ func (m *goMap) mapBytes() int {
 	}
 	size := listVarOverhead + mapIndexBytes(m.index)
 	for _, e := range m.flat {
-		size += ValueBytes(e.key) + ValueBytes(e.val)
+		size += cachedValueBytes(e.key) + cachedValueBytes(e.val)
 	}
 	return size
 }
@@ -176,7 +177,7 @@ func (h *flatMapHeader) mapBytes() int {
 	}
 	size := listVarOverhead
 	for _, e := range h.entries() {
-		size += ValueBytes(e.key) + ValueBytes(e.val)
+		size += cachedValueBytes(e.key) + cachedValueBytes(e.val)
 	}
 	return size
 }
@@ -434,7 +435,7 @@ func buildIndexedFromFlat(flat []flatEntry, fin int8, byteSize int, added *mapEn
 	p := &goMap{count: len(flat), finalizable: fin, byteSize: byteSize}
 	if added != nil {
 		p.count++
-		p.byteSize += ValueBytes(added.key) + ValueBytes(added.val)
+		p.byteSize += cachedValueBytes(added.key) + cachedValueBytes(added.val)
 		p.finalizable = finalizableAfterAdd(finalizableAfterAdd(p.finalizable, added.key), added.val)
 	}
 	builder := mapBuilder{blockSize: min(32, p.count)}
@@ -754,11 +755,11 @@ func (h *flatMapHeader) set(k, v Value) Value {
 		return mapValue(buildIndexedFromFlat(entries, h.finalizableState(), h.mapBytes(), &mapEntry{key: k, val: v}))
 	}
 	fin := finalizableAfterAdd(finalizableAfterAdd(finalizableAfterRemove(h.finalizableState()), k), v)
-	bytes := h.mapBytes() + ValueBytes(k) + ValueBytes(v)
+	bytes := h.mapBytes() + cachedValueBytes(k) + cachedValueBytes(v)
 	size := len(entries)
 	var hash uint64
 	if i >= 0 {
-		bytes -= ValueBytes(entries[i].key) + ValueBytes(entries[i].val)
+		bytes -= cachedValueBytes(entries[i].key) + cachedValueBytes(entries[i].val)
 		hash = entries[i].hash
 	} else {
 		size++
@@ -787,7 +788,7 @@ func (h *flatMapHeader) delete(k Value) Value {
 	copy(dst[:i], entries[:i])
 	copy(dst[i:], entries[i+1:])
 	result.finalizable = finalizableAfterRemove(h.finalizableState())
-	result.byteSize = h.mapBytes() - ValueBytes(entries[i].key) - ValueBytes(entries[i].val)
+	result.byteSize = h.mapBytes() - cachedValueBytes(entries[i].key) - cachedValueBytes(entries[i].val)
 	return flatMapValue(result)
 }
 
@@ -801,11 +802,11 @@ func (m *goMap) set(k, v Value) Value {
 			return mapValue(m.buildIndexed(&mapEntry{key: k, val: v}))
 		}
 		fin := finalizableAfterAdd(finalizableAfterAdd(finalizableAfterRemove(m.finalizableState()), k), v)
-		bytes := m.mapBytes() + ValueBytes(k) + ValueBytes(v)
+		bytes := m.mapBytes() + cachedValueBytes(k) + cachedValueBytes(v)
 		size := len(m.flat)
 		var hash uint64
 		if i >= 0 {
-			bytes -= ValueBytes(m.flat[i].key) + ValueBytes(m.flat[i].val)
+			bytes -= cachedValueBytes(m.flat[i].key) + cachedValueBytes(m.flat[i].val)
 			hash = m.flat[i].hash
 		} else {
 			size++
@@ -830,9 +831,9 @@ func (m *goMap) set(k, v Value) Value {
 	}
 
 	fin := finalizableAfterAdd(finalizableAfterAdd(finalizableAfterRemove(m.finalizableState()), k), v)
-	bytes := m.mapBytes() + ValueBytes(k) + ValueBytes(v)
+	bytes := m.mapBytes() + cachedValueBytes(k) + cachedValueBytes(v)
 	if exists {
-		bytes -= ValueBytes(old.key) + ValueBytes(old.val)
+		bytes -= cachedValueBytes(old.key) + cachedValueBytes(old.val)
 	}
 	entry := indexedMapEntry{mapEntry: mapEntry{key: k, val: v}, seq: seq}
 	return mapValue(&goMap{nextSeq: nextSeq, index: mapIndexSet(m.index, hash, entry, bits, 0, true), count: count, finalizable: fin, lookupHazards: m.lookupHazards | mapKeyLookupHazard(k), byteSize: bytes})
@@ -855,7 +856,7 @@ func (m *goMap) delete(k Value) Value {
 		copy(dst[:i], m.flat[:i])
 		copy(dst[i:], m.flat[i+1:])
 		result.finalizable = finalizableAfterRemove(m.finalizableState())
-		result.byteSize = m.mapBytes() - ValueBytes(m.flat[i].key) - ValueBytes(m.flat[i].val)
+		result.byteSize = m.mapBytes() - cachedValueBytes(m.flat[i].key) - cachedValueBytes(m.flat[i].val)
 		return flatMapValue(result)
 	}
 	hash := keyHash(k)
@@ -868,15 +869,16 @@ func (m *goMap) delete(k Value) Value {
 		return mapValue(emptyMap)
 	}
 
-	bytes := m.mapBytes() - ValueBytes(old.key) - ValueBytes(old.val)
+	bytes := m.mapBytes() - cachedValueBytes(old.key) - cachedValueBytes(old.val)
 	return mapValue(&goMap{nextSeq: m.nextSeq, index: mapIndexDelete(m.index, hash, bits), count: m.count - 1, finalizable: finalizableAfterRemove(m.finalizableState()), lookupHazards: m.lookupHazards, byteSize: bytes})
 }
 
 func (v Value) mapBytes() int {
 	if v.n != 0 {
-		return v.flatMap().mapBytes()
+		return v.flatMap().mapBytes() + v.Len()*MapEntryOverhead
 	}
-	return v.goMap().mapBytes()
+	m := v.goMap()
+	return m.mapBytes() + m.Len()*MapEntryOverhead
 }
 
 func (v Value) mapMayHoldFinalizable() bool {
@@ -980,18 +982,18 @@ func (v Value) mapPairsList() [][2]Value {
 // mapEqual is MOO map ==. The common case can pair entries by map key without
 // building either lookup tree.
 func mapEqual(a, b Value) bool {
-	var same *goMap
 	if a.ref == b.ref && a.n == 0 {
-		same = a.goMap()
-		if same.equalityProof.Load()&mapEqualitySelf != 0 {
-			return true
-		}
+		return a.goMap().equalityProof.Load()&mapEqualitySelf != 0 || mapSelfEqual(a, mapEqualitySelf, matchEqualMapEntries, equalOrderedMapPairs)
 	}
-	equal := entriesEqual(a, b, matchEqualMapEntries, equalOrderedMapPairs)
-	if equal && same != nil {
+	return compareMapEntries(a, b, matchEqualMapEntries, equalOrderedMapPairs)
+}
+
+func mapSelfEqual(a Value, selfProof uint32, match func(key, val, otherKey, otherVal Value, found bool) (equal, ordered bool), equalOrdered func(left, right [][2]Value) bool) bool {
+	equal := compareMapEntries(a, a, match, equalOrdered)
+	if equal {
 		// Do not infer reflexivity from identity: keys or nested values
-		// can contain NaN. Cache only the operator's successful comparison.
-		same.equalityProof.Or(mapEqualitySelf)
+		// can contain NaN. Cache success for this equality mode only.
+		a.goMap().equalityProof.Or(selfProof)
 	}
 	return equal
 }
@@ -1012,15 +1014,20 @@ func equalOrderedMapPairs(left, right [][2]Value) bool {
 // MapEntriesEqual compares maps for strict MOO equality by pairing keys.
 // match rejects missing pairs but can request an ordered comparison when it
 // recognizes another possible match. equalOrdered
-// receives two equal-length pair lists in the historical equality order. Either map can
-// supply the first key and value passed to match. Both MOO equality modes
+// receives two equal-length pair lists in the historical equality order. Both
+// callbacks must implement MOO strict equality, since a successful strict
+// self-comparison is cached. Either map can supply the first key and value
+// passed to match. Both MOO equality modes
 // agree on identical ordinary keys and integer values, so the comparison can
 // resolve those pairs without calling match.
 func MapEntriesEqual(a, b Value, match func(key, val, otherKey, otherVal Value, found bool) (equal, ordered bool), equalOrdered func(left, right [][2]Value) bool) bool {
-	return entriesEqual(a, b, match, equalOrdered)
+	if a.ref == b.ref && a.n == 0 {
+		return a.goMap().equalityProof.Load()&mapStrictEqualitySelf != 0 || mapSelfEqual(a, mapStrictEqualitySelf, match, equalOrdered)
+	}
+	return compareMapEntries(a, b, match, equalOrdered)
 }
 
-func entriesEqual(a, b Value, match func(key, val, otherKey, otherVal Value, found bool) (equal, ordered bool), equalOrdered func(left, right [][2]Value) bool) bool {
+func compareMapEntries(a, b Value, match func(key, val, otherKey, otherVal Value, found bool) (equal, ordered bool), equalOrdered func(left, right [][2]Value) bool) bool {
 	count := a.Len()
 	if count != b.Len() {
 		return false
@@ -1041,8 +1048,11 @@ func entriesEqual(a, b Value, match func(key, val, otherKey, otherVal Value, fou
 		}
 	}
 	plain := leftProof&rightProof&mapEqualityPlain != 0
+	if plain && am.index == nil && bm.index == nil && alignedIntEntriesEqual(am.flat, bm.flat) {
+		return true
+	}
 	var ordered, stringMismatch bool
-	if allMatched(a, b, func(key, val, otherKey, otherVal Value, found bool) bool {
+	if allMatched(a, b, plain, func(key, val, otherKey, otherVal Value, found bool) bool {
 		if !plain && mapStringKeyNeedsOrder(key) {
 			ordered = true
 			return false
@@ -1137,9 +1147,10 @@ const (
 )
 
 const (
-	mapEqualitySelf  uint32 = 1 << 31
-	mapEqualityPlain uint32 = 1 << 30
-	mapEqualityFlags        = mapEqualitySelf | mapEqualityPlain
+	mapEqualitySelf       uint32 = 1 << 31
+	mapEqualityPlain      uint32 = 1 << 30
+	mapStrictEqualitySelf uint32 = 1 << 29
+	mapEqualityFlags             = mapEqualitySelf | mapEqualityPlain | mapStrictEqualitySelf
 )
 
 func mapStringMismatchProof(v Value) uint32 {
@@ -1240,7 +1251,32 @@ func (m *goMap) hasKey(predicate func(Value) bool) bool {
 	return false
 }
 
-func allMatched(a, b Value, visit func(key, val, otherKey, otherVal Value, found bool) bool) bool {
+// alignedIntEntryEqual handles entries whose exact keys and integer values
+// agree under both equality modes. The caller must rule out ordered string
+// keys because a different stored key can supply their visible value.
+func alignedIntEntryEqual(a, b *mapEntry) bool {
+	if a.val.tag != int32(TYPE_INT) || b.val.tag != int32(TYPE_INT) || a.val.n != b.val.n {
+		return false
+	}
+	switch a.key.Type() {
+	case TYPE_INT:
+		return b.key.Type() == TYPE_INT && a.key.n == b.key.n
+	case TYPE_STR:
+		return b.key.Type() == TYPE_STR && a.key.Str() == b.key.Str()
+	}
+	return false
+}
+
+func alignedIntEntriesEqual(a, b []flatEntry) bool {
+	for i := range a {
+		if !alignedIntEntryEqual(&a[i].mapEntry, &b[i].mapEntry) {
+			return false
+		}
+	}
+	return true
+}
+
+func allMatched(a, b Value, plain bool, visit func(key, val, otherKey, otherVal Value, found bool) bool) bool {
 	var aIdx, bIdx *mapIndex
 	if a.n == 0 {
 		aIdx = a.goMap().index
@@ -1257,7 +1293,7 @@ func allMatched(a, b Value, visit func(key, val, otherKey, otherVal Value, found
 	}
 	if aIdx != nil {
 		if bIdx != nil {
-			return indexPairMatched(aIdx, bIdx, 0, visit)
+			return indexPairMatched(aIdx, bIdx, 0, plain, visit)
 		}
 		return flatIndexMatched(b, aIdx, visit)
 	}
@@ -1296,7 +1332,7 @@ func allMatched(a, b Value, visit func(key, val, otherKey, otherVal Value, found
 // other map's index. Both tries place a key by the same hash bits, so the walk
 // descends them together and never hashes a key; a subtree the two maps share
 // pairs each entry with itself.
-func indexPairMatched(n, o *mapIndex, depth uint, visit func(key, val, otherKey, otherVal Value, found bool) bool) bool {
+func indexPairMatched(n, o *mapIndex, depth uint, plain bool, visit func(key, val, otherKey, otherVal Value, found bool) bool) bool {
 	switch {
 	case n == nil:
 		return true
@@ -1310,6 +1346,9 @@ func indexPairMatched(n, o *mapIndex, depth uint, visit func(key, val, otherKey,
 			switch {
 			case o == nil:
 			case i < len(o.entries) && o.entries[i].hash == e.hash:
+				if plain && alignedIntEntryEqual(&e.entry.mapEntry, &o.entries[i].entry.mapEntry) {
+					continue
+				}
 				match, found = o.entries[i].entry, true
 			case o.entries != nil:
 				match, found = mapIndexLeafGet(o, e.hash)
@@ -1324,14 +1363,14 @@ func indexPairMatched(n, o *mapIndex, depth uint, visit func(key, val, otherKey,
 	case o == nil || o.entries != nil:
 		// n's keys below here would all sit in o's single leaf, if anywhere.
 		for _, child := range n.children {
-			if child != nil && !indexPairMatched(child, o, depth+1, visit) {
+			if child != nil && !indexPairMatched(child, o, depth+1, plain, visit) {
 				return false
 			}
 		}
 		return true
 	default:
 		for i, child := range n.children {
-			if child != nil && !indexPairMatched(child, o.children[i], depth+1, visit) {
+			if child != nil && !indexPairMatched(child, o.children[i], depth+1, plain, visit) {
 				return false
 			}
 		}
@@ -1445,7 +1484,7 @@ func NewMap(pairs [][2]Value) Value {
 		}
 		bytes := listVarOverhead
 		for i := range entries {
-			bytes += ValueBytes(entries[i].key) + ValueBytes(entries[i].val)
+			bytes += cachedValueBytes(entries[i].key) + cachedValueBytes(entries[i].val)
 		}
 		h.byteSize = bytes
 		return flatMapValue(h)
@@ -1458,7 +1497,7 @@ func NewMap(pairs [][2]Value) Value {
 	var lookupHazards mapLookupHazard
 	for i, p := range pairs {
 		flat[i] = newFlatEntry(p[0], p[1])
-		bytes += ValueBytes(p[0]) + ValueBytes(p[1])
+		bytes += cachedValueBytes(p[0]) + cachedValueBytes(p[1])
 		lookupHazards |= mapKeyLookupHazard(p[0])
 	}
 	if bulk, ok := newBulkIndex(flat); ok {
@@ -1471,12 +1510,12 @@ func NewMap(pairs [][2]Value) Value {
 		bits := maphash.Comparable(mapIndexSeed, hash)
 		entry := indexedMapEntry{mapEntry: mapEntry{key: p[0], val: p[1]}, seq: m.nextSeq}
 		if old, exists := builder.put(&m.index, hash, entry, bits); exists {
-			m.byteSize -= ValueBytes(old.key) + ValueBytes(old.val)
+			m.byteSize -= cachedValueBytes(old.key) + cachedValueBytes(old.val)
 		} else {
 			m.nextSeq++
 			m.count++
 		}
-		m.byteSize += ValueBytes(p[0]) + ValueBytes(p[1])
+		m.byteSize += cachedValueBytes(p[0]) + cachedValueBytes(p[1])
 	}
 	return mapValue(m)
 }
@@ -1513,7 +1552,7 @@ func NewCaptureMap(matchKey Value, match string, posKey Value, start, end int64,
 		entries := h.entries()
 		entries[0] = flatEntry{hash: h1, mapEntry: mapEntry{key: matchKey, val: NewStr("")}}
 		entries[1] = flatEntry{hash: h2, mapEntry: mapEntry{key: posKey, val: NewEmptyList()}}
-		h.byteSize = listVarOverhead + ValueBytes(matchKey) + (valueVarSize + 1) + ValueBytes(posKey) + listVarOverhead
+		h.byteSize = listVarOverhead + cachedValueBytes(matchKey) + (valueVarSize + 1) + cachedValueBytes(posKey) + listVarOverhead
 		if cleanKeys {
 			h.finalizable = finalizableNone
 		}
@@ -1536,7 +1575,7 @@ func NewCaptureMap(matchKey Value, match string, posKey Value, start, end int64,
 	pv := listValue(&s.posList)
 	s.entries[0] = flatEntry{hash: h1, mapEntry: mapEntry{key: matchKey, val: mv}}
 	s.entries[1] = flatEntry{hash: h2, mapEntry: mapEntry{key: posKey, val: pv}}
-	s.header.byteSize = listVarOverhead + ValueBytes(matchKey) + (valueVarSize + len(match) + 1) + ValueBytes(posKey) + posBytes
+	s.header.byteSize = listVarOverhead + cachedValueBytes(matchKey) + (valueVarSize + len(match) + 1) + cachedValueBytes(posKey) + posBytes
 	if cleanKeys {
 		s.header.finalizable = finalizableNone
 	}

@@ -73,6 +73,33 @@ func TestQueueTaskInitializesNewTaskFullContextBeforeRetryCapture(t *testing.T) 
 	}
 }
 
+func TestRetryContextRestoresAnIndependentAttempt(t *testing.T) {
+	store := dbstore.NewStore()
+	rt := NewRuntime(store)
+	defer rt.Stop()
+	program := compileTestProgram(t, rt.registry, "return 42;")
+	tk := NewTaskFull(99001, 0, program, 1000, 10)
+	original := tk.ContextValue()
+	original.Store = store
+	original.Verb = "slice entry"
+	original.BeforeIrreversibleEffect = func(string) bool { return true }
+
+	retry := rt.captureTaskRetryState(tk)
+	original.Verb = "failed first attempt"
+	retry.restore(tk)
+	first := tk.ContextValue()
+	if first == original || first.Verb != "slice entry" || first.StoreTxn != store.DirectTxn() ||
+		first.BeforeIrreversibleEffect != nil || first.TaskID != tk.ID {
+		t.Fatalf("invalid first retry context: %p, verb %q, task ID %d", first, first.Verb, first.TaskID)
+	}
+	first.Verb = "failed second attempt"
+	retry.restore(tk)
+	second := tk.ContextValue()
+	if second == first || second == original || second.Verb != "slice entry" {
+		t.Fatalf("invalid second retry context: %p, verb %q", second, second.Verb)
+	}
+}
+
 // TestIndefiniteSuspendNotAutoWokenThenResumeRuns verifies F28v2 end-to-end: an
 // indefinite suspend() (no/negative seconds) gets the far-future
 // IndefiniteSuspendStartTime sentinel (so it sorts LAST in queued_tasks,
@@ -117,6 +144,20 @@ func TestIndefiniteSuspendNotAutoWokenThenResumeRuns(t *testing.T) {
 		t.Fatalf("indefinite suspend reported WakeDue=true; it must never auto-wake")
 	}
 
+	savedVM := tk.VM()
+	if savedVM == nil || !savedVM.IsYielded() {
+		t.Fatal("indefinite suspend did not retain the yielded VM")
+	}
+	for range 16 {
+		out := s.Eval(types.ObjNothing, []string{"return 7;"})
+		if out.Panic != nil || !out.Result.Val.Equal(types.NewInt(7)) {
+			t.Fatalf("unrelated eval while a task is suspended = %+v", out)
+		}
+	}
+	if tk.VM() != savedVM || !savedVM.IsYielded() || tk.PersistenceSnapshot().VM == nil {
+		t.Fatal("unrelated completions disturbed the saved continuation")
+	}
+
 	// The scheduler must NOT auto-wake an indefinitely-suspended task.
 	s.ProcessReadyTasks()
 	if got := tk.GetState(); got != task.TaskSuspended {
@@ -136,6 +177,9 @@ func TestIndefiniteSuspendNotAutoWokenThenResumeRuns(t *testing.T) {
 	s.ProcessReadyTasks()
 	if got := tk.GetState(); got != task.TaskCompleted {
 		t.Fatalf("after resume + ProcessReadyTasks: state = %v, want TaskCompleted", got)
+	}
+	if tk.VM() != nil || !tk.Result.Val.Equal(types.NewInt(42)) {
+		t.Fatalf("resumed task did not detach its VM or preserve its result: %+v", tk.Result)
 	}
 }
 

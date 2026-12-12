@@ -1,0 +1,16 @@
+name: server_log_levels
+requires: {config: [managed_server]}
+tests:
+  - name: server_log_levels_and_authorization
+    steps:
+      - run: |
+          return {server_log("ZZ_LEVEL_DEFAULT"), server_log("ZZ_LEVEL_INFO1", 1),
+                  server_log("ZZ_LEVEL_INFO4", 4), server_log("ZZ_LEVEL_NOTICE", 5),
+                  server_log("ZZ_LEVEL_WARN", 6), server_log("ZZ_LEVEL_ERROR", 7),
+                  server_log("ZZ_LEVEL_TRUTHY", "nonempty"), server_log("ZZ_LEVEL_FALSE", "")};
+        as: wizard
+        expect: {value: [0, 0, 0, 0, 0, 0, 0, 0]}
+      - assert_log: {contains: "ZZ_LEVEL_ERROR"}
+      - run: 'return {`server_log("ZZ_LEVEL_DENIED") ! ANY'', `shutdown() ! ANY''};'
+        as: programmer
+        expect: {value: [E_PERM, E_PERM]}

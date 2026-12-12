@@ -370,6 +370,11 @@ func TestVerbCodeReadPermissionRevocationConflictsBeforePublication(t *testing.T
 
 func TestDeleteVerbAuthorityRevocationConflictsBeforeMutation(t *testing.T) {
 	ctx, store := verbMetadataTxnTestContext(t)
+	ctx.StoreTxn.Release()
+	if ec := store.DirectTxn().SetObjectFlag(ctx.Programmer, dbstore.FlagWizard, false); ec != types.E_NONE {
+		t.Fatalf("clear wizard flag: %v", ec)
+	}
+	ctx.StoreTxn = store.BeginSnapshot(0)
 	ctx.IsWizard = false
 
 	result := admitTestBuiltin("delete_verb", ctx, []types.Value{types.NewObj(0), types.NewStr("look")})
