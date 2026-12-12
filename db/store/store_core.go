@@ -263,6 +263,11 @@ func (a *idAllocator) anonymousIssued(id types.ObjID) bool {
 // histories of superseded WAIF images kept for older readers. See
 // store_txn_waif.go.
 type waifVersions struct {
+	// Direct WAIF lookups hold the live store lock exclusively. The winning
+	// property shape clock covers changes to definitions and ancestry.
+	directClasses      map[types.ObjID]*waifClassDefinitions
+	directClassVersion uint64
+
 	// mu guards history, queue and pruneVisits. A publisher takes the store
 	// publication lock first. A pruner acquires mu without the store lock.
 	mu      sync.Mutex

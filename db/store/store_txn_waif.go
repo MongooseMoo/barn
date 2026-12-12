@@ -12,14 +12,17 @@ import (
 )
 
 type waifTxnImage struct {
-	value         types.Value
-	base          *types.WaifImage
-	staged        map[string]types.Value
+	value        types.Value
+	base         *types.WaifImage
+	staged       map[string]types.Value
+	names        map[string]string
+	checkedClass *waifClassDefinitions
+	invalidClass bool
+}
+
+type waifClassDefinitions struct {
 	names         map[string]string
-	checkedClass  *Object
-	checkedNames  map[string]string
 	overflowSlots []string
-	invalidClass  bool
 }
 
 func (image *waifTxnImage) stage() {
@@ -85,14 +88,12 @@ func (tx *StoreTxn) syncWaifProperties(value types.Value) (*waifTxnImage, types.
 		image.staged = make(map[string]types.Value)
 		image.names = nil
 		classID = types.ObjNothing
-	} else if class != image.checkedClass || tx.owned[classID] != 0 {
-		image.checkedClass = class
-		image.overflowSlots = image.overflowSlots[:0]
-		image.checkedNames = tx.waifDefinitionNames(class, &image.overflowSlots)
+	} else if definitions := tx.resolveWaifClass(class); definitions != image.checkedClass {
+		image.checkedClass = definitions
 		names := image.names
 		wasStaged := image.staged != nil
 		reconcile := func(name string) {
-			old, current := names[name], image.checkedNames[name]
+			old, current := names[name], definitions.names[name]
 			if !wasStaged {
 				old = image.base.PropertyName(name)
 			}
@@ -123,6 +124,34 @@ func (tx *StoreTxn) syncWaifProperties(value types.Value) (*waifTxnImage, types.
 		tx.store.publishWaifLocked(image, tx.store.bumpClockLocked())
 	}
 	return image, classID, types.E_NONE
+}
+
+func (tx *StoreTxn) resolveWaifClass(class *Object) *waifClassDefinitions {
+	var classes *map[types.ObjID]*waifClassDefinitions
+	if tx.direct {
+		state := &tx.store.waifs
+		version := tx.store.props.shapeChangeTS.Load()
+		if state.directClassVersion != version {
+			clear(state.directClasses)
+			state.directClassVersion = version
+		}
+		classes = &state.directClasses
+	} else {
+		classes = &tx.ensureMeta().waifClasses
+	}
+	if cached := (*classes)[class.id]; cached != nil {
+		return cached
+	}
+	resolved := &waifClassDefinitions{}
+	resolved.names = tx.waifDefinitionNames(class, &resolved.overflowSlots)
+	lazySet(classes, class.id, resolved)
+	return resolved
+}
+
+func (tx *StoreTxn) invalidateWaifClasses() {
+	if tx.meta != nil {
+		clear(tx.meta.waifClasses)
+	}
 }
 
 // waifDefinitionNames retains the original definition-name strings. Toast
@@ -283,7 +312,7 @@ func (tx *StoreTxn) valueSizeWaifProperties(value types.Value) map[string]types.
 	} else {
 		properties = image.base.Properties()
 	}
-	for _, name := range image.overflowSlots {
+	for _, name := range image.checkedClass.overflowSlots {
 		if _, assigned := properties[name]; !assigned {
 			lazySet(&properties, name, types.None)
 		}
@@ -335,8 +364,8 @@ func (tx *StoreTxn) setWaifProperty(value types.Value, name string, next types.V
 		return false, types.E_NONE
 	}
 	if image.names[name] == "" {
-		token := image.checkedNames[name]
-		if image.checkedClass == nil && tx.live() {
+		var token string
+		if tx.live() {
 			var class *Object
 			if tx.direct {
 				class = tx.store.liveObjectLocked(image.class())
@@ -344,8 +373,10 @@ func (tx *StoreTxn) setWaifProperty(value types.Value, name string, next types.V
 				class = tx.object(image.class())
 			}
 			if validLiveObject(class) {
-				token = tx.waifDefinitionNames(class, nil)[name]
+				token = tx.resolveWaifClass(class).names[name]
 			}
+		} else if image.checkedClass != nil {
+			token = image.checkedClass.names[name]
 		}
 		if token != "" {
 			lazySet(&image.names, name, token)
@@ -444,10 +475,12 @@ func (tx *StoreTxn) moveUnstagedWaifValuesLocked(ts uint64) {
 			return
 		}
 		classes := []types.ObjID{definer}
+		seen := map[types.ObjID]bool{definer: true}
 		for i := 0; i < len(classes); i++ {
 			if obj := s.liveObjectLocked(classes[i]); obj != nil {
 				for _, child := range obj.children {
-					if !slices.Contains(classes, child) {
+					if !seen[child] {
+						seen[child] = true
 						classes = append(classes, child)
 					}
 				}

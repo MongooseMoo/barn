@@ -72,6 +72,11 @@ and receipts. It is still waiting for the two accepted #425 arms. Any
 observed real-workload timing and eligibility figures apply to those exact
 binaries.
 
+Master advanced again when the WAIF class memo landed. Its independent
+renewal disposition and replay's disposition now coexist in the field test.
+The WAIF memo starts fresh after renewal, and value sizing still carries
+when the attempt holds WAIF images.
+
 ## PR draft
 
 **Title** Replay eligible failed foreground commands offline

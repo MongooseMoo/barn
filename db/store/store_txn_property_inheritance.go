@@ -1,6 +1,8 @@
 package store
 
 import (
+	"strings"
+
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -404,6 +406,9 @@ func (tx *StoreTxn) DeleteDefinedProperty(objID types.ObjID, name string) types.
 
 	obj.properties.remove(actualName)
 	obj.propOrder = removeStringFold(obj.propOrder, actualName)
+	if strings.HasPrefix(actualName, ":") {
+		tx.invalidateWaifClasses()
+	}
 	if obj.propDefsCount > 0 {
 		obj.propDefsCount--
 	}

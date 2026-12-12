@@ -281,6 +281,7 @@ func (tx *StoreTxn) CreateObject(parents []types.ObjID, owner types.ObjID, anony
 	tx.recordCreationTombstone(newID, st)
 	lazySet(&st.createdObjects, newID, cloneObjectForReadTxn(obj))
 	tx.invalidateOwnedPropResolve()
+	tx.invalidateWaifClasses()
 	lazySet(&tx.objects, newID, obj)
 	tx.beforeFirstOwn()
 	lazySet(&tx.owned, newID, facetsAll)
@@ -382,6 +383,7 @@ func (tx *StoreTxn) RecycleObject(id types.ObjID) (handled bool, ec types.ErrorC
 	tx.clearLastPropWrite()
 	st := tx.ensureStage()
 	lazySet(&st.recycleWrites, id, true)
+	tx.invalidateWaifClasses()
 	m := tx.mutableObject(id)
 	m.contents = []types.ObjID{}
 	m.location = types.ObjNothing

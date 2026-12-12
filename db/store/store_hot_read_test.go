@@ -134,6 +134,56 @@ func TestHotRenewalPreservesMeasuredWaifCollection(t *testing.T) {
 	}
 }
 
+func TestHotRenewalRebuildsWaifClassCacheAndValidatesDependencies(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		changeDefinition bool
+	}{{"unchanged definitions", false}, {"inherited definition changes", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, counter, _ := hotReadFixture(t)
+			class := mustCreate(t, s.DirectTxn(), counter, false)
+			mustDefine(t, s.DirectTxn(), counter, ":slot", 0)
+			w := types.NewWaif(class, 0)
+			tx := s.BeginSnapshot(0)
+			defer tx.Release()
+			if classID, ec := tx.SyncWaifProperties(w); ec != types.E_NONE || classID != class {
+				t.Fatalf("initial WAIF class = %d, %v", classID, ec)
+			}
+			cached := tx.meta.waifClasses[class]
+			if cached == nil {
+				t.Fatal("initial WAIF read did not warm the class cache")
+			}
+			if tc.changeDefinition {
+				mustDefine(t, s.DirectTxn(), counter, ":later", 0)
+			}
+			commitValue(t, s, counter, "handle", types.NewInt(7))
+			_, ec, next := tx.FindPropertyRenewing(counter, "handle")
+			if next != tx {
+				defer next.Release()
+			}
+			if ec != types.E_NONE {
+				t.Fatal(ec)
+			}
+			if tc.changeDefinition {
+				if next != tx {
+					t.Fatal("renewal discarded the inherited definition dependency")
+				}
+				return
+			}
+			if next == tx {
+				t.Fatal("unrelated hot-property update refused renewal")
+			}
+			if next.waifs[w.WaifIdentity()].checkedClass != nil {
+				t.Fatal("renewal kept the old WAIF class resolution")
+			}
+			_, code := next.SyncWaifProperties(w)
+			if rebuilt := next.meta.waifClasses[class]; code != types.E_NONE || rebuilt == nil || rebuilt == cached {
+				t.Fatalf("renewed WAIF did not rebuild its class resolution: %v", code)
+			}
+		})
+	}
+}
+
 func TestHotReadRenewsOnlyWhenHotAndStale(t *testing.T) {
 	s, counter, other := hotReadFixture(t)
 
@@ -495,6 +545,7 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 		"verbMemoHits":   carried, "verbMemoSeen": fresh, "propMemoHits": carried,
 		"newReads": fresh, "conflicts": fresh, "conflictLabel": carried, "readClocks": fresh,
 		"valueSizes":  carried,
+		"waifClasses": fresh,
 		"replayReads": fresh, // A renewed attempt is ineligible for single-snapshot replay.
 	})
 }
