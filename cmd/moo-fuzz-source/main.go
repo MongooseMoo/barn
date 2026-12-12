@@ -20,6 +20,12 @@
 // With --builtins, stdin instead holds MOO programs, one JSON string per line,
 // and each gives one JSON line: {"builtins": [names]} or {"error"}. The names
 // are the builtins the parsed program calls, lower-cased and sorted.
+//
+// With --attribute, stdin instead holds one JSON object per line,
+// {"source", "toast", "barn"}: a program and the value each engine printed
+// for it. Each gives one JSON line, {"producer"} (with "error" when the
+// source does not parse): the builtin or operator that produced the part
+// where the values differ (see valueProducer), or "unattributed".
 package main
 
 import (
@@ -48,7 +54,7 @@ func main() {
 }
 
 func newRootCommand() *cobra.Command {
-	var corpus, builtins bool
+	var corpus, builtins, attribute bool
 	var generator string
 	root := cli.NewRoot("moo-fuzz-source", "Print the MOO program a structured fuzz target generates")
 	root.Long = `Print the MOO program that the structured fuzz targets generate from the choice
@@ -69,15 +75,23 @@ FuzzWorldCheckpointEffects inputs).
 With --builtins, stdin holds MOO programs, one JSON string per line, and each
 gives one JSON line: {"builtins": [names]} or {"error"}. The names are the
 builtins the parsed program calls, lower-cased and sorted; call_function with a
-literal name counts as a call to that name.`
+literal name counts as a call to that name.
+
+With --attribute, stdin holds one JSON object per line, {"source", "toast",
+"barn"}: a program and the value each engine printed for it. Each gives one
+JSON line, {"producer"} (with "error" when the source does not parse): the
+builtin or operator that produced the part where the two values differ, or
+"unattributed" when no single return expression accounts for it.`
 	root.Example = `  moo-fuzz-source < choices.bin
   head -c 200 /dev/urandom | moo-fuzz-source
   ls testdata/fuzz/FuzzStructured/* | moo-fuzz-source --corpus
   moo-fuzz-source --generator suspended-stack < choices.bin
-  echo '"return length(\"ab\");"' | moo-fuzz-source --builtins`
+  echo '"return length(\"ab\");"' | moo-fuzz-source --builtins
+  echo '{"source": "return abs(n);", "toast": "1", "barn": "2"}' | moo-fuzz-source --attribute`
 	root.Args = cobra.NoArgs
 	root.Flags().BoolVar(&corpus, "corpus", false, "Read corpus file paths on stdin and print one JSON line per file")
 	root.Flags().BoolVar(&builtins, "builtins", false, "Read JSON-quoted MOO programs on stdin and print the builtins each calls")
+	root.Flags().BoolVar(&attribute, "attribute", false, "Read JSON {source, toast, barn} lines on stdin and print what produced each differing value")
 	root.Flags().StringVar(&generator, "generator", "structured", "Generator the choices belong to: structured, structured-ascii, suspended-stack or toast-world")
 	root.RunE = cli.RunE(func(cmd *cobra.Command, _ []string) error {
 		render, ok := generators[generator]
@@ -86,6 +100,9 @@ literal name counts as a call to that name.`
 		}
 		if builtins {
 			return listBuiltinCalls(os.Stdin, cmd.OutOrStdout())
+		}
+		if attribute {
+			return attributeValues(os.Stdin, cmd.OutOrStdout())
 		}
 		if corpus {
 			return renderCorpus(os.Stdin, cmd.OutOrStdout(), render)
@@ -181,43 +198,51 @@ func builtinCalls(source string) ([]string, error) {
 		return nil, err
 	}
 	seen := map[string]bool{}
-	var visit func(reflect.Value)
-	visit = func(v reflect.Value) {
-		switch v.Kind() {
-		case reflect.Interface:
-			if !v.IsNil() {
-				visit(v.Elem())
-			}
-		case reflect.Pointer:
-			if v.IsNil() {
-				return
-			}
-			if call, ok := v.Interface().(*ir.BuiltinCallExpr); ok {
-				seen[strings.ToLower(call.Name)] = true
-				if strings.EqualFold(call.Name, "call_function") && len(call.Args) > 0 {
-					if name, ok := call.Args[0].(*ir.LiteralExpr); ok && name.Kind == ir.LiteralString {
-						seen[strings.ToLower(name.StringValue)] = true
-					}
+	walk(program, func(node any) bool {
+		if call, ok := node.(*ir.BuiltinCallExpr); ok {
+			seen[strings.ToLower(call.Name)] = true
+			if strings.EqualFold(call.Name, "call_function") && len(call.Args) > 0 {
+				if name, ok := call.Args[0].(*ir.LiteralExpr); ok && name.Kind == ir.LiteralString {
+					seen[strings.ToLower(name.StringValue)] = true
 				}
 			}
-			visit(v.Elem())
-		case reflect.Slice:
-			for i := 0; i < v.Len(); i++ {
-				visit(v.Index(i))
-			}
-		case reflect.Struct:
-			for i := 0; i < v.NumField(); i++ {
-				visit(v.Field(i))
-			}
 		}
-	}
-	visit(reflect.ValueOf(program))
+		return true
+	})
 	names := make([]string, 0, len(seen))
 	for name := range seen {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 	return names, nil
+}
+
+// walk calls visit on every node (each non-nil pointer) of program, parents
+// first, through every field, so no node kind can hide a child; visit
+// returning false skips the node's children.
+func walk(program *ir.Program, visit func(node any) bool) {
+	var step func(reflect.Value)
+	step = func(v reflect.Value) {
+		switch v.Kind() {
+		case reflect.Interface:
+			if !v.IsNil() {
+				step(v.Elem())
+			}
+		case reflect.Pointer:
+			if !v.IsNil() && visit(v.Interface()) {
+				step(v.Elem())
+			}
+		case reflect.Slice:
+			for i := 0; i < v.Len(); i++ {
+				step(v.Index(i))
+			}
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				step(v.Field(i))
+			}
+		}
+	}
+	step(reflect.ValueOf(program))
 }
 
 // readChoices returns the one []byte value of a Go fuzz corpus file. Go writes
