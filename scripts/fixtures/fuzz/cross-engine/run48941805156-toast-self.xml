@@ -1,0 +1,319 @@
+<?xml version='1.0' encoding='utf-8'?>
+<testsuites name="pytest tests"><testsuite name="pytest"><testcase classname="test_conformance" name="test_capability_admission" time="0.665"><properties><property name="admission_context" value="same-session" /></properties></testcase><testcase classname="test_conformance" name="test_yaml_conformance[cross_engine_generated.yaml::generated_00d2db2d306fcbb8]" time="0.661"><failure message="moo_conformance.runner.AssertionError: Test 'step '&quot;6 resume B&quot;;&#10;return #0.cross_...'' expected value 1, but got '*** Shutting down: server panic ***'">runner = &lt;moo_conformance.runner.YamlTestRunner object at 0x70b654940ad0&gt;
+yaml_test_case = (MooTestSuite(name='cross_engine_generated', description='toast self restart', version='1.0', skip=False, server_db=No...ange=None, satisfies=None, notifications=None, output=None), cleanup=[], timeout_ms=120000, provides=None, assumes=[]))
+moo_config = {'log_file': '/tmp/moo_conformance_dsjax5m1/server.log', 'managed_server': '1', 'named_log_file': None, 'posix_signals': '1', ...}
+case_profile_features = {'option.OUTBOUND_NETWORK': True, 'option.PROMOTE_NUMBERS': False, 'runtime.arch_bits': 64}
+
+    @pytest.mark.conformance
+    def test_yaml_conformance(runner, yaml_test_case, moo_config, case_profile_features):
+        """Run a single YAML test case.
+    
+        Args:
+            runner: YamlTestRunner fixture
+            yaml_test_case: (suite, test) tuple from parametrization
+            moo_config: dict of available config values for requires.config checks
+            case_profile_features: declared capabilities for this selection profile
+        """
+        suite, test = yaml_test_case
+    
+        _skip_declared_yaml_case(suite, test)
+    
+        _enforce_suite_config_requirements(suite, moo_config)
+        runner.prepare_suite_environment(suite)
+        _enforce_suite_requirements(suite, runner, moo_config, case_profile_features)
+        _enforce_skip_condition(test, runner, case_profile_features)
+        _enforce_test_requirements(test, runner, case_profile_features)
+    
+        if _uses_managed_restart(test) and moo_config.get("managed_server") is None:
+            pytest.skip(config_skip_reason("managed_server"))
+    
+        # With --restart-server-command this test continues on a second engine,
+        # which must meet the same requirements.
+        restart_engine = getattr(runner, "restart_engine", None)
+        if restart_engine is not None and keeps_database_across_restart(test):
+            restart_config = {**moo_config, "named_log_file": restart_engine.named_log_file}
+            with _probing_restart_engine():
+                _enforce_suite_requirements(
+                    suite, restart_engine, restart_config, restart_engine.profile_features
+                )
+                _enforce_skip_condition(test, restart_engine, restart_engine.profile_features)
+                _enforce_test_requirements(test, restart_engine, restart_engine.profile_features)
+    
+        # Run suite setup if not already done
+        runner.run_suite_setup(suite)
+    
+        # Run the test
+&gt;       runner.run_test(test)
+
+/mnt/c/Users/Q/code/moo-conformance-tests/src/moo_conformance/test_conformance.py:498: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+/mnt/c/Users/Q/code/moo-conformance-tests/src/moo_conformance/runner.py:477: in run_test
+    self._run_test(test)
+/mnt/c/Users/Q/code/moo-conformance-tests/src/moo_conformance/runner.py:508: in _run_test
+    self._execute_steps(test)
+/mnt/c/Users/Q/code/moo-conformance-tests/src/moo_conformance/runner.py:869: in _execute_steps
+    self._verify_expectation(step.expect, result, step_desc)
+/mnt/c/Users/Q/code/moo-conformance-tests/src/moo_conformance/runner.py:1598: in _verify_expectation
+    self._verify_value(expect.value, result.value, context)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;moo_conformance.runner.YamlTestRunner object at 0x70b654940ad0&gt;
+expected = 1, actual = '*** Shutting down: server panic ***'
+test_name = 'step \'"6 resume B";\nreturn #0.cross_...\''
+
+    def _verify_value(self, expected: Any, actual: Any, test_name: str) -&gt; None:
+        """Verify exact value match."""
+        if not self._values_equal(expected, actual):
+&gt;           raise AssertionError(
+                f"Test '{test_name}' expected value {expected!r}, but got {actual!r}"
+            )
+E           moo_conformance.runner.AssertionError: Test 'step '"6 resume B";
+E           return #0.cross_...'' expected value 1, but got '*** Shutting down: server panic ***'
+
+/mnt/c/Users/Q/code/moo-conformance-tests/src/moo_conformance/runner.py:1649: AssertionError</failure></testcase><testcase classname="test_conformance" name="test_yaml_conformance[cross_engine_generated.yaml::generated_017b6d3977ff463f]" time="0.013"><failure message="moo_conformance.server.ManagedServerLifecycleError: Managed server exited unexpectedly while a live transport is required&#10;First process return code: -6&#10;Server log: /tmp/moo_conformance_dsjax5m1/server.log&#10;--- server log tail ---&#10;c 12 14:50:59: UPGRADING objects to new structure ...&#10;Dec 12 14:50:59: UPGRADING objects to new structure ... finished.&#10;Dec 12 14:50:59: LOADING: Reading 5 MOO verb programs ...&#10;Dec 12 14:50:59: LOADING: Done reading 5 verb programs ...&#10;Dec 12 14:50:59: LOADING: Reading forked and suspended tasks ...&#10;Dec 12 14:50:59: LOADING: Reading list of formerly active connections ...&#10;Dec 12 14:50:59: VALIDATE: Check for self-referential waifs ...&#10;Dec 12 14:50:59: LOADING: /tmp/moo_conformance_dsjax5m1/Test.db done, will dump new database on /tmp/moo_conformance_dsjax5m1/Test.db.new&#10;Dec 12 14:50:59: INTERN: 2 allocations saved, 18 bytes&#10;Dec 12 14:50:59: INTERN: at end, 28 entries in a 10007 bucket hash table.&#10;Dec 12 14:50:59: CACHE: Loaded protect cache for 238 builtin functions&#10;Dec 12 14:50:59: RANDOM: seeding from /dev/urandom&#10;Dec 12 14:50:59: LISTEN: #0 now listening on 0.0.0.0 [0.0.0.0], port 14522&#10;Dec 12 14:50:59: LISTEN: #0 now listening on :: [::], port 14522&#10;Dec 12 14:50:59: ACCEPT: #-2 on 0.0.0.0 [0.0.0.0], port 14522 from localhost [127.0.0.1], port 54052&#10;Dec 12 14:50:59: CLIENT DISCONNECTED: #-2 on localhost&#10;Dec 12 14:50:59: ACCEPT: #-3 on 0.0.0.0 [0.0.0.0], port 14522 from localhost [127.0.0.1], port 54066&#10;Dec 12 14:50:59: ### WIZARDED: #8 by programmer #3&#10;Dec 12 14:50:59: #0:do_login_command (this == #0), line 17:  Wizard bit set.&#10;Dec 12 14:50:59: (End of traceback)&#10;Dec 12 14:50:59: CONNECTED: #-3 is now  (#8) on localhost&#10;Dec 12 14:50:59: CONNECT: #-4 to localhost [127.0.0.1], port 14522&#10;Dec 12 14:50:59: DISCONNECTED: #-4 on localhost&#10;Dec 12 14:50:59: ACCEPT: #-5 on 0.0.0.0 [0.0.0.0], port 14522 from localhost [127.0.0.1], port 54072&#10;Dec 12 14:50:59: CLIENT DISCONNECTED: #-5 on localhost&#10;Dec 12 14:50:59: LISTEN: #8 now listening on 0.0.0.0 [0.0.0.0], port 0&#10;Dec 12 14:50:59: UNLISTEN: #8 no longer listening on 0.0.0.0&#10;Dec 12 14:50:59: CODE_CHANGE:  (#8) set verb #9:run&#10;Dec 12 14:50:59: CODE_CHANGE:  (#8) set verb #9:go&#10;Dec 12 14:50:59: CODE_CHANGE:  (#8) set verb #9:drain&#10;Dec 12 14:50:59: CODE_CHANGE:  (#8) set verb #9:snap&#10;Dec 12 14:50:59: CODE_CHANGE:  (#8) set verb #12:accept&#10;Dec 12 14:50:59: CODE_CHANGE:  (#8) set verb #12:exitfunc&#10;Dec 12 14:50:59: CODE_CHANGE:  (#8) set verb #10:s1&#10;Dec 12 14:50:59: CODE_CHANGE:  (#8) set verb #10:s5&#10;Dec 12 14:50:59: CODE_CHANGE:  (#8) set verb #10:s6&#10;Dec 12 14:50:59: CODE_CHANGE:  (#8) set verb #15:accept&#10;Dec 12 14:50:59: CODE_CHANGE:  (#8) set verb #15:exitfunc&#10;Dec 12 14:50:59: CODE_CHANGE:  (#8) set verb #13:s1&#10;Dec 12 14:50:59: CODE_CHANGE:  (#8) set verb #13:s5&#10;Dec 12 14:50:59: CODE_CHANGE:  (#8) set verb #13:s6&#10;Dec 12 14:50:59: CHECKPOINTING on /tmp/moo_conformance_dsjax5m1/Test.db.new.#1# ...&#10;Dec 12 14:50:59: CLIENT DISCONNECTED:  (#8) on localhost&#10;Dec 12 14:50:59: CHECKPOINTING: Writing values pending finalization ...&#10;Dec 12 14:50:59: CHECKPOINTING: Writing forked and suspended tasks ...&#10;Dec 12 14:50:59: CHECKPOINTING: Writing list of formerly active connections ...&#10;Dec 12 14:50:59: CHECKPOINTING: Writing 16 objects ...&#10;Dec 12 14:50:59: CHECKPOINTING: Done writing 16 objects ...&#10;Dec 12 14:50:59: CHECKPOINTING: Writing 19 MOO verb programs ...&#10;Dec 12 14:50:59: CHECKPOINTING: Done writing 19 verb programs ...&#10;Dec 12 14:50:59: CHECKPOINTING on /tmp/moo_conformance_dsjax5m1/Test.db.new.#1# finished&#10;Dec 12 14:51:00: ### SHUTDOWN: shutdown signal received&#10;Dec 12 14:51:00: DUMPING on /tmp/moo_conformance_dsjax5m1/Test.db.new.#2# ...&#10;Dec 12 14:51:00: DUMPING: Writing values pending finalization ...&#10;Dec 12 14:51:00: DUMPING: Writing forked and suspended tasks ...&#10;Dec 12 14:51:00: DUMPING: Writing list of formerly active connections ...&#10;Dec 12 14:51:00: DUMPING: Writing 16 objects ...&#10;Dec 12 14:51:00: DUMPING: Done writing 16 objects ...&#10;Dec 12 14:51:00: DUMPING: Writing 19 MOO verb programs ...&#10;Dec 12 14:51:00: DUMPING: Done writing 19 verb programs ...&#10;Dec 12 14:51:00: DUMPING on /tmp/moo_conformance_dsjax5m1/Test.db.new.#2# finished&#10;Dec 12 14:51:00: *** TLS: Failed to load default certificate: error:80000002:system library::No such file or directory&#10;Dec 12 14:51:00: *** TLS: Failed to load default private key: error:10080002:BIO routines::system lib&#10;Dec 12 14:51:00: *** TLS: Private key does not match the certificate: error:0A080002:SSL routines::system lib&#10;Dec 12 14:51:00:  _   __           _____                ______&#10;Dec 12 14:51:00: ( `^` ))  ___________  /_____  _________ __  /_&#10;Dec 12 14:51:00: |     ||   __  ___/_  __/_  / / /__  __ \_  __/&#10;Dec 12 14:51:00: |     ||   _(__  ) / /_  / /_/ / _  / / // /_&#10;Dec 12 14:51:00: '-----'`   /____/  \__/  \__,_/  /_/ /_/ \__/   v2.8.0_7&#10;Dec 12 14:51:00: &#10;Dec 12 14:51:00: STARTING: Version 2.8.0_7 (64-bit) of the ToastStunt/LambdaMOO server&#10;Dec 12 14:51:00:           (Task timeouts measured in server CPU seconds.)&#10;Dec 12 14:51:00:           (Process id 435319)&#10;Dec 12 14:51:00: !!! CMDLINE: Initial port = 14522&#10;Dec 12 14:51:00: !!! NETWORK: Outbound network connections enabled.&#10;Dec 12 14:51:00: REGISTER_NETWORK: Using OpenSSL 3.0.22 25 Aug 2026&#10;Dec 12 14:51:00: REGISTER_SQLITE: Using SQLite Library v3.40.1&#10;Dec 12 14:51:00: REGISTER_PCRE: Using PCRE2 Library v10.42 2022-12-11 (JIT)&#10;Dec 12 14:51:00: REGISTER_ARGON2: Using Argon2 version 19&#10;Dec 12 14:51:00: REGISTER_SPELLCHECK: v1.0 (Aspell Library v0.60.8)&#10;Dec 12 14:51:00: REGISTER_CURL: Using libcurl version libcurl/7.88.1 OpenSSL/3.0.22 zlib/1.2.13 brotli/1.0.9 zstd/1.5.4 libidn2/2.3.3 libpsl/0.21.2 (+libidn2/2.3.3) libssh2/1.10.0 nghttp2/1.52.0 librtmp/2.3 OpenLDAP/2.5.13&#10;Dec 12 14:51:00: LOADING: /tmp/moo_conformance_dsjax5m1/Test.db&#10;Dec 12 14:51:00: LOADING: Reading values pending finalization ...&#10;Dec 12 14:51:00: LOADING: Reading forked and suspended tasks ...&#10;Dec 12 14:51:00: LOADING: Reading list of formerly active connections ...&#10;Dec 12 14:51:00: LOADING: Reading 16 objects ...&#10;Dec 12 14:51:00: LOADING: Done reading 16 objects ...&#10;Dec 12 14:51:00: VALIDATING the object hierarchies ...&#10;Dec 12 14:51:00: VALIDATE: Phase 1: Check for invalid objects ...&#10;Dec 12 14:51:00: VALIDATE: Phase 2: Check for cycles ...&#10;Dec 12 14:51:00: VALIDATE: Phase 3: Check for inconsistencies ...&#10;Dec 12 14:51:00: VALIDATING the object hierarchies ... finished.&#10;Dec 12 14:51:00: LOADING: Reading 19 MOO verb programs ...&#10;Dec 12 14:51:00: LOADING: Done reading 19 verb programs ...&#10;Dec 12 14:51:00: VALIDATE: Check for self-referential waifs ...&#10;Dec 12 14:51:00: LOADING: /tmp/moo_conformance_dsjax5m1/Test.db done, will dump new database on /tmp/moo_conformance_dsjax5m1/Test.db.new&#10;Dec 12 14:51:00: INTERN: 279 allocations saved, 1544 bytes&#10;Dec 12 14:51:00: INTERN: at end, 116 entries in a 10007 bucket hash table.&#10;Dec 12 14:51:00: CACHE: Loaded protect cache for 238 builtin functions&#10;Dec 12 14:51:00: RANDOM: seeding from /dev/urandom&#10;Dec 12 14:51:00: LISTEN: #0 now listening on 0.0.0.0 [0.0.0.0], port 14522&#10;Dec 12 14:51:00: LISTEN: #0 now listening on :: [::], port 14522&#10;Dec 12 14:51:00: ACCEPT: #-2 on 0.0.0.0 [0.0.0.0], port 14522 from localhost [127.0.0.1], port 54086&#10;Dec 12 14:51:00: CLIENT DISCONNECTED: #-2 on localhost&#10;Dec 12 14:51:00: ACCEPT: #-3 on 0.0.0.0 [0.0.0.0], port 14522 from localhost [127.0.0.1], port 54092&#10;Dec 12 14:51:00: ### WIZARDED: #16 by programmer #3&#10;Dec 12 14:51:00: #0:do_login_command (this == #0), line 17:  Wizard bit set.&#10;Dec 12 14:51:00: (End of traceback)&#10;Dec 12 14:51:00: CONNECTED: #-3 is now  (#16) on localhost&#10;Dec 12 14:51:00: *** PANIC: Can't happen in bf_recycle&#10;Dec 12 14:51:00: *** #13:s1 (this == #13), line 3:  server panic&#10;Dec 12 14:51:00: *** (End of traceback)&#10;Dec 12 14:51:00: PANIC-DUMPING on /tmp/moo_conformance_dsjax5m1/Test.db.new.PANIC ...&#10;Dec 12 14:51:00: PANIC-DUMPING: Writing values pending finalization ...&#10;Dec 12 14:51:00: PANIC-DUMPING: Writing forked and suspended tasks ...&#10;Dec 12 14:51:00: PANIC-DUMPING: Writing list of formerly active connections ...&#10;Dec 12 14:51:00: PANIC-DUMPING: Writing 17 objects ...&#10;Dec 12 14:51:00: PANIC-DUMPING: Done writing 17 objects ...&#10;Dec 12 14:51:00: PANIC-DUMPING: Writing 19 MOO verb programs ...&#10;Dec 12 14:51:00: PANIC-DUMPING: Done writing 19 verb programs ...&#10;Dec 12 14:51:00: PANIC-DUMPING on /tmp/moo_conformance_dsjax5m1/Test.db.new.PANIC finished&#10;&#10;--- end server log tail ---">runner = &lt;moo_conformance.runner.YamlTestRunner object at 0x70b654940ad0&gt;
+yaml_test_case = (MooTestSuite(name='cross_engine_generated', description='toast self restart', version='1.0', skip=False, server_db=No...ange=None, satisfies=None, notifications=None, output=None), cleanup=[], timeout_ms=120000, provides=None, assumes=[]))
+moo_config = {'log_file': '/tmp/moo_conformance_dsjax5m1/server.log', 'managed_server': '1', 'named_log_file': None, 'posix_signals': '1', ...}
+case_profile_features = {'option.OUTBOUND_NETWORK': True, 'option.PROMOTE_NUMBERS': False, 'runtime.arch_bits': 64}
+
+    @pytest.mark.conformance
+    def test_yaml_conformance(runner, yaml_test_case, moo_config, case_profile_features):
+        """Run a single YAML test case.
+    
+        Args:
+            runner: YamlTestRunner fixture
+            yaml_test_case: (suite, test) tuple from parametrization
+            moo_config: dict of available config values for requires.config checks
+            case_profile_features: declared capabilities for this selection profile
+        """
+        suite, test = yaml_test_case
+    
+        _skip_declared_yaml_case(suite, test)
+    
+        _enforce_suite_config_requirements(suite, moo_config)
+&gt;       runner.prepare_suite_environment(suite)
+
+/mnt/c/Users/Q/code/moo-conformance-tests/src/moo_conformance/test_conformance.py:474: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+/mnt/c/Users/Q/code/moo-conformance-tests/src/moo_conformance/runner.py:262: in prepare_suite_environment
+    self._ensure_suite_server_db(suite)
+/mnt/c/Users/Q/code/moo-conformance-tests/src/moo_conformance/runner.py:422: in _ensure_suite_server_db
+    self.managed_server.require_transport()
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;moo_conformance.server.ManagedServer object at 0x70b6548ab230&gt;
+
+    def require_transport(self) -&gt; None:
+        """Fail with stable evidence if a live managed transport is unavailable."""
+        if self._lifecycle_failure is not None:
+            raise self._lifecycle_failure
+        if self._process is None:
+            raise self._record_lifecycle_failure(
+                "Managed server is not running while a live transport is required"
+            )
+        returncode = self._process.poll()
+        if returncode is not None:
+&gt;           raise self._record_lifecycle_failure(
+                "Managed server exited unexpectedly while a live transport is required",
+                returncode=returncode,
+            )
+E           moo_conformance.server.ManagedServerLifecycleError: Managed server exited unexpectedly while a live transport is required
+E           First process return code: -6
+E           Server log: /tmp/moo_conformance_dsjax5m1/server.log
+E           --- server log tail ---
+E           c 12 14:50:59: UPGRADING objects to new structure ...
+E           Dec 12 14:50:59: UPGRADING objects to new structure ... finished.
+E           Dec 12 14:50:59: LOADING: Reading 5 MOO verb programs ...
+E           Dec 12 14:50:59: LOADING: Done reading 5 verb programs ...
+E           Dec 12 14:50:59: LOADING: Reading forked and suspended tasks ...
+E           Dec 12 14:50:59: LOADING: Reading list of formerly active connections ...
+E           Dec 12 14:50:59: VALIDATE: Check for self-referential waifs ...
+E           Dec 12 14:50:59: LOADING: /tmp/moo_conformance_dsjax5m1/Test.db done, will dump new database on /tmp/moo_conformance_dsjax5m1/Test.db.new
+E           Dec 12 14:50:59: INTERN: 2 allocations saved, 18 bytes
+E           Dec 12 14:50:59: INTERN: at end, 28 entries in a 10007 bucket hash table.
+E           Dec 12 14:50:59: CACHE: Loaded protect cache for 238 builtin functions
+E           Dec 12 14:50:59: RANDOM: seeding from /dev/urandom
+E           Dec 12 14:50:59: LISTEN: #0 now listening on 0.0.0.0 [0.0.0.0], port 14522
+E           Dec 12 14:50:59: LISTEN: #0 now listening on :: [::], port 14522
+E           Dec 12 14:50:59: ACCEPT: #-2 on 0.0.0.0 [0.0.0.0], port 14522 from localhost [127.0.0.1], port 54052
+E           Dec 12 14:50:59: CLIENT DISCONNECTED: #-2 on localhost
+E           Dec 12 14:50:59: ACCEPT: #-3 on 0.0.0.0 [0.0.0.0], port 14522 from localhost [127.0.0.1], port 54066
+E           Dec 12 14:50:59: ### WIZARDED: #8 by programmer #3
+E           Dec 12 14:50:59: #0:do_login_command (this == #0), line 17:  Wizard bit set.
+E           Dec 12 14:50:59: (End of traceback)
+E           Dec 12 14:50:59: CONNECTED: #-3 is now  (#8) on localhost
+E           Dec 12 14:50:59: CONNECT: #-4 to localhost [127.0.0.1], port 14522
+E           Dec 12 14:50:59: DISCONNECTED: #-4 on localhost
+E           Dec 12 14:50:59: ACCEPT: #-5 on 0.0.0.0 [0.0.0.0], port 14522 from localhost [127.0.0.1], port 54072
+E           Dec 12 14:50:59: CLIENT DISCONNECTED: #-5 on localhost
+E           Dec 12 14:50:59: LISTEN: #8 now listening on 0.0.0.0 [0.0.0.0], port 0
+E           Dec 12 14:50:59: UNLISTEN: #8 no longer listening on 0.0.0.0
+E           Dec 12 14:50:59: CODE_CHANGE:  (#8) set verb #9:run
+E           Dec 12 14:50:59: CODE_CHANGE:  (#8) set verb #9:go
+E           Dec 12 14:50:59: CODE_CHANGE:  (#8) set verb #9:drain
+E           Dec 12 14:50:59: CODE_CHANGE:  (#8) set verb #9:snap
+E           Dec 12 14:50:59: CODE_CHANGE:  (#8) set verb #12:accept
+E           Dec 12 14:50:59: CODE_CHANGE:  (#8) set verb #12:exitfunc
+E           Dec 12 14:50:59: CODE_CHANGE:  (#8) set verb #10:s1
+E           Dec 12 14:50:59: CODE_CHANGE:  (#8) set verb #10:s5
+E           Dec 12 14:50:59: CODE_CHANGE:  (#8) set verb #10:s6
+E           Dec 12 14:50:59: CODE_CHANGE:  (#8) set verb #15:accept
+E           Dec 12 14:50:59: CODE_CHANGE:  (#8) set verb #15:exitfunc
+E           Dec 12 14:50:59: CODE_CHANGE:  (#8) set verb #13:s1
+E           Dec 12 14:50:59: CODE_CHANGE:  (#8) set verb #13:s5
+E           Dec 12 14:50:59: CODE_CHANGE:  (#8) set verb #13:s6
+E           Dec 12 14:50:59: CHECKPOINTING on /tmp/moo_conformance_dsjax5m1/Test.db.new.#1# ...
+E           Dec 12 14:50:59: CLIENT DISCONNECTED:  (#8) on localhost
+E           Dec 12 14:50:59: CHECKPOINTING: Writing values pending finalization ...
+E           Dec 12 14:50:59: CHECKPOINTING: Writing forked and suspended tasks ...
+E           Dec 12 14:50:59: CHECKPOINTING: Writing list of formerly active connections ...
+E           Dec 12 14:50:59: CHECKPOINTING: Writing 16 objects ...
+E           Dec 12 14:50:59: CHECKPOINTING: Done writing 16 objects ...
+E           Dec 12 14:50:59: CHECKPOINTING: Writing 19 MOO verb programs ...
+E           Dec 12 14:50:59: CHECKPOINTING: Done writing 19 verb programs ...
+E           Dec 12 14:50:59: CHECKPOINTING on /tmp/moo_conformance_dsjax5m1/Test.db.new.#1# finished
+E           Dec 12 14:51:00: ### SHUTDOWN: shutdown signal received
+E           Dec 12 14:51:00: DUMPING on /tmp/moo_conformance_dsjax5m1/Test.db.new.#2# ...
+E           Dec 12 14:51:00: DUMPING: Writing values pending finalization ...
+E           Dec 12 14:51:00: DUMPING: Writing forked and suspended tasks ...
+E           Dec 12 14:51:00: DUMPING: Writing list of formerly active connections ...
+E           Dec 12 14:51:00: DUMPING: Writing 16 objects ...
+E           Dec 12 14:51:00: DUMPING: Done writing 16 objects ...
+E           Dec 12 14:51:00: DUMPING: Writing 19 MOO verb programs ...
+E           Dec 12 14:51:00: DUMPING: Done writing 19 verb programs ...
+E           Dec 12 14:51:00: DUMPING on /tmp/moo_conformance_dsjax5m1/Test.db.new.#2# finished
+E           Dec 12 14:51:00: *** TLS: Failed to load default certificate: error:80000002:system library::No such file or directory
+E           Dec 12 14:51:00: *** TLS: Failed to load default private key: error:10080002:BIO routines::system lib
+E           Dec 12 14:51:00: *** TLS: Private key does not match the certificate: error:0A080002:SSL routines::system lib
+E           Dec 12 14:51:00:  _   __           _____                ______
+E           Dec 12 14:51:00: ( `^` ))  ___________  /_____  _________ __  /_
+E           Dec 12 14:51:00: |     ||   __  ___/_  __/_  / / /__  __ \_  __/
+E           Dec 12 14:51:00: |     ||   _(__  ) / /_  / /_/ / _  / / // /_
+E           Dec 12 14:51:00: '-----'`   /____/  \__/  \__,_/  /_/ /_/ \__/   v2.8.0_7
+E           Dec 12 14:51:00: 
+E           Dec 12 14:51:00: STARTING: Version 2.8.0_7 (64-bit) of the ToastStunt/LambdaMOO server
+E           Dec 12 14:51:00:           (Task timeouts measured in server CPU seconds.)
+E           Dec 12 14:51:00:           (Process id 435319)
+E           Dec 12 14:51:00: !!! CMDLINE: Initial port = 14522
+E           Dec 12 14:51:00: !!! NETWORK: Outbound network connections enabled.
+E           Dec 12 14:51:00: REGISTER_NETWORK: Using OpenSSL 3.0.22 25 Aug 2026
+E           Dec 12 14:51:00: REGISTER_SQLITE: Using SQLite Library v3.40.1
+E           Dec 12 14:51:00: REGISTER_PCRE: Using PCRE2 Library v10.42 2022-12-11 (JIT)
+E           Dec 12 14:51:00: REGISTER_ARGON2: Using Argon2 version 19
+E           Dec 12 14:51:00: REGISTER_SPELLCHECK: v1.0 (Aspell Library v0.60.8)
+E           Dec 12 14:51:00: REGISTER_CURL: Using libcurl version libcurl/7.88.1 OpenSSL/3.0.22 zlib/1.2.13 brotli/1.0.9 zstd/1.5.4 libidn2/2.3.3 libpsl/0.21.2 (+libidn2/2.3.3) libssh2/1.10.0 nghttp2/1.52.0 librtmp/2.3 OpenLDAP/2.5.13
+E           Dec 12 14:51:00: LOADING: /tmp/moo_conformance_dsjax5m1/Test.db
+E           Dec 12 14:51:00: LOADING: Reading values pending finalization ...
+E           Dec 12 14:51:00: LOADING: Reading forked and suspended tasks ...
+E           Dec 12 14:51:00: LOADING: Reading list of formerly active connections ...
+E           Dec 12 14:51:00: LOADING: Reading 16 objects ...
+E           Dec 12 14:51:00: LOADING: Done reading 16 objects ...
+E           Dec 12 14:51:00: VALIDATING the object hierarchies ...
+E           Dec 12 14:51:00: VALIDATE: Phase 1: Check for invalid objects ...
+E           Dec 12 14:51:00: VALIDATE: Phase 2: Check for cycles ...
+E           Dec 12 14:51:00: VALIDATE: Phase 3: Check for inconsistencies ...
+E           Dec 12 14:51:00: VALIDATING the object hierarchies ... finished.
+E           Dec 12 14:51:00: LOADING: Reading 19 MOO verb programs ...
+E           Dec 12 14:51:00: LOADING: Done reading 19 verb programs ...
+E           Dec 12 14:51:00: VALIDATE: Check for self-referential waifs ...
+E           Dec 12 14:51:00: LOADING: /tmp/moo_conformance_dsjax5m1/Test.db done, will dump new database on /tmp/moo_conformance_dsjax5m1/Test.db.new
+E           Dec 12 14:51:00: INTERN: 279 allocations saved, 1544 bytes
+E           Dec 12 14:51:00: INTERN: at end, 116 entries in a 10007 bucket hash table.
+E           Dec 12 14:51:00: CACHE: Loaded protect cache for 238 builtin functions
+E           Dec 12 14:51:00: RANDOM: seeding from /dev/urandom
+E           Dec 12 14:51:00: LISTEN: #0 now listening on 0.0.0.0 [0.0.0.0], port 14522
+E           Dec 12 14:51:00: LISTEN: #0 now listening on :: [::], port 14522
+E           Dec 12 14:51:00: ACCEPT: #-2 on 0.0.0.0 [0.0.0.0], port 14522 from localhost [127.0.0.1], port 54086
+E           Dec 12 14:51:00: CLIENT DISCONNECTED: #-2 on localhost
+E           Dec 12 14:51:00: ACCEPT: #-3 on 0.0.0.0 [0.0.0.0], port 14522 from localhost [127.0.0.1], port 54092
+E           Dec 12 14:51:00: ### WIZARDED: #16 by programmer #3
+E           Dec 12 14:51:00: #0:do_login_command (this == #0), line 17:  Wizard bit set.
+E           Dec 12 14:51:00: (End of traceback)
+E           Dec 12 14:51:00: CONNECTED: #-3 is now  (#16) on localhost
+E           Dec 12 14:51:00: *** PANIC: Can't happen in bf_recycle
+E           Dec 12 14:51:00: *** #13:s1 (this == #13), line 3:  server panic
+E           Dec 12 14:51:00: *** (End of traceback)
+E           Dec 12 14:51:00: PANIC-DUMPING on /tmp/moo_conformance_dsjax5m1/Test.db.new.PANIC ...
+E           Dec 12 14:51:00: PANIC-DUMPING: Writing values pending finalization ...
+E           Dec 12 14:51:00: PANIC-DUMPING: Writing forked and suspended tasks ...
+E           Dec 12 14:51:00: PANIC-DUMPING: Writing list of formerly active connections ...
+E           Dec 12 14:51:00: PANIC-DUMPING: Writing 17 objects ...
+E           Dec 12 14:51:00: PANIC-DUMPING: Done writing 17 objects ...
+E           Dec 12 14:51:00: PANIC-DUMPING: Writing 19 MOO verb programs ...
+E           Dec 12 14:51:00: PANIC-DUMPING: Done writing 19 verb programs ...
+E           Dec 12 14:51:00: PANIC-DUMPING on /tmp/moo_conformance_dsjax5m1/Test.db.new.PANIC finished
+E           
+E           --- end server log tail ---
+
+/mnt/c/Users/Q/code/moo-conformance-tests/src/moo_conformance/server.py:617: ManagedServerLifecycleError</failure></testcase><testcase classname="test_conformance" name="test_yaml_conformance[cross_engine_generated.yaml::generated_01af6e9f5df9c8da]" time="0.668"><failure message="moo_conformance.runner.AssertionError: Test 'step '&quot;7 compare&quot;;&#10;h = #0.cross_engi...'' expected value 1, but got ['no restart', [['return', [[1, [1, [2, ['E_RANGE', '3', ['E_RANGE', '4', 0]], 1, 'create']]], ['E_RANGE', '5', [1, [6, [7, [1, [8, [9, 0], 'eval']]], 'eval']]]]], [['p2', 'an object'], ['h2', [2, ['E_RANGE', '3', ['E_RANGE', '4', 0]], 1, 'create']]]], 'restarted', [['return', [[1, [0, [2, ['E_RANGE', '3', ['E_RANGE', '4', 0]], 1, 'create']]], ['E_RANGE', '5', [1, [6, [7, [1, [8, [9, 0], 'eval']]], 'eval']]]]], [['p2', 'an object'], ['h2', [2, ['E_RANGE', '3', ['E_RANGE', '4', 0]], 1, 'create']]]]]">runner = &lt;moo_conformance.runner.YamlTestRunner object at 0x73377bcf4ad0&gt;
+yaml_test_case = (MooTestSuite(name='cross_engine_generated', description='toast self restart', version='1.0', skip=False, server_db=No...ange=None, satisfies=None, notifications=None, output=None), cleanup=[], timeout_ms=120000, provides=None, assumes=[]))
+moo_config = {'log_file': '/tmp/moo_conformance_tjwjojun/server.log', 'managed_server': '1', 'named_log_file': None, 'posix_signals': '1', ...}
+case_profile_features = {'option.OUTBOUND_NETWORK': True, 'option.PROMOTE_NUMBERS': False, 'runtime.arch_bits': 64}
+
+    @pytest.mark.conformance
+    def test_yaml_conformance(runner, yaml_test_case, moo_config, case_profile_features):
+        """Run a single YAML test case.
+    
+        Args:
+            runner: YamlTestRunner fixture
+            yaml_test_case: (suite, test) tuple from parametrization
+            moo_config: dict of available config values for requires.config checks
+            case_profile_features: declared capabilities for this selection profile
+        """
+        suite, test = yaml_test_case
+    
+        _skip_declared_yaml_case(suite, test)
+    
+        _enforce_suite_config_requirements(suite, moo_config)
+        runner.prepare_suite_environment(suite)
+        _enforce_suite_requirements(suite, runner, moo_config, case_profile_features)
+        _enforce_skip_condition(test, runner, case_profile_features)
+        _enforce_test_requirements(test, runner, case_profile_features)
+    
+        if _uses_managed_restart(test) and moo_config.get("managed_server") is None:
+            pytest.skip(config_skip_reason("managed_server"))
+    
+        # With --restart-server-command this test continues on a second engine,
+        # which must meet the same requirements.
+        restart_engine = getattr(runner, "restart_engine", None)
+        if restart_engine is not None and keeps_database_across_restart(test):
+            restart_config = {**moo_config, "named_log_file": restart_engine.named_log_file}
+            with _probing_restart_engine():
+                _enforce_suite_requirements(
+                    suite, restart_engine, restart_config, restart_engine.profile_features
+                )
+                _enforce_skip_condition(test, restart_engine, restart_engine.profile_features)
+                _enforce_test_requirements(test, restart_engine, restart_engine.profile_features)
+    
+        # Run suite setup if not already done
+        runner.run_suite_setup(suite)
+    
+        # Run the test
+&gt;       runner.run_test(test)
+
+/mnt/c/Users/Q/code/moo-conformance-tests/src/moo_conformance/test_conformance.py:498: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+/mnt/c/Users/Q/code/moo-conformance-tests/src/moo_conformance/runner.py:477: in run_test
+    self._run_test(test)
+/mnt/c/Users/Q/code/moo-conformance-tests/src/moo_conformance/runner.py:508: in _run_test
+    self._execute_steps(test)
+/mnt/c/Users/Q/code/moo-conformance-tests/src/moo_conformance/runner.py:869: in _execute_steps
+    self._verify_expectation(step.expect, result, step_desc)
+/mnt/c/Users/Q/code/moo-conformance-tests/src/moo_conformance/runner.py:1598: in _verify_expectation
+    self._verify_value(expect.value, result.value, context)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;moo_conformance.runner.YamlTestRunner object at 0x73377bcf4ad0&gt;
+expected = 1
+actual = ['no restart', [['return', [[1, [1, [...]]], ['E_RANGE', '5', [1, [...]]]]], [['p2', 'an object'], ['h2', [2, ['E_RANG...[0, [...]]], ['E_RANGE', '5', [1, [...]]]]], [['p2', 'an object'], ['h2', [2, ['E_RANGE', '3', [...]], 1, 'create']]]]]
+test_name = 'step \'"7 compare";\nh = #0.cross_engi...\''
+
+    def _verify_value(self, expected: Any, actual: Any, test_name: str) -&gt; None:
+        """Verify exact value match."""
+        if not self._values_equal(expected, actual):
+&gt;           raise AssertionError(
+                f"Test '{test_name}' expected value {expected!r}, but got {actual!r}"
+            )
+E           moo_conformance.runner.AssertionError: Test 'step '"7 compare";
+E           h = #0.cross_engi...'' expected value 1, but got ['no restart', [['return', [[1, [1, [2, ['E_RANGE', '3', ['E_RANGE', '4', 0]], 1, 'create']]], ['E_RANGE', '5', [1, [6, [7, [1, [8, [9, 0], 'eval']]], 'eval']]]]], [['p2', 'an object'], ['h2', [2, ['E_RANGE', '3', ['E_RANGE', '4', 0]], 1, 'create']]]], 'restarted', [['return', [[1, [0, [2, ['E_RANGE', '3', ['E_RANGE', '4', 0]], 1, 'create']]], ['E_RANGE', '5', [1, [6, [7, [1, [8, [9, 0], 'eval']]], 'eval']]]]], [['p2', 'an object'], ['h2', [2, ['E_RANGE', '3', ['E_RANGE', '4', 0]], 1, 'create']]]]]
+
+/mnt/c/Users/Q/code/moo-conformance-tests/src/moo_conformance/runner.py:1649: AssertionError</failure></testcase></testsuite></testsuites>
