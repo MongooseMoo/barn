@@ -4,6 +4,8 @@ import (
 	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
+	"unsafe"
+	"weak"
 )
 
 // MOO string positions and lengths count characters. A character is one
@@ -81,16 +83,48 @@ func SplitChars(s string) []string {
 	return chars
 }
 
-// StrCharLen returns the character count of a TYPE_STR value. The count is
-// cached on the string's immutable payload.
+// StrCharLen returns the character count of a TYPE_STR value.
 func (v Value) StrCharLen() int {
-	return v.strRep().charCount()
+	_ = payloadTag[v.tag^int32(TYPE_STR)]
+	if v.n == 0 {
+		if v.ref == nil {
+			return 0
+		}
+		return (*strRep)(v.ref).charCount()
+	}
+	data, size := (*byte)(v.ref), int(v.n)
+	if size < minCachedStringBytes {
+		return utf8.RuneCountInString(unsafe.String(data, size))
+	}
+	return longStringCharCount(data, size)
+}
+
+type stringCharCount struct {
+	data  weak.Pointer[byte]
+	bytes int
+	chars int
+}
+
+const minCachedStringBytes = 256
+
+// Repeated length and index operations on long inline strings should not
+// repeatedly scan them. Limit the retained counts and let stale entries lose
+// their backing bytes to the GC, including when the string was a substring.
+var longStringCharCounts [256]atomic.Pointer[stringCharCount]
+
+func longStringCharCount(data *byte, bytes int) int {
+	addr := uintptr(unsafe.Pointer(data))
+	hash := addr>>4 ^ addr>>12 ^ uintptr(bytes)
+	slot := &longStringCharCounts[hash&uintptr(len(longStringCharCounts)-1)]
+	if entry := slot.Load(); entry != nil && entry.bytes == bytes && entry.data.Value() == data {
+		return entry.chars
+	}
+	chars := utf8.RuneCountInString(unsafe.String(data, bytes))
+	slot.Store(&stringCharCount{data: weak.Make(data), bytes: bytes, chars: chars})
+	return chars
 }
 
 func (r *strRep) charCount() int {
-	if r == emptyStrRep {
-		return 0
-	}
 	if n := atomic.LoadInt64(&r.chars); n != 0 {
 		return int(n)
 	}
@@ -107,7 +141,7 @@ func (r *strRep) charCount() int {
 // StrIsSingleByte reports whether every character of a TYPE_STR value is one
 // byte, so character positions are byte offsets.
 func (v Value) StrIsSingleByte() bool {
-	return v.StrCharLen() == v.strRep().byteLen()
+	return v.StrCharLen() == v.strByteLen()
 }
 
 func charCountBytes(b []byte) int {

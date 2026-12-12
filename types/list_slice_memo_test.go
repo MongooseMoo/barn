@@ -4,12 +4,13 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"unsafe"
 	"weak"
 )
 
 func TestListSliceMemoCopiesAndKeepsOnlyWeakReferences(t *testing.T) {
 	var memo ListSliceMemo
-	makeSlice := func() (Value, weak.Pointer[sliceList], weak.Pointer[strRep]) {
+	makeSlice := func() (Value, weak.Pointer[sliceList], weak.Pointer[byte]) {
 		elements := make([]Value, 1024)
 		for i := range elements {
 			elements[i] = NewInt(int64(i))
@@ -29,7 +30,7 @@ func TestListSliceMemoCopiesAndKeepsOnlyWeakReferences(t *testing.T) {
 		if got := changed.SliceWithMemo(51, 150, &check); got.Get(1).Int() != -1 || reused.Get(1).Int() != 50 {
 			t.Fatal("derived source changed the previously returned range")
 		}
-		return reused, weak.Make(source.sliceList()), weak.Make(unselected.strRep())
+		return reused, weak.Make(source.sliceList()), weak.Make(unsafe.StringData(unselected.Str()))
 	}
 	result, source, outside := makeSlice()
 	runtime.GC()

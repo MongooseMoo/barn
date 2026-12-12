@@ -22,17 +22,16 @@ import (
 //     renumbered). Two INTERNAL tags live OUTSIDE that range and are never
 //     persisted or externally observable: tagNone (cleared/absent) and
 //     tagUnbound (a declared-but-unbound local).
-//   - n: the inline scalar payload, or for compact small maps (TYPE_MAP with
-//     1..16 entries) the entry count. For scalars it holds an int64
+//   - n: the inline scalar payload, an ordinary string's byte length, or
+//     a compact small map's entry count. For scalars it holds an int64
 //     (bit-reinterpreted via uint64), a float64 (math.Float64bits), an object
 //     id, an error code, or a bool (0/1). Scalars carry no pointer, so they
 //     never allocate and the GC never scans them — this is the whole point of
 //     the de-box.
-//   - ref: the heap payload for the reference types str/list/map/waif
-//     (*strRep, *sliceList, *flatMapHeader or *goMap, *waifRep); nil for
-//     scalars. It is a real pointer-typed field so the garbage collector keeps
-//     the payload alive and may relocate it. NEVER store a uintptr here — the
-//     GC would not trace it.
+//   - ref: ordinary string bytes, or the payload for append/splice strings,
+//     lists, maps and waifs. A string with n == 0 and non-nil ref has a
+//     *strRep payload. Empty strings and scalars have nil ref. This is a
+//     real pointer so the garbage collector keeps the backing storage alive.
 //   - finalization: the construction-time proof for anonymous and WAIF roots.
 //     Cold collections still resolve their contents through their own cache.
 //
@@ -170,7 +169,7 @@ func (v Value) Truthy() bool {
 	case TYPE_BOOL:
 		return v.n != 0
 	case TYPE_STR:
-		return v.strRep().byteLen() > 0
+		return v.ref != nil
 	case TYPE_LIST:
 		return v.sliceList().Len() > 0
 	case TYPE_MAP:
@@ -248,7 +247,7 @@ func (v Value) Equal(other Value) bool {
 	case TYPE_BOOL:
 		return (other.tag == int32(TYPE_BOOL) || other.tag == int32(TYPE_INT)) && v.n == other.n
 	case TYPE_STR:
-		return other.tag == int32(TYPE_STR) && equalStrings(v.strRep().str(), other.strRep().str())
+		return other.tag == int32(TYPE_STR) && equalStrings(v.Str(), other.Str())
 	case TYPE_LIST:
 		return other.tag == int32(TYPE_LIST) && v.sliceList().equal(other.sliceList())
 	case TYPE_MAP:
@@ -278,7 +277,7 @@ func (v Value) Identical(other Value) bool {
 	case TYPE_INT, TYPE_OBJ, TYPE_ANON, TYPE_ERR, TYPE_BOOL, TYPE_FLOAT:
 		return v.n == other.n
 	case TYPE_STR:
-		return v.strRep().str() == other.strRep().str()
+		return v.Str() == other.Str()
 	case TYPE_LIST:
 		a, b := v.sliceList().elements, other.sliceList().elements
 		if len(a) != len(b) {
@@ -342,7 +341,7 @@ func asciiHex(b byte) (byte, bool) {
 func (v Value) Len() int {
 	switch TypeCode(v.tag) {
 	case TYPE_STR:
-		return v.strRep().byteLen()
+		return v.strByteLen()
 	case TYPE_LIST:
 		return v.sliceList().Len()
 	case TYPE_MAP:
@@ -357,11 +356,10 @@ func (v Value) Len() int {
 
 // ---- heap payload helpers ----------------------------------------------
 //
-// These cast the ref word back to its concrete payload pointer. They are the
-// only place unsafe.Pointer is dereferenced. Typed methods such as Str, Get
-// and MapGet call them without checking the tag themselves, so each cast
-// checks it: a caller that skipped its Type() check gets a panic instead of
-// reading one payload type as another. The check is a bounds check on a
+// These cast the ref word back to its concrete payload pointer. Typed methods
+// such as Get and MapGet call them without checking the tag themselves, so
+// each cast checks it. A caller that skipped its Type() check gets a panic
+// instead of reading one payload type as another. The check is a bounds check on a
 // one-element array: index 0 only for the expected tag, an index-out-of-range
 // panic otherwise. A panic call would put these and the typed methods built
 // on them over the inlining budget.
@@ -370,6 +368,9 @@ var payloadTag [1]struct{}
 
 func (v Value) strRep() *strRep {
 	_ = payloadTag[v.tag^int32(TYPE_STR)]
+	if v.n != 0 {
+		return nil
+	}
 	return (*strRep)(v.ref)
 }
 
