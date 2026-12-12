@@ -175,3 +175,79 @@ and `handle_uncaught_error` `E_PROPNF`; none belonged to the one measured
 foreground task. Phase receipts, structured exceptions and the failed
 second-publication criterion are retained. A prior launch refused a partial
 catalog copy at SHA-256 admission and ran no commands.
+
+## Matched Windows player commands during dumps
+
+The terminal controller accepted eight arms, in this order: one player
+running, one held, 16 held, 16 running, 16 running, 16 held, one held,
+one running. All eight ended `exit=0 loaded=0`, after the #425 and
+#427 series released the workstation. One earlier running arm was
+excluded because CI workers arrived during measurement. It remains
+in the controller log with its command outcomes and two coherent
+reloads. The Mac pilot remains excluded.
+
+The eight arms started from the same 249,648,936-byte prepared copy
+of the October 13 archive (SHA-256
+`c20d495e6900da0c691385f4e7f81ab0c78038475b0054cfce69000fbbd8affb`),
+the same October 11 sound catalog documented above, and the same
+Windows diagnostic binary (SHA-256
+`89b9140892d9c6d42b4c0f06f270d6a6ed87563bbebf766bbe40387896556956`).
+The runner used the same seed, roster per player count, mix, 60-second
+settle, two-second warmup, 30-second submission window and 20-second
+command timeout. Automatic checkpoints were disabled. A control
+connection requested both actual MOO dumps, and separately alternated
+atomic probe writes with reads. The held control changes the duration
+of the admission barrier in the same instrumented executable.
+
+Latency spans socket send to terminal acknowledgement, measured with a
+monotonic clock. Native task outcomes determine which replies represent
+commits. The dump columns include commands whose intervals intersect
+the corresponding first or replacement dump. A command can overlap two
+successive dumps. Whole-window p99 uses committed commands. Held dump
+counts are too small for an independent p99 estimate.
+
+| Arm | Committed / aborted | Whole-window p99, ms | First / replacing dump, ms | Overlap commits, first / replacing | Overlap max, first / replacing, ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 running | 1,382 / 0 | 379 | 4,074 / 4,732 | 200 / 208 | 443 / 447 |
+| 1 held | 1,045 / 0 | 422 | 4,181 / 4,464 | 3 / 2 | 4,095 / 4,471 |
+| 16 held | 2,284 / 7 | 4,164 | 4,128 / 4,802 | 44 / 36 | 5,191 / 5,191 |
+| 16 running | 3,322 / 7 | 1,634 | 4,840 / 5,340 | 489 / 448 | 2,390 / 2,657 |
+| 16 running | 3,031 / 7 | 1,864 | 4,811 / 5,609 | 515 / 605 | 1,960 / 2,459 |
+| 16 held | 2,555 / 5 | 3,978 | 4,064 / 4,403 | 52 / 31 | 4,909 / 4,909 |
+| 1 held | 1,037 / 0 | 401 | 3,980 / 5,113 | 5 / 2 | 3,951 / 5,127 |
+| 1 running | 1,291 / 0 | 429 | 4,030 / 4,725 | 178 / 185 | 444 / 469 |
+
+The running one-player dump-window p99 ranged from 138 to 429 ms
+over 178–208 commits per dump. At 16 players it ranged from 1,787 to
+2,355 ms over 448–605 commits per dump. Whole-window p99 improved
+in both 16-player pairs. The one-player whole-window measurements
+overlap. In all four pairs, the worst delay for commands overlapping
+a dump was lower when admission reopened before materialization.
+
+| Running phase, ms | Wall duration range | Wholly enclosed committed player commands per dump | Wholly enclosed probe writes per dump |
+| --- | ---: | ---: | ---: |
+| Admission drain | 113–753 | | |
+| Full admission barrier | 118–917 | | |
+| Materialization and detach | 807–1,100 | 29–179 | 12–25 |
+| Encoding | 2,536–2,770 | 102–313 | 28–69 |
+| Filesystem publication | 324–952 | 8–63 | 3–18 |
+
+All three long phases of every held dump had zero wholly enclosed
+committed player commands and zero wholly enclosed probe writes.
+The eight accepted arms recorded 15,947 commits, 26 aborted
+foreground commands, no unknown native outcomes and no transport
+failures. All sixteen captures had coherent reloads and contiguous
+probe writes with monotone reads. No checkpoint hook failure was
+recorded. Background exceptions remain visible in the private logs.
+
+This completes the outstanding end-to-end player measurement.
+The original writer-delay, enclosed-commit, peak RSS and live-heap
+budgets apply to the earlier paired writer experiment, where all six
+pairs passed. The player series measures the additional socket outcome
+and phase behavior. Its results do not change those budgets or imply
+that the capture pause is zero.
+
+The serialized controller ledger, excluded arm and phase summaries
+are preserved under `.tmp/269/players`. The per-arm raw inputs,
+server logs, native task receipts, and preserved database generations
+remain private in their original Windows arm directories.
