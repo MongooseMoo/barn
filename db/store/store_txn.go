@@ -141,8 +141,6 @@ type localPropWrite struct {
 	key       string
 	obj       *Object
 	pw        *propertyWrite
-	baseIdx   int32
-	setIdx    int
 }
 
 type StoreTxn struct {

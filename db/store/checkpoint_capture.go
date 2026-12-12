@@ -252,13 +252,8 @@ func (c *CheckpointCapture) materialize(shareNames bool) (Snapshot, SnapshotValu
 			if !obj.recycled && !obj.anonymous {
 				visit(obj.lastMove)
 				// Shared base slots are clear placeholders without values.
-				if slots := obj.properties.s; slots != nil {
-					for _, slot := range slots.set {
-						visit(slot.prop.value)
-					}
-					for _, prop := range slots.over {
-						visit(prop.value)
-					}
+				for _, prop := range obj.properties.stored() {
+					visit(prop.value)
 				}
 			}
 		}

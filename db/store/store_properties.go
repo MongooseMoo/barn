@@ -36,7 +36,7 @@ func copyInheritedProperties(parents []types.ObjID, owner types.ObjID, object fu
 				result = propTable{s: &propState{base: base}}
 				continue
 			}
-			result = newPropTable(current.properties.count())
+			result = newPropTable()
 		}
 		for name, prop := range current.properties.all() {
 			// Keys are canonical on every object, so a direct hit suffices.
@@ -47,7 +47,7 @@ func copyInheritedProperties(parents []types.ObjID, owner types.ObjID, object fu
 				// A later ancestor or parent adds a name. Build the union through
 				// the ordinary representation so shareCreatedProperties interns
 				// the complete shape, rather than retaining private placeholders.
-				union := newPropTable(result.count() + current.properties.count())
+				union := newPropTable()
 				for key, slot := range result.all() {
 					union.put(key, slot)
 				}
@@ -58,7 +58,7 @@ func copyInheritedProperties(parents []types.ObjID, owner types.ObjID, object fu
 	}
 
 	if result.s == nil {
-		return newPropTable(0)
+		return newPropTable()
 	}
 	return result
 }

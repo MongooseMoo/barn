@@ -30,7 +30,7 @@ func NewObjectBuilder(id types.ObjID) *ObjectBuilder {
 	return &ObjectBuilder{obj: &Object{
 		id:         id,
 		lastMove:   types.NewEmptyMap(),
-		properties: newPropTable(0),
+		properties: newPropTable(),
 	}}
 }
 
@@ -165,8 +165,8 @@ func (b *ObjectBuilder) ResolveLoadedSlots(layout *SlotLayout, pool *PropSharePo
 
 // ResetProperties replaces the entire property map and property order.
 // Incoming maps are display-keyed; this is the canonicalization boundary. The
-// builder takes ownership of the map and canonicalizes it IN PLACE (re-keying
-// non-lowercase entries), so the common all-lowercase load stays zero-alloc.
+// builder takes ownership of the map and canonicalizes it in place before
+// building the property slots.
 func (b *ObjectBuilder) ResetProperties(props map[string]Property, order []string) {
 	var rekey []string
 	for name := range props {

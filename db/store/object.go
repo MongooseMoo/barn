@@ -264,7 +264,7 @@ func NewObject(id types.ObjID, owner types.ObjID) *Object {
 		contents:         []types.ObjID{},
 		location:         types.ObjNothing,
 		lastMove:         types.NewEmptyMap(),
-		properties:       newPropTable(0),
+		properties:       newPropTable(),
 		flags:            0, // Default: not readable or writable (MOO semantics)
 		chparentChildren: make(map[types.ObjID]bool),
 	}

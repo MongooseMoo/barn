@@ -127,7 +127,7 @@ func (tx *StoreTxn) ownFacets(objID types.ObjID, obj *Object, facets objectFacet
 	if missing&facetProperties != 0 {
 		// A numbered image's slots are immutable. Commit applies the staged
 		// writes to its own image, independently of this private view.
-		obj.properties = obj.properties.cloneState(!obj.anonymous)
+		obj.properties = obj.properties.clone()
 	}
 	if missing&facetPropOrder != 0 {
 		obj.propOrder = slices.Clone(obj.propOrder)

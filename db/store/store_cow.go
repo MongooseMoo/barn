@@ -357,7 +357,7 @@ func (tx *StoreTxn) applyTailWrites(img *Object, w *objectWrites, ts uint64, wai
 		// edges on other objects were staged as their relationship deltas.
 		img.contents = []types.ObjID{}
 		img.location = types.ObjNothing
-		img.properties = newPropTable(0)
+		img.properties = newPropTable()
 		img.recycled = true
 		img.flags = img.flags.Set(FlagRecycled | FlagInvalid)
 		stampObjectAll(img, ts)
