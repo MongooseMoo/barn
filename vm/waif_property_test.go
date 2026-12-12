@@ -173,6 +173,44 @@ func TestWaifPropertyFollowsClassLifecycle(t *testing.T) {
 	checkUnavailable("local", types.E_INVIND)
 }
 
+func TestWaifClassReadUsesStagedInheritedValue(t *testing.T) {
+	s := dbstore.NewStore()
+	direct := s.DirectTxn()
+	parent, ec := direct.CreateObject(nil, 0)
+	if ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	class, ec := direct.CreateObject([]types.ObjID{parent}, 0)
+	if ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec := direct.DefineProperty(parent, ":value", dbstore.NewProperty(types.NewInt(1), 0, dbstore.PropRead|dbstore.PropWrite, false, true)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	waif := types.NewWaif(class, 0)
+	s.RegisterWaif(class, waif)
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	machine := NewVM(s, nil)
+	machine.Context = &task.Context{Store: s, StoreTxn: tx}
+	assertValue := func(want int64) {
+		t.Helper()
+		if err := machine.getWaifProp(waif, "value"); err != nil {
+			t.Fatal(err)
+		}
+		if got := machine.Pop(); !got.Identical(types.NewInt(want)) {
+			t.Fatalf("WAIF value = %v, want %d", got, want)
+		}
+	}
+	assertValue(1)
+	if ec := tx.SetPropertyValue(parent, ":value", types.NewInt(2)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	assertValue(2)
+	machine.Context.StoreTxn = direct
+	assertValue(1)
+}
+
 func TestWaifContainmentSeesPrivateWrites(t *testing.T) {
 	s := dbstore.NewStore()
 	direct := s.DirectTxn()
