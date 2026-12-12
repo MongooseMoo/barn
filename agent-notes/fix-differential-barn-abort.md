@@ -24,6 +24,17 @@ crashes on stay out of the public job log until the upstream Toast fix lands.
   so scripts/fuzz_report.py still files a Barn recovered panic on such a row
   as its own divergence class, without the program.
 
+- A row where Toast panicked (CRASHED, exit 134 with "*** PANIC:") and Barn
+  has a result is kind "toast crashed": its own report section, a summary
+  count (toast_crashed_pairs and a "- Toast crashed with a Barn result" line),
+  neither compared nor inconclusive. The known Toast crashes are upstream bugs
+  reported privately and must not keep the differential red. Toast TIMED_OUT
+  and KILLED rows with a Barn result stay "aborted on toast" (inconclusive). A
+  Barn recovered panic on a crashed row is still a divergence.
+- corpus1 retained representatives + `return 1 + 2;`: exit 0, success,
+  {"aborted on both": 13, "match": 1, "toast crashed": 6}. corpus1 alone is
+  still inconclusive only because it has zero completed comparisons.
+
 ## Decisions and why
 
 - Only "Error: E_MAXREC" counts as a Barn abort. Every other E_MAXREC (frame

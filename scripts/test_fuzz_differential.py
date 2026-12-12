@@ -689,6 +689,39 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(data["rows"][0]["kind"], "aborted on barn")
 
+    def test_toast_crash_with_barn_result_is_its_own_kind_and_not_inconclusive(self):
+        # Run 48941805156: Toast panicked (exit 134, "*** PANIC:") on probes
+        # Barn answered, e.g. MAPINSERT on `return ([])[[^ -> 1]];`. Those
+        # Toast bugs are reported upstream; they are listed, not compared, and
+        # do not keep the run red.
+        completed = value("F00001")
+        raised = '=> {"F00002", "raised", E_TYPE, "Type mismatch", 0}'
+        code, data, report = self.run_campaign([completed, CRASH], [completed, raised])
+        self.assertEqual(code, 0)
+        summary = data["summary"]
+        self.assertEqual(summary["outcome"], "success")
+        self.assertEqual(data["rows"][1]["kind"], "toast crashed")
+        self.assertEqual(summary["counts"], {"match": 1, "toast crashed": 1})
+        self.assertEqual(summary["toast_crashed_pairs"], 1)
+        self.assertEqual(summary["aborted_pairs"], 0)
+        self.assertIn("## toast crashed (1)", report)
+        self.assertIn("- Toast crashed with a Barn result (known Toast bugs, not compared): 1", self.log)
+        self.assertIn("## toast crashed (1)", self.log)
+
+    def test_toast_crash_does_not_hide_a_barn_panic(self):
+        code, data, _ = self.run_campaign([value("F00001"), CRASH],
+                                          [value("F00001"), results(BARN_STDOUT)[3]])
+        self.assertEqual(code, 1)
+        self.assertEqual(data["rows"][1]["kind"], "divergence")
+        self.assertEqual(data["summary"]["recovered_panics"], ["Error: internal error: boom"])
+
+    def test_toast_timeout_with_barn_result_stays_inconclusive_beside_a_crash(self):
+        code, data, _ = self.run_campaign([value("F00001"), CRASH, HANG],
+                                          [value("F00001"), value("F00002"), value("F00003")])
+        self.assertEqual(code, 2)
+        self.assertEqual([row["kind"] for row in data["rows"]], ["match", "toast crashed", "aborted on toast"])
+        self.assertEqual(data["summary"]["outcome"], "inconclusive")
+
     def test_toast_crash_source_stays_out_of_the_job_log(self):
         # Barn is public and the Toast crash is not fixed upstream yet: the
         # job log names the crashing row, the artifact keeps its program.

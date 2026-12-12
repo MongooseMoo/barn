@@ -37,7 +37,9 @@ divergence.
 Exit status: 0 positive completed coverage with no divergence or unknown outcome,
 1 divergences (listed in ``<out>/report.md``), 2 inconclusive (zero completed
 pairs, one-sided aborts, or malformed/incomplete output). Known both-engine
-aborts can coexist with success, but are reported as partial coverage.
+aborts can coexist with success, but are reported as partial coverage, as can
+"toast crashed" rows: Toast panicked where Barn has a result, a Toast bug that
+is listed and counted but neither compared nor inconclusive.
 """
 
 from __future__ import annotations
@@ -631,6 +633,12 @@ def main() -> int:
             kind = "divergence"
         elif t_raw in ABORTED and b_raw in BARN_ABORTED:
             kind = "aborted on both"
+        elif t_raw == CRASHED and b is not None:
+            # The pinned Toast panicked where Barn has a result: a Toast bug
+            # (reported upstream), so nothing to compare. Listed under its own
+            # kind; unlike a Toast timeout or outside kill it does not make
+            # the run inconclusive.
+            kind = "toast crashed"
         elif (t_raw in ABORTED and b is not None) or (b_raw in BARN_ABORTED and t is not None):
             kind = "aborted on " + ("toast" if t is None else "barn")
         elif t is None or b is None:
@@ -660,6 +668,7 @@ def main() -> int:
         "aborted_pairs": sum(counts.get(kind, 0) for kind in
                              ("aborted on both", "aborted on toast", "aborted on barn")),
         "unknown_pairs": counts.get("unknown", 0),
+        "toast_crashed_pairs": counts.get("toast crashed", 0),
         "partial": completed != len(programs),
         "counts": counts, "record_errors": record_errors, "recovered_panics": recovered_panics,
         "timeouts": timeouts, "killed": killed, "crashed": crashed, "lanes": corpus_lanes,
@@ -670,6 +679,7 @@ def main() -> int:
         f"- outcome: {summary['outcome']}; partial coverage: {summary['partial']}",
         f"- programs loaded: {summary['loaded']}; eligible: {len(programs)}; completed comparisons: {completed}",
         f"- results: {json.dumps(counts, sort_keys=True)}",
+        f"- Toast crashed with a Barn result (known Toast bugs, not compared): {summary['toast_crashed_pairs']}",
         f"- record errors: {json.dumps(record_errors)}",
         f"- recovered Barn panics: {json.dumps(recovered_panics)}",
         f"- timed out (harness killed the engine): {json.dumps(timeouts)}",
@@ -715,7 +725,7 @@ def row_sections(rows: list[dict], public: bool) -> list[str]:
     the program, and the choice bytes that render it, of a row Toast crashed
     on (see WITHHELD_SOURCE); its key, class and results stay."""
     lines = []
-    for kind in ("divergence", "aborted on barn", "aborted on toast", "aborted on both", "unknown"):
+    for kind in ("divergence", "aborted on barn", "aborted on toast", "toast crashed", "aborted on both", "unknown"):
         listed = [r for r in rows if r["kind"] == kind]
         if listed:
             lines += [f"## {kind} ({len(listed)})", ""]
