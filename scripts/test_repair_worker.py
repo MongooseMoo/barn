@@ -9,35 +9,37 @@ from unittest import mock
 import repair_worker
 
 
+def run_process(labels, stage="repair", outcome="policy-block"):
+    """process() on item 1124 with a fake API and this Codex outcome; (done, label changes, dispatches)."""
+    calls = []
+
+    def api(path, *args):
+        calls.append((path, args))
+        if path.endswith("/labels") and not args:
+            return [{"name": name} for name in labels]
+        if "/pulls?" in path or "/comments?" in path:
+            return []
+        if path.endswith("/pulls/1124"):
+            return {"merged": False}
+        return None
+
+    result = {"outcome": outcome, "retry_at": "", "title": "", "evidence": "evidence"}
+    added = []
+    with mock.patch.object(repair_worker, "api", api), \
+            mock.patch.object(repair_worker, "label", lambda n, name, add: added.append((name, add))), \
+            mock.patch.object(repair_worker, "proposal", lambda *a: (result, None, None)):
+        done = repair_worker.process(types.SimpleNamespace(root=None, user=None, codex=None, retry_at=None),
+                                     stage, {"number": 1124})
+    dispatches = [args for path, args in calls if path.endswith("/dispatches")]
+    return done, added, dispatches
+
+
 class PolicyBlockTest(unittest.TestCase):
     """A Codex policy block hands the item to Claude unless Claude already
     failed on it (#1124: Codex's cyber-policy refusal left it with no repair)."""
 
-    def process(self, labels, stage="repair"):
-        calls = []
-
-        def api(path, *args):
-            calls.append((path, args))
-            if path.endswith("/labels") and not args:
-                return [{"name": name} for name in labels]
-            if "/pulls?" in path or "/comments?" in path:
-                return []
-            if path.endswith("/pulls/1124"):
-                return {"merged": False}
-            return None
-
-        result = {"outcome": "policy-block", "retry_at": "", "title": "", "evidence": ""}
-        added = []
-        with mock.patch.object(repair_worker, "api", api), \
-                mock.patch.object(repair_worker, "label", lambda n, name, add: added.append((name, add))), \
-                mock.patch.object(repair_worker, "proposal", lambda *a: (result, None, None)):
-            done = repair_worker.process(types.SimpleNamespace(root=None, user=None, codex=None, retry_at=None),
-                                         stage, {"number": 1124})
-        dispatches = [args for path, args in calls if path.endswith("/dispatches")]
-        return done, added, dispatches
-
     def test_policy_block_dispatches_claude(self):
-        done, added, dispatches = self.process(["claude-fix", "codex-repair"])
+        done, added, dispatches = run_process(["claude-fix", "codex-repair"])
         self.assertTrue(done)
         self.assertEqual(len(dispatches), 1)
         self.assertIn("inputs[provider]=claude", dispatches[0])
@@ -46,14 +48,37 @@ class PolicyBlockTest(unittest.TestCase):
         self.assertNotIn(("repair-needs-attention", True), added)
 
     def test_policy_block_after_claude_failed_needs_attention(self):
-        done, added, dispatches = self.process(["claude-fix", "codex-repair", "claude-unavailable"])
+        done, added, dispatches = run_process(["claude-fix", "codex-repair", "claude-unavailable"])
         self.assertTrue(done)
         self.assertEqual(dispatches, [])
         self.assertIn(("repair-needs-attention", True), added)
 
     def test_conformance_policy_block_dispatches_the_conformance_stage(self):
-        _, _, dispatches = self.process(["codex-conformance"], stage="conformance")
+        _, _, dispatches = run_process(["codex-conformance"], stage="conformance")
         self.assertIn("inputs[stage]=conformance", dispatches[0])
+
+
+class ExplainedOutcomeTest(unittest.TestCase):
+    """A repair that finds the cause shared with a named issue or PR (the repair
+    prompt's `duplicate`) marks the issue explained, so the fuzz reporter stops
+    commenting on its signature; it does not ask a maintainer to decide."""
+
+    def test_repair_duplicate_marks_the_issue_explained(self):
+        done, added, _ = run_process(["claude-fix", "codex-repair"], outcome="duplicate")
+        self.assertTrue(done)
+        self.assertIn(("fuzz-explained", True), added)
+        self.assertNotIn(("repair-needs-attention", True), added)
+
+    def test_unresolved_still_needs_attention(self):
+        _, added, _ = run_process(["claude-fix", "codex-repair"], outcome="unresolved")
+        self.assertIn(("repair-needs-attention", True), added)
+        self.assertNotIn(("fuzz-explained", True), added)
+
+    def test_duplicate_outside_the_repair_prompt_is_not_explained(self):
+        # Only .github/repair-prompts/repair.md defines `duplicate`.
+        _, added, _ = run_process(["alarm"], stage="investigation", outcome="duplicate")
+        self.assertIn(("repair-needs-attention", True), added)
+        self.assertNotIn(("fuzz-explained", True), added)
 
 
 class CompanionHandoffTest(unittest.TestCase):
