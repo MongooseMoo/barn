@@ -90,6 +90,19 @@ renewal disposition and replay's disposition now coexist in the field test.
 The WAIF memo starts fresh after renewal, and value sizing still carries
 when the attempt holds WAIF images.
 
+The post-measurement master merge combined the builtin registry's replay
+classification and the native unary fast path. Only native `typeof` with
+a pure, transactional signature uses the scalar path, and protected calls
+still dispatch through their wrappers. The replay refusal test now reads
+the same WAIF class property twice and confirms no bundle is written.
+Focused engine, VM and store tests passed, including the fresh child CLI
+fixture, range checkpoint charging, WAIF redefinition and renewal field
+dispositions. Pinned Elle accepted both healthy models for seed 412 and
+rejected the WAIF-read fault. Remaining local checker controls and the
+redundant standalone Windows rebuild were stopped to avoid competing with
+the timed Goodput run. Hosted checks will exercise the final merged source.
+The throughput and capture metrics remain attributed to the measured pair.
+
 ## PR draft
 
 **Title** Replay eligible failed foreground commands offline

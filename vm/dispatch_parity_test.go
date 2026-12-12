@@ -25,10 +25,14 @@ var dispatchParityCorpus = []struct {
 	{"int_loop", "x = 0; for i in [1..500]; x = x + i; endfor; return x;"},
 	{"nested_loop", "c = 0; for i in [1..30]; for j in [1..30]; c = c + 1; endfor; endfor; return c;"},
 	{"float_loop", "x = 0.0; for i in [1..200]; x = x + 1.5; endfor; return x;"},
+	{"native_unary_call", "x = 0; for i in [1..500]; x = typeof(i); endfor; return {x, ticks_left()};"},
 	{"mixed_add_promotes_or_errors", "x = 1; return x + 2.5;"},
 	{"string_add", `s = "a"; for i in [1..50]; s = s + "b"; endfor; return s;`},
 	{"list_build", "l = {}; for i in [1..100]; l = {@l, i}; endfor; return l;"},
 	{"list_index", "l = {1, 2, 3, 4, 5}; x = 0; for i in [1..100]; x = x + l[1 + (i % 5)]; endfor; return x;"},
+	{"list_modulo_index_assignment", "l = {1, 2, 3, 4, 5}; x = 0; for i in [-20..20]; x = l[1 + (i % 5)]; endfor; return x;"},
+	{"list_modulo_index_out_of_range", "l = {1}; x = l[1 + (3 % 5)]; return x;"},
+	{"list_modulo_index_zero_divisor", "l = {1}; x = l[1 + (3 % 0)]; return x;"},
 	{"while_loop", "i = 0; while (i < 100) i = i + 1; endwhile; return i;"},
 	{"if_chain", "c = 0; for i in [1..20]; if (i % 2 == 0) c = c + 1; elseif (i > 5) c = c - 1; else c = c * 2; endif; endfor; return c;"},
 	{"for_in_list", "s = 0; for x in ({1, 2, 3, 4, 5, 6}); s = s + x; endfor; return s;"},
@@ -273,6 +277,7 @@ func TestDispatchFastPathTickLimitExact(t *testing.T) {
 	}{
 		{"for_range", "c = 0; for i in [1..1000]; c = c + 1; endfor; return c;", 100},
 		{"while", "i = 0; while (i < 1000) i = i + 1; endwhile; return i;", 100},
+		{"native_unary", "return typeof(1);", 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			m, compile := newParityVM(t)

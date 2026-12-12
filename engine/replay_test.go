@@ -183,6 +183,9 @@ func TestReplayCaptureRefusesEffectsAndForks(t *testing.T) {
 func TestReplayCaptureRefusalReasons(t *testing.T) {
 	world := dbstore.NewStore()
 	addServerVerbTestObject(t, world, 2, dbstore.FlagUser|dbstore.FlagWizard)
+	if ec := world.DirectTxn().DefineProperty(2, ":amount", dbstore.NewProperty(types.NewInt(3), 2, dbstore.PropRead, false, true)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
 	anonymous, ec := world.DirectTxn().CreateObject(nil, 2, true)
 	if ec != types.E_NONE {
 		t.Fatal(ec)
@@ -222,8 +225,12 @@ func TestReplayCaptureRefusalReasons(t *testing.T) {
 			rt.session.RestoreReplayOptions(&task.PendingServerOptions{})
 		}, true, false},
 		{"waif read", func(t *testing.T, _ *Task, ctx *task.Context, _ *types.Result) {
-			if class, ec := ctx.StoreTxn.WaifClass(types.NewWaif(2, 2)); ec != types.E_NONE || class != 2 {
-				t.Fatalf("read WAIF class = #%d, %v", class, ec)
+			waif := types.NewWaif(2, 2)
+			for range 2 {
+				class, prop, syncErr, propErr := ctx.StoreTxn.FindWaifClassProperty(waif, ":amount", true)
+				if syncErr != types.E_NONE || propErr != types.E_NONE || class != 2 || prop.Value.Int() != 3 {
+					t.Fatalf("read WAIF amount from #%d = %v, %v / %v", class, prop.Value, syncErr, propErr)
+				}
 			}
 		}, true, false},
 		{"anonymous object read", func(t *testing.T, _ *Task, ctx *task.Context, _ *types.Result) {

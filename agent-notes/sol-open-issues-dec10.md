@@ -10,9 +10,9 @@ Deliver the approved priority-ordered campaign for all open Barn issues.
 
 ## State
 
-The campaign started with 147 open issues. GitHub opened #2129 and #2132 during the campaign, bringing the observed issue population to 149. Six issues closed after earlier fixes were verified on master.
+The campaign started with 147 open issues. GitHub opened #2129, #2132 and #2136 during the campaign, bringing the observed issue population to 150. Six issues closed after earlier fixes were verified on master.
 
-Campaign totals: 108 verified two-parent PR merges, 96 issues closed or supported by those PRs, 47 open issues, 11 queue entries. #2124 leads and #2128 follows. #2060 has incorporated the landed #2048 size logic and passed focused race checks. Its managed and pinned isolation verification are in progress. #2083 will integrate after #2060 lands. #2074 has passed six required checks and awaits the managed Toast load.
+Campaign totals: 125 verified two-parent PR merges. Of 150 observed issues, 116 are closed, including one as not planned. #2096 merged and #425 closed as completed, with its recommendation and measured goodput on master. Permission to add the requested stand-alone closing comment is pending. #427 completed all six qualifying runs and excluded one loaded arm. No live failures qualified among 8,021 reportable events. The separate eligible fixture produced a 3,323-byte bundle that replayed in the standalone CLI. Capture-on median throughput fell 12.16 percent at one player and 10.42 percent at 16. PR #2100 carries those measured results. #269 has started its player/dump series, followed by #266.
 
 #2092 closed #275. #2090 improved TLS validation, while #1456 remains open because every handshake still reads both files. #2091 merged coverage for cancellation by one WASM waiter. #1436 remains open for interruptible guest restoration. #2088 merged the SQLite comparison and Linux driver prototype. #986 remains open for the driver change across supported platforms. #2084 merged the #265 matched real workload. #2079 closed #1717. #2097 closed #1948. #2093 closed #396. #2075 closed #1928. #2098 closed #1663. #2073 passed its hosted validation after restoring the property walk scratch and adding its renewal disposition.
 
@@ -105,7 +105,7 @@ A normal cancellation request sometimes leaves a superseded workflow queued on i
 
 One #2055 merge-group run timed out waiting for a child to exit. The same selection later passed on that merge group and its parent, 16 cases apiece. A subsequent PR run passed a server argument to Bash and failed during startup. The repaired launcher passed six tests and its managed selection passed 15 cases. The new head passed all seven required hosted checks and returned to the queue. #2125's HTTP 403 retry passed. The longest of 48 successful packaged comparison steps took 256 seconds. #2128's 20-minute step limit passed all seven required checks and entered the queue.
 
-## Next step
+## Earlier findings and handoffs
 
 #560 closed after #2117 merged. The pinned Toast run and Barn shard reports contain both max_line_bytes cases with zero errors, failures or skips. The Barn aggregate was cancelled. The receipts establish the individual case results. The proposal and landed bounds complete the research requested by #560.
 
@@ -135,3 +135,10 @@ The #2073 integration restored the property walk scratch used on master. Both Li
 - Keep #761 and #765 open. The retained kernel record identifies one later database job that reached a shared memory limit. The first reported failures have no established cause. #2105 documents a separate memory-limit kill under #799 and entered the queue at position 52. The updated queue script confirmed all three superseded #2126 runs completed with cancellation.
 - For #1144, all 60 printed catalog comparisons agreed on all 237 shared descriptors. The two archived reports retained all 47 member outcomes: 18 catalog, 25 containing SQLite results, and four other outputs. The map difference matches merged #1130 and its ordinary regression passed on both engines. The string difference came from one-argument crypt, which generates a random salt on each engine. Small SQL schema and recovery checks passed on both engines. The prior state behind three archived composite SQLite outcomes remains unknown. #2112 documents the catalog contract. #2119 and #2120 record cross-engine checkpoint evidence. #2121 checks the conformance execution ledger for #1112. #2125 records the distinct operand diagnostics in #1042 and #1680. #2127 records the nightly comparison behind already-closed #1033.
 - #2087 still has a task-runtime integration conflict. #988, #1003, #1023, #1044, #1060, #1080, #1887 and #1950 remain open. For #280 the pattern-based root hygiene rule and reversible dry-run script are already on master. The disposable index tests rejected all 43 legacy names and two new names. The issue reserves local removal of scratch data to the operator.
+
+## Next step
+
+1. Monitor the actual merge groups in order. #2133 links to #2132. #2112 retries its archived runner timeouts. #2135 covers the remaining #1458 lock requirement together with landed #1569; manually close #1458 once the verified #2135 head lands. #2074, #2060 and #2115 link to #1843, #1959 and #1951 respectively.
+2. Verify #2100 on the integrated replay head before queueing and closing #427. The measurements refer to the exact source and executable versions used during the run.
+3. Finish the eight #269 comparison arms on the real player workload during dumps, then finish the six #266 census arms and document the keys above the issue threshold and corresponding mechanisms.
+4. Verify each linked issue against the measured results and final merge. Preserve the older terminal results, companion publication decisions, and unresolved policy questions noted above.

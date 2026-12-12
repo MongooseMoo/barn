@@ -229,6 +229,28 @@ func TestPropertyReadErrors(t *testing.T) {
 	}
 }
 
+func TestSnapshotBuiltinNameReadRecordsScalarAndChecksAbsence(t *testing.T) {
+	store := propertyReadTestStore(t)
+	ctx := task.NewContext()
+	ctx.IsWizard = true
+	ctx.StoreTxn = store.BeginSnapshot(0)
+	defer ctx.StoreTxn.Release()
+	result := runBytecodeProgram(t, "return #1.name;", store, ctx)
+	if result.Flow != types.FlowReturn || result.Val.Str() != "Child" {
+		t.Fatalf("name read = %+v, want Child", result)
+	}
+	requireError(t, runBytecodeProgram(t, "return #2.name;", store, ctx), types.E_INVIND)
+	if ec := store.DirectTxn().SetObjectName(1, "Renamed"); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec := ctx.StoreTxn.SetPropertyValue(0, "foo", types.NewInt(43)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec := ctx.StoreTxn.Commit(); ec == types.E_NONE || !ctx.StoreTxn.ValidationFailed() {
+		t.Fatalf("commit after concurrent name change = %v", ec)
+	}
+}
+
 // A property read depends on its object staying valid: the existence read it
 // records makes a concurrent change to the object's scalar state (here its
 // name) fail the reading task's commit, even though the property itself was

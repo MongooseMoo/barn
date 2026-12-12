@@ -95,3 +95,20 @@ func TestBuiltinPropertyWriteErrorIsTyped(t *testing.T) {
 		t.Fatalf("caught assignment returned %+v, want 42", result)
 	}
 }
+
+func TestWaifClassReconciliationErrorsRetainType(t *testing.T) {
+	store := dbstore.NewStore()
+	machine := NewVM(store, nil)
+	machine.Context = &task.Context{Store: store}
+	waif := types.NewWaif(0, 0)
+	for _, name := range []string{"class", "ordinary"} {
+		t.Run(name, func(t *testing.T) {
+			for _, err := range []error{machine.getWaifProp(waif, name), machine.setWaifProp(waif, name, types.NewInt(1))} {
+				moo, ok := err.(MooError)
+				if !ok || moo.Code != types.E_INVARG || moo.Error() != "E_INVARG: WAIF class read" {
+					t.Fatalf("reconciliation returned %T %v, want typed E_INVARG", err, err)
+				}
+			}
+		})
+	}
+}

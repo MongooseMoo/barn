@@ -12,8 +12,10 @@ import (
 // builtinTypeof returns the type code of a value
 // typeof(value) -> int (TYPE_INT=0, TYPE_OBJ=1, TYPE_STR=2, etc.)
 func builtinTypeof(ctx *Execution, args []types.Value) types.Result {
-	return types.Ok(types.NewInt(int64(args[0].Type())))
+	return types.Ok(typeOfValue(args[0]))
 }
+
+func typeOfValue(value types.Value) types.Value { return types.NewInt(int64(value.Type())) }
 
 // builtinTostr converts values to strings and concatenates them
 // tostr(value, ...) -> str

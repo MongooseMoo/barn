@@ -126,7 +126,9 @@ func runVMBench(b *testing.B, workloads []struct{ name, code string }) {
 				ctx.TicksRemaining = 1 << 60
 				m := NewVM(store, newTestSession(registry))
 				m.Context = ctx
-				m.Task = task.NewState(1, types.ObjID(0), ctx.TicksRemaining, 1)
+				// Measure the whole operation even when a large holdout takes
+				// more than the ordinary short foreground budget.
+				m.Task = task.NewState(1, types.ObjID(0), ctx.TicksRemaining, 30)
 				m.TickLimit = 1 << 60
 				res := m.Run(prog)
 				if traceReplay {

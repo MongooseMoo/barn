@@ -94,3 +94,11 @@ produced a 3,323-byte eligible bundle after reading an inherited property,
 calling `time()` and `random()`, and raising `E_INVARG`. The standalone CLI
 reported `replay matched` from an empty directory. The real cohort and its
 quiet-host receipts are retained privately.
+
+The measured candidate and control predate the later master integration.
+The integration retains replay's eligibility and ambient-call handling.
+Master's pure native `typeof` fast path adds no tape entries, and the WAIF
+class memo still requires an opened WAIF image, which makes the slice
+ineligible. The later scalar loop and property lookup optimizations can
+change execution costs. The throughput and allocation figures above
+describe the executable pair that actually ran.
