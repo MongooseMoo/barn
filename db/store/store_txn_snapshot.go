@@ -144,7 +144,14 @@ func (tx *StoreTxn) ownFacets(objID types.ObjID, obj *Object, facets objectFacet
 	tx.owned[objID] |= missing
 }
 
-func (tx *StoreTxn) objectLocked(objID types.ObjID) *Object {
+func (tx *StoreTxn) objectLocked(objID types.ObjID) (image *Object) {
+	if tx.meta != nil && tx.meta.replayReads != nil {
+		reads := tx.meta.replayReads
+		if !reads.check(objID) {
+			return nil
+		}
+		defer func() { reads.record(objID, image) }()
+	}
 	// Read aliasing: numbered published images (and their history entries)
 	// are IMMUTABLE after publish — every runtime mutation goes through
 	// republishForMutation, which supersedes the slot with a fresh image and never

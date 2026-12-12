@@ -546,6 +546,7 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 		"newReads": fresh, "conflicts": fresh, "conflictLabel": carried, "readClocks": fresh,
 		"valueSizes":  carried,
 		"waifClasses": fresh,
+		"replayReads": fresh, // A renewed attempt is ineligible for single-snapshot replay.
 	})
 }
 

@@ -128,6 +128,9 @@ func (s *Runtime) logTraceback(t *Task, result types.Result, stack []types.Activ
 		slog.Bool("forked", t.IsForked),
 		slog.Bool("handled", handled),
 	}, tracebackAttrs(result, stack)...)
+	if t.replayNote != "" {
+		attrs = append(attrs, slog.String("replay", t.replayNote))
+	}
 	if result.Error == types.E_MAXREC {
 		tickLimit, secondsLimit, spent, clock := t.ExecutionBudgetUsage()
 		attrs = append(attrs, slog.Int64("attempt_ticks", attemptTicks),

@@ -263,6 +263,7 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 		}
 		if executionCtx != nil {
 			executionCtx.BeforeIrreversibleEffect = nil
+			executionCtx.ReplayTape = nil
 			s.releaseExecutionContext(executionCtx, t.ID)
 		}
 		completion.result = t.Result
@@ -314,6 +315,7 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 			ctx.StoreTxn.SetConflictSiteFunc(nil)
 			ctx.StoreTxn.Release()
 		}
+		t.replayStart = nil
 	}()
 	attempt := 0
 	var sliceEntryTicks int64
@@ -417,6 +419,10 @@ retryAttempt:
 	ctx.StoreTxn.SetCommitWaitObserver(sharedCommitWaitObserver(scope, id, waits))
 	ctx.StoreTxn.SetCommitContext(taskCtx)
 	ctx.SliceContext = taskCtx
+	var capture *replayAttempt
+	if s.replayDir != "" || t.playback != nil {
+		capture = s.beginReplayAttempt(t, ctx)
+	}
 	// The task's own row: a kill that committed since the last slice stops it,
 	// and a resume's value is what its suspend() returns. The attempt's commit
 	// validates the version read here.
@@ -467,6 +473,10 @@ retryAttempt:
 	// anything this attempt wrote, so none of them commits on that view.
 	canRetry := retryState.canRetry
 	ctx.BeforeIrreversibleEffect = func(builtin string) bool {
+		if t.playback != nil {
+			t.playback.tape.Refuse("external effects")
+			return true
+		}
 		if gate.held() {
 			return false
 		}
@@ -571,6 +581,20 @@ retryAttempt:
 	metrics.ObserveRuntime(metrics.VMAttempt, id, vmElapsed, attemptTicks)
 	if launchErr != nil {
 		return launchErr
+	}
+	if t.playback != nil {
+		state := t.playback
+		state.err = capture.reads.Err()
+		if state.err == nil {
+			state.err = state.tape.Err()
+		}
+		if state.err == nil && (capture.txn != ctx.StoreTxn || ctx.LiveStoreMutated ||
+			ctx.IrreversibleSideEffect || len(ctx.PendingEffects) != 0 || capture.txn.ReplayReadWaif()) {
+			state.err = fmt.Errorf("replay used state or effects outside a single isolated slice")
+		}
+		state.result, state.ticks = result, attemptTicks
+		t.SetState(task.TaskCompleted)
+		return nil
 	}
 
 	if ctx.ConflictRetryRequested {
@@ -697,6 +721,13 @@ retryAttempt:
 	}
 	// Counted only with census tracking on.
 	s.store.NoteSliceAttempts(dbstore.ConflictLabel{Obj: t.VerbLoc, Verb: t.VerbName}, attempt+1, executedTicks, rerunTicks)
+	if s.replayDir != "" {
+		s.captureReplay(t, ctx, capture, result, attemptTicks, committed, len(t.CreatedForks) != 0)
+		ctx.ReplayTape = nil
+		if capture != nil {
+			capture.txn.StopTracingReplayReads()
+		}
+	}
 	bcVM.ReleaseRetryCheckpoint()
 	// Replay uses captured effect inputs, not this attempt's read cache. Release
 	// its timestamp before blocked output can hold back the history floor.
@@ -1732,6 +1763,12 @@ func (s *Runtime) discardCreatedForks(parent *Task) {
 // and resuming the parent until no more forks are pending.
 func (s *Runtime) drainForks(t *task.State, bcVM *vm.VM, result types.Result) types.Result {
 	for result.Flow == types.FlowFork {
+		if tape := bcVM.Context.ReplayTape; tape != nil {
+			tape.Refuse("forked child")
+			if tape.Playback {
+				return types.Err(types.E_INVARG)
+			}
+		}
 		var childID int64
 		if result.ForkInfo != nil {
 			ctx := bcVM.Context
@@ -1790,6 +1827,14 @@ func (s *Runtime) ExecuteVerbTaskSyncWithStart(player types.ObjID, match *comman
 	t.SetCommandOutputSuffix(outputSuffix)
 	t.FromCommand = true
 	t.ForkCreator = s
+	if s.replayDir != "" {
+		t.replayStart = &replayStart{
+			ID: taskID, Ticks: ticks, Player: player, Programmer: t.Programmer, This: t.This,
+			VerbLoc: t.VerbLoc, Caller: t.Caller, Dobj: t.Dobj, Iobj: t.Iobj, Verb: t.VerbName,
+			Argstr: t.Argstr, Dobjstr: t.Dobjstr, Prepstr: t.Prepstr, Iobjstr: t.Iobjstr, Args: t.Args,
+			Source: match.Verb.Code, Names: match.Verb.Names, Wizard: t.Context.IsWizard, Debug: t.launchVerb.debug,
+		}
+	}
 
 	// Register task
 	t.SetState(task.TaskQueued)

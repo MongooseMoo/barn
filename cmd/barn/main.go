@@ -20,6 +20,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/MongooseMoo/barn/config"
+	"github.com/MongooseMoo/barn/engine"
 	"github.com/MongooseMoo/barn/internal/app"
 	"github.com/MongooseMoo/barn/internal/cli"
 	"github.com/MongooseMoo/barn/internal/isolationprobe"
@@ -29,7 +30,11 @@ import (
 )
 
 func main() {
-	os.Exit(cli.Execute(newRootCommand(), os.Args[1:], os.Stdout, os.Stderr))
+	args := os.Args[1:]
+	if len(args) > 0 && args[0] == "-replay" {
+		args[0] = "replay"
+	}
+	os.Exit(cli.Execute(newRootCommand(), args, os.Stdout, os.Stderr))
 }
 
 // barnCommand holds what the flags of one invocation set.
@@ -68,6 +73,7 @@ func newRootCommand() *cobra.Command {
 		&cobra.Group{ID: "files", Title: "Database files:"},
 	)
 	root.AddCommand(b.serveCommand(), b.evalCommand())
+	root.AddCommand(replayCommand())
 	root.AddCommand(b.inspectCommands()...)
 	root.AddCommand(b.toastCheckCommand())
 	root.AddCommand(b.dumpCommand(), b.offlineCheckpointCommand(), b.memoryReportCommand(), b.listProfilesCommand())
@@ -102,6 +108,7 @@ func (b *barnCommand) serveCommand() *cobra.Command {
 	flags.StringVar(&b.cfg.DebugAddr, "debug-addr", b.cfg.DebugAddr, "Listen `addr`ess for the pprof/expvar endpoint (\"off\" disables)")
 	flags.StringVar(&b.cfg.OperatorAddr, "operator-addr", b.cfg.OperatorAddr, "Listen `addr`ess for passive liveness/readiness probes (\"off\" disables)")
 	flags.BoolVar(&b.cfg.TraceEnabled, "trace", false, "Trace execution metadata without argument, result, or message payloads")
+	flags.BoolVar(&b.cfg.ReplayCapture, "replay-capture", false, "Capture eligible failed commands in private log bundles")
 	flags.StringVar(&b.cfg.TraceFilter, "trace-filter", "", "Comma-separated verb glob `patterns` for metadata tracing")
 	flags.Func("start-line", "Pass one `line` to #0:do_start_script before startup", func(value string) error {
 		if b.cfg.StartScript == nil {
@@ -121,6 +128,25 @@ func (b *barnCommand) serveCommand() *cobra.Command {
 	flags.StringVar(&b.cfg.ProfileManifest, "profile-manifest", "", "Write managed profile metadata to this `path`")
 	cmd.RunE = b.run(nil)
 	return cmd
+}
+
+func replayCommand() *cobra.Command {
+	return &cobra.Command{
+		Use: "replay <bundle>", Short: "Replay a captured command without loading a database",
+		GroupID: "inspect", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			file, err := os.Open(args[0])
+			if err != nil {
+				return err
+			}
+			defer file.Close()
+			if err := engine.Replay(file); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), "replay matched")
+			return err
+		},
+	}
 }
 
 func (b *barnCommand) evalCommand() *cobra.Command {

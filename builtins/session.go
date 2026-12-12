@@ -1,6 +1,11 @@
 package builtins
 
-import "github.com/MongooseMoo/barn/coverage"
+import (
+	"maps"
+
+	"github.com/MongooseMoo/barn/coverage"
+	"github.com/MongooseMoo/barn/task"
+)
 
 // Session owns the mutable process state and host capabilities used while
 // executing builtins. Multiple sessions may share one dispatch Registry
@@ -54,4 +59,36 @@ func (s *Session) Host() Host {
 // during startup, before builtin execution begins.
 func (s *Session) ConfigureHost(host Host) {
 	s.host = host
+}
+
+// ReplayOptions identifies the immutable option and protection snapshots used
+// during a capture attempt.
+type ReplayOptions struct {
+	options   *task.PendingServerOptions
+	protected *protectedSet
+}
+
+func (s *Session) ReplayOptions() ReplayOptions {
+	return ReplayOptions{s.runtime.serverOptions.Load(), s.runtime.protected.Load()}
+}
+
+func (r ReplayOptions) Snapshot() task.PendingServerOptions {
+	options := defaultServerOptionsSnapshot()
+	if r.options != nil {
+		options = *r.options
+	}
+	if r.protected != nil {
+		options.ProtectedBuiltins = maps.Clone(r.protected.byName)
+	}
+	return options
+}
+
+// RestoreReplayOptions seeds a private offline session before it executes.
+func (s *Session) RestoreReplayOptions(options *task.PendingServerOptions) {
+	s.applyServerOptionsSnapshot(options)
+	if options != nil {
+		s.applyProtectedBuiltins(maps.Clone(options.ProtectedBuiltins))
+	} else {
+		s.applyProtectedBuiltins(nil)
+	}
 }
