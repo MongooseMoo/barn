@@ -114,14 +114,16 @@ type txnMeta struct {
 
 	// verbMemoSeen holds, per memo entry, what recordVerbMemoHit has already
 	// recorded for this txn. It is dropped wherever the scan marks are.
-	verbMemoSeen  map[*verbDispatchMemoEntry]uint8
-	propMemoHits  []propResolveKey
-	newReads      []propertyReadKey
-	conflicts     []ReadConflict
-	conflictLabel ConflictLabel
-	readClocks    map[propertyReadKey]uint64
-	replayReads   *ReplayReads
-	valueSizes    types.ValueSizer
+	verbMemoSeen map[*verbDispatchMemoEntry]uint8
+	// One shared property memo hit is enough for many read-only slices.
+	firstPropMemoHit [1]propResolveKey
+	propMemoHits     []propResolveKey
+	newReads         []propertyReadKey
+	conflicts        []ReadConflict
+	conflictLabel    ConflictLabel
+	readClocks       map[propertyReadKey]uint64
+	replayReads      *ReplayReads
+	valueSizes       types.ValueSizer
 	// WAIF class resolutions belong to this snapshot and are rebuilt after
 	// renewing. The dependency read sets are carried and validated separately.
 	waifClasses map[types.ObjID]*waifClassDefinitions

@@ -542,7 +542,7 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 		"gateWait": carried, "commitContext": carried, "taskReads": carried,
 		"externalEpoch": carried, "holdClock": carried,
 		"objectEstimate": fresh, // The read dependencies carry, but the memo belongs to its original image.
-		"verbMemoHits":   carried, "verbMemoSeen": fresh, "propMemoHits": carried,
+		"verbMemoHits":   carried, "verbMemoSeen": fresh, "propMemoHits": carried, "firstPropMemoHit": carried,
 		"newReads": fresh, "conflicts": fresh, "conflictLabel": carried, "readClocks": fresh,
 		"valueSizes":  carried,
 		"waifClasses": fresh,

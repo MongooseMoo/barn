@@ -78,7 +78,7 @@ func (s *Runtime) runTask(t *Task) (retErr error) {
 		s.scheduler.beginBackgroundQueueSlice(owner)
 		defer func() { s.scheduler.finishBackgroundQueueSlice(owner, elapsed) }()
 	}
-	scope, _, cancel, err := s.enterBackground(t)
+	scope, taskCtx, cancel, err := s.enterBackground(t)
 	defer cancel()
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
@@ -96,7 +96,7 @@ func (s *Runtime) runTask(t *Task) (retErr error) {
 	if background {
 		start = time.Now().Unix()
 	}
-	_, err = s.runTaskAdmitted(t, scope, true)
+	_, err = s.runTaskAdmittedWithContext(t, scope, true, taskCtx, cancel)
 	if background {
 		elapsed = max(int64(0), time.Now().Unix()-start)
 	}
@@ -116,7 +116,11 @@ type taskCompletion struct {
 // caller that must decide on the slice's own result (a suspend is FlowSuspend)
 // uses the returned value, never t.Result, which a worker resuming the task
 // may already have replaced.
-func (s *Runtime) runTaskAdmitted(t *Task, scope *admission.Scope, ownsScope bool) (sliceResult types.Result, retErr error) {
+func (s *Runtime) runTaskAdmitted(t *Task, scope *admission.Scope, ownsScope bool) (types.Result, error) {
+	return s.runTaskAdmittedWithContext(t, scope, ownsScope, nil, nil)
+}
+
+func (s *Runtime) runTaskAdmittedWithContext(t *Task, scope *admission.Scope, ownsScope bool, taskCtx context.Context, cancel context.CancelFunc) (sliceResult types.Result, retErr error) {
 	defer func() {
 		if state := t.GetState(); state == task.TaskCompleted || state == task.TaskKilled {
 			if ctx := t.ContextValue(); ctx != nil {
@@ -158,10 +162,10 @@ func (s *Runtime) runTaskAdmitted(t *Task, scope *admission.Scope, ownsScope boo
 	}()
 	if trace.IsEnabled() {
 		trace.WithRegion(s.ctx, fmt.Sprintf("moo.slice task=%d this=%d verb=%s", t.ID, t.This, t.VerbName), func() {
-			retErr = s.runTaskSliceAdmitted(t, scope, ownsScope, &completion)
+			retErr = s.runTaskSliceAdmitted(t, scope, ownsScope, &completion, taskCtx, cancel)
 		})
 	} else {
-		retErr = s.runTaskSliceAdmitted(t, scope, ownsScope, &completion)
+		retErr = s.runTaskSliceAdmitted(t, scope, ownsScope, &completion, taskCtx, cancel)
 	}
 	// Explicit kills and runtime shutdown are lifecycle completion, not a Go
 	// error message to send to the player's connection or an error hook to run.
@@ -174,12 +178,15 @@ func (s *Runtime) runTaskAdmitted(t *Task, scope *admission.Scope, ownsScope boo
 	return completion.result, retErr
 }
 
-func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScope bool, completion *taskCompletion) (retErr error) {
+func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScope bool, completion *taskCompletion, taskCtx context.Context, cancel context.CancelFunc) (retErr error) {
 	if ownsScope {
 		defer scope.Finish()
 	}
-	taskCtx, cancel := context.WithCancel(s.ctx)
-	t.SetCancelFunc(cancel)
+	// Background admission has already installed a kill-linked child.
+	if taskCtx == nil {
+		taskCtx, cancel = context.WithCancel(s.ctx)
+		t.SetCancelFunc(cancel)
+	}
 	defer cancel()
 	started := time.Now()
 	execReadyAt := t.TakeExecReadyTime()
@@ -232,12 +239,14 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 	if !s.acquireTaskExecution(t) {
 		return context.Canceled
 	}
-	if t.profileContext == nil {
-		verb := "#" + strconv.FormatInt(int64(t.This), 10) + ":" + t.VerbName
-		t.profileContext = pprof.WithLabels(s.ctx, pprof.Labels("moo.task", strconv.FormatInt(t.ID, 10), "moo.verb", verb))
+	if tl != nil || flightrecorder.CPUProfileActive() {
+		if t.profileContext == nil {
+			verb := "#" + strconv.FormatInt(int64(t.This), 10) + ":" + t.VerbName
+			t.profileContext = pprof.WithLabels(s.ctx, pprof.Labels("moo.task", strconv.FormatInt(t.ID, 10), "moo.verb", verb))
+		}
+		pprof.SetGoroutineLabels(t.profileContext)
+		defer pprof.SetGoroutineLabels(s.ctx)
 	}
-	pprof.SetGoroutineLabels(t.profileContext)
-	defer pprof.SetGoroutineLabels(s.ctx)
 	if ownsScope {
 		scope.Start()
 	}

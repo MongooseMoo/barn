@@ -460,8 +460,8 @@ type Store struct {
 	commitConflicts atomic.Uint64
 	commitRetries   atomic.Uint64
 	// sharedGateWaits/sharedGateWaitNS count the ordinary commits that took the
-	// shared commit gate and their total wait for it (escalated commits holding
-	// the gate exclusively skip it and are not counted).
+	// shared commit gate and their total wait for it. Unobserved acquisitions
+	// contribute only when they queue. Escalated commits skip the shared gate.
 	sharedGateWaits  atomic.Uint64
 	sharedGateWaitNS atomic.Int64
 	// sharedGateBlocked/sharedGateBlockedNS are the subset of those made by
@@ -680,7 +680,8 @@ func (s *Store) CommitAttempts() uint64  { return s.commitAttempts.Load() }
 func (s *Store) CommitSuccesses() uint64 { return s.commitSuccesses.Load() }
 
 // SharedGateWait reports how many commits took the shared commit gate and
-// their cumulative wait for it.
+// their cumulative wait. Acquisitions without an observer or diagnostics
+// contribute time only when they queue.
 func (s *Store) SharedGateWait() (uint64, time.Duration) {
 	return s.sharedGateWaits.Load(), time.Duration(s.sharedGateWaitNS.Load())
 }

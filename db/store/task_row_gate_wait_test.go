@@ -132,3 +132,16 @@ func TestTaskRowExclusiveGrantDoesNotAccountSharedWait(t *testing.T) {
 		})
 	}
 }
+
+func TestUnobservedSharedGateDoesNotTimeImmediateGrant(t *testing.T) {
+	store := taskRowStore(t)
+	tx := store.BeginSnapshot(0)
+	defer tx.Release()
+	tx.StageTaskRow(7, TaskRow{Owner: 3, Status: TaskRowSuspended})
+	if ec := tx.Commit(); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if count, total := store.SharedGateWait(); count != 1 || total != 0 {
+		t.Fatalf("idle gate = (%d, %s), want one acquisition and no wait", count, total)
+	}
+}
