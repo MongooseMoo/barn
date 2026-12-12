@@ -449,7 +449,9 @@ func firstIndex(coll types.Value) int64 {
 func (vm *VM) executeIndexMarker() error {
 	marker := vm.FetchByte()
 	coll := vm.Pop()
+	rangeBound := false
 	if coll.Type() == types.TYPE_MAP {
+		rangeBound = marker == bytecode.RangeMarkerFirst || marker == bytecode.RangeMarkerLast
 		switch marker {
 		case bytecode.RangeMarkerFirst:
 			marker = bytecode.IndexMarkerFirst
@@ -505,8 +507,18 @@ func (vm *VM) executeIndexMarker() error {
 		}
 		key, ok := coll.MapBoundaryKey(marker == bytecode.IndexMarkerLast)
 		if !ok {
-			// Downstream indexing of an empty map returns E_RANGE.
-			key = types.NewInt(fallback)
+			if rangeBound {
+				// Toast aborts on m[^..$] with an empty m; Barn keeps
+				// integer bounds, so the range is [].
+				key = types.NewInt(fallback)
+			} else {
+				// Toast's EOP_FIRST/EOP_LAST push var_ref(none) when
+				// mapfirst or maplast finds no entry (execute.cc): a
+				// TYPE_NONE value, the type of an unassigned local.
+				// Indexing the empty map with it raises E_RANGE; assigning
+				// it leaves the variable unbound.
+				key = types.Unbound
+			}
 		}
 		vm.Push(key)
 		return nil

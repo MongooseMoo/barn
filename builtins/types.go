@@ -15,7 +15,7 @@ func builtinTypeof(ctx *Execution, args []types.Value) types.Result {
 	return types.Ok(typeOfValue(args[0]))
 }
 
-func typeOfValue(value types.Value) types.Value { return types.NewInt(int64(value.Type())) }
+func typeOfValue(value types.Value) types.Value { return types.NewInt(int64(value.ToastType())) }
 
 // builtinTostr converts values to strings and concatenates them
 // tostr(value, ...) -> str

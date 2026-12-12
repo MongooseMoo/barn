@@ -4,11 +4,14 @@ package types
 type TypeCode int
 
 const (
-	TYPE_INT   TypeCode = 0
-	TYPE_OBJ   TypeCode = 1
-	TYPE_STR   TypeCode = 2
-	TYPE_ERR   TypeCode = 3
-	TYPE_LIST  TypeCode = 4
+	TYPE_INT  TypeCode = 0
+	TYPE_OBJ  TypeCode = 1
+	TYPE_STR  TypeCode = 2
+	TYPE_ERR  TypeCode = 3
+	TYPE_LIST TypeCode = 4
+	// TYPE_NONE is Toast's type of an unassigned variable. Barn's Unbound
+	// sentinel carries it (Value.ToastType); Toast names it "unknown type".
+	TYPE_NONE  TypeCode = 6
 	TYPE_FLOAT TypeCode = 9
 	TYPE_MAP   TypeCode = 10
 	TYPE_ANON  TypeCode = 12
