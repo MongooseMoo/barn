@@ -76,3 +76,29 @@ func TestPcreSearchHonorsElapsedBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestPcreReplaceDoesNotCompileAfterDeadline(t *testing.T) {
+	const subject = "pcre preparation fixture"
+	const spec = "s/pcre preparation fixture/x/m"
+	key := regexpCacheKey{pattern: "(?m)" + subject, caseSensitive: true, rawPCRE: true}
+	t.Cleanup(func() {
+		regexpCacheMu.Lock()
+		defer regexpCacheMu.Unlock()
+		delete(regexpCache, key)
+	})
+	ctx := newTestExecution()
+	result := pcreReplaceSpec(ctx, subject, spec, time.Now().Add(-time.Second))
+	if !result.IsError() || result.Error != types.E_INVARG {
+		t.Fatalf("expired replacement = %+v, want E_INVARG", result)
+	}
+	regexpCacheMu.RLock()
+	_, compiled := regexpCache[key]
+	regexpCacheMu.RUnlock()
+	if compiled {
+		t.Fatal("expired replacement compiled a pattern")
+	}
+	result = pcreReplaceSpec(ctx, subject, spec, time.Now().Add(time.Minute))
+	if !result.IsNormal() || result.Val.Str() != "x" {
+		t.Fatalf("replacement within the budget = %+v, want x", result)
+	}
+}
