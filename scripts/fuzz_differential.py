@@ -133,6 +133,13 @@ EXCLUDED_CALLS = {
     # Process and memory facts of the engine, not MOO semantics.
     "memory_usage": "engine memory", "value_bytes": "engine memory", "object_bytes": "engine memory",
     "db_disk_size": "engine memory", "server_version": "engine identity", "usage": "engine memory",
+    # Cache instrumentation: Toast's verb_cache_stats() reports per-process
+    # hit/miss counters and a histogram over its 7507-bucket verb cache
+    # (db_verbs.cc DEFAULT_VC_SIZE, db_verb_cache_stats), and pcre_cache_stats()
+    # lists the patterns earlier programs left in its cache. Barn has neither
+    # cache (issue #2129: encode_binary(verb_cache_stats()) raised E_INVARG on
+    # Toast's bucket counts above 255 and succeeded on Barn's zeros).
+    "verb_cache_stats": "engine cache", "pcre_cache_stats": "engine cache",
     # Whole-process effects that would end or reshape the rest of the run.
     "shutdown": "process effect", "dump_database": "process effect",
     "load_server_options": "process effect",
