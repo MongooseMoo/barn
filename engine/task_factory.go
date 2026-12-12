@@ -100,63 +100,9 @@ func (s *Runtime) RunServerVerbTaskWithArgstr(objID types.ObjID, verbName string
 }
 
 func (s *Runtime) runServerVerbTask(objID types.ObjID, verbName string, args []types.Value, player types.ObjID, argstr string, onStart func(int64), scope *admission.Scope, system bool) (types.Result, error) {
-	// The hook's task holds its arguments, and so does whoever passed them.
-	for _, arg := range args {
-		s.store.MarkFinalizersEscaped(arg)
-	}
-	ownsScope := scope == nil
-	if ownsScope {
-		roots := s.pinAdmissionRoots(objID, args)
-		defer roots.release()
-		var err error
-		scope, err = s.enterInput(player, system)
-		if err != nil {
-			return types.Result{}, err
-		}
-		defer scope.Finish()
-	}
-	verb, defObjID, err := s.store.DirectTxn().FindCallableVerb(objID, verbName)
-	if err != nil {
-		return types.Result{}, fmt.Errorf("find verb %s on #%d: %w: %w", verbName, objID, ErrServerVerbNotFound, err)
-	}
-
-	program, diagnostics := s.registry.Compiler().CompileMOOWithKey(verb.Code, verb.CodeKey)
-	if len(diagnostics) > 0 {
-		return types.Result{}, fmt.Errorf("compile %s on #%d: %s", verbName, defObjID, diagnostics[0].Error())
-	}
-	taskID := s.newTaskID()
-	ticks, seconds := foregroundTaskLimits(s.store)
-	t := NewTaskFull(taskID, player, program, ticks, seconds)
-	s.populateContextDependencies(t.Context)
-	t.StartTime = time.Now()
-	t.Programmer = verb.Owner
-	t.Context.Programmer = verb.Owner
-	t.Context.IsWizard = s.isWizard(verb.Owner)
-	t.Context.ServerInitiated = true
-	t.VerbName = verbName
-	t.launchVerb = launchMetadataFor(verb)
-	t.VerbLoc = defObjID
-	t.This = objID
-	t.Caller = types.ObjNothing
-	t.Argstr = argstr
-	t.VerbArgsValues = append([]types.Value(nil), args...)
-	t.ForkCreator = s
-
-	t.SetState(task.TaskQueued)
-	s.taskManager.RegisterTask(t)
-	if onStart != nil {
-		onStart(t.ID)
-	}
-
-	// Decide on this slice's own outcome, as Toast's run_server_task does: once
-	// a suspended hook releases its execution lease, a scheduler worker may
-	// resume and finish it, replacing t.Result with the later return value.
-	result, err := s.runTaskAdmitted(t, scope, ownsScope)
-	if err != nil {
-		return result, err
-	}
-	s.settleTaskResult(t, nil)
-	return result, nil
+	_, result, err := s.launchServerVerbTask(objID, verbName, args, player, argstr,
+		serverHookOptions{scope: scope, system: system, onStart: onStart})
+	return result, err
 }
 
 // CreateLoginHookTask runs a login-hook verb (do_login_command and friends) as
@@ -176,30 +122,63 @@ func (s *Runtime) runServerVerbTask(objID types.ObjID, verbName string, args []t
 // (for disconnect cancellation) before onComplete can clear it on a task that
 // completes synchronously without suspending.
 func (s *Runtime) CreateLoginHookTask(objID types.ObjID, verbName string, args []types.Value, player types.ObjID, argstr string, onStart func(int64), onComplete func(types.Result)) (int64, error) {
-	roots := s.pinAdmissionRoots(objID, args)
-	defer roots.release()
-	scope, admissionErr := s.enterInput(player, false)
-	if admissionErr != nil {
-		return 0, admissionErr
+	t, _, err := s.launchServerVerbTask(objID, verbName, args, player, argstr,
+		serverHookOptions{login: true, onStart: onStart, onComplete: onComplete})
+	if t == nil {
+		return 0, err
 	}
-	defer scope.Finish()
+	return t.ID, err
+}
+
+type serverHookOptions struct {
+	scope         *admission.Scope
+	system, login bool
+	onStart       func(int64)
+	onComplete    func(types.Result)
+}
+
+func (s *Runtime) escapeServerHookArguments(args []types.Value) {
+	for _, arg := range args {
+		s.store.MarkFinalizersEscaped(arg)
+	}
+}
+
+// launchServerVerbTask runs the hook on the caller's goroutine through its
+// first slice, and leaves a suspended task registered for the scheduler.
+func (s *Runtime) launchServerVerbTask(objID types.ObjID, verbName string, args []types.Value, player types.ObjID, argstr string, options serverHookOptions) (*Task, types.Result, error) {
+	if !options.login {
+		// The hook's task holds its arguments, and so does whoever passed them.
+		s.escapeServerHookArguments(args)
+	}
+	scope := options.scope
+	ownsScope := scope == nil
+	if ownsScope {
+		roots := s.pinAdmissionRoots(objID, args)
+		defer roots.release()
+		var err error
+		scope, err = s.enterInput(player, options.system)
+		if err != nil {
+			return nil, types.Result{}, err
+		}
+		defer scope.Finish()
+	}
+
 	verb, defObjID, err := s.store.DirectTxn().FindCallableVerb(objID, verbName)
 	if err != nil {
-		return 0, fmt.Errorf("find verb %s on #%d: %w", verbName, objID, err)
+		if options.login {
+			return nil, types.Result{}, fmt.Errorf("find verb %s on #%d: %w", verbName, objID, err)
+		}
+		return nil, types.Result{}, fmt.Errorf("find verb %s on #%d: %w: %w", verbName, objID, ErrServerVerbNotFound, err)
 	}
-
 	program, diagnostics := s.registry.Compiler().CompileMOOWithKey(verb.Code, verb.CodeKey)
 	if len(diagnostics) > 0 {
-		return 0, fmt.Errorf("compile %s on #%d: %s", verbName, defObjID, diagnostics[0].Error())
+		return nil, types.Result{}, fmt.Errorf("compile %s on #%d: %s", verbName, defObjID, diagnostics[0].Error())
 	}
-
 	taskID := s.newTaskID()
 	ticks, seconds := foregroundTaskLimits(s.store)
 	t := NewTaskFull(taskID, player, program, ticks, seconds)
 	s.populateContextDependencies(t.Context)
 	t.StartTime = time.Now()
-	// Login task runs with verb-owner permissions, matching the throwaway
-	// CallVerbWithArgstr path it replaces (programmer = verb owner).
 	t.Programmer = verb.Owner
 	t.Context.Programmer = verb.Owner
 	t.Context.IsWizard = s.isWizard(verb.Owner)
@@ -211,30 +190,27 @@ func (s *Runtime) CreateLoginHookTask(objID types.ObjID, verbName string, args [
 	t.Caller = types.ObjNothing
 	t.Argstr = argstr
 	t.VerbArgsValues = append([]types.Value(nil), args...)
-	for _, arg := range args {
-		s.store.MarkFinalizersEscaped(arg)
-	}
 	t.ForkCreator = s
-	t.SetOnComplete(onComplete)
 
-	// Register the task so a read() suspend leaves it discoverable by
-	// FindReadingTask/deliverToReadingTask, then run it synchronously on the
-	// caller's (runtime/input) goroutine. The task runs until it returns
-	// (OnComplete fires) or suspends on read() (VM saved; it stays registered
-	// and resumes when the next input line is delivered). Running synchronously
-	// here — rather than queuing for the ticker — ensures the login state is
-	// settled before the I/O loop reads the next line, matching MOO's
-	// run-to-suspend-or-completion login semantics.
+	if options.login {
+		// Login escapes only after successful lookup and task creation.
+		s.escapeServerHookArguments(args)
+		t.SetOnComplete(options.onComplete)
+	}
+
 	t.SetState(task.TaskQueued)
 	s.taskManager.RegisterTask(t)
-
-	if onStart != nil {
-		onStart(t.ID)
+	if options.onStart != nil {
+		options.onStart(t.ID)
 	}
 
-	_, err = s.runTaskAdmitted(t, scope, true)
-	s.settleTaskResult(t, err)
-	return t.ID, err
+	// Return this slice's outcome; a worker may already have resumed a
+	// suspended hook and replaced its stored task result.
+	result, err := s.runTaskAdmitted(t, scope, ownsScope)
+	if err == nil || options.login {
+		s.settleTaskResult(t, err)
+	}
+	return t, result, err
 }
 
 // CreateBackgroundTask creates a background task (fork)
