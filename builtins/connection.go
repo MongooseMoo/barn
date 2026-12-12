@@ -410,7 +410,7 @@ func builtinOpenNetworkConnection(ctx *Execution, args []types.Value) types.Resu
 	if port <= 0 || port > 65535 {
 		return types.Err(types.E_INVARG)
 	}
-	request := OutboundConnection{Host: args[0].Str(), Port: port}
+	request := OutboundConnection{Host: args[0].Str(), Port: port, Policy: ctx.RuntimeOptions.OutboundAllowlist}
 	// Toast (server.cc bf_open_network_connection) reads the option keys
 	// without regard to case, before it checks that outbound connections are
 	// enabled. "tls_verify" is read there but never used, so it is not read

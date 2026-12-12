@@ -26,13 +26,12 @@ shift 4
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 oracle="$repo/profiles/toast/stock-wsl-testdb.json"
 
-barn_arguments="--db {db} --listen tcp://127.0.0.1:{port} --config=$repo/profiles/barn/outbound-on.conf --profile-id=barn-linux-testdb-outbound-on --profile-manifest={manifest}"
-barn_command="$barn serve $barn_arguments"
+barn_arguments="--fixture-launch $barn $repo/profiles/barn/outbound-on.conf {server_dir} {port} fixture_ports={fixture_ports} --db {db} --profile-id=barn-linux-testdb-outbound-on --profile-manifest={manifest}"
+barn_command="$repo/scripts/managed-conformance-barn.sh $barn_arguments"
 toast_command="$toast {db} {db}.new -p {port}"
 if [ -n "${BARN_CHECKPOINT_LOG_DIR:-}" ]; then
     # The harness inserts startup options immediately after the executable.
-    # Let the launcher forward them as serve arguments, not shell options.
-    export BARN_CHECKPOINT_BINARY="$barn"
+    # The logged launcher passes them on to the managed fixture launcher.
     barn_command="\"$repo/scripts/cross-engine-logged-barn.sh\" $barn_arguments"
 fi
 

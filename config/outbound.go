@@ -74,6 +74,15 @@ func (policy *OutboundPolicy) Dialer(denied func(context.Context, netip.AddrPort
 	}
 }
 
+// CheckDestination applies the policy to the numeric address and port that
+// will be dialed. Callers must pass that same endpoint to the dialer.
+func (policy *OutboundPolicy) CheckDestination(destination netip.AddrPort) error {
+	if !policy.allows(destination) {
+		return fmt.Errorf("%w: %s", ErrOutboundDestination, destination)
+	}
+	return nil
+}
+
 func (policy *OutboundPolicy) allows(destination netip.AddrPort) bool {
 	addr := destination.Addr().Unmap().WithZone("")
 	if !addr.IsValid() || destination.Port() == 0 {

@@ -92,16 +92,22 @@ class CrossEngineCheckpointTests(unittest.TestCase):
         scripts = self.root / "scripts"
         session = SCRIPT.with_name("cross-engine-session.sh")
         shutil.copy(session, scripts / session.name)
-        launcher = SCRIPT.with_name("cross-engine-logged-barn.sh")
-        shutil.copy(launcher, scripts / launcher.name).chmod(0o755)
+        for name in ("cross-engine-logged-barn.sh", "managed-conformance-barn.sh"):
+            launcher = SCRIPT.with_name(name)
+            shutil.copy(launcher, scripts / launcher.name).chmod(0o755)
+        profiles = self.root / "profiles" / "barn"
+        profiles.mkdir(parents=True)
+        (profiles / "outbound-on.conf").write_text("OUTBOUND_NETWORK = 1\n")
         fake_uv = scripts / "uv"
         fake_uv.write_text("""#!/usr/bin/env python3
+from pathlib import Path
 import shlex
 import subprocess
 import sys
 
 command = sys.argv[sys.argv.index("--restart-server-command") + 1]
-command = command.format(db="Test.db", port=12345, manifest="profile.json")
+server_dir = Path(__file__).resolve().parents[1].as_posix()
+command = command.format(db="Test.db", port=12345, manifest="profile.json", server_dir=server_dir, fixture_ports="12346")
 argv = shlex.split(command)
 argv[1:1] = ["--start-line", "one; $literal {braces}", "--start-script", "callback startup.moo"]
 subprocess.run(argv, check=True)
@@ -111,11 +117,11 @@ sys.exit(1)
         barn = self.root / "barn"
         barn.write_text("""#!/usr/bin/env bash
 set -eu
-test "$1" = serve
-test "$2" = --start-line
-test "$3" = 'one; $literal {braces}'
-test "$4" = --start-script
-test "$5" = 'callback startup.moo'
+test "$1" = --start-line
+test "$2" = 'one; $literal {braces}'
+test "$3" = --start-script
+test "$4" = 'callback startup.moo'
+test "$5" = serve
 for argument in "$@"; do
     case "$argument" in --log-dir=*) log_dir="${argument#--log-dir=}" ;; esac
 done
