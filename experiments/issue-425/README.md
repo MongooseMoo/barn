@@ -71,6 +71,18 @@ were 11.57/183.18 ms and 26.00/331.04 ms. The allocation baselines were
 the exact same test binary and inputs. The controller keeps five-second
 load and CI worker samples and checks Windows CPU at each boundary.
 
+### Recovered quiet-host comparison
+
+The resumed controller verified the earlier SHA-256 digests for the engine
+test binary, Mongoose checkpoint and sound catalog. At 17:09 MST on
+December 11, all 26 completed recorder-on attempts had exited zero and
+none qualified for the quiet comparison. The exclusion reasons overlap:
+25 saw an active CI worker, 22 reached one-minute WSL load of at least 8,
+and 24 ended above the 20% mean Windows CPU threshold. Two runs with quiet
+final samples separately recorded one worker during measurement. Raw logs,
+fingerprints and admission and load samples remain in
+`/root/.local/state/barn/issue-425-quiet.WKSw6W1S` on Empiricist.
+
 Keep the recorder opt-in. The quiet differential results show a small cost
 on several isolated workloads, while the real workload has one quiet
 recorder-off arm. Disk snapshot cost is outside these measurements.

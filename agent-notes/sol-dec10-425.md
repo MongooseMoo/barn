@@ -25,14 +25,14 @@ Audit every in-arm load receipt, report order effects and verify recorder functi
 
 Each existing real arm exited 0. Three had peak WSL loads of 26.25, 31.95 and 26.14 and eight active CI workers. The quiet off arm peaked at 3.00 with no CI workers. Its 1p and 16p denominators were 1697/1697 and 9989/9989. Two loaded on arms each reported two one-player uncaught exceptions. The new controller at `/root/.local/state/barn/issue-425-quiet.MBGtlAJz` validated the prior binary and fixture fingerprints, then began waiting for zero active workers and load below 8. It also checks Windows CPU means at both boundaries.
 
-The active Empiricist Debian WSL controller was PID 1184019, visible as `bash .tmp/issue-425-run.sh`. At handoff `paired.txt` did not exist, `1-on/admission.txt` was still growing, and its last sample was `2026-12-11T00:15:00-07:00 load=10.69 workers=7`. The coordinator is taking over monitoring while the controller waits. No unrelated process was stopped.
+The earlier controller stopped without a complete pair. The recovered Empiricist Debian WSL controller is PID 2813166, visible as `bash .tmp/issue-425-run.sh`, with evidence at `/root/.local/state/barn/issue-425-quiet.WKSw6W1S`. At 17:04:07 MST, attempt 27-on was at `load=1.21 workers=1`. No accepted pair was present. The earlier 26 attempts remain available, including arms 1 and 17 whose otherwise quiet receipts each recorded a worker during the measurement. No unrelated process was stopped.
 
 ## Controller handoff
 
 From this worktree in PowerShell:
 
 ```powershell
-wsl -d Debian --exec bash -lc 'set -euo pipefail; root=/root/.local/state/barn/issue-425-quiet.MBGtlAJz; if test -f "$root/paired.txt"; then sed -n "1,12p" "$root/paired.txt"; else echo pending; fi; for arm in "$root"/[0-9]*; do tail -3 "$arm/admission.txt"; if test -f "$arm/load.txt"; then tail -3 "$arm/load.txt"; fi; done; ps -eo pid,ppid,stat,args | sed -n "/bash [.]tmp\/issue-425-run[.]sh/p"'
+wsl -d Debian --exec bash /mnt/c/Users/Q/code/barn-sol-dec10-425/.tmp/quiet-chain-status.sh 425
 ```
 
 The controller appends a line for each qualifying arm to `paired.txt` and
