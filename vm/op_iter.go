@@ -220,7 +220,7 @@ func (vm *VM) executeScatter() error {
 	if val.Type() != types.TYPE_LIST {
 		// Toast: PUSH_TYPE_MISMATCH(1, list.type, TYPE_LIST) (execute.cc
 		// EOP_SCATTER), so the value is {{132}, got type code}.
-		return typeMismatchError(val.Type(), types.TYPE_LIST)
+		return typeMismatchError(val.ToastType(), types.TYPE_LIST)
 	}
 
 	elements := val.Elements()

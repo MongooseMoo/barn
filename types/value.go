@@ -86,6 +86,16 @@ func (v Value) Type() TypeCode {
 	return TypeCode(v.tag)
 }
 
+// ToastType is the type code Toast reports for v: Type, except that the
+// Unbound sentinel is Toast's TYPE_NONE. Toast's ^ and $ on an empty map push
+// that value, so it can reach typeof() and type-mismatch errors.
+func (v Value) ToastType() TypeCode {
+	if v.tag == tagUnbound {
+		return TYPE_NONE
+	}
+	return v.Type()
+}
+
 // ---- scalar constructors (zero-alloc) ----------------------------------
 
 // NewInt creates an integer value.
