@@ -12,7 +12,7 @@ Deliver the approved priority-ordered campaign for all open Barn issues.
 
 The campaign started with 147 open issues. GitHub opened #2129, #2132 and #2136 during the campaign, bringing the observed issue population to 150. Six issues closed after earlier fixes were verified on master.
 
-Campaign totals: 127 two-parent PR merges, 118 of 150 observed issues closed and 32 open. #2101 merged and #269 closed. Three isolated #266 tracking-enabled trials completed with no failed or unsettled commands or runtime uncaught errors. The full tables have exactly three keys above five percent in each 16-player run: deliveries at 95.3–96.4%, open deliveries at 8.0–9.1% and air_seen at 5.8–6.2%. Mongoose changelog entries 1432 and 1446 record the event maps' removal and the room-air cache move to each individual room. The historical idle-host cost comparison has a qualifying baseline. The separate restart fixture is using the workstation while Windows activity prevents a timed trial.
+Campaign totals: 130 campaign two-parent PR merges plus independently submitted #2130, 120 of 150 observed issues closed and 30 open. #2108 landed three isolated current conflict censuses. The historical #266 comparison has now completed with one accepted idle arm per revision. At one player goodput was 36.38 before and 31.62 commands/s with the typed census; at 16 players it was 41.07 before and 36.11 with the census. Abort rates were 1.27 to 1.55 percent and 3.93 to 4.08 percent. All 4,518 submitted commands completed. Nine loaded arms were retained outside this comparison. These observations are one matched pair. The follow-up will carry the pair, combined race and managed test receipts into master before closure.
 
 #2092 closed #275. #2090 improved TLS validation, while #1456 remains open because every handshake still reads both files. #2091 merged coverage for cancellation by one WASM waiter. #1436 remains open for interruptible guest restoration. #2088 merged the SQLite comparison and Linux driver prototype. #986 remains open for the driver change across supported platforms. #2084 merged the #265 matched real workload. #2079 closed #1717. #2097 closed #1948. #2093 closed #396. #2075 closed #1928. #2098 closed #1663. #2073 passed its hosted validation after restoring the property walk scratch and adding its renewal disposition.
 
@@ -138,7 +138,7 @@ The #2073 integration restored the property walk scratch used on master. Both Li
 
 ## Remaining issue decisions and evidence
 
-The following 31 issues are in addition to the replay, checkpoint and conflict-census measurements. Each has a specific outstanding requirement.
+Twenty-nine issues remain in addition to #266. #1929 closed when the externally integrated #2087 merged. The table lists what still prevents each closure.
 
 | Issues | Outstanding work |
 | --- | --- |
@@ -147,14 +147,14 @@ The following 31 issues are in addition to the replay, checkpoint and conflict-c
 | #1352, #1486 | Interrupting inline curl or splitting a dial across a suspension changes which transaction can publish first. Direct cancellation and bounded wait changes have landed. |
 | #1456 | A one-second TLS refresh interval delays detection of certificate rotation and unreadable credentials. Existing tests require both on the next handshake. |
 | #416, #981, #986, #1436 | Completion needs companion work in the shared conformance harness, Toast, the SQLite generator/driver, and Wazy respectively. Publication requests are pending. |
-| #2129, #280 | #2129 has a corrected local version of the bot branch; authorization to correct its existing PR is pending. #280 reserves actual removal to the operator. The dry run identified 170 files totaling 1,877,969,474 bytes. |
-| #988, #1003, #1023, #1044, #1060, #1080, #1887, #1950, #1929 | Automatic approval review rejected the saved-stack, input-routing or task-runtime work for possible cybersecurity risk. PR #2087 still has an integration conflict. |
+| #280 | Actual removal is reserved to the operator. The dry run identified 170 files totaling 1,877,969,474 bytes. |
+| #988, #1003, #1023, #1044, #1060, #1080, #1887, #1950 | Automatic approval review rejected the saved-stack or input-routing work for possible cybersecurity risk. |
 | #761, #765, #799 | Later worker-pressure and memory-limit evidence is preserved. It does not establish the cause of the originally reported failures. |
 | #1042, #1680, #1099, #1139 | Merged diagnostics and compatibility records cover checkpoint reports. The original failures still lack verified end-to-end resolution. |
 | #1144, #1207, #1661 | Three historical composite SQL outcomes lack prior database state; the compound precedence case is unverified; the elapsed-time changes leave synchronous matching or compilation work outstanding. |
 
 ## Next step
 
-1. Measure the basic typed census before and after its introduction on matched idle arms. Preserve command completion, goodput, abort rates and host-load receipts. The three current tracking-off runs supply conflict counts, with read timing unavailable.
-2. Collect three tracking-enabled runs on the current fixture at one and 16 players. Record stale-at-read versus later, losing verbs, each key above five percent, the one-key share and the issue covering each mechanism. Publish the results through #2108 and verify its checks, merge and issue disposition.
-3. Verify the separate suspended-handler restart fixture fix. Its publication in the shared conformance repository and the Barn pin change await authorization.
+1. The historical baseline and census candidate both passed the full idle-host audit. Preserve the excluded attempts, matching inputs, retained roster and command completion counts in the final experiment.
+2. Publish that historical result, the passing combined store and engine race check, and the managed conformance verdict in a follow-up to merged #2108. Verify its queue merge and all #266 acceptance criteria before closing the issue.
+3. The separate computed-handler fixture has passed both managed directions. Its companion publication and the #416 fixture-port interface remain pending alongside the issue-specific decisions above.
