@@ -14,12 +14,14 @@ import (
 
 func TestBuiltinLayoutChangesDuringFrame(t *testing.T) {
 	full := BuildVMRegistry()
-	core, err := builtins.NewRegistryFromDescriptors(config.Core, Descriptors())
+	// Disable an unrelated family so both call targets retain their IDs but
+	// the layouts are incompatible.
+	restricted, err := builtins.NewRegistryFromDescriptors(config.DefaultCapabilities()&^config.SQLite, Descriptors())
 	if err != nil {
 		t.Fatal(err)
 	}
 	fullSession := builtins.NewSession(full, builtins.NoHost())
-	coreSession := builtins.NewSession(core, builtins.NoHost())
+	restrictedSession := builtins.NewSession(restricted, builtins.NoHost())
 
 	for _, test := range []struct {
 		name string
@@ -33,6 +35,9 @@ func TestBuiltinLayoutChangesDuringFrame(t *testing.T) {
 			id, ok := full.GetID(test.name)
 			if !ok {
 				t.Fatalf("no builtin %q", test.name)
+			}
+			if otherID, ok := restricted.GetID(test.name); !ok || otherID != id {
+				t.Fatalf("restricted %s ID = %d, %t; want %d", test.name, otherID, ok, id)
 			}
 			op := bytecode.OP_CALL_BUILTIN
 			operands := []byte{byte(id), 1}
@@ -71,15 +76,13 @@ func TestBuiltinLayoutChangesDuringFrame(t *testing.T) {
 
 			call(fullSession, fullProgram, types.E_NONE)
 			call(fullSession, fullProgram, types.E_NONE)
-			call(coreSession, fullProgram, types.E_INVARG)
-			call(coreSession, fullProgram, types.E_INVARG)
+			call(restrictedSession, fullProgram, types.E_INVARG)
+			call(restrictedSession, fullProgram, types.E_INVARG)
 			call(fullSession, fullProgram, types.E_NONE)
 			call(fullSession, legacyProgram, types.E_NONE)
-			call(coreSession, fullProgram, types.E_INVARG)
-			if test.name == "typeof" {
-				call(coreSession, legacyProgram, types.E_NONE)
-				call(coreSession, fullProgram, types.E_INVARG)
-			}
+			call(restrictedSession, fullProgram, types.E_INVARG)
+			call(restrictedSession, legacyProgram, types.E_NONE)
+			call(restrictedSession, fullProgram, types.E_INVARG)
 		})
 	}
 }
