@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -52,6 +53,85 @@ func TestProgramCacheShardsDoNotShareALock(t *testing.T) {
 	}
 }
 
+func TestProgramCacheHitDoesNotWaitForOwnShardWriter(t *testing.T) {
+	cache := newProgramCache(mooCacheCapacity)
+	key := sourcekey.Of([]string{"return 7;"})
+	call := ownCompilation(t, cache, key)
+	program := &bytecode.Program{}
+	call.program = program
+	cache.endCompile(key, call)
+
+	shard := cache.shardFor(key)
+	shard.mu.Lock()
+	defer shard.mu.Unlock()
+	done := make(chan *bytecode.Program, 1)
+	go func() {
+		got, _ := cache.get(key)
+		done <- got
+	}()
+	select {
+	case got := <-done:
+		if got != program {
+			t.Fatal("warm hit returned a different program")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("warm hit waited for the writer lock on its own shard")
+	}
+}
+
+func TestProgramCacheConcurrentHitsAndEviction(t *testing.T) {
+	cache := newProgramCache(2 * cacheShards)
+	keys := sameShardKeys(4)
+	programs := make([]bytecode.Program, len(keys))
+	start := make(chan struct{})
+	var readers sync.WaitGroup
+	for range 4 {
+		readers.Go(func() {
+			<-start
+			for range 200 {
+				for i, key := range keys {
+					if got, ok := cache.get(key); ok && got != &programs[i] {
+						t.Error("warm lookups observed the wrong program during eviction")
+						return
+					}
+				}
+			}
+		})
+	}
+	close(start)
+	for range 100 {
+		for i, key := range keys {
+			if _, call, owner := cache.beginCompile(key); owner {
+				call.program = &programs[i]
+				cache.endCompile(key, call)
+			}
+		}
+	}
+	readers.Wait()
+	shard := cache.shardFor(keys[0])
+	if count := cacheShardEntryCount(shard); count != 2 || len(shard.clock) != count {
+		t.Fatalf("shard retained %d programs and %d clock entries, want 2", count, len(shard.clock))
+	}
+}
+
+func BenchmarkProgramCacheChurn(b *testing.B) {
+	cache := newProgramCache(16 * cacheShards)
+	keys := sameShardKeys(32)
+	program := &bytecode.Program{}
+	i := 0
+	b.ReportAllocs()
+	for b.Loop() {
+		key := keys[i%len(keys)]
+		i++
+		_, call, owner := cache.beginCompile(key)
+		if !owner {
+			b.Fatal("old key was expected to be evicted")
+		}
+		call.program = program
+		cache.endCompile(key, call)
+	}
+}
+
 // The total capacity is split across the shards and still bounds the cache.
 func TestProgramCacheEvictsAtTotalCapacity(t *testing.T) {
 	cache := newProgramCache(mooCacheCapacity)
@@ -64,12 +144,22 @@ func TestProgramCacheEvictsAtTotalCapacity(t *testing.T) {
 	total := 0
 	for i := range cache.shards {
 		shard := &cache.shards[i]
-		if len(shard.entries) > mooCacheCapacity/cacheShards || shard.lru.Len() != len(shard.entries) {
-			t.Fatalf("shard %d holds %d entries (lru %d), capacity %d", i, len(shard.entries), shard.lru.Len(), mooCacheCapacity/cacheShards)
+		count := cacheShardEntryCount(shard)
+		if count > mooCacheCapacity/cacheShards || len(shard.clock) != count {
+			t.Fatalf("shard %d holds %d entries (clock %d), capacity %d", i, count, len(shard.clock), mooCacheCapacity/cacheShards)
 		}
-		total += len(shard.entries)
+		total += count
 	}
 	if total != mooCacheCapacity {
 		t.Fatalf("cache holds %d entries after %d inserts, want capacity %d", total, 2*mooCacheCapacity, mooCacheCapacity)
 	}
+}
+
+func cacheShardEntryCount(shard *cacheShard) int {
+	count := 0
+	shard.entries.Range(func(_, _ any) bool {
+		count++
+		return true
+	})
+	return count
 }

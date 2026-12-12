@@ -82,6 +82,9 @@ func BenchmarkCompileCacheWarm(b *testing.B) {
 			if want == nil || len(diagnostics) != 0 {
 				b.Fatal("warm-up compilation failed")
 			}
+			if warm, _ := c.CompileMOOWithKey(lines, key); warm != want {
+				b.Fatal("warm-up cache hit changed the compiled program")
+			}
 			b.ReportAllocs()
 			if parallel {
 				b.ResetTimer()

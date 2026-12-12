@@ -69,4 +69,13 @@ func TestForkSourcePreservesElseIfArms(t *testing.T) {
 			t.Errorf("%s: fork source lost elseif or nested if: %s", name, body)
 		}
 	}
+	if warmed, diagnostics := compiler.CompileMOO(source); warmed != ordinary || len(diagnostics) != 0 {
+		t.Fatal("warm compiler cache lost the fork source")
+	}
+	source[4] = "    return 200;"
+	edited, diagnostics := compiler.CompileMOO(source)
+	if edited == nil || edited == ordinary || len(diagnostics) != 0 || len(edited.ForkSources) != 1 ||
+		!strings.Contains(strings.Join(edited.ForkSources[0], "\n"), "\nreturn 200;\n") {
+		t.Fatalf("editing fork source served stale bytecode: %v", diagnostics)
+	}
 }
