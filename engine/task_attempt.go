@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/MongooseMoo/barn/builtins"
@@ -20,6 +21,9 @@ import (
 // taskSliceExecution carries the execution lease's state across attempts.
 // The slice owns the cleanup; an attempt can replace its context and VM.
 type taskSliceExecution struct {
+	runtime              *Runtime
+	task                 *Task
+	attempt              int
 	taskCtx              context.Context
 	scope                *admission.Scope
 	ownsScope            bool
@@ -28,8 +32,12 @@ type taskSliceExecution struct {
 	id                   metrics.Identity
 	timeline             *taskTimeline
 	waits                *attemptWaits
-	gate                 *sliceGate
+	gate                 sliceGate
 	retryState           taskRetryState
+	commitControl        dbstore.CommitControl
+	beforeEffect         func(string) bool
+	preempt              func(*vm.VM)
+	observeSharedWait    func(time.Duration, bool)
 
 	executionCtx *task.Context
 	bcVM         *vm.VM
@@ -41,13 +49,26 @@ type taskSliceExecution struct {
 	rerunVMWall                  time.Duration
 }
 
+var taskSlicePool = sync.Pool{New: func() any {
+	slice := new(taskSliceExecution)
+	slice.beforeEffect = slice.beforeIrreversibleEffect
+	slice.preempt = slice.preemptVM
+	slice.observeSharedWait = slice.sharedWait
+	return slice
+}}
+
+func (slice *taskSliceExecution) sharedWait(wait time.Duration, blocked bool) {
+	observeSharedCommitWait(slice.scope, slice.id, slice.waits, wait, blocked)
+}
+
 // runSliceAttempt evaluates, validates, and either finishes this slice or
 // discards an attempt before the caller starts the next one.
 func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt int) (retry bool, err error) {
-	taskCtx, scope, ownsScope := slice.taskCtx, slice.scope, slice.ownsScope
+	taskCtx, scope := slice.taskCtx, slice.scope
 	started, execReadyAt := slice.started, slice.execReadyAt
-	id, tl, waits, gate := slice.id, slice.timeline, slice.waits, slice.gate
+	id, tl, waits, gate := slice.id, slice.timeline, slice.waits, &slice.gate
 	retryState, completion := slice.retryState, slice.completion
+	slice.attempt = attempt
 	// A commit yield is the slice's ending; only the attempt that ends it says
 	// whether it was one (builtinYin marks it).
 	t.TakeCommitYield()
@@ -66,7 +87,9 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	// sustained sequence of losses spends a larger cumulative budget.
 	wastedWork := (t.IsForked && slice.lostAttemptTicks >= escalateAfterWastedTicks) ||
 		(t.FromCommand && (slice.rerunTicks >= escalateAfterCommandRetryTicks || slice.rerunVMWall >= escalateAfterCommandRetryWall))
-	tl.beginAttempt(time.Now())
+	if tl != nil {
+		tl.beginAttempt(time.Now())
+	}
 	if (attempt >= escalateAfterAttempts || !retryState.canRetry || wastedWork) && !gate.held() {
 		cause := gateCauseRetryBudget
 		switch {
@@ -134,10 +157,8 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 		}
 	}
 	ctx.StoreTxn = s.store.BeginSnapshotAfter(prev)
-	ctx.StoreTxn.SetConflictLabel(t.This, t.VerbName)
+	ctx.StoreTxn.BindCommitControl(&slice.commitControl)
 	ctx.StoreTxn.SetConflictOrigin(t.VerbLoc, attempt+1)
-	ctx.StoreTxn.SetCommitWaitObserver(sharedCommitWaitObserver(scope, id, waits))
-	ctx.StoreTxn.SetCommitContext(taskCtx)
 	ctx.SliceContext = taskCtx
 	var capture *replayAttempt
 	if s.replayDir != "" || t.playback != nil {
@@ -191,48 +212,7 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	// one commits like a writer even if it staged nothing, waiting on the shared
 	// gate for this attempt's commit and then losing validation if it read
 	// anything this attempt wrote, so none of them commits on that view.
-	canRetry := retryState.canRetry
-	ctx.BeforeIrreversibleEffect = func(builtin string) bool {
-		if t.playback != nil {
-			t.playback.tape.Refuse("external effects")
-			return true
-		}
-		if gate.held() {
-			return false
-		}
-		// The running frame is the verb that called the irreversible builtin.
-		gateWait, err := gate.acquire(taskCtx, s.store, fmt.Sprintf("#%d:%s", ctx.ThisObj, ctx.Verb), builtin, gateTicksFromVM)
-		metrics.ObserveRuntime(metrics.CommitGate, id, gateWait, 0)
-		if err != nil {
-			ctx.ConflictRetryRequested = true
-			return true
-		}
-		scope.Waited(gateWait)
-		tl.noteGate(gate.detail, gateWait)
-		// For the census: the wait sits between the attempt's reads and the
-		// boundary's validation, and the boundary is where it validates next.
-		ctx.StoreTxn.NoteCommitGateWait(gateWait)
-		ctx.StoreTxn.NoteBoundary(builtin)
-		canRerun := canRetry && !ctx.LiveStoreMutated && attempt < maxConflictRetryAttempts
-		publishedWrites, errCode := s.renewUnderGate(ctx, &t.State, gate)
-		slog.Debug("irreversible-effect boundary",
-			slog.Int64("task_id", t.ID), slog.String("verb", t.VerbName),
-			slog.Duration("gate_wait", gateWait),
-			slog.String("renew", types.NewErr(errCode).String()),
-			slog.Bool("published_writes", publishedWrites),
-			slog.Bool("can_rerun", canRerun), slog.Int("attempt", attempt))
-		if errCode != types.E_NONE {
-			// A validation loss with the effect still ahead is answered by re-running;
-			// any other failure (a terminal preflight error, or a loss this task cannot
-			// re-run) is left for the final commit to surface exactly as before.
-			if ctx.StoreTxn.ValidationFailed() && canRerun {
-				ctx.ConflictRetryRequested = true
-				return true
-			}
-			return false
-		}
-		return false
-	}
+	ctx.BeforeIrreversibleEffect = slice.beforeEffect
 	ctx.RuntimeOptions = s.options
 
 	// A task resuming after suspend runs under background limits: Toast treats
@@ -249,30 +229,6 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 		slice.sliceEntryTicks = savedVM.Ticks
 	}
 
-	// A root slice lends its reservation at tick checkpoints while others wait,
-	// and parks there while a deferred sweep walks it (parkForGC). Never while
-	// escalated: a readmission-waiting task holding the exclusive commit gate
-	// would deadlock every admitted committer, and a sweep's :recycle hooks
-	// commit. A borrowed scope is its owner's to lend.
-	preempt := func(machine *vm.VM) {
-		if gate.held() {
-			return
-		}
-		s.parkForGC(t.ID, machine)
-		if ownsScope {
-			if wait := scope.Yield(t.PauseCPUExecution); wait > 0 {
-				metrics.ObserveRuntime(metrics.Readmission, id, wait, 0)
-				tl.noteReadmission(wait)
-			}
-		}
-		// Count-only early-abort check for the conflict census; it does nothing
-		// unless tracking is on. After the yield, so commits that landed during
-		// a readmission wait are seen.
-		if ctx.StoreTxn != nil {
-			ctx.StoreTxn.NoteSupersededHotRead()
-		}
-	}
-
 	var result types.Result
 	anonGCFloor := s.store.NextAnonymousID()
 	// Sample the global anon-creation counter at the SAME point as anonGCFloor so
@@ -284,7 +240,7 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	lagInfo := lagInvocation{definer: t.VerbLoc, verb: t.VerbName, invoked: t.VerbName,
 		this: types.NewObj(t.This), player: ctx.Player, programmer: ctx.Programmer, receiver: t.This}
 	vmStarted := time.Now()
-	slice.bcVM, result, launchErr = s.launchSlice(t, ctx, slice.bcVM, preempt, attempt, slice.sliceEntryTicks, started, execReadyAt, &lagInfo, gate)
+	slice.bcVM, result, launchErr = s.launchSlice(t, ctx, slice.bcVM, slice.preempt, attempt, slice.sliceEntryTicks, started, execReadyAt, &lagInfo, gate)
 	vmElapsed := time.Since(vmStarted)
 	if launchErr == nil {
 		t.Result = result

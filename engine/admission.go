@@ -43,15 +43,19 @@ func (s *Runtime) AdmissionStats() admission.Stats { return s.admission.Snapshot
 // waits, when not nil, also accumulates them for the task's timeline.
 func sharedCommitWaitObserver(scope *admission.Scope, id metrics.Identity, waits *attemptWaits) func(time.Duration, bool) {
 	return func(wait time.Duration, blocked bool) {
-		metrics.ObserveRuntime(metrics.SharedCommitGate, id, wait, 0)
-		if scope != nil {
-			scope.Waited(wait)
-		}
-		if waits != nil {
-			waits.shared.Add(int64(wait))
-			if blocked {
-				waits.blocked.Add(int64(wait))
-			}
+		observeSharedCommitWait(scope, id, waits, wait, blocked)
+	}
+}
+
+func observeSharedCommitWait(scope *admission.Scope, id metrics.Identity, waits *attemptWaits, wait time.Duration, blocked bool) {
+	metrics.ObserveRuntime(metrics.SharedCommitGate, id, wait, 0)
+	if scope != nil {
+		scope.Waited(wait)
+	}
+	if waits != nil {
+		waits.shared.Add(int64(wait))
+		if blocked {
+			waits.blocked.Add(int64(wait))
 		}
 	}
 }

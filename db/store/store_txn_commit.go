@@ -255,6 +255,7 @@ func (tx *StoreTxn) commitAndRenew(taskReads map[int64]TaskRow) (next *StoreTxn,
 
 	store := tx.store
 	gateExempt := tx.gateExempt
+	control := tx.commitControl
 	var grant *commitgate.Grant
 	var gateWait func(time.Duration, bool)
 	meta := tx.meta
@@ -263,6 +264,7 @@ func (tx *StoreTxn) commitAndRenew(taskReads map[int64]TaskRow) (next *StoreTxn,
 	}
 	tx.Release()
 	next = store.BeginSnapshot(0)
+	next.commitControl = control
 	if gateWait != nil {
 		next.SetCommitWaitObserver(gateWait)
 	}
@@ -306,8 +308,8 @@ func (tx *StoreTxn) acquireSharedCommitGate() (*commitgate.Grant, error) {
 		}
 		tx.diag.noteSharedGateWait(waited)
 	}
-	if tx.meta != nil && tx.meta.gateWait != nil {
-		tx.meta.gateWait(waited, grant.Blocked())
+	if observeWait := tx.commitWaitObserver(); observeWait != nil {
+		observeWait(waited, grant.Blocked())
 	}
 	return grant, nil
 }
