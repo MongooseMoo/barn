@@ -1,11 +1,92 @@
 package builtins
 
 import (
+	"bytes"
+	"encoding/json"
+	"log/slog"
 	"testing"
 
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/types"
 )
+
+func TestServerLogSeverityLeavesMessageIntact(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		arg   types.Value
+		level string
+		toast int
+	}{
+		{"default", types.None, "INFO", 0},
+		{"info", types.NewInt(1), "INFO", 1},
+		{"notice", types.NewInt(5), "INFO+2", 5},
+		{"warning", types.NewInt(6), "WARN", 6},
+		{"error", types.NewInt(7), "ERROR", 7},
+		{"out of range", types.NewInt(8), "ERROR", 7},
+		{"truthy", types.NewStr("fallback"), "ERROR", 7},
+		{"falsey", types.NewEmptyList(), "INFO", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := newTestExecution()
+			ctx.IsWizard = true
+			var output bytes.Buffer
+			ctx.Log = slog.New(slog.NewJSONHandler(&output, nil))
+			args := []types.Value{types.NewStr("plain message")}
+			if !tc.arg.IsNone() {
+				args = append(args, tc.arg)
+			}
+			got := admitTestBuiltin("server_log", ctx, args)
+			if !got.IsNormal() || !ctx.IrreversibleSideEffect {
+				t.Fatalf("server_log = %+v, irreversible = %v", got, ctx.IrreversibleSideEffect)
+			}
+			var record struct {
+				Level string `json:"level"`
+				Msg   string `json:"msg"`
+				Toast int    `json:"toast_level"`
+			}
+			if err := json.Unmarshal(output.Bytes(), &record); err != nil {
+				t.Fatal(err)
+			}
+			if record.Level != tc.level || record.Msg != "plain message" || record.Toast != tc.toast {
+				t.Errorf("server_log record = %+v, want severity %s/%d and the original message", record, tc.level, tc.toast)
+			}
+		})
+	}
+}
+
+func TestCoverageEffectsCrossBoundaryBeforeMembershipChanges(t *testing.T) {
+	ctx := newTestExecution()
+	ctx.IsWizard = true
+	ctx.TaskID = 17
+	registry := ctx.Session.Coverage()
+	for _, tc := range []struct {
+		builtin string
+		member  bool
+	}{
+		{"coverage_start", false},
+		{"coverage_stop", true},
+	} {
+		ctx.IrreversibleSideEffect = false
+		calls := 0
+		ctx.BeforeIrreversibleEffect = func(name string) bool {
+			calls++
+			if name != tc.builtin || registry.Contains(ctx.TaskID) != tc.member {
+				t.Errorf("boundary %s saw changed membership before %s", name, tc.builtin)
+			}
+			return calls == 1 // Refuse the first attempt before reaching the effect.
+		}
+		if got := admitTestBuiltin(tc.builtin, ctx, nil); got.Flow != types.FlowAbortAttempt ||
+			registry.Contains(ctx.TaskID) != tc.member || ctx.IrreversibleSideEffect {
+			t.Fatalf("refused %s = %+v, member = %t, irreversible = %t",
+				tc.builtin, got, registry.Contains(ctx.TaskID), ctx.IrreversibleSideEffect)
+		}
+		if got := admitTestBuiltin(tc.builtin, ctx, nil); !got.IsNormal() || calls != 2 ||
+			registry.Contains(ctx.TaskID) == tc.member || !ctx.IrreversibleSideEffect {
+			t.Fatalf("successful %s = %+v, boundary calls = %d, member = %t, irreversible = %t",
+				tc.builtin, got, calls, registry.Contains(ctx.TaskID), ctx.IrreversibleSideEffect)
+		}
+	}
+}
 
 func TestLoadServerOptionsDoesNotPublishStagedValuesAfterFailedCommit(t *testing.T) {
 	store := dbstore.NewStore()

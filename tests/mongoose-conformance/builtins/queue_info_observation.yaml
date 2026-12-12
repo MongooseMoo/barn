@@ -9,11 +9,16 @@ tests:
     permission: wizard
     statement: |
       q = queue_info(player);
-      return {length(q), q["player"] == player, typeof(q["handler"]), q["connected"] == true,
-              typeof(q["total_input_length"]), typeof(q["last_input_task_id"]), q["input_suspended"] == false,
+      return {length(q), {typeof(q["player"]), typeof(q["handler"]),
+              typeof(q["connected"]), typeof(q["total_input_length"]),
+              typeof(q["last_input_task_id"]), typeof(q["input_suspended"]),
               typeof(q["usage"]), typeof(q["num_bg_tasks"]), typeof(q["hold_input"]),
-              typeof(q["disable_oob"]), q["reading"] == false, q["parsing"] == false, q["reading_task_id"]};
-    expect: {value: [13, 1, 1, 1, 0, 0, 1, 0, 0, 14, 14, 1, 1, 0]}
+              typeof(q["disable_oob"]), typeof(q["reading"]), typeof(q["parsing"]),
+              typeof(q["reading_task_id"])},
+              q["player"] == player, q["connected"] == true,
+              q["input_suspended"] == false, q["reading"] == false,
+              q["parsing"] == false, q["reading_task_id"]};
+    expect: {value: [13, [1, 1, 14, 0, 0, 14, 0, 0, 14, 14, 14, 14, 0], 1, 1, 1, 1, 1, 0]}
   - name: queue_info_tracks_held_input_and_live_reader
     steps:
       - allocate_port:
@@ -57,16 +62,28 @@ tests:
         expect: {value: [5, 1, 1]}
         poll_ms: 3000
       - run: |
+          force_input(#0.qi_fixture[2], "xyz");
+          return 1;
+        as: wizard
+        expect: {value: 1}
+      - run: |
+          q = queue_info(#0.qi_fixture[2]);
+          return {q["total_input_length"], typeof(q["input_suspended"]), q["input_suspended"] == false};
+        as: wizard
+        expect: {value: [8, 14, 1]}
+        poll_ms: 3000
+      - run: |
           pl = #0.qi_fixture[2];
           line = read(pl, 1);
+          forced = read(pl, 1);
           set_connection_option(pl, "hold-input", 0);
           fork reader (0)
             read(pl);
           endfork
           #0.qi_fixture[3] = reader;
-          return line;
+          return {line, forced};
         as: wizard
-        expect: {value: abcde}
+        expect: {value: [abcde, xyz]}
       - run: |
           q = queue_info(#0.qi_fixture[2]);
           return {q["reading"] == true, q["parsing"] == false,

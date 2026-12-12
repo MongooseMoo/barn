@@ -1,0 +1,36 @@
+name: value_sizes
+requires: {config: [managed_server]}
+tests:
+  - name: value_size_tracks_allocated_waif_slots_and_map_entries
+    permission: wizard
+    statement: |
+      c = create(#-1);
+      add_property(c, ":x", 0, {player, "rw"});
+      add_property(c, ":y", 0, {player, "rw"});
+      add_verb(c, {player, "rxd", "measure"}, {"this", "none", "this"});
+      set_verb_code(c, "measure", {"w = new_waif();", "a = {w, w};", "m = [1 -> w];", "before = {value_bytes(w), value_bytes(a), value_bytes(m)};", "w.y = \"hello world\";", "after = {value_bytes(w), value_bytes(a), value_bytes(m)};", "w.x = 1;", "return {before, after, value_bytes(w)};"});
+      sizes = c:measure();
+      recycle(c);
+      return {{value_bytes([]), value_bytes([1 -> 2]), value_bytes([1 -> 2, 3 -> 4]), value_bytes(["a" -> "b"])}, sizes};
+    expect:
+      value: [[32, 88, 144, 92], [[72, 176, 144], [100, 176, 144], 116]]
+  - name: value_size_counts_unset_waif_slots_outside_bitmap
+    permission: wizard
+    statement: |
+      grandparent = create(#-1);
+      for i in [1..98]
+        add_property(grandparent, ":slot" + tostr(i), 0, {player, "rw"});
+      endfor
+      p = create(grandparent);
+      sibling = create(#-1);
+      add_property(sibling, ":sibling_slot", 0, {player, "rw"});
+      c = create({p, sibling});
+      add_verb(c, {player, "rxd", "measure"}, {"this", "none", "this"});
+      set_verb_code(c, "measure", {"w = new_waif();", "before = value_bytes(w);", "w.slot98 = \"long\";", "after = value_bytes(w);", "w.slot1 = 1;", "w.sibling_slot = 1;", "return {before, after, value_bytes(w)};"});
+      sizes = c:measure();
+      recycle(c);
+      recycle(sibling);
+      recycle(p);
+      recycle(grandparent);
+      return sizes;
+    expect: {value: [120, 125, 141]}

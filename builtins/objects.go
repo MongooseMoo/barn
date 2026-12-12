@@ -134,7 +134,7 @@ func builtinCreate(ctx *Execution, args []types.Value) types.Result {
 		(owner < types.ObjNothing || !validForRead(ctx, owner)) {
 		return types.Err(types.E_INVARG)
 	}
-	programmerIsWizard := ctx.IsWizard
+	programmerIsWizard := isEffectiveWizard(ctx)
 	if owner != ctx.Programmer && !programmerIsWizard {
 		return types.Err(types.E_PERM)
 	}
@@ -356,11 +356,7 @@ func builtinRecycle(ctx *Execution, args []types.Value) types.Result {
 		if ownerErr != types.E_NONE {
 			return types.Err(ownerErr)
 		}
-		programmerIsWizard, wizardErr := hasObjectFlagForRead(ctx, ctx.Programmer, dbstore.FlagWizard)
-		if wizardErr != types.E_NONE {
-			programmerIsWizard = false
-		}
-		if !programmerIsWizard && owner != ctx.Programmer {
+		if owner != ctx.Programmer && !isEffectiveWizard(ctx) {
 			return types.Err(types.E_PERM)
 		}
 	}
@@ -661,7 +657,7 @@ func builtinValid(ctx *Execution, args []types.Value) types.Result {
 	if errCode != types.E_NONE {
 		return types.Err(errCode)
 	}
-	if !ctx.IsWizard && ctx.Programmer != prop.Owner && !prop.Perms.Has(dbstore.PropRead) {
+	if !readTxn(ctx).AllowsProperty(ctx.Programmer, prop, dbstore.PropRead) {
 		return types.Err(types.E_PERM)
 	}
 	if prop.Value.Type() == types.TYPE_STR && prop.Value.Str() != "" && prop.Value.Str() == args[1].Str() {

@@ -126,6 +126,53 @@ func TestWaifClassShapeReadConflictsWithReparent(t *testing.T) {
 	mustCommit(t, fresh)
 }
 
+func TestWaifClassMemoSurvivesValueWriteAndRefreshesAfterAncestorEdit(t *testing.T) {
+	f := newWaifMoveFixture(t)
+	mustDefine(t, f.s.DirectTxn(), f.sub, "counter", 0)
+	other := types.NewWaif(f.sub, 0)
+	tx := f.s.BeginSnapshot(0)
+	defer tx.Release()
+	check := func(w types.Value) *waifClassDefinitions {
+		t.Helper()
+		if got, ec := tx.SyncWaifProperties(w); got != f.sub || ec != types.E_NONE {
+			t.Fatalf("class synchronization = %v, %v", got, ec)
+		}
+		return tx.waifs[w.WaifIdentity()].checkedClass
+	}
+	original := check(f.v)
+	if got := check(other); got != original {
+		t.Fatal("same-class WAIFs did not share their definition resolution")
+	}
+	if ec := tx.SetPropertyValue(f.sub, "counter", types.NewInt(1)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if got := check(f.v); got != original {
+		t.Fatal("ordinary class value write discarded the definition resolution")
+	}
+	if ec := tx.DeleteDefinedProperty(f.class, ":a"); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if got := check(f.v); got == original {
+		t.Fatal("ancestor definition deletion retained the stale resolution")
+	}
+	wantWaif(t, tx, "WAIF after deletion", f.v, map[string]int64{"a": -1})
+}
+
+func TestCachedWaifClassReadStillValidatesAncestorShape(t *testing.T) {
+	f := newWaifMoveFixture(t)
+	second := types.NewWaif(f.sub, 0)
+	tx := f.s.BeginSnapshot(0)
+	defer tx.Release()
+	for _, w := range []types.Value{f.v, second} {
+		if got, ec := tx.SyncWaifProperties(w); got != f.sub || ec != types.E_NONE {
+			t.Fatalf("class synchronization = %v, %v", got, ec)
+		}
+	}
+	mustDefine(t, f.s.DirectTxn(), f.class, ":later", 0)
+	mustSetWaif(t, tx, second, "a", 20)
+	mustLose(t, tx, ConflictPropertyShape)
+}
+
 func TestObservedDeadWaifClassSurvivesReuseAndCheckpoint(t *testing.T) {
 	f := newWaifMoveFixture(t)
 	// Keep the recycled class number inside the live numbered range.

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"os"
+	"sync"
 	"sync/atomic"
 )
 
@@ -13,6 +14,7 @@ type listenerKeyPair struct {
 	certPath string
 	keyPath  string
 	parsed   atomic.Pointer[parsedListenerKeyPair]
+	parseMu  sync.Mutex
 }
 
 type keyPairDigest struct {
@@ -35,6 +37,13 @@ func (pair *listenerKeyPair) read() (*tls.Certificate, error) {
 		return nil, err
 	}
 	digest := keyPairDigest{sha256.Sum256(certPEM), sha256.Sum256(keyPEM)}
+	if cached := pair.parsed.Load(); cached != nil && cached.digest == digest {
+		return &cached.cert, nil
+	}
+	// The first connection after a rotation may share the same miss with
+	// other handshakes. Only one needs to validate and parse the new bytes.
+	pair.parseMu.Lock()
+	defer pair.parseMu.Unlock()
 	if cached := pair.parsed.Load(); cached != nil && cached.digest == digest {
 		return &cached.cert, nil
 	}

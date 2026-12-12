@@ -548,3 +548,46 @@ func TestKillTaskTakesNoGate(t *testing.T) {
 		t.Fatalf("commit escalations = %d, want 0: a kill takes no gate", got)
 	}
 }
+
+func TestRejectedSystemEffectsKeepSliceRetryable(t *testing.T) {
+	for _, tc := range []struct {
+		call      string
+		wizard    bool
+		recording bool
+		want      string
+	}{
+		{call: `server_log("refused log")`, want: "E_PERM"},
+		{call: `shutdown()`, want: "E_PERM"},
+		{call: `coverage_start()`, want: "E_PERM"},
+		{call: `coverage_stop()`, want: "E_PERM"},
+		{call: `coverage_start()`, wizard: true, recording: true, want: "E_INVARG"},
+		{call: `coverage_stop()`, wizard: true, want: "E_INVARG"},
+	} {
+		t.Run(tc.call+"/"+tc.want, func(t *testing.T) {
+			store := newBoundaryTestStore(t)
+			bump, calls := bumpReadValueLiveOnce(t, store)
+			rt := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, 1, bump)
+			defer rt.Stop()
+
+			const taskID = 4203
+			ticks, seconds := foregroundTaskLimits(nil)
+			code := "before = #0.read_value; bump_read_value_live_once(); denied = `" + tc.call + " ! ANY'; #0.write_value = before + 10; return {before, denied};"
+			probe := NewTaskFull(taskID, 0, compileTestProgram(t, rt.registry, code), ticks, seconds)
+			probe.Context.IsWizard = tc.wizard
+			if tc.recording {
+				if _, ec := rt.Session().Coverage().Start(taskID); ec != types.E_NONE {
+					t.Fatalf("fixture coverage_start: %v", ec)
+				}
+			}
+			if err := rt.runTask(probe); err != nil {
+				t.Fatalf("run task: %v", err)
+			}
+			if got, want := probe.Result.Val.String(), "{1, "+tc.want+"}"; probe.Result.Flow != types.FlowReturn || got != want {
+				t.Fatalf("task returned %v, want %s", probe.Result, want)
+			}
+			if retries, escalations := store.CommitRetries(), store.CommitEscalations(); *calls != 2 || retries != 1 || escalations != 0 {
+				t.Errorf("attempts = %d, retries = %d, escalations = %d; want 2, 1, 0", *calls, retries, escalations)
+			}
+		})
+	}
+}

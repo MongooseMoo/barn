@@ -16,9 +16,13 @@ type waifTxnImage struct {
 	base         *types.WaifImage
 	staged       map[string]types.Value
 	names        map[string]string
-	checkedClass *Object
-	checkedNames map[string]string
+	checkedClass *waifClassDefinitions
 	invalidClass bool
+}
+
+type waifClassDefinitions struct {
+	names         map[string]string
+	overflowSlots []string
 }
 
 func (image *waifTxnImage) stage() {
@@ -113,13 +117,12 @@ func (tx *StoreTxn) syncWaifProperties(value types.Value) (*waifTxnImage, types.
 		image.staged = make(map[string]types.Value)
 		image.names = nil
 		classID = types.ObjNothing
-	} else if class != image.checkedClass || tx.owned[classID] != 0 {
-		image.checkedClass = class
-		image.checkedNames = tx.waifDefinitionNames(class)
+	} else if definitions := tx.resolveWaifClass(class); definitions != image.checkedClass {
+		image.checkedClass = definitions
 		names := image.names
 		wasStaged := image.staged != nil
 		reconcile := func(name string) {
-			old, current := names[name], image.checkedNames[name]
+			old, current := names[name], definitions.names[name]
 			if !wasStaged {
 				old = image.base.PropertyName(name)
 			}
@@ -152,21 +155,51 @@ func (tx *StoreTxn) syncWaifProperties(value types.Value) (*waifTxnImage, types.
 	return image, classID, class, types.E_NONE
 }
 
+func (tx *StoreTxn) resolveWaifClass(class *Object) *waifClassDefinitions {
+	var classes *map[types.ObjID]*waifClassDefinitions
+	if tx.direct {
+		state := &tx.store.waifs
+		version := tx.store.props.shapeChangeTS.Load()
+		if state.directClassVersion != version {
+			clear(state.directClasses)
+			state.directClassVersion = version
+		}
+		classes = &state.directClasses
+	} else {
+		classes = &tx.ensureMeta().waifClasses
+	}
+	if cached := (*classes)[class.id]; cached != nil {
+		return cached
+	}
+	resolved := &waifClassDefinitions{}
+	resolved.names = tx.waifDefinitionNames(class, &resolved.overflowSlots)
+	lazySet(classes, class.id, resolved)
+	return resolved
+}
+
+func (tx *StoreTxn) invalidateWaifClasses() {
+	if tx.meta != nil {
+		clear(tx.meta.waifClasses)
+	}
+}
+
 // waifDefinitionNames retains the original definition-name strings. Toast
 // reconciles slots by name identity, so a literal reused by the program can
 // retain an override while a freshly constructed equal name replaces it.
-func (tx *StoreTxn) waifDefinitionNames(class *Object) map[string]string {
+func (tx *StoreTxn) waifDefinitionNames(class *Object, overflow *[]string) map[string]string {
 	var names map[string]string
 	visited := make(map[types.ObjID]bool)
-	queue := []types.ObjID{class.id}
-	for i := 0; i < len(queue); i++ {
-		id := queue[i]
+	stack := []types.ObjID{class.id}
+	for len(stack) != 0 {
+		last := len(stack) - 1
+		id := stack[last]
+		stack = stack[:last]
 		if visited[id] {
 			continue
 		}
 		visited[id] = true
 		obj := class
-		if i != 0 {
+		if id != class.id {
 			if tx.direct {
 				obj = tx.store.liveObjectLocked(id)
 			} else {
@@ -182,11 +215,20 @@ func (tx *StoreTxn) waifDefinitionNames(class *Object) map[string]string {
 			if strings.HasPrefix(name, ":") {
 				key := propertyNameKey(name[1:])
 				if names[key] == "" {
+					// Stock 64-bit Toast has three 32-bit slot bitmap words.
+					// Definitions beyond the bitmap always occupy a Var.
+					const bitmapSlots = 96
+					if overflow != nil && len(names) >= bitmapSlots {
+						*overflow = append(*overflow, key)
+					}
 					lazySet(&names, key, name)
 				}
 			}
 		}
-		queue = append(queue, obj.parents...)
+		// Toast lays out WAIF slots in depth-first ancestor order.
+		for _, parent := range slices.Backward(obj.parents) {
+			stack = append(stack, parent)
+		}
 	}
 	return names
 }
@@ -279,6 +321,38 @@ func (tx *StoreTxn) WaifProperties(value types.Value) (map[string]types.Value, t
 	return image.base.Properties(), types.E_NONE
 }
 
+// ValueBytes measures mutable WAIF slots in this transaction's view. Any
+// collection sizes that depend on the view disappear with this transaction.
+func (tx *StoreTxn) ValueBytes(value types.Value) int {
+	if tx == nil || !value.MayHoldFinalizable() {
+		return types.ValueBytes(value)
+	}
+	if tx.direct {
+		var sizer types.ValueSizer
+		return sizer.Bytes(value, tx.valueSizeWaifProperties)
+	}
+	return tx.ensureMeta().valueSizes.Bytes(value, tx.valueSizeWaifProperties)
+}
+
+func (tx *StoreTxn) valueSizeWaifProperties(value types.Value) map[string]types.Value {
+	image, class, _, errCode := tx.syncWaifProperties(value)
+	if errCode != types.E_NONE || class == types.ObjNothing {
+		return nil
+	}
+	var properties map[string]types.Value
+	if image.staged != nil {
+		properties = maps.Clone(image.staged)
+	} else {
+		properties = image.base.Properties()
+	}
+	for _, name := range image.checkedClass.overflowSlots {
+		if _, assigned := properties[name]; !assigned {
+			lazySet(&properties, name, types.None)
+		}
+	}
+	return properties
+}
+
 func (tx *StoreTxn) SetWaifProperty(value types.Value, name string, next types.Value) types.ErrorCode {
 	_, ec := tx.setWaifProperty(value, name, next, false)
 	return ec
@@ -323,8 +397,8 @@ func (tx *StoreTxn) setWaifProperty(value types.Value, name string, next types.V
 		return false, types.E_NONE
 	}
 	if image.names[name] == "" {
-		token := image.checkedNames[name]
-		if image.checkedClass == nil && tx.live() {
+		var token string
+		if tx.live() {
 			var class *Object
 			if tx.direct {
 				class = tx.store.liveObjectLocked(image.class())
@@ -332,8 +406,10 @@ func (tx *StoreTxn) setWaifProperty(value types.Value, name string, next types.V
 				class = tx.object(image.class())
 			}
 			if validLiveObject(class) {
-				token = tx.waifDefinitionNames(class)[name]
+				token = tx.resolveWaifClass(class).names[name]
 			}
+		} else if image.checkedClass != nil {
+			token = image.checkedClass.names[name]
 		}
 		if token != "" {
 			lazySet(&image.names, name, token)
@@ -399,26 +475,20 @@ func (tx *StoreTxn) moveWaifValues(objID types.ObjID, from, to string) {
 		tx.store.mu.RLock()
 		defer tx.store.mu.RUnlock()
 	}
-	tx.store.waifRegistryMu.RLock()
-	defer tx.store.waifRegistryMu.RUnlock()
 	for _, class := range classes {
-		for _, weak := range tx.store.waifRegistry[class] {
-			value, alive := weak.Value()
-			if !alive {
-				continue
-			}
+		tx.store.visitClassWaifs(class, func(_ types.WaifIdentity, value types.Value) {
 			image, ec := tx.waifImageLocked(value)
 			if ec != types.E_NONE {
-				continue
+				return
 			}
 			if image.staged == nil {
 				if _, held := image.base.Property(move.from); !held {
-					continue
+					return
 				}
 				image.stage()
 			}
 			moveWaifProperties(image, []waifMove{move})
-		}
+		})
 	}
 }
 
@@ -438,10 +508,12 @@ func (tx *StoreTxn) moveUnstagedWaifValuesLocked(ts uint64) {
 			return
 		}
 		classes := []types.ObjID{definer}
+		seen := map[types.ObjID]bool{definer: true}
 		for i := 0; i < len(classes); i++ {
 			if obj := s.liveObjectLocked(classes[i]); obj != nil {
 				for _, child := range obj.children {
-					if !slices.Contains(classes, child) {
+					if !seen[child] {
+						seen[child] = true
 						classes = append(classes, child)
 					}
 				}
@@ -457,31 +529,25 @@ func (tx *StoreTxn) moveUnstagedWaifValuesLocked(ts uint64) {
 	if len(moves) == 0 {
 		return
 	}
-	s.waifRegistryMu.RLock()
-	defer s.waifRegistryMu.RUnlock()
 	for class, classMoves := range moves {
-		for identity, weak := range s.waifRegistry[class] {
+		s.visitClassWaifs(class, func(identity types.WaifIdentity, value types.Value) {
 			if _, read := tx.waifs[identity]; read {
-				continue
-			}
-			value, alive := weak.Value()
-			if !alive {
-				continue
+				return
 			}
 			live, ok := value.WaifImageAt(s.waifs.domain, s.readTimestamp())
 			if !ok {
-				continue
+				return
 			}
 			for _, move := range classMoves {
 				if _, held := live.Property(move.from); held {
 					image := &waifTxnImage{value: value, base: live}
 					image.stage()
 					moveWaifProperties(image, classMoves)
-					s.publishWaifLocked(image, ts)
+					s.recordWaifPublication(image, ts)
 					break
 				}
 			}
-		}
+		})
 	}
 }
 
@@ -515,7 +581,6 @@ type waifHistoryEntry struct {
 	identity types.WaifIdentity
 	weak     types.WeakWaif
 	due      uint64
-	index    int // position in waifHistoryQueue
 }
 
 // waifHistoryQueue is a container/heap ordered by due, so a floor advance
@@ -526,12 +591,9 @@ func (q waifHistoryQueue) Len() int           { return len(q) }
 func (q waifHistoryQueue) Less(i, j int) bool { return q[i].due < q[j].due }
 func (q waifHistoryQueue) Swap(i, j int) {
 	q[i], q[j] = q[j], q[i]
-	q[i].index, q[j].index = i, j
 }
 func (q *waifHistoryQueue) Push(x any) {
-	entry := x.(*waifHistoryEntry)
-	entry.index = len(*q)
-	*q = append(*q, entry)
+	*q = append(*q, x.(*waifHistoryEntry))
 }
 func (q *waifHistoryQueue) Pop() any {
 	old := *q
@@ -545,6 +607,19 @@ func (q *waifHistoryQueue) Pop() any {
 func (s *Store) publishWaifLocked(image *waifTxnImage, ts uint64) {
 	s.waifs.mu.Lock()
 	defer s.waifs.mu.Unlock()
+	s.recordWaifPublicationLocked(image, ts)
+	floor := s.historyFloor()
+	isolationprobe.Pause("waif/floor-sampled")
+	s.pruneWaifHistoryLocked(floor)
+}
+
+func (s *Store) recordWaifPublication(image *waifTxnImage, ts uint64) {
+	s.waifs.mu.Lock()
+	s.recordWaifPublicationLocked(image, ts)
+	s.waifs.mu.Unlock()
+}
+
+func (s *Store) recordWaifPublicationLocked(image *waifTxnImage, ts uint64) {
 	image.value.PublishWaifImage(s.waifs.domain, ts, image.staged, image.names, image.invalidClass || image.base.InvalidClass())
 	image.base, _ = image.value.WaifImageAt(s.waifs.domain, ts)
 	image.staged = nil
@@ -561,16 +636,6 @@ func (s *Store) publishWaifLocked(image *waifTxnImage, ts uint64) {
 		heap.Push(&s.waifs.queue, entry)
 	}
 	entry.weak = image.value.WeakWaif()
-	s.advertiseWaifHistoryLocked()
-	floor := s.historyFloor()
-	isolationprobe.Pause("waif/floor-sampled")
-	if due, retained := image.value.PruneWaifImages(s.waifs.domain, floor); !retained {
-		delete(s.waifs.history, identity)
-		heap.Remove(&s.waifs.queue, entry.index)
-	} else if due != entry.due {
-		entry.due = due
-		heap.Fix(&s.waifs.queue, entry.index)
-	}
 	s.advertiseWaifHistoryLocked()
 }
 
@@ -589,24 +654,22 @@ func (s *Store) advertiseWaifHistoryLocked() {
 // floor has not reached it, without the floor scan's exclusive lock.
 func (s *Store) pruneWaifHistory() {
 	due := s.waifs.due.Load()
-	if due == 0 {
+	if due == 0 || s.clock.Load() < due {
 		return
 	}
 	if oldest, live := s.oldestLiveReadTS(); live && oldest < due {
 		return
 	}
-	if s.historyFloor() < due {
-		return
-	}
 	s.waifs.mu.Lock()
 	defer s.waifs.mu.Unlock()
-	s.pruneWaifHistoryLocked()
+	if due := s.waifs.due.Load(); due != 0 && s.clock.Load() >= due {
+		s.pruneWaifHistoryLocked(s.historyFloor())
+	}
 }
 
 // pruneWaifHistoryLocked visits the histories due at the current floor and no
 // others. A history that keeps superseded images is due again above the floor.
-func (s *Store) pruneWaifHistoryLocked() {
-	floor := s.historyFloor()
+func (s *Store) pruneWaifHistoryLocked(floor uint64) {
 	for len(s.waifs.queue) != 0 && s.waifs.queue[0].due <= floor {
 		entry := s.waifs.queue[0]
 		s.waifs.pruneVisits++

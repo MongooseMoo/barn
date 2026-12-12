@@ -269,16 +269,22 @@ func (s *Store) indexedVerbLocked(objID types.ObjID, index int) *Verb {
 }
 
 func (s *Store) SetVerbInfo(objID types.ObjID, name string, owner types.ObjID, perms VerbPerms, names []string) types.ErrorCode {
-	return s.setVerbInfo(objID, func() *Verb { return s.definedVerbLocked(objID, name) }, owner, perms, names)
+	return s.setVerbInfo(objID, func() *Verb { return s.definedVerbLocked(objID, name) }, owner, perms, names, strings.Join(names, " "))
 }
 
 // SetVerbInfoByIndex is SetVerbInfo for the verb at 0-based index in objID's
 // own verb list (an INT verb descriptor).
 func (s *Store) SetVerbInfoByIndex(objID types.ObjID, index int, owner types.ObjID, perms VerbPerms, names []string) types.ErrorCode {
-	return s.setVerbInfo(objID, func() *Verb { return s.indexedVerbLocked(objID, index) }, owner, perms, names)
+	return s.setVerbInfo(objID, func() *Verb { return s.indexedVerbLocked(objID, index) }, owner, perms, names, strings.Join(names, " "))
 }
 
-func (s *Store) setVerbInfo(objID types.ObjID, find func() *Verb, owner types.ObjID, perms VerbPerms, names []string) types.ErrorCode {
+// SetVerbInfoByIndexWithNamesString preserves spacing for an indexed verb.
+func (s *Store) SetVerbInfoByIndexWithNamesString(objID types.ObjID, index int, owner types.ObjID, perms VerbPerms, names string) types.ErrorCode {
+	names = strings.Clone(names)
+	return s.setVerbInfo(objID, func() *Verb { return s.indexedVerbLocked(objID, index) }, owner, perms, verbAliases(names), names)
+}
+
+func (s *Store) setVerbInfo(objID types.ObjID, find func() *Verb, owner types.ObjID, perms VerbPerms, names []string, namesString string) types.ErrorCode {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -306,7 +312,7 @@ func (s *Store) setVerbInfo(objID types.ObjID, find func() *Verb, owner types.Ob
 	verb.perms = perms
 	verb.names = append([]string(nil), names...)
 	verb.lowerNames = loweredNames(verb.names)
-	verb.namesString = strings.Join(verb.names, " ")
+	verb.namesString = namesString
 	obj.rebuildVerbIndex()
 	stampVerb(verb, ts)
 	stampObjectVerbs(obj, ts)

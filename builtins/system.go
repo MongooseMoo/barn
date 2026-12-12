@@ -158,11 +158,6 @@ func builtinSecondsLeft(ctx *Execution, args []types.Value) types.Result {
 // Executes external command and returns {exit_code, stdout, stderr}
 // Requires wizard permissions
 func builtinExec(ctx *Execution, args []types.Value) types.Result {
-	// Check wizard permissions
-	if !ctx.IsWizard {
-		return types.Err(types.E_PERM)
-	}
-
 	// Parse command
 	var program string
 	var cmdArgs []string
@@ -175,13 +170,13 @@ func builtinExec(ctx *Execution, args []types.Value) types.Result {
 			return types.Err(types.E_INVARG)
 		}
 		if cmd.Get(1).Type() != types.TYPE_STR {
-			return types.Err(types.E_TYPE)
+			return types.Err(types.E_INVARG)
 		}
 		program = cmd.Get(1).Str()
 		cmdArgs = make([]string, cmd.Len()-1)
 		for i := 2; i <= cmd.Len(); i++ {
 			if cmd.Get(i).Type() != types.TYPE_STR {
-				return types.Err(types.E_TYPE)
+				return types.Err(types.E_INVARG)
 			}
 			cmdArgs[i-2] = cmd.Get(i).Str()
 		}
@@ -193,24 +188,10 @@ func builtinExec(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 
-	// Validate and resolve program path
-	resolvedPath, failureMessage := validateAndResolvePath(program)
-	if failureMessage != "" {
-		return types.Raise(types.NewErr(types.E_INVARG), failureMessage, types.NewInt(0))
+	if !validExecProgramPath(program) {
+		return types.Raise(types.NewErr(types.E_INVARG), "Invalid path", types.NewInt(0))
 	}
 
-	// Get input if provided
-	var input []byte
-	if len(args) >= 2 {
-		if args[1].Type() != types.TYPE_STR {
-			return types.Err(types.E_TYPE)
-		}
-		var invalid bool
-		input, invalid = decodeBinaryString(args[1].Str())
-		if invalid || bytes.IndexByte(input, 0) >= 0 {
-			return types.Err(types.E_INVARG)
-		}
-	}
 	environment := []string{"PATH=/bin:/usr/bin"}
 	if len(args) == 3 {
 		if args[2].Type() != types.TYPE_LIST {
@@ -222,6 +203,26 @@ func builtinExec(ctx *Execution, args []types.Value) types.Result {
 			}
 			environment = append(environment, value.Str())
 		}
+	}
+	var input []byte
+	if len(args) >= 2 {
+		if args[1].Type() != types.TYPE_STR {
+			return types.Err(types.E_TYPE)
+		}
+		var invalid bool
+		input, invalid = decodeBinaryString(args[1].Str())
+		if invalid || bytes.IndexByte(input, 0) >= 0 {
+			return types.Err(types.E_INVARG)
+		}
+	}
+	// The argument checks above use only caller input. Check authority before
+	// resolving the program so a denied call cannot observe filesystem state.
+	if !ctx.IsWizard {
+		return types.Err(types.E_PERM)
+	}
+	resolvedPath, failureMessage := resolveExecProgram(program)
+	if failureMessage != "" {
+		return types.Raise(types.NewErr(types.E_INVARG), failureMessage, types.NewInt(0))
 	}
 
 	t := ctx.Task
@@ -295,22 +296,21 @@ func builtinExec(ctx *Execution, args []types.Value) types.Result {
 	return types.Suspend(-1)
 }
 
-// validateAndResolvePath resolves a program within the executables directory.
-// On failure it returns the MOO E_INVARG message.
-func validateAndResolvePath(program string) (path, failureMessage string) {
-	const invalidPathMessage = "Invalid path"
+// validExecProgramPath checks syntax without consulting the filesystem.
+func validExecProgramPath(program string) bool {
 	if program == "" || program[0] == '/' || strings.HasPrefix(program, "..") ||
 		strings.Contains(program, "/.") || strings.Contains(program, "./") {
-		return "", invalidPathMessage
+		return false
 	}
+	return runtime.GOOS != "windows" || (program[0] != '\\' && (len(program) < 2 || program[1] != ':') &&
+		!strings.Contains(program, "\\.") && !strings.Contains(program, ".\\"))
+}
 
+// resolveExecProgram looks up a validated path in the executables directory.
+// On failure it returns the MOO E_INVARG message.
+func resolveExecProgram(program string) (path, failureMessage string) {
 	var candidates []string
 	if runtime.GOOS == "windows" {
-		if program[0] == '\\' || (len(program) >= 2 && program[1] == ':') ||
-			strings.Contains(program, "\\.") || strings.Contains(program, ".\\") {
-			return "", invalidPathMessage
-		}
-
 		pathExt := os.Getenv("PATHEXT")
 		if pathExt == "" {
 			pathExt = ".COM;.EXE;.BAT;.CMD"
@@ -395,50 +395,30 @@ func execCommandWithContext(ctx context.Context, program string, args []string, 
 	// Return {exit_code, stdout, stderr}
 	result := []types.Value{
 		types.NewInt(int64(exitCode)),
-		types.NewStr(stdout.finish()),
-		types.NewStr(stderr.finish()),
+		types.NewStr(stdout.text.String()),
+		types.NewStr(stderr.text.String()),
 	}
 	return types.Ok(types.NewList(result))
 }
 
-// execOutput normalizes CRLF and counts the encoded bytes retained for one
-// output stream. A trailing CR is held across writes to recognize split CRLF.
+// execOutput retains the encoded bytes of one binary output stream.
 type execOutput struct {
-	text      strings.Builder
-	limit     int
-	cancel    context.CancelFunc
-	pendingCR bool
-	overflow  bool
+	text     strings.Builder
+	limit    int
+	cancel   context.CancelFunc
+	overflow bool
 }
 
 func (out *execOutput) Write(data []byte) (int, error) {
 	for i, b := range data {
-		if out.pendingCR && b != '\n' {
-			encodeByte(&out.text, '\r')
-		}
-		out.pendingCR = b == '\r'
-		if !out.pendingCR {
-			encodeByte(&out.text, b)
-		}
-		length := out.text.Len()
-		if out.pendingCR {
-			// Both a lone CR and a normalized CRLF encode to three bytes.
-			length += 3
-		}
-		if out.limit > 0 && length > out.limit {
+		encodeByte(&out.text, b)
+		if out.limit > 0 && out.text.Len() > out.limit {
 			out.overflow = true
 			out.cancel()
 			return i + 1, fmt.Errorf("exec output exceeds string limit")
 		}
 	}
 	return len(data), nil
-}
-
-func (out *execOutput) finish() string {
-	if out.pendingCR {
-		encodeByte(&out.text, '\r')
-	}
-	return out.text.String()
 }
 
 // builtinTime implements time()
@@ -663,7 +643,7 @@ func boolOptionState(v bool) string {
 	return "OFF"
 }
 
-// builtinServerLog implements server_log(message)
+// builtinServerLog implements server_log(message [, severity]).
 // Logs a message to the server log. Requires wizard permissions.
 func builtinServerLog(ctx *Execution, args []types.Value) types.Result {
 	if len(args) < 1 {
@@ -678,12 +658,33 @@ func builtinServerLog(ctx *Execution, args []types.Value) types.Result {
 	if args[0].Type() != types.TYPE_STR {
 		return types.Err(types.E_TYPE)
 	}
-	msg := args[0].Str()
-	for _, arg := range args[1:] {
-		msg += arg.String()
+	const toastErrorLevel = 7
+	var severity int64
+	if len(args) == 2 {
+		arg := args[1]
+		if arg.Type() == types.TYPE_INT && arg.Int() >= 0 && arg.Int() <= toastErrorLevel {
+			severity = arg.Int()
+		} else if arg.Truthy() {
+			severity = toastErrorLevel
+		}
 	}
-
-	ctx.Logger().Info(msg, slog.String("src", "server_log"))
+	if !beginIrreversible(ctx, "server_log") {
+		return abortedAttempt()
+	}
+	if ctx.Context != nil {
+		ctx.IrreversibleSideEffect = true
+	}
+	level := slog.LevelInfo
+	switch severity {
+	case 5:
+		level = slog.LevelInfo + 2 // Notice falls between info and warning.
+	case 6:
+		level = slog.LevelWarn
+	case toastErrorLevel:
+		level = slog.LevelError
+	}
+	ctx.Logger().LogAttrs(context.Background(), level, args[0].Str(),
+		slog.String("src", "server_log"), slog.Int64("toast_level", severity))
 
 	return types.Ok(types.NewInt(0))
 }
@@ -938,6 +939,11 @@ func builtinShutdown(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_PERM)
 	}
 	if shutdown := hostOf(ctx).Shutdown; shutdown != nil {
+		// The host coordinates the gate itself. Mark the attempt before the
+		// callback, which can begin shutdown even when it returns an error.
+		if ctx.Context != nil {
+			ctx.IrreversibleSideEffect = true
+		}
 		if err := shutdown(ctx, message, unclean); err != nil {
 			return types.Err(types.E_INVARG)
 		}
@@ -973,7 +979,7 @@ func systemDescriptors() []Descriptor {
 		function("getenv", Ambient, builtinGetenv, 1, 1, 2),
 		function("read_stdin", Ambient, builtinReadStdin, 0, 0).hidden().withEffect(Irreversible).withCapability(config.ProcessStdin),
 		spellcheckDescriptor(),
-		function("shutdown", Ambient, builtinShutdown, 0, 2, 2, -1).withEffect(CommitGateReentrant),
+		function("shutdown", Ambient, builtinShutdown, 0, 2, 2, -1).withEffect(ImplementationOwned),
 		function("task_local", Ambient, builtinTaskLocal, 0, 0),
 		function("set_task_local", Ambient, builtinSetTaskLocal, 1, 1, -1),
 		function("task_id", Ambient, builtinTaskID, 0, 0),
@@ -984,7 +990,7 @@ func systemDescriptors() []Descriptor {
 		function("memory_usage", Ambient, builtinMemoryUsage, 0, 0),
 		function("log_cache_stats", Ambient, builtinLogCacheStats, 0, 0).withEffect(ImplementationOwned),
 		function("exec", Ambient, builtinExec, 1, 3, 4, 2, 4).withEffect(ImplementationOwned),
-		function("server_log", Ambient, builtinServerLog, 1, 2, 2, -1).withEffect(Irreversible),
+		function("server_log", Ambient, builtinServerLog, 1, 2, 2, -1).withEffect(ImplementationOwned),
 		function("server_version", Ambient, builtinServerVersion, 0, 1, -1),
 		function("time", Ambient, builtinTime, 0, 0),
 		function("ftime", Ambient, builtinFtime, 0, 1, 0),

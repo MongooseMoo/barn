@@ -1,0 +1,69 @@
+package vm
+
+import (
+	"fmt"
+	"testing"
+
+	dbstore "github.com/MongooseMoo/barn/db/store"
+	"github.com/MongooseMoo/barn/task"
+	"github.com/MongooseMoo/barn/types"
+)
+
+func BenchmarkVerbCallShapes(b *testing.B) {
+	store := newBenchStore(b)
+	for _, id := range []types.ObjID{1, 2} {
+		builder := dbstore.NewObjectBuilder(id)
+		builder.SetParents([]types.ObjID{id - 1})
+		if err := store.Add(builder.Build()); err != nil {
+			b.Fatal(err)
+		}
+	}
+	for _, verb := range []struct {
+		obj  types.ObjID
+		name string
+		code string
+	}{
+		{1, "v0", "return length(args);"},
+		{1, "v1", "return args[1];"},
+		{1, "v2", "return args[1] + args[2];"},
+		{1, "v3", "return args[1] + args[2] + args[3];"},
+		{2, "v1", "return pass(args[1]);"},
+	} {
+		if _, ec := store.AddVerb(verb.obj, dbstore.NewVerb([]string{verb.name}, 0,
+			dbstore.VerbExecute|dbstore.VerbDebug, dbstore.VerbArgs{}, []string{verb.code})); ec != types.E_NONE {
+			b.Fatal(ec)
+		}
+	}
+	for _, workload := range []struct {
+		name, call string
+		want       int64
+	}{
+		{"zero", "#1:v0()", 0},
+		{"one", "#1:v1(i)", 100000},
+		{"two", "#1:v2(i, 1)", 100001},
+		{"three", "#1:v3(i, 1, 2)", 100003},
+		{"pass_one", "#2:v1(i)", 100000},
+	} {
+		b.Run(workload.name, func(b *testing.B) {
+			source := fmt.Sprintf("for i in [1..1000] r = %s; endfor for i in [1..100000] r = %s; endfor return r;", workload.call, workload.call)
+			prog, registry := compileBench(b, source)
+			session := newTestSession(registry)
+			b.ReportAllocs()
+			for b.Loop() {
+				tx := store.BeginSnapshot(0)
+				ctx := task.NewContext()
+				ctx.StoreTxn = tx
+				ctx.TicksRemaining = 100000000
+				machine := NewVM(store, session)
+				machine.Context = ctx
+				machine.Task = task.NewState(1, 0, ctx.TicksRemaining, 1)
+				machine.TickLimit = ctx.TicksRemaining
+				result := machine.Run(prog)
+				tx.Release()
+				if result.Flow != types.FlowReturn || result.Val.Int() != workload.want {
+					b.Fatalf("result = %+v, want %d", result, workload.want)
+				}
+			}
+		})
+	}
+}

@@ -1,0 +1,47 @@
+package engine
+
+import (
+	"testing"
+	"time"
+
+	"github.com/MongooseMoo/barn/task"
+	"github.com/MongooseMoo/barn/types"
+)
+
+func TestBackgroundQueueUsageTracksReadyOwnersAndCompletedSlices(t *testing.T) {
+	s := newScheduler(1, func(*Task) bool { return false }, func(*Task) error { return nil })
+	t.Cleanup(s.Stop)
+	now := time.Unix(123, 0)
+	fork := func(id int64, owner types.ObjID, at time.Time) *Task {
+		f := testTask(id, at)
+		f.Kind = task.TaskForked
+		f.Programmer = owner
+		s.Enqueue(f)
+		return f
+	}
+	requireUsage := func(owner types.ObjID, usage int64, present bool) {
+		t.Helper()
+		if got, active := s.backgroundQueuePosition(owner); got != usage || active != present {
+			t.Fatalf("queue #%d usage = %d, active = %t; want %d, %t", owner, got, active, usage, present)
+		}
+	}
+	fork(1, 7, now)
+	second := fork(2, 7, now)
+	fork(3, 8, now.Add(time.Second))
+	s.ReadyBatch(now, nil)
+	requireUsage(7, 0, true)
+	requireUsage(8, 0, false)
+	s.beginBackgroundQueueSlice(7)
+	s.finishBackgroundQueueSlice(7, 3)
+	requireUsage(7, 3, true)
+	s.ReadyBatch(now.Add(time.Second), nil)
+	requireUsage(8, 3, true)
+	s.beginBackgroundQueueSlice(7)
+	s.finishBackgroundQueueSlice(7, 2)
+	requireUsage(7, 0, false)
+	second.SetState(task.TaskCompleted)
+	s.ReadyBatch(now.Add(time.Second), nil)
+	s.beginBackgroundQueueSlice(8)
+	s.finishBackgroundQueueSlice(8, 1)
+	requireUsage(8, 0, false)
+}

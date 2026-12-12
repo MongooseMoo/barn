@@ -165,8 +165,8 @@ func (r *Registry) install(d Descriptor) {
 	entry.optionSig = entry.sig.optionSignature()
 	stored := func(ctx *Execution, args []types.Value) types.Result {
 		sig := entry.signature(ctx)
-		if err := validateFunctionArgs(*sig, args); err != types.E_NONE {
-			return functionArgError(*sig, args, err)
+		if code, index, expectedType := validateFunctionArgs(*sig, args); code != types.E_NONE {
+			return functionArgError(entry.name, *sig, args, code, index, expectedType)
 		}
 		return invoke(ctx, args)
 	}
@@ -263,7 +263,7 @@ func (s *Session) CallByNameWithExecution(name string, ctx *Execution, args []ty
 // redirect is evaluated BEFORE argument validation, so a redirected call passes
 // the raw args to #0:bf_<name> unvalidated. Only when the call falls through to
 // the real builtin do we run the same arg-count/type checks the registration
-// closure used to perform (identical E_ARGS/E_TYPE codes).
+// closure performs, including the structured E_ARGS/E_TYPE results.
 func (s *Session) dispatch(e *builtinEntry, ctx *Execution, args []types.Value) types.Result {
 	if s.offersRedirect(e, ctx) {
 		if redirect, ok := s.maybeProtectedRedirect(e, ctx, args); ok {
@@ -271,8 +271,8 @@ func (s *Session) dispatch(e *builtinEntry, ctx *Execution, args []types.Value) 
 		}
 	}
 	sig := e.signature(ctx)
-	if err := validateFunctionArgs(*sig, args); err != types.E_NONE {
-		return functionArgError(*sig, args, err)
+	if code, index, expectedType := validateFunctionArgs(*sig, args); code != types.E_NONE {
+		return functionArgError(e.name, *sig, args, code, index, expectedType)
 	}
 	return e.fn(ctx, args)
 }
@@ -291,7 +291,16 @@ func (e *builtinEntry) signature(ctx *Execution) *Signature {
 // called from a verb whose `this` is not #0 (the bf_ wrapper itself, or any #0
 // verb, runs the real builtin).
 func (s *Session) offersRedirect(e *builtinEntry, ctx *Execution) bool {
-	return ctx != nil && ctx.ThisObj != types.ObjID(0) && s.isProtectedEntryFor(ctx, e)
+	return ctx != nil && !isNumberedSystemReceiver(ctx.ThisObj, ctx.ThisValue) && s.isProtectedEntryFor(ctx, e)
+}
+
+// The VM can use a prototype or class for lookup while keeping the actual
+// receiver separately. Only the actual numbered receiver identifies #0.
+func isNumberedSystemReceiver(lookup types.ObjID, receiver types.Value) bool {
+	if receiver.IsNone() {
+		return lookup == 0
+	}
+	return receiver.Type() == types.TYPE_OBJ && receiver.ID() == 0
 }
 
 // MayRedirectByID reports whether a call of builtin id made now by ctx may be

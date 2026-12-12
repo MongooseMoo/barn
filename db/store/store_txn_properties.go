@@ -28,7 +28,7 @@ type propertyWrite struct {
 	// orig is the slot as this txn first saw it before staging any write to
 	// it (hasOrig=false when the slot did not exist on this object, i.e. the
 	// write creates an override of an inherited property). A later write
-	// that restores an Identical value to a non-clear orig is dropped again:
+	// that restores its value, clear state and metadata is dropped again:
 	// e.g. `x = setadd(x, "The"); x = setremove(x, "the")` nets to no change
 	// and must not publish a version bump (see SetPropertyValue).
 	orig    Property
@@ -99,7 +99,15 @@ func (tx *StoreTxn) propertyDefinesByObject() map[types.ObjID][]propertyDefine {
 func (tx *StoreTxn) stagePropertyValueKey(objID types.ObjID, name, canonicalKey string, prop Property, value types.Value, before Property, hasBefore bool) *propertyWrite {
 	prop.value = value
 	prop.clear = false
-	key := propertyWriteKey{objID: objID, name: canonicalKey}
+	return tx.stagePropertySlot(propertyWriteKey{objID: objID, name: canonicalKey}, name, prop, before, hasBefore)
+}
+
+func samePropertySlot(a, b Property) bool {
+	return a.owner == b.owner && a.perms == b.perms && a.defined == b.defined &&
+		a.clear == b.clear && a.value.Identical(b.value)
+}
+
+func (tx *StoreTxn) stagePropertySlot(key propertyWriteKey, name string, prop, before Property, hasBefore bool) *propertyWrite {
 	if st := tx.staged; st != nil {
 		if len(st.propertyDeletes) > 0 {
 			delete(st.propertyDeletes, key)
@@ -111,7 +119,7 @@ func (tx *StoreTxn) stagePropertyValueKey(objID types.ObjID, name, canonicalKey 
 		}
 	}
 	if existing := tx.propertyWrites[key]; existing != nil {
-		if existing.hasOrig && !existing.orig.clear && existing.orig.value.Identical(value) {
+		if existing.hasOrig && samePropertySlot(existing.orig, prop) {
 			// Net no-op for this slot: the read mark recorded by the caller keeps
 			// the dependency on orig; nothing to publish.
 			delete(tx.propertyWrites, key)
@@ -128,7 +136,7 @@ func (tx *StoreTxn) stagePropertyValueKey(objID types.ObjID, name, canonicalKey 
 		}
 		return existing
 	}
-	if hasBefore && !before.clear && before.value.Identical(value) {
+	if hasBefore && samePropertySlot(before, prop) {
 		if tx.store != nil {
 			tx.store.propertyWriteElisions.Add(1)
 		}
@@ -664,12 +672,13 @@ func (tx *StoreTxn) writeLocalPropertyFast(lp *localPropWrite, prop *Property, d
 	if cache := tx.propResolve; cache != nil && cache.ownedGeneration != 0 {
 		cache.invalidateOwnedPropValue(lp.key)
 	}
+	tx.invalidateObjectByteEstimate()
 	prop.clear = false
 	prop.value = value
 	lp.obj.properties.updateAt(lp.key, lp.baseIdx, lp.setIdx, *prop)
 	if def != nil {
 		tx.staged.propertyDefines[propertyWriteKey{objID: lp.objID, name: lp.key}] = *def
-	} else if pw.hasOrig && !pw.orig.clear && pw.orig.value.Identical(value) {
+	} else if pw.hasOrig && samePropertySlot(pw.orig, *prop) {
 		delete(tx.propertyWrites, propertyWriteKey{objID: lp.objID, name: lp.key})
 		tx.clearLastPropWrite()
 		if tx.store != nil {
@@ -767,42 +776,46 @@ func (tx *StoreTxn) WriteLocalProperty(objID types.ObjID, name string, value typ
 }
 
 func (tx *StoreTxn) SetPropertyInfo(objID types.ObjID, name string, owner *types.ObjID, perms *PropertyPerms) types.ErrorCode {
+	return tx.SetPropertyInfoChecked(objID, name, owner, perms, nil)
+}
+
+// SetPropertyInfoChecked uses the same local slot for authority and mutation.
+// The optional check reads through the supplied writer and view. A direct
+// write already holds the live store lock.
+func (tx *StoreTxn) SetPropertyInfoChecked(objID types.ObjID, name string, owner *types.ObjID, perms *PropertyPerms, allowed func(*StoreTxn, PropertyView) bool) types.ErrorCode {
 	if tx.direct {
-		return tx.store.writeNow(func(w *StoreTxn) types.ErrorCode { return w.SetPropertyInfo(objID, name, owner, perms) })
+		return tx.store.writeNow(func(w *StoreTxn) types.ErrorCode {
+			return w.SetPropertyInfoChecked(objID, name, owner, perms, allowed)
+		})
 	}
-	tx.clearLastPropWrite()
-	obj := tx.mutableFacets(objID, facetProperties)
+	obj := tx.object(objID)
 	if !validLiveObject(obj) {
 		return types.E_INVIND
 	}
-	if actualName, prop, ok := obj.properties.find(name); ok {
-		tx.markPropertyReadKey(objID, actualName, prop)
-		if owner != nil {
-			prop.owner = *owner
-		}
-		if perms != nil {
-			prop.perms = *perms
-		}
-		// Properties are stored by value: write the mutated copy back so reads
-		// within this txn see the staged owner/perms change.
-		obj.properties.put(actualName, prop)
-		key := propertyWriteKey{objID: objID, name: actualName}
-		if st := tx.staged; st != nil {
-			delete(st.propertyDeletes, key)
-			if def, stagedDefine := st.propertyDefines[key]; stagedDefine {
-				def.prop = prop
-				st.propertyDefines[key] = def
-				return types.E_NONE
-			}
-		}
-		lazySet(&tx.propertyWrites, key, &propertyWrite{
-			name: actualName,
-			prop: prop,
-		})
+	actualName, before, ok := obj.properties.find(name)
+	if !ok {
+		tx.markPropertyScan(objID, obj)
+		return types.E_PROPNF
+	}
+	tx.markPropertyReadKey(objID, actualName, before)
+	if allowed != nil && !allowed(tx, before.View(actualName)) {
+		return types.E_PERM
+	}
+	prop := before
+	if owner != nil {
+		prop.owner = *owner
+	}
+	if perms != nil {
+		prop.perms = *perms
+	}
+	if before.owner == prop.owner && before.perms == prop.perms {
 		return types.E_NONE
 	}
-	tx.markPropertyScan(objID, obj)
-	return types.E_PROPNF
+	tx.clearLastPropWrite()
+	obj = tx.mutableFacetsOf(objID, obj, facetProperties)
+	obj.properties.put(actualName, prop)
+	tx.stagePropertySlot(propertyWriteKey{objID: objID, name: actualName}, actualName, prop, before, true)
+	return types.E_NONE
 }
 
 func (tx *StoreTxn) DefineProperty(objID types.ObjID, name string, prop Property) types.ErrorCode {
@@ -844,6 +857,9 @@ func (tx *StoreTxn) DefineProperty(objID types.ObjID, name string, prop Property
 	copy(obj.propOrder[pos+1:], obj.propOrder[pos:])
 	obj.propOrder[pos] = name
 	obj.propDefsCount++
+	if strings.HasPrefix(name, ":") {
+		tx.invalidateWaifClasses()
+	}
 
 	tx.propagateDefinedProperty(objID, name, prop)
 	return types.E_NONE
@@ -886,9 +902,13 @@ func (tx *StoreTxn) RenameProperty(objID types.ObjID, from, to string) types.Err
 		tx.markPropertyScan(objID, obj)
 	}
 	renameSlots(obj, []propertyRename{{from: actualName, to: to}}, false, 0)
+	if strings.HasPrefix(actualName, ":") || strings.HasPrefix(to, ":") {
+		tx.invalidateWaifClasses()
+	}
 
 	st := tx.ensureStage()
-	if def, staged := st.propertyDefines[oldKey]; staged {
+	def, stagedDefine := st.propertyDefines[oldKey]
+	if stagedDefine {
 		// A property this txn defined is published under its new name.
 		delete(st.propertyDefines, oldKey)
 		def.name = to
@@ -907,7 +927,7 @@ func (tx *StoreTxn) RenameProperty(objID types.ObjID, from, to string) types.Err
 		}
 	}
 
-	tx.renameInheritedProperty(objID, actualName, to)
+	tx.renameInheritedProperty(objID, actualName, to, stagedDefine)
 	tx.moveWaifValues(objID, actualName, to)
 	return types.E_NONE
 }
@@ -944,8 +964,7 @@ func (tx *StoreTxn) ClearPropertyOverride(objID types.ObjID, name string) types.
 	if tx.direct {
 		return tx.store.writeNow(func(w *StoreTxn) types.ErrorCode { return w.ClearPropertyOverride(objID, name) })
 	}
-	tx.clearLastPropWrite()
-	obj := tx.mutableFacets(objID, facetProperties)
+	obj := tx.object(objID)
 	if !validLiveObject(obj) {
 		return types.E_INVIND
 	}
@@ -957,6 +976,9 @@ func (tx *StoreTxn) ClearPropertyOverride(objID types.ObjID, name string) types.
 	tx.markPropertyReadKey(objID, actualName, prop)
 	if prop.defined {
 		return types.E_INVARG
+	}
+	if prop.clear {
+		return types.E_NONE
 	}
 	tx.stagePropertyClear(objID, obj, actualName, prop)
 	return types.E_NONE
@@ -983,12 +1005,13 @@ func (tx *StoreTxn) ClearLivePropertyOverride(objID types.ObjID, name string, pr
 	if exists && local.defined {
 		return types.E_INVARG
 	}
-	tx.clearLastPropWrite()
-	obj = tx.mutableFacetsOf(objID, obj, facetProperties)
 	if !exists {
 		// Preserve the enumeration dependency recorded by LocalProperty and
 		// ClearPropertyOverride when the receiver has no local slot.
 		tx.markPropertyScan(objID, obj)
+		return types.E_NONE
+	}
+	if local.clear {
 		return types.E_NONE
 	}
 	tx.stagePropertyClear(objID, obj, key, local)
@@ -1001,19 +1024,17 @@ func (tx *StoreTxn) AllowsProperty(programmer types.ObjID, prop PropertyView, pe
 	if programmer == prop.Owner || prop.Perms.Has(permission) {
 		return true
 	}
-	wizard, ec := tx.HasObjectFlag(programmer, FlagWizard)
-	return ec == types.E_NONE && wizard
+	return tx.IsWizard(programmer)
 }
 
 func (tx *StoreTxn) stagePropertyClear(objID types.ObjID, obj *Object, actualName string, prop Property) {
 	// Clearing changes only the value's source. The inherited slot still owns
 	// per-object permissions/ownership, which property_info and checkpoints need.
+	tx.clearLastPropWrite()
+	obj = tx.mutableFacetsOf(objID, obj, facetProperties)
+	before := prop
 	prop.value = types.None
 	prop.clear = true
 	obj.properties.put(actualName, prop)
-	key := propertyWriteKey{objID: objID, name: actualName}
-	if tx.staged != nil {
-		delete(tx.staged.propertyDeletes, key)
-	}
-	lazySet(&tx.propertyWrites, key, &propertyWrite{name: actualName, prop: prop})
+	tx.stagePropertySlot(propertyWriteKey{objID: objID, name: actualName}, actualName, prop, before, true)
 }

@@ -89,9 +89,12 @@ class FuzzOpsTests(unittest.TestCase):
         # 08:30:17 systemd repeated "system.slice: A process of this unit has
         # been killed by the OOM killer" on daemon-reload; the kernel logged
         # one kill in 24h (06:43), and system.slice memory.events oom_kill 1.
-        self.assertIn('-k --since -24h', fuzz_ops.GUEST_PROBE)
-        self.assertIn('--grep "oom-kill:"', fuzz_ops.GUEST_PROBE)
-        self.assertNotIn("OOM killer", fuzz_ops.GUEST_PROBE.split("journalctl")[1].split(";")[0])
+        query = fuzz_ops.GUEST_PROBE.split("journalctl", 1)[1].split("|", 1)[0]
+        self.assertIn('_TRANSPORT=kernel --since -24h', query)
+        self.assertIn('--grep "oom-kill:"', query)
+        self.assertNotIn(" -k ", query)
+        self.assertNotIn(" --boot", query)
+        self.assertNotIn("OOM killer", query)
 
     def test_real_controller_decisions(self):
         lines = fuzz_ops.decisions(fixture("controller-logs.txt"))

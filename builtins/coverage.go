@@ -13,11 +13,19 @@ func builtinCoverageStart(ctx *Execution, args []types.Value) types.Result {
 	if !ctx.IsWizard {
 		return types.Err(types.E_PERM)
 	}
-	recording, errCode := ctx.Session.Coverage().Start(ctx.TaskID)
+	registry := ctx.Session.Coverage()
+	if registry.Contains(ctx.TaskID) {
+		return types.Err(types.E_INVARG)
+	}
+	if !beginIrreversible(ctx, "coverage_start") {
+		return abortedAttempt()
+	}
+	recording, errCode := registry.Start(ctx.TaskID)
 	if errCode != types.E_NONE {
 		return types.Err(errCode)
 	}
 	ctx.Coverage = recording
+	ctx.IrreversibleSideEffect = true
 	return types.Ok(types.NewInt(0))
 }
 
@@ -31,11 +39,19 @@ func builtinCoverageStop(ctx *Execution, args []types.Value) types.Result {
 	if !ctx.IsWizard {
 		return types.Err(types.E_PERM)
 	}
-	report, errCode := ctx.Session.Coverage().Stop(ctx.TaskID, ctx.Coverage)
+	registry := ctx.Session.Coverage()
+	if !registry.Contains(ctx.TaskID) {
+		return types.Err(types.E_INVARG)
+	}
+	if !beginIrreversible(ctx, "coverage_stop") {
+		return abortedAttempt()
+	}
+	report, errCode := registry.Stop(ctx.TaskID, ctx.Coverage)
 	if errCode != types.E_NONE {
 		return types.Err(errCode)
 	}
 	ctx.Coverage = nil
+	ctx.IrreversibleSideEffect = true
 	return types.Ok(report)
 }
 
@@ -43,7 +59,7 @@ func coverageDescriptors() []Descriptor {
 	// A recording lives outside the task's transaction, so a slice that
 	// started or stopped one cannot be re-run.
 	return []Descriptor{
-		function("coverage_start", Ambient, builtinCoverageStart, 0, 0).withEffect(Irreversible).withCapability(config.BarnExtensions),
-		function("coverage_stop", Ambient, builtinCoverageStop, 0, 0).withEffect(Irreversible).withCapability(config.BarnExtensions),
+		function("coverage_start", Ambient, builtinCoverageStart, 0, 0).withEffect(ImplementationOwned).withCapability(config.BarnExtensions),
+		function("coverage_stop", Ambient, builtinCoverageStop, 0, 0).withEffect(ImplementationOwned).withCapability(config.BarnExtensions),
 	}
 }

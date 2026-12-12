@@ -279,14 +279,15 @@ func TestMapEqualityProofsSurviveFingerprintAndUpdates(t *testing.T) {
 			t.Fatal("ordinary map is not equal to itself")
 		}
 		m := original.goMap()
-		if got := m.equalityProof.Load() & mapEqualityFlags; got != mapEqualityFlags {
-			t.Fatalf("self comparison proofs = %#x, want %#x", got, mapEqualityFlags)
+		const want = mapEqualitySelf | mapEqualityPlain
+		if got := m.equalityProof.Load() & mapEqualityFlags; got != want {
+			t.Fatalf("self comparison proofs = %#x, want %#x", got, want)
 		}
 		if m.index != nil {
 			if got := m.stringMismatchProof(); got < firstMapFingerprint || got&mapEqualityFlags != 0 {
 				t.Fatalf("indexed fingerprint = %#x", got)
 			}
-			if got := m.equalityProof.Load() & mapEqualityFlags; got != mapEqualityFlags {
+			if got := m.equalityProof.Load() & mapEqualityFlags; got != want {
 				t.Fatalf("fingerprint replaced equality proofs: %#x", got)
 			}
 		}

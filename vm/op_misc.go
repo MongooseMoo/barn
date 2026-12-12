@@ -18,7 +18,7 @@ func (vm *VM) builtinExecution() *builtins.Execution {
 		execution.PushPass = func(args []types.Value) types.Result {
 			// Builtin operands may borrow storage on the VM stack. A verb
 			// activation keeps its arguments until it returns.
-			if err := vm.startPass(append([]types.Value(nil), args...), types.None); err != nil {
+			if err := vm.startPass(append([]types.Value(nil), args...), types.None, false); err != nil {
 				result := types.Err(errorCode(err))
 				result.Reason = exceptionReason(err)
 				return result
@@ -108,6 +108,9 @@ func (vm *VM) executeCallBuiltin(funcID int) error {
 	}
 
 	if result.Flow == types.FlowException {
+		if result.Unreported {
+			return unreportedAbort{skipFinally: true}
+		}
 		if result.Error == types.E_MAXREC && result.Reason == types.ExceptionReasonSecondsBudget {
 			// The task ran out of seconds (make_space_pack's abort included).
 			return secondsAbort{}

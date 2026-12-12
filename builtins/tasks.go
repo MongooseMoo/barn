@@ -113,9 +113,10 @@ func liveTaskRow(ctx *Execution, id int64) (dbstore.TaskRow, bool) {
 func builtinKillTask(ctx *Execution, args []types.Value) types.Result {
 	taskID := args[0].Int()
 
-	// Special case: killing yourself returns E_INTRPT
+	// The current task ends at its normal publication boundary, without
+	// delivering a MOO exception or canceling the slice's prior writes.
 	if ctx.TaskID == taskID {
-		return types.Err(types.E_INTRPT)
+		return types.Result{Flow: types.FlowException, Val: types.None, Unreported: true}
 	}
 	row, ok := liveTaskRow(ctx, taskID)
 	if !ok {
@@ -290,11 +291,10 @@ func builtinCallerPerms(ctx *Execution, args []types.Value) types.Result {
 	// current frame, depth 1 its caller.
 	callerProgrammer, frames := t.CallStackProgrammer(1)
 
-	// If less than 2 frames, there is no MOO caller. A parser-dispatched
-	// top-level command verb has no caller permissions object (Toast returns
-	// #-1), whereas a top-level eval inherits the player's permissions.
+	// Command, background, and server hook roots have no calling activation.
+	// A top-level intrinsic eval still uses the player's permissions.
 	if frames < 2 {
-		if t.FromCommand || ctx.ServerInitiated {
+		if t.FromCommand || t.IsForked || ctx.ServerInitiated {
 			return types.Ok(types.NewObj(types.ObjNothing))
 		}
 		return types.Ok(types.NewObj(t.Programmer))
@@ -652,7 +652,12 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 			readerID = reader.ID
 		}
 	}
-	if conn == nil && target != ctx.Player && background == 0 && readerID == 0 {
+	var backgroundUsage int64
+	var activeBackground bool
+	if observe := hostOf(ctx).BackgroundQueueUsage; observe != nil {
+		backgroundUsage, activeBackground = observe(target)
+	}
+	if conn == nil && target != ctx.Player && background == 0 && readerID == 0 && !activeBackground {
 		return types.Ok(types.NewInt(0))
 	}
 	var handler types.ObjID
@@ -676,6 +681,9 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 		}
 	}
 	inputBytes += ctx.Session.heldInputBytes(target)
+	if activeBackground {
+		usage = max(usage, backgroundUsage)
+	}
 
 	return types.Ok(types.NewMap([][2]types.Value{
 		{types.NewStr("player"), types.NewObj(target)},
@@ -702,7 +710,10 @@ func isCallingTask(ctx *Execution, t *task.State) bool {
 func countBackgroundTasksFor(ctx *Execution, tasks TaskLister, player types.ObjID) int64 {
 	count := int64(0)
 	for _, t := range tasks.GetQueuedTasks() {
-		if t.Owner != player || isCallingTask(ctx, t) || t.IsSuspendedInputReader() {
+		if isCallingTask(ctx, t) || t.IsSuspendedInputReader() {
+			continue
+		}
+		if _, matches := t.QueuedTaskSnapshot(&player, false, true); !matches {
 			continue
 		}
 		if ctx.StoreTxn != nil {

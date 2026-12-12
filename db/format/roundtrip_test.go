@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -117,6 +118,36 @@ func TestCompareRoundTripStoresWriterReader(t *testing.T) {
 	}
 	if len(reloaded.Snapshot().AnonymousObjects) != 2 {
 		t.Fatal("fixture did not exercise both anonymous objects")
+	}
+}
+
+func TestVerbNamesStringSurvivesCheckpoint(t *testing.T) {
+	original := semanticRoundTripFixture(t)
+	if errCode := original.DirectTxn().SetPropertyValue(0, "Payload", types.NewInt(0)); errCode != types.E_NONE {
+		t.Fatalf("replace NaN fixture before checkpoint: %v", errCode)
+	}
+	const names = "first   se*cond  "
+	if errCode := original.SetVerbInfoByIndexWithNamesString(0, 0, 0, store.VerbExecute, names); errCode != types.E_NONE {
+		t.Fatalf("rename verb: %v", errCode)
+	}
+	const trailingCR = "scan\r"
+	if errCode := original.SetVerbInfoByIndexWithNamesString(0, 1, 0, store.VerbRead, trailingCR); errCode != types.E_NONE {
+		t.Fatalf("rename second verb: %v", errCode)
+	}
+	reloaded, err := dumpAndReload(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, errCode := reloaded.DirectTxn().VerbByIndex(0, 0)
+	if errCode != types.E_NONE || got.NamesString != names || !slices.Equal(got.Names, []string{"first", "se*cond"}) {
+		t.Fatalf("reloaded names string %q, aliases %q (%v), want %q and both aliases", got.NamesString, got.Names, errCode, names)
+	}
+	selected, err := reloaded.DirectTxn().FindVerbOnObject(0, "sec")
+	if err != nil || selected.NamesString != names {
+		t.Fatalf("reloaded wildcard alias selected %q (%v)", selected.NamesString, err)
+	}
+	if got, errCode := reloaded.DirectTxn().VerbByIndex(0, 1); errCode != types.E_NONE || got.NamesString != trailingCR {
+		t.Fatalf("reloaded second verb = %q (%v), want %q", got.NamesString, errCode, trailingCR)
 	}
 }
 
