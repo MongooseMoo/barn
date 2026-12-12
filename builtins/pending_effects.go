@@ -99,7 +99,7 @@ func FlushPendingEffects(ctx *Execution) {
 				continue
 			}
 			sw := effect.ConnectionSwitch
-			if err := cm.SwitchPlayer(sw.OldPlayer, sw.NewPlayer); err != nil {
+			if err := cm.SwitchPlayerWithOptions(sw.OldPlayer, sw.NewPlayer, sw.Silent); err != nil {
 				setErr(types.E_INVARG)
 			}
 		case task.PendingEffectBootPlayer:

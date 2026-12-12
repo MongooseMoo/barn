@@ -35,9 +35,9 @@ func lookupBeforeDoCommandIntrinsic(verb string) IntrinsicCommand {
 	switch {
 	case matchesProgramIntrinsic(verb):
 		return IntrinsicProgram
-	case strings.EqualFold(verb, "prefix"), strings.EqualFold(verb, "outputprefix"):
+	case verb == "PREFIX", verb == "OUTPUTPREFIX":
 		return IntrinsicPrefix
-	case strings.EqualFold(verb, "suffix"), strings.EqualFold(verb, "outputsuffix"):
+	case verb == "SUFFIX", verb == "OUTPUTSUFFIX":
 		return IntrinsicSuffix
 	default:
 		return IntrinsicNone

@@ -136,7 +136,8 @@ func TestNewMapMatchesSequentialSets(t *testing.T) {
 		if !built.Equal(want) || built.String() != want.String() || built.Len() != want.Len() {
 			t.Fatalf("pairs %v: built %s, want %s", pairs, built, want)
 		}
-		recomputed := (&goMap{flat: entries}).mapBytes()
+		uncached := mapValue(&goMap{flat: entries, count: len(entries)})
+		recomputed := ValueBytes(uncached)
 		if ValueBytes(built) != recomputed || ValueBytes(built) != ValueBytes(want) {
 			t.Fatalf("pairs %v: bytes %d, recomputed %d, sequential %d", pairs, ValueBytes(built), recomputed, ValueBytes(want))
 		}

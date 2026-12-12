@@ -13,7 +13,13 @@ func TestSingleConnectionOptionReadsPreserveValues(t *testing.T) {
 	expected := map[string]types.Value{
 		"binary": types.NewInt(0), "hold-input": types.NewInt(0),
 		"client-echo": types.NewInt(1), "disable-oob": types.NewInt(0),
-		"keep-alive": types.NewInt(0), "flush-command": types.NewStr(""),
+		"keep-alive": types.NewMap([][2]types.Value{
+			{types.NewStr("enabled"), types.NewInt(0)},
+			{types.NewStr("idle"), types.NewInt(300)},
+			{types.NewStr("interval"), types.NewInt(120)},
+			{types.NewStr("count"), types.NewInt(5)},
+		}),
+		"flush-command": types.NewStr(".flush"),
 		"intrinsic-commands": types.NewList([]types.Value{
 			types.NewStr(".program"), types.NewStr("PREFIX"), types.NewStr("SUFFIX"),
 			types.NewStr("OUTPUTPREFIX"), types.NewStr("OUTPUTSUFFIX"),
@@ -22,9 +28,9 @@ func TestSingleConnectionOptionReadsPreserveValues(t *testing.T) {
 	for _, stored := range []bool{false, true} {
 		if stored {
 			ctx.Session.setConnectionOption(7, nil, "binary", types.NewInt(1))
-			ctx.Session.setConnectionOption(7, nil, "flush-command", types.NewStr(".flush"))
+			ctx.Session.setConnectionOption(7, nil, "flush-command", types.NewStr(".clear"))
 			expected["binary"] = types.NewInt(1)
-			expected["flush-command"] = types.NewStr(".flush")
+			expected["flush-command"] = types.NewStr(".clear")
 		}
 		for name, want := range expected {
 			args := []types.Value{types.NewObj(7), types.NewStr(name)}
@@ -198,16 +204,38 @@ var singleOptionResultSink types.Result
 var connectionOptionsSnapshotSink map[string]types.Value
 
 func TestSingleConnectionOptionScalarReadsDoNotAllocate(t *testing.T) {
-	for _, stored := range []bool{false, true} {
+	for _, config := range []struct {
+		name      string
+		stored    bool
+		inherited string
+		override  string
+		wantFlush string
+	}{
+		{"default", false, ".flush", "", ".flush"},
+		{"unrelated stored option", true, ".flush", "", ".flush"},
+		{"inherited", false, ".clear", "", ".clear"},
+		{"disabled", false, "", "", ""},
+		{"explicit override", true, ".clear", ".discard", ".discard"},
+	} {
 		ctx := ctxWithConnManager(&stubConnManager{conn: &stubConn{id: 7}})
 		ctx.IsWizard = true
 		session := ctx.Session
-		if stored {
+		session.InitializeConnectionFlushCommand(7, config.inherited)
+		if config.stored {
 			session.setConnectionOption(7, nil, "binary", types.NewInt(1))
+		}
+		if config.override != "" {
+			session.setConnectionOption(7, nil, "flush-command", types.NewStr(config.override))
+		}
+		if value, ok := session.getConnectionOption(7, "flush-command"); !ok || value.Type() != types.TYPE_STR || value.Str() != config.wantFlush {
+			t.Fatalf("%s flush-command = %v, %v; want %q", config.name, value, ok, config.wantFlush)
+		}
+		if value := session.getConnectionOptions(7)["flush-command"]; value.Type() != types.TYPE_STR || value.Str() != config.wantFlush {
+			t.Fatalf("%s flush-command in snapshot = %v; want %q", config.name, value, config.wantFlush)
 		}
 		for _, name := range []string{"binary", "hold-input", "client-echo", "disable-oob", "keep-alive", "flush-command", "missing"} {
 			if allocs := testing.AllocsPerRun(100, func() { singleOptionBoolSink = session.ConnectionOptionTruthy(7, name) }); allocs != 0 {
-				t.Errorf("stored=%v option=%s allocs=%g, want zero", stored, name, allocs)
+				t.Errorf("%s option=%s allocs=%g, want zero", config.name, name, allocs)
 			}
 			args := []types.Value{types.NewObj(7), types.NewStr(name)}
 			for _, getter := range []struct {
@@ -215,12 +243,12 @@ func TestSingleConnectionOptionScalarReadsDoNotAllocate(t *testing.T) {
 				call func(*Execution, []types.Value) types.Result
 			}{{"connection_option", builtinConnectionOption}, {"connection_options", builtinConnectionOptions}} {
 				if allocs := testing.AllocsPerRun(100, func() { singleOptionResultSink = getter.call(ctx, args) }); allocs != 0 {
-					t.Errorf("stored=%v %s(%s) allocs=%g, want zero", stored, getter.name, name, allocs)
+					t.Errorf("%s %s(%s) allocs=%g, want zero", config.name, getter.name, name, allocs)
 				}
 			}
 		}
 		if allocs := testing.AllocsPerRun(100, func() { singleOptionBoolSink = session.heldInputEnabled(7) }); allocs != 0 {
-			t.Errorf("stored=%v held-input allocs=%g, want zero", stored, allocs)
+			t.Errorf("%s held-input allocs=%g, want zero", config.name, allocs)
 		}
 	}
 }

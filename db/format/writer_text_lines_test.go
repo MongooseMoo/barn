@@ -49,6 +49,14 @@ func TestWriteFloatMatchesFormatG19(t *testing.T) {
 	}
 }
 
+func TestWriteVerbNameLinesPreserveSpacing(t *testing.T) {
+	for _, name := range []string{"", "look", "l*ook   examine  ", "\tlook \t", "scan\r", strings.Repeat("n", 40) + " é"} {
+		if got, want := writerLines(t, func(w *Writer) error { return w.writeDBString(name) }), name+"\n"; got != want {
+			t.Fatalf("verb names %q = %q, want %q", name, got, want)
+		}
+	}
+}
+
 func TestWriteObjectLinesMatchFormat(t *testing.T) {
 	for _, id := range []types.ObjID{0, 7, -1, 123456, math.MaxInt64, math.MinInt64} {
 		if got, want := writerLines(t, func(w *Writer) error { return w.writeIntLine("# ", int64(id), " recycled") }), fmt.Sprintf("# %d recycled\n", id); got != want {
@@ -61,11 +69,6 @@ func TestWriteObjectLinesMatchFormat(t *testing.T) {
 			if got, want := writerLines(t, func(w *Writer) error { return w.writeVerbLocation(id, idx) }), fmt.Sprintf("#%d:%d\n", id, idx); got != want {
 				t.Fatalf("verb location %q, want %q", got, want)
 			}
-		}
-	}
-	for _, names := range [][]string{nil, {}, {""}, {"look"}, {"l*ook", "examine", "x"}, {"", "a", ""}, {strings.Repeat("n", 40), "é"}} {
-		if got, want := writerLines(t, func(w *Writer) error { return w.writeVerbNames(names) }), strings.Join(names, " ")+"\n"; got != want {
-			t.Fatalf("verb names %q = %q, want %q", names, got, want)
 		}
 	}
 }

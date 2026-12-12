@@ -2,7 +2,10 @@ package builtins
 
 import (
 	"net"
+	"os"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/MongooseMoo/barn/config"
@@ -29,7 +32,9 @@ func optionMap(pairs ...types.Value) types.Value {
 // which ignores case, and makes the listener TLS when "TLS" is true.
 func TestListenTLSKeyInAnyCaseMakesTLSListener(t *testing.T) {
 	cm := &stubConnManager{}
-	result := builtinListen(wizardNetworkCtx(cm), []types.Value{
+	ctx := wizardNetworkCtx(cm)
+	addTxnObject(t, ctx.Store, 0, 0)
+	result := builtinListen(ctx, []types.Value{
 		types.NewObj(0), types.NewInt(7000),
 		optionMap(types.NewStr("TLS"), types.NewInt(1),
 			types.NewStr("Certificate"), types.NewStr("c.pem"),
@@ -46,7 +51,9 @@ func TestListenTLSKeyInAnyCaseMakesTLSListener(t *testing.T) {
 // Toast keeps certificate and key paths but uses them only when TLS is on.
 func TestListenCertificateAndKeyWithoutTLSAreIgnored(t *testing.T) {
 	cm := &stubConnManager{}
-	result := builtinListen(wizardNetworkCtx(cm), []types.Value{
+	ctx := wizardNetworkCtx(cm)
+	addTxnObject(t, ctx.Store, 0, 0)
+	result := builtinListen(ctx, []types.Value{
 		types.NewObj(0), types.NewInt(7000),
 		optionMap(types.NewStr("certificate"), types.NewStr("c.pem"),
 			types.NewStr("key"), types.NewStr("k.pem")),
@@ -56,6 +63,32 @@ func TestListenCertificateAndKeyWithoutTLSAreIgnored(t *testing.T) {
 	}
 	if cm.added.Protocol != listener.ProtocolTCP || cm.added.TLSCertificatePath != "" || cm.added.TLSKeyPath != "" {
 		t.Fatalf("listener spec = %+v, want plain TCP without paths", cm.added)
+	}
+}
+
+func TestListenMapsNativeBindFailure(t *testing.T) {
+	winsockError := types.E_QUOTA
+	if runtime.GOOS == "windows" {
+		winsockError = types.E_PERM
+	}
+	for _, test := range []struct {
+		name string
+		err  error
+		want types.ErrorCode
+	}{
+		{"permission", syscall.EACCES, types.E_PERM},
+		{"winsock permission", syscall.Errno(10013), winsockError},
+		{"occupied", syscall.EADDRINUSE, types.E_QUOTA},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cm := &stubConnManager{listenErr: &net.OpError{Op: "listen", Err: &os.SyscallError{Syscall: "bind", Err: test.err}}}
+			ctx := wizardNetworkCtx(cm)
+			addTxnObject(t, ctx.Store, 0, 0)
+			result := builtinListen(ctx, []types.Value{types.NewObj(0), types.NewInt(7000)})
+			if !result.IsError() || result.Error != test.want {
+				t.Fatalf("listen = %+v, want %v", result, test.want)
+			}
+		})
 	}
 }
 

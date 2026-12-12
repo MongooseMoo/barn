@@ -1,6 +1,8 @@
 package server
 
 import (
+	"io"
+	"log/slog"
 	"sync/atomic"
 	"testing"
 
@@ -93,5 +95,67 @@ func BenchmarkConnectionContention(b *testing.B) {
 				<-complete
 			}
 		})
+	})
+}
+
+// BenchmarkConnectionCommandInput complements the inexpensive pre-login
+// benchmark with a logged-in command that executes a real VM slice.
+func BenchmarkConnectionCommandInput(b *testing.B) {
+	const connections = 32
+	logger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	b.Cleanup(func() { slog.SetDefault(logger) })
+	store := dbstore.NewStore()
+	system := dbstore.NewObjectBuilder(0)
+	system.SetOwner(0)
+	system.SetFlags(dbstore.FlagWizard)
+	if err := store.Add(system.Build()); err != nil {
+		b.Fatal(err)
+	}
+	manager := NewConnectionManager(0)
+	var ids [connections]int64
+	for i := range ids {
+		player := types.ObjID(i + 1)
+		builder := dbstore.NewObjectBuilder(player)
+		builder.SetOwner(player)
+		builder.SetFlags(dbstore.FlagUser | dbstore.FlagProgrammer)
+		if err := store.Add(builder.Build()); err != nil {
+			b.Fatal(err)
+		}
+		conn := manager.NewConnectionFromTransport(stubTransport{})
+		b.Cleanup(func() { _ = conn.Close() })
+		if err := manager.SwitchPlayer(types.ObjID(-conn.ID), player); err != nil {
+			b.Fatal(err)
+		}
+		ids[i] = conn.ID
+	}
+	runtime := engine.NewRuntime(store)
+	b.Cleanup(runtime.Stop)
+	processor := NewInputProcessor(store, runtime)
+	processor.SetConnectionManager(manager)
+	processor.Start()
+	b.Cleanup(processor.Stop)
+	// Verify a VM expression ran through the normal input worker before timing.
+	first := manager.getConnectionByConnID(ids[0])
+	before := first.LastInputTaskID()
+	done := make(chan struct{})
+	processor.EnqueueInput(command.InputEvent{ConnID: first.ID, Player: 1, Line: "eval return 7;", Done: done})
+	<-done
+	if first.LastInputTaskID() == before {
+		b.Fatal("eval did not execute a task")
+	}
+	var sequence atomic.Uint64
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		index := (sequence.Add(1) - 1) % connections
+		complete := make(chan struct{}, 1)
+		input := command.InputEvent{ConnID: ids[index], Player: types.ObjID(index + 1), Line: "eval return 7;", OnProcessed: func() {
+			complete <- struct{}{}
+		}}
+		for pb.Next() {
+			processor.EnqueueInput(input)
+			<-complete
+		}
 	})
 }

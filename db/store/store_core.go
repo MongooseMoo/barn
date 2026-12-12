@@ -1,7 +1,6 @@
 package store
 
 import (
-	"container/list"
 	"context"
 	"fmt"
 	"github.com/MongooseMoo/barn/internal/commitgate"
@@ -14,7 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 	"unsafe"
-	"weak"
 )
 
 // objectSlot is the per-id storage cell in Store.dir. The published image
@@ -265,6 +263,11 @@ func (a *idAllocator) anonymousIssued(id types.ObjID) bool {
 // histories of superseded WAIF images kept for older readers. See
 // store_txn_waif.go.
 type waifVersions struct {
+	// Direct WAIF lookups hold the live store lock exclusively. The winning
+	// property shape clock covers changes to definitions and ancestry.
+	directClasses      map[types.ObjID]*waifClassDefinitions
+	directClassVersion uint64
+
 	// mu guards history, queue and pruneVisits. A publisher takes the store
 	// publication lock first. A pruner acquires mu without the store lock.
 	mu      sync.Mutex
@@ -305,11 +308,12 @@ type readerRegistry struct {
 // historyIndex holds each object's superseded images, for readers whose
 // snapshot predates the live image. See store_history_gc.go.
 type historyIndex struct {
-	mu              sync.Mutex // guards byID and both retirement queues
-	byID            map[types.ObjID][]objectHistory
-	numberedRetired list.List // one entry per ID, ordered by superseding publication
-	numberedByID    map[types.ObjID]*list.Element
-	numberedDue     atomic.Uint64
+	mu            sync.Mutex // guards byID and both retirement queues
+	byID          map[types.ObjID][]objectHistory
+	numberedFirst *numberedRetirement // ordered by superseding publication
+	numberedLast  *numberedRetirement
+	numberedByID  map[types.ObjID]*numberedRetirement
+	numberedDue   atomic.Uint64
 	// An old snapshot must distinguish an identity that was recycled after
 	// it began from one that was already retired. Keep timestamps only while
 	// a registered reader can see that distinction.
@@ -512,9 +516,7 @@ type Store struct {
 	// Live waifs by class. Weak, so the registry roots nothing; a class
 	// property rename or delete reaches every WAIF of the class through it.
 	// Class migrations take the store lock first, then the registry read lock.
-	waifRegistryMu    sync.RWMutex
-	waifRegistry      map[types.ObjID]map[types.WaifIdentity]types.WeakWaif
-	waifRegistryStore weak.Pointer[Store]
+	waifRegistry [waifRegistryShardCount]waifRegistryShard
 	// verbCacheStats is verb_cache_stats()'s current interval: the
 	// verbCacheCleared bit plus the miss count. One word, so a clear, a miss and
 	// a consume each take effect whole.

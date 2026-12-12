@@ -30,6 +30,9 @@ type Task struct {
 	waiting atomic.Pointer[waitingMark]
 	// measurement carries the operator clocks under State.Mu.
 	measurement *taskMeasurement
+	replayStart *replayStart
+	replayNote  string
+	playback    *replayPlayback
 }
 
 // verbLaunchMetadata describes the verb whose code was compiled for the task.
@@ -109,6 +112,12 @@ func (t *Task) TaskSettled(settled, canceled bool) {
 		if settled {
 			t.finishMeasuredTask(canceled)
 		}
+	}
+}
+
+func (t *Task) TaskReadingChanged(previous, player types.ObjID, queueSeq int64) {
+	if t.catalog != nil {
+		t.catalog.updateReadWaiter(t, previous, player, queueSeq)
 	}
 }
 

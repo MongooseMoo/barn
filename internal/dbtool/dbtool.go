@@ -368,7 +368,8 @@ func completed(outcome engine.EvalOutcome) bool {
 
 // resultLine renders an evaluation the way the tool prints it: "=> VALUE" for
 // a completed program (one that returns nothing prints 0, as Toast's emergency
-// mode does) and "Error: CODE" for an uncaught error.
+// mode does), "=> *Aborted*" for an unreported abort, and "Error: CODE"
+// for an uncaught error.
 func resultLine(outcome engine.EvalOutcome) string {
 	if outcome.Panic != nil {
 		return fmt.Sprintf("Error: internal error: %v", outcome.Panic)
@@ -379,6 +380,9 @@ func resultLine(outcome engine.EvalOutcome) string {
 			return "=> 0"
 		}
 		return "=> " + builtins.PublicLiteral(result.Val)
+	}
+	if result.Unreported {
+		return "=> *Aborted*"
 	}
 	return "Error: " + result.Error.String()
 }

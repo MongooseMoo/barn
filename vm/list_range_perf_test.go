@@ -45,6 +45,17 @@ func TestListRangeAssignmentRetainsByteQuota(t *testing.T) {
 	}
 }
 
+func TestListRangeTailPreservesCheckpointAliases(t *testing.T) {
+	source := `l = {1, 2, 3, 4}; lo = 5; hi = 4; old = l;
+		l[lo..hi] = {7, 8}; suspend(0);
+		lo = 7; hi = 6; alias = l; l[lo..hi] = {9, 10};
+		alias[lo..hi] = {11, 12}; return {l, alias, old};`
+	difference, skip := checkpointResumeDifference(t, source, checkpointSuspendedVM, sourceFuzzTicks, false)
+	if skip != "" || difference != "" {
+		t.Fatalf("tail assignment checkpoint difference %q, skip %q", difference, skip)
+	}
+}
+
 func BenchmarkVMListRanges(b *testing.B) {
 	runVMBench(b, []struct{ name, code string }{
 		{"slice_medium_10k", "l = {}; for i in [1..200]; l = {@l, i}; endfor; for i in [1..10000]; x = l[51..150]; endfor; return x[1];"},

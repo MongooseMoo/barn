@@ -1,0 +1,45 @@
+name: verb_metadata
+requires: {config: [managed_server]}
+tests:
+  - name: verb_names_and_args_are_canonical
+    permission: wizard
+    statement: |
+      vobj = create(#-1);
+      add_verb(vobj, {player, "rxd", "  foo   bar  "}, {"THIS", "NONE", "ANY"});
+      r1 = {verbs(vobj)[1], verb_info(vobj, "foo")[3], verb_args(vobj, 1)};
+      set_verb_info(vobj, 1, {player, "rxd", "  baz   qux  "});
+      set_verb_args(vobj, 1, {"ANY", "IN", "THIS"});
+      r2 = {verbs(vobj)[1], verb_info(vobj, "qux")[3], verb_args(vobj, 1)};
+      r3 = {`add_verb(vobj, {player, "rxd", "np1"}, {"this", "0", "this"}) ! ANY',
+            `set_verb_args(vobj, 1, {"this", "0", "this"}) ! ANY', verb_args(vobj, 1)[2]};
+      recycle(vobj);
+      return {r1, r2, r3};
+    expect:
+      value: [["foo   bar  ", "foo   bar  ", [this, none, any]], ["baz   qux  ", "baz   qux  ", [any, "in/inside/into", this]], [2, 0, "with/using"]]
+  - name: numeric_string_setters_update_the_selected_verb
+    permission: wizard
+    statement: |
+      opts = $server_options;
+      previous = `opts.support_numeric_verbname_strings ! E_PROPNF => E_PROPNF';
+      vobj = create(#-1);
+      if (previous == E_PROPNF)
+        add_property(opts, "support_numeric_verbname_strings", 1, {player, "rw"});
+      else
+        opts.support_numeric_verbname_strings = 1;
+      endif
+      try
+        add_verb(vobj, {player, "rxd", "first"}, {"this", "none", "this"});
+        add_verb(vobj, {player, "rxd", "second 0"}, {"this", "none", "this"});
+        set_verb_info(vobj, "0", {player, "rxd", "  first   renamed  "});
+        set_verb_args(vobj, "0", {"ANY", "IN", "THIS"});
+        return {verb_info(vobj, 1)[3], verb_args(vobj, 1), verb_info(vobj, 2)[3], verb_args(vobj, 2)};
+      finally
+        if (previous == E_PROPNF)
+          delete_property(opts, "support_numeric_verbname_strings");
+        else
+          opts.support_numeric_verbname_strings = previous;
+        endif
+        recycle(vobj);
+      endtry
+    expect:
+      value: ["first   renamed  ", [any, "in/inside/into", this], "second 0", [this, none, this]]

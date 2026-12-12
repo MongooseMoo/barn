@@ -32,9 +32,10 @@ func builtinPcreMatch(ctx *Execution, args []types.Value) types.Result {
 		findAll = args[3].Truthy()
 	}
 
+	deadline := time.Now().Add(pcreMatchTimeout)
 	re, err := cachedPCREPattern(pattern.Str(), caseMatters)
 	ctx.Session.runtime.pcre.recordLookup(pattern.Str(), caseMatters, err == nil)
-	if err != nil {
+	if err != nil || time.Until(deadline) <= 0 {
 		return types.Err(types.E_INVARG)
 	}
 	// An empty subject always yields no matches (Toast returns {}), even for
@@ -47,11 +48,14 @@ func builtinPcreMatch(ctx *Execution, args []types.Value) types.Result {
 	if subject.Str() == "" {
 		return types.Ok(types.NewEmptyList())
 	}
-	return pcreMatch(ctx, re, subject, findAll, time.Now().Add(pcreMatchTimeout))
+	return pcreMatch(ctx, re, subject, findAll, deadline)
 }
 
 // pcreMatch runs pcre_match's match loop for a non-empty subject.
 func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll bool, deadline time.Time) types.Result {
+	if time.Until(deadline) <= 0 {
+		return types.Err(types.E_INVARG)
+	}
 	text := subject.Str()
 	ascii := pcreIsASCII(text)
 	newline := ascii && (re.prefilterDollar || re.re2Dollar) && strings.IndexByte(text, '\n') >= 0
@@ -61,10 +65,13 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 	if prefiltered {
 		// The prefilter matches wherever the pattern does, so no match starts
 		// before the prefilter's leftmost match.
-		if !pcreHasLiteral(text, re.prefilterLiterals) {
-			return types.Ok(types.NewEmptyList())
+		var first []int
+		if pcreHasLiteral(text, re.prefilterLiterals) {
+			first = re.prefilter.FindStringIndex(text)
 		}
-		first := re.prefilter.FindStringIndex(text)
+		if time.Until(deadline) <= 0 {
+			return types.Err(types.E_INVARG)
+		}
 		if first == nil {
 			return types.Ok(types.NewEmptyList())
 		}
@@ -177,7 +184,7 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 		if listLimit > 0 {
 			size := types.ValueBytes(matchMap)
 			if size > remaining {
-				return types.Err(types.E_QUOTA)
+				return ctx.spaceResult()
 			}
 			remaining -= size
 		}
@@ -363,6 +370,7 @@ func builtinPcreReplace(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 
+	deadline := time.Now().Add(pcreMatchTimeout)
 	pattern, replacement, flags, ok := parseSedReplaceSpec(spec.Str())
 	if !ok || pattern == "" {
 		return types.Err(types.E_INVARG)
@@ -370,34 +378,54 @@ func builtinPcreReplace(ctx *Execution, args []types.Value) types.Result {
 
 	global := false
 	caseInsensitive := false
+	ungreedy := false
+	trivial := false
+	var options strings.Builder
 	for _, flag := range flags {
 		switch flag {
 		case 'g':
 			global = true
 		case 'i':
 			caseInsensitive = true
+		case 'm', 's', 'x':
+			options.WriteRune(flag)
+		case 'U':
+			ungreedy = true
+		case 'T':
+			trivial = true
 		default:
 			return types.Err(types.E_INVARG)
 		}
 	}
 
-	re, err := cachedPCREPattern(pattern, !caseInsensitive)
-	if err != nil {
+	if options.Len() > 0 {
+		pattern = "(?" + options.String() + ")" + pattern
+	}
+	re, err := cachedPCREPatternWithMode(pattern, !caseInsensitive, ungreedy)
+	if err != nil || time.Until(deadline) <= 0 {
 		return types.Err(types.E_INVARG)
 	}
 
-	parts, ok := parsePcrsReplacement(replacement, len(re.groups))
-	if !ok {
-		return types.Err(types.E_INVARG)
+	var parts []pcrsPart
+	if trivial {
+		parts = []pcrsPart{{text: replacement, group: -1}}
+	} else {
+		parts, ok = parsePcrsReplacement(replacement, len(re.groups))
+		if !ok {
+			return types.Err(types.E_INVARG)
+		}
 	}
 	if ctx == nil || ctx.Session == nil {
 		return types.Err(types.E_INVARG)
 	}
 
-	return pcreReplace(ctx, re, subject.Str(), parts, global, time.Now().Add(pcreMatchTimeout))
+	return pcreReplace(ctx, re, subject.Str(), parts, global, deadline)
 }
 
 func pcreReplace(ctx *Execution, re *pcrePattern, source string, parts []pcrsPart, global bool, deadline time.Time) types.Result {
+	if time.Until(deadline) <= 0 {
+		return types.Err(types.E_INVARG)
+	}
 	if pcreIsASCII(source) {
 		newline := (re.re2Dollar || re.prefilterDollar) && strings.IndexByte(source, '\n') >= 0
 		if re.re2 != nil && (!re.re2Dollar || !newline) {
@@ -457,7 +485,7 @@ func pcreReplaceRE2(ctx *Execution, re *pcrePattern, source string, parts []pcrs
 			}
 		}
 		if ec := ctx.Session.CheckStringLengthForTask(ctx.Context, out.Len()); ec != types.E_NONE {
-			return types.Err(ec)
+			return ctx.spaceResult()
 		}
 		last = search + loc[1]
 		if !global || last == len(source) {
@@ -503,7 +531,7 @@ func pcreReplaceRegexp2(ctx *Execution, re *pcrePattern, source, text string, of
 			}
 		}
 		if errCode := ctx.Session.CheckStringLengthForTask(ctx.Context, out.Len()); errCode != types.E_NONE {
-			return types.Err(errCode)
+			return ctx.spaceResult()
 		}
 		last = byteAt(m.Index + m.Length)
 		if !global {
@@ -525,11 +553,24 @@ func pcreReplaceResult(ctx *Execution, result string, deadline time.Time) types.
 	if time.Until(deadline) <= 0 {
 		return types.Err(types.E_INVARG)
 	}
+	result, _, _ = strings.Cut(result, "\x00")
 	if errCode := ctx.Session.CheckStringLengthForTask(ctx.Context, len(result)); errCode != types.E_NONE {
-		return types.Err(errCode)
+		return ctx.spaceResult()
 	}
 	if time.Until(deadline) <= 0 {
 		return types.Err(types.E_INVARG)
+	}
+	for i := 0; i < len(result); i++ {
+		if result[i] < 0x20 || result[i] >= 0x7f {
+			clean := []byte(result)
+			for j := i; j < len(clean); j++ {
+				if clean[j] < 0x20 || clean[j] >= 0x7f {
+					clean[j] = ' '
+				}
+			}
+			result = string(clean)
+			break
+		}
 	}
 	return types.Ok(types.NewStr(result))
 }
@@ -555,6 +596,39 @@ func parsePcrsReplacement(replacement string, captureCount int) ([]pcrsPart, boo
 	var parts []pcrsPart
 	var lit strings.Builder
 	for i := 0; i < len(replacement); {
+		if replacement[i] == '\\' {
+			i++
+			if i == len(replacement) {
+				break
+			}
+			if replacement[i] == 'x' && i+2 < len(replacement) &&
+				isHexDigit(replacement[i+1]) && isHexDigit(replacement[i+2]) {
+				n, _ := strconv.ParseUint(replacement[i+1:i+3], 16, 8)
+				lit.WriteByte(byte(n))
+				i += 3
+				continue
+			}
+			escaped := replacement[i]
+			switch escaped {
+			case 't':
+				escaped = '\t'
+			case 'n':
+				escaped = '\n'
+			case 'r':
+				escaped = '\r'
+			case 'f':
+				escaped = '\f'
+			case 'a':
+				escaped = '\a'
+			case 'e':
+				escaped = 27
+			case '0':
+				escaped = 0
+			}
+			lit.WriteByte(escaped)
+			i++
+			continue
+		}
 		if replacement[i] != '$' || i+1 >= len(replacement) {
 			lit.WriteByte(replacement[i])
 			i++
@@ -627,20 +701,19 @@ func parseSedReplaceSpec(spec string) (pattern, replacement, flags string, ok bo
 		return "", "", "", false
 	}
 	delim := spec[1]
-	pattern, next, ok := readDelimited(spec, 2, delim, false)
+	pattern, next, ok := readDelimited(spec, 2, delim)
 	if !ok {
 		return "", "", "", false
 	}
-	replacement, next, ok = readDelimited(spec, next, delim, true)
+	replacement, next, ok = readDelimited(spec, next, delim)
 	if !ok {
 		return "", "", "", false
 	}
 	return pattern, replacement, spec[next:], true
 }
 
-// Keep doubled pattern backslashes for the regexp compiler. The replacement
-// parser consumes a single literal backslash for each doubled one.
-func readDelimited(s string, start int, delim byte, collapseBackslashes bool) (string, int, bool) {
+// Keep backslashes for the pattern and replacement parsers except when they quote the delimiter.
+func readDelimited(s string, start int, delim byte) (string, int, bool) {
 	var out strings.Builder
 	for i := start; i < len(s); i++ {
 		ch := s[i]
@@ -652,7 +725,7 @@ func readDelimited(s string, start int, delim byte, collapseBackslashes bool) (s
 				return "", 0, false
 			}
 			next := s[i+1]
-			if next == delim || next == '\\' && collapseBackslashes {
+			if next == delim {
 				out.WriteByte(next)
 			} else {
 				out.WriteByte('\\')

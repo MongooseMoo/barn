@@ -1,0 +1,124 @@
+name: flush_command_default
+tests:
+  - name: default_and_custom_flush_text
+    permission: wizard
+    steps:
+      - allocate_port:
+          capture: port
+      - run: |
+          handler = create($nothing);
+          pl = create($nothing);
+          set_player_flag(pl, 1);
+          add_property(#0, "flush_test_player", pl, {player, "rw"});
+          add_property(#0, "flush_test_handler", handler, {player, "rw"});
+          add_verb(handler, {player, "rxd", "do_login_command"}, {"this", "none", "this"});
+          set_verb_code(handler, "do_login_command", {"return #0.flush_test_player;"});
+          return listen(handler, {port}, ["print-messages" -> 0]);
+        expect:
+          type: int
+      - new_connection:
+          capture: client
+          port: "{port}"
+      - send:
+          connection: client
+          text: connect anything
+      - wait: 200
+      - run: 'return connection_options(#0.flush_test_player, "flush-command");'
+        expect:
+          value: .flush
+      - run: 'set_connection_option(#0.flush_test_player, "hold-input", 1); return 1;'
+        expect:
+          value: 1
+      - send:
+          connection: client
+          text: look at lamp
+      - send:
+          connection: client
+          text: inventory
+      - send:
+          connection: client
+          text: .FlUsH
+        expect:
+          output:
+            exact: [">> Flushing the following pending input:", ">>     look at lamp", ">>     inventory", ">> (Done flushing)"]
+      - send:
+          connection: client
+          text: .flush
+        expect:
+          output:
+            exact: [">> No pending input to flush..."]
+      - run: 'set_connection_option(#0.flush_test_player, "flush-command", ".clear"); return connection_options(#0.flush_test_player, "flush-command");'
+        expect:
+          value: .clear
+      - send:
+          connection: client
+          text: .flush
+      - send:
+          connection: client
+          text: look at book
+      - send:
+          connection: client
+          text: .clear
+        expect:
+          output:
+            exact: [">> Flushing the following pending input:", ">>     .flush", ">>     look at book", ">> (Done flushing)"]
+      - run: |
+          had_options = 1;
+          try old_options = #0.server_options; except (E_PROPNF) had_options = 0; old_options = 0; endtry
+          options = create($nothing);
+          add_property(options, "default_flush_command", ".wipe", {player, "rw"});
+          add_property(#0, "flush_test_options", {had_options, old_options, options}, {player, "rw"});
+          if (had_options)
+            #0.server_options = options;
+          else
+            add_property(#0, "server_options", options, {player, "rw"});
+          endif
+          return connection_options(#0.flush_test_player, "flush-command");
+        expect:
+          value: .clear
+      - close_connection: client
+      - new_connection:
+          capture: replacement
+          port: "{port}"
+      - send:
+          connection: replacement
+          text: connect anything
+      - wait: 200
+      - run: 'return connection_options(#0.flush_test_player, "flush-command");'
+        expect:
+          value: .wipe
+      - close_connection: replacement
+      - run: 'options = #0.flush_test_options[3]; options.default_flush_command = ""; return 1;'
+        expect:
+          value: 1
+      - new_connection:
+          capture: disabled
+          port: "{port}"
+      - send:
+          connection: disabled
+          text: connect anything
+      - wait: 200
+      - run: 'return connection_options(#0.flush_test_player, "flush-command");'
+        expect:
+          value: ""
+      - close_connection: disabled
+    cleanup:
+      - run: |
+          try unlisten({port}); except (ANY) endtry
+          try boot_player(#0.flush_test_player); except (ANY) endtry
+          try recycle(#0.flush_test_player); except (ANY) endtry
+          try recycle(#0.flush_test_handler); except (ANY) endtry
+          try
+            {had_options, old_options, options} = #0.flush_test_options;
+            if (had_options)
+              #0.server_options = old_options;
+            else
+              delete_property(#0, "server_options");
+            endif
+            recycle(options);
+            delete_property(#0, "flush_test_options");
+          except (ANY)
+          endtry
+          try delete_property(#0, "flush_test_player"); except (ANY) endtry
+          try delete_property(#0, "flush_test_handler"); except (ANY) endtry
+          return 0;

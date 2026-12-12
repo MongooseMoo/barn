@@ -187,8 +187,17 @@ func TestDirectRefIndexMatchesFullScan(t *testing.T) {
 	step("rename")
 
 	commitWrite(t, s, func(tx *StoreTxn) types.ErrorCode { return tx.SetPropertyValue(c, "q", types.NewAnon(x3)) })
+	leaf, ec := d.CreateObject([]types.ObjID{c}, 0)
+	requireNone(t, "create leaf", ec)
+	commitWrite(t, s, func(tx *StoreTxn) types.ErrorCode { return tx.SetPropertyValue(leaf, "q", types.NewAnon(x3)) })
+	step("override inherited slot on leaf")
 	requireNone(t, "chparent numbered", s.ChangeParents(c, []types.ObjID{b}))
-	step("chparent drops an override")
+	step("chparent drops overrides on the moved object and its leaf")
+	requireNone(t, "define c.q", d.DefineProperty(c, "q", slot(types.NewInt(0))))
+	commitWrite(t, s, func(tx *StoreTxn) types.ErrorCode { return tx.SetPropertyValue(leaf, "q", w) })
+	step("leaf holds inherited WAIF before recycle")
+	requireNoError(t, "recycle ancestor", s.Recycle(c))
+	step("recycle removes descendant WAIF override")
 	requireNone(t, "chparent anonymous", s.ChangeParents(x1, []types.ObjID{b}))
 	step("chparent anonymous")
 

@@ -56,6 +56,35 @@ trap 'rm -rf "$work"' EXIT
 cp -R "$suite/src/moo_conformance/_db/." "$work/" || exit 2
 
 status=0
+retain_barn_lifecycle() {
+    python3 - "$1" "$2" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+events = {
+    "listening", "checkpoint started", "checkpoint complete",
+    "initiating shutdown", "shutting down", "shutdown complete",
+    "checkpoint failed", "final checkpoint failed",
+    "final checkpoint skipped (checkpointing disabled)",
+    "#0:shutdown_started() failed",
+    "#0:checkpoint_started() failed", "#0:checkpoint_finished() failed",
+}
+log_root, destination = map(Path, sys.argv[1:])
+destination.parent.mkdir(parents=True, exist_ok=True)
+with destination.open("w", encoding="utf-8") as output:
+    for log in sorted(log_root.glob("*/latest.jsonl")):
+        for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue  # SIGKILL can leave an incomplete final record.
+            if isinstance(event, dict) and event.get("msg") in events:
+                row = {key: event[key] for key in ("time", "level", "msg", "duration_ms") if key in event}
+                output.write(json.dumps({"process": log.parent.name, **row}) + "\n")
+PY
+}
+
 run() {
     local session="$1" label="$2" direction="$3"
     shift 3
@@ -63,12 +92,19 @@ run() {
         *" $session "*) ;;
         *) return ;;
     esac
+    local log_dir=
+    if [ -n "${BARN_CHECKPOINT_EVIDENCE_DIR:-}" ]; then
+        log_dir="$work/$session-logs"
+    fi
     echo "=== $label ==="
-    if bash "$repo/scripts/cross-engine-session.sh" "$barn" "$toast" "$suite" "$direction" "$@"; then
+    if BARN_CHECKPOINT_LOG_DIR="$log_dir" bash "$repo/scripts/cross-engine-session.sh" "$barn" "$toast" "$suite" "$direction" "$@"; then
         echo "=== $label: passed ==="
     else
         echo "=== $label: FAILED ==="
         status=1
+        if [ -n "$log_dir" ]; then
+            retain_barn_lifecycle "$log_dir" "$BARN_CHECKPOINT_EVIDENCE_DIR/$session.jsonl"
+        fi
     fi
 }
 

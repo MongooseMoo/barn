@@ -222,9 +222,18 @@ func (c *Controller) Enqueue(key Key) *Request {
 	return q
 }
 func (c *Controller) enqueueLocked(key Key, resume bool) *Request {
-	id := key.identity()
-	p := c.principals[id]
+	p := c.activatePrincipalLocked(key, c.principals[key.identity()])
+	p.queued++
+	p.classQueued[key.Class]++
+	q := &Request{c: c, key: key, ready: make(chan *Reservation, 1), queued: true, resume: resume}
+	c.queue = append(c.queue, q)
+	c.waiting.Store(int32(len(c.queue)))
+	return q
+}
+
+func (c *Controller) activatePrincipalLocked(key Key, p *principal) *principal {
 	if p == nil {
+		id := key.identity()
 		p = &principal{id: id, index: -1, estimate: [2]time.Duration{time.Millisecond, time.Millisecond}}
 		c.principals[id] = p
 	}
@@ -243,12 +252,7 @@ func (c *Controller) enqueueLocked(key Key, resume bool) *Request {
 	if p.classActive[cl]+p.classQueued[cl] == 0 {
 		p.classes[cl].settled = max(p.classes[cl].settled, p.classWatermark)
 	}
-	p.queued++
-	p.classQueued[cl]++
-	q := &Request{c: c, key: key, ready: make(chan *Reservation, 1), queued: true, resume: resume}
-	c.queue = append(c.queue, q)
-	c.waiting.Store(int32(len(c.queue)))
-	return q
+	return p
 }
 
 func (c *Controller) retirePrincipalLocked(p *principal, completed bool) {
@@ -309,20 +313,43 @@ func (c *Controller) Acquire(ctx context.Context, key Key) (*Reservation, error)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	q := c.Enqueue(key)
-	select {
-	case r := <-q.ready:
-		if err := ctx.Err(); err != nil {
-			r.Finish(0, 0)
-			return nil, err
+	r, q := c.acquireOrEnqueue(key)
+	if q != nil {
+		select {
+		case r = <-q.ready:
+		case <-ctx.Done():
+			if !q.Cancel() {
+				(<-q.ready).Finish(0, 0)
+			}
+			return nil, ctx.Err()
 		}
-		return r, nil
-	case <-ctx.Done():
-		if !q.Cancel() {
-			(<-q.ready).Finish(0, 0)
-		}
-		return nil, ctx.Err()
 	}
+	if err := ctx.Err(); err != nil {
+		r.Finish(0, 0)
+		return nil, err
+	}
+	return r, nil
+}
+
+func (c *Controller) acquireOrEnqueue(key Key) (*Reservation, *Request) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.queue) == 0 && c.active < c.options.Limit && !c.pauseHoldsLocked(key, false) {
+		p := c.principals[key.identity()]
+		if p == nil || p.active < c.options.PrincipalLimit {
+			p = c.activatePrincipalLocked(key, p)
+			return c.grantLocked(key, p, false), nil
+		}
+	}
+	q := c.enqueueLocked(key, false)
+	c.dispatchLocked()
+	return nil, q
+}
+
+func (c *Controller) pauseHoldsLocked(key Key, resume bool) bool {
+	// A pause holds new Background work at once, and new Input only
+	// after the Background drain (see Pause).
+	return c.paused != 0 && !resume && (key.drainsFirst() || c.inputHeld != 0)
 }
 func less(a, b ledger) bool {
 	av, bv := a.settled+a.reserved, b.settled+b.reserved
@@ -332,9 +359,7 @@ func (c *Controller) dispatchLocked() {
 	for c.active < c.options.Limit {
 		best := -1
 		for i, q := range c.queue {
-			// A pause holds new Background work at once, and new Input only
-			// after the Background drain (see Pause).
-			if c.paused != 0 && !q.resume && (q.key.drainsFirst() || c.inputHeld != 0) {
+			if c.pauseHoldsLocked(q.key, q.resume) {
 				continue
 			}
 			p := c.principals[q.key.identity()]
@@ -359,43 +384,47 @@ func (c *Controller) dispatchLocked() {
 		c.waiting.Store(int32(len(c.queue)))
 		q.queued = false
 		p := c.principals[q.key.identity()]
-		cl := q.key.Class
-		w := 1.0
-		if q.key.Group == Anonymous {
-			w = float64(c.options.AnonymousWeight)
-		}
-		if q.key.Group == System {
-			w = float64(c.options.SystemWeight)
-		}
-		cw := float64(c.options.InputWeight)
-		if cl == Background {
-			cw = float64(c.options.BackgroundWeight)
-		}
-		r := &Reservation{c: c, key: q.key, estimate: p.estimate[cl], weight: w, classWeight: cw}
-		p.reserved += float64(r.estimate) / w
-		p.classes[cl].reserved += float64(r.estimate) / cw
-		c.sequence++
-		p.last = c.sequence
-		p.classes[cl].last = c.sequence
 		p.queued--
-		p.classQueued[cl]--
-		p.active++
-		p.classActive[cl]++
-		if c.active+c.preempted == 0 {
-			c.idle = make(chan struct{})
-		}
-		if q.resume {
-			c.preempted--
-		} else if q.key.drainsFirst() {
-			// A readmitted segment was counted when it first started.
-			if c.background == 0 {
-				c.backgroundIdle = make(chan struct{})
-			}
-			c.background++
-		}
-		c.active++
-		q.ready <- r
+		p.classQueued[q.key.Class]--
+		q.ready <- c.grantLocked(q.key, p, q.resume)
 	}
+}
+
+func (c *Controller) grantLocked(key Key, p *principal, resume bool) *Reservation {
+	cl := key.Class
+	w := 1.0
+	if key.Group == Anonymous {
+		w = float64(c.options.AnonymousWeight)
+	}
+	if key.Group == System {
+		w = float64(c.options.SystemWeight)
+	}
+	cw := float64(c.options.InputWeight)
+	if cl == Background {
+		cw = float64(c.options.BackgroundWeight)
+	}
+	r := &Reservation{c: c, key: key, estimate: p.estimate[cl], weight: w, classWeight: cw}
+	p.reserved += float64(r.estimate) / w
+	p.classes[cl].reserved += float64(r.estimate) / cw
+	c.sequence++
+	p.last = c.sequence
+	p.classes[cl].last = c.sequence
+	p.active++
+	p.classActive[cl]++
+	if c.active+c.preempted == 0 {
+		c.idle = make(chan struct{})
+	}
+	if resume {
+		c.preempted--
+	} else if key.drainsFirst() {
+		// A readmitted segment was counted when it first started.
+		if c.background == 0 {
+			c.backgroundIdle = make(chan struct{})
+		}
+		c.background++
+	}
+	c.active++
+	return r
 }
 
 // Finish replaces the dispatch estimate with measured execution occupancy.

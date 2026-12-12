@@ -12,8 +12,10 @@ import (
 // builtinTypeof returns the type code of a value
 // typeof(value) -> int (TYPE_INT=0, TYPE_OBJ=1, TYPE_STR=2, etc.)
 func builtinTypeof(ctx *Execution, args []types.Value) types.Result {
-	return types.Ok(types.NewInt(int64(args[0].Type())))
+	return types.Ok(typeOfValue(args[0]))
 }
+
+func typeOfValue(value types.Value) types.Value { return types.NewInt(int64(value.Type())) }
 
 // builtinTostr converts values to strings and concatenates them
 // tostr(value, ...) -> str
@@ -24,26 +26,50 @@ func builtinTostr(ctx *Execution, args []types.Value) types.Result {
 		return types.Ok(types.NewStr(""))
 	}
 
-	var resultStr string
+	ctx.Session.UpdateContextLimits(ctx.Context)
 	if len(args) == 1 {
 		// The common single-argument form needs no builder: valueToStr already
 		// yields the final string, so skip the copy into and out of a Builder.
-		resultStr = valueToStr(args[0])
-	} else {
-		var result strings.Builder
-		for _, val := range args {
-			result.WriteString(valueToStr(val))
+		result := valueToStr(args[0])
+		if ctx.CheckStringLimit(len(result)) != types.E_NONE {
+			return ctx.spaceResult()
 		}
-		resultStr = result.String()
+		return types.Ok(types.NewStr(result))
 	}
-
-	// Check string length limit (update from load_server_options cache first)
-	ctx.Session.UpdateContextLimits(ctx.Context)
-	if ctx.CheckStringLimit(len(resultStr)) != types.E_NONE {
-		return ctx.spaceResult()
+	limit := ctx.MaxStringConcat
+	if limit <= 0 {
+		limit = math.MaxInt
 	}
-
-	return types.Ok(types.NewStr(resultStr))
+	var result strings.Builder
+	// All-string input can reserve its exact size without formatting any
+	// values twice. Mixed input keeps the incremental bound below.
+	length, allStrings := 0, true
+	for _, val := range args {
+		if val.Type() != types.TYPE_STR {
+			allStrings = false
+			break
+		}
+		size := len(val.Str())
+		if size > limit-length {
+			return ctx.spaceResult()
+		}
+		length += size
+	}
+	if allStrings {
+		result.Grow(length)
+		for _, val := range args {
+			result.WriteString(val.Str())
+		}
+		return types.Ok(types.NewStr(result.String()))
+	}
+	for _, val := range args {
+		part := valueToStr(val)
+		if len(part) > limit-result.Len() {
+			return ctx.spaceResult()
+		}
+		result.WriteString(part)
+	}
+	return types.Ok(types.NewStr(result.String()))
 }
 
 // valueToStr converts a single value to its string representation

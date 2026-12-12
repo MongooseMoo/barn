@@ -82,11 +82,11 @@ func (r *Session) isProtectedEntry(e *builtinEntry) bool {
 	return set.byName[e.name]
 }
 
-// isProtectedEntryFor is isProtectedEntry as seen by the task running ctx: a
+// isProtectedEntryForTask is isProtectedEntry as seen by the task running ctx: a
 // task that reloaded the flags before committing its $server_options writes
 // sees its own set (Context.ProtectedBuiltins) until commit publishes it.
-func (r *Session) isProtectedEntryFor(ctx *Execution, e *builtinEntry) bool {
-	if ctx != nil && ctx.Context != nil {
+func (r *Session) isProtectedEntryForTask(ctx *task.Context, e *builtinEntry) bool {
+	if ctx != nil {
 		if view := ctx.ServerOptions; view != nil && view.ProtectedBuiltins != nil {
 			return view.ProtectedBuiltins[e.name]
 		}

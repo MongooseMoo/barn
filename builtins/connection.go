@@ -3,6 +3,9 @@ package builtins
 import (
 	"context"
 	"errors"
+	"net"
+	"os"
+	"runtime"
 	"sort"
 	"strings"
 	"syscall"
@@ -90,7 +93,7 @@ func builtinFlushInput(ctx *Execution, args []types.Value) types.Result {
 	if conn != nil {
 		connectionID = conn.ConnectionID()
 	}
-	lines := ctx.Session.flushHeldCommands(player)
+	lines := ctx.Session.FlushHeldCommands(player)
 	if queue, ok := hostOf(ctx).InputForcer.(pendingInputQueue); ok {
 		lines = append(lines, queue.FlushPendingInput(player, connectionID)...)
 	}
@@ -347,8 +350,20 @@ func builtinListen(ctx *Execution, args []types.Value) types.Result {
 		}
 	}
 
+	if !validForRead(ctx, spec.Object) {
+		return types.Err(types.E_INVARG)
+	}
 	desc, err := cm.AddListener(spec)
 	if err != nil {
+		var socketError *net.OpError
+		if errors.As(err, &socketError) && socketError.Op == "listen" {
+			// Go's Windows Errno permission match omits Winsock WSAEACCES.
+			const winsockAccessDenied = syscall.Errno(10013)
+			if errors.Is(err, os.ErrPermission) || runtime.GOOS == "windows" && errors.Is(err, winsockAccessDenied) {
+				return types.Err(types.E_PERM)
+			}
+			return types.Err(types.E_QUOTA)
+		}
 		return types.Err(types.E_INVARG)
 	}
 	return types.Ok(listenerDescriptorValue(desc))
@@ -435,7 +450,21 @@ func builtinOpenNetworkConnection(ctx *Execution, args []types.Value) types.Resu
 		return types.Err(types.E_INVARG)
 	}
 	request.Timeout = outboundConnectTimeout(ctx)
-	conn, err := cm.OpenNetworkConnection(request)
+	parent := hostOf(ctx).RuntimeContext
+	if parent == nil {
+		parent = context.Background()
+	}
+	dialCtx, cancel := context.WithCancel(parent)
+	defer cancel()
+	if ctx.Task != nil {
+		killCtx := ctx.Task.KillContext()
+		stop := context.AfterFunc(killCtx, cancel)
+		defer stop()
+		if killCtx.Err() != nil {
+			cancel()
+		}
+	}
+	conn, err := cm.OpenNetworkConnection(dialCtx, request)
 	var handshakeErr *TLSHandshakeError
 	if errors.As(err, &handshakeErr) {
 		// network.cc open_connection: make_raise_pack(E_INVARG,
@@ -475,12 +504,15 @@ func builtinOpenNetworkConnection(ctx *Execution, args []types.Value) types.Resu
 	return types.Ok(types.NewObj(conn))
 }
 
-// outboundConnectTimeout reads $server_options.outbound_connect_timeout at call
-// time with default 5, as Toast's server_int_option does; Toast passes it to
-// set_timer as an unsigned seconds count (network.cc:1122).
+// Bound the connect and handshake budget before converting the MOO integer to
+// a duration. Invalid or missing settings use Toast's five-second default.
 func outboundConnectTimeout(ctx *Execution) time.Duration {
-	seconds := uint32(serverIntOption(ctx, "outbound_connect_timeout", 5))
-	return time.Duration(seconds) * time.Second
+	const defaultSeconds, maxSeconds = 5, 300
+	seconds := serverInt64OptionIn(readTxn(ctx), "outbound_connect_timeout", defaultSeconds)
+	if seconds <= 0 {
+		seconds = defaultSeconds
+	}
+	return time.Duration(min(seconds, maxSeconds)) * time.Second
 }
 
 func connectionDescriptors() []Descriptor {

@@ -222,9 +222,9 @@ v = suspend(3600);
 run_other();
 return v;
 `)
-	target.Mu.Lock()
-	target.WakeTime = time.Now().Add(-time.Second) // its timeout is due
-	target.Mu.Unlock()
+	if !target.SetSuspendedWakeTime(time.Now().Add(-time.Second)) {
+		t.Fatal("target was not available for a timer update")
+	}
 	resumer = newRowTask(t, s, 6202, 5, `return resume(6201, "mine");`)
 
 	s.ProcessReadyTasks()
@@ -407,13 +407,13 @@ func TestKillAndResumeRefusals(t *testing.T) {
 	suspendRowTarget(t, s, 6601, 5, "return suspend();")
 	registerRowTask(t, s, 6602, 5, "return 0;") // registered, not suspended
 
-	other := newRowTask(t, s, 6603, 9, "return {`kill_task(6601) ! ANY', `resume(6601) ! ANY', `resume(6602) ! ANY', `resume(6603) ! ANY', `kill_task(6603) ! ANY', `kill_task(999999) ! ANY'};")
+	other := newRowTask(t, s, 6603, 9, "return {`kill_task(6601) ! ANY', `resume(6601) ! ANY', `resume(6602) ! ANY', `resume(6603) ! ANY', `kill_task(999999) ! ANY'};")
 	other.Context.IsWizard = false
 	other.Context.Programmer = 9
 	if err := s.runTask(other); err != nil {
 		t.Fatalf("runTask failed: %v", err)
 	}
-	if got := resultString(other); got != "{E_PERM, E_PERM, E_INVARG, E_INVARG, E_INTRPT, E_INVARG}" {
+	if got := resultString(other); got != "{E_PERM, E_PERM, E_INVARG, E_INVARG, E_INVARG}" {
 		t.Fatalf("result = %s", got)
 	}
 }

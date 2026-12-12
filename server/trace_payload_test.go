@@ -37,8 +37,10 @@ func TestTraceLoginKeepsPayloadOutOfHostOutput(t *testing.T) {
 			transport := &recordingTransport{readLine: make(chan string), remote: "REMOTE_SECRET_209:7777"}
 			conn.transport = transport
 			line := "connect USER_SECRET_209 PASSWORD_SECRET_209"
-			if player, err := s.callDoLoginCommand(conn, line); err != nil || player >= 0 {
-				t.Fatalf("direct login result: player=%d err=%v", player, err)
+			args := []types.Value{types.NewStr("connect"), types.NewStr("USER_SECRET_209"), types.NewStr("PASSWORD_SECRET_209")}
+			direct := s.runtime.CallVerbWithArgstr(10, "do_login_command", args, types.ObjID(-conn.ID), line)
+			if direct.Flow != types.FlowReturn || direct.Val.Type() != types.TYPE_STR {
+				t.Fatalf("direct callback flow=%d type=%s, want string result", direct.Flow, direct.Val.Type())
 			}
 			s.processInput(command.InputEvent{ConnID: conn.ID, Player: types.ObjID(-conn.ID), Line: line})
 			if conn.IsLoggedIn() {
