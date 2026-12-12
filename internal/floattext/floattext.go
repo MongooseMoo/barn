@@ -6,9 +6,9 @@
 package floattext
 
 import (
+	"bytes"
 	"math"
 	"strconv"
-	"strings"
 )
 
 // Format spells f. NaN and the infinities have no literal form in code; as
@@ -16,21 +16,28 @@ import (
 // glibc's "inf", "-inf", "nan" and "-nan" get ".0" appended. SQLite results
 // are where a MOO value can hold one.
 func Format(f float64) string {
+	var scratch [32]byte
+	return string(Append(scratch[:0], f))
+}
+
+// Append writes the same MOO spelling as Format to dst.
+func Append(dst []byte, f float64) []byte {
 	if math.IsNaN(f) {
 		if math.Signbit(f) {
-			return "-nan.0"
+			return append(dst, "-nan.0"...)
 		}
-		return "nan.0"
+		return append(dst, "nan.0"...)
 	}
 	if math.IsInf(f, 1) {
-		return "inf.0"
+		return append(dst, "inf.0"...)
 	}
 	if math.IsInf(f, -1) {
-		return "-inf.0"
+		return append(dst, "-inf.0"...)
 	}
-	s := strconv.FormatFloat(f, 'g', 15, 64)
-	if !strings.ContainsAny(s, ".eE") {
-		s += ".0"
+	start := len(dst)
+	dst = strconv.AppendFloat(dst, f, 'g', 15, 64)
+	if !bytes.ContainsAny(dst[start:], ".eE") {
+		dst = append(dst, '.', '0')
 	}
-	return s
+	return dst
 }

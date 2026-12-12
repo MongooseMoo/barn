@@ -1,11 +1,11 @@
 package builtins
 
 import (
-	"fmt"
 	"math"
 	"strconv"
 	"strings"
 
+	"github.com/MongooseMoo/barn/internal/floattext"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -62,14 +62,37 @@ func builtinTostr(ctx *Execution, args []types.Value) types.Result {
 		}
 		return types.Ok(types.NewStr(result.String()))
 	}
+	// Keep the size already measured for the leading strings and reserve
+	// room for a scalar without preallocating for every mixed argument.
+	result.Grow(max(length, min(32, limit)))
+	var scratch [32]byte
 	for _, val := range args {
-		part := valueToStr(val)
-		if len(part) > limit-result.Len() {
+		var number []byte
+		switch val.Type() {
+		case types.TYPE_INT:
+			number = strconv.AppendInt(scratch[:0], val.Int(), 10)
+		case types.TYPE_FLOAT:
+			number = floattext.Append(scratch[:0], val.Float())
+		case types.TYPE_OBJ:
+			number = appendTostrObject(scratch[:0], val.ID())
+		default:
+			part := valueToStr(val)
+			if len(part) > limit-result.Len() {
+				return ctx.spaceResult()
+			}
+			result.WriteString(part)
+			continue
+		}
+		if len(number) > limit-result.Len() {
 			return ctx.spaceResult()
 		}
-		result.WriteString(part)
+		result.Write(number)
 	}
 	return types.Ok(types.NewStr(result.String()))
+}
+
+func appendTostrObject(dst []byte, id types.ObjID) []byte {
+	return strconv.AppendInt(append(dst, '#'), int64(id), 10)
 }
 
 // valueToStr converts a single value to its string representation
@@ -87,7 +110,8 @@ func valueToStr(val types.Value) string {
 		return val.String()
 
 	case types.TYPE_OBJ:
-		return fmt.Sprintf("#%d", val.ID())
+		var scratch [21]byte // Object sigil and a signed 64-bit integer.
+		return string(appendTostrObject(scratch[:0], val.ID()))
 
 	case types.TYPE_ANON:
 		return "*anonymous*"
