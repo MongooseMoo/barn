@@ -61,7 +61,7 @@ func mapIndexBytes(n *mapIndex) int {
 	}
 	size := 0
 	for _, e := range n.entries {
-		size += ValueBytes(e.entry.key) + ValueBytes(e.entry.val)
+		size += cachedValueBytes(e.entry.key) + cachedValueBytes(e.entry.val)
 	}
 	if n.children != nil {
 		for _, child := range n.children {

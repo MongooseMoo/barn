@@ -434,18 +434,31 @@ func TestMapIndexAssignmentUsesPendingMapValueByteLimit(t *testing.T) {
 }
 
 func TestMapLiteralUsesPendingMapValueByteLimit(t *testing.T) {
-	ctx := task.NewContext()
-	resultMap := types.NewMap([][2]types.Value{{types.NewInt(1), types.NewInt(1)}})
-	ctx.PendingEffects = []task.PendingEffect{{
-		Kind: task.PendingEffectServerOptions,
-		ServerOptions: &task.PendingServerOptions{
-			MaxMapValueBytes:   types.ValueBytes(resultMap) - 1,
-			MaxConcatCatchable: true,
-		},
-	}}
-
-	result := runBytecodeProgram(t, `return [1 -> 1];`, nil, ctx)
-	requireError(t, result, types.E_QUOTA)
+	// The 32-byte map base, 24-byte node, and two 16-byte integers total 88.
+	for _, tt := range []struct {
+		name  string
+		limit int
+	}{
+		{name: "below exact size", limit: 87},
+		{name: "at exact size", limit: 88},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := task.NewContext()
+			ctx.PendingEffects = []task.PendingEffect{{
+				Kind: task.PendingEffectServerOptions,
+				ServerOptions: &task.PendingServerOptions{
+					MaxMapValueBytes:   tt.limit,
+					MaxConcatCatchable: true,
+				},
+			}}
+			result := runBytecodeProgram(t, `return [1 -> 1];`, nil, ctx)
+			if tt.limit == 87 {
+				requireError(t, result, types.E_QUOTA)
+			} else if result.Flow != types.FlowReturn || result.Val.String() != "[1 -> 1]" {
+				t.Fatalf("result = %+v, want [1 -> 1]", result)
+			}
+		})
+	}
 }
 
 // Toast EOP_RANGESET checks a map against max_map_value_bytes, not the list limit.

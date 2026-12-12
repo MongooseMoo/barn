@@ -35,12 +35,13 @@ type regexpCacheKey struct {
 	anchored      bool
 	rightmost     bool
 	rawPCRE       bool
+	ungreedy      bool
 }
 
-// pcreMatchTimeout is the overall elapsed budget checked between match calls
-// and the approximate regexp2 limit for each in-flight call. The cached
-// regexp2 pattern is shared and its timeout is fixed at compilation. Toast
-// raises E_INVARG on a PCRE2 match-limit failure, as Barn does on timeout.
+// pcreMatchTimeout is the elapsed budget checked around pattern preparation
+// and between match calls. Compilation and matching can only be checked after
+// they return. The shared regexp2 pattern also has an approximate timeout per
+// call, fixed when compiled. Barn returns E_INVARG on timeout.
 const pcreMatchTimeout = 2 * time.Second
 
 const pcreBeforeFinalNewline = "(?=\\n?\\z)"
@@ -113,7 +114,11 @@ func (p *pcrePattern) MatchString(s string) bool {
 // key space from translated MOO patterns, even when the source text and flags
 // match.
 func cachedPCREPattern(pattern string, caseSensitive bool) (*pcrePattern, error) {
-	key := regexpCacheKey{pattern: pattern, caseSensitive: caseSensitive, rawPCRE: true}
+	return cachedPCREPatternWithMode(pattern, caseSensitive, false)
+}
+
+func cachedPCREPatternWithMode(pattern string, caseSensitive, ungreedy bool) (*pcrePattern, error) {
+	key := regexpCacheKey{pattern: pattern, caseSensitive: caseSensitive, rawPCRE: true, ungreedy: ungreedy}
 
 	regexpCacheMu.RLock()
 	entry, ok := regexpCache[key]
@@ -129,7 +134,7 @@ func cachedPCREPattern(pattern string, caseSensitive bool) (*pcrePattern, error)
 	if !caseSensitive {
 		opts |= regexp2.IgnoreCase
 	}
-	compiledPattern, groups, sequentialGroups, err := scanPCREPattern(pattern)
+	compiledPattern, groups, sequentialGroups, err := scanPCREPattern(pattern, ungreedy)
 	var re *regexp2.Regexp
 	if err == nil {
 		re, err = regexp2.Compile(compiledPattern, opts)
@@ -137,7 +142,9 @@ func cachedPCREPattern(pattern string, caseSensitive bool) (*pcrePattern, error)
 	if err == nil {
 		re.MatchTimeout = pcreMatchTimeout
 		p := &pcrePattern{re: re, groups: groups, groupKeys: pcreGroupKeys(groups), sequentialGroups: sequentialGroups}
-		compilePCRERE2(p, pattern, caseSensitive)
+		if !ungreedy {
+			compilePCRERE2(p, pattern, caseSensitive)
+		}
 		entry = regexpCacheEntry{pcre: p}
 	} else {
 		entry = regexpCacheEntry{err: err}

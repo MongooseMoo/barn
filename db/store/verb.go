@@ -219,14 +219,28 @@ func (o *Object) verbByID(id uint64) *Verb {
 	return nil
 }
 
-// NewVerb builds a Verb value from its fields. It is the only way for external
-// packages (the loader in db/format, builtins, the conformance fixture, and
-// tests) to construct a Verb without touching unexported fields.
+// NewVerb builds a Verb from an explicit list of aliases.
 func NewVerb(names []string, owner types.ObjID, perms VerbPerms, argSpec VerbArgs, code []string) Verb {
+	return newVerb(names, strings.Join(names, " "), owner, perms, argSpec, code)
+}
+
+// NewVerbWithNamesString preserves the stored spelling and spacing while
+// deriving the aliases used for dispatch. Own the string because its identity
+// distinguishes descriptors returned by verbs() from caller input.
+func NewVerbWithNamesString(names string, owner types.ObjID, perms VerbPerms, argSpec VerbArgs, code []string) Verb {
+	names = strings.Clone(names)
+	return newVerb(verbAliases(names), names, owner, perms, argSpec, code)
+}
+
+func verbAliases(names string) []string {
+	return strings.FieldsFunc(names, func(r rune) bool { return r == ' ' })
+}
+
+func newVerb(names []string, namesString string, owner types.ObjID, perms VerbPerms, argSpec VerbArgs, code []string) Verb {
 	return Verb{
 		names:       names,
 		lowerNames:  loweredNames(names),
-		namesString: strings.Join(names, " "),
+		namesString: namesString,
 		owner:       owner,
 		perms:       perms,
 		argSpec:     argSpec,
@@ -272,9 +286,7 @@ func (v *Verb) setCodeCopy(lines []string) {
 	v.setCodeOwned(append([]string(nil), lines...))
 }
 
-// View returns a flat read-only snapshot of the verb.
-// NamesString returns the verb's names joined by spaces: the canonical string
-// whose identity isNamesString recognises.
+// NamesString returns the stored names string whose identity isNamesString recognises.
 func (v *Verb) NamesString() string {
 	if v.namesString == "" && len(v.names) > 0 {
 		return strings.Join(v.names, " ")
@@ -289,6 +301,7 @@ func (v *Verb) isNamesString(s string) bool {
 	return len(s) > 0 && len(s) == len(v.namesString) && unsafe.StringData(s) == unsafe.StringData(v.namesString)
 }
 
+// View returns a flat read-only snapshot of the verb.
 func (v *Verb) View() VerbView {
 	return VerbView{
 		NamesString: v.NamesString(),

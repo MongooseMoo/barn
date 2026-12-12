@@ -441,7 +441,10 @@ func (tx *StoreTxn) rebaseMapKeyWritesLocked() types.ErrorCode {
 				next = next.MapSet(k, v)
 			}
 		}
-		if st.sizeLimit > 0 && types.ValueBytes(next) >= st.sizeLimit {
+		// The merged map can contain WAIFs from a later snapshot. Retry for
+		// a size check in the VM's coherent view instead of combining their
+		// latest sizes with this attempt's private property writes here.
+		if st.sizeLimit > 0 && (next.MayHoldFinalizable() || types.ValueBytes(next) >= st.sizeLimit) {
 			errCode := types.E_NONE
 			tx.noteConflict(&errCode, types.E_INVARG, ReadConflict{Kind: ConflictMapKey, ObjID: rkey.objID, Name: rkey.name, Read: st.version, Live: prop.version})
 			return errCode

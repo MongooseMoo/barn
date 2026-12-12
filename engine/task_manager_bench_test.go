@@ -3,10 +3,33 @@ package engine
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
+
+func BenchmarkFindReadingTaskAmongDelayedForks(b *testing.B) {
+	for _, count := range []int{0, 128, 1024, 8192} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			manager := NewTaskManager()
+			start := time.Now().Add(time.Hour)
+			for i := range count {
+				candidate := NewTask(int64(i+1), 7, 100, 5)
+				candidate.Kind = task.TaskForked
+				candidate.StartTime = start
+				candidate.SetState(task.TaskQueued)
+				manager.RegisterTask(candidate)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if got := manager.FindReadingTask(42); got != nil {
+					b.Fatalf("found an unrelated task: #%d", got.ID)
+				}
+			}
+		})
+	}
+}
 
 func BenchmarkTaskManagerScans(b *testing.B) {
 	const player types.ObjID = 7

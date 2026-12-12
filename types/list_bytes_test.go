@@ -10,3 +10,25 @@ func TestListBytesMatchesValueBytes(t *testing.T) {
 		t.Fatalf("ListBytes = %d, ValueBytes = %d", got, want)
 	}
 }
+
+func TestMapValueBytesCountsEveryStoredEntry(t *testing.T) {
+	m := NewEmptyMap()
+	check := func(want int) {
+		t.Helper()
+		if got := ValueBytes(m); got != want {
+			t.Errorf("map of %d entries = %d bytes, want %d", m.Len(), got, want)
+		}
+		if got := ListBytes([]Value{m}); got != want+32 {
+			t.Errorf("argument list with map of %d entries = %d bytes, want %d", m.Len(), got, want+32)
+		}
+	}
+	check(32)
+	for i := range mapFlatLimit + 2 {
+		m = m.MapSet(NewInt(int64(i)), NewInt(2))
+		check(32 + (i+1)*56)
+	}
+	m = m.MapSet(NewInt(0), NewStr("abc"))
+	check(36 + (mapFlatLimit+2)*56)
+	m = m.MapDelete(NewInt(0))
+	check(32 + (mapFlatLimit+1)*56)
+}

@@ -6,6 +6,21 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func (vm *VM) fastUnaryBuiltin(id int) bool {
+	ctx := vm.Context
+	if vm.SP == 0 || vm.Builtins == nil || ctx == nil ||
+		ctx.BuiltinTicksConsumed != 0 || ctx.ConflictRetryRequested ||
+		(ctx.Store != nil && ctx.StoreTxn == nil) {
+		return false
+	}
+	value, ok := vm.Builtins.TryUnaryValue(id, vm.CurrentFrame().Program, ctx, vm.Stack[vm.SP-1])
+	if !ok {
+		return false
+	}
+	vm.Stack[vm.SP-1] = value
+	return true
+}
+
 // builtinExecution returns the VM's reusable Execution, bound to the current
 // session, context, and task. The service closures are allocated once per VM.
 // The DeferredGC-dependent PendingFinalizations hook is re-selected per call.
@@ -18,7 +33,7 @@ func (vm *VM) builtinExecution() *builtins.Execution {
 		execution.PushPass = func(args []types.Value) types.Result {
 			// Builtin operands may borrow storage on the VM stack. A verb
 			// activation keeps its arguments until it returns.
-			if err := vm.startPass(append([]types.Value(nil), args...), types.None); err != nil {
+			if err := vm.startPass(append([]types.Value(nil), args...), types.None, false); err != nil {
 				result := types.Err(errorCode(err))
 				result.Reason = exceptionReason(err)
 				return result
@@ -61,6 +76,10 @@ func (vm *VM) builtinExecution() *builtins.Execution {
 //go:noinline
 func (vm *VM) executeCallBuiltin(funcID int) error {
 	argc := vm.FetchByte()
+	if argc == 1 && funcID >= 0 && funcID <= 255 &&
+		vm.Builtins.HasUnaryValue(byte(funcID)) && vm.fastUnaryBuiltin(funcID) {
+		return nil
+	}
 
 	var args []types.Value
 	if argc == 0xFF {
@@ -108,6 +127,9 @@ func (vm *VM) executeCallBuiltin(funcID int) error {
 	}
 
 	if result.Flow == types.FlowException {
+		if result.Unreported {
+			return unreportedAbort{skipFinally: true}
+		}
 		if result.Error == types.E_MAXREC && result.Reason == types.ExceptionReasonSecondsBudget {
 			// The task ran out of seconds (make_space_pack's abort included).
 			return secondsAbort{}

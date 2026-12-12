@@ -8,11 +8,16 @@ func TestLookupIntrinsicBeforeDoCommand(t *testing.T) {
 		want IntrinsicCommand
 	}{
 		{verb: ".pr", want: IntrinsicProgram},
+		{verb: ".Pr", want: IntrinsicProgram},
 		{verb: ".program", want: IntrinsicProgram},
 		{verb: "PREFIX", want: IntrinsicPrefix},
-		{verb: "outputprefix", want: IntrinsicPrefix},
+		{verb: "OUTPUTPREFIX", want: IntrinsicPrefix},
 		{verb: "SUFFIX", want: IntrinsicSuffix},
-		{verb: "outputsuffix", want: IntrinsicSuffix},
+		{verb: "OUTPUTSUFFIX", want: IntrinsicSuffix},
+		{verb: "prefix", want: IntrinsicNone},
+		{verb: "outputprefix", want: IntrinsicNone},
+		{verb: "suffix", want: IntrinsicNone},
+		{verb: "outputsuffix", want: IntrinsicNone},
 		{verb: "eval", want: IntrinsicNone},
 		{verb: ".p", want: IntrinsicNone},
 	}

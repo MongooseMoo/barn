@@ -1,0 +1,112 @@
+name: queue_info_observation
+requires: {config: [managed_server]}
+tests:
+  - name: queue_info_public_count_for_unconnected_other
+    permission: programmer
+    code: queue_info(#999999)
+    expect: {value: 0}
+  - name: queue_info_detailed_fields_and_types
+    permission: wizard
+    statement: |
+      q = queue_info(player);
+      return {length(q), {typeof(q["player"]), typeof(q["handler"]),
+              typeof(q["connected"]), typeof(q["total_input_length"]),
+              typeof(q["last_input_task_id"]), typeof(q["input_suspended"]),
+              typeof(q["usage"]), typeof(q["num_bg_tasks"]), typeof(q["hold_input"]),
+              typeof(q["disable_oob"]), typeof(q["reading"]), typeof(q["parsing"]),
+              typeof(q["reading_task_id"])},
+              q["player"] == player, q["connected"] == true,
+              q["input_suspended"] == false, q["reading"] == false,
+              q["parsing"] == false, q["reading_task_id"]};
+    expect: {value: [13, [1, 1, 14, 0, 0, 14, 0, 0, 14, 14, 14, 14, 0], 1, 1, 1, 1, 1, 0]}
+  - name: queue_info_tracks_held_input_and_live_reader
+    steps:
+      - allocate_port:
+          capture: port
+      - run: |
+          h = create($nothing);
+          pl = create($nothing);
+          set_player_flag(pl, 1);
+          add_property(#0, "qi_fixture", {h, pl, 0}, {player, "rw"});
+          add_verb(h, {player, "rxd", "do_login_command"}, {"this", "none", "this"});
+          set_verb_code(h, "do_login_command", {"return #0.qi_fixture[2];"});
+          return listen(h, {port}, ["print-messages" -> 0]);
+        as: wizard
+        expect: {type: int}
+      - new_connection:
+          capture: client
+          port: "{port}"
+      - send:
+          connection: client
+          text: connect anything
+      - run: |
+          q = queue_info(#0.qi_fixture[2]);
+          return typeof(q) == MAP && q["connected"] == true && q["handler"] == #0.qi_fixture[1];
+        as: wizard
+        expect: {value: 1}
+        poll_ms: 3000
+      - run: |
+          pl = #0.qi_fixture[2];
+          set_connection_option(pl, "hold-input", 1);
+          set_connection_option(pl, "disable-oob", 1);
+          return 1;
+        as: wizard
+        expect: {value: 1}
+      - send:
+          connection: client
+          text: abcde
+      - run: |
+          q = queue_info(#0.qi_fixture[2]);
+          return {q["total_input_length"], q["hold_input"] == true, q["disable_oob"] == true};
+        as: wizard
+        expect: {value: [5, 1, 1]}
+        poll_ms: 3000
+      - run: |
+          force_input(#0.qi_fixture[2], "xyz");
+          return 1;
+        as: wizard
+        expect: {value: 1}
+      - run: |
+          q = queue_info(#0.qi_fixture[2]);
+          return {q["total_input_length"], typeof(q["input_suspended"]), q["input_suspended"] == false};
+        as: wizard
+        expect: {value: [8, 14, 1]}
+        poll_ms: 3000
+      - run: |
+          pl = #0.qi_fixture[2];
+          line = read(pl, 1);
+          forced = read(pl, 1);
+          set_connection_option(pl, "hold-input", 0);
+          fork reader (0)
+            read(pl);
+          endfork
+          #0.qi_fixture[3] = reader;
+          return {line, forced};
+        as: wizard
+        expect: {value: [abcde, xyz]}
+      - run: |
+          q = queue_info(#0.qi_fixture[2]);
+          return {q["reading"] == true, q["parsing"] == false,
+                  q["reading_task_id"] == #0.qi_fixture[3], q["total_input_length"]};
+        as: wizard
+        expect: {value: [1, 1, 1, 0]}
+        poll_ms: 3000
+      - send:
+          connection: client
+          text: resume
+      - run: |
+          q = queue_info(#0.qi_fixture[2]);
+          return {q["reading"] == false, q["reading_task_id"]};
+        as: wizard
+        expect: {value: [1, 0]}
+        poll_ms: 3000
+      - close_connection: client
+    cleanup:
+      - run: |
+          try unlisten({port}); except (ANY) endtry
+          try kill_task(#0.qi_fixture[3]); except (ANY) endtry
+          try boot_player(#0.qi_fixture[2]); except (ANY) endtry
+          try recycle(#0.qi_fixture[2]); except (ANY) endtry
+          try recycle(#0.qi_fixture[1]); except (ANY) endtry
+          try delete_property(#0, "qi_fixture"); except (ANY) endtry
+        as: wizard

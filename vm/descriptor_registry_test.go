@@ -29,6 +29,50 @@ func TestVMDescriptorsAndDisabledLookup(t *testing.T) {
 	}
 }
 
+func TestUnaryValueUsesNativeRegistrationAndCurrentProtection(t *testing.T) {
+	r := BuildVMRegistry()
+	id, _ := r.GetID("typeof")
+	prog, diagnostics := r.Compiler().CompileMOO([]string{"return typeof(1);"})
+	if len(diagnostics) != 0 {
+		t.Fatal(diagnostics)
+	}
+	ctx := task.NewContext()
+	ctx.ThisObj = 1
+	s := builtins.NewSession(r, builtins.NoHost())
+	if got, ok := s.TryUnaryValue(id, prog, ctx, types.NewInt(1)); !ok || got.Int() != int64(types.TYPE_INT) {
+		t.Fatalf("native dispatch = %v / %v", got, ok)
+	}
+	ctx.ServerOptions = &task.PendingServerOptions{ProtectedBuiltins: map[string]bool{"typeof": true}}
+	if _, ok := s.TryUnaryValue(id, prog, ctx, types.NewInt(1)); ok {
+		t.Fatal("shortcut handled a call requiring protected dispatch")
+	}
+	ctx.ThisObj, ctx.ThisValue = 0, types.NewStr("label")
+	if _, ok := s.TryUnaryValue(id, prog, ctx, types.NewInt(1)); ok {
+		t.Fatal("shortcut classified the lookup object as the actual receiver")
+	}
+	ctx.ThisValue = types.NewObj(0)
+	if got, ok := s.TryUnaryValue(id, prog, ctx, types.NewInt(1)); !ok || got.Int() != int64(types.TYPE_INT) {
+		t.Fatalf("numbered system receiver dispatch = %v / %v", got, ok)
+	}
+	ctx.ThisObj, ctx.ThisValue = 1, types.None
+	ctx.ServerOptions = nil
+	descriptors := Descriptors()
+	descriptors[id].Implementation = func(*builtins.Execution, []types.Value) types.Result {
+		return types.Ok(types.NewInt(71))
+	}
+	custom, err := builtins.NewRegistryFromDescriptors(config.DefaultCapabilities(), descriptors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s = builtins.NewSession(custom, builtins.NoHost())
+	if _, ok := s.TryUnaryValue(id, prog, ctx, types.NewInt(1)); ok {
+		t.Fatal("shortcut handled a replacement implementation")
+	}
+	if got := runCompiledBytecodeProgram(prog, custom, nil, ctx); got.Flow != types.FlowReturn || got.Val.Int() != 71 {
+		t.Fatalf("replacement call = %+v", got)
+	}
+}
+
 func TestDefaultDescriptorIDsPreserveExistingBytecode(t *testing.T) {
 	// Computed independently from the 252 registrations at pre-migration 4eacf59.
 	const legacyLayout = "73cd9d376515c5d1fb6682bb2c1aa213fd3d6e54a450a5d322dc3980b9cc272d"

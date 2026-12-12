@@ -43,6 +43,9 @@ func callSiteAt(program *bytecode.Program, index int) *verbCallSite {
 
 // callSiteIn returns the call site held in slot, making it on first use.
 func callSiteIn(slot *atomic.Value) *verbCallSite {
+	if slot == nil {
+		return nil
+	}
 	if site, ok := slot.Load().(*verbCallSite); ok {
 		return site
 	}
@@ -57,6 +60,9 @@ func callSiteIn(slot *atomic.Value) *verbCallSite {
 // when it compiled the same source with the same compiler last, otherwise from
 // the compiler, which this site then remembers.
 func (site *verbCallSite) compile(c *compiler.Compiler, code []string, key sourcekey.Key) (*bytecode.Program, []compiler.Diagnostic) {
+	if site == nil {
+		return c.CompileMOOWithKey(code, key)
+	}
 	if key.IsSet() {
 		if last := site.program.Load(); last != nil && last.compiler == c && last.key == key {
 			return last.program, nil

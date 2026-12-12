@@ -6,6 +6,21 @@ import (
 	"testing"
 )
 
+func TestInlineListsKeepFinalizableMetadata(t *testing.T) {
+	integer := NewInt(1)
+	anonymous := NewAnon(9)
+	four := NewList4(integer, integer, integer, anonymous)
+	nine := NewList9([9]Value{integer, integer, integer, integer, integer, integer, integer, integer, four})
+	for _, list := range []Value{four, nine} {
+		if !list.CouldHoldFinalizable() || !list.MayHoldFinalizable() {
+			t.Fatalf("list lost its finalizable element: %v", list)
+		}
+		if got, want := ValueBytes(list), uncachedListBytes(list); got != want {
+			t.Fatalf("list size = %d, want %d", got, want)
+		}
+	}
+}
+
 func TestListMutationByteSize(t *testing.T) {
 	first, last := NewInt(1), NewStr("last")
 	removed := NewList2(NewStr("nested"), NewAnon(9))
@@ -62,12 +77,15 @@ func TestListMutationByteSize(t *testing.T) {
 
 func TestListMutationEmptySingleton(t *testing.T) {
 	empty := NewEmptyList()
+	withCapacity := []Value{NewInt(7)}[:0]
 	singleton := NewSingletonList(NewAnon(9))
 	two := NewList2(NewInt(1), NewInt(2))
 	for _, tc := range []struct {
 		name string
 		run  func() Value
 	}{
+		{"nil constructor", func() Value { return NewList(nil) }},
+		{"empty constructor with capacity", func() Value { return NewList(withCapacity) }},
 		{"reversed slice", func() Value { return two.Slice(2, 1) }},
 		{"slice past end", func() Value { return two.Slice(3, 5) }},
 		{"slice before start", func() Value { return two.Slice(-2, 0) }},

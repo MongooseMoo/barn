@@ -4,10 +4,11 @@ status: each queue entry; the head entry's merge_group jobs with the runner
 each one holds or how long it has waited; what every barn-merge runner is
 running; superseded runs still queued; and the problems among those.
 
-cancel-superseded: cancel queued runs that can no longer matter. A master push
-run is superseded by a newer queued run of the same workflow; a pull_request
-run by a newer commit on its pull request, or by the pull request closing. Only
-queued runs are cancelled; a running job is never killed.
+cancel-superseded: request cancellation for queued runs that can no longer matter.
+A master push run is superseded by a newer queued run of the same workflow; a
+pull_request run by a newer commit on its pull request, or by the pull request
+closing. Only runs reported as queued are selected. After normal cancellation,
+known read-only summaries can be force-cancelled if they are the only queued jobs.
 """
 
 import argparse
@@ -15,11 +16,21 @@ from datetime import datetime, timezone
 import json
 import subprocess
 import sys
+import time
 from typing import Any
 
 
 REPO = "MongooseMoo/barn"
 MERGE_LABEL = "barn-merge"
+CANCELLATION_TIMEOUT_SECONDS = 300
+COMPLETED_CANCELLATION_CONFLICT = "Cannot cancel a workflow run that is completed. (HTTP 409)"
+READ_ONLY_SUMMARIES = {
+    ".github/workflows/ci.yml": {"Cross-engine checkpoint restart"},
+    ".github/workflows/elle.yml": {"Serializable histories and negative control"},
+    ".github/workflows/jepsen.yml": {
+        "Checkpoint durability campaign", "Checkpoint stage schedule and negative controls",
+    },
+}
 QUEUE_QUERY = """query($owner:String!,$name:String!,$branch:String!){
   repository(owner:$owner,name:$name){mergeQueue(branch:$branch){entries(first:100){nodes{
     position state enqueuedAt headCommit{oid} pullRequest{number title}}}}}}"""
@@ -235,17 +246,80 @@ def status(repo, branch):
     return 1 if found else 0
 
 
+def request_cancellation(path, endpoint):
+    result = subprocess.run(("gh", "api", "-X", "POST", f"{path}/{endpoint}", "--silent"),
+                            text=True, capture_output=True)
+    return None if result.returncode == 0 else result.stderr.strip() or "GitHub request failed"
+
+
+def orphaned_summaries(run, jobs):
+    allowed = READ_ONLY_SUMMARIES.get(run.get("path"), ())
+    outstanding = [job for job in jobs if job["status"] != "completed"]
+    return (run["status"] == "queued" and bool(outstanding)
+            and any(job.get("conclusion") == "cancelled" for job in jobs)
+            and all(job["status"] == "queued" and job["name"] in allowed
+                    for job in outstanding))
+
+
 def cancel_superseded(repo, branch):
     stale = collect(repo, branch)["stale"]
-    failed = 0
+    accepted = {}
+    already_completed = 0
+    failed = False
     for run in stale:
-        result = subprocess.run(("gh", "api", "-X", "POST", f"repos/{repo}/actions/runs/{run['id']}/cancel",
-                                 "--silent"), text=True, capture_output=True)
-        outcome = "cancelled" if result.returncode == 0 else f"failed: {result.stderr.strip()}"
-        failed += result.returncode != 0
-        print(f"{run['id']} {run['event']} {run['name']} on {run['head_branch']}: {outcome}")
-    print(f"{len(stale) - failed} of {len(stale)} superseded queued run(s) cancelled")
-    return 1 if failed else 0
+        path = f"repos/{repo}/actions/runs/{run['id']}"
+        error = request_cancellation(path, "cancel")
+        label = f"{run['id']} {run['event']} {run['name']} on {run['head_branch']}"
+        if error is not None and error.endswith(COMPLETED_CANCELLATION_CONFLICT):
+            try:
+                current = gh("api", path)
+            except (subprocess.CalledProcessError, json.JSONDecodeError) as exc:
+                error += f"; run status check failed: {(getattr(exc, 'stderr', None) or str(exc)).strip()}"
+            else:
+                status = current.get("status") if isinstance(current, dict) else None
+                attempt = current.get("run_attempt") if isinstance(current, dict) else None
+                if status == "completed" and (run.get("run_attempt") is None or attempt == run["run_attempt"]):
+                    already_completed += 1
+                    terminal = current.get("conclusion")
+                    print(f"{label}: already completed" + (f"/{terminal}" if terminal else ""))
+                    continue
+                error += f"; run status check returned {status or 'unknown'} (attempt {attempt or 'unknown'})"
+        if error is None:
+            accepted[run["id"]] = run
+        failed |= error is not None
+        outcome = "cancellation request accepted" if error is None else f"failed: {error}"
+        print(f"{label}: {outcome}")
+    print(f"GitHub accepted cancellation requests for {len(accepted)} of {len(stale)} superseded queued runs")
+    if already_completed:
+        print(f"GitHub confirmed {already_completed} superseded run(s) already completed")
+
+    candidates = {run_id: run for run_id, run in accepted.items()
+                  if repo == REPO and run.get("path") in READ_ONLY_SUMMARIES
+                  and run.get("run_attempt") is not None}
+    if not candidates:
+        return int(failed)
+
+    print("Waiting for the normal five-minute cancellation window before checking summaries", flush=True)
+    time.sleep(CANCELLATION_TIMEOUT_SECONDS)
+    still_stale = {run["id"]: run for run in collect(repo, branch)["stale"]}
+    for run_id, original in candidates.items():
+        path = f"repos/{repo}/actions/runs/{run_id}"
+        current = gh("api", path)
+        if current["run_attempt"] != original["run_attempt"]:
+            continue
+        if current["status"] == "completed":
+            print(f"{run_id}: completed/{current['conclusion']}")
+            continue
+        if run_id not in still_stale:
+            continue
+        jobs = paged(f"{path}/attempts/{current['run_attempt']}/jobs", "jobs")
+        if not orphaned_summaries(current, jobs):
+            continue
+        error = request_cancellation(path, "force-cancel")
+        failed |= error is not None
+        outcome = "force-cancellation request accepted" if error is None else f"force-cancellation failed: {error}"
+        print(f"{run_id}: {outcome}")
+    return int(failed)
 
 
 def main(argv=None):
