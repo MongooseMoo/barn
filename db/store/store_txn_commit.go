@@ -172,7 +172,7 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 				if key.objID != id {
 					continue
 				}
-				if _, prop, ok := live.properties.find(key.name); ok {
+				if prop, ok := live.properties.lookup(key.name); ok {
 					propertyReads[key] = prop.version
 					if tx.diag != nil {
 						if _, seen := tx.diag.readValues[key]; seen {

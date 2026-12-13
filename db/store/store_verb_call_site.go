@@ -1,6 +1,7 @@
 package store
 
 import (
+	"sync"
 	"sync/atomic"
 
 	"github.com/MongooseMoo/barn/types"
@@ -51,6 +52,16 @@ type verbSiteRecord struct {
 	local verbResolveEntry
 }
 
+var verbSitePool = sync.Pool{New: func() any { return new([verbSiteSlots]verbSiteRecord) }}
+
+func (tx *StoreTxn) releaseVerbSites() {
+	if sites := tx.verbSites; sites != nil {
+		tx.verbSites = nil
+		clear(sites[:])
+		verbSitePool.Put(sites)
+	}
+}
+
 // FindCallableVerbAt is FindCallableVerb for a lookup made from site.
 func (tx *StoreTxn) FindCallableVerbAt(site *VerbCallSite, objID types.ObjID, verbName string) (VerbView, types.ObjID, error) {
 	verb, definer, err := tx.findCallableVerbAt(site, objID, verbName)
@@ -69,7 +80,7 @@ func (tx *StoreTxn) findVerbAt(site *VerbCallSite, key verbResolveKey) (*Verb, t
 		return tx.findVerbByKey(key)
 	}
 	if tx.verbSites == nil {
-		tx.verbSites = new([verbSiteSlots]verbSiteRecord)
+		tx.verbSites = verbSitePool.Get().(*[verbSiteSlots]verbSiteRecord)
 	}
 	record := &tx.verbSites[site.slot]
 	if record.site == site && record.gen == tx.verbResolveGen && record.key == key && tx.verbMemoActive() {
