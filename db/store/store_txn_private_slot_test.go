@@ -53,8 +53,8 @@ func TestTxnPrivateSlotWriteSharesUnchangedSlots(t *testing.T) {
 		checkPrivateSlotValue(t, s.DirectTxn(), obj, "p001", -1)
 	}
 	staged := tx.object(obj)
-	if &staged.properties.s.set[0] != &old.properties.s.set[0] {
-		t.Fatal("repeated writes to one property copied the published private-slot slice")
+	if staged.properties.s.set == old.properties.s.set || staged.properties.s.set.right != old.properties.s.set.right {
+		t.Fatal("repeated writes should copy the edited path and share the untouched subtree")
 	}
 	if ec := tx.SetPropertyValue(obj, "p000", types.NewInt(900)); ec != types.E_NONE {
 		t.Fatalf("set clear inherited slot: %v", ec)
@@ -69,6 +69,7 @@ func TestTxnPrivateSlotWriteSharesUnchangedSlots(t *testing.T) {
 
 func TestTxnPrivateSlotWritesPreserveIsolation(t *testing.T) {
 	s, parent, obj := storeWithPrivateSlots(t, 64)
+	before := s.load(obj).properties.s.set
 	reader := s.BeginSnapshot(0)
 	defer reader.Release()
 	first := s.BeginSnapshot(0)
@@ -104,6 +105,9 @@ func TestTxnPrivateSlotWritesPreserveIsolation(t *testing.T) {
 	if ec := first.Commit(); ec != types.E_NONE {
 		t.Fatalf("first commit: %v", ec)
 	}
+	if after := s.load(obj).properties.s.set; after == before || after.right != before.right {
+		t.Fatal("committed write should copy the edited path and share the untouched subtree")
+	}
 	if ec := disjoint.Commit(); ec != types.E_NONE {
 		t.Fatalf("disjoint commit: %v", ec)
 	}
@@ -116,6 +120,29 @@ func TestTxnPrivateSlotWritesPreserveIsolation(t *testing.T) {
 	checkPrivateSlotValue(t, s.DirectTxn(), obj, "p002", 93)
 	checkPrivateSlotValue(t, s.DirectTxn(), obj, "p000", 0)
 	checkPrivateSlotValue(t, s.DirectTxn(), parent, "p001", 1)
+}
+
+func TestTxnPrivateSlotClearPreservesPublishedOverride(t *testing.T) {
+	s, _, obj := storeWithPrivateSlots(t, 64)
+	reader, writer := s.BeginSnapshot(0), s.BeginSnapshot(0)
+	defer reader.Release()
+	defer writer.Release()
+	before := s.load(obj).properties.s.set
+	if ec := writer.ClearPropertyOverride(obj, "p001"); ec != types.E_NONE {
+		t.Fatalf("stage clear: %v", ec)
+	}
+	checkPrivateSlotValue(t, writer, obj, "p001", 1)
+	if ec := writer.Commit(); ec != types.E_NONE {
+		t.Fatalf("commit clear: %v", ec)
+	}
+	if after := s.load(obj).properties.s.set; after == before || after.right != before.right {
+		t.Fatal("clear should copy the edited path and share the untouched subtree")
+	}
+	checkPrivateSlotValue(t, reader, obj, "p001", -1)
+	checkPrivateSlotValue(t, s.DirectTxn(), obj, "p001", 1)
+	if clear, ec := s.DirectTxn().PropertyClearState(obj, "p001"); ec != types.E_NONE || !clear {
+		t.Fatalf("live clear state = %v, %v; want true, E_NONE", clear, ec)
+	}
 }
 
 func TestTxnPrivateSlotWriteSurvivesInheritedSlotDeletion(t *testing.T) {
@@ -179,5 +206,77 @@ func BenchmarkTxnPrivateSlotWrite(b *testing.B) {
 				}
 			})
 		}
+	}
+}
+
+func storeWithOverflowSlots(tb testing.TB, slots int) (*Store, types.ObjID) {
+	tb.Helper()
+	const id types.ObjID = 1
+	s := NewStore()
+	b := NewObjectBuilder(id)
+	b.SetOwner(id)
+	props := make(map[string]Property, slots)
+	names := make([]string, slots)
+	for i := range names {
+		name := fmt.Sprintf("p%03d", i)
+		props[name] = NewProperty(types.NewInt(int64(i)), id, PropRead|PropWrite, false, true)
+		names[i] = name
+	}
+	b.ResetProperties(props, names)
+	if err := s.Add(b.Build()); err != nil {
+		tb.Fatal(err)
+	}
+	return s, id
+}
+
+func TestTxnOverflowSlotWritesPreserveSnapshots(t *testing.T) {
+	s, obj := storeWithOverflowSlots(t, 1024)
+	before := s.load(obj).properties.s.over
+	reader, first, second := s.BeginSnapshot(0), s.BeginSnapshot(0), s.BeginSnapshot(0)
+	defer reader.Release()
+	defer first.Release()
+	defer second.Release()
+	for i, write := range []*StoreTxn{first, second} {
+		name := fmt.Sprintf("p%03d", i+1)
+		if ec := write.SetPropertyValue(obj, name, types.NewInt(int64(91+i))); ec != types.E_NONE {
+			t.Fatalf("stage %s: %v", name, ec)
+		}
+		checkPrivateSlotValue(t, write, obj, name, int64(91+i))
+	}
+	for _, write := range []*StoreTxn{first, second} {
+		if ec := write.Commit(); ec != types.E_NONE {
+			t.Fatalf("commit: %v", ec)
+		}
+		if after := s.load(obj).properties.s.over; after == before || after.right != before.right {
+			t.Fatal("committed write should copy the edited path and share the untouched subtree")
+		} else {
+			before = after
+		}
+	}
+	checkPrivateSlotValue(t, reader, obj, "p001", 1)
+	checkPrivateSlotValue(t, reader, obj, "p002", 2)
+	checkPrivateSlotValue(t, s.DirectTxn(), obj, "p001", 91)
+	checkPrivateSlotValue(t, s.DirectTxn(), obj, "p002", 92)
+	checkPrivateSlotValue(t, s.DirectTxn(), obj, "p999", 999)
+}
+
+func BenchmarkTxnOverflowSlotWrite(b *testing.B) {
+	for _, slots := range []int{8, 64, 256, 1024} {
+		b.Run(fmt.Sprintf("slots=%d", slots), func(b *testing.B) {
+			s, obj := storeWithOverflowSlots(b, slots)
+			b.ReportAllocs()
+			value := int64(1)
+			for b.Loop() {
+				value++
+				tx := s.BeginSnapshot(0)
+				if ec := tx.SetPropertyValue(obj, "p001", types.NewInt(value)); ec != types.E_NONE {
+					b.Fatalf("stage: %v", ec)
+				}
+				if ec := tx.Commit(); ec != types.E_NONE {
+					b.Fatalf("commit: %v", ec)
+				}
+				tx.Release()
+			}
+		})
 	}
 }

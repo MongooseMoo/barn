@@ -387,7 +387,7 @@ func (tx *StoreTxn) RecycleObject(id types.ObjID) (handled bool, ec types.ErrorC
 	m := tx.mutableObject(id)
 	m.contents = []types.ObjID{}
 	m.location = types.ObjNothing
-	m.properties = newPropTable(0)
+	m.properties = newPropTable()
 	m.recycled = true
 	m.flags = m.flags.Set(FlagRecycled | FlagInvalid)
 	return true, types.E_NONE

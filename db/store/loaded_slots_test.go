@@ -107,11 +107,14 @@ func TestTableFromLayoutRepeatedNameTakesTheFirstSlot(t *testing.T) {
 			if got := table.privateCount(); got != tc.private {
 				t.Fatalf("%d private slots, want %d", got, tc.private)
 			}
-			for i := 1; i < len(table.s.set); i++ {
-				if table.s.set[i-1].idx >= table.s.set[i].idx {
-					t.Fatalf("set is not sorted by base index: %d before %d", table.s.set[i-1].idx, table.s.set[i].idx)
+			var prior int32 = -1
+			table.s.set.walk(func(slot setSlot) bool {
+				if prior >= slot.idx {
+					t.Fatalf("set is not sorted by base index: %d before %d", prior, slot.idx)
 				}
-			}
+				prior = slot.idx
+				return true
+			})
 			// The base takes the first slot's owner and perms too.
 			colour := table.s.base.shape.index["colour"]
 			if got := table.s.base.slot(colour); got.owner != tc.slots[0].owner || got.perms != tc.slots[0].perms {
