@@ -232,11 +232,18 @@ type propResolveEntry struct {
 	ownedGeneration uint64
 }
 
+type propResolveSite struct {
+	offset int
+	key    propResolveKey
+	entry  propResolveEntry
+}
+
 // propResolveCache holds only one snapshot's memo records. Release returns
 // the empty storage to the pool once the snapshot is no longer usable.
 type propResolveCache struct {
 	entries map[propResolveKey]propResolveEntry
 	steps   []propWalkStep
+	sites   [8]propResolveSite
 	// A repeated WAIF read can reuse a successful snapshot resolution that
 	// already recorded both the class existence and property reads.
 	waifRead waifReadMemo
@@ -254,12 +261,33 @@ var propResolveCachePool = sync.Pool{New: func() any {
 func (cache *propResolveCache) clear() {
 	cache.waifRead = waifReadMemo{}
 	clear(cache.entries)
+	clear(cache.sites[:])
 	clear(cache.steps)
 	cache.steps = cache.steps[:0]
 	cache.ownedGeneration = 0
 	cache.ownedName = ""
 	cache.ownedNames = 0
 	cache.hasOwnedRead = false
+}
+
+// lookup reads the existing transaction memo, using the bytecode operand
+// offset as a hint. Two programs or receivers can share an offset, so the
+// exact receiver and name still have to match. The caller validates and
+// replays the selected record in the usual way.
+func (cache *propResolveCache) lookup(key propResolveKey, site int) (propResolveEntry, bool) {
+	if site == 0 {
+		entry, ok := cache.entries[key]
+		return entry, ok
+	}
+	last := &cache.sites[site&(len(cache.sites)-1)]
+	if last.offset == site && last.key == key {
+		return last.entry, true
+	}
+	entry, ok := cache.entries[key]
+	if ok {
+		*last = propResolveSite{offset: site, key: key, entry: entry}
+	}
+	return entry, ok
 }
 
 // invalidateOwnedPropResolve invalidates results that could depend on a
@@ -769,6 +797,9 @@ func (tx *StoreTxn) storePropResolve(key propResolveKey, nameKey string, steps [
 	start := len(cache.steps)
 	cache.steps = append(cache.steps, steps...)
 	end := len(cache.steps)
+	if _, replacing := cache.entries[key]; replacing {
+		clear(cache.sites[:])
+	}
 	cache.entries[key] = propResolveEntry{
 		steps:           cache.steps[start:end:end],
 		memo:            memo,

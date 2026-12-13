@@ -145,38 +145,43 @@ func valueToStr(val types.Value) string {
 // toint(obj) -> int (object ID)
 // toint(int) -> int (identity)
 func builtinToint(ctx *Execution, args []types.Value) types.Result {
-	val := args[0]
+	if value, ok := tointValue(args[0]); ok {
+		return types.Ok(value)
+	}
+	return types.Err(types.E_TYPE)
+}
 
+func tointValue(val types.Value) (types.Value, bool) {
 	switch val.Type() {
 	case types.TYPE_INT:
 		// Already an int, return as-is
-		return types.Ok(val)
+		return val, true
 
 	case types.TYPE_FLOAT:
 		// Truncate float to int
-		return types.Ok(types.NewInt(int64(val.Float())))
+		return types.NewInt(int64(val.Float())), true
 
 	case types.TYPE_OBJ:
 		// Object ID as int
-		return types.Ok(types.NewInt(int64(val.ID())))
+		return types.NewInt(int64(val.ID())), true
 
 	case types.TYPE_ERR:
 		// Error code ordinal as int
-		return types.Ok(types.NewInt(int64(val.Code())))
+		return types.NewInt(int64(val.Code())), true
 
 	case types.TYPE_BOOL:
 		if val.Bool() {
-			return types.Ok(types.NewInt(1))
+			return types.NewInt(1), true
 		}
-		return types.Ok(types.NewInt(0))
+		return types.NewInt(0), true
 
 	case types.TYPE_STR:
 		i, _ := toastParseNumber(val.Str(), true)
-		return types.Ok(types.NewInt(i))
+		return types.NewInt(i), true
 
 	default:
 		// Cannot convert this type to int
-		return types.Err(types.E_TYPE)
+		return types.None, false
 	}
 }
 

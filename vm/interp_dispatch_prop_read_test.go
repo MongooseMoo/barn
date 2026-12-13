@@ -81,7 +81,7 @@ func TestSuspendResumeBetweenFastPathRuns(t *testing.T) {
 // Property reads: a static name is classified once at compile time, a dynamic
 // name at run time, and either way the object is checked before the name.
 
-func propertyReadTestStore(t *testing.T) *dbstore.Store {
+func propertyReadTestStore(t testing.TB) *dbstore.Store {
 	t.Helper()
 	store := dbstore.NewStore()
 	root := dbstore.NewObjectBuilder(0)
@@ -112,6 +112,65 @@ func propertyReadTestStore(t *testing.T) *dbstore.Store {
 		t.Fatalf("Recycle #2: %v", err)
 	}
 	return store
+}
+
+func TestStaticPropertySiteSeesPrivateValueChanges(t *testing.T) {
+	store := propertyReadTestStore(t)
+	txn := store.BeginSnapshot(0)
+	defer txn.Release()
+	ctx := task.NewContext()
+	ctx.IsWizard = true
+	ctx.StoreTxn = txn
+	registry := BuildVMRegistry()
+	program, diagnostics := registry.Compiler().CompileMOO([]string{`n = 0; for i in [1..5]; n = #1.foo; endfor; return n;`})
+	if len(diagnostics) != 0 {
+		t.Fatal(diagnostics)
+	}
+	read := func(want int64) {
+		t.Helper()
+		requireInt(t, runCompiledBytecodeProgram(program, registry, store, ctx), want)
+	}
+	read(42)
+	if ec := txn.SetPropertyValue(1, "foo", types.NewInt(7)); ec != types.E_NONE {
+		t.Fatalf("set private override: %v", ec)
+	}
+	read(7)
+	if ec := txn.ClearPropertyOverride(1, "foo"); ec != types.E_NONE {
+		t.Fatalf("clear private override: %v", ec)
+	}
+	read(42)
+}
+
+func BenchmarkStaticPropertySite(b *testing.B) {
+	store := propertyReadTestStore(b)
+	for _, workload := range []struct {
+		name, expression string
+		want             int64
+	}{
+		{"same_site", "#1.foo", 42 * 20000},
+		{"mixed_sites", "#1.foo + #0.foo", 84 * 20000},
+	} {
+		b.Run(workload.name, func(b *testing.B) {
+			program, registry := compileBench(b, "sum = 0; for i in [1..20000]; sum = sum + "+workload.expression+"; endfor; return sum;")
+			session := newTestSession(registry)
+			b.ReportAllocs()
+			for b.Loop() {
+				txn := store.BeginSnapshot(0)
+				context := task.NewContext()
+				context.StoreTxn = txn
+				context.IsWizard = true
+				context.TicksRemaining = 1 << 40
+				machine := NewVM(store, session)
+				machine.Context = context
+				machine.TickLimit = context.TicksRemaining
+				result := machine.Run(program)
+				txn.Release()
+				if result.Flow != types.FlowReturn || result.Val.Int() != workload.want {
+					b.Fatalf("result %v, want %d", result, workload.want)
+				}
+			}
+		})
+	}
 }
 
 func TestCompilerClassifiesStaticPropertyNames(t *testing.T) {

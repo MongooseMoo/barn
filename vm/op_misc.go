@@ -36,6 +36,29 @@ func (vm *VM) fastUnaryBuiltin(frame *StackFrame, id int) bool {
 	return true
 }
 
+// fastUnaryBuiltinOpcode handles a native unary call when its two ticks stay
+// within the current interval. A declined call leaves the stack and ticks for
+// generic dispatch, including any protected redirection or budget check.
+//
+//go:noinline
+func (vm *VM) fastUnaryBuiltinOpcode(frame *StackFrame, code []byte, ip int) bool {
+	id := code[ip+1]
+	if code[ip+2] != 1 || !vm.Builtins.HasUnaryValue(id) {
+		return false
+	}
+	before := vm.Ticks
+	next := before + 2
+	if next >= vm.TickLimit || next>>10 != before>>10 {
+		return false
+	}
+	vm.Ticks = next
+	if vm.fastUnaryBuiltin(frame, int(id)) {
+		return true
+	}
+	vm.Ticks = before
+	return false
+}
+
 // builtinExecution returns the VM's reusable Execution, bound to the current
 // session, context, and task. The service closures are allocated once per VM.
 // The DeferredGC-dependent PendingFinalizations hook is re-selected per call.
