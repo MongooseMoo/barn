@@ -31,6 +31,10 @@ type sqliteHandle struct {
 	conn    *sql.Conn
 	rawDB   uintptr // the connection's sqlite3*, for interrupt and limits
 	rawTLS  *libc.TLS
+	// The active operation owns the SQLite workspace and cached statements.
+	preparation      sqlitePreparation
+	prepareWorkspace uintptr
+	statements       []sqliteCachedStatement // least to most recently used
 	// limits are the values Toast's library would hold (sqlite_raw.go); the
 	// connection holds them too, bounded by modernc's compiled limits.
 	limits    map[int64]int64
@@ -133,7 +137,7 @@ func sqliteExecOrQuery(handle *sqliteHandle, sqlText string, params types.Value,
 		// Release the slot before diagnostic logging can perform disk I/O.
 		endSQLiteOperation(handle)
 		if shutDown {
-			closeSQLiteConnection(handle)
+			_ = closeSQLiteConnection(handle)
 		}
 		metrics.ObserveRuntime(metrics.SQLiteHandleWait, id, handleWait, 0)
 		metrics.ObserveRuntime(metrics.SQLiteWork, id, workElapsed, 0)
@@ -529,12 +533,7 @@ func builtinSqliteOpen(ctx *Execution, args []types.Value) types.Result {
 		rt.mu.Lock()
 		removeSQLiteHandleLocked(ctx.Session.runtime, handle.id)
 		rt.mu.Unlock()
-		if handle.conn != nil {
-			_ = handle.conn.Close()
-		}
-		if handle.db != nil {
-			_ = handle.db.Close()
-		}
+		_ = closeSQLiteConnection(handle)
 	}
 	fail := func(msg string) types.Result {
 		cleanup()
@@ -624,13 +623,21 @@ func detachSQLiteHandle(runtime *sessionRuntime, handle *sqliteHandle) bool {
 	return ownsClose
 }
 
-func closeSQLiteConnection(handle *sqliteHandle) {
+func closeSQLiteConnection(handle *sqliteHandle) error {
+	handle.clearSQLiteStatements()
+	if handle.prepareWorkspace != 0 {
+		sqlite3.Xsqlite3_set_authorizer(handle.rawTLS, handle.rawDB, 0, 0)
+		sqlite3.Xsqlite3_free(handle.rawTLS, handle.prepareWorkspace)
+		handle.prepareWorkspace = 0
+	}
+	var connErr, dbErr error
 	if handle.conn != nil {
-		_ = handle.conn.Close()
+		connErr = handle.conn.Close()
 	}
 	if handle.db != nil {
-		_ = handle.db.Close()
+		dbErr = handle.db.Close()
 	}
+	return errors.Join(connErr, dbErr)
 }
 
 func builtinSqliteClose(ctx *Execution, args []types.Value) types.Result {
@@ -658,7 +665,7 @@ func builtinSqliteClose(ctx *Execution, args []types.Value) types.Result {
 		}
 		handle.mu.Unlock()
 
-		closeSQLiteConnection(handle)
+		_ = closeSQLiteConnection(handle)
 		return types.Ok(types.NewInt(0))
 	})
 }
@@ -858,6 +865,9 @@ func builtinSqliteLimit(ctx *Execution, args []types.Value) types.Result {
 	prior := handle.limits[category]
 	if newLimit >= 0 {
 		value := sqliteToastLimitValue(category, newLimit)
+		if value != prior {
+			handle.clearSQLiteStatements()
+		}
 		handle.limits[category] = value
 		sqliteApplyLimit(handle.rawDB, category, value)
 	}
