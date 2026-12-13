@@ -22,37 +22,60 @@ func TestFrandomWideFiniteBounds(t *testing.T) {
 	}
 }
 
+// TestDistanceExtremeFiniteCoordinates pins rows observed on the stock WSL
+// Toast oracle (ToastStunt 2.8.0_7, issue #2136): bf_distance squares each
+// delta and returns sqrt of their sum unchecked, so an overflowing sum is
+// inf.0 and an underflowing one is 0.0; neither is an error.
 func TestDistanceExtremeFiniteCoordinates(t *testing.T) {
 	ctx := newTestExecution()
 	zero := types.NewList([]types.Value{types.NewInt(0), types.NewInt(0)})
+	floats := func(values ...float64) types.Value {
+		list := make([]types.Value, len(values))
+		for i, value := range values {
+			list[i] = types.NewFloat(value)
+		}
+		return types.NewList(list)
+	}
+	tiny := math.SmallestNonzeroFloat64
 	tests := []struct {
-		name    string
-		left    types.Value
-		right   types.Value
-		want    float64
-		wantErr types.ErrorCode
+		name  string
+		left  types.Value
+		right types.Value
+		want  string
 	}{
-		{"large finite norm", zero, types.NewList([]types.Value{types.NewFloat(3e200), types.NewFloat(4e200)}), 5e200, types.E_NONE},
-		{"small finite norm", zero, types.NewList([]types.Value{types.NewFloat(1e-200), types.NewInt(0)}), 1e-200, types.E_NONE},
-		{"subnormal norm", types.NewList([]types.Value{types.NewInt(0), types.NewInt(0), types.NewInt(0), types.NewInt(0)}),
-			types.NewList([]types.Value{types.NewFloat(math.SmallestNonzeroFloat64), types.NewFloat(math.SmallestNonzeroFloat64),
-				types.NewFloat(math.SmallestNonzeroFloat64), types.NewFloat(math.SmallestNonzeroFloat64)}),
-			2 * math.SmallestNonzeroFloat64, types.E_NONE},
-		{"norm overflow", zero, types.NewList([]types.Value{types.NewFloat(math.MaxFloat64), types.NewFloat(math.MaxFloat64)}), 0, types.E_FLOAT},
-		{"coordinate difference overflow", types.NewList([]types.Value{types.NewFloat(-math.MaxFloat64)}), types.NewList([]types.Value{types.NewFloat(math.MaxFloat64)}), 0, types.E_FLOAT},
+		{"issue 2136 fuzz input", types.NewList([]types.Value{types.NewFloat(3e300), types.NewFloat(1.0)}),
+			types.NewList([]types.Value{types.NewInt(255), types.NewInt(255)}), "inf.0"},
+		{"sum of squares overflows", zero, floats(3e200, 4e200), "inf.0"},
+		{"square underflows", zero, floats(1e-200, 0), "0.0"},
+		{"subnormal squares underflow", floats(0, 0, 0, 0), floats(tiny, tiny, tiny, tiny), "0.0"},
+		{"coordinate difference overflows", floats(-math.MaxFloat64), floats(math.MaxFloat64), "inf.0"},
+		{"mixed coordinates", types.NewList([]types.Value{types.NewInt(1), types.NewFloat(2.5), types.NewInt(-3)}),
+			types.NewList([]types.Value{types.NewFloat(4.25), types.NewInt(-6), types.NewInt(7)}), "13.52081728299"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			result := admitTestBuiltin("distance", ctx, []types.Value{test.left, test.right})
-			if result.Error != test.wantErr {
-				t.Fatalf("distance() = %#v, want error %v", result, test.wantErr)
-			}
-			if !result.IsError() {
-				if got := result.Val.Float(); !(math.Abs(got/test.want-1) <= 1e-15) {
-					t.Fatalf("distance() = %v, want %v", got, test.want)
-				}
+			if result.IsError() || result.Val.Type() != types.TYPE_FLOAT || result.Val.String() != test.want {
+				t.Fatalf("distance() = %#v, want %s", result, test.want)
 			}
 		})
+	}
+}
+
+// TestDistanceSumsSquaresInOrder pins Toast's rounding: each squared delta is
+// rounded before it is added, in coordinate order (floatstr(..., 17) on the
+// stock WSL Toast oracle).
+func TestDistanceSumsSquaresInOrder(t *testing.T) {
+	ctx := newTestExecution()
+	result := admitTestBuiltin("distance", ctx, []types.Value{
+		types.NewList([]types.Value{types.NewFloat(0.1), types.NewFloat(0.2), types.NewFloat(0.3)}),
+		types.NewList([]types.Value{types.NewFloat(1.7), types.NewFloat(2.9), types.NewFloat(3.3)}),
+	})
+	if result.IsError() {
+		t.Fatalf("distance() failed: %v", result.Error)
+	}
+	if got := strconv.FormatFloat(result.Val.Float(), 'f', 17, 64); got != "4.34165866921848131" {
+		t.Fatalf("distance() = %s, want 4.34165866921848131", got)
 	}
 }
 

@@ -485,7 +485,11 @@ func builtinDistance(ctx *Execution, args []types.Value) types.Result {
 	if b.Len() < dimensions {
 		return types.Err(types.E_TYPE)
 	}
-	var scale, sumSquares float64
+	// Toast sums the squared deltas in coordinate order and returns the
+	// square root unchecked: a sum that overflows is inf.0, and one that
+	// underflows is 0.0. The explicit conversion keeps each square rounded
+	// on its own, so ARM64 does not fuse it into the sum.
+	var sumSquares float64
 	for i := 1; i <= dimensions; i++ {
 		var av float64
 		switch a.Get(i).Type() {
@@ -505,25 +509,10 @@ func builtinDistance(ctx *Execution, args []types.Value) types.Result {
 		default:
 			return types.Err(types.E_TYPE)
 		}
-		// Keep the running sum in units of the largest delta, so neither
-		// squaring nor repeatedly rounding a subnormal norm loses its length.
-		delta := math.Abs(bv - av)
-		switch {
-		case delta == scale:
-			sumSquares++
-		case delta > scale:
-			ratio := scale / delta
-			sumSquares = 1 + sumSquares*(ratio*ratio)
-			scale = delta
-		default:
-			ratio := delta / scale
-			sumSquares += ratio * ratio
-		}
+		delta := bv - av
+		sumSquares += float64(delta * delta)
 	}
-	if math.IsInf(scale, 1) {
-		return types.Err(types.E_FLOAT)
-	}
-	return mathFuncResult(scale * math.Sqrt(sumSquares))
+	return types.Ok(types.NewFloat(math.Sqrt(sumSquares)))
 }
 
 func builtinRelativeHeading(ctx *Execution, args []types.Value) types.Result {
