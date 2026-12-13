@@ -52,5 +52,6 @@ tests:
           return result;
         as: wizard
         expect:
-          # On a raising recycle hook, Barn retains its synchronous cleanup callback.
-          value: [[[1, 1], [1, 1], [1, [1, 1]]], [[1, 12], [1, 12], [1, [1, 12]]], [[1, 13], [1, 13], [1, [1, 13]]], [[1, 2], [1, 2], [1, [1, 2]]]]
+          # On a raising recycle hook Toast runs no :exitfunc (execute.cc
+          # unwind_stack frees the activation); moo-conformance-tests #334.
+          value: [[[1, 1], [1, 1], [1, []]], [[1, 12], [1, 12], [1, []]], [[1, 13], [1, 13], [1, []]], [[1, 2], [1, 2], [1, []]]]

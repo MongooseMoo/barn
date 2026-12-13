@@ -425,6 +425,9 @@ func FinishRecycleLifecycle(ctx *Execution, request RecycleLifecycleRequest, hoo
 	oldParents := request.OldParents
 	oldContents := request.OldContents
 	oldLocation := request.OldLocation
+	// Toast's unwind_stack frees the :exitfunc activations a raising recycle
+	// hook leaves bf_recycle to push, so none of them runs.
+	runExitfuncs := !hookResult.IsError() || hookResult.Error == types.E_VERBNF
 
 	// Destroying the object releases the references its property values hold,
 	// as Toast's db_destroy_object frees them. It does not recycle the anonymous
@@ -448,6 +451,9 @@ func FinishRecycleLifecycle(ctx *Execution, request RecycleLifecycleRequest, hoo
 		if ec := applyRecycleMove(ctx, contentID, objID); ec != types.E_NONE {
 			return types.Err(ec)
 		}
+		if !runExitfuncs {
+			continue
+		}
 		if _, _, err := findVerbForRead(ctx, objID, "exitfunc"); err == nil {
 			result := ctx.Session.CallVerb(objID, "exitfunc", []types.Value{content}, ctx)
 			if result.IsError() && result.Error != types.E_VERBNF {
@@ -459,10 +465,12 @@ func FinishRecycleLifecycle(ctx *Execution, request RecycleLifecycleRequest, hoo
 		if ec := applyRecycleMove(ctx, objID, oldLocation); ec != types.E_NONE {
 			return types.Err(ec)
 		}
-		if _, _, err := findVerbForRead(ctx, oldLocation, "exitfunc"); err == nil {
-			result := ctx.Session.CallVerb(oldLocation, "exitfunc", []types.Value{request.Object}, ctx)
-			if result.IsError() && result.Error != types.E_VERBNF {
-				return result
+		if runExitfuncs {
+			if _, _, err := findVerbForRead(ctx, oldLocation, "exitfunc"); err == nil {
+				result := ctx.Session.CallVerb(oldLocation, "exitfunc", []types.Value{request.Object}, ctx)
+				if result.IsError() && result.Error != types.E_VERBNF {
+					return result
+				}
 			}
 		}
 	}
