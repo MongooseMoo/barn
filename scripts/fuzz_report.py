@@ -24,6 +24,8 @@ RECORD_LIMIT = 30000
 # Exit status when a record is too large to report before its artifact exists.
 DEFERRED = 3
 REPAIR_DISPATCH = "/actions/workflows/claude-fix.yml/dispatches"
+# An open issue with this label has its cause stated; its sightings are not commented.
+EXPLAINED = "fuzz-explained"
 MODULE = "github.com/MongooseMoo/barn/"
 
 
@@ -285,8 +287,18 @@ def utc(stamp):
     return datetime.fromisoformat(stamp.replace("Z", "+00:00"))
 
 
+def step_summary(line):
+    """Append one line to the job's step summary, when the job has one."""
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a", encoding="utf-8") as output:
+            output.write(f"{line}\n")
+
+
 def publish(reports, api, package, target, run_url, artifact_url=None, immediate=False):
     """Open an issue (and dispatch its repair) or comment, per signature.
+
+    A signature whose open issue is labelled fuzz-explained gets no comment,
+    only a step-summary line: its cause is already stated on the issue.
 
     A signature whose issue was closed after the fuzzed commit was made is
     commented on that issue: the fix that closed it is not in the commit. A
@@ -314,7 +326,11 @@ def publish(reports, api, package, target, run_url, artifact_url=None, immediate
         matching = [issue for issue in issues if marker in (issue.get("body") or "")]
         existing = next((issue for issue in matching if issue.get("state") != "closed"), None)
         if existing:
-            api("POST", f"/issues/{existing['number']}/comments", {"body": body})
+            if any(label.get("name") == EXPLAINED for label in existing.get("labels") or ()):
+                step_summary(f"fuzz-signature {result['signature'][:12]}: "
+                             f"explained on #{existing['number']}; not commented")
+            else:
+                api("POST", f"/issues/{existing['number']}/comments", {"body": body})
             continue
         closed = [issue for issue in matching if issue.get("closed_at")]
         if closed:
@@ -342,15 +358,11 @@ def publish(reports, api, package, target, run_url, artifact_url=None, immediate
                                 "return_run_details": True})
             except (RuntimeError, OSError) as error:
                 message = f"Repair #{number}: dispatch was not confirmed"
-                if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
-                    with open(summary, "a", encoding="utf-8") as output:
-                        output.write(f"{message}\n")
+                step_summary(message)
                 raise RuntimeError(f"{message}: {error}") from error
             run_id = (dispatch or {}).get("workflow_run_id")
-            if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
-                with open(summary, "a", encoding="utf-8") as output:
-                    run = f" (Actions run {run_id})" if isinstance(run_id, int) else ""
-                    output.write(f"Repair #{number}: dispatch accepted{run}\n")
+            run = f" (Actions run {run_id})" if isinstance(run_id, int) else ""
+            step_summary(f"Repair #{number}: dispatch accepted{run}")
     return 0
 
 

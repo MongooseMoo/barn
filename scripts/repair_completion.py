@@ -11,6 +11,14 @@ SUITE = "MongooseMoo/moo-conformance-tests"
 REJECTED = {"failure", "timed_out", "cancelled", "action_required"}
 
 
+class ChecksFailed(ValueError):
+    """A required check rejected the repair head; urls are the failed check runs."""
+
+    def __init__(self, message, urls):
+        super().__init__(message)
+        self.urls = list(urls)
+
+
 def required_check_state(api, repository, branch, head):
     branch_info = api(f"repos/{repository}/branches/{branch}")
     required = branch_info.get("protection", {}).get("required_status_checks", {}).get("checks", [])
@@ -46,7 +54,8 @@ def wait_for_repair_checks(api, number, head, suite_head=None, timeout=10800):
             raise ValueError(f"Repair #{number} closed without merging")
         failures, pending = required_check_state(api, BARN, "master", head)
         if failures:
-            raise ValueError(f"Repair #{number}: required checks failed on {head}: " + ", ".join(failures))
+            raise ChecksFailed(f"Repair #{number}: required checks failed on {head}: " + ", ".join(failures),
+                               failures)
         if not pending:
             if suite_head:
                 companion = companion_pull(api, number)

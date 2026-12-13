@@ -192,11 +192,16 @@ func (s *sliceList) set(i int, v Value) *sliceList {
 func (s *sliceList) append(v Value) *sliceList {
 	n := len(s.elements)
 	bs := s.byteSizeOf() + cachedValueBytes(v)
-	fin := finalizableAfterAdd(s.finalizableState(), v)
+	fin := s.finalizableState()
+	tailFinalizable := v.MayHoldFinalizable()
+	if tailFinalizable {
+		fin = finalizableMaybe
+	}
 
 	// In-place fast path: this header owns the frontier of the backing array
 	// (its length equals the frontier) and there is spare capacity.
-	if s.watermark != nil && cap(s.elements) > n &&
+	// A retained prefix must not keep a finalizable suffix alive.
+	if !tailFinalizable && s.watermark != nil && cap(s.elements) > n &&
 		s.watermark.CompareAndSwap(int64(n), int64(n+1)) {
 		extended := s.elements[:n+1]
 		extended[n] = v
@@ -530,8 +535,8 @@ func (v Value) InsertAt(index int, value Value) Value {
 	if index < 1 {
 		index = 1
 	}
-	if index > len(elements)+1 {
-		index = len(elements) + 1
+	if index > len(elements) {
+		return v.Append(value)
 	}
 	newElems := make([]Value, len(elements)+1)
 	idx0 := index - 1

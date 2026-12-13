@@ -74,8 +74,8 @@ func TestInternStrRetainedBudgetUnderUniqueInputs(t *testing.T) {
 	}
 	runtime.GC()
 	runtime.ReadMemStats(&after)
-	// Entry reps and owned text total at most about 2 MiB. Leave 1 MiB for
-	// unrelated test/runtime allocation, rather than require an exact GC delta.
+	// Use a ceiling above the pool's text budget to allow for unrelated
+	// concurrency and runtime allocations.
 	if retained := int64(after.HeapAlloc) - int64(before.HeapAlloc); retained > 3<<20 {
 		t.Fatalf("unique inputs retained %d bytes beyond the bounded pool", retained)
 	}

@@ -198,7 +198,10 @@ jobs:
                each one's cause. If one has the same root cause as this issue (the same cause at the same
                file:line, not only the same fuzz target), open no PR: use your one allowed issue comment
                (`gh issue comment ${{ env.ISSUE }} --body-file <file>`) to link that issue or PR with the
-               evidence (the shared file:line, and the reproduction output of this issue's input), and stop.
+               evidence (the shared file:line, and the reproduction output of this issue's input). Then mark
+               the issue explained, so the nightly fuzz reporter stops commenting on its signature, with
+               `gh api -X POST repos/${{ github.repository }}/issues/${{ env.ISSUE }}/labels -f 'labels[]=fuzz-explained'`
+               (a label, not a post), and stop.
             3. Find the cause in the code and make the smallest production fix. For other fuzz failures, commit the failing input under
                testdata/fuzz with the fix so ordinary CI replays it, but only an input that fails on this
                checkout without your fix: CI (scripts/fuzz_red_green.py) refuses an added input that passes
