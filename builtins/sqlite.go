@@ -137,7 +137,7 @@ func sqliteExecOrQuery(handle *sqliteHandle, sqlText string, params types.Value,
 		// Release the slot before diagnostic logging can perform disk I/O.
 		endSQLiteOperation(handle)
 		if shutDown {
-			closeSQLiteConnection(handle)
+			_ = closeSQLiteConnection(handle)
 		}
 		metrics.ObserveRuntime(metrics.SQLiteHandleWait, id, handleWait, 0)
 		metrics.ObserveRuntime(metrics.SQLiteWork, id, workElapsed, 0)
@@ -665,7 +665,7 @@ func builtinSqliteClose(ctx *Execution, args []types.Value) types.Result {
 		}
 		handle.mu.Unlock()
 
-		closeSQLiteConnection(handle)
+		_ = closeSQLiteConnection(handle)
 		return types.Ok(types.NewInt(0))
 	})
 }
