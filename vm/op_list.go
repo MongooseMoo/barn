@@ -123,8 +123,13 @@ func (vm *VM) executeMakeList() error {
 		vm.Push(types.NewSingletonList(vm.Pop()))
 		return nil
 	}
-	elements := vm.PopN(int(count))
-	result := types.NewList(elements)
+	var result types.Value
+	if count == 2 {
+		second := vm.Pop()
+		result = types.NewList2(vm.Pop(), second)
+	} else {
+		result = types.NewList(vm.PopN(int(count)))
+	}
 	if errCode := vm.Builtins.CheckListLimitForTask(vm.Context, result); errCode != types.E_NONE {
 		return vm.quotaError("list too large")
 	}
@@ -133,11 +138,33 @@ func (vm *VM) executeMakeList() error {
 }
 
 func (vm *VM) executeMakeMap() error {
-	count := vm.FetchByte()
-	pairs := make([][2]types.Value, count)
+	count := int(vm.FetchByte())
+	result := types.NewEmptyMap()
+	if count != 0 {
+		var err error
+		result, err = vm.popMapPairs(count)
+		if err != nil {
+			return err
+		}
+	}
+	if errCode := vm.Builtins.CheckMapLimitForTask(vm.Context, result); errCode != types.E_NONE {
+		return vm.quotaError("map too large")
+	}
+	vm.Push(result)
+	return nil
+}
+
+func (vm *VM) popMapPairs(count int) (types.Value, error) {
+	var small [16][2]types.Value
+	var pairs [][2]types.Value
+	if count <= len(small) {
+		pairs = small[:count]
+	} else {
+		pairs = make([][2]types.Value, count)
+	}
 	var mismatch error
 
-	for i := int(count) - 1; i >= 0; i-- {
+	for i := count - 1; i >= 0; i-- {
 		val := vm.Pop()
 		key := vm.Pop()
 		if mismatch == nil && !types.IsValidMapKey(key) {
@@ -146,15 +173,9 @@ func (vm *VM) executeMakeMap() error {
 		pairs[i] = [2]types.Value{key, val}
 	}
 	if mismatch != nil {
-		return mismatch
+		return types.None, mismatch
 	}
-
-	result := types.NewMap(pairs)
-	if errCode := vm.Builtins.CheckMapLimitForTask(vm.Context, result); errCode != types.E_NONE {
-		return vm.quotaError("map too large")
-	}
-	vm.Push(result)
-	return nil
+	return types.NewMap(pairs), nil
 }
 
 func mapKeyTypeMismatch(key types.Value) MooError {
