@@ -3,6 +3,8 @@ package types
 import (
 	"strconv"
 	"strings"
+
+	"github.com/MongooseMoo/barn/internal/floattext"
 )
 
 // StringPrefix returns up to maxBytes bytes of the MOO literal representation.
@@ -38,10 +40,16 @@ func (f *literalFormatter) write(s string) bool {
 	return f.text.Len() < f.limit
 }
 
+func (f *literalFormatter) writeBytes(s []byte) bool {
+	n := min(len(s), f.limit-f.text.Len())
+	f.text.Write(s[:n])
+	return f.text.Len() < f.limit
+}
+
 func (f *literalFormatter) writeInt(prefix string, n int64) bool {
 	var scratch [22]byte // A two-byte prefix and a signed 64-bit integer.
 	digits := strconv.AppendInt(append(scratch[:0], prefix...), n, 10)
-	return f.write(string(digits))
+	return f.writeBytes(digits)
 }
 
 func (f *literalFormatter) value(v Value) {
@@ -70,11 +78,25 @@ func (f *literalFormatter) value(v Value) {
 	case TYPE_MAP:
 		if f.write("[") {
 			first := true
-			f.mapEntries(v.mapToastRoot(), &first)
+			v.VisitMapPairs(func(key, value Value) bool {
+				if !first && !f.write(", ") {
+					return false
+				}
+				first = false
+				f.value(key)
+				if !f.write(" -> ") {
+					return false
+				}
+				f.value(value)
+				return f.text.Len() < f.limit
+			})
 			f.write("]")
 		}
 	case TYPE_INT:
 		f.writeInt("", v.Int())
+	case TYPE_FLOAT:
+		var scratch [32]byte
+		f.writeBytes(floattext.Append(scratch[:0], v.Float()))
 	case TYPE_OBJ:
 		f.writeInt("#", int64(v.ID()))
 	case TYPE_ANON:
@@ -114,21 +136,4 @@ func (f *literalFormatter) quoted(s string) {
 		}
 	}
 	f.write(`"`)
-}
-
-// Map literals follow the same in-order traversal as Pairs.
-func (f *literalFormatter) mapEntries(node *toastLookupNode, first *bool) {
-	if node == nil || f.text.Len() == f.limit {
-		return
-	}
-	f.mapEntries(node.link[0], first)
-	if !*first && !f.write(", ") {
-		return
-	}
-	*first = false
-	f.value(node.entry.key)
-	if f.write(" -> ") {
-		f.value(node.entry.val)
-		f.mapEntries(node.link[1], first)
-	}
 }
