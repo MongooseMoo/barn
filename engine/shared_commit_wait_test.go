@@ -35,7 +35,8 @@ func TestTaskRowCommitWaitReachesRuntimeDiagnostics(t *testing.T) {
 		buf := make([]byte, 1<<20)
 		n := runtime.Stack(buf, true)
 		for _, stack := range strings.Split(string(buf[:n]), "\n\n") {
-			if strings.Contains(stack, "[select]") && strings.Contains(stack, "(*StoreTxn).commitTaskRowsOnly(") && strings.Contains(stack, "(*Gate).Acquire(") {
+			// Both shared acquisition entry points queue in acquireSlow.
+			if strings.Contains(stack, "[select]") && strings.Contains(stack, "(*StoreTxn).commitTaskRowsOnly(") && strings.Contains(stack, "(*Gate).acquireSlow(") {
 				blocked = true
 				break
 			}
