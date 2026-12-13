@@ -491,6 +491,7 @@ func (tx *StoreTxn) release() {
 	tx.releasePropResolve()
 	tx.releaseVerbSites()
 	tx.noteEarlyRelease()
+	tx.commitControl = nil
 	if tx.store != nil {
 		tx.store.deregisterReadTS(tx.readTS)
 		tx.store.pruneNumberedRetirements()

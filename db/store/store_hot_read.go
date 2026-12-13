@@ -430,6 +430,7 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 		next.Release()
 		return nil
 	}
+	next.commitControl = tx.commitControl
 	if tx.meta != nil {
 		if tx.meta.gateWait != nil {
 			next.ensureMeta().gateWait = tx.meta.gateWait
