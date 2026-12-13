@@ -16,7 +16,12 @@ expects `{caught, args[1].callback_caller}` == `[1, []]`.
   that exitfunc runs after a raising hook was wrong).
 - Gates: gofmt clean on changed files, go vet ./..., go build ./..., go test
   ./vm ./builtins ./engine pass.
-- Managed conformance run: see Next step / result below.
+- Managed conformance on Barn (WSL Debian, CGO_ENABLED=0 linux/amd64 build,
+  suite worktree C:/Users/Q/code/moo-conformance-recycle-exitfunc at origin/main
+  "Merge pull request #339", `-k "typed_callback_caller or capability_admission"`,
+  canonical CLAUDE.md flags): `2 passed, 14909 deselected in 337.76s`.
+  The failing-before run on unpatched Barn was not repeated here; the engine test
+  reproduced the defect before the fix.
 
 ## Decisions and why
 - Toast source (origin/master): objects.cc bf_recycle case 2 reads current
