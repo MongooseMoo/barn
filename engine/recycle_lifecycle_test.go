@@ -143,3 +143,50 @@ func TestRecycleParentAfterAnonymousCycleCollectionCompletes(t *testing.T) {
 		t.Fatalf("anonymous-cycle parent recycle = flow %v value %v error %v, want return 1", result.Flow, result.Val, result.Error)
 	}
 }
+
+// When the recycle hook or an :exitfunc raises, Toast's unwind_stack re-enters
+// bf_recycle with zero and frees every :exitfunc activation it pushes without
+// running it (execute.cc FIN_RAISE branch). The remaining moves to #-1 and the
+// destruction still happen, and the original error propagates.
+func TestRecycleAfterRaiseSkipsExitfuncsAndStillDestroys(t *testing.T) {
+	const setup = `room = create(#-1); add_property(room, "exits", 0, {player, ""}); ` +
+		`add_verb(room, {player, "rxd", "exitfunc"}, {"this", "none", "this"}); ` +
+		`set_verb_code(room, "exitfunc", {"this.exits = this.exits + 1;"}); ` +
+		`departing = create(#-1); add_property(departing, "exits", 0, {player, ""}); move(departing, room); ` +
+		`c1 = create(#-1); c2 = create(#-1); move(c1, departing); move(c2, departing); `
+	const probe = `caught = 0; try recycle(departing); except (E_DIV) caught = 1; endtry ` +
+		`return {caught, room.exits, valid(departing), c1.location, c2.location, room.contents};`
+	for _, tc := range []struct {
+		name, hooks, want string
+	}{
+		{
+			name: "recycle hook raises",
+			hooks: `add_verb(departing, {player, "rxd", "recycle"}, {"this", "none", "this"}); ` +
+				`set_verb_code(departing, "recycle", {"raise(E_DIV);"}); ` +
+				`add_verb(departing, {player, "rxd", "exitfunc"}, {"this", "none", "this"}); ` +
+				`set_verb_code(departing, "exitfunc", {"this.exits = this.exits + 1;"}); `,
+			want: "{1, {1, 0, 0, #-1, #-1, {}}}",
+		},
+		{
+			name: "exitfunc raises",
+			hooks: `add_verb(departing, {player, "rxd", "exitfunc"}, {"this", "none", "this"}); ` +
+				`set_verb_code(departing, "exitfunc", {"#0.departing_exits = #0.departing_exits + 1; raise(E_DIV);"}); ` +
+				`add_property(#0, "departing_exits", 0, {player, ""}); `,
+			want: "{1, {1, 0, 0, #-1, #-1, {}}}",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := NewRuntime(protectedRedirectStore(t))
+			defer rt.Stop()
+			got := rt.EvalCommandOutput(2, setup+tc.hooks+probe)
+			if got != tc.want {
+				t.Fatalf("recycle after raise = %s, want %s", got, tc.want)
+			}
+			if tc.name == "exitfunc raises" {
+				if n := rt.EvalCommandOutput(2, "return #0.departing_exits;"); n != "{1, 1}" {
+					t.Fatalf("departing exitfunc runs = %s, want {1, 1} (first move only)", n)
+				}
+			}
+		})
+	}
+}
