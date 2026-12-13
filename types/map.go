@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"hash/maphash"
 	"math"
+	"math/bits"
 	"slices"
 	"strings"
 	"sync"
@@ -146,11 +147,13 @@ type flatEntry struct {
 // 24-byte header with its exact-sized [N]flatEntry array into a single heap
 // object, avoiding the 96-byte goMap header and 24-byte slice header.
 type flatMapHeader struct {
-	root                atomic.Pointer[toastLookupNode]
-	byteSize            int
-	finalizableResolved atomic.Int32
-	count               uint8
-	finalizable         int8
+	root     atomic.Pointer[toastLookupNode]
+	byteSize int
+	// metadata holds the resolved finalization state in the low bits and
+	// successful self-comparison proofs in the high bits.
+	metadata    atomic.Uint32
+	count       uint8
+	finalizable int8
 }
 
 // flatMapStorage fuses flatMapHeader with its inline entry array so every
@@ -183,11 +186,12 @@ func (h *flatMapHeader) mapBytes() int {
 }
 
 func (h *flatMapHeader) finalizableState() int8 {
+	const finalizableMask = 0b11
 	if h.finalizable != finalizableUnknown {
 		return h.finalizable
 	}
-	if state := h.finalizableResolved.Load(); state != int32(finalizableUnknown) {
-		return int8(state)
+	if state := int8(h.metadata.Load() & finalizableMask); state != finalizableUnknown {
+		return state
 	}
 	state := finalizableNone
 	for _, e := range h.entries() {
@@ -196,7 +200,8 @@ func (h *flatMapHeader) finalizableState() int8 {
 			break
 		}
 	}
-	h.finalizableResolved.Store(int32(state))
+	// Concurrent resolutions compute the same result from immutable entries.
+	h.metadata.Or(uint32(state))
 	return state
 }
 
@@ -774,24 +779,6 @@ func (h *flatMapHeader) set(k, v Value) Value {
 	return flatMapValue(result)
 }
 
-func (h *flatMapHeader) delete(k Value) Value {
-	entries := h.entries()
-	i := flatSliceFind(entries, k)
-	if i < 0 {
-		return flatMapValue(h)
-	}
-	if len(entries) == 1 {
-		return mapValue(emptyMap)
-	}
-	result := newFlatMap(len(entries) - 1)
-	dst := result.entries()
-	copy(dst[:i], entries[:i])
-	copy(dst[i:], entries[i+1:])
-	result.finalizable = finalizableAfterRemove(h.finalizableState())
-	result.byteSize = h.mapBytes() - cachedValueBytes(entries[i].key) - cachedValueBytes(entries[i].val)
-	return flatMapValue(result)
-}
-
 func (m *goMap) set(k, v Value) Value {
 	if m.index == nil {
 		if m.bulk != nil {
@@ -837,40 +824,6 @@ func (m *goMap) set(k, v Value) Value {
 	}
 	entry := indexedMapEntry{mapEntry: mapEntry{key: k, val: v}, seq: seq}
 	return mapValue(&goMap{nextSeq: nextSeq, index: mapIndexSet(m.index, hash, entry, bits, 0, true), count: count, finalizable: fin, lookupHazards: m.lookupHazards | mapKeyLookupHazard(k), byteSize: bytes})
-}
-
-func (m *goMap) delete(k Value) Value {
-	if m.index == nil {
-		i := m.flatFind(k)
-		if i < 0 {
-			return mapValue(m)
-		}
-		if m.bulk != nil {
-			return m.indexed().delete(k)
-		}
-		if len(m.flat) == 1 {
-			return mapValue(emptyMap)
-		}
-		result := newFlatMap(len(m.flat) - 1)
-		dst := result.entries()
-		copy(dst[:i], m.flat[:i])
-		copy(dst[i:], m.flat[i+1:])
-		result.finalizable = finalizableAfterRemove(m.finalizableState())
-		result.byteSize = m.mapBytes() - cachedValueBytes(m.flat[i].key) - cachedValueBytes(m.flat[i].val)
-		return flatMapValue(result)
-	}
-	hash := keyHash(k)
-	bits := maphash.Comparable(mapIndexSeed, hash)
-	old, exists := mapIndexGet(m.index, hash, bits)
-	if !exists {
-		return mapValue(m)
-	}
-	if m.count == 1 {
-		return mapValue(emptyMap)
-	}
-
-	bytes := m.mapBytes() - cachedValueBytes(old.key) - cachedValueBytes(old.val)
-	return mapValue(&goMap{nextSeq: m.nextSeq, index: mapIndexDelete(m.index, hash, bits), count: m.count - 1, finalizable: finalizableAfterRemove(m.finalizableState()), lookupHazards: m.lookupHazards, byteSize: bytes})
 }
 
 func (v Value) mapBytes() int {
@@ -982,18 +935,26 @@ func (v Value) mapPairsList() [][2]Value {
 // mapEqual is MOO map ==. The common case can pair entries by map key without
 // building either lookup tree.
 func mapEqual(a, b Value) bool {
-	if a.ref == b.ref && a.n == 0 {
-		return a.goMap().equalityProof.Load()&mapEqualitySelf != 0 || mapSelfEqual(a, mapEqualitySelf, matchEqualMapEntries, equalOrderedMapPairs)
+	if a.ref == b.ref {
+		proofs := a.mapEqualityProofs()
+		return proofs.Load()&mapEqualitySelf != 0 || mapSelfEqual(a, proofs, mapEqualitySelf, matchEqualMapEntries, equalOrderedMapPairs)
 	}
 	return compareMapEntries(a, b, matchEqualMapEntries, equalOrderedMapPairs)
 }
 
-func mapSelfEqual(a Value, selfProof uint32, match func(key, val, otherKey, otherVal Value, found bool) (equal, ordered bool), equalOrdered func(left, right [][2]Value) bool) bool {
+func (v Value) mapEqualityProofs() *atomic.Uint32 {
+	if v.n != 0 {
+		return &v.flatMap().metadata
+	}
+	return &v.goMap().equalityProof
+}
+
+func mapSelfEqual(a Value, proofs *atomic.Uint32, selfProof uint32, match func(key, val, otherKey, otherVal Value, found bool) (equal, ordered bool), equalOrdered func(left, right [][2]Value) bool) bool {
 	equal := compareMapEntries(a, a, match, equalOrdered)
 	if equal {
 		// Do not infer reflexivity from identity: keys or nested values
 		// can contain NaN. Cache success for this equality mode only.
-		a.goMap().equalityProof.Or(selfProof)
+		proofs.Or(selfProof)
 	}
 	return equal
 }
@@ -1021,8 +982,9 @@ func equalOrderedMapPairs(left, right [][2]Value) bool {
 // agree on identical ordinary keys and integer values, so the comparison can
 // resolve those pairs without calling match.
 func MapEntriesEqual(a, b Value, match func(key, val, otherKey, otherVal Value, found bool) (equal, ordered bool), equalOrdered func(left, right [][2]Value) bool) bool {
-	if a.ref == b.ref && a.n == 0 {
-		return a.goMap().equalityProof.Load()&mapStrictEqualitySelf != 0 || mapSelfEqual(a, mapStrictEqualitySelf, match, equalOrdered)
+	if a.ref == b.ref {
+		proofs := a.mapEqualityProofs()
+		return proofs.Load()&mapStrictEqualitySelf != 0 || mapSelfEqual(a, proofs, mapStrictEqualitySelf, match, equalOrdered)
 	}
 	return compareMapEntries(a, b, match, equalOrdered)
 }
@@ -1615,10 +1577,127 @@ func (v Value) MapSet(key, val Value) Value {
 
 // MapDelete returns a new map with key removed (COW).
 func (v Value) MapDelete(key Value) Value {
+	result, _ := v.MapDeleteIfPresent(key)
+	return result
+}
+
+// MapDeleteIfPresent returns the updated map and whether key was present.
+func (v Value) MapDeleteIfPresent(key Value) (Value, bool) {
 	if v.n != 0 {
-		return v.flatMap().delete(key)
+		entries := v.flatMap().entries()
+		at := flatSliceFind(entries, key)
+		if at < 0 {
+			return v, false
+		}
+		return v.withoutFlatMapSlots(entries, 1<<at, 1), true
 	}
-	return v.goMap().delete(key)
+	result, _, code := v.deleteMapKeys([]Value{key}, false)
+	return result, code == E_NONE
+}
+
+// MapDeleteKeys removes the keys in order. On an invalid or missing key it
+// returns the original map, the failing key's zero-based position and its error.
+func (v Value) MapDeleteKeys(keys []Value) (Value, int, ErrorCode) {
+	return v.deleteMapKeys(keys, true)
+}
+
+func (v Value) deleteMapKeys(keys []Value, validate bool) (Value, int, ErrorCode) {
+	if len(keys) == 0 {
+		return v, -1, E_NONE
+	}
+	if v.n != 0 {
+		return v.deleteFlatMapKeys(v.flatMap().entries(), keys, validate)
+	}
+	m := v.goMap()
+	if m.index == nil {
+		if m.bulk == nil {
+			return v.deleteFlatMapKeys(m.flat, keys, validate)
+		}
+		if indexed := m.bulk.indexed.Load(); indexed != nil {
+			m = indexed
+		} else {
+			if validate && !IsValidMapKey(keys[0]) {
+				return v, 0, E_TYPE
+			}
+			// A failed lookup must not build the replacement index.
+			if m.flatFind(keys[0]) < 0 {
+				return v, 0, E_RANGE
+			}
+			m = m.indexed()
+		}
+	}
+	var owned map[*mapIndex]struct{}
+	if len(keys) > 1 {
+		owned = make(map[*mapIndex]struct{})
+	}
+	root := m.index
+	removedBytes := 0
+	for i, key := range keys {
+		if validate && !IsValidMapKey(key) {
+			return v, i, E_TYPE
+		}
+		hash := keyHash(key)
+		var pair mapEntry
+		next, found := mapIndexDelete(root, hash, maphash.Comparable(mapIndexSeed, hash), &pair, owned)
+		if !found {
+			return v, i, E_RANGE
+		}
+		root = next
+		removedBytes += cachedValueBytes(pair.key) + cachedValueBytes(pair.val)
+	}
+	if root == nil {
+		return mapValue(emptyMap), -1, E_NONE
+	}
+	result := &goMap{
+		nextSeq: m.nextSeq, index: root, count: m.count - len(keys),
+		finalizable: finalizableAfterRemove(m.finalizableState()), lookupHazards: m.lookupHazards,
+		byteSize: m.mapBytes() - removedBytes,
+	}
+	return mapValue(result), -1, E_NONE
+}
+
+func (v Value) deleteFlatMapKeys(entries []flatEntry, keys []Value, validate bool) (Value, int, ErrorCode) {
+	// A small flat map has at most mapFlatLimit (16) slots. Validate in
+	// argument order and use the mask to recognize repeated keys.
+	var removed uint16
+	for i, key := range keys {
+		if validate && !IsValidMapKey(key) {
+			return v, i, E_TYPE
+		}
+		at := flatSliceFind(entries, key)
+		if at < 0 || removed&(1<<at) != 0 {
+			return v, i, E_RANGE
+		}
+		removed |= 1 << at
+	}
+	return v.withoutFlatMapSlots(entries, removed, len(keys)), -1, E_NONE
+}
+
+func (v Value) withoutFlatMapSlots(entries []flatEntry, removed uint16, count int) Value {
+	if count == len(entries) {
+		return mapValue(emptyMap)
+	}
+	result := newFlatMap(len(entries) - count)
+	if v.n != 0 {
+		h := v.flatMap()
+		result.byteSize = h.mapBytes()
+		result.finalizable = finalizableAfterRemove(h.finalizableState())
+	} else {
+		m := v.goMap()
+		result.byteSize = m.mapBytes()
+		result.finalizable = finalizableAfterRemove(m.finalizableState())
+	}
+	dst := result.entries()
+	start := 0
+	for removed != 0 {
+		at := bits.TrailingZeros16(removed)
+		dst = dst[copy(dst, entries[start:at]):]
+		start = at + 1
+		result.byteSize -= cachedValueBytes(entries[at].key) + cachedValueBytes(entries[at].val)
+		removed &^= 1 << at
+	}
+	copy(dst, entries[start:])
+	return flatMapValue(result)
 }
 
 // Keys returns all keys in tree traversal order.

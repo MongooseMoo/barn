@@ -1,8 +1,9 @@
 package command
 
 import (
-	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/MongooseMoo/barn/metrics"
 	"github.com/MongooseMoo/barn/preposition"
@@ -39,31 +40,74 @@ type prepositionAlias struct {
 }
 
 // Index by first word, retaining table order for aliases with the same start.
-var prepositionAliases = func() map[string][]prepositionAlias {
+var prepositionAliases, longestPrepositionStart = func() (map[string][]prepositionAlias, int) {
 	index := make(map[string][]prepositionAlias)
+	longest := 0
 	for _, prep := range preposition.All() {
 		for _, alias := range prep.Aliases() {
 			words := strings.Fields(alias)
 			if len(words) != 0 {
+				longest = max(longest, len(words[0]))
 				index[words[0]] = append(index[words[0]], prepositionAlias{prep, words[1:]})
 			}
 		}
 	}
-	return index
+	return index, longest
 }()
+
+// A preposition word can only match if its lowercase spelling is ASCII.
+// Use the same Unicode lowercase mapping as strings.ToLower for each rune.
+func lowerPrepositionWord(dst []byte, word string, limit int) []byte {
+	for i := 0; i < len(word); i++ {
+		if len(dst) == limit {
+			return nil
+		}
+		c := word[i]
+		switch {
+		case c >= 'A' && c <= 'Z':
+			c += 'a' - 'A'
+		case c >= utf8.RuneSelf:
+			r, size := utf8.DecodeRuneInString(word[i:])
+			r = unicode.ToLower(r)
+			if r >= utf8.RuneSelf {
+				return nil
+			}
+			c = byte(r)
+			i += size - 1
+		}
+		dst = append(dst, c)
+	}
+	return dst
+}
+
+func firstPrepositionAliases(word string) []prepositionAlias {
+	for i := 0; i < len(word); i++ {
+		if i == longestPrepositionStart {
+			return nil
+		}
+		c := word[i]
+		if (c >= 'A' && c <= 'Z') || c >= utf8.RuneSelf {
+			var scratch [32]byte
+			return prepositionAliases[string(lowerPrepositionWord(scratch[:0], word, longestPrepositionStart))]
+		}
+	}
+	return prepositionAliases[word]
+}
 
 // findPreposition finds a preposition in the word list
 // Returns the preposition and start and end indexes; none uses indexes -1.
 func findPreposition(words []string) (preposition.Spec, int, int) {
+	var scratch [32]byte
 	for i, word := range words {
-		for _, candidate := range prepositionAliases[strings.ToLower(word)] {
+		for _, candidate := range firstPrepositionAliases(word) {
 			end := i + 1 + len(candidate.remaining)
 			if end > len(words) {
 				continue
 			}
 			match := true
 			for j, aliasWord := range candidate.remaining {
-				if strings.ToLower(words[i+1+j]) != aliasWord {
+				next := words[i+1+j]
+				if next != aliasWord && string(lowerPrepositionWord(scratch[:0], next, len(aliasWord))) != aliasWord {
 					match = false
 					break
 				}
@@ -79,7 +123,7 @@ func findPreposition(words []string) (preposition.Spec, int, int) {
 
 // tokenizeCommandWords returns the decoded words and the exclusive byte end
 // of the first emitted word in the original input.
-func tokenizeCommandWords(input string) ([]string, int) {
+func tokenizeCommandWords(input string, reserveArgs bool) ([]string, int) {
 	if input == "" {
 		return nil, 0
 	}
@@ -139,22 +183,23 @@ func tokenizeCommandWords(input string) ([]string, int) {
 	if firstWordEnd == 0 && len(words) > 0 {
 		firstWordEnd = i
 	}
-	return append(make([]string, 0, len(words)), words...), firstWordEnd
+	capacity := len(words)
+	if reserveArgs && capacity > 0 {
+		capacity += len(words) - 1
+	}
+	return append(make([]string, 0, capacity), words...), firstWordEnd
 }
 
 func CommandWordList(input string) []string {
-	words, _ := tokenizeCommandWords(strings.TrimLeft(input, " "))
+	words, _ := tokenizeCommandWords(strings.TrimLeft(input, " "), false)
 	return words
 }
 
 // ParseCommand parses player input into a structured command
 func ParseCommand(input string) *ParsedCommand {
 	input = strings.TrimLeft(input, " ")
-	originalWords, verbEnd := tokenizeCommandWords(input)
 	cmd := NewParsedCommand()
-	cmd.Words = originalWords
-
-	if len(originalWords) == 0 {
+	if input == "" {
 		return cmd
 	}
 	// Shortcut expansion affects command dispatch only. The command hook
@@ -168,12 +213,20 @@ func ParseCommand(input string) *ParsedCommand {
 		cmd.Verb = "eval"
 	}
 
+	originalWords, verbEnd := tokenizeCommandWords(input, cmd.Verb == "")
+	n := len(originalWords)
+	// Words and Args use disjoint regions. Cap Words at its own region so
+	// appending to it cannot overwrite the arguments.
+	cmd.Words = originalWords[:n:n]
+	if n == 0 {
+		return cmd
+	}
 	if cmd.Verb != "" {
 		cmd.Argstr = input[1:]
-		cmd.Args, _ = tokenizeCommandWords(cmd.Argstr)
+		cmd.Args, _ = tokenizeCommandWords(cmd.Argstr, false)
 	} else {
 		cmd.Verb = originalWords[0]
-		cmd.Args = slices.Clone(originalWords[1:])
+		cmd.Args = append(originalWords[n:], originalWords[1:]...)
 		cmd.Argstr = strings.TrimLeft(input[verbEnd:], " ")
 	}
 

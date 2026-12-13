@@ -143,8 +143,6 @@ type localPropWrite struct {
 	key       string
 	obj       *Object
 	pw        *propertyWrite
-	baseIdx   int32
-	setIdx    int
 }
 
 type StoreTxn struct {
@@ -175,6 +173,7 @@ type StoreTxn struct {
 	walk           *txnWalkScratch
 	staged         *txnStagedWrites
 	meta           *txnMeta
+	commitControl  *CommitControl
 	// diag records sites and values for the census; it is set only on a
 	// transaction begun with tracking on (store_conflict_diag.go).
 	diag        *txnConflictDiag
@@ -276,6 +275,9 @@ func (tx *StoreTxn) playersReadThroughVal() uint64 {
 }
 
 func (tx *StoreTxn) conflictLabelValue() ConflictLabel {
+	if tx.commitControl != nil {
+		return tx.commitControl.Label
+	}
 	if tx.meta == nil {
 		return ConflictLabel{Obj: types.ObjNothing}
 	}
@@ -587,7 +589,33 @@ func (tx *StoreTxn) SetCommitWaitObserver(waited func(wait time.Duration, blocke
 	}
 }
 
+// CommitControl groups the admission context, wait observer and conflict
+// identity owned by one execution slice. It lives until the slice's last
+// transaction has been released, including replacements created by renewal.
+type CommitControl struct {
+	Context context.Context
+	Waited  func(wait time.Duration, blocked bool)
+	Label   ConflictLabel
+}
+
+// BindCommitControl supplies the reusable execution slice state without
+// creating transaction metadata.
+func (tx *StoreTxn) BindCommitControl(control *CommitControl) { tx.commitControl = control }
+
+func (tx *StoreTxn) commitWaitObserver() func(time.Duration, bool) {
+	if control := tx.commitControl; control != nil {
+		return control.Waited
+	}
+	if tx.meta != nil {
+		return tx.meta.gateWait
+	}
+	return nil
+}
+
 func (tx *StoreTxn) commitContextOrBackground() context.Context {
+	if control := tx.commitControl; control != nil && control.Context != nil {
+		return control.Context
+	}
 	if tx.meta == nil || tx.meta.commitContext == nil {
 		return context.Background()
 	}

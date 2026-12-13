@@ -1,6 +1,7 @@
 package builtins
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/MongooseMoo/barn/task"
@@ -131,6 +132,91 @@ func TestMultiKeyMapdeleteRaisesMissingKeyDetail(t *testing.T) {
 	}
 	if got := result.Val.Get(3); got.Type() != types.TYPE_INT || got.Int() != 99 {
 		t.Fatalf("exception detail = %v, want 99", got)
+	}
+}
+
+func TestMapdeleteBatchPreservesOrderAndFirstFailure(t *testing.T) {
+	ctx := newTestExecution()
+	for _, tc := range []struct {
+		name    string
+		size    int
+		indexed bool
+	}{{"flat", 8, false}, {"bulk", 32, false}, {"indexed", 32, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			pairs := make([][2]types.Value, tc.size)
+			for i := range pairs {
+				pairs[i] = [2]types.Value{types.NewInt(int64(tc.size - i)), types.NewList([]types.Value{types.NewInt(int64(i))})}
+			}
+			pairs[0][0] = types.NewStr("A")
+			m := types.NewMap(pairs)
+			if tc.indexed {
+				m = m.MapSet(pairs[0][0], pairs[0][1])
+			}
+			keys := []types.Value{types.NewStr("a"), pairs[len(pairs)-1][0], pairs[2][0]}
+			result := admitTestBuiltin("mapdelete", ctx, []types.Value{m, types.NewList(keys)})
+			if !result.IsNormal() {
+				t.Fatalf("batch deletion failed: %+v", result)
+			}
+			remaining := append(slices.Clone(pairs[1:2]), pairs[3:len(pairs)-1]...)
+			want := types.NewMap(remaining)
+			got := result.Val.PairsInInsertionOrder()
+			samePair := func(a, b [2]types.Value) bool { return a[0].Identical(b[0]) && a[1].Identical(b[1]) }
+			if !slices.EqualFunc(got, remaining, samePair) || ValueBytes(result.Val) != ValueBytes(want) {
+				t.Fatalf("batch deletion = %+v, want %v in insertion order and %d bytes", result, remaining, ValueBytes(want))
+			}
+			if !slices.EqualFunc(m.PairsInInsertionOrder(), pairs, samePair) {
+				t.Fatal("batch deletion changed the original map")
+			}
+			invalid := types.NewEmptyList()
+			duplicate := types.NewStr("A")
+			result = admitTestBuiltin("mapdelete", ctx, []types.Value{m, types.NewList([]types.Value{keys[0], duplicate, invalid})})
+			if result.Flow != types.FlowException || result.Error != types.E_RANGE ||
+				result.Val.Get(2).Str() != `Key "A" not found in map` || !result.Val.Get(3).Identical(duplicate) {
+				t.Fatalf("duplicate before invalid key = %+v, want duplicate-key exception", result)
+			}
+			result = admitTestBuiltin("mapdelete", ctx, []types.Value{m, types.NewList([]types.Value{keys[0], invalid, duplicate})})
+			if result.Error != types.E_TYPE {
+				t.Fatalf("invalid before duplicate key = %+v, want E_TYPE", result)
+			}
+		})
+	}
+}
+
+func BenchmarkMapdelete(b *testing.B) {
+	ctx := newTestExecution()
+	for _, tc := range []struct {
+		name    string
+		size    int
+		deletes int
+		indexed bool
+	}{{"flat_single", 8, 1, false}, {"flat_batch", 8, 4, false}, {"indexed_single", 1024, 1, true},
+		{"indexed_batch", 1024, 128, true}, {"bulk_batch", 1024, 128, false}} {
+		b.Run(tc.name, func(b *testing.B) {
+			pairs := make([][2]types.Value, tc.size)
+			for i := range pairs {
+				pairs[i] = [2]types.Value{types.NewInt(int64(i)), types.NewInt(int64(i + 1))}
+			}
+			m := types.NewMap(pairs)
+			if tc.indexed {
+				m = m.MapSet(pairs[0][0], pairs[0][1])
+			}
+			keys := make([]types.Value, tc.deletes)
+			for i := range keys {
+				keys[i] = pairs[i*2][0]
+			}
+			key := keys[0]
+			if len(keys) > 1 {
+				key = types.NewList(keys)
+			}
+			args := []types.Value{m, key}
+			if got := builtinMapdelete(ctx, args); !got.IsNormal() || got.Val.Len() != tc.size-tc.deletes {
+				b.Fatalf("warm mapdelete returned %+v", got)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				builtinMapdelete(ctx, args)
+			}
+		})
 	}
 }
 

@@ -19,7 +19,7 @@ func BenchmarkPropTableClone(b *testing.B) {
 				mapBacked := layout == "Map" || layout == "MapSparse" || layout == "MapEmpty"
 				names := make([]string, count)
 				slots := &LoadedSlots{}
-				table := newPropTable(count)
+				table := newPropTable()
 				for i := range count {
 					name := fmt.Sprintf("p%04d", i)
 					names[i] = name
@@ -40,8 +40,7 @@ func BenchmarkPropTableClone(b *testing.B) {
 						}
 					}
 				}
-				// Deletion preserves the source map's original capacity. A clone
-				// should allocate for the remaining entries, not that old capacity.
+				// Include tables that used to have many more slots.
 				if layout == "MapSparse" || layout == "MapEmpty" {
 					for i, name := range names {
 						if layout == "MapEmpty" || i > 0 {

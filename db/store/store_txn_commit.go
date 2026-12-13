@@ -172,7 +172,7 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 				if key.objID != id {
 					continue
 				}
-				if _, prop, ok := live.properties.find(key.name); ok {
+				if prop, ok := live.properties.lookup(key.name); ok {
 					propertyReads[key] = prop.version
 					if tx.diag != nil {
 						if _, seen := tx.diag.readValues[key]; seen {
@@ -255,6 +255,7 @@ func (tx *StoreTxn) commitAndRenew(taskReads map[int64]TaskRow) (next *StoreTxn,
 
 	store := tx.store
 	gateExempt := tx.gateExempt
+	control := tx.commitControl
 	var grant *commitgate.Grant
 	var gateWait func(time.Duration, bool)
 	meta := tx.meta
@@ -263,6 +264,7 @@ func (tx *StoreTxn) commitAndRenew(taskReads map[int64]TaskRow) (next *StoreTxn,
 	}
 	tx.Release()
 	next = store.BeginSnapshot(0)
+	next.commitControl = control
 	if gateWait != nil {
 		next.SetCommitWaitObserver(gateWait)
 	}
@@ -283,9 +285,10 @@ func (tx *StoreTxn) commitAndRenew(taskReads map[int64]TaskRow) (next *StoreTxn,
 
 // acquireSharedCommitGate accounts both object and task-row commit waits before
 // either path acquires publication locks.
-func (tx *StoreTxn) acquireSharedCommitGate() (*commitgate.Grant, error) {
+func (tx *StoreTxn) acquireSharedCommitGate(storage *commitgate.Grant) (*commitgate.Grant, error) {
+	observeWait := tx.commitWaitObserver()
 	var started time.Time
-	if tx.diag != nil || tx.meta != nil && tx.meta.gateWait != nil {
+	if tx.diag != nil || observeWait != nil {
 		started = time.Now()
 	}
 	var grant *commitgate.Grant
@@ -294,7 +297,7 @@ func (tx *StoreTxn) acquireSharedCommitGate() (*commitgate.Grant, error) {
 		// Tracking: the grant records whether it queued behind Exclusive.
 		grant, err = tx.store.commitGate.AcquireTracked(tx.commitContextOrBackground(), commitgate.Shared, nil)
 	} else {
-		grant, err = tx.store.commitGate.Acquire(tx.commitContextOrBackground(), commitgate.Shared)
+		grant, err = tx.store.commitGate.AcquireSharedInto(tx.commitContextOrBackground(), storage)
 	}
 	if err != nil {
 		return nil, err
@@ -314,8 +317,8 @@ func (tx *StoreTxn) acquireSharedCommitGate() (*commitgate.Grant, error) {
 		}
 		tx.diag.noteSharedGateWait(waited)
 	}
-	if tx.meta != nil && tx.meta.gateWait != nil {
-		tx.meta.gateWait(waited, grant.Blocked())
+	if observeWait != nil {
+		observeWait(waited, grant.Blocked())
 	}
 	return grant, nil
 }
@@ -370,7 +373,8 @@ func (tx *StoreTxn) commit(carryTaskReads map[int64]TaskRow) (commitErr types.Er
 	// because its runtime already holds the gate exclusively. Outermost by
 	// design: lock order is commitGate, then store locks.
 	if !tx.gateExempt {
-		grant, err := tx.acquireSharedCommitGate()
+		var storage commitgate.Grant
+		grant, err := tx.acquireSharedCommitGate(&storage)
 		if err != nil {
 			return tx.markTerminal(types.E_INTRPT)
 		}

@@ -254,6 +254,13 @@ type StackFrame struct {
 	BuiltinCaller      string
 	BuiltinPC          int
 
+	// An installed program's builtin layout and a session's registry are
+	// immutable. Keep the identities so replacing either input invalidates
+	// the cached answer, including after restoring or reusing a frame.
+	builtinLayoutProgram  *bytecode.Program
+	builtinLayoutSession  *builtins.Session
+	builtinLayoutAccepted bool
+
 	CodeInstall   *types.CodeInstall // The code write this frame's verb code came from, for line coverage; nil when restored from source
 	CoverageNames []string           // The verb's names for line coverage where StoredVerbNames is not kept (fork bodies, server hooks)
 	// coverageContinueTarget is one more than the ContinueTargets instruction

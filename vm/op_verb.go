@@ -465,7 +465,7 @@ func (vm *VM) executePass() error {
 
 	// Non-debug frames resume after errors, so consume operands and args first.
 	// Legacy programs have no layout fingerprint, but still require pass enabled.
-	if !enabled || !registry.Compiler().Accepts(frame.Program) {
+	if !enabled || !vm.acceptsBuiltinLayout(frame) {
 		return VMException{Code: types.E_INVARG}
 	}
 	return vm.startPass(passArgs, passList, borrowedArgs)

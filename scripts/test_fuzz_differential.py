@@ -15,9 +15,9 @@ from unittest.mock import patch
 import bench_differ
 import fuzz_report
 from bench_differ import REPO
-from fuzz_differential import (CRASHED, KILLED, TIMED_OUT, ComparisonDeadline, decode_corpus_file, engine_runner, exclusion,
-                               load_programs, main, oracle_missing_re, outcome, probe, render_choices, results,
-                               run_bounded)
+from fuzz_differential import (CRASHED, KILLED, TIMED_OUT, ComparisonDeadline, decode_corpus_file, divergence_class,
+                               engine_runner, exclusion, load_programs, main, oracle_missing_re, outcome, probe,
+                               render_choices, results, run_bounded, value_producers)
 
 # Real records copied byte for byte from Go's fuzz cache of the structured
 # targets, as Go's internal/fuzz marshalCorpusFile wrote them.
@@ -503,10 +503,35 @@ class ResultTests(unittest.TestCase):
         )
 
 
+class DivergenceClassTests(unittest.TestCase):
+    def test_value_class_names_its_producer(self):
+        self.assertEqual(divergence_class("value {1}", "value {2}", "function_info()"),
+                         "toast value / barn value from function_info()")
+
+    def test_other_classes_are_unchanged(self):
+        self.assertEqual(divergence_class("raised E_RANGE, \"x\", 0", "value 1"), "toast raised E_RANGE / barn value")
+        self.assertEqual(divergence_class("compile 0", "raised E_TYPE"), "toast compile / barn raised E_TYPE")
+
+    def test_value_producers_asks_the_go_owner_for_value_pairs_only(self):
+        # Run 48941805156: F02897 returned function_info(), F05098 callers().
+        rows = [
+            {"key": "F00001", "kind": "divergence", "source": "return function_info();",
+             "toast": 'value {{"run_gc", 0, 0, {}}}', "barn": 'value {{"abs", 1, 1, {-2}}}'},
+            {"key": "F00002", "kind": "divergence", "source": "return length(l);",
+             "toast": "raised E_TYPE, \"x\", 0", "barn": "value 1"},
+            {"key": "F00003", "kind": "match", "source": "return 1;", "toast": "value 1", "barn": "value 1"},
+            {"key": "F00004", "kind": "divergence", "source": "return callers();",
+             "toast": 'value {{#-1, "eval", #-1, #-1, #3}}', "barn": 'value {}'},
+        ]
+        self.assertEqual(value_producers(rows), {"F00001": "function_info()", "F00004": "callers()"})
+        self.assertEqual(value_producers(rows[1:3]), {})
+
+
 class CampaignTests(unittest.TestCase):
-    def run_campaign(self, toast, barn, excluded=None):
+    def run_campaign(self, toast, barn, excluded=None, sources=None):
         # These are lane transcripts, including the production preamble result.
-        programs = {f"return {i};": {"origin": f"corpus/{i}", "lane": "corpus"} for i in range(len(toast))}
+        sources = sources or [f"return {i};" for i in range(len(toast))]
+        programs = {source: {"origin": f"corpus/{i}", "lane": "corpus"} for i, source in enumerate(sources)}
         lanes_counts = {"corpus": {"records": len(toast), "duplicates": 0, "excluded": 0,
                                    "eligible": len(toast), "completed": 0, "undecodable": []}}
         engine = RawEngine({"toast": ["=> 0"] + toast, "barn": ["=> 0"] + barn}, len(toast))
@@ -541,7 +566,8 @@ class CampaignTests(unittest.TestCase):
         code, _, text = self.run_campaign(toast, barn)
         self.assertEqual(code, 1)
         self.assertEqual(text.count("- signature: toast raised E_RANGE / barn raised E_TYPE"), 2)
-        self.assertEqual(text.count("- signature: toast value / barn value"), 1)
+        # `return 2;` cannot give Toast's 1: no return accounts for both values.
+        self.assertEqual(text.count("- signature: toast value / barn value from unattributed"), 1)
         findings = fuzz_report.report(text, "./scripts", "ToastDifferential", "commit")
         self.assertEqual([f["input_text"] for f in findings], ["return 0;", "return 2;"])
         self.assertEqual(len({f["signature"] for f in findings}), 2)
@@ -550,6 +576,22 @@ class CampaignTests(unittest.TestCase):
         # The same class keeps its signature whatever program shows it first.
         swapped = fuzz_report.report(text.replace("return 0;", "return 9;"), "./scripts", "ToastDifferential", "c")
         self.assertEqual(swapped[0]["signature"], findings[0]["signature"])
+
+    def test_value_divergences_split_by_producer(self):
+        # Run 48941805156 filed 16 value/value divergences under one
+        # signature (#1144); each producing builtin now gets its own finding.
+        sources = ["return function_info();", "x = 1; return function_info();", "return callers();"]
+        toast = ['=> {"F00001", "value", {{"run_gc", 0, 0, {}}}}', '=> {"F00002", "value", {{"run_gc", 0, 0, {}}}}',
+                 '=> {"F00003", "value", {{#-1, "eval", #-1, #-1, #3}}}']
+        barn = ['=> {"F00001", "value", {{"abs", 1, 1, {-2}}}}', '=> {"F00002", "value", {{"abs", 1, 1, {-2}}}}',
+                '=> {"F00003", "value", {}}']
+        code, _, text = self.run_campaign(toast, barn, sources=sources)
+        self.assertEqual(code, 1)
+        self.assertEqual(text.count("- signature: toast value / barn value from function_info()"), 2)
+        self.assertEqual(text.count("- signature: toast value / barn value from callers()"), 1)
+        findings = fuzz_report.report(text, "./scripts", "ToastDifferential", "commit")
+        self.assertEqual([f["input_text"] for f in findings], ["return function_info();", "return callers();"])
+        self.assertEqual(len({f["signature"] for f in findings}), 2)
 
     def test_deterministic_exception_message_and_value_each_cause_a_divergence(self):
         toast = ['=> {"F00001", "raised", E_INVARG, "Invalid character in encoded data", "@@@@"}',

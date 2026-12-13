@@ -18,19 +18,20 @@ import "github.com/MongooseMoo/barn/types"
 // for the privileged bulk load path.
 type ObjectBuilder struct {
 	obj *Object
+	// named holds properties supplied by name until Build constructs their
+	// chunks. Resolving positional slots sets obj.properties directly.
+	named map[string]Property
 	// loaded holds the object's property slots by position, as a database
 	// stores them, from SetLoadedSlots until ResolveLoadedSlots names them.
 	loaded      *LoadedSlots
 	loadedCount int
 }
 
-// NewObjectBuilder creates a builder for an object with the given ID. Maps are
-// initialised so the loader can add verbs and properties immediately.
+// NewObjectBuilder creates a builder for an object with the given ID.
 func NewObjectBuilder(id types.ObjID) *ObjectBuilder {
 	return &ObjectBuilder{obj: &Object{
-		id:         id,
-		lastMove:   types.NewEmptyMap(),
-		properties: newPropTable(0),
+		id:       id,
+		lastMove: types.NewEmptyMap(),
 	}}
 }
 
@@ -127,12 +128,24 @@ func (b *ObjectBuilder) VerbCodeByIndex(index int) ([]string, bool) {
 // first pass and rewrites them once inherited names are resolved. The map is
 // keyed canonically (lowercase); display case lives only in propOrder.
 func (b *ObjectBuilder) SetProperty(name string, p Property) {
-	b.obj.properties.put(propertyNameKey(name), p)
+	key := propertyNameKey(name)
+	if b.obj.properties.s != nil {
+		b.obj.properties.put(key, p)
+		return
+	}
+	if b.named == nil {
+		b.named = make(map[string]Property)
+	}
+	b.named[key] = p
 }
 
 // Property returns a read-only view of a property slot and whether it exists.
 func (b *ObjectBuilder) Property(name string) (PropertyView, bool) {
-	p, ok := b.obj.properties.lookup(propertyNameKey(name))
+	key := propertyNameKey(name)
+	p, ok := b.named[key]
+	if b.obj.properties.s != nil {
+		p, ok = b.obj.properties.lookup(key)
+	}
 	if !ok {
 		return PropertyView{}, false
 	}
@@ -140,7 +153,12 @@ func (b *ObjectBuilder) Property(name string) (PropertyView, bool) {
 }
 
 // PropertyCount returns how many property slots the object has.
-func (b *ObjectBuilder) PropertyCount() int { return b.obj.properties.count() }
+func (b *ObjectBuilder) PropertyCount() int {
+	if b.obj.properties.s != nil {
+		return b.obj.properties.count()
+	}
+	return len(b.named)
+}
 
 // SetLoadedSlots hands the builder the object's property slots in the order a
 // database stores them: the object's own definitions, then each ancestor's.
@@ -161,12 +179,13 @@ func (b *ObjectBuilder) LoadedSlotCount() int { return b.loadedCount }
 func (b *ObjectBuilder) ResolveLoadedSlots(layout *SlotLayout, pool *PropSharePool) {
 	b.obj.properties = pool.tableFromLayout(layout, b.loaded)
 	b.loaded = nil
+	b.named = nil
 }
 
 // ResetProperties replaces the entire property map and property order.
 // Incoming maps are display-keyed; this is the canonicalization boundary. The
-// builder takes ownership of the map and canonicalizes it IN PLACE (re-keying
-// non-lowercase entries), so the common all-lowercase load stays zero-alloc.
+// builder takes ownership of the map and canonicalizes it in place before
+// building the property slots.
 func (b *ObjectBuilder) ResetProperties(props map[string]Property, order []string) {
 	var rekey []string
 	for name := range props {
@@ -179,13 +198,18 @@ func (b *ObjectBuilder) ResetProperties(props map[string]Property, order []strin
 		delete(props, name)
 		props[propertyNameKey(name)] = p
 	}
-	b.obj.properties.adopt(props)
+	b.obj.properties = propTable{}
+	b.named = props
 	b.obj.propOrder = order
 }
 
 // Build returns the finished object for ingestion into a Store. The builder
 // must not be used after Build.
 func (b *ObjectBuilder) Build() *Object {
+	if b.obj.properties.s == nil {
+		b.obj.properties = propTableFromMap(b.named)
+		b.named = nil
+	}
 	b.obj.rebuildVerbIndex()
 	if b.obj.parents == nil {
 		b.obj.parents = []types.ObjID{}

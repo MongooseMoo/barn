@@ -49,6 +49,7 @@ func addLoaded(tb testing.TB, s *Store, id types.ObjID, parents []types.ObjID, p
 func createCommitted(tb testing.TB, s *Store, parent types.ObjID) types.ObjID {
 	tb.Helper()
 	tx := s.BeginSnapshot(0)
+	defer tx.Release()
 	id, code := tx.CreateObject([]types.ObjID{parent}, 1)
 	if code != types.E_NONE {
 		tb.Fatalf("CreateObject: %v", code)
@@ -57,6 +58,20 @@ func createCommitted(tb testing.TB, s *Store, parent types.ObjID) types.ObjID {
 		tb.Fatalf("Commit: %v", code)
 	}
 	return id
+}
+
+func TestCreateCommittedReleasesSnapshot(t *testing.T) {
+	s := NewStore()
+	parent, _ := loadedClass(t, s, 20)
+	reader := s.BeginSnapshot(0)
+	defer reader.Release()
+	before := s.HistoryStats().Readers
+	for range 3 {
+		createCommitted(t, s, parent)
+	}
+	if after := s.HistoryStats().Readers; after != before {
+		t.Fatalf("live snapshot registrations after three creates = %d, want %d", after, before)
+	}
 }
 
 // A created object stores its inherited slots as a loaded one does: clear,
@@ -110,6 +125,7 @@ func TestDefinePropertyKeepsObjectShared(t *testing.T) {
 	child := createCommitted(t, s, parent)
 
 	tx := s.BeginSnapshot(0)
+	defer tx.Release()
 	if code := tx.DefineProperty(child, "own", NewProperty(types.NewInt(1), 1, PropRead, false, true)); code != types.E_NONE {
 		t.Fatalf("DefineProperty: %v", code)
 	}

@@ -232,6 +232,9 @@ func convertNativeSnapshot(snapshot *task.VMSnapshot, store *dbstore.Store, sess
 				evalFrame = marked && saved.Native.Builtin == nil
 			}
 		}
+		if builtin, found := toastObjectContinuation(saved); found {
+			return nil, &ToastObjectContinuationError{Frame: index, Verb: saved.Verb, VerbLoc: saved.VerbLoc, Builtin: builtin}
+		}
 		frame, call, err := session.Registry().Compiler().ConvertNativeFrame(saved, vector, index == len(snapshot.Frames)-1)
 		if err != nil {
 			return nil, fmt.Errorf("native frame %d: %w", index, err)
@@ -356,6 +359,66 @@ func withoutMoveContinuation(saved task.VMFrameSnapshot) (task.VMFrameSnapshot, 
 	saved.Native = &native
 	saved.BuiltinPC = 0
 	return saved, move
+}
+
+// Toast's state lines for a create() or recreate() continuation
+// (objects.cc bf_create_write; bf_recreate registers the same writer) and a
+// recycle() continuation (objects.cc bf_recycle_write).
+const (
+	nativeCreateState  = "bf_create data: oid = %d"
+	nativeRecycleState = "bf_recycle data: oid = %d, cont = 0"
+)
+
+// ToastObjectContinuationError refuses a Toast-written task with a verb that
+// create(), recreate() or recycle() called and continues after. Toast saves
+// only the object number of that continuation (see
+// ErrToastLosesObjectContinuation) and Barn does not convert it, so the
+// loader drops the task and keeps booting (#981).
+type ToastObjectContinuationError struct {
+	Frame   int
+	Verb    string
+	VerbLoc types.ObjID
+	// Builtin is the builtin Toast recorded, "call_function(<name>)" when
+	// Toast reached it through call_function.
+	Builtin string
+}
+
+func (e *ToastObjectContinuationError) Error() string {
+	return fmt.Sprintf("frame %d (#%d:%s): Toast %s continuation is not restored (#981)", e.Frame, e.VerbLoc, e.Verb, e.Builtin)
+}
+
+// toastObjectContinuation reports the builtin of a frame Toast saved with
+// create's, recreate's or recycle's continuation: builtin pc 2, the pc each
+// continues at when the verb it called returns (objects.cc bf_create,
+// bf_recreate, bf_recycle), and Toast's exact state line. Under
+// call_function Toast writes its own line naming the builtin and then the
+// builtin's (execute.cc bf_call_function_write). Any other state is left for
+// ConvertNativeFrame to refuse.
+func toastObjectContinuation(saved task.VMFrameSnapshot) (string, bool) {
+	if saved.BuiltinPC != 2 || saved.Native == nil || saved.Native.Builtin == nil {
+		return "", false
+	}
+	builtin, name := saved.Native.Builtin, saved.Native.Builtin.Name
+	if builtin.Name == "call_function" && builtin.Inner != nil && builtin.State == "bf_call_function data: fname = "+builtin.Inner.Name {
+		builtin = builtin.Inner
+		name = "call_function(" + builtin.Name + ")"
+	}
+	if builtin.Inner != nil {
+		return "", false
+	}
+	format := nativeCreateState
+	switch builtin.Name {
+	case "create", "recreate":
+	case "recycle":
+		format = nativeRecycleState
+	default:
+		return "", false
+	}
+	var oid int64
+	if _, err := fmt.Sscanf(builtin.State, format, &oid); err != nil || builtin.State != fmt.Sprintf(format, oid) {
+		return "", false
+	}
+	return name, true
 }
 
 // ErrToastLosesObjectContinuation is ExportNativeSnapshot's refusal of a task

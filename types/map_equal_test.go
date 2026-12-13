@@ -61,13 +61,24 @@ func BenchmarkMapEqual(b *testing.B) {
 			}
 		})
 	}
-	b.Run("Bulk200/SamePtr", func(b *testing.B) {
-		m := mapEqualCases()[2].left()
-		b.ReportAllocs()
-		for b.Loop() {
-			m.Equal(m)
-		}
-	})
+	for _, shape := range []struct {
+		name string
+		size int
+	}{{"Flat1", 1}, {"Flat16", 16}, {"Bulk200", 200}} {
+		b.Run(shape.name+"/SamePtr", func(b *testing.B) {
+			pairs := make([][2]Value, shape.size)
+			for i := range pairs {
+				pairs[i] = [2]Value{NewStr(fmt.Sprintf("k%d", i)), NewInt(int64(i))}
+			}
+			m := NewMap(pairs)
+			b.ReportAllocs()
+			for b.Loop() {
+				if !m.Equal(m) {
+					b.Fatal("ordinary map is not equal to itself")
+				}
+			}
+		})
+	}
 	// Fresh maps: neither side has been compared or listed before. Building
 	// them is timed too; BuildOnly is that share.
 	b.Run("FreshBulk200/Diff1", func(b *testing.B) {
@@ -223,6 +234,26 @@ func TestMapEqualNaNKey(t *testing.T) {
 		if c[0].Equal(c[1]) {
 			t.Fatalf("%s == %s is true; a map holding a NaN key equals nothing", c[0], c[1])
 		}
+	}
+}
+
+func TestFlatMapSelfComparisonPreservesEqualityAndFinalization(t *testing.T) {
+	key := NewStr("nested")
+	ordinary := NewMap([][2]Value{{key, NewList2(NewFloat(1.5), NewWaif(1, 2))}})
+	withNaN := ordinary.MapSet(key, NewList2(NewFloat(math.NaN()), NewWaif(1, 2)))
+	for range 2 {
+		if !ordinary.Equal(ordinary) || !ordinary.MayHoldFinalizable() {
+			t.Fatal("a self-comparison lost equality or WAIF metadata")
+		}
+		if !withNaN.MayHoldFinalizable() || withNaN.Equal(withNaN) || ordinary.Equal(withNaN) {
+			t.Fatal("a derived map inherited an equality proof despite the nested NaN")
+		}
+	}
+	if ordinary.flatMap().metadata.Load()&mapEqualitySelf == 0 || withNaN.flatMap().metadata.Load()&mapEqualitySelf != 0 {
+		t.Fatal("flat maps did not cache successful self-comparisons independently")
+	}
+	if clean := ordinary.MapSet(key, NewFloat(1.5)); clean.MayHoldFinalizable() || !clean.Equal(clean) {
+		t.Fatal("replacing the nested WAIF did not produce a clean, self-equal map")
 	}
 }
 

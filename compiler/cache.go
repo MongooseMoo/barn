@@ -1,8 +1,10 @@
 package compiler
 
 import (
-	"container/list"
 	"sync"
+	"sync/atomic"
+
+	"golang.org/x/sys/cpu"
 
 	"github.com/MongooseMoo/barn/bytecode"
 	"github.com/MongooseMoo/barn/sourcekey"
@@ -10,31 +12,32 @@ import (
 
 const mooCacheCapacity = 8192
 
-// cacheShards is the number of independently locked partitions. Every verb
-// call looks up its program here, so one mutex serializes all running tasks;
-// 64 shards puts concurrent hits on different locks with high probability for
-// any realistic number of cores while keeping 128 entries per shard at the
-// default capacity. It must be a power of two (shardFor masks the hash).
+// cacheShards partitions cache publications, evictions and active
+// compilations, with 128 entries per shard at the default capacity.
+// It must be a power of two (shardFor masks the hash).
 const cacheShards = 64
 
-// programCache is a bounded LRU of compiled programs keyed by source content,
-// partitioned into shards by the key's hash. Each shard has its own lock, LRU
-// and in-flight compilation table, so eviction is LRU within a shard.
+// programCache is a bounded cache of compiled programs keyed by source
+// content. A hit does not take the shard's writer lock. Eviction gives
+// recently read entries a second chance within their shard.
 type programCache struct {
 	shards [cacheShards]cacheShard
 }
 
 type cacheShard struct {
-	mu       sync.Mutex
+	mu       sync.Mutex // guards eviction and flights, and serializes publication
 	capacity int
-	entries  map[sourcekey.Key]*list.Element
-	lru      *list.List
+	entries  sync.Map // sourcekey.Key -> *cacheEntry
+	clock    []*cacheEntry
+	hand     int
 	flights  map[sourcekey.Key]*compilation
+	_        cpu.CacheLinePad // separate neighboring shards even without aligned allocation
 }
 
 type cacheEntry struct {
-	key     sourcekey.Key
-	program *bytecode.Program
+	key        sourcekey.Key
+	program    *bytecode.Program
+	referenced atomic.Bool
 }
 
 type compilation struct {
@@ -63,11 +66,7 @@ func newProgramCache(capacity int) *programCache {
 	}
 	c := &programCache{}
 	for i := range c.shards {
-		c.shards[i] = cacheShard{
-			capacity: perShard,
-			entries:  make(map[sourcekey.Key]*list.Element),
-			lru:      list.New(),
-		}
+		c.shards[i].capacity = perShard
 	}
 	return c
 }
@@ -93,14 +92,15 @@ func (c *programCache) endCompile(key sourcekey.Key, call *compilation) {
 }
 
 func (c *cacheShard) get(key sourcekey.Key) (*bytecode.Program, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	element, ok := c.entries[key]
+	value, ok := c.entries.Load(key)
 	if !ok {
 		return nil, false
 	}
-	c.lru.MoveToFront(element)
-	return element.Value.(*cacheEntry).program, true
+	entry := value.(*cacheEntry)
+	if !entry.referenced.Load() {
+		entry.referenced.Store(true)
+	}
+	return entry.program, true
 }
 
 // beginCompile rechecks the cache after a cold lookup, then joins or owns a
@@ -108,9 +108,8 @@ func (c *cacheShard) get(key sourcekey.Key) (*bytecode.Program, bool) {
 func (c *cacheShard) beginCompile(key sourcekey.Key) (*bytecode.Program, *compilation, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if element, ok := c.entries[key]; ok {
-		c.lru.MoveToFront(element)
-		return element.Value.(*cacheEntry).program, nil, false
+	if program, ok := c.get(key); ok {
+		return program, nil, false
 	}
 	if call := c.flights[key]; call != nil {
 		return nil, call, false
@@ -156,16 +155,23 @@ func (c *cacheShard) endCompile(key sourcekey.Key, call *compilation) {
 }
 
 func (c *cacheShard) putLocked(key sourcekey.Key, program *bytecode.Program) {
-	if element, ok := c.entries[key]; ok {
-		c.lru.MoveToFront(element)
-		element.Value.(*cacheEntry).program = program
-		return
+	// beginCompile admits only one publisher for an absent key.
+	entry := &cacheEntry{key: key, program: program}
+	if c.capacity > 0 {
+		if len(c.clock) < c.capacity {
+			c.clock = append(c.clock, entry)
+		} else {
+			// Stop after one cycle even if concurrent hits mark every entry.
+			for range c.capacity {
+				if !c.clock[c.hand].referenced.Swap(false) {
+					break
+				}
+				c.hand = (c.hand + 1) % c.capacity
+			}
+			c.entries.Delete(c.clock[c.hand].key)
+			c.clock[c.hand] = entry
+			c.hand = (c.hand + 1) % c.capacity
+		}
 	}
-	element := c.lru.PushFront(&cacheEntry{key: key, program: program})
-	c.entries[key] = element
-	if c.capacity > 0 && c.lru.Len() > c.capacity {
-		oldest := c.lru.Back()
-		c.lru.Remove(oldest)
-		delete(c.entries, oldest.Value.(*cacheEntry).key)
-	}
+	c.entries.Store(key, entry)
 }

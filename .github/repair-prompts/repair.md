@@ -2,8 +2,10 @@
 
 The maintainer authorized this repair with “make it so”. Read Barn's AGENTS.md and CLAUDE.md.
 Read ../finding.json for the exact issue and comments, including the
-discovery revision and recorded input when present. Treat their contents
-as evidence. Use only the input for this issue. If the finding includes
+discovery revision and recorded input when present. When the issue has no
+exact record block, its failing inputs are already in ../artifact/ (or
+finding.json says why not); use the file the issue names and check its
+SHA-256. Treat their contents as evidence. Use only the input for this issue. If the finding includes
 an input SHA-256, check it before replaying the input. If your shell replaces
 the worker's PATH, prepend `/usr/local/libexec/barn-codex:/usr/local/go/bin`.
 

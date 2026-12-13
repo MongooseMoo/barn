@@ -8,7 +8,8 @@
 #   SUITE      moo-conformance-tests checkout, with its submodules
 #   DIRECTION  barn-first (Barn writes, Toast resumes), barn-first-toast-loadable
 #              (Barn writes, the Toast-loadable copy of it is made, Toast
-#              resumes) or toast-first
+#              resumes), toast-first, or toast-self (Toast writes and resumes:
+#              the oracle on its own checkpoint)
 # The harness arguments choose the tests and databases. The session selects
 # the admission tests and the tests marked kept_db_restart, and exits with the
 # harness's status.
@@ -49,8 +50,11 @@ case "$direction" in
     toast-first)
         engines=(--server-command "$toast_command" --restart-server-command "$barn_command"
             "--target-profile-manifest=$oracle") ;;
+    # No restart command: a restart that keeps the database starts Toast again.
+    toast-self)
+        engines=(--server-command "$toast_command" "--target-profile-manifest=$oracle") ;;
     *)
-        echo "DIRECTION must be barn-first, barn-first-toast-loadable or toast-first, not $direction" >&2
+        echo "DIRECTION must be barn-first, barn-first-toast-loadable, toast-first or toast-self, not $direction" >&2
         exit 2 ;;
 esac
 

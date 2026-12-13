@@ -171,7 +171,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 	}
 	obj.location = types.ObjNothing
 
-	obj.properties = newPropTable(0)
+	obj.properties = newPropTable()
 
 	for _, parentID := range obj.parents {
 		parent := s.load(parentID)

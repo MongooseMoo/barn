@@ -42,7 +42,7 @@ func (o *SnapshotObject) Property(name string) (PropertyView, bool) {
 // SetProperty replaces a slot in this owned snapshot.
 func (o *SnapshotObject) SetProperty(name string, prop Property) {
 	if o.properties.s == nil {
-		o.properties = newPropTable(0)
+		o.properties = newPropTable()
 	}
 	o.properties.put(propertyNameKey(name), prop)
 }
@@ -317,14 +317,7 @@ func (p *anonSerializationPlan) rewriteSnapshotObject(so *SnapshotObject) {
 	}
 	// Only stored slots can hold references. The shared base has clear slots
 	// with no values and remains immutable.
-	slots := so.properties.s
-	for _, slot := range slots.set {
-		if rewritten, changed := p.rewriteValue(slot.prop.value); changed {
-			slot.prop.value = rewritten
-			so.SetProperty(slots.base.shape.keys[slot.idx], slot.prop)
-		}
-	}
-	for name, prop := range slots.over {
+	for name, prop := range so.properties.stored() {
 		if rewritten, changed := p.rewriteValue(prop.value); changed {
 			prop.value = rewritten
 			so.SetProperty(name, prop)
@@ -484,7 +477,7 @@ func (s *Store) snapshotPropertyNamesLocked(obj *Object, scratch *propertyNameSc
 func snapshotPropertyNames(obj *Object, scratch *propertyNameScratch, parent func(types.ObjID) *Object) []string {
 	slots := obj.properties.s
 	if obj.propDefsCount == 0 && len(obj.parents) == 1 && slots != nil && slots.base != nil &&
-		len(slots.over) == 0 && len(slots.gone) == 0 {
+		slots.overCount == 0 && slots.gone == 0 {
 		key := inheritedPropertyNames{parent: obj.parents[0], shape: slots.base.shape}
 		if names, found := scratch.inherited[key]; found {
 			if scratch.shareNames {

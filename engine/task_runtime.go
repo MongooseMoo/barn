@@ -14,6 +14,7 @@ import (
 
 	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/command"
+	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/internal/admission"
 	"github.com/MongooseMoo/barn/internal/flightrecorder"
 	"github.com/MongooseMoo/barn/metrics"
@@ -197,13 +198,14 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 	var sliceTicks int64
 	// The task's timeline, while diagnostics tracking is on (task_timeline.go).
 	tl := s.timelineFor(t)
-	gate := sliceGatePool.Get().(*sliceGate)
+	slice := taskSlicePool.Get().(*taskSliceExecution)
+	gate := &slice.gate
 	*gate = sliceGate{holds: &s.gateHolds, key: gateHolderKey{This: t.This, Verb: t.VerbName}, tracked: tl != nil}
 	defer func() {
-		// Later defers drop the grant, detach VM/context callbacks, and
-		// finish diagnostics before the gate becomes available to another slice.
-		*gate = sliceGate{}
-		sliceGatePool.Put(gate)
+		// Later defers release the grant and transaction, detach VM callbacks,
+		// and finish diagnostics before these methods are reused.
+		*slice = taskSliceExecution{beforeEffect: slice.beforeEffect, preempt: slice.preempt, observeSharedWait: slice.observeSharedWait}
+		taskSlicePool.Put(slice)
 	}()
 	// The attempt's shared gate waits, for the timeline; nil (no allocation)
 	// without one.
@@ -216,9 +218,13 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 		tl.beginSlice(started, queueWait)
 		waits = new(attemptWaits)
 	}
-	slice := taskSliceExecution{
-		taskCtx: taskCtx, scope: scope, ownsScope: ownsScope, completion: completion,
-		started: started, execReadyAt: execReadyAt, id: id, timeline: tl, waits: waits, gate: gate,
+	slice.runtime, slice.task = s, t
+	slice.taskCtx, slice.scope, slice.ownsScope, slice.completion = taskCtx, scope, ownsScope, completion
+	slice.started, slice.execReadyAt, slice.id, slice.timeline, slice.waits = started, execReadyAt, id, tl, waits
+	slice.commitControl = dbstore.CommitControl{
+		Context: taskCtx,
+		Waited:  slice.observeSharedWait,
+		Label:   dbstore.ConflictLabel{Obj: t.This, Verb: t.VerbName},
 	}
 	defer tl.endSlice()
 	defer func() {
@@ -259,6 +265,9 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 		if slice.bcVM != nil {
 			sliceTicks = slice.bcVM.Ticks
 			slice.bcVM.Preempt = nil
+		}
+		if machine := t.VM(); machine != nil && machine != slice.bcVM {
+			machine.Preempt = nil
 		}
 		if slice.executionCtx != nil {
 			slice.executionCtx.BeforeIrreversibleEffect = nil
@@ -322,7 +331,7 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 	defer gate.drop()
 
 	for attempt := 0; ; attempt++ {
-		retry, err := s.runSliceAttempt(t, &slice, attempt)
+		retry, err := s.runSliceAttempt(t, slice, attempt)
 		if !retry {
 			return err
 		}

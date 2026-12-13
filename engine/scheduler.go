@@ -154,8 +154,7 @@ func (s *scheduler) ResumeAtRow(t *Task, version uint64, value types.Value, read
 // ready-time heap. The heap relies on those keys not changing while the task
 // is in it, so a scan may read them here instead of locking the task.
 type waitingMark struct {
-	owner *scheduler
-	// index is updated by the heap under owner.mu.
+	// index is updated by the heap under the owning scheduler's mutex.
 	index int
 	seq   int64
 	// order is the heap's ordering key: the wake time when there is one,
@@ -167,21 +166,25 @@ type waitingMark struct {
 }
 
 func (s *scheduler) pushWaitingLocked(t *Task) {
-	if old := t.waiting.Load(); old != nil && old.owner == s {
-		heap.Remove(&s.waiting, old.index)
+	if t.waiting.Load() == s {
+		heap.Remove(&s.waiting, t.waitingMark.index)
+	}
+	// Ownership is visible before reading task state. A concurrent kill can
+	// either be detected below or wait for this scheduler to finish insertion.
+	// Do not reuse the mark while another scheduler owns it.
+	if !t.waiting.CompareAndSwap(nil, s) {
+		delete(s.yieldBarriers, t)
+		return
 	}
 	start, wake, seq := t.SchedulingSnapshot()
-	mark := &waitingMark{owner: s, seq: seq, order: taskScheduleOrder(start, wake), due: start}
-	if wake.After(start) {
-		mark.due = wake
-	}
-	t.waiting.Store(mark)
-	// Registration is visible before Enqueue. A kill before the mark was
-	// visible is caught here, while a later kill can remove this heap entry.
 	if state := t.GetState(); state == task.TaskKilled || state == task.TaskCompleted {
 		t.waiting.Store(nil)
 		delete(s.yieldBarriers, t)
 		return
+	}
+	t.waitingMark = waitingMark{seq: seq, order: taskScheduleOrder(start, wake), due: start}
+	if wake.After(start) {
+		t.waitingMark.due = wake
 	}
 	heap.Push(&s.waiting, t)
 }
@@ -189,16 +192,15 @@ func (s *scheduler) pushWaitingLocked(t *Task) {
 func (s *scheduler) removeWaiting(t *Task) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if mark := t.waiting.Load(); mark != nil && mark.owner == s {
-		heap.Remove(&s.waiting, mark.index)
+	if t.waiting.Load() == s {
+		heap.Remove(&s.waiting, t.waitingMark.index)
 		delete(s.yieldBarriers, t)
 	}
 }
 
 // inWaitingLocked reports whether t is in this scheduler's heap.
 func (s *scheduler) inWaitingLocked(t *Task) bool {
-	mark := t.waiting.Load()
-	return mark != nil && mark.owner == s
+	return t.waiting.Load() == s
 }
 
 // notDueInWaitingLocked reports whether t is in this scheduler's heap and
@@ -207,14 +209,13 @@ func (s *scheduler) inWaitingLocked(t *Task) bool {
 // A world can hold hundreds of delayed forks; visiting each one on every scan
 // kept s.mu held for most of the wall clock.
 func (s *scheduler) notDueInWaitingLocked(t *Task, now time.Time) bool {
-	mark := t.waiting.Load()
-	return mark != nil && mark.owner == s && mark.due.After(now)
+	return s.inWaitingLocked(t) && t.waitingMark.due.After(now)
 }
 
 // waitingOrderLocked returns the key the heap orders t by.
 func (s *scheduler) waitingOrderLocked(t *Task) time.Time {
-	if mark := t.waiting.Load(); mark != nil && mark.owner == s {
-		return mark.order
+	if s.inWaitingLocked(t) {
+		return t.waitingMark.order
 	}
 	start, wake, _ := t.SchedulingSnapshot()
 	if !wake.IsZero() {
@@ -231,7 +232,10 @@ func (s *scheduler) eachWaitingLocked(prune func(order time.Time) bool, visit fu
 	if len(s.waiting) == 0 {
 		return
 	}
-	stack := []int{0}
+	// A depth-first walk needs at most one deferred sibling per level. A
+	// heap indexed by int cannot grow deeper than this array.
+	var stackBuf [64]int
+	stack := stackBuf[:1]
 	for len(stack) > 0 {
 		i := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
@@ -675,17 +679,17 @@ func taskScheduleLess(a time.Time, aSeq int64, b time.Time, bSeq int64) bool {
 
 func (q taskQueue) Len() int { return len(q) }
 func (q taskQueue) Less(i, j int) bool {
-	a, b := q[i].waiting.Load(), q[j].waiting.Load()
+	a, b := &q[i].waitingMark, &q[j].waitingMark
 	return taskScheduleLess(a.order, a.seq, b.order, b.seq)
 }
 func (q taskQueue) Swap(i, j int) {
 	q[i], q[j] = q[j], q[i]
-	q[i].waiting.Load().index = i
-	q[j].waiting.Load().index = j
+	q[i].waitingMark.index = i
+	q[j].waitingMark.index = j
 }
 func (q *taskQueue) Push(x any) {
 	t := x.(*Task)
-	t.waiting.Load().index = len(*q)
+	t.waitingMark.index = len(*q)
 	*q = append(*q, t)
 }
 
@@ -696,9 +700,10 @@ func (q *taskQueue) Pop() any {
 	old := *q
 	n := len(old)
 	x := old[n-1]
-	x.waiting.Store(nil)
 	old[n-1] = nil
 	*q = old[:n-1]
+	x.waitingMark = waitingMark{}
+	x.waiting.Store(nil)
 	return x
 }
 func (q taskQueue) Peek() *Task {

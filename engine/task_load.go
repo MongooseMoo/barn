@@ -38,30 +38,42 @@ func (s *Runtime) LoadSuspendedTasks(suspended []*dbformat.SuspendedTask) error 
 		}
 		err := s.loadSuspendedTask(saved.Snapshot)
 		var mismatch *vm.ProgramMismatchError
-		if errors.As(err, &mismatch) {
+		var objectContinuation *vm.ToastObjectContinuationError
+		switch {
+		case err == nil:
+		case errors.As(err, &mismatch):
 			// Q, 2026-11-10: a task whose program is not what its saved source
 			// compiles to is dropped, and the server keeps booting.
 			slog.Error("dropped suspended task: saved program does not match its source",
-				slog.Int64("task_id", saved.Snapshot.ID),
-				slog.String("verb", saved.Snapshot.VerbName),
-				slog.Int64("verbloc", int64(saved.Snapshot.VerbLoc)),
-				slog.Int64("this", int64(saved.Snapshot.This)),
-				slog.Int64("programmer", int64(saved.Snapshot.Programmer)),
-				slog.String("reason", mismatch.Error()))
-			continue
-		}
-		if err != nil {
-			slog.Warn("failed to restore suspended task",
-				slog.Int64("task_id", saved.Snapshot.ID),
-				slog.String("verb", saved.Snapshot.VerbName),
-				slog.Int64("verbloc", int64(saved.Snapshot.VerbLoc)),
-				slog.Int64("this", int64(saved.Snapshot.This)),
-				slog.Int64("programmer", int64(saved.Snapshot.Programmer)),
-				slog.Any("err", err))
+				savedTaskAttrs(saved.Snapshot, slog.String("reason", mismatch.Error()))...)
+		case errors.As(err, &objectContinuation):
+			// Toast boots this checkpoint; Barn cannot resume the task, so it
+			// is dropped as a program mismatch is, and the server keeps booting.
+			slog.Error("dropped suspended task: Toast create/recreate/recycle continuation (#981)",
+				savedTaskAttrs(saved.Snapshot,
+					slog.String("builtin", objectContinuation.Builtin),
+					slog.String("reason", objectContinuation.Error()))...)
+		default:
+			slog.Warn("failed to restore suspended task", savedTaskAttrs(saved.Snapshot, slog.Any("err", err))...)
 			failures = append(failures, fmt.Errorf("suspended task %d: %w", saved.Snapshot.ID, err))
 		}
 	}
 	return errors.Join(failures...)
+}
+
+// savedTaskAttrs names a saved task in a restore record, followed by extra.
+func savedTaskAttrs(saved task.Snapshot, extra ...slog.Attr) []any {
+	attrs := []any{
+		slog.Int64("task_id", saved.ID),
+		slog.String("verb", saved.VerbName),
+		slog.Int64("verbloc", int64(saved.VerbLoc)),
+		slog.Int64("this", int64(saved.This)),
+		slog.Int64("programmer", int64(saved.Programmer)),
+	}
+	for _, attr := range extra {
+		attrs = append(attrs, attr)
+	}
+	return attrs
 }
 
 func (s *Runtime) loadSuspendedTask(saved task.Snapshot) error {

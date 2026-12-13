@@ -30,6 +30,17 @@ func TestResetPropertiesReusesResolvedValueMap(t *testing.T) {
 	if allocs != 0 {
 		t.Fatalf("ResetProperties() allocations = %v, want 0", allocs)
 	}
+	builder.SetProperty("BETA", NewProperty(types.NewInt(99), 1, PropRead, false, true))
+	if _, ok := builder.Property("Gamma"); !ok || builder.PropertyCount() != 3 {
+		t.Fatal("adopted properties are unavailable during construction")
+	}
+	if got := properties["beta"].value; got != types.NewInt(99) {
+		t.Fatalf("adopted beta = %v, want 99", got)
+	}
+	obj := builder.Build()
+	if p, ok := obj.properties.lookup("beta"); !ok || p.value != types.NewInt(99) {
+		t.Fatalf("built beta = %v, found %t; want 99", p.value, ok)
+	}
 }
 
 func TestBuildKeepsOnlyDefinedNamesInPropOrder(t *testing.T) {

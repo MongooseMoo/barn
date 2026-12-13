@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import subprocess
 import tempfile
 import time
@@ -15,11 +16,23 @@ from repair_authority import (ACTIONS_BOT, BARN, WORKER_BOT, approved_comments, 
 from repair_provider import classify
 from repair_publisher import PublisherToken
 
-from repair_completion import companion_pull, finish_companion, wait_for_repair_checks
+from repair_completion import ChecksFailed, companion_pull, finish_companion, wait_for_repair_checks
 
 
 SUITE = "MongooseMoo/moo-conformance-tests"
 STAGES = ("conformance", "repair", "investigation")
+# Times the worker sends a change scripts/fuzz_red_green.py rejects back to
+# the Codex session that wrote it, before the PR exists.
+RED_GREEN_ROUNDS = 2
+# Follow-up commits Codex may push onto its PR after required checks fail.
+CHECK_ROUNDS = 3
+# queue_repair's verdict when a red PR went back to Codex: the conformance
+# request stays queued so the stage reruns on the new head.
+SENT_BACK = "sent-back"
+FAILING_INPUTS = re.compile(r"Failing inputs: https://github\.com/MongooseMoo/barn/actions/runs/(\d+)/artifacts/(\d+)")
+FUZZ_TARGET = re.compile(r"^Target: .*/(\w+)$", re.M)
+EXACT_RECORD = re.compile(r"^Exact failing record [^\n]*\n`{3,}base64$", re.M)
+ACTIONS_JOB = re.compile(r"/actions/runs/(\d+)/job/(\d+)")
 RESULT = {
     "type": "object",
     "properties": {key: {"type": "string"} for key in ("outcome", "title", "evidence")},
@@ -53,6 +66,20 @@ def run(*args, cwd=None, user=None, data=None, timeout=120, cache=None):
     return result.stdout
 
 
+def tail(text, count):
+    return "\n".join((text or "").strip().splitlines()[-count:])
+
+
+def failure_message(error):
+    """One log line for a failed stage. A command shows its first three
+    arguments (later ones can hold a whole comment body) and the end of its
+    stderr; the publisher token is only ever in the environment."""
+    if isinstance(error, subprocess.CalledProcessError):
+        reason = " | ".join(tail(error.stderr, 3).splitlines())
+        return f"{' '.join(map(str, error.cmd[:3]))} exited {error.returncode}: {reason}"
+    return f"{type(error).__name__}: {error}"
+
+
 def api(path, *args):
     output = run("gh", "api", path, *args)
     return json.loads(output) if output else None
@@ -83,6 +110,10 @@ def codex_profile(home):
     allowlist = ",".join(f'{json.dumps(domain)}="allow"' for domain in domains)
     credentials = json.dumps(str(Path(home) / ".codex" / "auth.json"))
     return (
+        # The ChatGPT app connectors (codex_apps: GitHub, Gmail, Drive, ...)
+        # run on OpenAI's side, past the network allowlist, and include GitHub
+        # writes such as merge_pull_request. The worker owns GitHub writes.
+        "--disable", "apps",
         "-c", 'forced_login_method="chatgpt"',
         "-c", 'default_permissions="barn"',
         "-c", 'permissions.barn.extends=":workspace"',
@@ -91,6 +122,98 @@ def codex_profile(home):
         "-c", f"permissions.barn.network.domains={{{allowlist}}}",
         "-c", f'permissions.barn.filesystem={{{credentials}="deny"}}',
     )
+
+
+def fetch_inputs(item, work, account):
+    """Download an artifact-only fuzz issue's failing inputs into work/artifact.
+
+    Codex has no GitHub credential, so the worker fetches them with the
+    publisher token, as managed_proof() fetches its evidence. Returns what
+    finding.json says about them, or None when the issue needs no download.
+    """
+    body = item.get("body") or ""
+    inputs, target = FAILING_INPUTS.search(body), FUZZ_TARGET.search(body)
+    if not inputs or not target or EXACT_RECORD.search(body):
+        return None
+    destination = work / "artifact"
+    try:
+        run("gh", "run", "download", inputs[1], "--repo", BARN, "--name", f"fuzz-failure-{target[1]}",
+            "--dir", str(destination), timeout=300)
+    except subprocess.SubprocessError as error:
+        reason = tail(getattr(error, "stderr", None), 1) or str(error)
+        return f"unavailable: {reason}"
+    for directory, _, files in os.walk(destination):
+        for path in (directory, *(os.path.join(directory, name) for name in files)):
+            os.chown(path, account.pw_uid, account.pw_gid)
+    return "../artifact/"
+
+
+def thread_id(stream):
+    """The session id from `codex exec --json`: its thread.started event."""
+    for line in stream.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "thread.started":
+            return event.get("thread_id")
+    return None
+
+
+def codex_turn(command, work, barn, user, data, cache):
+    """Run one Codex exec or resume; return (result, stream).
+
+    A run that leaves no result returns the provider outcome with retry_at,
+    a key Codex's own result schema cannot carry.
+    """
+    output = work / "result.json"
+    if output.exists():
+        output.unlink()
+    try:
+        stream = run(*command, cwd=barn, user=user, data=data, timeout=10800, cache=cache)
+    except subprocess.CalledProcessError as error:
+        reason, reset = classify(error.stdout or "", "codex")
+        return {"outcome": reason, "retry_at": reset}, ""
+    if not output.is_file():
+        reason, reset = classify(stream, "codex")
+        return {"outcome": reason, "retry_at": reset}, stream
+    return json.loads(run("/usr/bin/cat", str(output), user=user)), stream
+
+
+def commit_all(directory, user, message):
+    paths = git(directory, "ls-files", "--others", "--exclude-standard", "-z", user=user).split("\0")[:-1]
+    if paths:
+        git(directory, "--literal-pathspecs", "add", "--", *paths, user=user)
+    git(directory, "-c", "user.name=Barn repair", "-c", "user.email=actions@users.noreply.github.com",
+        "commit", "-q", "-a", "--allow-empty", "-m", message, user=user)
+
+
+def red_green(resume, barn, user, cache, baseline, result, stream):
+    """Hold a Barn patch to CI's scripts/fuzz_red_green.py before any PR exists.
+
+    A rejected change goes back to the same Codex session with the script's
+    output, at most RED_GREEN_ROUNDS times; then the result is unresolved.
+    """
+    session = thread_id(stream)
+    base = git(barn, "merge-base", "origin/master", baseline, user=user).strip()
+    for attempt in range(RED_GREEN_ROUNDS + 1):
+        commit_all(barn, user, result["title"].strip() or "Codex repair")
+        try:
+            run("python3", "scripts/fuzz_red_green.py", "--base", base, cwd=barn, user=user, cache=cache,
+                timeout=900)
+            return result
+        except subprocess.CalledProcessError as error:
+            output = tail((error.stdout or "") + (error.stderr or ""), 100)
+        if attempt == RED_GREEN_ROUNDS or session is None:
+            return {"outcome": "unresolved", "title": result["title"], "evidence": (
+                f"{result['evidence'].rstrip()}\n\nCI's scripts/fuzz_red_green.py --base {base} still rejects "
+                f"the change after {attempt} follow-up round(s):\n```\n{output}\n```")}
+        feedback = (f"CI's scripts/fuzz_red_green.py rejects your change:\n```\n{output}\n```\n"
+                    "Fix the change (remove an input that passes on the base, or fix it) "
+                    "and return the result again.")
+        result, _ = resume(session, feedback)
+        if result["outcome"] != "patch":
+            return result
 
 
 def proposal(root, stage, number, report, user, codex):
@@ -102,18 +225,22 @@ def proposal(root, stage, number, report, user, codex):
         suite = work / "moo-conformance-tests"
         cache = work / "cache"
         clone(barn, BARN, "master", user=user)
-        if stage == "conformance":
+        if stage in {"conformance", "repair-checks"}:
             pr = report["pull"]
             git(barn, "fetch", "origin", f"refs/pull/{number}/head", user=user)
             head = pr["merge_commit_sha"] if pr["merged"] else pr["head"]["sha"]
             git(barn, "checkout", "--detach", head, user=user)
-        if stage in {"repair", "conformance"}:
+        if stage in {"repair", "conformance", "repair-checks"}:
             run("go", "mod", "download", cwd=barn, user=user, cache=cache, timeout=300)
             clone(suite, SUITE, "main", user=user)
             git(suite, "submodule", "update", "--init", "--recursive", user=user)
             # The frozen suite includes a Git dependency. Fetch it before the model's network sandbox.
             run("uv", "sync", "--frozen", "--no-python-downloads", cwd=suite, user=user,
                 cache=cache, timeout=300)
+        if stage == "repair":
+            artifact = fetch_inputs(report["item"], work, account)
+            if artifact:
+                report = {**report, "artifact": artifact}
         baseline = git(barn, "rev-parse", "HEAD", user=user).strip()
         prompt = (root / ".github" / "repair-prompts" / f"{stage}.md").read_text(encoding="utf-8")
         for name, contents in (("finding.json", report), ("result-schema.json", RESULT)):
@@ -121,20 +248,19 @@ def proposal(root, stage, number, report, user, codex):
                 os.fchmod(output.fileno(), 0o600)
                 os.fchown(output.fileno(), account.pw_uid, account.pw_gid)
                 json.dump(contents, output)
-        try:
-            stream = run(codex, "-a", "never", *codex_profile(account.pw_dir),
-                         "exec", "--json", "--add-dir", str(work),
-                         "--output-schema", str(work / "result-schema.json"),
-                         "--output-last-message", str(work / "result.json"), "-",
-                         cwd=barn, user=user, data=prompt, timeout=10800, cache=cache)
-        except subprocess.CalledProcessError as error:
-            reason, reset = classify(error.stdout or "", "codex")
-            return {"outcome": reason, "retry_at": reset}, "", baseline
-        if not (work / "result.json").is_file():
-            reason, reset = classify(stream, "codex")
-            return {"outcome": reason, "retry_at": reset}, "", baseline
-        result = json.loads(run("/usr/bin/cat", str(work / "result.json"), user=user))
+        profile = ("-a", "never", *codex_profile(account.pw_dir))
+        result_flags = ("--json", "--output-schema", str(work / "result-schema.json"),
+                        "--output-last-message", str(work / "result.json"))
+
+        def resume(session, feedback):
+            return codex_turn((codex, *profile, "exec", "resume", *result_flags, session, "-"),
+                              work, barn, user, feedback, cache)
+
+        result, stream = codex_turn((codex, *profile, "exec", "--add-dir", str(work), *result_flags, "-"),
+                                    work, barn, user, prompt, cache)
         target = suite if stage == "conformance" else barn
+        if result["outcome"] == "patch" and target == barn:
+            result = red_green(resume, barn, user, cache, baseline, result, stream)
         if result["outcome"] not in {"patch", "test"}:
             return result, "", baseline
         base = baseline if target == barn else "origin/main"
@@ -147,16 +273,20 @@ def proposal(root, stage, number, report, user, codex):
         return result, patch, baseline
 
 
-def open_pr(repository, branch, base, result, patch, number, expected=None, tested_head=None):
+def open_pr(repository, branch, base, result, patch, number, expected=None, tested_head=None, follow_up=False):
+    """Open a PR for patch, or with follow_up add it as a commit on the open
+    PR's branch, on top of expected."""
     owner = repository.split("/")[0]
     existing = api(f"repos/{repository}/pulls?state=open&head={owner}:{branch}")
-    if existing:
+    if follow_up and not existing:
+        raise ValueError(f"No open pull request on {branch} to follow up")
+    if existing and not follow_up:
         if tested_head and f"<!-- barn-tested-head: {tested_head} -->" not in (existing[0]["body"] or ""):
             raise ValueError("The existing conformance PR has no result for the current Barn head")
         return existing[0]["number"]
     with tempfile.TemporaryDirectory(prefix="barn-publish-") as temp:
         directory = Path(temp) / "repository"
-        clone(directory, repository, base)
+        clone(directory, repository, branch if follow_up else base)
         tip = git(directory, "rev-parse", "HEAD").strip()
         if expected and tip != expected:
             git(directory, "merge-base", "--is-ancestor", expected, tip)
@@ -172,14 +302,18 @@ def open_pr(repository, branch, base, result, patch, number, expected=None, test
         git(directory, "-c", "user.name=Barn repair", "-c", "user.email=actions@users.noreply.github.com",
             "commit", "-m", result["title"].strip())
         ref = f"refs/heads/{branch}"
-        if git(directory, "ls-remote", "--heads", "origin", ref).strip():
+        if not follow_up and git(directory, "ls-remote", "--heads", "origin", ref).strip():
             git(directory, "fetch", "origin", ref)
             fresh_tree = git(directory, "rev-parse", "HEAD^{tree}")
             if git(directory, "rev-parse", "FETCH_HEAD^{tree}") != fresh_tree:
                 raise ValueError("A previous attempt left a different change on the repair branch")
         else:
+            # A follow-up push is a fast-forward of expected; a branch that
+            # moved past it is refused by the remote.
             git(directory, "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
                 "push", "origin", f"HEAD:{ref}")
+    if follow_up:
+        return existing[0]["number"]
     body = result["evidence"].strip()
     body += f"\n\nFrom {BARN}#{number}." if repository == SUITE else f"\n\nFixes #{number}."
     if tested_head:
@@ -224,10 +358,61 @@ def managed_proof(number, head, suite_head, destination):
     return evidence
 
 
-def queue_repair(root, pr, suite_pr=None):
+def failed_log(urls):
+    """The last 200 lines of each failed Actions job, fetched as the publisher."""
+    sections = []
+    for url in urls:
+        job = ACTIONS_JOB.search(url)
+        if not job:
+            sections.append(f"{url}: not a GitHub Actions job; no log")
+            continue
+        try:
+            log = tail(run("gh", "run", "view", job[1], "--repo", BARN, "--job", job[2], "--log-failed",
+                           timeout=300), 200)
+        except subprocess.SubprocessError as error:
+            log = f"log unavailable: {failure_message(error)}"
+        sections.append(f"{url}\n{log}")
+    return "\n\n".join(sections)
+
+
+def send_back(args, pr, urls, commits):
+    """Give a Codex PR whose required checks failed back to Codex on its branch.
+
+    Claude PRs are followed by their own workflow run. After CHECK_ROUNDS
+    follow-up commits the PR is parked with one comment, as before.
+    """
+    number = pr["number"]
+    branch = pr["head"]["ref"]
+    if not branch.startswith("codex/"):
+        return False
+    log = failed_log(urls)
+    if commits > CHECK_ROUNDS:
+        body = (f"Required checks still fail after {CHECK_ROUNDS} Codex follow-up rounds.\n\n"
+                "Failing checks:\n" + "\n".join(f"- {url}" for url in urls) +
+                f"\n\nLast log lines:\n```\n{tail(log, 60)}\n```")
+        api(f"repos/{BARN}/issues/{number}/comments", "-X", "POST", "-f", f"body={body}")
+        return False
+    report = {"pull": pr, "failed_checks": urls, "failed_log": log, "round": commits}
+    result, patch, head = proposal(args.root, "repair-checks", number, report, args.user, args.codex)
+    print(f"repair-checks #{number}: {result['outcome']}", flush=True)
+    if result["outcome"] != "patch":
+        return False
+    open_pr(BARN, branch, "master", result, patch, number, expected=head, follow_up=True)
+    # The companion suite PR names the old head; the conformance stage writes
+    # it again, so its branch goes too (open_pr refuses a different tree there).
+    companion = companion_pull(api, number)
+    if companion:
+        api(f"repos/{SUITE}/pulls/{companion['number']}", "-X", "PATCH", "-f", "state=closed")
+        api(f"repos/{SUITE}/git/refs/heads/barn-fix/pr-{number}", "-X", "DELETE", "--silent")
+    label(number, "codex-conformance", True)
+    return SENT_BACK
+
+
+def queue_repair(args, pr, suite_pr=None):
     number = pr["number"]
     head = pr["head"]["sha"]
     suite_head = None
+    root = args.root
     with tempfile.TemporaryDirectory(prefix="barn-scope-") as temp:
         workspace = Path(temp)
         directory = workspace / "barn"
@@ -237,6 +422,7 @@ def queue_repair(root, pr, suite_pr=None):
             print(f"Repair #{number}: the Barn head moved before validation", flush=True)
             return False
         base = git(directory, "merge-base", "HEAD", head).strip()
+        commits = int(git(directory, "rev-list", "--count", f"{base}..{head}").strip())
         scope_args = ["--base", base, "--head", head]
         try:
             run("python3", str(root / "scripts" / "automatic_fix_scope.py"),
@@ -259,6 +445,9 @@ def queue_repair(root, pr, suite_pr=None):
                 return False
     try:
         verdict = wait_for_repair_checks(api, number, head, suite_head)
+    except ChecksFailed as error:
+        print(str(error), flush=True)
+        return send_back(args, pr, error.urls, commits)
     except ValueError as error:
         print(str(error), flush=True)
         return False
@@ -345,7 +534,10 @@ def process(args, stage, item):
             suite_pr = None
             api(f"repos/{BARN}/issues/{number}/comments", "-X", "POST", "-f", f"body={result['evidence']}")
         if not pr["merged"]:
-            may_queue = outcome != "toast-disagrees" and queue_repair(args.root, pr, suite_pr)
+            may_queue = outcome != "toast-disagrees" and queue_repair(args, pr, suite_pr)
+            if may_queue == SENT_BACK:
+                # Keep the codex-conformance request: the stage reruns on the follow-up head.
+                return False
             label(number, "needs-decision", not may_queue)
         return True
     if stage in {"repair", "investigation"} and outcome == "patch":
@@ -360,6 +552,10 @@ def process(args, stage, item):
     if outcome in {"completed", "not-planned"} and stage != "conformance":
         reason = "completed" if outcome == "completed" else "not_planned"
         api(f"repos/{BARN}/issues/{number}", "-X", "PATCH", "-f", "state=closed", "-f", f"state_reason={reason}")
+    elif outcome == "duplicate" and stage == "repair":
+        # repair.md: a cause shared with a named issue or PR. The evidence
+        # just posted states it, so the fuzz reporter stops commenting.
+        label(number, "fuzz-explained", True)
     else:
         label(number, "repair-needs-attention", True)
     return True
@@ -419,6 +615,8 @@ def main():
             "codex-unavailable": "Codex reported a provider error for this item",
             "claude-unavailable": "Claude reported a provider error for this item",
             "repair-needs-attention": "The repair needs a maintainer decision",
+            "fuzz-explained": ("Fuzz finding whose cause is stated on the issue; "
+                               "the fuzz reporter stops commenting on its signature"),
         }
         existing = api(f"repos/{BARN}/labels?per_page=100")
         names = {item["name"] for item in existing}
@@ -431,11 +629,7 @@ def main():
         try:
             ok = cycle(args)
         except (subprocess.SubprocessError, ValueError, URLError) as error:
-            if isinstance(error, subprocess.CalledProcessError):
-                message = f"{error.cmd[0]} exited {error.returncode}"
-            else:
-                message = f"{type(error).__name__}: {error}"
-            print(f"Repair worker could not complete its stage: {message}", flush=True)
+            print(f"Repair worker could not complete its stage: {failure_message(error)}", flush=True)
             ok = False
         if not args.interval:
             return int(not ok)

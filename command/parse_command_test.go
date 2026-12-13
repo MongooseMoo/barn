@@ -2,6 +2,7 @@ package command
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/MongooseMoo/barn/preposition"
@@ -50,8 +51,33 @@ func TestParseCommandWordAndPrepositionOrder(t *testing.T) {
 				if !slices.Equal(got.Words, tc.words) {
 					t.Fatalf("changing Args also changed Words to %q", got.Words)
 				}
+				grown := append(got.Words, "added raw word")
+				if got.Args[0] != "changed" || grown[len(grown)-1] != "added raw word" {
+					t.Fatal("appending to Words modified Args")
+				}
+				if len(got.Words) > 1 {
+					got.Words[1] = "raw word changed"
+					if got.Args[0] != "changed" {
+						t.Fatal("changing Words also changed Args")
+					}
+				}
 			}
 		})
+	}
+}
+
+func TestFindPrepositionLowercasesWithoutAllocation(t *testing.T) {
+	words := []string{strings.Repeat("UNMATCHED", 9), "İN", "FRONT", "OF", "box"}
+	allocs := testing.AllocsPerRun(20, func() {
+		if prep, start, end := findPreposition(words); prep != preposition.InFrontOf || start != 1 || end != 4 {
+			t.Fatalf("findPreposition(%q) = %v, %d, %d", words, prep, start, end)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("mixed-case preposition allocated %.0f times", allocs)
+	}
+	if prep, _, _ := findPreposition([]string{"uſing"}); prep != preposition.None {
+		t.Fatalf("preposition matched a Unicode fold outside the lowercased spelling: %v", prep)
 	}
 }
 
@@ -60,6 +86,7 @@ func BenchmarkParseCommand(b *testing.B) {
 		{"say_6words", "say these words describe my red ball"},
 		{"put_preposition", `put "red ball" in front of box`},
 		{"no_prep_8words", "inspect one two three four five six seven eight"},
+		{"uppercase_preposition", `PUT "red ball" IN FRONT OF BOX`},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			b.ReportAllocs()

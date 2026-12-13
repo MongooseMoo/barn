@@ -22,9 +22,10 @@ import (
 //     renumbered). Two INTERNAL tags live OUTSIDE that range and are never
 //     persisted or externally observable: tagNone (cleared/absent) and
 //     tagUnbound (a declared-but-unbound local).
-//   - n: the inline scalar payload, an ordinary string's byte length, or
-//     a compact small map's entry count. For scalars it holds an int64
-//     (bit-reinterpreted via uint64), a float64 (math.Float64bits), an object
+//   - n: the inline scalar payload, an ordinary string's byte length, a
+//     compact map's entry count, or an indexed list's length. For scalars,
+//     it holds an int64 (bit-reinterpreted via uint64), a float64
+//     (math.Float64bits), an object
 //     id, an error code, or a bool (0/1). Scalars carry no pointer, so they
 //     never allocate and the GC never scans them — this is the whole point of
 //     the de-box.
@@ -171,7 +172,7 @@ func (v Value) Truthy() bool {
 	case TYPE_STR:
 		return v.ref != nil
 	case TYPE_LIST:
-		return v.sliceList().Len() > 0
+		return v.listLength() > 0
 	case TYPE_MAP:
 		return v.n != 0 || v.goMap().Len() > 0
 	default:
@@ -343,7 +344,7 @@ func (v Value) Len() int {
 	case TYPE_STR:
 		return v.strByteLen()
 	case TYPE_LIST:
-		return v.sliceList().Len()
+		return v.listLength()
 	case TYPE_MAP:
 		if v.n != 0 {
 			return int(v.n)
@@ -375,8 +376,23 @@ func (v Value) strRep() *strRep {
 }
 
 func (v Value) sliceList() *sliceList {
+	if v.n != 0 {
+		return v.indexedList().contiguous()
+	}
+	return v.denseList()
+}
+
+func (v Value) denseList() *sliceList {
 	_ = payloadTag[v.tag^int32(TYPE_LIST)]
 	return (*sliceList)(v.ref)
+}
+
+func (v Value) listLength() int {
+	if v.n != 0 {
+		_ = payloadTag[v.tag^int32(TYPE_LIST)]
+		return int(v.n)
+	}
+	return v.denseList().Len()
 }
 
 func (v Value) isFlatMap() bool {

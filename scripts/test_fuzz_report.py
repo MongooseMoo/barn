@@ -382,6 +382,41 @@ class PublishTests(unittest.TestCase):
         _, github = self.run_publish(result, [self.closed_issue("2026-11-10T06:26:13Z"), open_issue])
         self.assertEqual(github.names(), ["/issues/30/comments"])
 
+    def test_open_explained_issue_gets_no_comment_and_one_summary_line(self):
+        # #1099 and #1139: the repair stated the shared cause and stopped; each
+        # cycle's comment on them carried nothing new.
+        result = summarize(["panic: failure"], "./vm", "FuzzTarget", "commit")
+        explained = {**self.closed_issue(None, number=40), "state": "open",
+                     "labels": [{"name": "claude-fix"}, {"name": "fuzz-explained"}]}
+        with tempfile.TemporaryDirectory() as directory:
+            summary = Path(directory) / "summary.md"
+            with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
+                _, github = self.run_publish(result, [explained])
+            self.assertEqual(github.names(), [])
+            self.assertEqual(summary.read_text(encoding="utf-8"),
+                             f"fuzz-signature {result[0]['signature'][:12]}: explained on #40; not commented\n")
+
+    def test_open_unexplained_issue_is_still_commented(self):
+        result = summarize(["panic: failure"], "./vm", "FuzzTarget", "commit")
+        unexplained = {**self.closed_issue(None, number=41), "state": "open",
+                       "labels": [{"name": "claude-fix"}, {"name": "repair-needs-attention"}]}
+        _, github = self.run_publish(result, [unexplained])
+        self.assertEqual(github.names(), ["/issues/41/comments"])
+
+    def test_explained_label_does_not_change_the_closed_issue_path(self):
+        result = summarize(["panic: failure"], "./vm", "FuzzTarget", "commit")
+        closed = {**self.closed_issue("2026-11-10T05:00:00Z"), "labels": [{"name": "fuzz-explained"}]}
+        _, github = self.run_publish(result, [closed])
+        self.assertEqual(github.names(),
+                         ["/commits/commit", "/issues", "/actions/workflows/claude-fix.yml/dispatches"])
+
+    def test_explained_closed_issue_does_not_silence_an_open_one(self):
+        result = summarize(["panic: failure"], "./vm", "FuzzTarget", "commit")
+        closed = {**self.closed_issue("2026-11-10T06:26:13Z"), "labels": [{"name": "fuzz-explained"}]}
+        open_issue = {**self.closed_issue(None, number=30), "state": "open", "labels": []}
+        _, github = self.run_publish(result, [closed, open_issue])
+        self.assertEqual(github.names(), ["/issues/30/comments"])
+
     def test_each_distinct_signature_is_reported_once(self):
         first = ("panic: first\ngithub.com/MongooseMoo/barn/vm.(*VM).Resume()\n /src/vm.go:1 +0x1\n"
                  "Failing input written to testdata/fuzz/FuzzTarget/aaaa\n")

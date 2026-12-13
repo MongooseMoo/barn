@@ -103,7 +103,7 @@ func TestPropTableShareGivesSiblingsOneBase(t *testing.T) {
 	if otherOwner.s.base.shape != first.s.base.shape {
 		t.Fatalf("the same slot names do not share a shape")
 	}
-	differentShape := newPropTable(1)
+	differentShape := newPropTable()
 	differentShape.put("different", inheritedSlot(Property{perms: PropRead}, 9))
 	differentShape.share(pool)
 	requireTableMatches(t, first, wantFirst, "after sharing a different shape and owner")
@@ -234,9 +234,7 @@ func TestPropTableRangeAllowsWritingTheVisitedSlot(t *testing.T) {
 	}
 }
 
-// A shared table keeps the slots it sets in a sorted slice. Writing the
-// visited slot during a range inserts into or deletes from that slice; every
-// slot must still be yielded once with the value it had before the range.
+// Changing the slot being visited must leave every other slot in the range.
 func TestPropTableRangeYieldsEachSlotsValueWhileTheBodyWrites(t *testing.T) {
 	for _, write := range []string{"put", "remove", "alternate"} {
 		set := make(map[string]Property)
@@ -332,6 +330,47 @@ func TestZeroPropTableReadsAsEmpty(t *testing.T) {
 		t.Fatalf("zero table yielded a slot")
 	}
 	table.remove("x")
+}
+
+func TestPropTableChunkChurnPreservesClones(t *testing.T) {
+	const slots = 513
+	keys := make([]string, slots)
+	baseSlots := &LoadedSlots{}
+	for i := range keys {
+		keys[i] = fmt.Sprintf("p%04d", i)
+		baseSlots.Append(placeholder(1, PropRead))
+	}
+	for _, indexed := range []bool{true, false} {
+		var table propTable
+		if indexed {
+			pool := newPropSharePool()
+			table = pool.tableFromLayout(pool.Layout(keys), baseSlots)
+		} else {
+			table = newPropTable()
+		}
+		want := make(map[string]Property, slots)
+		for i, key := range keys {
+			prop := NewProperty(types.NewInt(int64(i)), 1, PropRead, false, !indexed)
+			table.put(key, prop)
+			want[key] = prop
+		}
+		cloned := table.clone()
+		requireTableMatches(t, cloned, want, "original clone")
+		for i := len(keys) - 1; i >= 0; i-- {
+			table.remove(keys[i])
+		}
+		requireTableMatches(t, table, nil, "after deleting every slot")
+		requireTableMatches(t, cloned, want, "clone after deletions")
+		for i := len(keys) - 1; i >= 0; i-- {
+			table.put(keys[i], want[keys[i]])
+		}
+		requireTableMatches(t, table, want, "after reinstating every slot")
+		for i := 0; i < len(keys); i++ {
+			cloned.remove(keys[i])
+		}
+		requireTableMatches(t, cloned, nil, "after deleting in the clone")
+		requireTableMatches(t, table, want, "original unaffected by clone writes")
+	}
 }
 
 // BenchmarkPropTableLookup times one slot read: from a table with no base,
