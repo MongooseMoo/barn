@@ -369,6 +369,15 @@ func newSliceList2(first, second Value) *sliceList {
 	return &holder.list
 }
 
+// NewList3 stores the header and its three immutable elements together.
+func NewList3(first, second, third Value) Value {
+	holder := struct {
+		list     sliceList
+		elements [3]Value
+	}{elements: [3]Value{first, second, third}}
+	return inlineListValue(&holder.list, holder.elements[:])
+}
+
 // NewList4 stores the header and its four immutable elements together.
 func NewList4(first, second, third, fourth Value) Value {
 	holder := struct {

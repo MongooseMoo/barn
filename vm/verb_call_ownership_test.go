@@ -14,8 +14,8 @@ func TestOwnCallArgsPreservesAllBorrowedValues(t *testing.T) {
 	for _, slot := range []int{0, 1} {
 		program := new(bytecode.Program)
 		program.BuiltinSlots.Args = slot
-		for _, count := range []int{0, 1, 2, 4} {
-			borrowed := make([]types.Value, count, 4)
+		for _, count := range []int{0, 1, 2, 3, 4, 5} {
+			borrowed := make([]types.Value, count)
 			for i := range borrowed {
 				borrowed[i] = types.NewInt(int64(i + 1))
 			}
@@ -36,13 +36,35 @@ func TestOwnCallArgsPreservesAllBorrowedValues(t *testing.T) {
 	}
 }
 
+func TestOwnCallArgsFusesThreeAndFourValues(t *testing.T) {
+	program := new(bytecode.Program)
+	program.BuiltinSlots.Args = 1
+	stack := []types.Value{types.NewInt(1), types.NewInt(2), types.NewInt(3), types.NewInt(4)}
+	for _, count := range []int{3, 4} {
+		var args []types.Value
+		var list types.Value
+		allocations := testing.AllocsPerRun(100, func() {
+			args, list = ownCallArgs(program, stack[:count])
+		})
+		if !slices.Equal(args, stack[:count]) || !slices.Equal(list.Elements(), args) {
+			t.Fatalf("%d values: args=%v list=%v", count, args, list)
+		}
+		if allocations != 1 {
+			t.Errorf("%d values: %.0f allocations, want 1", count, allocations)
+		}
+	}
+}
+
 func TestVerbCallOwnsOneFinalizableArgumentAcrossSuspend(t *testing.T) {
 	for _, tc := range []struct {
-		name, call, callee string
-		want               int64
+		name, call, callee, pass string
+		count                    int
+		want                     int64
 	}{
-		{"direct with args", "return #1:forward(args[1]);", "suspend(0); return length(args);", 1},
-		{"pass without args", "return #2:forward(args[1]);", "suspend(0); return 7;", 7},
+		{"direct with one", "return #1:forward(args[1]);", "suspend(0); return length(args);", "return pass(args[1]);", 1, 1},
+		{"direct with three", "return #1:forward(args[1], 2, 3);", "suspend(0); return length(args);", "return pass(args[1]);", 3, 3},
+		{"pass with one", "return #2:forward(args[1]);", "suspend(0); return 7;", "return pass(args[1]);", 1, 7},
+		{"pass with four", "return #2:forward(args[1]);", "suspend(0); return length(args);", "return pass(args[1], 2, 3, 4);", 4, 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := newBytecodeVerbStore()
@@ -57,7 +79,7 @@ func TestVerbCallOwnsOneFinalizableArgumentAcrossSuspend(t *testing.T) {
 			if err := store.Add(testObject(anon.ID(), true)); err != nil {
 				t.Fatal(err)
 			}
-			for id, source := range []string{tc.callee, "return pass(args[1]);"} {
+			for id, source := range []string{tc.callee, tc.pass} {
 				perms := dbstore.VerbExecute | dbstore.VerbDebug
 				verb := dbstore.NewVerb([]string{"forward"}, 0, perms, dbstore.VerbArgs{}, []string{source})
 				if _, code := store.AddVerb(types.ObjID(id+1), verb); code != types.E_NONE {
@@ -77,7 +99,7 @@ func TestVerbCallOwnsOneFinalizableArgumentAcrossSuspend(t *testing.T) {
 				t.Fatalf("callee did not suspend: %+v", result)
 			}
 			frame := machine.CurrentFrame()
-			if frame.VerbLoc != 1 || len(frame.Args) != 1 || !frame.Args[0].Equal(anon) {
+			if frame.VerbLoc != 1 || len(frame.Args) != tc.count || !frame.Args[0].Equal(anon) {
 				t.Fatalf("callee definer=%d args=%v", frame.VerbLoc, frame.Args)
 			}
 			if !frame.tracksFinalizationLocals || frame.noNonLocalFinalizationRoots {
