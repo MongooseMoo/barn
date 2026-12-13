@@ -461,15 +461,15 @@ type verbDispatchMemoEntry struct {
 // lookupVerbDispatchMemo consults the store-level dispatch memo. A hit
 // replaces the per-ancestor verb-scan marks with a single txn-level
 // dependency on dispatch.shapeChangeTS (validated at commit) plus the usual read
-// mark on the resolved verb, which is re-fetched from this txn's view of the
-// definer so a concurrent code edit is seen exactly as it would be by a walk.
+// mark on the resolved verb, which is first fetched from this txn's view of
+// the definer so a concurrent code edit is seen exactly as it would be by a walk.
 // err is the "verb not found" error of a negative resolution.
 //
 // local is the txn's own record of an earlier hit on this key, if any. It
 // carries the memo entry and which of the marks this txn already holds, so a
 // verb called in a loop pays the shared map's lookup and both marks once, and a
-// repeat hit only re-checks the clock and the definer. The
-// record lives in tx.verbResolve, which is dropped wherever a binding in
+// repeat immutable hit only re-checks the clock. The record lives in
+// tx.verbResolve, which is dropped wherever a binding in
 // tx.objects is replaced or a read mark is removed, so what it says is recorded
 // still is.
 //
@@ -514,6 +514,12 @@ func (tx *StoreTxn) lookupVerbDispatchMemo(key verbResolveKey, local verbResolve
 			tx.storeVerbResolveEntry(key, local)
 		}
 		return nil, types.ObjNothing, local, entry.err, true
+	}
+	// A marked verb from an unowned definer is immutable. Rebinding the
+	// definer or dropping its read marks invalidates this local record.
+	// A transaction that began writing must still replay the memo's scans.
+	if local.verb != nil && local.memoSeen >= need {
+		return local.verb, entry.definer, local, nil, true
 	}
 	obj := tx.object(entry.definer)
 	if !validLiveObject(obj) {

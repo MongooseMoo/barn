@@ -27,6 +27,47 @@ func siteWorld(t *testing.T) *Store {
 	return s
 }
 
+func BenchmarkWarmInheritedVerbCallLookup(b *testing.B) {
+	store := NewStore()
+	for _, id := range []types.ObjID{0, 1, 2} {
+		builder := NewObjectBuilder(id)
+		if id != 0 {
+			builder.SetParents([]types.ObjID{id - 1})
+		}
+		if err := store.Add(builder.Build()); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if _, ec := store.AddVerb(0, NewVerb([]string{"look"}, 1, VerbExecute, VerbArgs{}, []string{"return 1;"})); ec != types.E_NONE {
+		b.Fatal(ec)
+	}
+	seed := store.BeginSnapshot(0)
+	_, _, err := seed.FindCallableVerb(2, "look")
+	seed.Release()
+	if err != nil {
+		b.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		site *VerbCallSite
+	}{{"static", NewVerbCallSite()}, {"dynamic", nil}} {
+		b.Run(tc.name, func(b *testing.B) {
+			tx := store.BeginSnapshot(0)
+			defer tx.Release()
+			b.ReportAllocs()
+			for b.Loop() {
+				if !tx.Valid(2) {
+					b.Fatal("receiver is invalid")
+				}
+				verb, definer, err := tx.FindCallableVerbAt(tc.site, 2, "look")
+				if err != nil || definer != 0 || tx.IsWizard(verb.Owner) {
+					b.Fatalf("unexpected resolution: owner=%d definer=%d err=%v", verb.Owner, definer, err)
+				}
+			}
+		})
+	}
+}
+
 // siteCaller makes call-dispatch lookups either from one call site or through
 // FindCallableVerb's path, so two runs of one script can be compared.
 type siteCaller struct {
