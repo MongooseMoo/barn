@@ -448,10 +448,30 @@ func (v Value) ListIndexOfScalar(needle Value, promote bool) (int, bool) {
 }
 
 // Get returns the 1-based list element, or None if out of bounds.
-func (v Value) Get(index int) Value { return v.sliceList().get(index) }
+func (v Value) Get(index int) Value {
+	if v.n != 0 {
+		return v.indexedList().get(index)
+	}
+	return v.denseList().get(index)
+}
 
 // Set returns a new list with the 1-based element set (COW).
 func (v Value) Set(index int, value Value) Value {
+	length := v.listLength()
+	if length >= indexedListMinLength {
+		if index < 1 || index > length {
+			return v
+		}
+		if value.Type() == TYPE_INT && !v.MayHoldFinalizable() {
+			previous := v.Get(index)
+			if previous.Type() == TYPE_INT {
+				if previous == value {
+					return v
+				}
+				return v.setListInteger(index, value)
+			}
+		}
+	}
 	return listValue(v.sliceList().set(index, value))
 }
 
@@ -482,7 +502,12 @@ func (v Value) Reverse() Value {
 
 // ByteSize returns the cached structural size of the list, excluding mutable
 // WAIF slot values. Use ValueBytes or a ValueSizer to include those values.
-func (v Value) ByteSize() int { return v.sliceList().byteSizeOf() }
+func (v Value) ByteSize() int {
+	if v.n != 0 {
+		return v.indexedList().base.byteSizeOf()
+	}
+	return v.denseList().byteSizeOf()
+}
 
 // Concat returns a new list with all elements of other appended (COW). When
 // either side is empty the result equals the other side, and lists are
