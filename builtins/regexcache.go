@@ -26,6 +26,14 @@ import (
 // own reference.
 const regexpCacheCap = 1024
 
+// regexpCacheByteCap bounds the pattern source the cache holds. A compiled
+// entry's size grows with its pattern (about 28 bytes per pattern byte for an
+// rmatch() entry), so the entry cap alone let one-shot long patterns, such as
+// random_bytes() used as a pattern, retain megabytes of compiled programs. The
+// budget fits the full entry cap at a 32-byte average pattern; a pattern larger
+// than the budget is compiled per call and never retained.
+const regexpCacheByteCap = 32 * 1024
+
 // regexpCacheKey must capture every input to the compiled pattern. Case and
 // anchoring are folded into the Go pattern by the callers, not into the MOO
 // pattern, so both flags are part of the key.
@@ -150,12 +158,7 @@ func cachedPCREPatternWithMode(pattern string, caseSensitive, ungreedy bool) (*p
 		entry = regexpCacheEntry{err: err}
 	}
 
-	regexpCacheMu.Lock()
-	if len(regexpCache) >= regexpCacheCap {
-		regexpCache = make(map[regexpCacheKey]regexpCacheEntry, regexpCacheCap)
-	}
-	regexpCache[key] = entry
-	regexpCacheMu.Unlock()
+	storeRegexpCacheEntry(key, entry)
 
 	return entry.pcre, entry.err
 }
@@ -259,7 +262,31 @@ func (re *mooRegexp) find(subject string) ([]int, error) {
 var (
 	regexpCacheMu sync.RWMutex
 	regexpCache   = make(map[regexpCacheKey]regexpCacheEntry)
+	// regexpCacheBytes is the summed pattern length of regexpCache's keys.
+	regexpCacheBytes int
 )
+
+// storeRegexpCacheEntry caches entry under key, dropping the whole cache first
+// when it would exceed regexpCacheCap entries or regexpCacheByteCap pattern
+// bytes.
+func storeRegexpCacheEntry(key regexpCacheKey, entry regexpCacheEntry) {
+	size := len(key.pattern)
+	if size > regexpCacheByteCap {
+		return
+	}
+	regexpCacheMu.Lock()
+	defer regexpCacheMu.Unlock()
+	if _, ok := regexpCache[key]; ok {
+		// A concurrent miss already stored this key; keep its accounting.
+		return
+	}
+	if len(regexpCache) >= regexpCacheCap || regexpCacheBytes+size > regexpCacheByteCap {
+		regexpCache = make(map[regexpCacheKey]regexpCacheEntry, regexpCacheCap)
+		regexpCacheBytes = 0
+	}
+	regexpCache[key] = entry
+	regexpCacheBytes += size
+}
 
 // cachedMOOPattern returns the compiled MOO pattern. anchored constrains
 // the starting position to byte zero for rmatch's legacy suffix scan.
@@ -275,12 +302,7 @@ func cachedMOOPattern(pattern string, caseSensitive, anchored bool) (*mooRegexp,
 
 	entry = compileMOOPattern(pattern, caseSensitive, anchored)
 
-	regexpCacheMu.Lock()
-	if len(regexpCache) >= regexpCacheCap {
-		regexpCache = make(map[regexpCacheKey]regexpCacheEntry, regexpCacheCap)
-	}
-	regexpCache[key] = entry
-	regexpCacheMu.Unlock()
+	storeRegexpCacheEntry(key, entry)
 
 	return entry.moo, entry.err
 }
@@ -305,12 +327,7 @@ func cachedMOORightmostPattern(pattern string, caseSensitive bool) (*mooRegexp, 
 
 	entry = compileMOORightmostPattern(pattern, caseSensitive)
 
-	regexpCacheMu.Lock()
-	if len(regexpCache) >= regexpCacheCap {
-		regexpCache = make(map[regexpCacheKey]regexpCacheEntry, regexpCacheCap)
-	}
-	regexpCache[key] = entry
-	regexpCacheMu.Unlock()
+	storeRegexpCacheEntry(key, entry)
 
 	return entry.moo, entry.requiresSuffixScan, entry.err
 }
@@ -522,7 +539,14 @@ func regexpNeedsSuffixContext(re *syntax.Regexp) bool {
 func resetRegexpCacheForTest() {
 	regexpCacheMu.Lock()
 	regexpCache = make(map[regexpCacheKey]regexpCacheEntry)
+	regexpCacheBytes = 0
 	regexpCacheMu.Unlock()
+}
+
+func regexpCacheBytesForTest() int {
+	regexpCacheMu.RLock()
+	defer regexpCacheMu.RUnlock()
+	return regexpCacheBytes
 }
 
 func regexpCacheLenForTest() int {
