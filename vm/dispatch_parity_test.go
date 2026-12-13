@@ -26,6 +26,12 @@ var dispatchParityCorpus = []struct {
 	{"nested_loop", "c = 0; for i in [1..30]; for j in [1..30]; c = c + 1; endfor; endfor; return c;"},
 	{"float_loop", "x = 0.0; for i in [1..200]; x = x + 1.5; endfor; return x;"},
 	{"native_unary_call", "x = 0; for i in [1..500]; x = typeof(i); endfor; return {x, ticks_left()};"},
+	{"small_unary_opcodes", `x = 0; for i in [1..500]; x = x + (i != 1) + (i <= 200) + (i >= 400) + !i + -i; endfor; return {x, ticks_left()};`},
+	{"unary_builtin_calls", `x = toint("23") + length("界a") + length({1}) + typeof([]); return {x, ticks_left()};`},
+	{"unary_builtin_errors", "return {`length(42) ! E_TYPE => 11', `toint({}) ! E_TYPE => 23'};"},
+	{"list_and_duplicate", `a = {}; b = (a = {1}); return {a, b};`},
+	{"return_through_finally", `try return 17; finally 0; endtry`},
+	{"implicit_return", `x = 1;`},
 	{"mixed_add_promotes_or_errors", "x = 1; return x + 2.5;"},
 	{"string_add", `s = "a"; for i in [1..50]; s = s + "b"; endfor; return s;`},
 	{"list_build", "l = {}; for i in [1..100]; l = {@l, i}; endfor; return l;"},
@@ -179,6 +185,16 @@ func TestDispatchFastPathParity(t *testing.T) {
 			}
 		})
 	}
+}
+
+func BenchmarkDispatchCommonOpcodes(b *testing.B) {
+	runVMBench(b, []struct{ name, code string }{
+		{"int_loop", `x = 0; for i in [1..20000]; x = x + i; endfor; return x;`},
+		{"scalar_ops", `x = 0; for i in [1..20000]; x = x + (i != 1) + (i <= 8000) + (i >= 16000) + !i + -i; endfor; return x;`},
+		{"compiled_typeof", `x = 0; for i in [1..20000]; x = x + typeof(i); endfor; return x;`},
+		{"length_and_toint", `x = 0; for i in [1..20000]; x = x + length("abc") + toint(i); endfor; return x;`},
+		{"empty_and_singleton", `for i in [1..20000]; x = {}; y = {i}; endfor; return {x, y};`},
+	})
 }
 
 func TestForListLoadReleasesPreviousLoopValue(t *testing.T) {

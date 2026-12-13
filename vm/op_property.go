@@ -13,23 +13,25 @@ import (
 // Property operations
 
 func (vm *VM) executeGetProp() error {
+	site := vm.CurrentFrame().IP
 	propNameIdx := vm.FetchByte()
 	if propNameIdx == 0xFF {
 		return vm.executeGetPropDynamic()
 	}
-	return vm.executeGetPropStatic(int(propNameIdx))
+	return vm.executeGetPropStatic(int(propNameIdx), site)
 }
 
 func (vm *VM) executeGetPropWide() error {
-	return vm.executeGetPropStatic(int(vm.ReadShort()))
+	site := vm.CurrentFrame().IP
+	return vm.executeGetPropStatic(int(vm.ReadShort()), site)
 }
 
-func (vm *VM) executeGetPropStatic(index int) error {
+func (vm *VM) executeGetPropStatic(index, site int) error {
 	propName, builtin, err := vm.staticPropertyName(index)
 	if err != nil {
 		return err
 	}
-	return vm.executeGetPropAccess(propName, builtin, propWhole)
+	return vm.executeGetPropAccessAt(propName, builtin, propWhole, site)
 }
 
 func (vm *VM) executeGetPropDynamic() error {
@@ -198,6 +200,10 @@ func (vm *VM) executeSetPropKeyed() error {
 // bytecode.IsBuiltinPropertyName(propName), which the caller has: classified at
 // compile time for a static name, at run time for a dynamic one.
 func (vm *VM) executeGetPropAccess(propName string, builtin bool, access propAccess) error {
+	return vm.executeGetPropAccessAt(propName, builtin, access, 0)
+}
+
+func (vm *VM) executeGetPropAccessAt(propName string, builtin bool, access propAccess, site int) error {
 	// Pop the object
 	objVal := vm.Pop()
 
@@ -260,9 +266,9 @@ func (vm *VM) executeGetPropAccess(propName string, builtin bool, access propAcc
 		if vm.Resumable {
 			// Only the root VM may be handed a renewed transaction: nothing
 			// above it on the Go stack holds the one it replaces.
-			prop, errCode, vm.Context.StoreTxn = txn.FindLivePropertyRenewing(objID, propName)
+			prop, errCode, vm.Context.StoreTxn = txn.FindLivePropertyAtRenewing(objID, propName, site)
 		} else {
-			prop, errCode = txn.FindLiveProperty(objID, propName)
+			prop, errCode = txn.FindLivePropertyAt(objID, propName, site)
 		}
 		if errCode != types.E_NONE && errCode != types.E_PROPNF {
 			return newMooErrorf(types.E_INVIND, "invalid object #%d", objID)

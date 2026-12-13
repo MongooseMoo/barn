@@ -167,11 +167,18 @@ func (tx *StoreTxn) FindProperty(objID types.ObjID, name string) (PropertyView, 
 // FindProperty(objID, name), with one fetch of objID for both. A missing or
 // recycled objID returns ObjectExists's code; a property it lacks, E_PROPNF.
 func (tx *StoreTxn) FindLiveProperty(objID types.ObjID, name string) (PropertyView, types.ErrorCode) {
+	return tx.FindLivePropertyAt(objID, name, 0)
+}
+
+// FindLivePropertyAt uses a VM operand offset to locate the same transaction
+// memo record before attempting a string-keyed lookup. Zero is the ordinary
+// lookup path and supplies no site hint.
+func (tx *StoreTxn) FindLivePropertyAt(objID types.ObjID, name string, site int) (PropertyView, types.ErrorCode) {
 	obj, ec := tx.existingObject(objID)
 	if ec != types.E_NONE {
 		return PropertyView{}, ec
 	}
-	prop, actualName, ec := tx.findPropertyFrom(objID, obj, name)
+	prop, actualName, ec := tx.resolvePropertyFromAt(objID, obj, name, false, site)
 	if ec != types.E_NONE {
 		return PropertyView{}, ec
 	}
@@ -205,6 +212,10 @@ func (tx *StoreTxn) findPropertyFrom(objID types.ObjID, root *Object, name strin
 }
 
 func (tx *StoreTxn) resolvePropertyFrom(objID types.ObjID, root *Object, name string, preferMemo bool) (Property, string, types.ErrorCode) {
+	return tx.resolvePropertyFromAt(objID, root, name, preferMemo, 0)
+}
+
+func (tx *StoreTxn) resolvePropertyFromAt(objID types.ObjID, root *Object, name string, preferMemo bool, site int) (Property, string, types.ErrorCode) {
 	ownedRoot := len(tx.owned) != 0 && tx.owned[objID] != 0
 	var local *propertySlotLookup
 	if ownedRoot && (!preferMemo || tx.live()) {
@@ -231,9 +242,10 @@ func (tx *StoreTxn) resolvePropertyFrom(objID types.ObjID, root *Object, name st
 	}
 	key := propResolveKey{objID: objID, name: name}
 	if cacheable && cache != nil {
-		if entry, ok := cache.entries[key]; ok {
+		if entry, ok := cache.lookup(key, site); ok {
 			if !entry.current(tx, root) {
 				delete(cache.entries, key)
+				clear(cache.sites[:])
 			} else {
 				// The marks a hit would replay are already recorded: the entry
 				// was filed by the walk or replay that made them, and every path
