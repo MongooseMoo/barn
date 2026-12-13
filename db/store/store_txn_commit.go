@@ -286,7 +286,11 @@ func (tx *StoreTxn) commitAndRenew(taskReads map[int64]TaskRow) (next *StoreTxn,
 // acquireSharedCommitGate accounts both object and task-row commit waits before
 // either path acquires publication locks.
 func (tx *StoreTxn) acquireSharedCommitGate(storage *commitgate.Grant) (*commitgate.Grant, error) {
-	started := time.Now()
+	observeWait := tx.commitWaitObserver()
+	var started time.Time
+	if tx.diag != nil || observeWait != nil {
+		started = time.Now()
+	}
 	var grant *commitgate.Grant
 	var err error
 	if tx.diag != nil {
@@ -298,9 +302,14 @@ func (tx *StoreTxn) acquireSharedCommitGate(storage *commitgate.Grant) (*commitg
 	if err != nil {
 		return nil, err
 	}
-	waited := time.Since(started)
+	waited := grant.QueuedSharedWait()
+	if !started.IsZero() {
+		waited = time.Since(started)
+	}
 	tx.store.sharedGateWaits.Add(1)
-	tx.store.sharedGateWaitNS.Add(int64(waited))
+	if waited != 0 {
+		tx.store.sharedGateWaitNS.Add(int64(waited))
+	}
 	if tx.diag != nil {
 		if grant.Blocked() {
 			tx.store.sharedGateBlocked.Add(1)
@@ -308,7 +317,7 @@ func (tx *StoreTxn) acquireSharedCommitGate(storage *commitgate.Grant) (*commitg
 		}
 		tx.diag.noteSharedGateWait(waited)
 	}
-	if observeWait := tx.commitWaitObserver(); observeWait != nil {
+	if observeWait != nil {
 		observeWait(waited, grant.Blocked())
 	}
 	return grant, nil

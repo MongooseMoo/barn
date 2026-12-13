@@ -258,6 +258,10 @@ only relevant records before sharing. The metadata tracer documented in
 Read `slow task slice` ticks and `gate_held`, external completion-to-dispatch
 `queue_wait` and `ready_to_vm`, conflict census, GC/finalization statistics, and
 goroutine stacks before adding instrumentation. CPU profiles omit off-CPU waits.
+The Go `/debug/pprof/profile` endpoint enables `moo.task` and `moo.verb` labels
+for slices that begin during its capture. Slices already executing keep the
+labels selected at their entry. Conflict census tracking also enables these
+labels at slice entry, including during profiles started outside that endpoint.
 MOO wall samples describe active execution intervals, not suspension/admission
 latency or pure CPU time. A leased running timeout needs execution/lock evidence;
 a queued or suspended timeout needs readiness/completion evidence.

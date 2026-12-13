@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 type Mode uint8
@@ -108,10 +109,11 @@ type Grant struct {
 	// when it arrived, which never waits.
 	ready chan struct{}
 	// tracked is a tracked request's record; nil for Acquire.
-	tracked *trackedRequest
-	ticket  uint64
-	state   uint32
-	mode    Mode
+	tracked          *trackedRequest
+	ticket           uint64
+	queuedSharedWait time.Duration
+	state            uint32
+	mode             Mode
 }
 
 // trackedRequest is AcquireTracked's record of a request: its label, whether
@@ -210,6 +212,10 @@ func (g *Gate) acquireSlow(ctx context.Context, mode Mode, tr *trackedRequest, c
 		}
 		return r, nil
 	}
+	var waitStart time.Time
+	if mode == Shared && tr == nil {
+		waitStart = time.Now()
+	}
 	atomic.StoreUint32(&r.state, grantQueued)
 	r.ready = make(chan struct{})
 	g.queue = append(g.queue, r)
@@ -217,6 +223,9 @@ func (g *Gate) acquireSlow(ctx context.Context, mode Mode, tr *trackedRequest, c
 	g.mu.Unlock()
 	select {
 	case <-r.ready:
+		if !waitStart.IsZero() {
+			r.queuedSharedWait = time.Since(waitStart)
+		}
 		if checkCtx {
 			return r.granted(ctx)
 		}
@@ -417,6 +426,10 @@ func (r *Grant) Release() bool {
 // Blocked reports whether a tracked request had to queue: it was not granted
 // at once when it arrived. It is false for an untracked one.
 func (r *Grant) Blocked() bool { return r.tracked != nil && r.tracked.blocked }
+
+// QueuedSharedWait is the time an untracked shared grant spent acquiring
+// ownership after it had to queue. An immediately granted request has no wait.
+func (r *Grant) QueuedSharedWait() time.Duration { return r.queuedSharedWait }
 
 // Ahead reports what was in front of a tracked exclusive request when it was
 // queued; it is empty for any other.

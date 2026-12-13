@@ -102,3 +102,31 @@ func BenchmarkTxnReadOnlyCommit(b *testing.B) {
 		tx.Release()
 	}
 }
+
+func TestReadOnlyCommitKeepsFirstPropertyMemoHitLocal(t *testing.T) {
+	s := siteWorld(t)
+	warm := s.BeginSnapshot(0)
+	if _, ec := warm.FindProperty(2, "p"); ec != types.E_NONE {
+		warm.Release()
+		t.Fatal(ec)
+	}
+	warm.Release()
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	if _, ec := tx.FindProperty(2, "p"); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	m := tx.meta
+	if m == nil || len(m.propMemoHits) != 1 || &m.propMemoHits[0] != &m.firstPropMemoHit[0] {
+		t.Fatal("first memo hit did not use local storage")
+	}
+	if ec := tx.Commit(); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	tx.Release()
+	next := s.BeginSnapshotAfter(tx)
+	defer next.Release()
+	if m.firstPropMemoHit[0] != (propResolveKey{}) || next.meta != nil && next.meta.propMemoHits != nil {
+		t.Fatal("first memo hit storage survived snapshot handoff")
+	}
+}

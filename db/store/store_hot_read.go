@@ -360,7 +360,8 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 	next.usedPropMemo = tx.usedPropMemo
 	next.propMemoDisabled = tx.propMemoDisabled
 	if tx.meta != nil && len(tx.meta.propMemoHits) > 0 {
-		next.ensureMeta().propMemoHits = slices.Clone(tx.meta.propMemoHits)
+		m := next.ensureMeta()
+		m.propMemoHits = append(m.firstPropMemoHit[:0], tx.meta.propMemoHits...)
 	}
 	if tx.diag != nil && next.diag != nil {
 		// The slots in drop are read again at the new clock.

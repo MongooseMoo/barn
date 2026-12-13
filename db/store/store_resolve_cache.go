@@ -1006,6 +1006,9 @@ func (tx *StoreTxn) replayPropMemo(key propResolveKey, name string, entry *propM
 func (tx *StoreTxn) notePropMemoHit(key propResolveKey) {
 	tx.usedPropMemo = true
 	m := tx.ensureMeta()
+	if m.propMemoHits == nil {
+		m.propMemoHits = m.firstPropMemoHit[:0]
+	}
 	m.propMemoHits = append(m.propMemoHits, key)
 }
 
@@ -1048,6 +1051,9 @@ func (tx *StoreTxn) rewalkPropMemoHits() {
 	tx.clearPropResolve()
 	for _, key := range hits {
 		tx.walkProperty(key.objID, nil, key.name)
+	}
+	if tx.meta != nil {
+		clear(tx.meta.firstPropMemoHit[:])
 	}
 }
 

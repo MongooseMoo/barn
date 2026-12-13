@@ -62,3 +62,32 @@ func TestCommitControlSurvivesHotRenewal(t *testing.T) {
 		t.Fatal("hot renewal lost the commit context or conflict identity")
 	}
 }
+
+type slowCommitContext struct {
+	context.Context
+	delay time.Duration
+}
+
+func (ctx slowCommitContext) Done() <-chan struct{} {
+	time.Sleep(ctx.delay)
+	return ctx.Context.Done()
+}
+
+func TestCommitControlTimesObservedUncontendedAcquisition(t *testing.T) {
+	s := NewStore()
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	const delay = 4 * time.Millisecond
+	var observed time.Duration
+	tx.BindCommitControl(&CommitControl{
+		Context: slowCommitContext{Context: t.Context(), delay: delay},
+		Waited:  func(wait time.Duration, blocked bool) { observed = wait },
+	})
+	tx.StageTaskRow(17, TaskRow{Owner: 3, Status: TaskRowSuspended})
+	if ec := tx.Commit(); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if observed < delay {
+		t.Fatalf("observed wait = %v, want at least %v", observed, delay)
+	}
+}
