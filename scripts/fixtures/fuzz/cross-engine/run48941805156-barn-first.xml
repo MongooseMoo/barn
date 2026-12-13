@@ -1,0 +1,1697 @@
+<?xml version='1.0' encoding='utf-8'?>
+<testsuites name="pytest tests"><testsuite name="pytest"><testcase classname="moo-conformance-tests.src.moo_conformance.test_conformance" name="test_capability_admission" time="0.312"><properties><property name="admission_context" value="same-session" /></properties></testcase><testcase classname="moo-conformance-tests.src.moo_conformance.test_conformance" name="test_yaml_conformance[cross_engine_generated.yaml::generated_00d2db2d306fcbb8]" time="0.303"><failure message="moo_conformance.server.RestartCommandError: Managed server exited before accepting connections&#10;First process return code: 1&#10;Server log: /tmp/moo_conformance_oy_dffic/server.log&#10;--- server log tail ---&#10;.new&#10;Dec 12 14:26:37: INTERN: 536 allocations saved, 3839 bytes&#10;Dec 12 14:26:37: INTERN: at end, 147 entries in a 10007 bucket hash table.&#10;Dec 12 14:26:37: CACHE: Loaded protect cache for 237 builtin functions&#10;Dec 12 14:26:37: RANDOM: seeding from /dev/urandom&#10;Dec 12 14:26:37: LISTEN: #0 now listening on 0.0.0.0 [0.0.0.0], port 61199&#10;Dec 12 14:26:37: LISTEN: #0 now listening on :: [::], port 61199&#10;Dec 12 14:26:37: ACCEPT: #-2 on 0.0.0.0 [0.0.0.0], port 61199 from localhost [127.0.0.1], port 53104&#10;Dec 12 14:26:37: CLIENT DISCONNECTED: #-2 on localhost&#10;Dec 12 14:26:37: ACCEPT: #-3 on 0.0.0.0 [0.0.0.0], port 61199 from localhost [127.0.0.1], port 53116&#10;Dec 12 14:26:37: ### WIZARDED: #40 by programmer #3&#10;Dec 12 14:26:37: #0:do_login_command (this == #0), line 17:  Wizard bit set.&#10;Dec 12 14:26:37: (End of traceback)&#10;Dec 12 14:26:37: CONNECTED: #-3 is now  (#40) on localhost&#10;Dec 12 14:26:37: CLIENT DISCONNECTED:  (#40) on localhost&#10;Dec 12 14:26:37: ### SHUTDOWN: shutdown signal received&#10;Dec 12 14:26:37: DUMPING on /tmp/moo_conformance_oy_dffic/Test.db.new.#1# ...&#10;Dec 12 14:26:37: DUMPING: Writing values pending finalization ...&#10;Dec 12 14:26:37: DUMPING: Writing forked and suspended tasks ...&#10;Dec 12 14:26:37: DUMPING: Writing list of formerly active connections ...&#10;Dec 12 14:26:37: DUMPING: Writing 41 objects ...&#10;Dec 12 14:26:37: DUMPING: Done writing 41 objects ...&#10;Dec 12 14:26:37: DUMPING: Writing 45 MOO verb programs ...&#10;Dec 12 14:26:37: DUMPING: Done writing 45 verb programs ...&#10;Dec 12 14:26:37: DUMPING on /tmp/moo_conformance_oy_dffic/Test.db.new.#1# finished&#10;time=2026-12-12T14:26:37.567Z level=INFO msg=&quot;Barn MOO Server&quot; database=/tmp/moo_conformance_oy_dffic/Test.db listeners=tcp://127.0.0.1:61199&#10;time=2026-12-12T14:26:37.584Z level=INFO msg=listening protocol=tcp port=61199 descriptor_port=61199 this=0 primary=true&#10;time=2026-12-12T14:26:37.584Z level=INFO msg=&quot;debug endpoint listening&quot; addr=127.0.0.1:40273&#10;time=2026-12-12T14:26:37.584Z level=INFO msg=&quot;operator endpoint listening&quot; addr=127.0.0.1:33677&#10;time=2026-12-12T14:26:37.585Z level=WARN msg=&quot;#0 not in it's parent's (#1) children&quot; src=startup_repair&#10;time=2026-12-12T14:26:37.585Z level=WARN msg=&quot;#2 not in it's parent's (#1) children&quot; src=startup_repair&#10;time=2026-12-12T14:26:37.585Z level=WARN msg=&quot;#3 not in it's location's (#2) contents&quot; src=startup_repair&#10;time=2026-12-12T14:26:37.585Z level=WARN msg=&quot;#3 not in it's parent's (#1) children&quot; src=startup_repair&#10;time=2026-12-12T14:26:37.585Z level=WARN msg=&quot;#4 not in it's location's (#2) contents&quot; src=startup_repair&#10;time=2026-12-12T14:26:37.585Z level=WARN msg=&quot;#4 not in it's parent's (#1) children&quot; src=startup_repair&#10;time=2026-12-12T14:26:37.585Z level=WARN msg=&quot;#5 not in it's parent's (#1) children&quot; src=startup_repair&#10;time=2026-12-12T14:26:37.585Z level=WARN msg=&quot;#6 not in it's parent's (#1) children&quot; src=startup_repair&#10;time=2026-12-12T14:26:37.585Z level=WARN msg=&quot;#7 not in it's parent's (#1) children&quot; src=startup_repair&#10;time=2026-12-12T14:26:37.589Z level=INFO msg=&quot;database loaded&quot; version=4 objects=8&#10;time=2026-12-12T14:26:37.597Z level=INFO msg=&quot;new connection&quot; addr=127.0.0.1:53136 conn_id=2&#10;time=2026-12-12T14:26:37.597Z level=INFO msg=&quot;new connection&quot; addr=127.0.0.1:53148 conn_id=3&#10;time=2026-12-12T14:26:37.598Z level=WARN msg=&quot;read error&quot; conn_id=2 err=EOF&#10;time=2026-12-12T14:26:37.599Z level=INFO msg=&quot;connection closed&quot; conn_id=2&#10;time=2026-12-12T14:26:37.599Z level=INFO msg=&quot;switched connection&quot; conn_id=3 old_player=-3 new_player=8&#10;time=2026-12-12T14:26:37.599Z level=WARN msg=&quot;already logged in via switch_player&quot; conn_id=3 player=8&#10;time=2026-12-12T14:26:37.658Z level=INFO msg=&quot;CHECKPOINTING: dump_database() requested&quot; programmer=8&#10;time=2026-12-12T14:26:37.658Z level=INFO msg=&quot;checkpoint started&quot;&#10;time=2026-12-12T14:26:37.658Z level=WARN msg=&quot;read error&quot; conn_id=3 err=EOF&#10;time=2026-12-12T14:26:37.658Z level=INFO msg=&quot;connection closed&quot; conn_id=3&#10;time=2026-12-12T14:26:37.662Z level=WARN msg=&quot;Toast could not load this checkpoint: task kept in Barn's frame form&quot; task_id=13 verb=s1 verbloc=13 this=13 reason=&quot;frame 1 (#15:exitfunc): recycle: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint&quot;&#10;time=2026-12-12T14:26:37.670Z level=INFO msg=&quot;checkpoint complete&quot; duration_ms=11&#10;time=2026-12-12T14:26:37.710Z level=INFO msg=&quot;initiating shutdown&quot; message=&quot;shutdown signal received&quot;&#10;time=2026-12-12T14:26:37.710Z level=INFO msg=&quot;shutting down&quot;&#10;time=2026-12-12T14:26:37.710Z level=INFO msg=&quot;SHUTDOWN: shutdown signal received&quot;&#10;time=2026-12-12T14:26:37.714Z level=WARN msg=&quot;Toast could not load this checkpoint: task kept in Barn's frame form&quot; task_id=13 verb=s1 verbloc=13 this=13 reason=&quot;frame 1 (#15:exitfunc): recycle: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint&quot;&#10;time=2026-12-12T14:26:37.721Z level=INFO msg=&quot;shutdown complete&quot;&#10;time=2026-12-12T14:26:37.721Z level=INFO msg=&quot;diagnostics summary&quot; tracking=false lost_commits=1 total_ticks=0 wasted_ticks=0 exclusive_holds=3 exclusive_held_ns=5195226 ticks_under_gate=0 shared_commits=26 shared_behind_exclusive=0 shared_behind_exclusive_ns=0 report=&quot;exclusive gate holds: count=3 total=5.2ms max=2.92ms ticks_under_gate=0 acquire_wait=0s holders=2\n  hold #2:eval by #-1: n=1 total=2.92ms max=2.92ms tracked=0 ticks=0 wait=0s wait_max=0s wait_p500 wait_p990 queue_depth_mean=0.00 max=0 ahead=[]\n  hold #-1: by #9:run n=2 total=2.28ms max=1.34ms tracked=0 ticks=0 wait=0s wait_max=0s wait_p500 wait_p990 queue_depth_mean=0.00 max=0 ahead=[]\nshared gate at commit: commits=26 wait=1.38ms mean=50µs behind_exclusive=0 (0.0%) behind_exclusive_wait=0s mean=0s\nconflicts: lost_commits=1 refused_renewals=0 keys=2 overflow_losses=0 sole_cause=0.0% keys_per_loss=2.00 tracking=false\n  conflict task           task 6                       lost=1      100.0% sole=0      refused=0     stale_at_read=n/a    by=[#2:eval=1]\n  conflict property-memo-shape (any property slot or ancestry) lost=1      100.0% sole=0      refused=0     stale_at_read=n/a    by=[#2:eval=1]&quot;&#10;time=2026-12-12T14:26:37.721Z level=INFO msg=&quot;operator endpoint stopped&quot;&#10;time=2026-12-12T14:26:37.721Z level=INFO msg=&quot;debug endpoint stopped&quot;&#10;Dec 12 14:26:37: *** TLS: Failed to load default certificate: error:80000002:system library::No such file or directory&#10;Dec 12 14:26:37: *** TLS: Failed to load default private key: error:10080002:BIO routines::system lib&#10;Dec 12 14:26:37: *** TLS: Private key does not match the certificate: error:0A080002:SSL routines::system lib&#10;Dec 12 14:26:37:  _   __           _____                ______&#10;Dec 12 14:26:37: ( `^` ))  ___________  /_____  _________ __  /_&#10;Dec 12 14:26:37: |     ||   __  ___/_  __/_  / / /__  __ \_  __/&#10;Dec 12 14:26:37: |     ||   _(__  ) / /_  / /_/ / _  / / // /_&#10;Dec 12 14:26:37: '-----'`   /____/  \__/  \__,_/  /_/ /_/ \__/   v2.8.0_7&#10;Dec 12 14:26:37: &#10;Dec 12 14:26:37: STARTING: Version 2.8.0_7 (64-bit) of the ToastStunt/LambdaMOO server&#10;Dec 12 14:26:37:           (Task timeouts measured in server CPU seconds.)&#10;Dec 12 14:26:37:           (Process id 3838798)&#10;Dec 12 14:26:37: !!! CMDLINE: Initial port = 61199&#10;Dec 12 14:26:37: !!! NETWORK: Outbound network connections enabled.&#10;Dec 12 14:26:37: REGISTER_NETWORK: Using OpenSSL 3.0.22 25 Aug 2026&#10;Dec 12 14:26:37: REGISTER_SQLITE: Using SQLite Library v3.40.1&#10;Dec 12 14:26:37: REGISTER_PCRE: Using PCRE2 Library v10.42 2022-12-11 (JIT)&#10;Dec 12 14:26:37: REGISTER_ARGON2: Using Argon2 version 19&#10;Dec 12 14:26:37: REGISTER_CURL: Using libcurl version libcurl/7.88.1 OpenSSL/3.0.22 zlib/1.2.13 brotli/1.0.9 zstd/1.5.4 libidn2/2.3.3 libpsl/0.21.2 (+libidn2/2.3.3) libssh2/1.10.0 nghttp2/1.52.0 librtmp/2.3 OpenLDAP/2.5.13&#10;Dec 12 14:26:37: LOADING: /tmp/moo_conformance_oy_dffic/Test.db&#10;Dec 12 14:26:37: LOADING: Reading values pending finalization ...&#10;Dec 12 14:26:37: LOADING: Reading forked and suspended tasks ...&#10;Dec 12 14:26:37: *** READ_ACTIV: Bad PC for suspended task.&#10;Dec 12 14:26:37: *** READ_VM: Bad activ number 0&#10;Dec 12 14:26:37: *** READ_TASK_QUEUE: Bad suspended task vm, count = 1&#10;Dec 12 14:26:37: *** READ_DB_FILE: Can't read task queue.&#10;Dec 12 14:26:37: *** DB_LOAD: Cannot load database!&#10;&#10;--- end server log tail ---">self = &lt;moo_conformance.server.ManagedServer object at 0x7f9af5cd4c20&gt;
+db_path = None, wait_for_port = True, ignore_sighup = False, arguments = None
+
+    def start(
+        self, db_path: Path | None = None, wait_for_port: bool = True,
+        ignore_sighup: bool = False,
+        arguments: list[str] | None = None,
+    ) -&gt; None:
+        """Start the server subprocess.
+    
+        When wait_for_port is False, the process is started and may exit on its
+        own after startup repair / dump processing without ever accepting a
+        socket connection.
+        """
+        if self._lifecycle_failure is not None:
+            raise self._lifecycle_failure
+    
+        selected_db_path = db_path if db_path is not None else self.db_path
+        previous_db_copy_path = self._db_copy_path
+        pending_copy_path: Path | None = None
+        rollback_copy_path: Path | None = None
+        db_copy_path: Path | None = None
+        use_restart_command = False
+    
+        def restore_failed_copy() -&gt; None:
+            if pending_copy_path is not None:
+                pending_copy_path.unlink(missing_ok=True)
+            if rollback_copy_path is not None and rollback_copy_path.exists():
+                if db_copy_path is None:
+                    raise RuntimeError("Managed server rollback target is missing")
+                os.replace(rollback_copy_path, db_copy_path)
+            elif (
+                db_copy_path is not None
+                and db_copy_path != previous_db_copy_path
+                and db_copy_path.exists()
+            ):
+                db_copy_path.unlink()
+    
+        try:
+            # Pick a port once (or use explicitly requested port).
+            if self._port is None:
+                if self._requested_port is not None:
+                    self._port = self._requested_port
+                else:
+                    self._port = self._find_free_port()
+    
+            # Create temp directory and copy the selected database into it.
+            created_temp_dir = self._temp_dir is None
+            if created_temp_dir:
+                self._temp_dir = tempfile.mkdtemp(prefix="moo_conformance_")
+            if self._temp_dir is None:
+                raise RuntimeError("Managed server temp directory is missing")
+    
+            if previous_db_copy_path is None or db_path is not None:
+                db_copy_path = Path(self._temp_dir, selected_db_path.name)
+            else:
+                db_copy_path = previous_db_copy_path
+    
+            manifest_path = Path(self._temp_dir, "profile.json")
+            # ToastStunt resolves file I/O paths under FILE_SUBDIR, which is "files".
+            Path(self._temp_dir, "files").mkdir(exist_ok=True)
+            self._install_exec_fixtures()
+    
+            # On the initial start, or when explicitly switching suites to a
+            # different source database, refresh the managed working copy from the
+            # selected input DB. Stage the copy first so a missing source cannot
+            # overwrite the last successfully selected working database.
+            fresh_copy = created_temp_dir or db_path is not None or not db_copy_path.exists()
+            use_restart_command = self.restart_command_template is not None and not fresh_copy
+            if fresh_copy:
+                pending_copy_path = db_copy_path.with_name(db_copy_path.name + ".pending")
+                pending_copy_path.unlink(missing_ok=True)
+                shutil.copy2(selected_db_path, pending_copy_path)
+                if db_copy_path == previous_db_copy_path and db_copy_path.exists():
+                    rollback_copy_path = db_copy_path.with_name(
+                        db_copy_path.name + ".rollback"
+                    )
+                    rollback_copy_path.unlink(missing_ok=True)
+                    os.replace(db_copy_path, rollback_copy_path)
+                os.replace(pending_copy_path, db_copy_path)
+                pending_copy_path = None
+            db_dest = db_copy_path
+    
+            for checkpoint_output in self._checkpoint_output_candidates(db_dest):
+                checkpoint_output.unlink(missing_ok=True)
+    
+            # Use forward slashes so shlex.split doesn't eat backslashes
+            db_posix = db_dest.as_posix()
+    
+            # Substitute placeholders in command template
+            command_template = (
+                self.restart_command_template if use_restart_command else self.command_template
+            )
+            assert command_template is not None
+            command = command_template.format(
+                port=self._port,
+                db=db_posix,
+                manifest=manifest_path.as_posix(),
+                server_dir=Path(self._temp_dir).as_posix(),
+                log=Path(self._temp_dir, "server.log").as_posix(),
+            )
+    
+            # Open log file for server output
+            self._log_path = os.path.join(self._temp_dir, "server.log")
+            self._log_file = open(self._log_path, "a")
+            self._log_file.flush()
+            self._process_log_offset = os.path.getsize(self._log_path)
+            self._process_file_snapshot = snapshot_regular_files(self._temp_dir)
+    
+            argv = shlex.split(command)
+            argv[1:1] = arguments or []
+            if ignore_sighup:
+                if os.name != "posix":
+                    raise ValueError("ignore_sighup requires POSIX")
+                # exec preserves the managed PID and the inherited SIG_IGN.
+                # Avoid preexec_fn, which is unsafe in a threaded harness.
+                argv = [sys.executable, "-c", (
+                    "import os,signal,sys; "
+                    "signal.signal(signal.SIGHUP, signal.SIG_IGN); "
+                    "os.execvp(sys.argv[1], sys.argv[1:])"
+                ), *argv]
+    
+            # Start server process
+            self._on_restart_command = use_restart_command
+            self._process = subprocess.Popen(
+                argv,
+                stdin=subprocess.PIPE,
+                stdout=self._log_file,
+                stderr=subprocess.STDOUT,
+                cwd=self._temp_dir,
+            )
+    
+            # Some canned DB fixtures are intended to start, repair, dump, and exit
+            # without staying up long enough for a socket handshake. Their exit is
+            # only a failure if a later operation requires a live transport.
+            if wait_for_port:
+&gt;               self._wait_for_port(timeout=30.0)
+
+moo-conformance-tests/src/moo_conformance/server.py:497: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;moo_conformance.server.ManagedServer object at 0x7f9af5cd4c20&gt;
+timeout = 30.0
+
+    def _wait_for_port(self, timeout: float = 30.0) -&gt; None:
+        """Poll until the server port accepts connections."""
+        assert self._port is not None
+        deadline = time.monotonic() + timeout
+    
+        while time.monotonic() &lt; deadline:
+            # Check if process died
+            if self._process is not None and self._process.poll() is not None:
+&gt;               raise self._record_lifecycle_failure(
+                    self._with_port_sockets(
+                        "Managed server exited before accepting connections"
+                    ),
+                    returncode=self._process.returncode,
+                )
+E               moo_conformance.server.ManagedServerLifecycleError: Managed server exited before accepting connections
+E               First process return code: 1
+E               Server log: /tmp/moo_conformance_oy_dffic/server.log
+E               --- server log tail ---
+E               .new
+E               Dec 12 14:26:37: INTERN: 536 allocations saved, 3839 bytes
+E               Dec 12 14:26:37: INTERN: at end, 147 entries in a 10007 bucket hash table.
+E               Dec 12 14:26:37: CACHE: Loaded protect cache for 237 builtin functions
+E               Dec 12 14:26:37: RANDOM: seeding from /dev/urandom
+E               Dec 12 14:26:37: LISTEN: #0 now listening on 0.0.0.0 [0.0.0.0], port 61199
+E               Dec 12 14:26:37: LISTEN: #0 now listening on :: [::], port 61199
+E               Dec 12 14:26:37: ACCEPT: #-2 on 0.0.0.0 [0.0.0.0], port 61199 from localhost [127.0.0.1], port 53104
+E               Dec 12 14:26:37: CLIENT DISCONNECTED: #-2 on localhost
+E               Dec 12 14:26:37: ACCEPT: #-3 on 0.0.0.0 [0.0.0.0], port 61199 from localhost [127.0.0.1], port 53116
+E               Dec 12 14:26:37: ### WIZARDED: #40 by programmer #3
+E               Dec 12 14:26:37: #0:do_login_command (this == #0), line 17:  Wizard bit set.
+E               Dec 12 14:26:37: (End of traceback)
+E               Dec 12 14:26:37: CONNECTED: #-3 is now  (#40) on localhost
+E               Dec 12 14:26:37: CLIENT DISCONNECTED:  (#40) on localhost
+E               Dec 12 14:26:37: ### SHUTDOWN: shutdown signal received
+E               Dec 12 14:26:37: DUMPING on /tmp/moo_conformance_oy_dffic/Test.db.new.#1# ...
+E               Dec 12 14:26:37: DUMPING: Writing values pending finalization ...
+E               Dec 12 14:26:37: DUMPING: Writing forked and suspended tasks ...
+E               Dec 12 14:26:37: DUMPING: Writing list of formerly active connections ...
+E               Dec 12 14:26:37: DUMPING: Writing 41 objects ...
+E               Dec 12 14:26:37: DUMPING: Done writing 41 objects ...
+E               Dec 12 14:26:37: DUMPING: Writing 45 MOO verb programs ...
+E               Dec 12 14:26:37: DUMPING: Done writing 45 verb programs ...
+E               Dec 12 14:26:37: DUMPING on /tmp/moo_conformance_oy_dffic/Test.db.new.#1# finished
+E               time=2026-12-12T14:26:37.567Z level=INFO msg="Barn MOO Server" database=/tmp/moo_conformance_oy_dffic/Test.db listeners=tcp://127.0.0.1:61199
+E               time=2026-12-12T14:26:37.584Z level=INFO msg=listening protocol=tcp port=61199 descriptor_port=61199 this=0 primary=true
+E               time=2026-12-12T14:26:37.584Z level=INFO msg="debug endpoint listening" addr=127.0.0.1:40273
+E               time=2026-12-12T14:26:37.584Z level=INFO msg="operator endpoint listening" addr=127.0.0.1:33677
+E               time=2026-12-12T14:26:37.585Z level=WARN msg="#0 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:26:37.585Z level=WARN msg="#2 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:26:37.585Z level=WARN msg="#3 not in it's location's (#2) contents" src=startup_repair
+E               time=2026-12-12T14:26:37.585Z level=WARN msg="#3 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:26:37.585Z level=WARN msg="#4 not in it's location's (#2) contents" src=startup_repair
+E               time=2026-12-12T14:26:37.585Z level=WARN msg="#4 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:26:37.585Z level=WARN msg="#5 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:26:37.585Z level=WARN msg="#6 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:26:37.585Z level=WARN msg="#7 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:26:37.589Z level=INFO msg="database loaded" version=4 objects=8
+E               time=2026-12-12T14:26:37.597Z level=INFO msg="new connection" addr=127.0.0.1:53136 conn_id=2
+E               time=2026-12-12T14:26:37.597Z level=INFO msg="new connection" addr=127.0.0.1:53148 conn_id=3
+E               time=2026-12-12T14:26:37.598Z level=WARN msg="read error" conn_id=2 err=EOF
+E               time=2026-12-12T14:26:37.599Z level=INFO msg="connection closed" conn_id=2
+E               time=2026-12-12T14:26:37.599Z level=INFO msg="switched connection" conn_id=3 old_player=-3 new_player=8
+E               time=2026-12-12T14:26:37.599Z level=WARN msg="already logged in via switch_player" conn_id=3 player=8
+E               time=2026-12-12T14:26:37.658Z level=INFO msg="CHECKPOINTING: dump_database() requested" programmer=8
+E               time=2026-12-12T14:26:37.658Z level=INFO msg="checkpoint started"
+E               time=2026-12-12T14:26:37.658Z level=WARN msg="read error" conn_id=3 err=EOF
+E               time=2026-12-12T14:26:37.658Z level=INFO msg="connection closed" conn_id=3
+E               time=2026-12-12T14:26:37.662Z level=WARN msg="Toast could not load this checkpoint: task kept in Barn's frame form" task_id=13 verb=s1 verbloc=13 this=13 reason="frame 1 (#15:exitfunc): recycle: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint"
+E               time=2026-12-12T14:26:37.670Z level=INFO msg="checkpoint complete" duration_ms=11
+E               time=2026-12-12T14:26:37.710Z level=INFO msg="initiating shutdown" message="shutdown signal received"
+E               time=2026-12-12T14:26:37.710Z level=INFO msg="shutting down"
+E               time=2026-12-12T14:26:37.710Z level=INFO msg="SHUTDOWN: shutdown signal received"
+E               time=2026-12-12T14:26:37.714Z level=WARN msg="Toast could not load this checkpoint: task kept in Barn's frame form" task_id=13 verb=s1 verbloc=13 this=13 reason="frame 1 (#15:exitfunc): recycle: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint"
+E               time=2026-12-12T14:26:37.721Z level=INFO msg="shutdown complete"
+E               time=2026-12-12T14:26:37.721Z level=INFO msg="diagnostics summary" tracking=false lost_commits=1 total_ticks=0 wasted_ticks=0 exclusive_holds=3 exclusive_held_ns=5195226 ticks_under_gate=0 shared_commits=26 shared_behind_exclusive=0 shared_behind_exclusive_ns=0 report="exclusive gate holds: count=3 total=5.2ms max=2.92ms ticks_under_gate=0 acquire_wait=0s holders=2\n  hold #2:eval by #-1: n=1 total=2.92ms max=2.92ms tracked=0 ticks=0 wait=0s wait_max=0s wait_p500 wait_p990 queue_depth_mean=0.00 max=0 ahead=[]\n  hold #-1: by #9:run n=2 total=2.28ms max=1.34ms tracked=0 ticks=0 wait=0s wait_max=0s wait_p500 wait_p990 queue_depth_mean=0.00 max=0 ahead=[]\nshared gate at commit: commits=26 wait=1.38ms mean=50µs behind_exclusive=0 (0.0%) behind_exclusive_wait=0s mean=0s\nconflicts: lost_commits=1 refused_renewals=0 keys=2 overflow_losses=0 sole_cause=0.0% keys_per_loss=2.00 tracking=false\n  conflict task           task 6                       lost=1      100.0% sole=0      refused=0     stale_at_read=n/a    by=[#2:eval=1]\n  conflict property-memo-shape (any property slot or ancestry) lost=1      100.0% sole=0      refused=0     stale_at_read=n/a    by=[#2:eval=1]"
+E               time=2026-12-12T14:26:37.721Z level=INFO msg="operator endpoint stopped"
+E               time=2026-12-12T14:26:37.721Z level=INFO msg="debug endpoint stopped"
+E               Dec 12 14:26:37: *** TLS: Failed to load default certificate: error:80000002:system library::No such file or directory
+E               Dec 12 14:26:37: *** TLS: Failed to load default private key: error:10080002:BIO routines::system lib
+E               Dec 12 14:26:37: *** TLS: Private key does not match the certificate: error:0A080002:SSL routines::system lib
+E               Dec 12 14:26:37:  _   __           _____                ______
+E               Dec 12 14:26:37: ( `^` ))  ___________  /_____  _________ __  /_
+E               Dec 12 14:26:37: |     ||   __  ___/_  __/_  / / /__  __ \_  __/
+E               Dec 12 14:26:37: |     ||   _(__  ) / /_  / /_/ / _  / / // /_
+E               Dec 12 14:26:37: '-----'`   /____/  \__/  \__,_/  /_/ /_/ \__/   v2.8.0_7
+E               Dec 12 14:26:37: 
+E               Dec 12 14:26:37: STARTING: Version 2.8.0_7 (64-bit) of the ToastStunt/LambdaMOO server
+E               Dec 12 14:26:37:           (Task timeouts measured in server CPU seconds.)
+E               Dec 12 14:26:37:           (Process id 3838798)
+E               Dec 12 14:26:37: !!! CMDLINE: Initial port = 61199
+E               Dec 12 14:26:37: !!! NETWORK: Outbound network connections enabled.
+E               Dec 12 14:26:37: REGISTER_NETWORK: Using OpenSSL 3.0.22 25 Aug 2026
+E               Dec 12 14:26:37: REGISTER_SQLITE: Using SQLite Library v3.40.1
+E               Dec 12 14:26:37: REGISTER_PCRE: Using PCRE2 Library v10.42 2022-12-11 (JIT)
+E               Dec 12 14:26:37: REGISTER_ARGON2: Using Argon2 version 19
+E               Dec 12 14:26:37: REGISTER_CURL: Using libcurl version libcurl/7.88.1 OpenSSL/3.0.22 zlib/1.2.13 brotli/1.0.9 zstd/1.5.4 libidn2/2.3.3 libpsl/0.21.2 (+libidn2/2.3.3) libssh2/1.10.0 nghttp2/1.52.0 librtmp/2.3 OpenLDAP/2.5.13
+E               Dec 12 14:26:37: LOADING: /tmp/moo_conformance_oy_dffic/Test.db
+E               Dec 12 14:26:37: LOADING: Reading values pending finalization ...
+E               Dec 12 14:26:37: LOADING: Reading forked and suspended tasks ...
+E               Dec 12 14:26:37: *** READ_ACTIV: Bad PC for suspended task.
+E               Dec 12 14:26:37: *** READ_VM: Bad activ number 0
+E               Dec 12 14:26:37: *** READ_TASK_QUEUE: Bad suspended task vm, count = 1
+E               Dec 12 14:26:37: *** READ_DB_FILE: Can't read task queue.
+E               Dec 12 14:26:37: *** DB_LOAD: Cannot load database!
+E               
+E               --- end server log tail ---
+
+moo-conformance-tests/src/moo_conformance/server.py:820: ManagedServerLifecycleError
+
+The above exception was the direct cause of the following exception:
+
+runner = &lt;moo_conformance.runner.YamlTestRunner object at 0x7f9af5cd4d70&gt;
+yaml_test_case = (MooTestSuite(name='cross_engine_generated', description='Generated suspended-stack programs resumed by the other engi...ange=None, satisfies=None, notifications=None, output=None), cleanup=[], timeout_ms=120000, provides=None, assumes=[]))
+moo_config = {'log_file': '/tmp/moo_conformance_oy_dffic/server.log', 'managed_server': '1', 'named_log_file': None, 'posix_signals': '1', ...}
+case_profile_features = {'builtin.abs': 'present', 'builtin.acos': 'present', 'builtin.acosh': 'present', 'builtin.add_property': 'present', ...}
+
+    @pytest.mark.conformance
+    def test_yaml_conformance(runner, yaml_test_case, moo_config, case_profile_features):
+        """Run a single YAML test case.
+    
+        Args:
+            runner: YamlTestRunner fixture
+            yaml_test_case: (suite, test) tuple from parametrization
+            moo_config: dict of available config values for requires.config checks
+            case_profile_features: declared capabilities for this selection profile
+        """
+        suite, test = yaml_test_case
+    
+        _skip_declared_yaml_case(suite, test)
+    
+        _enforce_suite_config_requirements(suite, moo_config)
+        runner.prepare_suite_environment(suite)
+        _enforce_suite_requirements(suite, runner, moo_config, case_profile_features)
+        _enforce_skip_condition(test, runner, case_profile_features)
+        _enforce_test_requirements(test, runner, case_profile_features)
+    
+        if _uses_managed_restart(test) and moo_config.get("managed_server") is None:
+            pytest.skip(config_skip_reason("managed_server"))
+    
+        # With --restart-server-command this test continues on a second engine,
+        # which must meet the same requirements.
+        restart_engine = getattr(runner, "restart_engine", None)
+        if restart_engine is not None and keeps_database_across_restart(test):
+            restart_config = {**moo_config, "named_log_file": restart_engine.named_log_file}
+            with _probing_restart_engine():
+                _enforce_suite_requirements(
+                    suite, restart_engine, restart_config, restart_engine.profile_features
+                )
+                _enforce_skip_condition(test, restart_engine, restart_engine.profile_features)
+                _enforce_test_requirements(test, restart_engine, restart_engine.profile_features)
+    
+        # Run suite setup if not already done
+        runner.run_suite_setup(suite)
+    
+        # Run the test
+&gt;       runner.run_test(test)
+
+moo-conformance-tests/src/moo_conformance/test_conformance.py:498: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+moo-conformance-tests/src/moo_conformance/runner.py:477: in run_test
+    self._run_test(test)
+moo-conformance-tests/src/moo_conformance/runner.py:508: in _run_test
+    self._execute_steps(test)
+moo-conformance-tests/src/moo_conformance/runner.py:777: in _execute_steps
+    self._execute_restart_server(
+moo-conformance-tests/src/moo_conformance/runner.py:1013: in _execute_restart_server
+    self.managed_server.restart(
+moo-conformance-tests/src/moo_conformance/server.py:693: in restart
+    self.start(wait_for_port=wait_for_port)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;moo_conformance.server.ManagedServer object at 0x7f9af5cd4c20&gt;
+db_path = None, wait_for_port = True, ignore_sighup = False, arguments = None
+
+    def start(
+        self, db_path: Path | None = None, wait_for_port: bool = True,
+        ignore_sighup: bool = False,
+        arguments: list[str] | None = None,
+    ) -&gt; None:
+        """Start the server subprocess.
+    
+        When wait_for_port is False, the process is started and may exit on its
+        own after startup repair / dump processing without ever accepting a
+        socket connection.
+        """
+        if self._lifecycle_failure is not None:
+            raise self._lifecycle_failure
+    
+        selected_db_path = db_path if db_path is not None else self.db_path
+        previous_db_copy_path = self._db_copy_path
+        pending_copy_path: Path | None = None
+        rollback_copy_path: Path | None = None
+        db_copy_path: Path | None = None
+        use_restart_command = False
+    
+        def restore_failed_copy() -&gt; None:
+            if pending_copy_path is not None:
+                pending_copy_path.unlink(missing_ok=True)
+            if rollback_copy_path is not None and rollback_copy_path.exists():
+                if db_copy_path is None:
+                    raise RuntimeError("Managed server rollback target is missing")
+                os.replace(rollback_copy_path, db_copy_path)
+            elif (
+                db_copy_path is not None
+                and db_copy_path != previous_db_copy_path
+                and db_copy_path.exists()
+            ):
+                db_copy_path.unlink()
+    
+        try:
+            # Pick a port once (or use explicitly requested port).
+            if self._port is None:
+                if self._requested_port is not None:
+                    self._port = self._requested_port
+                else:
+                    self._port = self._find_free_port()
+    
+            # Create temp directory and copy the selected database into it.
+            created_temp_dir = self._temp_dir is None
+            if created_temp_dir:
+                self._temp_dir = tempfile.mkdtemp(prefix="moo_conformance_")
+            if self._temp_dir is None:
+                raise RuntimeError("Managed server temp directory is missing")
+    
+            if previous_db_copy_path is None or db_path is not None:
+                db_copy_path = Path(self._temp_dir, selected_db_path.name)
+            else:
+                db_copy_path = previous_db_copy_path
+    
+            manifest_path = Path(self._temp_dir, "profile.json")
+            # ToastStunt resolves file I/O paths under FILE_SUBDIR, which is "files".
+            Path(self._temp_dir, "files").mkdir(exist_ok=True)
+            self._install_exec_fixtures()
+    
+            # On the initial start, or when explicitly switching suites to a
+            # different source database, refresh the managed working copy from the
+            # selected input DB. Stage the copy first so a missing source cannot
+            # overwrite the last successfully selected working database.
+            fresh_copy = created_temp_dir or db_path is not None or not db_copy_path.exists()
+            use_restart_command = self.restart_command_template is not None and not fresh_copy
+            if fresh_copy:
+                pending_copy_path = db_copy_path.with_name(db_copy_path.name + ".pending")
+                pending_copy_path.unlink(missing_ok=True)
+                shutil.copy2(selected_db_path, pending_copy_path)
+                if db_copy_path == previous_db_copy_path and db_copy_path.exists():
+                    rollback_copy_path = db_copy_path.with_name(
+                        db_copy_path.name + ".rollback"
+                    )
+                    rollback_copy_path.unlink(missing_ok=True)
+                    os.replace(db_copy_path, rollback_copy_path)
+                os.replace(pending_copy_path, db_copy_path)
+                pending_copy_path = None
+            db_dest = db_copy_path
+    
+            for checkpoint_output in self._checkpoint_output_candidates(db_dest):
+                checkpoint_output.unlink(missing_ok=True)
+    
+            # Use forward slashes so shlex.split doesn't eat backslashes
+            db_posix = db_dest.as_posix()
+    
+            # Substitute placeholders in command template
+            command_template = (
+                self.restart_command_template if use_restart_command else self.command_template
+            )
+            assert command_template is not None
+            command = command_template.format(
+                port=self._port,
+                db=db_posix,
+                manifest=manifest_path.as_posix(),
+                server_dir=Path(self._temp_dir).as_posix(),
+                log=Path(self._temp_dir, "server.log").as_posix(),
+            )
+    
+            # Open log file for server output
+            self._log_path = os.path.join(self._temp_dir, "server.log")
+            self._log_file = open(self._log_path, "a")
+            self._log_file.flush()
+            self._process_log_offset = os.path.getsize(self._log_path)
+            self._process_file_snapshot = snapshot_regular_files(self._temp_dir)
+    
+            argv = shlex.split(command)
+            argv[1:1] = arguments or []
+            if ignore_sighup:
+                if os.name != "posix":
+                    raise ValueError("ignore_sighup requires POSIX")
+                # exec preserves the managed PID and the inherited SIG_IGN.
+                # Avoid preexec_fn, which is unsafe in a threaded harness.
+                argv = [sys.executable, "-c", (
+                    "import os,signal,sys; "
+                    "signal.signal(signal.SIGHUP, signal.SIG_IGN); "
+                    "os.execvp(sys.argv[1], sys.argv[1:])"
+                ), *argv]
+    
+            # Start server process
+            self._on_restart_command = use_restart_command
+            self._process = subprocess.Popen(
+                argv,
+                stdin=subprocess.PIPE,
+                stdout=self._log_file,
+                stderr=subprocess.STDOUT,
+                cwd=self._temp_dir,
+            )
+    
+            # Some canned DB fixtures are intended to start, repair, dump, and exit
+            # without staying up long enough for a socket handshake. Their exit is
+            # only a failure if a later operation requires a live transport.
+            if wait_for_port:
+                self._wait_for_port(timeout=30.0)
+    
+            if rollback_copy_path is not None:
+                rollback_copy_path.unlink(missing_ok=True)
+            if (
+                previous_db_copy_path is not None
+                and previous_db_copy_path != db_copy_path
+                and previous_db_copy_path.exists()
+            ):
+                previous_db_copy_path.unlink()
+            self.db_path = selected_db_path
+            self._db_copy_path = db_copy_path
+            self._manifest_path = manifest_path
+        except ManagedServerLifecycleError as restart_failure:
+            self.stop(preserve_temp=True)
+            restore_failed_copy()
+            if use_restart_command:
+                # The other engine rejecting this database is the restarting
+                # test's result, not the end of the session.
+                self._lifecycle_failure = None
+&gt;               raise RestartCommandError(str(restart_failure)) from restart_failure
+E               moo_conformance.server.RestartCommandError: Managed server exited before accepting connections
+E               First process return code: 1
+E               Server log: /tmp/moo_conformance_oy_dffic/server.log
+E               --- server log tail ---
+E               .new
+E               Dec 12 14:26:37: INTERN: 536 allocations saved, 3839 bytes
+E               Dec 12 14:26:37: INTERN: at end, 147 entries in a 10007 bucket hash table.
+E               Dec 12 14:26:37: CACHE: Loaded protect cache for 237 builtin functions
+E               Dec 12 14:26:37: RANDOM: seeding from /dev/urandom
+E               Dec 12 14:26:37: LISTEN: #0 now listening on 0.0.0.0 [0.0.0.0], port 61199
+E               Dec 12 14:26:37: LISTEN: #0 now listening on :: [::], port 61199
+E               Dec 12 14:26:37: ACCEPT: #-2 on 0.0.0.0 [0.0.0.0], port 61199 from localhost [127.0.0.1], port 53104
+E               Dec 12 14:26:37: CLIENT DISCONNECTED: #-2 on localhost
+E               Dec 12 14:26:37: ACCEPT: #-3 on 0.0.0.0 [0.0.0.0], port 61199 from localhost [127.0.0.1], port 53116
+E               Dec 12 14:26:37: ### WIZARDED: #40 by programmer #3
+E               Dec 12 14:26:37: #0:do_login_command (this == #0), line 17:  Wizard bit set.
+E               Dec 12 14:26:37: (End of traceback)
+E               Dec 12 14:26:37: CONNECTED: #-3 is now  (#40) on localhost
+E               Dec 12 14:26:37: CLIENT DISCONNECTED:  (#40) on localhost
+E               Dec 12 14:26:37: ### SHUTDOWN: shutdown signal received
+E               Dec 12 14:26:37: DUMPING on /tmp/moo_conformance_oy_dffic/Test.db.new.#1# ...
+E               Dec 12 14:26:37: DUMPING: Writing values pending finalization ...
+E               Dec 12 14:26:37: DUMPING: Writing forked and suspended tasks ...
+E               Dec 12 14:26:37: DUMPING: Writing list of formerly active connections ...
+E               Dec 12 14:26:37: DUMPING: Writing 41 objects ...
+E               Dec 12 14:26:37: DUMPING: Done writing 41 objects ...
+E               Dec 12 14:26:37: DUMPING: Writing 45 MOO verb programs ...
+E               Dec 12 14:26:37: DUMPING: Done writing 45 verb programs ...
+E               Dec 12 14:26:37: DUMPING on /tmp/moo_conformance_oy_dffic/Test.db.new.#1# finished
+E               time=2026-12-12T14:26:37.567Z level=INFO msg="Barn MOO Server" database=/tmp/moo_conformance_oy_dffic/Test.db listeners=tcp://127.0.0.1:61199
+E               time=2026-12-12T14:26:37.584Z level=INFO msg=listening protocol=tcp port=61199 descriptor_port=61199 this=0 primary=true
+E               time=2026-12-12T14:26:37.584Z level=INFO msg="debug endpoint listening" addr=127.0.0.1:40273
+E               time=2026-12-12T14:26:37.584Z level=INFO msg="operator endpoint listening" addr=127.0.0.1:33677
+E               time=2026-12-12T14:26:37.585Z level=WARN msg="#0 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:26:37.585Z level=WARN msg="#2 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:26:37.585Z level=WARN msg="#3 not in it's location's (#2) contents" src=startup_repair
+E               time=2026-12-12T14:26:37.585Z level=WARN msg="#3 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:26:37.585Z level=WARN msg="#4 not in it's location's (#2) contents" src=startup_repair
+E               time=2026-12-12T14:26:37.585Z level=WARN msg="#4 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:26:37.585Z level=WARN msg="#5 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:26:37.585Z level=WARN msg="#6 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:26:37.585Z level=WARN msg="#7 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:26:37.589Z level=INFO msg="database loaded" version=4 objects=8
+E               time=2026-12-12T14:26:37.597Z level=INFO msg="new connection" addr=127.0.0.1:53136 conn_id=2
+E               time=2026-12-12T14:26:37.597Z level=INFO msg="new connection" addr=127.0.0.1:53148 conn_id=3
+E               time=2026-12-12T14:26:37.598Z level=WARN msg="read error" conn_id=2 err=EOF
+E               time=2026-12-12T14:26:37.599Z level=INFO msg="connection closed" conn_id=2
+E               time=2026-12-12T14:26:37.599Z level=INFO msg="switched connection" conn_id=3 old_player=-3 new_player=8
+E               time=2026-12-12T14:26:37.599Z level=WARN msg="already logged in via switch_player" conn_id=3 player=8
+E               time=2026-12-12T14:26:37.658Z level=INFO msg="CHECKPOINTING: dump_database() requested" programmer=8
+E               time=2026-12-12T14:26:37.658Z level=INFO msg="checkpoint started"
+E               time=2026-12-12T14:26:37.658Z level=WARN msg="read error" conn_id=3 err=EOF
+E               time=2026-12-12T14:26:37.658Z level=INFO msg="connection closed" conn_id=3
+E               time=2026-12-12T14:26:37.662Z level=WARN msg="Toast could not load this checkpoint: task kept in Barn's frame form" task_id=13 verb=s1 verbloc=13 this=13 reason="frame 1 (#15:exitfunc): recycle: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint"
+E               time=2026-12-12T14:26:37.670Z level=INFO msg="checkpoint complete" duration_ms=11
+E               time=2026-12-12T14:26:37.710Z level=INFO msg="initiating shutdown" message="shutdown signal received"
+E               time=2026-12-12T14:26:37.710Z level=INFO msg="shutting down"
+E               time=2026-12-12T14:26:37.710Z level=INFO msg="SHUTDOWN: shutdown signal received"
+E               time=2026-12-12T14:26:37.714Z level=WARN msg="Toast could not load this checkpoint: task kept in Barn's frame form" task_id=13 verb=s1 verbloc=13 this=13 reason="frame 1 (#15:exitfunc): recycle: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint"
+E               time=2026-12-12T14:26:37.721Z level=INFO msg="shutdown complete"
+E               time=2026-12-12T14:26:37.721Z level=INFO msg="diagnostics summary" tracking=false lost_commits=1 total_ticks=0 wasted_ticks=0 exclusive_holds=3 exclusive_held_ns=5195226 ticks_under_gate=0 shared_commits=26 shared_behind_exclusive=0 shared_behind_exclusive_ns=0 report="exclusive gate holds: count=3 total=5.2ms max=2.92ms ticks_under_gate=0 acquire_wait=0s holders=2\n  hold #2:eval by #-1: n=1 total=2.92ms max=2.92ms tracked=0 ticks=0 wait=0s wait_max=0s wait_p500 wait_p990 queue_depth_mean=0.00 max=0 ahead=[]\n  hold #-1: by #9:run n=2 total=2.28ms max=1.34ms tracked=0 ticks=0 wait=0s wait_max=0s wait_p500 wait_p990 queue_depth_mean=0.00 max=0 ahead=[]\nshared gate at commit: commits=26 wait=1.38ms mean=50µs behind_exclusive=0 (0.0%) behind_exclusive_wait=0s mean=0s\nconflicts: lost_commits=1 refused_renewals=0 keys=2 overflow_losses=0 sole_cause=0.0% keys_per_loss=2.00 tracking=false\n  conflict task           task 6                       lost=1      100.0% sole=0      refused=0     stale_at_read=n/a    by=[#2:eval=1]\n  conflict property-memo-shape (any property slot or ancestry) lost=1      100.0% sole=0      refused=0     stale_at_read=n/a    by=[#2:eval=1]"
+E               time=2026-12-12T14:26:37.721Z level=INFO msg="operator endpoint stopped"
+E               time=2026-12-12T14:26:37.721Z level=INFO msg="debug endpoint stopped"
+E               Dec 12 14:26:37: *** TLS: Failed to load default certificate: error:80000002:system library::No such file or directory
+E               Dec 12 14:26:37: *** TLS: Failed to load default private key: error:10080002:BIO routines::system lib
+E               Dec 12 14:26:37: *** TLS: Private key does not match the certificate: error:0A080002:SSL routines::system lib
+E               Dec 12 14:26:37:  _   __           _____                ______
+E               Dec 12 14:26:37: ( `^` ))  ___________  /_____  _________ __  /_
+E               Dec 12 14:26:37: |     ||   __  ___/_  __/_  / / /__  __ \_  __/
+E               Dec 12 14:26:37: |     ||   _(__  ) / /_  / /_/ / _  / / // /_
+E               Dec 12 14:26:37: '-----'`   /____/  \__/  \__,_/  /_/ /_/ \__/   v2.8.0_7
+E               Dec 12 14:26:37: 
+E               Dec 12 14:26:37: STARTING: Version 2.8.0_7 (64-bit) of the ToastStunt/LambdaMOO server
+E               Dec 12 14:26:37:           (Task timeouts measured in server CPU seconds.)
+E               Dec 12 14:26:37:           (Process id 3838798)
+E               Dec 12 14:26:37: !!! CMDLINE: Initial port = 61199
+E               Dec 12 14:26:37: !!! NETWORK: Outbound network connections enabled.
+E               Dec 12 14:26:37: REGISTER_NETWORK: Using OpenSSL 3.0.22 25 Aug 2026
+E               Dec 12 14:26:37: REGISTER_SQLITE: Using SQLite Library v3.40.1
+E               Dec 12 14:26:37: REGISTER_PCRE: Using PCRE2 Library v10.42 2022-12-11 (JIT)
+E               Dec 12 14:26:37: REGISTER_ARGON2: Using Argon2 version 19
+E               Dec 12 14:26:37: REGISTER_CURL: Using libcurl version libcurl/7.88.1 OpenSSL/3.0.22 zlib/1.2.13 brotli/1.0.9 zstd/1.5.4 libidn2/2.3.3 libpsl/0.21.2 (+libidn2/2.3.3) libssh2/1.10.0 nghttp2/1.52.0 librtmp/2.3 OpenLDAP/2.5.13
+E               Dec 12 14:26:37: LOADING: /tmp/moo_conformance_oy_dffic/Test.db
+E               Dec 12 14:26:37: LOADING: Reading values pending finalization ...
+E               Dec 12 14:26:37: LOADING: Reading forked and suspended tasks ...
+E               Dec 12 14:26:37: *** READ_ACTIV: Bad PC for suspended task.
+E               Dec 12 14:26:37: *** READ_VM: Bad activ number 0
+E               Dec 12 14:26:37: *** READ_TASK_QUEUE: Bad suspended task vm, count = 1
+E               Dec 12 14:26:37: *** READ_DB_FILE: Can't read task queue.
+E               Dec 12 14:26:37: *** DB_LOAD: Cannot load database!
+E               
+E               --- end server log tail ---
+
+moo-conformance-tests/src/moo_conformance/server.py:517: RestartCommandError</failure></testcase><testcase classname="moo-conformance-tests.src.moo_conformance.test_conformance" name="test_yaml_conformance[cross_engine_generated.yaml::generated_017b6d3977ff463f]" time="0.404"><failure message="moo_conformance.server.RestartCommandError: Managed server exited before accepting connections&#10;First process return code: 1&#10;Server log: /tmp/moo_conformance_6pryjasc/server.log&#10;--- server log tail ---&#10;ump new database on /tmp/moo_conformance_6pryjasc/Test.db.new&#10;Dec 12 14:29:58: INTERN: 1016 allocations saved, 7935 bytes&#10;Dec 12 14:29:58: INTERN: at end, 221 entries in a 10007 bucket hash table.&#10;Dec 12 14:29:58: CACHE: Loaded protect cache for 237 builtin functions&#10;Dec 12 14:29:58: RANDOM: seeding from /dev/urandom&#10;Dec 12 14:29:58: LISTEN: #0 now listening on 0.0.0.0 [0.0.0.0], port 12613&#10;Dec 12 14:29:58: LISTEN: #0 now listening on :: [::], port 12613&#10;Dec 12 14:29:58: ACCEPT: #-2 on 0.0.0.0 [0.0.0.0], port 12613 from localhost [127.0.0.1], port 43616&#10;Dec 12 14:29:58: CLIENT DISCONNECTED: #-2 on localhost&#10;Dec 12 14:29:58: ACCEPT: #-3 on 0.0.0.0 [0.0.0.0], port 12613 from localhost [127.0.0.1], port 43630&#10;Dec 12 14:29:58: ### WIZARDED: #86 by programmer #3&#10;Dec 12 14:29:58: #0:do_login_command (this == #0), line 17:  Wizard bit set.&#10;Dec 12 14:29:58: (End of traceback)&#10;Dec 12 14:29:58: CONNECTED: #-3 is now  (#86) on localhost&#10;Dec 12 14:29:58: CLIENT DISCONNECTED:  (#86) on localhost&#10;Dec 12 14:29:58: ### SHUTDOWN: shutdown signal received&#10;Dec 12 14:29:58: DUMPING on /tmp/moo_conformance_6pryjasc/Test.db.new.#1# ...&#10;Dec 12 14:29:58: DUMPING: Writing values pending finalization ...&#10;Dec 12 14:29:58: DUMPING: Writing forked and suspended tasks ...&#10;Dec 12 14:29:58: DUMPING: Writing list of formerly active connections ...&#10;Dec 12 14:29:58: DUMPING: Writing 87 objects ...&#10;Dec 12 14:29:58: DUMPING: Done writing 87 objects ...&#10;Dec 12 14:29:58: DUMPING: Writing 111 MOO verb programs ...&#10;Dec 12 14:29:58: DUMPING: Done writing 111 verb programs ...&#10;Dec 12 14:29:58: DUMPING on /tmp/moo_conformance_6pryjasc/Test.db.new.#1# finished&#10;time=2026-12-12T14:29:58.895Z level=INFO msg=&quot;Barn MOO Server&quot; database=/tmp/moo_conformance_6pryjasc/Test.db listeners=tcp://127.0.0.1:12613&#10;time=2026-12-12T14:29:58.905Z level=INFO msg=listening protocol=tcp port=12613 descriptor_port=12613 this=0 primary=true&#10;time=2026-12-12T14:29:58.906Z level=INFO msg=&quot;debug endpoint listening&quot; addr=127.0.0.1:44487&#10;time=2026-12-12T14:29:58.906Z level=INFO msg=&quot;operator endpoint listening&quot; addr=127.0.0.1:33687&#10;time=2026-12-12T14:29:58.907Z level=WARN msg=&quot;#0 not in it's parent's (#1) children&quot; src=startup_repair&#10;time=2026-12-12T14:29:58.907Z level=WARN msg=&quot;#2 not in it's parent's (#1) children&quot; src=startup_repair&#10;time=2026-12-12T14:29:58.907Z level=WARN msg=&quot;#3 not in it's location's (#2) contents&quot; src=startup_repair&#10;time=2026-12-12T14:29:58.907Z level=WARN msg=&quot;#3 not in it's parent's (#1) children&quot; src=startup_repair&#10;time=2026-12-12T14:29:58.907Z level=WARN msg=&quot;#4 not in it's location's (#2) contents&quot; src=startup_repair&#10;time=2026-12-12T14:29:58.907Z level=WARN msg=&quot;#4 not in it's parent's (#1) children&quot; src=startup_repair&#10;time=2026-12-12T14:29:58.907Z level=WARN msg=&quot;#5 not in it's parent's (#1) children&quot; src=startup_repair&#10;time=2026-12-12T14:29:58.907Z level=WARN msg=&quot;#6 not in it's parent's (#1) children&quot; src=startup_repair&#10;time=2026-12-12T14:29:58.907Z level=WARN msg=&quot;#7 not in it's parent's (#1) children&quot; src=startup_repair&#10;time=2026-12-12T14:29:58.911Z level=INFO msg=&quot;database loaded&quot; version=4 objects=8&#10;time=2026-12-12T14:29:58.927Z level=INFO msg=&quot;new connection&quot; addr=127.0.0.1:43648 conn_id=2&#10;time=2026-12-12T14:29:58.927Z level=INFO msg=&quot;new connection&quot; addr=127.0.0.1:43660 conn_id=3&#10;time=2026-12-12T14:29:58.928Z level=WARN msg=&quot;read error&quot; conn_id=2 err=EOF&#10;time=2026-12-12T14:29:58.928Z level=INFO msg=&quot;connection closed&quot; conn_id=2&#10;time=2026-12-12T14:29:58.928Z level=INFO msg=&quot;switched connection&quot; conn_id=3 old_player=-3 new_player=8&#10;time=2026-12-12T14:29:58.928Z level=WARN msg=&quot;already logged in via switch_player&quot; conn_id=3 player=8&#10;time=2026-12-12T14:29:59.010Z level=INFO msg=&quot;CHECKPOINTING: dump_database() requested&quot; programmer=8&#10;time=2026-12-12T14:29:59.010Z level=INFO msg=&quot;checkpoint started&quot;&#10;time=2026-12-12T14:29:59.010Z level=WARN msg=&quot;read error&quot; conn_id=3 err=&quot;read tcp4 127.0.0.1:12613-&gt;127.0.0.1:43660: read: connection reset by peer&quot;&#10;time=2026-12-12T14:29:59.010Z level=WARN msg=&quot;Toast could not load this checkpoint: task kept in Barn's frame form&quot; task_id=10 verb=&quot;&quot; verbloc=-1 this=-1 reason=&quot;frame 3 (#43:initialize): create: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint&quot;&#10;time=2026-12-12T14:29:59.011Z level=INFO msg=&quot;connection closed&quot; conn_id=3&#10;time=2026-12-12T14:29:59.021Z level=INFO msg=&quot;checkpoint complete&quot; duration_ms=11&#10;time=2026-12-12T14:29:59.061Z level=INFO msg=&quot;initiating shutdown&quot; message=&quot;shutdown signal received&quot;&#10;time=2026-12-12T14:29:59.061Z level=INFO msg=&quot;shutting down&quot;&#10;time=2026-12-12T14:29:59.061Z level=INFO msg=&quot;SHUTDOWN: shutdown signal received&quot;&#10;time=2026-12-12T14:29:59.062Z level=WARN msg=&quot;Toast could not load this checkpoint: task kept in Barn's frame form&quot; task_id=10 verb=&quot;&quot; verbloc=-1 this=-1 reason=&quot;frame 3 (#43:initialize): create: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint&quot;&#10;time=2026-12-12T14:29:59.074Z level=INFO msg=&quot;shutdown complete&quot;&#10;time=2026-12-12T14:29:59.075Z level=INFO msg=&quot;diagnostics summary&quot; tracking=false lost_commits=1 total_ticks=0 wasted_ticks=0 exclusive_holds=5 exclusive_held_ns=21560019 ticks_under_gate=0 shared_commits=34 shared_behind_exclusive=0 shared_behind_exclusive_ns=0 report=&quot;exclusive gate holds: count=5 total=21.56ms max=10.59ms ticks_under_gate=0 acquire_wait=0s holders=2\n  hold #-1: by #9:run n=4 total=15.53ms max=10.59ms tracked=0 ticks=0 wait=0s wait_max=0s wait_p500 wait_p990 queue_depth_mean=0.00 max=0 ahead=[]\n  hold #2:eval by #-1: n=1 total=6.03ms max=6.03ms tracked=0 ticks=0 wait=0s wait_max=0s wait_p500 wait_p990 queue_depth_mean=0.00 max=0 ahead=[]\nshared gate at commit: commits=34 wait=10.51ms mean=310µs behind_exclusive=0 (0.0%) behind_exclusive_wait=0s mean=0s\nconflicts: lost_commits=1 refused_renewals=0 keys=1 overflow_losses=0 sole_cause=100.0% keys_per_loss=1.00 tracking=false\n  conflict task           task 6                       lost=1      100.0% sole=1      refused=0     stale_at_read=n/a    by=[#2:eval=1]&quot;&#10;time=2026-12-12T14:29:59.075Z level=INFO msg=&quot;operator endpoint stopped&quot;&#10;time=2026-12-12T14:29:59.075Z level=INFO msg=&quot;debug endpoint stopped&quot;&#10;Dec 12 14:29:59: *** TLS: Failed to load default certificate: error:80000002:system library::No such file or directory&#10;Dec 12 14:29:59: *** TLS: Failed to load default private key: error:10080002:BIO routines::system lib&#10;Dec 12 14:29:59: *** TLS: Private key does not match the certificate: error:0A080002:SSL routines::system lib&#10;Dec 12 14:29:59:  _   __           _____                ______&#10;Dec 12 14:29:59: ( `^` ))  ___________  /_____  _________ __  /_&#10;Dec 12 14:29:59: |     ||   __  ___/_  __/_  / / /__  __ \_  __/&#10;Dec 12 14:29:59: |     ||   _(__  ) / /_  / /_/ / _  / / // /_&#10;Dec 12 14:29:59: '-----'`   /____/  \__/  \__,_/  /_/ /_/ \__/   v2.8.0_7&#10;Dec 12 14:29:59: &#10;Dec 12 14:29:59: STARTING: Version 2.8.0_7 (64-bit) of the ToastStunt/LambdaMOO server&#10;Dec 12 14:29:59:           (Task timeouts measured in server CPU seconds.)&#10;Dec 12 14:29:59:           (Process id 3843894)&#10;Dec 12 14:29:59: !!! CMDLINE: Initial port = 12613&#10;Dec 12 14:29:59: !!! NETWORK: Outbound network connections enabled.&#10;Dec 12 14:29:59: REGISTER_NETWORK: Using OpenSSL 3.0.22 25 Aug 2026&#10;Dec 12 14:29:59: REGISTER_SQLITE: Using SQLite Library v3.40.1&#10;Dec 12 14:29:59: REGISTER_PCRE: Using PCRE2 Library v10.42 2022-12-11 (JIT)&#10;Dec 12 14:29:59: REGISTER_ARGON2: Using Argon2 version 19&#10;Dec 12 14:29:59: REGISTER_CURL: Using libcurl version libcurl/7.88.1 OpenSSL/3.0.22 zlib/1.2.13 brotli/1.0.9 zstd/1.5.4 libidn2/2.3.3 libpsl/0.21.2 (+libidn2/2.3.3) libssh2/1.10.0 nghttp2/1.52.0 librtmp/2.3 OpenLDAP/2.5.13&#10;Dec 12 14:29:59: LOADING: /tmp/moo_conformance_6pryjasc/Test.db&#10;Dec 12 14:29:59: LOADING: Reading values pending finalization ...&#10;Dec 12 14:29:59: LOADING: Reading forked and suspended tasks ...&#10;Dec 12 14:29:59: *** READ_ACTIV: Bad PC for suspended task.&#10;Dec 12 14:29:59: *** READ_VM: Bad activ number 0&#10;Dec 12 14:29:59: *** READ_TASK_QUEUE: Bad suspended task vm, count = 1&#10;Dec 12 14:29:59: *** READ_DB_FILE: Can't read task queue.&#10;Dec 12 14:29:59: *** DB_LOAD: Cannot load database!&#10;&#10;--- end server log tail ---">self = &lt;moo_conformance.server.ManagedServer object at 0x7f4b980d8c20&gt;
+db_path = None, wait_for_port = True, ignore_sighup = False, arguments = None
+
+    def start(
+        self, db_path: Path | None = None, wait_for_port: bool = True,
+        ignore_sighup: bool = False,
+        arguments: list[str] | None = None,
+    ) -&gt; None:
+        """Start the server subprocess.
+    
+        When wait_for_port is False, the process is started and may exit on its
+        own after startup repair / dump processing without ever accepting a
+        socket connection.
+        """
+        if self._lifecycle_failure is not None:
+            raise self._lifecycle_failure
+    
+        selected_db_path = db_path if db_path is not None else self.db_path
+        previous_db_copy_path = self._db_copy_path
+        pending_copy_path: Path | None = None
+        rollback_copy_path: Path | None = None
+        db_copy_path: Path | None = None
+        use_restart_command = False
+    
+        def restore_failed_copy() -&gt; None:
+            if pending_copy_path is not None:
+                pending_copy_path.unlink(missing_ok=True)
+            if rollback_copy_path is not None and rollback_copy_path.exists():
+                if db_copy_path is None:
+                    raise RuntimeError("Managed server rollback target is missing")
+                os.replace(rollback_copy_path, db_copy_path)
+            elif (
+                db_copy_path is not None
+                and db_copy_path != previous_db_copy_path
+                and db_copy_path.exists()
+            ):
+                db_copy_path.unlink()
+    
+        try:
+            # Pick a port once (or use explicitly requested port).
+            if self._port is None:
+                if self._requested_port is not None:
+                    self._port = self._requested_port
+                else:
+                    self._port = self._find_free_port()
+    
+            # Create temp directory and copy the selected database into it.
+            created_temp_dir = self._temp_dir is None
+            if created_temp_dir:
+                self._temp_dir = tempfile.mkdtemp(prefix="moo_conformance_")
+            if self._temp_dir is None:
+                raise RuntimeError("Managed server temp directory is missing")
+    
+            if previous_db_copy_path is None or db_path is not None:
+                db_copy_path = Path(self._temp_dir, selected_db_path.name)
+            else:
+                db_copy_path = previous_db_copy_path
+    
+            manifest_path = Path(self._temp_dir, "profile.json")
+            # ToastStunt resolves file I/O paths under FILE_SUBDIR, which is "files".
+            Path(self._temp_dir, "files").mkdir(exist_ok=True)
+            self._install_exec_fixtures()
+    
+            # On the initial start, or when explicitly switching suites to a
+            # different source database, refresh the managed working copy from the
+            # selected input DB. Stage the copy first so a missing source cannot
+            # overwrite the last successfully selected working database.
+            fresh_copy = created_temp_dir or db_path is not None or not db_copy_path.exists()
+            use_restart_command = self.restart_command_template is not None and not fresh_copy
+            if fresh_copy:
+                pending_copy_path = db_copy_path.with_name(db_copy_path.name + ".pending")
+                pending_copy_path.unlink(missing_ok=True)
+                shutil.copy2(selected_db_path, pending_copy_path)
+                if db_copy_path == previous_db_copy_path and db_copy_path.exists():
+                    rollback_copy_path = db_copy_path.with_name(
+                        db_copy_path.name + ".rollback"
+                    )
+                    rollback_copy_path.unlink(missing_ok=True)
+                    os.replace(db_copy_path, rollback_copy_path)
+                os.replace(pending_copy_path, db_copy_path)
+                pending_copy_path = None
+            db_dest = db_copy_path
+    
+            for checkpoint_output in self._checkpoint_output_candidates(db_dest):
+                checkpoint_output.unlink(missing_ok=True)
+    
+            # Use forward slashes so shlex.split doesn't eat backslashes
+            db_posix = db_dest.as_posix()
+    
+            # Substitute placeholders in command template
+            command_template = (
+                self.restart_command_template if use_restart_command else self.command_template
+            )
+            assert command_template is not None
+            command = command_template.format(
+                port=self._port,
+                db=db_posix,
+                manifest=manifest_path.as_posix(),
+                server_dir=Path(self._temp_dir).as_posix(),
+                log=Path(self._temp_dir, "server.log").as_posix(),
+            )
+    
+            # Open log file for server output
+            self._log_path = os.path.join(self._temp_dir, "server.log")
+            self._log_file = open(self._log_path, "a")
+            self._log_file.flush()
+            self._process_log_offset = os.path.getsize(self._log_path)
+            self._process_file_snapshot = snapshot_regular_files(self._temp_dir)
+    
+            argv = shlex.split(command)
+            argv[1:1] = arguments or []
+            if ignore_sighup:
+                if os.name != "posix":
+                    raise ValueError("ignore_sighup requires POSIX")
+                # exec preserves the managed PID and the inherited SIG_IGN.
+                # Avoid preexec_fn, which is unsafe in a threaded harness.
+                argv = [sys.executable, "-c", (
+                    "import os,signal,sys; "
+                    "signal.signal(signal.SIGHUP, signal.SIG_IGN); "
+                    "os.execvp(sys.argv[1], sys.argv[1:])"
+                ), *argv]
+    
+            # Start server process
+            self._on_restart_command = use_restart_command
+            self._process = subprocess.Popen(
+                argv,
+                stdin=subprocess.PIPE,
+                stdout=self._log_file,
+                stderr=subprocess.STDOUT,
+                cwd=self._temp_dir,
+            )
+    
+            # Some canned DB fixtures are intended to start, repair, dump, and exit
+            # without staying up long enough for a socket handshake. Their exit is
+            # only a failure if a later operation requires a live transport.
+            if wait_for_port:
+&gt;               self._wait_for_port(timeout=30.0)
+
+moo-conformance-tests/src/moo_conformance/server.py:497: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;moo_conformance.server.ManagedServer object at 0x7f4b980d8c20&gt;
+timeout = 30.0
+
+    def _wait_for_port(self, timeout: float = 30.0) -&gt; None:
+        """Poll until the server port accepts connections."""
+        assert self._port is not None
+        deadline = time.monotonic() + timeout
+    
+        while time.monotonic() &lt; deadline:
+            # Check if process died
+            if self._process is not None and self._process.poll() is not None:
+&gt;               raise self._record_lifecycle_failure(
+                    self._with_port_sockets(
+                        "Managed server exited before accepting connections"
+                    ),
+                    returncode=self._process.returncode,
+                )
+E               moo_conformance.server.ManagedServerLifecycleError: Managed server exited before accepting connections
+E               First process return code: 1
+E               Server log: /tmp/moo_conformance_6pryjasc/server.log
+E               --- server log tail ---
+E               ump new database on /tmp/moo_conformance_6pryjasc/Test.db.new
+E               Dec 12 14:29:58: INTERN: 1016 allocations saved, 7935 bytes
+E               Dec 12 14:29:58: INTERN: at end, 221 entries in a 10007 bucket hash table.
+E               Dec 12 14:29:58: CACHE: Loaded protect cache for 237 builtin functions
+E               Dec 12 14:29:58: RANDOM: seeding from /dev/urandom
+E               Dec 12 14:29:58: LISTEN: #0 now listening on 0.0.0.0 [0.0.0.0], port 12613
+E               Dec 12 14:29:58: LISTEN: #0 now listening on :: [::], port 12613
+E               Dec 12 14:29:58: ACCEPT: #-2 on 0.0.0.0 [0.0.0.0], port 12613 from localhost [127.0.0.1], port 43616
+E               Dec 12 14:29:58: CLIENT DISCONNECTED: #-2 on localhost
+E               Dec 12 14:29:58: ACCEPT: #-3 on 0.0.0.0 [0.0.0.0], port 12613 from localhost [127.0.0.1], port 43630
+E               Dec 12 14:29:58: ### WIZARDED: #86 by programmer #3
+E               Dec 12 14:29:58: #0:do_login_command (this == #0), line 17:  Wizard bit set.
+E               Dec 12 14:29:58: (End of traceback)
+E               Dec 12 14:29:58: CONNECTED: #-3 is now  (#86) on localhost
+E               Dec 12 14:29:58: CLIENT DISCONNECTED:  (#86) on localhost
+E               Dec 12 14:29:58: ### SHUTDOWN: shutdown signal received
+E               Dec 12 14:29:58: DUMPING on /tmp/moo_conformance_6pryjasc/Test.db.new.#1# ...
+E               Dec 12 14:29:58: DUMPING: Writing values pending finalization ...
+E               Dec 12 14:29:58: DUMPING: Writing forked and suspended tasks ...
+E               Dec 12 14:29:58: DUMPING: Writing list of formerly active connections ...
+E               Dec 12 14:29:58: DUMPING: Writing 87 objects ...
+E               Dec 12 14:29:58: DUMPING: Done writing 87 objects ...
+E               Dec 12 14:29:58: DUMPING: Writing 111 MOO verb programs ...
+E               Dec 12 14:29:58: DUMPING: Done writing 111 verb programs ...
+E               Dec 12 14:29:58: DUMPING on /tmp/moo_conformance_6pryjasc/Test.db.new.#1# finished
+E               time=2026-12-12T14:29:58.895Z level=INFO msg="Barn MOO Server" database=/tmp/moo_conformance_6pryjasc/Test.db listeners=tcp://127.0.0.1:12613
+E               time=2026-12-12T14:29:58.905Z level=INFO msg=listening protocol=tcp port=12613 descriptor_port=12613 this=0 primary=true
+E               time=2026-12-12T14:29:58.906Z level=INFO msg="debug endpoint listening" addr=127.0.0.1:44487
+E               time=2026-12-12T14:29:58.906Z level=INFO msg="operator endpoint listening" addr=127.0.0.1:33687
+E               time=2026-12-12T14:29:58.907Z level=WARN msg="#0 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:29:58.907Z level=WARN msg="#2 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:29:58.907Z level=WARN msg="#3 not in it's location's (#2) contents" src=startup_repair
+E               time=2026-12-12T14:29:58.907Z level=WARN msg="#3 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:29:58.907Z level=WARN msg="#4 not in it's location's (#2) contents" src=startup_repair
+E               time=2026-12-12T14:29:58.907Z level=WARN msg="#4 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:29:58.907Z level=WARN msg="#5 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:29:58.907Z level=WARN msg="#6 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:29:58.907Z level=WARN msg="#7 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:29:58.911Z level=INFO msg="database loaded" version=4 objects=8
+E               time=2026-12-12T14:29:58.927Z level=INFO msg="new connection" addr=127.0.0.1:43648 conn_id=2
+E               time=2026-12-12T14:29:58.927Z level=INFO msg="new connection" addr=127.0.0.1:43660 conn_id=3
+E               time=2026-12-12T14:29:58.928Z level=WARN msg="read error" conn_id=2 err=EOF
+E               time=2026-12-12T14:29:58.928Z level=INFO msg="connection closed" conn_id=2
+E               time=2026-12-12T14:29:58.928Z level=INFO msg="switched connection" conn_id=3 old_player=-3 new_player=8
+E               time=2026-12-12T14:29:58.928Z level=WARN msg="already logged in via switch_player" conn_id=3 player=8
+E               time=2026-12-12T14:29:59.010Z level=INFO msg="CHECKPOINTING: dump_database() requested" programmer=8
+E               time=2026-12-12T14:29:59.010Z level=INFO msg="checkpoint started"
+E               time=2026-12-12T14:29:59.010Z level=WARN msg="read error" conn_id=3 err="read tcp4 127.0.0.1:12613-&gt;127.0.0.1:43660: read: connection reset by peer"
+E               time=2026-12-12T14:29:59.010Z level=WARN msg="Toast could not load this checkpoint: task kept in Barn's frame form" task_id=10 verb="" verbloc=-1 this=-1 reason="frame 3 (#43:initialize): create: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint"
+E               time=2026-12-12T14:29:59.011Z level=INFO msg="connection closed" conn_id=3
+E               time=2026-12-12T14:29:59.021Z level=INFO msg="checkpoint complete" duration_ms=11
+E               time=2026-12-12T14:29:59.061Z level=INFO msg="initiating shutdown" message="shutdown signal received"
+E               time=2026-12-12T14:29:59.061Z level=INFO msg="shutting down"
+E               time=2026-12-12T14:29:59.061Z level=INFO msg="SHUTDOWN: shutdown signal received"
+E               time=2026-12-12T14:29:59.062Z level=WARN msg="Toast could not load this checkpoint: task kept in Barn's frame form" task_id=10 verb="" verbloc=-1 this=-1 reason="frame 3 (#43:initialize): create: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint"
+E               time=2026-12-12T14:29:59.074Z level=INFO msg="shutdown complete"
+E               time=2026-12-12T14:29:59.075Z level=INFO msg="diagnostics summary" tracking=false lost_commits=1 total_ticks=0 wasted_ticks=0 exclusive_holds=5 exclusive_held_ns=21560019 ticks_under_gate=0 shared_commits=34 shared_behind_exclusive=0 shared_behind_exclusive_ns=0 report="exclusive gate holds: count=5 total=21.56ms max=10.59ms ticks_under_gate=0 acquire_wait=0s holders=2\n  hold #-1: by #9:run n=4 total=15.53ms max=10.59ms tracked=0 ticks=0 wait=0s wait_max=0s wait_p500 wait_p990 queue_depth_mean=0.00 max=0 ahead=[]\n  hold #2:eval by #-1: n=1 total=6.03ms max=6.03ms tracked=0 ticks=0 wait=0s wait_max=0s wait_p500 wait_p990 queue_depth_mean=0.00 max=0 ahead=[]\nshared gate at commit: commits=34 wait=10.51ms mean=310µs behind_exclusive=0 (0.0%) behind_exclusive_wait=0s mean=0s\nconflicts: lost_commits=1 refused_renewals=0 keys=1 overflow_losses=0 sole_cause=100.0% keys_per_loss=1.00 tracking=false\n  conflict task           task 6                       lost=1      100.0% sole=1      refused=0     stale_at_read=n/a    by=[#2:eval=1]"
+E               time=2026-12-12T14:29:59.075Z level=INFO msg="operator endpoint stopped"
+E               time=2026-12-12T14:29:59.075Z level=INFO msg="debug endpoint stopped"
+E               Dec 12 14:29:59: *** TLS: Failed to load default certificate: error:80000002:system library::No such file or directory
+E               Dec 12 14:29:59: *** TLS: Failed to load default private key: error:10080002:BIO routines::system lib
+E               Dec 12 14:29:59: *** TLS: Private key does not match the certificate: error:0A080002:SSL routines::system lib
+E               Dec 12 14:29:59:  _   __           _____                ______
+E               Dec 12 14:29:59: ( `^` ))  ___________  /_____  _________ __  /_
+E               Dec 12 14:29:59: |     ||   __  ___/_  __/_  / / /__  __ \_  __/
+E               Dec 12 14:29:59: |     ||   _(__  ) / /_  / /_/ / _  / / // /_
+E               Dec 12 14:29:59: '-----'`   /____/  \__/  \__,_/  /_/ /_/ \__/   v2.8.0_7
+E               Dec 12 14:29:59: 
+E               Dec 12 14:29:59: STARTING: Version 2.8.0_7 (64-bit) of the ToastStunt/LambdaMOO server
+E               Dec 12 14:29:59:           (Task timeouts measured in server CPU seconds.)
+E               Dec 12 14:29:59:           (Process id 3843894)
+E               Dec 12 14:29:59: !!! CMDLINE: Initial port = 12613
+E               Dec 12 14:29:59: !!! NETWORK: Outbound network connections enabled.
+E               Dec 12 14:29:59: REGISTER_NETWORK: Using OpenSSL 3.0.22 25 Aug 2026
+E               Dec 12 14:29:59: REGISTER_SQLITE: Using SQLite Library v3.40.1
+E               Dec 12 14:29:59: REGISTER_PCRE: Using PCRE2 Library v10.42 2022-12-11 (JIT)
+E               Dec 12 14:29:59: REGISTER_ARGON2: Using Argon2 version 19
+E               Dec 12 14:29:59: REGISTER_CURL: Using libcurl version libcurl/7.88.1 OpenSSL/3.0.22 zlib/1.2.13 brotli/1.0.9 zstd/1.5.4 libidn2/2.3.3 libpsl/0.21.2 (+libidn2/2.3.3) libssh2/1.10.0 nghttp2/1.52.0 librtmp/2.3 OpenLDAP/2.5.13
+E               Dec 12 14:29:59: LOADING: /tmp/moo_conformance_6pryjasc/Test.db
+E               Dec 12 14:29:59: LOADING: Reading values pending finalization ...
+E               Dec 12 14:29:59: LOADING: Reading forked and suspended tasks ...
+E               Dec 12 14:29:59: *** READ_ACTIV: Bad PC for suspended task.
+E               Dec 12 14:29:59: *** READ_VM: Bad activ number 0
+E               Dec 12 14:29:59: *** READ_TASK_QUEUE: Bad suspended task vm, count = 1
+E               Dec 12 14:29:59: *** READ_DB_FILE: Can't read task queue.
+E               Dec 12 14:29:59: *** DB_LOAD: Cannot load database!
+E               
+E               --- end server log tail ---
+
+moo-conformance-tests/src/moo_conformance/server.py:820: ManagedServerLifecycleError
+
+The above exception was the direct cause of the following exception:
+
+runner = &lt;moo_conformance.runner.YamlTestRunner object at 0x7f4b980d8d70&gt;
+yaml_test_case = (MooTestSuite(name='cross_engine_generated', description='Generated suspended-stack programs resumed by the other engi...ange=None, satisfies=None, notifications=None, output=None), cleanup=[], timeout_ms=120000, provides=None, assumes=[]))
+moo_config = {'log_file': '/tmp/moo_conformance_6pryjasc/server.log', 'managed_server': '1', 'named_log_file': None, 'posix_signals': '1', ...}
+case_profile_features = {'builtin.abs': 'present', 'builtin.acos': 'present', 'builtin.acosh': 'present', 'builtin.add_property': 'present', ...}
+
+    @pytest.mark.conformance
+    def test_yaml_conformance(runner, yaml_test_case, moo_config, case_profile_features):
+        """Run a single YAML test case.
+    
+        Args:
+            runner: YamlTestRunner fixture
+            yaml_test_case: (suite, test) tuple from parametrization
+            moo_config: dict of available config values for requires.config checks
+            case_profile_features: declared capabilities for this selection profile
+        """
+        suite, test = yaml_test_case
+    
+        _skip_declared_yaml_case(suite, test)
+    
+        _enforce_suite_config_requirements(suite, moo_config)
+        runner.prepare_suite_environment(suite)
+        _enforce_suite_requirements(suite, runner, moo_config, case_profile_features)
+        _enforce_skip_condition(test, runner, case_profile_features)
+        _enforce_test_requirements(test, runner, case_profile_features)
+    
+        if _uses_managed_restart(test) and moo_config.get("managed_server") is None:
+            pytest.skip(config_skip_reason("managed_server"))
+    
+        # With --restart-server-command this test continues on a second engine,
+        # which must meet the same requirements.
+        restart_engine = getattr(runner, "restart_engine", None)
+        if restart_engine is not None and keeps_database_across_restart(test):
+            restart_config = {**moo_config, "named_log_file": restart_engine.named_log_file}
+            with _probing_restart_engine():
+                _enforce_suite_requirements(
+                    suite, restart_engine, restart_config, restart_engine.profile_features
+                )
+                _enforce_skip_condition(test, restart_engine, restart_engine.profile_features)
+                _enforce_test_requirements(test, restart_engine, restart_engine.profile_features)
+    
+        # Run suite setup if not already done
+        runner.run_suite_setup(suite)
+    
+        # Run the test
+&gt;       runner.run_test(test)
+
+moo-conformance-tests/src/moo_conformance/test_conformance.py:498: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+moo-conformance-tests/src/moo_conformance/runner.py:477: in run_test
+    self._run_test(test)
+moo-conformance-tests/src/moo_conformance/runner.py:508: in _run_test
+    self._execute_steps(test)
+moo-conformance-tests/src/moo_conformance/runner.py:777: in _execute_steps
+    self._execute_restart_server(
+moo-conformance-tests/src/moo_conformance/runner.py:1013: in _execute_restart_server
+    self.managed_server.restart(
+moo-conformance-tests/src/moo_conformance/server.py:693: in restart
+    self.start(wait_for_port=wait_for_port)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;moo_conformance.server.ManagedServer object at 0x7f4b980d8c20&gt;
+db_path = None, wait_for_port = True, ignore_sighup = False, arguments = None
+
+    def start(
+        self, db_path: Path | None = None, wait_for_port: bool = True,
+        ignore_sighup: bool = False,
+        arguments: list[str] | None = None,
+    ) -&gt; None:
+        """Start the server subprocess.
+    
+        When wait_for_port is False, the process is started and may exit on its
+        own after startup repair / dump processing without ever accepting a
+        socket connection.
+        """
+        if self._lifecycle_failure is not None:
+            raise self._lifecycle_failure
+    
+        selected_db_path = db_path if db_path is not None else self.db_path
+        previous_db_copy_path = self._db_copy_path
+        pending_copy_path: Path | None = None
+        rollback_copy_path: Path | None = None
+        db_copy_path: Path | None = None
+        use_restart_command = False
+    
+        def restore_failed_copy() -&gt; None:
+            if pending_copy_path is not None:
+                pending_copy_path.unlink(missing_ok=True)
+            if rollback_copy_path is not None and rollback_copy_path.exists():
+                if db_copy_path is None:
+                    raise RuntimeError("Managed server rollback target is missing")
+                os.replace(rollback_copy_path, db_copy_path)
+            elif (
+                db_copy_path is not None
+                and db_copy_path != previous_db_copy_path
+                and db_copy_path.exists()
+            ):
+                db_copy_path.unlink()
+    
+        try:
+            # Pick a port once (or use explicitly requested port).
+            if self._port is None:
+                if self._requested_port is not None:
+                    self._port = self._requested_port
+                else:
+                    self._port = self._find_free_port()
+    
+            # Create temp directory and copy the selected database into it.
+            created_temp_dir = self._temp_dir is None
+            if created_temp_dir:
+                self._temp_dir = tempfile.mkdtemp(prefix="moo_conformance_")
+            if self._temp_dir is None:
+                raise RuntimeError("Managed server temp directory is missing")
+    
+            if previous_db_copy_path is None or db_path is not None:
+                db_copy_path = Path(self._temp_dir, selected_db_path.name)
+            else:
+                db_copy_path = previous_db_copy_path
+    
+            manifest_path = Path(self._temp_dir, "profile.json")
+            # ToastStunt resolves file I/O paths under FILE_SUBDIR, which is "files".
+            Path(self._temp_dir, "files").mkdir(exist_ok=True)
+            self._install_exec_fixtures()
+    
+            # On the initial start, or when explicitly switching suites to a
+            # different source database, refresh the managed working copy from the
+            # selected input DB. Stage the copy first so a missing source cannot
+            # overwrite the last successfully selected working database.
+            fresh_copy = created_temp_dir or db_path is not None or not db_copy_path.exists()
+            use_restart_command = self.restart_command_template is not None and not fresh_copy
+            if fresh_copy:
+                pending_copy_path = db_copy_path.with_name(db_copy_path.name + ".pending")
+                pending_copy_path.unlink(missing_ok=True)
+                shutil.copy2(selected_db_path, pending_copy_path)
+                if db_copy_path == previous_db_copy_path and db_copy_path.exists():
+                    rollback_copy_path = db_copy_path.with_name(
+                        db_copy_path.name + ".rollback"
+                    )
+                    rollback_copy_path.unlink(missing_ok=True)
+                    os.replace(db_copy_path, rollback_copy_path)
+                os.replace(pending_copy_path, db_copy_path)
+                pending_copy_path = None
+            db_dest = db_copy_path
+    
+            for checkpoint_output in self._checkpoint_output_candidates(db_dest):
+                checkpoint_output.unlink(missing_ok=True)
+    
+            # Use forward slashes so shlex.split doesn't eat backslashes
+            db_posix = db_dest.as_posix()
+    
+            # Substitute placeholders in command template
+            command_template = (
+                self.restart_command_template if use_restart_command else self.command_template
+            )
+            assert command_template is not None
+            command = command_template.format(
+                port=self._port,
+                db=db_posix,
+                manifest=manifest_path.as_posix(),
+                server_dir=Path(self._temp_dir).as_posix(),
+                log=Path(self._temp_dir, "server.log").as_posix(),
+            )
+    
+            # Open log file for server output
+            self._log_path = os.path.join(self._temp_dir, "server.log")
+            self._log_file = open(self._log_path, "a")
+            self._log_file.flush()
+            self._process_log_offset = os.path.getsize(self._log_path)
+            self._process_file_snapshot = snapshot_regular_files(self._temp_dir)
+    
+            argv = shlex.split(command)
+            argv[1:1] = arguments or []
+            if ignore_sighup:
+                if os.name != "posix":
+                    raise ValueError("ignore_sighup requires POSIX")
+                # exec preserves the managed PID and the inherited SIG_IGN.
+                # Avoid preexec_fn, which is unsafe in a threaded harness.
+                argv = [sys.executable, "-c", (
+                    "import os,signal,sys; "
+                    "signal.signal(signal.SIGHUP, signal.SIG_IGN); "
+                    "os.execvp(sys.argv[1], sys.argv[1:])"
+                ), *argv]
+    
+            # Start server process
+            self._on_restart_command = use_restart_command
+            self._process = subprocess.Popen(
+                argv,
+                stdin=subprocess.PIPE,
+                stdout=self._log_file,
+                stderr=subprocess.STDOUT,
+                cwd=self._temp_dir,
+            )
+    
+            # Some canned DB fixtures are intended to start, repair, dump, and exit
+            # without staying up long enough for a socket handshake. Their exit is
+            # only a failure if a later operation requires a live transport.
+            if wait_for_port:
+                self._wait_for_port(timeout=30.0)
+    
+            if rollback_copy_path is not None:
+                rollback_copy_path.unlink(missing_ok=True)
+            if (
+                previous_db_copy_path is not None
+                and previous_db_copy_path != db_copy_path
+                and previous_db_copy_path.exists()
+            ):
+                previous_db_copy_path.unlink()
+            self.db_path = selected_db_path
+            self._db_copy_path = db_copy_path
+            self._manifest_path = manifest_path
+        except ManagedServerLifecycleError as restart_failure:
+            self.stop(preserve_temp=True)
+            restore_failed_copy()
+            if use_restart_command:
+                # The other engine rejecting this database is the restarting
+                # test's result, not the end of the session.
+                self._lifecycle_failure = None
+&gt;               raise RestartCommandError(str(restart_failure)) from restart_failure
+E               moo_conformance.server.RestartCommandError: Managed server exited before accepting connections
+E               First process return code: 1
+E               Server log: /tmp/moo_conformance_6pryjasc/server.log
+E               --- server log tail ---
+E               ump new database on /tmp/moo_conformance_6pryjasc/Test.db.new
+E               Dec 12 14:29:58: INTERN: 1016 allocations saved, 7935 bytes
+E               Dec 12 14:29:58: INTERN: at end, 221 entries in a 10007 bucket hash table.
+E               Dec 12 14:29:58: CACHE: Loaded protect cache for 237 builtin functions
+E               Dec 12 14:29:58: RANDOM: seeding from /dev/urandom
+E               Dec 12 14:29:58: LISTEN: #0 now listening on 0.0.0.0 [0.0.0.0], port 12613
+E               Dec 12 14:29:58: LISTEN: #0 now listening on :: [::], port 12613
+E               Dec 12 14:29:58: ACCEPT: #-2 on 0.0.0.0 [0.0.0.0], port 12613 from localhost [127.0.0.1], port 43616
+E               Dec 12 14:29:58: CLIENT DISCONNECTED: #-2 on localhost
+E               Dec 12 14:29:58: ACCEPT: #-3 on 0.0.0.0 [0.0.0.0], port 12613 from localhost [127.0.0.1], port 43630
+E               Dec 12 14:29:58: ### WIZARDED: #86 by programmer #3
+E               Dec 12 14:29:58: #0:do_login_command (this == #0), line 17:  Wizard bit set.
+E               Dec 12 14:29:58: (End of traceback)
+E               Dec 12 14:29:58: CONNECTED: #-3 is now  (#86) on localhost
+E               Dec 12 14:29:58: CLIENT DISCONNECTED:  (#86) on localhost
+E               Dec 12 14:29:58: ### SHUTDOWN: shutdown signal received
+E               Dec 12 14:29:58: DUMPING on /tmp/moo_conformance_6pryjasc/Test.db.new.#1# ...
+E               Dec 12 14:29:58: DUMPING: Writing values pending finalization ...
+E               Dec 12 14:29:58: DUMPING: Writing forked and suspended tasks ...
+E               Dec 12 14:29:58: DUMPING: Writing list of formerly active connections ...
+E               Dec 12 14:29:58: DUMPING: Writing 87 objects ...
+E               Dec 12 14:29:58: DUMPING: Done writing 87 objects ...
+E               Dec 12 14:29:58: DUMPING: Writing 111 MOO verb programs ...
+E               Dec 12 14:29:58: DUMPING: Done writing 111 verb programs ...
+E               Dec 12 14:29:58: DUMPING on /tmp/moo_conformance_6pryjasc/Test.db.new.#1# finished
+E               time=2026-12-12T14:29:58.895Z level=INFO msg="Barn MOO Server" database=/tmp/moo_conformance_6pryjasc/Test.db listeners=tcp://127.0.0.1:12613
+E               time=2026-12-12T14:29:58.905Z level=INFO msg=listening protocol=tcp port=12613 descriptor_port=12613 this=0 primary=true
+E               time=2026-12-12T14:29:58.906Z level=INFO msg="debug endpoint listening" addr=127.0.0.1:44487
+E               time=2026-12-12T14:29:58.906Z level=INFO msg="operator endpoint listening" addr=127.0.0.1:33687
+E               time=2026-12-12T14:29:58.907Z level=WARN msg="#0 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:29:58.907Z level=WARN msg="#2 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:29:58.907Z level=WARN msg="#3 not in it's location's (#2) contents" src=startup_repair
+E               time=2026-12-12T14:29:58.907Z level=WARN msg="#3 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:29:58.907Z level=WARN msg="#4 not in it's location's (#2) contents" src=startup_repair
+E               time=2026-12-12T14:29:58.907Z level=WARN msg="#4 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:29:58.907Z level=WARN msg="#5 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:29:58.907Z level=WARN msg="#6 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:29:58.907Z level=WARN msg="#7 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:29:58.911Z level=INFO msg="database loaded" version=4 objects=8
+E               time=2026-12-12T14:29:58.927Z level=INFO msg="new connection" addr=127.0.0.1:43648 conn_id=2
+E               time=2026-12-12T14:29:58.927Z level=INFO msg="new connection" addr=127.0.0.1:43660 conn_id=3
+E               time=2026-12-12T14:29:58.928Z level=WARN msg="read error" conn_id=2 err=EOF
+E               time=2026-12-12T14:29:58.928Z level=INFO msg="connection closed" conn_id=2
+E               time=2026-12-12T14:29:58.928Z level=INFO msg="switched connection" conn_id=3 old_player=-3 new_player=8
+E               time=2026-12-12T14:29:58.928Z level=WARN msg="already logged in via switch_player" conn_id=3 player=8
+E               time=2026-12-12T14:29:59.010Z level=INFO msg="CHECKPOINTING: dump_database() requested" programmer=8
+E               time=2026-12-12T14:29:59.010Z level=INFO msg="checkpoint started"
+E               time=2026-12-12T14:29:59.010Z level=WARN msg="read error" conn_id=3 err="read tcp4 127.0.0.1:12613-&gt;127.0.0.1:43660: read: connection reset by peer"
+E               time=2026-12-12T14:29:59.010Z level=WARN msg="Toast could not load this checkpoint: task kept in Barn's frame form" task_id=10 verb="" verbloc=-1 this=-1 reason="frame 3 (#43:initialize): create: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint"
+E               time=2026-12-12T14:29:59.011Z level=INFO msg="connection closed" conn_id=3
+E               time=2026-12-12T14:29:59.021Z level=INFO msg="checkpoint complete" duration_ms=11
+E               time=2026-12-12T14:29:59.061Z level=INFO msg="initiating shutdown" message="shutdown signal received"
+E               time=2026-12-12T14:29:59.061Z level=INFO msg="shutting down"
+E               time=2026-12-12T14:29:59.061Z level=INFO msg="SHUTDOWN: shutdown signal received"
+E               time=2026-12-12T14:29:59.062Z level=WARN msg="Toast could not load this checkpoint: task kept in Barn's frame form" task_id=10 verb="" verbloc=-1 this=-1 reason="frame 3 (#43:initialize): create: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint"
+E               time=2026-12-12T14:29:59.074Z level=INFO msg="shutdown complete"
+E               time=2026-12-12T14:29:59.075Z level=INFO msg="diagnostics summary" tracking=false lost_commits=1 total_ticks=0 wasted_ticks=0 exclusive_holds=5 exclusive_held_ns=21560019 ticks_under_gate=0 shared_commits=34 shared_behind_exclusive=0 shared_behind_exclusive_ns=0 report="exclusive gate holds: count=5 total=21.56ms max=10.59ms ticks_under_gate=0 acquire_wait=0s holders=2\n  hold #-1: by #9:run n=4 total=15.53ms max=10.59ms tracked=0 ticks=0 wait=0s wait_max=0s wait_p500 wait_p990 queue_depth_mean=0.00 max=0 ahead=[]\n  hold #2:eval by #-1: n=1 total=6.03ms max=6.03ms tracked=0 ticks=0 wait=0s wait_max=0s wait_p500 wait_p990 queue_depth_mean=0.00 max=0 ahead=[]\nshared gate at commit: commits=34 wait=10.51ms mean=310µs behind_exclusive=0 (0.0%) behind_exclusive_wait=0s mean=0s\nconflicts: lost_commits=1 refused_renewals=0 keys=1 overflow_losses=0 sole_cause=100.0% keys_per_loss=1.00 tracking=false\n  conflict task           task 6                       lost=1      100.0% sole=1      refused=0     stale_at_read=n/a    by=[#2:eval=1]"
+E               time=2026-12-12T14:29:59.075Z level=INFO msg="operator endpoint stopped"
+E               time=2026-12-12T14:29:59.075Z level=INFO msg="debug endpoint stopped"
+E               Dec 12 14:29:59: *** TLS: Failed to load default certificate: error:80000002:system library::No such file or directory
+E               Dec 12 14:29:59: *** TLS: Failed to load default private key: error:10080002:BIO routines::system lib
+E               Dec 12 14:29:59: *** TLS: Private key does not match the certificate: error:0A080002:SSL routines::system lib
+E               Dec 12 14:29:59:  _   __           _____                ______
+E               Dec 12 14:29:59: ( `^` ))  ___________  /_____  _________ __  /_
+E               Dec 12 14:29:59: |     ||   __  ___/_  __/_  / / /__  __ \_  __/
+E               Dec 12 14:29:59: |     ||   _(__  ) / /_  / /_/ / _  / / // /_
+E               Dec 12 14:29:59: '-----'`   /____/  \__/  \__,_/  /_/ /_/ \__/   v2.8.0_7
+E               Dec 12 14:29:59: 
+E               Dec 12 14:29:59: STARTING: Version 2.8.0_7 (64-bit) of the ToastStunt/LambdaMOO server
+E               Dec 12 14:29:59:           (Task timeouts measured in server CPU seconds.)
+E               Dec 12 14:29:59:           (Process id 3843894)
+E               Dec 12 14:29:59: !!! CMDLINE: Initial port = 12613
+E               Dec 12 14:29:59: !!! NETWORK: Outbound network connections enabled.
+E               Dec 12 14:29:59: REGISTER_NETWORK: Using OpenSSL 3.0.22 25 Aug 2026
+E               Dec 12 14:29:59: REGISTER_SQLITE: Using SQLite Library v3.40.1
+E               Dec 12 14:29:59: REGISTER_PCRE: Using PCRE2 Library v10.42 2022-12-11 (JIT)
+E               Dec 12 14:29:59: REGISTER_ARGON2: Using Argon2 version 19
+E               Dec 12 14:29:59: REGISTER_CURL: Using libcurl version libcurl/7.88.1 OpenSSL/3.0.22 zlib/1.2.13 brotli/1.0.9 zstd/1.5.4 libidn2/2.3.3 libpsl/0.21.2 (+libidn2/2.3.3) libssh2/1.10.0 nghttp2/1.52.0 librtmp/2.3 OpenLDAP/2.5.13
+E               Dec 12 14:29:59: LOADING: /tmp/moo_conformance_6pryjasc/Test.db
+E               Dec 12 14:29:59: LOADING: Reading values pending finalization ...
+E               Dec 12 14:29:59: LOADING: Reading forked and suspended tasks ...
+E               Dec 12 14:29:59: *** READ_ACTIV: Bad PC for suspended task.
+E               Dec 12 14:29:59: *** READ_VM: Bad activ number 0
+E               Dec 12 14:29:59: *** READ_TASK_QUEUE: Bad suspended task vm, count = 1
+E               Dec 12 14:29:59: *** READ_DB_FILE: Can't read task queue.
+E               Dec 12 14:29:59: *** DB_LOAD: Cannot load database!
+E               
+E               --- end server log tail ---
+
+moo-conformance-tests/src/moo_conformance/server.py:517: RestartCommandError</failure></testcase><testcase classname="moo-conformance-tests.src.moo_conformance.test_conformance" name="test_yaml_conformance[cross_engine_generated.yaml::generated_01af6e9f5df9c8da]" time="0.292"><failure message="moo_conformance.server.RestartCommandError: Managed server exited before accepting connections&#10;First process return code: 1&#10;Server log: /tmp/moo_conformance_fcnfillb/server.log&#10;--- server log tail ---&#10;.db done, will dump new database on /tmp/moo_conformance_fcnfillb/Test.db.new&#10;Dec 12 14:31:57: INTERN: 272 allocations saved, 1045 bytes&#10;Dec 12 14:31:57: INTERN: at end, 94 entries in a 10007 bucket hash table.&#10;Dec 12 14:31:57: CACHE: Loaded protect cache for 237 builtin functions&#10;Dec 12 14:31:57: RANDOM: seeding from /dev/urandom&#10;Dec 12 14:31:57: LISTEN: #0 now listening on 0.0.0.0 [0.0.0.0], port 17784&#10;Dec 12 14:31:57: LISTEN: #0 now listening on :: [::], port 17784&#10;Dec 12 14:31:57: ACCEPT: #-2 on 0.0.0.0 [0.0.0.0], port 17784 from localhost [127.0.0.1], port 36466&#10;Dec 12 14:31:57: CLIENT DISCONNECTED: #-2 on localhost&#10;Dec 12 14:31:58: ACCEPT: #-3 on 0.0.0.0 [0.0.0.0], port 17784 from localhost [127.0.0.1], port 36468&#10;Dec 12 14:31:58: ### WIZARDED: #12 by programmer #3&#10;Dec 12 14:31:58: #0:do_login_command (this == #0), line 17:  Wizard bit set.&#10;Dec 12 14:31:58: (End of traceback)&#10;Dec 12 14:31:58: CONNECTED: #-3 is now  (#12) on localhost&#10;Dec 12 14:31:58: CLIENT DISCONNECTED:  (#12) on localhost&#10;Dec 12 14:31:58: ### SHUTDOWN: shutdown signal received&#10;Dec 12 14:31:58: DUMPING on /tmp/moo_conformance_fcnfillb/Test.db.new.#1# ...&#10;Dec 12 14:31:58: DUMPING: Writing values pending finalization ...&#10;Dec 12 14:31:58: DUMPING: Writing forked and suspended tasks ...&#10;Dec 12 14:31:58: DUMPING: Writing list of formerly active connections ...&#10;Dec 12 14:31:58: DUMPING: Writing 13 objects ...&#10;Dec 12 14:31:58: DUMPING: Done writing 13 objects ...&#10;Dec 12 14:31:58: DUMPING: Writing 9 MOO verb programs ...&#10;Dec 12 14:31:58: DUMPING: Done writing 9 verb programs ...&#10;Dec 12 14:31:58: DUMPING on /tmp/moo_conformance_fcnfillb/Test.db.new.#1# finished&#10;time=2026-12-12T14:31:58.292Z level=INFO msg=&quot;Barn MOO Server&quot; database=/tmp/moo_conformance_fcnfillb/Test.db listeners=tcp://127.0.0.1:17784&#10;time=2026-12-12T14:31:58.304Z level=INFO msg=listening protocol=tcp port=17784 descriptor_port=17784 this=0 primary=true&#10;time=2026-12-12T14:31:58.305Z level=INFO msg=&quot;debug endpoint listening&quot; addr=127.0.0.1:41367&#10;time=2026-12-12T14:31:58.305Z level=INFO msg=&quot;operator endpoint listening&quot; addr=127.0.0.1:43149&#10;time=2026-12-12T14:31:58.305Z level=WARN msg=&quot;#0 not in it's parent's (#1) children&quot; src=startup_repair&#10;time=2026-12-12T14:31:58.305Z level=WARN msg=&quot;#2 not in it's parent's (#1) children&quot; src=startup_repair&#10;time=2026-12-12T14:31:58.305Z level=WARN msg=&quot;#3 not in it's location's (#2) contents&quot; src=startup_repair&#10;time=2026-12-12T14:31:58.305Z level=WARN msg=&quot;#3 not in it's parent's (#1) children&quot; src=startup_repair&#10;time=2026-12-12T14:31:58.305Z level=WARN msg=&quot;#4 not in it's location's (#2) contents&quot; src=startup_repair&#10;time=2026-12-12T14:31:58.305Z level=WARN msg=&quot;#4 not in it's parent's (#1) children&quot; src=startup_repair&#10;time=2026-12-12T14:31:58.305Z level=WARN msg=&quot;#5 not in it's parent's (#1) children&quot; src=startup_repair&#10;time=2026-12-12T14:31:58.305Z level=WARN msg=&quot;#6 not in it's parent's (#1) children&quot; src=startup_repair&#10;time=2026-12-12T14:31:58.305Z level=WARN msg=&quot;#7 not in it's parent's (#1) children&quot; src=startup_repair&#10;time=2026-12-12T14:31:58.309Z level=INFO msg=&quot;database loaded&quot; version=4 objects=8&#10;time=2026-12-12T14:31:58.322Z level=INFO msg=&quot;new connection&quot; addr=127.0.0.1:36502 conn_id=2&#10;time=2026-12-12T14:31:58.322Z level=INFO msg=&quot;new connection&quot; addr=127.0.0.1:36492 conn_id=3&#10;time=2026-12-12T14:31:58.323Z level=INFO msg=&quot;switched connection&quot; conn_id=2 old_player=-2 new_player=8&#10;time=2026-12-12T14:31:58.323Z level=WARN msg=&quot;read error&quot; conn_id=3 err=EOF&#10;time=2026-12-12T14:31:58.323Z level=WARN msg=&quot;already logged in via switch_player&quot; conn_id=2 player=8&#10;time=2026-12-12T14:31:58.323Z level=INFO msg=&quot;connection closed&quot; conn_id=3&#10;time=2026-12-12T14:31:58.379Z level=INFO msg=&quot;CHECKPOINTING: dump_database() requested&quot; programmer=8&#10;time=2026-12-12T14:31:58.379Z level=INFO msg=&quot;checkpoint started&quot;&#10;time=2026-12-12T14:31:58.379Z level=WARN msg=&quot;read error&quot; conn_id=2 err=&quot;read tcp4 127.0.0.1:17784-&gt;127.0.0.1:36502: read: connection reset by peer&quot;&#10;time=2026-12-12T14:31:58.380Z level=WARN msg=&quot;Toast could not load this checkpoint: task kept in Barn's frame form&quot; task_id=9 verb=&quot;&quot; verbloc=-1 this=-1 reason=&quot;frame 4 (#14:initialize): create: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint&quot;&#10;time=2026-12-12T14:31:58.380Z level=INFO msg=&quot;connection closed&quot; conn_id=2&#10;time=2026-12-12T14:31:58.387Z level=INFO msg=&quot;checkpoint complete&quot; duration_ms=7&#10;time=2026-12-12T14:31:58.431Z level=INFO msg=&quot;initiating shutdown&quot; message=&quot;shutdown signal received&quot;&#10;time=2026-12-12T14:31:58.431Z level=INFO msg=&quot;shutting down&quot;&#10;time=2026-12-12T14:31:58.431Z level=INFO msg=&quot;SHUTDOWN: shutdown signal received&quot;&#10;time=2026-12-12T14:31:58.431Z level=WARN msg=&quot;Toast could not load this checkpoint: task kept in Barn's frame form&quot; task_id=9 verb=&quot;&quot; verbloc=-1 this=-1 reason=&quot;frame 4 (#14:initialize): create: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint&quot;&#10;time=2026-12-12T14:31:58.440Z level=INFO msg=&quot;shutdown complete&quot;&#10;time=2026-12-12T14:31:58.440Z level=INFO msg=&quot;diagnostics summary&quot; tracking=false lost_commits=1 total_ticks=0 wasted_ticks=0 exclusive_holds=3 exclusive_held_ns=3733639 ticks_under_gate=0 shared_commits=17 shared_behind_exclusive=0 shared_behind_exclusive_ns=0 report=&quot;exclusive gate holds: count=3 total=3.73ms max=1.39ms ticks_under_gate=0 acquire_wait=0s holders=2\n  hold #-1: by #9:run n=2 total=2.35ms max=1.28ms tracked=0 ticks=0 wait=0s wait_max=0s wait_p500 wait_p990 queue_depth_mean=0.00 max=0 ahead=[]\n  hold #2:eval by #-1: n=1 total=1.39ms max=1.39ms tracked=0 ticks=0 wait=0s wait_max=0s wait_p500 wait_p990 queue_depth_mean=0.00 max=0 ahead=[]\nshared gate at commit: commits=17 wait=960µs mean=60µs behind_exclusive=0 (0.0%) behind_exclusive_wait=0s mean=0s\nconflicts: lost_commits=1 refused_renewals=0 keys=1 overflow_losses=0 sole_cause=100.0% keys_per_loss=1.00 tracking=false\n  conflict task           task 6                       lost=1      100.0% sole=1      refused=0     stale_at_read=n/a    by=[#2:eval=1]&quot;&#10;time=2026-12-12T14:31:58.440Z level=INFO msg=&quot;operator endpoint stopped&quot;&#10;time=2026-12-12T14:31:58.440Z level=INFO msg=&quot;debug endpoint stopped&quot;&#10;Dec 12 14:31:58: *** TLS: Failed to load default certificate: error:80000002:system library::No such file or directory&#10;Dec 12 14:31:58: *** TLS: Failed to load default private key: error:10080002:BIO routines::system lib&#10;Dec 12 14:31:58: *** TLS: Private key does not match the certificate: error:0A080002:SSL routines::system lib&#10;Dec 12 14:31:58:  _   __           _____                ______&#10;Dec 12 14:31:58: ( `^` ))  ___________  /_____  _________ __  /_&#10;Dec 12 14:31:58: |     ||   __  ___/_  __/_  / / /__  __ \_  __/&#10;Dec 12 14:31:58: |     ||   _(__  ) / /_  / /_/ / _  / / // /_&#10;Dec 12 14:31:58: '-----'`   /____/  \__/  \__,_/  /_/ /_/ \__/   v2.8.0_7&#10;Dec 12 14:31:58: &#10;Dec 12 14:31:58: STARTING: Version 2.8.0_7 (64-bit) of the ToastStunt/LambdaMOO server&#10;Dec 12 14:31:58:           (Task timeouts measured in server CPU seconds.)&#10;Dec 12 14:31:58:           (Process id 3846905)&#10;Dec 12 14:31:58: !!! CMDLINE: Initial port = 17784&#10;Dec 12 14:31:58: !!! NETWORK: Outbound network connections enabled.&#10;Dec 12 14:31:58: REGISTER_NETWORK: Using OpenSSL 3.0.22 25 Aug 2026&#10;Dec 12 14:31:58: REGISTER_SQLITE: Using SQLite Library v3.40.1&#10;Dec 12 14:31:58: REGISTER_PCRE: Using PCRE2 Library v10.42 2022-12-11 (JIT)&#10;Dec 12 14:31:58: REGISTER_ARGON2: Using Argon2 version 19&#10;Dec 12 14:31:58: REGISTER_CURL: Using libcurl version libcurl/7.88.1 OpenSSL/3.0.22 zlib/1.2.13 brotli/1.0.9 zstd/1.5.4 libidn2/2.3.3 libpsl/0.21.2 (+libidn2/2.3.3) libssh2/1.10.0 nghttp2/1.52.0 librtmp/2.3 OpenLDAP/2.5.13&#10;Dec 12 14:31:58: LOADING: /tmp/moo_conformance_fcnfillb/Test.db&#10;Dec 12 14:31:58: LOADING: Reading values pending finalization ...&#10;Dec 12 14:31:58: LOADING: Reading forked and suspended tasks ...&#10;Dec 12 14:31:58: *** READ_ACTIV: Bad PC for suspended task.&#10;Dec 12 14:31:58: *** READ_VM: Bad activ number 0&#10;Dec 12 14:31:58: *** READ_TASK_QUEUE: Bad suspended task vm, count = 1&#10;Dec 12 14:31:58: *** READ_DB_FILE: Can't read task queue.&#10;Dec 12 14:31:58: *** DB_LOAD: Cannot load database!&#10;&#10;--- end server log tail ---">self = &lt;moo_conformance.server.ManagedServer object at 0x7f76d9118c20&gt;
+db_path = None, wait_for_port = True, ignore_sighup = False, arguments = None
+
+    def start(
+        self, db_path: Path | None = None, wait_for_port: bool = True,
+        ignore_sighup: bool = False,
+        arguments: list[str] | None = None,
+    ) -&gt; None:
+        """Start the server subprocess.
+    
+        When wait_for_port is False, the process is started and may exit on its
+        own after startup repair / dump processing without ever accepting a
+        socket connection.
+        """
+        if self._lifecycle_failure is not None:
+            raise self._lifecycle_failure
+    
+        selected_db_path = db_path if db_path is not None else self.db_path
+        previous_db_copy_path = self._db_copy_path
+        pending_copy_path: Path | None = None
+        rollback_copy_path: Path | None = None
+        db_copy_path: Path | None = None
+        use_restart_command = False
+    
+        def restore_failed_copy() -&gt; None:
+            if pending_copy_path is not None:
+                pending_copy_path.unlink(missing_ok=True)
+            if rollback_copy_path is not None and rollback_copy_path.exists():
+                if db_copy_path is None:
+                    raise RuntimeError("Managed server rollback target is missing")
+                os.replace(rollback_copy_path, db_copy_path)
+            elif (
+                db_copy_path is not None
+                and db_copy_path != previous_db_copy_path
+                and db_copy_path.exists()
+            ):
+                db_copy_path.unlink()
+    
+        try:
+            # Pick a port once (or use explicitly requested port).
+            if self._port is None:
+                if self._requested_port is not None:
+                    self._port = self._requested_port
+                else:
+                    self._port = self._find_free_port()
+    
+            # Create temp directory and copy the selected database into it.
+            created_temp_dir = self._temp_dir is None
+            if created_temp_dir:
+                self._temp_dir = tempfile.mkdtemp(prefix="moo_conformance_")
+            if self._temp_dir is None:
+                raise RuntimeError("Managed server temp directory is missing")
+    
+            if previous_db_copy_path is None or db_path is not None:
+                db_copy_path = Path(self._temp_dir, selected_db_path.name)
+            else:
+                db_copy_path = previous_db_copy_path
+    
+            manifest_path = Path(self._temp_dir, "profile.json")
+            # ToastStunt resolves file I/O paths under FILE_SUBDIR, which is "files".
+            Path(self._temp_dir, "files").mkdir(exist_ok=True)
+            self._install_exec_fixtures()
+    
+            # On the initial start, or when explicitly switching suites to a
+            # different source database, refresh the managed working copy from the
+            # selected input DB. Stage the copy first so a missing source cannot
+            # overwrite the last successfully selected working database.
+            fresh_copy = created_temp_dir or db_path is not None or not db_copy_path.exists()
+            use_restart_command = self.restart_command_template is not None and not fresh_copy
+            if fresh_copy:
+                pending_copy_path = db_copy_path.with_name(db_copy_path.name + ".pending")
+                pending_copy_path.unlink(missing_ok=True)
+                shutil.copy2(selected_db_path, pending_copy_path)
+                if db_copy_path == previous_db_copy_path and db_copy_path.exists():
+                    rollback_copy_path = db_copy_path.with_name(
+                        db_copy_path.name + ".rollback"
+                    )
+                    rollback_copy_path.unlink(missing_ok=True)
+                    os.replace(db_copy_path, rollback_copy_path)
+                os.replace(pending_copy_path, db_copy_path)
+                pending_copy_path = None
+            db_dest = db_copy_path
+    
+            for checkpoint_output in self._checkpoint_output_candidates(db_dest):
+                checkpoint_output.unlink(missing_ok=True)
+    
+            # Use forward slashes so shlex.split doesn't eat backslashes
+            db_posix = db_dest.as_posix()
+    
+            # Substitute placeholders in command template
+            command_template = (
+                self.restart_command_template if use_restart_command else self.command_template
+            )
+            assert command_template is not None
+            command = command_template.format(
+                port=self._port,
+                db=db_posix,
+                manifest=manifest_path.as_posix(),
+                server_dir=Path(self._temp_dir).as_posix(),
+                log=Path(self._temp_dir, "server.log").as_posix(),
+            )
+    
+            # Open log file for server output
+            self._log_path = os.path.join(self._temp_dir, "server.log")
+            self._log_file = open(self._log_path, "a")
+            self._log_file.flush()
+            self._process_log_offset = os.path.getsize(self._log_path)
+            self._process_file_snapshot = snapshot_regular_files(self._temp_dir)
+    
+            argv = shlex.split(command)
+            argv[1:1] = arguments or []
+            if ignore_sighup:
+                if os.name != "posix":
+                    raise ValueError("ignore_sighup requires POSIX")
+                # exec preserves the managed PID and the inherited SIG_IGN.
+                # Avoid preexec_fn, which is unsafe in a threaded harness.
+                argv = [sys.executable, "-c", (
+                    "import os,signal,sys; "
+                    "signal.signal(signal.SIGHUP, signal.SIG_IGN); "
+                    "os.execvp(sys.argv[1], sys.argv[1:])"
+                ), *argv]
+    
+            # Start server process
+            self._on_restart_command = use_restart_command
+            self._process = subprocess.Popen(
+                argv,
+                stdin=subprocess.PIPE,
+                stdout=self._log_file,
+                stderr=subprocess.STDOUT,
+                cwd=self._temp_dir,
+            )
+    
+            # Some canned DB fixtures are intended to start, repair, dump, and exit
+            # without staying up long enough for a socket handshake. Their exit is
+            # only a failure if a later operation requires a live transport.
+            if wait_for_port:
+&gt;               self._wait_for_port(timeout=30.0)
+
+moo-conformance-tests/src/moo_conformance/server.py:497: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;moo_conformance.server.ManagedServer object at 0x7f76d9118c20&gt;
+timeout = 30.0
+
+    def _wait_for_port(self, timeout: float = 30.0) -&gt; None:
+        """Poll until the server port accepts connections."""
+        assert self._port is not None
+        deadline = time.monotonic() + timeout
+    
+        while time.monotonic() &lt; deadline:
+            # Check if process died
+            if self._process is not None and self._process.poll() is not None:
+&gt;               raise self._record_lifecycle_failure(
+                    self._with_port_sockets(
+                        "Managed server exited before accepting connections"
+                    ),
+                    returncode=self._process.returncode,
+                )
+E               moo_conformance.server.ManagedServerLifecycleError: Managed server exited before accepting connections
+E               First process return code: 1
+E               Server log: /tmp/moo_conformance_fcnfillb/server.log
+E               --- server log tail ---
+E               .db done, will dump new database on /tmp/moo_conformance_fcnfillb/Test.db.new
+E               Dec 12 14:31:57: INTERN: 272 allocations saved, 1045 bytes
+E               Dec 12 14:31:57: INTERN: at end, 94 entries in a 10007 bucket hash table.
+E               Dec 12 14:31:57: CACHE: Loaded protect cache for 237 builtin functions
+E               Dec 12 14:31:57: RANDOM: seeding from /dev/urandom
+E               Dec 12 14:31:57: LISTEN: #0 now listening on 0.0.0.0 [0.0.0.0], port 17784
+E               Dec 12 14:31:57: LISTEN: #0 now listening on :: [::], port 17784
+E               Dec 12 14:31:57: ACCEPT: #-2 on 0.0.0.0 [0.0.0.0], port 17784 from localhost [127.0.0.1], port 36466
+E               Dec 12 14:31:57: CLIENT DISCONNECTED: #-2 on localhost
+E               Dec 12 14:31:58: ACCEPT: #-3 on 0.0.0.0 [0.0.0.0], port 17784 from localhost [127.0.0.1], port 36468
+E               Dec 12 14:31:58: ### WIZARDED: #12 by programmer #3
+E               Dec 12 14:31:58: #0:do_login_command (this == #0), line 17:  Wizard bit set.
+E               Dec 12 14:31:58: (End of traceback)
+E               Dec 12 14:31:58: CONNECTED: #-3 is now  (#12) on localhost
+E               Dec 12 14:31:58: CLIENT DISCONNECTED:  (#12) on localhost
+E               Dec 12 14:31:58: ### SHUTDOWN: shutdown signal received
+E               Dec 12 14:31:58: DUMPING on /tmp/moo_conformance_fcnfillb/Test.db.new.#1# ...
+E               Dec 12 14:31:58: DUMPING: Writing values pending finalization ...
+E               Dec 12 14:31:58: DUMPING: Writing forked and suspended tasks ...
+E               Dec 12 14:31:58: DUMPING: Writing list of formerly active connections ...
+E               Dec 12 14:31:58: DUMPING: Writing 13 objects ...
+E               Dec 12 14:31:58: DUMPING: Done writing 13 objects ...
+E               Dec 12 14:31:58: DUMPING: Writing 9 MOO verb programs ...
+E               Dec 12 14:31:58: DUMPING: Done writing 9 verb programs ...
+E               Dec 12 14:31:58: DUMPING on /tmp/moo_conformance_fcnfillb/Test.db.new.#1# finished
+E               time=2026-12-12T14:31:58.292Z level=INFO msg="Barn MOO Server" database=/tmp/moo_conformance_fcnfillb/Test.db listeners=tcp://127.0.0.1:17784
+E               time=2026-12-12T14:31:58.304Z level=INFO msg=listening protocol=tcp port=17784 descriptor_port=17784 this=0 primary=true
+E               time=2026-12-12T14:31:58.305Z level=INFO msg="debug endpoint listening" addr=127.0.0.1:41367
+E               time=2026-12-12T14:31:58.305Z level=INFO msg="operator endpoint listening" addr=127.0.0.1:43149
+E               time=2026-12-12T14:31:58.305Z level=WARN msg="#0 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:31:58.305Z level=WARN msg="#2 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:31:58.305Z level=WARN msg="#3 not in it's location's (#2) contents" src=startup_repair
+E               time=2026-12-12T14:31:58.305Z level=WARN msg="#3 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:31:58.305Z level=WARN msg="#4 not in it's location's (#2) contents" src=startup_repair
+E               time=2026-12-12T14:31:58.305Z level=WARN msg="#4 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:31:58.305Z level=WARN msg="#5 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:31:58.305Z level=WARN msg="#6 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:31:58.305Z level=WARN msg="#7 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:31:58.309Z level=INFO msg="database loaded" version=4 objects=8
+E               time=2026-12-12T14:31:58.322Z level=INFO msg="new connection" addr=127.0.0.1:36502 conn_id=2
+E               time=2026-12-12T14:31:58.322Z level=INFO msg="new connection" addr=127.0.0.1:36492 conn_id=3
+E               time=2026-12-12T14:31:58.323Z level=INFO msg="switched connection" conn_id=2 old_player=-2 new_player=8
+E               time=2026-12-12T14:31:58.323Z level=WARN msg="read error" conn_id=3 err=EOF
+E               time=2026-12-12T14:31:58.323Z level=WARN msg="already logged in via switch_player" conn_id=2 player=8
+E               time=2026-12-12T14:31:58.323Z level=INFO msg="connection closed" conn_id=3
+E               time=2026-12-12T14:31:58.379Z level=INFO msg="CHECKPOINTING: dump_database() requested" programmer=8
+E               time=2026-12-12T14:31:58.379Z level=INFO msg="checkpoint started"
+E               time=2026-12-12T14:31:58.379Z level=WARN msg="read error" conn_id=2 err="read tcp4 127.0.0.1:17784-&gt;127.0.0.1:36502: read: connection reset by peer"
+E               time=2026-12-12T14:31:58.380Z level=WARN msg="Toast could not load this checkpoint: task kept in Barn's frame form" task_id=9 verb="" verbloc=-1 this=-1 reason="frame 4 (#14:initialize): create: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint"
+E               time=2026-12-12T14:31:58.380Z level=INFO msg="connection closed" conn_id=2
+E               time=2026-12-12T14:31:58.387Z level=INFO msg="checkpoint complete" duration_ms=7
+E               time=2026-12-12T14:31:58.431Z level=INFO msg="initiating shutdown" message="shutdown signal received"
+E               time=2026-12-12T14:31:58.431Z level=INFO msg="shutting down"
+E               time=2026-12-12T14:31:58.431Z level=INFO msg="SHUTDOWN: shutdown signal received"
+E               time=2026-12-12T14:31:58.431Z level=WARN msg="Toast could not load this checkpoint: task kept in Barn's frame form" task_id=9 verb="" verbloc=-1 this=-1 reason="frame 4 (#14:initialize): create: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint"
+E               time=2026-12-12T14:31:58.440Z level=INFO msg="shutdown complete"
+E               time=2026-12-12T14:31:58.440Z level=INFO msg="diagnostics summary" tracking=false lost_commits=1 total_ticks=0 wasted_ticks=0 exclusive_holds=3 exclusive_held_ns=3733639 ticks_under_gate=0 shared_commits=17 shared_behind_exclusive=0 shared_behind_exclusive_ns=0 report="exclusive gate holds: count=3 total=3.73ms max=1.39ms ticks_under_gate=0 acquire_wait=0s holders=2\n  hold #-1: by #9:run n=2 total=2.35ms max=1.28ms tracked=0 ticks=0 wait=0s wait_max=0s wait_p500 wait_p990 queue_depth_mean=0.00 max=0 ahead=[]\n  hold #2:eval by #-1: n=1 total=1.39ms max=1.39ms tracked=0 ticks=0 wait=0s wait_max=0s wait_p500 wait_p990 queue_depth_mean=0.00 max=0 ahead=[]\nshared gate at commit: commits=17 wait=960µs mean=60µs behind_exclusive=0 (0.0%) behind_exclusive_wait=0s mean=0s\nconflicts: lost_commits=1 refused_renewals=0 keys=1 overflow_losses=0 sole_cause=100.0% keys_per_loss=1.00 tracking=false\n  conflict task           task 6                       lost=1      100.0% sole=1      refused=0     stale_at_read=n/a    by=[#2:eval=1]"
+E               time=2026-12-12T14:31:58.440Z level=INFO msg="operator endpoint stopped"
+E               time=2026-12-12T14:31:58.440Z level=INFO msg="debug endpoint stopped"
+E               Dec 12 14:31:58: *** TLS: Failed to load default certificate: error:80000002:system library::No such file or directory
+E               Dec 12 14:31:58: *** TLS: Failed to load default private key: error:10080002:BIO routines::system lib
+E               Dec 12 14:31:58: *** TLS: Private key does not match the certificate: error:0A080002:SSL routines::system lib
+E               Dec 12 14:31:58:  _   __           _____                ______
+E               Dec 12 14:31:58: ( `^` ))  ___________  /_____  _________ __  /_
+E               Dec 12 14:31:58: |     ||   __  ___/_  __/_  / / /__  __ \_  __/
+E               Dec 12 14:31:58: |     ||   _(__  ) / /_  / /_/ / _  / / // /_
+E               Dec 12 14:31:58: '-----'`   /____/  \__/  \__,_/  /_/ /_/ \__/   v2.8.0_7
+E               Dec 12 14:31:58: 
+E               Dec 12 14:31:58: STARTING: Version 2.8.0_7 (64-bit) of the ToastStunt/LambdaMOO server
+E               Dec 12 14:31:58:           (Task timeouts measured in server CPU seconds.)
+E               Dec 12 14:31:58:           (Process id 3846905)
+E               Dec 12 14:31:58: !!! CMDLINE: Initial port = 17784
+E               Dec 12 14:31:58: !!! NETWORK: Outbound network connections enabled.
+E               Dec 12 14:31:58: REGISTER_NETWORK: Using OpenSSL 3.0.22 25 Aug 2026
+E               Dec 12 14:31:58: REGISTER_SQLITE: Using SQLite Library v3.40.1
+E               Dec 12 14:31:58: REGISTER_PCRE: Using PCRE2 Library v10.42 2022-12-11 (JIT)
+E               Dec 12 14:31:58: REGISTER_ARGON2: Using Argon2 version 19
+E               Dec 12 14:31:58: REGISTER_CURL: Using libcurl version libcurl/7.88.1 OpenSSL/3.0.22 zlib/1.2.13 brotli/1.0.9 zstd/1.5.4 libidn2/2.3.3 libpsl/0.21.2 (+libidn2/2.3.3) libssh2/1.10.0 nghttp2/1.52.0 librtmp/2.3 OpenLDAP/2.5.13
+E               Dec 12 14:31:58: LOADING: /tmp/moo_conformance_fcnfillb/Test.db
+E               Dec 12 14:31:58: LOADING: Reading values pending finalization ...
+E               Dec 12 14:31:58: LOADING: Reading forked and suspended tasks ...
+E               Dec 12 14:31:58: *** READ_ACTIV: Bad PC for suspended task.
+E               Dec 12 14:31:58: *** READ_VM: Bad activ number 0
+E               Dec 12 14:31:58: *** READ_TASK_QUEUE: Bad suspended task vm, count = 1
+E               Dec 12 14:31:58: *** READ_DB_FILE: Can't read task queue.
+E               Dec 12 14:31:58: *** DB_LOAD: Cannot load database!
+E               
+E               --- end server log tail ---
+
+moo-conformance-tests/src/moo_conformance/server.py:820: ManagedServerLifecycleError
+
+The above exception was the direct cause of the following exception:
+
+runner = &lt;moo_conformance.runner.YamlTestRunner object at 0x7f76d9118d70&gt;
+yaml_test_case = (MooTestSuite(name='cross_engine_generated', description='Generated suspended-stack programs resumed by the other engi...ange=None, satisfies=None, notifications=None, output=None), cleanup=[], timeout_ms=120000, provides=None, assumes=[]))
+moo_config = {'log_file': '/tmp/moo_conformance_fcnfillb/server.log', 'managed_server': '1', 'named_log_file': None, 'posix_signals': '1', ...}
+case_profile_features = {'builtin.abs': 'present', 'builtin.acos': 'present', 'builtin.acosh': 'present', 'builtin.add_property': 'present', ...}
+
+    @pytest.mark.conformance
+    def test_yaml_conformance(runner, yaml_test_case, moo_config, case_profile_features):
+        """Run a single YAML test case.
+    
+        Args:
+            runner: YamlTestRunner fixture
+            yaml_test_case: (suite, test) tuple from parametrization
+            moo_config: dict of available config values for requires.config checks
+            case_profile_features: declared capabilities for this selection profile
+        """
+        suite, test = yaml_test_case
+    
+        _skip_declared_yaml_case(suite, test)
+    
+        _enforce_suite_config_requirements(suite, moo_config)
+        runner.prepare_suite_environment(suite)
+        _enforce_suite_requirements(suite, runner, moo_config, case_profile_features)
+        _enforce_skip_condition(test, runner, case_profile_features)
+        _enforce_test_requirements(test, runner, case_profile_features)
+    
+        if _uses_managed_restart(test) and moo_config.get("managed_server") is None:
+            pytest.skip(config_skip_reason("managed_server"))
+    
+        # With --restart-server-command this test continues on a second engine,
+        # which must meet the same requirements.
+        restart_engine = getattr(runner, "restart_engine", None)
+        if restart_engine is not None and keeps_database_across_restart(test):
+            restart_config = {**moo_config, "named_log_file": restart_engine.named_log_file}
+            with _probing_restart_engine():
+                _enforce_suite_requirements(
+                    suite, restart_engine, restart_config, restart_engine.profile_features
+                )
+                _enforce_skip_condition(test, restart_engine, restart_engine.profile_features)
+                _enforce_test_requirements(test, restart_engine, restart_engine.profile_features)
+    
+        # Run suite setup if not already done
+        runner.run_suite_setup(suite)
+    
+        # Run the test
+&gt;       runner.run_test(test)
+
+moo-conformance-tests/src/moo_conformance/test_conformance.py:498: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+moo-conformance-tests/src/moo_conformance/runner.py:477: in run_test
+    self._run_test(test)
+moo-conformance-tests/src/moo_conformance/runner.py:508: in _run_test
+    self._execute_steps(test)
+moo-conformance-tests/src/moo_conformance/runner.py:777: in _execute_steps
+    self._execute_restart_server(
+moo-conformance-tests/src/moo_conformance/runner.py:1013: in _execute_restart_server
+    self.managed_server.restart(
+moo-conformance-tests/src/moo_conformance/server.py:693: in restart
+    self.start(wait_for_port=wait_for_port)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;moo_conformance.server.ManagedServer object at 0x7f76d9118c20&gt;
+db_path = None, wait_for_port = True, ignore_sighup = False, arguments = None
+
+    def start(
+        self, db_path: Path | None = None, wait_for_port: bool = True,
+        ignore_sighup: bool = False,
+        arguments: list[str] | None = None,
+    ) -&gt; None:
+        """Start the server subprocess.
+    
+        When wait_for_port is False, the process is started and may exit on its
+        own after startup repair / dump processing without ever accepting a
+        socket connection.
+        """
+        if self._lifecycle_failure is not None:
+            raise self._lifecycle_failure
+    
+        selected_db_path = db_path if db_path is not None else self.db_path
+        previous_db_copy_path = self._db_copy_path
+        pending_copy_path: Path | None = None
+        rollback_copy_path: Path | None = None
+        db_copy_path: Path | None = None
+        use_restart_command = False
+    
+        def restore_failed_copy() -&gt; None:
+            if pending_copy_path is not None:
+                pending_copy_path.unlink(missing_ok=True)
+            if rollback_copy_path is not None and rollback_copy_path.exists():
+                if db_copy_path is None:
+                    raise RuntimeError("Managed server rollback target is missing")
+                os.replace(rollback_copy_path, db_copy_path)
+            elif (
+                db_copy_path is not None
+                and db_copy_path != previous_db_copy_path
+                and db_copy_path.exists()
+            ):
+                db_copy_path.unlink()
+    
+        try:
+            # Pick a port once (or use explicitly requested port).
+            if self._port is None:
+                if self._requested_port is not None:
+                    self._port = self._requested_port
+                else:
+                    self._port = self._find_free_port()
+    
+            # Create temp directory and copy the selected database into it.
+            created_temp_dir = self._temp_dir is None
+            if created_temp_dir:
+                self._temp_dir = tempfile.mkdtemp(prefix="moo_conformance_")
+            if self._temp_dir is None:
+                raise RuntimeError("Managed server temp directory is missing")
+    
+            if previous_db_copy_path is None or db_path is not None:
+                db_copy_path = Path(self._temp_dir, selected_db_path.name)
+            else:
+                db_copy_path = previous_db_copy_path
+    
+            manifest_path = Path(self._temp_dir, "profile.json")
+            # ToastStunt resolves file I/O paths under FILE_SUBDIR, which is "files".
+            Path(self._temp_dir, "files").mkdir(exist_ok=True)
+            self._install_exec_fixtures()
+    
+            # On the initial start, or when explicitly switching suites to a
+            # different source database, refresh the managed working copy from the
+            # selected input DB. Stage the copy first so a missing source cannot
+            # overwrite the last successfully selected working database.
+            fresh_copy = created_temp_dir or db_path is not None or not db_copy_path.exists()
+            use_restart_command = self.restart_command_template is not None and not fresh_copy
+            if fresh_copy:
+                pending_copy_path = db_copy_path.with_name(db_copy_path.name + ".pending")
+                pending_copy_path.unlink(missing_ok=True)
+                shutil.copy2(selected_db_path, pending_copy_path)
+                if db_copy_path == previous_db_copy_path and db_copy_path.exists():
+                    rollback_copy_path = db_copy_path.with_name(
+                        db_copy_path.name + ".rollback"
+                    )
+                    rollback_copy_path.unlink(missing_ok=True)
+                    os.replace(db_copy_path, rollback_copy_path)
+                os.replace(pending_copy_path, db_copy_path)
+                pending_copy_path = None
+            db_dest = db_copy_path
+    
+            for checkpoint_output in self._checkpoint_output_candidates(db_dest):
+                checkpoint_output.unlink(missing_ok=True)
+    
+            # Use forward slashes so shlex.split doesn't eat backslashes
+            db_posix = db_dest.as_posix()
+    
+            # Substitute placeholders in command template
+            command_template = (
+                self.restart_command_template if use_restart_command else self.command_template
+            )
+            assert command_template is not None
+            command = command_template.format(
+                port=self._port,
+                db=db_posix,
+                manifest=manifest_path.as_posix(),
+                server_dir=Path(self._temp_dir).as_posix(),
+                log=Path(self._temp_dir, "server.log").as_posix(),
+            )
+    
+            # Open log file for server output
+            self._log_path = os.path.join(self._temp_dir, "server.log")
+            self._log_file = open(self._log_path, "a")
+            self._log_file.flush()
+            self._process_log_offset = os.path.getsize(self._log_path)
+            self._process_file_snapshot = snapshot_regular_files(self._temp_dir)
+    
+            argv = shlex.split(command)
+            argv[1:1] = arguments or []
+            if ignore_sighup:
+                if os.name != "posix":
+                    raise ValueError("ignore_sighup requires POSIX")
+                # exec preserves the managed PID and the inherited SIG_IGN.
+                # Avoid preexec_fn, which is unsafe in a threaded harness.
+                argv = [sys.executable, "-c", (
+                    "import os,signal,sys; "
+                    "signal.signal(signal.SIGHUP, signal.SIG_IGN); "
+                    "os.execvp(sys.argv[1], sys.argv[1:])"
+                ), *argv]
+    
+            # Start server process
+            self._on_restart_command = use_restart_command
+            self._process = subprocess.Popen(
+                argv,
+                stdin=subprocess.PIPE,
+                stdout=self._log_file,
+                stderr=subprocess.STDOUT,
+                cwd=self._temp_dir,
+            )
+    
+            # Some canned DB fixtures are intended to start, repair, dump, and exit
+            # without staying up long enough for a socket handshake. Their exit is
+            # only a failure if a later operation requires a live transport.
+            if wait_for_port:
+                self._wait_for_port(timeout=30.0)
+    
+            if rollback_copy_path is not None:
+                rollback_copy_path.unlink(missing_ok=True)
+            if (
+                previous_db_copy_path is not None
+                and previous_db_copy_path != db_copy_path
+                and previous_db_copy_path.exists()
+            ):
+                previous_db_copy_path.unlink()
+            self.db_path = selected_db_path
+            self._db_copy_path = db_copy_path
+            self._manifest_path = manifest_path
+        except ManagedServerLifecycleError as restart_failure:
+            self.stop(preserve_temp=True)
+            restore_failed_copy()
+            if use_restart_command:
+                # The other engine rejecting this database is the restarting
+                # test's result, not the end of the session.
+                self._lifecycle_failure = None
+&gt;               raise RestartCommandError(str(restart_failure)) from restart_failure
+E               moo_conformance.server.RestartCommandError: Managed server exited before accepting connections
+E               First process return code: 1
+E               Server log: /tmp/moo_conformance_fcnfillb/server.log
+E               --- server log tail ---
+E               .db done, will dump new database on /tmp/moo_conformance_fcnfillb/Test.db.new
+E               Dec 12 14:31:57: INTERN: 272 allocations saved, 1045 bytes
+E               Dec 12 14:31:57: INTERN: at end, 94 entries in a 10007 bucket hash table.
+E               Dec 12 14:31:57: CACHE: Loaded protect cache for 237 builtin functions
+E               Dec 12 14:31:57: RANDOM: seeding from /dev/urandom
+E               Dec 12 14:31:57: LISTEN: #0 now listening on 0.0.0.0 [0.0.0.0], port 17784
+E               Dec 12 14:31:57: LISTEN: #0 now listening on :: [::], port 17784
+E               Dec 12 14:31:57: ACCEPT: #-2 on 0.0.0.0 [0.0.0.0], port 17784 from localhost [127.0.0.1], port 36466
+E               Dec 12 14:31:57: CLIENT DISCONNECTED: #-2 on localhost
+E               Dec 12 14:31:58: ACCEPT: #-3 on 0.0.0.0 [0.0.0.0], port 17784 from localhost [127.0.0.1], port 36468
+E               Dec 12 14:31:58: ### WIZARDED: #12 by programmer #3
+E               Dec 12 14:31:58: #0:do_login_command (this == #0), line 17:  Wizard bit set.
+E               Dec 12 14:31:58: (End of traceback)
+E               Dec 12 14:31:58: CONNECTED: #-3 is now  (#12) on localhost
+E               Dec 12 14:31:58: CLIENT DISCONNECTED:  (#12) on localhost
+E               Dec 12 14:31:58: ### SHUTDOWN: shutdown signal received
+E               Dec 12 14:31:58: DUMPING on /tmp/moo_conformance_fcnfillb/Test.db.new.#1# ...
+E               Dec 12 14:31:58: DUMPING: Writing values pending finalization ...
+E               Dec 12 14:31:58: DUMPING: Writing forked and suspended tasks ...
+E               Dec 12 14:31:58: DUMPING: Writing list of formerly active connections ...
+E               Dec 12 14:31:58: DUMPING: Writing 13 objects ...
+E               Dec 12 14:31:58: DUMPING: Done writing 13 objects ...
+E               Dec 12 14:31:58: DUMPING: Writing 9 MOO verb programs ...
+E               Dec 12 14:31:58: DUMPING: Done writing 9 verb programs ...
+E               Dec 12 14:31:58: DUMPING on /tmp/moo_conformance_fcnfillb/Test.db.new.#1# finished
+E               time=2026-12-12T14:31:58.292Z level=INFO msg="Barn MOO Server" database=/tmp/moo_conformance_fcnfillb/Test.db listeners=tcp://127.0.0.1:17784
+E               time=2026-12-12T14:31:58.304Z level=INFO msg=listening protocol=tcp port=17784 descriptor_port=17784 this=0 primary=true
+E               time=2026-12-12T14:31:58.305Z level=INFO msg="debug endpoint listening" addr=127.0.0.1:41367
+E               time=2026-12-12T14:31:58.305Z level=INFO msg="operator endpoint listening" addr=127.0.0.1:43149
+E               time=2026-12-12T14:31:58.305Z level=WARN msg="#0 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:31:58.305Z level=WARN msg="#2 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:31:58.305Z level=WARN msg="#3 not in it's location's (#2) contents" src=startup_repair
+E               time=2026-12-12T14:31:58.305Z level=WARN msg="#3 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:31:58.305Z level=WARN msg="#4 not in it's location's (#2) contents" src=startup_repair
+E               time=2026-12-12T14:31:58.305Z level=WARN msg="#4 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:31:58.305Z level=WARN msg="#5 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:31:58.305Z level=WARN msg="#6 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:31:58.305Z level=WARN msg="#7 not in it's parent's (#1) children" src=startup_repair
+E               time=2026-12-12T14:31:58.309Z level=INFO msg="database loaded" version=4 objects=8
+E               time=2026-12-12T14:31:58.322Z level=INFO msg="new connection" addr=127.0.0.1:36502 conn_id=2
+E               time=2026-12-12T14:31:58.322Z level=INFO msg="new connection" addr=127.0.0.1:36492 conn_id=3
+E               time=2026-12-12T14:31:58.323Z level=INFO msg="switched connection" conn_id=2 old_player=-2 new_player=8
+E               time=2026-12-12T14:31:58.323Z level=WARN msg="read error" conn_id=3 err=EOF
+E               time=2026-12-12T14:31:58.323Z level=WARN msg="already logged in via switch_player" conn_id=2 player=8
+E               time=2026-12-12T14:31:58.323Z level=INFO msg="connection closed" conn_id=3
+E               time=2026-12-12T14:31:58.379Z level=INFO msg="CHECKPOINTING: dump_database() requested" programmer=8
+E               time=2026-12-12T14:31:58.379Z level=INFO msg="checkpoint started"
+E               time=2026-12-12T14:31:58.379Z level=WARN msg="read error" conn_id=2 err="read tcp4 127.0.0.1:17784-&gt;127.0.0.1:36502: read: connection reset by peer"
+E               time=2026-12-12T14:31:58.380Z level=WARN msg="Toast could not load this checkpoint: task kept in Barn's frame form" task_id=9 verb="" verbloc=-1 this=-1 reason="frame 4 (#14:initialize): create: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint"
+E               time=2026-12-12T14:31:58.380Z level=INFO msg="connection closed" conn_id=2
+E               time=2026-12-12T14:31:58.387Z level=INFO msg="checkpoint complete" duration_ms=7
+E               time=2026-12-12T14:31:58.431Z level=INFO msg="initiating shutdown" message="shutdown signal received"
+E               time=2026-12-12T14:31:58.431Z level=INFO msg="shutting down"
+E               time=2026-12-12T14:31:58.431Z level=INFO msg="SHUTDOWN: shutdown signal received"
+E               time=2026-12-12T14:31:58.431Z level=WARN msg="Toast could not load this checkpoint: task kept in Barn's frame form" task_id=9 verb="" verbloc=-1 this=-1 reason="frame 4 (#14:initialize): create: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint"
+E               time=2026-12-12T14:31:58.440Z level=INFO msg="shutdown complete"
+E               time=2026-12-12T14:31:58.440Z level=INFO msg="diagnostics summary" tracking=false lost_commits=1 total_ticks=0 wasted_ticks=0 exclusive_holds=3 exclusive_held_ns=3733639 ticks_under_gate=0 shared_commits=17 shared_behind_exclusive=0 shared_behind_exclusive_ns=0 report="exclusive gate holds: count=3 total=3.73ms max=1.39ms ticks_under_gate=0 acquire_wait=0s holders=2\n  hold #-1: by #9:run n=2 total=2.35ms max=1.28ms tracked=0 ticks=0 wait=0s wait_max=0s wait_p500 wait_p990 queue_depth_mean=0.00 max=0 ahead=[]\n  hold #2:eval by #-1: n=1 total=1.39ms max=1.39ms tracked=0 ticks=0 wait=0s wait_max=0s wait_p500 wait_p990 queue_depth_mean=0.00 max=0 ahead=[]\nshared gate at commit: commits=17 wait=960µs mean=60µs behind_exclusive=0 (0.0%) behind_exclusive_wait=0s mean=0s\nconflicts: lost_commits=1 refused_renewals=0 keys=1 overflow_losses=0 sole_cause=100.0% keys_per_loss=1.00 tracking=false\n  conflict task           task 6                       lost=1      100.0% sole=1      refused=0     stale_at_read=n/a    by=[#2:eval=1]"
+E               time=2026-12-12T14:31:58.440Z level=INFO msg="operator endpoint stopped"
+E               time=2026-12-12T14:31:58.440Z level=INFO msg="debug endpoint stopped"
+E               Dec 12 14:31:58: *** TLS: Failed to load default certificate: error:80000002:system library::No such file or directory
+E               Dec 12 14:31:58: *** TLS: Failed to load default private key: error:10080002:BIO routines::system lib
+E               Dec 12 14:31:58: *** TLS: Private key does not match the certificate: error:0A080002:SSL routines::system lib
+E               Dec 12 14:31:58:  _   __           _____                ______
+E               Dec 12 14:31:58: ( `^` ))  ___________  /_____  _________ __  /_
+E               Dec 12 14:31:58: |     ||   __  ___/_  __/_  / / /__  __ \_  __/
+E               Dec 12 14:31:58: |     ||   _(__  ) / /_  / /_/ / _  / / // /_
+E               Dec 12 14:31:58: '-----'`   /____/  \__/  \__,_/  /_/ /_/ \__/   v2.8.0_7
+E               Dec 12 14:31:58: 
+E               Dec 12 14:31:58: STARTING: Version 2.8.0_7 (64-bit) of the ToastStunt/LambdaMOO server
+E               Dec 12 14:31:58:           (Task timeouts measured in server CPU seconds.)
+E               Dec 12 14:31:58:           (Process id 3846905)
+E               Dec 12 14:31:58: !!! CMDLINE: Initial port = 17784
+E               Dec 12 14:31:58: !!! NETWORK: Outbound network connections enabled.
+E               Dec 12 14:31:58: REGISTER_NETWORK: Using OpenSSL 3.0.22 25 Aug 2026
+E               Dec 12 14:31:58: REGISTER_SQLITE: Using SQLite Library v3.40.1
+E               Dec 12 14:31:58: REGISTER_PCRE: Using PCRE2 Library v10.42 2022-12-11 (JIT)
+E               Dec 12 14:31:58: REGISTER_ARGON2: Using Argon2 version 19
+E               Dec 12 14:31:58: REGISTER_CURL: Using libcurl version libcurl/7.88.1 OpenSSL/3.0.22 zlib/1.2.13 brotli/1.0.9 zstd/1.5.4 libidn2/2.3.3 libpsl/0.21.2 (+libidn2/2.3.3) libssh2/1.10.0 nghttp2/1.52.0 librtmp/2.3 OpenLDAP/2.5.13
+E               Dec 12 14:31:58: LOADING: /tmp/moo_conformance_fcnfillb/Test.db
+E               Dec 12 14:31:58: LOADING: Reading values pending finalization ...
+E               Dec 12 14:31:58: LOADING: Reading forked and suspended tasks ...
+E               Dec 12 14:31:58: *** READ_ACTIV: Bad PC for suspended task.
+E               Dec 12 14:31:58: *** READ_VM: Bad activ number 0
+E               Dec 12 14:31:58: *** READ_TASK_QUEUE: Bad suspended task vm, count = 1
+E               Dec 12 14:31:58: *** READ_DB_FILE: Can't read task queue.
+E               Dec 12 14:31:58: *** DB_LOAD: Cannot load database!
+E               
+E               --- end server log tail ---
+
+moo-conformance-tests/src/moo_conformance/server.py:517: RestartCommandError</failure></testcase></testsuite></testsuites>
