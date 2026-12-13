@@ -63,8 +63,9 @@ const (
 var None = Value{tag: tagNone}
 
 // Unbound is the internal marker for a declared-but-unbound local variable. VM
-// variable reads convert it into E_VARNF. Its type is not externally observable
-// (Type() reports TYPE_INT), matching the old UnboundValue.
+// variable reads convert it into E_VARNF. It is also Toast's TYPE_NONE value,
+// which ^ and $ push for an empty map, so Type() reports TYPE_NONE: operators
+// then raise E_TYPE naming "unknown type" as Toast does.
 var Unbound = Value{tag: tagUnbound}
 
 // IsNone reports whether v is the None sentinel (absent / cleared value).
@@ -76,24 +77,18 @@ func (v Value) IsUnbound() bool { return v.tag == tagUnbound }
 // IsInt reports a MOO integer, excluding the internal sentinels.
 func (v Value) IsInt() bool { return v.tag == int32(TYPE_INT) }
 
-// Type returns the MOO type code. The internal sentinels (none/unbound) are not
-// externally observable and report TYPE_INT, preserving the old UnboundValue
-// behavior; callers distinguish them with IsNone/IsUnbound.
+// Type returns the MOO type code. The None sentinel is not externally
+// observable and reports TYPE_INT; Unbound reports Toast's TYPE_NONE, since ^
+// and $ on an empty map push it as an operand (Toast's var_ref(none)).
+// Callers distinguish the sentinels with IsNone/IsUnbound.
 func (v Value) Type() TypeCode {
 	if v.tag < 0 {
+		if v.tag == tagUnbound {
+			return TYPE_NONE
+		}
 		return TYPE_INT
 	}
 	return TypeCode(v.tag)
-}
-
-// ToastType is the type code Toast reports for v: Type, except that the
-// Unbound sentinel is Toast's TYPE_NONE. Toast's ^ and $ on an empty map push
-// that value, so it can reach typeof() and type-mismatch errors.
-func (v Value) ToastType() TypeCode {
-	if v.tag == tagUnbound {
-		return TYPE_NONE
-	}
-	return v.Type()
 }
 
 // ---- scalar constructors (zero-alloc) ----------------------------------
