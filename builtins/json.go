@@ -6,9 +6,25 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/MongooseMoo/barn/types"
 )
+
+type jsonOutput struct {
+	buf bytes.Buffer
+	enc jsontext.Encoder
+}
+
+var jsonOutputs = sync.Pool{New: func() any { return new(jsonOutput) }}
+
+func (out *jsonOutput) release() {
+	// Large results can outlive the call as strings. Keep only small scratch
+	// buffers in the pool so an occasional large result need not leave a copy.
+	if out.buf.Cap() <= 64<<10 {
+		jsonOutputs.Put(out)
+	}
+}
 
 // builtinGenerateJson converts MOO value to JSON string
 // Signature: generate_json(value [, mode [, disable_binary_escapes]]) → STR
@@ -36,14 +52,16 @@ func builtinGenerateJson(ctx *Execution, args []types.Value) types.Result {
 
 	// A map may repeat a member name ([1 -> x, "1" -> y]). Preserve
 	// explicitly encoded binary tabs in raw string tokens.
-	var buf bytes.Buffer
-	enc := jsontext.NewEncoder(&buf,
+	out := jsonOutputs.Get().(*jsonOutput)
+	defer out.release()
+	out.buf.Reset()
+	out.enc.Reset(&out.buf,
 		jsontext.EscapeForJS(true),
 		jsontext.PreserveRawStrings(true),
 		jsontext.AllowInvalidUTF8(true),
 		jsontext.AllowDuplicateNames(true))
 	g := jsonGenerator{
-		enc: enc, embeddedTypes: embeddedTypes, disableBinaryEscapes: disableBinaryEscapes,
+		enc: &out.enc, embeddedTypes: embeddedTypes, disableBinaryEscapes: disableBinaryEscapes,
 		maxBytes: int64(ctx.Session.maxStringConcatFor(ctx.Context)),
 	}
 	if code := g.write(value); code != types.E_NONE {
@@ -54,7 +72,7 @@ func builtinGenerateJson(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	// The encoder ends each top-level value with a newline.
-	data := bytes.TrimSuffix(buf.Bytes(), []byte{'\n'})
+	data := bytes.TrimSuffix(out.buf.Bytes(), []byte{'\n'})
 	// Convert lowercase \uxxxx escapes to uppercase \uXXXX for MOO compatibility
 	return types.Ok(types.NewStr(normalizeJSONEscapes(data)))
 }

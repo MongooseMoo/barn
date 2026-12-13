@@ -46,48 +46,39 @@ func builtinMapvalues(ctx *Execution, args []types.Value) types.Result {
 // mapdelete(map, key) -> map
 func builtinMapdelete(ctx *Execution, args []types.Value) types.Result {
 	m := args[0]
-
 	keyOrList := args[1]
+	var result types.Value
 
 	// mapdelete(map, {k1, k2, ...}) deletes multiple keys.
 	if keyOrList.Type() == types.TYPE_LIST {
-		keyList := keyOrList
-		result := m
-		for _, key := range keyList.Elements() {
-			if !types.IsValidMapKey(key) {
-				return types.Err(types.E_TYPE)
-			}
-			if _, found := result.MapGet(key); !found {
-				exceptionList := types.NewList([]types.Value{
+		keys := keyOrList.Elements()
+		updated, failed, code := m.MapDeleteKeys(keys)
+		if code == types.E_RANGE {
+			key := keys[failed]
+			return types.Result{
+				Flow:  types.FlowException,
+				Error: types.E_RANGE,
+				Val: types.NewList([]types.Value{
 					types.NewErr(types.E_RANGE),
 					types.NewStr("Key " + PublicLiteral(key) + " not found in map"),
 					key,
-				})
-				return types.Result{
-					Flow:  types.FlowException,
-					Error: types.E_RANGE,
-					Val:   exceptionList,
-				}
+				}),
 			}
-			result = result.MapDelete(key)
 		}
-		if ctx.Session.CheckMapLimitForTask(ctx.Context, result) != types.E_NONE {
-			return ctx.spaceResult()
+		if code != types.E_NONE {
+			return types.Err(code)
 		}
-		return types.Ok(result)
+		result = updated
+	} else {
+		if !types.IsValidMapKey(keyOrList) {
+			return types.Err(types.E_TYPE)
+		}
+		updated, found := m.MapDeleteIfPresent(keyOrList)
+		if !found {
+			return types.Err(types.E_RANGE)
+		}
+		result = updated
 	}
-
-	key := keyOrList
-	if !types.IsValidMapKey(key) {
-		return types.Err(types.E_TYPE)
-	}
-
-	_, found := m.MapGet(key)
-	if !found {
-		return types.Err(types.E_RANGE)
-	}
-
-	result := m.MapDelete(key)
 
 	// Check the map limit, independently of the list value byte limit.
 	if ctx.Session.CheckMapLimitForTask(ctx.Context, result) != types.E_NONE {

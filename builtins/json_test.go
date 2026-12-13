@@ -59,6 +59,29 @@ func TestJSONMixedEscapes(t *testing.T) {
 	}
 }
 
+func TestJSONGenerationAfterPartialFailure(t *testing.T) {
+	ctx := newTestExecution()
+	input := types.NewList([]types.Value{types.NewObj(42), types.NewStr("~09"), types.NewStr("~1a")})
+	embedded := types.NewStr("embedded-types")
+	first := builtinGenerateJson(ctx, []types.Value{input, embedded})
+	const want = `["#42|obj","\u0009","\u001A"]`
+	if !first.IsNormal() || first.Val.Str() != want {
+		t.Fatalf("first JSON = %+v, want %s", first, want)
+	}
+	invalid := types.NewList([]types.Value{input, types.NewAnon(1)})
+	if result := builtinGenerateJson(ctx, []types.Value{invalid}); result.Error != types.E_INVARG {
+		t.Fatalf("anonymous object = %+v, want E_INVARG", result)
+	}
+	const escaped = `["#42","~09","~1a"]`
+	result := builtinGenerateJson(ctx, []types.Value{input, types.NewStr("common-subset"), types.NewInt(1)})
+	if !result.IsNormal() || result.Val.Str() != escaped {
+		t.Fatalf("JSON after failure = %+v, want %s", result, escaped)
+	}
+	if first.Val.Str() != want {
+		t.Fatalf("later generation changed previously returned JSON to %s", first.Val.Str())
+	}
+}
+
 func TestJSONTaskValueQuotas(t *testing.T) {
 	const encodedRawTabSize = len(`"\t"`)
 	const encodedBinaryTabSize = len(`"\u0009"`)
