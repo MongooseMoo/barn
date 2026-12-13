@@ -1,8 +1,11 @@
 """Decide whether an automatic repair's change may merge without a person reading it.
 
-A repair is in scope when it proves it fixes a reproduced failure, either by adding a fuzz input under <package>/testdata/fuzz/<Target>/ that fuzz_red_green.py replays red before the change and green after it, or by a conformance test that the managed harness passes on Toast, fails on Barn at the merge base, and passes on Barn at the repair's head; and when it leaves every existing check alone: it changes, deletes or renames no existing test data, workflow, script, profile or agent rules file, and removes no line from an existing Go test.
+A repair is in scope when it proves it fixes a reproduced failure, either by adding a fuzz input under <package>/testdata/fuzz/<Target>/ that fuzz_red_green.py replays red before the change and green after it, or by a conformance test that the managed harness passes on Toast, fails on Barn at the merge base, and passes on Barn at the repair's head; and when it leaves every existing check alone: it changes, deletes or renames no existing test data, workflow, script, profile or agent rules file, and removes no line from an existing Go test unless the conformance proof passed.
 
 Adding new tests, new test data, and new lines in an existing Go test is allowed.
+A change the conformance proof covers may also remove lines from an existing Go
+test, because Toast has ruled on the behaviour those lines pinned; it may still
+not delete or rename a Go test file.
 The conformance proof is the JSON evidence file the automatic repair workflow
 writes after running the conformance branch's added tests three times
 (--conformance-evidence). Exit 0 when in scope, 1 when not; the reasons are
@@ -80,13 +83,15 @@ def conformance_proves(evidence):
 def out_of_scope(changed, evidence=None):
     """Reasons the change needs a decision; empty when it is in scope."""
     reasons = []
-    if not any(status == "A" and INPUT.match(path) for status, path, _ in changed) and             not conformance_proves(evidence):
+    # Toast arbitrates a conformance-proven change, so it may also rewrite existing Go test lines (Q, 2026-12-12).
+    proved = conformance_proves(evidence)
+    if not any(status == "A" and INPUT.match(path) for status, path, _ in changed) and not proved:
         reasons.append("adds no fuzz input under testdata/fuzz, so nothing proves it fixes a reproduced failure")
     for status, path, removed in changed:
         for pattern, what, may_add in GUARDED:
             if pattern.search(path):
                 if status == "M" and what == "Go test":
-                    if removed:
+                    if removed and not proved:
                         reasons.append(f"removes {removed} line(s) from Go test {path}")
                 elif not (status == "A" and may_add):
                     reasons.append(f"{VERBS.get(status, 'touches')} {what} {path}")

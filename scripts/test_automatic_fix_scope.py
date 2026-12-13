@@ -116,6 +116,28 @@ class ConformanceEvidenceTests(unittest.TestCase):
         self.assertEqual(out_of_scope([FIX], evidence(only_admission, only_admission, only_admission)),
                          [self.NO_PROOF])
 
+    def test_removed_test_lines_with_conformance_proof_are_in_scope(self):
+        # PR 2138 changed builtins/math.go distance() to Toast's result and rewrote
+        # 20 lines of expectations in builtins/math_edges_test.go; Toast arbitrated
+        # them (green on Toast, red on Barn's base, green at its head). Q, 2026-12-12: O2.
+        self.assertEqual(out_of_scope([("M", "builtins/math.go", 6),
+                                       ("M", "builtins/math_edges_test.go", 20)], evidence()), [])
+
+    def test_removed_test_lines_without_conformance_proof_are_out_of_scope(self):
+        # PR 2134 only loosened the fuzz harness's oracle in vm/checkpoint_resume_test.go
+        # (9 lines removed) and added a fuzz input; no suite test proves it.
+        self.assertEqual(out_of_scope([("A", "vm/testdata/fuzz/FuzzCheckpointResume/5e1f", 0),
+                                       ("M", "vm/checkpoint_resume_test.go", 9)]),
+                         ["removes 9 line(s) from Go test vm/checkpoint_resume_test.go"])
+
+    def test_failed_proof_does_not_excuse_removed_test_lines(self):
+        self.assertEqual(out_of_scope([FIX, ("M", "builtins/math_edges_test.go", 20)], evidence(base=GREEN)),
+                         [self.NO_PROOF, "removes 20 line(s) from Go test builtins/math_edges_test.go"])
+
+    def test_proof_does_not_excuse_deleting_a_test(self):
+        self.assertEqual(out_of_scope([FIX, ("D", "builtins/math_edges_test.go", 40)], evidence()),
+                         ["deletes Go test builtins/math_edges_test.go"])
+
     def test_evidence_does_not_excuse_touching_a_check(self):
         self.assertEqual(out_of_scope([FIX, ("M", "profiles/barn/outbound-on.conf", 1)], evidence()),
                          ["changes runtime or oracle profile profiles/barn/outbound-on.conf"])
