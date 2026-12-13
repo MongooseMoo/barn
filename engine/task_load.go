@@ -83,10 +83,6 @@ func (s *Runtime) loadSuspendedTask(saved task.Snapshot) error {
 	t.VerbName = saved.VerbName
 	t.VerbLoc = saved.VerbLoc
 	t.ForkCreator = s
-	for _, frame := range saved.CallStack {
-		t.PushFrame(frame)
-	}
-
 	top := saved.CallStack[len(saved.CallStack)-1]
 	t.Context.ThisObj = top.This
 	t.Context.ThisValue = top.ThisValue
@@ -106,14 +102,14 @@ func (s *Runtime) loadSuspendedTask(saved task.Snapshot) error {
 	// It also names the builtin whose continuation called a frame and marks
 	// eval activations, which callers(), task_stack() and tracebacks read from
 	// the task's activations.
-	t.Mu.Lock()
-	for index, frame := range machine.Frames {
-		if index < len(t.CallStack) {
-			t.CallStack[index].BuiltinCaller, t.CallStack[index].BuiltinPC = frame.BuiltinCaller, frame.BuiltinPC
-			t.CallStack[index].IsEvalFrame = frame.IsEvalFrame
+	for index, activation := range saved.CallStack {
+		if index < len(machine.Frames) {
+			frame := machine.Frames[index]
+			activation.BuiltinCaller, activation.BuiltinPC = frame.BuiltinCaller, frame.BuiltinPC
+			activation.IsEvalFrame = frame.IsEvalFrame
 		}
+		t.PushFrame(activation)
 	}
-	t.Mu.Unlock()
 	t.SetVM(machine)
 
 	if saved.State == task.TaskQueued {

@@ -509,6 +509,56 @@ func TestTaskStackRejectsRetainedTerminalTasks(t *testing.T) {
 	}
 }
 
+func TestTaskStackReadsRunningTaskActivation(t *testing.T) {
+	const taskID = int64(42)
+	ctx := newTaskBuiltinExecution()
+	ctx.TaskID, ctx.Programmer = 1, 2
+	store := dbstore.NewStore()
+	ctx.StoreTxn = store.DirectTxn()
+	manager := wireTestTaskManager(ctx)
+	manager.SetTaskRows(store)
+	target := NewTask(taskID, 2, 1000, 1)
+	target.PushFrame(types.ActivationFrame{This: 8, Programmer: 2, Verb: "root"})
+	target.SetState(task.TaskRunning)
+	manager.RegisterTask(target)
+	defer manager.RemoveTask(taskID)
+	entered, resumed, finished := make(chan struct{}), make(chan struct{}, 1), make(chan struct{})
+	go func() {
+		target.PushFrame(types.ActivationFrame{This: 9, Programmer: 3, Verb: "nested", LineNumber: 5})
+		close(entered)
+		<-resumed
+		target.PopFrame()
+		close(finished)
+	}()
+	defer func() {
+		select {
+		case resumed <- struct{}{}:
+		default:
+		}
+		<-finished
+	}()
+	<-entered
+	args := []types.Value{types.NewInt(taskID), types.NewInt(1)}
+	if result := callTaskBuiltin("task_stack", ctx, args); result.Error != types.E_PERM {
+		t.Fatalf("root programmer observed the active nested frame: %+v", result)
+	}
+	ctx.Programmer = 3
+	result := callTaskBuiltin("task_stack", ctx, args)
+	if result.IsError() || result.Val.Len() != 2 || result.Val.Get(1).Get(2).Str() != "nested" || result.Val.Get(1).Get(6).Int() != 5 {
+		t.Fatalf("task_stack while running = %+v, want live nested frame at line 5", result)
+	}
+	if queued := target.ToQueuedTaskInfo(false); queued.Get(7).Str() != "root" {
+		t.Fatalf("queued task reported %v, want slice-start verb root", queued.Get(7))
+	}
+	resumed <- struct{}{}
+	<-finished
+	ctx.Programmer = 2
+	result = callTaskBuiltin("task_stack", ctx, args)
+	if result.IsError() || result.Val.Len() != 1 || result.Val.Get(1).Get(2).Str() != "root" {
+		t.Fatalf("task_stack after return = %+v, want only the root frame", result)
+	}
+}
+
 func TestTaskStackReadsTaskRow(t *testing.T) {
 	const taskID int64 = 42
 	args := []types.Value{types.NewInt(taskID)}

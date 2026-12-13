@@ -96,9 +96,7 @@ func (s *Runtime) CallVerbInContext(objID types.ObjID, verbName string, args []t
 	parentTask := parent.Task
 	stackDepth := 0
 	if parentTask != nil {
-		parentTask.Mu.RLock()
-		stackDepth = len(parentTask.CallStack)
-		parentTask.Mu.RUnlock()
+		_, stackDepth = parentTask.CallStackProgrammer(0)
 	}
 	// The adapter owns a separate VM, but its first activation and its callees
 	// use the remainder of the current task's frame budget.
@@ -118,12 +116,7 @@ func (s *Runtime) CallVerbInContext(objID types.ObjID, verbName string, args []t
 		parentCtx.IsWizard = savedIsWizard
 		parentCtx.ThreadMode = savedThreadMode
 		if parentTask != nil {
-			parentTask.Mu.Lock()
-			if len(parentTask.CallStack) > stackDepth {
-				clear(parentTask.CallStack[stackDepth:])
-				parentTask.CallStack = parentTask.CallStack[:stackDepth]
-			}
-			parentTask.Mu.Unlock()
+			parentTask.TrimCallStack(stackDepth)
 		}
 	}()
 
@@ -562,9 +555,7 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 	}
 
 	// Clean up call stack
-	if len(t.CallStack) > 0 {
-		t.PopFrame()
-	}
+	t.PopFrame()
 
 	return result
 }

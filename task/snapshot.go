@@ -325,6 +325,9 @@ func (s *Snapshot) TransformPersistenceValues(transform func(types.Value) types.
 // caller holds Mu or owns unpublished state; the engine captures its saved
 // interpreter under the same lock.
 func (t *State) PersistenceSnapshotLocked() Snapshot {
+	t.callStackMu.Lock()
+	callStack := cloneActivationFrames(t.CallStack)
+	t.callStackMu.Unlock()
 	snapshot := Snapshot{
 		ID:                  t.ID,
 		Owner:               t.Owner,
@@ -332,7 +335,7 @@ func (t *State) PersistenceSnapshotLocked() Snapshot {
 		StartTime:           t.StartTime,
 		WakeValue:           t.WakeValue,
 		TaskLocal:           t.TaskLocal,
-		CallStack:           cloneActivationFrames(t.CallStack),
+		CallStack:           callStack,
 		Programmer:          t.Programmer,
 		VerbLoc:             t.VerbLoc,
 		VerbName:            t.VerbName,
