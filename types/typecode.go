@@ -10,7 +10,7 @@ const (
 	TYPE_ERR  TypeCode = 3
 	TYPE_LIST TypeCode = 4
 	// TYPE_NONE is Toast's type of an unassigned variable. Barn's Unbound
-	// sentinel carries it (Value.ToastType); Toast names it "unknown type".
+	// sentinel carries it (Value.Type); Toast names it "unknown type".
 	TYPE_NONE  TypeCode = 6
 	TYPE_FLOAT TypeCode = 9
 	TYPE_MAP   TypeCode = 10
