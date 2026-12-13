@@ -2,6 +2,9 @@ package format
 
 import (
 	"bufio"
+	"errors"
+	"io"
+	"math"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,7 +23,7 @@ func listText(count int) string {
 }
 
 func TestReadValueListsCarryNoSpareCapacity(t *testing.T) {
-	for _, count := range []int{1, 3, 5, 33, maxTrustedCount, maxTrustedCount + 1, 3 * maxTrustedCount} {
+	for _, count := range []int{1, 2, 3, 5, 33, maxTrustedCount, maxTrustedCount + 1, 3 * maxTrustedCount} {
 		database := &Database{Version: 17}
 		value, err := database.readValue(bufio.NewReader(strings.NewReader(listText(count))))
 		if err != nil {
@@ -38,6 +41,84 @@ func TestReadValueListsCarryNoSpareCapacity(t *testing.T) {
 				t.Fatalf("list of %d: element %d = %v", count, i, element)
 			}
 		}
+	}
+}
+
+func TestReadShortCheckpointValuesAllocation(t *testing.T) {
+	database := &Database{Version: 17}
+	for _, tc := range []struct {
+		name, input string
+		want        types.Value
+		allocs      float64
+	}{
+		{"float", "9\n\u2003-0.0\r\n", types.NewFloat(math.Copysign(0, -1)), 0},
+		{"singleton", listText(1), types.NewSingletonList(types.NewInt(0)), 1},
+		{"pair", listText(2), types.NewList2(types.NewInt(0), types.NewInt(1)), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var source strings.Reader
+			reader := bufio.NewReader(&source)
+			allocs := testing.AllocsPerRun(20, func() {
+				source.Reset(tc.input)
+				reader.Reset(&source)
+				value, err := database.readValue(reader)
+				if err != nil || !value.Identical(tc.want) {
+					t.Fatalf("read value = %v, %v; want %v", value, err, tc.want)
+				}
+			})
+			if allocs != tc.allocs {
+				t.Fatalf("read %s allocated %.0f times, want %.0f", tc.name, allocs, tc.allocs)
+			}
+		})
+	}
+}
+
+func TestReadCheckpointFloatPhysicalLinesAndErrors(t *testing.T) {
+	database := &Database{Version: 17}
+	reader := bufio.NewReaderSize(strings.NewReader("9\nbad-float\n"), 16)
+	_, err := database.readValue(reader)
+	var numberError *strconv.NumError
+	if !errors.As(err, &numberError) {
+		t.Fatalf("invalid float returned %v, want strconv.NumError", err)
+	}
+	reader.Reset(strings.NewReader("9\n" + strings.Repeat(" ", 128) + "3.25\r\n"))
+	value, err := database.readValue(reader)
+	if err != nil || !value.Identical(types.NewFloat(3.25)) {
+		t.Fatalf("long float line returned %v, %v", value, err)
+	}
+	if numberError.Num != "bad-float" {
+		t.Fatalf("float error text changed after buffer reuse: %q", numberError.Num)
+	}
+	reader.Reset(strings.NewReader("9\n3.25"))
+	if _, err := database.readValue(reader); !errors.Is(err, io.EOF) {
+		t.Fatalf("unterminated float returned %v, want EOF", err)
+	}
+	reader.Reset(strings.NewReader("4\n2\n0\n7\n"))
+	if _, err := database.readValue(reader); !errors.Is(err, io.EOF) || !strings.HasPrefix(err.Error(), "read list element 1 of 2:") {
+		t.Fatalf("truncated pair returned %v, want second-element EOF", err)
+	}
+}
+
+func BenchmarkReadCheckpointValues(b *testing.B) {
+	database := &Database{Version: 17}
+	for _, tc := range []struct{ name, input string }{
+		{"float", "9\n12346.78901234567\n"},
+		{"one_element_list", listText(1)},
+		{"two_element_list", listText(2)},
+		{"ten_element_list", listText(10)},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			var source strings.Reader
+			reader := bufio.NewReader(&source)
+			b.ReportAllocs()
+			for b.Loop() {
+				source.Reset(tc.input)
+				reader.Reset(&source)
+				if _, err := database.readValue(reader); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
 
