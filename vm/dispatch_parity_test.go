@@ -42,6 +42,8 @@ var dispatchParityCorpus = []struct {
 	{"for_in_duplicate_names", `s = {}; for x, x in ({10, 20, 30}); s = {@s, x}; endfor; return s;`},
 	{"for_in_unicode_indexed", `s = {}; for x, k in ("a界😀"); s = {@s, {x, k}}; endfor; return s;`},
 	{"unbound_var", "for i in [1..3]; x = y; endfor; return x;"},
+	{"unbound_range_accumulator", "n = 1;; for Z in [0..n] t = t + x; endfor rett = 1;"},
+	{"unbound_range_addend", "t = 1; for Z in [0..1] t = t + x; endfor"},
 	{"int_plus_string_errors", `x = 1; for i in [1..3]; x = x + "a"; endfor; return x;`},
 	{"float_overflow_errors", "x = 1.0e308; for i in [1..5]; x = x + x; endfor; return x;"},
 	{"maxint_range_end", "c = 0; for i in [9223372036854775805..9223372036854775807]; c = c + 1; endfor; return c;"},
