@@ -246,10 +246,10 @@ func TestExceptionReasonRestoreRejectsIncompatiblePendingMetadata(t *testing.T) 
 	}
 }
 
-// FinishRecycleLifecycle can replace a hook exception with an exitfunc error.
-// The existing outward error code remains that of the original hook. Diagnostic
-// metadata must describe that outward error without changing its MOO contract.
-func TestExceptionReasonRecycleReplacementKeepsOutwardCode(t *testing.T) {
+// A raising recycle hook leaves recycle() to finish without running any
+// :exitfunc: Toast's unwind_stack frees the activations bf_recycle pushes after
+// the raise. The outward error is the hook's own, with no reason from cleanup.
+func TestExceptionReasonRecycleHookRaiseKeepsHookError(t *testing.T) {
 	for _, resume := range []bool{false, true} {
 		t.Run(map[bool]string{false: "execute", true: "resume"}[resume], func(t *testing.T) {
 			store := dbstore.NewStore()
@@ -273,19 +273,11 @@ func TestExceptionReasonRecycleReplacementKeepsOutwardCode(t *testing.T) {
 			store.AddVerb(12, dbstore.NewVerb([]string{"recycle"}, 0, perms, dbstore.VerbArgs{}, []string{hook}))
 			store.AddVerb(10, dbstore.NewVerb([]string{"exitfunc"}, 0, perms, dbstore.VerbArgs{}, []string{`return 0;`}))
 			registry := BuildVMRegistry()
-			calls := 0
 			session := builtins.NewSession(registry, builtins.Host{
 				TaskManager: emptyTaskHost{},
-				VerbCaller: func(object types.ObjID, verb string, args []types.Value, _ *builtins.Execution) types.Result {
-					if object != 10 || verb != "exitfunc" || len(args) != 1 || args[0].ID() != 12 {
-						t.Fatalf("unexpected lifecycle call #%d:%s", object, verb)
-					}
-					calls++
-					// A real nested VM trips its actual frame guard; no synthetic
-					// error or manually populated Frames slice supplies this reason.
-					_, guarded := reasonFrameProgram(t, `return #0:test_return();`)
-					requireExceptionReason(t, guarded, types.ExceptionReasonFrameDepth)
-					return guarded
+				VerbCaller: func(object types.ObjID, verb string, _ []types.Value, _ *builtins.Execution) types.Result {
+					t.Fatalf("recycle after a raising hook called #%d:%s", object, verb)
+					return types.Ok(types.NewInt(0))
 				},
 			})
 			program, diagnostics := registry.Compiler().CompileMOO([]string{`recycle(#12);`})
@@ -307,13 +299,14 @@ func TestExceptionReasonRecycleReplacementKeepsOutwardCode(t *testing.T) {
 				machine.SetResumeValue(types.NewErr(types.E_DIV), false)
 				result = machine.Resume()
 			}
-			if calls != 1 {
-				t.Fatalf("exitfunc calls = %d, want 1", calls)
+			if result.Flow != types.FlowException || result.Error != types.E_DIV || result.Val.Type() != types.TYPE_LIST || result.Val.Len() != 4 || result.Val.Get(1).ErrCode() != types.E_DIV {
+				t.Fatalf("recycle outcome: flow=%v error=%s value=%v, want the hook's E_DIV", result.Flow, result.Error, result.Val)
 			}
-			// Preserve the preexisting mixed code/value behavior; fixing that
-			// MOO semantic discrepancy belongs to separate oracle-backed work.
-			if result.Flow != types.FlowException || result.Error != types.E_DIV || result.Val.Type() != types.TYPE_LIST || result.Val.Len() != 4 || result.Val.Get(1).ErrCode() != types.E_MAXREC {
-				t.Fatalf("changed existing recycle outcome: flow=%v error=%s value=%v", result.Flow, result.Error, result.Val)
+			if store.DirectTxn().Valid(12) {
+				t.Fatal("recycle left #12 valid after its hook raised")
+			}
+			if contents, ec := store.DirectTxn().Contents(10); ec != types.E_NONE || len(contents) != 0 {
+				t.Fatalf("#10 contents = %v (%s), want #12 moved out", contents, ec)
 			}
 			if result.Reason != types.ExceptionReasonUnknown {
 				t.Fatalf("outward %s carries unrelated reason %s", result.Error, result.Reason)
