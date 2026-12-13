@@ -315,6 +315,35 @@ def result_class(result: str) -> str:
     return f"raised {rest.split(' ', 1)[0].removesuffix(',')}" if kind == "raised" else kind
 
 
+def divergence_class(toast: str, barn: str, producer: str | None = None) -> str:
+    """A divergence's class: its two engines' result classes and, for two
+    differing values, the builtin or operator that produced the difference
+    (value_producers). scripts/fuzz_report.py opens one issue per class."""
+    text = f"toast {result_class(toast)} / barn {result_class(barn)}"
+    return f"{text} from {producer}" if producer else text
+
+
+def value_producers(rows: list[dict]) -> dict[str, str]:
+    """Key -> producer for each divergence where both engines returned a
+    value: the builtin or operator of the program that produced the part
+    where the two values differ, or "unattributed".
+    ``cmd/moo-fuzz-source --attribute`` decides it from the parsed source
+    and the two printed values. Without it every wrong value shared one
+    class, so after the first issue (#1144) new ones only commented there."""
+    pairs = [row for row in rows if row["kind"] == "divergence"
+             and result_class(row["toast"]) == "value" and result_class(row["barn"]) == "value"]
+    if not pairs:
+        return {}
+    lines = "".join(json.dumps({"source": row["source"], "toast": row["toast"].partition(" ")[2],
+                                "barn": row["barn"].partition(" ")[2]}) + "\n" for row in pairs)
+    proc = subprocess.run(["go", "run", "./cmd/moo-fuzz-source", "--attribute"], cwd=REPO, input=lines,
+                          capture_output=True, text=True, encoding="utf-8", check=True)
+    answers = [json.loads(line)["producer"] for line in proc.stdout.splitlines()]
+    if len(answers) != len(pairs):
+        raise RuntimeError(f"moo-fuzz-source --attribute answered {len(answers)} of {len(pairs)} divergences")
+    return {row["key"]: producer for row, producer in zip(pairs, answers)}
+
+
 def run_streaming(script: str, timeout: int, kill: str, startup: int,
                   probe_timeout: int) -> subprocess.CompletedProcess:
     """run_wsl(script, timeout), except that once no result record has
@@ -711,19 +740,21 @@ def main() -> int:
             report += [f"## crashed on {lane} ({len(keys)})", "",
                        f"The engine panicked and aborted on this input; its log is in `{lane}_raw.txt`.",
                        "", *(f"- {key}" for key in keys), ""]
-    text = "\n".join(report + row_sections(rows, public=False))
+    producers = value_producers(rows)
+    text = "\n".join(report + row_sections(rows, producers, public=False))
     (args.out / "report.md").write_text(text, encoding="utf-8")
     (args.out / "results.json").write_text(json.dumps({"summary": summary, "excluded": excluded, "rows": rows,
                                                        "records": records}, indent=2),
                                            encoding="utf-8")
-    print("\n".join(report + row_sections(rows, public=True)))
+    print("\n".join(report + row_sections(rows, producers, public=True)))
     return status
 
 
-def row_sections(rows: list[dict], public: bool) -> list[str]:
-    """The report's per-row sections. public (the printed job log) withholds
-    the program, and the choice bytes that render it, of a row Toast crashed
-    on (see WITHHELD_SOURCE); its key, class and results stay."""
+def row_sections(rows: list[dict], producers: dict[str, str], public: bool) -> list[str]:
+    """The report's per-row sections; producers is value_producers(rows).
+    public (the printed job log) withholds the program, and the choice bytes
+    that render it, of a row Toast crashed on (see WITHHELD_SOURCE); its key,
+    class and results stay."""
     lines = []
     for kind in ("divergence", "aborted on barn", "aborted on toast", "toast crashed", "aborted on both", "unknown"):
         listed = [r for r in rows if r["kind"] == kind]
@@ -736,7 +767,7 @@ def row_sections(rows: list[dict], public: bool) -> list[str]:
                 lines.append(f"- choices (hex): `{r['choices']}`")
             if kind == "divergence":
                 # scripts/fuzz_report.py opens one issue per class.
-                lines.append(f"- signature: toast {result_class(r['toast'])} / barn {result_class(r['barn'])}")
+                lines.append(f"- signature: {divergence_class(r['toast'], r['barn'], producers.get(r['key']))}")
             lines += ["", "```moo", WITHHELD_SOURCE if withheld else r["source"], "```", "",
                       f"- toast: `{r['toast']}`", f"- barn: `{r['barn']}`", ""]
     return lines

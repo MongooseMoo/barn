@@ -341,20 +341,28 @@ func isNumberedSystemReceiver(lookup types.ObjID, receiver types.Value) bool {
 // TryUnaryValue handles context-free native calls with a single ordinary
 // argument. Potential redirects and all other signatures use regular dispatch.
 func (s *Session) TryUnaryValue(id int, program *bytecode.Program, ctx *taskpkg.Context, arg types.Value) (types.Value, bool) {
+	if !s.registry.sourceCompiler.Accepts(program) {
+		return types.None, false
+	}
+	return s.TryValidatedUnaryValue(id, ctx, arg)
+}
+
+// TryValidatedUnaryValue is for callers that have already checked that this
+// session's compiler accepts the program supplying id.
+func (s *Session) TryValidatedUnaryValue(id int, ctx *taskpkg.Context, arg types.Value) (types.Value, bool) {
 	r := s.registry
 	if id < 0 || id >= len(r.entries) || ctx == nil {
 		return types.None, false
 	}
 	entry := r.entries[id]
-	if entry == nil || entry.unaryValue == nil || !r.sourceCompiler.Accepts(program) ||
-		s.offersRedirectForTask(entry, ctx) {
+	if entry == nil || entry.unaryValue == nil || s.offersRedirectForTask(entry, ctx) {
 		return types.None, false
 	}
 	return entry.unaryValue(arg), true
 }
 
-// HasUnaryValue is the cheap opcode filter. TryUnaryValue still authenticates
-// the call in the current program and task view.
+// HasUnaryValue is the cheap opcode filter. Unary dispatch still checks
+// program compatibility and task-specific redirection.
 func (s *Session) HasUnaryValue(id byte) bool {
 	if s == nil || int(id) >= len(s.registry.entries) {
 		return false
