@@ -481,7 +481,7 @@ Promise.resolve().then(() => require(input.module)[input.method]({github,context
             with self.subTest(block=block):
                 self.assertIn("repository: MongooseMoo/moo-conformance-tests\n", block)
                 self.assertIn("ref: ${{ steps.suite.outputs.sha }}\n", block)
-        self.assertEqual(fuzz.count("      - id: suite\n        uses: ./.github/actions/conformance-suite-sha\n"), 2)
+        self.assertEqual(fuzz.count("      - id: suite\n        uses: $/.github/actions/conformance-suite-sha\n"), 2)
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         self.assertIn("      - id: suite\n        uses: ./.github/actions/conformance-suite-sha\n", ci)
         action = (ROOT / ".github/actions/conformance-suite-sha/action.yml").read_text()
