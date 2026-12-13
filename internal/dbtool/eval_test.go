@@ -120,12 +120,15 @@ func TestEvalExpressionEvaluatesBareExpression(t *testing.T) {
 	}
 }
 
+// Toast's emergency mode runs each input as the first wizard in a root
+// activation named "emergency_mode" with no calling activation, so caller_perms()
+// is #-1 and callers() is empty (checked against the Toast oracle).
 func TestEvalExpressionRunsAsFirstWizardWithEvalFrame(t *testing.T) {
-	out, errOut, err := runEval(t, evalStore(t), "{player, this, verb, caller_perms(), length(callers())}")
+	out, errOut, err := runEval(t, evalStore(t), "{player, this, caller, verb, caller_perms(), length(callers())}")
 	if err != nil {
 		t.Fatalf("EvalExpression: %v\nstderr: %s", err, errOut)
 	}
-	if want := "=> {#3, #-1, \"\", #3, 2}\n"; out != want {
+	if want := "=> {#3, #-1, #-1, \"emergency_mode\", #-1, 0}\n"; out != want {
 		t.Fatalf("eval frame printed %q, want %q", out, want)
 	}
 }
@@ -187,8 +190,9 @@ func TestEvalExpressionNeedsAWizard(t *testing.T) {
 	}
 }
 
-// Nested verbs see the eval activation the way a live ";" does: the eval'd
-// user-code frame plus the two synthetic eval wrapper frames.
+// Nested verbs see the input's root activation the way Toast's emergency mode
+// reports it: {#-1, "emergency_mode", wizard, #-1, wizard}, with no ";"
+// command frames beneath it.
 func TestEvalFileNestedVerbSeesEvalCallers(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "callers.moo")
 	if err := os.WriteFile(path, []byte(
@@ -200,9 +204,36 @@ func TestEvalFileNestedVerbSeesEvalCallers(t *testing.T) {
 	if err := EvalFile(&out, &errOut, evalStore(t), path, config.DefaultOptions()); err != nil {
 		t.Fatalf("EvalFile: %v\nstderr: %s", err, errOut.String())
 	}
-	want := "=> {{#-1, \"\", #3, #-1, #3}, {#-1, \"eval\", #-1, #-1, #3}, {#-1, \"eval\", #3, #-1, #3}}\n-- skipped\n"
+	want := "=> {{#-1, \"emergency_mode\", #3, #-1, #3}}\n-- skipped\n"
 	if got := out.String(); got != want {
 		t.Fatalf("callers() from a nested verb:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// The differential harness runs every program through eval() on one input
+// line; callers() inside it must show the bf_eval entry above the emergency
+// root, as Toast reports, not a ";" command's frames (issue #2206).
+func TestEvalFileCallersInsideEvalSeeEmergencyRoot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "callers.moo")
+	if err := os.WriteFile(path, []byte(strings.Join([]string{
+		`return eval("n = 3;", "o = #2;", "return callers();", "while (chparents(9223372036854775807, {n})[n..n])", "endwhile", "n;");`,
+		`return eval("return callers(1);");`,
+		`return eval("return eval(\"return callers();\");");`,
+	}, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if err := EvalFile(&out, &errOut, evalStore(t), path, config.DefaultOptions()); err != nil {
+		t.Fatalf("EvalFile: %v\nstderr: %s", err, errOut.String())
+	}
+	want := strings.Join([]string{
+		`=> {1, {{#-1, "eval", #-1, #-1, #3}, {#-1, "emergency_mode", #3, #-1, #3}}}`,
+		`=> {1, {{#-1, "eval", #-1, #-1, #3, 2}, {#-1, "emergency_mode", #3, #-1, #3, 1}}}`,
+		`=> {1, {1, {{#-1, "eval", #-1, #-1, #3}, {#-1, "", #3, #-1, #3}, {#-1, "eval", #-1, #-1, #3}, {#-1, "emergency_mode", #3, #-1, #3}}}}`,
+		"-- skipped",
+	}, "\n") + "\n"
+	if got := out.String(); got != want {
+		t.Fatalf("callers() inside eval():\n%s\nwant:\n%s", got, want)
 	}
 }
 
@@ -289,7 +320,7 @@ func TestEvalFileFollowsWizardRenumberedAway(t *testing.T) {
 		"** Object #3 is not a wizard...",
 		"** Now running emergency commands as #2 ...",
 		"",
-		"=> {#2, #2, 0, {1, 1}}",
+		"=> {#2, #-1, 0, {1, 1}}",
 		"=> #2",
 		"-- skipped",
 	}, "\n") + "\n"

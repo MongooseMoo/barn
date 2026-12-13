@@ -291,10 +291,11 @@ func builtinCallerPerms(ctx *Execution, args []types.Value) types.Result {
 	// current frame, depth 1 its caller.
 	callerProgrammer, frames := t.CallStackProgrammer(1)
 
-	// Command, background, and server hook roots have no calling activation.
-	// A top-level intrinsic eval still uses the player's permissions.
+	// Command, background, server hook and emergency-mode roots have no
+	// calling activation. A top-level ";" eval still uses the player's
+	// permissions.
 	if frames < 2 {
-		if t.FromCommand || t.IsForked || ctx.ServerInitiated {
+		if t.FromCommand || t.IsForked || t.EmergencyMode || ctx.ServerInitiated {
 			return types.Ok(types.NewObj(types.ObjNothing))
 		}
 		return types.Ok(types.NewObj(t.Programmer))
@@ -324,7 +325,7 @@ func builtinCallers(ctx *Execution, args []types.Value) types.Result {
 
 	var result []types.Value
 	var anonymousRows []int
-	var rootEval, rootEvalCurrent bool
+	var rootEval, rootEvalCurrent, emergencyRoot bool
 	ctx.Task.VisitCallStack(func(stack []types.ActivationFrame) {
 		top := len(stack) - 1
 		result = make([]types.Value, 0, len(stack))
@@ -332,6 +333,15 @@ func builtinCallers(ctx *Execution, args []types.Value) types.Result {
 			frame := &stack[i]
 			hasBuiltin := i > 0 && frame.BuiltinCaller != ""
 			if frame.IsEvalFrame && !hasBuiltin && (i == 0 || !stack[i-1].IsBuiltinFrame) {
+				if frame.Verb == types.EmergencyModeVerb {
+					// Toast's emergency mode runs the input as an ordinary
+					// activation with no command frames beneath it.
+					if i != top {
+						result = append(result, frame.ToList(includeLineNumbers, false))
+					}
+					emergencyRoot = true
+					break
+				}
 				rootEval, rootEvalCurrent = true, i == top
 				break
 			}
@@ -357,7 +367,7 @@ func builtinCallers(ctx *Execution, args []types.Value) types.Result {
 			result[i] = result[i].Set(1, frame.ThisValue)
 		}
 	}
-	if rootEvalCurrent || (!rootEval && len(result) == 0 && ctx.Verb == "") {
+	if rootEvalCurrent || (!rootEval && !emergencyRoot && len(result) == 0 && ctx.Verb == "") {
 		return types.Ok(syntheticEvalCallers(ctx, includeLineNumbers))
 	}
 	if rootEval {

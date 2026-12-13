@@ -59,6 +59,7 @@ type Runtime struct {
 	mu                      sync.Mutex
 	ctx                     context.Context
 	cancel                  context.CancelFunc
+	emergencyMode           atomic.Bool // Eval roots inputs the way Toast's emergency mode does
 }
 
 const ambiguousExecutionOwnerID int64 = -1 << 63

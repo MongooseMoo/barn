@@ -100,8 +100,12 @@ func (s *Runtime) StartEval(player types.ObjID, source []string, complete func(E
 	s.populateContextDependencies(running.Context)
 	running.Context.IsWizard = s.isWizard(player)
 	running.IntrinsicEval = true
+	running.EmergencyMode = s.emergencyMode.Load()
 	running.This = types.ObjNothing
 	running.Caller = player
+	if running.EmergencyMode {
+		running.Caller = types.ObjNothing
+	}
 	running.VerbLoc = types.ObjNothing
 	running.ForkCreator = s
 	running.SetOnComplete(func(result types.Result) { finish(EvalOutcome{Result: result}) })
@@ -117,6 +121,15 @@ func (s *Runtime) StartEval(player types.ObjID, source []string, complete func(E
 		finish(EvalOutcome{Panic: fmt.Errorf("%s", strings.TrimPrefix(err.Error(), "internal panic: "))})
 	}
 	return running
+}
+
+// SetEmergencyMode makes every later Eval root its input the way Toast's
+// emergency mode does (server.cc emergency_mode): in an activation whose verb
+// is "emergency_mode", with no ";" command frames beneath it, so callers()
+// and verb report what Toast's emergency mode reports. The live server's ";"
+// command leaves it off.
+func (s *Runtime) SetEmergencyMode(on bool) {
+	s.emergencyMode.Store(on)
 }
 
 // Eval uses the same resumable lifecycle as a connection, driving scheduled work
@@ -202,11 +215,19 @@ func (s *Runtime) Eval(player types.ObjID, source []string) EvalOutcome {
 
 func prepareIntrinsicEval(machine *vm.VM, t *Task) {
 	prog, player := t.Program, t.Owner
-	frame := machine.PrepareVerbFrame(prog, types.ObjNothing, player, player, "", types.ObjNothing, []types.Value{})
+	verb := ""
+	if t.EmergencyMode {
+		verb = types.EmergencyModeVerb
+	}
+	frame := machine.PrepareVerbFrame(prog, types.ObjNothing, player, player, verb, types.ObjNothing, []types.Value{})
 	vm.SetLocalByName(frame, prog, "this", types.NewObj(types.ObjNothing))
 	vm.SetLocalByName(frame, prog, "player", types.NewObj(player))
-	vm.SetLocalByName(frame, prog, "caller", types.NewObj(player))
-	vm.SetLocalByName(frame, prog, "verb", types.NewStr(""))
+	caller := player
+	if t.EmergencyMode {
+		caller = types.ObjNothing
+	}
+	vm.SetLocalByName(frame, prog, "caller", types.NewObj(caller))
+	vm.SetLocalByName(frame, prog, "verb", types.NewStr(verb))
 	vm.SetLocalByName(frame, prog, "args", types.NewList([]types.Value{}))
 	for _, name := range []string{"argstr", "dobjstr", "iobjstr", "prepstr"} {
 		vm.SetLocalByName(frame, prog, name, types.NewStr(""))
@@ -215,7 +236,7 @@ func prepareIntrinsicEval(machine *vm.VM, t *Task) {
 	vm.SetLocalByName(frame, prog, "iobj", types.NewObj(types.ObjNothing))
 	t.PushFrame(types.ActivationFrame{
 		This: types.ObjNothing, ThisValue: types.None, Player: player,
-		Programmer: player, Caller: types.ObjNothing, Verb: "",
+		Programmer: player, Caller: types.ObjNothing, Verb: verb,
 		VerbLoc: types.ObjNothing, LineNumber: 1, IsEvalFrame: true,
 	})
 }
