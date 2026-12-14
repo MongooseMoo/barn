@@ -870,15 +870,14 @@ func (s *Store) republishForMutation(old *Object, ts uint64) *Object {
 		// it. Return it unchanged for the caller to mutate as before.
 		return old
 	}
-	fresh := s.republishNumberedForMutation(old, ts)
+	fresh := s.republishNumberedForMutation(old, cloneObjectForReadTxn(old), ts)
 	s.pruneObjectHistory(old.id, s.historyFloor())
 	return fresh
 }
 
 // republishNumberedForMutation republishes and records a numbered image under
 // s.mu.Lock. The caller prunes that history at a safe reader floor.
-func (s *Store) republishNumberedForMutation(old *Object, ts uint64) *Object {
-	fresh := cloneObjectForReadTxn(old)
+func (s *Store) republishNumberedForMutation(old, fresh *Object, ts uint64) *Object {
 	s.publishLocked(old.id, fresh)
 	s.recordNumberedHistory(old, ts)
 	return fresh

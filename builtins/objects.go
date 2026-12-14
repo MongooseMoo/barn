@@ -436,11 +436,7 @@ func FinishRecycleLifecycle(ctx *Execution, request RecycleLifecycleRequest, hoo
 	// ledger, the path a variable's old value takes, so the deferred collector
 	// recycles each anonymous object only once nothing reaches it.
 	if ctx.ReleaseFinalizable != nil {
-		errCode := tx.VisitPropertyValues(objID, func(value types.Value) {
-			if value.MayHoldFinalizable() {
-				ctx.ReleaseFinalizable(value)
-			}
-		})
+		errCode := tx.VisitFinalizablePropertyValues(objID, ctx.ReleaseFinalizable)
 		if errCode != types.E_NONE {
 			return types.Err(types.E_INVARG)
 		}

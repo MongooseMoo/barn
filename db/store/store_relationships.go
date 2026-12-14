@@ -1,6 +1,7 @@
 package store
 
 import (
+	"maps"
 	"slices"
 
 	"github.com/MongooseMoo/barn/types"
@@ -21,6 +22,8 @@ func (s *Store) attachChildToParentsLocked(childID types.ObjID, parents []types.
 		if chparent {
 			if parent.chparentChildren == nil {
 				parent.chparentChildren = make(map[types.ObjID]bool)
+			} else {
+				parent.chparentChildren = maps.Clone(parent.chparentChildren)
 			}
 			parent.chparentChildren[childID] = true
 		}
@@ -72,7 +75,13 @@ func (s *Store) relationshipWritableImages(ts uint64) func(*Object) *Object {
 			images = make(map[types.ObjID]*Object)
 			floor = s.historyFloor()
 		}
-		fresh := s.republishNumberedForMutation(old, ts)
+		// Relationship writers replace whole slices and immutable anonymous
+		// child sets. Clip children so an append detaches, and copy tracked
+		// child maps or descendant properties only where edited in place.
+		fresh := new(Object)
+		*fresh = *old
+		fresh.children = slices.Clip(old.children)
+		s.republishNumberedForMutation(old, fresh, ts)
 		s.pruneObjectHistory(old.id, floor)
 		images[old.id] = fresh
 		return fresh
@@ -102,7 +111,8 @@ func (s *Store) ChangeParents(objID types.ObjID, newParents []types.ObjID) types
 			oldParent.anonymousChildren.remove(objID)
 		}
 		removeNumberedChild(oldParent, objID, ts)
-		if oldParent.chparentChildren != nil {
+		if oldParent.chparentChildren[objID] {
+			oldParent.chparentChildren = maps.Clone(oldParent.chparentChildren)
 			delete(oldParent.chparentChildren, objID)
 		}
 		stampObjectRelationship(oldParent, ts)
