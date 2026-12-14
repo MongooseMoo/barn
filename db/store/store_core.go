@@ -414,7 +414,10 @@ type Store struct {
 	clock atomic.Uint64
 	// playersChangeTS is the most recent numbered player membership change.
 	playersChangeTS atomic.Uint64
-	playerList      atomic.Pointer[playerListSnapshot]
+	// playerIDs stays sorted under the same locks as publishLocked. The
+	// immutable cached list owns its own copy for lock-free readers.
+	playerIDs  []types.ObjID
+	playerList atomic.Pointer[playerListSnapshot]
 	// history holds superseded object images (historyIndex).
 	history historyIndex
 	// waifs versions WAIF images (waifVersions).
@@ -632,15 +635,15 @@ func (s *Store) slotFor(id types.ObjID) *objectSlot {
 }
 
 // publishLocked publishes obj into id's slot, creating the slot if needed.
-// Callers hold store.mu.Lock, or store.mu.RLock plus commitMu (a shared-lock
-// commit).
+// Callers hold store.mu.Lock, or store.mu.RLock plus commitMu and history.mu
+// (a shared-lock commit).
 func (s *Store) publishLocked(id types.ObjID, obj *Object) {
 	prev := s.slotFor(id).ptr.Swap(obj)
 	if live := validLiveObject(obj); live != validLiveObject(prev) {
 		s.dir.setLive(id, live)
 	}
-	if isPlayerImage(prev) != isPlayerImage(obj) {
-		s.playersChangeTS.Store(objectVersion(obj))
+	if member := isPlayerImage(obj); isPlayerImage(prev) != member {
+		s.setPlayerMembershipLocked(id, member, objectVersion(obj))
 	}
 	wasAnonymous := prev != nil && prev.anonymous
 	if isAnonymous := obj != nil && obj.anonymous; isAnonymous != wasAnonymous {
