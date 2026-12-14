@@ -91,15 +91,9 @@ func (s *WaifSet) AddReachableReportingAnonymous(v Value, retained bool, anon fu
 		if !s.Add(v) {
 			return
 		}
-		if retained {
-			v.VisitRetainedWaifValues(func(prop Value) { s.AddReachableReportingAnonymous(prop, true, anon) })
-		} else {
-			for _, name := range v.PropertyNames() {
-				if prop, ok := v.GetProperty(name); ok {
-					s.AddReachableReportingAnonymous(prop, false, anon)
-				}
-			}
-		}
+		v.visitWaifValues(retained, func(prop Value) {
+			s.AddReachableReportingAnonymous(prop, retained, anon)
+		})
 	case TYPE_LIST:
 		if !v.MayHoldFinalizable() {
 			return
@@ -111,9 +105,10 @@ func (s *WaifSet) AddReachableReportingAnonymous(v Value, retained bool, anon fu
 		if !v.MayHoldFinalizable() {
 			return
 		}
-		v.visitMapFinalizablePairsInOrder(func(key, value Value) {
+		v.VisitMapFinalizablePairs(func(key, value Value) bool {
 			s.AddReachableReportingAnonymous(key, retained, anon)
 			s.AddReachableReportingAnonymous(value, retained, anon)
+			return true
 		})
 	}
 }
