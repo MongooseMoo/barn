@@ -180,7 +180,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 	// Mark as recycled and invalid
 	if !obj.anonymous && isPlayerImage(obj) {
 		tx.adoptPlayerSetChange(ts)
-		s.playersChangeTS.Store(ts)
+		s.setPlayerMembershipLocked(id, false, ts)
 	}
 	obj.recycled = true
 	obj.flags = obj.flags.Set(FlagRecycled | FlagInvalid)
@@ -353,6 +353,16 @@ func isPlayerImage(obj *Object) bool {
 	return obj != nil && !obj.recycled && obj.flags.Has(FlagUser)
 }
 
+func (s *Store) setPlayerMembershipLocked(id types.ObjID, member bool, ts uint64) {
+	i, present := slices.BinarySearch(s.playerIDs, id)
+	if member && !present {
+		s.playerIDs = slices.Insert(s.playerIDs, i, id)
+	} else if !member && present {
+		s.playerIDs = slices.Delete(s.playerIDs, i, i+1)
+	}
+	s.playersChangeTS.Store(ts)
+}
+
 // Players reads numbered player membership from the transaction's view.
 func (tx *StoreTxn) Players() []types.ObjID {
 	return slices.Clone(tx.playerListView().ids)
@@ -385,8 +395,8 @@ func (tx *StoreTxn) playerListView() playerListSnapshot {
 		if cached != nil && cached.changeTS == changeTS && changeTS <= s.readTimestamp() {
 			return *cached
 		}
-		// Pin the committed timestamp so concurrent numbered commits can
-		// publish during the scan without exposing partial membership.
+		// Pin the committed timestamp so a concurrent publication cannot
+		// expose partial membership.
 		snapshot := s.BeginSnapshot(0)
 		defer snapshot.Release()
 		return snapshot.playerListView()
@@ -394,28 +404,93 @@ func (tx *StoreTxn) playerListView() playerListSnapshot {
 	if !tx.live() {
 		tx.readPlayers = true
 	}
-	if tx.locked || tx.overlapsHold || tx.staged != nil || tx.liveMutated || changeTS > tx.readTS {
+	if changeTS > tx.readTS {
 		return newPlayerList(tx.scanPlayers(), changeTS)
 	}
 
-	// Build from committed images only. The caller pins the history used by
-	// the scan. A later generation can never reuse this result.
 	if cached == nil || cached.changeTS != changeTS {
-		view := StoreTxn{store: s, readTS: tx.readTS}
-		built := newPlayerList(view.scanPlayers(), changeTS)
+		ids, current := tx.indexedPlayers(changeTS)
+		if !current {
+			return newPlayerList(tx.scanPlayers(), changeTS)
+		}
+		built := newPlayerList(ids, changeTS)
 		if s.playersChangeTS.Load() == changeTS {
 			s.playerList.CompareAndSwap(cached, &built)
 		}
 		cached = &built
 	}
-	// A transaction can explicitly adopt or forget live objects outside a
-	// staged write. Use its existing view if one of those changes membership.
-	for id, obj := range tx.objects {
-		if _, member := slices.BinarySearch(cached.ids, id); member != isPlayerImage(obj) {
-			return newPlayerList(tx.scanPlayers(), changeTS)
+	return tx.overlayPlayers(*cached)
+}
+
+// Take a copy between publications, including commits that replace several
+// slots together under history.mu while sharing the store read lock.
+func (tx *StoreTxn) indexedPlayers(changeTS uint64) ([]types.ObjID, bool) {
+	s := tx.store
+	if !tx.locked {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+	}
+	s.history.mu.Lock()
+	defer s.history.mu.Unlock()
+	if s.playersChangeTS.Load() != changeTS {
+		return nil, false
+	}
+	return append([]types.ObjID{}, s.playerIDs...), true
+}
+
+func (tx *StoreTxn) overlayPlayers(base playerListSnapshot) playerListSnapshot {
+	if len(tx.objects) == 0 {
+		return base
+	}
+	// Keep the warm read cheap when only a few objects have been touched.
+	if len(tx.objects) < len(base.ids) {
+		changed := false
+		for id, obj := range tx.objects {
+			if _, member := slices.BinarySearch(base.ids, id); member != isPlayerImage(obj) {
+				changed = true
+				break
+			}
+		}
+		if !changed {
+			return base
 		}
 	}
-	return *cached
+	// Staged demotions, recycles and explicit forgets all change the
+	// transaction's object binding. Copy only at the first difference.
+	var ids []types.ObjID
+	for i, id := range base.ids {
+		if obj, seen := tx.objects[id]; seen && !isPlayerImage(obj) {
+			if ids == nil {
+				ids = make([]types.ObjID, i, len(base.ids))
+				copy(ids, base.ids[:i])
+			}
+		} else if ids != nil {
+			ids = append(ids, id)
+		}
+	}
+	// Only a staged flag write can add a player to this generation, even
+	// for a newly created object. A later live change takes the history path.
+	if tx.staged != nil {
+		for id, w := range tx.staged.scalarWrites {
+			obj := tx.objects[id]
+			if !w.flagsSet || !isPlayerImage(obj) || obj.anonymous {
+				continue
+			}
+			if _, present := slices.BinarySearch(base.ids, id); present {
+				continue
+			}
+			if ids == nil {
+				ids = make([]types.ObjID, len(base.ids), len(base.ids)+1)
+				copy(ids, base.ids)
+			}
+			ids = append(ids, id)
+		}
+	}
+	if ids == nil {
+		return base
+	}
+	slices.Sort(ids)
+	return newPlayerList(ids, base.changeTS)
 }
 
 func (tx *StoreTxn) scanPlayers() []types.ObjID {
