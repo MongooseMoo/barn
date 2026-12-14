@@ -352,6 +352,19 @@ func (s *Runtime) startTaskExecution(t *Task, standalone bool) (int64, bool) {
 	return leaseID, true
 }
 
+// A fresh task never exposed its VM to a readiness scan. If it completed
+// without any readier relationships, clearing its lease cannot make it or
+// another task ready. All other handoffs must happen between scans.
+func (s *Runtime) releaseSliceExecution(t *Task, fresh bool) {
+	if fresh && t.GetState() == task.TaskCompleted && !t.MayHoldReadier() && t.Readier() == nil {
+		s.mu.Lock()
+		s.releaseTaskExecutionLocked(t.ID)
+		s.mu.Unlock()
+		return
+	}
+	s.releaseTaskExecution(t.ID)
+}
+
 func (s *Runtime) releaseTaskExecution(taskID int64) {
 	// Readiness scans can be long. Wait for them before taking the runtime
 	// mutex, so this handoff cannot stall unrelated VM starts and GC roots.
@@ -359,6 +372,10 @@ func (s *Runtime) releaseTaskExecution(taskID int64) {
 	defer s.scheduler.mu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.releaseTaskExecutionLocked(taskID)
+}
+
+func (s *Runtime) releaseTaskExecutionLocked(taskID int64) {
 	if count := s.lifecycle.ExecutingTasks[taskID]; count > 1 {
 		s.lifecycle.ExecutingTasks[taskID] = count - 1
 	} else {
@@ -497,7 +514,7 @@ func (s *Runtime) BeginShutdownWithRoots(callerRoots []types.Value) <-chan struc
 		return ready
 	}
 	s.lifecycle.PendingShutdownRoots = append(s.lifecycle.PendingShutdownRoots, callerRoots...)
-	s.lifecycle.ShutdownRequested = true
+	s.lifecycle.ShutdownRequested.Store(true)
 	publish := s.canPublishShutdownLocked()
 	if publish {
 		s.lifecycle.ShutdownPublishing = true
@@ -510,18 +527,28 @@ func (s *Runtime) BeginShutdownWithRoots(callerRoots []types.Value) <-chan struc
 }
 
 func (s *Runtime) beginFinalizationProducer() {
-	s.lifecycle.Mu.Lock()
-	s.lifecycle.ActiveFinalizationProducers++
-	s.lifecycle.Mu.Unlock()
+	s.lifecycle.ActiveFinalizationProducers.Add(1)
+	if s.ShutdownRequested() {
+		s.lifecycle.Mu.Lock()
+		// A publisher may have passed its last zero check. Synchronize
+		// with its close of ShutdownReady before this late producer starts.
+		s.lifecycle.Mu.Unlock()
+	}
 }
 
 func (s *Runtime) finishFinalizationProducer() {
-	s.lifecycle.Mu.Lock()
-	if s.lifecycle.ActiveFinalizationProducers <= 0 {
-		s.lifecycle.Mu.Unlock()
+	left := s.lifecycle.ActiveFinalizationProducers.Add(-1)
+	if left < 0 {
+		s.lifecycle.ActiveFinalizationProducers.Add(1)
 		panic("engine finalization producer underflow")
 	}
-	s.lifecycle.ActiveFinalizationProducers--
+	// BeginShutdown stores the request before reading the count. Either
+	// it sees zero, or the last producer sees the request and rechecks
+	// publication under Mu, accounting for any producer that joined.
+	if left != 0 || !s.ShutdownRequested() {
+		return
+	}
+	s.lifecycle.Mu.Lock()
 	publish := s.canPublishShutdownLocked()
 	if publish {
 		s.lifecycle.ShutdownPublishing = true
@@ -533,14 +560,14 @@ func (s *Runtime) finishFinalizationProducer() {
 }
 
 func (s *Runtime) canPublishShutdownLocked() bool {
-	return s.lifecycle.ShutdownRequested && !s.lifecycle.ShutdownPublishing && !s.lifecycle.ShutdownPublished &&
-		!s.lifecycle.GCRunning && s.lifecycle.ActiveFinalizationProducers == 0
+	return s.ShutdownRequested() && !s.lifecycle.ShutdownPublishing && !s.lifecycle.ShutdownPublished &&
+		!s.lifecycle.GCRunning && s.lifecycle.ActiveFinalizationProducers.Load() == 0
 }
 
 func (s *Runtime) publishShutdown() {
 	for {
 		s.lifecycle.Mu.Lock()
-		if s.lifecycle.GCRunning || s.lifecycle.ActiveFinalizationProducers != 0 {
+		if s.lifecycle.GCRunning || s.lifecycle.ActiveFinalizationProducers.Load() != 0 {
 			s.lifecycle.ShutdownPublishing = false
 			s.lifecycle.Mu.Unlock()
 			return
@@ -548,6 +575,7 @@ func (s *Runtime) publishShutdown() {
 		waifs, anons := s.lifecycle.PendingWaifs, s.lifecycle.PendingAnonGC
 		s.lifecycle.PendingWaifs = nil
 		s.lifecycle.PendingAnonGC = nil
+		s.lifecycle.DeferredGCPending.Store(false)
 		pending := s.lifecycle.PendingShutdownRoots
 		s.lifecycle.PendingShutdownRoots = nil
 		s.lifecycle.Mu.Unlock()
@@ -559,7 +587,7 @@ func (s *Runtime) publishShutdown() {
 			s.lifecycle.Mu.Unlock()
 			continue
 		}
-		if s.lifecycle.GCRunning || s.lifecycle.ActiveFinalizationProducers != 0 {
+		if s.lifecycle.GCRunning || s.lifecycle.ActiveFinalizationProducers.Load() != 0 {
 			s.lifecycle.ShutdownPublishing = false
 			s.lifecycle.Mu.Unlock()
 			return
@@ -581,9 +609,7 @@ func (s *Runtime) appendPendingFinalizations(values []types.Value) {
 // ShutdownRequested distinguishes lifecycle publication from generic runtime
 // cancellation; only an explicit lifecycle request transfers task roots.
 func (s *Runtime) ShutdownRequested() bool {
-	s.lifecycle.Mu.Lock()
-	defer s.lifecycle.Mu.Unlock()
-	return s.lifecycle.ShutdownRequested
+	return s.lifecycle.ShutdownRequested.Load()
 }
 
 // HoldFinalizationUntilStarted defers every recycle until

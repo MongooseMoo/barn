@@ -12,6 +12,8 @@ func (s *Runtime) wakeDeferredGCMaintenanceLocked() {
 }
 
 func (s *Runtime) noteDeferredGCQueuedLocked() {
+	// Keep the lock-free empty check in sync with both queues under Mu.
+	s.lifecycle.DeferredGCPending.Store(len(s.lifecycle.PendingWaifs) != 0 || len(s.lifecycle.PendingAnonGC) != 0)
 	if s.lifecycle.PendingSince.IsZero() {
 		s.lifecycle.PendingSince = time.Now()
 	}
@@ -21,7 +23,7 @@ func (s *Runtime) noteDeferredGCQueuedLocked() {
 func (s *Runtime) deferredGCDeadline() time.Time {
 	s.lifecycle.Mu.Lock()
 	defer s.lifecycle.Mu.Unlock()
-	if s.lifecycle.ShutdownRequested || s.lifecycle.FinalizationHeld || s.lifecycle.GCRunning ||
+	if s.ShutdownRequested() || s.lifecycle.FinalizationHeld || s.lifecycle.GCRunning ||
 		!s.deferredWorkPendingLocked() {
 		return time.Time{}
 	}

@@ -119,9 +119,7 @@ func TestAdmissionQueuedKillDoesNotClaimOrResurrectTask(t *testing.T) {
 	if state := queued.GetState(); state != task.TaskQueued {
 		t.Fatalf("waiter state=%v", state)
 	}
-	rt.lifecycle.Mu.Lock()
-	producers := rt.lifecycle.ActiveFinalizationProducers
-	rt.lifecycle.Mu.Unlock()
+	producers := rt.lifecycle.ActiveFinalizationProducers.Load()
 	if producers != 0 {
 		t.Fatalf("waiting finalization producers=%d", producers)
 	}

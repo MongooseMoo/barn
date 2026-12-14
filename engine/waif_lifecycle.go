@@ -84,7 +84,7 @@ func (s *Runtime) deferPendingWaifs(ctx *task.Context, pending []types.Value, ow
 	// actually claims this entry (here, or later in flushDeferredGC).
 	direct := vm.CollectDirectFinalizationRoots(ownVM)
 	s.lifecycle.Mu.Lock()
-	if s.lifecycle.ShutdownRequested {
+	if s.ShutdownRequested() {
 		shutdownRoots := vm.CanonicalizePendingFinalizationValues(s.store, direct)
 		published := s.lifecycle.ShutdownPublished
 		if !published {
@@ -129,7 +129,7 @@ func (s *Runtime) deferAnonGC(ctx *task.Context, minID types.ObjID, ownVM *vm.VM
 		owner = ownVM.Task
 	}
 	s.lifecycle.Mu.Lock()
-	if s.lifecycle.ShutdownRequested {
+	if s.ShutdownRequested() {
 		roots := vm.CollectPendingFinalizationValues(s.store, ownVM)
 		published := s.lifecycle.ShutdownPublished
 		if ownVM != nil && !published {
@@ -159,10 +159,7 @@ func (s *Runtime) settleCompletedTaskFinalizations(ctx *task.Context, exec *vm.V
 	if exec == nil {
 		return
 	}
-	s.lifecycle.Mu.Lock()
-	shutdown := s.lifecycle.ShutdownRequested
-	s.lifecycle.Mu.Unlock()
-	if shutdown {
+	if s.ShutdownRequested() {
 		roots := exec.TakePendingFinalizationValues()
 		s.lifecycle.Mu.Lock()
 		published := s.lifecycle.ShutdownPublished
@@ -243,9 +240,14 @@ const maintenanceBarrierPatience = 20 * time.Millisecond
 // executing, so nobody sweeps. With handshake, the caller also asks executing
 // VMs to park at their tick checkpoint and sweeps beside them.
 func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool) {
+	// Queue writers set the hint under Mu and only a drain clears it.
+	// The optional oracle has a separate, process-wide queue.
+	if !s.lifecycle.DeferredGCPending.Load() && !s.oraclePendingLocked() {
+		return
+	}
 	// Avoid contending on the sweep barrier when there is plainly no work.
 	s.lifecycle.Mu.Lock()
-	if s.lifecycle.ShutdownRequested || s.lifecycle.GCRunning || s.lifecycle.FinalizationHeld || !s.deferredWorkPendingLocked() {
+	if s.ShutdownRequested() || s.lifecycle.GCRunning || s.lifecycle.FinalizationHeld || !s.deferredWorkPendingLocked() {
 		s.lifecycle.Mu.Unlock()
 		return
 	}
@@ -283,7 +285,7 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 
 	// Another flush may have settled the batch while this goroutine waited.
 	s.lifecycle.Mu.Lock()
-	if s.lifecycle.ShutdownRequested || s.lifecycle.GCRunning || s.lifecycle.FinalizationHeld || !s.deferredWorkPendingLocked() {
+	if s.ShutdownRequested() || s.lifecycle.GCRunning || s.lifecycle.FinalizationHeld || !s.deferredWorkPendingLocked() {
 		s.lifecycle.Mu.Unlock()
 		return
 	}
@@ -304,7 +306,7 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 	siblingWaifs = s.addParkedHistoryRoots(siblingAnon, siblingWaifs)
 
 	s.lifecycle.Mu.Lock()
-	if s.lifecycle.ShutdownRequested {
+	if s.ShutdownRequested() {
 		s.lifecycle.Mu.Unlock()
 		return
 	}
@@ -312,6 +314,7 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 	anonBatch := s.lifecycle.PendingAnonGC
 	s.lifecycle.PendingWaifs = nil
 	s.lifecycle.PendingAnonGC = nil
+	s.lifecycle.DeferredGCPending.Store(false)
 	s.lifecycle.PendingSince = time.Time{}
 	s.lifecycle.RetryAfter = time.Time{}
 	s.lifecycle.LastGCSweep = time.Now()
@@ -356,7 +359,7 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 			_ = s.callVerbWithArgstr(entry.Waif, ":recycle", nil, types.ObjNothing, "", vmOwnershipSweep, 0, nil)
 			waifHookRan = true
 			s.lifecycle.Mu.Lock()
-			shutdown := s.lifecycle.ShutdownRequested
+			shutdown := s.ShutdownRequested()
 			if shutdown {
 				for offset, remaining := range waifBatch[index:] {
 					direct := remaining.DirectRoots
