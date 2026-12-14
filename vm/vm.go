@@ -254,6 +254,13 @@ type StackFrame struct {
 	BuiltinCaller      string
 	BuiltinPC          int
 
+	// An installed program's builtin layout and a session's registry are
+	// immutable. Keep the identities so replacing either input invalidates
+	// the cached answer, including after restoring or reusing a frame.
+	builtinLayoutProgram  *bytecode.Program
+	builtinLayoutSession  *builtins.Session
+	builtinLayoutAccepted bool
+
 	CodeInstall   *types.CodeInstall // The code write this frame's verb code came from, for line coverage; nil when restored from source
 	CoverageNames []string           // The verb's names for line coverage where StoredVerbNames is not kept (fork bodies, server hooks)
 	// coverageContinueTarget is one more than the ContinueTargets instruction
@@ -421,6 +428,13 @@ const (
 	fkLt
 	fkGt
 	fkEq
+	fkNe
+	fkLe
+	fkGe
+	fkNot
+	fkNeg
+	fkDup
+	fkCallBuiltin
 	fkIndex
 	fkForListLoad
 	fkSetLocal
@@ -454,6 +468,13 @@ var fastKinds = func() (t [256]uint8) {
 	t[bytecode.OP_LT] = fkLt
 	t[bytecode.OP_GT] = fkGt
 	t[bytecode.OP_EQ] = fkEq
+	t[bytecode.OP_NE] = fkNe
+	t[bytecode.OP_LE] = fkLe
+	t[bytecode.OP_GE] = fkGe
+	t[bytecode.OP_NOT] = fkNot
+	t[bytecode.OP_NEG] = fkNeg
+	t[bytecode.OP_DUP] = fkDup
+	t[bytecode.OP_CALL_BUILTIN] = fkCallBuiltin
 	t[bytecode.OP_INDEX] = fkIndex
 	t[bytecode.OP_FOR_LIST_LOAD] = fkForListLoad
 	t[bytecode.OP_SET_LOCAL] = fkSetLocal
@@ -543,7 +564,7 @@ func (vm *VM) replaceTop2(v types.Value) {
 	vm.SP--
 }
 
-// fastIntBinary applies an int/int SUB, MUL, LT, GT or EQ to the top two
+// fastIntBinary applies an int/int operation to the top two
 // operands and reports whether it did. Any other operand pairing (floats,
 // promotion, bools, strings, errors) returns false so the generic operator --
 // the single source of truth for those rules -- handles it. Deliberately not
@@ -565,6 +586,12 @@ func (vm *VM) fastIntBinary(kind uint8) bool {
 		r = boolInt(a < b)
 	case fkGt:
 		r = boolInt(a > b)
+	case fkNe:
+		r = boolInt(a != b)
+	case fkLe:
+		r = boolInt(a <= b)
+	case fkGe:
+		r = boolInt(a >= b)
 	case fkMod:
 		// Floored modulo, as executeMod: sign follows the divisor. Zero
 		// divisor falls through so the generic path raises E_DIV.
@@ -849,6 +876,7 @@ func (vm *VM) executeLoop() types.Result {
 		// valid in locals for the whole run of fast-path instructions.
 		cur := vm.frame
 		code := cur.Program.Code
+		locals := cur.Locals
 		ip := cur.IP
 		var op bytecode.OpCode
 		var err error
@@ -908,7 +936,7 @@ func (vm *VM) executeLoop() types.Result {
 				ip += 9
 				continue
 			case fkGetVar:
-				v := cur.Locals[code[ip+1]]
+				v := locals[code[ip+1]]
 				if !v.IsUnbound() {
 					vm.Push(v)
 					ip += 2
@@ -921,14 +949,14 @@ func (vm *VM) executeLoop() types.Result {
 			case fkSetVar:
 				if vm.fastTick() {
 					idx := code[ip+1]
-					vm.releaseLocal(cur.Locals[idx])
+					vm.releaseLocal(locals[idx])
 					cur.setLocal(int(idx), vm.Pop())
 					ip += 2
 					continue
 				}
 			case fkSetLocal:
 				idx := code[ip+1]
-				vm.releaseLocal(cur.Locals[idx])
+				vm.releaseLocal(locals[idx])
 				cur.setLocal(int(idx), vm.Pop())
 				ip += 2
 				continue
@@ -953,7 +981,7 @@ func (vm *VM) executeLoop() types.Result {
 						}
 					}
 				}
-			case fkSub, fkMul, fkMod, fkLt, fkGt, fkEq:
+			case fkSub, fkMul, fkMod, fkLt, fkGt, fkEq, fkNe, fkLe, fkGe:
 				// Kept out of line: inlining these grew executeLoop's body enough
 				// to cost the core int loops 6-10% (layout, not frame size). A
 				// small call is still far cheaper than the trip through Execute.
@@ -963,6 +991,33 @@ func (vm *VM) executeLoop() types.Result {
 						continue
 					}
 					vm.Ticks--
+				}
+			case fkNot:
+				if vm.SP > 0 && vm.fastTick() {
+					i := vm.SP - 1
+					vm.Stack[i] = types.NewInt(boolInt(!vm.Stack[i].Truthy()))
+					ip++
+					continue
+				}
+			case fkNeg:
+				if vm.SP > 0 {
+					i := vm.SP - 1
+					if v := vm.Stack[i]; v.Type() == types.TYPE_INT && vm.fastTick() {
+						vm.Stack[i] = types.NewInt(-v.Int())
+						ip++
+						continue
+					}
+				}
+			case fkDup:
+				if vm.SP > 0 {
+					vm.Push(vm.Stack[vm.SP-1])
+					ip++
+					continue
+				}
+			case fkCallBuiltin:
+				if vm.fastUnaryBuiltinOpcode(cur, code, ip) {
+					ip += 3
+					continue
 				}
 			case fkIndex:
 				if vm.fastTick() {
@@ -1017,7 +1072,7 @@ func (vm *VM) executeLoop() types.Result {
 					vm.fastRangeIndex(cur, code, ip) {
 					continue
 				}
-				a, b := cur.Locals[code[ip+1]], cur.Locals[code[ip+2]]
+				a, b := locals[code[ip+1]], locals[code[ip+2]]
 				if a.Type() == types.TYPE_INT && b.Type() == types.TYPE_INT {
 					if vm.fastTick() {
 						next := ip + 7
@@ -1031,8 +1086,8 @@ func (vm *VM) executeLoop() types.Result {
 			case fkForRangeNext:
 				// The MaxInt64 end-bound lowering and object ranges stay generic.
 				vi := code[ip+1]
-				if a := cur.Locals[vi]; a.Type() == types.TYPE_INT && a.Int() < math.MaxInt64 {
-					cur.Locals[vi] = types.NewInt(a.Int() + 1)
+				if a := locals[vi]; a.Type() == types.TYPE_INT && a.Int() < math.MaxInt64 {
+					locals[vi] = types.NewInt(a.Int() + 1)
 					ip += 7 - wideOperand(code, ip+3)
 					continue
 				}
@@ -1048,6 +1103,16 @@ func (vm *VM) executeLoop() types.Result {
 			case fkMakeList:
 				if width := vm.fastListPair(cur, code, ip); width != 0 {
 					ip += width
+					continue
+				}
+				if count := code[ip+1]; count == 0 {
+					vm.Push(types.NewEmptyList())
+					ip += 2
+					continue
+				} else if count == 1 && vm.SP > 0 && vm.fastTick() {
+					i := vm.SP - 1
+					vm.Stack[i] = types.NewSingletonList(vm.Stack[i])
+					ip += 2
 					continue
 				}
 			}
@@ -1083,7 +1148,18 @@ func (vm *VM) executeLoop() types.Result {
 		if op == bytecode.OP_MAKE_MAP && vm.tryBatchMapLiteral(cur) {
 			continue
 		}
-		err = vm.execute(op, zeroTickPrefix)
+		switch op {
+		case bytecode.OP_GET_PROP:
+			err = vm.executeGetProp()
+		case bytecode.OP_GET_PROP_WIDE:
+			err = vm.executeGetPropWide()
+		case bytecode.OP_RETURN:
+			err = vm.Return(vm.Pop())
+		case bytecode.OP_RETURN_NONE:
+			err = vm.Return(types.NewInt(0))
+		default:
+			err = vm.execute(op, zeroTickPrefix)
+		}
 		if err != nil {
 			switch abort := err.(type) {
 			case secondsAbort:

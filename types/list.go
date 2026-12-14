@@ -185,18 +185,27 @@ func (s *sliceList) set(i int, v Value) *sliceList {
 	} else {
 		out = newSliceList(newElems)
 	}
-	out.finalizableInitial = finalizableAfterAdd(finalizableAfterRemove(s.finalizableState()), v)
+	fin := s.finalizableState()
+	if fin == finalizableMaybe && s.elements[i-1].MayHoldFinalizable() {
+		fin = finalizableUnknown
+	}
+	out.finalizableInitial = finalizableAfterAdd(fin, v)
 	return out
 }
 
 func (s *sliceList) append(v Value) *sliceList {
 	n := len(s.elements)
 	bs := s.byteSizeOf() + cachedValueBytes(v)
-	fin := finalizableAfterAdd(s.finalizableState(), v)
+	fin := s.finalizableState()
+	tailFinalizable := v.MayHoldFinalizable()
+	if tailFinalizable {
+		fin = finalizableMaybe
+	}
 
 	// In-place fast path: this header owns the frontier of the backing array
 	// (its length equals the frontier) and there is spare capacity.
-	if s.watermark != nil && cap(s.elements) > n &&
+	// A retained prefix must not keep a finalizable suffix alive.
+	if !tailFinalizable && s.watermark != nil && cap(s.elements) > n &&
 		s.watermark.CompareAndSwap(int64(n), int64(n+1)) {
 		extended := s.elements[:n+1]
 		extended[n] = v
@@ -364,6 +373,15 @@ func newSliceList2(first, second Value) *sliceList {
 	return &holder.list
 }
 
+// NewList3 stores the header and its three immutable elements together.
+func NewList3(first, second, third Value) Value {
+	holder := struct {
+		list     sliceList
+		elements [3]Value
+	}{elements: [3]Value{first, second, third}}
+	return inlineListValue(&holder.list, holder.elements[:])
+}
+
 // NewList4 stores the header and its four immutable elements together.
 func NewList4(first, second, third, fourth Value) Value {
 	holder := struct {
@@ -443,10 +461,30 @@ func (v Value) ListIndexOfScalar(needle Value, promote bool) (int, bool) {
 }
 
 // Get returns the 1-based list element, or None if out of bounds.
-func (v Value) Get(index int) Value { return v.sliceList().get(index) }
+func (v Value) Get(index int) Value {
+	if v.n != 0 {
+		return v.indexedList().get(index)
+	}
+	return v.denseList().get(index)
+}
 
 // Set returns a new list with the 1-based element set (COW).
 func (v Value) Set(index int, value Value) Value {
+	length := v.listLength()
+	if length >= indexedListMinLength {
+		if index < 1 || index > length {
+			return v
+		}
+		if value.Type() == TYPE_INT && !v.MayHoldFinalizable() {
+			previous := v.Get(index)
+			if previous.Type() == TYPE_INT {
+				if previous == value {
+					return v
+				}
+				return v.setListInteger(index, value)
+			}
+		}
+	}
 	return listValue(v.sliceList().set(index, value))
 }
 
@@ -477,7 +515,12 @@ func (v Value) Reverse() Value {
 
 // ByteSize returns the cached structural size of the list, excluding mutable
 // WAIF slot values. Use ValueBytes or a ValueSizer to include those values.
-func (v Value) ByteSize() int { return v.sliceList().byteSizeOf() }
+func (v Value) ByteSize() int {
+	if v.n != 0 {
+		return v.indexedList().base.byteSizeOf()
+	}
+	return v.denseList().byteSizeOf()
+}
 
 // Concat returns a new list with all elements of other appended (COW). When
 // either side is empty the result equals the other side, and lists are
@@ -530,8 +573,8 @@ func (v Value) InsertAt(index int, value Value) Value {
 	if index < 1 {
 		index = 1
 	}
-	if index > len(elements)+1 {
-		index = len(elements) + 1
+	if index > len(elements) {
+		return v.Append(value)
 	}
 	newElems := make([]Value, len(elements)+1)
 	idx0 := index - 1

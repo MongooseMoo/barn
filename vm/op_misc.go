@@ -6,19 +6,57 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-func (vm *VM) fastUnaryBuiltin(id int) bool {
+func (vm *VM) acceptsBuiltinLayout(frame *StackFrame) bool {
+	if frame.builtinLayoutProgram != frame.Program || frame.builtinLayoutSession != vm.Builtins {
+		return vm.checkBuiltinLayout(frame)
+	}
+	return frame.builtinLayoutAccepted
+}
+
+func (vm *VM) checkBuiltinLayout(frame *StackFrame) bool {
+	accepted := vm.Builtins.Registry().Compiler().Accepts(frame.Program)
+	frame.builtinLayoutProgram = frame.Program
+	frame.builtinLayoutSession = vm.Builtins
+	frame.builtinLayoutAccepted = accepted
+	return accepted
+}
+
+func (vm *VM) fastUnaryBuiltin(frame *StackFrame, id int) bool {
 	ctx := vm.Context
 	if vm.SP == 0 || vm.Builtins == nil || ctx == nil ||
 		ctx.BuiltinTicksConsumed != 0 || ctx.ConflictRetryRequested ||
-		(ctx.Store != nil && ctx.StoreTxn == nil) {
+		(ctx.Store != nil && ctx.StoreTxn == nil) || !vm.acceptsBuiltinLayout(frame) {
 		return false
 	}
-	value, ok := vm.Builtins.TryUnaryValue(id, vm.CurrentFrame().Program, ctx, vm.Stack[vm.SP-1])
+	value, ok := vm.Builtins.TryValidatedUnaryValue(id, ctx, vm.Stack[vm.SP-1])
 	if !ok {
 		return false
 	}
 	vm.Stack[vm.SP-1] = value
 	return true
+}
+
+// fastUnaryBuiltinOpcode handles a native unary call when its two ticks stay
+// within the current interval. A declined call leaves the stack and ticks for
+// generic dispatch, including any protected redirection or budget check.
+//
+//go:noinline
+func (vm *VM) fastUnaryBuiltinOpcode(frame *StackFrame, code []byte, ip int) bool {
+	id := code[ip+1]
+	if code[ip+2] != 1 || !vm.Builtins.HasUnaryValue(id) {
+		return false
+	}
+	before := vm.Ticks
+	next := before + 2
+	if next >= vm.TickLimit || next>>10 != before>>10 {
+		return false
+	}
+	vm.Ticks = next
+	if vm.fastUnaryBuiltin(frame, int(id)) {
+		return true
+	}
+	vm.Ticks = before
+	return false
 }
 
 // builtinExecution returns the VM's reusable Execution, bound to the current
@@ -76,8 +114,9 @@ func (vm *VM) builtinExecution() *builtins.Execution {
 //go:noinline
 func (vm *VM) executeCallBuiltin(funcID int) error {
 	argc := vm.FetchByte()
+	frame := vm.CurrentFrame()
 	if argc == 1 && funcID >= 0 && funcID <= 255 &&
-		vm.Builtins.HasUnaryValue(byte(funcID)) && vm.fastUnaryBuiltin(funcID) {
+		vm.Builtins.HasUnaryValue(byte(funcID)) && vm.fastUnaryBuiltin(frame, funcID) {
 		return nil
 	}
 
@@ -106,7 +145,7 @@ func (vm *VM) executeCallBuiltin(funcID int) error {
 	}
 
 	// Non-debug frames resume after errors, so consume operands and args first.
-	if !vm.Builtins.Registry().Compiler().Accepts(vm.CurrentFrame().Program) {
+	if !vm.acceptsBuiltinLayout(frame) {
 		return VMException{Code: types.E_INVARG}
 	}
 

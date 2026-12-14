@@ -57,6 +57,7 @@ func BenchmarkVerbDispatch(b *testing.B) {
 		`return 1;`
 	for _, w := range []struct{ name, code string }{
 		{"verb_call_5k", `c = #1.kid; for i in [1..5000] c:foo(); endfor return 1;`},
+		{"dynamic_verb_call_5k", `c = #1.kid; name = "foo"; for i in [1..5000] c:(name)(); endfor return 1;`},
 		{"protected_builtin_5k", `for i in [1..5000] valid(#0); endfor return 1;`},
 	} {
 		b.Run(w.name, func(b *testing.B) {
@@ -77,6 +78,18 @@ func BenchmarkVerbDispatch(b *testing.B) {
 			}
 		})
 	}
+}
+
+func TestVerbDispatchObservesOwnerWizardChanges(t *testing.T) {
+	setup := `parent = create(#-1); owner = create(#-1);` +
+		`add_property(#1, "kid", create(parent), {player, "rw"});` +
+		`add_property(#1, "authority", owner, {player, "rw"});` +
+		`add_verb(parent, {owner, "rxd", "foo"}, {"this", "none", "this"});` +
+		`set_verb_code(parent, "foo", {"return load_server_options();"});`
+	body := `c = #1.kid; owner = #1.authority; r = {};` +
+		`for flag in ({0, 1, 0}) owner.wizard = flag;` +
+		"for i in [1..3] r = {@r, `c:foo() ! E_PERM => E_PERM'}; endfor endfor return r;"
+	runMidTask(t, setup, body, "{E_PERM, E_PERM, E_PERM, 0, 0, 0, E_PERM, E_PERM, E_PERM}")
 }
 
 // A protected builtin called in a loop must follow, call by call, what the task

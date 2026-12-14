@@ -95,7 +95,7 @@ type builtinEntry struct {
 	lineSync    bool
 	determinism Determinism
 	effect      EffectPolicy
-	unaryValue  func(types.Value) types.Value
+	unaryValue  func(types.Value) (types.Value, bool)
 	info        types.Value
 	optionInfo  types.Value
 	// protectedSite is the VM's call site for the bf_ wrapper, filled on the
@@ -174,9 +174,15 @@ func (r *Registry) install(d Descriptor) {
 	// function while retaining its name or ID.
 	if d.Effect == Transactional && d.Determinism == Pure && !entry.lineSync &&
 		entry.optionSig == nil && entry.sig.MinArgs == 1 && entry.sig.MaxArgs == 1 &&
-		len(entry.sig.ArgTypes) == 1 && entry.sig.ArgTypes[0] == argAny &&
-		reflect.ValueOf(fn).Pointer() == reflect.ValueOf(builtinTypeof).Pointer() {
-		entry.unaryValue = typeOfValue
+		len(entry.sig.ArgTypes) == 1 && entry.sig.ArgTypes[0] == argAny {
+		switch reflect.ValueOf(fn).Pointer() {
+		case reflect.ValueOf(builtinTypeof).Pointer():
+			entry.unaryValue = func(value types.Value) (types.Value, bool) { return typeOfValue(value), true }
+		case reflect.ValueOf(builtinLength).Pointer():
+			entry.unaryValue = lengthValue
+		case reflect.ValueOf(builtinToint).Pointer():
+			entry.unaryValue = tointValue
+		}
 	}
 	stored := func(ctx *Execution, args []types.Value) types.Result {
 		sig := entry.signature(ctx)
@@ -341,20 +347,28 @@ func isNumberedSystemReceiver(lookup types.ObjID, receiver types.Value) bool {
 // TryUnaryValue handles context-free native calls with a single ordinary
 // argument. Potential redirects and all other signatures use regular dispatch.
 func (s *Session) TryUnaryValue(id int, program *bytecode.Program, ctx *taskpkg.Context, arg types.Value) (types.Value, bool) {
+	if !s.registry.sourceCompiler.Accepts(program) {
+		return types.None, false
+	}
+	return s.TryValidatedUnaryValue(id, ctx, arg)
+}
+
+// TryValidatedUnaryValue is for callers that have already checked that this
+// session's compiler accepts the program supplying id.
+func (s *Session) TryValidatedUnaryValue(id int, ctx *taskpkg.Context, arg types.Value) (types.Value, bool) {
 	r := s.registry
 	if id < 0 || id >= len(r.entries) || ctx == nil {
 		return types.None, false
 	}
 	entry := r.entries[id]
-	if entry == nil || entry.unaryValue == nil || !r.sourceCompiler.Accepts(program) ||
-		s.offersRedirectForTask(entry, ctx) {
+	if entry == nil || entry.unaryValue == nil || s.offersRedirectForTask(entry, ctx) {
 		return types.None, false
 	}
-	return entry.unaryValue(arg), true
+	return entry.unaryValue(arg)
 }
 
-// HasUnaryValue is the cheap opcode filter. TryUnaryValue still authenticates
-// the call in the current program and task view.
+// HasUnaryValue is the cheap opcode filter. Unary dispatch still checks
+// program compatibility and task-specific redirection.
 func (s *Session) HasUnaryValue(id byte) bool {
 	if s == nil || int(id) >= len(s.registry.entries) {
 		return false

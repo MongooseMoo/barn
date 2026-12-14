@@ -14,6 +14,7 @@ import (
 
 	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/command"
+	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/internal/admission"
 	"github.com/MongooseMoo/barn/internal/flightrecorder"
 	"github.com/MongooseMoo/barn/metrics"
@@ -78,7 +79,7 @@ func (s *Runtime) runTask(t *Task) (retErr error) {
 		s.scheduler.beginBackgroundQueueSlice(owner)
 		defer func() { s.scheduler.finishBackgroundQueueSlice(owner, elapsed) }()
 	}
-	scope, _, cancel, err := s.enterBackground(t)
+	scope, taskCtx, cancel, err := s.enterBackground(t)
 	defer cancel()
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
@@ -96,7 +97,7 @@ func (s *Runtime) runTask(t *Task) (retErr error) {
 	if background {
 		start = time.Now().Unix()
 	}
-	_, err = s.runTaskAdmitted(t, scope, true)
+	_, err = s.runTaskAdmittedWithContext(t, scope, true, taskCtx, cancel)
 	if background {
 		elapsed = max(int64(0), time.Now().Unix()-start)
 	}
@@ -116,7 +117,11 @@ type taskCompletion struct {
 // caller that must decide on the slice's own result (a suspend is FlowSuspend)
 // uses the returned value, never t.Result, which a worker resuming the task
 // may already have replaced.
-func (s *Runtime) runTaskAdmitted(t *Task, scope *admission.Scope, ownsScope bool) (sliceResult types.Result, retErr error) {
+func (s *Runtime) runTaskAdmitted(t *Task, scope *admission.Scope, ownsScope bool) (types.Result, error) {
+	return s.runTaskAdmittedWithContext(t, scope, ownsScope, nil, nil)
+}
+
+func (s *Runtime) runTaskAdmittedWithContext(t *Task, scope *admission.Scope, ownsScope bool, taskCtx context.Context, cancel context.CancelFunc) (sliceResult types.Result, retErr error) {
 	defer func() {
 		if state := t.GetState(); state == task.TaskCompleted || state == task.TaskKilled {
 			if ctx := t.ContextValue(); ctx != nil {
@@ -158,10 +163,10 @@ func (s *Runtime) runTaskAdmitted(t *Task, scope *admission.Scope, ownsScope boo
 	}()
 	if trace.IsEnabled() {
 		trace.WithRegion(s.ctx, fmt.Sprintf("moo.slice task=%d this=%d verb=%s", t.ID, t.This, t.VerbName), func() {
-			retErr = s.runTaskSliceAdmitted(t, scope, ownsScope, &completion)
+			retErr = s.runTaskSliceAdmitted(t, scope, ownsScope, &completion, taskCtx, cancel)
 		})
 	} else {
-		retErr = s.runTaskSliceAdmitted(t, scope, ownsScope, &completion)
+		retErr = s.runTaskSliceAdmitted(t, scope, ownsScope, &completion, taskCtx, cancel)
 	}
 	// Explicit kills and runtime shutdown are lifecycle completion, not a Go
 	// error message to send to the player's connection or an error hook to run.
@@ -174,12 +179,15 @@ func (s *Runtime) runTaskAdmitted(t *Task, scope *admission.Scope, ownsScope boo
 	return completion.result, retErr
 }
 
-func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScope bool, completion *taskCompletion) (retErr error) {
+func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScope bool, completion *taskCompletion, taskCtx context.Context, cancel context.CancelFunc) (retErr error) {
 	if ownsScope {
 		defer scope.Finish()
 	}
-	taskCtx, cancel := context.WithCancel(s.ctx)
-	t.SetCancelFunc(cancel)
+	// Background admission has already installed a kill-linked child.
+	if taskCtx == nil {
+		taskCtx, cancel = context.WithCancel(s.ctx)
+		t.SetCancelFunc(cancel)
+	}
 	defer cancel()
 	started := time.Now()
 	execReadyAt := t.TakeExecReadyTime()
@@ -190,13 +198,14 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 	var sliceTicks int64
 	// The task's timeline, while diagnostics tracking is on (task_timeline.go).
 	tl := s.timelineFor(t)
-	gate := sliceGatePool.Get().(*sliceGate)
+	slice := taskSlicePool.Get().(*taskSliceExecution)
+	gate := &slice.gate
 	*gate = sliceGate{holds: &s.gateHolds, key: gateHolderKey{This: t.This, Verb: t.VerbName}, tracked: tl != nil}
 	defer func() {
-		// Later defers drop the grant, detach VM/context callbacks, and
-		// finish diagnostics before the gate becomes available to another slice.
-		*gate = sliceGate{}
-		sliceGatePool.Put(gate)
+		// Later defers release the grant and transaction, detach VM callbacks,
+		// and finish diagnostics before these methods are reused.
+		*slice = taskSliceExecution{beforeEffect: slice.beforeEffect, preempt: slice.preempt, observeSharedWait: slice.observeSharedWait}
+		taskSlicePool.Put(slice)
 	}()
 	// The attempt's shared gate waits, for the timeline; nil (no allocation)
 	// without one.
@@ -209,9 +218,13 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 		tl.beginSlice(started, queueWait)
 		waits = new(attemptWaits)
 	}
-	slice := taskSliceExecution{
-		taskCtx: taskCtx, scope: scope, ownsScope: ownsScope, completion: completion,
-		started: started, execReadyAt: execReadyAt, id: id, timeline: tl, waits: waits, gate: gate,
+	slice.runtime, slice.task = s, t
+	slice.taskCtx, slice.scope, slice.ownsScope, slice.completion = taskCtx, scope, ownsScope, completion
+	slice.started, slice.execReadyAt, slice.id, slice.timeline, slice.waits = started, execReadyAt, id, tl, waits
+	slice.commitControl = dbstore.CommitControl{
+		Context: taskCtx,
+		Waited:  slice.observeSharedWait,
+		Label:   dbstore.ConflictLabel{Obj: t.This, Verb: t.VerbName},
 	}
 	defer tl.endSlice()
 	defer func() {
@@ -223,8 +236,9 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 				slog.Duration("elapsed", elapsed), slog.Any("err", retErr))
 		}
 	}()
-	s.beginFinalizationProducer()
-	defer s.finishFinalizationProducer()
+	if s.beginFinalizationProducer() {
+		defer s.finishFinalizationProducer()
+	}
 	// Logical TaskRunning ends as soon as a builtin records suspension, before
 	// the VM has returned and before its resumable state is published. Keep a
 	// runtime-owned physical execution lease across the entire invocation so
@@ -232,15 +246,18 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 	if !s.acquireTaskExecution(t) {
 		return context.Canceled
 	}
-	if t.profileContext == nil {
-		verb := "#" + strconv.FormatInt(int64(t.This), 10) + ":" + t.VerbName
-		t.profileContext = pprof.WithLabels(s.ctx, pprof.Labels("moo.task", strconv.FormatInt(t.ID, 10), "moo.verb", verb))
+	if tl != nil || flightrecorder.CPUProfileActive() {
+		if t.profileContext == nil {
+			verb := "#" + strconv.FormatInt(int64(t.This), 10) + ":" + t.VerbName
+			t.profileContext = pprof.WithLabels(s.ctx, pprof.Labels("moo.task", strconv.FormatInt(t.ID, 10), "moo.verb", verb))
+		}
+		pprof.SetGoroutineLabels(t.profileContext)
+		defer pprof.SetGoroutineLabels(s.ctx)
 	}
-	pprof.SetGoroutineLabels(t.profileContext)
-	defer pprof.SetGoroutineLabels(s.ctx)
 	if ownsScope {
 		scope.Start()
 	}
+	entryVM := t.VM()
 	defer func() {
 		// This is the singular runTask lifecycle boundary for every caller:
 		// publish all task/VM state first, release the physical execution lease,
@@ -251,13 +268,16 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 			sliceTicks = slice.bcVM.Ticks
 			slice.bcVM.Preempt = nil
 		}
+		if machine := t.VM(); machine != nil && machine != slice.bcVM {
+			machine.Preempt = nil
+		}
 		if slice.executionCtx != nil {
 			slice.executionCtx.BeforeIrreversibleEffect = nil
 			slice.executionCtx.ReplayTape = nil
 			s.releaseExecutionContext(slice.executionCtx, t.ID)
 		}
 		completion.result = t.Result
-		s.releaseTaskExecution(t.ID)
+		s.releaseSliceExecution(t, entryVM == nil)
 		// The terminal path has copied finalization roots and detached the
 		// VM. Releasing the lease also waits out scheduler inspections.
 		vm.ReleaseVM(slice.retiredVM)
@@ -291,10 +311,10 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 	// A fork takes its limits when it first runs, not when it was created:
 	// Toast's run_interpreter reads bg_ticks and bg_seconds as the task starts.
 	// Taken before the retry state so a re-run attempt keeps them.
-	if machine := t.VM(); machine != nil && t.IsForked && !machine.IsYielded() {
+	if entryVM != nil && t.IsForked && !entryVM.IsYielded() {
 		ticks, seconds := backgroundTaskLimits(s.store)
 		t.ResetExecutionBudget(ticks, seconds, time.Now())
-		machine.TickLimit = ticks
+		entryVM.TickLimit = ticks
 	}
 	slice.retryState = s.captureTaskRetryState(t)
 	defer func() {
@@ -313,7 +333,7 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 	defer gate.drop()
 
 	for attempt := 0; ; attempt++ {
-		retry, err := s.runSliceAttempt(t, &slice, attempt)
+		retry, err := s.runSliceAttempt(t, slice, attempt)
 		if !retry {
 			return err
 		}
@@ -485,7 +505,7 @@ func (s *Runtime) handOffSuspended(t *Task, ctx *task.Context, bcVM *vm.VM, anon
 	if s.ShutdownRequested() {
 		verdict.sweepWaifs = releasedWaifs
 	} else {
-		verdict = s.decideConfined(t, bcVM, releasedWaifs, nil, grantSeq)
+		verdict = s.decideConfined(t, bcVM, releasedWaifs, types.None, grantSeq)
 	}
 	// verdict.undecided values released by this suspending slice are settled
 	// by the batched sweep, unordered against this task's resume.

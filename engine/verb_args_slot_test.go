@@ -100,10 +100,16 @@ func TestVerbCallWithoutArgsVariableBuildsNoArgsList(t *testing.T) {
 	if pair > bare+250 {
 		t.Fatalf("200 unused pair calls allocated %.0f, bare calls %.0f; want at most 250 extra", pair, bare)
 	}
-	// Three arguments still require a distinct list object when used.
-	none, some := loop("none", "i, i, i"), loop("some", "i, i, i")
-	t.Logf("allocations over 200 calls: bare %.0f, unused pair %.0f, unused triple %.0f, used triple %.0f", bare, pair, none, some)
+	// Three arguments share one allocation with the args value when used.
+	unusedTriple, usedTriple := loop("none", "i, i, i"), loop("some", "i, i, i")
+	const tripleAllocationBound = 225
+	if unusedTriple > bare+tripleAllocationBound || usedTriple > bare+tripleAllocationBound {
+		t.Fatalf("200 triple calls allocated %.0f without args and %.0f with args, bare calls %.0f; want at most %d extra each", unusedTriple, usedTriple, bare, tripleAllocationBound)
+	}
+	// Five arguments still require a distinct list object when used.
+	none, some := loop("none", "i, i, i, i, i"), loop("some", "i, i, i, i, i")
+	t.Logf("allocations over 200 calls: bare %.0f, unused pair %.0f, unused triple %.0f, used triple %.0f, unused five %.0f, used five %.0f", bare, pair, unusedTriple, usedTriple, none, some)
 	if none+150 > some {
-		t.Fatalf("200 three-argument calls without an args variable allocated %.0f, with one %.0f; want at least 150 fewer", none, some)
+		t.Fatalf("200 five-argument calls without an args variable allocated %.0f, with one %.0f; want at least 150 fewer", none, some)
 	}
 }

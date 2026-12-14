@@ -32,15 +32,16 @@ func TestStrAppendCharLenCache(t *testing.T) {
 	paths := []struct {
 		name          string
 		newLeft       func(string) Value
+		boxedLeft     bool
 		wantWatermark bool
 	}{
 		{name: "copy string", newLeft: func(s string) Value { return NewStr("x" + s) }},
 		{name: "grow buffer", newLeft: func(s string) Value {
 			return NewStr(strings.Repeat("x", 16-len(s))).StrAppend(NewStr(s))
-		}},
+		}, boxedLeft: true},
 		{name: "reuse buffer", newLeft: func(s string) Value {
 			return NewStr("x").StrAppend(NewStr(s))
-		}, wantWatermark: true},
+		}, boxedLeft: true, wantWatermark: true},
 	}
 	for _, path := range paths {
 		t.Run(path.name, func(t *testing.T) {
@@ -55,7 +56,11 @@ func TestStrAppendCharLenCache(t *testing.T) {
 						right.StrCharLen()
 					}
 					joined := left.StrAppend(right)
-					if reused := joined.strRep().watermark == left.strRep().watermark; reused != path.wantWatermark {
+					leftRep := left.strRep()
+					if (leftRep != nil) != path.boxedLeft {
+						t.Fatal("left operand did not exercise the expected representation")
+					}
+					if reused := leftRep != nil && joined.strRep().watermark == leftRep.watermark; reused != path.wantWatermark {
 						t.Fatalf("reused backing buffer = %v, want %v", reused, path.wantWatermark)
 					}
 					wantText := leftText + tc.right
@@ -64,18 +69,15 @@ func TestStrAppendCharLenCache(t *testing.T) {
 					}
 					wantCount := utf8.RuneCountInString(wantText)
 					var wantCache int64
-					if tc.wantCached {
+					if tc.wantCached && path.boxedLeft {
 						wantCache = int64(wantCount)
 					}
 					if got := atomic.LoadInt64(&joined.strRep().chars); got != wantCache {
 						t.Errorf("cached count before length read = %d, want %d", got, wantCache)
 					}
-					if tc.coldLeft {
-						if got := atomic.LoadInt64(&left.strRep().chars); got != 0 {
+					if tc.coldLeft && leftRep != nil {
+						if got := atomic.LoadInt64(&leftRep.chars); got != 0 {
 							t.Errorf("append populated the cold left count: %d", got)
-						}
-						if got := atomic.LoadInt64(&right.strRep().chars); got != 0 {
-							t.Errorf("append populated the cold right count with a cold left operand: %d", got)
 						}
 					}
 					if got := joined.StrCharLen(); got != wantCount {
@@ -90,6 +92,15 @@ func TestStrAppendCharLenCache(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestColdStrAppendDoesNotCountBoxedSuffix(t *testing.T) {
+	left := NewStr("l").StrAppend(NewStr("eft"))
+	right := NewStr("r").StrAppend(NewStr("ight"))
+	got := left.StrAppend(right)
+	if got.Str() != "leftright" || got.strRep().chars != 0 || right.strRep().chars != 0 {
+		t.Fatal("appending to a cold buffer eagerly counted characters")
 	}
 }
 

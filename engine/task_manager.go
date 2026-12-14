@@ -120,6 +120,7 @@ func (m *TaskManager) registerTask(t *Task, withRow bool) {
 	if replaced := m.tasks[t.ID]; replaced != nil && replaced != t {
 		m.forget(replaced)
 	}
+	t.rowFinished.Store(false)
 	if row, ok := registrationRow(t); ok && withRow && m.rows != nil {
 		t.NoteRowVersion(m.rows.PutTaskRow(t.ID, row))
 	}
@@ -160,7 +161,7 @@ func (m *TaskManager) registerTask(t *Task, withRow bool) {
 // not remove it (a panic, a failed commit, a kill) must not be found by
 // kill_task() or resume().
 func (m *TaskManager) noteFinished(t *Task, finished bool) {
-	if finished && m.rows != nil && t.ID != 0 {
+	if finished && m.rows != nil && t.ID != 0 && !t.rowFinished.Load() {
 		m.rows.RemoveTaskRow(t.ID)
 	}
 	if finished && t.ID != 0 {

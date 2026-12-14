@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"io"
 	"strings"
 	"sync/atomic"
@@ -12,6 +13,36 @@ import (
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
+
+func TestAdmittedBackgroundSliceUsesAndCancelsAdmissionContext(t *testing.T) {
+	s := NewRuntime(dbstore.NewStore())
+	t.Cleanup(s.Stop)
+	program := compileTestProgram(t, s.registry, "return 42;")
+	bg := NewTaskFull(99001, types.ObjNothing, program, 1000, 10)
+	s.QueueTask(bg)
+	scope, taskCtx, cancel, err := s.enterBackground(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+	defer scope.Finish()
+	if !bg.TryClaimQueued() {
+		t.Fatal("task could not be claimed after admission")
+	}
+	var callbackErr error
+	called := false
+	bg.SetOnComplete(func(types.Result) {
+		called = true
+		callbackErr = taskCtx.Err()
+	})
+	result, err := s.runTaskAdmittedWithContext(bg, scope, true, taskCtx, cancel)
+	if err != nil || result.Flow != types.FlowReturn || result.Val.Int() != 42 {
+		t.Fatalf("slice result = %+v, err = %v", result, err)
+	}
+	if !called || callbackErr != context.Canceled {
+		t.Fatalf("callback invoked = %v with admission context error = %v", called, callbackErr)
+	}
+}
 
 // TestRunTaskStaleStartTimeDoesNotExpireDeadline covers a checkpoint-restored
 // (or otherwise long-delayed) background task whose StartTime is already far

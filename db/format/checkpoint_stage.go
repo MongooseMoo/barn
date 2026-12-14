@@ -1,8 +1,10 @@
 package format
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -20,6 +22,7 @@ import (
 type Checkpoint struct {
 	outPath, tempPath    string
 	file                 *os.File
+	database             hashedCheckpointFile
 	view                 *checkpointView
 	identities           []types.WaifIdentity
 	release              func()
@@ -225,11 +228,23 @@ func (c *Checkpoint) Serialize() error {
 		state.snapshot = snapshot
 		transformTaskSnapshotValues(state.queued, state.suspended, rewriter.Rewrite)
 	}
-	writer := NewWriter(c.file, state.snapshot)
+	hash := sha256.New()
+	writer := NewWriter(io.MultiWriter(c.file, hash), state.snapshot)
 	writer.SetTaskSnapshots(state.queued, state.suspended)
 	writer.SetActiveConnections(view.connections)
 	if err := writer.WriteDatabase(); err != nil {
 		return fmt.Errorf("write database: %w", err)
+	}
+	// WriteDatabase has flushed every byte. Remember which file produced
+	// the digest so a change between Serialize and Publish is rejected.
+	info, err := c.file.Stat()
+	if err != nil {
+		return fmt.Errorf("stat serialized database: %w", err)
+	}
+	hash.Sum(c.database.digest[:0])
+	c.database.info = info
+	if databaseHashObserver != nil {
+		databaseHashObserver(c.tempPath)
 	}
 	isolationprobe.Pause(isolationprobe.CheckpointSerialize, c.outPath, c.tempPath)
 	c.identities = writer.waifIdentities
@@ -251,17 +266,25 @@ func (c *Checkpoint) publish(validate func(string) error, replaceStaleSidecar bo
 	if err := c.file.Sync(); err != nil {
 		return fmt.Errorf("sync temp file: %w", err)
 	}
-	err := c.file.Close()
+	info, err := c.file.Stat()
+	if err != nil {
+		return fmt.Errorf("stat synced database: %w", err)
+	}
+	if !sameCheckpointFile(info, c.database.info) {
+		return fmt.Errorf("checkpoint source changed after hashing: %s", c.tempPath)
+	}
+	c.database.info = info
+	err = c.file.Close()
 	c.file = nil
 	if err != nil {
 		return fmt.Errorf("close temp file: %w", err)
 	}
-	database, err := writeHashedWaifIdentitySidecar(c.tempPath+waifIdentitySidecarSuffix, c.tempPath, c.identities)
+	err = writeWaifIdentitySidecarFile(c.tempPath+waifIdentitySidecarSuffix, c.database.digest, c.identities)
 	c.identities = nil
 	if err != nil {
 		return err
 	}
-	staged, err := hashCheckpointSidecar(c.tempPath, database)
+	staged, err := hashCheckpointSidecar(c.tempPath, c.database)
 	if err != nil {
 		return err
 	}

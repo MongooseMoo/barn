@@ -232,11 +232,18 @@ type propResolveEntry struct {
 	ownedGeneration uint64
 }
 
+type propResolveSite struct {
+	offset int
+	key    propResolveKey
+	entry  propResolveEntry
+}
+
 // propResolveCache holds only one snapshot's memo records. Release returns
 // the empty storage to the pool once the snapshot is no longer usable.
 type propResolveCache struct {
 	entries map[propResolveKey]propResolveEntry
 	steps   []propWalkStep
+	sites   [8]propResolveSite
 	// A repeated WAIF read can reuse a successful snapshot resolution that
 	// already recorded both the class existence and property reads.
 	waifRead waifReadMemo
@@ -254,12 +261,33 @@ var propResolveCachePool = sync.Pool{New: func() any {
 func (cache *propResolveCache) clear() {
 	cache.waifRead = waifReadMemo{}
 	clear(cache.entries)
+	clear(cache.sites[:])
 	clear(cache.steps)
 	cache.steps = cache.steps[:0]
 	cache.ownedGeneration = 0
 	cache.ownedName = ""
 	cache.ownedNames = 0
 	cache.hasOwnedRead = false
+}
+
+// lookup reads the existing transaction memo, using the bytecode operand
+// offset as a hint. Two programs or receivers can share an offset, so the
+// exact receiver and name still have to match. The caller validates and
+// replays the selected record in the usual way.
+func (cache *propResolveCache) lookup(key propResolveKey, site int) (propResolveEntry, bool) {
+	if site == 0 {
+		entry, ok := cache.entries[key]
+		return entry, ok
+	}
+	last := &cache.sites[site&(len(cache.sites)-1)]
+	if last.offset == site && last.key == key {
+		return last.entry, true
+	}
+	entry, ok := cache.entries[key]
+	if ok {
+		*last = propResolveSite{offset: site, key: key, entry: entry}
+	}
+	return entry, ok
 }
 
 // invalidateOwnedPropResolve invalidates results that could depend on a
@@ -461,17 +489,17 @@ type verbDispatchMemoEntry struct {
 // lookupVerbDispatchMemo consults the store-level dispatch memo. A hit
 // replaces the per-ancestor verb-scan marks with a single txn-level
 // dependency on dispatch.shapeChangeTS (validated at commit) plus the usual read
-// mark on the resolved verb, which is re-fetched from this txn's view of the
-// definer so a concurrent code edit is seen exactly as it would be by a walk.
+// mark on the resolved verb, which is first fetched from this txn's view of
+// the definer so a concurrent code edit is seen exactly as it would be by a walk.
 // err is the "verb not found" error of a negative resolution.
 //
 // local is the txn's own record of an earlier hit on this key, if any. It
 // carries the memo entry and which of the marks this txn already holds, so a
 // verb called in a loop pays the shared map's lookup and both marks once, and a
-// repeat hit only re-checks the clock and the definer. The
-// record lives in tx.verbResolve, which is dropped wherever a binding in
-// tx.objects is replaced or a read mark is removed, so what it says is recorded
-// still is.
+// repeat immutable hit only re-checks the clock. The record lives in
+// tx.verbResolve. Privatizing a header preserves its verb nodes and marks.
+// Changing verb code or shape, replacing live bindings or removing read
+// marks invalidates those records.
 //
 // On a hit, record is what tx.verbResolve[key] holds when it returns.
 func (tx *StoreTxn) lookupVerbDispatchMemo(key verbResolveKey, local verbResolveEntry) (verb *Verb, definer types.ObjID, record verbResolveEntry, err error, hit bool) {
@@ -515,6 +543,12 @@ func (tx *StoreTxn) lookupVerbDispatchMemo(key verbResolveKey, local verbResolve
 		}
 		return nil, types.ObjNothing, local, entry.err, true
 	}
+	// A marked verb from an unowned definer is immutable. Rebinding the
+	// definer or dropping its read marks invalidates this local record.
+	// A transaction that began writing must still replay the memo's scans.
+	if local.verb != nil && local.memoSeen >= need {
+		return local.verb, entry.definer, local, nil, true
+	}
 	obj := tx.object(entry.definer)
 	if !validLiveObject(obj) {
 		return nil, types.ObjNothing, local, nil, false
@@ -546,12 +580,26 @@ func (tx *StoreTxn) lookupVerbDispatchMemo(key verbResolveKey, local verbResolve
 	return verb, entry.definer, local, nil, true
 }
 
+var verbResolvePool = sync.Pool{New: func() any {
+	return make(map[verbResolveKey]verbResolveEntry)
+}}
+
+// A publishing commit clears its map for direct handoff to BeginSnapshotAfter.
+// Recycle populated maps from readers once their references have been cleared.
+func (tx *StoreTxn) releaseVerbResolve() {
+	if len(tx.verbResolve) > 0 {
+		clear(tx.verbResolve)
+		verbResolvePool.Put(tx.verbResolve)
+		tx.verbResolve = nil
+	}
+}
+
 // storeVerbResolveEntry files a private resolution or a dispatch memo hit.
 // A whole-cache invalidation empties the existing map so the next burst of
 // lookups can reuse its backing.
 func (tx *StoreTxn) storeVerbResolveEntry(key verbResolveKey, use verbResolveEntry) {
 	if tx.verbResolve == nil {
-		tx.verbResolve = make(map[verbResolveKey]verbResolveEntry)
+		tx.verbResolve = verbResolvePool.Get().(map[verbResolveKey]verbResolveEntry)
 	} else if _, present := tx.verbResolve[key]; present {
 		tx.verbResolveGen++
 	} else if len(tx.verbResolve) >= resolveCacheCap {
@@ -763,6 +811,9 @@ func (tx *StoreTxn) storePropResolve(key propResolveKey, nameKey string, steps [
 	start := len(cache.steps)
 	cache.steps = append(cache.steps, steps...)
 	end := len(cache.steps)
+	if _, replacing := cache.entries[key]; replacing {
+		clear(cache.sites[:])
+	}
 	cache.entries[key] = propResolveEntry{
 		steps:           cache.steps[start:end:end],
 		memo:            memo,
@@ -1000,6 +1051,9 @@ func (tx *StoreTxn) replayPropMemo(key propResolveKey, name string, entry *propM
 func (tx *StoreTxn) notePropMemoHit(key propResolveKey) {
 	tx.usedPropMemo = true
 	m := tx.ensureMeta()
+	if m.propMemoHits == nil {
+		m.propMemoHits = m.firstPropMemoHit[:0]
+	}
 	m.propMemoHits = append(m.propMemoHits, key)
 }
 
@@ -1042,6 +1096,9 @@ func (tx *StoreTxn) rewalkPropMemoHits() {
 	tx.clearPropResolve()
 	for _, key := range hits {
 		tx.walkProperty(key.objID, nil, key.name)
+	}
+	if tx.meta != nil {
+		clear(tx.meta.firstPropMemoHit[:])
 	}
 }
 

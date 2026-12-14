@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -262,5 +263,37 @@ func TestCachedMOOPatternConcurrent(t *testing.T) {
 	wg.Wait()
 	if n := regexpCacheLenForTest(); n > regexpCacheCap {
 		t.Fatalf("cache grew past cap under concurrency: %d > %d", n, regexpCacheCap)
+	}
+}
+
+// One-shot long patterns (random_bytes() used as an rmatch() pattern, #2209)
+// must not accumulate compiled entries up to the entry cap.
+func TestRegexpCacheBoundsPatternBytes(t *testing.T) {
+	resetRegexpCacheForTest()
+	t.Cleanup(resetRegexpCacheForTest)
+	long := strings.Repeat("x", 255)
+	for i := 0; i < regexpCacheCap; i++ {
+		pattern := long + strconv.Itoa(i)
+		if _, _, err := cachedMOORightmostPattern(pattern, false); err != nil {
+			t.Fatalf("pattern %d: %v", i, err)
+		}
+		if n := regexpCacheBytesForTest(); n > regexpCacheByteCap {
+			t.Fatalf("cache holds %d pattern bytes after %d inserts, cap %d", n, i+1, regexpCacheByteCap)
+		}
+	}
+	if n, most := regexpCacheLenForTest(), regexpCacheByteCap/len(long); n > most {
+		t.Fatalf("cache holds %d long patterns, want at most %d", n, most)
+	}
+
+	resetRegexpCacheForTest()
+	huge := strings.Repeat("y", regexpCacheByteCap+1)
+	for range 2 {
+		re, _, err := cachedMOORightmostPattern(huge, false)
+		if err != nil || re == nil {
+			t.Fatalf("pattern over the byte cap did not compile: %v", err)
+		}
+	}
+	if n := regexpCacheLenForTest(); n != 0 {
+		t.Fatalf("pattern over the byte cap was retained: %d entries", n)
 	}
 }

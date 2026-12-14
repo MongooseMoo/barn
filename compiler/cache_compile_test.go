@@ -123,7 +123,7 @@ func TestProgramCacheDiagnosticWaitersAreReleasedAndCanRetry(t *testing.T) {
 	cache.endCompile(key, retried)
 }
 
-func TestProgramCacheRetainsBoundedLRUAndCompletedFlightResult(t *testing.T) {
+func TestProgramCacheSecondChanceAndCompletedFlightResult(t *testing.T) {
 	// Two entries per shard; three keys that share one shard overflow it.
 	cache := newProgramCache(2 * cacheShards)
 	keys := sameShardKeys(3)
@@ -136,8 +136,8 @@ func TestProgramCacheRetainsBoundedLRUAndCompletedFlightResult(t *testing.T) {
 		cache.endCompile(key, call)
 	}
 	shard := cache.shardFor(keys[0])
-	if _, ok := cache.get(keys[0]); ok || len(shard.entries) != 2 || shard.lru.Len() != 2 {
-		t.Fatal("completed flights changed bounded LRU eviction")
+	if _, ok := cache.get(keys[0]); ok || cacheShardEntryCount(shard) != 2 || len(shard.clock) != 2 {
+		t.Fatal("completed flights changed bounded eviction")
 	}
 	if got, _ := first.wait(); got != first.program {
 		t.Fatal("eviction changed a completed flight's result")
@@ -148,7 +148,7 @@ func TestProgramCacheRetainsBoundedLRUAndCompletedFlightResult(t *testing.T) {
 	reloaded.program = &bytecode.Program{}
 	cache.endCompile(keys[0], reloaded)
 	if _, ok := cache.get(keys[2]); ok {
-		t.Fatal("recompilation ignored LRU recency")
+		t.Fatal("eviction failed to give the recently read key a second chance")
 	}
 }
 

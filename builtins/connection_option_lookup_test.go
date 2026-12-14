@@ -3,9 +3,48 @@ package builtins
 import (
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/MongooseMoo/barn/types"
 )
+
+func TestNotifyBinaryIndependentOfOptionLock(t *testing.T) {
+	conn := &stubConn{id: 7}
+	ctx := ctxWithConnManager(&stubConnManager{conn: conn})
+	ctx.IsWizard = true
+	player := types.NewObj(7)
+	for _, binary := range []int64{0, 1, 0, 1} {
+		if got := builtinSetConnectionOption(ctx, []types.Value{player, types.NewStr("binary"), types.NewInt(binary)}); got.IsError() {
+			t.Fatal(got)
+		}
+		mu := &ctx.Session.runtime.connectionOptions.mu
+		mu.Lock()
+		done := make(chan types.Result, 1)
+		go func() {
+			done <- builtinNotify(ctx, []types.Value{player, types.NewStr("~41")})
+		}()
+		select {
+		case got := <-done:
+			mu.Unlock()
+			want := "~41"
+			if binary != 0 {
+				want = "A"
+			}
+			if got.IsError() || len(conn.sent) != 1 || conn.sent[0] != want {
+				t.Fatalf("notify binary %d = %v, sent %v", binary, got, conn.sent)
+			}
+			conn.sent = conn.sent[:0]
+		case <-time.After(2 * time.Second):
+			mu.Unlock()
+			<-done
+			t.Fatal("notify blocked behind the session option lock")
+		}
+	}
+	ctx.Session.ForgetConnectionOptions(7)
+	if ctx.Session.ConnectionOptionTruthy(7, "binary") {
+		t.Fatal("binary flag survived disconnect")
+	}
+}
 
 func TestSingleConnectionOptionReadsPreserveValues(t *testing.T) {
 	ctx := ctxWithConnManager(&stubConnManager{conn: &stubConn{id: 7}})

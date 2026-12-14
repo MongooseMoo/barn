@@ -1,11 +1,11 @@
 package builtins
 
 import (
-	"fmt"
 	"math"
 	"strconv"
 	"strings"
 
+	"github.com/MongooseMoo/barn/internal/floattext"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -15,7 +15,7 @@ func builtinTypeof(ctx *Execution, args []types.Value) types.Result {
 	return types.Ok(typeOfValue(args[0]))
 }
 
-func typeOfValue(value types.Value) types.Value { return types.NewInt(int64(value.ToastType())) }
+func typeOfValue(value types.Value) types.Value { return types.NewInt(int64(value.Type())) }
 
 // builtinTostr converts values to strings and concatenates them
 // tostr(value, ...) -> str
@@ -62,14 +62,37 @@ func builtinTostr(ctx *Execution, args []types.Value) types.Result {
 		}
 		return types.Ok(types.NewStr(result.String()))
 	}
+	// Keep the size already measured for the leading strings and reserve
+	// room for a scalar without preallocating for every mixed argument.
+	result.Grow(max(length, min(32, limit)))
+	var scratch [32]byte
 	for _, val := range args {
-		part := valueToStr(val)
-		if len(part) > limit-result.Len() {
+		var number []byte
+		switch val.Type() {
+		case types.TYPE_INT:
+			number = strconv.AppendInt(scratch[:0], val.Int(), 10)
+		case types.TYPE_FLOAT:
+			number = floattext.Append(scratch[:0], val.Float())
+		case types.TYPE_OBJ:
+			number = appendTostrObject(scratch[:0], val.ID())
+		default:
+			part := valueToStr(val)
+			if len(part) > limit-result.Len() {
+				return ctx.spaceResult()
+			}
+			result.WriteString(part)
+			continue
+		}
+		if len(number) > limit-result.Len() {
 			return ctx.spaceResult()
 		}
-		result.WriteString(part)
+		result.Write(number)
 	}
 	return types.Ok(types.NewStr(result.String()))
+}
+
+func appendTostrObject(dst []byte, id types.ObjID) []byte {
+	return strconv.AppendInt(append(dst, '#'), int64(id), 10)
 }
 
 // valueToStr converts a single value to its string representation
@@ -87,7 +110,8 @@ func valueToStr(val types.Value) string {
 		return val.String()
 
 	case types.TYPE_OBJ:
-		return fmt.Sprintf("#%d", val.ID())
+		var scratch [21]byte // Object sigil and a signed 64-bit integer.
+		return string(appendTostrObject(scratch[:0], val.ID()))
 
 	case types.TYPE_ANON:
 		return "*anonymous*"
@@ -121,38 +145,49 @@ func valueToStr(val types.Value) string {
 // toint(obj) -> int (object ID)
 // toint(int) -> int (identity)
 func builtinToint(ctx *Execution, args []types.Value) types.Result {
-	val := args[0]
+	if value, ok := tointValue(args[0]); ok {
+		return types.Ok(value)
+	}
+	return types.Err(types.E_TYPE)
+}
 
+func tointValue(val types.Value) (types.Value, bool) {
 	switch val.Type() {
 	case types.TYPE_INT:
 		// Already an int, return as-is
-		return types.Ok(val)
+		return val, true
 
 	case types.TYPE_FLOAT:
 		// Truncate float to int
-		return types.Ok(types.NewInt(int64(val.Float())))
+		return types.NewInt(int64(val.Float())), true
 
 	case types.TYPE_OBJ:
 		// Object ID as int
-		return types.Ok(types.NewInt(int64(val.ID())))
+		return types.NewInt(int64(val.ID())), true
 
 	case types.TYPE_ERR:
 		// Error code ordinal as int
-		return types.Ok(types.NewInt(int64(val.Code())))
+		return types.NewInt(int64(val.Code())), true
 
 	case types.TYPE_BOOL:
 		if val.Bool() {
-			return types.Ok(types.NewInt(1))
+			return types.NewInt(1), true
 		}
-		return types.Ok(types.NewInt(0))
+		return types.NewInt(0), true
 
 	case types.TYPE_STR:
 		i, _ := toastParseNumber(val.Str(), true)
-		return types.Ok(types.NewInt(i))
+		return types.NewInt(i), true
+
+	case types.TYPE_NONE:
+		// Toast's become_integer (numbers.cc) has no TYPE_NONE case: it logs
+		// "Impossible var type" and succeeds, so toint() of the value ^
+		// gives on an empty map is an integer (Toast's is uninitialized).
+		return types.NewInt(0), true
 
 	default:
 		// Cannot convert this type to int
-		return types.Err(types.E_TYPE)
+		return types.None, false
 	}
 }
 
@@ -187,6 +222,12 @@ func builtinTofloat(ctx *Execution, args []types.Value) types.Result {
 			return types.Err(types.E_INVARG)
 		}
 		return types.Ok(types.NewFloat(f))
+
+	case types.TYPE_NONE:
+		// Toast's become_float (numbers.cc) has no TYPE_NONE case: it logs
+		// "Impossible var type" and succeeds, so tofloat() of the value ^
+		// gives on an empty map is a float (Toast's is uninitialized).
+		return types.Ok(types.NewFloat(0))
 
 	default:
 		// Cannot convert this type to float
@@ -248,6 +289,11 @@ func builtinToobj(ctx *Execution, args []types.Value) types.Result {
 		str, _ = strings.CutPrefix(str, "#")
 		i, _ := toastParseNumber(str, false)
 		return types.Ok(types.NewObj(types.ObjID(i)))
+
+	case types.TYPE_NONE:
+		// bf_toobj (objects.cc) uses become_integer, which succeeds on
+		// TYPE_NONE with an uninitialized number; see tointValue.
+		return types.Ok(types.NewObj(0))
 
 	default:
 		return types.Err(types.E_TYPE)

@@ -70,7 +70,7 @@ func (vm *VM) fastRangeAdd(frame *StackFrame, code []byte, ip int) bool {
 	start, cursor, bound := lower.Int(), lower.Int(), upper.Int()
 	count := ticks / iterationTicks
 	switch {
-	case sum.Type() == types.TYPE_INT && (useCursor || rhs.Type() == types.TYPE_INT):
+	case sum.IsInt() && (useCursor || rhs.IsInt()):
 		total := sum.Int()
 		if useCursor {
 			for ; count > 0 && cursor <= bound; count-- {
@@ -122,6 +122,6 @@ func scalarRangeNumericTarget(frame *StackFrame, code []byte, ip int) bool {
 	if bytecode.OpCode(code[ip+18]) != bytecode.OP_GET_VAR || int(code[ip+19]) >= len(frame.Locals) {
 		return false
 	}
-	kind := frame.Locals[code[ip+19]].Type()
-	return kind == types.TYPE_INT || kind == types.TYPE_FLOAT
+	target := frame.Locals[code[ip+19]]
+	return target.IsInt() || target.Type() == types.TYPE_FLOAT
 }

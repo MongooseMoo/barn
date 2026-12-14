@@ -1,6 +1,7 @@
 package builtins
 
 import (
+	"math"
 	"testing"
 
 	dbstore "github.com/MongooseMoo/barn/db/store"
@@ -74,6 +75,49 @@ func TestSetremoveAbsentValueStillChecksListLimit(t *testing.T) {
 	ctx := newValueLimitReloadExecution(t)
 	list := types.NewList(intRange(1000))
 	assertQuota(t, `setremove(list, "absent")`, admitTestBuiltin("setremove", ctx, []types.Value{list, types.NewStr("absent")}))
+}
+
+func TestMapmergeBulkOrderAndAllocation(t *testing.T) {
+	ctx := newTestExecution()
+	left := types.NewMap([][2]types.Value{
+		{types.NewStr("Key"), types.NewAnon(3)}, {types.NewInt(-1), types.NewInt(7)},
+	})
+	right := types.NewMap([][2]types.Value{
+		{types.NewStr("KEY"), types.NewInt(4)}, {types.NewFloat(1), types.NewInt(5)},
+		{types.NewFloat(math.NaN()), types.NewInt(6)},
+	})
+	check := func(patch types.Value) {
+		t.Helper()
+		want := left
+		for _, pair := range patch.Pairs() {
+			want = want.MapSet(pair[0], pair[1])
+		}
+		got := builtinMapmerge(ctx, []types.Value{left, patch})
+		// Identical checks insertion order and the exact spelling of keys.
+		if got.IsError() || !got.Val.Identical(want) || types.ValueBytes(got.Val) != types.ValueBytes(want) ||
+			got.Val.MayHoldFinalizable() != want.MayHoldFinalizable() || !left.MayHoldFinalizable() {
+			t.Fatalf("merge with %v = %v, want %v", patch, got, want)
+		}
+	}
+	for _, size := range []int{0, 128} {
+		for i := size; i > 0; i-- {
+			key := types.NewInt(int64(i))
+			left = left.MapSet(key, types.NewInt(0))
+			right = right.MapSet(key, key)
+		}
+		check(right)
+		if size > 0 {
+			args := []types.Value{left, right.MapDelete(types.NewFloat(math.NaN()))}
+			n := testing.AllocsPerRun(10, func() { builtinMapmerge(ctx, args) })
+			t.Logf("merge with %d overlapping integers used %g allocations", size, n)
+			if n >= float64(size) {
+				t.Fatalf("merging %d entries used %g allocations", size, n)
+			}
+		}
+	}
+	check(types.NewEmptyMap())
+	check(types.NewMap([][2]types.Value{{types.NewStr("KEY"), types.NewInt(2)}}))
+	check(types.NewMap([][2]types.Value{{types.NewInt(999), types.NewInt(3)}, {types.NewInt(777), types.NewInt(4)}}))
 }
 
 func TestMapmergeUsesSameTaskReloadedMapLimit(t *testing.T) {

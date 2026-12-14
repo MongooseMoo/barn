@@ -31,6 +31,10 @@ type CheckpointCapture struct {
 // publication exclusion pairs the registered timestamp with directory bounds
 // and owned anonymous images; writers resume before Materialize.
 func (s *Store) CaptureCheckpoint(roots []types.Value) *CheckpointCapture {
+	return s.captureCheckpoint(roots, nil)
+}
+
+func (s *Store) captureCheckpoint(roots []types.Value, ordinary *anonSerializationPlan) *CheckpointCapture {
 	grant, err := s.commitGate.Acquire(context.Background(), commitgate.Exclusive)
 	if err != nil {
 		panic("checkpoint capture gate: " + err.Error())
@@ -58,6 +62,9 @@ func (s *Store) CaptureCheckpoint(roots []types.Value) *CheckpointCapture {
 		}
 		return true
 	})
+	if ordinary != nil {
+		ordinary.captureWaifs(s, c)
+	}
 	return c
 }
 
@@ -111,6 +118,10 @@ func (p *anonSerializationPlan) image(v types.Value) *types.WaifImage {
 	}
 	if p.sealed {
 		panic("checkpoint rewriter received a WAIF absent from its captured roots")
+	}
+	if p.domain == nil {
+		// Ordinary snapshot rewriters also accept additional values.
+		return v.LatestWaifImage()
 	}
 	image, ok := v.WaifImageAt(p.domain, p.readTS)
 	if !ok {
@@ -194,6 +205,17 @@ func (c *CheckpointCapture) materialize(shareNames bool) (Snapshot, SnapshotValu
 	if c == nil || c.tx == nil {
 		return Snapshot{}, SnapshotValueRewriter{}, errors.New("closed checkpoint capture")
 	}
+	p := newAnonSerializationPlan()
+	p.domain, p.readTS = c.tx.store.waifs.domain, c.tx.readTS
+	snapshot := c.buildSnapshot(p, shareNames)
+	if p.err != nil {
+		return Snapshot{}, SnapshotValueRewriter{}, p.err
+	}
+	p.sealed = true
+	return snapshot, SnapshotValueRewriter{plan: p}, nil
+}
+
+func (c *CheckpointCapture) buildSnapshot(p *anonSerializationPlan, shareNames bool) Snapshot {
 	propertyNames := make(map[types.ObjID][]string, c.count)
 	snapshot := Snapshot{
 		MaxObject:  c.maxObject,
@@ -204,10 +226,6 @@ func (c *CheckpointCapture) materialize(shareNames bool) (Snapshot, SnapshotValu
 		snapshot.serializedNames = propertyNames
 	} else {
 		snapshot.PropertyNames = propertyNames
-	}
-	p := &anonSerializationPlan{
-		rewrite: make(map[types.ObjID]types.ObjID), waifRewrite: make(map[types.WaifIdentity]types.Value),
-		images: make(map[types.WaifIdentity]*types.WaifImage), domain: c.tx.store.waifs.domain, readTS: c.tx.readTS,
 	}
 	names := propertyNameScratch{shareNames: shareNames}
 	seen := make(map[types.ObjID]struct{})
@@ -252,13 +270,8 @@ func (c *CheckpointCapture) materialize(shareNames bool) (Snapshot, SnapshotValu
 			if !obj.recycled && !obj.anonymous {
 				visit(obj.lastMove)
 				// Shared base slots are clear placeholders without values.
-				if slots := obj.properties.s; slots != nil {
-					for _, slot := range slots.set {
-						visit(slot.prop.value)
-					}
-					for _, prop := range slots.over {
-						visit(prop.value)
-					}
+				for _, prop := range obj.properties.stored() {
+					visit(prop.value)
 				}
 			}
 		}
@@ -314,13 +327,9 @@ func (c *CheckpointCapture) materialize(shareNames bool) (Snapshot, SnapshotValu
 		snapshot.AnonymousObjects = append(snapshot.AnonymousObjects, so)
 		propertyNames[serial.serialID] = snapshotPropertyNames(obj, &names, c.parentObject)
 	}
-	if p.err != nil {
-		return Snapshot{}, SnapshotValueRewriter{}, p.err
-	}
 	// The rewrite memo owns the complete detached graph. Drop the source images
 	// now so file serialization cannot keep unrelated historical edges alive.
 	p.images = nil
 	p.domain = nil
-	p.sealed = true
-	return snapshot, SnapshotValueRewriter{plan: p}, nil
+	return snapshot
 }

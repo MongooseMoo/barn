@@ -70,8 +70,11 @@ type State struct {
 	SecondsLimit float64
 	cpu          executionCPU
 	execReadyAt  time.Time // External completion, retained until its next execution slice.
-	CallStack    []types.ActivationFrame
-	TaskLocal    types.Value // Task-local storage (set_task_local/task_local)
+	// Use the call-stack methods after publication. When both locks are
+	// needed, acquire Mu before callStackMu.
+	callStackMu sync.Mutex
+	CallStack   []types.ActivationFrame
+	TaskLocal   types.Value // Task-local storage (set_task_local/task_local)
 
 	// For suspension/resumption
 	WakeTime   time.Time // Published suspensions update this with SetSuspendedWakeTime.
@@ -472,10 +475,12 @@ func (t *State) setStateLocked(state TaskState) {
 	}
 	if state == TaskRunning && t.Status != TaskRunning {
 		t.started = true
+		t.callStackMu.Lock()
 		t.hasStartFrame = len(t.CallStack) > 0
 		if t.hasStartFrame {
 			t.startFrame = t.CallStack[len(t.CallStack)-1]
 		}
+		t.callStackMu.Unlock()
 	}
 	if t.settlement != nil && state == TaskQueued && t.Status != TaskQueued {
 		t.settlement.TaskBecameQueued(time.Time{})
@@ -649,7 +654,11 @@ func (t *State) ListedByQueuedTasks() bool {
 	case TaskSuspended:
 		return true
 	case TaskQueued:
-		return t.Kind == TaskForked || t.started || len(t.CallStack) > 0
+		if t.Kind == TaskForked || t.started {
+			return true
+		}
+		_, frames := t.CallStackProgrammer(0)
+		return frames > 0
 	case TaskRunning:
 		return t.Kind == TaskForked || t.resumed
 	}
@@ -673,8 +682,8 @@ func (t *State) BackgroundQueueOwner() (types.ObjID, bool) {
 	default:
 		return 0, false
 	}
-	if n := len(t.CallStack); n > 0 {
-		return t.CallStack[n-1].Programmer, true
+	if programmer, frames := t.CallStackProgrammer(0); frames > 0 {
+		return programmer, true
 	}
 	return t.Programmer, true
 }
@@ -713,24 +722,35 @@ func (t *State) ReleaseAdmission() {
 
 // PushFrame pushes an activation frame onto the call stack
 func (t *State) PushFrame(frame types.ActivationFrame) {
-	t.Mu.Lock()
-	defer t.Mu.Unlock()
+	t.callStackMu.Lock()
 	t.CallStack = append(t.CallStack, frame)
+	t.callStackMu.Unlock()
 }
 
 // PopFrame pops an activation frame from the call stack
 func (t *State) PopFrame() {
-	t.Mu.Lock()
-	defer t.Mu.Unlock()
+	t.callStackMu.Lock()
 	if len(t.CallStack) > 0 {
 		t.CallStack = t.CallStack[:len(t.CallStack)-1]
+	}
+	t.callStackMu.Unlock()
+}
+
+// TrimCallStack removes activations above depth after a synchronous callback.
+func (t *State) TrimCallStack(depth int) {
+	t.callStackMu.Lock()
+	defer t.callStackMu.Unlock()
+	depth = max(depth, 0)
+	if depth < len(t.CallStack) {
+		clear(t.CallStack[depth:])
+		t.CallStack = t.CallStack[:depth]
 	}
 }
 
 // GetCallStack returns a copy of the call stack (thread-safe)
 func (t *State) GetCallStack() []types.ActivationFrame {
-	t.Mu.RLock()
-	defer t.Mu.RUnlock()
+	t.callStackMu.Lock()
+	defer t.callStackMu.Unlock()
 	// Make a copy
 	stack := make([]types.ActivationFrame, len(t.CallStack))
 	copy(stack, t.CallStack)
@@ -738,10 +758,11 @@ func (t *State) GetCallStack() []types.ActivationFrame {
 }
 
 // VisitCallStack gives visit a read-only view of the stack for the duration
-// of the callback. Visit must not retain the slice or acquire the task lock.
+// of the callback. Visit must not retain the slice or call methods that lock
+// the task or the call stack.
 func (t *State) VisitCallStack(visit func([]types.ActivationFrame)) {
-	t.Mu.RLock()
-	defer t.Mu.RUnlock()
+	t.callStackMu.Lock()
+	defer t.callStackMu.Unlock()
 	visit(t.CallStack)
 }
 
@@ -749,8 +770,8 @@ func (t *State) VisitCallStack(visit func([]types.ActivationFrame)) {
 // (0 is the running frame) and the number of frames, without copying the
 // stack. With fewer than depth+1 frames the programmer is ObjNothing.
 func (t *State) CallStackProgrammer(depth int) (programmer types.ObjID, frames int) {
-	t.Mu.RLock()
-	defer t.Mu.RUnlock()
+	t.callStackMu.Lock()
+	defer t.callStackMu.Unlock()
 	frames = len(t.CallStack)
 	if depth < 0 || depth >= frames {
 		return types.ObjNothing, frames
@@ -760,14 +781,14 @@ func (t *State) CallStackProgrammer(depth int) (programmer types.ObjID, frames i
 
 // ClearCallStack removes every activation frame atomically.
 func (t *State) ClearCallStack() {
-	t.Mu.Lock()
-	defer t.Mu.Unlock()
+	t.callStackMu.Lock()
+	defer t.callStackMu.Unlock()
 	t.CallStack = nil
 }
 
 // RetryStateSnapshot returns the task fields needed to reconstruct a failed
-// optimistic execution attempt. The call stack and its argument slices are
-// copied while holding the task lock.
+// optimistic execution attempt. It copies the call stack while holding both
+// locks so the stack and task fields describe the same attempt.
 type RetrySnapshot struct {
 	Context                              *Context
 	CallStack                            []types.ActivationFrame
@@ -784,6 +805,8 @@ type RetrySnapshot struct {
 func (t *State) RetryStateSnapshot() RetrySnapshot {
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
+	t.callStackMu.Lock()
+	defer t.callStackMu.Unlock()
 	return RetrySnapshot{
 		Context: t.Context, CallStack: cloneActivationFrames(t.CallStack),
 		TaskLocal: t.TaskLocal, WakeValue: t.WakeValue, WakeErrorAsValue: t.WakeErrorAsValue,
@@ -800,6 +823,8 @@ func (t *State) RestoreRetryState(saved RetrySnapshot) {
 	callStack := cloneActivationFrames(saved.CallStack)
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
+	t.callStackMu.Lock()
+	defer t.callStackMu.Unlock()
 	previousReader := t.ReadWaiterLocked()
 	t.Result = types.Result{}
 	t.CallStack = callStack
@@ -832,8 +857,8 @@ func (t *State) ContextValue() *Context {
 // CallStack would allow a concurrent append to move the slice before the caller
 // writes through the pointer.
 func (t *State) SetTopFrameProgrammer(who types.ObjID) bool {
-	t.Mu.Lock()
-	defer t.Mu.Unlock()
+	t.callStackMu.Lock()
+	defer t.callStackMu.Unlock()
 	if len(t.CallStack) == 0 {
 		return false
 	}
@@ -842,8 +867,8 @@ func (t *State) SetTopFrameProgrammer(who types.ObjID) bool {
 }
 
 func (t *State) SetTopFrameBuiltinCaller(name string, pc int) {
-	t.Mu.Lock()
-	defer t.Mu.Unlock()
+	t.callStackMu.Lock()
+	defer t.callStackMu.Unlock()
 	if len(t.CallStack) > 0 {
 		frame := &t.CallStack[len(t.CallStack)-1]
 		frame.BuiltinCaller, frame.BuiltinPC = name, pc
@@ -852,8 +877,8 @@ func (t *State) SetTopFrameBuiltinCaller(name string, pc int) {
 
 // UpdateLineNumber updates the line number of the top activation frame
 func (t *State) UpdateLineNumber(line int) {
-	t.Mu.Lock()
-	defer t.Mu.Unlock()
+	t.callStackMu.Lock()
+	defer t.callStackMu.Unlock()
 	if len(t.CallStack) > 0 {
 		t.CallStack[len(t.CallStack)-1].LineNumber = line
 	}
@@ -863,8 +888,8 @@ func (t *State) UpdateLineNumber(line int) {
 // call stack.  lineNumbers[0] corresponds to CallStack[0], etc.  Extra
 // entries in either slice are ignored.
 func (t *State) UpdateCallStackLineNumbers(lineNumbers []int) {
-	t.Mu.Lock()
-	defer t.Mu.Unlock()
+	t.callStackMu.Lock()
+	defer t.callStackMu.Unlock()
 	for i := 0; i < len(lineNumbers) && i < len(t.CallStack); i++ {
 		t.CallStack[i].LineNumber = lineNumbers[i]
 	}
@@ -873,8 +898,8 @@ func (t *State) UpdateCallStackLineNumbers(lineNumbers []int) {
 // UpdateCallStackRuntimeVariableSnapshots installs immutable local snapshots.
 // Each snapshot corresponds to the activation at the same index.
 func (t *State) UpdateCallStackRuntimeVariableSnapshots(snapshots []*types.RuntimeVariableSnapshot) {
-	t.Mu.Lock()
-	defer t.Mu.Unlock()
+	t.callStackMu.Lock()
+	defer t.callStackMu.Unlock()
 	for i := 0; i < len(snapshots) && i < len(t.CallStack); i++ {
 		t.CallStack[i].RuntimeVariables = types.None
 		t.CallStack[i].RuntimeVariableSnapshot = snapshots[i]
@@ -1602,6 +1627,10 @@ func (t *State) CancellationRequested() bool {
 func (t *State) ToQueuedTaskInfo(includeVariables bool) types.Value {
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
+	if t.Status != TaskRunning {
+		t.callStackMu.Lock()
+		defer t.callStackMu.Unlock()
+	}
 	frame := t.queuedTaskFrameLocked()
 	start, _ := t.queuedTaskStartLocked(&frame)
 	return t.toQueuedTaskInfoLocked(&frame, start, includeVariables)
@@ -1623,6 +1652,10 @@ type QueuedTaskEntry struct {
 func (t *State) QueuedTaskSnapshot(programmer *types.ObjID, includeVariables, countOnly bool) (QueuedTaskEntry, bool) {
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
+	if t.Status != TaskRunning {
+		t.callStackMu.Lock()
+		defer t.callStackMu.Unlock()
+	}
 	frame := t.queuedTaskFrameLocked()
 	start, reading := t.queuedTaskStartLocked(&frame)
 	if programmer != nil && frame.Programmer != *programmer {

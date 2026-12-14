@@ -7,6 +7,7 @@ import (
 	"time"
 
 	dbstore "github.com/MongooseMoo/barn/db/store"
+	"github.com/MongooseMoo/barn/task"
 )
 
 // Wait until the handoff has actually parked on a mutex, so the test cannot
@@ -25,6 +26,43 @@ func waitForBlockedSchedulerHandoff(t *testing.T, method string) {
 		runtime.Gosched()
 	}
 	t.Fatal("background handoff did not reach the held scheduler")
+}
+
+func TestSliceHandoffWaitsForReadinessScan(t *testing.T) {
+	for _, name := range []string{"suspended", "queued", "saved VM", "parent", "child"} {
+		t.Run(name, func(t *testing.T) {
+			rt := NewRuntime(dbstore.NewStore())
+			defer rt.Stop()
+			tk := NewTask(8001, 2, 1000, 1)
+			if !rt.acquireTaskExecution(tk) {
+				t.Fatal("lease was not acquired")
+			}
+			other := NewTask(8002, 2, 1000, 1)
+			state := task.TaskCompleted
+			switch name {
+			case "suspended":
+				state = task.TaskSuspended
+			case "queued":
+				state = task.TaskQueued
+			case "parent":
+				other.SetReadier(&tk.State)
+			case "child":
+				tk.SetReadier(&other.State)
+			}
+			tk.SetState(state)
+			rt.scheduler.mu.Lock()
+			done := make(chan struct{})
+			defer func() {
+				rt.scheduler.mu.Unlock()
+				<-done
+			}()
+			go func() {
+				rt.releaseSliceExecution(tk, name != "saved VM")
+				close(done)
+			}()
+			waitForBlockedSchedulerHandoff(t, "releaseTaskExecution")
+		})
+	}
 }
 
 func TestSchedulerHandoffLeavesUnrelatedVMStartsAvailable(t *testing.T) {

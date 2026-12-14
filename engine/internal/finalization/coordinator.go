@@ -94,11 +94,12 @@ type Coordinator struct {
 	VMStartMu barrier
 
 	Mu                          sync.Mutex
-	ShutdownRequested           bool
+	ShutdownRequested           atomic.Bool
 	ShutdownPublishing          bool
 	ShutdownPublished           bool
 	ShutdownReady               chan struct{}
-	ActiveFinalizationProducers int
+	ActiveFinalizationProducers atomic.Int64
+	DeferredGCPending           atomic.Bool
 	GCRunning                   bool
 	FinalizationHeld            bool
 	PendingShutdownRoots        []types.Value

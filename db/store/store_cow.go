@@ -57,6 +57,7 @@ type objectWrites struct {
 	// property walk stops on this object: it adds a slot or flips one's clear
 	// flag, which moves the property memo's shape clock (publishStagedLocked).
 	propShape bool
+	refsDirty bool // this object's direct references may have changed
 
 	// img is the image the commit builds and publishes; old is the published
 	// image it replaces (nil for a created or anonymous object).
@@ -79,7 +80,12 @@ type writeSet struct {
 	// joined holds the image of each object a store-side walk changed that has
 	// no staged write of its own (commitImages.own). Its ids are disjoint from
 	// the entries'.
-	joined map[types.ObjID]*Object
+	joined map[types.ObjID]joinedImage
+}
+
+type joinedImage struct {
+	img       *Object
+	refsDirty bool
 }
 
 func (ws *writeSet) find(id types.ObjID) int {
@@ -238,6 +244,9 @@ func applyHeadWrites(img *Object, w *objectWrites, renames []propertyRename, ts 
 			img.owner = w.scalar.owner
 		}
 		if w.scalar.flagsSet {
+			if img.flags.Has(FlagInvalid) != w.scalar.flags.Has(FlagInvalid) {
+				w.refsDirty = true
+			}
 			img.flags = w.scalar.flags
 		}
 		img.scalarVersion = ts
@@ -248,6 +257,9 @@ func applyHeadWrites(img *Object, w *objectWrites, renames []propertyRename, ts 
 			img.location = rel.location
 		}
 		if rel.lastMoveSet {
+			if img.lastMove.MayHoldFinalizable() || rel.lastMove.MayHoldFinalizable() {
+				w.refsDirty = true
+			}
 			img.lastMove = rel.lastMove
 		}
 		// The deltas apply to the image being replaced, not to the snapshot the
@@ -292,16 +304,14 @@ func applyHeadWrites(img *Object, w *objectWrites, renames []propertyRename, ts 
 }
 
 // applyTailWrites applies w's property values, property deletes, verb edits and
-// recycle to img, which the caller owns, and reports whether the WAIF-roots memo
-// must be invalidated: waifRootsDirty, or a written value that may hold a
-// finalizable WAIF, or one it replaces that may.
-func (tx *StoreTxn) applyTailWrites(img *Object, w *objectWrites, ts uint64, waifRootsDirty bool) bool {
-	for _, key := range w.props {
-		write := tx.propertyWrites[key]
-		if !waifRootsDirty && (write.prop.value.MayHoldFinalizable() || propertyValueMayHoldFinalizable(img, write.name)) {
-			waifRootsDirty = true
-		}
-		if key, prop, ok := img.properties.find(write.name); ok {
+// recycle to img, which the caller owns. A replaced value matters as much as
+// the new one when deciding whether to refresh this object's direct references.
+func (tx *StoreTxn) applyTailWrites(img *Object, w *objectWrites, ts uint64, refsDirty bool) bool {
+	for _, writeKey := range w.props {
+		write := tx.propertyWrites[writeKey]
+		key, prop, ok := img.properties.find(write.name)
+		refsDirty = refsDirty || write.prop.value.MayHoldFinalizable() || (ok && prop.value.MayHoldFinalizable())
+		if ok {
 			if prop.clear != write.prop.clear {
 				// An override onto a clear inherited slot, or clear_property: a
 				// walk through this object now stops elsewhere.
@@ -328,7 +338,8 @@ func (tx *StoreTxn) applyTailWrites(img *Object, w *objectWrites, ts uint64, wai
 		img.propertyVersion = ts
 	}
 	for _, actualName := range w.propDeletes {
-		if key, _, ok := img.properties.find(actualName); ok {
+		if key, prop, ok := img.properties.find(actualName); ok {
+			refsDirty = refsDirty || prop.value.MayHoldFinalizable()
 			img.properties.remove(key)
 		}
 		stampObjectProperties(img, ts)
@@ -357,12 +368,12 @@ func (tx *StoreTxn) applyTailWrites(img *Object, w *objectWrites, ts uint64, wai
 		// edges on other objects were staged as their relationship deltas.
 		img.contents = []types.ObjID{}
 		img.location = types.ObjNothing
-		img.properties = newPropTable(0)
+		img.properties = newPropTable()
 		img.recycled = true
 		img.flags = img.flags.Set(FlagRecycled | FlagInvalid)
 		stampObjectAll(img, ts)
 	}
-	return waifRootsDirty
+	return refsDirty
 }
 
 // commitImages serves the store-side walk a commit holding store.mu.Lock runs:
@@ -379,25 +390,32 @@ func (c commitImages) view(id types.ObjID) *Object {
 	if w := c.writes.get(id); w != nil {
 		return w.img
 	}
-	if img, ok := c.writes.joined[id]; ok {
-		return img
+	if joined, ok := c.writes.joined[id]; ok {
+		return joined.img
 	}
 	return c.s.liveObjectLocked(id)
 }
 
-func (c commitImages) own(obj *Object) *Object {
+// Live inheritance adds clear slots and moves existing values. Only
+// removing or replacing an override can drop a direct reference.
+func (c commitImages) own(obj *Object, dropsRef bool) *Object {
 	if w := c.writes.get(obj.id); w != nil {
+		w.refsDirty = w.refsDirty || dropsRef
 		return w.img
 	}
-	if img, ok := c.writes.joined[obj.id]; ok {
-		return img
+	if joined, ok := c.writes.joined[obj.id]; ok {
+		if dropsRef && !joined.refsDirty {
+			joined.refsDirty = true
+			c.writes.joined[obj.id] = joined
+		}
+		return joined.img
 	}
 	var w objectWrites
 	c.s.ownImage(obj.id, &w, c.ts, nil, true)
 	if c.writes.joined == nil {
-		c.writes.joined = make(map[types.ObjID]*Object, c.joinHint)
+		c.writes.joined = make(map[types.ObjID]joinedImage, c.joinHint)
 	}
-	c.writes.joined[obj.id] = w.img
+	c.writes.joined[obj.id] = joinedImage{img: w.img, refsDirty: dropsRef}
 	return w.img
 }
 
@@ -419,7 +437,7 @@ func (c commitImages) own(obj *Object) *Object {
 func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bool) {
 	s := tx.store
 	st := tx.staged
-	waifRootsDirty := false
+	dirtyHolders := 0
 	verbShapeDirty := st != nil && (len(st.verbWrites) > 0 || len(st.verbDeletes) > 0)
 	// A definition change, or a slot deleted, moves where some property walk
 	// stops; so do the per-object events found below.
@@ -467,16 +485,10 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 	for i := range writes.entries {
 		w := &writes.entries[i]
 		id := w.id
-		if w.recycle || len(w.defines)+len(w.defDeletes)+len(w.propDeletes) > 0 {
-			waifRootsDirty = true
+		w.refsDirty = tx.applyTailWrites(w.img, w, ts, w.refsDirty || w.recycle || len(w.defines)+len(w.defDeletes) > 0)
+		if w.refsDirty {
+			dirtyHolders++
 		}
-		// A replaced last_move that holds, or held, an anonymous or WAIF
-		// reference changes the holder's index entry.
-		if !waifRootsDirty && w.hasRelationship && w.relationship.lastMoveSet &&
-			(w.relationship.lastMove.MayHoldFinalizable() || s.directRefs.holdsLastMoveRefs(id)) {
-			waifRootsDirty = true
-		}
-		waifRootsDirty = tx.applyTailWrites(w.img, w, ts, waifRootsDirty)
 		// A slot added or its clear flag flipped, a numbered object recycled
 		// (walks through it now skip it) or created (a walk may name it as a
 		// parent it skipped while the id held nothing).
@@ -536,8 +548,8 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 		isolationprobe.Pause("commit/verb-shape-visible")
 	}
 
-	// A registered committer below the first retirement can still need every
-	// just-replaced image. Its Release will check for complete retirements.
+	// A reader below the first retirement can still need every just-replaced
+	// image. Its Release will check for complete retirements.
 	if trimNumberedHistory {
 		s.prunePublishedHistory(writes)
 	} else if tx.locked || s.history.numberedDue.Load() <= tx.readTS {
@@ -546,7 +558,12 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 	if tx.locked || s.waifs.due.Load() <= tx.readTS {
 		s.pruneWaifHistory()
 	}
-	if waifRootsDirty {
+	for _, joined := range writes.joined {
+		if joined.refsDirty {
+			dirtyHolders++
+		}
+	}
+	if dirtyHolders > 0 {
 		// The index first, then the epoch, after the publishes, so a scan that
 		// read the old epoch before they landed can never memoize a root set
 		// missing these values.
@@ -560,28 +577,26 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 		}
 		// The index tracks numbered holders only. Whatever an anonymous object
 		// written here holds is readable by every task that holds it.
-		for i := range writes.entries {
-			if img := writes.entries[i].img; img != nil && img.anonymous {
-				for _, prop := range img.properties.all() {
-					s.MarkFinalizersEscaped(prop.value)
-				}
-			}
-		}
-		for _, img := range writes.joined {
-			if img != nil && img.anonymous {
-				for _, prop := range img.properties.all() {
-					s.MarkFinalizersEscaped(prop.value)
-				}
-			}
-		}
 		var inline [4]directRefHolder
-		holders := slices.Grow(inline[:0], len(writes.entries)+len(writes.joined))
-		for i := range writes.entries {
-			holders = append(holders, s.directRefHolder(writes.entries[i].id))
-			isolationprobe.Pause("commit/direct-ref-holder-prepared")
+		holders := slices.Grow(inline[:0], dirtyHolders)
+		prepare := func(img *Object) {
+			if img.anonymous {
+				for _, prop := range img.properties.all() {
+					s.MarkFinalizersEscaped(prop.value)
+				}
+			}
+			holders = append(holders, s.directRefHolder(img.id))
 		}
-		for id := range writes.joined {
-			holders = append(holders, s.directRefHolder(id))
+		for i := range writes.entries {
+			if w := &writes.entries[i]; w.refsDirty {
+				prepare(w.img)
+				isolationprobe.Pause("commit/direct-ref-holder-prepared")
+			}
+		}
+		for _, joined := range writes.joined {
+			if joined.refsDirty {
+				prepare(joined.img)
+			}
 		}
 		s.publishDirectRefs(holders, grantSeq)
 		s.noteWaifRootsChanged()
@@ -605,25 +620,46 @@ func buildImageForVerbArgs(old *Object, target *Verb) (*Object, *Verb) {
 
 // publishObjectImages records numbered history and replaces the slots while
 // holding the same history lock readers use to capture historical images.
-func (s *Store) publishObjectImages(writes *writeSet, ts uint64) (trimHistory bool) {
+func (s *Store) publishObjectImages(writes *writeSet, ts uint64) bool {
 	h := &s.history
+	// Only a second version at or below the floor makes the first one
+	// expendable. A reader census can also discard intermediate versions
+	// above the floor, so always run that pass when due.
+	trimAt := ts
+	census := false
+	record := func(old *Object) {
+		entries := h.recordNumberedHistoryLocked(old, ts)
+		if len(entries) > 1 {
+			trimAt = min(trimAt, entries[1].ts)
+			census = census || readerPruneDue(len(entries))
+		}
+	}
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	for i := range writes.entries {
 		w := &writes.entries[i]
 		if w.old != nil || w.created != nil {
-			trimHistory = h.recordNumberedHistoryLocked(w.old, ts) || trimHistory
+			record(w.old)
 			s.publishLocked(w.id, w.img)
 		}
 	}
-	for id, img := range writes.joined {
+	for id, joined := range writes.joined {
 		// An anonymous joined image was already changed in place. A numbered
 		// joined image still has its previous version in the directory.
-		if old := s.liveObjectLocked(id); old != img {
-			trimHistory = h.recordNumberedHistoryLocked(old, ts) || trimHistory
-			s.publishLocked(id, img)
+		if old := s.liveObjectLocked(id); old != joined.img {
+			record(old)
+			s.publishLocked(id, joined.img)
 		}
 	}
 	h.advertiseNumberedRetirementsLocked()
-	return trimHistory
+	h.mu.Unlock()
+	if census {
+		return true
+	}
+	if trimAt == ts {
+		return false
+	}
+	// An observed old reader can only defer work. Never use this unlocked
+	// sample to discard an image: prunePublishedHistory takes the exact floor.
+	oldest, live := s.oldestLiveReadTS()
+	return !live || oldest >= trimAt
 }

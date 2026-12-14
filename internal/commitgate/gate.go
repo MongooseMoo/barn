@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 type Mode uint8
@@ -108,10 +109,11 @@ type Grant struct {
 	// when it arrived, which never waits.
 	ready chan struct{}
 	// tracked is a tracked request's record; nil for Acquire.
-	tracked *trackedRequest
-	ticket  uint64
-	state   uint32
-	mode    Mode
+	tracked          *trackedRequest
+	ticket           uint64
+	queuedSharedWait time.Duration
+	state            uint32
+	mode             Mode
 }
 
 // trackedRequest is AcquireTracked's record of a request: its label, whether
@@ -124,45 +126,47 @@ type trackedRequest struct {
 }
 
 func (g *Gate) Acquire(ctx context.Context, mode Mode) (*Grant, error) {
-	if ctx.Done() != nil {
-		return g.acquireCancelable(ctx, mode)
+	if mode != Exclusive {
+		return g.AcquireSharedInto(ctx, nil)
+	}
+	checkCtx := ctx.Done() != nil
+	if checkCtx {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 	}
 	s := atomic.LoadUint64(&g.state)
-	if mode == Exclusive {
-		if s&(gateSlowBit|gateReaderMask|gateWriterBit) == 0 && atomic.CompareAndSwapUint64(&g.state, s, s+gateGenUnit) {
-			return &Grant{gate: g, mode: Exclusive}, nil
-		}
-		return g.acquireSlow(ctx, Exclusive, nil, false)
-	}
-	if s&(gateSlowBit|gateWriterBit) == 0 && s&gateReaderMask != gateReaderMask && atomic.CompareAndSwapUint64(&g.state, s, s+gateReaderUnit) {
-		return &Grant{gate: g, mode: Shared}, nil
-	}
-	return g.acquireSharedContended(ctx, false)
-}
-
-func (g *Gate) acquireCancelable(ctx context.Context, mode Mode) (*Grant, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if mode == Exclusive {
-		s := atomic.LoadUint64(&g.state)
-		if s&(gateSlowBit|gateReaderMask|gateWriterBit) == 0 && atomic.CompareAndSwapUint64(&g.state, s, s+gateGenUnit) {
-			r := &Grant{gate: g, mode: Exclusive}
+	if s&(gateSlowBit|gateReaderMask|gateWriterBit) == 0 && atomic.CompareAndSwapUint64(&g.state, s, s+gateGenUnit) {
+		r := &Grant{gate: g, mode: Exclusive}
+		if checkCtx {
 			return r.granted(ctx)
 		}
-		return g.acquireSlow(ctx, Exclusive, nil, true)
+		return r, nil
 	}
-	return g.acquireSharedContended(ctx, true)
+	return g.acquireSlow(ctx, Exclusive, nil, checkCtx)
 }
 
-func (g *Gate) acquireSharedContended(ctx context.Context, checkCtx bool) (*Grant, error) {
+// AcquireSharedInto uses caller storage on the shared fast path when provided.
+// A slow-path acquisition returns its own grant. Use the returned grant and
+// keep the caller storage private until that grant has been released.
+func (g *Gate) AcquireSharedInto(ctx context.Context, storage *Grant) (*Grant, error) {
+	checkCtx := ctx.Done() != nil
+	if checkCtx {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 	for {
 		s := atomic.LoadUint64(&g.state)
 		if s&(gateSlowBit|gateWriterBit) != 0 || s&gateReaderMask == gateReaderMask {
 			return g.acquireSlow(ctx, Shared, nil, checkCtx)
 		}
 		if atomic.CompareAndSwapUint64(&g.state, s, s+gateReaderUnit) {
-			r := &Grant{gate: g, mode: Shared}
+			r := storage
+			if r == nil {
+				r = new(Grant)
+			}
+			*r = Grant{gate: g, mode: Shared}
 			if checkCtx {
 				return r.granted(ctx)
 			}
@@ -208,6 +212,10 @@ func (g *Gate) acquireSlow(ctx context.Context, mode Mode, tr *trackedRequest, c
 		}
 		return r, nil
 	}
+	var waitStart time.Time
+	if mode == Shared && tr == nil {
+		waitStart = time.Now()
+	}
 	atomic.StoreUint32(&r.state, grantQueued)
 	r.ready = make(chan struct{})
 	g.queue = append(g.queue, r)
@@ -215,6 +223,9 @@ func (g *Gate) acquireSlow(ctx context.Context, mode Mode, tr *trackedRequest, c
 	g.mu.Unlock()
 	select {
 	case <-r.ready:
+		if !waitStart.IsZero() {
+			r.queuedSharedWait = time.Since(waitStart)
+		}
 		if checkCtx {
 			return r.granted(ctx)
 		}
@@ -415,6 +426,10 @@ func (r *Grant) Release() bool {
 // Blocked reports whether a tracked request had to queue: it was not granted
 // at once when it arrived. It is false for an untracked one.
 func (r *Grant) Blocked() bool { return r.tracked != nil && r.tracked.blocked }
+
+// QueuedSharedWait is the time an untracked shared grant spent acquiring
+// ownership after it had to queue. An immediately granted request has no wait.
+func (r *Grant) QueuedSharedWait() time.Duration { return r.queuedSharedWait }
 
 // Ahead reports what was in front of a tracked exclusive request when it was
 // queued; it is empty for any other.

@@ -84,3 +84,21 @@ func runMemorySourceReplay(t *testing.T, input, out string) {
 		t.Fatalf("memory replay %s: %v", result.Verdict, result.Reasons)
 	}
 }
+
+// TestMemorySourceRecords replays every recorded retained-growth input under
+// testdata/memory/<Target>/ through the same warm-up and cleanup windows as the
+// nightly memory check, and requires a healthy verdict.
+func TestMemorySourceRecords(t *testing.T) {
+	records, err := filepath.Glob(filepath.Join("testdata", "memory", "*", "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) == 0 {
+		t.Fatal("no memory records under testdata/memory")
+	}
+	for _, record := range records {
+		t.Run(filepath.Base(filepath.Dir(record))+"/"+filepath.Base(record), func(t *testing.T) {
+			runMemorySourceReplay(t, record, t.TempDir())
+		})
+	}
+}

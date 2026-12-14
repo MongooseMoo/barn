@@ -45,7 +45,6 @@ const (
 	sqliteAuthObserve
 	sqliteAuthSpeculate
 	sqliteAuthChanged
-	sqliteAuthUntracked
 	sqliteAuthAttach
 	sqliteAuthExecutingAttach
 )
@@ -91,51 +90,118 @@ var sqliteClassifyAuthorizerFn = *(*uintptr)(unsafe.Pointer(&struct {
 
 const sqliteNativeWord = unsafe.Sizeof(uintptr(0))
 
-// sqlitePreparation owns the SQL text, prepare outputs, and authorizer state
-// for one operation. The caller owns each returned statement until finalize.
+const sqliteStatementCacheLimit = 16
+
+type sqliteCachedStatement struct {
+	sql       string
+	stmt      uintptr
+	shareable bool
+}
+
+func (h *sqliteHandle) takeSQLiteStatement(sql string) sqliteCachedStatement {
+	last := len(h.statements) - 1
+	for i := last; i >= 0; i-- {
+		if entry := h.statements[i]; entry.sql == sql {
+			copy(h.statements[i:], h.statements[i+1:])
+			h.statements[last] = sqliteCachedStatement{}
+			h.statements = h.statements[:last]
+			return entry
+		}
+	}
+	return sqliteCachedStatement{}
+}
+
+func (h *sqliteHandle) keepSQLiteStatement(entry sqliteCachedStatement) {
+	if len(h.statements) == sqliteStatementCacheLimit {
+		sqlite3.Xsqlite3_finalize(h.rawTLS, h.statements[0].stmt)
+		copy(h.statements, h.statements[1:])
+		h.statements = h.statements[:sqliteStatementCacheLimit-1]
+	}
+	h.statements = append(h.statements, entry)
+}
+
+func (h *sqliteHandle) clearSQLiteStatements() {
+	for _, entry := range h.statements {
+		sqlite3.Xsqlite3_finalize(h.rawTLS, entry.stmt)
+	}
+	clear(h.statements)
+	h.statements = h.statements[:0]
+}
+
+// sqlitePreparation borrows the handle's native authorizer workspace for one
+// operation. The caller finishes each returned statement before closing it.
 type sqlitePreparation struct {
+	handle             *sqliteHandle
 	tls                *libc.TLS
 	db                 uintptr
 	memory             uintptr
+	sqlText            string
+	sqlNative          uintptr
 	next, end          uintptr
 	track              bool
+	cache              bool
+	cached             sqliteCachedStatement
+	candidate          sqliteCachedStatement
+	reused             bool
+	retrySchema        bool
 	err                string
 	attachmentPaths    []*confinedSQLitePath
 	attachmentRejected bool
 }
 
 func (p *sqlitePreparation) open(sqlText string) bool {
-	// All addresses passed to SQLite refer to nonmoving native memory.
-	p.memory = sqlite3.Xsqlite3_malloc64(p.tls, uint64(4*sqliteNativeWord)+uint64(len(sqlText))+1)
-	if p.memory == 0 {
+	h := p.handle
+	if h.prepareWorkspace == 0 {
+		// Keep this authorizer installed. Replacing it would expire cached
+		// statements, and SQLite can call it during a step's reprepare.
+		memory := sqlite3.Xsqlite3_malloc64(p.tls, uint64(4*sqliteNativeWord))
+		if memory == 0 {
+			return false
+		}
+		sqliteCWords(memory, 4)[2] = sqliteAuthExecuting
+		if rc := sqlite3.Xsqlite3_set_authorizer(p.tls, p.db, sqliteClassifyAuthorizerFn, memory+2*sqliteNativeWord); rc != sqlite3.SQLITE_OK {
+			sqlite3.Xsqlite3_free(p.tls, memory)
+			return false
+		}
+		h.prepareWorkspace = memory
+	}
+	p.memory = h.prepareWorkspace
+	p.sqlText = sqlText
+	if p.cache {
+		p.cached = h.takeSQLiteStatement(sqlText)
+		if p.cached.stmt != 0 {
+			p.reused = true
+			return true
+		}
+	}
+	p.sqlNative = sqliteCString(p.tls, sqlText)
+	if p.sqlNative == 0 {
 		return false
 	}
-	p.next = p.memory + 4*sqliteNativeWord
+	p.next = p.sqlNative
 	p.end = p.next + uintptr(len(sqlText))
-	text := sqliteCBytes(p.next, len(sqlText)+1)
-	copy(text, sqlText)
-	text[len(sqlText)] = 0
-	sqliteCWords(p.memory, 3)[2] = sqliteAuthExecuting
-	sqlite3.Xsqlite3_set_authorizer(p.tls, p.db, sqliteClassifyAuthorizerFn, p.memory+2*sqliteNativeWord)
 	return true
 }
 
 func (p *sqlitePreparation) close() {
-	sqlite3.Xsqlite3_set_authorizer(p.tls, p.db, 0, 0)
-	sqlite3.Xsqlite3_free(p.tls, p.memory)
+	sqliteCWords(p.memory, 4)[2] = sqliteAuthExecuting
+	sqlite3.Xsqlite3_free(p.tls, p.sqlNative)
 }
 
 func (p *sqlitePreparation) more() bool {
-	return p.next < p.end && sqliteCBytes(p.next, 1)[0] != 0
+	return p.cached.stmt != 0 || (p.next < p.end && sqliteCBytes(p.next, 1)[0] != 0)
 }
 
 func (p *sqlitePreparation) prepare(speculate bool) (stmt uintptr, rc int32, shareable bool) {
+	if p.cached.stmt != 0 {
+		p.candidate = p.cached
+		p.cached = sqliteCachedStatement{}
+		return p.candidate.stmt, sqlite3.SQLITE_OK, p.candidate.shareable
+	}
+	first := p.next == p.sqlNative
 	out := sqliteCWords(p.memory, 4)
 	p.err = ""
-	out[0], out[1], out[2], out[3] = 0, 0, sqliteAuthUntracked, 0
-	if p.track {
-		out[2] = sqliteAuthObserve
-	}
+	out[0], out[1], out[2], out[3] = 0, 0, sqliteAuthObserve, 0
 	if speculate {
 		out[2] = sqliteAuthSpeculate
 	}
@@ -146,7 +212,8 @@ func (p *sqlitePreparation) prepare(speculate bool) (stmt uintptr, rc int32, sha
 		defer sqlite3.Xsqlite3_free(p.tls, literal)
 	}
 	attach := out[2] == sqliteAuthAttach
-	shareable = rc == sqlite3.SQLITE_OK && !attach && out[2] != sqliteAuthChanged &&
+	changesConnection := attach || out[2] == sqliteAuthChanged
+	shareable = rc == sqlite3.SQLITE_OK && !changesConnection &&
 		(stmt == 0 || sqlite3.Xsqlite3_stmt_readonly(p.tls, stmt) != 0)
 	// Keep the same authorizer installed through step. Replacing it expires the
 	// prepared statements. The exact SQL text already passed the explicit
@@ -157,6 +224,15 @@ func (p *sqlitePreparation) prepare(speculate bool) (stmt uintptr, rc int32, sha
 		p.next = tail
 	} else {
 		p.next = p.end
+	}
+	if changesConnection {
+		// Other cached plans may depend on the previous connection settings.
+		if rc != sqlite3.SQLITE_OK && rc != sqlite3.SQLITE_NOMEM {
+			p.err = libc.GoString(sqlite3.Xsqlite3_errmsg(p.tls, p.db))
+		}
+		p.handle.clearSQLiteStatements()
+	} else if p.cache && first && !p.more() && rc == sqlite3.SQLITE_OK && stmt != 0 {
+		p.candidate = sqliteCachedStatement{sql: p.sqlText, stmt: stmt, shareable: shareable}
 	}
 	if rc == sqlite3.SQLITE_OK && attach {
 		// Never step the original ATTACH. SQLite resolved its grammar but has
@@ -183,6 +259,22 @@ func (p *sqlitePreparation) prepare(speculate bool) (stmt uintptr, rc int32, sha
 		stmt = out[0]
 	}
 	return stmt, rc, shareable
+}
+
+func (p *sqlitePreparation) finish(stmt uintptr, reusable bool) int32 {
+	if !reusable || stmt == 0 || stmt != p.candidate.stmt {
+		return sqlite3.Xsqlite3_finalize(p.tls, stmt)
+	}
+	if rc := sqlite3.Xsqlite3_reset(p.tls, stmt); rc != sqlite3.SQLITE_OK {
+		sqlite3.Xsqlite3_finalize(p.tls, stmt)
+		return rc
+	}
+	if rc := sqlite3.Xsqlite3_clear_bindings(p.tls, stmt); rc != sqlite3.SQLITE_OK {
+		sqlite3.Xsqlite3_finalize(p.tls, stmt)
+		return rc
+	}
+	p.handle.keepSQLiteStatement(p.candidate)
+	return sqlite3.SQLITE_OK
 }
 
 // sqliteCBytes and sqliteCWords view n bytes or words of SQLite-allocated

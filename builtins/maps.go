@@ -46,48 +46,43 @@ func builtinMapvalues(ctx *Execution, args []types.Value) types.Result {
 // mapdelete(map, key) -> map
 func builtinMapdelete(ctx *Execution, args []types.Value) types.Result {
 	m := args[0]
-
 	keyOrList := args[1]
+	var result types.Value
 
 	// mapdelete(map, {k1, k2, ...}) deletes multiple keys.
 	if keyOrList.Type() == types.TYPE_LIST {
-		keyList := keyOrList
-		result := m
-		for _, key := range keyList.Elements() {
-			if !types.IsValidMapKey(key) {
-				return types.Err(types.E_TYPE)
-			}
-			if _, found := result.MapGet(key); !found {
-				exceptionList := types.NewList([]types.Value{
+		keys := keyOrList.Elements()
+		updated, failed, code := m.MapDeleteKeys(keys)
+		if code == types.E_RANGE {
+			key := keys[failed]
+			return types.Result{
+				Flow:  types.FlowException,
+				Error: types.E_RANGE,
+				Val: types.NewList([]types.Value{
 					types.NewErr(types.E_RANGE),
 					types.NewStr("Key " + PublicLiteral(key) + " not found in map"),
 					key,
-				})
-				return types.Result{
-					Flow:  types.FlowException,
-					Error: types.E_RANGE,
-					Val:   exceptionList,
-				}
+				}),
 			}
-			result = result.MapDelete(key)
 		}
-		if ctx.Session.CheckMapLimitForTask(ctx.Context, result) != types.E_NONE {
-			return ctx.spaceResult()
+		if code != types.E_NONE {
+			return types.Err(code)
 		}
-		return types.Ok(result)
+		result = updated
+	} else {
+		// Toast's TYPE_NONE (^ or $ on an empty map) is no map's key: E_RANGE.
+		if keyOrList.IsUnbound() {
+			return types.Err(types.E_RANGE)
+		}
+		if !types.IsValidMapKey(keyOrList) {
+			return types.Err(types.E_TYPE)
+		}
+		updated, found := m.MapDeleteIfPresent(keyOrList)
+		if !found {
+			return types.Err(types.E_RANGE)
+		}
+		result = updated
 	}
-
-	key := keyOrList
-	if !types.IsValidMapKey(key) {
-		return types.Err(types.E_TYPE)
-	}
-
-	_, found := m.MapGet(key)
-	if !found {
-		return types.Err(types.E_RANGE)
-	}
-
-	result := m.MapDelete(key)
 
 	// Check the map limit, independently of the list value byte limit.
 	if ctx.Session.CheckMapLimitForTask(ctx.Context, result) != types.E_NONE {
@@ -105,7 +100,8 @@ func builtinMaphaskey(ctx *Execution, args []types.Value) types.Result {
 	key := args[1]
 
 	// Lists and maps are E_TYPE; anonymous objects and waifs are valid keys.
-	if !types.IsValidMapKey(key) {
+	// Toast's TYPE_NONE (^ or $ on an empty map) is no map's key.
+	if !key.IsUnbound() && !types.IsValidMapKey(key) {
 		return types.Err(types.E_TYPE)
 	}
 
@@ -117,6 +113,9 @@ func builtinMaphaskey(ctx *Execution, args []types.Value) types.Result {
 		}
 	}
 
+	if key.IsUnbound() {
+		return types.Ok(types.NewInt(0))
+	}
 	_, found := m.GetWithCase(key, caseSensitive)
 	if found {
 		return types.Ok(types.NewInt(1))
@@ -130,16 +129,7 @@ func builtinMapmerge(ctx *Execution, args []types.Value) types.Result {
 	if args[0].Type() != types.TYPE_MAP || args[1].Type() != types.TYPE_MAP {
 		return types.Err(types.E_TYPE)
 	}
-	m1 := args[0]
-	m2 := args[1]
-
-	// Start with a copy of map1
-	result := m1
-
-	// Add all entries from map2 (overriding any duplicates)
-	for _, pair := range m2.Pairs() {
-		result = result.MapSet(pair[0], pair[1])
-	}
+	result := args[0].MapMerge(args[1])
 
 	// Check size limit
 	if ctx.Session.CheckMapLimitForTask(ctx.Context, result) != types.E_NONE {

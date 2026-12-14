@@ -179,7 +179,11 @@ func TestMapIndexFullHashCollision(t *testing.T) {
 			t.Fatalf("collision lookup %v/%v want %d", got, ok, tc.want)
 		}
 	}
-	deleted := mapIndexDelete(updated, a, 0)
+	var removed mapEntry
+	deleted, found := mapIndexDelete(updated, a, 0, &removed, nil)
+	if !found || removed.key.Int() != 1 || removed.val.Int() != 30 {
+		t.Fatalf("removed collision entry = %v/%v", removed, found)
+	}
 	if _, ok := mapIndexGet(deleted, a, 0); ok {
 		t.Fatal("deleted collision key remains")
 	}

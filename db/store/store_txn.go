@@ -50,14 +50,14 @@ type txnStagedWrites struct {
 	createdObjects            map[types.ObjID]*Object
 	createdOver               map[types.ObjID]*Object // numbered tombstones the staged creates may replace
 	recycleWrites             map[types.ObjID]bool
-	taskWrites                map[int64]TaskRow
+	taskWrites                taskRowSet
 }
 
 func (s *txnStagedWrites) empty() bool {
 	return len(s.scalarWrites) == 0 && len(s.relationshipWrites) == 0 && len(s.propertyDefines) == 0 &&
 		len(s.propertyDefinitionDeletes) == 0 && len(s.propertyRenames) == 0 && len(s.propertyDeletes) == 0 &&
 		len(s.verbWrites) == 0 && len(s.verbDeletes) == 0 && len(s.createdObjects) == 0 &&
-		len(s.recycleWrites) == 0 && len(s.taskWrites) == 0
+		len(s.recycleWrites) == 0 && !s.taskWrites.have
 }
 
 func (s *txnStagedWrites) hasObjectWrites() bool {
@@ -104,8 +104,8 @@ type txnMeta struct {
 	gateWait           func(time.Duration, bool)
 	commitContext      context.Context
 	// taskReads holds the first observed row and its validation version
-	// (zero for a missing row). Renewals that carry reads copy this map.
-	taskReads     map[int64]TaskRow
+	// (zero for a missing row). Renewals that carry reads copy this set.
+	taskReads     taskRowSet
 	externalEpoch uint64
 	holdClock     uint64
 	verbMemoHits  []verbResolveKey
@@ -114,14 +114,16 @@ type txnMeta struct {
 
 	// verbMemoSeen holds, per memo entry, what recordVerbMemoHit has already
 	// recorded for this txn. It is dropped wherever the scan marks are.
-	verbMemoSeen  map[*verbDispatchMemoEntry]uint8
-	propMemoHits  []propResolveKey
-	newReads      []propertyReadKey
-	conflicts     []ReadConflict
-	conflictLabel ConflictLabel
-	readClocks    map[propertyReadKey]uint64
-	replayReads   *ReplayReads
-	valueSizes    types.ValueSizer
+	verbMemoSeen map[*verbDispatchMemoEntry]uint8
+	// One shared property memo hit is enough for many read-only slices.
+	firstPropMemoHit [1]propResolveKey
+	propMemoHits     []propResolveKey
+	newReads         []propertyReadKey
+	conflicts        []ReadConflict
+	conflictLabel    ConflictLabel
+	readClocks       map[propertyReadKey]uint64
+	replayReads      *ReplayReads
+	valueSizes       types.ValueSizer
 	// WAIF class resolutions belong to this snapshot and are rebuilt after
 	// renewing. The dependency read sets are carried and validated separately.
 	waifClasses map[types.ObjID]*waifClassDefinitions
@@ -141,8 +143,6 @@ type localPropWrite struct {
 	key       string
 	obj       *Object
 	pw        *propertyWrite
-	baseIdx   int32
-	setIdx    int
 }
 
 type StoreTxn struct {
@@ -173,6 +173,7 @@ type StoreTxn struct {
 	walk           *txnWalkScratch
 	staged         *txnStagedWrites
 	meta           *txnMeta
+	commitControl  *CommitControl
 	// diag records sites and values for the census; it is set only on a
 	// transaction begun with tracking on (store_conflict_diag.go).
 	diag        *txnConflictDiag
@@ -274,6 +275,9 @@ func (tx *StoreTxn) playersReadThroughVal() uint64 {
 }
 
 func (tx *StoreTxn) conflictLabelValue() ConflictLabel {
+	if tx.commitControl != nil {
+		return tx.commitControl.Label
+	}
 	if tx.meta == nil {
 		return ConflictLabel{Obj: types.ObjNothing}
 	}
@@ -520,7 +524,7 @@ func (tx *StoreTxn) readPublishedAfter(clock uint64) bool {
 }
 
 func (tx *StoreTxn) hasStagedWrites() bool {
-	return tx != nil && (tx.hasObjectWrites() || (tx.staged != nil && len(tx.staged.taskWrites) > 0))
+	return tx != nil && (tx.hasObjectWrites() || (tx.staged != nil && tx.staged.taskWrites.have))
 }
 
 // hasObjectWrites reports staged writes other than task rows.
@@ -585,7 +589,33 @@ func (tx *StoreTxn) SetCommitWaitObserver(waited func(wait time.Duration, blocke
 	}
 }
 
+// CommitControl groups the admission context, wait observer and conflict
+// identity owned by one execution slice. It lives until the slice's last
+// transaction has been released, including replacements created by renewal.
+type CommitControl struct {
+	Context context.Context
+	Waited  func(wait time.Duration, blocked bool)
+	Label   ConflictLabel
+}
+
+// BindCommitControl supplies the reusable execution slice state without
+// creating transaction metadata.
+func (tx *StoreTxn) BindCommitControl(control *CommitControl) { tx.commitControl = control }
+
+func (tx *StoreTxn) commitWaitObserver() func(time.Duration, bool) {
+	if control := tx.commitControl; control != nil {
+		return control.Waited
+	}
+	if tx.meta != nil {
+		return tx.meta.gateWait
+	}
+	return nil
+}
+
 func (tx *StoreTxn) commitContextOrBackground() context.Context {
+	if control := tx.commitControl; control != nil && control.Context != nil {
+		return control.Context
+	}
 	if tx.meta == nil || tx.meta.commitContext == nil {
 		return context.Background()
 	}

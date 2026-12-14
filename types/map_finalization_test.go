@@ -32,6 +32,9 @@ func TestMapFinalizationMaintainsOrderAndMultiplicity(t *testing.T) {
 		if !slices.Equal(waifs.Values, []Value{first, second}) {
 			t.Fatalf("WAIF order = %v, want %v", waifs.Values, []Value{first, second})
 		}
+		if m.mapHasToastRoot() {
+			t.Error("mixed references built an ordered lookup tree")
+		}
 		anons := make(map[ObjID]struct{})
 		CollectAnonymousRefs(m, anons, true)
 		_, firstFound := anons[7]
@@ -39,6 +42,23 @@ func TestMapFinalizationMaintainsOrderAndMultiplicity(t *testing.T) {
 		if len(anons) != 2 || !firstFound || !secondFound {
 			t.Fatalf("anonymous refs %v, cached tree %v", anons, m.mapHasToastRoot())
 		}
+	}
+}
+
+func TestMapFinalizationOrdersDenseReferences(t *testing.T) {
+	m := NewEmptyMap()
+	for i := 2 * mapFlatLimit; i > 0; i-- {
+		m = m.MapSet(NewInt(int64(i)), NewAnon(ObjID(i)))
+	}
+	var n int
+	m.VisitDirectFinalizationRefs(func(ref Value) {
+		n++
+		if ref != NewAnon(ObjID(n)) {
+			t.Fatalf("reference %d = %v", n, ref)
+		}
+	})
+	if n != m.Len() || m.mapHasToastRoot() {
+		t.Fatalf("visited %d of %d references, tree cached %v", n, m.Len(), m.mapHasToastRoot())
 	}
 }
 
@@ -102,6 +122,45 @@ func TestMapFinalizationPreservesWAIFIdentityExpansion(t *testing.T) {
 	CollectAnonymousRefs(wrapper, refs, false)
 	if _, ok := refs[7]; !ok || len(refs) != 1 {
 		t.Fatalf("shared WAIF traversal: got %v, want only ID 7", refs)
+	}
+}
+
+func TestReachableWaifValuesSelectCurrentOrRetained(t *testing.T) {
+	owner, old, current := NewWaif(1, 1), NewWaif(1, 1), NewWaif(1, 1)
+	old.SetProperty("id", NewAnon(7))
+	current.SetProperty("id", NewAnon(8))
+	current.SetProperty("cycle", owner)
+	owner.SetProperty("child", old)
+	clock := new(WaifDomain)
+	if _, ok := owner.WaifImageAt(clock, 0); !ok {
+		t.Fatal("attaching WAIF failed")
+	}
+	owner.PublishWaifImage(clock, 1, map[string]Value{"child": current}, nil, false)
+	for _, retained := range []bool{false, true} {
+		roots := NewWaifSet(nil)
+		roots.AddReachable(owner, retained)
+		refs := make(map[ObjID]struct{})
+		CollectAnonymousRefs(owner, refs, retained)
+		_, hasOld := refs[7]
+		_, hasCurrent := refs[8]
+		if !roots.Has(owner) || !roots.Has(current) || roots.Has(old) != retained || hasOld != retained || !hasCurrent {
+			t.Fatalf("retained %v: WAIFs %v, anonymous IDs %v", retained, roots.Values, refs)
+		}
+	}
+}
+
+func BenchmarkCurrentWaifReferences(b *testing.B) {
+	w := NewWaif(1, 1)
+	for i := range 256 {
+		w.SetProperty(fmt.Sprint(i), NewInt(int64(i)))
+	}
+	w.SetProperty("ref", NewAnon(7))
+	w.WaifImageAt(new(WaifDomain), 0)
+	refs := make(map[ObjID]struct{})
+	b.ReportAllocs()
+	for b.Loop() {
+		clear(refs)
+		CollectAnonymousRefs(w, refs, false)
 	}
 }
 

@@ -187,8 +187,8 @@ func ListBytesFor(elements []Value, sizeValue func(Value) int) int {
 			size += e.mapBytes() - valueVarSize
 			continue
 		case TYPE_LIST:
-			if cached := (*sliceList)(e.ref).byteSize.Load(); cached != 0 && !e.MayHoldFinalizable() {
-				size += int(cached) - valueVarSize
+			if !e.MayHoldFinalizable() {
+				size += e.ByteSize() - valueVarSize
 				continue
 			}
 		case TYPE_STR:

@@ -521,11 +521,12 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 		"terminalErr": declines, "liveMutated": declines, "maxObjID": declines, "highWaterID": declines, "mapKeys": carried,
 		"verbResolve": fresh, "verbResolveGen": fresh, "verbSites": fresh, "propResolve": fresh,
 		"trackNewReads": fresh, "carriedReads": carried, "lossCounted": fresh, "sampleReadClocks": fresh,
-		"readPlayers": carried,  // Renewal is declined when players() changed after either clock.
-		"walk":        fresh,    // Every field of txnWalkScratch is accounted for below.
-		"staged":      declines, // Every field of txnStagedWrites is accounted for below.
-		"meta":        carried,  // Every field of txnMeta is accounted for individually below.
-		"diag":        carried,
+		"readPlayers":   carried,  // Renewal is declined when players() changed after either clock.
+		"walk":          fresh,    // Every field of txnWalkScratch is accounted for below.
+		"staged":        declines, // Every field of txnStagedWrites is accounted for below.
+		"meta":          carried,  // Every field of txnMeta is accounted for individually below.
+		"commitControl": carried,
+		"diag":          carried,
 	})
 	checkStruct("txnWalkScratch", reflect.TypeFor[txnWalkScratch](), map[string]string{
 		"verb": fresh, "prop": fresh, "descendants": fresh, "propSeen": fresh,
@@ -542,7 +543,7 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 		"gateWait": carried, "commitContext": carried, "taskReads": carried,
 		"externalEpoch": carried, "holdClock": carried,
 		"objectEstimate": fresh, // The read dependencies carry, but the memo belongs to its original image.
-		"verbMemoHits":   carried, "verbMemoSeen": fresh, "propMemoHits": carried,
+		"verbMemoHits":   carried, "verbMemoSeen": fresh, "propMemoHits": carried, "firstPropMemoHit": carried,
 		"newReads": fresh, "conflicts": fresh, "conflictLabel": carried, "readClocks": fresh,
 		"valueSizes":  carried,
 		"waifClasses": fresh,

@@ -34,6 +34,98 @@ func beginShutdownForTest(t *testing.T, runtime *Runtime, exec *vm.VM) <-chan st
 	return ready
 }
 
+func TestEmptyCompletionAvoidsGlobalScans(t *testing.T) {
+	for _, name := range []string{"lifecycle", "scheduler"} {
+		t.Run(name, func(t *testing.T) {
+			rt := NewRuntime(dbstore.NewStore())
+			defer rt.Stop()
+			tk := newReadyTestTask(t, rt.registry, 901, 0)
+			rt.populateContextDependencies(tk.Context)
+			mu := &rt.scheduler.mu
+			if name == "lifecycle" {
+				mu = &rt.lifecycle.Mu
+			}
+			mu.Lock()
+			done := make(chan error, 1)
+			go func() { done <- rt.runTask(tk) }()
+			select {
+			case err := <-done:
+				mu.Unlock()
+				if err != nil || tk.GetState() != task.TaskCompleted || !tk.Result.Val.Equal(types.NewInt(1)) {
+					t.Fatalf("task state %v, result %v, error %v", tk.GetState(), tk.Result, err)
+				}
+			case <-time.After(2 * time.Second):
+				mu.Unlock()
+				<-done
+				t.Fatalf("fresh return 1 task waited for the %s mutex", name)
+			}
+		})
+	}
+}
+
+func BenchmarkEmptyCompletionFinalization(b *testing.B) {
+	rt := NewRuntime(dbstore.NewStore())
+	defer rt.Stop()
+	tk := NewTaskFull(901, 0, nil, 1000, 1)
+	exec := &vm.VM{}
+	b.ReportAllocs()
+	for b.Loop() {
+		rt.beginFinalizationProducer()
+		finalize := &boundaryFinalization{task: tk, held: types.NewInt(1)}
+		rt.settleCompletedTaskFinalizations(tk.Context, exec, 0, false, true, finalize)
+		rt.recycleConfinedDead(tk.Context, finalize.deadValues())
+		rt.flushDeferredGC()
+		rt.finishFinalizationProducer()
+	}
+}
+
+func TestShutdownWaitsForProducerJoiningDuringPublication(t *testing.T) {
+	rt := NewRuntime(dbstore.NewStore())
+	defer rt.Stop()
+	first, second := types.NewWaif(9, 3), types.NewWaif(9, 4)
+	var got []types.Value
+	rt.SetPendingFinalizationSink(func(values []types.Value) {
+		if len(got) == 0 {
+			if !rt.beginFinalizationProducer() {
+				t.Fatal("second producer was not registered during publication")
+			}
+		}
+		got = append(got, values...)
+	})
+	if !rt.beginFinalizationProducer() {
+		t.Fatal("first producer was not registered before shutdown")
+	}
+	ready := rt.BeginShutdownWithRoots([]types.Value{first})
+	rt.finishFinalizationProducer()
+	select {
+	case <-ready:
+		t.Fatal("shutdown published while the second producer was active")
+	default:
+	}
+	rt.BeginShutdownWithRoots([]types.Value{second})
+	rt.finishFinalizationProducer()
+	select {
+	case <-ready:
+		if len(got) != 2 || !got[0].Equal(first) || !got[1].Equal(second) {
+			t.Fatalf("published roots %v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("last producer failed to publish shutdown")
+	}
+}
+
+func TestPublishedShutdownDoesNotTrackLateProducer(t *testing.T) {
+	rt := NewRuntime(dbstore.NewStore())
+	defer rt.Stop()
+	<-rt.BeginShutdownWithRoots(nil)
+	if rt.beginFinalizationProducer() {
+		t.Fatal("producer registered after shutdown publication")
+	}
+	if got := rt.lifecycle.ActiveFinalizationProducers.Load(); got != 0 {
+		t.Fatalf("publication already complete, still tracking %d producers", got)
+	}
+}
+
 func TestBeginShutdownTransfersUnclaimedDeferredRoots(t *testing.T) {
 	store := dbstore.NewStore()
 	runtime := NewRuntime(store)

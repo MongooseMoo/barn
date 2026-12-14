@@ -67,6 +67,11 @@ func decodeMOOJSONString(raw []byte, limit int) (string, bool) {
 	}
 
 	var out strings.Builder
+	capacity := len(raw)
+	if limit > 0 {
+		capacity = min(capacity, limit)
+	}
+	out.Grow(capacity)
 	for len(raw) > 0 {
 		b := raw[0]
 		switch {

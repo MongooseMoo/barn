@@ -345,10 +345,10 @@ func TestUnboundSentinel(t *testing.T) {
 	if NewInt(0).IsUnbound() {
 		t.Error("NewInt(0).IsUnbound() should be false")
 	}
-	// Preserve old UnboundValue behavior: type is not externally observable and
-	// reports TYPE_INT.
-	if Unbound.Type() != TYPE_INT {
-		t.Errorf("Unbound.Type() = %v, want TYPE_INT", Unbound.Type())
+	// Unbound is Toast's TYPE_NONE, which ^ and $ push for an empty map; an
+	// operator given it must report "unknown type" (6), not integer (#2203).
+	if Unbound.Type() != TYPE_NONE {
+		t.Errorf("Unbound.Type() = %v, want TYPE_NONE", Unbound.Type())
 	}
 }
 

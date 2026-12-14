@@ -57,6 +57,18 @@ func (v Value) LatestWaifClass() ObjID {
 	return w.class
 }
 
+// LatestWaifImage reads without assigning a publication domain. Published
+// images are immutable. A detached constructor can still mutate its map.
+func (v Value) LatestWaifImage() *WaifImage {
+	w := v.waifRep()
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	if n := len(w.images); n != 0 {
+		return w.images[n-1]
+	}
+	return &WaifImage{properties: maps.Clone(w.properties)}
+}
+
 // WaifImageAt attaches a detached value to a clock and selects its snapshot.
 // Detached constructor state predates every publication on that clock.
 func (v Value) WaifImageAt(domain *WaifDomain, timestamp uint64) (*WaifImage, bool) {
@@ -161,17 +173,33 @@ func waifImageReferencesEqual(a, b *WaifImage) bool {
 // properties, so every still-readable image contributes liveness. Callbacks run
 // without the payload lock and may recursively visit other WAIFs.
 func (v Value) VisitRetainedWaifValues(visit func(Value)) {
+	v.visitWaifValues(true, visit)
+}
+
+// A published image is immutable. For a detached WAIF, snapshot its values
+// under the same single read lock and release it before following references.
+func (v Value) visitWaifValues(retained bool, visit func(Value)) {
 	w := v.waifRep()
 	w.mu.RLock()
-	images := append([]*WaifImage(nil), w.images...)
-	var detached map[string]Value
-	if len(images) == 0 {
-		detached = maps.Clone(w.properties)
+	if n := len(w.images); n != 0 {
+		if !retained || n == 1 {
+			current := w.images[n-1]
+			w.mu.RUnlock()
+			current.VisitValues(visit)
+			return
+		}
+		images := append([]*WaifImage(nil), w.images...)
+		w.mu.RUnlock()
+		for _, image := range images {
+			image.VisitValues(visit)
+		}
+		return
+	}
+	detached := make([]Value, 0, len(w.properties))
+	for _, value := range w.properties {
+		detached = append(detached, value)
 	}
 	w.mu.RUnlock()
-	for _, image := range images {
-		image.VisitValues(visit)
-	}
 	for _, value := range detached {
 		visit(value)
 	}

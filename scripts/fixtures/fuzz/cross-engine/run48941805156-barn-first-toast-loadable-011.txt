@@ -1,0 +1,34 @@
+read: 0 queued, 0 suspended or interrupted tasks, 0 connections
+wrote /tmp/moo_conformance_c25ymsjl/Test.db.new: 0 queued, 0 suspended or interrupted tasks, 0 connections, 0 tasks omitted for Toast
+read: 0 queued, 1 suspended or interrupted tasks, 0 connections
+omitted task 19: #-1:, this #-1: frame 3 (#41:initialize): recreate: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint
+wrote /tmp/moo_conformance_4bmmwzvj/Test.db.new: 0 queued, 0 suspended or interrupted tasks, 0 connections, 1 tasks omitted for Toast
+read: 0 queued, 2 suspended or interrupted tasks, 0 connections
+omitted task 11: #15:s1, this #15: frame 1 (#19:exitfunc): call_function: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint
+wrote /tmp/moo_conformance_4bmmwzvj/Test.db.new: 0 queued, 1 suspended or interrupted tasks, 0 connections, 1 tasks omitted for Toast
+read: 0 queued, 1 suspended or interrupted tasks, 0 connections
+omitted task 9: #-1:, this #-1: frame 6 (#68:initialize): recreate: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint
+wrote /tmp/moo_conformance_4bmmwzvj/Test.db.new: 0 queued, 0 suspended or interrupted tasks, 0 connections, 1 tasks omitted for Toast
+read: 0 queued, 1 suspended or interrupted tasks, 0 connections
+omitted task 9: #-1:, this #-1: frame 3 (#26:initialize): recreate: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint
+wrote /tmp/moo_conformance_4bmmwzvj/Test.db.new: 0 queued, 0 suspended or interrupted tasks, 0 connections, 1 tasks omitted for Toast
+read: 0 queued, 2 suspended or interrupted tasks, 0 connections
+omitted task 12: #9:run, this #9: frame 2 (#16:initialize): create: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint
+wrote /tmp/moo_conformance_4bmmwzvj/Test.db.new: 0 queued, 1 suspended or interrupted tasks, 0 connections, 1 tasks omitted for Toast
+read: 0 queued, 1 suspended or interrupted tasks, 0 connections
+omitted task 9: #-1:, this #-1: frame 3 (#14:initialize): call_function: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint
+wrote /tmp/moo_conformance_4bmmwzvj/Test.db.new: 0 queued, 0 suspended or interrupted tasks, 0 connections, 1 tasks omitted for Toast
+read: 0 queued, 1 suspended or interrupted tasks, 0 connections
+omitted task 10: #-1:, this #-1: frame 3 (#43:initialize): create: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint
+wrote /tmp/moo_conformance_4bmmwzvj/Test.db.new: 0 queued, 0 suspended or interrupted tasks, 0 connections, 1 tasks omitted for Toast
+read: 0 queued, 1 suspended or interrupted tasks, 0 connections
+omitted task 9: #-1:, this #-1: frame 3 (#20:initialize): create: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint
+wrote /tmp/moo_conformance_4bmmwzvj/Test.db.new: 0 queued, 0 suspended or interrupted tasks, 0 connections, 1 tasks omitted for Toast
+read: 0 queued, 2 suspended or interrupted tasks, 0 connections
+omitted task 11: #-1:, this #-1: frame 3 (#42:initialize): recreate: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint
+omitted task 12: #40:initialize, this #41: frame 1 (#38:initialize): recreate: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint
+wrote /tmp/moo_conformance_4bmmwzvj/Test.db.new: 0 queued, 0 suspended or interrupted tasks, 0 connections, 2 tasks omitted for Toast
+read: 0 queued, 4 suspended or interrupted tasks, 0 connections
+omitted task 14: #9:run, this #9: frame 1 (#41:initialize): create: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint
+omitted task 15: #39:initialize, this #40: frame 1 (#38:initialize): call_function: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint
+wrote /tmp/moo_conformance_4bmmwzvj/Test.db.new: 0 queued, 2 suspended or interrupted tasks, 0 connections, 2 tasks omitted for Toast

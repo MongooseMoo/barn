@@ -18,16 +18,20 @@ type Task struct {
 	launchVerb verbLaunchMetadata
 	machine    *vm.VM
 	catalog    *TaskManager
+	// rowFinished lets settlement skip the fallback removal after a
+	// successful finish publication. The execution lease can end later.
+	rowFinished atomic.Bool
 	// profileContext holds the goroutine labels for this task's immutable
 	// identity. Only the holder of the execution lease accesses it.
 	profileContext context.Context
 	// timeline is the task's slice timeline while diagnostics tracking is on
 	// (task_timeline.go). It is one pointer so a task without it stays small.
 	timeline atomic.Pointer[taskTimeline]
-	// waiting is set while the task sits in a scheduler's ready-time heap
-	// (scheduler.go, pushWaitingLocked). It lets a scheduling scan pass over a
-	// task that is not due without taking the task's lock.
-	waiting atomic.Pointer[waitingMark]
+	// waiting identifies the scheduler that owns the reusable waitingMark
+	// (scheduler.go, pushWaitingLocked). Cancellation reads the owner without
+	// a lock. Only that scheduler accesses the mark, under its own mutex.
+	waiting     atomic.Pointer[scheduler]
+	waitingMark waitingMark
 	// measurement carries the operator clocks under State.Mu.
 	measurement *taskMeasurement
 	replayStart *replayStart
@@ -76,8 +80,8 @@ func (t *Task) Kill() {
 }
 
 func (t *Task) dropWaiting() {
-	if mark := t.waiting.Load(); mark != nil {
-		mark.owner.removeWaiting(t)
+	if owner := t.waiting.Load(); owner != nil {
+		owner.removeWaiting(t)
 	}
 }
 

@@ -6,14 +6,15 @@ import (
 )
 
 func (s *Store) copyInheritedPropertiesLocked(parents []types.ObjID, owner types.ObjID) propTable {
-	return copyInheritedProperties(parents, owner, s.liveObjectLocked)
+	return s.copyInheritedProperties(parents, owner, s.liveObjectLocked)
 }
 
 // copyInheritedProperties keeps the same breadth-first precedence and visits
 // every ancestor even when the first table can supply a shared base. The txn
 // reader records its dependencies on each visit; the live reader holds s.mu.
-func copyInheritedProperties(parents []types.ObjID, owner types.ObjID, object func(types.ObjID) *Object) propTable {
+func (s *Store) copyInheritedProperties(parents []types.ObjID, owner types.ObjID, object func(types.ObjID) *Object) propTable {
 	var result propTable
+	var covered *propShape
 	visited := make(map[types.ObjID]bool)
 	var inline [8]types.ObjID
 	queue := append(inline[:0], parents...)
@@ -32,13 +33,29 @@ func copyInheritedProperties(parents []types.ObjID, owner types.ObjID, object fu
 		}
 		queue = append(queue, current.parents...)
 		if result.s == nil {
-			if base := current.properties.inheritedBase(owner); base != nil {
+			if base := current.properties.inheritedBase(owner, &s.propPool); base != nil {
 				result = propTable{s: &propState{base: base}}
+				covered = base.shape
 				continue
 			}
-			result = newPropTable(current.properties.count())
+			result = newPropTable()
 		}
-		for name, prop := range current.properties.all() {
+		// Retain one shape whose full key set is in the result. Each
+		// ancestor can narrow it to its own base even if the owners differ.
+		// Newly added names outside the base still need the union walk.
+		includeBase := true
+		if a := current.properties.s; a != nil && a.base != nil {
+			if covered != nil && covered.covers(a.base.shape) {
+				covered = a.base.shape
+				if a.overCount == 0 {
+					continue
+				}
+				includeBase = false
+			} else if a.gone == 0 {
+				covered = a.base.shape
+			}
+		}
+		for name, prop := range current.properties.slots(includeBase) {
 			// Keys are canonical on every object, so a direct hit suffices.
 			if _, exists := result.lookup(name); exists {
 				continue
@@ -47,7 +64,7 @@ func copyInheritedProperties(parents []types.ObjID, owner types.ObjID, object fu
 				// A later ancestor or parent adds a name. Build the union through
 				// the ordinary representation so shareCreatedProperties interns
 				// the complete shape, rather than retaining private placeholders.
-				union := newPropTable(result.count() + current.properties.count())
+				union := newPropTable()
 				for key, slot := range result.all() {
 					union.put(key, slot)
 				}
@@ -58,7 +75,7 @@ func copyInheritedProperties(parents []types.ObjID, owner types.ObjID, object fu
 	}
 
 	if result.s == nil {
-		return newPropTable(0)
+		return newPropTable()
 	}
 	return result
 }
@@ -114,6 +131,7 @@ func (s *Store) reseedInheritedPropertiesLocked(obj *Object, oldParents []types.
 			continue
 		}
 		current = writable(current)
+		current.properties = current.properties.clone()
 		refsChanged := applyAncestorChange(current, obj, lost, gained, other, ts)
 		stampObjectProperties(current, ts)
 		if refsChanged {
@@ -469,10 +487,10 @@ func (s *Store) propagatePropertyToDescendantsLocked(images commitImages, objID 
 					queue = append(queue, childID)
 					continue
 				}
-				child = images.own(child)
+				child = images.own(child, existing.value.MayHoldFinalizable())
 				child.properties.remove(actualName)
 			} else {
-				child = images.own(child)
+				child = images.own(child, false)
 			}
 			slot := inheritedSlot(prop, child.owner)
 			slot.version = ts
@@ -491,10 +509,10 @@ func (s *Store) propagatePropertyToDescendantsLocked(images commitImages, objID 
 				if existing.defined {
 					continue
 				}
-				anon = images.own(anon)
+				anon = images.own(anon, existing.value.MayHoldFinalizable())
 				anon.properties.remove(actualName)
 			} else {
-				anon = images.own(anon)
+				anon = images.own(anon, false)
 			}
 			slot := inheritedSlot(prop, anon.owner)
 			slot.version = ts
@@ -526,7 +544,7 @@ func (s *Store) removeInheritedPropertyLocked(images commitImages, objID types.O
 				continue
 			}
 			if actualName, prop, ok := child.properties.find(name); ok && !prop.defined {
-				child = images.own(child)
+				child = images.own(child, prop.value.MayHoldFinalizable())
 				child.properties.remove(actualName)
 				stampObjectProperties(child, ts)
 			}
@@ -540,7 +558,7 @@ func (s *Store) removeInheritedPropertyLocked(images commitImages, objID types.O
 				continue
 			}
 			if actualName, prop, ok := anon.properties.find(name); ok && !prop.defined {
-				anon = images.own(anon)
+				anon = images.own(anon, prop.value.MayHoldFinalizable())
 				anon.properties.remove(actualName)
 				stampObjectProperties(anon, ts)
 			}
@@ -555,7 +573,7 @@ func (s *Store) renameInheritedPropertiesLocked(images commitImages, objID types
 	move := func(obj *Object) {
 		for _, rename := range renames {
 			if prop, ok := obj.properties.lookup(propertyNameKey(rename.from)); ok && !prop.defined {
-				obj = images.own(obj)
+				obj = images.own(obj, false)
 				renameSlots(obj, renames, true, ts)
 				stampObjectProperties(obj, ts)
 				return

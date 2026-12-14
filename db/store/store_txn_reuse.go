@@ -35,13 +35,19 @@ func (s *Store) BeginSnapshotAfter(prev *StoreTxn) *StoreTxn {
 	clear(tx.verbResolve)
 	if pm := prev.meta; pm != nil {
 		seen := reusableMap(pm.verbMemoSeen)
-		if seen != nil || cap(pm.verbMemoHits) > 0 || cap(pm.propMemoHits) > 0 {
+		var propHits []propResolveKey
+		// The inline slot belongs to prev's metadata. Transfer grown storage.
+		if cap(pm.propMemoHits) > len(pm.firstPropMemoHit) {
+			propHits = reusableSlice(pm.propMemoHits)
+		}
+		if seen != nil || cap(pm.verbMemoHits) > 0 || propHits != nil {
 			m := tx.ensureMeta()
 			m.verbMemoSeen = seen
 			m.verbMemoHits = reusableSlice(pm.verbMemoHits)
-			m.propMemoHits = reusableSlice(pm.propMemoHits)
+			m.propMemoHits = propHits
 		}
 		pm.verbMemoSeen, pm.verbMemoHits, pm.propMemoHits = nil, nil, nil
+		clear(pm.firstPropMemoHit[:])
 	}
 	return tx
 }

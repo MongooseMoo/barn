@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from repair_completion import BARN, SUITE, finish_companion, required_check_state, wait_for_repair_checks
+from repair_completion import BARN, SUITE, ChecksFailed, finish_companion, required_check_state, wait_for_repair_checks
 
 
 REQUIRED = f"repos/{SUITE}/branches/main"
@@ -63,6 +63,22 @@ class CheckStateTest(unittest.TestCase):
                     self.assertEqual(wait_for_repair_checks(api, 1216, "proof"),
                                      "queued" if already_queued else "ready")
                 self.assertEqual(queries.count(f"repos/{BARN}/pulls/1216"), 2)
+
+    def test_failed_barn_checks_raise_their_own_type_with_the_links(self):
+        failed = check("failure")
+
+        def api(path, *flags):
+            if path == f"repos/{BARN}/pulls/1216":
+                return {"state": "open", "merged": False, "head": {"sha": "proof"}}
+            if path == f"repos/{BARN}/branches/master":
+                return required()
+            return {"check_runs": [failed]}
+
+        with self.assertRaises(ChecksFailed) as raised:
+            wait_for_repair_checks(api, 1216, "proof")
+        self.assertIsInstance(raised.exception, ValueError)
+        self.assertEqual(raised.exception.urls, [failed["html_url"]])
+        self.assertIn("required checks failed on proof", str(raised.exception))
 
 
 class CompanionTest(unittest.TestCase):

@@ -167,11 +167,18 @@ func (tx *StoreTxn) FindProperty(objID types.ObjID, name string) (PropertyView, 
 // FindProperty(objID, name), with one fetch of objID for both. A missing or
 // recycled objID returns ObjectExists's code; a property it lacks, E_PROPNF.
 func (tx *StoreTxn) FindLiveProperty(objID types.ObjID, name string) (PropertyView, types.ErrorCode) {
+	return tx.FindLivePropertyAt(objID, name, 0)
+}
+
+// FindLivePropertyAt uses a VM operand offset to locate the same transaction
+// memo record before attempting a string-keyed lookup. Zero is the ordinary
+// lookup path and supplies no site hint.
+func (tx *StoreTxn) FindLivePropertyAt(objID types.ObjID, name string, site int) (PropertyView, types.ErrorCode) {
 	obj, ec := tx.existingObject(objID)
 	if ec != types.E_NONE {
 		return PropertyView{}, ec
 	}
-	prop, actualName, ec := tx.findPropertyFrom(objID, obj, name)
+	prop, actualName, ec := tx.resolvePropertyFromAt(objID, obj, name, false, site)
 	if ec != types.E_NONE {
 		return PropertyView{}, ec
 	}
@@ -205,6 +212,10 @@ func (tx *StoreTxn) findPropertyFrom(objID types.ObjID, root *Object, name strin
 }
 
 func (tx *StoreTxn) resolvePropertyFrom(objID types.ObjID, root *Object, name string, preferMemo bool) (Property, string, types.ErrorCode) {
+	return tx.resolvePropertyFromAt(objID, root, name, preferMemo, 0)
+}
+
+func (tx *StoreTxn) resolvePropertyFromAt(objID types.ObjID, root *Object, name string, preferMemo bool, site int) (Property, string, types.ErrorCode) {
 	ownedRoot := len(tx.owned) != 0 && tx.owned[objID] != 0
 	var local *propertySlotLookup
 	if ownedRoot && (!preferMemo || tx.live()) {
@@ -231,9 +242,10 @@ func (tx *StoreTxn) resolvePropertyFrom(objID types.ObjID, root *Object, name st
 	}
 	key := propResolveKey{objID: objID, name: name}
 	if cacheable && cache != nil {
-		if entry, ok := cache.entries[key]; ok {
+		if entry, ok := cache.lookup(key, site); ok {
 			if !entry.current(tx, root) {
 				delete(cache.entries, key)
+				clear(cache.sites[:])
 			} else {
 				// The marks a hit would replay are already recorded: the entry
 				// was filed by the walk or replay that made them, and every path
@@ -579,9 +591,9 @@ func (tx *StoreTxn) SetPropertyValue(objID types.ObjID, name string, value types
 // writeLocalSlot stages value into prop, the slot obj (tx's view of objID)
 // holds under the canonical key actualName, whose read the caller has marked.
 // The slot is found once: a private copy of obj made here holds the same slot.
-// It returns the owned object view, the staged *propertyWrite (nil when elided
-// or staged as a define), and the slot coordinates within obj.properties.
-func (tx *StoreTxn) writeLocalSlot(objID types.ObjID, obj *Object, actualName string, prop Property, value types.Value) (*Object, *propertyWrite, int32, int) {
+// It returns the owned object view and the staged *propertyWrite (nil when
+// elided or staged as a define).
+func (tx *StoreTxn) writeLocalSlot(objID types.ObjID, obj *Object, actualName string, prop Property, value types.Value) (*Object, *propertyWrite) {
 	if !prop.clear && prop.value.Identical(value) {
 		// Same-value elision. The slot already holds this exact value and is
 		// not clear, so the write changes nothing MOO code can observe (value,
@@ -596,7 +608,7 @@ func (tx *StoreTxn) writeLocalSlot(objID types.ObjID, obj *Object, actualName st
 		if tx.store != nil {
 			tx.store.propertyWriteElisions.Add(1)
 		}
-		return obj, nil, 0, -1
+		return obj, nil
 	}
 	obj = tx.mutableFacetsOf(objID, obj, facetProperties)
 	before := prop
@@ -604,12 +616,12 @@ func (tx *StoreTxn) writeLocalSlot(objID types.ObjID, obj *Object, actualName st
 	prop.value = value
 	// Properties are stored by value: write the mutated copy back so reads
 	// within this txn (e.g. VisitPropertyValues) see the staged change.
-	baseIdx, setIdx := obj.properties.putLoc(actualName, prop)
+	obj.properties.put(actualName, prop)
 	pw := tx.stagePropertyValueKey(objID, actualName, actualName, prop, value, before, true)
-	return obj, pw, baseIdx, setIdx
+	return obj, pw
 }
 
-func (tx *StoreTxn) recordLastPropWrite(objID types.ObjID, queryName, canonicalKey string, obj *Object, pw *propertyWrite, baseIdx int32, setIdx int) {
+func (tx *StoreTxn) recordLastPropWrite(objID types.ObjID, queryName, canonicalKey string, obj *Object, pw *propertyWrite) {
 	if tx.live() || tx.diag != nil || tx.trackNewReads {
 		return
 	}
@@ -637,8 +649,6 @@ func (tx *StoreTxn) recordLastPropWrite(objID types.ObjID, queryName, canonicalK
 		key:       canonicalKey,
 		obj:       obj,
 		pw:        pw,
-		baseIdx:   baseIdx,
-		setIdx:    setIdx,
 	}
 	cache.next = 1 - cache.next
 }
@@ -675,7 +685,7 @@ func (tx *StoreTxn) writeLocalPropertyFast(lp *localPropWrite, prop *Property, d
 	tx.invalidateObjectByteEstimate()
 	prop.clear = false
 	prop.value = value
-	lp.obj.properties.updateAt(lp.key, lp.baseIdx, lp.setIdx, *prop)
+	lp.obj.properties.put(lp.key, *prop)
 	if def != nil {
 		tx.staged.propertyDefines[propertyWriteKey{objID: lp.objID, name: lp.key}] = *def
 	} else if pw.hasOrig && samePropertySlot(pw.orig, *prop) {
@@ -770,8 +780,8 @@ func (tx *StoreTxn) WriteLocalProperty(objID types.ObjID, name string, value typ
 		// As SetPropertyValue: a value written into an anonymous object escapes.
 		tx.store.MarkFinalizersEscaped(value)
 	}
-	obj, pw, baseIdx, setIdx := tx.writeLocalSlot(objID, obj, actualName, prop, value)
-	tx.recordLastPropWrite(objID, name, actualName, obj, pw, baseIdx, setIdx)
+	obj, pw := tx.writeLocalSlot(objID, obj, actualName, prop, value)
+	tx.recordLastPropWrite(objID, name, actualName, obj, pw)
 	return prop.value, LocalWriteDone, types.E_NONE, nil
 }
 

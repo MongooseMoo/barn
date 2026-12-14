@@ -414,7 +414,10 @@ type Store struct {
 	clock atomic.Uint64
 	// playersChangeTS is the most recent numbered player membership change.
 	playersChangeTS atomic.Uint64
-	playerList      atomic.Pointer[playerListSnapshot]
+	// playerIDs stays sorted under the same locks as publishLocked. The
+	// immutable cached list owns its own copy for lock-free readers.
+	playerIDs  []types.ObjID
+	playerList atomic.Pointer[playerListSnapshot]
 	// history holds superseded object images (historyIndex).
 	history historyIndex
 	// waifs versions WAIF images (waifVersions).
@@ -460,8 +463,8 @@ type Store struct {
 	commitConflicts atomic.Uint64
 	commitRetries   atomic.Uint64
 	// sharedGateWaits/sharedGateWaitNS count the ordinary commits that took the
-	// shared commit gate and their total wait for it (escalated commits holding
-	// the gate exclusively skip it and are not counted).
+	// shared commit gate and their total wait for it. Unobserved acquisitions
+	// contribute only when they queue. Escalated commits skip the shared gate.
 	sharedGateWaits  atomic.Uint64
 	sharedGateWaitNS atomic.Int64
 	// sharedGateBlocked/sharedGateBlockedNS are the subset of those made by
@@ -632,15 +635,15 @@ func (s *Store) slotFor(id types.ObjID) *objectSlot {
 }
 
 // publishLocked publishes obj into id's slot, creating the slot if needed.
-// Callers hold store.mu.Lock, or store.mu.RLock plus commitMu (a shared-lock
-// commit).
+// Callers hold store.mu.Lock, or store.mu.RLock plus commitMu and history.mu
+// (a shared-lock commit).
 func (s *Store) publishLocked(id types.ObjID, obj *Object) {
 	prev := s.slotFor(id).ptr.Swap(obj)
 	if live := validLiveObject(obj); live != validLiveObject(prev) {
 		s.dir.setLive(id, live)
 	}
-	if isPlayerImage(prev) != isPlayerImage(obj) {
-		s.playersChangeTS.Store(objectVersion(obj))
+	if member := isPlayerImage(obj); isPlayerImage(prev) != member {
+		s.setPlayerMembershipLocked(id, member, objectVersion(obj))
 	}
 	wasAnonymous := prev != nil && prev.anonymous
 	if isAnonymous := obj != nil && obj.anonymous; isAnonymous != wasAnonymous {
@@ -680,7 +683,8 @@ func (s *Store) CommitAttempts() uint64  { return s.commitAttempts.Load() }
 func (s *Store) CommitSuccesses() uint64 { return s.commitSuccesses.Load() }
 
 // SharedGateWait reports how many commits took the shared commit gate and
-// their cumulative wait for it.
+// their cumulative wait. Acquisitions without an observer or diagnostics
+// contribute time only when they queue.
 func (s *Store) SharedGateWait() (uint64, time.Duration) {
 	return s.sharedGateWaits.Load(), time.Duration(s.sharedGateWaitNS.Load())
 }
@@ -869,15 +873,14 @@ func (s *Store) republishForMutation(old *Object, ts uint64) *Object {
 		// it. Return it unchanged for the caller to mutate as before.
 		return old
 	}
-	fresh := s.republishNumberedForMutation(old, ts)
+	fresh := s.republishNumberedForMutation(old, cloneObjectForReadTxn(old), ts)
 	s.pruneObjectHistory(old.id, s.historyFloor())
 	return fresh
 }
 
 // republishNumberedForMutation republishes and records a numbered image under
 // s.mu.Lock. The caller prunes that history at a safe reader floor.
-func (s *Store) republishNumberedForMutation(old *Object, ts uint64) *Object {
-	fresh := cloneObjectForReadTxn(old)
+func (s *Store) republishNumberedForMutation(old, fresh *Object, ts uint64) *Object {
 	s.publishLocked(old.id, fresh)
 	s.recordNumberedHistory(old, ts)
 	return fresh

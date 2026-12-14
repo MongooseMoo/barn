@@ -25,16 +25,21 @@ import (
 // length(map) -> int
 // For strings, returns the raw string length (number of characters), not decoded byte count
 func builtinLength(ctx *Execution, args []types.Value) types.Result {
-	switch args[0].Type() {
+	if value, ok := lengthValue(args[0]); ok {
+		return types.Ok(value)
+	}
+	return types.Err(types.E_TYPE)
+}
+
+func lengthValue(value types.Value) (types.Value, bool) {
+	switch value.Type() {
 	case types.TYPE_STR:
 		// Characters, not bytes; ~XX escapes are not decoded.
-		return types.Ok(types.NewInt(int64(args[0].StrCharLen())))
-	case types.TYPE_LIST:
-		return types.Ok(types.NewInt(int64(args[0].Len())))
-	case types.TYPE_MAP:
-		return types.Ok(types.NewInt(int64(args[0].Len())))
+		return types.NewInt(int64(value.StrCharLen())), true
+	case types.TYPE_LIST, types.TYPE_MAP:
+		return types.NewInt(int64(value.Len())), true
 	default:
-		return types.Err(types.E_TYPE)
+		return types.None, false
 	}
 }
 

@@ -66,7 +66,7 @@ func TestStrAppendEmptyPreservesAliases(t *testing.T) {
 	empty := NewStr("")
 	base := NewStr(strings.Repeat("é", 8)).StrAppend(NewStr("a"))
 	for _, result := range []Value{empty.StrAppend(base), base.StrAppend(empty)} {
-		if result.strRep() != base.strRep() {
+		if result != base {
 			t.Fatal("concatenating with an empty string must reuse the populated representation")
 		}
 		if got := result.StrAppend(NewStr("b")).Str(); got != strings.Repeat("é", 8)+"ab" {
@@ -97,7 +97,7 @@ func BenchmarkConcatReportedShapes(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
 			for range 2000 {
-				if result := empty.StrAppend(source); result.strRep().byteLen() != 16384 {
+				if result := empty.StrAppend(source); result.Len() != 16384 {
 					b.Fatal(result)
 				}
 			}

@@ -1,0 +1,217 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="3" skipped="0" tests="4" time="15.284" timestamp="2026-12-12T16:21:35.729756-07:00" hostname="Empiricist"><testcase classname="test_conformance" name="test_capability_admission" time="1.404"><properties><property name="admission_context" value="same-session" /></properties></testcase><testcase classname="test_conformance" name="test_yaml_conformance[cross_engine_generated.yaml::generated_01af6e9f5df9c8da]" time="0.653"><failure message="moo_conformance.runner.AssertionError: Test 'step '&quot;7 compare&quot;;&#10;h = #0.cross_engi...'' expected value 1, but got ['no restart', [['return', [[1, [1, [2, ['E_RANGE', '3', ['E_RANGE', '4', 0]], 1, 'create']]], ['E_RANGE', '5', [1, [6, [7, [1, [8, [9, 0], 'eval']]], 'eval']]]]], [['p2', 'an object'], ['h2', [2, ['E_RANGE', '3', ['E_RANGE', '4', 0]], 1, 'create']]]], 'restarted', [0, [['p2', 'an object'], ['h2', 0]]]]">runner = &lt;moo_conformance.runner.YamlTestRunner object at 0x7c9953e0cec0&gt;
+yaml_test_case = (MooTestSuite(name='cross_engine_generated', description='Generated suspended-stack programs resumed by the other engi...e=None, chmod=None, capture=None, as_=None, expect=None, poll_ms=None)], timeout_ms=120000, provides=None, assumes=[]))
+moo_config = {'log_file': '/tmp/moo_conformance_s1znf9a1/server.log', 'managed_server': '1', 'named_log_file': None, 'posix_signals': '1', ...}
+case_profile_features = {'option.OUTBOUND_NETWORK': True, 'option.PROMOTE_NUMBERS': False, 'runtime.arch_bits': 64}
+
+    @pytest.mark.conformance
+    def test_yaml_conformance(runner, yaml_test_case, moo_config, case_profile_features):
+        """Run a single YAML test case.
+    
+        Args:
+            runner: YamlTestRunner fixture
+            yaml_test_case: (suite, test) tuple from parametrization
+            moo_config: dict of available config values for requires.config checks
+            case_profile_features: declared capabilities for this selection profile
+        """
+        suite, test = yaml_test_case
+    
+        _skip_declared_yaml_case(suite, test)
+    
+        _enforce_suite_config_requirements(suite, moo_config)
+        runner.prepare_suite_environment(suite)
+        _enforce_suite_requirements(suite, runner, moo_config, case_profile_features)
+        _enforce_skip_condition(test, runner, case_profile_features)
+        _enforce_test_requirements(test, runner, case_profile_features)
+    
+        if _uses_managed_restart(test) and moo_config.get("managed_server") is None:
+            pytest.skip(config_skip_reason("managed_server"))
+    
+        # With --restart-server-command this test continues on a second engine,
+        # which must meet the same requirements.
+        restart_engine = getattr(runner, "restart_engine", None)
+        if restart_engine is not None and keeps_database_across_restart(test):
+            restart_config = {**moo_config, "named_log_file": restart_engine.named_log_file}
+            with _probing_restart_engine():
+                _enforce_suite_requirements(
+                    suite, restart_engine, restart_config, restart_engine.profile_features
+                )
+                _enforce_skip_condition(test, restart_engine, restart_engine.profile_features)
+                _enforce_test_requirements(test, restart_engine, restart_engine.profile_features)
+    
+        # Run suite setup if not already done
+        runner.run_suite_setup(suite)
+    
+        # Run the test
+&gt;       runner.run_test(test)
+
+../mct-continuation/src/moo_conformance/test_conformance.py:498: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../mct-continuation/src/moo_conformance/runner.py:477: in run_test
+    self._run_test(test)
+../mct-continuation/src/moo_conformance/runner.py:508: in _run_test
+    self._execute_steps(test)
+../mct-continuation/src/moo_conformance/runner.py:869: in _execute_steps
+    self._verify_expectation(step.expect, result, step_desc)
+../mct-continuation/src/moo_conformance/runner.py:1598: in _verify_expectation
+    self._verify_value(expect.value, result.value, context)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;moo_conformance.runner.YamlTestRunner object at 0x7c9953e0cec0&gt;
+expected = 1
+actual = ['no restart', [['return', [[1, [1, [...]]], ['E_RANGE', '5', [1, [...]]]]], [['p2', 'an object'], ['h2', [2, ['E_RANGE', '3', [...]], 1, 'create']]]], 'restarted', [0, [['p2', 'an object'], ['h2', 0]]]]
+test_name = 'step \'"7 compare";\nh = #0.cross_engi...\''
+
+    def _verify_value(self, expected: Any, actual: Any, test_name: str) -&gt; None:
+        """Verify exact value match."""
+        if not self._values_equal(expected, actual):
+&gt;           raise AssertionError(
+                f"Test '{test_name}' expected value {expected!r}, but got {actual!r}"
+            )
+E           moo_conformance.runner.AssertionError: Test 'step '"7 compare";
+E           h = #0.cross_engi...'' expected value 1, but got ['no restart', [['return', [[1, [1, [2, ['E_RANGE', '3', ['E_RANGE', '4', 0]], 1, 'create']]], ['E_RANGE', '5', [1, [6, [7, [1, [8, [9, 0], 'eval']]], 'eval']]]]], [['p2', 'an object'], ['h2', [2, ['E_RANGE', '3', ['E_RANGE', '4', 0]], 1, 'create']]]], 'restarted', [0, [['p2', 'an object'], ['h2', 0]]]]
+
+../mct-continuation/src/moo_conformance/runner.py:1649: AssertionError</failure></testcase><testcase classname="test_conformance" name="test_yaml_conformance[cross_engine_generated.yaml::generated_017b6d3977ff463f]" time="0.977"><failure message="moo_conformance.runner.AssertionError: Test 'step '&quot;7 compare&quot;;&#10;h = #0.cross_engi...'' expected value 1, but got ['no restart', [['return', [[1, [1, [1, [2, [1, [1, [4, [0, 0], 1, 'recreate']], 3], 1, 'create']], 1, 'create']], [1, [5, [1, [6, [1, [7, [0, [8, 9, 1, 'call_function'], 1], 1, 'recreate']], 1, 'recreate']], 1, 'call_function']], [1, [11, [1, [12, [1, [13, [0, [14, [0, [15, [0, [16, 0, 1, 'call_function'], 1], 1, 'call_function'], 1], 1, 'call_function'], 1], 1, 'recreate']], 1, 'recreate']], 1, 'recreate']]]], [['p4', 'an object'], ['x4', 'an object'], ['h4', [4, [0, 0], 1, 'recreate']], ['p2', 'an object'], ['h2', [2, [1, [1, [4, [0, 0], 1, 'recreate']], 3], 1, 'create']], ['p1', 'an object'], ['h1', [1, [1, [2, [1, [1, [4, [0, 0], 1, 'recreate']], 3], 1, 'create']], 1, 'create']], ['t10', 'an object'], ['c10', 'an object'], ['h10', [10, [0, 0], 1, 'move']], ['f9', [9, [0, [10, [0, 0], 1, 'move'], 1]]], ['t8', 'an object'], ['c8', 'an object'], ['h8', [8, 9, 1, 'call_function']], ['p7', 'an object'], ['x7', 'an object'], ['h7', [7, [0, [8, 9, 1, 'call_function'], 1], 1, 'recreate']], ['p6', 'an object'], ['x6', 'an object'], ['h6', [6, [1, [7, [0, [8, 9, 1, 'call_function'], 1], 1, 'recreate']], 1, 'recreate']], ['p5', 'an object'], ['x5', 'an object'], ['h5', [5, [1, [6, [1, [7, [0, [8, 9, 1, 'call_function'], 1], 1, 'recreate']], 1, 'recreate']], 1, 'call_function']], ['t16', 'an object'], ['c16', 'an object'], ['h16', [16, 0, 1, 'call_function']], ['t15', 'an object'], ['c15', 'an object'], ['h15', [15, [0, [16, 0, 1, 'call_function'], 1], 1, 'call_function']], ['t14', 'an object'], ['c14', 'an object'], ['h14', [14, [0, [15, [0, [16, 0, 1, 'call_function'], 1], 1, 'call_function'], 1], 1, 'call_function']], ['p13', 'an object'], ['x13', 'an object'], ['h13', [13, [0, [14, [0, [15, [0, [16, 0, 1, 'call_function'], 1], 1, 'call_function'], 1], 1, 'call_function'], 1], 1, 'recreate']], ['p12', 'an object'], ['x12', 'an object'], ['h12', [12, [1, [13, [0, [14, [0, [15, [0, [16, 0, 1, 'call_function'], 1], 1, 'call_function'], 1], 1, 'call_function'], 1], 1, 'recreate']], 1, 'recreate']], ['p11', 'an object'], ['x11', 'an object'], ['h11', [11, [1, [12, [1, [13, [0, [14, [0, [15, [0, [16, 0, 1, 'call_function'], 1], 1, 'call_function'], 1], 1, 'call_function'], 1], 1, 'recreate']], 1, 'recreate']], 1, 'recreate']]]], 'restarted', [0, [['p4', 'an object'], ['x4', 'an object'], ['h4', 0], ['p2', 'an object'], ['h2', 0], ['p1', 'an object'], ['h1', 0], ['t10', 'an object'], ['c10', 'an object'], ['h10', 0], ['f9', 0], ['t8', 'an object'], ['c8', 'an object'], ['h8', 0], ['p7', 'an object'], ['x7', 'an object'], ['h7', 0], ['p6', 'an object'], ['x6', 'an object'], ['h6', 0], ['p5', 'an object'], ['x5', 'an object'], ['h5', 0], ['t16', 'an object'], ['c16', 'an object'], ['h16', 0], ['t15', 'an object'], ['c15', 'an object'], ['h15', 0], ['t14', 'an object'], ['c14', 'an object'], ['h14', 0], ['p13', 'an object'], ['x13', 'an object'], ['h13', 0], ['p12', 'an object'], ['x12', 'an object'], ['h12', 0], ['p11', 'an object'], ['x11', 'an object'], ['h11', 0]]]]">runner = &lt;moo_conformance.runner.YamlTestRunner object at 0x7c9953e0cec0&gt;
+yaml_test_case = (MooTestSuite(name='cross_engine_generated', description='Generated suspended-stack programs resumed by the other engi...e=None, chmod=None, capture=None, as_=None, expect=None, poll_ms=None)], timeout_ms=120000, provides=None, assumes=[]))
+moo_config = {'log_file': '/tmp/moo_conformance_s1znf9a1/server.log', 'managed_server': '1', 'named_log_file': None, 'posix_signals': '1', ...}
+case_profile_features = {'option.OUTBOUND_NETWORK': True, 'option.PROMOTE_NUMBERS': False, 'runtime.arch_bits': 64}
+
+    @pytest.mark.conformance
+    def test_yaml_conformance(runner, yaml_test_case, moo_config, case_profile_features):
+        """Run a single YAML test case.
+    
+        Args:
+            runner: YamlTestRunner fixture
+            yaml_test_case: (suite, test) tuple from parametrization
+            moo_config: dict of available config values for requires.config checks
+            case_profile_features: declared capabilities for this selection profile
+        """
+        suite, test = yaml_test_case
+    
+        _skip_declared_yaml_case(suite, test)
+    
+        _enforce_suite_config_requirements(suite, moo_config)
+        runner.prepare_suite_environment(suite)
+        _enforce_suite_requirements(suite, runner, moo_config, case_profile_features)
+        _enforce_skip_condition(test, runner, case_profile_features)
+        _enforce_test_requirements(test, runner, case_profile_features)
+    
+        if _uses_managed_restart(test) and moo_config.get("managed_server") is None:
+            pytest.skip(config_skip_reason("managed_server"))
+    
+        # With --restart-server-command this test continues on a second engine,
+        # which must meet the same requirements.
+        restart_engine = getattr(runner, "restart_engine", None)
+        if restart_engine is not None and keeps_database_across_restart(test):
+            restart_config = {**moo_config, "named_log_file": restart_engine.named_log_file}
+            with _probing_restart_engine():
+                _enforce_suite_requirements(
+                    suite, restart_engine, restart_config, restart_engine.profile_features
+                )
+                _enforce_skip_condition(test, restart_engine, restart_engine.profile_features)
+                _enforce_test_requirements(test, restart_engine, restart_engine.profile_features)
+    
+        # Run suite setup if not already done
+        runner.run_suite_setup(suite)
+    
+        # Run the test
+&gt;       runner.run_test(test)
+
+../mct-continuation/src/moo_conformance/test_conformance.py:498: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../mct-continuation/src/moo_conformance/runner.py:477: in run_test
+    self._run_test(test)
+../mct-continuation/src/moo_conformance/runner.py:508: in _run_test
+    self._execute_steps(test)
+../mct-continuation/src/moo_conformance/runner.py:869: in _execute_steps
+    self._verify_expectation(step.expect, result, step_desc)
+../mct-continuation/src/moo_conformance/runner.py:1598: in _verify_expectation
+    self._verify_value(expect.value, result.value, context)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;moo_conformance.runner.YamlTestRunner object at 0x7c9953e0cec0&gt;
+expected = 1
+actual = ['no restart', [['return', [[1, [1, [...], 1, 'create']], [1, [5, [...], 1, 'call_function']], [1, [11, [...], 1, 'rec..., [0, [['p4', 'an object'], ['x4', 'an object'], ['h4', 0], ['p2', 'an object'], ['h2', 0], ['p1', 'an object'], ...]]]
+test_name = 'step \'"7 compare";\nh = #0.cross_engi...\''
+
+    def _verify_value(self, expected: Any, actual: Any, test_name: str) -&gt; None:
+        """Verify exact value match."""
+        if not self._values_equal(expected, actual):
+&gt;           raise AssertionError(
+                f"Test '{test_name}' expected value {expected!r}, but got {actual!r}"
+            )
+E           moo_conformance.runner.AssertionError: Test 'step '"7 compare";
+E           h = #0.cross_engi...'' expected value 1, but got ['no restart', [['return', [[1, [1, [1, [2, [1, [1, [4, [0, 0], 1, 'recreate']], 3], 1, 'create']], 1, 'create']], [1, [5, [1, [6, [1, [7, [0, [8, 9, 1, 'call_function'], 1], 1, 'recreate']], 1, 'recreate']], 1, 'call_function']], [1, [11, [1, [12, [1, [13, [0, [14, [0, [15, [0, [16, 0, 1, 'call_function'], 1], 1, 'call_function'], 1], 1, 'call_function'], 1], 1, 'recreate']], 1, 'recreate']], 1, 'recreate']]]], [['p4', 'an object'], ['x4', 'an object'], ['h4', [4, [0, 0], 1, 'recreate']], ['p2', 'an object'], ['h2', [2, [1, [1, [4, [0, 0], 1, 'recreate']], 3], 1, 'create']], ['p1', 'an object'], ['h1', [1, [1, [2, [1, [1, [4, [0, 0], 1, 'recreate']], 3], 1, 'create']], 1, 'create']], ['t10', 'an object'], ['c10', 'an object'], ['h10', [10, [0, 0], 1, 'move']], ['f9', [9, [0, [10, [0, 0], 1, 'move'], 1]]], ['t8', 'an object'], ['c8', 'an object'], ['h8', [8, 9, 1, 'call_function']], ['p7', 'an object'], ['x7', 'an object'], ['h7', [7, [0, [8, 9, 1, 'call_function'], 1], 1, 'recreate']], ['p6', 'an object'], ['x6', 'an object'], ['h6', [6, [1, [7, [0, [8, 9, 1, 'call_function'], 1], 1, 'recreate']], 1, 'recreate']], ['p5', 'an object'], ['x5', 'an object'], ['h5', [5, [1, [6, [1, [7, [0, [8, 9, 1, 'call_function'], 1], 1, 'recreate']], 1, 'recreate']], 1, 'call_function']], ['t16', 'an object'], ['c16', 'an object'], ['h16', [16, 0, 1, 'call_function']], ['t15', 'an object'], ['c15', 'an object'], ['h15', [15, [0, [16, 0, 1, 'call_function'], 1], 1, 'call_function']], ['t14', 'an object'], ['c14', 'an object'], ['h14', [14, [0, [15, [0, [16, 0, 1, 'call_function'], 1], 1, 'call_function'], 1], 1, 'call_function']], ['p13', 'an object'], ['x13', 'an object'], ['h13', [13, [0, [14, [0, [15, [0, [16, 0, 1, 'call_function'], 1], 1, 'call_function'], 1], 1, 'call_function'], 1], 1, 'recreate']], ['p12', 'an object'], ['x12', 'an object'], ['h12', [12, [1, [13, [0, [14, [0, [15, [0, [16, 0, 1, 'call_function'], 1], 1, 'call_function'], 1], 1, 'call_function'], 1], 1, 'recreate']], 1, 'recreate']], ['p11', 'an object'], ['x11', 'an object'], ['h11', [11, [1, [12, [1, [13, [0, [14, [0, [15, [0, [16, 0, 1, 'call_function'], 1], 1, 'call_function'], 1], 1, 'call_function'], 1], 1, 'recreate']], 1, 'recreate']], 1, 'recreate']]]], 'restarted', [0, [['p4', 'an object'], ['x4', 'an object'], ['h4', 0], ['p2', 'an object'], ['h2', 0], ['p1', 'an object'], ['h1', 0], ['t10', 'an object'], ['c10', 'an object'], ['h10', 0], ['f9', 0], ['t8', 'an object'], ['c8', 'an object'], ['h8', 0], ['p7', 'an object'], ['x7', 'an object'], ['h7', 0], ['p6', 'an object'], ['x6', 'an object'], ['h6', 0], ['p5', 'an object'], ['x5', 'an object'], ['h5', 0], ['t16', 'an object'], ['c16', 'an object'], ['h16', 0], ['t15', 'an object'], ['c15', 'an object'], ['h15', 0], ['t14', 'an object'], ['c14', 'an object'], ['h14', 0], ['p13', 'an object'], ['x13', 'an object'], ['h13', 0], ['p12', 'an object'], ['x12', 'an object'], ['h12', 0], ['p11', 'an object'], ['x11', 'an object'], ['h11', 0]]]]
+
+../mct-continuation/src/moo_conformance/runner.py:1649: AssertionError</failure></testcase><testcase classname="test_conformance" name="test_yaml_conformance[cross_engine_generated.yaml::generated_00d2db2d306fcbb8]" time="1.018"><failure message="moo_conformance.runner.AssertionError: Test 'step '&quot;7 compare&quot;;&#10;h = #0.cross_engi...'' expected value 1, but got ['no restart', [['return', [[1, [1, 2], 2], [5, 0], [6, 0]]], [['d4', 'an object'], ['h4', [4, 0, 1, 'recycle']], ['f3', [3, [0, [4, 0, 1, 'recycle'], 0]]], ['f2', [2, 3]]]], 'restarted', [['return', [[1, [1, 2], 2], [5, 0], [6, 0]]], [['d4', 'an object'], ['h4', 0], ['f3', 0], ['f2', [2, 3]]]]]">runner = &lt;moo_conformance.runner.YamlTestRunner object at 0x7c9953e0cec0&gt;
+yaml_test_case = (MooTestSuite(name='cross_engine_generated', description='Generated suspended-stack programs resumed by the other engi...e=None, chmod=None, capture=None, as_=None, expect=None, poll_ms=None)], timeout_ms=120000, provides=None, assumes=[]))
+moo_config = {'log_file': '/tmp/moo_conformance_s1znf9a1/server.log', 'managed_server': '1', 'named_log_file': None, 'posix_signals': '1', ...}
+case_profile_features = {'option.OUTBOUND_NETWORK': True, 'option.PROMOTE_NUMBERS': False, 'runtime.arch_bits': 64}
+
+    @pytest.mark.conformance
+    def test_yaml_conformance(runner, yaml_test_case, moo_config, case_profile_features):
+        """Run a single YAML test case.
+    
+        Args:
+            runner: YamlTestRunner fixture
+            yaml_test_case: (suite, test) tuple from parametrization
+            moo_config: dict of available config values for requires.config checks
+            case_profile_features: declared capabilities for this selection profile
+        """
+        suite, test = yaml_test_case
+    
+        _skip_declared_yaml_case(suite, test)
+    
+        _enforce_suite_config_requirements(suite, moo_config)
+        runner.prepare_suite_environment(suite)
+        _enforce_suite_requirements(suite, runner, moo_config, case_profile_features)
+        _enforce_skip_condition(test, runner, case_profile_features)
+        _enforce_test_requirements(test, runner, case_profile_features)
+    
+        if _uses_managed_restart(test) and moo_config.get("managed_server") is None:
+            pytest.skip(config_skip_reason("managed_server"))
+    
+        # With --restart-server-command this test continues on a second engine,
+        # which must meet the same requirements.
+        restart_engine = getattr(runner, "restart_engine", None)
+        if restart_engine is not None and keeps_database_across_restart(test):
+            restart_config = {**moo_config, "named_log_file": restart_engine.named_log_file}
+            with _probing_restart_engine():
+                _enforce_suite_requirements(
+                    suite, restart_engine, restart_config, restart_engine.profile_features
+                )
+                _enforce_skip_condition(test, restart_engine, restart_engine.profile_features)
+                _enforce_test_requirements(test, restart_engine, restart_engine.profile_features)
+    
+        # Run suite setup if not already done
+        runner.run_suite_setup(suite)
+    
+        # Run the test
+&gt;       runner.run_test(test)
+
+../mct-continuation/src/moo_conformance/test_conformance.py:498: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../mct-continuation/src/moo_conformance/runner.py:477: in run_test
+    self._run_test(test)
+../mct-continuation/src/moo_conformance/runner.py:508: in _run_test
+    self._execute_steps(test)
+../mct-continuation/src/moo_conformance/runner.py:869: in _execute_steps
+    self._verify_expectation(step.expect, result, step_desc)
+../mct-continuation/src/moo_conformance/runner.py:1598: in _verify_expectation
+    self._verify_value(expect.value, result.value, context)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;moo_conformance.runner.YamlTestRunner object at 0x7c9953e0cec0&gt;
+expected = 1
+actual = ['no restart', [['return', [[1, [1, 2], 2], [5, 0], [6, 0]]], [['d4', 'an object'], ['h4', [4, 0, 1, 'recycle']], ['f3...estarted', [['return', [[1, [1, 2], 2], [5, 0], [6, 0]]], [['d4', 'an object'], ['h4', 0], ['f3', 0], ['f2', [2, 3]]]]]
+test_name = 'step \'"7 compare";\nh = #0.cross_engi...\''
+
+    def _verify_value(self, expected: Any, actual: Any, test_name: str) -&gt; None:
+        """Verify exact value match."""
+        if not self._values_equal(expected, actual):
+&gt;           raise AssertionError(
+                f"Test '{test_name}' expected value {expected!r}, but got {actual!r}"
+            )
+E           moo_conformance.runner.AssertionError: Test 'step '"7 compare";
+E           h = #0.cross_engi...'' expected value 1, but got ['no restart', [['return', [[1, [1, 2], 2], [5, 0], [6, 0]]], [['d4', 'an object'], ['h4', [4, 0, 1, 'recycle']], ['f3', [3, [0, [4, 0, 1, 'recycle'], 0]]], ['f2', [2, 3]]]], 'restarted', [['return', [[1, [1, 2], 2], [5, 0], [6, 0]]], [['d4', 'an object'], ['h4', 0], ['f3', 0], ['f2', [2, 3]]]]]
+
+../mct-continuation/src/moo_conformance/runner.py:1649: AssertionError</failure></testcase></testsuite></testsuites>

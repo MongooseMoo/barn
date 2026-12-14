@@ -75,7 +75,7 @@ func (vm *VM) executeCallVerbNamed(name types.Value, argc int, site *verbCallSit
 	// Pop arguments
 	var args []types.Value
 	argsList := types.None
-	borrowedArgs := argc == 1 || argc == 2
+	borrowedArgs := argc >= 1 && argc <= 4
 	if argc == 0xFF {
 		// Splice mode: args list is on top of stack
 		listVal := vm.Pop()
@@ -444,7 +444,7 @@ func (vm *VM) executePass() error {
 	// Get pass-through args
 	var passArgs []types.Value
 	passList := types.None
-	borrowedArgs := argc == 1 || argc == 2
+	borrowedArgs := argc >= 1 && argc <= 4
 	if argc == 0xFF {
 		// Splice mode: args list is on top of stack
 		listVal := vm.Pop()
@@ -465,7 +465,7 @@ func (vm *VM) executePass() error {
 
 	// Non-debug frames resume after errors, so consume operands and args first.
 	// Legacy programs have no layout fingerprint, but still require pass enabled.
-	if !enabled || !registry.Compiler().Accepts(frame.Program) {
+	if !enabled || !vm.acceptsBuiltinLayout(frame) {
 		return VMException{Code: types.E_INVARG}
 	}
 	return vm.startPass(passArgs, passList, borrowedArgs)
@@ -707,6 +707,10 @@ func ownCallArgs(program *bytecode.Program, args []types.Value) ([]types.Value, 
 		list = types.NewSingletonList(args[0])
 	case 2:
 		list = types.NewList2(args[0], args[1])
+	case 3:
+		list = types.NewList3(args[0], args[1], args[2])
+	case 4:
+		list = types.NewList4(args[0], args[1], args[2], args[3])
 	default:
 		list = types.NewList(append([]types.Value(nil), args...))
 	}

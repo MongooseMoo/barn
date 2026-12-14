@@ -37,6 +37,15 @@ func (tx *StoreTxn) writesTouchAnon(writes *writeSet) bool {
 	return false
 }
 
+// A previous slice can leave empty storage behind for reuse. Renewed
+// transactions create it lazily if they actually read one of those keys.
+func cloneBoundaryReads[K comparable, V any](reads map[K]V) map[K]V {
+	if len(reads) == 0 {
+		return nil
+	}
+	return maps.Clone(reads)
+}
+
 // CommitAndRenewCarryingReads is the boundary operation for a task slice that
 // continues after it: the runtime's irreversible-effect boundary, taken while
 // the runtime holds the escalation gate exclusively. It first validates every
@@ -71,47 +80,32 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 	tx.materializeMemoMarks()
 
 	footprint := tx.writesByObject()
-	scalarReads := make(map[types.ObjID]uint64, len(tx.scalarReads))
-	for id, version := range tx.scalarReads {
-		scalarReads[id] = version
-	}
-	relationshipReads := make(map[types.ObjID]uint64, len(tx.relationshipReads))
-	for id, version := range tx.relationshipReads {
-		relationshipReads[id] = version
-	}
-	childrenReads := maps.Clone(tx.childrenReads)
-	locationReads := maps.Clone(tx.locationReads)
-	propertyReads := make(map[propertyReadKey]uint64, len(tx.propertyReads))
-	for key, version := range tx.propertyReads {
-		propertyReads[key] = version
-	}
-	propertyScans := make(map[types.ObjID]uint64, len(tx.propertyScans))
-	for id, version := range tx.propertyScans {
-		propertyScans[id] = version
-	}
-	propertyShapeScans := make(map[types.ObjID]uint64, len(tx.propertyShapeScans))
-	for id, version := range tx.propertyShapeScans {
-		propertyShapeScans[id] = version
-	}
-	verbReads := make(map[verbKey]uint64, len(tx.verbReads))
-	for key, version := range tx.verbReads {
-		verbReads[key] = version
-	}
-	verbScans := make(map[types.ObjID]uint64, len(tx.verbScans))
-	for id, version := range tx.verbScans {
-		verbScans[id] = version
-	}
+	scalarReads := cloneBoundaryReads(tx.scalarReads)
+	relationshipReads := cloneBoundaryReads(tx.relationshipReads)
+	childrenReads := cloneBoundaryReads(tx.childrenReads)
+	locationReads := cloneBoundaryReads(tx.locationReads)
+	propertyReads := cloneBoundaryReads(tx.propertyReads)
+	propertyScans := cloneBoundaryReads(tx.propertyScans)
+	propertyShapeScans := cloneBoundaryReads(tx.propertyShapeScans)
+	verbReads := cloneBoundaryReads(tx.verbReads)
+	verbScans := cloneBoundaryReads(tx.verbScans)
 
-	var taskReads map[int64]TaskRow
+	var taskReads taskRowSet
 	var externalEpoch uint64
 	if tx.meta != nil {
-		taskReads = maps.Clone(tx.meta.taskReads)
+		// A published row subsumes its earlier read. Build the carry set
+		// before commit consumes the writes, and use it only on success.
+		for id, row := range tx.meta.taskReads.all {
+			if _, written := tx.StagedTaskRow(id); !written {
+				taskReads.set(id, row)
+			}
+		}
 		externalEpoch = tx.meta.externalEpoch
 	}
 	// The exclusive boundary orders earlier external reads before the effect.
 	// That effect may itself write externally and move the epoch.
 	externalRead := tx.externalRead && !tx.gateExempt
-	next, publishedWrites, errCode = tx.commitAndRenew(taskReads)
+	next, publishedWrites, errCode = tx.CommitAndRenew()
 	if errCode != types.E_NONE {
 		return next, publishedWrites, errCode
 	}
@@ -135,18 +129,9 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 				delete(propertyScans, id)
 				delete(propertyShapeScans, id)
 				delete(verbScans, id)
-				for key := range propertyReads {
-					if key.objID == id {
-						delete(propertyReads, key)
-					}
-				}
-				for key := range verbReads {
-					if key.objID == id {
-						delete(verbReads, key)
-					}
-				}
 				continue
 			}
+			footprint.entries[i].img = live
 			if _, ok := scalarReads[id]; ok {
 				scalarReads[id] = live.scalarVersion
 			}
@@ -168,31 +153,42 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 			if _, ok := verbScans[id]; ok {
 				verbScans[id] = live.verbVersion
 			}
-			for key := range propertyReads {
-				if key.objID != id {
-					continue
-				}
-				if _, prop, ok := live.properties.find(key.name); ok {
-					propertyReads[key] = prop.version
-					if tx.diag != nil {
-						if _, seen := tx.diag.readValues[key]; seen {
-							tx.diag.readValues[key] = conflictReadValue{value: prop.value, clear: prop.clear}
-						}
-					}
-				} else {
-					delete(propertyReads, key)
+		}
+		// The private footprint already indexes large write sets. A missing
+		// entry means untouched, a nil image means recycled or invalid.
+		for key := range propertyReads {
+			w := footprint.get(key.objID)
+			if w == nil {
+				continue
+			}
+			if w.img == nil {
+				delete(propertyReads, key)
+				continue
+			}
+			prop, ok := w.img.properties.lookup(key.name)
+			if !ok {
+				delete(propertyReads, key)
+				continue
+			}
+			propertyReads[key] = prop.version
+			if tx.diag != nil {
+				if _, seen := tx.diag.readValues[key]; seen {
+					tx.diag.readValues[key] = conflictReadValue{value: prop.value, clear: prop.clear}
 				}
 			}
-			for key := range verbReads {
-				if key.objID != id {
-					continue
-				}
-				if verb := live.verbByID(key.id); verb != nil {
+		}
+		for key := range verbReads {
+			w := footprint.get(key.objID)
+			if w == nil {
+				continue
+			}
+			if w.img != nil {
+				if verb := w.img.verbByID(key.id); verb != nil {
 					verbReads[key] = verb.version
-				} else {
-					delete(verbReads, key)
+					continue
 				}
 			}
+			delete(verbReads, key)
 		}
 		store.mu.RUnlock()
 	}
@@ -208,7 +204,7 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 	next.propertyShapeScans = propertyShapeScans
 	next.verbReads = verbReads
 	next.verbScans = verbScans
-	if len(taskReads) > 0 {
+	if taskReads.have {
 		next.ensureMeta().taskReads = taskReads
 	}
 	if externalRead {
@@ -228,10 +224,6 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 // intact. The replacement preserves an escalation-gate exemption held by the
 // caller's current runtime attempt.
 func (tx *StoreTxn) CommitAndRenew() (next *StoreTxn, publishedWrites bool, errCode types.ErrorCode) {
-	return tx.commitAndRenew(nil)
-}
-
-func (tx *StoreTxn) commitAndRenew(taskReads map[int64]TaskRow) (next *StoreTxn, publishedWrites bool, errCode types.ErrorCode) {
 	if tx == nil || tx.store == nil {
 		return tx, false, types.E_INVARG
 	}
@@ -248,13 +240,14 @@ func (tx *StoreTxn) commitAndRenew(taskReads map[int64]TaskRow) (next *StoreTxn,
 			// A coarse builtin's renewal; the boundary marks its own point.
 			tx.diag.point = CommitCoarse
 		}
-		if errCode := tx.commit(taskReads); errCode != types.E_NONE {
+		if errCode := tx.Commit(); errCode != types.E_NONE {
 			return tx, false, errCode
 		}
 	}
 
 	store := tx.store
 	gateExempt := tx.gateExempt
+	control := tx.commitControl
 	var grant *commitgate.Grant
 	var gateWait func(time.Duration, bool)
 	meta := tx.meta
@@ -263,6 +256,7 @@ func (tx *StoreTxn) commitAndRenew(taskReads map[int64]TaskRow) (next *StoreTxn,
 	}
 	tx.Release()
 	next = store.BeginSnapshot(0)
+	next.commitControl = control
 	if gateWait != nil {
 		next.SetCommitWaitObserver(gateWait)
 	}
@@ -283,22 +277,31 @@ func (tx *StoreTxn) commitAndRenew(taskReads map[int64]TaskRow) (next *StoreTxn,
 
 // acquireSharedCommitGate accounts both object and task-row commit waits before
 // either path acquires publication locks.
-func (tx *StoreTxn) acquireSharedCommitGate() (*commitgate.Grant, error) {
-	started := time.Now()
+func (tx *StoreTxn) acquireSharedCommitGate(storage *commitgate.Grant) (*commitgate.Grant, error) {
+	observeWait := tx.commitWaitObserver()
+	var started time.Time
+	if tx.diag != nil || observeWait != nil {
+		started = time.Now()
+	}
 	var grant *commitgate.Grant
 	var err error
 	if tx.diag != nil {
 		// Tracking: the grant records whether it queued behind Exclusive.
 		grant, err = tx.store.commitGate.AcquireTracked(tx.commitContextOrBackground(), commitgate.Shared, nil)
 	} else {
-		grant, err = tx.store.commitGate.Acquire(tx.commitContextOrBackground(), commitgate.Shared)
+		grant, err = tx.store.commitGate.AcquireSharedInto(tx.commitContextOrBackground(), storage)
 	}
 	if err != nil {
 		return nil, err
 	}
-	waited := time.Since(started)
+	waited := grant.QueuedSharedWait()
+	if !started.IsZero() {
+		waited = time.Since(started)
+	}
 	tx.store.sharedGateWaits.Add(1)
-	tx.store.sharedGateWaitNS.Add(int64(waited))
+	if waited != 0 {
+		tx.store.sharedGateWaitNS.Add(int64(waited))
+	}
 	if tx.diag != nil {
 		if grant.Blocked() {
 			tx.store.sharedGateBlocked.Add(1)
@@ -306,17 +309,13 @@ func (tx *StoreTxn) acquireSharedCommitGate() (*commitgate.Grant, error) {
 		}
 		tx.diag.noteSharedGateWait(waited)
 	}
-	if tx.meta != nil && tx.meta.gateWait != nil {
-		tx.meta.gateWait(waited, grant.Blocked())
+	if observeWait != nil {
+		observeWait(waited, grant.Blocked())
 	}
 	return grant, nil
 }
 
-func (tx *StoreTxn) Commit() types.ErrorCode {
-	return tx.commit(nil)
-}
-
-func (tx *StoreTxn) commit(carryTaskReads map[int64]TaskRow) (commitErr types.ErrorCode) {
+func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 	if tx == nil {
 		return types.E_NONE
 	}
@@ -334,16 +333,8 @@ func (tx *StoreTxn) commit(carryTaskReads map[int64]TaskRow) (commitErr types.Er
 	}
 	// The task rows this commit publishes go to the observer once every lock
 	// below is released: registered first, this runs last.
-	var published []PublishedTaskRow
-	defer func() {
-		// A row this commit published is the transaction's own write: it is
-		// serialized before any later writer of that row, so its earlier read is
-		// subsumed and no longer carried. Rows read but not written stay carried.
-		for _, row := range published {
-			delete(carryTaskReads, row.ID)
-		}
-		tx.store.notifyTaskRows(published)
-	}()
+	var published taskRowPublication
+	defer published.notify()
 	if !tx.hasObjectWrites() {
 		tx.store.commitAttempts.Add(1)
 		published, commitErr = tx.commitTaskRowsOnly()
@@ -354,15 +345,15 @@ func (tx *StoreTxn) commit(carryTaskReads map[int64]TaskRow) (commitErr types.Er
 		}
 		return commitErr
 	}
-	// Belt and braces: staged writes already disabled the memo (they privatize),
-	// but publishing them changes the world the memo described.
+	// Publishing staged writes changes the world the memo described.
 	tx.invalidateResolveCaches()
 	// Ordinary commits hold the escalation gate shared for the whole
 	// validate+apply window; an escalated attempt's txn (gateExempt) skips it
 	// because its runtime already holds the gate exclusively. Outermost by
 	// design: lock order is commitGate, then store locks.
 	if !tx.gateExempt {
-		grant, err := tx.acquireSharedCommitGate()
+		var storage commitgate.Grant
+		grant, err := tx.acquireSharedCommitGate(&storage)
 		if err != nil {
 			return tx.markTerminal(types.E_INTRPT)
 		}
@@ -457,8 +448,8 @@ func (tx *StoreTxn) commit(carryTaskReads map[int64]TaskRow) (commitErr types.Er
 	// it orders this commit against other task-row commits and adds no
 	// exclusion to the object commit above. Nothing is published yet, so a lost
 	// row validation here leaves no trace.
-	hasTaskReads := tx.meta != nil && len(tx.meta.taskReads) > 0
-	hasTaskWrites := tx.staged != nil && len(tx.staged.taskWrites) > 0
+	hasTaskReads := tx.meta != nil && tx.meta.taskReads.have
+	hasTaskWrites := tx.staged != nil && tx.staged.taskWrites.have
 	if hasTaskReads || hasTaskWrites {
 		s.tasks.mu.Lock()
 		defer s.tasks.mu.Unlock()
