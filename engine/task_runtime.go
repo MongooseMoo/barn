@@ -236,8 +236,9 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 				slog.Duration("elapsed", elapsed), slog.Any("err", retErr))
 		}
 	}()
-	s.beginFinalizationProducer()
-	defer s.finishFinalizationProducer()
+	if s.beginFinalizationProducer() {
+		defer s.finishFinalizationProducer()
+	}
 	// Logical TaskRunning ends as soon as a builtin records suspension, before
 	// the VM has returned and before its resumable state is published. Keep a
 	// runtime-owned physical execution lease across the entire invocation so
@@ -256,6 +257,7 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 	if ownsScope {
 		scope.Start()
 	}
+	entryVM := t.VM()
 	defer func() {
 		// This is the singular runTask lifecycle boundary for every caller:
 		// publish all task/VM state first, release the physical execution lease,
@@ -275,7 +277,7 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 			s.releaseExecutionContext(slice.executionCtx, t.ID)
 		}
 		completion.result = t.Result
-		s.releaseTaskExecution(t.ID)
+		s.releaseSliceExecution(t, entryVM == nil)
 		// The terminal path has copied finalization roots and detached the
 		// VM. Releasing the lease also waits out scheduler inspections.
 		vm.ReleaseVM(slice.retiredVM)
@@ -309,10 +311,10 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 	// A fork takes its limits when it first runs, not when it was created:
 	// Toast's run_interpreter reads bg_ticks and bg_seconds as the task starts.
 	// Taken before the retry state so a re-run attempt keeps them.
-	if machine := t.VM(); machine != nil && t.IsForked && !machine.IsYielded() {
+	if entryVM != nil && t.IsForked && !entryVM.IsYielded() {
 		ticks, seconds := backgroundTaskLimits(s.store)
 		t.ResetExecutionBudget(ticks, seconds, time.Now())
-		machine.TickLimit = ticks
+		entryVM.TickLimit = ticks
 	}
 	slice.retryState = s.captureTaskRetryState(t)
 	defer func() {
@@ -503,7 +505,7 @@ func (s *Runtime) handOffSuspended(t *Task, ctx *task.Context, bcVM *vm.VM, anon
 	if s.ShutdownRequested() {
 		verdict.sweepWaifs = releasedWaifs
 	} else {
-		verdict = s.decideConfined(t, bcVM, releasedWaifs, nil, grantSeq)
+		verdict = s.decideConfined(t, bcVM, releasedWaifs, types.None, grantSeq)
 	}
 	// verdict.undecided values released by this suspending slice are settled
 	// by the batched sweep, unordered against this task's resume.

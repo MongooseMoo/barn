@@ -28,7 +28,7 @@ import (
 // decision through settleCompletedTaskFinalizations, and its verdict back.
 type boundaryFinalization struct {
 	task     *Task
-	held     []types.Value
+	held     types.Value
 	grantSeq uint64
 	verdict  confinedVerdict
 }
@@ -56,13 +56,16 @@ type confinedVerdict struct {
 // decideConfined classifies what a slice of t released: the WAIFs its VM
 // recorded (releasedWaifs), the anonymous objects in its release ledger and
 // the anonymous objects it created. exec is its VM after the slice's commit;
-// held are further values its task state keeps (the slice's result, its call
-// stack snapshot). grantSeq is the exclusive commit-gate grant the slice held
-// at that commit, or 0. Values the decision leaves are anonymous objects (the
+// held is the slice's result, or None for a suspension. grantSeq is the
+// exclusive commit-gate grant the slice held at that commit, or 0.
+// Values the decision leaves are anonymous objects (the
 // creation-floor request the caller queues covers them) or sweepWaifs.
-func (s *Runtime) decideConfined(t *Task, exec *vm.VM, releasedWaifs []types.Value, held []types.Value, grantSeq uint64) confinedVerdict {
+func (s *Runtime) decideConfined(t *Task, exec *vm.VM, releasedWaifs []types.Value, held types.Value, grantSeq uint64) confinedVerdict {
 	verdict := confinedVerdict{}
 	createdAnon := t.TakeCreatedAnonymous()
+	if len(releasedWaifs) == 0 && len(createdAnon) == 0 && (exec == nil || len(exec.PendingFinalizations) == 0) {
+		return verdict
+	}
 	var confined []types.Value
 	for _, waif := range releasedWaifs {
 		if s.store.FinalizerTag(waif).ConfinedTo(t.ID, grantSeq) {
@@ -108,10 +111,8 @@ func (s *Runtime) decideConfined(t *Task, exec *vm.VM, releasedWaifs []types.Val
 		vm.CollectAnonymousRefsFromVM(exec, ownAnon)
 		vm.CollectWaifsFromVMInto(exec, ownWaifs)
 	}
-	for _, value := range held {
-		types.CollectAnonymousRefs(value, ownAnon, true)
-		ownWaifs.AddReachable(value, true)
-	}
+	types.CollectAnonymousRefs(held, ownAnon, true)
+	ownWaifs.AddReachable(held, true)
 	for _, frame := range t.GetCallStack() {
 		for _, value := range activationValues(frame) {
 			types.CollectAnonymousRefs(value, ownAnon, true)

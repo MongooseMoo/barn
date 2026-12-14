@@ -492,7 +492,7 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	// before the next task slice, the same player's next command included).
 	var finalize *boundaryFinalization
 	if committed {
-		finalize = &boundaryFinalization{task: t, held: []types.Value{result.Val}, grantSeq: commitGrantSeq}
+		finalize = &boundaryFinalization{task: t, held: result.Val, grantSeq: commitGrantSeq}
 	}
 	s.settleCompletedTaskFinalizations(ctx, slice.bcVM, anonGCFloor, s.store.AnonCreationCount() != anonFloor, committed, finalize)
 	s.recycleConfinedDead(ctx, finalize.deadValues())

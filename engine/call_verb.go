@@ -243,8 +243,9 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 		}
 		defer scope.Finish()
 	}
-	s.beginFinalizationProducer()
-	defer s.finishFinalizationProducer()
+	if s.beginFinalizationProducer() {
+		defer s.finishFinalizationProducer()
+	}
 	var standaloneLease bool
 	var inheritedLease bool
 	var ownedCtx *task.Context
