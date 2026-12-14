@@ -137,11 +137,10 @@ func (s *Store) recordNumberedHistory(old *Object, ts uint64) {
 	h.mu.Unlock()
 }
 
-// recordNumberedHistoryLocked reports whether the ID has older versions to
-// trim even when its latest retirement is still needed by a reader.
-func (h *historyIndex) recordNumberedHistoryLocked(old *Object, ts uint64) bool {
+// recordNumberedHistoryLocked returns the history after appending old.
+func (h *historyIndex) recordNumberedHistoryLocked(old *Object, ts uint64) []objectHistory {
 	if old == nil || old.anonymous || objectVersion(old) == ts {
-		return false
+		return nil
 	}
 	entries := withHistoryEntry(h.byID[old.id], objectHistory{ts: objectVersion(old), obj: old})
 	h.byID[old.id] = entries
@@ -162,7 +161,7 @@ func (h *historyIndex) recordNumberedHistoryLocked(old *Object, ts uint64) bool 
 		h.numberedLast = entry
 	}
 	entry.ts = ts
-	return len(entries) > 1
+	return entries
 }
 
 func (h *historyIndex) unlinkNumberedRetirementLocked(entry *numberedRetirement) {

@@ -104,14 +104,6 @@ type directRefHolder struct {
 	lastMoveRefs []types.Value
 }
 
-// holdsLastMoveRefs reports whether id's entry records last_move references,
-// which a commit replacing that last_move must refresh.
-func (x *directRefIndex) holdsLastMoveRefs(id types.ObjID) bool {
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	return len(x.entries[id].lastMoveRefs) > 0
-}
-
 // appendDirectRefs appends value's direct anonymous and WAIF references to refs,
 // skipping any already in anons or waifs.
 func appendDirectRefs(refs []types.Value, value types.Value, anons map[types.ObjID]struct{}, waifs *types.WaifSet) []types.Value {
@@ -389,13 +381,6 @@ type persistentWaifRootsEntry struct {
 	anonSeeds  []types.Value // numbered holders' direct anonymous and last_move references
 	graphEpoch uint64
 	closure    *types.WaifSet // top and anonSeeds expanded through waif and anonymous-object values; read-only once published
-}
-
-// propertyValueMayHoldFinalizable reports whether obj's slot for name currently
-// holds a value that may reference a WAIF or anonymous object.
-func propertyValueMayHoldFinalizable(obj *Object, name string) bool {
-	_, prop, ok := obj.properties.find(name)
-	return ok && prop.value.MayHoldFinalizable()
 }
 
 // PersistentWaifRoots returns every waif reachable from a live object's
