@@ -142,6 +142,7 @@ func (tx *StoreTxn) SetVerbCodeByIndex(objID types.ObjID, index int, lines []str
 // copy of objID, and stages the write. The private copy may share the node with
 // a published image, so the node is replaced by its own copy first.
 func (tx *StoreTxn) stageVerbCode(objID types.ObjID, obj *Object, index int, lines []string) {
+	tx.invalidateVerbAndWriteCaches()
 	verb := ownVerbAt(obj, index)
 	// Toast's db_set_verb_program marks the program it replaces for line
 	// coverage at once, for the writing task's own activations too.

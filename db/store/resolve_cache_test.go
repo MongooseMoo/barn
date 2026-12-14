@@ -258,13 +258,18 @@ func TestVerbResolveCacheBypassedAfterStagedWrite(t *testing.T) {
 		t.Fatalf("verb memo size before write = %d, want 1", verbs)
 	}
 
-	// A staged write privatizes #2, which drops both memos, and no walk
-	// through the owned #2 is filed again.
+	// Privatizing #2 makes the original walk unusable even though its
+	// record can remain until the next lookup replaces it.
+	key := verbResolveKey{objID: 2, name: "look"}
+	walk := tx.verbResolve[key].walk
 	if ec := tx.SetPropertyValue(2, "x", types.NewInt(7)); ec != types.E_NONE {
 		t.Fatalf("SetPropertyValue: %v", ec)
 	}
-	if verbs, props := tx.resolveCacheLenForTest(); verbs != 0 || props != 0 {
-		t.Fatalf("memo sizes after staged write = (%d,%d), want (0,0)", verbs, props)
+	if walk == nil || tx.verbStepsCurrent(walk.steps) {
+		t.Fatal("walk through a newly owned receiver still usable")
+	}
+	if _, props := tx.resolveCacheLenForTest(); props != 0 {
+		t.Fatalf("property memo size after staged write = %d, want 0", props)
 	}
 	if _, _, err := tx.findVerb(2, "look", false); err != nil {
 		t.Fatalf("findVerb after write: %v", err)
