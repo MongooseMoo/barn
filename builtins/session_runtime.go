@@ -38,6 +38,7 @@ type sessionRuntime struct {
 		mu            sync.RWMutex
 		byConnection  map[int64]map[string]types.Value
 		flushDefaults map[int64]types.Value
+		binary        sync.Map // set of physical connection IDs in binary mode
 	}
 	heldCommands struct {
 		mu       sync.Mutex
@@ -141,6 +142,7 @@ func (s *Session) Close() error {
 	r.runtime.connectionOptions.mu.Lock()
 	r.runtime.connectionOptions.byConnection = make(map[int64]map[string]types.Value)
 	r.runtime.connectionOptions.flushDefaults = nil
+	r.runtime.connectionOptions.binary.Clear()
 	r.runtime.connectionOptions.mu.Unlock()
 
 	r.runtime.heldCommands.mu.Lock()

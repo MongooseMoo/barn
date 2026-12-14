@@ -6,6 +6,20 @@ import (
 	"unicode/utf8"
 )
 
+func TestStringEqualityKeyPlainAndNormalized(t *testing.T) {
+	for _, pair := range [][2]string{
+		{"keys", "KEYS"}, {"keys", "Keyſ"}, {"K~09S", "k\ts"},
+		{"café", "CAFÉ"}, {"S\xffK", "s\xffk"}, {"a~1Fb", "A\x1fB"},
+	} {
+		if !NewStr(pair[0]).Equal(NewStr(pair[1])) || StringEqualityKey(pair[0]) != StringEqualityKey(pair[1]) {
+			t.Fatalf("different equality keys for %q and %q", pair[0], pair[1])
+		}
+	}
+	if n := testing.AllocsPerRun(100, func() { _ = StringEqualityKey("keys") }); n != 0 {
+		t.Fatalf("lowercase ASCII key allocated %g times", n)
+	}
+}
+
 func BenchmarkStringEqual(b *testing.B) {
 	for _, tc := range []struct{ name, value string }{
 		{"equal_same_case", "item_499"},

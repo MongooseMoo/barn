@@ -362,6 +362,9 @@ func (r *Session) getConnectionOptions(connectionID int64) map[string]types.Valu
 	state.mu.RLock()
 	defer state.mu.RUnlock()
 	out := defaultConnectionOptions()
+	if _, enabled := state.binary.Load(connectionID); enabled {
+		out["binary"] = types.NewInt(1)
+	}
 	if command, ok := state.flushDefaults[connectionID]; ok {
 		out["flush-command"] = command
 	}
@@ -373,10 +376,14 @@ func (r *Session) getConnectionOptions(connectionID int64) map[string]types.Valu
 	return out
 }
 
-// getConnectionOption copies one immutable value under the read lock. Resolve
-// only its default after unlocking; scalar reads need no map or intrinsic list.
+// Binary mode is read on every notification and input line. Its sole source
+// is a concurrent set, with writers still serialized against disconnect.
 func (r *Session) getConnectionOption(connectionID int64, name string) (types.Value, bool) {
 	state := &r.runtime.connectionOptions
+	if name == "binary" {
+		_, enabled := state.binary.Load(connectionID)
+		return boolInt(enabled), true
+	}
 	state.mu.RLock()
 	if value, ok := state.byConnection[connectionID][name]; ok {
 		state.mu.RUnlock()
@@ -393,7 +400,7 @@ func (r *Session) getConnectionOption(connectionID int64, name string) (types.Va
 	state.mu.RUnlock()
 
 	switch name {
-	case "hold-input", "disable-oob", "binary":
+	case "hold-input", "disable-oob":
 		return types.NewInt(0), true
 	case "keep-alive":
 		return defaultKeepAliveOption, true
@@ -417,6 +424,14 @@ func (r *Session) setConnectionOption(connectionID int64, done <-chan struct{}, 
 	case <-done:
 		return false
 	default:
+	}
+	if name == "binary" {
+		if value.Truthy() {
+			state.binary.Store(connectionID, struct{}{})
+		} else {
+			state.binary.Delete(connectionID)
+		}
+		return true
 	}
 	existing, ok := state.byConnection[connectionID]
 	if !ok {
@@ -523,6 +538,7 @@ func (r *Session) ForgetConnectionOptions(connectionID int64) {
 	state.mu.Lock()
 	delete(state.byConnection, connectionID)
 	delete(state.flushDefaults, connectionID)
+	state.binary.Delete(connectionID)
 	state.mu.Unlock()
 }
 

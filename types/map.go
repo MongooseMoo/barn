@@ -1689,17 +1689,46 @@ func (v Value) withoutFlatMapSlots(entries []flatEntry, removed uint16, count in
 // Keys returns all keys in tree traversal order.
 func (v Value) Keys() []Value { return v.mapKeys() }
 
+// MapMerge applies right in tree order. Replacements take the new key's
+// spelling but retain their position in the left map's insertion order.
+func (v Value) MapMerge(right Value) Value {
+	if right.Len() == 0 {
+		return v
+	}
+	var small [mapFlatLimit][2]Value
+	// For a small patch to a much larger map, keep the untouched trie
+	// branches shared rather than rebuilding the entire left side.
+	if right.Len() == 1 || v.Len()/mapFlatLimit > right.Len() {
+		for _, pair := range right.AppendPairs(small[:0]) {
+			v = v.MapSet(pair[0], pair[1])
+		}
+		return v
+	}
+	pairs := small[:0]
+	if n := v.Len() + right.Len(); n > len(small) {
+		pairs = make([][2]Value, 0, n)
+	}
+	v.visitMapEntriesInInsertionOrder(func(entry mapEntry) {
+		pairs = append(pairs, [2]Value{entry.key, entry.val})
+	})
+	return NewMap(right.AppendPairs(pairs))
+}
+
 // VisitMapKeysInInsertionOrder walks a map's keys in the order they were added.
 func (v Value) VisitMapKeysInInsertionOrder(visit func(Value)) {
+	v.visitMapEntriesInInsertionOrder(func(entry mapEntry) { visit(entry.key) })
+}
+
+func (v Value) visitMapEntriesInInsertionOrder(visit func(mapEntry)) {
 	if v.n != 0 || v.goMap().index == nil {
 		for _, entry := range v.flatEntries() {
-			visit(entry.key)
+			visit(entry.mapEntry)
 		}
 		return
 	}
 	m := v.goMap()
 	for _, entry := range m.insertionIndexEntries() {
-		visit(entry.key)
+		visit(entry.mapEntry)
 	}
 }
 

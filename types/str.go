@@ -160,6 +160,15 @@ func plainASCIIWords(a, b uint64) bool {
 // StringEqualityKey returns the same key for any two strings that compare
 // equal under Value.Equal. Callers must still use Equal to resolve collisions.
 func StringEqualityKey(value string) string {
+	for i := 0; i < len(value); i++ {
+		if value[i] >= utf8.RuneSelf || value[i] == '~' {
+			return normalizedEqualityKey(value)
+		}
+	}
+	return FoldASCII(value)
+}
+
+func normalizedEqualityKey(value string) string {
 	value = normalizeBinaryString(value)
 	if !utf8.ValidString(value) {
 		return FoldASCII(value)
@@ -178,8 +187,16 @@ func StringEqualityKey(value string) string {
 }
 
 func canonicalFoldRune(r rune) rune {
+	// A Unicode fold cycle can include ASCII (Kelvin sign and long s).
+	// Give the whole cycle the same lowercase key as the ASCII path.
+	if r < utf8.RuneSelf {
+		return unicode.ToLower(r)
+	}
 	canonical := r
 	for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+		if next < utf8.RuneSelf {
+			return unicode.ToLower(next)
+		}
 		if next > canonical {
 			canonical = next
 		}
