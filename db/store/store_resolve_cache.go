@@ -497,9 +497,9 @@ type verbDispatchMemoEntry struct {
 // carries the memo entry and which of the marks this txn already holds, so a
 // verb called in a loop pays the shared map's lookup and both marks once, and a
 // repeat immutable hit only re-checks the clock. The record lives in
-// tx.verbResolve, which is dropped wherever a binding in
-// tx.objects is replaced or a read mark is removed, so what it says is recorded
-// still is.
+// tx.verbResolve. Privatizing a header preserves its verb nodes and marks.
+// Changing verb code or shape, replacing live bindings or removing read
+// marks invalidates those records.
 //
 // On a hit, record is what tx.verbResolve[key] holds when it returns.
 func (tx *StoreTxn) lookupVerbDispatchMemo(key verbResolveKey, local verbResolveEntry) (verb *Verb, definer types.ObjID, record verbResolveEntry, err error, hit bool) {
@@ -580,12 +580,26 @@ func (tx *StoreTxn) lookupVerbDispatchMemo(key verbResolveKey, local verbResolve
 	return verb, entry.definer, local, nil, true
 }
 
+var verbResolvePool = sync.Pool{New: func() any {
+	return make(map[verbResolveKey]verbResolveEntry)
+}}
+
+// A publishing commit clears its map for direct handoff to BeginSnapshotAfter.
+// Recycle populated maps from readers once their references have been cleared.
+func (tx *StoreTxn) releaseVerbResolve() {
+	if len(tx.verbResolve) > 0 {
+		clear(tx.verbResolve)
+		verbResolvePool.Put(tx.verbResolve)
+		tx.verbResolve = nil
+	}
+}
+
 // storeVerbResolveEntry files a private resolution or a dispatch memo hit.
 // A whole-cache invalidation empties the existing map so the next burst of
 // lookups can reuse its backing.
 func (tx *StoreTxn) storeVerbResolveEntry(key verbResolveKey, use verbResolveEntry) {
 	if tx.verbResolve == nil {
-		tx.verbResolve = make(map[verbResolveKey]verbResolveEntry)
+		tx.verbResolve = verbResolvePool.Get().(map[verbResolveKey]verbResolveEntry)
 	} else if _, present := tx.verbResolve[key]; present {
 		tx.verbResolveGen++
 	} else if len(tx.verbResolve) >= resolveCacheCap {

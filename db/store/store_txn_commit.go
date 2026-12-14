@@ -365,8 +365,7 @@ func (tx *StoreTxn) commit(carryTaskReads map[int64]TaskRow) (commitErr types.Er
 		}
 		return commitErr
 	}
-	// Belt and braces: staged writes already disabled the memo (they privatize),
-	// but publishing them changes the world the memo described.
+	// Publishing staged writes changes the world the memo described.
 	tx.invalidateResolveCaches()
 	// Ordinary commits hold the escalation gate shared for the whole
 	// validate+apply window; an escalated attempt's txn (gateExempt) skips it

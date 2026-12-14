@@ -228,6 +228,10 @@ func (tx *StoreTxn) SetObjectFlag(objID types.ObjID, flag ObjectFlags, enabled b
 		return types.E_INVIND
 	}
 	tx.markObjectScalarRead(objID, obj)
+	if flag.Has(FlagInvalid) {
+		tx.invalidateVerbAndWriteCaches()
+		tx.privateVerbShape = true
+	}
 	if enabled {
 		obj.flags = obj.flags.Set(flag)
 	} else {
@@ -267,6 +271,7 @@ func (tx *StoreTxn) CreateObject(parents []types.ObjID, owner types.ObjID, anony
 	if owner == types.ObjNothing {
 		owner = newID
 	}
+	tx.invalidateVerbAndWriteCaches()
 	tx.privateVerbShape = true
 
 	obj := NewObject(newID, owner)
@@ -361,6 +366,7 @@ func (tx *StoreTxn) RecycleObject(id types.ObjID) (handled bool, ec types.ErrorC
 	if len(obj.children) > 0 || obj.anonymousChildren.len() > 0 || len(obj.contents) > 0 {
 		return false, types.E_NONE // complex: caller uses coarse recycle
 	}
+	tx.invalidateVerbAndWriteCaches()
 	tx.privateVerbShape = true
 
 	oldLoc := obj.location

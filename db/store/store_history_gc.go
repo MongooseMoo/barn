@@ -490,6 +490,7 @@ func (tx *StoreTxn) release() {
 	}
 	tx.releasePropResolve()
 	tx.releaseVerbSites()
+	tx.releaseVerbResolve()
 	tx.noteEarlyRelease()
 	tx.commitControl = nil
 	if tx.store != nil {

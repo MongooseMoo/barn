@@ -6,6 +6,61 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func TestVerbSiteAcrossPropertyWrites(t *testing.T) {
+	s := siteWorld(t)
+	warm := s.BeginSnapshot(0)
+	warm.findVerb(2, "look", true)
+	warm.Release()
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	site := NewVerbCallSite()
+	check := func() *Verb {
+		t.Helper()
+		v, definer, err := tx.findCallableVerbAt(site, 2, "look")
+		if err != nil || definer != 0 {
+			t.Fatalf("look = #%d, %v", definer, err)
+		}
+		return v
+	}
+	original := check()
+	record := &tx.verbSites[site.slot]
+	if record.site != site || record.local.memo == nil {
+		t.Fatal("expected shared memo hit")
+	}
+	mustOK(t, tx.SetPropertyValue(2, "p", types.NewInt(7)))
+	if record.gen != tx.verbResolveGen || tx.verbResolve[record.key].memo != record.local.memo {
+		t.Fatal("property write dropped the dispatch record")
+	}
+	if check() != original || record.local.memoSeen != verbMemoReplayed {
+		t.Fatal("first writer lookup did not replay the precise scan marks")
+	}
+	mustOK(t, tx.SetObjectName(0, "new name"))
+	if record.gen != tx.verbResolveGen || check() != original {
+		t.Fatal("renaming the definer invalidated its verb")
+	}
+	mustOK(t, tx.SetVerbCode(0, "look", []string{"return 8;"}))
+	if got := check(); got == original || len(got.code) != 1 || got.code[0] != "return 8;" {
+		t.Fatal("site still returned the old code")
+	}
+}
+
+func TestDispatchKeyAllocations(t *testing.T) {
+	s := siteWorld(t)
+	vk := verbResolveKey{objID: 2, name: "look", requireExecute: true}
+	pk := propResolveKey{objID: 2, name: "p"}
+	s.verbMemo().Store(vk, &verbDispatchMemoEntry{})
+	s.props.entries().Store(pk, &propMemoEntry{})
+	if n := testing.AllocsPerRun(100, func() {
+		_, verb := s.verbMemo().Load(vk)
+		_, prop := s.props.entries().Load(pk)
+		if !verb || !prop || !matchVerbNameLowered("lo*ok", "loo") {
+			t.Fatal("missing key or abbreviation")
+		}
+	}); n != 0 {
+		t.Fatalf("shared lookups and alias check allocated %.0f times", n)
+	}
+}
+
 func TestVerbSiteStorageClearedOnRelease(t *testing.T) {
 	s := siteWorld(t)
 	warm := s.BeginSnapshot(0)
