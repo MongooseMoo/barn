@@ -97,16 +97,10 @@ func (s *Store) Snapshot() Snapshot {
 // is additionally seeded by values persisted outside the object store, and
 // returns the same plan's value rewriter for those external surfaces.
 func (s *Store) SnapshotWithRoots(roots []types.Value) (Snapshot, SnapshotValueRewriter) {
-	// Capture the cut under the gate. Its registered reader keeps numbered
-	// objects and WAIF images alive until the walk has detached all roots.
-	capture := s.CaptureCheckpoint(roots)
+	p := newAnonSerializationPlan()
+	capture := s.captureCheckpoint(roots, p)
 	defer capture.Close()
-	snapshot, rewrite, err := capture.Materialize()
-	if err != nil {
-		// A WAIF belonging to a different store has no image at this cut.
-		panic("materialize store snapshot: " + err.Error())
-	}
-	return snapshot, rewrite
+	return capture.buildSnapshot(p, false), SnapshotValueRewriter{plan: p}
 }
 
 // anonSerialID pairs an anonymous object's identity id with the above-max
@@ -129,6 +123,55 @@ type anonSerializationPlan struct {
 	readTS      uint64
 	sealed      bool
 	err         error
+}
+
+func newAnonSerializationPlan() *anonSerializationPlan {
+	return &anonSerializationPlan{
+		rewrite:     make(map[types.ObjID]types.ObjID),
+		waifRewrite: make(map[types.WaifIdentity]types.Value),
+		images:      make(map[types.WaifIdentity]*types.WaifImage),
+	}
+}
+
+// Ordinary snapshots accept detached and foreign WAIFs. Neither can be
+// resolved later on this store's clock. Freeze their graphs at the cut,
+// using the direct reference index instead of walking numbered properties.
+func (p *anonSerializationPlan) captureWaifs(s *Store, c *CheckpointCapture) {
+	for _, root := range c.roots {
+		p.captureWaifValue(root)
+	}
+	for _, pending := range c.pending {
+		p.captureWaifValue(pending)
+	}
+	for _, obj := range c.anonymous {
+		p.captureWaifValue(obj.lastMove)
+		for _, prop := range obj.properties.stored() {
+			p.captureWaifValue(prop.value)
+		}
+	}
+	s.directRefs.mu.Lock()
+	defer s.directRefs.mu.Unlock()
+	for _, holder := range s.directRefs.entries {
+		for _, ref := range holder.refs {
+			p.captureWaif(ref)
+		}
+		for _, ref := range holder.lastMoveRefs {
+			p.captureWaif(ref)
+		}
+	}
+}
+
+func (p *anonSerializationPlan) captureWaifValue(v types.Value) {
+	v.VisitDirectFinalizationRefs(p.captureWaif)
+}
+
+func (p *anonSerializationPlan) captureWaif(v types.Value) {
+	if v.Type() != types.TYPE_WAIF || p.images[v.WaifIdentity()] != nil {
+		return
+	}
+	image := v.LatestWaifImage()
+	p.images[v.WaifIdentity()] = image
+	image.VisitValues(p.captureWaifValue)
 }
 
 // rewriteSnapshotObject rewrites every _TYPE_ANON reference in a snapshot

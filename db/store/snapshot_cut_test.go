@@ -18,6 +18,13 @@ func TestSnapshotWithRootsReleasesGateBeforeObjectWalk(t *testing.T) {
 	mustDefine(t, d, 0, "base", 1)
 	id := mustCreate(t, d, 0, false)
 	mustDefine(t, d, id, "local", 2)
+	owner := NewStore()
+	foreign := types.NewWaif(0, 0)
+	mustSetWaif(t, owner.DirectTxn(), foreign, "n", 5)
+	detached := types.NewWaif(0, 0).SetProperty("child", foreign)
+	if ec := d.DefineProperty(id, "graph", NewProperty(detached, 0, PropRead, false, true)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
 	anon := mustCreate(t, d, id, true)
 	mustSet(t, d, anon, "base", 3)
 	w := types.NewWaif(0, 0).SetProperty("n", types.NewInt(4))
@@ -39,6 +46,8 @@ func TestSnapshotWithRootsReleasesGateBeforeObjectWalk(t *testing.T) {
 			t.Fatalf("exclusive gate still held during object walk: %v", err)
 		}
 		grant.Release()
+		detached.SetProperty("child", types.NewInt(15))
+		mustSetWaif(t, owner.DirectTxn(), foreign, "n", 16)
 		tx := s.BeginSnapshot(0)
 		defer tx.Release()
 		mustSet(t, tx, id, "local", 12)
@@ -58,8 +67,19 @@ func TestSnapshotWithRootsReleasesGateBeforeObjectWalk(t *testing.T) {
 	if !committed {
 		t.Fatal("SnapshotWithRoots did not reach the checkpoint object walk")
 	}
-	if got := snapshot.PropertyNames[id]; !slices.Equal(got, []string{"local", "base"}) {
+	if got := snapshot.PropertyNames[id]; !slices.Equal(got, []string{"local", "graph", "base"}) {
 		t.Fatalf("property order = %v", got)
+	}
+	graph, ok := snapshot.Objects[id].Property("graph")
+	if !ok || graph.Value.Type() != types.TYPE_WAIF {
+		t.Fatal("missing WAIF graph")
+	}
+	child, ok := graph.Value.GetProperty("child")
+	if !ok || !child.Equal(foreign) {
+		t.Fatal("detached WAIF changed after capture")
+	}
+	if n, ok := child.GetProperty("n"); !ok || n != types.NewInt(5) {
+		t.Fatalf("foreign WAIF n = %v, want 5", n)
 	}
 	if prop, ok := snapshot.Objects[id].Property("local"); !ok || prop.Value != types.NewInt(2) {
 		t.Fatalf("numbered property = %v, want 2", prop.Value)

@@ -57,6 +57,18 @@ func (v Value) LatestWaifClass() ObjID {
 	return w.class
 }
 
+// LatestWaifImage reads without assigning a publication domain. Published
+// images are immutable. A detached constructor can still mutate its map.
+func (v Value) LatestWaifImage() *WaifImage {
+	w := v.waifRep()
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	if n := len(w.images); n != 0 {
+		return w.images[n-1]
+	}
+	return &WaifImage{properties: maps.Clone(w.properties)}
+}
+
 // WaifImageAt attaches a detached value to a clock and selects its snapshot.
 // Detached constructor state predates every publication on that clock.
 func (v Value) WaifImageAt(domain *WaifDomain, timestamp uint64) (*WaifImage, bool) {
