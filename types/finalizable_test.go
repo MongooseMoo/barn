@@ -142,3 +142,61 @@ func TestMayHoldFinalizableMap(t *testing.T) {
 		t.Fatal("deleting the tainted entry should rescan clean")
 	}
 }
+
+func TestPlainSetRetainsFinalizableProof(t *testing.T) {
+	ref := NewList([]Value{NewWaif(1, 2)})
+	plain := NewList([]Value{NewInt(1), NewInt(2), NewInt(3)})
+	list := NewList([]Value{plain, ref}).Set(1, NewInt(7))
+	if list.sliceList().cachedFinalizableState() != finalizableMaybe {
+		t.Error("plain replacement lost the list proof")
+	}
+	if list.Set(2, NewInt(8)).MayHoldFinalizable() {
+		t.Error("replacing the last reference left the list tainted")
+	}
+
+	pairs := [][2]Value{{NewStr("ref"), ref}, {NewStr("plain"), plain}}
+	for i := range mapFlatLimit {
+		pairs = append(pairs, [2]Value{NewInt(int64(i)), NewInt(0)})
+	}
+	for name, source := range map[string]Value{
+		"flat":      NewMap(pairs[:2]),
+		"promoting": NewMap(pairs[:mapFlatLimit]),
+		"bulk":      NewMap(pairs),
+		"indexed":   NewMap(pairs).MapSet(NewInt(0), NewAnon(5)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := source.MapSet(NewInt(-1), NewInt(1))
+			if m.mapFinalizableProof() != finalizableMaybe {
+				t.Error("insert lost the map proof")
+			}
+			m = m.MapSet(NewStr("PLAIN"), NewInt(2))
+			if m.mapFinalizableProof() != finalizableMaybe {
+				t.Error("plain replacement lost the map proof")
+			}
+			if v, ok := m.GetWithCase(NewInt(-1), false); !ok || v.Int() != 1 {
+				t.Error("inserted integer missing")
+			}
+			if v, ok := m.GetWithCase(NewStr("PLAIN"), true); !ok || v.Int() != 2 {
+				t.Error("exact spelling missing")
+			}
+			if _, ok := m.GetWithCase(NewStr("plain"), true); ok || m.mapHasToastRoot() {
+				t.Error("exact lookup accepted the old spelling or built a tree")
+			}
+			clean := m.MapSet(NewStr("ref"), NewInt(3)).MapSet(NewInt(0), NewInt(4))
+			if clean.MayHoldFinalizable() || !source.MayHoldFinalizable() {
+				t.Error("replacing finalizable entries corrupted the result or its source")
+			}
+		})
+	}
+}
+
+func BenchmarkPlainInsertsWithFinalizableValue(b *testing.B) {
+	start := NewEmptyMap().MapSet(NewInt(-1), NewAnon(1))
+	b.ReportAllocs()
+	for b.Loop() {
+		m := start
+		for i := range int64(1024) {
+			m = m.MapSet(NewInt(i), NewInt(i))
+		}
+	}
+}
