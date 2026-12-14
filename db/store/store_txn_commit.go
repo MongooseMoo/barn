@@ -37,6 +37,15 @@ func (tx *StoreTxn) writesTouchAnon(writes *writeSet) bool {
 	return false
 }
 
+// A previous slice can leave empty storage behind for reuse. Renewed
+// transactions create it lazily if they actually read one of those keys.
+func cloneBoundaryReads[K comparable, V any](reads map[K]V) map[K]V {
+	if len(reads) == 0 {
+		return nil
+	}
+	return maps.Clone(reads)
+}
+
 // CommitAndRenewCarryingReads is the boundary operation for a task slice that
 // continues after it: the runtime's irreversible-effect boundary, taken while
 // the runtime holds the escalation gate exclusively. It first validates every
@@ -71,36 +80,15 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 	tx.materializeMemoMarks()
 
 	footprint := tx.writesByObject()
-	scalarReads := make(map[types.ObjID]uint64, len(tx.scalarReads))
-	for id, version := range tx.scalarReads {
-		scalarReads[id] = version
-	}
-	relationshipReads := make(map[types.ObjID]uint64, len(tx.relationshipReads))
-	for id, version := range tx.relationshipReads {
-		relationshipReads[id] = version
-	}
-	childrenReads := maps.Clone(tx.childrenReads)
-	locationReads := maps.Clone(tx.locationReads)
-	propertyReads := make(map[propertyReadKey]uint64, len(tx.propertyReads))
-	for key, version := range tx.propertyReads {
-		propertyReads[key] = version
-	}
-	propertyScans := make(map[types.ObjID]uint64, len(tx.propertyScans))
-	for id, version := range tx.propertyScans {
-		propertyScans[id] = version
-	}
-	propertyShapeScans := make(map[types.ObjID]uint64, len(tx.propertyShapeScans))
-	for id, version := range tx.propertyShapeScans {
-		propertyShapeScans[id] = version
-	}
-	verbReads := make(map[verbKey]uint64, len(tx.verbReads))
-	for key, version := range tx.verbReads {
-		verbReads[key] = version
-	}
-	verbScans := make(map[types.ObjID]uint64, len(tx.verbScans))
-	for id, version := range tx.verbScans {
-		verbScans[id] = version
-	}
+	scalarReads := cloneBoundaryReads(tx.scalarReads)
+	relationshipReads := cloneBoundaryReads(tx.relationshipReads)
+	childrenReads := cloneBoundaryReads(tx.childrenReads)
+	locationReads := cloneBoundaryReads(tx.locationReads)
+	propertyReads := cloneBoundaryReads(tx.propertyReads)
+	propertyScans := cloneBoundaryReads(tx.propertyScans)
+	propertyShapeScans := cloneBoundaryReads(tx.propertyShapeScans)
+	verbReads := cloneBoundaryReads(tx.verbReads)
+	verbScans := cloneBoundaryReads(tx.verbScans)
 
 	var taskReads map[int64]TaskRow
 	var externalEpoch uint64
@@ -135,18 +123,9 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 				delete(propertyScans, id)
 				delete(propertyShapeScans, id)
 				delete(verbScans, id)
-				for key := range propertyReads {
-					if key.objID == id {
-						delete(propertyReads, key)
-					}
-				}
-				for key := range verbReads {
-					if key.objID == id {
-						delete(verbReads, key)
-					}
-				}
 				continue
 			}
+			footprint.entries[i].img = live
 			if _, ok := scalarReads[id]; ok {
 				scalarReads[id] = live.scalarVersion
 			}
@@ -168,31 +147,42 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 			if _, ok := verbScans[id]; ok {
 				verbScans[id] = live.verbVersion
 			}
-			for key := range propertyReads {
-				if key.objID != id {
-					continue
-				}
-				if prop, ok := live.properties.lookup(key.name); ok {
-					propertyReads[key] = prop.version
-					if tx.diag != nil {
-						if _, seen := tx.diag.readValues[key]; seen {
-							tx.diag.readValues[key] = conflictReadValue{value: prop.value, clear: prop.clear}
-						}
-					}
-				} else {
-					delete(propertyReads, key)
+		}
+		// The private footprint already indexes large write sets. A missing
+		// entry means untouched, a nil image means recycled or invalid.
+		for key := range propertyReads {
+			w := footprint.get(key.objID)
+			if w == nil {
+				continue
+			}
+			if w.img == nil {
+				delete(propertyReads, key)
+				continue
+			}
+			prop, ok := w.img.properties.lookup(key.name)
+			if !ok {
+				delete(propertyReads, key)
+				continue
+			}
+			propertyReads[key] = prop.version
+			if tx.diag != nil {
+				if _, seen := tx.diag.readValues[key]; seen {
+					tx.diag.readValues[key] = conflictReadValue{value: prop.value, clear: prop.clear}
 				}
 			}
-			for key := range verbReads {
-				if key.objID != id {
-					continue
-				}
-				if verb := live.verbByID(key.id); verb != nil {
+		}
+		for key := range verbReads {
+			w := footprint.get(key.objID)
+			if w == nil {
+				continue
+			}
+			if w.img != nil {
+				if verb := w.img.verbByID(key.id); verb != nil {
 					verbReads[key] = verb.version
-				} else {
-					delete(verbReads, key)
+					continue
 				}
 			}
+			delete(verbReads, key)
 		}
 		store.mu.RUnlock()
 	}

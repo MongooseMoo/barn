@@ -6,6 +6,60 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func TestBoundaryRenewSkipsEmptyReadSets(t *testing.T) {
+	store := newBoundaryRenewStore(t)
+	tx := store.BeginSnapshot(0)
+	defer tx.Release()
+	// A previous slice may have passed along storage without any entries.
+	tx.propertyReads = make(map[propertyReadKey]uint64)
+	next, published, ec := tx.CommitAndRenewCarryingReads()
+	defer next.Release()
+	if ec != types.E_NONE || published || next == tx {
+		t.Fatalf("empty boundary = %v, published = %v", ec, published)
+	}
+	if next.scalarReads != nil || next.relationshipReads != nil || next.propertyReads != nil ||
+		next.propertyScans != nil || next.propertyShapeScans != nil || next.verbReads != nil || next.verbScans != nil {
+		t.Fatal("empty boundary allocated read maps")
+	}
+}
+
+func TestBoundaryRenewRebasesManyObjects(t *testing.T) {
+	s := NewStore()
+	const count = objIDSetLinearMax + 3
+	for i := range count {
+		id := types.ObjID(i)
+		if err := s.Add(NewObject(id, 0)); err != nil {
+			t.Fatal(err)
+		}
+		mustOK(t, s.DirectTxn().DefineProperty(id, "p", NewProperty(types.NewInt(0), 0, PropRead|PropWrite, false, true)))
+		addVerbT(t, s, id, []string{"look"}, VerbRead|VerbExecute)
+	}
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	for i := range count {
+		id := types.ObjID(i)
+		_, ec := tx.PropertyValue(id, "p")
+		mustOK(t, ec)
+		if _, _, err := tx.FindVerb(id, "look"); err != nil {
+			t.Fatal(err)
+		}
+		if i != 0 {
+			mustOK(t, tx.SetPropertyValue(id, "p", types.NewInt(1)))
+			mustOK(t, tx.SetVerbCode(id, "look", []string{"return 1;"}))
+		}
+	}
+	next, published, ec := tx.CommitAndRenewCarryingReads()
+	defer next.Release()
+	if ec != types.E_NONE || !published || len(next.verbReads) != count || len(next.propertyReads) != count {
+		t.Fatalf("renew = %v, published = %v, verbs = %d, properties = %d", ec, published, len(next.verbReads), len(next.propertyReads))
+	}
+	mustOK(t, next.validateReads())
+	mustOK(t, s.DirectTxn().SetVerbCode(1, "look", []string{"return 2;"}))
+	if ec := next.validateReads(); ec != types.E_INVARG {
+		t.Fatalf("carried verb failed to conflict: %v", ec)
+	}
+}
+
 func TestBoundaryRenewPreservesResolutionDependencies(t *testing.T) {
 	for _, kind := range []string{"property-shape", "verb-memo"} {
 		t.Run(kind, func(t *testing.T) {
