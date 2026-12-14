@@ -382,13 +382,15 @@ def failed_programs(chunk: list[dict], results: dict | None) -> list[dict]:
 
 
 def toast_self_retry(chunk: list[dict], results: dict | None) -> list[dict]:
-    """The programs of a toast-self session whose failure names no step: in
-    a session that keeps one Toast server, a test after one that panicked
-    Toast fails before it starts ("Managed server exited unexpectedly"), so
-    they are run again."""
-    unsettled = [name for name, result in (results or {}).items()
-                 if TEST_PREFIX in name and result["outcome"] == "failed" and failing_step(result["message"]) is None]
-    return [program for program in chunk if any(program["name"] in name for name in unsettled)]
+    """The programs of a toast-self session with no settled result: in a
+    session that keeps one Toast server, a test after one that panicked
+    Toast fails before it starts ("Managed server exited unexpectedly"),
+    naming no step, and the harness then runs none of the session's later
+    tests (moo-conformance plugin.py _record_managed_lifecycle_failure), so
+    both are run again."""
+    settled = [name for name, result in (results or {}).items()
+               if TEST_PREFIX in name and (result["outcome"] != "failed" or failing_step(result["message"]) is not None)]
+    return [program for program in chunk if not any(program["name"] in name for name in settled)]
 
 
 def only_known_981(logged: dict) -> bool:
@@ -456,7 +458,9 @@ def classify(programs: list[dict], sessions: list[tuple[str, list[dict], dict | 
                 row["kind"] = "converted"
         if row["kind"] == "divergence":
             row["class"] = failure_class(row["direction"], row["message"])
-    rows = [row for row in rows if row["direction"] != TOAST_SELF or row["kind"] in ("missing", "skipped")]
+    last_self = {row["name"]: index for index, row in enumerate(rows) if row["direction"] == TOAST_SELF}
+    rows = [row for index, row in enumerate(rows) if row["direction"] != TOAST_SELF
+            or (last_self[row["name"]] == index and row["kind"] in ("missing", "skipped"))]
     if any(row["kind"] in ("missing", "skipped") for row in rows):
         problems.append("a generated test has no pass or failure in a session")
     return rows, problems

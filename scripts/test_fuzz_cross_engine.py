@@ -246,6 +246,22 @@ class OracleFailsTests(unittest.TestCase):
         self.assertEqual(problems, [])
         self.assertEqual([row["kind"] for row in rows], ["oracle-fails"] * 3)
 
+    def test_toast_self_tests_the_harness_did_not_run_after_a_lifecycle_failure_are_retried(self):
+        # After the managed lifecycle failure the harness runs no more of the
+        # session's tests (moo-conformance plugin.py
+        # _record_managed_lifecycle_failure), so a program after the victim
+        # has no result at all (run 49245381026: 176 such programs, "missing").
+        programs = run_programs()
+        stopped = {name: result for name, result in junit_results(RUN_TOAST_SELF).items()
+                   if RUN_981[2] not in name}
+        retry = toast_self_retry(programs, stopped)
+        self.assertEqual([row["name"] for row in retry], RUN_981[1:])
+        rows, problems = classify(programs, [("toast-first", programs, junit_results(FIXED_TOAST_FIRST)),
+                                             (TOAST_SELF, programs, stopped),
+                                             (TOAST_SELF, retry, junit_results(FIXED_TOAST_SELF))])
+        self.assertEqual(problems, [])
+        self.assertEqual([row["kind"] for row in rows], ["oracle-fails"] * 3)
+
 
 class ConvertedTests(unittest.TestCase):
     def test_barn_first_boot_failure_is_converted_only_when_its_chunk_left_out_tasks_only_for_981(self):
