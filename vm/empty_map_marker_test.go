@@ -81,3 +81,32 @@ func TestEmptyMapMarkerAsMapBuiltinKey(t *testing.T) {
 		})
 	}
 }
+
+// Toast's become_integer and become_float (numbers.cc) have no TYPE_NONE case:
+// they log "Impossible var type: 6" and succeed, so toint(), toobj() and
+// tofloat() of ^ or $ on an empty map return an integer, an object and a float. Toast leaves the value
+// uninitialized, so only the type is pinned. Expected results were read from
+// the WSL Toast oracle (ToastStunt 2.8.0_7).
+func TestEmptyMapMarkerNumericConversion(t *testing.T) {
+	tests := []struct {
+		name   string
+		source string
+		want   string
+	}{
+		// Nightly fuzz ToastDifferential input (issue #2249), reduced to its
+		// failing statement.
+		{"issue 2249 fuzz input", "n = 0; try if (`[] ! E_INVARG => 18446744073709551615'[tofloat(``^ ! ANY => n' ! ANY')[n..n]]) endif except e (ANY) return e[1..3]; endtry", `{E_TYPE, "Type mismatch (expected list, map or string; got float)", {{132, 138, 130}, 9}}`},
+		{"tofloat", `x = {}; try return [][(x = {typeof(tofloat(^)), typeof(tofloat($))}) && 99]; except (ANY) return x; endtry`, `{9, 9}`},
+		{"toint", `x = {}; try return [][(x = {typeof(toint(^)), typeof(toint($))}) && 99]; except (ANY) return x; endtry`, `{0, 0}`},
+		{"toobj", `x = {}; try return [][(x = {typeof(toobj(^))}) && 99]; except (ANY) return x; endtry`, `{1}`},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			result := runBytecodeProgram(t, test.source, nil, nil)
+			if result.Flow != types.FlowReturn || result.Error != types.E_NONE || result.Val.String() != test.want {
+				t.Fatalf("result = flow %v, value %v, error %v; want %s", result.Flow, result.Val, result.Error, test.want)
+			}
+		})
+	}
+}

@@ -179,6 +179,12 @@ func tointValue(val types.Value) (types.Value, bool) {
 		i, _ := toastParseNumber(val.Str(), true)
 		return types.NewInt(i), true
 
+	case types.TYPE_NONE:
+		// Toast's become_integer (numbers.cc) has no TYPE_NONE case: it logs
+		// "Impossible var type" and succeeds, so toint() of the value ^
+		// gives on an empty map is an integer (Toast's is uninitialized).
+		return types.NewInt(0), true
+
 	default:
 		// Cannot convert this type to int
 		return types.None, false
@@ -216,6 +222,12 @@ func builtinTofloat(ctx *Execution, args []types.Value) types.Result {
 			return types.Err(types.E_INVARG)
 		}
 		return types.Ok(types.NewFloat(f))
+
+	case types.TYPE_NONE:
+		// Toast's become_float (numbers.cc) has no TYPE_NONE case: it logs
+		// "Impossible var type" and succeeds, so tofloat() of the value ^
+		// gives on an empty map is a float (Toast's is uninitialized).
+		return types.Ok(types.NewFloat(0))
 
 	default:
 		// Cannot convert this type to float
@@ -277,6 +289,11 @@ func builtinToobj(ctx *Execution, args []types.Value) types.Result {
 		str, _ = strings.CutPrefix(str, "#")
 		i, _ := toastParseNumber(str, false)
 		return types.Ok(types.NewObj(types.ObjID(i)))
+
+	case types.TYPE_NONE:
+		// bf_toobj (objects.cc) uses become_integer, which succeeds on
+		// TYPE_NONE with an uninitialized number; see tointValue.
+		return types.Ok(types.NewObj(0))
 
 	default:
 		return types.Err(types.E_TYPE)
