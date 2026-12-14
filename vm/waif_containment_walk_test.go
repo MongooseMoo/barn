@@ -50,6 +50,28 @@ func TestWaifContainmentWalkPreservesOrderAndIdentity(t *testing.T) {
 	}
 }
 
+func TestWaifContainmentSparseMapAllocations(t *testing.T) {
+	tx := dbstore.NewStore().BeginSnapshot(0)
+	defer tx.Release()
+	target := types.NewWaif(0, 0)
+	pairs := make([][2]types.Value, 256)
+	for i := range pairs {
+		pairs[i] = [2]types.Value{types.NewInt(int64(i)), types.NewInt(1)}
+	}
+	pairs[42][1] = target
+	base := types.NewMap(pairs)
+	check := func() types.Value { return base.MapSet(types.NewInt(1), types.NewAnon(2)) }
+	create := testing.AllocsPerRun(20, func() { _ = check() })
+	walk := testing.AllocsPerRun(20, func() {
+		if found, ec := containsWaif(tx, check(), target); !found || ec != types.E_NONE {
+			t.Fatalf("containsWaif = %v, %v", found, ec)
+		}
+	})
+	if walk > create {
+		t.Fatalf("cold containment walk added %.0f allocations", walk-create)
+	}
+}
+
 func TestWaifClassPropertySpellingStillValidatesEachLookup(t *testing.T) {
 	s := dbstore.NewStore()
 	direct := s.DirectTxn()

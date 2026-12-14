@@ -139,7 +139,7 @@ func containsWaifVisited(tx *dbstore.StoreTxn, val types.Value, waif types.Value
 	case types.TYPE_MAP:
 		var found bool
 		ec := types.E_NONE
-		val.VisitMapPairs(func(key, value types.Value) bool {
+		val.VisitMapFinalizablePairs(func(key, value types.Value) bool {
 			found, ec = containsWaifVisited(tx, key, waif, visited)
 			if found || ec != types.E_NONE {
 				return false
