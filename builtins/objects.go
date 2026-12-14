@@ -106,7 +106,6 @@ func builtinCreate(ctx *Execution, args []types.Value) types.Result {
 	// -1 ($nothing) is valid as a solo parent (means no parent)
 	// -1 ($nothing) in a list is E_INVARG
 	// Other negative IDs and non-existent objects are E_INVARG.
-	validParents := []types.ObjID{}
 	for _, parentID := range parents {
 		if parentID < -1 {
 			return types.Err(types.E_INVARG)
@@ -116,15 +115,14 @@ func builtinCreate(ctx *Execution, args []types.Value) types.Result {
 				// $nothing in a parent list is invalid
 				return types.Err(types.E_INVARG)
 			}
-			// $nothing as solo parent means "no parent" - skip it
-			continue
+			// The only removable entry is a scalar $nothing.
+			parents = nil
+			break
 		}
 		if !validForRead(ctx, parentID) {
 			return types.Err(types.E_INVARG)
 		}
-		validParents = append(validParents, parentID)
 	}
-	parents = validParents
 
 	// Anonymous objects cannot have $nothing as owner.
 	if anonymous && owner == types.ObjNothing {
@@ -171,23 +169,25 @@ func builtinCreate(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	// Parent conflicts are reported only after owner and parent permissions.
-	seenParents := make(map[types.ObjID]bool)
-	for _, parentID := range parents {
-		if seenParents[parentID] {
+	tx := readTxn(ctx)
+	if len(parents) > 1 {
+		seenParents := make(map[types.ObjID]bool, len(parents))
+		for _, parentID := range parents {
+			if seenParents[parentID] {
+				return types.Err(types.E_INVARG)
+			}
+			seenParents[parentID] = true
+		}
+		duplicateProps, errCode := tx.HasDuplicateDefinedPropertyAmong(parents)
+		if errCode != types.E_NONE {
+			return types.Err(errCode)
+		}
+		if duplicateProps {
 			return types.Err(types.E_INVARG)
 		}
-		seenParents[parentID] = true
-	}
-	duplicateProps, errCode := readTxn(ctx).HasDuplicateDefinedPropertyAmong(parents)
-	if errCode != types.E_NONE {
-		return types.Err(errCode)
-	}
-	if duplicateProps {
-		return types.Err(types.E_INVARG)
 	}
 
 	var newID types.ObjID
-	tx := readTxn(ctx)
 	if !ctx.LiveStoreMutated && !anonymous {
 		// Decentralized create: stage the new NUMBERED object so it commits on the fast
 		// path. No live mutation, no adopt — the staged object is in the txn cache for

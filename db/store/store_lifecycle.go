@@ -28,11 +28,7 @@ func (s *Store) createAnonymous(parents []types.ObjID, owner types.ObjID) (types
 	s.anonCreations.Add(1)
 	obj.properties = s.copyInheritedPropertiesLocked(obj.parents, obj.owner)
 	s.shareCreatedProperties(obj.properties)
-	// The new object's inherited slots hold its parents' values, and the index
-	// that tracks numbered holders does not see an anonymous one.
-	for _, prop := range obj.properties.all() {
-		s.MarkFinalizersEscaped(prop.value)
-	}
+	// Inherited slots are clear placeholders with no finalizers to escape.
 	stampObjectAll(obj, ts)
 
 	// Snapshot the numbered parents before attachChildToParentsLocked mutates
