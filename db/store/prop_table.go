@@ -7,6 +7,7 @@ import (
 	"iter"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/MongooseMoo/barn/types"
 )
@@ -62,6 +63,27 @@ func (s *propState) editor() *propEdit {
 type propShape struct {
 	keys  []string
 	index map[string]int32
+	// One immutable shape whose keys are all present in this one.
+	includes atomic.Pointer[propShape]
+}
+
+// covers checks immutable names only. Remember one successful comparison
+// per shape so a chain of distinct classes does not keep rescanning every
+// ancestor's inherited names on each create.
+func (s *propShape) covers(other *propShape) bool {
+	if s == other || s.includes.Load() == other {
+		return true
+	}
+	if len(s.keys) <= len(other.keys) {
+		return false
+	}
+	for _, name := range other.keys {
+		if _, ok := s.index[name]; !ok {
+			return false
+		}
+	}
+	s.includes.Store(other)
+	return true
 }
 
 // propBase is a shape plus the owner and perms of each unwritten slot.
@@ -216,12 +238,16 @@ func (t propTable) privateCount() int {
 // or remove the slot it is visiting; each slot present throughout is visited
 // once.
 func (t propTable) all() iter.Seq2[string, Property] {
+	return t.slots(true)
+}
+
+func (t propTable) slots(includeBase bool) iter.Seq2[string, Property] {
 	return func(yield func(string, Property) bool) {
 		s := t.s
 		if s == nil {
 			return
 		}
-		if base := s.base; base != nil {
+		if base := s.base; includeBase && base != nil {
 			for i, key := range base.shape.keys {
 				if prop, found := s.lookupBase(int32(i)); found && !yield(key, prop) {
 					return
@@ -280,10 +306,9 @@ func (s *propState) walkOverflow(yield func(string, Property) bool) {
 	})
 }
 
-// inheritedBase returns this table's base when its placeholders are exactly
-// the slots a child owned by owner inherits. Values, definitions and versions
-// do not pass to the child; changed metadata and shapes use the ordinary walk.
-func (t propTable) inheritedBase(owner types.ObjID) *propBase {
+// inheritedBase keeps an unchanged shape even if ownership or permissions
+// differ. Values, definitions and versions do not pass to the child.
+func (t propTable) inheritedBase(owner types.ObjID, pool *lockedPropPool) *propBase {
 	s := t.s
 	if s == nil || s.base == nil || s.overCount != 0 || s.gone != 0 {
 		return nil
@@ -291,16 +316,37 @@ func (t propTable) inheritedBase(owner types.ObjID) *propBase {
 	base := s.base
 	for i, perms := range base.perms {
 		if perms.Has(PropChown) && base.owners[i] != owner {
-			return nil
+			return s.deriveBase(owner, pool)
 		}
 	}
 	if !s.set.walk(func(slot setSlot) bool {
 		prop := inheritedSlot(slot.prop, owner)
 		return prop.owner == base.owners[slot.idx] && prop.perms == base.perms[slot.idx]
 	}) {
-		return nil
+		return s.deriveBase(owner, pool)
 	}
 	return base
+}
+
+// Reuse the pool's scratch slices and intern just the changed metadata.
+// Overrides can add or remove PropChown, so apply them after the base.
+func (s *propState) deriveBase(owner types.ObjID, pool *lockedPropPool) *propBase {
+	pool.mu.Lock()
+	defer pool.mu.Unlock()
+	p := pool.pool
+	p.owners = append(p.owners[:0], s.base.owners...)
+	p.perms = append(p.perms[:0], s.base.perms...)
+	for i, perms := range p.perms {
+		if perms.Has(PropChown) {
+			p.owners[i] = owner
+		}
+	}
+	s.set.walk(func(slot setSlot) bool {
+		prop := inheritedSlot(slot.prop, owner)
+		p.owners[slot.idx], p.perms[slot.idx] = prop.owner, prop.perms
+		return true
+	})
+	return p.base(s.base.shape, p.owners, p.perms)
 }
 
 // clone returns an independent table sharing the immutable base and chunks.

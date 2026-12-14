@@ -6,14 +6,15 @@ import (
 )
 
 func (s *Store) copyInheritedPropertiesLocked(parents []types.ObjID, owner types.ObjID) propTable {
-	return copyInheritedProperties(parents, owner, s.liveObjectLocked)
+	return s.copyInheritedProperties(parents, owner, s.liveObjectLocked)
 }
 
 // copyInheritedProperties keeps the same breadth-first precedence and visits
 // every ancestor even when the first table can supply a shared base. The txn
 // reader records its dependencies on each visit; the live reader holds s.mu.
-func copyInheritedProperties(parents []types.ObjID, owner types.ObjID, object func(types.ObjID) *Object) propTable {
+func (s *Store) copyInheritedProperties(parents []types.ObjID, owner types.ObjID, object func(types.ObjID) *Object) propTable {
 	var result propTable
+	var covered *propShape
 	visited := make(map[types.ObjID]bool)
 	var inline [8]types.ObjID
 	queue := append(inline[:0], parents...)
@@ -32,13 +33,29 @@ func copyInheritedProperties(parents []types.ObjID, owner types.ObjID, object fu
 		}
 		queue = append(queue, current.parents...)
 		if result.s == nil {
-			if base := current.properties.inheritedBase(owner); base != nil {
+			if base := current.properties.inheritedBase(owner, &s.propPool); base != nil {
 				result = propTable{s: &propState{base: base}}
+				covered = base.shape
 				continue
 			}
 			result = newPropTable()
 		}
-		for name, prop := range current.properties.all() {
+		// Retain one shape whose full key set is in the result. Each
+		// ancestor can narrow it to its own base even if the owners differ.
+		// Newly added names outside the base still need the union walk.
+		includeBase := true
+		if a := current.properties.s; a != nil && a.base != nil {
+			if covered != nil && covered.covers(a.base.shape) {
+				covered = a.base.shape
+				if a.overCount == 0 {
+					continue
+				}
+				includeBase = false
+			} else if a.gone == 0 {
+				covered = a.base.shape
+			}
+		}
+		for name, prop := range current.properties.slots(includeBase) {
 			// Keys are canonical on every object, so a direct hit suffices.
 			if _, exists := result.lookup(name); exists {
 				continue

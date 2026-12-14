@@ -284,7 +284,7 @@ func (tx *StoreTxn) dropStagedSlotsNotKept(obj *Object, w *objectWrites, moved t
 }
 
 func (tx *StoreTxn) copyInheritedProperties(parents []types.ObjID, owner types.ObjID) propTable {
-	return copyInheritedProperties(parents, owner, func(id types.ObjID) *Object {
+	return tx.store.copyInheritedProperties(parents, owner, func(id types.ObjID) *Object {
 		current := tx.object(id)
 		if validLiveObject(current) {
 			tx.markPropertyScan(id, current)
