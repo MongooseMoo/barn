@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"runtime"
 	"testing"
 	"time"
 
@@ -57,9 +56,8 @@ func (a commitCounterDelta) sub(b commitCounterDelta) commitCounterDelta {
 //	                 contention; this row MUST show nonzero conflicts and retries,
 //	                 which proves the instrument actually observes aborts/retries.
 //
-// This is a measurement harness; the t.Logf table (run with -v) is the
-// deliverable. The change under test is observation-only — it does not alter any
-// control flow.
+// Only the two-worker write-contend1 row synchronizes the first two reads.
+// Its timing includes that wait. Other rows run without synchronization.
 func TestConcurrencyContentionMatrix(t *testing.T) {
 	if testing.Short() {
 		t.Skip("contention matrix skipped in -short")
@@ -67,10 +65,7 @@ func TestConcurrencyContentionMatrix(t *testing.T) {
 
 	const n = 32            // fixed task count
 	const readLoop = 200000 // arithmetic body for the read-only ceiling
-	// Write workloads keep the body small (commit-dominated) but NONZERO: the loop
-	// sits between the early property read and the write+commit, widening the window
-	// so concurrent contended tasks overlap on the same read version and actually
-	// abort/retry. loop==0 collapses that window and conflicts never materialize.
+	// The loop widens the overlap window but cannot guarantee a conflict.
 	const writeLoop = 40000
 	workerCounts := []int{1, 2, 4, 8, 16, 32}
 
@@ -100,18 +95,15 @@ func TestConcurrencyContentionMatrix(t *testing.T) {
 		// Serial baseline uses the same dynamic-property workload as the pool runs
 		// (so the speedup compares like with like); its counter delta is discarded.
 		serial, _ := measureWriteWorkersDistinctCounted(t, n, distinct, writeLoop, false /*pool*/, 1)
-		var maxDelta commitCounterDelta
+		var pair commitCounterDelta
 		for _, w := range workerCounts {
 			pool, d := measureWriteWorkersDistinctCounted(t, n, distinct, writeLoop, true /*pool*/, w)
 			row(label, w, serial, pool, d)
-			if d.conflicts > maxDelta.conflicts {
-				maxDelta.conflicts = d.conflicts
-			}
-			if d.retries > maxDelta.retries {
-				maxDelta.retries = d.retries
+			if w == 2 {
+				pair = d
 			}
 		}
-		return maxDelta
+		return pair
 	}
 
 	// 2. write-disjoint (distinct == n): no real conflict expected.
@@ -119,20 +111,8 @@ func TestConcurrencyContentionMatrix(t *testing.T) {
 	// 3a. write-contended, K-way representative (distinct == 4).
 	runWriteWorkload("write-contend4", 4)
 	// 3b. write-contended, fully contended (distinct == 1): the gate row.
-	contendedMax := runWriteWorkload("write-contend1", 1)
-
-	// The gate: the fully-contended pool run MUST produce real MVCC conflicts and
-	// retries, otherwise the instrument is not actually observing aborts. Real
-	// concurrency requires >=2 schedulable threads; skip the assertion only when
-	// the machine cannot provide it.
-	if cores := runtime.GOMAXPROCS(0); cores < 2 {
-		t.Logf("GOMAXPROCS=%d (<2): skipping nonzero-conflict assertion (no real concurrency)", cores)
-		return
-	}
-	if contendedMax.conflicts == 0 {
-		t.Fatalf("fully-contended (distinct=1) workload produced zero commit conflicts across the worker sweep; instrument not observing aborts")
-	}
-	if contendedMax.retries == 0 {
-		t.Fatalf("fully-contended (distinct=1) workload produced zero commit retries across the worker sweep; instrument not observing retries")
+	pair := runWriteWorkload("write-contend1", 1)
+	if pair.conflicts == 0 || pair.retries == 0 || pair.successes != n {
+		t.Fatalf("two workers sharing one counter: %+v, want conflicts, retries and %d successes", pair, n)
 	}
 }

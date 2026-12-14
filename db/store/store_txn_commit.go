@@ -90,16 +90,22 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 	verbReads := cloneBoundaryReads(tx.verbReads)
 	verbScans := cloneBoundaryReads(tx.verbScans)
 
-	var taskReads map[int64]TaskRow
+	var taskReads taskRowSet
 	var externalEpoch uint64
 	if tx.meta != nil {
-		taskReads = maps.Clone(tx.meta.taskReads)
+		// A published row subsumes its earlier read. Build the carry set
+		// before commit consumes the writes, and use it only on success.
+		for id, row := range tx.meta.taskReads.all {
+			if _, written := tx.StagedTaskRow(id); !written {
+				taskReads.set(id, row)
+			}
+		}
 		externalEpoch = tx.meta.externalEpoch
 	}
 	// The exclusive boundary orders earlier external reads before the effect.
 	// That effect may itself write externally and move the epoch.
 	externalRead := tx.externalRead && !tx.gateExempt
-	next, publishedWrites, errCode = tx.commitAndRenew(taskReads)
+	next, publishedWrites, errCode = tx.CommitAndRenew()
 	if errCode != types.E_NONE {
 		return next, publishedWrites, errCode
 	}
@@ -198,7 +204,7 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 	next.propertyShapeScans = propertyShapeScans
 	next.verbReads = verbReads
 	next.verbScans = verbScans
-	if len(taskReads) > 0 {
+	if taskReads.have {
 		next.ensureMeta().taskReads = taskReads
 	}
 	if externalRead {
@@ -218,10 +224,6 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 // intact. The replacement preserves an escalation-gate exemption held by the
 // caller's current runtime attempt.
 func (tx *StoreTxn) CommitAndRenew() (next *StoreTxn, publishedWrites bool, errCode types.ErrorCode) {
-	return tx.commitAndRenew(nil)
-}
-
-func (tx *StoreTxn) commitAndRenew(taskReads map[int64]TaskRow) (next *StoreTxn, publishedWrites bool, errCode types.ErrorCode) {
 	if tx == nil || tx.store == nil {
 		return tx, false, types.E_INVARG
 	}
@@ -238,7 +240,7 @@ func (tx *StoreTxn) commitAndRenew(taskReads map[int64]TaskRow) (next *StoreTxn,
 			// A coarse builtin's renewal; the boundary marks its own point.
 			tx.diag.point = CommitCoarse
 		}
-		if errCode := tx.commit(taskReads); errCode != types.E_NONE {
+		if errCode := tx.Commit(); errCode != types.E_NONE {
 			return tx, false, errCode
 		}
 	}
@@ -313,11 +315,7 @@ func (tx *StoreTxn) acquireSharedCommitGate(storage *commitgate.Grant) (*commitg
 	return grant, nil
 }
 
-func (tx *StoreTxn) Commit() types.ErrorCode {
-	return tx.commit(nil)
-}
-
-func (tx *StoreTxn) commit(carryTaskReads map[int64]TaskRow) (commitErr types.ErrorCode) {
+func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 	if tx == nil {
 		return types.E_NONE
 	}
@@ -335,16 +333,8 @@ func (tx *StoreTxn) commit(carryTaskReads map[int64]TaskRow) (commitErr types.Er
 	}
 	// The task rows this commit publishes go to the observer once every lock
 	// below is released: registered first, this runs last.
-	var published []PublishedTaskRow
-	defer func() {
-		// A row this commit published is the transaction's own write: it is
-		// serialized before any later writer of that row, so its earlier read is
-		// subsumed and no longer carried. Rows read but not written stay carried.
-		for _, row := range published {
-			delete(carryTaskReads, row.ID)
-		}
-		tx.store.notifyTaskRows(published)
-	}()
+	var published taskRowPublication
+	defer published.notify()
 	if !tx.hasObjectWrites() {
 		tx.store.commitAttempts.Add(1)
 		published, commitErr = tx.commitTaskRowsOnly()
@@ -458,8 +448,8 @@ func (tx *StoreTxn) commit(carryTaskReads map[int64]TaskRow) (commitErr types.Er
 	// it orders this commit against other task-row commits and adds no
 	// exclusion to the object commit above. Nothing is published yet, so a lost
 	// row validation here leaves no trace.
-	hasTaskReads := tx.meta != nil && len(tx.meta.taskReads) > 0
-	hasTaskWrites := tx.staged != nil && len(tx.staged.taskWrites) > 0
+	hasTaskReads := tx.meta != nil && tx.meta.taskReads.have
+	hasTaskWrites := tx.staged != nil && tx.staged.taskWrites.have
 	if hasTaskReads || hasTaskWrites {
 		s.tasks.mu.Lock()
 		defer s.tasks.mu.Unlock()

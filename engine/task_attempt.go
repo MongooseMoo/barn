@@ -167,7 +167,8 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	// The task's own row: a kill that committed since the last slice stops it,
 	// and a resume's value is what its suspend() returns. The attempt's commit
 	// validates the version read here.
-	ownRow, hasOwnRow := s.readOwnRow(t, ctx.StoreTxn)
+	startTxn := ctx.StoreTxn
+	ownRow, hasOwnRow := s.readOwnRow(t, startTxn)
 	switch {
 	case hasOwnRow && ownRow.Status == dbstore.TaskRowKilled:
 		t.Kill()
@@ -300,10 +301,13 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	}
 
 	if hasOwnRow {
-		// Read the row again: a commit boundary inside the slice started a new
-		// transaction, which has not read it. A kill_task() that committed since
-		// the slice began stops the task here, publishing nothing.
-		if row, ok := s.readOwnRow(t, ctx.StoreTxn); ok && row.Status == dbstore.TaskRowKilled {
+		// Only a renewal can need a new published observation. The original
+		// transaction already validates its first read at commit.
+		row, staged := ctx.StoreTxn.StagedTaskRow(t.ID)
+		if ctx.StoreTxn != startTxn && !staged {
+			row, _ = s.readOwnRow(t, ctx.StoreTxn)
+		}
+		if row.Status == dbstore.TaskRowKilled {
 			s.discardCreatedForks(t)
 			builtins.DiscardPendingEffects(s.session.NewExecution(ctx, &t.State))
 			t.Kill()
@@ -377,6 +381,8 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 			t.Result = result
 			committed = false
 			isolationprobe.MarkFailed(ctx)
+		} else if hasOwnRow && result.Flow != types.FlowSuspend {
+			t.rowFinished.Store(true)
 		}
 	}
 	if tl != nil {
