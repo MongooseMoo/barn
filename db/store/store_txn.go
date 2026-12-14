@@ -50,14 +50,14 @@ type txnStagedWrites struct {
 	createdObjects            map[types.ObjID]*Object
 	createdOver               map[types.ObjID]*Object // numbered tombstones the staged creates may replace
 	recycleWrites             map[types.ObjID]bool
-	taskWrites                map[int64]TaskRow
+	taskWrites                taskRowSet
 }
 
 func (s *txnStagedWrites) empty() bool {
 	return len(s.scalarWrites) == 0 && len(s.relationshipWrites) == 0 && len(s.propertyDefines) == 0 &&
 		len(s.propertyDefinitionDeletes) == 0 && len(s.propertyRenames) == 0 && len(s.propertyDeletes) == 0 &&
 		len(s.verbWrites) == 0 && len(s.verbDeletes) == 0 && len(s.createdObjects) == 0 &&
-		len(s.recycleWrites) == 0 && len(s.taskWrites) == 0
+		len(s.recycleWrites) == 0 && !s.taskWrites.have
 }
 
 func (s *txnStagedWrites) hasObjectWrites() bool {
@@ -104,8 +104,8 @@ type txnMeta struct {
 	gateWait           func(time.Duration, bool)
 	commitContext      context.Context
 	// taskReads holds the first observed row and its validation version
-	// (zero for a missing row). Renewals that carry reads copy this map.
-	taskReads     map[int64]TaskRow
+	// (zero for a missing row). Renewals that carry reads copy this set.
+	taskReads     taskRowSet
 	externalEpoch uint64
 	holdClock     uint64
 	verbMemoHits  []verbResolveKey
@@ -524,7 +524,7 @@ func (tx *StoreTxn) readPublishedAfter(clock uint64) bool {
 }
 
 func (tx *StoreTxn) hasStagedWrites() bool {
-	return tx != nil && (tx.hasObjectWrites() || (tx.staged != nil && len(tx.staged.taskWrites) > 0))
+	return tx != nil && (tx.hasObjectWrites() || (tx.staged != nil && tx.staged.taskWrites.have))
 }
 
 // hasObjectWrites reports staged writes other than task rows.

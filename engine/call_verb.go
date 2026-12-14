@@ -506,6 +506,8 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 		if errCode := ctx.StoreTxn.Commit(); errCode != types.E_NONE {
 			result = types.Err(errCode)
 			committed = false
+		} else if hasOwnRow && result.Flow != types.FlowSuspend {
+			t.rowFinished.Store(true)
 		}
 	}
 	gate.release(ctx.StoreTxn)

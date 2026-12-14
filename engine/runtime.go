@@ -227,7 +227,7 @@ func newRuntimeWithRegistry(store *dbstore.Store, options config.Options, worker
 	s.scheduler.SetCatalog(manager.Unfinished)
 	if store != nil {
 		manager.SetTaskRows(store)
-		store.SetTaskRowObserver(s.applyTaskRows)
+		store.SetTaskSchedulingObserver(s.applyTaskRows)
 	}
 	limit := options.AdmissionLimit
 	if limit == 0 {

@@ -18,6 +18,9 @@ type Task struct {
 	launchVerb verbLaunchMetadata
 	machine    *vm.VM
 	catalog    *TaskManager
+	// rowFinished lets settlement skip the fallback removal after a
+	// successful finish publication. The execution lease can end later.
+	rowFinished atomic.Bool
 	// profileContext holds the goroutine labels for this task's immutable
 	// identity. Only the holder of the execution lease accesses it.
 	profileContext context.Context

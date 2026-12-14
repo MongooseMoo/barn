@@ -341,8 +341,8 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 	next.propertyShapeScans = maps.Clone(tx.propertyShapeScans)
 	next.verbReads = maps.Clone(tx.verbReads)
 	next.verbScans = maps.Clone(tx.verbScans)
-	if tx.meta != nil && len(tx.meta.taskReads) > 0 {
-		next.ensureMeta().taskReads = maps.Clone(tx.meta.taskReads)
+	if tx.meta != nil && tx.meta.taskReads.have {
+		next.ensureMeta().taskReads = tx.meta.taskReads.clone()
 	}
 	next.externalRead = tx.externalRead
 	if tx.externalRead && tx.meta != nil {

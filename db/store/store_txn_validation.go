@@ -92,9 +92,9 @@ func (tx *StoreTxn) validateReadsLocked() types.ErrorCode {
 
 // snapshotStillCurrentLocked reports whether the store clock is still at this
 // transaction's snapshot. Every publication moves the clock once its images
-// are in place (publishStagedLocked, bumpClock), and the locks the caller
-// holds exclude a publication in flight, so an unmoved clock means every
-// clock-versioned read the transaction made is still the live version. A
+// are in place (publishStagedLocked, bumpClock). Object validators exclude
+// publications in flight. An own-row finish holds the row lock and orders
+// itself before any object-only publication still in flight. A
 // transaction whose snapshot may hold part of an exclusive attempt
 // (overlapsHold), that mutated the live store itself, or that carries reads
 // made on an earlier snapshot is always checked in full.
