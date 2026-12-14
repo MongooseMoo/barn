@@ -1,12 +1,10 @@
 package store
 
 import (
-	"context"
 	"slices"
 	"sort"
 	"strconv"
 
-	"github.com/MongooseMoo/barn/internal/commitgate"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -99,95 +97,10 @@ func (s *Store) Snapshot() Snapshot {
 // is additionally seeded by values persisted outside the object store, and
 // returns the same plan's value rewriter for those external surfaces.
 func (s *Store) SnapshotWithRoots(roots []types.Value) (Snapshot, SnapshotValueRewriter) {
-	// A decentralized commit publishes each object image separately while holding
-	// commitGate for reading. Exclude commits for the complete snapshot walk so a
-	// checkpoint can never combine images from opposite sides of one transaction.
-	// Keep the established lock order (commitGate, then s.mu) used by Commit.
-	grant, _ := s.commitGate.Acquire(context.Background(), commitgate.Exclusive)
-	defer grant.Release()
-	s.noteExclusiveGrant()
-
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	snapshot := Snapshot{
-		MaxObject:            s.maxObjectID(),
-		Objects:              make(map[types.ObjID]*SnapshotObject, s.dir.len()),
-		PropertyNames:        make(map[types.ObjID][]string, s.dir.len()),
-		PendingFinalizations: s.pendingFinalizationsForSnapshotLocked(roots),
-	}
-
-	// Build the anonymous-object serialization plan. Anonymous objects live
-	// out-of-band (s.anonObjects), keyed by their identity id, and never occupy a
-	// regular numeric id. ToastStunt assigns them above-max serialization ids at
-	// dump time and rewrites the _TYPE_ANON references that reach them to point at
-	// those ids; the dump then emits the objects in batches after the regular
-	// objects. We mirror that exactly:
-	//   - find which anon objects are reference-reachable from live property values
-	//   - assign each reachable anon object a serialization id starting at maxObj+1
-	//   - rewrite every _TYPE_ANON reference: reachable -> serialization id,
-	//     unreachable/missing -> NOTHING (-1), matching Toast's db_write_anonymous
-	//     is_valid==false path (a dangling anon value serializes as #-1, allocating
-	//     no slot and passing VALIDATE).
-	plan := s.planAnonymousSerializationLocked(roots)
-	// Capture external task roots while the publication barrier is still held.
-	// The returned rewriter must never consult their later live WAIF state.
-	for _, value := range roots {
-		plan.rewriteValue(value)
-	}
-	for i, value := range snapshot.PendingFinalizations {
-		if rewritten, changed := plan.rewriteValue(value); changed {
-			snapshot.PendingFinalizations[i] = rewritten
-		}
-	}
-
-	// propertyNames must be computed over the live objects so parent-chain walks
-	// see the full graph; build them keyed by id.
-	s.dir.forEach(func(id types.ObjID, slot *objectSlot) bool {
-		obj := slot.ptr.Load()
-		if obj == nil {
-			return true
-		}
-		so := snapshotObjectValue(obj)
-		plan.rewriteSnapshotObject(so)
-		snapshot.Objects[id] = so
-		return true
-	})
-
-	var names propertyNameScratch
-	s.dir.forEach(func(_ types.ObjID, slot *objectSlot) bool {
-		obj := slot.ptr.Load()
-		if obj == nil {
-			return true
-		}
-		so := snapshot.Objects[obj.id]
-		if !obj.recycled && obj.flags.Has(FlagUser) {
-			snapshot.Players = append(snapshot.Players, obj.id)
-		}
-		if !obj.recycled {
-			snapshot.AllObjects = append(snapshot.AllObjects, so)
-		}
-		if validLiveObject(obj) {
-			snapshot.PropertyNames[obj.id] = s.snapshotPropertyNamesLocked(obj, &names)
-		}
-		return true
-	})
-
-	// Emit reachable anonymous objects with their assigned above-max
-	// serialization ids, in serialization-id order so the dump is deterministic.
-	for _, ser := range plan.order {
-		obj := s.lookupAnonymousLocked(ser.identity)
-		if obj == nil {
-			continue
-		}
-		so := snapshotObjectValue(obj)
-		so.ID = ser.serialID
-		plan.rewriteSnapshotObject(so)
-		snapshot.AnonymousObjects = append(snapshot.AnonymousObjects, so)
-		snapshot.PropertyNames[ser.serialID] = s.snapshotPropertyNamesLocked(obj, &names)
-	}
-
-	return snapshot, SnapshotValueRewriter{plan: plan}
+	p := newAnonSerializationPlan()
+	capture := s.captureCheckpoint(roots, p)
+	defer capture.Close()
+	return capture.buildSnapshot(p, false), SnapshotValueRewriter{plan: p}
 }
 
 // anonSerialID pairs an anonymous object's identity id with the above-max
@@ -212,98 +125,53 @@ type anonSerializationPlan struct {
 	err         error
 }
 
-// planAnonymousSerializationLocked computes reachability over the out-of-band
-// anonymous objects and assigns above-max serialization ids. Callers hold s.mu.
-func (s *Store) planAnonymousSerializationLocked(additionalRoots []types.Value) *anonSerializationPlan {
-	plan := &anonSerializationPlan{
+func newAnonSerializationPlan() *anonSerializationPlan {
+	return &anonSerializationPlan{
 		rewrite:     make(map[types.ObjID]types.ObjID),
 		waifRewrite: make(map[types.WaifIdentity]types.Value),
+		images:      make(map[types.WaifIdentity]*types.WaifImage),
 	}
+}
 
-	// Seed: every anon id referenced by a non-anonymous live object's properties
-	// or by the pending-finalization queue. Pending roots are deliberately not
-	// persistent properties, but their complete anonymous graphs must survive the
-	// checkpoint so finalization can resume after restart.
-	seen := make(map[types.ObjID]struct{})
-	queue := make([]types.ObjID, 0)
-	enqueue := func(id types.ObjID) {
-		if _, ok := seen[id]; ok {
-			return
+// Ordinary snapshots accept detached and foreign WAIFs. Neither can be
+// resolved later on this store's clock. Freeze their graphs at the cut,
+// using the direct reference index instead of walking numbered properties.
+func (p *anonSerializationPlan) captureWaifs(s *Store, c *CheckpointCapture) {
+	for _, root := range c.roots {
+		p.captureWaifValue(root)
+	}
+	for _, pending := range c.pending {
+		p.captureWaifValue(pending)
+	}
+	for _, obj := range c.anonymous {
+		p.captureWaifValue(obj.lastMove)
+		for _, prop := range obj.properties.stored() {
+			p.captureWaifValue(prop.value)
 		}
-		seen[id] = struct{}{}
-		queue = append(queue, id)
 	}
-	// One scratch set serves every object: most hold no anonymous reference
-	// and leave it empty.
-	refs := make(map[types.ObjID]struct{})
-	drainRefs := func() {
-		for id := range refs {
-			enqueue(id)
+	s.directRefs.mu.Lock()
+	defer s.directRefs.mu.Unlock()
+	for _, holder := range s.directRefs.entries {
+		for _, ref := range holder.refs {
+			p.captureWaif(ref)
 		}
-		clear(refs)
-	}
-	s.dir.forEach(func(_ types.ObjID, slot *objectSlot) bool {
-		obj := slot.ptr.Load()
-		// Seed from every numbered object the dump writes a body for. An
-		// object flagged invalid but not recycled is still written in full
-		// (the snapshot loop below rewrites it too), so its references need
-		// plan entries like a valid object's.
-		if obj == nil || obj.recycled || obj.anonymous {
-			return true
+		for _, ref := range holder.lastMoveRefs {
+			p.captureWaif(ref)
 		}
-		// last_move is written with the object like a property value, so its
-		// anonymous references need a plan entry too (dangling -> NOTHING).
-		collectObjectAnonymousRefs(obj, refs, false)
-		drainRefs()
-		return true
-	})
-	for _, value := range s.pendingFinalizations {
-		types.CollectAnonymousRefs(value, refs, false)
-		drainRefs()
 	}
-	for _, value := range additionalRoots {
-		types.CollectAnonymousRefs(value, refs, false)
-		drainRefs()
-	}
+}
 
-	// Transitively expand through anon objects that actually exist out-of-band,
-	// collecting the reachable-and-present set. References to absent anon ids are
-	// recorded too (so they can be rewritten to NOTHING) but cannot expand.
-	reachablePresent := make(map[types.ObjID]struct{})
-	for len(queue) > 0 {
-		id := queue[0]
-		queue = queue[1:]
-		obj := s.lookupAnonymousLocked(id)
-		if obj == nil {
-			// Referenced but absent: a dangling anon reference. It will be
-			// rewritten to NOTHING below.
-			continue
-		}
-		reachablePresent[id] = struct{}{}
-		collectObjectAnonymousRefs(obj, refs, false)
-		drainRefs()
-	}
+func (p *anonSerializationPlan) captureWaifValue(v types.Value) {
+	v.VisitDirectFinalizationRefs(p.captureWaif)
+}
 
-	// Assign serialization ids above maxObj, in identity-id order for determinism.
-	presentIDs := make([]types.ObjID, 0, len(reachablePresent))
-	for id := range reachablePresent {
-		presentIDs = append(presentIDs, id)
+func (p *anonSerializationPlan) captureWaif(v types.Value) {
+	if v.Type() != types.TYPE_WAIF || p.images[v.WaifIdentity()] != nil {
+		return
 	}
-	sort.Slice(presentIDs, func(i, j int) bool { return presentIDs[i] < presentIDs[j] })
-	next := s.maxObjectID() + 1
-	for _, id := range presentIDs {
-		plan.rewrite[id] = next
-		plan.order = append(plan.order, anonSerialID{identity: id, serialID: next})
-		next++
-	}
-	// Every seen-but-absent anon ref rewrites to NOTHING.
-	for id := range seen {
-		if _, ok := plan.rewrite[id]; !ok {
-			plan.rewrite[id] = types.ObjNothing
-		}
-	}
-
-	return plan
+	image := v.LatestWaifImage()
+	p.images[v.WaifIdentity()] = image
+	image.VisitValues(p.captureWaifValue)
 }
 
 // rewriteSnapshotObject rewrites every _TYPE_ANON reference in a snapshot
@@ -328,8 +196,6 @@ func (p *anonSerializationPlan) rewriteSnapshotObject(so *SnapshotObject) {
 // rewriteValue returns a copy of v with anonymous object references remapped per
 // the plan, and whether anything changed.
 func (p *anonSerializationPlan) rewriteValue(v types.Value) (types.Value, bool) {
-	// Only anonymous and WAIF references are rewritten (a WAIF is copied
-	// under the publication barrier); a value holding neither is unchanged.
 	if !v.MayHoldFinalizable() {
 		return v, false
 	}
@@ -349,42 +215,20 @@ func (p *anonSerializationPlan) rewriteValue(v types.Value) (types.Value, bool) 
 		if rewritten, ok := p.waifRewrite[identity]; ok {
 			return rewritten, true
 		}
-		if p.sealed {
-			panic("checkpoint rewriter received a WAIF absent from its captured roots")
+		image := p.image(v)
+		if image == nil {
+			// Materialize reports the missing image through p.err.
+			return v, false
 		}
 		classID := v.Class()
-		var image *types.WaifImage
-		if p.domain != nil {
-			image = p.image(v)
-			if image != nil && image.InvalidClass() {
-				classID = types.ObjNothing
-			}
-		} else {
-			classID = v.LatestWaifClass()
+		if image.InvalidClass() {
+			classID = types.ObjNothing
 		}
 		rewritten := types.NewWaifWithIdentity(classID, v.Owner(), identity)
 		p.waifRewrite[identity] = rewritten
-		if p.domain != nil {
-			if image != nil {
-				for name, property := range image.Properties() {
-					next, _ := p.rewriteValue(property)
-					rewritten.SetProperty(name, next)
-				}
-			}
-			return rewritten, true
-		}
-		names := v.PropertyNames()
-		sort.Strings(names)
-		for _, name := range names {
-			property, ok := v.GetProperty(name)
-			if !ok {
-				continue
-			}
-			if next, changed := p.rewriteValue(property); changed {
-				rewritten.SetProperty(name, next)
-			} else {
-				rewritten.SetProperty(name, property)
-			}
+		for name, property := range image.Properties() {
+			next, _ := p.rewriteValue(property)
+			rewritten.SetProperty(name, next)
 		}
 		return rewritten, true
 	case types.TYPE_LIST:
@@ -460,7 +304,7 @@ func shadowedSlotPlaceholder(i int) string {
 	return "_inherited_" + strconv.Itoa(i)
 }
 
-// snapshotPropertyNamesLocked returns the writer's ordered name list in the
+// snapshotPropertyNames returns the writer's ordered name list in the
 // LOADER's canonical order: this object's own propdefs, then each ancestor's,
 // depth-first self-first — exactly db/format's propertyNamesSelfFirst. The
 // dump stores propvals positionally against that ancestry order, so a
@@ -470,10 +314,6 @@ func shadowedSlotPlaceholder(i int) string {
 // (conformance dump_persistence::inherited_override_survives_dump_and_restart).
 // Map-only names with no ancestry position are still appended (sorted) as a
 // no-value-loss backstop; the reader keeps placeholder names for them.
-func (s *Store) snapshotPropertyNamesLocked(obj *Object, scratch *propertyNameScratch) []string {
-	return snapshotPropertyNames(obj, scratch, s.parentObjectLocked)
-}
-
 func snapshotPropertyNames(obj *Object, scratch *propertyNameScratch, parent func(types.ObjID) *Object) []string {
 	slots := obj.properties.s
 	if obj.propDefsCount == 0 && len(obj.parents) == 1 && slots != nil && slots.base != nil &&
@@ -524,7 +364,7 @@ func collectSnapshotPropertyNames(obj *Object, scratch *propertyNameScratch, par
 }
 
 // propertyNameScratch is reused across the objects of one snapshot by
-// snapshotPropertyNamesLocked. An entry belongs to the current object only
+// snapshotPropertyNames. An entry belongs to the current object only
 // when it holds the current generation, so nothing is cleared between
 // objects (clearing a map costs its whole capacity, which the object with
 // the most properties sets).

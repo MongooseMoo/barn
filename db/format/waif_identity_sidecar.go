@@ -115,18 +115,11 @@ func parseWaifIdentitySidecar(file io.Reader, digest [sha256.Size]byte) ([]types
 }
 
 func writeWaifIdentitySidecar(path, databasePath string, identities []types.WaifIdentity) error {
-	_, err := writeHashedWaifIdentitySidecar(path, databasePath, identities)
-	return err
-}
-
-// writeHashedWaifIdentitySidecar also returns the database hash so checkpoint
-// publication can journal the staged generation without another full scan.
-func writeHashedWaifIdentitySidecar(path, databasePath string, identities []types.WaifIdentity) (hashedCheckpointFile, error) {
-	database, err := hashCheckpointFile(databasePath)
+	digest, err := hashDatabaseFile(databasePath)
 	if err != nil {
-		return database, fmt.Errorf("hash database for WAIF identity sidecar: %w", err)
+		return fmt.Errorf("hash database for WAIF identity sidecar: %w", err)
 	}
-	return database, writeWaifIdentitySidecarFile(path, database.digest, identities)
+	return writeWaifIdentitySidecarFile(path, digest, identities)
 }
 
 func writeWaifIdentitySidecarFile(path string, digest [sha256.Size]byte, identities []types.WaifIdentity) error {

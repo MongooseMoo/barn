@@ -454,7 +454,7 @@ type SlotLayout struct {
 	// from[i] is the position of the slot that supplies shape key i. When
 	// several positions carry one name, the first of them supplies it: Toast's
 	// db_find_property takes the first slot whose name matches, and a
-	// checkpoint (Store.snapshotPropertyNamesLocked) writes each name once, at
+	// checkpoint (snapshotPropertyNames) writes each name once, at
 	// its first position.
 	from []int32
 	// slots is the number of positions the layout was made for.
