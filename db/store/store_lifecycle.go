@@ -34,8 +34,9 @@ func (s *Store) createAnonymous(parents []types.ObjID, owner types.ObjID) (types
 	// Snapshot the numbered parents before attachChildToParentsLocked mutates
 	// their children lists, so an in-flight read transaction keeps the pre-create
 	// parent image (COW history).
+	writable := s.relationshipWritableImages(ts)
 	for _, parentID := range obj.parents {
-		s.republishForMutation(s.load(parentID), ts)
+		writable(s.load(parentID))
 	}
 	// Anonymous objects live out-of-band in s.anonObjects, never in the
 	// numbered directory (see the field comment in store_core.go and
@@ -99,7 +100,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 	obj = writable(obj)
 	s.noteWaifRootsChanged()
 	s.noteResolutionShapeChanged()
-	objParents := append([]types.ObjID(nil), obj.parents...)
+	objParents := obj.parents
 	for _, childID := range obj.children {
 		child := s.load(childID)
 		if !validLiveObject(child) {
@@ -117,16 +118,6 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 		s.reseedInheritedPropertiesLocked(child, oldChildParents, ts, writable)
 		stampObjectRelationship(child, ts)
 		stampObjectProperties(child, ts)
-
-		for _, newParentID := range objParents {
-			newParent := s.load(newParentID)
-			if validLiveObject(newParent) && !slices.Contains(newParent.children, childID) {
-				newParent = writable(newParent)
-				newParent.children = append(newParent.children, childID)
-				newParent.childrenVersion = ts
-				stampObjectRelationship(newParent, ts)
-			}
-		}
 	}
 
 	// Anonymous children have private read copies and live outside the numbered
@@ -180,7 +171,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 				parent.anonymousChildren.add(childID)
 			}
 			if !outOfBand {
-				removeNumberedChild(parent, id, ts)
+				s.replaceRecycledChild(parent, obj, ts)
 			}
 			stampObjectRelationship(parent, ts)
 		}
@@ -212,6 +203,41 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 	s.refreshDirectRefs(id)
 
 	return nil
+}
+
+// replaceRecycledChild keeps existing siblings in order, then appends the
+// retired object's live children in order, skipping shared descendants.
+// Only the incoming IDs need indexing, even for a very large parent.
+func (s *Store) replaceRecycledChild(parent, retired *Object, ts uint64) {
+	if len(retired.children) == 0 {
+		removeNumberedChild(parent, retired.id, ts)
+		return
+	}
+	pending := make(map[types.ObjID]bool, len(retired.children))
+	for _, id := range retired.children {
+		pending[id] = true
+	}
+	children := make([]types.ObjID, 0, len(parent.children)+len(retired.children))
+	changed := false
+	for _, id := range parent.children {
+		delete(pending, id)
+		if id == retired.id {
+			changed = true
+			continue
+		}
+		children = append(children, id)
+	}
+	for _, id := range retired.children {
+		if pending[id] && id != retired.id && validLiveObject(s.load(id)) {
+			children = append(children, id)
+			delete(pending, id)
+			changed = true
+		}
+	}
+	if changed {
+		parent.children = children
+		parent.childrenVersion = ts
+	}
 }
 
 // parentsAfterRecycle substitutes the retired parent's parents in place and
@@ -268,7 +294,8 @@ func (s *Store) Recreate(id types.ObjID, parent types.ObjID, owner types.ObjID) 
 	s.publishLocked(id, newObj)
 	s.ids.recycled = removeRecycledID(s.ids.recycled, id)
 	if parent != types.ObjNothing {
-		s.republishForMutation(s.load(parent), ts)
+		writable := s.relationshipWritableImages(ts)
+		writable(s.load(parent))
 		s.attachChildToParentsLocked(id, newObj.parents, false, false, ts)
 		stampObjectRelationship(s.load(parent), ts)
 	}
@@ -570,7 +597,7 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 		writable := other == renumbered || other.anonymous
 		makeWritable := func() {
 			if !writable {
-				other = s.republishNumberedForMutation(other, ts)
+				other = s.republishNumberedForMutation(other, cloneObjectForReadTxn(other), ts)
 				s.pruneObjectHistory(other.id, floor)
 				writable = true
 			}

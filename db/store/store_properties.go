@@ -131,6 +131,7 @@ func (s *Store) reseedInheritedPropertiesLocked(obj *Object, oldParents []types.
 			continue
 		}
 		current = writable(current)
+		current.properties = current.properties.clone()
 		refsChanged := applyAncestorChange(current, obj, lost, gained, other, ts)
 		stampObjectProperties(current, ts)
 		if refsChanged {

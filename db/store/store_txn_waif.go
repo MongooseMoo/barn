@@ -805,8 +805,21 @@ func (tx *StoreTxn) VisitSnapshotHistoryValues(visit func(types.Value)) {
 	}
 }
 
+// VisitFinalizablePropertyValues reads the references released by recycle.
+// The object property version covers both changes to stored values and
+// overrides of previously empty slots, including ones we skip entirely.
+func (tx *StoreTxn) VisitFinalizablePropertyValues(objID types.ObjID, visit func(types.Value)) types.ErrorCode {
+	obj := tx.object(objID)
+	if !validLiveObject(obj) {
+		return types.E_INVIND
+	}
+	tx.markPropertyScan(objID, obj)
+	visitFinalizableProperties(obj, visit)
+	return types.E_NONE
+}
+
 func visitFinalizableProperties(obj *Object, visit func(types.Value)) {
-	for _, prop := range obj.properties.all() {
+	for _, prop := range obj.properties.stored() {
 		if prop.value.MayHoldFinalizable() {
 			visit(prop.value)
 		}
