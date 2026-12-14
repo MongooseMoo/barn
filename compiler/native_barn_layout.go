@@ -146,6 +146,20 @@ func leadingSplice(node ir.Node) bool {
 	return splice
 }
 
+// keyedPropertyOperand returns the property expression whose value
+// OP_GET_PROP_KEYED fetches under node, as compileKeyedPropertyIndex and
+// compileKeyedMaphaskey emit it.
+func keyedPropertyOperand(node ir.Node) (*ir.PropertyExpr, bool) {
+	switch n := node.(type) {
+	case *ir.IndexExpr:
+		prop, ok := n.Expr.(*ir.PropertyExpr)
+		return prop, ok
+	case *ir.BuiltinCallExpr:
+		return keyedMaphaskeyProperty(n)
+	}
+	return nil, false
+}
+
 // importSlotGap is how far the slot numbers the import layout records for
 // compiler temporaries sit above the compacted slots of the compiled program.
 func (c *lowerer) importSlotGap(compiled *bytecode.Program) int {
@@ -263,6 +277,22 @@ func (s *barnImportLayout) flush(c *lowerer) {
 		s.locals[slot()] = consumed[0]
 	case op == bytecode.OP_DUP:
 		value = consumed[0]
+	case op == bytecode.OP_GET_PROP_KEYED:
+		// obj.prop of obj.prop[key] or maphaskey(obj.prop, key) leaves
+		// [obj, value] where Toast's OP_GET_PROP leaves the value alone. The
+		// value is the property expression's. Toast holds no object, so an
+		// imported frame gets a non-object there: OP_INDEX_KEYED and
+		// OP_MAPHASKEY_KEYED use it only to narrow the store's read of a
+		// value read before the checkpoint, and skip that for a non-object.
+		prop, ok := keyedPropertyOperand(node)
+		if !ok {
+			s.err = fmt.Errorf("native import: %s at Barn IP %d under %T", op, ip, node)
+			return
+		}
+		s.stack = append(s.stack,
+			barnImportValue{literal: types.NewInt(0), isLiteral: true},
+			barnImportValue{origin: NativeValueOrigin{Kind: NativeExpression, Node: prop}})
+		return
 	case op == bytecode.OP_CHECK_ARGS:
 		// The arguments it checks stay where they are.
 		s.stack = append(s.stack, consumed...)
