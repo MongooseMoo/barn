@@ -114,6 +114,9 @@ func (f *literalFormatter) value(v Value) {
 			f.write(", owner = ") && f.writeInt("#", int64(v.Owner())) {
 			f.write("]]")
 		}
+	case tagUnbound:
+		// Toast's unparse_value spelling of TYPE_NONE.
+		f.write(">>Unknown value<<")
 	default:
 		f.write(v.String())
 	}

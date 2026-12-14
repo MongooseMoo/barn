@@ -70,6 +70,10 @@ func builtinMapdelete(ctx *Execution, args []types.Value) types.Result {
 		}
 		result = updated
 	} else {
+		// Toast's TYPE_NONE (^ or $ on an empty map) is no map's key: E_RANGE.
+		if keyOrList.IsUnbound() {
+			return types.Err(types.E_RANGE)
+		}
 		if !types.IsValidMapKey(keyOrList) {
 			return types.Err(types.E_TYPE)
 		}
@@ -96,7 +100,8 @@ func builtinMaphaskey(ctx *Execution, args []types.Value) types.Result {
 	key := args[1]
 
 	// Lists and maps are E_TYPE; anonymous objects and waifs are valid keys.
-	if !types.IsValidMapKey(key) {
+	// Toast's TYPE_NONE (^ or $ on an empty map) is no map's key.
+	if !key.IsUnbound() && !types.IsValidMapKey(key) {
 		return types.Err(types.E_TYPE)
 	}
 
@@ -108,6 +113,9 @@ func builtinMaphaskey(ctx *Execution, args []types.Value) types.Result {
 		}
 	}
 
+	if key.IsUnbound() {
+		return types.Ok(types.NewInt(0))
+	}
 	_, found := m.GetWithCase(key, caseSensitive)
 	if found {
 		return types.Ok(types.NewInt(1))

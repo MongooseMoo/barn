@@ -51,3 +51,33 @@ func TestEmptyMapIndexMarkerIsNone(t *testing.T) {
 		})
 	}
 }
+
+// Toast's mapdelete() and maphaskey() raise E_TYPE only for a list or map key
+// (map.cc is_collection()); a TYPE_NONE key from ^ or $ on an empty map is
+// simply not found. Expected values were read from the WSL Toast oracle
+// (ToastStunt 2.8.0_7).
+func TestEmptyMapMarkerAsMapBuiltinKey(t *testing.T) {
+	tests := []struct {
+		name   string
+		source string
+		want   string
+	}{
+		// Nightly fuzz ToastDifferential input (issue #2212), reduced.
+		{"issue 2212 fuzz input", `try return ([])[(1 ? 2.25 | $) - mapdelete([], $)]; except e (ANY) return e[1..3]; endtry`, `{E_RANGE, "Range error", 0}`},
+		{"mapdelete", `try return ([])[mapdelete(["a" -> 1], $)]; except e (ANY) return e[1..3]; endtry`, `{E_RANGE, "Range error", 0}`},
+		{"mapdelete key list", `try return ([])[mapdelete(["a" -> 1], {$})]; except e (ANY) return e[1..3]; endtry`, `{E_RANGE, "Key >>Unknown value<< not found in map", >>Unknown value<<}`},
+		{"mapdelete key list after a present key", `try return ([])[mapdelete([1 -> 1], {1, $})]; except e (ANY) return e[1..3]; endtry`, `{E_RANGE, "Key >>Unknown value<< not found in map", >>Unknown value<<}`},
+		{"mapdelete key list before a list key", `try return ([])[mapdelete([1 -> 1], {$, {}})]; except e (ANY) return e[1..3]; endtry`, `{E_RANGE, "Key >>Unknown value<< not found in map", >>Unknown value<<}`},
+		{"maphaskey", `try return ([])[maphaskey(["a" -> 1], $) + 5]; except e (ANY) return e[1..3]; endtry`, `{E_RANGE, "Range error", 0}`},
+		{"maphaskey case sensitive", `try return ([])[maphaskey([], $, 1)]; except e (ANY) return e[1..3]; endtry`, `{E_RANGE, "Range error", 0}`},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			result := runBytecodeProgram(t, test.source, nil, nil)
+			if result.Flow != types.FlowReturn || result.Error != types.E_NONE || result.Val.String() != test.want {
+				t.Fatalf("result = flow %v, value %v, error %v; want %s", result.Flow, result.Val, result.Error, test.want)
+			}
+		})
+	}
+}

@@ -1616,8 +1616,8 @@ func (v Value) deleteMapKeys(keys []Value, validate bool) (Value, int, ErrorCode
 		if indexed := m.bulk.indexed.Load(); indexed != nil {
 			m = indexed
 		} else {
-			if validate && !IsValidMapKey(keys[0]) {
-				return v, 0, E_TYPE
+			if code := deleteKeyCheck(keys[0], validate); code != E_NONE {
+				return v, 0, code
 			}
 			// A failed lookup must not build the replacement index.
 			if m.flatFind(keys[0]) < 0 {
@@ -1633,8 +1633,8 @@ func (v Value) deleteMapKeys(keys []Value, validate bool) (Value, int, ErrorCode
 	root := m.index
 	removedBytes := 0
 	for i, key := range keys {
-		if validate && !IsValidMapKey(key) {
-			return v, i, E_TYPE
+		if code := deleteKeyCheck(key, validate); code != E_NONE {
+			return v, i, code
 		}
 		hash := keyHash(key)
 		var pair mapEntry
@@ -1661,8 +1661,8 @@ func (v Value) deleteFlatMapKeys(entries []flatEntry, keys []Value, validate boo
 	// argument order and use the mask to recognize repeated keys.
 	var removed uint16
 	for i, key := range keys {
-		if validate && !IsValidMapKey(key) {
-			return v, i, E_TYPE
+		if code := deleteKeyCheck(key, validate); code != E_NONE {
+			return v, i, code
 		}
 		at := flatSliceFind(entries, key)
 		if at < 0 || removed&(1<<at) != 0 {
@@ -2060,6 +2060,19 @@ func (n *toastLookupNode) equalPosition(key Value) int {
 		return position + right
 	}
 	return 0
+}
+
+// deleteKeyCheck is mapdelete()'s check of a key before the lookup. Toast
+// raises E_TYPE only for a list or map key; its TYPE_NONE (Barn's Unbound,
+// which ^ and $ push for an empty map) is no map's key, so it is not found.
+func deleteKeyCheck(key Value, validate bool) ErrorCode {
+	if key.IsUnbound() {
+		return E_RANGE
+	}
+	if validate && !IsValidMapKey(key) {
+		return E_TYPE
+	}
+	return E_NONE
 }
 
 // IsValidMapKey reports whether a value type is valid as a map key, both in
