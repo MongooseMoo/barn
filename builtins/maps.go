@@ -129,16 +129,7 @@ func builtinMapmerge(ctx *Execution, args []types.Value) types.Result {
 	if args[0].Type() != types.TYPE_MAP || args[1].Type() != types.TYPE_MAP {
 		return types.Err(types.E_TYPE)
 	}
-	m1 := args[0]
-	m2 := args[1]
-
-	// Start with a copy of map1
-	result := m1
-
-	// Add all entries from map2 (overriding any duplicates)
-	for _, pair := range m2.Pairs() {
-		result = result.MapSet(pair[0], pair[1])
-	}
+	result := args[0].MapMerge(args[1])
 
 	// Check size limit
 	if ctx.Session.CheckMapLimitForTask(ctx.Context, result) != types.E_NONE {
