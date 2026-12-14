@@ -185,7 +185,11 @@ func (s *sliceList) set(i int, v Value) *sliceList {
 	} else {
 		out = newSliceList(newElems)
 	}
-	out.finalizableInitial = finalizableAfterAdd(finalizableAfterRemove(s.finalizableState()), v)
+	fin := s.finalizableState()
+	if fin == finalizableMaybe && s.elements[i-1].MayHoldFinalizable() {
+		fin = finalizableUnknown
+	}
+	out.finalizableInitial = finalizableAfterAdd(fin, v)
 	return out
 }
 

@@ -414,28 +414,24 @@ func (m *goMap) flatFindHash(k Value, hash uint64) int {
 	return flatSliceFindHash(m.flat, k, hash)
 }
 
-// indexed returns the indexed form of a flat map, for a set that takes it past
-// mapFlatLimit.
+// indexed returns the indexed form of a flat map, caching it for bulk updates.
 func (m *goMap) indexed() *goMap {
 	if m.bulk != nil {
 		if p := m.bulk.indexed.Load(); p != nil {
 			return p
 		}
+	}
+	p := buildIndexedFromFlat(m.flat, m.finalizableState(), m.mapBytes(), nil)
+	if m.bulk != nil {
 		// Racing writers may each build it; the forms are equal and either
 		// may be kept.
-		p := m.buildIndexed(nil)
 		m.bulk.indexed.Store(p)
-		return p
 	}
-	return m.buildIndexed(nil)
+	return p
 }
 
 // added, when non-nil, is a missing key that triggers promotion. Build its
 // final map privately instead of immediately path-copying the new trie.
-func (m *goMap) buildIndexed(added *mapEntry) *goMap {
-	return buildIndexedFromFlat(m.flat, m.finalizableState(), m.mapBytes(), added)
-}
-
 func buildIndexedFromFlat(flat []flatEntry, fin int8, byteSize int, added *mapEntry) *goMap {
 	p := &goMap{count: len(flat), finalizable: fin, byteSize: byteSize}
 	if added != nil {
@@ -753,17 +749,24 @@ func (m *goMap) getEntry(k Value) (mapEntry, bool) {
 	return entry.mapEntry, ok
 }
 
-func (h *flatMapHeader) set(k, v Value) Value {
-	entries := h.entries()
+// Only removing a possible reference can invalidate a positive proof.
+func (old *mapEntry) finalizableAfterRemoval(fin int8) int8 {
+	if fin == finalizableMaybe && (old.key.MayHoldFinalizable() || old.val.MayHoldFinalizable()) {
+		return finalizableUnknown
+	}
+	return fin
+}
+
+func setFlatMap(entries []flatEntry, fin int8, bytes int, k, v Value) Value {
 	i := flatSliceFind(entries, k)
 	if i < 0 && len(entries) >= mapFlatLimit {
-		return mapValue(buildIndexedFromFlat(entries, h.finalizableState(), h.mapBytes(), &mapEntry{key: k, val: v}))
+		return mapValue(buildIndexedFromFlat(entries, fin, bytes, &mapEntry{key: k, val: v}))
 	}
-	fin := finalizableAfterAdd(finalizableAfterAdd(finalizableAfterRemove(h.finalizableState()), k), v)
-	bytes := h.mapBytes() + cachedValueBytes(k) + cachedValueBytes(v)
+	bytes += cachedValueBytes(k) + cachedValueBytes(v)
 	size := len(entries)
 	var hash uint64
 	if i >= 0 {
+		fin = entries[i].finalizableAfterRemoval(fin)
 		bytes -= cachedValueBytes(entries[i].key) + cachedValueBytes(entries[i].val)
 		hash = entries[i].hash
 	} else {
@@ -775,7 +778,8 @@ func (h *flatMapHeader) set(k, v Value) Value {
 	dst := result.entries()
 	copy(dst, entries)
 	dst[i] = flatEntry{hash: hash, mapEntry: mapEntry{key: k, val: v}}
-	result.finalizable, result.byteSize = fin, bytes
+	result.finalizable = finalizableAfterAdd(finalizableAfterAdd(fin, k), v)
+	result.byteSize = bytes
 	return flatMapValue(result)
 }
 
@@ -784,28 +788,7 @@ func (m *goMap) set(k, v Value) Value {
 		if m.bulk != nil {
 			return m.indexed().set(k, v)
 		}
-		i := m.flatFind(k)
-		if i < 0 && len(m.flat) >= mapFlatLimit {
-			return mapValue(m.buildIndexed(&mapEntry{key: k, val: v}))
-		}
-		fin := finalizableAfterAdd(finalizableAfterAdd(finalizableAfterRemove(m.finalizableState()), k), v)
-		bytes := m.mapBytes() + cachedValueBytes(k) + cachedValueBytes(v)
-		size := len(m.flat)
-		var hash uint64
-		if i >= 0 {
-			bytes -= cachedValueBytes(m.flat[i].key) + cachedValueBytes(m.flat[i].val)
-			hash = m.flat[i].hash
-		} else {
-			size++
-			i = len(m.flat)
-			hash = flatKeyHash(k)
-		}
-		result := newFlatMap(size)
-		dst := result.entries()
-		copy(dst, m.flat)
-		dst[i] = flatEntry{hash: hash, mapEntry: mapEntry{key: k, val: v}}
-		result.finalizable, result.byteSize = fin, bytes
-		return flatMapValue(result)
+		return setFlatMap(m.flat, m.finalizableState(), m.mapBytes(), k, v)
 	}
 	hash := keyHash(k)
 	bits := maphash.Comparable(mapIndexSeed, hash)
@@ -817,11 +800,13 @@ func (m *goMap) set(k, v Value) Value {
 		count++
 	}
 
-	fin := finalizableAfterAdd(finalizableAfterAdd(finalizableAfterRemove(m.finalizableState()), k), v)
+	fin := m.finalizableState()
 	bytes := m.mapBytes() + cachedValueBytes(k) + cachedValueBytes(v)
 	if exists {
+		fin = old.finalizableAfterRemoval(fin)
 		bytes -= cachedValueBytes(old.key) + cachedValueBytes(old.val)
 	}
+	fin = finalizableAfterAdd(finalizableAfterAdd(fin, k), v)
 	entry := indexedMapEntry{mapEntry: mapEntry{key: k, val: v}, seq: seq}
 	return mapValue(&goMap{nextSeq: nextSeq, index: mapIndexSet(m.index, hash, entry, bits, 0, true), count: count, finalizable: fin, lookupHazards: m.lookupHazards | mapKeyLookupHazard(k), byteSize: bytes})
 }
@@ -1570,7 +1555,8 @@ func (v Value) mapGetEntry(key Value) (mapEntry, bool) {
 // MapSet returns a new map with key set to val (COW).
 func (v Value) MapSet(key, val Value) Value {
 	if v.n != 0 {
-		return v.flatMap().set(key, val)
+		h := v.flatMap()
+		return setFlatMap(h.entries(), h.finalizableState(), h.mapBytes(), key, val)
 	}
 	return v.goMap().set(key, val)
 }
