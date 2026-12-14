@@ -1,0 +1,23 @@
+name: Pinned conformance suite commit
+description: >
+  Read the moo-conformance-tests commit this repository pins in
+  .github/conformance-suite.sha. A suite push never changes what a Barn run
+  tests; a Barn pull request that adopts new suite tests moves the pin.
+
+outputs:
+  sha:
+    description: The pinned suite commit, a full 40-character SHA.
+    value: ${{ steps.read.outputs.sha }}
+
+runs:
+  using: composite
+  steps:
+    - id: read
+      shell: bash
+      run: |
+        sha=$(tr -d '[:space:]' < .github/conformance-suite.sha)
+        if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "::error::.github/conformance-suite.sha must hold one full commit SHA, found '$sha'"
+          exit 1
+        fi
+        echo "sha=$sha" >> "$GITHUB_OUTPUT"

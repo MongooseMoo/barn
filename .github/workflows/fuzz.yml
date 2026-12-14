@@ -386,6 +386,11 @@ jobs:
           go list -f '{{.ImportPath}} {{.Name}}' ./cmd/barn
           go build -o bin/ ./cmd/barn
 
+      # The suite commit is pinned in this repository, as in ci.yml: a suite
+      # push never changes what a fuzz cycle tests.
+      - id: suite
+        uses: ./.github/actions/conformance-suite-sha # zizmor: ignore[self-repository] actionlint in this audit rejects the $/ form.
+
       # The builtin census counts the conformance tests that call each builtin
       # with the suite's own scanner, so it needs the suite and uv.
       - name: Checkout moo-conformance-tests
@@ -393,6 +398,7 @@ jobs:
         with:
           persist-credentials: false
           repository: MongooseMoo/moo-conformance-tests
+          ref: ${{ steps.suite.outputs.sha }}
           path: moo-conformance-tests
 
       - name: Set up uv
@@ -596,11 +602,17 @@ jobs:
           go list -f '{{.ImportPath}} {{.Name}}' ./cmd/barn
           go build -o bin/ ./cmd/barn
 
+      # The suite commit is pinned in this repository, as in ci.yml: a suite
+      # push never changes what a fuzz cycle tests.
+      - id: suite
+        uses: ./.github/actions/conformance-suite-sha # zizmor: ignore[self-repository] actionlint in this audit rejects the $/ form.
+
       - name: Checkout moo-conformance-tests
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           repository: MongooseMoo/moo-conformance-tests
+          ref: ${{ steps.suite.outputs.sha }}
           path: moo-conformance-tests
           # The suite's ToastCore startup database is a git submodule.
           submodules: true

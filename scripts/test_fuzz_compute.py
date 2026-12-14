@@ -470,6 +470,23 @@ Promise.resolve().then(() => require(input.module)[input.method]({github,context
         self.assertIn("workflows: [Nightly fuzz]", controller)
         self.assertNotIn("name: Nightly fuzz\n", controller)
 
+    def test_fuzz_suite_checkouts_use_the_pinned_suite(self):
+        # An unpinned checkout took suite main, so suite PR #306's closed
+        # feature vocabulary crashed the builtin census with no Barn change.
+        fuzz = (ROOT / ".github/workflows/fuzz.yml").read_text()
+        checkouts = re.findall(r"\n      - name: Checkout moo-conformance-tests\n((?:        .*\n|\n)*?)(?=\n      - )",
+                               fuzz + "\n      - ")
+        self.assertEqual(len(checkouts), 2)
+        for block in checkouts:
+            with self.subTest(block=block):
+                self.assertIn("repository: MongooseMoo/moo-conformance-tests\n", block)
+                self.assertIn("ref: ${{ steps.suite.outputs.sha }}\n", block)
+        self.assertEqual(fuzz.count("      - id: suite\n        uses: ./.github/actions/conformance-suite-sha # zizmor: ignore[self-repository]"), 2)
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertIn("      - id: suite\n        uses: ./.github/actions/conformance-suite-sha\n", ci)
+        action = (ROOT / ".github/actions/conformance-suite-sha/action.yml").read_text()
+        self.assertIn("sha=$(tr -d '[:space:]' < .github/conformance-suite.sha)\n", action)
+
     def test_fuzz_corpus_cache_paths_have_no_dot_segment(self):
         # Every matrix package starts with ./; actions/cache rejected
         # .fuzz/retained/./vm/... and saved nothing ("Cache save failed").

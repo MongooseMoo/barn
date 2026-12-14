@@ -37,13 +37,7 @@ jobs:
       # changes what a Barn run tests; a Barn pull request that adopts new
       # suite tests moves the pin together with its fix.
       - id: suite
-        run: |
-          sha=$(tr -d '[:space:]' < .github/conformance-suite.sha)
-          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::.github/conformance-suite.sha must hold one full commit SHA, found '$sha'"
-            exit 1
-          fi
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+        uses: ./.github/actions/conformance-suite-sha
       - id: tree
         uses: ./.github/actions/tested-tree
         with:
@@ -306,6 +300,17 @@ jobs:
             fi
           } | tee -a issue-1121-load.txt
           exit "$status"
+
+      # The step below runs only the files it names, so a local file the
+      # pinned suite rejects would go unseen until the fuzz census loads it.
+      # This loads every one with the suite's validator, as the census does.
+      - name: Validate every local conformance file
+        if: matrix.shard == 3
+        run: >-
+          uv run --project moo-conformance-tests --frozen python -I -c
+          "from pathlib import Path;
+          from moo_conformance.builtin_coverage import collect_builtin_calls;
+          collect_builtin_calls(Path('tests'), set())"
 
       - name: Run local conformance regressions
         if: matrix.shard == 3
