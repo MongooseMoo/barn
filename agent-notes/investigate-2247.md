@@ -1,4 +1,6 @@
 <!-- codex-stop: 01a276c9-b902-7b62-9d4a-df9ed5a6575e -->
+- [ ] Publish the fix as a PR against MongooseMoo/barn master closing #2247.
+- [ ] Verify required CI, the two-parent queue merge and issue closure.
 - [x] Reproduce #2247 in an automated input regression. | Evidence: TestInputOrderAtYin failed in all four cases before the fix and passed afterward.
 - [x] Keep login and command input ordered through yin while preserving real suspensions. | Evidence: All cases in server/yielded_command_test.go passed, including TestInputYinBetweenReads and TestInputYinBelowMinimumReleasesInput.
 - [x] Verify both Mongoose sequences and run the pinned Elle checker. | Evidence: TestDiagnose2247 matched both sequences, and all three Elle shards exited zero with 10 true and 26 expected false verdicts.
@@ -8,7 +10,7 @@
 
 # Goal
 
-Diagnose and fix [Barn #2247](https://github.com/MongooseMoo/barn/issues/2247) locally.
+Diagnose, fix and merge [Barn #2247](https://github.com/MongooseMoo/barn/issues/2247).
 
 ## State
 
@@ -106,4 +108,5 @@ at yin after 10,000 ticks. The scheduler's worker retention for commands
 
 ## Next step
 
-Local fix and verification complete. Publication is outside this request.
+Deliver through the protected master merge queue. PR #2207 changes the
+caller builtins in the same file and is independent. No deployment requested.
