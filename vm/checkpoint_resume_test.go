@@ -622,6 +622,27 @@ func TestCheckpointReloadsSuspendInFirstArgumentBeforeSplice(t *testing.T) {
 	}
 }
 
+// obj.prop[key] and maphaskey(obj.prop, key) with a static name compile to
+// OP_GET_PROP_KEYED, which leaves [obj, value] where Toast's OP_GET_PROP
+// leaves the value alone. The export looked for the property's value among
+// what Barn holds and found neither ("no held value for native operand kind 0
+// from *ir.PropertyExpr", #1680).
+func TestCheckpointReloadsSuspendInKeyedPropertyIndex(t *testing.T) {
+	for _, source := range []string{
+		`#0.name = "ab"; o = #0; return o.name[suspend(0) + 1];`,
+		`#0.name = "ab"; #0.owner = #0; return #0.owner.name[suspend(0) + 1];`,
+		`#0.name = "ab"; return {1, #0.name[1..1], #0.name[suspend(0) + 2]};`,
+		`add_property(#0, "m", ["a" -> 1], {#0, "rw"}); return #0.m[suspend(0) ? 0 | "a"];`,
+		`add_property(#0, "m", ["a" -> 1], {#0, "rw"}); return maphaskey(#0.m, suspend(0) ? 0 | "a");`,
+		"return `maphaskey(#0.name, suspend(0)) ! E_TYPE => 9';",
+	} {
+		difference, skip := checkpointResumeDifference(t, source, checkpointSuspendedVM, sourceFuzzTicks, true)
+		if skip != "" || difference != "" {
+			t.Errorf("%s: difference %q, skip %q; want neither", source, difference, skip)
+		}
+	}
+}
+
 func TestCheckpointReloadsSuspendInListSelfAppend(t *testing.T) {
 	source := `v = {1}; v = {@v, suspend(0), @{2, 3}}; return v;`
 	registry := newCheckpointResumeRegistry(t)
