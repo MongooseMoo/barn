@@ -3,9 +3,11 @@ package engine
 import (
 	"fmt"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/config"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/types"
@@ -112,17 +114,9 @@ func measureWriteWorkersDistinct(t *testing.T, n, distinct, loop int, pool bool,
 	return elapsed
 }
 
-// measureWriteWorkersDistinctCounted is the contention-matrix measurement: like
-// measureWriteWorkersDistinct but using a DYNAMIC property target (#target.(pn)),
-// which the footprint analyzer cannot resolve and so marks UNKNOWN. Unknown
-// footprints make the scheduler co-schedule conflict-retryable tasks
-// OPTIMISTICALLY in one batch (scheduler.candidateCanJoinBatch), so same-object
-// tasks really run concurrently and a losing committer's read-set validation fails
-// — producing the MVCC conflicts/retries this matrix exists to observe. It samples
-// the store's commit counters immediately before and after the timed run and
-// returns both the elapsed time and the counter deltas. A fresh store per call
-// makes each delta the exact commit activity of that run (no reset method, no
-// reset races).
+// measureWriteWorkersDistinctCounted uses dynamic property names and a fresh
+// store so each delta describes exactly one run. The two-worker shared-object
+// row synchronizes the first two reads to exercise a real validation failure.
 func measureWriteWorkersDistinctCounted(t *testing.T, n, distinct, loop int, pool bool, workers int) (time.Duration, commitCounterDelta) {
 	t.Helper()
 	return runWriteWorkers(t, n, distinct, loop, pool, workers, true /*dynamicProp*/)
@@ -135,18 +129,39 @@ func measureWriteWorkersDistinctCounted(t *testing.T, n, distinct, loop int, poo
 // footprint, conflict-free fast-path batching, the existing-bench behavior. When
 // true it is addressed dynamically: the value is READ EARLY into c (recording the
 // read-set version), a CPU loop widens the read->commit window, then the value is
-// written back through a DYNAMIC property name (#t.(pn)). That combination —
-// recorded read + unknown footprint — is what makes contended commits actually
-// conflict and retry; with loop==0 the window collapses and co-scheduled tasks may
-// serialize before conflicting, so conflict-seeking callers pass loop>0.
+// written back through a DYNAMIC property name (#t.(pn)).
 func runWriteWorkers(t *testing.T, n, distinct, loop int, pool bool, workers int, dynamicProp bool) (time.Duration, commitCounterDelta) {
 	t.Helper()
 	if distinct < 1 {
 		distinct = 1
 	}
 	store, ids, _ := buildWriteStore(t, n)
-	s := newRuntimeWithWorkerCount(store, config.Options{}, workers)
-	defer s.Stop()
+	var s *Runtime
+	syncReads := dynamicProp && pool && workers == 2 && distinct == 1 && n >= 2
+	if syncReads {
+		// The first writer must wait for a second snapshot of the same
+		// counter. Retries always proceed, even on a single CPU.
+		var arrivals atomic.Int32
+		bothRead := make(chan struct{})
+		barrier := builtins.BuiltinFunc(func(*builtins.Execution, []types.Value) types.Result {
+			switch arrivals.Add(1) {
+			case 1:
+				select {
+				case <-bothRead:
+				case <-time.After(5 * time.Second):
+					t.Error("second writer did not reach the shared counter read")
+				}
+			case 2:
+				close(bothRead)
+			}
+			return types.Ok(types.None)
+		})
+		s = newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, workers,
+			testBuiltinSlot("both_read", 0, 0, nil, &barrier))
+	} else {
+		s = newRuntimeWithWorkerCount(store, config.Options{}, workers)
+		defer s.Stop()
+	}
 	defer removeTasksForOwner(s, 3)
 
 	tasks := make([]*Task, n)
@@ -154,9 +169,13 @@ func runWriteWorkers(t *testing.T, n, distinct, loop int, pool bool, workers int
 		target := ids[k%distinct]
 		var code string
 		if dynamicProp {
+			afterRead := ""
+			if syncReads && k < 2 {
+				afterRead = "both_read();"
+			}
 			code = fmt.Sprintf(
-				"pn = \"counter\"; c = #%d.(pn); x = 0; for i in [1..%d]; x = x + i; endfor; #%d.(pn) = c + %d; return x;",
-				target, loop, target, 1+k)
+				"pn = \"counter\"; c = #%d.(pn); %s x = 0; for i in [1..%d]; x = x + i; endfor; #%d.(pn) = c + %d; return x;",
+				target, afterRead, loop, target, 1+k)
 		} else {
 			code = fmt.Sprintf(
 				"x = 0; for i in [1..%d]; x = x + i; endfor; #%d.counter = %d; return x;",
