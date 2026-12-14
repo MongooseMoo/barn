@@ -62,7 +62,17 @@ func TestCryptGlibcKnownAnswers(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := c.fn(c.password, c.salt)
+			var got string
+			var err error
+			allocs := testing.AllocsPerRun(2, func() {
+				got, err = c.fn(c.password, c.salt)
+			})
+			// Even the shortest vector has 1000 rounds. Allow setup and
+			// formatting overhead, but no allocation per digest round.
+			t.Logf("%.0f allocations", allocs)
+			if allocs >= 1000 {
+				t.Errorf("digest rounds allocated %.0f times", allocs)
+			}
 			if err != nil {
 				t.Fatalf("%s: unexpected error: %v", c.name, err)
 			}

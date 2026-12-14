@@ -700,7 +700,7 @@ func cryptMD5(password, salt string) (string, error) {
 		} else {
 			h.Write(key)
 		}
-		copy(sumA, h.Sum(nil))
+		sumA = h.Sum(sumA[:0])
 	}
 
 	out := cryptBase64_24Bit([]byte{
@@ -853,7 +853,7 @@ func shaCryptDigest(newHash func() hash.Hash, key, saltB []byte, rounds int) []b
 		} else {
 			h.Write(seqP)
 		}
-		copy(sumA, h.Sum(nil))
+		sumA = h.Sum(sumA[:0])
 	}
 	return sumA
 }
