@@ -1,13 +1,41 @@
 <!-- codex-stop: 01a276c9-b902-7b62-9d4a-df9ed5a6575e -->
+- [x] Reproduce #2247 in an automated input regression. | Evidence: TestInputOrderAtYin failed in all four cases before the fix and passed afterward.
+- [x] Keep login and command input ordered through yin while preserving real suspensions. | Evidence: All cases in server/yielded_command_test.go passed, including TestInputYinBetweenReads and TestInputYinBelowMinimumReleasesInput.
+- [x] Verify both Mongoose sequences and run the pinned Elle checker. | Evidence: TestDiagnose2247 matched both sequences, and all three Elle shards exited zero with 10 true and 26 expected false verdicts.
 - [x] Establish issue state and related work. | Evidence: GitHub issue open, zero comments, only a bug label event, PR title/body search for 2247 returned [].
 - [x] Trace queued login and ordinary commands against Toast and current Barn. | Evidence: WSL Toast source, Mongoose dump and Barn task stacks below.
 - [x] Record evidence and limits of the diagnosis. | Evidence: Reproduced with guest and after login, compared with a control, identified which reported exceptions remain unconfirmed.
 
 # Goal
 
-Explain [Barn #2247](https://github.com/MongooseMoo/barn/issues/2247).
+Diagnose and fix [Barn #2247](https://github.com/MongooseMoo/barn/issues/2247) locally.
 
 ## State
+
+Fixed locally. builtins/tasks.go:586 uses the invocation's existing admission
+class (internal/admission/scope.go:44) to omit the extra transaction split
+while servicing input. A low budget still suspends. The scope follows the
+current invocation, including a synchronous read reply, so scheduler-driven
+continuations still have the optimization. Long synchronous commands can
+run larger transactions. Throughput under contention was not measured.
+
+The in-process replay with production builtins on the same December 13 dump
+produced zero refusals in both blocks and drained the guest's non-forked
+tasks each time. P is Parlor, W is the listening message, L is Landing.
+
+    BLOCK 0 remaining=0
+    BLOCK 0 rooms=PWLPLPLPPP expected=PWLPLPLPPP
+    BLOCK 1 remaining=0
+    BLOCK 1 rooms=LPLPLPPP expected=LPLPLPPP
+    --- PASS: TestDiagnose2247 (62.66s)
+
+WSL Debian Java 21, pinned Elle CLI, 40 rounds per seed. Both list-append
+and rw-register returned true for seeds 412, 395 and 396, with 481 suspends
+and 14 forks per seed. The healthy lifecycle check passed and its injected
+fault was rejected. Histories, manifests and witnesses remain in
+/tmp/barn-2247-elle-0, /tmp/barn-2247-elle-1 and /tmp/barn-2247-elle-2.
+
+## Original failure
 
 The reporter sent guest, three up/down pairs and two looks in one write.
 On fetched master, server/input_processor.go:641-654 takes each line in order,
@@ -72,13 +100,10 @@ The exception alone cannot identify which condition changed.
 
 WSL Toast src/tasks.cc:1675,1767-1769 runs one input at a time and
 src/execute.cc:3606-3609 returns immediately from yin with enough ticks
-and time. Barn builtins/tasks.go:579-592 also suspends a non-forked root VM
+and time. Before the fix Barn builtins/tasks.go:579-592 also suspended a non-forked root VM
 at yin after 10,000 ticks. The scheduler's worker retention for commands
 (engine/scheduler.go:326-336,365-368) does not cover the initial input call.
 
 ## Next step
 
-For a fix, keep the current input through commit-only yields, including
-login hooks and ordinary verbs. Preserve actual MOO suspension and read
-delivery. Check both sequences above and ensure genuine suspensions still
-let later input run. Investigation only, no implementation or publication.
+Local fix and verification complete. Publication is outside this request.

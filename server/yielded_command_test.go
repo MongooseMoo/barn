@@ -11,6 +11,82 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+// Cross the 10,000-tick commit threshold with ample foreground budget left.
+const spendInputTicks = "start = ticks_left(); while (start - ticks_left() < 12000) endwhile"
+
+// Feed the worker's input handler the pasted lines without pumping the
+// scheduler between them. A spurious suspension then fails deterministically,
+// even when a fast scheduler would normally finish the task before the next line.
+func TestInputOrderAtYin(t *testing.T) {
+	for _, stage := range []string{"do_login_command", "user_connected", "do_command", "movement"} {
+		t.Run(stage, func(t *testing.T) {
+			store := dbstore.NewStore()
+			addTestObject(t, store, 0, dbstore.FlagWizard)
+			player := addTestObject(t, store, 2, dbstore.FlagUser|dbstore.FlagWizard)
+			body := func(name, tail string) []string {
+				if name != stage {
+					return []string{tail}
+				}
+				return []string{spendInputTicks, "yin();", tail}
+			}
+			addTestVerb(store, 0, "do_login_command", body("do_login_command", "return #2;")...)
+			addTestVerb(store, 0, "user_connected", body("user_connected", `notify(player, "welcome");`)...)
+			addTestVerb(store, 0, "do_command", body("do_command", "return 0;")...)
+			store.AddVerb(player, dbstore.NewVerb([]string{"up", "down", "look"}, player,
+				dbstore.VerbRead|dbstore.VerbExecute,
+				dbstore.VerbArgs{This: "none", Prep: "none", That: "none"},
+				body("movement", "notify(player, verb);")))
+
+			rt := engine.NewRuntime(store)
+			defer rt.Stop()
+			p := NewInputProcessor(store, rt)
+			cm := NewConnectionManager(7777)
+			p.SetConnectionManager(cm)
+			setTestConnectionManager(rt.Session(), cm)
+			transport := newRecordingTransport("client")
+			conn := cm.NewConnectionFromTransport(transport)
+			defer conn.Close()
+			lines := []string{"guest", "up", "down", "up", "down", "up", "down", "look", "look"}
+			for _, line := range lines {
+				p.processInput(command.InputEvent{ConnID: conn.ID, Line: line})
+			}
+			want := append([]string{p.connectMessage(), "welcome"}, lines[1:]...)
+			if got := transport.writtenLines(); !slices.Equal(got, want) {
+				t.Fatalf("output = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// The first reply must run the reader through its next read before the
+// second reply can be mistaken for a new login command.
+func TestInputYinBetweenReads(t *testing.T) {
+	p, conn, _ := loginTestSetup(t, []string{
+		"first = read();",
+		spendInputTicks,
+		"yin();",
+		"second = read();",
+		`if (first == "one" && second == "two")`,
+		"  switch_player(player, #2);",
+		"endif",
+	})
+	for _, line := range []string{"connect", "one", "two"} {
+		p.processInput(command.InputEvent{ConnID: conn.ID, Line: line})
+	}
+	if got := conn.GetPlayer(); got != 2 {
+		t.Fatalf("player after two reads = #%d, want #2", got)
+	}
+}
+
+func TestInputYinBelowMinimumReleasesInput(t *testing.T) {
+	p, conn, _ := loginTestSetup(t, []string{spendInputTicks, "yin(0, start);", "return #2;"})
+	p.processInput(command.InputEvent{ConnID: conn.ID, Line: "guest"})
+	login := p.runtime.GetTask(conn.LastInputTaskID())
+	if login == nil || login.SuspendGeneration() != 1 || conn.IsLoggedIn() {
+		t.Fatal("yin below its tick minimum must suspend before the login returns")
+	}
+}
+
 // A command whose slice has run long enough that yin() yields it for 0
 // seconds must resume through the server's own dispatch loop with no further
 // input, as Toast resumes a suspend(0) task on its next scheduler pass.
@@ -22,9 +98,8 @@ func TestYieldedCommandResumesWithoutFurtherInput(t *testing.T) {
 		dbstore.VerbRead|dbstore.VerbExecute,
 		dbstore.VerbArgs{This: "none", Prep: "none", That: "none"},
 		[]string{
-			"start = ticks_left();",
-			"while (start - ticks_left() < 12000) endwhile",
-			"yin();",
+			spendInputTicks,
+			"yin(0, start);",
 			`notify(player, "after yin");`,
 		}))
 	rt := engine.NewRuntime(store)
@@ -80,9 +155,8 @@ func TestLineAfterYieldedLoginIsACommand(t *testing.T) {
 		dbstore.VerbArgs{This: "this", Prep: "none", That: "this"},
 		[]string{
 			`if (args == {"connect"})`,
-			"start = ticks_left();",
-			"while (start - ticks_left() < 12000) endwhile",
-			"yin();",
+			spendInputTicks,
+			"yin(0, start);",
 			"switch_player(player, #2);",
 			"endif",
 			"return 0;",
