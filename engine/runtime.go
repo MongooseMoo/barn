@@ -526,14 +526,21 @@ func (s *Runtime) BeginShutdownWithRoots(callerRoots []types.Value) <-chan struc
 	return ready
 }
 
-func (s *Runtime) beginFinalizationProducer() {
+// beginFinalizationProducer reports whether the caller must finish the
+// producer. After shutdown publication, roots go directly to the sink.
+func (s *Runtime) beginFinalizationProducer() bool {
 	s.lifecycle.ActiveFinalizationProducers.Add(1)
-	if s.ShutdownRequested() {
-		s.lifecycle.Mu.Lock()
-		// A publisher may have passed its last zero check. Synchronize
-		// with its close of ShutdownReady before this late producer starts.
-		s.lifecycle.Mu.Unlock()
+	if !s.ShutdownRequested() {
+		return true
 	}
+	// A publisher may have passed its last zero check before the increment.
+	s.lifecycle.Mu.Lock()
+	defer s.lifecycle.Mu.Unlock()
+	if s.lifecycle.ShutdownPublished {
+		s.lifecycle.ActiveFinalizationProducers.Add(-1)
+		return false
+	}
+	return true
 }
 
 func (s *Runtime) finishFinalizationProducer() {

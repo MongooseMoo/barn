@@ -236,8 +236,9 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 				slog.Duration("elapsed", elapsed), slog.Any("err", retErr))
 		}
 	}()
-	s.beginFinalizationProducer()
-	defer s.finishFinalizationProducer()
+	if s.beginFinalizationProducer() {
+		defer s.finishFinalizationProducer()
+	}
 	// Logical TaskRunning ends as soon as a builtin records suspension, before
 	// the VM has returned and before its resumable state is published. Keep a
 	// runtime-owned physical execution lease across the entire invocation so

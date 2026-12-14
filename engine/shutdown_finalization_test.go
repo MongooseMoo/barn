@@ -86,11 +86,15 @@ func TestShutdownWaitsForProducerJoiningDuringPublication(t *testing.T) {
 	var got []types.Value
 	rt.SetPendingFinalizationSink(func(values []types.Value) {
 		if len(got) == 0 {
-			rt.beginFinalizationProducer()
+			if !rt.beginFinalizationProducer() {
+				t.Fatal("second producer was not registered during publication")
+			}
 		}
 		got = append(got, values...)
 	})
-	rt.beginFinalizationProducer()
+	if !rt.beginFinalizationProducer() {
+		t.Fatal("first producer was not registered before shutdown")
+	}
 	ready := rt.BeginShutdownWithRoots([]types.Value{first})
 	rt.finishFinalizationProducer()
 	select {
@@ -107,6 +111,18 @@ func TestShutdownWaitsForProducerJoiningDuringPublication(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("last producer failed to publish shutdown")
+	}
+}
+
+func TestPublishedShutdownDoesNotTrackLateProducer(t *testing.T) {
+	rt := NewRuntime(dbstore.NewStore())
+	defer rt.Stop()
+	<-rt.BeginShutdownWithRoots(nil)
+	if rt.beginFinalizationProducer() {
+		t.Fatal("producer registered after shutdown publication")
+	}
+	if got := rt.lifecycle.ActiveFinalizationProducers.Load(); got != 0 {
+		t.Fatalf("publication already complete, still tracking %d producers", got)
 	}
 }
 
