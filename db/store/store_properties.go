@@ -469,10 +469,10 @@ func (s *Store) propagatePropertyToDescendantsLocked(images commitImages, objID 
 					queue = append(queue, childID)
 					continue
 				}
-				child = images.own(child)
+				child = images.own(child, existing.value.MayHoldFinalizable())
 				child.properties.remove(actualName)
 			} else {
-				child = images.own(child)
+				child = images.own(child, false)
 			}
 			slot := inheritedSlot(prop, child.owner)
 			slot.version = ts
@@ -491,10 +491,10 @@ func (s *Store) propagatePropertyToDescendantsLocked(images commitImages, objID 
 				if existing.defined {
 					continue
 				}
-				anon = images.own(anon)
+				anon = images.own(anon, existing.value.MayHoldFinalizable())
 				anon.properties.remove(actualName)
 			} else {
-				anon = images.own(anon)
+				anon = images.own(anon, false)
 			}
 			slot := inheritedSlot(prop, anon.owner)
 			slot.version = ts
@@ -526,7 +526,7 @@ func (s *Store) removeInheritedPropertyLocked(images commitImages, objID types.O
 				continue
 			}
 			if actualName, prop, ok := child.properties.find(name); ok && !prop.defined {
-				child = images.own(child)
+				child = images.own(child, prop.value.MayHoldFinalizable())
 				child.properties.remove(actualName)
 				stampObjectProperties(child, ts)
 			}
@@ -540,7 +540,7 @@ func (s *Store) removeInheritedPropertyLocked(images commitImages, objID types.O
 				continue
 			}
 			if actualName, prop, ok := anon.properties.find(name); ok && !prop.defined {
-				anon = images.own(anon)
+				anon = images.own(anon, prop.value.MayHoldFinalizable())
 				anon.properties.remove(actualName)
 				stampObjectProperties(anon, ts)
 			}
@@ -555,7 +555,7 @@ func (s *Store) renameInheritedPropertiesLocked(images commitImages, objID types
 	move := func(obj *Object) {
 		for _, rename := range renames {
 			if prop, ok := obj.properties.lookup(propertyNameKey(rename.from)); ok && !prop.defined {
-				obj = images.own(obj)
+				obj = images.own(obj, false)
 				renameSlots(obj, renames, true, ts)
 				stampObjectProperties(obj, ts)
 				return
