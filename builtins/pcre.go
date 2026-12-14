@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -477,8 +478,16 @@ func pcreReplace(ctx *Execution, re *pcrePattern, source string, parts []pcrsPar
 	return pcreReplaceRegexp2(ctx, re, source, text, pcreByteOffsets(source), parts, global, deadline)
 }
 
+func growPcreOutput(out *strings.Builder, size, limit int) {
+	if limit > 0 {
+		size = min(size, limit)
+	}
+	out.Grow(size)
+}
+
 func pcreReplaceRE2(ctx *Execution, re *pcrePattern, source string, parts []pcrsPart, global bool, deadline time.Time) types.Result {
 	var out strings.Builder
+	limit := ctx.Session.maxStringConcatFor(ctx.Context)
 	last := 0
 	for {
 		if time.Until(deadline) <= 0 {
@@ -502,6 +511,9 @@ func pcreReplaceRE2(ctx *Execution, re *pcrePattern, source string, parts []pcrs
 		if time.Until(deadline) <= 0 {
 			return types.Err(types.E_INVARG)
 		}
+		if last == 0 {
+			growPcreOutput(&out, len(source), limit)
+		}
 		out.WriteString(source[last : search+loc[0]])
 		for _, part := range parts {
 			out.WriteString(part.text)
@@ -509,7 +521,7 @@ func pcreReplaceRE2(ctx *Execution, re *pcrePattern, source string, parts []pcrs
 				out.WriteString(source[search+loc[i] : search+loc[i+1]])
 			}
 		}
-		if ec := ctx.Session.CheckStringLengthForTask(ctx.Context, out.Len()); ec != types.E_NONE {
+		if limit > 0 && out.Len() > limit {
 			return ctx.spaceResult()
 		}
 		last = search + loc[1]
@@ -540,6 +552,14 @@ func pcreReplaceRegexp2(ctx *Execution, re *pcrePattern, source, text string, of
 	}
 	last := 0
 	m, merr := re.re.FindStringMatch(text)
+	if merr != nil {
+		return types.Err(types.E_INVARG)
+	}
+	if m == nil {
+		return pcreReplaceResult(ctx, source, deadline)
+	}
+	limit := ctx.Session.maxStringConcatFor(ctx.Context)
+	growPcreOutput(&out, len(source), limit)
 	for m != nil && merr == nil {
 		if time.Until(deadline) <= 0 {
 			return types.Err(types.E_INVARG)
@@ -555,7 +575,7 @@ func pcreReplaceRegexp2(ctx *Execution, re *pcrePattern, source, text string, of
 				out.WriteString(source[byteAt(g.Index):byteAt(g.Index+g.Length)])
 			}
 		}
-		if errCode := ctx.Session.CheckStringLengthForTask(ctx.Context, out.Len()); errCode != types.E_NONE {
+		if limit > 0 && out.Len() > limit {
 			return ctx.spaceResult()
 		}
 		last = byteAt(m.Index + m.Length)
@@ -787,23 +807,40 @@ type pcreCacheEntry struct {
 }
 
 type pcreStatsCache struct {
-	mu      sync.Mutex
+	mu      sync.RWMutex
 	entries []pcreCacheEntry // newest first
+}
+
+// A shared lock keeps entries in place while concurrent hits increment
+// their counters. Eviction and statistics snapshots take the write lock.
+func (c *pcreStatsCache) hitLocked(pattern string, caseless bool) bool {
+	for i := range c.entries {
+		e := &c.entries[i]
+		if e.caseless == caseless && e.pattern == pattern {
+			atomic.AddUint32(&e.hits, 1)
+			return true
+		}
+	}
+	return false
 }
 
 // recordLookup records one get_pcre call for pattern; compiled
 // reports whether the pattern compiled.
 func (pcreCache *pcreStatsCache) recordLookup(pattern string, caseSensitive, compiled bool) {
 	caseless := !caseSensitive
+	pcreCache.mu.RLock()
+	hit := pcreCache.hitLocked(pattern, caseless)
+	pcreCache.mu.RUnlock()
+	if hit {
+		return
+	}
 	pcreCache.mu.Lock()
 	defer pcreCache.mu.Unlock()
-	entries := pcreCache.entries
-	for i := range entries {
-		if entries[i].pattern == pattern && entries[i].caseless == caseless {
-			entries[i].hits++
-			return
-		}
+	// Another miss may have installed this pattern while we waited.
+	if pcreCache.hitLocked(pattern, caseless) {
+		return
 	}
+	entries := pcreCache.entries
 	if len(entries) >= pcrePatternCacheSize {
 		victim := 0
 		for i := range entries {

@@ -1,12 +1,45 @@
 package builtins
 
 import (
+	"strings"
+	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
+
+func TestPcreReplaceFallbackMiss(t *testing.T) {
+	ctx := newTestExecution()
+	re, err := cachedPCREPattern("(?<=a)b", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := strings.Repeat("cb", 512)
+	got := pcreReplaceRegexp2(ctx, re, source, source, nil, nil, true, time.Now().Add(time.Minute))
+	if !got.IsNormal() || got.Val.Str() != source || unsafe.StringData(got.Val.Str()) != unsafe.StringData(source) {
+		t.Fatal("fallback miss should reuse a clean subject")
+	}
+}
+
+func TestPcreConcurrentHits(t *testing.T) {
+	ctx := sqliteWizardCtx()
+	cache := &ctx.Session.runtime.pcre
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 1000 {
+				cache.recordLookup("a", true, true)
+			}
+		})
+	}
+	wg.Wait()
+	if got := pcreCacheStatsForTest(t, ctx); got != `{{"a", 7999}}` {
+		t.Fatalf("concurrent insertion and hits = %s", got)
+	}
+}
 
 func TestPcreReplaceFastPathText(t *testing.T) {
 	for _, tc := range []struct{ subject, spec, want string }{
