@@ -36,11 +36,11 @@ func TestOwnCallArgsPreservesAllBorrowedValues(t *testing.T) {
 	}
 }
 
-func TestOwnCallArgsFusesThreeAndFourValues(t *testing.T) {
+func TestOwnCallArgsFusesShortLists(t *testing.T) {
 	program := new(bytecode.Program)
 	program.BuiltinSlots.Args = 1
 	stack := []types.Value{types.NewInt(1), types.NewInt(2), types.NewInt(3), types.NewInt(4)}
-	for _, count := range []int{3, 4} {
+	for count := range len(stack) + 1 {
 		var args []types.Value
 		var list types.Value
 		allocations := testing.AllocsPerRun(100, func() {
@@ -49,8 +49,8 @@ func TestOwnCallArgsFusesThreeAndFourValues(t *testing.T) {
 		if !slices.Equal(args, stack[:count]) || !slices.Equal(list.Elements(), args) {
 			t.Fatalf("%d values: args=%v list=%v", count, args, list)
 		}
-		if allocations != 1 {
-			t.Errorf("%d values: %.0f allocations, want 1", count, allocations)
+		if want := min(count, 1); allocations != float64(want) {
+			t.Errorf("%d values: %.0f allocations, want %d", count, allocations, want)
 		}
 	}
 }

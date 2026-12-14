@@ -52,6 +52,30 @@ func TestStringOrderPreservesLowercaseComparison(t *testing.T) {
 	}
 }
 
+func TestOrderedOpcodeAllocations(t *testing.T) {
+	machine := &VM{Stack: make([]types.Value, 2)}
+	left, right := types.NewStr("Name"), types.NewStr("NAME")
+	m := types.NewMap([][2]types.Value{
+		{types.NewInt(7), types.NewStr("later")},
+		{types.NewInt(2), right},
+	})
+	// Warm the ordered index once. Membership must not materialize pairs
+	// on subsequent searches, including a hit at the first sorted key.
+	n := testing.AllocsPerRun(50, func() {
+		if order, err := compareValues(left, right, false); order != 0 || err != nil {
+			t.Fatal("ASCII comparison changed")
+		}
+		machine.Push(left)
+		machine.Push(m)
+		if err := machine.executeIn(); err != nil || machine.Pop().Int() != 1 {
+			t.Fatal("wrong map position")
+		}
+	})
+	if n != 0 {
+		t.Fatalf("ASCII comparison and warm map membership allocated %.0f times", n)
+	}
+}
+
 func BenchmarkStringOrderCosts(b *testing.B) {
 	for _, tc := range []struct{ name, a, b string }{
 		{"uppercase", "Alpha_String_Value_123456", "Alpha_String_Value_123457"},
