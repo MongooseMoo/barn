@@ -71,9 +71,17 @@ func (tx *StoreTxn) seesAnonymousRetirement(id types.ObjID) bool {
 }
 
 func (tx *StoreTxn) Valid(objID types.ObjID) bool {
+	// Only reuse a positive observation of the original immutable image.
+	// A transaction-private copy may have been recycled or invalidated.
+	if last := tx.lastValid; last != nil && last.id == objID && tx.owned[objID] == 0 {
+		return true
+	}
 	obj := tx.object(objID)
 	exists := validLiveObject(obj)
 	tx.markExistenceRead(objID, obj, exists)
+	if exists && !tx.live() && tx.owned[objID] == 0 {
+		tx.lastValid = obj
+	}
 	return exists
 }
 
@@ -141,11 +149,17 @@ func (tx *StoreTxn) ObjectOwner(objID types.ObjID) (types.ObjID, types.ErrorCode
 }
 
 func (tx *StoreTxn) ObjectFlags(objID types.ObjID) (ObjectFlags, types.ErrorCode) {
+	if last := tx.lastFlags; last != nil && last.id == objID && tx.owned[objID] == 0 {
+		return last.flags, types.E_NONE
+	}
 	obj := tx.object(objID)
 	if !validLiveObject(obj) {
 		return 0, types.E_INVIND
 	}
 	tx.markObjectScalarRead(objID, obj)
+	if !tx.live() && tx.owned[objID] == 0 {
+		tx.lastFlags = obj
+	}
 	return obj.flags, types.E_NONE
 }
 

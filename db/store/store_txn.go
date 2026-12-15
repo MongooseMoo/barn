@@ -170,10 +170,13 @@ type StoreTxn struct {
 	// is what the map holds (store_verb_call_site.go).
 	verbResolveGen uint64
 	verbSites      *[verbSiteSlots]verbSiteRecord
-	walk           *txnWalkScratch
-	staged         *txnStagedWrites
-	meta           *txnMeta
-	commitControl  *CommitControl
+	// Immutable scalar reads kept hot across repeated calls. See Valid and
+	// ObjectFlags. Rebinding the view or dropping marks invalidates both.
+	lastValid, lastFlags *Object
+	walk                 *txnWalkScratch
+	staged               *txnStagedWrites
+	meta                 *txnMeta
+	commitControl        *CommitControl
 	// diag records sites and values for the census; it is set only on a
 	// transaction begun with tracking on (store_conflict_diag.go).
 	diag        *txnConflictDiag

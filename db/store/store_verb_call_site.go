@@ -27,8 +27,9 @@ import (
 // The copy is per transaction (a StoreTxn is single-goroutine); the VerbCallSite
 // shared by every task running the code holds nothing but its identity.
 
-// verbSiteSlots is the size of a txn's direct-mapped table of site records.
-const verbSiteSlots = 64
+// A call site now identifies an instruction, not a shared name. Allow a
+// wider working set before two distinct instructions evict each other.
+const verbSiteSlots = 128
 
 // VerbCallSite names one place in compiled code that calls verbs by a fixed
 // name. It carries no state: transactions key their records by its address.

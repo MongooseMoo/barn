@@ -52,9 +52,8 @@ type Program struct {
 	// when they run.
 	BuiltinPropertyConstants []bool
 
-	// CallSites is runtime scratch with one slot per constant, which the VM
-	// fills for verb calls naming that constant. The compiler makes it; a
-	// program built anywhere else has none, and its calls take the uncached
+	// CallSites is runtime scratch with one slot per static call instruction.
+	// Programs built without the compiler have none and take the uncached
 	// path. It is not part of what the program means.
 	CallSites *CallSites
 
@@ -82,34 +81,41 @@ type ForkBodies struct {
 
 type forkBodyRange struct{ ip, length int }
 
-// CallSites holds one runtime slot per constant of a program. Programs are
-// shared by every task running them, so each slot is read and written
-// atomically; what a slot holds belongs to the VM.
+// CallSites indexes static verb calls and pass by the PC of the final
+// argument-count byte, independent of opcode width. Fork bodies retain
+// their parent's slots with an offset for rebased instructions.
 type CallSites struct {
-	slots []atomic.Value
-	pass  atomic.Value
+	pcs    []int
+	slots  []atomic.Value
+	offset int
 }
 
-// NewCallSites returns a table for a program with n constants.
-func NewCallSites(n int) *CallSites {
-	return &CallSites{slots: make([]atomic.Value, n)}
+// NewCallSites takes ownership of the compiler's increasing list of PCs.
+func NewCallSites(pcs []int) *CallSites {
+	if len(pcs) == 0 {
+		return nil
+	}
+	return &CallSites{pcs: pcs, slots: make([]atomic.Value, len(pcs))}
 }
 
-// Slot returns the slot for calls naming constant index, or nil when the
-// program has no table or index is outside it.
-func (c *CallSites) Slot(index int) *atomic.Value {
-	if c == nil || index < 0 || index >= len(c.slots) {
+// Slot is nil for a program or instruction with no compiled site.
+func (c *CallSites) Slot(pc int) *atomic.Value {
+	if c == nil {
+		return nil
+	}
+	pc += c.offset
+	index := sort.SearchInts(c.pcs, pc)
+	if index == len(c.pcs) || c.pcs[index] != pc {
 		return nil
 	}
 	return &c.slots[index]
 }
 
-// Pass returns the slot shared by pass calls in the program.
-func (c *CallSites) Pass() *atomic.Value {
+func (c *CallSites) fork(offset int) *CallSites {
 	if c == nil {
 		return nil
 	}
-	return &c.pass
+	return &CallSites{pcs: c.pcs, slots: c.slots, offset: c.offset + offset}
 }
 
 // IsBuiltinPropertyName reports whether name, in any case, is one of the
@@ -541,7 +547,7 @@ func (p *Program) extractForkBody(bodyIP, bodyLen int) *Program {
 		BuiltinLayout:             p.BuiltinLayout,
 		// Same constants, same classification and the same call-site slots.
 		BuiltinPropertyConstants: p.BuiltinPropertyConstants,
-		CallSites:                p.CallSites,
+		CallSites:                p.CallSites.fork(bodyIP),
 		ForkSources:              p.ForkSources,
 	}
 }

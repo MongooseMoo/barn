@@ -33,7 +33,7 @@ func (frame *StackFrame) visitValues(visit valueVisitor) {
 	for _, value := range frame.Args {
 		visit(value, valueRootLive)
 	}
-	for _, value := range frame.CommandEnvironment {
+	for _, value := range frame.storedCommands() {
 		visit(value, valueRootLive)
 	}
 	visit(frame.ThisValue, valueRootLive)
@@ -97,7 +97,7 @@ func (frame *StackFrame) visitFinalizableCandidates(visit func(types.Value)) {
 		if frame.ThisValue.MayHoldFinalizable() {
 			visit(frame.ThisValue)
 		}
-		for _, value := range frame.CommandEnvironment {
+		for _, value := range frame.storedCommands() {
 			if value.MayHoldFinalizable() {
 				visit(value)
 			}

@@ -27,6 +27,45 @@ func siteWorld(t *testing.T) *Store {
 	return s
 }
 
+func TestVerbCallScalarObservations(t *testing.T) {
+	s := siteWorld(t)
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	wizard := tx.IsWizard(1)
+	if !tx.Valid(2) || tx.lastValid == nil || tx.lastFlags == nil {
+		t.Fatal("missing scalar images for immutable call")
+	}
+	for range 3 {
+		if !tx.Valid(2) || tx.IsWizard(1) != wizard {
+			t.Fatal("repeated call changed scalar answers")
+		}
+	}
+	if _, ok := tx.scalarReads[2]; !ok {
+		t.Fatal("receiver omitted from validation")
+	}
+	if _, ok := tx.scalarReads[1]; !ok {
+		t.Fatal("owner omitted from validation")
+	}
+	mustOK(t, tx.SetObjectFlag(1, FlagWizard, !wizard))
+	if tx.IsWizard(1) == wizard {
+		t.Fatal("cached owner flag survived a private change")
+	}
+	mustOK(t, tx.SetObjectFlag(2, FlagInvalid, true))
+	if tx.Valid(2) {
+		t.Fatal("cached validity survived invalidation")
+	}
+	other := s.BeginSnapshot(0)
+	defer other.Release()
+	if !other.Valid(2) {
+		t.Fatal("another snapshot saw a private flag")
+	}
+	other.IsWizard(2)
+	other.ForgetObject(2)
+	if other.Valid(2) || other.IsWizard(2) || other.lastValid != nil || other.lastFlags != nil {
+		t.Fatal("scalar observations survived read-set replacement")
+	}
+}
+
 func BenchmarkWarmInheritedVerbCallLookup(b *testing.B) {
 	store := NewStore()
 	for _, id := range []types.ObjID{0, 1, 2} {

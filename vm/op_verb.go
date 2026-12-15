@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -50,7 +51,7 @@ func (vm *VM) executeCallVerbStatic(nameIdx int) error {
 		return err
 	}
 	program := vm.CurrentFrame().Program
-	return vm.executeCallVerbNamed(program.Constants[nameIdx], argc, callSiteAt(program, nameIdx))
+	return vm.executeCallVerbNamed(program.Constants[nameIdx], argc, callSiteAt(program, vm.CurrentFrame().IP-1))
 }
 
 func (vm *VM) executeCallVerbDynamic() error {
@@ -245,10 +246,6 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 	if err := vm.checkFrameLimit(); err != nil {
 		return err
 	}
-	if borrowedArgs {
-		args, argsList = ownCallArgs(prog, args)
-	}
-
 	// --- Native frame push ---
 
 	// Get current frame's context for caller/player
@@ -284,6 +281,9 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 	// command variable, so the frame skips their defaults.
 	frame := vm.takeFrame()
 	frame.Program = prog
+	if borrowedArgs {
+		args, argsList = vm.ownCallArgs(frame, args)
+	}
 	frame.BasePointer = vm.SP
 	frame.Locals = vm.allocLocals(prog.NumLocals)
 	frame.localsOnStack = true
@@ -314,7 +314,7 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 	} else {
 		SetLocalBySlot(frame, prog.BuiltinSlots.This, types.NewObj(objID))
 	}
-	if nameValue.IsNone() {
+	if prog.BuiltinSlots.Verb != 0 && nameValue.IsNone() {
 		nameValue = types.NewStr(strings.TrimPrefix(lookupVerbName, ":"))
 	}
 	SetLocalBySlot(frame, prog.BuiltinSlots.Verb, nameValue)
@@ -341,26 +341,7 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 		vm.Context.ThreadMode = true
 	}
 
-	// Push activation frame onto task call stack (if we have a task)
-	if vm.Task != nil {
-		actFrame := types.ActivationFrame{
-			This:       objID,
-			ThisValue:  thisValue, // Store waif/primitive/anonymous value for callers()/queued_tasks()
-			Player:     player,
-			Programmer: verb.Owner,
-			Caller:     callerObj,
-			Verb:       lookupVerbName,
-			VerbLoc:    defObjID,
-			Args:       args,
-			LineNumber: 0,
-			// queued_tasks() names the verb by its stored names, as Toast's
-			// activation verbname (execute.cc call_verb2: db_verb_names).
-			StoredVerbNames: verb.Names,
-		}
-		vm.Task.PushFrame(actFrame)
-	}
-
-	vm.pushFrame(frame)
+	vm.pushVerbFrame(frame, verb.Owner)
 
 	// Return nil — Run() loop continues executing the new frame's bytecode
 	return nil
@@ -502,7 +483,7 @@ func (vm *VM) startPass(passArgs []types.Value, passList types.Value, borrowedAr
 	// (FindCallableVerb): a non-executable same-named verb on an intermediate
 	// ancestor is skipped, not treated as a match, so it never shadows an
 	// executable verb defined further up the chain.
-	site := callSiteIn(frame.Program.CallSites.Pass())
+	site := callSiteAt(frame.Program, frame.IP-1)
 	var lookup *dbstore.VerbCallSite
 	if site != nil {
 		lookup = site.lookup
@@ -536,10 +517,6 @@ func (vm *VM) startPass(passArgs []types.Value, passList types.Value, borrowedAr
 	if err := vm.checkFrameLimit(); err != nil {
 		return err
 	}
-	if borrowedArgs {
-		passArgs, passList = ownCallArgs(prog, passArgs)
-	}
-
 	// --- Native frame push ---
 
 	// Save current context fields for restore on return/unwind
@@ -574,6 +551,9 @@ func (vm *VM) startPass(passArgs []types.Value, passList types.Value, borrowedAr
 	// their defaults.
 	newFrame := vm.takeFrame()
 	newFrame.Program = prog
+	if borrowedArgs {
+		passArgs, passList = vm.ownCallArgs(newFrame, passArgs)
+	}
 	newFrame.BasePointer = vm.SP
 	newFrame.Locals = vm.allocLocals(prog.NumLocals)
 	newFrame.localsOnStack = true
@@ -632,28 +612,35 @@ func (vm *VM) startPass(passArgs []types.Value, passList types.Value, borrowedAr
 	// Trace pass() target call.
 	trace.VerbCall(frame.This, verbName, len(passArgs), player, frame.This)
 
-	// Push activation frame onto task call stack (if we have a task)
-	if vm.Task != nil {
-		actFrame := types.ActivationFrame{
-			This:       frame.This,
-			ThisValue:  passThisValue,
-			Player:     player,
-			Programmer: verb.Owner,
-			Caller:     frame.This,
-			Verb:       verbName,
-			VerbLoc:    defObjID,
-			Args:       passArgs,
-			LineNumber: 0,
-			// The passed-to verb's stored names, as in executeCallVerb.
-			StoredVerbNames: verb.Names,
-		}
-		vm.Task.PushFrame(actFrame)
-	}
-
-	vm.pushFrame(newFrame)
+	vm.pushVerbFrame(newFrame, verb.Owner)
 
 	// Return nil — Run() loop continues executing the new frame's bytecode
 	return nil
+}
+
+func (vm *VM) pushVerbFrame(frame *StackFrame, owner types.ObjID) {
+	if vm.Task != nil {
+		frame.initialProgrammer = owner
+		vm.Task.LinkActivation(&frame.activation, frame)
+	}
+	vm.pushFrame(frame)
+}
+
+// MaterializeActivation reads only immutable fields. Changes to the task
+// programmer or builtin caller materialize the stack before updating it.
+func (frame *StackFrame) MaterializeActivation() types.ActivationFrame {
+	return types.ActivationFrame{
+		This: frame.This, ThisValue: frame.ThisValue, Player: frame.Player,
+		Programmer: frame.initialProgrammer, Caller: frame.Caller, Verb: frame.Verb,
+		VerbLoc: frame.VerbLoc, Args: frame.retainedArgs(), StoredVerbNames: frame.StoredVerbNames,
+	}
+}
+
+func (frame *StackFrame) retainedArgs() []types.Value {
+	if frame.argsOnStack {
+		return slices.Clone(frame.Args)
+	}
+	return frame.Args
 }
 
 func (vm *VM) playerForVerbCall(frame *StackFrame) types.ObjID {
@@ -695,9 +682,12 @@ func (vm *VM) borrowCallArgs(argc int) []types.Value {
 
 // ownCallArgs takes custody of borrowed VM operands or a protected builtin's
 // raw arguments. Protected dispatch runs before native arity validation.
-func ownCallArgs(program *bytecode.Program, args []types.Value) ([]types.Value, types.Value) {
-	if program.BuiltinSlots.Args == 0 {
-		return append([]types.Value(nil), args...), types.None
+func (vm *VM) ownCallArgs(frame *StackFrame, args []types.Value) ([]types.Value, types.Value) {
+	if frame.Program.BuiltinSlots.Args == 0 {
+		frame.argsOnStack = true
+		slots := vm.allocLocals(len(args))
+		copy(slots, args)
+		return slots, types.None
 	}
 	var list types.Value
 	switch len(args) {
@@ -750,8 +740,18 @@ func commandSlots(program *bytecode.Program) [6]int {
 	return [...]int{s.Argstr, s.Dobjstr, s.Iobjstr, s.Prepstr, s.Dobj, s.Iobj}
 }
 
+func usesCommandSlots(program *bytecode.Program) bool {
+	s := &program.BuiltinSlots
+	return s.Argstr|s.Dobjstr|s.Iobjstr|s.Prepstr|s.Dobj|s.Iobj != 0
+}
+
 func copyCommandLocals(dst, src *StackFrame) {
+	if src.commandSource != nil && !usesCommandSlots(dst.Program) {
+		dst.commandSource = src.commandSource
+		return
+	}
 	slots := commandSlots(dst.Program)
+	dst.commandSource = nil
 	for index, value := range src.commandEnvironment() {
 		if slot := slots[index]; slot != 0 {
 			SetLocalBySlot(dst, slot, value)
@@ -762,8 +762,15 @@ func copyCommandLocals(dst, src *StackFrame) {
 	}
 }
 
+func (frame *StackFrame) storedCommands() [6]types.Value {
+	if frame.commandSource != nil {
+		return *frame.commandSource
+	}
+	return frame.CommandEnvironment
+}
+
 func (frame *StackFrame) commandEnvironment() [6]types.Value {
-	values := frame.CommandEnvironment
+	values := frame.storedCommands()
 	for index, slot := range commandSlots(frame.Program) {
 		if slot != 0 {
 			values[index] = frame.Locals[slot-1]
@@ -831,7 +838,7 @@ func (vm *VM) frameBuiltins(i int) *types.FrameBuiltins {
 		Player:  types.NewObj(frame.Player),
 		Caller:  vm.callerValue(i),
 		Verb:    types.NewStr(verb),
-		Args:    frame.Args,
+		Args:    frame.retainedArgs(),
 		Command: frame.commandEnvironment(),
 	}
 }

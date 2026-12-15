@@ -339,6 +339,7 @@ func (tx *StoreTxn) invalidateResolveCaches() {
 	if tx == nil {
 		return
 	}
+	tx.lastValid, tx.lastFlags = nil, nil
 	tx.invalidateVerbAndWriteCaches()
 	tx.clearPropResolve()
 	tx.invalidateWaifClasses()

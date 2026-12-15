@@ -75,6 +75,9 @@ func ReleaseVM(machine *VM) {
 // and VM-bound callbacks. The whole-struct assignment gives each other VM
 // field its zero value, including fields added later.
 func (vm *VM) reset() {
+	if len(vm.Frames) != 0 && vm.Task != nil {
+		vm.Task.DetachFrames()
+	}
 	// Zero the used region of the stack and every frame pointer first: a pooled
 	// VM must not keep values (and through them whole object graphs) alive.
 	// len(Stack) is the high-water mark, since Push appends past it and only SP

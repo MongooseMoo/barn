@@ -38,7 +38,7 @@ func (vm *VM) PersistenceVMSnapshot() *task.VMSnapshot {
 			Program:             cloneProgram(frame.Program),
 			IP:                  frame.IP,
 			Locals:              append([]types.Value(nil), frame.Locals...),
-			CommandEnvironment:  frame.CommandEnvironment,
+			CommandEnvironment:  frame.storedCommands(),
 			Stack:               append([]types.Value(nil), vm.Stack[frame.BasePointer:stackEnd]...),
 			This:                frame.This,
 			ThisValue:           frame.ThisValue,

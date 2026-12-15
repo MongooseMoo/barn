@@ -277,6 +277,15 @@ func SetLocalByName(frame *StackFrame, prog *bytecode.Program, name string, valu
 	}
 	for index, commandName := range task.CommandVariableNames {
 		if strings.EqualFold(name, commandName) {
+			if frame.commandSource != nil {
+				if frame.commandSource != &frame.CommandEnvironment {
+					frame.CommandEnvironment = *frame.commandSource
+				}
+				frame.commandSource = &frame.CommandEnvironment
+				if value.CouldHoldFinalizable() {
+					frame.commandSource = nil
+				}
+			}
 			frame.CommandEnvironment[index] = value
 			frame.noteFinalizationRoot(value)
 			return

@@ -10,7 +10,7 @@ import (
 )
 
 // verbCallSite is what a static OP_CALL_VERB keeps in its program's call-site
-// slot for the verb name it calls. Programs are shared by every task running
+// slot for its instruction. Programs are shared by every task running
 // them, so it is made once per slot and never changed; the program it last
 // compiled is swapped atomically as a whole.
 //
@@ -31,10 +31,10 @@ type siteProgram struct {
 	program  *bytecode.Program
 }
 
-// callSiteAt returns the call site for program's constant index, making it
+// callSiteAt returns the call site for an instruction's argument count, making it
 // on first use, or nil when the program has no call-site table.
-func callSiteAt(program *bytecode.Program, index int) *verbCallSite {
-	slot := program.CallSites.Slot(index)
+func callSiteAt(program *bytecode.Program, pc int) *verbCallSite {
+	slot := program.CallSites.Slot(pc)
 	if slot == nil {
 		return nil
 	}
