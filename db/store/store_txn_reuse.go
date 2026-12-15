@@ -35,7 +35,7 @@ func (s *Store) BeginSnapshotAfter(prev *StoreTxn) *StoreTxn {
 	clear(tx.verbResolve)
 	if pm := prev.meta; pm != nil {
 		seen := reusableMap(pm.verbMemoSeen)
-		var propHits []propResolveKey
+		var propHits []propMemoHit
 		// The inline slot belongs to prev's metadata. Transfer grown storage.
 		if cap(pm.propMemoHits) > len(pm.firstPropMemoHit) {
 			propHits = reusableSlice(pm.propMemoHits)
