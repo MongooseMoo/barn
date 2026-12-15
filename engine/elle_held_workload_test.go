@@ -26,7 +26,7 @@ func elleHeldSlot() builtins.Descriptor {
 		reached chan struct{}
 		once    sync.Once
 	}
-	var milestones [8]milestone
+	var milestones [10]milestone
 	for i := range milestones {
 		milestones[i].reached = make(chan struct{})
 	}
@@ -324,18 +324,39 @@ func elleHeldMembership(t *testing.T, rt *Runtime, store *dbstore.Store, recorde
 		t.Fatalf("cannot exercise membership changes with occupant set %v", occupants)
 	}
 	occupant := occupants[0].(int64)
+	// Hold a reader across publication. Only a mover that sees its task row
+	// forces the reader to serialize after the move and retry.
+	move := func(id int64, point, dest int, observe bool) *Task {
+		t.Helper()
+		dependency := ""
+		if observe {
+			dependency = fmt.Sprintf("task_stack(%d);", id+1)
+		}
+		writer := elleTask(t, rt, id, fmt.Sprintf(`elle_held(%d,"wait"); %s move(#%d,#%d); elle_held(%d,"publish");`, point, dependency, occupant, dest, point+1))
+		held := elleTask(t, rt, id+1, scan+fmt.Sprintf(`first=seen; elle_held(%d,"attempt"); elle_held(%d,"wait"); `, point, point+1)+scan+finish)
+		elleDispatchHeld(t, rt, held, writer)
+		return held
+	}
+	occupiedReads, emptyReads := []any{occupants, occupants}, []any{[]any{}, []any{}}
 	retriesBefore := store.CommitRetries()
-	deletion := elleTask(t, rt, 71004, fmt.Sprintf(`elle_held(2,"wait"); move(#%d,#41); elle_held(3,"publish");`, occupant))
-	reader := elleTask(t, rt, 71005, scan+`first=seen; elle_held(2,"attempt"); elle_held(3,"wait"); `+scan+finish)
-	elleDispatchHeld(t, rt, reader, deletion)
-	insertion := elleTask(t, rt, 71006, fmt.Sprintf(`elle_held(4,"wait"); move(#%d,#12); elle_held(5,"publish");`, occupant))
-	emptyReader := elleTask(t, rt, 71007, scan+`first=seen; elle_held(4,"attempt"); elle_held(5,"wait"); `+scan+finish)
-	elleDispatchHeld(t, rt, emptyReader, insertion)
+	unobserved := make([][][]any, 0, 2)
+	for i, want := range [][]any{occupiedReads, emptyReads} {
+		held := move(71010+2*int64(i), 6+2*i, []int{41, 12}[i], false)
+		unobserved = append(unobserved, recorder.checkReader(t, store, held, [][]any{want}))
+		if got, err := elleObserved(held.Result.Val); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("unobserved reader %d returned %v (%v), want %v", held.ID, got, err, want)
+		}
+	}
+	if n := store.CommitRetries() - retriesBefore; n != 0 {
+		t.Errorf("unobserved membership readers retried %d attempts, want 0", n)
+	}
+	retriesBefore = store.CommitRetries()
+	reader := move(71004, 2, 41, true)
+	emptyReader := move(71006, 4, 12, true)
 	retries := store.CommitRetries() - retriesBefore
 	if retries != 2 {
 		t.Errorf("held membership readers retried %d attempts, want 2", retries)
 	}
-	occupiedReads, emptyReads := []any{occupants, occupants}, []any{[]any{}, []any{}}
 	deletionAttempts := recorder.checkReader(t, store, reader, [][]any{occupiedReads, emptyReads})
 	insertionAttempts := recorder.checkReader(t, store, emptyReader, [][]any{emptyReads, occupiedReads})
 	deleted, deleteErr := elleObserved(reader.Result.Val)
@@ -348,7 +369,7 @@ func elleHeldMembership(t *testing.T, rt *Runtime, store *dbstore.Store, recorde
 		t.Errorf("membership after retry: deletion=%v (%v) insertion=%v (%v) reopened=%v (%v)", deleted, deleteErr, inserted, insertErr, reopenedContents, reopenedErr)
 	}
 	return map[string]any{"candidates": candidates, "admission_scans": scans, "admitted": admitted,
-		"final_room": occupants, "deletion_attempts": deletionAttempts, "insertion_attempts": insertionAttempts,
+		"final_room": occupants, "unobserved_attempts": unobserved, "deletion_attempts": deletionAttempts, "insertion_attempts": insertionAttempts,
 		"held_deletion": deleted, "held_insertion": inserted, "after_insertion": reopenedContents, "retries": retries}
 }
 

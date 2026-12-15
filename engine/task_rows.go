@@ -54,7 +54,7 @@ func (s *Runtime) readOwnRow(t *Task, txn *dbstore.StoreTxn) (dbstore.TaskRow, b
 	if t.ID == 0 || txn == nil {
 		return dbstore.TaskRow{}, false
 	}
-	row, ok := txn.ReadTaskRow(t.ID)
+	row, ok := txn.ReadOwnTaskRow(t.ID)
 	if ok {
 		t.NoteRowVersion(row.Version)
 	}
