@@ -71,7 +71,11 @@ const escalateAfterCommandRetryWall = 2 * time.Second
 var debugRetry = os.Getenv("BARN_DEBUG_RETRY") != ""
 
 // runTask executes a task's code using the bytecode VM
-func (s *Runtime) runTask(t *Task) (retErr error) {
+func (s *Runtime) runTask(t *Task) error {
+	return s.runTaskOnWorker(t, nil)
+}
+
+func (s *Runtime) runTaskOnWorker(t *Task, cpu *task.CPUWorker) error {
 	defer t.ReleaseAdmission()
 	owner, background := t.BackgroundQueueOwner()
 	var elapsed int64
@@ -97,7 +101,7 @@ func (s *Runtime) runTask(t *Task) (retErr error) {
 	if background {
 		start = time.Now().Unix()
 	}
-	_, err = s.runTaskAdmittedWithContext(t, scope, true, taskCtx, cancel)
+	_, err = s.runTaskAdmittedWithContext(t, scope, true, taskCtx, cancel, cpu)
 	if background {
 		elapsed = max(int64(0), time.Now().Unix()-start)
 	}
@@ -118,10 +122,10 @@ type taskCompletion struct {
 // uses the returned value, never t.Result, which a worker resuming the task
 // may already have replaced.
 func (s *Runtime) runTaskAdmitted(t *Task, scope *admission.Scope, ownsScope bool) (types.Result, error) {
-	return s.runTaskAdmittedWithContext(t, scope, ownsScope, nil, nil)
+	return s.runTaskAdmittedWithContext(t, scope, ownsScope, nil, nil, nil)
 }
 
-func (s *Runtime) runTaskAdmittedWithContext(t *Task, scope *admission.Scope, ownsScope bool, taskCtx context.Context, cancel context.CancelFunc) (sliceResult types.Result, retErr error) {
+func (s *Runtime) runTaskAdmittedWithContext(t *Task, scope *admission.Scope, ownsScope bool, taskCtx context.Context, cancel context.CancelFunc, cpu *task.CPUWorker) (sliceResult types.Result, retErr error) {
 	defer func() {
 		if state := t.GetState(); state == task.TaskCompleted || state == task.TaskKilled {
 			if ctx := t.ContextValue(); ctx != nil {
@@ -163,10 +167,10 @@ func (s *Runtime) runTaskAdmittedWithContext(t *Task, scope *admission.Scope, ow
 	}()
 	if trace.IsEnabled() {
 		trace.WithRegion(s.ctx, fmt.Sprintf("moo.slice task=%d this=%d verb=%s", t.ID, t.This, t.VerbName), func() {
-			retErr = s.runTaskSliceAdmitted(t, scope, ownsScope, &completion, taskCtx, cancel)
+			retErr = s.runTaskSliceAdmitted(t, scope, ownsScope, &completion, taskCtx, cancel, cpu)
 		})
 	} else {
-		retErr = s.runTaskSliceAdmitted(t, scope, ownsScope, &completion, taskCtx, cancel)
+		retErr = s.runTaskSliceAdmitted(t, scope, ownsScope, &completion, taskCtx, cancel, cpu)
 	}
 	// Explicit kills and runtime shutdown are lifecycle completion, not a Go
 	// error message to send to the player's connection or an error hook to run.
@@ -179,7 +183,7 @@ func (s *Runtime) runTaskAdmittedWithContext(t *Task, scope *admission.Scope, ow
 	return completion.result, retErr
 }
 
-func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScope bool, completion *taskCompletion, taskCtx context.Context, cancel context.CancelFunc) (retErr error) {
+func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScope bool, completion *taskCompletion, taskCtx context.Context, cancel context.CancelFunc, cpu *task.CPUWorker) (retErr error) {
 	if ownsScope {
 		defer scope.Finish()
 	}
@@ -285,6 +289,13 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 		}
 		s.flushDeferredGC()
 	}()
+
+	// Never let clock ownership escape through a suspended VM. This defer
+	// runs before the execution lease is released above.
+	if cpu != nil {
+		t.SetCPUWorker(cpu)
+		defer t.SetCPUWorker(nil)
+	}
 
 	// Recover from panics to avoid crashing the server
 	defer func() {
@@ -861,6 +872,14 @@ func (s *Runtime) ExecuteVerbTaskSync(player types.ObjID, match *command.VerbMat
 // ExecuteVerbTaskSyncWithStart is ExecuteVerbTaskSync with a hook invoked after
 // the task is registered and before any of its code runs.
 func (s *Runtime) ExecuteVerbTaskSyncWithStart(player types.ObjID, match *command.VerbMatch, cmd *command.ParsedCommand, outputSuffix string, onStart func(int64)) error {
+	return s.executeVerbTaskSync(player, match, cmd, outputSuffix, onStart, nil)
+}
+
+func (w *CommandWorker) ExecuteVerbTaskSyncWithStart(player types.ObjID, match *command.VerbMatch, cmd *command.ParsedCommand, outputSuffix string, onStart func(int64)) error {
+	return w.runtime.executeVerbTaskSync(player, match, cmd, outputSuffix, onStart, w.clock())
+}
+
+func (s *Runtime) executeVerbTaskSync(player types.ObjID, match *command.VerbMatch, cmd *command.ParsedCommand, outputSuffix string, onStart func(int64), cpu *task.CPUWorker) error {
 	scope, admissionErr := s.enterInput(player, false)
 	if admissionErr != nil {
 		return admissionErr
@@ -911,7 +930,7 @@ func (s *Runtime) ExecuteVerbTaskSyncWithStart(player types.ObjID, match *comman
 	}
 
 	// Run synchronously on the runtime goroutine.
-	_, err := s.runTaskAdmitted(t, scope, true)
+	_, err := s.runTaskAdmittedWithContext(t, scope, true, nil, nil, cpu)
 	s.settleTaskResult(t, err)
 	return err
 }

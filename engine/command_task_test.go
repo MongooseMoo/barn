@@ -16,6 +16,36 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func TestCommandWorkerClockLimitAndRelease(t *testing.T) {
+	store := dbstore.NewStore()
+	addServerVerbTestObject(t, store, 2, dbstore.FlagUser|dbstore.FlagWizard)
+	store.AddVerb(2, dbstore.NewVerb([]string{"do_command"}, 2,
+		dbstore.VerbRead|dbstore.VerbExecute|dbstore.VerbDebug,
+		dbstore.VerbArgs{This: "none", Prep: "none", That: "none"},
+		[]string{"return 42;"}))
+	rt := newRuntimeWithWorkerCount(store, config.Options{}, 1)
+	defer rt.Stop()
+	first, second := rt.NewCommandWorker(), rt.NewCommandWorker()
+	defer first.Close()
+	defer second.Close()
+	run := func(worker *CommandWorker, wantBorrowed bool) {
+		t.Helper()
+		result, err := worker.RunDoCommand(2, nil, 2, "look", nil)
+		if err != nil || result.Val != types.NewInt(42) || worker.borrowed != wantBorrowed {
+			t.Fatalf("do_command = %+v, err %v, borrowed %v, want %v", result, err, worker.borrowed, wantBorrowed)
+		}
+	}
+	run(first, true)
+	run(first, true)
+	run(second, false)
+	first.Close()
+	run(second, true)
+	second.Close()
+	if len(rt.scheduler.inputClocks) != 0 {
+		t.Fatal("idle inputs retained their clocks")
+	}
+}
+
 func TestExecuteVerbTaskSyncReturnsRecoveredTaskPanic(t *testing.T) {
 	traceConfig := flightrecorder.DefaultConfig()
 	traceConfig.Directory = t.TempDir()

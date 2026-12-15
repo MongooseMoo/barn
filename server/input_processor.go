@@ -637,13 +637,15 @@ func (p *InputProcessor) connectionWorker(connID int64, ch *inputLane) {
 			input.Complete()
 		}
 	}()
+	worker := p.runtime.NewCommandWorker()
+	defer worker.Close()
 	var elapsed time.Duration
 	for {
 		input, ok := p.dequeueLane(connID, ch, elapsed)
 		elapsed = 0
 		if ok {
 			start := time.Now()
-			p.processInput(input)
+			p.processInputOnWorker(input, worker)
 			elapsed = time.Since(start)
 			if input.IsDisconnect {
 				ch.mu.Lock()
@@ -654,6 +656,7 @@ func (p *InputProcessor) connectionWorker(connID int64, ch *inputLane) {
 			}
 			continue
 		}
+		worker.Close()
 		if connID < 0 {
 			return
 		}
@@ -710,6 +713,12 @@ func (lane *inputLane) dequeue(elapsed time.Duration) (command.InputEvent, bool)
 }
 
 func (p *InputProcessor) processInput(input command.InputEvent) {
+	worker := p.runtime.NewCommandWorker()
+	defer worker.Close()
+	p.processInputOnWorker(input, worker)
+}
+
+func (p *InputProcessor) processInputOnWorker(input command.InputEvent, worker *engine.CommandWorker) {
 	defer input.Complete()
 	defer input.Diagnostic.FinishInput("processed")
 	input.Diagnostic.Dequeued()
@@ -785,7 +794,7 @@ func (p *InputProcessor) processInput(input command.InputEvent) {
 		return
 	}
 
-	p.processCommand(input)
+	p.processCommand(input, worker)
 }
 
 func unquoteInBandInput(line string) string {
@@ -1045,7 +1054,7 @@ func (p *InputProcessor) dispatchLoginCommand(conn *Connection, line string) {
 	}
 }
 
-func (p *InputProcessor) processCommand(input command.InputEvent) {
+func (p *InputProcessor) processCommand(input command.InputEvent, worker *engine.CommandWorker) {
 	cm := p.connManager
 	if cm == nil {
 		return
@@ -1089,7 +1098,7 @@ func (p *InputProcessor) processCommand(input command.InputEvent) {
 	if cmd.Dobjstr != "" || cmd.Iobjstr != "" {
 		snapshot = p.store.BeginSnapshot(0)
 	}
-	handled, _ := p.callDoCommand(conn.ListenerObject(), player, cmd.Words, input.Line, p.commandTaskStarted(conn, input.Diagnostic))
+	handled, _ := p.callDoCommand(worker, conn.ListenerObject(), player, cmd.Words, input.Line, p.commandTaskStarted(conn, input.Diagnostic))
 	if snapshot != nil {
 		if !handled {
 			cmd.ResolveObjects(snapshot, player, location)
@@ -1115,7 +1124,7 @@ func (p *InputProcessor) processCommand(input command.InputEvent) {
 		}
 
 		if huhMatch := command.FindHuhVerb(p.store, player, location, usePlayerHuh); huhMatch != nil {
-			p.executeCommandMatch(conn, player, cmd, huhMatch, outputSuffix)
+			p.executeCommandMatch(worker, conn, player, cmd, huhMatch, outputSuffix)
 			return
 		}
 		conn.SetLastInputTaskID(0)
@@ -1123,11 +1132,11 @@ func (p *InputProcessor) processCommand(input command.InputEvent) {
 		return
 	}
 
-	p.executeCommandMatch(conn, player, cmd, match, outputSuffix)
+	p.executeCommandMatch(worker, conn, player, cmd, match, outputSuffix)
 }
 
-func (p *InputProcessor) executeCommandMatch(conn *Connection, player types.ObjID, cmd *command.ParsedCommand, match *command.VerbMatch, outputSuffix string) {
-	err := p.runtime.ExecuteVerbTaskSyncWithStart(player, match, cmd, outputSuffix, p.commandTaskStarted(conn, cmd.Diagnostic))
+func (p *InputProcessor) executeCommandMatch(worker *engine.CommandWorker, conn *Connection, player types.ObjID, cmd *command.ParsedCommand, match *command.VerbMatch, outputSuffix string) {
+	err := worker.ExecuteVerbTaskSyncWithStart(player, match, cmd, outputSuffix, p.commandTaskStarted(conn, cmd.Diagnostic))
 	if err != nil {
 		_ = conn.sendFinalResponse(err.Error(), outputSuffix, cmd.Diagnostic)
 	}

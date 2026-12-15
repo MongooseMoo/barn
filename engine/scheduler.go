@@ -24,18 +24,19 @@ type workItem struct {
 
 // scheduler orders ready tasks and dispatches retry-compatible batches.
 type scheduler struct {
-	mu        sync.Mutex
-	waiting   taskQueue
-	pending   []*Task
-	queueSeq  int64
-	workers   int
-	retryable func(*Task) bool
-	order     func([]*Task)
-	run       func(*Task) error
-	work      chan workItem
-	wg        sync.WaitGroup
-	ctx       context.Context
-	cancel    context.CancelFunc
+	mu          sync.Mutex
+	waiting     taskQueue
+	pending     []*Task
+	queueSeq    int64
+	workers     int
+	retryable   func(*Task) bool
+	order       func([]*Task)
+	run         func(*Task, *task.CPUWorker) error
+	work        chan workItem
+	inputClocks chan struct{}
+	wg          sync.WaitGroup
+	ctx         context.Context
+	cancel      context.CancelFunc
 
 	// Slots taken by Dispatch. A task in a lane excludes only that lane.
 	inFlight      int
@@ -58,14 +59,15 @@ type scheduler struct {
 	backgroundUsage map[types.ObjID]*backgroundQueueUsage
 }
 
-// newScheduler starts a scheduler with workerCount workers.
-func newScheduler(workerCount int, retryable func(*Task) bool, run func(*Task) error) *scheduler {
+// newWorkerScheduler starts a scheduler with workerCount workers.
+func newWorkerScheduler(workerCount int, retryable func(*Task) bool, run func(*Task, *task.CPUWorker) error) *scheduler {
 	if workerCount < 1 {
 		workerCount = 1
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &scheduler{workers: workerCount, retryable: retryable, run: run, work: make(chan workItem), ctx: ctx, cancel: cancel, lanesInFlight: make(map[any]bool),
-		flights: make(map[int64]*Task), yieldBarriers: make(map[*Task]int64)}
+		inputClocks: make(chan struct{}, workerCount),
+		flights:     make(map[int64]*Task), yieldBarriers: make(map[*Task]int64)}
 	heap.Init(&s.waiting)
 	for range workerCount {
 		s.wg.Add(1)
@@ -76,13 +78,26 @@ func newScheduler(workerCount int, retryable func(*Task) bool, run func(*Task) e
 
 func (s *scheduler) worker() {
 	defer s.wg.Done()
+	var cpu task.CPUWorker
+	defer cpu.Close()
 	for {
+		var work workItem
 		select {
 		case <-s.ctx.Done():
 			return
-		case work := <-s.work:
-			work.results <- schedulerResult{Task: work.task, Err: s.run(work.task)}
+		case work = <-s.work:
+		default:
+			// Keep the clock for consecutive work, but never park a pinned
+			// goroutine waiting for the next batch. The OS wakeup would
+			// cost much more than opening a fresh clock.
+			cpu.Close()
+			select {
+			case <-s.ctx.Done():
+				return
+			case work = <-s.work:
+			}
 		}
+		work.results <- schedulerResult{Task: work.task, Err: s.run(work.task, &cpu)}
 	}
 }
 
@@ -320,10 +335,15 @@ func (s *scheduler) Dispatch(now time.Time, catalog []*Task, claim func(*Task) b
 	s.wg.Add(len(starting))
 	s.mu.Unlock()
 	for _, item := range starting {
+		// A dispatch callback can synchronously run a batch, so keep
+		// these slots independent from Run's workers. A commit yield
+		// stays on this goroutine and reuses its thread clock.
 		go func() {
 			defer s.wg.Done()
+			var cpu task.CPUWorker
+			defer cpu.Close()
 			for {
-				err := s.run(item.task)
+				err := s.run(item.task, &cpu)
 				unheld := s.commitYieldUnheld(item.task)
 				s.mu.Lock()
 				delete(s.flights, item.flight)

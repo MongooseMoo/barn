@@ -98,6 +98,46 @@ func (s *Runtime) RunServerVerbTaskWithArgstr(objID types.ObjID, verbName string
 	return s.runServerVerbTask(objID, verbName, args, player, argstr, onStart, nil, false)
 }
 
+// CommandWorker executes a connection's consecutive commands synchronously
+// on their input goroutine. Close it before the connection waits for input.
+type CommandWorker struct {
+	runtime  *Runtime
+	cpu      task.CPUWorker
+	borrowed bool
+}
+
+func (s *Runtime) NewCommandWorker() *CommandWorker {
+	return &CommandWorker{runtime: s}
+}
+
+func (w *CommandWorker) clock() *task.CPUWorker {
+	if !w.borrowed {
+		// The number of connections is independent of the number of workers.
+		// Limit retained clocks and never make nested work wait for one.
+		select {
+		case w.runtime.scheduler.inputClocks <- struct{}{}:
+			w.borrowed = true
+		default:
+			return nil
+		}
+	}
+	return &w.cpu
+}
+
+func (w *CommandWorker) Close() {
+	if w.borrowed {
+		w.cpu.Close()
+		<-w.runtime.scheduler.inputClocks
+		w.borrowed = false
+	}
+}
+
+func (w *CommandWorker) RunDoCommand(handler types.ObjID, args []types.Value, player types.ObjID, argstr string, onStart func(int64)) (types.Result, error) {
+	_, result, err := w.runtime.launchServerVerbTask(handler, "do_command", args, player, argstr,
+		serverHookOptions{cpu: w.clock(), onStart: onStart})
+	return result, err
+}
+
 func (s *Runtime) runServerVerbTask(objID types.ObjID, verbName string, args []types.Value, player types.ObjID, argstr string, onStart func(int64), scope *admission.Scope, system bool) (types.Result, error) {
 	_, result, err := s.launchServerVerbTask(objID, verbName, args, player, argstr,
 		serverHookOptions{scope: scope, system: system, onStart: onStart})
@@ -131,6 +171,7 @@ func (s *Runtime) CreateLoginHookTask(objID types.ObjID, verbName string, args [
 
 type serverHookOptions struct {
 	scope         *admission.Scope
+	cpu           *task.CPUWorker
 	system, login bool
 	onStart       func(int64)
 	onComplete    func(types.Result)
@@ -205,7 +246,7 @@ func (s *Runtime) launchServerVerbTask(objID types.ObjID, verbName string, args 
 
 	// Return this slice's outcome; a worker may already have resumed a
 	// suspended hook and replaced its stored task result.
-	result, err := s.runTaskAdmitted(t, scope, ownsScope)
+	result, err := s.runTaskAdmittedWithContext(t, scope, ownsScope, nil, nil, options.cpu)
 	if err == nil || options.login {
 		s.settleTaskResult(t, err)
 	}

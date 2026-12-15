@@ -11,6 +11,7 @@ import (
 // executionCPU is process-local. A task retains spent CPU across interpreter
 // entries until its next execution slice, including after forks and retries.
 type executionCPU struct {
+	worker  *CPUWorker
 	clock   threadCPUClock
 	started time.Duration
 	// wallStarted is the monotonic wall time at started. A thread's CPU time
@@ -22,7 +23,54 @@ type executionCPU struct {
 	failed      bool
 }
 
-// BeginCPUExecution binds the calling goroutine to a thread for this VM entry.
+// CPUWorker owns one thread clock for successive VM entries on the same
+// goroutine. The zero value binds lazily. Its owner must call Close before
+// exiting. Each task still measures its own start and stop samples.
+type CPUWorker struct {
+	clock threadCPUClock
+	bound bool
+}
+
+func (w *CPUWorker) bind() (threadCPUClock, error) {
+	if w != nil && w.bound {
+		return w.clock, nil
+	}
+	if threadCPUTime {
+		runtime.LockOSThread()
+	}
+	clock, err := openThreadCPUClock()
+	if err != nil {
+		if threadCPUTime {
+			runtime.UnlockOSThread()
+		}
+	} else if w != nil {
+		w.clock, w.bound = clock, true
+	}
+	return clock, err
+}
+
+func (w *CPUWorker) Close() {
+	if w.bound {
+		releaseCPUClock(w.clock)
+		w.bound = false
+	}
+}
+
+func releaseCPUClock(clock threadCPUClock) {
+	clock.close()
+	if threadCPUTime {
+		runtime.UnlockOSThread()
+	}
+}
+
+// SetCPUWorker lends a clock to a task under its exclusive execution lease.
+// The worker's goroutine sets it before VM entry and clears it after VM exit,
+// before another goroutine can claim the task. Standalone VMs use nil.
+func (t *State) SetCPUWorker(w *CPUWorker) {
+	t.cpu.worker = w
+}
+
+// BeginCPUExecution binds the calling goroutine or borrows its worker's clock.
 // A synchronous nested interpreter shares its caller's live task clock.
 // Only the caller that receives true should call EndCPUExecution.
 func (t *State) BeginCPUExecution() bool {
@@ -31,14 +79,11 @@ func (t *State) BeginCPUExecution() bool {
 	if t.cpu.active || t.cpu.failed || t.SecondsLimit <= 0 {
 		return false
 	}
-	if threadCPUTime {
-		runtime.LockOSThread()
-	}
-	clock, err := openThreadCPUClock()
+	clock, err := t.cpu.worker.bind()
 	if err == nil {
 		wall := time.Now()
 		var now time.Duration
-		now, err = clock.read()
+		now, err = clock.readOwner()
 		if err == nil {
 			t.cpu.clock, t.cpu.started, t.cpu.active = clock, now, true
 			t.cpu.wallStarted = wall
@@ -48,10 +93,11 @@ func (t *State) BeginCPUExecution() bool {
 			}
 			return true
 		}
-		clock.close()
-	}
-	if threadCPUTime {
-		runtime.UnlockOSThread()
+		if t.cpu.worker != nil {
+			t.cpu.worker.Close()
+		} else {
+			releaseCPUClock(clock)
+		}
 	}
 	t.cpu.failed = true
 	slog.Error("cannot start task CPU clock", "task_id", t.ID, "err", err)
@@ -65,17 +111,16 @@ func (t *State) EndCPUExecution() {
 		return
 	}
 	t.cpuCheckAt.Store(0)
-	now, err := t.cpu.clock.read()
+	now, err := t.cpu.clock.readOwner()
 	if err != nil {
 		t.cpu.failed = true
 		slog.Error("cannot stop task CPU clock", "task_id", t.ID, "err", err)
 	} else {
 		t.cpu.spent += max(0, now-t.cpu.started)
 	}
-	t.cpu.clock.close()
 	t.cpu.active = false
-	if threadCPUTime {
-		runtime.UnlockOSThread()
+	if t.cpu.worker == nil {
+		releaseCPUClock(t.cpu.clock)
 	}
 }
 
@@ -83,6 +128,12 @@ func (t *State) EndCPUExecution() {
 // The returned function binds the next execution interval to its new thread.
 func (t *State) PauseCPUExecution() func() {
 	t.EndCPUExecution()
+	if t.cpu.worker != nil {
+		// The resume callback may run on another goroutine. Its interval
+		// must own its pin independently of the original worker.
+		t.cpu.worker.Close()
+		t.cpu.worker = nil
+	}
 	return func() { t.BeginCPUExecution() }
 }
 

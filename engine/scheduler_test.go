@@ -12,6 +12,10 @@ import (
 	"github.com/MongooseMoo/barn/vm"
 )
 
+func newScheduler(workerCount int, retryable func(*Task) bool, run func(*Task) error) *scheduler {
+	return newWorkerScheduler(workerCount, retryable, func(t *Task, _ *task.CPUWorker) error { return run(t) })
+}
+
 func testTask(id int64, at time.Time) *Task {
 	t := NewTask(id, 0, 1000, 1)
 	t.StartTime = at
@@ -232,6 +236,59 @@ func TestRunPreservesAssociationOrder(t *testing.T) {
 	results := s.Run([]*Task{first, second})
 	if results[0].Task != first || results[1].Task != second || !errors.Is(results[1].Err, wantErr) {
 		t.Fatalf("results = %#v, want ordered task/result association", results)
+	}
+}
+
+func BenchmarkSchedulerCPUIntervals(b *testing.B) {
+	for _, worker := range []bool{false, true} {
+		name := "standalone"
+		if worker {
+			name = "worker"
+		}
+		b.Run(name, func(b *testing.B) {
+			s := newWorkerScheduler(1, nil, func(t *Task, cpu *task.CPUWorker) error {
+				if worker {
+					t.SetCPUWorker(cpu)
+					defer t.SetCPUWorker(nil)
+				}
+				if !t.BeginCPUExecution() {
+					return errors.New("could not start task clock")
+				}
+				t.EndCPUExecution()
+				return nil
+			})
+			defer s.Stop()
+			batch := []*Task{testTask(1, time.Time{})}
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := s.Run(batch)[0].Err; err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestDispatchCompletionRunsSynchronousBatchWithOneWorker(t *testing.T) {
+	s := newScheduler(1, func(*Task) bool { return true }, func(*Task) error { return nil })
+	t.Cleanup(s.Stop)
+	now := time.Now()
+	s.Enqueue(testTask(1, now))
+	nested := testTask(2, now)
+	done := make(chan schedulerResult, 1)
+	count := s.Dispatch(now, nil, func(*Task) bool { return true }, func(schedulerResult) {
+		done <- s.Run([]*Task{nested})[0]
+	})
+	if count != 1 {
+		t.Fatalf("dispatched %d tasks", count)
+	}
+	select {
+	case result := <-done:
+		if result.Task != nested || result.Err != nil {
+			t.Fatalf("nested result = %+v", result)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("dispatch blocked its nested batch")
 	}
 }
 

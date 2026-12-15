@@ -19,3 +19,5 @@ func openThreadCPUClock() (threadCPUClock, error) {
 func (c threadCPUClock) read() (time.Duration, error) { return time.Since(c.start), nil }
 
 func (threadCPUClock) close() {}
+
+func (c threadCPUClock) readOwner() (time.Duration, error) { return c.read() }
