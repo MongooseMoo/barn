@@ -52,8 +52,7 @@ type ResolvedVerb struct {
 }
 
 func (s *Store) HasLocalVerb(objID types.ObjID, name string) bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	defer s.mu.lockReader().RUnlock()
 
 	obj := s.liveObjectLocked(objID)
 	if obj == nil {
@@ -68,8 +67,7 @@ func (s *Store) HasLocalVerb(objID types.ObjID, name string) bool {
 }
 
 func (s *Store) HasVerbNameInAncestry(objID types.ObjID, name string) bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	defer s.mu.lockReader().RUnlock()
 
 	visited := make(map[types.ObjID]bool)
 	queue := []types.ObjID{objID}
@@ -106,8 +104,7 @@ func (s *Store) HasVerbNameInAncestry(objID types.ObjID, name string) bool {
 // verbs in definition order. match runs under the store's read lock and must not
 // call the store.
 func (s *Store) FindVerbInAncestry(objID types.ObjID, match func(VerbView) bool) (VerbCandidate, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	defer s.mu.lockReader().RUnlock()
 
 	var visitedBuf, stackBuf [8]types.ObjID
 	visited := visitedBuf[:0]
@@ -344,26 +341,14 @@ func (s *Store) setVerbArgs(objID types.ObjID, find func() *Verb, argSpec VerbAr
 	if verb == nil {
 		return types.E_VERBNF
 	}
-	old := s.load(objID)
+	old := s.liveObjectLocked(objID)
 	ts := s.bumpClockLocked()
-	if old != nil && !old.anonymous {
-		fresh, selected := buildImageForVerbArgs(old, verb)
-		// Match republishForMutation's numbered-object publication/history/prune
-		// ordering. The exclusive lock excludes decentralized publishers.
-		s.publishLocked(old.id, fresh)
-		s.recordNumberedHistory(old, ts)
-		s.pruneObjectHistory(old.id, s.historyFloor())
-		verb = selected // never mutate the resolved node from the old image
-	} else {
-		// Keep the existing anonymous/out-of-band behavior unchanged.
-		s.republishForMutation(old, ts)
-		if verb = find(); verb == nil {
-			return types.E_VERBNF
-		}
-	}
-	verb.argSpec = argSpec
-	stampVerb(verb, ts)
-	stampObjectVerbs(s.load(objID), ts)
+	fresh, selected := buildImageForVerbArgs(old, verb)
+	selected.argSpec = argSpec
+	stampVerb(selected, ts)
+	stampObjectVerbs(fresh, ts)
+	s.republishImageForMutation(old, fresh, ts)
+	s.pruneObjectHistory(old.id, s.historyFloor())
 	s.noteVerbShapeChanged()
 	return types.E_NONE
 }

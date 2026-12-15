@@ -70,10 +70,8 @@ func (s *Runtime) recordFinishedTask(t *Task, result types.Result, elapsed time.
 	}
 	limit := builtins.DefaultFinishedTasksLimit
 	tx := s.store.DirectTxn()
-	if options, code := tx.FindProperty(0, "server_options"); code == types.E_NONE && options.Value.Type() == types.TYPE_OBJ {
-		if option, code := tx.FindProperty(options.Value.Obj(), "finished_tasks_limit"); code == types.E_NONE && option.Value.Type() == types.TYPE_INT {
-			limit = int(option.Value.Int())
-		}
+	if option := tx.TaskOption("finished_tasks_limit"); option.Type() == types.TYPE_INT {
+		limit = int(option.Int())
 	}
 	// finished_tasks() hands the record to any task.
 	s.store.MarkFinalizersEscaped(info.this)
@@ -97,10 +95,8 @@ func (s *Runtime) reportLaggingTask(t *Task, scope *admission.Scope, result type
 	}
 	threshold := 5.0
 	tx := s.store.DirectTxn()
-	if options, code := tx.FindProperty(0, "server_options"); code == types.E_NONE && options.Value.Type() == types.TYPE_OBJ {
-		if option, code := tx.FindProperty(options.Value.Obj(), "task_lag_threshold"); code == types.E_NONE && option.Value.Type() == types.TYPE_FLOAT {
-			threshold = option.Value.Float()
-		}
+	if option := tx.TaskOption("task_lag_threshold"); option.Type() == types.TYPE_FLOAT {
+		threshold = option.Float()
 	}
 	if !(threshold >= 0.1 && elapsed.Seconds() >= threshold) {
 		return

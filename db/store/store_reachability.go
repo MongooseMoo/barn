@@ -18,7 +18,7 @@ import (
 // and serializer all operate over one consistent set of anonymous objects.
 // Caller holds s.mu.
 func (s *Store) lookupAnonymousLocked(id types.ObjID) *Object {
-	if obj := s.anonObjects[id]; validLiveObject(obj) && obj.anonymous {
+	if obj := s.anonObjects.load(id); validLiveObject(obj) && obj.anonymous {
 		return obj
 	}
 	if obj := s.load(id); validLiveObject(obj) && obj.anonymous {
@@ -30,7 +30,8 @@ func (s *Store) lookupAnonymousLocked(id types.ObjID) *Object {
 // rangeAnonymousLocked invokes fn for every live anonymous object across both
 // backing maps. Caller holds s.mu.
 func (s *Store) rangeAnonymousLocked(fn func(*Object)) {
-	for _, obj := range s.anonObjects {
+	for slot := range s.anonObjects.all {
+		obj := slot.ptr.Load()
 		if validLiveObject(obj) && obj.anonymous {
 			fn(obj)
 		}
@@ -245,7 +246,8 @@ func (s *Store) HasAnonymousAtOrAbove(minID types.ObjID) bool {
 	// Every s.anonObjects identity is at most anonHighWater, so a floor above it
 	// (a task that created no anonymous object) skips the map.
 	if int64(minID) <= s.ids.anonHighWater.Load() {
-		for _, obj := range s.anonObjects {
+		for slot := range s.anonObjects.all {
+			obj := slot.ptr.Load()
 			if obj.id >= minID && validLiveObject(obj) && obj.anonymous {
 				return true
 			}

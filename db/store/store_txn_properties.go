@@ -558,7 +558,7 @@ func (tx *StoreTxn) SetPropertyValue(objID types.ObjID, name string, value types
 		return types.E_INVIND
 	}
 	if obj.anonymous {
-		// An anonymous object is mutated in place: whatever it holds may be read
+		// Whatever an anonymous object holds may be read
 		// by any task that holds it, so the value escapes now.
 		tx.store.MarkFinalizersEscaped(value)
 	}

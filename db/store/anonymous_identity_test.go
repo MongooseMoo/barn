@@ -113,7 +113,7 @@ func TestRecycleAnonymousDropsLiveMembershipAndImage(t *testing.T) {
 	if ec := later.ObjectExists(anon); ec != types.E_INVARG {
 		t.Errorf("ObjectExists after timestamp expires = %v; want E_INVARG", ec)
 	}
-	if _, retained := s.anonObjects[anon]; retained {
+	if s.anonObjects.slot(anon) != nil {
 		t.Error("recycled image remains in the live anonymous registry")
 	}
 	if candidates := s.UnreachableAnonymousValues(nil, nil); len(candidates) != 0 {
@@ -244,7 +244,7 @@ func TestAddAnonymousPreservesPublishedObject(t *testing.T) {
 	}
 
 	parents[0] = 42
-	if got := s.anonObjects[id].parents[0]; got != 0 {
+	if got := s.anonObjects.load(id).parents[0]; got != 0 {
 		t.Errorf("caller changed published parent to #%d, want #0", got)
 	}
 
@@ -253,7 +253,7 @@ func TestAddAnonymousPreservesPublishedObject(t *testing.T) {
 	if err := s.AddAnonymous(duplicate.Build()); err == nil {
 		t.Error("adding a duplicate anonymous identity succeeded")
 	}
-	if got := s.anonObjects[id].name; got != "original" {
+	if got := s.anonObjects.load(id).name; got != "original" {
 		t.Errorf("duplicate changed published object to %q, want original", got)
 	}
 }

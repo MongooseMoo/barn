@@ -10,33 +10,6 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-// writesTouchAnon reports whether any staged write targets an anonymous object
-// (one that lives out-of-band in s.anonObjects). Commit uses it to keep an anon
-// write off the decentralized fast path and onto the coarse exclusive path (anon
-// has no COW slot). Every object in s.anonObjects has an id at or above
-// AnonymousIdentityBase (AddAnonymous enforces it), so a write set with no such
-// id answers false without a lock. Otherwise it takes store.mu.RLock for the
-// membership scan and releases it (deferred) before the caller takes the coarse
-// store.mu.Lock — the RWMutex is not upgradable, so the scan must complete and
-// unlock first.
-func (tx *StoreTxn) writesTouchAnon(writes *writeSet) bool {
-	first := 0
-	for first < len(writes.entries) && writes.entries[first].id < AnonymousIdentityBase {
-		first++
-	}
-	if first == len(writes.entries) {
-		return false
-	}
-	tx.store.mu.RLock()
-	defer tx.store.mu.RUnlock()
-	for i := first; i < len(writes.entries); i++ {
-		if tx.store.anonObjects[writes.entries[i].id] != nil {
-			return true
-		}
-	}
-	return false
-}
-
 // A previous slice can leave empty storage behind for reuse. Renewed
 // transactions create it lazily if they actually read one of those keys.
 func cloneBoundaryReads[K comparable, V any](reads map[K]V) map[K]V {
@@ -394,14 +367,9 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 	// store.mu.RLock, so readers proceed beside it, plus commitMu from validation
 	// through publication, so two commits that each read what the other writes
 	// cannot both validate against images the other is about to replace. It takes
-	// store.mu.Lock instead when the task has mutated the live store directly, or
-	// when it writes an anonymous object: those live out-of-band in s.anonObjects
-	// with no slot and no history and are changed in place, which only the
-	// exclusive lock keeps away from readers. writesTouchAnon takes store.mu.RLock
-	// only when a write has an anonymous-range id, and releases it before that
-	// Lock (RWMutex is not upgradable).
+	// store.mu.Lock instead when the task has mutated the live store directly.
 	writes := tx.writesByObject()
-	exclusive := tx.liveMutated || tx.writesTouchAnon(&writes)
+	exclusive := tx.liveMutated
 	s := tx.store
 	if exclusive {
 		s.mu.Lock()

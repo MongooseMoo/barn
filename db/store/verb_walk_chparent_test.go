@@ -50,7 +50,7 @@ func warmProbeMemo(t *testing.T, s *Store, start types.ObjID) {
 	}
 	if !memoHas(s, start, "probe") {
 		// memoHas keys by requireExecute=false; a callable lookup files its own key.
-		if _, ok := s.verbMemo().Load(verbResolveKey{objID: start, name: "probe", requireExecute: true}); !ok {
+		if _, ok := s.dispatch.load(verbResolveKey{objID: start, name: "probe", requireExecute: true}); !ok {
 			t.Fatalf("warming walk left no memo entry for #%d:probe", start)
 		}
 	}

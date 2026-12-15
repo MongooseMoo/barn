@@ -8,14 +8,16 @@ import (
 
 // createAnonymous creates an anonymous object as a child of parents, owned by owner.
 func (s *Store) createAnonymous(parents []types.ObjID, owner types.ObjID) (types.ObjID, types.ErrorCode) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLockShard(uintptr(owner))
+	defer s.mu.RUnlockShard(uintptr(owner))
+	s.commitMu.Lock()
 
 	newID, errCode := s.allocateAnonymousID()
 	if errCode != types.E_NONE {
+		s.commitMu.Unlock()
 		return types.ObjNothing, errCode
 	}
-	ts := s.bumpClockLocked()
+	ts := s.clock.Load() + 1
 	if owner == types.ObjNothing {
 		owner = newID
 	}
@@ -23,39 +25,76 @@ func (s *Store) createAnonymous(parents []types.ObjID, owner types.ObjID) (types
 	obj := NewObject(newID, owner)
 	obj.parents = append([]types.ObjID(nil), parents...)
 	obj.anonymous = true
-	// Record that an anonymous object was created so the orphan-anon GC
-	// fast-path can detect creations since a task's floor without s.mu.
-	s.anonCreations.Add(1)
 	obj.properties = s.copyInheritedPropertiesLocked(obj.parents, obj.owner)
 	s.shareCreatedProperties(obj.properties)
 	// Inherited slots are clear placeholders with no finalizers to escape.
 	stampObjectAll(obj, ts)
 
-	// Snapshot the numbered parents before attachChildToParentsLocked mutates
-	// their children lists, so an in-flight read transaction keeps the pre-create
-	// parent image (COW history).
-	writable := s.relationshipWritableImages(ts)
-	for _, parentID := range obj.parents {
-		writable(s.load(parentID))
-	}
-	// Anonymous objects live out-of-band in s.anonObjects, never in the
-	// numbered directory (see the field comment in store_core.go and
-	// AddAnonymous). This mirrors ToastStunt, where a live anonymous object
-	// has id == NOTHING and is removed from the numbered objects[] array
-	// (db_make_anonymous, db_objects.cc:449); it is only assigned an
-	// above-max serialization id at dump time (dbpriv_assign_anonymous_object,
-	// db_objects.cc:415). Routing runtime creation here keeps the planner, GC
-	// scan, and serializer over a single set of anonymous objects, so a
-	// runtime-created anon survives a checkpoint just like a loaded one.
-	//
-	// The identity comes from the anonymous counter (AnonymousIdentityBase), so
-	// neither max_object() nor the next numbered create() moves.
-	s.anonObjects[newID] = obj
-	s.attachChildToParentsLocked(newID, obj.parents, true, false, ts)
-	for _, parentID := range obj.parents {
-		stampObjectRelationship(s.load(parentID), ts)
-	}
+	s.publishAnonymousMembership(obj, true, ts)
 	return newID, types.E_NONE
+}
+
+// publishAnonymousMembership consumes the caller's commitMu lock and
+// releases it after publishing, while the caller keeps a read shard. Build
+// each numbered parent privately and publish the clock last, just as for a
+// staged commit. Anonymous children use persistent membership sets and
+// never change the numbered child list or the numbered high-water mark.
+func (s *Store) publishAnonymousMembership(obj *Object, add bool, ts uint64) {
+	var inline [1]objectWrites
+	writes := writeSet{entries: inline[:0]}
+	for _, id := range obj.parents {
+		parent := s.load(id)
+		if !validLiveObject(parent) || writes.get(id) != nil {
+			continue
+		}
+		fresh := *parent
+		if add {
+			fresh.anonymousChildren.add(obj.id)
+		} else {
+			fresh.anonymousChildren.remove(obj.id)
+		}
+		stampObjectRelationship(&fresh, ts)
+		writes.entries = append(writes.entries, objectWrites{id: id, old: parent, img: &fresh})
+	}
+	if add {
+		s.anonObjects.insert(obj)
+		s.anonCreations.Add(1)
+	} else {
+		s.forgetFinalizerTag(obj.id)
+		s.recordAnonymousRetirement(obj.id, ts)
+		s.anonObjects.remove(obj.id)
+		s.noteWaifRootsChanged()
+		// Preserve recycle's invalidation of both resolution memos before
+		// the new timestamp becomes visible to snapshots.
+		s.dispatch.shapeChangeTS.Store(ts)
+		s.props.shapeChangeTS.Store(ts)
+	}
+	trim := s.publishObjectImages(&writes, ts)
+	s.clock.Store(ts)
+	s.commitMu.Unlock()
+	if !add {
+		s.pruneAnonymousRetirements()
+	}
+	if trim {
+		s.prunePublishedHistory(&writes)
+	} else {
+		s.pruneNumberedRetirements()
+	}
+}
+
+// Anonymous objects normally have only numbered parents. Leave any extra
+// edges on imported images to the general relationship repair below.
+func (s *Store) recycleAnonymous(id types.ObjID) bool {
+	s.mu.RLockShard(uintptr(id))
+	defer s.mu.RUnlockShard(uintptr(id))
+	s.commitMu.Lock()
+	obj := s.anonObjects.load(id)
+	if !validLiveObject(obj) || len(obj.children)+len(obj.contents)+obj.anonymousChildren.len() != 0 || obj.location != types.ObjNothing {
+		s.commitMu.Unlock()
+		return false
+	}
+	s.publishAnonymousMembership(obj, false, s.clock.Load()+1)
+	return true
 }
 
 // NextID returns the next numbered id the allocator will hand out: one past the
@@ -74,6 +113,9 @@ func (s *Store) Recycle(id types.ObjID) error {
 // player-set read across this transaction's own membership change.
 func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 	s := tx.store
+	if id >= AnonymousIdentityBase && s.recycleAnonymous(id) {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -86,7 +128,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 		if r := s.load(id); r != nil && r.recycled {
 			return fmt.Errorf("object #%d already recycled", id)
 		}
-		if r := s.anonObjects[id]; (r != nil && r.recycled) || (r == nil && s.ids.anonymousIssued(id)) {
+		if r := s.anonObjects.load(id); (r != nil && r.recycled) || (r == nil && s.ids.anonymousIssued(id)) {
 			return fmt.Errorf("object #%d already recycled", id)
 		}
 		return fmt.Errorf("object #%d does not exist", id)
@@ -94,7 +136,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 
 	// Keep the retired image live until its children's inherited slots are reseeded.
 
-	outOfBand := s.anonObjects[id] == obj
+	outOfBand := s.anonObjects.load(id) == obj
 	ts := s.bumpClockLocked()
 	writable := s.relationshipWritableImages(ts)
 	obj = writable(obj)
@@ -120,14 +162,14 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 		stampObjectProperties(child, ts)
 	}
 
-	// Anonymous children have private read copies and live outside the numbered
-	// directory. Reseed before retiring the old parent, just as for numbered children.
+	// Reseed anonymous children before retiring the old parent.
 	var anonymousChildren []types.ObjID
 	for _, childID := range obj.anonymousChildren.ids() {
 		child := s.liveObjectLocked(childID)
 		if !validLiveObject(child) {
 			continue
 		}
+		child = writable(child)
 		oldParents := child.parents
 		child.parents = parentsAfterRecycle(oldParents, id, objParents)
 		s.reseedInheritedPropertiesLocked(child, oldParents, ts, writable)
@@ -196,8 +238,9 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 	} else {
 		s.forgetFinalizerTag(id)
 		if outOfBand {
-			delete(s.anonObjects, id)
+			s.anonObjects.remove(id)
 			s.recordAnonymousRetirement(id, ts)
+			s.pruneAnonymousRetirements()
 		}
 	}
 	s.refreshDirectRefs(id)
@@ -335,7 +378,8 @@ func (s *Store) allObjectViews(includeAnonymous bool) []ObjectView {
 		return true
 	})
 	if includeAnonymous {
-		for _, obj := range s.anonObjects {
+		for slot := range s.anonObjects.all {
+			obj := slot.ptr.Load()
 			if validLiveObject(obj) {
 				result = append(result, obj.view())
 			}
@@ -669,10 +713,10 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 			return true
 		}
 		// The new ID already points at the fresh image created above.
-		writable := other == renumbered || other.anonymous
+		writable := other == renumbered
 		makeWritable := func() {
 			if !writable {
-				other = s.republishNumberedForMutation(other, cloneObjectForReadTxn(other), ts)
+				other = s.republishImageForMutation(other, cloneObjectForReadTxn(other), ts)
 				s.pruneObjectHistory(other.id, floor)
 				writable = true
 			}
@@ -776,16 +820,10 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 	// db_renumber_object for the same reason (db_objects.cc:686-705); anonymous
 	// objects carry no verbdefs, so only object/propval owners are rewritten for
 	// ownership, alongside the structural parent/child/location/contents refs.
-	//
-	// An anonymous object is changed in place, as a commit writing it is
-	// (ownImage), and each rewrite moves the versions an ordinary committed
-	// write of that field moves, so a transaction that read the old value fails
-	// validation.
-	for _, anon := range s.anonObjects {
-		if anon == nil {
-			continue
-		}
-		tx.adoptRenumberOwnersLocked(anon, rewriteOwner, ts)
+	for slot := range s.anonObjects.all {
+		old := slot.ptr.Load()
+		tx.adoptRenumberOwnersLocked(old, rewriteOwner, ts)
+		anon := cloneObjectNonVerbState(old)
 		relationship := replaceObjID(anon.parents, oldID, newID)
 		if replaceObjID(anon.children, oldID, newID) {
 			anon.childrenVersion = ts
@@ -811,6 +849,11 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 		}
 		if rewritePropertyOwners(anon, rewriteOwner, ts) {
 			anon.propertyVersion = ts
+		}
+		if objectVersion(anon) == ts {
+			slot.ptr.Store(anon)
+			s.recordNumberedHistory(old, ts)
+			s.pruneObjectHistory(old.id, floor)
 		}
 	}
 
