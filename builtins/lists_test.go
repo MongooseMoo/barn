@@ -10,6 +10,32 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func TestSetMembershipUsesFirstEqualValue(t *testing.T) {
+	ctx := newTestExecution()
+	ctx.RuntimeOptions.PromoteNumbers = true
+	items := []types.Value{
+		types.NewFloat(2), types.NewStr("A"), types.NewBool(true),
+		types.NewStr("a"), types.NewInt(2), types.NewList2(types.NewInt(1), types.NewInt(3)),
+	}
+	list := types.NewList(items)
+	for _, needle := range append(items, types.NewInt(1), types.NewInt(9), types.NewFloat(3)) {
+		args := []types.Value{list, needle}
+		wantAdd, wantRemove := list.Append(needle), list
+		for i, item := range items {
+			if item.Equal(needle) {
+				wantAdd, wantRemove = list, list.DeleteAt(i+1)
+				break
+			}
+		}
+		if got := builtinSetadd(ctx, args); !got.IsNormal() || got.Val.String() != wantAdd.String() {
+			t.Errorf("setadd %v = %+v, want %v", needle, got, wantAdd)
+		}
+		if got := builtinSetremove(ctx, args); !got.IsNormal() || got.Val.String() != wantRemove.String() {
+			t.Errorf("setremove %v = %+v, want %v", needle, got, wantRemove)
+		}
+	}
+}
+
 func TestSliceInvalidElementDoesNotWriteToStdout(t *testing.T) {
 	originalStdout := os.Stdout
 	reader, writer, err := os.Pipe()

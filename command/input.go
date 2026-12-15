@@ -18,11 +18,17 @@ type InputEvent struct {
 	Handler      types.ObjID
 	Done         chan struct{}
 	OnProcessed  func() // first slice completed, or event discarded
-	Diagnostic   *metrics.Command
+	// A transport reserves the original byte count before unquoting.
+	ReleaseBytes  func(int)
+	ReservedBytes int
+	Diagnostic    *metrics.Command
 }
 
 func (input InputEvent) Complete() {
 	input.Diagnostic.FinishInput("discarded")
+	if input.ReleaseBytes != nil {
+		input.ReleaseBytes(input.ReservedBytes)
+	}
 	if input.OnProcessed != nil {
 		input.OnProcessed()
 	}

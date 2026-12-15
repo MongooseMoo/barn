@@ -2,6 +2,7 @@ package builtins
 
 import (
 	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/MongooseMoo/barn/types"
@@ -24,6 +25,38 @@ func pcreMatchForTest(ctx *Execution, subject, pattern string, caseMatters bool)
 		args = append(args, types.NewInt(1))
 	}
 	return builtinPcreMatch(ctx, args)
+}
+
+func TestPcreCacheStatsConcurrent(t *testing.T) {
+	ctx := newTestExecution()
+	ctx.IsWizard = true
+	cache := &ctx.Session.runtime.pcre
+	const workers, lookups = 8, 500
+	cache.recordLookup("shared", false, true)
+	var wg sync.WaitGroup
+	for worker := range workers {
+		wg.Go(func() {
+			for i := range lookups {
+				cache.recordLookup("shared", false, true)
+				if i%10 == 0 {
+					cache.recordLookup(fmt.Sprintf("worker%d_%d", worker, i), true, true)
+					if stats := builtinPcreCacheStats(ctx, nil); !stats.IsNormal() || stats.Val.Len() > pcrePatternCacheSize {
+						t.Errorf("stats = %+v", stats)
+						return
+					}
+				}
+			}
+		})
+	}
+	wg.Wait()
+	stats := builtinPcreCacheStats(ctx, nil).Val
+	if stats.Len() != pcrePatternCacheSize {
+		t.Fatalf("stats length = %d", stats.Len())
+	}
+	last := stats.Get(stats.Len())
+	if last.Get(1).Str() != "shared" || last.Get(2).Int() != workers*lookups {
+		t.Fatalf("unexpected oldest entry %v", last)
+	}
 }
 
 func TestPcreCacheStatsBelongToSession(t *testing.T) {

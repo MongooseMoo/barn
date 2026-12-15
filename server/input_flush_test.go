@@ -78,6 +78,27 @@ func TestFlushCommandReportsAndDiscardsPendingInput(t *testing.T) {
 	}
 }
 
+func TestFlushedInputReleasesOriginalByteCount(t *testing.T) {
+	store := dbstore.NewStore()
+	rt := engine.NewRuntime(store)
+	t.Cleanup(rt.Stop)
+	p := NewInputProcessor(store, rt)
+	lane := &inputLane{ready: make(chan struct{}, 1)}
+	p.workers[1] = lane
+	buffer := newTransportInputBuffer()
+	const line = "#$\"look"
+	if !buffer.acquire(t.Context(), t.Context(), len(line)) {
+		t.Fatal("input reservation failed")
+	}
+	lane.enqueue(command.InputEvent{
+		ConnID: 1, Line: line, ReleaseBytes: buffer.release, ReservedBytes: len(line),
+	})
+	lines := p.FlushPendingInput(-1, 1)
+	if len(lines) != 1 || lines[0] != "look" || buffer.bytes != 0 || buffer.count != 0 {
+		t.Fatalf("lines=%q remaining bytes=%d count=%d", lines, buffer.bytes, buffer.count)
+	}
+}
+
 func TestSocketFlushDrainsLaneAndIngressBeforeLaterInput(t *testing.T) {
 	store := dbstore.NewStore()
 	rt := engine.NewRuntime(store)

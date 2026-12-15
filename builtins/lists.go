@@ -134,6 +134,23 @@ func builtinListset(ctx *Execution, args []types.Value) types.Result {
 	return types.Ok(result)
 }
 
+// setIndex uses Value.Equal semantics, including case folding and no
+// int/float promotion, independently of is_member's runtime option.
+func setIndex(list, value types.Value) int {
+	if value.Type() == types.TYPE_STR {
+		return list.ListIndexOfString(value.Str(), false)
+	}
+	if i, ok := list.ListIndexOfScalar(value, false); ok {
+		return i
+	}
+	for i, item := range list.Elements() {
+		if item.Equal(value) {
+			return i + 1
+		}
+	}
+	return 0
+}
+
 // builtinSetadd adds value if not already present
 // setadd(list, value) -> list
 func builtinSetadd(ctx *Execution, args []types.Value) types.Result {
@@ -142,10 +159,8 @@ func builtinSetadd(ctx *Execution, args []types.Value) types.Result {
 	value := args[1]
 
 	// Check if value already exists
-	for i := 1; i <= list.Len(); i++ {
-		if list.Get(i).Equal(value) {
-			return types.Ok(list) // Already present, return unchanged
-		}
+	if setIndex(list, value) != 0 {
+		return types.Ok(list) // Already present, return unchanged
 	}
 
 	// Not present, append
@@ -168,11 +183,8 @@ func builtinSetremove(ctx *Execution, args []types.Value) types.Result {
 
 	// Remove the first occurrence; an absent value leaves the list unchanged.
 	result := list
-	for i := 1; i <= list.Len(); i++ {
-		if list.Get(i).Equal(value) {
-			result = list.DeleteAt(i)
-			break
-		}
+	if i := setIndex(list, value); i != 0 {
+		result = list.DeleteAt(i)
 	}
 
 	// Toast list.cc bf_setremove checks the returned list whether or not the

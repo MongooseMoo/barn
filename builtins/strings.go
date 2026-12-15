@@ -1207,9 +1207,21 @@ func builtinSubstitute(ctx *Execution, args []types.Value) types.Result {
 	// Process template and substitute %N with captured groups.
 	var result strings.Builder
 	limit := ctx.Session.maxStringConcatFor(ctx.Context)
-	for i := 0; i < len(template); i++ {
-		piece := template[i : i+1]
-		if template[i] == '%' {
+	size := len(template)
+	if limit > 0 {
+		size = min(size, limit)
+	}
+	result.Grow(size)
+	for i := 0; i < len(template); {
+		var piece string
+		if template[i] != '%' {
+			end := strings.IndexByte(template[i:], '%')
+			if end < 0 {
+				end = len(template) - i
+			}
+			piece = template[i : i+end]
+			i += end
+		} else {
 			i++
 			if i == len(template) {
 				return types.Err(types.E_INVARG)
@@ -1225,6 +1237,7 @@ func builtinSubstitute(ctx *Execution, args []types.Value) types.Result {
 			default:
 				return types.Err(types.E_INVARG)
 			}
+			i++
 		}
 		if limit > 0 && len(piece) > limit-result.Len() {
 			return ctx.spaceResult()

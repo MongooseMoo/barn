@@ -36,7 +36,7 @@ func builtinPcreMatch(ctx *Execution, args []types.Value) types.Result {
 	deadline := time.Now().Add(pcreMatchTimeout)
 	re, err := cachedPCREPattern(pattern.Str(), caseMatters)
 	ctx.Session.runtime.pcre.recordLookup(pattern.Str(), caseMatters, err == nil)
-	if err != nil || time.Until(deadline) <= 0 {
+	if err != nil {
 		return types.Err(types.E_INVARG)
 	}
 	// An empty subject always yields no matches (Toast returns {}), even for
@@ -47,17 +47,25 @@ func builtinPcreMatch(ctx *Execution, args []types.Value) types.Result {
 	// first. Corroborated by conformance test pcre_match_empty_subject
 	// (moo-conformance-tests .../builtins/pcre.yaml:201-205 -> value: []).
 	if subject.Str() == "" {
+		if time.Until(deadline) <= 0 {
+			return types.Err(types.E_INVARG)
+		}
 		return types.Ok(types.NewEmptyList())
 	}
 	return pcreMatch(ctx, re, subject, findAll, deadline)
 }
 
+// A short literal or ASCII scan shares a clock check with the adjacent
+// operation. Long scans, regex execution and final results retain checks
+// against the original absolute deadline.
+const pcreShortScan = 256
+
 // pcreMatch runs pcre_match's match loop for a non-empty subject.
 func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll bool, deadline time.Time) types.Result {
-	if time.Until(deadline) <= 0 {
+	text := subject.Str()
+	if len(text) > pcreShortScan && time.Until(deadline) <= 0 {
 		return types.Err(types.E_INVARG)
 	}
-	text := subject.Str()
 	ascii := pcreIsASCII(text)
 	newline := ascii && (re.prefilterDollar || re.re2Dollar) && strings.IndexByte(text, '\n') >= 0
 	// firstStart is where the first search begins.
@@ -88,6 +96,9 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 	mapped := text
 	charLen := len(text)
 	if !ascii {
+		if time.Until(deadline) <= 0 {
+			return types.Err(types.E_INVARG)
+		}
 		var ok bool
 		if mapped, ok = pcreSubjectRunes(text); !ok || time.Until(deadline) <= 0 {
 			return types.Err(types.E_INVARG)
@@ -137,7 +148,7 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 			} else if len(re.re2Literals) > 0 && !pcreHasLiteral(text[start:], re.re2Literals) {
 				break
 			}
-			if (usePrefix || len(re.re2Literals) > 0) && time.Until(deadline) <= 0 {
+			if len(text)-start > pcreShortScan && (usePrefix || len(re.re2Literals) > 0) && time.Until(deadline) <= 0 {
 				return types.Err(types.E_INVARG)
 			}
 			loc = re.re2.FindStringSubmatchIndex(text[searchStart:])
@@ -419,12 +430,12 @@ func pcreReplaceSpec(ctx *Execution, subject, spec string, deadline time.Time) t
 		return types.Err(types.E_INVARG)
 	}
 	re, err := cachedPCREPatternWithMode(pattern, !caseInsensitive, ungreedy)
-	if err != nil || time.Until(deadline) <= 0 {
+	if err != nil || len(replacement) > pcreShortScan && time.Until(deadline) <= 0 {
 		return types.Err(types.E_INVARG)
 	}
 
 	var parts []pcrsPart
-	if trivial {
+	if trivial || !strings.ContainsAny(replacement, "$\\") {
 		parts = []pcrsPart{{text: replacement, group: -1}}
 	} else {
 		parts, ok = parsePcrsReplacement(replacement, len(re.groups))
@@ -440,7 +451,7 @@ func pcreReplaceSpec(ctx *Execution, subject, spec string, deadline time.Time) t
 }
 
 func pcreReplace(ctx *Execution, re *pcrePattern, source string, parts []pcrsPart, global bool, deadline time.Time) types.Result {
-	if time.Until(deadline) <= 0 {
+	if len(source) > pcreShortScan && time.Until(deadline) <= 0 {
 		return types.Err(types.E_INVARG)
 	}
 	if pcreIsASCII(source) {
@@ -456,13 +467,13 @@ func pcreReplace(ctx *Execution, re *pcrePattern, source string, parts []pcrsPar
 			}
 		}
 		if re.prefilter != nil && (!re.prefilterDollar || !newline) {
-			if time.Until(deadline) <= 0 {
+			if len(source) > pcreShortScan && time.Until(deadline) <= 0 {
 				return types.Err(types.E_INVARG)
 			}
 			if !pcreHasLiteral(source, re.prefilterLiterals) {
 				return pcreReplaceResult(ctx, source, deadline)
 			}
-			if len(re.prefilterLiterals) > 0 && time.Until(deadline) <= 0 {
+			if time.Until(deadline) <= 0 {
 				return types.Err(types.E_INVARG)
 			}
 			if !re.prefilter.MatchString(source) {
@@ -470,6 +481,9 @@ func pcreReplace(ctx *Execution, re *pcrePattern, source string, parts []pcrsPar
 			}
 		}
 		return pcreReplaceRegexp2(ctx, re, source, source, nil, parts, global, deadline)
+	}
+	if time.Until(deadline) <= 0 {
+		return types.Err(types.E_INVARG)
 	}
 	text, ok := pcreSubjectRunes(source)
 	if !ok || time.Until(deadline) <= 0 {
@@ -500,7 +514,7 @@ func pcreReplaceRE2(ctx *Execution, re *pcrePattern, source string, parts []pcrs
 				break
 			}
 			search += skip
-			if time.Until(deadline) <= 0 {
+			if len(source)-last > pcreShortScan && time.Until(deadline) <= 0 {
 				return types.Err(types.E_INVARG)
 			}
 		}
@@ -602,7 +616,7 @@ func pcreReplaceResult(ctx *Execution, result string, deadline time.Time) types.
 	if errCode := ctx.Session.CheckStringLengthForTask(ctx.Context, len(result)); errCode != types.E_NONE {
 		return ctx.spaceResult()
 	}
-	if time.Until(deadline) <= 0 {
+	if len(result) > pcreShortScan && time.Until(deadline) <= 0 {
 		return types.Err(types.E_INVARG)
 	}
 	for i := 0; i < len(result); i++ {
@@ -616,6 +630,9 @@ func pcreReplaceResult(ctx *Execution, result string, deadline time.Time) types.
 			result = string(clean)
 			break
 		}
+	}
+	if time.Until(deadline) <= 0 {
+		return types.Err(types.E_INVARG)
 	}
 	return types.Ok(types.NewStr(result))
 }
@@ -811,49 +828,50 @@ type pcreStatsCache struct {
 	entries []pcreCacheEntry // newest first
 }
 
-// A shared lock keeps entries in place while concurrent hits increment
-// their counters. Eviction and statistics snapshots take the write lock.
-func (c *pcreStatsCache) hitLocked(pattern string, caseless bool) bool {
-	for i := range c.entries {
-		e := &c.entries[i]
-		if e.caseless == caseless && e.pattern == pattern {
-			atomic.AddUint32(&e.hits, 1)
-			return true
-		}
-	}
-	return false
-}
-
 // recordLookup records one get_pcre call for pattern; compiled
 // reports whether the pattern compiled.
 func (pcreCache *pcreStatsCache) recordLookup(pattern string, caseSensitive, compiled bool) {
 	caseless := !caseSensitive
-	pcreCache.mu.RLock()
-	hit := pcreCache.hitLocked(pattern, caseless)
-	pcreCache.mu.RUnlock()
-	if hit {
-		return
+	// During eviction skip the speculative scan and join the queued writers.
+	if pcreCache.mu.TryRLock() {
+		for i := range pcreCache.entries {
+			e := &pcreCache.entries[i]
+			if e.caseless == caseless && e.pattern == pattern {
+				atomic.AddUint32(&e.hits, 1)
+				pcreCache.mu.RUnlock()
+				return
+			}
+		}
+		pcreCache.mu.RUnlock()
 	}
 	pcreCache.mu.Lock()
 	defer pcreCache.mu.Unlock()
-	// Another miss may have installed this pattern while we waited.
-	if pcreCache.hitLocked(pattern, caseless) {
-		return
-	}
+	// One pass finds a hit or the first least-used entry. Eviction and
+	// hit counts share the same order, even during continuous churn.
 	entries := pcreCache.entries
-	if len(entries) >= pcrePatternCacheSize {
-		victim := 0
-		for i := range entries {
-			if entries[i].hits < entries[victim].hits {
-				victim = i
-			}
+	victim := 0
+	for i := range entries {
+		e := &entries[i]
+		if e.caseless == caseless && e.pattern == pattern {
+			e.hits++
+			return
 		}
-		entries = append(entries[:victim], entries[victim+1:]...)
+		if e.hits < entries[victim].hits {
+			victim = i
+		}
+	}
+	if len(entries) < pcrePatternCacheSize {
+		if !compiled {
+			return
+		}
+		victim = len(entries)
+		entries = append(entries, pcreCacheEntry{})
 	}
 	if compiled {
-		entries = append(entries, pcreCacheEntry{})
-		copy(entries[1:], entries)
+		copy(entries[1:victim+1], entries[:victim])
 		entries[0] = pcreCacheEntry{pattern: pattern, caseless: caseless}
+	} else {
+		entries = append(entries[:victim], entries[victim+1:]...)
 	}
 	pcreCache.entries = entries
 }
@@ -863,12 +881,14 @@ func builtinPcreCacheStats(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_PERM)
 	}
 	pcreCache := &ctx.Session.runtime.pcre
+	var snapshot [pcrePatternCacheSize]pcreCacheEntry
 	pcreCache.mu.Lock()
-	out := make([]types.Value, len(pcreCache.entries))
-	for i, e := range pcreCache.entries {
+	n := copy(snapshot[:], pcreCache.entries)
+	pcreCache.mu.Unlock()
+	out := make([]types.Value, n)
+	for i, e := range snapshot[:n] {
 		out[i] = types.NewList([]types.Value{types.NewStr(e.pattern), types.NewInt(int64(e.hits))})
 	}
-	pcreCache.mu.Unlock()
 	return types.Ok(types.NewList(out))
 }
 
