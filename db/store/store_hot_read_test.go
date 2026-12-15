@@ -520,6 +520,7 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 		"direct":       declines, "gateExempt": declines, "validationFail": declines, "privateVerbShape": declines,
 		"terminalErr": declines, "liveMutated": declines, "maxObjID": declines, "highWaterID": declines, "mapKeys": carried,
 		"verbResolve": fresh, "verbResolveGen": fresh, "verbSites": fresh, "propResolve": fresh,
+		"lastValid": fresh, "lastFlags": fresh, // Cached pointers belong to the original snapshot.
 		"trackNewReads": fresh, "carriedReads": carried, "lossCounted": fresh, "sampleReadClocks": fresh,
 		"readPlayers":   carried,  // Renewal is declined when players() changed after either clock.
 		"walk":          fresh,    // Every field of txnWalkScratch is accounted for below.
@@ -590,6 +591,30 @@ func TestRenewalStartsWithFreshPropertyDescendantScratch(t *testing.T) {
 		t.Fatal("renewal carried disposable walk scratch")
 	}
 	checkWalk(next)
+}
+
+func TestRenewalRebuildsScalarObservations(t *testing.T) {
+	s := testChainStore(t)
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	if !tx.Valid(2) {
+		t.Fatal("missing fixture")
+	}
+	flags, ec := tx.ObjectFlags(2)
+	if ec != types.E_NONE || tx.lastValid == nil || tx.lastFlags == nil {
+		t.Fatal("cold scalar observations")
+	}
+	next := tx.renewAtCurrentClock(nil)
+	if next == nil {
+		t.Fatal("unchanged renewal declined")
+	}
+	defer next.Release()
+	if next.lastValid != nil || next.lastFlags != nil {
+		t.Fatal("renewal retained image pointers")
+	}
+	if got, ec := next.ObjectFlags(2); ec != types.E_NONE || got != flags || !next.Valid(2) {
+		t.Fatal("renewed observations changed")
+	}
 }
 
 func TestRenewalInsideAKeyedReadKeepsTheEntryDependency(t *testing.T) {

@@ -24,6 +24,7 @@ func BenchmarkVerbCallShapes(b *testing.B) {
 		code string
 	}{
 		{1, "v0", "return length(args);"},
+		{1, "unused", "return 17;"},
 		{1, "v1", "return args[1];"},
 		{1, "v2", "return args[1] + args[2];"},
 		{1, "v3", "return args[1] + args[2] + args[3];"},
@@ -39,6 +40,7 @@ func BenchmarkVerbCallShapes(b *testing.B) {
 		want       int64
 	}{
 		{"zero", "#1:v0()", 0},
+		{"unused", "#1:unused(i, 1)", 17},
 		{"one", "#1:v1(i)", 100000},
 		{"two", "#1:v2(i, 1)", 100001},
 		{"three", "#1:v3(i, 1, 2)", 100003},

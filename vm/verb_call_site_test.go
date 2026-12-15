@@ -8,7 +8,6 @@ import (
 
 	"github.com/MongooseMoo/barn/compiler"
 	"github.com/MongooseMoo/barn/sourcekey"
-	"github.com/MongooseMoo/barn/types"
 )
 
 // Every task running a program shares its call sites. Concurrent first uses
@@ -16,13 +15,18 @@ import (
 // each get the program compiled from their own code.
 func TestVerbCallSiteSharedAcrossGoroutines(t *testing.T) {
 	c := compiler.New(map[string]int{})
-	caller, diagnostics := c.CompileMOO([]string{"return x:v();"})
+	caller, diagnostics := c.CompileMOO([]string{"x:v(); return y:v();"})
 	if len(diagnostics) != 0 {
 		t.Fatalf("compile caller: %v", diagnostics)
 	}
-	index := slices.IndexFunc(caller.Constants, func(v types.Value) bool { return v.Type() == types.TYPE_STR && v.Str() == "v" })
-	if index < 0 {
-		t.Fatalf("no constant names v: %v", caller.Constants)
+	var pcs []int
+	for ip := range caller.Code {
+		if caller.CallSites.Slot(ip) != nil {
+			pcs = append(pcs, ip)
+		}
+	}
+	if len(pcs) != 2 || caller.CallSites.Slot(pcs[0]) == caller.CallSites.Slot(pcs[1]) {
+		t.Fatalf("same-name calls must have separate instruction slots: %v", pcs)
 	}
 	sources := make([][]string, 4)
 	for i := range sources {
@@ -35,7 +39,7 @@ func TestVerbCallSiteSharedAcrossGoroutines(t *testing.T) {
 		wg.Add(1)
 		go func(g int) {
 			defer wg.Done()
-			site := callSiteAt(caller, index)
+			site := callSiteAt(caller, pcs[0])
 			sites[g] = site
 			for i := 0; i < 200; i++ {
 				code := sources[(g+i)%len(sources)]

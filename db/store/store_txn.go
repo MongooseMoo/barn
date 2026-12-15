@@ -158,10 +158,13 @@ type StoreTxn struct {
 	// is what the map holds (store_verb_call_site.go).
 	verbResolveGen uint64
 	verbSites      *[verbSiteSlots]verbSiteRecord
-	walk           *txnWalkScratch
-	staged         *txnStagedWrites
-	meta           *txnMeta
-	commitControl  *CommitControl
+	// Immutable scalar reads kept hot across repeated calls. See Valid and
+	// ObjectFlags. Rebinding the view or dropping marks invalidates both.
+	lastValid, lastFlags *Object
+	walk                 *txnWalkScratch
+	staged               *txnStagedWrites
+	meta                 *txnMeta
+	commitControl        *CommitControl
 	// A normal task reads and finishes its own row even on a read-only
 	// slice. Keep those entries inline without allocating meta or staged.
 	taskReads, taskWrites taskRowSet

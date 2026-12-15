@@ -4,6 +4,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -68,6 +69,10 @@ func copyRetryVM(source *VM) VM {
 		*frame = *original
 		frame.Locals = slices.Clone(original.Locals)
 		frame.Args = slices.Clone(original.Args)
+		frame.argsOnStack = false
+		frame.activation = task.ActivationLink{}
+		frame.CommandEnvironment = original.storedCommands()
+		frame.commandSource = nil
 		frame.LoopStack = slices.Clone(original.LoopStack)
 		frame.ExceptStack = cloneHandlers(original.ExceptStack)
 		frame.PendingReasons = clonePendingReasons(original.PendingReasons)

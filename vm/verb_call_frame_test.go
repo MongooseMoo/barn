@@ -100,12 +100,16 @@ func TestVerbCallFrameFieldsFromNewAndPooledFrames(t *testing.T) {
 			"noNonLocalFinalizationRoots": true,
 		}
 		checked := map[string]bool{"Program": true, "Locals": true, "LoopStack": true, "ExceptStack": true, "CommandEnvironment": true}
+		checked["commandSource"], checked["activation"] = true, true
+		if frame.commandSource != &outer.CommandEnvironment || reflect.ValueOf(frame.activation).IsZero() {
+			t.Fatalf("pooled=%v: missing command source or task activation", pooled)
+		}
 		if frame.Program == nil || len(frame.Locals) != frame.Program.NumLocals {
 			t.Fatalf("pooled=%v: program/locals not set: %v %d", pooled, frame.Program, len(frame.Locals))
 		}
 		// The callee references no command variable: all six come from the caller.
-		if frame.CommandEnvironment != outer.commandEnvironment() {
-			t.Fatalf("pooled=%v: CommandEnvironment = %v, want %v", pooled, frame.CommandEnvironment, outer.commandEnvironment())
+		if frame.commandEnvironment() != outer.commandEnvironment() {
+			t.Fatalf("pooled=%v: CommandEnvironment = %v, want %v", pooled, frame.commandEnvironment(), outer.commandEnvironment())
 		}
 		value := reflect.ValueOf(frame).Elem()
 		for _, field := range reflect.VisibleFields(value.Type()) {
@@ -136,6 +140,89 @@ func TestInheritedFrameRootsSurviveScalarProofUpdates(t *testing.T) {
 	machine.popFrame()
 	assertValuesEqual(t, "pending frame roots", machine.PendingFinalizations, []types.Value{root})
 	assertValuesEqual(t, "pending WAIFs", machine.PendingWaifs, []types.Value{root})
+}
+
+func TestCommandInheritanceDetachesBeforeWriteAndRetry(t *testing.T) {
+	machine := NewVM(nil, nil)
+	program := &bytecode.Program{}
+	root := machine.frameFrom(StackFrame{Program: program})
+	SetLocalByName(root, program, "argstr", types.NewStr("parent"))
+	machine.pushFrame(root)
+	child := machine.takeFrame()
+	child.Program = program
+	copyCommandLocals(child, root)
+	machine.pushFrame(child)
+	if root.commandSource == nil || child.commandSource != root.commandSource {
+		t.Fatal("unreferenced command variables should be borrowed")
+	}
+	retry := copyRetryVM(machine)
+	SetLocalByName(child, program, "argstr", types.NewStr("child"))
+	if root.commandEnvironment()[0].Str() != "parent" || child.commandEnvironment()[0].Str() != "child" {
+		t.Fatal("command variable did not detach before assignment")
+	}
+	machine.popFrame()
+	SetLocalByName(root, program, "argstr", types.NewStr("later"))
+	if retry.CurrentFrame().commandEnvironment()[0].Str() != "parent" {
+		t.Fatal("retry retained an alias into the original VM")
+	}
+}
+
+func TestPropertyReadAcrossVerbFrames(t *testing.T) {
+	store := propertyReadTestStore(t)
+	verb := dbstore.NewVerb([]string{"increment"}, 0, dbstore.VerbExecute|dbstore.VerbDebug,
+		dbstore.VerbArgs{}, []string{"this.foo = this.foo + 1; return this.foo;"})
+	if _, ec := store.AddVerb(0, verb); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	registry := BuildVMRegistry()
+	program, diags := registry.Compiler().CompileMOO([]string{
+		"sum = 0; for i in [1..4] sum = sum + #0.foo; #0:increment(); endfor return {sum, #0.foo};",
+	})
+	if len(diags) != 0 {
+		t.Fatal(diags)
+	}
+	tx := store.BeginSnapshot(0)
+	defer tx.Release()
+	machine := NewVM(store, newTestSession(registry))
+	machine.Context = task.NewContext()
+	machine.Context.StoreTxn = tx
+	result := machine.RunWithVerbContext(program, 0, 0, 0, "driver", 0, nil)
+	requireList(t, result, types.NewInt(42+43+44+45), types.NewInt(46))
+}
+
+func TestVerbFramesObserveShadowingAndPermissionChanges(t *testing.T) {
+	store := newBytecodeVerbStore()
+	if ec := store.DirectTxn().SetObjectFlag(0, dbstore.FlagWizard, true); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	builder := dbstore.NewObjectBuilder(1)
+	builder.SetParents([]types.ObjID{0})
+	if err := store.Add(builder.Build()); err != nil {
+		t.Fatal(err)
+	}
+	for id, source := range []string{
+		"return {argstr, caller_perms(), callers()[1][3], callers()[1][2]};",
+		"argstr = \"inner\"; set_task_perms(#1); return pass();",
+	} {
+		verb := dbstore.NewVerb([]string{"inspect"}, 0, dbstore.VerbExecute|dbstore.VerbDebug, dbstore.VerbArgs{}, []string{source})
+		if _, ec := store.AddVerb(types.ObjID(id), verb); ec != types.E_NONE {
+			t.Fatal(ec)
+		}
+	}
+	registry := BuildVMRegistry()
+	program, d := registry.Compiler().CompileMOO([]string{"argstr = \"outer\"; return {#1:inspect(123), argstr};"})
+	if len(d) != 0 {
+		t.Fatal(d)
+	}
+	tx := store.BeginSnapshot(0)
+	defer tx.Release()
+	machine := NewVM(store, newTestSession(registry))
+	machine.Context = task.NewContext()
+	machine.Context.StoreTxn = tx
+	machine.Task = task.NewState(1, 0, machine.Context.TicksRemaining, 1)
+	machine.Task.PushFrame(types.ActivationFrame{Verb: "driver", Programmer: 0})
+	result := machine.RunWithVerbContext(program, 0, 0, 0, "driver", 0, nil)
+	requireList(t, result, types.NewList4(types.NewStr("inner"), types.NewObj(1), types.NewObj(1), types.NewStr("inspect")), types.NewStr("outer"))
 }
 
 func TestNestedVerbLocalInvalidatesFinalizationProof(t *testing.T) {

@@ -156,7 +156,7 @@ func (vm *VM) snapshotActivationFrames(topLine int) []types.ActivationFrame {
 			StoredVerb:              frame.StoredVerb,
 			StoredVerbNames:         frame.StoredVerbNames,
 			VerbLoc:                 frame.VerbLoc,
-			Args:                    frame.Args,
+			Args:                    frame.retainedArgs(),
 			LineNumber:              line,
 			SourceLine:              vm.sourceLineForFrame(frame, line),
 			ServerInitiated:         serverInitiated,

@@ -20,7 +20,7 @@ func TestOwnCallArgsPreservesAllBorrowedValues(t *testing.T) {
 				borrowed[i] = types.NewInt(int64(i + 1))
 			}
 			want := slices.Clone(borrowed)
-			args, list := ownCallArgs(program, borrowed)
+			args, list := new(VM).ownCallArgs(&StackFrame{Program: program}, borrowed)
 			clear(borrowed)
 			if !slices.Equal(args, want) {
 				t.Fatalf("args slot %d with %d values: got %v, want %v", slot, count, args, want)
@@ -36,15 +36,65 @@ func TestOwnCallArgsPreservesAllBorrowedValues(t *testing.T) {
 	}
 }
 
+func TestVerbArgumentsDeferredUntilObserved(t *testing.T) {
+	store := newBytecodeVerbStore()
+	verb := dbstore.NewVerb([]string{"ignore"}, 0, dbstore.VerbExecute|dbstore.VerbDebug, dbstore.VerbArgs{}, []string{"return 17;"})
+	if _, ec := store.AddVerb(0, verb); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	registry := BuildVMRegistry()
+	caller, diagnostics := registry.Compiler().CompileMOO([]string{"return 0;"})
+	if len(diagnostics) != 0 {
+		t.Fatal(diagnostics)
+	}
+	machine := NewVM(store, newTestSession(registry))
+	machine.Context = task.NewContext()
+	machine.Task = task.NewState(1, 0, 30000, 1)
+	machine.Task.PushFrame(types.ActivationFrame{Verb: "root", Programmer: 9})
+	machine.beginProgram(caller)
+	push := func(n int64) {
+		t.Helper()
+		machine.Push(types.NewObj(0))
+		machine.Push(types.NewInt(n))
+		if err := machine.executeCallVerbNamed(types.NewStr("ignore"), 1, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	push(11)
+	push(12)
+	if got := len(machine.Task.CallStack); got != 1 {
+		t.Fatalf("eager task stack has %d frames, want only the root", got)
+	}
+	saved := machine.Task.GetCallStack()
+	if len(saved) != 3 || saved[1].Args[0].Int() != 11 || saved[2].Args[0].Int() != 12 {
+		t.Fatalf("wrong deferred call chain: %+v", saved)
+	}
+	if err := machine.Return(types.NewInt(17)); err != nil {
+		t.Fatal(err)
+	}
+	push(13)
+	if saved[2].Args[0].Int() != 12 {
+		t.Fatal("reused argument slots changed an exported activation")
+	}
+	if result := machine.ExecuteLoop(); result.Flow != types.FlowReturn {
+		t.Fatalf("return: %+v", result)
+	}
+	if got := machine.Task.GetCallStack(); len(got) != 1 || got[0].Verb != "root" {
+		t.Fatalf("wrong task stack after return: %+v", got)
+	}
+}
+
 func TestOwnCallArgsFusesShortLists(t *testing.T) {
 	program := new(bytecode.Program)
 	program.BuiltinSlots.Args = 1
+	machine := new(VM)
+	frame := &StackFrame{Program: program}
 	stack := []types.Value{types.NewInt(1), types.NewInt(2), types.NewInt(3), types.NewInt(4)}
 	for count := range len(stack) + 1 {
 		var args []types.Value
 		var list types.Value
 		allocations := testing.AllocsPerRun(100, func() {
-			args, list = ownCallArgs(program, stack[:count])
+			args, list = machine.ownCallArgs(frame, stack[:count])
 		})
 		if !slices.Equal(args, stack[:count]) || !slices.Equal(list.Elements(), args) {
 			t.Fatalf("%d values: args=%v list=%v", count, args, list)

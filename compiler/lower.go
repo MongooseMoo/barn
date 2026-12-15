@@ -25,6 +25,7 @@ func (e *UnknownBuiltinError) Error() string {
 // lowerer lowers one validated semantic program to bytecode.
 type lowerer struct {
 	program               *bytecode.Program
+	callPCs               []int
 	constants             map[string]int       // Constant deduplication (exact typed value -> index)
 	variables             map[string]int       // Source variable name -> index mapping
 	internalVariables     map[string]int       // Compiler-only local name -> index mapping
@@ -246,7 +247,7 @@ func (c *lowerer) compileValidatedProgram(program *ir.Program) (*bytecode.Progra
 		}
 	}
 	c.program.ClassifyPropertyConstants()
-	c.program.CallSites = bytecode.NewCallSites(len(c.program.Constants))
+	c.program.CallSites = bytecode.NewCallSites(c.callPCs)
 	c.program.ForkBodies = &bytecode.ForkBodies{}
 
 	return c.program, nil

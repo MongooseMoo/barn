@@ -142,6 +142,9 @@ func fillUnbound(values []types.Value) {
 func (vm *VM) frameFrom(init StackFrame) *StackFrame {
 	f := vm.frameWithoutCommandDefaults(init)
 	if f.Program != nil {
+		if !usesCommandSlots(f.Program) {
+			f.commandSource = &f.CommandEnvironment
+		}
 		for index, slot := range commandSlots(f.Program) {
 			value := types.NewStr("")
 			if index >= 4 {
@@ -201,18 +204,9 @@ func bindTypeConstants(f *StackFrame) {
 // after popFrame — Return and HandleError copy what they need first.
 func (vm *VM) recycleFrame(f *StackFrame) {
 	if f.localsOnStack {
-		if n := len(vm.localStack) - len(f.Locals); n >= 0 {
-			// The released slots are the stack's own top, which is f.Locals
-			// unless the stack grew while f was live and f.Locals stayed in
-			// the old array; then that copy is cleared too, so it pins nothing.
-			released := vm.localStack[n:]
-			if len(f.Locals) > 0 && &f.Locals[0] != &released[0] {
-				clear(f.Locals)
-			}
-			fillUnbound(released)
-			vm.localStack = vm.localStack[:n]
-		} else {
-			clear(f.Locals)
+		vm.releaseSlots(f.Locals)
+		if f.argsOnStack {
+			vm.releaseSlots(f.Args)
 		}
 	}
 	loops, handlers := f.LoopStack[:0], f.ExceptStack[:0]
@@ -228,31 +222,53 @@ func (vm *VM) recycleFrame(f *StackFrame) {
 	}
 }
 
+// The stack may have grown since the frame took these slots. Release the
+// original slice too in that case, so an outer frame cannot pin its values.
+func (vm *VM) releaseSlots(slots []types.Value) {
+	n := len(vm.localStack) - len(slots)
+	if n < 0 {
+		clear(slots)
+		return
+	}
+	released := vm.localStack[n:]
+	if len(slots) > 0 && &slots[0] != &released[0] {
+		clear(slots)
+	}
+	fillUnbound(released)
+	vm.localStack = vm.localStack[:n]
+}
+
 // StackFrame represents a call frame
 type StackFrame struct {
-	Program            *bytecode.Program    // Bytecode program
-	IP                 int                  // Instruction pointer
-	BasePointer        int                  // Stack base for this frame
-	Locals             []types.Value        // Local variables
-	CommandEnvironment [6]types.Value       // Inherited values absent from source locals
-	This               types.ObjID          // Current object
-	ThisValue          types.Value          // Actual non-object receiver for anonymous/waif/primitive calls; None for objects
-	Player             types.ObjID          // Player context
-	Verb               string               // Verb name as invoked (the `verb` variable; used by callers()/task_stack())
-	StoredVerb         string               // Verb's stored name spec incl. wildcards (e.g. "eval*-d"); used by printed tracebacks
-	StoredVerbNames    []string             // Lazy live-frame form; verb name slices are immutable under copy-on-write storage
-	Caller             types.ObjID          // Calling object
-	CallerValue        *types.Value         // The caller when it is not an object number (a waif, anonymous object or primitive), for a frame no frame below it called: a fork child or a restored root; nil otherwise
-	VerbLoc            types.ObjID          // Object where the current verb is defined (for pass())
-	Args               []types.Value        // Original args passed to this verb
-	LoopStack          []bytecode.LoopState // Nested loop state
-	ExceptStack        []bytecode.Handler   // Exception handlers
-	PendingReasons     []pendingReason      // Owner-scoped unwind reasons, outermost first
-	VerbDebug          bool                 // Verb's 'd' flag: when false, runtime errors are pushed as values instead of raising exceptions
-	DiscardReturn      bool                 // Caller consumes this verb only for side effects
-	ReturnLocal        int                  // One-based caller local receiving a WAIF setter result
-	BuiltinCaller      string
-	BuiltinPC          int
+	Program            *bytecode.Program // Bytecode program
+	IP                 int               // Instruction pointer
+	BasePointer        int               // Stack base for this frame
+	Locals             []types.Value     // Local variables
+	CommandEnvironment [6]types.Value    // Inherited values absent from source locals
+	// commandSource borrows all six scalar command values from a stopped
+	// caller (or points at our own defaults). Nil for mixed or rooted values.
+	commandSource     *[6]types.Value
+	activation        task.ActivationLink
+	initialProgrammer types.ObjID
+	argsOnStack       bool                 // argument segment immediately below locals
+	This              types.ObjID          // Current object
+	ThisValue         types.Value          // Actual non-object receiver for anonymous/waif/primitive calls; None for objects
+	Player            types.ObjID          // Player context
+	Verb              string               // Verb name as invoked (the `verb` variable; used by callers()/task_stack())
+	StoredVerb        string               // Verb's stored name spec incl. wildcards (e.g. "eval*-d"); used by printed tracebacks
+	StoredVerbNames   []string             // Lazy live-frame form; verb name slices are immutable under copy-on-write storage
+	Caller            types.ObjID          // Calling object
+	CallerValue       *types.Value         // The caller when it is not an object number (a waif, anonymous object or primitive), for a frame no frame below it called: a fork child or a restored root; nil otherwise
+	VerbLoc           types.ObjID          // Object where the current verb is defined (for pass())
+	Args              []types.Value        // Original args passed to this verb
+	LoopStack         []bytecode.LoopState // Nested loop state
+	ExceptStack       []bytecode.Handler   // Exception handlers
+	PendingReasons    []pendingReason      // Owner-scoped unwind reasons, outermost first
+	VerbDebug         bool                 // Verb's 'd' flag: when false, runtime errors are pushed as values instead of raising exceptions
+	DiscardReturn     bool                 // Caller consumes this verb only for side effects
+	ReturnLocal       int                  // One-based caller local receiving a WAIF setter result
+	BuiltinCaller     string
+	BuiltinPC         int
 
 	// An installed program's builtin layout and a session's registry are
 	// immutable. Keep the identities so replacing either input invalidates
@@ -443,6 +459,8 @@ const (
 	fkForListLoadValue
 	fkCheckArgs
 	fkMakeList
+	fkCallVerb
+	fkReturn
 	fkGetProp
 	fkDiv
 	fkLogical
@@ -487,6 +505,8 @@ var fastKinds = func() (t [256]uint8) {
 	t[bytecode.OP_FOR_LIST_LOAD_VALUE] = fkForListLoadValue
 	t[bytecode.OP_CHECK_ARGS] = fkCheckArgs
 	t[bytecode.OP_MAKE_LIST] = fkMakeList
+	t[bytecode.OP_CALL_VERB] = fkCallVerb
+	t[bytecode.OP_RETURN], t[bytecode.OP_RETURN_NONE] = fkReturn, fkReturn
 	t[bytecode.OP_GET_PROP] = fkGetProp
 	t[bytecode.OP_GET_PROP_WIDE] = fkGetProp
 	t[bytecode.OP_DIV] = fkDiv
@@ -914,16 +934,17 @@ func (vm *VM) executeLoop() types.Result {
 	var properties [7]propertyReadSite
 	var propertyMask uint8
 	var loop registerLoop
+dispatch:
 	for vm.frame != nil {
-		// Fetch the current frame and its code once per entry to the fast
-		// path. No fast-path case can change vm.frame, so code and ip stay
-		// valid in locals for the whole run of fast-path instructions.
+		// Frame-changing instructions restart here after committing their IP.
 		cur := vm.frame
 		code := cur.Program.Code
 		locals := cur.Locals
 		ip := cur.IP
 		var op bytecode.OpCode
 		var err error
+		var ticks int64
+		var zeroTickPrefix bool
 
 		// LINE COVERAGE. While the task belongs to a coverage_start()
 		// recording, every instruction is noted before it runs and takes the
@@ -952,10 +973,9 @@ func (vm *VM) executeLoop() types.Result {
 		// two paths cannot drift.
 		//
 		// IP WRITE-BACK: the fast path advances only the local ip; cur.IP is
-		// stale while it runs. Every way out of the inner loop is the generic
-		// path below, which stores ip into cur.IP before anything that could
-		// read it (Execute, tick and seconds limits, errors, yields, frame
-		// push/pop). No fast-path case reads cur.IP: the out-of-line helpers
+		// stale while it runs. Calls and returns store it before changing
+		// frames. The generic path stores it before reaching any other
+		// observer (Execute, tick and seconds limits, errors, yields). Helpers
 		// take ip as an argument. Guarded by the tests in
 		// interp_dispatch_prop_read_test.go.
 		//
@@ -1177,6 +1197,38 @@ func (vm *VM) executeLoop() types.Result {
 					ip += 2
 					continue
 				}
+			case fkCallVerb:
+				// Frame changes bypass the generic property-site invalidation.
+				propertyMask = 0
+				// The ordinary call cannot yield. Charge before touching
+				// operands and keep the canonical call PC for any exception.
+				cur.IP = ip + 1
+				ticks = bytecode.DynamicTicks(op, code, ip)
+				switch vm.chargeTicks(ticks) {
+				case ticksExhausted:
+					goto tickLimit
+				case secondsExhausted:
+					goto secondsLimit
+				}
+				if err = vm.executeCallVerb(); err != nil {
+					vm.syncContextTicks()
+					goto executed
+				}
+				continue dispatch
+			case fkReturn:
+				propertyMask = 0
+				// A builtin continuation can itself call, yield or raise.
+				if cur.MoveContinuation == nil && cur.RecycleContinuation == nil {
+					cur.IP = ip + 1
+					value := types.NewInt(0)
+					if op == bytecode.OP_RETURN {
+						value = vm.Pop()
+					}
+					if err = vm.Return(value); err != nil {
+						goto executed
+					}
+					continue dispatch
+				}
 			case fkMakeList:
 				if width := vm.fastListPair(cur, code, ip); width != 0 {
 					ip += width
@@ -1206,8 +1258,6 @@ func (vm *VM) executeLoop() types.Result {
 			propertyMask = 0
 		}
 		cur.IP = ip + 1
-		var ticks int64
-		var zeroTickPrefix bool
 		if op == bytecode.OP_TICKS {
 			ticks = bytecode.PrefixTicks(code[ip+1])
 			zeroTickPrefix = ticks == 0
@@ -1248,6 +1298,7 @@ func (vm *VM) executeLoop() types.Result {
 		default:
 			err = vm.execute(op, zeroTickPrefix)
 		}
+	executed:
 		if err != nil {
 			switch abort := err.(type) {
 			case secondsAbort:

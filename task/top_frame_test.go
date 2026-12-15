@@ -24,6 +24,57 @@ func TestCallStackProgrammer(t *testing.T) {
 	}
 }
 
+type testActivation struct {
+	link ActivationLink
+	who  types.ObjID
+}
+
+func (a *testActivation) MaterializeActivation() types.ActivationFrame {
+	return types.ActivationFrame{Programmer: a.who}
+}
+
+func TestConcurrentLazyActivationObservation(t *testing.T) {
+	task := &State{}
+	task.PushFrame(types.ActivationFrame{Programmer: 1})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		var frames [4]testActivation
+		for range 1000 {
+			for i := range frames {
+				f := &frames[i]
+				f.who = types.ObjID(i + 2)
+				task.LinkActivation(&f.link, f)
+			}
+			for i := len(frames) - 1; i >= 0; i-- {
+				task.PopFrame()
+				frames[i] = testActivation{}
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 1000 {
+			stack := task.GetCallStack()
+			if len(stack) < 1 || len(stack) > 5 {
+				t.Errorf("observed depth %d", len(stack))
+				return
+			}
+			for i, frame := range stack {
+				if frame.Programmer != types.ObjID(i+1) {
+					t.Errorf("frame %d has programmer #%d", i, frame.Programmer)
+					return
+				}
+			}
+		}
+	}()
+	wg.Wait()
+	if who, depth := task.CallStackProgrammer(0); who != 1 || depth != 1 {
+		t.Fatalf("after return: programmer #%d depth %d", who, depth)
+	}
+}
+
 func TestSetTopFrameProgrammer(t *testing.T) {
 	task := &State{}
 	if task.SetTopFrameProgrammer(types.ObjID(7)) {
