@@ -58,7 +58,13 @@ repair worker) repaired and checked. Not included: push, PR, posts.
 - #2207 stays needs-decision: the scope rule (automatic-machine.md) parks it
   for Q.
 
+- fuzz_ops.py: GUEST_PROBE prints `enabled <slot> <is-enabled>`; a disabled
+  listener and its runner are not problems; status shows "disabled on
+  purpose". Fixture guest-probe-one-listener.txt captured from the live guest
+  2026-12-15. test_fuzz_ops 11 OK. Live `status --host` -> "No problems
+  seen"; `--json` parses (disabled [2, 3, 4]). Committed on the branch.
+
 ## Next step
 
-fuzz_ops.py: a disabled listener (and its offline runner) is the configured
-shape, not a problem; then confirm #2178's retry reaches Codex.
+Confirm the worker's 900 s retry of #2178 starts Codex with ../artifact/.
+Push/PR of fix/fuzz-nightly-dec15 not ordered.
