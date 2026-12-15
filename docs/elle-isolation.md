@@ -63,7 +63,10 @@ publications. It checks actual reader pruning and a refused hot renewal for
 both readers. Its `hot-map-carry` control requires both renewals to occur and
 Elle to reject the resulting history. The membership schedule uses native
 room contents. It requires a legal serial order for two contending admissions
-and coherent snapshots through an insertion and a removal. An eight-worker
+and coherent snapshots through an insertion and a removal. Unobserved readers
+must finish on their original snapshot without retrying. When each mover
+reads the held reader's task row via task_stack before moving, the reader
+must retry once and publish only its second attempt. An eight-worker
 burst guarantees overlap on a hot row and six distinct map entries, then
 switches from keyed to whole-map access in a later slice. The JSON evidence
 contains actual read values and path counts. Room membership has its own
