@@ -64,7 +64,12 @@ repair worker) repaired and checked. Not included: push, PR, posts.
   2026-12-15. test_fuzz_ops 11 OK. Live `status --host` -> "No problems
   seen"; `--json` parses (disabled [2, 3, 4]). Committed on the branch.
 
+- Worker retry of #2178 logged "repair #2178: patch" and opened PR #2282
+  (codex/issue-2178, "Preserve raw bytes in MOO match and rmatch patterns").
+  The current cycle 49528713744 reported the same signature on #2178 at
+  19:14Z, so ToastDifferential is still red on master until #2282 lands.
+
 ## Next step
 
-Confirm the worker's 900 s retry of #2178 starts Codex with ../artifact/.
-Push/PR of fix/fuzz-nightly-dec15 not ordered.
+#2282 goes through the worker's own conformance/check stages. #2207 waits on
+Q (scope rule). Push/PR of fix/fuzz-nightly-dec15 not ordered.
