@@ -48,11 +48,11 @@ func TestDispatchKeyAllocations(t *testing.T) {
 	s := siteWorld(t)
 	vk := verbResolveKey{objID: 2, name: "look", requireExecute: true}
 	pk := propResolveKey{objID: 2, name: "p"}
-	s.verbMemo().Store(vk, &verbDispatchMemoEntry{})
-	s.props.entries().Store(pk, &propMemoEntry{})
+	s.dispatch.put(vk, &verbDispatchMemoEntry{})
+	s.props.put(pk, &propMemoEntry{})
 	if n := testing.AllocsPerRun(100, func() {
-		_, verb := s.verbMemo().Load(vk)
-		_, prop := s.props.entries().Load(pk)
+		_, verb := s.dispatch.load(vk)
+		_, prop := s.props.load(pk)
 		if !verb || !prop || !matchVerbNameLowered("lo*ok", "loo") {
 			t.Fatal("missing key or abbreviation")
 		}

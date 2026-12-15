@@ -157,7 +157,7 @@ func TestStagedWritesLeavePublishedImagesUnchanged(t *testing.T) {
 	for _, id := range ids {
 		before[id] = facetsOf(s.load(id))
 	}
-	anonBefore := facetsOf(s.anonObjects[anon])
+	anonBefore := facetsOf(s.anonObjects.load(anon))
 
 	tx := s.BeginSnapshot(0)
 	defer tx.Release()
@@ -201,7 +201,7 @@ func TestStagedWritesLeavePublishedImagesUnchanged(t *testing.T) {
 				t.Fatalf("%s changed the published image of #%d", step.name, id)
 			}
 		}
-		if !sameFacets(anonBefore, facetsOf(s.anonObjects[anon])) {
+		if !sameFacets(anonBefore, facetsOf(s.anonObjects.load(anon))) {
 			t.Fatalf("%s changed the live anonymous object #%d", step.name, anon)
 		}
 	}

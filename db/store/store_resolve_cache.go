@@ -515,11 +515,11 @@ func (tx *StoreTxn) lookupVerbDispatchMemo(key verbResolveKey, local verbResolve
 	}
 	entry := local.memo
 	if entry == nil {
-		raw, ok := s.verbMemo().Load(key)
+		raw, ok := s.dispatch.load(key)
 		if !ok {
 			return nil, types.ObjNothing, local, nil, false
 		}
-		entry = raw.(*verbDispatchMemoEntry)
+		entry = raw
 		local = verbResolveEntry{} // a stale walk record says nothing about entry
 	}
 	if entry.readTS < last {
@@ -896,12 +896,8 @@ func (tx *StoreTxn) lookupPropMemo(key propResolveKey) *propMemoEntry {
 	if tx.readTS < last {
 		return nil
 	}
-	raw, ok := s.props.entries().Load(key)
-	if !ok {
-		return nil
-	}
-	entry := raw.(*propMemoEntry)
-	if entry.readTS < last {
+	entry, ok := s.props.load(key)
+	if !ok || entry.readTS < last {
 		return nil
 	}
 	return entry

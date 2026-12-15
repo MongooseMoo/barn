@@ -2362,11 +2362,11 @@ func TestStoreTxnCommitAndRenewPublishesAndPreservesGateExemption(t *testing.T) 
 
 // TestTransactionAdoptAndCommitAnonymousObject is the regression guard for the F2
 // merge gap: a runtime-created anonymous object lives out-of-band in s.anonObjects
-// (no numbered slot, no history). The MVCC read-transaction resolvers were only
+// (no numbered slot). The MVCC read-transaction resolvers were only
 // numbered-aware, so create($object, 1) (-> tx.AdoptLiveObject on the anon id) and
 // any commit whose write footprint targets the anon returned E_INVIND, cascading to
 // 95 conformance failures. This test exercises both the adoption resolver and the
-// commit apply path (coarse routing via writesTouchAnon).
+// commit apply path.
 func TestTransactionAdoptAndCommitAnonymousObject(t *testing.T) {
 	store := NewStore()
 	if err := store.Add(NewObject(0, 0)); err != nil {
@@ -2403,9 +2403,7 @@ func TestTransactionAdoptAndCommitAnonymousObject(t *testing.T) {
 	}
 
 	// (3) SIBLING COVERAGE: stage a property-value write on the anon, then commit.
-	// This exercises the commit apply path; the anon write footprint must route to
-	// the coarse exclusive path (writesTouchAnon) instead of the shared-lock route,
-	// which has no slot for the anon id and previously returned E_INVIND.
+	// The shared-lock route previously returned E_INVIND for an anonymous id.
 	if errCode := tx.SetPropertyValue(anon, "a", types.NewInt(2)); errCode != types.E_NONE {
 		t.Fatalf("SetPropertyValue(anon, a) = %v, want E_NONE", errCode)
 	}

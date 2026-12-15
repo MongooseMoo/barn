@@ -1,7 +1,6 @@
 package store
 
 import (
-	"sync"
 	"testing"
 
 	"github.com/MongooseMoo/barn/types"
@@ -10,12 +9,13 @@ import (
 // resetPropResolveMemoForTest empties the store-level property memo so a test
 // can observe a first-lookup walk.
 func (s *Store) resetPropResolveMemoForTest() {
-	s.props.memo.Store(&sync.Map{})
-	s.props.size.Store(0)
+	for i := range s.props.shards {
+		s.props.shards[i].entries = nil
+	}
 }
 
 func propMemoHas(s *Store, objID types.ObjID, name string) bool {
-	_, ok := s.props.entries().Load(propResolveKey{objID: objID, name: propertyNameKey(name)})
+	_, ok := s.props.load(propResolveKey{objID: objID, name: propertyNameKey(name)})
 	return ok
 }
 
@@ -725,7 +725,7 @@ func TestPropResolveWriterKeepsSharedPathAcrossUnrelatedWrite(t *testing.T) {
 	}
 	warmPropMemo(t, s, 2, "p")
 	key := propResolveKey{objID: 2, name: "p"}
-	raw, _ := s.props.entries().Load(key)
+	raw, _ := s.props.load(key)
 	tx := s.BeginSnapshot(0)
 	defer tx.Release()
 	writeW(t, tx, 1)

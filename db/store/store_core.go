@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/MongooseMoo/barn/internal/commitgate"
 	"github.com/MongooseMoo/barn/types"
+	"hash/maphash"
 	"math"
 	"slices"
 	"sort"
@@ -206,8 +207,9 @@ type idAllocator struct {
 	max           atomic.Int64
 	highWater     atomic.Int64
 	anonHighWater atomic.Int64
-	// Sorted, disjoint ranges of issued anonymous IDs, guarded by store.mu.
+	// Sorted, disjoint ranges of issued anonymous IDs, guarded by issuedMu.
 	// A retired identity stays reserved without retaining an object image.
+	issuedMu        sync.RWMutex
 	issuedAnonymous []anonymousIDRange
 	recycledMu      sync.Mutex    // guards recycled against concurrent decentralized recyclers
 	recycled        []types.ObjID // recycled numbered ids, offered again by LowestFreeID
@@ -220,6 +222,8 @@ type anonymousIDRange struct {
 // issueAnonymous records id and returns false if it was already issued.
 // Consecutive allocations extend one range, even if their objects are recycled.
 func (a *idAllocator) issueAnonymous(id types.ObjID) bool {
+	a.issuedMu.Lock()
+	defer a.issuedMu.Unlock()
 	ranges := a.issuedAnonymous
 	i := a.anonymousRange(id)
 	if i < len(ranges) && ranges[i].first <= id {
@@ -255,6 +259,8 @@ func (a *idAllocator) anonymousIssued(id types.ObjID) bool {
 	if id < AnonymousIdentityBase {
 		return false
 	}
+	a.issuedMu.RLock()
+	defer a.issuedMu.RUnlock()
 	i := a.anonymousRange(id)
 	return i < len(a.issuedAnonymous) && a.issuedAnonymous[i].first <= id
 }
@@ -337,8 +343,7 @@ type waifRootsMemo struct {
 }
 
 // sharedResolveMemo is a store-level memo of ancestry resolutions, shared by
-// every transaction. memo maps a resolution key to its entry, and size counts
-// the entries so the map can be swapped whole when full. shapeChangeTS is the
+// every transaction. Each shard bounds its own entries. shapeChangeTS is the
 // timestamp of the most recent change that can alter any memoized resolution:
 // an entry answers a snapshot only while both the snapshot and the snapshot
 // that produced the entry are at or after it.
@@ -348,38 +353,42 @@ type waifRootsMemo struct {
 // StoreTxn.lookupVerbDispatchMemo), and props, for property resolution (the
 // clock moves on property define/delete/rename, a slot added or its clear flag
 // flipped, parents, create, recycle, renumber; see StoreTxn.lookupPropMemo).
-type sharedResolveMemo struct {
-	memo          atomic.Pointer[sync.Map]
-	size          atomic.Int64
+type sharedResolveMemo[K comparable, V any] struct {
+	shards        [rwLockShardCount]resolveShard[K, V]
 	shapeChangeTS atomic.Uint64
 }
 
-// sharedResolveMemoCap bounds each shared memo; when exceeded the whole map is
-// swapped for a fresh one rather than evicting entry by entry.
-const sharedResolveMemoCap = 1 << 17
-
-func (m *sharedResolveMemo) entries() *sync.Map {
-	if cur := m.memo.Load(); cur != nil {
-		return cur
-	}
-	fresh := &sync.Map{}
-	if m.memo.CompareAndSwap(nil, fresh) {
-		return fresh
-	}
-	return m.memo.Load()
+type resolveShard[K comparable, V any] struct {
+	mu      sync.RWMutex
+	entries map[K]*V
 }
 
-// put files entry under key, replacing any entry already there.
-func (m *sharedResolveMemo) put(key, entry any) {
-	entries := m.entries()
-	if _, loaded := entries.LoadOrStore(key, entry); loaded {
-		entries.Store(key, entry)
-		return
+const sharedResolveMemoCap = 1 << 17
+
+var resolveSeed = maphash.MakeSeed()
+
+func (m *sharedResolveMemo[K, V]) shard(key K) *resolveShard[K, V] {
+	return &m.shards[maphash.Comparable(resolveSeed, key)%uint64(len(m.shards))]
+}
+
+func (m *sharedResolveMemo[K, V]) load(key K) (*V, bool) {
+	sh := m.shard(key)
+	sh.mu.RLock()
+	entry, ok := sh.entries[key]
+	sh.mu.RUnlock()
+	return entry, ok
+}
+
+func (m *sharedResolveMemo[K, V]) put(key K, entry *V) {
+	sh := m.shard(key)
+	sh.mu.Lock()
+	if len(sh.entries) >= sharedResolveMemoCap/len(m.shards) {
+		if _, present := sh.entries[key]; !present {
+			sh.entries = nil
+		}
 	}
-	if m.size.Add(1) > sharedResolveMemoCap {
-		m.memo.Store(&sync.Map{})
-		m.size.Store(0)
-	}
+	lazySet(&sh.entries, key, entry)
+	sh.mu.Unlock()
 }
 
 // lockedPropPool interns the shared property bases of every object, loaded or
@@ -443,7 +452,7 @@ type Store struct {
 	// assigned above-max serialization ids at dump time. Keeping them here (not in
 	// dir) preserves that invariant and avoids the id collisions that crash
 	// Toast's loader.
-	anonObjects map[types.ObjID]*Object
+	anonObjects anonymousDirectory
 	// dirAnonymous counts directory slots whose current image has the anonymous
 	// flag. Only Add of an anonymous object (test fixtures) puts one there, so it
 	// is zero in production and the anonymous scans skip the directory walk.
@@ -482,8 +491,8 @@ type Store struct {
 	directRefs directRefIndex
 	// dispatch is the verb dispatch memo and props the property resolution
 	// memo, each with its invalidation stamp (sharedResolveMemo).
-	dispatch sharedResolveMemo
-	props    sharedResolveMemo
+	dispatch sharedResolveMemo[verbResolveKey, verbDispatchMemoEntry]
+	props    sharedResolveMemo[propResolveKey, propMemoEntry]
 	// hotProps tracks the properties whose reads keep losing validation, and
 	// counts what renewing a transaction at such a read did. See
 	// store_hot_read.go.
@@ -533,11 +542,10 @@ type Store struct {
 
 func NewStore() *Store {
 	s := &Store{
-		anonObjects: make(map[types.ObjID]*Object),
-		ids:         idAllocator{recycled: []types.ObjID{}},
-		history:     historyIndex{byID: make(map[types.ObjID][]objectHistory)},
-		waifs:       waifVersions{domain: new(types.WaifDomain)},
-		propPool:    lockedPropPool{pool: newPropSharePool()},
+		ids:      idAllocator{recycled: []types.ObjID{}},
+		history:  historyIndex{byID: make(map[types.ObjID][]objectHistory)},
+		waifs:    waifVersions{domain: new(types.WaifDomain)},
+		propPool: lockedPropPool{pool: newPropSharePool()},
 	}
 	s.directTxn.store = s
 	s.directTxn.direct = true
@@ -569,9 +577,7 @@ func (s *Store) highWater() types.ObjID { return types.ObjID(s.ids.highWater.Loa
 // creates, so no two allocations collide even without the store lock.
 func (s *Store) allocateID() types.ObjID { return types.ObjID(s.ids.highWater.Add(1)) }
 
-// allocateAnonymousID allocates the next anonymous identity under store.mu.
-// Exhaustion must leave the counter in range because commits use that range
-// to identify writes that can touch anonymous objects.
+// allocateAnonymousID allocates the next identity under the publication locks.
 func (s *Store) allocateAnonymousID() (types.ObjID, types.ErrorCode) {
 	if s.ids.anonHighWater.Load() == math.MaxInt64 {
 		return types.ObjNothing, types.E_QUOTA
@@ -626,6 +632,15 @@ func (s *Store) load(id types.ObjID) *Object {
 	return nil
 }
 
+// loadImage includes both the numbered directory (including tombstones)
+// and live out-of-band anonymous identities.
+func (s *Store) loadImage(id types.ObjID) *Object {
+	if obj := s.load(id); obj != nil {
+		return obj
+	}
+	return s.anonObjects.load(id)
+}
+
 // slotFor returns the slot for id, creating it if absent. The directory is a
 // concurrent segmented array, so slot creation is a lock-free CAS and does NOT
 // require store.mu exclusively — which is what lets a decentralized create() publish
@@ -638,6 +653,12 @@ func (s *Store) slotFor(id types.ObjID) *objectSlot {
 // Callers hold store.mu.Lock, or store.mu.RLock plus commitMu and history.mu
 // (a shared-lock commit).
 func (s *Store) publishLocked(id types.ObjID, obj *Object) {
+	if id >= AnonymousIdentityBase && obj != nil && obj.anonymous {
+		if slot := s.anonObjects.slot(id); slot != nil {
+			slot.ptr.Store(obj)
+			return
+		}
+	}
 	prev := s.slotFor(id).ptr.Swap(obj)
 	if live := validLiveObject(obj); live != validLiveObject(prev) {
 		s.dir.setLive(id, live)
@@ -795,8 +816,6 @@ func (s *Store) noteResolutionShapeChanged() {
 	s.props.shapeChangeTS.Store(ts)
 }
 
-func (s *Store) verbMemo() *sync.Map { return s.dispatch.entries() }
-
 type objectHistory struct {
 	ts  uint64
 	obj *Object
@@ -858,29 +877,19 @@ func (s *Store) rememberObjectLocked(obj *Object, ts uint64) {
 // objectSlot contract above), which is what lets read transactions ALIAS the
 // published image instead of deep-cloning it on every touch.
 //
-// Callers MUST mutate the RETURNED image, not the object they passed in. Anonymous
-// objects have no COW slot and no history: the fresh image is republished into
-// s.anonObjects and a pre-existing aliaser keeps the old immutable image.
+// Callers MUST mutate the RETURNED image, not the object they passed in.
 func (s *Store) republishForMutation(old *Object, ts uint64) *Object {
 	if old == nil {
 		return nil
 	}
-	if old.anonymous {
-		// Anonymous objects are NOT aliased on read — read transactions still
-		// deep-clone them (they are rare, live out-of-band in s.anonObjects with no
-		// COW slot and no history, and may be referenced by direct pointer). So
-		// mutating an anon image in place remains safe: no reader holds an alias of
-		// it. Return it unchanged for the caller to mutate as before.
-		return old
-	}
-	fresh := s.republishNumberedForMutation(old, cloneObjectForReadTxn(old), ts)
+	fresh := s.republishImageForMutation(old, cloneObjectForReadTxn(old), ts)
 	s.pruneObjectHistory(old.id, s.historyFloor())
 	return fresh
 }
 
-// republishNumberedForMutation republishes and records a numbered image under
+// republishImageForMutation republishes and records an image under
 // s.mu.Lock. The caller prunes that history at a safe reader floor.
-func (s *Store) republishNumberedForMutation(old, fresh *Object, ts uint64) *Object {
+func (s *Store) republishImageForMutation(old, fresh *Object, ts uint64) *Object {
 	s.publishLocked(old.id, fresh)
 	s.recordNumberedHistory(old, ts)
 	return fresh
@@ -941,10 +950,7 @@ func stampObjectAll(obj *Object, ts uint64) {
 // MVCC note: the numbered lookup goes through s.load (slot.ptr.Load) so the
 // resolved image is the currently-published immutable snapshot, not a raw slot.
 func (s *Store) liveObjectLocked(id types.ObjID) *Object {
-	if obj := s.load(id); validLiveObject(obj) {
-		return obj
-	}
-	if obj := s.anonObjects[id]; validLiveObject(obj) {
+	if obj := s.loadImage(id); validLiveObject(obj) {
 		return obj
 	}
 	return nil
@@ -1033,7 +1039,7 @@ func (s *Store) AddAnonymous(obj *Object) error {
 	ts := s.bumpClockLocked()
 	s.noteWaifRootsChanged()
 	stampObjectAll(obj, ts)
-	s.anonObjects[obj.id] = obj
+	s.anonObjects.insert(obj)
 	casMaxID(&s.ids.anonHighWater, obj.id)
 	return nil
 }
