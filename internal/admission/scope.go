@@ -40,6 +40,9 @@ func (s *Scope) ResumeBackground(ctx context.Context, principal int64) error {
 	return s.Resume(ctx)
 }
 
+// IsInput reports whether this invocation is servicing synchronous input.
+func (s *Scope) IsInput() bool { return s != nil && s.key.Class == Input }
+
 // Start begins service after the physical VM lease, excluding GC barrier wait.
 func (s *Scope) Start() { s.started = time.Now() }
 

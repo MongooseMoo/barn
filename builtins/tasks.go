@@ -525,7 +525,7 @@ func builtinTaskStack(ctx *Execution, args []types.Value) types.Result {
 // Mirrors ToastStunt bf_yield_if_needed (execute.cc), including validating
 // min_ticks/min_seconds against the fg_ticks/fg_seconds limits only when at
 // least one argument is supplied.
-// yinCommitTicks is how long a command's slice runs before a yin() commits it.
+// yinCommitTicks is how long a scheduled slice runs before a yin() commits it.
 // Chosen on the Mongoose workload (16 players: 239/s against master's 138/s;
 // 1000 and 100000 did worse).
 const yinCommitTicks = 10000
@@ -577,14 +577,13 @@ func builtinYin(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	if ctx.TicksRemaining >= minTicks && t.SecondsLeftAtLeast(minSeconds) {
-		// A yield is always Toast-legal here, so a root-VM task that has run
-		// yinCommitTicks in this slice yields for 0 seconds and commits: a long
-		// command becomes short transactions that rarely lose. The root VM's
-		// TickLimit is t.TicksLimit and its Ticks start at 0 per slice.
+		// The input worker advances to the next line on any suspension.
+		// Only split long transactions at yin once the scheduler owns the
+		// task. An input hook must still deliver its return value to its caller.
 		// Forked tasks keep one slice: the database's background jobs write the
 		// same few hot properties, and split at every yin they overlap and keep
 		// losing to each other (1p: 91% of ticks wasted).
-		if ctx.CanSuspend && t.Kind != task.TaskForked && t.TicksLimit-ctx.TicksRemaining >= yinCommitTicks {
+		if ctx.CanSuspend && t.Kind != task.TaskForked && !ctx.Admission.IsInput() && t.TicksLimit-ctx.TicksRemaining >= yinCommitTicks {
 			t.MarkCommitYield()
 			t.SuspendSeconds(0)
 			return types.Suspend(0)
