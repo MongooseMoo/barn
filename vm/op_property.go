@@ -13,25 +13,38 @@ import (
 // Property operations
 
 func (vm *VM) executeGetProp() error {
-	site := vm.CurrentFrame().IP
-	propNameIdx := vm.FetchByte()
-	if propNameIdx == 0xFF {
-		return vm.executeGetPropDynamic()
-	}
-	return vm.executeGetPropStatic(int(propNameIdx), site)
+	return vm.readPropertySite(nil, false)
 }
 
 func (vm *VM) executeGetPropWide() error {
-	site := vm.CurrentFrame().IP
-	return vm.executeGetPropStatic(int(vm.ReadShort()), site)
+	return vm.readPropertySite(nil, true)
 }
 
-func (vm *VM) executeGetPropStatic(index, site int) error {
-	propName, builtin, err := vm.staticPropertyName(index)
+func (vm *VM) readPropertySite(site *propertyReadSite, wide bool) error {
+	frame := vm.CurrentFrame()
+	pc := frame.IP - 1
+	var index int
+	if wide {
+		index = int(vm.ReadShort())
+	} else {
+		index = int(vm.FetchByte())
+		if index == 0xff {
+			return vm.executeGetPropDynamic()
+		}
+	}
+	propName, err := vm.staticNameFromConstant(index, "property")
 	if err != nil {
 		return err
 	}
-	return vm.executeGetPropAccessAt(propName, builtin, propWhole, site)
+	key := frame.Program.BuiltinPropertyConstantKey(index)
+	object := vm.Peek(0)
+	if err := vm.executeGetPropAccessAt(propName, key, propWhole, pc+1); err != nil {
+		return err
+	}
+	if site != nil && object.Type() == types.TYPE_OBJ && vm.Context.StoreTxn.CanReusePropertyRead() {
+		*site = propertyReadSite{frame.Program, vm.Context.StoreTxn, pc, object, vm.Peek(0), key}
+	}
+	return nil
 }
 
 func (vm *VM) executeGetPropDynamic() error {
@@ -200,10 +213,15 @@ func (vm *VM) executeSetPropKeyed() error {
 // bytecode.IsBuiltinPropertyName(propName), which the caller has: classified at
 // compile time for a static name, at run time for a dynamic one.
 func (vm *VM) executeGetPropAccess(propName string, builtin bool, access propAccess) error {
-	return vm.executeGetPropAccessAt(propName, builtin, access, 0)
+	var key string
+	if builtin {
+		key, _ = bytecode.BuiltinPropertyKey(propName)
+	}
+	return vm.executeGetPropAccessAt(propName, key, access, 0)
 }
 
-func (vm *VM) executeGetPropAccessAt(propName string, builtin bool, access propAccess, site int) error {
+func (vm *VM) executeGetPropAccessAt(propName, key string, access propAccess, site int) error {
+	builtin := key != ""
 	// Pop the object
 	objVal := vm.Pop()
 
@@ -230,9 +248,9 @@ func (vm *VM) executeGetPropAccessAt(propName string, builtin bool, access propA
 	// once; built-in names and keyed reads check it here.
 	txn := vm.Context.StoreTxn
 	// A successful name read already validates existence and marks the
-	// scalar in a snapshot. Keep the standard path for other spellings,
-	// absent objects, and any read that may need a protection check.
-	if builtin && propName == "name" && vm.Context.IsWizard && txn != nil && !txn.IsDirect() {
+	// scalar in a snapshot. Keep the standard path for absent objects
+	// and any read that may need a protection check.
+	if key == "name" && vm.Context.IsWizard && txn != nil && !txn.IsDirect() {
 		if name, ec := txn.ObjectNameValue(objID); ec == types.E_NONE {
 			vm.Push(name)
 			return nil
@@ -249,7 +267,6 @@ func (vm *VM) executeGetPropAccessAt(propName string, builtin bool, access propA
 		// with that name (Toast db_find_property checks them first), so serve
 		// them from the built-in path directly, skipping the inheritance walk.
 		if builtin {
-			key, _ := bytecode.BuiltinPropertyKey(propName)
 			if !vm.Context.IsWizard && vm.Builtins.IsProtectedBuiltinForTask(vm.Context, key) {
 				return newMooError(types.E_PERM, "property not readable")
 			}
@@ -285,6 +302,33 @@ func (vm *VM) executeGetPropAccessAt(propName string, builtin bool, access propA
 
 	// Property not found
 	return propertyNotFound(objVal, propName)
+}
+
+// A site lives only across fast, nonmutating instructions and static reads
+// in a single frame. Checkpoints, setters, keyed reads, generic calls and permission
+// changes all invalidate the sites before execution. The store sees the
+// initial read, including any hot renewal. A repeat adds no new dependency.
+type propertyReadSite struct {
+	program       *bytecode.Program
+	txn           *dbstore.StoreTxn
+	pc            int
+	object, value types.Value
+	key           string
+}
+
+func (site *propertyReadSite) hit(vm *VM, frame *StackFrame, pc int) bool {
+	if site.program != frame.Program || site.pc != pc || vm.Context.StoreTxn != site.txn ||
+		vm.SP == 0 || vm.Peek(0) != site.object {
+		return false
+	}
+	if site.key != "" && !vm.Context.IsWizard && vm.Builtins.IsProtectedBuiltinForTask(vm.Context, site.key) {
+		return false
+	}
+	if !vm.fastTick() {
+		return false
+	}
+	vm.Stack[vm.SP-1] = site.value
+	return true
 }
 
 // propertyNotFound is E_PROPNF for a property an object lacks, raised as Toast

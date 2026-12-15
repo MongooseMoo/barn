@@ -102,6 +102,10 @@ func (b *mapBuilder) leaf(hash mapHash, entry indexedMapEntry) *mapIndex {
 	}
 	leaf := &b.leaves[0]
 	b.leaves = b.leaves[1:]
+	return leaf.init(hash, entry)
+}
+
+func (leaf *mapBuildLeaf) init(hash mapHash, entry indexedMapEntry) *mapIndex {
 	leaf.entry[0] = mapIndexEntry{hash, entry}
 	leaf.node.entries = leaf.entry[:]
 	return &leaf.node
@@ -160,18 +164,22 @@ func mapIndexLeafGet(n *mapIndex, hash mapHash) (indexedMapEntry, bool) {
 	return indexedMapEntry{}, false
 }
 
-// shared must be true for every published map. Only NewMap's private builder
-// and freshly split leaves can edit nodes in place.
-func mapIndexSet(n *mapIndex, hash mapHash, entry indexedMapEntry, bits uint64, depth uint, shared bool) *mapIndex {
+// original is the published trie at the same path. A batch only copies a
+// shared node on first touch. A split rebuilds its branches from entries
+// rather than reattaching the old leaf, so no shared node ever changes path.
+func mapIndexSet(n *mapIndex, hash mapHash, entry indexedMapEntry, bits uint64, depth uint, original *mapIndex) *mapIndex {
 	if n == nil {
-		return &mapIndex{entries: []mapIndexEntry{{hash, entry}}}
+		return new(mapBuildLeaf).init(hash, entry)
 	}
 	if n.entries != nil {
 		for i, e := range n.entries {
 			if e.hash == hash {
-				if !shared {
+				if n != original {
 					n.entries[i].entry = entry
 					return n
+				}
+				if len(n.entries) == 1 {
+					return new(mapBuildLeaf).init(hash, entry)
 				}
 				entries := append([]mapIndexEntry(nil), n.entries...)
 				entries[i].entry = entry
@@ -188,16 +196,21 @@ func mapIndexSet(n *mapIndex, hash mapHash, entry indexedMapEntry, bits uint64, 
 		for _, e := range n.entries {
 			oldBits := maphash.Comparable(mapIndexSeed, e.hash) >> (depth * 4)
 			i := oldBits & 15
-			branch.children[i] = mapIndexSet(branch.children[i], e.hash, e.entry, oldBits>>4, depth+1, false)
+			branch.children[i] = mapIndexSet(branch.children[i], e.hash, e.entry, oldBits>>4, depth+1, nil)
 		}
 		n = branch
-		shared = false // This branch has not escaped to any MOO value.
+		original = nil
 	}
-	if shared {
+	if n == original {
 		n = cloneMapIndexBranch(n)
 	}
 	i := bits & 15
-	n.children[i] = mapIndexSet(n.children[i], hash, entry, bits>>4, depth+1, shared)
+	if original != nil && original.children != nil {
+		original = original.children[i]
+	} else {
+		original = nil
+	}
+	n.children[i] = mapIndexSet(n.children[i], hash, entry, bits>>4, depth+1, original)
 	return n
 }
 

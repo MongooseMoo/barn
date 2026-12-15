@@ -45,12 +45,12 @@ type Program struct {
 	// of a plain property assignment. Collection writebacks discard the setter
 	// result and retain the original RHS. This metadata is rebuilt from source.
 	PropertyAssignmentResults []int
-	// BuiltinPropertyConstants[i] reports whether Constants[i] is a string that
-	// names a built-in property (IsBuiltinPropertyName), so a property read
+	// BuiltinPropertyConstants[i] holds a one-based built-in property ID
+	// or zero for any other constant, so a property read
 	// with a static name need not classify it again. The compiler fills it;
 	// it is nil on a program from anywhere else, whose reads classify the name
 	// when they run.
-	BuiltinPropertyConstants []bool
+	BuiltinPropertyConstants []uint8
 
 	// CallSites is runtime scratch with one slot per constant, which the VM
 	// fills for verb calls naming that constant. The compiler makes it; a
@@ -129,12 +129,19 @@ func IsBuiltinPropertyName(name string) bool {
 // (src/db_properties.cc db_find_property), which folds ASCII letters only, so
 // a name holding any other character is never a built-in property name.
 func BuiltinPropertyKey(name string) (string, bool) {
-	for _, key := range builtinPropertyKeys {
-		if len(key) == len(name) && asciiFoldEqual(key, name) {
-			return key, true
-		}
+	if id := builtinPropertyID(name); id != 0 {
+		return builtinPropertyKeys[id-1], true
 	}
 	return "", false
+}
+
+func builtinPropertyID(name string) uint8 {
+	for i, key := range builtinPropertyKeys {
+		if len(key) == len(name) && asciiFoldEqual(key, name) {
+			return uint8(i + 1)
+		}
+	}
+	return 0
 }
 
 var builtinPropertyKeys = [...]string{
@@ -159,10 +166,24 @@ func asciiFoldEqual(lower, s string) bool {
 
 // ClassifyPropertyConstants fills BuiltinPropertyConstants from Constants.
 func (p *Program) ClassifyPropertyConstants() {
-	p.BuiltinPropertyConstants = make([]bool, len(p.Constants))
+	p.BuiltinPropertyConstants = make([]uint8, len(p.Constants))
 	for i, constant := range p.Constants {
-		p.BuiltinPropertyConstants[i] = constant.Type() == types.TYPE_STR && IsBuiltinPropertyName(constant.Str())
+		if constant.Type() == types.TYPE_STR {
+			p.BuiltinPropertyConstants[i] = builtinPropertyID(constant.Str())
+		}
 	}
+}
+
+// BuiltinPropertyConstantKey returns the canonical name or the empty string.
+func (p *Program) BuiltinPropertyConstantKey(index int) string {
+	if index < len(p.BuiltinPropertyConstants) {
+		if id := p.BuiltinPropertyConstants[index]; id != 0 {
+			return builtinPropertyKeys[id-1]
+		}
+		return ""
+	}
+	key, _ := BuiltinPropertyKey(p.Constants[index].Str())
+	return key
 }
 
 // IsBuiltinPropertyConstant reports whether the string constant at index names
@@ -170,7 +191,7 @@ func (p *Program) ClassifyPropertyConstants() {
 // it.
 func (p *Program) IsBuiltinPropertyConstant(index int) bool {
 	if index < len(p.BuiltinPropertyConstants) {
-		return p.BuiltinPropertyConstants[index]
+		return p.BuiltinPropertyConstants[index] != 0
 	}
 	return IsBuiltinPropertyName(p.Constants[index].Str())
 }

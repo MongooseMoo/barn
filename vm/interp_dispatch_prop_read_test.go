@@ -3,6 +3,7 @@ package vm
 import (
 	"testing"
 
+	"github.com/MongooseMoo/barn/bytecode"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
@@ -189,15 +190,18 @@ func TestCompilerClassifiesStaticPropertyNames(t *testing.T) {
 	seen := 0
 	for i, constant := range prog.Constants {
 		if constant.Type() != types.TYPE_STR {
-			if prog.BuiltinPropertyConstants[i] {
+			if prog.BuiltinPropertyConstants[i] != 0 {
 				t.Fatalf("constant %d (%v) is not a string but is marked built-in", i, constant)
 			}
 			continue
 		}
 		if expected, ok := want[constant.Str()]; ok {
 			seen++
-			if prog.BuiltinPropertyConstants[i] != expected {
+			if (prog.BuiltinPropertyConstants[i] != 0) != expected {
 				t.Fatalf("constant %q marked built-in = %v, want %v", constant.Str(), prog.BuiltinPropertyConstants[i], expected)
+			}
+			if key, _ := bytecode.BuiltinPropertyKey(constant.Str()); key != prog.BuiltinPropertyConstantKey(i) {
+				t.Fatalf("constant %q resolved to %q, want %q", constant.Str(), prog.BuiltinPropertyConstantKey(i), key)
 			}
 		}
 	}
