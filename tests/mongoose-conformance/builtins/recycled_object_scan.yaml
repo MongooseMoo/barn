@@ -1,5 +1,7 @@
 name: recycled_object_scan
 description: Recycled numbered slots remain ordered and respect the current high-water bound.
+requires:
+  config: [managed_server]
 tests:
   - name: recycled_scan_order_inclusive_start_and_reset
     steps:
@@ -28,3 +30,39 @@ tests:
         as: wizard
         expect:
           value: [[1, 1, 1, 1], [1, E_INVARG, E_INVARG, 1, 1]]
+
+  - name: recycled_numbers_remain_visible_after_restart
+    permission: wizard
+    steps:
+      - run: |
+          a = create($nothing);
+          b = create($nothing);
+          c = create($nothing);
+          recycle(a);
+          recycle(c);
+          add_property(#0, "scan_reload_ids", {a, b, c}, {player, ""});
+          return dump_database();
+        expect:
+          value: 0
+      - restart_server:
+          checkpoint_timeout_ms: 10000
+      - run: |
+          {a, b, c} = #0.scan_reload_ids;
+          holes = recycled_objects();
+          before = {holes[$-1..$] == {a, c}, next_recycled_object(a) == a,
+                    next_recycled_object(b) == c, max_object() >= c};
+          upper = max_object();
+          d = create($nothing);
+          r = recreate(a, $nothing);
+          result = {@before, toint(d) == toint(upper) + 1, r == a, !(a in recycled_objects()), next_recycled_object(a) == c};
+          recycle(d);
+          return result;
+        expect:
+          value: [1, 1, 1, 1, 1, 1, 1, 1]
+    cleanup:
+      - run: |
+          for o in (#0.scan_reload_ids)
+            if (valid(o)) recycle(o); endif
+          endfor
+          delete_property(#0, "scan_reload_ids");
+          return 0;

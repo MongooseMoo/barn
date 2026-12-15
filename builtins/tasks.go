@@ -584,7 +584,9 @@ func builtinYin(ctx *Execution, args []types.Value) types.Result {
 		// Forked tasks keep one slice: the database's background jobs write the
 		// same few hot properties, and split at every yin they overlap and keep
 		// losing to each other (1p: 91% of ticks wasted).
-		if ctx.CanSuspend && t.Kind != task.TaskForked && !ctx.Admission.IsInput() && t.TicksLimit-ctx.TicksRemaining >= yinCommitTicks {
+		// A commit would publish queued children and make this task wait
+		// for them even though yin did not request a suspension.
+		if ctx.CanSuspend && t.Kind != task.TaskForked && !ctx.Admission.IsInput() && t.TicksLimit-ctx.TicksRemaining >= yinCommitTicks && !t.MayHoldReadier() {
 			t.MarkCommitYield()
 			t.SuspendSeconds(0)
 			return types.Suspend(0)

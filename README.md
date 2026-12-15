@@ -59,6 +59,14 @@ This requires Aspell's headers and library at build time and the `en_US`
 dictionary at runtime (on Debian, install `libaspell-dev` and `aspell-en`).
 Barn registers the builtin only when the dictionary initializes successfully.
 
+On Windows, use a MinGW64 prefix with the MSYS2 packages
+`mingw-w64-x86_64-aspell` and `mingw-w64-x86_64-aspell-en` installed.
+With MinGW64 GCC on PATH, run
+`./scripts/build-windows-aspell.ps1 -Prefix C:\msys64\mingw64` from PowerShell.
+Keep the entire output directory together, including the dictionary under
+`lib` and the runtime DLLs beside `bin\barn.exe`. Use `-Output` for a fresh
+destination when rebuilding.
+
 ## Running a server
 
 Common `barn serve` flags:

@@ -25,6 +25,7 @@ func (s *Store) waifRegistryFor(class types.ObjID) *waifRegistryShard {
 // RegisterWaif indexes the value by class for class-property renames and
 // statistics. The registry never owns the WAIF's lifetime.
 func (s *Store) RegisterWaif(class types.ObjID, waif types.Value) {
+	casMaxID(&s.waifSlotMax, max(class, waif.Owner()))
 	identity, weak := waif.WaifIdentity(), waif.WeakWaif()
 	shard := s.waifRegistryFor(class)
 	shard.mu.Lock()
@@ -110,6 +111,17 @@ func (s *Store) visitClassWaifs(class types.ObjID, visit func(types.WaifIdentity
 			visit(id, value)
 		}
 	}
+}
+
+// WaifSlots returns the reserved numbers in a single registry walk, even
+// when a scan will skip many consecutive invalid owners or classes.
+func (s *Store) WaifSlots() map[types.ObjID]bool {
+	slots := make(map[types.ObjID]bool)
+	s.visitLiveWaifs(func(class types.ObjID, value types.Value) {
+		slots[class] = true
+		slots[value.Owner()] = true
+	})
+	return slots
 }
 
 // WaifCount returns the total number of live waifs across all classes.

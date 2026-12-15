@@ -540,6 +540,8 @@ type Store struct {
 	// property rename or delete reaches every WAIF of the class through it.
 	// Class migrations take the store lock first, then the registry read lock.
 	waifRegistry [waifRegistryShardCount]waifRegistryShard
+	// Ordinary appends beyond all WAIF references never need a registry walk.
+	waifSlotMax atomic.Int64
 	// verbCacheStats is verb_cache_stats()'s current interval: the
 	// verbCacheCleared bit plus the miss count. One word, so a clear, a miss and
 	// a consume each take effect whole.

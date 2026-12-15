@@ -274,15 +274,26 @@ func (tx *StoreTxn) CreateObject(parents []types.ObjID, owner types.ObjID, anony
 	if len(anonymous) > 0 && anonymous[0] {
 		return tx.store.createAnonymous(parents, owner)
 	}
+	return tx.CreateNumberedObject(parents, owner, false)
+}
+
+// CreateNumberedObject optionally skips WAIF references after reset_max_object.
+func (tx *StoreTxn) CreateNumberedObject(parents []types.ObjID, owner types.ObjID, protectWaifs bool) (types.ObjID, types.ErrorCode) {
 	if tx.direct {
 		var newID types.ObjID
 		errCode := tx.store.writeNow(func(w *StoreTxn) (errCode types.ErrorCode) {
-			newID, errCode = w.CreateObject(parents, owner)
+			newID, errCode = w.CreateNumberedObject(parents, owner, protectWaifs)
 			return errCode
 		})
 		return newID, errCode
 	}
 	newID := tx.store.allocateID()
+	if protectWaifs && newID <= types.ObjID(tx.store.waifSlotMax.Load()) {
+		reserved := tx.store.WaifSlots()
+		for reserved[newID] {
+			newID = tx.store.allocateID()
+		}
+	}
 	if owner == types.ObjNothing {
 		owner = newID
 	}
@@ -427,14 +438,17 @@ func (tx *StoreTxn) IsRecycled(id types.ObjID) bool {
 	return obj != nil && obj.recycled && !obj.anonymous
 }
 
-// VisitRecycledObjects walks published numbered tombstones at or above start
-// in ID order. The callback runs with the shared Store lock held.
+// VisitRecycledObjects walks invalid numbers through the published maximum.
+// A loaded recycled marker has no directory entry. A live recycle leaves a
+// tombstone. Neither the directory nor the allocation high water alone can
+// describe this range. The callback runs with the shared Store lock held.
 func (s *Store) VisitRecycledObjects(start types.ObjID, visit func(types.ObjID) bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	upper := s.NextID()
-	forEachSlot(s.dir.segs(), max(0, start), upper, func(id types.ObjID, slot *objectSlot) bool {
-		obj := slot.ptr.Load()
-		return obj == nil || !obj.recycled || obj.anonymous || visit(id)
-	})
+	upper := s.maxObjectID()
+	for id := max(0, start); id <= upper; id++ {
+		if !validLiveObject(s.load(id)) && !visit(id) {
+			return
+		}
+	}
 }

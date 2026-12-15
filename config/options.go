@@ -7,6 +7,7 @@ const (
 	FeatureOpenNetworkConnection = "builtin.open_network_connection"
 	FeaturePromoteNumbers        = "option.PROMOTE_NUMBERS"
 	FeatureValidIncarnation      = "option.VALID_INCARNATION"
+	FeatureProtectWaifSlots      = "option.PROTECT_WAIF_SLOTS"
 )
 
 // Options holds Barn runtime options that affect Toast-compatible semantics.
@@ -18,6 +19,8 @@ type Options struct {
 	// ValidIncarnation admits valid(object, expected incarnation_id), the
 	// Mongoose ToastStunt fork's two-argument valid. Stock Toast takes one.
 	ValidIncarnation bool
+	// Mongoose reserves numbers still referenced by a WAIF owner or class.
+	ProtectWaifSlots bool
 	// Operator-owned directory of pure WIT components. Empty disables loading.
 	WASMDirectory string
 	// Zero selects the runtime default; these affect scheduling, not MOO semantics.
@@ -100,6 +103,7 @@ func (o Options) FeatureMap() map[string]any {
 		FeatureOutboundNetwork:  o.OutboundNetwork,
 		FeaturePromoteNumbers:   o.PromoteNumbers,
 		FeatureValidIncarnation: o.ValidIncarnation,
+		FeatureProtectWaifSlots: o.ProtectWaifSlots,
 	}
 }
 

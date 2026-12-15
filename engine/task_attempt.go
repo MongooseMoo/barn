@@ -85,8 +85,10 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	// escalateAfterWastedTicks takes the gate too, so it does not lose that
 	// much work again. Commands keep retrying after individual losses, but a
 	// sustained sequence of losses spends a larger cumulative budget.
+	// Input hooks such as user_connected and do_command block the same
+	// connection worker as a command until their first slice returns.
 	wastedWork := (t.IsForked && slice.lostAttemptTicks >= escalateAfterWastedTicks) ||
-		(t.FromCommand && (slice.rerunTicks >= escalateAfterCommandRetryTicks || slice.rerunVMWall >= escalateAfterCommandRetryWall))
+		((t.FromCommand || scope.IsInput()) && (slice.rerunTicks >= escalateAfterCommandRetryTicks || slice.rerunVMWall >= escalateAfterCommandRetryWall))
 	if tl != nil {
 		tl.beginAttempt(time.Now())
 	}
@@ -242,14 +244,14 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 		this: types.NewObj(t.This), player: ctx.Player, programmer: ctx.Programmer, receiver: t.This}
 	vmStarted := time.Now()
 	slice.bcVM, result, launchErr = s.launchSlice(t, ctx, slice.bcVM, slice.preempt, attempt, slice.sliceEntryTicks, started, execReadyAt, &lagInfo, gate)
-	vmElapsed := time.Since(vmStarted)
 	if launchErr == nil {
 		t.Result = result
 		// Handle fork yields: create child tasks and resume parent. The parent
-		// runs on after each fork here, so the attempt's ticks are read after.
+		// runs on after each fork, so sample both wall time and ticks after.
 		result = s.drainForks(&t.State, slice.bcVM, result)
 		t.Result = result
 	}
+	vmElapsed := time.Since(vmStarted)
 	var attemptTicks int64
 	if slice.bcVM != nil {
 		attemptTicks = max(slice.bcVM.Ticks-slice.sliceEntryTicks, 0)

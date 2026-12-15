@@ -710,12 +710,19 @@ func forkFirstRunLane(t *Task) any {
 	if saved := t.VM(); saved == nil || saved.IsYielded() {
 		return nil
 	}
-	if readier := t.Readier(); readier != nil && readier.FromCommand {
-		if state := readier.GetState(); state != task.TaskCompleted && state != task.TaskKilled {
-			return t
-		}
+	if holdsCommand(t) {
+		return t
 	}
 	return forkLane{this: t.ForkInfo.ThisObj, verb: t.ForkInfo.Verb}
+}
+
+func holdsCommand(t *Task) bool {
+	readier := t.Readier()
+	if readier == nil || !readier.FromCommand {
+		return false
+	}
+	state := readier.GetState()
+	return state != task.TaskCompleted && state != task.TaskKilled
 }
 
 // forkFirstRunRebuilder returns a constructor for the pre-configured VM of a

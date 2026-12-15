@@ -100,6 +100,8 @@ func Parse(r io.Reader, source string) (Options, error) {
 			booleanOption = &options.PromoteNumbers
 		case "VALID_INCARNATION":
 			booleanOption = &options.ValidIncarnation
+		case "PROTECT_WAIF_SLOTS":
+			booleanOption = &options.ProtectWaifSlots
 		case "CONFLICT_CENSUS":
 			booleanOption = &options.ConflictCensus
 		case "WEBSOCKET_COMPRESSION":

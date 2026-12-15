@@ -41,6 +41,7 @@ type replayBundle struct {
 	Revision, GoVersion              string
 	Start                            replayStart
 	PromoteNumbers, ValidIncarnation bool
+	ProtectWaifSlots                 bool
 	Capabilities                     config.Capabilities
 	Options                          task.PendingServerOptions
 	Images                           []dbstore.ReplayImage
@@ -148,7 +149,8 @@ func (s *Runtime) captureReplay(t *Task, ctx *task.Context, capture *replayAttem
 		bundle := replayBundle{
 			Version: replayVersion, Revision: info.Revision, GoVersion: info.GoVersion, Start: *t.replayStart,
 			PromoteNumbers: s.options.PromoteNumbers, ValidIncarnation: s.options.ValidIncarnation,
-			Capabilities: s.options.Capabilities(), Options: capture.options.Snapshot(),
+			ProtectWaifSlots: s.options.ProtectWaifSlots,
+			Capabilities:     s.options.Capabilities(), Options: capture.options.Snapshot(),
 			Images: images, Ambient: capture.tape.Calls, Error: result.Error,
 			Traceback: replayTraceback(result), Ticks: ticks,
 			Frames: replayFrames(result.CallStack),
@@ -275,6 +277,7 @@ func Replay(input io.Reader) error {
 	}
 	options := config.Options{
 		PromoteNumbers: bundle.PromoteNumbers, ValidIncarnation: bundle.ValidIncarnation,
+		ProtectWaifSlots:    bundle.ProtectWaifSlots,
 		BuiltinCapabilities: &bundle.Capabilities,
 	}
 	runtime := NewRuntimeWithOptions(world, options)

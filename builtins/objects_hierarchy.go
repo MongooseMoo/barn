@@ -627,7 +627,14 @@ func builtinNextRecycledObject(ctx *Execution, args []types.Value) types.Result 
 		return types.Err(types.E_INVARG)
 	}
 	result := types.NewInt(0)
+	var reserved map[types.ObjID]bool
+	if ctx.RuntimeOptions.ProtectWaifSlots {
+		reserved = store.WaifSlots()
+	}
 	store.VisitRecycledObjects(start, func(id types.ObjID) bool {
+		if reserved[id] {
+			return true
+		}
 		result = types.NewObj(id)
 		return false
 	})
@@ -689,6 +696,9 @@ func builtinRecreate(ctx *Execution, args []types.Value) types.Result {
 	// The preflight checks read the task's view before taking the commit gate.
 	if res, ok := beforeCoarse(ctx, "recreate"); !ok {
 		return res
+	}
+	if ctx.RuntimeOptions.ProtectWaifSlots && store.WaifSlots()[obj.ID()] {
+		return types.Err(types.E_INVARG)
 	}
 	if err := store.Recreate(obj.ID(), parent, owner); err != nil {
 		return types.Err(types.E_INVARG)

@@ -372,6 +372,14 @@ func (c *Controller) dispatchLocked() {
 			}
 			b := c.queue[best]
 			bp := c.principals[b.key.identity()]
+			// Within one background queue, give the work a player is
+			// waiting for the next turn, including after a quantum.
+			if p == bp && q.key.Class == Background && b.key.Class == Background {
+				if q.key.Command && !b.key.Command {
+					best = i
+				}
+				continue
+			}
 			if p != bp && less(p.ledger, bp.ledger) || p == bp && less(p.classes[q.key.Class], p.classes[b.key.Class]) {
 				best = i
 			}
@@ -542,7 +550,17 @@ func (c *Controller) Order(keys []Key) []int {
 	for i := range order {
 		order[i] = i
 	}
-	sort.SliceStable(order, func(i, j int) bool { return less(ledgers[order[i]], ledgers[order[j]]) })
+	// Dispatch has a finite number of slots, including work queued for
+	// admission. Get command continuations and the tasks holding them into
+	// that queue before filling every slot with unrelated work. Admission
+	// still charges and selects principals by service.
+	sort.SliceStable(order, func(i, j int) bool {
+		a, b := order[i], order[j]
+		if keys[a].Command != keys[b].Command {
+			return keys[a].Command
+		}
+		return less(ledgers[a], ledgers[b])
+	})
 	return order
 }
 

@@ -88,13 +88,13 @@ func runYinOrder(t *testing.T, iterations int, taskID int64, kind task.TaskKind)
 	return queued.Result.Val.String(), firstSlice
 }
 
-func TestYinCommitYieldsAfterThreshold(t *testing.T) {
+func TestYinDoesNotReleaseForkAfterThreshold(t *testing.T) {
 	got, firstSlice := runYinOrder(t, 10000, 3201, task.TaskInput)
-	if firstSlice == task.TaskCompleted {
-		t.Fatal("first slice completed; want it to end at the yin")
+	if firstSlice != task.TaskCompleted {
+		t.Fatalf("first slice ended in %v before a real suspension", firstSlice)
 	}
-	if want := `{"main-before", "fork", "main-after"}`; got != want {
-		t.Fatalf("order = %s, want %s (fork runs at the yin)", got, want)
+	if want := `{"main-before", "main-after"}`; got != want {
+		t.Fatalf("order = %s, want %s (fork waits for the parent)", got, want)
 	}
 }
 

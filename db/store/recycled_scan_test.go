@@ -23,8 +23,19 @@ func TestVisitRecycledObjectsAcrossSparseSegments(t *testing.T) {
 		visited = append(visited, id)
 		return true
 	})
-	if !slices.Equal(visited, ids) {
-		t.Fatalf("visited %v, want %v", visited, ids)
+	// Every hole, even in an unallocated segment, counts. The only live
+	// object is followed by a recycled marker read from a checkpoint.
+	if len(visited) != 3*dirSegSize+3 {
+		t.Fatalf("visited %d holes", len(visited))
+	}
+	for i, got := range visited {
+		want := types.ObjID(i)
+		if want == 3*dirSegSize+2 {
+			want++
+		}
+		if got != want {
+			t.Fatalf("visit %d = #%d, want #%d", i, got, want)
+		}
 	}
 
 	visited = nil
