@@ -185,15 +185,11 @@ func serverInt64OptionIn(txn *dbstore.StoreTxn, name string, defallt int64) int6
 	if txn == nil {
 		return defallt
 	}
-	options, err := txn.FindProperty(0, "server_options")
-	if err != types.E_NONE || options.Value.Type() != types.TYPE_OBJ {
+	value := txn.TaskOption(name)
+	if value.Type() != types.TYPE_INT {
 		return defallt
 	}
-	prop, err := txn.FindProperty(options.Value.Obj(), name)
-	if err != types.E_NONE || prop.Value.Type() != types.TYPE_INT {
-		return defallt
-	}
-	return prop.Value.Int()
+	return value.Int()
 }
 
 func localPropertyForRead(ctx *Execution, objID types.ObjID, name string) (dbstore.PropertyView, bool, types.ErrorCode) {

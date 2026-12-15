@@ -94,7 +94,7 @@ func (r *Session) GetCryptWorkLimits() (int, int) {
 // Toast's run_interpreter does (execute.cc:3268-3275): fg_/bg_ticks and
 // fg_/bg_seconds through server_int_option (a non-INT value, FLOAT included,
 // reads as the default), then setup_task_execution_limits' floors of 100 ticks
-// and 1 second. These options are not cached, so a change takes effect without
+// and 1 second. Direct reads track published images, so changes apply without
 // load_server_options(). A nil txn reads the defaults.
 func TaskLimits(txn *dbstore.StoreTxn, background bool) (int64, float64) {
 	ticksName, secondsName := "fg_ticks", "fg_seconds"

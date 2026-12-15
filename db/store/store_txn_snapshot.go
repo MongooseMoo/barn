@@ -13,9 +13,9 @@ import (
 // timestamp, so each call returns what is published now.
 func (tx *StoreTxn) object(objID types.ObjID) *Object {
 	if tx.direct {
-		tx.store.mu.RLock()
+		shard := tx.store.mu.lockReader()
 		obj := tx.objectLocked(objID)
-		tx.store.mu.RUnlock()
+		shard.RUnlock()
 		return obj
 	}
 	if obj, ok := tx.objects[objID]; ok {
