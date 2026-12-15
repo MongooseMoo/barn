@@ -85,12 +85,12 @@ func (s *InputProcessor) callDoBlankCommand(conn *Connection, line string) (bool
 // and resumes through the scheduler) — means the hook owns the command and the
 // native parser must not run it again. onStart receives the hook's task ID so
 // the connection can record it as the last input task, as Toast does.
-func (s *InputProcessor) callDoCommand(handler types.ObjID, player types.ObjID, words []string, argstr string, onStart func(int64)) (bool, error) {
+func (s *InputProcessor) callDoCommand(worker *engine.CommandWorker, handler types.ObjID, player types.ObjID, words []string, argstr string, onStart func(int64)) (bool, error) {
 	args := make([]types.Value, len(words))
 	for i, word := range words {
 		args[i] = types.NewStr(word)
 	}
-	result, err := s.runtime.RunServerVerbTaskWithArgstr(handler, "do_command", args, player, argstr, onStart)
+	result, err := worker.RunDoCommand(handler, args, player, argstr, onStart)
 	if err != nil {
 		if errors.Is(err, engine.ErrServerVerbNotFound) {
 			return false, nil

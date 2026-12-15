@@ -35,7 +35,7 @@ func TestAdmittedBackgroundSliceUsesAndCancelsAdmissionContext(t *testing.T) {
 		called = true
 		callbackErr = taskCtx.Err()
 	})
-	result, err := s.runTaskAdmittedWithContext(bg, scope, true, taskCtx, cancel)
+	result, err := s.runTaskAdmittedWithContext(bg, scope, true, taskCtx, cancel, nil)
 	if err != nil || result.Flow != types.FlowReturn || result.Val.Int() != 42 {
 		t.Fatalf("slice result = %+v, err = %v", result, err)
 	}

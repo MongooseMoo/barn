@@ -37,6 +37,16 @@ func (c threadCPUClock) read() (time.Duration, error) {
 		}
 		defer windows.CloseHandle(thread)
 	}
+	return readThreadCPU(thread)
+}
+
+// Entry and exit always run on the owner. Only other samples (including
+// CPUContext callbacks) need to look up and compare the current thread ID.
+func (threadCPUClock) readOwner() (time.Duration, error) {
+	return readThreadCPU(windows.CurrentThread())
+}
+
+func readThreadCPU(thread windows.Handle) (time.Duration, error) {
 	var created, exited, kernel, user windows.Filetime
 	ok, _, errno := syscall.SyscallN(getThreadTimes.Addr(), uintptr(thread), uintptr(unsafe.Pointer(&created)),
 		uintptr(unsafe.Pointer(&exited)), uintptr(unsafe.Pointer(&kernel)), uintptr(unsafe.Pointer(&user)))

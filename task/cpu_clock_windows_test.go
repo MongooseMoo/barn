@@ -9,11 +9,24 @@ import (
 )
 
 func TestWindowsCPUClockSamplesBoundThreadAcrossYield(t *testing.T) {
+	t.Run("standalone", func(t *testing.T) { checkCPUClockAcrossYield(t, nil) })
+	t.Run("worker", func(t *testing.T) {
+		var worker CPUWorker
+		defer worker.Close()
+		checkCPUClockAcrossYield(t, &worker)
+		if worker.bound {
+			t.Fatal("resuming on another goroutine rebound the original worker")
+		}
+	})
+}
+
+func checkCPUClockAcrossYield(t *testing.T, worker *CPUWorker) {
 	// Reserve this thread across the pause so the resumed interval must
 	// bind to a different owner.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	state := NewState(1, 0, 1000, 3)
+	state.SetCPUWorker(worker)
 	if !state.BeginCPUExecution() {
 		t.Fatal("could not start task CPU clock")
 	}
