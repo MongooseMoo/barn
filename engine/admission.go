@@ -77,11 +77,20 @@ func (s *Runtime) WithCheckpointBarrier(write func() error) error {
 	return write()
 }
 
+func (s *Runtime) sliceContext(t *Task) (context.Context, context.CancelFunc) {
+	parent := s.ctx
+	if n := len(s.sliceParents); n != 0 {
+		parent = s.sliceParents[uint64(t.ID)%uint64(n)]
+	}
+	ctx, cancel := context.WithCancel(parent)
+	t.SetCancelFunc(cancel)
+	return ctx, cancel
+}
+
 // enterBackground is called on an unclaimed task. Kill publishes cancellation
 // before the wait and a final state check prevents resurrection at the lease.
 func (s *Runtime) enterBackground(t *Task) (*admission.Scope, context.Context, context.CancelFunc, error) {
-	ctx, cancel := context.WithCancel(s.ctx)
-	t.SetCancelFunc(cancel)
+	ctx, cancel := s.sliceContext(t)
 	started := time.Now()
 	scope, err := s.admission.Enter(ctx, backgroundAdmissionKey(t))
 	waited := time.Since(started)

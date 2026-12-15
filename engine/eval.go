@@ -109,7 +109,7 @@ func (s *Runtime) StartEval(player types.ObjID, source []string, complete func(E
 		finish(EvalOutcome{Panic: fmt.Errorf("%s", strings.TrimPrefix(err.Error(), "internal panic: "))})
 	})
 	running.SetState(task.TaskQueued)
-	s.taskManager.RegisterTask(running)
+	s.taskManager.registerForeground(running)
 	if onStart != nil {
 		onStart(running.ID)
 	}

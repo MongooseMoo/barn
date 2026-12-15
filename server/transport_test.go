@@ -28,6 +28,92 @@ func newTestTransport(data []byte) *TCPTransport {
 	return NewTCPTransport(conn)
 }
 
+func TestBufferedCRLFConsumedWithLine(t *testing.T) {
+	transport := newTestTransport([]byte("first\r\nsecond\r\n"))
+	if err := transport.WaitInput(); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"first", "second"} {
+		line, oob, complete, err := transport.ReadBufferedInput()
+		if err != nil || !complete || oob || line != want {
+			t.Fatalf("read %q, oob=%v complete=%v err=%v, want %q", line, oob, complete, err, want)
+		}
+	}
+	if n := transport.reader.Buffered(); n != 0 {
+		t.Fatalf("CRLF left %d buffered bytes", n)
+	}
+}
+
+func TestBufferedTextLineLimit(t *testing.T) {
+	transport := newTestTransport([]byte("ab\r\n"))
+	transport.lineBuf.Write(bytes.Repeat([]byte{'x'}, maxLineBytes-2))
+	if err := transport.WaitInput(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := transport.ReadBufferedInput(); !errors.Is(err, errMaxLineBytes) {
+		t.Fatalf("terminator after MAX_LINE_BYTES = %v", err)
+	}
+}
+
+func TestBufferedTextPreservesModeBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name, text, next, want string
+	}{
+		{"buffered", "a\x01b\t\x80\x7f\r\n\x00x", "", "~00x"},
+		{"split", "a\x01b\t\x80\x7f\r", "\n\x00x", "~0A~00x"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			transport := newTestTransport([]byte(tc.text))
+			if err := transport.WaitInput(); err != nil {
+				t.Fatal(err)
+			}
+			line, oob, complete, err := transport.ReadBufferedInput()
+			if err != nil || !complete || oob || line != "ab\t\x80" {
+				t.Fatalf("read %q, oob=%v complete=%v err=%v", line, oob, complete, err)
+			}
+			if tc.next != "" {
+				transport.reader.Reset(bytes.NewReader([]byte(tc.next)))
+			}
+			if got, err := transport.ReadChunk(); err != nil || got != tc.want {
+				t.Fatalf("chunk %q, err=%v, want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestFinalResponseAndSuffixShareOneWrite(t *testing.T) {
+	socket := &batchOutputSocket{}
+	conn := NewConnection(1, NewTCPTransport(socket))
+	t.Cleanup(func() { _ = conn.Close() })
+	if err := conn.sendFinalResponse("answer", "end", nil); err != nil {
+		t.Fatal(err)
+	}
+	if socket.calls != 1 || socket.bytes.String() != "answer\r\nend\r\n" || len(socket.deadline) != 2 {
+		t.Fatalf("writes=%d payload=%q deadlines=%v", socket.calls, socket.bytes.String(), socket.deadline)
+	}
+}
+
+func BenchmarkBufferedCRLF(b *testing.B) {
+	const lines = 128
+	payload := bytes.Repeat([]byte("say The quick brown fox jumps over the lazy dog.\r\n"), lines)
+	transport := newTestTransport(nil)
+	var reader bytes.Reader
+	b.SetBytes(int64(len(payload)))
+	for b.Loop() {
+		reader.Reset(payload)
+		transport.reader.Reset(&reader)
+		for n := 0; n < lines; {
+			line, oob, complete, err := transport.ReadBufferedInput()
+			if err != nil || oob || complete && len(line) != len(payload)/lines-2 {
+				b.Fatalf("read %q, oob=%v complete=%v err=%v", line, oob, complete, err)
+			}
+			if complete {
+				n++
+			}
+		}
+	}
+}
+
 func TestPipeTransportConcurrentSendAndClose(t *testing.T) {
 	transport := NewPipeTransport()
 

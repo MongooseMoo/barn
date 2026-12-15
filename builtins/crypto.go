@@ -199,16 +199,15 @@ func encodeBinaryValues(values []types.Value, remaining *int, output *strings.Bu
 		case types.TYPE_STR:
 			s := value.Str()
 			if output != nil {
-				AppendRawToBinary(output, []byte(s))
+				appendBinaryRun(output, s)
 			} else if len(s) > *remaining {
 				*remaining = -1
 			} else {
-				for i := 0; i < len(s); i++ {
-					*remaining -= encodedByteSize(s[i])
-					if *remaining < 0 {
-						break
-					}
+				budget := *remaining - len(s)
+				for i := 0; i < len(s) && budget >= 0; i++ {
+					budget -= encodedByteSize(s[i]) - 1
 				}
+				*remaining = budget
 			}
 		case types.TYPE_INT:
 			n := value.Int()
@@ -233,8 +232,25 @@ func encodeBinaryValues(values []types.Value, remaining *int, output *strings.Bu
 
 // AppendRawToBinary appends raw bytes as MOO binary-string text.
 func AppendRawToBinary(result *strings.Builder, data []byte) {
-	for _, b := range data {
-		encodeByte(result, b)
+	appendBinaryRun(result, data)
+}
+
+// Copy printable spans directly, retaining the original string or byte
+// slice until a byte actually needs escaping.
+func appendBinaryRun[T string | []byte](result *strings.Builder, data T) {
+	start := 0
+	for i := 0; i < len(data); i++ {
+		if encodedByteSize(data[i]) == 1 {
+			continue
+		}
+		if i > start {
+			result.Write([]byte(data[start:i]))
+		}
+		encodeByte(result, data[i])
+		start = i + 1
+	}
+	if start < len(data) {
+		result.Write([]byte(data[start:]))
 	}
 }
 

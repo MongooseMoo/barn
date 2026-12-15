@@ -109,11 +109,18 @@ func (m *TaskManager) GetTask(id int64) *Task {
 // This allows builtins to find tasks created by the execution runtime.
 func (m *TaskManager) RegisterTask(t *Task) {
 	m.registerTask(t, true)
+	m.NotifyScheduleChange()
+}
+
+// registerForeground is for a caller that owns the first slice and runs it
+// inline. There is no new work for the scheduler until the task yields.
+func (m *TaskManager) registerForeground(t *Task) {
+	m.registerTask(t, true)
 }
 
 // registerTask registers t, giving it its row now when withRow is set. A
 // forked child is registered without one: its row is written by its parent's
-// commit.
+// commit. The caller signals readiness after publishing schedulable work.
 func (m *TaskManager) registerTask(t *Task, withRow bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -153,7 +160,6 @@ func (m *TaskManager) registerTask(t *Task, withRow bool) {
 	}
 	m.noteFinished(t, t.SettledLocked())
 	t.Mu.Unlock()
-	m.NotifyScheduleChange()
 }
 
 // noteFinished records that scheduling is done with t, or that it is not. The

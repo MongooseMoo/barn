@@ -185,8 +185,7 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 	}
 	// Background admission has already installed a kill-linked child.
 	if taskCtx == nil {
-		taskCtx, cancel = context.WithCancel(s.ctx)
-		t.SetCancelFunc(cancel)
+		taskCtx, cancel = s.sliceContext(t)
 	}
 	defer cancel()
 	started := time.Now()
@@ -906,7 +905,7 @@ func (s *Runtime) ExecuteVerbTaskSyncWithStart(player types.ObjID, match *comman
 
 	// Register task
 	t.SetState(task.TaskQueued)
-	s.taskManager.RegisterTask(t)
+	s.taskManager.registerForeground(t)
 	if onStart != nil {
 		onStart(t.ID)
 	}

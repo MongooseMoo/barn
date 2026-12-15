@@ -429,7 +429,7 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 		t.SetState(task.TaskRunning)
 		t.StartExecution()
 		sweepTask = t
-		s.taskManager.RegisterTask(t)
+		s.taskManager.registerForeground(t)
 		ownRow, hasOwnRow = s.readOwnRow(t, ctx.StoreTxn)
 	}
 	hookIdentity := metrics.Identity{TaskID: ownerTaskID, This: int64(objID), Verb: verbName}

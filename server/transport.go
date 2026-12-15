@@ -144,8 +144,27 @@ func (t *TCPTransport) ReadBufferedInput() (string, bool, bool, error) {
 // of the buffered bytes.
 func (t *TCPTransport) readInput(bufferedOnly bool) (string, bool, bool, error) {
 	for {
-		if bufferedOnly && t.reader.Buffered() == 0 {
-			return "", false, false, nil
+		if buffered := t.reader.Buffered(); buffered == 0 {
+			if bufferedOnly {
+				return "", false, false, nil
+			}
+		} else if t.tState == telnetStateNormal && t.lineBuf.Len() < maxLineBytes {
+			// Peek only bytes already received in text mode. Stop at a control
+			// or IAC and let the state machine below handle it. Leave the
+			// byte after MAX_LINE_BYTES for the usual overflow check.
+			data, _ := t.reader.Peek(min(buffered, maxLineBytes-t.lineBuf.Len()))
+			n := 0
+			for n < len(data) && textByte(data[n]) {
+				n++
+			}
+			if n > 0 {
+				t.lastWasCR = false
+				t.lineBuf.Write(data[:n])
+				_, _ = t.reader.Discard(n)
+				if n == len(data) {
+					continue
+				}
+			}
 		}
 		b, err := t.reader.ReadByte()
 		if err != nil {
@@ -177,8 +196,16 @@ func (t *TCPTransport) readInput(bufferedOnly bool) (string, bool, bool, error) 
 				t.tState = telnetStateIAC
 				t.tCommand = append(t.tCommand[:0], b)
 			} else if b == '\r' {
-				// CR terminates a line
+				// Consume a buffered CRLF as one terminator, without waiting
+				// for another read or interpreting future binary bytes.
 				t.lastWasCR = true
+				if t.reader.Buffered() > 0 {
+					next, _ := t.reader.Peek(1)
+					if next[0] == '\n' {
+						_, _ = t.reader.Discard(1)
+						t.lastWasCR = false
+					}
+				}
 				line := t.lineBuf.String()
 				t.lineBuf.Reset()
 				return line, false, true, nil
@@ -194,9 +221,7 @@ func (t *TCPTransport) readInput(bufferedOnly bool) (string, bool, bool, error) 
 				return line, false, true, nil
 			} else {
 				t.lastWasCR = false
-				// Normal printable character or high byte - add to line
-				// Accept printable ASCII, space, tab, and high bytes (128-254)
-				if (b >= 32 && b <= 126) || b == '\t' || (b >= 128 && b <= 254) {
+				if textByte(b) {
 					t.lineBuf.WriteByte(b)
 				}
 				// Control characters other than CR/LF/TAB are silently dropped
@@ -259,6 +284,11 @@ func (t *TCPTransport) readInput(bufferedOnly bool) (string, bool, bool, error) 
 			}
 		}
 	}
+}
+
+// Text admits tabs, printable ASCII and high bytes below IAC.
+func textByte(b byte) bool {
+	return b == '\t' || b >= 32 && b != 127 && b != tnIAC
 }
 
 // formatTelnetCommand renders a captured telnet IAC sequence as a MOO
