@@ -1,0 +1,383 @@
+package vm
+
+import (
+	"encoding/binary"
+	"math"
+	"strings"
+
+	"github.com/MongooseMoo/barn/bytecode"
+	"github.com/MongooseMoo/barn/types"
+)
+
+// registerLoop translates a straight-line range body on its first back edge.
+// The program stays immutable. Every exit maps to the canonical range check:
+// scratch results become visible together only after a complete iteration.
+// The dispatcher executes any declined iteration, including the first one
+// containing a tick limit, preemption point, native error or quota failure.
+type registerLoop struct {
+	program            *bytecode.Program
+	pc                 int
+	ticks              int64
+	next, end, visible byte
+	inputs             []registerInput
+	ops                []registerOp
+	stores             []registerStore
+	edit               registerOp
+}
+
+type registerInput struct {
+	slot  int // -1 for a constant
+	value types.Value
+	reg   byte
+}
+
+type registerOp struct{ kind, a, b, dst byte }
+type registerStore struct{ slot, reg, src byte }
+
+const (
+	regMove = 128 + iota
+	regListAppend
+	regStringAppend
+	regIndexSet
+	registerCount = 32
+)
+
+// Reserve register zero for the visible range variable. Loads and DUP
+// become register references. Results are single-assignment until the
+// parallel writeback at the back edge. A private accumulator can only appear
+// as the base of one terminal edit, never as another instruction's operand.
+func (l *registerLoop) derive(p *bytecode.Program, pc int) bool {
+	*l = registerLoop{program: p, pc: pc, inputs: l.inputs[:0], ops: l.ops[:0], stores: l.stores[:0]}
+	code := p.Code
+	if len(code)-pc < 24 {
+		return false
+	}
+	stop := pc + 7 + wideOperand(code, pc+3) - 5
+	l.next, l.end, l.visible = code[pc+1], code[pc+2], code[pc+10]
+	if int(max(l.next, l.end, l.visible)) >= p.NumLocals || stop <= pc+18 || stop > len(code)-5 || stop-pc > 256 ||
+		code[stop] != byte(bytecode.OP_LOOP_WIDE) || wideOperand(code, stop+1) != stop+5-pc ||
+		!validRangeHeader(code, pc, l.next, l.end, l.visible) {
+		return false
+	}
+
+	var bindings, current [256]byte
+	var stack [registerCount]byte
+	sp, next := 0, byte(1)
+	ticks := int64(1)
+	base := -1
+	for at := pc + 18; at < stop; {
+		if next >= registerCount || sp >= len(stack) {
+			return false
+		}
+		op := bytecode.OpCode(code[at])
+		at++
+		if op == bytecode.OP_TICKS {
+			if at+2 >= stop || bytecode.OpCode(code[at+1]) != bytecode.OP_INDEX_SET {
+				return false
+			}
+			ticks += bytecode.PrefixTicks(code[at])
+			at += 2
+			op = bytecode.OP_INDEX_SET
+		} else {
+			if bytecode.TickKind(op) == bytecode.TickDynamic {
+				return false
+			}
+			ticks += bytecode.StaticTicks(bytecode.TickKind(op))
+		}
+		switch op {
+		case bytecode.OP_GET_VAR:
+			slot := code[at]
+			at++
+			if slot == l.next || slot == l.end || int(slot) >= p.NumLocals || int(slot) == base {
+				return false
+			}
+			if slot != l.visible && bindings[slot] == 0 {
+				bindings[slot], current[slot] = next, next
+				l.inputs = append(l.inputs, registerInput{slot: int(slot), reg: next})
+				next++
+			}
+			stack[sp] = current[slot]
+			sp++
+		case bytecode.OP_POP, bytecode.OP_SPLICE:
+			// A compiler-emitted check of the collection base. No reference
+			// escapes into the expression that supplies its index or value.
+			if sp != 1 || at != pc+21 || code[pc+18] != byte(bytecode.OP_GET_VAR) {
+				return false
+			}
+			base = int(code[pc+19])
+			if byte(base) == l.visible {
+				return false
+			}
+			if op == bytecode.OP_POP {
+				sp--
+			}
+		case bytecode.OP_DUP:
+			if sp < 1 {
+				return false
+			}
+			stack[sp] = stack[sp-1]
+			sp++
+		case bytecode.OP_INDEX_SET:
+			if sp != 3 || stack[0] != stack[1] || at+2 != stop || code[at+1] != byte(bytecode.OP_POP) ||
+				base != int(code[at]) || code[pc+20] != byte(bytecode.OP_POP) {
+				return false
+			}
+			l.edit = registerOp{regIndexSet, stack[2], stack[1], byte(base)}
+			sp = 0
+			at += 2
+		case bytecode.OP_LIST_APPEND, bytecode.OP_STRING_APPEND:
+			if sp != 2 || at+2 != stop || code[at] != byte(bytecode.OP_SET_VAR) {
+				return false
+			}
+			dst := code[at+1]
+			kind := byte(regListAppend)
+			if op == bytecode.OP_STRING_APPEND {
+				// Self-add is also emitted for numeric variables. Select the
+				// operation when the incoming type is available.
+				if base >= 0 || dst == l.visible || bindings[dst] == 0 || bindings[dst] != stack[0] {
+					return false
+				}
+				kind = regStringAppend
+			} else if int(dst) != base || code[pc+20] != byte(bytecode.OP_SPLICE) || bindings[dst] != stack[0] {
+				return false
+			}
+			l.edit = registerOp{kind, stack[0], stack[1], dst}
+			ticks++
+			at += 2
+			sp = 0
+		case bytecode.OP_SET_LOCAL, bytecode.OP_SET_VAR:
+			slot := code[at]
+			at++
+			if sp != 1 || slot == l.visible || slot == l.next || slot == l.end || int(slot) == base || int(slot) >= p.NumLocals {
+				return false
+			}
+			if bindings[slot] == 0 {
+				bindings[slot] = next
+				next++
+			}
+			// A move captures the old value if a later store overlaps its source.
+			if next >= registerCount {
+				return false
+			}
+			l.ops = append(l.ops, registerOp{regMove, stack[0], 0, next})
+			current[slot] = next
+			l.stores = append(l.stores, registerStore{slot, bindings[slot], next})
+			next++
+			sp = 0
+		case bytecode.OP_ADD, bytecode.OP_SUB, bytecode.OP_MUL, bytecode.OP_DIV, bytecode.OP_MOD,
+			bytecode.OP_LT, bytecode.OP_GT, bytecode.OP_EQ, bytecode.OP_NE, bytecode.OP_LE, bytecode.OP_GE:
+			if sp < 2 {
+				return false
+			}
+			l.ops = append(l.ops, registerOp{fastKinds[op], stack[sp-2], stack[sp-1], next})
+			sp--
+			stack[sp-1] = next
+			next++
+		default:
+			var v types.Value
+			switch {
+			case bytecode.IsImmediateInt(op):
+				v = types.NewInt(int64(bytecode.GetImmediateValue(op)))
+			case op == bytecode.OP_PUSH && int(code[at]) < len(p.Constants):
+				v = p.Constants[code[at]]
+				at++
+			case op == bytecode.OP_PUSH_INT && at+8 <= stop:
+				v = types.NewInt(int64(binary.BigEndian.Uint64(code[at:])))
+				at += 8
+			default:
+				return false
+			}
+			l.inputs = append(l.inputs, registerInput{slot: -1, value: v, reg: next})
+			stack[sp] = next
+			next++
+			sp++
+		}
+		if at > stop {
+			return false
+		}
+	}
+	if sp != 0 || base >= 0 && l.edit.kind == 0 {
+		return false
+	}
+	if l.edit.kind != 0 {
+		for _, op := range l.ops {
+			if op.a == bindings[l.edit.dst] || op.b == bindings[l.edit.dst] {
+				return false
+			}
+		}
+		for _, st := range l.stores {
+			if st.slot == l.edit.dst {
+				return false
+			}
+		}
+		if l.edit.b == bindings[l.edit.dst] {
+			return false
+		}
+	}
+	l.ticks = ticks
+	return true
+}
+
+func (l *registerLoop) run(vm *VM, frame *StackFrame, pc int) {
+	if l.pc != pc || l.program != frame.Program {
+		l.derive(frame.Program, pc)
+	}
+	if l.ticks == 0 {
+		return
+	}
+	budget := min(vm.TickLimit-vm.Ticks-1, 1023-(vm.Ticks&1023))
+	locals := frame.Locals
+	first, last := locals[l.next], locals[l.end]
+	if budget < l.ticks || !first.IsInt() || !last.IsInt() || first.Int() >= last.Int() ||
+		last.Int() == math.MaxInt64 || locals[l.visible].CouldHoldFinalizable() {
+		return
+	}
+	for _, st := range l.stores {
+		if locals[st.slot].CouldHoldFinalizable() {
+			return
+		}
+	}
+	var regs [registerCount]types.Value
+	for _, in := range l.inputs {
+		v := in.value
+		if in.slot >= 0 {
+			v = locals[in.slot]
+		}
+		if v.IsUnbound() || v.MayHoldFinalizable() {
+			return
+		}
+		regs[in.reg] = v
+	}
+	var edit localEdit
+	count := budget / l.ticks
+	if remaining := uint64(last.Int()) - uint64(first.Int()); remaining < uint64(count) {
+		count = int64(remaining) + 1
+	}
+	if l.edit.kind != 0 && !edit.begin(locals[l.edit.dst], l.edit.kind, int(count)) {
+		return
+	}
+	cursor := first.Int()
+batch:
+	for ; count > 0 && cursor <= last.Int(); count-- {
+		regs[0] = types.NewInt(cursor)
+		for _, op := range l.ops {
+			a, b := regs[op.a], regs[op.b]
+			if op.kind == regMove {
+				regs[op.dst] = a
+				continue
+			}
+			if !a.IsInt() || !b.IsInt() {
+				break batch
+			}
+			r, ok := intBinary(op.kind, a.Int(), b.Int())
+			if !ok {
+				break batch
+			}
+			regs[op.dst] = types.NewInt(r)
+		}
+		if l.edit.kind != 0 && !edit.update(vm, regs[l.edit.a], regs[l.edit.b]) {
+			break
+		}
+		for _, st := range l.stores {
+			regs[st.reg] = regs[st.src]
+		}
+		cursor++
+	}
+	if cursor != first.Int() {
+		locals[l.next], locals[l.visible] = types.NewInt(cursor), types.NewInt(cursor-1)
+		for _, st := range l.stores {
+			frame.setLocal(int(st.slot), regs[st.reg])
+		}
+		if l.edit.kind != 0 {
+			frame.setLocal(int(l.edit.dst), edit.freeze())
+		}
+		vm.Ticks += (cursor - first.Int()) * l.ticks
+	} else if edit.appendList {
+		// Return the reservation even if the first suffix value failed.
+		edit.list.Freeze()
+	}
+}
+
+// localEdit is never a MOO value. Only a completed prefix is frozen and
+// assigned, before any call, checkpoint, throw, alias or other observation.
+type localEdit struct {
+	base       types.Value
+	size       int
+	items      []types.Value
+	tail       strings.Builder
+	index      types.MapBatch
+	list       types.ListBatch
+	appendList bool
+}
+
+func (e *localEdit) begin(base types.Value, kind byte, count int) bool {
+	e.base = base
+	switch kind {
+	case regStringAppend:
+		return base.Type() == types.TYPE_STR || base.IsInt()
+	case regListAppend:
+		e.list, e.appendList = base.BeginListBatch(count)
+		return e.appendList
+	case regIndexSet:
+		if base.Type() == types.TYPE_LIST {
+			// Keep large indexed lists on their existing persistent path.
+			if base.Len() >= 256 {
+				return false
+			}
+			e.size = base.ByteSize()
+			e.items = append([]types.Value(nil), base.Elements()...)
+			return true
+		}
+		var ok bool
+		e.index, ok = base.BeginMapBatch()
+		return ok
+	}
+	return false
+}
+
+func (e *localEdit) update(vm *VM, key, value types.Value) bool {
+	switch e.base.Type() {
+	case types.TYPE_INT:
+		if !value.IsInt() {
+			return false
+		}
+		e.base = types.NewInt(e.base.Int() + value.Int())
+	case types.TYPE_STR:
+		if value.Type() != types.TYPE_STR || vm.Builtins.CheckStringLengthForTask(vm.Context, e.base.Len()+e.tail.Len()+value.Len()) != types.E_NONE {
+			return false
+		}
+		e.tail.WriteString(value.Str())
+	case types.TYPE_LIST:
+		limit := vm.Builtins.ListValueLimitForTask(vm.Context)
+		if e.appendList {
+			return e.list.Append(value, limit)
+		}
+		if !key.IsInt() || key.Int() < 1 || key.Int() > int64(len(e.items)) {
+			return false
+		}
+		next := e.size + types.ValueBytes(value) - types.ValueBytes(e.items[key.Int()-1])
+		if limit > 0 && next > limit {
+			return false
+		}
+		e.size = next
+		e.items[key.Int()-1] = value
+	case types.TYPE_MAP:
+		return e.index.Put(key, value, vm.Builtins.MapValueLimitForTask(vm.Context))
+	}
+	return true
+}
+
+func (e *localEdit) freeze() types.Value {
+	switch e.base.Type() {
+	case types.TYPE_INT:
+		return e.base
+	case types.TYPE_STR:
+		return e.base.StrAppend(types.NewStr(e.tail.String()))
+	case types.TYPE_LIST:
+		if e.appendList {
+			return e.list.Freeze()
+		}
+		return types.NewList(e.items)
+	}
+	return e.index.Freeze()
+}

@@ -5,6 +5,45 @@ import (
 	"testing"
 )
 
+func TestListBatchPrefixAndQuota(t *testing.T) {
+	builder, ok := NewEmptyList().BeginListBatch(12)
+	if !ok || !builder.Append(NewInt(1), 0) {
+		t.Fatal("could not build prefix")
+	}
+	prefix := builder.Freeze()
+	const workers = 16
+	results := make(chan Value, workers)
+	for i := range workers {
+		go func() {
+			batch, ok := prefix.BeginListBatch(10)
+			alias := batch
+			v := NewInt(int64(i + 2))
+			limit := prefix.ByteSize() + ValueBytes(v)
+			if !ok || batch.Append(v, limit-1) || !batch.Append(v, limit) || batch.Append(NewAnon(-7), 0) {
+				results <- None
+				return
+			}
+			out := batch.Freeze()
+			if alias.Append(v, 0) || alias.Freeze() != None || out.ByteSize() != limit || out.Get(2) != v {
+				results <- None
+				return
+			}
+			results <- out.Append(NewInt(3))
+		}()
+	}
+	seen := make(map[int64]bool)
+	for range workers {
+		result := <-results
+		if result.Type() != TYPE_LIST || result.Len() != 3 || result.Get(1).Int() != 1 || result.Get(3).Int() != 3 {
+			t.Fatalf("wrong branch %v", result)
+		}
+		seen[result.Get(2).Int()] = true
+	}
+	if len(seen) != workers || prefix.Len() != 1 || prefix.Get(1).Int() != 1 {
+		t.Fatal("shared prefix or sibling was modified")
+	}
+}
+
 func TestConcurrentAppendFromSharedListPreservesEachValue(t *testing.T) {
 	const (
 		workers = 32

@@ -493,6 +493,70 @@ func (v Value) Append(value Value) Value {
 	return listValue(v.sliceList().append(value))
 }
 
+// ListBatch reserves a suffix once per batch. No published prefix can
+// access the suffix, and the batch cannot edit a published element. Copies
+// share the reservation and are all invalidated by Freeze.
+type ListBatch struct{ state *listBatchState }
+
+type listBatchState struct {
+	elements    []Value
+	watermark   *atomic.Int64
+	size, limit int
+}
+
+// BeginListBatch accepts only lists whose quota needs no mutable WAIF state.
+func (v Value) BeginListBatch(count int) (ListBatch, bool) {
+	if v.Type() != TYPE_LIST || v.MayHoldFinalizable() || count <= 0 {
+		return ListBatch{}, false
+	}
+	left := v.sliceList()
+	n := len(left.elements)
+	needed := n + count
+	if needed < n {
+		return ListBatch{}, false
+	}
+	b := &listBatchState{elements: left.elements, watermark: left.watermark, size: left.byteSizeOf(), limit: needed}
+	if b.watermark == nil || cap(b.elements) < needed || !b.watermark.CompareAndSwap(int64(n), int64(needed)) {
+		// Leave room for future batches, without allocating for the loop's
+		// full (possibly unbounded) trip count.
+		b.elements = make([]Value, n, max(needed, n*2))
+		copy(b.elements, left.elements)
+		b.watermark = new(atomic.Int64)
+	}
+	return ListBatch{b}, true
+}
+
+// Append checks the exact quota before consuming a reserved slot. Only
+// nonfinalizable values may share a backing array with an older prefix.
+func (b ListBatch) Append(v Value, limit int) bool {
+	s := b.state
+	if s == nil || len(s.elements) >= s.limit || v.MayHoldFinalizable() {
+		return false
+	}
+	size := s.size + cachedValueBytes(v)
+	if limit > 0 && size > limit {
+		return false
+	}
+	s.elements = append(s.elements, v)
+	s.size = size
+	return true
+}
+
+// Freeze publishes the completed suffix, giving back unused capacity if a
+// guard interrupted the batch.
+func (b ListBatch) Freeze() Value {
+	s := b.state
+	if s == nil || s.watermark == nil {
+		return None
+	}
+	out := newSliceListSized(s.elements, s.size)
+	out.finalizableInitial = finalizableNone
+	out.watermark = s.watermark
+	out.watermark.Store(int64(len(s.elements)))
+	*s = listBatchState{}
+	return listValue(out)
+}
+
 // Elements returns the backing element slice (for iteration; do not mutate).
 func (v Value) Elements() []Value { return v.sliceList().elements }
 

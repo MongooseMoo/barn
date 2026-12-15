@@ -163,6 +163,15 @@ func (tx *StoreTxn) FindProperty(objID types.ObjID, name string) (PropertyView, 
 	return prop.View(actualName), types.E_NONE
 }
 
+// CanReusePropertyRead permits a VM to reuse a successful whole-property
+// read until its next potentially mutating instruction. The first lookup
+// recorded the dependency. Replays, diagnostics, private objects and live
+// views keep going through the ordinary resolver.
+func (tx *StoreTxn) CanReusePropertyRead() bool {
+	return tx != nil && !tx.live() && len(tx.owned) == 0 && tx.diag == nil &&
+		(tx.meta == nil || tx.meta.replayReads == nil)
+}
+
 // FindLiveProperty is ObjectExists(objID) and then, when objID exists,
 // FindProperty(objID, name), with one fetch of objID for both. A missing or
 // recycled objID returns ObjectExists's code; a property it lacks, E_PROPNF.
