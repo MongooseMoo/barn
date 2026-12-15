@@ -25,6 +25,7 @@ type Parser struct {
 	// A speculative scan classifies brace starts before this source offset.
 	// The map holds only the starts that require the optional-scatter rule.
 	scannedBracesEnd int
+	lastQuestion     int
 	optionalScatters map[int]struct{}
 	// operandGroup marks the next ParseExpression frame as a unary or binary
 	// operand, whose parenthesized group shares that frame's depth.
@@ -39,7 +40,8 @@ func (p *Parser) limitError() error { return ir.ErrMaxNestingDepth }
 // NewParser creates a new Parser instance
 func NewParser(input string) *Parser {
 	p := &Parser{
-		lexer: NewLexer(input),
+		lexer:        NewLexer(input),
+		lastQuestion: strings.LastIndexByte(input, '?'),
 	}
 	// Read two tokens to initialize current and peek
 	p.nextToken()

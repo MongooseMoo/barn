@@ -1,11 +1,13 @@
 package builtins
 
 import (
+	"hash/maphash"
 	"regexp"
 	"regexp/syntax"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -21,7 +23,7 @@ import (
 //
 // The cache is bounded: MOO code can synthesize unlimited distinct patterns, so
 // the map is dropped wholesale once it exceeds regexpCacheCap rather than grown.
-// Wholesale eviction keeps the hit path a single RLock + map read; entries in
+// Wholesale eviction keeps the hit path a single bucket lookup. Entries in
 // flight stay valid because *regexp.Regexp is immutable and callers hold their
 // own reference.
 const regexpCacheCap = 1024
@@ -128,9 +130,7 @@ func cachedPCREPattern(pattern string, caseSensitive bool) (*pcrePattern, error)
 func cachedPCREPatternWithMode(pattern string, caseSensitive, ungreedy bool) (*pcrePattern, error) {
 	key := regexpCacheKey{pattern: pattern, caseSensitive: caseSensitive, rawPCRE: true, ungreedy: ungreedy}
 
-	regexpCacheMu.RLock()
-	entry, ok := regexpCache[key]
-	regexpCacheMu.RUnlock()
+	entry, ok := loadRegexpCacheEntry(key)
 	if ok {
 		return entry.pcre, entry.err
 	}
@@ -259,12 +259,43 @@ func (re *mooRegexp) find(subject string) ([]int, error) {
 	return loc, nil
 }
 
+// Inserts only prepend immutable entries and eviction drops all the heads.
+// Readers can walk a bucket without holding a lock, including across eviction.
+type regexpCacheNode struct {
+	key   regexpCacheKey
+	entry regexpCacheEntry
+	next  *regexpCacheNode
+}
+
 var (
-	regexpCacheMu sync.RWMutex
-	regexpCache   = make(map[regexpCacheKey]regexpCacheEntry)
+	regexpCacheSeed = maphash.MakeSeed()
+	regexpCache     [regexpCacheCap]atomic.Pointer[regexpCacheNode]
+	regexpCacheMu   sync.Mutex
+	regexpCacheLen  int
 	// regexpCacheBytes is the summed pattern length of regexpCache's keys.
 	regexpCacheBytes int
 )
+
+func regexpCacheBucket(key regexpCacheKey) *atomic.Pointer[regexpCacheNode] {
+	return &regexpCache[maphash.String(regexpCacheSeed, key.pattern)%regexpCacheCap]
+}
+
+func loadRegexpCacheEntry(key regexpCacheKey) (regexpCacheEntry, bool) {
+	for node := regexpCacheBucket(key).Load(); node != nil; node = node.next {
+		if node.key == key {
+			return node.entry, true
+		}
+	}
+	return regexpCacheEntry{}, false
+}
+
+func clearRegexpCacheLocked() {
+	for i := range regexpCache {
+		regexpCache[i].Store(nil)
+	}
+	regexpCacheLen = 0
+	regexpCacheBytes = 0
+}
 
 // storeRegexpCacheEntry caches entry under key, dropping the whole cache first
 // when it would exceed regexpCacheCap entries or regexpCacheByteCap pattern
@@ -276,15 +307,16 @@ func storeRegexpCacheEntry(key regexpCacheKey, entry regexpCacheEntry) {
 	}
 	regexpCacheMu.Lock()
 	defer regexpCacheMu.Unlock()
-	if _, ok := regexpCache[key]; ok {
+	if _, ok := loadRegexpCacheEntry(key); ok {
 		// A concurrent miss already stored this key; keep its accounting.
 		return
 	}
-	if len(regexpCache) >= regexpCacheCap || regexpCacheBytes+size > regexpCacheByteCap {
-		regexpCache = make(map[regexpCacheKey]regexpCacheEntry, regexpCacheCap)
-		regexpCacheBytes = 0
+	if regexpCacheLen >= regexpCacheCap || regexpCacheBytes+size > regexpCacheByteCap {
+		clearRegexpCacheLocked()
 	}
-	regexpCache[key] = entry
+	bucket := regexpCacheBucket(key)
+	bucket.Store(&regexpCacheNode{key: key, entry: entry, next: bucket.Load()})
+	regexpCacheLen++
 	regexpCacheBytes += size
 }
 
@@ -293,9 +325,7 @@ func storeRegexpCacheEntry(key regexpCacheKey, entry regexpCacheEntry) {
 func cachedMOOPattern(pattern string, caseSensitive, anchored bool) (*mooRegexp, error) {
 	key := regexpCacheKey{pattern: pattern, caseSensitive: caseSensitive, anchored: anchored}
 
-	regexpCacheMu.RLock()
-	entry, ok := regexpCache[key]
-	regexpCacheMu.RUnlock()
+	entry, ok := loadRegexpCacheEntry(key)
 	if ok {
 		return entry.moo, entry.err
 	}
@@ -318,9 +348,7 @@ func cachedMOOPattern(pattern string, caseSensitive, anchored bool) (*mooRegexp,
 func cachedMOORightmostPattern(pattern string, caseSensitive bool) (*mooRegexp, bool, error) {
 	key := regexpCacheKey{pattern: pattern, caseSensitive: caseSensitive, rightmost: true}
 
-	regexpCacheMu.RLock()
-	entry, ok := regexpCache[key]
-	regexpCacheMu.RUnlock()
+	entry, ok := loadRegexpCacheEntry(key)
 	if ok {
 		return entry.moo, entry.requiresSuffixScan, entry.err
 	}
@@ -538,19 +566,18 @@ func regexpNeedsSuffixContext(re *syntax.Regexp) bool {
 
 func resetRegexpCacheForTest() {
 	regexpCacheMu.Lock()
-	regexpCache = make(map[regexpCacheKey]regexpCacheEntry)
-	regexpCacheBytes = 0
+	clearRegexpCacheLocked()
 	regexpCacheMu.Unlock()
 }
 
 func regexpCacheBytesForTest() int {
-	regexpCacheMu.RLock()
-	defer regexpCacheMu.RUnlock()
+	regexpCacheMu.Lock()
+	defer regexpCacheMu.Unlock()
 	return regexpCacheBytes
 }
 
 func regexpCacheLenForTest() int {
-	regexpCacheMu.RLock()
-	defer regexpCacheMu.RUnlock()
-	return len(regexpCache)
+	regexpCacheMu.Lock()
+	defer regexpCacheMu.Unlock()
+	return regexpCacheLen
 }

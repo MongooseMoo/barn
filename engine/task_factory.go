@@ -53,8 +53,7 @@ func (s *Runtime) queueTask(t *Task, withRow bool) int64 {
 	// The registered task is now a GC root. Do not retain the runtime mutex
 	// while waiting for a scheduler scan to finish and accept its heap entry.
 	s.scheduler.Enqueue(t)
-	// Registration can wake a selector before the heap insertion is visible.
-	// Publish another hint after insertion to close that lost-wakeup window.
+	// Signal only once the heap insertion is visible.
 	s.taskManager.NotifyScheduleChange()
 
 	return t.ID
@@ -199,7 +198,7 @@ func (s *Runtime) launchServerVerbTask(objID types.ObjID, verbName string, args 
 	}
 
 	t.SetState(task.TaskQueued)
-	s.taskManager.RegisterTask(t)
+	s.taskManager.registerForeground(t)
 	if options.onStart != nil {
 		options.onStart(t.ID)
 	}

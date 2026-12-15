@@ -10,6 +10,28 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func TestCommandLiteralRuns(t *testing.T) {
+	ctx := newTestExecution()
+	raw := "a~\x00\x1f \x7e\x7f\xffz"
+	const encoded = "a~7E~00~1F ~7E~7F~FFz"
+	if got := EncodeRawToBinary([]byte(raw)); got != encoded {
+		t.Fatalf("raw binary = %q", got)
+	}
+	if got := builtinEncodeBinary(ctx, []types.Value{types.NewSingletonList(types.NewStr(raw))}); !got.IsNormal() || got.Val.Str() != encoded {
+		t.Fatalf("encode_binary = %+v", got)
+	}
+	subject := types.NewStr("X")
+	match := buildMatchResult(subject, types.NewCharView(subject), []int{0, 1})
+	template := types.NewStr("a%%b%0%1%c")
+	if got := builtinSubstitute(ctx, []types.Value{template, match}); got.Error != types.E_INVARG {
+		t.Fatalf("bad escape = %+v", got)
+	}
+	template = types.NewStr("a%%b%0%1\xff")
+	if got := builtinSubstitute(ctx, []types.Value{template, match}); !got.IsNormal() || got.Val.Str() != "a%bX\xff" {
+		t.Fatalf("substitute = %+v", got)
+	}
+}
+
 func TestMooPatternPercentEscapesAreLiteralByDefault(t *testing.T) {
 	pattern, _, err := translateMOOPattern("%.", true)
 	if err != nil {

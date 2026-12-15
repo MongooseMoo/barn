@@ -31,6 +31,7 @@ func builtinQueuedTasks(ctx *Execution, args []types.Value) types.Result {
 	if mgr == nil {
 		return types.Err(types.E_INVARG)
 	}
+	defer ctx.StoreTxn.ObserveTaskQueue()()
 	tasks := mgr.GetQueuedTasks()
 	var programmer *types.ObjID
 	if !ctx.IsWizard {
@@ -638,6 +639,7 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
+	defer ctx.StoreTxn.ObserveTaskQueue()()
 	background := countBackgroundTasksFor(ctx, mgr, target)
 	if !ctx.IsWizard {
 		return types.Ok(types.NewInt(background))

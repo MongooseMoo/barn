@@ -10,6 +10,38 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func TestReadOnlyTaskFinishAfterConcurrentWriter(t *testing.T) {
+	for _, tc := range []struct {
+		name, expression, want string
+		retries                uint64
+	}{
+		{"unobserved", "1", "0", 0},
+		{"queued_tasks", "queued_tasks(0, 1)", "1", 1},
+		{"queue_info", `queue_info(#5)["num_bg_tasks"]`, "1", 1},
+		{"task_stack", "length(task_stack(6411)) >= 0", "1", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newBoundaryTestStore(t)
+			var rt *Runtime
+			var writer *Task
+			rt = newTestRuntimeWithWorkersAndBuiltins(t, s, config.Options{}, 2, runOtherOnce(t, &rt, &writer))
+			defer rt.Stop()
+			reader := registerRowTask(t, rt, 6411, 5, "v = #0.read_value; run_other(); return v;")
+			reader.Kind = task.TaskForked // A running fork is visible to queued_tasks().
+			writer = newRowTask(t, rt, 6412, 0, "v = "+tc.expression+"; #0.read_value = 1; return v;")
+			if err := rt.runTask(reader); err != nil {
+				t.Fatal(err)
+			}
+			if got := resultString(writer); got != "1" {
+				t.Fatalf("writer result = %s, want 1", got)
+			}
+			if got := resultString(reader); got != tc.want || s.CommitRetries() != tc.retries {
+				t.Fatalf("reader result = %s, retries = %d, want %s and %d", got, s.CommitRetries(), tc.want, tc.retries)
+			}
+		})
+	}
+}
+
 func TestReadOnlyTaskFinishKeepsReplacementRow(t *testing.T) {
 	s := newBoundaryTestStore(t)
 	rt := newTestRuntimeWithWorkersAndBuiltins(t, s, config.Options{}, 1)

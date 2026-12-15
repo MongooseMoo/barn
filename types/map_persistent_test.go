@@ -13,6 +13,44 @@ func TestMapUpdatesPreserveSnapshotsAndInsertionOrder(t *testing.T) {
 	rapid.Check(t, mapUpdatesPreserveSnapshotsAndInsertionOrder)
 }
 
+func TestMapBatchPreservesPublishedPaths(t *testing.T) {
+	root := NewEmptyMap()
+	for i := int64(0); i < 200; i++ {
+		root = root.MapSet(NewInt(i), NewInt(i))
+	}
+	for _, base := range []Value{NewEmptyMap(), NewMap([][2]Value{{NewStr("A"), NewInt(0)}}), root} {
+		batch, ok := base.BeginMapBatch()
+		if !ok {
+			t.Fatal("could not begin")
+		}
+		alias := batch
+		before := base.String()
+		expected := base
+		for i := int64(0); i < 750; i++ {
+			k, v := NewInt(i%311), NewInt(-i)
+			if i%8 == 0 {
+				k = NewStr("a")
+			}
+			expected = expected.MapSet(k, v)
+			size := ValueBytes(expected)
+			if batch.Put(k, v, size-1) || !batch.Put(k, v, size) {
+				t.Fatalf("incorrect quota boundary at %d", i)
+			}
+		}
+		if alias.Put(NewInt(600), NewAnon(-7), 0) {
+			t.Fatal("accepted a finalizable value")
+		}
+		got := batch.Freeze()
+		if alias.Put(NewInt(0), NewInt(42), 0) {
+			t.Fatal("copy remained writable after freeze")
+		}
+		if base.String() != before || !got.Equal(expected) || ValueBytes(got) != ValueBytes(expected) ||
+			fmt.Sprint(got.PairsInInsertionOrder()) != fmt.Sprint(expected.PairsInInsertionOrder()) {
+			t.Fatal("batch changed an alias, contents, byte size or order")
+		}
+	}
+}
+
 func FuzzMapUpdatesPreserveSnapshotsAndInsertionOrder(f *testing.F) {
 	// MakeFuzz interprets bytes as Rapid choices, not serialized operations.
 	// Keep enough choice data for complete bounded histories; exhausted inputs
@@ -166,9 +204,9 @@ func TestMapOverwriteCaseAndDeleteReinsert(t *testing.T) {
 func TestMapIndexFullHashCollision(t *testing.T) {
 	a, b := keyHash(NewInt(1)), keyHash(NewInt(2))
 	// At depth 16 the hash has been exhausted: only exact typed keys decide.
-	n := mapIndexSet(nil, a, indexedMapEntry{mapEntry: mapEntry{key: NewInt(1), val: NewInt(10)}}, 0, 16, true)
-	collision := mapIndexSet(n, b, indexedMapEntry{mapEntry: mapEntry{key: NewInt(2), val: NewInt(20)}}, 0, 16, true)
-	updated := mapIndexSet(collision, a, indexedMapEntry{mapEntry: mapEntry{key: NewInt(1), val: NewInt(30)}}, 0, 16, true)
+	n := mapIndexSet(nil, a, indexedMapEntry{mapEntry: mapEntry{key: NewInt(1), val: NewInt(10)}}, 0, 16, nil)
+	collision := mapIndexSet(n, b, indexedMapEntry{mapEntry: mapEntry{key: NewInt(2), val: NewInt(20)}}, 0, 16, n)
+	updated := mapIndexSet(collision, a, indexedMapEntry{mapEntry: mapEntry{key: NewInt(1), val: NewInt(30)}}, 0, 16, collision)
 	for _, tc := range []struct {
 		n    *mapIndex
 		key  mapHash

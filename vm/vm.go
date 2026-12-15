@@ -461,6 +461,10 @@ const (
 	fkMakeList
 	fkCallVerb
 	fkReturn
+	fkGetProp
+	fkDiv
+	fkLogical
+	fkForListColumns
 )
 
 var fastKinds = func() (t [256]uint8) {
@@ -503,6 +507,12 @@ var fastKinds = func() (t [256]uint8) {
 	t[bytecode.OP_MAKE_LIST] = fkMakeList
 	t[bytecode.OP_CALL_VERB] = fkCallVerb
 	t[bytecode.OP_RETURN], t[bytecode.OP_RETURN_NONE] = fkReturn, fkReturn
+	t[bytecode.OP_GET_PROP] = fkGetProp
+	t[bytecode.OP_GET_PROP_WIDE] = fkGetProp
+	t[bytecode.OP_DIV] = fkDiv
+	t[bytecode.OP_AND_WIDE] = fkLogical
+	t[bytecode.OP_OR_WIDE] = fkLogical
+	t[bytecode.OP_FOR_LIST_LOAD_COLUMNS] = fkForListColumns
 	return t
 }()
 
@@ -596,8 +606,23 @@ func (vm *VM) fastIntBinary(kind uint8) bool {
 	if !ok {
 		return false
 	}
+	r, ok := intBinary(kind, a, b)
+	if ok {
+		vm.replaceTop2(types.NewInt(r))
+	}
+	return ok
+}
+
+func intBinary(kind uint8, a, b int64) (int64, bool) {
 	var r int64
 	switch kind {
+	case fkAdd:
+		r = a + b
+	case fkDiv:
+		if b == 0 {
+			return 0, false
+		}
+		r = a / b
 	case fkSub:
 		r = a - b
 	case fkMul:
@@ -616,7 +641,7 @@ func (vm *VM) fastIntBinary(kind uint8) bool {
 		// Floored modulo, as executeMod: sign follows the divisor. Zero
 		// divisor falls through so the generic path raises E_DIV.
 		if b == 0 {
-			return false
+			return 0, false
 		}
 		r = a % b
 		if r != 0 && (r < 0) != (b < 0) {
@@ -625,7 +650,36 @@ func (vm *VM) fastIntBinary(kind uint8) bool {
 	default: // fkEq
 		r = boolInt(a == b)
 	}
-	vm.replaceTop2(types.NewInt(r))
+	return r, true
+}
+
+func (vm *VM) fastFloatBinary(kind uint8) bool {
+	if vm.SP < 2 {
+		return false
+	}
+	x, y := vm.Stack[vm.SP-2], vm.Stack[vm.SP-1]
+	if x.Type() != types.TYPE_FLOAT || y.Type() != types.TYPE_FLOAT {
+		return false
+	}
+	a, b := x.Float(), y.Float()
+	var r float64
+	switch kind {
+	case fkSub:
+		r = a - b
+	case fkMul:
+		r = a * b
+	case fkDiv:
+		if b == 0 {
+			return false
+		}
+		r = a / b
+	default:
+		return false
+	}
+	if math.IsNaN(r) || math.IsInf(r, 0) {
+		return false
+	}
+	vm.replaceTop2(types.NewFloat(r))
 	return true
 }
 
@@ -664,19 +718,6 @@ func (vm *VM) fastForListLoad(cur *StackFrame, code []byte, ip int) bool {
 	valueIdx := code[ip+3]
 	vm.releaseLocal(cur.Locals[valueIdx])
 	cur.setLocal(int(valueIdx), list.Get(int(cur.Locals[code[ip+2]].Int())))
-	return true
-}
-
-//go:noinline
-func (vm *VM) fastForListLoadValue(cur *StackFrame, code []byte, ip int) bool {
-	list := cur.Locals[code[ip+1]]
-	if list.Type() != types.TYPE_LIST {
-		return false
-	}
-	valueIdx := code[ip+3]
-	value := list.Get(int(cur.Locals[code[ip+2]].Int()))
-	vm.releaseLocal(cur.Locals[valueIdx])
-	cur.setLocal(int(valueIdx), value)
 	return true
 }
 
@@ -890,6 +931,9 @@ func (vm *VM) executeLoop() types.Result {
 	//     used to be the single hottest line in the interpreter (~13% of CPU).
 	//     Guarded by TestFallOffEndReturnsZero, TestEmptyProgramReturnsZero, and
 	//     TestEveryCompiledProgramEndsWithTerminator.
+	var properties [7]propertyReadSite
+	var propertyMask uint8
+	var loop registerLoop
 dispatch:
 	for vm.frame != nil {
 		// Frame-changing instructions restart here after committing their IP.
@@ -990,6 +1034,12 @@ dispatch:
 							ip++
 							continue
 						}
+					} else if a.Type() == types.TYPE_STR && b.Type() == types.TYPE_STR {
+						if vm.Builtins.CheckStringLengthForTask(vm.Context, a.Len()+b.Len()) == types.E_NONE && vm.fastTick() {
+							vm.replaceTop2(a.StrAppend(b))
+							ip++
+							continue
+						}
 					} else if a.Type() == types.TYPE_FLOAT && b.Type() == types.TYPE_FLOAT {
 						// Same finite-result rule as executeAdd; NaN/Inf falls
 						// through so the generic path raises E_FLOAT.
@@ -1001,12 +1051,12 @@ dispatch:
 						}
 					}
 				}
-			case fkSub, fkMul, fkMod, fkLt, fkGt, fkEq, fkNe, fkLe, fkGe:
+			case fkSub, fkMul, fkDiv, fkMod, fkLt, fkGt, fkEq, fkNe, fkLe, fkGe:
 				// Kept out of line: inlining these grew executeLoop's body enough
 				// to cost the core int loops 6-10% (layout, not frame size). A
 				// small call is still far cheaper than the trip through Execute.
 				if vm.fastTick() {
-					if vm.fastIntBinary(fastKinds[op]) {
+					if vm.fastIntBinary(fastKinds[op]) || vm.fastFloatBinary(fastKinds[op]) {
 						ip++
 						continue
 					}
@@ -1053,8 +1103,32 @@ dispatch:
 					continue
 				}
 			case fkForListLoadValue:
-				if vm.fastForListLoadValue(cur, code, ip) {
+				if vm.loadIterationValue(cur, int(code[ip+1]), int(code[ip+2]), int(code[ip+3])) == nil {
 					ip += 4
+					continue
+				}
+			case fkForListColumns:
+				if vm.loadColumns(cur, int(code[ip+1]), int(code[ip+2]), int(code[ip+3]), int(code[ip+4]), int(code[ip+5])) == nil {
+					ip += 6
+					continue
+				}
+			case fkGetProp:
+				slot := ip % len(properties)
+				if propertyMask&(1<<slot) != 0 && properties[slot].hit(vm, cur, ip) {
+					ip += 2
+					if op == bytecode.OP_GET_PROP_WIDE {
+						ip++
+					}
+					continue
+				}
+			case fkLogical:
+				if vm.SP > 0 && vm.fastTick() {
+					if vm.Peek(0).Truthy() == (op == bytecode.OP_OR_WIDE) {
+						ip += wideOperand(code, ip+1)
+					} else {
+						vm.SP--
+					}
+					ip += 5
 					continue
 				}
 			case fkPop:
@@ -1113,6 +1187,9 @@ dispatch:
 				}
 			case fkLoop:
 				ip += 5 - wideOperand(code, ip+1)
+				if code[ip] == byte(bytecode.OP_FOR_RANGE_CHECK_WIDE) {
+					loop.run(vm, cur, ip)
+				}
 				continue
 			case fkCheckArgs:
 				// Tick-free; a prefix below the smallest limit needs nothing else.
@@ -1121,6 +1198,8 @@ dispatch:
 					continue
 				}
 			case fkCallVerb:
+				// Frame changes bypass the generic property-site invalidation.
+				propertyMask = 0
 				// The ordinary call cannot yield. Charge before touching
 				// operands and keep the canonical call PC for any exception.
 				cur.IP = ip + 1
@@ -1137,6 +1216,7 @@ dispatch:
 				}
 				continue dispatch
 			case fkReturn:
+				propertyMask = 0
 				// A builtin continuation can itself call, yield or raise.
 				if cur.MoveContinuation == nil && cur.RecycleContinuation == nil {
 					cur.IP = ip + 1
@@ -1172,6 +1252,11 @@ dispatch:
 		// GENERIC PATH. The instruction at ip was declined by the fast path;
 		// write the local ip back first (see IP WRITE-BACK above). An OP_TICKS
 		// prefix replaces the next instruction's default charge.
+		// Static misses can populate a different site. Calls, writes and
+		// checkpoint callbacks end the entire read-only interval.
+		if propertyMask != 0 && (fastKinds[op] != fkGetProp || vm.Ticks&1023 == 1023) {
+			propertyMask = 0
+		}
 		cur.IP = ip + 1
 		if op == bytecode.OP_TICKS {
 			ticks = bytecode.PrefixTicks(code[ip+1])
@@ -1196,10 +1281,16 @@ dispatch:
 			continue
 		}
 		switch op {
-		case bytecode.OP_GET_PROP:
-			err = vm.executeGetProp()
-		case bytecode.OP_GET_PROP_WIDE:
-			err = vm.executeGetPropWide()
+		case bytecode.OP_GET_PROP, bytecode.OP_GET_PROP_WIDE:
+			slot := (cur.IP - 1) % len(properties)
+			site := &properties[slot]
+			site.program = nil
+			err = vm.readPropertySite(site, op == bytecode.OP_GET_PROP_WIDE)
+			if site.program == nil {
+				propertyMask = 0
+			} else {
+				propertyMask |= 1 << slot
+			}
 		case bytecode.OP_RETURN:
 			err = vm.Return(vm.Pop())
 		case bytecode.OP_RETURN_NONE:

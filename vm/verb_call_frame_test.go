@@ -167,6 +167,29 @@ func TestCommandInheritanceDetachesBeforeWriteAndRetry(t *testing.T) {
 	}
 }
 
+func TestPropertyReadAcrossVerbFrames(t *testing.T) {
+	store := propertyReadTestStore(t)
+	verb := dbstore.NewVerb([]string{"increment"}, 0, dbstore.VerbExecute|dbstore.VerbDebug,
+		dbstore.VerbArgs{}, []string{"this.foo = this.foo + 1; return this.foo;"})
+	if _, ec := store.AddVerb(0, verb); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	registry := BuildVMRegistry()
+	program, diags := registry.Compiler().CompileMOO([]string{
+		"sum = 0; for i in [1..4] sum = sum + #0.foo; #0:increment(); endfor return {sum, #0.foo};",
+	})
+	if len(diags) != 0 {
+		t.Fatal(diags)
+	}
+	tx := store.BeginSnapshot(0)
+	defer tx.Release()
+	machine := NewVM(store, newTestSession(registry))
+	machine.Context = task.NewContext()
+	machine.Context.StoreTxn = tx
+	result := machine.RunWithVerbContext(program, 0, 0, 0, "driver", 0, nil)
+	requireList(t, result, types.NewInt(42+43+44+45), types.NewInt(46))
+}
+
 func TestVerbFramesObserveShadowingAndPermissionChanges(t *testing.T) {
 	store := newBytecodeVerbStore()
 	if ec := store.DirectTxn().SetObjectFlag(0, dbstore.FlagWizard, true); ec != types.E_NONE {

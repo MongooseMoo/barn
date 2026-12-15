@@ -1,13 +1,92 @@
 package engine
 
 import (
+	"context"
 	"maps"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/MongooseMoo/barn/config"
+	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
+
+func BenchmarkSliceCancellation(b *testing.B) {
+	s := newRuntimeWithWorkerCount(dbstore.NewStore(), config.Options{}, 8)
+	defer s.Stop()
+	var next atomic.Int64
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		running := NewTask(next.Add(1), 2, 100, 5)
+		for pb.Next() {
+			_, cancel := s.sliceContext(running)
+			cancel()
+			running.ID++
+		}
+	})
+}
+
+func TestSliceCancellationIsolationAndShutdown(t *testing.T) {
+	s := newRuntimeWithWorkerCount(dbstore.NewStore(), config.Options{}, 3)
+	defer s.Stop()
+	var contexts []context.Context
+	for id := int64(1); id <= 6; id++ {
+		running := NewTask(id, 2, 100, 5)
+		ctx, cancel := s.sliceContext(running)
+		defer cancel()
+		if id == 1 {
+			running.Kill()
+			if ctx.Err() != context.Canceled {
+				t.Fatal("kill did not cancel the slice")
+			}
+			continue
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("task %d cancelled by another task's kill", id)
+		}
+		contexts = append(contexts, ctx)
+	}
+	s.cancel()
+	for _, ctx := range contexts {
+		if ctx.Err() != context.Canceled {
+			t.Fatal("runtime shutdown left a live slice")
+		}
+	}
+	late, cancel := s.sliceContext(NewTask(7, 2, 100, 5))
+	defer cancel()
+	if late.Err() != context.Canceled {
+		t.Fatal("slice admitted after shutdown")
+	}
+}
+
+func TestForegroundRegistrationSignalsOnYield(t *testing.T) {
+	manager := NewTaskManager()
+	inline := NewTask(1, 2, 100, 5)
+	inline.SetState(task.TaskQueued)
+	manager.registerForeground(inline)
+	select {
+	case <-manager.ScheduleChanged():
+		t.Fatal("inline registration woke the scheduler")
+	default:
+	}
+	inline.SetState(task.TaskRunning)
+	inline.SetState(task.TaskSuspended)
+	select {
+	case <-manager.ScheduleChanged():
+	default:
+		t.Fatal("suspension did not wake the scheduler")
+	}
+	queued := NewTask(2, 2, 100, 5)
+	queued.SetState(task.TaskQueued)
+	manager.RegisterTask(queued)
+	select {
+	case <-manager.ScheduleChanged():
+	default:
+		t.Fatal("external registration did not wake the scheduler")
+	}
+}
 
 func TestFindReadingTaskChoosesOldestQueueSequence(t *testing.T) {
 	const player types.ObjID = 7

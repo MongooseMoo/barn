@@ -10,13 +10,12 @@ import (
 // store_cow.go — the commit applier: copy-on-write publication of a
 // transaction's staged writes.
 //
-// A published numbered *Object is IMMUTABLE. Every commit and flush gathers its
+// A published *Object is IMMUTABLE. Every commit and flush gathers its
 // staged writes by object (writesByObject), clones each object's published image
 // once (ownImage), applies all of that object's writes to the clone in one fixed
 // order (applyHeadWrites, then applyTailWrites) and publishes the clone
 // (publishStagedLocked). Each object gets one image per commit timestamp, and
-// history keeps the image it replaced. Anonymous objects have no slot and no
-// history; a commit that writes one holds store.mu.Lock and changes it in place.
+// history keeps the image it replaced. Anonymous objects have separate slots.
 // The direct transaction's writes go through the same applier (writeNow). The
 // coarse store operations that have no transaction form (recycle, chparent,
 // renumber, verb edits) republish a fresh clone and mutate that under
@@ -24,8 +23,8 @@ import (
 //
 // Coherence:
 //   - A commit holds store.mu.RLock (shared) + commitMu, or store.mu.Lock
-//     (exclusive) when its task mutated the live store or it writes an
-//     anonymous object (Commit). RLock excludes Lock, so a shared-lock
+//     (exclusive) when its task mutated the live store (Commit).
+//     RLock excludes Lock, so a shared-lock
 //     publisher and ANY exclusive writer are mutually exclusive.
 //   - Shared-lock commits serialize on commitMu from validation through
 //     publication. Per-slot locks would buy nothing: on the Mongoose workload
@@ -60,7 +59,7 @@ type objectWrites struct {
 	refsDirty bool // this object's direct references may have changed
 
 	// img is the image the commit builds and publishes; old is the published
-	// image it replaces (nil for a created or anonymous object).
+	// image it replaces (nil for a created object).
 	img, old *Object
 }
 
@@ -198,9 +197,8 @@ func (tx *StoreTxn) writesByObject() writeSet {
 }
 
 // ownImage gives w an image of id that this commit may change: the detached
-// created base with every version at ts, the anonymous object itself (anonymous
-// objects have no slot and are changed in place, under store.mu.Lock), or a
-// clone of the published image, which w.old keeps for history. Numbered images
+// created base with every version at ts, or a clone of the published
+// image, which w.old keeps for history. Images
 // detach only collections the commit can edit in place. Relationship deltas
 // build replacement lists, and a recycle replaces the discarded collections.
 func (s *Store) ownImage(id types.ObjID, w *objectWrites, ts uint64, renames []propertyRename, walkProperties bool) {
@@ -212,10 +210,6 @@ func (s *Store) ownImage(id types.ObjID, w *objectWrites, ts uint64, renames []p
 		return
 	}
 	live := s.liveObjectLocked(id)
-	if live.anonymous {
-		w.img = live
-		return
-	}
 	w.old = live
 	img := *live
 	if walkProperties || len(w.props)+len(w.defines)+len(w.defDeletes)+len(w.propDeletes)+len(renames) > 0 {
@@ -421,7 +415,7 @@ func (c commitImages) own(obj *Object, dropsRef bool) *Object {
 
 // publishStagedLocked publishes one image per written object, and the staged
 // WAIF images, at ts, the clock's next value; then it moves the clock to ts,
-// prunes history and invalidates the memos the commit changed. The caller holds
+// and invalidates the memos the commit changed. The caller holds
 // store.mu.Lock, or store.mu.RLock and commitMu, and has validated and
 // preflighted writes.
 //
@@ -434,7 +428,7 @@ func (c commitImages) own(obj *Object, dropsRef bool) *Object {
 // writer staged no descendant. A descendant with no staged write joins
 // writes.joined. That walk runs before the property writes, so a staged write to
 // a descendant's slot still lands last.
-func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bool) {
+func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bool) bool {
 	s := tx.store
 	st := tx.staged
 	dirtyHolders := 0
@@ -548,16 +542,6 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 		isolationprobe.Pause("commit/verb-shape-visible")
 	}
 
-	// A reader below the first retirement can still need every just-replaced
-	// image. Its Release will check for complete retirements.
-	if trimNumberedHistory {
-		s.prunePublishedHistory(writes)
-	} else if tx.locked || s.history.numberedDue.Load() <= tx.readTS {
-		s.pruneNumberedRetirements()
-	}
-	if tx.locked || s.waifs.due.Load() <= tx.readTS {
-		s.pruneWaifHistory()
-	}
 	for _, joined := range writes.joined {
 		if joined.refsDirty {
 			dirtyHolders++
@@ -605,6 +589,11 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 		tx.registerWritersLocked()
 	}
 	tx.clearStagedWrites()
+	// Direct writes and live flushes have no shared commit mutex.
+	if walkLive {
+		tx.pruneAfterPublication(writes, trimNumberedHistory)
+	}
+	return trimNumberedHistory
 }
 
 // buildImageForVerbArgs detaches every non-verb facet as a full clone would, but
@@ -618,7 +607,7 @@ func buildImageForVerbArgs(old *Object, target *Verb) (*Object, *Verb) {
 	return img, ownVerbAt(img, index)
 }
 
-// publishObjectImages records numbered history and replaces the slots while
+// publishObjectImages records image history and replaces the slots while
 // holding the same history lock readers use to capture historical images.
 func (s *Store) publishObjectImages(writes *writeSet, ts uint64) bool {
 	h := &s.history
@@ -643,12 +632,8 @@ func (s *Store) publishObjectImages(writes *writeSet, ts uint64) bool {
 		}
 	}
 	for id, joined := range writes.joined {
-		// An anonymous joined image was already changed in place. A numbered
-		// joined image still has its previous version in the directory.
-		if old := s.liveObjectLocked(id); old != joined.img {
-			record(old)
-			s.publishLocked(id, joined.img)
-		}
+		record(s.liveObjectLocked(id))
+		s.publishLocked(id, joined.img)
 	}
 	h.advertiseNumberedRetirementsLocked()
 	h.mu.Unlock()

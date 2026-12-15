@@ -516,11 +516,11 @@ func (tx *StoreTxn) lookupVerbDispatchMemo(key verbResolveKey, local verbResolve
 	}
 	entry := local.memo
 	if entry == nil {
-		raw, ok := s.verbMemo().Load(key)
+		raw, ok := s.dispatch.load(key)
 		if !ok {
 			return nil, types.ObjNothing, local, nil, false
 		}
-		entry = raw.(*verbDispatchMemoEntry)
+		entry = raw
 		local = verbResolveEntry{} // a stale walk record says nothing about entry
 	}
 	if entry.readTS < last {
@@ -897,12 +897,8 @@ func (tx *StoreTxn) lookupPropMemo(key propResolveKey) *propMemoEntry {
 	if tx.readTS < last {
 		return nil
 	}
-	raw, ok := s.props.entries().Load(key)
-	if !ok {
-		return nil
-	}
-	entry := raw.(*propMemoEntry)
-	if entry.readTS < last {
+	entry, ok := s.props.load(key)
+	if !ok || entry.readTS < last {
 		return nil
 	}
 	return entry
@@ -927,7 +923,7 @@ func (tx *StoreTxn) readPropMemo(key propResolveKey, root *Object, entry *propMe
 	start := propWalkStep{id: key.objID, obj: root} // checked, never marked
 	if entry.holder < 0 {
 		record[0] = start
-		tx.notePropMemoHit(key)
+		tx.notePropMemoHit(key, entry)
 		return Property{}, types.E_PROPNF, record[:1], true
 	}
 	targetID, holderID := entry.path[entry.target].id, entry.path[entry.holder].id
@@ -963,7 +959,7 @@ func (tx *StoreTxn) readPropMemo(key propResolveKey, root *Object, entry *propMe
 		prop.value = holder.value
 		prop.clear = false
 	}
-	tx.notePropMemoHit(key)
+	tx.notePropMemoHit(key, entry)
 	return prop, types.E_NONE, record[:n], true
 }
 
@@ -1049,13 +1045,18 @@ func (tx *StoreTxn) replayPropMemo(key propResolveKey, name string, entry *propM
 	return prop, ec, true
 }
 
-func (tx *StoreTxn) notePropMemoHit(key propResolveKey) {
+type propMemoHit struct {
+	key   propResolveKey
+	entry *propMemoEntry
+}
+
+func (tx *StoreTxn) notePropMemoHit(key propResolveKey, entry *propMemoEntry) {
 	tx.usedPropMemo = true
 	m := tx.ensureMeta()
 	if m.propMemoHits == nil {
 		m.propMemoHits = m.firstPropMemoHit[:0]
 	}
-	m.propMemoHits = append(m.propMemoHits, key)
+	m.propMemoHits = append(m.propMemoHits, propMemoHit{key, entry})
 }
 
 // materializePropMemoMarks is materializeVerbMemoMarks for the property memo:
@@ -1075,28 +1076,38 @@ func (tx *StoreTxn) materializePropMemoMarks() {
 func (tx *StoreTxn) beforeFirstOwn() {
 	if len(tx.owned) == 0 {
 		tx.rewalkPropMemoHits()
+		if tx.usedVerbMemo && tx.meta != nil && !isolationprobe.Fault("verb-memo") {
+			// Eviction and renewal can drop the local entry. In that case
+			// reconstruct the path against this snapshot, never the live one.
+			for _, key := range tx.meta.verbMemoHits {
+				entry := tx.verbResolve[key].memo
+				if entry == nil || !tx.recordVerbMemoHit(key, entry, true) {
+					tx.walkVerb(key)
+				}
+			}
+			tx.usedVerbMemo = false
+		}
 	}
 }
 
-// rewalkPropMemoHits walks each resolution this transaction took from the
-// property memo again, on its snapshot, into the walk's own marks, and drops
-// the clock dependency they stood for. The walk sees what the hit saw: the
-// entry was usable, so no property shape changed between the snapshot and the
-// entry's. The per-transaction records of those hits carry only some of a
-// walk's marks, so they are dropped too.
+// Replace partial reader records with fully marked paths. Retain the original
+// immutable entry even if a concurrent publication cleared the shared memo.
 func (tx *StoreTxn) rewalkPropMemoHits() {
 	if !tx.usedPropMemo {
 		return
 	}
-	var hits []propResolveKey
+	var hits []propMemoHit
 	if tx.meta != nil {
 		hits = tx.meta.propMemoHits
 		tx.meta.propMemoHits = nil
 	}
 	tx.usedPropMemo = false
 	tx.clearPropResolve()
-	for _, key := range hits {
-		tx.walkProperty(key.objID, nil, key.name)
+	for _, hit := range hits {
+		key := hit.key
+		if _, _, ok := tx.replayPropMemo(key, key.name, hit.entry, !tx.propMemoDisabled); !ok {
+			tx.walkProperty(key.objID, nil, key.name)
+		}
 	}
 	if tx.meta != nil {
 		clear(tx.meta.firstPropMemoHit[:])

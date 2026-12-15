@@ -58,6 +58,7 @@ type Runtime struct {
 	slowTimelines           slowTimelines
 	mu                      sync.Mutex
 	ctx                     context.Context
+	sliceParents            []context.Context
 	cancel                  context.CancelFunc
 }
 
@@ -94,7 +95,15 @@ func newRuntimeWithRegistry(store *dbstore.Store, options config.Options, worker
 	if workerCount < 1 {
 		workerCount = 1
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	// Attaching and detaching every slice under a single parent serializes
+	// all workers on that context's child map. Spread the children over
+	// runtime-owned roots, all cancelled synchronously on shutdown.
+	parents := make([]context.Context, workerCount)
+	stops := make([]context.CancelFunc, workerCount)
+	for i := range parents {
+		parents[i], stops[i] = context.WithCancel(context.Background())
+	}
+	ctx := parents[0]
 	inputContext, closeInput := context.WithCancel(ctx)
 	manager := NewTaskManager()
 
@@ -108,7 +117,12 @@ func newRuntimeWithRegistry(store *dbstore.Store, options config.Options, worker
 		store:                 store,
 		options:               options,
 		ctx:                   ctx,
-		cancel:                cancel,
+		sliceParents:          parents,
+		cancel: func() {
+			for _, stop := range stops {
+				stop()
+			}
+		},
 	}
 	host := builtins.Host{TaskManager: manager, RuntimeContext: ctx}
 	host.BackgroundQueueUsage = func(owner types.ObjID) (int64, bool) {

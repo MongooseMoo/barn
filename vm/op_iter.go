@@ -41,7 +41,10 @@ func (vm *VM) executeForListLoadValue() error {
 	valuesSlot := vm.fetchLocal()
 	cursorSlot := vm.fetchLocal()
 	valueSlot := vm.fetchLocal()
-	frame := vm.CurrentFrame()
+	return vm.loadIterationValue(vm.CurrentFrame(), valuesSlot, cursorSlot, valueSlot)
+}
+
+func (vm *VM) loadIterationValue(frame *StackFrame, valuesSlot, cursorSlot, valueSlot int) error {
 	values := frame.Locals[valuesSlot]
 	value, err := iterationValue(frame, values, cursorSlot)
 	if err != nil {
@@ -58,7 +61,10 @@ func (vm *VM) executeForListLoadColumns() error {
 	valueSlot := vm.fetchLocal()
 	indexSlot := vm.fetchLocal()
 	keysSlot := vm.fetchLocal()
-	frame := vm.CurrentFrame()
+	return vm.loadColumns(vm.CurrentFrame(), valuesSlot, cursorSlot, valueSlot, indexSlot, keysSlot)
+}
+
+func (vm *VM) loadColumns(frame *StackFrame, valuesSlot, cursorSlot, valueSlot, indexSlot, keysSlot int) error {
 	values, keys := frame.Locals[valuesSlot], frame.Locals[keysSlot]
 	key := frame.Locals[cursorSlot]
 	value, err := iterationValue(frame, values, cursorSlot)
@@ -81,6 +87,13 @@ func (vm *VM) executeForListLoadColumns() error {
 	return nil
 }
 
+var singleByteStrings = func() (values [256]types.Value) {
+	for i := range values {
+		values[i] = types.NewStr(string([]byte{byte(i)}))
+	}
+	return
+}()
+
 // A string cursor names the first byte on entry and the last byte during the
 // body. The ordinary loop increment advances it to the next initial byte.
 func iterationValue(frame *StackFrame, values types.Value, cursorSlot int) (types.Value, error) {
@@ -96,7 +109,7 @@ func iterationValue(frame *StackFrame, values types.Value, cursorSlot int) (type
 		start := int(cursor) - 1
 		_, width := utf8.DecodeRuneInString(text[start:])
 		if width == 1 {
-			return types.NewStr(string([]byte{text[start]})), nil
+			return singleByteStrings[text[start]], nil
 		}
 		end := start + width
 		frame.Locals[cursorSlot] = types.NewInt(int64(end))

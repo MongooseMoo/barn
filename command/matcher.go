@@ -11,6 +11,18 @@ import (
 // MatchObject resolves an object name string to an object ID
 // Searches: special syntax (#N, me, here) -> inventory -> room contents
 func MatchObject(store *dbstore.Store, player types.ObjID, location types.ObjID, name string) types.ObjID {
+	m := objectMatcher{tx: store.DirectTxn(), player: player, location: location}
+	return m.match(name)
+}
+
+type objectMatcher struct {
+	tx               *dbstore.StoreTxn
+	player, location types.ObjID
+	inventory, room  []types.ObjID
+	loaded           bool
+}
+
+func (m *objectMatcher) match(name string) types.ObjID {
 	if name == "" {
 		return types.ObjNothing
 	}
@@ -30,7 +42,7 @@ func MatchObject(store *dbstore.Store, player types.ObjID, location types.ObjID,
 			return types.ObjFailedMatch
 		}
 		// Check if object exists
-		if store.DirectTxn().Valid(types.ObjID(num)) {
+		if m.tx.Valid(types.ObjID(num)) {
 			return types.ObjID(num)
 		}
 		return types.ObjFailedMatch
@@ -39,40 +51,39 @@ func MatchObject(store *dbstore.Store, player types.ObjID, location types.ObjID,
 	// Handle special words (case-insensitive)
 	nameLower := strings.ToLower(name)
 	if nameLower == "me" {
-		return player
+		return m.player
 	}
 	if nameLower == "here" {
-		return location
+		return m.location
 	}
 
-	inventory, errCode := store.DirectTxn().Contents(player)
-	if errCode != types.E_NONE {
-		return types.ObjFailedMatch
+	if !m.loaded {
+		inventory, ec := m.tx.Contents(m.player)
+		if ec != types.E_NONE {
+			return types.ObjFailedMatch
+		}
+		m.inventory = inventory
+		m.room, _ = m.tx.Contents(m.location)
+		m.loaded = true
 	}
-
-	var roomContents []types.ObjID
-	if contents, errCode := store.DirectTxn().Contents(location); errCode == types.E_NONE {
-		roomContents = contents
-	}
-
-	return findMatch(store, inventory, roomContents, nameLower)
+	return findMatch(m.tx, m.inventory, m.room, nameLower)
 }
 
 // findMatch scans inventory then room. A unique exact match takes precedence
 // over any prefix matches, so only a second distinct exact match can end the scan.
-func findMatch(store *dbstore.Store, inventory []types.ObjID, room []types.ObjID, searchLower string) types.ObjID {
+func findMatch(tx *dbstore.StoreTxn, inventory []types.ObjID, room []types.ObjID, searchLower string) types.ObjID {
 	var exact, prefix types.ObjID
 	var foundExact, foundPrefix, ambiguousPrefix bool
 	for _, objs := range [2][]types.ObjID{inventory, room} {
 		for _, objID := range objs {
-			name, errCode := store.DirectTxn().ObjectName(objID)
+			name, errCode := tx.ObjectName(objID)
 			if errCode != types.E_NONE {
 				continue
 			}
 			isExact := lowerEquals(name, searchLower)
 			isPrefix := lowerHasPrefix(name, searchLower)
 			if !isExact || !isPrefix {
-				store.VisitAliasStrings(objID, func(alias string) bool {
+				tx.VisitAliasStrings(objID, func(alias string) bool {
 					isExact = isExact || lowerEquals(alias, searchLower)
 					isPrefix = isPrefix || lowerHasPrefix(alias, searchLower)
 					return !isExact || !isPrefix

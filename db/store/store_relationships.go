@@ -59,13 +59,13 @@ func (s *Store) hasDescendantLocked(obj *Object, descendantID types.ObjID) bool 
 }
 
 // relationshipWritableImages gives one coarse relationship operation its own
-// numbered images. While the operation holds s.mu, readers cannot observe or
+// images. While the operation holds s.mu, readers cannot observe or
 // retain those images, so only their pre-operation versions belong in history.
 func (s *Store) relationshipWritableImages(ts uint64) func(*Object) *Object {
 	var images map[types.ObjID]*Object
 	var floor uint64
 	return func(old *Object) *Object {
-		if old == nil || old.anonymous {
+		if old == nil {
 			return old
 		}
 		if fresh := images[old.id]; fresh != nil {
@@ -81,7 +81,7 @@ func (s *Store) relationshipWritableImages(ts uint64) func(*Object) *Object {
 		fresh := new(Object)
 		*fresh = *old
 		fresh.children = slices.Clip(old.children)
-		s.republishNumberedForMutation(old, fresh, ts)
+		s.republishImageForMutation(old, fresh, ts)
 		s.pruneObjectHistory(old.id, floor)
 		images[old.id] = fresh
 		return fresh

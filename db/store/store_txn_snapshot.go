@@ -13,9 +13,9 @@ import (
 // timestamp, so each call returns what is published now.
 func (tx *StoreTxn) object(objID types.ObjID) *Object {
 	if tx.direct {
-		tx.store.mu.RLock()
+		shard := tx.store.mu.lockReader()
 		obj := tx.objectLocked(objID)
-		tx.store.mu.RUnlock()
+		shard.RUnlock()
 		return obj
 	}
 	if obj, ok := tx.objects[objID]; ok {
@@ -152,22 +152,21 @@ func (tx *StoreTxn) objectLocked(objID types.ObjID) (image *Object) {
 		}
 		defer func() { reads.record(objID, image) }()
 	}
-	// Read aliasing: numbered published images (and their history entries)
+	// Read aliasing: published images (and their history entries)
 	// are IMMUTABLE after publish — every runtime mutation goes through
 	// republishForMutation, which supersedes the slot with a fresh image and never
 	// writes the old one. So a read transaction can ALIAS the image pointer directly
 	// instead of deep-cloning the whole object (properties + verbs + code) on every
 	// first touch. The txn-local mutable copy is created only on the first STAGED
 	// WRITE to the object (mutableObject/privatizeCached, true copy-on-write).
-	live := tx.store.load(objID)
+	live := tx.store.loadImage(objID)
+	if live == nil && objID >= AnonymousIdentityBase {
+		// A retired identity is no longer discoverable on first touch.
+		// Readers already holding the image retain their private binding.
+		return nil
+	}
 	if live != nil && objectVersion(live) <= tx.readTS {
 		return live
-	}
-	// Anonymous objects are the exception: they live out-of-band with no COW slot
-	// and are mutated IN PLACE (republishForMutation returns them unchanged), so a
-	// reader must still deep-clone them. They are rare, so this costs little.
-	if anon := tx.store.anonObjects[objID]; anon != nil && objectVersion(anon) <= tx.readTS {
-		return cloneObjectForReadTxn(anon)
 	}
 
 	// The history slice header is read under history.mu: a decentralized COW
@@ -181,8 +180,7 @@ func (tx *StoreTxn) objectLocked(objID types.ObjID) (image *Object) {
 	tx.store.history.mu.Unlock()
 	for i := len(history) - 1; i >= 0; i-- {
 		if history[i].ts <= tx.readTS {
-			// History entries are superseded published images (numbered objects only —
-			// anon carry no history) and are immutable, so alias them too.
+			// Superseded images are immutable too.
 			return history[i].obj
 		}
 	}

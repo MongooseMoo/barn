@@ -93,14 +93,24 @@ func (r taskRowSet) clone() taskRowSet {
 	return r
 }
 
+// Keep validation metadata private to the table, outside the value read,
+// staged and delivered to the scheduler.
+type taskRowEntry struct {
+	TaskRow
+	publishedAt uint64 // object clock when this version became visible
+	observed    bool
+}
+
 // taskRowTable holds every task's row. mu is a leaf lock held from
 // validating task-row reads through publishing task-row writes.
 type taskRowTable struct {
-	mu             sync.Mutex
-	rows           map[int64]TaskRow
-	version        uint64
-	observer       func([]PublishedTaskRow)
-	schedulingOnly bool
+	mu                sync.Mutex
+	rows              map[int64]taskRowEntry
+	version           uint64
+	enumerating       int
+	enumeratedThrough uint64
+	observer          func([]PublishedTaskRow)
+	schedulingOnly    bool
 }
 
 // SetTaskRowObserver installs the function told of each publication of task
@@ -124,10 +134,39 @@ func (s *Store) setTaskRowObserver(observer func([]PublishedTaskRow), scheduling
 
 // TaskRow returns the published row of task id.
 func (s *Store) TaskRow(id int64) (TaskRow, bool) {
+	return s.taskRow(id, false)
+}
+
+func (s *Store) taskRow(id int64, own bool) (TaskRow, bool) {
 	s.tasks.mu.Lock()
 	defer s.tasks.mu.Unlock()
 	row, ok := s.tasks.rows[id]
-	return row, ok
+	if ok && !own && !row.observed {
+		row.observed = true
+		s.tasks.rows[id] = row
+	}
+	return row.TaskRow, ok
+}
+
+// ObserveTaskQueue brackets a scheduler enumeration. The scheduler can
+// expose tasks without reading their rows. Conservatively cover all rows
+// during the scan, including rows added mid-scan, without taking tasks.mu
+// across scheduler locks or adding every task to the caller's read set.
+// Defer the returned function until the enumeration is done.
+func (tx *StoreTxn) ObserveTaskQueue() func() {
+	if tx == nil || tx.store == nil {
+		return func() {}
+	}
+	t := &tx.store.tasks
+	t.mu.Lock()
+	t.enumerating++
+	t.mu.Unlock()
+	return func() {
+		t.mu.Lock()
+		t.enumerating--
+		t.enumeratedThrough = t.version
+		t.mu.Unlock()
+	}
 }
 
 // PutTaskRow publishes row as task id's row outside any transaction and
@@ -135,7 +174,7 @@ func (s *Store) TaskRow(id int64) (TaskRow, bool) {
 func (s *Store) PutTaskRow(id int64, row TaskRow) uint64 {
 	s.tasks.mu.Lock()
 	defer s.tasks.mu.Unlock()
-	return s.tasks.putLocked(id, row)
+	return s.tasks.putLocked(id, row, s.clock.Load())
 }
 
 // RemoveTaskRow removes task id's row outside any transaction, for a task that
@@ -147,14 +186,14 @@ func (s *Store) RemoveTaskRow(id int64) {
 }
 
 // putLocked publishes row at a new version, or removes it when finished.
-func (t *taskRowTable) putLocked(id int64, row TaskRow) uint64 {
+func (t *taskRowTable) putLocked(id int64, row TaskRow, clock uint64) uint64 {
 	if row.Status == TaskRowFinished {
 		delete(t.rows, id)
 		return 0
 	}
 	t.version++
 	row.Version = t.version
-	lazySet(&t.rows, id, row)
+	lazySet(&t.rows, id, taskRowEntry{TaskRow: row, publishedAt: clock})
 	return row.Version
 }
 
@@ -174,21 +213,28 @@ func (p *taskRowPublication) notify() {
 // staged write, or its first observation of the published row. Direct
 // transactions read the current row.
 func (tx *StoreTxn) ReadTaskRow(id int64) (TaskRow, bool) {
-	if tx.staged != nil {
-		if row, staged := tx.staged.taskWrites.get(id); staged {
-			return row, row.Status != TaskRowFinished
-		}
+	return tx.readTaskRow(id, false)
+}
+
+// ReadOwnTaskRow is for the runtime starting the named task's own slice.
+// Its read must still detect kills and resumes, but it isn't an observer
+// that can order a different transaction before this task's finish.
+func (tx *StoreTxn) ReadOwnTaskRow(id int64) (TaskRow, bool) {
+	return tx.readTaskRow(id, true)
+}
+
+func (tx *StoreTxn) readTaskRow(id int64, own bool) (TaskRow, bool) {
+	if row, staged := tx.taskWrites.get(id); staged {
+		return row, row.Status != TaskRowFinished
 	}
 	if tx.live() {
-		return tx.store.TaskRow(id)
+		return tx.store.taskRow(id, own)
 	}
-	if tx.meta != nil {
-		if row, marked := tx.meta.taskReads.get(id); marked {
-			return row, row.Status != TaskRowFinished
-		}
+	if row, marked := tx.taskReads.get(id); marked {
+		return row, row.Status != TaskRowFinished
 	}
-	row, ok := tx.store.TaskRow(id)
-	tx.ensureMeta().taskReads.set(id, row)
+	row, ok := tx.store.taskRow(id, own)
+	tx.taskReads.set(id, row)
 	return row, ok
 }
 
@@ -196,10 +242,7 @@ func (tx *StoreTxn) ReadTaskRow(id int64) (TaskRow, bool) {
 // any. Unlike ReadTaskRow it records no read, so a caller can consult its own
 // pending kills without adding a commit conflict on every task it looks at.
 func (tx *StoreTxn) StagedTaskRow(id int64) (TaskRow, bool) {
-	if tx.staged == nil {
-		return TaskRow{}, false
-	}
-	return tx.staged.taskWrites.get(id)
+	return tx.taskWrites.get(id)
 }
 
 // VisitStagedTaskRowValues visits the value of every task row this
@@ -208,10 +251,10 @@ func (tx *StoreTxn) StagedTaskRow(id int64) (TaskRow, bool) {
 // transaction's owner. The owner goroutine must not be using the transaction
 // meanwhile.
 func (tx *StoreTxn) VisitStagedTaskRowValues(visit func(types.Value)) {
-	if tx == nil || tx.staged == nil {
+	if tx == nil || !tx.taskWrites.have {
 		return
 	}
-	for _, row := range tx.staged.taskWrites.all {
+	for _, row := range tx.taskWrites.all {
 		visit(row.Value)
 	}
 }
@@ -222,7 +265,7 @@ func (tx *StoreTxn) StageTaskRow(id int64, row TaskRow) {
 	if tx.live() {
 		s := tx.store
 		s.tasks.mu.Lock()
-		row.Version = s.tasks.putLocked(id, row)
+		row.Version = s.tasks.putLocked(id, row, s.clock.Load())
 		observer := s.tasks.observer
 		notify := observer != nil && (!s.tasks.schedulingOnly || row.Status != TaskRowFinished)
 		s.tasks.mu.Unlock()
@@ -231,16 +274,13 @@ func (tx *StoreTxn) StageTaskRow(id int64, row TaskRow) {
 		}
 		return
 	}
-	tx.ensureStage().taskWrites.set(id, row)
+	tx.taskWrites.set(id, row)
 }
 
 // validateTaskReadsLocked checks every task-row read. The caller holds
 // tasks.mu.
 func (tx *StoreTxn) validateTaskReadsLocked(first *types.ErrorCode) {
-	if tx.meta == nil {
-		return
-	}
-	for id, read := range tx.meta.taskReads.all {
+	for id, read := range tx.taskReads.all {
 		if row := tx.store.tasks.rows[id]; row.Version != read.Version {
 			tx.noteConflict(first, types.E_INVARG, ReadConflict{Kind: ConflictTask, ObjID: types.ObjNothing,
 				Name: strconv.FormatInt(id, 10), Read: read.Version, Live: row.Version, Missing: row.Version == 0})
@@ -251,21 +291,21 @@ func (tx *StoreTxn) validateTaskReadsLocked(first *types.ErrorCode) {
 // publishTaskRowsLocked publishes the staged task rows. The caller holds
 // tasks.mu.
 func (tx *StoreTxn) publishTaskRowsLocked() (published taskRowPublication) {
-	if tx.staged == nil || !tx.staged.taskWrites.have {
+	if !tx.taskWrites.have {
 		return published
 	}
 	table := &tx.store.tasks
 	published.observer = table.observer
-	for id, row := range tx.staged.taskWrites.all {
-		row.Version = table.putLocked(id, row)
+	for id, row := range tx.taskWrites.all {
+		row.Version = table.putLocked(id, row, tx.store.clock.Load())
 		if published.observer != nil && (!table.schedulingOnly || row.Status != TaskRowFinished) {
 			if published.rows == nil {
-				published.rows = make([]PublishedTaskRow, 0, 1+len(tx.staged.taskWrites.more))
+				published.rows = make([]PublishedTaskRow, 0, 1+len(tx.taskWrites.more))
 			}
 			published.rows = append(published.rows, PublishedTaskRow{ID: id, TaskRow: row})
 		}
 	}
-	tx.staged.taskWrites = taskRowSet{}
+	tx.taskWrites = taskRowSet{}
 	return published
 }
 
@@ -273,13 +313,25 @@ func (tx *StoreTxn) publishTaskRowsLocked() (published taskRowPublication) {
 // dependencies. Exclude reads that an unchanged store clock cannot validate.
 func (tx *StoreTxn) ownFinish() bool {
 	if tx.gateExempt || tx.externalRead || tx.diag != nil || len(tx.waifs) != 0 || len(tx.mapKeys) != 0 ||
-		tx.meta == nil || tx.staged == nil {
+		!tx.singleSnapshot() {
 		return false
 	}
-	reads, writes := &tx.meta.taskReads, &tx.staged.taskWrites
+	reads, writes := &tx.taskReads, &tx.taskWrites
 	return reads.have && writes.have && len(reads.more) == 0 && len(writes.more) == 0 &&
 		reads.first.Live() && reads.first.ID == writes.first.ID &&
 		writes.first.By == writes.first.ID && writes.first.Status == TaskRowFinished
+}
+
+// An unobserved finish can serialize at its object snapshot. The row must
+// already have existed then (e.g. a resume may have published it together
+// with object writes). No observer can order it after that snapshot, and
+// tasks.mu excludes new observations through removal. Row validation still
+// checks for a kill, replacement or removal before publishing the finish.
+func (tx *StoreTxn) unobservedFinishLocked() bool {
+	t := &tx.store.tasks
+	row := t.rows[tx.taskReads.first.ID]
+	return !row.observed && t.enumerating == 0 && row.Version > t.enumeratedThrough &&
+		row.publishedAt <= tx.readTS
 }
 
 // commitTaskRowsOnly commits a transaction that publishes no object writes.
@@ -294,10 +346,12 @@ func (tx *StoreTxn) commitTaskRowsOnly() (published taskRowPublication, errCode 
 	// A later exclusive owner also has to take tasks.mu to observe the row.
 	if tx.ownFinish() && tx.commitContextOrBackground().Err() == nil {
 		s.tasks.mu.Lock()
-		if s.commitGate.ExclusiveGeneration()&1 == 0 && tx.snapshotStillCurrentLocked() {
+		if s.commitGate.ExclusiveGeneration()&1 == 0 && (s.clock.Load() == tx.readTS || tx.unobservedFinishLocked()) {
 			defer s.tasks.mu.Unlock()
 			tx.validationFail = false
-			tx.meta.conflicts = tx.meta.conflicts[:0]
+			if tx.meta != nil {
+				tx.meta.conflicts = tx.meta.conflicts[:0]
+			}
 			return tx.commitValidatedTaskRowsLocked(types.E_NONE)
 		}
 		s.tasks.mu.Unlock()

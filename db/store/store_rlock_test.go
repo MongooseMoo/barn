@@ -140,33 +140,20 @@ func TestWaifCachedLookupRejectsNonWaif(t *testing.T) {
 	}
 }
 
-func TestWritesTouchAnonSkipsStoreLockForNumberedWrites(t *testing.T) {
+func TestAnonymousSlotLookupSkipsStoreLock(t *testing.T) {
 	s, ids := immutFixture(t, 1)
 	obj := ids[0]
-	requireNone(t, "define", s.DirectTxn().DefineProperty(obj, "p", NewProperty(types.NewInt(0), 0, PropRead|PropWrite, false, true)))
 	anon, ec := s.DirectTxn().CreateObject([]types.ObjID{0}, 0, true)
 	requireNone(t, "create anonymous", ec)
 
-	tx := s.BeginSnapshot(0)
-	defer tx.Release()
-	requireNone(t, "numbered write", tx.SetPropertyValue(obj, "p", types.NewInt(1)))
-	writes := tx.writesByObject()
-	var touches bool
-	finishesUnderStoreLock(t, s, "writesTouchAnon on numbered writes", func() {
-		touches = tx.writesTouchAnon(&writes)
+	var numbered, known, unknown *objectSlot
+	finishesUnderStoreLock(t, s, "anonymous directory", func() {
+		numbered = s.anonObjects.slot(obj)
+		known = s.anonObjects.slot(anon)
+		unknown = s.anonObjects.slot(anon + 1000)
 	})
-	if touches {
-		t.Fatal("numbered write reported as anonymous")
-	}
-
-	// An anonymous-range id still answers by membership in s.anonObjects.
-	anonWrites := writeSet{entries: []objectWrites{{id: obj}, {id: anon}}}
-	if !tx.writesTouchAnon(&anonWrites) {
-		t.Fatal("write to a live anonymous object not reported")
-	}
-	unknown := writeSet{entries: []objectWrites{{id: obj}, {id: anon + 1000}}}
-	if tx.writesTouchAnon(&unknown) {
-		t.Fatal("anonymous-range id not in anonObjects reported as anonymous")
+	if numbered != nil || known == nil || unknown != nil {
+		t.Fatal("anonymous directory returned the wrong membership")
 	}
 }
 

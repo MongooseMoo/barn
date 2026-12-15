@@ -111,6 +111,9 @@ type verbIndex struct {
 	exact      map[string]int32
 	executable map[string]int32
 	wildcard   []int32
+	// Contiguous runtime ids need no map: subtract the first id. Lists
+	// with gaps from concurrent builders or deletions keep positions here.
+	byID map[uint64]int32
 }
 
 func buildVerbIndex(list []*Verb) *verbIndex {
@@ -120,6 +123,12 @@ func buildVerbIndex(list []*Verb) *verbIndex {
 		executable: make(map[string]int32, len(list)),
 	}
 	for i, verb := range list {
+		if idx.byID == nil && verb.id != list[0].id+uint64(i) {
+			idx.byID = make(map[uint64]int32, len(list))
+			for j, v := range list {
+				idx.byID[v.id] = int32(j)
+			}
+		}
 		wild := false
 		for _, alias := range verb.lowerNames {
 			if strings.Contains(alias, "*") {
@@ -211,6 +220,15 @@ var nextVerbID atomic.Uint64
 
 // verbByID returns the verb with the given runtime id, or nil.
 func (o *Object) verbByID(id uint64) *Verb {
+	if idx := o.verbIdx; idx != nil && idx.n == len(o.verbList) && idx.n > 0 {
+		pos := id - o.verbList[0].id
+		if idx.byID != nil {
+			pos = uint64(idx.byID[id])
+		}
+		if pos < uint64(idx.n) && o.verbList[pos].id == id {
+			return o.verbList[pos]
+		}
+	}
 	for _, verb := range o.verbList {
 		if verb.id == id {
 			return verb

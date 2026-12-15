@@ -70,7 +70,8 @@ type State struct {
 	TicksLimit   int64
 	SecondsLimit float64
 	cpu          executionCPU
-	execReadyAt  time.Time // External completion, retained until its next execution slice.
+	cpuCheckAt   atomic.Int64 // earliest possible exhaustion in nanoseconds since cpuEpoch
+	execReadyAt  time.Time    // External completion, retained until its next execution slice.
 	// Use the call-stack methods after publication. When both locks are
 	// needed, acquire Mu before callStackMu.
 	callStackMu   sync.Mutex
@@ -969,6 +970,7 @@ func (t *State) ResetExecutionBudget(ticks int64, seconds float64, start time.Ti
 	t.TicksLimit = ticks
 	t.TicksUsed = 0
 	t.SecondsLimit = seconds
+	t.cpuCheckAt.Store(0)
 	t.cpu.spent = 0
 	t.cpu.failed = false
 	t.StartTime = start

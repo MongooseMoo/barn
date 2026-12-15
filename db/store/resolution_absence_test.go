@@ -43,7 +43,7 @@ func TestNegativeResolutionConflictsWithRecreate(t *testing.T) {
 			warm := s.BeginSnapshot(0)
 			lookup(warm)
 			warm.Release()
-			if _, cached := s.verbMemo().Load(verbResolveKey{objID: root, name: "probe", requireExecute: true}); cached {
+			if _, cached := s.dispatch.load(verbResolveKey{objID: root, name: "probe", requireExecute: true}); cached {
 				t.Fatal("shared memo cached a lookup that skipped an absent object")
 			}
 			writer := s.BeginSnapshot(0)

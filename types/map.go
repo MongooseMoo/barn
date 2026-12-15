@@ -790,6 +790,19 @@ func (m *goMap) set(k, v Value) Value {
 		}
 		return setFlatMap(m.flat, m.finalizableState(), m.mapBytes(), k, v)
 	}
+	out := m.editable()
+	out.putIndexed(m.index, k, v, 0)
+	return mapValue(out)
+}
+
+func (m *goMap) editable() *goMap {
+	return &goMap{nextSeq: m.nextSeq, index: m.index, count: m.count,
+		finalizable: m.finalizableState(), lookupHazards: m.lookupHazards, byteSize: m.mapBytes()}
+}
+
+// putIndexed edits an unpublished header, checking the quota before changing
+// any nodes. A positive limit is only used for values free of WAIFs.
+func (m *goMap) putIndexed(original *mapIndex, k, v Value, limit int) bool {
 	hash := keyHash(k)
 	bits := maphash.Comparable(mapIndexSeed, hash)
 	old, exists := mapIndexGet(m.index, hash, bits)
@@ -800,15 +813,67 @@ func (m *goMap) set(k, v Value) Value {
 		count++
 	}
 
-	fin := m.finalizableState()
-	bytes := m.mapBytes() + cachedValueBytes(k) + cachedValueBytes(v)
+	fin := m.finalizable
+	bytes := m.byteSize + cachedValueBytes(k) + cachedValueBytes(v)
 	if exists {
 		fin = old.finalizableAfterRemoval(fin)
 		bytes -= cachedValueBytes(old.key) + cachedValueBytes(old.val)
 	}
-	fin = finalizableAfterAdd(finalizableAfterAdd(fin, k), v)
+	if limit > 0 && bytes+count*MapEntryOverhead > limit {
+		return false
+	}
+	m.finalizable = finalizableAfterAdd(finalizableAfterAdd(fin, k), v)
 	entry := indexedMapEntry{mapEntry: mapEntry{key: k, val: v}, seq: seq}
-	return mapValue(&goMap{nextSeq: nextSeq, index: mapIndexSet(m.index, hash, entry, bits, 0, true), count: count, finalizable: fin, lookupHazards: m.lookupHazards | mapKeyLookupHazard(k), byteSize: bytes})
+	m.index = mapIndexSet(m.index, hash, entry, bits, 0, original)
+	m.count, m.nextSeq, m.byteSize = count, nextSeq, bytes
+	m.lookupHazards |= mapKeyLookupHazard(k)
+	return true
+}
+
+// MapBatch keeps a private trie until Freeze. Copies share the same lifetime.
+type MapBatch struct{ state *mapBatchState }
+
+type mapBatchState struct {
+	original *mapIndex
+	work     *goMap
+}
+
+// BeginMapBatch declines maps whose quotas require transaction-local sizing.
+func (v Value) BeginMapBatch() (MapBatch, bool) {
+	if v.Type() != TYPE_MAP || v.MayHoldFinalizable() {
+		return MapBatch{}, false
+	}
+	var state mapBatchState
+	if v.n != 0 {
+		h := v.flatMap()
+		state.work = buildIndexedFromFlat(h.entries(), finalizableNone, h.mapBytes(), nil)
+	} else {
+		m := v.goMap()
+		if m.bulk != nil {
+			m = m.indexed()
+		}
+		state.original = m.index
+		state.work = m.editable()
+	}
+	return MapBatch{&state}, true
+}
+
+// Put returns false without changing the batch on a quota or type guard.
+func (b MapBatch) Put(k, v Value, limit int) bool {
+	return b.state != nil && b.state.work != nil && IsValidMapKey(k) &&
+		!k.CouldHoldFinalizable() && !v.CouldHoldFinalizable() &&
+		b.state.work.putIndexed(b.state.original, k, v, limit)
+}
+
+// Freeze publishes the value and invalidates every copy of the handle.
+// A zero or consumed batch has no value.
+func (b MapBatch) Freeze() Value {
+	if b.state == nil || b.state.work == nil {
+		return None
+	}
+	m := b.state.work
+	*b.state = mapBatchState{}
+	return mapValue(m)
 }
 
 func (v Value) mapBytes() int {

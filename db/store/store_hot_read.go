@@ -297,7 +297,7 @@ func debugHotRead(outcome string, key propertyReadKey) {
 func (tx *StoreTxn) onlyPropertyValuesStaged() bool {
 	return !tx.direct && !tx.gateExempt && !tx.liveMutated && !tx.validationFail &&
 		tx.terminalErr == types.E_NONE && !tx.privateVerbShape &&
-		(tx.staged == nil || tx.staged.empty())
+		!tx.taskWrites.have && (tx.staged == nil || !tx.staged.hasObjectWrites())
 }
 
 // renewAtCurrentClock returns a transaction at the current clock that carries
@@ -341,9 +341,7 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 	next.propertyShapeScans = maps.Clone(tx.propertyShapeScans)
 	next.verbReads = maps.Clone(tx.verbReads)
 	next.verbScans = maps.Clone(tx.verbScans)
-	if tx.meta != nil && tx.meta.taskReads.have {
-		next.ensureMeta().taskReads = tx.meta.taskReads.clone()
-	}
+	next.taskReads = tx.taskReads.clone()
 	next.externalRead = tx.externalRead
 	if tx.externalRead && tx.meta != nil {
 		next.ensureMeta().externalEpoch = tx.meta.externalEpoch

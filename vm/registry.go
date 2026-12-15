@@ -39,16 +39,24 @@ func vmDescriptors() []builtins.Descriptor {
 				return types.Err(types.E_PERM)
 			}
 
-			var lines []string
+			lines := make([]string, 0, len(args))
 			for _, arg := range args {
 				if arg.Type() != types.TYPE_STR {
 					return types.Err(types.E_TYPE)
 				}
-				lines = append(lines, arg.Str())
+				// Preserve physical source lines for diagnostics and checkpoints.
+				s := arg.Str()
+				for {
+					line, rest, more := strings.Cut(s, "\n")
+					lines = append(lines, line)
+					if !more {
+						break
+					}
+					s = rest
+				}
 			}
 
-			code := strings.Join(lines, "\n")
-			prog, diagnostics := ctx.Registry.Compiler().CompileMOO(strings.Split(code, "\n"))
+			prog, diagnostics := ctx.Registry.Compiler().CompileMOO(lines)
 			if len(diagnostics) > 0 {
 				errors := make([]types.Value, len(diagnostics))
 				for i, diagnostic := range diagnostics {

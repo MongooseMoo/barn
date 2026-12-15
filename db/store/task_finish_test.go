@@ -14,7 +14,7 @@ func TestTaskFinishOnCurrentSnapshotAvoidsCommitLocks(t *testing.T) {
 	published := recordTaskRows(s)
 	tx := s.BeginSnapshot(0)
 	defer tx.Release()
-	tx.ReadTaskRow(7)
+	tx.ReadOwnTaskRow(7)
 	if _, ec := tx.PropertyValue(0, "scratch"); ec != types.E_NONE {
 		t.Fatal(ec)
 	}
@@ -39,15 +39,76 @@ func TestTaskFinishOnCurrentSnapshotAvoidsCommitLocks(t *testing.T) {
 	}
 }
 
+func TestTaskFinishUnobservedAfterObjectChange(t *testing.T) {
+	s := taskRowStore(t)
+	// Observing a previous version must not disable the optimization
+	// permanently, even when the scheduler later reuses the task ID.
+	s.PutTaskRow(7, TaskRow{Status: TaskRowSuspended})
+	s.TaskRow(7)
+	s.DirectTxn().ObserveTaskQueue()()
+	s.RemoveTaskRow(7)
+	s.PutTaskRow(7, TaskRow{Status: TaskRowRunning})
+	published := recordTaskRows(s)
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	tx.ReadOwnTaskRow(7)
+	if tx.meta != nil {
+		t.Error("own row allocated transaction metadata")
+	}
+	if _, ec := tx.PropertyValue(0, "scratch"); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	tx.StageTaskRow(7, TaskRow{By: 7, Status: TaskRowFinished})
+	if tx.staged != nil {
+		t.Error("own finish allocated staged write maps")
+	}
+	if !tx.HasWrites() || tx.onlyPropertyValuesStaged() {
+		t.Fatal("staged finish must reach publication and prevent hot renewal")
+	}
+	writer := s.BeginSnapshot(0)
+	defer writer.Release()
+	mustSet(t, writer, 0, "scratch", 2)
+	requireNone(t, "writer", writer.Commit())
+	before, _ := s.SharedGateWait()
+	requireNone(t, "finish", tx.Commit())
+	if after, _ := s.SharedGateWait(); after != before {
+		t.Fatalf("unobserved finish took %d shared grants", after-before)
+	}
+	if _, ok := s.TaskRow(7); ok || len(*published) != 1 || (*published)[0].Status != TaskRowFinished {
+		t.Fatalf("finished task still present = %v, publications = %v", ok, *published)
+	}
+}
+
+func TestTaskFinishCannotPrecedeItsRowPublication(t *testing.T) {
+	s := taskRowStore(t)
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	if _, ec := tx.PropertyValue(0, "scratch"); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	writer := s.BeginSnapshot(0)
+	defer writer.Release()
+	mustSet(t, writer, 0, "scratch", 2)
+	writer.StageTaskRow(7, TaskRow{Status: TaskRowQueued, Value: types.NewInt(2)})
+	requireNone(t, "writer", writer.Commit())
+	if row, ok := tx.ReadOwnTaskRow(7); !ok || row.Value.Int() != 2 {
+		t.Fatalf("resume not published: %+v", row)
+	}
+	tx.StageTaskRow(7, TaskRow{By: 7, Status: TaskRowFinished})
+	if ec := tx.Commit(); ec != types.E_INVARG || !tx.ValidationFailed() {
+		t.Fatalf("stale finish after new resume = %v", ec)
+	}
+}
+
 func TestTaskFinishPreservesValidation(t *testing.T) {
-	for _, kind := range []string{"kill", "observed by writer", "external", "canceled"} {
+	for _, kind := range []string{"kill", "observed by writer", "active enumeration", "completed enumeration", "external", "canceled"} {
 		t.Run(kind, func(t *testing.T) {
 			s := taskRowStore(t)
 			s.PutTaskRow(7, TaskRow{Status: TaskRowRunning})
 			published := recordTaskRows(s)
 			tx := s.BeginSnapshot(0)
 			defer tx.Release()
-			tx.ReadTaskRow(7)
+			tx.ReadOwnTaskRow(7)
 			if _, ec := tx.PropertyValue(0, "scratch"); ec != types.E_NONE {
 				t.Fatal(ec)
 			}
@@ -57,10 +118,17 @@ func TestTaskFinishPreservesValidation(t *testing.T) {
 			case "kill":
 				status = TaskRowKilled
 				s.PutTaskRow(7, TaskRow{Status: status})
-			case "observed by writer":
+			case "observed by writer", "active enumeration", "completed enumeration":
 				writer := s.BeginSnapshot(0)
 				defer writer.Release()
-				writer.ReadTaskRow(7)
+				switch kind {
+				case "observed by writer":
+					writer.ReadTaskRow(7)
+				case "active enumeration":
+					defer s.DirectTxn().ObserveTaskQueue()()
+				case "completed enumeration":
+					writer.ObserveTaskQueue()()
+				}
 				mustSet(t, writer, 0, "scratch", 2)
 				requireNone(t, "writer", writer.Commit())
 			case "external":
@@ -121,15 +189,30 @@ func TestTaskFinishWithResumeCarriesOnlyUnwrittenReads(t *testing.T) {
 }
 
 func BenchmarkCurrentTaskFinish(b *testing.B) {
+	benchmarkTaskFinish(b, false)
+}
+
+func BenchmarkAdvancedClockTaskFinish(b *testing.B) {
+	benchmarkTaskFinish(b, true)
+}
+
+func benchmarkTaskFinish(b *testing.B, advance bool) {
 	s := NewStore()
+	s.bumpClock() // Zero is the unset clock and forces full validation.
 	for b.Loop() {
 		s.PutTaskRow(7, TaskRow{Status: TaskRowRunning})
 		tx := s.BeginSnapshot(0)
-		tx.ReadTaskRow(7)
+		tx.ReadOwnTaskRow(7)
 		tx.StageTaskRow(7, TaskRow{By: 7, Status: TaskRowFinished})
+		if advance {
+			s.bumpClock()
+		}
 		if ec := tx.Commit(); ec != types.E_NONE {
 			b.Fatal(ec)
 		}
 		tx.Release()
+	}
+	if grants, _ := s.SharedGateWait(); grants != 0 {
+		b.Fatalf("unobserved finishes took %d shared grants", grants)
 	}
 }

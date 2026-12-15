@@ -256,6 +256,8 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 	var readDeadline time.Time
 	deadlineTransport, _ := conn.transport.(interface{ SetReadDeadline(time.Time) error })
 	deadlineClearer, _ := conn.transport.(interface{ clearReadDeadline() })
+	releaseBytes := buffer.release
+	commandContext := p.commandContext
 	for {
 		select {
 		case <-conn.ctx.Done():
@@ -263,9 +265,10 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 		default:
 		}
 
+		player, loggedIn := conn.inputIdentity()
 		if deadlineTransport != nil {
 			// Toast times out only inbound connections that have not logged in.
-			if conn.IsLoggedIn() || conn.IsOutbound() || connectTimeout <= 0 {
+			if loggedIn || conn.IsOutbound() || connectTimeout <= 0 {
 				readDeadline = time.Time{}
 				if deadlineClearer != nil {
 					deadlineClearer.clearReadDeadline()
@@ -280,8 +283,6 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 				_ = deadlineTransport.SetReadDeadline(readDeadline)
 			}
 		}
-
-		player := conn.inputPlayer()
 
 		var line string
 		var isOutOfBand bool
@@ -344,8 +345,8 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 		// mode wake retries the same read deadline without extending it.
 		readDeadline = time.Time{}
 		received := time.Now()
-		conn.recordInput(received)
-		diagnostic := metrics.NewCommand(conn.ID, int64(conn.inputPlayer()), received, p.commandContext)
+		currentPlayer := conn.recordInput(received)
+		diagnostic := metrics.NewCommand(conn.ID, int64(currentPlayer), received, commandContext)
 		if !binaryMode && !isOutOfBand && !strings.HasPrefix(line, "#$#") && unquoteInBandInput(line) == line && p.flushConnectionInput(conn, line) {
 			diagnostic.Classify("held_input")
 			diagnostic.FinishInput("processed")
@@ -358,7 +359,7 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 		}
 		p.EnqueueInput(command.InputEvent{
 			ConnID: conn.ID, Player: player, Line: line, IsOutOfBand: isOutOfBand,
-			Diagnostic: diagnostic, OnProcessed: func() { buffer.release(size) },
+			Diagnostic: diagnostic, ReleaseBytes: releaseBytes, ReservedBytes: size,
 		})
 	}
 }
@@ -1066,7 +1067,7 @@ func (p *InputProcessor) processCommand(input command.InputEvent) {
 		return
 	}
 
-	cmd := command.ParsePlayerCommand(p.store, player, location, input.Line)
+	cmd := command.ParseCommand(input.Line)
 	cmd.Diagnostic = input.Diagnostic
 	input.Diagnostic.Classify("command")
 	if len(cmd.Words) == 0 {
@@ -1077,13 +1078,24 @@ func (p *InputProcessor) processCommand(input command.InputEvent) {
 		return
 	}
 
-	outputPrefix := conn.GetOutputPrefix()
-	outputSuffix := conn.GetOutputSuffix()
+	outputPrefix, outputSuffix := conn.outputDelimiters()
 	if outputPrefix != "" {
 		_ = conn.Send(outputPrefix)
 	}
 
+	// The hook can rename or move an object and decline the command. Match
+	// against the pre-hook world, but only do the scans on fallthrough.
+	var snapshot *dbstore.StoreTxn
+	if cmd.Dobjstr != "" || cmd.Iobjstr != "" {
+		snapshot = p.store.BeginSnapshot(0)
+	}
 	handled, _ := p.callDoCommand(conn.ListenerObject(), player, cmd.Words, input.Line, p.commandTaskStarted(conn, input.Diagnostic))
+	if snapshot != nil {
+		if !handled {
+			cmd.ResolveObjects(snapshot, player, location)
+		}
+		snapshot.Release()
+	}
 	if handled {
 		if outputSuffix != "" {
 			_ = conn.Send(outputSuffix)
@@ -1107,10 +1119,7 @@ func (p *InputProcessor) processCommand(input command.InputEvent) {
 			return
 		}
 		conn.SetLastInputTaskID(0)
-		_ = conn.sendCommandResponse("I couldn't understand that.", cmd.Diagnostic)
-		if outputSuffix != "" {
-			_ = conn.Send(outputSuffix)
-		}
+		_ = conn.sendFinalResponse("I couldn't understand that.", outputSuffix, cmd.Diagnostic)
 		return
 	}
 
@@ -1120,10 +1129,7 @@ func (p *InputProcessor) processCommand(input command.InputEvent) {
 func (p *InputProcessor) executeCommandMatch(conn *Connection, player types.ObjID, cmd *command.ParsedCommand, match *command.VerbMatch, outputSuffix string) {
 	err := p.runtime.ExecuteVerbTaskSyncWithStart(player, match, cmd, outputSuffix, p.commandTaskStarted(conn, cmd.Diagnostic))
 	if err != nil {
-		_ = conn.sendCommandResponse(err.Error(), cmd.Diagnostic)
-		if outputSuffix != "" {
-			_ = conn.Send(outputSuffix)
-		}
+		_ = conn.sendFinalResponse(err.Error(), outputSuffix, cmd.Diagnostic)
 	}
 }
 
@@ -1167,10 +1173,7 @@ func (p *InputProcessor) executeAfterVerbMissIntrinsic(conn *Connection, player 
 		code := strings.TrimSpace(cmd.Argstr)
 		if code != "" {
 			p.runtime.StartEval(player, strings.Split(code, "\n"), func(out engine.EvalOutcome) {
-				_ = conn.sendCommandResponse(out.CommandOutput(), cmd.Diagnostic)
-				if outputSuffix != "" {
-					_ = conn.Send(outputSuffix)
-				}
+				_ = conn.sendFinalResponse(out.CommandOutput(), outputSuffix, cmd.Diagnostic)
 			}, p.commandTaskStarted(conn, cmd.Diagnostic))
 		} else if outputSuffix != "" {
 			_ = conn.Send(outputSuffix)

@@ -77,23 +77,33 @@ func TestPcreSearchHonorsElapsedBudget(t *testing.T) {
 	}
 }
 
+func TestPcreReplaceLiteralAndEscapedTemplates(t *testing.T) {
+	ctx := newTestExecution()
+	for _, tc := range []struct{ spec, want string }{
+		{"s/b/plain/g", "aplainc"},
+		{"s/b//g", "ac"},
+		{"s/(b)/[$1]/g", "a[b]c"},
+		{"s/b/\\x41/g", "aAc"},
+		{"s/(b)/$1/T", "a$1c"},
+	} {
+		if result := pcreReplaceSpec(ctx, "abc", tc.spec, time.Now().Add(time.Minute)); !result.IsNormal() || result.Val.Str() != tc.want {
+			t.Errorf("replace %q = %+v, want %q", tc.spec, result, tc.want)
+		}
+	}
+}
+
 func TestPcreReplaceDoesNotCompileAfterDeadline(t *testing.T) {
 	const subject = "pcre preparation fixture"
 	const spec = "s/pcre preparation fixture/x/m"
 	key := regexpCacheKey{pattern: "(?m)" + subject, caseSensitive: true, rawPCRE: true}
-	t.Cleanup(func() {
-		regexpCacheMu.Lock()
-		defer regexpCacheMu.Unlock()
-		delete(regexpCache, key)
-	})
+	resetRegexpCacheForTest()
+	t.Cleanup(resetRegexpCacheForTest)
 	ctx := newTestExecution()
 	result := pcreReplaceSpec(ctx, subject, spec, time.Now().Add(-time.Second))
 	if !result.IsError() || result.Error != types.E_INVARG {
 		t.Fatalf("expired replacement = %+v, want E_INVARG", result)
 	}
-	regexpCacheMu.RLock()
-	_, compiled := regexpCache[key]
-	regexpCacheMu.RUnlock()
+	_, compiled := loadRegexpCacheEntry(key)
 	if compiled {
 		t.Fatal("expired replacement compiled a pattern")
 	}

@@ -234,6 +234,24 @@ func BenchmarkMOOPatternCached(b *testing.B) {
 	}
 }
 
+func TestRegexpCacheConcurrentDuplicateAccounting(t *testing.T) {
+	resetRegexpCacheForTest()
+	t.Cleanup(resetRegexpCacheForTest)
+	const pattern = "concurrent"
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			if _, err := cachedPCREPattern(pattern, true); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if n, size := regexpCacheLenForTest(), regexpCacheBytesForTest(); n != 1 || size != len(pattern) {
+		t.Fatalf("cache entries=%d, bytes=%d", n, size)
+	}
+}
+
 func TestCachedMOOPatternConcurrent(t *testing.T) {
 	resetRegexpCacheForTest()
 	const goroutines = 16

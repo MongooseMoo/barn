@@ -15,27 +15,32 @@ type VerbMatch struct {
 	VerbLoc types.ObjID // Object where verb is defined (for traceback)
 }
 
-// verbNameMatches checks if a verb name matches a search string
+// verbNameMatches compares an alias with the already lowercased command.
 // Supports case-insensitive matching and wildcard (*) for abbreviation
 // In MOO, "eval*-d" means "eval" is required, "-d" is optional
 // So "eval", "eval-", and "eval-d" all match "eval*-d"
-func verbNameMatches(verbName, searchName string) bool {
-	verbLower := strings.ToLower(verbName)
-	searchLower := strings.ToLower(searchName)
+func verbNameMatches(verbName, searchLower string) bool {
+	// Preserve strings.ToLower semantics for non-ASCII aliases.
+	for i := 0; i < len(verbName); i++ {
+		if verbName[i] >= 128 {
+			verbName = strings.ToLower(verbName)
+			break
+		}
+	}
 
 	// Check for wildcard in verb name
-	starIdx := strings.Index(verbLower, "*")
+	starIdx := strings.IndexByte(verbName, '*')
 	if starIdx == -1 {
 		// No wildcard - exact match required
-		return verbLower == searchLower
+		return types.EqualFoldASCII(verbName, searchLower)
 	}
 
 	// Has wildcard - split into required prefix and optional suffix
-	prefix := verbLower[:starIdx]
-	suffix := verbLower[starIdx+1:] // Part after *
+	prefix := verbName[:starIdx]
+	suffix := verbName[starIdx+1:] // Part after *
 
 	// Search name must start with the prefix
-	if !strings.HasPrefix(searchLower, prefix) {
+	if len(searchLower) < len(prefix) || !types.EqualFoldASCII(searchLower[:len(prefix)], prefix) {
 		return false
 	}
 
@@ -53,17 +58,23 @@ func verbNameMatches(verbName, searchName string) bool {
 	}
 
 	// Otherwise, remainder must be a prefix of the suffix
-	return strings.HasPrefix(suffix, remainder)
+	return len(suffix) >= len(remainder) && types.EqualFoldASCII(suffix[:len(remainder)], remainder)
 }
 
 // argspecMatches checks if an argument specification matches
 // spec is "this", "none", or "any"
 func argspecMatches(spec string, objID types.ObjID, this types.ObjID) bool {
+	switch spec {
+	case "none", "NONE":
+		return objID == types.ObjNothing
+	case "any", "ANY":
+		return true
+	case "this", "THIS":
+		return objID == this
+	}
 	switch strings.ToLower(spec) {
 	case "none":
 		return objID == types.ObjNothing
-	case "any":
-		return true
 	case "this":
 		return objID == this
 	}
@@ -147,6 +158,9 @@ func findDispatchVerb(store *dbstore.Store, objID types.ObjID, cmd *ParsedComman
 // FindVerb finds a verb matching the command
 // Search order: player -> location -> dobj -> iobj
 func FindVerb(store *dbstore.Store, player types.ObjID, location types.ObjID, cmd *ParsedCommand) *VerbMatch {
+	normalized := *cmd
+	normalized.Verb = strings.ToLower(cmd.Verb)
+	cmd = &normalized
 	// 1. Search player
 	if match := findDispatchVerb(store, player, cmd); match != nil {
 		return match

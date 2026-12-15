@@ -10,33 +10,6 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-// writesTouchAnon reports whether any staged write targets an anonymous object
-// (one that lives out-of-band in s.anonObjects). Commit uses it to keep an anon
-// write off the decentralized fast path and onto the coarse exclusive path (anon
-// has no COW slot). Every object in s.anonObjects has an id at or above
-// AnonymousIdentityBase (AddAnonymous enforces it), so a write set with no such
-// id answers false without a lock. Otherwise it takes store.mu.RLock for the
-// membership scan and releases it (deferred) before the caller takes the coarse
-// store.mu.Lock — the RWMutex is not upgradable, so the scan must complete and
-// unlock first.
-func (tx *StoreTxn) writesTouchAnon(writes *writeSet) bool {
-	first := 0
-	for first < len(writes.entries) && writes.entries[first].id < AnonymousIdentityBase {
-		first++
-	}
-	if first == len(writes.entries) {
-		return false
-	}
-	tx.store.mu.RLock()
-	defer tx.store.mu.RUnlock()
-	for i := first; i < len(writes.entries); i++ {
-		if tx.store.anonObjects[writes.entries[i].id] != nil {
-			return true
-		}
-	}
-	return false
-}
-
 // A previous slice can leave empty storage behind for reuse. Renewed
 // transactions create it lazily if they actually read one of those keys.
 func cloneBoundaryReads[K comparable, V any](reads map[K]V) map[K]V {
@@ -91,15 +64,15 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 	verbScans := cloneBoundaryReads(tx.verbScans)
 
 	var taskReads taskRowSet
+	// A published row subsumes its earlier read. Build the carry set
+	// before commit consumes the writes, and use it only on success.
+	for id, row := range tx.taskReads.all {
+		if _, written := tx.StagedTaskRow(id); !written {
+			taskReads.set(id, row)
+		}
+	}
 	var externalEpoch uint64
 	if tx.meta != nil {
-		// A published row subsumes its earlier read. Build the carry set
-		// before commit consumes the writes, and use it only on success.
-		for id, row := range tx.meta.taskReads.all {
-			if _, written := tx.StagedTaskRow(id); !written {
-				taskReads.set(id, row)
-			}
-		}
 		externalEpoch = tx.meta.externalEpoch
 	}
 	// The exclusive boundary orders earlier external reads before the effect.
@@ -204,9 +177,7 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 	next.propertyShapeScans = propertyShapeScans
 	next.verbReads = verbReads
 	next.verbScans = verbScans
-	if taskReads.have {
-		next.ensureMeta().taskReads = taskReads
-	}
+	next.taskReads = taskReads
 	if externalRead {
 		next.NoteExternalRead(externalEpoch)
 	}
@@ -394,19 +365,22 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 	// store.mu.RLock, so readers proceed beside it, plus commitMu from validation
 	// through publication, so two commits that each read what the other writes
 	// cannot both validate against images the other is about to replace. It takes
-	// store.mu.Lock instead when the task has mutated the live store directly, or
-	// when it writes an anonymous object: those live out-of-band in s.anonObjects
-	// with no slot and no history and are changed in place, which only the
-	// exclusive lock keeps away from readers. writesTouchAnon takes store.mu.RLock
-	// only when a write has an anonymous-range id, and releases it before that
-	// Lock (RWMutex is not upgradable).
+	// store.mu.Lock instead when the task has mutated the live store directly.
 	writes := tx.writesByObject()
-	exclusive := tx.liveMutated || tx.writesTouchAnon(&writes)
+	exclusive := tx.liveMutated
 	s := tx.store
+	var trimHistory, didPublish bool
 	if exclusive {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 	} else {
+		// Registered before the publication locks so it runs after their
+		// release, including the task row lock, on a successful publication.
+		defer func() {
+			if didPublish {
+				tx.pruneAfterPublication(&writes, trimHistory)
+			}
+		}()
 		shard := ptrShard(tx)
 		s.mu.RLockShard(shard)
 		defer s.mu.RUnlockShard(shard)
@@ -448,9 +422,7 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 	// it orders this commit against other task-row commits and adds no
 	// exclusion to the object commit above. Nothing is published yet, so a lost
 	// row validation here leaves no trace.
-	hasTaskReads := tx.meta != nil && tx.meta.taskReads.have
-	hasTaskWrites := tx.staged != nil && tx.staged.taskWrites.have
-	if hasTaskReads || hasTaskWrites {
+	if tx.taskReads.have || tx.taskWrites.have {
 		s.tasks.mu.Lock()
 		defer s.tasks.mu.Unlock()
 		rowErr := types.E_NONE
@@ -463,7 +435,8 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 	// Only the exclusive route walks a definer's live children (see
 	// publishStagedLocked). On the shared route, staging recorded a relationship
 	// read on every object it walked, so validation fails if a child joined since.
-	tx.publishStagedLocked(&writes, ts, exclusive)
+	trimHistory = tx.publishStagedLocked(&writes, ts, exclusive)
+	didPublish = true
 	published = tx.publishTaskRowsLocked()
 	if exclusive {
 		isolationprobe.Note("exclusive")

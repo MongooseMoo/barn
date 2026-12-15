@@ -67,11 +67,14 @@ func (s *Store) registerReadTSInShard(readTS uint64) {
 // caller's responsibility (StoreTxn.release uses a once-guard); calling it with a
 // readTS that is not registered is a no-op (defensive — never drives a count
 // negative).
-func (s *Store) deregisterReadTS(readTS uint64) {
+func (s *Store) deregisterReadTS(readTS uint64) bool {
 	sh := &s.readers.shards[readTS&(readTSShardCount-1)]
 	sh.mu.Lock()
+	before := sh.oldest.Load()
 	sh.removeLocked(readTS)
+	advanced := before != sh.oldest.Load()
 	sh.mu.Unlock()
+	return advanced
 }
 
 // oldestLiveReadTS returns a readTS that was registered at some moment during
@@ -139,7 +142,7 @@ func (s *Store) recordNumberedHistory(old *Object, ts uint64) {
 
 // recordNumberedHistoryLocked returns the history after appending old.
 func (h *historyIndex) recordNumberedHistoryLocked(old *Object, ts uint64) []objectHistory {
-	if old == nil || old.anonymous || objectVersion(old) == ts {
+	if old == nil || objectVersion(old) == ts {
 		return nil
 	}
 	entries := withHistoryEntry(h.byID[old.id], objectHistory{ts: objectVersion(old), obj: old})
@@ -375,6 +378,18 @@ func (h *historyIndex) pruneObjectToReadersLocked(id types.ObjID, readers []uint
 	}
 }
 
+func (tx *StoreTxn) pruneAfterPublication(writes *writeSet, trim bool) {
+	s := tx.store
+	if trim {
+		s.prunePublishedHistory(writes)
+	} else if tx.locked || s.history.numberedDue.Load() <= tx.readTS {
+		s.pruneNumberedRetirements()
+	}
+	if tx.locked || s.waifs.due.Load() <= tx.readTS {
+		s.pruneWaifHistory()
+	}
+}
+
 func (s *Store) prunePublishedHistory(writes *writeSet) {
 	floor := s.historyFloor()
 	h := &s.history
@@ -406,7 +421,7 @@ func (s *Store) prunePublishedHistory(writes *writeSet) {
 	}
 }
 
-// recordAnonymousRetirement runs under store.mu.Lock. Advertise the entry
+// recordAnonymousRetirement runs under the publication locks. Advertise the entry
 // before sampling the floor so a concurrent final reader cannot miss it.
 func (s *Store) recordAnonymousRetirement(id types.ObjID, ts uint64) {
 	h := &s.history
@@ -415,7 +430,6 @@ func (s *Store) recordAnonymousRetirement(id types.ObjID, ts uint64) {
 	h.anonymousRetired = append(h.anonymousRetired, anonymousRetirement{id, ts})
 	h.anonymousDue.Store(h.anonymousRetired[0].ts)
 	h.mu.Unlock()
-	s.pruneAnonymousRetirements()
 }
 
 func (s *Store) pruneAnonymousRetirements() {
@@ -433,6 +447,11 @@ func (s *Store) pruneAnonymousRetirements() {
 	h := &s.history
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	// A recycle also replaces the parent images. Use the same exact
+	// floor for any history it just made unreachable.
+	if due := h.numberedDue.Load(); due != 0 && due <= floor {
+		h.pruneNumberedRetirementsLocked(floor)
+	}
 	for len(h.anonymousRetired) > 0 && h.anonymousRetired[0].ts <= floor {
 		delete(h.anonymousRetiredAt, h.anonymousRetired[0].id)
 		h.anonymousRetired = h.anonymousRetired[1:]
@@ -493,8 +512,11 @@ func (tx *StoreTxn) release() {
 	tx.noteEarlyRelease()
 	tx.commitControl = nil
 	if tx.store != nil {
-		tx.store.deregisterReadTS(tx.readTS)
-		tx.store.pruneNumberedRetirements()
+		// Only the last reader at a shard minimum can raise the floor.
+		// That reader drains every eligible retirement in one pass.
+		if tx.store.deregisterReadTS(tx.readTS) {
+			tx.store.pruneNumberedRetirements()
+		}
 		tx.store.pruneAnonymousRetirements()
 		if tx.store.waifs.pending.Load() {
 			tx.store.pruneWaifHistory()

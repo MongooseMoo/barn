@@ -289,10 +289,7 @@ func publishedState(s *Store, ids []types.ObjID) string {
 	defer s.mu.RUnlock()
 	var b strings.Builder
 	for _, id := range ids {
-		obj := s.load(id)
-		if obj == nil {
-			obj = s.anonObjects[id]
-		}
+		obj := s.loadImage(id)
 		if obj == nil {
 			fmt.Fprintf(&b, "#%d absent\n", id)
 			continue

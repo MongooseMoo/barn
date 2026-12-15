@@ -60,8 +60,10 @@ func (tx *StoreTxn) seesAnonymousRetirement(id types.ObjID) bool {
 	if !tx.locked {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
+		s.commitMu.Lock()
+		defer s.commitMu.Unlock()
 	}
-	if !s.ids.anonymousIssued(id) || s.anonObjects[id] != nil {
+	if !s.ids.anonymousIssued(id) || s.anonObjects.load(id) != nil {
 		return false
 	}
 	s.history.mu.Lock()
@@ -266,9 +268,8 @@ func (tx *StoreTxn) SetObjectFlag(objID types.ObjID, flag ObjectFlags, enabled b
 // footprint), saves a detached base in createdObjects for publication, caches a
 // separate read-your-writes image, and stages a commutative children-add on each
 // parent. Commit applies this object's staged writes to the detached base.
-// Anonymous creation is coarse from any txn (out-of-band, no slot: a staged create is
-// published into the numbered directory). Retry-safe: on retry the whole txn is dropped
-// and a fresh id is allocated (the abandoned id is wasted, never a live slot).
+// A numbered create abandoned on retry wastes its id. Anonymous creation
+// publishes immediately in the separate anonymous directory.
 func (tx *StoreTxn) CreateObject(parents []types.ObjID, owner types.ObjID, anonymous ...bool) (types.ObjID, types.ErrorCode) {
 	if len(anonymous) > 0 && anonymous[0] {
 		return tx.store.createAnonymous(parents, owner)

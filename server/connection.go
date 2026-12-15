@@ -135,6 +135,18 @@ func (c *Connection) sendCommandResponse(message string, diagnostic *metrics.Com
 	return c.SendNotification(task.PendingNotification{Message: message, CommandDiagnostic: diagnostic})
 }
 
+// A final response and its suffix are ready together. Keep the suffix out
+// of first-response diagnostics while allowing one transport flush.
+func (c *Connection) sendFinalResponse(message, suffix string, diagnostic *metrics.Command) error {
+	if suffix == "" {
+		return c.sendCommandResponse(message, diagnostic)
+	}
+	return c.SendNotification(
+		task.PendingNotification{Message: message, CommandDiagnostic: diagnostic},
+		task.PendingNotification{Message: suffix},
+	)
+}
+
 // SendNotification queues notes in order and flushes through the last one
 // that is not no-flush, so a run of lines leaves in as few writes as the
 // transport allows. Trailing no-flush notes stay queued. A note the transport
@@ -262,10 +274,11 @@ func (c *Connection) ReadLine() (string, error) {
 	return line, nil
 }
 
-func (c *Connection) recordInput(received time.Time) {
+func (c *Connection) recordInput(received time.Time) types.ObjID {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.lastInput = received
-	c.mu.Unlock()
+	return c.inputPlayerLocked()
 }
 
 // Close closes the connection
@@ -382,8 +395,17 @@ func (c *Connection) IsLoggedIn() bool {
 // inputPlayer is the identity this connection's input runs as: its player once
 // logged in, and its negative connection ID before.
 func (c *Connection) inputPlayer() types.ObjID {
+	player, _ := c.inputIdentity()
+	return player
+}
+
+func (c *Connection) inputIdentity() (types.ObjID, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.inputPlayerLocked(), c.loggedIn
+}
+
+func (c *Connection) inputPlayerLocked() types.ObjID {
 	if c.loggedIn {
 		return c.player
 	}
@@ -422,6 +444,12 @@ func (c *Connection) SetLastInputTaskID(id int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.lastInputTaskID = id
+}
+
+func (c *Connection) outputDelimiters() (string, string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.outputPrefix, c.outputSuffix
 }
 
 // GetOutputPrefix returns the connection's output prefix
