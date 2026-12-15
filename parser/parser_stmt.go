@@ -609,6 +609,13 @@ type braceLookahead struct {
 //
 // p.current is the opening '{'; p.peek is the first token inside it.
 func (p *Parser) optionalScatterAhead() bool {
+	// A scatter starts with a name, optional item, or rest item.
+	// Leave nested braces for their own decision.
+	switch p.peek.Type {
+	case TOKEN_IDENTIFIER, TOKEN_QUESTION, TOKEN_AT:
+	default:
+		return false
+	}
 	if offset := p.current.Position.Offset; offset < p.scannedBracesEnd {
 		_, optional := p.optionalScatters[offset]
 		delete(p.optionalScatters, offset)
