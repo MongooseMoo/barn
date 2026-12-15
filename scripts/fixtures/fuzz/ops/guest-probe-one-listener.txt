@@ -1,0 +1,9 @@
+listener 1 active 0 /barn.slice/barn-fuzz.slice/actions.runner.MongooseMoo.mongoose-barn-fuzz-1.service
+enabled 1 enabled
+listener 2 inactive 0 
+enabled 2 disabled
+listener 3 inactive 0 
+enabled 3 disabled
+listener 4 inactive 0 
+enabled 4 disabled
+slice 32212254720 5356933120

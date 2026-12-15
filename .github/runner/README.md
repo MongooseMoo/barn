@@ -7,10 +7,15 @@ world. Its organization runner group is `barn-bug-discovery`, selected only for
 Routing, workers, acceptance and replenishment all use this group. Do not add its
 listeners to the ordinary `barn` runner pool or the privileged repair workflow.
 
-The guest has 24 virtual CPUs, 32 GiB RAM and a 120 GiB virtual disk. Its host
-service caps memory at 36 GiB without swap and CPU time at 24 logical CPUs
-(`CPUQuota=2400%`), half of the host's 48 logical CPUs, with low CPU and IO
-weight. Four concurrent fuzz jobs use four workers each. A separate 260 GiB
+The guest has 6 virtual CPUs, 8 GiB RAM and a 120 GiB virtual disk. Its host
+service caps memory at 10 GiB without swap and CPU time at 6 logical CPUs
+(`CPUQuota=600%`) of the host's 48, with low CPU and IO weight. It was 24
+CPUs, 32 GiB and four concurrent fuzz jobs until 2026-12-02, when the guest
+was shrunk after a global OOM on the production host; since then only
+listener 1 is enabled (listeners 2 to 4 are disabled in the guest) and
+`FUZZ_MAX_PARALLEL` is 1, so a cycle runs one lane at a time, about 8.5
+hours. `fuzz_ops.py status` reports the three disabled listeners as
+problems; they are this configuration, not a fault. A separate 260 GiB
 loop filesystem bounds guest/base/rollback
 images together. The console journal has its own namespace capped at 256 MiB.
 The host firewall table selects only the `barncompute` account. Public DNS and
