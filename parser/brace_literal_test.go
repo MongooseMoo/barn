@@ -5,9 +5,16 @@ import "testing"
 const literalBraceSource = `{"long literal", "another literal", 3, "four", "five", "six"}`
 
 func TestLiteralBrace(t *testing.T) {
-	p := NewParser(`{1, ({?x} = {})}`)
+	p := NewParser(literalBraceSource)
 	if p.optionalScatterAhead() || p.scannedBracesEnd != 0 {
-		t.Fatal("literal scanned past nested scatter")
+		t.Fatal("literal triggered a speculative scan")
+	}
+	if !NewParser(`{1, ?a} = {};`).optionalScatterAhead() {
+		t.Fatal("invalid first item must retain scatter diagnostics")
+	}
+	p = NewParser(`{1, ({?x} = {})}`)
+	if p.optionalScatterAhead() {
+		t.Fatal("outer list misclassified as a scatter")
 	}
 	for p.current.Type != TOKEN_EOF && p.peek.Type != TOKEN_QUESTION {
 		p.nextToken()
