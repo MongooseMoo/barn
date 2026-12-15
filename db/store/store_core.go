@@ -1142,7 +1142,21 @@ func (s *Store) VisitAliasStrings(objID types.ObjID, fn func(string) bool) {
 	if errCode != types.E_NONE {
 		return
 	}
-	listVal := prop.value
+	visitAliases(prop.value, fn)
+}
+
+// VisitAliasStrings resolves inherited aliases in the caller's snapshot.
+func (tx *StoreTxn) VisitAliasStrings(objID types.ObjID, fn func(string) bool) {
+	if tx.direct {
+		tx.store.VisitAliasStrings(objID, fn)
+		return
+	}
+	if prop, ec := tx.FindProperty(objID, "aliases"); ec == types.E_NONE {
+		visitAliases(prop.Value, fn)
+	}
+}
+
+func visitAliases(listVal types.Value, fn func(string) bool) {
 	if listVal.Type() != types.TYPE_LIST {
 		return
 	}
