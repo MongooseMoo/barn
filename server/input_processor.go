@@ -1066,7 +1066,7 @@ func (p *InputProcessor) processCommand(input command.InputEvent) {
 		return
 	}
 
-	cmd := command.ParsePlayerCommand(p.store, player, location, input.Line)
+	cmd := command.ParseCommand(input.Line)
 	cmd.Diagnostic = input.Diagnostic
 	input.Diagnostic.Classify("command")
 	if len(cmd.Words) == 0 {
@@ -1083,7 +1083,19 @@ func (p *InputProcessor) processCommand(input command.InputEvent) {
 		_ = conn.Send(outputPrefix)
 	}
 
+	// The hook can rename or move an object and decline the command. Match
+	// against the pre-hook world, but only do the scans on fallthrough.
+	var snapshot *dbstore.StoreTxn
+	if cmd.Dobjstr != "" || cmd.Iobjstr != "" {
+		snapshot = p.store.BeginSnapshot(0)
+	}
 	handled, _ := p.callDoCommand(conn.ListenerObject(), player, cmd.Words, input.Line, p.commandTaskStarted(conn, input.Diagnostic))
+	if snapshot != nil {
+		if !handled {
+			cmd.ResolveObjects(snapshot, player, location)
+		}
+		snapshot.Release()
+	}
 	if handled {
 		if outputSuffix != "" {
 			_ = conn.Send(outputSuffix)
