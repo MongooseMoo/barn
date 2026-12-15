@@ -403,10 +403,18 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 	writes := tx.writesByObject()
 	exclusive := tx.liveMutated || tx.writesTouchAnon(&writes)
 	s := tx.store
+	var trimHistory, didPublish bool
 	if exclusive {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 	} else {
+		// Registered before the publication locks so it runs after their
+		// release, including the task row lock, on a successful publication.
+		defer func() {
+			if didPublish {
+				tx.pruneAfterPublication(&writes, trimHistory)
+			}
+		}()
 		shard := ptrShard(tx)
 		s.mu.RLockShard(shard)
 		defer s.mu.RUnlockShard(shard)
@@ -463,7 +471,8 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 	// Only the exclusive route walks a definer's live children (see
 	// publishStagedLocked). On the shared route, staging recorded a relationship
 	// read on every object it walked, so validation fails if a child joined since.
-	tx.publishStagedLocked(&writes, ts, exclusive)
+	trimHistory = tx.publishStagedLocked(&writes, ts, exclusive)
+	didPublish = true
 	published = tx.publishTaskRowsLocked()
 	if exclusive {
 		isolationprobe.Note("exclusive")

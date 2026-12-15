@@ -421,7 +421,7 @@ func (c commitImages) own(obj *Object, dropsRef bool) *Object {
 
 // publishStagedLocked publishes one image per written object, and the staged
 // WAIF images, at ts, the clock's next value; then it moves the clock to ts,
-// prunes history and invalidates the memos the commit changed. The caller holds
+// and invalidates the memos the commit changed. The caller holds
 // store.mu.Lock, or store.mu.RLock and commitMu, and has validated and
 // preflighted writes.
 //
@@ -434,7 +434,7 @@ func (c commitImages) own(obj *Object, dropsRef bool) *Object {
 // writer staged no descendant. A descendant with no staged write joins
 // writes.joined. That walk runs before the property writes, so a staged write to
 // a descendant's slot still lands last.
-func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bool) {
+func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bool) bool {
 	s := tx.store
 	st := tx.staged
 	dirtyHolders := 0
@@ -548,16 +548,6 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 		isolationprobe.Pause("commit/verb-shape-visible")
 	}
 
-	// A reader below the first retirement can still need every just-replaced
-	// image. Its Release will check for complete retirements.
-	if trimNumberedHistory {
-		s.prunePublishedHistory(writes)
-	} else if tx.locked || s.history.numberedDue.Load() <= tx.readTS {
-		s.pruneNumberedRetirements()
-	}
-	if tx.locked || s.waifs.due.Load() <= tx.readTS {
-		s.pruneWaifHistory()
-	}
 	for _, joined := range writes.joined {
 		if joined.refsDirty {
 			dirtyHolders++
@@ -605,6 +595,11 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 		tx.registerWritersLocked()
 	}
 	tx.clearStagedWrites()
+	// Direct writes and live flushes have no shared commit mutex.
+	if walkLive {
+		tx.pruneAfterPublication(writes, trimNumberedHistory)
+	}
+	return trimNumberedHistory
 }
 
 // buildImageForVerbArgs detaches every non-verb facet as a full clone would, but
