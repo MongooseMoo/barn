@@ -126,7 +126,7 @@ func TestReadOnlyCommitKeepsFirstPropertyMemoHitLocal(t *testing.T) {
 	tx.Release()
 	next := s.BeginSnapshotAfter(tx)
 	defer next.Release()
-	if m.firstPropMemoHit[0] != (propResolveKey{}) || next.meta != nil && next.meta.propMemoHits != nil {
+	if m.firstPropMemoHit[0] != (propMemoHit{}) || next.meta != nil && next.meta.propMemoHits != nil {
 		t.Fatal("first memo hit storage survived snapshot handoff")
 	}
 }

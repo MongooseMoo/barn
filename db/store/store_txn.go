@@ -116,8 +116,8 @@ type txnMeta struct {
 	// recorded for this txn. It is dropped wherever the scan marks are.
 	verbMemoSeen map[*verbDispatchMemoEntry]uint8
 	// One shared property memo hit is enough for many read-only slices.
-	firstPropMemoHit [1]propResolveKey
-	propMemoHits     []propResolveKey
+	firstPropMemoHit [1]propMemoHit
+	propMemoHits     []propMemoHit
 	newReads         []propertyReadKey
 	conflicts        []ReadConflict
 	conflictLabel    ConflictLabel
