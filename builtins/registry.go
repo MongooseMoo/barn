@@ -186,7 +186,7 @@ func (r *Registry) install(d Descriptor) {
 	}
 	stored := func(ctx *Execution, args []types.Value) types.Result {
 		sig := entry.signature(ctx)
-		if code, index, expectedType := validateFunctionArgs(*sig, args); code != types.E_NONE {
+		if code, index, expectedType := validateFunctionArgs(sig, args); code != types.E_NONE {
 			return functionArgError(entry.name, *sig, args, code, index, expectedType)
 		}
 		return invoke(ctx, args)
@@ -292,7 +292,7 @@ func (s *Session) dispatch(e *builtinEntry, ctx *Execution, args []types.Value) 
 		}
 	}
 	sig := e.signature(ctx)
-	if code, index, expectedType := validateFunctionArgs(*sig, args); code != types.E_NONE {
+	if code, index, expectedType := validateFunctionArgs(sig, args); code != types.E_NONE {
 		return functionArgError(e.name, *sig, args, code, index, expectedType)
 	}
 	if ctx != nil && ctx.Context != nil && ctx.ReplayTape != nil {
