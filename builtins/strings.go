@@ -939,15 +939,38 @@ func indexFoldChar(s, old string) (start, size int) {
 // LAYER 8.1: REGEX BUILTINS
 // ============================================================================
 
+// Go regexps reject malformed UTF-8 in patterns and treat every bad subject
+// byte as RuneError. Give each raw byte its own private-use rune when the
+// pattern contains such bytes. Each still occupies one MOO character, so
+// index the converted text but return the original subject in the match.
+func mooMatchInputs(subject types.Value, pattern string) (types.Value, string) {
+	if utf8.ValidString(pattern) {
+		return subject, pattern
+	}
+	return types.NewStr(mooRegexpText(subject.Str())), mooRegexpText(pattern)
+}
+
+func mooRegexpText(s string) string {
+	var out strings.Builder
+	for len(s) > 0 {
+		r, size := utf8.DecodeRuneInString(s)
+		if r == utf8.RuneError && size == 1 {
+			r = 0xf0000 + rune(s[0])
+		}
+		out.WriteRune(r)
+		s = s[size:]
+	}
+	return out.String()
+}
+
 // builtinMatch implements match(subject, pattern [, case_matters]) -> list
 // MOO-style regex matching. Returns {start, end, subs, subject} or {} if no match.
 func builtinMatch(ctx *Execution, args []types.Value) types.Result {
-	subject := args[0].Str()
-
 	if args[1].Type() != types.TYPE_STR {
 		return types.Err(types.E_TYPE)
 	}
-	pattern := args[1].Str()
+	text, pattern := mooMatchInputs(args[0], args[1].Str())
+	subject := text.Str()
 
 	// Case-insensitive by default; truthy third argument enables case-sensitive matching.
 	caseSensitive := false
@@ -969,18 +992,17 @@ func builtinMatch(ctx *Execution, args []types.Value) types.Result {
 		return types.Ok(types.NewEmptyList())
 	}
 
-	return types.Ok(buildMatchResult(args[0], types.NewCharView(args[0]), loc))
+	return types.Ok(buildMatchResult(args[0], types.NewCharView(text), loc))
 }
 
 // builtinRmatch implements rmatch(subject, pattern [, case_matters]) -> list
 // Like match but finds the last occurrence.
 func builtinRmatch(ctx *Execution, args []types.Value) types.Result {
-	subject := args[0].Str()
-
 	if args[1].Type() != types.TYPE_STR {
 		return types.Err(types.E_TYPE)
 	}
-	pattern := args[1].Str()
+	text, pattern := mooMatchInputs(args[0], args[1].Str())
+	subject := text.Str()
 
 	// Case-insensitive by default; truthy third argument enables case-sensitive matching.
 	caseSensitive := false
@@ -994,7 +1016,7 @@ func builtinRmatch(ctx *Execution, args []types.Value) types.Result {
 	}
 	var view types.CharView
 	if re.extended == nil {
-		view = types.NewCharView(args[0])
+		view = types.NewCharView(text)
 		singleByte := view.Len() == len(subject)
 		scan := re
 		if !requiresSuffixScan {
@@ -1027,7 +1049,7 @@ func builtinRmatch(ctx *Execution, args []types.Value) types.Result {
 		return types.Ok(types.NewEmptyList())
 	}
 	if re.extended != nil {
-		return types.Ok(buildMatchResult(args[0], types.NewCharView(args[0]), loc))
+		return types.Ok(buildMatchResult(args[0], types.NewCharView(text), loc))
 	}
 	// Drop the greedy-prefix match and promote its wrapper capture to the full
 	// match. The remaining captures are the original MOO pattern's captures.

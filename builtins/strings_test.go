@@ -32,6 +32,27 @@ func TestCommandLiteralRuns(t *testing.T) {
 	}
 }
 
+func TestMatchRawPatternBytes(t *testing.T) {
+	// The pattern built by tostr(chr(255, l), #3) in #2178.
+	const pattern = "\xff\xdb\xdb\"\\#3"
+	ctx := newTestExecution()
+	for _, name := range []string{"match", "rmatch"} {
+		for _, subject := range []string{" ", "\xdb" + pattern[1:], pattern} {
+			got := admitTestBuiltin(name, ctx, strArgs(subject, pattern))
+			if !got.IsNormal() {
+				t.Fatalf("%s(%q, %q) raised %v", name, subject, pattern, got.Error)
+			}
+			if subject != pattern {
+				if got.Val.Len() != 0 {
+					t.Errorf("%s(%q, %q) = %v, want no match", name, subject, pattern, got.Val)
+				}
+			} else if got.Val.Len() != 4 || got.Val.Get(1).Int() != 1 || got.Val.Get(2).Int() != 7 || got.Val.Get(4).Str() != subject {
+				t.Errorf("%s(%q, %q) = %v, want positions 1..7 and original subject", name, subject, pattern, got.Val)
+			}
+		}
+	}
+}
+
 func TestMooPatternPercentEscapesAreLiteralByDefault(t *testing.T) {
 	pattern, _, err := translateMOOPattern("%.", true)
 	if err != nil {
