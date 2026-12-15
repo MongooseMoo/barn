@@ -97,36 +97,37 @@ func (p Spec) Aliases() []string {
 	return append([]string(nil), prepositionDefinitions[p].aliases...)
 }
 
-// ParseAlias parses none, any, or one ordered preposition alias.
-// Matching is case-insensitive.
-func ParseAlias(value string) (Spec, bool) {
-	value = strings.ToLower(value)
-	switch value {
-	case "none":
-		return None, true
-	case "any":
-		return Any, true
-	}
+var aliases, spellings = buildLookups()
+
+func buildLookups() (map[string]Spec, map[string]Spec) {
+	aliases := map[string]Spec{"none": None, "any": Any}
+	all := map[string]Spec{"none": None, "any": Any}
 	for code, definition := range prepositionDefinitions {
+		all[definition.canonical] = Spec(code)
 		for _, alias := range definition.aliases {
-			if value == alias {
-				return Spec(code), true
-			}
+			aliases[alias] = Spec(code)
+			all[alias] = Spec(code)
 		}
+	}
+	return aliases, all
+}
+
+func lookup(table map[string]Spec, value string) (Spec, bool) {
+	if prep, ok := table[value]; ok {
+		return prep, true
+	}
+	if prep, ok := table[strings.ToLower(value)]; ok {
+		return prep, true
 	}
 	return None, false
 }
 
+// ParseAlias parses none, any, or one ordered preposition alias.
+func ParseAlias(value string) (Spec, bool) {
+	return lookup(aliases, value)
+}
+
 // Parse parses an alias or a canonical database spelling.
 func Parse(value string) (Spec, bool) {
-	if prep, ok := ParseAlias(value); ok {
-		return prep, true
-	}
-	value = strings.ToLower(value)
-	for code, definition := range prepositionDefinitions {
-		if value == definition.canonical {
-			return Spec(code), true
-		}
-	}
-	return None, false
+	return lookup(spellings, value)
 }

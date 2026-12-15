@@ -45,6 +45,9 @@ func lookupBeforeDoCommandIntrinsic(verb string) IntrinsicCommand {
 }
 
 func matchesProgramIntrinsic(verb string) bool {
+	if len(verb) < 3 || verb[0] != '.' {
+		return false
+	}
 	verb = strings.ToLower(verb)
 	if !strings.HasPrefix(verb, ".pr") {
 		return false
