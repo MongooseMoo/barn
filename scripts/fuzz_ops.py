@@ -46,7 +46,9 @@ DECISION = re.compile(r"(Submitted one dedicated successor|no successor submitte
 GUEST_PROBE = (
     'for s in 1 2 3 4; do u=actions.runner.MongooseMoo.mongoose-barn-fuzz-$s.service; '
     'printf "listener %s %s %s %s\\n" "$s" "$(systemctl is-active $u)" '
-    '"$(systemctl show $u -p NRestarts --value)" "$(systemctl show $u -p ControlGroup --value)"; done; '
+    '"$(systemctl show $u -p NRestarts --value)" "$(systemctl show $u -p ControlGroup --value)"; '
+    # A disabled listener is switched off on purpose (README: one listener since 2026-12-02).
+    'printf "enabled %s %s\\n" "$s" "$(systemctl is-enabled $u)"; done; '
     'printf "slice %s %s\\n" "$(systemctl show barn-fuzz.slice -p MemoryMax --value)" '
     '"$(systemctl show barn-fuzz.slice -p MemoryCurrent --value)"; '
     # One kernel line per kill, including after a guest reboot within the window.
@@ -95,7 +97,7 @@ def summarize_cycle(run, jobs, now):
 
 def parse_probe(text):
     """The GUEST_PROBE/HOST_PROBE output lines as a dict."""
-    probe = {"listeners": {}, "oom": []}
+    probe = {"listeners": {}, "oom": [], "disabled": []}
     for line in text.splitlines():
         kind, _, rest = line.partition(" ")
         fields = rest.split()
@@ -103,6 +105,9 @@ def parse_probe(text):
             probe["listeners"][int(fields[0])] = {
                 "state": fields[1], "restarts": int(fields[2]) if fields[2:] else None,
                 "cgroup": fields[3] if fields[3:] else None}
+        elif kind == "enabled":
+            if fields[1:] == ["disabled"]:
+                probe["disabled"].append(int(fields[0]))
         elif kind == "slice":
             probe["slice"] = {"memory_max": fields[0], "memory_current": fields[1] if fields[1:] else None}
         elif kind == "oom":
@@ -131,11 +136,14 @@ def decisions(log):
 def verdict(enabled, cycles, runners, probe=None):
     """(one-line state, [problems]) for the chain."""
     problems = []
+    disabled = probe.get("disabled", []) if probe else []
     for runner in runners:
-        if runner["status"] != "online":
+        if runner["status"] != "online" and not runner["name"].endswith(tuple(f"-{s}" for s in disabled)):
             problems.append(f"runner {runner['name']} is {runner['status']}")
     if probe:
         for slot, listener in sorted(probe["listeners"].items()):
+            if slot in disabled:
+                continue
             if listener["state"] != "active":
                 problems.append(f"guest listener {slot} is {listener['state']} "
                                 f"(python scripts/fuzz_ops.py runner restart {slot})")
@@ -250,7 +258,8 @@ def render(status):
     probe = status["probe"]
     if probe:
         for slot, listener in sorted(probe["listeners"].items()):
-            lines.append(f"Guest listener {slot}: {listener['state']}, restarts {listener['restarts']}, "
+            off = ", disabled on purpose" if slot in probe.get("disabled", ()) else ""
+            lines.append(f"Guest listener {slot}: {listener['state']}{off}, restarts {listener['restarts']}, "
                          f"cgroup {listener['cgroup']}.")
         if "slice" in probe:
             lines.append(f"{SLICE}: memory {probe['slice']['memory_current']} of {probe['slice']['memory_max']} bytes.")

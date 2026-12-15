@@ -112,6 +112,20 @@ class FuzzOpsTests(unittest.TestCase):
         _, problems = fuzz_ops.verdict(True, [self.current], online, inside)
         self.assertFalse(any("barn-fuzz.slice" in p for p in problems), problems)
 
+    def test_disabled_listeners_are_configuration_not_problems(self):
+        # Captured 2026-12-15: since the 2026-12-02 shrink only listener 1 is enabled.
+        probe = fuzz_ops.parse_probe(fixture("guest-probe-one-listener.txt"))
+        self.assertEqual(probe["disabled"], [2, 3, 4])
+        runners = [{**r, "status": "online" if r["name"].endswith("-1") else "offline"} for r in self.runners]
+        _, problems = fuzz_ops.verdict(True, [self.current], runners, probe)
+        self.assertEqual(problems, [])
+        # A disabled listener whose runner is still online, or an enabled one
+        # that is down, is still reported.
+        probe["disabled"].remove(2)
+        _, problems = fuzz_ops.verdict(True, [self.current], runners, probe)
+        self.assertIn("runner mongoose-barn-fuzz-2 is offline", problems)
+        self.assertIn("guest listener 2 is inactive (python scripts/fuzz_ops.py runner restart 2)", problems)
+
     def test_failed_listener_and_unbounded_slice_are_problems(self):
         probe = fuzz_ops.parse_probe("listener 2 failed 0 /barn.slice/barn-fuzz.slice/x.service\nslice infinity 0\n")
         _, problems = fuzz_ops.verdict(True, [self.current], [], probe)
