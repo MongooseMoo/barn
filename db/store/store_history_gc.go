@@ -139,7 +139,7 @@ func (s *Store) recordNumberedHistory(old *Object, ts uint64) {
 
 // recordNumberedHistoryLocked returns the history after appending old.
 func (h *historyIndex) recordNumberedHistoryLocked(old *Object, ts uint64) []objectHistory {
-	if old == nil || old.anonymous || objectVersion(old) == ts {
+	if old == nil || objectVersion(old) == ts {
 		return nil
 	}
 	entries := withHistoryEntry(h.byID[old.id], objectHistory{ts: objectVersion(old), obj: old})
@@ -406,7 +406,7 @@ func (s *Store) prunePublishedHistory(writes *writeSet) {
 	}
 }
 
-// recordAnonymousRetirement runs under store.mu.Lock. Advertise the entry
+// recordAnonymousRetirement runs under the publication locks. Advertise the entry
 // before sampling the floor so a concurrent final reader cannot miss it.
 func (s *Store) recordAnonymousRetirement(id types.ObjID, ts uint64) {
 	h := &s.history
@@ -415,7 +415,6 @@ func (s *Store) recordAnonymousRetirement(id types.ObjID, ts uint64) {
 	h.anonymousRetired = append(h.anonymousRetired, anonymousRetirement{id, ts})
 	h.anonymousDue.Store(h.anonymousRetired[0].ts)
 	h.mu.Unlock()
-	s.pruneAnonymousRetirements()
 }
 
 func (s *Store) pruneAnonymousRetirements() {
@@ -433,6 +432,11 @@ func (s *Store) pruneAnonymousRetirements() {
 	h := &s.history
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	// A recycle also replaces the parent images. Use the same exact
+	// floor for any history it just made unreachable.
+	if due := h.numberedDue.Load(); due != 0 && due <= floor {
+		h.pruneNumberedRetirementsLocked(floor)
+	}
 	for len(h.anonymousRetired) > 0 && h.anonymousRetired[0].ts <= floor {
 		delete(h.anonymousRetiredAt, h.anonymousRetired[0].id)
 		h.anonymousRetired = h.anonymousRetired[1:]

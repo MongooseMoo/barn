@@ -204,22 +204,19 @@ func (tx *StoreTxn) ReseedInheritedProperties(objID types.ObjID, oldParents []ty
 			return types.E_INVIND
 		}
 		obj, cached := tx.objects[id]
-		if cached && obj != nil && (tx.owned[id] != 0 || live.anonymous || !sameOutsideProperties(obj, live)) {
+		if staged[id] != nil || (cached && obj != nil && (tx.owned[id] != 0 || !sameOutsideProperties(obj, live))) {
 			// The txn's view of an object it has read keeps its other facets
 			// and takes the live slots; its staged writes are replayed below,
 			// and they change only the properties.
-			if tx.owned[id] == 0 {
+			if obj == nil {
+				obj = tx.privatizeCached(id, live)
+			} else if tx.owned[id] == 0 {
 				obj = tx.privatizeCached(id, obj)
 			}
 			obj.properties = live.properties.clone()
 			tx.owned[id] |= facetProperties
 			obj.propertyVersion = live.propertyVersion
 			obj.propertyShapeVersion = live.propertyShapeVersion
-		} else if live.anonymous {
-			// Anonymous images are mutated in place, so a txn reads a clone
-			// (objectLocked).
-			obj = cloneObjectForReadTxn(live)
-			lazySet(&tx.objects, id, obj)
 		} else {
 			// Published images are immutable, so the txn reads the live one
 			// directly, as objectLocked does. A view it had read differs from

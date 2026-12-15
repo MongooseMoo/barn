@@ -29,7 +29,7 @@ type CheckpointCapture struct {
 
 // CaptureCheckpoint performs no numbered-object or property walk. The short
 // publication exclusion pairs the registered timestamp with directory bounds
-// and owned anonymous images; writers resume before Materialize.
+// and immutable anonymous images; writers resume before Materialize.
 func (s *Store) CaptureCheckpoint(roots []types.Value) *CheckpointCapture {
 	return s.captureCheckpoint(roots, nil)
 }
@@ -49,11 +49,12 @@ func (s *Store) captureCheckpoint(roots []types.Value, ordinary *anonSerializati
 		tx: tx, segments: s.dir.segs(),
 		bound: s.highWater(), maxObject: s.maxObjectID(),
 		count:     s.dir.len(),
-		anonymous: make(map[types.ObjID]*Object, len(s.anonObjects)),
+		anonymous: make(map[types.ObjID]*Object),
 		roots:     cloneValues(roots), pending: cloneValues(s.pendingFinalizations),
 	}
-	for id, obj := range s.anonObjects {
-		c.anonymous[id] = cloneObjectForReadTxn(obj)
+	for slot := range s.anonObjects.all {
+		obj := slot.ptr.Load()
+		c.anonymous[obj.id] = obj
 	}
 	s.directoryAnonymous.Range(func(key, _ any) bool {
 		id := key.(types.ObjID)

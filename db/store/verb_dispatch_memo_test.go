@@ -2,7 +2,6 @@ package store
 
 import (
 	"maps"
-	"sync"
 	"testing"
 
 	"github.com/MongooseMoo/barn/types"
@@ -11,12 +10,13 @@ import (
 // resetVerbDispatchMemoForTest empties the store-level dispatch memo so a test
 // can observe a first-call walk.
 func (s *Store) resetVerbDispatchMemoForTest() {
-	s.dispatch.memo.Store(&sync.Map{})
-	s.dispatch.size.Store(0)
+	for i := range s.dispatch.shards {
+		s.dispatch.shards[i].entries = nil
+	}
 }
 
 func memoHas(s *Store, objID types.ObjID, name string) bool {
-	_, ok := s.verbMemo().Load(verbResolveKey{objID: objID, name: name})
+	_, ok := s.dispatch.load(verbResolveKey{objID: objID, name: name})
 	return ok
 }
 

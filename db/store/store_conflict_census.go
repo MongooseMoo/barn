@@ -527,7 +527,6 @@ func (tx *StoreTxn) SetConflictLabel(obj types.ObjID, verb string) {
 // which says nothing about when this object changed. Every image newer than
 // tx's snapshot is still in history, because tx's read timestamp holds the
 // history floor at or below it. The caller holds store.mu, as validation does.
-// An anonymous object has no history and is not counted.
 //
 // A committer draws its timestamp before it publishes, so a read that samples
 // the clock inside that window sees the rewrite's timestamp without its image
@@ -566,7 +565,7 @@ func (tx *StoreTxn) propertyWasStaleAtRead(key propertyReadKey, read uint64) (st
 			return at <= sampled, true
 		}
 	}
-	if live := s.load(key.objID); live != nil {
+	if live := s.loadImage(key.objID); live != nil {
 		if at, found := rewrittenAt(live); found {
 			return at <= sampled, true
 		}

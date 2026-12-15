@@ -749,8 +749,8 @@ func (tx *StoreTxn) VisitWaifValues(visit func(types.Value)) {
 
 // VisitPrivatePropertyValues visits every property value only this
 // transaction holds: the writes it has staged and not yet published, on
-// numbered and anonymous objects alike, and its read copies of anonymous
-// objects, which are mutated in place and keep no history. The owner
+// numbered and anonymous objects alike, and its anonymous read images,
+// which may outlive their retired identity. The owner
 // goroutine must not be using the transaction meanwhile.
 func (tx *StoreTxn) VisitPrivatePropertyValues(visit func(types.Value)) {
 	if tx == nil || tx.direct || tx.released.Load() {
@@ -785,7 +785,7 @@ func (tx *StoreTxn) VisitSnapshotHistoryValues(visit func(types.Value)) {
 	s.mu.RLock()
 	s.history.mu.Lock()
 	for id, entries := range s.history.byID {
-		if live := s.load(id); live != nil && objectVersion(live) <= tx.readTS {
+		if live := s.loadImage(id); live != nil && objectVersion(live) <= tx.readTS {
 			continue
 		}
 		for i := len(entries) - 1; i >= 0; i-- {
