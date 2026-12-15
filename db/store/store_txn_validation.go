@@ -99,8 +99,11 @@ func (tx *StoreTxn) validateReadsLocked() types.ErrorCode {
 // (overlapsHold), that mutated the live store itself, or that carries reads
 // made on an earlier snapshot is always checked in full.
 func (tx *StoreTxn) snapshotStillCurrentLocked() bool {
-	return !tx.overlapsHold && !tx.liveMutated && !tx.carriedReads && tx.readTS != 0 &&
-		tx.store.clock.Load() == tx.readTS
+	return tx.singleSnapshot() && tx.store.clock.Load() == tx.readTS
+}
+
+func (tx *StoreTxn) singleSnapshot() bool {
+	return !tx.overlapsHold && !tx.liveMutated && !tx.carriedReads && tx.readTS != 0
 }
 
 func (tx *StoreTxn) validatePlayerReadLocked(errCode *types.ErrorCode) {

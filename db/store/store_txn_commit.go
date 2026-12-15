@@ -91,15 +91,15 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 	verbScans := cloneBoundaryReads(tx.verbScans)
 
 	var taskReads taskRowSet
+	// A published row subsumes its earlier read. Build the carry set
+	// before commit consumes the writes, and use it only on success.
+	for id, row := range tx.taskReads.all {
+		if _, written := tx.StagedTaskRow(id); !written {
+			taskReads.set(id, row)
+		}
+	}
 	var externalEpoch uint64
 	if tx.meta != nil {
-		// A published row subsumes its earlier read. Build the carry set
-		// before commit consumes the writes, and use it only on success.
-		for id, row := range tx.meta.taskReads.all {
-			if _, written := tx.StagedTaskRow(id); !written {
-				taskReads.set(id, row)
-			}
-		}
 		externalEpoch = tx.meta.externalEpoch
 	}
 	// The exclusive boundary orders earlier external reads before the effect.
@@ -204,9 +204,7 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 	next.propertyShapeScans = propertyShapeScans
 	next.verbReads = verbReads
 	next.verbScans = verbScans
-	if taskReads.have {
-		next.ensureMeta().taskReads = taskReads
-	}
+	next.taskReads = taskReads
 	if externalRead {
 		next.NoteExternalRead(externalEpoch)
 	}
@@ -448,9 +446,7 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 	// it orders this commit against other task-row commits and adds no
 	// exclusion to the object commit above. Nothing is published yet, so a lost
 	// row validation here leaves no trace.
-	hasTaskReads := tx.meta != nil && tx.meta.taskReads.have
-	hasTaskWrites := tx.staged != nil && tx.staged.taskWrites.have
-	if hasTaskReads || hasTaskWrites {
+	if tx.taskReads.have || tx.taskWrites.have {
 		s.tasks.mu.Lock()
 		defer s.tasks.mu.Unlock()
 		rowErr := types.E_NONE

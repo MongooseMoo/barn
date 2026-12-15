@@ -50,14 +50,6 @@ type txnStagedWrites struct {
 	createdObjects            map[types.ObjID]*Object
 	createdOver               map[types.ObjID]*Object // numbered tombstones the staged creates may replace
 	recycleWrites             map[types.ObjID]bool
-	taskWrites                taskRowSet
-}
-
-func (s *txnStagedWrites) empty() bool {
-	return len(s.scalarWrites) == 0 && len(s.relationshipWrites) == 0 && len(s.propertyDefines) == 0 &&
-		len(s.propertyDefinitionDeletes) == 0 && len(s.propertyRenames) == 0 && len(s.propertyDeletes) == 0 &&
-		len(s.verbWrites) == 0 && len(s.verbDeletes) == 0 && len(s.createdObjects) == 0 &&
-		len(s.recycleWrites) == 0 && !s.taskWrites.have
 }
 
 func (s *txnStagedWrites) hasObjectWrites() bool {
@@ -93,8 +85,7 @@ func (s *txnStagedWrites) clear() {
 }
 
 // txnMeta holds cold per-transaction metadata (escalation grants, commit hooks,
-// memo hit lists, task-row reads, conflicts, and conflict labels) lazily so
-// BeginSnapshot allocates only the compact 256-byte StoreTxn header.
+// memo hit lists, conflicts, and conflict labels) lazily.
 type txnMeta struct {
 	// playersReadThrough advances across this transaction's own coarse player
 	// mutations without replacing the timestamp used to read other objects.
@@ -103,12 +94,9 @@ type txnMeta struct {
 	grantSeq           uint64 // Store.exclusiveGrantSeq of exclusiveGrant while gateExempt
 	gateWait           func(time.Duration, bool)
 	commitContext      context.Context
-	// taskReads holds the first observed row and its validation version
-	// (zero for a missing row). Renewals that carry reads copy this set.
-	taskReads     taskRowSet
-	externalEpoch uint64
-	holdClock     uint64
-	verbMemoHits  []verbResolveKey
+	externalEpoch      uint64
+	holdClock          uint64
+	verbMemoHits       []verbResolveKey
 
 	objectEstimate objectByteEstimate
 
@@ -174,12 +162,15 @@ type StoreTxn struct {
 	staged         *txnStagedWrites
 	meta           *txnMeta
 	commitControl  *CommitControl
+	// A normal task reads and finishes its own row even on a read-only
+	// slice. Keep those entries inline without allocating meta or staged.
+	taskReads, taskWrites taskRowSet
 	// diag records sites and values for the census; it is set only on a
 	// transaction begun with tracking on (store_conflict_diag.go).
 	diag        *txnConflictDiag
 	terminalErr types.ErrorCode
 
-	// Compact flags packed together to keep StoreTxn within the 256-byte size class.
+	// Compact flags packed together.
 	// released guards the readTS deregistration (history GC) so the floor
 	// registration is removed exactly once however many times Release is
 	// called. See store_history_gc.go.
@@ -524,7 +515,7 @@ func (tx *StoreTxn) readPublishedAfter(clock uint64) bool {
 }
 
 func (tx *StoreTxn) hasStagedWrites() bool {
-	return tx != nil && (tx.hasObjectWrites() || (tx.staged != nil && tx.staged.taskWrites.have))
+	return tx != nil && (tx.hasObjectWrites() || tx.taskWrites.have)
 }
 
 // hasObjectWrites reports staged writes other than task rows.

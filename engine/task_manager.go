@@ -310,6 +310,7 @@ func (m *TaskManager) withBackgroundQueueSlot(txn *dbstore.StoreTxn, programmer 
 		return false
 	}
 	if limit >= 0 {
+		defer txn.ObserveTaskQueue()()
 		for _, t := range m.Unfinished() {
 			if owner, queued := t.BackgroundQueueOwner(); !queued || owner != programmer {
 				continue
