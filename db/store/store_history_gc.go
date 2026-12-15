@@ -67,11 +67,14 @@ func (s *Store) registerReadTSInShard(readTS uint64) {
 // caller's responsibility (StoreTxn.release uses a once-guard); calling it with a
 // readTS that is not registered is a no-op (defensive — never drives a count
 // negative).
-func (s *Store) deregisterReadTS(readTS uint64) {
+func (s *Store) deregisterReadTS(readTS uint64) bool {
 	sh := &s.readers.shards[readTS&(readTSShardCount-1)]
 	sh.mu.Lock()
+	before := sh.oldest.Load()
 	sh.removeLocked(readTS)
+	advanced := before != sh.oldest.Load()
 	sh.mu.Unlock()
+	return advanced
 }
 
 // oldestLiveReadTS returns a readTS that was registered at some moment during
@@ -375,6 +378,18 @@ func (h *historyIndex) pruneObjectToReadersLocked(id types.ObjID, readers []uint
 	}
 }
 
+func (tx *StoreTxn) pruneAfterPublication(writes *writeSet, trim bool) {
+	s := tx.store
+	if trim {
+		s.prunePublishedHistory(writes)
+	} else if tx.locked || s.history.numberedDue.Load() <= tx.readTS {
+		s.pruneNumberedRetirements()
+	}
+	if tx.locked || s.waifs.due.Load() <= tx.readTS {
+		s.pruneWaifHistory()
+	}
+}
+
 func (s *Store) prunePublishedHistory(writes *writeSet) {
 	floor := s.historyFloor()
 	h := &s.history
@@ -497,8 +512,11 @@ func (tx *StoreTxn) release() {
 	tx.noteEarlyRelease()
 	tx.commitControl = nil
 	if tx.store != nil {
-		tx.store.deregisterReadTS(tx.readTS)
-		tx.store.pruneNumberedRetirements()
+		// Only the last reader at a shard minimum can raise the floor.
+		// That reader drains every eligible retirement in one pass.
+		if tx.store.deregisterReadTS(tx.readTS) {
+			tx.store.pruneNumberedRetirements()
+		}
 		tx.store.pruneAnonymousRetirements()
 		if tx.store.waifs.pending.Load() {
 			tx.store.pruneWaifHistory()
