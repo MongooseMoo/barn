@@ -81,11 +81,16 @@ func (t *State) BeginCPUExecution() bool {
 	}
 	clock, err := t.cpu.worker.bind()
 	if err == nil {
+		wall := time.Now()
 		var now time.Duration
 		now, err = clock.readOwner()
 		if err == nil {
 			t.cpu.clock, t.cpu.started, t.cpu.active = clock, now, true
-			t.cpu.wallStarted = time.Now()
+			t.cpu.wallStarted = wall
+			remaining := time.Duration(t.SecondsLimit*float64(time.Second)) - t.cpu.spent
+			if remaining > cpuClockSlack {
+				t.cpuCheckAt.Store(int64(wall.Sub(cpuEpoch) + (remaining - cpuClockSlack)))
+			}
 			return true
 		}
 		if t.cpu.worker != nil {
@@ -105,6 +110,7 @@ func (t *State) EndCPUExecution() {
 	if !t.cpu.active {
 		return
 	}
+	t.cpuCheckAt.Store(0)
 	now, err := t.cpu.clock.readOwner()
 	if err != nil {
 		t.cpu.failed = true
@@ -151,6 +157,8 @@ func (t *State) SecondsLeft() float64 {
 // two readings can differ by more than the wall time between them.
 const cpuClockSlack = 100 * time.Millisecond
 
+var cpuEpoch = time.Now()
+
 // SecondsLeftAtLeast reports whether SecondsLeft() >= n. yin() asks this on
 // every call; while the wall time since the slice started leaves at least n
 // seconds, the CPU balance must too, and the thread CPU clock (a system call
@@ -171,6 +179,11 @@ func (t *State) SecondsLeftAtLeast(n int64) bool {
 
 // SecondsExhausted reports whether the task has spent its CPU seconds limit.
 func (t *State) SecondsExhausted() bool {
+	// The monotonic bound can only prove there is time left. Once it
+	// expires, waiting or descheduling must not count as user CPU.
+	if until := t.cpuCheckAt.Load(); until > 0 && time.Since(cpuEpoch) < time.Duration(until) {
+		return false
+	}
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
 	return t.cpuTimeLeftLocked() <= 0

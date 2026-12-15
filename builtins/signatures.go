@@ -84,30 +84,29 @@ func flagArg(v types.Value) (truth, ok bool) {
 	return v.Truthy(), true
 }
 
-func validateFunctionArgs(sig Signature, args []types.Value) (code types.ErrorCode, index int, expectedType int64) {
+func validateFunctionArgs(sig *Signature, args []types.Value) (code types.ErrorCode, index int, expectedType int64) {
 	if int64(len(args)) < sig.MinArgs {
 		return types.E_ARGS, 0, 0
 	}
 	if sig.MaxArgs >= 0 && int64(len(args)) > sig.MaxArgs {
 		return types.E_ARGS, 0, 0
 	}
+positions:
 	for i, expected := range sig.ArgTypes {
 		if i >= len(args) {
 			break
 		}
-		matchedAlternative := false
-		for _, alternative := range sig.Alternatives[i] {
-			if valueMatchesFunctionArgType(args[i], alternative) {
-				matchedAlternative = true
-				break
-			}
-		}
-		if matchedAlternative {
+		if valueMatchesFunctionArgType(args[i], expected) {
 			continue
 		}
-		if !valueMatchesFunctionArgType(args[i], expected) {
-			return types.E_TYPE, i, expected
+		if len(sig.Alternatives) != 0 {
+			for _, alternative := range sig.Alternatives[i] {
+				if valueMatchesFunctionArgType(args[i], alternative) {
+					continue positions
+				}
+			}
 		}
+		return types.E_TYPE, i, expected
 	}
 	if sig.VariadicType != nil {
 		for i := len(sig.ArgTypes); i < len(args); i++ {
