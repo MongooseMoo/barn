@@ -25,9 +25,10 @@ func (l *Lexer) readString() Token {
 	if end := strings.IndexAny(content, "\"\\\n\x00"); end >= 0 && content[end] == '"' {
 		// The parsed literal can outlive this lexer and the joined source.
 		tok.Literal = strings.Clone(content[:end])
-		for range end + 1 {
-			l.readChar()
-		}
+		// IndexAny ruled out newlines through the closing quote.
+		l.readPosition += end
+		l.column += end
+		l.readChar()
 		tok.Value = l.input[start:l.position]
 		return tok
 	}

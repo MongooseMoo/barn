@@ -291,7 +291,23 @@ func IsIdentifier(name string) bool {
 			return false
 		}
 	}
-	return LookupKeyword(strings.ToLower(name)) == TOKEN_IDENTIFIER && !isErrorName(strings.ToUpper(name))
+	return identifierKeyword(name) == TOKEN_IDENTIFIER && !isErrorName(strings.ToUpper(name))
+}
+
+// Both callers have already restricted the identifier to ASCII.
+func identifierKeyword(name string) TokenType {
+	var folded [8]byte
+	if len(name) < 2 || len(name) > len(folded) {
+		return TOKEN_IDENTIFIER
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		folded[i] = c
+	}
+	return LookupKeyword(string(folded[:len(name)]))
 }
 
 // LookupKeyword checks if an identifier is a keyword

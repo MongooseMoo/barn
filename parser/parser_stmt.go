@@ -609,6 +609,12 @@ type braceLookahead struct {
 //
 // p.current is the opening '{'; p.peek is the first token inside it.
 func (p *Parser) optionalScatterAhead() bool {
+	// Even an invalid first item can precede an optional target and
+	// requires scatter-specific diagnostics. Only a missing '?' rules
+	// the production out. Quoted '?' bytes merely cause extra lookahead.
+	if p.lastQuestion <= p.current.Position.Offset {
+		return false
+	}
 	if offset := p.current.Position.Offset; offset < p.scannedBracesEnd {
 		_, optional := p.optionalScatters[offset]
 		delete(p.optionalScatters, offset)
