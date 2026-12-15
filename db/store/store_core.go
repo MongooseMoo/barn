@@ -58,6 +58,16 @@ func (m *shardedRWMutex) RUnlock()               { m.shards[0].mu.RUnlock() }
 func (m *shardedRWMutex) RLockShard(s uintptr)   { m.readShard(s).RLock() }
 func (m *shardedRWMutex) RUnlockShard(s uintptr) { m.readShard(s).RUnlock() }
 
+// lockReader returns the actual shard acquired. A growing goroutine stack
+// may move between acquisition and release, so never recompute it at unlock.
+func (m *shardedRWMutex) lockReader() *sync.RWMutex {
+	var local byte
+	p := uintptr(unsafe.Pointer(&local))
+	shard := m.readShard((p >> 12) ^ (p >> 18))
+	shard.RLock()
+	return shard
+}
+
 func (m *shardedRWMutex) readShard(s uintptr) *sync.RWMutex {
 	return &m.shards[s&(rwLockShardCount-1)].mu
 }
@@ -414,7 +424,8 @@ type Store struct {
 	// transaction, but it reads what is published now and records nothing, and
 	// each write is staged on a private transaction and published at once
 	// (writeNow). It never accumulates transaction state.
-	directTxn StoreTxn
+	directTxn   StoreTxn
+	taskOptions [7]atomic.Pointer[directOption]
 	// writer is that private transaction: writeNow resets and uses it under
 	// mu.Lock, so one writer serves every direct write (lockedWriter).
 	writer StoreTxn
@@ -1141,8 +1152,7 @@ func (tx *StoreTxn) CoarseObjectsOwnedBy(owner types.ObjID) []types.ObjID {
 // object or a missing or non-list value. fn runs under the store read lock and
 // must not call back into the store.
 func (s *Store) VisitAliasStrings(objID types.ObjID, fn func(string) bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	defer s.mu.lockReader().RUnlock()
 
 	_, prop, errCode := s.findPropertyLocked(objID, "aliases")
 	if errCode != types.E_NONE {

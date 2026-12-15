@@ -52,8 +52,7 @@ type ResolvedVerb struct {
 }
 
 func (s *Store) HasLocalVerb(objID types.ObjID, name string) bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	defer s.mu.lockReader().RUnlock()
 
 	obj := s.liveObjectLocked(objID)
 	if obj == nil {
@@ -68,8 +67,7 @@ func (s *Store) HasLocalVerb(objID types.ObjID, name string) bool {
 }
 
 func (s *Store) HasVerbNameInAncestry(objID types.ObjID, name string) bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	defer s.mu.lockReader().RUnlock()
 
 	visited := make(map[types.ObjID]bool)
 	queue := []types.ObjID{objID}
@@ -106,8 +104,7 @@ func (s *Store) HasVerbNameInAncestry(objID types.ObjID, name string) bool {
 // verbs in definition order. match runs under the store's read lock and must not
 // call the store.
 func (s *Store) FindVerbInAncestry(objID types.ObjID, match func(VerbView) bool) (VerbCandidate, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	defer s.mu.lockReader().RUnlock()
 
 	var visitedBuf, stackBuf [8]types.ObjID
 	visited := visitedBuf[:0]
