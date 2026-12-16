@@ -16,7 +16,7 @@ func TestFirstWriteMemo(t *testing.T) {
 		if ec := tx.SetPropertyValue(2, "p", types.NewInt(1)); ec != types.E_NONE {
 			t.Fatal(ec)
 		}
-		if tx.usedVerbMemo || len(tx.verbScans) != 3 {
+		if tx.usedVerbMemo || tx.verbScans.len() != 3 {
 			t.Fatalf("shape clock=%v, scans=%v", tx.usedVerbMemo, tx.verbScans)
 		}
 		want := types.E_NONE
@@ -41,7 +41,7 @@ func TestFirstWriteMemoProperty(t *testing.T) {
 		t.Fatalf("expected inherited hit, got %v", ec)
 	}
 	writeW(t, tx, 1)
-	if tx.usedPropMemo || len(tx.propertyReads) < 3 {
+	if tx.usedPropMemo || tx.propertyReads.len() < 3 {
 		t.Fatalf("incomplete property path %v", tx.propertyReads)
 	}
 }

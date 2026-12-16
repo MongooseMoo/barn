@@ -139,19 +139,19 @@ func TestReadOnlyTransactionLoadsObjectsLazily(t *testing.T) {
 	}
 
 	tx := store.BeginSnapshot(0)
-	if got := len(tx.objects); got != 0 {
+	if got := tx.objects.len(); got != 0 {
 		t.Fatalf("BeginSnapshot cached %d objects, want 0", got)
 	}
 	if _, errCode := tx.ObjectName(0); errCode != types.E_NONE {
 		t.Fatalf("ObjectName failed: %v", errCode)
 	}
-	if got := len(tx.objects); got != 1 {
+	if got := tx.objects.len(); got != 1 {
 		t.Fatalf("after one object read cached %d objects, want 1", got)
 	}
 	if _, errCode := tx.Children(0); errCode != types.E_NONE {
 		t.Fatalf("Children failed: %v", errCode)
 	}
-	if got := len(tx.objects); got != 1 {
+	if got := tx.objects.len(); got != 1 {
 		t.Fatalf("relationship read cached %d objects, want still 1", got)
 	}
 }
@@ -171,7 +171,7 @@ func TestTransactionChildrenTracksRelationshipRead(t *testing.T) {
 	}
 
 	live := store.load(0)
-	if got := tx.relationshipReads[0]; got != live.relationshipVersion {
+	if got := tx.relationshipReads.value(0); got != live.relationshipVersion {
 		t.Fatalf("relationship read version = %d, want %d", got, live.relationshipVersion)
 	}
 }
@@ -227,11 +227,11 @@ func TestHasAncestorWalksMultipleInheritanceAndTracksReads(t *testing.T) {
 		t.Fatal("HasAncestor(#3, #0) = false, want true")
 	}
 	for _, id := range []types.ObjID{3, 1, 2} {
-		if _, ok := tx.relationshipReads[id]; !ok {
+		if _, ok := tx.relationshipReads.get(id); !ok {
 			t.Errorf("walk did not record a relationship read of #%d", id)
 		}
 	}
-	if got := len(tx.relationshipReads); got != 3 {
+	if got := tx.relationshipReads.len(); got != 3 {
 		t.Errorf("walk recorded %d relationship reads, want 3", got)
 	}
 }
@@ -266,11 +266,11 @@ func TestHierarchyWalkOrderAndRelationshipReads(t *testing.T) {
 		if code != types.E_NONE || !slices.Equal(got, want) {
 			t.Fatalf("Ancestors = %v, %v, want %v", got, code, want)
 		}
-		if len(tx.relationshipReads) != len(want)+1 {
+		if tx.relationshipReads.len() != len(want)+1 {
 			t.Fatalf("unexpected relationship reads: %v", tx.relationshipReads)
 		}
 		for _, id := range append(want, diamond) {
-			if _, ok := tx.relationshipReads[id]; !ok {
+			if _, ok := tx.relationshipReads.get(id); !ok {
 				t.Errorf("missing relationship read of #%d", id)
 			}
 		}
@@ -284,11 +284,11 @@ func TestHierarchyWalkOrderAndRelationshipReads(t *testing.T) {
 		if code != types.E_NONE || !slices.Equal(got, wantDescendants) {
 			t.Fatalf("Descendants = %v, %v, want %v", got, code, wantDescendants)
 		}
-		if len(tx.relationshipReads) != len(wantDescendants) {
+		if tx.relationshipReads.len() != len(wantDescendants) {
 			t.Fatalf("unexpected relationship reads: %v", tx.relationshipReads)
 		}
 		for _, id := range wantDescendants {
-			if _, ok := tx.relationshipReads[id]; !ok {
+			if _, ok := tx.relationshipReads.get(id); !ok {
 				t.Errorf("missing relationship read of #%d", id)
 			}
 		}
@@ -1851,10 +1851,10 @@ func TestTransactionFindVerbTracksReadAndScan(t *testing.T) {
 
 	live := store.load(0)
 	verb := live.verbList[0]
-	if got, ok := tx.verbReads[verbKey{objID: 0, id: verb.id}]; !ok || got != verb.version {
+	if got, ok := tx.verbReads.get(verbKey{objID: 0, id: verb.id}); !ok || got != verb.version {
 		t.Fatalf("verb read version = %d, want %d", got, verb.version)
 	}
-	if got := tx.verbScans[0]; got != live.verbVersion {
+	if got := tx.verbScans.value(0); got != live.verbVersion {
 		t.Fatalf("verb scan version = %d, want %d", got, live.verbVersion)
 	}
 }
@@ -1875,10 +1875,10 @@ func TestTransactionVerbByIndexTracksReadAndScan(t *testing.T) {
 
 	live := store.load(0)
 	verb := live.verbList[0]
-	if got, ok := tx.verbReads[verbKey{objID: 0, id: verb.id}]; !ok || got != verb.version {
+	if got, ok := tx.verbReads.get(verbKey{objID: 0, id: verb.id}); !ok || got != verb.version {
 		t.Fatalf("verb read version = %d, want %d", got, verb.version)
 	}
-	if got := tx.verbScans[0]; got != live.verbVersion {
+	if got := tx.verbScans.value(0); got != live.verbVersion {
 		t.Fatalf("verb scan version = %d, want %d", got, live.verbVersion)
 	}
 }

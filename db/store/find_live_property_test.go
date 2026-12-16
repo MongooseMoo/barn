@@ -66,7 +66,7 @@ func requireSameLookup(t *testing.T, what string, want, got liveLookup) {
 
 func requireSameScalarReads(t *testing.T, what string, want, got *StoreTxn) {
 	t.Helper()
-	if !maps.Equal(want.scalarReads, got.scalarReads) {
+	if !maps.Equal(want.scalarReads.cloneMap(), got.scalarReads.cloneMap()) {
 		t.Fatalf("%s: scalarReads = %v, want %v", what, got.scalarReads, want.scalarReads)
 	}
 }
@@ -155,7 +155,7 @@ func TestFindLivePropertyRenewingRenewsAStaleHotRead(t *testing.T) {
 	if got := view.Value.Int(); got != 7 {
 		t.Fatalf("hot read after renewal = %d, want the committed 7", got)
 	}
-	if _, ok := next.scalarReads[counter]; !ok {
+	if _, ok := next.scalarReads.get(counter); !ok {
 		t.Fatalf("renewed transaction lost the existence read of #%d", counter)
 	}
 }

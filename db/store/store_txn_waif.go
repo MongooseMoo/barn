@@ -764,7 +764,7 @@ func (tx *StoreTxn) VisitPrivatePropertyValues(visit func(types.Value)) {
 			visit(define.prop.value)
 		}
 	}
-	for _, obj := range tx.objects {
+	for _, obj := range tx.objects.all {
 		if obj != nil && obj.anonymous {
 			visitFinalizableProperties(obj, visit)
 		}

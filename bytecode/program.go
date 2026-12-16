@@ -18,8 +18,18 @@ const MaxLocals = 256
 // TRY_EXCEPT_LOCAL_WIDE and FORK_LOCAL_WIDE also fit.
 const MaxWideLocals = 1<<16 - 1
 
+// ProgramFlags are conservative compile-time hints, never authority to
+// publish an unvalidated write. Zero means unknown.
+type ProgramFlags uint8
+
+const (
+	ProgramNoDirectWrites ProgramFlags = 1 << iota
+	ProgramLeafReadOnly
+)
+
 // Program represents compiled bytecode
 type Program struct {
+	Flags ProgramFlags
 	// BuiltinLayout binds compiled IDs to their registry layout. Zero is reserved
 	// for deliberately hand-assembled bytecode, not compiler output.
 	BuiltinLayout [32]byte
@@ -172,6 +182,39 @@ func asciiFoldEqual(lower, s string) bool {
 		}
 	}
 	return true
+}
+
+// ClassifyEffects classifies finished compiler output in one pass. Unknown
+// builtin IDs, implementation-owned effects and non-pure descriptors cannot
+// prove a read-only leaf. Calls into MOO may write indirectly.
+func (p *Program) ClassifyEffects(pure []bool) {
+	flags := ProgramNoDirectWrites | ProgramLeafReadOnly
+	p.Flags = 0
+	for ip := 0; ip < len(p.Code); {
+		op := OpCode(p.Code[ip])
+		rest := p.Code[ip+1:]
+		n := instructionOperandCount(op, rest)
+		if n < 0 || n > len(rest) {
+			return
+		}
+		switch op {
+		case OP_SET_PROP, OP_SET_PROP_WIDE, OP_SET_PROP_DYNAMIC, OP_SET_PROP_KEYED,
+			OP_FORK, OP_FORK_WIDE, OP_FORK_LOCAL_WIDE:
+			return
+		case OP_CALL_VERB, OP_CALL_VERB_WIDE, OP_CALL_VERB_DYNAMIC, OP_PASS:
+			flags &^= ProgramLeafReadOnly
+		case OP_CALL_BUILTIN, OP_CALL_BUILTIN_WIDE:
+			id := int(rest[0])
+			if op == OP_CALL_BUILTIN_WIDE {
+				id = id<<8 | int(rest[1])
+			}
+			if id >= len(pure) || !pure[id] {
+				return
+			}
+		}
+		ip += 1 + n
+	}
+	p.Flags = flags
 }
 
 // ClassifyPropertyConstants fills BuiltinPropertyConstants from Constants.

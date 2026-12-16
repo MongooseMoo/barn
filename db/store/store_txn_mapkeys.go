@@ -75,7 +75,7 @@ func (st *mapKeyState) wrote(key types.Value) bool {
 // slot recorded yet. A staged non-keyed write disqualifies the slot too: the
 // transaction then reads its own value and depends on nothing more.
 func (tx *StoreTxn) keyedSlot(objID types.ObjID, name string) (string, Property, bool) {
-	if tx == nil || tx.direct || tx.store == nil || tx.liveMutated {
+	if tx == nil || tx.readOnlyMode || tx.direct || tx.store == nil || tx.liveMutated {
 		return "", Property{}, false
 	}
 	obj := tx.object(objID)
@@ -87,7 +87,7 @@ func (tx *StoreTxn) keyedSlot(objID types.ObjID, name string) (string, Property,
 		return "", Property{}, false
 	}
 	rkey := propertyReadKey{objID: objID, name: actualName}
-	if _, whole := tx.propertyReads[rkey]; whole {
+	if _, whole := tx.propertyReads.get(rkey); whole {
 		return "", Property{}, false
 	}
 	// A slot this transaction defined, or on an object it created, is its own:
@@ -294,8 +294,8 @@ func (tx *StoreTxn) degradeMapKeysVia(via DegradePath) {
 // degradeMapKey turns the keyed dependency on one slot into a whole read, made
 // by path via.
 func (tx *StoreTxn) degradeMapKey(rkey propertyReadKey, st *mapKeyState, via DegradePath) {
-	if _, whole := tx.propertyReads[rkey]; !whole {
-		lazySet(&tx.propertyReads, rkey, st.version)
+	if _, whole := tx.propertyReads.get(rkey); !whole {
+		tx.propertyReads.set(rkey, st.version)
 		if tx.diag != nil {
 			// The whole read is at st.version, whose value is the baseline.
 			tx.diag.noteRead(rkey, &Property{value: st.baseline})
@@ -323,7 +323,7 @@ func (tx *StoreTxn) boundaryMapKeys() map[propertyReadKey]*mapKeyState {
 			tx.degradeMapKey(rkey, st, DegradeBoundary)
 			continue
 		}
-		if _, whole := tx.propertyReads[rkey]; whole {
+		if _, whole := tx.propertyReads.get(rkey); whole {
 			continue
 		}
 		c := &mapKeyState{name: st.name, reads: slices.Clone(st.reads)}
@@ -355,7 +355,7 @@ func (tx *StoreTxn) carryBoundaryMapKeys(carried map[propertyReadKey]*mapKeyStat
 			continue
 		}
 		if prop.clear || prop.value.Type() != types.TYPE_MAP {
-			lazySet(&tx.propertyReads, rkey, prop.version)
+			tx.propertyReads.set(rkey, prop.version)
 			continue
 		}
 		c.owner, c.perms, c.version, c.baseline = prop.owner, prop.perms, prop.version, prop.value
@@ -370,7 +370,7 @@ func (tx *StoreTxn) validateMapKeysLocked(first *types.ErrorCode) {
 		return
 	}
 	for rkey, st := range tx.mapKeys {
-		if _, whole := tx.propertyReads[rkey]; whole {
+		if _, whole := tx.propertyReads.get(rkey); whole {
 			continue
 		}
 		c := ReadConflict{Kind: ConflictMapKey, ObjID: rkey.objID, Name: rkey.name, Read: st.version}
@@ -430,7 +430,7 @@ func (tx *StoreTxn) rebaseMapKeyWritesLocked() types.ErrorCode {
 		if len(st.written) == 0 {
 			continue
 		}
-		if _, whole := tx.propertyReads[rkey]; whole {
+		if _, whole := tx.propertyReads.get(rkey); whole {
 			continue
 		}
 		wkey := propertyWriteKey(rkey)

@@ -107,14 +107,14 @@ func (tx *StoreTxn) markExistenceRead(objID types.ObjID, obj *Object, exists boo
 		tx.markObjectScalarRead(objID, obj)
 		return
 	}
-	if tx.live() || objID < 0 {
+	if tx.readOnlyMode || tx.live() || objID < 0 {
 		return
 	}
 	if tx.isRecycledStaged(objID) {
 		return
 	}
-	if _, read := tx.scalarReads[objID]; !read {
-		lazySet(&tx.scalarReads, objID, absentObjectRead)
+	if _, read := tx.scalarReads.get(objID); !read {
+		tx.scalarReads.set(objID, absentObjectRead)
 	}
 }
 
@@ -309,7 +309,7 @@ func (tx *StoreTxn) CreateNumberedObject(parents []types.ObjID, owner types.ObjI
 	lazySet(&st.createdObjects, newID, cloneObjectForReadTxn(obj))
 	tx.invalidateOwnedPropResolve()
 	tx.invalidateWaifClasses()
-	lazySet(&tx.objects, newID, obj)
+	tx.objects.set(newID, obj)
 	tx.beforeFirstOwn()
 	lazySet(&tx.owned, newID, facetsAll)
 
@@ -348,7 +348,7 @@ func (tx *StoreTxn) recordCreationTombstone(id types.ObjID, st *txnStagedWrites)
 		return
 	}
 	// A coarse flush can have published this task's recycle after readTS.
-	cached := tx.objects[id]
+	cached := tx.objects.value(id)
 	if version := objectVersion(previous); version <= tx.readTS ||
 		(cached != nil && cached.recycled && objectVersion(cached) == version) {
 		lazySet(&st.createdOver, id, previous)

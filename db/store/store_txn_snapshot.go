@@ -18,23 +18,23 @@ func (tx *StoreTxn) object(objID types.ObjID) *Object {
 		shard.RUnlock()
 		return obj
 	}
-	if obj, ok := tx.objects[objID]; ok {
+	if obj, ok := tx.objects.get(objID); ok {
 		return obj
 	}
 	if tx.store == nil {
-		lazySet(&tx.objects, objID, nil)
+		tx.objects.set(objID, nil)
 		return nil
 	}
 
 	// A writeNow writer's caller already holds store.mu.Lock.
 	if !tx.locked {
 		obj := tx.readObject(objID)
-		lazySet(&tx.objects, objID, obj)
+		tx.objects.set(objID, obj)
 		return obj
 	}
 
 	obj := tx.objectLocked(objID)
-	lazySet(&tx.objects, objID, obj)
+	tx.objects.set(objID, obj)
 	return obj
 }
 
@@ -88,6 +88,9 @@ func (tx *StoreTxn) mutableFacetsOf(objID types.ObjID, obj *Object, facets objec
 	if obj == nil {
 		return nil
 	}
+	// Complete private staging normally. Commit or a boundary will discard
+	// the speculation before it can publish or perform an external effect.
+	tx.RequireReadTracking()
 	tx.invalidateObjectByteEstimate()
 	tx.invalidateOwnedPropResolve()
 	if tx.owned[objID] == 0 {
@@ -110,7 +113,7 @@ func (tx *StoreTxn) privatizeCached(objID types.ObjID, base *Object) *Object {
 	tx.clearLastPropWrite()
 	clone := new(Object)
 	*clone = *base
-	lazySet(&tx.objects, objID, clone)
+	tx.objects.set(objID, clone)
 	lazySet(&tx.owned, objID, facetObject)
 	return clone
 }
@@ -184,27 +187,27 @@ func (tx *StoreTxn) objectLocked(objID types.ObjID) (image *Object) {
 // (the direct one, or a writeNow writer) has no read set to validate.
 
 func (tx *StoreTxn) markObjectScalarRead(objID types.ObjID, obj *Object) {
-	if tx == nil || tx.live() || obj == nil {
+	if tx == nil || tx.readOnlyMode || tx.live() || obj == nil {
 		return
 	}
-	if _, exists := tx.scalarReads[objID]; exists {
+	if _, exists := tx.scalarReads.get(objID); exists {
 		return
 	}
-	lazySet(&tx.scalarReads, objID, obj.scalarVersion)
+	tx.scalarReads.set(objID, obj.scalarVersion)
 }
 
 func (tx *StoreTxn) markObjectRelationshipRead(objID types.ObjID, obj *Object) {
-	if tx == nil || tx.live() || obj == nil {
+	if tx == nil || tx.readOnlyMode || tx.live() || obj == nil {
 		return
 	}
-	if _, exists := tx.relationshipReads[objID]; exists {
+	if _, exists := tx.relationshipReads.get(objID); exists {
 		return
 	}
-	lazySet(&tx.relationshipReads, objID, obj.relationshipVersion)
+	tx.relationshipReads.set(objID, obj.relationshipVersion)
 }
 
 func (tx *StoreTxn) markPropertyRead(objID types.ObjID, name string, prop Property) {
-	if tx == nil || tx.live() {
+	if tx == nil || tx.readOnlyMode || tx.live() {
 		return
 	}
 	tx.markPropertyReadKey(objID, propertyNameKey(name), prop)
@@ -214,7 +217,7 @@ func (tx *StoreTxn) markPropertyRead(objID types.ObjID, name string, prop Proper
 // (lowercase) key form — the map key returned by a properties lookup — so the
 // hot read path lowers a name once per resolution instead of once per mark.
 func (tx *StoreTxn) markPropertyReadKey(objID types.ObjID, key string, prop Property) {
-	if tx == nil || tx.live() {
+	if tx == nil || tx.readOnlyMode || tx.live() {
 		return
 	}
 	wkey := propertyWriteKey{objID: objID, name: key}
@@ -234,13 +237,13 @@ func (tx *StoreTxn) markPropertyReadKey(objID types.ObjID, key string, prop Prop
 		// other way depends on all of them, so it is a whole read at the version
 		// the transaction saw.
 		if st := tx.mapKeys[rkey]; st != nil && len(st.written) > 0 && !isolationprobe.Fault("map-key-whole-read") {
-			if _, whole := tx.propertyReads[rkey]; !whole {
-				lazySet(&tx.propertyReads, rkey, st.version)
+			if _, whole := tx.propertyReads.get(rkey); !whole {
+				tx.propertyReads.set(rkey, st.version)
 			}
 		}
 		return
 	}
-	if version, seen := tx.propertyReads[rkey]; !seen {
+	if version, seen := tx.propertyReads.get(rkey); !seen {
 		if tx.trackNewReads {
 			m := tx.ensureMeta()
 			m.newReads = append(m.newReads, rkey)
@@ -255,31 +258,31 @@ func (tx *StoreTxn) markPropertyReadKey(objID types.ObjID, key string, prop Prop
 	} else if version == prop.version {
 		return
 	}
-	lazySet(&tx.propertyReads, rkey, prop.version)
+	tx.propertyReads.set(rkey, prop.version)
 }
 
 func (tx *StoreTxn) markPropertyScan(objID types.ObjID, obj *Object) {
-	if tx == nil || tx.live() || obj == nil {
+	if tx == nil || tx.readOnlyMode || tx.live() || obj == nil {
 		return
 	}
-	lazySet(&tx.propertyScans, objID, obj.propertyVersion)
+	tx.propertyScans.set(objID, obj.propertyVersion)
 }
 
 // markPropertyShapeScan records that this txn's result depends on which slots
 // obj HAS (an ancestry walk fell through it), not on any slot's value. It is
 // validated against propertyShapeVersion, which value writes do not move.
 func (tx *StoreTxn) markPropertyShapeScan(objID types.ObjID, obj *Object) {
-	if tx == nil || tx.live() || obj == nil {
+	if tx == nil || tx.readOnlyMode || tx.live() || obj == nil {
 		return
 	}
-	if version, ok := tx.propertyShapeScans[objID]; ok && version == obj.propertyShapeVersion {
+	if version, ok := tx.propertyShapeScans.get(objID); ok && version == obj.propertyShapeVersion {
 		return
 	}
-	lazySet(&tx.propertyShapeScans, objID, obj.propertyShapeVersion)
+	tx.propertyShapeScans.set(objID, obj.propertyShapeVersion)
 }
 
 func (tx *StoreTxn) markVerbRead(objID types.ObjID, verb *Verb) {
-	if tx == nil || tx.live() || verb == nil {
+	if tx == nil || tx.readOnlyMode || tx.live() || verb == nil {
 		return
 	}
 	key := verbKey{objID: objID, id: verb.id}
@@ -288,17 +291,17 @@ func (tx *StoreTxn) markVerbRead(objID types.ObjID, verb *Verb) {
 			return
 		}
 	}
-	lazySet(&tx.verbReads, key, verb.version)
+	tx.verbReads.set(key, verb.version)
 }
 
 func (tx *StoreTxn) markVerbScan(objID types.ObjID, obj *Object) {
-	if tx == nil || tx.live() || obj == nil {
+	if tx == nil || tx.readOnlyMode || tx.live() || obj == nil {
 		return
 	}
-	if _, exists := tx.verbScans[objID]; exists {
+	if _, exists := tx.verbScans.get(objID); exists {
 		return
 	}
-	lazySet(&tx.verbScans, objID, obj.verbVersion)
+	tx.verbScans.set(objID, obj.verbVersion)
 }
 
 // cloneObjectNonVerbState retains all non-verb defensive copies made by a full

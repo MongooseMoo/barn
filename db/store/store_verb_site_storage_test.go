@@ -90,7 +90,7 @@ func TestCanonicalPropertyReadSurvivesPublishingBoundary(t *testing.T) {
 		t.Fatal(ec)
 	}
 	key := propertyReadKey{objID: 2, name: "p"}
-	oldVersion, seen := tx.propertyReads[key]
+	oldVersion, seen := tx.propertyReads.get(key)
 	if !seen {
 		t.Fatal("mixed-case read did not record its canonical key")
 	}
@@ -102,7 +102,7 @@ func TestCanonicalPropertyReadSurvivesPublishingBoundary(t *testing.T) {
 		t.Fatalf("boundary = %v, published = %v", ec, published)
 	}
 	defer next.Release()
-	if got, seen := next.propertyReads[key]; !seen || got <= oldVersion {
+	if got, seen := next.propertyReads.get(key); !seen || got <= oldVersion {
 		t.Fatalf("carried property version = %d, seen = %v; want after %d", got, seen, oldVersion)
 	}
 	if ec := s.DirectTxn().SetPropertyValue(2, "p", types.NewInt(2)); ec != types.E_NONE {

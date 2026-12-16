@@ -18,7 +18,7 @@ func TestRecycleFinalizerScan(t *testing.T) {
 	defer tx.Release()
 	staged := types.NewAnon(102)
 	mustOK(t, tx.DefineProperty(child, "added", NewProperty(staged, 0, PropRead, false, true)))
-	before := len(tx.propertyReads)
+	before := tx.propertyReads.len()
 	var got []types.Value
 	mustOK(t, tx.VisitFinalizablePropertyValues(child, func(v types.Value) {
 		got = append(got, v)
@@ -26,7 +26,7 @@ func TestRecycleFinalizerScan(t *testing.T) {
 	if !slices.Equal(got, []types.Value{first, last, staged}) {
 		t.Fatalf("release order = %v", got)
 	}
-	if n := len(tx.propertyReads) - before; n != 0 {
+	if n := tx.propertyReads.len() - before; n != 0 {
 		t.Errorf("finalizer scan added %d slot reads", n)
 	}
 	// An override of a previously empty slot must invalidate even a visit

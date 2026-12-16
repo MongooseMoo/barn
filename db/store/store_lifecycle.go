@@ -470,13 +470,13 @@ func (tx *StoreTxn) indexedPlayers(changeTS uint64) ([]types.ObjID, bool) {
 }
 
 func (tx *StoreTxn) overlayPlayers(base playerListSnapshot) playerListSnapshot {
-	if len(tx.objects) == 0 {
+	if tx.objects.len() == 0 {
 		return base
 	}
 	// Keep the warm read cheap when only a few objects have been touched.
-	if len(tx.objects) < len(base.ids) {
+	if tx.objects.len() < len(base.ids) {
 		changed := false
-		for id, obj := range tx.objects {
+		for id, obj := range tx.objects.all {
 			if _, member := slices.BinarySearch(base.ids, id); member != isPlayerImage(obj) {
 				changed = true
 				break
@@ -490,7 +490,7 @@ func (tx *StoreTxn) overlayPlayers(base playerListSnapshot) playerListSnapshot {
 	// transaction's object binding. Copy only at the first difference.
 	var ids []types.ObjID
 	for i, id := range base.ids {
-		if obj, seen := tx.objects[id]; seen && !isPlayerImage(obj) {
+		if obj, seen := tx.objects.get(id); seen && !isPlayerImage(obj) {
 			if ids == nil {
 				ids = make([]types.ObjID, i, len(base.ids))
 				copy(ids, base.ids[:i])
@@ -503,7 +503,7 @@ func (tx *StoreTxn) overlayPlayers(base playerListSnapshot) playerListSnapshot {
 	// for a newly created object. A later live change takes the history path.
 	if tx.staged != nil {
 		for id, w := range tx.staged.scalarWrites {
-			obj := tx.objects[id]
+			obj := tx.objects.value(id)
 			if !w.flagsSet || !isPlayerImage(obj) || obj.anonymous {
 				continue
 			}
@@ -536,7 +536,7 @@ func (tx *StoreTxn) scanPlayers() []types.ObjID {
 		if tx.createdObject(id) != nil {
 			return true
 		}
-		obj, cached := tx.objects[id]
+		obj, cached := tx.objects.get(id)
 		if !cached {
 			obj = slot.ptr.Load()
 			if !tx.live() && (obj == nil || objectVersion(obj) > tx.readTS) {
@@ -550,7 +550,7 @@ func (tx *StoreTxn) scanPlayers() []types.ObjID {
 	})
 	if tx.staged != nil && len(tx.staged.createdObjects) > 0 {
 		for id := range tx.staged.createdObjects {
-			if isPlayerImage(tx.objects[id]) {
+			if isPlayerImage(tx.objects.value(id)) {
 				result = append(result, id)
 			}
 		}
