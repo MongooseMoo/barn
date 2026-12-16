@@ -476,6 +476,7 @@ func (tx *StoreTxn) replayPropSteps(key string, steps []propWalkStep) {
 // snapshot and advances when the same path survives a later shape change.
 type verbDispatchMemoEntry struct {
 	checkedThrough atomic.Uint64
+	sitePath       atomic.Pointer[verbSitePath]
 	found          bool
 	definer        types.ObjID
 	// The shape clock protects definition order; first aliases are not unique.
