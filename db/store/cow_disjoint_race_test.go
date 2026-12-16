@@ -9,6 +9,32 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func TestPropertyImageOwnershipAfterCommit(t *testing.T) {
+	s := oneBodyStore(t)
+	mustDefine(t, s.DirectTxn(), 0, "n", 0)
+	mustDefine(t, s.DirectTxn(), 0, "other", 0)
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	mustSet(t, tx, 0, "n", 1)
+	staged := tx.objects[0]
+	requireNone(t, "commit", tx.Commit())
+	if s.load(0) != staged || tx.owned[0] != 0 {
+		t.Fatal("plain property update did not transfer its private image")
+	}
+	mustSet(t, tx, 0, "n", 2)
+	if got, ec := s.DirectTxn().PropertyValue(0, "n"); ec != types.E_NONE || !got.Identical(types.NewInt(1)) {
+		t.Fatalf("editing a committed view changed the live slot: %v (%v)", got, ec)
+	}
+	writer := s.BeginSnapshot(0)
+	defer writer.Release()
+	mustSet(t, writer, 0, "n", 3)
+	mustSet(t, s.DirectTxn(), 0, "other", 4)
+	requireNone(t, "merge", writer.Commit())
+	if got, ec := s.DirectTxn().PropertyValue(0, "other"); ec != types.E_NONE || !got.Identical(types.NewInt(4)) {
+		t.Fatalf("merge lost unrelated concurrent write: %v (%v)", got, ec)
+	}
+}
+
 // A commit that reads b and writes a must not validate and publish while another
 // decentralized commit is in flight. Holding commitMu stands in for that other
 // commit. TestCommitsThatReadEachOthersWritesCannotBothCommit checks the outcome

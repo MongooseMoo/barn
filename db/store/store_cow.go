@@ -11,8 +11,8 @@ import (
 // transaction's staged writes.
 //
 // A published *Object is IMMUTABLE. Every commit and flush gathers its
-// staged writes by object (writesByObject), clones each object's published image
-// once (ownImage), applies all of that object's writes to the clone in one fixed
+// staged writes by object (writesByObject), takes ownership of a private image
+// or clones the latest one, applies all of that object's writes in one fixed
 // order (applyHeadWrites, then applyTailWrites) and publishes the clone
 // (publishStagedLocked). Each object gets one image per commit timestamp, and
 // history keeps the image it replaced. Anonymous objects have separate slots.
@@ -194,6 +194,32 @@ func (tx *StoreTxn) writesByObject() writeSet {
 		w.props = append(w.props, key)
 	}
 	return writes
+}
+
+// Take over the transaction's existing COW image for a plain property
+// update. A later update to any facet requires a fresh merge against live.
+// A changed clear flag or a replaced reference needs the original slot in
+// applyTailWrites, so leave those, map rebases and structural edits to it.
+func (tx *StoreTxn) takePropertyImage(w *objectWrites) bool {
+	if tx.staged != nil || len(tx.mapKeys) != 0 || !tx.singleSnapshot() ||
+		tx.owned[w.id] != facetObject|facetProperties {
+		return false
+	}
+	live := tx.store.liveObjectLocked(w.id)
+	if objectVersion(live) > tx.readTS {
+		return false
+	}
+	for _, key := range w.props {
+		pw := tx.propertyWrites[key]
+		if !pw.hasOrig || pw.orig.clear != pw.prop.clear || pw.orig.value.MayHoldFinalizable() {
+			return false
+		}
+	}
+	w.old, w.img = live, tx.objects[w.id]
+	// Subsequent writes on this transaction must copy again. The cached
+	// write pointers are discarded by clearStagedWrites before returning.
+	delete(tx.owned, w.id)
+	return true
 }
 
 // ownImage gives w an image of id that this commit may change: the detached
@@ -441,6 +467,9 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 	walkProperties := walkLive && st != nil && len(st.propertyDefines)+len(st.propertyDefinitionDeletes)+len(st.propertyRenames) > 0
 	for i := range writes.entries {
 		w := &writes.entries[i]
+		if !walkLive && tx.takePropertyImage(w) {
+			continue
+		}
 		renames := tx.renamesOf(w.id)
 		s.ownImage(w.id, w, ts, renames, walkProperties)
 		applyHeadWrites(w.img, w, renames, ts)
