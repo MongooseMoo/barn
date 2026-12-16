@@ -134,3 +134,45 @@ func TestRecycledSelectionStagedTopology(t *testing.T) {
 	}
 	expectNextSlot(t, s.DirectTxn(), -1, id)
 }
+
+// Match the occupied prefix from the Barn play test. The legacy store
+// lookup is still used by renumber and the live-mutation fallback.
+func BenchmarkProtectedRecycledSelection(b *testing.B) {
+	const first = 69257
+	s := NewStore()
+	for i := range first {
+		if err := s.Add(NewObject(types.ObjID(i), 0)); err != nil {
+			b.Fatal(err)
+		}
+	}
+	s.AddRecycledSlot(first + 2)
+	waifs := make([]types.Value, 32768)
+	for i := range waifs {
+		w := types.NewWaif(types.ObjID(i%32), types.ObjID(i%256))
+		waifs[i] = w
+		s.RegisterWaif(w.Class(), w)
+	}
+	// Force both paths to consult the registry for the candidate.
+	w := types.NewWaif(first+1, 1)
+	s.RegisterWaif(w.Class(), w)
+	b.Run("live", func(b *testing.B) {
+		for b.Loop() {
+			if got := s.NextRecycledID(-1, true); got != first {
+				b.Fatal(got)
+			}
+		}
+	})
+	b.Run("transaction", func(b *testing.B) {
+		for b.Loop() {
+			tx := s.BeginSnapshot(0)
+			got, ec := tx.NextRecycledID(-1, true)
+			commit := tx.Commit()
+			tx.Release()
+			if ec != types.E_NONE || got != first || commit != types.E_NONE {
+				b.Fatal(got, ec, commit)
+			}
+		}
+	})
+	runtime.KeepAlive(waifs)
+	runtime.KeepAlive(w)
+}

@@ -1,7 +1,7 @@
 <!-- codex-stop: 01a27bcb-65fb-7433-8aef-40e126286c80 -->
 - [x] Trace the normal recycled ID workflow and its dependencies. | Evidence: builtins/objects_hierarchy.go called beforeCoarse for both functions. store_txn_objects.go already builds inherited slots and child deltas, and store_txn_commit.go compares createdOver with the live tombstone.
 - [x] Implement transactional numbered selection and recreation. | Evidence: TestTransactionalRecreateRetriesAndInitializesOnce reported results=[#3 #4] attempts=3 conflicts=1 and checked no gate holds.
-- [ ] Check concurrent IDs, protection and retry effects and commit changes.
+- [x] Check concurrent IDs, protection and retry effects and commit changes. | Evidence: the protected VM retry and authority checks below passed in three race-detector runs. Both production changes are committed on perf/2286.
 
 # Goal
 
@@ -25,6 +25,8 @@ profiles/barn/mongoose-outbound-off.conf enables PROTECT_WAIF_SLOTS. Leaving thi
 
 With protection enabled and initialize creating a WAIF on each new object, TestTransactionalRecreateRetriesAndInitializesOnce reported results=[#3 #4] attempts=3 conflicts=1 with two registered WAIFs and zero exclusive holds. TestRecreateRechecksParentAuthority and TestRecycledSelectionRechecksWaifReservations rejected a revoked parent permission and a late owner reservation.
 
+The three-repeat race run completed db/store in 3.310s, builtins in 1.325s and engine in 1.281s. BenchmarkProtectedRecycledSelection used a dense prefix through #69256 and 32,769 reachable WAIFs, with #69257 free. Windows samples of the retained protected live lookup took 11837050/15900676/13279348 ns per lookup. The transactional lookup including a new snapshot and validation took 6952/6183/5896 ns, with 368 B and two allocations versus 19048 B and 15 allocations for live. The ratio of medians was about 2148. This is an isolated lookup benchmark, not gameplay latency.
+
 # Next step
 
-Compare the protected read against the retained store scan. Race check the protected path and run the pinned checker again. The first held and fault-valid-reads Elle histories are under /tmp/barn-2286-recycled.
+The initial held and fault-valid-reads Elle histories are under /tmp/barn-2286-recycled. The protected run under /tmp/barn-2286-protected encountered a merge marker in engine/elle_workload_test.go:223 while generating negative controls. Its evidence is retained and the rerun uses the detached production revision under /tmp/barn-2286-protected-detached.
