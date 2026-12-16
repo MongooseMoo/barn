@@ -35,6 +35,8 @@ The coarse recycled_objects read already owns the exclusive gate without marking
 
 The first broad managed Toast session included generated next_recycled_object and recreate cases. Its WSL git context lookup could not resolve the Windows worktree path. The dedicated run used the Windows-resolved revision for admission evidence.
 
+After the fix the managed Barn run recorded 58 passed, 417 deselected, 1 warning in 24.41s. The JUnit file .tmp/conformance/barn-2286-recycle-related.xml lists test_capability_admission, all three recycled_slot_visibility cases and the same test names as .tmp/conformance/toast-recycle-2286.xml (53 passed, 5 skipped). The warning concerned pytest record_property with xunit2. The focused race detector run passed all three repetitions in 1.318s.
+
 # Earlier checker artifacts
 
 The initial held and fault-valid-reads Elle histories are under /tmp/barn-2286-recycled. The protected run under /tmp/barn-2286-protected encountered a merge marker in engine/elle_workload_test.go:223 while generating negative controls. Its evidence is retained and the rerun uses the detached production revision under /tmp/barn-2286-protected-detached.
