@@ -1,6 +1,7 @@
 package store
 
 import (
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -8,6 +9,59 @@ import (
 
 	"github.com/MongooseMoo/barn/types"
 )
+
+func TestCOWDisjointPublicationsKeepOneSnapshotCut(t *testing.T) {
+	s := atomicityFixture(t, 2)
+	const id types.ObjID = 1
+	a, b := s.BeginSnapshot(0), s.BeginSnapshot(0)
+	defer a.Release()
+	defer b.Release()
+	mustSet(t, a, 0, "n", 1)
+	mustSet(t, b, id, "n", 1)
+	start := a.readTS
+	// Stall the first writer between reserving a timestamp and publishing
+	// its image. The second can install its image, but no snapshot may see
+	// that result until both writes are visible.
+	q := s.history.queue(0)
+	q.mu.Lock()
+	done := make(chan types.ErrorCode, 2)
+	wait := func(ready func() bool) {
+		t.Helper()
+		until := time.Now().Add(5 * time.Second)
+		for !ready() {
+			if time.Now().After(until) {
+				q.mu.Unlock()
+				t.Fatal("independent publications failed to overlap")
+			}
+			runtime.Gosched()
+		}
+	}
+	go func() { done <- a.Commit() }()
+	wait(func() bool { return s.reserved.Load() == start+1 })
+	go func() { done <- b.Commit() }()
+	wait(func() bool { return s.load(id).propertyVersion == start+2 })
+	reader := s.BeginSnapshot(0)
+	before, ec := reader.PropertyValue(id, "n")
+	q.mu.Unlock()
+	defer reader.Release()
+	requireNone(t, "first commit", <-done)
+	requireNone(t, "second commit", <-done)
+	requireNone(t, "old cut", ec)
+	if reader.readTS != start || !before.Identical(types.NewInt(0)) {
+		t.Fatalf("snapshot at %d saw %v, want old cut %d", reader.readTS, before, start)
+	}
+	fresh := s.BeginSnapshot(0)
+	defer fresh.Release()
+	for _, oid := range []types.ObjID{0, id} {
+		old, ec := reader.PropertyValue(oid, "n")
+		requireNone(t, "old", ec)
+		newValue, ec := fresh.PropertyValue(oid, "n")
+		requireNone(t, "fresh", ec)
+		if !old.Identical(types.NewInt(0)) || !newValue.Identical(types.NewInt(1)) {
+			t.Fatalf("#%d old=%v fresh=%v", oid, old, newValue)
+		}
+	}
+}
 
 func TestPropertyImageOwnershipAfterCommit(t *testing.T) {
 	s := oneBodyStore(t)
@@ -35,10 +89,8 @@ func TestPropertyImageOwnershipAfterCommit(t *testing.T) {
 	}
 }
 
-// A commit that reads b and writes a must not validate and publish while another
-// decentralized commit is in flight. Holding commitMu stands in for that other
-// commit. TestCommitsThatReadEachOthersWritesCannotBothCommit checks the outcome
-// this exclusion exists for.
+// A structural publisher excludes all value commits. The write-skew tests
+// separately check exclusion between conflicting value publishers.
 func TestCOWCommitWaitsForCommitInFlight(t *testing.T) {
 	store := NewStore()
 	if err := store.Add(NewObject(0, 0)); err != nil {

@@ -184,7 +184,7 @@ func (s *Store) recordNumberedHistory(old *Object, ts uint64) (depth int, second
 	if entry == nil {
 		entry = &numberedRetirement{id: old.id, slot: slot}
 		slot.retirement = entry
-	} else if entry != h.numberedLast {
+	} else {
 		h.unlinkNumberedRetirementLocked(entry)
 	}
 	previous := slot.older.Load()
@@ -200,14 +200,24 @@ func (s *Store) recordNumberedHistory(old *Object, ts uint64) (depth int, second
 	}
 	node.older.Store(previous)
 	slot.older.Store(node)
-	if entry != h.numberedLast {
-		entry.prev = h.numberedLast
-		if h.numberedLast == nil {
-			h.numberedFirst = entry
-		} else {
-			h.numberedLast.next = entry
-		}
+	// Disjoint publications can enqueue in either order. Only concurrent
+	// writers can have a later timestamp, so usually this is a tail insert.
+	prev := h.numberedLast
+	for prev != nil && prev.ts > ts {
+		prev = prev.prev
+	}
+	entry.prev = prev
+	if prev == nil {
+		entry.next = h.numberedFirst
+		h.numberedFirst = entry
+	} else {
+		entry.next = prev.next
+		prev.next = entry
+	}
+	if entry.next == nil {
 		h.numberedLast = entry
+	} else {
+		entry.next.prev = entry
 	}
 	entry.ts = ts
 	h.advertiseNumberedRetirementsLocked()

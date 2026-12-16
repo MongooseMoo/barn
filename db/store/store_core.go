@@ -21,8 +21,8 @@ import (
 // the *Property/*Verb nodes it owns are never written again. Readers Load() the
 // pointer once and use that frozen snapshot — no lock, no torn read. The
 // decentralized committer builds a NEW *Object and publishes it via
-// slot.ptr.Store while holding Store.commitMu, so one commit publishes at a
-// time. A coarse writer publishes a fresh clone and mutates it while still
+// slot.ptr.Store with the slot or structural barrier held exclusively.
+// A coarse writer publishes a fresh clone and mutates it while still
 // holding store.mu.Lock, before any reader can load it (republishForMutation).
 //
 // A slot has stable identity for its lifetime in the directory.
@@ -30,6 +30,7 @@ type objectSlot struct {
 	ptr        atomic.Pointer[Object]
 	older      atomic.Pointer[objectRevision]
 	retirement *numberedRetirement // protected by the ID's retirement queue
+	values     sync.RWMutex        // shared for property dependencies, exclusive for writers
 }
 
 // rwLockShardCount shards reader-heavy store RWMutexes so concurrent shared
@@ -299,13 +300,11 @@ type lockedPropPool struct {
 
 type Store struct {
 	mu shardedRWMutex
-	// commitMu serializes decentralized commits. It is taken inside
-	// store.mu.RLock and held from read-set validation through the publication
-	// of every image and the clock store that makes them visible, so no commit
-	// validates against a state another is about to replace, and no snapshot
-	// begins at a timestamp whose images are only partly published. Coarse
-	// writers hold store.mu.Lock instead, which excludes every RLock holder.
-	commitMu  sync.Mutex
+	// Structural barrier inside store.mu. Plain property updates share it
+	// and protect their actual dependencies in objectSlot.values.
+	commitMu  sync.RWMutex
+	reserved  atomic.Uint64 // highest parallel publication timestamp claimed
+	ready     [128]atomic.Uint64
 	playersMu sync.Mutex
 	dir       objectDir // segmented lock-free directory: id -> *objectSlot
 	// directTxn is the shared transaction used when code executes outside an

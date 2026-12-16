@@ -26,9 +26,8 @@ import (
 //     (exclusive) when its task mutated the live store (Commit).
 //     RLock excludes Lock, so a shared-lock
 //     publisher and ANY exclusive writer are mutually exclusive.
-//   - Shared-lock commits serialize on commitMu from validation through
-//     publication. Per-slot locks would buy nothing: on the Mongoose workload
-//     nearly every commit reads the same few ancestors.
+//   - Plain value commits lock the slots that can change, sharing read-only
+//     dependencies. Other operations take the structural barrier exclusively.
 //   - A commit's timestamp becomes the clock only after all its images are
 //     published, so a snapshot sees all of a commit or none of it.
 //   - Readers (raw Store.* and the txn clone path) hold store.mu.RLock and Load the
@@ -440,8 +439,8 @@ func (c commitImages) own(obj *Object, dropsRef bool) *Object {
 }
 
 // publishStagedLocked publishes one image per written object, and the staged
-// WAIF images, at ts, the clock's next value; then it moves the clock to ts,
-// and invalidates the memos the commit changed. The caller holds
+// WAIF images, at ts. It advances the visible cut past earlier complete
+// publications and invalidates the memos the commit changed. The caller holds
 // store.mu.Lock, or store.mu.RLock and commitMu, and has validated and
 // preflighted writes.
 //
@@ -553,11 +552,12 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 	if verbShapeDirty {
 		s.dispatch.shapeChangeTS.Store(ts)
 	}
-	// Every image of this commit is published: let snapshots reach it. The swap
-	// fails only if something moved the clock during the publication, which would
-	// mean two publications could carry one timestamp.
-	if !s.clock.CompareAndSwap(ts-1, ts) && !isolationprobe.Fault("commit-exclusion") {
-		panic("store clock moved during a publication")
+	// Independent writers can finish out of order. Advance only across
+	// complete publications, so historical readers never see a partial cut.
+	if isolationprobe.Fault("commit-exclusion") {
+		s.clock.CompareAndSwap(ts-1, ts)
+	} else {
+		s.completePublication(ts)
 	}
 	if !walkLive && verbShapeDirty {
 		isolationprobe.Pause("commit/verb-shape-visible")

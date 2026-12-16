@@ -360,16 +360,12 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 		}
 	}()
 
-	// Every commit validates, preflights and publishes the same way; the route
-	// decides only which lock it holds. A commit normally runs under
-	// store.mu.RLock, so readers proceed beside it, plus commitMu from validation
-	// through publication, so two commits that each read what the other writes
-	// cannot both validate against images the other is about to replace. It takes
-	// store.mu.Lock instead when the task has mutated the live store directly.
+	// The same validators and applier serve all routes. Each protects both
+	// sides of a possible write skew from validation through publication.
 	writes := tx.writesByObject()
 	exclusive := tx.liveMutated
 	s := tx.store
-	var trimHistory, didPublish bool
+	var trimHistory, didPublish, parallel bool
 	if exclusive {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -384,11 +380,17 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 		shard := ptrShard(tx)
 		s.mu.RLockShard(shard)
 		defer s.mu.RUnlockShard(shard)
-		// The commit-exclusion fault drops commitMu, so two commits that each read
-		// what the other writes can both validate before either publishes.
+		// The fault omits both forms of commit exclusion for the held pair.
 		if !isolationprobe.Fault("commit-exclusion") {
-			s.commitMu.Lock()
-			defer s.commitMu.Unlock()
+			var inline [8]slotClaim
+			if claims := tx.claimValues(inline[:0]); claims != nil {
+				parallel = true
+				defer s.commitMu.RUnlock()
+				defer releaseValues(claims)
+			} else {
+				s.commitMu.Lock()
+				defer s.commitMu.Unlock()
+			}
 		}
 	}
 
@@ -408,11 +410,8 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 	if !exclusive {
 		isolationprobe.Pause("commit/validated")
 	}
-	// Reserve the timestamp without moving the clock. A snapshot reads at the
-	// clock, so it must not be able to reach this timestamp until every image
-	// stamped with it is published; until then it resolves these objects to
-	// their previous images. Nothing else moves the clock meanwhile: every other
-	// bump runs under store.mu.Lock, which either lock held here excludes.
+	// Sample the earliest possible publication time. Keep the held snapshot
+	// schedule outside the row lock so the reader can start its second slice.
 	ts := s.clock.Load() + 1
 	if !exclusive {
 		isolationprobe.Pause("commit/timestamped")
@@ -431,6 +430,11 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 			tx.lostValidation()
 			return rowErr
 		}
+	}
+	// Reserve only after the last fallible check and leaf lock. A failed
+	// validation must never leave a hole in the publication sequence.
+	if parallel {
+		ts = s.reservePublication(ts)
 	}
 	// Only the exclusive route walks a definer's live children (see
 	// publishStagedLocked). On the shared route, staging recorded a relationship
