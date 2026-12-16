@@ -50,7 +50,7 @@ func TestMovePublishesNewImageNotInPlace(t *testing.T) {
 	oldA := s.load(roomA)
 	oldB := s.load(roomB)
 	thingLocBefore := oldThing.location
-	aContentsBefore := append([]types.ObjID(nil), oldA.contents...)
+	aContentsBefore := oldA.contents.copyIDs()
 
 	if ec := s.DirectTxn().MoveObject(thing, roomB, 0); ec != types.E_NONE {
 		t.Fatalf("move to B: %v", ec)
@@ -60,7 +60,7 @@ func TestMovePublishesNewImageNotInPlace(t *testing.T) {
 	if oldThing.location != thingLocBefore {
 		t.Errorf("published `thing` image mutated in place: location %v -> %v", thingLocBefore, oldThing.location)
 	}
-	if !slices.Equal(oldA.contents, aContentsBefore) {
+	if !slices.Equal(oldA.contents.ids(), aContentsBefore) {
 		t.Errorf("published `roomA` image mutated in place: contents %v -> %v", aContentsBefore, oldA.contents)
 	}
 	// The slot must now hold a fresh image carrying the new state.
@@ -145,17 +145,17 @@ func TestCreateObjectPublishesNewParentImage(t *testing.T) {
 	s, ids := immutFixture(t, 1)
 	parent := ids[0]
 	oldParent := s.load(parent)
-	childrenBefore := append([]types.ObjID(nil), oldParent.children...)
+	childrenBefore := oldParent.children.copyIDs()
 	child, ec := s.DirectTxn().CreateObject([]types.ObjID{parent}, 0, false)
 	if ec != types.E_NONE {
 		t.Fatalf("CreateObject: %v", ec)
 	}
-	if !slices.Equal(oldParent.children, childrenBefore) {
+	if !slices.Equal(oldParent.children.ids(), childrenBefore) {
 		t.Errorf("CreateObject mutated parent's published children in place: %v -> %v", childrenBefore, oldParent.children)
 	}
 	assertRepublished(t, s, parent, oldParent, "CreateObject(child attach)")
 	found := false
-	for _, c := range s.load(parent).children {
+	for _, c := range s.load(parent).children.ids() {
 		if c == child {
 			found = true
 		}
@@ -174,7 +174,7 @@ func TestChangeParentsPublishesNewImages(t *testing.T) {
 	oldObj := s.load(obj)
 	oldOldParent := s.load(oldP)
 	objParentsBefore := append([]types.ObjID(nil), oldObj.parents...)
-	oldParentChildrenBefore := append([]types.ObjID(nil), oldOldParent.children...)
+	oldParentChildrenBefore := oldOldParent.children.copyIDs()
 
 	if ec := s.ChangeParents(obj, []types.ObjID{newP}); ec != types.E_NONE {
 		t.Fatalf("ChangeParents: %v", ec)
@@ -182,7 +182,7 @@ func TestChangeParentsPublishesNewImages(t *testing.T) {
 	if !slices.Equal(oldObj.parents, objParentsBefore) {
 		t.Errorf("ChangeParents mutated obj's published parents in place: %v -> %v", objParentsBefore, oldObj.parents)
 	}
-	if !slices.Equal(oldOldParent.children, oldParentChildrenBefore) {
+	if !slices.Equal(oldOldParent.children.ids(), oldParentChildrenBefore) {
 		t.Errorf("ChangeParents mutated old parent's published children in place: %v -> %v", oldParentChildrenBefore, oldOldParent.children)
 	}
 	assertRepublished(t, s, obj, oldObj, "ChangeParents(obj)")

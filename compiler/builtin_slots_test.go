@@ -19,6 +19,11 @@ func TestCompilerResolvesBuiltinVariableSlots(t *testing.T) {
 	if got := lowerer.program.BuiltinSlots; !reflect.DeepEqual(got, want) {
 		t.Fatalf("BuiltinSlots = %+v, want %+v", got, want)
 	}
+	lowerer.program.ClassifyFrameBindings()
+	groups := bytecode.BindReceiver | bytecode.BindCallLocals | bytecode.BindCommands
+	if got := lowerer.program.FrameBindings; got&groups != groups || got&bytecode.BindTypes != 0 {
+		t.Fatalf("unexpected frame bindings %b", got)
+	}
 }
 
 func TestBuiltinSlotsZeroValueMeansUnused(t *testing.T) {

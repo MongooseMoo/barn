@@ -53,7 +53,7 @@ func TestSimplePublicationPreservesBorrowedFacetsAndOldReaders(t *testing.T) {
 				t.Fatal(ec)
 			}
 			for _, image := range []*Object{old.object(0), s.load(0)} {
-				if !reflect.DeepEqual(image.parents, []types.ObjID{1}) || !reflect.DeepEqual(image.children, []types.ObjID{2}) || !reflect.DeepEqual(image.contents, []types.ObjID{3}) || !reflect.DeepEqual(image.propOrder, []string{"p"}) {
+				if !reflect.DeepEqual(image.parents, []types.ObjID{1}) || !reflect.DeepEqual(image.children.ids(), []types.ObjID{2}) || !reflect.DeepEqual(image.contents.ids(), []types.ObjID{3}) || !reflect.DeepEqual(image.propOrder, []string{"p"}) {
 					t.Fatal("admitted facet backing changed")
 				}
 			}

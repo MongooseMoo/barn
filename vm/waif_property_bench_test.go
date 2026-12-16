@@ -18,6 +18,8 @@ var waifPropertyBenchWorkloads = []struct {
 	// The WAIF holds its own foo; bar is read from the class.
 	{"own_read_100k", "w = #0.benchwaif; x = 0; for i in [1..100000]; x = w.foo; endfor; return x;"},
 	{"class_read_100k", "w = #0.benchwaif; x = 0; for i in [1..100000]; x = w.bar; endfor; return x;"},
+	{"mixed_read_100k", "w = #0.benchwaif; for i in [1..100000]; x = w.Foo + w.bAr; endfor; return x;"},
+	{"keyed_read_100k", `for i in [1..100000]; x = #0.bench_map["42"]; endfor; return x;`},
 	{"write_100k", "w = #0.benchwaif; for i in [1..100000]; w.foo = i; endfor; return w.foo;"},
 	{"write_list1k_1k", "w = #0.benchwaif; v = #0.bench_list; for i in [1..1000]; w.foo = v; endfor; return length(w.foo);"},
 	{"write_map500_200", "w = #0.benchwaif; v = #0.bench_map; for i in [1..200]; w.foo = v; endfor; return length(w.foo);"},

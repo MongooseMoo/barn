@@ -132,13 +132,10 @@ type resolvedVerb struct {
 // the callee's `args` without a copy, and None otherwise. borrowedArgs means
 // the dispatcher owns the input slice, so the frame must take its own copy.
 // site, when not nil,
-// is the static call site making the call; only a call on a plain object
-// number uses it. useObjectPrototype is true for MOO's verb-call opcodes;
+// is the static call site making the call. Resolution keys use the actual
+// lookup target, independently of thisValue. useObjectPrototype is true for MOO's verb-call opcodes;
 // runtime callbacks address their numbered receivers directly.
 func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameValue types.Value, args []types.Value, argsList types.Value, borrowedArgs bool, resolved *resolvedVerb, site *verbCallSite, useObjectPrototype bool) error {
-	if objVal.Type() != types.TYPE_OBJ || objVal.IsAnonymous() {
-		site = nil
-	}
 	// Resolve the object ID from the target value.
 	// Handles ObjValue (including anonymous), WaifValue, and primitive prototypes.
 	var objID types.ObjID
@@ -182,9 +179,29 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 		}
 	}
 
+	lookupVerbName := verbName
+	if isWaif {
+		lookupVerbName = site.waifName(verbName)
+		nameValue = types.None
+	}
+	var target dbstore.CallTarget
+	var code types.ErrorCode
+	if resolved != nil {
+		target.Verb, target.Definer = resolved.verb, resolved.definer
+		if !txn.Valid(objID) {
+			code = types.E_INVIND
+		}
+	} else {
+		var lookup *dbstore.VerbCallSite
+		if site != nil {
+			lookup = site.lookup
+		}
+		code = txn.ResolveCallAt(lookup, objID, lookupVerbName, &target)
+	}
+
 	// Only invalid numbered receivers can fall back to obj_proto. Keep the
 	// validity observation and do not cache the prototype at their call site.
-	if !validForRead(txn, objID) {
+	if code == types.E_INVIND {
 		prototype := types.ObjNothing
 		if useObjectPrototype && objVal.Type() == types.TYPE_OBJ {
 			prototype = getVerbPrototypeFromStore(txn, objVal)
@@ -194,38 +211,26 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 			return newMooErrorf(types.E_INVIND, "invalid object #%d", objID)
 		}
 		objID, thisValue, site = prototype, objVal, nil
-	}
-
-	// Look up verb via store (with inheritance)
-	lookupVerbName := verbName
-	if isWaif {
-		lookupVerbName = ":" + lookupVerbName
-		nameValue = types.None
+		var err error
+		target.Verb, target.Definer, err = findCallableVerbForRead(txn, objID, lookupVerbName)
+		code = types.E_NONE
+		if err != nil {
+			code = types.E_VERBNF
+		}
 	}
 	// A verb without the execute flag does not shadow a same-named, executable
 	// verb defined further up the ancestry chain — ToastStunt's call dispatch
 	// (obj:verb() syntax) skips past it and keeps searching. Only when no
 	// ancestor defines an executable match does dispatch fail, as E_VERBNF.
-	var verb dbstore.VerbView
-	var defObjID types.ObjID
-	if resolved != nil {
-		verb, defObjID = resolved.verb, resolved.definer
-	} else {
-		var err error
-		if site != nil {
-			verb, defObjID, err = txn.FindCallableVerbAt(site.lookup, objID, lookupVerbName)
-		} else {
-			verb, defObjID, err = findCallableVerbForRead(txn, objID, lookupVerbName)
-		}
-		if err != nil {
-			vm.Store.NoteVerbCacheMiss()
-			// Toast's direct-call error sees both #-1 and integer -1 as
-			// NOTHING in its receiver union.
-			omitReceiver := (objVal.Type() == types.TYPE_OBJ && objVal.ID() == types.ObjNothing) ||
-				(objVal.Type() == types.TYPE_INT && objVal.Int() == int64(types.ObjNothing))
-			return verbNotFound(objVal, lookupVerbName, omitReceiver)
-		}
+	if code == types.E_VERBNF {
+		vm.Store.NoteVerbCacheMiss()
+		// Toast's direct-call error sees both #-1 and integer -1 as
+		// NOTHING in its receiver union.
+		omitReceiver := (objVal.Type() == types.TYPE_OBJ && objVal.ID() == types.ObjNothing) ||
+			(objVal.Type() == types.TYPE_INT && objVal.Int() == int64(types.ObjNothing))
+		return verbNotFound(objVal, lookupVerbName, omitReceiver)
 	}
+	verb, defObjID := &target.Verb, target.Definer
 
 	// Try to compile verb to bytecode. The store carries the verb's content key,
 	// so the cache lookup on this hot path does not rehash the source.
@@ -251,10 +256,6 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 	// Get current frame's context for caller/player
 	currentFrame := vm.CurrentFrame()
 	callerObj := currentFrame.This
-	callerValue := types.NewObj(callerObj)
-	if !currentFrame.ThisValue.IsNone() {
-		callerValue = currentFrame.ThisValue
-	}
 	player := vm.playerForVerbCall(currentFrame)
 
 	// Trace nested verb calls when tracing is enabled.
@@ -304,32 +305,42 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 	frame.SavedProgrammer = savedProgrammer
 	frame.SavedIsWizard = savedIsWizard
 	frame.SavedThreadMode = savedThreadMode
-	bindTypeConstants(frame)
+	bindings := prog.FrameBindings
+	if bindings == 0 || bindings&bytecode.BindTypes != 0 {
+		bindTypeConstants(frame)
+	}
 	frame.trackVerbFinalization()
 
 	// Pre-populate built-in variables using their compiler-resolved slots.
 	// For waif/primitive/anonymous targets, "this" is the actual value, not NewObj(objID).
-	if !thisValue.IsNone() {
-		SetLocalBySlot(frame, prog.BuiltinSlots.This, thisValue)
-	} else {
-		SetLocalBySlot(frame, prog.BuiltinSlots.This, types.NewObj(objID))
+	if bindings == 0 || bindings&bytecode.BindReceiver != 0 {
+		if !thisValue.IsNone() {
+			SetLocalBySlot(frame, prog.BuiltinSlots.This, thisValue)
+		} else {
+			SetLocalBySlot(frame, prog.BuiltinSlots.This, types.NewObj(objID))
+		}
 	}
-	if prog.BuiltinSlots.Verb != 0 && nameValue.IsNone() {
-		nameValue = types.NewStr(strings.TrimPrefix(lookupVerbName, ":"))
+	if bindings == 0 || bindings&bytecode.BindCallLocals != 0 {
+		if prog.BuiltinSlots.Verb != 0 && nameValue.IsNone() {
+			nameValue = types.NewStr(strings.TrimPrefix(lookupVerbName, ":"))
+		}
+		callerValue := currentFrame.ThisValue
+		if callerValue.IsNone() {
+			callerValue = types.NewObj(callerObj)
+		}
+		SetLocalBySlot(frame, prog.BuiltinSlots.Verb, nameValue)
+		SetLocalBySlot(frame, prog.BuiltinSlots.Caller, callerValue)
+		setArgsLocal(frame, args, argsList)
+		SetLocalBySlot(frame, prog.BuiltinSlots.Player, types.NewObj(player))
 	}
-	SetLocalBySlot(frame, prog.BuiltinSlots.Verb, nameValue)
-	SetLocalBySlot(frame, prog.BuiltinSlots.Caller, callerValue)
-	setArgsLocal(frame, args, argsList)
-	SetLocalBySlot(frame, prog.BuiltinSlots.Player, types.NewObj(player))
 
 	copyCommandLocals(frame, currentFrame)
 
 	// Update shared context for builtins
 	if vm.Context != nil {
-		isWizard := false
-		if vm.Store != nil {
-			hasWizard, errCode := hasObjectFlagForRead(txn, verb.Owner, dbstore.FlagWizard)
-			isWizard = errCode == types.E_NONE && hasWizard
+		isWizard := target.Wizard
+		if !target.KnownWizard {
+			isWizard = txn.IsWizard(verb.Owner)
 		}
 		vm.Context.ThisObj = objID
 		vm.Context.ThisValue = thisValue // waif/primitive/anonymous value, or nil for normal
@@ -741,8 +752,10 @@ func commandSlots(program *bytecode.Program) [6]int {
 }
 
 func usesCommandSlots(program *bytecode.Program) bool {
-	s := &program.BuiltinSlots
-	return s.Argstr|s.Dobjstr|s.Iobjstr|s.Prepstr|s.Dobj|s.Iobj != 0
+	if program.FrameBindings != 0 {
+		return program.FrameBindings&bytecode.BindCommands != 0
+	}
+	return program.BuiltinSlots.HasCommandSlots()
 }
 
 func copyCommandLocals(dst, src *StackFrame) {
@@ -750,6 +763,10 @@ func copyCommandLocals(dst, src *StackFrame) {
 		dst.commandSource = src.commandSource
 		return
 	}
+	copyExplicitCommandLocals(dst, src)
+}
+
+func copyExplicitCommandLocals(dst, src *StackFrame) {
 	slots := commandSlots(dst.Program)
 	dst.commandSource = nil
 	for index, value := range src.commandEnvironment() {

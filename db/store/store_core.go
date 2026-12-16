@@ -501,8 +501,9 @@ type Store struct {
 	directRefs directRefIndex
 	// dispatch is the verb dispatch memo and props the property resolution
 	// memo, each with its invalidation stamp (sharedResolveMemo).
-	dispatch sharedResolveMemo[verbResolveKey, verbDispatchMemoEntry]
-	props    sharedResolveMemo[propResolveKey, propMemoEntry]
+	dispatch       sharedResolveMemo[verbResolveKey, verbDispatchMemoEntry]
+	dispatchDomain *byte // shared call sites must not retain an entire Store
+	props          sharedResolveMemo[propResolveKey, propMemoEntry]
 	// hotProps tracks the properties whose reads keep losing validation, and
 	// counts what renewing a transaction at such a read did. See
 	// store_hot_read.go.
@@ -554,9 +555,10 @@ type Store struct {
 
 func NewStore() *Store {
 	s := &Store{
-		history:  historyIndex{byID: make(map[types.ObjID][]objectHistory)},
-		waifs:    waifVersions{domain: new(types.WaifDomain)},
-		propPool: lockedPropPool{pool: newPropSharePool()},
+		dispatchDomain: new(byte),
+		history:        historyIndex{byID: make(map[types.ObjID][]objectHistory)},
+		waifs:          waifVersions{domain: new(types.WaifDomain)},
+		propPool:       lockedPropPool{pool: newPropSharePool()},
 	}
 	s.directTxn.store = s
 	s.directTxn.direct = true

@@ -55,8 +55,8 @@ func (b *ObjectBuilder) SetLoadedAnonymousIdentity() {
 }
 func (b *ObjectBuilder) SetPropDefsCount(count int)  { b.obj.propDefsCount = count }
 func (b *ObjectBuilder) SetParents(p []types.ObjID)  { b.obj.parents = p }
-func (b *ObjectBuilder) SetChildren(c []types.ObjID) { b.obj.children = c }
-func (b *ObjectBuilder) SetContents(c []types.ObjID) { b.obj.contents = c }
+func (b *ObjectBuilder) SetChildren(c []types.ObjID) { b.obj.children.flat = c }
+func (b *ObjectBuilder) SetContents(c []types.ObjID) { b.obj.contents.flat = c }
 func (b *ObjectBuilder) SetPropOrder(order []string) { b.obj.propOrder = order }
 
 // --- scalar / aggregate getters (needed by cross-object repair + resolution) ---
@@ -67,15 +67,19 @@ func (b *ObjectBuilder) Flags() ObjectFlags      { return b.obj.flags }
 func (b *ObjectBuilder) Recycled() bool          { return b.obj.recycled }
 func (b *ObjectBuilder) Location() types.ObjID   { return b.obj.location }
 func (b *ObjectBuilder) Parents() []types.ObjID  { return b.obj.parents }
-func (b *ObjectBuilder) Children() []types.ObjID { return b.obj.children }
-func (b *ObjectBuilder) Contents() []types.ObjID { return b.obj.contents }
+func (b *ObjectBuilder) Children() []types.ObjID { return b.obj.children.flat }
+func (b *ObjectBuilder) Contents() []types.ObjID { return b.obj.contents.flat }
 func (b *ObjectBuilder) PropDefsCount() int      { return b.obj.propDefsCount }
 func (b *ObjectBuilder) PropOrder() []string     { return b.obj.propOrder }
 
 // AppendParent/AppendChild/AppendContent append a single relation id.
-func (b *ObjectBuilder) AppendParent(id types.ObjID)  { b.obj.parents = append(b.obj.parents, id) }
-func (b *ObjectBuilder) AppendChild(id types.ObjID)   { b.obj.children = append(b.obj.children, id) }
-func (b *ObjectBuilder) AppendContent(id types.ObjID) { b.obj.contents = append(b.obj.contents, id) }
+func (b *ObjectBuilder) AppendParent(id types.ObjID) { b.obj.parents = append(b.obj.parents, id) }
+func (b *ObjectBuilder) AppendChild(id types.ObjID) {
+	b.obj.children.flat = append(b.obj.children.flat, id)
+}
+func (b *ObjectBuilder) AppendContent(id types.ObjID) {
+	b.obj.contents.flat = append(b.obj.contents.flat, id)
+}
 
 // --- verbs ---
 
@@ -214,11 +218,11 @@ func (b *ObjectBuilder) Build() *Object {
 	if b.obj.parents == nil {
 		b.obj.parents = []types.ObjID{}
 	}
-	if b.obj.children == nil {
-		b.obj.children = []types.ObjID{}
+	if b.obj.children.flat == nil {
+		b.obj.children.flat = []types.ObjID{}
 	}
-	if b.obj.contents == nil {
-		b.obj.contents = []types.ObjID{}
+	if b.obj.contents.flat == nil {
+		b.obj.contents.flat = []types.ObjID{}
 	}
 	if b.obj.chparentChildren == nil {
 		b.obj.chparentChildren = make(map[types.ObjID]bool)

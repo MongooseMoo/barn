@@ -41,6 +41,7 @@ type Program struct {
 	NumLocals     int           // Number of local variables
 	Source        []string      // Source lines (1-based by index+1), optional
 	BuiltinSlots  BuiltinSlots  // One-based local slots for built-in variables (zero = unused)
+	FrameBindings FrameBindings // Groups of locals needed on entry, zero for unclassified programs
 	Origin        Origin        // Which compile of Source produced this program
 	// HandlerLines gives, for each except arm, its first instruction and the
 	// line of its `except`, where a caught error lands (line coverage). Sorted
@@ -65,6 +66,9 @@ type Program struct {
 	// it is nil on a program from anywhere else, whose reads classify the name
 	// when they run.
 	BuiltinPropertyConstants []uint8
+	// WaifPropertyKeys holds prefixed, ASCII-folded spellings only for
+	// property operands. Preserve the original spelling for native errors.
+	WaifPropertyKeys map[int]string
 
 	// CallSites is runtime scratch with one slot per static call instruction.
 	// Programs built without the compiler have none and take the uncached
@@ -247,6 +251,40 @@ func (p *Program) IsBuiltinPropertyConstant(index int) bool {
 		return p.BuiltinPropertyConstants[index] != 0
 	}
 	return IsBuiltinPropertyName(p.Constants[index].Str())
+}
+
+// FrameBindings groups work on the verb-entry path. Hand-built and restored
+// bytecode may have only BuiltinSlots, so reserve zero for the generic path.
+type FrameBindings uint8
+
+const (
+	frameClassified FrameBindings = 1 << iota
+	BindReceiver
+	BindCallLocals
+	BindCommands
+	BindTypes
+)
+
+// ClassifyFrameBindings runs once after local layout is final.
+func (p *Program) ClassifyFrameBindings() {
+	s := &p.BuiltinSlots
+	p.FrameBindings = frameClassified
+	if s.This != 0 {
+		p.FrameBindings |= BindReceiver
+	}
+	if s.Caller|s.Player|s.Verb|s.Args != 0 {
+		p.FrameBindings |= BindCallLocals
+	}
+	if s.HasCommandSlots() {
+		p.FrameBindings |= BindCommands
+	}
+	if len(s.TypeConstants) != 0 {
+		p.FrameBindings |= BindTypes
+	}
+}
+
+func (s *BuiltinSlots) HasCommandSlots() bool {
+	return s.Argstr|s.Dobjstr|s.Iobjstr|s.Prepstr|s.Dobj|s.Iobj != 0
 }
 
 // BuiltinSlots caches the local-variable slots populated when a verb frame is
@@ -612,9 +650,11 @@ func (p *Program) extractForkBody(bodyIP, bodyLen int) *Program {
 		NumLocals:                 p.NumLocals, // Same local count (inherit all vars)
 		Source:                    p.Source,
 		BuiltinSlots:              p.BuiltinSlots,
+		FrameBindings:             p.FrameBindings,
 		BuiltinLayout:             p.BuiltinLayout,
 		// Same constants, same classification and the same call-site slots.
 		BuiltinPropertyConstants: p.BuiltinPropertyConstants,
+		WaifPropertyKeys:         p.WaifPropertyKeys,
 		CallSites:                p.CallSites.fork(bodyIP),
 		ForkSources:              p.ForkSources,
 	}

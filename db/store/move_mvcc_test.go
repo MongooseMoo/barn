@@ -29,7 +29,7 @@ func TestTxnMoveDecentralizedMaintainsContents(t *testing.T) {
 	if ec := commitMove(t, s, x, roomA, 0); ec != types.E_NONE {
 		t.Fatalf("commit move to A: %v", ec)
 	}
-	if !slices.Contains(s.load(roomA).contents, x) {
+	if !slices.Contains(s.load(roomA).contents.ids(), x) {
 		t.Fatalf("A.contents missing x after first move")
 	}
 
@@ -39,10 +39,10 @@ func TestTxnMoveDecentralizedMaintainsContents(t *testing.T) {
 	if loc := s.load(x).location; loc != roomB {
 		t.Errorf("x.location = %v, want %v", loc, roomB)
 	}
-	if !slices.Contains(s.load(roomB).contents, x) {
+	if !slices.Contains(s.load(roomB).contents.ids(), x) {
 		t.Errorf("B.contents missing x")
 	}
-	if slices.Contains(s.load(roomA).contents, x) {
+	if slices.Contains(s.load(roomA).contents.ids(), x) {
 		t.Errorf("A.contents still has x after move away")
 	}
 }
@@ -116,7 +116,7 @@ func TestTxnMoveSameRoomCommutes(t *testing.T) {
 		t.Errorf("tx2 conflicted on a commutative same-room move: %v (should commute)", ec)
 	}
 	// Both objects landed in the room — no lost update.
-	c := s.load(dest).contents
+	c := s.load(dest).contents.ids()
 	if !slices.Contains(c, x) || !slices.Contains(c, y) {
 		t.Errorf("dest.contents = %v, want both x=%v and y=%v", c, x, y)
 	}

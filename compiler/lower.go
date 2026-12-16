@@ -252,6 +252,7 @@ func (c *lowerer) compileValidatedProgram(program *ir.Program) (*bytecode.Progra
 		}
 	}
 	c.program.ClassifyPropertyConstants()
+	c.program.ClassifyFrameBindings()
 	c.program.CallSites = bytecode.NewCallSites(c.callPCs)
 	c.program.ForkBodies = &bytecode.ForkBodies{}
 
