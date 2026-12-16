@@ -176,7 +176,7 @@ func (tx *StoreTxn) FindLivePropertyAtRenewing(objID types.ObjID, name string, s
 // findPropertyRenewing is FindPropertyRenewing given root, tx's view of objID,
 // or nil to fetch it.
 func (tx *StoreTxn) findPropertyRenewing(objID types.ObjID, root *Object, name string, site int) (PropertyView, types.ErrorCode, *StoreTxn) {
-	if tx.direct || len(tx.store.hotPropertySet()) == 0 {
+	if tx.readOnlyMode || tx.direct || len(tx.store.hotPropertySet()) == 0 {
 		prop, actualName, errCode := tx.resolvePropertyFromAt(objID, root, name, false, site)
 		if errCode != types.E_NONE {
 			return PropertyView{}, errCode, tx
@@ -238,7 +238,7 @@ func (tx *StoreTxn) renewAtStaleHotRead() *StoreTxn {
 		if !validLiveObject(live) {
 			continue
 		}
-		if _, prop, ok := live.properties.find(key.name); ok && prop.version != tx.propertyReads[key] {
+		if _, prop, ok := live.properties.find(key.name); ok && prop.version != tx.propertyReads.value(key) {
 			stale, staleKey = true, key
 			break
 		}
@@ -328,19 +328,19 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 		return nil
 	}
 	next.carriedReads = true
-	next.scalarReads = maps.Clone(tx.scalarReads)
+	next.scalarReads.more = tx.scalarReads.cloneMap()
 	next.readPlayers = tx.readPlayers
-	next.relationshipReads = maps.Clone(tx.relationshipReads)
-	next.locationReads = maps.Clone(tx.locationReads)
-	next.childrenReads = maps.Clone(tx.childrenReads)
-	next.propertyReads = maps.Clone(tx.propertyReads)
+	next.relationshipReads.more = tx.relationshipReads.cloneMap()
+	next.locationReads.more = tx.locationReads.cloneMap()
+	next.childrenReads.more = tx.childrenReads.cloneMap()
+	next.propertyReads.more = tx.propertyReads.cloneMap()
 	for _, key := range drop {
-		delete(next.propertyReads, key)
+		next.propertyReads.remove(key)
 	}
-	next.propertyScans = maps.Clone(tx.propertyScans)
-	next.propertyShapeScans = maps.Clone(tx.propertyShapeScans)
-	next.verbReads = maps.Clone(tx.verbReads)
-	next.verbScans = maps.Clone(tx.verbScans)
+	next.propertyScans.more = tx.propertyScans.cloneMap()
+	next.propertyShapeScans.more = tx.propertyShapeScans.cloneMap()
+	next.verbReads.more = tx.verbReads.cloneMap()
+	next.verbScans.more = tx.verbScans.cloneMap()
 	next.taskReads = tx.taskReads.clone()
 	next.externalRead = tx.externalRead
 	if tx.externalRead && tx.meta != nil {
@@ -477,7 +477,7 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 // write is SetPropertyValue.
 func (tx *StoreTxn) restagePropertyValue(key propertyWriteKey, write *propertyWrite) bool {
 	rkey := propertyReadKey(key)
-	_, whole := tx.propertyReads[rkey]
+	_, whole := tx.propertyReads.get(rkey)
 	st := tx.mapKeys[rkey]
 	if st == nil || len(st.written) == 0 || whole {
 		return tx.SetPropertyValue(key.objID, write.name, write.prop.value) == types.E_NONE
@@ -536,7 +536,7 @@ func (tx *StoreTxn) sameStagedValue(key propertyWriteKey, want, got types.Value)
 	}
 	rkey := propertyReadKey(key)
 	st := tx.mapKeys[rkey]
-	if _, whole := tx.propertyReads[rkey]; whole || st == nil || len(st.written) == 0 {
+	if _, whole := tx.propertyReads.get(rkey); whole || st == nil || len(st.written) == 0 {
 		return false
 	}
 	for _, k := range st.written {

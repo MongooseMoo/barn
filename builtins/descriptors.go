@@ -261,7 +261,11 @@ func NewRegistryFromDescriptors(capabilities config.Capabilities, descriptors []
 			r.entries = append(r.entries, nil)
 		}
 	}
-	r.sourceCompiler = compiler.NewWithReservedBuiltinIDs(r.nameToID, reserved)
+	pure := make([]bool, len(descriptors))
+	for i, d := range descriptors {
+		pure[i] = r.entries[i] != nil && d.Determinism == Pure && d.Effect == Transactional
+	}
+	r.sourceCompiler = compiler.NewWithBuiltinEffects(r.nameToID, reserved, pure)
 	r.prepareFunctionInfo()
 	return r, nil
 }

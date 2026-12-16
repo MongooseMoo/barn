@@ -26,27 +26,27 @@ func spentSlice(t *testing.T, s *Store, other types.ObjID) *StoreTxn {
 func TestBeginSnapshotAfterReusesEmptiedMaps(t *testing.T) {
 	s, _, other := hotReadFixture(t)
 	prev := spentSlice(t, s, other)
-	if len(prev.propertyReads) == 0 || len(prev.objects) == 0 {
+	if prev.propertyReads.len() == 0 || prev.objects.len() == 0 {
 		t.Fatalf("the spent slice recorded no reads")
 	}
 	commitValue(t, s, other, "plain", types.NewInt(5))
 
 	next := s.BeginSnapshotAfter(prev)
 	defer next.Release()
-	if next.propertyReads == nil || next.objects == nil {
+	if next.propertyReads.more == nil || next.objects.more == nil {
 		t.Fatalf("the next slice did not take over the spent slice's maps")
 	}
-	if len(next.propertyReads) != 0 || len(next.objects) != 0 {
-		t.Fatalf("the next slice carried %d reads and %d images", len(next.propertyReads), len(next.objects))
+	if next.propertyReads.len() != 0 || next.objects.len() != 0 {
+		t.Fatalf("the next slice carried %d reads and %d images", next.propertyReads.len(), next.objects.len())
 	}
-	if prev.propertyReads != nil || prev.objects != nil || prev.store != nil {
+	if prev.propertyReads.more != nil || prev.objects.more != nil || prev.store != nil {
 		t.Fatalf("the spent slice kept its maps")
 	}
 	view, ec := next.FindProperty(other, "plain")
 	if ec != types.E_NONE || view.Value.Int() != 5 {
 		t.Fatalf("plain = %v %v, want the committed 5", view.Value, ec)
 	}
-	if again := s.BeginSnapshotAfter(prev); again.propertyReads != nil {
+	if again := s.BeginSnapshotAfter(prev); again.propertyReads.more != nil {
 		again.Release()
 		t.Fatalf("a consumed transaction gave its maps twice")
 	} else {
@@ -64,7 +64,7 @@ func TestBeginSnapshotAfterLeavesALiveTransaction(t *testing.T) {
 	}
 	next := s.BeginSnapshotAfter(prev)
 	defer next.Release()
-	if len(prev.propertyReads) == 0 || next.propertyReads != nil {
+	if prev.propertyReads.len() == 0 || next.propertyReads.more != nil {
 		t.Fatalf("maps moved from a transaction still in use")
 	}
 }

@@ -47,12 +47,12 @@ func TestReadableNamesChecksAuthorityAndMarksScans(t *testing.T) {
 				t.Fatalf("properties: %v, verbs: %v, want %v", propCode, verbCode, tc.want)
 			}
 			obj := tx.object(receiver)
-			if got, recorded := tx.scalarReads[receiver]; !recorded || got != obj.scalarVersion {
+			if got, recorded := tx.scalarReads.get(receiver); !recorded || got != obj.scalarVersion {
 				t.Fatalf("scalar read = %v (%t), want %v", got, recorded, obj.scalarVersion)
 			}
 			allowed := tc.want == types.E_NONE
-			propVersion, propScanned := tx.propertyScans[receiver]
-			verbVersion, verbScanned := tx.verbScans[receiver]
+			propVersion, propScanned := tx.propertyScans.get(receiver)
+			verbVersion, verbScanned := tx.verbScans.get(receiver)
 			if propScanned != allowed || verbScanned != allowed ||
 				allowed && (propVersion != obj.propertyVersion || verbVersion != obj.verbVersion) {
 				t.Fatalf("property scan %v (%t), verb scan %v (%t), allowed %t", propVersion, propScanned, verbVersion, verbScanned, allowed)
@@ -76,7 +76,7 @@ func TestReadableNamesChecksAuthorityAndMarksScans(t *testing.T) {
 	if _, ec := tx.ReadableVerbs(999, owner, false); ec != types.E_INVARG {
 		t.Fatalf("missing receiver: verbs returned %v", ec)
 	}
-	if got, recorded := tx.scalarReads[999]; !recorded || got != absentObjectRead {
+	if got, recorded := tx.scalarReads.get(999); !recorded || got != absentObjectRead {
 		t.Fatalf("missing receiver read = %v (%t), want absent read", got, recorded)
 	}
 }

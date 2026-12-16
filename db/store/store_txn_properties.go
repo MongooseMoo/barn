@@ -66,7 +66,7 @@ func (tx *StoreTxn) propertyDefinesByObject() map[types.ObjID][]propertyDefine {
 			continue
 		}
 		grouped[key.objID] = nil
-		if obj := tx.objects[key.objID]; obj != nil {
+		if obj := tx.objects.value(key.objID); obj != nil {
 			for _, name := range obj.propOrder {
 				// A name can appear in the order more than once (a defined slot
 				// removed without its order entry); its define applies once.

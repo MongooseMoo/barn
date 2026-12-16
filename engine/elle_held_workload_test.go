@@ -143,6 +143,8 @@ func TestElleHeldHistories(t *testing.T) {
 		{"history-prune", 8, nil, elleHeldPrune},
 		{"room-membership", 2, []string{"room-admission"}, elleHeldMembership},
 		{"mixed-contention", 8, nil, elleMixedContention},
+		{"readonly-skip-observed-retry", 2, nil, elleReadOnlyPair},
+		{"readonly-allow-write", 2, nil, elleReadOnlyPair},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			store := elleWorld(t)
@@ -185,6 +187,47 @@ func TestElleHeldHistories(t *testing.T) {
 			t.Logf("%s: %s", scenario.name, compact)
 		})
 	}
+}
+
+// The writer reads either the held task's live row (so its finish is still
+// absent) or #0.data before publishing to #11.data. The reader has already
+// read #11.data and publishes the complementary finish or #0.data append.
+// A faulty first attempt publishes two mutually stale reads.
+func elleReadOnlyPair(t *testing.T, rt *Runtime, store *dbstore.Store, recorder *elleHeldRecorder) any {
+	_, scenario, _ := strings.Cut(t.Name(), "/")
+	observer := `task_stack(73001); elle_observe("r","second",{});`
+	appendSecond := ""
+	if scenario == "readonly-allow-write" {
+		observer = `elle_observe("r","second",#0.data);`
+		appendSecond = `#0.data={@#0.data,2};`
+	}
+	held := elleTask(t, rt, 73001, `x=#11.data; elle_observe("r","first",x);
+		elle_held(0,"attempt"); elle_held(1,"wait");`+appendSecond+`
+		elle_observe("append","second",2); return x;`)
+	held.VerbName = "held_read"
+	for range readStreak {
+		rt.readHints.predict(held).record(true)
+	}
+	if !rt.readHints.predict(held).hint {
+		t.Fatal("prediction did not warm")
+	}
+	writer := elleTask(t, rt, 73002, `elle_held(0,"wait");`+observer+`
+		#11.data={@#11.data,1}; elle_observe("append","first",1); elle_held(1,"publish");`)
+	before := store.CommitRetries()
+	elleDispatchHeld(t, rt, held, writer)
+	if store.CommitRetries() != before {
+		t.Fatal("prediction miss counted as contention")
+	}
+	want := [][]any{{[]any{}, int64(2)}}
+	if !isolationprobe.Fault(scenario) {
+		want = append(want, []any{[]any{int64(1)}, int64(2)})
+	}
+	attempts := recorder.checkReader(t, store, held, want)
+	if appendSecond != "" {
+		check := elleTask(t, rt, 73003, `elle_observe("r","second",#0.data); elle_observe("r","first",#11.data);`)
+		elleDrain(t, rt, []*Task{check})
+	}
+	return map[string]any{"attempts": attempts, "fault": isolationprobe.ActiveFault()}
 }
 
 func elleHeldPrune(t *testing.T, rt *Runtime, store *dbstore.Store, recorder *elleHeldRecorder) any {

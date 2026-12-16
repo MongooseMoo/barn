@@ -18,6 +18,10 @@ func (slice *taskSliceExecution) beforeIrreversibleEffect(builtin string) bool {
 	if gate.held() {
 		return false
 	}
+	if ctx.StoreTxn.RequireReadTracking() {
+		ctx.ConflictRetryRequested = true
+		return true
+	}
 	// The running frame is the verb that called the irreversible builtin.
 	gateWait, err := gate.acquire(slice.taskCtx, s.store, fmt.Sprintf("#%d:%s", ctx.ThisObj, ctx.Verb), builtin, gateTicksFromVM)
 	metrics.ObserveRuntime(metrics.CommitGate, slice.id, gateWait, 0)
