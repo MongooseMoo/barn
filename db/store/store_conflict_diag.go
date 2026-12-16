@@ -481,9 +481,7 @@ func (tx *StoreTxn) registerWritersLocked() {
 // which the slot holds another version. The caller holds store.mu.
 func (tx *StoreTxn) firstRewriteSlotVersion(key propertyReadKey, read uint64) (uint64, bool) {
 	s := tx.store
-	s.history.mu.Lock()
-	history := s.history.byID[key.objID]
-	s.history.mu.Unlock()
+	history := s.historyHead(key.objID).entries()
 	passedRead := false
 	rewrite := func(image *Object) (uint64, bool) {
 		if !validLiveObject(image) {

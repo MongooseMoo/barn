@@ -35,9 +35,8 @@ const maxEarlyHotReads = 16
 // superseded. DetectedLost counts the detected transactions that went on to
 // lose, and SavableTicks sums, over them, the slice ticks from the detection to
 // the loss. DetectedNotLost counts detected transactions released without
-// losing; that happens only when the write the check required was later elided
-// back to the slot's original value (the transaction then commits without
-// validating) or when the task was killed or failed before its commit.
+// losing. A write can serialize before the competing publisher or be
+// elided back to its original value. A task can also stop before commit.
 // UndetectedLost counts losses no check had detected, and UndetectedTracked
 // those among them stale on a hot slot the transaction had recorded: the
 // rewrite landed after the last check before the loss.

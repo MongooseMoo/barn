@@ -33,6 +33,9 @@ type propertyWrite struct {
 	// and must not publish a version bump (see SetPropertyValue).
 	orig    Property
 	hasOrig bool
+	// An earlier serialization can only publish a value already staged
+	// before the first intervening commit became visible.
+	stagedAtSnapshot bool
 }
 
 // propertyDefine is a staged property DEFINITION carrying the original-case name
@@ -131,6 +134,7 @@ func (tx *StoreTxn) stagePropertySlot(key propertyWriteKey, name string, prop, b
 		}
 		existing.name = name
 		existing.prop = prop
+		existing.stagedAtSnapshot = tx.store != nil && tx.store.clock.Load() == tx.readTS
 		if tx.diag != nil {
 			tx.diag.noteWrite(key)
 		}
@@ -143,10 +147,11 @@ func (tx *StoreTxn) stagePropertySlot(key propertyWriteKey, name string, prop, b
 		return nil
 	}
 	pw := &propertyWrite{
-		name:    name,
-		prop:    prop,
-		orig:    before,
-		hasOrig: hasBefore,
+		name:             name,
+		prop:             prop,
+		orig:             before,
+		hasOrig:          hasBefore,
+		stagedAtSnapshot: tx.store != nil && tx.store.clock.Load() == tx.readTS,
 	}
 	lazySet(&tx.propertyWrites, key, pw)
 	if tx.diag != nil {
@@ -286,7 +291,9 @@ func (tx *StoreTxn) resolvePropertyFromAt(objID types.ObjID, root *Object, name 
 			var prop Property
 			var ec types.ErrorCode
 			var hit bool
-			if len(tx.owned) == 0 {
+			// During an exclusive hold we need the actual path versions
+			// to tell whether this reader saw a partial publication.
+			if len(tx.owned) == 0 && !tx.overlapsHold {
 				var record [3]propWalkStep
 				var steps []propWalkStep
 				prop, ec, steps, hit = tx.readPropMemo(memoKey, root, memo, &record)
@@ -703,6 +710,8 @@ func (tx *StoreTxn) writeLocalPropertyFast(lp *localPropWrite, prop *Property, d
 		if tx.store != nil {
 			tx.store.propertyWriteElisions.Add(1)
 		}
+	} else {
+		pw.stagedAtSnapshot = tx.store != nil && tx.store.clock.Load() == tx.readTS
 	}
 	return prev
 }

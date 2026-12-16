@@ -11,8 +11,8 @@ import (
 // transaction's staged writes.
 //
 // A published *Object is IMMUTABLE. Every commit and flush gathers its
-// staged writes by object (writesByObject), clones each object's published image
-// once (ownImage), applies all of that object's writes to the clone in one fixed
+// staged writes by object (writesByObject), takes ownership of a private image
+// or clones the latest one, applies all of that object's writes in one fixed
 // order (applyHeadWrites, then applyTailWrites) and publishes the clone
 // (publishStagedLocked). Each object gets one image per commit timestamp, and
 // history keeps the image it replaced. Anonymous objects have separate slots.
@@ -26,9 +26,8 @@ import (
 //     (exclusive) when its task mutated the live store (Commit).
 //     RLock excludes Lock, so a shared-lock
 //     publisher and ANY exclusive writer are mutually exclusive.
-//   - Shared-lock commits serialize on commitMu from validation through
-//     publication. Per-slot locks would buy nothing: on the Mongoose workload
-//     nearly every commit reads the same few ancestors.
+//   - Plain value commits lock the slots that can change, sharing read-only
+//     dependencies. Other operations take the structural barrier exclusively.
 //   - A commit's timestamp becomes the clock only after all its images are
 //     published, so a snapshot sees all of a commit or none of it.
 //   - Readers (raw Store.* and the txn clone path) hold store.mu.RLock and Load the
@@ -194,6 +193,32 @@ func (tx *StoreTxn) writesByObject() writeSet {
 		w.props = append(w.props, key)
 	}
 	return writes
+}
+
+// Take over the transaction's existing COW image for a plain property
+// update. A later update to any facet requires a fresh merge against live.
+// A changed clear flag or a replaced reference needs the original slot in
+// applyTailWrites, so leave those, map rebases and structural edits to it.
+func (tx *StoreTxn) takePropertyImage(w *objectWrites) bool {
+	if tx.staged != nil || len(tx.mapKeys) != 0 || !tx.singleSnapshot() ||
+		tx.owned[w.id] != facetObject|facetProperties {
+		return false
+	}
+	live := tx.store.liveObjectLocked(w.id)
+	if objectVersion(live) > tx.readTS {
+		return false
+	}
+	for _, key := range w.props {
+		pw := tx.propertyWrites[key]
+		if !pw.hasOrig || pw.orig.clear != pw.prop.clear || pw.orig.value.MayHoldFinalizable() {
+			return false
+		}
+	}
+	w.old, w.img = live, tx.objects.value(w.id)
+	// Subsequent writes on this transaction must copy again. The cached
+	// write pointers are discarded by clearStagedWrites before returning.
+	delete(tx.owned, w.id)
+	return true
 }
 
 // ownImage gives w an image of id that this commit may change: the detached
@@ -414,8 +439,8 @@ func (c commitImages) own(obj *Object, dropsRef bool) *Object {
 }
 
 // publishStagedLocked publishes one image per written object, and the staged
-// WAIF images, at ts, the clock's next value; then it moves the clock to ts,
-// and invalidates the memos the commit changed. The caller holds
+// WAIF images, at ts. It advances the visible cut past earlier complete
+// publications and invalidates the memos the commit changed. The caller holds
 // store.mu.Lock, or store.mu.RLock and commitMu, and has validated and
 // preflighted writes.
 //
@@ -441,6 +466,9 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 	walkProperties := walkLive && st != nil && len(st.propertyDefines)+len(st.propertyDefinitionDeletes)+len(st.propertyRenames) > 0
 	for i := range writes.entries {
 		w := &writes.entries[i]
+		if !walkLive && tx.takePropertyImage(w) {
+			continue
+		}
 		renames := tx.renamesOf(w.id)
 		s.ownImage(w.id, w, ts, renames, walkProperties)
 		applyHeadWrites(w.img, w, renames, ts)
@@ -487,10 +515,11 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 		// (walks through it now skip it) or created (a walk may name it as a
 		// parent it skipped while the id held nothing).
 		numberedCreation := w.created != nil && !w.created.anonymous
-		if w.propShape || (w.recycle && w.old != nil) || numberedCreation {
+		validityChanged := w.old != nil && validLiveObject(w.old) != validLiveObject(w.img)
+		if w.propShape || validityChanged || numberedCreation {
 			propShapeDirty = true
 		}
-		if numberedCreation || (w.recycle && w.old != nil) {
+		if numberedCreation || validityChanged {
 			verbShapeDirty = true
 		}
 		if w.created != nil {
@@ -525,11 +554,12 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 	if verbShapeDirty {
 		s.dispatch.shapeChangeTS.Store(ts)
 	}
-	// Every image of this commit is published: let snapshots reach it. The swap
-	// fails only if something moved the clock during the publication, which would
-	// mean two publications could carry one timestamp.
-	if !s.clock.CompareAndSwap(ts-1, ts) && !isolationprobe.Fault("commit-exclusion") {
-		panic("store clock moved during a publication")
+	// Independent writers can finish out of order. Advance only across
+	// complete publications, so historical readers never see a partial cut.
+	if isolationprobe.Fault("commit-exclusion") {
+		s.clock.CompareAndSwap(ts-1, ts)
+	} else {
+		s.completePublication(ts)
 	}
 	if !walkLive && verbShapeDirty {
 		isolationprobe.Pause("commit/verb-shape-visible")
@@ -600,23 +630,31 @@ func buildImageForVerbArgs(old *Object, target *Verb) (*Object, *Verb) {
 	return img, ownVerbAt(img, index)
 }
 
-// publishObjectImages records image history and replaces the slots while
-// holding the same history lock readers use to capture historical images.
+// Publish each version chain before its live image. The clock stays at
+// the previous cut until the entire image set has been published.
 func (s *Store) publishObjectImages(writes *writeSet, ts uint64) bool {
-	h := &s.history
+	if len(writes.entries) == 0 && len(writes.joined) == 0 {
+		return false
+	}
+	for i := range writes.entries {
+		w := &writes.entries[i]
+		if isPlayerImage(w.old) != isPlayerImage(w.img) {
+			s.playersMu.Lock()
+			defer s.playersMu.Unlock()
+			break
+		}
+	}
 	// Only a second version at or below the floor makes the first one
 	// expendable. A reader census can also discard intermediate versions
 	// above the floor, so always run that pass when due.
 	trimAt := ts
 	census := false
 	record := func(old *Object) {
-		entries := h.recordNumberedHistoryLocked(old, ts)
-		if len(entries) > 1 {
-			trimAt = min(trimAt, entries[1].ts)
-			census = census || readerPruneDue(len(entries))
+		if n, second := s.recordNumberedHistory(old, ts); n > 1 {
+			trimAt = min(trimAt, second)
+			census = census || readerPruneDue(n)
 		}
 	}
-	h.mu.Lock()
 	for i := range writes.entries {
 		w := &writes.entries[i]
 		if w.old != nil || w.created != nil {
@@ -628,8 +666,6 @@ func (s *Store) publishObjectImages(writes *writeSet, ts uint64) bool {
 		record(s.liveObjectLocked(id))
 		s.publishLocked(id, joined.img)
 	}
-	h.advertiseNumberedRetirementsLocked()
-	h.mu.Unlock()
 	if census {
 		return true
 	}

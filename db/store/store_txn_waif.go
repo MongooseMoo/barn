@@ -12,6 +12,9 @@ import (
 )
 
 type waifTxnImage struct {
+	// fields records each observed override, including misses. True means
+	// the field is also being replaced. Structural operations use whole.
+	fields       map[string]bool
 	projection   *mapKeyState
 	whole        bool
 	value        types.Value
@@ -157,6 +160,7 @@ func (tx *StoreTxn) syncWaifProperties(value types.Value) (*waifTxnImage, types.
 	exists := validLiveObject(class)
 	tx.markExistenceRead(classID, class, exists)
 	if !exists {
+		image.whole = true
 		image.invalidClass = true
 		image.staged = make(map[string]types.Value)
 		image.names = nil
@@ -177,10 +181,12 @@ func (tx *StoreTxn) syncWaifProperties(value types.Value) (*waifTxnImage, types.
 				}
 			}
 			if current == "" || old != "" && unsafe.StringData(old) != unsafe.StringData(current) {
+				image.whole = true
 				image.stage()
 				delete(image.staged, name)
 				delete(image.names, name)
 			} else if old == "" {
+				image.whole = true
 				image.stage()
 				lazySet(&image.names, name, current)
 			}
@@ -346,12 +352,23 @@ func (tx *StoreTxn) WaifProperty(value types.Value, name string) (types.Value, b
 }
 
 func (image *waifTxnImage) property(name string) (types.Value, bool) {
-	image.whole = true
+	image.observe(name)
 	if image.staged != nil {
 		v, ok := image.staged[name]
 		return v, ok
 	}
 	return image.base.Property(name)
+}
+
+func (image *waifTxnImage) observe(name string) {
+	// A regular read or replacement consumes the complete override,
+	// including a value assembled by a projected update.
+	if image.projection != nil && image.projection.name == name {
+		image.projection = nil
+	}
+	if !image.whole && !image.fields[name] {
+		lazySet(&image.fields, name, false)
+	}
 }
 
 // WaifProperties supplies a detached property map for recursive value walks.
@@ -388,8 +405,8 @@ func (tx *StoreTxn) valueSizeWaifProperties(value types.Value) map[string]types.
 	if errCode != types.E_NONE || class == types.ObjNothing {
 		return nil
 	}
-	var properties map[string]types.Value
 	image.whole = true
+	var properties map[string]types.Value
 	if image.staged != nil {
 		properties = maps.Clone(image.staged)
 	} else {
@@ -434,7 +451,7 @@ func (tx *StoreTxn) setWaifProperty(value types.Value, name string, next types.V
 		return false, ec
 	}
 	created := image.staged == nil
-	image.whole = true
+	image.observe(name)
 	image.stage()
 	// A write that adds a name grows the map; onlyHeld takes it back.
 	held := len(image.staged)
@@ -446,6 +463,9 @@ func (tx *StoreTxn) setWaifProperty(value types.Value, name string, next types.V
 			image.names = nil
 		}
 		return false, types.E_NONE
+	}
+	if !image.whole {
+		image.fields[name] = true
 	}
 	if image.names[name] == "" {
 		var token string
@@ -533,6 +553,7 @@ func (tx *StoreTxn) moveWaifValues(objID types.ObjID, from, to string) {
 			if ec != types.E_NONE {
 				return
 			}
+			image.whole = true
 			if image.staged == nil {
 				if _, held := image.base.Property(move.from); !held {
 					return
@@ -615,13 +636,8 @@ func (tx *StoreTxn) hasWaifWrites() bool {
 func (tx *StoreTxn) validateWaifsLocked(first *types.ErrorCode) {
 	for identity, image := range tx.waifs {
 		live, ok := image.value.WaifImageAt(tx.store.waifs.domain, tx.store.readTimestamp())
-		if ok && live.Timestamp() == image.base.Timestamp() {
+		if ok && (live.Timestamp() == image.base.Timestamp() || image.fieldsValid(live, !tx.liveMutated)) {
 			continue
-		}
-		if ok && !image.whole && image.projection != nil && !tx.liveMutated {
-			if _, valid := image.projectedValue(live); valid {
-				continue
-			}
 		}
 		c := ReadConflict{Kind: ConflictWaif, ObjID: types.ObjNothing, Name: identity.String(), Read: image.base.Timestamp(), Missing: !ok}
 		if ok {
@@ -661,6 +677,31 @@ func (q *waifHistoryQueue) Pop() any {
 	return entry
 }
 
+func (image *waifTxnImage) fieldsValid(live *types.WaifImage, allowReplay bool) bool {
+	if image.whole || !image.base.SameStructure(live) {
+		return false
+	}
+	st := image.projection
+	for name := range image.fields {
+		if st != nil && st.name == name {
+			continue // the projected write is checked below
+		}
+		if image.base.FieldVersion(name) != live.FieldVersion(name) {
+			return false
+		}
+	}
+	// A projected read by itself has no entry in fields. Always check
+	// that override independently of the other field dependencies.
+	if st != nil && image.base.FieldVersion(st.name) != live.FieldVersion(st.name) {
+		if !allowReplay {
+			return false
+		}
+		_, ok := image.projectedValue(live)
+		return ok
+	}
+	return true
+}
+
 func (s *Store) publishWaifLocked(image *waifTxnImage, ts uint64) {
 	s.waifs.mu.Lock()
 	defer s.waifs.mu.Unlock()
@@ -677,8 +718,16 @@ func (s *Store) recordWaifPublication(image *waifTxnImage, ts uint64) {
 }
 
 func (s *Store) recordWaifPublicationLocked(image *waifTxnImage, ts uint64) {
-	image.value.PublishWaifImage(s.waifs.domain, ts, image.staged, image.names, image.invalidClass || image.base.InvalidClass())
+	writes := image.fields
+	if image.whole {
+		writes = nil
+	}
+	image.value.PublishWaifFields(s.waifs.domain, ts, image.staged, image.names, image.invalidClass || image.base.InvalidClass(), writes)
+	for name := range image.fields {
+		image.fields[name] = false
+	}
 	image.base, _ = image.value.WaifImageAt(s.waifs.domain, ts)
+	image.projection = nil
 	image.staged = nil
 	image.names = nil
 	// Advertise history before sampling the reader floor. A last reader that
@@ -793,21 +842,15 @@ func (tx *StoreTxn) VisitSnapshotHistoryValues(visit func(types.Value)) {
 	}
 	s := tx.store
 	var served []*Object
-	// Lock order as objectLocked: store.mu, then history.mu.
 	s.mu.RLock()
-	s.history.mu.Lock()
-	for id, entries := range s.history.byID {
+	for id, head := range s.history.heads {
 		if live := s.loadImage(id); live != nil && objectVersion(live) <= tx.readTS {
 			continue
 		}
-		for i := len(entries) - 1; i >= 0; i-- {
-			if entries[i].ts <= tx.readTS {
-				served = append(served, entries[i].obj)
-				break
-			}
+		if obj := head.at(tx.readTS); obj != nil {
+			served = append(served, obj)
 		}
 	}
-	s.history.mu.Unlock()
 	s.mu.RUnlock()
 	// History images are immutable.
 	for _, obj := range served {

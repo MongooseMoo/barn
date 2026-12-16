@@ -21,19 +21,18 @@ import (
 // the *Property/*Verb nodes it owns are never written again. Readers Load() the
 // pointer once and use that frozen snapshot — no lock, no torn read. The
 // decentralized committer builds a NEW *Object and publishes it via
-// slot.ptr.Store while holding Store.commitMu, so one commit publishes at a
-// time. A coarse writer publishes a fresh clone and mutates it while still
+// slot.ptr.Store with the slot or structural barrier held exclusively.
+// A coarse writer publishes a fresh clone and mutates it while still
 // holding store.mu.Lock, before any reader can load it (republishForMutation).
 //
 // A slot has stable identity for its lifetime in the directory.
 type objectSlot struct {
-	ptr atomic.Pointer[Object]
+	ptr         atomic.Pointer[Object]
+	older       atomic.Pointer[objectRevision]
+	retirement  *numberedRetirement // protected by the ID's retirement queue
+	values      sync.RWMutex        // shared for property dependencies, exclusive for writers
+	readThrough atomic.Uint64       // latest property reader or writer among parallel commits
 }
-
-// readTSShardCount shards the live-readTS registry. Sized to scatter a typical
-// worker fleet (up to 32+ threads) so register/deregister rarely collide, while
-// keeping historyFloor()'s per-commit cross-shard scan cheap.
-const readTSShardCount = 64
 
 // rwLockShardCount shards reader-heavy store RWMutexes so concurrent shared
 // acquisitions (BeginSnapshot, snapshot object misses, commits) do not bounce
@@ -78,6 +77,18 @@ func (m *shardedRWMutex) Lock() {
 	}
 }
 
+func (m *shardedRWMutex) TryLock() bool {
+	for i := range m.shards {
+		if !m.shards[i].mu.TryLock() {
+			for j := i - 1; j >= 0; j-- {
+				m.shards[j].mu.Unlock()
+			}
+			return false
+		}
+	}
+	return true
+}
+
 func (m *shardedRWMutex) Unlock() {
 	for i := len(m.shards) - 1; i >= 0; i-- {
 		m.shards[i].mu.Unlock()
@@ -90,98 +101,6 @@ func (m *shardedRWMutex) Unlock() {
 func ptrShard(tx *StoreTxn) uintptr {
 	p := uintptr(unsafe.Pointer(tx))
 	return (p >> 13) ^ (p >> 18)
-}
-
-// readTSShard is one cache-line-padded shard of the live-readTS multiset.
-// The common case of zero or one distinct timestamp in a shard lives inline in
-// (fastTS, fastCount) without touching the overflow map; fastTS is never
-// simultaneously present in counts while fastCount > 0.
-type readTSShard struct {
-	mu     sync.Mutex
-	counts map[uint64]int
-	// oldest is the smallest live key in this shard plus one, or zero when
-	// empty. Written under mu and read without it by oldestLiveReadTS.
-	oldest    atomic.Uint64
-	fastTS    uint64
-	fastCount int
-	_         [24]byte // pad to 64 bytes: 5*8 + 24 = 64
-}
-
-func (sh *readTSShard) addLocked(readTS uint64) {
-	if sh.fastCount > 0 && sh.fastTS == readTS {
-		sh.fastCount++
-	} else if sh.fastCount == 0 && len(sh.counts) == 0 {
-		sh.fastTS = readTS
-		sh.fastCount = 1
-	} else {
-		if sh.counts == nil {
-			sh.counts = make(map[uint64]int)
-		}
-		sh.counts[readTS]++
-	}
-	if oldest := sh.oldest.Load(); oldest == 0 || readTS+1 < oldest {
-		sh.oldest.Store(readTS + 1)
-	}
-}
-
-func (sh *readTSShard) removeLocked(readTS uint64) {
-	removed := false
-	if sh.fastCount > 0 && sh.fastTS == readTS {
-		sh.fastCount--
-		removed = sh.fastCount == 0
-	} else if n := sh.counts[readTS]; n > 1 {
-		sh.counts[readTS] = n - 1
-	} else if n == 1 {
-		delete(sh.counts, readTS)
-		removed = true
-	}
-	if removed && sh.oldest.Load() == readTS+1 {
-		oldest := uint64(0)
-		if sh.fastCount > 0 {
-			oldest = sh.fastTS + 1
-		}
-		if len(sh.counts) > 0 {
-			for ts := range sh.counts {
-				if oldest == 0 || ts+1 < oldest {
-					oldest = ts + 1
-				}
-			}
-		}
-		sh.oldest.Store(oldest)
-	}
-}
-
-func (sh *readTSShard) countLocked(readTS uint64) int {
-	if sh.fastCount > 0 && sh.fastTS == readTS {
-		return sh.fastCount
-	}
-	return sh.counts[readTS]
-}
-
-func (sh *readTSShard) distinctLocked() int {
-	n := len(sh.counts)
-	if sh.fastCount > 0 {
-		n++
-	}
-	return n
-}
-
-func (sh *readTSShard) totalLocked() int {
-	n := sh.fastCount
-	for _, count := range sh.counts {
-		n += count
-	}
-	return n
-}
-
-func (sh *readTSShard) appendKeysLocked(dst []uint64) []uint64 {
-	if sh.fastCount > 0 {
-		dst = append(dst, sh.fastTS)
-	}
-	for ts := range sh.counts {
-		dst = append(dst, ts)
-	}
-	return dst
 }
 
 // AnonymousIdentityBase is the first identity id an anonymous object can
@@ -297,43 +216,28 @@ type waifVersions struct {
 	pruneVisits uint64
 }
 
-// readerRegistry registers the read timestamps of live transactions, so
-// historyFloor knows which old images a reader may still need. See
-// store_history_gc.go.
-type readerRegistry struct {
-	// floorMu makes choosing/registering a read timestamp linearizable with
-	// historyFloor's cross-shard scan. BeginSnapshot holds it shared from the clock
-	// sample through the shard insertion; historyFloor holds it exclusively while
-	// scanning. Registrations remain concurrent with each other, and deregistration
-	// stays shard-local because missing a reader that has already released is safe.
-	floorMu shardedRWMutex
-
-	// shards holds the multiset of readTS values of currently-live read-only
-	// transactions, SHARDED by readTS to cut the per-transaction lock contention on
-	// the commit-dominated path: every Begin/Release/commit touches this registry, so
-	// a single global mutex serialized all 32 workers here (measured 88% of mutex
-	// contention). Sharding by readTS keeps each shard's multiset self-consistent
-	// (a given readTS always maps to the same shard), and historyFloor() = min key
-	// across shards (or clock if empty). floorMu prevents a scan from missing a
-	// completed registration in a shard it already visited.
-	shards [readTSShardCount]readTSShard
-}
-
 // historyIndex holds each object's superseded images, for readers whose
 // snapshot predates the live image. See store_history_gc.go.
 type historyIndex struct {
-	mu            sync.Mutex // guards byID and both retirement queues
-	byID          map[types.ObjID][]objectHistory
-	numberedFirst *numberedRetirement // ordered by superseding publication
-	numberedLast  *numberedRetirement
-	numberedByID  map[types.ObjID]*numberedRetirement
-	numberedDue   atomic.Uint64
+	queues      [16]retirementQueue
+	anonymousMu sync.Mutex
 	// An old snapshot must distinguish an identity that was recycled after
 	// it began from one that was already retired. Keep timestamps only while
 	// a registered reader can see that distinction.
 	anonymousRetiredAt map[types.ObjID]uint64
 	anonymousRetired   []anonymousRetirement // ascending timestamp
 	anonymousDue       atomic.Uint64
+}
+
+type retirementQueue struct {
+	mu                          sync.Mutex
+	numberedFirst, numberedLast *numberedRetirement
+	numberedDue                 atomic.Uint64
+	_                           [32]byte
+}
+
+func (h *historyIndex) queue(id types.ObjID) *retirementQueue {
+	return &h.queues[uintptr(id)&(uintptr(len(h.queues))-1)]
 }
 
 type anonymousRetirement struct {
@@ -411,14 +315,15 @@ type Store struct {
 	sliceSnapshots sync.Pool // *sliceStorage exclusively owned by a runtime attempt
 	mu             shardedRWMutex
 	retryKeys      retryKeyTable
-	// commitMu serializes decentralized commits. It is taken inside
-	// store.mu.RLock and held from read-set validation through the publication
-	// of every image and the clock store that makes them visible, so no commit
-	// validates against a state another is about to replace, and no snapshot
-	// begins at a timestamp whose images are only partly published. Coarse
-	// writers hold store.mu.Lock instead, which excludes every RLock holder.
-	commitMu sync.Mutex
-	dir      objectDir // segmented lock-free directory: id -> *objectSlot
+	// Structural barrier inside store.mu. Plain property updates share it
+	// and protect their actual dependencies in objectSlot.values.
+	commitMu   sync.RWMutex
+	reserved   atomic.Uint64 // highest parallel publication timestamp claimed
+	lastGap    atomic.Uint64 // latest clock advance outside the slot protocol
+	directRead atomic.Uint64 // latest property version returned outside a snapshot
+	ready      [128]atomic.Uint64
+	playersMu  sync.Mutex
+	dir        objectDir // segmented lock-free directory: id -> *objectSlot
 	// directTxn is the shared transaction used when code executes outside an
 	// optimistic task snapshot. It runs the same method bodies as a snapshot
 	// transaction, but it reads what is published now and records nothing, and
@@ -557,7 +462,6 @@ type Store struct {
 func NewStore() *Store {
 	s := &Store{
 		dispatchDomain: new(byte),
-		history:        historyIndex{byID: make(map[types.ObjID][]objectHistory)},
 		waifs:          waifVersions{domain: new(types.WaifDomain)},
 		propPool:       lockedPropPool{pool: newPropSharePool()},
 	}
@@ -653,8 +557,7 @@ func (s *Store) slotFor(id types.ObjID) *objectSlot {
 }
 
 // publishLocked publishes obj into id's slot, creating the slot if needed.
-// Callers hold store.mu.Lock, or store.mu.RLock plus commitMu and history.mu
-// (a shared-lock commit).
+// Shared publishers hold playersMu for membership changes.
 func (s *Store) publishLocked(id types.ObjID, obj *Object) {
 	if id >= AnonymousIdentityBase && obj != nil && obj.anonymous {
 		if slot := s.anonObjects.slot(id); slot != nil {
@@ -730,12 +633,7 @@ func (s *Store) CommitRetries() uint64         { return s.commitRetries.Load() }
 // registered with history GC, including multiple transactions at the same timestamp.
 func (s *Store) ActiveReadTransactions() int {
 	total := 0
-	for i := range s.readers.shards {
-		sh := &s.readers.shards[i]
-		sh.mu.Lock()
-		total += sh.totalLocked()
-		sh.mu.Unlock()
-	}
+	s.readers.visit(func(uint64) { total++ })
 	return total
 }
 
@@ -784,10 +682,9 @@ func (s *Store) readTimestamp() uint64 {
 }
 
 // bumpClockLocked advances the global commit clock and returns the new value.
-// The caller holds store.mu.Lock. That is a requirement, not a habit: a
-// shared-lock commit reserves clock+1 under store.mu.RLock and moves the clock
-// to it only after publishing (publishStagedLocked), which is sound only if
-// nothing else moves the clock while that commit is publishing.
+// The caller holds store.mu.Lock so no concurrent value commits have
+// reservations outstanding. Only completePublication may advance the
+// visible clock through a range of reserved timestamps.
 func (s *Store) bumpClockLocked() uint64 {
 	return s.bumpClock()
 }
@@ -839,22 +736,6 @@ func objectVersion(obj *Object) uint64 {
 		version = obj.verbVersion
 	}
 	return version
-}
-
-// withHistoryEntry returns entries with entry recorded as the newest superseded
-// image. One timestamp identifies one commit, and a commit can supersede the same
-// object more than once at its timestamp, so an entry with the newest entry's ts
-// is the later image of that commit and replaces it. The replacement is a new
-// slice: readers walk captured slice headers outside history.mu.
-func withHistoryEntry(entries []objectHistory, entry objectHistory) []objectHistory {
-	n := len(entries)
-	if n == 0 || entries[n-1].ts != entry.ts {
-		return append(entries, entry)
-	}
-	replaced := make([]objectHistory, n)
-	copy(replaced, entries[:n-1])
-	replaced[n-1] = entry
-	return replaced
 }
 
 func (s *Store) rememberObjectLocked(obj *Object, ts uint64) {
@@ -1150,6 +1031,8 @@ func (s *Store) VisitAliasStrings(objID types.ObjID, fn func(string) bool) {
 	if errCode != types.E_NONE {
 		return
 	}
+	// This lookup bypasses DirectTxn.object but exposes the same value.
+	extendReadThrough(&s.directRead, prop.version)
 	visitAliases(prop.value, fn)
 }
 

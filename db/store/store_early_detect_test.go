@@ -34,6 +34,45 @@ func earlyFixture(t *testing.T) (s *Store, a, b types.ObjID) {
 	return s, a, b
 }
 
+// The competing writer must see the old #b.q. Otherwise the first task
+// can serialize before it and a superseded input need not be a loss.
+func commitEarlyDetectionCycle(t *testing.T, s *Store, a, b types.ObjID, name string) {
+	t.Helper()
+	other := s.BeginSnapshot(0)
+	defer other.Release()
+	if v, ec := other.PropertyValue(b, "q"); ec != types.E_NONE || !v.Identical(types.NewInt(0)) {
+		t.Fatalf("competing writer saw #b.q = %v (%v), want 0", v, ec)
+	}
+	stageValue(t, other, a, name, 5)
+	requireNone(t, "commit competing writer", other.Commit())
+}
+
+func TestEarlyDetectionIndependentWriter(t *testing.T) {
+	s, a, b := earlyFixture(t)
+	tx := hotRead(t, s.BeginSnapshot(0), a, "p")
+	stageValue(t, tx, b, "q", 7)
+	tx.NoteSupersededHotRead()
+	key := propertyReadKey{objID: a, name: "p"}
+	score := hotScores(s)[key]
+	commitValue(t, s, a, "p", types.NewInt(5))
+	tx.NoteSupersededHotRead()
+	requireNone(t, "earlier independent writer", tx.Commit())
+	if tx.ValidationFailed() || len(tx.Conflicts()) != 0 {
+		t.Fatalf("successful publication retained conflicts: %+v", tx.Conflicts())
+	}
+	tx.Release()
+	if p, q := liveInt(t, s, a, "p"), liveInt(t, s, b, "q"); p != 5 || q != 7 {
+		t.Fatalf("published #a.p = %d, #b.q = %d, want 5 and 7", p, q)
+	}
+	want := EarlyDetection{Checks: 2, Detected: 1, DetectedNotLost: 1}
+	if e := s.ConflictCensus().EarlyDetection; e != want {
+		t.Errorf("early = %+v, want %+v", e, want)
+	}
+	if got := hotScores(s)[key]; got != score {
+		t.Errorf("successful commit advanced loss score from %d to %d", score, got)
+	}
+}
+
 // A transaction reads hot #a.p and stages a write; a check finds nothing; another
 // commit rewrites #a.p; the next check, 30 ticks into the slice, detects it; the
 // commit at 100 ticks loses. The 70 ticks between are savable, run-wide and on
@@ -49,7 +88,7 @@ func TestEarlyDetectionCountsSavableTicksOfALoss(t *testing.T) {
 	if e := s.ConflictCensus().EarlyDetection; e.Checks != 1 || e.Detected != 0 {
 		t.Fatalf("before the rewrite: %+v, want one check and no detection", e)
 	}
-	commitValue(t, s, a, "p", types.NewInt(5))
+	commitEarlyDetectionCycle(t, s, a, b, "p")
 	stub.ticks = 30
 	loser.NoteSupersededHotRead()
 	stub.ticks = 100
@@ -58,6 +97,12 @@ func TestEarlyDetectionCountsSavableTicksOfALoss(t *testing.T) {
 	}
 	loser.Release()
 
+	if got := hotScores(s)[propertyReadKey{objID: a, name: "p"}]; got != hotPropertyScore+1 {
+		t.Errorf("competing reader caused a loss, got hot score %d, want %d", got, hotPropertyScore+1)
+	}
+	if p, q := liveInt(t, s, a, "p"), liveInt(t, s, b, "q"); p != 5 || q != 0 {
+		t.Fatalf("published #a.p = %d, #b.q = %d, want 5 and 0", p, q)
+	}
 	c := s.ConflictCensus()
 	e := c.EarlyDetection
 	t.Logf("early = %+v", e)
@@ -237,7 +282,7 @@ func TestEarlyDetectionOffRecordsNothing(t *testing.T) {
 	tx := hotRead(t, s.BeginSnapshot(0), a, "p")
 	defer tx.Release()
 	stageValue(t, tx, b, "q", 7)
-	commitValue(t, s, a, "p", types.NewInt(5))
+	commitEarlyDetectionCycle(t, s, a, b, "p")
 	tx.NoteSupersededHotRead()
 	if ec := tx.Commit(); ec == types.E_NONE {
 		t.Fatal("commit did not lose")
@@ -275,7 +320,7 @@ func TestEarlyDetectionUndetectedTrackedAndUntracked(t *testing.T) {
 	tracked := hotRead(t, s.BeginSnapshot(0), a, "p")
 	stageValue(t, tracked, b, "q", 7)
 	tracked.NoteSupersededHotRead()
-	commitValue(t, s, a, "p", types.NewInt(5))
+	commitEarlyDetectionCycle(t, s, a, b, "p")
 	if ec := tracked.Commit(); ec == types.E_NONE {
 		t.Fatal("tracked commit did not lose")
 	}
@@ -284,7 +329,7 @@ func TestEarlyDetectionUndetectedTrackedAndUntracked(t *testing.T) {
 	untracked := s.BeginSnapshot(0)
 	readValue(t, untracked, a, "q")
 	stageValue(t, untracked, b, "q", 8)
-	commitValue(t, s, a, "q", types.NewInt(5))
+	commitEarlyDetectionCycle(t, s, a, b, "q")
 	if ec := untracked.Commit(); ec == types.E_NONE {
 		t.Fatal("untracked commit did not lose")
 	}

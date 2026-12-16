@@ -2,6 +2,7 @@ package store
 
 import (
 	"sync"
+	"sync/atomic"
 
 	"github.com/MongooseMoo/barn/internal/isolationprobe"
 	"github.com/MongooseMoo/barn/types"
@@ -33,7 +34,7 @@ import (
 //     memo has a real working set to amortize over.
 //   - A store-global memo stamped with the global commit clock would be WRONG
 //     for any transaction whose readTS lags the clock (a long-running or
-//     retried task reads an older snapshot through s.history.byID —
+//     retried task reads an older snapshot through the slot history —
 //     StoreTxn.objectLocked). It would only be usable when
 //     tx.readTS == clock, which is exactly the case a global epoch cannot
 //     cheaply prove per lookup. Scoping the memo to the snapshot that produced
@@ -471,13 +472,12 @@ func (tx *StoreTxn) replayPropSteps(key string, steps []propWalkStep) {
 	}
 }
 
-// verbDispatchMemoEntry is one store-level memoized resolution. readTS is the
-// snapshot of the txn that computed it; the entry is usable by a txn whose
-// snapshot, like this one, postdates the store's last verb-shape change.
+// A shared path is immutable. checkedThrough starts at its producer's
+// snapshot and advances when the same path survives a later shape change.
 type verbDispatchMemoEntry struct {
-	readTS  uint64
-	found   bool
-	definer types.ObjID
+	checkedThrough atomic.Uint64
+	found          bool
+	definer        types.ObjID
 	// The shape clock protects definition order; first aliases are not unique.
 	index int
 	// path lists the objects the producing walk scanned, in order. While the
@@ -491,9 +491,21 @@ type verbDispatchMemoEntry struct {
 	err error
 }
 
+// changedAncestor checks the verb-list and parent stamp on every scanned
+// object, including a negative lookup. The accessor supplies either the
+// selected snapshot or the live image under the publication lock.
+func (entry *verbDispatchMemoEntry) changedAncestor(since uint64, object func(types.ObjID) *Object, checkChildren bool) (types.ObjID, bool) {
+	for _, id := range entry.path {
+		obj := object(id)
+		if !validLiveObject(obj) || obj.verbVersion > since || checkChildren && obj.childrenVersion > since {
+			return id, true
+		}
+	}
+	return types.ObjNothing, false
+}
+
 // lookupVerbDispatchMemo consults the store-level dispatch memo. A hit
-// replaces the per-ancestor verb-scan marks with a single txn-level
-// dependency on dispatch.shapeChangeTS (validated at commit) plus the usual read
+// defers the path's scan marks until validation or first write, plus the usual read
 // mark on the resolved verb, which is first fetched from this txn's view of
 // the definer so a concurrent code edit is seen exactly as it would be by a walk.
 // err is the "verb not found" error of a negative resolution.
@@ -514,10 +526,6 @@ func (tx *StoreTxn) lookupVerbDispatchMemo(key verbResolveKey, local verbResolve
 		// scan marks, not the clock; it must never hold mark-less resolutions.
 		return nil, types.ObjNothing, local, nil, false
 	}
-	last := s.dispatch.shapeChangeTS.Load()
-	if tx.readTS < last {
-		return nil, types.ObjNothing, local, nil, false
-	}
 	entry := local.memo
 	if entry == nil {
 		raw, ok := s.dispatch.load(key)
@@ -527,13 +535,30 @@ func (tx *StoreTxn) lookupVerbDispatchMemo(key verbResolveKey, local verbResolve
 		entry = raw
 		local = verbResolveEntry{} // a stale walk record says nothing about entry
 	}
-	if entry.readTS < last {
+	// Read the entry before the clock. A concurrent publisher can replace
+	// the shared entry with one newer than this snapshot.
+	through := entry.checkedThrough.Load()
+	last := s.dispatch.shapeChangeTS.Load()
+	if tx.readTS < last {
 		return nil, types.ObjNothing, local, nil, false
+	}
+	if through < last {
+		// Numbered creation changes the child set of its parents. Rebuild
+		// shared paths touching those objects, without aborting transactions
+		// that already observed the same upward dispatch path.
+		if _, changed := entry.changedAncestor(through, tx.object, true); changed {
+			return nil, types.ObjNothing, local, nil, false
+		}
+		if len(tx.owned) == 0 {
+			entry.checkedThrough.CompareAndSwap(through, last)
+		}
 	}
 	// A txn that has staged writes will be validated at commit; give it the
 	// walk's exact scan marks rather than a dependency on the global shape
 	// clock, which every coarse commit advances.
-	precise := len(tx.owned) > 0
+	// A reader inside an exclusive hold must distinguish changes to
+	// this path from unrelated edits when deciding whether to wait.
+	precise := len(tx.owned) > 0 || tx.overlapsHold
 	need := verbMemoNoted
 	if precise {
 		need = verbMemoReplayed
@@ -732,9 +757,10 @@ func (tx *StoreTxn) storeVerbDispatchMemo(key verbResolveKey, verb *Verb, define
 		}
 	}
 	entry := &verbDispatchMemoEntry{
-		readTS: tx.readTS, found: verb != nil, definer: definer, err: err,
+		found: verb != nil, definer: definer, err: err,
 		path: make([]types.ObjID, len(steps)),
 	}
+	entry.checkedThrough.Store(tx.readTS)
 	for i, step := range steps {
 		entry.path[i] = step.id
 	}
@@ -861,8 +887,7 @@ type propMemoStep struct {
 
 // propMemoEntry is one store-level memoized property resolution, the property
 // twin of verbDispatchMemoEntry, keyed by (start object, canonical name).
-// readTS is the snapshot of the txn whose walk produced it, and path that walk
-// in order. target is the index in path of the first slot found, whose owner,
+// path records the walk in order. target is the index of the first slot found, whose owner,
 // perms and version the result carries (walkProperty), and holder the index of
 // the slot that supplied the value; holder < 0 records E_PROPNF.
 //
@@ -873,10 +898,34 @@ type propMemoStep struct {
 // create, recycle, renumber). Only the two slots' contents can differ between
 // snapshots, and a hit reads those from its own snapshot.
 type propMemoEntry struct {
-	readTS uint64
-	path   []propMemoStep
-	target int
-	holder int
+	checkedThrough atomic.Uint64
+	path           []propMemoStep
+	target         int
+	holder         int
+}
+
+// Changes to parents, definitions and slot membership advance the object's
+// shape version. A clear flip on an existing slot changes only its own
+// version. Check that slot where the walk passed through a clear override.
+func (entry *propMemoEntry) changedAncestor(name string, since uint64, object func(types.ObjID) *Object) (types.ObjID, bool) {
+	for i, step := range entry.path {
+		obj := object(step.id)
+		if validLiveObject(obj) != step.valid {
+			return step.id, true
+		}
+		if !step.valid {
+			continue
+		}
+		if obj.propertyShapeVersion > since {
+			return step.id, true
+		}
+		if step.found && obj.propertyVersion > since {
+			if slot, ok := obj.properties.lookup(name); !ok || slot.clear != (i != entry.holder) {
+				return step.id, true
+			}
+		}
+	}
+	return types.ObjNothing, false
 }
 
 // propMemoActive gates the store-level property memo. A live transaction reads
@@ -893,20 +942,29 @@ func (tx *StoreTxn) propMemoActive() bool {
 // A transaction with no staged writes gets read marks on the slot that
 // supplied the metadata and the slot that supplied the value, fetched from its
 // own view, and in place of marks on the rest of the walk path a txn-level
-// dependency on props.shapeChangeTS, validated at commit (readPropMemo).
+// dependency on this path, validated at commit (readPropMemo).
 //
 // A transaction with staged writes gets exactly the marks the walk would have
 // made instead, since it is validated at commit and every coarse commit moves
 // the clock (replayPropMemo).
 func (tx *StoreTxn) lookupPropMemo(key propResolveKey) *propMemoEntry {
 	s := tx.store
+	entry, ok := s.props.load(key)
+	if !ok {
+		return nil
+	}
+	through := entry.checkedThrough.Load()
 	last := s.props.shapeChangeTS.Load()
 	if tx.readTS < last {
 		return nil
 	}
-	entry, ok := s.props.load(key)
-	if !ok || entry.readTS < last {
-		return nil
+	if through < last {
+		if _, changed := entry.changedAncestor(key.name, through, tx.object); changed {
+			return nil
+		}
+		if len(tx.owned) == 0 {
+			entry.checkedThrough.CompareAndSwap(through, last)
+		}
 	}
 	return entry
 }
@@ -1140,7 +1198,8 @@ func (tx *StoreTxn) storePropMemo(key propResolveKey, steps []propWalkStep, ec t
 			}
 		}
 	}
-	entry := &propMemoEntry{readTS: tx.readTS, path: make([]propMemoStep, len(steps)), target: -1, holder: -1}
+	entry := &propMemoEntry{path: make([]propMemoStep, len(steps)), target: -1, holder: -1}
+	entry.checkedThrough.Store(tx.readTS)
 	for i := range steps {
 		st := &steps[i]
 		entry.path[i] = propMemoStep{id: st.id, valid: st.valid, found: st.found}

@@ -28,13 +28,33 @@ func (tx *StoreTxn) validateReads() types.ErrorCode {
 	return errCode
 }
 
-// validateReadsLocked runs every stage -- scalar, relationship, property, verb,
+// Standalone validation has a final outcome as soon as the checks return.
+// A publishing commit can still serialize earlier, so it scores only its
+// final validation loss.
+func (tx *StoreTxn) validateReadsLocked() types.ErrorCode {
+	ec := tx.checkReadsLocked()
+	tx.scoreValidationLoss(ec)
+	return ec
+}
+
+// Score only a first failure on a property value. E_INVARG excludes a
+// missing object, whose lookup returns E_INVIND.
+func (tx *StoreTxn) scoreValidationLoss(ec types.ErrorCode) {
+	if ec != types.E_INVARG || tx.meta == nil || len(tx.meta.conflicts) == 0 {
+		return
+	}
+	if c := &tx.meta.conflicts[0]; c.Kind == ConflictProperty {
+		tx.store.noteHotProperty(propertyReadKey{objID: c.ObjID, name: c.Name})
+	}
+}
+
+// checkReadsLocked runs every stage -- scalar, relationship, property, verb,
 // then WAIF -- recording each stale read in tx.conflicts, and returns the first
 // error code met in that order. The caller holds store.mu exclusively, or holds
 // store.mu.RLock and commitMu. Callers own lock acquisition (commitGate ->
 // store.mu -> commitMu) and failure classification; this helper neither marks a
 // conflict nor makes tx terminal.
-func (tx *StoreTxn) validateReadsLocked() types.ErrorCode {
+func (tx *StoreTxn) checkReadsLocked() types.ErrorCode {
 	if tx.meta != nil {
 		tx.meta.conflicts = tx.meta.conflicts[:0]
 	}
@@ -62,25 +82,13 @@ func (tx *StoreTxn) validateReadsLocked() types.ErrorCode {
 		tx.validateLocationReadsLocked(&errCode)
 		tx.validateObjectReadsLocked(&errCode, ConflictChildren, &tx.childrenReads)
 	}
-	earlier := errCode
-	firstProperty := 0
-	if tx.meta != nil {
-		firstProperty = len(tx.meta.conflicts)
-	}
 	tx.validatePropertyReadsLocked(&errCode)
-	// A validation lost first on a property value scores that property as hot.
-	// The property stage checks values before scans, so its first record is a
-	// value exactly when a value was the first thing it found stale; E_INVARG
-	// rules out a value whose object is gone.
-	if earlier == types.E_NONE && errCode == types.E_INVARG {
-		if c := &tx.meta.conflicts[firstProperty]; c.Kind == ConflictProperty {
-			tx.store.noteHotProperty(propertyReadKey{objID: c.ObjID, name: c.Name})
-		}
-	}
 	tx.validateMapKeysLocked(&errCode)
 	if tx.usedPropMemo && !tx.liveMutated {
 		if changed := tx.store.props.shapeChangeTS.Load(); changed > tx.readTS {
-			tx.noteConflict(&errCode, types.E_INVARG, ReadConflict{Kind: ConflictPropertyMemoShape, ObjID: types.ObjNothing, Read: tx.readTS, Live: changed})
+			if id, stale := tx.changedPropMemo(tx.store.liveObjectLocked); stale {
+				tx.noteConflict(&errCode, types.E_INVARG, ReadConflict{Kind: ConflictPropertyMemoShape, ObjID: id, Read: tx.readTS, Live: changed})
+			}
 		}
 	}
 	if !isolationprobe.Fault("verb-reads") {
@@ -240,10 +248,45 @@ func (tx *StoreTxn) validatePropertyReadsLocked(first *types.ErrorCode) {
 	}
 }
 
+// Dispatch dependencies survive local and shared cache eviction. Renewal
+// checks the same paths on its new snapshot before advancing readTS.
+func (tx *StoreTxn) changedVerbMemo(object func(types.ObjID) *Object) (types.ObjID, bool) {
+	if tx.meta == nil || len(tx.meta.verbMemoSeen) == 0 {
+		return types.ObjNothing, true
+	}
+	for entry, state := range tx.meta.verbMemoSeen {
+		if state != verbMemoNoted {
+			continue // A writer already holds explicit scan marks.
+		}
+		if id, changed := entry.changedAncestor(tx.readTS, object, false); changed {
+			if isolationprobe.Fault("per-chain-shape") {
+				isolationprobe.Fired("per-chain-shape")
+				continue
+			}
+			return id, true
+		}
+	}
+	return types.ObjNothing, false
+}
+
+func (tx *StoreTxn) changedPropMemo(object func(types.ObjID) *Object) (types.ObjID, bool) {
+	if tx.meta == nil || len(tx.meta.propMemoHits) == 0 {
+		return types.ObjNothing, true
+	}
+	for _, hit := range tx.meta.propMemoHits {
+		if id, changed := hit.entry.changedAncestor(hit.key.name, tx.readTS, object); changed {
+			return id, true
+		}
+	}
+	return types.ObjNothing, false
+}
+
 func (tx *StoreTxn) validateVerbReadsLocked(first *types.ErrorCode) {
 	if tx.usedVerbMemo && !tx.liveMutated && !isolationprobe.Fault("verb-memo") {
 		if changed := tx.store.dispatch.shapeChangeTS.Load(); changed > tx.readTS {
-			tx.noteConflict(first, types.E_INVARG, ReadConflict{Kind: ConflictVerbShape, ObjID: types.ObjNothing, Read: tx.readTS, Live: changed})
+			if id, stale := tx.changedVerbMemo(tx.store.liveObjectLocked); stale {
+				tx.noteConflict(first, types.E_INVARG, ReadConflict{Kind: ConflictVerbShape, ObjID: id, Read: tx.readTS, Live: changed})
+			}
 		}
 	}
 	for key, version := range tx.verbReads.all {

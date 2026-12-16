@@ -138,6 +138,7 @@ type localPropWrite struct {
 
 type StoreTxn struct {
 	objectReadSet
+	pin               *readerPin
 	slot              *sliceStorage
 	readOnlyMode      bool
 	readOnlyEscalated bool
@@ -148,6 +149,7 @@ type StoreTxn struct {
 	propertyWrites    map[propertyWriteKey]*propertyWrite
 	lastPropWrite     *lastPropWriteCache
 	waifs             map[types.WaifIdentity]*waifTxnImage
+
 	// mapKeys holds per-key dependencies and writes on map-valued slots
 	// reached through keyed access (store_txn_mapkeys.go). A slot with a
 	// whole read in propertyReads is validated by that read instead.
@@ -206,8 +208,7 @@ type StoreTxn struct {
 	validationFail bool
 	// usedVerbMemo: this txn resolved at least one verb through the store-level
 	// dispatch memo, so it carries no per-ancestor verb-scan marks for that
-	// resolution and must instead fail validation if dispatch.shapeChangeTS moved
-	// past its snapshot.
+	// resolution and checks its immutable path if the dispatch epoch advances.
 	usedVerbMemo     bool
 	verbMemoDisabled bool
 	// privateVerbShape: this txn privately changed which verb a lookup can
@@ -330,7 +331,7 @@ func (s *Store) beginSnapshot(tx *StoreTxn, readTS uint64) *StoreTxn {
 	// past hold, so it is always treated as overlapping an unknown one.
 	overlapsHold, holdClock := true, uint64(0)
 	if readTS == 0 {
-		readTS = s.currentReadTSAndRegisterShard(shard)
+		readTS = tx.pinCurrent(shard)
 		// The grant clock is read between the two generation samples, so when
 		// they agree it belongs to the hold active at both, or to an earlier one
 		// (smaller, which only makes the tests below more cautious). When they
@@ -344,10 +345,10 @@ func (s *Store) beginSnapshot(tx *StoreTxn, readTS uint64) *StoreTxn {
 			overlapsHold = false
 		}
 	} else {
-		s.registerReadTSShard(readTS, shard)
+		tx.pin = s.readers.pin(shard, readTS)
 	}
 	// The timestamp is registered before returning, with the current-clock sample
-	// (when requested) serialized against history-floor scans. The matching
+	// (when requested) confirmed after pinning. The matching
 	// deregistration is StoreTxn.Release, which every holder calls when it is done
 	// with the transaction. There is no finalizer backstop: a runtime finalizer
 	// takes a process-wide runtime lock on every begin and release (issue #1260).

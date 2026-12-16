@@ -44,7 +44,7 @@ func (s *Store) captureCheckpoint(roots []types.Value, ordinary *anonSerializati
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx := &StoreTxn{store: s}
-	tx.readTS = s.currentReadTSAndRegisterShard(ptrShard(tx))
+	tx.readTS = tx.pinCurrent(ptrShard(tx))
 	c := &CheckpointCapture{
 		tx: tx, segments: s.dir.segs(),
 		bound: s.highWater(), maxObject: s.maxObjectID(),

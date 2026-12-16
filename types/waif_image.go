@@ -13,12 +13,20 @@ type WaifDomain struct{ _ byte }
 // WaifImage is an immutable property image owned by one publication clock.
 type WaifImage struct {
 	timestamp     uint64
+	structure     uint64
+	fields        map[string]uint64
 	properties    map[string]Value
 	propertyNames map[string]string
 	invalidClass  bool
 }
 
-func (i *WaifImage) Timestamp() uint64                  { return i.timestamp }
+func (i *WaifImage) Timestamp() uint64 { return i.timestamp }
+
+// SameStructure includes class invalidation, renames and complete replacement.
+func (i *WaifImage) SameStructure(other *WaifImage) bool { return i.structure == other.structure }
+
+// FieldVersion also distinguishes absent slots from later insertions.
+func (i *WaifImage) FieldVersion(name string) uint64    { return i.fields[name] }
 func (i *WaifImage) Property(name string) (Value, bool) { v, ok := i.properties[name]; return v, ok }
 func (i *WaifImage) Properties() map[string]Value {
 	if i.properties == nil {
@@ -107,13 +115,45 @@ func (w *waifRep) imageAtLocked(domain *WaifDomain, timestamp uint64) (*WaifImag
 // PublishWaifImage is called under the owning store's publication lock after
 // validation. Copying the map prevents a transaction retaining a mutable alias.
 func (v Value) PublishWaifImage(domain *WaifDomain, timestamp uint64, properties map[string]Value, propertyNames map[string]string, invalidClass bool) {
+	v.PublishWaifFields(domain, timestamp, properties, propertyNames, invalidClass, nil)
+}
+
+// PublishWaifFields merges a validated set of field writes into the current
+// image. A nil write set replaces the whole image and invalidates every field.
+func (v Value) PublishWaifFields(domain *WaifDomain, timestamp uint64, properties map[string]Value, propertyNames map[string]string, invalidClass bool, writes map[string]bool) {
 	w := v.waifRep()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.domain != domain || len(w.images) == 0 || timestamp <= w.images[len(w.images)-1].timestamp {
 		panic("invalid WAIF publication domain or timestamp")
 	}
-	image := &WaifImage{timestamp: timestamp, properties: maps.Clone(properties), propertyNames: maps.Clone(propertyNames), invalidClass: invalidClass}
+	prev := w.images[len(w.images)-1]
+	image := &WaifImage{timestamp: timestamp, structure: timestamp, invalidClass: invalidClass}
+	if writes == nil {
+		image.properties = maps.Clone(properties)
+		image.propertyNames = maps.Clone(propertyNames)
+	} else {
+		image.structure = prev.structure
+		image.fields = maps.Clone(prev.fields)
+		if image.fields == nil {
+			image.fields = make(map[string]uint64, len(writes))
+		}
+		image.properties = prev.Properties()
+		image.propertyNames = maps.Clone(prev.propertyNames)
+		for name, write := range writes {
+			if !write {
+				continue
+			}
+			image.fields[name] = timestamp
+			image.properties[name] = properties[name]
+			if token := propertyNames[name]; token != "" {
+				if image.propertyNames == nil {
+					image.propertyNames = make(map[string]string)
+				}
+				image.propertyNames[name] = token
+			}
+		}
+	}
 	referencesChanged := !waifImageReferencesEqual(w.images[len(w.images)-1], image)
 	w.images = append(w.images, image)
 	w.properties = image.properties

@@ -514,8 +514,8 @@ func (tx *StoreTxn) FlushStagedToLive() types.ErrorCode {
 	tx.degradeMapKeysVia(DegradeFlush)
 	// This path publishes staged WAIF images without replaying deltas.
 	for _, image := range tx.waifs {
-		if image.projection != nil {
-			image.whole = true
+		if st := image.projection; st != nil {
+			image.observe(st.name)
 		}
 	}
 	writes := tx.writesByObject()

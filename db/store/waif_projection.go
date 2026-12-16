@@ -10,13 +10,16 @@ import (
 
 // ProjectWaif is called after class resolution and permission checks. Only
 // already-held overrides qualify. Defaults keep their class dependencies.
-// Reading a second field or the entire WAIF keeps image-wide validation.
+// An ordinary read of this field requires its exact version thereafter.
 func (tx *StoreTxn) ProjectWaif(w types.Value, name string, p *slotop.Plan, a, b types.Value, base bool) (types.Value, bool) {
 	if tx == nil || tx.live() || tx.liveMutated {
 		return types.None, false
 	}
 	image := tx.cachedWaifImage(w)
 	if image == nil || image.whole || image.invalidClass || image.staged != nil {
+		return types.None, false
+	}
+	if _, exact := image.fields[name]; exact {
 		return types.None, false
 	}
 	v, ok := image.base.Property(name)
@@ -74,7 +77,7 @@ func (tx *StoreTxn) ObserveWaifKey(w types.Value, name string, captured, key typ
 	}
 	st := image.projection
 	if st == nil || st.name != name || st.pendingReads == 0 || !types.SameMapValue(st.baseline, captured) {
-		image.whole = true
+		image.observe(name)
 		return
 	}
 	st.pendingReads--
@@ -111,27 +114,21 @@ func (tx *StoreTxn) WriteProjectedWaif(w types.Value, name string, p *slotop.Pla
 	}
 	image.stage()
 	image.staged[name] = next
+	lazySet(&image.fields, name, true)
 	return st.baseline, true
 }
 
-// Ignore only the projected value. All other overrides, effective slot
-// identities, class existence and the descriptor reads still have to agree.
+// fieldsValid checks structural and other field dependencies independently.
+// Only this override may be replayed against a changed field version.
 func (image *waifTxnImage) projectedValue(live *types.WaifImage) (types.Value, bool) {
 	st := image.projection
 	if st.hasPendingBase || st.pendingReads > 0 || image.invalidClass || live.InvalidClass() || image.base.InvalidClass() {
 		return types.None, false
 	}
-	before, current := image.base.Properties(), live.Properties()
-	if len(before) != len(current) {
+	value, held := live.Property(st.name)
+	if !held || unsafe.StringData(image.base.PropertyName(st.name)) != unsafe.StringData(live.PropertyName(st.name)) {
 		return types.None, false
 	}
-	for name, v := range before {
-		other, ok := current[name]
-		if !ok || unsafe.StringData(image.base.PropertyName(name)) != unsafe.StringData(live.PropertyName(name)) || name != st.name && !v.Identical(other) {
-			return types.None, false
-		}
-	}
-	value := current[st.name]
 	if value.Type() != st.baseline.Type() || value.MayHoldFinalizable() {
 		return types.None, false
 	}
@@ -150,14 +147,15 @@ func (tx *StoreTxn) rebaseWaifProjectionsLocked() bool {
 		if !ok {
 			return false
 		}
-		if live.Timestamp() == image.base.Timestamp() || isolationprobe.Fault("waif-map-key-rebase") {
+		name := image.projection.name
+		if live.FieldVersion(name) == image.base.FieldVersion(name) || isolationprobe.Fault("waif-map-key-rebase") {
 			continue
 		}
 		v, ok := image.projectedValue(live)
 		if !ok {
 			return false
 		}
-		image.staged[image.projection.name] = v
+		image.staged[name] = v
 	}
 	return true
 }

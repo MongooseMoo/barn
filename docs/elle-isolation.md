@@ -250,7 +250,8 @@ reject the resulting append history with an anomaly witness:
 | `map-key-reads` | validation of map entries read through keyed access | map-entry wave |
 | `map-key-rebase` | rebuilding a keyed write's map on the live one at commit | two-entry wave |
 | `map-key-capture` | dependencies for maps captured before an index expression writes the entry | captured-map wave |
-| `commit-exclusion` | the commit mutex: one commit validating and publishing at a time, only during the held pair | write-skew pair |
+| `commit-exclusion` | the structural barrier and value slot locks, only during the held pair | write-skew pair |
+| `value-read-lease` | extending an observed value's read timestamp before publication | delayed stale writer and intervening reader, tokens 187 and 188 |
 | `valid-reads` | positive and negative object validity reads | valid/recycle and absent-object/recreate pairs |
 | `readonly-skip-observed-retry` | retry when an untracked reader's task row was observed | held reader finishes after a task_stack observer writes its input |
 | `readonly-allow-write` | refusal to publish a write without read tracking | held reader writes one list while the other writer reads it and updates the first |
@@ -271,10 +272,11 @@ reject the resulting append history with an anomaly witness:
 | `waif-map-key-rebase` | replaying the WAIF entry on the current override | two WAIF map keys |
 | `hot-map-carry` | cloning keyed reads into the transaction renewed at a stale hot read | held map/hot-property pair |
 | `hot-memo-guard` | checking dispatch shape changes since the pre-renewal snapshot | held missing-dispatch/hot-property pair |
+| `per-chain-shape` | rejecting a changed verb list on the cached lookup path after a shape notification | held missing-dispatch/hot-property pair |
 | `property-scans` | validation of enumerated property definitions | definition enumeration/add pair |
 | `property-shapes` | validation of absent property lookup's fall-through | absent property/create pair |
 | `verb-scans` | validation of verb-list generations | verb enumeration/add and missing-index/add pairs |
-| `verb-memo` | validation of the dispatch shape clock after a memo hit | warmed dispatch/shadow pair |
+| `verb-memo` | validation of the scanned ancestors after a memo hit | warmed dispatch/shadow pair |
 | `players-read` | validation of the numbered player set after `players()` | player promotion pair |
 | `resolution-absence` | dependencies for absent objects in ancestry walks | held callable-verb lookup/recreate pair |
 
@@ -343,9 +345,10 @@ A fault run is the preflight, the waves, the held pairs and the final read, with
 no random rounds and no coverage requirement. The witness is then the anomaly
 that fault's interleaving made, on the row it targets. With the rounds left in,
 a fault corrupts so much that Graphviz spends minutes plotting the cycles.
-The commit-exclusion fault is active only around the held write-skew pair;
-the other waves retain publication serialization, including the WAIF wave whose
-image timestamps require it. The fault still must produce an Elle anomaly,
+The commit-exclusion fault is active only around the held write-skew pair.
+The other waves keep the ordinary slot locks and structural barrier.
+Independent property updates may publish concurrently. WAIF updates retain
+exclusive publication. The fault still must produce an Elle anomaly,
 and every generated workload must finish without unknown publication outcomes.
 
 A checker that has never been shown to reject a class of defect is not evidence

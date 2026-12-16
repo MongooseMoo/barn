@@ -152,7 +152,7 @@ func TestRecreateWithInvalidParentLeavesStoreUnchanged(t *testing.T) {
 	clock := s.clock.Load()
 	dispatchShape := s.dispatch.shapeChangeTS.Load()
 	propertyShape := s.props.shapeChangeTS.Load()
-	history := slices.Clone(s.history.byID[1])
+	history := s.historyHead(1).entries()
 	for _, parent := range []types.ObjID{2, 999} {
 		if err := s.Recreate(1, parent, 0); err == nil {
 			t.Errorf("Recreate with parent #%d succeeded", parent)
@@ -160,7 +160,7 @@ func TestRecreateWithInvalidParentLeavesStoreUnchanged(t *testing.T) {
 		if got := s.clock.Load(); got != clock {
 			t.Errorf("parent #%d changed the store clock from %d to %d", parent, clock, got)
 		}
-		if got := s.history.byID[1]; !slices.Equal(got, history) {
+		if got := s.historyHead(1).entries(); !slices.Equal(got, history) {
 			t.Errorf("parent #%d changed the recycled slot history from %v to %v", parent, history, got)
 		}
 		if s.load(1) != old || s.dispatch.shapeChangeTS.Load() != dispatchShape || s.props.shapeChangeTS.Load() != propertyShape {

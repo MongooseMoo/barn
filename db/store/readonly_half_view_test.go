@@ -164,3 +164,43 @@ func TestReadOnlyTxnBesideExclusiveHoldStaysGateFree(t *testing.T) {
 		t.Errorf("snapshot that read the holder's chparent must be validated at commit")
 	}
 }
+
+func TestReadOnlyVerbMemoBesideExclusiveHold(t *testing.T) {
+	s := chparentProbeStore(t)
+	warmProbeMemo(t, s, probeVC)
+	original := s.BeginSnapshot(0)
+	defer original.Release()
+	_, definer, err := original.FindCallableVerb(probeVC, "probe")
+	requireProbeFrom(t, definer, err, probeVA)
+	if !original.usedVerbMemo {
+		t.Fatal("expected a deferred dispatch path before the exclusive hold")
+	}
+	grant, err := s.AcquireExclusive(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer grant.Release()
+	addVerbT(t, s, probeVB, []string{"another"}, VerbRead|VerbExecute)
+	renewed := original.renewAtCurrentClock(nil)
+	if renewed == nil {
+		t.Fatal("unrelated edit blocked renewal")
+	}
+	defer renewed.Release()
+	if renewed.HasWrites() {
+		t.Fatal("carried dispatch path requires a wait for an unrelated holder")
+	}
+	read := func(want types.ObjID, validate bool) {
+		t.Helper()
+		tx := s.BeginSliceSnapshot(true)
+		defer tx.ReturnSliceSnapshot()
+		_, definer, err := tx.FindCallableVerb(probeVC, "probe")
+		requireProbeFrom(t, definer, err, want)
+		if tx.HasWrites() != validate {
+			t.Fatalf("definer #%d requires validation = %v, want %v", definer, tx.HasWrites(), validate)
+		}
+	}
+	read(probeVA, false)
+	mustOK(t, s.ChangeParents(probeVC, []types.ObjID{probeVB}))
+	read(probeVB, true)
+	read(probeVB, true) // repeat with a warm path through the new parent
+}

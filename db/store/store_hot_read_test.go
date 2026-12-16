@@ -508,7 +508,7 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 	}
 	checkStruct("StoreTxn", reflect.TypeFor[StoreTxn](), map[string]string{
 		"objectReadSet": carried, // Its promoted dependency maps are accounted for individually below.
-		"readTS":        fresh, "store": fresh, "released": fresh, "locked": fresh,
+		"readTS":        fresh, "store": fresh, "released": fresh, "locked": fresh, "pin": fresh,
 		"slot":         fresh,                                   // The original slice retains ownership of its pooled storage.
 		"readOnlyMode": declines, "readOnlyEscalated": declines, // Hot reads require complete tracking.
 		"ioPrefix": fresh, // Set only at commit. No renewal within a prefix commit.
@@ -549,7 +549,7 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 		"gateWait": carried, "commitContext": carried,
 		"externalEpoch": carried, "holdClock": carried,
 		"objectEstimate": fresh, // The read dependencies carry, but the memo belongs to its original image.
-		"verbMemoHits":   carried, "verbMemoSeen": fresh, "propMemoHits": carried, "firstPropMemoHit": carried,
+		"verbMemoHits":   carried, "verbMemoSeen": carried, "propMemoHits": carried, "firstPropMemoHit": carried,
 		"newReads": fresh, "conflicts": fresh, "conflictLabel": carried, "readClocks": fresh,
 		"valueSizes":  carried,
 		"waifClasses": fresh,

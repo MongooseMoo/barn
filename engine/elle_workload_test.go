@@ -220,7 +220,7 @@ var elleExpectedExceptions = map[int64]bool{}
 // part of the workload makes Elle reject every run: a synchronized wave for
 // each validation stage, the write-skew pair for commit exclusion, and the
 // valid/recycle pair for the read a true valid() records.
-var elleFaults = []string{"property-reads", "scalar-reads", "verb-reads", "relationship-reads", "waif-reads", "map-key-reads", "map-key-rebase", "map-key-capture", "commit-exclusion", "valid-reads", "ring-reads", "map-key-metadata", "map-key-presence", "map-key-whole-read", "hot-map-carry", "hot-memo-guard", "property-scans", "property-shapes", "verb-scans", "verb-memo", "players-read", "resolution-absence", "split-slice-prefix-unvalidated", "mocc-skip-locked-validation", "map-alias-escape", "map-key-delete-rebase", "map-nested-rebase", "list-delta-rebase", "list-delta-escape", "counter-delta-rebase", "predicate-revalidate", "waif-map-key-reads", "waif-map-key-rebase"}
+var elleFaults = []string{"property-reads", "scalar-reads", "verb-reads", "relationship-reads", "waif-reads", "map-key-reads", "map-key-rebase", "map-key-capture", "commit-exclusion", "valid-reads", "ring-reads", "map-key-metadata", "map-key-presence", "map-key-whole-read", "hot-map-carry", "hot-memo-guard", "property-scans", "property-shapes", "verb-scans", "verb-memo", "players-read", "resolution-absence", "per-chain-shape", "value-read-lease", "split-slice-prefix-unvalidated", "mocc-skip-locked-validation", "map-alias-escape", "map-key-delete-rebase", "map-nested-rebase", "list-delta-rebase", "list-delta-escape", "counter-delta-rebase", "predicate-revalidate", "waif-map-key-reads", "waif-map-key-rebase"}
 
 // elleWaves are the read / barrier / append bodies, one per validation stage:
 // property value, object scalar (name), verb code, relationship (contents),
@@ -384,6 +384,30 @@ func TestElleIsolationHistories(t *testing.T) {
 			ctx.PendingEffects = append(ctx.PendingEffects, task.PendingEffect{Kind: task.PendingEffectAsyncStart, Start: func() { close(hotCommitted) }})
 			return types.Ok(types.NewInt(0))
 		}
+		var leases [2]struct {
+			ready, committed chan struct{}
+			once             sync.Once
+		}
+		for i := range leases {
+			leases[i].ready, leases[i].committed = make(chan struct{}), make(chan struct{})
+		}
+		var leaseStep builtins.BuiltinFunc = func(ctx *builtins.Execution, args []types.Value) types.Result {
+			step := args[0].Int()
+			pair := &leases[step/2]
+			wait := pair.committed
+			if step%2 == 0 {
+				pair.once.Do(func() { close(pair.ready) })
+			} else {
+				wait = pair.ready
+				ctx.PendingEffects = append(ctx.PendingEffects, task.PendingEffect{Kind: task.PendingEffectAsyncStart, Start: func() { close(pair.committed) }})
+			}
+			select {
+			case <-wait:
+				return types.Ok(types.NewInt(0))
+			case <-time.After(10 * time.Second):
+				return types.Err(types.E_QUOTA)
+			}
+		}
 		// elle_torn(step) sequences the torn-snapshot pair. 0: the reader waits
 		// until the writer's commit holds a timestamp. 1: the reader has read
 		// its first row; let the commit publish and wait until it has.
@@ -477,6 +501,7 @@ func TestElleIsolationHistories(t *testing.T) {
 			testBuiltinSlot("elle_observe", 3, 3, []int64{2, 2, -1}, &observe), effectSlot, elleRenewalStepSlot(),
 			testBuiltinSlot("elle_barrier", 1, 1, []int64{int64(types.TYPE_INT)}, &barrier),
 			testBuiltinSlot("elle_torn", 1, 1, []int64{int64(types.TYPE_INT)}, &torn),
+			testBuiltinSlot("elle_lease", 1, 1, []int64{int64(types.TYPE_INT)}, &leaseStep),
 			testBuiltinSlot("elle_valid", 1, 1, []int64{int64(types.TYPE_INT)}, &validStep),
 			testBuiltinSlot("elle_definition", 1, 1, []int64{int64(types.TYPE_INT)}, &definitionStep),
 			testBuiltinSlot("elle_callable", 1, 1, []int64{int64(types.TYPE_OBJ)}, &callableProbe),
@@ -566,6 +591,21 @@ func TestElleIsolationHistories(t *testing.T) {
 				// Extend both observed prefixes so lost suffixes conflict with append order.
 				elleDrain(t, rt, []*Task{elleTask(t, rt, id, elleAppend(9, 180)+elleAppend(10, 181))})
 				id++
+				// The second task changes the first one's input without
+				// reading its output. Earlier serialization is sound here.
+				elleDrain(t, rt, []*Task{
+					elleTask(t, rt, id, `v=#11.data; elle_observe("r","property",v);`+elleAppend(7, 185)+`elle_lease(0);`),
+					elleTask(t, rt, id+1, `elle_lease(1);`+elleAppend(0, 186)),
+				})
+				id += 2
+				// Leave the first task with stale input after the second
+				// commits. Its write cannot move before that commit because
+				// the second task read the very row the first task appends.
+				elleDrain(t, rt, []*Task{
+					elleTask(t, rt, id, `v=#11.data; elle_observe("r","property",v);`+elleAppend(7, 187)+`elle_lease(2);`),
+					elleTask(t, rt, id+1, `elle_lease(3); v=#18.data; elle_observe("r","inherited-property",v);`+elleAppend(0, 188)),
+				})
+				id += 2
 				// Write skew: each task reads the row the other appends to. Both are
 				// held after validation until both have validated. A healthy commit
 				// excludes the second for as long as the first is held, so the first
@@ -672,7 +712,7 @@ func TestElleIsolationHistories(t *testing.T) {
 			}
 			if model == "list-append" && paths["hot_renewal"] {
 				id = elleRenewalPairs(t, rt, store, id)
-				if fault == "hot-memo-guard" {
+				if fault == "hot-memo-guard" || fault == "per-chain-shape" {
 					// Retain all origin writes to the two rows, including the
 					// prior prefixes the held reader used. Unrelated rows cannot
 					// supply the witness when this projection is checked alone.

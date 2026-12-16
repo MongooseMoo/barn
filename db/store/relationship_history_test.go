@@ -83,7 +83,7 @@ func TestRecycleRetainsOnlyPreOperationImages(t *testing.T) {
 
 func assertRelationshipHistory(t *testing.T, s *Store, id types.ObjID, before *Object) {
 	t.Helper()
-	entries := s.history.byID[id]
+	entries := s.historyHead(id).entries()
 	if len(entries) != 1 {
 		t.Errorf("object #%d retained %d images, want one pre-operation image", id, len(entries))
 		return

@@ -317,14 +317,18 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 	}
 	s := tx.store
 	next := s.BeginSnapshot(0)
-	// A memoized verb or property resolution holds while no verb or property
-	// shape has changed since the snapshot it was made on; next's own commit
-	// covers changes after its own.
+	// A shape notification since the old snapshot calls for checking the
+	// paths on the new snapshot. next.validateReads checks later changes.
+	var verbMemoStale, propMemoStale bool
+	if tx.usedVerbMemo && s.dispatch.shapeChangeTS.Load() > tx.readTS {
+		_, verbMemoStale = tx.changedVerbMemo(next.object)
+	}
+	if tx.usedPropMemo && s.props.shapeChangeTS.Load() > tx.readTS {
+		_, propMemoStale = tx.changedPropMemo(next.object)
+	}
 	// max_object() and the like answer from the watermarks without a read mark.
-	verbMemoStale := tx.usedVerbMemo && s.dispatch.shapeChangeTS.Load() > tx.readTS
 	memoGuardBypassed := verbMemoStale && isolationprobe.Fault("hot-memo-guard")
-	if (verbMemoStale && !memoGuardBypassed) ||
-		(tx.usedPropMemo && s.props.shapeChangeTS.Load() > tx.readTS) ||
+	if (verbMemoStale && !memoGuardBypassed) || propMemoStale ||
 		(tx.readPlayers && s.playersChangeTS.Load() > max(tx.readTS, tx.playersReadThroughVal())) ||
 		next.maxObjID != tx.maxObjID || next.highWaterID != tx.highWaterID {
 		next.Release()
@@ -361,8 +365,9 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 	}
 	next.usedVerbMemo = tx.usedVerbMemo
 	next.verbMemoDisabled = tx.verbMemoDisabled
-	if tx.meta != nil && len(tx.meta.verbMemoHits) > 0 {
+	if tx.usedVerbMemo && tx.meta != nil {
 		next.ensureMeta().verbMemoHits = slices.Clone(tx.meta.verbMemoHits)
+		next.meta.verbMemoSeen = maps.Clone(tx.meta.verbMemoSeen)
 	}
 	next.usedPropMemo = tx.usedPropMemo
 	next.propMemoDisabled = tx.propMemoDisabled
@@ -384,15 +389,17 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 		// Hot slots carry; a detection does not, since next's reads are current.
 		next.diag.hotReads = slices.Clone(tx.diag.hotReads)
 	}
-	// A WAIF image is carried with what tx staged on it. Validation below
-	// checks that its base is still the live image, so the staged properties
-	// are the same change made to the same image at the new clock.
+	// Carry the exact fields and staged values. A projection cannot span
+	// a renewal, so validate that full override at the new clock too.
 	if len(tx.waifs) > 0 {
 		next.waifs = make(map[types.WaifIdentity]*waifTxnImage, len(tx.waifs))
 		for id, image := range tx.waifs {
 			next.waifs[id] = &waifTxnImage{
-				whole: true,
+				fields: maps.Clone(image.fields), whole: image.whole,
 				value: image.value, base: image.base, staged: maps.Clone(image.staged), names: maps.Clone(image.names), invalidClass: image.invalidClass,
+			}
+			if st := image.projection; st != nil {
+				next.waifs[id].observe(st.name)
 			}
 		}
 	}
@@ -429,6 +436,12 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 		s.noteRefusedRenewal(conflicts)
 		next.Release()
 		return nil
+	}
+	// A renewal can enter an exclusive hold after the original lookup.
+	// Expand its validated memo hits into the same exact marks that a
+	// lookup starting inside the hold would have recorded.
+	if next.overlapsHold && (next.usedVerbMemo || next.usedPropMemo) {
+		next.beforeFirstOwn()
 	}
 	for key, write := range tx.propertyWrites {
 		if !next.restagePropertyValue(key, write) {

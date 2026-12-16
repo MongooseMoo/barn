@@ -1,11 +1,9 @@
 package store
 
 import (
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/MongooseMoo/barn/types"
 )
@@ -114,12 +112,9 @@ func TestHistoryGCConcurrentReadersKeepLiveObjects(t *testing.T) {
 	t.Logf("history pruning kept live objects visible across %d commits and %d reads", commits.Load(), reads.Load())
 }
 
-// A reader that has entered registration must finish before the floor scan.
-// Its snapshot must stay visible through later object publication and pruning.
+// Concurrent registrations may be missed only when they confirm a clock
+// at or above the scan's cut. A completed reader pins every subsequent scan.
 func TestHistoryFloorDoesNotMissCompletedReaderDuringScan(t *testing.T) {
-	previousProcs := runtime.GOMAXPROCS(1)
-	t.Cleanup(func() { runtime.GOMAXPROCS(previousProcs) })
-
 	store := NewStore()
 	if err := store.Add(NewObject(0, 0)); err != nil {
 		t.Fatal(err)
@@ -129,67 +124,31 @@ func TestHistoryFloorDoesNotMissCompletedReaderDuringScan(t *testing.T) {
 	}
 	readerTS := store.clock.Load()
 
-	blockedShard := &store.readers.shards[readerTS&(readTSShardCount-1)]
-	blockedShard.mu.Lock()
-	shardLocked := true
-	t.Cleanup(func() {
-		if shardLocked {
-			blockedShard.mu.Unlock()
-		}
-	})
-
-	readerDone := make(chan *StoreTxn, 1)
-	go func() { readerDone <- store.BeginSnapshot(0) }()
-	// One Gosched does not guarantee the reader runs: the scheduler can resume
-	// this goroutine from the global run queue first. Yield until the reader
-	// holds a gate shard.
-	registered := false
-	for deadline := time.Now().Add(5 * time.Second); !registered && time.Now().Before(deadline); {
-		runtime.Gosched()
-		for i := range store.readers.floorMu.shards {
-			shard := &store.readers.floorMu.shards[i].mu
-			if !shard.TryLock() {
-				registered = true
-				break
-			}
-			shard.Unlock()
-		}
+	// Force a second block. Release and reuse the slots in the first
+	// block while the reader remains registered in the next one.
+	var earlier []*StoreTxn
+	for range store.readers.pins {
+		earlier = append(earlier, store.BeginSnapshot(0))
 	}
-	if !registered {
-		t.Fatal("reader did not enter the registration gate")
-	}
-
-	floorDone := make(chan uint64, 1)
-	go func() { floorDone <- store.historyFloor() }()
-	runtime.Gosched()
-	select {
-	case <-floorDone:
-		t.Fatal("floor scan passed a reader still registering")
-	default:
-	}
-
-	blockedShard.mu.Unlock()
-	shardLocked = false
-	var reader *StoreTxn
-	select {
-	case reader = <-readerDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("reader registration did not complete")
-	}
+	reader := store.BeginSnapshot(0)
 	defer reader.Release()
-	select {
-	case floor := <-floorDone:
-		if floor != readerTS {
-			t.Fatalf("floor = %d, want reader timestamp %d", floor, readerTS)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("floor scan did not complete")
+	for _, tx := range earlier {
+		tx.Release()
+	}
+	if got := store.ActiveReadTransactions(); got != 1 {
+		t.Fatalf("live registrations = %d, want 1", got)
 	}
 	if ec := store.DirectTxn().SetObjectName(0, "updated"); ec != types.E_NONE {
 		t.Fatal(ec)
 	}
 	middle := store.BeginSnapshot(0)
 	defer middle.Release()
+	if got := store.historyFloor(); got != readerTS {
+		t.Fatalf("floor = %d, want %d", got, readerTS)
+	}
+	if readers, cut := store.liveReadTimestamps(); len(readers) != 3 || readers[0] != readerTS || readers[1] != middle.readTS || cut != middle.readTS {
+		t.Fatalf("live timestamps %v, clock %d", readers, cut)
+	}
 	if ec := store.DirectTxn().SetObjectName(0, "latest"); ec != types.E_NONE {
 		t.Fatal(ec)
 	}
@@ -203,22 +162,15 @@ func TestHistoryFloorDoesNotMissCompletedReaderDuringScan(t *testing.T) {
 
 // historyLen returns the number of retained old versions for id (test-only).
 func (s *Store) historyLen(id types.ObjID) int {
-	s.history.mu.Lock()
-	defer s.history.mu.Unlock()
-	return len(s.history.byID[id])
+	return len(s.historyHead(id).entries())
 }
 
 // activeFloorCount returns the number of distinct live readTS registrations
 // (test-only). Used to assert the floor registry is not leaking.
 func (s *Store) activeFloorCount() int {
-	n := 0
-	for i := range s.readers.shards {
-		sh := &s.readers.shards[i]
-		sh.mu.Lock()
-		n += sh.distinctLocked()
-		sh.mu.Unlock()
-	}
-	return n
+	distinct := make(map[uint64]bool)
+	s.readers.visit(func(ts uint64) { distinct[ts] = true })
+	return len(distinct)
 }
 
 // TestHistoryGCKeepsLongReaderSnapshotThenPrunes is the Phase 4 gate: a long-lived

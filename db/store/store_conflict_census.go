@@ -550,9 +550,7 @@ func (tx *StoreTxn) propertyWasStaleAtRead(key propertyReadKey, read uint64) (st
 		return false, false
 	}
 	s := tx.store
-	s.history.mu.Lock()
-	history := s.history.byID[key.objID]
-	s.history.mu.Unlock()
+	history := s.historyHead(key.objID).entries()
 
 	passedRead := false
 	rewrittenAt := func(image *Object) (uint64, bool) {
