@@ -777,6 +777,11 @@ func copyExplicitCommandLocals(dst, src *StackFrame) {
 			dst.noteFinalizationRoot(value)
 		}
 	}
+	// This frame has gathered the caller's explicit locals into a complete
+	// environment. Descendants can borrow it again if it has no roots.
+	if dst.noNonLocalFinalizationRoots && !usesCommandSlots(dst.Program) {
+		dst.commandSource = &dst.CommandEnvironment
+	}
 }
 
 func (frame *StackFrame) storedCommands() [6]types.Value {

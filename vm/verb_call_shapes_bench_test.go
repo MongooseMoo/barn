@@ -25,6 +25,9 @@ func BenchmarkVerbCallShapes(b *testing.B) {
 	}{
 		{1, "v0", "return length(args);"},
 		{1, "unused", "return 17;"},
+		{1, "with_command", "dobj = #1; return this:relay();"},
+		{1, "relay", "return this:inner();"},
+		{1, "inner", "return this:unused();"},
 		{1, ":waif", "return this.foo;"},
 		{1, "poly", "return 2;"},
 		{2, "poly", "return 3;"},
@@ -53,6 +56,7 @@ func BenchmarkVerbCallShapes(b *testing.B) {
 	}{
 		{"zero", "#1:v0()", 0},
 		{"unused", "#1:unused(i, 1)", 17},
+		{"nested_command", "#1:with_command()", 17},
 		{"one", "#1:v1(i)", 100000},
 		{"two", "#1:v2(i, 1)", 100001},
 		{"three", "#1:v3(i, 1, 2)", 100003},

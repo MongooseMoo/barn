@@ -142,6 +142,43 @@ func TestInheritedFrameRootsSurviveScalarProofUpdates(t *testing.T) {
 	assertValuesEqual(t, "pending WAIFs", machine.PendingWaifs, []types.Value{root})
 }
 
+func TestCommandInheritanceAfterExplicitLocal(t *testing.T) {
+	registry := BuildVMRegistry()
+	caller, diags := registry.Compiler().CompileMOO([]string{"return dobj;"})
+	if len(diags) != 0 || caller.BuiltinSlots.Dobj == 0 {
+		t.Fatalf("expected explicit dobj: %v", diags)
+	}
+	for _, value := range []types.Value{types.NewObj(42), types.NewWaif(1, 1)} {
+		machine := NewVM(nil, nil)
+		parent := machine.frameFrom(StackFrame{Program: caller, Locals: machine.allocLocals(caller.NumLocals), localsOnStack: true})
+		SetLocalBySlot(parent, caller.BuiltinSlots.Dobj, value)
+		machine.pushFrame(parent)
+		push := func() *StackFrame {
+			child := machine.takeFrame()
+			child.Program = &bytecode.Program{}
+			child.trackVerbFinalization()
+			copyCommandLocals(child, machine.CurrentFrame())
+			machine.pushFrame(child)
+			return child
+		}
+		relay, nested := push(), push()
+		if machine.CurrentFrame() != nested || nested.commandEnvironment()[4] != value {
+			t.Fatal("dobj was lost through unreferencing frames")
+		}
+		if value.CouldHoldFinalizable() {
+			if nested.commandSource != nil || nested.noNonLocalFinalizationRoots {
+				t.Fatal("inherited finalizable value must remain a tracked root")
+			}
+		} else if nested.commandSource != &relay.CommandEnvironment {
+			t.Fatal("nested call recopied scalar command values after an explicit dobj")
+		}
+		SetLocalByName(nested, nested.Program, "dobj", types.NewObj(9))
+		if relay.commandEnvironment()[4] != value || parent.commandEnvironment()[4] != value {
+			t.Fatal("child write changed inherited dobj")
+		}
+	}
+}
+
 func TestCommandInheritanceDetachesBeforeWriteAndRetry(t *testing.T) {
 	machine := NewVM(nil, nil)
 	program := &bytecode.Program{}
