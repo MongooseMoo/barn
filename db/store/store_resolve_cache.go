@@ -494,9 +494,10 @@ type verbDispatchMemoEntry struct {
 // changedAncestor checks the verb-list and parent stamp on every scanned
 // object, including a negative lookup. The accessor supplies either the
 // selected snapshot or the live image under the publication lock.
-func (entry *verbDispatchMemoEntry) changedAncestor(since uint64, object func(types.ObjID) *Object) (types.ObjID, bool) {
+func (entry *verbDispatchMemoEntry) changedAncestor(since uint64, object func(types.ObjID) *Object, checkChildren bool) (types.ObjID, bool) {
 	for _, id := range entry.path {
-		if obj := object(id); !validLiveObject(obj) || obj.verbVersion > since {
+		obj := object(id)
+		if !validLiveObject(obj) || obj.verbVersion > since || checkChildren && obj.childrenVersion > since {
 			return id, true
 		}
 	}
@@ -542,7 +543,10 @@ func (tx *StoreTxn) lookupVerbDispatchMemo(key verbResolveKey, local verbResolve
 		return nil, types.ObjNothing, local, nil, false
 	}
 	if through < last {
-		if _, changed := entry.changedAncestor(through, tx.object); changed {
+		// Numbered creation changes the child set of its parents. Rebuild
+		// shared paths touching those objects, without aborting transactions
+		// that already observed the same upward dispatch path.
+		if _, changed := entry.changedAncestor(through, tx.object, true); changed {
 			return nil, types.ObjNothing, local, nil, false
 		}
 		if len(tx.owned) == 0 {
@@ -552,7 +556,9 @@ func (tx *StoreTxn) lookupVerbDispatchMemo(key verbResolveKey, local verbResolve
 	// A txn that has staged writes will be validated at commit; give it the
 	// walk's exact scan marks rather than a dependency on the global shape
 	// clock, which every coarse commit advances.
-	precise := len(tx.owned) > 0
+	// A reader inside an exclusive hold must distinguish changes to
+	// this path from unrelated edits when deciding whether to wait.
+	precise := len(tx.owned) > 0 || tx.overlapsHold
 	need := verbMemoNoted
 	if precise {
 		need = verbMemoReplayed

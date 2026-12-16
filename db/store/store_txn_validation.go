@@ -242,7 +242,7 @@ func (tx *StoreTxn) changedVerbMemo(object func(types.ObjID) *Object) (types.Obj
 		if state != verbMemoNoted {
 			continue // A writer already holds explicit scan marks.
 		}
-		if id, changed := entry.changedAncestor(tx.readTS, object); changed {
+		if id, changed := entry.changedAncestor(tx.readTS, object, false); changed {
 			if isolationprobe.Fault("per-chain-shape") {
 				isolationprobe.Fired("per-chain-shape")
 				continue

@@ -149,7 +149,7 @@ func (tx *StoreTxn) tryEarlierCut() bool {
 	}
 	for k, w := range tx.propertyWrites {
 		slot := s.dir.slot(k.objID)
-		if slot == nil || slot.readThrough.Load() > cut || !w.hasOrig || w.orig.clear != w.prop.clear ||
+		if slot == nil || slot.readThrough.Load() > cut || !w.stagedAtSnapshot || !w.hasOrig || w.orig.clear != w.prop.clear ||
 			w.orig.value.MayHoldFinalizable() || w.prop.value.MayHoldFinalizable() {
 			return false
 		}
