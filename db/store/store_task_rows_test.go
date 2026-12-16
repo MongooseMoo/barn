@@ -345,7 +345,7 @@ func TestTaskRowShardsRejectWriteSkew(t *testing.T) {
 	}
 	close(start)
 	a, b := <-done, <-done
-	if !(a == types.E_NONE && b == types.E_INVARG || b == types.E_NONE && a == types.E_INVARG) {
+	if (a != types.E_NONE || b != types.E_INVARG) && (b != types.E_NONE || a != types.E_INVARG) {
 		t.Fatalf("expected one task-row conflict, got %v and %v", a, b)
 	}
 	for i, id := range ids {
