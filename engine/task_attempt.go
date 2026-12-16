@@ -40,6 +40,7 @@ type taskSliceExecution struct {
 	observeSharedWait    func(time.Duration, bool)
 
 	executionCtx *task.Context
+	startTxn     *dbstore.StoreTxn
 	bcVM         *vm.VM
 	// retiredVM is released once the execution lease is.
 	retiredVM                      *vm.VM
@@ -60,6 +61,20 @@ var taskSlicePool = sync.Pool{New: func() any {
 
 func (slice *taskSliceExecution) sharedWait(wait time.Duration, blocked bool) {
 	observeSharedCommitWait(slice.scope, slice.id, slice.waits, wait, blocked)
+}
+
+// Failed attempts keep their transaction until the next attempt has
+// reserved its conflicts. On terminal exits the runtime calls this before
+// relinquishing the task to a scheduler or a completion callback.
+func (slice *taskSliceExecution) returnAttempt() {
+	if slice.startTxn == nil {
+		return
+	}
+	ctx := slice.executionCtx
+	ctx.StoreTxn.SetConflictSiteFunc(nil)
+	ctx.StoreTxn = slice.runtime.store.DirectTxn()
+	slice.startTxn.ReturnSliceSnapshot()
+	slice.startTxn = nil
 }
 
 // runSliceAttempt evaluates, validates, and either finishes this slice or
@@ -141,15 +156,7 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 		tl.noteGate(gate.detail, gateWait)
 	}
 	if attempt > 0 {
-		// restore replaces the task's context, so the release below would not
-		// reach the failed attempt's transaction.
-		if failed := t.ContextValue(); failed != nil {
-			failed.StoreTxn.SetConflictSiteFunc(nil)
-			spent := failed.StoreTxn
-			spent.Release()
-			failed.StoreTxn = s.store.DirectTxn()
-			spent.ReturnSliceSnapshot()
-		}
+		slice.returnAttempt()
 		slice.retryState.restore(t)
 		// A failed attempt may have recorded a logical suspend before its
 		// transaction conflict was detected. The physical lease remains held,
@@ -187,7 +194,8 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	if attempt == 0 && retryState.canRetry && !gate.held() && s.replayDir == "" && t.playback == nil && tl == nil {
 		prediction = s.readHints.predict(t)
 	}
-	ctx.StoreTxn = s.store.BeginSliceSnapshot(prediction.hint)
+	slice.startTxn = s.store.BeginRuntimeSnapshot(prediction.hint)
+	ctx.StoreTxn = slice.startTxn
 	ctx.StoreTxn.BindCommitControl(&slice.commitControl)
 	ctx.StoreTxn.SetConflictOrigin(t.VerbLoc, attempt+1)
 	ctx.SliceContext = taskCtx
@@ -477,10 +485,7 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	}
 	// Completion hooks and finalizers own their transactions. A suspended VM
 	// gets its next snapshot at the start of its next attempt.
-	ctx.StoreTxn = s.store.DirectTxn()
-	// Renewals need the original transaction until they finish copying its
-	// state. Reclaim it only after detachment and all synchronous observers.
-	startTxn.ReturnSliceSnapshot()
+	slice.returnAttempt()
 	// The grant this attempt committed under, if any: values it published
 	// under that grant may still be confined (types.FinalizerTag).
 	commitGrantSeq := gate.heldSeq()

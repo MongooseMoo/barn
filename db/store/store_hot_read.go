@@ -316,7 +316,7 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 		}
 	}
 	s := tx.store
-	next := s.BeginSnapshot(0)
+	next := tx.BeginSliceRenewal()
 	// A shape notification since the old snapshot calls for checking the
 	// paths on the new snapshot. next.validateReads checks later changes.
 	var verbMemoStale, propMemoStale bool
@@ -335,19 +335,19 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 		return nil
 	}
 	next.carriedReads = true
-	next.scalarReads.more = tx.scalarReads.cloneMap()
+	next.scalarReads.carry(&tx.scalarReads)
 	next.readPlayers = tx.readPlayers
-	next.relationshipReads.more = tx.relationshipReads.cloneMap()
-	next.locationReads.more = tx.locationReads.cloneMap()
-	next.childrenReads.more = tx.childrenReads.cloneMap()
-	next.propertyReads.more = tx.propertyReads.cloneMap()
+	next.relationshipReads.carry(&tx.relationshipReads)
+	next.locationReads.carry(&tx.locationReads)
+	next.childrenReads.carry(&tx.childrenReads)
+	next.propertyReads.carry(&tx.propertyReads)
 	for _, key := range drop {
 		next.propertyReads.remove(key)
 	}
-	next.propertyScans.more = tx.propertyScans.cloneMap()
-	next.propertyShapeScans.more = tx.propertyShapeScans.cloneMap()
-	next.verbReads.more = tx.verbReads.cloneMap()
-	next.verbScans.more = tx.verbScans.cloneMap()
+	next.propertyScans.carry(&tx.propertyScans)
+	next.propertyShapeScans.carry(&tx.propertyShapeScans)
+	next.verbReads.carry(&tx.verbReads)
+	next.verbScans.carry(&tx.verbScans)
 	next.taskReads = tx.taskReads.clone()
 	next.externalRead = tx.externalRead
 	if tx.externalRead && tx.meta != nil {

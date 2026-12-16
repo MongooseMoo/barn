@@ -48,9 +48,7 @@ func (slice *taskSliceExecution) BeginExternalIO(builtin string) bool {
 // this even for a suspend or an uncaught error: the task still owns its row.
 func (slice *taskSliceExecution) EndExternalIO(machine *vm.VM) {
 	ctx, s := slice.executionCtx, slice.runtime
-	// runSliceAttempt retains its original pooled snapshot through the
-	// attempt's final observer. A suffix owns a fresh view, like renewal.
-	ctx.StoreTxn = s.store.BeginSnapshot(0)
+	ctx.StoreTxn = slice.startTxn.BeginSliceRenewal()
 	ctx.StoreTxn.BindCommitControl(&slice.commitControl)
 	ctx.StoreTxn.SetConflictOrigin(slice.task.VerbLoc, slice.attempt+1)
 	s.installConflictSite(ctx, machine, machine.Ticks)
