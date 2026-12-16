@@ -596,6 +596,7 @@ func (tx *StoreTxn) SetCommitWaitObserver(waited func(wait time.Duration, blocke
 type CommitControl struct {
 	Context    context.Context
 	Retry      *RetryGuard
+	predicted  map[propertyWriteKey]struct{}
 	Foreground bool
 	Waited     func(wait time.Duration, blocked bool)
 	Label      ConflictLabel

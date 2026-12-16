@@ -99,7 +99,10 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	// A property retry can run alongside unrelated commits. Never hold a
 	// reservation across admission, nested effect publication or suspension.
 	// On a single worker there is no other worker to protect against.
-	if wastedWork && !slice.commitControl.Foreground && retryState.canRetry && attempt < escalateAfterAttempts && s.scheduler.workers > 1 && !gate.held() {
+	// A foreground attempt can reserve immediately available keys after its
+	// first loss, but never waits for the background reservation queue.
+	protect := wastedWork || slice.commitControl.Foreground && attempt > 0
+	if protect && retryState.canRetry && attempt < escalateAfterAttempts && s.scheduler.workers > 1 && !gate.held() {
 		if failed := t.ContextValue(); failed != nil {
 			guard, waitErr := failed.StoreTxn.ReserveConflicts(taskCtx, started.UnixNano(), t.ID)
 			if waitErr != nil {
