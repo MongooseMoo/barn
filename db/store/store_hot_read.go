@@ -314,14 +314,18 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 	}
 	s := tx.store
 	next := s.BeginSnapshot(0)
-	// A memoized verb or property resolution holds while no verb or property
-	// shape has changed since the snapshot it was made on; next's own commit
-	// covers changes after its own.
+	// A shape notification since the old snapshot calls for checking the
+	// paths on the new snapshot. next.validateReads checks later changes.
+	var verbMemoStale, propMemoStale bool
+	if tx.usedVerbMemo && s.dispatch.shapeChangeTS.Load() > tx.readTS {
+		_, verbMemoStale = tx.changedVerbMemo(next.object)
+	}
+	if tx.usedPropMemo && s.props.shapeChangeTS.Load() > tx.readTS {
+		_, propMemoStale = tx.changedPropMemo(next.object)
+	}
 	// max_object() and the like answer from the watermarks without a read mark.
-	verbMemoStale := tx.usedVerbMemo && s.dispatch.shapeChangeTS.Load() > tx.readTS
 	memoGuardBypassed := verbMemoStale && isolationprobe.Fault("hot-memo-guard")
-	if (verbMemoStale && !memoGuardBypassed) ||
-		(tx.usedPropMemo && s.props.shapeChangeTS.Load() > tx.readTS) ||
+	if (verbMemoStale && !memoGuardBypassed) || propMemoStale ||
 		(tx.readPlayers && s.playersChangeTS.Load() > max(tx.readTS, tx.playersReadThroughVal())) ||
 		next.maxObjID != tx.maxObjID || next.highWaterID != tx.highWaterID {
 		next.Release()
@@ -358,8 +362,9 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 	}
 	next.usedVerbMemo = tx.usedVerbMemo
 	next.verbMemoDisabled = tx.verbMemoDisabled
-	if tx.meta != nil && len(tx.meta.verbMemoHits) > 0 {
+	if tx.usedVerbMemo && tx.meta != nil {
 		next.ensureMeta().verbMemoHits = slices.Clone(tx.meta.verbMemoHits)
+		next.meta.verbMemoSeen = maps.Clone(tx.meta.verbMemoSeen)
 	}
 	next.usedPropMemo = tx.usedPropMemo
 	next.propMemoDisabled = tx.propMemoDisabled

@@ -93,3 +93,70 @@ func TestMemoChainInvalidatedAncestor(t *testing.T) {
 		t.Fatalf("property lookup passed through invalid #1: %v", ec)
 	}
 }
+
+// A WAIF-only writer does not privatize a numbered object. It keeps the
+// deferred ancestry checks until commit, including across a hot renewal.
+func TestMemoChainWaifWriter(t *testing.T) {
+	for _, path := range []string{"commit", "renew"} {
+		for _, edit := range []string{"off path", "shadow", "clear flip", "parents", "invalid"} {
+			t.Run(path+"/"+edit, func(t *testing.T) {
+				s := propMemoStore(t)
+				s.MarkHotProperty(3, "w")
+				addVerbT(t, s, 0, []string{"look"}, VerbRead|VerbExecute)
+				read := func(tx *StoreTxn) {
+					t.Helper()
+					if _, def, err := tx.FindCallableVerb(2, "look"); err != nil || def != 0 {
+						t.Fatalf("inherited dispatch: #%d %v", def, err)
+					}
+					if v, ec := tx.PropertyValue(2, "p"); ec != types.E_NONE || v.Str() != "root" {
+						t.Fatalf("inherited value: %v %v", v, ec)
+					}
+				}
+				warm := s.BeginSnapshot(0)
+				read(warm)
+				warm.Release()
+				w := types.NewWaif(0, 0).SetProperty("n", types.NewInt(5))
+				tx := s.BeginSnapshot(0)
+				defer func() { tx.Release() }()
+				read(tx)
+				mustOK(t, tx.SetWaifProperty(w, "n", types.NewInt(6)))
+				if len(tx.owned) != 0 || !tx.usedPropMemo || !tx.usedVerbMemo {
+					t.Fatal("expected a WAIF-only writer with both paths deferred")
+				}
+				switch edit {
+				case "off path":
+					addVerbT(t, s, 3, []string{"look"}, VerbRead|VerbExecute)
+					mustOK(t, s.DirectTxn().DefineProperty(3, "p", NewProperty(types.NewInt(9), 0, PropRead, false, true)))
+				case "shadow":
+					addVerbT(t, s, 1, []string{"look"}, VerbRead|VerbExecute)
+				case "clear flip":
+					mustOK(t, s.DirectTxn().SetPropertyValue(1, "p", types.NewStr("mid")))
+				case "parents":
+					mustOK(t, s.ChangeParents(1, nil))
+				case "invalid":
+					mustOK(t, s.DirectTxn().SetObjectFlag(1, FlagInvalid, true))
+				}
+				if path == "renew" {
+					commitValue(t, s, 3, "w", types.NewInt(7))
+					v, ec, next := tx.FindPropertyRenewing(3, "w")
+					mustOK(t, ec)
+					renewed := next != tx
+					tx = next
+					if renewed != (edit == "off path") || renewed && v.Value.Int() != 7 {
+						t.Fatalf("renewed=%v value=%v", renewed, v.Value)
+					}
+				}
+				ec := tx.Commit()
+				if edit == "off path" {
+					mustOK(t, ec)
+					waifNumber(t, s.DirectTxn(), w, 6)
+				} else {
+					if ec == types.E_NONE || !tx.ValidationFailed() {
+						t.Fatalf("stale writer: %v", ec)
+					}
+					waifNumber(t, s.DirectTxn(), w, 5)
+				}
+			})
+		}
+	}
+}

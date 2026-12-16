@@ -76,7 +76,9 @@ func (tx *StoreTxn) validateReadsLocked() types.ErrorCode {
 	tx.validateMapKeysLocked(&errCode)
 	if tx.usedPropMemo && !tx.liveMutated {
 		if changed := tx.store.props.shapeChangeTS.Load(); changed > tx.readTS {
-			tx.noteConflict(&errCode, types.E_INVARG, ReadConflict{Kind: ConflictPropertyMemoShape, ObjID: types.ObjNothing, Read: tx.readTS, Live: changed})
+			if id, stale := tx.changedPropMemo(tx.store.liveObjectLocked); stale {
+				tx.noteConflict(&errCode, types.E_INVARG, ReadConflict{Kind: ConflictPropertyMemoShape, ObjID: id, Read: tx.readTS, Live: changed})
+			}
 		}
 	}
 	if !isolationprobe.Fault("verb-reads") {
@@ -230,10 +232,45 @@ func (tx *StoreTxn) validatePropertyReadsLocked(first *types.ErrorCode) {
 	}
 }
 
+// Dispatch dependencies survive local and shared cache eviction. Renewal
+// checks the same paths on its new snapshot before advancing readTS.
+func (tx *StoreTxn) changedVerbMemo(object func(types.ObjID) *Object) (types.ObjID, bool) {
+	if tx.meta == nil || len(tx.meta.verbMemoSeen) == 0 {
+		return types.ObjNothing, true
+	}
+	for entry, state := range tx.meta.verbMemoSeen {
+		if state != verbMemoNoted {
+			continue // A writer already holds explicit scan marks.
+		}
+		if id, changed := entry.changedAncestor(tx.readTS, object); changed {
+			if isolationprobe.Fault("per-chain-shape") {
+				isolationprobe.Fired("per-chain-shape")
+				continue
+			}
+			return id, true
+		}
+	}
+	return types.ObjNothing, false
+}
+
+func (tx *StoreTxn) changedPropMemo(object func(types.ObjID) *Object) (types.ObjID, bool) {
+	if tx.meta == nil || len(tx.meta.propMemoHits) == 0 {
+		return types.ObjNothing, true
+	}
+	for _, hit := range tx.meta.propMemoHits {
+		if id, changed := hit.entry.changedAncestor(hit.key.name, tx.readTS, object); changed {
+			return id, true
+		}
+	}
+	return types.ObjNothing, false
+}
+
 func (tx *StoreTxn) validateVerbReadsLocked(first *types.ErrorCode) {
 	if tx.usedVerbMemo && !tx.liveMutated && !isolationprobe.Fault("verb-memo") {
 		if changed := tx.store.dispatch.shapeChangeTS.Load(); changed > tx.readTS {
-			tx.noteConflict(first, types.E_INVARG, ReadConflict{Kind: ConflictVerbShape, ObjID: types.ObjNothing, Read: tx.readTS, Live: changed})
+			if id, stale := tx.changedVerbMemo(tx.store.liveObjectLocked); stale {
+				tx.noteConflict(first, types.E_INVARG, ReadConflict{Kind: ConflictVerbShape, ObjID: id, Read: tx.readTS, Live: changed})
+			}
 		}
 	}
 	for key, version := range tx.verbReads {

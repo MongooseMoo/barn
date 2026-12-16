@@ -515,10 +515,11 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 		// (walks through it now skip it) or created (a walk may name it as a
 		// parent it skipped while the id held nothing).
 		numberedCreation := w.created != nil && !w.created.anonymous
-		if w.propShape || (w.recycle && w.old != nil) || numberedCreation {
+		validityChanged := w.old != nil && validLiveObject(w.old) != validLiveObject(w.img)
+		if w.propShape || validityChanged || numberedCreation {
 			propShapeDirty = true
 		}
-		if numberedCreation || (w.recycle && w.old != nil) {
+		if numberedCreation || validityChanged {
 			verbShapeDirty = true
 		}
 		if w.created != nil {

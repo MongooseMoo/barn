@@ -199,8 +199,7 @@ type StoreTxn struct {
 	validationFail bool
 	// usedVerbMemo: this txn resolved at least one verb through the store-level
 	// dispatch memo, so it carries no per-ancestor verb-scan marks for that
-	// resolution and must instead fail validation if dispatch.shapeChangeTS moved
-	// past its snapshot.
+	// resolution and checks its immutable path if the dispatch epoch advances.
 	usedVerbMemo     bool
 	verbMemoDisabled bool
 	// privateVerbShape: this txn privately changed which verb a lookup can
