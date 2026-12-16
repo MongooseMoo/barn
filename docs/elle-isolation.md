@@ -258,10 +258,11 @@ reject the resulting append history with an anomaly witness:
 | `map-key-whole-read` | promotion to a whole-property read after a keyed write | whole-map observation after writing another entry |
 | `hot-map-carry` | cloning keyed reads into the transaction renewed at a stale hot read | held map/hot-property pair |
 | `hot-memo-guard` | checking dispatch shape changes since the pre-renewal snapshot | held missing-dispatch/hot-property pair |
+| `per-chain-shape` | rejecting a changed verb list on the cached lookup path after a shape notification | held missing-dispatch/hot-property pair |
 | `property-scans` | validation of enumerated property definitions | definition enumeration/add pair |
 | `property-shapes` | validation of absent property lookup's fall-through | absent property/create pair |
 | `verb-scans` | validation of verb-list generations | verb enumeration/add and missing-index/add pairs |
-| `verb-memo` | validation of the dispatch shape clock after a memo hit | warmed dispatch/shadow pair |
+| `verb-memo` | validation of the scanned ancestors after a memo hit | warmed dispatch/shadow pair |
 | `players-read` | validation of the numbered player set after `players()` | player promotion pair |
 | `resolution-absence` | dependencies for absent objects in ancestry walks | held callable-verb lookup/recreate pair |
 

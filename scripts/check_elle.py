@@ -18,7 +18,7 @@ FAULTS = ["property-reads", "scalar-reads", "verb-reads", "relationship-reads",
           "commit-exclusion", "valid-reads", "ring-reads", "map-key-metadata",
           "map-key-presence", "map-key-whole-read", "hot-map-carry",
           "hot-memo-guard", "property-scans", "property-shapes", "verb-scans",
-          "verb-memo", "players-read", "resolution-absence"]
+          "verb-memo", "players-read", "resolution-absence", "per-chain-shape"]
 
 
 def verdict(output, history):
@@ -112,11 +112,11 @@ def check_isolation_cases(args, cases):
             record, failures = check_history(args.java, args.jar, case / f"{model}.edn", case, details)
             results.append(record)
             errors.extend(failures)
-        if fault == "hot-memo-guard":
-            projection = args.output / "hot-memo-pair"
+        if fault in ("hot-memo-guard", "per-chain-shape"):
+            projection = args.output / ("hot-memo-pair" if fault == "hot-memo-guard" else "per-chain-pair")
             projection.mkdir()
             record, failures = check_history(args.java, args.jar, case / "hot-memo-pair.edn", projection, {
-                "case": "hot-memo-pair", "model": "list-append", "fault": fault,
+                "case": projection.name, "model": "list-append", "fault": fault,
                 "witness_terms": ("hot-memo", "212", "property"), "go_command": command})
             results.append(record)
             errors.extend(failures)

@@ -220,7 +220,7 @@ var elleExpectedExceptions = map[int64]bool{}
 // part of the workload makes Elle reject every run: a synchronized wave for
 // each validation stage, the write-skew pair for commit exclusion, and the
 // valid/recycle pair for the read a true valid() records.
-var elleFaults = []string{"property-reads", "scalar-reads", "verb-reads", "relationship-reads", "waif-reads", "map-key-reads", "map-key-rebase", "map-key-capture", "commit-exclusion", "valid-reads", "ring-reads", "map-key-metadata", "map-key-presence", "map-key-whole-read", "hot-map-carry", "hot-memo-guard", "property-scans", "property-shapes", "verb-scans", "verb-memo", "players-read", "resolution-absence"}
+var elleFaults = []string{"property-reads", "scalar-reads", "verb-reads", "relationship-reads", "waif-reads", "map-key-reads", "map-key-rebase", "map-key-capture", "commit-exclusion", "valid-reads", "ring-reads", "map-key-metadata", "map-key-presence", "map-key-whole-read", "hot-map-carry", "hot-memo-guard", "property-scans", "property-shapes", "verb-scans", "verb-memo", "players-read", "resolution-absence", "per-chain-shape"}
 
 // elleWaves are the read / barrier / append bodies, one per validation stage:
 // property value, object scalar (name), verb code, relationship (contents),
@@ -672,7 +672,7 @@ func TestElleIsolationHistories(t *testing.T) {
 			}
 			if model == "list-append" && paths["hot_renewal"] {
 				id = elleRenewalPairs(t, rt, store, id)
-				if fault == "hot-memo-guard" {
+				if fault == "hot-memo-guard" || fault == "per-chain-shape" {
 					// Retain all origin writes to the two rows, including the
 					// prior prefixes the held reader used. Unrelated rows cannot
 					// supply the witness when this projection is checked alone.
