@@ -617,23 +617,32 @@ func builtinNextRecycledObject(ctx *Execution, args []types.Value) types.Result 
 		}
 	}
 
-	// Scans committed live state; flush any staged decentralized recycle first. Rare.
-	if res, ok := beforeCoarse(ctx, "next_recycled_object"); !ok {
-		return res
+	tx := readTxn(ctx)
+	if tx.RequireReadTracking() {
+		ctx.ConflictRetryRequested = true
+		return abortedAttempt()
 	}
-	// The bound is live too: an earlier create/recycle in this transaction may
-	// have allocated the requested slot without publishing it yet.
-	if len(args) == 1 && start > store.DirectTxn().MaxObject() {
-		return types.Err(types.E_INVARG)
+	// A prior coarse read (for example recycled_objects) can own the
+	// exclusive gate without having mutated live state. Flush topology and
+	// read the live directory under that hold. A later reset_max_object in
+	// this same task must not invalidate an already serialized answer.
+	if ctx.LiveStoreMutated || tx.IsCommitGateExempt() {
+		if res, ok := beforeCoarse(ctx, "next_recycled_object"); !ok {
+			return res
+		}
+		tx = store.DirectTxn()
 	}
-	if id := store.NextRecycledID(start, ctx.RuntimeOptions.ProtectWaifSlots); id != types.ObjNothing {
+	id, ec := tx.NextRecycledID(start, ctx.RuntimeOptions.ProtectWaifSlots)
+	if ec != types.E_NONE {
+		return types.Err(ec)
+	}
+	if id != types.ObjNothing {
 		return types.Ok(types.NewObj(id))
 	}
 	return types.Ok(types.NewInt(0))
 }
 
 func builtinRecreate(ctx *Execution, args []types.Value) types.Result {
-	store := ctx.Store
 	session := ctx.Session
 	if session == nil {
 		return types.Err(types.E_INVARG)
@@ -684,10 +693,25 @@ func builtinRecreate(ctx *Execution, args []types.Value) types.Result {
 		owner = obj.ID()
 	}
 
-	// The preflight checks read the task's view before taking the commit gate.
+	tx := readTxn(ctx)
+	if tx.RequireReadTracking() {
+		ctx.ConflictRetryRequested = true
+		return abortedAttempt()
+	}
+	if !ctx.LiveStoreMutated && !tx.IsCommitGateExempt() {
+		if handled, ec := tx.RecreateNumberedObject(obj.ID(), parent, owner, ctx.RuntimeOptions.ProtectWaifSlots); handled {
+			if ec != types.E_NONE {
+				return types.Err(ec)
+			}
+			return initializeRecreated(ctx, obj)
+		}
+	}
+	// A prior staged recycle of this slot needs to retire the old lifetime
+	// before new writes can be made to the same ID.
 	if res, ok := beforeCoarse(ctx, "recreate"); !ok {
 		return res
 	}
+	store := ctx.Store
 	if ctx.RuntimeOptions.ProtectWaifSlots && store.WaifSlots()[obj.ID()] {
 		return types.Err(types.E_INVARG)
 	}
@@ -695,7 +719,7 @@ func builtinRecreate(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 	markLiveStoreMutated(ctx)
-	tx := readTxn(ctx)
+	tx = readTxn(ctx)
 	if errCode := tx.AdoptLiveObject(obj.ID()); errCode != types.E_NONE {
 		return types.Err(errCode)
 	}
@@ -710,6 +734,10 @@ func builtinRecreate(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(errCode)
 	}
 
+	return initializeRecreated(ctx, obj)
+}
+
+func initializeRecreated(ctx *Execution, obj types.Value) types.Result {
 	result := types.Ok(types.NewObj(obj.ID()))
 	if !validForRead(ctx, obj.ID()) {
 		return result
@@ -718,7 +746,7 @@ func builtinRecreate(ctx *Execution, args []types.Value) types.Result {
 	if ctx.PushInitialize != nil {
 		return ctx.PushInitialize(result.Val, nil, "recreate")
 	}
-	initResult := session.CallVerb(obj.ID(), "initialize", []types.Value{}, ctx)
+	initResult := ctx.Session.CallVerb(obj.ID(), "initialize", []types.Value{}, ctx)
 	if initResult.Flow == types.FlowException && initResult.Error != types.E_VERBNF {
 		return initResult
 	}
@@ -726,12 +754,10 @@ func builtinRecreate(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinWaifStats(ctx *Execution, args []types.Value) types.Result {
-	store := ctx.Store
-
 	if len(args) != 0 {
 		return types.Err(types.E_ARGS)
 	}
-	byClass := store.WaifCountByClass()
+	byClass := readTxn(ctx).WaifCountByClass()
 	total := 0
 	for _, count := range byClass {
 		total += count
@@ -756,7 +782,7 @@ func builtinWaifOwnerCount(ctx *Execution, args []types.Value) types.Result {
 	if owner != ctx.Programmer && !isEffectiveWizard(ctx) {
 		return types.Err(types.E_PERM)
 	}
-	return types.Ok(types.NewInt(int64(ctx.Store.WaifCountByOwner(owner))))
+	return types.Ok(types.NewInt(int64(readTxn(ctx).WaifCountByOwner(owner))))
 }
 
 func objectsHierarchyDescriptors() []Descriptor {

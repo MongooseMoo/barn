@@ -59,6 +59,10 @@ func (tx *StoreTxn) checkReadsLocked() types.ErrorCode {
 		tx.meta.conflicts = tx.meta.conflicts[:0]
 	}
 	errCode := types.E_NONE
+	// reset_max_object can shorten the range without moving the clock.
+	if tx.hasRecycledReads() {
+		tx.validateRecycledReadsLocked(&errCode)
+	}
 	if tx.snapshotStillCurrentLocked() {
 		// Nothing has been published since the snapshot, so no object, property,
 		// verb, memo shape or player read can be stale. WAIF images, keyed map
@@ -201,6 +205,12 @@ func (tx *StoreTxn) validateLocationReadsLocked(first *types.ErrorCode) {
 
 func (tx *StoreTxn) validatePropertyReadsLocked(first *types.ErrorCode) {
 	for key, version := range tx.propertyReads.all {
+		if isolationprobe.Fault("mocc-skip-locked-validation") && tx.commitControl != nil && tx.commitControl.Retry != nil {
+			if _, held := tx.commitControl.predicted[propertyWriteKey(key)]; held {
+				isolationprobe.Fired("mocc-skip-locked-validation")
+				continue
+			}
+		}
 		if isolationprobe.Fault("property-reads") {
 			break
 		}

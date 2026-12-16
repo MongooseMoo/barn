@@ -35,7 +35,13 @@ type VM struct {
 	// reservation mid-slice. Nested VMs started by builtins leave it nil: they
 	// may run while their caller holds locks other invocations need. It
 	// receives the VM so the owner can publish it while parked there.
-	Preempt func(*VM)
+	Preempt    func(*VM)
+	ExternalIO interface {
+		BeginExternalIO(string) bool
+		EndExternalIO(*VM)
+		CheckpointExternalIO(*VM)
+	}
+	checkpointIO bool
 	// Resumable is set only on the root VM the runtime saves and resumes when
 	// the task suspends. A nested VM started by a builtin drops a FlowSuspend,
 	// so a builtin running there must not suspend.
@@ -938,6 +944,12 @@ func (vm *VM) executeLoop() types.Result {
 	var loop registerLoop
 dispatch:
 	for vm.frame != nil {
+		if vm.checkpointIO {
+			// The result or the caught error is now on the stack. A suspend
+			// instead uses the ordinary saved continuation on resume.
+			vm.checkpointIO = false
+			vm.ExternalIO.CheckpointExternalIO(vm)
+		}
 		// Frame-changing instructions restart here after committing their IP.
 		cur := vm.frame
 		code := cur.Program.Code

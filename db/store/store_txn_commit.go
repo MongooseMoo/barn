@@ -9,6 +9,19 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+// CommitPrefix serializes even a read-only prefix at the effect boundary.
+// The caller releases the snapshot before I/O and opens another on return.
+func (tx *StoreTxn) CommitPrefix() types.ErrorCode {
+	if tx.RequireReadTracking() {
+		return types.E_INVARG
+	}
+	tx.ioPrefix = true
+	if isolationprobe.Fault("split-slice-prefix-unvalidated") {
+		tx.propertyReads = flatReads[propertyReadKey, uint64]{} // discard pre-I/O observations in the held pair
+	}
+	return tx.Commit()
+}
+
 // A previous slice can leave empty storage behind for reuse. Renewed
 // transactions create it lazily if they actually read one of those keys.
 func cloneBoundaryReads[K comparable, V any](reads flatReads[K, V]) map[K]V {
@@ -341,6 +354,11 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 	}
 	// Publishing staged writes changes the world the memo described.
 	tx.invalidateResolveCaches()
+	// Wait before taking the gate. The retry can itself reach an effect
+	// boundary and need the gate exclusively.
+	if err := tx.waitForRetryKeys(); err != nil {
+		return tx.markTerminal(types.E_INTRPT)
+	}
 	// Ordinary commits hold the escalation gate shared for the whole
 	// validate+apply window; an escalated attempt's txn (gateExempt) skips it
 	// because its runtime already holds the gate exclusively. Outermost by

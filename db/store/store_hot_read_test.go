@@ -511,7 +511,8 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 		"readTS":        fresh, "store": fresh, "released": fresh, "locked": fresh, "pin": fresh,
 		"slot":         fresh,                                   // The original slice retains ownership of its pooled storage.
 		"readOnlyMode": declines, "readOnlyEscalated": declines, // Hot reads require complete tracking.
-		"objects": restaged, "owned": restaged, "propertyWrites": restaged,
+		"ioPrefix": fresh, // Set only at commit. No renewal within a prefix commit.
+		"objects":  restaged, "owned": restaged, "propertyWrites": restaged,
 		"lastPropWrite": fresh, // Rebuilt or left empty after re-staging.
 		"scalarReads":   carried, "relationshipReads": carried, "childrenReads": carried, "propertyReads": carried,
 		"locationReads": carried,
@@ -539,9 +540,10 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 		"scalarWrites": declines, "relationshipWrites": declines, "propertyDefines": declines,
 		"propertyDefinitionDeletes": declines, "propertyRenames": declines, "propertyDeletes": declines,
 		"verbWrites": declines, "verbDeletes": declines, "createdObjects": declines, "createdOver": declines,
-		"recycleWrites": declines,
+		"recycleWrites": declines, "createdWaifs": declines,
 	})
 	checkStruct("txnMeta", reflect.TypeFor[txnMeta](), map[string]string{
+		"recycledReads":      declines,
 		"playersReadThrough": fresh, // Renewal is declined when players() changed after either clock.
 		"exclusiveGrant":     declines, "grantSeq": declines,
 		"gateWait": carried, "commitContext": carried,

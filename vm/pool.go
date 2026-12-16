@@ -99,6 +99,8 @@ func (vm *VM) reset() {
 		execution.Registry = nil
 		execution.PendingFinalizations = nil
 		execution.CanSuspend = false
+		execution.ExternalIO = nil
+		execution.SplitIO = false
 	}
 
 	stack := vm.Stack[:0]

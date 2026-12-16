@@ -1,9 +1,7 @@
 package engine
 
 import (
-	"bytes"
 	"errors"
-	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -769,17 +767,16 @@ func TestRunTaskDoesNotRetryAfterIrreversibleSideEffect(t *testing.T) {
 		return types.Ok(types.NewInt(0))
 	}
 
-	var logs bytes.Buffer
+	store.NoteVerbCacheMiss()
 	ticks, seconds := foregroundTaskLimits(nil)
 	queued := NewTaskFull(3005, 0, compileTestProgram(t, s.registry, `
 before = #0.read_value;
-server_log("irreversible-once");
+verb_cache_stats();
 mutate_read_value();
 #0.write_value = 1;
 return before;
 `), ticks, seconds)
 	queued.Context.IsWizard = true
-	queued.Context.Log = slog.New(slog.NewTextHandler(&logs, nil))
 
 	if err := s.runTask(queued); err != nil {
 		t.Fatalf("runTask failed: %v", err)
@@ -787,8 +784,8 @@ return before;
 	if queued.Result.Flow != types.FlowException || queued.Result.Error != types.E_INVARG {
 		t.Fatalf("result = flow %v err %v, want E_INVARG exception", queued.Result.Flow, queued.Result.Error)
 	}
-	if got := strings.Count(logs.String(), "irreversible-once"); got != 1 {
-		t.Fatalf("server_log executions = %d, want 1", got)
+	if got := store.VerbCacheStatsSnapshot()[1]; got != 0 {
+		t.Fatalf("unconsumed cache misses = %d, want 0 after irreversible reset", got)
 	}
 	if got := store.CommitRetries(); got != 0 {
 		t.Fatalf("commit retries = %d, want 0", got)

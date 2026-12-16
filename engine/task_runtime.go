@@ -45,14 +45,14 @@ const maxConflictRetryAttempts = 64
 // commit path.
 //
 // A second rule escalates sooner by wasted work instead of by count: see
-// escalateAfterWastedTicks. Either rule (or a slice with no restorable state)
-// takes the gate.
+// escalateAfterWastedTicks. A retry with known property conflicts can
+// reserve those keys first. Non-restorable slices always take the gate.
 const escalateAfterAttempts = 63
 
-// escalateAfterWastedTicks escalates a slice to the exclusive commit gate on
+// escalateAfterWastedTicks escalates a slice on
 // its next attempt once a single lost attempt executed at least this many
 // ticks (the same per-attempt count the conflict census sums as wasted ticks).
-// An expensive slice therefore loses at most once to a hot writer, while
+// The retry gets priority over writers of the lost properties, while
 // short tasks keep retrying optimistically up to escalateAfterAttempts.
 // Escalating every task at its second attempt serialized the 16p mix
 // (experiments/2026-09-01-escalate-at-2.md), so the threshold sits above
@@ -229,9 +229,10 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 	slice.taskCtx, slice.scope, slice.ownsScope, slice.completion = taskCtx, scope, ownsScope, completion
 	slice.started, slice.execReadyAt, slice.id, slice.timeline, slice.waits = started, execReadyAt, id, tl, waits
 	slice.commitControl = dbstore.CommitControl{
-		Context: taskCtx,
-		Waited:  slice.observeSharedWait,
-		Label:   dbstore.ConflictLabel{Obj: t.This, Verb: t.VerbName},
+		Foreground: t.FromCommand || scope.IsInput() || holdsCommand(t),
+		Context:    taskCtx,
+		Waited:     slice.observeSharedWait,
+		Label:      dbstore.ConflictLabel{Obj: t.This, Verb: t.VerbName},
 	}
 	defer tl.endSlice()
 	defer func() {
@@ -273,10 +274,10 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 		// corresponding lifecycle boundary will retry it.
 		if slice.bcVM != nil {
 			sliceTicks = slice.bcVM.Ticks
-			slice.bcVM.Preempt = nil
+			slice.bcVM.DetachSlice()
 		}
 		if machine := t.VM(); machine != nil && machine != slice.bcVM {
-			machine.Preempt = nil
+			machine.DetachSlice()
 		}
 		if slice.executionCtx != nil {
 			slice.executionCtx.BeforeIrreversibleEffect = nil
@@ -358,7 +359,7 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 // suspended task, starts a forked child's pre-configured VM, or builds a VM
 // for a fresh program. bcVM is the VM of the previous attempt, if any; the
 // caller stores the returned VM back even when err is non-nil.
-func (s *Runtime) launchSlice(t *Task, ctx *task.Context, bcVM *vm.VM, preempt func(*vm.VM), attempt int, sliceEntryTicks int64, started, execReadyAt time.Time, lagInfo *lagInvocation, gate *sliceGate) (_ *vm.VM, result types.Result, err error) {
+func (s *Runtime) launchSlice(t *Task, ctx *task.Context, bcVM *vm.VM, slice *taskSliceExecution, attempt int, sliceEntryTicks int64, started, execReadyAt time.Time, lagInfo *lagInvocation, gate *sliceGate) (_ *vm.VM, result types.Result, err error) {
 	if savedVM := t.VM(); savedVM != nil {
 		if attempt == 0 && !execReadyAt.IsZero() {
 			metrics.ObserveRuntime(metrics.ResumeToVM, taskRuntimeIdentity(t), time.Since(execReadyAt), 0)
@@ -371,7 +372,7 @@ func (s *Runtime) launchSlice(t *Task, ctx *task.Context, bcVM *vm.VM, preempt f
 		// Attach task context (may have been updated since VM was created)
 		bcVM.Context = ctx
 		bcVM.Task = &t.State
-		bcVM.Preempt = preempt
+		slice.bindVM(bcVM)
 		bcVM.Resumable = true
 		s.installConflictSite(ctx, bcVM, sliceEntryTicks)
 		if attempt > 0 {
@@ -436,7 +437,7 @@ func (s *Runtime) launchSlice(t *Task, ctx *task.Context, bcVM *vm.VM, preempt f
 		bcVM = vm.AcquireVM(s.store, s.session)
 		bcVM.Context = ctx
 		bcVM.Task = &t.State
-		bcVM.Preempt = preempt
+		slice.bindVM(bcVM)
 		bcVM.Resumable = true
 		bcVM.TickLimit = t.TicksLimit
 		if attempt > 0 {
@@ -757,13 +758,10 @@ func (s *Runtime) forkFirstRunRebuilder(t *Task, ticks int64) func() *vm.VM {
 	}
 }
 
-func (s *Runtime) captureTaskRetryState(t *Task) taskRetryState {
-	if t == nil {
-		return taskRetryState{}
-	}
+func captureRetryContext(t *Task) taskRetryState {
 	saved := t.RetryStateSnapshot()
 	state := taskRetryState{
-		canRetry: taskIsConflictRetryable(t),
+		canRetry: true,
 		saved:    saved,
 	}
 	if saved.Context != nil {
@@ -775,11 +773,20 @@ func (s *Runtime) captureTaskRetryState(t *Task) taskRetryState {
 		state.context.BeforeIrreversibleEffect = nil
 		state.saved.Context = nil
 	}
+	return state
+}
+
+func (s *Runtime) captureTaskRetryState(t *Task) taskRetryState {
+	if t == nil {
+		return taskRetryState{}
+	}
+	state := captureRetryContext(t)
+	state.canRetry = taskIsConflictRetryable(t)
 	if machine := t.VM(); machine != nil && machine.IsYielded() {
 		checkpoint := machine.CheckpointForRetry()
-		checkpoint.RetainWakeValue(saved.WakeValue)
+		checkpoint.RetainWakeValue(state.saved.WakeValue)
 		state.rebuildVM = func() *vm.VM { checkpoint.Restore(machine); return machine }
-	} else if rebuild := s.forkFirstRunRebuilder(t, saved.TicksLimit); rebuild != nil {
+	} else if rebuild := s.forkFirstRunRebuilder(t, state.saved.TicksLimit); rebuild != nil {
 		state.canRetry = true
 		state.rebuildVM = rebuild
 	}
@@ -875,7 +882,7 @@ func (s *Runtime) drainForks(t *task.State, bcVM *vm.VM, result types.Result) ty
 	return result
 }
 
-// ExecuteVerbTaskSync creates and immediately runs a command verb task on the runtime goroutine.
+// ExecuteVerbTaskSync creates a command verb task and waits for its first slice.
 func (s *Runtime) ExecuteVerbTaskSync(player types.ObjID, match *command.VerbMatch, cmd *command.ParsedCommand, outputSuffix string) error {
 	return s.ExecuteVerbTaskSyncWithStart(player, match, cmd, outputSuffix, nil)
 }
@@ -891,10 +898,6 @@ func (w *CommandWorker) ExecuteVerbTaskSyncWithStart(player types.ObjID, match *
 }
 
 func (s *Runtime) executeVerbTaskSync(player types.ObjID, match *command.VerbMatch, cmd *command.ParsedCommand, outputSuffix string, onStart func(int64), worker *CommandWorker) error {
-	var cpu *task.CPUWorker
-	if worker != nil {
-		cpu = worker.clock()
-	}
 	scope, admissionErr := s.enterInput(player, false)
 	if admissionErr != nil {
 		return admissionErr
@@ -948,8 +951,7 @@ func (s *Runtime) executeVerbTaskSync(player types.ObjID, match *command.VerbMat
 		onStart(t.ID)
 	}
 
-	// Run synchronously on the runtime goroutine.
-	_, err := s.runTaskAdmittedWithContext(t, scope, true, nil, nil, cpu)
+	_, err := s.runCommandSlice(t, scope, worker)
 	s.settleTaskResult(t, err)
 	if handoff != nil && err == nil {
 		select {

@@ -295,6 +295,10 @@ func (tx *StoreTxn) CreateNumberedObject(parents []types.ObjID, owner types.ObjI
 	if owner == types.ObjNothing {
 		owner = newID
 	}
+	return tx.stageNumberedObject(newID, parents, owner)
+}
+
+func (tx *StoreTxn) stageNumberedObject(newID types.ObjID, parents []types.ObjID, owner types.ObjID) (types.ObjID, types.ErrorCode) {
 	tx.clearLastPropWrite()
 	obj := NewObject(newID, owner)
 	obj.parents = append([]types.ObjID(nil), parents...)

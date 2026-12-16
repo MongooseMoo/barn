@@ -98,6 +98,7 @@ func (vm *VM) builtinExecution() *builtins.Execution {
 		execution.Rebind(vm.Context, vm.Task)
 	}
 	execution.CanSuspend = vm.Resumable
+	execution.ExternalIO = vm.ExternalIO
 	if vm.Context == nil || !vm.Context.DeferredGC {
 		execution.PendingFinalizations = vm.builtinPendingFinalizations
 	} else {
@@ -159,6 +160,11 @@ func (vm *VM) executeCallBuiltin(funcID int) error {
 
 	execution := vm.builtinExecution()
 	result := vm.Builtins.CallByIDWithExecution(funcID, execution, args)
+	if execution.SplitIO {
+		execution.SplitIO = false
+		vm.ExternalIO.EndExternalIO(vm)
+		vm.checkpointIO = result.Flow != types.FlowSuspend
+	}
 	if vm.Context != nil && vm.Context.BuiltinTicksConsumed != 0 {
 		vm.Ticks += vm.Context.BuiltinTicksConsumed
 		vm.Context.BuiltinTicksConsumed = 0

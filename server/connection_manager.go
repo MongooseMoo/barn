@@ -69,11 +69,12 @@ type ConnectionManager struct {
 	metrics                     interface{ ConnectionAccepted(metrics.Protocol) }
 	// outboundTLSRoots verifies outbound TLS servers; nil means the system
 	// roots. Tests set it to trust a generated certificate.
-	outboundTLSRoots *x509.CertPool
-	pendingDials     map[*pendingDial]struct{}
-	closing          bool
-	listenPort       int
-	connectTimeout   time.Duration
+	outboundTLSRoots  *x509.CertPool
+	pendingDials      map[*pendingDial]struct{}
+	closing           bool
+	listenPort        int
+	loopbackListeners bool
+	connectTimeout    time.Duration
 	// websocketCompression is what WebSocket listeners accept of a client's
 	// permessage-deflate offer (WEBSOCKET_COMPRESSION).
 	websocketCompression websocket.CompressionMode
@@ -764,6 +765,12 @@ func (cm *ConnectionManager) AddListener(spec listener.Spec) (listener.Descripto
 }
 
 func (cm *ConnectionManager) addListener(spec listener.Spec, primary bool) (listener.Descriptor, error) {
+	if cm.loopbackListeners {
+		spec.Interface = "127.0.0.1"
+		if spec.IPv6 {
+			spec.Interface = "::1"
+		}
+	}
 	spec.Protocol = listener.NormalizeProtocol(spec.Protocol)
 	// Secure WebSocket vocabulary is understood by configuration parsing but
 	// the server does not yet implement the combined WSS transport.

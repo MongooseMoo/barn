@@ -314,7 +314,7 @@ func (tx *StoreTxn) publishTaskRowsLocked() (published taskRowPublication) {
 // dependencies. Exclude reads that an unchanged store clock cannot validate.
 func (tx *StoreTxn) ownSliceEnd() bool {
 	if tx.gateExempt || tx.externalRead || tx.diag != nil || len(tx.waifs) != 0 || len(tx.mapKeys) != 0 ||
-		!tx.singleSnapshot() {
+		tx.hasRecycledReads() || !tx.singleSnapshot() {
 		return false
 	}
 	reads, writes := &tx.taskReads, &tx.taskWrites

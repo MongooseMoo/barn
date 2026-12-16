@@ -1,0 +1,17 @@
+name: respond_to_aliases
+requires: {config: [managed_server], builtins: [respond_to, verb_info]}
+tests:
+  - name: respond_to_aliases_accepted_by_verb_info
+    permission: wizard
+    statement: |
+      base = create(#-1);
+      child = create(base);
+      names = "event_surface_deposit_changed event_liquid_removed";
+      add_verb(base, {player, "rxd", names}, {"this", "none", "this"});
+      found = respond_to(child, "event_surface_deposit_changed");
+      info = `verb_info(@found) ! ANY';
+      recycle(child);
+      recycle(base);
+      return {found == {base, names}, info == {player, "rxd", names}};
+    expect:
+      value: [1, 1]

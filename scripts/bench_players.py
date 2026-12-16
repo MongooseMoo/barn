@@ -53,10 +53,9 @@ With the control connection the script mutates the DISPOSABLE copy:
     so `benchp<i>` + password logs straight into player i with no menu;
   * creates a `benchctl` account bound to a wizard OUTSIDE the roster prefix,
     used to re-verify connected_players() after the bench logins;
-  * optionally (default on) applies the same two one-line wizard repairs the
-    Barn harness applies to this snapshot (re-point #2585.sql at the open
-    $sql_utils sound database + create its `assets` table; add #36.cloaked),
-    so `say` and `@who` do not become a traceback storm on either engine.
+  * by default applies the in-process harness's repairs to the copy. Reopen
+    the sound catalog, supply #36.cloaked and reset a refusing home only
+    where $player_start accepts that player. Report each repaired home.
     --no-repair measures the dump as-is.
 
 Trusted-proxy prelude (--proxy):
@@ -122,8 +121,6 @@ DEFAULT_DB = REPO_ROOT / "mongoose.db.new"
 TOAST_SRC = "/root/src/toaststunt-mongoose-login-20260917"
 TOAST_MOO = TOAST_SRC + "/build-release/moo"
 WSL_DISTRO = "Debian"
-BARN_CONFIG = REPO_ROOT / "profiles" / "barn" / "mongoose-outbound-on.conf"
-BARN_PROFILE_ID = "barn-windows-mongoose-outbound-on"
 
 # Same mix and seeds as engine/mongoose_real_bench_test.go.
 SHAPES: list[tuple[str, str, int]] = [
@@ -146,7 +143,7 @@ PASSWORD_PROMPT = "Password"
 LOGGED_IN_MSG = "Welcome!"
 ACCESS_DENIED = "Access Denied"
 
-BENCH_PASSWORD = "bench-pass-265"
+BENCH_PASSWORD = uuid.uuid4().hex
 TRACEBACK_RE = re.compile(r"^#-?\d+:\S.*\(this == #-?\d+\), line \d+")
 
 
@@ -805,7 +802,13 @@ class ToastServer(Server):
 class BarnServer(Server):
     engine = "barn"
 
-    def __init__(self, run_dir: Path, db_copy: Path, port: int, exe: Path, observe: bool = False):
+    def __init__(self, run_dir: Path, db_copy: Path, port: int, exe: Path, observe: bool = False,
+                 no_outbound: bool = False):
+        self.no_outbound = no_outbound
+        self.bootstrap_password = None
+        profile = "mongoose-outbound-off" if no_outbound else "mongoose-outbound-on"
+        self.profile_id = "barn-windows-" + profile
+        self.config = REPO_ROOT / "profiles" / "barn" / (profile + ".conf")
         self.run_dir, self.db_copy, self.port, self.exe = run_dir, db_copy, port, exe.resolve()
         self.proc: subprocess.Popen | None = None
         self.log_file = None
@@ -820,7 +823,7 @@ class BarnServer(Server):
             "executable_sha256": sha256_file(self.exe),
             "git_head": head,
             "git_tracked_dirty": bool(dirty.strip()),
-            "config": str(BARN_CONFIG),
+            "config": str(self.config),
             "host": self.host,
         }
 
@@ -832,18 +835,23 @@ class BarnServer(Server):
             "--db", str(self.db_copy),
             "--listen", f"tcp://{self.host}:{self.port}",
             "--checkpoint-interval", "0",
-            "--config", str(BARN_CONFIG),
+            "--config", str(self.config),
             "--promote-numbers",
-            "--profile-id", BARN_PROFILE_ID,
+            "--profile-id", self.profile_id,
             "--profile-manifest", str(self.run_dir / "profile.json"),
             "--log-dir", str(self.run_dir / "logs"),
             "--debug-addr", "127.0.0.1:0",
         ]
+        if self.no_outbound:
+            cmd.extend(["--no-outbound", "--loopback-moo-listeners"])
         if self.observe or os.environ.get("BARN_RUNTIME_DIAGNOSTICS") == "1":
             cmd += ["--log-level", "debug"]
         env = os.environ.copy()
         if self.observe:
             env["BARN_RUNTIME_DIAGNOSTICS"] = "1"
+        if self.bootstrap_password:
+            env["BARN_BENCH_BOOT"] = self.bootstrap_password
+            cmd[1:1] = ["-test.run=^TestMongooseTCP$", "-test.timeout=0", "--"]
         self.identity["command"] = cmd
         self.proc = subprocess.Popen(
             cmd, cwd=str(self.run_dir), stdin=subprocess.DEVNULL,
@@ -1201,6 +1209,10 @@ def connect_control(server: Server, proxy: str, user: str, password: str, proxy_
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--engine", choices=["toast", "barn", "both"], required=True)
+    ap.add_argument("--no-outbound", action="store_true",
+                    help="use Barn's outbound-off profile and disable outbound networking (Barn only)")
+    ap.add_argument("--in-memory-bootstrap", action="store_true",
+                    help="prepare the disposable account in a Barn test binary (go test -c ./cmd/barn)")
     ap.add_argument("--players", default="1,16", help="comma list of concurrency levels (default 1,16)")
     ap.add_argument("--warmup", type=float, default=2.0, help="warm-up seconds per level (default 2)")
     ap.add_argument("--measure", type=float, default=8.0, help="measure seconds per level (default 8)")
@@ -1210,7 +1222,7 @@ def main() -> int:
     ap.add_argument("--out", type=Path, default=None, help="run directory (default .tmp/bench_players/<engine>-<ts>)")
     ap.add_argument("--barn-exe", type=Path, default=REPO_ROOT / "bin" / "barn.exe")
     ap.add_argument("--toast-outcome-observer", help="absolute WSL path to the compiled native outcome observer")
-    ap.add_argument("--no-repair", action="store_true", help="skip the two harness snapshot repairs")
+    ap.add_argument("--no-repair", action="store_true", help="skip harness snapshot repairs")
     ap.add_argument("--proxy", choices=["immediate", "auto", "never"], default="immediate",
                     help="when to send the PROXY prelude: immediate (default; first bytes on the wire), "
                          "auto (only if no login prompt appears within --banner-wait), never")
@@ -1223,6 +1235,10 @@ def main() -> int:
                          " measured then reads 2-4/s instead of ~70/s")
     ap.add_argument("--keep-db", action="store_true", help="keep the disposable database copy after the run")
     args = ap.parse_args()
+    if args.no_outbound and args.engine != "barn":
+        ap.error("--no-outbound requires --engine barn")
+    if args.in_memory_bootstrap and not args.no_outbound:
+        ap.error("--in-memory-bootstrap requires --no-outbound")
     if args.engine == "both":
         return run_comparison(args)
     return run_engine(args)
@@ -1372,7 +1388,11 @@ def run_engine(args: argparse.Namespace) -> int:
     samples_by_level = []
     exit_code = 1
     try:
-        if supplied_login is None:
+        if args.in_memory_bootstrap:
+            ctl_user, ctl_pass = BOOTSTRAP_USER, uuid.uuid4().hex
+            proxy_line = f"PROXY TCP4 127.0.0.1 127.0.0.1 40000 {args.port}"
+            fixture["control_account"] = "created in memory on the disposable Barn server"
+        elif supplied_login is None:
             proxy_line, ctl_user, ctl_pass = bootstrap_control_account(run_dir, db_copy, args.port)
             fixture["control_account"] = "created offline in the copy by Toast emergency mode"
             fixture["copy_sha256_after_bootstrap"] = sha256_file(db_copy)
@@ -1385,7 +1405,10 @@ def run_engine(args: argparse.Namespace) -> int:
         else:
             if not args.barn_exe.is_file():
                 raise FileNotFoundError(f"barn executable not found: {args.barn_exe} (go build -o bin/ ./cmd/barn)")
-            server = BarnServer(run_dir, db_copy, args.port, args.barn_exe, observe=collect_outcomes)
+            server = BarnServer(run_dir, db_copy, args.port, args.barn_exe, observe=collect_outcomes,
+                                no_outbound=args.no_outbound)
+            if args.in_memory_bootstrap:
+                server.bootstrap_password = ctl_pass
         record["server"] = server.identity
         t_listen = server.start()
         record["listen_after_s"] = round(t_listen, 3)
@@ -1403,6 +1426,12 @@ def run_engine(args: argparse.Namespace) -> int:
         if not args.no_repair:
             rep = apply_repair(ctl)
             record["repair_result"] = rep
+            home_repair = REPO_ROOT / "engine" / "testdata" / "mongoose_home_repair.moo"
+            homes, _ = ctl.eval(home_repair.read_text(encoding="utf-8"))
+            if not isinstance(homes, list) or len(homes) != 2 or homes[0] != len(homes[1]):
+                raise RuntimeError("unexpected snapshot home repair result")
+            record["repaired_homes"] = [int(player) for player in homes[1]]
+            log(f"snapshot homes refusing their players repaired: {homes[0]}")
             log(f"snapshot repair {{sound db open, registry size, handles, prod, cloaked}}: {rep.get('value')} (attempt {rep.get('attempt')})")
 
         roster_all = compute_roster(ctl)

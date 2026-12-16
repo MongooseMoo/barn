@@ -259,6 +259,8 @@ reject the resulting append history with an anomaly witness:
 | `map-key-metadata` | owner and permission validation for keyed accesses | nonwizard map permission and ownership revocation pairs |
 | `map-key-presence` | validation of an absent map entry | missing-key read/insertion pair |
 | `map-key-whole-read` | promotion to a whole-property read after a keyed write | whole-map observation after writing another entry |
+| `split-slice-prefix-unvalidated` | property validation at the I/O prefix commit | a held reader appends a marker immediately before sqlite_open while a marker reader changes the first row |
+| `mocc-skip-locked-validation` | validation of a property reserved by a retry | a second input changes the reserved key after reading the retry's marker |
 | `map-alias-escape` | whole read when an alias has another use | held reader of two entries via one local |
 | `map-key-delete-rebase` | deletion rebased on the live map | disjoint insertion and deletion |
 | `map-nested-rebase` | nested update rebased on the live map | two inner keys |

@@ -221,6 +221,7 @@ func TestRunTaskRetriesStaleReadsBeforeFirstIrreversibleEffect(t *testing.T) {
 	queued := NewTaskFull(3101, 0, compileTestProgram(t, s.registry, `
 before = #0.read_value;
 bump_read_value_live_once();
+verb_cache_stats();
 server_log("irreversible-once");
 #0.write_value = before + 10;
 return before;
@@ -264,7 +265,7 @@ func TestRunTaskRecordsExclusiveGateHoldByVerb(t *testing.T) {
 	// The irreversible builtin is called from a nested verb, so the hold's
 	// cause (#0:caller) differs from the task's root verb (#7:hold).
 	if _, e := store.AddVerb(0, dbstore.NewVerb([]string{"caller"}, 0, dbstore.VerbRead|dbstore.VerbExecute|dbstore.VerbDebug,
-		dbstore.VerbArgs{This: "this", Prep: "none", That: "none"}, []string{`server_log("take the gate");`, "hold_gate_sleep();"})); e != types.E_NONE {
+		dbstore.VerbArgs{This: "this", Prep: "none", That: "none"}, []string{`verb_cache_stats();`, "hold_gate_sleep();"})); e != types.E_NONE {
 		t.Fatalf("AddVerb: %v", e)
 	}
 	ticks, seconds := foregroundTaskLimits(nil)
@@ -313,13 +314,13 @@ func TestRunTaskRecordsExclusiveGateHoldByVerb(t *testing.T) {
 		t.Fatalf("tracked runTask failed: %v", err)
 	}
 	holds = s.GateHolds()
-	if len(holds) != 1 || holds[0].Builtin != "server_log" || holds[0].Tracked != 1 || holds[0].Ticks <= 0 || holds[0].DepthMax != 0 {
-		t.Fatalf("tracked holds = %+v, want one server_log hold with positive ticks and an empty queue", holds)
+	if len(holds) != 1 || holds[0].Builtin != "verb_cache_stats" || holds[0].Tracked != 1 || holds[0].Ticks <= 0 || holds[0].DepthMax != 0 {
+		t.Fatalf("tracked holds = %+v, want one verb_cache_stats hold with positive ticks and an empty queue", holds)
 	}
 	assertCommitGateReleased(t, store)
 }
 
-func TestRunTaskSuspendAfterIrreversibleEffectCommitsInsteadOfPhantomError(t *testing.T) {
+func TestRunTaskSuspendWithDeferredLogRetriesWithoutGate(t *testing.T) {
 	store := newBoundaryTestStore(t)
 	descriptor, _ := bumpReadValueLiveOnce(t, store)
 	s := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, 1, descriptor)
@@ -355,6 +356,9 @@ return before;
 	written, errCode := store.DirectTxn().PropertyValue(0, "write_value")
 	if errCode != types.E_NONE || written.Int() != 11 {
 		t.Fatalf("write_value = %v (%v), want 11 committed at the suspend", written, errCode)
+	}
+	if got := store.CommitEscalations(); got != 0 {
+		t.Fatalf("deferred log escalated %d times", got)
 	}
 	assertCommitGateReleased(t, store)
 }
@@ -436,7 +440,7 @@ return {before, verbs(#0)};
 func TestRunTaskRetriesStaleReadsAtIrreversibleEffectInsideNestedVM(t *testing.T) {
 	store := newBoundaryTestStore(t)
 	initialize := dbstore.NewVerb([]string{"initialize"}, 0, dbstore.VerbRead|dbstore.VerbExecute,
-		dbstore.VerbArgs{This: "this", Prep: "none", That: "this"}, []string{`server_log("nested-once");`, "return 1;"})
+		dbstore.VerbArgs{This: "this", Prep: "none", That: "this"}, []string{"verb_cache_stats();", `server_log("nested-once");`, "return 1;"})
 	if _, ec := store.AddVerb(0, initialize); ec != types.E_NONE {
 		t.Fatalf("AddVerb initialize: %v", ec)
 	}

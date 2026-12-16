@@ -72,12 +72,15 @@ class EffectsCodeTests(unittest.TestCase):
         code = jc.effects_code([["append", EFFECTS + 1, 5], ["r", EFFECTS + 2, None]], layout_with_effects(), 7)
         order = [code.index(part) for part in ("h = #30.hot;", 'notify(#31, "jepsen-effect 7 pre");', "#30.pre = 7;",
                                                'set_connection_option(#32, "flush-command", "jepsen-effect-7");',
+                                               'set_connection_option(#32, "keep-alive", 0);',
                                                f"#30.je{EFFECTS + 1}", f"#30.je{EFFECTS + 2}", "#30.hot = h + 1;",
                                                'notify(#31, "jepsen-effect 7 post");', "return out;")]
         self.assertEqual(order, sorted(order))
 
     def test_even_operations_only_notify_around_the_rows(self):
         code = jc.effects_code([["append", EFFECTS, 1]], layout_with_effects(), 8)
+        self.assertLess(code.index('"jepsen-effect 8 pre"'), code.index("string_hash("))
+        self.assertLess(code.index("string_hash("), code.index("#30.hot = h + 1;"))
         self.assertNotIn("set_connection_option", code)
         self.assertNotIn(".pre =", code)
         self.assertIn('"jepsen-effect 8 pre"', code)

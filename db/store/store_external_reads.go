@@ -19,11 +19,10 @@ import "github.com/MongooseMoo/barn/types"
 //
 // Because the epoch moves only after a write is made, a reader that loaded the
 // epoch before the write finished fails validation whether or not it saw the
-// write, and a reader that loaded it after saw the finished write. A writer that
-// is a task holds the exclusive commit gate from before its external write until
-// its own commit, so a reader that saw its write validates after that commit:
-// it cannot commit having seen the external write without the writer's store
-// writes.
+// write, and a reader that loaded it after saw the finished write. An inline
+// writer publishes its prefix before entering SQLite. A reader of its row
+// validates against at least that prefix. Later MOO assignments in the
+// writer's continuation belong to a separate transaction.
 //
 // A transaction whose attempt holds the gate exclusively records nothing:
 // nothing else commits before it, and an external write landing then (one with

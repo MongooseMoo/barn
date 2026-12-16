@@ -40,6 +40,10 @@ type Execution struct {
 	// CanSuspend reports that a FlowSuspend returned now is honored: the call
 	// runs on the task's root VM, which the runtime saves and later resumes.
 	CanSuspend bool
+	// ExternalIO is installed only by a root VM that can checkpoint the
+	// continuation. SplitIO tells that VM that a prefix actually committed.
+	ExternalIO interface{ BeginExternalIO(string) bool }
+	SplitIO    bool
 	// ProfileParent supplies the caller's live frames and sampling baselines
 	// when a builtin starts a nested execution.
 	ProfileParent mooprof.Parent

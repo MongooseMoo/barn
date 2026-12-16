@@ -265,6 +265,39 @@ func TestCommittedNotificationsReachConnectionTogether(t *testing.T) {
 	}
 }
 
+func TestConnectionOptionReadYourWritesAndDiscard(t *testing.T) {
+	conn := &stubConn{id: 7}
+	ctx := ctxWithConnManager(&stubConnManager{conn: conn})
+	ctx.Player, ctx.Programmer = 7, 7
+	ctx.StoreTxn = ctx.Store.BeginSnapshot(0)
+	defer ctx.StoreTxn.Release()
+	args := []types.Value{types.NewObj(7), types.NewStr("binary")}
+	set := func() {
+		t.Helper()
+		if res := admitTestBuiltin("set_connection_option", ctx, append(args, types.NewInt(1))); res.IsError() || ctx.IrreversibleSideEffect {
+			t.Fatalf("write crossed the boundary: %+v", res)
+		}
+		for _, name := range []string{"connection_option", "connection_options"} {
+			if res := admitTestBuiltin(name, ctx, args); res.IsError() || !res.Val.Truthy() {
+				t.Fatalf("%s missed staged binary mode: %+v", name, res)
+			}
+		}
+		if ctx.Session.ConnectionOptionTruthy(7, "binary") {
+			t.Fatal("uncommitted write visible to another task")
+		}
+	}
+	set()
+	DiscardPendingEffects(ctx)
+	if res := admitTestBuiltin("connection_option", ctx, args); res.IsError() || res.Val.Truthy() {
+		t.Fatalf("discard did not restore binary mode: %+v", res)
+	}
+	set()
+	FlushPendingEffects(ctx)
+	if !ctx.Session.ConnectionOptionTruthy(7, "binary") {
+		t.Fatal("committed binary mode missing")
+	}
+}
+
 func TestNotifyDefersOutputUntilTransactionFlush(t *testing.T) {
 	conn := &stubConn{id: 7}
 	store := dbstore.NewStore()

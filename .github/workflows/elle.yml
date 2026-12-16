@@ -111,7 +111,7 @@ jobs:
             cases: 'fault-property-reads fault-scalar-reads fault-verb-reads fault-relationship-reads fault-waif-reads fault-map-key-reads fault-map-key-rebase fault-map-key-capture fault-commit-exclusion fault-valid-reads fault-checkpoint-live-reads fault-value-read-lease'
           - shard: faults-2
             prechecks: false
-            cases: 'fault-ring-reads fault-map-key-metadata fault-map-key-presence fault-map-key-whole-read fault-hot-map-carry fault-hot-memo-guard fault-property-scans fault-property-shapes fault-verb-scans fault-verb-memo fault-players-read fault-resolution-absence fault-per-chain-shape'
+            cases: 'fault-ring-reads fault-map-key-metadata fault-map-key-presence fault-map-key-whole-read fault-hot-map-carry fault-hot-memo-guard fault-property-scans fault-property-shapes fault-verb-scans fault-verb-memo fault-players-read fault-resolution-absence fault-per-chain-shape fault-split-slice-prefix-unvalidated fault-mocc-skip-locked-validation'
           - shard: faults-projection
             prechecks: false
             cases: 'fault-map-alias-escape fault-map-key-delete-rebase fault-map-nested-rebase fault-list-delta-rebase fault-list-delta-escape fault-counter-delta-rebase fault-predicate-revalidate fault-waif-map-key-reads fault-waif-map-key-rebase'

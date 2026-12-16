@@ -112,7 +112,7 @@ return {length(rows), probe};
 	assertCommitGateReleased(t, f.store)
 }
 
-func TestInlineWritingSQLiteStillTakesGate(t *testing.T) {
+func TestInlineWritingSQLiteResumesWithoutGate(t *testing.T) {
 	for _, tc := range []struct{ name, statement string }{
 		{"insert", `sqlite_execute(#0.h, "INSERT INTO t VALUES (?)", {1})`},
 		{"with_insert", `sqlite_query(#0.h, "WITH v(x) AS (SELECT 7) INSERT INTO t SELECT x FROM v")`},
@@ -126,11 +126,11 @@ func TestInlineWritingSQLiteStillTakesGate(t *testing.T) {
 			epoch := f.store.ExternalWrites()
 			writer := f.task(t, 96002, "set_thread_mode(0);\n"+tc.statement+";\nreturn gate_probe();\n")
 			runSQLiteTaskToCompletion(t, f.rt, writer)
-			if got := writer.Result.Val.String(); writer.Result.Flow != types.FlowReturn || got != "{1, 1}" {
-				t.Fatalf("result = %+v (%s), want {1, 1}: gate held, attempt irreversible", writer.Result, got)
+			if got := writer.Result.Val.String(); writer.Result.Flow != types.FlowReturn || got != "{0, 0}" {
+				t.Fatalf("result = %+v (%s), want {0, 0}: retryable suffix without a gate", writer.Result, got)
 			}
-			if got := f.store.CommitEscalations() - escalations; got != 1 {
-				t.Fatalf("exclusive gate acquisitions = %d, want 1", got)
+			if got := f.store.CommitEscalations() - escalations; got != 0 {
+				t.Fatalf("exclusive gate acquisitions = %d, want 0", got)
 			}
 			if f.store.ExternalWrites() == epoch {
 				t.Fatal("a writing statement did not move the external write epoch")
@@ -192,14 +192,14 @@ return v;
 	assertCommitGateReleased(t, f.store)
 }
 
-// A reader with no store writes, running while a writer holds the gate after
-// its INSERT, sees the writer's row but not its store write. It must not commit
-// that mixed view: its commit waits for the writer, validates, and re-runs.
-func TestReadOnlySQLiteDuringWriterHoldRevalidates(t *testing.T) {
+// A reader that sees the INSERT must see the writer's prefix. A write in
+// the paused suffix is private until that suffix commits.
+func TestReadOnlySQLiteDuringWriterSuffixSeesPrefix(t *testing.T) {
 	writerHolding, readerDone := make(chan struct{}), make(chan struct{})
-	f := newSQLiteReadOnlyFixture(t, signalBuiltin("hold_after_insert", writerHolding, readerDone), signalBuiltin("reader_done", readerDone, nil))
+	f := newSQLiteReadOnlyFixture(t, signalBuiltin("hold_after_insert", writerHolding, readerDone))
 	writer := f.task(t, 96021, `
 set_thread_mode(0);
+#0.read_value = 6;
 sqlite_execute(#0.h, "INSERT INTO t VALUES (?)", {1});
 #0.write_value = 5;
 hold_after_insert();
@@ -207,9 +207,8 @@ return 1;
 `)
 	reader := f.task(t, 96022, `
 set_thread_mode(0);
-v = #0.write_value;
+v = {#0.read_value, #0.write_value};
 rows = sqlite_query(#0.h, "SELECT count(*) FROM t");
-reader_done();
 return {v, rows};
 `)
 	writerFinished := make(chan struct{})
@@ -217,17 +216,53 @@ return {v, rows};
 		defer close(writerFinished)
 		runSQLiteTaskToCompletion(t, f.rt, writer)
 	}()
-	awaitSignal(t, writerHolding, "the writer to hold the gate")
+	awaitSignal(t, writerHolding, "the writer to reach its suffix")
 	retries := f.store.CommitRetries()
 	runSQLiteTaskToCompletion(t, f.rt, reader)
+	close(readerDone)
 	<-writerFinished
-	if got := reader.Result.Val.String(); reader.Result.Flow != types.FlowReturn || got != "{5, {{1}}}" {
-		t.Fatalf("reader result = %+v (%s), want {5, {{1}}}: never the row without the writer's store write", reader.Result, got)
+	if got := reader.Result.Val.String(); reader.Result.Flow != types.FlowReturn || got != "{{6, 0}, {{1}}}" {
+		t.Fatalf("reader result = %+v (%s), want the prefix and SQL row without the private suffix", reader.Result, got)
+	}
+	if got := f.store.CommitRetries() - retries; got != 0 {
+		t.Fatalf("commit retries = %d, want 0", got)
+	}
+	if value, ec := f.store.DirectTxn().PropertyValue(0, "write_value"); ec != types.E_NONE || value.Int() != 5 {
+		t.Fatalf("committed suffix = %v, %v", value, ec)
+	}
+	assertCommitGateReleased(t, f.store)
+}
+
+func TestInlineSQLiteRetriesOnlySuffix(t *testing.T) {
+	var calls int
+	var collide builtins.BuiltinFunc = func(ctx *builtins.Execution, _ []types.Value) types.Result {
+		calls++
+		if calls == 1 {
+			if ec := ctx.Store.DirectTxn().SetPropertyValue(0, "read_value", types.NewInt(9)); ec != types.E_NONE {
+				return types.Err(ec)
+			}
+		}
+		return types.Ok(types.NewInt(int64(calls)))
+	}
+	f := newSQLiteReadOnlyFixture(t, testBuiltinSlot("collide_in_suffix", 0, 0, nil, &collide))
+	writer := f.task(t, 96041, `
+set_thread_mode(0);
+#0.write_value = #0.write_value + 1;
+x = 100;
+v = {x, sqlite_query(#0.h, "INSERT INTO t VALUES (17) RETURNING x"), x + 1};
+r = #0.read_value;
+n = collide_in_suffix();
+#0.write_value = #0.write_value + r;
+return {v, n, #0.write_value, sqlite_query(#0.h, "SELECT x FROM t")};
+`)
+	retries := f.store.CommitRetries()
+	runSQLiteTaskToCompletion(t, f.rt, writer)
+	if got := writer.Result.Val.String(); writer.Result.Flow != types.FlowReturn || got != "{{100, {{17}}, 101}, 2, 10, {{17}}}" {
+		t.Fatalf("expected one INSERT and retried suffix with intact stack, got %+v (%s)", writer.Result, got)
 	}
 	if got := f.store.CommitRetries() - retries; got != 1 {
 		t.Fatalf("commit retries = %d, want 1", got)
 	}
-	assertCommitGateReleased(t, f.store)
 }
 
 // Two read-only statements in concurrent tasks do not exclude each other: both
