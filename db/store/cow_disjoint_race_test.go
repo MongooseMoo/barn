@@ -91,6 +91,39 @@ func TestCOWEarlierCut(t *testing.T) {
 	}
 }
 
+func TestCOWPooledReadFencesEarlierCut(t *testing.T) {
+	s := atomicityFixture(t, 2)
+	writer, other := s.BeginSliceSnapshot(false), s.BeginSliceSnapshot(false)
+	if _, ec := writer.PropertyValue(0, "n"); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	mustSet(t, writer, 1, "n", 1)
+	mustSet(t, other, 0, "n", 2)
+	requireNone(t, "first publisher", other.Commit())
+	other.ReturnSliceSnapshot()
+
+	// An untracked read still observes a real snapshot. Returning its
+	// storage must not let an older writer serialize before that observation.
+	reader := s.BeginSliceSnapshot(true)
+	for id, want := range []int64{2, 0} {
+		got, ec := reader.PropertyValue(types.ObjID(id), "n")
+		if ec != types.E_NONE || !got.Identical(types.NewInt(want)) {
+			t.Fatalf("read #%d = %v (%v), want %d", id, got, ec, want)
+		}
+	}
+	if !reader.readOnlyMode || reader.propertyReads.len() != 0 {
+		t.Fatal("expected untracked read")
+	}
+	reader.ReturnSliceSnapshot()
+	if ec := writer.Commit(); ec != types.E_INVARG || !writer.ValidationFailed() {
+		t.Fatalf("committed past pooled read: %v", ec)
+	}
+	writer.ReturnSliceSnapshot()
+	if n := s.ActiveReadTransactions(); n != 0 {
+		t.Fatalf("%d reader pins after return", n)
+	}
+}
+
 func TestCOWDisjointPublicationsKeepOneSnapshotCut(t *testing.T) {
 	s := atomicityFixture(t, 2)
 	const id types.ObjID = 1

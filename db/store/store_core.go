@@ -679,10 +679,9 @@ func (s *Store) readTimestamp() uint64 {
 }
 
 // bumpClockLocked advances the global commit clock and returns the new value.
-// The caller holds store.mu.Lock. That is a requirement, not a habit: a
-// shared-lock commit reserves clock+1 under store.mu.RLock and moves the clock
-// to it only after publishing (publishStagedLocked), which is sound only if
-// nothing else moves the clock while that commit is publishing.
+// The caller holds store.mu.Lock so no concurrent value commits have
+// reservations outstanding. Only completePublication may advance the
+// visible clock through a range of reserved timestamps.
 func (s *Store) bumpClockLocked() uint64 {
 	return s.bumpClock()
 }

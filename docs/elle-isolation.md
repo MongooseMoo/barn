@@ -334,9 +334,10 @@ A fault run is the preflight, the waves, the held pairs and the final read, with
 no random rounds and no coverage requirement. The witness is then the anomaly
 that fault's interleaving made, on the row it targets. With the rounds left in,
 a fault corrupts so much that Graphviz spends minutes plotting the cycles.
-The commit-exclusion fault is active only around the held write-skew pair;
-the other waves retain publication serialization, including the WAIF wave whose
-image timestamps require it. The fault still must produce an Elle anomaly,
+The commit-exclusion fault is active only around the held write-skew pair.
+The other waves keep the ordinary slot locks and structural barrier.
+Independent property updates may publish concurrently. WAIF updates retain
+exclusive publication. The fault still must produce an Elle anomaly,
 and every generated workload must finish without unknown publication outcomes.
 
 A checker that has never been shown to reject a class of defect is not evidence
