@@ -40,10 +40,10 @@ func TestVerbCallScalarObservations(t *testing.T) {
 			t.Fatal("repeated call changed scalar answers")
 		}
 	}
-	if _, ok := tx.scalarReads[2]; !ok {
+	if _, ok := tx.scalarReads.get(2); !ok {
 		t.Fatal("receiver omitted from validation")
 	}
-	if _, ok := tx.scalarReads[1]; !ok {
+	if _, ok := tx.scalarReads.get(1); !ok {
 		t.Fatal("owner omitted from validation")
 	}
 	mustOK(t, tx.SetObjectFlag(1, FlagWizard, !wizard))
@@ -160,8 +160,8 @@ type txnResolutionState struct {
 func resolutionState(tx *StoreTxn, idBase uint64) txnResolutionState {
 	seen := slices.Sorted(maps.Values(tx.ensureMeta().verbMemoSeen))
 	reads := snapshotReadSet(tx)
-	reads.verbReads = make(map[verbKey]uint64, len(tx.verbReads))
-	for key, version := range tx.verbReads {
+	reads.verbReads = make(map[verbKey]uint64, tx.verbReads.len())
+	for key, version := range tx.verbReads.all {
 		key.id -= idBase
 		reads.verbReads[key] = version
 	}
@@ -176,7 +176,7 @@ func resolutionState(tx *StoreTxn, idBase uint64) txnResolutionState {
 	}
 	return txnResolutionState{
 		reads:            reads,
-		scalarReads:      maps.Clone(tx.scalarReads),
+		scalarReads:      tx.scalarReads.cloneMap(),
 		usedVerbMemo:     tx.usedVerbMemo,
 		verbMemoDisabled: tx.verbMemoDisabled,
 		verbMemoHits:     slices.Clone(tx.ensureMeta().verbMemoHits),

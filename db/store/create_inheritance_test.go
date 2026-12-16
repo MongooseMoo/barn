@@ -39,7 +39,7 @@ func TestCreateCrossOwnerInheritsSharedBase(t *testing.T) {
 		t.Fatalf("cross-owner inheritance rebuilt %d private slots", got.privateCount())
 	}
 	for _, id := range []types.ObjID{1, 2} {
-		if _, ok := tx.propertyScans[id]; !ok {
+		if _, ok := tx.propertyScans.get(id); !ok {
 			t.Fatalf("missing property scan on #%d", id)
 		}
 	}

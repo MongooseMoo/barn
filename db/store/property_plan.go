@@ -85,7 +85,7 @@ func (tx *StoreTxn) ProjectProperty(id types.ObjID, name string, p *slotop.Plan,
 		return PropertyView{}, false
 	}
 	rk := propertyReadKey{objID: id, name: key}
-	if _, whole := tx.propertyReads[rk]; whole {
+	if _, whole := tx.propertyReads.get(rk); whole {
 		return PropertyView{}, false
 	}
 	if s := tx.staged; s != nil {
@@ -140,7 +140,7 @@ func (tx *StoreTxn) WriteProjected(id types.ObjID, name string, p *slotop.Plan, 
 	if st == nil || st.pending == nil || st.pending.plan != p {
 		return types.None, false, nil
 	}
-	if _, whole := tx.propertyReads[rk]; whole {
+	if _, whole := tx.propertyReads.get(rk); whole {
 		return types.None, false, nil
 	}
 	obj := tx.object(id)

@@ -252,6 +252,8 @@ reject the resulting append history with an anomaly witness:
 | `map-key-capture` | dependencies for maps captured before an index expression writes the entry | captured-map wave |
 | `commit-exclusion` | the commit mutex: one commit validating and publishing at a time, only during the held pair | write-skew pair |
 | `valid-reads` | positive and negative object validity reads | valid/recycle and absent-object/recreate pairs |
+| `readonly-skip-observed-retry` | retry when an untracked reader's task row was observed | held reader finishes after a task_stack observer writes its input |
+| `readonly-allow-write` | refusal to publish a write without read tracking | held reader writes one list while the other writer reads it and updates the first |
 | `ring-reads` | property-value validation only for the four ring properties | held four-transaction ring |
 | `map-key-metadata` | owner and permission validation for keyed accesses | nonwizard map permission and ownership revocation pairs |
 | `map-key-presence` | validation of an absent map entry | missing-key read/insertion pair |

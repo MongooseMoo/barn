@@ -41,9 +41,10 @@ func (d Diagnostic) Error() string {
 
 // Compiler owns one immutable builtin-ID view and its bounded source cache.
 type Compiler struct {
-	builtinIDs map[string]int
-	cache      *programCache
-	layout     [32]byte
+	pureBuiltins []bool
+	builtinIDs   map[string]int
+	cache        *programCache
+	layout       [32]byte
 	// olderLayouts fingerprints each proper ID prefix of this layout: the
 	// layouts this registry had before builtins were appended to it.
 	olderLayouts map[[32]byte]bool
@@ -57,6 +58,11 @@ func New(builtinIDs map[string]int) *Compiler {
 // NewWithReservedBuiltinIDs preserves named ABI slots in layout fingerprints
 // without making unavailable builtins resolvable in source.
 func NewWithReservedBuiltinIDs(builtinIDs, reservedIDs map[string]int) *Compiler {
+	return NewWithBuiltinEffects(builtinIDs, reservedIDs, nil)
+}
+
+// NewWithBuiltinEffects binds the same immutable layout to its pure builtin IDs.
+func NewWithBuiltinEffects(builtinIDs, reservedIDs map[string]int, pure []bool) *Compiler {
 	snapshot := make(map[string]int, len(builtinIDs))
 	for name, id := range builtinIDs {
 		snapshot[canonicalIdentifier(name)] = id
@@ -105,6 +111,7 @@ func NewWithReservedBuiltinIDs(builtinIDs, reservedIDs map[string]int) *Compiler
 		}
 	}
 	return &Compiler{
+		pureBuiltins: append([]bool(nil), pure...),
 		builtinIDs:   snapshot,
 		cache:        newProgramCache(mooCacheCapacity),
 		layout:       fingerprint(math.MaxInt),
@@ -231,6 +238,7 @@ func (c *Compiler) compileParsedMOO(sourceLines []string, source string, program
 	}
 	compiled.Source = append([]string(nil), sourceLines...)
 	compiled.BuiltinLayout = c.layout
+	compiled.ClassifyEffects(c.pureBuiltins)
 	return compiled, nil
 }
 

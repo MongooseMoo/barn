@@ -127,7 +127,7 @@ func (tx *StoreTxn) NoteSupersededHotRead() {
 	for _, key := range d.hotReads {
 		// An object this transaction created is not live yet (ids come from
 		// the store-wide allocator), so validLiveObject below skips it.
-		read, ok := tx.propertyReads[key]
+		read, ok := tx.propertyReads.get(key)
 		if !ok {
 			continue
 		}

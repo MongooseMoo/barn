@@ -31,7 +31,7 @@ func (tx *StoreTxn) AdoptLiveObject(objID types.ObjID) types.ErrorCode {
 	// Replaces the txn's binding for objID without marking it owned.
 	tx.invalidateResolveCaches()
 	if tx.store == nil {
-		lazySet(&tx.objects, objID, nil)
+		tx.objects.set(objID, nil)
 		return types.E_INVIND
 	}
 	tx.store.mu.RLock()
@@ -41,14 +41,14 @@ func (tx *StoreTxn) AdoptLiveObject(objID types.ObjID) types.ErrorCode {
 	// object (create(parent, 1) -> this) is adopted, not just numbered objects.
 	live := tx.store.liveObjectLocked(objID)
 	if !validLiveObject(live) {
-		lazySet(&tx.objects, objID, nil)
+		tx.objects.set(objID, nil)
 		return types.E_INVIND
 	}
-	lazySet(&tx.objects, objID, cloneObjectForReadTxn(live))
+	tx.objects.set(objID, cloneObjectForReadTxn(live))
 	// A coarse create, recreate, or renumber can fill an id this task observed
 	// as absent. Carry that dependency against the image it just installed.
-	if tx.scalarReads[objID] == absentObjectRead {
-		tx.scalarReads[objID] = live.scalarVersion
+	if tx.scalarReads.value(objID) == absentObjectRead {
+		tx.scalarReads.set(objID, live.scalarVersion)
 	}
 	// An anonymous identity is not a numbered id, so it moves neither
 	// max_object() nor the numbered high-water mark; mirror that here.
@@ -85,7 +85,7 @@ func (tx *StoreTxn) AdoptLiveVerbs(objID types.ObjID) types.ErrorCode {
 	// this is defensive — add_verb on an anon is rejected at the builtin).
 	live := tx.store.liveObjectLocked(objID)
 	if !validLiveObject(live) {
-		lazySet(&tx.objects, objID, nil)
+		tx.objects.set(objID, nil)
 		return types.E_INVIND
 	}
 
@@ -109,16 +109,16 @@ func (tx *StoreTxn) AdoptLiveVerbs(objID types.ObjID) types.ErrorCode {
 	obj.verbIdx = live.verbIdx // same aliases in the same order as live
 	obj.verbVersion = live.verbVersion
 	tx.owned[objID] |= facetVerbs // a fresh list of fresh nodes
-	lazySet(&tx.verbScans, objID, live.verbVersion)
-	for key := range tx.verbReads {
+	tx.verbScans.set(objID, live.verbVersion)
+	for key := range tx.verbReads.all {
 		if key.objID != objID {
 			continue
 		}
 		if verb := live.verbByID(key.id); verb != nil {
-			tx.verbReads[key] = verb.version
+			tx.verbReads.set(key, verb.version)
 			continue
 		}
-		delete(tx.verbReads, key)
+		tx.verbReads.remove(key)
 	}
 	return types.E_NONE
 }
@@ -145,14 +145,14 @@ func (tx *StoreTxn) AdoptLiveRelationships(objIDs ...types.ObjID) types.ErrorCod
 		// and the non-tx liveObjectLocked path.
 		live := tx.store.liveObjectLocked(objID)
 		if live == nil {
-			lazySet(&tx.objects, objID, nil)
+			tx.objects.set(objID, nil)
 			return types.E_INVIND
 		}
 		// obj's relationship facets are overwritten in place below. It must be a
 		// txn-private copy: clone from live when nothing is cached, else privatize the
 		// cached alias. privatizeCached is lock-free, so it is safe under the RLock
 		// held above (mutableObject must NOT be used here — it would nest the RLock).
-		obj := tx.objects[objID]
+		obj := tx.objects.value(objID)
 		if obj == nil {
 			obj = tx.privatizeCached(objID, live)
 		} else if tx.owned[objID] == 0 {
@@ -170,12 +170,12 @@ func (tx *StoreTxn) AdoptLiveRelationships(objIDs ...types.ObjID) types.ErrorCod
 		tx.owned[objID] |= facetContents | facetChildren // fresh slices
 		obj.relationshipVersion = live.relationshipVersion
 		obj.childrenVersion = live.childrenVersion
-		lazySet(&tx.relationshipReads, objID, live.relationshipVersion)
-		if _, read := tx.locationReads[objID]; read {
-			tx.locationReads[objID] = readLocation(live)
+		tx.relationshipReads.set(objID, live.relationshipVersion)
+		if _, read := tx.locationReads.get(objID); read {
+			tx.locationReads.set(objID, readLocation(live))
 		}
-		if _, read := tx.childrenReads[objID]; read {
-			tx.childrenReads[objID] = live.childrenVersion
+		if _, read := tx.childrenReads.get(objID); read {
+			tx.childrenReads.set(objID, live.childrenVersion)
 		}
 	}
 	return types.E_NONE
@@ -187,17 +187,17 @@ func (tx *StoreTxn) ForgetObject(objID types.ObjID) {
 	}
 	// Rebinds tx.objects[objID] and drops read marks without marking it owned.
 	tx.invalidateResolveCaches()
-	lazySet(&tx.objects, objID, nil)
-	delete(tx.scalarReads, objID)
-	delete(tx.relationshipReads, objID)
-	delete(tx.locationReads, objID)
-	delete(tx.childrenReads, objID)
-	delete(tx.propertyScans, objID)
-	delete(tx.propertyShapeScans, objID)
-	delete(tx.verbScans, objID)
-	for key := range tx.propertyReads {
+	tx.objects.set(objID, nil)
+	tx.scalarReads.remove(objID)
+	tx.relationshipReads.remove(objID)
+	tx.locationReads.remove(objID)
+	tx.childrenReads.remove(objID)
+	tx.propertyScans.remove(objID)
+	tx.propertyShapeScans.remove(objID)
+	tx.verbScans.remove(objID)
+	for key := range tx.propertyReads.all {
 		if key.objID == objID {
-			delete(tx.propertyReads, key)
+			tx.propertyReads.remove(key)
 		}
 	}
 	for key := range tx.propertyWrites {
@@ -205,9 +205,9 @@ func (tx *StoreTxn) ForgetObject(objID types.ObjID) {
 			delete(tx.propertyWrites, key)
 		}
 	}
-	for key := range tx.verbReads {
+	for key := range tx.verbReads.all {
 		if key.objID == objID {
-			delete(tx.verbReads, key)
+			tx.verbReads.remove(key)
 		}
 	}
 	if st := tx.staged; st != nil {
@@ -281,7 +281,7 @@ func (tx *StoreTxn) MoveStagedObjectWrites(oldID, newID types.ObjID) {
 			if owner := renumberOwner(write.owner, oldID, newID); write.ownerSet && owner != write.owner {
 				write.owner = owner
 				st.scalarWrites[id] = write
-				if view := tx.objects[id]; view != nil {
+				if view := tx.objects.value(id); view != nil {
 					view.owner = owner
 				}
 			}
@@ -343,7 +343,7 @@ func (tx *StoreTxn) MoveStagedObjectWrites(oldID, newID types.ObjID) {
 func (tx *StoreTxn) rewriteStagedPropertyOwner(key propertyWriteKey, owner types.ObjID) {
 	// Staging already made the slots private. A forgotten binding is restored
 	// from the amended write set when the moved object is adopted.
-	if view := tx.objects[key.objID]; view != nil {
+	if view := tx.objects.value(key.objID); view != nil {
 		if prop, ok := view.properties.lookup(key.name); ok {
 			prop.owner = owner
 			view.properties.put(key.name, prop)
@@ -353,15 +353,15 @@ func (tx *StoreTxn) rewriteStagedPropertyOwner(key propertyWriteKey, owner types
 
 // adoptRenumberVersion carries only dependencies on the version that renumber
 // replaced. A prior concurrent change must still invalidate this transaction.
-func adoptRenumberVersion[K comparable](reads map[K]uint64, key K, view, before, after uint64) uint64 {
+func adoptRenumberVersion[K comparable](reads *flatReads[K, uint64], key K, view, before, after uint64) uint64 {
 	if view != before {
 		return view
 	}
-	if version, read := reads[key]; read {
+	if version, read := reads.get(key); read {
 		if version != before {
 			return view
 		}
-		reads[key] = after
+		reads.set(key, after)
 	}
 	return after
 }
@@ -379,7 +379,7 @@ func (tx *StoreTxn) adoptRenumberOwnersLocked(live *Object, rewrite func(types.O
 		if view != nil {
 			return true
 		}
-		base, cached := tx.objects[id]
+		base, cached := tx.objects.get(id)
 		if !cached {
 			base = tx.objectLocked(id)
 		}
@@ -387,7 +387,7 @@ func (tx *StoreTxn) adoptRenumberOwnersLocked(live *Object, rewrite func(types.O
 			return false
 		}
 		view = cloneObjectForReadTxn(base)
-		lazySet(&tx.objects, id, view)
+		tx.objects.set(id, view)
 		lazySet(&tx.owned, id, facetsAll)
 		return true
 	}
@@ -398,7 +398,7 @@ func (tx *StoreTxn) adoptRenumberOwnersLocked(live *Object, rewrite func(types.O
 		if st := tx.staged; st == nil || !st.scalarWrites[id].ownerSet {
 			view.owner = rewrite(view.owner)
 		}
-		view.scalarVersion = adoptRenumberVersion(tx.scalarReads, id, view.scalarVersion, live.scalarVersion, ts)
+		view.scalarVersion = adoptRenumberVersion(&tx.scalarReads, id, view.scalarVersion, live.scalarVersion, ts)
 	}
 	for index, verb := range live.verbList {
 		owner := rewrite(verb.owner)
@@ -408,7 +408,7 @@ func (tx *StoreTxn) adoptRenumberOwnersLocked(live *Object, rewrite func(types.O
 		if !bindView() {
 			return
 		}
-		view.verbVersion = adoptRenumberVersion(tx.verbScans, id, view.verbVersion, live.verbVersion, ts)
+		view.verbVersion = adoptRenumberVersion(&tx.verbScans, id, view.verbVersion, live.verbVersion, ts)
 		var local *Verb
 		if index < len(view.verbList) && view.verbList[index].id == verb.id {
 			local = view.verbList[index]
@@ -418,7 +418,7 @@ func (tx *StoreTxn) adoptRenumberOwnersLocked(live *Object, rewrite func(types.O
 		if local != nil {
 			local.owner = rewrite(local.owner)
 			key := verbKey{objID: id, id: verb.id}
-			local.version = adoptRenumberVersion(tx.verbReads, key, local.version, verb.version, ts)
+			local.version = adoptRenumberVersion(&tx.verbReads, key, local.version, verb.version, ts)
 		}
 	}
 	for name, prop := range live.properties.all() {
@@ -429,13 +429,13 @@ func (tx *StoreTxn) adoptRenumberOwnersLocked(live *Object, rewrite func(types.O
 		if !bindView() {
 			return
 		}
-		view.propertyVersion = adoptRenumberVersion(tx.propertyScans, id, view.propertyVersion, live.propertyVersion, ts)
+		view.propertyVersion = adoptRenumberVersion(&tx.propertyScans, id, view.propertyVersion, live.propertyVersion, ts)
 		if local, ok := view.properties.lookup(name); ok {
 			if tx.propertyWrites[propertyWriteKey{objID: id, name: name}] == nil {
 				local.owner = rewrite(local.owner)
 			}
 			key := propertyReadKey{objID: id, name: name}
-			local.version = adoptRenumberVersion(tx.propertyReads, key, local.version, prop.version, ts)
+			local.version = adoptRenumberVersion(&tx.propertyReads, key, local.version, prop.version, ts)
 			view.properties.put(name, local)
 		}
 	}
@@ -452,7 +452,7 @@ func (tx *StoreTxn) ApplyStagedObjectWrites(objID types.ObjID) {
 		return
 	}
 	tx.invalidateResolveCaches()
-	obj := tx.objects[objID]
+	obj := tx.objects.value(objID)
 	if !validLiveObject(obj) {
 		return
 	}
@@ -491,6 +491,9 @@ func (tx *StoreTxn) ApplyStagedObjectWrites(objID types.ObjID) {
 // occupancy. Exact verb deletion is rejected because it must cross a validating
 // CommitAndRenew boundary. No-op if nothing is staged.
 func (tx *StoreTxn) FlushStagedToLive() types.ErrorCode {
+	if tx.RequireReadTracking() {
+		return types.E_INVARG
+	}
 	if tx == nil || tx.direct {
 		return types.E_NONE
 	}
@@ -582,13 +585,13 @@ func (tx *StoreTxn) FlushStagedToLive() types.ErrorCode {
 	// flush is the correct Toast-like semantics. Staged writes are already applied, so no
 	// private mutation is lost; owned resets with the fresh (unowned) copies.
 	tx.store.mu.RLock()
-	for id, cached := range tx.objects {
+	for id, cached := range tx.objects.all {
 		// An anonymous object has no numbered slot. Refresh it from the anonymous
 		// table only if this flush published writes to it, so a subsequent read
 		// records the new version without adopting unrelated live changes.
 		if cached != nil && cached.anonymous {
 			if writes.get(id) != nil {
-				tx.objects[id] = cloneObjectForReadTxn(tx.store.liveObjectLocked(id))
+				tx.objects.set(id, cloneObjectForReadTxn(tx.store.liveObjectLocked(id)))
 			}
 			continue
 		}
@@ -598,17 +601,17 @@ func (tx *StoreTxn) FlushStagedToLive() types.ErrorCode {
 			// still sees the object as it was before this flush recycled it, and a
 			// coarse builtin that then treats the resurrected object as valid dies
 			// with E_INVIND deep inside its own reads instead of returning E_INVARG.
-			tx.objects[id] = cloneObjectForReadTxn(live)
+			tx.objects.set(id, cloneObjectForReadTxn(live))
 		} else {
-			delete(tx.objects, id)
+			tx.objects.remove(id)
 		}
 	}
 	for id := range recycledByFlush {
-		if _, cached := tx.objects[id]; cached {
+		if _, cached := tx.objects.get(id); cached {
 			continue
 		}
 		if live := tx.store.load(id); live != nil {
-			lazySet(&tx.objects, id, cloneObjectForReadTxn(live))
+			tx.objects.set(id, cloneObjectForReadTxn(live))
 		}
 	}
 	tx.store.mu.RUnlock()

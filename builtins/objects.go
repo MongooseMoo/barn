@@ -187,6 +187,12 @@ func builtinCreate(ctx *Execution, args []types.Value) types.Result {
 		}
 	}
 
+	// Number allocation is observable even if the staged object never
+	// commits. Retry a mistaken read prediction before reserving any ID.
+	if tx.RequireReadTracking() {
+		ctx.ConflictRetryRequested = true
+		return abortedAttempt()
+	}
 	var newID types.ObjID
 	if !ctx.LiveStoreMutated && !anonymous {
 		// Decentralized create: stage the new NUMBERED object so it commits on the fast

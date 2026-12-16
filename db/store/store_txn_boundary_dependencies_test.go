@@ -201,7 +201,7 @@ func TestBoundaryRenewCarriesKeyedReadsOnRepublishedMap(t *testing.T) {
 				t.Fatalf("renew=%v published=%v", ec, published)
 			}
 			defer next.Release()
-			if _, whole := next.propertyReads[propertyReadKey{objID: 0, name: "m"}]; len(next.mapKeys) != 1 || whole {
+			if _, whole := next.propertyReads.get(propertyReadKey{objID: 0, name: "m"}); len(next.mapKeys) != 1 || whole {
 				t.Fatalf("keyed dependency not carried keyed: keyed=%d whole=%v", len(next.mapKeys), whole)
 			}
 			if change {

@@ -97,8 +97,8 @@ func TestStoreTxnFailedFlushPreservesPrivateViewAndReadTracking(t *testing.T) {
 	}
 	lazySet(&tx.ensureStage().verbWrites, verbKey{objID: 1, id: ^uint64(0)}, verbWrite{code: []string{"return 1;"}}) // no verb has this id
 
-	cached := tx.objects[0]
-	wantScalarRead := tx.scalarReads[0]
+	cached := tx.objects.value(0)
+	wantScalarRead := tx.scalarReads.value(0)
 	if cached == nil || tx.owned[0] == 0 {
 		t.Fatal("test setup did not establish an owned private view")
 	}
@@ -106,10 +106,10 @@ func TestStoreTxnFailedFlushPreservesPrivateViewAndReadTracking(t *testing.T) {
 	if errCode := tx.FlushStagedToLive(); errCode != types.E_VERBNF {
 		t.Fatalf("FlushStagedToLive = %v, want E_VERBNF", errCode)
 	}
-	if tx.objects[0] != cached {
+	if tx.objects.value(0) != cached {
 		t.Error("failed flush replaced the transaction's private object view")
 	}
-	if got := tx.scalarReads[0]; got != wantScalarRead {
+	if got := tx.scalarReads.value(0); got != wantScalarRead {
 		t.Errorf("failed flush scalar read = %d, want preserved %d", got, wantScalarRead)
 	}
 	if tx.owned[0] == 0 {

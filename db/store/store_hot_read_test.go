@@ -79,7 +79,7 @@ func TestStaleHotReadRenewsTheTransaction(t *testing.T) {
 	if got := view.Value.Int(); got != 7 {
 		t.Fatalf("hot read after renewal = %d, want the committed 7", got)
 	}
-	if _, read := next.propertyReads[propertyReadKey{objID: other, name: "plain"}]; !read {
+	if _, read := next.propertyReads.get(propertyReadKey{objID: other, name: "plain"}); !read {
 		t.Fatalf("renewal dropped the prefix read")
 	}
 	if note, ec := next.FindProperty(counter, "note"); ec != types.E_NONE || note.Value.Str() != "mine" {
@@ -392,7 +392,7 @@ func TestRenewalCarriesAnUnchangedKeyedRead(t *testing.T) {
 	if next == tx {
 		t.Fatalf("a transaction with an unchanged keyed read was not renewed")
 	}
-	if _, whole := next.propertyReads[propertyReadKey{objID: 0, name: "m"}]; whole {
+	if _, whole := next.propertyReads.get(propertyReadKey{objID: 0, name: "m"}); whole {
 		t.Fatalf("renewal recorded a whole read of the keyed slot")
 	}
 	commitKeyed(t, s, "b", 3)
@@ -450,7 +450,7 @@ func TestRenewalCarriesAKeyedWrite(t *testing.T) {
 	if next == tx {
 		t.Fatalf("a transaction with a keyed write was not renewed")
 	}
-	if _, whole := next.propertyReads[propertyReadKey{objID: 0, name: "m"}]; whole {
+	if _, whole := next.propertyReads.get(propertyReadKey{objID: 0, name: "m"}); whole {
 		t.Fatalf("renewal recorded a whole read of the keyed slot")
 	}
 	commitKeyed(t, s, "c", 30)
@@ -509,6 +509,8 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 	checkStruct("StoreTxn", reflect.TypeFor[StoreTxn](), map[string]string{
 		"objectReadSet": carried, // Its promoted dependency maps are accounted for individually below.
 		"readTS":        fresh, "store": fresh, "released": fresh, "locked": fresh,
+		"slot":         fresh,                                   // The original slice retains ownership of its pooled storage.
+		"readOnlyMode": declines, "readOnlyEscalated": declines, // Hot reads require complete tracking.
 		"objects": restaged, "owned": restaged, "propertyWrites": restaged,
 		"lastPropWrite": fresh, // Rebuilt or left empty after re-staging.
 		"scalarReads":   carried, "relationshipReads": carried, "childrenReads": carried, "propertyReads": carried,

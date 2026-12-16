@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/MongooseMoo/barn/types"
@@ -92,14 +93,56 @@ func BenchmarkTxnReadOnlyCommit(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		tx := store.BeginSnapshot(0)
+		tx := store.BeginSliceSnapshot(true)
 		if _, errCode := tx.FindProperty(0, "counter"); errCode != types.E_NONE {
 			b.Fatalf("FindProperty failed: %v", errCode)
 		}
 		if errCode := tx.Commit(); errCode != types.E_NONE {
 			b.Fatalf("Commit failed: %v", errCode)
 		}
-		tx.Release()
+		tx.ReturnSliceSnapshot()
+	}
+}
+
+func BenchmarkSliceReads(b *testing.B) {
+	for _, n := range []int{1, 10, 100} {
+		for _, write := range []bool{false, true} {
+			b.Run(fmt.Sprintf("%d/write=%t", n, write), func(b *testing.B) {
+				s := buildBenchStore(b)
+				for i := 1; i < n; i++ {
+					id := types.ObjID(i)
+					if err := s.Add(NewObject(id, 0)); err != nil {
+						b.Fatal(err)
+					}
+					if ec := s.DirectTxn().DefineProperty(id, "counter", NewProperty(types.NewInt(0), 0, PropRead|PropWrite, false, true)); ec != types.E_NONE {
+						b.Fatal(ec)
+					}
+				}
+				b.ReportAllocs()
+				var value int64
+				for b.Loop() {
+					tx := s.BeginSliceSnapshot(!write)
+					for id := range types.ObjID(n) {
+						if !tx.Valid(id) {
+							b.Fatal(id)
+						}
+						if _, ec := tx.FindProperty(id, "counter"); ec != types.E_NONE {
+							b.Fatal(ec)
+						}
+					}
+					if write {
+						value++
+						if ec := tx.SetPropertyValue(0, "counter", types.NewInt(value)); ec != types.E_NONE {
+							b.Fatal(ec)
+						}
+					}
+					if ec := tx.Commit(); ec != types.E_NONE {
+						b.Fatal(ec)
+					}
+					tx.ReturnSliceSnapshot()
+				}
+			})
+		}
 	}
 }
 

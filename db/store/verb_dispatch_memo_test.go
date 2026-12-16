@@ -91,10 +91,10 @@ func TestVerbDispatchMemoHitSkipsAncestryScans(t *testing.T) {
 	if !second.usedVerbMemo {
 		t.Fatalf("second resolution did not use the memo")
 	}
-	if len(second.verbScans) != 0 {
+	if second.verbScans.len() != 0 {
 		t.Fatalf("memo hit recorded ancestry scans: %v", second.verbScans)
 	}
-	if _, ok := second.verbReads[verbKey{objID: 0, id: v1.id}]; !ok {
+	if _, ok := second.verbReads.get(verbKey{objID: 0, id: v1.id}); !ok {
 		t.Fatalf("memo hit did not mark the resolved verb read: %v", second.verbReads)
 	}
 	if ec := second.Commit(); ec != types.E_NONE {
@@ -183,7 +183,7 @@ func TestVerbDispatchMemoHitIsRecordedOncePerTxn(t *testing.T) {
 	if !user.usedVerbMemo || len(user.ensureMeta().verbMemoHits) != 1 {
 		t.Fatalf("100 memo hits recorded %d list entries (used=%v), want 1", len(user.ensureMeta().verbMemoHits), user.usedVerbMemo)
 	}
-	if len(user.verbScans) != 0 {
+	if user.verbScans.len() != 0 {
 		t.Fatalf("a txn without writes recorded scan marks: %v", user.verbScans)
 	}
 
@@ -196,7 +196,7 @@ func TestVerbDispatchMemoHitIsRecordedOncePerTxn(t *testing.T) {
 		}
 	}
 	for _, id := range []types.ObjID{0, 1, 2} {
-		if _, marked := user.verbScans[id]; !marked {
+		if _, marked := user.verbScans.get(id); !marked {
 			t.Fatalf("writing txn holds no scan mark for #%d on the walk path: %v", id, user.verbScans)
 		}
 	}
@@ -274,7 +274,7 @@ func TestVerbDispatchMemoRepeatHitConflictsWithShapeChange(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			s, user := memoUserTxn(t)
 			lookTimes(t, user, 20)
-			if !user.usedVerbMemo || len(user.verbScans) != 0 {
+			if !user.usedVerbMemo || user.verbScans.len() != 0 {
 				t.Fatalf("expected clock-validated hits, got used=%v scans=%v", user.usedVerbMemo, user.verbScans)
 			}
 
@@ -297,7 +297,7 @@ func TestVerbDispatchMemoRepeatHitConflictsWithShapeChange(t *testing.T) {
 			// Past the shape change the memo no longer speaks for this snapshot,
 			// nor does the txn's record of it: the lookups above walked.
 			for _, id := range []types.ObjID{0, 1, 2} {
-				if _, marked := user.verbScans[id]; !marked {
+				if _, marked := user.verbScans.get(id); !marked {
 					t.Fatalf("lookup after a concurrent %s left no scan mark on #%d: %v", change, id, user.verbScans)
 				}
 			}
@@ -561,7 +561,7 @@ func TestVerbDispatchMemoSurvivesOwnLiveMutation(t *testing.T) {
 	if _, _, err := user.findVerb(2, "look", false); err != nil {
 		t.Fatalf("findVerb: %v", err)
 	}
-	if !user.usedVerbMemo || len(user.verbScans) != 0 {
+	if !user.usedVerbMemo || user.verbScans.len() != 0 {
 		t.Fatalf("expected a mark-less memo hit, got used=%v scans=%v", user.usedVerbMemo, user.verbScans)
 	}
 
@@ -571,7 +571,7 @@ func TestVerbDispatchMemoSurvivesOwnLiveMutation(t *testing.T) {
 		t.Fatalf("PrepareLiveMutation left the txn on the memo")
 	}
 	for _, id := range []types.ObjID{2, 1, 0} {
-		if _, ok := user.verbScans[id]; !ok {
+		if _, ok := user.verbScans.get(id); !ok {
 			t.Fatalf("PrepareLiveMutation did not materialize the scan mark on #%d: %v", id, user.verbScans)
 		}
 	}
@@ -638,7 +638,7 @@ func TestVerbDispatchMemoSkippedAfterLiveMutation(t *testing.T) {
 	if _, _, err := user.findVerb(2, "look", false); err != nil {
 		t.Fatalf("findVerb: %v", err)
 	}
-	if user.usedVerbMemo || len(user.verbScans) == 0 {
+	if user.usedVerbMemo || user.verbScans.len() == 0 {
 		t.Fatalf("live-mutated txn used the memo (used=%v scans=%v)", user.usedVerbMemo, user.verbScans)
 	}
 }
