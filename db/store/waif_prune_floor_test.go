@@ -25,9 +25,9 @@ func TestReleaseBehindOlderReaderDoesNotScanTheFloor(t *testing.T) {
 	}
 	young := s.BeginSnapshot(0)
 
-	// A floor scan needs this lock exclusively, so it cannot run while it is
-	// held shared.
-	s.readers.floorMu.RLock()
+	// A release that cannot retire the history must not wait for the
+	// publisher holding the WAIF queue.
+	s.waifs.mu.Lock()
 	released := make(chan struct{})
 	go func() {
 		young.Release()
@@ -36,10 +36,10 @@ func TestReleaseBehindOlderReaderDoesNotScanTheFloor(t *testing.T) {
 	select {
 	case <-released:
 	case <-time.After(5 * time.Second):
-		s.readers.floorMu.RUnlock()
-		t.Fatal("release behind an older reader waited for the floor scan's lock")
+		s.waifs.mu.Unlock()
+		t.Fatal("release behind an older reader waited for the WAIF queue")
 	}
-	s.readers.floorMu.RUnlock()
+	s.waifs.mu.Unlock()
 	if got := len(s.waifs.history); got != 1 {
 		t.Fatalf("tracked histories = %d after the young reader left, want 1", got)
 	}
@@ -51,9 +51,9 @@ func TestReleaseBehindOlderReaderDoesNotScanTheFloor(t *testing.T) {
 	runtime.KeepAlive(w)
 }
 
-// The per-shard oldest timestamp must equal the smallest registered one after
+// The oldest timestamp must equal the smallest registered one after
 // every registration and deregistration, including duplicates of a timestamp
-// and a shard that empties.
+// and a registry that grows beyond its first block.
 func TestOldestLiveReadTSFollowsTheRegistry(t *testing.T) {
 	s := NewStore()
 	const committedClock = 200
@@ -61,10 +61,11 @@ func TestOldestLiveReadTSFollowsTheRegistry(t *testing.T) {
 	rng := rand.New(rand.NewSource(3))
 	live := map[uint64]int{}
 	var order []uint64
+	var pins []*readerPin
 	for step := 0; step < 5000; step++ {
 		if len(order) == 0 || rng.Intn(5) < 3 {
 			ts := uint64(rng.Intn(committedClock))
-			s.registerReadTS(ts)
+			pins = append(pins, s.readers.pin(uintptr(step), ts))
 			live[ts]++
 			order = append(order, ts)
 		} else {
@@ -72,7 +73,9 @@ func TestOldestLiveReadTSFollowsTheRegistry(t *testing.T) {
 			ts := order[i]
 			order[i] = order[len(order)-1]
 			order = order[:len(order)-1]
-			s.deregisterReadTS(ts)
+			pins[i].epoch.Store(0)
+			pins[i] = pins[len(pins)-1]
+			pins = pins[:len(pins)-1]
 			if live[ts]--; live[ts] == 0 {
 				delete(live, ts)
 			}

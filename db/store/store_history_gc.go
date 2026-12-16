@@ -2,6 +2,7 @@ package store
 
 import (
 	"slices"
+	"sync/atomic"
 
 	"github.com/MongooseMoo/barn/internal/isolationprobe"
 	"github.com/MongooseMoo/barn/types"
@@ -31,92 +32,77 @@ import (
 // of the entries above the floor it keeps only those some live or future
 // reader can be served.
 
-// registerReadTS records an explicit transaction readTS as live. It participates
-// in the same registration-vs-floor-scan gate as currentReadTSAndRegister so a
-// completed registration cannot be missed by an in-progress cross-shard scan.
-func (s *Store) registerReadTS(readTS uint64) {
-	s.registerReadTSShard(readTS, uintptr(readTS))
+// Each reader occupies its own cache line until Release. Zero is quiescent,
+// readTS+1 pins the corresponding epoch. Blocks grow to peak concurrency,
+// independent of the number of publications or the lifetime of the store.
+type readerPin struct {
+	epoch atomic.Uint64
+	_     [56]byte
 }
 
-func (s *Store) registerReadTSShard(readTS uint64, lockShard uintptr) {
-	s.readers.floorMu.RLockShard(lockShard)
-	s.registerReadTSInShard(readTS)
-	s.readers.floorMu.RUnlockShard(lockShard)
+type readerRegistry struct {
+	pins [32]readerPin
+	next atomic.Pointer[readerRegistry]
 }
 
-// currentReadTSAndRegister samples the current clock and registers that timestamp
-// as one linearizable operation with respect to historyFloor. Without this gate a
-// floor scan could pass the target shard after the clock sample but before the
-// registration, then prune above the reader before BeginSnapshot returned.
-func (s *Store) currentReadTSAndRegisterShard(lockShard uintptr) uint64 {
-	s.readers.floorMu.RLockShard(lockShard)
-	readTS := s.clock.Load()
-	s.registerReadTSInShard(readTS)
-	s.readers.floorMu.RUnlockShard(lockShard)
-	return readTS
+func (r *readerRegistry) pin(shard uintptr, ts uint64) *readerPin {
+	for {
+		for i := range r.pins {
+			p := &r.pins[(shard+uintptr(i))&(uintptr(len(r.pins))-1)]
+			if p.epoch.Load() == 0 && p.epoch.CompareAndSwap(0, ts+1) {
+				return p
+			}
+		}
+		if r.next.Load() == nil {
+			r.next.CompareAndSwap(nil, new(readerRegistry))
+		}
+		r = r.next.Load()
+	}
 }
 
-func (s *Store) registerReadTSInShard(readTS uint64) {
-	sh := &s.readers.shards[readTS&(readTSShardCount-1)]
-	sh.mu.Lock()
-	sh.addLocked(readTS)
-	sh.mu.Unlock()
+// A collector samples the publication clock BEFORE looking for pins. If
+// it missed our pin (including a newly linked block), our confirming clock
+// read must therefore be at least its cut. If our clock changed, repeat the
+// handshake on our own slot before using the snapshot. This also covers a
+// census that saw a previous value of our pin while we were registering.
+func (tx *StoreTxn) pinCurrent(shard uintptr) uint64 {
+	s := tx.store
+	ts := s.clock.Load()
+	tx.pin = s.readers.pin(shard, ts)
+	for {
+		next := s.clock.Load()
+		if next == ts {
+			return ts
+		}
+		ts = next
+		tx.pin.epoch.Store(ts + 1)
+	}
 }
 
-// deregisterReadTS removes one live registration for readTS. Idempotency is the
-// caller's responsibility (StoreTxn.release uses a once-guard); calling it with a
-// readTS that is not registered is a no-op (defensive — never drives a count
-// negative).
-func (s *Store) deregisterReadTS(readTS uint64) bool {
-	sh := &s.readers.shards[readTS&(readTSShardCount-1)]
-	sh.mu.Lock()
-	before := sh.oldest.Load()
-	sh.removeLocked(readTS)
-	advanced := before != sh.oldest.Load()
-	sh.mu.Unlock()
-	return advanced
-}
-
-// oldestLiveReadTS returns a readTS that was registered at some moment during
-// the call and is the smallest this lock-free pass saw, or false if it saw
-// none. It is not the floor: it can miss a reader that is still registering,
-// and its shards are sampled at different moments. It only ever proves that
-// the floor was at or below the value returned, which is all a caller needs to
-// decide that the floor has not reached some timestamp.
-func (s *Store) oldestLiveReadTS() (uint64, bool) {
-	oldest := uint64(0)
-	for i := range s.readers.shards {
-		if seen := s.readers.shards[i].oldest.Load(); seen != 0 && (oldest == 0 || seen < oldest) {
-			oldest = seen
+func (r *readerRegistry) visit(f func(uint64)) {
+	for ; r != nil; r = r.next.Load() {
+		for i := range r.pins {
+			if epoch := r.pins[i].epoch.Load(); epoch != 0 {
+				f(epoch - 1)
+			}
 		}
 	}
-	if oldest == 0 {
-		return 0, false
-	}
-	return oldest - 1, true
 }
 
-// historyFloor returns the lowest observed live read timestamp capped at the
-// current committed clock. A history entry
-// strictly older than the newest-version-<=floor is unreachable by any reader
-// (future readers begin at readTS>=clock>=floor). When no txn is live the floor
-// is the clock, and history whose superseding image has reached it is dead.
-//
-// Using the clock as the no-live-txn floor is safe against a txn that begins
-// concurrently because readers.floorMu makes the floor scan exclusive with the
-// clock-sample-through-registration interval in currentReadTSAndRegister. A scan
-// therefore linearizes either before the sample or after the registration. In all
-// cases the returned floor is <= the readTS of every transaction that can read.
+func (s *Store) oldestLiveReadTS() (oldest uint64, have bool) {
+	s.readers.visit(func(ts uint64) {
+		if !have || ts < oldest {
+			oldest, have = ts, true
+		}
+	})
+	return
+}
+
 func (s *Store) historyFloor() uint64 {
-	s.readers.floorMu.Lock()
-	// The gate excludes registration. Deregistration can only advance a shard
-	// minimum, so observing an earlier value conservatively retains history.
-	oldest, have := s.oldestLiveReadTS()
 	floor := s.clock.Load()
-	if have && oldest < floor {
-		floor = oldest
+	if oldest, have := s.oldestLiveReadTS(); have && oldest < floor {
+		return oldest
 	}
-	s.readers.floorMu.Unlock()
 	return floor
 }
 
@@ -264,19 +250,11 @@ func readerPruneDue(n int) bool {
 }
 
 // liveReadTimestamps returns the clock and, in ascending order, the readTS of
-// every live transaction together with that clock. Like historyFloor it
-// excludes registration for the length of the scan, so a transaction it did
-// not see begins at or above the clock it returns.
+// every live transaction together with that clock. A registration missed
+// by the scan confirms a cut at or above clock (see pinCurrent).
 func (s *Store) liveReadTimestamps() (readers []uint64, clock uint64) {
-	s.readers.floorMu.Lock()
-	for i := range s.readers.shards {
-		sh := &s.readers.shards[i]
-		sh.mu.Lock()
-		readers = sh.appendKeysLocked(readers)
-		sh.mu.Unlock()
-	}
 	clock = s.clock.Load()
-	s.readers.floorMu.Unlock()
+	s.readers.visit(func(ts uint64) { readers = append(readers, ts) })
 	readers = append(readers, clock)
 	slices.Sort(readers)
 	return readers, clock
@@ -488,12 +466,7 @@ func (s *Store) HistoryStats() HistoryStats {
 	}
 	s.history.mu.Unlock()
 	s.mu.RUnlock()
-	for i := range s.readers.shards {
-		sh := &s.readers.shards[i]
-		sh.mu.Lock()
-		stats.Readers += sh.totalLocked()
-		sh.mu.Unlock()
-	}
+	stats.Readers = s.ActiveReadTransactions()
 	return stats
 }
 
@@ -512,11 +485,10 @@ func (tx *StoreTxn) release() {
 	tx.noteEarlyRelease()
 	tx.commitControl = nil
 	if tx.store != nil {
-		// Only the last reader at a shard minimum can raise the floor.
-		// That reader drains every eligible retirement in one pass.
-		if tx.store.deregisterReadTS(tx.readTS) {
-			tx.store.pruneNumberedRetirements()
+		if tx.pin != nil {
+			tx.pin.epoch.Store(0)
 		}
+		tx.store.pruneNumberedRetirements()
 		tx.store.pruneAnonymousRetirements()
 		if tx.store.waifs.pending.Load() {
 			tx.store.pruneWaifHistory()

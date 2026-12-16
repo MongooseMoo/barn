@@ -1,12 +1,55 @@
 package store
 
 import (
+	"runtime"
 	"sync/atomic"
 	"testing"
+
+	"github.com/MongooseMoo/barn/types"
 )
 
+func BenchmarkSnapshotEpochs(b *testing.B) {
+	b.Run("SharedClock", func(b *testing.B) {
+		s := NewStore()
+		b.RunParallel(func(pb *testing.PB) {
+			for pb.Next() {
+				s.BeginSnapshot(0).Release()
+			}
+		})
+	})
+	b.Run("SeparateWriters", func(b *testing.B) {
+		s := NewStore()
+		for i := range runtime.GOMAXPROCS(0) {
+			id := types.ObjID(i)
+			if err := s.Add(NewObject(id, 0)); err != nil {
+				b.Fatal(err)
+			}
+			if ec := s.DirectTxn().DefineProperty(id, "n", NewProperty(types.NewInt(0), 0, PropRead|PropWrite, false, true)); ec != types.E_NONE {
+				b.Fatal(ec)
+			}
+		}
+		var workers atomic.Uint64
+		b.ResetTimer()
+		b.RunParallel(func(pb *testing.PB) {
+			id := types.ObjID(workers.Add(1) - 1)
+			var n int64
+			for pb.Next() {
+				n++
+				tx := s.BeginSnapshot(0)
+				if ec := tx.SetPropertyValue(id, "n", types.NewInt(n)); ec != types.E_NONE {
+					b.Error(ec)
+				}
+				if ec := tx.Commit(); ec != types.E_NONE {
+					b.Error(ec)
+				}
+				tx.Release()
+			}
+		})
+	})
+}
+
 // Concurrent transactions registering and releasing their read timestamps,
-// spread across the live-readTS shards. Each goroutine starts on its own shard
+// spread across the reader pins. Each goroutine starts on its own pin
 // and steps one timestamp per transaction, as tasks beginning at a clock other
 // commits keep advancing do. Run with -cpu to vary the worker count.
 func BenchmarkReadTSRegistryParallel(b *testing.B) {
@@ -31,8 +74,7 @@ func BenchmarkReadTSRegistryParallel(b *testing.B) {
 			g := workers.Add(1)
 			ts := g<<32 | g
 			for pb.Next() {
-				s.registerReadTS(ts)
-				s.deregisterReadTS(ts)
+				s.readers.pin(uintptr(g), ts).epoch.Store(0)
 				ts++
 			}
 		})

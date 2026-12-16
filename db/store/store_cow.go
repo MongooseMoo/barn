@@ -602,6 +602,9 @@ func buildImageForVerbArgs(old *Object, target *Verb) (*Object, *Verb) {
 // publishObjectImages records image history and replaces the slots while
 // holding the same history lock readers use to capture historical images.
 func (s *Store) publishObjectImages(writes *writeSet, ts uint64) bool {
+	if len(writes.entries) == 0 && len(writes.joined) == 0 {
+		return false
+	}
 	h := &s.history
 	// Only a second version at or below the floor makes the first one
 	// expendable. A reader census can also discard intermediate versions

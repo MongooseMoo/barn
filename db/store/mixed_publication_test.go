@@ -3,12 +3,11 @@ package store
 import (
 	"strconv"
 	"testing"
-	"time"
 
 	"github.com/MongooseMoo/barn/types"
 )
 
-func TestPinnedHistorySkipsUnproductiveFloorScan(t *testing.T) {
+func TestPinnedHistoryRetainsBothVersionsUntilRelease(t *testing.T) {
 	s := oneBodyStore(t)
 	d := s.DirectTxn()
 	requireNone(t, "initial name", d.SetObjectName(0, "initial"))
@@ -21,17 +20,9 @@ func TestPinnedHistorySkipsUnproductiveFloorScan(t *testing.T) {
 
 	// The oldest reader still needs the first version and no reader
 	// census is due. Commit can leave both old versions in place.
-	s.readers.floorMu.Lock()
-	done := make(chan types.ErrorCode, 1)
-	go func() { done <- writer.Commit() }()
-	select {
-	case ec := <-done:
-		s.readers.floorMu.Unlock()
-		requireNone(t, "commit", ec)
-	case <-time.After(5 * time.Second):
-		s.readers.floorMu.Unlock()
-		<-done
-		t.Fatal("commit waited for the floor gate with history pinned")
+	requireNone(t, "commit", writer.Commit())
+	if got := s.historyLen(0); got != 2 {
+		t.Fatalf("pinned versions = %d, want 2", got)
 	}
 	if got, ec := reader.ObjectName(0); ec != types.E_NONE || got != "initial" {
 		t.Fatalf("pinned snapshot got %q (%v), want initial", got, ec)

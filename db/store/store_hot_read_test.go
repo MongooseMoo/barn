@@ -508,7 +508,7 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 	}
 	checkStruct("StoreTxn", reflect.TypeFor[StoreTxn](), map[string]string{
 		"objectReadSet": carried, // Its promoted dependency maps are accounted for individually below.
-		"readTS":        fresh, "store": fresh, "released": fresh, "locked": fresh,
+		"readTS":        fresh, "store": fresh, "released": fresh, "locked": fresh, "pin": fresh,
 		"objects": restaged, "owned": restaged, "propertyWrites": restaged,
 		"lastPropWrite": fresh, // Rebuilt or left empty after re-staging.
 		"scalarReads":   carried, "relationshipReads": carried, "childrenReads": carried, "propertyReads": carried,

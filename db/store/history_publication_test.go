@@ -26,8 +26,8 @@ func TestHistoryPublicationReleasesCommitLock(t *testing.T) {
 	if ec := tx.SetObjectName(0, "new"); ec != types.E_NONE {
 		t.Fatal(ec)
 	}
-	// Stop the census after the publication clock has advanced.
-	s.readers.floorMu.Lock()
+	// A census no longer takes a reader gate. Both publication and
+	// subsequent pruning must complete with the old pin still held.
 	done := make(chan types.ErrorCode, 1)
 	go func() { done <- tx.Commit() }()
 	until := time.Now().Add(2 * time.Second)
@@ -40,7 +40,6 @@ func TestHistoryPublicationReleasesCommitLock(t *testing.T) {
 		}
 		runtime.Gosched()
 	}
-	s.readers.floorMu.Unlock()
 	if ec := <-done; ec != types.E_NONE || !free {
 		t.Fatalf("commit=%v, commit mutex free during pruning=%t", ec, free)
 	}

@@ -136,6 +136,7 @@ type localPropWrite struct {
 type StoreTxn struct {
 	objectReadSet
 	readTS         uint64
+	pin            *readerPin
 	store          *Store
 	objects        map[types.ObjID]*Object
 	owned          map[types.ObjID]objectFacets
@@ -320,7 +321,7 @@ func (s *Store) BeginSnapshot(readTS uint64) *StoreTxn {
 	// past hold, so it is always treated as overlapping an unknown one.
 	overlapsHold, holdClock := true, uint64(0)
 	if readTS == 0 {
-		readTS = s.currentReadTSAndRegisterShard(shard)
+		readTS = tx.pinCurrent(shard)
 		// The grant clock is read between the two generation samples, so when
 		// they agree it belongs to the hold active at both, or to an earlier one
 		// (smaller, which only makes the tests below more cautious). When they
@@ -334,10 +335,10 @@ func (s *Store) BeginSnapshot(readTS uint64) *StoreTxn {
 			overlapsHold = false
 		}
 	} else {
-		s.registerReadTSShard(readTS, shard)
+		tx.pin = s.readers.pin(shard, readTS)
 	}
 	// The timestamp is registered before returning, with the current-clock sample
-	// (when requested) serialized against history-floor scans. The matching
+	// (when requested) confirmed after pinning. The matching
 	// deregistration is StoreTxn.Release, which every holder calls when it is done
 	// with the transaction. There is no finalizer backstop: a runtime finalizer
 	// takes a process-wide runtime lock on every begin and release (issue #1260).

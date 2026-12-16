@@ -109,8 +109,8 @@ func TestNumberedHistoryKeepsUnpublishedRetirement(t *testing.T) {
 	writes := writeSet{entries: []objectWrites{{id: 0, old: old, img: newImage}}}
 	s.publishObjectImages(&writes, ts)
 	// A release cannot retire a timestamp that the commit has yet to publish.
-	// Holding the floor gate proves it also avoids the unnecessary scan.
-	s.readers.floorMu.Lock()
+	// Holding the retirement queue proves it also avoids unnecessary work.
+	s.history.mu.Lock()
 	released := make(chan struct{})
 	go func() {
 		before.Release()
@@ -118,11 +118,11 @@ func TestNumberedHistoryKeepsUnpublishedRetirement(t *testing.T) {
 	}()
 	select {
 	case <-released:
-		s.readers.floorMu.Unlock()
+		s.history.mu.Unlock()
 	case <-time.After(5 * time.Second):
-		s.readers.floorMu.Unlock()
+		s.history.mu.Unlock()
 		<-released
-		t.Fatal("release waited for the floor gate before the replacement was visible")
+		t.Fatal("release waited for the queue before the replacement was visible")
 	}
 	if got := s.historyLen(0); got != 1 {
 		t.Fatalf("retained %d images before the new publication was visible, want 1", got)
