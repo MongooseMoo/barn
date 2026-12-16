@@ -27,6 +27,18 @@ func installWaifCounter(t *testing.T, store *dbstore.Store) types.Value {
 
 // A lost commit discards private WAIF writes together with object writes.
 func TestLostCommitRetryDoesNotReapplyWaifWrite(t *testing.T) {
+	// Computing the update from a saved integer depends on its exact
+	// value. A discarded increment can instead rebase onto the live 50.
+	t.Run("observed", func(t *testing.T) {
+		checkWaifWriteAcrossConflict(t, "v = #0.v; conflict_once(); #0.v = v + 1;", 2)
+	})
+	t.Run("increment", func(t *testing.T) {
+		checkWaifWriteAcrossConflict(t, "conflict_once(); #0.v = #0.v + 1;", 1)
+	})
+}
+
+func checkWaifWriteAcrossConflict(t *testing.T, update string, wantAttempts int) {
+	t.Helper()
 	store := newConflictTestStore(t)
 	var conflictOnce builtins.BuiltinFunc
 	s := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, 1, testBuiltinSlot("conflict_once", 0, 0, []int64{}, &conflictOnce))
@@ -62,12 +74,14 @@ add_property(#0, "holder", c:new(), {#0, "rw"});
 return 0;`)
 	got := run(5202, `w = #0.holder;
 w.count = w.count + 1;
-conflict_once();
-#0.v = #0.v + 1;
+`+update+`
 return w.count;`)
 	after := run(5203, `return #0.holder.count;`)
-	if calls != 2 {
-		t.Fatalf("attempts = %d, want one lost commit and one retry", calls)
+	if v := readRootV(t, store); v != 51 {
+		t.Fatalf("counter = %d, want the competing 50 plus one increment", v)
+	}
+	if calls != wantAttempts {
+		t.Fatalf("attempts = %d, want %d", calls, wantAttempts)
 	}
 	if got.Result.Val.Int() != 1 || after.Result.Val.Int() != 1 {
 		t.Fatalf("WAIF write from the discarded attempt survived: returned %v, stored %v", got.Result.Val, after.Result.Val)

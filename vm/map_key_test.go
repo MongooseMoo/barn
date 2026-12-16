@@ -95,7 +95,7 @@ func TestKeyedAssignmentsToDifferentEntriesBothCommit(t *testing.T) {
 func TestKeyedAssignmentConflictsWithTheSameEntryAndWithAWholeWrite(t *testing.T) {
 	for _, other := range []string{
 		`#0.m["a"] = #0.m["a"] + 1;`,
-		`x = #0.m; x["b"] = 5; #0.m = x;`,
+		`x = #0.m; x["b"] = equal(x, ["a" -> 0, "b" -> 0]); #0.m = x;`,
 	} {
 		t.Run(other, func(t *testing.T) {
 			store := mapKeyVMStore(t)
@@ -110,7 +110,28 @@ func TestKeyedAssignmentConflictsWithTheSameEntryAndWithAWholeWrite(t *testing.T
 			if ec := tb.Commit(); ec == types.E_NONE || !tb.ValidationFailed() {
 				t.Fatalf("second commit = %v; want a lost validation", ec)
 			}
+			if a, b := entry(t, store, "a"), entry(t, store, "b"); a != 1 || b != 0 {
+				t.Fatalf("failed commit changed map: a=%d b=%d", a, b)
+			}
 		})
+	}
+}
+
+func TestKeyedAssignmentMergesDisjointAliasWrite(t *testing.T) {
+	store := mapKeyVMStore(t)
+	ta, tb := store.BeginSnapshot(0), store.BeginSnapshot(0)
+	defer ta.Release()
+	defer tb.Release()
+	runOn(t, store, ta, `#0.m["a"] = #0.m["a"] + 1;`)
+	runOn(t, store, tb, `x = #0.m; x["b"] = 5; #0.m = x;`)
+	if ec := ta.Commit(); ec != types.E_NONE {
+		t.Fatal(ec, ta.Conflicts())
+	}
+	if ec := tb.Commit(); ec != types.E_NONE {
+		t.Fatal(ec, tb.Conflicts())
+	}
+	if a, b := entry(t, store, "a"), entry(t, store, "b"); a != 1 || b != 5 {
+		t.Fatalf("merged map: a=%d b=%d, want 1 and 5", a, b)
 	}
 }
 
