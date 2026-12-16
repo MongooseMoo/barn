@@ -140,9 +140,10 @@ func TestVerbCallScalarObservations(t *testing.T) {
 	}
 }
 
-func BenchmarkWarmInheritedVerbCallLookup(b *testing.B) {
+func inheritedCallStore(b testing.TB) *Store {
+	b.Helper()
 	store := NewStore()
-	for _, id := range []types.ObjID{0, 1, 2} {
+	for _, id := range []types.ObjID{0, 1, 2, 3} {
 		builder := NewObjectBuilder(id)
 		if id != 0 {
 			builder.SetParents([]types.ObjID{id - 1})
@@ -154,6 +155,104 @@ func BenchmarkWarmInheritedVerbCallLookup(b *testing.B) {
 	if _, ec := store.AddVerb(0, NewVerb([]string{"look"}, 1, VerbExecute, VerbArgs{}, []string{"return 1;"})); ec != types.E_NONE {
 		b.Fatal(ec)
 	}
+	return store
+}
+
+func bootThenHotSite(t testing.TB, s *Store) *VerbCallSite {
+	t.Helper()
+	site := NewVerbCallSite()
+	// A walk populates the store memo, the next slice can cache its path.
+	for _, id := range []types.ObjID{0, 1, 0, 1, 2, 3, 2, 3} {
+		tx := s.BeginSliceSnapshot(false)
+		_, definer, err := tx.FindCallableVerbAt(site, id, "look")
+		tx.ReturnSliceSnapshot()
+		if err != nil || definer != 0 {
+			t.Fatalf("#%d: definer #%d, %v", id, definer, err)
+		}
+	}
+	return site
+}
+
+func TestVerbSiteRotatingReceivers(t *testing.T) {
+	s := inheritedCallStore(t)
+	site := bootThenHotSite(t, s)
+	tx := s.BeginSliceSnapshot(false)
+	defer tx.ReturnSliceSnapshot()
+	// Even a site wider than both ways should reuse the same descriptors.
+	if n := testing.AllocsPerRun(100, func() {
+		for id := range types.ObjID(4) {
+			if _, def, err := tx.FindCallableVerbAt(site, id, "look"); err != nil || def != 0 {
+				t.Fatalf("#%d: definer #%d, %v", id, def, err)
+			}
+		}
+	}); n != 0 {
+		t.Fatalf("rotating hot receivers allocated %v times per round", n)
+	}
+}
+
+func TestVerbSiteConcurrentReplacement(t *testing.T) {
+	s := inheritedCallStore(t)
+	site := NewVerbCallSite()
+	for id := types.ObjID(1); id < 4; id++ {
+		addVerbT(t, s, id, []string{"look"}, VerbExecute)
+	}
+	for id := range types.ObjID(4) {
+		t.Run(fmt.Sprint(id), func(t *testing.T) {
+			t.Parallel()
+			for range 100 {
+				tx := s.BeginSliceSnapshot(false)
+				_, def, err := tx.FindCallableVerbAt(site, id, "look")
+				tx.ReturnSliceSnapshot()
+				if err != nil || def != id {
+					t.Fatalf("#%d: definer #%d, %v", id, def, err)
+				}
+			}
+		})
+	}
+}
+
+func TestVerbSiteAdaptsAcrossSlices(t *testing.T) {
+	s := inheritedCallStore(t)
+	site := bootThenHotSite(t, s)
+	// Only the instruction's descriptors can now supply a memo hit.
+	s.resetVerbDispatchMemoForTest()
+	for _, id := range []types.ObjID{2, 3} {
+		tx := s.BeginSliceSnapshot(false)
+		_, definer, err := tx.FindCallableVerbAt(site, id, "look")
+		hit := tx.usedVerbMemo
+		tx.ReturnSliceSnapshot()
+		if err != nil || definer != 0 || !hit {
+			t.Errorf("#%d: definer #%d, %v, site hit %v", id, definer, err, hit)
+		}
+	}
+}
+
+func BenchmarkVerbSiteAfterBoot(b *testing.B) {
+	s := inheritedCallStore(b)
+	site := bootThenHotSite(b, s)
+	s.resetVerbDispatchMemoForTest()
+	i := 0
+	b.ReportAllocs()
+	for b.Loop() {
+		tx := s.BeginSliceSnapshot(false)
+		_, definer, err := tx.FindCallableVerbAt(site, types.ObjID(2+i%2), "look")
+		tx.ReturnSliceSnapshot()
+		if err != nil || definer != 0 {
+			b.Fatalf("definer #%d, %v", definer, err)
+		}
+		i++
+	}
+	hits := 0
+	for _, id := range []types.ObjID{2, 3} {
+		if _, ok := s.dispatch.load(verbResolveKey{objID: id, name: "look", requireExecute: true}); !ok {
+			hits++
+		}
+	}
+	b.ReportMetric(float64(hits), "cached-receivers")
+}
+
+func BenchmarkWarmInheritedVerbCallLookup(b *testing.B) {
+	store := inheritedCallStore(b)
 	seed := store.BeginSnapshot(0)
 	_, _, err := seed.FindCallableVerb(2, "look")
 	seed.Release()
