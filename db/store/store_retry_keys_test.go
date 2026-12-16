@@ -76,6 +76,11 @@ func TestRetryKeysGiveOldestSlicePriority(t *testing.T) {
 		if g, err := q.reserve(ctx, []propertyWriteKey{b}, 5, 5, true); g != nil || err != nil {
 			t.Fatalf("input queued or cut in front: %v %v", g, err)
 		}
+		free, err := q.reserve(ctx, []propertyWriteKey{{3, "c"}}, 6, 6, true)
+		if err != nil || free == nil {
+			t.Errorf("unrelated background waiters rejected a foreground reservation: %v", err)
+		}
+		free.Release()
 		first.Release()
 		for _, want := range []int64{2, 3, 4} {
 			g := <-grants
@@ -83,6 +88,38 @@ func TestRetryKeysGiveOldestSlicePriority(t *testing.T) {
 				t.Fatalf("got %d before %d", g.id, want)
 			}
 			g.Release()
+		}
+	})
+}
+
+func TestRetryKeysCrossedPublications(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := new(Store)
+		ctx := context.Background()
+		a, b := propertyWriteKey{1, "a"}, propertyWriteKey{2, "b"}
+		first, _ := s.retryKeys.reserve(ctx, []propertyWriteKey{a}, 1, 1, false)
+		second, _ := s.retryKeys.reserve(ctx, []propertyWriteKey{b}, 2, 2, false)
+		defer first.Release()
+		defer second.Release()
+		writer := func(g *RetryGuard) *StoreTxn {
+			return &StoreTxn{store: s, commitControl: &CommitControl{Context: ctx, Retry: g},
+				propertyWrites: map[propertyWriteKey]*propertyWrite{a: {}, b: {}}}
+		}
+		done := make(chan error, 1)
+		go func() { done <- writer(second).waitForRetryKeys() }()
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Fatal("second holder bypassed first holder")
+		default:
+		}
+		// The first writer must not deadlock on the second writer's key.
+		if err := writer(first).waitForRetryKeys(); err != nil {
+			t.Fatal(err)
+		}
+		first.Release()
+		if err := <-done; err != nil {
+			t.Fatal(err)
 		}
 	})
 }

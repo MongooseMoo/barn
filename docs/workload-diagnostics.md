@@ -376,6 +376,18 @@ isolation witness; use the measured intervals and suspension generations.
 | `resume_queue` | Accepted external completion becoming queued through scheduler selection and admission to its next slice. Covers threaded SQLite/sort/all_members/curl and exec. |
 | `resume_to_vm` | Same readiness event through entry to the saved-VM launch path, once per resumed slice; adds lease/setup/checkpoint costs. |
 
+With debug runtime diagnostics enabled, join `scheduler dispatch` to the
+following `background_admission` by task ID and slice order. For a queued
+fork, `due_ns` covers the later of enqueue and deadline until first selection
+or deferral. Catalog-only resumptions start at their first ready scan.
+Each later interval is attributed to the last observed deferral reason.
+`capacity_ns` means all workers were occupied, `lane_ns` means a busy
+affinity lane, `held_ns` means a hard lane, readier or yield barrier, and
+`admission_ns` means pending admission blocked selection. These are sampled
+reasons between scans. `grant_ns` is the final request's
+`background_admission` duration and must not be counted twice. An immediate
+continuation that keeps its worker does not go through a fresh dispatch.
+
 These intervals overlap. Do not add them to obtain command latency, or describe
 wall time as CPU time. Use Go CPU profiles for CPU work and execution traces for
 off-CPU attribution. `retry_waste` measures VM work retried, not necessarily all

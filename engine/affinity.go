@@ -97,6 +97,9 @@ type dispatchWorker struct {
 }
 
 type dispatchItem struct {
+	delays *dispatchWait
+	scope  *admission.Scope
+	wait   time.Duration
 	task   *Task
 	lane   any
 	flight int64
@@ -233,8 +236,8 @@ func (s *Runtime) runCommandSlice(t *Task, scope *admission.Scope, worker *Comma
 func (s *scheduler) runInput(key AffinityKey, run func(*task.CPUWorker) (types.Result, error)) (types.Result, error) {
 	s.mu.Lock()
 	if s.ctx.Err() != nil || s.inFlight == s.workers {
-		// A reserved background worker can itself be waiting for this
-		// input's admission token. Never wait for capacity while admitted.
+		// Even an executing worker can lend its reservation at a VM
+		// checkpoint. Never wait for capacity while admitted.
 		s.mu.Unlock()
 		return run(nil)
 	}

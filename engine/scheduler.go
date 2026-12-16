@@ -3,10 +3,13 @@ package engine
 import (
 	"container/heap"
 	"context"
+	"log/slog"
 	"sort"
 	"sync"
 	"time"
 
+	"github.com/MongooseMoo/barn/internal/admission"
+	"github.com/MongooseMoo/barn/metrics"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
@@ -44,6 +47,10 @@ type scheduler struct {
 	rooms         map[types.ObjID]*affinityLane
 	affinity      func(*Task) AffinityKey
 	inFlight      int
+	admission     *admission.Controller
+	notify        func()
+	runAdmitted   func(*Task, *task.CPUWorker, *admission.Scope, time.Duration) error
+	parked        map[admission.Key]bool
 	lanesInFlight map[any]bool
 	lane          func(*Task) any
 
@@ -229,6 +236,13 @@ func (s *scheduler) pushWaitingLocked(t *Task) {
 	if wake.After(start) {
 		t.waitingMark.due = wake
 	}
+	if metrics.RuntimeDiagnosticsEnabled() {
+		at := time.Now()
+		if t.waitingMark.due.After(at) {
+			at = t.waitingMark.due
+		}
+		t.dispatchWait = &dispatchWait{since: at}
+	}
 	heap.Push(&s.waiting, t)
 }
 
@@ -324,6 +338,46 @@ func (s *scheduler) ReadyBatch(now time.Time, catalog []*Task) []*Task {
 	return append([]*Task(nil), ready[:n]...)
 }
 
+// Assign each interval to the last observed reason for deferral. Time up
+// to the first scan includes the queue order and scheduler wakeup delay.
+type dispatchWait struct {
+	since   time.Time
+	reason  int
+	elapsed [dispatchReasons]time.Duration
+}
+
+const (
+	dispatchDue = iota
+	dispatchCapacity
+	dispatchLane
+	dispatchAdmission
+	dispatchHeld
+	dispatchReasons
+)
+
+func (d *dispatchWait) mark(now time.Time, reason int) {
+	if d == nil {
+		return
+	}
+	if now.After(d.since) {
+		d.elapsed[d.reason] += now.Sub(d.since)
+		d.since = now
+	}
+	d.reason = reason
+}
+
+func (s *scheduler) markCapacityLocked(tasks []*Task, now time.Time) {
+	if metrics.RuntimeDiagnosticsEnabled() {
+		reason := dispatchCapacity
+		if s.inFlight < s.workers {
+			reason = dispatchAdmission
+		}
+		for _, t := range tasks {
+			t.dispatchWait.mark(now, reason)
+		}
+	}
+}
+
 // Dispatch starts every ready task that can run beside the work already in
 // flight and returns how many it started, without waiting for any of them. A
 // task that cannot share a batch still runs one at a time, but it no longer
@@ -343,8 +397,18 @@ func (s *scheduler) Dispatch(now time.Time, catalog []*Task, claim func(*Task) b
 	for _, l := range s.rooms {
 		l.depth = 0
 	}
-	before := s.inFlight
+	before := s.inFlight + len(s.parked)
 	start := len(s.pending)
+	if metrics.RuntimeDiagnosticsEnabled() {
+		for _, t := range ready {
+			if t.dispatchWait == nil {
+				t.dispatchWait = &dispatchWait{since: now}
+			}
+		}
+		for _, t := range s.pending {
+			t.dispatchWait.mark(now, dispatchHeld)
+		}
+	}
 	if start == 0 {
 		// At most one retained task per input, so compact in place.
 		s.pending = ready[:0]
@@ -353,12 +417,19 @@ func (s *scheduler) Dispatch(now time.Time, catalog []*Task, claim func(*Task) b
 	for i, t := range ready {
 		// A worker needs s.mu to release its slot. Once full, keep the
 		// remaining admission order without inspecting each task's VM.
-		if s.inFlight >= s.workers {
+		if s.dispatchFullLocked() {
+			s.markCapacityLocked(ready[i:], now)
 			s.pending = append(s.pending, ready[i:]...)
 			break
 		}
+		if s.waitingAdmissionLocked(t) {
+			t.dispatchWait.mark(now, dispatchAdmission)
+			s.pending = append(s.pending, t)
+			continue
+		}
 		lane := s.laneOf(t)
 		if s.heldLocked(lane) || s.yieldHeldLocked(t) || t.Held() {
+			t.dispatchWait.mark(now, dispatchHeld)
 			s.pending = append(s.pending, t)
 			continue
 		}
@@ -369,6 +440,7 @@ func (s *scheduler) Dispatch(now time.Time, catalog []*Task, claim func(*Task) b
 				l.waiting = now
 			}
 			overflow = overflow || l.overflow(now)
+			t.dispatchWait.mark(now, dispatchLane)
 			s.pending = append(s.pending, t)
 			continue
 		}
@@ -379,17 +451,18 @@ func (s *scheduler) Dispatch(now time.Time, catalog []*Task, claim func(*Task) b
 	}
 	// Offer spare workers to independent rooms first. Only then split
 	// crowded rooms, in the same admission order, respecting hard lanes.
-	if overflow && s.inFlight < s.workers {
+	if overflow && !s.dispatchFullLocked() {
 		pending := s.pending[:start]
 		for i, t := range s.pending[start:] {
-			if s.inFlight >= s.workers {
+			if s.dispatchFullLocked() {
+				s.markCapacityLocked(s.pending[start+i:], now)
 				pending = append(pending, s.pending[start+i:]...)
 				break
 			}
 			key := s.keyOf(t)
 			l := s.rooms[key.ID]
 			lane := s.laneOf(t)
-			if l == nil || !l.overflow(now) || s.heldLocked(lane) || s.yieldHeldLocked(t) || t.Held() {
+			if l == nil || !l.overflow(now) || s.heldLocked(lane) || s.yieldHeldLocked(t) || t.Held() || s.waitingAdmissionLocked(t) {
 				pending = append(pending, t)
 				continue
 			}
@@ -407,7 +480,17 @@ func (s *scheduler) Dispatch(now time.Time, catalog []*Task, claim func(*Task) b
 			l.waiting = time.Time{}
 		}
 	}
-	return s.inFlight - before
+	return s.inFlight + len(s.parked) - before
+}
+
+// Bound asynchronous requests separately. A blocked principal does not
+// consume the spare worker another principal could use immediately.
+func (s *scheduler) dispatchFullLocked() bool {
+	return s.inFlight >= s.workers || len(s.parked) >= s.workers
+}
+
+func (s *scheduler) waitingAdmissionLocked(t *Task) bool {
+	return len(s.parked) != 0 && s.parked[backgroundAdmissionKey(t)]
 }
 
 func (s *scheduler) dispatchLocked(t *Task, lane any, key AffinityKey, claim func(*Task) bool, done func(schedulerResult)) {
@@ -420,12 +503,88 @@ func (s *scheduler) dispatchLocked(t *Task, lane any, key AffinityKey, claim fun
 	}
 	s.flightSeq++
 	s.flights[s.flightSeq] = t
-	s.startLocked(dispatchItem{task: t, lane: lane, key: key, flight: s.flightSeq, claim: claim, done: done})
+	item := dispatchItem{task: t, lane: lane, key: key, flight: s.flightSeq, claim: claim, done: done, delays: t.dispatchWait}
+	t.dispatchWait = nil
+	if item.delays != nil {
+		item.delays.mark(time.Now(), dispatchAdmission)
+	}
+	if s.admission != nil {
+		principal := backgroundAdmissionKey(t)
+		start := time.Now()
+		item.scope = s.admission.TryEnter(principal)
+		if item.scope == nil {
+			// Wait outside the pool, keeping the hard lane and flight (in
+			// particular, the fork-family yield barrier). Only one waiter per
+			// principal and priority. Inputs may borrow any unoccupied slot.
+			if s.parked == nil {
+				s.parked = make(map[admission.Key]bool)
+			}
+			s.parked[principal] = true
+			s.wg.Go(func() { s.awaitAdmission(item, principal, start) })
+			return
+		}
+		item.wait = time.Since(start)
+	}
+	s.startLocked(item)
+}
+
+func (s *scheduler) awaitAdmission(item dispatchItem, key admission.Key, start time.Time) {
+	ctx, cancel := context.WithCancel(s.ctx)
+	item.task.SetCancelFunc(cancel)
+	scope, err := s.admission.Enter(ctx, key)
+	cancel()
+	item.scope, item.wait = scope, time.Since(start)
+	s.mu.Lock()
+	wasFull := len(s.parked) == s.workers
+	delete(s.parked, key)
+	l := s.rooms[item.key.ID]
+	if err == nil && s.ctx.Err() == nil && s.inFlight < s.workers && (l == nil || l.overflow(time.Now())) {
+		s.startLocked(item)
+		if wasFull && s.inFlight < s.workers {
+			// NextWake omitted timers while the request queue was full.
+			s.notify()
+		}
+		s.mu.Unlock()
+		return
+	}
+	// An input may have taken the last worker or the preferred room.
+	// Never retain admission while waiting for a busy worker to yield.
+	defer metrics.ObserveRuntime(metrics.BackgroundAdmission, taskRuntimeIdentity(item.task), item.wait, 0)
+	scope.Finish()
+	delete(s.flights, item.flight)
+	delete(s.lanesInFlight, item.lane)
+	item.task.ReleaseAdmission()
+	if item.task.GetState() == task.TaskQueued {
+		item.task.dispatchWait = item.delays
+		if item.delays != nil {
+			reason := dispatchLane
+			if s.inFlight >= s.workers {
+				reason = dispatchCapacity
+			}
+			item.delays.mark(time.Now(), reason)
+		}
+		s.pending = append(s.pending, item.task)
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
+	item.done(schedulerResult{Task: item.task})
 }
 
 func (s *scheduler) runDispatched(w *dispatchWorker, item dispatchItem, cpu *task.CPUWorker) {
+	if d := item.delays; d != nil {
+		slog.Debug("scheduler dispatch", "task_id", item.task.ID,
+			"due_ns", d.elapsed[dispatchDue].Nanoseconds(), "capacity_ns", d.elapsed[dispatchCapacity].Nanoseconds(),
+			"lane_ns", d.elapsed[dispatchLane].Nanoseconds(), "admission_ns", d.elapsed[dispatchAdmission].Nanoseconds(),
+			"held_ns", d.elapsed[dispatchHeld].Nanoseconds(), "grant_ns", item.wait.Nanoseconds())
+	}
 	for slices := 1; ; slices++ {
-		err := s.run(item.task, cpu)
+		var err error
+		if item.scope != nil {
+			err = s.runAdmitted(item.task, cpu, item.scope, item.wait)
+		} else {
+			err = s.run(item.task, cpu)
+		}
 		commit := item.task.TakeCommitYield()
 		unheld := commit && s.commitYieldUnheld(item.task)
 		var catalog []*Task
@@ -438,7 +597,7 @@ func (s *scheduler) runDispatched(w *dispatchWorker, item dispatchItem, cpu *tas
 		if yielded && err == nil && s.ctx.Err() == nil && slices < continuationQuantum && s.laneOf(item.task) == item.lane &&
 			s.keyOf(item.task) == item.key &&
 			(unheld || (catalog != nil && (!commit || len(s.flights) == 0) && s.idleForYieldLocked(item.task, catalog))) &&
-			s.claimCommitYieldLocked(item.task, item.claim) {
+			s.claimCommitYieldLocked(item.task, item.claim) && s.admitRolloverLocked(&item) {
 			// The slot and lane stay taken; the next slice is a new flight.
 			s.flightSeq++
 			item.flight = s.flightSeq
@@ -460,6 +619,20 @@ func (s *scheduler) runDispatched(w *dispatchWorker, item dispatchItem, cpu *tas
 
 // Give newly runnable work a regular selection even for a chain of yin calls.
 const continuationQuantum = 16
+
+func (s *scheduler) admitRolloverLocked(item *dispatchItem) bool {
+	if s.admission == nil {
+		return true
+	}
+	start := time.Now()
+	item.scope = s.admission.TryEnter(backgroundAdmissionKey(item.task))
+	item.wait = time.Since(start)
+	if item.scope == nil {
+		item.task.ReleaseAdmission()
+		return false
+	}
+	return true
+}
 
 // A real suspend(0) yields to all due work, including external completions
 // that only the catalog knows about. Do not change lanes or skip admission.
@@ -699,7 +872,7 @@ func (s *scheduler) blockedReadiersLocked(now time.Time, catalog []*Task) map[*t
 func (s *scheduler) NextWake(now time.Time, catalog []*Task) time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.inFlight >= s.workers {
+	if s.dispatchFullLocked() {
 		// Every task is held behind the work in flight, and that work's
 		// completion requests the next scan.
 		return time.Time{}
@@ -722,7 +895,7 @@ func (s *scheduler) NextWake(now time.Time, catalog []*Task) time.Time {
 			return
 		}
 		// A held task is woken by its signal's scan request, not a timer.
-		if t.Held() {
+		if t.Held() || s.waitingAdmissionLocked(t) {
 			return
 		}
 		if len(s.rooms) != 0 && !at.After(now) {

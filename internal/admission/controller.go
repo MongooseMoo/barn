@@ -334,16 +334,25 @@ func (c *Controller) Acquire(ctx context.Context, key Key) (*Reservation, error)
 func (c *Controller) acquireOrEnqueue(key Key) (*Reservation, *Request) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.queue) == 0 && c.active < c.options.Limit && !c.pauseHoldsLocked(key, false) {
-		p := c.principals[key.identity()]
-		if p == nil || p.active < c.options.PrincipalLimit {
-			p = c.activatePrincipalLocked(key, p)
-			return c.grantLocked(key, p, false), nil
-		}
+	if r := c.tryGrantLocked(key); r != nil {
+		return r, nil
 	}
 	q := c.enqueueLocked(key, false)
 	c.dispatchLocked()
 	return nil, q
+}
+
+// An existing queue cannot contain an eligible request while capacity
+// remains: every release and pause transition dispatches under this mutex.
+func (c *Controller) tryGrantLocked(key Key) *Reservation {
+	if c.active < c.options.Limit && !c.pauseHoldsLocked(key, false) {
+		p := c.principals[key.identity()]
+		if p == nil || p.active < c.options.PrincipalLimit {
+			p = c.activatePrincipalLocked(key, p)
+			return c.grantLocked(key, p, false)
+		}
+	}
+	return nil
 }
 
 func (c *Controller) pauseHoldsLocked(key Key, resume bool) bool {

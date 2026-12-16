@@ -157,12 +157,17 @@ func commandIdentityAttr(id Identity) slog.Attr {
 	return slog.Attr{}
 }
 
+// RuntimeDiagnosticsEnabled also gates per-task scheduler measurements.
+func RuntimeDiagnosticsEnabled() bool {
+	return detailedRuntime.Load() && slog.Default().Enabled(context.Background(), slog.LevelDebug)
+}
+
 // ObserveRuntime records every interval, including zero-length intervals.
 // Detailed records additionally require BARN_RUNTIME_DIAGNOSTICS=1 and debug
 // logging. Their overhead belongs to diagnostic runs, not performance claims.
 func ObserveRuntime(p Phase, id Identity, elapsed time.Duration, ticks int64) {
 	runtimePhases[p].observe(elapsed, ticks)
-	if detailedRuntime.Load() && slog.Default().Enabled(context.Background(), slog.LevelDebug) {
+	if RuntimeDiagnosticsEnabled() {
 		slog.LogAttrs(context.Background(), slog.LevelDebug, "runtime phase",
 			commandIdentityAttr(id),
 			slog.String("phase", p.String()), slog.Int64("task_id", id.TaskID),

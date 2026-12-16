@@ -17,6 +17,18 @@ type Scope struct {
 	wait        atomic.Int64
 }
 
+// TryEnter returns nil if this invocation would have to wait. A dispatcher
+// must not park a worker while another invocation owns its principal's slot.
+func (c *Controller) TryEnter(key Key) *Scope {
+	c.mu.Lock()
+	r := c.tryGrantLocked(key)
+	c.mu.Unlock()
+	if r == nil {
+		return nil
+	}
+	return &Scope{controller: c, key: key, reservation: r}
+}
+
 func (c *Controller) Enter(ctx context.Context, key Key) (*Scope, error) {
 	s := &Scope{controller: c, key: key}
 	if err := s.Resume(ctx); err != nil {
