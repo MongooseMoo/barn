@@ -479,6 +479,32 @@ func TestRegisterListenerRejectsDuplicateDescriptor(t *testing.T) {
 	}
 }
 
+func TestLoopbackListenersConstrainStartupAndRuntimeSockets(t *testing.T) {
+	for _, startup := range []bool{true, false} {
+		cm := NewConnectionManager(0)
+		cm.loopbackListeners = true
+		t.Cleanup(cm.CloseListeners)
+		spec := listenercfg.Spec{Protocol: listenercfg.ProtocolTCP, Interface: "0.0.0.0"}
+		if startup {
+			if err := cm.BindListeners([]listenercfg.Spec{spec}); err != nil {
+				t.Fatal(err)
+			}
+		} else if _, err := cm.AddListener(spec); err != nil {
+			t.Fatal(err)
+		}
+		cm.mu.RLock()
+		if len(cm.listeners) != 1 {
+			t.Errorf("got %d listeners, want 1", len(cm.listeners))
+		}
+		for _, record := range cm.listeners {
+			if addr := record.listener.Addr().(*net.TCPAddr); !addr.IP.IsLoopback() {
+				t.Errorf("startup=%v bound %v", startup, addr)
+			}
+		}
+		cm.mu.RUnlock()
+	}
+}
+
 func TestRuntimeListenerZeroPreservesMOODescriptorAndReleasesBoundSocket(t *testing.T) {
 	cm := NewConnectionManager(0)
 	t.Cleanup(cm.CloseListeners)

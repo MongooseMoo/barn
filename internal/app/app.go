@@ -226,6 +226,7 @@ type Config struct {
 	CheckpointInterval                                                         int
 	PromoteNumbers                                                             bool
 	OutboundProvided, NoOutboundProvided, Outbound, NoOutbound                 bool
+	LoopbackListeners                                                          bool
 }
 
 func DefaultConfig() Config {
@@ -274,6 +275,7 @@ func Run(ctx context.Context, cfg Config, out, errOut io.Writer) error {
 	if cfg.NoOutboundProvided && cfg.NoOutbound {
 		options.OutboundNetwork = false
 	}
+	options.LoopbackListeners = cfg.LoopbackListeners
 	if cfg.PromoteNumbers {
 		options.PromoteNumbers = true
 	}

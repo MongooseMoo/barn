@@ -89,6 +89,7 @@ func (b *barnCommand) addOptionFlags(flags *pflag.FlagSet) {
 	flags.StringVar(&b.cfg.WASMDirectory, "wasm-dir", "", "Operator `dir`ectory of pure WIT builtin components")
 	flags.BoolVarP(&b.cfg.Outbound, "outbound", "o", false, "Enable outbound network connections, overriding --config")
 	flags.BoolVarP(&b.cfg.NoOutbound, "no-outbound", "O", false, "Disable outbound network connections, overriding --config")
+	flags.BoolVar(&b.cfg.LoopbackListeners, "loopback-moo-listeners", false, "Bind startup and MOO listen() sockets to loopback only")
 }
 
 func (b *barnCommand) serveCommand() *cobra.Command {

@@ -134,6 +134,7 @@ func NewServerWithOptions(dbPath string, listenerSpecs []listener.Spec, checkpoi
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	connManager := NewConnectionManager(int(listenerSpecs[0].Port))
+	connManager.loopbackListeners = options.LoopbackListeners
 	if options.WebSocketCompression {
 		connManager.websocketCompression = websocket.CompressionContextTakeover
 	}

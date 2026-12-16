@@ -843,7 +843,7 @@ class BarnServer(Server):
             "--debug-addr", "127.0.0.1:0",
         ]
         if self.no_outbound:
-            cmd.append("--no-outbound")
+            cmd.extend(["--no-outbound", "--loopback-moo-listeners"])
         if self.observe or os.environ.get("BARN_RUNTIME_DIAGNOSTICS") == "1":
             cmd += ["--log-level", "debug"]
         env = os.environ.copy()

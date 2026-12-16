@@ -26,6 +26,7 @@ class BarnOutboundTests(unittest.TestCase):
                         server.log_file.close()
             cmd = launch.call_args.args[0]
             self.assertIn("--no-outbound", cmd)
+            self.assertIn("--loopback-moo-listeners", cmd)
             self.assertIn("tcp://127.0.0.1:7777", cmd)
             self.assertEqual(cmd[cmd.index("--profile-id") + 1], "barn-windows-mongoose-outbound-off")
             config = cmd[cmd.index("--config") + 1]

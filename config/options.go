@@ -37,6 +37,8 @@ type Options struct {
 	// whether the value had changed, and the ticks it threw away. It costs
 	// time and memory on every transaction and changes no result.
 	ConflictCensus bool
+	// LoopbackListeners keeps listeners requested by a restored world local.
+	LoopbackListeners bool
 	// WebSocketCompression lets WebSocket listeners accept a client's offer of
 	// permessage-deflate (RFC 7692), keeping the compression window between
 	// messages. Each compressed connection holds about 1.2 MB of compressor
