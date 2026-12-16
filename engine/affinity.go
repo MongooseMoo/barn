@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"slices"
 	"time"
 
 	"github.com/MongooseMoo/barn/internal/admission"
@@ -248,7 +249,7 @@ func (s *scheduler) runInput(key AffinityKey, run func(*task.CPUWorker) (types.R
 			if req.queued {
 				for i, other := range l.inputs {
 					if req == other {
-						l.inputs = append(l.inputs[:i], l.inputs[i+1:]...)
+						l.inputs = slices.Delete(l.inputs, i, i+1)
 						break
 					}
 				}

@@ -647,12 +647,14 @@ func (s *scheduler) NextWake(now time.Time, catalog []*Task) time.Time {
 		if t.Held() {
 			return
 		}
-		if l := s.rooms[s.keyOf(t).ID]; l != nil && !at.After(now) {
-			if l.active >= crowdMaxWidth {
-				return
-			}
-			if !l.waiting.IsZero() && !l.overflow(now) {
-				at = l.waiting.Add(crowdShedWait)
+		if len(s.rooms) != 0 && !at.After(now) {
+			if l := s.rooms[s.keyOf(t).ID]; l != nil {
+				if l.active >= crowdMaxWidth {
+					return
+				}
+				if !l.waiting.IsZero() && !l.overflow(now) {
+					at = l.waiting.Add(crowdShedWait)
+				}
 			}
 		}
 		if next.IsZero() || at.Before(next) {

@@ -127,6 +127,39 @@ func TestAffinityCommandAndDispatchReuseWorker(t *testing.T) {
 	})
 }
 
+func TestAffinityAdmittedInputCanReleaseSaturatedPool(t *testing.T) {
+	// Model two reserved workers in enterBackground waiting for the
+	// admission token currently held by a connection's input slice.
+	release := make(chan struct{})
+	s := newScheduler(2, func(*Task) bool { return true }, func(*Task) error {
+		<-release
+		return nil
+	})
+	defer s.Stop()
+	defer close(release)
+	now := time.Now()
+	s.Enqueue(testTask(1, now))
+	s.Enqueue(testTask(2, now))
+	if n := s.Dispatch(now, nil, func(*Task) bool { return true }, func(schedulerResult) {}); n != 2 {
+		t.Fatalf("workers reserved = %d, want 2", n)
+	}
+	done := make(chan *task.CPUWorker, 1)
+	go func() {
+		_, _ = s.runInput(AffinityKey{AffinityRoom, 7}, func(cpu *task.CPUWorker) (types.Result, error) {
+			done <- cpu
+			return types.Result{}, nil
+		})
+	}()
+	select {
+	case cpu := <-done:
+		if cpu != nil {
+			t.Fatal("saturated input reused another worker's thread clock")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("admitted input waited for a reserved worker")
+	}
+}
+
 func TestAffinityMixedCommandsSettle(t *testing.T) {
 	s := newScheduler(6, func(*Task) bool { return true }, nil)
 	defer s.Stop()
