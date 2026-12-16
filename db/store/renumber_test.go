@@ -56,8 +56,8 @@ func TestRenumberPublishesOneImageForOverlappingRoles(t *testing.T) {
 			t.Errorf("%s image did not preserve and rewrite its owner, location and parent together", view.name)
 		}
 	}
-	if obj := s.load(2); obj.owner != 2 || !slices.Equal(obj.children, []types.ObjID{3}) ||
-		!slices.Equal(obj.contents, []types.ObjID{3}) {
+	if obj := s.load(2); obj.owner != 2 || !slices.Equal(obj.children.ids(), []types.ObjID{3}) ||
+		!slices.Equal(obj.contents.ids(), []types.ObjID{3}) {
 		t.Error("renumbered parent lost its self-owner, child or contents")
 	}
 	if n := s.historyLen(3); n != 1 {

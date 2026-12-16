@@ -123,10 +123,19 @@ func (tx *StoreTxn) mapKeyStateFor(objID types.ObjID, actualName string, prop Pr
 // it reads through ObserveMapKey, or write back through SetPropertyMapKey.
 // Otherwise it is FindProperty and keyed is false.
 func (tx *StoreTxn) MapPropertyForKey(objID types.ObjID, name string, forWrite bool) (PropertyView, bool, types.ErrorCode) {
+	return tx.MapPropertyForKeyAt(objID, name, forWrite, 0)
+}
+
+// MapPropertyForKeyAt uses the operand's memo for whole-slot fallbacks.
+// Eligible keyed slots always capture the current base before evaluation.
+func (tx *StoreTxn) MapPropertyForKeyAt(objID types.ObjID, name string, forWrite bool, site int) (PropertyView, bool, types.ErrorCode) {
 	actualName, prop, ok := tx.keyedSlot(objID, name)
 	if !ok {
-		view, ec := tx.FindProperty(objID, name)
-		return view, false, ec
+		p, key, ec := tx.resolvePropertyFromAt(objID, nil, name, false, site)
+		if ec != types.E_NONE {
+			return PropertyView{}, false, ec
+		}
+		return p.View(key), false, ec
 	}
 	st := tx.mapKeyStateFor(objID, actualName, prop)
 	if forWrite {
@@ -161,14 +170,16 @@ func (st *mapKeyState) observe(captured, key types.Value) {
 	if isolationprobe.Fault("map-key-capture") && st.wrote(key) {
 		return // restore the pre-fix classification after index side effects
 	}
-	value, present := captured.MapGet(key)
-	original, originallyPresent := st.baseline.MapGet(key)
-	if present != originallyPresent || (present && !value.Identical(original)) {
-		return
-	}
 	for _, r := range st.reads {
 		if types.MapKeysEqual(r.key, key) {
 			return // the first observation is the dependency
+		}
+	}
+	value, present := captured.MapGet(key)
+	if captured != st.baseline {
+		original, originallyPresent := st.baseline.MapGet(key)
+		if present != originallyPresent || (present && !value.Identical(original)) {
+			return
 		}
 	}
 	st.reads = append(st.reads, mapKeyRead{key: key, value: value, present: present})

@@ -578,7 +578,7 @@ func (tx *StoreTxn) moveUnstagedWaifValuesLocked(ts uint64) {
 		seen := map[types.ObjID]bool{definer: true}
 		for i := 0; i < len(classes); i++ {
 			if obj := s.liveObjectLocked(classes[i]); obj != nil {
-				for _, child := range obj.children {
+				for _, child := range obj.children.ids() {
 					if !seen[child] {
 						seen[child] = true
 						classes = append(classes, child)

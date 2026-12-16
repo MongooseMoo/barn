@@ -89,7 +89,7 @@ func (s *Store) recycleAnonymous(id types.ObjID) bool {
 	defer s.mu.RUnlockShard(uintptr(id))
 	s.commitMu.Lock()
 	obj := s.anonObjects.load(id)
-	if !validLiveObject(obj) || len(obj.children)+len(obj.contents)+obj.anonymousChildren.len() != 0 || obj.location != types.ObjNothing {
+	if !validLiveObject(obj) || obj.children.len()+obj.contents.len()+obj.anonymousChildren.len() != 0 || obj.location != types.ObjNothing {
 		s.commitMu.Unlock()
 		return false
 	}
@@ -143,7 +143,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 	s.noteWaifRootsChanged()
 	s.noteResolutionShapeChanged()
 	objParents := obj.parents
-	for _, childID := range obj.children {
+	for _, childID := range obj.children.ids() {
 		child := s.load(childID)
 		if !validLiveObject(child) {
 			continue
@@ -180,7 +180,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 	}
 	obj.anonymousChildren = anonymousChildSet{}
 
-	for _, contentID := range obj.contents {
+	for _, contentID := range obj.contents.ids() {
 		content := s.load(contentID)
 		if validLiveObject(content) {
 			content = writable(content)
@@ -188,13 +188,13 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 			stampObjectRelationship(content, ts)
 		}
 	}
-	obj.contents = []types.ObjID{}
+	obj.contents = orderedEdges{}
 
 	if obj.location != types.ObjNothing {
 		oldLoc := s.load(obj.location)
 		if validLiveObject(oldLoc) {
 			oldLoc = writable(oldLoc)
-			oldLoc.contents = removeObjID(oldLoc.contents, id)
+			oldLoc.contents = oldLoc.contents.edit(contentsDelta{id: id})
 			stampObjectRelationship(oldLoc, ts)
 		}
 	}
@@ -248,17 +248,18 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 // retired object's live children in order, skipping shared descendants.
 // Only the incoming IDs need indexing, even for a very large parent.
 func (s *Store) replaceRecycledChild(parent, retired *Object, ts uint64) {
-	if len(retired.children) == 0 {
+	if retired.children.len() == 0 {
 		removeNumberedChild(parent, retired.id, ts)
 		return
 	}
-	pending := make(map[types.ObjID]bool, len(retired.children))
-	for _, id := range retired.children {
+	incoming := retired.children.ids()
+	pending := make(map[types.ObjID]bool, len(incoming))
+	for _, id := range incoming {
 		pending[id] = true
 	}
-	children := make([]types.ObjID, 0, len(parent.children)+len(retired.children))
+	children := make([]types.ObjID, 0, parent.children.len()+len(incoming))
 	changed := false
-	for _, id := range parent.children {
+	for _, id := range parent.children.ids() {
 		delete(pending, id)
 		if id == retired.id {
 			changed = true
@@ -266,7 +267,7 @@ func (s *Store) replaceRecycledChild(parent, retired *Object, ts uint64) {
 		}
 		children = append(children, id)
 	}
-	for _, id := range retired.children {
+	for _, id := range incoming {
 		if pending[id] && id != retired.id && validLiveObject(s.load(id)) {
 			children = append(children, id)
 			delete(pending, id)
@@ -274,7 +275,7 @@ func (s *Store) replaceRecycledChild(parent, retired *Object, ts uint64) {
 		}
 	}
 	if changed {
-		parent.children = children
+		parent.children = edgesFrom(children)
 		parent.childrenVersion = ts
 	}
 }
@@ -696,13 +697,11 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 		}
 
 		// Update Children
-		for i, cid := range other.children {
-			if cid == oldID {
-				makeWritable()
-				other.children[i] = newID
-				other.childrenVersion = ts
-				stampObjectRelationship(other, ts)
-			}
+		if other.children.contains(oldID) {
+			makeWritable()
+			other.children.replace(oldID, newID)
+			other.childrenVersion = ts
+			stampObjectRelationship(other, ts)
 		}
 
 		// Update ChparentChildren
@@ -723,12 +722,10 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 		}
 
 		// Update Contents
-		for i, cid := range other.contents {
-			if cid == oldID {
-				makeWritable()
-				other.contents[i] = newID
-				stampObjectRelationship(other, ts)
-			}
+		if other.contents.contains(oldID) {
+			makeWritable()
+			other.contents.replace(oldID, newID)
+			stampObjectRelationship(other, ts)
 		}
 
 		// Fix owners of the object, its verbdefs and its propvals, matching
@@ -789,7 +786,7 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 		tx.adoptRenumberOwnersLocked(old, rewriteOwner, ts)
 		anon := cloneObjectNonVerbState(old)
 		relationship := replaceObjID(anon.parents, oldID, newID)
-		if replaceObjID(anon.children, oldID, newID) {
+		if anon.children.replace(oldID, newID) {
 			anon.childrenVersion = ts
 			relationship = true
 		}
@@ -803,7 +800,7 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 			anon.location = newID
 			relationship = true
 		}
-		relationship = replaceObjID(anon.contents, oldID, newID) || relationship
+		relationship = anon.contents.replace(oldID, newID) || relationship
 		if relationship {
 			stampObjectRelationship(anon, ts)
 		}

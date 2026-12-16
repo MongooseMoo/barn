@@ -2,6 +2,7 @@ package store
 
 import (
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -9,6 +10,48 @@ import (
 
 	"github.com/MongooseMoo/barn/types"
 )
+
+func TestCOWRoomValueAcrossMove(t *testing.T) {
+	for _, readRoom := range []bool{false, true} {
+		s, ids := setupMoveContentsBatch(t, 4096)
+		mustDefine(t, s.DirectTxn(), 0, "n", 0)
+		old, value, move := s.BeginSliceSnapshot(true), s.BeginSliceSnapshot(false), s.BeginSliceSnapshot(false)
+		if readRoom {
+			_, ec := value.Contents(0)
+			requireNone(t, "read room", ec)
+		}
+		mustSet(t, value, 0, "n", 1)
+		requireNone(t, "move", move.MoveObject(4096, 0, 1))
+		requireNone(t, "publish move", move.Commit())
+		move.ReturnSliceSnapshot()
+		want := int64(1)
+		if ec := value.Commit(); readRoom {
+			if ec != types.E_INVARG || !value.ValidationFailed() {
+				t.Fatalf("published after stale contents: %v", ec)
+			}
+			want = 0
+		} else {
+			requireNone(t, "merge room value", ec)
+		}
+		value.ReturnSliceSnapshot()
+		got, ec := old.Contents(0)
+		requireNone(t, "historical room", ec)
+		if !slices.Equal(got, ids) {
+			t.Fatal("delayed read lost historical room")
+		}
+		old.ReturnSliceSnapshot()
+		live, ec := s.DirectTxn().Contents(0)
+		requireNone(t, "current room", ec)
+		if len(live) != len(ids) || live[0] != 4096 || !slices.Equal(live[1:], ids[:len(ids)-1]) {
+			t.Fatal("property publication lost room reordering")
+		}
+		n, ec := s.DirectTxn().PropertyValue(0, "n")
+		requireNone(t, "current value", ec)
+		if !n.Identical(types.NewInt(want)) {
+			t.Fatalf("readRoom=%t, got %v, want %d", readRoom, n, want)
+		}
+	}
+}
 
 func TestCOWDirectAliasObservationFencesEarlierCut(t *testing.T) {
 	s := atomicityFixture(t, 2)
@@ -34,7 +77,7 @@ func TestCOWDirectAliasObservationFencesEarlierCut(t *testing.T) {
 }
 
 func TestCOWEarlierCut(t *testing.T) {
-	for _, tc := range []string{"independent", "unobserved finish", "observed finish", "write skew", "delayed reader", "released reader", "direct read", "checkpoint", "structural gap"} {
+	for _, tc := range []string{"independent", "unobserved finish", "observed finish", "suspension", "write skew", "delayed reader", "released reader", "direct read", "checkpoint", "structural gap"} {
 		t.Run(tc, func(t *testing.T) {
 			s := atomicityFixture(t, 3)
 			s.PutTaskRow(7, TaskRow{Status: TaskRowRunning})
@@ -45,6 +88,10 @@ func TestCOWEarlierCut(t *testing.T) {
 				t.Fatal(ec)
 			}
 			mustSet(t, a, 1, "n", 1)
+			if tc == "suspension" {
+				a.ReadOwnTaskRow(7)
+				a.StageTaskRow(7, TaskRow{By: 7, Status: TaskRowSuspended})
+			}
 			if tc == "unobserved finish" || tc == "observed finish" {
 				a.ReadOwnTaskRow(7)
 				a.StageTaskRow(7, TaskRow{By: 7, Status: TaskRowFinished})
@@ -76,6 +123,11 @@ func TestCOWEarlierCut(t *testing.T) {
 				s.CaptureCheckpoint(nil).Close()
 			}
 			ec := a.Commit()
+			if tc == "suspension" {
+				if row, ok := s.TaskRow(7); !ok || row.Status != TaskRowRunning {
+					t.Fatalf("stale writer published suspension: %+v", row)
+				}
+			}
 			want := tc == "independent" || tc == "unobserved finish"
 			if want {
 				requireNone(t, "earlier cut", ec)

@@ -235,7 +235,7 @@ func TestVerbArgsPublicationDetachesBorrowedObjectFacets(t *testing.T) {
 	}
 	parents[0], children[0], contents[0], order[0] = 99, 99, 99, "external-property"
 	obj := s.load(0)
-	if !reflect.DeepEqual(obj.parents, []types.ObjID{1}) || !reflect.DeepEqual(obj.children, []types.ObjID{2}) || !reflect.DeepEqual(obj.contents, []types.ObjID{3}) || !reflect.DeepEqual(obj.propOrder, []string{"p"}) {
+	if !reflect.DeepEqual(obj.parents, []types.ObjID{1}) || !reflect.DeepEqual(obj.children.ids(), []types.ObjID{2}) || !reflect.DeepEqual(obj.contents.ids(), []types.ObjID{3}) || !reflect.DeepEqual(obj.propOrder, []string{"p"}) {
 		t.Fatal("argument publication retained borrowed non-verb facet arrays")
 	}
 }

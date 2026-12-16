@@ -23,6 +23,63 @@ func testTask(id int64, at time.Time) *Task {
 	return t
 }
 
+func TestDispatchImmediateContinuation(t *testing.T) {
+	for _, mode := range []string{"idle", "idle yin", "competing", "killed", "quantum"} {
+		t.Run(mode, func(t *testing.T) {
+			first, next := testTask(1, time.Now()), testTask(2, time.Now())
+			var s *scheduler
+			var worker *task.CPUWorker
+			var ran int
+			s = newWorkerScheduler(1, func(*Task) bool { return true }, func(current *Task, cpu *task.CPUWorker) error {
+				ran++
+				if worker != nil && worker != cpu {
+					t.Error("rollover lost its worker")
+				}
+				worker = cpu
+				if ran == 2 && mode != "quantum" {
+					current.SetState(task.TaskCompleted)
+					return nil
+				}
+				if mode == "competing" {
+					s.Enqueue(next)
+				}
+				if mode == "idle yin" {
+					current.MarkCommitYield()
+				}
+				s.RequeueYield(current, time.Now())
+				if mode == "killed" {
+					current.SetState(task.TaskKilled)
+				}
+				return nil
+			})
+			s.SetCatalog(func() []*Task { return []*Task{first} })
+			s.Enqueue(first)
+			done := make(chan struct{}, continuationQuantum+1)
+			s.Dispatch(time.Now(), nil, func(*Task) bool { return true }, func(schedulerResult) { done <- struct{}{} })
+			want := map[string]int{"idle": 2, "idle yin": 2, "competing": 1, "killed": 1, "quantum": continuationQuantum}[mode]
+			for range want {
+				select {
+				case <-done:
+				case <-time.After(time.Second):
+					s.Stop()
+					t.Fatalf("only %d flights, want %d", ran, want)
+				}
+			}
+			s.Stop()
+			if ran != want {
+				t.Fatalf("ran %d flights, want %d", ran, want)
+			}
+			ready := s.Ready(time.Now(), nil)
+			if mode == "competing" && (len(ready) != 2 || ready[0] != next || ready[1] != first) {
+				t.Fatalf("competition reordered: %v", ready)
+			}
+			if mode == "quantum" && (len(ready) != 1 || ready[0] != first) {
+				t.Fatalf("quantum lost task: %v", ready)
+			}
+		})
+	}
+}
+
 func TestReadyUsesWaitingOrderAndChecksFullDeadline(t *testing.T) {
 	s := newScheduler(1, func(*Task) bool { return false }, func(*Task) error { return nil })
 	t.Cleanup(s.Stop)

@@ -41,7 +41,7 @@ func TestTxnCreateDecentralized(t *testing.T) {
 	if len(obj.parents) != 1 || obj.parents[0] != parent {
 		t.Errorf("new object parents = %v, want [%v]", obj.parents, parent)
 	}
-	if !slices.Contains(s.load(parent).children, newID) {
+	if !slices.Contains(s.load(parent).children.ids(), newID) {
 		t.Errorf("parent #%d children = %v, missing new object #%d", parent, s.load(parent).children, newID)
 	}
 	if s.DirectTxn().MaxObject() < newID {
@@ -65,7 +65,7 @@ func TestTxnRecycleSimpleDecentralized(t *testing.T) {
 		t.Fatalf("setup commit: %v", ec)
 	}
 	tx0.Release()
-	if !slices.Contains(s.load(parent).children, obj) {
+	if !slices.Contains(s.load(parent).children.ids(), obj) {
 		t.Fatalf("setup: parent should contain obj")
 	}
 
@@ -86,7 +86,7 @@ func TestTxnRecycleSimpleDecentralized(t *testing.T) {
 	if o == nil || !o.recycled {
 		t.Errorf("obj #%d should be a recycled tombstone, got %v", obj, o)
 	}
-	if slices.Contains(s.load(parent).children, obj) {
+	if slices.Contains(s.load(parent).children.ids(), obj) {
 		t.Errorf("parent children still contains recycled obj #%d", obj)
 	}
 }
@@ -97,7 +97,7 @@ func TestTxnRecycleSimpleDecentralized(t *testing.T) {
 func TestTxnCreateThenRecycleSameTxn(t *testing.T) {
 	s, ids := immutFixture(t, 1)
 	parent := ids[0]
-	childrenBefore := len(s.load(parent).children)
+	childrenBefore := s.load(parent).children.len()
 
 	tx := s.BeginSnapshot(0)
 	o, ec := tx.CreateObject([]types.ObjID{parent}, 3)
@@ -120,7 +120,7 @@ func TestTxnCreateThenRecycleSameTxn(t *testing.T) {
 	if o2 == nil || !o2.recycled {
 		t.Errorf("#%d should be a recycled tombstone, got %v", o, o2)
 	}
-	if got := len(s.load(parent).children); got != childrenBefore {
+	if got := s.load(parent).children.len(); got != childrenBefore {
 		t.Errorf("parent children count %d -> %d; create+recycle should net zero", childrenBefore, got)
 	}
 }
@@ -155,7 +155,7 @@ func TestTxnCreateConcurrentSameParentBothCommit(t *testing.T) {
 		t.Errorf("tx2 conflicted creating under the same parent: %v (children adds should commute)", ec)
 	}
 
-	c := s.load(parent).children
+	c := s.load(parent).children.ids()
 	if !slices.Contains(c, id1) || !slices.Contains(c, id2) {
 		t.Errorf("parent children = %v, want both #%d and #%d", c, id1, id2)
 	}

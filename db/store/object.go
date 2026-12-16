@@ -25,10 +25,10 @@ type Object struct {
 	nameVal  types.Value
 	owner    types.ObjID   // NOT *Object
 	parents  []types.ObjID // NOT []*Object
-	children []types.ObjID // NOT []*Object
-	location types.ObjID   // NOT *Object
+	children orderedEdges
+	location types.ObjID // NOT *Object
 	lastMove types.Value
-	contents []types.ObjID // NOT []*Object
+	contents orderedEdges
 	flags    ObjectFlags
 
 	// Properties and verbs
@@ -260,8 +260,8 @@ func NewObject(id types.ObjID, owner types.ObjID) *Object {
 		nameVal:          types.NewStr(""),
 		owner:            owner,
 		parents:          []types.ObjID{},
-		children:         []types.ObjID{},
-		contents:         []types.ObjID{},
+		children:         orderedEdges{flat: []types.ObjID{}},
+		contents:         orderedEdges{flat: []types.ObjID{}},
 		location:         types.ObjNothing,
 		lastMove:         types.NewEmptyMap(),
 		properties:       newPropTable(),

@@ -453,7 +453,7 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 		defer s.tasks.mu.Unlock()
 		rowErr := types.E_NONE
 		tx.validateTaskReadsLocked(&rowErr)
-		if earlier && !tx.unobservedFinishLocked() {
+		if earlier && !tx.unobservedRowLocked() {
 			tx.noteConflict(&rowErr, types.E_INVARG, ReadConflict{Kind: ConflictTask, ObjID: types.ObjNothing})
 		}
 		if rowErr != types.E_NONE {

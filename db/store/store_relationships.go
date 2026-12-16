@@ -17,7 +17,7 @@ func (s *Store) attachChildToParentsLocked(childID types.ObjID, parents []types.
 			parent.anonymousChildren.add(childID)
 			continue
 		}
-		parent.children = append(parent.children, childID)
+		parent.children = parent.children.edit(contentsDelta{id: childID, add: true})
 		parent.childrenVersion = ts
 		if chparent {
 			if parent.chparentChildren == nil {
@@ -46,7 +46,7 @@ func (s *Store) HasDescendant(objID, descendantID types.ObjID) bool {
 }
 
 func (s *Store) hasDescendantLocked(obj *Object, descendantID types.ObjID) bool {
-	for _, childID := range obj.children {
+	for _, childID := range obj.children.ids() {
 		if childID == descendantID {
 			return true
 		}
@@ -75,12 +75,11 @@ func (s *Store) relationshipWritableImages(ts uint64) func(*Object) *Object {
 			images = make(map[types.ObjID]*Object)
 			floor = s.historyFloor()
 		}
-		// Relationship writers replace whole slices and immutable anonymous
-		// child sets. Clip children so an append detaches, and copy tracked
+		// Relationship writers replace immutable lists and anonymous
+		// child sets. Copy tracked
 		// child maps or descendant properties only where edited in place.
 		fresh := new(Object)
 		*fresh = *old
-		fresh.children = slices.Clip(old.children)
 		s.republishImageForMutation(old, fresh, ts)
 		s.pruneObjectHistory(old.id, floor)
 		images[old.id] = fresh
@@ -141,21 +140,28 @@ func (s *Store) ChangeParents(objID types.ObjID, newParents []types.ObjID) types
 
 // removeNumberedChild preserves the numbered version when membership is unchanged.
 func removeNumberedChild(parent *Object, id types.ObjID, ts uint64) {
-	if !slices.Contains(parent.children, id) {
+	if !parent.children.contains(id) {
 		return
 	}
-	parent.children = removeObjID(parent.children, id)
+	parent.children = parent.children.edit(contentsDelta{id: id})
 	parent.childrenVersion = ts
 }
 
 func removeObjID(slice []types.ObjID, id types.ObjID) []types.ObjID {
-	result := make([]types.ObjID, 0, len(slice))
-	for _, item := range slice {
-		if item != id {
-			result = append(result, item)
-		}
+	i := slices.Index(slice, id)
+	if i < 0 {
+		return slices.Clip(slice)
 	}
-	return result
+	result := make([]types.ObjID, i, len(slice))
+	copy(result, slice[:i])
+	for rest := slice[i+1:]; ; {
+		at := slices.Index(rest, id)
+		if at < 0 {
+			return append(result, rest...)
+		}
+		result = append(result, rest[:at]...)
+		rest = rest[at+1:]
+	}
 }
 
 func insertObjIDAtMOOPosition(slice []types.ObjID, id types.ObjID, position int64) []types.ObjID {

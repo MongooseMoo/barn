@@ -150,6 +150,12 @@ func (c *lowerer) addConstant(v types.Value) int {
 // keep interpreting compact operand 0xFF as its dynamic-name marker.
 func (c *lowerer) emitStaticNameOperation(compactOp, wideOp bytecode.OpCode, name string) {
 	idx := c.addConstant(types.NewStr(name))
+	if compactOp == bytecode.OP_GET_PROP && c.program.WaifPropertyKeys[idx] == "" {
+		if c.program.WaifPropertyKeys == nil {
+			c.program.WaifPropertyKeys = make(map[int]string)
+		}
+		c.program.WaifPropertyKeys[idx] = ":" + types.FoldASCII(name)
+	}
 	if idx < 0xFF {
 		c.emit(compactOp)
 		c.emitByte(byte(idx))
