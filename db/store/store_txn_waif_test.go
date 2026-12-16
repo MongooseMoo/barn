@@ -18,6 +18,71 @@ func waifNumber(t *testing.T, tx *StoreTxn, w types.Value, want int64) {
 	}
 }
 
+func TestWaifProjectionDependencies(t *testing.T) {
+	for _, scenario := range []string{"other ABA", "structure", "read", "renew", "boundary", "earlier cut"} {
+		t.Run(scenario, func(t *testing.T) {
+			s := atomicityFixture(t, 2)
+			key := types.NewInt(1)
+			data := types.NewMap([][2]types.Value{{key, types.NewInt(5)}})
+			w := types.NewWaif(0, 0).SetProperty("n", types.NewInt(5)).SetProperty("data", data)
+			tx := s.BeginSnapshot(0)
+			defer func() { tx.Release() }()
+			if _, ec := tx.WaifClass(w); ec != types.E_NONE {
+				t.Fatal(ec)
+			}
+			captured, ok := tx.ProjectWaif(w, "data", nil, types.None, types.None, false)
+			if !ok {
+				t.Fatal("map read did not use projection")
+			}
+			tx.ObserveWaifKey(w, "data", captured, key, false)
+			if image := tx.cachedWaifImage(w); image.whole || len(image.fields) != 0 || image.projection == nil {
+				t.Fatal("expected only a projected read")
+			}
+			switch scenario {
+			case "other ABA":
+				waifNumber(t, tx, w, 5)
+				requireNone(t, "change", s.DirectTxn().SetWaifProperty(w, "n", types.NewInt(6)))
+				requireNone(t, "restore", s.DirectTxn().SetWaifProperty(w, "n", types.NewInt(5)))
+			case "structure":
+				replace := s.BeginSnapshot(0)
+				defer replace.Release()
+				_, ec := replace.WaifProperties(w)
+				requireNone(t, "whole", ec)
+				requireNone(t, "stage", replace.SetWaifProperty(w, "data", data))
+				requireNone(t, "replace", replace.Commit())
+			case "earlier cut":
+				other := s.BeginSnapshot(0)
+				defer other.Release()
+				_, ec := tx.PropertyValue(0, "n")
+				requireNone(t, "read", ec)
+				mustSet(t, other, 0, "n", 2)
+				requireNone(t, "other", other.Commit())
+			default:
+				if scenario == "renew" {
+					next := tx.renewAtCurrentClock(nil)
+					if next == nil {
+						t.Fatal("renewal lost an unchanged projected field")
+					}
+					tx = next
+				}
+				if scenario == "boundary" {
+					next, _, ec := tx.CommitAndRenewCarryingReads()
+					requireNone(t, "boundary", ec)
+					tx = next
+				}
+				requireNone(t, "change key", s.DirectTxn().SetWaifProperty(w, "data", data.MapSet(key, types.NewInt(7))))
+			}
+			mustSet(t, tx, 1, "n", 1)
+			if ec := tx.Commit(); ec != types.E_INVARG || !tx.ValidationFailed() {
+				t.Fatalf("expected stale transaction to retry, got %v", ec)
+			}
+			if got, ec := s.DirectTxn().PropertyValue(1, "n"); ec != types.E_NONE || !got.Identical(types.NewInt(0)) {
+				t.Fatalf("stale write escaped: %v %v", got, ec)
+			}
+		})
+	}
+}
+
 func TestWaifConcurrentFields(t *testing.T) {
 	for _, scenario := range []string{"independent", "missing", "whole", "same", "ABA"} {
 		t.Run(scenario, func(t *testing.T) {
