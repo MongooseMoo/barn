@@ -8,11 +8,20 @@
 - [x] Enable and exercise Windows spellcheck. | Evidence: Restricted-PATH Windows package returned {1, 0, 1, 0} through the two actual callers for house and zqxzzq.
 - [x] Commit and publish the play-test work in a PR and identify further lag reductions. | Evidence: PR #2284 on analysis/barn-play-test. The timing and retry breakdown below separates completed input from successful movement.
 
+- [x] Pull the latest checkpoint for the merge assessment. | Evidence: The 09:16:48 UTC remote and local database SHA-256 digests matched, 564388114 bytes.
+- [ ] Check and merge PR #2284 after a green result on the matching head.
+- [x] Fix the reproduced movement race in the outbound-off play profile and check the cost of immediate yields. | Evidence: fresh0916d and e both recorded all four room changes in order and completed all 30 inputs.
+- [x] Reassess the three performance proposals on the fresh copy. | Evidence: fire_stats_on = 0. The remaining opportunities are avoiding proven stale work, reducing command slices and avoiding shared writes to #1034.reschedule_batches.
+
 # Goal
 
 Implement the repairs from Daiverd's 19:36Z play test, with localhost and outbound disabled. Publish the play-test work in a pull request and identify opportunities to reduce remaining lag.
 
 # State
+
+The 09:16:48 UTC checkpoint arrived during catalog refresh. Use .tmp/play/refresh1216/mongoose-0916.db with catalog.sqlite (SQLite backup integrity ok, both files match source digests). Player #2 starts at #25828. fire_stats_on is 0. In fresh0916a the first @go failed with #1584:bf_move line 22 E_INVARG, The move changed during preparation. The last command finished before its predecessor moved. The bounded connection wait fixed both pairs in fresh0916b and c. In c, command 6 still took 108 slices, including 63 between 10000 and 15000 ticks, with repeated frames at #1:filter line 68. Keep a budget-sufficient yin in the same slice during the initial sequence of immediate command yields.
+
+The earlier 08:16:48 UTC checkpoint in .tmp/play/refresh1216/mongoose.db exposed an outdated local catalog (fresh16a). #2585:pick_value raised E_INVARG on sound 17273. SoundSegments lacked loudness_lufs and peak_db present on the source. The newer runs use a consistent backup of the current catalog. The largest reported property conflict in fresh16a was #1034.reschedule_batches (213 losses, 53 sole).
 
 PR #2284 contains the play-test work. CI shard 3 reported two failures in renumber_owner_reads.yaml. The store chose a newly recycled #2 over checkpoint hole #1. A single numeric scan now serves selection and renumbering, removing the runtime-only list and its mutex. Stock Toast and Barn passed the three cases plus admission. Mongoose Toast and Barn passed the expanded WAIF selection check including renumber. All 32 PR checks passed on the allocation repair before the input handoff change.
 
@@ -56,7 +65,7 @@ The PR rerun after the allocation repair reproduced movement overtaking despite 
 
 In the failed replay, command 6 consumed 4,999,869 of 5,000,000 ticks and yielded at #1:filter line 34 (yin()). Command 7 started before its continuation, which lost four consecutive attempts of more than a million ticks. Toast's bf_yield_if_needed really suspends here and its queue can process fresh input. Giving one resumed turn failed at #2700:settle_heat line 27, an explicit suspend(0). An opt-in ten-second ceiling across immediate yields (handoff2) retained movement order but queued later inputs behind 31 @go retries. Median 11336 ms, p90 15140 ms. Do not accept that run as a speedup. Measure the effect of reducing expensive repeated command losses.
 
-The opt-in ADMISSION_COMMAND_YIELD_MS setting bounds the connection wait across immediate yields. All shipped profiles leave it at zero. A timer, read, input dependency, hold for disconnect, termination or shutdown releases the worker. Ready tasks still execute, including the command's children. Later input can still overtake after the bound or a real wait. When enabled, commands and input hooks escalate at one million discarded ticks, below the repeated losses observed on command 6. This changes no MOO tick or seconds limit. The experiments below used 10000 ms.
+The opt-in ADMISSION_COMMAND_YIELD_MS setting bounds the connection wait across immediate yields. Only the outbound-off Mongoose profile uses it. A timer, read, input dependency, hold for disconnect, termination or shutdown releases the worker. Ready tasks still execute, including the command's children. Later input can still overtake after the bound or a real wait. When enabled, commands and input hooks escalate at one million discarded ticks, below the repeated losses observed on command 6. This changes no MOO tick or seconds limit. The experiments below used 10000 ms.
 
 | Sound-backed run | Completed inputs | Median ms | p90 ms | Peak ms | set_wakeup slices | Movement |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
@@ -66,7 +75,19 @@ The opt-in ADMISSION_COMMAND_YIELD_MS setting bounds the connection wait across 
 
 These are observations from separate boots. A completed command can still fail. The later runs do not establish an overall latency improvement. In handoff3 @go lost 7 attempts and 7429455 ticks. The same run identified 31032320 ticks spent after detecting stale reads on losing attempts out of 85785028 wasted ticks. A follow-up could stop reversible attempts only where failed validation is already certain. Compare foreground delay, background progress and multi-player throughput together.
 
-With diagnostics off in handoff6, the first move again exhausted five million ticks. Only #4442 was observed during sampling. @create did not produce the named object within ten seconds. The run recorded 544 commit attempts and 60 conflicts. This failed run and the input delay above are why the experimental setting stays off in shipped profiles.
+With diagnostics off in handoff6, the first move again exhausted five million ticks. Only #4442 was observed during sampling. @create did not produce the named object within ten seconds. The run recorded 544 commit attempts and 60 conflicts. This failure on the older fixture and the input delays above limit the conclusions from the newer fixture.
+
+December 16 Windows replays of the same player and 30 commands, with the current SQLite catalog, outbound disabled, and the same one-second cadence. All five runs produced 30 first replies. The controls and changed runs had different background activity.
+
+| Run | Change | Ordered moves | Median ms | p90 ms | Max ms | @go slices | @go retries | set_wakeup slices |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| fresh0916a | previous PR head | failed | 233 | 2074 | 5303 | 49 | 23 | 753 |
+| fresh0916b | bounded wait | four | 262 | 1259 | 3046 | 10 | 6 | 533 |
+| fresh0916c | bounded wait | four | 474 | 5451 | 6894 | 115 | 7 | 522 |
+| fresh0916d | bounded wait and continuous yin with sufficient budget | four | 321 | 2236 | 3952 | 12 | 10 | 854 |
+| fresh0916e | same as d | four | 233 | 2332 | 4120 | 10 | 7 | 849 |
+
+Runs d and e reused #70243 and #70342 below #293653. Neither reported a movement exception or a tick budget error. Their censuses recorded 144 and 89 losses involving #1034.reschedule_batches, only 9 and 10 solely there. Its begin and end verbs rewrite a shared map per task. Measure a task-local alternative before changing the world. Detector counts are upper bounds: fresh0916a included one detected attempt that did not lose. A stale version alone cannot justify aborting a task.
 
 # Next step
 

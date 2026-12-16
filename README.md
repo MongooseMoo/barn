@@ -74,7 +74,10 @@ long later input waits behind immediately requeued commands, set
 `ADMISSION_COMMAND_YIELD_MS` in the server configuration. For example,
 `ADMISSION_COMMAND_YIELD_MS = 10000` lets other tasks run while the
 connection waits up to ten seconds in total after a zero-second yield.
-A read, timer, forced input, or disconnect dependency releases the connection.
+The outbound-off Mongoose profile uses this setting. During the initial
+sequence of immediate yields, a command with enough budget runs through
+`yin()` without an extra commit. A read, timer, forced input, or disconnect
+dependency releases the connection.
 This can delay later input when a command repeatedly yields. To limit repeat
 work while input queues, this mode takes the exclusive commit gate after
 one million discarded command or input-hook ticks. The default value of

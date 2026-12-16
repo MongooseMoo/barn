@@ -102,7 +102,15 @@ func TestInputHandoffFollowsImmediateYields(t *testing.T) {
 			store := newYinCommitStore(t)
 			s := newYinCommitRuntime(t, store)
 			defer s.Stop()
-			prog := compileTestProgram(t, s.registry, tc.first+" #0.after_yin = 1; suspend(0); #0.after_yin = 2; suspend(1);")
+			prog := compileTestProgram(t, s.registry, tc.first+`
+#0.after_yin = 1;
+suspend(0);
+for i in [1..10000]
+endfor
+yin();
+#0.after_yin = 2;
+suspend(1);
+`)
 			command := NewTaskFull(3209, 0, prog, 1000, 10)
 			command.Context.IsWizard = true
 			command.FromCommand = true

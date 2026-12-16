@@ -1027,6 +1027,14 @@ func (t *State) TrackInputHandoff() <-chan struct{} {
 	return t.inputHandoff
 }
 
+// TrackingInputHandoff reports that the command is still in its initial
+// sequence of immediately runnable slices, even if the worker timed out.
+func (t *State) TrackingInputHandoff() bool {
+	t.Mu.RLock()
+	defer t.Mu.RUnlock()
+	return t.inputHandoff != nil
+}
+
 func (t *State) releaseInputLocked() {
 	if t.inputHandoff != nil {
 		close(t.inputHandoff)
