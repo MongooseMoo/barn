@@ -28,13 +28,33 @@ func (tx *StoreTxn) validateReads() types.ErrorCode {
 	return errCode
 }
 
-// validateReadsLocked runs every stage -- scalar, relationship, property, verb,
+// Standalone validation has a final outcome as soon as the checks return.
+// A publishing commit can still serialize earlier, so it scores only its
+// final validation loss.
+func (tx *StoreTxn) validateReadsLocked() types.ErrorCode {
+	ec := tx.checkReadsLocked()
+	tx.scoreValidationLoss(ec)
+	return ec
+}
+
+// Score only a first failure on a property value. E_INVARG excludes a
+// missing object, whose lookup returns E_INVIND.
+func (tx *StoreTxn) scoreValidationLoss(ec types.ErrorCode) {
+	if ec != types.E_INVARG || tx.meta == nil || len(tx.meta.conflicts) == 0 {
+		return
+	}
+	if c := &tx.meta.conflicts[0]; c.Kind == ConflictProperty {
+		tx.store.noteHotProperty(propertyReadKey{objID: c.ObjID, name: c.Name})
+	}
+}
+
+// checkReadsLocked runs every stage -- scalar, relationship, property, verb,
 // then WAIF -- recording each stale read in tx.conflicts, and returns the first
 // error code met in that order. The caller holds store.mu exclusively, or holds
 // store.mu.RLock and commitMu. Callers own lock acquisition (commitGate ->
 // store.mu -> commitMu) and failure classification; this helper neither marks a
 // conflict nor makes tx terminal.
-func (tx *StoreTxn) validateReadsLocked() types.ErrorCode {
+func (tx *StoreTxn) checkReadsLocked() types.ErrorCode {
 	if tx.meta != nil {
 		tx.meta.conflicts = tx.meta.conflicts[:0]
 	}
@@ -58,21 +78,7 @@ func (tx *StoreTxn) validateReadsLocked() types.ErrorCode {
 		tx.validateLocationReadsLocked(&errCode)
 		tx.validateObjectReadsLocked(&errCode, ConflictChildren, &tx.childrenReads)
 	}
-	earlier := errCode
-	firstProperty := 0
-	if tx.meta != nil {
-		firstProperty = len(tx.meta.conflicts)
-	}
 	tx.validatePropertyReadsLocked(&errCode)
-	// A validation lost first on a property value scores that property as hot.
-	// The property stage checks values before scans, so its first record is a
-	// value exactly when a value was the first thing it found stale; E_INVARG
-	// rules out a value whose object is gone.
-	if earlier == types.E_NONE && errCode == types.E_INVARG {
-		if c := &tx.meta.conflicts[firstProperty]; c.Kind == ConflictProperty {
-			tx.store.noteHotProperty(propertyReadKey{objID: c.ObjID, name: c.Name})
-		}
-	}
 	tx.validateMapKeysLocked(&errCode)
 	if tx.usedPropMemo && !tx.liveMutated {
 		if changed := tx.store.props.shapeChangeTS.Load(); changed > tx.readTS {

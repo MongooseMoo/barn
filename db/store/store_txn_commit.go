@@ -380,6 +380,7 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 			tx.store.commitSuccesses.Add(1)
 		} else if tx.validationFail {
 			tx.store.commitConflicts.Add(1)
+			tx.scoreValidationLoss(commitErr)
 		}
 	}()
 
@@ -422,7 +423,7 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 		}
 	}
 
-	if errCode := tx.validateReadsLocked(); errCode != types.E_NONE {
+	if errCode := tx.checkReadsLocked(); errCode != types.E_NONE {
 		if !earlier || !tx.onlyLaterValueConflicts() {
 			tx.lostValidation()
 			return errCode
