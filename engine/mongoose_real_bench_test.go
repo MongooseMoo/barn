@@ -19,6 +19,8 @@ package engine
 //   BARN_MONGOOSE_PLAYERS     comma list of concurrency levels (default 1,4,16)
 //   BARN_MONGOOSE_RESIDENTS=1 use real players already alone in leaf rooms
 //                             and set home there instead of relocating them
+//   BARN_MONGOOSE_SYNTHETIC=1 create fresh #410 players in private #2700 rooms
+//                             in memory, using the same resident checks
 //   BARN_MONGOOSE_WARMUP      warm-up window   (default 2s)
 //   BARN_MONGOOSE_MEASURE     measure window   (default 8s)
 //   BARN_MONGOOSE_FLIGHT_RECORDER=1 records the Go trace window without writing snapshots
@@ -362,6 +364,11 @@ func (c *realCommandCompletion) wait(ctx context.Context) (bool, string) {
 			traceback := strings.Join(taskpkg.FormatTraceback(result.CallStack, result.ErrorMessage()), "\n    ")
 			return false, fmt.Sprintf("uncaught:%s task=%d stack=%s\n    %s%s", result.Error.String(), c.task.ID, realCommandFrames(result.CallStack), traceback, c.timeline())
 		}
+		// Synchronous dispatch can return after the deadline, with both
+		// channels already closed. A late flush must never count as goodput.
+		if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+			return false, fmt.Sprintf("timeout:%s task=%d", context.DeadlineExceeded, c.task.ID)
+		}
 		return true, ""
 	default:
 		return false, "killed-before-completion " + c.killDetail()
@@ -450,8 +457,10 @@ func copyBenchFile(src, dst string) (copied bool, err error) {
 	return true, out.Close()
 }
 
-func runRealCommandLine(s *Runtime, st *dbstore.Store, player types.ObjID, line string) (ok bool, failure string) {
-	ctx, cancel := context.WithTimeout(s.ctx, envDuration("BARN_MONGOOSE_COMPLETION_TIMEOUT", 10*time.Second))
+func runRealCommandLine(worker *CommandWorker, player types.ObjID, line string, timeout time.Duration) (ok bool, failure string) {
+	s := worker.runtime
+	st := s.store
+	ctx, cancel := context.WithTimeout(s.ctx, timeout)
 	defer cancel()
 	var completion realCommandCompletion
 	onStart := func(id int64) { completion.capture(s, id) }
@@ -475,7 +484,7 @@ func runRealCommandLine(s *Runtime, st *dbstore.Store, player types.ObjID, line 
 	// hook is a real task; a truthy return, an uncaught error, or a suspend
 	// (Mongoose's `home` reaches suspend(0) inside a room enterfunc) all mean
 	// the hook handled the command and the native parser must not rerun it.
-	res, err := s.RunServerVerbTaskWithArgstr(0, "do_command", args, player, line, onStart)
+	res, err := worker.RunDoCommand(0, args, player, line, onStart)
 	if err != nil && !errors.Is(err, ErrServerVerbNotFound) {
 		return false, "do_command:" + err.Error()
 	}
@@ -488,20 +497,95 @@ func runRealCommandLine(s *Runtime, st *dbstore.Store, player types.ObjID, line 
 		// the huh verb. Several mongoose player classes (e.g. parent #410) have
 		// no `home` verb — that is legitimate dispatch, not a failure.
 		if huh := command.FindHuhVerb(st, player, loc, false); huh != nil {
-			if err := s.ExecuteVerbTaskSyncWithStart(player, huh, cmd, "", onStart); err != nil {
+			if err := worker.ExecuteVerbTaskSyncWithStart(player, huh, cmd, "", onStart); err != nil {
 				return false, "huh-exec:" + err.Error()
 			}
 			return completion.wait(ctx)
 		}
 		return false, "no-verb-match"
 	}
-	if err := s.ExecuteVerbTaskSyncWithStart(player, match, cmd, "", onStart); err != nil {
+	if err := worker.ExecuteVerbTaskSyncWithStart(player, match, cmd, "", onStart); err != nil {
 		return false, "exec:" + err.Error()
 	}
 	return completion.wait(ctx)
 }
 
 // --- the benchmark -----------------------------------------------------------
+
+// syntheticResidents installs a distinct, self-owned player and an empty room
+// per session. Use the loaded classes directly, without copying any account
+// data. Publish each pair together before exposing the roster to commands.
+func syntheticResidents(t *testing.T, store *dbstore.Store, count int) []types.ObjID {
+	t.Helper()
+	const playerClass, roomClass = 410, 2700
+	dt := store.DirectTxn()
+	for _, class := range []types.ObjID{playerClass, roomClass} {
+		if !dt.Valid(class) {
+			t.Fatalf("synthetic population: missing class #%d", class)
+		}
+	}
+	players := make([]types.ObjID, count)
+	for i := range players {
+		tx := store.BeginSnapshot(0)
+		check := func(op string, ec types.ErrorCode) {
+			if ec != types.E_NONE {
+				tx.Release()
+				t.Fatalf("synthetic resident %d: %s: %s", i+1, op, ec)
+			}
+		}
+		player, ec := tx.CreateObject([]types.ObjID{playerClass}, types.ObjNothing)
+		check("create player", ec)
+		room, ec := tx.CreateObject([]types.ObjID{roomClass}, player)
+		check("create room", ec)
+		check("name player", tx.SetObjectName(player, fmt.Sprintf("BenchPlayer%d", i+1)))
+		check("name room", tx.SetObjectName(room, fmt.Sprintf("BenchRoom%d", i+1)))
+		check("set player flag", tx.SetObjectFlag(player, dbstore.FlagUser, true))
+		check("set home", tx.SetPropertyValue(player, "home", types.NewObj(room)))
+		check("place player", tx.MoveObject(player, room, 0))
+		check("commit", tx.Commit())
+		tx.Release()
+		players[i] = player
+	}
+	return players
+}
+
+func TestSyntheticResidents(t *testing.T) {
+	store := dbstore.NewStore()
+	playerClass := dbstore.NewObjectBuilder(410)
+	playerClass.SetProperty("home", dbstore.NewProperty(types.NewObj(types.ObjNothing), 410, 0, false, true))
+	for _, obj := range []*dbstore.ObjectBuilder{playerClass, dbstore.NewObjectBuilder(2700)} {
+		if err := store.Add(obj.Build()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	players := syntheticResidents(t, store, 3)
+	if len(players) != 3 || !slices.Equal(store.Players(), players) {
+		t.Fatalf("synthetic roster %v, registered %v", players, store.Players())
+	}
+	dt := store.DirectTxn()
+	for _, p := range players {
+		parent, ec := dt.Parents(p)
+		if ec != types.E_NONE || !slices.Equal(parent, []types.ObjID{410}) {
+			t.Fatalf("#%d parents %v, %s", p, parent, ec)
+		}
+		if owner, ec := dt.ObjectOwner(p); ec != types.E_NONE || owner != p || dt.IsWizard(p) {
+			t.Fatalf("#%d should be a self-owned, ordinary player", p)
+		}
+		room, ec := dt.Location(p)
+		if ec != types.E_NONE {
+			t.Fatal(ec)
+		}
+		if home, ec := dt.PropertyValue(p, "home"); ec != types.E_NONE || !home.Equal(types.NewObj(room)) {
+			t.Fatalf("#%d location #%d, home %v, %s", p, room, home, ec)
+		}
+		if parent, ec := dt.Parents(room); ec != types.E_NONE || !slices.Equal(parent, []types.ObjID{2700}) {
+			t.Fatalf("room #%d parents %v, %s", room, parent, ec)
+		}
+		if contents, ec := dt.Contents(room); ec != types.E_NONE || !slices.Equal(contents, []types.ObjID{p}) {
+			t.Fatalf("room #%d contents %v, want only #%d, %s", room, contents, p, ec)
+		}
+	}
+}
 
 func TestMongooseRealWorkload(t *testing.T) {
 	if os.Getenv("BARN_MONGOOSE_BENCH") == "" {
@@ -537,6 +621,7 @@ func TestMongooseRealWorkload(t *testing.T) {
 	}
 	warmup := envDuration("BARN_MONGOOSE_WARMUP", 2*time.Second)
 	measure := envDuration("BARN_MONGOOSE_MEASURE", 8*time.Second)
+	completionTimeout := envDuration("BARN_MONGOOSE_COMPLETION_TIMEOUT", 10*time.Second)
 	levels := envIntList("BARN_MONGOOSE_PLAYERS", []int{1, 4, 16})
 	memStats := os.Getenv("BARN_MONGOOSE_MEMSTATS") != ""
 	applyBenchGCSettings(t)
@@ -574,7 +659,8 @@ func TestMongooseRealWorkload(t *testing.T) {
 			maxLevel = l
 		}
 	}
-	if len(candidates) < maxLevel {
+	synthetic := os.Getenv("BARN_MONGOOSE_SYNTHETIC") == "1"
+	if !synthetic && len(candidates) < maxLevel {
 		t.Fatalf("only %d candidate players, need %d", len(candidates), maxLevel)
 	}
 
@@ -801,6 +887,11 @@ func TestMongooseRealWorkload(t *testing.T) {
 		}
 		t.Logf("MOO patch (as #2) result: %s", out)
 	}
+	if synthetic {
+		start := time.Now()
+		candidates = syntheticResidents(t, store, maxLevel)
+		t.Logf("synthetic population: %d #410 players in distinct #2700 rooms in %s", maxLevel, time.Since(start))
+	}
 	// Give each measured player an empty room of its own, as location and home.
 	// The dump keeps 65 players in #15 and gives 188 the same home, so with every
 	// player in a few rooms each say and look scaled with the crowd (say fans a
@@ -830,7 +921,7 @@ func TestMongooseRealWorkload(t *testing.T) {
 	// player. Keep the original placement benchmark as the default. The
 	// resident cohort uses the same separate-room invariant and command mix,
 	// without running a long movement workload before measurement.
-	residents := os.Getenv("BARN_MONGOOSE_RESIDENTS") == "1"
+	residents := synthetic || os.Getenv("BARN_MONGOOSE_RESIDENTS") == "1"
 	private := make(map[types.ObjID]types.ObjID)
 	queue := []types.ObjID{roomVal.Obj()}
 	seen := map[types.ObjID]bool{roomVal.Obj(): true}
@@ -948,8 +1039,8 @@ return p.home == p.location;`, pid, room))
 		}
 	}
 
-	t.Logf("GOMAXPROCS=%d warmup=%s measure=%s stale_reads=%v mix=%v",
-		runtime.GOMAXPROCS(0), warmup, measure, staleReads, realShapes)
+	t.Logf("GOMAXPROCS=%d warmup=%s measure=%s completion_timeout=%s stale_reads=%v mix=%v",
+		runtime.GOMAXPROCS(0), warmup, measure, completionTimeout, staleReads, realShapes)
 	if memStats {
 		t.Logf("memory MiB after server_started, before workload: %s", readMemSample(t, s))
 		t.Logf("holders before workload: %s", holders(s, store))
@@ -960,6 +1051,20 @@ return p.home == p.location;`, pid, room))
 		players := candidates[:active]
 		cm := newBenchConnManager(players)
 		configureTestHost(s.Session(), func(host *builtins.Host) { host.ConnManager = cm })
+		if synthetic {
+			// A normal login transfers an existing telnet session to the
+			// player. With no login, create that state after connecting and
+			// before timing, or the first commands race on telnet_states.
+			for _, pid := range players {
+				out := setupEval(fmt.Sprintf(`p = #%d;
+session = $telnet:session_for(p);
+return session.connection == p && equal(p.gmcp_session, session) && equal($telnet.telnet_states[p], session);`, pid))
+				if out.CommandOutput() != "{1, 1}" {
+					t.Fatalf("initializing synthetic session for #%d: %s stack=%s", pid, out.CommandOutput(), realCommandFrames(out.Result.CallStack))
+				}
+			}
+			t.Logf("verified %d synthetic telnet sessions before timing", active)
+		}
 
 		type shapeStat struct {
 			ok, fail int64
@@ -991,6 +1096,8 @@ return p.home == p.location;`, pid, room))
 				wg.Add(1)
 				go func(idx int) {
 					defer wg.Done()
+					worker := s.NewCommandWorker()
+					defer worker.Close()
 					rng := rand.New(rand.NewSource(int64(0xBEEF + idx)))
 					st := &stats[idx]
 					for time.Now().Before(deadline) {
@@ -1007,7 +1114,7 @@ return p.home == p.location;`, pid, room))
 						if conn := cm.conns[players[idx]]; conn != nil {
 							conn.touch() // typing a command resets idle, as in production
 						}
-						ok, failure := runRealCommandLine(s, store, players[idx], realShapes[sh].line)
+						ok, failure := runRealCommandLine(worker, players[idx], realShapes[sh].line, completionTimeout)
 						lat := time.Since(t0)
 						if !record {
 							continue
@@ -1116,12 +1223,17 @@ return p.home == p.location;`, pid, room))
 		}
 
 		var committed, failed int64
+		var submitting, completing int
 		var unsettled int64
 		var allLats []time.Duration
 		var maxLat time.Duration
 		shapeAgg := make([]shapeStat, len(realShapes))
 		var failSamples []string
 		for i := range stats {
+			if stats[i].seen > 0 {
+				completing++
+			}
+			previousFailures := failed
 			unsettled += stats[i].unsettled
 			for j := range stats[i].shapes {
 				shapeAgg[j].ok += stats[i].shapes[j].ok
@@ -1129,6 +1241,9 @@ return p.home == p.location;`, pid, room))
 				shapeAgg[j].totalLat += stats[i].shapes[j].totalLat
 				committed += stats[i].shapes[j].ok
 				failed += stats[i].shapes[j].fail
+			}
+			if stats[i].seen > 0 || failed > previousFailures {
+				submitting++
 			}
 			allLats = append(allLats, stats[i].lats...)
 			maxLat = max(maxLat, stats[i].maxLat)
@@ -1157,6 +1272,10 @@ return p.home == p.location;`, pid, room))
 			bytesPerOp = float64(m1.TotalAlloc-m0.TotalAlloc) / float64(committed)
 		}
 		t.Logf("cohort submitted=%d completed=%d failed=%d unsettled_at_return=%d elapsed=%s drain=%s", committed+failed, committed, failed, unsettled, elapsed, max(time.Duration(0), elapsed-measure))
+		t.Logf("distinct players configured=%d submitted=%d completed=%d p90=%s p95=%s", active, submitting, completing, latStr(pick(0.90)), latStr(pick(0.95)))
+		if submitting != active {
+			t.Errorf("%d players submitted no command; measurement is invalid", active-submitting)
+		}
 		if failed != 0 {
 			t.Errorf("%d commands failed; measurement is invalid", failed)
 		}
@@ -1170,9 +1289,13 @@ return p.home == p.location;`, pid, room))
 		if memStats {
 			logMemSamples(t, samples)
 			busy := (cpu1.total - cpu1.idle) - (cpu0.total - cpu0.idle)
-			t.Logf("  gc: cycles=%d pause_total=%s gc_cpu=%.2fs busy_cpu=%.2fs gc_share=%.1f%% alloc_rate=%.0fMiB/s",
+			share := "n/a"
+			if busy > 0 {
+				share = fmt.Sprintf("%.1f%%", (cpu1.gc-cpu0.gc)/busy*100)
+			}
+			t.Logf("  gc: cycles=%d pause_total=%s gc_cpu=%.2fs busy_cpu=%.2fs gc_share=%s alloc_rate=%.0fMiB/s",
 				m1.NumGC-m0.NumGC, time.Duration(m1.PauseTotalNs-m0.PauseTotalNs),
-				cpu1.gc-cpu0.gc, busy, (cpu1.gc-cpu0.gc)/busy*100,
+				cpu1.gc-cpu0.gc, busy, share,
 				float64(m1.TotalAlloc-m0.TotalAlloc)/(1<<20)/elapsed.Seconds())
 			for _, line := range held {
 				t.Logf("  holders every 10s: %s", line)

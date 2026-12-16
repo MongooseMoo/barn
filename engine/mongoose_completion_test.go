@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
@@ -30,6 +31,23 @@ func TestRealCommandCompletionWaitsForFinalOutputFlush(t *testing.T) {
 	queued.CloseDone()
 	if !<-returned {
 		t.Fatal("completed command was not successful")
+	}
+}
+
+func TestRealCommandCompletionRejectsLateSynchronousFlush(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), -time.Second)
+	defer cancel()
+	// Both channels are ready at the start of wait after a slow synchronous
+	// call. The select can choose either one.
+	for range 32 {
+		queued := NewTask(1, 0, 30000, 3)
+		queued.Done = make(chan struct{})
+		completion := realCommandCompletion{task: queued, result: make(chan types.Result, 1)}
+		completion.result <- types.Ok(types.NewInt(1))
+		queued.CloseDone()
+		if ok, failure := completion.wait(ctx); ok || !strings.HasPrefix(failure, "timeout:") {
+			t.Fatalf("late flush: ok=%v failure=%s", ok, failure)
+		}
 	}
 }
 
