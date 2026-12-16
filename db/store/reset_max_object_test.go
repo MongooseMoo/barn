@@ -1,6 +1,7 @@
 package store
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/MongooseMoo/barn/types"
@@ -43,8 +44,15 @@ func TestResetMaxObjectKeepsRecycledIDsConsistent(t *testing.T) {
 			if got := direct.MaxObject(); got != lower {
 				t.Fatalf("reset max = #%d, want #%d", got, lower)
 			}
-			if len(s.ids.recycled) != 0 {
-				t.Fatalf("reset retained trailing recycled IDs: %v", s.ids.recycled)
+			recycled := func() (ids []types.ObjID) {
+				s.VisitRecycledObjects(0, func(id types.ObjID) bool {
+					ids = append(ids, id)
+					return true
+				})
+				return ids
+			}
+			if got := recycled(); len(got) != 0 {
+				t.Fatalf("reset retained trailing recycled IDs: %v", got)
 			}
 			if got := create(direct); got != highest || !direct.Valid(got) {
 				t.Fatalf("direct create = #%d, want reused live #%d", got, highest)
@@ -64,8 +72,8 @@ func TestResetMaxObjectKeepsRecycledIDsConsistent(t *testing.T) {
 				t.Fatal(err)
 			}
 			s.ResetMaxObject()
-			if len(s.ids.recycled) != 1 || s.ids.recycled[0] != lower {
-				t.Fatalf("reset lost the interior recycled ID: %v", s.ids.recycled)
+			if got := recycled(); !slices.Equal(got, []types.ObjID{lower}) {
+				t.Fatalf("reset lost the interior recycled ID: %v", got)
 			}
 			if got := s.LowestFreeID(); got != lower || direct.Valid(got) {
 				t.Fatalf("LowestFreeID = #%d, want genuinely free interior slot #%d", got, lower)

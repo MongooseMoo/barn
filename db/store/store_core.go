@@ -221,8 +221,6 @@ type idAllocator struct {
 	// A retired identity stays reserved without retaining an object image.
 	issuedMu        sync.RWMutex
 	issuedAnonymous []anonymousIDRange
-	recycledMu      sync.Mutex    // guards recycled against concurrent decentralized recyclers
-	recycled        []types.ObjID // recycled numbered ids, offered again by LowestFreeID
 }
 
 type anonymousIDRange struct {
@@ -555,7 +553,6 @@ type Store struct {
 
 func NewStore() *Store {
 	s := &Store{
-		ids:      idAllocator{recycled: []types.ObjID{}},
 		history:  historyIndex{byID: make(map[types.ObjID][]objectHistory)},
 		waifs:    waifVersions{domain: new(types.WaifDomain)},
 		propPool: lockedPropPool{pool: newPropSharePool()},
@@ -605,17 +602,6 @@ func (s *Store) allocateAnonymousID() (types.ObjID, types.ErrorCode) {
 // identifying objects created during a task.
 func (s *Store) NextAnonymousID() types.ObjID {
 	return types.ObjID(min(s.ids.anonHighWater.Load(), math.MaxInt64-1) + 1)
-}
-
-// appendRecycledID records id as recycled, guarded by ids.recycledMu so a decentralized
-// recycle committer (holding only store.mu.RLock) does not race LowestFreeID's read.
-// Coarse recyclers append under store.mu.Lock (which excludes RLock committers), so the
-// two never run concurrently; ids.recycledMu serializes concurrent decentralized appends
-// and the RLock read.
-func (s *Store) appendRecycledID(id types.ObjID) {
-	s.ids.recycledMu.Lock()
-	s.ids.recycled = append(s.ids.recycled, id)
-	s.ids.recycledMu.Unlock()
 }
 
 // casMaxID raises *a to v when v is larger — a monotonic max safe under concurrent

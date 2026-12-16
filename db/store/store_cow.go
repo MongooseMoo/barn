@@ -490,16 +490,8 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 		if w.propShape || (w.recycle && w.old != nil) || numberedCreation {
 			propShapeDirty = true
 		}
-		if numberedCreation {
+		if numberedCreation || (w.recycle && w.old != nil) {
 			verbShapeDirty = true
-		}
-		if w.recycle {
-			// Only a numbered object that existed before can be in a memoized
-			// dispatch result.
-			if w.old != nil {
-				verbShapeDirty = true
-			}
-			s.appendRecycledID(id)
 		}
 		if w.created != nil {
 			// A reset may have rewound highWater since this transaction

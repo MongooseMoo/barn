@@ -626,19 +626,10 @@ func builtinNextRecycledObject(ctx *Execution, args []types.Value) types.Result 
 	if len(args) == 1 && start > store.DirectTxn().MaxObject() {
 		return types.Err(types.E_INVARG)
 	}
-	result := types.NewInt(0)
-	var reserved map[types.ObjID]bool
-	if ctx.RuntimeOptions.ProtectWaifSlots {
-		reserved = store.WaifSlots()
+	if id := store.NextRecycledID(start, ctx.RuntimeOptions.ProtectWaifSlots); id != types.ObjNothing {
+		return types.Ok(types.NewObj(id))
 	}
-	store.VisitRecycledObjects(start, func(id types.ObjID) bool {
-		if reserved[id] {
-			return true
-		}
-		result = types.NewObj(id)
-		return false
-	})
-	return types.Ok(result)
+	return types.Ok(types.NewInt(0))
 }
 
 func builtinRecreate(ctx *Execution, args []types.Value) types.Result {

@@ -5,15 +5,17 @@ tests:
     skip_if: "not option.PROTECT_WAIF_SLOTS"
     permission: wizard
     statement: |
-      c = create($nothing);
-      hole = create($nothing);
+      c = renumber(create($nothing));
+      hole = renumber(create($nothing));
+      target = create($nothing);
       add_verb(c, {player, "rxd", "make"}, {"this", "none", "this"});
       set_verb_code(c, 1, {"return new_waif();"});
       w = c:make();
       recycle(c);
       recycle(hole);
       result = {!!(c in recycled_objects()), next_recycled_object(c) == hole,
-                `recreate(c, $nothing) ! ANY', typeof(w) == WAIF};
+                `recreate(c, $nothing) ! ANY', typeof(w) == WAIF,
+                renumber(target) == hole};
       return result;
     expect:
-      value: [1, 1, E_INVARG, 1]
+      value: [1, 1, E_INVARG, 1, 1]

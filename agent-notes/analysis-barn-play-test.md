@@ -13,6 +13,10 @@ Implement the repairs from Daiverd's 19:36Z play test, with localhost and outbou
 
 # State
 
+PR #2284 contains the play-test work. CI shard 3 reported two failures in renumber_owner_reads.yaml. Stock Toast passed the three cases plus admission. The store chose a newly recycled #2 over checkpoint hole #1. Use one numeric scan for selection and renumbering and remove the runtime-only list and its mutex. Mongoose Toast passed the expanded WAIF selection check including renumber. Verify the repaired Barn against both profiles and rerun PR checks.
+
+For future latency work, the final-sound census counted 51130146 ticks after detection of superseded reads on losing attempts, or 46% of wasted ticks. This is a count-only opportunity, not a time saving. The four @go tasks lost 15 attempts and discarded 24619165 ticks.
+
 Local fixes on analysis/barn-play-test. The source checkpoint and Daiverd's logs were unavailable here. All play measurements below are from a disposable copy of mongoose.db.new.2026-12-15T2209 on Windows, player #2, in-process input worker, recording transport, listeners refused and outbound disabled. The default test still has physics and fire_stats_on. Sessions feed 30 lines one second apart, then sample for another five seconds. Timing uses first_output events, with p90 at the lower index of 0.9 times the sample span. Raw diagnostics stay private under .tmp/play/<run>. Separate runs do not have identical scheduled work.
 
 | Run | First replies | Median ms | p90 ms | Conflicts / attempts |
