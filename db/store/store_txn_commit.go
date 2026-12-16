@@ -471,14 +471,12 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 	if !exclusive {
 		isolationprobe.Pause("commit/timestamped")
 	}
-	// Task rows are validated and published under their own leaf lock, held
-	// from their validation through publication. It covers only that span, so
-	// it orders this commit against other task-row commits and adds no
-	// exclusion to the object commit above. Nothing is published yet, so a lost
-	// row validation here leaves no trace.
+	// Take all affected row shards before reserving a timestamp, keeping
+	// them until both object and row changes are visible. Nothing is
+	// published yet, so a lost row validation here leaves no trace.
 	if tx.taskReads.have || tx.taskWrites.have {
-		s.tasks.mu.Lock()
-		defer s.tasks.mu.Unlock()
+		mask := tx.lockTaskRows()
+		defer s.tasks.unlock(mask)
 		rowErr := types.E_NONE
 		tx.validateTaskReadsLocked(&rowErr)
 		if earlier && !tx.unobservedRowLocked() {
