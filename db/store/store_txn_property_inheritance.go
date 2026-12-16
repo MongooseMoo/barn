@@ -117,7 +117,7 @@ func (tx *StoreTxn) HasChparentDescendantPropertyConflict(objID types.ObjID, nam
 			return true
 		}
 		tx.markObjectRelationshipRead(current.id, current)
-		for _, childID := range current.children {
+		for _, childID := range current.children.ids() {
 			child := tx.object(childID)
 			if validLiveObject(child) && check(child) {
 				return true
@@ -315,7 +315,7 @@ func (tx *StoreTxn) walkPropertyDescendants(objID types.ObjID, anonymous bool, v
 			continue
 		}
 		tx.markObjectRelationshipRead(id, obj)
-		for _, childID := range obj.children {
+		for _, childID := range obj.children.ids() {
 			if !scratch.visited.add(childID) {
 				continue
 			}

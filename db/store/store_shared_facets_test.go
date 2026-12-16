@@ -22,8 +22,8 @@ func facetsOf(obj *Object) imageFacets {
 	f := imageFacets{
 		props:    make(map[string]Property),
 		order:    slices.Clone(obj.propOrder),
-		contents: slices.Clone(obj.contents),
-		children: slices.Clone(obj.children),
+		contents: obj.contents.copyIDs(),
+		children: obj.children.copyIDs(),
 	}
 	for name, prop := range obj.properties.all() {
 		f.props[name] = prop
@@ -74,12 +74,12 @@ func TestPrivateCopiesDoNotShareListCapacity(t *testing.T) {
 		if ec := d.MoveObject(things[inRoom], room, 0); ec != types.E_NONE {
 			t.Fatal(ec)
 		}
-		if live := s.load(room); cap(live.contents) > len(live.contents) {
+		if live := s.load(room); cap(live.contents.flat) > live.contents.len() {
 			inRoom++
 			break
 		}
 	}
-	if live := s.load(room); cap(live.contents) == len(live.contents) {
+	if live := s.load(room); cap(live.contents.flat) == live.contents.len() {
 		t.Fatalf("setup: published contents %v have no spare capacity", live.contents)
 	}
 	first, second := things[inRoom], things[inRoom+1]
@@ -105,11 +105,11 @@ func TestPrivateCopiesDoNotShareListCapacity(t *testing.T) {
 		if _, ec := d.CreateObject([]types.ObjID{parent}, 0); ec != types.E_NONE {
 			t.Fatal(ec)
 		}
-		if live := s.load(parent); cap(live.children) > len(live.children) {
+		if live := s.load(parent); cap(live.children.flat) > live.children.len() {
 			break
 		}
 	}
-	if live := s.load(parent); cap(live.children) == len(live.children) {
+	if live := s.load(parent); cap(live.children.flat) == live.children.len() {
 		t.Fatalf("setup: published children %v have no spare capacity", live.children)
 	}
 	tc, td := s.BeginSnapshot(0), s.BeginSnapshot(0)

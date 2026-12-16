@@ -58,18 +58,16 @@ const (
 	facetObject objectFacets = 1 << iota
 	facetProperties
 	facetPropOrder
-	facetContents
-	facetChildren
 	facetVerbs
 	// facetsAll is every facet a write can change in place. Parents,
 	// anonymousChildren and chparentChildren are only ever replaced whole.
-	facetsAll = facetObject | facetProperties | facetPropOrder | facetContents | facetChildren | facetVerbs
+	facetsAll = facetObject | facetProperties | facetPropOrder | facetVerbs
 )
 
 // mutableObject returns a txn-PRIVATE copy of the cached object whose own fields
 // (name, owner, flags, location, versions, counts) may be set, materializing it
 // (copy-on-write) if the cache holds a shared alias. A staging method that changes
-// a facet in place (the properties table, propOrder, contents, children, the verb
+// a facet in place (the properties table, propOrder, the verb
 // list or a verb node) obtains the object through mutableFacets naming that
 // facet instead, so the aliased published image is never written.
 func (tx *StoreTxn) mutableObject(objID types.ObjID) *Object {
@@ -134,12 +132,6 @@ func (tx *StoreTxn) ownFacets(objID types.ObjID, obj *Object, facets objectFacet
 	}
 	if missing&facetPropOrder != 0 {
 		obj.propOrder = slices.Clone(obj.propOrder)
-	}
-	if missing&facetContents != 0 {
-		obj.contents = slices.Clone(obj.contents)
-	}
-	if missing&facetChildren != 0 {
-		obj.children = slices.Clone(obj.children)
 	}
 	if missing&facetVerbs != 0 {
 		obj.verbList = sharedVerbList(obj.verbList)
@@ -321,8 +313,8 @@ func cloneObjectNonVerbState(obj *Object) *Object {
 	}
 	clone := *obj
 	clone.parents = append([]types.ObjID(nil), obj.parents...)
-	clone.children = append([]types.ObjID(nil), obj.children...)
-	clone.contents = append([]types.ObjID(nil), obj.contents...)
+	clone.children = obj.children.clone()
+	clone.contents = obj.contents.clone()
 	clone.propOrder = append([]string(nil), obj.propOrder...)
 
 	clone.properties = obj.properties.clone()

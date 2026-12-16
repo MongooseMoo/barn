@@ -462,6 +462,7 @@ const (
 	fkCallVerb
 	fkReturn
 	fkGetProp
+	fkKeyedConstant
 	fkDiv
 	fkLogical
 	fkForListColumns
@@ -509,6 +510,7 @@ var fastKinds = func() (t [256]uint8) {
 	t[bytecode.OP_RETURN], t[bytecode.OP_RETURN_NONE] = fkReturn, fkReturn
 	t[bytecode.OP_GET_PROP] = fkGetProp
 	t[bytecode.OP_GET_PROP_WIDE] = fkGetProp
+	t[bytecode.OP_GET_PROP_KEYED] = fkKeyedConstant
 	t[bytecode.OP_DIV] = fkDiv
 	t[bytecode.OP_AND_WIDE] = fkLogical
 	t[bytecode.OP_OR_WIDE] = fkLogical
@@ -999,13 +1001,6 @@ dispatch:
 				vm.Push(types.NewInt(int64(binary.BigEndian.Uint64(code[ip+1 : ip+9]))))
 				ip += 9
 				continue
-			case fkGetVar:
-				v := locals[code[ip+1]]
-				if !v.IsUnbound() {
-					vm.Push(v)
-					ip += 2
-					continue
-				}
 			case fkPush:
 				vm.Push(cur.Program.Constants[code[ip+1]])
 				ip += 2
@@ -1197,6 +1192,56 @@ dispatch:
 					ip += 2
 					continue
 				}
+			case fkKeyedConstant:
+				// A constant index has no effects between capture and use.
+				// Cache only a successful pair. At either tick boundary take
+				// the original instructions so saved stacks and PCs agree.
+				if ip+8 <= len(code) && code[ip+3] == byte(bytecode.OP_PUSH) &&
+					code[ip+5] == byte(bytecode.OP_INDEX_KEYED) &&
+					code[ip+1] == code[ip+6] && code[ip+2] == code[ip+7] &&
+					vm.Ticks+2 < vm.TickLimit && vm.Ticks&1023 < 1022 {
+					slot := ip % len(properties)
+					site := &properties[slot]
+					if propertyMask&(1<<slot) != 0 && site.hit(vm, cur, ip) {
+						vm.Ticks++ // hit charged the property; charge INDEX
+						ip += 8
+						continue
+					}
+					propertyMask = 0
+					err = vm.readKeyedConstantSite(cur, ip, site)
+					if err != nil {
+						if cur.IP == ip+8 {
+							ip, op = ip+5, bytecode.OP_INDEX_KEYED
+						}
+						goto executed
+					}
+					if site.program != nil {
+						propertyMask = 1 << slot
+					}
+					ip = cur.IP
+					continue
+				}
+			case fkGetVar:
+				v := locals[code[ip+1]]
+				if v.IsUnbound() {
+					break
+				}
+				// Fuse local receivers in the interpreter only. Canonical
+				// bytecode remains intact for coverage and saved continuations.
+				vm.Push(v)
+				ip += 2
+				op = bytecode.OpCode(code[ip])
+				if op == bytecode.OP_GET_PROP {
+					slot := ip % len(properties)
+					if propertyMask&(1<<slot) != 0 && properties[slot].hit(vm, cur, ip) {
+						ip += 2
+					}
+					continue
+				}
+				if op != bytecode.OP_CALL_VERB {
+					continue
+				}
+				fallthrough
 			case fkCallVerb:
 				// Frame changes bypass the generic property-site invalidation.
 				propertyMask = 0

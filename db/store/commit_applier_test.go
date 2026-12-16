@@ -295,7 +295,7 @@ func publishedState(s *Store, ids []types.ObjID) string {
 			continue
 		}
 		fmt.Fprintf(&b, "#%d name=%q owner=%d flags=%v recycled=%v loc=%d contents=%v parents=%v children=%v anon=%v order=%v defs=%d\n",
-			id, obj.name, obj.owner, obj.flags, obj.recycled, obj.location, obj.contents, obj.parents, obj.children,
+			id, obj.name, obj.owner, obj.flags, obj.recycled, obj.location, obj.contents.ids(), obj.parents, obj.children.ids(),
 			obj.anonymousChildren.ids(), obj.propOrder, obj.propDefsCount)
 		var props []string
 		for name, prop := range obj.properties.all() {

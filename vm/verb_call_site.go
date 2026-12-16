@@ -12,7 +12,8 @@ import (
 // verbCallSite is what a static OP_CALL_VERB keeps in its program's call-site
 // slot for its instruction. Programs are shared by every task running
 // them, so it is made once per slot and never changed; the program it last
-// compiled is swapped atomically as a whole.
+// compiled is swapped atomically as a whole. Keep two programs so an
+// alternating pair of receivers does not allocate a new record per call.
 //
 // The verb lookup is the store's (dbstore.VerbCallSite): each transaction
 // keeps its own record per site, so nothing per-transaction lives here. The
@@ -21,8 +22,22 @@ import (
 // code edit (committed, or staged by this very transaction) misses and
 // compiles the new source.
 type verbCallSite struct {
-	lookup  *dbstore.VerbCallSite
-	program atomic.Pointer[siteProgram]
+	lookup    *dbstore.VerbCallSite
+	program   atomic.Pointer[siteProgram]
+	alternate atomic.Pointer[siteProgram]
+	waif      atomic.Pointer[string]
+}
+
+func (site *verbCallSite) waifName(name string) string {
+	if site == nil {
+		return ":" + name
+	}
+	if cached := site.waif.Load(); cached != nil && (*cached)[1:] == name {
+		return *cached
+	}
+	prefixed := ":" + name
+	site.waif.Store(&prefixed)
+	return prefixed
 }
 
 type siteProgram struct {
@@ -67,10 +82,15 @@ func (site *verbCallSite) compile(c *compiler.Compiler, code []string, key sourc
 		if last := site.program.Load(); last != nil && last.compiler == c && last.key == key {
 			return last.program, nil
 		}
+		if other := site.alternate.Load(); other != nil && other.compiler == c && other.key == key {
+			return other.program, nil
+		}
 	}
 	program, diagnostics := c.CompileMOOWithKey(code, key)
 	if len(diagnostics) == 0 && key.IsSet() {
-		site.program.Store(&siteProgram{compiler: c, key: key, program: program})
+		if old := site.program.Swap(&siteProgram{compiler: c, key: key, program: program}); old != nil {
+			site.alternate.Store(old)
+		}
 	}
 	return program, diagnostics
 }
