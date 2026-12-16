@@ -18,7 +18,9 @@ FAULTS = ["property-reads", "scalar-reads", "verb-reads", "relationship-reads",
           "commit-exclusion", "valid-reads", "ring-reads", "map-key-metadata",
           "map-key-presence", "map-key-whole-read", "hot-map-carry",
           "hot-memo-guard", "property-scans", "property-shapes", "verb-scans",
-          "verb-memo", "players-read", "resolution-absence", "split-slice-prefix-unvalidated", "mocc-skip-locked-validation"]
+          "verb-memo", "players-read", "resolution-absence",
+          "split-slice-prefix-unvalidated", "mocc-skip-locked-validation", "map-alias-escape", "map-key-delete-rebase", "map-nested-rebase", "list-delta-rebase", "list-delta-escape", "counter-delta-rebase", "predicate-revalidate",
+          "waif-map-key-reads", "waif-map-key-rebase"]
 
 
 def verdict(output, history):

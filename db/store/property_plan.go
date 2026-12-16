@@ -1,0 +1,319 @@
+package store
+
+import (
+	"github.com/MongooseMoo/barn/internal/isolationprobe"
+	"github.com/MongooseMoo/barn/internal/slotop"
+	"github.com/MongooseMoo/barn/types"
+)
+
+// One projected read or discarded-result update. Operations on a slot are
+// replayed in program order, so a predicate after a delta sees that delta.
+type projection struct {
+	plan        *slotop.Plan
+	arg, second types.Value
+	value       types.Value
+	present     bool
+	limit       int
+}
+
+func (op projection) predicate(v types.Value) (bool, bool) {
+	switch op.plan.Kind {
+	case slotop.Compare:
+		if v.Type() == types.TYPE_INT && op.arg.Type() == types.TYPE_INT {
+			return op.plan.Compare.Test(v.Int(), op.arg.Int()), true
+		}
+	case slotop.Length:
+		if (v.Type() == types.TYPE_LIST || v.Type() == types.TYPE_MAP) && op.arg.Type() == types.TYPE_INT {
+			return op.plan.Compare.Test(int64(v.Len()), op.arg.Int()), true
+		}
+	case slotop.Member:
+		if v.Type() == types.TYPE_LIST && v.Len() <= 256 {
+			return v.SetIndex(op.arg) != 0, true
+		}
+	}
+	return false, false
+}
+
+func (op projection) leaf(v types.Value) (types.Value, bool, bool) {
+	if v.Type() != types.TYPE_MAP {
+		return types.None, false, false
+	}
+	inner, exists := v.MapGet(op.arg)
+	if !exists || inner.Type() != types.TYPE_MAP {
+		return types.None, false, false
+	}
+	val, present := inner.MapGet(op.second)
+	return val, present, true
+}
+
+func (op *projection) capture(v types.Value) bool {
+	switch op.plan.Kind {
+	case slotop.NestedRead, slotop.NestedSet:
+		var ok bool
+		op.value, op.present, ok = op.leaf(v)
+		return ok
+	case slotop.Delete, slotop.AliasSet:
+		return v.Type() == types.TYPE_MAP
+	case slotop.Add, slotop.Subtract:
+		return v.Type() == types.TYPE_INT && op.arg.Type() == types.TYPE_INT
+	case slotop.Append, slotop.SetAdd, slotop.SetRemove:
+		return v.Type() == types.TYPE_LIST
+	default:
+		var ok bool
+		op.present, ok = op.predicate(v)
+		return ok
+	}
+}
+
+// ProjectProperty only narrows values reached directly on numbered objects.
+// A write hint remains pending until the actual MOO setter consumes it.
+// Unwinds, quota errors, calls and boundaries may prevent consumption. A pending
+// hint always requires the exact original version at validation.
+func (tx *StoreTxn) ProjectProperty(id types.ObjID, name string, p *slotop.Plan, arg, second types.Value) (PropertyView, bool) {
+	if tx == nil || tx.direct || tx.store == nil || tx.liveMutated {
+		return PropertyView{}, false
+	}
+	if p.Escapes && !isolationprobe.Fault("map-alias-escape") {
+		return PropertyView{}, false
+	}
+	obj := tx.object(id)
+	if !validLiveObject(obj) || obj.anonymous {
+		return PropertyView{}, false
+	}
+	key, prop, ok := obj.properties.find(name)
+	if !ok || prop.clear {
+		return PropertyView{}, false
+	}
+	rk := propertyReadKey{objID: id, name: key}
+	if _, whole := tx.propertyReads.get(rk); whole {
+		return PropertyView{}, false
+	}
+	if s := tx.staged; s != nil {
+		if _, defined := s.propertyDefines[propertyWriteKey(rk)]; defined || s.createdObjects[id] != nil {
+			return PropertyView{}, false
+		}
+	}
+	st := tx.mapKeys[rk]
+	if st != nil && (st.pending != nil && p.Kind.Writes() || st.hasPendingBase || len(st.ops) >= 8) {
+		return PropertyView{}, false
+	}
+	if _, staged := tx.propertyWrites[propertyWriteKey(rk)]; staged && (st == nil || !st.hasDelta) {
+		return PropertyView{}, false
+	}
+	if p.Kind == slotop.Presence || p.Kind == slotop.AliasRead {
+		if prop.value.Type() != types.TYPE_MAP || st != nil && st.hasDelta {
+			return PropertyView{}, false
+		}
+		st = tx.mapKeyStateFor(id, key, prop)
+		if p.Kind == slotop.Presence {
+			st.observePresence(prop.value, arg, second.Truthy())
+		} else {
+			st.observe(prop.value, arg)
+		}
+		return prop.View(key), true
+	}
+	op := projection{plan: p, arg: arg, second: second}
+	if !op.capture(prop.value) {
+		return PropertyView{}, false
+	}
+	st = tx.mapKeyStateFor(id, key, prop)
+	if p.Guarded {
+		st.observe(prop.value, arg)
+		if _, present := prop.value.MapGet(arg); present {
+			return prop.View(key), true
+		}
+	}
+	if p.Kind.Writes() {
+		st.pending = &op
+	} else {
+		st.ops = append(st.ops, op)
+	}
+	return prop.View(key), true
+}
+
+func (tx *StoreTxn) WriteProjected(id types.ObjID, name string, p *slotop.Plan, value types.Value, limit int, check func(PropertyView) error) (types.Value, bool, error) {
+	if tx == nil || len(tx.mapKeys) == 0 {
+		return types.None, false, nil
+	}
+	rk := propertyReadKey{objID: id, name: propertyNameKey(name)}
+	st := tx.mapKeys[rk]
+	if st == nil || st.pending == nil || st.pending.plan != p {
+		return types.None, false, nil
+	}
+	if _, whole := tx.propertyReads.get(rk); whole {
+		return types.None, false, nil
+	}
+	obj := tx.object(id)
+	if !validLiveObject(obj) {
+		return types.None, false, nil
+	}
+	_, prop, ok := obj.properties.find(name)
+	if !ok || prop.clear || prop.value.Type() != value.Type() {
+		return types.None, false, nil
+	}
+	if err := check(prop.View(rk.name)); err != nil {
+		return types.None, true, err
+	}
+	if !st.acceptProjection(prop.value, value, limit) {
+		return types.None, false, nil
+	}
+	tx.clearLastPropWrite()
+	_, pw := tx.writeLocalSlot(id, obj, rk.name, prop, value)
+	if pw == nil && tx.propertyWrites[propertyWriteKey(rk)] == nil {
+		// A no-op against our snapshot may cease to be a no-op on another.
+		tx.degradeMapKey(rk, st, DegradeProjection)
+	}
+	return prop.value, true, nil
+}
+
+func (st *mapKeyState) acceptProjection(before, value types.Value, limit int) bool {
+	op := *st.pending
+	var ok bool
+	op.limit = limit
+	switch op.plan.Kind {
+	case slotop.Append:
+		if value.Len() < before.Len() {
+			return false
+		}
+		op.value = value.Slice(before.Len()+1, value.Len())
+	case slotop.AliasSet:
+		op.value, ok = value.MapGet(op.arg)
+		if !ok {
+			return false
+		}
+		st.observe(before, op.arg)
+	case slotop.NestedSet:
+		op.value, ok, _ = op.leaf(value)
+		if !ok {
+			return false
+		}
+	}
+	// In non-debug MOO a failed expression can flow into a setter as
+	// an error value. Accept only a result the operation actually produced.
+	if expected, valid := op.apply(before); !valid || !expected.Identical(value) {
+		return false
+	}
+	st.pending = nil
+	st.ops = append(st.ops, op)
+	st.hasDelta = true
+	return true
+}
+
+func (op projection) apply(v types.Value) (types.Value, bool) {
+	var next types.Value
+	switch op.plan.Kind {
+	case slotop.Add:
+		return types.NewInt(v.Int() + op.arg.Int()), true
+	case slotop.Subtract:
+		return types.NewInt(v.Int() - op.arg.Int()), true
+	case slotop.Append:
+		next = v
+		for _, e := range op.value.Elements() {
+			next = next.Append(e)
+		}
+	case slotop.SetAdd, slotop.SetRemove:
+		next = v
+		found := v.SetIndex(op.arg)
+		if op.plan.Kind == slotop.SetAdd {
+			if found != 0 {
+				return v, true
+			}
+			next = v.Append(op.arg)
+		} else if found != 0 {
+			next = v.DeleteAt(found)
+		}
+	case slotop.Delete:
+		var ok bool
+		if op.arg.Type() == types.TYPE_LIST {
+			var ec types.ErrorCode
+			next, _, ec = v.MapDeleteKeys(op.arg.Elements())
+			ok = ec == types.E_NONE
+		} else {
+			next, ok = v.MapDeleteIfPresent(op.arg)
+		}
+		if !ok {
+			return types.None, false
+		}
+	case slotop.AliasSet:
+		next = v.MapSet(op.arg, op.value)
+	case slotop.NestedSet:
+		inner, ok := v.MapGet(op.arg)
+		if !ok || inner.Type() != types.TYPE_MAP {
+			return types.None, false
+		}
+		inner = inner.MapSet(op.second, op.value)
+		if !op.fits(inner) {
+			return types.None, false
+		}
+		next = v.MapSet(op.arg, inner)
+	case slotop.NestedRead:
+		val, present, ok := op.leaf(v)
+		return v, ok && present == op.present && (!present || val.Identical(op.value))
+	default:
+		observed, ok := op.predicate(v)
+		return v, ok && (observed == op.present || isolationprobe.Fault("predicate-revalidate"))
+	}
+	return next, op.fits(next)
+}
+func (op projection) fits(v types.Value) bool {
+	return op.limit <= 0 || (!v.MayHoldFinalizable() && types.ValueBytes(v) <= op.limit)
+}
+
+func (st *mapKeyState) replay(v types.Value) (types.Value, bool) {
+	if st.pending != nil {
+		return types.None, false
+	}
+	for _, op := range st.ops {
+		var ok bool
+		v, ok = op.apply(v)
+		if !ok {
+			return types.None, false
+		}
+	}
+	return v, true
+}
+
+func (tx *StoreTxn) projectionsValid(st *mapKeyState, prop Property) bool {
+	if st.version == prop.version {
+		return true
+	}
+	if st.pending == nil && len(st.ops) == 0 {
+		return true
+	}
+	_, ok := st.replay(prop.value)
+	if tx.diag != nil {
+		c := &tx.store.conflicts
+		c.mu.Lock()
+		if ok {
+			c.projection.Rescued++
+		} else {
+			c.projection.Refused++
+		}
+		c.mu.Unlock()
+	}
+	return ok
+}
+
+func (st *mapKeyState) faultSkipReplay() bool {
+	for _, op := range st.ops {
+		switch op.plan.Kind {
+		case slotop.NestedSet:
+			if isolationprobe.Fault("map-nested-rebase") {
+				return true
+			}
+		case slotop.Delete:
+			if isolationprobe.Fault("map-key-delete-rebase") {
+				return true
+			}
+		case slotop.Append, slotop.SetAdd, slotop.SetRemove:
+			if isolationprobe.Fault("list-delta-rebase") {
+				return true
+			}
+		case slotop.Add, slotop.Subtract:
+			if isolationprobe.Fault("counter-delta-rebase") {
+				return true
+			}
+		}
+	}
+	return false
+}

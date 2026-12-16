@@ -512,6 +512,12 @@ func (tx *StoreTxn) FlushStagedToLive() types.ErrorCode {
 	// A flush publishes the staged values as they are; a keyed write publishes
 	// its whole view, as any staged write does here.
 	tx.degradeMapKeysVia(DegradeFlush)
+	// This path publishes staged WAIF images without replaying deltas.
+	for _, image := range tx.waifs {
+		if image.projection != nil {
+			image.whole = true
+		}
+	}
 	writes := tx.writesByObject()
 	tx.store.mu.Lock()
 	errCode := types.E_NONE

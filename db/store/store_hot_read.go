@@ -309,7 +309,7 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 		return nil
 	}
 	for _, st := range tx.mapKeys {
-		if st.hasPendingBase {
+		if st.hasPendingBase || st.pending != nil || st.hasDelta {
 			// The writeback of a keyed assignment in flight would find a slot that
 			// no longer holds its base and stage a whole write built on the old map.
 			return nil
@@ -391,6 +391,7 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 		next.waifs = make(map[types.WaifIdentity]*waifTxnImage, len(tx.waifs))
 		for id, image := range tx.waifs {
 			next.waifs[id] = &waifTxnImage{
+				whole: true,
 				value: image.value, base: image.base, staged: maps.Clone(image.staged), names: maps.Clone(image.names), invalidClass: image.invalidClass,
 			}
 		}
@@ -400,6 +401,7 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 	for rkey, st := range tx.mapKeys {
 		c := *st
 		c.reads, c.written = slices.Clone(st.reads), slices.Clone(st.written)
+		c.ops = slices.Clone(st.ops)
 		if isolationprobe.Fault("hot-map-carry") {
 			c.reads = nil // omit the observations made before the hot renewal
 		}
@@ -410,7 +412,7 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 		// not reported yet holds the old map, so the slot must not have moved.
 		if obj := next.object(rkey.objID); validLiveObject(obj) {
 			if _, prop, ok := obj.properties.find(rkey.name); ok {
-				if c.pendingReads > 0 && !types.SameMapValue(prop.value, c.baseline) {
+				if prop.value.Type() != c.baseline.Type() || c.pendingReads > 0 && !types.SameMapValue(prop.value, c.baseline) {
 					next.Release()
 					return nil
 				}

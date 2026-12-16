@@ -23,7 +23,7 @@ func elleMapPermissionHistories(t *testing.T, store *dbstore.Store, recorder *el
 	t.Helper()
 	fault := isolationprobe.ActiveFault()
 	switch fault {
-	case "", "map-key-metadata", "map-key-presence", "map-key-whole-read", "split-slice-prefix-unvalidated", "mocc-skip-locked-validation":
+	case "", "map-key-metadata", "map-key-presence", "map-key-whole-read", "split-slice-prefix-unvalidated", "mocc-skip-locked-validation", "map-alias-escape", "map-key-delete-rebase", "map-nested-rebase", "list-delta-rebase", "list-delta-escape", "counter-delta-rebase", "predicate-revalidate", "waif-map-key-reads", "waif-map-key-rebase":
 	default:
 		// Existing faults retain their own bounded witness schedules. Running
 		// unrelated scenarios under them can corrupt later fixture state.
@@ -32,8 +32,69 @@ func elleMapPermissionHistories(t *testing.T, store *dbstore.Store, recorder *el
 	cases := []struct {
 		name, setup, read, write string
 		afterMarker              string
-		ordinary                 bool
+		// Blind updates cannot observe the competing row until after commit.
+		// The marker orders their publication after the writer, so a final
+		// observer missing the writer's token witnesses the lost update.
+		blind, final string
+		ordinary     bool
 	}{
+		{
+			name:  "waif-map-key-reads",
+			setup: `w=#0:make_waif();w.data=["a" -> {}, "b" -> {}];#0.MAP=w;`,
+			read:  `w=#0.MAP; v=w.data["b"];`,
+			write: `w=#0.MAP; w.data["b"]={TOKEN};`,
+		},
+		{
+			name:  "waif-map-key-rebase",
+			setup: `w=#0:make_waif();w.data=["a" -> {}, "b" -> {}];#0.MAP=w;`,
+			blind: `w=#0.MAP; w.data["a"]={TEMP};`,
+			write: `w=#0.MAP; w.data["b"]={TOKEN};`,
+			final: `w=#0.MAP; v=w.data["b"];`,
+		},
+		{
+			name:  "map-alias-escape",
+			read:  `saved=#0.MAP; a=saved["a"]; v=saved["b"];`,
+			write: `#0.MAP["b"]={TOKEN};`,
+		},
+		{
+			name:  "predicate-revalidate",
+			setup: `#0.MAP=5;`,
+			read:  `if (#0.MAP>=6) v={TOKEN}; else v={}; endif`,
+			write: `#0.MAP=6;`,
+		},
+		{
+			name:  "list-delta-escape",
+			setup: `#0.MAP={};`,
+			read:  `#0.MAP={@#0.MAP,TEMP}; v=(TOKEN in #0.MAP) ? {TOKEN} | {};`,
+			write: `#0.MAP={TOKEN};`,
+		},
+		{
+			name:  "list-delta-rebase",
+			setup: `#0.MAP={};`,
+			blind: `#0.MAP=setadd(#0.MAP,TEMP);`,
+			write: `#0.MAP={@#0.MAP,TOKEN};`,
+			final: `v=(TOKEN in #0.MAP) ? {TOKEN} | {};`,
+		},
+		{
+			name:  "counter-delta-rebase",
+			setup: `#0.MAP=0;`,
+			blind: `#0.MAP=#0.MAP+1;`,
+			write: `#0.MAP=#0.MAP+2;`,
+			final: `v=(#0.MAP>=2) ? {TOKEN} | {};`,
+		},
+		{
+			name:  "map-key-delete-rebase",
+			blind: `#0.MAP=mapdelete(#0.MAP,"a");`,
+			write: `#0.MAP["b"]={TOKEN};`,
+			final: `v=#0.MAP["b"];`,
+		},
+		{
+			name:  "map-nested-rebase",
+			setup: `#0.MAP=[1 -> ["a" -> {}, "b" -> {}]];`,
+			blind: `#0.MAP[1]["a"]={TEMP};`,
+			write: `#0.MAP[1]["b"]={TOKEN};`,
+			final: `v=#0.MAP[1]["b"];`,
+		},
 		{
 			name:  "map-keyed-vs-whole",
 			read:  `v=#0.MAP["a"];`,
@@ -96,6 +157,10 @@ func elleMapPermissionHistories(t *testing.T, store *dbstore.Store, recorder *el
 	var keys []string
 	for i, scenario := range cases {
 		switch fault {
+		case "map-alias-escape", "map-key-delete-rebase", "map-nested-rebase", "list-delta-rebase", "list-delta-escape", "counter-delta-rebase", "predicate-revalidate", "waif-map-key-reads", "waif-map-key-rebase":
+			if scenario.name != fault {
+				continue
+			}
 		case "map-key-metadata":
 			if scenario.name != "map-permission-revoke" && scenario.name != "map-owner-revoke" {
 				continue
@@ -168,9 +233,13 @@ func elleMapPermissionHistories(t *testing.T, store *dbstore.Store, recorder *el
 			id := int64(900000 + i*10)
 			setup := fmt.Sprintf(`add_property(#0,%q,["a" -> {},"b" -> {}],{#0,"rw"}); add_property(#0,%q,{},{#0,"rw"});`, mapName, markerName)
 			elleDrain(t, rt, []*Task{elleTask(t, rt, id, strings.Join([]string{setup, replace.Replace(scenario.setup)}, "\n"))})
+			before, after := replace.Replace(scenario.read)+fmt.Sprintf(` elle_observe("r",%q,v);`, row), replace.Replace(scenario.read)
+			if scenario.blind != "" {
+				before, after = replace.Replace(scenario.blind), replace.Replace(scenario.final)
+			}
 			reader := elleTask(t, rt, id+1, strings.Join([]string{
-				replace.Replace(scenario.read),
-				fmt.Sprintf(`elle_observe("r",%q,v); elle_map_step(1); m=#0.%s; elle_observe("r",%q,m); #0.%s={@m,%d}; elle_observe("append",%q,%d);`, row, markerName, marker, markerName, token+1, marker, token+1),
+				before,
+				fmt.Sprintf(`elle_map_step(1); m=#0.%s; elle_observe("r",%q,m); #0.%s={@m,%d}; elle_observe("append",%q,%d);`, markerName, marker, markerName, token+1, marker, token+1),
 				scenario.afterMarker,
 			}, "\n"))
 			if scenario.ordinary {
@@ -189,9 +258,13 @@ func elleMapPermissionHistories(t *testing.T, store *dbstore.Store, recorder *el
 			if reserving && isolationprobe.Snapshot()["reserved-retry"] <= reservations {
 				t.Fatal("the stale attempt never reserved its key")
 			}
+			expected := fmt.Sprintf("{%d}", token)
+			if fault != "" && scenario.blind != "" {
+				expected = "{}"
+			} // the faulty stale overwrite must lose the token
 			final := elleTask(t, rt, id+3, strings.Join([]string{
-				replace.Replace(scenario.read),
-				fmt.Sprintf(`elle_observe("r",%q,v); if (!equal(v,{%d})) raise(E_INVARG); endif elle_observe("r",%q,#0.%s);`, row, token, marker, markerName),
+				after,
+				fmt.Sprintf(`elle_observe("r",%q,v); if (!equal(v,%s)) raise(E_INVARG); endif elle_observe("r",%q,#0.%s);`, row, expected, marker, markerName),
 			}, "\n"))
 			if scenario.ordinary {
 				final.Owner, final.Programmer = 47, 47

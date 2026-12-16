@@ -204,6 +204,7 @@ type ConflictCount struct {
 // Keys, so a renewed slot that never lost has no key row. All of these stay
 // empty unless tracking is on.
 type ConflictCensus struct {
+	Projection          ProjectionCounts
 	LostTxns            uint64
 	RefusedRenewals     uint64
 	Keys                []ConflictCount
@@ -228,12 +229,16 @@ type conflictKey struct {
 	name  string
 }
 
+// ProjectionCounts records validation attempts on changed versions.
+type ProjectionCounts struct{ Rescued, Refused, Rebased uint64 }
+
 type conflictCensus struct {
-	mu       sync.Mutex
-	lost     uint64
-	refused  uint64
-	keys     map[conflictKey]*ConflictCount
-	overflow ConflictCount
+	projection ProjectionCounts
+	mu         sync.Mutex
+	lost       uint64
+	refused    uint64
+	keys       map[conflictKey]*ConflictCount
+	overflow   ConflictCount
 	// tracking has transactions sample the clock at their property reads for
 	// the census (SetConflictCensusTracking).
 	tracking atomic.Bool
@@ -388,6 +393,7 @@ func (s *Store) ConflictCensus() ConflictCensus {
 	census := &s.conflicts
 	census.mu.Lock()
 	out := ConflictCensus{
+		Projection:          census.projection,
 		LostTxns:            census.lost,
 		RefusedRenewals:     census.refused,
 		Keys:                make([]ConflictCount, 0, len(census.keys)),
@@ -484,6 +490,7 @@ func (s *Store) ResetConflictCensus() {
 	census.mu.Lock()
 	defer census.mu.Unlock()
 	census.lost, census.refused = 0, 0
+	census.projection = ProjectionCounts{}
 	census.keys = nil
 	census.overflow = ConflictCount{}
 	census.attempts = [maxSliceAttempts + 1]uint64{}

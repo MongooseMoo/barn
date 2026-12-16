@@ -260,6 +260,15 @@ reject the resulting append history with an anomaly witness:
 | `map-key-whole-read` | promotion to a whole-property read after a keyed write | whole-map observation after writing another entry |
 | `split-slice-prefix-unvalidated` | property validation at the I/O prefix commit | a held reader appends a marker immediately before sqlite_open while a marker reader changes the first row |
 | `mocc-skip-locked-validation` | validation of a property reserved by a retry | a second input changes the reserved key after reading the retry's marker |
+| `map-alias-escape` | whole read when an alias has another use | held reader of two entries via one local |
+| `map-key-delete-rebase` | deletion rebased on the live map | disjoint insertion and deletion |
+| `map-nested-rebase` | nested update rebased on the live map | two inner keys |
+| `list-delta-rebase` | set addition rebased on the current list | addition and append |
+| `list-delta-escape` | whole list read after a blind update | held membership index reader |
+| `counter-delta-rebase` | applying the increment to the current integer | two increments of different sizes |
+| `predicate-revalidate` | check that an observed numeric bound still holds | held reader and a writer crossing the threshold |
+| `waif-map-key-reads` | WAIF override entry dependency | held WAIF reader and same-key writer |
+| `waif-map-key-rebase` | replaying the WAIF entry on the current override | two WAIF map keys |
 | `hot-map-carry` | cloning keyed reads into the transaction renewed at a stale hot read | held map/hot-property pair |
 | `hot-memo-guard` | checking dispatch shape changes since the pre-renewal snapshot | held missing-dispatch/hot-property pair |
 | `property-scans` | validation of enumerated property definitions | definition enumeration/add pair |

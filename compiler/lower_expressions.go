@@ -236,6 +236,7 @@ func (c *lowerer) compileBuiltinCall(n *ir.BuiltinCallExpr) error {
 	if prop, ok := keyedMaphaskeyProperty(n); ok {
 		return c.compileKeyedMaphaskey(prop, n.Args[1], funcID)
 	}
+	c.planPresence(n, funcID)
 
 	argc, err := c.compileCallArgs(n.Args)
 	if err != nil {
@@ -247,6 +248,7 @@ func (c *lowerer) compileBuiltinCall(n *ir.BuiltinCallExpr) error {
 }
 
 func (c *lowerer) compileIndex(n *ir.IndexExpr) error {
+	c.planNestedRead(n)
 	if prop, ok := n.Expr.(*ir.PropertyExpr); ok && prop.Property != "" && !containsIndexBoundary(n.Index) {
 		return c.compileKeyedPropertyIndex(prop, n.Index)
 	}
@@ -292,11 +294,13 @@ func (c *lowerer) compileKeyedPropertyIndex(prop *ir.PropertyExpr, index ir.Expr
 		return err
 	}
 	name := uint16(c.addConstant(types.NewStr(prop.Property)))
+	c.emitPropertyPlan(prop)
 	c.emit(bytecode.OP_GET_PROP_KEYED)
 	c.emitShort(name)
 	if err := c.compileNode(index); err != nil {
 		return err
 	}
+	c.emitPropertyPlan(prop)
 	c.emit(bytecode.OP_INDEX_KEYED)
 	c.emitShort(name)
 	return nil
@@ -390,6 +394,7 @@ func (c *lowerer) compileProperty(n *ir.PropertyExpr) error {
 
 	if n.Property != "" {
 		// Static property: obj.prop
+		c.emitPropertyPlan(n)
 		c.emitStaticNameOperation(bytecode.OP_GET_PROP, bytecode.OP_GET_PROP_WIDE, n.Property)
 	} else if n.PropertyExpr != nil {
 		// Dynamic property: obj.(expr)
