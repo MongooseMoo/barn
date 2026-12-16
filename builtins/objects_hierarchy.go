@@ -617,26 +617,24 @@ func builtinNextRecycledObject(ctx *Execution, args []types.Value) types.Result 
 		}
 	}
 
-	var id types.ObjID
-	if ctx.LiveStoreMutated {
+	tx := readTxn(ctx)
+	if tx.RequireReadTracking() {
+		ctx.ConflictRetryRequested = true
+		return abortedAttempt()
+	}
+	// A prior coarse read (for example recycled_objects) can own the
+	// exclusive gate without having mutated live state. Flush topology and
+	// read the live directory under that hold. A later reset_max_object in
+	// this same task must not invalidate an already serialized answer.
+	if ctx.LiveStoreMutated || tx.IsCommitGateExempt() {
 		if res, ok := beforeCoarse(ctx, "next_recycled_object"); !ok {
 			return res
 		}
-		if len(args) == 1 && start > store.DirectTxn().MaxObject() {
-			return types.Err(types.E_INVARG)
-		}
-		id = store.NextRecycledID(start, ctx.RuntimeOptions.ProtectWaifSlots)
-	} else {
-		var ec types.ErrorCode
-		tx := readTxn(ctx)
-		if tx.RequireReadTracking() {
-			ctx.ConflictRetryRequested = true
-			return abortedAttempt()
-		}
-		id, ec = tx.NextRecycledID(start, ctx.RuntimeOptions.ProtectWaifSlots)
-		if ec != types.E_NONE {
-			return types.Err(ec)
-		}
+		tx = store.DirectTxn()
+	}
+	id, ec := tx.NextRecycledID(start, ctx.RuntimeOptions.ProtectWaifSlots)
+	if ec != types.E_NONE {
+		return types.Err(ec)
 	}
 	if id != types.ObjNothing {
 		return types.Ok(types.NewObj(id))
@@ -700,7 +698,7 @@ func builtinRecreate(ctx *Execution, args []types.Value) types.Result {
 		ctx.ConflictRetryRequested = true
 		return abortedAttempt()
 	}
-	if !ctx.LiveStoreMutated {
+	if !ctx.LiveStoreMutated && !tx.IsCommitGateExempt() {
 		if handled, ec := tx.RecreateNumberedObject(obj.ID(), parent, owner, ctx.RuntimeOptions.ProtectWaifSlots); handled {
 			if ec != types.E_NONE {
 				return types.Err(ec)

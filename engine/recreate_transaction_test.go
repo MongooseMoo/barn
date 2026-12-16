@@ -96,3 +96,17 @@ func TestTransactionalRecreateProtectsWaifSlots(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// A coarse read has already taken the exclusive gate here. A subsequent
+// reset changes the meaning of the earlier scan even without changing the
+// tombstone. That earlier answer must survive this same task's reset.
+func TestRecycledSlotReadBeforeOwnReset(t *testing.T) {
+	for _, protect := range []bool{false, true} {
+		rt := NewRuntimeWithOptions(protectedRedirectStore(t), config.Options{ProtectWaifSlots: protect})
+		got := rt.EvalCommandOutput(2, "n = create(#-1); recycle(n); recycled_objects(); before = next_recycled_object(n); reset_max_object(); after = `next_recycled_object(n) ! ANY'; return {before == n, after, create(#-1) == n};")
+		rt.Stop()
+		if got != "{1, {1, E_INVARG, 1}}" {
+			t.Fatalf("protect=%t: %s", protect, got)
+		}
+	}
+}
