@@ -882,7 +882,7 @@ func (s *Runtime) drainForks(t *task.State, bcVM *vm.VM, result types.Result) ty
 	return result
 }
 
-// ExecuteVerbTaskSync creates and immediately runs a command verb task on the runtime goroutine.
+// ExecuteVerbTaskSync creates a command verb task and waits for its first slice.
 func (s *Runtime) ExecuteVerbTaskSync(player types.ObjID, match *command.VerbMatch, cmd *command.ParsedCommand, outputSuffix string) error {
 	return s.ExecuteVerbTaskSyncWithStart(player, match, cmd, outputSuffix, nil)
 }
@@ -898,10 +898,6 @@ func (w *CommandWorker) ExecuteVerbTaskSyncWithStart(player types.ObjID, match *
 }
 
 func (s *Runtime) executeVerbTaskSync(player types.ObjID, match *command.VerbMatch, cmd *command.ParsedCommand, outputSuffix string, onStart func(int64), worker *CommandWorker) error {
-	var cpu *task.CPUWorker
-	if worker != nil {
-		cpu = worker.clock()
-	}
 	scope, admissionErr := s.enterInput(player, false)
 	if admissionErr != nil {
 		return admissionErr
@@ -955,8 +951,7 @@ func (s *Runtime) executeVerbTaskSync(player types.ObjID, match *command.VerbMat
 		onStart(t.ID)
 	}
 
-	// Run synchronously on the runtime goroutine.
-	_, err := s.runTaskAdmittedWithContext(t, scope, true, nil, nil, cpu)
+	_, err := s.runCommandSlice(t, scope, worker)
 	s.settleTaskResult(t, err)
 	if handoff != nil && err == nil {
 		select {

@@ -38,7 +38,11 @@ type scheduler struct {
 	ctx         context.Context
 	cancel      context.CancelFunc
 
-	// Slots taken by Dispatch. A task in a lane excludes only that lane.
+	// Dispatch and admitted inputs share these workers. Soft affinity can
+	// overflow, but the original hard fork lanes always exclude each other.
+	pool          []dispatchWorker
+	rooms         map[types.ObjID]*affinityLane
+	affinity      func(*Task) AffinityKey
 	inFlight      int
 	lanesInFlight map[any]bool
 	lane          func(*Task) any
@@ -67,6 +71,8 @@ func newWorkerScheduler(workerCount int, retryable func(*Task) bool, run func(*T
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &scheduler{workers: workerCount, retryable: retryable, run: run, work: make(chan workItem), ctx: ctx, cancel: cancel, lanesInFlight: make(map[any]bool),
 		inputClocks: make(chan struct{}, workerCount),
+		pool:        make([]dispatchWorker, workerCount),
+		rooms:       make(map[types.ObjID]*affinityLane),
 		flights:     make(map[int64]*Task), yieldBarriers: make(map[*Task]int64)}
 	heap.Init(&s.waiting)
 	for range workerCount {
@@ -102,7 +108,19 @@ func (s *scheduler) worker() {
 }
 
 // Stop deterministically joins all workers.
-func (s *scheduler) Stop() { s.cancel(); s.wg.Wait() }
+func (s *scheduler) Stop() {
+	s.mu.Lock()
+	if s.ctx.Err() == nil {
+		s.cancel()
+		for i := range s.pool {
+			if ch := s.pool[i].work; ch != nil {
+				close(ch)
+			}
+		}
+	}
+	s.mu.Unlock()
+	s.wg.Wait()
+}
 
 // SetOrdering is configured at runtime construction, before dispatch starts.
 func (s *scheduler) SetOrdering(order func([]*Task)) { s.order = order }
@@ -303,68 +321,99 @@ func (s *scheduler) ReadyBatch(now time.Time, catalog []*Task) []*Task {
 // not wait for an unrelated long slice to end. done runs after each task's
 // slice, once the scheduler has released its slot.
 func (s *scheduler) Dispatch(now time.Time, catalog []*Task, claim func(*Task) bool, done func(schedulerResult)) int {
-	type started struct {
-		task   *Task
-		lane   any
-		flight int64
-	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ctx.Err() != nil {
+		return 0
+	}
 	ready := s.readyLocked(now, catalog)
 	if s.order != nil {
 		s.order(ready)
 	}
-	var starting []started
+	for _, l := range s.rooms {
+		l.depth = 0
+	}
+	before := s.inFlight
+	start := len(s.pending)
+	overflow := false
 	for _, t := range ready {
 		lane := s.laneOf(t)
 		if s.heldLocked(lane) || s.yieldHeldLocked(t) || t.Held() {
 			s.pending = append(s.pending, t)
 			continue
 		}
-		if !claim(t) {
+		key := s.keyOf(t)
+		if l := s.rooms[key.ID]; l != nil {
+			l.depth++
+			if l.waiting.IsZero() {
+				l.waiting = now
+			}
+			overflow = overflow || l.overflow(now)
+			s.pending = append(s.pending, t)
 			continue
 		}
-		delete(s.yieldBarriers, t)
-		s.inFlight++
-		if lane != nil {
-			s.lanesInFlight[lane] = true
-		}
-		s.flightSeq++
-		s.flights[s.flightSeq] = t
-		starting = append(starting, started{task: t, lane: lane, flight: s.flightSeq})
+		s.dispatchLocked(t, lane, key, claim, done)
 	}
-	s.wg.Add(len(starting))
-	s.mu.Unlock()
-	for _, item := range starting {
-		// A dispatch callback can synchronously run a batch, so keep
-		// these slots independent from Run's workers. A commit yield
-		// stays on this goroutine and reuses its thread clock.
-		go func() {
-			defer s.wg.Done()
-			var cpu task.CPUWorker
-			defer cpu.Close()
-			for {
-				err := s.run(item.task, &cpu)
-				unheld := s.commitYieldUnheld(item.task)
-				s.mu.Lock()
-				delete(s.flights, item.flight)
-				if unheld && s.claimCommitYieldLocked(item.task, claim) {
-					// The slot and lane stay taken; the next slice is a new flight.
-					s.flightSeq++
-					item.flight = s.flightSeq
-					s.flights[item.flight] = item.task
-					s.mu.Unlock()
-					done(schedulerResult{Task: item.task, Err: err})
-					continue
-				}
-				s.inFlight--
-				delete(s.lanesInFlight, item.lane)
-				s.mu.Unlock()
-				done(schedulerResult{Task: item.task, Err: err})
-				return
+	// Offer spare workers to independent rooms first. Only then split
+	// crowded rooms, in the same admission order, respecting hard lanes.
+	if overflow && s.inFlight < s.workers {
+		pending := s.pending[:start]
+		for _, t := range s.pending[start:] {
+			key := s.keyOf(t)
+			l := s.rooms[key.ID]
+			lane := s.laneOf(t)
+			if l == nil || !l.overflow(now) || s.heldLocked(lane) || s.yieldHeldLocked(t) || t.Held() {
+				pending = append(pending, t)
+				continue
 			}
-		}()
+			s.dispatchLocked(t, lane, key, claim, done)
+			l.depth--
+		}
+		clear(s.pending[len(pending):])
+		s.pending = pending
 	}
-	return len(starting)
+	for _, l := range s.rooms {
+		if l.depth == 0 {
+			l.waiting = time.Time{}
+		}
+	}
+	return s.inFlight - before
+}
+
+func (s *scheduler) dispatchLocked(t *Task, lane any, key AffinityKey, claim func(*Task) bool, done func(schedulerResult)) {
+	if !claim(t) {
+		return
+	}
+	delete(s.yieldBarriers, t)
+	if lane != nil {
+		s.lanesInFlight[lane] = true
+	}
+	s.flightSeq++
+	s.flights[s.flightSeq] = t
+	s.startLocked(dispatchItem{task: t, lane: lane, key: key, flight: s.flightSeq, claim: claim, done: done})
+}
+
+func (s *scheduler) runDispatched(w *dispatchWorker, item dispatchItem, cpu *task.CPUWorker) {
+	for {
+		err := s.run(item.task, cpu)
+		unheld := s.commitYieldUnheld(item.task)
+		s.mu.Lock()
+		delete(s.flights, item.flight)
+		if unheld && s.claimCommitYieldLocked(item.task, item.claim) {
+			// The slot and lane stay taken; the next slice is a new flight.
+			s.flightSeq++
+			item.flight = s.flightSeq
+			s.flights[item.flight] = item.task
+			s.mu.Unlock()
+			item.done(schedulerResult{Task: item.task, Err: err})
+			continue
+		}
+		delete(s.lanesInFlight, item.lane)
+		s.releaseLocked(w, item.key)
+		s.mu.Unlock()
+		item.done(schedulerResult{Task: item.task, Err: err})
+		return
+	}
 }
 
 // commitYieldUnheld reports whether t is a player's command whose slice just
@@ -597,6 +646,14 @@ func (s *scheduler) NextWake(now time.Time, catalog []*Task) time.Time {
 		// A held task is woken by its signal's scan request, not a timer.
 		if t.Held() {
 			return
+		}
+		if l := s.rooms[s.keyOf(t).ID]; l != nil && !at.After(now) {
+			if l.active >= crowdMaxWidth {
+				return
+			}
+			if !l.waiting.IsZero() && !l.overflow(now) {
+				at = l.waiting.Add(crowdShedWait)
+			}
 		}
 		if next.IsZero() || at.Before(next) {
 			next = at
