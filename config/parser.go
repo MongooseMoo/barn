@@ -27,6 +27,7 @@ func Parse(r io.Reader, source string) (Options, error) {
 	admission := map[string]*int{
 		"ADMISSION_LIMIT":             &options.AdmissionLimit,
 		"ADMISSION_PRINCIPAL_LIMIT":   &options.AdmissionPrincipalLimit,
+		"ADMISSION_COMMAND_YIELD_MS":  &options.AdmissionCommandYieldMS,
 		"ADMISSION_INPUT_WEIGHT":      &options.AdmissionInputWeight,
 		"ADMISSION_BACKGROUND_WEIGHT": &options.AdmissionBackgroundWeight,
 		"ADMISSION_ANONYMOUS_WEIGHT":  &options.AdmissionAnonymousWeight,

@@ -145,9 +145,10 @@ type State struct {
 	holdUntil        <-chan struct{}
 	executionActive  bool // runtime-owned physical execution lease
 	readHandoff      chan struct{}
-	admissionPending bool // selected by one dispatcher, not yet executing
-	pendingInput     int  // injected events that have not finished their first slice
-	waitingForInput  bool // only a zero-delay continuation observes this fence
+	inputHandoff     chan struct{} // connection waiting through immediately requeued slices
+	admissionPending bool          // selected by one dispatcher, not yet executing
+	pendingInput     int           // injected events that have not finished their first slice
+	waitingForInput  bool          // only a zero-delay continuation observes this fence
 	// commitYield marks a slice that ended at a yin() only to commit
 	// (builtins yinCommitTicks): not a MOO suspension, so the task keeps its
 	// dispatch slot for its next slice.
@@ -513,7 +514,11 @@ func (t *State) setExecutionActiveLocked(active bool) {
 }
 
 func (t *State) noteSettledLocked(was bool) {
-	if now := t.SettledLocked(); now != was && t.settlement != nil {
+	now := t.SettledLocked()
+	if now {
+		t.releaseInputLocked()
+	}
+	if now != was && t.settlement != nil {
 		t.settlement.TaskSettled(now, t.cancelRequested)
 	}
 }
@@ -616,6 +621,11 @@ func (t *State) SetExecutionActive(active bool) {
 		if t.readHandoff != nil {
 			close(t.readHandoff)
 			t.readHandoff = nil
+		}
+		// Timers and reads return the connection to the player. Never
+		// wait on input or disconnect work this worker must process.
+		if t.Status != TaskQueued || t.waitingForInput || t.holdUntil != nil {
+			t.releaseInputLocked()
 		}
 		t.setReadierLocked(nil)
 		t.publishParkedWakeLocked()
@@ -1008,6 +1018,20 @@ func (t *State) PrepareYieldRequeue(sequence int64, now time.Time) {
 		t.WakeTime = now
 	}
 	t.setQueueSeqLocked(sequence)
+}
+
+// TrackInputHandoff is called before registering a new command. The signal
+// closes on completion or the first suspension that cannot resume at once.
+func (t *State) TrackInputHandoff() <-chan struct{} {
+	t.inputHandoff = make(chan struct{})
+	return t.inputHandoff
+}
+
+func (t *State) releaseInputLocked() {
+	if t.inputHandoff != nil {
+		close(t.inputHandoff)
+		t.inputHandoff = nil
+	}
 }
 
 // MarkCommitYield records that the current slice is ending at a yin() that

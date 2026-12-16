@@ -24,7 +24,9 @@ type Options struct {
 	// Operator-owned directory of pure WIT components. Empty disables loading.
 	WASMDirectory string
 	// Zero selects the runtime default; these affect scheduling, not MOO semantics.
-	AdmissionLimit, AdmissionPrincipalLimit         int
+	AdmissionLimit, AdmissionPrincipalLimit int
+	// Maximum wait for an immediately requeued command on the same connection.
+	AdmissionCommandYieldMS                         int
 	AdmissionInputWeight, AdmissionBackgroundWeight int
 	AdmissionAnonymousWeight, AdmissionSystemWeight int
 	// Page cache given to each sqlite_open() handle, in KiB. Zero selects
@@ -75,7 +77,7 @@ func DefaultOptions() Options {
 
 // Validate checks whether the option set is internally consistent.
 func (o Options) Validate() error {
-	for _, value := range []int{o.AdmissionLimit, o.AdmissionPrincipalLimit, o.AdmissionInputWeight, o.AdmissionBackgroundWeight, o.AdmissionAnonymousWeight, o.AdmissionSystemWeight} {
+	for _, value := range []int{o.AdmissionLimit, o.AdmissionPrincipalLimit, o.AdmissionCommandYieldMS, o.AdmissionInputWeight, o.AdmissionBackgroundWeight, o.AdmissionAnonymousWeight, o.AdmissionSystemWeight} {
 		if value < 0 || value > 1000000 {
 			return fmt.Errorf("admission settings must be between 0 and 1000000")
 		}

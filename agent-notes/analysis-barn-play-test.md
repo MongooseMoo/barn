@@ -6,6 +6,7 @@
 - [x] Measure physics contention and command timing and address reproduced faults. | Evidence: The no-catalog final-off run recorded 30 replies, median 655.43 ms and p90 2266.71 ms, versus six replies in on3. Tail latency remains high.
 - [x] Check movement order and task budget failures on disposable data. | Evidence: final-off moved to #66111, #4442, #66111, #4442 at 6.717, 9.942, 21.899, 23.867 s. Task 1137810594 hit its tick budget in #9655:thermal_network_exchange line 150.
 - [x] Enable and exercise Windows spellcheck. | Evidence: Restricted-PATH Windows package returned {1, 0, 1, 0} through the two actual callers for house and zqxzzq.
+- [x] Commit and publish the play-test work in a PR and identify further lag reductions. | Evidence: PR #2284 on analysis/barn-play-test. The timing and retry breakdown below separates completed input from successful movement.
 
 # Goal
 
@@ -13,7 +14,7 @@ Implement the repairs from Daiverd's 19:36Z play test, with localhost and outbou
 
 # State
 
-PR #2284 contains the play-test work. CI shard 3 reported two failures in renumber_owner_reads.yaml. Stock Toast passed the three cases plus admission. The store chose a newly recycled #2 over checkpoint hole #1. Use one numeric scan for selection and renumbering and remove the runtime-only list and its mutex. Mongoose Toast passed the expanded WAIF selection check including renumber. Verify the repaired Barn against both profiles and rerun PR checks.
+PR #2284 contains the play-test work. CI shard 3 reported two failures in renumber_owner_reads.yaml. The store chose a newly recycled #2 over checkpoint hole #1. A single numeric scan now serves selection and renumbering, removing the runtime-only list and its mutex. Stock Toast and Barn passed the three cases plus admission. Mongoose Toast and Barn passed the expanded WAIF selection check including renumber. All 32 PR checks passed on the allocation repair before the input handoff change.
 
 For future latency work, the final-sound census counted 51130146 ticks after detection of superseded reads on losing attempts, or 46% of wasted ticks. This is a count-only opportunity, not a time saving. The four @go tasks lost 15 attempts and discarded 24619165 ticks.
 
@@ -50,6 +51,22 @@ The final-off census had 337 losses involving fire_stats but only 24 solely on t
 # Surprises
 
 The loader records recycled IDs by raising maxima in AddRecycledSlot. The old scan in db/store/store_txn_objects.go looked only at allocated tombstones and missed nil entries. Both built-ins now see invalid numbers through the published maximum. #4:@create delegates through player:_create to #63:_create, which can use recreate instead of falling back to appending. Stock Toast src/objects.cc:1268–1307 scans the inclusive range. The Mongoose fork further protects WAIF owner and class references (src/objects.cc:1311–1314,1337–1341 and src/db_objects.cc:352–362). Both Mongoose profiles opt into that difference for selection, recreation and allocation after trimming.
+
+The PR rerun after the allocation repair reproduced movement overtaking despite the earlier successful sessions. In .tmp/play/pr2284, #4442 arrived at 6.746 s before #66111 at 11.788 s, then #4442 at 22.677 s. @create reused #13429. The owner and WAIF checks each passed four managed cases on the repaired Barn. Trace the command handoff across retries and suspension and verify movement again.
+
+In the failed replay, command 6 consumed 4,999,869 of 5,000,000 ticks and yielded at #1:filter line 34 (yin()). Command 7 started before its continuation, which lost four consecutive attempts of more than a million ticks. Toast's bf_yield_if_needed really suspends here and its queue can process fresh input. Giving one resumed turn failed at #2700:settle_heat line 27, an explicit suspend(0). An opt-in ten-second ceiling across immediate yields (handoff2) retained movement order but queued later inputs behind 31 @go retries. Median 11336 ms, p90 15140 ms. Do not accept that run as a speedup. Measure the effect of reducing expensive repeated command losses.
+
+The opt-in ADMISSION_COMMAND_YIELD_MS setting bounds the connection wait across immediate yields. All shipped profiles leave it at zero. A timer, read, input dependency, hold for disconnect, termination or shutdown releases the worker. Ready tasks still execute, including the command's children. Later input can still overtake after the bound or a real wait. When enabled, commands and input hooks escalate at one million discarded ticks, below the repeated losses observed on command 6. This changes no MOO tick or seconds limit. The experiments below used 10000 ms.
+
+| Sound-backed run | Completed inputs | Median ms | p90 ms | Peak ms | set_wakeup slices | Movement |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| handoff3 | 30 | 538 | 1644 | 2421 | 235 | four in order |
+| handoff4 | 30 | 909 | 3003 | 6035 | 155 | first move ran out of ticks in #5959:answerers line 9 |
+| handoff5 | 30 | 1263 | 2608 | 3770 | 116 | first move ran out of ticks in #1:_handlers line 23 |
+
+These are observations from separate boots. A completed command can still fail. The later runs do not establish an overall latency improvement. In handoff3 @go lost 7 attempts and 7429455 ticks. The same run identified 31032320 ticks spent after detecting stale reads on losing attempts out of 85785028 wasted ticks. A follow-up could stop reversible attempts only where failed validation is already certain. Compare foreground delay, background progress and multi-player throughput together.
+
+With diagnostics off in handoff6, the first move again exhausted five million ticks. Only #4442 was observed during sampling. @create did not produce the named object within ten seconds. The run recorded 544 commit attempts and 60 conflicts. This failed run and the input delay above are why the experimental setting stays off in shipped profiles.
 
 # Next step
 

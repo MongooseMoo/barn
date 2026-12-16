@@ -87,8 +87,12 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	// sustained sequence of losses spends a larger cumulative budget.
 	// Input hooks such as user_connected and do_command block the same
 	// connection worker as a command until their first slice returns.
+	commandBudget := int64(escalateAfterCommandRetryTicks)
+	if s.options.AdmissionCommandYieldMS > 0 {
+		commandBudget = escalateAfterQueuedCommandTicks
+	}
 	wastedWork := (t.IsForked && slice.lostAttemptTicks >= escalateAfterWastedTicks) ||
-		((t.FromCommand || scope.IsInput()) && (slice.rerunTicks >= escalateAfterCommandRetryTicks || slice.rerunVMWall >= escalateAfterCommandRetryWall))
+		((t.FromCommand || scope.IsInput()) && (slice.rerunTicks >= commandBudget || slice.rerunVMWall >= escalateAfterCommandRetryWall))
 	if tl != nil {
 		tl.beginAttempt(time.Now())
 	}
