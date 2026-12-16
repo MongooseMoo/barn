@@ -509,6 +509,8 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 	checkStruct("StoreTxn", reflect.TypeFor[StoreTxn](), map[string]string{
 		"objectReadSet": carried, // Its promoted dependency maps are accounted for individually below.
 		"readTS":        fresh, "store": fresh, "released": fresh, "locked": fresh,
+		"slot":         fresh,                                   // The original slice retains ownership of its pooled storage.
+		"readOnlyMode": declines, "readOnlyEscalated": declines, // Hot reads require complete tracking.
 		"objects": restaged, "owned": restaged, "propertyWrites": restaged,
 		"lastPropWrite": fresh, // Rebuilt or left empty after re-staging.
 		"scalarReads":   carried, "relationshipReads": carried, "childrenReads": carried, "propertyReads": carried,
