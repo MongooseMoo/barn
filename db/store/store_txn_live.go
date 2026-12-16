@@ -515,7 +515,7 @@ func (tx *StoreTxn) FlushStagedToLive() types.ErrorCode {
 	writes := tx.writesByObject()
 	tx.store.mu.Lock()
 	errCode := types.E_NONE
-	if len(tx.waifs) != 0 {
+	if len(tx.waifs) != 0 || tx.hasRecycledReads() {
 		errCode = tx.validateReadsLocked()
 	} else {
 		if tx.meta != nil {
@@ -553,6 +553,7 @@ func (tx *StoreTxn) FlushStagedToLive() types.ErrorCode {
 	tx.objectReadSet = objectReadSet{}
 	if tx.meta != nil {
 		tx.meta.verbMemoSeen = nil
+		tx.meta.recycledReads = nil
 	}
 
 	// Drop the object cache too: the flush advanced live (a staged property define bumped

@@ -617,23 +617,30 @@ func builtinNextRecycledObject(ctx *Execution, args []types.Value) types.Result 
 		}
 	}
 
-	// Scans committed live state; flush any staged decentralized recycle first. Rare.
-	if res, ok := beforeCoarse(ctx, "next_recycled_object"); !ok {
-		return res
+	var id types.ObjID
+	if ctx.LiveStoreMutated || ctx.RuntimeOptions.ProtectWaifSlots {
+		// The weak WAIF registry has no historical view.
+		if res, ok := beforeCoarse(ctx, "next_recycled_object"); !ok {
+			return res
+		}
+		if len(args) == 1 && start > store.DirectTxn().MaxObject() {
+			return types.Err(types.E_INVARG)
+		}
+		id = store.NextRecycledID(start, ctx.RuntimeOptions.ProtectWaifSlots)
+	} else {
+		var ec types.ErrorCode
+		id, ec = readTxn(ctx).NextRecycledID(start)
+		if ec != types.E_NONE {
+			return types.Err(ec)
+		}
 	}
-	// The bound is live too: an earlier create/recycle in this transaction may
-	// have allocated the requested slot without publishing it yet.
-	if len(args) == 1 && start > store.DirectTxn().MaxObject() {
-		return types.Err(types.E_INVARG)
-	}
-	if id := store.NextRecycledID(start, ctx.RuntimeOptions.ProtectWaifSlots); id != types.ObjNothing {
+	if id != types.ObjNothing {
 		return types.Ok(types.NewObj(id))
 	}
 	return types.Ok(types.NewInt(0))
 }
 
 func builtinRecreate(ctx *Execution, args []types.Value) types.Result {
-	store := ctx.Store
 	session := ctx.Session
 	if session == nil {
 		return types.Err(types.E_INVARG)
@@ -684,10 +691,26 @@ func builtinRecreate(ctx *Execution, args []types.Value) types.Result {
 		owner = obj.ID()
 	}
 
-	// The preflight checks read the task's view before taking the commit gate.
+	tx := readTxn(ctx)
+	if tx.RequireReadTracking() {
+		ctx.ConflictRetryRequested = true
+		return abortedAttempt()
+	}
+	if !ctx.LiveStoreMutated && !ctx.RuntimeOptions.ProtectWaifSlots {
+		if handled, ec := tx.RecreateNumberedObject(obj.ID(), parent, owner); handled {
+			if ec != types.E_NONE {
+				return types.Err(ec)
+			}
+			return initializeRecreated(ctx, obj)
+		}
+	}
+	// A prior staged recycle of this slot needs to retire the old lifetime
+	// before new writes can be made to the same ID. WAIF protection also
+	// requires a live registry check.
 	if res, ok := beforeCoarse(ctx, "recreate"); !ok {
 		return res
 	}
+	store := ctx.Store
 	if ctx.RuntimeOptions.ProtectWaifSlots && store.WaifSlots()[obj.ID()] {
 		return types.Err(types.E_INVARG)
 	}
@@ -695,7 +718,7 @@ func builtinRecreate(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 	markLiveStoreMutated(ctx)
-	tx := readTxn(ctx)
+	tx = readTxn(ctx)
 	if errCode := tx.AdoptLiveObject(obj.ID()); errCode != types.E_NONE {
 		return types.Err(errCode)
 	}
@@ -710,6 +733,10 @@ func builtinRecreate(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(errCode)
 	}
 
+	return initializeRecreated(ctx, obj)
+}
+
+func initializeRecreated(ctx *Execution, obj types.Value) types.Result {
 	result := types.Ok(types.NewObj(obj.ID()))
 	if !validForRead(ctx, obj.ID()) {
 		return result
@@ -718,7 +745,7 @@ func builtinRecreate(ctx *Execution, args []types.Value) types.Result {
 	if ctx.PushInitialize != nil {
 		return ctx.PushInitialize(result.Val, nil, "recreate")
 	}
-	initResult := session.CallVerb(obj.ID(), "initialize", []types.Value{}, ctx)
+	initResult := ctx.Session.CallVerb(obj.ID(), "initialize", []types.Value{}, ctx)
 	if initResult.Flow == types.FlowException && initResult.Error != types.E_VERBNF {
 		return initResult
 	}

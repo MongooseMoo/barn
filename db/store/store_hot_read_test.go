@@ -543,6 +543,7 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 		"recycleWrites": declines,
 	})
 	checkStruct("txnMeta", reflect.TypeFor[txnMeta](), map[string]string{
+		"recycledReads":      declines,
 		"playersReadThrough": fresh, // Renewal is declined when players() changed after either clock.
 		"exclusiveGrant":     declines, "grantSeq": declines,
 		"gateWait": carried, "commitContext": carried,

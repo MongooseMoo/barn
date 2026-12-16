@@ -305,6 +305,9 @@ func (tx *StoreTxn) onlyPropertyValuesStaged() bool {
 // values. tx is released. It returns nil, leaving tx as it was, when a carried
 // read is no longer current or the staging does not come out the same.
 func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
+	if tx.hasRecycledReads() {
+		return nil
+	}
 	for _, st := range tx.mapKeys {
 		if st.hasPendingBase {
 			// The writeback of a keyed assignment in flight would find a slot that

@@ -39,6 +39,10 @@ func (tx *StoreTxn) validateReadsLocked() types.ErrorCode {
 		tx.meta.conflicts = tx.meta.conflicts[:0]
 	}
 	errCode := types.E_NONE
+	// reset_max_object can shorten the range without moving the clock.
+	if tx.hasRecycledReads() {
+		tx.validateRecycledReadsLocked(&errCode)
+	}
 	if tx.snapshotStillCurrentLocked() {
 		// Nothing has been published since the snapshot, so no object, property,
 		// verb, memo shape or player read can be stale. WAIF images, keyed map

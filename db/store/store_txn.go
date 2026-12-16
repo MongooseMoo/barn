@@ -87,6 +87,7 @@ func (s *txnStagedWrites) clear() {
 // txnMeta holds cold per-transaction metadata (escalation grants, commit hooks,
 // memo hit lists, conflicts, and conflict labels) lazily.
 type txnMeta struct {
+	recycledReads []recycledRead
 	// playersReadThrough advances across this transaction's own coarse player
 	// mutations without replacing the timestamp used to read other objects.
 	playersReadThrough uint64
@@ -485,6 +486,9 @@ func (tx *StoreTxn) mustValidateReads() bool {
 // readPublishedAfter reports whether any read recorded in the read set saw a
 // version published after clock. These are the versions validation checks.
 func (tx *StoreTxn) readPublishedAfter(clock uint64) bool {
+	if tx.hasRecycledReads() {
+		return true
+	}
 	for _, reads := range [...]*flatReads[types.ObjID, uint64]{&tx.scalarReads, &tx.relationshipReads, &tx.childrenReads, &tx.propertyScans, &tx.propertyShapeScans, &tx.verbScans} {
 		for _, version := range reads.all {
 			if version > clock {

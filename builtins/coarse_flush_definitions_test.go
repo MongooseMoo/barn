@@ -6,8 +6,9 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-func TestRecreateMarksLiveMutationBeforeMove(t *testing.T) {
+func TestProtectedRecreateMarksLiveMutationBeforeMove(t *testing.T) {
 	ctx, store := verbMetadataTxnTestContext(t)
+	ctx.RuntimeOptions.ProtectWaifSlots = true
 	store.AddRecycledSlot(1)
 	ctx.StoreTxn.Release()
 	ctx.StoreTxn = store.BeginSnapshot(0)
