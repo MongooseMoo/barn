@@ -357,14 +357,14 @@ func (s *scheduler) Dispatch(now time.Time, catalog []*Task, claim func(*Task) b
 				commit := item.task.TakeCommitYield()
 				unheld := commit && s.commitYieldUnheld(item.task)
 				var catalog []*Task
-				if !commit && s.catalog != nil && slices < continuationQuantum && err == nil && item.task.GetState() == task.TaskQueued {
+				if (!commit || !item.task.FromCommand) && s.catalog != nil && slices < continuationQuantum && err == nil && item.task.GetState() == task.TaskQueued {
 					catalog = s.catalog()
 				}
 				s.mu.Lock()
 				delete(s.flights, item.flight)
 				_, yielded := s.yieldBarriers[item.task]
 				if yielded && err == nil && s.ctx.Err() == nil && slices < continuationQuantum && s.laneOf(item.task) == item.lane &&
-					(unheld || (catalog != nil && s.idleForYieldLocked(item.task, catalog))) &&
+					(unheld || (catalog != nil && (!commit || len(s.flights) == 0) && s.idleForYieldLocked(item.task, catalog))) &&
 					s.claimCommitYieldLocked(item.task, claim) {
 					// The slot and lane stay taken; the next slice is a new flight.
 					s.flightSeq++
@@ -418,7 +418,7 @@ func (s *scheduler) idleForYieldLocked(t *Task, catalog []*Task) bool {
 // commitYieldUnheld reports whether t is a player's command whose slice just
 // ended at a yin() that yielded only to commit (task.State.MarkCommitYield)
 // and no task t forked or resumed holds its next slice back. Background loops
-// keep being requeued: one kept running commits far more often, and on
+// can roll over only in complete isolation. Under load, one kept running commits far more often, and on
 // Mongoose #0:server_started's commits change property slots, which fails
 // every concurrent commit that used the property memo (16p aborts 3.7% ->
 // 4.1-4.4%, goodput 3-4% lower). Such a yield is not a MOO suspension:

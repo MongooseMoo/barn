@@ -88,6 +88,36 @@ func (tx *StoreTxn) releaseVerbSites() {
 	}
 }
 
+// CallTarget holds one dispatch result within the current slice. Reuse the
+// owner's scalar read only if this transaction has already observed it.
+// Cold calls read the owner after compilation and the stack limit check,
+// so a refused activation still records exactly the original dependencies.
+type CallTarget struct {
+	Verb        VerbView
+	Definer     types.ObjID
+	KnownWizard bool
+	Wizard      bool
+}
+
+// ResolveCallAt distinguishes an invalid receiver (eligible for obj_proto)
+// from a valid receiver with no executable match. Fill the caller's target
+// in place on success to avoid copying the entire verb view on every call.
+func (tx *StoreTxn) ResolveCallAt(site *VerbCallSite, objID types.ObjID, name string, result *CallTarget) types.ErrorCode {
+	if !tx.Valid(objID) {
+		return types.E_INVIND
+	}
+	verb, definer, err := tx.findCallableVerbAt(site, objID, name)
+	if err != nil {
+		return types.E_VERBNF
+	}
+	*result = CallTarget{Verb: verb.View(), Definer: definer}
+	if owner := tx.lastFlags; owner != nil && owner.id == verb.owner && tx.owned[verb.owner] == 0 {
+		result.KnownWizard = true
+		result.Wizard = owner.flags.Has(FlagWizard)
+	}
+	return types.E_NONE
+}
+
 // FindCallableVerbAt is FindCallableVerb for a lookup made from site.
 func (tx *StoreTxn) FindCallableVerbAt(site *VerbCallSite, objID types.ObjID, verbName string) (VerbView, types.ObjID, error) {
 	verb, definer, err := tx.findCallableVerbAt(site, objID, verbName)

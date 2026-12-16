@@ -73,6 +73,34 @@ func TestLeafMemoAcrossSlices(t *testing.T) {
 	}
 }
 
+func TestVerbCallSiteOwnerMarks(t *testing.T) {
+	s := siteWorld(t)
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	site := NewVerbCallSite()
+	var target CallTarget
+	if ec := tx.ResolveCallAt(site, 999, "look", &target); ec != types.E_INVIND {
+		t.Fatalf("invalid receiver: %v", ec)
+	}
+	if ec := tx.ResolveCallAt(site, 2, "absent", &target); ec != types.E_VERBNF {
+		t.Fatalf("missing verb: %v", ec)
+	}
+	mustOK(t, tx.ResolveCallAt(site, 2, "look", &target))
+	if target.KnownWizard {
+		t.Fatal("unobserved owner was cached")
+	}
+	wizard := tx.IsWizard(target.Verb.Owner)
+	mustOK(t, tx.ResolveCallAt(site, 2, "look", &target))
+	if !target.KnownWizard || target.Wizard != wizard {
+		t.Fatal("owner observation not reused")
+	}
+	mustOK(t, tx.SetObjectFlag(target.Verb.Owner, FlagWizard, !wizard))
+	mustOK(t, tx.ResolveCallAt(site, 2, "look", &target))
+	if target.KnownWizard || tx.IsWizard(target.Verb.Owner) == wizard {
+		t.Fatal("stale owner after a private flag change")
+	}
+}
+
 func TestVerbCallScalarObservations(t *testing.T) {
 	s := siteWorld(t)
 	tx := s.BeginSnapshot(0)

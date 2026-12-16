@@ -24,7 +24,7 @@ func testTask(id int64, at time.Time) *Task {
 }
 
 func TestDispatchImmediateContinuation(t *testing.T) {
-	for _, mode := range []string{"idle", "competing", "killed", "quantum"} {
+	for _, mode := range []string{"idle", "idle yin", "competing", "killed", "quantum"} {
 		t.Run(mode, func(t *testing.T) {
 			first, next := testTask(1, time.Now()), testTask(2, time.Now())
 			var s *scheduler
@@ -43,6 +43,9 @@ func TestDispatchImmediateContinuation(t *testing.T) {
 				if mode == "competing" {
 					s.Enqueue(next)
 				}
+				if mode == "idle yin" {
+					current.MarkCommitYield()
+				}
 				s.RequeueYield(current, time.Now())
 				if mode == "killed" {
 					current.SetState(task.TaskKilled)
@@ -53,7 +56,7 @@ func TestDispatchImmediateContinuation(t *testing.T) {
 			s.Enqueue(first)
 			done := make(chan struct{}, continuationQuantum+1)
 			s.Dispatch(time.Now(), nil, func(*Task) bool { return true }, func(schedulerResult) { done <- struct{}{} })
-			want := map[string]int{"idle": 2, "competing": 1, "killed": 1, "quantum": continuationQuantum}[mode]
+			want := map[string]int{"idle": 2, "idle yin": 2, "competing": 1, "killed": 1, "quantum": continuationQuantum}[mode]
 			for range want {
 				select {
 				case <-done:
