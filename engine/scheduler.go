@@ -345,8 +345,18 @@ func (s *scheduler) Dispatch(now time.Time, catalog []*Task, claim func(*Task) b
 	}
 	before := s.inFlight
 	start := len(s.pending)
+	if start == 0 {
+		// At most one retained task per input, so compact in place.
+		s.pending = ready[:0]
+	}
 	overflow := false
-	for _, t := range ready {
+	for i, t := range ready {
+		// A worker needs s.mu to release its slot. Once full, keep the
+		// remaining admission order without inspecting each task's VM.
+		if s.inFlight >= s.workers {
+			s.pending = append(s.pending, ready[i:]...)
+			break
+		}
 		lane := s.laneOf(t)
 		if s.heldLocked(lane) || s.yieldHeldLocked(t) || t.Held() {
 			s.pending = append(s.pending, t)
@@ -364,11 +374,18 @@ func (s *scheduler) Dispatch(now time.Time, catalog []*Task, claim func(*Task) b
 		}
 		s.dispatchLocked(t, lane, key, claim, done)
 	}
+	if start == 0 {
+		clear(ready[len(s.pending):])
+	}
 	// Offer spare workers to independent rooms first. Only then split
 	// crowded rooms, in the same admission order, respecting hard lanes.
 	if overflow && s.inFlight < s.workers {
 		pending := s.pending[:start]
-		for _, t := range s.pending[start:] {
+		for i, t := range s.pending[start:] {
+			if s.inFlight >= s.workers {
+				pending = append(pending, s.pending[start+i:]...)
+				break
+			}
 			key := s.keyOf(t)
 			l := s.rooms[key.ID]
 			lane := s.laneOf(t)
@@ -381,6 +398,9 @@ func (s *scheduler) Dispatch(now time.Time, catalog []*Task, claim func(*Task) b
 		}
 		clear(s.pending[len(pending):])
 		s.pending = pending
+	}
+	if len(s.pending) == 0 {
+		s.pending = nil
 	}
 	for _, l := range s.rooms {
 		if l.depth == 0 {
@@ -560,7 +580,9 @@ func (s *scheduler) readyLocked(now time.Time, catalog []*Task) []*Task {
 		}
 	}
 	blocked := s.blockedReadiersLocked(now, catalog)
-	var admitted []*Task
+	// Compact the previous admissions in place. Held tasks get separate
+	// storage so new arrivals can still follow all previous admissions.
+	admitted := s.pending[:0]
 	var held []*Task
 	seen := make(map[int64]bool, len(s.pending))
 	for _, t := range s.pending {
@@ -572,6 +594,10 @@ func (s *scheduler) readyLocked(now time.Time, catalog []*Task) []*Task {
 			}
 			seen[t.ID] = true
 		}
+	}
+	clear(s.pending[len(admitted):])
+	if len(admitted) == 0 {
+		admitted = nil
 	}
 	s.pending = held
 	var ready []*Task
