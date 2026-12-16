@@ -22,6 +22,16 @@ func (machine *VM) CheckpointForRetry() *RetryCheckpoint {
 	if machine == nil || !machine.yielded {
 		return nil
 	}
+	return machine.copyCheckpoint()
+}
+
+// CheckpointAfterIO saves a running continuation after the result has been
+// pushed or an exception caught. Restoring it must not deliver a wake value.
+func (machine *VM) CheckpointAfterIO() *RetryCheckpoint {
+	return machine.copyCheckpoint()
+}
+
+func (machine *VM) copyCheckpoint() *RetryCheckpoint {
 	checkpoint := &RetryCheckpoint{state: copyRetryVM(machine)}
 	checkpoint.state.Context = nil
 	checkpoint.state.Task = nil
@@ -52,6 +62,16 @@ func (checkpoint *RetryCheckpoint) Restore(machine *VM) {
 }
 
 func (machine *VM) ReleaseRetryCheckpoint() { machine.retryCheckpoint = nil }
+
+// DetachSlice clears callbacks that belong to the pooled runtime runner,
+// including the one cached by the last builtin dispatch on a suspended VM.
+func (machine *VM) DetachSlice() {
+	machine.Preempt = nil
+	machine.ExternalIO = nil
+	if machine.builtinExec != nil {
+		machine.builtinExec.ExternalIO = nil
+	}
+}
 
 // RetainWakeValue keeps a value consumed on the first attempt live for retries.
 func (checkpoint *RetryCheckpoint) RetainWakeValue(value types.Value) {
@@ -109,6 +129,7 @@ func copyRetryVM(source *VM) VM {
 	copy.builtinExec = nil
 	copy.builtinPendingFinalizations = nil
 	copy.Preempt = nil
+	copy.ExternalIO = nil
 	copy.retryCheckpoint = nil
 	return copy
 }

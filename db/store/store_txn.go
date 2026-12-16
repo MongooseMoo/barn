@@ -187,6 +187,8 @@ type StoreTxn struct {
 	// externalRead is set once the txn has read external state at external
 	// write epoch externalEpoch (store_external_reads.go).
 	externalRead bool
+	// A read-only I/O prefix must validate before its effects are released.
+	ioPrefix bool
 	// overlapsHold is set when the snapshot may include part of an attempt
 	// that held the commit gate exclusively and had not yet committed: its
 	// boundary publications and live mutations are visible at once, its later
@@ -472,7 +474,7 @@ func (tx *StoreTxn) HasWrites() bool {
 // transaction whose own attempt holds the gate (gateExempt) is exempt: nothing
 // else commits before it.
 func (tx *StoreTxn) mustValidateReads() bool {
-	return tx.externalRead || (tx.overlapsHold && !tx.gateExempt && tx.readPublishedAfter(tx.holdClockVal()))
+	return tx.externalRead || tx.ioPrefix || (tx.overlapsHold && !tx.gateExempt && tx.readPublishedAfter(tx.holdClockVal()))
 }
 
 // readPublishedAfter reports whether any read recorded in the read set saw a

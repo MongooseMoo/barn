@@ -10,6 +10,16 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+// CommitPrefix serializes even a read-only prefix at the effect boundary.
+// The caller releases the snapshot before I/O and opens another on return.
+func (tx *StoreTxn) CommitPrefix() types.ErrorCode {
+	tx.ioPrefix = true
+	if isolationprobe.Fault("split-slice-prefix-unvalidated") {
+		tx.propertyReads = nil // discard the pre-I/O observations in the held pair
+	}
+	return tx.Commit()
+}
+
 // A previous slice can leave empty storage behind for reuse. Renewed
 // transactions create it lazily if they actually read one of those keys.
 func cloneBoundaryReads[K comparable, V any](reads map[K]V) map[K]V {

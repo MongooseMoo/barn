@@ -18,13 +18,13 @@ func TestSuspendedSliceDetachesRunnerCallbacks(t *testing.T) {
 		t.Fatalf("processed %d tasks with suspended state %v", got, suspended.GetState())
 	}
 	machine := suspended.VM()
-	if machine == nil || machine.Preempt != nil || suspended.ContextValue().BeforeIrreversibleEffect != nil {
+	if machine == nil || machine.Preempt != nil || machine.ExternalIO != nil || suspended.ContextValue().BeforeIrreversibleEffect != nil {
 		t.Fatal("suspended task retained a pooled runner callback")
 	}
 	if outcome := s.Eval(types.ObjNothing, []string{"return 7;"}); outcome.Panic != nil || outcome.Result.Val.Int() != 7 {
 		t.Fatalf("following slice = %+v", outcome)
 	}
-	if machine.Preempt != nil || suspended.ContextValue().BeforeIrreversibleEffect != nil {
+	if machine.Preempt != nil || machine.ExternalIO != nil || suspended.ContextValue().BeforeIrreversibleEffect != nil {
 		t.Fatal("following slice changed callbacks on the suspended task")
 	}
 }

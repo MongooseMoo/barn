@@ -1,0 +1,62 @@
+package engine
+
+import (
+	"time"
+
+	"github.com/MongooseMoo/barn/builtins"
+	"github.com/MongooseMoo/barn/types"
+	"github.com/MongooseMoo/barn/vm"
+)
+
+func (slice *taskSliceExecution) bindVM(machine *vm.VM) {
+	machine.Preempt = slice.preempt
+	if slice.retryState.canRetry && slice.task.playback == nil && slice.attempt < maxConflictRetryAttempts {
+		machine.ExternalIO = slice
+	}
+}
+
+// BeginExternalIO runs only on a checkpointable VM, before the first
+// irreversible operation in a builtin. Like a suspend, this publishes the
+// entire prefix and hands off its forks. A failed prefix never enters I/O.
+func (slice *taskSliceExecution) BeginExternalIO(builtin string) bool {
+	ctx, s, t := slice.executionCtx, slice.runtime, slice.task
+	slice.releaseRetry()
+	tx := ctx.StoreTxn
+	tx.NoteBoundary(builtin)
+	if ec := tx.CommitPrefix(); ec != types.E_NONE {
+		ctx.ConflictRetryRequested = tx.ValidationFailed() || slice.taskCtx.Err() != nil
+		return false
+	}
+	slice.gate.release(tx)
+	tx.SetConflictSiteFunc(nil)
+	tx.Release()
+	ctx.SpentStoreTxn = tx
+	ctx.StoreTxn = s.store.DirectTxn()
+	t.CreatedForks = nil
+	builtins.FlushPendingEffects(s.session.NewExecution(ctx, &t.State))
+	return true
+}
+
+// EndExternalIO takes the first snapshot after the operation returns. Do
+// this even for a suspend or an uncaught error: the task still owns its row.
+func (slice *taskSliceExecution) EndExternalIO(machine *vm.VM) {
+	ctx, s := slice.executionCtx, slice.runtime
+	ctx.StoreTxn = s.store.BeginSnapshotAfter(ctx.SpentStoreTxn)
+	ctx.SpentStoreTxn = nil
+	ctx.StoreTxn.BindCommitControl(&slice.commitControl)
+	ctx.StoreTxn.SetConflictOrigin(slice.task.VerbLoc, slice.attempt+1)
+	s.installConflictSite(ctx, machine, machine.Ticks)
+}
+
+// CheckpointExternalIO runs only if the VM continues, after builtin result
+// delivery and exception handling. The checkpoint owns the old stack and
+// locals, including the returned value, but never a wake event or new budget.
+func (slice *taskSliceExecution) CheckpointExternalIO(machine *vm.VM) {
+	slice.executionCtx.IrreversibleSideEffect = false
+	state := captureRetryContext(slice.task)
+	cp := machine.CheckpointAfterIO()
+	state.rebuildVM = func() *vm.VM { cp.Restore(machine); return machine }
+	slice.retryState = state
+	slice.sliceEntryTicks = machine.Ticks
+	slice.suffixStart = time.Now()
+}

@@ -274,10 +274,10 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 		// corresponding lifecycle boundary will retry it.
 		if slice.bcVM != nil {
 			sliceTicks = slice.bcVM.Ticks
-			slice.bcVM.Preempt = nil
+			slice.bcVM.DetachSlice()
 		}
 		if machine := t.VM(); machine != nil && machine != slice.bcVM {
-			machine.Preempt = nil
+			machine.DetachSlice()
 		}
 		if slice.executionCtx != nil {
 			slice.executionCtx.BeforeIrreversibleEffect = nil
@@ -359,7 +359,7 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 // suspended task, starts a forked child's pre-configured VM, or builds a VM
 // for a fresh program. bcVM is the VM of the previous attempt, if any; the
 // caller stores the returned VM back even when err is non-nil.
-func (s *Runtime) launchSlice(t *Task, ctx *task.Context, bcVM *vm.VM, preempt func(*vm.VM), attempt int, sliceEntryTicks int64, started, execReadyAt time.Time, lagInfo *lagInvocation, gate *sliceGate) (_ *vm.VM, result types.Result, err error) {
+func (s *Runtime) launchSlice(t *Task, ctx *task.Context, bcVM *vm.VM, slice *taskSliceExecution, attempt int, sliceEntryTicks int64, started, execReadyAt time.Time, lagInfo *lagInvocation, gate *sliceGate) (_ *vm.VM, result types.Result, err error) {
 	if savedVM := t.VM(); savedVM != nil {
 		if attempt == 0 && !execReadyAt.IsZero() {
 			metrics.ObserveRuntime(metrics.ResumeToVM, taskRuntimeIdentity(t), time.Since(execReadyAt), 0)
@@ -372,7 +372,7 @@ func (s *Runtime) launchSlice(t *Task, ctx *task.Context, bcVM *vm.VM, preempt f
 		// Attach task context (may have been updated since VM was created)
 		bcVM.Context = ctx
 		bcVM.Task = &t.State
-		bcVM.Preempt = preempt
+		slice.bindVM(bcVM)
 		bcVM.Resumable = true
 		s.installConflictSite(ctx, bcVM, sliceEntryTicks)
 		if attempt > 0 {
@@ -437,7 +437,7 @@ func (s *Runtime) launchSlice(t *Task, ctx *task.Context, bcVM *vm.VM, preempt f
 		bcVM = vm.AcquireVM(s.store, s.session)
 		bcVM.Context = ctx
 		bcVM.Task = &t.State
-		bcVM.Preempt = preempt
+		slice.bindVM(bcVM)
 		bcVM.Resumable = true
 		bcVM.TickLimit = t.TicksLimit
 		if attempt > 0 {
@@ -758,13 +758,10 @@ func (s *Runtime) forkFirstRunRebuilder(t *Task, ticks int64) func() *vm.VM {
 	}
 }
 
-func (s *Runtime) captureTaskRetryState(t *Task) taskRetryState {
-	if t == nil {
-		return taskRetryState{}
-	}
+func captureRetryContext(t *Task) taskRetryState {
 	saved := t.RetryStateSnapshot()
 	state := taskRetryState{
-		canRetry: taskIsConflictRetryable(t),
+		canRetry: true,
 		saved:    saved,
 	}
 	if saved.Context != nil {
@@ -776,11 +773,20 @@ func (s *Runtime) captureTaskRetryState(t *Task) taskRetryState {
 		state.context.BeforeIrreversibleEffect = nil
 		state.saved.Context = nil
 	}
+	return state
+}
+
+func (s *Runtime) captureTaskRetryState(t *Task) taskRetryState {
+	if t == nil {
+		return taskRetryState{}
+	}
+	state := captureRetryContext(t)
+	state.canRetry = taskIsConflictRetryable(t)
 	if machine := t.VM(); machine != nil && machine.IsYielded() {
 		checkpoint := machine.CheckpointForRetry()
-		checkpoint.RetainWakeValue(saved.WakeValue)
+		checkpoint.RetainWakeValue(state.saved.WakeValue)
 		state.rebuildVM = func() *vm.VM { checkpoint.Restore(machine); return machine }
-	} else if rebuild := s.forkFirstRunRebuilder(t, saved.TicksLimit); rebuild != nil {
+	} else if rebuild := s.forkFirstRunRebuilder(t, state.saved.TicksLimit); rebuild != nil {
 		state.canRetry = true
 		state.rebuildVM = rebuild
 	}

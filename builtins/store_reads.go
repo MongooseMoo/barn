@@ -43,6 +43,17 @@ func beginIrreversible(ctx *Execution, builtin string) bool {
 	if tc.IrreversibleSideEffect || tc.LiveStoreMutated || tc.BeforeIrreversibleEffect == nil {
 		return true // the boundary is behind us, or this context has no retry to protect
 	}
+	if ctx.ExternalIO != nil && ctx.CanSuspend {
+		switch builtin {
+		case "sqlite_query", "sqlite_execute", "sqlite_open", "sqlite_close", "sqlite_limit", "sqlite_interrupt",
+			"file_open", "file_close", "file_read", "file_readline", "file_readlines", "file_write", "file_writeline",
+			"file_writelines", "file_flush", "file_seek", "file_remove", "file_rename", "file_mkdir", "file_rmdir",
+			"file_chmod", "file_count_lines", "file_grep", "exec", "curl", "read", "read_http", "open_network_connection",
+			"listen", "unlisten", "connection_name_lookup", "wasm_load", "wasm_unload":
+			ctx.SplitIO = ctx.ExternalIO.BeginExternalIO(builtin)
+			return ctx.SplitIO
+		}
+	}
 	return !tc.BeforeIrreversibleEffect(builtin)
 }
 

@@ -47,6 +47,7 @@ type taskSliceExecution struct {
 	// rerunTicks counts discarded work; lostAttemptTicks counts the last loss.
 	rerunTicks, lostAttemptTicks int64
 	rerunVMWall                  time.Duration
+	suffixStart                  time.Time
 }
 
 var taskSlicePool = sync.Pool{New: func() any {
@@ -212,7 +213,9 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	ctx.IrreversibleSideEffect = false
 	ctx.ConflictRetryRequested = false
 	ctx.Coverage = s.session.Coverage().Begin(t.ID)
-	// An irreversible external effect selected by a builtin descriptor makes the
+	// Split I/O publishes an independent prefix, then establishes a new
+	// checkpoint for the suffix. For other irreversible effects, the first
+	// such effect selected by a builtin descriptor makes the
 	// rest of the attempt un-retryable: a commit conflict after it can no longer be
 	// answered by re-running the task and would surface as an uncatchable E_INVARG
 	// no serial execution produces, with the attempt's pending output discarded (a
@@ -263,7 +266,9 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	lagInfo := lagInvocation{definer: t.VerbLoc, verb: t.VerbName, invoked: t.VerbName,
 		this: types.NewObj(t.This), player: ctx.Player, programmer: ctx.Programmer, receiver: t.This}
 	vmStarted := time.Now()
-	slice.bcVM, result, launchErr = s.launchSlice(t, ctx, slice.bcVM, slice.preempt, attempt, slice.sliceEntryTicks, started, execReadyAt, &lagInfo, gate)
+	slice.suffixStart = vmStarted
+	startTicks := slice.sliceEntryTicks
+	slice.bcVM, result, launchErr = s.launchSlice(t, ctx, slice.bcVM, slice, attempt, startTicks, started, execReadyAt, &lagInfo, gate)
 	if launchErr == nil {
 		t.Result = result
 		// Handle fork yields: create child tasks and resume parent. The parent
@@ -274,10 +279,16 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	vmElapsed := time.Since(vmStarted)
 	var attemptTicks int64
 	if slice.bcVM != nil {
-		attemptTicks = max(slice.bcVM.Ticks-slice.sliceEntryTicks, 0)
+		attemptTicks = max(slice.bcVM.Ticks-startTicks, 0)
 	}
 	slice.executedTicks += attemptTicks
 	metrics.ObserveRuntime(metrics.VMAttempt, id, vmElapsed, attemptTicks)
+	// Lost work starts at the latest retry checkpoint. A committed prefix
+	// (including the I/O wait) is never executed again.
+	if slice.suffixStart != vmStarted {
+		vmElapsed = time.Since(slice.suffixStart)
+		attemptTicks = max(slice.bcVM.Ticks-slice.sliceEntryTicks, 0)
+	}
 	if launchErr != nil {
 		return false, launchErr
 	}
@@ -338,7 +349,7 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 		ctx.StoreTxn.StageTaskRow(t.ID, ownEndRow(t, ownRow, result))
 	}
 	committed := true
-	if ctx.StoreTxn.HasWrites() {
+	if ctx.StoreTxn.HasWrites() || result.Flow == types.FlowAbortAttempt {
 		if result.Flow == types.FlowSuspend {
 			ctx.StoreTxn.SetConflictCommitPoint(dbstore.CommitSuspend)
 		}

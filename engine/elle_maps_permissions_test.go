@@ -23,7 +23,7 @@ func elleMapPermissionHistories(t *testing.T, store *dbstore.Store, recorder *el
 	t.Helper()
 	fault := isolationprobe.ActiveFault()
 	switch fault {
-	case "", "map-key-metadata", "map-key-presence", "map-key-whole-read":
+	case "", "map-key-metadata", "map-key-presence", "map-key-whole-read", "split-slice-prefix-unvalidated":
 	default:
 		// Existing faults retain their own bounded witness schedules. Running
 		// unrelated scenarios under them can corrupt later fixture state.
@@ -31,6 +31,7 @@ func elleMapPermissionHistories(t *testing.T, store *dbstore.Store, recorder *el
 	}
 	cases := []struct {
 		name, setup, read, write string
+		afterMarker              string
 		ordinary                 bool
 	}{
 		{
@@ -78,6 +79,13 @@ func elleMapPermissionHistories(t *testing.T, store *dbstore.Store, recorder *el
 			write:    `set_property_info(#0,"MAP",{#0,""});`,
 			ordinary: true,
 		},
+		{
+			name:        "split-slice-prefix",
+			setup:       `#0.MAP={};`,
+			read:        `v=#0.MAP;`,
+			write:       `#0.MAP={TOKEN};`,
+			afterMarker: `set_thread_mode(0); h=sqlite_open(":memory:"); sqlite_close(h);`,
+		},
 	}
 	var keys []string
 	for i, scenario := range cases {
@@ -92,6 +100,10 @@ func elleMapPermissionHistories(t *testing.T, store *dbstore.Store, recorder *el
 			}
 		case "map-key-whole-read":
 			if scenario.name != "map-whole-after-keyed" {
+				continue
+			}
+		case "split-slice-prefix-unvalidated":
+			if scenario.name != "split-slice-prefix" {
 				continue
 			}
 		}
@@ -136,6 +148,7 @@ func elleMapPermissionHistories(t *testing.T, store *dbstore.Store, recorder *el
 			reader := elleTask(t, rt, id+1, strings.Join([]string{
 				replace.Replace(scenario.read),
 				fmt.Sprintf(`elle_observe("r",%q,v); elle_map_step(1); m=#0.%s; elle_observe("r",%q,m); #0.%s={@m,%d}; elle_observe("append",%q,%d);`, row, markerName, marker, markerName, token+1, marker, token+1),
+				scenario.afterMarker,
 			}, "\n"))
 			if scenario.ordinary {
 				reader.Owner, reader.Programmer = 47, 47

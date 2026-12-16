@@ -653,10 +653,19 @@ func builtinSqliteClose(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(code)
 	}
 
+	// A threaded close is already a commit-deferred suspension. Only an
+	// inline close needs to publish its prefix before detaching the handle.
+	if !threadedCall(ctx) && ctx.Context != nil {
+		if !beginIrreversible(ctx, "sqlite_close") {
+			return abortedAttempt()
+		}
+		ctx.IrreversibleSideEffect = true
+	}
+	runtime := ctx.Session.runtime
 	return runInBackground(ctx, func() types.Result {
 		// The deferred operation owns detachment and cleanup together.
 		// Another close may already have detached this handle and reused its ID.
-		if !detachSQLiteHandle(ctx.Session.runtime, handle) {
+		if !detachSQLiteHandle(runtime, handle) {
 			return types.Err(types.E_INVARG)
 		}
 		handle.mu.Lock()
@@ -898,7 +907,7 @@ func builtinSqliteInterrupt(ctx *Execution, args []types.Value) types.Result {
 func sqliteDescriptors() []Descriptor {
 	return []Descriptor{
 		function("sqlite_open", Ambient, builtinSqliteOpen, 1, 2, 2, 0).withEffect(Irreversible).withCapability(config.SQLite),
-		function("sqlite_close", Ambient, builtinSqliteClose, 1, 1, 0).withEffect(Irreversible).withCapability(config.SQLite),
+		function("sqlite_close", Ambient, builtinSqliteClose, 1, 1, 0).withEffect(ImplementationOwned).withCapability(config.SQLite),
 		function("sqlite_handles", Ambient, builtinSqliteHandles, 0, 0).withCapability(config.SQLite),
 		function("sqlite_info", Ambient, builtinSqliteInfo, 1, 1, 0).withCapability(config.SQLite),
 		function("sqlite_query", Ambient, builtinSqliteQuery, 2, 3, 0, 2, -1).withEffect(ImplementationOwned).withCapability(config.SQLite),
