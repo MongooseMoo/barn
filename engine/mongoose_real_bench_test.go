@@ -17,6 +17,8 @@ package engine
 // Gated behind BARN_MONGOOSE_BENCH=1. Knobs:
 //   BARN_MONGOOSE_DB          database path (default ../mongoose.db.new)
 //   BARN_MONGOOSE_PLAYERS     comma list of concurrency levels (default 1,4,16)
+//   BARN_MONGOOSE_RESIDENTS=1 use real players already alone in leaf rooms
+//                             and set home there instead of relocating them
 //   BARN_MONGOOSE_WARMUP      warm-up window   (default 2s)
 //   BARN_MONGOOSE_MEASURE     measure window   (default 8s)
 //   BARN_MONGOOSE_FLIGHT_RECORDER=1 records the Go trace window without writing snapshots
@@ -836,6 +838,12 @@ func TestMongooseRealWorkload(t *testing.T) {
 		t.Fatalf("separate rooms: #0.room = %v, %v", roomVal, ec)
 	}
 	var rooms []types.ObjID
+	// Slow movement callbacks during setup can take minutes per rejected
+	// player. Keep the original placement benchmark as the default. The
+	// resident cohort uses the same separate-room invariant and command mix,
+	// without running a long movement workload before measurement.
+	residents := os.Getenv("BARN_MONGOOSE_RESIDENTS") == "1"
+	private := make(map[types.ObjID]types.ObjID)
 	queue := []types.ObjID{roomVal.Obj()}
 	seen := map[types.ObjID]bool{roomVal.Obj(): true}
 	for i := 0; i < len(queue); i++ {
@@ -852,7 +860,19 @@ func TestMongooseRealWorkload(t *testing.T) {
 			continue
 		}
 		contents, _ := dt.Contents(queue[i])
-		if !slices.ContainsFunc(contents, func(id types.ObjID) bool { return isPlayer[id] }) {
+		if residents {
+			var alone types.ObjID
+			count := 0
+			for _, id := range contents {
+				if isPlayer[id] {
+					alone = id
+					count++
+				}
+			}
+			if count == 1 {
+				private[alone] = queue[i]
+			}
+		} else if !slices.ContainsFunc(contents, func(id types.ObjID) bool { return isPlayer[id] }) {
 			rooms = append(rooms, queue[i])
 		}
 	}
@@ -865,6 +885,19 @@ func TestMongooseRealWorkload(t *testing.T) {
 	next := 0
 	var placed, skipped []types.ObjID
 	for _, pid := range candidates {
+		if residents {
+			if len(placed) == maxLevel {
+				break
+			}
+			if room, ok := private[pid]; ok {
+				out := setupEval(fmt.Sprintf("p = #%d; if (p.location != #%d) return 0; endif p.home = p.location; return p.home == p.location;", pid, room))
+				if out.Result.Flow == types.FlowException || !out.Result.Val.Truthy() {
+					t.Fatalf("setting home for #%d in #%d: %s", pid, room, out.CommandOutput())
+				}
+				placed = append(placed, pid)
+			}
+			continue
+		}
 		if len(placed) == maxLevel || next >= len(rooms) {
 			break
 		}
@@ -896,6 +929,9 @@ func TestMongooseRealWorkload(t *testing.T) {
 		t.Fatalf("separate rooms: placed %d players, need %d (skipped %v, %d candidate rooms)", len(placed), maxLevel, skipped, len(rooms))
 	}
 	candidates = placed
+	if residents {
+		t.Logf("resident cohort from %d private rooms: %v", len(private), placed)
+	}
 	t.Logf("separate rooms: %d players placed in their own rooms (%d of %d candidate rooms tried) in %s; skipped, refused by a whole window: %v",
 		len(placed), next, len(rooms), time.Since(placeStart).Round(time.Millisecond), skipped)
 	totalWeight := 0
