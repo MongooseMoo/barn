@@ -40,6 +40,11 @@ type wastedWorkFixture struct {
 
 func newWastedWorkFixture(t *testing.T, bump func(call int, ctx *builtins.Execution) bool) *wastedWorkFixture {
 	t.Helper()
+	return newWastedWorkFixtureWithWorkers(t, 1, bump)
+}
+
+func newWastedWorkFixtureWithWorkers(t *testing.T, workers int, bump func(call int, ctx *builtins.Execution) bool) *wastedWorkFixture {
+	t.Helper()
 	f := &wastedWorkFixture{store: newConflictTestStore(t)}
 	// $server_options is #0 itself: forked tasks get bg_ticks, which must cover
 	// the long attempt.
@@ -61,7 +66,7 @@ func newWastedWorkFixture(t *testing.T, bump func(call int, ctx *builtins.Execut
 		}
 		return types.Ok(types.NewInt(0))
 	})
-	f.s = newTestRuntimeWithWorkersAndBuiltins(t, f.store, config.Options{}, 1, testBuiltinSlot("conflict", 0, 0, nil, &conflict))
+	f.s = newTestRuntimeWithWorkersAndBuiltins(t, f.store, config.Options{}, workers, testBuiltinSlot("conflict", 0, 0, nil, &conflict))
 	t.Cleanup(f.s.Stop)
 	// Mirror server boot: the session loads the options its tasks run under.
 	f.s.Session().LoadServerOptionsFromStore(f.store)
@@ -185,9 +190,18 @@ func TestQueuedCommandEscalatesAfterMillionTickLoss(t *testing.T) {
 }
 
 func TestCommandSustainedRetryWorkEscalates(t *testing.T) {
+	for _, workers := range []int{1, 4} {
+		t.Run(fmt.Sprintf("workers=%d", workers), func(t *testing.T) {
+			checkCommandRetryBudget(t, workers)
+		})
+	}
+}
+
+func checkCommandRetryBudget(t *testing.T, workers int) {
+	t.Helper()
 	var f *wastedWorkFixture
 	var previousTicks int64
-	f = newWastedWorkFixture(t, func(call int, _ *builtins.Execution) bool {
+	f = newWastedWorkFixtureWithWorkers(t, workers, func(call int, _ *builtins.Execution) bool {
 		if previousTicks >= escalateAfterCommandRetryTicks {
 			return false
 		}

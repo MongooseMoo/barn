@@ -91,8 +91,9 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	if s.options.AdmissionCommandYieldMS > 0 {
 		commandBudget = escalateAfterQueuedCommandTicks
 	}
-	wastedWork := (t.IsForked && slice.lostAttemptTicks >= escalateAfterWastedTicks) ||
-		((t.FromCommand || scope.IsInput()) && (slice.rerunTicks >= commandBudget || slice.rerunVMWall >= escalateAfterCommandRetryWall))
+	commandExhausted := (t.FromCommand || scope.IsInput()) &&
+		(slice.rerunTicks >= commandBudget || slice.rerunVMWall >= escalateAfterCommandRetryWall)
+	wastedWork := commandExhausted || t.IsForked && slice.lostAttemptTicks >= escalateAfterWastedTicks
 	if tl != nil {
 		tl.beginAttempt(time.Now())
 	}
@@ -101,7 +102,9 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	// On a single worker there is no other worker to protect against.
 	// A foreground attempt can reserve immediately available keys after its
 	// first loss, but never waits for the background reservation queue.
-	protect := wastedWork || slice.commitControl.Foreground && attempt > 0
+	// Reservations can miss a new dependency on every attempt. Once an
+	// input spends its cumulative budget, guarantee its next publication.
+	protect := !commandExhausted && (wastedWork || slice.commitControl.Foreground && attempt > 0)
 	if protect && retryState.canRetry && attempt < escalateAfterAttempts && s.scheduler.workers > 1 && !gate.held() {
 		if failed := t.ContextValue(); failed != nil {
 			guard, waitErr := failed.StoreTxn.ReserveConflicts(taskCtx, started.UnixNano(), t.ID)
