@@ -706,10 +706,28 @@ class Server:
 
 class ToastServer(Server):
     engine = "toast"
+    local = False
+    bootstrap_password = None
 
-    def __init__(self, run_dir: Path, db_copy: Path, port: int):
+    def __init__(self, run_dir: Path, db_copy: Path, port: int, *, local: bool = False,
+                 exe: Path | None = None):
         self.run_dir, self.db_copy, self.port = run_dir, db_copy, port
         self.pid_file = run_dir / f"toast-{uuid.uuid4().hex}.pid"
+        self.local = local
+        if local:
+            if {name for _, name in socket.if_nameindex()} != {"lo"}:
+                raise RuntimeError("local Toast requires a loopback-only network namespace")
+            self.db_wsl = str(db_copy.resolve())
+            self.host = "127.0.0.1"
+            self.proc = self.observer = self.log_file = None
+            binary = (exe or Path(TOAST_MOO)).resolve()
+            self.identity = {
+                "executable": str(binary), "executable_sha256": sha256_file(binary),
+                "source_commit": subprocess.check_output(
+                    ["git", "-C", str(binary.parent), "rev-parse", "HEAD"], text=True).strip(),
+                "host": self.host,
+            }
+            return
         self.db_wsl = wsl("wslpath", "-u", db_copy.resolve().as_posix()).strip()
         self.wrapper_wsl = wsl("wslpath", "-u", (REPO_ROOT / "scripts" / "run_toast_wsl.sh").as_posix()).strip()
         self.proc: subprocess.Popen | None = None
@@ -729,6 +747,17 @@ class ToastServer(Server):
 
     def start(self) -> float:
         self.log_file = open(self.run_dir / "server.log", "ab")
+        if self.local:
+            # 'continue' boots this process with its loaded timers. A save and
+            # reload here can narrow far-future deadlines or resume tasks.
+            cmd = [self.identity["executable"], "-e", "-O", "-4", self.host, "--no-ipv6",
+                   self.db_wsl, self.db_wsl + ".new", str(self.port)]
+            self.identity["command"] = cmd
+            self.proc = subprocess.Popen(cmd, cwd=str(self.run_dir), stdin=subprocess.PIPE,
+                                         stdout=subprocess.DEVNULL, stderr=self.log_file)
+            with self.proc.stdin as stream:
+                stream.write(toast_bootstrap(self.bootstrap_password, "continue").encode("ascii"))
+            return wait_port(self.host, self.port, 180.0, self.proc)
         db_win = str(self.db_copy).replace("\\", "/")
         pid_wsl = wsl("wslpath", "-u", self.pid_file.resolve().as_posix()).strip()
         hosts = self.run_dir / "hosts"
@@ -752,15 +781,16 @@ class ToastServer(Server):
 
     def observe(self, executable: str) -> None:
         wrapper = REPO_ROOT / "scripts" / "observe_toast_outcomes.py"
-        wrapper_wsl = wsl("wslpath", "-u", wrapper.as_posix()).strip()
-        pid = self.pid_file.read_text(encoding="ascii").strip()
+        wrapper_wsl = str(wrapper) if self.local else wsl("wslpath", "-u", wrapper.as_posix()).strip()
+        pid = str(self.proc.pid) if self.local else self.pid_file.read_text(encoding="ascii").strip()
+        prefix = [] if self.local else ["wsl.exe", "-d", WSL_DISTRO, "-u", "root", "--exec"]
         if not pid.isdecimal() or int(pid) <= 1:
             raise RuntimeError("invalid recorded Toast PID")
         path = self.run_dir / "toast-outcomes.txt"
         with path.open("wb") as out, (self.run_dir / "toast-outcomes.err").open("wb") as err:
             self.observer = subprocess.Popen(
-                ["wsl.exe", "-d", WSL_DISTRO, "-u", "root", "--exec", "python3", wrapper_wsl,
-                 executable, pid, TOAST_MOO, self.db_wsl],
+                [*prefix, "python3", wrapper_wsl,
+                 executable, pid, self.identity["executable"], self.db_wsl],
                 stdin=subprocess.PIPE, stdout=out, stderr=err)
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline and self.observer.poll() is None:
@@ -782,7 +812,7 @@ class ToastServer(Server):
 
     def stop_server(self) -> None:
         try:
-            if self.pid_file.is_file():
+            if not self.local and self.pid_file.is_file():
                 pid = self.pid_file.read_text(encoding="ascii").strip()
                 if not pid.isdecimal() or int(pid) <= 1:
                     raise RuntimeError("invalid recorded Toast PID")
@@ -807,7 +837,7 @@ class BarnServer(Server):
         self.no_outbound = no_outbound
         self.bootstrap_password = None
         profile = "mongoose-outbound-off" if no_outbound else "mongoose-outbound-on"
-        self.profile_id = "barn-windows-" + profile
+        self.profile_id = ("barn-linux-" if sys.platform == "linux" else "barn-windows-") + profile
         self.config = REPO_ROOT / "profiles" / "barn" / (profile + ".conf")
         self.run_dir, self.db_copy, self.port, self.exe = run_dir, db_copy, port, exe.resolve()
         self.proc: subprocess.Popen | None = None
@@ -1158,6 +1188,18 @@ def checkpoint_schedule(path: Path) -> list[list]:
     return sorted(rows)
 
 
+def toast_bootstrap(password: str, action: str) -> str:
+    if not re.fullmatch("[a-f0-9]{32}", password) or action not in ("quit", "continue"):
+        raise ValueError("invalid disposable account bootstrap")
+    return (
+        ";set_thread_mode(0)\n"
+        ";;for p in (players()) if (p.wizard && valid(p.location)) w = p; break; endif endfor "
+        f'try $account_manager:create_account("", "{BOOTSTRAP_USER}", "{password}"); except e (ANY) endtry '
+        f'a = $account_manager.accounts["{BOOTSTRAP_USER}"]; a.players = {{w}}; a.default_player = w; '
+        f'a.email_verified = 1; return {{"bootstrap", a.username, a:validate_password("{password}")}};\n'
+        f"{action}\n")
+
+
 def bootstrap_control_account(run_dir: Path, db_copy: Path, port: int) -> tuple[str, str, str]:
     """Create the control account offline, in the disposable copy only.
 
@@ -1170,14 +1212,7 @@ def bootstrap_control_account(run_dir: Path, db_copy: Path, port: int) -> tuple[
     before = checkpoint_schedule(db_copy)
     password = uuid.uuid4().hex
     script = run_dir / "bootstrap.moo"
-    script.write_text(
-        ";set_thread_mode(0)\n"
-        ";;for p in (players()) if (p.wizard && valid(p.location)) w = p; break; endif endfor "
-        f'try $account_manager:create_account("", "{BOOTSTRAP_USER}", "{password}"); except e (ANY) endtry '
-        f'a = $account_manager.accounts["{BOOTSTRAP_USER}"]; a.players = {{w}}; a.default_player = w; '
-        f'a.email_verified = 1; return {{"bootstrap", a.username, a:validate_password("{password}")}};\n'
-        "quit\n",
-        encoding="ascii", newline="\n")
+    script.write_text(toast_bootstrap(password, "quit"), encoding="ascii", newline="\n")
     try:
         db_wsl = wsl("wslpath", "-u", db_copy.resolve().as_posix()).strip()
         script_wsl = wsl("wslpath", "-u", script.resolve().as_posix()).strip()
@@ -1210,9 +1245,9 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--engine", choices=["toast", "barn", "both"], required=True)
     ap.add_argument("--no-outbound", action="store_true",
-                    help="use Barn's outbound-off profile and disable outbound networking (Barn only)")
+                    help="disable outbound networking (Toast needs isolated Linux and --in-memory-bootstrap)")
     ap.add_argument("--in-memory-bootstrap", action="store_true",
-                    help="prepare the disposable account in a Barn test binary (go test -c ./cmd/barn)")
+                    help="create the account at startup using the Barn test binary or Linux Toast emergency mode")
     ap.add_argument("--players", default="1,16", help="comma list of concurrency levels (default 1,16)")
     ap.add_argument("--warmup", type=float, default=2.0, help="warm-up seconds per level (default 2)")
     ap.add_argument("--measure", type=float, default=8.0, help="measure seconds per level (default 8)")
@@ -1222,6 +1257,7 @@ def main() -> int:
     ap.add_argument("--out", type=Path, default=None, help="run directory (default .tmp/bench_players/<engine>-<ts>)")
     ap.add_argument("--barn-exe", type=Path, default=REPO_ROOT / "bin" / "barn.exe")
     ap.add_argument("--toast-outcome-observer", help="absolute WSL path to the compiled native outcome observer")
+    ap.add_argument("--toast-exe", type=Path, help="Linux Toast build in a source checkout for --in-memory-bootstrap")
     ap.add_argument("--no-repair", action="store_true", help="skip harness snapshot repairs")
     ap.add_argument("--proxy", choices=["immediate", "auto", "never"], default="immediate",
                     help="when to send the PROXY prelude: immediate (default; first bytes on the wire), "
@@ -1235,10 +1271,12 @@ def main() -> int:
                          " measured then reads 2-4/s instead of ~70/s")
     ap.add_argument("--keep-db", action="store_true", help="keep the disposable database copy after the run")
     args = ap.parse_args()
-    if args.no_outbound and args.engine != "barn":
-        ap.error("--no-outbound requires --engine barn")
+    if args.no_outbound and args.engine != "barn" and (sys.platform != "linux" or not args.in_memory_bootstrap):
+        ap.error("outbound-off Toast requires Linux with --in-memory-bootstrap")
     if args.in_memory_bootstrap and not args.no_outbound:
         ap.error("--in-memory-bootstrap requires --no-outbound")
+    if args.toast_exe and not args.in_memory_bootstrap:
+        ap.error("--toast-exe requires --in-memory-bootstrap")
     if args.engine == "both":
         return run_comparison(args)
     return run_engine(args)
@@ -1391,7 +1429,7 @@ def run_engine(args: argparse.Namespace) -> int:
         if args.in_memory_bootstrap:
             ctl_user, ctl_pass = BOOTSTRAP_USER, uuid.uuid4().hex
             proxy_line = f"PROXY TCP4 127.0.0.1 127.0.0.1 40000 {args.port}"
-            fixture["control_account"] = "created in memory on the disposable Barn server"
+            fixture["control_account"] = "created in memory on the disposable server"
         elif supplied_login is None:
             proxy_line, ctl_user, ctl_pass = bootstrap_control_account(run_dir, db_copy, args.port)
             fixture["control_account"] = "created offline in the copy by Toast emergency mode"
@@ -1401,7 +1439,10 @@ def run_engine(args: argparse.Namespace) -> int:
             proxy_line, ctl_user, ctl_pass = supplied_login
             fixture["control_account"] = "MONGOOSE_LOGIN_SCRIPT"
         if args.engine == "toast":
-            server = ToastServer(run_dir, db_copy, args.port)
+            server = ToastServer(run_dir, db_copy, args.port, local=args.in_memory_bootstrap,
+                                 exe=args.toast_exe)
+            if args.in_memory_bootstrap:
+                server.bootstrap_password = ctl_pass
         else:
             if not args.barn_exe.is_file():
                 raise FileNotFoundError(f"barn executable not found: {args.barn_exe} (go build -o bin/ ./cmd/barn)")
