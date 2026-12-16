@@ -6,6 +6,32 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func TestMemoChainInstructionAcrossStores(t *testing.T) {
+	first, second := siteWorld(t), siteWorld(t)
+	site := NewVerbCallSite()
+	check := func(s *Store, want types.ObjID) {
+		t.Helper()
+		tx := s.BeginSliceSnapshot(false)
+		defer tx.ReturnSliceSnapshot()
+		if _, def, err := tx.FindCallableVerbAt(site, 2, "look"); err != nil || def != want {
+			t.Fatalf("call-site lookup got #%d %v, want #%d", def, err, want)
+		}
+	}
+	// Equal shape epochs do not imply equal paths. Only the second
+	// world shadows the root verb on the receiver's own ancestry.
+	addVerbT(t, first, 3, []string{"look"}, VerbRead|VerbExecute)
+	addVerbT(t, second, 1, []string{"look"}, VerbRead|VerbExecute)
+	check(first, 0)
+	check(first, 0)
+	if path := site.paths[0].Load(); path == nil || path.domain != first.dispatchDomain {
+		t.Fatal("first store did not populate the shared instruction")
+	}
+	check(second, 1)
+	check(first, 0)
+	addVerbT(t, first, 1, []string{"look"}, VerbRead|VerbExecute)
+	check(first, 1)
+}
+
 func TestMemoChainUnrelatedEdits(t *testing.T) {
 	s := propMemoStore(t)
 	addVerbT(t, s, 0, []string{"look"}, VerbRead|VerbExecute)
