@@ -50,6 +50,7 @@ package engine
 import (
 	"context"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -237,13 +238,10 @@ func realCommandFrames(stack []types.ActivationFrame) string {
 	return string(encoded)
 }
 
-// Sample the receiver only on the failing property read. Preserve the original
-// exception, including its traceback, in a payload for the private failure log.
-const mongooseHomeRepairRead = "  try\n" +
-	"    h = `p.home ! E_PROPNF => $nothing';\n" +
-	"  except error (E_INVIND)\n" +
-	"    raise(error[1], error[2], {\"home read\", p, valid(p), error});\n" +
-	"  endtry"
+// The TCP and in-process benchmarks repair the same disposable homes.
+//
+//go:embed testdata/mongoose_home_repair.moo
+var mongooseHomeRepair string
 
 func mongooseHomeRepairReadFailure(result types.Result) string {
 	if result.Error == types.E_INVIND && result.Val.Type() == types.TYPE_LIST && result.Val.Len() == 4 {
@@ -765,17 +763,7 @@ func TestMongooseRealWorkload(t *testing.T) {
 		// Repair every such player, once, to the designated player start. A
 		// missing accept verb refuses, as in move(). A player object with no
 		// home property (#10244, a nameless #5 child at #-1) has no home to refuse it.
-		homeRepair := strings.Join([]string{
-			"repaired = {};",
-			"for p in (players())",
-			mongooseHomeRepairRead,
-			"  if (typeof(h) == OBJ && valid(h) && h != $player_start && !`h:accept(p) ! E_VERBNF => 0' && $player_start:accept(p))",
-			"    p.home = $player_start; repaired = {@repaired, p};",
-			"  endif",
-			"endfor",
-			"return {length(repaired), repaired};",
-		}, "\n")
-		homeOutcome := setupEval(homeRepair)
+		homeOutcome := setupEval(mongooseHomeRepair)
 		homeOut := homeOutcome.CommandOutput()
 		if !strings.HasPrefix(homeOut, "{1, {") {
 			t.Fatalf("snapshot home repair failed: %s native=%q stack=%s home_read=%s", homeOut, homeOutcome.Result.ErrorMessage(), realCommandFrames(homeOutcome.Result.CallStack), mongooseHomeRepairReadFailure(homeOutcome.Result))

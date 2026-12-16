@@ -53,6 +53,35 @@ func TestAffinityRechecksLocationAtResume(t *testing.T) {
 	}
 }
 
+func TestAffinitySinglePermitBackgroundForks(t *testing.T) {
+	store := dbstore.NewStore()
+	for _, id := range []types.ObjID{7, 8, 9} {
+		if err := store.Add(dbstore.NewObjectBuilder(id).Build()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rt := newRuntimeWithWorkerCount(store, config.Options{AdmissionPrincipalLimit: 1}, 8)
+	defer rt.Stop()
+	a, b := NewTask(101, 36, 1000, 1), NewTask(102, 36, 1000, 1)
+	a.This, b.This = 7, 8
+	a.IsForked, b.IsForked = true, true
+	a.Programmer, b.Programmer = 36, 36
+	first := rt.scheduler.keyOf(a)
+	if second := rt.scheduler.keyOf(b); first.Kind == AffinityNone || first != second {
+		t.Fatalf("two unlocated forks under a single permit: %v and %v", first, second)
+	}
+	b.Programmer = 37
+	if rt.scheduler.keyOf(b) == first {
+		t.Fatal("different principals shared an unlocated lane")
+	}
+	if ec := store.DirectTxn().MoveObject(7, 9, 0); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if got := rt.scheduler.keyOf(a); got != (AffinityKey{AffinityRoom, 9}) {
+		t.Fatalf("lost real room after move: %v", got)
+	}
+}
+
 func TestAffinityDispatchFairOverflow(t *testing.T) {
 	for _, tc := range []struct {
 		name        string

@@ -17,6 +17,7 @@ const (
 	AffinityRoom
 	AffinityObject
 	AffinityPlayer
+	AffinityPrincipal
 )
 
 // AffinityKey describes a hint, never an exclusion or a transaction read.
@@ -39,7 +40,17 @@ func (s *Runtime) taskAffinity(t *Task) AffinityKey {
 	if t.ForkInfo != nil {
 		target = t.ForkInfo.ThisObj
 	}
-	return s.locationAffinity(target, AffinityObject)
+	key := s.locationAffinity(target, AffinityObject)
+	if key.Kind == AffinityObject && t.IsForked && s.options.AdmissionPrincipalLimit == 1 {
+		// Unlocated workers of one programmer share a single permit.
+		// Opening an entire pool of snapshots just makes them take turns
+		// invalidating one another at each admission quantum. Keep the same
+		// bounded overflow as a busy room. Physical keys are positive.
+		if p := backgroundAdmissionKey(t).Principal; p > 0 {
+			return AffinityKey{AffinityPrincipal, -types.ObjID(p)}
+		}
+	}
+	return key
 }
 
 func (s *Runtime) locationAffinity(id types.ObjID, fallback AffinityKind) AffinityKey {

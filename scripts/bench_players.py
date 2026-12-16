@@ -53,10 +53,9 @@ With the control connection the script mutates the DISPOSABLE copy:
     so `benchp<i>` + password logs straight into player i with no menu;
   * creates a `benchctl` account bound to a wizard OUTSIDE the roster prefix,
     used to re-verify connected_players() after the bench logins;
-  * optionally (default on) applies the same two one-line wizard repairs the
-    Barn harness applies to this snapshot (re-point #2585.sql at the open
-    $sql_utils sound database + create its `assets` table; add #36.cloaked),
-    so `say` and `@who` do not become a traceback storm on either engine.
+  * by default applies the in-process harness's repairs to the copy. Reopen
+    the sound catalog, supply #36.cloaked and reset a refusing home only
+    where $player_start accepts that player. Report each repaired home.
     --no-repair measures the dump as-is.
 
 Trusted-proxy prelude (--proxy):
@@ -1223,7 +1222,7 @@ def main() -> int:
     ap.add_argument("--out", type=Path, default=None, help="run directory (default .tmp/bench_players/<engine>-<ts>)")
     ap.add_argument("--barn-exe", type=Path, default=REPO_ROOT / "bin" / "barn.exe")
     ap.add_argument("--toast-outcome-observer", help="absolute WSL path to the compiled native outcome observer")
-    ap.add_argument("--no-repair", action="store_true", help="skip the two harness snapshot repairs")
+    ap.add_argument("--no-repair", action="store_true", help="skip harness snapshot repairs")
     ap.add_argument("--proxy", choices=["immediate", "auto", "never"], default="immediate",
                     help="when to send the PROXY prelude: immediate (default; first bytes on the wire), "
                          "auto (only if no login prompt appears within --banner-wait), never")
@@ -1427,6 +1426,12 @@ def run_engine(args: argparse.Namespace) -> int:
         if not args.no_repair:
             rep = apply_repair(ctl)
             record["repair_result"] = rep
+            home_repair = REPO_ROOT / "engine" / "testdata" / "mongoose_home_repair.moo"
+            homes, _ = ctl.eval(home_repair.read_text(encoding="utf-8"))
+            if not isinstance(homes, list) or len(homes) != 2 or homes[0] != len(homes[1]):
+                raise RuntimeError("unexpected snapshot home repair result")
+            record["repaired_homes"] = [int(player) for player in homes[1]]
+            log(f"snapshot homes refusing their players repaired: {homes[0]}")
             log(f"snapshot repair {{sound db open, registry size, handles, prod, cloaked}}: {rep.get('value')} (attempt {rep.get('attempt')})")
 
         roster_all = compute_roster(ctl)
