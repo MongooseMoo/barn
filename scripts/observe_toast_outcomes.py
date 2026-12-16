@@ -16,14 +16,19 @@ def main():
         raise ValueError("recorded Toast PID is not using the disposable database")
     with executable.open("rb") as binary:
         digest = hashlib.file_digest(binary, "sha256").hexdigest()
-    if digest != "a748a93644fe2b973cc85dfed902454a0a56c8b368afdc8104161ec76154d098":
+    # run_interpreter file offset and current_task_id relative to the PIE base.
+    offsets = {
+        "a748a93644fe2b973cc85dfed902454a0a56c8b368afdc8104161ec76154d098": (0x5D3B0, 0xDD988),
+        "bbe362289b90186cfe201846f637f3ebe5662518db37bbeac7097b4a9def1f1f": (0x73050, 0x1197E8),
+    }
+    if digest not in offsets:
         raise ValueError("Toast executable differs from the binary qualified for native observation")
-    # The pinned x86-64 PIE's symbol table supplies these two offsets.
+    interpreter, current_task = offsets[digest]
     mappings = proc.joinpath("maps").read_text().splitlines()
     base = next(int(row.split("-")[0], 16) for row in mappings
                 if row.split(maxsplit=5)[-1] == str(executable) and row.split()[2] == "00000000")
     os.execv(observer, [observer, observer + ".bpf.o", str(executable), pid,
-                       "0x5d3b0", str(base + 0xdd988)])
+                       hex(interpreter), str(base + current_task)])
 
 
 if __name__ == "__main__":

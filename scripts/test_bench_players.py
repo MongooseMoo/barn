@@ -431,6 +431,48 @@ class CommandCompletionTests(unittest.TestCase):
     # while a short one can expire before the worker sends anything.
     WINDOW = 60.0
 
+    def test_native_completion_waits_for_whole_command_and_ignores_other_players(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "latest.jsonl"
+            path.write_bytes(b'{"msg":"player command","stage":"finished"}\n')
+            with path.open("rb") as source, path.open("ab", buffering=0) as out:
+                trace = bench.BarnCompletions(source, [133, 99])
+
+                def emit(stage, player=133, command=671, **extra):
+                    event = dict(msg="player command", player=player, command_id=command,
+                                 kind="command", stage=stage, **extra)
+                    out.write((json.dumps(event) + "\n").encode())
+
+                emit("received")
+                emit("task_started", task_id=2145407352)
+                emit("task_finished", task_id=2145407352, state="completed")
+                emit("task_started", task_id=2145407353)
+                emit("received", 99, 672)
+                emit("task_started", 99, 672, task_id=11)
+                emit("task_finished", 99, 672, task_id=11, state="killed")
+                emit("finished", 99, 672)
+                self.assertIsNone(trace.take(133))
+                self.assertEqual(trace.take(99), (11, 672))
+                emit("task_finished", task_id=2145407353, state="completed")
+                self.assertIsNone(trace.take(133))
+                emit("finished")
+                conn = ScriptedConnection([bench.PREFIX_TAG, "who", bench.SUFFIX_TAG])
+                ids = []
+                self.assertEqual(trace.command(133, conn, "@who", 1, ids), ["who"])
+                self.assertEqual(ids, [2145407353, 671])
+                self.assertEqual(conn.sent, ["@who"])
+                self.assertEqual(trace.outcomes, {671: "committed", 672: "aborted"})
+                self.assertIsNone(trace.take(133))
+
+    def test_native_completion_rejects_missing_root_even_if_another_finished(self):
+        with tempfile.TemporaryFile() as source:
+            trace = bench.BarnCompletions(source, [2])
+            for stage, task in [("received", 0), ("task_started", 4), ("task_started", 5),
+                                ("task_finished", 5), ("finished", 0)]:
+                trace.event(dict(msg="player command", kind="command", player=2, command_id=1,
+                                 stage=stage, task_id=task, state="completed"))
+            self.assertNotIn(1, trace.outcomes)
+
     def test_suffix_alone_is_not_terminal_completion(self):
         conn = ScriptedConnection([bench.PREFIX_TAG, bench.SUFFIX_TAG])
         stats = bench.PlayerStat([bench.ShapeStat()])
