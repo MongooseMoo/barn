@@ -297,6 +297,36 @@ func TestCancelledPauseReopensAdmissionWithoutRevokingOwner(t *testing.T) {
 	held.Finish(0, 0)
 }
 
+func TestCommandContinuationPrecedesUnrelatedBackgroundSibling(t *testing.T) {
+	c := New(Options{Limit: 2, PrincipalLimit: 1})
+	key := Key{Principal: 36, Class: Background}
+	command := key
+	command.Command = true
+	if got := c.Order([]Key{key, command}); !slices.Equal(got, []int{1, 0}) {
+		t.Fatalf("dispatch order %v", got)
+	}
+	owner, err := c.Acquire(context.Background(), command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sibling := c.Enqueue(key)
+	resume := owner.preempt(Quantum, 0)
+	select {
+	case r := <-resume.Ready():
+		r.Finish(time.Millisecond, 0)
+	case <-sibling.Ready():
+		t.Fatal("started unrelated background work ahead of the command")
+	default:
+		t.Fatal("no owner admitted")
+	}
+	select {
+	case r := <-sibling.Ready():
+		r.Finish(time.Millisecond, 0)
+	default:
+		t.Fatal("sibling did not run after the first slice finished")
+	}
+}
+
 func TestYieldLendsReservationToWaiterAndReadmitsOwner(t *testing.T) {
 	c := New(Options{Limit: 1})
 	owner, err := c.Enter(context.Background(), Key{Principal: 10, Class: Background})

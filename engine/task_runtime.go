@@ -66,6 +66,10 @@ const escalateAfterWastedTicks = 200_000
 // occasional expensive losses optimistic while bounding repeated full-slice
 // replays before the regular attempt limit.
 const escalateAfterCommandRetryTicks = 4_000_000
+
+// With input waiting through immediate yields, losing a million-tick
+// attempt four times can also stall every following command.
+const escalateAfterQueuedCommandTicks = 1_000_000
 const escalateAfterCommandRetryWall = 2 * time.Second
 
 var debugRetry = os.Getenv("BARN_DEBUG_RETRY") != ""
@@ -710,12 +714,19 @@ func forkFirstRunLane(t *Task) any {
 	if saved := t.VM(); saved == nil || saved.IsYielded() {
 		return nil
 	}
-	if readier := t.Readier(); readier != nil && readier.FromCommand {
-		if state := readier.GetState(); state != task.TaskCompleted && state != task.TaskKilled {
-			return t
-		}
+	if holdsCommand(t) {
+		return t
 	}
 	return forkLane{this: t.ForkInfo.ThisObj, verb: t.ForkInfo.Verb}
+}
+
+func holdsCommand(t *Task) bool {
+	readier := t.Readier()
+	if readier == nil || !readier.FromCommand {
+		return false
+	}
+	state := readier.GetState()
+	return state != task.TaskCompleted && state != task.TaskKilled
 }
 
 // forkFirstRunRebuilder returns a constructor for the pre-configured VM of a
@@ -876,10 +887,14 @@ func (s *Runtime) ExecuteVerbTaskSyncWithStart(player types.ObjID, match *comman
 }
 
 func (w *CommandWorker) ExecuteVerbTaskSyncWithStart(player types.ObjID, match *command.VerbMatch, cmd *command.ParsedCommand, outputSuffix string, onStart func(int64)) error {
-	return w.runtime.executeVerbTaskSync(player, match, cmd, outputSuffix, onStart, w.clock())
+	return w.runtime.executeVerbTaskSync(player, match, cmd, outputSuffix, onStart, w)
 }
 
-func (s *Runtime) executeVerbTaskSync(player types.ObjID, match *command.VerbMatch, cmd *command.ParsedCommand, outputSuffix string, onStart func(int64), cpu *task.CPUWorker) error {
+func (s *Runtime) executeVerbTaskSync(player types.ObjID, match *command.VerbMatch, cmd *command.ParsedCommand, outputSuffix string, onStart func(int64), worker *CommandWorker) error {
+	var cpu *task.CPUWorker
+	if worker != nil {
+		cpu = worker.clock()
+	}
 	scope, admissionErr := s.enterInput(player, false)
 	if admissionErr != nil {
 		return admissionErr
@@ -912,6 +927,10 @@ func (s *Runtime) executeVerbTaskSync(player types.ObjID, match *command.VerbMat
 	t.Iobj = cmd.Iobj
 	t.SetCommandOutputSuffix(outputSuffix)
 	t.FromCommand = true
+	var handoff <-chan struct{}
+	if worker != nil && s.options.AdmissionCommandYieldMS > 0 {
+		handoff = t.TrackInputHandoff()
+	}
 	t.ForkCreator = s
 	if s.replayDir != "" {
 		t.replayStart = &replayStart{
@@ -932,5 +951,19 @@ func (s *Runtime) executeVerbTaskSync(player types.ObjID, match *command.VerbMat
 	// Run synchronously on the runtime goroutine.
 	_, err := s.runTaskAdmittedWithContext(t, scope, true, nil, nil, cpu)
 	s.settleTaskResult(t, err)
+	if handoff != nil && err == nil {
+		select {
+		case <-handoff:
+		default:
+			// One deadline across all zero-delay yields. While the scheduler
+			// runs the task the connection owns no clock, admission or lease.
+			worker.Close()
+			select {
+			case <-handoff:
+			case <-s.inputAdmissionContext.Done():
+			case <-time.After(time.Duration(s.options.AdmissionCommandYieldMS) * time.Millisecond):
+			}
+		}
+	}
 	return err
 }

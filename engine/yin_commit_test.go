@@ -88,13 +88,80 @@ func runYinOrder(t *testing.T, iterations int, taskID int64, kind task.TaskKind)
 	return queued.Result.Val.String(), firstSlice
 }
 
-func TestYinCommitYieldsAfterThreshold(t *testing.T) {
-	got, firstSlice := runYinOrder(t, 10000, 3201, task.TaskInput)
-	if firstSlice == task.TaskCompleted {
-		t.Fatal("first slice completed; want it to end at the yin")
+func TestInputHandoffFollowsImmediateYields(t *testing.T) {
+	for _, tc := range []struct {
+		name, first    string
+		wait, injected bool
+	}{
+		{"budget", "yin();", true, false},
+		{"injected input", "yin();", false, true},
+		{"explicit yield", "suspend(0);", true, false},
+		{"timer", "yin(1);", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newYinCommitStore(t)
+			s := newYinCommitRuntime(t, store)
+			defer s.Stop()
+			prog := compileTestProgram(t, s.registry, tc.first+`
+#0.after_yin = 1;
+suspend(0);
+for i in [1..10000]
+endfor
+yin();
+#0.after_yin = 2;
+suspend(1);
+`)
+			command := NewTaskFull(3209, 0, prog, 1000, 10)
+			command.Context.IsWizard = true
+			command.FromCommand = true
+			handoff := command.TrackInputHandoff()
+			command.SetState(task.TaskQueued)
+			s.taskManager.registerForeground(command)
+			if tc.injected {
+				defer command.NewInputReceipt()()
+			}
+			scope, err := s.enterInput(0, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.runTaskAdmitted(command, scope, true); err != nil {
+				t.Fatal(err)
+			}
+			check := func(wait bool) {
+				t.Helper()
+				select {
+				case <-handoff:
+					if wait {
+						t.Fatal("released worker during immediate yield")
+					}
+				default:
+					if !wait {
+						t.Fatalf("worker blocked in state %v", command.GetState())
+					}
+				}
+			}
+			check(tc.wait)
+			if !tc.wait {
+				return
+			}
+			s.ProcessReadyTasks()
+			check(true)
+			s.ProcessReadyTasks()
+			check(false)
+			if got, ec := store.DirectTxn().PropertyValue(0, "after_yin"); ec != types.E_NONE || got.Int() != 2 {
+				t.Fatalf("after_yin = %v (%v), want 2", got, ec)
+			}
+		})
 	}
-	if want := `{"main-before", "fork", "main-after"}`; got != want {
-		t.Fatalf("order = %s, want %s (fork runs at the yin)", got, want)
+}
+
+func TestYinDoesNotReleaseForkAfterThreshold(t *testing.T) {
+	got, firstSlice := runYinOrder(t, 10000, 3201, task.TaskInput)
+	if firstSlice != task.TaskCompleted {
+		t.Fatalf("first slice ended in %v before a real suspension", firstSlice)
+	}
+	if want := `{"main-before", "main-after"}`; got != want {
+		t.Fatalf("order = %s, want %s (fork waits for the parent)", got, want)
 	}
 }
 

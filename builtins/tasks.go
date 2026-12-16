@@ -578,13 +578,19 @@ func builtinYin(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	if ctx.TicksRemaining >= minTicks && t.SecondsLeftAtLeast(minSeconds) {
-		// The input worker advances to the next line on any suspension.
-		// Only split long transactions at yin once the scheduler owns the
-		// task. An input hook must still deliver its return value to its caller.
+		// A command with a pending input handoff still occupies its
+		// connection after an immediate yield. Keep running through a
+		// budget-sufficient yin just as on the original input slice.
+		if t.FromCommand && t.TrackingInputHandoff() {
+			return types.Ok(types.NewInt(0))
+		}
+		// An input hook must still deliver its return value to its caller.
 		// Forked tasks keep one slice: the database's background jobs write the
 		// same few hot properties, and split at every yin they overlap and keep
 		// losing to each other (1p: 91% of ticks wasted).
-		if ctx.CanSuspend && t.Kind != task.TaskForked && !ctx.Admission.IsInput() && t.TicksLimit-ctx.TicksRemaining >= yinCommitTicks {
+		// A commit would publish queued children and make this task wait
+		// for them even though yin did not request a suspension.
+		if ctx.CanSuspend && t.Kind != task.TaskForked && !ctx.Admission.IsInput() && t.TicksLimit-ctx.TicksRemaining >= yinCommitTicks && !t.MayHoldReadier() {
 			t.MarkCommitYield()
 			t.SuspendSeconds(0)
 			return types.Suspend(0)

@@ -231,11 +231,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 		s.dir.setLive(id, false)
 	}
 
-	// Track for potential reuse. An anonymous object's id is its permanent
-	// identity (see AddAnonymous), so it is never reused.
-	if !obj.anonymous {
-		s.ids.recycled = append(s.ids.recycled, id)
-	} else {
+	if obj.anonymous {
 		s.forgetFinalizerTag(id)
 		if outOfBand {
 			s.anonObjects.remove(id)
@@ -335,7 +331,6 @@ func (s *Store) Recreate(id types.ObjID, parent types.ObjID, owner types.ObjID) 
 	stampObjectAll(newObj, ts)
 
 	s.publishLocked(id, newObj)
-	s.ids.recycled = removeRecycledID(s.ids.recycled, id)
 	if parent != types.ObjNothing {
 		writable := s.relationshipWritableImages(ts)
 		writable(s.load(parent))
@@ -344,15 +339,6 @@ func (s *Store) Recreate(id types.ObjID, parent types.ObjID, owner types.ObjID) 
 	}
 
 	return nil
-}
-
-func removeRecycledID(ids []types.ObjID, id types.ObjID) []types.ObjID {
-	for i, candidate := range ids {
-		if candidate == id {
-			return append(ids[:i], ids[i+1:]...)
-		}
-	}
-	return ids
 }
 
 // All returns flat, read-only views of the non-recycled directory objects.
@@ -572,46 +558,34 @@ func (tx *StoreTxn) scanPlayers() []types.ObjID {
 	return result
 }
 
-// LowestFreeID finds the lowest available object ID.
-// Checks recycled slots and gaps in the ID sequence.
+// LowestFreeID returns the first reusable number or the next sequential ID.
 func (s *Store) LowestFreeID() types.ObjID {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	// First check for recycled slots (lowest first). ids.recycledMu guards against a
-	// concurrent decentralized recycle append (also under store.mu.RLock).
-	lowestRecycled := types.ObjID(-1)
-	s.ids.recycledMu.Lock()
-	for _, id := range s.ids.recycled {
-		if (lowestRecycled == -1 || id < lowestRecycled) && s.numberedSlotFreeLocked(id) {
-			lowestRecycled = id
-		}
+	if id := s.NextRecycledID(0, false); id != types.ObjNothing {
+		return id
 	}
-	s.ids.recycledMu.Unlock()
-	if lowestRecycled != -1 {
-		return lowestRecycled
-	}
-
-	// Check for gaps in ID sequence (0 to ids.max)
-	maxID := s.maxObjectID()
-	for id := types.ObjID(0); id <= maxID; id++ {
-		if s.numberedSlotFreeLocked(id) {
-			return id
-		}
-	}
-
-	// No gaps, use next sequential ID
-	return maxID + 1
+	return s.maxObjectID() + 1
 }
 
-// numberedSlotFreeLocked reports whether the numbered ID can be reused.
-// The caller holds s.mu for reading or writing.
-func (s *Store) numberedSlotFreeLocked(id types.ObjID) bool {
-	if obj := s.load(id); obj != nil {
-		return obj.recycled
+// NextRecycledID searches inclusively, treating checkpoint holes and later
+// recycles alike. Reserved slots remain visible to recycled_objects().
+func (s *Store) NextRecycledID(start types.ObjID, protectWaifs bool) types.ObjID {
+	var reserved map[types.ObjID]bool
+	if protectWaifs {
+		reserved = s.WaifSlots()
 	}
-	// An issued anonymous identity stays reserved after retirement.
-	return !s.ids.anonymousIssued(id)
+	result := types.ObjID(types.ObjNothing)
+	s.VisitRecycledObjects(start, func(id types.ObjID) bool {
+		if reserved[id] || s.ids.anonymousIssued(id) {
+			return true
+		}
+		// Invalidating an object alone does not free its directory slot.
+		if obj := s.load(id); obj != nil && !obj.recycled {
+			return true
+		}
+		result = id
+		return false
+	})
+	return result
 }
 
 // Renumber moves an object from oldID to newID, updating all references.
@@ -687,16 +661,6 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 	s.publishLocked(newID, renumbered)
 	s.refreshDirectRefs(oldID)
 	s.refreshDirectRefs(newID)
-
-	// Update ids.recycled list - remove newID if present, add oldID
-	newRecycled := []types.ObjID{}
-	for _, rid := range s.ids.recycled {
-		if rid != newID {
-			newRecycled = append(newRecycled, rid)
-		}
-	}
-	newRecycled = append(newRecycled, oldID)
-	s.ids.recycled = newRecycled
 
 	// rewriteOwner mirrors ToastStunt's owner-fix rule in db_renumber_object
 	// (src/db_objects.cc:666-669, applied identically to verbdef owners at

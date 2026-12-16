@@ -1,0 +1,24 @@
+name: yin_fork_order
+description: A resumed task with enough budget continues through yin before its zero-delay fork.
+tests:
+  - name: fork_waits_for_real_suspension
+    permission: wizard
+    statement: |
+      add_property(#0, "yin_fork_ran", 0, {player, ""});
+      suspend(0);
+      start = ticks_left();
+      fork (0)
+        #0.yin_fork_ran = 1;
+      endfork
+      while (start - ticks_left() < 10100)
+      endwhile
+      yin(0, 100, 1);
+      before = #0.yin_fork_ran;
+      suspend(0);
+      return {before, #0.yin_fork_ran};
+    expect:
+      value: [0, 1]
+    cleanup:
+      - run: |
+          delete_property(#0, "yin_fork_ran");
+          return 0;

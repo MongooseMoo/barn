@@ -20,9 +20,10 @@ func backgroundAdmissionKey(t *Task) admission.Key {
 	if frames == 0 {
 		programmer = t.Programmer
 	}
-	// A task the command parser dispatched, running again after a suspension,
-	// is still what its player is waiting for.
-	return admission.Key{Principal: int64(programmer), Class: admission.Background, Command: t.FromCommand}
+	// A command cannot resume until the first slice it readied has run.
+	// Charge that work to its programmer and preserve the command's priority
+	// until the scheduler releases the readier relation.
+	return admission.Key{Principal: int64(programmer), Class: admission.Background, Command: t.FromCommand || holdsCommand(t)}
 }
 func (s *Runtime) enterInput(player types.ObjID, system bool) (*admission.Scope, error) {
 	ctx, key := s.inputAdmissionContext, inputAdmissionKey(player)

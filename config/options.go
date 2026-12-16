@@ -7,6 +7,7 @@ const (
 	FeatureOpenNetworkConnection = "builtin.open_network_connection"
 	FeaturePromoteNumbers        = "option.PROMOTE_NUMBERS"
 	FeatureValidIncarnation      = "option.VALID_INCARNATION"
+	FeatureProtectWaifSlots      = "option.PROTECT_WAIF_SLOTS"
 )
 
 // Options holds Barn runtime options that affect Toast-compatible semantics.
@@ -18,10 +19,14 @@ type Options struct {
 	// ValidIncarnation admits valid(object, expected incarnation_id), the
 	// Mongoose ToastStunt fork's two-argument valid. Stock Toast takes one.
 	ValidIncarnation bool
+	// Mongoose reserves numbers still referenced by a WAIF owner or class.
+	ProtectWaifSlots bool
 	// Operator-owned directory of pure WIT components. Empty disables loading.
 	WASMDirectory string
 	// Zero selects the runtime default; these affect scheduling, not MOO semantics.
-	AdmissionLimit, AdmissionPrincipalLimit         int
+	AdmissionLimit, AdmissionPrincipalLimit int
+	// Maximum wait for an immediately requeued command on the same connection.
+	AdmissionCommandYieldMS                         int
 	AdmissionInputWeight, AdmissionBackgroundWeight int
 	AdmissionAnonymousWeight, AdmissionSystemWeight int
 	// Page cache given to each sqlite_open() handle, in KiB. Zero selects
@@ -72,7 +77,7 @@ func DefaultOptions() Options {
 
 // Validate checks whether the option set is internally consistent.
 func (o Options) Validate() error {
-	for _, value := range []int{o.AdmissionLimit, o.AdmissionPrincipalLimit, o.AdmissionInputWeight, o.AdmissionBackgroundWeight, o.AdmissionAnonymousWeight, o.AdmissionSystemWeight} {
+	for _, value := range []int{o.AdmissionLimit, o.AdmissionPrincipalLimit, o.AdmissionCommandYieldMS, o.AdmissionInputWeight, o.AdmissionBackgroundWeight, o.AdmissionAnonymousWeight, o.AdmissionSystemWeight} {
 		if value < 0 || value > 1000000 {
 			return fmt.Errorf("admission settings must be between 0 and 1000000")
 		}
@@ -100,6 +105,7 @@ func (o Options) FeatureMap() map[string]any {
 		FeatureOutboundNetwork:  o.OutboundNetwork,
 		FeaturePromoteNumbers:   o.PromoteNumbers,
 		FeatureValidIncarnation: o.ValidIncarnation,
+		FeatureProtectWaifSlots: o.ProtectWaifSlots,
 	}
 }
 

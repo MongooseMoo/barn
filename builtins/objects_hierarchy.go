@@ -626,12 +626,10 @@ func builtinNextRecycledObject(ctx *Execution, args []types.Value) types.Result 
 	if len(args) == 1 && start > store.DirectTxn().MaxObject() {
 		return types.Err(types.E_INVARG)
 	}
-	result := types.NewInt(0)
-	store.VisitRecycledObjects(start, func(id types.ObjID) bool {
-		result = types.NewObj(id)
-		return false
-	})
-	return types.Ok(result)
+	if id := store.NextRecycledID(start, ctx.RuntimeOptions.ProtectWaifSlots); id != types.ObjNothing {
+		return types.Ok(types.NewObj(id))
+	}
+	return types.Ok(types.NewInt(0))
 }
 
 func builtinRecreate(ctx *Execution, args []types.Value) types.Result {
@@ -689,6 +687,9 @@ func builtinRecreate(ctx *Execution, args []types.Value) types.Result {
 	// The preflight checks read the task's view before taking the commit gate.
 	if res, ok := beforeCoarse(ctx, "recreate"); !ok {
 		return res
+	}
+	if ctx.RuntimeOptions.ProtectWaifSlots && store.WaifSlots()[obj.ID()] {
+		return types.Err(types.E_INVARG)
 	}
 	if err := store.Recreate(obj.ID(), parent, owner); err != nil {
 		return types.Err(types.E_INVARG)

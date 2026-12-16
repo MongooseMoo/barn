@@ -59,7 +59,29 @@ This requires Aspell's headers and library at build time and the `en_US`
 dictionary at runtime (on Debian, install `libaspell-dev` and `aspell-en`).
 Barn registers the builtin only when the dictionary initializes successfully.
 
+On Windows, use a MinGW64 prefix with the MSYS2 packages
+`mingw-w64-x86_64-aspell` and `mingw-w64-x86_64-aspell-en` installed.
+With MinGW64 GCC on PATH, run
+`./scripts/build-windows-aspell.ps1 -Prefix C:\msys64\mingw64` from PowerShell.
+Keep the entire output directory together, including the dictionary under
+`lib` and the runtime DLLs beside `bin\barn.exe`. Use `-Output` for a fresh
+destination when rebuilding.
+
 ## Running a server
+
+By default the next line can run when a command suspends. To bound how
+long later input waits behind immediately requeued commands, set
+`ADMISSION_COMMAND_YIELD_MS` in the server configuration. For example,
+`ADMISSION_COMMAND_YIELD_MS = 10000` lets other tasks run while the
+connection waits up to ten seconds in total after a zero-second yield.
+The outbound-off Mongoose profile uses this setting. During the initial
+sequence of immediate yields, a command with enough budget runs through
+`yin()` without an extra commit. A read, timer, forced input, or disconnect
+dependency releases the connection.
+This can delay later input when a command repeatedly yields. To limit repeat
+work while input queues, this mode takes the exclusive commit gate after
+one million discarded command or input-hook ticks. The default value of
+zero advances input on suspension and keeps the four-million-tick threshold.
 
 Common `barn serve` flags:
 

@@ -37,10 +37,10 @@ func builtinRenumber(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	// Find lowest available ID
-	newID := store.LowestFreeID()
+	newID := store.NextRecycledID(0, ctx.RuntimeOptions.ProtectWaifSlots)
 
 	// If lowest free ID is same or higher, nothing to do
-	if newID >= oldID {
+	if newID == types.ObjNothing || newID >= oldID {
 		return types.Ok(types.NewObj(oldID))
 	}
 

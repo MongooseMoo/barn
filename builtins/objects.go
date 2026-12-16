@@ -194,7 +194,7 @@ func builtinCreate(ctx *Execution, args []types.Value) types.Result {
 		// read-your-writes (and for :initialize below). A later coarse builtin flushes
 		// staged writes to live first (flushStagedBeforeCoarse), so it never reads stale.
 		var ec types.ErrorCode
-		newID, ec = tx.CreateObject(parents, owner)
+		newID, ec = tx.CreateNumberedObject(parents, owner, ctx.RuntimeOptions.ProtectWaifSlots)
 		if ec != types.E_NONE {
 			return types.Err(types.E_QUOTA)
 		}
@@ -213,7 +213,7 @@ func builtinCreate(ctx *Execution, args []types.Value) types.Result {
 		if anonymous {
 			newID, ec = tx.CreateObject(parents, owner, true)
 		} else {
-			newID, ec = store.DirectTxn().CreateObject(parents, owner)
+			newID, ec = store.DirectTxn().CreateNumberedObject(parents, owner, ctx.RuntimeOptions.ProtectWaifSlots)
 		}
 		if ec != types.E_NONE {
 			return types.Err(types.E_QUOTA)

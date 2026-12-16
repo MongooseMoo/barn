@@ -169,6 +169,21 @@ func TestCommandExpensiveLostAttemptRetriesOptimistically(t *testing.T) {
 	}
 }
 
+func TestQueuedCommandEscalatesAfterMillionTickLoss(t *testing.T) {
+	f := newWastedWorkFixture(t, func(call int, _ *builtins.Execution) bool {
+		return call == 1
+	})
+	f.s.options.AdmissionCommandYieldMS = 10000
+	prog := compileTestProgram(t, f.s.registry, wastedWorkBody(escalateAfterQueuedCommandTicks)+"return before;\n")
+	command := NewTaskFull(8123, 0, prog, wastedWorkTicksLimit, 120)
+	command.FromCommand = true
+	command.Context.IsWizard = true
+	runSQLiteTaskToCompletion(t, f.s, command)
+	if f.store.CommitEscalations() != 1 || len(f.used) != 2 || command.Result.Flow != types.FlowReturn || command.Result.Val.Int() != 10 || readRootV(t, f.store) != 11 {
+		t.Fatalf("attempts=%v escalations=%d result=%+v", f.used, f.store.CommitEscalations(), command.Result)
+	}
+}
+
 func TestCommandSustainedRetryWorkEscalates(t *testing.T) {
 	var f *wastedWorkFixture
 	var previousTicks int64
@@ -188,6 +203,31 @@ func TestCommandSustainedRetryWorkEscalates(t *testing.T) {
 	}
 }
 
+func TestInputHookSustainedRetryWorkEscalates(t *testing.T) {
+	var f *wastedWorkFixture
+	var wasted int64
+	f = newWastedWorkFixture(t, func(call int, _ *builtins.Execution) bool {
+		if wasted >= escalateAfterCommandRetryTicks {
+			return false
+		}
+		wasted += f.used[call-1]
+		return true
+	})
+	hook := NewTaskFull(8122, 0, compileTestProgram(t, f.s.registry, wastedWorkBody(500_000)+"return before;\n"), wastedWorkTicksLimit, 120)
+	hook.Context.IsWizard = true
+	hook.VerbName = "user_connected"
+	hook.SetState(task.TaskQueued)
+	f.s.taskManager.registerForeground(hook)
+	scope, err := f.s.enterInput(0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := f.s.runTaskAdmitted(hook, scope, true)
+	if err != nil || f.store.CommitEscalations() != 1 || result.Flow != types.FlowReturn {
+		t.Fatalf("retries=%d escalations=%d result=%+v err=%v", f.store.CommitRetries(), f.store.CommitEscalations(), result, err)
+	}
+}
+
 func TestCommandSlowLowTickRetriesEscalate(t *testing.T) {
 	f := newWastedWorkFixture(t, func(call int, _ *builtins.Execution) bool {
 		if call == 1 {
@@ -196,7 +236,9 @@ func TestCommandSlowLowTickRetriesEscalate(t *testing.T) {
 		}
 		return false
 	})
-	queued := NewTaskFull(8121, 0, compileTestProgram(t, f.s.registry, wastedWorkBody(1)+"return before;\n"), wastedWorkTicksLimit, 120)
+	// The slow call occurs after a fork, when the VM has already returned
+	// once to have the engine queue the child.
+	queued := NewTaskFull(8121, 0, compileTestProgram(t, f.s.registry, "fork (0) return; endfork\n"+wastedWorkBody(1)+"return before;\n"), wastedWorkTicksLimit, 120)
 	queued.FromCommand = true
 	queued.Context.IsWizard = true
 	runSQLiteTaskToCompletion(t, f.s, queued)
