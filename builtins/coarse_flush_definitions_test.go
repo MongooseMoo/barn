@@ -3,16 +3,40 @@ package builtins
 import (
 	"testing"
 
+	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/types"
 )
 
-func TestProtectedRecreateMarksLiveMutationBeforeMove(t *testing.T) {
+func TestRecreateRechecksParentAuthority(t *testing.T) {
+	ctx, store := verbMetadataTxnTestContext(t)
+	addTxnObject(t, store, 1, 1)
+	addTxnObject(t, store, 2, 0, dbstore.FlagFertile)
+	store.AddRecycledSlot(3)
+	ctx.StoreTxn.Release()
+	ctx.StoreTxn = store.BeginSnapshot(0)
+	defer ctx.StoreTxn.Release()
+	ctx.Programmer, ctx.IsWizard = 1, false
+	if result := builtinRecreate(ctx, []types.Value{types.NewObj(3), types.NewObj(2)}); result.IsError() {
+		t.Fatal(result)
+	}
+	if ec := store.DirectTxn().SetObjectFlag(2, dbstore.FlagFertile, false); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec := ctx.StoreTxn.Commit(); ec == types.E_NONE || !ctx.StoreTxn.ValidationFailed() || store.DirectTxn().Valid(3) {
+		t.Fatalf("revoked parent accepted child: %v", ec)
+	}
+}
+
+func TestRecreateAfterStagedRecycleMarksLiveMutationBeforeMove(t *testing.T) {
 	ctx, store := verbMetadataTxnTestContext(t)
 	ctx.RuntimeOptions.ProtectWaifSlots = true
-	store.AddRecycledSlot(1)
+	addTxnObject(t, store, 1, 0)
 	ctx.StoreTxn.Release()
 	ctx.StoreTxn = store.BeginSnapshot(0)
 	defer func() { ctx.StoreTxn.Release() }()
+	if handled, ec := ctx.StoreTxn.RecycleObject(1); !handled || ec != types.E_NONE {
+		t.Fatal(handled, ec)
+	}
 
 	obj, destination := types.NewObj(1), types.NewObj(0)
 	if result := builtinRecreate(ctx, []types.Value{obj}); result.IsError() {

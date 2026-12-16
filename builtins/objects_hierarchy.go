@@ -618,8 +618,7 @@ func builtinNextRecycledObject(ctx *Execution, args []types.Value) types.Result 
 	}
 
 	var id types.ObjID
-	if ctx.LiveStoreMutated || ctx.RuntimeOptions.ProtectWaifSlots {
-		// The weak WAIF registry has no historical view.
+	if ctx.LiveStoreMutated {
 		if res, ok := beforeCoarse(ctx, "next_recycled_object"); !ok {
 			return res
 		}
@@ -629,7 +628,12 @@ func builtinNextRecycledObject(ctx *Execution, args []types.Value) types.Result 
 		id = store.NextRecycledID(start, ctx.RuntimeOptions.ProtectWaifSlots)
 	} else {
 		var ec types.ErrorCode
-		id, ec = readTxn(ctx).NextRecycledID(start)
+		tx := readTxn(ctx)
+		if tx.RequireReadTracking() {
+			ctx.ConflictRetryRequested = true
+			return abortedAttempt()
+		}
+		id, ec = tx.NextRecycledID(start, ctx.RuntimeOptions.ProtectWaifSlots)
 		if ec != types.E_NONE {
 			return types.Err(ec)
 		}
@@ -696,8 +700,8 @@ func builtinRecreate(ctx *Execution, args []types.Value) types.Result {
 		ctx.ConflictRetryRequested = true
 		return abortedAttempt()
 	}
-	if !ctx.LiveStoreMutated && !ctx.RuntimeOptions.ProtectWaifSlots {
-		if handled, ec := tx.RecreateNumberedObject(obj.ID(), parent, owner); handled {
+	if !ctx.LiveStoreMutated {
+		if handled, ec := tx.RecreateNumberedObject(obj.ID(), parent, owner, ctx.RuntimeOptions.ProtectWaifSlots); handled {
 			if ec != types.E_NONE {
 				return types.Err(ec)
 			}
@@ -705,8 +709,7 @@ func builtinRecreate(ctx *Execution, args []types.Value) types.Result {
 		}
 	}
 	// A prior staged recycle of this slot needs to retire the old lifetime
-	// before new writes can be made to the same ID. WAIF protection also
-	// requires a live registry check.
+	// before new writes can be made to the same ID.
 	if res, ok := beforeCoarse(ctx, "recreate"); !ok {
 		return res
 	}
@@ -753,12 +756,10 @@ func initializeRecreated(ctx *Execution, obj types.Value) types.Result {
 }
 
 func builtinWaifStats(ctx *Execution, args []types.Value) types.Result {
-	store := ctx.Store
-
 	if len(args) != 0 {
 		return types.Err(types.E_ARGS)
 	}
-	byClass := store.WaifCountByClass()
+	byClass := readTxn(ctx).WaifCountByClass()
 	total := 0
 	for _, count := range byClass {
 		total += count
@@ -783,7 +784,7 @@ func builtinWaifOwnerCount(ctx *Execution, args []types.Value) types.Result {
 	if owner != ctx.Programmer && !isEffectiveWizard(ctx) {
 		return types.Err(types.E_PERM)
 	}
-	return types.Ok(types.NewInt(int64(ctx.Store.WaifCountByOwner(owner))))
+	return types.Ok(types.NewInt(int64(readTxn(ctx).WaifCountByOwner(owner))))
 }
 
 func objectsHierarchyDescriptors() []Descriptor {

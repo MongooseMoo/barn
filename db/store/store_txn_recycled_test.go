@@ -1,6 +1,7 @@
 package store
 
 import (
+	"runtime"
 	"testing"
 
 	"github.com/MongooseMoo/barn/types"
@@ -8,16 +9,38 @@ import (
 
 func expectNextSlot(t *testing.T, tx *StoreTxn, start, want types.ObjID) {
 	t.Helper()
-	if id, ec := tx.NextRecycledID(start); ec != types.E_NONE || id != want {
+	if id, ec := tx.NextRecycledID(start, true); ec != types.E_NONE || id != want {
 		t.Fatalf("next(%d) = %d, %v, want %d", start, id, ec, want)
 	}
 }
 
 func stageRecreation(t *testing.T, tx *StoreTxn, id types.ObjID) {
 	t.Helper()
-	if handled, ec := tx.RecreateNumberedObject(id, 0, 0); !handled || ec != types.E_NONE {
+	if handled, ec := tx.RecreateNumberedObject(id, 0, 0, true); !handled || ec != types.E_NONE {
 		t.Fatalf("recreate(%d): %v, %v", id, handled, ec)
 	}
+}
+
+func TestRecycledSelectionRechecksWaifReservations(t *testing.T) {
+	s := NewStore()
+	if err := s.Add(NewObject(0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	s.AddRecycledSlot(3)
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	expectNextSlot(t, tx, -1, 1)
+	stageRecreation(t, tx, 1)
+	w := types.NewWaif(2, 1)
+	s.RegisterWaif(2, w)
+	if ec := tx.Commit(); ec == types.E_NONE || !tx.ValidationFailed() || s.DirectTxn().Valid(1) {
+		t.Fatalf("late WAIF owner reservation ignored: %v", ec)
+	}
+	expectNextSlot(t, s.DirectTxn(), -1, 3)
+	if got, ec := s.DirectTxn().NextRecycledID(-1, false); ec != types.E_NONE || got != 1 {
+		t.Fatalf("unprotected lookup: %v, %v", got, ec)
+	}
+	runtime.KeepAlive(w)
 }
 
 func TestRecycledSelectionSnapshotAndPublication(t *testing.T) {

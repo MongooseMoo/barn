@@ -14,12 +14,52 @@ const (
 type waifRegistryShard struct {
 	mu      sync.RWMutex
 	classes map[types.ObjID]map[types.WaifIdentity]types.WeakWaif
+	// A negative answer avoids walking every weak pointer for each free
+	// number. Positive answers are checked against live values.
+	owners  map[types.ObjID]bool
 	entries int
 	sweepAt int
 }
 
 func (s *Store) waifRegistryFor(class types.ObjID) *waifRegistryShard {
 	return &s.waifRegistry[uint64(class)&(waifRegistryShardCount-1)]
+}
+
+// An initializer can make a WAIF of the number just recreated. Publishing
+// its registration before the object would reserve the very slot being
+// validated, even on the next retry of an abandoned attempt.
+func (tx *StoreTxn) RegisterWaif(w types.Value) {
+	if tx.hasRecycledReads() && (tx.createdObject(w.Class()) != nil || tx.createdObject(w.Owner()) != nil) {
+		tx.staged.createdWaifs = append(tx.staged.createdWaifs, w.WeakWaif())
+		return
+	}
+	tx.store.RegisterWaif(w.Class(), w)
+}
+
+func (tx *StoreTxn) visitCreatedWaifs(visit func(types.Value)) {
+	if tx.staged != nil {
+		for _, weak := range tx.staged.createdWaifs {
+			if w, alive := weak.Value(); alive {
+				visit(w)
+			}
+		}
+	}
+}
+
+func (tx *StoreTxn) WaifCountByClass() map[types.ObjID]int {
+	count := tx.store.WaifCountByClass()
+	tx.visitCreatedWaifs(func(w types.Value) { count[w.Class()]++ })
+	return count
+}
+
+func (tx *StoreTxn) WaifCountByOwner(owner types.ObjID) int {
+	count := tx.store.WaifCountByOwner(owner)
+	tx.visitCreatedWaifs(func(w types.Value) {
+		if w.Owner() == owner {
+			count++
+		}
+	})
+	return count
 }
 
 // RegisterWaif indexes the value by class for class-property renames and
@@ -33,6 +73,7 @@ func (s *Store) RegisterWaif(class types.ObjID, waif types.Value) {
 	if shard.entries >= max(minWaifRegistrySweep, shard.sweepAt) {
 		shard.sweepLocked(nil)
 	}
+	lazySet(&shard.owners, waif.Owner(), true)
 	values := shard.classes[class]
 	if existing, ok := values[identity]; ok {
 		if existing == weak {
@@ -59,14 +100,18 @@ func (s *Store) RegisterWaif(class types.ObjID, waif types.Value) {
 // the current live count of new entries, amortizing scans of retained WAIFs.
 func (shard *waifRegistryShard) sweepLocked(visit func(types.ObjID, types.Value)) {
 	live := 0
+	clear(shard.owners)
 	for class, values := range shard.classes {
 		before := len(values)
 		for identity, weak := range values {
 			value, alive := weak.Value()
 			if !alive {
 				delete(values, identity)
-			} else if visit != nil {
-				visit(class, value)
+			} else {
+				lazySet(&shard.owners, value.Owner(), true)
+				if visit != nil {
+					visit(class, value)
+				}
 			}
 		}
 		remaining := len(values)
@@ -84,9 +129,44 @@ func (shard *waifRegistryShard) sweepLocked(visit func(types.ObjID, types.Value)
 	}
 	if live == 0 {
 		shard.classes = nil
+		shard.owners = nil
 	}
 	shard.entries = live
 	shard.sweepAt = max(minWaifRegistrySweep, 2*live)
+}
+
+func (s *Store) waifSlotReserved(id types.ObjID) bool {
+	if id > types.ObjID(s.waifSlotMax.Load()) {
+		return false
+	}
+	for i := range s.waifRegistry {
+		shard := &s.waifRegistry[i]
+		shard.mu.RLock()
+		found := shard.reservedLocked(id)
+		shard.mu.RUnlock()
+		if found {
+			return true
+		}
+	}
+	return false
+}
+
+func (shard *waifRegistryShard) reservedLocked(id types.ObjID) bool {
+	for _, weak := range shard.classes[id] {
+		if _, alive := weak.Value(); alive {
+			return true
+		}
+	}
+	if shard.owners[id] {
+		for _, values := range shard.classes {
+			for _, weak := range values {
+				if w, alive := weak.Value(); alive && w.Owner() == id {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (s *Store) visitLiveWaifs(visit func(types.ObjID, types.Value)) int {

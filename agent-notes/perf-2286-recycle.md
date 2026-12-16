@@ -15,12 +15,16 @@ Two concurrent VM invocations selected the same hole before either could recreat
 
 # Decisions and why
 
-Use the directory bitmap to skip occupied prefixes, the snapshot history when topology advanced, and record a predicate for validation. Preserve the staged allocation view. Keep live registry protection and same-attempt replacement of an already staged recycle on the original path.
+Use the directory bitmap to skip occupied prefixes, the snapshot history when topology advanced, and record a predicate for validation. Preserve the staged allocation view. A same-attempt replacement of an already staged recycle still retires the prior lifetime through the original boundary.
 
 # Surprises
 
 Invalidating an object alone does not free its number. A reset can remove a hole from the numbered range without replacing its tombstone.
 
+profiles/barn/mongoose-outbound-off.conf enables PROTECT_WAIF_SLOTS. Leaving this mode on the original path would keep the measured gate hold. Revalidate weak reservations and publish registrations for newly recreated IDs with their object so an initializer cannot disqualify its own slot or poison a retry.
+
+With protection enabled and initialize creating a WAIF on each new object, TestTransactionalRecreateRetriesAndInitializesOnce reported results=[#3 #4] attempts=3 conflicts=1 with two registered WAIFs and zero exclusive holds. TestRecreateRechecksParentAuthority and TestRecycledSelectionRechecksWaifReservations rejected a revoked parent permission and a late owner reservation.
+
 # Next step
 
-Run the pinned Elle checks, race-check the same programs and check boundary renewal and authority revocation.
+Compare the protected read against the retained store scan. Race check the protected path and run the pinned checker again. The first held and fault-valid-reads Elle histories are under /tmp/barn-2286-recycled.

@@ -20,13 +20,16 @@ func TestTransactionalRecreateRetriesAndInitializesOnce(t *testing.T) {
 		t.Fatal(ec)
 	}
 	for _, verb := range []struct{ name, code string }{
-		{"initialize", "this.counter = this.counter + 1;"},
+		{"initialize", "this.counter = this.counter + 1; this.token = new_waif();"},
 		{"allocate", "n = next_recycled_object(); wait_for_peer(); return recreate(n, #1);"},
 	} {
 		if _, ec := s.AddVerb(1, dbstore.NewVerb([]string{verb.name}, 2, dbstore.VerbRead|dbstore.VerbExecute|dbstore.VerbDebug,
 			dbstore.VerbArgs{This: "none", Prep: "none", That: "none"}, []string{verb.code})); ec != types.E_NONE {
 			t.Fatal(ec)
 		}
+	}
+	if ec := s.DirectTxn().DefineProperty(1, "token", dbstore.NewProperty(types.NewInt(0), 2, dbstore.PropRead|dbstore.PropWrite, false, true)); ec != types.E_NONE {
+		t.Fatal(ec)
 	}
 	var arrivals atomic.Int32
 	both := make(chan struct{})
@@ -43,7 +46,7 @@ func TestTransactionalRecreateRetriesAndInitializesOnce(t *testing.T) {
 		}
 		return types.Ok(types.None)
 	})
-	rt := newTestRuntimeWithWorkersAndBuiltins(t, s, config.Options{}, 2, testBuiltinSlot("wait_for_peer", 0, 0, nil, &wait))
+	rt := newTestRuntimeWithWorkersAndBuiltins(t, s, config.Options{ProtectWaifSlots: true}, 2, testBuiltinSlot("wait_for_peer", 0, 0, nil, &wait))
 	var wg sync.WaitGroup
 	var results [2]types.Value
 	for i := range results {
@@ -67,6 +70,12 @@ func TestTransactionalRecreateRetriesAndInitializesOnce(t *testing.T) {
 		if c, ec := s.DirectTxn().PropertyValue(v.ID(), "counter"); ec != types.E_NONE || c != types.NewInt(1) {
 			t.Fatalf("%v.counter = %v, %v", v, c, ec)
 		}
+		if w, ec := s.DirectTxn().PropertyValue(v.ID(), "token"); ec != types.E_NONE || w.Type() != types.TYPE_WAIF || w.Class() != v.ID() {
+			t.Fatalf("%v.token = %v, %v", v, w, ec)
+		}
+	}
+	if n := s.WaifCountByOwner(2); n != 2 {
+		t.Fatalf("registered %d WAIFs, want two winning initializations", n)
 	}
 	if holds := rt.GateHolds(); len(holds) != 0 {
 		t.Fatalf("exclusive gate holds: %+v", holds)

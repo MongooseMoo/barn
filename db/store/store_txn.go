@@ -49,6 +49,7 @@ type txnStagedWrites struct {
 	verbDeletes               []verbDelete
 	createdObjects            map[types.ObjID]*Object
 	createdOver               map[types.ObjID]*Object // numbered tombstones the staged creates may replace
+	createdWaifs              []types.WeakWaif
 	recycleWrites             map[types.ObjID]bool
 }
 
@@ -81,6 +82,7 @@ func (s *txnStagedWrites) clear() {
 	s.verbDeletes = s.verbDeletes[:0]
 	clear(s.createdObjects)
 	clear(s.createdOver)
+	s.createdWaifs = nil
 	clear(s.recycleWrites)
 }
 
@@ -480,15 +482,12 @@ func (tx *StoreTxn) HasWrites() bool {
 // transaction whose own attempt holds the gate (gateExempt) is exempt: nothing
 // else commits before it.
 func (tx *StoreTxn) mustValidateReads() bool {
-	return tx.readOnlyEscalated || tx.externalRead || tx.ioPrefix || (tx.overlapsHold && !tx.gateExempt && tx.readPublishedAfter(tx.holdClockVal()))
+	return tx.readOnlyEscalated || tx.externalRead || tx.ioPrefix || tx.hasRecycledReads() || (tx.overlapsHold && !tx.gateExempt && tx.readPublishedAfter(tx.holdClockVal()))
 }
 
 // readPublishedAfter reports whether any read recorded in the read set saw a
 // version published after clock. These are the versions validation checks.
 func (tx *StoreTxn) readPublishedAfter(clock uint64) bool {
-	if tx.hasRecycledReads() {
-		return true
-	}
 	for _, reads := range [...]*flatReads[types.ObjID, uint64]{&tx.scalarReads, &tx.relationshipReads, &tx.childrenReads, &tx.propertyScans, &tx.propertyShapeScans, &tx.verbScans} {
 		for _, version := range reads.all {
 			if version > clock {

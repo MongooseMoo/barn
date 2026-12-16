@@ -513,6 +513,7 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 			s.recordWaifPublication(image, ts)
 		}
 	}
+	tx.visitCreatedWaifs(func(w types.Value) { s.RegisterWaif(w.Class(), w) })
 	// Stamp both resolution memos before making these images visible to new
 	// snapshots. Otherwise a snapshot could use a memo entry from the previous
 	// images to resolve against the new images. A snapshot just below ts that
