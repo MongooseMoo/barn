@@ -71,8 +71,8 @@ func unparsePrepSpec(prepStr string) string {
 	return prepStr
 }
 
-// builtinRespondTo: respond_to(object, verb_name) → INT
-// Returns 1 if the object has the verb (directly or via inheritance), 0 otherwise
+// builtinRespondTo returns the defining object and verb descriptor when
+// readable, 1 for a hidden match, and 0 when no executable verb matches.
 func builtinRespondTo(ctx *Execution, args []types.Value) types.Result {
 	objID, ok := objectArg(args[0])
 	if !ok {
@@ -101,15 +101,11 @@ func builtinRespondTo(ctx *Execution, args []types.Value) types.Result {
 	// transaction-aware path so staged ownership and flag changes are visible.
 	objReadable, errCode := objectAllowsForRead(ctx, objID, dbstore.FlagRead)
 	if errCode == types.E_NONE && objReadable {
-		names := verb.NamesString
-		if len(names) > types.MaxInternBytes {
-			// InternStr keeps long strings' backing bytes. The joined alias
-			// result has always been distinct from the store's verb descriptor.
-			names = strings.Join(verb.Names, " ")
-		}
+		// verb_info(@respond_to(o, name)) uses the same descriptor identity
+		// as verbs(o). Interning or rejoining the aliases loses that identity.
 		return types.Ok(types.NewList([]types.Value{
 			types.NewObj(definingObj),
-			types.InternStr(names),
+			types.NewStr(verb.NamesString),
 		}))
 	}
 

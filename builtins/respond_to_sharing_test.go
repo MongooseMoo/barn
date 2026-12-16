@@ -62,7 +62,7 @@ func TestRespondToKeepsCanonicalNames(t *testing.T) {
 	}
 }
 
-func TestRespondToRenamedAliasesRemainPlainDescriptors(t *testing.T) {
+func TestRespondToRenamedAliasesPreserveDescriptorIdentity(t *testing.T) {
 	for _, size := range []int{64, 65} {
 		ctx := respondToSharingExecution(t, []string{"old"})
 		ctx.StoreTxn.Release()
@@ -83,8 +83,11 @@ func TestRespondToRenamedAliasesRemainPlainDescriptors(t *testing.T) {
 		if result.Val.Get(1).Obj() != 3 || names != "tell "+alias {
 			t.Fatalf("size %d: respond_to = %v", size, result.Val)
 		}
-		if _, err := ctx.StoreTxn.FindVerbOnObject(3, names); err == nil {
-			t.Fatalf("size %d: joined aliases acquired the verb's descriptor identity", size)
+		if _, err := ctx.StoreTxn.FindVerbOnObject(3, names); err != nil {
+			t.Fatalf("size %d: lost the returned descriptor: %v", size, err)
+		}
+		if _, err := ctx.StoreTxn.FindVerbOnObject(3, strings.Clone(names)); err == nil {
+			t.Fatalf("size %d: matching text acquired descriptor identity", size)
 		}
 	}
 }
