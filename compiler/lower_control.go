@@ -86,6 +86,7 @@ func (c *lowerer) compileIf(n *ir.IfStmt) error {
 	}()
 	arm := n
 	for index := 0; ; index++ {
+		c.planCondition(arm.Condition)
 		if err := c.compileNode(arm.Condition); err != nil {
 			return err
 		}

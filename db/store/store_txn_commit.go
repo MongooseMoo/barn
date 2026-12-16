@@ -183,6 +183,9 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 	}
 	next.carryBoundaryMapKeys(mapKeys)
 	next.waifs = tx.waifs
+	for _, image := range next.waifs {
+		image.whole = true
+	}
 	tx.carryConflictDiag(next, true)
 	return next, publishedWrites, types.E_NONE
 }
@@ -402,6 +405,10 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 	if errCode := tx.rebaseMapKeyWritesLocked(); errCode != types.E_NONE {
 		tx.lostValidation()
 		return errCode
+	}
+	if !tx.rebaseWaifProjectionsLocked() {
+		tx.lostValidation()
+		return types.E_INVARG
 	}
 	// The Elle workload holds commits at these points while other tasks begin
 	// snapshots, which needs store.mu.RLock; only a shared-lock commit can wait.

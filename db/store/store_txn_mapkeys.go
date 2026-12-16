@@ -23,9 +23,10 @@ import (
 // mapKeyRead is one entry a transaction observed: the value at key, or that key
 // was absent.
 type mapKeyRead struct {
-	key     types.Value
-	value   types.Value
-	present bool
+	presenceOnly, caseSensitive bool
+	key                         types.Value
+	value                       types.Value
+	present                     bool
 }
 
 // mapKeyState is what a transaction depends on and changed in one map-valued
@@ -34,12 +35,15 @@ type mapKeyState struct {
 	// owner, perms and version are the slot as the transaction first saw it. The
 	// permission checks depended on owner and perms, so a change to them conflicts;
 	// version is what a whole read records if this state degrades.
-	owner   types.ObjID
-	perms   PropertyPerms
-	version uint64
-	name    string // original-case name
-	reads   []mapKeyRead
-	written []types.Value
+	owner    types.ObjID
+	perms    PropertyPerms
+	version  uint64
+	name     string // original-case name
+	reads    []mapKeyRead
+	written  []types.Value
+	ops      []projection
+	pending  *projection
+	hasDelta bool
 	// baseline is the immutable map at the first eligible fetch, before any
 	// keyed writes. It distinguishes snapshot entries from our own entries in
 	// a captured map even when evaluating its index changes the slot again.
@@ -98,6 +102,9 @@ func (tx *StoreTxn) keyedSlot(objID types.ObjID, name string) (string, Property,
 		}
 	}
 	st := tx.mapKeys[rkey]
+	if st != nil && (st.hasDelta || st.pending != nil) {
+		return "", Property{}, false
+	}
 	if _, staged := tx.propertyWrites[propertyWriteKey(rkey)]; staged && (st == nil || len(st.written) == 0) {
 		return "", Property{}, false
 	}
@@ -167,11 +174,40 @@ func (st *mapKeyState) observe(captured, key types.Value) {
 		return
 	}
 	for _, r := range st.reads {
-		if types.MapKeysEqual(r.key, key) {
+		if !r.presenceOnly && types.MapKeysEqual(r.key, key) {
 			return // the first observation is the dependency
 		}
 	}
 	st.reads = append(st.reads, mapKeyRead{key: key, value: value, present: present})
+}
+
+// ObserveMapPresence records only what maphaskey returned. A subsequent
+// subscript on this key must still add an exact value dependency.
+func (tx *StoreTxn) ObserveMapPresence(id types.ObjID, name string, captured, key types.Value) {
+	if tx == nil {
+		return
+	}
+	st := tx.mapKeys[propertyReadKey{objID: id, name: propertyNameKey(name)}]
+	if st == nil {
+		return
+	}
+	if st.pendingReads > 0 {
+		st.pendingReads--
+	}
+	st.observePresence(captured, key, false)
+}
+
+func (st *mapKeyState) observePresence(m, key types.Value, sensitive bool) {
+	_, present := m.GetWithCase(key, sensitive)
+	if _, old := st.baseline.GetWithCase(key, sensitive); old != present {
+		return
+	}
+	for _, r := range st.reads {
+		if r.presenceOnly && r.caseSensitive == sensitive && r.key.Identical(key) {
+			return
+		}
+	}
+	st.reads = append(st.reads, mapKeyRead{key: key, present: present, presenceOnly: true, caseSensitive: sensitive})
 }
 
 // ReadMapKeyedSlotWhole turns the keyed dependency on objID.name, if any, into
@@ -308,7 +344,7 @@ func (tx *StoreTxn) degradeMapKey(rkey propertyReadKey, st *mapKeyState, via Deg
 func (tx *StoreTxn) boundaryMapKeys() map[propertyReadKey]*mapKeyState {
 	var carried map[propertyReadKey]*mapKeyState
 	for rkey, st := range tx.mapKeys {
-		if st.hasPendingBase || st.pendingReads > 0 {
+		if st.hasPendingBase || st.pendingReads > 0 || st.pending != nil || len(st.ops) > 0 {
 			tx.degradeMapKey(rkey, st, DegradeBoundary)
 			continue
 		}
@@ -319,7 +355,7 @@ func (tx *StoreTxn) boundaryMapKeys() map[propertyReadKey]*mapKeyState {
 		if w, staged := tx.propertyWrites[propertyWriteKey(rkey)]; staged {
 			for i, r := range c.reads {
 				if st.wrote(r.key) {
-					c.reads[i].value, c.reads[i].present = w.prop.value.MapGet(r.key)
+					c.reads[i].value, c.reads[i].present = w.prop.value.GetWithCase(r.key, r.caseSensitive)
 				}
 			}
 		}
@@ -374,11 +410,11 @@ func (tx *StoreTxn) validateMapKeysLocked(first *types.ErrorCode) {
 		switch {
 		case !ok:
 			c.Missing = true
-		case prop.clear || prop.value.Type() != types.TYPE_MAP:
+		case prop.clear || prop.value.Type() != st.baseline.Type():
 			c.Live = prop.version
 		case !isolationprobe.Fault("map-key-metadata") && (prop.owner != st.owner || prop.perms != st.perms):
 			c.Live = prop.version
-		case !mapEntriesUnchanged(prop.value, st.reads):
+		case !mapEntriesUnchanged(prop.value, st.reads) || !tx.projectionsValid(st, prop):
 			c.Live = prop.version
 		default:
 			continue
@@ -393,6 +429,12 @@ func (tx *StoreTxn) validateMapKeysLocked(first *types.ErrorCode) {
 func mapEntriesUnchanged(live types.Value, reads []mapKeyRead) bool {
 	for _, r := range reads {
 		if !r.present && isolationprobe.Fault("map-key-presence") {
+			continue
+		}
+		if r.presenceOnly {
+			if _, present := live.GetWithCase(r.key, r.caseSensitive); present != r.present {
+				return false
+			}
 			continue
 		}
 		v, present := live.MapGet(r.key)
@@ -416,7 +458,7 @@ func (tx *StoreTxn) rebaseMapKeyWritesLocked() types.ErrorCode {
 		return types.E_NONE
 	}
 	for rkey, st := range tx.mapKeys {
-		if len(st.written) == 0 {
+		if len(st.written) == 0 && !st.hasDelta {
 			continue
 		}
 		if _, whole := tx.propertyReads[rkey]; whole {
@@ -429,11 +471,28 @@ func (tx *StoreTxn) rebaseMapKeyWritesLocked() types.ErrorCode {
 		}
 		live := tx.store.liveObjectLocked(rkey.objID)
 		_, prop, ok := live.properties.find(rkey.name)
-		if !ok || prop.value.Type() != types.TYPE_MAP {
+		if !ok || prop.value.Type() != st.baseline.Type() {
 			continue // unreachable after validation; publish as staged
 		}
 		if prop.version == st.version {
 			continue // nothing else committed to the slot: the staged map is current
+		}
+		if st.hasDelta {
+			if st.faultSkipReplay() {
+				continue
+			}
+			next, valid := st.replay(prop.value)
+			if !valid {
+				return types.E_INVARG
+			}
+			w.prop.value = next
+			if tx.diag != nil {
+				c := &tx.store.conflicts
+				c.mu.Lock()
+				c.projection.Rebased++
+				c.mu.Unlock()
+			}
+			continue
 		}
 		next := prop.value
 		for _, k := range st.written {

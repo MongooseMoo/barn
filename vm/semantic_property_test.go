@@ -1,0 +1,108 @@
+package vm
+
+import (
+	dbstore "github.com/MongooseMoo/barn/db/store"
+	"github.com/MongooseMoo/barn/task"
+	"github.com/MongooseMoo/barn/types"
+	"testing"
+)
+
+func TestSemanticPropertyPair(t *testing.T) {
+	for _, c := range []struct {
+		name, a, b, check string
+		lose              bool
+	}{
+		{"presence", "r=maphaskey(#0.m,3); #0.m[8]=r;", "#0.m[3]=9;", "#0.m[8]==1 && #0.m[3]==9", false},
+		{"case", "r=maphaskey(#0.m,\"a\",1); #0.m[8]=r;", "#0.m[3]=9;", "#0.m[8]==1 && #0.m[3]==9", false},
+		{"alias", "m=#0.m; m[3]=m[3]+1; #0.m=m;", "#0.m[8]=9;", "#0.m[3]==5 && #0.m[8]==9", false},
+		{"escape", "m=#0.m; n=length(m); #0.m[8]=n;", "#0.m[9]=1;", "", true},
+		{"delete", " #0.m=mapdelete(#0.m,{3,#5});", "#0.m[9]=1;", "!maphaskey(#0.m,3) && !maphaskey(#0.m,#5) && #0.m[9]==1", false},
+		{"alreadyDeleted", "#0.m=mapdelete(#0.m,3);", "#0.m=mapdelete(#0.m,3);", "", true},
+		{"nested", "#0.empty[1][2]=#0.empty[1][2]+1;", "#0.empty[1][3]=8;", "#0.empty[1][2]==5 && #0.empty[1][3]==8", false},
+		{"counter", "#0.notmap=#0.notmap+2;", "#0.notmap=#0.notmap-1;", "#0.notmap==6", false},
+		{"bound", "if (#0.notmap>=3) #0.notmap=#0.notmap-3; endif", "#0.notmap=#0.notmap-1;", "#0.notmap==1", false},
+		{"flip", "if (#0.notmap>=3) #0.notmap=#0.notmap-3; endif", "#0.notmap=2;", "", true},
+		{"setadd", "#0.lst=setadd(#0.lst,3);", "#0.lst=setadd(#0.lst,4);", "equal(#0.lst,{1,2,4,3})", false},
+		{"setremove", "#0.lst=setremove(#0.lst,2);", "#0.lst=setadd(#0.lst,4);", "equal(#0.lst,{1,4})", false},
+		{"append", "#0.lst={@#0.lst,3,4};", "#0.lst={@#0.lst,5};", "equal(#0.lst,{1,2,5,3,4})", false},
+		{"after", "#0.lst={@#0.lst,3}; #0.notmap=length(#0.lst);", "#0.lst={@#0.lst,5};", "", true},
+		{"result", "#0.notmap=(#0.notmap=#0.notmap+3);", "#0.notmap=6;", "", true},
+		{"member", "if (2 in #0.lst) #0.notmap=1; endif", "#0.lst={2,1};", "#0.notmap==1", false},
+		{"index", "#0.notmap=2 in #0.lst;", "#0.lst={2,1};", "", true},
+		{"length", "if (length(#0.lst)>0) #0.notmap=1; endif", "#0.lst={2,1,3};", "#0.notmap==1", false},
+		{"waif-map", "w=#0.self; w.data[1]=8;", "w=#0.self; w.data[2]=9;", "#0.self.data[1]==8 && #0.self.data[2]==9", false},
+		{"waif-read", "w=#0.self; #0.notmap=w.data[1]+1;", "w=#0.self; w.data[1]=9;", "", true},
+		{"waif-counter", "w=#0.self; w.count=w.count+1;", "w=#0.self; w.count=w.count+1;", "#0.self.count==2", false},
+		{"waif-list", "w=#0.self; w.items={@w.items,3};", "w=#0.self; w.items=setadd(w.items,2);", "equal(#0.self.items,{2,3})", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := maphaskeyEquivalenceStore(t)
+			if len(c.name) >= 4 && c.name[:4] == "waif" {
+				w := types.NewWaif(0, 0)
+				tx := s.DirectTxn()
+				for field, val := range map[string]types.Value{"data": types.NewMap([][2]types.Value{{types.NewInt(1), types.NewInt(5)}}), "count": types.NewInt(0), "items": types.NewList(nil)} {
+					if ec := tx.DefineProperty(0, ":"+field, dbstore.NewProperty(val, 0, dbstore.PropRead|dbstore.PropWrite, false, true)); ec != types.E_NONE {
+						t.Fatal(ec)
+					}
+					if ec := tx.SetWaifProperty(w, field, val); ec != types.E_NONE {
+						t.Fatal(ec)
+					}
+				}
+				if ec := tx.SetPropertyValue(0, "self", w); ec != types.E_NONE {
+					t.Fatal(ec)
+				}
+			}
+			runOn(t, s, s.DirectTxn(), "#0.empty=[1 -> [2 -> 4]];")
+			a, b := s.BeginSnapshot(0), s.BeginSnapshot(0)
+			defer a.Release()
+			defer b.Release()
+			runOn(t, s, a, c.a)
+			runOn(t, s, b, c.b)
+			if ec := b.Commit(); ec != types.E_NONE {
+				t.Fatal(ec)
+			}
+			if ec := a.Commit(); c.lose {
+				if ec == types.E_NONE || !a.ValidationFailed() {
+					t.Fatalf("wanted validation failure, got %v", ec)
+				}
+				return
+			} else if ec != types.E_NONE {
+				t.Fatal(ec, a.Conflicts())
+			}
+			runOn(t, s, s.DirectTxn(), "if (!("+c.check+")) raise(E_INVARG); endif")
+		})
+	}
+}
+
+func BenchmarkSemanticPropertyPair(b *testing.B) {
+	for _, src := range []string{"#0.notmap=#0.notmap+1;", "if (#0.notmap>=0) #0.notmap=#0.notmap+1; endif"} {
+		b.Run(src, func(b *testing.B) {
+			r := BuildVMRegistry()
+			p, ds := r.Compiler().CompileMOO([]string{src})
+			if len(ds) > 0 {
+				b.Fatal(ds)
+			}
+			s := maphaskeyEquivalenceStore(b)
+			lost := 0
+			for b.Loop() {
+				a, x := s.BeginSnapshot(0), s.BeginSnapshot(0)
+				for _, tx := range []*dbstore.StoreTxn{a, x} {
+					ctx := task.NewContext()
+					ctx.Programmer = 0
+					ctx.StoreTxn = tx
+					if res := runCompiledBytecodeProgram(p, r, s, ctx); res.Error != types.E_NONE {
+						b.Fatal(res)
+					}
+					if ec := tx.Commit(); ec != types.E_NONE {
+						if !tx.ValidationFailed() {
+							b.Fatal(ec)
+						}
+						lost++
+					}
+					tx.Release()
+				}
+			}
+			b.ReportMetric(float64(lost)/float64(b.N), "losses/pair")
+		})
+	}
+}

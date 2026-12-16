@@ -112,6 +112,9 @@ jobs:
           - shard: faults-2
             prechecks: false
             cases: 'fault-ring-reads fault-map-key-metadata fault-map-key-presence fault-map-key-whole-read fault-hot-map-carry fault-hot-memo-guard fault-property-scans fault-property-shapes fault-verb-scans fault-verb-memo fault-players-read fault-resolution-absence'
+          - shard: faults-projection
+            prechecks: false
+            cases: 'fault-map-alias-escape fault-map-key-delete-rebase fault-map-nested-rebase fault-list-delta-rebase fault-list-delta-escape fault-counter-delta-rebase fault-predicate-revalidate fault-waif-map-key-reads fault-waif-map-key-rebase'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

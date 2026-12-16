@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/MongooseMoo/barn/bytecode"
+	"github.com/MongooseMoo/barn/internal/slotop"
 	"github.com/MongooseMoo/barn/ir"
 	"github.com/MongooseMoo/barn/types"
 )
@@ -53,7 +54,9 @@ type lowerer struct {
 	// bound holds the variables a finished top-level `name = expr;` statement
 	// assigned: every later read of one finds it bound (MOO never unbinds a
 	// variable), so the read cannot raise E_VARNF. See compileCallArgs.
-	bound map[string]bool
+	bound       map[string]bool
+	privateUses map[ir.Node]*slotop.Plan
+	aliasEnds   map[*ir.AssignExpr]*slotop.Plan
 }
 
 type loweringOptions struct {
@@ -207,7 +210,8 @@ func (c *lowerer) compileValidatedProgram(program *ir.Program) (*bytecode.Progra
 
 	if len(stmts) > 0 {
 		// Compile all but the last statement using compileBlock (which pops loop results)
-		for _, stmt := range stmts[:len(stmts)-1] {
+		for i, stmt := range stmts[:len(stmts)-1] {
+			c.planAlias(stmts[i:])
 			if err := c.compileBlock([]ir.Stmt{stmt}); err != nil {
 				return nil, err
 			}

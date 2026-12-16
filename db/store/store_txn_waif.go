@@ -12,6 +12,8 @@ import (
 )
 
 type waifTxnImage struct {
+	projection   *mapKeyState
+	whole        bool
 	value        types.Value
 	base         *types.WaifImage
 	staged       map[string]types.Value
@@ -344,6 +346,7 @@ func (tx *StoreTxn) WaifProperty(value types.Value, name string) (types.Value, b
 }
 
 func (image *waifTxnImage) property(name string) (types.Value, bool) {
+	image.whole = true
 	if image.staged != nil {
 		v, ok := image.staged[name]
 		return v, ok
@@ -360,6 +363,7 @@ func (tx *StoreTxn) WaifProperties(value types.Value) (map[string]types.Value, t
 	if ec != types.E_NONE {
 		return nil, ec
 	}
+	image.whole = true
 	if image.staged != nil {
 		return maps.Clone(image.staged), types.E_NONE
 	}
@@ -385,6 +389,7 @@ func (tx *StoreTxn) valueSizeWaifProperties(value types.Value) map[string]types.
 		return nil
 	}
 	var properties map[string]types.Value
+	image.whole = true
 	if image.staged != nil {
 		properties = maps.Clone(image.staged)
 	} else {
@@ -429,6 +434,7 @@ func (tx *StoreTxn) setWaifProperty(value types.Value, name string, next types.V
 		return false, ec
 	}
 	created := image.staged == nil
+	image.whole = true
 	image.stage()
 	// A write that adds a name grows the map; onlyHeld takes it back.
 	held := len(image.staged)
@@ -488,6 +494,7 @@ func newWaifMove(from, to string) (waifMove, bool) {
 // moveWaifProperties applies moves to properties, which the caller owns, as
 // one substitution, so the moves of a swap of two names swap the values.
 func moveWaifProperties(image *waifTxnImage, moves []waifMove) {
+	image.whole = true
 	values := make([]types.Value, len(moves))
 	held := make([]bool, len(moves))
 	for i, move := range moves {
@@ -610,6 +617,11 @@ func (tx *StoreTxn) validateWaifsLocked(first *types.ErrorCode) {
 		live, ok := image.value.WaifImageAt(tx.store.waifs.domain, tx.store.readTimestamp())
 		if ok && live.Timestamp() == image.base.Timestamp() {
 			continue
+		}
+		if ok && !image.whole && image.projection != nil && !tx.liveMutated {
+			if _, valid := image.projectedValue(live); valid {
+				continue
+			}
 		}
 		c := ReadConflict{Kind: ConflictWaif, ObjID: types.ObjNothing, Name: identity.String(), Read: image.base.Timestamp(), Missing: !ok}
 		if ok {
