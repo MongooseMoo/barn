@@ -72,7 +72,9 @@ func elleMapPermissionHistories(t *testing.T, store *dbstore.Store, recorder *el
 		{
 			name:  "list-delta-escape",
 			setup: `#0.MAP={};`,
-			read:  `#0.MAP={@#0.MAP,TEMP}; v=(TOKEN in #0.MAP) ? {TOKEN} | {};`,
+			// Consume the numeric membership index. A ternary condition only
+			// observes presence and can revalidate without a whole-list read.
+			read:  `#0.MAP={@#0.MAP,TEMP}; v=[0 -> {}, 1 -> {TOKEN}][TOKEN in #0.MAP];`,
 			write: `#0.MAP={TOKEN};`,
 		},
 		{
