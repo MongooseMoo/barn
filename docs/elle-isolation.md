@@ -270,6 +270,7 @@ reject the resulting append history with an anomaly witness:
 | `predicate-revalidate` | check that an observed numeric bound still holds | held reader and a writer crossing the threshold |
 | `waif-map-key-reads` | WAIF override entry dependency | held WAIF reader and same-key writer |
 | `waif-map-key-rebase` | replaying the WAIF entry on the current override | two WAIF map keys |
+| `waif-multi-write-rebase` | replaying multiple assignments on the same WAIF override | two pending entries and a disjoint concurrent insertion |
 | `hot-map-carry` | cloning keyed reads into the transaction renewed at a stale hot read | held map/hot-property pair |
 | `hot-memo-guard` | checking dispatch shape changes since the pre-renewal snapshot | held missing-dispatch/hot-property pair |
 | `per-chain-shape` | rejecting a changed verb list on the cached lookup path after a shape notification | held missing-dispatch/hot-property pair |

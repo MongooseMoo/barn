@@ -23,7 +23,7 @@ func elleMapPermissionHistories(t *testing.T, store *dbstore.Store, recorder *el
 	t.Helper()
 	fault := isolationprobe.ActiveFault()
 	switch fault {
-	case "", "map-key-metadata", "map-key-presence", "map-key-whole-read", "split-slice-prefix-unvalidated", "mocc-skip-locked-validation", "map-alias-escape", "map-key-delete-rebase", "map-nested-rebase", "list-delta-rebase", "list-delta-escape", "counter-delta-rebase", "predicate-revalidate", "waif-map-key-reads", "waif-map-key-rebase":
+	case "", "map-key-metadata", "map-key-presence", "map-key-whole-read", "split-slice-prefix-unvalidated", "mocc-skip-locked-validation", "map-alias-escape", "map-key-delete-rebase", "map-nested-rebase", "list-delta-rebase", "list-delta-escape", "counter-delta-rebase", "predicate-revalidate", "waif-map-key-reads", "waif-map-key-rebase", "waif-multi-write-rebase":
 	default:
 		// Existing faults retain their own bounded witness schedules. Running
 		// unrelated scenarios under them can corrupt later fixture state.
@@ -52,8 +52,15 @@ func elleMapPermissionHistories(t *testing.T, store *dbstore.Store, recorder *el
 			final: `w=#0.MAP; v=w.data["b"];`,
 		},
 		{
+			name:  "waif-multi-write-rebase",
+			setup: `w=#0:make_waif();w.data=["a" -> {}, "b" -> {}];#0.MAP=w;`,
+			blind: `w=#0.MAP; w.data["a"]={TEMP}; w.data["c"]={TEMP};`,
+			write: `w=#0.MAP; w.data["b"]={TOKEN};`,
+			final: `w=#0.MAP; v=w.data["b"];`,
+		},
+		{
 			name:  "map-alias-escape",
-			read:  `saved=#0.MAP; a=saved["a"]; v=saved["b"];`,
+			read:  `saved=#0.MAP; a=saved["a"]; v={@saved["b"]};`,
 			write: `#0.MAP["b"]={TOKEN};`,
 		},
 		{
@@ -65,7 +72,9 @@ func elleMapPermissionHistories(t *testing.T, store *dbstore.Store, recorder *el
 		{
 			name:  "list-delta-escape",
 			setup: `#0.MAP={};`,
-			read:  `#0.MAP={@#0.MAP,TEMP}; v=(TOKEN in #0.MAP) ? {TOKEN} | {};`,
+			// Consume the numeric membership index. A ternary condition only
+			// observes presence and can revalidate without a whole-list read.
+			read:  `#0.MAP={@#0.MAP,TEMP}; v=[0 -> {}, 1 -> {TOKEN}][TOKEN in #0.MAP];`,
 			write: `#0.MAP={TOKEN};`,
 		},
 		{
@@ -157,7 +166,7 @@ func elleMapPermissionHistories(t *testing.T, store *dbstore.Store, recorder *el
 	var keys []string
 	for i, scenario := range cases {
 		switch fault {
-		case "map-alias-escape", "map-key-delete-rebase", "map-nested-rebase", "list-delta-rebase", "list-delta-escape", "counter-delta-rebase", "predicate-revalidate", "waif-map-key-reads", "waif-map-key-rebase":
+		case "map-alias-escape", "map-key-delete-rebase", "map-nested-rebase", "list-delta-rebase", "list-delta-escape", "counter-delta-rebase", "predicate-revalidate", "waif-map-key-reads", "waif-map-key-rebase", "waif-multi-write-rebase":
 			if scenario.name != fault {
 				continue
 			}

@@ -398,8 +398,8 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 				fields: maps.Clone(image.fields), whole: image.whole,
 				value: image.value, base: image.base, staged: maps.Clone(image.staged), names: maps.Clone(image.names), invalidClass: image.invalidClass,
 			}
-			if st := image.projection; st != nil {
-				next.waifs[id].observe(st.name)
+			for name := range image.projection {
+				next.waifs[id].observe(name)
 			}
 		}
 	}

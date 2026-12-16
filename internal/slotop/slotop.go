@@ -65,5 +65,6 @@ type Plan struct {
 	Kind        Kind
 	Compare     Comparison
 	Arg, Second Operand
-	Builtin     int // one-based, for protected-builtin redirects
+	OtherKeys   []Operand // further exact subscripts of a private map alias
+	Builtin     int       // one-based, for protected-builtin redirects
 }

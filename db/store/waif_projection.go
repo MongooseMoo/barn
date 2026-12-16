@@ -16,22 +16,25 @@ func (tx *StoreTxn) ProjectWaif(w types.Value, name string, p *slotop.Plan, a, b
 		return types.None, false
 	}
 	image := tx.cachedWaifImage(w)
-	if image == nil || image.whole || image.invalidClass || image.staged != nil {
+	if image == nil || image.whole || image.invalidClass {
 		return types.None, false
 	}
-	if _, exact := image.fields[name]; exact {
+	st := image.projection[name]
+	if _, exact := image.fields[name]; exact && st == nil {
 		return types.None, false
 	}
-	v, ok := image.base.Property(name)
+	v, ok := image.currentProperty(name)
 	if !ok || v.MayHoldFinalizable() {
 		return types.None, false
 	}
-	st := image.projection
 	if st == nil {
 		st = &mapKeyState{name: name, baseline: v}
-		image.projection = st
+		lazySet(&image.projection, name, st)
 	}
-	if st.name != name || st.hasPendingBase && base || st.pending != nil || len(st.ops) >= 8 {
+	if st.hasPendingBase && (base || p != nil && p.Kind.Writes()) || st.pending != nil || len(st.ops) >= 8 {
+		return types.None, false
+	}
+	if st.hasDelta && v.Type() == types.TYPE_MAP && st.hasNestedWrite() {
 		return types.None, false
 	}
 	switch {
@@ -61,6 +64,12 @@ func (tx *StoreTxn) ProjectWaif(w types.Value, name string, p *slotop.Plan, a, b
 		if !op.capture(v) {
 			return types.None, false
 		}
+		if p.Guarded {
+			st.observe(v, a)
+			if _, present := v.MapGet(a); present {
+				return v, true
+			}
+		}
 		if p.Kind.Writes() {
 			st.pending = &op
 		} else {
@@ -75,8 +84,9 @@ func (tx *StoreTxn) ObserveWaifKey(w types.Value, name string, captured, key typ
 	if image == nil || image.whole {
 		return
 	}
-	st := image.projection
-	if st == nil || st.name != name || st.pendingReads == 0 || !types.SameMapValue(st.baseline, captured) {
+	st := image.projection[name]
+	current, _ := image.currentProperty(name)
+	if st == nil || st.pendingReads == 0 || !types.SameMapValue(current, captured) {
 		image.observe(name)
 		return
 	}
@@ -93,35 +103,35 @@ func (tx *StoreTxn) ObserveWaifKey(w types.Value, name string, captured, key typ
 // of such references too, so rebasing cannot introduce a WAIF cycle.
 func (tx *StoreTxn) WriteProjectedWaif(w types.Value, name string, p *slotop.Plan, key, next types.Value, limit int) (types.Value, bool) {
 	image := tx.cachedWaifImage(w)
-	if image == nil || image.whole || image.staged != nil || next.MayHoldFinalizable() {
+	if image == nil || image.whole || next.MayHoldFinalizable() {
 		return types.None, false
 	}
-	st := image.projection
-	if st == nil || st.name != name || next.Type() != st.baseline.Type() {
+	st := image.projection[name]
+	before, held := image.currentProperty(name)
+	if st == nil || !held || next.Type() != st.baseline.Type() {
 		return types.None, false
 	}
 	if p == nil {
-		if !st.hasPendingBase || !types.IsValidMapKey(key) || next.Type() != types.TYPE_MAP {
+		if !st.hasPendingBase || !types.SameMapValue(before, st.pendingBase) || !types.IsValidMapKey(key) || next.Type() != types.TYPE_MAP {
 			return types.None, false
 		}
-		st.pending = &projection{plan: &slotop.Plan{Kind: slotop.AliasSet}, arg: key}
+		st.pending = &projection{plan: &keyedAssignment, arg: key}
 		st.hasPendingBase = false
 	} else if st.pending == nil || st.pending.plan != p {
 		return types.None, false
 	}
-	if !st.acceptProjection(st.baseline, next, limit) {
+	if !st.acceptProjection(before, next, limit) {
 		return types.None, false
 	}
 	image.stage()
 	image.staged[name] = next
 	lazySet(&image.fields, name, true)
-	return st.baseline, true
+	return before, true
 }
 
 // fieldsValid checks structural and other field dependencies independently.
 // Only this override may be replayed against a changed field version.
-func (image *waifTxnImage) projectedValue(live *types.WaifImage) (types.Value, bool) {
-	st := image.projection
+func (image *waifTxnImage) projectedValue(live *types.WaifImage, st *mapKeyState) (types.Value, bool) {
 	if st.hasPendingBase || st.pendingReads > 0 || image.invalidClass || live.InvalidClass() || image.base.InvalidClass() {
 		return types.None, false
 	}
@@ -140,22 +150,25 @@ func (image *waifTxnImage) projectedValue(live *types.WaifImage) (types.Value, b
 
 func (tx *StoreTxn) rebaseWaifProjectionsLocked() bool {
 	for _, image := range tx.waifs {
-		if image.whole || image.projection == nil || !image.projection.hasDelta || image.staged == nil {
+		if image.whole || len(image.projection) == 0 || image.staged == nil {
 			continue
 		}
 		live, ok := image.value.WaifImageAt(tx.store.waifs.domain, tx.store.readTimestamp())
 		if !ok {
 			return false
 		}
-		name := image.projection.name
-		if live.FieldVersion(name) == image.base.FieldVersion(name) || isolationprobe.Fault("waif-map-key-rebase") {
-			continue
+		for name, st := range image.projection {
+			if !st.hasDelta || live.FieldVersion(name) == image.base.FieldVersion(name) ||
+				isolationprobe.Fault("waif-map-key-rebase") ||
+				len(st.ops) > 1 && isolationprobe.Fault("waif-multi-write-rebase") {
+				continue
+			}
+			v, ok := image.projectedValue(live, st)
+			if !ok {
+				return false
+			}
+			image.staged[name] = v
 		}
-		v, ok := image.projectedValue(live)
-		if !ok {
-			return false
-		}
-		image.staged[name] = v
 	}
 	return true
 }

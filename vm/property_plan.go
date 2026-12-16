@@ -67,7 +67,7 @@ func (vm *VM) projectedRead(pc int, name string) (bool, error) {
 		return true, vm.waifProjectedRead(vm.Pop(), name, p, a, b, false)
 	}
 	view, ok := vm.Context.StoreTxn.ProjectProperty(vm.Peek(0).ID(), name, p, a, b)
-	if !ok {
+	if !ok || !vm.projectOtherKeys(vm.Peek(0), name, p) {
 		return false, nil
 	}
 	vm.Pop()
@@ -76,6 +76,24 @@ func (vm *VM) projectedRead(pc int, name string) (bool, error) {
 	}
 	vm.Push(view.Value)
 	return true, nil
+}
+
+func (vm *VM) projectOtherKeys(obj types.Value, name string, p *slotop.Plan) bool {
+	for _, operand := range p.OtherKeys {
+		k, ok := operandAt(vm.CurrentFrame(), operand)
+		if !ok || !orderedLookupKey(k) {
+			return false
+		}
+		if obj.Type() == types.TYPE_WAIF {
+			_, ok = vm.Context.StoreTxn.ProjectWaif(obj, name, p, k, types.None, false)
+		} else {
+			_, ok = vm.Context.StoreTxn.ProjectProperty(obj.ID(), name, p, k, types.None)
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func (vm *VM) waifProjectedRead(w types.Value, name string, p *slotop.Plan, a, b types.Value, base bool) error {
@@ -94,7 +112,7 @@ func (vm *VM) waifProjectedRead(w types.Value, name string, p *slotop.Plan, a, b
 	if err = vm.checkPropertyReadPerm(desc); err != nil {
 		return err
 	}
-	if v, ok := vm.Context.StoreTxn.ProjectWaif(w, key, p, a, b, base); ok {
+	if v, ok := vm.Context.StoreTxn.ProjectWaif(w, key, p, a, b, base); ok && (p == nil || vm.projectOtherKeys(w, key, p)) {
 		vm.Push(v)
 		return nil
 	}

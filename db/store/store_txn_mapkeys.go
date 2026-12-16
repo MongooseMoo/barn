@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/MongooseMoo/barn/internal/isolationprobe"
+	"github.com/MongooseMoo/barn/internal/slotop"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -66,6 +67,17 @@ type mapKeyState struct {
 	sizeLimit int
 }
 
+// A nested write preserves concurrent sibling entries. A later whole-entry
+// read or same-value assignment must not classify those siblings as ours.
+func (st *mapKeyState) hasNestedWrite() bool {
+	for _, op := range st.ops {
+		if op.plan.Kind == slotop.NestedSet {
+			return true
+		}
+	}
+	return false
+}
+
 func (st *mapKeyState) wrote(key types.Value) bool {
 	for _, k := range st.written {
 		if types.MapKeysEqual(k, key) {
@@ -79,7 +91,7 @@ func (st *mapKeyState) wrote(key types.Value) bool {
 // track it: a map held directly by a numbered object, with no whole read of the
 // slot recorded yet. A staged non-keyed write disqualifies the slot too: the
 // transaction then reads its own value and depends on nothing more.
-func (tx *StoreTxn) keyedSlot(objID types.ObjID, name string) (string, Property, bool) {
+func (tx *StoreTxn) keyedSlot(objID types.ObjID, name string, forWrite bool) (string, Property, bool) {
 	if tx == nil || tx.readOnlyMode || tx.direct || tx.store == nil || tx.liveMutated {
 		return "", Property{}, false
 	}
@@ -103,10 +115,10 @@ func (tx *StoreTxn) keyedSlot(objID types.ObjID, name string) (string, Property,
 		}
 	}
 	st := tx.mapKeys[rkey]
-	if st != nil && (st.hasDelta || st.pending != nil) {
+	if st != nil && (st.pending != nil || st.hasDelta && (!forWrite || len(st.ops) >= 8 || st.hasNestedWrite())) {
 		return "", Property{}, false
 	}
-	if _, staged := tx.propertyWrites[propertyWriteKey(rkey)]; staged && (st == nil || len(st.written) == 0) {
+	if _, staged := tx.propertyWrites[propertyWriteKey(rkey)]; staged && (st == nil || !st.hasDelta && len(st.written) == 0) {
 		return "", Property{}, false
 	}
 	return actualName, prop, true
@@ -137,7 +149,7 @@ func (tx *StoreTxn) MapPropertyForKey(objID types.ObjID, name string, forWrite b
 // MapPropertyForKeyAt uses the operand's memo for whole-slot fallbacks.
 // Eligible keyed slots always capture the current base before evaluation.
 func (tx *StoreTxn) MapPropertyForKeyAt(objID types.ObjID, name string, forWrite bool, site int) (PropertyView, bool, types.ErrorCode) {
-	actualName, prop, ok := tx.keyedSlot(objID, name)
+	actualName, prop, ok := tx.keyedSlot(objID, name, forWrite)
 	if !ok {
 		p, key, ec := tx.resolvePropertyFromAt(objID, nil, name, false, site)
 		if ec != types.E_NONE {
@@ -239,7 +251,7 @@ func (tx *StoreTxn) ReadMapKeyedSlotWhole(objID types.ObjID, name string) {
 // assignment is still the transaction's view of objID.name, so the map the
 // assignment built differs from that view only at its key.
 func (tx *StoreTxn) pendingKeyedBase(objID types.ObjID, name string) (string, Property, *mapKeyState, bool) {
-	actualName, prop, ok := tx.keyedSlot(objID, name)
+	actualName, prop, ok := tx.keyedSlot(objID, name, true)
 	if !ok {
 		return "", Property{}, nil, false
 	}
@@ -295,6 +307,14 @@ func (tx *StoreTxn) SetPropertyMapKey(objID types.ObjID, name string, key, next 
 		}
 		return types.E_NONE
 	}
+	if st.hasDelta {
+		// Keep assignments after a deletion in program order. Preserve
+		// the keyed setter's first-refused quota convention.
+		if sizeLimit == 1 {
+			return tx.SetPropertyValue(objID, name, next)
+		}
+		st.appendKey(key, value, sizeLimit)
+	}
 	obj := tx.mutableFacets(objID, facetProperties)
 	if !validLiveObject(obj) {
 		return types.E_INVIND
@@ -302,10 +322,14 @@ func (tx *StoreTxn) SetPropertyMapKey(objID types.ObjID, name string, key, next 
 	before := prop
 	prop.value = next
 	obj.properties.put(actualName, prop)
-	if !st.wrote(key) {
+	if !st.hasDelta && !st.wrote(key) {
 		st.written = append(st.written, key)
 	}
 	if tx.stagePropertyValueKey(objID, actualName, actualName, prop, next, before, true) == nil {
+		if st.hasDelta {
+			tx.degradeMapKey(propertyReadKey{objID: objID, name: actualName}, st, DegradeProjection)
+			return types.E_NONE
+		}
 		// The keyed writes net to the slot's original value and stagePropertyValue
 		// dropped them. Their outcome depends on those entries now.
 		for _, k := range st.written {
@@ -315,6 +339,27 @@ func (tx *StoreTxn) SetPropertyMapKey(objID types.ObjID, name string, key, next 
 		st.written = nil
 	}
 	return types.E_NONE
+}
+
+var keyedAssignment = slotop.Plan{Kind: slotop.AliasSet}
+
+func (st *mapKeyState) appendKey(key, value types.Value, firstRefused int) {
+	st.ops = append(st.ops, projection{plan: &keyedAssignment, arg: key, value: value, limit: firstRefused - 1})
+}
+
+// Promote the existing keyed patch only when a following delete needs
+// ordered replay. Plain index assignments keep their compact write set.
+func (st *mapKeyState) promoteKeys(current types.Value) bool {
+	if len(st.written) == 0 || len(st.ops)+len(st.written) >= 8 || st.sizeLimit == 1 {
+		return false
+	}
+	for _, k := range st.written {
+		v, _ := current.MapGet(k)
+		st.appendKey(k, v, st.sizeLimit)
+	}
+	st.written = nil
+	st.hasDelta = true
+	return true
 }
 
 // degradeMapKeysVia turns every keyed dependency into a whole read of its slot at

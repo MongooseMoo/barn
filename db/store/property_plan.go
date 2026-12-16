@@ -13,6 +13,7 @@ type projection struct {
 	arg, second types.Value
 	value       types.Value
 	present     bool
+	noOp        bool
 	limit       int
 }
 
@@ -23,6 +24,9 @@ func (op projection) predicate(v types.Value) (bool, bool) {
 			return op.plan.Compare.Test(v.Int(), op.arg.Int()), true
 		}
 	case slotop.Length:
+		if v.Type() == types.TYPE_STR && op.arg.Type() == types.TYPE_INT {
+			return op.plan.Compare.Test(int64(v.StrCharLen()), op.arg.Int()), true
+		}
 		if (v.Type() == types.TYPE_LIST || v.Type() == types.TYPE_MAP) && op.arg.Type() == types.TYPE_INT {
 			return op.plan.Compare.Test(int64(v.Len()), op.arg.Int()), true
 		}
@@ -97,8 +101,13 @@ func (tx *StoreTxn) ProjectProperty(id types.ObjID, name string, p *slotop.Plan,
 	if st != nil && (st.pending != nil && p.Kind.Writes() || st.hasPendingBase || len(st.ops) >= 8) {
 		return PropertyView{}, false
 	}
-	if _, staged := tx.propertyWrites[propertyWriteKey(rk)]; staged && (st == nil || !st.hasDelta) {
+	if st != nil && p.Kind == slotop.AliasSet && st.hasNestedWrite() {
 		return PropertyView{}, false
+	}
+	if _, staged := tx.propertyWrites[propertyWriteKey(rk)]; staged && (st == nil || !st.hasDelta) {
+		if st == nil || p.Kind != slotop.Delete || !st.promoteKeys(prop.value) {
+			return PropertyView{}, false
+		}
 	}
 	if p.Kind == slotop.Presence || p.Kind == slotop.AliasRead {
 		if prop.value.Type() != types.TYPE_MAP || st != nil && st.hasDelta {
@@ -160,8 +169,13 @@ func (tx *StoreTxn) WriteProjected(id types.ObjID, name string, p *slotop.Plan, 
 	tx.clearLastPropWrite()
 	_, pw := tx.writeLocalSlot(id, obj, rk.name, prop, value)
 	if pw == nil && tx.propertyWrites[propertyWriteKey(rk)] == nil {
-		// A no-op against our snapshot may cease to be a no-op on another.
-		tx.degradeMapKey(rk, st, DegradeProjection)
+		// An elided set operation must still be a no-op at its place in
+		// the replay. Net cancellation of earlier writes stays exact.
+		if (p.Kind == slotop.SetAdd || p.Kind == slotop.SetRemove) && prop.value.Identical(value) {
+			st.ops[len(st.ops)-1].noOp = true
+		} else {
+			tx.degradeMapKey(rk, st, DegradeProjection)
+		}
 	}
 	return prop.value, true, nil
 }
@@ -214,9 +228,12 @@ func (op projection) apply(v types.Value) (types.Value, bool) {
 	case slotop.SetAdd, slotop.SetRemove:
 		next = v
 		found := v.SetIndex(op.arg)
+		if op.noOp && (op.plan.Kind == slotop.SetAdd) != (found != 0) {
+			return types.None, false
+		}
 		if op.plan.Kind == slotop.SetAdd {
 			if found != 0 {
-				return v, true
+				return v, op.fits(v)
 			}
 			next = v.Append(op.arg)
 		} else if found != 0 {

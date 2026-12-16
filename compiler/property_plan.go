@@ -93,6 +93,11 @@ func (c *lowerer) planCondition(e ir.Expr) {
 	if !ok {
 		return
 	}
+	if b.Operator == ir.BinaryAnd || b.Operator == ir.BinaryOr {
+		c.planCondition(b.Left)
+		c.planCondition(b.Right)
+		return
+	}
 	if b.Operator == ir.BinaryIn {
 		if p, ok := b.Right.(*ir.PropertyExpr); ok {
 			c.plan(p, slotop.Plan{Kind: slotop.Member})
@@ -116,14 +121,30 @@ func (c *lowerer) planCondition(e ir.Expr) {
 	default:
 		return
 	}
-	left := b.Left
+	left, arg := b.Left, b.Right
+	reversed := false
+	switch left.(type) {
+	case *ir.LiteralExpr, *ir.IdentifierExpr:
+		left, arg = arg, left
+		reversed = true
+		hint.Compare = [...]slotop.Comparison{slotop.EQ, slotop.NE, slotop.GT, slotop.GE, slotop.LT, slotop.LE}[hint.Compare]
+	}
 	if call, ok := left.(*ir.BuiltinCallExpr); ok && len(call.Args) == 1 && canonicalIdentifier(call.Name) == "LENGTH" {
 		hint.Kind = slotop.Length
 		hint.Builtin = c.registry["LENGTH"] + 1
 		left = call.Args[0]
 	}
 	if p, ok := left.(*ir.PropertyExpr); ok {
-		c.plan(p, hint, b.Right)
+		// The left operand was evaluated before the receiver. Do not
+		// reread it if computing the receiver could have changed it.
+		if reversed {
+			switch p.Expr.(type) {
+			case *ir.LiteralExpr, *ir.IdentifierExpr:
+			default:
+				return
+			}
+		}
+		c.plan(p, hint, arg)
 	}
 }
 func sameReceiver(a, b ir.Expr) bool {
@@ -175,6 +196,11 @@ func (c *lowerer) planDiscarded(expr ir.Expr) *slotop.Plan {
 		}
 		base = n.Left
 		args = []ir.Expr{n.Right}
+		if p.Kind == slotop.Add {
+			if _, right := n.Right.(*ir.PropertyExpr); right {
+				base, args = n.Right, []ir.Expr{n.Left}
+			}
+		}
 	case *ir.BuiltinCallExpr:
 		if len(n.Args) != 2 {
 			return nil
@@ -224,7 +250,8 @@ func plainAssignment(s ir.Stmt) *ir.AssignExpr {
 // Prove a straight-line alias lifetime ending in a single writeback. Range
 // bounds, unrecognized uses and any subsequent mention make it a whole read.
 // The original key's value is retained even when the RHS is a blind overwrite.
-func (c *lowerer) planAlias(stmts []ir.Stmt) {
+func (c *lowerer) planAlias(stmts []ir.Stmt, nested bool) {
+	original := stmts
 	a := plainAssignment(stmts[0])
 	if a == nil {
 		return
@@ -281,6 +308,24 @@ func (c *lowerer) planAlias(stmts []ir.Stmt) {
 		if guard == nil {
 			return
 		}
+		stmts = stmts[1:]
+	}
+	// Skip simple local preparation that cannot change the alias or run
+	// user code. The receiver and key must also stay bound to their values.
+	var skipped []string
+	for len(stmts) >= 4 {
+		assign := plainAssignment(stmts[1])
+		if assign == nil || isLocal(assign.Value) {
+			break
+		}
+		target, ok := assign.Target.(*ir.VariableTarget)
+		if !ok || canonicalIdentifier(target.Name) == name {
+			break
+		}
+		if _, ok := c.operand(assign.Value); !ok {
+			break
+		}
+		skipped = append(skipped, canonicalIdentifier(target.Name))
 		stmts = stmts[1:]
 	}
 	if len(stmts) >= 3 {
@@ -357,18 +402,69 @@ func (c *lowerer) planAlias(stmts []ir.Stmt) {
 			key = n.Index
 			hint.Kind = slotop.AliasRead
 		case *ir.BuiltinCallExpr:
-			if canonicalIdentifier(n.Name) != "MAPHASKEY" || len(n.Args) != 2 || !isLocal(n.Args[0]) {
+			if canonicalIdentifier(n.Name) != "MAPHASKEY" || (len(n.Args) != 2 && len(n.Args) != 3) || !isLocal(n.Args[0]) {
 				return
 			}
 			key = n.Args[1]
 			hint = slotop.Plan{Kind: slotop.Presence, Builtin: c.registry["MAPHASKEY"] + 1}
+			if len(n.Args) == 3 {
+				op, ok := c.operand(n.Args[2])
+				if !ok || isLocal(n.Args[2]) || len(skipped) > 0 {
+					return
+				}
+				hint.Second = op
+			}
 		default:
 			return
 		}
 		tail = stmts[2:]
+		// Consecutive reads can share a fetch when no intervening
+		// assignment changes a key operand or rebinds the alias.
+		if hint.Kind == slotop.AliasRead && hint.Builtin == 0 && len(tail) > 0 {
+			changed := make(map[string]bool)
+			for _, v := range skipped {
+				changed[v] = true
+			}
+			for len(tail) != 0 {
+				prev := plainAssignment(stmts[len(stmts)-len(tail)-1])
+				use := plainAssignment(tail[0])
+				if prev == nil || use == nil {
+					break
+				}
+				target, ok := prev.Target.(*ir.VariableTarget)
+				if !ok || canonicalIdentifier(target.Name) == name {
+					break
+				}
+				changed[canonicalIdentifier(target.Name)] = true
+				if _, ok := use.Target.(*ir.VariableTarget); !ok {
+					break
+				}
+				read, ok := use.Value.(*ir.IndexExpr)
+				if !ok || !isLocal(read.Expr) || isLocal(read.Index) {
+					break
+				}
+				if id, ok := read.Index.(*ir.IdentifierExpr); ok && changed[canonicalIdentifier(id.Name)] {
+					return
+				}
+				op, ok := c.operand(read.Index)
+				if !ok {
+					return
+				}
+				hint.OtherKeys = append(hint.OtherKeys, op)
+				tail = tail[1:]
+			}
+		}
 	}
-	if isLocal(key) {
+	if isLocal(key) || isLocal(p.Expr) {
 		return
+	}
+	for _, v := range skipped {
+		if r, ok := p.Expr.(*ir.IdentifierExpr); ok && canonicalIdentifier(r.Name) == v {
+			return
+		}
+		if k, ok := key.(*ir.IdentifierExpr); ok && canonicalIdentifier(k.Name) == v {
+			return
+		}
 	}
 	if guard != nil {
 		a, _ := c.operand(guard)
@@ -381,14 +477,23 @@ func (c *lowerer) planAlias(stmts []ir.Stmt) {
 	}
 	// A large verb with many aliases should only scan its remaining source
 	// once. Later candidates use suffix lengths in that same index.
-	if len(tail) != 0 && c.lastUse == nil {
-		c.lastUse = ir.LastVariableUses(stmts)
-	}
-	if pos, ok := c.lastUse[name]; ok && pos < len(tail) {
-		if hint.Kind != slotop.AliasRead {
+	if nested {
+		if c.mentions == nil {
+			c.mentions = ir.VariableMentions(c.verbBody)
+		}
+		if ir.VariableMentions(original[:len(original)-len(tail)])[name] != c.mentions[name] {
 			return
 		}
-		hint.Escapes = true
+	} else {
+		if len(tail) != 0 && c.lastUse == nil {
+			c.lastUse = ir.LastVariableUses(original)
+		}
+		if pos, ok := c.lastUse[name]; ok && pos < len(tail) {
+			if hint.Kind != slotop.AliasRead {
+				return
+			}
+			hint.Escapes = true
+		}
 	}
 	plan := c.plan(p, hint, key)
 	if writeback != nil && plan != nil {
