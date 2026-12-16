@@ -85,6 +85,16 @@ The native outcome observer is specific to its pinned build. For a different
 Toast binary omit the observer and compare terminal acknowledgements only.
 
 Barn-only runs with `BARN_RUNTIME_DIAGNOSTICS=1` also classify native outcomes.
+For an independent measurement use `--engine barn --barn-native`. It enables
+diagnostics and waits for both the TCP bracket and the physical command's
+`finished` event before sending the next input. After login checks the warmup
+and measurement windows send no out-of-band probes. Each player has one
+outstanding command. All its root tasks must finish successfully for it to
+count as committed. Killed tasks count as aborts and incomplete observations
+invalidate the run. The samples retain the command ID and last root task ID.
+This measures closed-loop throughput including log observation delay. Use
+the ordinary paired mode for comparisons with Toast.
+
 The diagnostic opt-in selects debug logging for Barn. Read the command
 records in `logs/` with `barn_logs --runtime --command ID`. The harness's terminal
 latencies include an out-of-band completion probe and its scheduling delay;

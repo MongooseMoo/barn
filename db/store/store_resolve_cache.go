@@ -499,8 +499,9 @@ func (p *memoProof) validateAt(tx *StoreTxn, last uint64, changed func(uint64) b
 
 type verbDispatchMemoEntry struct {
 	memoProof
-	found   bool
-	definer types.ObjID
+	sitePath atomic.Pointer[verbSitePath]
+	found    bool
+	definer  types.ObjID
 	// The shape clock protects definition order; first aliases are not unique.
 	index int
 	// path lists the objects the producing walk scanned, in order. While the

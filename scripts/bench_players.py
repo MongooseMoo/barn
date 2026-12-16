@@ -1034,8 +1034,77 @@ def pick_shape(rng: random.Random, total_weight: int) -> int:
     return len(SHAPES) - 1
 
 
+class BarnCompletions:
+    """One outstanding physical input per distinct roster player, no OOB polling task."""
+
+    def __init__(self, source, players: list[int]):
+        if len(set(players)) != len(players):
+            raise ValueError("native measurement requires distinct players")
+        self.players = players
+        self.source = source
+        source.seek(0, os.SEEK_END)  # ignore login and initial probe commands
+        self.partial = b""
+        self.lock = threading.Lock()
+        self.pending = {}
+        self.ready = {}
+        self.outcomes = {}
+
+    def event(self, event):
+        if event.get("msg") != "player command" or event["player"] not in self.players:
+            return
+        player, command, stage = event["player"], event["command_id"], event["stage"]
+        if stage == "received":
+            if player in self.pending or player in self.ready:
+                raise ValueError(f"overlapping physical inputs for player {player}")
+            self.pending[player] = (command, {})
+        if player not in self.pending:
+            return
+        current, roots = self.pending[player]
+        if current != command:
+            return
+        if stage == "task_started":
+            roots[event["task_id"]] = None
+        elif stage == "task_finished":
+            if event["task_id"] not in roots:
+                raise ValueError(f"missing task start in command {command}")
+            roots[event["task_id"]] = event["state"]
+        elif stage == "finished":
+            del self.pending[player]
+            self.ready[player] = (next(reversed(roots), 0), command)
+            if (event["kind"] == "command" and roots
+                    and all(state in ("completed", "killed") for state in roots.values())):
+                self.outcomes[command] = "aborted" if "killed" in roots.values() else "committed"
+
+    def take(self, player):
+        with self.lock:
+            if player not in self.ready:
+                lines = (self.partial + self.source.read()).split(b"\n")
+                self.partial = lines.pop()
+                for line in lines:
+                    if b'"player command"' in line:
+                        self.event(json.loads(line))
+            return self.ready.pop(player, None)
+
+    def command(self, player, conn, line, timeout, ids):
+        deadline = time.monotonic() + timeout
+        body = bracketed(conn, line, timeout)
+        if body is None:
+            return None
+        while time.monotonic() < deadline:
+            done = self.take(player)
+            if done is not None:
+                ids.extend(done)
+                return body
+            # Keep draining post-suspension output while the command runs.
+            tail = conn.read_line(min(deadline, time.monotonic() + 0.002))
+            if tail is not None:
+                body.append(tail)
+        return None
+
+
 def run_window(conns: list[LineConn], rngs: list[random.Random], stats: list[PlayerStat],
-               duration: float, record: bool, cmd_timeout: float) -> float:
+               duration: float, record: bool, cmd_timeout: float,
+               native: BarnCompletions | None = None) -> float:
     total_weight = sum(w for _, _, w in SHAPES)
     deadline = time.monotonic() + duration
 
@@ -1047,8 +1116,11 @@ def run_window(conns: list[LineConn], rngs: list[random.Random], stats: list[Pla
             t0 = time.perf_counter()
             task_ids: list[int] = []
             try:
-                body = completed_command(conn, line, cmd_timeout, task_ids)
-            except (OSError, ConnectionError) as exc:
+                if native is None:
+                    body = completed_command(conn, line, cmd_timeout, task_ids)
+                else:
+                    body = native.command(native.players[idx], conn, line, cmd_timeout, task_ids)
+            except (OSError, ValueError, KeyError) as exc:
                 st.broken = f"{SHAPES[sh][0]}: {exc}"
                 if record:
                     st.shapes[sh].fail += 1
@@ -1057,7 +1129,8 @@ def run_window(conns: list[LineConn], rngs: list[random.Random], stats: list[Pla
             if body is None:
                 if record:
                     st.shapes[sh].fail += 1
-                st.broken = f"{SHAPES[sh][0]}: no terminal acknowledgement within {cmd_timeout}s"
+                target = "native command completion" if native else "terminal acknowledgement"
+                st.broken = f"{SHAPES[sh][0]}: no {target} within {cmd_timeout}s"
                 if record and len(st.fail_samples) < 5:
                     st.fail_samples.append(st.broken)
                 break
@@ -1256,6 +1329,8 @@ def main() -> int:
     ap.add_argument("--port", type=int, default=7777, help="listen port; 7777 = $network.port makes $prod() true")
     ap.add_argument("--out", type=Path, default=None, help="run directory (default .tmp/bench_players/<engine>-<ts>)")
     ap.add_argument("--barn-exe", type=Path, default=REPO_ROOT / "bin" / "barn.exe")
+    ap.add_argument("--barn-native", action="store_true",
+                    help="Barn only: pace TCP inputs by native command completion instead of a scheduled probe")
     ap.add_argument("--toast-outcome-observer", help="absolute WSL path to the compiled native outcome observer")
     ap.add_argument("--toast-exe", type=Path, help="Linux Toast build in a source checkout for --in-memory-bootstrap")
     ap.add_argument("--no-repair", action="store_true", help="skip harness snapshot repairs")
@@ -1271,6 +1346,8 @@ def main() -> int:
                          " measured then reads 2-4/s instead of ~70/s")
     ap.add_argument("--keep-db", action="store_true", help="keep the disposable database copy after the run")
     args = ap.parse_args()
+    if args.barn_native and args.engine != "barn":
+        ap.error("--barn-native requires --engine barn")
     if args.no_outbound and args.engine != "barn" and (sys.platform != "linux" or not args.in_memory_bootstrap):
         ap.error("outbound-off Toast requires Linux with --in-memory-bootstrap")
     if args.in_memory_bootstrap and not args.no_outbound:
@@ -1421,7 +1498,9 @@ def run_engine(args: argparse.Namespace) -> int:
     server: Server | None = None
     bench_conns: list[LineConn] = []
     observer = getattr(args, "toast_outcome_observer", None)
-    collect_outcomes = bool(observer) or (
+    direct = getattr(args, "barn_native", False)
+    native_outcomes = {}
+    collect_outcomes = direct or bool(observer) or (
         args.engine == "barn" and os.environ.get("BARN_RUNTIME_DIAGNOSTICS") == "1")
     samples_by_level = []
     exit_code = 1
@@ -1462,6 +1541,7 @@ def run_engine(args: argparse.Namespace) -> int:
         record["control_identity"] = [str(v) if isinstance(v, MooObj) else v for v in who] if isinstance(who, list) else who
         log(f"control identity {record['control_identity']}")
         record["completion_probe"] = install_completion_probe(ctl)
+        record["measurement_completion"] = "native" if direct else "scheduled"
         if args.engine == "toast" and observer:
             server.observe(observer)
         if not args.no_repair:
@@ -1529,8 +1609,15 @@ def run_engine(args: argparse.Namespace) -> int:
 
             rngs = [random.Random(SEED_BASE + i) for i in range(active)]
             stats = [PlayerStat([ShapeStat() for _ in SHAPES]) for _ in range(active)]
-            run_window(bench_conns, rngs, stats, args.warmup, False, args.cmd_timeout)
-            elapsed = run_window(bench_conns, rngs, stats, args.measure, True, args.cmd_timeout)
+            if direct:
+                with (run_dir / "logs" / "latest.jsonl").open("rb") as source:
+                    native = BarnCompletions(source, [entry["obj"] for entry in roster[:active]])
+                    run_window(bench_conns, rngs, stats, args.warmup, False, args.cmd_timeout, native)
+                    elapsed = run_window(bench_conns, rngs, stats, args.measure, True, args.cmd_timeout, native)
+                    native_outcomes.update(native.outcomes)
+            else:
+                run_window(bench_conns, rngs, stats, args.warmup, False, args.cmd_timeout)
+                elapsed = run_window(bench_conns, rngs, stats, args.measure, True, args.cmd_timeout)
 
             completed = sum(s.ok for st in stats for s in st.shapes)
             failed = sum(s.fail for st in stats for s in st.shapes)
@@ -1590,7 +1677,7 @@ def run_engine(args: argparse.Namespace) -> int:
             try:
                 (run_dir / "command-task-samples.json").write_text(
                     json.dumps([{"players": level["players"], "samples": [
-                        {"task_id": task, "ack_task_id": marker, "latency_s": latency}
+                        {"task_id": task, ("command_id" if direct else "ack_task_id"): marker, "latency_s": latency}
                         for task, marker, latency in samples]}
                         for level, samples in zip(record["results"], samples_by_level, strict=True)]),
                     encoding="utf-8")
@@ -1601,6 +1688,9 @@ def run_engine(args: argparse.Namespace) -> int:
                         raise ValueError("reused Toast outcome marker task ID")
                     outcomes = toast_outcomes(run_dir / "toast-outcomes.txt", markers)
                     key = 1
+                elif direct:
+                    outcomes = native_outcomes
+                    key = 1
                 else:
                     outcomes = barn_outcomes(run_dir / "logs" / "latest.jsonl",
                                              {task for task, _, _ in samples if task})
@@ -1609,8 +1699,12 @@ def run_engine(args: argparse.Namespace) -> int:
                     summarize_commits(level, samples, outcomes, key)
                 record["committed_goodput_valid"] = exit_code == 0 and all(
                     not level["unknown_outcomes"] and level["committed"] for level in record["results"])
+                if direct and not record["committed_goodput_valid"]:
+                    exit_code = 1
             except (OSError, ValueError, KeyError) as exc:
                 record["outcome_error"] = f"{type(exc).__name__}: {exc}"
+                if direct:
+                    exit_code = 1
                 log(f"OUTCOME ERROR {record['outcome_error']}")
         record["finished_utc"] = utc_stamp()
         (run_dir / "run.json").write_text(json.dumps(record, indent=2, default=str), encoding="utf-8")
@@ -1639,8 +1733,13 @@ def write_report(path: Path, rec: dict) -> None:
     if rec.get("outcome_error"):
         lines += [f"**Outcome error:** {rec['outcome_error']}", ""]
     verdict = "Committed goodput is verified." if rec["committed_goodput_valid"] else "Committed goodput is unverified."
-    lines += [f"{verdict} Terminal latencies include the probe round trip and polling scheduler delay. Forked background work is outside the measured input task.", ""]
-    lines += ["| players | terminal/s | terminal acknowledgements | transport failures | terminal p50 | terminal p99 | terminal p99.9 | terminal max | transport status |",
+    timing = ("Terminal latency includes the socket bracket and observation of native command completion."
+              if rec.get("measurement_completion") == "native" else
+              "Terminal latencies include the probe round trip and polling scheduler delay.")
+    lines += [f"{verdict} {timing} Forked background work is outside the measured input task.", ""]
+    counts = ("native completions | failures" if rec.get("measurement_completion") == "native"
+              else "terminal acknowledgements | transport failures")
+    lines += [f"| players | terminal/s | {counts} | terminal p50 | terminal p99 | terminal p99.9 | terminal max | transport status |",
               "|---:|---:|---:|---:|---:|---:|---:|---:|:---|"]
     for r in rec.get("results", []):
         status = "invalid (broken connection)" if r.get("broken_connections") else "complete"
@@ -1654,7 +1753,7 @@ def write_report(path: Path, rec: dict) -> None:
                          f"{r['unknown_outcomes']} | {r['committed_p50_ms']} | {r['committed_p99_ms']} |")
     for r in rec.get("results", []):
         lines += ["", f"Per shape at {r['players']} players:", "",
-                  "| shape | terminal acknowledgements | transport failures | terminal avg | traceback lines |", "|---|---:|---:|---:|---:|"]
+                  f"| shape | {counts} | terminal avg | traceback lines |", "|---|---:|---:|---:|---:|"]
         for s in r["shapes"]:
             lines.append(f"| {s['shape']} | {s['ok']} | {s['fail']} | {s['avg_ms']} ms | {s['traceback_lines']} |")
         if r.get("broken_connections"):

@@ -391,16 +391,28 @@ func (tx *StoreTxn) ownSliceEnd() bool {
 		(writes.first.Status == TaskRowFinished || writes.first.Status == TaskRowSuspended)
 }
 
-// An unobserved finish can serialize at its object snapshot. The row must
-// already have existed then (e.g. a resume may have published it together
+// An unobserved finish or repeated yield can serialize at its snapshot.
+// The row must have existed then (a resume may have published it together
 // with object writes). No observer can order it after that snapshot, and
-// its shard excludes new observations through removal. Row validation still
-// checks for a kill, replacement or removal before publishing the finish.
+// its shard excludes new observations until commit. Row validation still
+// checks for a kill, replacement or removal.
 func (tx *StoreTxn) unobservedRowLocked() bool {
 	t := tx.store.tasks.shard(tx.taskReads.first.ID)
 	row := t.rows[tx.taskReads.first.ID]
 	return !row.observed && t.enumerating == 0 && row.Version > t.enumeratedThrough &&
 		row.publishedAt <= tx.readTS
+}
+
+// A repeated yield changes no visible state if nobody observed the old stack
+// and the exact row is still current. A full observer needs every publication.
+func (tx *StoreTxn) repeatedYieldLocked(shard *taskRowShard) bool {
+	t := &tx.store.tasks
+	if t.observer != nil && !t.schedulingOnly {
+		return false
+	}
+	read, write := tx.taskReads.first, tx.taskWrites.first
+	write.Version = read.Version
+	return read == write && shard.rows[read.ID].Version == read.Version && tx.unobservedRowLocked()
 }
 
 // commitTaskRowsOnly commits a transaction that publishes no object writes.
@@ -417,26 +429,19 @@ func (tx *StoreTxn) commitTaskRowsOnly() (published taskRowPublication, errCode 
 		shard := s.tasks.shard(tx.taskReads.first.ID)
 		shard.mu.Lock()
 		finish := tx.taskWrites.first.Status == TaskRowFinished
+		repeated := !finish && tx.repeatedYieldLocked(shard)
 		if s.commitGate.ExclusiveGeneration()&1 == 0 &&
-			(!tx.readOnlyMode && s.clock.Load() == tx.readTS || finish && tx.unobservedRowLocked() ||
+			(repeated || !tx.readOnlyMode && s.clock.Load() == tx.readTS || finish && tx.unobservedRowLocked() ||
 				tx.readOnlyMode && isolationprobe.Fault("readonly-skip-observed-retry")) {
 			defer shard.mu.Unlock()
 			tx.validationFail = false
 			if tx.meta != nil {
 				tx.meta.conflicts = tx.meta.conflicts[:0]
 			}
-			// A repeated suspension can keep its version only when nobody
-			// could have observed the previous stack. The row lock excludes
-			// competing kills, resumes and new observers through this check.
-			// Full publication observers still receive every version.
-			if !finish && (s.tasks.observer == nil || s.tasks.schedulingOnly) && tx.unobservedRowLocked() {
-				read, write := tx.taskReads.first, tx.taskWrites.first
-				write.Version = read.Version
-				if read == write && shard.rows[read.ID].Version == read.Version {
-					tx.taskWrites = taskRowSet{}
-					tx.externalRead, tx.overlapsHold = false, false
-					return taskRowPublication{}, types.E_NONE
-				}
+			if repeated {
+				tx.taskWrites = taskRowSet{}
+				tx.externalRead, tx.overlapsHold = false, false
+				return taskRowPublication{}, types.E_NONE
 			}
 			return tx.commitValidatedTaskRowsLocked(types.E_NONE)
 		}

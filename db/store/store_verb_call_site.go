@@ -37,6 +37,7 @@ const verbSiteSlots = 128
 // the store identity and the ordinary dispatch shape clock on every reuse.
 type VerbCallSite struct {
 	slot  uint32
+	next  atomic.Uint32
 	paths [2]atomic.Pointer[verbSitePath]
 }
 
@@ -50,16 +51,26 @@ func (site *VerbCallSite) remember(domain *byte, key verbResolveKey, memo *verbD
 	if domain == nil {
 		return
 	}
+	// A memo belongs to one store and lookup key. Reuse its descriptor
+	// across evictions, so cycling through three receivers stays allocation-free.
+	next := memo.sitePath.Load()
+	if next == nil {
+		next = &verbSitePath{domain, key, memo}
+		memo.sitePath.Store(next)
+	}
 	for i := range site.paths {
 		path := site.paths[i].Load()
 		if path == nil || (path.domain == domain && path.key == key) {
-			if path == nil || path.memo != memo {
-				site.paths[i].Store(&verbSitePath{domain, key, memo})
+			if path != next {
+				site.paths[i].Store(next)
 			}
 			return
 		}
 	}
-	// A megamorphic site uses the ordinary store cache for other keys.
+	// Rotate only on a miss. Racing fills may evict one another, but a
+	// reader always sees one immutable, independently validated descriptor.
+	index := (site.next.Add(1) - 1) % uint32(len(site.paths))
+	site.paths[index].Store(next)
 }
 
 var nextVerbCallSite atomic.Uint32
