@@ -44,7 +44,7 @@ func (tx *StoreTxn) claimValues(claims []slotClaim) []slotClaim {
 		}
 		claims = append(claims, slotClaim{id: key.objID, write: true})
 	}
-	for key := range tx.propertyReads {
+	for key := range tx.propertyReads.all {
 		if tx.propertyWrites[propertyWriteKey(key)] == nil {
 			claims = append(claims, slotClaim{id: key.objID})
 		}
@@ -57,7 +57,7 @@ func (tx *StoreTxn) claimValues(claims []slotClaim) []slotClaim {
 		}
 		claims = append(claims, slotClaim{id: key.objID})
 	}
-	for id := range tx.propertyScans {
+	for id := range tx.propertyScans.all {
 		claims = append(claims, slotClaim{id: id})
 	}
 	slices.SortFunc(claims, func(a, b slotClaim) int { return cmp.Compare(a.id, b.id) })
@@ -122,7 +122,7 @@ func extendReadThrough(word *atomic.Uint64, ts uint64) {
 // (even a finished one) that could observe a newer dependency alongside
 // the old state of our writes. Never wait to exclude new snapshot starts.
 func (tx *StoreTxn) tryEarlierCut() bool {
-	if len(tx.propertyReads) <= len(tx.propertyWrites) || len(tx.propertyWrites) == 0 ||
+	if tx.propertyReads.len() <= len(tx.propertyWrites) || len(tx.propertyWrites) == 0 ||
 		tx.staged != nil || len(tx.mapKeys) != 0 || len(tx.waifs) != 0 ||
 		((tx.taskReads.have || tx.taskWrites.have) && !tx.ownFinish()) ||
 		tx.externalRead || tx.gateExempt || !tx.singleSnapshot() {
@@ -136,7 +136,7 @@ func (tx *StoreTxn) tryEarlierCut() bool {
 	// An unrelated publication cannot invalidate our input. Avoid
 	// scanning pins or trying the barrier in that common case.
 	changed := false
-	for key := range tx.propertyReads {
+	for key := range tx.propertyReads.all {
 		if slot := s.dir.slot(key.objID); slot != nil && slot.readThrough.Load() > cut {
 			changed = true
 			break

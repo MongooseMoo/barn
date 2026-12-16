@@ -155,7 +155,7 @@ func TestVerbMemoHitWithStagedWritesConflictsWithConcurrentChparent(t *testing.T
 	stageLogWrite(t, tx)
 	_, definer, err := tx.FindCallableVerb(probeVC, "probe")
 	requireProbeFrom(t, definer, err, probeVA)
-	if tx.usedVerbMemo || len(tx.verbScans) == 0 {
+	if tx.usedVerbMemo || tx.verbScans.len() == 0 {
 		t.Fatalf("expected the memo path replayed as scan marks, got used=%v scans=%v", tx.usedVerbMemo, tx.verbScans)
 	}
 

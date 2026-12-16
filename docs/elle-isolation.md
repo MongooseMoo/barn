@@ -253,6 +253,8 @@ reject the resulting append history with an anomaly witness:
 | `commit-exclusion` | the structural barrier and value slot locks, only during the held pair | write-skew pair |
 | `value-read-lease` | extending an observed value's read timestamp before publication | delayed stale writer and intervening reader, tokens 187 and 188 |
 | `valid-reads` | positive and negative object validity reads | valid/recycle and absent-object/recreate pairs |
+| `readonly-skip-observed-retry` | retry when an untracked reader's task row was observed | held reader finishes after a task_stack observer writes its input |
+| `readonly-allow-write` | refusal to publish a write without read tracking | held reader writes one list while the other writer reads it and updates the first |
 | `ring-reads` | property-value validation only for the four ring properties | held four-transaction ring |
 | `map-key-metadata` | owner and permission validation for keyed accesses | nonwizard map permission and ownership revocation pairs |
 | `map-key-presence` | validation of an absent map entry | missing-key read/insertion pair |

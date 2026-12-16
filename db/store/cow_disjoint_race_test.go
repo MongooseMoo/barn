@@ -151,7 +151,7 @@ func TestPropertyImageOwnershipAfterCommit(t *testing.T) {
 	tx := s.BeginSnapshot(0)
 	defer tx.Release()
 	mustSet(t, tx, 0, "n", 1)
-	staged := tx.objects[0]
+	staged := tx.objects.value(0)
 	requireNone(t, "commit", tx.Commit())
 	if s.load(0) != staged || tx.owned[0] != 0 {
 		t.Fatal("plain property update did not transfer its private image")

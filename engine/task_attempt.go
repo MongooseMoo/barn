@@ -120,7 +120,10 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 		// reach the failed attempt's transaction.
 		if failed := t.ContextValue(); failed != nil {
 			failed.StoreTxn.SetConflictSiteFunc(nil)
-			failed.StoreTxn.Release()
+			spent := failed.StoreTxn
+			spent.Release()
+			failed.StoreTxn = s.store.DirectTxn()
+			spent.ReturnSliceSnapshot()
 		}
 		slice.retryState.restore(t)
 		// A failed attempt may have recorded a logical suspend before its
@@ -154,15 +157,12 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	// Release any txn left on this context from a previous attempt/run before
 	// beginning a fresh one, so its readTS deregisters from the history-GC floor
 	// promptly.
-	prev := ctx.StoreTxn
-	prev.Release()
-	if spent := ctx.SpentStoreTxn; spent != nil {
-		ctx.SpentStoreTxn = nil
-		if prev == nil || prev.IsDirect() {
-			prev = spent
-		}
+	ctx.StoreTxn.Release()
+	var prediction readPrediction
+	if attempt == 0 && retryState.canRetry && !gate.held() && s.replayDir == "" && t.playback == nil && tl == nil {
+		prediction = s.readHints.predict(t)
 	}
-	ctx.StoreTxn = s.store.BeginSnapshotAfter(prev)
+	ctx.StoreTxn = s.store.BeginSliceSnapshot(prediction.hint)
 	ctx.StoreTxn.BindCommitControl(&slice.commitControl)
 	ctx.StoreTxn.SetConflictOrigin(t.VerbLoc, attempt+1)
 	ctx.SliceContext = taskCtx
@@ -280,6 +280,11 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 		return false, nil
 	}
 
+	if prediction.slot != nil {
+		prediction.record(ctx.StoreTxn == startTxn && ctx.StoreTxn.WriteFree() &&
+			!ctx.ConflictRetryRequested && result.Flow != types.FlowSuspend &&
+			!ctx.LiveStoreMutated && !ctx.IrreversibleSideEffect)
+	}
 	if ctx.ConflictRetryRequested {
 		// Discard the unpublished attempt on cancellation. On validation loss
 		// the first irreversible effect has not run, so retry. Release the gate
@@ -298,6 +303,9 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 		if cancelErr != nil {
 			t.SetState(task.TaskKilled)
 			return false, cancelErr
+		}
+		if ctx.StoreTxn.ReadOnlyFallback() {
+			return true, nil
 		}
 		slice.rerunTicks += attemptTicks
 		slice.rerunVMWall += vmElapsed
@@ -327,6 +335,12 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 			ctx.StoreTxn.SetConflictCommitPoint(dbstore.CommitSuspend)
 		}
 		if errCode := ctx.StoreTxn.Commit(); errCode != types.E_NONE {
+			if ctx.StoreTxn.ReadOnlyFallback() {
+				prediction.record(false)
+				s.discardCreatedForks(t)
+				builtins.DiscardPendingEffects(s.session.NewExecution(ctx, &t.State))
+				return true, nil
+			}
 			if hasOwnRow && ctx.StoreTxn.ValidationFailed() && s.ownRowKilled(t) {
 				// kill_task() of this task committed during the slice: it stops
 				// here, publishing nothing.
@@ -427,13 +441,10 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	}
 	// Completion hooks and finalizers own their transactions. A suspended VM
 	// gets its next snapshot at the start of its next attempt.
-	// A slice that yielded only to commit continues at once, and its next slice
-	// takes over this one's maps; no other task keeps them (a suspended or
-	// finished task would hold them, and the images they cache, for nothing).
-	if committed && t.CommitYieldMarked() {
-		ctx.SpentStoreTxn = ctx.StoreTxn
-	}
 	ctx.StoreTxn = s.store.DirectTxn()
+	// Renewals need the original transaction until they finish copying its
+	// state. Reclaim it only after detachment and all synchronous observers.
+	startTxn.ReturnSliceSnapshot()
 	// The grant this attempt committed under, if any: values it published
 	// under that grant may still be confined (types.FinalizerTag).
 	commitGrantSeq := gate.heldSeq()

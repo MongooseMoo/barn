@@ -211,13 +211,13 @@ func (tx *StoreTxn) HasContentDescendant(objID, targetID types.ObjID) bool {
 			tx.markExistenceRead(id, obj, false)
 			return false
 		}
-		if !tx.live() {
+		if !tx.readOnlyMode && !tx.live() {
 			// Location writes already record the original full relationship
 			// version. The location in that transaction's view can be staged.
-			_, broad := tx.relationshipReads[id]
-			_, read := tx.locationReads[id]
+			_, broad := tx.relationshipReads.get(id)
+			_, read := tx.locationReads.get(id)
 			if !broad && !read {
-				lazySet(&tx.locationReads, id, readLocation(obj))
+				tx.locationReads.set(id, readLocation(obj))
 			}
 		}
 		id = obj.location
@@ -296,9 +296,9 @@ func (tx *StoreTxn) numberedChildrenView(objID types.ObjID) ([]types.ObjID, type
 	if !validLiveObject(obj) {
 		return nil, types.E_INVIND
 	}
-	if !tx.live() {
-		if _, exists := tx.childrenReads[objID]; !exists {
-			lazySet(&tx.childrenReads, objID, obj.childrenVersion)
+	if !tx.readOnlyMode && !tx.live() {
+		if _, exists := tx.childrenReads.get(objID); !exists {
+			tx.childrenReads.set(objID, obj.childrenVersion)
 		}
 	}
 	return obj.children, types.E_NONE

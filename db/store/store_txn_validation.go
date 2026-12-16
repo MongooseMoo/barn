@@ -51,12 +51,12 @@ func (tx *StoreTxn) validateReadsLocked() types.ErrorCode {
 		return errCode
 	}
 	if !isolationprobe.Fault("scalar-reads") {
-		tx.validateObjectReadsLocked(&errCode, ConflictScalar, tx.scalarReads)
+		tx.validateObjectReadsLocked(&errCode, ConflictScalar, &tx.scalarReads)
 	}
 	if !isolationprobe.Fault("relationship-reads") {
-		tx.validateObjectReadsLocked(&errCode, ConflictRelationship, tx.relationshipReads)
+		tx.validateObjectReadsLocked(&errCode, ConflictRelationship, &tx.relationshipReads)
 		tx.validateLocationReadsLocked(&errCode)
-		tx.validateObjectReadsLocked(&errCode, ConflictChildren, tx.childrenReads)
+		tx.validateObjectReadsLocked(&errCode, ConflictChildren, &tx.childrenReads)
 	}
 	earlier := errCode
 	firstProperty := 0
@@ -154,8 +154,8 @@ func objectReadVersion(kind ConflictKind, obj *Object) uint64 {
 }
 
 // validateObjectReadsLocked checks the reads of one per-object version.
-func (tx *StoreTxn) validateObjectReadsLocked(first *types.ErrorCode, kind ConflictKind, reads map[types.ObjID]uint64) {
-	for objID, version := range reads {
+func (tx *StoreTxn) validateObjectReadsLocked(first *types.ErrorCode, kind ConflictKind, reads *flatReads[types.ObjID, uint64]) {
+	for objID, version := range reads.all {
 		if tx.createdObject(objID) != nil {
 			continue // reads of this txn's own new object are always consistent
 		}
@@ -177,7 +177,7 @@ func (tx *StoreTxn) validateObjectReadsLocked(first *types.ErrorCode, kind Confl
 }
 
 func (tx *StoreTxn) validateLocationReadsLocked(first *types.ErrorCode) {
-	for id, read := range tx.locationReads {
+	for id, read := range tx.locationReads.all {
 		if tx.createdObject(id) != nil {
 			continue
 		}
@@ -194,7 +194,7 @@ func (tx *StoreTxn) validateLocationReadsLocked(first *types.ErrorCode) {
 }
 
 func (tx *StoreTxn) validatePropertyReadsLocked(first *types.ErrorCode) {
-	for key, version := range tx.propertyReads {
+	for key, version := range tx.propertyReads.all {
 		if isolationprobe.Fault("property-reads") {
 			break
 		}
@@ -225,10 +225,10 @@ func (tx *StoreTxn) validatePropertyReadsLocked(first *types.ErrorCode) {
 		tx.noteConflict(first, errCode, c)
 	}
 	if !isolationprobe.Fault("property-scans") {
-		tx.validateObjectReadsLocked(first, ConflictPropertyScan, tx.propertyScans)
+		tx.validateObjectReadsLocked(first, ConflictPropertyScan, &tx.propertyScans)
 	}
 	if !isolationprobe.Fault("property-shapes") {
-		tx.validateObjectReadsLocked(first, ConflictPropertyShape, tx.propertyShapeScans)
+		tx.validateObjectReadsLocked(first, ConflictPropertyShape, &tx.propertyShapeScans)
 	}
 }
 
@@ -273,7 +273,7 @@ func (tx *StoreTxn) validateVerbReadsLocked(first *types.ErrorCode) {
 			}
 		}
 	}
-	for key, version := range tx.verbReads {
+	for key, version := range tx.verbReads.all {
 		if tx.createdObject(key.objID) != nil {
 			continue
 		}
@@ -292,7 +292,7 @@ func (tx *StoreTxn) validateVerbReadsLocked(first *types.ErrorCode) {
 		tx.noteConflict(first, errCode, c)
 	}
 	if !isolationprobe.Fault("verb-scans") {
-		tx.validateObjectReadsLocked(first, ConflictVerbScan, tx.verbScans)
+		tx.validateObjectReadsLocked(first, ConflictVerbScan, &tx.verbScans)
 	}
 }
 
@@ -300,7 +300,7 @@ func (tx *StoreTxn) validateVerbReadsLocked(first *types.ErrorCode) {
 // alias of the transaction's own view of that verb, or "" when the view no
 // longer has it.
 func (tx *StoreTxn) verbConflictName(key verbKey) string {
-	if obj := tx.objects[key.objID]; obj != nil {
+	if obj := tx.objects.value(key.objID); obj != nil {
 		if verb := obj.verbByID(key.id); verb != nil && len(verb.names) > 0 {
 			return verb.names[0]
 		}

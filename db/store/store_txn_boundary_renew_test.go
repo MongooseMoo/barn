@@ -11,14 +11,14 @@ func TestBoundaryRenewSkipsEmptyReadSets(t *testing.T) {
 	tx := store.BeginSnapshot(0)
 	defer tx.Release()
 	// A previous slice may have passed along storage without any entries.
-	tx.propertyReads = make(map[propertyReadKey]uint64)
+	tx.propertyReads.more = make(map[propertyReadKey]uint64)
 	next, published, ec := tx.CommitAndRenewCarryingReads()
 	defer next.Release()
 	if ec != types.E_NONE || published || next == tx {
 		t.Fatalf("empty boundary = %v, published = %v", ec, published)
 	}
-	if next.scalarReads != nil || next.relationshipReads != nil || next.propertyReads != nil ||
-		next.propertyScans != nil || next.propertyShapeScans != nil || next.verbReads != nil || next.verbScans != nil {
+	if next.scalarReads.more != nil || next.relationshipReads.more != nil || next.propertyReads.more != nil ||
+		next.propertyScans.more != nil || next.propertyShapeScans.more != nil || next.verbReads.more != nil || next.verbScans.more != nil {
 		t.Fatal("empty boundary allocated read maps")
 	}
 }
@@ -50,8 +50,8 @@ func TestBoundaryRenewRebasesManyObjects(t *testing.T) {
 	}
 	next, published, ec := tx.CommitAndRenewCarryingReads()
 	defer next.Release()
-	if ec != types.E_NONE || !published || len(next.verbReads) != count || len(next.propertyReads) != count {
-		t.Fatalf("renew = %v, published = %v, verbs = %d, properties = %d", ec, published, len(next.verbReads), len(next.propertyReads))
+	if ec != types.E_NONE || !published || next.verbReads.len() != count || next.propertyReads.len() != count {
+		t.Fatalf("renew = %v, published = %v, verbs = %d, properties = %d", ec, published, next.verbReads.len(), next.propertyReads.len())
 	}
 	mustOK(t, next.validateReads())
 	mustOK(t, s.DirectTxn().SetVerbCode(1, "look", []string{"return 2;"}))

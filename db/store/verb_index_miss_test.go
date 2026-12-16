@@ -35,13 +35,13 @@ func TestIndexedVerbMissRecordsScanWithoutOwningVerbs(t *testing.T) {
 			if ec := method.call(tx, -1); ec != types.E_RANGE {
 				t.Fatalf("negative-index error = %v, want E_RANGE", ec)
 			}
-			if _, ok := tx.verbScans[0]; ok {
+			if _, ok := tx.verbScans.get(0); ok {
 				t.Error("negative index recorded a verb scan")
 			}
 			if ec := method.call(tx, 1); ec != types.E_RANGE {
 				t.Fatalf("missing-index error = %v, want E_RANGE", ec)
 			}
-			if version, ok := tx.verbScans[0]; !ok || version != tx.object(0).verbVersion {
+			if version, ok := tx.verbScans.get(0); !ok || version != tx.object(0).verbVersion {
 				t.Error("missing index did not record the observed list version")
 			}
 			if tx.owned[0] != 0 {

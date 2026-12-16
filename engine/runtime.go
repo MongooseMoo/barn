@@ -28,6 +28,7 @@ import (
 
 // Runtime manages task and VM execution.
 type Runtime struct {
+	readHints               readHints
 	taskManager             *TaskManager
 	lifecycle               finalization.Coordinator
 	scheduler               *scheduler

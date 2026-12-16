@@ -145,7 +145,7 @@ func (tx *StoreTxn) stagedEntries() int {
 // once: no more than the staged entries, and past objIDSetLinearMax no more than
 // the objects the txn viewed, so many writes to one object reserve few entries.
 func (tx *StoreTxn) writesByObject() writeSet {
-	reserve := min(tx.stagedEntries(), max(objIDSetLinearMax, len(tx.objects)))
+	reserve := min(tx.stagedEntries(), max(objIDSetLinearMax, tx.objects.len()))
 	writes := writeSet{entries: make([]objectWrites, 0, reserve)}
 	at := writes.at
 	if st := tx.staged; st != nil {
@@ -214,7 +214,7 @@ func (tx *StoreTxn) takePropertyImage(w *objectWrites) bool {
 			return false
 		}
 	}
-	w.old, w.img = live, tx.objects[w.id]
+	w.old, w.img = live, tx.objects.value(w.id)
 	// Subsequent writes on this transaction must copy again. The cached
 	// write pointers are discarded by clearStagedWrites before returning.
 	delete(tx.owned, w.id)

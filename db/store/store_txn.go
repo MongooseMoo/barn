@@ -13,15 +13,15 @@ import (
 // objectReadSet owns the object-version dependencies discarded together at a
 // successful coarse flush. Its zero value is empty; reads allocate nil maps on demand.
 type objectReadSet struct {
-	scalarReads        map[types.ObjID]uint64
-	relationshipReads  map[types.ObjID]uint64
-	locationReads      map[types.ObjID]locationRead
-	childrenReads      map[types.ObjID]uint64
-	propertyReads      map[propertyReadKey]uint64
-	propertyScans      map[types.ObjID]uint64
-	propertyShapeScans map[types.ObjID]uint64
-	verbReads          map[verbKey]uint64
-	verbScans          map[types.ObjID]uint64
+	scalarReads        flatReads[types.ObjID, uint64]
+	relationshipReads  flatReads[types.ObjID, uint64]
+	locationReads      flatReads[types.ObjID, locationRead]
+	childrenReads      flatReads[types.ObjID, uint64]
+	propertyReads      flatReads[propertyReadKey, uint64]
+	propertyScans      flatReads[types.ObjID, uint64]
+	propertyShapeScans flatReads[types.ObjID, uint64]
+	verbReads          flatReads[verbKey, uint64]
+	verbScans          flatReads[types.ObjID, uint64]
 }
 
 // txnWalkScratch holds the lazily-allocated ancestry-walk buffers and
@@ -135,14 +135,18 @@ type localPropWrite struct {
 
 type StoreTxn struct {
 	objectReadSet
-	readTS         uint64
-	pin            *readerPin
-	store          *Store
-	objects        map[types.ObjID]*Object
-	owned          map[types.ObjID]objectFacets
-	propertyWrites map[propertyWriteKey]*propertyWrite
-	lastPropWrite  *lastPropWriteCache
-	waifs          map[types.WaifIdentity]*waifTxnImage
+	pin               *readerPin
+	slot              *sliceStorage
+	readOnlyMode      bool
+	readOnlyEscalated bool
+	readTS            uint64
+	store             *Store
+	objects           flatReads[types.ObjID, *Object]
+	owned             map[types.ObjID]objectFacets
+	propertyWrites    map[propertyWriteKey]*propertyWrite
+	lastPropWrite     *lastPropWriteCache
+	waifs             map[types.WaifIdentity]*waifTxnImage
+
 	// mapKeys holds per-key dependencies and writes on map-valued slots
 	// reached through keyed access (store_txn_mapkeys.go). A slot with a
 	// whole read in propertyReads is validated by that read instead.
@@ -302,11 +306,13 @@ func lazySet[K comparable, V any](m *map[K]V, k K, v V) {
 }
 
 func (s *Store) BeginSnapshot(readTS uint64) *StoreTxn {
+	return s.beginSnapshot(new(StoreTxn), readTS)
+}
+
+func (s *Store) beginSnapshot(tx *StoreTxn, readTS uint64) *StoreTxn {
 	// Allocate the transaction header outside the lock so we can use its span
 	// address to select a contention-free lock shard across cores.
-	tx := &StoreTxn{
-		store: s,
-	}
+	tx.store = s
 	shard := ptrShard(tx)
 	var gen uint64
 	if readTS == 0 {
@@ -373,7 +379,7 @@ const writerKeepLimit = 256
 func (s *Store) lockedWriter() *StoreTxn {
 	w := &s.writer
 	objects, owned := w.objects, w.owned
-	clear(objects)
+	clear(objects.more)
 	clear(owned)
 	*w = StoreTxn{
 		readTS:         math.MaxUint64,
@@ -401,7 +407,7 @@ func (s *Store) writeNow(op func(w *StoreTxn) types.ErrorCode) types.ErrorCode {
 	defer s.mu.Unlock()
 	w := s.lockedWriter()
 	errCode := op(w)
-	wide := w.stagedEntries() > writerKeepLimit || len(w.objects) > writerKeepLimit
+	wide := w.stagedEntries() > writerKeepLimit || w.objects.len() > writerKeepLimit
 	if errCode == types.E_NONE && w.hasStagedWrites() {
 		// The writer staged each definition on its definer only; the store walks
 		// the definer's children as they are now, under this lock.
@@ -472,25 +478,25 @@ func (tx *StoreTxn) HasWrites() bool {
 // transaction whose own attempt holds the gate (gateExempt) is exempt: nothing
 // else commits before it.
 func (tx *StoreTxn) mustValidateReads() bool {
-	return tx.externalRead || (tx.overlapsHold && !tx.gateExempt && tx.readPublishedAfter(tx.holdClockVal()))
+	return tx.readOnlyEscalated || tx.externalRead || (tx.overlapsHold && !tx.gateExempt && tx.readPublishedAfter(tx.holdClockVal()))
 }
 
 // readPublishedAfter reports whether any read recorded in the read set saw a
 // version published after clock. These are the versions validation checks.
 func (tx *StoreTxn) readPublishedAfter(clock uint64) bool {
-	for _, reads := range [...]map[types.ObjID]uint64{tx.scalarReads, tx.relationshipReads, tx.childrenReads, tx.propertyScans, tx.propertyShapeScans, tx.verbScans} {
-		for _, version := range reads {
+	for _, reads := range [...]*flatReads[types.ObjID, uint64]{&tx.scalarReads, &tx.relationshipReads, &tx.childrenReads, &tx.propertyScans, &tx.propertyShapeScans, &tx.verbScans} {
+		for _, version := range reads.all {
 			if version > clock {
 				return true
 			}
 		}
 	}
-	for _, read := range tx.locationReads {
+	for _, read := range tx.locationReads.all {
 		if read.version > clock {
 			return true
 		}
 	}
-	for _, version := range tx.propertyReads {
+	for _, version := range tx.propertyReads.all {
 		if version > clock {
 			return true
 		}
@@ -500,7 +506,7 @@ func (tx *StoreTxn) readPublishedAfter(clock uint64) bool {
 			return true
 		}
 	}
-	for _, version := range tx.verbReads {
+	for _, version := range tx.verbReads.all {
 		if version > clock {
 			return true
 		}

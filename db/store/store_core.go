@@ -312,7 +312,8 @@ type lockedPropPool struct {
 }
 
 type Store struct {
-	mu shardedRWMutex
+	sliceSnapshots sync.Pool // *sliceStorage exclusively owned by a runtime attempt
+	mu             shardedRWMutex
 	// Structural barrier inside store.mu. Plain property updates share it
 	// and protect their actual dependencies in objectSlot.values.
 	commitMu   sync.RWMutex
