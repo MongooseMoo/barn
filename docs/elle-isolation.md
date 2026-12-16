@@ -251,6 +251,7 @@ reject the resulting append history with an anomaly witness:
 | `map-key-rebase` | rebuilding a keyed write's map on the live one at commit | two-entry wave |
 | `map-key-capture` | dependencies for maps captured before an index expression writes the entry | captured-map wave |
 | `commit-exclusion` | the structural barrier and value slot locks, only during the held pair | write-skew pair |
+| `waif-exclusion` | WAIF identity claims during held write skew | two WAIFs, each task reading both and appending to one, tokens 192 and 193 |
 | `value-read-lease` | extending an observed value's read timestamp before publication | delayed stale writer and intervening reader, tokens 187 and 188 |
 | `valid-reads` | positive and negative object validity reads | valid/recycle and absent-object/recreate pairs |
 | `readonly-skip-observed-retry` | retry when an untracked reader's task row was observed | held reader finishes after a task_stack observer writes its input |
@@ -347,8 +348,9 @@ that fault's interleaving made, on the row it targets. With the rounds left in,
 a fault corrupts so much that Graphviz spends minutes plotting the cycles.
 The commit-exclusion fault is active only around the held write-skew pair.
 The other waves keep the ordinary slot locks and structural barrier.
-Independent property updates may publish concurrently. WAIF updates retain
-exclusive publication. The fault still must produce an Elle anomaly,
+Independent value and WAIF updates may publish concurrently. A second
+held pair checks that the WAIF claims prevent write skew when the object
+properties carrying both identities are only read. Each fault must produce an Elle anomaly,
 and every generated workload must finish without unknown publication outcomes.
 
 A checker that has never been shown to reject a class of defect is not evidence

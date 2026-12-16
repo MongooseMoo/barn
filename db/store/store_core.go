@@ -196,6 +196,10 @@ func (a *idAllocator) anonymousIssued(id types.ObjID) bool {
 // histories of superseded WAIF images kept for older readers. See
 // store_txn_waif.go.
 type waifVersions struct {
+	// Protect validation through visibility by identity, separately from
+	// the queue of superseded WAIF images.
+	values [64]sync.RWMutex
+
 	// Direct WAIF lookups hold the live store lock exclusively. The winning
 	// property shape clock covers changes to definitions and ancestry.
 	directClasses      map[types.ObjID]*waifClassDefinitions
@@ -257,8 +261,7 @@ type waifRootsMemo struct {
 // sharedResolveMemo is a store-level memo of ancestry resolutions, shared by
 // every transaction. Each shard bounds its own entries. shapeChangeTS is the
 // timestamp of the most recent change that can alter any memoized resolution:
-// an entry answers a snapshot only while both the snapshot and the snapshot
-// that produced the entry are at or after it.
+// a newer stamp requires checking the scanned path at the requested cut.
 //
 // The store keeps two: dispatch, for verb resolution (the clock moves on verb
 // add/delete/rename/code image, parents, recycle, renumber; see
@@ -315,8 +318,8 @@ type Store struct {
 	sliceSnapshots sync.Pool // *sliceStorage exclusively owned by a runtime attempt
 	mu             shardedRWMutex
 	retryKeys      retryKeyTable
-	// Structural barrier inside store.mu. Plain property updates share it
-	// and protect their actual dependencies in objectSlot.values.
+	// Structural barrier inside store.mu. Value updates share it and
+	// protect their dependencies in objectSlot.values and waifs.values.
 	commitMu   sync.RWMutex
 	reserved   atomic.Uint64 // highest parallel publication timestamp claimed
 	lastGap    atomic.Uint64 // latest clock advance outside the slot protocol
@@ -702,8 +705,8 @@ func (s *Store) noteWaifRootsChanged() { s.waifRoots.epoch.Add(1) }
 // noteVerbShapeChanged records that verb resolution may now differ from any
 // memoized result. The caller holds store.mu.Lock, excluding snapshots until
 // the clock and stamp have both moved. Transactions whose snapshots predate
-// the stamp stop using the memo, and a transaction that already dispatched
-// through it fails validation and retries.
+// the stamp and transactions that already dispatched through the memo
+// check the scanned path for changes.
 func (s *Store) noteVerbShapeChanged() { s.dispatch.shapeChangeTS.Store(s.bumpClock()) }
 
 // noteResolutionShapeChanged is noteVerbShapeChanged for a change that can also

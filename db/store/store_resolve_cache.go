@@ -472,12 +472,35 @@ func (tx *StoreTxn) replayPropSteps(key string, steps []propWalkStep) {
 	}
 }
 
-// A shared path is immutable. checkedThrough starts at its producer's
-// snapshot and advances when the same path survives a later shape change.
-type verbDispatchMemoEntry struct {
+// A successful later check proves a path at that cut, not at every
+// intermediate snapshot: an override could be set and cleared between
+// checks. Older readers must start from the original proof and consult
+// their own object images. Never use a path from a future shape.
+type memoProof struct {
+	producedAt     uint64
 	checkedThrough atomic.Uint64
-	found          bool
-	definer        types.ObjID
+}
+
+func (p *memoProof) validateAt(tx *StoreTxn, last uint64, changed func(uint64) bool) bool {
+	through := p.checkedThrough.Load()
+	if tx.readTS < last {
+		return p.producedAt <= tx.readTS && !changed(p.producedAt)
+	}
+	if through < last {
+		if changed(through) {
+			return false
+		}
+		if len(tx.owned) == 0 {
+			p.checkedThrough.CompareAndSwap(through, last)
+		}
+	}
+	return true
+}
+
+type verbDispatchMemoEntry struct {
+	memoProof
+	found   bool
+	definer types.ObjID
 	// The shape clock protects definition order; first aliases are not unique.
 	index int
 	// path lists the objects the producing walk scanned, in order. While the
@@ -537,21 +560,14 @@ func (tx *StoreTxn) lookupVerbDispatchMemo(key verbResolveKey, local verbResolve
 	}
 	// Read the entry before the clock. A concurrent publisher can replace
 	// the shared entry with one newer than this snapshot.
-	through := entry.checkedThrough.Load()
-	last := s.dispatch.shapeChangeTS.Load()
-	if tx.readTS < last {
-		return nil, types.ObjNothing, local, nil, false
-	}
-	if through < last {
+	if !entry.validateAt(tx, s.dispatch.shapeChangeTS.Load(), func(through uint64) bool {
 		// Numbered creation changes the child set of its parents. Rebuild
 		// shared paths touching those objects, without aborting transactions
 		// that already observed the same upward dispatch path.
-		if _, changed := entry.changedAncestor(through, tx.object, true); changed {
-			return nil, types.ObjNothing, local, nil, false
-		}
-		if len(tx.owned) == 0 {
-			entry.checkedThrough.CompareAndSwap(through, last)
-		}
+		_, changed := entry.changedAncestor(through, tx.object, true)
+		return changed
+	}) {
+		return nil, types.ObjNothing, local, nil, false
 	}
 	// A txn that has staged writes will be validated at commit; give it the
 	// walk's exact scan marks rather than a dependency on the global shape
@@ -757,7 +773,8 @@ func (tx *StoreTxn) storeVerbDispatchMemo(key verbResolveKey, verb *Verb, define
 		}
 	}
 	entry := &verbDispatchMemoEntry{
-		found: verb != nil, definer: definer, err: err,
+		memoProof: memoProof{producedAt: tx.readTS},
+		found:     verb != nil, definer: definer, err: err,
 		path: make([]types.ObjID, len(steps)),
 	}
 	entry.checkedThrough.Store(tx.readTS)
@@ -898,10 +915,10 @@ type propMemoStep struct {
 // create, recycle, renumber). Only the two slots' contents can differ between
 // snapshots, and a hit reads those from its own snapshot.
 type propMemoEntry struct {
-	checkedThrough atomic.Uint64
-	path           []propMemoStep
-	target         int
-	holder         int
+	memoProof
+	path   []propMemoStep
+	target int
+	holder int
 }
 
 // Changes to parents, definitions and slot membership advance the object's
@@ -953,18 +970,11 @@ func (tx *StoreTxn) lookupPropMemo(key propResolveKey) *propMemoEntry {
 	if !ok {
 		return nil
 	}
-	through := entry.checkedThrough.Load()
-	last := s.props.shapeChangeTS.Load()
-	if tx.readTS < last {
+	if !entry.validateAt(tx, s.props.shapeChangeTS.Load(), func(through uint64) bool {
+		_, changed := entry.changedAncestor(key.name, through, tx.object)
+		return changed
+	}) {
 		return nil
-	}
-	if through < last {
-		if _, changed := entry.changedAncestor(key.name, through, tx.object); changed {
-			return nil
-		}
-		if len(tx.owned) == 0 {
-			entry.checkedThrough.CompareAndSwap(through, last)
-		}
 	}
 	return entry
 }
@@ -1184,11 +1194,10 @@ func (tx *StoreTxn) rewalkPropMemoHits() {
 
 // storePropMemo publishes a walk's result for other transactions. Anonymous
 // objects are never memoized, nor a walk from an invalid object or through an
-// object this txn has privatized, nor one made on a snapshot the clock has
-// already passed (no lookup could use it).
+// object this txn has privatized.
 func (tx *StoreTxn) storePropMemo(key propResolveKey, steps []propWalkStep, ec types.ErrorCode) {
 	s := tx.store
-	if len(steps) == 0 || !steps[0].valid || steps[0].obj.anonymous || tx.readTS < s.props.shapeChangeTS.Load() {
+	if len(steps) == 0 || !steps[0].valid || steps[0].obj.anonymous {
 		return
 	}
 	if len(tx.owned) > 0 {
@@ -1199,6 +1208,7 @@ func (tx *StoreTxn) storePropMemo(key propResolveKey, steps []propWalkStep, ec t
 		}
 	}
 	entry := &propMemoEntry{path: make([]propMemoStep, len(steps)), target: -1, holder: -1}
+	entry.producedAt = tx.readTS
 	entry.checkedThrough.Store(tx.readTS)
 	for i := range steps {
 		st := &steps[i]

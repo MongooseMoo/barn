@@ -2,6 +2,8 @@ package store
 
 import (
 	"cmp"
+	"hash/maphash"
+	"math/bits"
 	"runtime"
 	"slices"
 	"sync/atomic"
@@ -29,13 +31,12 @@ func releaseValues(claims []slotClaim) {
 	}
 }
 
-// Only existing property values can change under a shared barrier. This
-// keeps the shape, scalar, relationship, verb and player dependencies stable.
-// All other publications, including WAIF and reference-graph updates, need
-// the exclusive barrier. A busy slot drops the entire attempt immediately
-// and falls back to that barrier, preserving the VM's staged work.
+// Value commits share the structural barrier. Take object slots by ID,
+// then WAIF stripes, then task rows. Each dependency is acquired once at
+// its strongest mode. No timestamp is reserved until all locks are held,
+// so waiting for a busy slot cannot block its owner's publication.
 func (tx *StoreTxn) claimValues(claims []slotClaim) []slotClaim {
-	if tx.staged != nil || len(tx.waifs) != 0 || len(tx.propertyWrites) == 0 {
+	if tx.staged != nil || len(tx.propertyWrites) == 0 && !tx.hasWaifWrites() {
 		return nil
 	}
 	for key, pw := range tx.propertyWrites {
@@ -49,13 +50,10 @@ func (tx *StoreTxn) claimValues(claims []slotClaim) []slotClaim {
 			claims = append(claims, slotClaim{id: key.objID})
 		}
 	}
-	for key, state := range tx.mapKeys {
-		// A rebase may introduce finalizable references from a newer map.
-		// Route that merge through the reference-graph publication barrier.
-		if len(state.written) != 0 || state.hasDelta {
-			return nil
+	for key := range tx.mapKeys {
+		if tx.propertyWrites[propertyWriteKey(key)] == nil {
+			claims = append(claims, slotClaim{id: key.objID})
 		}
-		claims = append(claims, slotClaim{id: key.objID})
 	}
 	for id := range tx.propertyScans.all {
 		claims = append(claims, slotClaim{id: id})
@@ -76,13 +74,68 @@ func (tx *StoreTxn) claimValues(claims []slotClaim) []slotClaim {
 	for i := range claims {
 		c := &claims[i]
 		c.slot = s.dir.slot(c.id)
-		if c.slot == nil || (c.write && !c.slot.values.TryLock()) || (!c.write && !c.slot.values.TryRLock()) {
+		if c.slot == nil {
 			releaseValues(claims[:i])
 			s.commitMu.RUnlock()
 			return nil
 		}
+		if c.write {
+			c.slot.values.Lock()
+		} else {
+			c.slot.values.RLock()
+		}
+	}
+	// A concurrent replacement can introduce finalizable references that
+	// neither the original nor the staged map had. Check the locked live
+	// input before allowing replay outside the reference-graph barrier.
+	for key, state := range tx.mapKeys {
+		if len(state.written) == 0 && !state.hasDelta {
+			continue
+		}
+		if obj := s.liveObjectLocked(key.objID); obj != nil {
+			if prop, ok := obj.properties.lookup(key.name); ok && prop.value.MayHoldFinalizable() {
+				releaseValues(claims)
+				s.commitMu.RUnlock()
+				return nil
+			}
+		}
 	}
 	return claims
+}
+
+// A WAIF can be reached through multiple object slots. Claim its identity,
+// including read-only dependencies, rather than the slot carrying its value.
+// An image is indivisible even when field validation permits a merge.
+func (tx *StoreTxn) claimWaifs() (all, writes uint64) {
+	stripes := &tx.store.waifs.values
+	for identity, image := range tx.waifs {
+		bit := uint64(1) << (maphash.Comparable(resolveSeed, identity) % uint64(len(stripes)))
+		all |= bit
+		if image.staged != nil {
+			writes |= bit
+		}
+	}
+	for mask := all; mask != 0; mask &= mask - 1 {
+		i := bits.TrailingZeros64(mask)
+		if writes&(1<<i) != 0 {
+			stripes[i].Lock()
+		} else {
+			stripes[i].RLock()
+		}
+	}
+	return all, writes
+}
+
+func (w *waifVersions) releaseValues(all, writes uint64) {
+	for all != 0 {
+		i := bits.Len64(all) - 1
+		if writes&(1<<i) != 0 {
+			w.values[i].Unlock()
+		} else {
+			w.values[i].RUnlock()
+		}
+		all &^= 1 << i
+	}
 }
 
 // Coarse and structural publications may have advanced the visible clock

@@ -220,7 +220,7 @@ var elleExpectedExceptions = map[int64]bool{}
 // part of the workload makes Elle reject every run: a synchronized wave for
 // each validation stage, the write-skew pair for commit exclusion, and the
 // valid/recycle pair for the read a true valid() records.
-var elleFaults = []string{"property-reads", "scalar-reads", "verb-reads", "relationship-reads", "waif-reads", "map-key-reads", "map-key-rebase", "map-key-capture", "commit-exclusion", "valid-reads", "ring-reads", "map-key-metadata", "map-key-presence", "map-key-whole-read", "hot-map-carry", "hot-memo-guard", "property-scans", "property-shapes", "verb-scans", "verb-memo", "players-read", "resolution-absence", "per-chain-shape", "value-read-lease", "split-slice-prefix-unvalidated", "mocc-skip-locked-validation", "map-alias-escape", "map-key-delete-rebase", "map-nested-rebase", "list-delta-rebase", "list-delta-escape", "counter-delta-rebase", "predicate-revalidate", "waif-map-key-reads", "waif-map-key-rebase"}
+var elleFaults = []string{"property-reads", "scalar-reads", "verb-reads", "relationship-reads", "waif-reads", "map-key-reads", "map-key-rebase", "map-key-capture", "commit-exclusion", "waif-exclusion", "valid-reads", "ring-reads", "map-key-metadata", "map-key-presence", "map-key-whole-read", "hot-map-carry", "hot-memo-guard", "property-scans", "property-shapes", "verb-scans", "verb-memo", "players-read", "resolution-absence", "per-chain-shape", "value-read-lease", "split-slice-prefix-unvalidated", "mocc-skip-locked-validation", "map-alias-escape", "map-key-delete-rebase", "map-nested-rebase", "list-delta-rebase", "list-delta-escape", "counter-delta-rebase", "predicate-revalidate", "waif-map-key-reads", "waif-map-key-rebase"}
 
 // elleWaves are the read / barrier / append bodies, one per validation stage:
 // property value, object scalar (name), verb code, relationship (contents),
@@ -611,37 +611,49 @@ func TestElleIsolationHistories(t *testing.T) {
 				// excludes the second for as long as the first is held, so the first
 				// times out, publishes, and the second loses validation and retries.
 				// Under the commit-exclusion fault both validate and both publish.
-				var skewMu sync.Mutex
-				validated, both := 0, make(chan struct{})
-				isolationprobe.SetPause(func(point string, _ []string) {
-					if point != "commit/validated" {
-						return
-					}
-					skewMu.Lock()
-					validated++
-					n := validated
-					if n == 2 {
-						close(both)
-					}
-					skewMu.Unlock()
-					if n > 2 {
-						return
-					}
-					select {
-					case <-both:
-					case <-time.After(2 * time.Second):
-					}
-				})
-				func() {
+				skew := func(left, right string) {
+					var skewMu sync.Mutex
+					validated, both := 0, make(chan struct{})
+					isolationprobe.SetPause(func(point string, _ []string) {
+						if point != "commit/validated" {
+							return
+						}
+						skewMu.Lock()
+						validated++
+						n := validated
+						if n == 2 {
+							close(both)
+						}
+						skewMu.Unlock()
+						if n > 2 {
+							return
+						}
+						select {
+						case <-both:
+						case <-time.After(2 * time.Second):
+						}
+					})
+					defer isolationprobe.SetPause(nil)
 					isolationprobe.SetCommitExclusionPair(true)
 					defer isolationprobe.SetCommitExclusionPair(false)
 					elleDrain(t, rt, []*Task{
-						elleTask(t, rt, id, `v=#0:read_row(7,#18); elle_observe("r","inherited-property",v);`+elleAppend(0, 190)),
-						elleTask(t, rt, id+1, `v=#0:read_row(0,#11); elle_observe("r","property",v);`+elleAppend(7, 191)),
+						elleTask(t, rt, id, left),
+						elleTask(t, rt, id+1, right),
 					})
-				}()
-				isolationprobe.SetPause(nil)
-				id += 2
+					id += 2
+				}
+				skew(`v=#0:read_row(7,#18); elle_observe("r","inherited-property",v);`+elleAppend(0, 190),
+					`v=#0:read_row(0,#11); elle_observe("r","property",v);`+elleAppend(7, 191))
+				if fault == "" || fault == "waif-exclusion" {
+					// The two carriers are only read. No numbered object lock
+					// can exclude the pair if WAIF claims are missing.
+					elleDrain(t, rt, []*Task{elleTask(t, rt, id, `w=#0:make_waif(); w.data={}; #0.waif=w;`)})
+					id++
+					skew(`elle_observe("r","waif-peer",#0.waif.data);`+elleAppend(8, 192),
+						`elle_observe("r","waif",#0.elle_waif.data); w=#0.waif; v=w.data; elle_observe("r","waif-peer",v); w.data={@v,193}; elle_observe("append","waif-peer",193);`)
+					elleDrain(t, rt, []*Task{elleTask(t, rt, id, `v=#0.waif.data; elle_observe("r","waif-peer",v); if (!equal(v,{193})) raise(E_INVARG); endif`)})
+					id++
+				}
 				// Torn snapshot: one commit appends to two rows and is held once it
 				// has its timestamp, before it publishes. The reader's second slice
 				// begins its snapshot inside that hold, reads the first row, lets

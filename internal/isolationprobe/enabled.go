@@ -24,12 +24,12 @@ var fault = os.Getenv("BARN_ELLE_FAULT")
 
 // Fault reports whether the named deliberate fault is active.
 func Fault(name string) bool {
-	return fault == name && (name != "commit-exclusion" || commitExclusionPair.Load())
+	return fault == name && ((name != "commit-exclusion" && name != "waif-exclusion") || commitExclusionPair.Load())
 }
 
 var commitExclusionPair atomic.Bool
 
-// SetCommitExclusionPair limits the selected commit-exclusion fault to the
+// SetCommitExclusionPair limits the selected exclusion fault to a
 // held write-skew pair. Other waves must retain publication serialization.
 func SetCommitExclusionPair(active bool) { commitExclusionPair.Store(active) }
 

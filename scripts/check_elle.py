@@ -15,7 +15,7 @@ from memory_check import test_process_findings
 # test_check_elle.py.
 FAULTS = ["property-reads", "scalar-reads", "verb-reads", "relationship-reads",
           "waif-reads", "map-key-reads", "map-key-rebase", "map-key-capture",
-          "commit-exclusion", "valid-reads", "ring-reads", "map-key-metadata",
+          "commit-exclusion", "waif-exclusion", "valid-reads", "ring-reads", "map-key-metadata",
           "map-key-presence", "map-key-whole-read", "hot-map-carry",
           "hot-memo-guard", "property-scans", "property-shapes", "verb-scans",
           "verb-memo", "players-read", "resolution-absence", "per-chain-shape", "value-read-lease",
@@ -111,6 +111,8 @@ def check_isolation_cases(args, cases):
                 details["witness_terms"] = ("contents",)
             if fault == "value-read-lease":
                 details["witness_terms"] = ("inherited-property", "property", "187", "188")
+            if fault == "waif-exclusion":
+                details["witness_terms"] = ("waif-peer", "192", "193")
             if fault == "resolution-absence":
                 details["witness_terms"] = ("definition-dispatch-recreate", "definition-ledger")
             record, failures = check_history(args.java, args.jar, case / f"{model}.edn", case, details)

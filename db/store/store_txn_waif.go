@@ -703,21 +703,18 @@ func (image *waifTxnImage) fieldsValid(live *types.WaifImage, allowReplay bool) 
 }
 
 func (s *Store) publishWaifLocked(image *waifTxnImage, ts uint64) {
+	s.recordWaifPublication(image, ts)
 	s.waifs.mu.Lock()
 	defer s.waifs.mu.Unlock()
-	s.recordWaifPublicationLocked(image, ts)
 	floor := s.historyFloor()
 	isolationprobe.Pause("waif/floor-sampled")
 	s.pruneWaifHistoryLocked(floor)
 }
 
 func (s *Store) recordWaifPublication(image *waifTxnImage, ts uint64) {
-	s.waifs.mu.Lock()
-	s.recordWaifPublicationLocked(image, ts)
-	s.waifs.mu.Unlock()
-}
-
-func (s *Store) recordWaifPublicationLocked(image *waifTxnImage, ts uint64) {
+	// The identity claim (or exclusive publisher) serializes this image,
+	// and the payload lock protects its history against concurrent pruning.
+	// Do not hold the shared heap lock while cloning and merging fields.
 	writes := image.fields
 	if image.whole {
 		writes = nil
@@ -735,6 +732,8 @@ func (s *Store) recordWaifPublicationLocked(image *waifTxnImage, ts uint64) {
 	// after this publication releases the history mutex, rather than miss cleanup.
 	// An untracked WAIF held one image, so this publication is what it is due at.
 	identity := image.value.WaifIdentity()
+	s.waifs.mu.Lock()
+	defer s.waifs.mu.Unlock()
 	entry := s.waifs.history[identity]
 	if entry == nil {
 		entry = &waifHistoryEntry{identity: identity, due: ts}
