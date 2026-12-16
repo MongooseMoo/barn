@@ -1,11 +1,50 @@
 package main
 
 import (
+	"encoding/hex"
+	"flag"
+	"fmt"
+	"os"
+	"slices"
 	"testing"
 
+	"github.com/MongooseMoo/barn/internal/app"
+	"github.com/MongooseMoo/barn/internal/cli"
 	"github.com/MongooseMoo/barn/internal/listener"
 	"github.com/MongooseMoo/barn/profile"
+	"github.com/MongooseMoo/barn/server"
 )
+
+// TestMongooseTCP is the test-only entry point for bench_players.py. Running
+// the native server on the original copy preserves interrupted tasks which a
+// second server's emergency-mode checkpoint would already have resumed.
+func TestMongooseTCP(t *testing.T) {
+	password := os.Getenv("BARN_BENCH_BOOT")
+	if password == "" {
+		t.Skip("only run from bench_players.py")
+	}
+	args := flag.Args()
+	if _, err := hex.DecodeString(password); err != nil || len(password) != 32 ||
+		!slices.Contains(args, "--loopback-moo-listeners") || !slices.Contains(args, "--no-outbound") {
+		t.Fatal("expected isolated benchmark launch")
+	}
+	cfg := app.DefaultConfig()
+	cfg.AfterLoad = func(s *server.Server) error {
+		result := s.Runtime().Eval(2, []string{
+			`am = $account_manager; if ("benchboot" in mapkeys(am.accounts)) return 0; endif`,
+			fmt.Sprintf(`am:create_account("", "benchboot", "%s");`, password),
+			`a = am.accounts["benchboot"]; a.players = {#2}; a.default_player = #2; a.email_verified = 1;`,
+			fmt.Sprintf(`return a:validate_password("%s");`, password),
+		})
+		if result.CommandOutput() != "{1, 1}" {
+			return fmt.Errorf("disposable benchmark account setup failed: %v", result.Result.Error)
+		}
+		return nil
+	}
+	if cli.Execute(rootWithConfig(cfg), args, os.Stdout, os.Stderr) != 0 {
+		t.Fatal("benchmark server failed")
+	}
+}
 
 func TestBuildListenerSpecsUsesPortShorthand(t *testing.T) {
 	specs, err := buildListenerSpecs(7777, nil, true)

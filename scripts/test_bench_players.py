@@ -18,6 +18,7 @@ class BarnOutboundTests(unittest.TestCase):
             directory = Path(root)
             server = bench.BarnServer(directory, directory / "run.db", 7777, Path(sys.executable),
                                       no_outbound=True)
+            server.bootstrap_password = "unique-test-fixture"
             with patch.object(bench.subprocess, "Popen") as launch, patch.object(bench, "wait_port"):
                 try:
                     server.start()
@@ -27,6 +28,9 @@ class BarnOutboundTests(unittest.TestCase):
             cmd = launch.call_args.args[0]
             self.assertIn("--no-outbound", cmd)
             self.assertIn("--loopback-moo-listeners", cmd)
+            self.assertIn("-test.run=^TestMongooseTCP$", cmd)
+            self.assertEqual(launch.call_args.kwargs["env"]["BARN_BENCH_BOOT"], server.bootstrap_password)
+            self.assertNotIn(server.bootstrap_password, json.dumps(server.identity))
             self.assertIn("tcp://127.0.0.1:7777", cmd)
             self.assertEqual(cmd[cmd.index("--profile-id") + 1], "barn-windows-mongoose-outbound-off")
             config = cmd[cmd.index("--config") + 1]

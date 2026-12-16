@@ -144,7 +144,7 @@ PASSWORD_PROMPT = "Password"
 LOGGED_IN_MSG = "Welcome!"
 ACCESS_DENIED = "Access Denied"
 
-BENCH_PASSWORD = "bench-pass-265"
+BENCH_PASSWORD = uuid.uuid4().hex
 TRACEBACK_RE = re.compile(r"^#-?\d+:\S.*\(this == #-?\d+\), line \d+")
 
 
@@ -806,6 +806,7 @@ class BarnServer(Server):
     def __init__(self, run_dir: Path, db_copy: Path, port: int, exe: Path, observe: bool = False,
                  no_outbound: bool = False):
         self.no_outbound = no_outbound
+        self.bootstrap_password = None
         profile = "mongoose-outbound-off" if no_outbound else "mongoose-outbound-on"
         self.profile_id = "barn-windows-" + profile
         self.config = REPO_ROOT / "profiles" / "barn" / (profile + ".conf")
@@ -849,6 +850,9 @@ class BarnServer(Server):
         env = os.environ.copy()
         if self.observe:
             env["BARN_RUNTIME_DIAGNOSTICS"] = "1"
+        if self.bootstrap_password:
+            env["BARN_BENCH_BOOT"] = self.bootstrap_password
+            cmd[1:1] = ["-test.run=^TestMongooseTCP$", "-test.timeout=0", "--"]
         self.identity["command"] = cmd
         self.proc = subprocess.Popen(
             cmd, cwd=str(self.run_dir), stdin=subprocess.DEVNULL,
@@ -1208,6 +1212,8 @@ def main() -> int:
     ap.add_argument("--engine", choices=["toast", "barn", "both"], required=True)
     ap.add_argument("--no-outbound", action="store_true",
                     help="use Barn's outbound-off profile and disable outbound networking (Barn only)")
+    ap.add_argument("--in-memory-bootstrap", action="store_true",
+                    help="prepare the disposable account in a Barn test binary (go test -c ./cmd/barn)")
     ap.add_argument("--players", default="1,16", help="comma list of concurrency levels (default 1,16)")
     ap.add_argument("--warmup", type=float, default=2.0, help="warm-up seconds per level (default 2)")
     ap.add_argument("--measure", type=float, default=8.0, help="measure seconds per level (default 8)")
@@ -1232,6 +1238,8 @@ def main() -> int:
     args = ap.parse_args()
     if args.no_outbound and args.engine != "barn":
         ap.error("--no-outbound requires --engine barn")
+    if args.in_memory_bootstrap and not args.no_outbound:
+        ap.error("--in-memory-bootstrap requires --no-outbound")
     if args.engine == "both":
         return run_comparison(args)
     return run_engine(args)
@@ -1381,7 +1389,11 @@ def run_engine(args: argparse.Namespace) -> int:
     samples_by_level = []
     exit_code = 1
     try:
-        if supplied_login is None:
+        if args.in_memory_bootstrap:
+            ctl_user, ctl_pass = BOOTSTRAP_USER, uuid.uuid4().hex
+            proxy_line = f"PROXY TCP4 127.0.0.1 127.0.0.1 40000 {args.port}"
+            fixture["control_account"] = "created in memory on the disposable Barn server"
+        elif supplied_login is None:
             proxy_line, ctl_user, ctl_pass = bootstrap_control_account(run_dir, db_copy, args.port)
             fixture["control_account"] = "created offline in the copy by Toast emergency mode"
             fixture["copy_sha256_after_bootstrap"] = sha256_file(db_copy)
@@ -1396,6 +1408,8 @@ def run_engine(args: argparse.Namespace) -> int:
                 raise FileNotFoundError(f"barn executable not found: {args.barn_exe} (go build -o bin/ ./cmd/barn)")
             server = BarnServer(run_dir, db_copy, args.port, args.barn_exe, observe=collect_outcomes,
                                 no_outbound=args.no_outbound)
+            if args.in_memory_bootstrap:
+                server.bootstrap_password = ctl_pass
         record["server"] = server.identity
         t_listen = server.start()
         record["listen_after_s"] = round(t_listen, 3)
