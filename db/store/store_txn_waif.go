@@ -12,6 +12,10 @@ import (
 )
 
 type waifTxnImage struct {
+	// fields records each observed override, including misses. True means
+	// the field is also being replaced. Structural operations use whole.
+	fields       map[string]bool
+	whole        bool
 	value        types.Value
 	base         *types.WaifImage
 	staged       map[string]types.Value
@@ -155,6 +159,7 @@ func (tx *StoreTxn) syncWaifProperties(value types.Value) (*waifTxnImage, types.
 	exists := validLiveObject(class)
 	tx.markExistenceRead(classID, class, exists)
 	if !exists {
+		image.whole = true
 		image.invalidClass = true
 		image.staged = make(map[string]types.Value)
 		image.names = nil
@@ -175,10 +180,12 @@ func (tx *StoreTxn) syncWaifProperties(value types.Value) (*waifTxnImage, types.
 				}
 			}
 			if current == "" || old != "" && unsafe.StringData(old) != unsafe.StringData(current) {
+				image.whole = true
 				image.stage()
 				delete(image.staged, name)
 				delete(image.names, name)
 			} else if old == "" {
+				image.whole = true
 				image.stage()
 				lazySet(&image.names, name, current)
 			}
@@ -344,11 +351,18 @@ func (tx *StoreTxn) WaifProperty(value types.Value, name string) (types.Value, b
 }
 
 func (image *waifTxnImage) property(name string) (types.Value, bool) {
+	image.observe(name)
 	if image.staged != nil {
 		v, ok := image.staged[name]
 		return v, ok
 	}
 	return image.base.Property(name)
+}
+
+func (image *waifTxnImage) observe(name string) {
+	if !image.whole && !image.fields[name] {
+		lazySet(&image.fields, name, false)
+	}
 }
 
 // WaifProperties supplies a detached property map for recursive value walks.
@@ -360,6 +374,7 @@ func (tx *StoreTxn) WaifProperties(value types.Value) (map[string]types.Value, t
 	if ec != types.E_NONE {
 		return nil, ec
 	}
+	image.whole = true
 	if image.staged != nil {
 		return maps.Clone(image.staged), types.E_NONE
 	}
@@ -384,6 +399,7 @@ func (tx *StoreTxn) valueSizeWaifProperties(value types.Value) map[string]types.
 	if errCode != types.E_NONE || class == types.ObjNothing {
 		return nil
 	}
+	image.whole = true
 	var properties map[string]types.Value
 	if image.staged != nil {
 		properties = maps.Clone(image.staged)
@@ -429,6 +445,7 @@ func (tx *StoreTxn) setWaifProperty(value types.Value, name string, next types.V
 		return false, ec
 	}
 	created := image.staged == nil
+	image.observe(name)
 	image.stage()
 	// A write that adds a name grows the map; onlyHeld takes it back.
 	held := len(image.staged)
@@ -440,6 +457,9 @@ func (tx *StoreTxn) setWaifProperty(value types.Value, name string, next types.V
 			image.names = nil
 		}
 		return false, types.E_NONE
+	}
+	if !image.whole {
+		image.fields[name] = true
 	}
 	if image.names[name] == "" {
 		var token string
@@ -488,6 +508,7 @@ func newWaifMove(from, to string) (waifMove, bool) {
 // moveWaifProperties applies moves to properties, which the caller owns, as
 // one substitution, so the moves of a swap of two names swap the values.
 func moveWaifProperties(image *waifTxnImage, moves []waifMove) {
+	image.whole = true
 	values := make([]types.Value, len(moves))
 	held := make([]bool, len(moves))
 	for i, move := range moves {
@@ -526,6 +547,7 @@ func (tx *StoreTxn) moveWaifValues(objID types.ObjID, from, to string) {
 			if ec != types.E_NONE {
 				return
 			}
+			image.whole = true
 			if image.staged == nil {
 				if _, held := image.base.Property(move.from); !held {
 					return
@@ -608,7 +630,7 @@ func (tx *StoreTxn) hasWaifWrites() bool {
 func (tx *StoreTxn) validateWaifsLocked(first *types.ErrorCode) {
 	for identity, image := range tx.waifs {
 		live, ok := image.value.WaifImageAt(tx.store.waifs.domain, tx.store.readTimestamp())
-		if ok && live.Timestamp() == image.base.Timestamp() {
+		if ok && (live.Timestamp() == image.base.Timestamp() || image.fieldsUnchanged(live)) {
 			continue
 		}
 		c := ReadConflict{Kind: ConflictWaif, ObjID: types.ObjNothing, Name: identity.String(), Read: image.base.Timestamp(), Missing: !ok}
@@ -649,6 +671,18 @@ func (q *waifHistoryQueue) Pop() any {
 	return entry
 }
 
+func (image *waifTxnImage) fieldsUnchanged(live *types.WaifImage) bool {
+	if image.whole || !image.base.SameStructure(live) {
+		return false
+	}
+	for name := range image.fields {
+		if image.base.FieldVersion(name) != live.FieldVersion(name) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Store) publishWaifLocked(image *waifTxnImage, ts uint64) {
 	s.waifs.mu.Lock()
 	defer s.waifs.mu.Unlock()
@@ -665,7 +699,14 @@ func (s *Store) recordWaifPublication(image *waifTxnImage, ts uint64) {
 }
 
 func (s *Store) recordWaifPublicationLocked(image *waifTxnImage, ts uint64) {
-	image.value.PublishWaifImage(s.waifs.domain, ts, image.staged, image.names, image.invalidClass || image.base.InvalidClass())
+	writes := image.fields
+	if image.whole {
+		writes = nil
+	}
+	image.value.PublishWaifFields(s.waifs.domain, ts, image.staged, image.names, image.invalidClass || image.base.InvalidClass(), writes)
+	for name := range image.fields {
+		image.fields[name] = false
+	}
 	image.base, _ = image.value.WaifImageAt(s.waifs.domain, ts)
 	image.staged = nil
 	image.names = nil

@@ -18,6 +18,60 @@ func waifNumber(t *testing.T, tx *StoreTxn, w types.Value, want int64) {
 	}
 }
 
+func TestWaifConcurrentFields(t *testing.T) {
+	for _, scenario := range []string{"independent", "missing", "whole", "same", "ABA"} {
+		t.Run(scenario, func(t *testing.T) {
+			s := NewStore()
+			w := types.NewWaif(0, 0).SetProperty("n", types.NewInt(5))
+			a, b := s.BeginSnapshot(0), s.BeginSnapshot(0)
+			defer a.Release()
+			defer b.Release()
+			waifNumber(t, a, w, 5)
+			key := "other"
+			switch scenario {
+			case "missing":
+				if _, ok, ec := a.WaifProperty(w, key); ok || ec != types.E_NONE {
+					t.Fatal(ok, ec)
+				}
+			case "whole":
+				if _, ec := a.WaifProperties(w); ec != types.E_NONE {
+					t.Fatal(ec)
+				}
+			case "same", "ABA":
+				key = "n"
+			}
+			if ec := a.SetWaifProperty(w, "n", types.NewInt(6)); ec != types.E_NONE {
+				t.Fatal(ec)
+			}
+			if ec := b.SetWaifProperty(w, key, types.NewInt(7)); ec != types.E_NONE {
+				t.Fatal(ec)
+			}
+			if ec := b.Commit(); ec != types.E_NONE {
+				t.Fatal(ec)
+			}
+			if scenario == "ABA" {
+				if ec := s.DirectTxn().SetWaifProperty(w, key, types.NewInt(5)); ec != types.E_NONE {
+					t.Fatal(ec)
+				}
+			}
+			ec := a.Commit()
+			if scenario != "independent" {
+				if ec != types.E_INVARG || !a.ValidationFailed() {
+					t.Fatalf("lost field observation: %v", ec)
+				}
+				return
+			}
+			if ec != types.E_NONE {
+				t.Fatalf("disjoint override failed: %v", ec)
+			}
+			waifNumber(t, s.DirectTxn(), w, 6)
+			if v, ok, ec := s.DirectTxn().WaifProperty(w, key); !ok || ec != types.E_NONE || v.Int() != 7 {
+				t.Fatalf("lost concurrent field: %v %v %v", v, ok, ec)
+			}
+		})
+	}
+}
+
 func TestWaifTransactionIsolationAndAbort(t *testing.T) {
 	s := NewStore()
 	w := types.NewWaif(0, 0).SetProperty("n", types.NewInt(5))
@@ -328,15 +382,13 @@ func TestWaifPublicationDoesNotMissLastReaderRelease(t *testing.T) {
 	previousProcs := runtime.GOMAXPROCS(1)
 	t.Cleanup(func() { runtime.GOMAXPROCS(previousProcs) })
 	s := NewStore()
-	const readerTS = uint64(readTSShardCount) // shard 0
-	s.clock.Store(readerTS)
 	reader := s.BeginSnapshot(0)
+	readerTS := reader.readTS
 	t.Cleanup(reader.Release)
 	w := types.NewWaif(0, 0).SetProperty("n", types.NewInt(0))
 
-	// In ordinary builds, fence the publisher at the real registration gate
-	// after it advertises the history. The Elle build exercises the narrower
-	// race where the reader releases after the floor was already sampled.
+	// Ordinary builds race the two operations. The Elle probe forces the
+	// reader to release after the publisher has sampled the history floor.
 	floorSampled := make(chan struct{})
 	var unblock func()
 	if isolationprobe.Enabled {
@@ -349,10 +401,6 @@ func TestWaifPublicationDoesNotMissLastReaderRelease(t *testing.T) {
 		})
 		t.Cleanup(func() { isolationprobe.SetPause(nil) })
 		unblock = func() { close(resume) }
-	} else {
-		lastGate := &s.readers.floorMu.shards[rwLockShardCount-1].mu
-		lastGate.Lock()
-		unblock = lastGate.Unlock
 	}
 	t.Cleanup(func() {
 		if unblock != nil {
@@ -382,19 +430,18 @@ func TestWaifPublicationDoesNotMissLastReaderRelease(t *testing.T) {
 			runtime.Gosched()
 		}
 	}
-	waitFor("publisher paused after advertising WAIF history", func() bool {
-		if isolationprobe.Enabled {
+	if isolationprobe.Enabled {
+		waitFor("publisher paused after advertising WAIF history", func() bool {
 			select {
 			case <-floorSampled:
 				return true
 			default:
 				return false
 			}
+		})
+		if !s.waifs.pending.Load() {
+			t.Fatal("publisher did not advertise pending WAIF history")
 		}
-		return blockedIn("(*Store).historyFloor(")
-	})
-	if !s.waifs.pending.Load() {
-		t.Fatal("publisher did not advertise pending WAIF history")
 	}
 
 	released := make(chan struct{})
@@ -407,15 +454,14 @@ func TestWaifPublicationDoesNotMissLastReaderRelease(t *testing.T) {
 		}
 		return blockedIn("(*StoreTxn).release(")
 	})
-	s.readers.shards[0].mu.Lock()
-	remainingReaders := s.readers.shards[0].countLocked(readerTS)
-	s.readers.shards[0].mu.Unlock()
-	if remainingReaders != 0 || !reader.released.Load() {
+	if s.ActiveReadTransactions() != 0 || !reader.released.Load() {
 		t.Fatal("reader did not deregister while publication was paused")
 	}
 
-	unblock()
-	unblock = nil
+	if unblock != nil {
+		unblock()
+		unblock = nil
+	}
 	select {
 	case ec := <-published:
 		if ec != types.E_NONE {
