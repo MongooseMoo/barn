@@ -175,6 +175,10 @@ func sqliteExecOrQueryAsync(ctx *Execution, builtin string, handle *sqliteHandle
 		// A read-only statement runs at once and is validated at commit
 		// instead (sqlite_readonly.go).
 		if sqliteMayReadOptimistically(ctx) {
+			if readTxn(ctx).RequireReadTracking() {
+				ctx.ConflictRetryRequested = true
+				return abortedAttempt()
+			}
 			if result, ran, epoch := sqliteExecOrQuery(handle, sqlText, params, includeHeaders, id, store, true); ran {
 				readTxn(ctx).NoteExternalRead(epoch)
 				return result
@@ -795,6 +799,10 @@ func builtinSqliteLastInsertRowID(ctx *Execution, args []types.Value) types.Resu
 	var tx *dbstore.StoreTxn
 	if !threadedCall(ctx) && sqliteMayReadOptimistically(ctx) {
 		tx = readTxn(ctx)
+		if tx.RequireReadTracking() {
+			ctx.ConflictRetryRequested = true
+			return abortedAttempt()
+		}
 	}
 	return runInBackground(ctx, func() types.Result {
 		if !beginSQLiteOperation(handle) {

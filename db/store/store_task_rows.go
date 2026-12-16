@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/MongooseMoo/barn/internal/commitgate"
+	"github.com/MongooseMoo/barn/internal/isolationprobe"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -346,7 +347,9 @@ func (tx *StoreTxn) commitTaskRowsOnly() (published taskRowPublication, errCode 
 	// A later exclusive owner also has to take tasks.mu to observe the row.
 	if tx.ownFinish() && tx.commitContextOrBackground().Err() == nil {
 		s.tasks.mu.Lock()
-		if s.commitGate.ExclusiveGeneration()&1 == 0 && (s.clock.Load() == tx.readTS || tx.unobservedFinishLocked()) {
+		if s.commitGate.ExclusiveGeneration()&1 == 0 &&
+			(!tx.readOnlyMode && s.clock.Load() == tx.readTS || tx.unobservedFinishLocked() ||
+				tx.readOnlyMode && isolationprobe.Fault("readonly-skip-observed-retry")) {
 			defer s.tasks.mu.Unlock()
 			tx.validationFail = false
 			if tx.meta != nil {
@@ -355,6 +358,9 @@ func (tx *StoreTxn) commitTaskRowsOnly() (published taskRowPublication, errCode 
 			return tx.commitValidatedTaskRowsLocked(types.E_NONE)
 		}
 		s.tasks.mu.Unlock()
+	}
+	if tx.RequireReadTracking() {
+		return published, types.E_INVARG
 	}
 	if !tx.gateExempt {
 		var storage commitgate.Grant

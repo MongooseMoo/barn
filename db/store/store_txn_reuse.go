@@ -20,15 +20,21 @@ func (s *Store) BeginSnapshotAfter(prev *StoreTxn) *StoreTxn {
 		return tx
 	}
 	prev.store = nil // consumed: a second BeginSnapshotAfter(prev) begins plainly
-	tx.scalarReads, prev.scalarReads = reusableMap(prev.scalarReads), nil
-	tx.relationshipReads, prev.relationshipReads = reusableMap(prev.relationshipReads), nil
-	tx.locationReads, prev.locationReads = reusableMap(prev.locationReads), nil
-	tx.propertyReads, prev.propertyReads = reusableMap(prev.propertyReads), nil
-	tx.propertyScans, prev.propertyScans = reusableMap(prev.propertyScans), nil
-	tx.propertyShapeScans, prev.propertyShapeScans = reusableMap(prev.propertyShapeScans), nil
-	tx.verbReads, prev.verbReads = reusableMap(prev.verbReads), nil
-	tx.verbScans, prev.verbScans = reusableMap(prev.verbScans), nil
-	tx.objects, prev.objects = reusableMap(prev.objects), nil
+	tx.takeStorage(prev)
+	return tx
+}
+
+func (tx *StoreTxn) takeStorage(prev *StoreTxn) {
+	tx.scalarReads.more, prev.scalarReads.more = reusableMap(prev.scalarReads.more), nil
+	tx.relationshipReads.more, prev.relationshipReads.more = reusableMap(prev.relationshipReads.more), nil
+	tx.childrenReads.more, prev.childrenReads.more = reusableMap(prev.childrenReads.more), nil
+	tx.locationReads.more, prev.locationReads.more = reusableMap(prev.locationReads.more), nil
+	tx.propertyReads.more, prev.propertyReads.more = reusableMap(prev.propertyReads.more), nil
+	tx.propertyScans.more, prev.propertyScans.more = reusableMap(prev.propertyScans.more), nil
+	tx.propertyShapeScans.more, prev.propertyShapeScans.more = reusableMap(prev.propertyShapeScans.more), nil
+	tx.verbReads.more, prev.verbReads.more = reusableMap(prev.verbReads.more), nil
+	tx.verbScans.more, prev.verbScans.more = reusableMap(prev.verbScans.more), nil
+	tx.objects.more, prev.objects.more = reusableMap(prev.objects.more), nil
 	// Commit also clears the bounded verb cache. Its empty backing is still
 	// useful to the next slice; the call-site generation belongs to this one.
 	tx.verbResolve, prev.verbResolve = prev.verbResolve, nil
@@ -40,16 +46,16 @@ func (s *Store) BeginSnapshotAfter(prev *StoreTxn) *StoreTxn {
 		if cap(pm.propMemoHits) > len(pm.firstPropMemoHit) {
 			propHits = reusableSlice(pm.propMemoHits)
 		}
-		if seen != nil || cap(pm.verbMemoHits) > 0 || propHits != nil {
-			m := tx.ensureMeta()
-			m.verbMemoSeen = seen
-			m.verbMemoHits = reusableSlice(pm.verbMemoHits)
-			m.propMemoHits = propHits
-		}
+		verbHits := reusableSlice(pm.verbMemoHits)
 		pm.verbMemoSeen, pm.verbMemoHits, pm.propMemoHits = nil, nil, nil
 		clear(pm.firstPropMemoHit[:])
+		if seen != nil || verbHits != nil || propHits != nil {
+			m := tx.ensureMeta()
+			m.verbMemoSeen = seen
+			m.verbMemoHits = verbHits
+			m.propMemoHits = propHits
+		}
 	}
-	return tx
 }
 
 // reusableSlice is reusableMap for a list of keys.
@@ -57,7 +63,7 @@ func reusableSlice[T any](s []T) []T {
 	if cap(s) == 0 || cap(s) > readerKeepLimit {
 		return nil
 	}
-	clear(s)
+	clear(s[:cap(s)])
 	return s[:0]
 }
 

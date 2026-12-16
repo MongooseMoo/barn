@@ -1,0 +1,119 @@
+package store
+
+import (
+	"testing"
+
+	"github.com/MongooseMoo/barn/types"
+)
+
+func TestSliceInlinePromotionAndRelease(t *testing.T) {
+	s := taskRowStore(t)
+	tx := s.BeginSliceSnapshot(false)
+	slot := tx.slot
+	for id := range types.ObjID(readSetLinearMax) {
+		tx.scalarReads.set(id, uint64(id)+1)
+	}
+	tx.scalarReads.set(0, 42)
+	if tx.scalarReads.more != nil || tx.scalarReads.len() != readSetLinearMax {
+		t.Fatal("early promotion")
+	}
+	tx.scalarReads.set(readSetLinearMax, 999)
+	if tx.scalarReads.more == nil || tx.scalarReads.len() != readSetLinearMax+1 || tx.scalarReads.value(0) != 42 {
+		t.Fatal("promotion lost entries")
+	}
+	for key := range tx.scalarReads.all {
+		tx.scalarReads.remove(key)
+	}
+	if tx.scalarReads.len() != 0 {
+		t.Fatal("missed removal")
+	}
+	if _, ec := tx.PropertyValue(0, "scratch"); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if slot.objects[0].value == nil || slot.property[0].key.name == "" {
+		t.Fatal("expected pointer-bearing entries")
+	}
+	tx.Release()
+	slot.reset()
+	if slot.tx.store != nil || slot.objects[0].value != nil || slot.property[0].key.name != "" || slot.tx.meta != nil {
+		t.Fatal("retained snapshot")
+	}
+}
+
+func TestSliceReadOnlyFallback(t *testing.T) {
+	for _, what := range []string{"write", "external", "observed", "suspend", "boundary", "coarse", "clean"} {
+		t.Run(what, func(t *testing.T) {
+			s := taskRowStore(t)
+			s.PutTaskRow(7, TaskRow{Status: TaskRowRunning})
+			tx := s.BeginSliceSnapshot(true)
+			defer tx.ReturnSliceSnapshot()
+			tx.ReadOwnTaskRow(7)
+			before, ec := tx.PropertyValue(0, "scratch")
+			if ec != types.E_NONE || !tx.readOnlyMode || tx.propertyReads.len() != 0 || tx.meta != nil {
+				t.Fatalf("unexpected tracking %v", ec)
+			}
+			status := TaskRowFinished
+			switch what {
+			case "write":
+				mustSet(t, tx, 0, "scratch", 88)
+			case "external":
+				tx.NoteExternalRead(s.ExternalWrites())
+			case "observed":
+				s.TaskRow(7)
+			case "suspend":
+				status = TaskRowSuspended
+			case "boundary":
+				if next, published, ec := tx.CommitAndRenewCarryingReads(); next != tx || published || ec != types.E_INVARG {
+					t.Fatalf("boundary passed %v", ec)
+				}
+			case "coarse":
+				if ec := tx.FlushStagedToLive(); ec != types.E_INVARG {
+					t.Fatalf("coarse passed %v", ec)
+				}
+			}
+			tx.StageTaskRow(7, TaskRow{By: 7, Status: status})
+			ec = tx.Commit()
+			row, exists := s.TaskRow(7)
+			if what == "clean" {
+				if ec != types.E_NONE || exists || tx.ReadOnlyFallback() {
+					t.Fatalf("clean reader failed %v", ec)
+				}
+				return
+			}
+			if ec != types.E_INVARG || !tx.ReadOnlyFallback() || !tx.ValidationFailed() || !exists || row.Status != TaskRowRunning {
+				t.Fatalf("fallback %v row %+v", ec, row)
+			}
+			if after, ec := s.DirectTxn().PropertyValue(0, "scratch"); ec != types.E_NONE || after != before {
+				t.Fatalf("write escaped: %v", after)
+			}
+		})
+	}
+}
+
+func TestSliceReadOnlyCensusDisabled(t *testing.T) {
+	s := taskRowStore(t)
+	s.SetConflictCensusTracking(true)
+	tx := s.BeginSliceSnapshot(true)
+	defer tx.ReturnSliceSnapshot()
+	if tx.readOnlyMode || tx.diag == nil {
+		t.Fatal("census requires full tracking")
+	}
+}
+
+func TestSliceInlineRenewal(t *testing.T) {
+	s := taskRowStore(t)
+	tx := s.BeginSliceSnapshot(false)
+	if _, ec := tx.PropertyValue(0, "scratch"); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	next, _, ec := tx.CommitAndRenewCarryingReads()
+	tx.ReturnSliceSnapshot()
+	defer next.Release()
+	if ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	mustSet(t, s.DirectTxn(), 0, "scratch", 101)
+	if ec := next.validateReads(); ec != types.E_INVARG {
+		t.Fatalf("lost read across release: %v", ec)
+	}
+}

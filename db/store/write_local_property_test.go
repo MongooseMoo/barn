@@ -56,10 +56,10 @@ func recordTxn(tx *StoreTxn) txnRecord {
 		writes[key] = stagedWrite{name: w.name, value: w.prop.value, clear: w.prop.clear, orig: w.orig.value, hasOrig: w.hasOrig}
 	}
 	return txnRecord{
-		scalarReads:        maps.Clone(tx.scalarReads),
-		propertyScans:      maps.Clone(tx.propertyScans),
-		propertyShapeScans: maps.Clone(tx.propertyShapeScans),
-		propertyReads:      maps.Clone(tx.propertyReads),
+		scalarReads:        tx.scalarReads.cloneMap(),
+		propertyScans:      tx.propertyScans.cloneMap(),
+		propertyShapeScans: tx.propertyShapeScans.cloneMap(),
+		propertyReads:      tx.propertyReads.cloneMap(),
 		owned:              maps.Clone(tx.owned),
 		writes:             writes,
 		elisions:           tx.store.PropertyWriteElisions(),

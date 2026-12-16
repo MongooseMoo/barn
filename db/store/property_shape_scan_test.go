@@ -33,11 +33,11 @@ func walkThenCommit(t *testing.T, s *Store, parent, child types.ObjID, concurren
 	if _, ec := walker.PropertyValue(child, "nosuch"); ec != types.E_PROPNF {
 		t.Fatalf("child.nosuch = %v, want E_PROPNF", ec)
 	}
-	if len(walker.propertyScans) != 0 {
+	if walker.propertyScans.len() != 0 {
 		t.Fatalf("fall-through walk recorded a coarse property scan: %v", walker.propertyScans)
 	}
 	for _, id := range []types.ObjID{child, parent} {
-		if _, ok := walker.propertyShapeScans[id]; !ok {
+		if _, ok := walker.propertyShapeScans.get(id); !ok {
 			t.Fatalf("fall-through walk did not record a shape scan on #%d: %v", id, walker.propertyShapeScans)
 		}
 	}

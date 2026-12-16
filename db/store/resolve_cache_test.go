@@ -49,11 +49,11 @@ type readSetSnapshot struct {
 
 func snapshotReadSet(tx *StoreTxn) readSetSnapshot {
 	return readSetSnapshot{
-		propertyReads:      maps.Clone(tx.propertyReads),
-		propertyScans:      maps.Clone(tx.propertyScans),
-		propertyShapeScans: maps.Clone(tx.propertyShapeScans),
-		verbReads:          maps.Clone(tx.verbReads),
-		verbScans:          maps.Clone(tx.verbScans),
+		propertyReads:      tx.propertyReads.cloneMap(),
+		propertyScans:      tx.propertyScans.cloneMap(),
+		propertyShapeScans: tx.propertyShapeScans.cloneMap(),
+		verbReads:          tx.verbReads.cloneMap(),
+		verbScans:          tx.verbScans.cloneMap(),
 	}
 }
 
@@ -319,7 +319,7 @@ func TestPropertyResolveCacheHitRecordsReadValueForDiagnostics(t *testing.T) {
 	}
 	walked := maps.Clone(tx.diag.readValues)
 	// Forget what the walk recorded, keeping the memo, so the hit records it.
-	tx.propertyReads, tx.ensureMeta().readClocks, tx.diag.readValues = nil, nil, nil
+	tx.propertyReads, tx.ensureMeta().readClocks, tx.diag.readValues = flatReads[propertyReadKey, uint64]{}, nil, nil
 	if _, _, ec := tx.findProperty(2, "desc"); ec != types.E_NONE {
 		t.Fatalf("hit: %v", ec)
 	}
@@ -518,7 +518,7 @@ func TestResolveCacheStepIdentityCheckRejectsRebind(t *testing.T) {
 		t.Fatal("verbStepsCurrent = false immediately after the walk")
 	}
 	// Rebind one recorded object behind the memo's back.
-	tx.objects[1] = cloneObjectForReadTxn(tx.objects[1])
+	tx.objects.set(1, cloneObjectForReadTxn(tx.objects.value(1)))
 	if tx.verbStepsCurrent(entry.walk.steps) {
 		t.Fatal("verbStepsCurrent = true after the txn rebound a recorded object")
 	}

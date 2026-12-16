@@ -359,7 +359,7 @@ func TestConflictsAreResetByEachValidation(t *testing.T) {
 	if ec := tx.validateReads(); ec != types.E_INVARG || len(tx.Conflicts()) != 1 {
 		t.Fatalf("validateReads = %v with %+v", ec, tx.Conflicts())
 	}
-	delete(tx.propertyReads, propertyReadKey{objID: a, name: "p"})
+	tx.propertyReads.remove(propertyReadKey{objID: a, name: "p"})
 	if ec := tx.validateReads(); ec != types.E_NONE || len(tx.Conflicts()) != 0 {
 		t.Fatalf("clean validation = %v with %+v", ec, tx.Conflicts())
 	}
