@@ -1,8 +1,6 @@
 package store
 
 import (
-	"slices"
-
 	"github.com/MongooseMoo/barn/internal/isolationprobe"
 	"github.com/MongooseMoo/barn/types"
 )
@@ -297,9 +295,7 @@ func (tx *StoreTxn) CreateNumberedObject(parents []types.ObjID, owner types.ObjI
 	if owner == types.ObjNothing {
 		owner = newID
 	}
-	tx.invalidateVerbAndWriteCaches()
-	tx.privateVerbShape = true
-
+	tx.clearLastPropWrite()
 	obj := NewObject(newID, owner)
 	obj.parents = append([]types.ObjID(nil), parents...)
 	obj.properties = tx.copyInheritedProperties(parents, owner)
@@ -322,9 +318,9 @@ func (tx *StoreTxn) CreateNumberedObject(parents []types.ObjID, owner types.ObjI
 	// property-scan). Also update the cached parent for read-your-writes.
 	for _, parentID := range parents {
 		if p := tx.object(parentID); validLiveObject(p) {
-			m := tx.mutableFacets(parentID, facetChildren)
-			if !slices.Contains(m.children, newID) {
-				m.children = append(m.children, newID)
+			m := tx.mutableObject(parentID)
+			if !m.children.contains(newID) {
+				m.children = m.children.edit(contentsDelta{add: true, id: newID})
 			}
 			tx.stageChildrenDelta(parentID, contentsDelta{add: true, id: newID})
 		}
@@ -389,24 +385,21 @@ func (tx *StoreTxn) RecycleObject(id types.ObjID) (handled bool, ec types.ErrorC
 		return false, types.E_INVIND
 	}
 	tx.markObjectRelationshipRead(id, obj)
-	if len(obj.children) > 0 || obj.anonymousChildren.len() > 0 || len(obj.contents) > 0 {
+	if obj.children.len() > 0 || obj.anonymousChildren.len() > 0 || obj.contents.len() > 0 {
 		return false, types.E_NONE // complex: caller uses coarse recycle
 	}
-	tx.invalidateVerbAndWriteCaches()
-	tx.privateVerbShape = true
-
 	oldLoc := obj.location
 	if oldLoc != types.ObjNothing {
 		if loc := tx.object(oldLoc); validLiveObject(loc) {
 			m := tx.mutableObject(oldLoc)
-			m.contents = removeObjID(m.contents, id)
+			m.contents = m.contents.edit(contentsDelta{id: id})
 			tx.stageContentsDelta(oldLoc, contentsDelta{add: false, id: id})
 		}
 	}
 	for _, parentID := range obj.parents {
 		if p := tx.object(parentID); validLiveObject(p) {
 			m := tx.mutableObject(parentID)
-			m.children = removeObjID(m.children, id)
+			m.children = m.children.edit(contentsDelta{id: id})
 			tx.stageChildrenDelta(parentID, contentsDelta{add: false, id: id})
 		}
 	}
@@ -417,7 +410,7 @@ func (tx *StoreTxn) RecycleObject(id types.ObjID) (handled bool, ec types.ErrorC
 	lazySet(&st.recycleWrites, id, true)
 	tx.invalidateWaifClasses()
 	m := tx.mutableObject(id)
-	m.contents = []types.ObjID{}
+	m.contents = orderedEdges{}
 	m.location = types.ObjNothing
 	m.properties = newPropTable()
 	m.recycled = true

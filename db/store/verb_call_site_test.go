@@ -27,6 +27,52 @@ func siteWorld(t *testing.T) *Store {
 	return s
 }
 
+func TestLeafMemoAcrossSlices(t *testing.T) {
+	s := siteWorld(t)
+	site := NewVerbCallSite()
+	for range 2 {
+		tx := s.BeginSnapshot(0)
+		for _, id := range []types.ObjID{2, 3} {
+			if _, def, err := tx.FindCallableVerbAt(site, id, "look"); err != nil || def != 0 {
+				t.Fatalf("inherited lookup #%d: #%d %v", id, def, err)
+			}
+		}
+		tx.Release()
+	}
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	if _, _, err := tx.FindCallableVerbAt(site, 2, "look"); err != nil {
+		t.Fatal(err)
+	}
+	leaf, ec := tx.CreateObject([]types.ObjID{1}, 0)
+	mustOK(t, ec)
+	if _, def, err := tx.FindCallableVerbAt(site, leaf, "look"); err != nil || def != 0 {
+		t.Fatalf("private child resolved #%d %v", def, err)
+	}
+	if ok, ec := tx.RecycleObject(leaf); !ok || ec != types.E_NONE {
+		t.Fatalf("recycle: %v %v", ok, ec)
+	}
+	if _, _, err := tx.FindCallableVerbAt(site, leaf, "look"); err == nil {
+		t.Fatal("recycled child dispatched")
+	}
+	if _, _, err := tx.FindCallableVerbAt(site, 2, "look"); err != nil {
+		t.Fatal(err)
+	}
+	key := verbResolveKey{objID: 2, name: "look", requireExecute: true}
+	if tx.verbResolve[key].memoSeen != verbMemoReplayed {
+		t.Fatal("unrelated inherited site lost precise marks")
+	}
+	mustOK(t, s.DirectTxn().SetVerbCode(0, "look", []string{"return 17;"}))
+	if tx.Commit() != types.E_INVARG || !tx.ValidationFailed() {
+		t.Fatal("stale inherited code committed")
+	}
+	next := s.BeginSnapshot(0)
+	defer next.Release()
+	if v, _, err := next.FindCallableVerbAt(site, 2, "look"); err != nil || !slices.Equal(v.Code, []string{"return 17;"}) {
+		t.Fatalf("new code: %+v %v", v, err)
+	}
+}
+
 func TestVerbCallScalarObservations(t *testing.T) {
 	s := siteWorld(t)
 	tx := s.BeginSnapshot(0)

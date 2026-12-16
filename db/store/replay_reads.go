@@ -130,7 +130,7 @@ func (r *ReplayReads) Images() ([]ReplayImage, error) {
 			image := &ReplayObject{
 				Name: obj.name, Owner: obj.owner, Location: obj.location, Flags: obj.flags,
 				LastMove: replay.Value{Value: obj.lastMove}, Recycled: obj.recycled,
-				Parents: slices.Clone(obj.parents), Children: slices.Clone(obj.children), Contents: slices.Clone(obj.contents),
+				Parents: slices.Clone(obj.parents), Children: obj.children.copyIDs(), Contents: obj.contents.copyIDs(),
 				PropertyOrder: slices.Clone(obj.propOrder), PropertyCount: obj.propDefsCount,
 			}
 			for key, property := range obj.properties.all() {

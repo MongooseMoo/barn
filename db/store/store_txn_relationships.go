@@ -40,22 +40,6 @@ type contentsDelta struct {
 	position int64 // 1-based MOO insert position for contents adds; ignored otherwise
 }
 
-// applyChildrenDeltas applies setadd (idempotent) / setremove children edits to a
-// copy, returning a fresh slice (the input immutable image's slice is never mutated).
-func applyChildrenDeltas(children []types.ObjID, deltas []contentsDelta) []types.ObjID {
-	result := children
-	for _, d := range deltas {
-		if d.add {
-			if !slices.Contains(result, d.id) {
-				result = append(append([]types.ObjID(nil), result...), d.id)
-			}
-		} else {
-			result = removeObjID(result, d.id)
-		}
-	}
-	return result
-}
-
 // applyContentsDeltas applies each insertion at its position in the edit stream.
 // Consecutive removals only depend on membership, so one pass keeps their
 // survivors in the order of the current immutable image.
@@ -161,7 +145,7 @@ func (tx *StoreTxn) MoveObject(whatID, whereID types.ObjID, position int64) type
 	if oldLocID != types.ObjNothing {
 		if oldLoc := tx.object(oldLocID); validLiveObject(oldLoc) {
 			m := tx.mutableObject(oldLocID)
-			m.contents = removeObjID(m.contents, whatID)
+			m.contents = m.contents.edit(contentsDelta{id: whatID})
 			tx.stageContentsDelta(oldLocID, contentsDelta{add: false, id: whatID})
 		}
 	}
@@ -185,8 +169,8 @@ func (tx *StoreTxn) MoveObject(whatID, whereID types.ObjID, position int64) type
 	// Insert `what` into the new location's contents at the MOO position (commutative
 	// delta; no room read).
 	if whereID != types.ObjNothing {
-		mw := tx.mutableFacets(whereID, facetContents)
-		mw.contents = insertObjIDAtMOOPosition(mw.contents, whatID, position)
+		mw := tx.mutableObject(whereID)
+		mw.contents = mw.contents.edit(contentsDelta{add: true, id: whatID, position: position})
 		tx.stageContentsDelta(whereID, contentsDelta{add: true, id: whatID, position: position})
 	}
 	return types.E_NONE
@@ -273,7 +257,7 @@ func (tx *StoreTxn) Children(objID types.ObjID) ([]types.ObjID, types.ErrorCode)
 		return nil, types.E_INVIND
 	}
 	tx.markObjectRelationshipRead(objID, obj)
-	return append([]types.ObjID(nil), obj.children...), types.E_NONE
+	return obj.children.copyIDs(), types.E_NONE
 }
 
 // NumberedChildren records only the numbered membership exposed by children().
@@ -301,7 +285,7 @@ func (tx *StoreTxn) numberedChildrenView(objID types.ObjID) ([]types.ObjID, type
 			lazySet(&tx.childrenReads, objID, obj.childrenVersion)
 		}
 	}
-	return obj.children, types.E_NONE
+	return obj.children.ids(), types.E_NONE
 }
 
 // Ancestors returns objID's ancestors in breadth-first parent order, resolving each hop
@@ -335,7 +319,7 @@ func (tx *StoreTxn) walkHierarchy(objID types.ObjID, includeSelf, descendants bo
 			tx.markObjectRelationshipRead(currentID, current)
 			edges := current.parents
 			if descendants {
-				edges = current.children
+				edges = current.children.ids()
 			}
 			for _, id := range edges {
 				if seen == nil && len(result) == len(inline) {
@@ -410,7 +394,7 @@ func (tx *StoreTxn) Contents(objID types.ObjID) ([]types.ObjID, types.ErrorCode)
 		return nil, types.E_INVIND
 	}
 	tx.markObjectRelationshipRead(objID, obj)
-	return append([]types.ObjID(nil), obj.contents...), types.E_NONE
+	return obj.contents.copyIDs(), types.E_NONE
 }
 
 func (tx *StoreTxn) Location(objID types.ObjID) (types.ObjID, types.ErrorCode) {

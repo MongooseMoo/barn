@@ -309,9 +309,9 @@ func (tx *StoreTxn) publishTaskRowsLocked() (published taskRowPublication) {
 	return published
 }
 
-// ownFinish reports a single task finishing itself with no other row
+// ownSliceEnd reports a single task finishing or suspending itself with no other row
 // dependencies. Exclude reads that an unchanged store clock cannot validate.
-func (tx *StoreTxn) ownFinish() bool {
+func (tx *StoreTxn) ownSliceEnd() bool {
 	if tx.gateExempt || tx.externalRead || tx.diag != nil || len(tx.waifs) != 0 || len(tx.mapKeys) != 0 ||
 		!tx.singleSnapshot() {
 		return false
@@ -319,7 +319,8 @@ func (tx *StoreTxn) ownFinish() bool {
 	reads, writes := &tx.taskReads, &tx.taskWrites
 	return reads.have && writes.have && len(reads.more) == 0 && len(writes.more) == 0 &&
 		reads.first.Live() && reads.first.ID == writes.first.ID &&
-		writes.first.By == writes.first.ID && writes.first.Status == TaskRowFinished
+		writes.first.By == writes.first.ID &&
+		(writes.first.Status == TaskRowFinished || writes.first.Status == TaskRowSuspended)
 }
 
 // An unobserved finish can serialize at its object snapshot. The row must
@@ -327,7 +328,7 @@ func (tx *StoreTxn) ownFinish() bool {
 // with object writes). No observer can order it after that snapshot, and
 // tasks.mu excludes new observations through removal. Row validation still
 // checks for a kill, replacement or removal before publishing the finish.
-func (tx *StoreTxn) unobservedFinishLocked() bool {
+func (tx *StoreTxn) unobservedRowLocked() bool {
 	t := &tx.store.tasks
 	row := t.rows[tx.taskReads.first.ID]
 	return !row.observed && t.enumerating == 0 && row.Version > t.enumeratedThrough &&
@@ -344,13 +345,27 @@ func (tx *StoreTxn) commitTaskRowsOnly() (published taskRowPublication, errCode 
 	// validation through clock publication. With that lock held, an unchanged
 	// clock orders this finish before any in-flight object-only publication.
 	// A later exclusive owner also has to take tasks.mu to observe the row.
-	if tx.ownFinish() && tx.commitContextOrBackground().Err() == nil {
+	if tx.ownSliceEnd() && tx.commitContextOrBackground().Err() == nil {
 		s.tasks.mu.Lock()
-		if s.commitGate.ExclusiveGeneration()&1 == 0 && (s.clock.Load() == tx.readTS || tx.unobservedFinishLocked()) {
+		finish := tx.taskWrites.first.Status == TaskRowFinished
+		if s.commitGate.ExclusiveGeneration()&1 == 0 && (s.clock.Load() == tx.readTS || (finish && tx.unobservedRowLocked())) {
 			defer s.tasks.mu.Unlock()
 			tx.validationFail = false
 			if tx.meta != nil {
 				tx.meta.conflicts = tx.meta.conflicts[:0]
+			}
+			// A repeated suspension can keep its version only when nobody
+			// could have observed the previous stack. The row lock excludes
+			// competing kills, resumes and new observers through this check.
+			// Full publication observers still receive every version.
+			if !finish && (s.tasks.observer == nil || s.tasks.schedulingOnly) && tx.unobservedRowLocked() {
+				read, write := tx.taskReads.first, tx.taskWrites.first
+				write.Version = read.Version
+				if read == write && s.tasks.rows[read.ID].Version == read.Version {
+					tx.taskWrites = taskRowSet{}
+					tx.externalRead, tx.overlapsHold = false, false
+					return taskRowPublication{}, types.E_NONE
+				}
 			}
 			return tx.commitValidatedTaskRowsLocked(types.E_NONE)
 		}

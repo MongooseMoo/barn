@@ -161,14 +161,16 @@ func (st *mapKeyState) observe(captured, key types.Value) {
 	if isolationprobe.Fault("map-key-capture") && st.wrote(key) {
 		return // restore the pre-fix classification after index side effects
 	}
-	value, present := captured.MapGet(key)
-	original, originallyPresent := st.baseline.MapGet(key)
-	if present != originallyPresent || (present && !value.Identical(original)) {
-		return
-	}
 	for _, r := range st.reads {
 		if types.MapKeysEqual(r.key, key) {
 			return // the first observation is the dependency
+		}
+	}
+	value, present := captured.MapGet(key)
+	if captured != st.baseline {
+		original, originallyPresent := st.baseline.MapGet(key)
+		if present != originallyPresent || (present && !value.Identical(original)) {
+			return
 		}
 	}
 	st.reads = append(st.reads, mapKeyRead{key: key, value: value, present: present})

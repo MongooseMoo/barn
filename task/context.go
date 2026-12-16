@@ -78,8 +78,8 @@ type Context struct {
 	// Reads and writes use this view; the runtime publishes its writes on commit.
 	StoreTxn *dbstore.StoreTxn
 
-	// SpentStoreTxn is the released snapshot of a slice that ended at a commit
-	// yield, kept only so the next slice's BeginSnapshotAfter can take over its
+	// SpentStoreTxn is the released snapshot of an immediately requeued
+	// slice, kept only so the next slice's BeginSnapshotAfter can take over its
 	// emptied read maps instead of growing new ones.
 	SpentStoreTxn *dbstore.StoreTxn
 

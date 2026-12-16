@@ -160,14 +160,13 @@ func (tx *StoreTxn) AdoptLiveRelationships(objIDs ...types.ObjID) types.ErrorCod
 		}
 		obj.location = live.location
 		obj.parents = append([]types.ObjID(nil), live.parents...)
-		obj.children = append([]types.ObjID(nil), live.children...)
-		obj.contents = append([]types.ObjID(nil), live.contents...)
+		obj.children = live.children.clone()
+		obj.contents = live.contents.clone()
 		obj.anonymousChildren = live.anonymousChildren
 		obj.chparentChildren = make(map[types.ObjID]bool, len(live.chparentChildren))
 		for id, tracked := range live.chparentChildren {
 			obj.chparentChildren[id] = tracked
 		}
-		tx.owned[objID] |= facetContents | facetChildren // fresh slices
 		obj.relationshipVersion = live.relationshipVersion
 		obj.childrenVersion = live.childrenVersion
 		lazySet(&tx.relationshipReads, objID, live.relationshipVersion)

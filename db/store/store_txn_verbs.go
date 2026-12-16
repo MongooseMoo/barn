@@ -181,7 +181,7 @@ func (tx *StoreTxn) findVerb(objID types.ObjID, verbName string, requireExecute 
 }
 
 func (tx *StoreTxn) findVerbByKey(key verbResolveKey) (*Verb, types.ObjID, error) {
-	cacheable := tx.verbMemoActive()
+	cacheable := tx.verbMemoActive(key)
 	entry := tx.verbResolve[key]
 	if entry.walk != nil && tx.verbStepsCurrent(entry.walk.steps) {
 		tx.replayVerbSteps(entry.walk.steps)

@@ -41,7 +41,12 @@ func (vm *VM) readPropertySite(site *propertyReadSite, wide bool) error {
 	if err := vm.executeGetPropAccessAt(propName, key, propWhole, pc+1); err != nil {
 		return err
 	}
-	if site != nil && object.Type() == types.TYPE_OBJ && vm.Context.StoreTxn.CanReusePropertyRead() {
+	// WAIF overrides are part of the same transaction image. A setter,
+	// callback or transaction change ends the interval just as for objects.
+	if object.Type() == types.TYPE_WAIF {
+		key = "" // WAIF fields are never protected built-in object slots.
+	}
+	if site != nil && (object.Type() == types.TYPE_OBJ || object.Type() == types.TYPE_WAIF) && vm.Context.StoreTxn.CanReusePropertyRead() {
 		*site = propertyReadSite{frame.Program, vm.Context.StoreTxn, pc, object, vm.Peek(0), key}
 	}
 	return nil

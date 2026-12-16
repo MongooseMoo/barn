@@ -31,6 +31,50 @@ func setupMoveContentsBatch(t testing.TB, count int) (*Store, []types.ObjID) {
 	return s, ids
 }
 
+func TestOrderedEdgesCurrentRoom(t *testing.T) {
+	s, ids := setupMoveContentsBatch(t, 4096)
+	old := s.BeginSnapshot(0)
+	defer old.Release()
+	initial := old.object(0).contents
+	first, second := s.BeginSnapshot(0), s.BeginSnapshot(0)
+	defer first.Release()
+	defer second.Release()
+	mustOK(t, first.MoveObject(1, 0, 3))
+	mustOK(t, second.MoveObject(4096, 0, 1))
+	if got, ec := first.Contents(0); ec != types.E_NONE || !slices.Equal(got[:4], []types.ObjID{2, 3, 1, 4}) {
+		t.Fatalf("private contents: %v %v", got, ec)
+	}
+	mustOK(t, first.Commit())
+	mustOK(t, second.Commit())
+	got := s.load(0).contents
+	if initial.wide == nil || got.wide == nil || initial.wide.blocks[10] != got.wide.blocks[10] {
+		t.Fatal("untouched block not shared")
+	}
+	if !slices.Equal(initial.ids(), ids) || !slices.Equal(got.ids()[:5], []types.ObjID{4096, 2, 3, 1, 4}) {
+		t.Fatal("old snapshot changed or move did not rebase")
+	}
+}
+
+func TestOrderedEdgesMatchFlat(t *testing.T) {
+	want := make([]types.ObjID, 4096)
+	for i := range want {
+		want[i] = types.ObjID(i % 4000)
+	}
+	got := edgesFrom(slices.Clone(want))
+	for i := 0; i < 4800; i++ {
+		delta := contentsDelta{id: types.ObjID(i)}
+		if i >= 3700 {
+			delta.add = true
+			delta.position = int64(i%11 + 1)
+		}
+		want = applyContentsDeltas(want, []contentsDelta{delta})
+		got = got.apply([]contentsDelta{delta})
+		if got.len() != len(want) || !slices.Equal(got.ids(), want) {
+			t.Fatalf("membership or order diverged at edit %d", i)
+		}
+	}
+}
+
 func TestMoveContentsBatchPublishesAgainstCurrentRoom(t *testing.T) {
 	s, ids := setupMoveContentsBatch(t, 5)
 	incoming := types.ObjID(6)
@@ -52,10 +96,10 @@ func TestMoveContentsBatchPublishesAgainstCurrentRoom(t *testing.T) {
 	mustOK(t, commitMove(t, s, incoming, 0, 2))
 	mustOK(t, moves.Commit())
 	want := []types.ObjID{incoming, ids[0], ids[2], ids[4]}
-	if got := s.load(0).contents; !slices.Equal(got, want) {
+	if got := s.load(0).contents.ids(); !slices.Equal(got, want) {
 		t.Fatalf("committed room contents = %v, want %v", got, want)
 	}
-	if got := original.object(0).contents; !slices.Equal(got, ids) {
+	if got := original.object(0).contents.ids(); !slices.Equal(got, ids) {
 		t.Fatalf("old snapshot contents = %v, want %v", got, ids)
 	}
 	if got := s.load(ids[1]).location; got != types.ObjNothing {
@@ -66,7 +110,7 @@ func TestMoveContentsBatchPublishesAgainstCurrentRoom(t *testing.T) {
 	mustOK(t, cancelled.MoveObject(ids[0], types.ObjNothing, 0))
 	mustOK(t, cancelled.MoveObject(ids[2], types.ObjNothing, 0))
 	cancelled.Release()
-	if got := s.load(0).contents; !slices.Equal(got, want) {
+	if got := s.load(0).contents.ids(); !slices.Equal(got, want) {
 		t.Fatalf("room contents after release = %v, want %v", got, want)
 	}
 }
@@ -113,7 +157,7 @@ func BenchmarkMoveContentsBatchCommit(b *testing.B) {
 				b.StartTimer()
 				code := tx.Commit()
 				b.StopTimer()
-				if code != types.E_NONE || len(s.load(0).contents) != 0 {
+				if code != types.E_NONE || s.load(0).contents.len() != 0 {
 					b.Fatalf("commit = %v, room contents = %v", code, s.load(0).contents)
 				}
 				for _, id := range ids {
@@ -122,6 +166,29 @@ func BenchmarkMoveContentsBatchCommit(b *testing.B) {
 					}
 				}
 				tx.Release()
+			}
+		})
+	}
+}
+
+// A resident moves to the end of a wide room. Both the transaction and
+// publication have to edit the same ordered inverse edge.
+func BenchmarkWideRoomMove(b *testing.B) {
+	for _, count := range []int{128, 4096, 16384} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			s, ids := setupMoveContentsBatch(b, count)
+			b.ReportAllocs()
+			i := 0
+			for b.Loop() {
+				tx := s.BeginSnapshot(0)
+				if ec := tx.MoveObject(ids[i%count], 0, 0); ec != types.E_NONE {
+					b.Fatal(ec)
+				}
+				if ec := tx.Commit(); ec != types.E_NONE {
+					b.Fatal(ec)
+				}
+				tx.Release()
+				i++
 			}
 		})
 	}

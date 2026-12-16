@@ -132,12 +132,12 @@ func BenchmarkRecycleWideParent(b *testing.B) {
 		b.StopTimer()
 		s := NewStore()
 		parent, target := NewObject(0, 0), NewObject(1, 0)
-		parent.children = []types.ObjID{1}
+		parent.children.flat = []types.ObjID{1}
 		target.parents = []types.ObjID{0}
 		for id := types.ObjID(2); id < 4098; id++ {
 			child := NewObject(id, 0)
 			child.parents = []types.ObjID{1}
-			target.children = append(target.children, id)
+			target.children.flat = append(target.children.flat, id)
 			if err := s.Add(child); err != nil {
 				b.Fatal(err)
 			}

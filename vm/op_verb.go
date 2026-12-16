@@ -132,13 +132,10 @@ type resolvedVerb struct {
 // the callee's `args` without a copy, and None otherwise. borrowedArgs means
 // the dispatcher owns the input slice, so the frame must take its own copy.
 // site, when not nil,
-// is the static call site making the call; only a call on a plain object
-// number uses it. useObjectPrototype is true for MOO's verb-call opcodes;
+// is the static call site making the call. Resolution keys use the actual
+// lookup target, independently of thisValue. useObjectPrototype is true for MOO's verb-call opcodes;
 // runtime callbacks address their numbered receivers directly.
 func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameValue types.Value, args []types.Value, argsList types.Value, borrowedArgs bool, resolved *resolvedVerb, site *verbCallSite, useObjectPrototype bool) error {
-	if objVal.Type() != types.TYPE_OBJ || objVal.IsAnonymous() {
-		site = nil
-	}
 	// Resolve the object ID from the target value.
 	// Handles ObjValue (including anonymous), WaifValue, and primitive prototypes.
 	var objID types.ObjID
@@ -199,7 +196,7 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 	// Look up verb via store (with inheritance)
 	lookupVerbName := verbName
 	if isWaif {
-		lookupVerbName = ":" + lookupVerbName
+		lookupVerbName = site.waifName(verbName)
 		nameValue = types.None
 	}
 	// A verb without the execute flag does not shadow a same-named, executable
@@ -304,7 +301,9 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 	frame.SavedProgrammer = savedProgrammer
 	frame.SavedIsWizard = savedIsWizard
 	frame.SavedThreadMode = savedThreadMode
-	bindTypeConstants(frame)
+	if len(prog.BuiltinSlots.TypeConstants) != 0 {
+		bindTypeConstants(frame)
+	}
 	frame.trackVerbFinalization()
 
 	// Pre-populate built-in variables using their compiler-resolved slots.
@@ -326,11 +325,7 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 
 	// Update shared context for builtins
 	if vm.Context != nil {
-		isWizard := false
-		if vm.Store != nil {
-			hasWizard, errCode := hasObjectFlagForRead(txn, verb.Owner, dbstore.FlagWizard)
-			isWizard = errCode == types.E_NONE && hasWizard
-		}
+		isWizard := txn.IsWizard(verb.Owner)
 		vm.Context.ThisObj = objID
 		vm.Context.ThisValue = thisValue // waif/primitive/anonymous value, or nil for normal
 		vm.Context.Verb = lookupVerbName
@@ -750,6 +745,10 @@ func copyCommandLocals(dst, src *StackFrame) {
 		dst.commandSource = src.commandSource
 		return
 	}
+	copyExplicitCommandLocals(dst, src)
+}
+
+func copyExplicitCommandLocals(dst, src *StackFrame) {
 	slots := commandSlots(dst.Program)
 	dst.commandSource = nil
 	for index, value := range src.commandEnvironment() {

@@ -427,10 +427,10 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	}
 	// Completion hooks and finalizers own their transactions. A suspended VM
 	// gets its next snapshot at the start of its next attempt.
-	// A slice that yielded only to commit continues at once, and its next slice
-	// takes over this one's maps; no other task keeps them (a suspended or
-	// finished task would hold them, and the images they cache, for nothing).
-	if committed && t.CommitYieldMarked() {
+	// Immediately queued slices, including suspend(0), can hand off the
+	// released transaction's scratch maps. Never pin them across a timer,
+	// input, or external wait.
+	if committed && result.Flow == types.FlowSuspend && t.GetState() == task.TaskQueued {
 		ctx.SpentStoreTxn = ctx.StoreTxn
 	}
 	ctx.StoreTxn = s.store.DirectTxn()

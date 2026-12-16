@@ -323,13 +323,17 @@ func (cache *propResolveCache) invalidateOwnedPropValue(name string) {
 // verbMemoActive gates the store-global verb dispatch memo. A memo entry names
 // its definer and verb-list index, so it stays exact while every private copy
 // keeps the snapshot's verb lists and parents: property-value, location and
-// verb-code writes privatize objects without changing dispatch. Verb deletes,
-// creates and recycles set privateVerbShape; topology and verb-definition
+// verb-code writes privatize objects without changing dispatch. Verb deletion
+// and explicit invalidation set privateVerbShape; topology and verb-definition
 // builtins mutate the live store, which disables the memo in
 // materializeVerbMemoMarks. Commit still fails a memo user whose snapshot
 // predates a verb-shape change (validateVerbReadsLocked).
-func (tx *StoreTxn) verbMemoActive() bool {
-	return !tx.live() && !tx.privateVerbShape
+func (tx *StoreTxn) verbMemoActive(key verbResolveKey) bool {
+	// A fresh numbered leaf has no descendants in the snapshot. The
+	// decentralized recycle path likewise accepts only childless objects.
+	// Neither changes resolution for any existing, unrelated receiver.
+	return !tx.live() && !tx.privateVerbShape &&
+		tx.createdObject(key.objID) == nil && !tx.isRecycledStaged(key.objID)
 }
 
 // invalidateResolveCaches drops both memos. Called from the paths that REPLACE
@@ -720,7 +724,7 @@ func (tx *StoreTxn) storeVerbDispatchMemo(key verbResolveKey, verb *Verb, define
 		return
 	}
 	for _, step := range steps {
-		if !step.scanned {
+		if !step.scanned || tx.createdObject(step.id) != nil || tx.isRecycledStaged(step.id) {
 			return
 		}
 	}
