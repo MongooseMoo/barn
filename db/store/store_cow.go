@@ -259,10 +259,10 @@ func applyHeadWrites(img *Object, w *objectWrites, renames []propertyRename, ts 
 		// The deltas apply to the image being replaced, not to the snapshot the
 		// task read, so two moves into one room each keep the other's edit.
 		if len(rel.contentsDeltas) > 0 {
-			img.contents = applyContentsDeltas(img.contents, rel.contentsDeltas)
+			img.contents = rel.applyContents(img.contents)
 		}
 		if len(rel.childrenDeltas) > 0 {
-			img.children = applyChildrenDeltas(img.children, rel.childrenDeltas)
+			img.children = img.children.apply(rel.childrenDeltas)
 			img.childrenVersion = ts
 		}
 		img.relationshipVersion = ts
@@ -360,7 +360,7 @@ func (tx *StoreTxn) applyTailWrites(img *Object, w *objectWrites, ts uint64, ref
 	if w.recycle {
 		// The tombstone goes last and overrides the object's own writes; its
 		// edges on other objects were staged as their relationship deltas.
-		img.contents = []types.ObjID{}
+		img.contents = orderedEdges{}
 		img.location = types.ObjNothing
 		img.properties = newPropTable()
 		img.recycled = true
@@ -450,17 +450,17 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 		// Each definer's own children are the least the walk can join.
 		for key := range st.propertyDefinitionDeletes {
 			if definer := images.view(key.objID); definer != nil {
-				images.joinHint += len(definer.children)
+				images.joinHint += definer.children.len()
 			}
 		}
 		for key := range st.propertyDefines {
 			if definer := images.view(key.objID); definer != nil {
-				images.joinHint += len(definer.children)
+				images.joinHint += definer.children.len()
 			}
 		}
 		for key := range st.propertyRenames {
 			if definer := images.view(key.objID); definer != nil {
-				images.joinHint += len(definer.children)
+				images.joinHint += definer.children.len()
 			}
 		}
 		for key, actualName := range st.propertyDefinitionDeletes {

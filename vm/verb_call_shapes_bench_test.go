@@ -25,6 +25,9 @@ func BenchmarkVerbCallShapes(b *testing.B) {
 	}{
 		{1, "v0", "return length(args);"},
 		{1, "unused", "return 17;"},
+		{1, ":waif", "return this.foo;"},
+		{1, "poly", "return 2;"},
+		{2, "poly", "return 3;"},
 		{1, "v1", "return args[1];"},
 		{1, "v2", "return args[1] + args[2];"},
 		{1, "v3", "return args[1] + args[2] + args[3];"},
@@ -34,6 +37,15 @@ func BenchmarkVerbCallShapes(b *testing.B) {
 			dbstore.VerbExecute|dbstore.VerbDebug, dbstore.VerbArgs{}, []string{verb.code})); ec != types.E_NONE {
 			b.Fatal(ec)
 		}
+	}
+	txn := store.DirectTxn()
+	waif := types.NewWaif(1, 0)
+	store.RegisterWaif(1, waif)
+	if ec := txn.DefineProperty(1, ":foo", dbstore.NewProperty(types.NewInt(9), 0, dbstore.PropRead, false, true)); ec != types.E_NONE {
+		b.Fatal(ec)
+	}
+	if ec := txn.DefineProperty(0, "benchwaif", dbstore.NewProperty(waif, 0, dbstore.PropRead, false, true)); ec != types.E_NONE {
+		b.Fatal(ec)
 	}
 	for _, workload := range []struct {
 		name, call string
@@ -45,6 +57,8 @@ func BenchmarkVerbCallShapes(b *testing.B) {
 		{"two", "#1:v2(i, 1)", 100001},
 		{"three", "#1:v3(i, 1, 2)", 100003},
 		{"pass_one", "#2:v1(i)", 100000},
+		{"waif", "#0.benchwaif:waif()", 9},
+		{"alternating", "{#1, #2}[i % 2 + 1]:poly()", 2},
 	} {
 		b.Run(workload.name, func(b *testing.B) {
 			source := fmt.Sprintf("for i in [1..1000] r = %s; endfor for i in [1..100000] r = %s; endfor return r;", workload.call, workload.call)

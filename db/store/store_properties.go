@@ -273,7 +273,7 @@ func inheritanceSubtree(id types.ObjID, object func(types.ObjID) *Object) ([]typ
 		if current == nil {
 			continue
 		}
-		for _, children := range [2][]types.ObjID{current.children, current.anonymousChildren.ids()} {
+		for _, children := range [2][]types.ObjID{current.children.ids(), current.anonymousChildren.ids()} {
 			for _, childID := range children {
 				if !in[childID] && object(childID) != nil {
 					in[childID] = true
@@ -477,7 +477,7 @@ func (s *Store) propagatePropertyToDescendantsLocked(images commitImages, objID 
 		if !validLiveObject(current) {
 			continue
 		}
-		for _, childID := range current.children {
+		for _, childID := range current.children.ids() {
 			child := images.view(childID)
 			if !validLiveObject(child) {
 				continue
@@ -538,7 +538,7 @@ func (s *Store) removeInheritedPropertyLocked(images commitImages, objID types.O
 		if !validLiveObject(current) {
 			continue
 		}
-		for _, childID := range current.children {
+		for _, childID := range current.children.ids() {
 			child := images.view(childID)
 			if !validLiveObject(child) {
 				continue
@@ -593,7 +593,7 @@ func (s *Store) renameInheritedPropertiesLocked(images commitImages, objID types
 		if !validLiveObject(current) {
 			continue
 		}
-		for _, childID := range current.children {
+		for _, childID := range current.children.ids() {
 			if child := images.view(childID); validLiveObject(child) {
 				move(child)
 				queue = append(queue, childID)

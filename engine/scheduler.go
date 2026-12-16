@@ -150,6 +150,16 @@ func (s *scheduler) RequeueYield(t *Task, now time.Time) {
 	s.queueSeq++
 	t.PrepareYieldRequeue(s.queueSeq, now)
 	s.yieldBarriers[t] = s.flightSeq
+	// A Dispatch worker can hand this task directly to its next flight.
+	// Its barrier keeps it visible to selection but held until this flight
+	// exits. The worker restores the heap entry on every declined rollover.
+	if s.catalog != nil && len(s.pending) == 0 && s.waiting.Len() == 0 {
+		for _, running := range s.flights {
+			if running == t {
+				return
+			}
+		}
+	}
 	s.pushWaitingLocked(t)
 }
 
@@ -394,12 +404,21 @@ func (s *scheduler) dispatchLocked(t *Task, lane any, key AffinityKey, claim fun
 }
 
 func (s *scheduler) runDispatched(w *dispatchWorker, item dispatchItem, cpu *task.CPUWorker) {
-	for {
+	for slices := 1; ; slices++ {
 		err := s.run(item.task, cpu)
-		unheld := s.commitYieldUnheld(item.task)
+		commit := item.task.TakeCommitYield()
+		unheld := commit && s.commitYieldUnheld(item.task)
+		var catalog []*Task
+		if (!commit || !item.task.FromCommand) && s.catalog != nil && slices < continuationQuantum && err == nil && item.task.GetState() == task.TaskQueued {
+			catalog = s.catalog()
+		}
 		s.mu.Lock()
 		delete(s.flights, item.flight)
-		if unheld && s.claimCommitYieldLocked(item.task, item.claim) {
+		_, yielded := s.yieldBarriers[item.task]
+		if yielded && err == nil && s.ctx.Err() == nil && slices < continuationQuantum && s.laneOf(item.task) == item.lane &&
+			s.keyOf(item.task) == item.key &&
+			(unheld || (catalog != nil && (!commit || len(s.flights) == 0) && s.idleForYieldLocked(item.task, catalog))) &&
+			s.claimCommitYieldLocked(item.task, item.claim) {
 			// The slot and lane stay taken; the next slice is a new flight.
 			s.flightSeq++
 			item.flight = s.flightSeq
@@ -407,6 +426,9 @@ func (s *scheduler) runDispatched(w *dispatchWorker, item dispatchItem, cpu *tas
 			s.mu.Unlock()
 			item.done(schedulerResult{Task: item.task, Err: err})
 			continue
+		}
+		if yielded && !s.inWaitingLocked(item.task) && item.task.GetState() == task.TaskQueued {
+			s.pushWaitingLocked(item.task)
 		}
 		delete(s.lanesInFlight, item.lane)
 		s.releaseLocked(w, item.key)
@@ -416,10 +438,37 @@ func (s *scheduler) runDispatched(w *dispatchWorker, item dispatchItem, cpu *tas
 	}
 }
 
+// Give newly runnable work a regular selection even for a chain of yin calls.
+const continuationQuantum = 16
+
+// A real suspend(0) yields to all due work, including external completions
+// that only the catalog knows about. Do not change lanes or skip admission.
+func (s *scheduler) idleForYieldLocked(t *Task, catalog []*Task) bool {
+	if len(s.pending) != 0 {
+		return false
+	}
+	now := time.Now()
+	if s.waiting.Len() != 0 && s.waiting.Peek() != t && !s.waitingOrderLocked(s.waiting.Peek()).After(now) {
+		return false
+	}
+	for _, other := range catalog {
+		if other == nil || other == t || s.notDueInWaitingLocked(other, now) {
+			continue
+		}
+		if other.PendingReadier(now) == &t.State {
+			return false
+		}
+		if at := other.ReadyDeadline(now); !at.IsZero() && !at.After(now) {
+			return false
+		}
+	}
+	return true
+}
+
 // commitYieldUnheld reports whether t is a player's command whose slice just
 // ended at a yin() that yielded only to commit (task.State.MarkCommitYield)
 // and no task t forked or resumed holds its next slice back. Background loops
-// keep being requeued: one kept running commits far more often, and on
+// can roll over only in complete isolation. Under load, one kept running commits far more often, and on
 // Mongoose #0:server_started's commits change property slots, which fails
 // every concurrent commit that used the property memo (16p aborts 3.7% ->
 // 4.1-4.4%, goodput 3-4% lower). Such a yield is not a MOO suspension:
@@ -432,7 +481,7 @@ func (s *scheduler) runDispatched(w *dispatchWorker, item dispatchItem, cpu *tas
 // and without the scheduler mutex every readiness scan and slice handoff
 // needs.
 func (s *scheduler) commitYieldUnheld(t *Task) bool {
-	if !t.TakeCommitYield() || s.catalog == nil || !t.FromCommand {
+	if s.catalog == nil || !t.FromCommand {
 		return false
 	}
 	if !t.MayHoldReadier() {
@@ -462,6 +511,9 @@ func (s *scheduler) claimCommitYieldLocked(t *Task, claim func(*Task) bool) bool
 	}
 	if s.yieldHeldLocked(t) || t.Held() || !claim(t) {
 		return false
+	}
+	if s.inWaitingLocked(t) {
+		heap.Remove(&s.waiting, t.waitingMark.index)
 	}
 	delete(s.yieldBarriers, t)
 	return true
