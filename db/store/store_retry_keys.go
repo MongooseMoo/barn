@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/MongooseMoo/barn/internal/isolationprobe"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -89,6 +90,7 @@ func (q *retryKeyTable) reserve(ctx context.Context, keys []propertyWriteKey, st
 	q.mu.Unlock()
 	select {
 	case <-g.ready:
+		isolationprobe.Note("reserved-retry")
 		return g, nil
 	case <-ctx.Done():
 		q.mu.Lock()

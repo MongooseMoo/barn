@@ -193,6 +193,12 @@ func (tx *StoreTxn) validateLocationReadsLocked(first *types.ErrorCode) {
 
 func (tx *StoreTxn) validatePropertyReadsLocked(first *types.ErrorCode) {
 	for key, version := range tx.propertyReads.all {
+		if isolationprobe.Fault("mocc-skip-locked-validation") && tx.commitControl != nil && tx.commitControl.Retry != nil {
+			if _, held := tx.commitControl.predicted[propertyWriteKey(key)]; held {
+				isolationprobe.Fired("mocc-skip-locked-validation")
+				continue
+			}
+		}
 		if isolationprobe.Fault("property-reads") {
 			break
 		}
