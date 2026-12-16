@@ -38,7 +38,6 @@ func (slice *taskSliceExecution) BeginExternalIO(builtin string) bool {
 	slice.gate.release(tx)
 	tx.SetConflictSiteFunc(nil)
 	tx.Release()
-	ctx.SpentStoreTxn = tx
 	ctx.StoreTxn = s.store.DirectTxn()
 	t.CreatedForks = nil
 	builtins.FlushPendingEffects(s.session.NewExecution(ctx, &t.State))
@@ -49,8 +48,9 @@ func (slice *taskSliceExecution) BeginExternalIO(builtin string) bool {
 // this even for a suspend or an uncaught error: the task still owns its row.
 func (slice *taskSliceExecution) EndExternalIO(machine *vm.VM) {
 	ctx, s := slice.executionCtx, slice.runtime
-	ctx.StoreTxn = s.store.BeginSnapshotAfter(ctx.SpentStoreTxn)
-	ctx.SpentStoreTxn = nil
+	// runSliceAttempt retains its original pooled snapshot through the
+	// attempt's final observer. A suffix owns a fresh view, like renewal.
+	ctx.StoreTxn = s.store.BeginSnapshot(0)
 	ctx.StoreTxn.BindCommitControl(&slice.commitControl)
 	ctx.StoreTxn.SetConflictOrigin(slice.task.VerbLoc, slice.attempt+1)
 	s.installConflictSite(ctx, machine, machine.Ticks)

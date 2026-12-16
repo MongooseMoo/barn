@@ -12,9 +12,12 @@ import (
 // CommitPrefix serializes even a read-only prefix at the effect boundary.
 // The caller releases the snapshot before I/O and opens another on return.
 func (tx *StoreTxn) CommitPrefix() types.ErrorCode {
+	if tx.RequireReadTracking() {
+		return types.E_INVARG
+	}
 	tx.ioPrefix = true
 	if isolationprobe.Fault("split-slice-prefix-unvalidated") {
-		tx.propertyReads = nil // discard the pre-I/O observations in the held pair
+		tx.propertyReads = flatReads[propertyReadKey, uint64]{} // discard pre-I/O observations in the held pair
 	}
 	return tx.Commit()
 }

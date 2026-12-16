@@ -20,6 +20,12 @@ func publishOnCommit(ctx *Execution, publish func()) {
 		publish()
 		return
 	}
+	// A predicted read-only slice hasn't recorded the reads that determine
+	// what will be published. Rebuild them before allowing external output.
+	if ctx.StoreTxn.RequireReadTracking() {
+		ctx.ConflictRetryRequested = true
+		return
+	}
 	enqueuePendingEffect(ctx, task.PendingEffect{Kind: task.PendingEffectAsyncStart, Start: publish})
 }
 

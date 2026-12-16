@@ -511,7 +511,8 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 		"readTS":        fresh, "store": fresh, "released": fresh, "locked": fresh,
 		"slot":         fresh,                                   // The original slice retains ownership of its pooled storage.
 		"readOnlyMode": declines, "readOnlyEscalated": declines, // Hot reads require complete tracking.
-		"objects": restaged, "owned": restaged, "propertyWrites": restaged,
+		"ioPrefix": fresh, // Set only at commit. No renewal within a prefix commit.
+		"objects":  restaged, "owned": restaged, "propertyWrites": restaged,
 		"lastPropWrite": fresh, // Rebuilt or left empty after re-staging.
 		"scalarReads":   carried, "relationshipReads": carried, "childrenReads": carried, "propertyReads": carried,
 		"locationReads": carried,
