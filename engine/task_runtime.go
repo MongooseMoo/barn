@@ -45,14 +45,14 @@ const maxConflictRetryAttempts = 64
 // commit path.
 //
 // A second rule escalates sooner by wasted work instead of by count: see
-// escalateAfterWastedTicks. Either rule (or a slice with no restorable state)
-// takes the gate.
+// escalateAfterWastedTicks. A retry with known property conflicts can
+// reserve those keys first. Non-restorable slices always take the gate.
 const escalateAfterAttempts = 63
 
-// escalateAfterWastedTicks escalates a slice to the exclusive commit gate on
+// escalateAfterWastedTicks escalates a slice on
 // its next attempt once a single lost attempt executed at least this many
 // ticks (the same per-attempt count the conflict census sums as wasted ticks).
-// An expensive slice therefore loses at most once to a hot writer, while
+// The retry gets priority over writers of the lost properties, while
 // short tasks keep retrying optimistically up to escalateAfterAttempts.
 // Escalating every task at its second attempt serialized the 16p mix
 // (experiments/2026-09-01-escalate-at-2.md), so the threshold sits above
@@ -229,9 +229,10 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 	slice.taskCtx, slice.scope, slice.ownsScope, slice.completion = taskCtx, scope, ownsScope, completion
 	slice.started, slice.execReadyAt, slice.id, slice.timeline, slice.waits = started, execReadyAt, id, tl, waits
 	slice.commitControl = dbstore.CommitControl{
-		Context: taskCtx,
-		Waited:  slice.observeSharedWait,
-		Label:   dbstore.ConflictLabel{Obj: t.This, Verb: t.VerbName},
+		Foreground: t.FromCommand || scope.IsInput() || holdsCommand(t),
+		Context:    taskCtx,
+		Waited:     slice.observeSharedWait,
+		Label:      dbstore.ConflictLabel{Obj: t.This, Verb: t.VerbName},
 	}
 	defer tl.endSlice()
 	defer func() {

@@ -81,9 +81,8 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	// slice that cannot retry has exactly one defence against a lost commit —
 	// making the loss impossible — because the alternative is handing MOO code
 	// a frameless E_INVARG no serial execution produces (issue #296).
-	// A forked task's slice whose last attempt lost after wasting
-	// escalateAfterWastedTicks takes the gate too, so it does not lose that
-	// much work again. Commands keep retrying after individual losses, but a
+	// An expensive lost fork first reserves the properties it lost.
+	// Commands keep retrying after individual losses, but a
 	// sustained sequence of losses spends a larger cumulative budget.
 	// Input hooks such as user_connected and do_command block the same
 	// connection worker as a command until their first slice returns.
@@ -95,6 +94,23 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 		((t.FromCommand || scope.IsInput()) && (slice.rerunTicks >= commandBudget || slice.rerunVMWall >= escalateAfterCommandRetryWall))
 	if tl != nil {
 		tl.beginAttempt(time.Now())
+	}
+	// A property retry can run alongside unrelated commits. Never hold a
+	// reservation across admission, nested effect publication or suspension.
+	// On a single worker there is no other worker to protect against.
+	if wastedWork && !slice.commitControl.Foreground && retryState.canRetry && attempt < escalateAfterAttempts && s.scheduler.workers > 1 && !gate.held() {
+		if failed := t.ContextValue(); failed != nil {
+			guard, waitErr := failed.StoreTxn.ReserveConflicts(taskCtx, started.UnixNano(), t.ID)
+			if waitErr != nil {
+				t.SetState(task.TaskKilled)
+				return false, waitErr
+			}
+			if guard != nil {
+				slice.commitControl.Retry = guard
+				defer slice.releaseRetry()
+				wastedWork = false
+			}
+		}
 	}
 	if (attempt >= escalateAfterAttempts || !retryState.canRetry || wastedWork) && !gate.held() {
 		cause := gateCauseRetryBudget
@@ -418,6 +434,7 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	// Replay uses captured effect inputs, not this attempt's read cache. Release
 	// its timestamp before blocked output can hold back the history floor.
 	ctx.StoreTxn.Release()
+	slice.releaseRetry()
 	if committed {
 		t.CreatedForks = nil
 		builtins.FlushPendingEffects(s.session.NewExecution(ctx, &t.State))

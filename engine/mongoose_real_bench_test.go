@@ -689,6 +689,27 @@ func TestMongooseRealWorkload(t *testing.T) {
 		<-schedDone
 	}()
 
+	// DispatchReady above is already driving the queue. Runtime.Eval also
+	// drives it synchronously, joining every ready background task after a
+	// suspension. In a busy world that makes setup wait minutes for unrelated
+	// work even after the placement has finished. Use the connection path.
+	setupEval := func(source string) EvalOutcome {
+		done := make(chan EvalOutcome, 1)
+		running := s.StartEval(2, strings.Split(source, "\n"), func(out EvalOutcome) { done <- out }, nil)
+		if running == nil {
+			return <-done
+		}
+		select {
+		case outcome := <-done:
+			return outcome
+		case <-running.KillContext().Done():
+			t.Fatal("setup eval killed")
+		case <-t.Context().Done():
+			t.Fatal("setup eval canceled")
+		}
+		return EvalOutcome{}
+	}
+
 	// Mirror server boot's #0:server_started (server.go callServerStarted) —
 	// it activates services including $sql_utils, which opens the SQLite
 	// handles ($sound_handler etc.). Without it, every `say` raises
@@ -752,7 +773,7 @@ func TestMongooseRealWorkload(t *testing.T) {
 			"endfor",
 			"return {length(repaired), repaired};",
 		}, "\n")
-		homeOutcome := s.Eval(2, strings.Split(homeRepair, "\n"))
+		homeOutcome := setupEval(homeRepair)
 		homeOut := homeOutcome.CommandOutput()
 		if !strings.HasPrefix(homeOut, "{1, {") {
 			t.Fatalf("snapshot home repair failed: %s native=%q stack=%s home_read=%s", homeOut, homeOutcome.Result.ErrorMessage(), realCommandFrames(homeOutcome.Result.CallStack), mongooseHomeRepairReadFailure(homeOutcome.Result))
@@ -760,7 +781,7 @@ func TestMongooseRealWorkload(t *testing.T) {
 		t.Logf("snapshot home repair (as #2) {count, players moved to $player_start}: %s", homeOut)
 		var out string
 		for attempt := 0; attempt < 60; attempt++ {
-			out = s.EvalCommandOutput(2, repair)
+			out = setupEval(repair).CommandOutput()
 			if strings.HasPrefix(out, "{1, {1,") {
 				break
 			}
@@ -782,7 +803,7 @@ func TestMongooseRealWorkload(t *testing.T) {
 			t.Fatalf("BARN_MONGOOSE_MOO_PATCH: %v", err)
 		}
 		t.Logf("MOO patch %s sha256=%x", path, sha256.Sum256(src))
-		outcome := s.Eval(2, strings.Split(string(src), "\n"))
+		outcome := setupEval(string(src))
 		out := outcome.CommandOutput()
 		if outcome.Panic != nil || len(outcome.Diagnostics) > 0 ||
 			outcome.Result.Flow == types.FlowException || !outcome.Result.Val.Truthy() {
@@ -848,7 +869,7 @@ func TestMongooseRealWorkload(t *testing.T) {
 			break
 		}
 		window := rooms[next:min(next+50, len(rooms))]
-		out := s.EvalCommandOutput(2, strings.Join([]string{
+		out := setupEval(strings.Join([]string{
 			"ids = " + objRefs(window) + ";",
 			"p = #" + strconv.FormatInt(int64(pid), 10) + ";",
 			"for i in [1..length(ids)]",
@@ -859,7 +880,7 @@ func TestMongooseRealWorkload(t *testing.T) {
 			"  endif",
 			"endfor",
 			"return 0;",
-		}, "\n"))
+		}, "\n")).CommandOutput()
 		var got int
 		if _, err := fmt.Sscanf(out, "{1, %d}", &got); err != nil {
 			t.Fatalf("separate rooms: placing #%d: %s", pid, out)

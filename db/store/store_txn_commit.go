@@ -318,6 +318,11 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 	}
 	// Publishing staged writes changes the world the memo described.
 	tx.invalidateResolveCaches()
+	// Wait before taking the gate. The retry can itself reach an effect
+	// boundary and need the gate exclusively.
+	if err := tx.waitForRetryKeys(); err != nil {
+		return tx.markTerminal(types.E_INTRPT)
+	}
 	// Ordinary commits hold the escalation gate shared for the whole
 	// validate+apply window; an escalated attempt's txn (gateExempt) skips it
 	// because its runtime already holds the gate exclusively. Outermost by

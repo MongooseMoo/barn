@@ -587,9 +587,11 @@ func (tx *StoreTxn) SetCommitWaitObserver(waited func(wait time.Duration, blocke
 // identity owned by one execution slice. It lives until the slice's last
 // transaction has been released, including replacements created by renewal.
 type CommitControl struct {
-	Context context.Context
-	Waited  func(wait time.Duration, blocked bool)
-	Label   ConflictLabel
+	Context    context.Context
+	Retry      *RetryGuard
+	Foreground bool
+	Waited     func(wait time.Duration, blocked bool)
+	Label      ConflictLabel
 }
 
 // BindCommitControl supplies the reusable execution slice state without
