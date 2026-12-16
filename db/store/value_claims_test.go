@@ -177,6 +177,25 @@ func TestSharedMemoClearIntermediateCut(t *testing.T) {
 	}
 }
 
+func TestSharedMemoChurnThenNearerVerb(t *testing.T) {
+	s, tx := memoUserTxn(t)
+	defer tx.Release()
+	if _, ec := s.DirectTxn().CreateObject(nil, 0, false); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if _, id := lookTimes(t, tx, 1); id != 0 || !tx.usedVerbMemo || tx.verbScans.len() != 0 {
+		t.Fatalf("unrelated creation discarded memo, definer #%d", id)
+	}
+	addVerbT(t, s, 1, []string{"look"}, VerbRead|VerbExecute)
+	if _, id := lookTimes(t, tx, 1); id != 0 || tx.verbScans.len() != 3 {
+		t.Fatalf("changed path resolved to #%d with %d scans", id, tx.verbScans.len())
+	}
+	mustOK(t, tx.SetPropertyValue(2, "p", types.NewInt(1)))
+	if tx.Commit() == types.E_NONE {
+		t.Fatal("committed after a nearer verb was added")
+	}
+}
+
 func TestSharedMemoDuringObjectChurn(t *testing.T) {
 	s := propMemoStore(t)
 	addVerbT(t, s, 0, []string{"look"}, VerbRead|VerbExecute)

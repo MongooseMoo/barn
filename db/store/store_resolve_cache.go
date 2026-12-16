@@ -560,7 +560,20 @@ func (tx *StoreTxn) lookupVerbDispatchMemo(key verbResolveKey, local verbResolve
 	}
 	// Read the entry before the clock. A concurrent publisher can replace
 	// the shared entry with one newer than this snapshot.
-	if !entry.validateAt(tx, s.dispatch.shapeChangeTS.Load(), func(through uint64) bool {
+	last := s.dispatch.shapeChangeTS.Load()
+	if !entry.validateAt(tx, last, func(through uint64) bool {
+		// A lookup after an edit on this path must walk the old snapshot
+		// and record its exact scans, invalidating any call-site copy.
+		// The snapshot alone cannot reveal the concurrent edit. Verb and
+		// child stamps advance even when the edit was later undone.
+		if tx.readTS < last {
+			if !tx.locked {
+				shard := s.mu.lockReader()
+				defer shard.RUnlock()
+			}
+			_, changed := entry.changedAncestor(through, s.liveObjectLocked, true)
+			return changed
+		}
 		// Numbered creation changes the child set of its parents. Rebuild
 		// shared paths touching those objects, without aborting transactions
 		// that already observed the same upward dispatch path.
