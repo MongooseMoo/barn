@@ -27,7 +27,7 @@ func TestConflictCensusWastedTicksAreTheRerunAttempts(t *testing.T) {
 		{"fresh", loop + `x = #0.v; conflict_once(); #0.v = x + 1; return 0;`, true},
 		{"after_fork", loop + `fork (0) endfork; ` + loop + `x = #0.v; conflict_once(); #0.v = x + 1; return 0;`, true},
 		{"resumed", `for i in [1..3000] endfor; suspend(0); ` + loop + `x = #0.v; conflict_once(); #0.v = x + 1; return 0;`, false},
-		{"boundary", loop + `x = #0.v; conflict_once(); server_log("effect"); #0.v = x + 1; return 0;`, false},
+		{"boundary", loop + `x = #0.v; conflict_once(); verb_cache_stats(); #0.v = x + 1; return 0;`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := newConflictTestStore(t)

@@ -140,7 +140,7 @@ func TestRunGCValidationConflictDoesNotRecycleNewPersistentRoot(t *testing.T) {
 	t.Cleanup(func() { removeTasksForOwner(rt, 0) })
 	// The competing writer is a direct live-store mutation, the one kind of
 	// interleaving that bypasses the commit gate. The task passes its
-	// irreversible-effect boundary first (server_log below, which publishes
+	// irreversible-effect boundary first (verb_cache_stats below, which publishes
 	// nothing yet) and holds that gate exclusively from there, so an ordinary
 	// commit could not interleave; only a live mutation can still move the read
 	// set between the staged write and run_gc's renew, which is exactly the
@@ -156,7 +156,7 @@ func TestRunGCValidationConflictDoesNotRecycleNewPersistentRoot(t *testing.T) {
 	}
 
 	program := compileTestProgram(t, rt.registry, fmt.Sprintf(
-		"server_log(\"run_gc conflict\"); #%d.subject = 0; mutate_subject_b_live(); run_gc(); return 1;",
+		"verb_cache_stats(); #%d.subject = 0; mutate_subject_b_live(); run_gc(); return 1;",
 		class,
 	))
 	taskID := rt.CreateBackgroundTask(0, program, 0)

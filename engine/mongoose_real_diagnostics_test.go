@@ -19,7 +19,7 @@ func TestMongooseHomeRepairReadRetainsInvalidReceiver(t *testing.T) {
 	s := NewRuntime(store)
 	defer s.Stop()
 
-	bad := s.Eval(2, []string{"p = #999999;", mongooseHomeRepairRead, "return h;"})
+	bad := s.Eval(2, []string{strings.Replace(mongooseHomeRepair, "players()", "{#999999}", 1)})
 	if bad.Result.Flow != types.FlowException || bad.Result.Error != types.E_INVIND {
 		t.Fatalf("invalid receiver returned %s, want E_INVIND", bad.CommandOutput())
 	}
@@ -29,7 +29,8 @@ func TestMongooseHomeRepairReadRetainsInvalidReceiver(t *testing.T) {
 	if got := bad.CommandOutput(); strings.Contains(got, "999999") {
 		t.Fatalf("rendered eval leaked the private receiver: %s", got)
 	}
-	missing := s.Eval(2, []string{"p = create($nothing);", mongooseHomeRepairRead, "return h == $nothing;"})
+	probe := strings.Replace(mongooseHomeRepair, "players()", "{create($nothing)}", 1)
+	missing := s.Eval(2, []string{strings.Replace(probe, "return {length(repaired), repaired};", "return h == $nothing && !repaired;", 1)})
 	if got := missing.CommandOutput(); got != "{1, 1}" {
 		t.Fatalf("missing home returned %s, want unchanged fallback", got)
 	}

@@ -9,7 +9,13 @@ import (
 	"github.com/MongooseMoo/barn/vm"
 )
 
+func (slice *taskSliceExecution) releaseRetry() {
+	slice.commitControl.Retry.Release()
+	slice.commitControl.Retry = nil
+}
+
 func (slice *taskSliceExecution) beforeIrreversibleEffect(builtin string) bool {
+	slice.releaseRetry()
 	s, t, ctx, gate := slice.runtime, slice.task, slice.executionCtx, &slice.gate
 	if t.playback != nil {
 		t.playback.tape.Refuse("external effects")
@@ -58,7 +64,7 @@ func (slice *taskSliceExecution) beforeIrreversibleEffect(builtin string) bool {
 // would deadlock every admitted committer, and a sweep's :recycle hooks
 // commit. A borrowed scope is its owner's to lend.
 func (slice *taskSliceExecution) preemptVM(machine *vm.VM) {
-	if slice.gate.held() {
+	if slice.gate.held() || slice.commitControl.Retry != nil {
 		return
 	}
 	t := slice.task

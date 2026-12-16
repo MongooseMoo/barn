@@ -98,8 +98,8 @@ func (s *Runtime) RunServerVerbTaskWithArgstr(objID types.ObjID, verbName string
 	return s.runServerVerbTask(objID, verbName, args, player, argstr, onStart, nil, false)
 }
 
-// CommandWorker executes a connection's consecutive commands synchronously
-// on their input goroutine. Close it before the connection waits for input.
+// CommandWorker waits for each command slice before accepting the next.
+// Close the fallback clock before the connection waits for input.
 type CommandWorker struct {
 	runtime  *Runtime
 	cpu      task.CPUWorker
@@ -134,7 +134,7 @@ func (w *CommandWorker) Close() {
 
 func (w *CommandWorker) RunDoCommand(handler types.ObjID, args []types.Value, player types.ObjID, argstr string, onStart func(int64)) (types.Result, error) {
 	_, result, err := w.runtime.launchServerVerbTask(handler, "do_command", args, player, argstr,
-		serverHookOptions{cpu: w.clock(), onStart: onStart})
+		serverHookOptions{worker: w, onStart: onStart})
 	return result, err
 }
 
@@ -171,7 +171,7 @@ func (s *Runtime) CreateLoginHookTask(objID types.ObjID, verbName string, args [
 
 type serverHookOptions struct {
 	scope         *admission.Scope
-	cpu           *task.CPUWorker
+	worker        *CommandWorker
 	system, login bool
 	onStart       func(int64)
 	onComplete    func(types.Result)
@@ -183,7 +183,7 @@ func (s *Runtime) escapeServerHookArguments(args []types.Value) {
 	}
 }
 
-// launchServerVerbTask runs the hook on the caller's goroutine through its
+// launchServerVerbTask waits synchronously for the hook through its
 // first slice, and leaves a suspended task registered for the scheduler.
 func (s *Runtime) launchServerVerbTask(objID types.ObjID, verbName string, args []types.Value, player types.ObjID, argstr string, options serverHookOptions) (*Task, types.Result, error) {
 	if !options.login {
@@ -246,7 +246,12 @@ func (s *Runtime) launchServerVerbTask(objID types.ObjID, verbName string, args 
 
 	// Return this slice's outcome; a worker may already have resumed a
 	// suspended hook and replaced its stored task result.
-	result, err := s.runTaskAdmittedWithContext(t, scope, ownsScope, nil, nil, options.cpu)
+	var result types.Result
+	if options.worker != nil || ownsScope && verbName == "do_command" && !options.login && !options.system {
+		result, err = s.runCommandSlice(t, scope, options.worker)
+	} else {
+		result, err = s.runTaskAdmitted(t, scope, ownsScope)
+	}
 	if err == nil || options.login {
 		s.settleTaskResult(t, err)
 	}

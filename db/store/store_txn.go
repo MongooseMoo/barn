@@ -49,6 +49,7 @@ type txnStagedWrites struct {
 	verbDeletes               []verbDelete
 	createdObjects            map[types.ObjID]*Object
 	createdOver               map[types.ObjID]*Object // numbered tombstones the staged creates may replace
+	createdWaifs              []types.WeakWaif
 	recycleWrites             map[types.ObjID]bool
 }
 
@@ -81,12 +82,14 @@ func (s *txnStagedWrites) clear() {
 	s.verbDeletes = s.verbDeletes[:0]
 	clear(s.createdObjects)
 	clear(s.createdOver)
+	s.createdWaifs = nil
 	clear(s.recycleWrites)
 }
 
 // txnMeta holds cold per-transaction metadata (escalation grants, commit hooks,
 // memo hit lists, conflicts, and conflict labels) lazily.
 type txnMeta struct {
+	recycledReads []recycledRead
 	// playersReadThrough advances across this transaction's own coarse player
 	// mutations without replacing the timestamp used to read other objects.
 	playersReadThrough uint64
@@ -190,6 +193,8 @@ type StoreTxn struct {
 	// externalRead is set once the txn has read external state at external
 	// write epoch externalEpoch (store_external_reads.go).
 	externalRead bool
+	// A read-only I/O prefix must validate before its effects are released.
+	ioPrefix bool
 	// overlapsHold is set when the snapshot may include part of an attempt
 	// that held the commit gate exclusively and had not yet committed: its
 	// boundary publications and live mutations are visible at once, its later
@@ -477,7 +482,7 @@ func (tx *StoreTxn) HasWrites() bool {
 // transaction whose own attempt holds the gate (gateExempt) is exempt: nothing
 // else commits before it.
 func (tx *StoreTxn) mustValidateReads() bool {
-	return tx.readOnlyEscalated || tx.externalRead || (tx.overlapsHold && !tx.gateExempt && tx.readPublishedAfter(tx.holdClockVal()))
+	return tx.readOnlyEscalated || tx.externalRead || tx.ioPrefix || tx.hasRecycledReads() || (tx.overlapsHold && !tx.gateExempt && tx.readPublishedAfter(tx.holdClockVal()))
 }
 
 // readPublishedAfter reports whether any read recorded in the read set saw a
@@ -592,9 +597,12 @@ func (tx *StoreTxn) SetCommitWaitObserver(waited func(wait time.Duration, blocke
 // identity owned by one execution slice. It lives until the slice's last
 // transaction has been released, including replacements created by renewal.
 type CommitControl struct {
-	Context context.Context
-	Waited  func(wait time.Duration, blocked bool)
-	Label   ConflictLabel
+	Context    context.Context
+	Retry      *RetryGuard
+	predicted  map[propertyWriteKey]struct{}
+	Foreground bool
+	Waited     func(wait time.Duration, blocked bool)
+	Label      ConflictLabel
 }
 
 // BindCommitControl supplies the reusable execution slice state without

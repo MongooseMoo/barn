@@ -44,7 +44,10 @@ type sessionRuntime struct {
 		mu       sync.Mutex
 		byPlayer map[types.ObjID][]string
 	}
-	heldHTTPInput struct {
+	// Blocking read and read_http compete for the same connection. Keep
+	// their check and registration atomic without holding the store gate.
+	readerRegistration sync.Mutex
+	heldHTTPInput      struct {
 		mu       sync.Mutex
 		byPlayer map[types.ObjID]*httpHeldInput
 	}

@@ -184,7 +184,14 @@ const (
 	// Deferring the launch to the commit keeps the operation from running for a
 	// task attempt whose transaction is then discarded and re-executed.
 	PendingEffectAsyncStart
+	PendingEffectConnectionOption
 )
+
+type PendingConnectionOption struct {
+	ID    int64
+	Name  string
+	Value types.Value
+}
 
 type PendingEffect struct {
 	Kind             PendingEffectKind
@@ -193,6 +200,7 @@ type PendingEffect struct {
 	BootPlayer       types.ObjID
 	ServerOptions    *PendingServerOptions // shared with Context.ServerOptions until flushed
 	Start            func()                // PendingEffectAsyncStart: launches the operation
+	Option           *PendingConnectionOption
 }
 
 type PendingServerOptions struct {

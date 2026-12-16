@@ -449,10 +449,10 @@ def effects_code(txn, layout, op_id):
     """An effects transaction.
 
     h = E.hot is read first; notify(R, "<prefix> <op> pre") is deferred to
-    commit. A boundary transaction then writes E.pre and calls
-    set_connection_option(C, "flush-command", ...): a stale hot read makes
-    the attempt re-run before the option is set, and the boundary publishes
-    E.pre and so flushes the pre notification there. The row micro-ops follow
+    commit. A boundary transaction writes E.pre and stages flush-command.
+    The subsequent keep-alive operation crosses the actual TCP socket
+    boundary. A stale hot read must retry before either option takes effect.
+    A successful prefix publishes E.pre and the pre notification. The row micro-ops follow
     the boundary, so every row write publishes at the final commit and the
     transaction stays atomic for Elle. Last, E.hot = h + 1 and the post
     notification. The receiver's lines, not notify's return value, establish
@@ -465,7 +465,12 @@ def effects_code(txn, layout, op_id):
     statements = ["out = {};", f"h = {obj}.hot;", f'notify({receiver}, "{EFFECT_PREFIX} {op_id} pre");']
     if boundary_op(op_id):
         statements += [f"{obj}.pre = {op_id};",
-                       f'set_connection_option({option}, "flush-command", "{EFFECT_PREFIX}-{op_id}");']
+                       f'set_connection_option({option}, "flush-command", "{EFFECT_PREFIX}-{op_id}");',
+                       f'set_connection_option({option}, "keep-alive", 0);']
+    elif op_id % 8 == 0:
+        # Leave a pending notify on a real read while a fast peer commits.
+        # At 20 ops/s a tiny command can otherwise finish between arrivals.
+        statements.extend(_dwell(32))
     for mop in txn:
         if not (isinstance(mop, list) and len(mop) == 3 and type(mop[1]) is int and family_of(mop[1]) == "effects"):
             raise ValueError(f"effects transaction holds a micro-operation {mop!r} outside the effects family")

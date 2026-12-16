@@ -199,6 +199,8 @@ func printProfiles(out, errOut io.Writer, registry profile.Registry) {
 
 // Config describes one Barn invocation independently of command-line parsing.
 type Config struct {
+	// AfterLoad lets an embedded caller prepare a disposable world before startup.
+	AfterLoad                                                                  func(*server.Server) error
 	DatabasePath                                                               string
 	WASMDirectory                                                              string
 	Port                                                                       int
@@ -226,6 +228,7 @@ type Config struct {
 	CheckpointInterval                                                         int
 	PromoteNumbers                                                             bool
 	OutboundProvided, NoOutboundProvided, Outbound, NoOutbound                 bool
+	LoopbackListeners                                                          bool
 }
 
 func DefaultConfig() Config {
@@ -274,6 +277,7 @@ func Run(ctx context.Context, cfg Config, out, errOut io.Writer) error {
 	if cfg.NoOutboundProvided && cfg.NoOutbound {
 		options.OutboundNetwork = false
 	}
+	options.LoopbackListeners = cfg.LoopbackListeners
 	if cfg.PromoteNumbers {
 		options.PromoteNumbers = true
 	}
@@ -458,6 +462,12 @@ func Run(ctx context.Context, cfg Config, out, errOut io.Writer) error {
 	if err := srv.LoadDatabase(); err != nil {
 		state.Failed()
 		return fmt.Errorf("load database: %w", err)
+	}
+	if cfg.AfterLoad != nil {
+		if err := cfg.AfterLoad(srv); err != nil {
+			state.Failed()
+			return err
+		}
 	}
 	watchCtx, stopWatch := context.WithCancel(ctx)
 	defer stopWatch()

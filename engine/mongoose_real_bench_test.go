@@ -17,6 +17,8 @@ package engine
 // Gated behind BARN_MONGOOSE_BENCH=1. Knobs:
 //   BARN_MONGOOSE_DB          database path (default ../mongoose.db.new)
 //   BARN_MONGOOSE_PLAYERS     comma list of concurrency levels (default 1,4,16)
+//   BARN_MONGOOSE_RESIDENTS=1 use real players already alone in leaf rooms
+//                             and set home there instead of relocating them
 //   BARN_MONGOOSE_WARMUP      warm-up window   (default 2s)
 //   BARN_MONGOOSE_MEASURE     measure window   (default 8s)
 //   BARN_MONGOOSE_FLIGHT_RECORDER=1 records the Go trace window without writing snapshots
@@ -48,6 +50,7 @@ package engine
 import (
 	"context"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -235,13 +238,10 @@ func realCommandFrames(stack []types.ActivationFrame) string {
 	return string(encoded)
 }
 
-// Sample the receiver only on the failing property read. Preserve the original
-// exception, including its traceback, in a payload for the private failure log.
-const mongooseHomeRepairRead = "  try\n" +
-	"    h = `p.home ! E_PROPNF => $nothing';\n" +
-	"  except error (E_INVIND)\n" +
-	"    raise(error[1], error[2], {\"home read\", p, valid(p), error});\n" +
-	"  endtry"
+// The TCP and in-process benchmarks repair the same disposable homes.
+//
+//go:embed testdata/mongoose_home_repair.moo
+var mongooseHomeRepair string
 
 func mongooseHomeRepairReadFailure(result types.Result) string {
 	if result.Error == types.E_INVIND && result.Val.Type() == types.TYPE_LIST && result.Val.Len() == 4 {
@@ -689,6 +689,27 @@ func TestMongooseRealWorkload(t *testing.T) {
 		<-schedDone
 	}()
 
+	// DispatchReady above is already driving the queue. Runtime.Eval also
+	// drives it synchronously, joining every ready background task after a
+	// suspension. In a busy world that makes setup wait minutes for unrelated
+	// work even after the placement has finished. Use the connection path.
+	setupEval := func(source string) EvalOutcome {
+		done := make(chan EvalOutcome, 1)
+		running := s.StartEval(2, strings.Split(source, "\n"), func(out EvalOutcome) { done <- out }, nil)
+		if running == nil {
+			return <-done
+		}
+		select {
+		case outcome := <-done:
+			return outcome
+		case <-running.KillContext().Done():
+			t.Fatal("setup eval killed")
+		case <-t.Context().Done():
+			t.Fatal("setup eval canceled")
+		}
+		return EvalOutcome{}
+	}
+
 	// Mirror server boot's #0:server_started (server.go callServerStarted) —
 	// it activates services including $sql_utils, which opens the SQLite
 	// handles ($sound_handler etc.). Without it, every `say` raises
@@ -742,17 +763,7 @@ func TestMongooseRealWorkload(t *testing.T) {
 		// Repair every such player, once, to the designated player start. A
 		// missing accept verb refuses, as in move(). A player object with no
 		// home property (#10244, a nameless #5 child at #-1) has no home to refuse it.
-		homeRepair := strings.Join([]string{
-			"repaired = {};",
-			"for p in (players())",
-			mongooseHomeRepairRead,
-			"  if (typeof(h) == OBJ && valid(h) && h != $player_start && !`h:accept(p) ! E_VERBNF => 0' && $player_start:accept(p))",
-			"    p.home = $player_start; repaired = {@repaired, p};",
-			"  endif",
-			"endfor",
-			"return {length(repaired), repaired};",
-		}, "\n")
-		homeOutcome := s.Eval(2, strings.Split(homeRepair, "\n"))
+		homeOutcome := setupEval(mongooseHomeRepair)
 		homeOut := homeOutcome.CommandOutput()
 		if !strings.HasPrefix(homeOut, "{1, {") {
 			t.Fatalf("snapshot home repair failed: %s native=%q stack=%s home_read=%s", homeOut, homeOutcome.Result.ErrorMessage(), realCommandFrames(homeOutcome.Result.CallStack), mongooseHomeRepairReadFailure(homeOutcome.Result))
@@ -760,7 +771,7 @@ func TestMongooseRealWorkload(t *testing.T) {
 		t.Logf("snapshot home repair (as #2) {count, players moved to $player_start}: %s", homeOut)
 		var out string
 		for attempt := 0; attempt < 60; attempt++ {
-			out = s.EvalCommandOutput(2, repair)
+			out = setupEval(repair).CommandOutput()
 			if strings.HasPrefix(out, "{1, {1,") {
 				break
 			}
@@ -782,7 +793,7 @@ func TestMongooseRealWorkload(t *testing.T) {
 			t.Fatalf("BARN_MONGOOSE_MOO_PATCH: %v", err)
 		}
 		t.Logf("MOO patch %s sha256=%x", path, sha256.Sum256(src))
-		outcome := s.Eval(2, strings.Split(string(src), "\n"))
+		outcome := setupEval(string(src))
 		out := outcome.CommandOutput()
 		if outcome.Panic != nil || len(outcome.Diagnostics) > 0 ||
 			outcome.Result.Flow == types.FlowException || !outcome.Result.Val.Truthy() {
@@ -815,6 +826,12 @@ func TestMongooseRealWorkload(t *testing.T) {
 		t.Fatalf("separate rooms: #0.room = %v, %v", roomVal, ec)
 	}
 	var rooms []types.ObjID
+	// Slow movement callbacks during setup can take minutes per rejected
+	// player. Keep the original placement benchmark as the default. The
+	// resident cohort uses the same separate-room invariant and command mix,
+	// without running a long movement workload before measurement.
+	residents := os.Getenv("BARN_MONGOOSE_RESIDENTS") == "1"
+	private := make(map[types.ObjID]types.ObjID)
 	queue := []types.ObjID{roomVal.Obj()}
 	seen := map[types.ObjID]bool{roomVal.Obj(): true}
 	for i := 0; i < len(queue); i++ {
@@ -831,7 +848,19 @@ func TestMongooseRealWorkload(t *testing.T) {
 			continue
 		}
 		contents, _ := dt.Contents(queue[i])
-		if !slices.ContainsFunc(contents, func(id types.ObjID) bool { return isPlayer[id] }) {
+		if residents {
+			var alone types.ObjID
+			count := 0
+			for _, id := range contents {
+				if isPlayer[id] {
+					alone = id
+					count++
+				}
+			}
+			if count == 1 {
+				private[alone] = queue[i]
+			}
+		} else if !slices.ContainsFunc(contents, func(id types.ObjID) bool { return isPlayer[id] }) {
 			rooms = append(rooms, queue[i])
 		}
 	}
@@ -844,11 +873,35 @@ func TestMongooseRealWorkload(t *testing.T) {
 	next := 0
 	var placed, skipped []types.ObjID
 	for _, pid := range candidates {
+		if residents {
+			if len(placed) == maxLevel {
+				break
+			}
+			if room, ok := private[pid]; ok {
+				// Some player-flagged objects are test fixtures. Their capture
+				// verbs reject ordinary player output. Select the native player
+				// delivery path before issuing any commands, never by results.
+				out := setupEval(fmt.Sprintf(`p = #%d;
+if (respond_to(p, "tell") != respond_to($player, "tell")) return -1; endif
+if (p.location != #%d) return 0; endif
+p.home = p.location;
+return p.home == p.location;`, pid, room))
+				if out.Result.Flow == types.FlowReturn && out.Result.Val.Type() == types.TYPE_INT && out.Result.Val.Int() == -1 {
+					skipped = append(skipped, pid)
+					continue
+				}
+				if out.Result.Flow == types.FlowException || !out.Result.Val.Truthy() {
+					t.Fatalf("setting home for #%d in #%d: %s", pid, room, out.CommandOutput())
+				}
+				placed = append(placed, pid)
+			}
+			continue
+		}
 		if len(placed) == maxLevel || next >= len(rooms) {
 			break
 		}
 		window := rooms[next:min(next+50, len(rooms))]
-		out := s.EvalCommandOutput(2, strings.Join([]string{
+		out := setupEval(strings.Join([]string{
 			"ids = " + objRefs(window) + ";",
 			"p = #" + strconv.FormatInt(int64(pid), 10) + ";",
 			"for i in [1..length(ids)]",
@@ -859,7 +912,7 @@ func TestMongooseRealWorkload(t *testing.T) {
 			"  endif",
 			"endfor",
 			"return 0;",
-		}, "\n"))
+		}, "\n")).CommandOutput()
 		var got int
 		if _, err := fmt.Sscanf(out, "{1, %d}", &got); err != nil {
 			t.Fatalf("separate rooms: placing #%d: %s", pid, out)
@@ -875,8 +928,12 @@ func TestMongooseRealWorkload(t *testing.T) {
 		t.Fatalf("separate rooms: placed %d players, need %d (skipped %v, %d candidate rooms)", len(placed), maxLevel, skipped, len(rooms))
 	}
 	candidates = placed
-	t.Logf("separate rooms: %d players placed in their own rooms (%d of %d candidate rooms tried) in %s; skipped, refused by a whole window: %v",
-		len(placed), next, len(rooms), time.Since(placeStart).Round(time.Millisecond), skipped)
+	if residents {
+		t.Logf("resident cohort from %d private rooms in %s: %v; custom tell handlers: %v", len(private), time.Since(placeStart).Round(time.Millisecond), placed, skipped)
+	} else {
+		t.Logf("separate rooms: %d players placed in their own rooms (%d of %d candidate rooms tried) in %s; skipped, refused by a whole window: %v",
+			len(placed), next, len(rooms), time.Since(placeStart).Round(time.Millisecond), skipped)
+	}
 	totalWeight := 0
 	for _, sh := range realShapes {
 		totalWeight += sh.weight

@@ -10,6 +10,29 @@ func enqueuePendingEffect(ctx *Execution, effect task.PendingEffect) {
 	ctx.PendingEffects = append(ctx.PendingEffects, effect)
 }
 
+// publishOnCommit preserves call order with notify and other pending effects.
+// Standalone calls have no transaction owner to drain the queue.
+func publishOnCommit(ctx *Execution, builtin string, publish func()) types.Result {
+	if ctx.Context == nil || ctx.StoreTxn == nil || ctx.StoreTxn.IsDirect() {
+		if !beginIrreversible(ctx, builtin) {
+			return abortedAttempt()
+		}
+		if ctx.Context != nil {
+			ctx.IrreversibleSideEffect = true
+		}
+		publish()
+		return types.Ok(types.NewInt(0))
+	}
+	// A predicted read-only slice hasn't recorded the reads that determine
+	// what will be published. Rebuild them before allowing external output.
+	if ctx.StoreTxn.RequireReadTracking() {
+		ctx.ConflictRetryRequested = true
+		return abortedAttempt()
+	}
+	enqueuePendingEffect(ctx, task.PendingEffect{Kind: task.PendingEffectAsyncStart, Start: publish})
+	return types.Ok(types.NewInt(0))
+}
+
 // pendingServerOptions returns the task-local view of $server_options a task
 // acquired by reloading before its writes committed, or nil when the
 // session-wide cache applies. Readers of any server option consult it first so
@@ -130,7 +153,7 @@ func FlushPendingEffects(ctx *Execution) {
 			if snapshot != nil && snapshot.ProtectedBuiltins != nil {
 				ctx.Session.applyProtectedBuiltins(snapshot.ProtectedBuiltins)
 			}
-		case task.PendingEffectAsyncStart:
+		case task.PendingEffectAsyncStart, task.PendingEffectConnectionOption:
 			if effect.Start != nil {
 				effect.Start()
 			}

@@ -681,8 +681,9 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 			suspended = state.InputSuspended()
 		}
 		connectionID := conn.ConnectionID()
-		holdInput = ctx.Session.ConnectionOptionTruthy(connectionID, "hold-input")
-		disableOOB = ctx.Session.ConnectionOptionTruthy(connectionID, "disable-oob")
+		hold, _ := connectionOption(ctx, connectionID, "hold-input")
+		disable, _ := connectionOption(ctx, connectionID, "disable-oob")
+		holdInput, disableOOB = hold.Truthy(), disable.Truthy()
 		if observer, ok := hostOf(ctx).InputForcer.(queueInputObserver); ok {
 			inputBytes, usage = observer.QueueInputInfo(target, connectionID)
 		}

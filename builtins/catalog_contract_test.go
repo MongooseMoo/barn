@@ -40,7 +40,11 @@ func TestNativeCatalogPreservesHistoricalContract(t *testing.T) {
 	// optional object argument. The public type code and native ID stay the same.
 	// reset_max_object became ImplementationOwned so its wizard check runs
 	// before the builtin crosses the coarse mutation boundary.
-	const expected = "6f2078d0fbf826de6ef27487b171bdf3ef93c8bd975321d73d99ac336a913892"
+	// force_input and flush_input are transactional. set_connection_option
+	// owns the boundary for synchronous kernel configuration.
+	// listen, read_http and sqlite_close own their I/O boundaries so refused
+	// operations do not prematurely publish a prefix.
+	const expected = "3580e923085730915f94a49abe84878273761eb9e0ef630f000c08cbb2575157"
 	type contract struct {
 		Name       string
 		Signature  *Signature

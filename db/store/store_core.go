@@ -410,6 +410,7 @@ type lockedPropPool struct {
 type Store struct {
 	sliceSnapshots sync.Pool // *sliceStorage exclusively owned by a runtime attempt
 	mu             shardedRWMutex
+	retryKeys      retryKeyTable
 	// commitMu serializes decentralized commits. It is taken inside
 	// store.mu.RLock and held from read-set validation through the publication
 	// of every image and the clock store that makes them visible, so no commit

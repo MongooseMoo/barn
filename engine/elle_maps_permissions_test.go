@@ -23,7 +23,7 @@ func elleMapPermissionHistories(t *testing.T, store *dbstore.Store, recorder *el
 	t.Helper()
 	fault := isolationprobe.ActiveFault()
 	switch fault {
-	case "", "map-key-metadata", "map-key-presence", "map-key-whole-read", "map-alias-escape", "map-key-delete-rebase", "map-nested-rebase", "list-delta-rebase", "list-delta-escape", "counter-delta-rebase", "predicate-revalidate", "waif-map-key-reads", "waif-map-key-rebase":
+	case "", "map-key-metadata", "map-key-presence", "map-key-whole-read", "split-slice-prefix-unvalidated", "mocc-skip-locked-validation", "map-alias-escape", "map-key-delete-rebase", "map-nested-rebase", "list-delta-rebase", "list-delta-escape", "counter-delta-rebase", "predicate-revalidate", "waif-map-key-reads", "waif-map-key-rebase":
 	default:
 		// Existing faults retain their own bounded witness schedules. Running
 		// unrelated scenarios under them can corrupt later fixture state.
@@ -31,6 +31,7 @@ func elleMapPermissionHistories(t *testing.T, store *dbstore.Store, recorder *el
 	}
 	cases := []struct {
 		name, setup, read, write string
+		afterMarker              string
 		// Blind updates cannot observe the competing row until after commit.
 		// The marker orders their publication after the writer, so a final
 		// observer missing the writer's token witnesses the lost update.
@@ -139,6 +140,19 @@ func elleMapPermissionHistories(t *testing.T, store *dbstore.Store, recorder *el
 			write:    `set_property_info(#0,"MAP",{#0,""});`,
 			ordinary: true,
 		},
+		{
+			name:        "split-slice-prefix",
+			setup:       `#0.MAP={};`,
+			read:        `v=#0.MAP;`,
+			write:       `#0.MAP={TOKEN};`,
+			afterMarker: `set_thread_mode(0); h=sqlite_open(":memory:"); sqlite_close(h);`,
+		},
+		{
+			name:  "reserved-retry",
+			setup: `#0.MAP={TEMP};`,
+			read:  `v=#0.MAP;`,
+			write: `#0.MAP={TOKEN};`,
+		},
 	}
 	var keys []string
 	for i, scenario := range cases {
@@ -159,6 +173,14 @@ func elleMapPermissionHistories(t *testing.T, store *dbstore.Store, recorder *el
 			if scenario.name != "map-whole-after-keyed" {
 				continue
 			}
+		case "split-slice-prefix-unvalidated":
+			if scenario.name != "split-slice-prefix" {
+				continue
+			}
+		case "mocc-skip-locked-validation":
+			if scenario.name != "reserved-retry" {
+				continue
+			}
 		}
 		row, marker := scenario.name, scenario.name+"-marker"
 		keys = append(keys, row, marker)
@@ -169,10 +191,23 @@ func elleMapPermissionHistories(t *testing.T, store *dbstore.Store, recorder *el
 		mapName, markerName := replace.Replace("MAP"), fmt.Sprintf("elle_mp_marker%d", i)
 		read, published := make(chan struct{}), make(chan struct{})
 		var readOnce, publishedOnce sync.Once
+		reserving := scenario.name == "reserved-retry"
+		primed := false
+		reservations := isolationprobe.Snapshot()["reserved-retry"]
 		var step builtins.BuiltinFunc = func(ctx *builtins.Execution, args []types.Value) types.Result {
 			wait := read
 			switch args[0].Int() {
 			case 1:
+				// Invalidate the first attempt before starting the held
+				// history. Its marker and read must both be discarded. The
+				// retry claims MAP, but the other input can still change it.
+				if reserving && !primed {
+					primed = true
+					if ec := store.DirectTxn().SetPropertyValue(0, mapName, types.NewEmptyList()); ec != types.E_NONE {
+						return types.Err(ec)
+					}
+					return types.Ok(types.NewInt(0))
+				}
 				readOnce.Do(func() { close(read) })
 				wait = published
 			case 2:
@@ -205,6 +240,7 @@ func elleMapPermissionHistories(t *testing.T, store *dbstore.Store, recorder *el
 			reader := elleTask(t, rt, id+1, strings.Join([]string{
 				before,
 				fmt.Sprintf(`elle_map_step(1); m=#0.%s; elle_observe("r",%q,m); #0.%s={@m,%d}; elle_observe("append",%q,%d);`, markerName, marker, markerName, token+1, marker, token+1),
+				scenario.afterMarker,
 			}, "\n"))
 			if scenario.ordinary {
 				reader.Owner, reader.Programmer = 47, 47
@@ -215,7 +251,13 @@ func elleMapPermissionHistories(t *testing.T, store *dbstore.Store, recorder *el
 				replace.Replace(scenario.write),
 				fmt.Sprintf(`elle_observe("append",%q,%d); elle_map_step(2);`, row, token),
 			}, "\n"))
+			if reserving {
+				reader.FromCommand, writer.FromCommand = true, true
+			}
 			elleDrain(t, rt, []*Task{reader, writer})
+			if reserving && isolationprobe.Snapshot()["reserved-retry"] <= reservations {
+				t.Fatal("the stale attempt never reserved its key")
+			}
 			expected := fmt.Sprintf("{%d}", token)
 			if fault != "" && scenario.blind != "" {
 				expected = "{}"

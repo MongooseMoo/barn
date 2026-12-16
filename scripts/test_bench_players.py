@@ -12,6 +12,32 @@ from unittest.mock import Mock, patch
 import bench_players as bench
 
 
+class BarnOutboundTests(unittest.TestCase):
+    def test_explicit_off_sets_both_profile_and_command_line(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            server = bench.BarnServer(directory, directory / "run.db", 7777, Path(sys.executable),
+                                      no_outbound=True)
+            server.bootstrap_password = "unique-test-fixture"
+            with patch.object(bench.subprocess, "Popen") as launch, patch.object(bench, "wait_port"):
+                try:
+                    server.start()
+                finally:
+                    if server.log_file:
+                        server.log_file.close()
+            cmd = launch.call_args.args[0]
+            self.assertIn("--no-outbound", cmd)
+            self.assertIn("--loopback-moo-listeners", cmd)
+            self.assertIn("-test.run=^TestMongooseTCP$", cmd)
+            self.assertEqual(launch.call_args.kwargs["env"]["BARN_BENCH_BOOT"], server.bootstrap_password)
+            self.assertNotIn(server.bootstrap_password, json.dumps(server.identity))
+            self.assertIn("tcp://127.0.0.1:7777", cmd)
+            self.assertEqual(cmd[cmd.index("--profile-id") + 1], "barn-windows-mongoose-outbound-off")
+            config = cmd[cmd.index("--config") + 1]
+            self.assertEqual(Path(config).name, "mongoose-outbound-off.conf")
+            self.assertEqual(server.identity["config"], config)
+
+
 class ToastCleanupTests(unittest.TestCase):
     def server(self, root):
         server = bench.ToastServer.__new__(bench.ToastServer)
@@ -272,13 +298,7 @@ class BootstrapScheduleTests(unittest.TestCase):
 class BarnDiagnosticLaunchTests(unittest.TestCase):
     def test_runtime_diagnostic_capture_enables_debug_logging(self):
         with tempfile.TemporaryDirectory() as root:
-            server = bench.BarnServer.__new__(bench.BarnServer)
-            server.run_dir = Path(root)
-            server.db_copy = Path(root) / "run.db"
-            server.exe = Path(root) / "barn.exe"
-            server.host, server.port = "127.0.0.1", 7777
-            server.observe = False
-            server.identity = {}
+            server = bench.BarnServer(Path(root), Path(root) / "run.db", 7777, Path(sys.executable))
             with (patch.dict(os.environ, {"BARN_RUNTIME_DIAGNOSTICS": "1"}),
                   patch.object(bench.subprocess, "Popen") as launch,
                   patch.object(bench, "wait_port", return_value=0.0)):
@@ -286,6 +306,8 @@ class BarnDiagnosticLaunchTests(unittest.TestCase):
                     server.start()
                     command = launch.call_args.args[0]
                     self.assertIn("--log-level", command)
+                    self.assertNotIn("--no-outbound", command)
+                    self.assertIn("barn-windows-mongoose-outbound-on", command)
                     self.assertEqual(command[command.index("--log-level") + 1], "debug")
                 finally:
                     server.log_file.close()
