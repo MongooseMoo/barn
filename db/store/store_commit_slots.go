@@ -52,7 +52,7 @@ func (tx *StoreTxn) claimValues(claims []slotClaim) []slotClaim {
 	for key, state := range tx.mapKeys {
 		// A rebase may introduce finalizable references from a newer map.
 		// Route that merge through the reference-graph publication barrier.
-		if len(state.written) != 0 {
+		if len(state.written) != 0 || state.hasDelta {
 			return nil
 		}
 		claims = append(claims, slotClaim{id: key.objID})

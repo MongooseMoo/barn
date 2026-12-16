@@ -174,7 +174,7 @@ func TestMaphaskeyOfPropertyWithABooleanKeyDependsOnTheOneEntry(t *testing.T) {
 }
 
 // maphaskeyEquivalenceStore gives #0 the properties the equivalence cases read.
-func maphaskeyEquivalenceStore(t *testing.T) *dbstore.Store {
+func maphaskeyEquivalenceStore(t testing.TB) *dbstore.Store {
 	t.Helper()
 	store := dbstore.NewStore()
 	system := dbstore.NewObjectBuilder(0)

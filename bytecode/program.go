@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/MongooseMoo/barn/internal/slotop"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -56,6 +57,9 @@ type Program struct {
 	// of a plain property assignment. Collection writebacks discard the setter
 	// result and retain the original RHS. This metadata is rebuilt from source.
 	PropertyAssignmentResults []int
+	// PropertyUses is optional. Fork extracts and persisted bytecode without
+	// proof of a private use take ordinary whole-property dependencies.
+	PropertyUses map[int]*slotop.Plan
 	// BuiltinPropertyConstants[i] holds a one-based built-in property ID
 	// or zero for any other constant, so a property read
 	// with a static name need not classify it again. The compiler fills it;

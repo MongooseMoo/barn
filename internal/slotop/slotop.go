@@ -1,0 +1,69 @@
+// Package slotop describes non-escaping uses of a property. These are
+// validation hints only: ordinary MOO instructions still compute every result.
+package slotop
+
+import "github.com/MongooseMoo/barn/types"
+
+type Kind uint8
+
+const (
+	Invalid Kind = iota
+	Add
+	Subtract
+	Append
+	SetAdd
+	SetRemove
+	Delete
+	NestedSet
+	AliasSet
+	NestedRead
+	Presence
+	AliasRead
+	Member
+	Compare
+	Length
+)
+
+func (k Kind) Writes() bool { return k >= Add && k <= AliasSet }
+
+type Comparison uint8
+
+const (
+	EQ Comparison = iota
+	NE
+	LT
+	LE
+	GT
+	GE
+)
+
+func (cmp Comparison) Test(x, y int64) bool {
+	switch cmp {
+	case EQ:
+		return x == y
+	case NE:
+		return x != y
+	case LT:
+		return x < y
+	case LE:
+		return x <= y
+	case GT:
+		return x > y
+	default:
+		return x >= y
+	}
+}
+
+// A nonzero Slot denotes an already bound local (one-based).
+type Operand struct {
+	Slot  int
+	Value types.Value
+}
+type Plan struct {
+	Escapes     bool
+	Guarded     bool
+	Kind        Kind
+	Compare     Comparison
+	Arg, Second Operand
+	Builtin     int // one-based, for protected-builtin redirects
+}

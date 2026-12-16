@@ -211,10 +211,11 @@ const (
 	DegradeFlush
 	DegradeRename
 	DegradeMaphaskey
+	DegradeProjection
 	degradePathCount
 )
 
-var degradePathNames = [...]string{"boundary", "live-mutation", "flush", "rename", "maphaskey"}
+var degradePathNames = [...]string{"boundary", "live-mutation", "flush", "rename", "maphaskey", "projection"}
 
 func (p DegradePath) String() string {
 	if int(p) < len(degradePathNames) {
@@ -243,7 +244,7 @@ func (c *CommitPointCounts) add(p CommitPoint) {
 
 // DegradeCounts counts by degrade path.
 type DegradeCounts struct {
-	Boundary, LiveMutation, Flush, Rename, Maphaskey uint64
+	Boundary, LiveMutation, Flush, Rename, Maphaskey, Projection uint64
 }
 
 func (c *DegradeCounts) add(p DegradePath) {
@@ -256,6 +257,8 @@ func (c *DegradeCounts) add(p DegradePath) {
 		c.Rename++
 	case DegradeMaphaskey:
 		c.Maphaskey++
+	case DegradeProjection:
+		c.Projection++
 	default:
 		c.Boundary++
 	}

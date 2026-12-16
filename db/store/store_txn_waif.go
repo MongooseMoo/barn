@@ -15,6 +15,7 @@ type waifTxnImage struct {
 	// fields records each observed override, including misses. True means
 	// the field is also being replaced. Structural operations use whole.
 	fields       map[string]bool
+	projection   *mapKeyState
 	whole        bool
 	value        types.Value
 	base         *types.WaifImage
@@ -360,6 +361,11 @@ func (image *waifTxnImage) property(name string) (types.Value, bool) {
 }
 
 func (image *waifTxnImage) observe(name string) {
+	// A regular read or replacement consumes the complete override,
+	// including a value assembled by a projected update.
+	if image.projection != nil && image.projection.name == name {
+		image.projection = nil
+	}
 	if !image.whole && !image.fields[name] {
 		lazySet(&image.fields, name, false)
 	}
@@ -630,7 +636,7 @@ func (tx *StoreTxn) hasWaifWrites() bool {
 func (tx *StoreTxn) validateWaifsLocked(first *types.ErrorCode) {
 	for identity, image := range tx.waifs {
 		live, ok := image.value.WaifImageAt(tx.store.waifs.domain, tx.store.readTimestamp())
-		if ok && (live.Timestamp() == image.base.Timestamp() || image.fieldsUnchanged(live)) {
+		if ok && (live.Timestamp() == image.base.Timestamp() || image.fieldsValid(live, !tx.liveMutated)) {
 			continue
 		}
 		c := ReadConflict{Kind: ConflictWaif, ObjID: types.ObjNothing, Name: identity.String(), Read: image.base.Timestamp(), Missing: !ok}
@@ -671,14 +677,27 @@ func (q *waifHistoryQueue) Pop() any {
 	return entry
 }
 
-func (image *waifTxnImage) fieldsUnchanged(live *types.WaifImage) bool {
+func (image *waifTxnImage) fieldsValid(live *types.WaifImage, allowReplay bool) bool {
 	if image.whole || !image.base.SameStructure(live) {
 		return false
 	}
+	st := image.projection
 	for name := range image.fields {
+		if st != nil && st.name == name {
+			continue // the projected write is checked below
+		}
 		if image.base.FieldVersion(name) != live.FieldVersion(name) {
 			return false
 		}
+	}
+	// A projected read by itself has no entry in fields. Always check
+	// that override independently of the other field dependencies.
+	if st != nil && image.base.FieldVersion(st.name) != live.FieldVersion(st.name) {
+		if !allowReplay {
+			return false
+		}
+		_, ok := image.projectedValue(live)
+		return ok
 	}
 	return true
 }
@@ -708,6 +727,7 @@ func (s *Store) recordWaifPublicationLocked(image *waifTxnImage, ts uint64) {
 		image.fields[name] = false
 	}
 	image.base, _ = image.value.WaifImageAt(s.waifs.domain, ts)
+	image.projection = nil
 	image.staged = nil
 	image.names = nil
 	// Advertise history before sampling the reader floor. A last reader that

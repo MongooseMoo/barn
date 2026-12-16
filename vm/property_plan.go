@@ -1,0 +1,124 @@
+package vm
+
+import (
+	dbstore "github.com/MongooseMoo/barn/db/store"
+	"github.com/MongooseMoo/barn/internal/slotop"
+	"github.com/MongooseMoo/barn/types"
+)
+
+func operandAt(frame *StackFrame, op slotop.Operand) (types.Value, bool) {
+	if op.Slot == 0 {
+		return op.Value, true
+	}
+	if op.Slot > len(frame.Locals) {
+		return types.None, false
+	}
+	v := frame.Locals[op.Slot-1]
+	return v, !v.IsUnbound()
+}
+
+// The program still executes its original instructions, including the actual
+// builtin. Reject a projection whenever the builtin could be redirected.
+func (vm *VM) projectedRead(pc int, name string) (bool, error) {
+	f := vm.CurrentFrame()
+	p := f.Program.PropertyUses[pc]
+	if p == nil || vm.Store == nil || vm.Builtins == nil || vm.Context == nil || vm.Peek(0).Type() != types.TYPE_OBJ && vm.Peek(0).Type() != types.TYPE_WAIF {
+		return false, nil
+	}
+	if p.Builtin > 0 && vm.Builtins.MayRedirectByID(p.Builtin-1, vm.builtinExecution()) {
+		return false, nil
+	}
+	a, ok := operandAt(f, p.Arg)
+	if !ok {
+		return false, nil
+	}
+	b, ok := operandAt(f, p.Second)
+	if !ok {
+		return false, nil
+	}
+	switch p.Kind {
+	case slotop.Member:
+		if vm.promoting() {
+			return false, nil
+		}
+		// The needle precedes the receiver on the stack. Evaluating the
+		// receiver may already have changed the local it came from.
+		a = vm.Peek(1)
+	case slotop.AliasRead, slotop.AliasSet, slotop.Presence:
+		if !orderedLookupKey(a) {
+			return false, nil
+		}
+	case slotop.NestedRead, slotop.NestedSet:
+		if !orderedLookupKey(a) || !orderedLookupKey(b) {
+			return false, nil
+		}
+	case slotop.Delete:
+		if a.Type() == types.TYPE_LIST {
+			for _, k := range a.Elements() {
+				if !orderedLookupKey(k) {
+					return false, nil
+				}
+			}
+		} else if !orderedLookupKey(a) {
+			return false, nil
+		}
+	}
+	if vm.Peek(0).Type() == types.TYPE_WAIF {
+		return true, vm.waifProjectedRead(vm.Pop(), name, p, a, b, false)
+	}
+	view, ok := vm.Context.StoreTxn.ProjectProperty(vm.Peek(0).ID(), name, p, a, b)
+	if !ok {
+		return false, nil
+	}
+	vm.Pop()
+	if err := vm.checkPropertyReadPerm(view); err != nil {
+		return true, err
+	}
+	vm.Push(view.Value)
+	return true, nil
+}
+
+func (vm *VM) waifProjectedRead(w types.Value, name string, p *slotop.Plan, a, b types.Value, base bool) error {
+	key := dbstore.PropertyNameKey(name)
+	switch key {
+	case "owner", "class", "wizard", "programmer":
+		return vm.getWaifProp(w, name)
+	}
+	if vm.Store == nil || vm.Context.StoreTxn.IsDirect() {
+		return vm.getWaifProp(w, name)
+	}
+	desc, err := vm.waifPropertyDescriptor(w, key, name, false)
+	if err != nil {
+		return err
+	}
+	if err = vm.checkPropertyReadPerm(desc); err != nil {
+		return err
+	}
+	if v, ok := vm.Context.StoreTxn.ProjectWaif(w, key, p, a, b, base); ok {
+		vm.Push(v)
+		return nil
+	}
+	return vm.getWaifProp(w, name)
+}
+
+func (vm *VM) setterPlan() *slotop.Plan {
+	if f := vm.CurrentFrame(); f != nil && f.Program != nil {
+		if p := f.Program.PropertyUses[f.IP-1]; p != nil && p.Kind.Writes() {
+			return p
+		}
+	}
+	return nil
+}
+
+func (vm *VM) projectionLimit(value types.Value) int {
+	if vm.Builtins == nil {
+		return 0
+	}
+	switch value.Type() {
+	case types.TYPE_LIST:
+		return vm.Builtins.ListValueLimitForTask(vm.Context)
+	case types.TYPE_MAP:
+		return vm.Builtins.MapValueLimitForTask(vm.Context)
+	}
+	return 0
+}

@@ -16,7 +16,22 @@ func VariableSpellings(program *Program) map[string]string {
 	return w.spellings
 }
 
+// LastVariableUses indexes all mentions by the number of statements left
+// after their final occurrence. A suffix of length n uses a variable iff its
+// recorded position is less than n. Reuse the complete naming traversal so
+// nested expressions, handlers, fork bodies and destructuring are included.
+func LastVariableUses(stmts []Stmt) map[string]int {
+	w := spellingWalker{last: make(map[string]int)}
+	for i, s := range stmts {
+		w.remaining = len(stmts) - i - 1
+		w.stmt(s)
+	}
+	return w.last
+}
+
 type spellingWalker struct {
+	last      map[string]int
+	remaining int
 	spellings map[string]string
 }
 
@@ -25,6 +40,10 @@ func (w *spellingWalker) name(name string) {
 		return
 	}
 	key := strings.ToUpper(name)
+	if w.last != nil {
+		w.last[key] = w.remaining
+		return
+	}
 	if _, ok := w.spellings[key]; !ok {
 		w.spellings[key] = name
 	}

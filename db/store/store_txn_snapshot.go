@@ -223,9 +223,12 @@ func (tx *StoreTxn) markPropertyReadKey(objID types.ObjID, key string, prop Prop
 		// other entries, which commit replaces with the live ones. Reading it any
 		// other way depends on all of them, so it is a whole read at the version
 		// the transaction saw.
-		if st := tx.mapKeys[rkey]; st != nil && len(st.written) > 0 && !isolationprobe.Fault("map-key-whole-read") {
+		if st := tx.mapKeys[rkey]; st != nil && (len(st.written) > 0 && !isolationprobe.Fault("map-key-whole-read") || st.hasDelta && !isolationprobe.Fault("list-delta-escape")) {
 			if _, whole := tx.propertyReads.get(rkey); !whole {
 				tx.propertyReads.set(rkey, st.version)
+				if st.hasDelta && tx.diag != nil {
+					tx.diag.noteDegraded(rkey, DegradeProjection)
+				}
 			}
 		}
 		return
