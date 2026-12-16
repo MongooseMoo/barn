@@ -253,6 +253,36 @@ func (c *lowerer) planAlias(stmts []ir.Stmt) {
 		_, escapes := ir.VariableSpellings(&ir.Program{Statements: tail})[name]
 		return escapes
 	}
+	// A guarded cache miss and a ternary lookup both inspect exactly one
+	// entry if the condition and subscript use the same stable operand.
+	guardedKey := func(condition, yes ir.Expr) ir.Expr {
+		call, ok := condition.(*ir.BuiltinCallExpr)
+		if !ok || canonicalIdentifier(call.Name) != "MAPHASKEY" || len(call.Args) != 2 || !isLocal(call.Args[0]) {
+			return nil
+		}
+		read, ok := yes.(*ir.IndexExpr)
+		if !ok || !isLocal(read.Expr) || isLocal(read.Index) {
+			return nil
+		}
+		a, ok1 := c.operand(call.Args[1])
+		b, ok2 := c.operand(read.Index)
+		if !ok1 || !ok2 || a.Slot != b.Slot || !a.Value.Identical(b.Value) {
+			return nil
+		}
+		return read.Index
+	}
+	var guard ir.Expr
+	if branch, ok := stmts[1].(*ir.IfStmt); ok && len(stmts) >= 4 && len(branch.Body) == 1 && len(branch.Else) == 0 && len(branch.ElseIf) == 0 {
+		ret, ok := branch.Body[0].(*ir.ReturnStmt)
+		if !ok {
+			return
+		}
+		guard = guardedKey(branch.Condition, ret.Value)
+		if guard == nil {
+			return
+		}
+		stmts = stmts[1:]
+	}
 	if len(stmts) >= 3 {
 		change, end := plainAssignment(stmts[1]), plainAssignment(stmts[2])
 		if change != nil && end != nil && isLocal(end.Value) {
@@ -298,6 +328,9 @@ func (c *lowerer) planAlias(stmts []ir.Stmt) {
 		}
 	}
 	if writeback == nil {
+		if guard != nil {
+			return
+		}
 		var v ir.Expr
 		if use := plainAssignment(stmts[1]); use != nil {
 			if _, ok := use.Target.(*ir.VariableTarget); !ok {
@@ -308,6 +341,15 @@ func (c *lowerer) planAlias(stmts []ir.Stmt) {
 			v = ret.Value
 		}
 		switch n := v.(type) {
+		case *ir.TernaryExpr:
+			if usesAlias([]ir.Stmt{&ir.ReturnStmt{Value: n.ElseExpr}}) {
+				return
+			}
+			key = guardedKey(n.Condition, n.ThenExpr)
+			if key == nil {
+				return
+			}
+			hint = slotop.Plan{Kind: slotop.AliasRead, Builtin: c.registry["MAPHASKEY"] + 1}
 		case *ir.IndexExpr:
 			if !isLocal(n.Expr) {
 				return
@@ -328,7 +370,21 @@ func (c *lowerer) planAlias(stmts []ir.Stmt) {
 	if isLocal(key) {
 		return
 	}
-	if usesAlias(tail) {
+	if guard != nil {
+		a, _ := c.operand(guard)
+		b, ok := c.operand(key)
+		if hint.Kind != slotop.AliasSet || !ok || a.Slot != b.Slot || !a.Value.Identical(b.Value) {
+			return
+		}
+		hint.Builtin = c.registry["MAPHASKEY"] + 1
+		hint.Guarded = true
+	}
+	// A large verb with many aliases should only scan its remaining source
+	// once. Later candidates use suffix lengths in that same index.
+	if len(tail) != 0 && c.lastUse == nil {
+		c.lastUse = ir.LastVariableUses(stmts)
+	}
+	if pos, ok := c.lastUse[name]; ok && pos < len(tail) {
 		if hint.Kind != slotop.AliasRead {
 			return
 		}

@@ -28,12 +28,7 @@ func (op projection) predicate(v types.Value) (bool, bool) {
 		}
 	case slotop.Member:
 		if v.Type() == types.TYPE_LIST && v.Len() <= 256 {
-			for _, e := range v.Elements() {
-				if e.Equal(op.arg) {
-					return true, true
-				}
-			}
-			return false, true
+			return v.SetIndex(op.arg) != 0, true
 		}
 	}
 	return false, false
@@ -122,6 +117,12 @@ func (tx *StoreTxn) ProjectProperty(id types.ObjID, name string, p *slotop.Plan,
 		return PropertyView{}, false
 	}
 	st = tx.mapKeyStateFor(id, key, prop)
+	if p.Guarded {
+		st.observe(prop.value, arg)
+		if _, present := prop.value.MapGet(arg); present {
+			return prop.View(key), true
+		}
+	}
 	if p.Kind.Writes() {
 		st.pending = &op
 	} else {
@@ -212,13 +213,7 @@ func (op projection) apply(v types.Value) (types.Value, bool) {
 		}
 	case slotop.SetAdd, slotop.SetRemove:
 		next = v
-		found := 0
-		for i, e := range v.Elements() {
-			if e.Equal(op.arg) {
-				found = i + 1
-				break
-			}
-		}
+		found := v.SetIndex(op.arg)
 		if op.plan.Kind == slotop.SetAdd {
 			if found != 0 {
 				return v, true

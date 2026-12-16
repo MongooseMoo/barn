@@ -1,10 +1,11 @@
 package vm
 
 import (
+	"testing"
+
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
-	"testing"
 )
 
 func TestSemanticPropertyPair(t *testing.T) {
@@ -16,6 +17,22 @@ func TestSemanticPropertyPair(t *testing.T) {
 		{"case", "r=maphaskey(#0.m,\"a\",1); #0.m[8]=r;", "#0.m[3]=9;", "#0.m[8]==1 && #0.m[3]==9", false},
 		{"alias", "m=#0.m; m[3]=m[3]+1; #0.m=m;", "#0.m[8]=9;", "#0.m[3]==5 && #0.m[8]==9", false},
 		{"escape", "m=#0.m; n=length(m); #0.m[8]=n;", "#0.m[9]=1;", "", true},
+		{"alias-key-escape", "m=#0.m; n=m[3]; #0.m[8]=mapkeys(m);", "#0.m[9]=1;", "", true},
+		{"alias-value-escape", "m=#0.m; n=m[3]; #0.m[8]=9 in m;", "#0.m[9]=9;", "", true},
+		{"alias-guard", "m=#0.m; if (maphaskey(m,10)) return m[10]; endif m[10]=3; #0.m=m;", "#0.m[9]=1;", "#0.m[9]==1 && #0.m[10]==3", false},
+		{"alias-delete", "m=#0.m; m=mapdelete(m,3); #0.m=m;", "#0.m[9]=1;", "!maphaskey(#0.m,3) && #0.m[9]==1", false},
+		{"read-after-presence", "a=maphaskey(#0.m,3); #0.notmap=#0.m[3];", "#0.m[3]=9;", "", true},
+		{"float", "#0.notmap=#0.notmap+1.5;", "#0.notmap=1;", "", true},
+		{"wrapped", "#0.notmap=#0.notmap+1;", "#0.notmap=9223372036854775807;", "#0.notmap==(-9223372036854775807-1)", false},
+		{"set-remove-case", "#0.lst=setremove(#0.lst,\"XYZ\");", "#0.lst={\"xyz\",1,\"XYZ\"};", "equal(#0.lst,{1,\"XYZ\"})", false},
+		{"whole-first", "v=#0.lst; #0.lst=setadd(#0.lst,4);", "#0.lst={5};", "", true},
+		{"predicate-after", "#0.notmap=#0.notmap+1; if (#0.notmap>5) #0.lst={}; endif", "#0.notmap=4;", "", true},
+		{"same-key", "m=#0.m; m[3]=m[3]+1; #0.m=m;", "#0.m[3]=6;", "", true},
+		{"delete-order", "#0.m=mapdelete(#0.m,{3,#5});", "#0.m=mapdelete(#0.m,#5);", "", true},
+		{"case-sensitive", "r=maphaskey(#0.m,\"A\",1); #0.m[8]=r;", "#0.m=[\"A\" -> 1];", "", true},
+		{"type-changed", "#0.notmap=#0.notmap+1;", "#0.notmap=1.5;", "", true},
+		{"nested-resize", "#0.empty[1][2]=6;", "#0.empty[1]=1;", "", true},
+		{"set-add-case", "#0.lst=setadd(#0.lst,\"XYZ\");", "#0.lst={\"xyz\"};", "equal(#0.lst,{\"xyz\"})", false},
 		{"delete", " #0.m=mapdelete(#0.m,{3,#5});", "#0.m[9]=1;", "!maphaskey(#0.m,3) && !maphaskey(#0.m,#5) && #0.m[9]==1", false},
 		{"alreadyDeleted", "#0.m=mapdelete(#0.m,3);", "#0.m=mapdelete(#0.m,3);", "", true},
 		{"nested", "#0.empty[1][2]=#0.empty[1][2]+1;", "#0.empty[1][3]=8;", "#0.empty[1][2]==5 && #0.empty[1][3]==8", false},
@@ -37,6 +54,12 @@ func TestSemanticPropertyPair(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := maphaskeyEquivalenceStore(t)
+			if c.name == "float" {
+				runOn(t, s, s.DirectTxn(), "#0.notmap=2.0;")
+			}
+			if c.name == "set-remove-case" {
+				runOn(t, s, s.DirectTxn(), "#0.lst={\"xyz\"};")
+			}
 			if len(c.name) >= 4 && c.name[:4] == "waif" {
 				w := types.NewWaif(0, 0)
 				tx := s.DirectTxn()
@@ -71,6 +94,79 @@ func TestSemanticPropertyPair(t *testing.T) {
 			}
 			runOn(t, s, s.DirectTxn(), "if (!("+c.check+")) raise(E_INVARG); endif")
 		})
+	}
+}
+
+func TestSemanticPropertyQuota(t *testing.T) {
+	for _, margin := range []int{-1, 0, 1} {
+		s := maphaskeyEquivalenceStore(t)
+		a, b := s.BeginSnapshot(0), s.BeginSnapshot(0)
+		defer a.Release()
+		defer b.Release()
+		items := types.NewList([]types.Value{types.NewInt(1), types.NewInt(2), types.NewInt(3), types.NewInt(4)})
+		runOnThisWith(t, s, a, 0, "#0.lst=setadd(#0.lst,4);", func(ctx *task.Context) {
+			ctx.ServerOptions = &task.PendingServerOptions{MaxListValueBytes: types.ValueBytes(items) + margin}
+		})
+		runOn(t, s, b, "#0.lst={@#0.lst,3};")
+		if ec := b.Commit(); ec != types.E_NONE {
+			t.Fatal(ec)
+		}
+		ec := a.Commit()
+		if margin < 0 {
+			if ec == types.E_NONE || !a.ValidationFailed() {
+				t.Fatalf("over-limit rebase committed: %v", ec)
+			}
+		} else if ec != types.E_NONE {
+			t.Fatalf("legal rebase failed: %v", ec)
+		}
+	}
+}
+
+func TestSemanticPropertyProtectedBuiltin(t *testing.T) {
+	for name, code := range map[string]string{
+		"setadd":    "#0.lst=setadd(#0.lst,4);",
+		"mapdelete": "#0.m=mapdelete(#0.m,3);",
+		"maphaskey": "#0.notmap=maphaskey(#0.m,3,1);",
+	} {
+		s := maphaskeyEquivalenceStore(t)
+		a, b := s.BeginSnapshot(0), s.BeginSnapshot(0)
+		defer a.Release()
+		defer b.Release()
+		runOnThisWith(t, s, a, 1, code, func(ctx *task.Context) {
+			ctx.ThisObj = 1
+			ctx.IsWizard = true
+			ctx.ServerOptions = &task.PendingServerOptions{ProtectedBuiltins: map[string]bool{name: true}}
+		})
+		runOn(t, s, b, "#0.lst={@#0.lst,3}; #0.m[7]=8;")
+		if ec := b.Commit(); ec != types.E_NONE {
+			t.Fatal(ec)
+		}
+		if ec := a.Commit(); ec == types.E_NONE || !a.ValidationFailed() {
+			t.Fatalf("protected %s committed: %v", name, ec)
+		}
+	}
+}
+
+func TestSemanticPropertyPredicateBoundary(t *testing.T) {
+	for _, n := range []string{"6", "1"} {
+		s := maphaskeyEquivalenceStore(t)
+		a, b := s.BeginSnapshot(0), s.BeginSnapshot(0)
+		defer a.Release()
+		defer b.Release()
+		runOn(t, s, a, "if (#0.notmap>=3) #0.lst={}; endif")
+		next, _, ec := a.CommitAndRenewCarryingReads()
+		if ec != types.E_NONE {
+			t.Fatal(ec)
+		}
+		defer next.Release()
+		runOn(t, s, b, "#0.notmap="+n+";")
+		if ec := b.Commit(); ec != types.E_NONE {
+			t.Fatal(ec)
+		}
+		runOn(t, s, next, "#0.m[7]=9;")
+		if ec := next.Commit(); (ec == types.E_NONE) != (n == "6") {
+			t.Fatalf("n=%s commit %v", n, ec)
+		}
 	}
 }
 

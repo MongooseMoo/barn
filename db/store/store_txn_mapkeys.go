@@ -344,14 +344,14 @@ func (tx *StoreTxn) degradeMapKey(rkey propertyReadKey, st *mapKeyState, via Deg
 func (tx *StoreTxn) boundaryMapKeys() map[propertyReadKey]*mapKeyState {
 	var carried map[propertyReadKey]*mapKeyState
 	for rkey, st := range tx.mapKeys {
-		if st.hasPendingBase || st.pendingReads > 0 || st.pending != nil || len(st.ops) > 0 {
+		if st.hasPendingBase || st.pendingReads > 0 || st.pending != nil || st.hasDelta || len(st.ops) > 0 && len(st.written) > 0 {
 			tx.degradeMapKey(rkey, st, DegradeBoundary)
 			continue
 		}
 		if _, whole := tx.propertyReads[rkey]; whole {
 			continue
 		}
-		c := &mapKeyState{name: st.name, reads: slices.Clone(st.reads)}
+		c := &mapKeyState{name: st.name, baseline: st.baseline, reads: slices.Clone(st.reads), ops: slices.Clone(st.ops)}
 		if w, staged := tx.propertyWrites[propertyWriteKey(rkey)]; staged {
 			for i, r := range c.reads {
 				if st.wrote(r.key) {
@@ -379,7 +379,7 @@ func (tx *StoreTxn) carryBoundaryMapKeys(carried map[propertyReadKey]*mapKeyStat
 		if !ok {
 			continue
 		}
-		if prop.clear || prop.value.Type() != types.TYPE_MAP {
+		if prop.clear || prop.value.Type() != c.baseline.Type() {
 			lazySet(&tx.propertyReads, rkey, prop.version)
 			continue
 		}

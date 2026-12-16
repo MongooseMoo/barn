@@ -57,6 +57,7 @@ type lowerer struct {
 	bound       map[string]bool
 	privateUses map[ir.Node]*slotop.Plan
 	aliasEnds   map[*ir.AssignExpr]*slotop.Plan
+	lastUse     map[string]int
 }
 
 type loweringOptions struct {

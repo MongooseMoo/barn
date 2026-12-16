@@ -61,6 +61,7 @@ type Operand struct {
 }
 type Plan struct {
 	Escapes     bool
+	Guarded     bool
 	Kind        Kind
 	Compare     Comparison
 	Arg, Second Operand

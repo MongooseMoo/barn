@@ -458,10 +458,8 @@ func TestCatchReadOfTheSameObjectKeyedEntryConflicts(t *testing.T) {
 	}
 }
 
-// The shape the verb had before: copying the whole map into a local reads the
-// whole property, so a task updating one player's entry conflicts with a task
-// updating another's.
-func TestWholeMapReadOfObjectKeyedStateConflictsAcrossPlayers(t *testing.T) {
+// The old alias spelling observes the same single key as the direct spelling.
+func TestPrivateMapReadOfObjectKeyedStateCommutesAcrossPlayers(t *testing.T) {
 	oldShape := func(who types.ObjID) string {
 		return fmt.Sprintf("who = #%d; states = this.state; s = maphaskey(states, who) ? states[who] | 0; s = s + 1; this.state[who] = s;", who)
 	}
@@ -474,7 +472,12 @@ func TestWholeMapReadOfObjectKeyedStateConflictsAcrossPlayers(t *testing.T) {
 	if ec := ta.Commit(); ec != types.E_NONE {
 		t.Fatalf("first commit: %v %v", ec, ta.Conflicts())
 	}
-	if ec := tb.Commit(); ec == types.E_NONE || !tb.ValidationFailed() {
-		t.Fatalf("second commit = %v; want a lost validation", ec)
+	if ec := tb.Commit(); ec != types.E_NONE {
+		t.Fatalf("second commit: %v %v", ec, tb.Conflicts())
+	}
+	for _, who := range []types.ObjID{5, 6} {
+		if v, ok := playerState(t, store, who); !ok || v != 2 {
+			t.Fatalf("state[#%d]=%d, present %v", who, v, ok)
+		}
 	}
 }
