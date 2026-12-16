@@ -13,10 +13,11 @@ const readerKeepLimit = 1 << 16
 // read-heavy command. prev must already be released; its read-dependency,
 // object-cache and memo maps, emptied, become the new transaction's, and prev
 // keeps none of them. Nothing prev read or cached carries over. A prev that is
-// nil, pooled, not released or from another store gives a plain BeginSnapshot.
-// A pooled snapshot must retain its store until ReturnSliceSnapshot.
+// nil, pooled, not released or from another store keeps its own storage.
+// Like BeginSliceSnapshot, the returned view is independently borrowed
+// and should be returned with ReturnSliceSnapshot after its final use.
 func (s *Store) BeginSnapshotAfter(prev *StoreTxn) *StoreTxn {
-	tx := s.BeginSnapshot(0)
+	tx := s.BeginSliceSnapshot(false)
 	if prev == nil || prev.store != s || prev.direct || prev.slot != nil || !prev.released.Load() {
 		return tx
 	}
@@ -48,6 +49,12 @@ func (tx *StoreTxn) takeStorage(prev *StoreTxn) {
 			propHits = reusableSlice(pm.propMemoHits)
 		}
 		verbHits := reusableSlice(pm.verbMemoHits)
+		if prev.slot != nil {
+			// The pooled slot keeps its own metadata, detached until the
+			// next borrower needs it. Drop all callbacks and observations.
+			*pm = txnMeta{verbMemoSeen: seen, verbMemoHits: verbHits, propMemoHits: propHits}
+			return
+		}
 		pm.verbMemoSeen, pm.verbMemoHits, pm.propMemoHits = nil, nil, nil
 		clear(pm.firstPropMemoHit[:])
 		if seen != nil || verbHits != nil || propHits != nil {

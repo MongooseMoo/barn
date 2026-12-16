@@ -6,7 +6,7 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-const readSetLinearMax = 16
+const readSetLinearMax = 32
 
 type readEntry[K comparable, V any] struct {
 	key   K
@@ -91,6 +91,25 @@ func (r *flatReads[K, V]) all(yield func(K, V) bool) {
 	}
 }
 
+// carry copies dependencies into a newly opened snapshot. Never alias the
+// previous view, which can be recycled once validation succeeds.
+func (r *flatReads[K, V]) carry(src *flatReads[K, V]) {
+	if src.len() == 0 {
+		return
+	}
+	if r.more == nil && src.more == nil && cap(r.small) >= len(src.small) {
+		r.small = append(r.small, src.small...)
+		return
+	}
+	if r.more == nil {
+		r.more = src.cloneMap()
+		return
+	}
+	for k, v := range src.all {
+		r.more[k] = v
+	}
+}
+
 func (r *flatReads[K, V]) cloneMap() map[K]V {
 	if len(r.small) == 0 {
 		return maps.Clone(r.more)
@@ -105,6 +124,12 @@ func (r *flatReads[K, V]) cloneMap() map[K]V {
 // Only runtime slices own this storage. Standalone snapshots can remain
 // accessible after Release (e.g. for a boundary renewal or diagnostics).
 type sliceStorage struct {
+	// A runtime attempt retains the first transaction for replay and row
+	// bookkeeping. Renewals alternate between two other slots so the source
+	// stays intact while a replacement validates and copies its reads.
+	owner                                                     *sliceStorage
+	renewals                                                  [2]*StoreTxn
+	meta                                                      txnMeta
 	tx                                                        StoreTxn
 	scalar, relationship, children, properties, shapes, verbs [readSetLinearMax]readEntry[types.ObjID, uint64]
 	location                                                  [readSetLinearMax]readEntry[types.ObjID, locationRead]
@@ -136,11 +161,40 @@ func (s *Store) BeginSliceSnapshot(readOnlyHint bool) *StoreTxn {
 		slot = new(sliceStorage)
 	}
 	slot.bind()
+	slot.tx.slot = slot
 	tx := s.beginSnapshot(&slot.tx, 0)
-	tx.slot = slot
 	tx.readOnlyMode = readOnlyHint && !tx.overlapsHold && !tx.sampleReadClocks &&
 		tx.diag == nil && s.commitGate.ExclusiveGeneration()&1 == 0
 	return tx
+}
+
+// BeginRuntimeSnapshot owns every replacement through one attempt or hook.
+// Return only the original snapshot, after detaching its context.
+func (s *Store) BeginRuntimeSnapshot(readOnlyHint bool) *StoreTxn {
+	tx := s.BeginSliceSnapshot(readOnlyHint)
+	tx.slot.owner = tx.slot
+	return tx
+}
+
+// BeginSliceRenewal opens a new tracked view after a split prefix, a hot
+// read or an irreversible boundary. Standalone callers own their snapshots
+// individually and can still inspect them after Release.
+func (tx *StoreTxn) BeginSliceRenewal() *StoreTxn {
+	if tx.slot == nil || tx.slot.owner == nil {
+		return tx.store.BeginSnapshot(0)
+	}
+	owner := tx.slot.owner
+	for i, prior := range owner.renewals {
+		if prior == nil || prior != tx && prior.released.Load() {
+			owner.renewals[i] = nil
+			prior.ReturnSliceSnapshot()
+			next := tx.store.BeginSliceSnapshot(false)
+			next.slot.owner = owner
+			owner.renewals[i] = next
+			return next
+		}
+	}
+	panic("runtime slice has multiple active renewals")
 }
 
 // ReturnSliceSnapshot consumes the caller's last reference. It is separate
@@ -151,6 +205,13 @@ func (tx *StoreTxn) ReturnSliceSnapshot() {
 	}
 	tx.Release()
 	s, slot := tx.store, tx.slot
+	if slot.owner == slot {
+		for i, next := range slot.renewals {
+			slot.renewals[i] = nil
+			next.ReturnSliceSnapshot()
+		}
+	}
+	slot.owner = nil
 	slot.reset()
 	s.sliceSnapshots.Put(slot)
 }
@@ -175,12 +236,19 @@ func (tx *StoreTxn) WriteFree() bool {
 
 func (slot *sliceStorage) reset() {
 	tx := &slot.tx
+	// Only object images and property keys contain pointers. Promotion
+	// and live view disposal clear their inline entries before dropping
+	// the slice. Numeric marks are overwritten as the next view grows.
+	clear(tx.objects.small)
+	clear(tx.propertyReads.small)
+	if tx.readOnlyMode && tx.meta == nil && tx.verbResolve == nil && tx.objects.more == nil {
+		*tx = StoreTxn{}
+		return
+	}
 	var next StoreTxn
 	next.takeStorage(tx)
-	// Zero all inline entries even if a live mutation discarded the view.
-	*slot = sliceStorage{}
+	*tx = StoreTxn{}
 	tx.objectReadSet = next.objectReadSet
 	tx.objects = next.objects
 	tx.verbResolve = next.verbResolve
-	tx.meta = next.meta
 }

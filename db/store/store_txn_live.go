@@ -556,6 +556,7 @@ func (tx *StoreTxn) FlushStagedToLive() types.ErrorCode {
 
 	// Drop pre-flush dependencies together. Subsequent reads allocate only the
 	// maps they need through lazySet.
+	clear(tx.propertyReads.small)
 	tx.objectReadSet = objectReadSet{}
 	if tx.meta != nil {
 		tx.meta.verbMemoSeen = nil

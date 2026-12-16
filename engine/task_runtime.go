@@ -350,7 +350,9 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 		if machine := t.VM(); machine != nil {
 			machine.ReleaseRetryCheckpoint()
 		}
-		if ctx := t.ContextValue(); ctx != nil {
+		if slice.startTxn != nil {
+			slice.returnAttempt()
+		} else if ctx := t.ContextValue(); ctx != nil {
 			ctx.StoreTxn.SetConflictSiteFunc(nil)
 			ctx.StoreTxn.Release()
 		}

@@ -17,6 +17,7 @@ func (tx *StoreTxn) CommitPrefix() types.ErrorCode {
 	}
 	tx.ioPrefix = true
 	if isolationprobe.Fault("split-slice-prefix-unvalidated") {
+		clear(tx.propertyReads.small)
 		tx.propertyReads = flatReads[propertyReadKey, uint64]{} // discard pre-I/O observations in the held pair
 	}
 	return tx.Commit()
@@ -239,7 +240,6 @@ func (tx *StoreTxn) CommitAndRenew() (next *StoreTxn, publishedWrites bool, errC
 		}
 	}
 
-	store := tx.store
 	gateExempt := tx.gateExempt
 	control := tx.commitControl
 	var grant *commitgate.Grant
@@ -249,7 +249,7 @@ func (tx *StoreTxn) CommitAndRenew() (next *StoreTxn, publishedWrites bool, errC
 		grant, gateWait = meta.exclusiveGrant, meta.gateWait
 	}
 	tx.Release()
-	next = store.BeginSnapshot(0)
+	next = tx.BeginSliceRenewal()
 	next.commitControl = control
 	if gateWait != nil {
 		next.SetCommitWaitObserver(gateWait)

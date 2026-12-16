@@ -247,7 +247,12 @@ func (tx *StoreTxn) ensureStage() *txnStagedWrites {
 
 func (tx *StoreTxn) ensureMeta() *txnMeta {
 	if tx.meta == nil {
-		tx.meta = &txnMeta{conflictLabel: ConflictLabel{Obj: types.ObjNothing}}
+		if tx.slot != nil {
+			tx.meta = &tx.slot.meta
+		} else {
+			tx.meta = new(txnMeta)
+		}
+		tx.meta.conflictLabel.Obj = types.ObjNothing
 	}
 	return tx.meta
 }

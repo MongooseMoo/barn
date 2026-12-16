@@ -382,8 +382,12 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 	ctx.Verb = verbName
 	ctx.ServerInitiated = true // Mark as server-initiated
 	ctx.Store = s.store
-	ctx.StoreTxn = s.store.BeginSnapshot(0)
-	defer func() { ctx.StoreTxn.Release() }()
+	startTxn := s.store.BeginRuntimeSnapshot(false)
+	ctx.StoreTxn = startTxn
+	defer func() {
+		ctx.StoreTxn = s.store.DirectTxn()
+		startTxn.ReturnSliceSnapshot()
+	}()
 	ctx.StoreTxn.SetConflictLabel(objID, verbName)
 	ctx.Admission = scope
 	ctx.RuntimeOptions = s.options
