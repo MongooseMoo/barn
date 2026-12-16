@@ -62,7 +62,27 @@ validation fails. Each cohort lists successful, aborted and unknown outcomes
 separately. Committed p50/p99 use the TCP completion latency of successful
 commands. A lost outcome or an observed suspension without a subsequent
 terminal outcome invalidates the comparison.
-The current TCP backends still run Toast in WSL and Barn on Windows.
+The default Windows driver runs Toast in WSL and Barn on Windows. To compare
+both on Linux, build both executables there. Use an in-tree Toast build from
+the desired MongooseMoo/ToastStunt mongoose checkout. Run in an isolated
+network namespace with just the loopback device up. For example, from Barn
+in Debian with permission to create a network namespace, use
+
+```sh
+unshare --net bash -c 'set -euo pipefail; ip link set lo up; exec "$@"' isolated \
+  python3 scripts/bench_players.py --engine both --players 1,16,32 \
+  --db /tmp/fixtures/original.db --sound /tmp/fixtures/catalog.sqlite \
+  --barn-exe /tmp/barn.test --toast-exe /tmp/toast-latest/build/moo \
+  --no-outbound --in-memory-bootstrap --out /tmp/new-evidence
+```
+
+The local Toast driver refuses an interface other than loopback and uses
+IPv4 localhost with outbound disabled. It sends the private account setup
+on stdin and continues directly from emergency mode. Neither server needs
+an intermediate dump. The report records the binary digest and the checkout
+HEAD at launch. Build from a clean checkout before comparing revisions.
+The native outcome observer is specific to its pinned build. For a different
+Toast binary omit the observer and compare terminal acknowledgements only.
 
 Barn-only runs with `BARN_RUNTIME_DIAGNOSTICS=1` also classify native outcomes.
 The diagnostic opt-in selects debug logging for Barn. Read the command
@@ -73,7 +93,7 @@ tracebacks and broken connections before accepting any throughput comparison.
 The harness creates private accounts offline using the documented Mongoose
 Toast build; it does not need live player credentials.
 
-That bootstrap loads and saves the whole checkpoint through Toast. It now
+The offline bootstrap loads and saves the whole checkpoint through Toast. It now
 requires current `lambdamoo-db-py` in the Python environment and uses its reader
 to compare saved task identities, deadlines and native VM function IDs before replacing the
 input copy. A mismatch aborts preparation and retains the original copy, rejected
@@ -83,7 +103,7 @@ this bootstrap. An old installed reader without `read_v17_header` is rejected.
 Toast is not schedule preserving for far-future queued tasks: the Mongoose task
 1787475465 changed from Unix seconds 109290153959993 to 416145977. A reduced
 stock-Toast checkpoint/restart probe also ran a future fork immediately. Do not
-use bootstrap-based runs as evidence for the original checkpoint's scheduling
+use offline runs that changed timers as evidence for the original checkpoint's scheduling
 or as a clean Barn/Toast comparison. Preserve both checkpoint hashes and task
 headers when investigating this discrepancy.
 

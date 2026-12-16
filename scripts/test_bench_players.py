@@ -32,10 +32,44 @@ class BarnOutboundTests(unittest.TestCase):
             self.assertEqual(launch.call_args.kwargs["env"]["BARN_BENCH_BOOT"], server.bootstrap_password)
             self.assertNotIn(server.bootstrap_password, json.dumps(server.identity))
             self.assertIn("tcp://127.0.0.1:7777", cmd)
-            self.assertEqual(cmd[cmd.index("--profile-id") + 1], "barn-windows-mongoose-outbound-off")
+            platform = "linux" if sys.platform == "linux" else "windows"
+            self.assertEqual(cmd[cmd.index("--profile-id") + 1], f"barn-{platform}-mongoose-outbound-off")
             config = cmd[cmd.index("--config") + 1]
             self.assertEqual(Path(config).name, "mongoose-outbound-off.conf")
             self.assertEqual(server.identity["config"], config)
+
+
+class LocalPairTests(unittest.TestCase):
+    def test_toast_continues_without_dumping_or_exposing_bootstrap(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(bench.socket, "if_nameindex", return_value=[(1, "lo")]), \
+                patch.object(bench, "sha256_file", return_value="digest"), \
+                patch.object(bench.subprocess, "check_output", return_value="source"), \
+                patch.object(bench.subprocess, "Popen") as launch, patch.object(bench, "wait_port"):
+            directory = Path(root)
+            binary = directory / "mongoose" / "build" / "moo"
+            server = bench.ToastServer(directory, directory / "run.db", 7777, local=True, exe=binary)
+            server.bootstrap_password = "a" * 32
+            try:
+                server.start()
+                command = launch.call_args.args[0]
+                self.assertEqual(command[0], str(binary.resolve()))
+                self.assertEqual(server.identity["source_commit"], "source")
+                self.assertEqual(server.identity["executable_sha256"], "digest")
+                self.assertIn("-O", command)
+                self.assertIn("127.0.0.1", command)
+                script = launch.return_value.stdin.__enter__.return_value.write.call_args.args[0]
+                self.assertTrue(script.endswith(b"continue\n"))
+                self.assertNotIn(b"quit\n", script)
+                self.assertIn(server.bootstrap_password.encode(), script)
+                self.assertNotIn(server.bootstrap_password, json.dumps(server.identity))
+            finally:
+                if server.log_file:
+                    server.log_file.close()
+
+    def test_non_loopback_namespace_rejected_before_launch(self):
+        with patch.object(bench.socket, "if_nameindex", return_value=[(1, "lo"), (2, "eth0")]):
+            with self.assertRaisesRegex(RuntimeError, "loopback"):
+                bench.ToastServer(Path("."), Path("run.db"), 7777, local=True)
 
 
 class ToastCleanupTests(unittest.TestCase):
@@ -307,7 +341,8 @@ class BarnDiagnosticLaunchTests(unittest.TestCase):
                     command = launch.call_args.args[0]
                     self.assertIn("--log-level", command)
                     self.assertNotIn("--no-outbound", command)
-                    self.assertIn("barn-windows-mongoose-outbound-on", command)
+                    platform = "linux" if sys.platform == "linux" else "windows"
+                    self.assertIn(f"barn-{platform}-mongoose-outbound-on", command)
                     self.assertEqual(command[command.index("--log-level") + 1], "debug")
                 finally:
                     server.log_file.close()
