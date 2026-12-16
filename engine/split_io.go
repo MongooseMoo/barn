@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/MongooseMoo/barn/builtins"
+	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/types"
 	"github.com/MongooseMoo/barn/vm"
 )
@@ -22,6 +23,13 @@ func (slice *taskSliceExecution) BeginExternalIO(builtin string) bool {
 	ctx, s, t := slice.executionCtx, slice.runtime, slice.task
 	slice.releaseRetry()
 	tx := ctx.StoreTxn
+	// A kill could have landed during the preceding I/O. Register the
+	// task's row in each new prefix, just as we do at slice entry.
+	row, ok := s.readOwnRow(t, tx)
+	if slice.taskCtx.Err() != nil || ok && row.Status == dbstore.TaskRowKilled {
+		ctx.ConflictRetryRequested = true
+		return false
+	}
 	tx.NoteBoundary(builtin)
 	if ec := tx.CommitPrefix(); ec != types.E_NONE {
 		ctx.ConflictRetryRequested = tx.ValidationFailed() || slice.taskCtx.Err() != nil

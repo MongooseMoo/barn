@@ -2101,15 +2101,20 @@ func builtinReadHTTP(ctx *Execution, args []types.Value) types.Result {
 	if mgr == nil {
 		return types.Err(types.E_INVARG)
 	}
-	if mgr.FindReadingTaskState(connection) != nil || ctx.Session.HasPendingHTTPRead(connection) {
-		return types.Err(types.E_INVARG)
-	}
-
 	t := ctx.Task
 	if t == nil {
 		return types.Err(types.E_INVARG)
 	}
 
+	if !beginIrreversible(ctx, "read_http") {
+		return abortedAttempt()
+	}
+	ctx.IrreversibleSideEffect = true
+	ctx.Session.runtime.readerRegistration.Lock()
+	defer ctx.Session.runtime.readerRegistration.Unlock()
+	if mgr.FindReadingTaskState(connection) != nil || ctx.Session.HasPendingHTTPRead(connection) {
+		return types.Err(types.E_INVARG)
+	}
 	value, complete := ctx.Session.prepareHTTPRead(connection, conn.ConnectionID(), kind, t)
 	if complete {
 		return types.Ok(value)
@@ -2132,6 +2137,6 @@ func networkDescriptors() []Descriptor {
 		function("connection_info", Ambient, builtinConnectionInfo, 1, 1, 1),
 		function("set_connection_option", Ambient, builtinSetConnectionOption, 3, 3, 1, 2, -1).withEffect(ImplementationOwned),
 		function("connection_option", Ambient, builtinConnectionOption, 2, 2, -1, -1).plainArityError().hidden().withCapability(config.BarnExtensions),
-		function("read_http", Ambient, builtinReadHTTP, 1, 2, 2, 1).withEffect(Irreversible),
+		function("read_http", Ambient, builtinReadHTTP, 1, 2, 2, 1).withEffect(ImplementationOwned),
 	}
 }

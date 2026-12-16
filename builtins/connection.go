@@ -74,6 +74,8 @@ func builtinRead(ctx *Execution, args []types.Value) types.Result {
 		return types.Ok(types.NewInt(0))
 	}
 
+	ctx.Session.runtime.readerRegistration.Lock()
+	defer ctx.Session.runtime.readerRegistration.Unlock()
 	if mgr.FindReadingTaskState(player) != nil ||
 		ctx.Session.HasPendingHTTPRead(player) || ctx.Session.heldInputEnabled(conn.ConnectionID()) {
 		return types.Err(types.E_INVARG)
@@ -365,6 +367,10 @@ func builtinListen(ctx *Execution, args []types.Value) types.Result {
 	if !validForRead(ctx, spec.Object) {
 		return types.Err(types.E_INVARG)
 	}
+	if !beginIrreversible(ctx, "listen") {
+		return abortedAttempt()
+	}
+	ctx.IrreversibleSideEffect = true
 	desc, err := cm.AddListener(spec)
 	if err != nil {
 		var socketError *net.OpError
@@ -529,7 +535,7 @@ func outboundConnectTimeout(ctx *Execution) time.Duration {
 
 func connectionDescriptors() []Descriptor {
 	return []Descriptor{
-		function("listen", Ambient, builtinListen, 2, 3, 1, -1, 10).withEffect(Irreversible).withCapability(config.Network),
+		function("listen", Ambient, builtinListen, 2, 3, 1, -1, 10).withEffect(ImplementationOwned).withCapability(config.Network),
 		function("unlisten", Ambient, builtinUnlisten, 1, 2, -1, -1).withEffect(Irreversible).withCapability(config.Network),
 		function("connection_options", Ambient, builtinConnectionOptions, 1, 2, 1, 2),
 		function("open_network_connection", Ambient, builtinOpenNetworkConnection, 2, 3, 2, 0, 10).withEffect(Irreversible).withCapability(config.Network),

@@ -1,6 +1,7 @@
 package builtins
 
 import (
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -40,6 +41,57 @@ func newReadHTTPTestExecution(t *testing.T, owner, programmer types.ObjID, wizar
 		Store:      store,
 	}, taskValue)
 	return ctx
+}
+
+type competingReaders struct {
+	taskManagerStub
+	tasks []*task.State
+}
+
+func (m competingReaders) FindReadingTaskState(player types.ObjID) *task.State {
+	for _, reader := range m.tasks {
+		if reader.IsReadingFrom(player) {
+			return reader
+		}
+	}
+	// Give another caller a chance to check before this one registers.
+	runtime.Gosched()
+	return nil
+}
+
+func TestReadHTTPCompetesWithBlockingRead(t *testing.T) {
+	ctx := newReadHTTPTestExecution(t, 2, 2, true, 41, 0)
+	var readers competingReaders
+	for i := range 32 {
+		readers.tasks = append(readers.tasks, task.NewState(int64(i+1), 7, 1000, 5))
+	}
+	configureTestHost(ctx.Session, func(h *Host) { h.TaskManager = readers })
+	start := make(chan struct{})
+	results := make(chan types.Result, len(readers.tasks))
+	for i, reader := range readers.tasks {
+		go func() {
+			call := ctx.Session.NewExecution(&task.Context{IsWizard: true, Player: 7, Store: ctx.Store}, reader)
+			<-start
+			if i%2 == 0 {
+				results <- builtinRead(call, []types.Value{types.NewObj(7)})
+			} else {
+				results <- builtinReadHTTP(call, []types.Value{types.NewStr("request"), types.NewObj(7)})
+			}
+		}()
+	}
+	close(start)
+	accepted := 0
+	for range readers.tasks {
+		result := <-results
+		if result.Flow == types.FlowSuspend {
+			accepted++
+		} else if result.Error != types.E_INVARG {
+			t.Errorf("unexpected read result: %+v", result)
+		}
+	}
+	if accepted != 1 {
+		t.Fatalf("one connection accepted %d competing readers", accepted)
+	}
 }
 
 func TestReadHTTPExplicitConnectionAllowsOwner(t *testing.T) {
