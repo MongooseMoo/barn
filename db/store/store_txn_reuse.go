@@ -13,10 +13,11 @@ const readerKeepLimit = 1 << 16
 // read-heavy command. prev must already be released; its read-dependency,
 // object-cache and memo maps, emptied, become the new transaction's, and prev
 // keeps none of them. Nothing prev read or cached carries over. A prev that is
-// nil, not released or from another store gives a plain BeginSnapshot.
+// nil, pooled, not released or from another store gives a plain BeginSnapshot.
+// A pooled snapshot must retain its store until ReturnSliceSnapshot.
 func (s *Store) BeginSnapshotAfter(prev *StoreTxn) *StoreTxn {
 	tx := s.BeginSnapshot(0)
-	if prev == nil || prev.store != s || prev.direct || !prev.released.Load() {
+	if prev == nil || prev.store != s || prev.direct || prev.slot != nil || !prev.released.Load() {
 		return tx
 	}
 	prev.store = nil // consumed: a second BeginSnapshotAfter(prev) begins plainly

@@ -90,6 +90,43 @@ func TestSliceReadOnlyFallback(t *testing.T) {
 	}
 }
 
+func TestSliceReadOnlyGate(t *testing.T) {
+	s := taskRowStore(t)
+	tx := s.BeginSliceSnapshot(true)
+	defer tx.ReturnSliceSnapshot()
+	s.PutTaskRow(7, TaskRow{Status: TaskRowRunning})
+	tx.ReadOwnTaskRow(7)
+	tx.StageTaskRow(7, TaskRow{By: 7, Status: TaskRowFinished})
+	grant, err := s.AcquireExclusive(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer grant.Release()
+	if ec := tx.Commit(); ec != types.E_INVARG || !tx.ReadOnlyFallback() {
+		t.Fatalf("finish during gate: %v", ec)
+	}
+	next := s.BeginSliceSnapshot(true)
+	defer next.ReturnSliceSnapshot()
+	if next.readOnlyMode {
+		t.Fatal("exclusive gate should suppress speculation")
+	}
+}
+
+func TestSliceInlineOwnership(t *testing.T) {
+	s := taskRowStore(t)
+	old := s.BeginSliceSnapshot(false)
+	if !old.Valid(0) {
+		t.Fatal("lost original snapshot")
+	}
+	old.Release()
+	next := s.BeginSnapshotAfter(old)
+	defer next.Release()
+	old.ReturnSliceSnapshot()
+	if !next.Valid(0) {
+		t.Fatal("lost independent snapshot")
+	}
+}
+
 func TestSliceReadOnlyCensusDisabled(t *testing.T) {
 	s := taskRowStore(t)
 	s.SetConflictCensusTracking(true)

@@ -1,11 +1,44 @@
 package engine
 
 import (
+	"bytes"
+	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/MongooseMoo/barn/bytecode"
 	"github.com/MongooseMoo/barn/compiler"
+	"github.com/MongooseMoo/barn/config"
+	"github.com/MongooseMoo/barn/types"
 )
+
+func TestReadPredictionRetriesBeforeEffect(t *testing.T) {
+	store := newBoundaryTestStore(t)
+	desc, calls := bumpReadValueLiveOnce(t, store)
+	s := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, 1, desc)
+	defer s.Stop()
+	var logs bytes.Buffer
+	task := elleTask(t, s, 78001, `before=#0.read_value;
+		bump_read_value_live_once();
+		server_log("after-retry");
+		return before;`)
+	task.VerbName = "read_mostly"
+	task.Context.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	for range readStreak {
+		s.readHints.predict(task).record(true)
+	}
+	if !s.readHints.predict(task).hint {
+		t.Fatal("prediction did not warm")
+	}
+	if err := s.runTask(task); err != nil {
+		t.Fatal(err)
+	}
+	if task.Result.Flow != types.FlowReturn || task.Result.Val.Int() != 1 || *calls != 2 ||
+		strings.Count(logs.String(), "after-retry") != 1 || store.CommitRetries() != 0 {
+		t.Fatalf("result=%v calls=%d log=%q contention retries=%d", task.Result, *calls, logs.String(), store.CommitRetries())
+	}
+	assertCommitGateReleased(t, store)
+}
 
 func TestReadPrediction(t *testing.T) {
 	c := compiler.NewWithBuiltinEffects(map[string]int{"foo": 0, "bar": 1}, nil, []bool{true, false})
