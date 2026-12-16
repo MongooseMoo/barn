@@ -12,6 +12,32 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func TestReadPredictionDoesNotSpendObjectNumber(t *testing.T) {
+	store := newBoundaryTestStore(t)
+	s := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, 1)
+	defer s.Stop()
+	task := elleTask(t, s, 78002, `before = max_object();
+		first = toobj(toint(before) + 1);
+		o = create(#-1);
+		recycle(o);
+		reset_max_object();
+		again = create(#-1);
+		return o == first && again == first && valid(again);`)
+	task.VerbName = "read_mostly"
+	for range readStreak {
+		s.readHints.predict(task).record(true)
+	}
+	if !s.readHints.predict(task).hint {
+		t.Fatal("prediction did not warm")
+	}
+	if err := s.runTask(task); err != nil {
+		t.Fatal(err)
+	}
+	if task.Result.Flow != types.FlowReturn || !task.Result.Val.Truthy() {
+		t.Fatalf("speculation changed object numbers: %+v", task.Result)
+	}
+}
+
 func TestReadPredictionRetriesBeforeEffect(t *testing.T) {
 	store := newBoundaryTestStore(t)
 	desc, calls := bumpReadValueLiveOnce(t, store)
