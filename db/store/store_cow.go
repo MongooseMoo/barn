@@ -599,26 +599,31 @@ func buildImageForVerbArgs(old *Object, target *Verb) (*Object, *Verb) {
 	return img, ownVerbAt(img, index)
 }
 
-// publishObjectImages records image history and replaces the slots while
-// holding the same history lock readers use to capture historical images.
+// Publish each version chain before its live image. The clock stays at
+// the previous cut until the entire image set has been published.
 func (s *Store) publishObjectImages(writes *writeSet, ts uint64) bool {
 	if len(writes.entries) == 0 && len(writes.joined) == 0 {
 		return false
 	}
-	h := &s.history
+	for i := range writes.entries {
+		w := &writes.entries[i]
+		if isPlayerImage(w.old) != isPlayerImage(w.img) {
+			s.playersMu.Lock()
+			defer s.playersMu.Unlock()
+			break
+		}
+	}
 	// Only a second version at or below the floor makes the first one
 	// expendable. A reader census can also discard intermediate versions
 	// above the floor, so always run that pass when due.
 	trimAt := ts
 	census := false
 	record := func(old *Object) {
-		entries := h.recordNumberedHistoryLocked(old, ts)
-		if len(entries) > 1 {
-			trimAt = min(trimAt, entries[1].ts)
-			census = census || readerPruneDue(len(entries))
+		if n, second := s.recordNumberedHistory(old, ts); n > 1 {
+			trimAt = min(trimAt, second)
+			census = census || readerPruneDue(n)
 		}
 	}
-	h.mu.Lock()
 	for i := range writes.entries {
 		w := &writes.entries[i]
 		if w.old != nil || w.created != nil {
@@ -630,8 +635,6 @@ func (s *Store) publishObjectImages(writes *writeSet, ts uint64) bool {
 		record(s.liveObjectLocked(id))
 		s.publishLocked(id, joined.img)
 	}
-	h.advertiseNumberedRetirementsLocked()
-	h.mu.Unlock()
 	if census {
 		return true
 	}

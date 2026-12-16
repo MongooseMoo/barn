@@ -66,9 +66,9 @@ func (tx *StoreTxn) seesAnonymousRetirement(id types.ObjID) bool {
 	if !s.ids.anonymousIssued(id) || s.anonObjects.load(id) != nil {
 		return false
 	}
-	s.history.mu.Lock()
+	s.history.anonymousMu.Lock()
 	retiredAt := s.history.anonymousRetiredAt[id]
-	s.history.mu.Unlock()
+	s.history.anonymousMu.Unlock()
 	return tx.direct || retiredAt <= tx.readTS
 }
 

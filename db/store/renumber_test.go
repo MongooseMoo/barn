@@ -60,10 +60,10 @@ func TestRenumberPublishesOneImageForOverlappingRoles(t *testing.T) {
 		!slices.Equal(obj.contents, []types.ObjID{3}) {
 		t.Error("renumbered parent lost its self-owner, child or contents")
 	}
-	if n := len(s.history.byID[3]); n != 1 {
+	if n := s.historyLen(3); n != 1 {
 		t.Errorf("referencing object's history has %d images, want only its original", n)
 	}
-	if n := len(s.history.byID[2]); n != 0 {
+	if n := s.historyLen(2); n != 0 {
 		t.Errorf("new object's history has %d images, want none at its previously unused ID", n)
 	}
 }

@@ -822,21 +822,15 @@ func (tx *StoreTxn) VisitSnapshotHistoryValues(visit func(types.Value)) {
 	}
 	s := tx.store
 	var served []*Object
-	// Lock order as objectLocked: store.mu, then history.mu.
 	s.mu.RLock()
-	s.history.mu.Lock()
-	for id, entries := range s.history.byID {
+	for id, head := range s.history.heads {
 		if live := s.loadImage(id); live != nil && objectVersion(live) <= tx.readTS {
 			continue
 		}
-		for i := len(entries) - 1; i >= 0; i-- {
-			if entries[i].ts <= tx.readTS {
-				served = append(served, entries[i].obj)
-				break
-			}
+		if obj := head.at(tx.readTS); obj != nil {
+			served = append(served, obj)
 		}
 	}
-	s.history.mu.Unlock()
 	s.mu.RUnlock()
 	// History images are immutable.
 	for _, obj := range served {

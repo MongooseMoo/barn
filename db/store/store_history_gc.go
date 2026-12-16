@@ -10,7 +10,7 @@ import (
 
 // store_history_gc.go — bounded history GC.
 //
-// s.history.byID[id] holds the OLD immutable *Object versions a read-only transaction
+// Each object slot holds the OLD immutable *Object versions a read-only transaction
 // needs for time-travel: a reader at readTS=R sees the newest version with
 // version<=R; if the live image's version is > R it walks history newest->oldest
 // for the newest entry with ts<=R. Without pruning the list grows unbounded
@@ -106,40 +106,100 @@ func (s *Store) historyFloor() uint64 {
 	return floor
 }
 
+// The head is attached to a stable object slot, and is visible before
+// publication of its replacement. Readers need only their epoch pin.
+// The immutable revisions stay alive while a reader is walking a detached
+// suffix. The queue lock serializes changes to the chain and its metadata.
+type objectRevision struct {
+	objectHistory
+	older atomic.Pointer[objectRevision]
+}
+
+func (s *Store) historySlot(id types.ObjID) *objectSlot {
+	if slot := s.dir.slot(id); slot != nil {
+		return slot
+	}
+	return s.anonObjects.slot(id)
+}
+
+func (s *Store) historyHead(id types.ObjID) *objectRevision {
+	if slot := s.historySlot(id); slot != nil {
+		return slot.older.Load()
+	}
+	return nil
+}
+
+func (head *objectRevision) at(ts uint64) *Object {
+	for p := head; p != nil; p = p.older.Load() {
+		if p.ts <= ts {
+			return p.obj
+		}
+	}
+	return nil
+}
+
+// Only the diagnostic census and exact-reader pruning need ascending order.
+func (head *objectRevision) entries() []objectHistory {
+	var entries []objectHistory
+	for p := head; p != nil; p = p.older.Load() {
+		entries = append(entries, p.objectHistory)
+	}
+	slices.Reverse(entries)
+	return entries
+}
+
 type numberedRetirement struct {
 	id         types.ObjID
-	ts         uint64
+	slot       *objectSlot
+	ts, second uint64
+	depth      int
 	prev, next *numberedRetirement
 }
 
-// recordNumberedHistory tracks the publication after which none of this ID's
-// history is readable. Publications serialize under store.mu or commitMu. Each
-// moves its touched IDs to the tail at that publication's timestamp, and keeps
-// the previous published image available even before the shared commit clock
-// advances. A reader release sees the advertised work before either path samples
-// the floor.
-func (s *Store) recordNumberedHistory(old *Object, ts uint64) {
-	h := &s.history
-	h.mu.Lock()
-	h.recordNumberedHistoryLocked(old, ts)
-	h.advertiseNumberedRetirementsLocked()
-	h.mu.Unlock()
+// Only slots with superseded images are linked into the queues. Walk each
+// once for snapshot roots and diagnostics, without scanning the directory.
+func (h *historyIndex) heads(yield func(types.ObjID, *objectRevision) bool) {
+	for i := range h.queues {
+		q := &h.queues[i]
+		q.mu.Lock()
+		for r := q.numberedFirst; r != nil; r = r.next {
+			if !yield(r.id, r.slot.older.Load()) {
+				q.mu.Unlock()
+				return
+			}
+		}
+		q.mu.Unlock()
+	}
 }
 
-// recordNumberedHistoryLocked returns the history after appending old.
-func (h *historyIndex) recordNumberedHistoryLocked(old *Object, ts uint64) []objectHistory {
+func (s *Store) recordNumberedHistory(old *Object, ts uint64) (depth int, second uint64) {
 	if old == nil || objectVersion(old) == ts {
-		return nil
+		return 0, 0
 	}
-	entries := withHistoryEntry(h.byID[old.id], objectHistory{ts: objectVersion(old), obj: old})
-	h.byID[old.id] = entries
-	entry := h.numberedByID[old.id]
+	slot := s.historySlot(old.id)
+	h := s.history.queue(old.id)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	entry := slot.retirement
 	if entry == nil {
-		entry = &numberedRetirement{id: old.id}
-		lazySet(&h.numberedByID, old.id, entry)
+		entry = &numberedRetirement{id: old.id, slot: slot}
+		slot.retirement = entry
 	} else if entry != h.numberedLast {
 		h.unlinkNumberedRetirementLocked(entry)
 	}
+	previous := slot.older.Load()
+	node := &objectRevision{objectHistory: objectHistory{ts: objectVersion(old), obj: old}}
+	// A coarse operation can supersede the same version more than once.
+	if previous != nil && previous.ts == node.ts {
+		previous = previous.older.Load()
+	} else {
+		entry.depth++
+		if entry.depth == 2 {
+			entry.second = node.ts
+		}
+	}
+	node.older.Store(previous)
+	slot.older.Store(node)
 	if entry != h.numberedLast {
 		entry.prev = h.numberedLast
 		if h.numberedLast == nil {
@@ -150,10 +210,11 @@ func (h *historyIndex) recordNumberedHistoryLocked(old *Object, ts uint64) []obj
 		h.numberedLast = entry
 	}
 	entry.ts = ts
-	return entries
+	h.advertiseNumberedRetirementsLocked()
+	return entry.depth, entry.second
 }
 
-func (h *historyIndex) unlinkNumberedRetirementLocked(entry *numberedRetirement) {
+func (h *retirementQueue) unlinkNumberedRetirementLocked(entry *numberedRetirement) {
 	if entry.prev == nil {
 		h.numberedFirst = entry.next
 	} else {
@@ -167,7 +228,7 @@ func (h *historyIndex) unlinkNumberedRetirementLocked(entry *numberedRetirement)
 	entry.prev, entry.next = nil, nil
 }
 
-func (h *historyIndex) advertiseNumberedRetirementsLocked() {
+func (h *retirementQueue) advertiseNumberedRetirementsLocked() {
 	due := uint64(0)
 	if h.numberedFirst != nil {
 		due = h.numberedFirst.ts
@@ -176,64 +237,30 @@ func (h *historyIndex) advertiseNumberedRetirementsLocked() {
 }
 
 func (s *Store) pruneNumberedRetirements() {
-	due := s.history.numberedDue.Load()
-	if due == 0 || s.clock.Load() < due {
-		return
-	}
-	if oldest, live := s.oldestLiveReadTS(); live && oldest < due {
-		return
-	}
-	h := &s.history
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	// The first eligible release takes the exact floor. Other releases recheck
-	// under the same lock, so only one scans for work that has already retired.
-	if due := h.numberedDue.Load(); due != 0 && s.clock.Load() >= due {
-		if floor := s.historyFloor(); floor >= due {
-			h.pruneNumberedRetirementsLocked(floor)
-		}
-	}
+	s.retireThrough(s.clock.Load(), false)
 }
 
-func (h *historyIndex) pruneNumberedRetirementsLocked(floor uint64) {
-	for retired := h.numberedFirst; retired != nil && retired.ts <= floor; retired = h.numberedFirst {
-		delete(h.byID, retired.id)
-		delete(h.numberedByID, retired.id)
-		h.unlinkNumberedRetirementLocked(retired)
-	}
-	h.advertiseNumberedRetirementsLocked()
-}
-
-// pruneHistoryBelowFloorLocked drops the dead old versions of object id from
-// s.history.byID given floor. It is called holding s.history.mu (so it is serialized
-// with objectLocked's header capture and with concurrent committers' appends).
-//
-// entries are append-ordered, hence ascending by ts (each commit draws a strictly
-// larger clock value). Find the largest index k with entries[k].ts <= floor; that
-// entry is the newest version a reader at exactly floor still needs, so keep it
-// and everything after it, dropping [0:k). If no entry has ts<=floor (k undefined)
-// every entry is still needed by some reader below floor — keep all. Reslicing
-// forward (entries[k:]) leaves the backing array intact for an objectLocked walk
-// that already captured the old header. A retained suffix can still pin that
-// array until the history is copied or retired.
-func pruneHistoryBelowFloorLocked(entries []objectHistory, floor uint64) []objectHistory {
-	if len(entries) == 0 {
-		return entries
-	}
-	// Largest index with ts <= floor (entries ascending by ts).
-	k := -1
-	for i := len(entries) - 1; i >= 0; i-- {
-		if entries[i].ts <= floor {
-			k = i
-			break
+// A release needs at most one pin scan, shared by every eligible queue.
+func (s *Store) retireThrough(limit uint64, haveFloor bool) {
+	for i := range s.history.queues {
+		h := &s.history.queues[i]
+		if due := h.numberedDue.Load(); due != 0 && due <= limit {
+			if !haveFloor {
+				limit = min(limit, s.historyFloor())
+				haveFloor = true
+			}
+			if due <= limit {
+				h.mu.Lock()
+				for retired := h.numberedFirst; retired != nil && retired.ts <= limit; retired = h.numberedFirst {
+					retired.slot.older.Store(nil)
+					retired.slot.retirement = nil
+					h.unlinkNumberedRetirementLocked(retired)
+				}
+				h.advertiseNumberedRetirementsLocked()
+				h.mu.Unlock()
+			}
 		}
 	}
-	if k <= 0 {
-		// k==-1: nothing <= floor, all entries still needed. k==0: newest-<=floor
-		// is already the first entry, nothing to drop.
-		return entries
-	}
-	return entries[k:]
 }
 
 // historyReaderPruneMin is the shortest history that is pruned to its readers.
@@ -308,49 +335,55 @@ func pruneHistoryToReaders(entries []objectHistory, readers []uint64, clock uint
 	return kept
 }
 
-// pruneObjectHistory prunes object id's history to the current floor under
-// history.mu, and to its readers when that is due. Safe to call from the
-// decentralized publish path (which holds store.mu.RLock + commitMu) and
-// from the coarse path (store.mu.Lock).
-//
-// The conflict census dates a rewrite by walking every image newer than the
-// losing transaction's snapshot (propertyWasStaleAtRead), so while it is
-// tracking, history is pruned to the floor only.
 func (s *Store) pruneObjectHistory(id types.ObjID, floor uint64) {
-	s.history.mu.Lock()
-	if due := s.history.numberedDue.Load(); due != 0 && floor >= due {
-		s.history.pruneNumberedRetirementsLocked(floor)
-	}
-	remaining := s.history.trimObjectHistoryLocked(id, floor)
-	s.history.mu.Unlock()
-	if !readerPruneDue(remaining) || s.conflicts.tracking.Load() {
+	s.retireThrough(floor, true)
+	s.trimRevisions(id, floor)
+}
+
+// Keep everything newer than the floor and the first version serving it.
+// With a pinned floor, compact long chains against the exact active cuts,
+// except during conflict tracking which requires intervening versions.
+func (s *Store) trimRevisions(id types.ObjID, floor uint64) {
+	slot := s.historySlot(id)
+	if slot == nil {
 		return
 	}
-	// The registry is scanned outside history.mu. Entries appended in between
-	// are kept by the rule above whatever the scan saw.
-	readers, clock := s.liveReadTimestamps()
-	s.history.mu.Lock()
-	s.history.pruneObjectToReadersLocked(id, readers, clock)
-	s.history.mu.Unlock()
-}
-
-func (h *historyIndex) trimObjectHistoryLocked(id types.ObjID, floor uint64) int {
-	entries := h.byID[id]
-	if len(entries) < 2 {
-		return len(entries)
+	q := s.history.queue(id)
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	r := slot.retirement
+	if r == nil || r.depth < 2 {
+		return
 	}
-	pruned := pruneHistoryBelowFloorLocked(entries, floor)
-	if len(pruned) != len(entries) {
-		h.byID[id] = pruned
+	head := slot.older.Load()
+	if r.second <= floor {
+		prev := head
+		p := head
+		depth := 1
+		for p.ts > floor {
+			prev = p
+			p = p.older.Load()
+			depth++
+		}
+		p.older.Store(nil)
+		r.depth = depth
+		r.second = prev.ts
 	}
-	return len(pruned)
-}
-
-func (h *historyIndex) pruneObjectToReadersLocked(id types.ObjID, readers []uint64, clock uint64) {
-	entries := h.byID[id]
-	if len(entries) > 1 {
-		if pruned := pruneHistoryToReaders(entries, readers, clock); len(pruned) != len(entries) {
-			h.byID[id] = pruned
+	if readerPruneDue(r.depth) && !s.conflicts.tracking.Load() {
+		readers, clock := s.liveReadTimestamps()
+		kept := pruneHistoryToReaders(head.entries(), readers, clock)
+		if len(kept) < r.depth {
+			var latest *objectRevision
+			for _, h := range kept {
+				n := &objectRevision{objectHistory: h}
+				n.older.Store(latest)
+				latest = n
+			}
+			slot.older.Store(latest)
+			r.depth = len(kept)
+			if len(kept) > 1 {
+				r.second = kept[1].ts
+			}
 			isolationprobe.Note("reader_prune")
 		}
 	}
@@ -360,8 +393,10 @@ func (tx *StoreTxn) pruneAfterPublication(writes *writeSet, trim bool) {
 	s := tx.store
 	if trim {
 		s.prunePublishedHistory(writes)
-	} else if tx.locked || s.history.numberedDue.Load() <= tx.readTS {
+	} else if tx.locked {
 		s.pruneNumberedRetirements()
+	} else {
+		s.retireThrough(tx.readTS, false)
 	}
 	if tx.locked || s.waifs.due.Load() <= tx.readTS {
 		s.pruneWaifHistory()
@@ -370,32 +405,12 @@ func (tx *StoreTxn) pruneAfterPublication(writes *writeSet, trim bool) {
 
 func (s *Store) prunePublishedHistory(writes *writeSet) {
 	floor := s.historyFloor()
-	h := &s.history
-	var census []types.ObjID
-	trackReaders := !s.conflicts.tracking.Load()
-	h.mu.Lock()
-	if due := h.numberedDue.Load(); due != 0 && floor >= due {
-		h.pruneNumberedRetirementsLocked(floor)
-	}
-	trim := func(id types.ObjID) {
-		if n := h.trimObjectHistoryLocked(id, floor); trackReaders && readerPruneDue(n) {
-			census = append(census, id)
-		}
-	}
+	s.retireThrough(floor, true)
 	for i := range writes.entries {
-		trim(writes.entries[i].id)
+		s.trimRevisions(writes.entries[i].id, floor)
 	}
 	for id := range writes.joined {
-		trim(id)
-	}
-	h.mu.Unlock()
-	if len(census) > 0 {
-		readers, clock := s.liveReadTimestamps()
-		h.mu.Lock()
-		for _, id := range census {
-			h.pruneObjectToReadersLocked(id, readers, clock)
-		}
-		h.mu.Unlock()
+		s.trimRevisions(id, floor)
 	}
 }
 
@@ -403,11 +418,11 @@ func (s *Store) prunePublishedHistory(writes *writeSet) {
 // before sampling the floor so a concurrent final reader cannot miss it.
 func (s *Store) recordAnonymousRetirement(id types.ObjID, ts uint64) {
 	h := &s.history
-	h.mu.Lock()
+	h.anonymousMu.Lock()
 	lazySet(&h.anonymousRetiredAt, id, ts)
 	h.anonymousRetired = append(h.anonymousRetired, anonymousRetirement{id, ts})
 	h.anonymousDue.Store(h.anonymousRetired[0].ts)
-	h.mu.Unlock()
+	h.anonymousMu.Unlock()
 }
 
 func (s *Store) pruneAnonymousRetirements() {
@@ -422,14 +437,10 @@ func (s *Store) pruneAnonymousRetirements() {
 	if floor < due {
 		return
 	}
+	s.retireThrough(floor, true)
 	h := &s.history
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	// A recycle also replaces the parent images. Use the same exact
-	// floor for any history it just made unreachable.
-	if due := h.numberedDue.Load(); due != 0 && due <= floor {
-		h.pruneNumberedRetirementsLocked(floor)
-	}
+	h.anonymousMu.Lock()
+	defer h.anonymousMu.Unlock()
 	for len(h.anonymousRetired) > 0 && h.anonymousRetired[0].ts <= floor {
 		delete(h.anonymousRetiredAt, h.anonymousRetired[0].id)
 		h.anonymousRetired = h.anonymousRetired[1:]
@@ -456,15 +467,17 @@ type HistoryStats struct {
 func (s *Store) HistoryStats() HistoryStats {
 	stats := HistoryStats{Floor: s.historyFloor(), Clock: s.clock.Load()}
 	s.mu.RLock()
-	s.history.mu.Lock()
-	for id, entries := range s.history.byID {
+	for id, head := range s.history.heads {
+		n := 0
+		for p := head; p != nil; p = p.older.Load() {
+			n++
+		}
 		stats.Objects++
-		stats.Entries += len(entries)
-		if len(entries) > stats.MostEntries {
-			stats.MostObject, stats.MostEntries = id, len(entries)
+		stats.Entries += n
+		if n > stats.MostEntries {
+			stats.MostObject, stats.MostEntries = id, n
 		}
 	}
-	s.history.mu.Unlock()
 	s.mu.RUnlock()
 	stats.Readers = s.ActiveReadTransactions()
 	return stats

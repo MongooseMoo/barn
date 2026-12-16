@@ -453,15 +453,15 @@ func (tx *StoreTxn) playerListView() playerListSnapshot {
 }
 
 // Take a copy between publications, including commits that replace several
-// slots together under history.mu while sharing the store read lock.
+// slots together under playersMu while sharing the store read lock.
 func (tx *StoreTxn) indexedPlayers(changeTS uint64) ([]types.ObjID, bool) {
 	s := tx.store
 	if !tx.locked {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
 	}
-	s.history.mu.Lock()
-	defer s.history.mu.Unlock()
+	s.playersMu.Lock()
+	defer s.playersMu.Unlock()
 	if s.playersChangeTS.Load() != changeTS {
 		return nil, false
 	}

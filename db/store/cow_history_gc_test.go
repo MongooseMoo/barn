@@ -162,9 +162,7 @@ func TestHistoryFloorDoesNotMissCompletedReaderDuringScan(t *testing.T) {
 
 // historyLen returns the number of retained old versions for id (test-only).
 func (s *Store) historyLen(id types.ObjID) int {
-	s.history.mu.Lock()
-	defer s.history.mu.Unlock()
-	return len(s.history.byID[id])
+	return len(s.historyHead(id).entries())
 }
 
 // activeFloorCount returns the number of distinct live readTS registrations

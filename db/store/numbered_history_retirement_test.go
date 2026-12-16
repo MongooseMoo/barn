@@ -110,7 +110,7 @@ func TestNumberedHistoryKeepsUnpublishedRetirement(t *testing.T) {
 	s.publishObjectImages(&writes, ts)
 	// A release cannot retire a timestamp that the commit has yet to publish.
 	// Holding the retirement queue proves it also avoids unnecessary work.
-	s.history.mu.Lock()
+	s.history.queue(0).mu.Lock()
 	released := make(chan struct{})
 	go func() {
 		before.Release()
@@ -118,9 +118,9 @@ func TestNumberedHistoryKeepsUnpublishedRetirement(t *testing.T) {
 	}()
 	select {
 	case <-released:
-		s.history.mu.Unlock()
+		s.history.queue(0).mu.Unlock()
 	case <-time.After(5 * time.Second):
-		s.history.mu.Unlock()
+		s.history.queue(0).mu.Unlock()
 		<-released
 		t.Fatal("release waited for the queue before the replacement was visible")
 	}

@@ -27,7 +27,9 @@ import (
 //
 // A slot has stable identity for its lifetime in the directory.
 type objectSlot struct {
-	ptr atomic.Pointer[Object]
+	ptr        atomic.Pointer[Object]
+	older      atomic.Pointer[objectRevision]
+	retirement *numberedRetirement // protected by the ID's retirement queue
 }
 
 // rwLockShardCount shards reader-heavy store RWMutexes so concurrent shared
@@ -203,18 +205,25 @@ type waifVersions struct {
 // historyIndex holds each object's superseded images, for readers whose
 // snapshot predates the live image. See store_history_gc.go.
 type historyIndex struct {
-	mu            sync.Mutex // guards byID and both retirement queues
-	byID          map[types.ObjID][]objectHistory
-	numberedFirst *numberedRetirement // ordered by superseding publication
-	numberedLast  *numberedRetirement
-	numberedByID  map[types.ObjID]*numberedRetirement
-	numberedDue   atomic.Uint64
+	queues      [16]retirementQueue
+	anonymousMu sync.Mutex
 	// An old snapshot must distinguish an identity that was recycled after
 	// it began from one that was already retired. Keep timestamps only while
 	// a registered reader can see that distinction.
 	anonymousRetiredAt map[types.ObjID]uint64
 	anonymousRetired   []anonymousRetirement // ascending timestamp
 	anonymousDue       atomic.Uint64
+}
+
+type retirementQueue struct {
+	mu                          sync.Mutex
+	numberedFirst, numberedLast *numberedRetirement
+	numberedDue                 atomic.Uint64
+	_                           [32]byte
+}
+
+func (h *historyIndex) queue(id types.ObjID) *retirementQueue {
+	return &h.queues[uintptr(id)&(uintptr(len(h.queues))-1)]
 }
 
 type anonymousRetirement struct {
@@ -296,8 +305,9 @@ type Store struct {
 	// validates against a state another is about to replace, and no snapshot
 	// begins at a timestamp whose images are only partly published. Coarse
 	// writers hold store.mu.Lock instead, which excludes every RLock holder.
-	commitMu sync.Mutex
-	dir      objectDir // segmented lock-free directory: id -> *objectSlot
+	commitMu  sync.Mutex
+	playersMu sync.Mutex
+	dir       objectDir // segmented lock-free directory: id -> *objectSlot
 	// directTxn is the shared transaction used when code executes outside an
 	// optimistic task snapshot. It runs the same method bodies as a snapshot
 	// transaction, but it reads what is published now and records nothing, and
@@ -434,7 +444,6 @@ type Store struct {
 
 func NewStore() *Store {
 	s := &Store{
-		history:  historyIndex{byID: make(map[types.ObjID][]objectHistory)},
 		waifs:    waifVersions{domain: new(types.WaifDomain)},
 		propPool: lockedPropPool{pool: newPropSharePool()},
 	}
@@ -530,8 +539,7 @@ func (s *Store) slotFor(id types.ObjID) *objectSlot {
 }
 
 // publishLocked publishes obj into id's slot, creating the slot if needed.
-// Callers hold store.mu.Lock, or store.mu.RLock plus commitMu and history.mu
-// (a shared-lock commit).
+// Shared publishers hold playersMu for membership changes.
 func (s *Store) publishLocked(id types.ObjID, obj *Object) {
 	if id >= AnonymousIdentityBase && obj != nil && obj.anonymous {
 		if slot := s.anonObjects.slot(id); slot != nil {
@@ -711,22 +719,6 @@ func objectVersion(obj *Object) uint64 {
 		version = obj.verbVersion
 	}
 	return version
-}
-
-// withHistoryEntry returns entries with entry recorded as the newest superseded
-// image. One timestamp identifies one commit, and a commit can supersede the same
-// object more than once at its timestamp, so an entry with the newest entry's ts
-// is the later image of that commit and replaces it. The replacement is a new
-// slice: readers walk captured slice headers outside history.mu.
-func withHistoryEntry(entries []objectHistory, entry objectHistory) []objectHistory {
-	n := len(entries)
-	if n == 0 || entries[n-1].ts != entry.ts {
-		return append(entries, entry)
-	}
-	replaced := make([]objectHistory, n)
-	copy(replaced, entries[:n-1])
-	replaced[n-1] = entry
-	return replaced
 }
 
 func (s *Store) rememberObjectLocked(obj *Object, ts uint64) {
