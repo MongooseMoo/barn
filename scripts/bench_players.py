@@ -122,8 +122,6 @@ DEFAULT_DB = REPO_ROOT / "mongoose.db.new"
 TOAST_SRC = "/root/src/toaststunt-mongoose-login-20260917"
 TOAST_MOO = TOAST_SRC + "/build-release/moo"
 WSL_DISTRO = "Debian"
-BARN_CONFIG = REPO_ROOT / "profiles" / "barn" / "mongoose-outbound-on.conf"
-BARN_PROFILE_ID = "barn-windows-mongoose-outbound-on"
 
 # Same mix and seeds as engine/mongoose_real_bench_test.go.
 SHAPES: list[tuple[str, str, int]] = [
@@ -805,7 +803,12 @@ class ToastServer(Server):
 class BarnServer(Server):
     engine = "barn"
 
-    def __init__(self, run_dir: Path, db_copy: Path, port: int, exe: Path, observe: bool = False):
+    def __init__(self, run_dir: Path, db_copy: Path, port: int, exe: Path, observe: bool = False,
+                 no_outbound: bool = False):
+        self.no_outbound = no_outbound
+        profile = "mongoose-outbound-off" if no_outbound else "mongoose-outbound-on"
+        self.profile_id = "barn-windows-" + profile
+        self.config = REPO_ROOT / "profiles" / "barn" / (profile + ".conf")
         self.run_dir, self.db_copy, self.port, self.exe = run_dir, db_copy, port, exe.resolve()
         self.proc: subprocess.Popen | None = None
         self.log_file = None
@@ -820,7 +823,7 @@ class BarnServer(Server):
             "executable_sha256": sha256_file(self.exe),
             "git_head": head,
             "git_tracked_dirty": bool(dirty.strip()),
-            "config": str(BARN_CONFIG),
+            "config": str(self.config),
             "host": self.host,
         }
 
@@ -832,13 +835,15 @@ class BarnServer(Server):
             "--db", str(self.db_copy),
             "--listen", f"tcp://{self.host}:{self.port}",
             "--checkpoint-interval", "0",
-            "--config", str(BARN_CONFIG),
+            "--config", str(self.config),
             "--promote-numbers",
-            "--profile-id", BARN_PROFILE_ID,
+            "--profile-id", self.profile_id,
             "--profile-manifest", str(self.run_dir / "profile.json"),
             "--log-dir", str(self.run_dir / "logs"),
             "--debug-addr", "127.0.0.1:0",
         ]
+        if self.no_outbound:
+            cmd.append("--no-outbound")
         if self.observe or os.environ.get("BARN_RUNTIME_DIAGNOSTICS") == "1":
             cmd += ["--log-level", "debug"]
         env = os.environ.copy()
@@ -1201,6 +1206,8 @@ def connect_control(server: Server, proxy: str, user: str, password: str, proxy_
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--engine", choices=["toast", "barn", "both"], required=True)
+    ap.add_argument("--no-outbound", action="store_true",
+                    help="use Barn's outbound-off profile and disable outbound networking (Barn only)")
     ap.add_argument("--players", default="1,16", help="comma list of concurrency levels (default 1,16)")
     ap.add_argument("--warmup", type=float, default=2.0, help="warm-up seconds per level (default 2)")
     ap.add_argument("--measure", type=float, default=8.0, help="measure seconds per level (default 8)")
@@ -1223,6 +1230,8 @@ def main() -> int:
                          " measured then reads 2-4/s instead of ~70/s")
     ap.add_argument("--keep-db", action="store_true", help="keep the disposable database copy after the run")
     args = ap.parse_args()
+    if args.no_outbound and args.engine != "barn":
+        ap.error("--no-outbound requires --engine barn")
     if args.engine == "both":
         return run_comparison(args)
     return run_engine(args)
@@ -1385,7 +1394,8 @@ def run_engine(args: argparse.Namespace) -> int:
         else:
             if not args.barn_exe.is_file():
                 raise FileNotFoundError(f"barn executable not found: {args.barn_exe} (go build -o bin/ ./cmd/barn)")
-            server = BarnServer(run_dir, db_copy, args.port, args.barn_exe, observe=collect_outcomes)
+            server = BarnServer(run_dir, db_copy, args.port, args.barn_exe, observe=collect_outcomes,
+                                no_outbound=args.no_outbound)
         record["server"] = server.identity
         t_listen = server.start()
         record["listen_after_s"] = round(t_listen, 3)
