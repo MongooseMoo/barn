@@ -141,6 +141,10 @@ func (c *lowerer) compileWhile(n *ir.WhileStmt) error {
 	c.currentLoop().ContinueIP = loopStart
 
 	// Compile condition
+	// A named loop exposes the actual value, including a membership index.
+	if n.Label == "" {
+		c.planCondition(n.Condition)
+	}
 	if err := c.compileNode(n.Condition); err != nil {
 		return err
 	}
@@ -700,6 +704,9 @@ func (c *lowerer) compileBlockEndingOn(stmts []ir.Stmt, line int) error {
 		last--
 	}
 	for index, stmt := range stmts {
+		if index+1 < len(stmts) {
+			c.planAlias(stmts[index:], true)
+		}
 		if err := c.compileNode(stmt); err != nil {
 			return err
 		}

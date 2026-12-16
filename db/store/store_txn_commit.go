@@ -199,8 +199,8 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 	next.carryBoundaryMapKeys(mapKeys)
 	next.waifs = tx.waifs
 	for _, image := range next.waifs {
-		if st := image.projection; st != nil {
-			image.observe(st.name)
+		for name := range image.projection {
+			image.observe(name)
 		}
 	}
 	tx.carryConflictDiag(next, true)

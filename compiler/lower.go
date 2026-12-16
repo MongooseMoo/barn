@@ -58,6 +58,8 @@ type lowerer struct {
 	privateUses map[ir.Node]*slotop.Plan
 	aliasEnds   map[*ir.AssignExpr]*slotop.Plan
 	lastUse     map[string]int
+	verbBody    []ir.Stmt
+	mentions    map[string]int
 }
 
 type loweringOptions struct {
@@ -208,11 +210,12 @@ func (c *lowerer) compileProgram(program *ir.Program) (*bytecode.Program, error)
 
 func (c *lowerer) compileValidatedProgram(program *ir.Program) (*bytecode.Program, error) {
 	stmts := program.Statements
+	c.verbBody = stmts
 
 	if len(stmts) > 0 {
 		// Compile all but the last statement using compileBlock (which pops loop results)
 		for i, stmt := range stmts[:len(stmts)-1] {
-			c.planAlias(stmts[i:])
+			c.planAlias(stmts[i:], false)
 			if err := c.compileBlock([]ir.Stmt{stmt}); err != nil {
 				return nil, err
 			}
