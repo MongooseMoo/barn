@@ -15,6 +15,9 @@ func (tx *StoreTxn) object(objID types.ObjID) *Object {
 	if tx.direct {
 		shard := tx.store.mu.lockReader()
 		obj := tx.objectLocked(objID)
+		if obj != nil {
+			extendReadThrough(&tx.store.directRead, obj.propertyVersion)
+		}
 		shard.RUnlock()
 		return obj
 	}

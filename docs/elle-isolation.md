@@ -250,7 +250,8 @@ reject the resulting append history with an anomaly witness:
 | `map-key-reads` | validation of map entries read through keyed access | map-entry wave |
 | `map-key-rebase` | rebuilding a keyed write's map on the live one at commit | two-entry wave |
 | `map-key-capture` | dependencies for maps captured before an index expression writes the entry | captured-map wave |
-| `commit-exclusion` | the commit mutex: one commit validating and publishing at a time, only during the held pair | write-skew pair |
+| `commit-exclusion` | the structural barrier and value slot locks, only during the held pair | write-skew pair |
+| `value-read-lease` | extending an observed value's read timestamp before publication | delayed stale writer and intervening reader, tokens 187 and 188 |
 | `valid-reads` | positive and negative object validity reads | valid/recycle and absent-object/recreate pairs |
 | `ring-reads` | property-value validation only for the four ring properties | held four-transaction ring |
 | `map-key-metadata` | owner and permission validation for keyed accesses | nonwizard map permission and ownership revocation pairs |

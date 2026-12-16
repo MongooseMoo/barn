@@ -10,6 +10,64 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func TestCOWEarlierCut(t *testing.T) {
+	for _, tc := range []string{"independent", "unobserved finish", "observed finish", "write skew", "delayed reader", "released reader", "direct read", "checkpoint", "structural gap"} {
+		t.Run(tc, func(t *testing.T) {
+			s := atomicityFixture(t, 3)
+			s.PutTaskRow(7, TaskRow{Status: TaskRowRunning})
+			a, b := s.BeginSnapshot(0), s.BeginSnapshot(0)
+			defer a.Release()
+			defer b.Release()
+			if _, ec := a.PropertyValue(0, "n"); ec != types.E_NONE {
+				t.Fatal(ec)
+			}
+			mustSet(t, a, 1, "n", 1)
+			if tc == "unobserved finish" || tc == "observed finish" {
+				a.ReadOwnTaskRow(7)
+				a.StageTaskRow(7, TaskRow{By: 7, Status: TaskRowFinished})
+				if tc == "observed finish" {
+					s.TaskRow(7)
+				}
+			}
+			if tc == "write skew" {
+				if _, ec := b.PropertyValue(1, "n"); ec != types.E_NONE {
+					t.Fatal(ec)
+				}
+			}
+			if tc == "structural gap" {
+				requireNone(t, "rename", s.DirectTxn().SetObjectName(2, "new"))
+			}
+			mustSet(t, b, 0, "n", 2)
+			requireNone(t, "first publisher", b.Commit())
+			switch tc {
+			case "delayed reader":
+				c := s.BeginSnapshot(0)
+				defer c.Release()
+			case "released reader":
+				s.BeginSnapshot(0).Release()
+			case "direct read":
+				if _, ec := s.DirectTxn().PropertyValue(0, "n"); ec != types.E_NONE {
+					t.Fatal(ec)
+				}
+			case "checkpoint":
+				s.CaptureCheckpoint(nil).Close()
+			}
+			ec := a.Commit()
+			want := tc == "independent" || tc == "unobserved finish"
+			if want {
+				requireNone(t, "earlier cut", ec)
+			} else if ec != types.E_INVARG || !a.ValidationFailed() {
+				t.Fatalf("expected validation loss, got %v", ec)
+			}
+			got, ec := s.DirectTxn().PropertyValue(1, "n")
+			requireNone(t, "published slot", ec)
+			if got.Identical(types.NewInt(1)) != want {
+				t.Fatalf("unexpected value %v", got)
+			}
+		})
+	}
+}
+
 func TestCOWDisjointPublicationsKeepOneSnapshotCut(t *testing.T) {
 	s := atomicityFixture(t, 2)
 	const id types.ObjID = 1

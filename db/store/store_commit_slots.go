@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"runtime"
 	"slices"
+	"sync/atomic"
 
 	"github.com/MongooseMoo/barn/types"
 )
@@ -97,9 +98,89 @@ func (s *Store) reservePublication(minimum uint64) uint64 {
 			continue
 		}
 		if s.reserved.CompareAndSwap(prev, ts) {
+			if ts > prev+1 {
+				// No slot leases cover the intervening structural operation.
+				// Only the first parallel writer after that gap sees it.
+				s.lastGap.Store(ts - 1)
+			}
 			return ts
 		}
 	}
+}
+
+func extendReadThrough(word *atomic.Uint64, ts uint64) {
+	for seen := word.Load(); seen < ts; seen = word.Load() {
+		if word.CompareAndSwap(seen, ts) {
+			return
+		}
+	}
+}
+
+// Can this value-only transaction serialize at its snapshot, just before
+// all intervening publishers? Their read leases must end no later than
+// our snapshot on every object we write. We must also exclude a snapshot
+// (even a finished one) that could observe a newer dependency alongside
+// the old state of our writes. Never wait to exclude new snapshot starts.
+func (tx *StoreTxn) tryEarlierCut() bool {
+	if len(tx.propertyReads) <= len(tx.propertyWrites) || len(tx.propertyWrites) == 0 ||
+		tx.staged != nil || len(tx.mapKeys) != 0 || len(tx.waifs) != 0 ||
+		((tx.taskReads.have || tx.taskWrites.have) && !tx.ownFinish()) ||
+		tx.externalRead || tx.gateExempt || !tx.singleSnapshot() {
+		return false
+	}
+	s := tx.store
+	cut := tx.readTS
+	if s.clock.Load() <= cut || !s.canOrderAfter(cut) {
+		return false
+	}
+	for k, w := range tx.propertyWrites {
+		slot := s.dir.slot(k.objID)
+		if slot == nil || slot.readThrough.Load() > cut || !w.hasOrig || w.orig.clear != w.prop.clear ||
+			w.orig.value.MayHoldFinalizable() || w.prop.value.MayHoldFinalizable() {
+			return false
+		}
+	}
+	if !s.mu.TryLock() {
+		return false
+	}
+	// Recheck the evidence with publishers and reader registration excluded.
+	if !s.canOrderAfter(cut) {
+		s.mu.Unlock()
+		return false
+	}
+	for k := range tx.propertyWrites {
+		if s.dir.slot(k.objID).readThrough.Load() > cut {
+			s.mu.Unlock()
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Store) canOrderAfter(cut uint64) bool {
+	if s.reserved.Load() != s.clock.Load() || s.lastGap.Load() > cut || s.directRead.Load() > cut {
+		return false
+	}
+	for r := &s.readers; r != nil; r = r.next.Load() {
+		for i := range r.pins {
+			if r.pins[i].observed.Load() > cut {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (tx *StoreTxn) onlyLaterValueConflicts() bool {
+	if tx.meta == nil || len(tx.meta.conflicts) == 0 {
+		return false
+	}
+	for _, c := range tx.meta.conflicts {
+		if c.Kind != ConflictProperty || c.Missing || c.Live <= tx.readTS || c.Read > tx.readTS {
+			return false
+		}
+	}
+	return true
 }
 
 // Combine adjacent completions. If a writer was descheduled, its immediate

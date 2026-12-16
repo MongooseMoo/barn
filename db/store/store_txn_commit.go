@@ -365,9 +365,14 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 	writes := tx.writesByObject()
 	exclusive := tx.liveMutated
 	s := tx.store
-	var trimHistory, didPublish, parallel bool
+	var trimHistory, didPublish bool
+	var parallel []slotClaim
+	earlier := tx.tryEarlierCut()
 	if exclusive {
 		s.mu.Lock()
+		defer s.mu.Unlock()
+	} else if earlier {
+		exclusive = true
 		defer s.mu.Unlock()
 	} else {
 		// Registered before the publication locks so it runs after their
@@ -384,7 +389,7 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 		if !isolationprobe.Fault("commit-exclusion") {
 			var inline [8]slotClaim
 			if claims := tx.claimValues(inline[:0]); claims != nil {
-				parallel = true
+				parallel = claims
 				defer s.commitMu.RUnlock()
 				defer releaseValues(claims)
 			} else {
@@ -395,8 +400,12 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 	}
 
 	if errCode := tx.validateReadsLocked(); errCode != types.E_NONE {
-		tx.lostValidation()
-		return errCode
+		if !earlier || !tx.onlyLaterValueConflicts() {
+			tx.lostValidation()
+			return errCode
+		}
+	} else {
+		earlier = false
 	}
 	if errCode := tx.preflightStagedToLiveLocked(&writes); errCode != types.E_NONE {
 		return tx.markTerminal(errCode)
@@ -426,6 +435,9 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 		defer s.tasks.mu.Unlock()
 		rowErr := types.E_NONE
 		tx.validateTaskReadsLocked(&rowErr)
+		if earlier && !tx.unobservedFinishLocked() {
+			tx.noteConflict(&rowErr, types.E_INVARG, ReadConflict{Kind: ConflictTask, ObjID: types.ObjNothing})
+		}
 		if rowErr != types.E_NONE {
 			tx.lostValidation()
 			return rowErr
@@ -433,8 +445,19 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 	}
 	// Reserve only after the last fallible check and leaf lock. A failed
 	// validation must never leave a hole in the publication sequence.
-	if parallel {
+	if earlier {
+		tx.meta.conflicts = tx.meta.conflicts[:0]
+		isolationprobe.Note("earlier_value_cut")
+	}
+	if parallel != nil {
 		ts = s.reservePublication(ts)
+		for _, c := range parallel {
+			if c.write {
+				c.slot.readThrough.Store(ts)
+			} else if !isolationprobe.Fault("value-read-lease") {
+				extendReadThrough(&c.slot.readThrough, ts)
+			}
+		}
 	}
 	// Only the exclusive route walks a definer's live children (see
 	// publishStagedLocked). On the shared route, staging recorded a relationship

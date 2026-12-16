@@ -27,10 +27,11 @@ import (
 //
 // A slot has stable identity for its lifetime in the directory.
 type objectSlot struct {
-	ptr        atomic.Pointer[Object]
-	older      atomic.Pointer[objectRevision]
-	retirement *numberedRetirement // protected by the ID's retirement queue
-	values     sync.RWMutex        // shared for property dependencies, exclusive for writers
+	ptr         atomic.Pointer[Object]
+	older       atomic.Pointer[objectRevision]
+	retirement  *numberedRetirement // protected by the ID's retirement queue
+	values      sync.RWMutex        // shared for property dependencies, exclusive for writers
+	readThrough atomic.Uint64       // latest property reader or writer among parallel commits
 }
 
 // rwLockShardCount shards reader-heavy store RWMutexes so concurrent shared
@@ -74,6 +75,18 @@ func (m *shardedRWMutex) Lock() {
 	for i := range m.shards {
 		m.shards[i].mu.Lock()
 	}
+}
+
+func (m *shardedRWMutex) TryLock() bool {
+	for i := range m.shards {
+		if !m.shards[i].mu.TryLock() {
+			for j := i - 1; j >= 0; j-- {
+				m.shards[j].mu.Unlock()
+			}
+			return false
+		}
+	}
+	return true
 }
 
 func (m *shardedRWMutex) Unlock() {
@@ -302,11 +315,13 @@ type Store struct {
 	mu shardedRWMutex
 	// Structural barrier inside store.mu. Plain property updates share it
 	// and protect their actual dependencies in objectSlot.values.
-	commitMu  sync.RWMutex
-	reserved  atomic.Uint64 // highest parallel publication timestamp claimed
-	ready     [128]atomic.Uint64
-	playersMu sync.Mutex
-	dir       objectDir // segmented lock-free directory: id -> *objectSlot
+	commitMu   sync.RWMutex
+	reserved   atomic.Uint64 // highest parallel publication timestamp claimed
+	lastGap    atomic.Uint64 // latest clock advance outside the slot protocol
+	directRead atomic.Uint64 // latest property version returned outside a snapshot
+	ready      [128]atomic.Uint64
+	playersMu  sync.Mutex
+	dir        objectDir // segmented lock-free directory: id -> *objectSlot
 	// directTxn is the shared transaction used when code executes outside an
 	// optimistic task snapshot. It runs the same method bodies as a snapshot
 	// transaction, but it reads what is published now and records nothing, and

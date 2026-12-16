@@ -36,8 +36,9 @@ import (
 // readTS+1 pins the corresponding epoch. Blocks grow to peak concurrency,
 // independent of the number of publications or the lifetime of the store.
 type readerPin struct {
-	epoch atomic.Uint64
-	_     [56]byte
+	epoch    atomic.Uint64
+	observed atomic.Uint64 // high water survives Release and pin reuse
+	_        [48]byte
 }
 
 type readerRegistry struct {
@@ -50,6 +51,9 @@ func (r *readerRegistry) pin(shard uintptr, ts uint64) *readerPin {
 		for i := range r.pins {
 			p := &r.pins[(shard+uintptr(i))&(uintptr(len(r.pins))-1)]
 			if p.epoch.Load() == 0 && p.epoch.CompareAndSwap(0, ts+1) {
+				if ts > p.observed.Load() {
+					p.observed.Store(ts)
+				}
 				return p
 			}
 		}
@@ -76,6 +80,9 @@ func (tx *StoreTxn) pinCurrent(shard uintptr) uint64 {
 		}
 		ts = next
 		tx.pin.epoch.Store(ts + 1)
+		if ts > tx.pin.observed.Load() {
+			tx.pin.observed.Store(ts)
+		}
 	}
 }
 

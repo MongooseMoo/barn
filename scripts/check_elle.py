@@ -18,7 +18,7 @@ FAULTS = ["property-reads", "scalar-reads", "verb-reads", "relationship-reads",
           "commit-exclusion", "valid-reads", "ring-reads", "map-key-metadata",
           "map-key-presence", "map-key-whole-read", "hot-map-carry",
           "hot-memo-guard", "property-scans", "property-shapes", "verb-scans",
-          "verb-memo", "players-read", "resolution-absence", "per-chain-shape"]
+          "verb-memo", "players-read", "resolution-absence", "per-chain-shape", "value-read-lease"]
 
 
 def verdict(output, history):
@@ -107,6 +107,8 @@ def check_isolation_cases(args, cases):
                 "go_command": command}
             if fault == "relationship-reads":
                 details["witness_terms"] = ("contents",)
+            if fault == "value-read-lease":
+                details["witness_terms"] = ("inherited-property", "property", "187", "188")
             if fault == "resolution-absence":
                 details["witness_terms"] = ("definition-dispatch-recreate", "definition-ledger")
             record, failures = check_history(args.java, args.jar, case / f"{model}.edn", case, details)
