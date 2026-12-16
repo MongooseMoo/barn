@@ -25,11 +25,12 @@ func BenchmarkSnapshotEpochs(b *testing.B) {
 			}
 		})
 	})
-	b.Run("SeparateWriters", func(b *testing.B) { benchmarkSeparateWriters(b, false) })
-	b.Run("SliceWriters", func(b *testing.B) { benchmarkSeparateWriters(b, true) })
+	b.Run("SeparateWriters", func(b *testing.B) { benchmarkSeparateWriters(b, false, false) })
+	b.Run("SliceWriters", func(b *testing.B) { benchmarkSeparateWriters(b, true, false) })
+	b.Run("SliceTaskWriters", func(b *testing.B) { benchmarkSeparateWriters(b, true, true) })
 }
 
-func benchmarkSeparateWriters(b *testing.B, pooled bool) {
+func benchmarkSeparateWriters(b *testing.B, pooled, finish bool) {
 	s := NewStore()
 	for i := range runtime.GOMAXPROCS(0) {
 		id := types.ObjID(i)
@@ -44,14 +45,22 @@ func benchmarkSeparateWriters(b *testing.B, pooled bool) {
 	b.ResetTimer()
 	b.RunParallel(func(pb *testing.PB) {
 		id := types.ObjID(workers.Add(1) - 1)
+		tid := int64(id) + 1
 		var n int64
 		for pb.Next() {
 			n++
+			if finish {
+				s.PutTaskRow(tid, TaskRow{Status: TaskRowRunning})
+			}
 			var tx *StoreTxn
 			if pooled {
 				tx = s.BeginSliceSnapshot(false)
 			} else {
 				tx = s.BeginSnapshot(0)
+			}
+			if finish {
+				tx.ReadOwnTaskRow(tid)
+				tx.StageTaskRow(tid, TaskRow{Status: TaskRowFinished, By: tid})
 			}
 			if ec := tx.SetPropertyValue(id, "n", types.NewInt(n)); ec != types.E_NONE {
 				b.Error(ec)

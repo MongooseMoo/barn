@@ -22,8 +22,8 @@ func (tx *StoreTxn) validateReads() types.ErrorCode {
 	s.commitMu.Lock()
 	defer s.commitMu.Unlock()
 	errCode := tx.validateReadsLocked()
-	s.tasks.mu.Lock()
-	defer s.tasks.mu.Unlock()
+	mask := tx.lockTaskRows()
+	defer s.tasks.unlock(mask)
 	tx.validateTaskReadsLocked(&errCode)
 	return errCode
 }

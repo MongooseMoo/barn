@@ -313,3 +313,74 @@ func TestRemoveTaskRow(t *testing.T) {
 	}
 	store.RemoveTaskRow(7) // removing a missing row is harmless
 }
+
+// Two independent property writers read each other's task row, then each
+// finishes its own task and readies a third task on that same shard.
+// Exactly one may commit, including both its rows and its property.
+func TestTaskRowShardsRejectWriteSkew(t *testing.T) {
+	s := atomicityFixture(t, 2)
+	ids := [2]int64{taskRowShardCount - 1, taskRowShardCount}
+	for _, id := range ids {
+		s.PutTaskRow(id, TaskRow{Status: TaskRowRunning})
+		s.PutTaskRow(id+taskRowShardCount, TaskRow{Status: TaskRowSuspended})
+	}
+	var txs [2]*StoreTxn
+	for i, id := range ids {
+		tx := s.BeginSnapshot(0)
+		txs[i] = tx
+		defer tx.Release()
+		tx.ReadOwnTaskRow(id)
+		tx.ReadTaskRow(ids[1-i])
+		tx.StageTaskRow(id, TaskRow{By: id, Status: TaskRowFinished})
+		tx.StageTaskRow(id+taskRowShardCount, TaskRow{By: id, Status: TaskRowQueued})
+		mustSet(t, tx, types.ObjID(i), "n", 1)
+	}
+	start := make(chan struct{})
+	done := make(chan types.ErrorCode, 2)
+	for _, tx := range txs {
+		go func() {
+			<-start
+			done <- tx.Commit()
+		}()
+	}
+	close(start)
+	a, b := <-done, <-done
+	if !(a == types.E_NONE && b == types.E_INVARG || b == types.E_NONE && a == types.E_INVARG) {
+		t.Fatalf("expected one task-row conflict, got %v and %v", a, b)
+	}
+	for i, id := range ids {
+		_, running := s.TaskRow(id)
+		peer, ok := s.TaskRow(id + taskRowShardCount)
+		n, ec := s.DirectTxn().PropertyValue(types.ObjID(i), "n")
+		requireNone(t, "committed property", ec)
+		if !ok || running != txs[i].ValidationFailed() ||
+			running && (peer.Status != TaskRowSuspended || n.Int() != 0) ||
+			!running && (peer.Status != TaskRowQueued || n.Int() != 1) {
+			t.Fatalf("task %d running=%v peer=%+v property=%v", id, running, peer, n)
+		}
+	}
+}
+
+func TestTaskRowEnumerationCoversNewRowsAcrossShards(t *testing.T) {
+	s := taskRowStore(t)
+	end := s.DirectTxn().ObserveTaskQueue()
+	var finishes []*StoreTxn
+	for _, id := range []int64{taskRowShardCount - 1, taskRowShardCount} {
+		s.PutTaskRow(id, TaskRow{Status: TaskRowRunning})
+		tx := s.BeginSnapshot(0)
+		defer tx.Release()
+		tx.ReadOwnTaskRow(id)
+		if _, ec := tx.PropertyValue(0, "scratch"); ec != types.E_NONE {
+			t.Fatal(ec)
+		}
+		tx.StageTaskRow(id, TaskRow{By: id, Status: TaskRowFinished})
+		finishes = append(finishes, tx)
+	}
+	end()
+	mustSet(t, s.DirectTxn(), 0, "scratch", 2)
+	for _, tx := range finishes {
+		if ec := tx.Commit(); ec != types.E_INVARG || !tx.ValidationFailed() {
+			t.Fatalf("observed task finished with stale input: %v", ec)
+		}
+	}
+}

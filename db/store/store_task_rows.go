@@ -2,6 +2,7 @@ package store
 
 import (
 	"maps"
+	"math/bits"
 	"strconv"
 	"sync"
 
@@ -102,16 +103,73 @@ type taskRowEntry struct {
 	observed    bool
 }
 
-// taskRowTable holds every task's row. mu is a leaf lock held from
-// validating task-row reads through publishing task-row writes.
+// One bit per shard allows a transaction to collect all its row locks
+// without allocating or sorting a second set of task IDs.
+const taskRowShardCount = 64
+
+// Each commit holds the shards of every task it reads or writes from row
+// validation through object and row publication. The common case is just
+// the running task. Changing the observer requires every shard, reading
+// it requires any one.
 type taskRowTable struct {
+	shards         [taskRowShardCount]taskRowShard
+	observer       func([]PublishedTaskRow)
+	schedulingOnly bool
+}
+
+// Versions only order changes to the same task ID. Keep the counter and
+// queue enumeration watermark together even when all rows are deleted.
+type taskRowShard struct {
 	mu                sync.Mutex
 	rows              map[int64]taskRowEntry
 	version           uint64
 	enumerating       int
 	enumeratedThrough uint64
-	observer          func([]PublishedTaskRow)
-	schedulingOnly    bool
+}
+
+func taskShardIndex(id int64) uint64 {
+	return uint64(id) % taskRowShardCount
+}
+
+func (t *taskRowTable) shard(id int64) *taskRowShard {
+	return &t.shards[taskShardIndex(id)]
+}
+
+func (r *taskRowSet) shardMask() uint64 {
+	if !r.have {
+		return 0
+	}
+	mask := uint64(1) << taskShardIndex(r.first.ID)
+	if r.more == nil {
+		return mask
+	}
+	for id := range r.more {
+		mask |= 1 << taskShardIndex(id)
+	}
+	return mask
+}
+
+// The same shard can appear in both sets, or for multiple task IDs.
+// Take the union in increasing order and release in reverse order.
+func (t *taskRowTable) lock(mask uint64) {
+	for mask != 0 {
+		t.shards[bits.TrailingZeros64(mask)].mu.Lock()
+		mask &= mask - 1
+	}
+}
+
+func (t *taskRowTable) unlock(mask uint64) {
+	for mask != 0 {
+		i := bits.Len64(mask) - 1
+		t.shards[i].mu.Unlock()
+		mask &^= 1 << i
+	}
+}
+
+func (tx *StoreTxn) lockTaskRows() uint64 {
+	mask := tx.taskReads.shardMask() | tx.taskWrites.shardMask()
+	tx.store.tasks.lock(mask)
+	return mask
 }
 
 // SetTaskRowObserver installs the function told of each publication of task
@@ -127,8 +185,8 @@ func (s *Store) SetTaskSchedulingObserver(observer func([]PublishedTaskRow)) {
 }
 
 func (s *Store) setTaskRowObserver(observer func([]PublishedTaskRow), schedulingOnly bool) {
-	s.tasks.mu.Lock()
-	defer s.tasks.mu.Unlock()
+	s.tasks.lock(^uint64(0))
+	defer s.tasks.unlock(^uint64(0))
 	s.tasks.observer = observer
 	s.tasks.schedulingOnly = schedulingOnly
 }
@@ -139,19 +197,20 @@ func (s *Store) TaskRow(id int64) (TaskRow, bool) {
 }
 
 func (s *Store) taskRow(id int64, own bool) (TaskRow, bool) {
-	s.tasks.mu.Lock()
-	defer s.tasks.mu.Unlock()
-	row, ok := s.tasks.rows[id]
+	shard := s.tasks.shard(id)
+	shard.mu.Lock()
+	defer shard.mu.Unlock()
+	row, ok := shard.rows[id]
 	if ok && !own && !row.observed {
 		row.observed = true
-		s.tasks.rows[id] = row
+		shard.rows[id] = row
 	}
 	return row.TaskRow, ok
 }
 
 // ObserveTaskQueue brackets a scheduler enumeration. The scheduler can
 // expose tasks without reading their rows. Conservatively cover all rows
-// during the scan, including rows added mid-scan, without taking tasks.mu
+// during the scan, including rows added mid-scan, without taking row locks
 // across scheduler locks or adding every task to the caller's read set.
 // Defer the returned function until the enumeration is done.
 func (tx *StoreTxn) ObserveTaskQueue() func() {
@@ -159,35 +218,44 @@ func (tx *StoreTxn) ObserveTaskQueue() func() {
 		return func() {}
 	}
 	t := &tx.store.tasks
-	t.mu.Lock()
-	t.enumerating++
-	t.mu.Unlock()
+	// Each shard covers the whole scan. We never need all locks at once.
+	for i := range t.shards {
+		shard := &t.shards[i]
+		shard.mu.Lock()
+		shard.enumerating++
+		shard.mu.Unlock()
+	}
 	return func() {
-		t.mu.Lock()
-		t.enumerating--
-		t.enumeratedThrough = t.version
-		t.mu.Unlock()
+		for i := range t.shards {
+			shard := &t.shards[i]
+			shard.mu.Lock()
+			shard.enumerating--
+			shard.enumeratedThrough = shard.version
+			shard.mu.Unlock()
+		}
 	}
 }
 
 // PutTaskRow publishes row as task id's row outside any transaction and
 // returns its version. The runtime uses it for a task it registers.
 func (s *Store) PutTaskRow(id int64, row TaskRow) uint64 {
-	s.tasks.mu.Lock()
-	defer s.tasks.mu.Unlock()
-	return s.tasks.putLocked(id, row, s.clock.Load())
+	shard := s.tasks.shard(id)
+	shard.mu.Lock()
+	defer shard.mu.Unlock()
+	return shard.putLocked(id, row, s.clock.Load())
 }
 
 // RemoveTaskRow removes task id's row outside any transaction, for a task that
 // finished without committing its end.
 func (s *Store) RemoveTaskRow(id int64) {
-	s.tasks.mu.Lock()
-	defer s.tasks.mu.Unlock()
-	delete(s.tasks.rows, id)
+	shard := s.tasks.shard(id)
+	shard.mu.Lock()
+	defer shard.mu.Unlock()
+	delete(shard.rows, id)
 }
 
 // putLocked publishes row at a new version, or removes it when finished.
-func (t *taskRowTable) putLocked(id int64, row TaskRow, clock uint64) uint64 {
+func (t *taskRowShard) putLocked(id int64, row TaskRow, clock uint64) uint64 {
 	if row.Status == TaskRowFinished {
 		delete(t.rows, id)
 		return 0
@@ -265,11 +333,12 @@ func (tx *StoreTxn) VisitStagedTaskRowValues(visit func(types.Value)) {
 func (tx *StoreTxn) StageTaskRow(id int64, row TaskRow) {
 	if tx.live() {
 		s := tx.store
-		s.tasks.mu.Lock()
-		row.Version = s.tasks.putLocked(id, row, s.clock.Load())
+		shard := s.tasks.shard(id)
+		shard.mu.Lock()
+		row.Version = shard.putLocked(id, row, s.clock.Load())
 		observer := s.tasks.observer
 		notify := observer != nil && (!s.tasks.schedulingOnly || row.Status != TaskRowFinished)
-		s.tasks.mu.Unlock()
+		shard.mu.Unlock()
 		if notify {
 			observer([]PublishedTaskRow{{ID: id, TaskRow: row}})
 		}
@@ -278,19 +347,17 @@ func (tx *StoreTxn) StageTaskRow(id int64, row TaskRow) {
 	tx.taskWrites.set(id, row)
 }
 
-// validateTaskReadsLocked checks every task-row read. The caller holds
-// tasks.mu.
+// validateTaskReadsLocked checks every task-row read under its shard lock.
 func (tx *StoreTxn) validateTaskReadsLocked(first *types.ErrorCode) {
 	for id, read := range tx.taskReads.all {
-		if row := tx.store.tasks.rows[id]; row.Version != read.Version {
+		if row := tx.store.tasks.shard(id).rows[id]; row.Version != read.Version {
 			tx.noteConflict(first, types.E_INVARG, ReadConflict{Kind: ConflictTask, ObjID: types.ObjNothing,
 				Name: strconv.FormatInt(id, 10), Read: read.Version, Live: row.Version, Missing: row.Version == 0})
 		}
 	}
 }
 
-// publishTaskRowsLocked publishes the staged task rows. The caller holds
-// tasks.mu.
+// publishTaskRowsLocked publishes the staged task rows under their shard locks.
 func (tx *StoreTxn) publishTaskRowsLocked() (published taskRowPublication) {
 	if !tx.taskWrites.have {
 		return published
@@ -298,7 +365,7 @@ func (tx *StoreTxn) publishTaskRowsLocked() (published taskRowPublication) {
 	table := &tx.store.tasks
 	published.observer = table.observer
 	for id, row := range tx.taskWrites.all {
-		row.Version = table.putLocked(id, row, tx.store.clock.Load())
+		row.Version = table.shard(id).putLocked(id, row, tx.store.clock.Load())
 		if published.observer != nil && (!table.schedulingOnly || row.Status != TaskRowFinished) {
 			if published.rows == nil {
 				published.rows = make([]PublishedTaskRow, 0, 1+len(tx.taskWrites.more))
@@ -327,10 +394,10 @@ func (tx *StoreTxn) ownSliceEnd() bool {
 // An unobserved finish can serialize at its object snapshot. The row must
 // already have existed then (e.g. a resume may have published it together
 // with object writes). No observer can order it after that snapshot, and
-// tasks.mu excludes new observations through removal. Row validation still
+// its shard excludes new observations through removal. Row validation still
 // checks for a kill, replacement or removal before publishing the finish.
 func (tx *StoreTxn) unobservedRowLocked() bool {
-	t := &tx.store.tasks
+	t := tx.store.tasks.shard(tx.taskReads.first.ID)
 	row := t.rows[tx.taskReads.first.ID]
 	return !row.observed && t.enumerating == 0 && row.Version > t.enumeratedThrough &&
 		row.publishedAt <= tx.readTS
@@ -342,17 +409,18 @@ func (tx *StoreTxn) unobservedRowLocked() bool {
 // A transaction without writes reaches this path only if mustValidateReads.
 func (tx *StoreTxn) commitTaskRowsOnly() (published taskRowPublication, errCode types.ErrorCode) {
 	s := tx.store
-	// A writer that observed any task row must hold tasks.mu from row
+	// A writer that observed any task row must hold its shard from row
 	// validation through clock publication. With that lock held, an unchanged
 	// clock orders this finish before any in-flight object-only publication.
-	// A later exclusive owner also has to take tasks.mu to observe the row.
+	// A later exclusive owner also has to take the shard to observe the row.
 	if tx.ownSliceEnd() && tx.commitContextOrBackground().Err() == nil {
-		s.tasks.mu.Lock()
+		shard := s.tasks.shard(tx.taskReads.first.ID)
+		shard.mu.Lock()
 		finish := tx.taskWrites.first.Status == TaskRowFinished
 		if s.commitGate.ExclusiveGeneration()&1 == 0 &&
 			(!tx.readOnlyMode && s.clock.Load() == tx.readTS || finish && tx.unobservedRowLocked() ||
 				tx.readOnlyMode && isolationprobe.Fault("readonly-skip-observed-retry")) {
-			defer s.tasks.mu.Unlock()
+			defer shard.mu.Unlock()
 			tx.validationFail = false
 			if tx.meta != nil {
 				tx.meta.conflicts = tx.meta.conflicts[:0]
@@ -364,7 +432,7 @@ func (tx *StoreTxn) commitTaskRowsOnly() (published taskRowPublication, errCode 
 			if !finish && (s.tasks.observer == nil || s.tasks.schedulingOnly) && tx.unobservedRowLocked() {
 				read, write := tx.taskReads.first, tx.taskWrites.first
 				write.Version = read.Version
-				if read == write && s.tasks.rows[read.ID].Version == read.Version {
+				if read == write && shard.rows[read.ID].Version == read.Version {
 					tx.taskWrites = taskRowSet{}
 					tx.externalRead, tx.overlapsHold = false, false
 					return taskRowPublication{}, types.E_NONE
@@ -372,7 +440,7 @@ func (tx *StoreTxn) commitTaskRowsOnly() (published taskRowPublication, errCode 
 			}
 			return tx.commitValidatedTaskRowsLocked(types.E_NONE)
 		}
-		s.tasks.mu.Unlock()
+		shard.mu.Unlock()
 	}
 	if tx.RequireReadTracking() {
 		return published, types.E_INVARG
@@ -397,8 +465,8 @@ func (tx *StoreTxn) commitTaskRowsOnly() (published taskRowPublication, errCode 
 	s.commitMu.Lock()
 	defer s.commitMu.Unlock()
 	errCode = tx.validateReadsLocked()
-	s.tasks.mu.Lock()
-	defer s.tasks.mu.Unlock()
+	mask := tx.lockTaskRows()
+	defer s.tasks.unlock(mask)
 	return tx.commitValidatedTaskRowsLocked(errCode)
 }
 

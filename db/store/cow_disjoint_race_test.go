@@ -211,11 +211,28 @@ func TestCOWPooledReadFencesEarlierCut(t *testing.T) {
 }
 
 func TestCOWDisjointPublicationsKeepOneSnapshotCut(t *testing.T) {
+	t.Run("objects", func(t *testing.T) { checkDisjointPublications(t, false) })
+	t.Run("task finishes", func(t *testing.T) { checkDisjointPublications(t, true) })
+}
+
+func checkDisjointPublications(t *testing.T, finish bool) {
 	s := atomicityFixture(t, 2)
 	const id types.ObjID = 1
+	if finish {
+		for _, tid := range []int64{71, 72} {
+			s.PutTaskRow(tid, TaskRow{Status: TaskRowRunning})
+		}
+	}
 	a, b := s.BeginSnapshot(0), s.BeginSnapshot(0)
 	defer a.Release()
 	defer b.Release()
+	if finish {
+		for i, tx := range []*StoreTxn{a, b} {
+			tid := int64(71 + i)
+			tx.ReadOwnTaskRow(tid)
+			tx.StageTaskRow(tid, TaskRow{Status: TaskRowFinished, By: tid})
+		}
+	}
 	mustSet(t, a, 0, "n", 1)
 	mustSet(t, b, id, "n", 1)
 	start := a.readTS
@@ -247,6 +264,13 @@ func TestCOWDisjointPublicationsKeepOneSnapshotCut(t *testing.T) {
 	requireNone(t, "first commit", <-done)
 	requireNone(t, "second commit", <-done)
 	requireNone(t, "old cut", ec)
+	if finish {
+		for _, tid := range []int64{71, 72} {
+			if _, ok := s.TaskRow(tid); ok {
+				t.Fatalf("task %d remains after completion", tid)
+			}
+		}
+	}
 	if reader.readTS != start || !before.Identical(types.NewInt(0)) {
 		t.Fatalf("snapshot at %d saw %v, want old cut %d", reader.readTS, before, start)
 	}
