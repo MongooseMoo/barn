@@ -434,6 +434,12 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 		next.Release()
 		return nil
 	}
+	// A renewal can enter an exclusive hold after the original lookup.
+	// Expand its validated memo hits into the same exact marks that a
+	// lookup starting inside the hold would have recorded.
+	if next.overlapsHold && (next.usedVerbMemo || next.usedPropMemo) {
+		next.beforeFirstOwn()
+	}
 	for key, write := range tx.propertyWrites {
 		if !next.restagePropertyValue(key, write) {
 			next.Release()

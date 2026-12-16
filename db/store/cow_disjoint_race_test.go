@@ -76,6 +76,40 @@ func TestCOWDirectAliasObservationFencesEarlierCut(t *testing.T) {
 	}
 }
 
+func TestCOWEarlierCutRefusesLateRestaging(t *testing.T) {
+	for _, method := range []string{"setter", "cached local"} {
+		t.Run(method, func(t *testing.T) {
+			s := atomicityFixture(t, 2)
+			a, b := s.BeginSnapshot(0), s.BeginSnapshot(0)
+			defer a.Release()
+			defer b.Release()
+			_, ec := a.PropertyValue(0, "n")
+			requireNone(t, "input", ec)
+			stage := func(n int64) {
+				t.Helper()
+				if method == "setter" {
+					mustSet(t, a, 1, "n", n)
+					return
+				}
+				_, outcome, ec, err := a.WriteLocalProperty(1, "n", types.NewInt(n), func(PropertyView) error { return nil })
+				if outcome != LocalWriteDone || ec != types.E_NONE || err != nil || a.cachedLocalProperty(1, "n") == nil {
+					t.Fatalf("local staging: %v %v %v", outcome, ec, err)
+				}
+			}
+			stage(1)
+			mustSet(t, b, 0, "n", 2)
+			requireNone(t, "first publication", b.Commit())
+			stage(3)
+			if ec := a.Commit(); ec != types.E_INVARG || !a.ValidationFailed() {
+				t.Fatalf("late replacement committed at an earlier cut: %v", ec)
+			}
+			if got, ec := s.DirectTxn().PropertyValue(1, "n"); ec != types.E_NONE || !got.Identical(types.NewInt(0)) {
+				t.Fatalf("stale output published: %v %v", got, ec)
+			}
+		})
+	}
+}
+
 func TestCOWEarlierCut(t *testing.T) {
 	for _, tc := range []string{"independent", "unobserved finish", "observed finish", "suspension", "write skew", "delayed reader", "released reader", "direct read", "checkpoint", "structural gap"} {
 		t.Run(tc, func(t *testing.T) {
