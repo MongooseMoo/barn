@@ -9,6 +9,12 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+type dirtyExternalIO struct{}
+
+func (dirtyExternalIO) BeginExternalIO(string) bool { return true }
+func (dirtyExternalIO) EndExternalIO(*VM)           {}
+func (dirtyExternalIO) CheckpointExternalIO(*VM)    {}
+
 // dirtyVM sets every field of a VM to a detectably non-zero value. The
 // completeness of this function is asserted by reflection below, so adding a
 // field to VM without teaching dirtyVM about it fails the test rather than
@@ -26,6 +32,8 @@ func dirtyVM(machine *VM) {
 	machine.MaxStackDepth = 456
 	machine.Ticks = 789
 	machine.Preempt = func(*VM) {}
+	machine.ExternalIO = dirtyExternalIO{}
+	machine.checkpointIO = true
 	machine.Resumable = true
 	machine.PendingWaifs = []types.Value{types.NewInt(1)}
 	machine.PendingFinalizations = []types.Value{types.NewInt(2)}
@@ -33,6 +41,8 @@ func dirtyVM(machine *VM) {
 	machine.recentFinalizationCandidates[0] = types.NewSingletonList(types.NewWaif(1, 1))
 	machine.pendingFinalizationAnonIDs = map[types.ObjID]struct{}{}
 	machine.builtinExec = machine.Builtins.NewExecution(machine.Context, machine.Task)
+	machine.builtinExec.ExternalIO = machine.ExternalIO
+	machine.builtinExec.SplitIO = true
 	machine.builtinPendingFinalizations = func() []types.Value { return nil }
 	machine.frame = machine.Frames[0]
 	machine.yielded = true
@@ -121,6 +131,9 @@ func TestResetClearsUnexportedFields(t *testing.T) {
 	}
 	if machine.retryCheckpoint != nil {
 		t.Error("retryCheckpoint not cleared")
+	}
+	if machine.checkpointIO || machine.builtinExec.ExternalIO != nil || machine.builtinExec.SplitIO {
+		t.Error("pooled VM retained an external operation or its slice")
 	}
 	if machine.listSliceMemo != (types.ListSliceMemo{}) {
 		t.Error("listSliceMemo not cleared")

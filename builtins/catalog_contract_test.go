@@ -42,7 +42,9 @@ func TestNativeCatalogPreservesHistoricalContract(t *testing.T) {
 	// before the builtin crosses the coarse mutation boundary.
 	// force_input and flush_input are transactional. set_connection_option
 	// owns the boundary for synchronous kernel configuration.
-	const expected = "5faf88681f7ef6470f489a01aae20018750b6ed16159773a295d34c86e689449"
+	// listen, read_http and sqlite_close own their I/O boundaries so refused
+	// operations do not prematurely publish a prefix.
+	const expected = "3580e923085730915f94a49abe84878273761eb9e0ef630f000c08cbb2575157"
 	type contract struct {
 		Name       string
 		Signature  *Signature

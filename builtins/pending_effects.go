@@ -12,21 +12,25 @@ func enqueuePendingEffect(ctx *Execution, effect task.PendingEffect) {
 
 // publishOnCommit preserves call order with notify and other pending effects.
 // Standalone calls have no transaction owner to drain the queue.
-func publishOnCommit(ctx *Execution, publish func()) {
+func publishOnCommit(ctx *Execution, builtin string, publish func()) types.Result {
 	if ctx.Context == nil || ctx.StoreTxn == nil || ctx.StoreTxn.IsDirect() {
+		if !beginIrreversible(ctx, builtin) {
+			return abortedAttempt()
+		}
 		if ctx.Context != nil {
 			ctx.IrreversibleSideEffect = true
 		}
 		publish()
-		return
+		return types.Ok(types.NewInt(0))
 	}
 	// A predicted read-only slice hasn't recorded the reads that determine
 	// what will be published. Rebuild them before allowing external output.
 	if ctx.StoreTxn.RequireReadTracking() {
 		ctx.ConflictRetryRequested = true
-		return
+		return abortedAttempt()
 	}
 	enqueuePendingEffect(ctx, task.PendingEffect{Kind: task.PendingEffectAsyncStart, Start: publish})
+	return types.Ok(types.NewInt(0))
 }
 
 // pendingServerOptions returns the task-local view of $server_options a task

@@ -680,12 +680,10 @@ func builtinServerLog(ctx *Execution, args []types.Value) types.Result {
 	// Capture the activation now. The VM can reuse args and unwind this frame
 	// before the slice commits.
 	logger, message := ctx.Logger(), args[0].Str()
-	publishOnCommit(ctx, func() {
+	return publishOnCommit(ctx, "server_log", func() {
 		logger.LogAttrs(context.Background(), level, message,
 			slog.String("src", "server_log"), slog.Int64("toast_level", severity))
 	})
-
-	return types.Ok(types.NewInt(0))
 }
 
 // builtinLoadServerOptions implements load_server_options()
@@ -827,8 +825,7 @@ func builtinLogCacheStats(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_PERM)
 	}
 	store, logger := ctx.Store, ctx.Logger()
-	publishOnCommit(ctx, func() { store.LogVerbCacheStats(logger) })
-	return types.Ok(types.NewInt(0))
+	return publishOnCommit(ctx, "log_cache_stats", func() { store.LogVerbCacheStats(logger) })
 }
 
 func builtinDbDiskSize(ctx *Execution, args []types.Value) types.Result {

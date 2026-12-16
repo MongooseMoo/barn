@@ -103,7 +103,7 @@ func builtinFlushInput(ctx *Execution, args []types.Value) types.Result {
 	report := conn != nil && len(args) == 2 && args[1].Truthy()
 	session, diagnostic := ctx.Session, ctx.CommandDiagnostic
 	queue, _ := hostOf(ctx).InputForcer.(pendingInputQueue)
-	publishOnCommit(ctx, func() {
+	return publishOnCommit(ctx, "flush_input", func() {
 		lines := session.FlushHeldCommands(player)
 		if queue != nil {
 			lines = append(lines, queue.FlushPendingInput(player, connectionID)...)
@@ -114,7 +114,6 @@ func builtinFlushInput(ctx *Execution, args []types.Value) types.Result {
 			})
 		}
 	})
-	return types.Ok(types.NewInt(0))
 }
 
 func builtinForceInput(ctx *Execution, args []types.Value) types.Result {
@@ -138,7 +137,7 @@ func builtinForceInput(ctx *Execution, args []types.Value) types.Result {
 	if forcer := hostOf(ctx).InputForcer; forcer != nil {
 		// Create the receipt only for the winning attempt, so a discarded
 		// force_input cannot leave the task waiting on an undeliverable line.
-		publishOnCommit(ctx, func() { forcer.ForceInput(target.ID(), line.Str(), atFront, inputReceipt(ctx)) })
+		return publishOnCommit(ctx, "force_input", func() { forcer.ForceInput(target.ID(), line.Str(), atFront, inputReceipt(ctx)) })
 	}
 	return types.Ok(types.NewInt(0))
 }
