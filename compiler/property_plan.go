@@ -95,7 +95,7 @@ func (c *lowerer) planCondition(e ir.Expr) {
 	}
 	if b.Operator == ir.BinaryIn {
 		if p, ok := b.Right.(*ir.PropertyExpr); ok {
-			c.plan(p, slotop.Plan{Kind: slotop.Member}, b.Left)
+			c.plan(p, slotop.Plan{Kind: slotop.Member})
 		}
 		return
 	}

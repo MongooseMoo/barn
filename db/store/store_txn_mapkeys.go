@@ -37,6 +37,7 @@ type mapKeyState struct {
 	// version is what a whole read records if this state degrades.
 	owner    types.ObjID
 	perms    PropertyPerms
+	defined  bool
 	version  uint64
 	name     string // original-case name
 	reads    []mapKeyRead
@@ -115,7 +116,7 @@ func (tx *StoreTxn) mapKeyStateFor(objID types.ObjID, actualName string, prop Pr
 	rkey := propertyReadKey{objID: objID, name: propertyNameKey(actualName)}
 	st := tx.mapKeys[rkey]
 	if st == nil {
-		st = &mapKeyState{owner: prop.owner, perms: prop.perms, version: prop.version, name: actualName, baseline: prop.value}
+		st = &mapKeyState{owner: prop.owner, perms: prop.perms, defined: prop.defined, version: prop.version, name: actualName, baseline: prop.value}
 		lazySet(&tx.mapKeys, rkey, st)
 		if tx.diag != nil {
 			tx.diag.noteRead(rkey, nil)
@@ -384,6 +385,7 @@ func (tx *StoreTxn) carryBoundaryMapKeys(carried map[propertyReadKey]*mapKeyStat
 			continue
 		}
 		c.owner, c.perms, c.version, c.baseline = prop.owner, prop.perms, prop.version, prop.value
+		c.defined = prop.defined
 		lazySet(&tx.mapKeys, rkey, c)
 	}
 }
@@ -412,7 +414,7 @@ func (tx *StoreTxn) validateMapKeysLocked(first *types.ErrorCode) {
 			c.Missing = true
 		case prop.clear || prop.value.Type() != st.baseline.Type():
 			c.Live = prop.version
-		case !isolationprobe.Fault("map-key-metadata") && (prop.owner != st.owner || prop.perms != st.perms):
+		case !isolationprobe.Fault("map-key-metadata") && (prop.owner != st.owner || prop.perms != st.perms || prop.defined != st.defined):
 			c.Live = prop.version
 		case !mapEntriesUnchanged(prop.value, st.reads) || !tx.projectionsValid(st, prop):
 			c.Live = prop.version
@@ -453,7 +455,7 @@ func mapEntriesUnchanged(live types.Value, reads []mapKeyRead) bool {
 // perms. A map that would break the size limit its writes were checked against
 // loses validation: run again, the assignment raises E_QUOTA where a serial
 // execution would.
-func (tx *StoreTxn) rebaseMapKeyWritesLocked() types.ErrorCode {
+func (tx *StoreTxn) rebaseMapKeyWritesLocked(writes *writeSet) types.ErrorCode {
 	if isolationprobe.Fault("map-key-rebase") {
 		return types.E_NONE
 	}
@@ -486,6 +488,14 @@ func (tx *StoreTxn) rebaseMapKeyWritesLocked() types.ErrorCode {
 				return types.E_INVARG
 			}
 			w.prop.value = next
+			// Another commit may have added the very same set member.
+			// Keep the live slot and its version in the published image.
+			if next.Identical(prop.value) {
+				obj := writes.get(rkey.objID)
+				i := slices.Index(obj.props, wkey)
+				obj.props = slices.Delete(obj.props, i, i+1)
+				tx.store.propertyWriteElisions.Add(1)
+			}
 			if tx.diag != nil {
 				c := &tx.store.conflicts
 				c.mu.Lock()

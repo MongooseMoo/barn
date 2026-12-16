@@ -41,6 +41,9 @@ func (vm *VM) projectedRead(pc int, name string) (bool, error) {
 		if vm.promoting() {
 			return false, nil
 		}
+		// The needle precedes the receiver on the stack. Evaluating the
+		// receiver may already have changed the local it came from.
+		a = vm.Peek(1)
 	case slotop.AliasRead, slotop.AliasSet, slotop.Presence:
 		if !orderedLookupKey(a) {
 			return false, nil

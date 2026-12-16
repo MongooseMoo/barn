@@ -45,9 +45,11 @@ func TestSemanticPropertyPair(t *testing.T) {
 		{"after", "#0.lst={@#0.lst,3}; #0.notmap=length(#0.lst);", "#0.lst={@#0.lst,5};", "", true},
 		{"result", "#0.notmap=(#0.notmap=#0.notmap+3);", "#0.notmap=6;", "", true},
 		{"member", "if (2 in #0.lst) #0.notmap=1; endif", "#0.lst={2,1};", "#0.notmap==1", false},
+		{"member-operand-changed", "x=2; if (x in (x=#0).lst) #0.notmap=1; endif", "#0.lst={1};", "", true},
 		{"index", "#0.notmap=2 in #0.lst;", "#0.lst={2,1};", "", true},
 		{"length", "if (length(#0.lst)>0) #0.notmap=1; endif", "#0.lst={2,1,3};", "#0.notmap==1", false},
 		{"waif-map", "w=#0.self; w.data[1]=8;", "w=#0.self; w.data[2]=9;", "#0.self.data[1]==8 && #0.self.data[2]==9", false},
+		{"waif-flush", "w=#0.self; w.data[1]=8;", "w=#0.self; w.data[2]=9;", "", true},
 		{"waif-read", "w=#0.self; #0.notmap=w.data[1]+1;", "w=#0.self; w.data[1]=9;", "", true},
 		{"waif-counter", "w=#0.self; w.count=w.count+1;", "w=#0.self; w.count=w.count+1;", "#0.self.count==2", false},
 		{"waif-list", "w=#0.self; w.items={@w.items,3};", "w=#0.self; w.items=setadd(w.items,2);", "equal(#0.self.items,{2,3})", false},
@@ -84,7 +86,11 @@ func TestSemanticPropertyPair(t *testing.T) {
 			if ec := b.Commit(); ec != types.E_NONE {
 				t.Fatal(ec)
 			}
-			if ec := a.Commit(); c.lose {
+			commit := a.Commit
+			if c.name == "waif-flush" {
+				commit = a.FlushStagedToLive
+			}
+			if ec := commit(); c.lose {
 				if ec == types.E_NONE || !a.ValidationFailed() {
 					t.Fatalf("wanted validation failure, got %v", ec)
 				}
@@ -94,6 +100,23 @@ func TestSemanticPropertyPair(t *testing.T) {
 			}
 			runOn(t, s, s.DirectTxn(), "if (!("+c.check+")) raise(E_INVARG); endif")
 		})
+	}
+}
+
+func TestSemanticPropertyRebasedNoOp(t *testing.T) {
+	s := maphaskeyEquivalenceStore(t)
+	a := s.BeginSnapshot(0)
+	defer a.Release()
+	runOn(t, s, a, "#0.lst=setadd(#0.lst,4);")
+	runOn(t, s, s.DirectTxn(), "#0.lst={1,2,4};")
+	reader := s.BeginSnapshot(0)
+	defer reader.Release()
+	runOn(t, s, reader, "#0.notmap=length(#0.lst);")
+	if ec := a.Commit(); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec := reader.Commit(); ec != types.E_NONE {
+		t.Fatal("unchanged list invalidated reader", ec)
 	}
 }
 
@@ -170,35 +193,98 @@ func TestSemanticPropertyPredicateBoundary(t *testing.T) {
 	}
 }
 
-func BenchmarkSemanticPropertyPair(b *testing.B) {
-	for _, src := range []string{"#0.notmap=#0.notmap+1;", "if (#0.notmap>=0) #0.notmap=#0.notmap+1; endif"} {
-		b.Run(src, func(b *testing.B) {
+func TestSemanticPropertyErrors(t *testing.T) {
+	for _, c := range []struct {
+		src  string
+		want types.ErrorCode
+	}{
+		{"#0.m=mapdelete(#0.m,99);", types.E_RANGE},
+		{"#0.m=mapdelete(#0.m,{3,99});", types.E_RANGE},
+		{"#0.m=mapdelete(#0.m,{3,3});", types.E_RANGE},
+		{"#0.secret=mapdelete(#0.secret,3);", types.E_PERM},
+		{"#0.notmap=setadd(#0.notmap,3);", types.E_TYPE},
+		{"#0.lst={@#0.lst,99};", types.E_QUOTA},
+	} {
+		t.Run(c.src, func(t *testing.T) {
+			s := maphaskeyEquivalenceStore(t)
+			tx := s.BeginSnapshot(0)
+			defer tx.Release()
 			r := BuildVMRegistry()
-			p, ds := r.Compiler().CompileMOO([]string{src})
+			p, ds := r.Compiler().CompileMOO([]string{c.src})
 			if len(ds) > 0 {
-				b.Fatal(ds)
+				t.Fatal(ds)
 			}
-			s := maphaskeyEquivalenceStore(b)
-			lost := 0
-			for b.Loop() {
-				a, x := s.BeginSnapshot(0), s.BeginSnapshot(0)
-				for _, tx := range []*dbstore.StoreTxn{a, x} {
-					ctx := task.NewContext()
-					ctx.Programmer = 0
-					ctx.StoreTxn = tx
-					if res := runCompiledBytecodeProgram(p, r, s, ctx); res.Error != types.E_NONE {
-						b.Fatal(res)
-					}
-					if ec := tx.Commit(); ec != types.E_NONE {
-						if !tx.ValidationFailed() {
-							b.Fatal(ec)
-						}
-						lost++
-					}
-					tx.Release()
-				}
+			ctx := task.NewContext()
+			ctx.Programmer = 1
+			ctx.StoreTxn = tx
+			if c.want == types.E_QUOTA {
+				ctx.ServerOptions = &task.PendingServerOptions{MaxListValueBytes: 1, MaxConcatCatchable: true}
 			}
-			b.ReportMetric(float64(lost)/float64(b.N), "losses/pair")
+			if got := runCompiledBytecodeProgram(p, r, s, ctx); got.Error != c.want {
+				t.Fatalf("got %v, want %v", got, c.want)
+			}
 		})
+	}
+}
+
+// Use identical bytecode with and without the projection metadata. Reset
+// collections to the same size on every iteration so queues stay bounded.
+func BenchmarkSemanticPropertyPair(b *testing.B) {
+	for _, c := range []struct{ name, first, second, reset string }{
+		{"counter", "#0.notmap=#0.notmap+1;", "#0.notmap=#0.notmap+1;", ""},
+		{"escrow", "if (#0.notmap>=0) #0.notmap=#0.notmap+1; endif", "if (#0.notmap>=0) #0.notmap=#0.notmap+1; endif", ""},
+		{"alias", "m=#0.m; m[3]=m[3]+1; #0.m=m;", "m=#0.m; m[#5]=m[#5]+1; #0.m=m;", ""},
+		{"nested", "#0.empty[1][1]=4;", "#0.empty[1][2]=5;", "#0.empty=[1 -> []];"},
+		{"delete", "#0.m=mapdelete(#0.m,1);", "#0.m=mapdelete(#0.m,2);", "#0.m=[1 -> 3,2 -> 4];"},
+		{"setadd", "#0.lst=setadd(#0.lst,3);", "#0.lst=setadd(#0.lst,4);", "#0.lst={1,2};"},
+		{"setremove", "#0.lst=setremove(#0.lst,1);", "#0.lst=setremove(#0.lst,2);", "#0.lst={1,2};"},
+		{"append", "#0.lst={@#0.lst,3};", "#0.lst={@#0.lst,4};", "#0.lst={1,2};"},
+		{"predicate", "#0.lst={@#0.lst,4};", "if (1 in #0.lst) #0.notmap=#0.notmap+1; endif", "#0.lst={1,2};"},
+	} {
+		for _, mode := range []string{"whole", "projected"} {
+			b.Run(c.name+"/"+mode, func(b *testing.B) {
+				r := BuildVMRegistry()
+				s := maphaskeyEquivalenceStore(b)
+				prepare := func(src string) func(*dbstore.StoreTxn) {
+					p, ds := r.Compiler().CompileMOO([]string{src})
+					if len(ds) > 0 {
+						b.Fatal(ds)
+					}
+					if mode == "whole" {
+						p.PropertyUses = nil
+					}
+					return func(tx *dbstore.StoreTxn) {
+						ctx := task.NewContext()
+						ctx.Programmer = 0
+						ctx.StoreTxn = tx
+						if res := runCompiledBytecodeProgram(p, r, s, ctx); res.Error != types.E_NONE {
+							b.Fatal(src, res)
+						}
+					}
+				}
+				ops := [2]func(*dbstore.StoreTxn){prepare(c.first), prepare(c.second)}
+				var reset func(*dbstore.StoreTxn)
+				if c.reset != "" {
+					reset = prepare(c.reset)
+				}
+				lost := 0
+				for b.Loop() {
+					if reset != nil {
+						reset(s.DirectTxn())
+					}
+					for i, tx := range [2]*dbstore.StoreTxn{s.BeginSnapshot(0), s.BeginSnapshot(0)} {
+						ops[i](tx)
+						if ec := tx.Commit(); ec != types.E_NONE {
+							if !tx.ValidationFailed() {
+								b.Fatal(ec)
+							}
+							lost++
+						}
+						tx.Release()
+					}
+				}
+				b.ReportMetric(float64(lost)/float64(b.N), "losses/pair")
+			})
+		}
 	}
 }

@@ -184,7 +184,9 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 	next.carryBoundaryMapKeys(mapKeys)
 	next.waifs = tx.waifs
 	for _, image := range next.waifs {
-		image.whole = true
+		if image.projection != nil {
+			image.whole = true
+		}
 	}
 	tx.carryConflictDiag(next, true)
 	return next, publishedWrites, types.E_NONE
@@ -402,7 +404,7 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 	if errCode := tx.preflightStagedToLiveLocked(&writes); errCode != types.E_NONE {
 		return tx.markTerminal(errCode)
 	}
-	if errCode := tx.rebaseMapKeyWritesLocked(); errCode != types.E_NONE {
+	if errCode := tx.rebaseMapKeyWritesLocked(&writes); errCode != types.E_NONE {
 		tx.lostValidation()
 		return errCode
 	}
