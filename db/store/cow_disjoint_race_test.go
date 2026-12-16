@@ -10,6 +10,29 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func TestCOWDirectAliasObservationFencesEarlierCut(t *testing.T) {
+	s := atomicityFixture(t, 2)
+	aliases := func(name string) types.Value { return types.NewList([]types.Value{types.NewStr(name)}) }
+	requireNone(t, "define aliases", s.DirectTxn().DefineProperty(0, "aliases", NewProperty(aliases("before"), 0, PropRead|PropWrite, false, true)))
+	a, b := s.BeginSnapshot(0), s.BeginSnapshot(0)
+	defer a.Release()
+	defer b.Release()
+	if _, ec := a.PropertyValue(0, "aliases"); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	mustSet(t, a, 1, "n", 1)
+	requireNone(t, "write aliases", b.SetPropertyValue(0, "aliases", aliases("after")))
+	requireNone(t, "commit aliases", b.Commit())
+	var observed string
+	s.VisitAliasStrings(0, func(alias string) bool { observed = alias; return true })
+	if observed != "after" {
+		t.Fatalf("alias = %q", observed)
+	}
+	if ec := a.Commit(); ec != types.E_INVARG || !a.ValidationFailed() {
+		t.Fatalf("committed past observed alias: %v", ec)
+	}
+}
+
 func TestCOWEarlierCut(t *testing.T) {
 	for _, tc := range []string{"independent", "unobserved finish", "observed finish", "write skew", "delayed reader", "released reader", "direct read", "checkpoint", "structural gap"} {
 		t.Run(tc, func(t *testing.T) {

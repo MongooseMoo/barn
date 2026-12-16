@@ -130,7 +130,19 @@ func (tx *StoreTxn) tryEarlierCut() bool {
 	}
 	s := tx.store
 	cut := tx.readTS
-	if s.clock.Load() <= cut || !s.canOrderAfter(cut) {
+	if s.clock.Load() <= cut {
+		return false
+	}
+	// An unrelated publication cannot invalidate our input. Avoid
+	// scanning pins or trying the barrier in that common case.
+	changed := false
+	for key := range tx.propertyReads {
+		if slot := s.dir.slot(key.objID); slot != nil && slot.readThrough.Load() > cut {
+			changed = true
+			break
+		}
+	}
+	if !changed || !s.canOrderAfter(cut) {
 		return false
 	}
 	for k, w := range tx.propertyWrites {

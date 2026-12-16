@@ -1028,6 +1028,8 @@ func (s *Store) VisitAliasStrings(objID types.ObjID, fn func(string) bool) {
 	if errCode != types.E_NONE {
 		return
 	}
+	// This lookup bypasses DirectTxn.object but exposes the same value.
+	extendReadThrough(&s.directRead, prop.version)
 	visitAliases(prop.value, fn)
 }
 
