@@ -890,7 +890,18 @@ func TestMongooseRealWorkload(t *testing.T) {
 				break
 			}
 			if room, ok := private[pid]; ok {
-				out := setupEval(fmt.Sprintf("p = #%d; if (p.location != #%d) return 0; endif p.home = p.location; return p.home == p.location;", pid, room))
+				// Some player-flagged objects are test fixtures. Their capture
+				// verbs reject ordinary player output. Select the native player
+				// delivery path before issuing any commands, never by results.
+				out := setupEval(fmt.Sprintf(`p = #%d;
+if (respond_to(p, "tell") != respond_to($player, "tell")) return -1; endif
+if (p.location != #%d) return 0; endif
+p.home = p.location;
+return p.home == p.location;`, pid, room))
+				if out.Result.Flow == types.FlowReturn && out.Result.Val.Type() == types.TYPE_INT && out.Result.Val.Int() == -1 {
+					skipped = append(skipped, pid)
+					continue
+				}
 				if out.Result.Flow == types.FlowException || !out.Result.Val.Truthy() {
 					t.Fatalf("setting home for #%d in #%d: %s", pid, room, out.CommandOutput())
 				}
@@ -930,10 +941,11 @@ func TestMongooseRealWorkload(t *testing.T) {
 	}
 	candidates = placed
 	if residents {
-		t.Logf("resident cohort from %d private rooms: %v", len(private), placed)
+		t.Logf("resident cohort from %d private rooms in %s: %v; custom tell handlers: %v", len(private), time.Since(placeStart).Round(time.Millisecond), placed, skipped)
+	} else {
+		t.Logf("separate rooms: %d players placed in their own rooms (%d of %d candidate rooms tried) in %s; skipped, refused by a whole window: %v",
+			len(placed), next, len(rooms), time.Since(placeStart).Round(time.Millisecond), skipped)
 	}
-	t.Logf("separate rooms: %d players placed in their own rooms (%d of %d candidate rooms tried) in %s; skipped, refused by a whole window: %v",
-		len(placed), next, len(rooms), time.Since(placeStart).Round(time.Millisecond), skipped)
 	totalWeight := 0
 	for _, sh := range realShapes {
 		totalWeight += sh.weight
