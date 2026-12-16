@@ -160,6 +160,9 @@ HELD_COMMAND = ["go", "test", "-tags", "elle", "./engine", "-run", "^TestElleHel
                 "-count=1", "-v", "-timeout=1m"]
 
 
+READONLY_PAIRS = ("readonly-skip-observed-retry", "readonly-allow-write")
+
+
 def check_held(args):
     results, errors = [], []
     held = args.output / "held"
@@ -167,11 +170,24 @@ def check_held(args):
     code, _ = run(HELD_COMMAND, args.output / "held-go.log", env)
     if code:
         errors.append(f"held scenarios: Go workload exited {code}")
-    for name in ("history-prune", "room-membership", "mixed-contention"):
+    for name in ("history-prune", "room-membership", "mixed-contention", *READONLY_PAIRS):
         case = args.output / name
         case.mkdir()
         record, failures = check_history(args.java, args.jar, held / f"{name}.edn", case, {
             "case": name, "model": "list-append", "fault": "", "go_command": HELD_COMMAND})
+        results.append(record)
+        errors.extend(failures)
+    for fault in READONLY_PAIRS:
+        case = args.output / f"fault-{fault}"
+        case.mkdir()
+        command = [*HELD_COMMAND[:6], f"^TestElleHeldHistories$/^{fault}$", *HELD_COMMAND[7:]]
+        env = dict(os.environ, BARN_ELLE_OUTPUT=str(case), BARN_ELLE_FAULT=fault, GOMAXPROCS="4")
+        code, _ = run(command, case / "go.log", env)
+        if code:
+            errors.append(f"{case.name}: Go workload exited {code}")
+        record, failures = check_history(args.java, args.jar, case / f"{fault}.edn", case, {
+            "case": case.name, "model": "list-append", "fault": fault, "go_command": command,
+            "witness_terms": ("first", "second")})
         results.append(record)
         errors.extend(failures)
     return results, errors

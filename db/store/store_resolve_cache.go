@@ -374,7 +374,7 @@ func (tx *StoreTxn) releasePropResolve() {
 // walk visited is still the identical immutable, unowned *Object pointer.
 func (tx *StoreTxn) verbStepsCurrent(steps []verbWalkStep) bool {
 	for i := range steps {
-		if tx.owned[steps[i].id] != 0 || tx.objects[steps[i].id] != steps[i].obj {
+		if tx.owned[steps[i].id] != 0 || tx.objects.value(steps[i].id) != steps[i].obj {
 			return false
 		}
 	}
@@ -407,7 +407,7 @@ func (tx *StoreTxn) propStepsCurrent(steps []propWalkStep, root *Object) bool {
 		i = 1
 	}
 	for ; i < len(steps); i++ {
-		if tx.objects[steps[i].id] != steps[i].obj {
+		if tx.objects.value(steps[i].id) != steps[i].obj {
 			return false
 		}
 	}
@@ -621,6 +621,9 @@ const (
 // every call of a verb called in a loop. It reports false when the path cannot
 // be replayed.
 func (tx *StoreTxn) recordVerbMemoHit(key verbResolveKey, entry *verbDispatchMemoEntry, precise bool) bool {
+	if tx.readOnlyMode {
+		return true
+	}
 	var seen uint8
 	if tx.meta != nil {
 		seen = tx.meta.verbMemoSeen[entry]
@@ -1051,6 +1054,9 @@ type propMemoHit struct {
 }
 
 func (tx *StoreTxn) notePropMemoHit(key propResolveKey, entry *propMemoEntry) {
+	if tx.readOnlyMode {
+		return
+	}
 	tx.usedPropMemo = true
 	m := tx.ensureMeta()
 	if m.propMemoHits == nil {

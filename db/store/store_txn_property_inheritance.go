@@ -178,9 +178,9 @@ func (tx *StoreTxn) ReseedInheritedProperties(objID types.ObjID, oldParents []ty
 		}
 		return staged[id]
 	}
-	for key := range tx.propertyReads {
+	for key := range tx.propertyReads.all {
 		if inSubtree[key.objID] {
-			delete(tx.propertyReads, key)
+			tx.propertyReads.remove(key)
 		}
 	}
 	for key := range tx.propertyWrites {
@@ -203,7 +203,7 @@ func (tx *StoreTxn) ReseedInheritedProperties(objID types.ObjID, oldParents []ty
 			tx.store.mu.RUnlock()
 			return types.E_INVIND
 		}
-		obj, cached := tx.objects[id]
+		obj, cached := tx.objects.get(id)
 		if staged[id] != nil || (cached && obj != nil && (tx.owned[id] != 0 || !sameOutsideProperties(obj, live))) {
 			// The txn's view of an object it has read keeps its other facets
 			// and takes the live slots; its staged writes are replayed below,
@@ -222,11 +222,11 @@ func (tx *StoreTxn) ReseedInheritedProperties(objID types.ObjID, oldParents []ty
 			// directly, as objectLocked does. A view it had read differs from
 			// it only in its properties.
 			obj = live
-			lazySet(&tx.objects, id, obj)
+			tx.objects.set(id, obj)
 		}
 		tx.store.mu.RUnlock()
-		lazySet(&tx.propertyScans, id, obj.propertyVersion)
-		lazySet(&tx.propertyShapeScans, id, obj.propertyShapeVersion)
+		tx.propertyScans.set(id, obj.propertyVersion)
+		tx.propertyShapeScans.set(id, obj.propertyShapeVersion)
 
 		w := staged[id]
 		if w == nil {

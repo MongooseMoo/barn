@@ -2,7 +2,6 @@ package store
 
 import (
 	"log/slog"
-	"maps"
 	"time"
 
 	"github.com/MongooseMoo/barn/internal/commitgate"
@@ -22,11 +21,11 @@ func (tx *StoreTxn) CommitPrefix() types.ErrorCode {
 
 // A previous slice can leave empty storage behind for reuse. Renewed
 // transactions create it lazily if they actually read one of those keys.
-func cloneBoundaryReads[K comparable, V any](reads map[K]V) map[K]V {
-	if len(reads) == 0 {
+func cloneBoundaryReads[K comparable, V any](reads flatReads[K, V]) map[K]V {
+	if reads.len() == 0 {
 		return nil
 	}
-	return maps.Clone(reads)
+	return reads.cloneMap()
 }
 
 // CommitAndRenewCarryingReads is the boundary operation for a task slice that
@@ -44,6 +43,9 @@ func cloneBoundaryReads[K comparable, V any](reads map[K]V) map[K]V {
 // set and leaves this transaction intact.
 // An external epoch is carried only when the caller has no exclusive grant.
 func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrites bool, errCode types.ErrorCode) {
+	if tx.RequireReadTracking() {
+		return tx, false, types.E_INVARG
+	}
 	if tx == nil || tx.store == nil {
 		return tx, false, types.E_INVARG
 	}
@@ -177,16 +179,16 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 	}
 
 	next.carriedReads = true
-	next.scalarReads = scalarReads
+	next.scalarReads.more = scalarReads
 	next.readPlayers = tx.readPlayers
-	next.relationshipReads = relationshipReads
-	next.locationReads = locationReads
-	next.childrenReads = childrenReads
-	next.propertyReads = propertyReads
-	next.propertyScans = propertyScans
-	next.propertyShapeScans = propertyShapeScans
-	next.verbReads = verbReads
-	next.verbScans = verbScans
+	next.relationshipReads.more = relationshipReads
+	next.locationReads.more = locationReads
+	next.childrenReads.more = childrenReads
+	next.propertyReads.more = propertyReads
+	next.propertyScans.more = propertyScans
+	next.propertyShapeScans.more = propertyShapeScans
+	next.verbReads.more = verbReads
+	next.verbScans.more = verbScans
 	next.taskReads = taskReads
 	if externalRead {
 		next.NoteExternalRead(externalEpoch)
@@ -205,6 +207,9 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 // intact. The replacement preserves an escalation-gate exemption held by the
 // caller's current runtime attempt.
 func (tx *StoreTxn) CommitAndRenew() (next *StoreTxn, publishedWrites bool, errCode types.ErrorCode) {
+	if tx.RequireReadTracking() {
+		return tx, false, types.E_INVARG
+	}
 	if tx == nil || tx.store == nil {
 		return tx, false, types.E_INVARG
 	}
@@ -306,6 +311,16 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 	if tx.terminalErr != types.E_NONE {
 		return tx.terminalErr
 	}
+	if tx.readOnlyMode {
+		// Only the private staging area was touched. Never publish against
+		// missing dependencies, even for writes without a mutable object.
+		if tx.hasObjectWrites() && isolationprobe.Fault("readonly-allow-write") {
+			tx.readOnlyMode = false
+		} else if tx.readOnlyEscalated || tx.hasObjectWrites() || tx.externalRead {
+			tx.RequireReadTracking()
+			return types.E_INVARG
+		}
+	}
 	if !tx.hasStagedWrites() && !tx.mustValidateReads() {
 		return types.E_NONE
 	}
@@ -317,8 +332,11 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 	var published taskRowPublication
 	defer published.notify()
 	if !tx.hasObjectWrites() {
-		tx.store.commitAttempts.Add(1)
 		published, commitErr = tx.commitTaskRowsOnly()
+		if tx.readOnlyEscalated {
+			return commitErr
+		}
+		tx.store.commitAttempts.Add(1)
 		if commitErr == types.E_NONE {
 			tx.store.commitSuccesses.Add(1)
 		} else if tx.validationFail {

@@ -45,6 +45,9 @@ func (tx *StoreTxn) NoteExternalRead(epoch uint64) {
 		return
 	}
 	tx.externalRead = true
+	if tx.RequireReadTracking() {
+		return
+	}
 	tx.ensureMeta().externalEpoch = epoch
 }
 

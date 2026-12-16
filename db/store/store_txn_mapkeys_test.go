@@ -280,7 +280,7 @@ func TestMapKeyAccessToANonMapSlotIsAWholeRead(t *testing.T) {
 	if _, keyed, ec := ta.MapPropertyForKey(0, "m", false); keyed || ec != types.E_NONE {
 		t.Fatalf("keyed = %v, %v; want a whole read", keyed, ec)
 	}
-	if _, read := ta.propertyReads[propertyReadKey{objID: 0, name: "m"}]; !read {
+	if _, read := ta.propertyReads.get(propertyReadKey{objID: 0, name: "m"}); !read {
 		t.Fatal("no whole read recorded")
 	}
 }
@@ -301,7 +301,7 @@ func TestMapKeyWritebackOfAStaleBaseIsAWholeWrite(t *testing.T) {
 	if ec := ta.SetPropertyMapKey(0, "m", types.NewStr("a"), next, 0); ec != types.E_NONE {
 		t.Fatal(ec)
 	}
-	if _, read := ta.propertyReads[propertyReadKey{objID: 0, name: "m"}]; !read {
+	if _, read := ta.propertyReads.get(propertyReadKey{objID: 0, name: "m"}); !read {
 		t.Fatal("stale writeback stayed keyed")
 	}
 	keyedWrite(t, tb, "c", 1)
@@ -492,7 +492,7 @@ func TestMapKeyLiveMutationDegradesToWholeReads(t *testing.T) {
 	if len(ta.mapKeys) != 0 {
 		t.Fatal("keyed state survived a live mutation")
 	}
-	if _, read := ta.propertyReads[propertyReadKey{objID: 0, name: "m"}]; !read {
+	if _, read := ta.propertyReads.get(propertyReadKey{objID: 0, name: "m"}); !read {
 		t.Fatal("degrade recorded no whole read")
 	}
 }

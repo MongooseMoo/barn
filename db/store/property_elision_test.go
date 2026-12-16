@@ -131,7 +131,7 @@ func TestSetPropertyValueSameValueIsElided(t *testing.T) {
 	if tx.owned[parent] != 0 {
 		t.Fatalf("same-value write privatized the object")
 	}
-	if _, read := tx.propertyReads[propertyReadKey{objID: parent, name: "aliases"}]; !read {
+	if _, read := tx.propertyReads.get(propertyReadKey{objID: parent, name: "aliases"}); !read {
 		t.Fatalf("elided write did not record a read dependency")
 	}
 	got, ec := tx.PropertyValue(parent, "aliases")
