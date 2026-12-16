@@ -55,6 +55,48 @@ func TestOrderedEdgesCurrentRoom(t *testing.T) {
 	}
 }
 
+func TestOrderedEdgesFlatRebase(t *testing.T) {
+	for _, size := range []int{1, 8, 32, 128} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			s, ids := setupMoveContentsBatch(t, size)
+			old := s.BeginSnapshot(0)
+			defer old.Release()
+			first, second := s.BeginSnapshot(0), s.BeginSnapshot(0)
+			defer first.Release()
+			defer second.Release()
+			mustOK(t, first.MoveObject(ids[0], 0, 0))
+			if size > 1 {
+				mustOK(t, second.MoveObject(ids[size-1], 0, 1))
+			}
+			private := first.object(0).contents.flat
+			mustOK(t, first.Commit())
+			live := s.load(0).contents.flat
+			if size >= 8 && &private[0] != &live[0] {
+				t.Fatal("unchanged room replayed a move")
+			}
+			if size > 1 {
+				mustOK(t, second.Commit())
+				want := append([]types.ObjID{ids[size-1]}, ids[1:size-1]...)
+				want = append(want, ids[0])
+				if got := s.load(0).contents.flat; !slices.Equal(got, want) {
+					t.Fatalf("same-length rebase lost an edit: %v, want %v", got, want)
+				}
+				batch := s.BeginSnapshot(0)
+				defer batch.Release()
+				mustOK(t, batch.MoveObject(ids[1], 0, 1))
+				mustOK(t, batch.MoveObject(ids[0], 0, 1))
+				mustOK(t, batch.Commit())
+				if got := s.load(0).contents.flat; !slices.Equal(got[:2], ids[:2]) {
+					t.Fatalf("second move not applied: %v", got)
+				}
+			}
+			if !slices.Equal(old.object(0).contents.flat, ids) {
+				t.Fatal("snapshot mutated by a subsequent move")
+			}
+		})
+	}
+}
+
 func TestOrderedEdgesMatchFlat(t *testing.T) {
 	want := make([]types.ObjID, 4096)
 	for i := range want {
@@ -174,7 +216,7 @@ func BenchmarkMoveContentsBatchCommit(b *testing.B) {
 // A resident moves to the end of a wide room. Both the transaction and
 // publication have to edit the same ordered inverse edge.
 func BenchmarkWideRoomMove(b *testing.B) {
-	for _, count := range []int{128, 4096, 16384} {
+	for _, count := range []int{1, 8, 32, 128, 4096, 16384} {
 		b.Run(fmt.Sprint(count), func(b *testing.B) {
 			s, ids := setupMoveContentsBatch(b, count)
 			b.ReportAllocs()

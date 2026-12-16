@@ -9,9 +9,10 @@ import (
 
 type objectRelationshipWrite struct {
 	locationSet bool
-	location    types.ObjID
 	lastMoveSet bool
+	location    types.ObjID
 	lastMove    types.Value
+	prepared    *contentsEdit
 	// contentsDeltas stages COMMUTATIVE add/remove edits to the inverse relationship
 	// edge (a room's contents), applied IN ORDER to the room's CURRENT live contents
 	// at commit — not a whole-list overwrite computed from a stale snapshot. move()
@@ -50,7 +51,9 @@ func applyContentsDeltas(contents []types.ObjID, deltas []contentsDelta) []types
 		d := deltas[i]
 		i++
 		if d.add {
-			if !slices.Contains(result, d.id) {
+			// A move within the same room just removed every occurrence.
+			removed := i >= 2 && !deltas[i-2].add && deltas[i-2].id == d.id
+			if removed || !slices.Contains(result, d.id) {
 				result = insertObjIDAtMOOPosition(result, d.id, d.position)
 			}
 			continue
@@ -97,15 +100,41 @@ func (tx *StoreTxn) SetObjectLocationRaw(objID types.ObjID, location types.ObjID
 	return types.E_NONE
 }
 
-// stageContentsDelta appends commutative contents edits for objID (the inverse
-// relationship edge). It does NOT mark a relationship read on objID: a blind
-// add/remove commutes with any other, so two moves touching the same room must not
-// conflict. The caller updates the cached image (read-your-writes) via mutableObject.
-func (tx *StoreTxn) stageContentsDelta(objID types.ObjID, d ...contentsDelta) {
+// contentsEdit keeps the immutable input and output of one move together
+// with its one or two deltas. Further edits take the ordinary batch path.
+type contentsEdit struct {
+	before, after orderedEdges
+	deltas        [2]contentsDelta
+}
+
+func (write *objectRelationshipWrite) applyContents(live orderedEdges) orderedEdges {
+	if p := write.prepared; p != nil && p.before.wide == live.wide &&
+		len(p.before.flat) == len(live.flat) && (len(live.flat) == 0 || &p.before.flat[0] == &live.flat[0]) {
+		return p.after
+	}
+	return live.apply(write.contentsDeltas)
+}
+
+// stageContentsDelta edits the private room and records the inverse edge
+// without a relationship read. At commit, a changed room replays the edits
+// in order against its current contents.
+func (tx *StoreTxn) stageContentsDelta(room *Object, d ...contentsDelta) {
 	st := tx.ensureStage()
-	write := st.relationshipWrites[objID]
-	write.contentsDeltas = append(write.contentsDeltas, d...)
-	lazySet(&st.relationshipWrites, objID, write)
+	write := st.relationshipWrites[room.id]
+	before := room.contents
+	room.contents = before.apply(d)
+	// Two slice headers and two directory pointers cost the same as
+	// copying eight IDs. Small flat rooms use the plain delta slice.
+	if len(write.contentsDeltas) == 0 && len(d) <= 2 && before.len() >= 8 {
+		edit := &contentsEdit{before: before, after: room.contents}
+		copy(edit.deltas[:], d)
+		write.prepared = edit
+		write.contentsDeltas = edit.deltas[:len(d):len(d)]
+	} else {
+		write.prepared = nil
+		write.contentsDeltas = append(write.contentsDeltas, d...)
+	}
+	lazySet(&st.relationshipWrites, room.id, write)
 }
 
 func (tx *StoreTxn) stageChildrenDelta(objID types.ObjID, d contentsDelta) {
@@ -144,9 +173,8 @@ func (tx *StoreTxn) MoveObject(whatID, whereID types.ObjID, position int64) type
 	// Remove `what` from its old location's contents (commutative delta; no room read).
 	if oldLocID != types.ObjNothing && oldLocID != whereID {
 		if oldLoc := tx.object(oldLocID); validLiveObject(oldLoc) {
-			m := tx.mutableObject(oldLocID)
-			m.contents = m.contents.edit(contentsDelta{id: whatID})
-			tx.stageContentsDelta(oldLocID, contentsDelta{add: false, id: whatID})
+			m := tx.mutableFacetsOf(oldLocID, oldLoc, 0)
+			tx.stageContentsDelta(m, contentsDelta{id: whatID})
 		}
 	}
 
@@ -173,12 +201,9 @@ func (tx *StoreTxn) MoveObject(whatID, whereID types.ObjID, position int64) type
 		add := contentsDelta{add: true, id: whatID, position: position}
 		if oldLocID == whereID {
 			// Reordering a room can reuse the private removal's spare slot.
-			edits := [...]contentsDelta{{id: whatID}, add}
-			mw.contents = mw.contents.apply(edits[:])
-			tx.stageContentsDelta(whereID, edits[:]...)
+			tx.stageContentsDelta(mw, contentsDelta{id: whatID}, add)
 		} else {
-			mw.contents = mw.contents.edit(add)
-			tx.stageContentsDelta(whereID, add)
+			tx.stageContentsDelta(mw, add)
 		}
 	}
 	return types.E_NONE

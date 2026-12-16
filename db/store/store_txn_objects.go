@@ -391,9 +391,8 @@ func (tx *StoreTxn) RecycleObject(id types.ObjID) (handled bool, ec types.ErrorC
 	oldLoc := obj.location
 	if oldLoc != types.ObjNothing {
 		if loc := tx.object(oldLoc); validLiveObject(loc) {
-			m := tx.mutableObject(oldLoc)
-			m.contents = m.contents.edit(contentsDelta{id: id})
-			tx.stageContentsDelta(oldLoc, contentsDelta{add: false, id: id})
+			m := tx.mutableFacetsOf(oldLoc, loc, 0)
+			tx.stageContentsDelta(m, contentsDelta{id: id})
 		}
 	}
 	for _, parentID := range obj.parents {

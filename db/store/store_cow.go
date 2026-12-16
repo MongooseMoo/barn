@@ -259,7 +259,7 @@ func applyHeadWrites(img *Object, w *objectWrites, renames []propertyRename, ts 
 		// The deltas apply to the image being replaced, not to the snapshot the
 		// task read, so two moves into one room each keep the other's edit.
 		if len(rel.contentsDeltas) > 0 {
-			img.contents = img.contents.apply(rel.contentsDeltas)
+			img.contents = rel.applyContents(img.contents)
 		}
 		if len(rel.childrenDeltas) > 0 {
 			img.children = img.children.apply(rel.childrenDeltas)
