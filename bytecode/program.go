@@ -51,6 +51,9 @@ type Program struct {
 	// it is nil on a program from anywhere else, whose reads classify the name
 	// when they run.
 	BuiltinPropertyConstants []uint8
+	// WaifPropertyKeys holds prefixed, ASCII-folded spellings only for
+	// property operands. Preserve the original spelling for native errors.
+	WaifPropertyKeys map[int]string
 
 	// CallSites is runtime scratch with one slot per static call instruction.
 	// Programs built without the compiler have none and take the uncached
@@ -568,6 +571,7 @@ func (p *Program) extractForkBody(bodyIP, bodyLen int) *Program {
 		BuiltinLayout:             p.BuiltinLayout,
 		// Same constants, same classification and the same call-site slots.
 		BuiltinPropertyConstants: p.BuiltinPropertyConstants,
+		WaifPropertyKeys:         p.WaifPropertyKeys,
 		CallSites:                p.CallSites.fork(bodyIP),
 		ForkSources:              p.ForkSources,
 	}

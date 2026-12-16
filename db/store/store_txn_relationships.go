@@ -97,14 +97,14 @@ func (tx *StoreTxn) SetObjectLocationRaw(objID types.ObjID, location types.ObjID
 	return types.E_NONE
 }
 
-// stageContentsDelta appends one commutative contents edit for objID (the inverse
+// stageContentsDelta appends commutative contents edits for objID (the inverse
 // relationship edge). It does NOT mark a relationship read on objID: a blind
 // add/remove commutes with any other, so two moves touching the same room must not
 // conflict. The caller updates the cached image (read-your-writes) via mutableObject.
-func (tx *StoreTxn) stageContentsDelta(objID types.ObjID, d contentsDelta) {
+func (tx *StoreTxn) stageContentsDelta(objID types.ObjID, d ...contentsDelta) {
 	st := tx.ensureStage()
 	write := st.relationshipWrites[objID]
-	write.contentsDeltas = append(write.contentsDeltas, d)
+	write.contentsDeltas = append(write.contentsDeltas, d...)
 	lazySet(&st.relationshipWrites, objID, write)
 }
 
@@ -142,7 +142,7 @@ func (tx *StoreTxn) MoveObject(whatID, whereID types.ObjID, position int64) type
 	tx.markObjectRelationshipRead(whatID, what)
 
 	// Remove `what` from its old location's contents (commutative delta; no room read).
-	if oldLocID != types.ObjNothing {
+	if oldLocID != types.ObjNothing && oldLocID != whereID {
 		if oldLoc := tx.object(oldLocID); validLiveObject(oldLoc) {
 			m := tx.mutableObject(oldLocID)
 			m.contents = m.contents.edit(contentsDelta{id: whatID})
@@ -170,8 +170,16 @@ func (tx *StoreTxn) MoveObject(whatID, whereID types.ObjID, position int64) type
 	// delta; no room read).
 	if whereID != types.ObjNothing {
 		mw := tx.mutableObject(whereID)
-		mw.contents = mw.contents.edit(contentsDelta{add: true, id: whatID, position: position})
-		tx.stageContentsDelta(whereID, contentsDelta{add: true, id: whatID, position: position})
+		add := contentsDelta{add: true, id: whatID, position: position}
+		if oldLocID == whereID {
+			// Reordering a room can reuse the private removal's spare slot.
+			edits := [...]contentsDelta{{id: whatID}, add}
+			mw.contents = mw.contents.apply(edits[:])
+			tx.stageContentsDelta(whereID, edits[:]...)
+		} else {
+			mw.contents = mw.contents.edit(add)
+			tx.stageContentsDelta(whereID, add)
+		}
 	}
 	return types.E_NONE
 }

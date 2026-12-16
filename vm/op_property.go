@@ -38,13 +38,22 @@ func (vm *VM) readPropertySite(site *propertyReadSite, wide bool) error {
 	}
 	key := frame.Program.BuiltinPropertyConstantKey(index)
 	object := vm.Peek(0)
-	if err := vm.executeGetPropAccessAt(propName, key, propWhole, pc+1); err != nil {
-		return err
-	}
-	// WAIF overrides are part of the same transaction image. A setter,
-	// callback or transaction change ends the interval just as for objects.
 	if object.Type() == types.TYPE_WAIF {
+		// WAIF overrides are part of the same transaction image. A setter,
+		// callback or transaction change ends the interval as for objects.
 		key = "" // WAIF fields are never protected built-in object slots.
+		vm.Pop()
+		if classKey := frame.Program.WaifPropertyKeys[index]; classKey != "" && len(classKey) <= 128 {
+			vm.lastWaifClassPropertyKey = classKey
+			err = vm.getWaifPropKey(object, propName, classKey[1:])
+		} else {
+			err = vm.getWaifProp(object, propName)
+		}
+	} else {
+		err = vm.executeGetPropAccessAt(propName, key, propWhole, pc+1)
+	}
+	if err != nil {
+		return err
 	}
 	if site != nil && (object.Type() == types.TYPE_OBJ || object.Type() == types.TYPE_WAIF) && vm.Context.StoreTxn.CanReusePropertyRead() {
 		*site = propertyReadSite{frame.Program, vm.Context.StoreTxn, pc, object, vm.Peek(0), key}
@@ -79,15 +88,51 @@ const (
 	propKeyBase                   // base of obj.prop[key] = v (OP_GET_PROP_KEYBASE)
 )
 
+// readKeyedConstantSite executes GET_PROP_KEYED, PUSH constant, INDEX_KEYED.
+// The caller checked both tick boundaries. A failure must leave the stack
+// and IP exactly at the end of the failing instruction for non-debug verbs.
+func (vm *VM) readKeyedConstantSite(frame *StackFrame, pc int, site *propertyReadSite) error {
+	site.program = nil
+	object := vm.Peek(0)
+	frame.IP = pc + 1
+	vm.Ticks++
+	vm.syncContextTicks()
+	if err := vm.executeGetPropKeyed(); err != nil {
+		return err
+	}
+	if vm.Peek(0).Type() != types.TYPE_MAP {
+		// A WAIF index can push a user verb. Leave the key and index
+		// instructions for normal dispatch on every non-map path.
+		return nil
+	}
+	program := frame.Program
+	vm.Push(program.Constants[program.Code[pc+4]])
+	frame.IP = pc + 6
+	vm.Ticks++
+	vm.syncContextTicks()
+	if err := vm.executeIndexKeyed(); err != nil {
+		return err
+	}
+	if object.Type() == types.TYPE_OBJ && vm.Context.StoreTxn.CanReusePropertyRead() {
+		index := int(program.Code[pc+1])<<8 | int(program.Code[pc+2])
+		if !program.IsBuiltinPropertyConstant(index) {
+			*site = propertyReadSite{program, vm.Context.StoreTxn, pc, object, vm.Peek(0), ""}
+		}
+	}
+	return nil
+}
+
 // executeGetPropKeyed is obj.prop of obj.prop[key]. It leaves the object under
 // the value so OP_INDEX_KEYED can report the entry it reads.
 func (vm *VM) executeGetPropKeyed() error {
-	propName, builtin, err := vm.staticPropertyName(int(vm.ReadShort()))
+	pc := vm.CurrentFrame().IP
+	index := int(vm.ReadShort())
+	propName, err := vm.staticNameFromConstant(index, "property")
 	if err != nil {
 		return err
 	}
 	objVal := vm.Peek(0)
-	if err := vm.executeGetPropAccess(propName, builtin, propKeyRead); err != nil {
+	if err := vm.executeGetPropAccessAt(propName, vm.CurrentFrame().Program.BuiltinPropertyConstantKey(index), propKeyRead, pc); err != nil {
 		// executeGetPropAccess popped the object. Put it back so a non-debug
 		// frame, which pushes the error as the value, keeps [obj, value] for
 		// OP_INDEX_KEYED instead of popping into the caller's stack.
@@ -102,11 +147,13 @@ func (vm *VM) executeGetPropKeyed() error {
 
 // executeGetPropKeyBase fetches the base of obj.prop[key] = v.
 func (vm *VM) executeGetPropKeyBase() error {
-	propName, builtin, err := vm.staticPropertyName(int(vm.ReadShort()))
+	pc := vm.CurrentFrame().IP
+	index := int(vm.ReadShort())
+	propName, err := vm.staticNameFromConstant(index, "property")
 	if err != nil {
 		return err
 	}
-	return vm.executeGetPropAccess(propName, builtin, propKeyBase)
+	return vm.executeGetPropAccessAt(propName, vm.CurrentFrame().Program.BuiltinPropertyConstantKey(index), propKeyBase, pc)
 }
 
 // executeIndexKeyed is [key] of obj.prop[key]: OP_INDEX, after telling the
@@ -281,7 +328,7 @@ func (vm *VM) executeGetPropAccessAt(propName, key string, access propAccess, si
 			}
 			return propertyNotFound(objVal, propName)
 		}
-		prop, _, errCode = txn.MapPropertyForKey(objID, propName, access == propKeyBase)
+		prop, _, errCode = txn.MapPropertyForKeyAt(objID, propName, access == propKeyBase, site)
 	} else {
 		// Look up the defined property (with inheritance via breadth-first
 		// search).
@@ -352,7 +399,10 @@ func propertyNotFoundDetail(objVal types.Value, propName string) string {
 // getWaifProp handles property read on a waif value.
 // Reads a waif property, falling back to the waif's class object.
 func (vm *VM) getWaifProp(waif types.Value, propName string) error {
-	key := dbstore.PropertyNameKey(propName)
+	return vm.getWaifPropKey(waif, propName, dbstore.PropertyNameKey(propName))
+}
+
+func (vm *VM) getWaifPropKey(waif types.Value, propName, key string) error {
 	// Special waif properties
 	switch key {
 	case "owner", "class", "wizard", "programmer":
