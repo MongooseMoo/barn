@@ -668,12 +668,6 @@ func builtinServerLog(ctx *Execution, args []types.Value) types.Result {
 			severity = toastErrorLevel
 		}
 	}
-	if !beginIrreversible(ctx, "server_log") {
-		return abortedAttempt()
-	}
-	if ctx.Context != nil {
-		ctx.IrreversibleSideEffect = true
-	}
 	level := slog.LevelInfo
 	switch severity {
 	case 5:
@@ -683,8 +677,13 @@ func builtinServerLog(ctx *Execution, args []types.Value) types.Result {
 	case toastErrorLevel:
 		level = slog.LevelError
 	}
-	ctx.Logger().LogAttrs(context.Background(), level, args[0].Str(),
-		slog.String("src", "server_log"), slog.Int64("toast_level", severity))
+	// Capture the activation now. The VM can reuse args and unwind this frame
+	// before the slice commits.
+	logger, message := ctx.Logger(), args[0].Str()
+	publishOnCommit(ctx, func() {
+		logger.LogAttrs(context.Background(), level, message,
+			slog.String("src", "server_log"), slog.Int64("toast_level", severity))
+	})
 
 	return types.Ok(types.NewInt(0))
 }
@@ -827,11 +826,8 @@ func builtinLogCacheStats(ctx *Execution, args []types.Value) types.Result {
 	if !ctx.IsWizard {
 		return types.Err(types.E_PERM)
 	}
-	if !beginIrreversible(ctx, "log_cache_stats") {
-		return abortedAttempt()
-	}
-	ctx.IrreversibleSideEffect = true
-	ctx.Store.LogVerbCacheStats(ctx.Logger())
+	store, logger := ctx.Store, ctx.Logger()
+	publishOnCommit(ctx, func() { store.LogVerbCacheStats(logger) })
 	return types.Ok(types.NewInt(0))
 }
 

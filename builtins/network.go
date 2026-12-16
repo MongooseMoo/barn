@@ -1463,7 +1463,7 @@ func builtinNotify(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	noNewline := len(args) >= 4 && args[3].Truthy()
-	if ctx.Session.ConnectionOptionTruthy(conn.ConnectionID(), "binary") {
+	if binary, _ := connectionOption(ctx, conn.ConnectionID(), "binary"); binary.Truthy() {
 		decoded, invalid := decodeBinaryString(message)
 		if invalid {
 			return types.Err(types.E_INVARG)
@@ -1954,6 +1954,12 @@ func builtinSetConnectionOption(ctx *Execution, args []types.Value) types.Result
 		if tcp, ok := conn.(interface {
 			SetKeepAliveConfig(net.KeepAliveConfig) error
 		}); ok {
+			// The kernel error is part of the builtin result. A write-only
+			// effect cannot represent it.
+			if !beginIrreversible(ctx, "set_connection_option") {
+				return abortedAttempt()
+			}
+			ctx.IrreversibleSideEffect = true
 			if err := tcp.SetKeepAliveConfig(keepAliveConfig(value)); err != nil {
 				// A kernel can fail after applying part of a multi-option update.
 				_ = tcp.SetKeepAliveConfig(keepAliveConfig(previous))
@@ -1962,8 +1968,21 @@ func builtinSetConnectionOption(ctx *Execution, args []types.Value) types.Result
 		}
 	}
 
+	if name != "keep-alive" && ctx.StoreTxn != nil && !ctx.StoreTxn.IsDirect() {
+		enqueuePendingEffect(ctx, taskpkg.PendingEffect{
+			Kind:   taskpkg.PendingEffectConnectionOption,
+			Option: &taskpkg.PendingConnectionOption{ID: conn.ConnectionID(), Name: name, Value: value},
+			Start:  func() { applyConnectionOption(ctx, conn, player, name, value) },
+		})
+	} else {
+		applyConnectionOption(ctx, conn, player, name, value)
+	}
+	return types.Ok(types.NewInt(0))
+}
+
+func applyConnectionOption(ctx *Execution, conn Connection, player types.ObjID, name string, value types.Value) {
 	if !ctx.Session.setConnectionOption(conn.ConnectionID(), conn.Done(), name, value) {
-		return types.Ok(types.NewInt(0))
+		return
 	}
 	if name == "binary" {
 		if wakeConn, ok := conn.(inputWakeConnection); ok {
@@ -1980,7 +1999,15 @@ func builtinSetConnectionOption(ctx *Execution, args []types.Value) types.Result
 			forcer.ForceInput(player, line, false, inputReceipt(ctx))
 		}
 	}
-	return types.Ok(types.NewInt(0))
+}
+
+func connectionOption(ctx *Execution, id int64, name string) (types.Value, bool) {
+	for i := len(ctx.PendingEffects) - 1; i >= 0; i-- {
+		if o := ctx.PendingEffects[i].Option; o != nil && o.ID == id && o.Name == name {
+			return o.Value, true
+		}
+	}
+	return ctx.Session.getConnectionOption(id, name)
 }
 
 // connection_option(conn, option) -> value.
@@ -2005,7 +2032,7 @@ func builtinConnectionOption(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	value, ok := ctx.Session.getConnectionOption(conn.ConnectionID(), name)
+	value, ok := connectionOption(ctx, conn.ConnectionID(), name)
 	if !ok {
 		return types.Err(types.E_INVARG)
 	}
@@ -2103,7 +2130,7 @@ func networkDescriptors() []Descriptor {
 		function("idle_seconds", Ambient, builtinIdleSeconds, 1, 1, 1),
 		function("connected_seconds", Ambient, builtinConnectedSeconds, 1, 1, 1),
 		function("connection_info", Ambient, builtinConnectionInfo, 1, 1, 1),
-		function("set_connection_option", Ambient, builtinSetConnectionOption, 3, 3, 1, 2, -1).withEffect(Irreversible),
+		function("set_connection_option", Ambient, builtinSetConnectionOption, 3, 3, 1, 2, -1).withEffect(ImplementationOwned),
 		function("connection_option", Ambient, builtinConnectionOption, 2, 2, -1, -1).plainArityError().hidden().withCapability(config.BarnExtensions),
 		function("read_http", Ambient, builtinReadHTTP, 1, 2, 2, 1).withEffect(Irreversible),
 	}

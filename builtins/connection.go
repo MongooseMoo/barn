@@ -56,6 +56,11 @@ func builtinRead(ctx *Execution, args []types.Value) types.Result {
 	}
 	if ctx.Context != nil {
 		ctx.IrreversibleSideEffect = true
+		// A nonblocking read in the same slice observes preceding force_input,
+		// flush_input and option writes. The attempt can no longer be retried.
+		if len(ctx.PendingEffects) != 0 {
+			FlushPendingEffects(ctx)
+		}
 	}
 	if nonblocking {
 		if line, ok := ctx.Session.takeHeldCommand(player); ok {
@@ -93,20 +98,20 @@ func builtinFlushInput(ctx *Execution, args []types.Value) types.Result {
 	if conn != nil {
 		connectionID = conn.ConnectionID()
 	}
-	lines := ctx.Session.FlushHeldCommands(player)
-	if queue, ok := hostOf(ctx).InputForcer.(pendingInputQueue); ok {
-		lines = append(lines, queue.FlushPendingInput(player, connectionID)...)
-	}
-	if conn != nil && len(args) == 2 && args[1].Truthy() {
-		ReportFlushedInput(lines, func(line string) error {
-			note := task.PendingNotification{Player: player, Message: line, CommandDiagnostic: ctx.CommandDiagnostic}
-			if readTxn(ctx).IsDirect() {
-				return conn.SendNotification(note)
-			}
-			enqueuePendingEffect(ctx, task.PendingEffect{Kind: task.PendingEffectNotification, Notification: note})
-			return nil
-		})
-	}
+	report := conn != nil && len(args) == 2 && args[1].Truthy()
+	session, diagnostic := ctx.Session, ctx.CommandDiagnostic
+	queue, _ := hostOf(ctx).InputForcer.(pendingInputQueue)
+	publishOnCommit(ctx, func() {
+		lines := session.FlushHeldCommands(player)
+		if queue != nil {
+			lines = append(lines, queue.FlushPendingInput(player, connectionID)...)
+		}
+		if report {
+			ReportFlushedInput(lines, func(line string) error {
+				return conn.SendNotification(task.PendingNotification{Player: player, Message: line, CommandDiagnostic: diagnostic})
+			})
+		}
+	})
 	return types.Ok(types.NewInt(0))
 }
 
@@ -129,7 +134,9 @@ func builtinForceInput(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	if forcer := hostOf(ctx).InputForcer; forcer != nil {
-		forcer.ForceInput(target.ID(), line.Str(), atFront, inputReceipt(ctx))
+		// Create the receipt only for the winning attempt, so a discarded
+		// force_input cannot leave the task waiting on an undeliverable line.
+		publishOnCommit(ctx, func() { forcer.ForceInput(target.ID(), line.Str(), atFront, inputReceipt(ctx)) })
 	}
 	return types.Ok(types.NewInt(0))
 }
@@ -204,7 +211,7 @@ func builtinConnectionOptions(ctx *Execution, args []types.Value) types.Result {
 		if !validConnectionOption(name) {
 			return types.Err(types.E_INVARG)
 		}
-		value, ok := ctx.Session.getConnectionOption(conn.ConnectionID(), name)
+		value, ok := connectionOption(ctx, conn.ConnectionID(), name)
 		if !ok {
 			return types.Err(types.E_INVARG)
 		}
@@ -212,6 +219,11 @@ func builtinConnectionOptions(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	options := ctx.Session.getConnectionOptions(conn.ConnectionID())
+	for _, effect := range ctx.PendingEffects {
+		if o := effect.Option; o != nil && o.ID == conn.ConnectionID() {
+			options[o.Name] = o.Value
+		}
+	}
 	names := make([]string, 0, len(options))
 	for name := range options {
 		names = append(names, name)
@@ -521,8 +533,8 @@ func connectionDescriptors() []Descriptor {
 		function("unlisten", Ambient, builtinUnlisten, 1, 2, -1, -1).withEffect(Irreversible).withCapability(config.Network),
 		function("connection_options", Ambient, builtinConnectionOptions, 1, 2, 1, 2),
 		function("open_network_connection", Ambient, builtinOpenNetworkConnection, 2, 3, 2, 0, 10).withEffect(Irreversible).withCapability(config.Network),
-		function("flush_input", Ambient, builtinFlushInput, 1, 2, 1, -1).withEffect(Irreversible),
-		function("force_input", Ambient, builtinForceInput, 2, 3, 1, 2, -1).withEffect(Irreversible),
+		function("flush_input", Ambient, builtinFlushInput, 1, 2, 1, -1).withEffect(Transactional),
+		function("force_input", Ambient, builtinForceInput, 2, 3, 1, 2, -1).withEffect(Transactional),
 		function("read", Ambient, builtinRead, 0, 2, 1, -1).withEffect(ImplementationOwned),
 		function("buffered_output_length", Ambient, builtinBufferedOutputLength, 0, 1, 1),
 		function("output_delimiters", Ambient, builtinOutputDelimiters, 1, 1, 1),

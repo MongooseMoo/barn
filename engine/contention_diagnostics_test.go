@@ -17,10 +17,10 @@ import (
 // With diagnostics tracking on, a task whose read goes stale before its first
 // irreversible builtin and is re-run records: a timeline of one slice with a
 // lost-at-boundary attempt naming the stale key and a committed attempt that
-// held the gate for server_log; a loss path on #0.read_value at the boundary
-// opened by server_log, with its read site, on attempt 1; the verb's
+// held the gate for verb_cache_stats; a loss path on #0.read_value at the boundary
+// opened by verb_cache_stats, with its read site, on attempt 1; the verb's
 // goodput with one retry and its boundaries; the task's retries; and the
-// server_log calls by site. The report formats all of it.
+// verb_cache_stats calls by site. The report formats all of it.
 func TestContentionDiagnosticsRecordBoundaryLoss(t *testing.T) {
 	store := newBoundaryTestStore(t)
 	store.SetConflictCensusTracking(true)
@@ -32,7 +32,7 @@ func TestContentionDiagnosticsRecordBoundaryLoss(t *testing.T) {
 	queued := NewTaskFull(3201, 0, compileTestProgram(t, s.registry, `
 before = #0.read_value;
 bump_read_value_live_once();
-server_log("irreversible-once");
+verb_cache_stats();
 #0.write_value = before + 10;
 return before;
 `), ticks, seconds)
@@ -56,8 +56,8 @@ return before;
 	if first.Outcome != "lost-at-boundary" || first.Conflict != "#0.read_value" || first.Ticks <= 0 {
 		t.Errorf("first attempt = %+v, want lost-at-boundary on #0.read_value", first)
 	}
-	if second.Outcome != "commit" || !strings.Contains(second.Gate, "server_log()") {
-		t.Errorf("second attempt = %+v, want a commit holding the gate for server_log", second)
+	if second.Outcome != "commit" || !strings.Contains(second.Gate, "verb_cache_stats()") {
+		t.Errorf("second attempt = %+v, want a commit holding the gate for verb_cache_stats", second)
 	}
 
 	census := store.ConflictCensus()
@@ -71,12 +71,12 @@ return before;
 		t.Fatalf("no loss path on #0.read_value: %+v", census.Paths)
 	}
 	// Lines count statements, as Toast's do, so the blank line the program
-	// text starts with is not counted: the read is on line 1 and server_log
+	// text starts with is not counted: the read is on line 1 and verb_cache_stats
 	// on line 3.
 	if path.Loser != (dbstore.ConflictLabel{Obj: 0, Verb: "diag"}) || path.ReadSite.Line != 1 ||
 		path.LostAt.Boundary != 1 || path.MaxAttempt != 1 ||
-		len(path.BoundarySites) != 1 || path.BoundarySites[0].Builtin != "server_log" || path.BoundarySites[0].Site.Line != 3 {
-		t.Errorf("path = %+v, want #0:diag reading at line 1, lost at the server_log boundary (line 3) on attempt 1", *path)
+		len(path.BoundarySites) != 1 || path.BoundarySites[0].Builtin != "verb_cache_stats" || path.BoundarySites[0].Site.Line != 3 {
+		t.Errorf("path = %+v, want #0:diag reading at line 1, lost at the verb_cache_stats boundary (line 3) on attempt 1", *path)
 	}
 	var verb *dbstore.VerbGoodput
 	for i := range census.Verbs {
@@ -90,21 +90,21 @@ return before;
 	}
 	calls := uint64(0)
 	for _, c := range census.BuiltinCalls {
-		if c.Builtin == "server_log" {
+		if c.Builtin == "verb_cache_stats" {
 			calls += c.Calls
 		}
 	}
 	if calls != 2 {
-		t.Errorf("server_log calls = %d (%+v), want 2 (one per attempt)", calls, census.BuiltinCalls)
+		t.Errorf("verb_cache_stats calls = %d (%+v), want 2 (one per attempt)", calls, census.BuiltinCalls)
 	}
 	report := strings.Join(FormatConflictCensus(census, 0, 10, true), "\n")
-	for _, want := range []string{"path #0.read_value loser=#0:diag", "lost_at[final=0 suspend=0 boundary=1", "server_log()@", "verb #0:diag"} {
+	for _, want := range []string{"path #0.read_value loser=#0:diag", "lost_at[final=0 suspend=0 boundary=1", "verb_cache_stats()@", "verb #0:diag"} {
 		if !strings.Contains(report, want) {
 			t.Errorf("report lacks %q:\n%s", want, report)
 		}
 	}
 	gate := strings.Join(FormatCommitGate(s.CommitGateReport(), 10), "\n")
-	if !strings.Contains(gate, "builtin=server_log") {
+	if !strings.Contains(gate, "builtin=verb_cache_stats") {
 		t.Errorf("gate report lacks the builtin:\n%s", gate)
 	}
 	if live, _ := s.TaskTimelines(); len(live) != 0 {
@@ -207,7 +207,7 @@ func TestSetDiagnosticsTrackingOffReleasesTimelines(t *testing.T) {
 // (CommitGateReport for /debug/commit-gate, TaskTimelines for
 // /debug/task-timelines, the store's census for /debug/conflict-census, and
 // their text forms) are read while tasks commit through the shared gate,
-// conflict on one property and take the exclusive gate at server_log's
+// conflict on one property and take the exclusive gate at verb_cache_stats's
 // boundary, with tracking off and on. Run with -race.
 func TestDiagnosticsReportsReadDuringTasks(t *testing.T) {
 	for _, tracking := range []bool{false, true} {
@@ -220,7 +220,7 @@ func TestDiagnosticsReportsReadDuringTasks(t *testing.T) {
 			program := compileTestProgram(t, s.registry, `
 #0.write_value = #0.write_value + 1;
 if (#0.write_value % 3 == 0)
-  server_log("boundary");
+  verb_cache_stats();
 endif
 #0.read_value = #0.read_value + 1;
 `)
