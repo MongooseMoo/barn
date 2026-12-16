@@ -21,6 +21,9 @@ type Task struct {
 	// rowFinished lets settlement skip the fallback removal after a
 	// successful finish publication. The execution lease can end later.
 	rowFinished atomic.Bool
+	// Set and consumed under the task's execution lease. No gate or
+	// reservation survives a suspension.
+	protectCommandResume bool
 	// profileContext holds the goroutine labels for this task's immutable
 	// identity. Only the holder of the execution lease accesses it.
 	profileContext context.Context

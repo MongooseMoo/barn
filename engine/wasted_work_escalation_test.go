@@ -189,6 +189,36 @@ func TestQueuedCommandEscalatesAfterMillionTickLoss(t *testing.T) {
 	}
 }
 
+// Mongoose's settle_heat yields before retrying expensive work when the
+// remaining slice budget is low. An expensive loss can leave only that
+// yield in the successful retry, repeating the loss on every fresh slice.
+func TestCommandExpensiveLossFollowedByImmediateYield(t *testing.T) {
+	var protected []bool
+	f := newWastedWorkFixtureWithWorkers(t, 4, func(_ int, ctx *builtins.Execution) bool {
+		gated := ctx.StoreTxn.IsCommitGateExempt()
+		protected = append(protected, gated)
+		return !gated && len(protected) <= 2
+	})
+	f.s.options.AdmissionCommandYieldMS = 10000
+	// The competing writer changes #0.v to 10. On retry the command
+	// reaches suspend(0) before repeating the million-tick body.
+	src := "if (#0.v == 10) suspend(0); endif\n" +
+		wastedWorkBody(escalateAfterQueuedCommandTicks) +
+		"suspend(0); conflict(); return #0.v;"
+	command := NewTaskFull(8124, 0, compileTestProgram(t, f.s.registry, src), wastedWorkTicksLimit, 120)
+	command.FromCommand = true
+	command.Context.IsWizard = true
+	command.TrackInputHandoff()
+	runSQLiteTaskToCompletion(t, f.s, command)
+	if len(protected) != 3 || protected[0] || !protected[1] || protected[2] || f.store.CommitRetries() != 1 {
+		t.Fatalf("protected=%v retries=%d ticks=%v, want one loss and only the next resume protected", protected, f.store.CommitRetries(), f.used)
+	}
+	if command.Result.Flow != types.FlowReturn || command.Result.Val.Int() != 11 || readRootV(t, f.store) != 11 {
+		t.Fatalf("result=%+v v=%d, want return 11 and v=11", command.Result, readRootV(t, f.store))
+	}
+	assertCommitGateReleased(t, f.store)
+}
+
 func TestCommandSustainedRetryWorkEscalates(t *testing.T) {
 	for _, workers := range []int{1, 4} {
 		t.Run(fmt.Sprintf("workers=%d", workers), func(t *testing.T) {

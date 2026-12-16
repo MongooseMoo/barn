@@ -93,7 +93,9 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	}
 	commandExhausted := (t.FromCommand || scope.IsInput()) &&
 		(slice.rerunTicks >= commandBudget || slice.rerunVMWall >= escalateAfterCommandRetryWall)
-	wastedWork := commandExhausted || t.IsForked && slice.lostAttemptTicks >= escalateAfterWastedTicks
+	protectResume := t.protectCommandResume
+	t.protectCommandResume = false
+	wastedWork := protectResume || commandExhausted || t.IsForked && slice.lostAttemptTicks >= escalateAfterWastedTicks
 	if tl != nil {
 		tl.beginAttempt(time.Now())
 	}
@@ -104,7 +106,7 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	// first loss, but never waits for the background reservation queue.
 	// Reservations can miss a new dependency on every attempt. Once an
 	// input spends its cumulative budget, guarantee its next publication.
-	protect := !commandExhausted && (wastedWork || slice.commitControl.Foreground && attempt > 0)
+	protect := !protectResume && !commandExhausted && (wastedWork || slice.commitControl.Foreground && attempt > 0)
 	if protect && retryState.canRetry && attempt < escalateAfterAttempts && s.scheduler.workers > 1 && !gate.held() {
 		if failed := t.ContextValue(); failed != nil {
 			guard, waitErr := failed.StoreTxn.ReserveConflicts(taskCtx, started.UnixNano(), t.ID)
@@ -509,6 +511,13 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	// Handle suspend
 	if result.Flow == types.FlowSuspend {
 		isolationprobe.Note("suspend")
+		// A long lost attempt can leave the retry with just enough CPU
+		// to yield for a fresh budget. Otherwise each immediate resume
+		// can lose the same work again. Protect that resume once, only
+		// after a new loss, and acquire its gate after admission.
+		t.protectCommandResume = committed && commandExhausted && t.FromCommand &&
+			attemptTicks < escalateAfterWastedTicks && t.TrackingInputHandoff() &&
+			result.Val.Type() == types.TYPE_FLOAT && result.Val.Float() == 0 && t.GetState() == task.TaskQueued
 		s.handOffSuspended(t, ctx, slice.bcVM, anonGCFloor, anonFloor, commitGrantSeq)
 		return false, nil
 	}
