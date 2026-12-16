@@ -1,0 +1,400 @@
+package compiler
+
+import (
+	"github.com/MongooseMoo/barn/internal/slotop"
+	"github.com/MongooseMoo/barn/ir"
+	"github.com/MongooseMoo/barn/types"
+)
+
+// Plans do not change code layout, evaluation, exception sites or tick costs.
+// Only observations whose inputs are already available at the property fetch
+// qualify. A nested expression that can run user code uses the ordinary path.
+func (c *lowerer) operand(e ir.Expr) (slotop.Operand, bool) {
+	switch n := e.(type) {
+	case *ir.IdentifierExpr:
+		i, ok := c.variables[canonicalIdentifier(n.Name)]
+		return slotop.Operand{Slot: i + 1}, ok
+	case *ir.LiteralExpr:
+		v, err := valueFromLiteral(n)
+		return slotop.Operand{Value: v}, err == nil && n.Kind != ir.LiteralFloat
+	case *ir.ListExpr:
+		items := make([]types.Value, 0, len(n.Elements))
+		for _, e := range n.Elements {
+			lit, ok := e.(*ir.LiteralExpr)
+			if !ok || lit.Kind == ir.LiteralFloat {
+				return slotop.Operand{}, false
+			}
+			v, err := valueFromLiteral(lit)
+			if err != nil {
+				return slotop.Operand{}, false
+			}
+			items = append(items, v)
+		}
+		return slotop.Operand{Value: types.NewList(items)}, true
+	}
+	return slotop.Operand{}, false
+}
+
+func (c *lowerer) plan(n ir.Node, p slotop.Plan, args ...ir.Expr) *slotop.Plan {
+	if p.Kind == slotop.Invalid {
+		return nil
+	}
+	for i, e := range args {
+		op, ok := c.operand(e)
+		if !ok {
+			return nil
+		}
+		if i == 0 {
+			p.Arg = op
+		} else {
+			p.Second = op
+		}
+	}
+	if c.privateUses == nil {
+		c.privateUses = make(map[ir.Node]*slotop.Plan)
+	}
+	c.privateUses[n] = &p
+	return &p
+}
+
+func (c *lowerer) emitPropertyPlan(n ir.Node) {
+	if p := c.privateUses[n]; p != nil {
+		if c.program.PropertyUses == nil {
+			c.program.PropertyUses = make(map[int]*slotop.Plan)
+		}
+		c.program.PropertyUses[c.currentOffset()] = p
+	}
+}
+
+func (c *lowerer) planNestedRead(n *ir.IndexExpr) {
+	i, ok := n.Expr.(*ir.IndexExpr)
+	if !ok {
+		return
+	}
+	p, ok := i.Expr.(*ir.PropertyExpr)
+	if !ok || p.Property == "" {
+		return
+	}
+	c.plan(p, slotop.Plan{Kind: slotop.NestedRead}, i.Index, n.Index)
+}
+func (c *lowerer) planPresence(n *ir.BuiltinCallExpr, id int) {
+	if len(n.Args) != 3 || canonicalIdentifier(n.Name) != "MAPHASKEY" {
+		return
+	}
+	if p, ok := n.Args[0].(*ir.PropertyExpr); ok {
+		c.plan(p, slotop.Plan{Kind: slotop.Presence, Builtin: id + 1}, n.Args[1:]...)
+	}
+}
+func (c *lowerer) planCondition(e ir.Expr) {
+	if u, ok := e.(*ir.UnaryExpr); ok && u.Operator == ir.UnaryNot {
+		e = u.Operand
+	}
+	b, ok := e.(*ir.BinaryExpr)
+	if !ok {
+		return
+	}
+	if b.Operator == ir.BinaryIn {
+		if p, ok := b.Right.(*ir.PropertyExpr); ok {
+			c.plan(p, slotop.Plan{Kind: slotop.Member})
+		}
+		return
+	}
+	hint := slotop.Plan{Kind: slotop.Compare}
+	switch b.Operator {
+	case ir.BinaryEqual:
+		hint.Compare = slotop.EQ
+	case ir.BinaryNotEqual:
+		hint.Compare = slotop.NE
+	case ir.BinaryLess:
+		hint.Compare = slotop.LT
+	case ir.BinaryLessEqual:
+		hint.Compare = slotop.LE
+	case ir.BinaryGreater:
+		hint.Compare = slotop.GT
+	case ir.BinaryGreaterEqual:
+		hint.Compare = slotop.GE
+	default:
+		return
+	}
+	left := b.Left
+	if call, ok := left.(*ir.BuiltinCallExpr); ok && len(call.Args) == 1 && canonicalIdentifier(call.Name) == "LENGTH" {
+		hint.Kind = slotop.Length
+		hint.Builtin = c.registry["LENGTH"] + 1
+		left = call.Args[0]
+	}
+	if p, ok := left.(*ir.PropertyExpr); ok {
+		c.plan(p, hint, b.Right)
+	}
+}
+func sameReceiver(a, b ir.Expr) bool {
+	switch l := a.(type) {
+	case *ir.IdentifierExpr:
+		r, ok := b.(*ir.IdentifierExpr)
+		return ok && canonicalIdentifier(l.Name) == canonicalIdentifier(r.Name)
+	case *ir.LiteralExpr:
+		r, ok := b.(*ir.LiteralExpr)
+		return ok && l.Kind == ir.LiteralObj && r.Kind == ir.LiteralObj && l.ObjID == r.ObjID
+	}
+	return false
+}
+func sameSlot(t *ir.PropertyTarget, p *ir.PropertyExpr) bool {
+	return t.Name != "" && canonicalIdentifier(t.Name) == canonicalIdentifier(p.Property) && sameReceiver(t.Object, p.Expr)
+}
+func (c *lowerer) planDiscarded(expr ir.Expr) *slotop.Plan {
+	a, ok := expr.(*ir.AssignExpr)
+	if !ok {
+		return nil
+	}
+	if p := c.aliasEnds[a]; p != nil {
+		return p
+	}
+	if i, ok := a.Target.(*ir.IndexTarget); ok {
+		if j, ok := i.Collection.(*ir.IndexTarget); ok {
+			if p, ok := j.Collection.(*ir.PropertyTarget); ok && p.Name != "" {
+				return c.plan(p, slotop.Plan{Kind: slotop.NestedSet}, j.Index, i.Index)
+			}
+		}
+		return nil
+	}
+	t, ok := a.Target.(*ir.PropertyTarget)
+	if !ok || t.Name == "" {
+		return nil
+	}
+	var base ir.Expr
+	var args []ir.Expr
+	var p slotop.Plan
+	switch n := a.Value.(type) {
+	case *ir.BinaryExpr:
+		switch n.Operator {
+		case ir.BinaryAdd:
+			p.Kind = slotop.Add
+		case ir.BinarySubtract:
+			p.Kind = slotop.Subtract
+		default:
+			return nil
+		}
+		base = n.Left
+		args = []ir.Expr{n.Right}
+	case *ir.BuiltinCallExpr:
+		if len(n.Args) != 2 {
+			return nil
+		}
+		name := canonicalIdentifier(n.Name)
+		switch name {
+		case "SETADD":
+			p.Kind = slotop.SetAdd
+		case "SETREMOVE":
+			p.Kind = slotop.SetRemove
+		case "MAPDELETE":
+			p.Kind = slotop.Delete
+		default:
+			return nil
+		}
+		base = n.Args[0]
+		args = n.Args[1:]
+		p.Builtin = c.registry[name] + 1
+	case *ir.ListExpr:
+		if len(n.Elements) < 2 {
+			return nil
+		}
+		first, ok := n.Elements[0].(*ir.SpliceExpr)
+		if !ok {
+			return nil
+		}
+		base = first.Expr
+		p.Kind = slotop.Append
+	default:
+		return nil
+	}
+	prop, ok := base.(*ir.PropertyExpr)
+	if !ok || !sameSlot(t, prop) {
+		return nil
+	}
+	return c.plan(prop, p, args...)
+}
+
+func plainAssignment(s ir.Stmt) *ir.AssignExpr {
+	if stmt, ok := s.(*ir.ExprStmt); ok {
+		a, _ := stmt.Expr.(*ir.AssignExpr)
+		return a
+	}
+	return nil
+}
+
+// Prove a straight-line alias lifetime ending in a single writeback. Range
+// bounds, unrecognized uses and any subsequent mention make it a whole read.
+// The original key's value is retained even when the RHS is a blind overwrite.
+func (c *lowerer) planAlias(stmts []ir.Stmt) {
+	a := plainAssignment(stmts[0])
+	if a == nil {
+		return
+	}
+	p, ok := a.Value.(*ir.PropertyExpr)
+	if !ok || p.Property == "" {
+		return
+	}
+	local, ok := a.Target.(*ir.VariableTarget)
+	if !ok {
+		return
+	}
+	name := canonicalIdentifier(local.Name)
+	isLocal := func(e ir.Expr) bool {
+		id, ok := e.(*ir.IdentifierExpr)
+		return ok && canonicalIdentifier(id.Name) == name
+	}
+	var key ir.Expr
+	var hint slotop.Plan
+	var writeback *ir.AssignExpr
+	var tail []ir.Stmt
+	usesAlias := func(tail []ir.Stmt) bool {
+		if len(tail) == 0 {
+			return false
+		}
+		_, escapes := ir.VariableSpellings(&ir.Program{Statements: tail})[name]
+		return escapes
+	}
+	// A guarded cache miss and a ternary lookup both inspect exactly one
+	// entry if the condition and subscript use the same stable operand.
+	guardedKey := func(condition, yes ir.Expr) ir.Expr {
+		call, ok := condition.(*ir.BuiltinCallExpr)
+		if !ok || canonicalIdentifier(call.Name) != "MAPHASKEY" || len(call.Args) != 2 || !isLocal(call.Args[0]) {
+			return nil
+		}
+		read, ok := yes.(*ir.IndexExpr)
+		if !ok || !isLocal(read.Expr) || isLocal(read.Index) {
+			return nil
+		}
+		a, ok1 := c.operand(call.Args[1])
+		b, ok2 := c.operand(read.Index)
+		if !ok1 || !ok2 || a.Slot != b.Slot || !a.Value.Identical(b.Value) {
+			return nil
+		}
+		return read.Index
+	}
+	var guard ir.Expr
+	if branch, ok := stmts[1].(*ir.IfStmt); ok && len(stmts) >= 4 && len(branch.Body) == 1 && len(branch.Else) == 0 && len(branch.ElseIf) == 0 {
+		ret, ok := branch.Body[0].(*ir.ReturnStmt)
+		if !ok {
+			return
+		}
+		guard = guardedKey(branch.Condition, ret.Value)
+		if guard == nil {
+			return
+		}
+		stmts = stmts[1:]
+	}
+	if len(stmts) >= 3 {
+		change, end := plainAssignment(stmts[1]), plainAssignment(stmts[2])
+		if change != nil && end != nil && isLocal(end.Value) {
+			dest, ok := end.Target.(*ir.PropertyTarget)
+			if !ok || !sameSlot(dest, p) {
+				return
+			}
+			switch t := change.Target.(type) {
+			case *ir.IndexTarget:
+				v, ok := t.Collection.(*ir.VariableTarget)
+				if !ok || canonicalIdentifier(v.Name) != name {
+					return
+				}
+				key = t.Index
+				if usesAlias([]ir.Stmt{&ir.ExprStmt{Expr: change.Value}}) {
+					bin, ok := change.Value.(*ir.BinaryExpr)
+					if !ok {
+						return
+					}
+					read, ok := bin.Left.(*ir.IndexExpr)
+					if !ok || !isLocal(read.Expr) || usesAlias([]ir.Stmt{&ir.ExprStmt{Expr: bin.Right}}) {
+						return
+					}
+					k1, ok1 := c.operand(key)
+					k2, ok2 := c.operand(read.Index)
+					if !ok1 || !ok2 || k1.Slot != k2.Slot || !k1.Value.Identical(k2.Value) {
+						return
+					}
+				}
+				hint.Kind = slotop.AliasSet
+			case *ir.VariableTarget:
+				call, ok := change.Value.(*ir.BuiltinCallExpr)
+				if canonicalIdentifier(t.Name) != name || !ok || canonicalIdentifier(call.Name) != "MAPDELETE" || len(call.Args) != 2 || !isLocal(call.Args[0]) {
+					return
+				}
+				key = call.Args[1]
+				hint = slotop.Plan{Kind: slotop.Delete, Builtin: c.registry["MAPDELETE"] + 1}
+			default:
+				return
+			}
+			writeback = end
+			tail = stmts[3:]
+		}
+	}
+	if writeback == nil {
+		if guard != nil {
+			return
+		}
+		var v ir.Expr
+		if use := plainAssignment(stmts[1]); use != nil {
+			if _, ok := use.Target.(*ir.VariableTarget); !ok {
+				return
+			}
+			v = use.Value
+		} else if ret, ok := stmts[1].(*ir.ReturnStmt); ok {
+			v = ret.Value
+		}
+		switch n := v.(type) {
+		case *ir.TernaryExpr:
+			if usesAlias([]ir.Stmt{&ir.ReturnStmt{Value: n.ElseExpr}}) {
+				return
+			}
+			key = guardedKey(n.Condition, n.ThenExpr)
+			if key == nil {
+				return
+			}
+			hint = slotop.Plan{Kind: slotop.AliasRead, Builtin: c.registry["MAPHASKEY"] + 1}
+		case *ir.IndexExpr:
+			if !isLocal(n.Expr) {
+				return
+			}
+			key = n.Index
+			hint.Kind = slotop.AliasRead
+		case *ir.BuiltinCallExpr:
+			if canonicalIdentifier(n.Name) != "MAPHASKEY" || len(n.Args) != 2 || !isLocal(n.Args[0]) {
+				return
+			}
+			key = n.Args[1]
+			hint = slotop.Plan{Kind: slotop.Presence, Builtin: c.registry["MAPHASKEY"] + 1}
+		default:
+			return
+		}
+		tail = stmts[2:]
+	}
+	if isLocal(key) {
+		return
+	}
+	if guard != nil {
+		a, _ := c.operand(guard)
+		b, ok := c.operand(key)
+		if hint.Kind != slotop.AliasSet || !ok || a.Slot != b.Slot || !a.Value.Identical(b.Value) {
+			return
+		}
+		hint.Builtin = c.registry["MAPHASKEY"] + 1
+		hint.Guarded = true
+	}
+	// A large verb with many aliases should only scan its remaining source
+	// once. Later candidates use suffix lengths in that same index.
+	if len(tail) != 0 && c.lastUse == nil {
+		c.lastUse = ir.LastVariableUses(stmts)
+	}
+	if pos, ok := c.lastUse[name]; ok && pos < len(tail) {
+		if hint.Kind != slotop.AliasRead {
+			return
+		}
+		hint.Escapes = true
+	}
+	plan := c.plan(p, hint, key)
+	if writeback != nil && plan != nil {
+		if c.aliasEnds == nil {
+			c.aliasEnds = make(map[*ir.AssignExpr]*slotop.Plan)
+		}
+		c.aliasEnds[writeback] = plan
+	}
+}

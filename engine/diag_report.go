@@ -148,7 +148,7 @@ func degradedStr(c dbstore.DegradeCounts) string {
 	if c == (dbstore.DegradeCounts{}) {
 		return "0"
 	}
-	return fmt.Sprintf("boundary=%d live_mutation=%d flush=%d rename=%d maphaskey=%d", c.Boundary, c.LiveMutation, c.Flush, c.Rename, c.Maphaskey)
+	return fmt.Sprintf("boundary=%d live_mutation=%d flush=%d rename=%d maphaskey=%d projection=%d", c.Boundary, c.LiveMutation, c.Flush, c.Rename, c.Maphaskey, c.Projection)
 }
 
 func boundarySitesStr(rows []dbstore.BoundarySiteCount, other uint64) string {
@@ -272,6 +272,7 @@ func FormatConflictCensus(c dbstore.ConflictCensus, committed int64, top int, tr
 	lines = append(lines, fmt.Sprintf("  diag attempts_per_slice slices=%d mean=%.3f total_ticks=%d wasted_ticks=%d wasted_share=%.1f%% hist=[%s]",
 		slices, mean, c.TotalTicks, c.WastedTicks, c.WastedShare(), strings.Join(hist, " ")))
 	e := c.EarlyDetection
+	lines = append(lines, fmt.Sprintf("  diag projection rescued=%d refused=%d rebased=%d", c.Projection.Rescued, c.Projection.Refused, c.Projection.Rebased))
 	lines = append(lines, fmt.Sprintf("  diag early_detection checks=%d detected=%d detected_lost=%d detected_not_lost=%d savable_ticks=%d savable_share=%.1f%% undetected_lost=%d undetected_tracked=%d",
 		e.Checks, e.Detected, e.DetectedLost, e.DetectedNotLost, e.SavableTicks, e.SavableShare(c.WastedTicks),
 		e.UndetectedLost, e.UndetectedTracked))

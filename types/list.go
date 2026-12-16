@@ -428,6 +428,23 @@ func NewEmptyList() Value {
 
 // ---- Value-level list API (list-typed methods keep their natural names) --
 
+// SetIndex uses Value.Equal semantics, including case folding and no
+// int/float promotion, independently of is_member's runtime option.
+func (list Value) SetIndex(value Value) int {
+	if value.Type() == TYPE_STR {
+		return list.ListIndexOfString(value.Str(), false)
+	}
+	if i, ok := list.ListIndexOfScalar(value, false); ok {
+		return i
+	}
+	for i, item := range list.Elements() {
+		if item.Equal(value) {
+			return i + 1
+		}
+	}
+	return 0
+}
+
 // ListIndexOfScalar finds the first equal scalar in a list. The second result
 // reports whether the needle was handled. Numeric promotion and mixed
 // Boolean/integer equality stay with the caller for needles they can affect.

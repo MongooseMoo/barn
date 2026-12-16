@@ -38,6 +38,11 @@ func (vm *VM) readPropertySite(site *propertyReadSite, wide bool) error {
 	}
 	key := frame.Program.BuiltinPropertyConstantKey(index)
 	object := vm.Peek(0)
+	if frame.Program.PropertyUses != nil && key == "" {
+		if handled, err := vm.projectedRead(pc, propName); handled {
+			return err
+		}
+	}
 	if object.Type() == types.TYPE_WAIF {
 		// WAIF overrides are part of the same transaction image. A setter,
 		// callback or transaction change ends the interval as for objects.
@@ -125,14 +130,25 @@ func (vm *VM) readKeyedConstantSite(frame *StackFrame, pc int, site *propertyRea
 // executeGetPropKeyed is obj.prop of obj.prop[key]. It leaves the object under
 // the value so OP_INDEX_KEYED can report the entry it reads.
 func (vm *VM) executeGetPropKeyed() error {
-	pc := vm.CurrentFrame().IP
+	frame := vm.CurrentFrame()
+	pc := frame.IP - 1
 	index := int(vm.ReadShort())
 	propName, err := vm.staticNameFromConstant(index, "property")
 	if err != nil {
 		return err
 	}
 	objVal := vm.Peek(0)
-	if err := vm.executeGetPropAccessAt(propName, vm.CurrentFrame().Program.BuiltinPropertyConstantKey(index), propKeyRead, pc); err != nil {
+	key := frame.Program.BuiltinPropertyConstantKey(index)
+	access := propKeyRead
+	handled := false
+	if key == "" && frame.Program.PropertyUses[pc] != nil {
+		access = propWhole
+		handled, err = vm.projectedRead(pc, propName)
+	}
+	if !handled {
+		err = vm.executeGetPropAccessAt(propName, key, access, pc+1)
+	}
+	if err != nil {
 		// executeGetPropAccess popped the object. Put it back so a non-debug
 		// frame, which pushes the error as the value, keeps [obj, value] for
 		// OP_INDEX_KEYED instead of popping into the caller's stack.
@@ -166,8 +182,11 @@ func (vm *VM) executeIndexKeyed() error {
 	index := vm.Pop()
 	coll := vm.Pop()
 	objVal := vm.Pop()
-	if coll.Type() == types.TYPE_MAP && isObjLike(objVal) && types.IsValidMapKey(index) && vm.Context != nil {
+	f := vm.CurrentFrame()
+	if f.Program.PropertyUses[f.IP-3] == nil && coll.Type() == types.TYPE_MAP && isObjLike(objVal) && types.IsValidMapKey(index) && vm.Context != nil {
 		vm.Context.StoreTxn.ObserveMapKey(objVal.ID(), propName, coll, index)
+	} else if f.Program.PropertyUses[f.IP-3] == nil && objVal.Type() == types.TYPE_WAIF && coll.Type() == types.TYPE_MAP && orderedLookupKey(index) && vm.Context != nil {
+		vm.Context.StoreTxn.ObserveWaifKey(objVal, dbstore.PropertyNameKey(propName), coll, index, false)
 	}
 	vm.Push(coll)
 	vm.Push(index)
@@ -192,10 +211,12 @@ func (vm *VM) executeMaphaskeyKeyed() error {
 	if coll.Type() == types.TYPE_MAP && isObjLike(objVal) && vm.Context != nil {
 		txn := vm.Context.StoreTxn
 		if orderedLookupKey(key) && !vm.Builtins.MayRedirectByID(funcID, vm.builtinExecution()) {
-			txn.ObserveMapKey(objVal.ID(), propName, coll, key)
+			txn.ObserveMapPresence(objVal.ID(), propName, coll, key)
 		} else {
 			txn.ReadMapKeyedSlotWhole(objVal.ID(), propName)
 		}
+	} else if objVal.Type() == types.TYPE_WAIF && coll.Type() == types.TYPE_MAP && vm.Context != nil && orderedLookupKey(key) && !vm.Builtins.MayRedirectByID(funcID, vm.builtinExecution()) {
+		vm.Context.StoreTxn.ObserveWaifKey(objVal, dbstore.PropertyNameKey(propName), coll, key, true)
 	}
 	vm.Push(coll)
 	vm.Push(key)
@@ -230,6 +251,9 @@ func (vm *VM) executeSetPropKeyed() error {
 	objVal := vm.Pop()
 	key := vm.Pop()
 	value := vm.Pop()
+	if objVal.Type() == types.TYPE_WAIF {
+		return vm.writeWaifProp(objVal, propName, value, key)
+	}
 	if isObjLike(objVal) && vm.Store != nil && vm.Builtins != nil && !builtin {
 		txn := vm.Context.StoreTxn
 		objID := objVal.ID()
@@ -279,6 +303,9 @@ func (vm *VM) executeGetPropAccessAt(propName, key string, access propAccess, si
 
 	// Check if it's a waif (must check before ObjValue since waifs are a different type)
 	if objVal.Type() == types.TYPE_WAIF {
+		if access != propWhole {
+			return vm.waifProjectedRead(objVal, propName, nil, types.None, types.None, access == propKeyBase)
+		}
 		return vm.getWaifProp(objVal, propName)
 	}
 
@@ -557,6 +584,17 @@ func (vm *VM) executeSetPropNamed(propName string, builtin bool) error {
 			return nil
 		}
 	}
+	if !builtin {
+		if p := vm.setterPlan(); p != nil {
+			limit := vm.projectionLimit(value)
+			if previous, ok, err := txn.WriteProjected(objID, propName, p, value, limit, vm.checkPropertyWritePerm); ok {
+				if err == nil {
+					vm.releaseLocal(previous)
+				}
+				return err
+			}
+		}
+	}
 	previous, outcome, errCode, err := txn.WriteLocalProperty(objID, propName, value, vm.checkPropertyWritePerm)
 	switch outcome {
 	case dbstore.LocalWriteDone:
@@ -594,6 +632,10 @@ func (vm *VM) executeSetPropNamed(propName string, builtin bool) error {
 
 // setWaifProp handles property assignment on a waif value.
 func (vm *VM) setWaifProp(waif types.Value, propName string, value types.Value) error {
+	return vm.writeWaifProp(waif, propName, value, types.None)
+}
+
+func (vm *VM) writeWaifProp(waif types.Value, propName string, value, index types.Value) error {
 	key := dbstore.PropertyNameKey(propName)
 	txn := vm.Context.StoreTxn
 	// These properties cannot be set on waifs
@@ -619,6 +661,12 @@ func (vm *VM) setWaifProp(waif types.Value, propName string, value types.Value) 
 	}
 	if contains {
 		return newMooError(types.E_RECMOVE, "value contains the waif itself")
+	}
+	if p := vm.setterPlan(); p != nil || !index.IsUnbound() {
+		if previous, ok := txn.WriteProjectedWaif(waif, key, p, index, value, vm.projectionLimit(value)); ok {
+			vm.releaseLocal(previous)
+			return nil
+		}
 	}
 	previous, held, ec := txn.WaifProperty(waif, key)
 	if ec != types.E_NONE {

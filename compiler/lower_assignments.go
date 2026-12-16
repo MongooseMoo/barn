@@ -223,6 +223,7 @@ func (c *lowerer) prepareCollectionBase(target ir.CollectionTarget, keyedBase bo
 		c.emit(bytecode.OP_GET_PROP_KEYBASE)
 		c.emitShort(uint16(c.addConstant(types.NewStr(property.Name))))
 	} else if property.Name != "" {
+		c.emitPropertyPlan(property)
 		c.emitStaticNameOperation(bytecode.OP_GET_PROP, bytecode.OP_GET_PROP_WIDE, property.Name)
 	} else {
 		c.emit(bytecode.OP_GET_VAR)
@@ -586,9 +587,13 @@ func (c *lowerer) compileExprStmt(n *ir.ExprStmt) error {
 		}
 	}
 
+	plan := c.planDiscarded(n.Expr)
 	// Compile expression
 	if err := c.compileNode(n.Expr); err != nil {
 		return err
+	}
+	if plan != nil && c.program.PropertyUses != nil {
+		c.program.PropertyUses[c.currentOffset()-1] = plan
 	}
 
 	// Pop result (expression statement doesn't use result)
