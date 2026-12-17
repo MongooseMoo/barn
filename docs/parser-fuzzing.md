@@ -92,15 +92,15 @@ its snapshot; reads carried across a boundary must still hold at the final commi
 
 Use the existing `lambdamoo-db-py` reader to extract verbs from additional
 databases. Do not copy dumps into Barn or implement a second dump reader.
-The reader must include the recycled-slot/anonymous-definition repair in
-[lambdamoo-db-py PR #34](https://github.com/MongooseMoo/lambdamoo-db-py/pull/34)
-to read Barn's `Test.db`.
+The reader must be at or after
+[lambdamoo-db-py PR #34](https://github.com/MongooseMoo/lambdamoo-db-py/pull/34),
+which is on its `main`, to read Barn's `Test.db`.
 
 From the Barn root, using PowerShell (adjust the reader checkout and database
 paths to the local installation):
 
 ```powershell
-uv run --project C:/Users/Q/src/lambdamoo-db-py-recycled-anon python -B scripts/fuzz_corpus.py `
+uv run --project C:/Users/Q/src/lambdamoo-db-py python -B scripts/fuzz_corpus.py `
   --output .fuzz/corpus `
   --db Test.db `
   --db C:/Users/Q/src/lambdamoo-db-py/LambdaCore-latest.db `
@@ -170,7 +170,7 @@ The `compute-mode` dispatch input accepts `dedicated-once` and
 `FUZZ_RUNNER_POLICY_VERIFIED=true` and nonempty JSON `FUZZ_RUNNER_LABELS`
 including `self-hosted` and `barn-fuzz`. Missing configuration fails before
 fuzz workload routing, without a workstation fallback. `FUZZ_MAX_PARALLEL`
-defaults to two and accepts only two or four. The policy marker records the
+defaults to two and accepts one, two or four. The policy marker records the
 operator's verified group enforcement; it is not itself enforcement. Ordinary
 PR CI and repair workflows keep their existing runner ownership.
 

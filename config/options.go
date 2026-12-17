@@ -55,7 +55,7 @@ type Options struct {
 const DefaultSQLiteCacheKiB = 256 * 1024
 
 // DefaultGCPercent is the collector target the server runs at when neither its
-// -gogc flag nor the GOGC environment variable sets one.
+// --gogc flag nor the GOGC environment variable sets one.
 const DefaultGCPercent = 400
 
 const maxSQLiteCacheKiB = 64 * 1024 * 1024

@@ -394,8 +394,9 @@ Current Barn reads and writes all three task sections:
   finally reasons, range-loop bounds and catch handlers above. A task with a frame that has no Toast form is kept
   whole in Barn's own frame form, with a warning that Toast could not load the
   checkpoint. A Barn-form frame writes its raw source, variables and stack, a
-  tagged list marked `__barn_vm_frame_v2` in the temporary slot naming the
-  program's origin and SHA-256 fingerprint, and the pc line `<ip> 0 <ip>`.
+  tagged list marked `__barn_vm_frame_v2` (`__barn_vm_frame_v3` when the frame
+  also saves a caller value) in the temporary slot naming the program's origin
+  and SHA-256 fingerprint, and the pc line `<ip> 0 <ip>`.
   On load Barn recompiles each frame's source; a fingerprint mismatch drops
   that task with an ERROR log and boot continues. Toast-form frames are
   imported through `compiler/native_import.go`; a builtin continuation other

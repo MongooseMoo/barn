@@ -47,7 +47,7 @@ OUTBOUND_NETWORK = 0
 | Capability | Builtins |
 | --- | --- |
 | `core` | Standard base functions, including VM-owned `eval` and `pass` |
-| `barn-extensions` | `upcase`, `downcase`, `capitalize`, `implode`, `trim`, `ltrim`, `rtrim`, `unique`, `mapmerge`, `connection_option`, `finished_tasks`, `tz_offset` |
+| `barn-extensions` | `upcase`, `downcase`, `capitalize`, `implode`, `trim`, `ltrim`, `rtrim`, `unique`, `validate_string_lines`, `mapmerge`, `connection_option`, `finished_tasks`, `waif_owner_count`, `tz_offset`, `ord`, `tochar`, `charname`, `encode_chars`, `decode_chars`, `string_width`, `graphemes`, `coverage_start`, `coverage_stop`, `wasm_call`, `wasm_modules`, `wasm_load`, `wasm_unload` |
 | `background-tasks` | `background_test` |
 | `allocator-stats` | `malloc_stats` |
 | `process-stdin` | `read_stdin` |

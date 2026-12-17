@@ -20,7 +20,7 @@ TOPOLOGY_OBJECTS = dict(zip(jc.TOPOLOGY_LAYOUT, [10, 8, 9, 11, 12, 13, 14, 15, 1
 LAYOUT = {"authority": AUTHORITY_OBJECTS, "topology": TOPOLOGY_OBJECTS}
 
 # Raw replies of authority verbs, in run order (a few V-machine reads left
-# out), from Barn's moo interpreter (bin/moo -db Test.db) running
+# out), from Barn's moo interpreter (bin/moo --db Test.db) running
 # authority_setup_code and then each call as a separate task: the expected
 # errors, slot inheritance and dispatch that the replay must accept. The values agree with Toast's property.cc and
 # db_properties.cc rules the expectations encode.

@@ -198,7 +198,7 @@ Request flow: `server` (connections, login, input) → `engine.Runtime`
   objects through `store.ObjectBuilder`.
 - **Tasks and fairness:** `task` (task state, queues, suspend generations,
   tracebacks), `internal/admission` (execution occupancy and per-principal
-  fairness; it owns no VM state), and `internal/commitgate`. `kernel.TaskContext`
+  fairness; it owns no VM state), and `internal/commitgate`. `task.Context`
   is the per-task context passed into builtins.
 - **Values:** `types` (MOO values, persistent lists/maps, waifs, error codes,
   activation frames).

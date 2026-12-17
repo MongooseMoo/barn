@@ -10,7 +10,7 @@ not ordered.
 
 ## State
 
-Done and committed on `docs/observability-current`; not pushed.
+Merged to master as PR 2317.
 
 - `docs/operator-http.md`: added every Prometheus series, label value and
   bucket, every debug route and every expvar counter.
@@ -42,4 +42,4 @@ server's `/metrics` and `/debug/vars`; `go test ./cmd/barn ./internal/app` passe
 
 ## Next step
 
-Push and open the PR when Q orders it.
+None.

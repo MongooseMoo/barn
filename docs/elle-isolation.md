@@ -57,7 +57,9 @@ invented, and repeated tokens fail even when the dependency graph has no cycle.
 The recorder keeps appends from published slices, including native exceptions
 that published, and excludes discarded attempts.
 
-The checker driver also runs three short histories in separate worlds. The
+The checker driver also runs five short histories in separate worlds. Two,
+`readonly-skip-observed-retry` and `readonly-allow-write`, hold an untracked
+reader against a writer. The
 pruning schedule keeps readers at two snapshot ages through 24 two-row MOO
 publications. It checks actual reader pruning and a refused hot renewal for
 both readers. Its `hot-map-carry` control requires both renewals to occur and
@@ -223,9 +225,14 @@ gh workflow run elle.yml --ref master \
 ```
 
 PR and merge-queue runs retain the three-seed, 40-round defaults. Manual runs
-use the same pinned checker, negative controls and evidence archive; no recurring
-campaign is scheduled. Choose a bounded campaign size within the workflow's
-25-minute limit and preserve a failed run's evidence before changing that size.
+use the same pinned checker, negative controls and evidence archive. Choose a bounded
+campaign size within the 25-minute limit of each shard and preserve a failed
+run's evidence before changing that size.
+
+An extended run starts nightly at 01:17 UTC: 50 seeds derived from the run
+number, 400 rounds each, with a 180-minute limit per shard. The step log prints
+its seeds. Dispatch one with `gh workflow run elle.yml --ref master -f extended=true`;
+`seeds` and `rounds` still override the extended defaults.
 Manual runs do not record a tested-tree pass for the standard PR configuration.
 
 Direct generation needs `BARN_ELLE_OUTPUT`, `GOMAXPROCS=4` and `-tags elle`:
@@ -423,7 +430,8 @@ and missing coverage all fail. An inconclusive verdict need not have a nonzero
 exit status, so checking exit status alone is wrong.
 CI uploads histories, seed manifests, raw Go/Elle logs, cycle text/graphs and
 results even on failure.
-The artifact contains `elle-evidence.tar.gz`; extract it with
+Each shard uploads `elle-evidence-<sha>-<shard>`, which contains
+`elle-evidence.tar.gz`; extract it with
 `tar -xzf elle-evidence.tar.gz` on Linux/WSL. This preserves Elle's original
 HTML filenames, which can contain quotes rejected by GitHub's artifact uploader.
 To investigate, start with the Go log and manifest,

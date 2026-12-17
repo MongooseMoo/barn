@@ -683,7 +683,8 @@ Background task errors don't affect parent:
 
 ## 13. Current Barn implementation map (non-normative)
 
-Barn represents a MOO task as explicit heap data in `task/task.go`; the task
+Barn represents a MOO task as explicit heap data: `task.State` in `task/task.go`,
+embedded in `engine.Task` (`engine/task.go`), which holds the saved VM. The task
 catalog builtins consult is `engine/task_manager.go`. A task is not a Go
 goroutine.
 
@@ -737,8 +738,6 @@ state.
   reached (`builtins/tasks.go` `builtinYin`), so the slice commits. The task
   then continues under fresh background limits where Toast would have returned
   `0` without suspending.
-- Barn returns `E_INTRPT` directly when `kill_task()` targets the current task;
-  Toast returns an `ABORT_KILL` package that aborts the interpreter.
 
 The normative behavior in Sections 1-12 comes from the verified Toast source
 and managed conformance rows. Barn's current code describes implementation

@@ -15,68 +15,74 @@ Historical sketches and illustrative Go snippets are not design authority.
 | `parser` | MOO source parsing and syntax diagnostics | bytecode execution |
 | `ir` | semantic program nodes, validation, and source positions | parser tokens or VM state |
 | `preposition` | ordered MOO preposition aliases, canonical spellings, and wire codes | command dispatch or program IR |
-| `compiler` | the complete parse/lower/source-attach pipeline, diagnostics, and program cache | bytecode instruction execution |
-| `bytecode` | AST-to-bytecode lowering, opcode definitions, programs, and disassembly | task scheduling |
+| `compiler` | the complete parse/lower/source-attach pipeline, diagnostics, the program cache, and conversion of frames to and from Toast's form | bytecode instruction execution |
+| `sourcekey` | the content identity of one verb body, used as the compile-cache key | compilation |
+| `bytecode` | opcode definitions, programs, verification, tick charges, and disassembly | lowering or task scheduling |
 | `types` | tagged MOO runtime values and value operations | object persistence |
-| `db/store` | synchronized mutable objects, properties, verbs, inheritance, topology, anonymous objects, and snapshots | text database syntax |
-| `db/format` | v4/v17 text parsing and checkpoint output | live object mutation policy |
-| `kernel` | the shared task execution context passed through VM and builtins | task queue ownership |
-| `vm` | frames, stacks, opcode execution, direct property access, verb dispatch, anonymous-object GC, and explicit outcomes | socket lifecycle |
-| `task` | explicit in-memory MOO task state and the task-manager index used by builtins | runnable-task selection |
-| `scheduler` | task creation, the global ready-time heap, serialized execution, suspension/resumption, and deferred GC coordination | transport reads and writes |
-| `builtins` | explicit builtin registry, argument validation, direct store operations, limits, and host-operation seams | parser syntax |
+| `db/store` | the MVCC object store: versioned objects, properties, verbs, inheritance, topology, anonymous objects, task rows, transactions, and commit validation | text database syntax |
+| `db/format` | v4/v5/v17 text parsing, v17 checkpoint output, publication and recovery, startup repair, and the WAIF identity sidecar | live object mutation policy |
+| `vm` | frames, stacks, opcode execution, property access, verb dispatch, anonymous-object GC, and explicit outcomes | socket lifecycle |
+| `task` | task state, lifecycle and suspension, the per-task `Context` passed through the VM and builtins, and persistence snapshots | the saved interpreter or runnable-task selection |
+| `engine` | task creation and catalog, the scheduler and its workers, transactions and retry, suspension handoff, checkpoint capture, and GC coordination | transport reads and writes |
+| `internal/admission`, `internal/commitgate` | execution occupancy and fairness between principals; shared and exclusive commit ownership | VM state |
+| `builtins` | builtin descriptors and the immutable registry, argument validation, store operations through the task's transaction, limits, and host-operation seams | parser syntax |
 | `command` | player-input tokenization, intrinsic commands, object matching, and command-verb lookup | bytecode execution |
-| `server` | listeners, connections, login, command ingress, and output | language semantics |
+| `server`, `internal/listener` | listeners, connections, login, command ingress, and output | language semantics |
 | `config` | runtime option types, parsing, defaults, and validation | CLI process lifecycle |
 | `profile` | conformance profile manifests and profile-registry validation | runtime scheduling |
 | `logging`, `metrics`, `trace` | structured-log setup, expvar counters, Prometheus metrics, and optional execution tracing | MOO semantics |
-| `cmd/barn` | main-server flags, composition, startup, checkpoint, and shutdown | reusable domain ownership |
+| `cmd/barn`, `internal/app`, `internal/cli` | subcommands and flags, composition, startup, and shutdown | reusable domain ownership |
+| `internal/dbtool` | the offline inspection and rewrite commands | a second reader or evaluator |
 | `cmd/*` | operational and diagnostic executables built on the owned packages | alternate domain implementations |
 
 ## Task and concurrency boundary
 
-A MOO task is explicit in-memory data in `task/task.go`, including its VM
-handle, limits, identity, permissions, stack metadata, wake state, and
-task-local value. `scheduler/task_queue.go` orders Barn's one global ready-time
-heap; `scheduler/scheduler.go` selects and executes at most one runnable MOO
-task per call; and `server/input_processor.go` owns the serialized outer loop.
+A MOO task is explicit in-memory data. `task.State` (`task/task.go`) holds its
+limits, identity, permissions, stack metadata, wake state and task-local value;
+`engine.Task` (`engine/task.go`) embeds that state and holds the saved VM.
+[Execution ownership](../docs/execution-ownership.md) gives the lock order and
+lifetimes.
+
+`engine/scheduler.go` keeps waiting tasks in one ready-time heap with
+enqueue-sequence ties and dispatches ready tasks to a pool of `GOMAXPROCS`
+workers, so several slices can run at once. `internal/admission` bounds how many
+run and shares service between principals. Each slice runs in a `db/store`
+transaction at a snapshot timestamp. A commit validates what the slice read; a
+stale read discards the attempt and `engine` runs the slice again. Effects that
+cannot be replayed are held until the commit, or take the exclusive commit gate
+before they happen.
 
 Forking allocates the child ID and binds the optional fork variable before the
-parent continues. The child is queued, including for delay zero. Suspension
-preserves explicit task and VM state in memory; it is not modeled as one blocked
-goroutine per MOO task. `db/format/writer_task.go` currently emits zero
-suspended and interrupted tasks, so this live state is not yet durable across a
-checkpoint and restart. A previously foreground task resumes with the cached
-background limits.
+parent continues. The child is queued, including for delay zero. A suspended
+task is not a blocked goroutine: its VM is saved in `engine.Task`, and it resumes
+with background limits. Queued, suspended and interrupted tasks are written to
+every checkpoint and restored at load ([vm.md](vm.md) section 4,
+[database.md](database.md) section 6).
 
-Barn currently uses goroutines for server input, connection handling, and
-selected host builtins. Host completions update explicit task state and are
-observed by the serialized scheduler loop. No package or type boundary enforces
-a general rule that host goroutines cannot access `db/store`.
+Goroutines serve connections, input, the scheduler's workers and selected host
+builtins. Host completions update explicit task state and wake the scheduler.
 
 ## Compilation and VM boundary
 
 `compiler` is the single owner of complete MOO source compilation: parse through
-`parser`, produce semantic `ir` nodes, lower through `bytecode`, preserve
-diagnostics and source, and cache `*bytecode.Program` values. Production runtime
-callers use `compiler.CompileMOO()` rather than reconstructing a subset of that
-pipeline. `bytecode.Program` contains mutable Go slices and fields; callers
-treat cached programs as shared executables, but the type does not enforce
-immutability.
+`parser`, lower the semantic `ir` nodes to bytecode, preserve diagnostics and
+source, and cache `*bytecode.Program` values. Production callers use
+`(*compiler.Compiler).CompileMOO()` or `CompileMOOWithKey()` rather than
+reconstructing a subset of that pipeline. `bytecode.Program` contains mutable Go
+slices and fields; callers treat cached programs as shared executables, but the
+type does not enforce immutability.
 
 `vm` executes cached bytecode programs against explicit frames and returns
-outcomes to the scheduler. It also reads and mutates `db/store` directly for
-property opcodes, performs verb lookup, and coordinates anonymous-object
-collection;
-store-backed builtins mutate the same store through `kernel.TaskContext`.
-Suspended tasks retain explicit bytecode position, stacks, locals, limits, and
-task-local state in memory, but the current database codec does not serialize
-and restore that full state.
+outcomes to `engine`. Property and verb opcodes, and store-backed builtins through
+`task.Context`, read and stage writes in the task's store transaction. `vm` also
+coordinates anonymous-object collection. The operand stack, frames, locals,
+handlers and task-local state are saved in memory across a suspension, and in
+Toast's frame form, or Barn's own when Toast has none, in a checkpoint.
 
 ## Database boundary
 
-`db/format` owns the textual v4/v17 codec. `db/store` owns the in-memory world
-and produces snapshots consumed by the writer; it does not own text database
+`db/format` owns the textual codec: it reads v4, v5 and v17 and writes v17.
+`db/store` owns the in-memory world and produces snapshots consumed by the writer; it does not own text database
 syntax. Toast source and live oracle behavior are the format authority.
 `lambdamoo-db-py` is useful for structural inspection and differential round
 trips, but does not decide behavior when it differs from freshly verified

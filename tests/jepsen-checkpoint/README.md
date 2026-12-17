@@ -2,7 +2,9 @@
 
 Concurrent Jepsen list-append clients and process faults against one
 disposable Barn server on the public Test.db profile
-(`barn-linux-testdb-outbound-on`). CI runs it in `.github/workflows/jepsen.yml`.
+(`barn-linux-testdb-outbound-on`). CI runs it in `.github/workflows/jepsen.yml`
+on every pull request and merge group, and nightly at 04:37 UTC in extended mode:
+three seeds, five times the phases and twice the rate.
 
 - This project (Jepsen 0.3.15, JVM `-Xmx2g`) schedules the transactions and
   the pause/resume/crash/checkpoint nemesis ops and records the history.
@@ -99,8 +101,13 @@ steps are listed as `not-selected`.
 
 `--control NAME` runs a negative control: its elle fault
 (`BARN_ELLE_FAULT`, every process) and its one stage step. It exits 0 only
-when that run's recovery reports the designated witness (`mixed-pair`,
-`lost-checkpointed-update`, `duplicate-token`), and 6 otherwise.
+when the run reports the designated witness, and 6 otherwise. The stage controls'
+witnesses are `mixed-pair`, `lost-checkpointed-update` and `duplicate-token`.
+The controls without a stage step are `pending-effect-retry`
+(`duplicated-live-retry-effect`), `transport-stall` (`stalled-recovery`), and
+`relationship-reads`, `verb-memo` and `hot-memo-guard`, which need an Elle G2
+cycle from the `topology` or `authority` family. Give those three `--dwell` and a
+higher `--rate` and `--concurrency` so their transactions overlap.
 
 Each client request carries a run-unique operation id. The adapter journals
 the request, the send (generation, MOO, fault phase) before it reaches Barn,
@@ -126,6 +133,8 @@ runtime log, and exits with one result class:
 | 3 | recovery-failure | failed progress probe or observation, checkpoint or task-restore failure record, failed fault operation |
 | 4 | incomplete-experiment | missing obligation, unexamined ERROR record, native error, Elle undecided, no history |
 | 5 | invalid-harness-evidence | journal contradiction, adapter timeout, missing journal or provenance |
+| 6 | (control only) | a `--control` run did not report its designated witness |
+| 7 | memory-leak | `--leak-check` found a leaked goroutine; see [the leak checks](../../docs/memory-leak-detection.md) |
 
 `results.json` lists every finding with its class, and `families` gives each
 selected family's successful transactions with a read and with a write.
@@ -152,7 +161,9 @@ program fingerprint of one planted task in the first graceful checkpoint
 drop exactly that task with its declared ERROR record and restore the rest
 (`invalid-task-policy`); a deliberately invalid task is not a lost valid task.
 Expectations are pinned on the managed Toast oracle by
-moo-conformance-tests `server/restart_held_task_semantics.yaml`.
+moo-conformance-tests `server/restart_held_task_semantics.yaml`, which is on that
+repository's unmerged branch `jepsen/held-task-restart`; its `main` has
+`server/restart_task_semantics.yaml`.
 
 The `effects` family adds a receiver and an option connection per generation.
 Each effects transaction reads a hot property, notifies the receiver, crosses

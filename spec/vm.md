@@ -136,15 +136,15 @@ against its recompiled program.
 
 `vm/vm.go` owns the current `VM` and `StackFrame` types. A VM contains a dynamic
 shared operand stack, a stack of frame pointers, direct `db/store` and builtin
-registry references, a `kernel.TaskContext`, tick and frame limits, pending
+session references, a `*task.Context`, tick and frame limits, pending
 WAIFs, a cached top frame, and an explicit yield result. Each frame contains its
 program and instruction pointer, base stack position, locals, receiver/player/
 caller/verb data, loop and exception stacks, pending-finally error, debug mode,
 and saved context for verb and eval frames.
 
 `vm/stack.go` owns push, pop, operand reads, and return unwinding. The stack
-grows with `append`; Barn does not use the fixed 1,024-value stack or frame pool
-shown in the deleted historical snippets.
+grows with `append`. Each VM reuses popped `StackFrame` structs and takes verb
+frames' locals from one contiguous stack.
 
 `VM.executeLoop()` fetches from the cached current frame and dispatches through
 `VM.Execute()`'s switch. The compiler guarantees a terminal `OP_RETURN` or
@@ -170,13 +170,13 @@ builtin push a frame on the calling VM: `FlowEvalPush` for `eval()` and
 The VM reads and stages writes through `db/store`, an MVCC store:
 `vm/op_property.go` and `vm/op_verb.go` read at the task's snapshot timestamp
 and stage writes, and store-backed builtins do the same through
-`kernel.TaskContext`. A commit validates the task's read set; a stale read
+`task.Context`. A commit validates the task's read set; a stale read
 aborts the attempt and `engine` retries the task. `vm/anonymous_gc.go`
 coordinates anonymous-object collection.
 
 ## 4. Suspension and database persistence
 
-A live suspended Barn task retains its `*vm.VM` through `task.Task.BytecodeVM`
+A live suspended Barn task retains its `*vm.VM` in `engine.Task` (`VM()`, `SetVM()`)
 and preserves the operand stack, frames, instruction positions, locals,
 handlers, and task-local value in memory. `VM.Resume()` continues that retained
 instance after the scheduler supplies any resume value.
