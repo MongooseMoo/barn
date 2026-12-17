@@ -74,6 +74,22 @@ type principal struct {
 	// slices that used up a quantum. Several long loops would otherwise make
 	// each short task wait for every loop's quantum, one after another.
 	turns [2]turn
+	// overrun is the recent share of its background tasks that outlasted
+	// their first quantum.
+	overrun float64
+}
+
+// finishesFirst reports whether p's paused segments go on before it starts more
+// tasks. Sharing the slot lets short tasks pass long ones, but a task that is
+// itself long only becomes one more open transaction.
+func (p *principal) finishesFirst() bool { return p.overrun > 0.5 }
+
+func (p *principal) noteFirstQuantum(outlasted bool) {
+	const weight = 1.0 / 8
+	p.overrun -= p.overrun * weight
+	if outlasted {
+		p.overrun += weight
+	}
 }
 
 type turn struct {
@@ -466,8 +482,14 @@ func (c *Controller) dispatchLocked() {
 					if q.key.Command {
 						best = i
 					}
-				} else if q.resume != b.resume && p.turns[turnOf(q.resume)].service < p.turns[turnOf(b.resume)].service {
-					best = i
+				} else if q.resume != b.resume {
+					if p.finishesFirst() {
+						if q.resume {
+							best = i
+						}
+					} else if p.turns[turnOf(q.resume)].service < p.turns[turnOf(b.resume)].service {
+						best = i
+					}
 				}
 				continue
 			}
@@ -559,6 +581,9 @@ func (r *Reservation) Finish(elapsed, gateWait time.Duration) {
 	c := r.c
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if !r.finished && !r.resume && r.key.Class == Background && elapsed > 0 {
+		c.principals[r.key.identity()].noteFirstQuantum(false)
+	}
 	r.settleLocked(elapsed, gateWait)
 	c.dispatchLocked()
 }
@@ -574,6 +599,9 @@ func (r *Reservation) preempt(elapsed, gateWait time.Duration) *Request {
 	c.preemptions++
 	q := c.enqueueLocked(r.key, true)
 	q.began, q.since = r.began, r.since
+	if !r.resume && r.key.Class == Background {
+		c.principals[r.key.identity()].noteFirstQuantum(true)
+	}
 	if r.key.drainsFirst() && !r.finished {
 		c.background++ // still in flight: cancels the settlement's decrement
 	}
