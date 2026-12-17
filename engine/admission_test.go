@@ -183,6 +183,34 @@ func TestGrantedTaskRunsWhileItsWorkerIsTaken(t *testing.T) {
 	})
 }
 
+// A suspending slice releases its lease under the scheduler mutex, which a long
+// dispatch pass can hold. Its permit must not wait for that as well.
+func TestFinishedSliceReturnsItsPermitDuringADispatchPass(t *testing.T) {
+	var pass builtins.BuiltinFunc
+	rt := newTestRuntimeWithWorkersAndBuiltins(t, newConflictTestStore(t), config.Options{AdmissionLimit: 1}, 1, testBuiltinSlot("begin_dispatch_pass", 0, 0, nil, &pass))
+	defer rt.Stop()
+	begun := make(chan struct{})
+	pass = func(*builtins.Execution, []types.Value) types.Result {
+		rt.scheduler.mu.Lock()
+		close(begun)
+		return types.Ok(types.NewInt(0))
+	}
+	rt.CreateBackgroundTask(0, compileTestProgram(t, rt.registry, "begin_dispatch_pass(); suspend(100);"), 0)
+	if n := rt.DispatchReady(); n != 1 {
+		t.Fatalf("scheduled %d tasks", n)
+	}
+	select {
+	case <-begun:
+		defer rt.scheduler.mu.Unlock()
+	case <-time.After(5 * time.Second):
+		t.Fatal("the task did not run")
+	}
+	waitForBlockedSchedulerHandoff(t, "releaseTaskExecution")
+	if stats := rt.AdmissionStats(); stats.Active != 0 {
+		t.Fatalf("a finished slice still holds a permit: %+v", stats)
+	}
+}
+
 func BenchmarkDispatchPrincipalBacklog(b *testing.B) {
 	b.Run("worker_wait", func(b *testing.B) { benchmarkPrincipalBacklog(b, false) })
 	b.Run("admit_first", func(b *testing.B) { benchmarkPrincipalBacklog(b, true) })
