@@ -5,8 +5,8 @@
 Q: "Please ensure the documentation on the metrics and that sort of thing are up
 to date?" Every statement in the living docs about metrics, the debug and
 operator HTTP endpoints, logs, tracing and profiling matches master, and what is
-missing is added. Committed on `docs/observability-current`. A push or PR was
-not ordered.
+missing is added. Committed on `docs/observability-current`. Q then ordered
+"push/pr".
 
 ## State
 
