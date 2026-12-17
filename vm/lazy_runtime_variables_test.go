@@ -1,6 +1,8 @@
 package vm
 
 import (
+	"slices"
+	"sync"
 	"testing"
 
 	"github.com/MongooseMoo/barn/bytecode"
@@ -90,6 +92,52 @@ func TestTracebackRuntimeVariablesFollowServerOption(t *testing.T) {
 				t.Fatal("traceback did not preserve bound local variables")
 			}
 		}
+	}
+}
+
+func suspendedVariableSnapshot(t testing.TB) *types.RuntimeVariableSnapshot {
+	t.Helper()
+	registry := BuildVMRegistry()
+	compiler := registry.Compiler()
+	program, diagnostics := compiler.CompileMOO([]string{"delay = 1; suspend(delay); return 0;"})
+	if len(diagnostics) != 0 {
+		t.Fatal(diagnostics)
+	}
+	machine := &VM{Builtins: newTestSessionWithTaskManager(registry)}
+	for ip := 1; ip <= len(program.Code); ip++ {
+		cleared, ok := compiler.ClearedVariables(program, ip)
+		if ok && slices.Contains(cleared, "delay") {
+			return &types.RuntimeVariableSnapshot{
+				Names:   []string{"delay", "kept"},
+				Values:  []types.Value{types.NewInt(1), types.NewInt(42)},
+				Cleared: machine.clearedVariables(&StackFrame{Program: program, IP: ip}),
+			}
+		}
+	}
+	t.Fatal("missing suspend call with a cleared delay")
+	return nil
+}
+
+func TestConcurrentSuspendedVariables(t *testing.T) {
+	snapshot := suspendedVariableSnapshot(t)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			variables := snapshot.ToMap()
+			value, ok := variables.MapGet(types.NewStr("kept"))
+			if variables.Len() != 1 || !ok || value.Int() != 42 {
+				t.Errorf("want only the bound variable, got %v", variables)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func BenchmarkSuspendedVariables(b *testing.B) {
+	snapshot := suspendedVariableSnapshot(b)
+	b.ReportAllocs()
+	for b.Loop() {
+		snapshot.ToMap()
 	}
 }
 
