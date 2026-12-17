@@ -178,6 +178,7 @@ func (c *lowerer) compileShortCircuitOr(n *ir.BinaryExpr) error {
 // compileTernary compiles a ternary expression
 func (c *lowerer) compileTernary(n *ir.TernaryExpr) error {
 	// Compile condition
+	c.planCondition(n.Condition)
 	if err := c.compileNode(n.Condition); err != nil {
 		return err
 	}

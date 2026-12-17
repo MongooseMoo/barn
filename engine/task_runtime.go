@@ -80,6 +80,10 @@ func (s *Runtime) runTask(t *Task) error {
 }
 
 func (s *Runtime) runTaskOnWorker(t *Task, cpu *task.CPUWorker) error {
+	return s.runTaskWithGrant(t, cpu, nil, 0)
+}
+
+func (s *Runtime) runTaskWithGrant(t *Task, cpu *task.CPUWorker, scope *admission.Scope, wait time.Duration) error {
 	defer t.ReleaseAdmission()
 	owner, background := t.BackgroundQueueOwner()
 	var elapsed int64
@@ -87,8 +91,19 @@ func (s *Runtime) runTaskOnWorker(t *Task, cpu *task.CPUWorker) error {
 		s.scheduler.beginBackgroundQueueSlice(owner)
 		defer func() { s.scheduler.finishBackgroundQueueSlice(owner, elapsed) }()
 	}
-	scope, taskCtx, cancel, err := s.enterBackground(t)
+	var taskCtx context.Context
+	var cancel context.CancelFunc
+	var err error
+	if scope == nil {
+		scope, taskCtx, cancel, err = s.enterBackground(t)
+	} else {
+		taskCtx, cancel = s.sliceContext(t)
+		err = taskCtx.Err()
+		metrics.ObserveRuntime(metrics.BackgroundAdmission, taskRuntimeIdentity(t), wait, 0)
+		s.timelineFor(t).noteAdmissionWait(wait)
+	}
 	defer cancel()
+	defer scope.Finish()
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			// Kill has already published TaskKilled. Runtime shutdown merely
@@ -97,7 +112,6 @@ func (s *Runtime) runTaskOnWorker(t *Task, cpu *task.CPUWorker) error {
 		}
 		return err
 	}
-	defer scope.Finish()
 	if t.GetState() == task.TaskQueued && !t.TryClaimQueued() {
 		return nil
 	}
@@ -336,7 +350,9 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 		if machine := t.VM(); machine != nil {
 			machine.ReleaseRetryCheckpoint()
 		}
-		if ctx := t.ContextValue(); ctx != nil {
+		if slice.startTxn != nil {
+			slice.returnAttempt()
+		} else if ctx := t.ContextValue(); ctx != nil {
 			ctx.StoreTxn.SetConflictSiteFunc(nil)
 			ctx.StoreTxn.Release()
 		}

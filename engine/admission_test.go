@@ -2,10 +2,12 @@ package engine
 
 import (
 	"context"
+	"log/slog"
 	"testing"
 	"time"
 
 	"github.com/MongooseMoo/barn/builtins"
+	"github.com/MongooseMoo/barn/bytecode"
 	"github.com/MongooseMoo/barn/config"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/internal/admission"
@@ -30,6 +32,172 @@ func admissionVerb(t *testing.T, store *dbstore.Store, name string, source ...st
 	if _, e := store.AddVerb(0, dbstore.NewVerb([]string{name}, 0, dbstore.VerbRead|dbstore.VerbExecute|dbstore.VerbDebug, dbstore.VerbArgs{This: "this", Prep: "none", That: "none"}, source)); e != types.E_NONE {
 		t.Fatal(e)
 	}
+}
+
+func TestDispatchAdmissionWaitersLeaveInputWorkersFree(t *testing.T) {
+	// Exercise scheduler dispatch records when run with runtime diagnostics.
+	oldLevel := slog.SetLogLoggerLevel(slog.LevelDebug)
+	defer slog.SetLogLoggerLevel(oldLevel)
+	rt := newRuntimeWithWorkerCount(newConflictTestStore(t), config.Options{AdmissionLimit: 3, AdmissionPrincipalLimit: 1}, 2)
+	defer rt.Stop()
+	held, err := rt.enterInput(0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Finish()
+	program := compileTestProgram(t, rt.registry, "#0.v = 42;")
+	independent := compileTestProgram(t, rt.registry, "return 1;")
+	for range 4 {
+		rt.CreateBackgroundTask(0, program, 0)
+	}
+	if n := rt.DispatchReady(); n == 0 {
+		t.Fatal("no waiters submitted")
+	}
+	_, _ = rt.scheduler.runInput(AffinityKey{AffinityRoom, 1}, func(cpu *task.CPUWorker) (types.Result, error) {
+		if cpu == nil {
+			t.Error("admission waiters forced input off the pool")
+		}
+		rt.CreateBackgroundTask(1, independent, 0)
+		if n := rt.DispatchReady(); n != 1 {
+			t.Errorf("independent principal could not use the spare worker: dispatched %d", n)
+		}
+		return types.Result{}, nil
+	})
+	if wake := rt.NextTaskWake(); !wake.IsZero() {
+		t.Errorf("blocked tasks request a busy readiness loop at %v", wake)
+	}
+	held.Finish()
+	deadline := time.After(5 * time.Second)
+	for len(rt.taskManager.Unfinished()) != 0 {
+		rt.DispatchReady()
+		select {
+		case <-rt.ScheduleChanged():
+		case <-deadline:
+			t.Fatalf("tasks did not drain: %+v", rt.AdmissionStats())
+		}
+	}
+	if readRootV(t, rt.store) != 42 {
+		t.Fatal("grant never executed")
+	}
+}
+
+func TestDispatchCanceledWaiterDoesNotOccupyFlight(t *testing.T) {
+	rt := newRuntimeWithWorkerCount(newConflictTestStore(t), config.Options{AdmissionLimit: 1}, 2)
+	defer rt.Stop()
+	held, err := rt.enterInput(0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Finish()
+	id := rt.CreateBackgroundTask(0, compileTestProgram(t, rt.registry, "#0.v = 99;"), 0)
+	waiter := rt.GetTask(id)
+	if n := rt.DispatchReady(); n != 1 {
+		t.Fatalf("scheduled %d tasks", n)
+	}
+	waitAdmission(t, rt, 1)
+	waiter.Kill()
+	deadline := time.After(5 * time.Second)
+	for {
+		s := rt.scheduler
+		s.mu.Lock()
+		idle := s.inFlight == 0 && len(s.flights) == 0 && len(s.lanesInFlight) == 0 && len(s.parked) == 0
+		s.mu.Unlock()
+		if idle {
+			break
+		}
+		select {
+		case <-rt.ScheduleChanged():
+		case <-deadline:
+			t.Fatal("canceled waiter retained its dispatch")
+		}
+	}
+	if got := rt.AdmissionStats(); got.Active != 1 || got.Queued != 0 || readRootV(t, rt.store) == 99 {
+		t.Fatalf("unexpected admission after kill: %+v", got)
+	}
+}
+
+func TestDispatchRefundWhenInputBorrowsLastWorker(t *testing.T) {
+	rt := newRuntimeWithWorkerCount(newConflictTestStore(t), config.Options{AdmissionLimit: 1}, 1)
+	defer rt.Stop()
+	held, err := rt.enterInput(0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Finish()
+	rt.CreateBackgroundTask(0, compileTestProgram(t, rt.registry, "#0.v = 42;"), 0)
+	if n := rt.DispatchReady(); n != 1 {
+		t.Fatalf("scheduled %d tasks", n)
+	}
+	waitAdmission(t, rt, 1)
+	_, _ = rt.scheduler.runInput(AffinityKey{AffinityRoom, 1}, func(cpu *task.CPUWorker) (types.Result, error) {
+		held.Finish()
+		deadline := time.After(5 * time.Second)
+		for {
+			stats := rt.AdmissionStats()
+			if stats.Active == 0 && stats.Queued == 0 {
+				break
+			}
+			select {
+			case <-rt.ScheduleChanged():
+			case <-deadline:
+				t.Errorf("worker unavailable but grant retained: %+v", stats)
+				return types.Result{}, nil
+			}
+		}
+		if cpu == nil || readRootV(t, rt.store) == 42 {
+			t.Error("borrowed slot was not exclusive")
+		}
+		return types.Result{}, nil
+	})
+	if rt.DispatchReady() != 1 {
+		t.Fatal("refunded task lost its queue entry")
+	}
+	deadline := time.After(5 * time.Second)
+	for readRootV(t, rt.store) != 42 {
+		select {
+		case <-rt.ScheduleChanged():
+		case <-deadline:
+			t.Fatal("refunded task never published")
+		}
+	}
+}
+
+func BenchmarkDispatchPrincipalBacklog(b *testing.B) {
+	b.Run("worker_wait", func(b *testing.B) { benchmarkPrincipalBacklog(b, false) })
+	b.Run("admit_first", func(b *testing.B) { benchmarkPrincipalBacklog(b, true) })
+}
+
+func benchmarkPrincipalBacklog(b *testing.B, admitFirst bool) {
+	rt := newRuntimeWithWorkerCount(dbstore.NewStore(), config.Options{AdmissionLimit: 8, AdmissionPrincipalLimit: 1}, 8)
+	if !admitFirst {
+		// Use the blocking runTaskOnWorker path shared with synchronous batches.
+		rt.scheduler.admission = nil
+	}
+	held, err := rt.enterInput(0, false)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer held.Finish()
+	defer rt.Stop()
+	now := time.Now()
+	for i := range 128 {
+		t := testTask(int64(i+1), now)
+		t.Program = &bytecode.Program{}
+		rt.scheduler.Enqueue(t)
+	}
+	rt.DispatchReady()
+	offPool := 0
+	input := func(cpu *task.CPUWorker) (types.Result, error) {
+		if cpu == nil {
+			offPool++
+		}
+		return types.Result{}, nil
+	}
+	for b.Loop() {
+		_, _ = rt.scheduler.runInput(AffinityKey{AffinityRoom, 1}, input)
+	}
+	b.ReportMetric(float64(offPool)/float64(b.N), "offpool/op")
+	b.ReportMetric(float64(rt.AdmissionStats().Queued), "waiters")
 }
 
 func TestAdmissionCapOneEvalYieldsToChild(t *testing.T) {

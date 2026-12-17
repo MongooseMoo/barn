@@ -514,8 +514,8 @@ func (tx *StoreTxn) FlushStagedToLive() types.ErrorCode {
 	tx.degradeMapKeysVia(DegradeFlush)
 	// This path publishes staged WAIF images without replaying deltas.
 	for _, image := range tx.waifs {
-		if st := image.projection; st != nil {
-			image.observe(st.name)
+		for name := range image.projection {
+			image.observe(name)
 		}
 	}
 	writes := tx.writesByObject()
@@ -556,6 +556,7 @@ func (tx *StoreTxn) FlushStagedToLive() types.ErrorCode {
 
 	// Drop pre-flush dependencies together. Subsequent reads allocate only the
 	// maps they need through lazySet.
+	clear(tx.propertyReads.small)
 	tx.objectReadSet = objectReadSet{}
 	if tx.meta != nil {
 		tx.meta.verbMemoSeen = nil

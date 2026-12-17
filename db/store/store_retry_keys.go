@@ -66,7 +66,9 @@ func (q *retryKeyTable) reserve(ctx context.Context, keys []propertyWriteKey, st
 	// jump an existing queue either. A busy command can retry normally.
 	if try {
 		for _, k := range keys {
-			if q.held[k] != nil || len(q.waiting) != 0 {
+			if q.held[k] != nil || slices.ContainsFunc(q.waiting, func(w *RetryGuard) bool {
+				return slices.Contains(w.keys, k)
+			}) {
 				q.mu.Unlock()
 				return nil, nil
 			}
@@ -157,34 +159,43 @@ func (g *RetryGuard) Release() {
 }
 
 func (tx *StoreTxn) waitForRetryKeys() error {
-	if tx.gateExempt || tx.commitControl == nil || tx.commitControl.Foreground || tx.commitControl.Retry != nil || len(tx.propertyWrites) == 0 && len(tx.waifs) == 0 {
+	if tx.gateExempt || tx.commitControl == nil || len(tx.propertyWrites) == 0 && len(tx.waifs) == 0 {
 		return nil
+	}
+	own := tx.commitControl.Retry
+	if own == nil && tx.commitControl.Foreground {
+		return nil // An ordinary command never queues behind a retry.
 	}
 	q := &tx.store.retryKeys
 	if q.active.Load() == 0 {
 		return nil
 	}
 	q.mu.Lock()
-	var blocked *RetryGuard
-	for key := range tx.propertyWrites {
-		if blocked = q.held[key]; blocked != nil {
-			break
+	var owners []*RetryGuard
+	observe := func(k propertyWriteKey) {
+		if g := q.held[k]; g != nil && g != own && !slices.Contains(owners, g) {
+			owners = append(owners, g)
 		}
 	}
-	if blocked == nil {
-		for id, image := range tx.waifs {
-			if image.staged != nil {
-				if blocked = q.held[propertyWriteKey{types.ObjNothing, id.String()}]; blocked != nil {
-					break
-				}
-			}
+	for key := range tx.propertyWrites {
+		observe(key)
+	}
+	for id, image := range tx.waifs {
+		if image.staged != nil {
+			observe(propertyWriteKey{types.ObjNothing, id.String()})
 		}
 	}
 	q.mu.Unlock()
-	// Wait for just this owner. A continuous stream of reservations must not
-	// starve a publisher. Validation still runs after every wait.
-	if blocked != nil {
-		ctx := tx.commitContextOrBackground()
+	if len(owners) == 0 {
+		return nil
+	}
+	// Never wait while holding a different reservation. Two attempts can
+	// discover one another's keys in opposite orders. Give up our hint
+	// before waiting on this finite set, then validate normally. New
+	// arrivals cannot extend the wait.
+	own.Release()
+	ctx := tx.commitContextOrBackground()
+	for _, blocked := range owners {
 		select {
 		case <-blocked.done:
 		case <-ctx.Done():

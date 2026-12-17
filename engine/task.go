@@ -35,6 +35,8 @@ type Task struct {
 	// a lock. Only that scheduler accesses the mark, under its own mutex.
 	waiting     atomic.Pointer[scheduler]
 	waitingMark waitingMark
+	// Owned by the scheduler while queued, detached at dispatch.
+	dispatchWait *dispatchWait
 	// measurement carries the operator clocks under State.Mu.
 	measurement *taskMeasurement
 	replayStart *replayStart

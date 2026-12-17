@@ -20,7 +20,7 @@ FAULTS = ["property-reads", "scalar-reads", "verb-reads", "relationship-reads",
           "hot-memo-guard", "property-scans", "property-shapes", "verb-scans",
           "verb-memo", "players-read", "resolution-absence", "per-chain-shape", "value-read-lease",
           "split-slice-prefix-unvalidated", "mocc-skip-locked-validation", "map-alias-escape", "map-key-delete-rebase", "map-nested-rebase", "list-delta-rebase", "list-delta-escape", "counter-delta-rebase", "predicate-revalidate",
-          "waif-map-key-reads", "waif-map-key-rebase"]
+          "waif-map-key-reads", "waif-map-key-rebase", "waif-multi-write-rebase"]
 
 
 def verdict(output, history):

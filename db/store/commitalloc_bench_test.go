@@ -105,7 +105,7 @@ func BenchmarkTxnReadOnlyCommit(b *testing.B) {
 }
 
 func BenchmarkSliceReads(b *testing.B) {
-	for _, n := range []int{1, 10, 100} {
+	for _, n := range []int{1, 10, 24, 100} {
 		for _, write := range []bool{false, true} {
 			b.Run(fmt.Sprintf("%d/write=%t", n, write), func(b *testing.B) {
 				s := buildBenchStore(b)
@@ -168,7 +168,7 @@ func TestReadOnlyCommitKeepsFirstPropertyMemoHitLocal(t *testing.T) {
 	}
 	tx.Release()
 	next := s.BeginSnapshotAfter(tx)
-	defer next.Release()
+	defer next.ReturnSliceSnapshot()
 	if m.firstPropMemoHit[0] != (propMemoHit{}) || next.meta != nil && next.meta.propMemoHits != nil {
 		t.Fatal("first memo hit storage survived snapshot handoff")
 	}

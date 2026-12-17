@@ -169,6 +169,7 @@ func BenchmarkTxnPopulateVerbMemoWritingSlices(b *testing.B) {
 	b.ReportAllocs()
 	for i := 0; b.Loop(); i++ {
 		tx := s.BeginSnapshotAfter(previous)
+		previous.ReturnSliceSnapshot()
 		for id := range types.ObjID(receivers) {
 			if _, _, err := tx.findVerb(id, "target", true); err != nil {
 				b.Fatal(err)
@@ -183,6 +184,7 @@ func BenchmarkTxnPopulateVerbMemoWritingSlices(b *testing.B) {
 		tx.Release()
 		previous = tx
 	}
+	previous.ReturnSliceSnapshot()
 }
 
 func BenchmarkTxnFindVerbMemoHitWriting(b *testing.B) {

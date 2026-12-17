@@ -14,8 +14,42 @@ func TestSemanticPropertyPair(t *testing.T) {
 		lose              bool
 	}{
 		{"presence", "r=maphaskey(#0.m,3); #0.m[8]=r;", "#0.m[3]=9;", "#0.m[8]==1 && #0.m[3]==9", false},
+		{"no-op-add", "#0.lst=setadd(#0.lst,2); #0.notmap=9;", "#0.lst=setadd(#0.lst,4);", "equal(#0.lst,{1,2,4}) && #0.notmap==9", false},
+		{"no-op-remove", "#0.lst=setremove(#0.lst,3); #0.notmap=9;", "#0.lst=setadd(#0.lst,4);", "equal(#0.lst,{1,2,4}) && #0.notmap==9", false},
+		{"no-op-add-flip", "#0.lst=setadd(#0.lst,2); #0.notmap=9;", "#0.lst=setremove(#0.lst,2);", "", true},
+		{"no-op-remove-flip", "#0.lst=setremove(#0.lst,3); #0.notmap=9;", "#0.lst=setadd(#0.lst,3);", "", true},
+		{"delete-then-put", "#0.m=mapdelete(#0.m,3); #0.m[4]=6;", "#0.m[9]=1;", "!maphaskey(#0.m,3) && #0.m[4]==6 && #0.m[9]==1", false},
+		{"put-then-delete", "#0.m[4]=6; #0.m=mapdelete(#0.m,3);", "#0.m[9]=1;", "!maphaskey(#0.m,3) && #0.m[4]==6 && #0.m[9]==1", false},
+		{"delete-replace", "#0.m=mapdelete(#0.m,3); #0.m[3]=6;", "#0.m[9]=1;", "#0.m[3]==6 && #0.m[9]==1", false},
+		{"put-delete", "#0.m[3]=6; #0.m=mapdelete(#0.m,3);", "#0.m[9]=1;", "!maphaskey(#0.m,3) && #0.m[9]==1", false},
+		{"alias-branch", "if (1) m=#0.m; v=6; m[3]=v; #0.m=m; endif", "#0.m[8]=9;", "#0.m[3]==6 && #0.m[8]==9", false},
+		{"alias-loop", "for i in [1..2] m=#0.m; m[i]=i+1; #0.m=m; endfor", "#0.m[8]=9;", "#0.m[1]==2 && #0.m[2]==3 && #0.m[8]==9", false},
+		{"alias-loop-escape", "for i in [1..2] m=#0.m; m[i]=i+1; #0.m=m; endfor #0.notmap=length(m);", "#0.m[8]=9;", "", true},
+		{"alias-condition-escape", "if (1) m=#0.m; m[3]=5; #0.m=m; endif #0.notmap=length(m);", "#0.m[8]=9;", "", true},
+		{"compound", "x=2; flag=1; if (x in #0.lst && flag) #0.notmap=1; endif", "#0.lst={2,1};", "#0.notmap==1", false},
+		{"compound-flip", "x=2; flag=1; if (x in #0.lst && flag) #0.notmap=1; endif", "#0.lst={1};", "", true},
+		{"loop-compare", "while (3 <= #0.notmap) #0.notmap=#0.notmap-3; break; endwhile", "#0.notmap=4;", "#0.notmap==1", false},
+		{"ternary", "#0.notmap=(0 < length(#0.lst) || 0) ? 1 | 2;", "#0.lst={1};", "#0.notmap==1", false},
+		{"add-reverse", "#0.notmap=2+#0.notmap;", "#0.notmap=4;", "#0.notmap==6", false},
+		{"waif-pair", "w=#0.self; w.data[1]=8; w.data[3]=10;", "w=#0.self; w.data[2]=9;", "#0.self.data[1]==8 && #0.self.data[2]==9 && #0.self.data[3]==10", false},
+		{"waif-fields", "w=#0.self; w.data[1]=8; w.other[1]=10;", "w=#0.self; w.data[2]=9; w.other[2]=6;", "#0.self.data[1]==8 && #0.self.data[2]==9 && #0.self.other[1]==10 && #0.self.other[2]==6", false},
+		{"waif-prior", "w=#0.self; w.count=1; w.data[1]=8;", "w=#0.self; w.data[2]=9;", "#0.self.count==1 && #0.self.data[1]==8 && #0.self.data[2]==9", false},
+		{"waif-conflict", "w=#0.self; w.data[1]=8; w.other[1]=w.data[3];", "w=#0.self; w.data[3]=9;", "", true},
+		{"waif-read-after", "w=#0.self; w.data[1]=8; w.other[1]=w.data[1]+1;", "w=#0.self; w.data[3]=9;", "#0.self.other[1]==9 && #0.self.data[3]==9", false},
+		{"waif-two-deltas", "w=#0.self; w.count=w.count+1; w.count=w.count+2;", "w=#0.self; w.count=8;", "#0.self.count==11", false},
+		{"waif-escape-one", "w=#0.self; w.data[1]=8; w.other[1]=1; #0.notmap=length(w.data);", "w=#0.self; w.data[2]=9;", "", true},
+		{"waif-escape-other", "w=#0.self; w.data[1]=8; w.other[1]=1; #0.notmap=length(w.data);", "w=#0.self; w.other[2]=9;", "#0.self.data[1]==8 && #0.self.other[1]==1 && #0.self.other[2]==9 && #0.notmap==2", false},
+		{"waif-same-key", "w=#0.self; w.data[1]=8; w.data[1]=w.data[1]+1;", "w=#0.self; w.data[3]=9;", "#0.self.data[1]==9 && #0.self.data[3]==9", false},
+		{"waif-overlap", "w=#0.self; w.data[1]=8; w.data[3]=10;", "w=#0.self; w.data[3]=9;", "", true},
+		{"nested-then-whole-entry", "#0.empty[1][2]=6; #0.empty[1]=[2->6];", "#0.empty[1][3]=7;", "", true},
 		{"case", "r=maphaskey(#0.m,\"a\",1); #0.m[8]=r;", "#0.m[3]=9;", "#0.m[8]==1 && #0.m[3]==9", false},
 		{"alias", "m=#0.m; m[3]=m[3]+1; #0.m=m;", "#0.m[8]=9;", "#0.m[3]==5 && #0.m[8]==9", false},
+		{"alias-reads", "k=#5; m=#0.m; a=m[3]; b=m[k]; c=m[\"a\"]; #0.notmap=a+b+c;", "#0.m[9]=9;", "#0.notmap==7 && #0.m[9]==9", false},
+		{"alias-reads-changed", "m=#0.m; a=m[3]; b=m[#5]; #0.notmap=a+b;", "#0.m[#5]=8;", "", true},
+		{"alias-presence", "m=#0.m; a=maphaskey(m,\"a\",1); #0.notmap=a;", "#0.m[8]=9;", "#0.notmap==1", false},
+		{"alias-key-rebound", "k=3; m=#0.m; k=#5; m[k]=4; #0.m=m;", "#0.m[#5]=8;", "", true},
+		{"string-length", "if (1 == length(#0.notmap)) #0.lst={1}; endif", "#0.notmap=\"é\";", "equal(#0.lst,{1})", false},
+		{"string-length-flip", "if (1 == length(#0.notmap)) #0.lst={1}; endif", "#0.notmap=\"éé\";", "", true},
 		{"escape", "m=#0.m; n=length(m); #0.m[8]=n;", "#0.m[9]=1;", "", true},
 		{"alias-key-escape", "m=#0.m; n=m[3]; #0.m[8]=mapkeys(m);", "#0.m[9]=1;", "", true},
 		{"alias-value-escape", "m=#0.m; n=m[3]; #0.m[8]=9 in m;", "#0.m[9]=9;", "", true},
@@ -64,13 +98,16 @@ func TestSemanticPropertyPair(t *testing.T) {
 			if c.name == "float" {
 				runOn(t, s, s.DirectTxn(), "#0.notmap=2.0;")
 			}
+			if c.name == "string-length" || c.name == "string-length-flip" {
+				runOn(t, s, s.DirectTxn(), "#0.notmap=\"a\";")
+			}
 			if c.name == "set-remove-case" {
 				runOn(t, s, s.DirectTxn(), "#0.lst={\"xyz\"};")
 			}
 			if len(c.name) >= 4 && c.name[:4] == "waif" {
 				w := types.NewWaif(0, 0)
 				tx := s.DirectTxn()
-				for field, val := range map[string]types.Value{"data": types.NewMap([][2]types.Value{{types.NewInt(1), types.NewInt(5)}}), "count": types.NewInt(0), "items": types.NewList(nil)} {
+				for field, val := range map[string]types.Value{"data": types.NewMap([][2]types.Value{{types.NewInt(1), types.NewInt(5)}, {types.NewInt(3), types.NewInt(7)}}), "other": types.NewMap(nil), "count": types.NewInt(0), "items": types.NewList(nil)} {
 					if ec := tx.DefineProperty(0, ":"+field, dbstore.NewProperty(val, 0, dbstore.PropRead|dbstore.PropWrite, false, true)); ec != types.E_NONE {
 						t.Fatal(ec)
 					}
@@ -122,6 +159,40 @@ func TestSemanticPropertyRebasedNoOp(t *testing.T) {
 	}
 	if ec := reader.Commit(); ec != types.E_NONE {
 		t.Fatal("unchanged list invalidated reader", ec)
+	}
+}
+
+func TestSemanticPropertyMixedQuota(t *testing.T) {
+	for _, tc := range []struct {
+		update      string
+		assignFirst bool
+	}{
+		{"#0.m=mapdelete(#0.m,1); #0.m[2]=22;", false},
+		{"#0.m[2]=22; #0.m=mapdelete(#0.m,1);", true},
+	} {
+		update := tc.update
+		for _, margin := range []int{-1, 0} {
+			s := maphaskeyEquivalenceStore(t)
+			runOn(t, s, s.DirectTxn(), "#0.m=[1->11];")
+			a := s.BeginSnapshot(0)
+			defer a.Release()
+			// An assignment before deletion must fit even its intermediate map.
+			peak := types.NewMap([][2]types.Value{{types.NewInt(2), types.NewInt(22)}, {types.NewInt(3), types.NewInt(33)}})
+			if tc.assignFirst {
+				peak = peak.MapSet(types.NewInt(1), types.NewInt(11))
+			}
+			runOnThisWith(t, s, a, 0, update, func(ctx *task.Context) {
+				ctx.ServerOptions = &task.PendingServerOptions{MaxMapValueBytes: types.ValueBytes(peak) + margin}
+			})
+			runOn(t, s, s.DirectTxn(), "#0.m[3]=33;")
+			if ec := a.Commit(); margin < 0 {
+				if ec != types.E_INVARG || !a.ValidationFailed() {
+					t.Fatalf("oversize %q replay committed: %v", update, ec)
+				}
+			} else if ec != types.E_NONE {
+				t.Fatalf("legal %q replay failed: %v", update, ec)
+			}
+		}
 	}
 }
 
@@ -237,6 +308,10 @@ func TestSemanticPropertyErrors(t *testing.T) {
 func BenchmarkSemanticPropertyPair(b *testing.B) {
 	for _, c := range []struct{ name, first, second, reset string }{
 		{"counter", "#0.notmap=#0.notmap+1;", "#0.notmap=#0.notmap+1;", ""},
+		{"no-op", "#0.lst=setadd(#0.lst,4);", "#0.lst=setadd(#0.lst,2); #0.notmap=#0.notmap+1;", "#0.lst={1,2};"},
+		{"mixed", "#0.m[8]=9;", "#0.m=mapdelete(#0.m,3); #0.m[4]=6;", "#0.m=[3 -> 4];"},
+		{"branch", "#0.m[8]=9;", "if (1) m=#0.m; v=6; m[3]=v; #0.m=m; endif", "#0.m=[3 -> 4];"},
+		{"compound", "#0.lst={2,1};", "if (2 in #0.lst && 1) #0.notmap=#0.notmap+1; endif", "#0.lst={1,2};"},
 		{"escrow", "if (#0.notmap>=0) #0.notmap=#0.notmap+1; endif", "if (#0.notmap>=0) #0.notmap=#0.notmap+1; endif", ""},
 		{"alias", "m=#0.m; m[3]=m[3]+1; #0.m=m;", "m=#0.m; m[#5]=m[#5]+1; #0.m=m;", ""},
 		{"nested", "#0.empty[1][1]=4;", "#0.empty[1][2]=5;", "#0.empty=[1 -> []];"},

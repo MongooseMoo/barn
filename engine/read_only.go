@@ -19,14 +19,28 @@ type readPrediction struct {
 }
 
 func (h *readHints) predict(t *Task) readPrediction {
-	if t.Program == nil || t.VM() != nil || t.IsForked {
+	program := t.Program
+	var continuation uint64
+	if machine := t.VM(); machine != nil {
+		// A fork starts with an installed body and no t.Program. A
+		// continuation starts in the saved frame. Keep its history apart
+		// from the invoking verb and other resume sites. Only retryable
+		// attempts consult these hints, and all publication guards apply.
+		frame := machine.CurrentFrame()
+		if frame == nil {
+			return readPrediction{}
+		}
+		program = frame.Program
+		continuation = uint64(frame.IP) + 1
+	}
+	if program == nil {
 		return readPrediction{}
 	}
-	leaf := t.Program.Flags&bytecode.ProgramLeafReadOnly != 0
+	leaf := program.Flags&bytecode.ProgramLeafReadOnly != 0
 	if t.VerbName == "" {
 		return readPrediction{hint: leaf}
 	}
-	hash := uint64(t.VerbLoc) ^ 14695981039346656037
+	hash := uint64(t.VerbLoc) ^ 14695981039346656037 ^ continuation*1099511628211
 	for i := 0; i < len(t.VerbName); i++ {
 		hash = (hash ^ uint64(t.VerbName[i])) * 1099511628211
 	}

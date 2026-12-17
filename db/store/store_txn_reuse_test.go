@@ -32,7 +32,7 @@ func TestBeginSnapshotAfterReusesEmptiedMaps(t *testing.T) {
 	commitValue(t, s, other, "plain", types.NewInt(5))
 
 	next := s.BeginSnapshotAfter(prev)
-	defer next.Release()
+	defer next.ReturnSliceSnapshot()
 	if next.propertyReads.more == nil || next.objects.more == nil {
 		t.Fatalf("the next slice did not take over the spent slice's maps")
 	}
@@ -46,11 +46,10 @@ func TestBeginSnapshotAfterReusesEmptiedMaps(t *testing.T) {
 	if ec != types.E_NONE || view.Value.Int() != 5 {
 		t.Fatalf("plain = %v %v, want the committed 5", view.Value, ec)
 	}
-	if again := s.BeginSnapshotAfter(prev); again.propertyReads.more != nil {
-		again.Release()
+	again := s.BeginSnapshotAfter(prev)
+	defer again.ReturnSliceSnapshot()
+	if again.propertyReads.more != nil {
 		t.Fatalf("a consumed transaction gave its maps twice")
-	} else {
-		again.Release()
 	}
 }
 
@@ -63,7 +62,7 @@ func TestBeginSnapshotAfterLeavesALiveTransaction(t *testing.T) {
 		t.Fatalf("read: %v", ec)
 	}
 	next := s.BeginSnapshotAfter(prev)
-	defer next.Release()
+	defer next.ReturnSliceSnapshot()
 	if prev.propertyReads.len() == 0 || next.propertyReads.more != nil {
 		t.Fatalf("maps moved from a transaction still in use")
 	}
@@ -91,7 +90,7 @@ func TestBeginSnapshotAfterKeepsEmptyVerbResolveStorage(t *testing.T) {
 	}
 	mustOK(t, s.DirectTxn().SetVerbCode(definer, "look", []string{"return 42;"}))
 	next := s.BeginSnapshotAfter(prev)
-	defer next.Release()
+	defer next.ReturnSliceSnapshot()
 	if prev.verbResolve != nil || next.verbResolve == nil || len(next.verbResolve) != 0 {
 		t.Fatal("the next slice did not take the empty resolution map")
 	}

@@ -252,6 +252,9 @@ func newRuntimeWithRegistry(store *dbstore.Store, options config.Options, worker
 	s.admission = admission.New(admission.Options{Limit: limit, PrincipalLimit: options.AdmissionPrincipalLimit,
 		InputWeight: options.AdmissionInputWeight, BackgroundWeight: options.AdmissionBackgroundWeight,
 		AnonymousWeight: options.AdmissionAnonymousWeight, SystemWeight: options.AdmissionSystemWeight})
+	s.scheduler.admission = s.admission
+	s.scheduler.notify = manager.NotifyScheduleChange
+	s.scheduler.runAdmitted = s.runTaskWithGrant
 	s.scheduler.SetOrdering(func(tasks []*Task) {
 		keys := make([]admission.Key, len(tasks))
 		for i, t := range tasks {

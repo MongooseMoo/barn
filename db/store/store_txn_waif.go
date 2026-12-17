@@ -15,7 +15,7 @@ type waifTxnImage struct {
 	// fields records each observed override, including misses. True means
 	// the field is also being replaced. Structural operations use whole.
 	fields       map[string]bool
-	projection   *mapKeyState
+	projection   map[string]*mapKeyState
 	whole        bool
 	value        types.Value
 	base         *types.WaifImage
@@ -353,6 +353,10 @@ func (tx *StoreTxn) WaifProperty(value types.Value, name string) (types.Value, b
 
 func (image *waifTxnImage) property(name string) (types.Value, bool) {
 	image.observe(name)
+	return image.currentProperty(name)
+}
+
+func (image *waifTxnImage) currentProperty(name string) (types.Value, bool) {
 	if image.staged != nil {
 		v, ok := image.staged[name]
 		return v, ok
@@ -363,9 +367,7 @@ func (image *waifTxnImage) property(name string) (types.Value, bool) {
 func (image *waifTxnImage) observe(name string) {
 	// A regular read or replacement consumes the complete override,
 	// including a value assembled by a projected update.
-	if image.projection != nil && image.projection.name == name {
-		image.projection = nil
-	}
+	delete(image.projection, name)
 	if !image.whole && !image.fields[name] {
 		lazySet(&image.fields, name, false)
 	}
@@ -681,9 +683,8 @@ func (image *waifTxnImage) fieldsValid(live *types.WaifImage, allowReplay bool) 
 	if image.whole || !image.base.SameStructure(live) {
 		return false
 	}
-	st := image.projection
 	for name := range image.fields {
-		if st != nil && st.name == name {
+		if image.projection[name] != nil {
 			continue // the projected write is checked below
 		}
 		if image.base.FieldVersion(name) != live.FieldVersion(name) {
@@ -692,12 +693,16 @@ func (image *waifTxnImage) fieldsValid(live *types.WaifImage, allowReplay bool) 
 	}
 	// A projected read by itself has no entry in fields. Always check
 	// that override independently of the other field dependencies.
-	if st != nil && image.base.FieldVersion(st.name) != live.FieldVersion(st.name) {
+	for name, st := range image.projection {
+		if image.base.FieldVersion(name) == live.FieldVersion(name) {
+			continue
+		}
 		if !allowReplay {
 			return false
 		}
-		_, ok := image.projectedValue(live)
-		return ok
+		if _, ok := image.projectedValue(live, st); !ok {
+			return false
+		}
 	}
 	return true
 }
@@ -720,6 +725,10 @@ func (s *Store) recordWaifPublication(image *waifTxnImage, ts uint64) {
 		writes = nil
 	}
 	image.value.PublishWaifFields(s.waifs.domain, ts, image.staged, image.names, image.invalidClass || image.base.InvalidClass(), writes)
+	// A boundary can carry reads of other projected fields past this commit.
+	for name := range image.projection {
+		image.observe(name)
+	}
 	for name := range image.fields {
 		image.fields[name] = false
 	}

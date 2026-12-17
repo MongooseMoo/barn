@@ -29,7 +29,17 @@ func LastVariableUses(stmts []Stmt) map[string]int {
 	return w.last
 }
 
+// VariableMentions counts all references and assignments, including nested
+// statements. A local whose every mention lies in a known straight-line
+// sequence cannot escape through an enclosing loop, handler or fork.
+func VariableMentions(stmts []Stmt) map[string]int {
+	w := spellingWalker{counts: make(map[string]int)}
+	w.stmts(stmts)
+	return w.counts
+}
+
 type spellingWalker struct {
+	counts    map[string]int
 	last      map[string]int
 	remaining int
 	spellings map[string]string
@@ -40,6 +50,10 @@ func (w *spellingWalker) name(name string) {
 		return
 	}
 	key := strings.ToUpper(name)
+	if w.counts != nil {
+		w.counts[key]++
+		return
+	}
 	if w.last != nil {
 		w.last[key] = w.remaining
 		return
