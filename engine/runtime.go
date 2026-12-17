@@ -254,6 +254,7 @@ func newRuntimeWithRegistry(store *dbstore.Store, options config.Options, worker
 		InputWeight: options.AdmissionInputWeight, BackgroundWeight: options.AdmissionBackgroundWeight,
 		AnonymousWeight: options.AdmissionAnonymousWeight, SystemWeight: options.AdmissionSystemWeight})
 	s.scheduler.admission = s.admission
+	s.scheduler.backlog.grants = s.admission.Grants
 	s.scheduler.notify = manager.NotifyScheduleChange
 	s.scheduler.runAdmitted = s.runTaskWithGrant
 	s.scheduler.SetOrdering(func(tasks []*Task) { orderByAdmission(s.admission, tasks) })

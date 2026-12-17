@@ -108,7 +108,8 @@ type dispatchItem struct {
 	task     *Task
 	lane     any
 	flight   int64
-	sequence int64 // the place to restore if the grant is returned
+	sequence int64  // the place to restore if the grant is returned
+	due      uint64 // backlogMark.due
 	key      AffinityKey
 	claim    func(*Task) bool
 	done     func(schedulerResult)

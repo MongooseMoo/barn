@@ -23,6 +23,7 @@ type backlog struct {
 	readiers map[*task.State]int // tasks held back until one here has run
 	size     int
 	last     int64 // sequence given to the newest arrival
+	grants   func() uint64
 }
 
 type backlogKey struct {
@@ -44,6 +45,7 @@ type backlogMark struct {
 	exclude  any         // laneOf; a change to what it reads takes the task back
 	room     AffinityKey // keyOf when the wait began; a hint, so it may go stale
 	sequence int64
+	due      uint64 // admission grants made when it took its place
 	owner    types.ObjID
 	owned    bool
 	readier  *task.State
@@ -54,7 +56,7 @@ type backlogMark struct {
 }
 
 func newBacklog() *backlog {
-	return &backlog{lanes: make(map[backlogKey]*backlogLane), owners: make(map[types.ObjID]int), readiers: make(map[*task.State]int)}
+	return &backlog{grants: func() uint64 { return 0 }, lanes: make(map[backlogKey]*backlogLane), owners: make(map[types.ObjID]int), readiers: make(map[*task.State]int)}
 }
 
 func (l *backlogLane) position(sequence int64) int {
@@ -90,6 +92,7 @@ func (b *backlog) number(tasks []*Task) {
 		if t.backlogMark.sequence == 0 {
 			b.last++
 			t.backlogMark.sequence = b.last
+			t.backlogMark.due = b.grants()
 		}
 	}
 }

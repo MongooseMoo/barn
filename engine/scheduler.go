@@ -574,7 +574,7 @@ func (s *scheduler) dispatchLocked(t *Task, lane any, key AffinityKey, claim fun
 	}
 	s.flightSeq++
 	s.flights[s.flightSeq] = t
-	item := dispatchItem{task: t, lane: lane, key: key, flight: s.flightSeq, claim: claim, done: done, delays: t.dispatchWait, sequence: sequence}
+	item := dispatchItem{task: t, lane: lane, key: key, flight: s.flightSeq, claim: claim, done: done, delays: t.dispatchWait, sequence: sequence, due: t.backlogMark.due}
 	t.dispatchWait = nil
 	if item.delays != nil {
 		item.delays.mark(time.Now(), dispatchAdmission)
@@ -609,7 +609,7 @@ func (s *scheduler) dispatchLocked(t *Task, lane any, key AffinityKey, claim fun
 func (s *scheduler) awaitAdmission(item dispatchItem, key admission.Key, start time.Time) {
 	ctx, cancel := context.WithCancel(s.ctx)
 	item.task.SetCancelFunc(cancel)
-	scope, err := s.admission.Enter(ctx, key)
+	scope, err := s.admission.EnterSince(ctx, key, item.due)
 	cancel()
 	item.scope, item.wait = scope, time.Since(start)
 	s.mu.Lock()
@@ -645,6 +645,7 @@ func (s *scheduler) awaitAdmission(item dispatchItem, key admission.Key, start t
 		}
 		// The task never ran, so it keeps its turn.
 		item.task.backlogMark.sequence = item.sequence
+		item.task.backlogMark.due = item.due
 		s.pending = append(s.pending, item.task)
 		if wasFull && !s.dispatchFullLocked() {
 			s.notify()

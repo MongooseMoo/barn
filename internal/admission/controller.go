@@ -137,7 +137,8 @@ type Controller struct {
 	paused                         int
 	inputHeld                      int // pausers whose first drain is over
 	waiting                        atomic.Int32
-	lent                           atomic.Int32 // preempted, for Lent
+	lent                           atomic.Int32  // preempted, for Lent
+	grants                         atomic.Uint64 // sequence, for Grants
 	preemptions                    uint64
 	idle                           chan struct{}
 	backgroundIdle                 chan struct{}
@@ -152,6 +153,7 @@ type Request struct {
 	ready   chan *Reservation
 	queued  bool
 	atGrant uint64
+	since   uint64 // the grant count when the work came due, for the turn old work gets
 	resume  bool   // readmits a preempted segment; granted even while paused
 	began   uint64 // for a resume, the sequence of the invocation's first grant
 }
@@ -262,7 +264,7 @@ func (c *Controller) enqueueLocked(key Key, resume bool) *Request {
 	if key.Class == Background {
 		p.startTurnLocked(turnOf(resume)).waiting++
 	}
-	q := &Request{c: c, key: key, ready: make(chan *Reservation, 1), queued: true, resume: resume, atGrant: c.sequence}
+	q := &Request{c: c, key: key, ready: make(chan *Reservation, 1), queued: true, resume: resume, atGrant: c.sequence, since: c.sequence}
 	c.queue = append(c.queue, q)
 	c.waiting.Store(int32(len(c.queue)))
 	return q
@@ -350,10 +352,15 @@ func (q *Request) Cancel() bool {
 	return true
 }
 func (c *Controller) Acquire(ctx context.Context, key Key) (*Reservation, error) {
+	return c.acquireSince(ctx, key, c.Grants())
+}
+
+// acquireSince is Acquire for work that came due when Grants was since.
+func (c *Controller) acquireSince(ctx context.Context, key Key, since uint64) (*Reservation, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	r, q := c.acquireOrEnqueue(key)
+	r, q := c.acquireOrEnqueue(key, since)
 	if q != nil {
 		select {
 		case r = <-q.ready:
@@ -371,13 +378,14 @@ func (c *Controller) Acquire(ctx context.Context, key Key) (*Reservation, error)
 	return r, nil
 }
 
-func (c *Controller) acquireOrEnqueue(key Key) (*Reservation, *Request) {
+func (c *Controller) acquireOrEnqueue(key Key, since uint64) (*Reservation, *Request) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if r := c.tryGrantLocked(key); r != nil {
 		return r, nil
 	}
 	q := c.enqueueLocked(key, false)
+	q.since = min(q.since, since)
 	c.dispatchLocked()
 	return nil, q
 }
@@ -421,7 +429,7 @@ func (c *Controller) dispatchLocked() {
 		if c.sequence-c.lastAged >= min(width, 4) {
 			for _, q := range c.queue {
 				p := c.principals[q.key.identity()]
-				if c.sequence-q.atGrant >= 2*width && p.active < c.options.PrincipalLimit && !c.pauseHoldsLocked(q.key, q.resume) &&
+				if c.sequence-q.since >= 2*width && p.active < c.options.PrincipalLimit && !c.pauseHoldsLocked(q.key, q.resume) &&
 					(aged == nil || p.last < aged.last) {
 					aged = p
 				}
@@ -509,6 +517,7 @@ func (c *Controller) grantLocked(key Key, p *principal, resume bool) *Reservatio
 	p.reserved += float64(r.estimate) / w
 	p.classes[cl].reserved += float64(r.estimate) / cw
 	c.sequence++
+	c.grants.Store(c.sequence)
 	p.last = c.sequence
 	p.classes[cl].last = c.sequence
 	r.began = c.sequence
@@ -533,6 +542,9 @@ func (c *Controller) grantLocked(key Key, p *principal, resume bool) *Reservatio
 	c.active++
 	return r
 }
+
+// Grants is how many grants have been made, the clock by which work ages.
+func (c *Controller) Grants() uint64 { return c.grants.Load() }
 
 // Lent is how many invocations are paused at a quantum, waiting for their
 // reservation back. Each still has its VM and worker but is not running.

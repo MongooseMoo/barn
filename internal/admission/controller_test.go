@@ -739,3 +739,59 @@ func TestNewTasksShareTheSlotWithSeveralPausedSegments(t *testing.T) {
 		t.Errorf("new tasks got %v of service while paused ones got %v, want about the same", short, long)
 	}
 }
+
+// Work that has been due for a long time does not start waiting again when it
+// finally asks for a permit.
+func TestWorkAgesFromWhenItCameDue(t *testing.T) {
+	grantsUntil := func(overdue bool) int {
+		c := New(Options{Limit: 1})
+		late := Key{Principal: 10, Class: Background}
+		r, err := c.Acquire(t.Context(), late)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Finish(time.Second, 0) // it now ranks behind every player
+		since := c.Grants()
+		player := func(i int) Key { return Key{Principal: int64(100 + i%8), Class: Input} }
+		running, err := c.Acquire(t.Context(), player(0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var waiting []*Request
+		for i := range 8 {
+			waiting = append(waiting, c.Enqueue(player(i)))
+		}
+		next := func() *Reservation {
+			for i, q := range waiting {
+				if len(q.ready) != 0 {
+					r := <-q.ready
+					waiting[i] = c.Enqueue(player(i))
+					return r
+				}
+			}
+			return nil
+		}
+		for range 50 {
+			running.Finish(time.Millisecond, 0)
+			running = next()
+		}
+		if !overdue {
+			since = c.Grants()
+		}
+		_, q := c.acquireOrEnqueue(late, since)
+		for n := 1; n < 100; n++ {
+			running.Finish(time.Millisecond, 0)
+			if len(q.ready) != 0 {
+				return n
+			}
+			running = next()
+		}
+		return 100
+	}
+	if n := grantsUntil(true); n > 1 {
+		t.Errorf("overdue work waited for %d grants, want the next one", n)
+	}
+	if n := grantsUntil(false); n < 2 {
+		t.Errorf("new work went ahead of players after %d grants", n)
+	}
+}

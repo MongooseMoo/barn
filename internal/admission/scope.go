@@ -36,6 +36,17 @@ func (c *Controller) Enter(ctx context.Context, key Key) (*Scope, error) {
 	}
 	return s, nil
 }
+
+// EnterSince is Enter for work that came due when Grants was since and has
+// waited elsewhere until now.
+func (c *Controller) EnterSince(ctx context.Context, key Key, since uint64) (*Scope, error) {
+	r, err := c.acquireSince(ctx, key, since)
+	if err != nil {
+		return nil, err
+	}
+	return &Scope{controller: c, key: key, reservation: r}, nil
+}
+
 func (s *Scope) Resume(ctx context.Context) error {
 	r, err := s.controller.Acquire(ctx, s.key)
 	if err != nil {
