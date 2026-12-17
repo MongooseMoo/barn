@@ -52,18 +52,17 @@ func TestCarriedSlicesShareOneQuantum(t *testing.T) {
 	c := New(Options{Limit: 1})
 	scope := c.TryEnter(Key{Principal: 2, Class: Background, Command: true})
 	waiter := c.Enqueue(Key{Principal: 3, Class: Input})
+	granted := make(chan time.Time, 1)
 	go func() {
 		r := <-waiter.Ready()
+		granted <- time.Now()
 		r.Finish(time.Microsecond, 0)
 	}()
 	begun := time.Now()
-	for time.Since(begun) < 2*Quantum {
+	for time.Since(begun) < 4*Quantum && len(granted) == 0 {
 		scope.Start()
 		for slice := time.Now(); time.Since(slice) < Quantum/2; {
-			if scope.Yield(nil) != 0 {
-				scope.Finish()
-				return
-			}
+			scope.Yield(nil)
 		}
 		scope.AllowCarry()
 		scope.Carry()
@@ -72,5 +71,7 @@ func TestCarriedSlicesShareOneQuantum(t *testing.T) {
 		}
 	}
 	scope.Finish()
-	t.Errorf("a request waited through %v of carried slices, want at most about %v", time.Since(begun), Quantum)
+	if waited := (<-granted).Sub(begun); waited > 2*Quantum {
+		t.Errorf("a request waited %v beside carried slices of %v each, want about %v", waited, Quantum/2, Quantum)
+	}
 }

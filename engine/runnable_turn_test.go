@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -223,25 +224,34 @@ func TestGrantLetsTheNextCommandAsk(t *testing.T) {
 // back from other programmers. Its programmer's slice is inside a builtin, so
 // it cannot lend its permit.
 func TestWaitingCommandLeavesTheWorkerToOthers(t *testing.T) {
-	rt, released, ran := turnRuntime(t, config.Options{AdmissionPrincipalLimit: 1}, 2)
-	_, stop := driveReadyTasks(rt)
-	defer stop()
-	defer released.Store(true)
-	rt.CreateBackgroundTask(2, compileTestProgram(t, rt.registry, "await_release();"), 0)
-	for deadline := time.Now().Add(5 * time.Second); rt.AdmissionStats().Active == 0; time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the programmer's slice never started")
-		}
-	}
-	rt.scheduler.mu.Lock()
-	rt.GetTask(rt.CreateBackgroundTask(2, compileTestProgram(t, rt.registry, "return 1;"), 0)).FromCommand = true
-	rt.scheduler.mu.Unlock()
-	waitAdmission(t, rt, 1)
-	rt.CreateBackgroundTask(3, compileTestProgram(t, rt.registry, "command_reply();"), 0)
-	select {
-	case <-ran:
-	case <-time.After(2 * time.Second):
-		t.Errorf("another programmer's task had no turn in 2 s with a worker and a permit free: %+v", rt.AdmissionStats())
+	for _, background := range []bool{false, true} {
+		t.Run(map[bool]string{false: "command", true: "command and task"}[background], func(t *testing.T) {
+			rt, released, ran := turnRuntime(t, config.Options{AdmissionPrincipalLimit: 1}, 2)
+			_, stop := driveReadyTasks(rt)
+			defer stop()
+			defer released.Store(true)
+			rt.CreateBackgroundTask(2, compileTestProgram(t, rt.registry, "await_release();"), 0)
+			for deadline := time.Now().Add(5 * time.Second); rt.AdmissionStats().Active == 0; time.Sleep(time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("the programmer's slice never started")
+				}
+			}
+			rt.scheduler.mu.Lock()
+			rt.GetTask(rt.CreateBackgroundTask(2, compileTestProgram(t, rt.registry, "return 1;"), 0)).FromCommand = true
+			rt.scheduler.mu.Unlock()
+			waitAdmission(t, rt, 1)
+			if background {
+				// Now as many different requests wait as there are workers.
+				rt.CreateBackgroundTask(2, compileTestProgram(t, rt.registry, "return 1;"), 0)
+				waitAdmission(t, rt, 2)
+			}
+			rt.CreateBackgroundTask(3, compileTestProgram(t, rt.registry, "command_reply();"), 0)
+			select {
+			case <-ran:
+			case <-time.After(2 * time.Second):
+				t.Errorf("another programmer's task had no turn in 2 s with a worker and a permit free: %+v", rt.AdmissionStats())
+			}
+		})
 	}
 }
 
@@ -288,5 +298,34 @@ func TestTimerIsKeptWhileItsProgrammerWaits(t *testing.T) {
 	rt.DispatchReady()
 	if at := rt.NextTaskWake(); at.IsZero() {
 		t.Error("no timer for the programmer's delayed task")
+	}
+}
+
+// Tasks that ask for a permit in one dispatch pass get it in the order in which
+// they became ready.
+func TestPermitsFollowTheReadyOrder(t *testing.T) {
+	for round := range 200 {
+		rt := newRuntimeWithWorkerCount(newConflictTestStore(t), config.Options{AdmissionLimit: 1}, 2)
+		held, err := rt.enterInput(0, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for n := range backgroundWaiters {
+			rt.CreateBackgroundTask(2, compileTestProgram(t, rt.registry, fmt.Sprintf("#0.v = #0.v * 10 + %d;", n+1)), 0)
+		}
+		rt.DispatchReady()
+		waitAdmission(t, rt, backgroundWaiters)
+		rootV := readRootV(t, rt.store)
+		held.Finish()
+		for deadline := time.Now().Add(5 * time.Second); len(rt.taskManager.Unfinished()) != 0; time.Sleep(50 * time.Microsecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("the tasks did not finish: %+v", rt.AdmissionStats())
+			}
+		}
+		got := readRootV(t, rt.store)
+		rt.Stop()
+		if want := rootV*10000 + 1234; got != want {
+			t.Fatalf("round %d: the tasks ran in the order %d, want %d", round, got, want)
+		}
 	}
 }

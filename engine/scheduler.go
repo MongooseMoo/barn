@@ -44,15 +44,14 @@ type scheduler struct {
 	ctx         context.Context
 	cancel      context.CancelFunc
 
-	pool           []*dispatchWorker // runs what Dispatch starts; input runs on its connection
-	inFlight       int
-	admission      *admission.Controller
-	notify         func()
-	runAdmitted    func(*Task, *task.CPUWorker, *admission.Scope, time.Duration) error
-	parked         map[admission.Key]int // tasks waiting for a permit
-	permitWaiters  int                   // the sum of parked
-	commandWaiters int                   // subset of parked with a worker reserved for the grant
-	lanesInFlight  map[any]bool
+	pool          []*dispatchWorker // runs what Dispatch starts; input runs on its connection
+	inFlight      int
+	admission     *admission.Controller
+	notify        func()
+	runAdmitted   func(*Task, *task.CPUWorker, *admission.Scope, time.Duration) error
+	parked        map[admission.Key]int // tasks waiting for a permit
+	permitWaiters int                   // the sum of parked
+	lanesInFlight map[any]bool
 
 	// catalog lists the runtime's unfinished tasks, as Dispatch's caller passes
 	// them. Without it a commit yield is requeued like any other yield.
@@ -422,7 +421,7 @@ func (d *dispatchWait) mark(now time.Time, reason int) {
 func (s *scheduler) markCapacityLocked(tasks []*Task, now time.Time) {
 	if s.timesWaits() {
 		reason := dispatchCapacity
-		if s.runningLocked() < s.workers {
+		if s.admission != nil {
 			reason = dispatchAdmission
 		}
 		for _, t := range tasks {
@@ -496,29 +495,18 @@ func (s *scheduler) Dispatch(now time.Time, catalog []*Task, claim func(*Task) b
 	return s.inFlight + s.permitWaiters - before
 }
 
-// Only a pending command handoff reserves worker capacity. A background
-// waiter leaves that capacity available to unrelated principals.
-func (s *scheduler) workersFullLocked() bool {
-	return s.runningLocked()+s.commandWaiters >= s.workers
-}
-
-// runningLocked counts the dispatched slices that are running. One paused at a
-// quantum occupies its worker but leaves the processor to others.
-func (s *scheduler) runningLocked() int {
-	if s.admission == nil {
-		return s.inFlight
-	}
-	return s.inFlight - min(s.inFlight, s.admission.Lent())
-}
-
-// dispatchFullLocked reports that no more tasks may be dispatched. Busy workers
-// alone do not stop a dispatch while every permit is out: a slice lends its
-// permit only to work that waits for one, so a ready task has to ask.
+// dispatchFullLocked reports that no more tasks may be dispatched. Permits
+// bound how many slices run, and startLocked finds a worker for every permit, so
+// busy workers stop nothing: a slice lends its permit only to work that waits
+// for one, so a ready task has to ask. Enough different requests wait once there
+// is one for each worker, unless a permit is free. Then they all wait for
+// something else, such as their programmers' own limits, and the next task may
+// be one that can run.
 func (s *scheduler) dispatchFullLocked() bool {
-	if len(s.parked) >= s.workers {
-		return true
+	if s.admission == nil {
+		return s.inFlight >= s.workers
 	}
-	return s.workersFullLocked() && (s.admission == nil || s.admission.Free())
+	return len(s.parked) >= s.workers && !s.admission.Free()
 }
 
 func (s *scheduler) waitingAdmissionLocked(t *Task) bool {
@@ -526,8 +514,8 @@ func (s *scheduler) waitingAdmissionLocked(t *Task) bool {
 }
 
 // backgroundWaiters keeps a principal's next short tasks at hand, so that one
-// can follow another without a pass of the dispatcher between them. A waiting
-// command continuation reserves a worker, so it waits alone.
+// can follow another without a pass of the dispatcher between them. Command
+// continuations ask one at a time; each grant lets the next one ask.
 const backgroundWaiters = 4
 
 func (s *scheduler) enoughWaitingLocked(key admission.Key) bool {
@@ -557,53 +545,52 @@ func (s *scheduler) dispatchLocked(t *Task, lane any, claim func(*Task) bool, do
 	if s.admission != nil {
 		principal := backgroundAdmissionKey(t)
 		start := time.Now()
-		item.scope = s.admission.TryEnter(principal)
-		if item.scope == nil {
+		// The request is in line before the next task asks, so tasks of one
+		// key are served in the order of their places.
+		scope, request := s.admission.EnterOrAsk(principal, item.due)
+		if request != nil {
 			// Wait outside the pool, keeping the hard lane and flight (in
 			// particular, the fork-family yield barrier). A few may wait
-			// per principal and priority (enoughWaitingLocked). Inputs can borrow unreserved slots.
+			// per principal and priority (enoughWaitingLocked), and no
+			// worker is kept for any of them.
 			if s.parked == nil {
 				s.parked = make(map[admission.Key]int)
 			}
 			s.parked[principal]++
 			s.permitWaiters++
-			// A command that has already waited to resume must be able
-			// to use its grant. Later input can run synchronously on its
-			// caller. Unrelated background waiters still cost no worker.
-			if principal.Command {
-				s.commandWaiters++
-			}
-			s.wg.Go(func() { s.awaitAdmission(item, principal, start) })
+			s.wg.Go(func() { s.awaitAdmission(item, request, principal, start) })
 			return
 		}
+		item.scope = scope
 		item.wait = time.Since(start)
 	}
 	s.turns.started(s, item.sequence, item.delays, item.wait)
 	s.startLocked(item)
 }
 
-func (s *scheduler) awaitAdmission(item dispatchItem, key admission.Key, start time.Time) {
+func (s *scheduler) awaitAdmission(item dispatchItem, request *admission.Request, key admission.Key, start time.Time) {
 	ctx, cancel := context.WithCancel(s.ctx)
 	item.task.SetCancelFunc(cancel)
-	scope, err := s.admission.EnterSince(ctx, key, item.due)
+	scope, err := request.Enter(ctx)
 	cancel()
 	item.scope, item.wait = scope, time.Since(start)
 	s.mu.Lock()
-	wasFull := s.dispatchFullLocked()
+	// The dispatcher passed over ready tasks and NextWake left out timers
+	// while the requests, or those of this key, were as many as may wait.
+	// Nothing else calls it back when one of them stops waiting.
+	wasFull, wasEnough := s.dispatchFullLocked(), s.enoughWaitingLocked(key)
 	if s.parked[key]--; s.parked[key] == 0 {
 		delete(s.parked, key)
 	}
 	s.permitWaiters--
-	if key.Command {
-		s.commandWaiters--
-	}
+	reopened := wasFull && !s.dispatchFullLocked() || wasEnough && !s.enoughWaitingLocked(key) && s.backlog.lanes[key] != nil
 	if err == nil && s.ctx.Err() == nil {
-		// It runs now even if every worker became busy while it waited. Handing the permit back would put it behind slices
-		// that ask again every quantum, again and again.
+		// It runs now even if every worker became busy while it waited.
+		// Handing the permit back would put it behind slices that ask again
+		// every quantum, again and again.
 		s.turns.started(s, item.sequence, item.delays, item.wait)
 		s.startLocked(item)
-		if wasFull && !s.dispatchFullLocked() {
-			// NextWake omitted timers while the request queue was full.
+		if reopened {
 			s.notify()
 		}
 		s.mu.Unlock()
@@ -624,7 +611,7 @@ func (s *scheduler) awaitAdmission(item dispatchItem, key admission.Key, start t
 		item.task.backlogMark.sequence = item.sequence
 		item.task.backlogMark.due = item.due
 		s.pending = append(s.pending, item.task)
-		if wasFull && !s.dispatchFullLocked() {
+		if reopened {
 			s.notify()
 		}
 		s.mu.Unlock()
@@ -987,8 +974,11 @@ func (s *scheduler) NextWakeWithParked(now time.Time, catalog []*Task, parked ti
 		if blocked[&t.State] || s.heldLocked(lane) || s.yieldHeldLocked(t) {
 			return
 		}
-		// A held task is woken by its signal's scan request, not a timer.
-		if t.Held() || s.waitingAdmissionLocked(t) {
+		// A held task is woken by its signal's scan request, not a timer. A
+		// due task whose programmer has enough requests waiting is asked for
+		// when one of them is granted (awaitAdmission). One that is not due
+		// yet keeps its timer, so that it has its place by then.
+		if t.Held() || !at.After(now) && s.waitingAdmissionLocked(t) {
 			return
 		}
 		if next.IsZero() || at.Before(next) {

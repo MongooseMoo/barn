@@ -153,7 +153,6 @@ type Controller struct {
 	paused                         int
 	inputHeld                      int // pausers whose first drain is over
 	waiting                        atomic.Int32
-	lent                           atomic.Int32  // preempted, for Lent
 	grants                         atomic.Uint64 // sequence, for Grants
 	preemptions                    uint64
 	idle                           chan struct{}
@@ -378,20 +377,31 @@ func (c *Controller) acquireSince(ctx context.Context, key Key, since uint64) (*
 	}
 	r, q := c.acquireOrEnqueue(key, since)
 	if q != nil {
-		select {
-		case r = <-q.ready:
-		case <-ctx.Done():
-			if !q.Cancel() {
-				(<-q.ready).Finish(0, 0)
-			}
-			return nil, ctx.Err()
-		}
+		return q.wait(ctx)
 	}
 	if err := ctx.Err(); err != nil {
 		r.Finish(0, 0)
 		return nil, err
 	}
 	return r, nil
+}
+
+// wait returns the request's grant. Canceled, it withdraws the request, or
+// hands back a grant that was already made.
+func (q *Request) wait(ctx context.Context) (*Reservation, error) {
+	select {
+	case r := <-q.ready:
+		if err := ctx.Err(); err != nil {
+			r.Finish(0, 0)
+			return nil, err
+		}
+		return r, nil
+	case <-ctx.Done():
+		if !q.Cancel() {
+			(<-q.ready).Finish(0, 0)
+		}
+		return nil, ctx.Err()
+	}
 }
 
 func (c *Controller) acquireOrEnqueue(key Key, since uint64) (*Reservation, *Request) {
@@ -555,7 +565,6 @@ func (c *Controller) grantLocked(key Key, p *principal, resume bool) *Reservatio
 	}
 	if resume {
 		c.preempted--
-		c.lent.Store(int32(c.preempted))
 	} else if key.drainsFirst() {
 		// A readmitted segment was counted when it first started.
 		if c.background == 0 {
@@ -580,16 +589,12 @@ func (c *Controller) PrincipalService(key Key) time.Duration {
 	return 0
 }
 
-// Free reports whether a permit is available.
+// Free reports whether a permit is available to new work.
 func (c *Controller) Free() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.active < c.options.Limit
+	return c.active < c.options.Limit && c.paused == 0
 }
-
-// Lent is how many invocations are paused at a quantum, waiting for their
-// reservation back. Each still has its VM and worker but is not running.
-func (c *Controller) Lent() int { return int(c.lent.Load()) }
 
 // Finish replaces the dispatch estimate with measured execution occupancy.
 // Gate wait is retained separately. A zero elapsed duration cancels an unstarted
@@ -629,7 +634,6 @@ func (r *Reservation) preempt(elapsed, gateWait time.Duration) *Request {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.preempted++
-	c.lent.Store(int32(c.preempted))
 	c.preemptions++
 	q := c.enqueueLocked(r.key, true)
 	q.began, q.since = r.began, r.since
