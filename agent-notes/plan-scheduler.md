@@ -1,5 +1,8 @@
 - [x] Ready index: readiness updated on task transitions, with no scan of every unfinished task. The old scan stays in tests as the judge of winners and order. | Evidence: TestBacklogDispatchMatchesFullScan matched 162121 starts over 3000 random workloads, 150 of which run by default. go test -race on engine, task and internal/admission and go test ./... passed. BenchmarkDispatchBacklog with 5000 waiting went from 1200256 and 3299750 ns to 5596 and 6456 ns in two runs. Gameplay not yet measured.
 - [x] Fork lock: the queue insertion leaves the world-wide quota lock, with the quota still exact. | Evidence: TestForkReleasesQueueLimitBeforeWaitingForScheduler failed on the old code (quota lock held while a fork waits for the scheduler) and passed three runs with the fix, alongside the fork and queue limit tests. No throughput measured yet.
+- [ ] Missed findings, record them. Compare this list with Astra's open items and Claude's own, found with `grep -niE 'open|remain|not yet' agent-notes/perf-*.md`. Done when "Missed findings" below ties each one to the step that closes it.
+- [ ] Missed findings, the live engine. Ask the live Mongoose for `server_version()`. Done when the answer is here, with what it means for who benefits from Barn work.
+- [ ] Missed findings, the lint error at task/cpu_clock_windows.go:38. Fix it and run `golangci-lint run ./task/...`. Done when it reports 0 issues.
 - [ ] Plan 1, Prove where a runnable turn is lost: reproduce it. Write a deterministic test on the production assignment and admission paths: long slices fill a small pool and lend permits, an external command completes, other connections keep sending short input. Run `go test ./engine -run TestRunnableTurn -count=1`. Done when the test shows a ready turn passed over, or shows with counts that none is on current master.
 - [ ] Plan 1, Prove where a runnable turn is lost: the variants. Add a parked grant racing the last worker, a parked grant racing a busy room, one and many programmers, one and many rooms, principal limit one and the default, and a quiet case with no further input. Run `go test ./engine -run TestRunnableTurn -count=1`. Done when each variant is a named subtest with its result in this note.
 - [ ] Plan 1, Prove where a runnable turn is lost: one ready sequence. Carry it across unsuccessful grants and record selection, grant, start, reason for return, cancellation, readmission and release against it, with occupied workers, workers waiting for readmission, permits, eligible competitors, missed openings and oldest age per class. Run `go test ./engine ./internal/admission -count=1`. Done when a test reconciles starts, cancellations, claims and returns at drain, and the cost with tracking on and off is written here.
@@ -45,7 +48,7 @@ Astra's notes are leads, read and checked, neither ignored nor believed (Q).
 
 ## Handoff: off Q's design, 2026-12-17
 
-All work is stopped. It resumes only when Q says so.
+Q stopped the work, then ordered it to go on the same day: "GET THE FUCKING WORK DONE".
 
 Correct design: carry out all of plans/scheduler.md, in its order, with a PR for each part. Source, Q at 08:40 UTC: "THE AGREEMENT IS NOT TO DO THIS ONE THING! IT IS NOT!" The goal Q set later that night is quoted below.
 
@@ -63,6 +66,25 @@ Redo: the checklist at the top of this note, from its first open item, in its or
 Open decision: whether perf/delivery-slot is worth a PR. Evidence, commands/s, 60 s runs: 32 players before 770, 905, with it 820, 805. 8 players before 932, 757, with it 786, 792. No gain shown. The third round was stopped.
 
 Not verified: 64 players on the merged code, what the live server runs, five paired trials, the comparison with the current Mongoose Toast.
+
+## Missed findings
+
+From Astra's notes (perf-mongoose-capacity, perf-mongoose-committed, perf-set-wakeup), not repeated by Claude:
+
+- Production Mongoose ran Toast on 2026-12-16. Closed by "the live engine".
+- 247.762 s of summed gaps between a finished command and its acknowledgement's admission, 57 over a second, in status1859 at 32 players. The log could not name the queue. Closed by Plan 1.
+- say took 61759799 of 91296689 sampled ticks, 26864610 of them under water_crossing. Closed by "32-player slowdown".
+- who failed 266 to 308 times at 1000 players. bf_connected_players had 45.31% of flat ticks at 256. Closed by "32-player slowdown".
+- Departure runs out of ticks settling heat and worn material (#2700:settle_heat, #14488:runoff, #9845:merge_thermal). Closed by "32-player slowdown".
+- Barn p99 13.68 s against Toast 11.10 s in the 00:25 pair. Closed by Proof 3 and Proof 4.
+
+From Claude's own work:
+
+- About half of the physics slices that reach commit lose, on shared thermal-network objects. Closed by Plan 4.
+- About 1500 physics events overdue in every version measured. Closed by "Deliveries and physics keep up".
+- 32 players fail 287 to 2190 commands in 60 s in every version. Closed by Proof 4.
+- perf/delivery-slot showed no gain, and has had no race, staticcheck, full suite or CI run. Kept or dropped at Plan 2, the handoff.
+- A foreground test and build command took 70 minutes to return, cause unknown. It has not recurred. Look again if it does.
 
 ## Goal set by Q, 2026-12-17
 
