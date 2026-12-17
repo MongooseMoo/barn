@@ -44,8 +44,8 @@ type TurnStats struct {
 	Open, MaxBypass int64
 	// Where the started turns waited: from due until a scan found them, then by
 	// the last reason a scan left them, then for a permit asked for.
-	Due, Capacity, Room, Permit, Held, Grant time.Duration
-	Longest                                  TurnDecision
+	Due, Capacity, Permit, Held, Grant time.Duration
+	Longest                            TurnDecision
 }
 
 // TurnDecision is the state in which a turn started.
@@ -157,7 +157,6 @@ func (l *turnLedger) started(s *scheduler, sequence int64, delays *dispatchWait,
 	if delays != nil {
 		stats.Due += delays.elapsed[dispatchDue]
 		stats.Capacity += delays.elapsed[dispatchCapacity]
-		stats.Room += delays.elapsed[dispatchLane]
 		stats.Permit += delays.elapsed[dispatchAdmission]
 		stats.Held += delays.elapsed[dispatchHeld]
 		for _, d := range delays.elapsed {
@@ -186,5 +185,5 @@ func slowestTurns(kinds map[TurnKind]TurnStats) []TurnKind {
 }
 
 func (t TurnStats) waited() time.Duration {
-	return t.Due + t.Capacity + t.Room + t.Permit + t.Held + t.Grant
+	return t.Due + t.Capacity + t.Permit + t.Held + t.Grant
 }

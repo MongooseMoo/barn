@@ -120,7 +120,11 @@ func (s *Runtime) NewCommandWorker() *CommandWorker {
 	return &CommandWorker{runtime: s}
 }
 
+// clock returns nil for a caller without a worker, and when none is left.
 func (w *CommandWorker) clock() *task.CPUWorker {
+	if w == nil {
+		return nil
+	}
 	if !w.borrowed {
 		// The number of connections is independent of the number of workers.
 		// Limit retained clocks and never make nested work wait for one.
@@ -256,12 +260,7 @@ func (s *Runtime) launchServerVerbTask(objID types.ObjID, verbName string, args 
 
 	// Return this slice's outcome; a worker may already have resumed a
 	// suspended hook and replaced its stored task result.
-	var result types.Result
-	if options.worker != nil || ownsScope && verbName == "do_command" && !options.login && !options.system {
-		result, err = s.runCommandSlice(t, scope, options.worker)
-	} else {
-		result, err = s.runTaskAdmitted(t, scope, ownsScope)
-	}
+	result, err := s.runTaskAdmittedWithContext(t, scope, ownsScope, nil, nil, options.worker.clock())
 	if err == nil || options.login {
 		s.settleTaskResult(t, err)
 	}

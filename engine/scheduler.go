@@ -44,11 +44,7 @@ type scheduler struct {
 	ctx         context.Context
 	cancel      context.CancelFunc
 
-	// Dispatch and admitted inputs share these workers. Soft affinity can
-	// overflow, but the original hard fork lanes always exclude each other.
-	pool           []*dispatchWorker
-	rooms          map[types.ObjID]*affinityLane
-	affinity       func(*Task) AffinityKey
+	pool           []*dispatchWorker // runs what Dispatch starts; input runs on its connection
 	inFlight       int
 	admission      *admission.Controller
 	notify         func()
@@ -95,7 +91,6 @@ func newWorkerScheduler(workerCount int, retryable func(*Task) bool, run func(*T
 	s := &scheduler{workers: workerCount, retryable: retryable, run: run, work: make(chan workItem), ctx: ctx, cancel: cancel, lanesInFlight: make(map[any]bool),
 		inputClocks: make(chan struct{}, workerCount),
 		pool:        make([]*dispatchWorker, workerCount),
-		rooms:       make(map[types.ObjID]*affinityLane),
 		backlog:     newBacklog(),
 		awaiting:    make(map[*Task]struct{}),
 		flights:     make(map[int64]*Task), yieldBarriers: make(map[*Task]int64)}
@@ -408,7 +403,6 @@ type dispatchWait struct {
 const (
 	dispatchDue = iota
 	dispatchCapacity
-	dispatchLane
 	dispatchAdmission
 	dispatchHeld
 	dispatchReasons
@@ -456,9 +450,6 @@ func (s *scheduler) Dispatch(now time.Time, catalog []*Task, claim func(*Task) b
 	if s.order != nil {
 		s.order(ready)
 	}
-	for _, l := range s.rooms {
-		l.depth = 0
-	}
 	before := s.inFlight + s.permitWaiters
 	start := len(s.pending)
 	if s.timesWaits() {
@@ -475,7 +466,6 @@ func (s *scheduler) Dispatch(now time.Time, catalog []*Task, claim func(*Task) b
 		// At most one retained task per input, so compact in place.
 		s.pending = ready[:0]
 	}
-	overflow := false
 	for i, t := range ready {
 		// A worker needs s.mu to release its slot. Once full, keep the
 		// remaining admission order without inspecting each task's VM.
@@ -495,52 +485,13 @@ func (s *scheduler) Dispatch(now time.Time, catalog []*Task, claim func(*Task) b
 			s.pending = append(s.pending, t)
 			continue
 		}
-		key := s.keyOf(t)
-		if l := s.rooms[key.ID]; l != nil {
-			l.depth++
-			if l.waiting.IsZero() {
-				l.waiting = now
-			}
-			overflow = overflow || l.overflow(now)
-			t.dispatchWait.mark(now, dispatchLane)
-			s.pending = append(s.pending, t)
-			continue
-		}
-		s.dispatchLocked(t, lane, key, claim, done)
+		s.dispatchLocked(t, lane, claim, done)
 	}
 	if start == 0 {
 		clear(ready[len(s.pending):])
 	}
-	// Offer spare workers to independent rooms first. Only then split
-	// crowded rooms, in the same admission order, respecting hard lanes.
-	if overflow && !s.dispatchFullLocked() {
-		pending := s.pending[:start]
-		for i, t := range s.pending[start:] {
-			if s.dispatchFullLocked() {
-				s.markCapacityLocked(s.pending[start+i:], now)
-				pending = append(pending, s.pending[start+i:]...)
-				break
-			}
-			key := s.keyOf(t)
-			l := s.rooms[key.ID]
-			lane := s.laneOf(t)
-			if l == nil || !l.overflow(now) || s.heldLocked(lane) || s.yieldHeldLocked(t) || t.Held() || s.waitingAdmissionLocked(t) {
-				pending = append(pending, t)
-				continue
-			}
-			s.dispatchLocked(t, lane, key, claim, done)
-			l.depth--
-		}
-		clear(s.pending[len(pending):])
-		s.pending = pending
-	}
 	if len(s.pending) == 0 {
 		s.pending = nil
-	}
-	for _, l := range s.rooms {
-		if l.depth == 0 {
-			l.waiting = time.Time{}
-		}
 	}
 	return s.inFlight + s.permitWaiters - before
 }
@@ -584,7 +535,7 @@ func (s *scheduler) enoughWaitingLocked(key admission.Key) bool {
 	return n >= backgroundWaiters || key.Command && n > 0
 }
 
-func (s *scheduler) dispatchLocked(t *Task, lane any, key AffinityKey, claim func(*Task) bool, done func(schedulerResult)) {
+func (s *scheduler) dispatchLocked(t *Task, lane any, claim func(*Task) bool, done func(schedulerResult)) {
 	sequence := t.backlogMark.sequence
 	t.backlogMark.sequence = 0
 	if !claim(t) {
@@ -598,7 +549,7 @@ func (s *scheduler) dispatchLocked(t *Task, lane any, key AffinityKey, claim fun
 	}
 	s.flightSeq++
 	s.flights[s.flightSeq] = t
-	item := dispatchItem{task: t, lane: lane, key: key, flight: s.flightSeq, claim: claim, done: done, delays: t.dispatchWait, sequence: sequence, due: t.backlogMark.due}
+	item := dispatchItem{task: t, lane: lane, flight: s.flightSeq, claim: claim, done: done, delays: t.dispatchWait, sequence: sequence, due: t.backlogMark.due}
 	t.dispatchWait = nil
 	if item.delays != nil {
 		item.delays.mark(time.Now(), dispatchAdmission)
@@ -647,8 +598,7 @@ func (s *scheduler) awaitAdmission(item dispatchItem, key admission.Key, start t
 		s.commandWaiters--
 	}
 	if err == nil && s.ctx.Err() == nil {
-		// It runs now even if its preferred room or every worker became busy
-		// while it waited. Handing the permit back would put it behind slices
+		// It runs now even if every worker became busy while it waited. Handing the permit back would put it behind slices
 		// that ask again every quantum, again and again.
 		s.turns.started(s, item.sequence, item.delays, item.wait)
 		s.startLocked(item)
@@ -689,7 +639,7 @@ func (s *scheduler) runDispatched(w *dispatchWorker, item dispatchItem, cpu *tas
 	if d := item.delays; d != nil {
 		slog.Debug("scheduler dispatch", "task_id", item.task.ID,
 			"due_ns", d.elapsed[dispatchDue].Nanoseconds(), "capacity_ns", d.elapsed[dispatchCapacity].Nanoseconds(),
-			"lane_ns", d.elapsed[dispatchLane].Nanoseconds(), "admission_ns", d.elapsed[dispatchAdmission].Nanoseconds(),
+			"admission_ns", d.elapsed[dispatchAdmission].Nanoseconds(),
 			"held_ns", d.elapsed[dispatchHeld].Nanoseconds(), "grant_ns", item.wait.Nanoseconds())
 	}
 	for slices := 1; ; slices++ {
@@ -711,7 +661,6 @@ func (s *scheduler) runDispatched(w *dispatchWorker, item dispatchItem, cpu *tas
 		delete(s.flights, item.flight)
 		_, yielded := s.yieldBarriers[item.task]
 		if yielded && err == nil && s.ctx.Err() == nil && slices < continuationQuantum && s.laneOf(item.task) == item.lane &&
-			s.keyOf(item.task) == item.key &&
 			(unheld || (catalog != nil && (!commit || len(s.flights) == 0) && s.idleForYieldLocked(item.task, catalog))) &&
 			s.claimCommitYieldLocked(item.task, item.claim) && s.admitRolloverLocked(&item, carried) {
 			// The slot and lane stay taken; the next slice is a new flight.
@@ -730,7 +679,7 @@ func (s *scheduler) runDispatched(w *dispatchWorker, item dispatchItem, cpu *tas
 		}
 		delete(s.lanesInFlight, item.lane)
 		s.turns.sliceEnded()
-		s.releaseLocked(w, item.key)
+		s.releaseLocked(w)
 		s.mu.Unlock()
 		item.done(schedulerResult{Task: item.task, Err: err})
 		return
@@ -1023,8 +972,7 @@ func (s *scheduler) NextWakeWithParked(now time.Time, catalog []*Task, parked ti
 	}
 	blocked := s.blockedReadiersLocked(now, catalog)
 	next := parked
-	// visit reports whether t could bring the next wake forward.
-	visit := func(t *Task, lane any, room AffinityKey) bool {
+	visit := func(t *Task, lane any) {
 		// Read the synchronized deadline before inspecting VM-derived lanes.
 		// Logical suspension/requeue can precede the physical VM handoff; an
 		// active or admission-reserved task has no deadline and is unsafe to
@@ -1032,36 +980,25 @@ func (s *scheduler) NextWakeWithParked(now time.Time, catalog []*Task, parked ti
 		// the VM handoff ordered with this scan.
 		at := t.ReadyDeadline(now)
 		if at.IsZero() {
-			return false
+			return
 		}
 		// A task held behind dispatched work is woken by that work's completion,
 		// not by a timer that would fire immediately and select nothing.
 		if blocked[&t.State] || s.heldLocked(lane) || s.yieldHeldLocked(t) {
-			return false
+			return
 		}
 		// A held task is woken by its signal's scan request, not a timer.
 		if t.Held() || s.waitingAdmissionLocked(t) {
-			return false
-		}
-		if len(s.rooms) != 0 && !at.After(now) {
-			if l := s.rooms[room.ID]; l != nil {
-				if l.active >= crowdMaxWidth {
-					return false
-				}
-				if !l.waiting.IsZero() && !l.overflow(now) {
-					at = l.waiting.Add(crowdShedWait)
-				}
-			}
+			return
 		}
 		if next.IsZero() || at.Before(next) {
 			next = at
 		}
-		return true
 	}
 	look := func(t *Task) {
 		// Only a task with a deadline has a VM that is safe to classify.
 		if !t.ReadyDeadline(now).IsZero() {
-			visit(t, s.laneOf(t), s.keyOf(t))
+			visit(t, s.laneOf(t))
 		}
 	}
 	// A task's deadline is never earlier than its ordering key, so an entry
@@ -1071,21 +1008,9 @@ func (s *scheduler) NextWakeWithParked(now time.Time, catalog []*Task, parked ti
 	for _, t := range s.pending {
 		look(t)
 	}
-	s.backlog.each(nil, s.enoughWaitingLocked, func(t *Task) backlogStep {
-		mark := &t.backlogMark
-		l := s.rooms[mark.room.ID]
-		if l != nil && l.active >= crowdMaxWidth {
-			return leaveLane
-		}
-		counted := visit(t, mark.exclude, mark.room)
-		switch {
-		case !next.IsZero() && !next.After(now):
-			return stopVisiting
-		case counted && l != nil:
-			// The rest of the lane waits for the same room as long.
-			return leaveLane
-		}
-		return nextTask
+	s.backlog.each(nil, s.enoughWaitingLocked, func(t *Task) bool {
+		visit(t, t.backlogMark.exclude)
+		return next.IsZero() || next.After(now)
 	})
 	for _, t := range catalog {
 		// Fresh direct foreground tasks live in the catalog but are dispatched

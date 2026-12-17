@@ -941,7 +941,7 @@ func (s *Runtime) executeVerbTaskSync(player types.ObjID, match *command.VerbMat
 		onStart(t.ID)
 	}
 
-	_, err := s.runCommandSlice(t, scope, worker)
+	_, err := s.runTaskAdmittedWithContext(t, scope, true, nil, nil, worker.clock())
 	s.settleTaskResult(t, err)
 	if handoff != nil && err == nil {
 		select {

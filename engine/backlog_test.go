@@ -24,12 +24,11 @@ type dispatchWorld struct {
 	release map[int64]chan struct{}
 	holds   map[int64]chan struct{}
 	started []int64
-	rooms   map[int64]types.ObjID
 }
 
 func newDispatchWorld(indexed bool, workers int) *dispatchWorld {
 	w := &dispatchWorld{m: NewTaskManager(), tasks: make(map[int64]*Task), release: make(map[int64]chan struct{}),
-		holds: make(map[int64]chan struct{}), rooms: make(map[int64]types.ObjID)}
+		holds: make(map[int64]chan struct{})}
 	// Permits never run out, so charging a principal below cannot block.
 	w.ctl = admission.New(admission.Options{Limit: 1000})
 	w.s = newScheduler(workers, func(*Task) bool { return true }, func(t *Task) error {
@@ -43,12 +42,6 @@ func newDispatchWorld(indexed bool, workers int) *dispatchWorld {
 		<-w.release[t.ID]
 		scope.Finish()
 		return nil
-	}
-	w.s.affinity = func(t *Task) AffinityKey {
-		if room := w.rooms[t.ID]; room != 0 {
-			return AffinityKey{AffinityRoom, room}
-		}
-		return AffinityKey{}
 	}
 	w.s.SetCatalog(func() []*Task { return w.m.Awake(time.Now()) })
 	if indexed {
@@ -82,7 +75,7 @@ func (w *dispatchWorld) describe() string {
 		for _, flag := range []struct {
 			on   bool
 			name string
-		}{{key.Command, "command"}, {blocked[&t.State], "blocked"}, {t.Held(), "held"}, {w.rooms[t.ID] != 0, fmt.Sprint("room ", w.rooms[t.ID])}} {
+		}{{key.Command, "command"}, {blocked[&t.State], "blocked"}, {t.Held(), "held"}} {
 			if flag.on {
 				out.WriteString(" " + flag.name)
 			}
@@ -159,20 +152,16 @@ func TestBacklogDispatchMatchesFullScan(t *testing.T) {
 					nextID++
 					id, programmer := nextID, types.ObjID(10+rng.IntN(4))
 					command, delay := rng.IntN(5) == 0, time.Duration(rng.IntN(3))*5*time.Millisecond
-					room := types.ObjID(0)
-					if rng.IntN(3) == 0 {
-						room = types.ObjID(100 + rng.IntN(2))
-					}
 					parent := int64(0)
 					if rng.IntN(3) == 0 {
 						parent = pick
 					}
-					op = fmt.Sprintf("create %d by #%d command %v delay %v room %d parent %d", id, programmer, command, delay, room, parent)
+					op = fmt.Sprintf("create %d by #%d command %v delay %v parent %d", id, programmer, command, delay, parent)
 					both(func(w *dispatchWorld) {
 						tk := testTask(id, time.Now().Add(delay))
 						tk.Programmer, tk.FromCommand = programmer, command
 						tk.SetVM(&vm.VM{})
-						w.tasks[id], w.release[id], w.rooms[id] = tk, make(chan struct{}), room
+						w.tasks[id], w.release[id] = tk, make(chan struct{})
 						if p := w.tasks[parent]; p != nil {
 							tk.SetReadier(&p.State)
 						}
@@ -376,37 +365,6 @@ func BenchmarkDispatchBacklog(b *testing.B) {
 				w.s.Stop()
 			})
 		}
-	}
-}
-
-// A programmer's deliveries wait for one room. Finding that out must not cost a
-// visit to each of them, because the scheduler's lock is held meanwhile.
-func BenchmarkDispatchCrowdedRoom(b *testing.B) {
-	for _, waiting := range []int{50, 5000} {
-		b.Run(fmt.Sprint(waiting), func(b *testing.B) {
-			w := newDispatchWorld(true, 32)
-			now := time.Now()
-			w.s.affinity = func(*Task) AffinityKey { return AffinityKey{AffinityPrincipal, -10} }
-			for i := range waiting {
-				tk := testTask(int64(i+1), now)
-				tk.Programmer = 10
-				tk.SetVM(&vm.VM{})
-				w.release[tk.ID] = make(chan struct{})
-				w.m.RegisterTask(tk)
-				w.s.Enqueue(tk)
-			}
-			w.dispatch()
-			b.ReportAllocs()
-			for b.Loop() {
-				w.s.Dispatch(now, nil, (*Task).ReserveAdmission, func(schedulerResult) {})
-				w.s.NextWake(now, w.m.Awake(now))
-			}
-			b.StopTimer()
-			for _, ch := range w.release {
-				close(ch)
-			}
-			w.s.Stop()
-		})
 	}
 }
 

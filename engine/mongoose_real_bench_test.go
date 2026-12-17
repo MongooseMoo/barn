@@ -1999,9 +1999,9 @@ func reportTurns(t *testing.T, rt *Runtime) {
 		}
 		k := kinds[kind]
 		part := func(d time.Duration) string { return d.Round(time.Millisecond).String() }
-		t.Logf("turns %s command=%t ready=%d asked=%d started=%d returned=%d canceled=%d open=%d bypass=%d waited=%s due=%s capacity=%s room=%s permit=%s held=%s grant=%s longest=%+v",
+		t.Logf("turns %s command=%t ready=%d asked=%d started=%d returned=%d canceled=%d open=%d bypass=%d waited=%s due=%s capacity=%s permit=%s held=%s grant=%s longest=%+v",
 			kind.Verb, kind.Command, k.Ready, k.Asked, k.Started, k.Returned, k.Canceled, k.Open, k.MaxBypass,
-			part(k.waited()), part(k.Due), part(k.Capacity), part(k.Room), part(k.Permit), part(k.Held), part(k.Grant), k.Longest)
+			part(k.waited()), part(k.Due), part(k.Capacity), part(k.Permit), part(k.Held), part(k.Grant), k.Longest)
 	}
 	t.Logf("turns: slices ended %d", ended)
 }

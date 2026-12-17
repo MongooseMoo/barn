@@ -77,35 +77,25 @@ func TestRunnableTurn(t *testing.T) {
 		name           string
 		input          bool // other connections keep sending short input
 		programmers    int  // who the long slices and the command run as
-		rooms          bool // each task has a room of its own
 		principalLimit int
 	}
 	var variants []variant
 	for _, input := range []bool{false, true} {
 		for _, programmers := range []int{1, workers + 1} {
-			for _, rooms := range []bool{false, true} {
-				for _, limit := range []int{0, 1} {
-					name := "quiet"
-					if input {
-						name = "short input"
-					}
-					name += map[bool]string{false: ", one room", true: ", many rooms"}[rooms]
-					name += map[bool]string{false: ", one programmer", true: ", many programmers"}[programmers > 1]
-					name += map[bool]string{false: "", true: ", principal limit one"}[limit == 1]
-					variants = append(variants, variant{name, input, programmers, rooms, limit})
+			for _, limit := range []int{0, 1} {
+				name := "quiet"
+				if input {
+					name = "short input"
 				}
+				name += map[bool]string{false: ", one programmer", true: ", many programmers"}[programmers > 1]
+				name += map[bool]string{false: "", true: ", principal limit one"}[limit == 1]
+				variants = append(variants, variant{name, input, programmers, limit})
 			}
 		}
 	}
 	for _, test := range variants {
 		t.Run(test.name, func(t *testing.T) {
 			rt, released, ran := turnRuntime(t, config.Options{AdmissionPrincipalLimit: test.principalLimit}, workers)
-			rt.scheduler.affinity = func(t *Task) AffinityKey {
-				if test.rooms {
-					return AffinityKey{AffinityRoom, types.ObjID(100 + t.ID%1000)}
-				}
-				return AffinityKey{AffinityRoom, 100}
-			}
 			programmer := func(n int) types.ObjID { return types.ObjID(2 + n%test.programmers) }
 			passes, stop := driveReadyTasks(rt)
 			defer stop()
@@ -165,44 +155,34 @@ func TestRunnableTurn(t *testing.T) {
 	}
 }
 
-// A task whose permit arrives after the last worker, or its own room, was
-// taken must run while that work goes on.
-func TestRunnableTurnParkedGrant(t *testing.T) {
-	for _, test := range []struct {
-		name    string
-		workers int
-	}{{"last worker", 1}, {"busy room", 4}} {
-		t.Run(test.name, func(t *testing.T) {
-			rt := newRuntimeWithWorkerCount(newConflictTestStore(t), config.Options{AdmissionLimit: 1}, test.workers)
-			defer rt.Stop()
-			room := AffinityKey{AffinityRoom, 1}
-			rt.scheduler.affinity = func(*Task) AffinityKey { return room }
-			held, err := rt.enterInput(0, false)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer held.Finish()
-			rt.CreateBackgroundTask(0, compileTestProgram(t, rt.registry, "#0.v = 42;"), 0)
-			_, stop := driveReadyTasks(rt)
-			defer stop()
-			waitAdmission(t, rt, 1)
-			_, _ = rt.scheduler.runInput(room, func(cpu *task.CPUWorker) (types.Result, error) {
-				if cpu == nil {
-					t.Error("the input did not take the worker")
-				}
-				start := time.Now()
-				held.Finish()
-				for readRootV(t, rt.store) != 42 {
-					if time.Since(start) > 2*time.Second {
-						t.Errorf("the granted task had no turn in 2 s: %+v", rt.AdmissionStats())
-						return types.Result{}, nil
-					}
-					time.Sleep(100 * time.Microsecond)
-				}
-				t.Logf("the granted task ran after %v", time.Since(start))
-				return types.Result{}, nil
-			})
-		})
+// A task whose permit arrives while the only worker is taken must run beside
+// the slice that has it. The permit must neither wait for that worker nor go
+// back to a queue where longer tasks ask again every quantum.
+func TestGrantedTaskRunsWhileItsWorkerIsTaken(t *testing.T) {
+	rt, released, ran := turnRuntime(t, config.Options{AdmissionLimit: 2}, 1)
+	held, err := rt.enterInput(0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Finish()
+	_, stop := driveReadyTasks(rt)
+	defer stop()
+	defer released.Store(true)
+	rt.CreateBackgroundTask(2, compileTestProgram(t, rt.registry, "await_release();"), 0)
+	for deadline := time.Now().Add(5 * time.Second); rt.AdmissionStats().Active < 2; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the slice never took the worker")
+		}
+	}
+	rt.CreateBackgroundTask(3, compileTestProgram(t, rt.registry, "command_reply();"), 0)
+	waitAdmission(t, rt, 1)
+	start := time.Now()
+	held.Finish()
+	select {
+	case <-ran:
+		t.Logf("the granted task ran after %v", time.Since(start))
+	case <-time.After(2 * time.Second):
+		t.Errorf("the granted task had no turn in 2 s: %+v", rt.AdmissionStats())
 	}
 }
 
