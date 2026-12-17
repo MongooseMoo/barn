@@ -18,7 +18,7 @@ flowchart LR
     W[WIT contract + implementation] --> C[Standard component.wasm]
     C --> L[Load and validate]
     L --> G[Published generation]
-    G --> F[Fresh guest for each call]
+    G --> F[Guest in fresh state for each call]
     F --> M[MOO result]
 ```
 
@@ -54,12 +54,12 @@ it must match `[a-z][a-z0-9_-]{0,63}`. Export names retain their WIT spelling, s
 ## Start, inspect, replace, unload
 
 ```sh
-barn --db /srv/barn/world.db --wasm-dir /srv/barn/builtins
+barn serve --db /srv/barn/world.db --wasm-dir /srv/barn/builtins
 ```
 
 The same directory can be set with `WASM_DIRECTORY = /srv/barn/builtins` in a
-Barn config file; `--wasm-dir` overrides it. It also works with `--eval` and
-`--eval-file`. With no directory, loading is disabled and `wasm_modules()` is empty.
+Barn config file; `--wasm-dir` overrides it. `barn eval`,
+`toast-check` and `offline-checkpoint` take the flag too. With no directory, loading is disabled and `wasm_modules()` is empty.
 
 Startup admits every `.wasm` file in sorted order and fails if any component is
 invalid. Files must be regular files, not symlinks. Names resolve beneath an
@@ -85,8 +85,11 @@ bounded active calls, and closes resources. Sessions never share modules or stat
 
 Load and unload cross the task's irreversible-effect boundary after the wizard
 check. Pure calls remain transactional: a conflict retry may resolve a newer
-generation. Every call gets a fresh guest, so globals and memory cannot become
-hidden persistent task state. Unloading changes memory, not the operator's files;
+generation. Every call starts from the component's instantiated state, so globals and
+memory cannot become hidden persistent task state. After a call that fully
+succeeded, Barn resets the guest and keeps up to two per module for later calls;
+a guest that trapped, failed or ran past its deadline is closed. A component the
+runtime cannot reset gets a new guest for each call. Unloading changes memory, not the operator's files;
 the directory is loaded again on restart.
 
 All four functions belong to the `barn-extensions` capability and use the usual

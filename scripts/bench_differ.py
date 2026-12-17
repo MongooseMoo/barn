@@ -6,7 +6,7 @@ or scheduler round-trips:
 
   * Toast: WSL emergency mode (``moo -e in.db out.db < script``), one ``;EXPR``
     per line, run as the database wizard.
-  * Barn:  ``barn -eval-file`` (Linux cross-build, run inside the same WSL
+  * Barn:  ``barn eval --file`` (Linux cross-build, run inside the same WSL
     distribution so both engines share an OS and allocator story).
 
 Each workload is wrapped as::

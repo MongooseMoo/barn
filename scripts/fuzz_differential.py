@@ -11,7 +11,7 @@ decodes it and renders the program with internal/fuzzseed, its string pieces
 spelled in ASCII (fuzzseed.ASCIISource), and each row keeps the choice bytes (hex) with
 the rendered source. Each directory is one lane with its own counts; a record
 neither form decodes is excluded as undecodable. It runs every program through both
-engines with bench_differ's lanes (Barn ``-eval-file``, Toast emergency mode),
+engines with bench_differ's lanes (Barn ``eval --file``, Toast emergency mode),
 one process per CHUNK programs per engine, each on a fresh copy of the
 database and killed by the harness when it outruns its bound (see
 run_bounded).  Each program becomes one input line::
@@ -197,7 +197,7 @@ def oracle_missing_re(names) -> re.Pattern | None:
 RESULT_RE = re.compile(r'=> \{"(F\d{5})", "(value|compile|raised)", (.*)\}', re.DOTALL)
 # Lines that begin one record of engine output. Any other line continues the
 # record before it (a printed string can hold a newline) or, before the first
-# record, is Toast's banner. Barn's -eval-file prints one record per input
+# record, is Toast's banner. Barn's eval --file prints one record per input
 # (dbtool.EvalFile), plus "-- skipped" for the empty last line; Toast prints
 # one "=> ..." per input (server.cc emergency_mode), notify() output as
 # "#N <- ..." (server.cc emergency_notify), and "Bye." on quit.

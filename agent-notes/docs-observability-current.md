@@ -5,12 +5,12 @@
 Q: "Please ensure the documentation on the metrics and that sort of thing are up
 to date?" Every statement in the living docs about metrics, the debug and
 operator HTTP endpoints, logs, tracing and profiling matches master, and what is
-missing is added. Committed on `docs/observability-current`. A push or PR was
-not ordered.
+missing is added. Committed on `docs/observability-current`. Q then ordered
+"push/pr".
 
 ## State
 
-Done and committed on `docs/observability-current`; not pushed.
+Merged to master as PR 2317.
 
 - `docs/operator-http.md`: added every Prometheus series, label value and
   bucket, every debug route and every expvar counter.
@@ -42,4 +42,5 @@ server's `/metrics` and `/debug/vars`; `go test ./cmd/barn ./internal/app` passe
 
 ## Next step
 
-Push and open the PR when Q orders it.
+None here. The wider documentation pass continues on `docs/living-docs-current`;
+its note is `agent-notes/docs-living-docs-current.md`.

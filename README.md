@@ -102,6 +102,28 @@ Common `barn serve` flags:
 | `--replay-capture` | Save eligible failed commands for `barn replay`; see [the diagnostics guide](docs/workload-diagnostics.md#offline-replay-of-failed-commands) |
 | `--trace` | Trace calls, returns and connections to stderr; see [the tracing guide](docs/TRACING.md) |
 
+The `--config` file holds one `KEY = VALUE` per line; `#` starts a comment line.
+An unknown or repeated key stops startup.
+
+| Option | Default | Purpose |
+|--------|---------|---------|
+| `OUTBOUND_NETWORK` | `1` | Allow `open_network_connection()` and `curl()` |
+| `OUTBOUND_ALLOWLIST` | empty | Private addresses `curl()` may still reach; see [the builtin guide](docs/builtin-descriptors.md#default-policy) |
+| `BUILTIN_CAPABILITIES` | all | Builtin families to register; same guide |
+| `PROMOTE_NUMBERS` | `0` | Mixed integer and float arithmetic, as Mongoose's ToastStunt build does |
+| `VALID_INCARNATION` | `0` | Two-argument `valid(object, incarnation)` from Mongoose's fork |
+| `PROTECT_WAIF_SLOTS` | `0` | Keep object numbers reserved while a WAIF's owner or class refers to them |
+| `WASM_DIRECTORY` | empty | Same as `--wasm-dir` |
+| `SQLITE_CACHE_KIB` | `262144` | Page cache for each `sqlite_open()` handle |
+| `WEBSOCKET_COMPRESSION` | `0` | Accept per-message compression on WebSocket listeners, about 1.2 MB per connection |
+| `CONFLICT_CENSUS` | `0` | Record the writer and reader behind each lost commit; costs time and memory |
+| `ADMISSION_LIMIT` | `GOMAXPROCS` | Task slices that run at once |
+| `ADMISSION_PRINCIPAL_LIMIT` | same as the limit | Slices one principal may hold at once |
+| `ADMISSION_INPUT_WEIGHT` | `3` | Share of service for input, against background work |
+| `ADMISSION_BACKGROUND_WEIGHT` | `1` | Share of service for background work |
+| `ADMISSION_ANONYMOUS_WEIGHT`, `ADMISSION_SYSTEM_WEIGHT` | `1` | Shares for connections not logged in and for system work |
+| `ADMISSION_COMMAND_YIELD_MS` | `0` | Described above |
+
 `bin/barn help` lists every command and `bin/barn <command> --help` every flag.
 Every tool prints its version and git revision with `--version` or `-V`.
 
@@ -135,6 +157,7 @@ one; the steps are in `docs/going-back-to-toast.md`.
 | `moo_client` | Sends commands to a running server (`-c`/`--cmd`, `-f`/`--file`) |
 | `barn_logs` | Reads Barn's run logs; `barn_logs --level error` shows what failed, `--group` counts repeated tracebacks, `--runtime` and `--contention` summarize diagnostics |
 | `toast_oracle` | Runs an expression on a ToastStunt binary (`--bin`, `--db`) |
+| `moo-fuzz-source` | Prints the MOO program a structured fuzz target generates from its choice bytes |
 | `mongoose_tz` | Mongoose's timezone helper program, for Windows |
 
 ## Development
@@ -147,7 +170,8 @@ make conformance     # Linux or WSL: the managed conformance suite
 `make conformance` needs a checkout of
 [moo-conformance-tests](https://github.com/MongooseMoo/moo-conformance-tests)
 next to this one and [uv](https://docs.astral.sh/uv/). On Windows,
-`scripts/run-conformance.ps1` does the same job:
+`scripts/run-conformance.ps1` runs the packaged tests against a Windows Barn. It
+passes no server profile or Toast manifest, so it does not replace the managed run:
 
 ```powershell
 .\scripts\run-conformance.ps1 -Build -Binary .\bin\barn.exe -SourceDb .\Test_conf.db -RunDb .\Test_run.db -Port 7788

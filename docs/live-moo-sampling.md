@@ -8,14 +8,15 @@ Two tools answer different measurement questions.
 
 ## Passive observations on the current binary
 
-From this worktree:
+From the Barn checkout:
 
 ```powershell
 python scripts/sample_live_moo.py --duration 5 --interval 0.05 --out .tmp/active-verbs.json
 ```
 
-The default target is the known production binary, pinned by SHA-256 and source
-revision. It needs process-memory read permission (normally root on this host),
+The default target is the production binary of 2026-10-13, pinned by SHA-256 and
+source revision (d80a17c). For a server running another build, pass its
+`--source-dir`, `--source-revision` and `--expected-exe-sha256`. It needs process-memory read permission (normally root on this host),
 matching clean source/build headers and a compiler. It compiles a tiny layout
 helper in a temporary directory, reads interpreter metadata through read-only
 procfs, and checks task/frame/name identity repeatedly. No debugger, signal,

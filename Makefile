@@ -57,7 +57,7 @@ test-v:
 
 # Start server on default port (7777)
 run: build
-	./$(BIN)/barn$(EXE) -db Test.db -port 7777
+	./$(BIN)/barn$(EXE) serve --db Test.db --port 7777
 
 # Build only Barn for the managed server lifecycle; the harness copies fixtures.
 conformance-build:
