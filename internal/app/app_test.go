@@ -198,3 +198,30 @@ func TestRunInspectionRefusesPendingCheckpointPublication(t *testing.T) {
 		})
 	}
 }
+
+func TestRunReplayCaptureStartsWithLoadedRuntime(t *testing.T) {
+	source, err := os.ReadFile(filepath.Join("..", "..", "Test_fresh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := t.TempDir()
+	cfg := DefaultConfig()
+	cfg.DatabasePath = filepath.Join(directory, "x.db")
+	if err := os.WriteFile(cfg.DatabasePath, source, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.LogDir = directory
+	cfg.Listen = []string{"tcp://127.0.0.1:0"}
+	cfg.DebugAddr, cfg.OperatorAddr = "off", "off"
+	cfg.ReplayCapture = true
+	loaded := errors.New("loaded")
+	cfg.AfterLoad = func(*server.Server) error {
+		if _, err := os.Stat(filepath.Join(directory, "replay")); err != nil {
+			t.Errorf("replay capture is not configured after the load: %v", err)
+		}
+		return loaded
+	}
+	if err := Run(context.Background(), cfg, &bytes.Buffer{}, &bytes.Buffer{}); !errors.Is(err, loaded) {
+		t.Fatalf("Run error = %v, want %v", err, loaded)
+	}
+}

@@ -402,12 +402,6 @@ func Run(ctx context.Context, cfg Config, out, errOut io.Writer) error {
 		state.Failed()
 		return fmt.Errorf("create server: %w", err)
 	}
-	if cfg.ReplayCapture {
-		if err := srv.Runtime().EnableReplayCapture(cfg.LogDir); err != nil {
-			state.Failed()
-			return fmt.Errorf("configure replay capture: %w", err)
-		}
-	}
 	build := buildinfo.Current()
 	operatorMetrics := metrics.NewOperator(build.String, build.Revision, srv.TaskCounts, srv.ConnectionCounts)
 	srv.SetMetrics(operatorMetrics)
@@ -462,6 +456,12 @@ func Run(ctx context.Context, cfg Config, out, errOut io.Writer) error {
 	if err := srv.LoadDatabase(); err != nil {
 		state.Failed()
 		return fmt.Errorf("load database: %w", err)
+	}
+	if cfg.ReplayCapture {
+		if err := srv.Runtime().EnableReplayCapture(cfg.LogDir); err != nil {
+			state.Failed()
+			return fmt.Errorf("configure replay capture: %w", err)
+		}
 	}
 	if cfg.AfterLoad != nil {
 		if err := cfg.AfterLoad(srv); err != nil {
