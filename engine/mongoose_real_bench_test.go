@@ -26,6 +26,8 @@ package engine
 //   BARN_MONGOOSE_RATE        aggregate scheduled commands/s (default unpaced)
 //   BARN_MONGOOSE_FLIGHT_RECORDER=1 records the Go trace window without writing snapshots
 //   BARN_MONGOOSE_COMPLETION_TIMEOUT terminal-drain deadline per command (default 10s)
+//   BARN_MONGOOSE_PRINCIPAL_LIMIT task slices one programmer may run at once
+//                             (default no limit; profiles/barn/mongoose-outbound-off.conf sets 1)
 //   BARN_MONGOOSE_PROMOTE     "0" disables PROMOTE_NUMBERS (default ON, as deployed)
 //   BARN_MONGOOSE_STALE_READS non-empty samples the clock at property reads, so the
 //                             census can say which losses read an already-stale slot
@@ -656,6 +658,7 @@ type forkService struct {
 type forkSample struct {
 	lag                        []time.Duration
 	completed, killed, overdue int
+	held                       int // first dispatches a command was waiting for
 	oldest                     time.Duration
 }
 
@@ -688,6 +691,9 @@ func (s *forkService) observe(rt *Runtime) {
 			lag := max(0, time.Since(due))
 			s.mu.Lock()
 			if s.active {
+				if holdsCommand(t) {
+					sample.held++
+				}
 				sample.lag = append(sample.lag, lag)
 			}
 			s.mu.Unlock()
@@ -737,8 +743,8 @@ func (s *forkService) end(t *testing.T, rt *Runtime) {
 		if n := len(sample.lag); n > 0 {
 			p99 = latStr(sample.lag[(99*n-1)/100])
 		}
-		t.Logf("fork service %s first_dispatch=%d p99_late=%s completed=%d killed=%d overdue=%d oldest=%s",
-			verb, len(sample.lag), p99, sample.completed, sample.killed, sample.overdue, latStr(sample.oldest))
+		t.Logf("fork service %s first_dispatch=%d held_command=%d p99_late=%s completed=%d killed=%d overdue=%d oldest=%s",
+			verb, len(sample.lag), sample.held, p99, sample.completed, sample.killed, sample.overdue, latStr(sample.oldest))
 	}
 }
 
@@ -849,6 +855,13 @@ func TestMongooseRealWorkload(t *testing.T) {
 	// Strict arithmetic manufactures per-look E_TYPE storms this database's code
 	// never sees in production. Default ON; BARN_MONGOOSE_PROMOTE=0 for strict.
 	opts := config.Options{PromoteNumbers: os.Getenv("BARN_MONGOOSE_PROMOTE") != "0"}
+	if v := os.Getenv("BARN_MONGOOSE_PRINCIPAL_LIMIT"); v != "" {
+		limit, err := strconv.Atoi(v)
+		if err != nil || limit < 1 {
+			t.Fatalf("BARN_MONGOOSE_PRINCIPAL_LIMIT=%q must be a positive integer", v)
+		}
+		opts.AdmissionPrincipalLimit = limit
+	}
 	s := newRuntimeWithRegistry(store, opts, runtime.GOMAXPROCS(0), registry)
 	var service forkService
 	service.observe(s)

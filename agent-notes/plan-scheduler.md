@@ -65,6 +65,25 @@ Order design, not built. Hypothesis: the larger cost is running tasks together t
 
 Earlier attempts differ in when the task waits. experiments/2026-10-05-loser-property-reservation.md made a task already running wait for a property (459.6 to 428.1 commands/s, shorter tail), and the September hot lock did the same (421 to 132/s per the memory note). Neither chose a different task to start. The first record also warns that where every task writes the same property, ordering only decides who waits. ReserveConflicts in db/store/store_retry_keys.go already keeps the lost keys of a retrying slice, so the data exists.
 
+## Paired runs, master b8804810 against d2e181e4, 2026-12-17
+
+WakeParallel.db, synthetic residents, 15 s warmup, 30 s measured, order base new new base. Logs: /tmp/barn-capacity-1216/ready-index/logs in Debian.
+
+| players | build | commands/s | failed | say ok | deliveries (:_head) completed | overdue | _after completed | set_wakeup completed |
+|---|---|---|---|---|---|---|---|---|
+| 8 | master | 114, 123 | 0, 0 | 1035, 1120 | 301, 258 | 1758, 1840 | 127, 74 | 66, 56 |
+| 8 | branch | 324, 303 | 0, 0 | 2884, 2689 | 291, 377 | 4691, 4468 | 49, 50 | 31, 65 |
+| 32 | master | 129, 139 | 0, 0 | 1188, 1276 | 71, 79 | 2791, 2941 | 31, 26 | 8, 5 |
+| 32 | branch | 311, 298 | 1592, 1147 | 1661, 1873 | 78, 91 | 4818, 4831 | 34, 37 | 28, 22 |
+| 64 | master | 141, 150 | 0, 0 | 1269, 1373 | 22, 24 | 3088, 3080 | 14, 18 | 0, 0 |
+| 64 | branch | 347, 185 | 2478, 726 | 1335, 1218 | 43, 35 | 4872, 4880 | 34, 16 | 11, 5 |
+
+- Not a win. The branch accepts more commands while their deliveries are not run. At 5000 queued tasks (queued_task_limit) say raises E_QUOTA. Master has the same starvation and only fills the queue more slowly.
+- The second 64-player branch run lost 8100 attempts and 6m05s to retries. Not explained.
+- Do not open the PR on these numbers.
+- The benchmark never set ADMISSION_PRINCIPAL_LIMIT. profiles/barn/mongoose-outbound-off.conf sets 1. BARN_MONGOOSE_PRINCIPAL_LIMIT now does that.
+- Hypothesis: the deliveries that do run are those a command waits for (p99 lateness 0.3 s at 8 players while the oldest overdue is 46 s), and the rest are charged to #13505, whose service debt ranks behind every player. held.sh counts held_command per verb at limits 16 and 1 to test it.
+
 ## Surprises
 
 A waiting task can become blocked without changing: a delayed fork it started comes due. The comparison test found this. holdBlockedBacklogLocked takes such a task back.
@@ -74,4 +93,4 @@ engine/task_manager.go withBackgroundQueueSlot runs enqueue while holding queueA
 
 ## Next step
 
-The paired runs of master and this branch at 8, 32 and 64 players are writing to /tmp/barn-capacity-1216/ready-index/logs in Debian (run.sh there). Compare them, open the PR with the result, then measure key overlap between colliding physics tasks. Do not push while they run: CI shares the host.
+Read logs/held-*.txt. Then fix who a delivery is charged to or how it is ordered, so that completed deliveries keep up with completed says, with physics no slower than master. Collision-aware order follows on that baseline.
