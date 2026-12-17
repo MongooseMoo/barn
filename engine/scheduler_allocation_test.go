@@ -51,6 +51,35 @@ func TestSchedulerWaitingCancellationUsesCurrentOwner(t *testing.T) {
 	}
 }
 
+// A commit that kills a task holds a permit, so it must not wait for a scan.
+func TestKillDuringAScanLeavesTheHeapWithoutWaiting(t *testing.T) {
+	s := newScheduler(1, func(*Task) bool { return true }, func(*Task) error { return nil })
+	t.Cleanup(s.Stop)
+	now := time.Now()
+	later := now.Add(time.Hour)
+	target, sibling := testTask(1, later), testTask(2, later)
+	s.Enqueue(target)
+	s.Enqueue(sibling)
+	received(s)
+	s.mu.Lock()
+	killed := make(chan struct{})
+	go func() {
+		target.Kill()
+		close(killed)
+	}()
+	select {
+	case <-killed:
+	case <-time.After(5 * time.Second):
+		t.Error("killing a task waited for the scan")
+	}
+	s.mu.Unlock()
+	<-killed
+	received(s)
+	if target.waiting.Load() != nil || s.waiting.Len() != 1 || s.waiting.Peek() != sibling {
+		t.Fatalf("%d tasks wait, want only the sibling", s.waiting.Len())
+	}
+}
+
 func BenchmarkSchedulerWaitingStorage(b *testing.B) {
 	b.Run("requeue", func(b *testing.B) {
 		s := newScheduler(1, func(*Task) bool { return true }, func(*Task) error { return nil })

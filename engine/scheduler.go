@@ -277,8 +277,17 @@ func (s *scheduler) pushWaitingLocked(t *Task) {
 	heap.Push(&s.waiting, t)
 }
 
+// removeWaiting takes a finished task out of the heap. A commit that kills a
+// task calls it while holding a permit, so it does not wait for a scan:
+// receiveLocked drops a finished task, and until then every scan passes it by,
+// as it must between the kill and this call.
 func (s *scheduler) removeWaiting(t *Task) {
-	s.mu.Lock()
+	if !s.mu.TryLock() {
+		s.inboxMu.Lock()
+		defer s.inboxMu.Unlock()
+		s.inbox = append(s.inbox, t)
+		return
+	}
 	defer s.mu.Unlock()
 	if t.waiting.Load() == s {
 		heap.Remove(&s.waiting, t.waitingMark.index)

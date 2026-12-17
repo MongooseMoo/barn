@@ -285,14 +285,21 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	vmStarted := time.Now()
 	slice.suffixStart = vmStarted
 	startTicks := slice.sliceEntryTicks
-	slice.bcVM, result, launchErr = s.launchSlice(t, ctx, slice.bcVM, slice, attempt, startTicks, started, execReadyAt, &lagInfo, gate)
-	if launchErr == nil {
-		t.Result = result
-		// Handle fork yields: create child tasks and resume parent. The parent
-		// runs on after each fork, so sample both wall time and ticks after.
-		result = s.drainForks(&t.State, slice.bcVM, result)
-		t.Result = result
-	}
+	func() {
+		// The VM leaves and re-enters at every fork. Reading the thread's CPU
+		// clock is a system call, so measure the whole run as one interval.
+		if t.BeginCPUExecution() {
+			defer t.EndCPUExecution()
+		}
+		slice.bcVM, result, launchErr = s.launchSlice(t, ctx, slice.bcVM, slice, attempt, startTicks, started, execReadyAt, &lagInfo, gate)
+		if launchErr == nil {
+			t.Result = result
+			// Handle fork yields: create child tasks and resume parent. The parent
+			// runs on after each fork, so sample both wall time and ticks after.
+			result = s.drainForks(&t.State, slice.bcVM, result)
+			t.Result = result
+		}
+	}()
 	vmElapsed := time.Since(vmStarted)
 	var attemptTicks int64
 	if slice.bcVM != nil {
