@@ -42,4 +42,5 @@ server's `/metrics` and `/debug/vars`; `go test ./cmd/barn ./internal/app` passe
 
 ## Next step
 
-None.
+None here. The wider documentation pass continues on `docs/living-docs-current`;
+its note is `agent-notes/docs-living-docs-current.md`.
