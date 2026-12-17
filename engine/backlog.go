@@ -1,7 +1,7 @@
 package engine
 
 import (
-	"math"
+	"cmp"
 	"slices"
 	"sort"
 	"time"
@@ -134,18 +134,28 @@ const (
 	stopVisiting
 )
 
-// each visits the waiting tasks in dispatch order. skip drops the rest of a
-// lane. visit may remove the task it is given.
+// laneVisit is a lane and how far a visit has come in it.
+type laneVisit struct {
+	*backlogLane
+	next int
+}
+
+func (v laneVisit) sequence() int64 { return v.tasks[v.next].backlogMark.sequence }
+
+// each visits the waiting tasks in dispatch order. It leaves out the lanes of a
+// key while skip holds for it. Only starting a task may change skip's answer,
+// and only for that task's key, from false to true. visit may remove the task
+// it is given.
 func (b *backlog) each(controller *admission.Controller, skip func(admission.Key) bool, visit func(*Task) backlogStep) {
-	lanes := make([]*backlogLane, 0, len(b.lanes))
+	lanes := make([]laneVisit, 0, len(b.lanes))
 	for _, lane := range b.lanes {
-		lanes = append(lanes, lane)
+		if !skip(lane.key.Key) {
+			lanes = append(lanes, laneVisit{backlogLane: lane})
+		}
 	}
 	// Lanes whose principals rank equally are merged by sequence below. Start
 	// from a fixed order so that the ranking sees the same input every time.
-	slices.SortFunc(lanes, func(x, y *backlogLane) int {
-		return int(x.tasks[0].backlogMark.sequence - y.tasks[0].backlogMark.sequence)
-	})
+	slices.SortFunc(lanes, func(x, y laneVisit) int { return cmp.Compare(x.sequence(), y.sequence()) })
 	groups := [][]int{make([]int, len(lanes))}
 	for i := range lanes {
 		groups[0][i] = i
@@ -157,33 +167,33 @@ func (b *backlog) each(controller *admission.Controller, skip func(admission.Key
 		}
 		groups = controller.Groups(keys)
 	}
+	var merged []laneVisit
 	for _, group := range groups {
-		next := make([]int, len(group))
-		for {
-			best := -1
-			for i, n := range group {
-				lane := lanes[n]
-				if next[i] >= len(lane.tasks) || skip(lane.key.Key) {
-					continue
-				}
-				if best < 0 || lane.tasks[next[i]].backlogMark.sequence < lanes[group[best]].tasks[next[best]].backlogMark.sequence {
-					best = i
-				}
-			}
-			if best < 0 {
-				break
-			}
-			lane := lanes[group[best]]
-			t := lane.tasks[next[best]]
-			switch visit(t) {
-			case stopVisiting:
+		// The lane with the earliest next task stays first.
+		slices.Sort(group)
+		merged = merged[:0]
+		for _, n := range group {
+			merged = append(merged, lanes[n])
+		}
+		for len(merged) != 0 {
+			v := &merged[0]
+			lane, t := v.backlogLane, v.tasks[v.next]
+			step := visit(t)
+			if step == stopVisiting {
 				return
-			case leaveLane:
-				next[best] = math.MaxInt
-			case nextTask:
-				if t.backlogMark.lane == lane {
-					next[best]++
-				}
+			}
+			if t.backlogMark.lane == lane {
+				v.next++
+			} else if skip(lane.key.Key) {
+				merged = slices.DeleteFunc(merged, func(v laneVisit) bool { return v.key.Key == lane.key.Key })
+				continue
+			}
+			if step == leaveLane || v.next >= len(lane.tasks) {
+				merged = slices.Delete(merged, 0, 1)
+				continue
+			}
+			for i := 1; i < len(merged) && merged[i].sequence() < merged[i-1].sequence(); i++ {
+				merged[i-1], merged[i] = merged[i], merged[i-1]
 			}
 		}
 	}
