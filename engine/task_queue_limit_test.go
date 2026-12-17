@@ -48,9 +48,11 @@ func BenchmarkForkQueueSlot(b *testing.B) {
 		b.Fatal(code)
 	}
 	m := NewTaskManager()
-	for i := range 4096 {
+	// Two programmers, so the server as a whole is past the limit of each.
+	for i := range 9000 {
 		child := NewTask(int64(i+1), 0, 1000, 1)
 		child.Kind = task.TaskForked
+		child.Programmer = types.ObjID(i % 2)
 		child.SetState(task.TaskQueued)
 		m.RegisterTask(child)
 	}

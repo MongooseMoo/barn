@@ -317,6 +317,19 @@ func (tx *StoreTxn) StagedTaskRow(id int64) (TaskRow, bool) {
 	return tx.taskWrites.get(id)
 }
 
+// VisitStagedTaskEnds visits the tasks this transaction has staged an end for.
+// Like StagedTaskRow it records no read.
+func (tx *StoreTxn) VisitStagedTaskEnds(visit func(id int64)) {
+	if tx == nil {
+		return
+	}
+	for id, row := range tx.taskWrites.all {
+		if !row.Live() {
+			visit(id)
+		}
+	}
+}
+
 // VisitStagedTaskRowValues visits the value of every task row this
 // transaction has staged and not yet published. A resume() value waits there
 // until the commit hands it to the resumed task, so it is a GC root of the

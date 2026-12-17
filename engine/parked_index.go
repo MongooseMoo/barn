@@ -101,6 +101,9 @@ func (t *Task) TaskChanged() {
 	}
 	m.unfinishedMu.Lock()
 	defer m.unfinishedMu.Unlock()
+	if m.unfinished[t.ID] == t {
+		m.forks.place(t)
+	}
 	if m.parked.unfile(t) && m.unfinished[t.ID] == t {
 		m.parked.awake[t.ID] = t
 	}

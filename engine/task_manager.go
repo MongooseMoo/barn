@@ -26,6 +26,7 @@ type TaskManager struct {
 	unfinishedMu sync.Mutex
 	unfinished   map[int64]*Task
 	parked       parkedIndex
+	forks        forkCounts
 
 	// readingMu is a leaf lock like unfinishedMu. Cached queue sequence
 	// allows input lookup without acquiring the locks of waiting tasks.
@@ -84,6 +85,7 @@ func NewTaskManager() *TaskManager {
 		tasks:           make(map[int64]*Task),
 		unfinished:      make(map[int64]*Task),
 		parked:          parkedIndex{awake: make(map[int64]*Task)},
+		forks:           forkCounts{waiting: make(map[types.ObjID]int), others: make(map[*Task]struct{})},
 		scheduleChanged: make(chan struct{}, 1),
 	}
 }
@@ -179,10 +181,12 @@ func (m *TaskManager) noteFinished(t *Task, finished bool) {
 	defer m.unfinishedMu.Unlock()
 	if !finished {
 		m.unfinished[t.ID] = t
+		m.forks.place(t)
 		wake, parked := t.ParkedWake()
 		m.parked.place(t, wake, parked)
 	} else if m.unfinished[t.ID] == t {
 		delete(m.unfinished, t.ID)
+		m.forks.remove(t)
 		m.parked.remove(t)
 	}
 }
@@ -273,17 +277,8 @@ func (m *TaskManager) Snapshot() []*Task {
 // they outnumber live ones a hundred to one, so a scheduling scan must not walk
 // them: this reads the index and takes no task lock.
 func (m *TaskManager) Unfinished() []*Task {
-	return m.unfinishedIfAtLeast(0)
-}
-
-// Every counted background task is unfinished. Below the quota even
-// counting every task for one programmer cannot exhaust it.
-func (m *TaskManager) unfinishedIfAtLeast(minimum int) []*Task {
 	m.unfinishedMu.Lock()
 	defer m.unfinishedMu.Unlock()
-	if len(m.unfinished) < minimum {
-		return nil
-	}
 	tasks := make([]*Task, 0, len(m.unfinished))
 	for _, t := range m.unfinished {
 		tasks = append(tasks, t)
@@ -322,30 +317,50 @@ func (m *TaskManager) GetQueuedTasks() []*task.State {
 	return tasks
 }
 
+// withBackgroundQueueSlot runs enqueue if programmer may queue another
+// background task. Every fork and suspension on the server takes this lock, so
+// nothing here visits the waiting forks, of which there can be thousands.
 func (m *TaskManager) withBackgroundQueueSlot(txn *dbstore.StoreTxn, programmer types.ObjID, enqueue func()) bool {
-	limit := builtins.QueuedTaskLimit(txn, programmer)
-	m.queueAdmission.Lock()
-	defer m.queueAdmission.Unlock()
+	limit := int(builtins.QueuedTaskLimit(txn, programmer))
 	if limit == 0 {
 		return false
 	}
-	if limit >= 0 {
+	m.queueAdmission.Lock()
+	defer m.queueAdmission.Unlock()
+	if limit > 0 {
 		defer txn.ObserveTaskQueue()()
-		for _, t := range m.unfinishedIfAtLeast(int(limit)) {
-			if owner, queued := t.BackgroundQueueOwner(); !queued || owner != programmer {
-				continue
-			}
-			if row, staged := txn.StagedTaskRow(t.ID); staged && !row.Live() {
-				continue // The calling attempt already killed this task.
-			}
-			limit--
-			if limit == 0 {
-				return false
-			}
+		if m.backgroundQueueFull(txn, programmer, limit) {
+			return false
 		}
 	}
 	enqueue()
 	return true
+}
+
+func (m *TaskManager) backgroundQueueFull(txn *dbstore.StoreTxn, programmer types.ObjID, limit int) bool {
+	queued, others := m.forks.count(&m.unfinishedMu, programmer, limit)
+	if others == nil {
+		return false
+	}
+	// Tasks the calling attempt has already killed do not count.
+	txn.VisitStagedTaskEnds(func(id int64) {
+		if t := m.GetTask(id); t != nil && m.forks.holds(&m.unfinishedMu, t, programmer) {
+			queued--
+		}
+	})
+	for _, t := range others {
+		if queued >= limit {
+			break
+		}
+		if owner, background := t.BackgroundQueueOwner(); !background || owner != programmer {
+			continue
+		}
+		if row, staged := txn.StagedTaskRow(t.ID); staged && !row.Live() {
+			continue
+		}
+		queued++
+	}
+	return queued >= limit
 }
 
 // FindReadingTask returns the oldest suspended task that is read()ing from the

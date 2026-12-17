@@ -735,6 +735,13 @@ func (t *State) ListedByQueuedTasks() bool {
 	return false
 }
 
+// WaitingForkLocked reports whether t is queued as a fork that has not started.
+// BackgroundQueueOwner charges such a task to its Programmer. The caller holds
+// Mu, and every change to the answer ends in changeObserver.
+func (t *State) WaitingForkLocked() bool {
+	return t.Status == TaskQueued && t.Kind == TaskForked && !t.started
+}
+
 // BackgroundQueueOwner reports the programmer charged for a pending background
 // task. Executing tasks and connection input waits are outside this queue.
 func (t *State) BackgroundQueueOwner() (types.ObjID, bool) {
