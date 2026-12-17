@@ -45,3 +45,32 @@ func TestCarryWithoutADispatcherFinishes(t *testing.T) {
 		t.Fatalf("%+v, want the permit returned", stats)
 	}
 }
+
+// Carrying a permit does not start a new quantum: a waiter gets its turn once
+// the command has run for one, however many slices it took.
+func TestCarriedSlicesShareOneQuantum(t *testing.T) {
+	c := New(Options{Limit: 1})
+	scope := c.TryEnter(Key{Principal: 2, Class: Background, Command: true})
+	waiter := c.Enqueue(Key{Principal: 3, Class: Input})
+	go func() {
+		r := <-waiter.Ready()
+		r.Finish(time.Microsecond, 0)
+	}()
+	begun := time.Now()
+	for time.Since(begun) < 2*Quantum {
+		scope.Start()
+		for slice := time.Now(); time.Since(slice) < Quantum/2; {
+			if scope.Yield(nil) != 0 {
+				scope.Finish()
+				return
+			}
+		}
+		scope.AllowCarry()
+		scope.Carry()
+		if !scope.TakeCarried() {
+			t.Fatal("the slice did not carry its permit")
+		}
+	}
+	scope.Finish()
+	t.Errorf("a request waited through %v of carried slices, want at most about %v", time.Since(begun), Quantum)
+}

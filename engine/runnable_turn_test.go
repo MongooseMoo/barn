@@ -38,6 +38,37 @@ func driveReadyTasks(rt *Runtime) (passes *atomic.Int64, stop func()) {
 	return passes, func() { close(quit); <-ended }
 }
 
+// turnRuntime has room for long background slices. slices_over() is true once
+// released is set, await_release() returns then, and command_reply() closes ran.
+func turnRuntime(t *testing.T, options config.Options, workers int) (rt *Runtime, released *atomic.Bool, ran chan struct{}) {
+	store := serverOptionsVerbStore(t, `add_property(#1, "bg_ticks", 1000000000, {player, "r"});`+
+		`add_property(#1, "bg_seconds", 30, {player, "r"});`+
+		`load_server_options();`)
+	released, ran = new(atomic.Bool), make(chan struct{})
+	over := builtins.BuiltinFunc(func(*builtins.Execution, []types.Value) types.Result {
+		if released.Load() {
+			return types.Ok(types.NewInt(1))
+		}
+		return types.Ok(types.NewInt(0))
+	})
+	await := builtins.BuiltinFunc(func(*builtins.Execution, []types.Value) types.Result {
+		for !released.Load() {
+			time.Sleep(time.Millisecond)
+		}
+		return types.Ok(types.NewInt(0))
+	})
+	reply := builtins.BuiltinFunc(func(*builtins.Execution, []types.Value) types.Result {
+		close(ran)
+		return types.Ok(types.NewInt(0))
+	})
+	rt = newTestRuntimeWithWorkersAndBuiltins(t, store, options, workers,
+		testBuiltinSlot("slices_over", 0, 0, nil, &over), testBuiltinSlot("await_release", 0, 0, nil, &await), testBuiltinSlot("command_reply", 0, 0, nil, &reply))
+	if r := rt.CallVerb(1, "go", nil, 2); r.Flow == types.FlowException {
+		t.Fatalf("setup raised %s", r.Error)
+	}
+	return rt, released, ran
+}
+
 // A command continuation that becomes ready while long slices hold every
 // worker must get a turn while they run, not after one of them ends.
 func TestRunnableTurn(t *testing.T) {
@@ -68,26 +99,7 @@ func TestRunnableTurn(t *testing.T) {
 	}
 	for _, test := range variants {
 		t.Run(test.name, func(t *testing.T) {
-			store := serverOptionsVerbStore(t, `add_property(#1, "bg_ticks", 1000000000, {player, "r"});`+
-				`add_property(#1, "bg_seconds", 30, {player, "r"});`+
-				`load_server_options();`)
-			var released atomic.Bool
-			ran := make(chan struct{})
-			over := builtins.BuiltinFunc(func(*builtins.Execution, []types.Value) types.Result {
-				if released.Load() {
-					return types.Ok(types.NewInt(1))
-				}
-				return types.Ok(types.NewInt(0))
-			})
-			reply := builtins.BuiltinFunc(func(*builtins.Execution, []types.Value) types.Result {
-				close(ran)
-				return types.Ok(types.NewInt(0))
-			})
-			rt := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{AdmissionPrincipalLimit: test.principalLimit}, workers,
-				testBuiltinSlot("slices_over", 0, 0, nil, &over), testBuiltinSlot("command_reply", 0, 0, nil, &reply))
-			if r := rt.CallVerb(1, "go", nil, 2); r.Flow == types.FlowException {
-				t.Fatalf("setup raised %s", r.Error)
-			}
+			rt, released, ran := turnRuntime(t, config.Options{AdmissionPrincipalLimit: test.principalLimit}, workers)
 			rt.scheduler.affinity = func(t *Task) AffinityKey {
 				if test.rooms {
 					return AffinityKey{AffinityRoom, types.ObjID(100 + t.ID%1000)}
@@ -191,5 +203,110 @@ func TestRunnableTurnParkedGrant(t *testing.T) {
 				return types.Result{}, nil
 			})
 		})
+	}
+}
+
+// Commands of one programmer ask for a permit one at a time. Once one has its
+// permit the next must ask, though nothing ends and no input arrives.
+func TestGrantLetsTheNextCommandAsk(t *testing.T) {
+	const workers = 2
+	rt, released, ran := turnRuntime(t, config.Options{}, workers)
+	_, stop := driveReadyTasks(rt)
+	defer stop()
+	defer released.Store(true)
+	long := compileTestProgram(t, rt.registry, "while (!slices_over()) endwhile")
+	for range workers {
+		rt.CreateBackgroundTask(2, long, 0)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for rt.AdmissionStats().Active < workers {
+		if time.Now().After(deadline) {
+			t.Fatalf("long slices never filled the pool: %+v", rt.AdmissionStats())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	rt.scheduler.mu.Lock() // no scan sees one command without the other
+	for _, program := range []string{"while (!slices_over()) endwhile", "command_reply();"} {
+		rt.GetTask(rt.CreateBackgroundTask(3, compileTestProgram(t, rt.registry, program), 0)).FromCommand = true
+	}
+	rt.scheduler.mu.Unlock()
+	start := time.Now()
+	select {
+	case <-ran:
+		t.Logf("the second command ran after %v", time.Since(start))
+	case <-time.After(2 * time.Second):
+		t.Errorf("the second command had no turn in 2 s: %+v", rt.AdmissionStats())
+	}
+}
+
+// A command that waits because its programmer has no turn left holds no worker
+// back from other programmers. Its programmer's slice is inside a builtin, so
+// it cannot lend its permit.
+func TestWaitingCommandLeavesTheWorkerToOthers(t *testing.T) {
+	rt, released, ran := turnRuntime(t, config.Options{AdmissionPrincipalLimit: 1}, 2)
+	_, stop := driveReadyTasks(rt)
+	defer stop()
+	defer released.Store(true)
+	rt.CreateBackgroundTask(2, compileTestProgram(t, rt.registry, "await_release();"), 0)
+	for deadline := time.Now().Add(5 * time.Second); rt.AdmissionStats().Active == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the programmer's slice never started")
+		}
+	}
+	rt.scheduler.mu.Lock()
+	rt.GetTask(rt.CreateBackgroundTask(2, compileTestProgram(t, rt.registry, "return 1;"), 0)).FromCommand = true
+	rt.scheduler.mu.Unlock()
+	waitAdmission(t, rt, 1)
+	rt.CreateBackgroundTask(3, compileTestProgram(t, rt.registry, "command_reply();"), 0)
+	select {
+	case <-ran:
+	case <-time.After(2 * time.Second):
+		t.Errorf("another programmer's task had no turn in 2 s with a worker and a permit free: %+v", rt.AdmissionStats())
+	}
+}
+
+// ADMISSION_LIMIT is how many slices run at once, also above the worker count.
+func TestFreePermitRunsATaskWhileEveryWorkerIsBusy(t *testing.T) {
+	const workers = 2
+	rt, released, ran := turnRuntime(t, config.Options{AdmissionLimit: workers + 2}, workers)
+	_, stop := driveReadyTasks(rt)
+	defer stop()
+	defer released.Store(true)
+	long := compileTestProgram(t, rt.registry, "while (!slices_over()) endwhile")
+	for range workers {
+		rt.CreateBackgroundTask(2, long, 0)
+	}
+	for deadline := time.Now().Add(5 * time.Second); rt.AdmissionStats().Active < workers; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("long slices never filled the pool: %+v", rt.AdmissionStats())
+		}
+	}
+	rt.CreateBackgroundTask(3, compileTestProgram(t, rt.registry, "command_reply();"), 0)
+	select {
+	case <-ran:
+	case <-time.After(2 * time.Second):
+		t.Errorf("a ready task had no turn in 2 s with permits free: %+v", rt.AdmissionStats())
+	}
+}
+
+// A programmer with as many requests waiting as it may have still gets its
+// timers, or its next task comes due unnoticed once a request is granted.
+func TestTimerIsKeptWhileItsProgrammerWaits(t *testing.T) {
+	rt, _, _ := turnRuntime(t, config.Options{AdmissionLimit: 1}, 2)
+	held, err := rt.enterInput(0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Finish()
+	program := compileTestProgram(t, rt.registry, "return 1;")
+	for range backgroundWaiters {
+		rt.CreateBackgroundTask(2, program, 0)
+	}
+	rt.DispatchReady()
+	waitAdmission(t, rt, backgroundWaiters)
+	rt.CreateBackgroundTask(2, program, time.Hour)
+	rt.DispatchReady()
+	if at := rt.NextTaskWake(); at.IsZero() {
+		t.Error("no timer for the programmer's delayed task")
 	}
 }

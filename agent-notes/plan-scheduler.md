@@ -92,7 +92,17 @@ From Claude's own work:
 
 ## State
 
-2026-12-17, evening: PR #2336 (perf/delivery-slot) is open and queued to merge. It lets a ready task ask for a permit while every worker is busy, and a command keep its permit across a yin() commit. Work after it is on perf/ready-sequence, its PR waits for #2336 to merge.
+2026-12-17, night: Plan 2 is in progress on perf/assignment-admission, cut from origin/master after #2340. Everything before it is merged (#2333, #2335 to #2338, #2340). Q ordered: "Please carry out plans/scheduler.md starting with step 2. do it off latest origin/master".
+
+Five ways a ready task still got no turn, or a late one, each with a test that failed on origin/master (engine/runnable_turn_test.go, internal/admission/carry_test.go):
+
+- Commands of one programmer ask for a permit one at a time, and nothing woke the dispatcher when that one got its permit. The second command had no turn in 2 s (TestGrantLetsTheNextCommandAsk).
+- A command waiting for a permit reserved a worker (commandWaiters). Another programmer's task had no turn in 2 s with a worker and a permit free (TestWaitingCommandLeavesTheWorkerToOthers).
+- With ADMISSION_LIMIT above the worker count, free permits went unused while every worker was busy (TestFreePermitRunsATaskWhileEveryWorkerIsBusy). README.md calls that limit the slices that run at once.
+- NextWake dropped the timer of a delayed task while its programmer had as many requests waiting as it may (TestTimerIsKeptWhileItsProgrammerWaits).
+- Each slice carried across a yin() started a new 10 ms quantum, so a waiter sat through several of them (TestCarriedSlicesShareOneQuantum).
+
+Earlier the same day: #2336 lets a ready task ask for a permit while every worker is busy, and a command keep its permit across a yin() commit.
 
 Play at 32 players, two slots, 60 s, alternating, before and after #2336's fix: before 765 and 677 commands/s with 336 and 347 failed, after 733 and 834 with 313 and 0. p99 246 and 246 ms, then 219 and 240 ms. Two pairs show no speed gain beyond the spread. About 4700 to 4900 :_head deliveries were overdue in all four, the oldest 25 to 30 s.
 
