@@ -61,6 +61,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -659,6 +660,7 @@ type forkSample struct {
 	lag                        []time.Duration
 	completed, killed, overdue int
 	held                       int // first dispatches a command was waiting for
+	ran, waiting               map[string]int
 	oldest                     time.Duration
 }
 
@@ -694,6 +696,7 @@ func (s *forkService) observe(rt *Runtime) {
 				if holdsCommand(t) {
 					sample.held++
 				}
+				sample.note(&sample.ran, fmt.Sprintf("%+v player=#%d", backgroundAdmissionKey(t), t.Owner))
 				sample.lag = append(sample.lag, lag)
 			}
 			s.mu.Unlock()
@@ -712,6 +715,13 @@ func (s *forkService) observe(rt *Runtime) {
 		s.mu.Unlock()
 		return err
 	}
+}
+
+func (s *forkSample) note(counts *map[string]int, what string) {
+	if *counts == nil {
+		*counts = make(map[string]int)
+	}
+	(*counts)[what]++
 }
 
 func (s *forkService) begin() {
@@ -733,6 +743,13 @@ func (s *forkService) end(t *testing.T, rt *Runtime) {
 			due, _, _ := f.SchedulingSnapshot()
 			if !due.After(now) {
 				sample.overdue++
+				rt.scheduler.mu.Lock()
+				lane := rt.scheduler.laneOf(f)
+				why := fmt.Sprintf("%+v player=#%d state=%v held=%t lane=%T laneheld=%t backlog=%t readier=%t",
+					backgroundAdmissionKey(f), f.Owner, f.GetState(), f.Held(), lane,
+					lane != nil && rt.scheduler.lanesInFlight[lane], f.backlogMark.lane != nil, f.PendingReadier(now) != nil)
+				rt.scheduler.mu.Unlock()
+				sample.note(&sample.waiting, why)
 				sample.oldest = max(sample.oldest, now.Sub(due))
 			}
 		}
@@ -745,6 +762,16 @@ func (s *forkService) end(t *testing.T, rt *Runtime) {
 		}
 		t.Logf("fork service %s first_dispatch=%d held_command=%d p99_late=%s completed=%d killed=%d overdue=%d oldest=%s",
 			verb, len(sample.lag), sample.held, p99, sample.completed, sample.killed, sample.overdue, latStr(sample.oldest))
+		for _, part := range []struct {
+			name   string
+			counts map[string]int
+		}{{"ran", sample.ran}, {"waiting", sample.waiting}} {
+			kinds := slices.Sorted(maps.Keys(part.counts))
+			slices.SortStableFunc(kinds, func(a, b string) int { return part.counts[b] - part.counts[a] })
+			for _, kind := range kinds[:min(len(kinds), 12)] {
+				t.Logf("fork %s %s %d: %s", part.name, verb, part.counts[kind], kind)
+			}
+		}
 	}
 }
 
