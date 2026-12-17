@@ -575,3 +575,59 @@ func TestPauseAdmitsInputWhileBackgroundDrainsThenHoldsIt(t *testing.T) {
 		t.Fatalf("leak=%+v", got)
 	}
 }
+
+// Loops that use up quantum after quantum must not make each short task of the
+// same programmer wait for all of them, nor may short tasks shut them out.
+func TestShortTasksShareTurnsWithLongLoops(t *testing.T) {
+	c := New(Options{Limit: 4, PrincipalLimit: 1})
+	key := Key{Principal: 10, Class: Background}
+	running, err := c.Acquire(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loops := make([]*Request, 0, 11)
+	for range 10 {
+		loops = append(loops, c.enqueueForTest(key, true))
+	}
+	waiting := make([]*Request, 4)
+	for i := range waiting {
+		waiting[i] = c.Enqueue(key)
+	}
+	var loopTime, shortTime time.Duration
+	shorts := 0
+	runningLoop := true
+	for range 2000 {
+		if runningLoop {
+			loops = append(loops, running.preempt(Quantum, 0))
+			loopTime += Quantum
+		} else {
+			running.Finish(2*time.Millisecond, 0)
+			shortTime += 2 * time.Millisecond
+			shorts++
+			// The dispatcher keeps a few new tasks waiting per programmer.
+			waiting = append(waiting, c.Enqueue(key))
+		}
+		if len(waiting[0].ready) > 0 {
+			running, runningLoop = <-waiting[0].ready, false
+			waiting = waiting[1:]
+			continue
+		}
+		granted := slices.IndexFunc(loops, func(q *Request) bool { return len(q.ready) > 0 })
+		if granted < 0 {
+			t.Fatal("nothing was granted")
+		}
+		running, runningLoop = <-loops[granted].ready, true
+		loops = slices.Delete(loops, granted, granted+1)
+	}
+	// An even split, less the turn in four that goes to the oldest request.
+	if share := float64(shortTime) / float64(shortTime+loopTime); share < 0.3 || share > 0.6 {
+		t.Errorf("short tasks got %.0f%% of the time (%d tasks, loops %v), want 30%% to 60%%", 100*share, shorts, loopTime)
+	}
+}
+
+func (c *Controller) enqueueForTest(key Key, resume bool) *Request {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.preempted++
+	return c.enqueueLocked(key, resume)
+}

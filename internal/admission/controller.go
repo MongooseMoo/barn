@@ -70,6 +70,33 @@ type principal struct {
 	active, queued           int
 	classActive, classQueued [2]int
 	classWatermark           float64
+	// turns splits background service between tasks starting a slice and
+	// slices that used up a quantum. Several long loops would otherwise make
+	// each short task wait for every loop's quantum, one after another.
+	turns [2]turn
+}
+
+type turn struct {
+	service time.Duration
+	waiting int
+	running int
+}
+
+func turnOf(resume bool) int {
+	if resume {
+		return 1
+	}
+	return 0
+}
+
+// startTurnLocked readies one side for new work. A side that had none earns
+// no credit for that time.
+func (p *principal) startTurnLocked(side int) *turn {
+	t := &p.turns[side]
+	if t.waiting+t.running == 0 {
+		t.service = max(t.service, p.turns[1-side].service)
+	}
+	return t
 }
 
 // idleDebt contains only idle principals whose service exceeds the watermark.
@@ -131,6 +158,7 @@ type Reservation struct {
 	key                 Key
 	estimate            time.Duration
 	weight, classWeight float64
+	resume              bool
 	finished            bool
 }
 type Stats struct {
@@ -228,6 +256,9 @@ func (c *Controller) enqueueLocked(key Key, resume bool) *Request {
 	p := c.activatePrincipalLocked(key, c.principals[key.identity()])
 	p.queued++
 	p.classQueued[key.Class]++
+	if key.Class == Background {
+		p.startTurnLocked(turnOf(resume)).waiting++
+	}
 	q := &Request{c: c, key: key, ready: make(chan *Reservation, 1), queued: true, resume: resume, atGrant: c.sequence}
 	c.queue = append(c.queue, q)
 	c.waiting.Store(int32(len(c.queue)))
@@ -308,6 +339,9 @@ func (q *Request) Cancel() bool {
 	p := c.principals[q.key.identity()]
 	p.queued--
 	p.classQueued[q.key.Class]--
+	if q.key.Class == Background {
+		p.turns[turnOf(q.resume)].waiting--
+	}
 	c.retirePrincipalLocked(p, false)
 	c.dispatchLocked()
 	return true
@@ -399,7 +433,11 @@ func (c *Controller) dispatchLocked() {
 			// Within one background queue, give the work a player is
 			// waiting for the next turn, including after a quantum.
 			if p == bp && q.key.Class == Background && b.key.Class == Background {
-				if q.key.Command && !b.key.Command {
+				if q.key.Command != b.key.Command {
+					if q.key.Command {
+						best = i
+					}
+				} else if q.resume != b.resume && p.turns[turnOf(q.resume)].service < p.turns[turnOf(b.resume)].service {
 					best = i
 				}
 				continue
@@ -423,6 +461,9 @@ func (c *Controller) dispatchLocked() {
 		p := c.principals[q.key.identity()]
 		p.queued--
 		p.classQueued[q.key.Class]--
+		if q.key.Class == Background {
+			p.turns[turnOf(q.resume)].waiting--
+		}
 		q.ready <- c.grantLocked(q.key, p, q.resume)
 	}
 }
@@ -440,7 +481,7 @@ func (c *Controller) grantLocked(key Key, p *principal, resume bool) *Reservatio
 	if cl == Background {
 		cw = float64(c.options.BackgroundWeight)
 	}
-	r := &Reservation{c: c, key: key, estimate: p.estimate[cl], weight: w, classWeight: cw}
+	r := &Reservation{c: c, key: key, estimate: p.estimate[cl], weight: w, classWeight: cw, resume: resume}
 	p.reserved += float64(r.estimate) / w
 	p.classes[cl].reserved += float64(r.estimate) / cw
 	c.sequence++
@@ -448,6 +489,9 @@ func (c *Controller) grantLocked(key Key, p *principal, resume bool) *Reservatio
 	p.classes[cl].last = c.sequence
 	p.active++
 	p.classActive[cl]++
+	if cl == Background {
+		p.startTurnLocked(turnOf(resume)).running++
+	}
 	if c.active+c.preempted == 0 {
 		c.idle = make(chan struct{})
 	}
@@ -529,6 +573,11 @@ func (r *Reservation) settleLocked(elapsed, gateWait time.Duration) {
 	c.gateWait += gateWait
 	p.settled += float64(service) / r.weight
 	p.classes[cl].settled += float64(service) / r.classWeight
+	if cl == Background {
+		t := &p.turns[turnOf(r.resume)]
+		t.service += service
+		t.running--
+	}
 	if service > 0 {
 		p.estimate[cl] = min(max((7*p.estimate[cl]+service)/8, time.Microsecond), 100*time.Millisecond)
 	}

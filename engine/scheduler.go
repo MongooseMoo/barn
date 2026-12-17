@@ -52,8 +52,9 @@ type scheduler struct {
 	admission      *admission.Controller
 	notify         func()
 	runAdmitted    func(*Task, *task.CPUWorker, *admission.Scope, time.Duration) error
-	parked         map[admission.Key]bool
-	commandWaiters int // subset of parked with a worker reserved for the grant
+	parked         map[admission.Key]int // tasks waiting for a permit
+	permitWaiters  int                   // the sum of parked
+	commandWaiters int                   // subset of parked with a worker reserved for the grant
 	lanesInFlight  map[any]bool
 	lane           func(*Task) any
 
@@ -421,7 +422,7 @@ func (s *scheduler) Dispatch(now time.Time, catalog []*Task, claim func(*Task) b
 	for _, l := range s.rooms {
 		l.depth = 0
 	}
-	before := s.inFlight + len(s.parked)
+	before := s.inFlight + s.permitWaiters
 	start := len(s.pending)
 	if metrics.RuntimeDiagnosticsEnabled() {
 		for _, t := range ready {
@@ -504,7 +505,7 @@ func (s *scheduler) Dispatch(now time.Time, catalog []*Task, claim func(*Task) b
 			l.waiting = time.Time{}
 		}
 	}
-	return s.inFlight + len(s.parked) - before
+	return s.inFlight + s.permitWaiters - before
 }
 
 // Only a pending command handoff reserves worker capacity. A background
@@ -518,7 +519,17 @@ func (s *scheduler) dispatchFullLocked() bool {
 }
 
 func (s *scheduler) waitingAdmissionLocked(t *Task) bool {
-	return len(s.parked) != 0 && s.parked[backgroundAdmissionKey(t)]
+	return len(s.parked) != 0 && s.enoughWaitingLocked(backgroundAdmissionKey(t))
+}
+
+// backgroundWaiters keeps a principal's next short tasks at hand, so that one
+// can follow another without a pass of the dispatcher between them. A waiting
+// command continuation reserves a worker, so it waits alone.
+const backgroundWaiters = 4
+
+func (s *scheduler) enoughWaitingLocked(key admission.Key) bool {
+	n := s.parked[key]
+	return n >= backgroundWaiters || key.Command && n > 0
 }
 
 func (s *scheduler) dispatchLocked(t *Task, lane any, key AffinityKey, claim func(*Task) bool, done func(schedulerResult)) {
@@ -544,12 +555,13 @@ func (s *scheduler) dispatchLocked(t *Task, lane any, key AffinityKey, claim fun
 		item.scope = s.admission.TryEnter(principal)
 		if item.scope == nil {
 			// Wait outside the pool, keeping the hard lane and flight (in
-			// particular, the fork-family yield barrier). Only one waiter per
-			// principal and priority. Inputs can borrow unreserved slots.
+			// particular, the fork-family yield barrier). A few may wait
+			// per principal and priority (enoughWaitingLocked). Inputs can borrow unreserved slots.
 			if s.parked == nil {
-				s.parked = make(map[admission.Key]bool)
+				s.parked = make(map[admission.Key]int)
 			}
-			s.parked[principal] = true
+			s.parked[principal]++
+			s.permitWaiters++
 			// A command that has already waited to resume must be able
 			// to use its grant. Later input can run synchronously on its
 			// caller. Unrelated background waiters still cost no worker.
@@ -572,7 +584,10 @@ func (s *scheduler) awaitAdmission(item dispatchItem, key admission.Key, start t
 	item.scope, item.wait = scope, time.Since(start)
 	s.mu.Lock()
 	wasFull := s.dispatchFullLocked()
-	delete(s.parked, key)
+	if s.parked[key]--; s.parked[key] == 0 {
+		delete(s.parked, key)
+	}
+	s.permitWaiters--
 	if key.Command {
 		s.commandWaiters--
 	}
@@ -994,7 +1009,7 @@ func (s *scheduler) NextWakeWithParked(now time.Time, catalog []*Task, parked ti
 	for _, t := range s.pending {
 		visit(t)
 	}
-	s.backlog.each(nil, func(key admission.Key) bool { return s.parked[key] }, func(t *Task) bool {
+	s.backlog.each(nil, s.enoughWaitingLocked, func(t *Task) bool {
 		visit(t)
 		return next.IsZero() || next.After(now)
 	})

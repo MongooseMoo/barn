@@ -301,11 +301,14 @@ func TestForksOfFinishedCommandsKeepTheirPlace(t *testing.T) {
 	for _, indexed := range []bool{false, true} {
 		synctest.Test(t, func(t *testing.T) {
 			w := newDispatchWorld(indexed, 1)
+			for id := int64(1); id < 10; id++ {
+				w.release[id] = make(chan struct{})
+			}
 			add := func(id int64, command bool, readier *Task) *Task {
 				tk := testTask(id, time.Now())
 				tk.Programmer, tk.FromCommand = 10, command
 				tk.SetVM(&vm.VM{})
-				w.tasks[id], w.release[id] = tk, make(chan struct{})
+				w.tasks[id] = tk
 				if readier != nil {
 					tk.SetReadier(&readier.State)
 				}

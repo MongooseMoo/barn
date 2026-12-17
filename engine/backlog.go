@@ -167,7 +167,7 @@ func (b *backlog) each(controller *admission.Controller, skip func(admission.Key
 // dispatchBacklogLocked is Dispatch for a scheduler whose catalog tells it
 // which tasks changed. It starts the same tasks in the same order.
 func (s *scheduler) dispatchBacklogLocked(now time.Time, claim func(*Task) bool, done func(schedulerResult)) int {
-	before := s.inFlight + len(s.parked)
+	before := s.inFlight + s.permitWaiters
 	fresh := s.refreshBacklogLocked(now)
 	for _, l := range s.rooms {
 		l.depth = 0
@@ -186,7 +186,7 @@ func (s *scheduler) dispatchBacklogLocked(now time.Time, claim func(*Task) bool,
 		s.backlog.remove(t)
 		s.dispatchLocked(t, lane, key, claim, done)
 	}
-	waiting := func(key admission.Key) bool { return len(s.parked) != 0 && s.parked[key] }
+	waiting := s.enoughWaitingLocked
 	overflow := false
 	if !s.dispatchFullLocked() {
 		s.backlog.each(s.admission, waiting, func(t *Task) bool {
@@ -251,7 +251,7 @@ func (s *scheduler) dispatchBacklogLocked(now time.Time, claim func(*Task) bool,
 			l.waiting = time.Time{}
 		}
 	}
-	return s.inFlight + len(s.parked) - before
+	return s.inFlight + s.permitWaiters - before
 }
 
 // refreshBacklogLocked rechecks the tasks that changed and adds the ones that
