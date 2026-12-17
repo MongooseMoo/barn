@@ -33,13 +33,12 @@ func (s *Runtime) taskAffinity(t *Task) AffinityKey {
 	}
 	if holdsCommand(t) {
 		// Never queue a delivery holding up a command behind another
-		// delivery. forkFirstRunLane also exempts it from the hard lane.
+		// delivery.
 		return AffinityKey{}
 	}
 	target := t.This
 	if t.ForkInfo != nil {
 		// A WAIF class's location says nothing about the instance.
-		// forkFirstRunLane handles same-verb background forks on it.
 		if t.ForkInfo.ThisValue.Type() == types.TYPE_WAIF {
 			return AffinityKey{}
 		}

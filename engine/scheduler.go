@@ -57,7 +57,6 @@ type scheduler struct {
 	permitWaiters  int                   // the sum of parked
 	commandWaiters int                   // subset of parked with a worker reserved for the grant
 	lanesInFlight  map[any]bool
-	lane           func(*Task) any
 
 	// catalog lists the runtime's unfinished tasks, as Dispatch's caller passes
 	// them. Without it a commit yield is requeued like any other yield.
@@ -844,8 +843,7 @@ func (s *scheduler) claimCommitYieldLocked(t *Task, claim func(*Task) bool) bool
 	return true
 }
 
-// soloLane is shared by every task that cannot share a batch and names no
-// narrower lane of its own.
+// soloLane is shared by every task that cannot share a batch.
 type soloLane struct{}
 
 // laneOf returns nil for a task that runs beside any other work, and otherwise
@@ -853,11 +851,6 @@ type soloLane struct{}
 func (s *scheduler) laneOf(t *Task) any {
 	if s.retryable(t) {
 		return nil
-	}
-	if s.lane != nil {
-		if lane := s.lane(t); lane != nil {
-			return lane
-		}
 	}
 	return soloLane{}
 }
@@ -870,11 +863,6 @@ func (s *scheduler) heldLocked(lane any) bool {
 
 // SetCatalog is configured at runtime construction, before dispatch starts.
 func (s *scheduler) SetCatalog(catalog func() []*Task) { s.catalog = catalog }
-
-// SetLane is configured at runtime construction, before dispatch starts. lane
-// narrows the exclusion of a task that cannot share a batch: tasks returning
-// the same non-nil key run one at a time, and different keys run side by side.
-func (s *scheduler) SetLane(lane func(*Task) any) { s.lane = lane }
 
 func (s *scheduler) readyLocked(now time.Time, catalog []*Task) []*Task {
 	s.receiveLocked()
