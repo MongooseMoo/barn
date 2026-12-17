@@ -277,8 +277,17 @@ func (s *scheduler) pushWaitingLocked(t *Task) {
 	heap.Push(&s.waiting, t)
 }
 
+// removeWaiting takes a finished task out of the heap. A commit that kills a
+// task calls it while holding a permit, so it does not wait for a scan:
+// receiveLocked drops a finished task, and until then every scan passes it by,
+// as it must between the kill and this call.
 func (s *scheduler) removeWaiting(t *Task) {
-	s.mu.Lock()
+	if !s.mu.TryLock() {
+		s.inboxMu.Lock()
+		defer s.inboxMu.Unlock()
+		s.inbox = append(s.inbox, t)
+		return
+	}
 	defer s.mu.Unlock()
 	if t.waiting.Load() == s {
 		heap.Remove(&s.waiting, t.waitingMark.index)
@@ -544,8 +553,14 @@ func (s *scheduler) runningLocked() int {
 	return s.inFlight - min(s.inFlight, s.admission.Lent())
 }
 
+// dispatchFullLocked reports that no more tasks may be dispatched. Busy workers
+// alone do not stop a dispatch while every permit is out: a slice lends its
+// permit only to work that waits for one, so a ready task has to ask.
 func (s *scheduler) dispatchFullLocked() bool {
-	return s.workersFullLocked() || len(s.parked) >= s.workers
+	if len(s.parked) >= s.workers {
+		return true
+	}
+	return s.workersFullLocked() && (s.admission == nil || s.admission.Free())
 }
 
 func (s *scheduler) waitingAdmissionLocked(t *Task) bool {
@@ -667,10 +682,12 @@ func (s *scheduler) runDispatched(w *dispatchWorker, item dispatchItem, cpu *tas
 	for slices := 1; ; slices++ {
 		var err error
 		if item.scope != nil {
+			item.scope.AllowCarry()
 			err = s.runAdmitted(item.task, cpu, item.scope, item.wait)
 		} else {
 			err = s.run(item.task, cpu)
 		}
+		carried := item.scope.TakeCarried()
 		commit := item.task.TakeCommitYield()
 		unheld := commit && s.commitYieldUnheld(item.task)
 		var catalog []*Task
@@ -683,7 +700,7 @@ func (s *scheduler) runDispatched(w *dispatchWorker, item dispatchItem, cpu *tas
 		if yielded && err == nil && s.ctx.Err() == nil && slices < continuationQuantum && s.laneOf(item.task) == item.lane &&
 			s.keyOf(item.task) == item.key &&
 			(unheld || (catalog != nil && (!commit || len(s.flights) == 0) && s.idleForYieldLocked(item.task, catalog))) &&
-			s.claimCommitYieldLocked(item.task, item.claim) && s.admitRolloverLocked(&item) {
+			s.claimCommitYieldLocked(item.task, item.claim) && s.admitRolloverLocked(&item, carried) {
 			// The slot and lane stay taken; the next slice is a new flight.
 			s.flightSeq++
 			item.flight = s.flightSeq
@@ -691,6 +708,9 @@ func (s *scheduler) runDispatched(w *dispatchWorker, item dispatchItem, cpu *tas
 			s.mu.Unlock()
 			item.done(schedulerResult{Task: item.task, Err: err})
 			continue
+		}
+		if carried {
+			item.scope.Finish()
 		}
 		if yielded && !s.inWaitingLocked(item.task) && item.task.GetState() == task.TaskQueued {
 			s.pushWaitingLocked(item.task)
@@ -706,9 +726,16 @@ func (s *scheduler) runDispatched(w *dispatchWorker, item dispatchItem, cpu *tas
 // Give newly runnable work a regular selection even for a chain of yin calls.
 const continuationQuantum = 16
 
-func (s *scheduler) admitRolloverLocked(item *dispatchItem) bool {
+func (s *scheduler) admitRolloverLocked(item *dispatchItem, carried bool) bool {
 	if s.admission == nil {
 		return true
+	}
+	if carried {
+		if item.scope.For(backgroundAdmissionKey(item.task)) {
+			item.wait = 0
+			return true
+		}
+		item.scope.Finish()
 	}
 	start := time.Now()
 	item.scope = s.admission.TryEnter(backgroundAdmissionKey(item.task))
@@ -820,10 +847,10 @@ func (s *scheduler) laneOf(t *Task) any {
 	return soloLane{}
 }
 
-// heldLocked reports whether dispatched work in flight leaves no room for a
-// task in lane now. Only Dispatch occupies these slots.
+// heldLocked reports whether dispatched work in flight occupies lane.
+// dispatchFullLocked answers for the workers.
 func (s *scheduler) heldLocked(lane any) bool {
-	return s.runningLocked() >= s.workers || (lane != nil && s.lanesInFlight[lane])
+	return lane != nil && s.lanesInFlight[lane]
 }
 
 // SetCatalog is configured at runtime construction, before dispatch starts.

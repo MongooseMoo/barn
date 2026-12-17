@@ -35,7 +35,7 @@ func (c threadCPUClock) read() (time.Duration, error) {
 		if err != nil {
 			return 0, err
 		}
-		defer windows.CloseHandle(thread)
+		defer func() { _ = windows.CloseHandle(thread) }()
 	}
 	return readThreadCPU(thread)
 }

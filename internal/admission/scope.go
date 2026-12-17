@@ -15,6 +15,8 @@ type Scope struct {
 	reservation *Reservation
 	started     time.Time
 	wait        atomic.Int64
+	mayCarry    bool // the dispatcher settles a carried reservation
+	carried     bool
 }
 
 // TryEnter returns nil if this invocation would have to wait. A dispatcher
@@ -102,17 +104,59 @@ func (s *Scope) Yield(pause func() func()) time.Duration {
 	s.started = time.Now()
 	return s.started.Sub(start)
 }
-func (s *Scope) Waited(d time.Duration) { s.wait.Add(int64(d)) }
-func (s *Scope) Finish() {
+
+// AllowCarry lets the next slice end in Carry. The caller must then settle the
+// scope with TakeCarried.
+func (s *Scope) AllowCarry() { s.mayCarry = true }
+
+// Carry charges the segment that ended and keeps its permit for the next one,
+// for a slice that goes on at once. Finish leaves a carried permit alone.
+// Without AllowCarry, or while a pause holds new work, it is Finish.
+func (s *Scope) Carry() {
 	if s == nil || s.reservation == nil {
 		return
 	}
-	elapsed := time.Duration(0)
-	if !s.started.IsZero() {
-		// A coarse platform clock can report zero for a completed tiny slice.
-		// Zero is reserved for an unstarted/refunded grant, so retain its floor.
-		elapsed = max(time.Since(s.started), time.Nanosecond)
+	if s.mayCarry {
+		if next := s.reservation.renew(s.elapsed(), time.Duration(s.wait.Load())); next != nil {
+			s.reservation, s.carried = next, true
+			s.started = time.Time{}
+			s.wait.Store(0)
+			return
+		}
+		s.reservation = nil
+		return
 	}
-	s.reservation.Finish(elapsed, time.Duration(s.wait.Load()))
+	s.Finish()
+}
+
+// TakeCarried reports whether the last slice carried its permit over. Its
+// caller now owns the permit: Finish returns it uncharged.
+func (s *Scope) TakeCarried() bool {
+	if s == nil {
+		return false
+	}
+	carried := s.carried
+	s.carried, s.mayCarry = false, false
+	return carried
+}
+
+// For reports whether the scope's permit is charged to key.
+func (s *Scope) For(key Key) bool { return s.key == key }
+
+func (s *Scope) elapsed() time.Duration {
+	if s.started.IsZero() {
+		return 0
+	}
+	// A coarse platform clock can report zero for a completed tiny slice.
+	// Zero is reserved for an unstarted/refunded grant, so retain its floor.
+	return max(time.Since(s.started), time.Nanosecond)
+}
+
+func (s *Scope) Waited(d time.Duration) { s.wait.Add(int64(d)) }
+func (s *Scope) Finish() {
+	if s == nil || s.reservation == nil || s.carried {
+		return
+	}
+	s.reservation.Finish(s.elapsed(), time.Duration(s.wait.Load()))
 	s.reservation = nil
 }

@@ -300,9 +300,14 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 		}
 		completion.result = t.Result
 		// Releasing the lease can wait for a dispatch pass. The slice needs its
-		// permit no longer, so let its programmer's next task have it.
+		// permit no longer, so let its programmer's next task have it. A
+		// command that only committed at a yin() goes on at once and keeps it.
 		if ownsScope {
-			scope.Finish()
+			if retErr == nil && t.FromCommand && t.CommitYieldMarked() {
+				scope.Carry()
+			} else {
+				scope.Finish()
+			}
 		}
 		s.releaseSliceExecution(t, entryVM == nil)
 		// The terminal path has copied finalization roots and detached the
