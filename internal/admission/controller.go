@@ -585,14 +585,31 @@ func (c *Controller) Lent() int { return int(c.lent.Load()) }
 // Gate wait is retained separately. A zero elapsed duration cancels an unstarted
 // grant without service charge. Only the invocation owner calls Finish.
 func (r *Reservation) Finish(elapsed, gateWait time.Duration) {
+	r.c.mu.Lock()
+	defer r.c.mu.Unlock()
+	r.finishLocked(elapsed, gateWait)
+	r.c.dispatchLocked()
+}
+
+func (r *Reservation) finishLocked(elapsed, gateWait time.Duration) {
+	if !r.finished && !r.resume && r.key.Class == Background && elapsed > 0 {
+		r.c.principals[r.key.identity()].noteFirstQuantum(false)
+	}
+	r.settleLocked(elapsed, gateWait)
+}
+
+// renew is Finish followed by a new grant for the same key that no waiting
+// request can take first. It returns nil when a pause holds the key.
+func (r *Reservation) renew(elapsed, gateWait time.Duration) *Reservation {
 	c := r.c
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !r.finished && !r.resume && r.key.Class == Background && elapsed > 0 {
-		c.principals[r.key.identity()].noteFirstQuantum(false)
+	r.finishLocked(elapsed, gateWait)
+	if c.pauseHoldsLocked(r.key, false) {
+		c.dispatchLocked()
+		return nil
 	}
-	r.settleLocked(elapsed, gateWait)
-	c.dispatchLocked()
+	return c.grantLocked(r.key, c.activatePrincipalLocked(r.key, c.principals[r.key.identity()]), false)
 }
 
 // preempt settles the owner's segment and queues its readmission atomically,

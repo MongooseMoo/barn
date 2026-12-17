@@ -682,10 +682,12 @@ func (s *scheduler) runDispatched(w *dispatchWorker, item dispatchItem, cpu *tas
 	for slices := 1; ; slices++ {
 		var err error
 		if item.scope != nil {
+			item.scope.AllowCarry()
 			err = s.runAdmitted(item.task, cpu, item.scope, item.wait)
 		} else {
 			err = s.run(item.task, cpu)
 		}
+		carried := item.scope.TakeCarried()
 		commit := item.task.TakeCommitYield()
 		unheld := commit && s.commitYieldUnheld(item.task)
 		var catalog []*Task
@@ -698,7 +700,7 @@ func (s *scheduler) runDispatched(w *dispatchWorker, item dispatchItem, cpu *tas
 		if yielded && err == nil && s.ctx.Err() == nil && slices < continuationQuantum && s.laneOf(item.task) == item.lane &&
 			s.keyOf(item.task) == item.key &&
 			(unheld || (catalog != nil && (!commit || len(s.flights) == 0) && s.idleForYieldLocked(item.task, catalog))) &&
-			s.claimCommitYieldLocked(item.task, item.claim) && s.admitRolloverLocked(&item) {
+			s.claimCommitYieldLocked(item.task, item.claim) && s.admitRolloverLocked(&item, carried) {
 			// The slot and lane stay taken; the next slice is a new flight.
 			s.flightSeq++
 			item.flight = s.flightSeq
@@ -706,6 +708,9 @@ func (s *scheduler) runDispatched(w *dispatchWorker, item dispatchItem, cpu *tas
 			s.mu.Unlock()
 			item.done(schedulerResult{Task: item.task, Err: err})
 			continue
+		}
+		if carried {
+			item.scope.Finish()
 		}
 		if yielded && !s.inWaitingLocked(item.task) && item.task.GetState() == task.TaskQueued {
 			s.pushWaitingLocked(item.task)
@@ -721,9 +726,16 @@ func (s *scheduler) runDispatched(w *dispatchWorker, item dispatchItem, cpu *tas
 // Give newly runnable work a regular selection even for a chain of yin calls.
 const continuationQuantum = 16
 
-func (s *scheduler) admitRolloverLocked(item *dispatchItem) bool {
+func (s *scheduler) admitRolloverLocked(item *dispatchItem, carried bool) bool {
 	if s.admission == nil {
 		return true
+	}
+	if carried {
+		if item.scope.For(backgroundAdmissionKey(item.task)) {
+			item.wait = 0
+			return true
+		}
+		item.scope.Finish()
 	}
 	start := time.Now()
 	item.scope = s.admission.TryEnter(backgroundAdmissionKey(item.task))
