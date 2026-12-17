@@ -27,6 +27,7 @@ type TaskManager struct {
 	unfinished   map[int64]*Task
 	parked       parkedIndex
 	forks        forkCounts
+	settled      []*Task // finished since the last cleanup; one may be reopened or forgotten
 
 	// readingMu is a leaf lock like unfinishedMu. Cached queue sequence
 	// allows input lookup without acquiring the locks of waiting tasks.
@@ -188,6 +189,9 @@ func (m *TaskManager) noteFinished(t *Task, finished bool) {
 		delete(m.unfinished, t.ID)
 		m.forks.remove(t)
 		m.parked.remove(t)
+	}
+	if finished && t.catalog == m {
+		m.settled = append(m.settled, t)
 	}
 }
 
@@ -389,12 +393,16 @@ func (m *TaskManager) cleanupCompletedTasks() []*Task {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	m.unfinishedMu.Lock()
+	settled := m.settled
+	m.settled = nil
+	m.unfinishedMu.Unlock()
 	var removed []*Task
-	for id, candidate := range m.tasks {
+	for _, candidate := range settled {
 		candidate.Mu.Lock()
-		if candidate.SettledLocked() {
+		if m.tasks[candidate.ID] == candidate && candidate.SettledLocked() {
 			m.forgetLocked(candidate)
-			delete(m.tasks, id)
+			delete(m.tasks, candidate.ID)
 			removed = append(removed, candidate)
 		}
 		candidate.Mu.Unlock()
