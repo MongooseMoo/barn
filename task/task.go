@@ -188,6 +188,10 @@ type State struct {
 	parkedWake atomic.Pointer[time.Time]
 	// changes counts the transitions reported to changeObserver.
 	changes atomic.Uint64
+	// forkRow is this task's queued_tasks() row while it is a fork that has
+	// not started. Such a row is fixed until the task changes, and thousands
+	// can wait at once. It is stored under Mu and cleared with Mu held to write.
+	forkRow atomic.Pointer[QueuedTaskEntry]
 
 	// Mu protects state and, when embedded in an executable task, its saved VM.
 	Mu sync.RWMutex
@@ -590,6 +594,7 @@ func (t *State) clearParkedWakeLocked() {
 func (t *State) Changes() uint64 { return t.changes.Load() }
 
 func (t *State) noteChangedLocked() {
+	t.forkRow.Store(nil)
 	t.changes.Add(1)
 	if observer, ok := t.settlement.(changeObserver); ok {
 		observer.TaskChanged()
@@ -710,6 +715,9 @@ func (t *State) NoteResumedSlice() {
 // is Toast's pending input, or runs at once, and is not listed. The state is
 // read once, under the task's lock.
 func (t *State) ListedByQueuedTasks() bool {
+	if t.forkRow.Load() != nil {
+		return true
+	}
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
 	switch t.Status {
@@ -1034,6 +1042,7 @@ func (t *State) ResetExecutionBudget(ticks int64, seconds float64, start time.Ti
 	t.cpu.spent = 0
 	t.cpu.failed = false
 	t.StartTime = start
+	t.forkRow.Store(nil)
 }
 
 // SetCancelFunc publishes the cancellation function safely.
@@ -1055,6 +1064,7 @@ func (t *State) SetQueueSeq(sequence int64) {
 
 func (t *State) setQueueSeqLocked(sequence int64) {
 	t.QueueSeq = sequence
+	t.forkRow.Store(nil)
 	t.noteReadWaiterLocked(t.ReadWaiterLocked())
 }
 
@@ -1773,17 +1783,22 @@ func (t *State) ToQueuedTaskInfo(includeVariables bool) types.Value {
 // QueuedTaskEntry carries the receiver for visibility checks and, in list mode,
 // the immutable sorting keys and MOO row from the same activation.
 type QueuedTaskEntry struct {
-	StartTime time.Time
-	Reading   bool
-	QueueSeq  int64
-	ID        int64
-	This      types.Value
-	Info      types.Value
+	StartTime  time.Time
+	Reading    bool
+	QueueSeq   int64
+	ID         int64
+	Programmer types.ObjID
+	This       types.Value
+	Info       types.Value
 }
 
 // QueuedTaskSnapshot skips other programmers' tasks when programmer is non-nil.
-// Count mode only captures the receiver needed for visibility.
-func (t *State) QueuedTaskSnapshot(programmer *types.ObjID, includeVariables, countOnly bool) (QueuedTaskEntry, bool) {
+// Count mode only captures the receiver needed for visibility. The entry is
+// shared with other callers.
+func (t *State) QueuedTaskSnapshot(programmer *types.ObjID, includeVariables, countOnly bool) (*QueuedTaskEntry, bool) {
+	if row := t.forkRow.Load(); row != nil && !includeVariables {
+		return row, programmer == nil || row.Programmer == *programmer
+	}
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
 	if t.Status != TaskRunning {
@@ -1793,12 +1808,15 @@ func (t *State) QueuedTaskSnapshot(programmer *types.ObjID, includeVariables, co
 	frame := t.queuedTaskFrameLocked()
 	start, reading := t.queuedTaskStartLocked(&frame)
 	if programmer != nil && frame.Programmer != *programmer {
-		return QueuedTaskEntry{}, false
+		return nil, false
 	}
-	entry := QueuedTaskEntry{This: frame.ThisValue}
+	entry := &QueuedTaskEntry{Programmer: frame.Programmer, This: frame.ThisValue}
 	if !countOnly {
 		entry.StartTime, entry.Reading, entry.QueueSeq, entry.ID = start, reading, t.QueueSeq, t.ID
 		entry.Info = t.toQueuedTaskInfoLocked(&frame, start, includeVariables)
+		if !includeVariables && t.Status == TaskQueued && t.Kind == TaskForked && !t.started {
+			t.forkRow.Store(entry)
+		}
 	}
 	return entry, true
 }

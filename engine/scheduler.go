@@ -911,6 +911,11 @@ func (s *scheduler) blockedReadiersLocked(now time.Time, catalog []*Task) map[*t
 		}
 	}
 	for readier := range s.backlog.readiers {
+		if state := readier.GetState(); state == task.TaskCompleted || state == task.TaskKilled {
+			// It never runs again, so nothing has to hold it back.
+			delete(s.backlog.readiers, readier)
+			continue
+		}
 		if blocked == nil {
 			blocked = make(map[*task.State]bool)
 		}

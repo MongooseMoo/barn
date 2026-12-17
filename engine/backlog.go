@@ -70,6 +70,7 @@ func (b *backlog) add(t *Task, now time.Time) {
 		b.owners[mark.owner]++
 	}
 	if mark.readier = t.PendingReadier(now); mark.readier != nil {
+		// blockedReadiersLocked drops the ones that finish.
 		b.readiers[mark.readier]++
 	}
 }
@@ -103,7 +104,9 @@ func (b *backlog) remove(t *Task) {
 		}
 	}
 	if mark.readier != nil {
-		if b.readiers[mark.readier]--; b.readiers[mark.readier] == 0 {
+		if n := b.readiers[mark.readier]; n > 1 {
+			b.readiers[mark.readier] = n - 1
+		} else {
 			delete(b.readiers, mark.readier)
 		}
 		mark.readier = nil
