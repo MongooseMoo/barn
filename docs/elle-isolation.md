@@ -431,8 +431,8 @@ exit status, so checking exit status alone is wrong.
 CI uploads histories, seed manifests, raw Go/Elle logs, cycle text/graphs and
 results even on failure.
 Each shard uploads `elle-evidence-<sha>-<shard>`, which contains
-`elle-evidence.tar.gz`; extract it with
-`tar -xzf elle-evidence.tar.gz` on Linux/WSL. This preserves Elle's original
+`elle-evidence.tar.xz`; extract it with
+`tar -xJf elle-evidence.tar.xz` on Linux/WSL. This preserves Elle's original
 HTML filenames, which can contain quotes rejected by GitHub's artifact uploader.
 To investigate, start with the Go log and manifest,
 then read the anomaly's transaction edges in the `.txt` witness and inspect
