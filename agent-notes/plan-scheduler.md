@@ -110,6 +110,10 @@ Decision: the limit is removed from profiles/barn/mongoose-outbound-off.conf. On
 
 $hacker for deliveries (Q: "shouldn't all event deliveries be run under $hacker?"): #5959::_head and :_continue are owned by #13505, so every delivery is charged to it. $hacker (#36) is a wizard with no queued_task_limit of its own, so it has the same limits, but it ran nothing in turns-32. Paired runs on a copy: logs/owner-claude-<round>-32.txt and logs/owner-hacker-<round>-32.txt. If it works, change the two owners on the live MOO and checkpoint.
 
+Result for $hacker (logs/none-hacker-1-32.txt, no per-programmer limit, one 60 s game at 32 players): the two verbs run as #36 with no E_PERM and no failed command, 683 commands/s, 9592 deliveries completed, 4173 late, oldest 20.0 s. It moves the deliveries off #13505's queue and does not make them timely. Not yet changed on the live MOO.
+
+Rejected: backgroundWaiters 64 instead of 4 (logs/wait64-hacker-32.txt): 412 commands/s, 18 failed, 3095 deliveries completed, oldest 39.8 s. Deliveries used 42 s of slice wall time while #249 and #69057 (mostly set_wakeup) held 22 minutes of it, lent time included. The deliveries lose the competition for permits to physics, so the choice of the next principal (Controller.dispatchLocked, Plan 3) is where to look.
+
 Earlier state:
 
 PR #2333 (perf/ready-index) and PR #2335 (perf/scheduler-followup) are merged. perf/delivery-slot is parked, see Handoff. #2335 held: cheaper dispatch passes, finishing long paused tasks before starting more, and the physics backlog report.
