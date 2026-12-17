@@ -3,6 +3,8 @@
 - [x] Fix it via the hub MCP, check saved source and verify physics behavior. Fix confirmed Barn defects at source and PR any Barn changes. | Evidence: hub agent-notes/perf-set-wakeup.md, live readback, native callbacks, Barn PRs 2316 and 2318 merged after 33 checks each.
 - [x] Checkpoint the live fix and compare isolated Barn workloads. | Evidence: 04:15:31 UTC checkpoint hash matched, cp-together and cp-split trials in /tmp/barn-capacity-1216/dec16. Ledger scan losses shrank, but eight-player goodput was flat and larger cohorts had command failures.
 
+Plan: the goal below, "Reduce contention in set_wakeup on the live MOO for Q." Q's own words were not recorded.
+
 # Goal
 Reduce contention in set_wakeup on the live MOO for Q.
 
