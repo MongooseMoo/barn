@@ -570,6 +570,16 @@ func (c *Controller) grantLocked(key Key, p *principal, resume bool) *Reservatio
 // Grants is how many grants have been made, the clock by which work ages.
 func (c *Controller) Grants() uint64 { return c.grants.Load() }
 
+// PrincipalService is the service charged to key's principal.
+func (c *Controller) PrincipalService(key Key) time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if p := c.principals[key.identity()]; p != nil {
+		return time.Duration(p.settled)
+	}
+	return 0
+}
+
 // Free reports whether a permit is available.
 func (c *Controller) Free() bool {
 	c.mu.Lock()

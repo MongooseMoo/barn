@@ -409,3 +409,33 @@ func BenchmarkDispatchCrowdedRoom(b *testing.B) {
 		})
 	}
 }
+
+// What the turn ledger adds to one task's way from ready to started, with it
+// off and on, beside a backlog of waiting tasks.
+func BenchmarkTurnLedger(b *testing.B) {
+	for _, tracked := range []bool{false, true} {
+		for _, waiting := range []int{50, 5000} {
+			b.Run(fmt.Sprintf("tracked=%t-%d", tracked, waiting), func(b *testing.B) {
+				s := newScheduler(1, func(*Task) bool { return true }, func(*Task) error { return nil })
+				defer s.Stop()
+				if tracked {
+					(&Runtime{scheduler: s}).TrackTurns()
+				}
+				tasks := make([]*Task, waiting)
+				for i := range tasks {
+					tasks[i] = testTask(int64(i+1), time.Now())
+				}
+				s.backlog.number(tasks)
+				next := testTask(int64(waiting+1), time.Now())
+				b.ReportAllocs()
+				for b.Loop() {
+					s.backlog.number([]*Task{next})
+					sequence := next.backlogMark.sequence
+					next.backlogMark.sequence = 0
+					s.turns.asked(sequence)
+					s.turns.started(s, sequence, nil, 0)
+				}
+			})
+		}
+	}
+}

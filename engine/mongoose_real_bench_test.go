@@ -39,6 +39,7 @@ package engine
 //                             of BARN_MONGOOSE_REPAIR); it must return a true value
 //                             on success, and the test fails otherwise
 //   BARN_MONGOOSE_CPUPROFILE  write Go CPU profile (startup, warmup, measurement, drain)
+//   BARN_MONGOOSE_TURNS     1 reports what ready tasks waited for, by verb
 //   BARN_MONGOOSE_MOOPROFILE prefix for MOO profiles, one per measured player level
 //   BARN_MONGOOSE_LOG_DIR    capture existing debug diagnostics as JSON run logs
 //   BARN_MONGOOSE_MEMPROFILE  write the final heap profile and a pair per measured window
@@ -1546,9 +1547,13 @@ return session.connection == p && equal(p.gmcp_session, session) && equal($telne
 		}
 		physicsBacklog("at start")
 		service.begin()
+		if os.Getenv("BARN_MONGOOSE_TURNS") == "1" {
+			s.TrackTurns()
+		}
 		measStart := time.Now()
 		runWindow(measure, true)
 		elapsed := time.Since(measStart)
+		reportTurns(t, s)
 		service.end(t, s)
 		physicsBacklog("at end")
 		if finalizationOracleEnabled {
@@ -1977,4 +1982,22 @@ func logWaitCounters(t *testing.T, before, after waitCounters, holds []GateHold)
 		latStr(a1.Service-a0.Service), latStr(a1.GateWait-a0.GateWait), a1.Active, a1.Queued, a1.Preempted)
 	t.Logf("  admission turns: aged=%d max_intervening_grants_since_start=%d", a1.AgedGrants-a0.AgedGrants, a1.MaxBypass)
 	t.Logf("  deferred GC sweep service=%s", latStr(a1.Maintenance-a0.Maintenance))
+}
+
+func reportTurns(t *testing.T, rt *Runtime) {
+	kinds, ended := rt.Turns()
+	if kinds == nil {
+		return
+	}
+	for n, kind := range slowestTurns(kinds) {
+		if n == 12 {
+			break
+		}
+		k := kinds[kind]
+		part := func(d time.Duration) string { return d.Round(time.Millisecond).String() }
+		t.Logf("turns %s command=%t ready=%d asked=%d started=%d returned=%d canceled=%d open=%d bypass=%d waited=%s due=%s capacity=%s room=%s permit=%s held=%s grant=%s longest=%+v",
+			kind.Verb, kind.Command, k.Ready, k.Asked, k.Started, k.Returned, k.Canceled, k.Open, k.MaxBypass,
+			part(k.waited()), part(k.Due), part(k.Capacity), part(k.Room), part(k.Permit), part(k.Held), part(k.Grant), k.Longest)
+	}
+	t.Logf("turns: slices ended %d", ended)
 }
