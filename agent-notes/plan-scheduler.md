@@ -6,6 +6,8 @@ Astra's notes are leads, read and checked, neither ignored nor believed (Q).
 
 ## Outcomes
 
+This is the only list of work. Take the first open item, finish it, tick it with its evidence, then start the next. Work inside an item in the order of plans/scheduler.md.
+
 - [x] Ready index: readiness updated on task transitions, with no scan of every unfinished task. The old scan stays in tests as the judge of winners and order. | Evidence: TestBacklogDispatchMatchesFullScan matched 162121 starts over 3000 random workloads, 150 of which run by default. go test -race on engine, task and internal/admission and go test ./... passed. BenchmarkDispatchBacklog with 5000 waiting went from 1200256 and 3299750 ns to 5596 and 6456 ns in two runs. Gameplay not yet measured.
 - [x] Fork lock: the queue insertion leaves the world-wide quota lock, with the quota still exact. | Evidence: TestForkReleasesQueueLimitBeforeWaitingForScheduler failed on the old code (quota lock held while a fork waits for the scheduler) and passed three runs with the fix, alongside the fork and queue limit tests. No throughput measured yet.
 - [ ] Both together at 64 players hold the higher rate in the long run with no failed commands and no growing delivery backlog.
@@ -161,10 +163,3 @@ WakeParallel.db, synthetic residents, 15 s warmup, 30 s measured, order base new
 - A slice's CPU time is one interval. Every fork used to end one and begin another, two system calls each.
 - The lock is held about a third of the time: dispatch passes 12 s and NextWakeWithParked 10 s of a 66 s run.
 - Speed: three alternating rounds against the #2335 code are running (logs/s1 to s3).
-
-## Next step
-
-1. Read s1 to s3, then PR perf/delivery-slot. After that shorten the dispatch pass and the next-wake scan.
-2. Physics cost: one event holds a slot for 75 to 150 ms. Read what settle_network and network_temperature of #9655 do per event, and whether every member of a network solves the whole network again.
-3. Cost of one delivery and one do_say, so 32 players without think time keep up.
-4. The rest of the outcomes above.
