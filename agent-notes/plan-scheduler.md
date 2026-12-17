@@ -1,3 +1,14 @@
+- [x] Ready index: readiness updated on task transitions, with no scan of every unfinished task. The old scan stays in tests as the judge of winners and order. | Evidence: TestBacklogDispatchMatchesFullScan matched 162121 starts over 3000 random workloads, 150 of which run by default. go test -race on engine, task and internal/admission and go test ./... passed. BenchmarkDispatchBacklog with 5000 waiting went from 1200256 and 3299750 ns to 5596 and 6456 ns in two runs. Gameplay not yet measured.
+- [x] Fork lock: the queue insertion leaves the world-wide quota lock, with the quota still exact. | Evidence: TestForkReleasesQueueLimitBeforeWaitingForScheduler failed on the old code (quota lock held while a fork waits for the scheduler) and passed three runs with the fix, alongside the fork and queue limit tests. No throughput measured yet.
+- [ ] Both together at 64 players hold the higher rate in the long run with no failed commands and no growing delivery backlog.
+- [ ] Deliveries and physics keep up with commands at the live limit of one slot per programmer, with no failed say. In progress, see State.
+- [ ] Order. Next after this branch is measured (Q, 2026-12-17: "isn't 90% of the problem... the order at which the scheduler picks up the tasks?"). Choose what runs beside what by observed collisions, and finish paused work before starting new work, with a limit on skips.
+- [ ] Workers and admission agree, so a granted turn runs. Built at "Run a task once its permit is granted"; engine tests pass, also with -race. Gain not established, see the granted row.
+- [ ] Bounded bypass for commands, physics and deliveries.
+- [ ] Avoidable conflicts removed, then per-key prediction, selective admission and recovery.
+- [ ] 32-player slowdown, first @go tick exhaustion and @who failures.
+- [ ] Proof: gameplay, isolation, five paired trials at 8 and 32, current Mongoose Toast, capacity from 64 to 1000, report.
+
 # Goal
 
 Q, 2026-12-17: "Fully execute!" on all of [the scheduler plan](../plans/scheduler.md), with "pr your work as you go". Claude took this over from the Codex Astra session. Build first: the ready-index redesign together with the fork lock fix. The rest of the plan follows (Q: "THE AGREEMENT IS NOT TO DO THIS ONE THING!").
@@ -19,33 +30,11 @@ Built after the departure:
 
 Undo: nothing has to be undone to continue. Leave perf/delivery-slot parked.
 
-Redo, in this order:
-
-1. Plan step 1: the deterministic reproduction of a lost turn, and the ready sequence carried across unsuccessful grants.
-2. Plan step 2: check what is built (startLocked, Controller.Lent) against its deciding evidence, then close that outcome or finish it.
-3. Plan step 3: bounded bypass, at both selection and admission. The aging turn in internal/admission is a start. Its bound is not proved.
-4. Plan step 4: avoidable conflicts, then prediction, selective admission and recovery.
-5. Plan step 5, then the proof section.
-6. The open outcomes below that the plan steps do not cover: 64 players, deliveries and physics, @go and @who.
+Redo: the checklist at the top of this note, from its first open item, in its order. It is the only list of work. Edit this note with the edit tools only, so plan_order_gate.py judges every change.
 
 Open decision: whether perf/delivery-slot is worth a PR. Evidence, commands/s, 60 s runs: 32 players before 770, 905, with it 820, 805. 8 players before 932, 757, with it 786, 792. No gain shown. The third round was stopped.
 
 Not verified: 64 players on the merged code, what the live server runs, five paired trials, the comparison with the current Mongoose Toast.
-
-## Outcomes
-
-This is the only list of work. Take the first open item, finish it, tick it with its evidence, then start the next. Work inside an item in the order of plans/scheduler.md.
-
-- [x] Ready index: readiness updated on task transitions, with no scan of every unfinished task. The old scan stays in tests as the judge of winners and order. | Evidence: TestBacklogDispatchMatchesFullScan matched 162121 starts over 3000 random workloads, 150 of which run by default. go test -race on engine, task and internal/admission and go test ./... passed. BenchmarkDispatchBacklog with 5000 waiting went from 1200256 and 3299750 ns to 5596 and 6456 ns in two runs. Gameplay not yet measured.
-- [x] Fork lock: the queue insertion leaves the world-wide quota lock, with the quota still exact. | Evidence: TestForkReleasesQueueLimitBeforeWaitingForScheduler failed on the old code (quota lock held while a fork waits for the scheduler) and passed three runs with the fix, alongside the fork and queue limit tests. No throughput measured yet.
-- [ ] Both together at 64 players hold the higher rate in the long run with no failed commands and no growing delivery backlog.
-- [ ] Deliveries and physics keep up with commands at the live limit of one slot per programmer, with no failed say. In progress, see State.
-- [ ] Order. Next after this branch is measured (Q, 2026-12-17: "isn't 90% of the problem... the order at which the scheduler picks up the tasks?"). Choose what runs beside what by observed collisions, and finish paused work before starting new work, with a limit on skips.
-- [ ] Workers and admission agree, so a granted turn runs. Built at "Run a task once its permit is granted"; engine tests pass, also with -race. Gain not established, see the granted row.
-- [ ] Bounded bypass for commands, physics and deliveries.
-- [ ] Avoidable conflicts removed, then per-key prediction, selective admission and recovery.
-- [ ] 32-player slowdown, first @go tick exhaustion and @who failures.
-- [ ] Proof: gameplay, isolation, five paired trials at 8 and 32, current Mongoose Toast, capacity from 64 to 1000, report.
 
 ## Goal set by Q, 2026-12-17
 
