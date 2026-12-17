@@ -639,6 +639,8 @@ func TestMongooseRealWorkload(t *testing.T) {
 	}
 	database.LowerUnknownBuiltinCalls(registry.Compiler())
 	store, _ := database.NewStoreFromDatabase()
+	staleReads := os.Getenv("BARN_MONGOOSE_STALE_READS") != ""
+	store.SetConflictCensusTracking(staleReads)
 	t.Logf("loaded %s in %s", dbPath, time.Since(loadStart))
 	if memStats {
 		debug.FreeOSMemory()
@@ -1030,8 +1032,6 @@ return p.home == p.location;`, pid, room))
 		totalWeight += sh.weight
 	}
 
-	staleReads := os.Getenv("BARN_MONGOOSE_STALE_READS") != ""
-	store.SetConflictCensusTracking(staleReads)
 	censusTop := 25
 	if v := os.Getenv("BARN_MONGOOSE_CENSUS_TOP"); v != "" {
 		if _, err := fmt.Sscanf(v, "%d", &censusTop); err != nil {
@@ -1169,6 +1169,7 @@ return session.connection == p && equal(p.gmcp_session, session) && equal($telne
 		renewed0, refused0, declined0 := store.HotReadStats()
 		before := sampleCommitCounters(store)
 		waits0 := sampleWaitCounters(s, store)
+		workBefore := ReadWorkCounters()
 		uncaught0 := s.uncaughtExceptions.Load()
 		var samples []memSample
 		var held []string
@@ -1209,7 +1210,24 @@ return session.connection == p && equal(p.gmcp_session, session) && equal($telne
 		cpu1 := readGCCPU()
 		delta := sampleCommitCounters(store).sub(before)
 		waits := sampleWaitCounters(s, store)
+		work := ReadWorkCounters().Sub(workBefore)
 		census := store.ConflictCensus()
+		report := ContentionReport{Tracking: staleReads, Work: work, Contention: census.Contention, EarlyDetection: census.EarlyDetection}
+		if path := os.Getenv("BARN_MONGOOSE_CONTENTION"); path != "" {
+			if len(levels) > 1 {
+				path += fmt.Sprintf(".%d.json", active)
+			}
+			b, err := json.Marshal(report)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(path, b, 0600); err != nil {
+				t.Fatal(err)
+			}
+			for _, line := range report.Lines("", 10) {
+				t.Log(line)
+			}
+		}
 		renewed, refused, declined := store.HotReadStats()
 		var m1 runtime.MemStats
 		runtime.ReadMemStats(&m1)

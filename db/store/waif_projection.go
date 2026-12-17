@@ -27,6 +27,9 @@ func (tx *StoreTxn) ProjectWaif(w types.Value, name string, p *slotop.Plan, a, b
 	if !ok || v.MayHoldFinalizable() {
 		return types.None, false
 	}
+	if tx.diag != nil {
+		tx.diag.access(waifResource(w, name), false)
+	}
 	if st == nil {
 		st = &mapKeyState{name: name, baseline: v}
 		lazySet(&image.projection, name, st)
@@ -125,11 +128,14 @@ func (tx *StoreTxn) WriteProjectedWaif(w types.Value, name string, p *slotop.Pla
 	}
 	image.stage()
 	image.staged[name] = next
+	if tx.diag != nil {
+		tx.diag.access(waifResource(w, name), true)
+	}
 	lazySet(&image.fields, name, true)
 	return before, true
 }
 
-// fieldsValid checks structural and other field dependencies independently.
+// projectedValue checks structural and other field dependencies independently.
 // Only this override may be replayed against a changed field version.
 func (image *waifTxnImage) projectedValue(live *types.WaifImage, st *mapKeyState) (types.Value, bool) {
 	if st.hasPendingBase || st.pendingReads > 0 || image.invalidClass || live.InvalidClass() || image.base.InvalidClass() {

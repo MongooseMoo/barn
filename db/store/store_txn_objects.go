@@ -211,6 +211,7 @@ func (tx *StoreTxn) SetObjectName(objID types.ObjID, name string) types.ErrorCod
 	write := st.scalarWrites[objID]
 	write.nameSet = true
 	write.name = name
+	tx.resourceAccess(ConflictScalar, objID, "", true)
 	lazySet(&st.scalarWrites, objID, write)
 	return types.E_NONE
 }
@@ -229,6 +230,7 @@ func (tx *StoreTxn) SetObjectOwner(objID types.ObjID, owner types.ObjID) types.E
 	write := st.scalarWrites[objID]
 	write.ownerSet = true
 	write.owner = owner
+	tx.resourceAccess(ConflictScalar, objID, "", true)
 	lazySet(&st.scalarWrites, objID, write)
 	return types.E_NONE
 }
@@ -254,6 +256,7 @@ func (tx *StoreTxn) SetObjectFlag(objID types.ObjID, flag ObjectFlags, enabled b
 	st := tx.ensureStage()
 	write := st.scalarWrites[objID]
 	write.flagsSet = true
+	tx.resourceAccess(ConflictScalar, objID, "", true)
 	write.flags = obj.flags
 	lazySet(&st.scalarWrites, objID, write)
 	return types.E_NONE

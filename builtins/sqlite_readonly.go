@@ -131,6 +131,7 @@ func (h *sqliteHandle) clearSQLiteStatements() {
 // sqlitePreparation borrows the handle's native authorizer workspace for one
 // operation. The caller finishes each returned statement before closing it.
 type sqlitePreparation struct {
+	activity           *sqliteActivity
 	handle             *sqliteHandle
 	tls                *libc.TLS
 	db                 uintptr

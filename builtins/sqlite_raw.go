@@ -285,14 +285,18 @@ func sqliteErrmsg(tls *libc.TLS, db uintptr) types.Result {
 
 var errSQLiteOutOfMemory = types.Ok(types.NewStr("out of memory"))
 
-func sqliteRunSQL(handle *sqliteHandle, sqlText string, params types.Value, headers, track, readOnly bool) (result types.Result, shareable bool, attachmentRejected bool) {
+func sqliteRunSQL(handle *sqliteHandle, sqlText string, params types.Value, headers, track, readOnly bool, activity *sqliteActivity) (result types.Result, shareable bool, attachmentRejected bool) {
 	tls, db := handle.rawTLS, handle.rawDB
 	// A read inside a transaction can observe rows that are later rolled back.
 	autocommit := sqlite3.Xsqlite3_get_autocommit(tls, db) != 0
 	if readOnly && !autocommit {
 		return types.Result{}, false, false
 	}
-	initial := sqlitePreparation{handle: handle, tls: tls, db: db, track: track && autocommit, cache: autocommit}
+	var before int64
+	if activity != nil {
+		before = sqlite3.Xsqlite3_total_changes64(tls, db)
+	}
+	initial := sqlitePreparation{handle: handle, tls: tls, db: db, track: track && autocommit, cache: autocommit, activity: activity}
 	program := &handle.preparation
 	*program = initial
 	defer func() { *program = sqlitePreparation{} }()
@@ -302,6 +306,9 @@ func sqliteRunSQL(handle *sqliteHandle, sqlText string, params types.Value, head
 		// row or effect was published. SQLite has already retried internally.
 		*program = initial
 		result, shareable = sqliteRunPreparation(program, sqlText, params, handle.options, headers, readOnly)
+	}
+	if activity != nil {
+		activity.RowsChanged = sqlite3.Xsqlite3_total_changes64(tls, db) != before
 	}
 	return result, (!track || autocommit) && shareable, program.attachmentRejected
 }
@@ -373,8 +380,21 @@ func sqliteQueryError(program *sqlitePreparation, rc int32) types.Result {
 	return sqliteErrmsg(program.tls, program.db)
 }
 
+// Count only statements about to run, once per statement even for many rows.
+func (p *sqlitePreparation) observeStatement(stmt uintptr) {
+	if p.activity == nil {
+		return
+	}
+	if sqlite3.Xsqlite3_stmt_readonly(p.tls, stmt) != 0 {
+		p.activity.Read = true
+	} else {
+		p.activity.Write = true
+	}
+}
+
 func sqliteQueryRows(program *sqlitePreparation, stmt uintptr, rows []types.Value, options int64, headers bool) ([]types.Value, int32) {
 	tls := program.tls
+	program.observeStatement(stmt)
 	rc := program.step(stmt)
 	if program.attachmentRejected {
 		program.finish(stmt, false)
@@ -455,6 +475,7 @@ func sqliteRawExecute(program *sqlitePreparation, params []types.Value, options 
 		sqliteBindParameter(tls, stmt, int32(i+1), param)
 	}
 
+	program.observeStatement(stmt)
 	rc = program.step(stmt)
 	if rc != sqlite3.SQLITE_OK && rc != sqlite3.SQLITE_DONE && rc != sqlite3.SQLITE_ROW {
 		reusable = false

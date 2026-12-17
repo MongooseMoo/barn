@@ -130,10 +130,15 @@ const (
 
 // txnConflictDiag is a tracking transaction's record of its sites and values.
 type txnConflictDiag struct {
-	siteFn     ConflictSiteFunc
-	readSites  map[propertyReadKey]conflictReadSite
-	readValues map[propertyReadKey]conflictReadValue
-	writeSites map[propertyReadKey]ConflictSite
+	externalHandle int64
+	resources      resourceSites
+	pending        []ContentionEdge
+	omitted        uint64
+	staleKeys      int
+	siteFn         ConflictSiteFunc
+	readSites      map[propertyReadKey]conflictReadSite
+	readValues     map[propertyReadKey]conflictReadValue
+	writeSites     map[propertyReadKey]ConflictSite
 	// hotReads, detected, detectKey, detectTicks and lastCheckClock are the
 	// count-only early-abort check's state (store_early_detect.go): the hot
 	// slots read, whether a check found one superseded, which, the slice ticks
@@ -146,6 +151,7 @@ type txnConflictDiag struct {
 	// definer and attempt are SetConflictOrigin's: the object defining the
 	// task's root verb and the slice attempt this transaction belongs to.
 	definer types.ObjID
+	taskID  int64
 	attempt int
 	// point is where this transaction validates next (SetConflictCommitPoint,
 	// NoteBoundary); boundary is the boundary NoteBoundary recorded.
@@ -275,12 +281,17 @@ type conflictReadSite struct {
 }
 
 type conflictReadValue struct {
-	value types.Value
-	clear bool
+	value         types.Value
+	clear         bool
+	owner         types.ObjID
+	perms         PropertyPerms
+	defined       bool
+	metadataKnown bool
 }
 
 // conflictDiagNote is what validation found out about one stale read.
 type conflictDiagNote struct {
+	detail         *dependencyDetail
 	rewriteVersion uint64
 	rewriteKnown   bool
 	compared       bool
@@ -288,9 +299,14 @@ type conflictDiagNote struct {
 }
 
 type writerEntry struct {
-	version uint64
-	label   ConflictLabel
-	site    ConflictSite
+	handle      int64
+	sqliteKind  string
+	rowsChanged bool
+	taskID      int64
+	root        ConflictLabel
+	version     uint64
+	label       ConflictLabel
+	site        ConflictSite
 	// point is the commit that published the version.
 	point CommitPoint
 }
@@ -337,6 +353,8 @@ func (tx *StoreTxn) carryConflictDiag(next *StoreTxn, reads bool) {
 	tx.diag.carryOrigin(next.diag)
 	if reads {
 		next.diag.readSites, next.diag.readValues = tx.diag.readSites, tx.diag.readValues
+		next.diag.resources.reads = tx.diag.resources.reads
+		next.diag.externalHandle = tx.diag.externalHandle
 		next.diag.hotReads = tx.diag.hotReads
 		next.diag.degraded = tx.diag.degraded
 		next.diag.renewed = tx.diag.renewed
@@ -350,6 +368,7 @@ func (tx *StoreTxn) carryConflictDiag(next *StoreTxn, reads bool) {
 func (d *txnConflictDiag) carryOrigin(next *txnConflictDiag) {
 	next.siteFn = d.siteFn
 	next.definer, next.attempt = d.definer, d.attempt
+	next.taskID = d.taskID
 	next.boundary = d.boundary
 	next.exclusiveWaitNS, next.sharedWaitNS = d.exclusiveWaitNS, d.sharedWaitNS
 }
@@ -425,7 +444,7 @@ func (d *txnConflictDiag) noteRead(rkey propertyReadKey, prop *Property) {
 	}
 	if prop != nil {
 		if _, seen := d.readValues[rkey]; !seen {
-			lazySet(&d.readValues, rkey, conflictReadValue{value: prop.value, clear: prop.clear})
+			lazySet(&d.readValues, rkey, conflictReadValue{value: prop.value, clear: prop.clear, owner: prop.owner, perms: prop.perms, defined: prop.defined, metadataKnown: prop.version != 0})
 		}
 	}
 }
@@ -435,6 +454,8 @@ func (d *txnConflictDiag) noteWrite(key propertyWriteKey) {
 	if d.siteFn != nil {
 		site, _ := d.siteFn()
 		lazySet(&d.writeSites, propertyReadKey(key), site)
+		lazySet(&d.resources.writes, resource{kind: ConflictPropertyScan, obj: key.objID}, site)
+		lazySet(&d.resources.writes, resource{kind: ConflictPropertyShape, obj: key.objID}, site)
 	}
 }
 
@@ -471,7 +492,7 @@ func (tx *StoreTxn) registerWritersLocked() {
 		if !ok {
 			site = ConflictSite{Obj: types.ObjNothing}
 		}
-		ring.add(writerEntry{version: prop.version, label: tx.conflictLabelValue(), site: site, point: tx.diag.point})
+		ring.add(tx.diagnosticWriter(prop.version, site))
 	}
 	clear(tx.diag.writeSites)
 }
@@ -529,6 +550,9 @@ func (tx *StoreTxn) diagnosePropertyConflictLocked(c *ReadConflict, key property
 	if rv, ok := tx.diag.readValues[key]; ok {
 		c.diag.compared = true
 		c.diag.unchanged = rv.clear == live.clear && rv.value.Identical(live.value)
+		if rv.metadataKnown && (rv.owner != live.owner || rv.perms != live.perms || rv.defined != live.defined) {
+			c.diag.detail = &dependencyDetail{reason: "metadata-changed"}
+		}
 	}
 }
 
@@ -541,6 +565,18 @@ func (tx *StoreTxn) diagnoseMapKeyConflictLocked(c *ReadConflict, rkey propertyR
 	}
 	c.diag.compared = true
 	c.diag.unchanged = !live.clear && live.value.Type() == types.TYPE_MAP && mapEntriesUnchanged(live.value, st.reads)
+	x := &dependencyDetail{}
+	switch {
+	case live.clear || live.value.Type() != st.baseline.Type():
+		x.reason = "type-or-clear-changed"
+	case live.owner != st.owner || live.perms != st.perms || live.defined != st.defined:
+		x.reason = "metadata-changed"
+	case live.value.Type() == types.TYPE_MAP:
+		x.reason, x.key = describeMapLoss(st, live.value)
+	default:
+		x.reason = "projection-rejected"
+	}
+	c.diag.detail = x
 }
 
 // addDiagLocked counts what tracking recorded about the loss of c into count,
@@ -583,6 +619,11 @@ func (tx *StoreTxn) addDiagLocked(census *conflictCensus, count *ConflictCount, 
 		}
 	}
 	key := propertyReadKey{objID: c.ObjID, name: c.Name}
+	if len(tx.diag.pending) < maxConflictPaths {
+		tx.diag.pending = append(tx.diag.pending, tx.edgeLocked(c, writer, writerFound, read, readFound, lossTicks))
+	} else {
+		tx.diag.omitted++
+	}
 	tx.addPathLocked(census, c, key, lossTicks, writer, writerFound, read, readFound)
 }
 

@@ -22,6 +22,10 @@ type WaifImage struct {
 
 func (i *WaifImage) Timestamp() uint64 { return i.timestamp }
 
+// StructureVersion identifies the last full replacement, even when a
+// subsequent field write has advanced Timestamp again.
+func (i *WaifImage) StructureVersion() uint64 { return i.structure }
+
 // SameStructure includes class invalidation, renames and complete replacement.
 func (i *WaifImage) SameStructure(other *WaifImage) bool { return i.structure == other.structure }
 

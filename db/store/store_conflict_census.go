@@ -204,6 +204,7 @@ type ConflictCount struct {
 // Keys, so a renewed slot that never lost has no key row. All of these stay
 // empty unless tracking is on.
 type ConflictCensus struct {
+	Contention          Contention
 	Projection          ProjectionCounts
 	LostTxns            uint64
 	RefusedRenewals     uint64
@@ -233,6 +234,7 @@ type conflictKey struct {
 type ProjectionCounts struct{ Rescued, Refused, Rebased uint64 }
 
 type conflictCensus struct {
+	contention contentionState
 	projection ProjectionCounts
 	mu         sync.Mutex
 	lost       uint64
@@ -320,6 +322,12 @@ func (tx *StoreTxn) lostValidation() {
 	}
 	label := tx.conflictLabelValue()
 	sole := len(conflicts) == 1
+	if tx.diag != nil {
+		tx.diag.staleKeys = len(conflicts)
+		if len(conflicts) > 0 {
+			tx.diag.pending = make([]ContentionEdge, 0, min(len(conflicts), maxConflictPaths))
+		}
+	}
 	for i := range conflicts {
 		c := &conflicts[i]
 		count := census.countLocked(c)
@@ -393,6 +401,7 @@ func (s *Store) ConflictCensus() ConflictCensus {
 	census := &s.conflicts
 	census.mu.Lock()
 	out := ConflictCensus{
+		Contention:          census.contention.snapshot(),
 		Projection:          census.projection,
 		LostTxns:            census.lost,
 		RefusedRenewals:     census.refused,
@@ -430,6 +439,7 @@ func (s *Store) ConflictCensus() ConflictCensus {
 		}
 	}
 	census.mu.Unlock()
+	out.Contention.sort()
 	slices.SortFunc(out.HotReads, func(a, b HotReadCount) int {
 		return cmp.Or(
 			cmp.Compare(b.Renewed, a.Renewed),
@@ -490,6 +500,7 @@ func (s *Store) ResetConflictCensus() {
 	census.mu.Lock()
 	defer census.mu.Unlock()
 	census.lost, census.refused = 0, 0
+	census.contention = contentionState{}
 	census.projection = ProjectionCounts{}
 	census.keys = nil
 	census.overflow = ConflictCount{}

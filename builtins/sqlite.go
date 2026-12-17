@@ -22,6 +22,8 @@ import (
 	_ "modernc.org/sqlite/vec" // registers vec0 and the vector SQL functions
 )
 
+type sqliteActivity = dbstore.SQLiteActivity
+
 type sqliteHandle struct {
 	id      int64
 	path    string
@@ -122,7 +124,7 @@ func endSQLiteOperation(handle *sqliteHandle) {
 // runs, and one that is not shareable moves the epoch once it has run, before
 // the handle is released. A nil store skips both. A list of parameters (even an
 // empty one) selects sqlite_execute. Otherwise this is sqlite_query.
-func sqliteExecOrQuery(handle *sqliteHandle, sqlText string, params types.Value, includeHeaders bool, id metrics.Identity, store *dbstore.Store, readOnly bool) (result types.Result, ran bool, epoch uint64) {
+func sqliteExecOrQuery(handle *sqliteHandle, sqlText string, params types.Value, includeHeaders bool, id metrics.Identity, store *dbstore.Store, readOnly bool, writer *dbstore.ExternalWriter) (result types.Result, ran bool, epoch uint64) {
 	waitStart := time.Now()
 	ok := beginSQLiteOperation(handle)
 	handleWait := time.Since(waitStart)
@@ -149,19 +151,21 @@ func sqliteExecOrQuery(handle *sqliteHandle, sqlText string, params types.Value,
 	if store != nil {
 		epoch = store.ExternalWrites()
 	}
-	result, shareable, attachmentRejected := sqliteRunSQL(handle, sqlText, params, includeHeaders, store != nil, readOnly)
+	var activity *sqliteActivity
+	if store != nil && store.ConflictCensusTracking() {
+		activity = &sqliteActivity{}
+	}
+	result, shareable, attachmentRejected := sqliteRunSQL(handle, sqlText, params, includeHeaders, store != nil, readOnly, activity)
 	if attachmentRejected {
 		// The new attachment is already part of this connection. Retire it
 		// before releasing the operation slot so no other caller can use it.
 		shutDown = detachSQLiteHandle(handle.runtime, handle)
 	}
-	if !shareable {
-		if readOnly {
-			return types.Result{}, false, 0
-		}
-		if store != nil {
-			store.BumpExternalWrites() // before releasing the operation slot
-		}
+	if !shareable && readOnly {
+		return types.Result{}, false, 0
+	}
+	if store != nil {
+		store.FinishSQLite(writer, shareable, activity) // before releasing the operation slot
 	}
 	return result, true, epoch
 }
@@ -171,6 +175,7 @@ var errSQLiteDriverUnreachable = errors.New("SQLite connection is unavailable")
 func sqliteExecOrQueryAsync(ctx *Execution, builtin string, handle *sqliteHandle, sqlText string, params types.Value, includeHeaders bool) types.Result {
 	id := runtimeIdentity(ctx)
 	store := ctx.Store
+	writer := ctx.StoreTxn.CaptureExternalWriter(handle.id)
 	if ctx.Task != nil && !threadedCall(ctx) {
 		// A read-only statement runs at once and is validated at commit
 		// instead (sqlite_readonly.go).
@@ -179,8 +184,8 @@ func sqliteExecOrQueryAsync(ctx *Execution, builtin string, handle *sqliteHandle
 				ctx.ConflictRetryRequested = true
 				return abortedAttempt()
 			}
-			if result, ran, epoch := sqliteExecOrQuery(handle, sqlText, params, includeHeaders, id, store, true); ran {
-				readTxn(ctx).NoteExternalRead(epoch)
+			if result, ran, epoch := sqliteExecOrQuery(handle, sqlText, params, includeHeaders, id, store, true, nil); ran {
+				readTxn(ctx).NoteExternalHandleRead(epoch, handle.id)
 				return result
 			}
 		}
@@ -194,7 +199,7 @@ func sqliteExecOrQueryAsync(ctx *Execution, builtin string, handle *sqliteHandle
 		ctx.IrreversibleSideEffect = true
 	}
 	operation := func() types.Result {
-		result, _, _ := sqliteExecOrQuery(handle, sqlText, params, includeHeaders, id, store, false)
+		result, _, _ := sqliteExecOrQuery(handle, sqlText, params, includeHeaders, id, store, false, writer)
 		return result
 	}
 	if params.Type() == types.TYPE_LIST {
@@ -824,7 +829,7 @@ func builtinSqliteLastInsertRowID(ctx *Execution, args []types.Value) types.Resu
 		}
 		if tx != nil {
 			// SQLite writers move the epoch before releasing this handle.
-			tx.NoteExternalRead(store.ExternalWrites())
+			tx.NoteExternalHandleRead(store.ExternalWrites(), handle.id)
 		}
 		return types.Ok(types.NewInt(sqlite3.Xsqlite3_last_insert_rowid(handle.rawTLS, handle.rawDB)))
 	})

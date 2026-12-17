@@ -181,6 +181,7 @@ func (tx *StoreTxn) markObjectScalarRead(objID types.ObjID, obj *Object) {
 		return
 	}
 	tx.scalarReads.set(objID, obj.scalarVersion)
+	tx.resourceAccess(ConflictScalar, objID, "", false)
 }
 
 func (tx *StoreTxn) markObjectRelationshipRead(objID types.ObjID, obj *Object) {
@@ -191,6 +192,7 @@ func (tx *StoreTxn) markObjectRelationshipRead(objID types.ObjID, obj *Object) {
 		return
 	}
 	tx.relationshipReads.set(objID, obj.relationshipVersion)
+	tx.resourceAccess(ConflictRelationship, objID, "", false)
 }
 
 func (tx *StoreTxn) markPropertyRead(objID types.ObjID, name string, prop Property) {
@@ -256,6 +258,7 @@ func (tx *StoreTxn) markPropertyScan(objID types.ObjID, obj *Object) {
 		return
 	}
 	tx.propertyScans.set(objID, obj.propertyVersion)
+	tx.resourceAccess(ConflictPropertyScan, objID, "", false)
 }
 
 // markPropertyShapeScan records that this txn's result depends on which slots
@@ -269,6 +272,7 @@ func (tx *StoreTxn) markPropertyShapeScan(objID types.ObjID, obj *Object) {
 		return
 	}
 	tx.propertyShapeScans.set(objID, obj.propertyShapeVersion)
+	tx.resourceAccess(ConflictPropertyShape, objID, "", false)
 }
 
 func (tx *StoreTxn) markVerbRead(objID types.ObjID, verb *Verb) {
@@ -282,6 +286,9 @@ func (tx *StoreTxn) markVerbRead(objID types.ObjID, verb *Verb) {
 		}
 	}
 	tx.verbReads.set(key, verb.version)
+	if tx.diag != nil && len(verb.names) > 0 {
+		tx.resourceAccess(ConflictVerb, objID, verb.names[0], false)
+	}
 }
 
 func (tx *StoreTxn) markVerbScan(objID types.ObjID, obj *Object) {
@@ -292,6 +299,7 @@ func (tx *StoreTxn) markVerbScan(objID types.ObjID, obj *Object) {
 		return
 	}
 	tx.verbScans.set(objID, obj.verbVersion)
+	tx.resourceAccess(ConflictVerbScan, objID, "", false)
 }
 
 // cloneObjectNonVerbState retains all non-verb defensive copies made by a full

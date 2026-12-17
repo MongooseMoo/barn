@@ -13,6 +13,17 @@ import (
 // zeros, as Toast does when those calls fail.
 func readProcessUsage() processUsage { return processUsage{} }
 
+// ProcessCPUSeconds reads durations in 100 ns units, independently of the
+// MOO usage() compatibility contract.
+func ProcessCPUSeconds() float64 {
+	var start, end, kernel, user windows.Filetime
+	if windows.GetProcessTimes(windows.CurrentProcess(), &start, &end, &kernel, &user) != nil {
+		return 0
+	}
+	units := func(t windows.Filetime) uint64 { return uint64(t.HighDateTime)<<32 | uint64(t.LowDateTime) }
+	return float64(units(kernel)+units(user)) / 1e7
+}
+
 var procGetProcessMemoryInfo = windows.NewLazySystemDLL("psapi.dll").NewProc("GetProcessMemoryInfo")
 
 // processMemoryCounters is PROCESS_MEMORY_COUNTERS from psapi.h.

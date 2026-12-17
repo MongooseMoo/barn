@@ -6,12 +6,14 @@ import (
 	"net/http"
 
 	dbstore "github.com/MongooseMoo/barn/db/store"
+	"github.com/MongooseMoo/barn/engine"
 )
 
 // conflictCensusView is the JSON served at /debug/conflict-census: whether
 // census tracking is on, and every field of the census. Without tracking the
 // per-key Diag and SliceAttempts stay zero.
 type conflictCensusView struct {
+	Work     engine.WorkCounters
 	Tracking bool
 	dbstore.ConflictCensus
 }
@@ -36,7 +38,7 @@ func conflictCensusHandler(store func() *dbstore.Store) http.HandlerFunc {
 			http.Error(w, "database not loaded", http.StatusServiceUnavailable)
 			return
 		}
-		view := conflictCensusView{Tracking: s.ConflictCensusTracking(), ConflictCensus: s.ConflictCensus()}
+		view := conflictCensusView{Tracking: s.ConflictCensusTracking(), Work: engine.ReadWorkCounters(), ConflictCensus: s.ConflictCensus()}
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(view); err != nil {
 			slog.Warn("write conflict census", slog.String("err", err.Error()))
