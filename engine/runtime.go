@@ -239,7 +239,6 @@ func newRuntimeWithRegistry(store *dbstore.Store, options config.Options, worker
 	manager.coverage = s.session.Coverage()
 	s.scheduler = newWorkerScheduler(workerCount, taskIsConflictRetryable, s.runTaskOnWorker)
 	s.scheduler.index = manager
-	s.scheduler.affinity = s.taskAffinity
 	s.scheduler.SetCatalog(func() []*Task { return manager.Awake(time.Now()) })
 	if store != nil {
 		manager.SetTaskRows(store)
