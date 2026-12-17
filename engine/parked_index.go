@@ -2,7 +2,10 @@ package engine
 
 import (
 	"container/heap"
+	"sync/atomic"
 	"time"
+
+	"github.com/MongooseMoo/barn/task"
 )
 
 // parkedIndex separates unfinished tasks asleep until a later time, or until
@@ -10,12 +13,30 @@ import (
 // keeps thousands of sleeping tasks, and every dispatch and wake computation
 // used to copy and visit all of them. TaskManager.unfinishedMu guards it.
 //
-// A task is in exactly one place: awake, timers, or neither when its wait has
-// no deadline. A timer that comes due moves to awake and stays there until the
-// task's state changes.
+// A task is in exactly one place: awake, timers, filed, or none of them when
+// its wait has no deadline. A timer that comes due moves to awake and stays
+// there until the task's state changes.
+//
+// A filed task was found ready and waits in the scheduler's backlog. Nothing
+// about it can change without a TaskChanged on it or on the task that readied
+// it, and that returns it to awake for another look.
 type parkedIndex struct {
 	awake  map[int64]*Task
 	timers parkedTimers
+	// filedBy lists the filed tasks each readier readied. Their readiness and
+	// rank follow the readier's lease and state.
+	filedBy map[*task.State]map[*Task]struct{}
+	// returned are tasks that were filed and changed since the last
+	// TakeReturned. It includes finished ones, which are not awake.
+	returned []*Task
+}
+
+// filedMark is guarded like the index, except that changes is also read
+// without the lock by a scheduler deciding whether to file the task.
+type filedMark struct {
+	filed   bool
+	readier *task.State
+	changes atomic.Uint64
 }
 
 // parkedMark is a task's place in the timer heap, guarded like the index.
@@ -53,6 +74,84 @@ func (p *parkedIndex) remove(t *Task) {
 	if t.parkedMark.position != 0 {
 		heap.Remove(&p.timers, t.parkedMark.position-1)
 	}
+	p.unfile(t)
+}
+
+// unfile hands a filed task back to the scheduler, without making it awake.
+func (p *parkedIndex) unfile(t *Task) bool {
+	if !t.filedMark.filed {
+		return false
+	}
+	t.filedMark.filed = false
+	if readier := t.filedMark.readier; readier != nil {
+		t.filedMark.readier = nil
+		siblings := p.filedBy[readier]
+		delete(siblings, t)
+		if len(siblings) == 0 {
+			delete(p.filedBy, readier)
+		}
+	}
+	p.returned = append(p.returned, t)
+	return true
+}
+
+// TaskChanged returns t, and every filed task it readied, for another look.
+// State.Mu is held.
+func (t *Task) TaskChanged() {
+	m := t.catalog
+	if m == nil {
+		return
+	}
+	m.unfinishedMu.Lock()
+	defer m.unfinishedMu.Unlock()
+	t.filedMark.changes.Add(1)
+	if m.parked.unfile(t) && m.unfinished[t.ID] == t {
+		m.parked.awake[t.ID] = t
+	}
+	for child := range m.parked.filedBy[&t.State] {
+		child.filedMark.changes.Add(1)
+		m.parked.unfile(child)
+		if m.unfinished[child.ID] == child {
+			m.parked.awake[child.ID] = child
+		}
+	}
+}
+
+// File takes an awake task out of scheduling scans until it changes. The
+// caller read changes before it found t ready and readied by readier. File
+// reports false, leaving t awake, when either task has changed since.
+func (m *TaskManager) File(t *Task, changes uint64, readier *Task, readierChanges uint64) bool {
+	m.unfinishedMu.Lock()
+	defer m.unfinishedMu.Unlock()
+	if t.filedMark.filed || m.parked.awake[t.ID] != t || t.filedMark.changes.Load() != changes ||
+		readier != nil && readier.filedMark.changes.Load() != readierChanges {
+		return false
+	}
+	delete(m.parked.awake, t.ID)
+	t.filedMark.filed = true
+	if readier != nil {
+		t.filedMark.readier = &readier.State
+		siblings := m.parked.filedBy[&readier.State]
+		if siblings == nil {
+			siblings = make(map[*Task]struct{})
+			if m.parked.filedBy == nil {
+				m.parked.filedBy = make(map[*task.State]map[*Task]struct{})
+			}
+			m.parked.filedBy[&readier.State] = siblings
+		}
+		siblings[t] = struct{}{}
+	}
+	return true
+}
+
+// TakeReturned returns the tasks whose filing ended since the last call. The
+// scheduler drops each from its backlog before it scans the awake tasks.
+func (m *TaskManager) TakeReturned() []*Task {
+	m.unfinishedMu.Lock()
+	defer m.unfinishedMu.Unlock()
+	returned := m.parked.returned
+	m.parked.returned = nil
+	return returned
 }
 
 // place files t by its published wait. A zero wake is a wait with no deadline.

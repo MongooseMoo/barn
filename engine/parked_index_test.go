@@ -2,6 +2,7 @@ package engine
 
 import (
 	"math/rand/v2"
+	"sync"
 	"testing"
 	"time"
 
@@ -110,4 +111,121 @@ func BenchmarkSchedulingWithSleepingWorld(b *testing.B) {
 			s.NextWakeWithParked(now, m.Awake(now), m.NextParkedWake())
 		}
 	})
+}
+
+// A filed task must come back after any change to it or to its readier, even
+// one that races the filing, or it would wait forever.
+func TestFiledTasksReturnOnConcurrentChange(t *testing.T) {
+	m := NewTaskManager()
+	parent := NewTask(1, 0, 1000, 1)
+	parent.SetState(task.TaskQueued)
+	m.RegisterTask(parent)
+	var children []*Task
+	for i := range 8 {
+		child := NewTask(int64(i+2), 0, 1000, 1)
+		child.SetState(task.TaskQueued)
+		child.SetReadier(&parent.State)
+		m.RegisterTask(child)
+		children = append(children, child)
+	}
+
+	stop := make(chan struct{})
+	var changing sync.WaitGroup
+	changing.Go(func() {
+		for active := true; ; active = !active {
+			select {
+			case <-stop:
+				return
+			default:
+				parent.SetExecutionActive(active)
+				// Leave room for a filing between two changes.
+				time.Sleep(time.Microsecond)
+			}
+		}
+	})
+	for _, child := range children {
+		changing.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if child.ReserveAdmission() {
+					child.ReleaseAdmission()
+				}
+				time.Sleep(time.Microsecond)
+			}
+		})
+	}
+	filings, refused := 0, 0
+	for deadline := time.Now().Add(500 * time.Millisecond); time.Now().Before(deadline); {
+		for _, child := range children {
+			changes, parentChanges := child.filedMark.changes.Load(), parent.filedMark.changes.Load()
+			now := time.Now()
+			if at := child.ReadyDeadline(now); at.IsZero() || at.After(now) {
+				continue
+			}
+			if m.File(child, changes, parent, parentChanges) {
+				filings++
+			} else if !child.filedMark.filedNow(m) {
+				refused++
+			}
+		}
+		m.TakeReturned()
+		for _, child := range children {
+			if stale := filedButNotReady(m, child, parent); stale {
+				t.Fatalf("task %d is filed but was not ready when filed", child.ID)
+			}
+		}
+	}
+	close(stop)
+	changing.Wait()
+	t.Logf("%d filings, %d refused", filings, refused)
+	if filings == 0 || refused == 0 {
+		t.Fatalf("%d filings and %d refusals, want both", filings, refused)
+	}
+
+	// Everything still filed must be exactly what a fresh look calls ready.
+	parent.SetExecutionActive(false)
+	awake := make(map[*Task]bool)
+	for _, other := range m.Awake(time.Now()) {
+		awake[other] = true
+	}
+	for _, child := range children {
+		if awake[child] == child.filedMark.filed {
+			t.Errorf("task %d: awake %v, filed %v", child.ID, awake[child], child.filedMark.filed)
+		}
+		changes := child.filedMark.changes.Load()
+		if !child.filedMark.filed && !m.File(child, changes, parent, parent.filedMark.changes.Load()) {
+			t.Errorf("task %d could not be filed at rest", child.ID)
+		}
+	}
+	m.TakeReturned()
+	parent.SetExecutionActive(true)
+	if got := len(m.TakeReturned()); got != len(children) {
+		t.Errorf("%d tasks returned when their readier started, want %d", got, len(children))
+	}
+	children[0].Kill()
+	for _, other := range m.Awake(time.Now()) {
+		if other == children[0] {
+			t.Error("a killed task is still awake")
+		}
+	}
+}
+
+func (f *filedMark) filedNow(m *TaskManager) bool {
+	m.unfinishedMu.Lock()
+	defer m.unfinishedMu.Unlock()
+	return f.filed
+}
+
+// filedButNotReady holds both tasks still while comparing the index with them.
+func filedButNotReady(m *TaskManager, child, parent *Task) bool {
+	parent.Mu.RLock()
+	defer parent.Mu.RUnlock()
+	child.Mu.RLock()
+	defer child.Mu.RUnlock()
+	ready := child.Status == task.TaskQueued && !child.ReadinessSnapshotLocked().AdmissionPending && !parent.ExecutionActiveLocked()
+	return child.filedMark.filedNow(m) && !ready
 }

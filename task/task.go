@@ -205,6 +205,12 @@ type parkedObserver interface {
 	TaskParked(wake time.Time, parked bool)
 }
 
+// changeObserver is told, with Mu held, of every transition that can change
+// whether the task, or a task it readied, may be selected, or its rank.
+type changeObserver interface {
+	TaskChanged()
+}
+
 type readWaiterObserver interface {
 	TaskReadingChanged(previous, player types.ObjID, queueSeq int64)
 }
@@ -501,6 +507,7 @@ func (t *State) setStateLocked(state TaskState) {
 	if state != TaskQueued {
 		t.wokenUnrun = false
 	}
+	t.noteChangedLocked()
 	t.noteSettledLocked(was)
 }
 
@@ -515,6 +522,9 @@ func (t *State) setExecutionActiveLocked(active bool) {
 	t.executionActive = active
 	if changed && t.settlement != nil {
 		t.settlement.TaskExecutionChanged(active, t.readier)
+	}
+	if changed {
+		t.noteChangedLocked()
 	}
 	t.noteSettledLocked(was)
 }
@@ -532,6 +542,7 @@ func (t *State) noteSettledLocked(was bool) {
 // Only a nonblocking channel send runs under the task lock; no scheduler or
 // runtime callback may acquire locks in the reverse direction.
 func (t *State) notifyScheduleLocked() {
+	t.noteChangedLocked()
 	select {
 	case t.scheduleChanged <- struct{}{}:
 	default:
@@ -572,6 +583,12 @@ func (t *State) clearParkedWakeLocked() {
 	}
 }
 
+func (t *State) noteChangedLocked() {
+	if observer, ok := t.settlement.(changeObserver); ok {
+		observer.TaskChanged()
+	}
+}
+
 func (t *State) noteParkedLocked(wake time.Time, parked bool) {
 	if observer, ok := t.settlement.(parkedObserver); ok {
 		observer.TaskParked(wake, parked)
@@ -591,6 +608,11 @@ type ReadinessSnapshot struct {
 func (t *State) ReadinessSnapshot() ReadinessSnapshot {
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
+	return t.ReadinessSnapshotLocked()
+}
+
+// ReadinessSnapshotLocked is ReadinessSnapshot for a caller holding Mu.
+func (t *State) ReadinessSnapshotLocked() ReadinessSnapshot {
 	return ReadinessSnapshot{State: t.Status.String(), ExecutionActive: t.executionActive,
 		AdmissionPending: t.admissionPending, WaitingForInput: t.waitingForInput,
 		ExternalReadyAt: t.execReadyAt, SuspendGeneration: t.suspendGen}
@@ -743,6 +765,7 @@ func (t *State) ReserveAdmission() bool {
 		return false
 	}
 	t.admissionPending = true
+	t.noteChangedLocked()
 	return true
 }
 
@@ -1142,6 +1165,7 @@ func (t *State) setReadierLocked(readier *State) {
 		readier.readied.Add(1)
 	}
 	t.readier = readier
+	t.noteChangedLocked()
 }
 
 // MayHoldReadier reports whether some task's readier is t, so that
@@ -1895,6 +1919,7 @@ func (t *State) HoldUntil(signal <-chan struct{}) {
 	}
 	t.Mu.Lock()
 	t.holdUntil = signal
+	t.noteChangedLocked()
 	t.Mu.Unlock()
 	go func() {
 		<-signal
