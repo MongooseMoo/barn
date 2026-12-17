@@ -146,6 +146,7 @@ WakeParallel.db, synthetic residents, 15 s warmup, 30 s measured, order base new
 - Half of the physics slices that reach commit lose (182 won, 181 lost in one run). Losers are stale on 24 to 53 keys each, and wakeups of eight or more engines meet on the parts of one thermal network (network_state of #66775, #66778, #66786, #66788, #66789). They are serial in any order.
 - The 0.2 s batch in #9655:wake line 105 is not the cause: 0.05 s fired 714 and 0.02 s fired 553. Tried with BARN_MONGOOSE_MOO_PATCH only; the live verb is unchanged.
 - At the 5000 limit the fork quota check still visits every task that is not a waiting fork (backgroundQueueFull). Deliveries at 32 players wait on it and on the scheduler lock taken when a slice ends (releaseTaskExecution).
+- A finished slice kept its programmer's permit while releaseTaskExecution waited for the scheduler lock. It now returns the permit first (TestFinishedSliceReturnsItsPermitDuringADispatchPass). Effect on throughput not measured yet: three rotated rounds of share, finish and permit at 8 and 32 players are running, logs/tri1 to tri3 in the Debian work folder. An earlier paired run was stopped because test compiles shared its CPU.
 
 ## Next step
 
