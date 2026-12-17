@@ -289,8 +289,12 @@ func (tx *StoreTxn) edgeLocked(c *ReadConflict, writer writerEntry, known bool, 
 		writer, known = tx.store.conflicts.contention.writers[versionedResource{r, version}]
 		if c.Kind == ConflictExternal {
 			dep.Reason = "external-epoch"
-			if d.externalHandle != 0 {
-				dep.Name = fmt.Sprintf("read-handle-%d", d.externalHandle)
+			scope := globalScope
+			if c.Name == externalNames[fileScope] {
+				scope = fileScope
+			}
+			if h := d.externalHandle[scope]; h != 0 {
+				dep.Name = fmt.Sprintf("read-handle-%d", h)
 			}
 			if known {
 				if writer.handle != 0 {

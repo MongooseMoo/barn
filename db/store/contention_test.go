@@ -146,13 +146,15 @@ func TestContentionExternalFirstWriter(t *testing.T) {
 	a := s.BeginSnapshot(0)
 	defer a.Release()
 	a.SetConflictSiteFunc((&stubSite{site: ConflictSite{Obj: 22, Verb: "play", Line: 5}}).fn)
-	a.NoteExternalHandleRead(s.ExternalWrites(), 3)
+	a.NoteSQLiteRead(s.SQLiteEpoch(true), 3)
 	b := s.BeginSnapshot(0)
+	// This intervening private write must not appear as the file publisher.
+	s.FinishSQLite(b.CaptureExternalWriter(2), false, true, &SQLiteActivity{Write: true, RowsChanged: true})
 	b.SetConflictSiteFunc((&stubSite{site: ConflictSite{Obj: 33, Verb: "save", Line: 17}}).fn)
 	b.SetConflictLabel(33, "save")
 	w := b.CaptureExternalWriter(9)
 	b.Release()
-	s.FinishSQLite(w, false, &SQLiteActivity{Write: true, RowsChanged: true})
+	s.FinishSQLite(w, false, false, &SQLiteActivity{Write: true, RowsChanged: true})
 	s.BumpExternalWrites()
 	if a.Commit() != types.E_INVARG {
 		t.Fatal("external read must still conflict")

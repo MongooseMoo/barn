@@ -97,7 +97,7 @@ type txnMeta struct {
 	grantSeq           uint64 // Store.exclusiveGrantSeq of exclusiveGrant while gateExempt
 	gateWait           func(time.Duration, bool)
 	commitContext      context.Context
-	externalEpoch      uint64
+	externalEpoch      externalEpochs
 	holdClock          uint64
 	verbMemoHits       []verbResolveKey
 

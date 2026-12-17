@@ -6,11 +6,11 @@ import "github.com/MongooseMoo/barn/types"
 // SQLite database) without the exclusive commit gate, and still be
 // serializable with the tasks that write that state.
 //
-// The store keeps one external write epoch. Whoever changes external state
-// moves it after the change is made (BumpExternalWrites). A reader loads the
-// epoch before it reads (ExternalWrites) and records it on its transaction
-// (NoteExternalRead). Validation fails the transaction if the epoch has moved
-// since, so a transaction commits only if no external write finished between
+// Every write advances the global epoch. Only proven private :memory:
+// writes skip the file epoch. File-backed readers cannot observe those
+// private writes, even via ATTACH. All other readers use the global epoch.
+// Keep both first observations when a transaction reads both kinds.
+// A transaction commits only if no relevant write finished between
 // its external read and its validation; it is then serialized at its commit,
 // where every store read is also validated. That holds even for a transaction
 // with no store writes, which is otherwise serialized at its snapshot: its
@@ -35,7 +35,40 @@ func (s *Store) ExternalWrites() uint64 { return s.externalWrites.Load() }
 
 // BumpExternalWrites moves the external write epoch. Call it after an
 // external write has been made.
-func (s *Store) BumpExternalWrites() { s.externalWrites.Add(1) }
+func (s *Store) BumpExternalWrites() { s.advanceExternal(false) }
+
+func (s *Store) advanceExternal(private bool) (global, files uint64) {
+	global = s.externalWrites.Add(1)
+	if !private {
+		files = s.fileWrites.Add(1)
+	}
+	return
+}
+
+// SQLiteEpoch is sampled while holding the connection's operation slot.
+type SQLiteEpoch struct {
+	version uint64
+	scope   int
+}
+
+const (
+	globalScope = iota
+	fileScope
+)
+
+var externalNames = [...]string{"", "files"}
+
+type externalEpochs struct {
+	version [2]uint64
+	seen    [2]bool
+}
+
+func (s *Store) SQLiteEpoch(fileBacked bool) SQLiteEpoch {
+	if fileBacked {
+		return SQLiteEpoch{s.fileWrites.Load(), fileScope}
+	}
+	return SQLiteEpoch{s.ExternalWrites(), globalScope}
+}
 
 // ExternalWriter contains detached diagnostic evidence only. An asynchronous
 // SQLite worker must never follow a caller's transaction or VM frame.
@@ -65,10 +98,10 @@ type SQLiteCounts struct {
 
 // FinishSQLite preserves the original shareability decision. Even read-only
 // operations can be non-shareable, for example in an open transaction.
-func (s *Store) FinishSQLite(origin *ExternalWriter, shareable bool, a *SQLiteActivity) {
+func (s *Store) FinishSQLite(origin *ExternalWriter, shareable, private bool, a *SQLiteActivity) {
 	if a == nil || !s.ConflictCensusTracking() {
 		if !shareable {
-			s.BumpExternalWrites()
+			s.advanceExternal(private)
 		}
 		return
 	}
@@ -98,7 +131,7 @@ func (s *Store) FinishSQLite(origin *ExternalWriter, shareable bool, a *SQLiteAc
 		return
 	}
 	counts.EpochAdvances++
-	version := s.externalWrites.Add(1)
+	version, files := s.advanceExternal(private)
 	if origin == nil {
 		return
 	}
@@ -106,42 +139,61 @@ func (s *Store) FinishSQLite(origin *ExternalWriter, shareable bool, a *SQLiteAc
 	w.version = version
 	w.sqliteKind = kind
 	w.rowsChanged = a.RowsChanged
-	c.contention.recordWriter(resource{kind: ConflictExternal, obj: types.ObjNothing}, w)
+	r := resource{kind: ConflictExternal, obj: types.ObjNothing}
+	c.contention.recordWriter(r, w)
+	if !private {
+		r.name = externalNames[fileScope]
+		w.version = files
+		c.contention.recordWriter(r, w)
+	}
 }
 
 // NoteExternalRead records that tx read external state at epoch. The first
 // read's epoch is kept: if a later read saw a different epoch the transaction
 // already spans an external write and fails validation.
 func (tx *StoreTxn) NoteExternalRead(epoch uint64) {
-	tx.NoteExternalHandleRead(epoch, 0)
+	tx.NoteSQLiteRead(SQLiteEpoch{version: epoch}, 0)
 }
 
-func (tx *StoreTxn) NoteExternalHandleRead(epoch uint64, handle int64) {
-	if tx == nil || tx.store == nil || tx.live() || tx.gateExempt || tx.externalRead {
+func (tx *StoreTxn) NoteSQLiteRead(epoch SQLiteEpoch, handle int64) {
+	if tx == nil || tx.store == nil || tx.live() || tx.gateExempt {
 		return
 	}
 	tx.externalRead = true
 	if tx.RequireReadTracking() {
 		return
 	}
-	tx.ensureMeta().externalEpoch = epoch
+	epochs := &tx.ensureMeta().externalEpoch
+	i := epoch.scope
+	if epochs.seen[i] {
+		return
+	}
+	epochs.seen[i], epochs.version[i] = true, epoch.version
 	if tx.diag != nil {
-		tx.diag.externalHandle = handle
-		tx.resourceAccess(ConflictExternal, types.ObjNothing, "", false)
+		tx.diag.externalHandle[i] = handle
+		tx.resourceAccess(ConflictExternal, types.ObjNothing, externalNames[i], false)
 	}
 }
 
-// validateExternalReadLocked fails the transaction when an external write
-// finished after its external read.
+// validateExternalReadLocked checks both first observations. A mixed reader
+// can have seen a file before its first memory read or vice versa.
 func (tx *StoreTxn) validateExternalReadLocked(first *types.ErrorCode) {
 	if !tx.externalRead {
 		return
 	}
-	epoch := uint64(0)
+	var epochs externalEpochs
 	if tx.meta != nil {
-		epoch = tx.meta.externalEpoch
+		epochs = tx.meta.externalEpoch
 	}
-	if live := tx.store.externalWrites.Load(); live != epoch {
-		tx.noteConflict(first, types.E_INVARG, ReadConflict{Kind: ConflictExternal, ObjID: types.ObjNothing, Read: epoch, Live: live})
+	if epochs == (externalEpochs{}) {
+		epochs.seen[globalScope] = true
+	}
+	for i, seen := range epochs.seen {
+		if !seen {
+			continue
+		}
+		if live := tx.store.SQLiteEpoch(i == fileScope).version; live != epochs.version[i] {
+			tx.noteConflict(first, types.E_INVARG, ReadConflict{Kind: ConflictExternal, ObjID: types.ObjNothing, Name: externalNames[i], Read: epochs.version[i], Live: live})
+		}
 	}
 }

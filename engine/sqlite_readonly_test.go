@@ -92,6 +92,60 @@ func awaitSignal(t *testing.T, ch chan struct{}, what string) {
 	}
 }
 
+func TestSQLiteSpatialIndexAndSoundCatalog(t *testing.T) {
+	const spatial = `sqlite_execute(#0.h, "INSERT INTO space VALUES (?, ?, ?)", {1, 2, 3});`
+	const attach = `sqlite_execute(#0.h, "ATTACH ? AS catalog", {"sound.sqlite"});`
+	const attachedWrite = `sqlite_query(#0.h, "INSERT INTO catalog.sounds VALUES (42)");`
+	const memoryRead = `sqlite_query(#0.h, "SELECT count(*) FROM space");`
+	for _, tc := range []struct {
+		name, setup, before, after, write, want string
+	}{
+		{"private_index", "", "", "", spatial, "{1, {{0}}}"},
+		{"mixed_file_first", "", "", memoryRead, spatial, "{2, {{0}}}"},
+		{"mixed_memory_first", "", memoryRead, "", spatial, "{2, {{0}}}"},
+		{"attached_alias", attach, "", "", attachedWrite, "{2, {{1}}}"},
+		{"attach_batch", "", "", "", `sqlite_query(#0.h, "ATTACH 'sound.sqlite' AS catalog; INSERT INTO catalog.sounds VALUES (42)");`, "{2, {{1}}}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			read, done := make(chan struct{}), make(chan struct{})
+			f := newSQLiteReadOnlyFixture(t, signalBuiltin("pause_catalog", read, done))
+			setup := f.task(t, 96100, `set_thread_mode(0);
+#0.write_value=sqlite_open("sound.sqlite");
+sqlite_query(#0.write_value, "CREATE TABLE sounds(id INTEGER)");
+sqlite_query(#0.h, "CREATE VIRTUAL TABLE space USING rtree(id, min_x, max_x)");
+`+tc.setup+`return 1;`)
+			runSQLiteTaskToCompletion(t, f.rt, setup)
+			if setup.Result.Flow != types.FlowReturn {
+				t.Fatal(setup.Result)
+			}
+			t.Cleanup(func() { f.rt.EvalCommandOutput(0, "return sqlite_close(#0.write_value);") })
+			reader := f.task(t, 96101, `set_thread_mode(0);`+tc.before+`
+sqlite_execute(#0.write_value, "SELECT total_changes(), (SELECT data_version FROM pragma_data_version), (SELECT schema_version FROM pragma_schema_version)", {});
+rows=sqlite_query(#0.write_value,"SELECT count(*) FROM sounds");
+`+tc.after+`n=pause_catalog(); #0.read_value=n; return {n, rows};`)
+			writer := f.task(t, 96102, `set_thread_mode(0);`+tc.write+`return sqlite_query(#0.h,"SELECT count(*) FROM space");`)
+			go func() {
+				defer close(done)
+				select {
+				case <-read:
+				case <-time.After(5 * time.Second):
+					return
+				}
+				runSQLiteTaskToCompletion(t, f.rt, writer)
+			}()
+			runSQLiteTaskToCompletion(t, f.rt, reader)
+			<-done
+			if writer.Result.Flow != types.FlowReturn || (tc.write == spatial && writer.Result.Val.String() != "{{1}}") {
+				t.Fatal(writer.Result)
+			}
+			if reader.Result.Flow != types.FlowReturn || reader.Result.Val.String() != tc.want {
+				t.Fatalf("reader %s, want %s", reader.Result.Val.String(), tc.want)
+			}
+		})
+	}
+}
+
 func TestInlineReadOnlySQLiteTakesNoGate(t *testing.T) {
 	f := newSQLiteReadOnlyFixture(t)
 	escalations := f.store.CommitEscalations()

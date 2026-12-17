@@ -536,7 +536,10 @@ with `BARN_MONGOOSE_CONTENTION=path.json` and enables site tracking with
   `sqlite3_total_changes64` during a call is evidence of row activity,
   which may later roll back. Zero delta can include schema changes.
   External edges name the first read handle and the first publisher
-  after that read when retained. All handles share one epoch. Different
+  after that read in each validation scope when retained. File-backed
+  reads ignore writes confined to private `:memory:` connections. After
+  ATTACH, a memory connection's writes also invalidate file reads.
+  Memory and temporary reads still observe every write. Different
   handles can refer to the same file. The edge cannot prove that the
   rows read changed. Neither SQL text nor parameters are retained.
 * `Pairs` groups by reader and publisher root definitions. Each pair is

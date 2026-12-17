@@ -17,10 +17,18 @@ import (
 // runs, and every statement that is not read-only moves the epoch after it
 // runs, while still holding the handle.
 //
-// The epoch is one counter for every handle, not one per database file:
-// ATTACH, and two spellings of one path, let different handles reach the same
-// file. Writes made by processes outside Barn move no epoch and are out of
-// scope, as they are for the exclusive gate.
+// File readers share an epoch across aliases and ATTACH. They cannot
+// observe writes confined to a plain :memory: database on another handle.
+// Memory and temporary readers use the global epoch, even after ATTACH.
+// Writes outside Barn remain outside both epochs.
+func (h *sqliteHandle) fileBacked() bool { return h.path != "" && h.path != ":memory:" }
+
+// Call only under the operation slot, after all statements have finished.
+// The authorizer remembers possible shared effects across cached statements,
+// schema retries and batches. A missing workspace fails closed.
+func (h *sqliteHandle) privateWrite() bool {
+	return h.path == ":memory:" && h.prepareWorkspace != 0 && sqliteCWords(h.prepareWorkspace, 5)[4] == 0
+}
 
 var sqliteTLSType = reflect.TypeOf((*libc.TLS)(nil))
 
@@ -58,7 +66,14 @@ func sqliteClassifyAuthorizer(tls *libc.TLS, mode uintptr, action int32, filenam
 			return sqlite3.SQLITE_DENY
 		}
 	case sqlite3.SQLITE_TRANSACTION, sqlite3.SQLITE_SAVEPOINT, sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH, sqlite3.SQLITE_PRAGMA:
-		state := &sqliteCWords(mode, 1)[0]
+		// mode points to word 2 of the connection workspace. The last
+		// word stays set for the connection lifetime, including after
+		// DETACH. SQLite can authorize an implicit ATTACH during step.
+		words := sqliteCWords(mode, 3)
+		state := &words[0]
+		if action == sqlite3.SQLITE_ATTACH || (action == sqlite3.SQLITE_PRAGMA && *state == sqliteAuthObserve) {
+			words[2] = 1
+		}
 		switch *state {
 		case sqliteAuthSpeculate:
 			// Some PRAGMAs take effect during prepare itself.
@@ -155,11 +170,12 @@ func (p *sqlitePreparation) open(sqlText string) bool {
 	if h.prepareWorkspace == 0 {
 		// Keep this authorizer installed. Replacing it would expire cached
 		// statements, and SQLite can call it during a step's reprepare.
-		memory := sqlite3.Xsqlite3_malloc64(p.tls, uint64(4*sqliteNativeWord))
+		memory := sqlite3.Xsqlite3_malloc64(p.tls, uint64(5*sqliteNativeWord))
 		if memory == 0 {
 			return false
 		}
-		sqliteCWords(memory, 4)[2] = sqliteAuthExecuting
+		workspace := sqliteCWords(memory, 5)
+		workspace[2], workspace[4] = sqliteAuthExecuting, 0
 		if rc := sqlite3.Xsqlite3_set_authorizer(p.tls, p.db, sqliteClassifyAuthorizerFn, memory+2*sqliteNativeWord); rc != sqlite3.SQLITE_OK {
 			sqlite3.Xsqlite3_free(p.tls, memory)
 			return false
