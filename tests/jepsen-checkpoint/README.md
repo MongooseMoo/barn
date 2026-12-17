@@ -148,8 +148,7 @@ an anonymous object and a WAIF reachable only from its continuation (and
 task_local), one whose verb is edited while it waits, one killed after the
 restart, one holding a recycled object, and one that notifies the receiver only
 after release. They run as a fresh nonwizard programmer and wait in timed
-suspensions (an indefinite `suspend()` resumes with 0 at load). Each launch
-reads every plant's held state before admission, then the driver releases it
+suspensions. Each launch reads every plant's held state before admission, then the driver releases it
 (`resume(tid, {token, "wake"})`, gate, `kill_task`) and waits for every result.
 `task_checks` gives each defect its own witness: `lost-task`,
 `wrong-wake-value`, `duplicated-continuation`, `wrong-alias`,
@@ -161,9 +160,8 @@ program fingerprint of one planted task in the first graceful checkpoint
 drop exactly that task with its declared ERROR record and restore the rest
 (`invalid-task-policy`); a deliberately invalid task is not a lost valid task.
 Expectations are pinned on the managed Toast oracle by
-moo-conformance-tests `server/restart_held_task_semantics.yaml`, which is on that
-repository's unmerged branch `jepsen/held-task-restart`; its `main` has
-`server/restart_task_semantics.yaml`.
+moo-conformance-tests `server/restart_held_task_semantics.yaml`. An indefinite
+`suspend()` stays suspended after a restart (`server/restart_task_semantics.yaml`).
 
 The `effects` family adds a receiver and an option connection per generation.
 Each effects transaction reads a hot property, notifies the receiver, crosses

@@ -873,11 +873,11 @@ def complete_shaped(family, txn, result):
 # Semantics pinned on the managed Toast oracle by moo-conformance-tests
 # server/restart_held_task_semantics.yaml (timed suspension, task-only anon
 # and WAIF aliases, programmer ownership, verb edited while suspended, recycled
-# reference, kill after restart); a delayed fork's locals and an indefinite
-# suspend's resume-at-load by audit/task_scheduling_toast_oracle.yaml and
-# server/restart_task_semantics.yaml. An indefinite suspend() resumes with 0 at
-# load, so every held suspension is timed (HOLD_SECONDS) and released by
-# resume(). A queued fork cannot be resumed, so its body first polls a gate.
+# reference, kill after restart); a delayed fork's locals by
+# audit/task_scheduling_toast_oracle.yaml; an indefinite suspend() staying
+# suspended after load by server/restart_task_semantics.yaml. Every held
+# suspension here is timed (HOLD_SECONDS) and released by resume(). A queued
+# fork cannot be resumed, so its body first polls a gate.
 
 HOLD_SECONDS = 3600
 FORK_DELAY = 10
