@@ -80,7 +80,8 @@ unchanged; they are not accepted performance baselines.
 
 Barn rejects both Toast profiling flags. Add `--go-cpu-seconds 15` for a separate
 Barn diagnostic cohort: the owned private HTTP listener supplies a bounded Go CPU
-profile and before/after runtime vars and natural heap snapshots (`gc=0`). The
+profile and before/after runtime vars, `/metrics` scrapes and natural heap
+snapshots (`gc=0`). The
 default is 0; accepted requests are 1..30 seconds and require `--engine barn`.
 Set `BARN_RUNTIME_DIAGNOSTICS=1` inside the namespace to retain debug phase records.
 CPU request transmission is recorded without asserting profiler activation or

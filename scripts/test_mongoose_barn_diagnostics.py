@@ -16,7 +16,13 @@ import mongoose_barn_diagnostics as diagnostics
 
 PROFILE = gzip.compress(b"transport fixture; NOT a validated protobuf/sample profile")
 VARS = json.dumps({"memstats": {"NumGC": 2}, "barn.runtime_phases": {},
-                   "barn.gc_sweeps": 4}).encode()
+                   "barn.commit_retries": 4}).encode()
+METRICS = (b"# HELP barn_tasks Current tasks by lifecycle state; live is the total.\n"
+           b"# TYPE barn_tasks gauge\n"
+           b'barn_tasks{state="live"} 3\n'
+           b"# TYPE barn_gc_sweeps_total counter\n"
+           b'barn_gc_sweeps_total{outcome="ok"} 4\n')
+METRICS_TYPE = "text/plain; version=0.0.4; charset=utf-8; escaping=underscores"
 
 
 class Response:
@@ -48,7 +54,8 @@ class DiagnosticTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         self.server = SimpleNamespace(engine="barn", proc=SimpleNamespace(pid=123), start_ticks=456,
-            run_dir=self.root, identity={"endpoints": {"debug": "127.0.0.1:8123"},
+            run_dir=self.root, identity={"endpoints": {"debug": "127.0.0.1:8123",
+                                                        "operator": "127.0.0.1:8124"},
                                           "executable_sha256": "a" * 64}, verify_owned=Mock())
         self.responses = []
         self.connections = []
@@ -74,15 +81,17 @@ class DiagnosticTests(unittest.TestCase):
 
     def snapshots(self):
         self.responses.extend((Response(VARS, "application/json; charset=utf-8"),
-                               Response(PROFILE, "application/octet-stream")))
+                               Response(METRICS, METRICS_TYPE), Response(PROFILE, "application/octet-stream")))
 
     def test_snapshot_is_sequential_natural_heap_and_retains_hashes(self):
         collector = self.collector()
         self.snapshots()
         result = collector.snapshot("before")
         self.assertEqual([conn.request.call_args.args for _, _, conn in self.connections],
-                         [("GET", "/debug/vars"), ("GET", "/debug/pprof/heap?gc=0&debug=0")])
-        for kind, body in (("vars", VARS), ("heap", PROFILE)):
+                         [("GET", "/debug/vars"), ("GET", "/metrics"), ("GET", "/debug/pprof/heap?gc=0&debug=0")])
+        self.assertEqual([args for args, _, _ in self.connections],
+                         [("127.0.0.1", 8123), ("127.0.0.1", 8124), ("127.0.0.1", 8123)])
+        for kind, body in (("vars", VARS), ("metrics", METRICS), ("heap", PROFILE)):
             row = result[kind]
             self.assertEqual(row["status"], "captured")
             self.assertEqual(row["sha256"], hashlib.sha256(body).hexdigest())
@@ -91,7 +100,19 @@ class DiagnosticTests(unittest.TestCase):
             self.assertFalse(row["activation_acknowledged"])
             self.assertLessEqual(row["scheduled_monotonic_ns"], row["finished_monotonic_ns"])
         self.assertEqual(result["heap"]["pprof_semantic_validation"], "pending offline validation")
-        self.assertFalse(result["vars"]["metric_availability"]["barn.tasks_live"])
+        self.assertTrue(all(result["vars"]["metric_availability"].values()))
+
+    def test_metrics_without_the_barn_series_is_failure(self):
+        for index, body in enumerate((b"", b"go_goroutines 9\n", b"# TYPE barn_tasks gauge\n",
+                                      METRICS.replace(b"barn_gc_sweeps_total", b"barn_gc_sweeps"))):
+            with self.subTest(body=body):
+                collector = self.collector("metrics" + str(index))
+                self.responses.extend((Response(VARS, "application/json"), Response(body, METRICS_TYPE),
+                                       Response(PROFILE, "application/octet-stream")))
+                with self.assertRaises(diagnostics.DiagnosticError) as raised:
+                    collector.snapshot("bad")
+                row = raised.exception.evidence["captures"]["metrics"]
+                self.assertIn("required Barn series", row["failure_reason"])
 
     def test_preexisting_output_directory_is_never_reused(self):
         directory = self.root / "preserve"
@@ -122,19 +143,22 @@ class DiagnosticTests(unittest.TestCase):
         collector = self.collector()
         self.responses.extend((Response(b"redirect", "text/plain", 302,
                                         headers={"Location": "http://192.0.2.1/forbidden"}),
+                               Response(METRICS, METRICS_TYPE),
                                Response(PROFILE, "application/octet-stream")))
         with patch.dict(os.environ, {"http_proxy": "http://192.0.2.2:99", "HTTP_PROXY": "http://192.0.2.2:99"}), \
                 self.assertRaises(diagnostics.DiagnosticError) as raised:
             collector.snapshot("redirect")
         self.assertEqual(raised.exception.evidence["captures"]["vars"]["http_status"], 302)
-        self.assertEqual(len(self.connections), 2)  # vars plus heap, no redirect request
-        self.assertTrue(all(args == ("127.0.0.1", 8123) for args, _, _ in self.connections))
+        # vars, metrics and heap, no redirect request
+        self.assertEqual([args for args, _, _ in self.connections],
+                         [("127.0.0.1", 8123), ("127.0.0.1", 8124), ("127.0.0.1", 8123)])
         self.assertNotIn("Location", raised.exception.evidence["captures"]["vars"]["headers"])
 
     def test_http_error_body_is_private_and_does_not_become_metadata(self):
         collector = self.collector()
         body = b"private synthetic credential-bearing payload"
         self.responses.extend((Response(body, "text/plain", 500, headers={"Set-Cookie": "private-cookie"}),
+                               Response(METRICS, METRICS_TYPE),
                                Response(PROFILE, "application/octet-stream")))
         with self.assertRaises(diagnostics.DiagnosticError) as raised:
             collector.snapshot("failed")
@@ -145,7 +169,8 @@ class DiagnosticTests(unittest.TestCase):
 
     def test_wrong_content_types_cannot_be_captures(self):
         collector = self.collector()
-        self.responses.extend((Response(VARS, "text/plain"), Response(PROFILE, "application/json")))
+        self.responses.extend((Response(VARS, "text/plain"), Response(METRICS, "application/json"),
+                               Response(PROFILE, "application/json")))
         with self.assertRaises(diagnostics.DiagnosticError) as raised:
             collector.snapshot("types")
         self.assertTrue(all(row["status"] == "failed" for row in raised.exception.evidence["captures"].values()))
@@ -154,7 +179,8 @@ class DiagnosticTests(unittest.TestCase):
         for index, body in enumerate((b"invalid JSON", b"[]", b"{}")):
             with self.subTest(body=body):
                 collector = self.collector("vars" + str(index))
-                self.responses.extend((Response(body, "application/json"), Response(PROFILE, "application/octet-stream")))
+                self.responses.extend((Response(body, "application/json"), Response(METRICS, METRICS_TYPE),
+                                       Response(PROFILE, "application/octet-stream")))
                 with self.assertRaises(diagnostics.DiagnosticError):
                     collector.snapshot("bad")
 
@@ -173,7 +199,8 @@ class DiagnosticTests(unittest.TestCase):
         for index, body in enumerate((PROFILE[:-4], gzip.compress(b"x" * 20))):
             with self.subTest(index=index):
                 collector = self.collector("gzip" + str(index))
-                self.responses.extend((Response(VARS, "application/json"), Response(body, "application/octet-stream")))
+                self.responses.extend((Response(VARS, "application/json"), Response(METRICS, METRICS_TYPE),
+                                       Response(body, "application/octet-stream")))
                 cap = diagnostics.EXPANDED_LIMIT if index == 0 else 10
                 with patch.object(diagnostics, "EXPANDED_LIMIT", cap), self.assertRaises(diagnostics.DiagnosticError) as raised:
                     collector.snapshot("bad")

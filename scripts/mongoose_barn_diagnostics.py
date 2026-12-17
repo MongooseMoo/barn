@@ -2,7 +2,7 @@
 
 CPU requests run asynchronously for a fixed window. request_issued means only
 that the controller began sending GET, never that the profiler became active.
-Raw vars/profile bodies stay local. Successful transport and gzip integrity do
+Raw vars/metrics/profile bodies stay local. Successful transport and gzip integrity do
 not establish pprof sample validity; validate profiles offline before analysis.
 snapshot/finish_cpu raise DiagnosticError carrying safe capture metadata.
 finish never replaces a primary gameplay exception and retains failed captures.
@@ -21,13 +21,20 @@ import socket
 import threading
 import time
 
-BODY_LIMITS = {"vars": 1 << 20, "heap": 64 << 20, "cpu": 32 << 20}
+BODY_LIMITS = {"vars": 1 << 20, "metrics": 1 << 20, "heap": 64 << 20, "cpu": 32 << 20}
 EXPANDED_LIMIT = 128 << 20
+# The response type and artifact suffix of each capture kind.
+KINDS = {"vars": ("application/json", "json"), "metrics": ("text/plain", "prom"),
+         "heap": ("application/octet-stream", "pprof"), "cpu": ("application/octet-stream", "pprof")}
+# Series Barn publishes from startup (metrics/operator.go); a scrape without
+# them is not a Barn /metrics capture.
+REQUIRED_SERIES = ("barn_tasks", "barn_gc_sweeps_total")
 SNAPSHOT_TIMEOUT = 10
 CPU_GRACE = 10
 CPU_SCOPE = "sampled whole Barn process CPU; background, runtime, HTTP and observer work included; not exclusive action CPU"
 HEAP_SCOPE = "sampled Go heap at latest completed GC; gc=0 adds no forced GC; alloc totals include process history"
 VARS_SCOPE = "approximate process-lifetime counters/gauges; concurrent background and collector work included; phase durations overlap"
+METRICS_SCOPE = "operator Prometheus scrape; counters and histograms are process-lifetime totals; background work included"
 
 
 class DiagnosticError(RuntimeError):
@@ -64,11 +71,13 @@ class Collector:
             raise ValueError("Go diagnostics require an owned Barn server")
         server.verify_owned()
         self.pid, self.birth = server.proc.pid, server.start_ticks
-        address = server.identity.get("endpoints", {}).get("debug")
-        match = re.fullmatch(r"127\.0\.0\.1:([0-9]+)", address or "")
-        if not match or not 1 <= int(match[1]) <= 65535:
-            raise ValueError("requires the owned server's private loopback debug endpoint")
-        self.port = int(match[1])
+        addresses = server.identity.get("endpoints", {})
+        self.ports = {}
+        for name in ("debug", "operator"):
+            match = re.fullmatch(r"127\.0\.0\.1:([0-9]+)", addresses.get(name) or "")
+            if not match or not 1 <= int(match[1]) <= 65535:
+                raise ValueError(f"requires the owned server's private loopback {name} endpoint")
+            self.ports[name] = int(match[1])
         self.directory = Path(ownedoutdir).resolve()
         if not self.directory.is_relative_to(Path(server.run_dir).resolve()):
             raise ValueError("diagnostic output must belong to the owned run directory")
@@ -78,9 +87,11 @@ class Collector:
         self.closed = False
         self.result = None
         self.manifest = {"schema_version": 1, "collector": "owned Barn HTTP diagnostics",
-                         "pid": self.pid, "start_ticks": self.birth, "debug_endpoint": address,
+                         "pid": self.pid, "start_ticks": self.birth, "debug_endpoint": addresses["debug"],
+                         "operator_endpoint": addresses["operator"],
                          "executable_sha256": server.identity.get("executable_sha256"),
                          "cpu_scope": CPU_SCOPE, "heap_scope": HEAP_SCOPE, "vars_scope": VARS_SCOPE,
+                         "metrics_scope": METRICS_SCOPE,
                          "proxy_policy": "direct HTTPConnection; environment proxies unused",
                          "redirect_policy": "never followed", "raw_artifacts": "private local files",
                          "pprof_semantic_validation": "pending offline validation",
@@ -96,8 +107,7 @@ class Collector:
             raise RuntimeError("diagnostic collector is finished")
         if not isinstance(label, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,48}", label):
             raise ValueError("diagnostic labels must be bounded filename tokens")
-        suffix = "json" if kind == "vars" else "pprof"
-        artifact = self.directory / f"{label}-{kind}.{suffix}"
+        artifact = self.directory / f"{label}-{kind}.{KINDS[kind][1]}"
         handle = Capture(self, label, kind, path, timeout)
         handle.row["artifact"] = artifact.name
         handle.row["artifact_owned"] = False
@@ -142,7 +152,7 @@ class Collector:
             self._guard()
             row["identity_before_verified"] = True
             # HTTPConnection does not consult proxies or follow redirects.
-            connection = http.client.HTTPConnection("127.0.0.1", self.port,
+            connection = http.client.HTTPConnection("127.0.0.1", self.ports["operator" if row["kind"] == "metrics" else "debug"],
                                                     timeout=self._remaining(handle))
             connection.connect()
             with handle.lock:
@@ -175,8 +185,7 @@ class Collector:
             if response.status != 200:
                 raise _Failure("HTTP status is not 200; redirects and errors are not captures")
             content_type = (row["headers"]["Content-Type"] or "").split(";", 1)[0].strip().lower()
-            expected_type = "application/json" if row["kind"] == "vars" else "application/octet-stream"
-            if content_type != expected_type:
+            if content_type != KINDS[row["kind"]][0]:
                 raise _Failure("response content type does not match requested diagnostic")
             if row["kind"] == "vars":
                 value = json.loads(stream.read())
@@ -185,7 +194,12 @@ class Collector:
                 if not all(isinstance(value.get(name), dict) for name in ("memstats", "barn.runtime_phases")):
                     raise _Failure("vars response lacks required Go/Barn metric objects")
                 row["metric_availability"] = {name: name in value for name in
-                    ("memstats", "barn.runtime_phases", "barn.gc_sweeps", "barn.commit_retries", "barn.tasks_live")}
+                    ("memstats", "barn.runtime_phases", "barn.commit_retries")}
+            elif row["kind"] == "metrics":
+                series = {re.split(rb"[{ ]", line, maxsplit=1)[0].decode("utf-8")
+                          for line in stream.read().splitlines() if line and not line.startswith(b"#")}
+                if not series.issuperset(REQUIRED_SERIES):
+                    raise _Failure("metrics response lacks required Barn series")
             else:
                 expanded = 0
                 with gzip.GzipFile(fileobj=stream, mode="rb") as profile:
@@ -260,7 +274,8 @@ class Collector:
 
     def snapshot(self, label):
         rows = {}
-        for kind, path in (("vars", "/debug/vars"), ("heap", "/debug/pprof/heap?gc=0&debug=0")):
+        for kind, path in (("vars", "/debug/vars"), ("metrics", "/metrics"),
+                           ("heap", "/debug/pprof/heap?gc=0&debug=0")):
             try:
                 rows[kind] = self._wait(self._launch(label, kind, path, SNAPSHOT_TIMEOUT))
             except DiagnosticError as error:
