@@ -151,7 +151,8 @@ type Request struct {
 	ready   chan *Reservation
 	queued  bool
 	atGrant uint64
-	resume  bool // readmits a preempted segment; granted even while paused
+	resume  bool   // readmits a preempted segment; granted even while paused
+	began   uint64 // for a resume, the sequence of the invocation's first grant
 }
 type Reservation struct {
 	c                   *Controller
@@ -159,6 +160,7 @@ type Reservation struct {
 	estimate            time.Duration
 	weight, classWeight float64
 	resume              bool
+	began               uint64
 	finished            bool
 }
 type Stats struct {
@@ -427,6 +429,15 @@ func (c *Controller) dispatchLocked() {
 			}
 			b := c.queue[best]
 			bp := c.principals[b.key.identity()]
+			// Of one principal's paused segments the first begun goes on. Each
+			// keeps its transaction open, so taking turns would let whichever
+			// commits first void the work of the others.
+			if p == bp && q.resume && b.resume && q.key.Class == b.key.Class && q.key.Command == b.key.Command {
+				if q.began < b.began {
+					best = i
+				}
+				continue
+			}
 			if age && (p != bp || q.key.Class == b.key.Class) {
 				continue
 			}
@@ -464,7 +475,11 @@ func (c *Controller) dispatchLocked() {
 		if q.key.Class == Background {
 			p.turns[turnOf(q.resume)].waiting--
 		}
-		q.ready <- c.grantLocked(q.key, p, q.resume)
+		r := c.grantLocked(q.key, p, q.resume)
+		if q.resume {
+			r.began = q.began
+		}
+		q.ready <- r
 	}
 }
 
@@ -487,6 +502,7 @@ func (c *Controller) grantLocked(key Key, p *principal, resume bool) *Reservatio
 	c.sequence++
 	p.last = c.sequence
 	p.classes[cl].last = c.sequence
+	r.began = c.sequence
 	p.active++
 	p.classActive[cl]++
 	if cl == Background {
@@ -528,6 +544,7 @@ func (r *Reservation) preempt(elapsed, gateWait time.Duration) *Request {
 	c.preempted++
 	c.preemptions++
 	q := c.enqueueLocked(r.key, true)
+	q.began = r.began
 	if r.key.drainsFirst() && !r.finished {
 		c.background++ // still in flight: cancels the settlement's decrement
 	}

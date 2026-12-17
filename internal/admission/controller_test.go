@@ -631,3 +631,55 @@ func (c *Controller) enqueueForTest(key Key, resume bool) *Request {
 	c.preempted++
 	return c.enqueueLocked(key, resume)
 }
+
+// Paused segments keep their transactions open. With one slot between them, the
+// first to begin must go on before a later one, or all of them stay open for as
+// long as they take together. Short tasks still get their turns meanwhile.
+func TestPausedSegmentsGoOnInTheOrderTheyBegan(t *testing.T) {
+	c := New(Options{Limit: 4, PrincipalLimit: 1})
+	key := Key{Principal: 10, Class: Background}
+	running, err := c.Acquire(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const loops, quanta = 6, 20
+	id, next := 0, 1
+	fresh := map[int]*Request{}
+	for i := 1; i < loops; i++ {
+		fresh[i] = c.Enqueue(key)
+	}
+	paused, used := map[int]*Request{}, map[int]int{}
+	var finished []int
+	for len(finished) < loops {
+		if used[id]++; used[id] == quanta {
+			running.Finish(Quantum, 0)
+			finished = append(finished, id)
+		} else {
+			paused[id] = running.preempt(Quantum, 0)
+		}
+		granted := false
+		if q := fresh[next]; q != nil && len(q.ready) > 0 {
+			running, id, granted = <-q.ready, next, true
+			next++
+		}
+		for other, q := range paused {
+			if len(q.ready) == 0 {
+				continue
+			}
+			for earlier := range paused {
+				if earlier < other {
+					t.Errorf("task %d went on while task %d, begun before it, was paused", other, earlier)
+				}
+			}
+			running, id, granted = <-q.ready, other, true
+			delete(paused, other)
+			break
+		}
+		if !granted && len(finished) < loops {
+			t.Fatal("nothing was granted")
+		}
+	}
+	if !slices.IsSorted(finished) {
+		t.Errorf("finished in order %v, want the order they began", finished)
+	}
+}
