@@ -617,12 +617,28 @@ type forkSample struct {
 	oldest                     time.Duration
 }
 
+// A restored deadline can predate the benchmark by hours. Group restored
+// jobs separately so that time offline never counts against fresh timers.
+func (s *forkService) sample(t *Task) *forkSample {
+	if !t.IsForked || s.byVerb[t.VerbName] == nil {
+		return nil
+	}
+	if t.ForkInfo == nil || t.ForkInfo.Body == nil {
+		return s.byVerb["restored/"+t.VerbName]
+	}
+	return s.byVerb[t.VerbName]
+}
+
 func (s *forkService) observe(rt *Runtime) {
-	s.byVerb = map[string]*forkSample{"set_wakeup": {}, ":_head": {}, "_after": {}}
+	s.byVerb = make(map[string]*forkSample)
+	for _, name := range []string{"set_wakeup", ":_head", "_after"} {
+		s.byVerb[name] = &forkSample{}
+		s.byVerb["restored/"+name] = &forkSample{}
+	}
 	run := rt.scheduler.runAdmitted
 	rt.scheduler.runAdmitted = func(t *Task, cpu *taskpkg.CPUWorker, scope *admission.Scope, wait time.Duration) error {
-		sample := s.byVerb[t.VerbName]
-		if sample == nil || !t.IsForked {
+		sample := s.sample(t)
+		if sample == nil {
 			return run(t, cpu, scope, wait)
 		}
 		if t.ForkNotStarted() {
@@ -665,7 +681,7 @@ func (s *forkService) end(t *testing.T, rt *Runtime) {
 	s.mu.Unlock()
 	now := time.Now()
 	for _, f := range rt.taskManager.Unfinished() {
-		if sample := s.byVerb[f.VerbName]; sample != nil && f.ForkNotStarted() {
+		if sample := s.sample(f); sample != nil && f.ForkNotStarted() {
 			due, _, _ := f.SchedulingSnapshot()
 			if !due.After(now) {
 				sample.overdue++
