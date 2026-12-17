@@ -434,6 +434,10 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 				parallel = claims
 				defer s.commitMu.RUnlock()
 				defer releaseValues(claims)
+				if len(tx.waifs) != 0 && !isolationprobe.Fault("waif-exclusion") {
+					all, writes := tx.claimWaifs()
+					defer s.waifs.releaseValues(all, writes)
+				}
 			} else {
 				s.commitMu.Lock()
 				defer s.commitMu.Unlock()
