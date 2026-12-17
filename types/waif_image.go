@@ -98,7 +98,8 @@ func (v Value) WaifImageAt(domain *WaifDomain, timestamp uint64) (*WaifImage, bo
 	defer w.mu.Unlock()
 	if w.domain == nil {
 		w.domain = domain
-		w.images = []*WaifImage{{properties: maps.Clone(w.properties)}}
+		w.images = []*WaifImage{{properties: maps.Clone(w.properties), propertyNames: w.loadedNames}}
+		w.loadedNames = nil
 	}
 	return w.imageAtLocked(domain, timestamp)
 }

@@ -121,6 +121,49 @@ func TestCompareRoundTripStoresWriterReader(t *testing.T) {
 	}
 }
 
+func TestRestoredWaifFirstReaders(t *testing.T) {
+	original := semanticRoundTripFixture(t)
+	if ec := original.DirectTxn().SetPropertyValue(0, "Payload", types.NewInt(0)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	s, err := dumpAndReload(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias, ec := s.DirectTxn().FindProperty(0, "Alias")
+	if ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	w := alias.Value
+	read := func() *store.StoreTxn {
+		t.Helper()
+		tx := s.BeginSnapshot(0)
+		t.Cleanup(tx.Release)
+		_, prop, syncErr, ec := tx.FindWaifClassProperty(w, ":n", true)
+		if syncErr != types.E_NONE || ec != types.E_NONE || prop.Value.Str() != "CaseSensitive" {
+			t.Fatalf("restored override: %v %v %v", prop.Value, syncErr, ec)
+		}
+		return tx
+	}
+	a, b := read(), read()
+	before := w.LatestWaifImage()
+	for _, tx := range []*store.StoreTxn{a, b} {
+		if ec := tx.Commit(); ec != types.E_NONE {
+			t.Fatalf("two first readers conflicted: %v", ec)
+		}
+	}
+	if w.LatestWaifImage() != before {
+		t.Fatal("a read published a new WAIF image")
+	}
+	stale := read()
+	if ec := s.DirectTxn().SetWaifProperty(w, "n", types.NewInt(1)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec := stale.CommitPrefix(); ec != types.E_INVARG || !stale.ValidationFailed() {
+		t.Fatalf("missed changed field: %v", ec)
+	}
+}
+
 func TestVerbNamesStringSurvivesCheckpoint(t *testing.T) {
 	original := semanticRoundTripFixture(t)
 	if errCode := original.DirectTxn().SetPropertyValue(0, "Payload", types.NewInt(0)); errCode != types.E_NONE {
