@@ -7,6 +7,42 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func TestSQLiteEpochsSurviveRenewal(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		memoryRead, privateWrite bool
+		want                     types.ErrorCode
+	}{
+		{"file_then_private", false, true, types.E_NONE},
+		{"file_then_shared", false, false, types.E_INVARG},
+		{"both_then_private", true, true, types.E_INVARG},
+		{"both_then_shared", true, false, types.E_INVARG},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newBoundaryRenewStore(t)
+			tx := s.BeginSnapshot(0)
+			tx.NoteSQLiteRead(s.SQLiteEpoch(true), 3)
+			if tc.memoryRead {
+				tx.NoteSQLiteRead(s.SQLiteEpoch(false), 2)
+			}
+			next, _, ec := tx.CommitAndRenewCarryingReads()
+			if ec != types.E_NONE {
+				t.Fatal(ec)
+			}
+			defer next.Release()
+			s.FinishSQLite(nil, false, tc.privateWrite, nil)
+			// A second observation cannot replace the first.
+			next.NoteSQLiteRead(s.SQLiteEpoch(true), 3)
+			if tc.memoryRead {
+				next.NoteSQLiteRead(s.SQLiteEpoch(false), 2)
+			}
+			if got := next.Commit(); got != tc.want {
+				t.Fatalf("commit after renewal = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestExternalReadValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

@@ -124,13 +124,13 @@ func endSQLiteOperation(handle *sqliteHandle) {
 // runs, and one that is not shareable moves the epoch once it has run, before
 // the handle is released. A nil store skips both. A list of parameters (even an
 // empty one) selects sqlite_execute. Otherwise this is sqlite_query.
-func sqliteExecOrQuery(handle *sqliteHandle, sqlText string, params types.Value, includeHeaders bool, id metrics.Identity, store *dbstore.Store, readOnly bool, writer *dbstore.ExternalWriter) (result types.Result, ran bool, epoch uint64) {
+func sqliteExecOrQuery(handle *sqliteHandle, sqlText string, params types.Value, includeHeaders bool, id metrics.Identity, store *dbstore.Store, readOnly bool, writer *dbstore.ExternalWriter) (result types.Result, ran bool, epoch dbstore.SQLiteEpoch) {
 	waitStart := time.Now()
 	ok := beginSQLiteOperation(handle)
 	handleWait := time.Since(waitStart)
 	if !ok {
 		metrics.ObserveRuntime(metrics.SQLiteHandleWait, id, handleWait, 0)
-		return types.Err(types.E_INVARG), !readOnly, 0
+		return types.Err(types.E_INVARG), !readOnly, epoch
 	}
 	workStart := time.Now()
 	shutDown := false
@@ -146,10 +146,10 @@ func sqliteExecOrQuery(handle *sqliteHandle, sqlText string, params types.Value,
 	}()
 
 	if handle.rawTLS == nil {
-		return types.Ok(types.NewStr(errSQLiteDriverUnreachable.Error())), !readOnly, 0
+		return types.Ok(types.NewStr(errSQLiteDriverUnreachable.Error())), !readOnly, epoch
 	}
 	if store != nil {
-		epoch = store.ExternalWrites()
+		epoch = store.SQLiteEpoch(handle.fileBacked())
 	}
 	var activity *sqliteActivity
 	if store != nil && store.ConflictCensusTracking() {
@@ -162,10 +162,10 @@ func sqliteExecOrQuery(handle *sqliteHandle, sqlText string, params types.Value,
 		shutDown = detachSQLiteHandle(handle.runtime, handle)
 	}
 	if !shareable && readOnly {
-		return types.Result{}, false, 0
+		return types.Result{}, false, epoch
 	}
 	if store != nil {
-		store.FinishSQLite(writer, shareable, activity) // before releasing the operation slot
+		store.FinishSQLite(writer, shareable, handle.privateWrite(), activity) // before releasing the operation slot
 	}
 	return result, true, epoch
 }
@@ -185,7 +185,7 @@ func sqliteExecOrQueryAsync(ctx *Execution, builtin string, handle *sqliteHandle
 				return abortedAttempt()
 			}
 			if result, ran, epoch := sqliteExecOrQuery(handle, sqlText, params, includeHeaders, id, store, true, nil); ran {
-				readTxn(ctx).NoteExternalHandleRead(epoch, handle.id)
+				readTxn(ctx).NoteSQLiteRead(epoch, handle.id)
 				return result
 			}
 		}
@@ -829,7 +829,7 @@ func builtinSqliteLastInsertRowID(ctx *Execution, args []types.Value) types.Resu
 		}
 		if tx != nil {
 			// SQLite writers move the epoch before releasing this handle.
-			tx.NoteExternalHandleRead(store.ExternalWrites(), handle.id)
+			tx.NoteSQLiteRead(store.SQLiteEpoch(handle.fileBacked()), handle.id)
 		}
 		return types.Ok(types.NewInt(sqlite3.Xsqlite3_last_insert_rowid(handle.rawTLS, handle.rawDB)))
 	})

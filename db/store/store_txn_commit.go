@@ -87,7 +87,7 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 			taskReads.set(id, row)
 		}
 	}
-	var externalEpoch uint64
+	var externalEpoch externalEpochs
 	if tx.meta != nil {
 		externalEpoch = tx.meta.externalEpoch
 	}
@@ -195,7 +195,8 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 	next.verbScans.more = verbScans
 	next.taskReads = taskReads
 	if externalRead {
-		next.NoteExternalRead(externalEpoch)
+		next.externalRead = true
+		next.ensureMeta().externalEpoch = externalEpoch
 	}
 	next.carryBoundaryMapKeys(mapKeys)
 	next.waifs = tx.waifs
