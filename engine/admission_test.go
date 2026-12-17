@@ -600,3 +600,20 @@ func TestAdmissionCapOneEscalatedSliceDoesNotYieldIntoDeadlock(t *testing.T) {
 		t.Fatalf("background result %d", v)
 	}
 }
+
+// One programmer's code serves every player. Charged to that programmer, the
+// forks of all players' commands shared a single turn and fell behind.
+func TestForkedWorkTakesTurnsAsThePlayerWhoCausedIt(t *testing.T) {
+	fork := func(player types.ObjID) *Task {
+		job := testTask(1, time.Now())
+		job.IsForked = true
+		job.Programmer = 36
+		job.ForkInfo = &types.ForkInfo{Player: player}
+		return job
+	}
+	for player, want := range map[types.ObjID]int64{5: 5, 6: 6, types.ObjNothing: 36} {
+		if got := backgroundAdmissionKey(fork(player)).Principal; got != want {
+			t.Errorf("fork of player %d takes turns as %d, want %d", player, got, want)
+		}
+	}
+}
