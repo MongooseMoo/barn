@@ -158,6 +158,7 @@ type Controller struct {
 	idle                           chan struct{}
 	backgroundIdle                 chan struct{}
 	sequence                       uint64
+	resumesFirst                   bool
 	lastAged, aged, maxBypass      uint64
 	watermark                      float64
 	service, gateWait, maintenance time.Duration
@@ -503,6 +504,12 @@ func (c *Controller) dispatchLocked() {
 				}
 				continue
 			}
+			if p != bp && c.resumesFirst && q.readmitsBefore(b) != b.readmitsBefore(q) {
+				if q.readmitsBefore(b) {
+					best = i
+				}
+				continue
+			}
 			if p != bp && less(p.ledger, bp.ledger) || p == bp && less(p.classes[q.key.Class], p.classes[b.key.Class]) {
 				best = i
 			}
@@ -575,6 +582,17 @@ func (c *Controller) grantLocked(key Key, p *principal, resume bool) *Reservatio
 	c.active++
 	return r
 }
+
+// readmitsBefore reports whether q is a paused background slice and other a
+// background task that has not started and that no command waits for.
+func (q *Request) readmitsBefore(other *Request) bool {
+	return q.resume && q.key.Class == Background && !other.resume && other.key.drainsFirst()
+}
+
+// ResumesFirst makes a paused background slice go on before another
+// principal's background task starts. An experiment for plans/scheduler.md
+// step 2; call it before any request.
+func (c *Controller) ResumesFirst() { c.resumesFirst = true }
 
 // Grants is how many grants have been made, the clock by which work ages.
 func (c *Controller) Grants() uint64 { return c.grants.Load() }

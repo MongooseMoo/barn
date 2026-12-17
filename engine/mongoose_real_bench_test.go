@@ -41,6 +41,8 @@ package engine
 //   BARN_MONGOOSE_CPUPROFILE  write Go CPU profile (startup, warmup, measurement, drain)
 //   BARN_MONGOOSE_SETUP     MOO code to run as a wizard in the loaded copy before play
 //   BARN_MONGOOSE_TURNS     1 reports what ready tasks waited for, by verb
+//   BARN_MONGOOSE_RESUMES_FIRST 1 readmits a paused background slice before another
+//                             programmer's background task starts (plans/scheduler.md step 2)
 //   BARN_MONGOOSE_MOOPROFILE prefix for MOO profiles, one per measured player level
 //   BARN_MONGOOSE_LOG_DIR    capture existing debug diagnostics as JSON run logs
 //   BARN_MONGOOSE_MEMPROFILE  write the final heap profile and a pair per measured window
@@ -1005,6 +1007,9 @@ func TestMongooseRealWorkload(t *testing.T) {
 		opts.AdmissionPrincipalLimit = limit
 	}
 	s := newRuntimeWithRegistry(store, opts, runtime.GOMAXPROCS(0), registry)
+	if os.Getenv("BARN_MONGOOSE_RESUMES_FIRST") == "1" {
+		s.admission.ResumesFirst()
+	}
 	var service forkService
 	service.observe(s)
 	// Setup failures must stop the same runtime as a completed run.
