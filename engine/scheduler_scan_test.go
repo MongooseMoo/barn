@@ -59,7 +59,6 @@ func BenchmarkDispatchFullPool(b *testing.B) {
 	s := newScheduler(32, taskIsConflictRetryable, func(*Task) error { <-release; return nil })
 	defer s.Stop()
 	defer close(release)
-	s.SetLane(forkFirstRunLane)
 	now := time.Now()
 	catalog := make([]*Task, 5000)
 	for i := range catalog {
@@ -89,7 +88,6 @@ func BenchmarkDispatchFullPoolOrdered(b *testing.B) {
 	s := newScheduler(32, taskIsConflictRetryable, func(*Task) error { <-release; return nil })
 	defer s.Stop()
 	defer close(release)
-	s.SetLane(forkFirstRunLane)
 	controller := admission.New(admission.Options{Limit: 32})
 	s.SetOrdering(func(tasks []*Task) { orderByAdmission(controller, tasks) })
 	now := time.Now()

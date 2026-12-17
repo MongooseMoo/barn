@@ -66,8 +66,8 @@ func TestInputDispatchContinuesDuringBackgroundTask(t *testing.T) {
 	}
 	select {
 	case <-started:
-		t.Fatal("overlapping scheduler passes started a second background task")
-	case <-time.After(50 * time.Millisecond):
+	case <-time.After(5 * time.Second):
+		t.Fatal("a second fork of the same verb waited for the first to finish")
 	}
 }
 

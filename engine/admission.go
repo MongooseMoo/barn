@@ -20,6 +20,11 @@ func backgroundAdmissionKey(t *Task) admission.Key {
 	if frames == 0 {
 		programmer = t.Programmer
 	}
+	// Work a player set off takes turns as that player. Charged to its
+	// programmer, the forks of every player's commands shared one turn.
+	if t.IsForked && t.ForkInfo != nil && t.ForkInfo.Player > 0 {
+		programmer = t.ForkInfo.Player
+	}
 	// A command cannot resume until the first slice it readied has run.
 	// Charge that work to its programmer and preserve the command's priority
 	// until the scheduler releases the readier relation.

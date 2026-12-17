@@ -687,69 +687,18 @@ type taskRetryState struct {
 	hasContext bool
 }
 
-// taskIsConflictRetryable admits fresh programs and yielded continuations to
-// optimistic batches. A continuation's checkpoint restores only the current,
-// unpublished slice against the winner's committed writes.
-//
-// The runtime's own retry decision is wider than this scheduling predicate: a
-// forked task that has not yet run is also re-executable (forkFirstRunRebuilder),
-// but it keeps its solo batch here so co-scheduling behaviour is unchanged.
+// taskIsConflictRetryable admits fresh programs, forks that have not run and
+// yielded continuations to optimistic batches. A continuation's checkpoint
+// restores only the current, unpublished slice against the winner's committed
+// writes, and a fork's first run is rebuilt (forkFirstRunRebuilder).
 func taskIsConflictRetryable(t *Task) bool {
 	if t == nil {
 		return false
 	}
 	if saved := t.VM(); saved != nil {
-		return saved.IsYielded()
+		return saved.IsYielded() || t.IsForked && t.ForkInfo != nil
 	}
 	return !t.IsForked && t.ForkInfo == nil && t.Program != nil
-}
-
-// forkLane identifies the forks of one verb on one object.
-type forkLane struct {
-	this types.ObjID
-	verb string
-}
-
-// forkFirstRunLane narrows the solo batch of a fork's first run. Forks of one
-// verb on one object contend on that object's state (a scheduler's worker pool
-// all rewrite its queue), so running them together only repeats their slices,
-// and they run one at a time. Forks of unrelated verbs are as independent as
-// the commands that made them, and a first run that does lose a commit is
-// rebuilt (forkFirstRunRebuilder).
-//
-// A fork that a player's unfinished command made runs in a lane of its own.
-// That command's next slice waits for the fork's first one
-// (task.State.PendingReadier), as Toast runs a task forked with no delay
-// before the slice that forked it resumes; in a shared lane it also waited for
-// every sibling queued ahead. Toast runs each forked task when its time comes,
-// whatever its siblings do. Mongoose's $events:_enqueue forks one delivery per
-// announcing task and every say announces, so at 16 players one delivery that
-// kept losing commits held the lane for seconds while the waiting says timed
-// out. Background forks keep the shared lane: Mongoose #9655:arm timers firing
-// side by side raised 1-player aborts from 1% to 8-10% and wasted seconds of
-// slot time.
-//
-// The scheduler asks this for every ready task on every scan, so it must not
-// extract the fork body: CreateForkedTask already refused a fork without one.
-func forkFirstRunLane(t *Task) any {
-	if t == nil || !t.IsForked || t.ForkInfo == nil {
-		return nil
-	}
-	if saved := t.VM(); saved == nil || saved.IsYielded() {
-		return nil
-	}
-	if holdsCommand(t) {
-		return t
-	}
-	// For WAIF methods ThisObj identifies the prototype. Only forks on
-	// the same instance share a receiver (e.g. one event delivery batch).
-	if receiver := t.ForkInfo.ThisValue; receiver.Type() == types.TYPE_WAIF {
-		return struct {
-			this types.WaifIdentity
-			verb string
-		}{receiver.WaifIdentity(), t.ForkInfo.Verb}
-	}
-	return forkLane{this: t.ForkInfo.ThisObj, verb: t.ForkInfo.Verb}
 }
 
 func holdsCommand(t *Task) bool {
@@ -820,6 +769,8 @@ func (s *Runtime) captureTaskRetryState(t *Task) taskRetryState {
 	} else if rebuild := s.forkFirstRunRebuilder(t, state.saved.TicksLimit); rebuild != nil {
 		state.canRetry = true
 		state.rebuildVM = rebuild
+	} else if t.IsForked {
+		state.canRetry = false
 	}
 	return state
 }

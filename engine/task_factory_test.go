@@ -233,36 +233,9 @@ func newReceiverForks(t *testing.T, s *Runtime, fromCommand bool, receivers ...t
 	return forks, parents
 }
 
-// The scheduler asks for a task's lane on every scan. Extracting the fork body
-// to answer cost 4.8% of all CPU on the Mongoose workload.
-func TestForkFirstRunLaneDoesNotExtractTheForkBody(t *testing.T) {
-	s := NewRuntime(dbstore.NewStore())
-	defer s.Stop()
-	background, _ := newSiblingForks(t, s, 1, false)
-	commanded, parents := newSiblingForks(t, s, 1, true)
-
-	if got, want := forkFirstRunLane(background[0]), any(forkLane{this: 7, verb: "_enqueue"}); got != want {
-		t.Fatalf("background fork lane = %v, want %v", got, want)
-	}
-	// Boxing the key is the one allocation; extracting a program is many.
-	if allocs := testing.AllocsPerRun(100, func() { forkFirstRunLane(background[0]) }); allocs > 1 {
-		t.Fatalf("forkFirstRunLane allocates %.0f times per call, want at most 1", allocs)
-	}
-	if got := forkFirstRunLane(commanded[0]); got != any(commanded[0]) {
-		t.Fatalf("command's fork lane = %v, want the fork's own task", got)
-	}
-	if allocs := testing.AllocsPerRun(100, func() { forkFirstRunLane(commanded[0]) }); allocs != 0 {
-		t.Fatalf("forkFirstRunLane allocates %.0f times per call for a command's fork, want none", allocs)
-	}
-	parents[0].SetState(task.TaskCompleted)
-	if got, want := forkFirstRunLane(commanded[0]), any(forkLane{this: 7, verb: "_enqueue"}); got != want {
-		t.Fatalf("finished command's fork lane = %v, want %v", got, want)
-	}
-}
-
 // dispatchFirstRuns enqueues forks that have not run and reports how many of
 // them one dispatch starts at once.
-func dispatchFirstRuns(t *testing.T, rt *Runtime, forks []*Task) int {
+func dispatchFirstRuns(t *testing.T, forks []*Task) int {
 	t.Helper()
 	release := make(chan struct{})
 	sched := newScheduler(len(forks), taskIsConflictRetryable, func(*Task) error {
@@ -270,11 +243,9 @@ func dispatchFirstRuns(t *testing.T, rt *Runtime, forks []*Task) int {
 		return nil
 	})
 	t.Cleanup(sched.Stop)
-	sched.SetLane(forkFirstRunLane)
-	sched.affinity = rt.taskAffinity
 	for _, f := range forks {
-		if taskIsConflictRetryable(f) {
-			t.Fatalf("fork %d counts as batch-retryable; this test needs first runs", f.ID)
+		if !f.ForkNotStarted() {
+			t.Fatalf("fork %d has run; this test needs first runs", f.ID)
 		}
 		// Transfer the fixture from the runtime's queue to this scheduler.
 		f.dropWaiting()
@@ -289,31 +260,22 @@ func dispatchFirstRuns(t *testing.T, rt *Runtime, forks []*Task) int {
 	return n
 }
 
-func TestForkFirstRunLaneUsesWaifReceiver(t *testing.T) {
+// Forks of one verb on one object start side by side. One at a time, every say
+// waited behind the other players' deliveries, and a busy verb's background
+// forks piled up behind the slowest of them.
+func TestSiblingForkFirstRunsDispatchTogether(t *testing.T) {
 	s := NewRuntime(dbstore.NewStore())
 	defer s.Stop()
-	first, second := types.NewWaif(7, 3), types.NewWaif(7, 3)
-	forks, _ := newReceiverForks(t, s, false, first, second, first)
-	if n := dispatchFirstRuns(t, s, forks); n != 2 {
-		t.Fatalf("dispatched %d out of three forks on two WAIF receivers, want 2", n)
+	for _, fromCommand := range []bool{true, false} {
+		forks, _ := newSiblingForks(t, s, 3, fromCommand)
+		if n := dispatchFirstRuns(t, forks); n != len(forks) {
+			t.Fatalf("fromCommand=%t: dispatched %d sibling forks at once, want %d", fromCommand, n, len(forks))
+		}
 	}
-}
-
-// A command waits for its fork's first slice, so with one lane per verb every
-// say waited behind the other players' $events:_enqueue deliveries, and at 16
-// players one delivery that kept losing commits held them all past the
-// harness's 10 s deadline. Forks of players' commands start side by side;
-// background forks of one verb still start one at a time.
-func TestCommandForkFirstRunsDispatchTogether(t *testing.T) {
-	s := NewRuntime(dbstore.NewStore())
-	defer s.Stop()
-	commanded, _ := newSiblingForks(t, s, 3, true)
-	if n := dispatchFirstRuns(t, s, commanded); n != len(commanded) {
-		t.Fatalf("dispatched %d sibling forks of commands at once, want %d", n, len(commanded))
-	}
-	background, _ := newSiblingForks(t, s, 3, false)
-	if n := dispatchFirstRuns(t, s, background); n != 1 {
-		t.Fatalf("dispatched %d sibling background forks at once, want 1", n)
+	receiver := types.NewWaif(7, 3)
+	forks, _ := newReceiverForks(t, s, false, receiver, receiver)
+	if n := dispatchFirstRuns(t, forks); n != 2 {
+		t.Fatalf("dispatched %d forks on one WAIF at once, want 2", n)
 	}
 }
 

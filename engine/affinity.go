@@ -27,55 +27,6 @@ type AffinityKey struct {
 	ID   types.ObjID
 }
 
-func (s *Runtime) taskAffinity(t *Task) AffinityKey {
-	if t.FromCommand || t.VerbName == "do_command" && !t.IsForked {
-		return s.locationAffinity(t.Owner, AffinityPlayer)
-	}
-	if holdsCommand(t) {
-		// Never queue a delivery holding up a command behind another
-		// delivery. forkFirstRunLane also exempts it from the hard lane.
-		return AffinityKey{}
-	}
-	target := t.This
-	if t.ForkInfo != nil {
-		// A WAIF class's location says nothing about the instance.
-		// forkFirstRunLane handles same-verb background forks on it.
-		if t.ForkInfo.ThisValue.Type() == types.TYPE_WAIF {
-			return AffinityKey{}
-		}
-		target = t.ForkInfo.ThisObj
-	}
-	key := s.locationAffinity(target, AffinityObject)
-	if key.Kind == AffinityObject && t.IsForked && s.options.AdmissionPrincipalLimit == 1 {
-		// Unlocated workers of one programmer share a single permit.
-		// Opening an entire pool of snapshots just makes them take turns
-		// invalidating one another at each admission quantum. Keep the same
-		// bounded overflow as a busy room. Physical keys are positive.
-		if p := backgroundAdmissionKey(t).Principal; p > 0 {
-			return AffinityKey{AffinityPrincipal, -types.ObjID(p)}
-		}
-	}
-	return key
-}
-
-func (s *Runtime) locationAffinity(id types.ObjID, fallback AffinityKind) AffinityKey {
-	if id <= 0 { // The system object is common to unrelated server hooks.
-		return AffinityKey{}
-	}
-	key := AffinityKey{fallback, id}
-	for depth := 0; depth < 3; depth++ {
-		loc := s.store.QuickLocation(key.ID)
-		if loc <= 0 || loc == key.ID || loc == id {
-			break
-		}
-		key = AffinityKey{AffinityZone, loc}
-		if depth == 0 {
-			key.Kind = AffinityRoom
-		}
-	}
-	return key
-}
-
 const (
 	crowdShedDepth = 4
 	crowdShedWait  = 5 * time.Millisecond

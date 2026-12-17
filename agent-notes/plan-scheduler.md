@@ -110,6 +110,35 @@ Decision: the limit is removed from profiles/barn/mongoose-outbound-off.conf. On
 
 $hacker for deliveries (Q: "shouldn't all event deliveries be run under $hacker?"): #5959::_head and :_continue are owned by #13505, so every delivery is charged to it. $hacker (#36) is a wizard with no queued_task_limit of its own, so it has the same limits, but it ran nothing in turns-32. Paired runs on a copy: logs/owner-claude-<round>-32.txt and logs/owner-hacker-<round>-32.txt. If it works, change the two owners on the live MOO and checkpoint.
 
+Result for $hacker (logs/none-hacker-1-32.txt, no per-programmer limit, one 60 s game at 32 players): the two verbs run as #36 with no E_PERM and no failed command, 683 commands/s, 9592 deliveries completed, 4173 late, oldest 20.0 s. It moves the deliveries off #13505's queue and does not make them timely. Not yet changed on the live MOO.
+
+Rejected: backgroundWaiters 64 instead of 4 (logs/wait64-hacker-32.txt): 412 commands/s, 18 failed, 3095 deliveries completed, oldest 39.8 s. Deliveries used 42 s of slice wall time while #249 and #69057 (mostly set_wakeup) held 22 minutes of it, lent time included. The deliveries lose the competition for permits to physics, so the choice of the next principal (Controller.dispatchLocked, Plan 3) is where to look.
+
+Cause of the late deliveries: admission shares permits evenly per programmer, so the forks of all 32 players' commands compete as one principal (#13505 for :_head, #2 for do_say) while each player's own input is a principal too. Change in backgroundAdmissionKey: a fork with a player is charged to that player; forks with no player still go to their programmer. The task quota is not touched. One 60 s game each at 32 players, no per-programmer limit:
+
+| Charged to the player | commands/s | failed | :_head completed | late at end | oldest |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| nothing (none-1) | 735 | 0 | 10026 | 4213 | 22.4 s |
+| :_head only (charge-player) | 415 | 0 | 7615 | 5 | 2.1 s |
+| every fork with a player (charge-all) | 516 | 0 | 9377 | 4 | 2.0 s |
+
+With :_head only, do_say (#2) piled up instead, 4785 waiting. Commands/s is lower than in none-1, and p99 608 ms against 245 ms. This replaces the older decision below that deliveries stay attributed to their programmer for admission. Still to do: a deterministic test, a second round, and the speed.
+
+Two rules that held ready work back are removed, on Q's order ("WELL FIX IT", then, of the room rule, "WHY DO YOU KEEP FINDING BUGS THEN REFUSING TO FUCKING FIX THEM"). Q on the first: the clash it was written for "means that that code was probably wrong".
+
+- Forks of one verb on one object ran one at a time (forkFirstRunLane). Its reason was #9655:arm clashing in October. #9655:arm now routes to separate schedulers with sixteen slots each. A fork's first run was already rebuilt and rerun after a lost commit.
+- Work for one room, player commands included, ran at most four at a time (taskAffinity, crowdMaxWidth).
+
+One 60 s game each at 32 players, no per-programmer limit, forks charged to players:
+
+| Removed | commands/s | failed | aborts | p99 | :_head late | tell waiting |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| neither (charge-all) | 516 | 0 | 1.11% | 608 ms | 4 | 1029 |
+| verb rule (nolane) | 535 | 0 | 0.90% | 599 ms | 2 | 0 |
+| both (noroom) | 678 | 0 | 0.74% | 396 ms | 3 | 0 |
+
+Still open: set_wakeup (physics) p99 about 42 s late in all three, 1460 of 4797 physics events overdue in noroom. Sibling forks may now finish out of order; no Mongoose code has been checked for relying on it. The scheduler's room machinery (s.rooms, affinityLane, crowd constants) has no production caller left and is to be deleted.
+
 Earlier state:
 
 PR #2333 (perf/ready-index) and PR #2335 (perf/scheduler-followup) are merged. perf/delivery-slot is parked, see Handoff. #2335 held: cheaper dispatch passes, finishing long paused tasks before starting more, and the physics backlog report.
