@@ -97,10 +97,27 @@ func TestSQLiteSpatialIndexAndSoundCatalog(t *testing.T) {
 	const attach = `sqlite_execute(#0.h, "ATTACH ? AS catalog", {"sound.sqlite"});`
 	const attachedWrite = `sqlite_query(#0.h, "INSERT INTO catalog.sounds VALUES (42)");`
 	const memoryRead = `sqlite_query(#0.h, "SELECT count(*) FROM space");`
+	const logInsert = `sqlite_query(logger, "INSERT INTO log VALUES (1)");`
 	for _, tc := range []struct {
 		name, setup, before, after, write, want string
 	}{
 		{"private_index", "", "", "", spatial, "{1, {{0}}}"},
+		{"logger", "", "", "", logInsert, "{1, {{0}}}"},
+		{"catalog_schema_read", "", "", "", `sqlite_query(#0.write_value,"PRAGMA table_info(sounds)",1);`, "{1, {{0}}}"},
+		{"schema_read_beside_attachment", attach, "", "", `sqlite_query(#0.h,"PRAGMA table_info(space)",1);`, "{1, {{0}}}"},
+		{"schema_read_and_write", attach, "", "", `sqlite_query(#0.h,"PRAGMA catalog.table_info(sounds); INSERT INTO catalog.sounds VALUES (7)");`, "{2, {{1}}}"},
+		{"logger_prune", "", "", "", `sqlite_query(logger, "DELETE FROM log WHERE x < 0");`, "{1, {{0}}}"},
+		{"independent_memory", "", memoryRead, "", `sqlite_query(other,"INSERT INTO t VALUES (2)");`, "{1, {{0}}}"},
+		{"mixed_logger", "", `sqlite_query(logger, "SELECT count(*) FROM log");`, "", logInsert, "{2, {{0}}}"},
+		{"unrelated_attached", attach, "", "", spatial, "{1, {{0}}}"},
+		{"unrelated_transaction", attach, "", "", `sqlite_query(#0.h, "BEGIN");` + spatial + `sqlite_query(#0.h, "COMMIT");`, "{1, {{0}}}"},
+		{"unrelated_attached_read", `sqlite_query(#0.h, "ATTACH 'log.sqlite' AS logs");`, memoryRead, "", logInsert, "{1, {{0}}}"},
+		{"related_attached_read", `sqlite_query(#0.h, "ATTACH 'log.sqlite' AS logs");`, `sqlite_query(#0.h,"SELECT * FROM logs.log");`, "", logInsert, "{2, {{0}}}"},
+		{"schema_shadows_unqualified_table", `sqlite_query(#0.h, "ATTACH 'log.sqlite' AS logs");`, `sqlite_query(#0.h,"SELECT x FROM log");`, "", `sqlite_query(#0.h,"CREATE TABLE log(x INTEGER)");`, "{2, {{0}}}"},
+		{"mixed_attached_batch", `sqlite_query(#0.h, "ATTACH 'log.sqlite' AS logs");`, `sqlite_query(#0.h,"SELECT * FROM space; SELECT x FROM logs.log");`, "", logInsert, "{2, {{0}}}"},
+		{"detached_name_reused", attach + `sqlite_query(#0.h, "DETACH catalog; ATTACH 'log.sqlite' AS catalog");`, "", "", `sqlite_query(#0.h, "INSERT INTO catalog.log VALUES (1)");`, "{1, {{0}}}"},
+		{"file_alias", "", "", "", `reopened=sqlite_open("./sound.sqlite"); sqlite_query(reopened,"INSERT INTO sounds VALUES (42)");sqlite_close(reopened);`, "{2, {{1}}}"},
+		{"attached_transaction", attach, "", "", `sqlite_query(#0.h, "BEGIN");` + attachedWrite + `sqlite_query(#0.h, "COMMIT");`, "{2, {{1}}}"},
 		{"mixed_file_first", "", "", memoryRead, spatial, "{2, {{0}}}"},
 		{"mixed_memory_first", "", memoryRead, "", spatial, "{2, {{0}}}"},
 		{"attached_alias", attach, "", "", attachedWrite, "{2, {{1}}}"},
@@ -110,8 +127,17 @@ func TestSQLiteSpatialIndexAndSoundCatalog(t *testing.T) {
 			t.Chdir(t.TempDir())
 			read, done := make(chan struct{}), make(chan struct{})
 			f := newSQLiteReadOnlyFixture(t, signalBuiltin("pause_catalog", read, done))
+			for _, name := range []string{"logger", "other"} {
+				if ec := f.store.DirectTxn().DefineProperty(0, name, dbstore.NewProperty(types.NewInt(0), 0, dbstore.PropRead|dbstore.PropWrite, false, true)); ec != types.E_NONE {
+					t.Fatal(ec)
+				}
+			}
 			setup := f.task(t, 96100, `set_thread_mode(0);
 #0.write_value=sqlite_open("sound.sqlite");
+#0.logger=sqlite_open("log.sqlite");
+#0.other=sqlite_open(":memory:");
+sqlite_query(#0.logger, "CREATE TABLE log(x INTEGER)");
+sqlite_query(#0.other, "CREATE TABLE t(x INTEGER)");
 sqlite_query(#0.write_value, "CREATE TABLE sounds(id INTEGER)");
 sqlite_query(#0.h, "CREATE VIRTUAL TABLE space USING rtree(id, min_x, max_x)");
 `+tc.setup+`return 1;`)
@@ -119,12 +145,14 @@ sqlite_query(#0.h, "CREATE VIRTUAL TABLE space USING rtree(id, min_x, max_x)");
 			if setup.Result.Flow != types.FlowReturn {
 				t.Fatal(setup.Result)
 			}
-			t.Cleanup(func() { f.rt.EvalCommandOutput(0, "return sqlite_close(#0.write_value);") })
-			reader := f.task(t, 96101, `set_thread_mode(0);`+tc.before+`
+			t.Cleanup(func() {
+				f.rt.EvalCommandOutput(0, "sqlite_close(#0.logger); sqlite_close(#0.other); return sqlite_close(#0.write_value);")
+			})
+			reader := f.task(t, 96101, `set_thread_mode(0);logger=#0.logger;`+tc.before+`
 sqlite_execute(#0.write_value, "SELECT total_changes(), (SELECT data_version FROM pragma_data_version), (SELECT schema_version FROM pragma_schema_version)", {});
 rows=sqlite_query(#0.write_value,"SELECT count(*) FROM sounds");
 `+tc.after+`n=pause_catalog(); #0.read_value=n; return {n, rows};`)
-			writer := f.task(t, 96102, `set_thread_mode(0);`+tc.write+`return sqlite_query(#0.h,"SELECT count(*) FROM space");`)
+			writer := f.task(t, 96102, `set_thread_mode(0);logger=#0.logger;other=#0.other;`+tc.write+`return sqlite_query(#0.h,"SELECT count(*) FROM space");`)
 			go func() {
 				defer close(done)
 				select {

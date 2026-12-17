@@ -34,6 +34,7 @@ type sqliteHandle struct {
 	rawDB   uintptr // the connection's sqlite3*, for interrupt and limits
 	rawTLS  *libc.TLS
 	// The active operation owns the SQLite workspace and cached statements.
+	databases        sqliteDatabases
 	preparation      sqlitePreparation
 	prepareWorkspace uintptr
 	statements       []sqliteCachedStatement // least to most recently used
@@ -124,7 +125,7 @@ func endSQLiteOperation(handle *sqliteHandle) {
 // runs, and one that is not shareable moves the epoch once it has run, before
 // the handle is released. A nil store skips both. A list of parameters (even an
 // empty one) selects sqlite_execute. Otherwise this is sqlite_query.
-func sqliteExecOrQuery(handle *sqliteHandle, sqlText string, params types.Value, includeHeaders bool, id metrics.Identity, store *dbstore.Store, readOnly bool, writer *dbstore.ExternalWriter) (result types.Result, ran bool, epoch dbstore.SQLiteEpoch) {
+func sqliteExecOrQuery(handle *sqliteHandle, sqlText string, params types.Value, includeHeaders bool, id metrics.Identity, store *dbstore.Store, readOnly bool, writer *dbstore.ExternalWriter) (result types.Result, ran bool, epoch sqliteReads) {
 	waitStart := time.Now()
 	ok := beginSQLiteOperation(handle)
 	handleWait := time.Since(waitStart)
@@ -149,11 +150,15 @@ func sqliteExecOrQuery(handle *sqliteHandle, sqlText string, params types.Value,
 		return types.Ok(types.NewStr(errSQLiteDriverUnreachable.Error())), !readOnly, epoch
 	}
 	if store != nil {
-		epoch = store.SQLiteEpoch(handle.fileBacked())
+		epoch = handle.databases.begin(store)
+		defer func() { handle.databases.access = sqliteAccess{} }()
 	}
 	var activity *sqliteActivity
 	if store != nil && store.ConflictCensusTracking() {
 		activity = &sqliteActivity{}
+	}
+	if handle.prepareWorkspace != 0 {
+		sqliteCWords(handle.prepareWorkspace, 5)[4] &^= sqliteSchemaWrite | sqliteRefreshSchemas
 	}
 	result, shareable, attachmentRejected := sqliteRunSQL(handle, sqlText, params, includeHeaders, store != nil, readOnly, activity)
 	if attachmentRejected {
@@ -165,7 +170,7 @@ func sqliteExecOrQuery(handle *sqliteHandle, sqlText string, params types.Value,
 		return types.Result{}, false, epoch
 	}
 	if store != nil {
-		store.FinishSQLite(writer, shareable, handle.privateWrite(), activity) // before releasing the operation slot
+		epoch = handle.finishSQL(store, writer, shareable, activity, epoch)
 	}
 	return result, true, epoch
 }
@@ -185,7 +190,7 @@ func sqliteExecOrQueryAsync(ctx *Execution, builtin string, handle *sqliteHandle
 				return abortedAttempt()
 			}
 			if result, ran, epoch := sqliteExecOrQuery(handle, sqlText, params, includeHeaders, id, store, true, nil); ran {
-				readTxn(ctx).NoteSQLiteRead(epoch, handle.id)
+				epoch.record(readTxn(ctx), handle.id)
 				return result
 			}
 		}
@@ -577,6 +582,16 @@ func builtinSqliteOpen(ctx *Execution, args []types.Value) types.Result {
 			return types.Err(types.E_INVARG)
 		}
 	}
+	if ctx.Store != nil {
+		var file os.FileInfo
+		if confined != nil {
+			file, err = confined.root.Stat(confined.sanitized)
+			if err != nil {
+				return fail(err.Error())
+			}
+		}
+		handle.databases.main = ctx.Store.SQLiteDatabase(file)
+	}
 	// The handle owns this pinned connection until close drains its operation
 	// slot. Native operations serialize on that slot, with interrupt using its
 	// own TLS. The driver connection itself is used only inside Raw.
@@ -635,6 +650,7 @@ func detachSQLiteHandle(runtime *sessionRuntime, handle *sqliteHandle) bool {
 func closeSQLiteConnection(handle *sqliteHandle) error {
 	handle.clearSQLiteStatements()
 	if handle.prepareWorkspace != 0 {
+		sqliteSchemaObservers.Delete(handle.prepareWorkspace + 2*sqliteNativeWord)
 		sqlite3.Xsqlite3_set_authorizer(handle.rawTLS, handle.rawDB, 0, 0)
 		sqlite3.Xsqlite3_free(handle.rawTLS, handle.prepareWorkspace)
 		handle.prepareWorkspace = 0
@@ -829,7 +845,12 @@ func builtinSqliteLastInsertRowID(ctx *Execution, args []types.Value) types.Resu
 		}
 		if tx != nil {
 			// SQLite writers move the epoch before releasing this handle.
-			tx.NoteSQLiteRead(store.SQLiteEpoch(handle.fileBacked()), handle.id)
+			r := handle.databases.begin(store)
+			if a := &handle.databases.access; a.before != nil {
+				r = handle.observed()
+			}
+			handle.databases.access = sqliteAccess{}
+			r.record(tx, handle.id)
 		}
 		return types.Ok(types.NewInt(sqlite3.Xsqlite3_last_insert_rowid(handle.rawTLS, handle.rawDB)))
 	})

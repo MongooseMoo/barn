@@ -2,6 +2,7 @@ package builtins
 
 import (
 	"reflect"
+	"strings"
 	"unsafe"
 
 	"modernc.org/libc"
@@ -12,23 +13,9 @@ import (
 // changes no connection state, runs without the irreversible-effect boundary:
 // re-running it on a retried attempt has no effect, so it needs neither the
 // exclusive commit gate nor the end of the attempt's retryability. It is made
-// serializable with SQLite writers by the store's external write epoch
-// (db/store/store_external_reads.go): the reader records the epoch before it
-// runs, and every statement that is not read-only moves the epoch after it
-// runs, while still holding the handle.
-//
-// File readers share an epoch across aliases and ATTACH. They cannot
-// observe writes confined to a plain :memory: database on another handle.
-// Memory and temporary readers use the global epoch, even after ATTACH.
-// Writes outside Barn remain outside both epochs.
-func (h *sqliteHandle) fileBacked() bool { return h.path != "" && h.path != ":memory:" }
-
-// Call only under the operation slot, after all statements have finished.
-// The authorizer remembers possible shared effects across cached statements,
-// schema retries and batches. A missing workspace fails closed.
-func (h *sqliteHandle) privateWrite() bool {
-	return h.path == ":memory:" && h.prepareWorkspace != 0 && sqliteCWords(h.prepareWorkspace, 5)[4] == 0
-}
+// serializable with SQLite writers by validating the observed database
+// epochs. Each epoch is sampled before SQLite runs. A writer publishes
+// under the connection slot. See sqlite_databases.go.
 
 var sqliteTLSType = reflect.TypeOf((*libc.TLS)(nil))
 
@@ -57,7 +44,24 @@ const (
 	sqliteAuthExecutingAttach
 )
 
-func sqliteClassifyAuthorizer(tls *libc.TLS, mode uintptr, action int32, filename, detail, _, _ uintptr) int32 {
+func sqliteClassifyAuthorizer(tls *libc.TLS, mode uintptr, action int32, filename, detail, schema, _ uintptr) int32 {
+	words := sqliteCWords(mode, 3)
+	// SQLite reports the pragma name and its table argument separately.
+	// table_info only reads metadata. Treat it as a read of that table
+	// and still require stmt_readonly for the full prepared statement.
+	if action == sqlite3.SQLITE_PRAGMA && filename != 0 && strings.EqualFold(libc.GoString(filename), "table_info") {
+		action, filename = sqlite3.SQLITE_READ, detail
+	}
+	switch action {
+	case sqlite3.SQLITE_CREATE_TABLE, sqlite3.SQLITE_CREATE_TEMP_TABLE, sqlite3.SQLITE_CREATE_VIEW, sqlite3.SQLITE_CREATE_TEMP_VIEW, sqlite3.SQLITE_CREATE_VTABLE,
+		sqlite3.SQLITE_DROP_TABLE, sqlite3.SQLITE_DROP_TEMP_TABLE, sqlite3.SQLITE_DROP_VIEW, sqlite3.SQLITE_DROP_TEMP_VIEW, sqlite3.SQLITE_DROP_VTABLE, sqlite3.SQLITE_ALTER_TABLE:
+		words[2] |= sqliteSchemaWrite
+	}
+	if words[2]&sqliteObserveSchemas != 0 {
+		if v, ok := sqliteSchemaObservers.Load(mode); ok {
+			v.(*sqliteDatabases).authorize(action, filename, detail, schema)
+		}
+	}
 	// stmt_readonly misses these actions, which may change connection state.
 	switch action {
 	case sqlite3.SQLITE_FUNCTION:
@@ -66,13 +70,9 @@ func sqliteClassifyAuthorizer(tls *libc.TLS, mode uintptr, action int32, filenam
 			return sqlite3.SQLITE_DENY
 		}
 	case sqlite3.SQLITE_TRANSACTION, sqlite3.SQLITE_SAVEPOINT, sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH, sqlite3.SQLITE_PRAGMA:
-		// mode points to word 2 of the connection workspace. The last
-		// word stays set for the connection lifetime, including after
-		// DETACH. SQLite can authorize an implicit ATTACH during step.
-		words := sqliteCWords(mode, 3)
 		state := &words[0]
-		if action == sqlite3.SQLITE_ATTACH || (action == sqlite3.SQLITE_PRAGMA && *state == sqliteAuthObserve) {
-			words[2] = 1
+		if action == sqlite3.SQLITE_ATTACH || action == sqlite3.SQLITE_DETACH {
+			words[2] |= sqliteRefreshSchemas
 		}
 		switch *state {
 		case sqliteAuthSpeculate:
@@ -184,6 +184,7 @@ func (p *sqlitePreparation) open(sqlText string) bool {
 	}
 	p.memory = h.prepareWorkspace
 	p.sqlText = sqlText
+	p.cache = p.cache && len(h.databases.attached) == 0
 	if p.cache {
 		p.cached = h.takeSQLiteStatement(sqlText)
 		if p.cached.stmt != 0 {
@@ -248,7 +249,7 @@ func (p *sqlitePreparation) prepare(speculate bool) (stmt uintptr, rc int32, sha
 			p.err = libc.GoString(sqlite3.Xsqlite3_errmsg(p.tls, p.db))
 		}
 		p.handle.clearSQLiteStatements()
-	} else if p.cache && first && !p.more() && rc == sqlite3.SQLITE_OK && stmt != 0 {
+	} else if p.cache && first && !p.more() && rc == sqlite3.SQLITE_OK && stmt != 0 && sqliteCWords(p.memory, 5)[4]&sqliteSchemaWrite == 0 {
 		p.candidate = sqliteCachedStatement{sql: p.sqlText, stmt: stmt, shareable: shareable}
 	}
 	if rc == sqlite3.SQLITE_OK && attach {

@@ -130,7 +130,7 @@ const (
 
 // txnConflictDiag is a tracking transaction's record of its sites and values.
 type txnConflictDiag struct {
-	externalHandle [2]int64
+	externalHandle map[string]int64
 	resources      resourceSites
 	pending        []ContentionEdge
 	omitted        uint64
