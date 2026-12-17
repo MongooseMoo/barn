@@ -114,6 +114,16 @@ Result for $hacker (logs/none-hacker-1-32.txt, no per-programmer limit, one 60 s
 
 Rejected: backgroundWaiters 64 instead of 4 (logs/wait64-hacker-32.txt): 412 commands/s, 18 failed, 3095 deliveries completed, oldest 39.8 s. Deliveries used 42 s of slice wall time while #249 and #69057 (mostly set_wakeup) held 22 minutes of it, lent time included. The deliveries lose the competition for permits to physics, so the choice of the next principal (Controller.dispatchLocked, Plan 3) is where to look.
 
+Cause of the late deliveries: admission shares permits evenly per programmer, so the forks of all 32 players' commands compete as one principal (#13505 for :_head, #2 for do_say) while each player's own input is a principal too. Change in backgroundAdmissionKey: a fork with a player is charged to that player; forks with no player still go to their programmer. The task quota is not touched. One 60 s game each at 32 players, no per-programmer limit:
+
+| Charged to the player | commands/s | failed | :_head completed | late at end | oldest |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| nothing (none-1) | 735 | 0 | 10026 | 4213 | 22.4 s |
+| :_head only (charge-player) | 415 | 0 | 7615 | 5 | 2.1 s |
+| every fork with a player (charge-all) | 516 | 0 | 9377 | 4 | 2.0 s |
+
+With :_head only, do_say (#2) piled up instead, 4785 waiting. Commands/s is lower than in none-1, and p99 608 ms against 245 ms. This replaces the older decision below that deliveries stay attributed to their programmer for admission. Still to do: a deterministic test, a second round, and the speed.
+
 Earlier state:
 
 PR #2333 (perf/ready-index) and PR #2335 (perf/scheduler-followup) are merged. perf/delivery-slot is parked, see Handoff. #2335 held: cheaper dispatch passes, finishing long paused tasks before starting more, and the physics backlog report.
