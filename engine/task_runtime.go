@@ -734,6 +734,14 @@ func forkFirstRunLane(t *Task) any {
 	if holdsCommand(t) {
 		return t
 	}
+	// For WAIF methods ThisObj identifies the prototype. Only forks on
+	// the same instance share a receiver (e.g. one event delivery batch).
+	if receiver := t.ForkInfo.ThisValue; receiver.Type() == types.TYPE_WAIF {
+		return struct {
+			this types.WaifIdentity
+			verb string
+		}{receiver.WaifIdentity(), t.ForkInfo.Verb}
+	}
 	return forkLane{this: t.ForkInfo.ThisObj, verb: t.ForkInfo.Verb}
 }
 
