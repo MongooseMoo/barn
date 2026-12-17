@@ -40,6 +40,15 @@ Ready index design:
 - Ready tasks sit in one FIFO per admission key. Selection merges the FIFO heads by command first, then service ledger, then admission sequence. This is the order Order's stable sort gives over the whole ready list now.
 - A task's admission key can change while it waits, because holdsCommand follows its readier. A readier change must re-key it without losing its sequence.
 
+Backlog result: with 32 busy workers and 5000 ready tasks one Dispatch takes 1124819 ns, starts nothing and holds s.mu throughout (BenchmarkDispatchFullPoolOrdered, one run). readyLocked is 60% of the profile and the ordering 14%, so caching the order alone is not enough. A backlog task must be rechecked only after a transition.
+
+Backlog design:
+
+- A ready task leaves the awake set for the backlog: a FIFO per admission key with its admission sequence.
+- Any transition (notifyScheduleLocked, readier change, kill, claim, SetVM) returns it to the awake set for one recheck, keeping its sequence.
+- A readier's lease change or settlement marks the tasks it readied, since blocking and the command flag both follow the readier.
+- With no free worker, Dispatch files newly awake tasks and stops.
+
 ## Surprises
 
 engine/task_manager.go withBackgroundQueueSlot runs enqueue while holding queueAdmission, and scheduler Enqueue needs s.mu, which the scans hold.

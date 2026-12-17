@@ -255,20 +255,24 @@ func newRuntimeWithRegistry(store *dbstore.Store, options config.Options, worker
 	s.scheduler.admission = s.admission
 	s.scheduler.notify = manager.NotifyScheduleChange
 	s.scheduler.runAdmitted = s.runTaskWithGrant
-	s.scheduler.SetOrdering(func(tasks []*Task) {
-		keys := make([]admission.Key, len(tasks))
-		for i, t := range tasks {
-			keys[i] = backgroundAdmissionKey(t)
-		}
-		order := s.admission.Order(keys)
-		before := append([]*Task(nil), tasks...)
-		for i, j := range order {
-			tasks[i] = before[j]
-		}
-	})
+	s.scheduler.SetOrdering(func(tasks []*Task) { orderByAdmission(s.admission, tasks) })
 	go s.runDeferredGCMaintenance()
 
 	return s
+}
+
+// orderByAdmission sorts ready tasks by their principals' service, keeping the
+// admission order of tasks that rank equally.
+func orderByAdmission(controller *admission.Controller, tasks []*Task) {
+	keys := make([]admission.Key, len(tasks))
+	for i, t := range tasks {
+		keys[i] = backgroundAdmissionKey(t)
+	}
+	order := controller.Order(keys)
+	before := append([]*Task(nil), tasks...)
+	for i, j := range order {
+		tasks[i] = before[j]
+	}
 }
 
 // Registry returns the runtime's shared builtin dispatch registry.
