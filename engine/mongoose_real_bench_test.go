@@ -27,7 +27,7 @@ package engine
 //   BARN_MONGOOSE_FLIGHT_RECORDER=1 records the Go trace window without writing snapshots
 //   BARN_MONGOOSE_COMPLETION_TIMEOUT terminal-drain deadline per command (default 10s)
 //   BARN_MONGOOSE_PRINCIPAL_LIMIT task slices one programmer may run at once
-//                             (default no limit; profiles/barn/mongoose-outbound-off.conf sets 1)
+//                             (default no limit; profiles/barn/mongoose-outbound-off.conf sets 2)
 //   BARN_MONGOOSE_PROMOTE     "0" disables PROMOTE_NUMBERS (default ON, as deployed)
 //   BARN_MONGOOSE_STALE_READS non-empty samples the clock at property reads, so the
 //                             census can say which losses read an already-stale slot
