@@ -163,7 +163,7 @@ type Reservation struct {
 	estimate            time.Duration
 	weight, classWeight float64
 	resume              bool
-	began               uint64
+	began, since        uint64
 	finished            bool
 }
 type Stats struct {
@@ -422,16 +422,17 @@ func (c *Controller) dispatchLocked() {
 		width := uint64(c.options.Limit)
 		// Waiting a full pool rotation between each such turn multiplies
 		// tail latency by the number of independently queued principals.
-		// Of the principals with such an old request, the one served least
-		// recently takes the turn. What it runs is its own usual choice: the
-		// old request may be a paused segment that has to wait for another.
+		// The principal whose work has been due longest takes the turn. What
+		// it runs is its own usual choice: the old request may be a paused
+		// segment that has to wait for another.
 		var aged *principal
+		var oldest uint64
 		if c.sequence-c.lastAged >= min(width, 4) {
 			for _, q := range c.queue {
 				p := c.principals[q.key.identity()]
 				if c.sequence-q.since >= 2*width && p.active < c.options.PrincipalLimit && !c.pauseHoldsLocked(q.key, q.resume) &&
-					(aged == nil || p.last < aged.last) {
-					aged = p
+					(aged == nil || q.since < oldest) {
+					aged, oldest = p, q.since
 				}
 			}
 		}
@@ -493,6 +494,7 @@ func (c *Controller) dispatchLocked() {
 			p.turns[turnOf(q.resume)].waiting--
 		}
 		r := c.grantLocked(q.key, p, q.resume)
+		r.since = q.since
 		if q.resume {
 			r.began = q.began
 		}
@@ -520,7 +522,7 @@ func (c *Controller) grantLocked(key Key, p *principal, resume bool) *Reservatio
 	c.grants.Store(c.sequence)
 	p.last = c.sequence
 	p.classes[cl].last = c.sequence
-	r.began = c.sequence
+	r.began, r.since = c.sequence, c.sequence
 	p.active++
 	p.classActive[cl]++
 	if cl == Background {
@@ -571,7 +573,7 @@ func (r *Reservation) preempt(elapsed, gateWait time.Duration) *Request {
 	c.lent.Store(int32(c.preempted))
 	c.preemptions++
 	q := c.enqueueLocked(r.key, true)
-	q.began = r.began
+	q.began, q.since = r.began, r.since
 	if r.key.drainsFirst() && !r.finished {
 		c.background++ // still in flight: cancels the settlement's decrement
 	}
