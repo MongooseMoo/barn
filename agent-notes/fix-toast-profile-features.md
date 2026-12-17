@@ -12,21 +12,23 @@ Jepsen guide's part and the Toast manifest defect found while checking it.
 - Elle upload: PR 2324, branch `ci/elle-evidence-upload`, auto-merge on. An
   extended run was dispatched on that branch to prove the upload.
 - Diagnostics: PR 2323, branch `fix/mongoose-diagnostics-metrics`, auto-merge on.
-- Held-task test: moo-conformance-tests PR 346, auto-merge on.
-- This branch, committed, not pushed:
+- Held-task test: moo-conformance-tests PR 346, merged.
+- This branch:
   - `tests/jepsen-checkpoint/README.md` and the comment in
-    `scripts/jepsen_checkpoint.py`: the cited test is in the suite once PR 346
-    merges, and an indefinite `suspend()` stays suspended after a restart.
+    `scripts/jepsen_checkpoint.py`: the cited test is now in the suite, and an
+    indefinite `suspend()` stays suspended after a restart.
   - `profiles/toast/*.json`: eight `feature.*` entries the suite's own CI
     manifest declares for Toast.
 
-Checked: `restart_held_task_semantics.yaml` and `restart_task_semantics.yaml`
-pass on stock Toast and on Barn. With `feature.anonymous` and
-`feature.index_extensions` declared, 3137 selected tests passed on stock Toast
-and 2 failed (`basic/property.yaml` `create_child_of_root`, `create_grandchild`).
+Checked, whole suite on stock Toast in WSL with each manifest:
 
-Not checked yet: the whole suite on stock Toast before and after the manifest
-change, whether those 2 failures exist without it, and the two Mongoose builds.
+- before: 11428 passed, 3366 skipped, 1 failed
+- after: 14721 passed, 73 skipped, the same 1 failed
+
+The failure is `toastcore_interactive_lifecycle`: the test clone had no ToastCore
+submodule. With the new manifests, the anonymous-object and held-task tests pass
+on both Mongoose `Test.db` builds (177 passed each). `go test ./profile` and the
+Jepsen checkpoint script tests pass.
 
 ## Decisions and why
 
@@ -43,7 +45,9 @@ change, whether those 2 failures exist without it, and the two Mongoose builds.
   worktree `moo-conformance-tests-jepsen-tasks`. PR 2319 put the wrong statement
   in the guide.
 
+- `basic/property.yaml` `create_child_of_root` and `create_grandchild` fail when
+  `-k` leaves out the earlier test that creates `$temp`; they pass in a whole run.
+
 ## Next step
 
-Read the whole-suite comparison, explain the 2 failures, run
-`go test ./profile`, then push and open the PR after suite PR 346 merges.
+Merge the PR.
