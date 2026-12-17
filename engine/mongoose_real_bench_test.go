@@ -23,6 +23,7 @@ package engine
 //                             in memory, using the same resident checks
 //   BARN_MONGOOSE_WARMUP      warm-up window   (default 2s)
 //   BARN_MONGOOSE_MEASURE     measure window   (default 8s)
+//   BARN_MONGOOSE_RATE        aggregate scheduled commands/s (default unpaced)
 //   BARN_MONGOOSE_FLIGHT_RECORDER=1 records the Go trace window without writing snapshots
 //   BARN_MONGOOSE_COMPLETION_TIMEOUT terminal-drain deadline per command (default 10s)
 //   BARN_MONGOOSE_PROMOTE     "0" disables PROMOTE_NUMBERS (default ON, as deployed)
@@ -587,6 +588,20 @@ func TestSyntheticResidents(t *testing.T) {
 	}
 }
 
+// Interleave players on one time line, without accumulating rounding error.
+func playerArrival(start time.Time, ordinal, rate int64) time.Time {
+	return start.Add(time.Duration(ordinal/rate)*time.Second + time.Duration(ordinal%rate)*time.Second/time.Duration(rate))
+}
+
+func TestPlayerArrival(t *testing.T) {
+	start := time.Unix(0, 0)
+	for i, want := range []int64{0, 333333333, 666666666, 1000000000} {
+		if got := playerArrival(start, int64(i), 3).UnixNano(); got != want {
+			t.Fatalf("arrival %d: got %d want %d", i, got, want)
+		}
+	}
+}
+
 func TestMongooseRealWorkload(t *testing.T) {
 	if os.Getenv("BARN_MONGOOSE_BENCH") == "" {
 		t.Skip("set BARN_MONGOOSE_BENCH=1 to run the real-database mongoose workload")
@@ -618,6 +633,14 @@ func TestMongooseRealWorkload(t *testing.T) {
 	dbPath := os.Getenv("BARN_MONGOOSE_DB")
 	if dbPath == "" {
 		dbPath = "../mongoose.db.new"
+	}
+	var rate int64
+	if v := os.Getenv("BARN_MONGOOSE_RATE"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 0 || n > int64(time.Second) {
+			t.Fatalf("invalid BARN_MONGOOSE_RATE=%q", v)
+		}
+		rate = n
 	}
 	warmup := envDuration("BARN_MONGOOSE_WARMUP", 2*time.Second)
 	measure := envDuration("BARN_MONGOOSE_MEASURE", 8*time.Second)
@@ -1071,6 +1094,7 @@ return session.connection == p && equal(p.gmcp_session, session) && equal($telne
 			totalLat time.Duration
 		}
 		type gstat struct {
+			missed    int64
 			shapes    []shapeStat
 			lats      []time.Duration
 			seen      int64
@@ -1091,7 +1115,8 @@ return session.connection == p && equal(p.gmcp_session, session) && equal($telne
 
 		runWindow := func(dur time.Duration, record bool) {
 			var wg sync.WaitGroup
-			deadline := time.Now().Add(dur)
+			start := time.Now()
+			deadline := start.Add(dur)
 			for i := 0; i < active; i++ {
 				wg.Add(1)
 				go func(idx int) {
@@ -1100,7 +1125,26 @@ return session.connection == p && equal(p.gmcp_session, session) && equal($telne
 					defer worker.Close()
 					rng := rand.New(rand.NewSource(int64(0xBEEF + idx)))
 					st := &stats[idx]
-					for time.Now().Before(deadline) {
+					for slot := int64(idx); ; slot += int64(active) {
+						t0 := time.Now()
+						if rate != 0 {
+							t0 = playerArrival(start, slot, rate)
+						}
+						if !t0.Before(deadline) {
+							break
+						}
+						if rate != 0 {
+							time.Sleep(time.Until(t0))
+							now := time.Now()
+							// At most one outstanding command per connection.
+							// Count expired slots instead of sending a catch-up burst.
+							if !now.Before(deadline) || !now.Before(playerArrival(start, slot+int64(active), rate)) {
+								if record {
+									st.missed++
+								}
+								continue
+							}
+						}
 						x := rng.Intn(totalWeight)
 						sh := 0
 						for j, cand := range realShapes {
@@ -1110,7 +1154,9 @@ return session.connection == p && equal(p.gmcp_session, session) && equal($telne
 							}
 							x -= cand.weight
 						}
-						t0 := time.Now()
+						if rate == 0 {
+							t0 = time.Now()
+						}
 						if conn := cm.conns[players[idx]]; conn != nil {
 							conn.touch() // typing a command resets idle, as in production
 						}
@@ -1152,6 +1198,9 @@ return session.connection == p && equal(p.gmcp_session, session) && equal($telne
 				}(i)
 			}
 			wg.Wait()
+			if rate != 0 {
+				time.Sleep(time.Until(deadline))
+			}
 		}
 
 		runWindow(warmup, false)
@@ -1279,6 +1328,16 @@ return session.connection == p && equal(p.gmcp_session, session) && equal($telne
 			return allLats[idx]
 		}
 
+		if rate != 0 {
+			var missed int64
+			for i := range stats {
+				missed += stats[i].missed
+			}
+			t.Logf("pace: rate=%d/s offered=%d missed=%d", rate, committed+failed+missed, missed)
+			if missed != 0 {
+				t.Errorf("%d scheduled commands missed their send window", missed)
+			}
+		}
 		goodput := float64(committed) / elapsed.Seconds()
 		abortRate := 0.0
 		if delta.attempts > 0 {
@@ -1457,9 +1516,22 @@ func holders(s *Runtime, store *dbstore.Store) string {
 	pendingWaifs, pendingAnon := len(s.lifecycle.PendingWaifs), len(s.lifecycle.PendingAnonGC)
 	sinceSweep := time.Since(s.lifecycle.LastGCSweep)
 	s.lifecycle.Mu.Unlock()
-	return fmt.Sprintf("tasks=%d history_objects=%d history_entries=%d most=#%d:%d readers=%d clock=%d floor_lag=%d pending_waifs=%d pending_anon_gc=%d since_sweep=%s",
+	// LiveTaskCount includes completed records until cleanup. Only unfinished
+	// tasks can contribute to dispatch and queue quota scans.
+	tasks := s.UnfinishedTaskSummaries()
+	type group struct{ state, verb string }
+	counts := make(map[group]int)
+	var largest group
+	for _, t := range tasks {
+		key := group{t.State, t.Verb}
+		counts[key]++
+		if counts[key] > counts[largest] {
+			largest = key
+		}
+	}
+	return fmt.Sprintf("tasks=%d history_objects=%d history_entries=%d most=#%d:%d readers=%d clock=%d floor_lag=%d pending_waifs=%d pending_anon_gc=%d since_sweep=%s unfinished=%d largest=%s:%q:%d",
 		s.LiveTaskCount(), h.Objects, h.Entries, h.MostObject, h.MostEntries, h.Readers, h.Clock, h.Clock-h.Floor,
-		pendingWaifs, pendingAnon, sinceSweep.Round(time.Millisecond))
+		pendingWaifs, pendingAnon, sinceSweep.Round(time.Millisecond), len(tasks), largest.state, largest.verb, counts[largest])
 }
 
 // readHeapSample reads the Go runtime only, so it can run during a measure
@@ -1597,5 +1669,6 @@ func logWaitCounters(t *testing.T, before, after waitCounters, holds []GateHold)
 	t.Logf("  admission: preemptions=%d readmission_nonzero_waits=%d readmission_total=%s service=%s gate_wait=%s (shared+exclusive, clipped per segment) at_end active=%d queued=%d preempted=%d",
 		a1.Preemptions-a0.Preemptions, readmit.Count, latStr(time.Duration(readmit.TotalNS)),
 		latStr(a1.Service-a0.Service), latStr(a1.GateWait-a0.GateWait), a1.Active, a1.Queued, a1.Preempted)
+	t.Logf("  admission turns: aged=%d max_intervening_grants_since_start=%d", a1.AgedGrants-a0.AgedGrants, a1.MaxBypass)
 	t.Logf("  deferred GC sweep service=%s", latStr(a1.Maintenance-a0.Maintenance))
 }

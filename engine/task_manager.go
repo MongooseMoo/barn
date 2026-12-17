@@ -268,8 +268,17 @@ func (m *TaskManager) Snapshot() []*Task {
 // they outnumber live ones a hundred to one, so a scheduling scan must not walk
 // them: this reads the index and takes no task lock.
 func (m *TaskManager) Unfinished() []*Task {
+	return m.unfinishedIfAtLeast(0)
+}
+
+// Every counted background task is unfinished. Below the quota even
+// counting every task for one programmer cannot exhaust it.
+func (m *TaskManager) unfinishedIfAtLeast(minimum int) []*Task {
 	m.unfinishedMu.Lock()
 	defer m.unfinishedMu.Unlock()
+	if len(m.unfinished) < minimum {
+		return nil
+	}
 	tasks := make([]*Task, 0, len(m.unfinished))
 	for _, t := range m.unfinished {
 		tasks = append(tasks, t)
@@ -317,7 +326,7 @@ func (m *TaskManager) withBackgroundQueueSlot(txn *dbstore.StoreTxn, programmer 
 	}
 	if limit >= 0 {
 		defer txn.ObserveTaskQueue()()
-		for _, t := range m.Unfinished() {
+		for _, t := range m.unfinishedIfAtLeast(int(limit)) {
 			if owner, queued := t.BackgroundQueueOwner(); !queued || owner != programmer {
 				continue
 			}

@@ -7,6 +7,40 @@ import (
 	"time"
 )
 
+// A pooled VM lends its permit at a checkpoint. A stream of cheap input
+// must not strand its transaction (and worker) until all service debt clears.
+func TestReadmissionUnderContinuousInput(t *testing.T) {
+	c := New(Options{Limit: 1})
+	bg := Key{Principal: 1, Class: Background}
+	owner, err := c.Acquire(t.Context(), bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := Key{Principal: 2, Class: Input}
+	next := c.Enqueue(input)
+	resume := owner.preempt(Quantum, 0)
+	for turns := 0; turns < 32; turns++ {
+		select {
+		case r := <-resume.Ready():
+			if turns == 0 {
+				t.Fatal("yield never lent its permit")
+			}
+			r.Finish(time.Millisecond, 0)
+			(<-next.Ready()).Finish(time.Microsecond, 0)
+			if s := c.Snapshot(); s.Active != 0 || s.Queued != 0 || s.Preempted != 0 {
+				t.Fatalf("leaked admission: %+v", s)
+			}
+			return
+		case r := <-next.Ready():
+			next = c.Enqueue(input)
+			r.Finish(time.Microsecond, 0)
+		default:
+			t.Fatal("no eligible grant")
+		}
+	}
+	t.Fatalf("still waiting after 32 input grants: %+v", c.Snapshot())
+}
+
 func TestServiceDebtAndReservationsPreventMonopoly(t *testing.T) {
 	c := New(Options{Limit: 1, PrincipalLimit: 1, InputWeight: 3, BackgroundWeight: 1})
 	a := Key{Principal: 10, Class: Background}

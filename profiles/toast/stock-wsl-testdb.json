@@ -11,6 +11,14 @@
   "config_file": "/root/src/toaststunt/src/include/options.h",
   "config_checksum": "e41bf84974987f9cf3ed38b669b0dbe26dccb24896cf61cba38b8a6bf99ebd60",
   "features": {
+    "feature.anonymous": true,
+    "feature.command_dispatch": true,
+    "feature.exec_support": true,
+    "feature.fork": true,
+    "feature.forking": true,
+    "feature.index_extensions": true,
+    "feature.server_options": true,
+    "feature.tasks": true,
     "option.OUTBOUND_NETWORK": true,
     "option.PROMOTE_NUMBERS": false,
     "runtime.arch_bits": 64

@@ -11,6 +11,14 @@
   "config_file": "/root/src/toaststunt-mongoose/src/include/options.h",
   "config_checksum": "6c855f6b1f2dd584ba949d42891018ca68eccd34bd75b7e2300428b9246724a9",
   "features": {
+    "feature.anonymous": true,
+    "feature.command_dispatch": true,
+    "feature.exec_support": true,
+    "feature.fork": true,
+    "feature.forking": true,
+    "feature.index_extensions": true,
+    "feature.server_options": true,
+    "feature.tasks": true,
     "option.OUTBOUND_NETWORK": true,
     "option.PROMOTE_NUMBERS": true,
     "runtime.arch_bits": 64

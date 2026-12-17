@@ -114,15 +114,17 @@ type Controller struct {
 	idle                           chan struct{}
 	backgroundIdle                 chan struct{}
 	sequence                       uint64
+	lastAged, aged, maxBypass      uint64
 	watermark                      float64
 	service, gateWait, maintenance time.Duration
 }
 type Request struct {
-	c      *Controller
-	key    Key
-	ready  chan *Reservation
-	queued bool
-	resume bool // readmits a preempted segment; granted even while paused
+	c       *Controller
+	key     Key
+	ready   chan *Reservation
+	queued  bool
+	atGrant uint64
+	resume  bool // readmits a preempted segment; granted even while paused
 }
 type Reservation struct {
 	c                   *Controller
@@ -134,6 +136,7 @@ type Reservation struct {
 type Stats struct {
 	Active, Queued, Preempted      int
 	Preemptions                    uint64
+	AgedGrants, MaxBypass          uint64
 	Service, GateWait, Maintenance time.Duration
 }
 
@@ -225,7 +228,7 @@ func (c *Controller) enqueueLocked(key Key, resume bool) *Request {
 	p := c.activatePrincipalLocked(key, c.principals[key.identity()])
 	p.queued++
 	p.classQueued[key.Class]++
-	q := &Request{c: c, key: key, ready: make(chan *Reservation, 1), queued: true, resume: resume}
+	q := &Request{c: c, key: key, ready: make(chan *Reservation, 1), queued: true, resume: resume, atGrant: c.sequence}
 	c.queue = append(c.queue, q)
 	c.waiting.Store(int32(len(c.queue)))
 	return q
@@ -367,6 +370,14 @@ func less(a, b ledger) bool {
 func (c *Controller) dispatchLocked() {
 	for c.active < c.options.Limit {
 		best := -1
+		// A VM can keep a pool worker while lending its permit. Service
+		// debt from one long slice can otherwise strand it behind thousands
+		// of short inputs. Periodically give the oldest eligible principal
+		// a turn, retaining its debt and the weighted choice of class.
+		width := uint64(c.options.Limit)
+		// Waiting a full pool rotation between each such turn multiplies
+		// tail latency by the number of independently queued principals.
+		age := c.sequence-c.lastAged >= min(width, 4)
 		for i, q := range c.queue {
 			if c.pauseHoldsLocked(q.key, q.resume) {
 				continue
@@ -376,11 +387,15 @@ func (c *Controller) dispatchLocked() {
 				continue
 			}
 			if best < 0 {
+				age = age && c.sequence-q.atGrant >= 2*width
 				best = i
 				continue
 			}
 			b := c.queue[best]
 			bp := c.principals[b.key.identity()]
+			if age && (p != bp || q.key.Class == b.key.Class) {
+				continue
+			}
 			// Within one background queue, give the work a player is
 			// waiting for the next turn, including after a quantum.
 			if p == bp && q.key.Class == Background && b.key.Class == Background {
@@ -397,6 +412,11 @@ func (c *Controller) dispatchLocked() {
 			return
 		}
 		q := c.queue[best]
+		c.maxBypass = max(c.maxBypass, c.sequence-q.atGrant)
+		if age {
+			c.lastAged = c.sequence
+			c.aged++
+		}
 		c.queue = slices.Delete(c.queue, best, best+1)
 		c.waiting.Store(int32(len(c.queue)))
 		q.queued = false
@@ -535,6 +555,7 @@ func (c *Controller) Snapshot() Stats {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return Stats{Active: c.active, Queued: len(c.queue), Preempted: c.preempted, Preemptions: c.preemptions,
+		AgedGrants: c.aged, MaxBypass: c.maxBypass,
 		Service: c.service, GateWait: c.gateWait, Maintenance: c.maintenance}
 }
 
