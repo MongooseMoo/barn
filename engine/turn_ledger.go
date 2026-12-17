@@ -3,6 +3,7 @@ package engine
 import (
 	"cmp"
 	"maps"
+	"math/bits"
 	"slices"
 	"time"
 
@@ -16,7 +17,44 @@ import (
 type turnLedger struct {
 	open  map[int64]*openTurn // by backlogMark.sequence
 	kinds map[TurnKind]*TurnStats
+	waits [2]TurnWaits // of started turns: background, then a player's command
 	ended int64
+}
+
+// TurnWaits counts how long turns waited from ready to started. Buckets[n]
+// counts the waits below 1<<n microseconds that no earlier bucket counts.
+type TurnWaits struct {
+	Count   int64
+	Max     time.Duration
+	Buckets [40]int64
+}
+
+func (w *TurnWaits) add(d time.Duration) {
+	w.Count++
+	w.Max = max(w.Max, d)
+	w.Buckets[min(bits.Len64(uint64(max(d, 0)/time.Microsecond)), len(w.Buckets)-1)]++
+}
+
+// AtMost returns a bound that the given share of the waits did not exceed.
+func (w TurnWaits) AtMost(share float64) time.Duration {
+	need, seen := int64(float64(w.Count)*share), int64(0)
+	for n, count := range w.Buckets {
+		if seen += count; seen > need || seen == w.Count {
+			return min(time.Microsecond<<n, w.Max)
+		}
+	}
+	return w.Max
+}
+
+// TurnWaits returns the ready-to-start waits of background turns and of the
+// turns a player's command waited for.
+func (s *Runtime) TurnWaits() (background, command TurnWaits) {
+	s.scheduler.mu.Lock()
+	defer s.scheduler.mu.Unlock()
+	if l := s.scheduler.turns; l != nil {
+		return l.waits[0], l.waits[1]
+	}
+	return
 }
 
 type openTurn struct {
@@ -162,6 +200,11 @@ func (l *turnLedger) started(s *scheduler, sequence int64, delays *dispatchWait,
 		for _, d := range delays.elapsed {
 			waited += d
 		}
+	}
+	if turn.kind.Command {
+		l.waits[1].add(waited)
+	} else {
+		l.waits[0].add(waited)
 	}
 	if waited <= stats.Longest.Waited {
 		return

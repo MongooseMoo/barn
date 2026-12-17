@@ -2004,4 +2004,12 @@ func reportTurns(t *testing.T, rt *Runtime) {
 			part(k.waited()), part(k.Due), part(k.Capacity), part(k.Permit), part(k.Held), part(k.Grant), k.Longest)
 	}
 	t.Logf("turns: slices ended %d", ended)
+	background, command := rt.TurnWaits()
+	for _, w := range []struct {
+		name  string
+		waits TurnWaits
+	}{{"background", background}, {"command", command}} {
+		t.Logf("turns ready to start, %s: n=%d p50<=%s p99<=%s p999<=%s max=%s", w.name, w.waits.Count,
+			w.waits.AtMost(0.5), w.waits.AtMost(0.99), w.waits.AtMost(0.999), w.waits.Max)
+	}
 }

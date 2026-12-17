@@ -68,6 +68,10 @@ func TestTurnLedgerReconcilesAtDrain(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	t.Logf("%+v ended=%d", sum, ended)
+	if background, command := rt.TurnWaits(); background.Count != sum.Started || command.Count != 0 ||
+		background.AtMost(0.999) > background.Max || background.AtMost(0.5) > background.AtMost(0.999) {
+		t.Errorf("waits of %d started turns: %+v and %+v", sum.Started, background, command)
+	}
 	if sum.Open != 0 || sum.Ready != sum.Started+sum.Canceled || sum.Canceled != killed || sum.Returned != 0 {
 		t.Errorf("turns do not reconcile: %+v", sum)
 	}
