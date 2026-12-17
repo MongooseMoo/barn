@@ -2,10 +2,51 @@ package store
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/MongooseMoo/barn/types"
 )
+
+func TestSQLiteFileIdentity(t *testing.T) {
+	s := newBoundaryRenewStore(t)
+	dir := t.TempDir()
+	path, alias := filepath.Join(dir, "sound.sqlite"), filepath.Join(dir, "alias.sqlite")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(path, alias); err != nil {
+		t.Fatal(err)
+	}
+	open := func(name string) *SQLiteDatabase {
+		info, err := os.Stat(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.SQLiteDatabase(info)
+	}
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	tx.NoteSQLiteRead(open(path).Snapshot(), 3)
+	s.FinishSQLite(nil, false, nil, open(alias))
+	if got := tx.Commit(); got != types.E_INVARG {
+		t.Fatalf("hard link write missed: %v", got)
+	}
+	fresh := s.BeginSnapshot(0)
+	defer fresh.Release()
+	fresh.NoteSQLiteRead(open(alias).Snapshot(), 3)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s.FinishSQLite(nil, false, nil, open(path))
+	if got := fresh.Commit(); got != types.E_NONE {
+		t.Fatalf("path reuse invalidated distinct file: %v", got)
+	}
+}
 
 func TestSQLiteEpochsSurviveRenewal(t *testing.T) {
 	for _, tc := range []struct {
@@ -21,20 +62,25 @@ func TestSQLiteEpochsSurviveRenewal(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newBoundaryRenewStore(t)
 			tx := s.BeginSnapshot(0)
-			tx.NoteSQLiteRead(s.SQLiteEpoch(true), 3)
+			file, memory := s.SQLiteDatabase(nil), s.SQLiteDatabase(nil)
+			tx.NoteSQLiteRead(file.Snapshot(), 3)
 			if tc.memoryRead {
-				tx.NoteSQLiteRead(s.SQLiteEpoch(false), 2)
+				tx.NoteSQLiteRead(memory.Snapshot(), 2)
 			}
 			next, _, ec := tx.CommitAndRenewCarryingReads()
 			if ec != types.E_NONE {
 				t.Fatal(ec)
 			}
 			defer next.Release()
-			s.FinishSQLite(nil, false, tc.privateWrite, nil)
+			writer := file
+			if tc.privateWrite {
+				writer = memory
+			}
+			s.FinishSQLite(nil, false, nil, writer)
 			// A second observation cannot replace the first.
-			next.NoteSQLiteRead(s.SQLiteEpoch(true), 3)
+			next.NoteSQLiteRead(file.Snapshot(), 3)
 			if tc.memoryRead {
-				next.NoteSQLiteRead(s.SQLiteEpoch(false), 2)
+				next.NoteSQLiteRead(memory.Snapshot(), 2)
 			}
 			if got := next.Commit(); got != tc.want {
 				t.Fatalf("commit after renewal = %v, want %v", got, tc.want)

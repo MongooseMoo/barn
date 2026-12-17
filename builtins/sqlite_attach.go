@@ -71,6 +71,20 @@ func sqliteAttachmentPath(tls *libc.TLS, ctx uintptr, _ int32, argv uintptr) {
 }
 
 func (p *sqlitePreparation) step(stmt uintptr) int32 {
+	rc := p.stepStatement(stmt)
+	flags := &sqliteCWords(p.memory, 5)[4]
+	if *flags&sqliteRefreshSchemas != 0 {
+		*flags &^= sqliteRefreshSchemas
+		if !p.attachmentRejected && !p.refreshSchemas() {
+			p.attachmentRejected = true
+			p.err = "E_INVARG: cannot identify SQLite attachment"
+			return sqlite3.SQLITE_AUTH
+		}
+	}
+	return rc
+}
+
+func (p *sqlitePreparation) stepStatement(stmt uintptr) int32 {
 	if sqliteCWords(p.memory, 4)[2] != sqliteAuthExecutingAttach {
 		rc := sqlite3.Xsqlite3_step(p.tls, stmt)
 		p.retrySchema = p.reused && p.candidate.shareable && rc == sqlite3.SQLITE_SCHEMA
