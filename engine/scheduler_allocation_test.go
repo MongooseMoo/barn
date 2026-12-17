@@ -31,15 +31,18 @@ func TestSchedulerWaitingCancellationUsesCurrentOwner(t *testing.T) {
 	later := now.Add(time.Hour)
 	target, sibling := testTask(1, later), testTask(2, later)
 	old.Enqueue(target)
+	received(old)
 	target.dropWaiting()
 	current.Enqueue(target)
 	current.Enqueue(sibling)
+	received(current)
 	old.removeWaiting(target)
 	if !current.inWaitingLocked(target) || old.waiting.Len() != 0 {
 		t.Fatal("stale owner changed the target's current heap membership")
 	}
 	target.Kill()
 	current.Enqueue(target)
+	received(current)
 	if target.waiting.Load() != nil || current.waiting.Len() != 1 {
 		t.Fatal("canceled task remained in the heap or was reinserted")
 	}

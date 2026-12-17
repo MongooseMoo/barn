@@ -278,12 +278,30 @@ func (s *scheduler) dispatchBacklogLocked(now time.Time, claim func(*Task) bool,
 			s.pending = append(s.pending, t)
 		}
 	}
+	s.awaitReadiersLocked()
 	for _, l := range s.rooms {
 		if l.depth == 0 {
 			l.waiting = time.Time{}
 		}
 	}
 	return s.inFlight + s.permitWaiters - before
+}
+
+// awaitReadiersLocked files the retained tasks that can do nothing until the
+// slice that readied them ends. A task that forks many others keeps them all
+// waiting for as long as it runs.
+func (s *scheduler) awaitReadiersLocked() {
+	left := s.pending[:0]
+	for _, t := range s.pending {
+		mark := &t.backlogMark
+		if mark.seenReadier != nil && t.AwaitingReadier() && s.index.File(t, mark.changes, mark.seenReadier, mark.readierChanges) {
+			s.awaiting[t] = struct{}{}
+			continue
+		}
+		left = append(left, t)
+	}
+	clear(s.pending[len(left):])
+	s.pending = left
 }
 
 // refreshBacklogLocked rechecks the tasks that changed and adds the ones that
@@ -310,10 +328,14 @@ func (s *scheduler) refreshBacklogLocked(now time.Time) []*Task {
 // retainLocked moves waiting tasks to the retained list for another look.
 func (s *scheduler) retainLocked(tasks []*Task) {
 	for _, t := range tasks {
+		_, awaited := s.awaiting[t]
+		delete(s.awaiting, t)
 		if t.backlogMark.lane != nil {
 			s.backlog.remove(t)
-			s.pending = append(s.pending, t)
+		} else if !awaited {
+			continue
 		}
+		s.pending = append(s.pending, t)
 	}
 }
 
@@ -337,10 +359,13 @@ func (s *scheduler) holdBlockedBacklogLocked(blocked map[*task.State]bool) {
 // emptyBacklogLocked returns every waiting task to the retained list, for the
 // callers that take ready tasks without Dispatch.
 func (s *scheduler) emptyBacklogLocked() {
-	if s.index == nil || s.backlog.size == 0 {
+	if s.index == nil || s.backlog.size == 0 && len(s.awaiting) == 0 {
 		return
 	}
 	var tasks []*Task
+	for t := range s.awaiting {
+		tasks = append(tasks, t)
+	}
 	for _, lane := range s.backlog.lanes {
 		tasks = append(tasks, lane.tasks...)
 	}

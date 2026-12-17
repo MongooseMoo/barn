@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MongooseMoo/barn/internal/admission"
@@ -32,7 +33,7 @@ type scheduler struct {
 	mu          sync.Mutex
 	waiting     taskQueue
 	pending     []*Task
-	queueSeq    int64
+	queueSeq    atomic.Int64
 	workers     int
 	retryable   func(*Task) bool
 	order       func([]*Task)
@@ -77,6 +78,11 @@ type scheduler struct {
 	// tasks in backlog instead of scanning the catalog it is given.
 	index   *TaskManager
 	backlog *backlog
+	// awaiting are tasks the index holds until the slice that readied them ends.
+	awaiting map[*Task]struct{}
+
+	inboxMu sync.Mutex // a leaf lock
+	inbox   []*Task    // enqueued since the last receiveLocked
 }
 
 // newWorkerScheduler starts a scheduler with workerCount workers.
@@ -90,6 +96,7 @@ func newWorkerScheduler(workerCount int, retryable func(*Task) bool, run func(*T
 		pool:        make([]dispatchWorker, workerCount),
 		rooms:       make(map[types.ObjID]*affinityLane),
 		backlog:     newBacklog(),
+		awaiting:    make(map[*Task]struct{}),
 		flights:     make(map[int64]*Task), yieldBarriers: make(map[*Task]int64)}
 	heap.Init(&s.waiting)
 	for range workerCount {
@@ -151,26 +158,39 @@ func (s *scheduler) ReleaseExecution(t *Task) {
 	t.SetExecutionActive(false)
 }
 
-// Enqueue adds a task to the ready-time heap and assigns its FIFO sequence.
+// Enqueue assigns a task's FIFO sequence and sends it to the ready-time heap.
+// It does not take s.mu, which the dispatcher holds much of the time on a busy
+// server: a task forks while it holds its programmer's permit.
 func (s *scheduler) Enqueue(t *Task) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.queueSeq++
-	t.SetQueueSeq(s.queueSeq)
-	s.pushWaitingLocked(t)
+	t.SetQueueSeq(s.queueSeq.Add(1))
+	s.inboxMu.Lock()
+	defer s.inboxMu.Unlock()
+	s.inbox = append(s.inbox, t)
+}
+
+// receiveLocked moves enqueued tasks to the heap. Whatever looks at the heap
+// calls it first.
+func (s *scheduler) receiveLocked() {
+	s.inboxMu.Lock()
+	arrived := s.inbox
+	s.inbox = nil
+	s.inboxMu.Unlock()
+	for _, t := range arrived {
+		s.pushWaitingLocked(t)
+	}
 }
 
 // RequeueYield places a suspend(0) task behind work that was already ready.
 func (s *scheduler) RequeueYield(t *Task, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.queueSeq++
-	t.PrepareYieldRequeue(s.queueSeq, now)
+	s.receiveLocked()
+	t.PrepareYieldRequeue(s.queueSeq.Add(1), now)
 	s.yieldBarriers[t] = s.flightSeq
 	// A Dispatch worker can hand this task directly to its next flight.
 	// Its barrier keeps it visible to selection but held until this flight
 	// exits. The worker restores the heap entry on every declined rollover.
-	if s.catalog != nil && len(s.pending) == 0 && s.backlog.size == 0 && s.waiting.Len() == 0 {
+	if s.catalog != nil && len(s.pending) == 0 && s.backlog.size == 0 && len(s.awaiting) == 0 && s.waiting.Len() == 0 {
 		for _, running := range s.flights {
 			if running == t {
 				return
@@ -203,11 +223,9 @@ func (s *scheduler) yieldHeldLocked(t *Task) bool {
 func (s *scheduler) ResumeAtRow(t *Task, version uint64, value types.Value, readier *task.State, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !t.ResumeAtRow(version, value, readier, s.queueSeq+1, now) {
-		return
+	if t.ResumeAtRow(version, value, readier, s.queueSeq.Add(1), now) {
+		s.pushWaitingLocked(t)
 	}
-	s.queueSeq++
-	s.pushWaitingLocked(t)
 }
 
 // waitingMark records the keys a task had when it entered a scheduler's
@@ -702,9 +720,10 @@ func (s *scheduler) admitRolloverLocked(item *dispatchItem) bool {
 // A real suspend(0) yields to all due work, including external completions
 // that only the catalog knows about. Do not change lanes or skip admission.
 func (s *scheduler) idleForYieldLocked(t *Task, catalog []*Task) bool {
-	if len(s.pending) != 0 || s.backlog.size != 0 {
+	if len(s.pending) != 0 || s.backlog.size != 0 || len(s.awaiting) != 0 {
 		return false
 	}
+	s.receiveLocked()
 	now := time.Now()
 	if s.waiting.Len() != 0 && s.waiting.Peek() != t && !s.waitingOrderLocked(s.waiting.Peek()).After(now) {
 		return false
@@ -813,6 +832,7 @@ func (s *scheduler) SetCatalog(catalog func() []*Task) { s.catalog = catalog }
 func (s *scheduler) SetLane(lane func(*Task) any) { s.lane = lane }
 
 func (s *scheduler) readyLocked(now time.Time, catalog []*Task) []*Task {
+	s.receiveLocked()
 	// Eval and batch callers use this scan without Dispatch. A finished yield
 	// barrier must not keep its task, VM locals and context alive on those paths.
 	for t := range s.yieldBarriers {
@@ -962,6 +982,7 @@ func (s *scheduler) NextWake(now time.Time, catalog []*Task) time.Time {
 func (s *scheduler) NextWakeWithParked(now time.Time, catalog []*Task, parked time.Time) time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.receiveLocked()
 	if s.dispatchFullLocked() {
 		// Every task is held behind the work in flight, and that work's
 		// completion requests the next scan.

@@ -340,7 +340,7 @@ func (c *realCommandCompletion) wait(ctx context.Context) (bool, string) {
 		}
 		saved := c.task.VM() != nil
 		// The task whose fork or resume() readied this one; while that readier's
-		// execution is active this task stays queued (task.State.awaitingReadier).
+		// execution is active this task stays queued (task.State.AwaitingReadier).
 		readierStatus := "none"
 		if readier := c.task.Readier(); readier != nil {
 			snapshot := readier.ReadinessSnapshot()

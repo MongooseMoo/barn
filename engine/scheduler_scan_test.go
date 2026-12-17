@@ -204,6 +204,7 @@ func TestSchedulingScansDoNotLockDelayedForksThatAreNotDue(t *testing.T) {
 	for _, queued := range catalog {
 		s.Enqueue(queued)
 	}
+	received(s) // a pass takes an arrival's lock once, to read its deadline
 
 	second.Mu.Lock()
 	third.Mu.Lock()

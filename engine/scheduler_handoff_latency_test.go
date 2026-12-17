@@ -92,7 +92,16 @@ func TestSchedulerHandoffLeavesUnrelatedVMStartsAvailable(t *testing.T) {
 				}
 				close(handoff)
 			}()
-			waitForBlockedSchedulerHandoff(t, method)
+			if method == "queueTask" {
+				// A fork queues its child while it holds a permit.
+				select {
+				case <-handoff:
+				case <-time.After(5 * time.Second):
+					t.Fatal("queueing a task waited for the scheduler")
+				}
+			} else {
+				waitForBlockedSchedulerHandoff(t, method)
+			}
 			foreground := NewTaskFull(8002, 3, nil, 1000, 1)
 			started := make(chan bool, 1)
 			go func() { started <- rt.acquireTaskExecution(foreground) }()

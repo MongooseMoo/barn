@@ -237,7 +237,7 @@ func (t *State) ExecutionHandoff() time.Time {
 func (t *State) BindSchedulingLocked(observer SettlementObserver, changed chan<- struct{}) {
 	t.settlement = observer
 	t.scheduleChanged = changed
-	t.publishParkedWakeLocked()
+	t.PublishParkedWakeLocked()
 }
 
 // ReadingPlayerValue returns the player whose input this task is waiting for.
@@ -566,7 +566,9 @@ func (t *State) ParkedWake() (time.Time, bool) {
 	return time.Time{}, false
 }
 
-func (t *State) publishParkedWakeLocked() {
+// PublishParkedWakeLocked lets ParkedWake answer for a task suspended now. The
+// caller holds Mu.
+func (t *State) PublishParkedWakeLocked() {
 	if t.Status != TaskSuspended || t.executionActive || t.admissionPending {
 		return
 	}
@@ -633,7 +635,7 @@ func (t *State) ReadinessSnapshotLocked() ReadinessSnapshot {
 // ReadyDeadline reports the next time this task could be selected. Zero means
 // no scheduled wake, including VMs whose physical execution has not ended.
 func (t *State) ReadyDeadline(now time.Time) time.Time {
-	if t.awaitingReadier() {
+	if t.AwaitingReadier() {
 		return time.Time{}
 	}
 	t.Mu.RLock()
@@ -682,7 +684,7 @@ func (t *State) SetExecutionActive(active bool) {
 			t.releaseInputLocked()
 		}
 		t.setReadierLocked(nil)
-		t.publishParkedWakeLocked()
+		t.PublishParkedWakeLocked()
 		t.notifyScheduleLocked()
 	}
 }
@@ -957,7 +959,7 @@ func (t *State) RestoreRetryState(saved RetrySnapshot) {
 	t.WakeValue = saved.WakeValue
 	t.WakeErrorAsValue = saved.WakeErrorAsValue
 	t.WakeTime = saved.WakeTime
-	t.publishParkedWakeLocked()
+	t.PublishParkedWakeLocked()
 	t.ReadingPlayer = saved.ReadingPlayer
 	t.IsExecSuspended = saved.IsExecSuspended
 	t.IsHTTPReadSuspended = saved.IsHTTPReadSuspended
@@ -1226,12 +1228,12 @@ func (t *State) PendingReadier(now time.Time) *State {
 	return nil
 }
 
-// awaitingReadier reports whether the slice that forked or resumed this task
+// AwaitingReadier reports whether the slice that forked or resumed this task
 // is still executing. Toast runs a readied task only after that slice ends, so
 // it observes everything the slice did; until then it stays queued. The
 // readier's lease release notifies the scheduler. Lightweight server-hook
 // tasks carry ID 0 and are exempt from this scheduler handoff.
-func (t *State) awaitingReadier() bool {
+func (t *State) AwaitingReadier() bool {
 	t.Mu.RLock()
 	readier := t.readier
 	t.Mu.RUnlock()
@@ -1357,7 +1359,7 @@ func (t *State) suspendUntil(wake time.Time) {
 	t.suspendGen++
 	t.WakeTime = wake
 	t.WakeValue = types.NewInt(0)
-	t.publishParkedWakeLocked()
+	t.PublishParkedWakeLocked()
 	t.notifyScheduleLocked()
 }
 
@@ -1370,7 +1372,7 @@ func (t *State) SetSuspendedWakeTime(wake time.Time) bool {
 		return false
 	}
 	t.WakeTime = wake
-	t.publishParkedWakeLocked()
+	t.PublishParkedWakeLocked()
 	t.notifyScheduleLocked()
 	return true
 }
@@ -1425,7 +1427,7 @@ func (t *State) suspendIndefiniteLocked() {
 	t.suspendGen++
 	t.WakeTime = time.Time{}
 	t.StartTime = IndefiniteSuspendStartTime
-	t.publishParkedWakeLocked()
+	t.PublishParkedWakeLocked()
 	t.notifyScheduleLocked()
 }
 

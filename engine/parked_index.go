@@ -103,6 +103,9 @@ func (t *Task) TaskChanged() {
 	defer m.unfinishedMu.Unlock()
 	if m.unfinished[t.ID] == t {
 		m.queued.place(t)
+		if _, parked := t.ParkedWake(); !parked && t.parkedMark.position != 0 {
+			m.placeLocked(t) // a delayed fork that is no longer one
+		}
 	}
 	if m.parked.unfile(t) && m.unfinished[t.ID] == t {
 		m.parked.awake[t.ID] = t
@@ -179,6 +182,16 @@ func (m *TaskManager) HoldsFiled(readier *task.State) bool {
 	return len(m.parked.filedBy[readier]) != 0
 }
 
+// placeLocked files an unfinished task by its wait: the one it published, or
+// the delay of a fork that has not started. State.Mu is held.
+func (m *TaskManager) placeLocked(t *Task) {
+	wake, parked := t.ParkedWake()
+	if !parked && t.WaitingForkLocked() && t.StartTime.After(time.Now()) {
+		wake, parked = t.StartTime, true
+	}
+	m.parked.place(t, wake, parked)
+}
+
 // place files t by its published wait. A zero wake is a wait with no deadline.
 func (p *parkedIndex) place(t *Task, wake time.Time, parked bool) {
 	p.remove(t)
@@ -208,7 +221,7 @@ func (t *Task) TaskParked(wake time.Time, parked bool) {
 
 // Awake returns the unfinished tasks a scheduling scan at now has to consider.
 // It leaves out exactly the tasks such a scan would skip because ParkedWake
-// reports a wait that is not over.
+// reports a wait that is not over, or because they are forks not yet due.
 func (m *TaskManager) Awake(now time.Time) []*Task {
 	m.unfinishedMu.Lock()
 	defer m.unfinishedMu.Unlock()

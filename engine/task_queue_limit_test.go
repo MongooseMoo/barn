@@ -139,6 +139,7 @@ func TestForkReleasesQueueLimitBeforeWaitingForScheduler(t *testing.T) {
 	}
 	rt.scheduler.mu.Lock()
 	defer rt.scheduler.mu.Unlock()
+	rt.scheduler.receiveLocked()
 	if !rt.scheduler.inWaitingLocked(child) {
 		t.Error("the child was never queued")
 	}

@@ -143,6 +143,7 @@ func (m *TaskManager) registerTask(t *Task, withRow bool) {
 	if player := t.ReadWaiterLocked(); player != types.ObjNothing {
 		m.updateReadWaiter(t, types.ObjNothing, player, t.QueueSeq)
 	}
+	t.PublishParkedWakeLocked() // a restored suspension has not yet
 	if m.metrics != nil && t.measurement == nil && !t.SettledLocked() {
 		kind := metrics.CommandTask
 		switch {
@@ -183,8 +184,7 @@ func (m *TaskManager) noteFinished(t *Task, finished bool) {
 	if !finished {
 		m.unfinished[t.ID] = t
 		m.queued.place(t)
-		wake, parked := t.ParkedWake()
-		m.parked.place(t, wake, parked)
+		m.placeLocked(t)
 	} else if m.unfinished[t.ID] == t {
 		delete(m.unfinished, t.ID)
 		m.queued.remove(t)
