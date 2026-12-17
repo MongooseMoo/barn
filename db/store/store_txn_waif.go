@@ -398,7 +398,7 @@ func (tx *StoreTxn) WaifProperties(value types.Value) (map[string]types.Value, t
 	if ec != types.E_NONE {
 		return nil, ec
 	}
-	image.readAll = true
+	image.whole = true
 	if image.staged != nil {
 		return maps.Clone(image.staged), types.E_NONE
 	}
