@@ -17,6 +17,7 @@ type waifTxnImage struct {
 	fields       map[string]bool
 	projection   map[string]*mapKeyState
 	whole        bool
+	readAll      bool // observe every field without publishing a structural replacement
 	value        types.Value
 	base         *types.WaifImage
 	staged       map[string]types.Value
@@ -422,7 +423,7 @@ func (tx *StoreTxn) valueSizeWaifProperties(value types.Value) map[string]types.
 	if errCode != types.E_NONE || class == types.ObjNothing {
 		return nil
 	}
-	image.whole = true
+	image.readAll = true
 	var properties map[string]types.Value
 	if image.staged != nil {
 		properties = maps.Clone(image.staged)
@@ -714,7 +715,7 @@ func (image *waifTxnImage) fieldConflict(live *types.WaifImage, allowReplay bool
 	if !image.base.SameStructure(live) {
 		return "", "structure-changed"
 	}
-	if image.whole {
+	if image.whole || image.readAll {
 		return "", "whole-image"
 	}
 	for name := range image.fields {

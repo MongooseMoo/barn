@@ -83,6 +83,58 @@ func TestWaifProjectionDependencies(t *testing.T) {
 	}
 }
 
+func TestWaifSizeReaderPublishesOnlyWrittenFields(t *testing.T) {
+	s := NewStore()
+	if err := s.Add(NewObject(0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{":n", ":other"} {
+		requireNone(t, "define", s.DirectTxn().DefineProperty(0, name, NewProperty(types.NewInt(0), 0, PropRead|PropWrite, false, true)))
+	}
+	w := types.NewWaif(0, 0)
+	requireNone(t, "seed", s.DirectTxn().SetWaifProperty(w, "n", types.NewInt(5)))
+	_, ec := s.DirectTxn().SyncWaifProperties(w)
+	requireNone(t, "sync", ec)
+	reader, writer := s.BeginSnapshot(0), s.BeginSnapshot(0)
+	defer reader.Release()
+	defer writer.Release()
+	waifNumber(t, reader, w, 5)
+	if got := writer.ValueBytes(w); got != 88 {
+		t.Fatalf("size before write = %d", got)
+	}
+	if ec := writer.SetWaifProperty(w, "other", types.NewInt(7)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec := reader.SetWaifProperty(w, "n", types.NewInt(6)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec := writer.Commit(); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec := reader.Commit(); ec != types.E_NONE {
+		t.Fatalf("whole read invalidated unchanged n: %v", ec)
+	}
+	check := s.BeginSnapshot(0)
+	defer check.Release()
+	waifNumber(t, check, w, 6)
+	if v, ok, ec := check.WaifProperty(w, "other"); !ok || ec != types.E_NONE || v.Int() != 7 {
+		t.Fatalf("other lost: %v %v %v", v, ok, ec)
+	}
+	// The size check itself still depends on every field, even across
+	// renewal. A concurrent update to n must invalidate a write to other.
+	check.ValueBytes(w)
+	next := check.renewAtCurrentClock(nil)
+	if next == nil {
+		t.Fatal("could not renew unchanged size observation")
+	}
+	defer next.Release()
+	requireNone(t, "concurrent resize", s.DirectTxn().SetWaifProperty(w, "n", types.NewStr("changed")))
+	requireNone(t, "stage other", next.SetWaifProperty(w, "other", types.NewInt(8)))
+	if ec := next.Commit(); ec != types.E_INVARG || !next.ValidationFailed() {
+		t.Fatalf("missed size dependency after renewal: %v", ec)
+	}
+}
+
 func TestWaifConcurrentFields(t *testing.T) {
 	for _, scenario := range []string{"independent", "missing", "whole", "same", "ABA"} {
 		t.Run(scenario, func(t *testing.T) {
