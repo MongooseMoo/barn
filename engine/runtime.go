@@ -239,6 +239,7 @@ func newRuntimeWithRegistry(store *dbstore.Store, options config.Options, worker
 	manager.coverage = s.session.Coverage()
 	s.scheduler = newWorkerScheduler(workerCount, taskIsConflictRetryable, s.runTaskOnWorker)
 	s.scheduler.SetLane(forkFirstRunLane)
+	s.scheduler.index = manager
 	s.scheduler.affinity = s.taskAffinity
 	s.scheduler.SetCatalog(func() []*Task { return manager.Awake(time.Now()) })
 	if store != nil {
@@ -718,8 +719,7 @@ func (s *Runtime) ProcessReadyBatch() int {
 // flight and returns how many it started. It does not wait for them: each
 // task's completion requests a fresh scan through ScheduleChanged.
 func (s *Runtime) DispatchReady() int {
-	now := time.Now()
-	return s.scheduler.Dispatch(now, s.taskManager.Awake(now), (*Task).ReserveAdmission, func(result schedulerResult) {
+	return s.scheduler.Dispatch(time.Now(), nil, (*Task).ReserveAdmission, func(result schedulerResult) {
 		s.settleTaskResult(result.Task, result.Err)
 		s.flushDeferredGC()
 		s.taskManager.NotifyScheduleChange()

@@ -6,7 +6,7 @@ Astra's notes are leads, read and checked, neither ignored nor believed (Q).
 
 ## Outcomes
 
-- [ ] Ready index: readiness updated on task transitions, with no scan of every unfinished task. The old scan stays in tests as the judge of winners and order.
+- [x] Ready index: readiness updated on task transitions, with no scan of every unfinished task. The old scan stays in tests as the judge of winners and order. | Evidence: TestBacklogDispatchMatchesFullScan matched 162121 starts over 3000 random workloads, 150 of which run by default. go test -race on engine, task and internal/admission and go test ./... passed. BenchmarkDispatchBacklog with 5000 waiting went from 1200256 and 3299750 ns to 5596 and 6456 ns in two runs. Gameplay not yet measured.
 - [x] Fork lock: the queue insertion leaves the world-wide quota lock, with the quota still exact. | Evidence: TestForkReleasesQueueLimitBeforeWaitingForScheduler failed on the old code (quota lock held while a fork waits for the scheduler) and passed three runs with the fix, alongside the fork and queue limit tests. No throughput measured yet.
 - [ ] Both together at 64 players hold the higher rate in the long run with no failed commands and no growing delivery backlog.
 - [ ] Workers and admission agree, so a granted turn runs.
@@ -17,7 +17,7 @@ Astra's notes are leads, read and checked, neither ignored nor believed (Q).
 
 ## State
 
-Branch perf/ready-index from master after #2332 merged. The fork lock half is committed (engine/task_factory.go registerForkedTask and publishQueuedTask, engine/task_runtime.go drainForks). The sleeping half of the ready index is in engine/parked_index.go: Awake and NextParkedWake replace Unfinished in every scheduling entry point. It matched a full scan over 40 seeds of 600 random steps, and a pass over 5000 sleeping tasks went from 494420 to 161 ns (BenchmarkSchedulingWithSleepingWorld, one run). The ready backlog is still visited and re-sorted every pass. Astra's nine PRs (#2320, #2321, #2322, #2325, #2327 to #2331) are merged on GitHub. Their measurements are unverified.
+Branch perf/ready-index from master after #2332 merged. The fork lock half is committed (engine/task_factory.go registerForkedTask and publishQueuedTask, engine/task_runtime.go drainForks). The sleeping half of the ready index is in engine/parked_index.go: Awake and NextParkedWake replace Unfinished in every scheduling entry point. It matched a full scan over 40 seeds of 600 random steps, and a pass over 5000 sleeping tasks went from 494420 to 161 ns (BenchmarkSchedulingWithSleepingWorld, one run). engine/backlog.go keeps ready tasks in one lane per admission key and Runtime.DispatchReady uses it. Astra's nine PRs (#2320, #2321, #2322, #2325, #2327 to #2331) are merged on GitHub. Their measurements are unverified.
 
 Read in this tree: every scheduling entry point (Dispatch, Ready, ReadyBatch, NextWake) takes taskManager.Unfinished(), a fresh copy of the whole unfinished map, then loops over it under s.mu.
 
@@ -49,10 +49,21 @@ Backlog design:
 - A readier's lease change or settlement marks the tasks it readied, since blocking and the command flag both follow the readier.
 - With no free worker, Dispatch files newly awake tasks and stops.
 
+Order kept on purpose, for the fairness stage to reconsider (Q approved keeping fairness changes separate in plans/scheduler.md):
+
+- A task held while it waited goes ahead of its programmer's other tasks once it is ready again.
+- A task that stops holding up a command keeps its place at the front.
+- A refunded grant sends its task to the back.
+
+One order differs: principals with exactly equal service now go by the age of their oldest task (TestBacklogTieOrder). The scan followed the leftovers of its earlier sorts.
+
 ## Surprises
+
+A waiting task can become blocked without changing: a delayed fork it started comes due. The comparison test found this. holdBlockedBacklogLocked takes such a task back.
+
 
 engine/task_manager.go withBackgroundQueueSlot runs enqueue while holding queueAdmission, and scheduler Enqueue needs s.mu, which the scans hold.
 
 ## Next step
 
-Replace the re-sort of the ready backlog with one FIFO per admission key, judged against the old ordering on identical randomized event streams. Then measure the fork fix and the index together.
+Measure master and this branch on the Mongoose checkpoint at 8, 32 and 64 players on a quiet host, counting failures and overdue deliveries. Then open the PR with the result.

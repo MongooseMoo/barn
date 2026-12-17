@@ -69,6 +69,11 @@ type scheduler struct {
 	yieldBarriers map[*Task]int64
 
 	backgroundUsage map[types.ObjID]*backgroundQueueUsage
+
+	// index, when set, reports which tasks changed. Dispatch then keeps ready
+	// tasks in backlog instead of scanning the catalog it is given.
+	index   *TaskManager
+	backlog *backlog
 }
 
 // newWorkerScheduler starts a scheduler with workerCount workers.
@@ -81,6 +86,7 @@ func newWorkerScheduler(workerCount int, retryable func(*Task) bool, run func(*T
 		inputClocks: make(chan struct{}, workerCount),
 		pool:        make([]dispatchWorker, workerCount),
 		rooms:       make(map[types.ObjID]*affinityLane),
+		backlog:     newBacklog(),
 		flights:     make(map[int64]*Task), yieldBarriers: make(map[*Task]int64)}
 	heap.Init(&s.waiting)
 	for range workerCount {
@@ -161,7 +167,7 @@ func (s *scheduler) RequeueYield(t *Task, now time.Time) {
 	// A Dispatch worker can hand this task directly to its next flight.
 	// Its barrier keeps it visible to selection but held until this flight
 	// exits. The worker restores the heap entry on every declined rollover.
-	if s.catalog != nil && len(s.pending) == 0 && s.waiting.Len() == 0 {
+	if s.catalog != nil && len(s.pending) == 0 && s.backlog.size == 0 && s.waiting.Len() == 0 {
 		for _, running := range s.flights {
 			if running == t {
 				return
@@ -313,6 +319,7 @@ func (s *scheduler) eachWaitingLocked(prune func(order time.Time) bool, visit fu
 func (s *scheduler) Ready(now time.Time, catalog []*Task) []*Task {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.emptyBacklogLocked()
 	return s.readyLocked(now, catalog)
 }
 
@@ -321,6 +328,7 @@ func (s *scheduler) Ready(now time.Time, catalog []*Task) []*Task {
 func (s *scheduler) ReadyBatch(now time.Time, catalog []*Task) []*Task {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.emptyBacklogLocked()
 	ready := s.readyLocked(now, catalog)
 	if s.order != nil {
 		s.order(ready)
@@ -390,6 +398,9 @@ func (s *scheduler) Dispatch(now time.Time, catalog []*Task, claim func(*Task) b
 	defer s.mu.Unlock()
 	if s.ctx.Err() != nil {
 		return 0
+	}
+	if s.index != nil {
+		return s.dispatchBacklogLocked(now, claim, done)
 	}
 	ready := s.readyLocked(now, catalog)
 	if s.order != nil {
@@ -660,7 +671,7 @@ func (s *scheduler) admitRolloverLocked(item *dispatchItem) bool {
 // A real suspend(0) yields to all due work, including external completions
 // that only the catalog knows about. Do not change lanes or skip admission.
 func (s *scheduler) idleForYieldLocked(t *Task, catalog []*Task) bool {
-	if len(s.pending) != 0 {
+	if len(s.pending) != 0 || s.backlog.size != 0 {
 		return false
 	}
 	now := time.Now()
@@ -702,6 +713,9 @@ func (s *scheduler) commitYieldUnheld(t *Task) bool {
 	}
 	if !t.MayHoldReadier() {
 		return true
+	}
+	if s.index != nil && s.index.HoldsFiled(&t.State) {
+		return false
 	}
 	now := time.Now()
 	for _, other := range s.catalog() {
@@ -776,6 +790,7 @@ func (s *scheduler) readyLocked(now time.Time, catalog []*Task) []*Task {
 		}
 	}
 	blocked := s.blockedReadiersLocked(now, catalog)
+	s.holdBlockedBacklogLocked(blocked)
 	// Compact the previous admissions in place. Held tasks get separate
 	// storage so new arrivals can still follow all previous admissions.
 	admitted := s.pending[:0]
@@ -876,6 +891,12 @@ func (s *scheduler) blockedReadiersLocked(now time.Time, catalog []*Task) map[*t
 			blocked[readier] = true
 		}
 	}
+	for readier := range s.backlog.readiers {
+		if blocked == nil {
+			blocked = make(map[*task.State]bool)
+		}
+		blocked[readier] = true
+	}
 	for _, t := range s.pending {
 		visit(t)
 	}
@@ -949,6 +970,10 @@ func (s *scheduler) NextWakeWithParked(now time.Time, catalog []*Task, parked ti
 	for _, t := range s.pending {
 		visit(t)
 	}
+	s.backlog.each(nil, func(key admission.Key) bool { return s.parked[key] }, func(t *Task) bool {
+		visit(t)
+		return next.IsZero() || next.After(now)
+	})
 	for _, t := range catalog {
 		// Fresh direct foreground tasks live in the catalog but are dispatched
 		// by their caller. Only saved continuations use catalog admission. A

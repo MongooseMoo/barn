@@ -2,7 +2,6 @@ package engine
 
 import (
 	"container/heap"
-	"sync/atomic"
 	"time"
 
 	"github.com/MongooseMoo/barn/task"
@@ -31,12 +30,10 @@ type parkedIndex struct {
 	returned []*Task
 }
 
-// filedMark is guarded like the index, except that changes is also read
-// without the lock by a scheduler deciding whether to file the task.
+// filedMark is guarded like the index.
 type filedMark struct {
 	filed   bool
 	readier *task.State
-	changes atomic.Uint64
 }
 
 // parkedMark is a task's place in the timer heap, guarded like the index.
@@ -104,12 +101,10 @@ func (t *Task) TaskChanged() {
 	}
 	m.unfinishedMu.Lock()
 	defer m.unfinishedMu.Unlock()
-	t.filedMark.changes.Add(1)
 	if m.parked.unfile(t) && m.unfinished[t.ID] == t {
 		m.parked.awake[t.ID] = t
 	}
 	for child := range m.parked.filedBy[&t.State] {
-		child.filedMark.changes.Add(1)
 		m.parked.unfile(child)
 		if m.unfinished[child.ID] == child {
 			m.parked.awake[child.ID] = child
@@ -120,38 +115,65 @@ func (t *Task) TaskChanged() {
 // File takes an awake task out of scheduling scans until it changes. The
 // caller read changes before it found t ready and readied by readier. File
 // reports false, leaving t awake, when either task has changed since.
-func (m *TaskManager) File(t *Task, changes uint64, readier *Task, readierChanges uint64) bool {
+func (m *TaskManager) File(t *Task, changes uint64, readier *task.State, readierChanges uint64) bool {
 	m.unfinishedMu.Lock()
 	defer m.unfinishedMu.Unlock()
-	if t.filedMark.filed || m.parked.awake[t.ID] != t || t.filedMark.changes.Load() != changes ||
-		readier != nil && readier.filedMark.changes.Load() != readierChanges {
+	if t.filedMark.filed || m.parked.awake[t.ID] != t || t.Changes() != changes ||
+		readier != nil && readier.Changes() != readierChanges {
 		return false
 	}
 	delete(m.parked.awake, t.ID)
 	t.filedMark.filed = true
 	if readier != nil {
-		t.filedMark.readier = &readier.State
-		siblings := m.parked.filedBy[&readier.State]
+		t.filedMark.readier = readier
+		siblings := m.parked.filedBy[readier]
 		if siblings == nil {
 			siblings = make(map[*Task]struct{})
 			if m.parked.filedBy == nil {
 				m.parked.filedBy = make(map[*task.State]map[*Task]struct{})
 			}
-			m.parked.filedBy[&readier.State] = siblings
+			m.parked.filedBy[readier] = siblings
 		}
 		siblings[t] = struct{}{}
 	}
 	return true
 }
 
-// TakeReturned returns the tasks whose filing ended since the last call. The
-// scheduler drops each from its backlog before it scans the awake tasks.
-func (m *TaskManager) TakeReturned() []*Task {
+// Changed returns the awake tasks together with the tasks whose filing ended
+// since the last call. The scheduler drops the latter from its backlog before
+// it scans the former. One lock interval covers both, so a task is never awake
+// here while the scheduler still believes it is filed.
+func (m *TaskManager) Changed(now time.Time) (awake, returned []*Task) {
 	m.unfinishedMu.Lock()
 	defer m.unfinishedMu.Unlock()
-	returned := m.parked.returned
+	returned = m.parked.returned
 	m.parked.returned = nil
-	return returned
+	return m.awakeLocked(now), returned
+}
+
+// Unfile makes a filed task awake again. The scheduler has already dropped it.
+func (m *TaskManager) Unfile(t *Task) {
+	m.unfinishedMu.Lock()
+	defer m.unfinishedMu.Unlock()
+	if m.parked.unfile(t) && m.unfinished[t.ID] == t {
+		m.parked.awake[t.ID] = t
+	}
+}
+
+func (m *TaskManager) unfinishedTask(state *task.State) *Task {
+	m.unfinishedMu.Lock()
+	defer m.unfinishedMu.Unlock()
+	if t := m.unfinished[state.ID]; t != nil && &t.State == state {
+		return t
+	}
+	return nil
+}
+
+// HoldsFiled reports whether a filed task was readied by readier.
+func (m *TaskManager) HoldsFiled(readier *task.State) bool {
+	m.unfinishedMu.Lock()
+	defer m.unfinishedMu.Unlock()
+	return len(m.parked.filedBy[readier]) != 0
 }
 
 // place files t by its published wait. A zero wake is a wait with no deadline.
@@ -187,6 +209,10 @@ func (t *Task) TaskParked(wake time.Time, parked bool) {
 func (m *TaskManager) Awake(now time.Time) []*Task {
 	m.unfinishedMu.Lock()
 	defer m.unfinishedMu.Unlock()
+	return m.awakeLocked(now)
+}
+
+func (m *TaskManager) awakeLocked(now time.Time) []*Task {
 	for len(m.parked.timers) != 0 && !m.parked.timers[0].parkedMark.wake.After(now) {
 		t := heap.Pop(&m.parked.timers).(*Task)
 		m.parked.awake[t.ID] = t

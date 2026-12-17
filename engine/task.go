@@ -39,6 +39,8 @@ type Task struct {
 	parkedMark parkedMark
 	// filedMark records that the scheduler holds this task in its backlog.
 	filedMark filedMark
+	// backlogMark belongs to the scheduler that dispatches this task.
+	backlogMark backlogMark
 	// Owned by the scheduler while queued, detached at dispatch.
 	dispatchWait *dispatchWait
 	// measurement carries the operator clocks under State.Mu.

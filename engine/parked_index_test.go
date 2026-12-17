@@ -161,18 +161,18 @@ func TestFiledTasksReturnOnConcurrentChange(t *testing.T) {
 	filings, refused := 0, 0
 	for deadline := time.Now().Add(500 * time.Millisecond); time.Now().Before(deadline); {
 		for _, child := range children {
-			changes, parentChanges := child.filedMark.changes.Load(), parent.filedMark.changes.Load()
+			changes, parentChanges := child.Changes(), parent.Changes()
 			now := time.Now()
 			if at := child.ReadyDeadline(now); at.IsZero() || at.After(now) {
 				continue
 			}
-			if m.File(child, changes, parent, parentChanges) {
+			if m.File(child, changes, &parent.State, parentChanges) {
 				filings++
 			} else if !child.filedMark.filedNow(m) {
 				refused++
 			}
 		}
-		m.TakeReturned()
+		m.Changed(time.Now())
 		for _, child := range children {
 			if stale := filedButNotReady(m, child, parent); stale {
 				t.Fatalf("task %d is filed but was not ready when filed", child.ID)
@@ -196,15 +196,15 @@ func TestFiledTasksReturnOnConcurrentChange(t *testing.T) {
 		if awake[child] == child.filedMark.filed {
 			t.Errorf("task %d: awake %v, filed %v", child.ID, awake[child], child.filedMark.filed)
 		}
-		changes := child.filedMark.changes.Load()
-		if !child.filedMark.filed && !m.File(child, changes, parent, parent.filedMark.changes.Load()) {
+		changes := child.Changes()
+		if !child.filedMark.filed && !m.File(child, changes, &parent.State, parent.Changes()) {
 			t.Errorf("task %d could not be filed at rest", child.ID)
 		}
 	}
-	m.TakeReturned()
+	m.Changed(time.Now())
 	parent.SetExecutionActive(true)
-	if got := len(m.TakeReturned()); got != len(children) {
-		t.Errorf("%d tasks returned when their readier started, want %d", got, len(children))
+	if _, returned := m.Changed(time.Now()); len(returned) != len(children) {
+		t.Errorf("%d tasks returned when their readier started, want %d", len(returned), len(children))
 	}
 	children[0].Kill()
 	for _, other := range m.Awake(time.Now()) {

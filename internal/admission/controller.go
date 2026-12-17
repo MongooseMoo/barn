@@ -562,6 +562,28 @@ func (c *Controller) Snapshot() Stats {
 // Order ranks candidates against one consistent ledger snapshot. It does not
 // grant execution. Dormant principals cannot regain old idle credit.
 func (c *Controller) Order(keys []Key) []int {
+	order, _ := c.rank(keys)
+	return order
+}
+
+// Groups is Order with the candidates that rank equally grouped together.
+func (c *Controller) Groups(keys []Key) [][]int {
+	order, ledgers := c.rank(keys)
+	var groups [][]int
+	for i, n := range order {
+		if i > 0 {
+			p := order[i-1]
+			if keys[p].Command == keys[n].Command && !less(ledgers[p], ledgers[n]) {
+				groups[len(groups)-1] = append(groups[len(groups)-1], n)
+				continue
+			}
+		}
+		groups = append(groups, []int{n})
+	}
+	return groups
+}
+
+func (c *Controller) rank(keys []Key) ([]int, []ledger) {
 	ledgers := make([]ledger, len(keys))
 	c.mu.Lock()
 	for i, key := range keys {
@@ -591,7 +613,7 @@ func (c *Controller) Order(keys []Key) []int {
 		}
 		return less(ledgers[a], ledgers[b])
 	})
-	return order
+	return order, ledgers
 }
 
 // Maintenance is exempt from admission because it owns the GC start barrier.

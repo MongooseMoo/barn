@@ -186,6 +186,8 @@ type State struct {
 	// parkedWake is an immutable hint for a suspended task without a
 	// physical lease. A non-nil zero time denotes an indefinite wait.
 	parkedWake atomic.Pointer[time.Time]
+	// changes counts the transitions reported to changeObserver.
+	changes atomic.Uint64
 
 	// Mu protects state and, when embedded in an executable task, its saved VM.
 	Mu sync.RWMutex
@@ -583,7 +585,12 @@ func (t *State) clearParkedWakeLocked() {
 	}
 }
 
+// Changes counts the transitions that can affect this task's selection. A
+// decision made from the task's state is current while the count is unchanged.
+func (t *State) Changes() uint64 { return t.changes.Load() }
+
 func (t *State) noteChangedLocked() {
+	t.changes.Add(1)
 	if observer, ok := t.settlement.(changeObserver); ok {
 		observer.TaskChanged()
 	}
