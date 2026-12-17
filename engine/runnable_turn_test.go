@@ -105,10 +105,11 @@ func TestRunnableTurn(t *testing.T) {
 			}
 
 			before, passesBefore := rt.AdmissionStats(), passes.Load()
-			id := rt.CreateBackgroundTask(2, compileTestProgram(t, rt.registry, "command_reply();"), 0)
+			command := compileTestProgram(t, rt.registry, "command_reply();")
 			start := time.Now()
-			rt.GetTask(id).FromCommand = true
-			rt.taskManager.NotifyScheduleChange()
+			rt.scheduler.mu.Lock() // no scan sees the task before it is a command's
+			rt.GetTask(rt.CreateBackgroundTask(2, command, 0)).FromCommand = true
+			rt.scheduler.mu.Unlock()
 			select {
 			case <-ran:
 				t.Logf("the command ran after %v", time.Since(start))
