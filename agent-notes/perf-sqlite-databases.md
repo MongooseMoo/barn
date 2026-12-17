@@ -13,6 +13,7 @@ PR #2314 split private memory from file-backed invalidations. In cp-catprobe-16 
 Use real file identity for aliases. Keep observations alive across renewal and handle churn. Preserve the irreversible effect boundary and validate all observed databases.
 
 ## Surprises
+The first checkpoint run eliminated logger retries but caught 45 say retries after a read-only PRAGMA table_info on the same handle. The generic PRAGMA rule also invalidated an unrelated attached file. Reproduced both cases and classified SQLite's table_info authorization as a table read. Other pragmas retain the existing checks.
 Database handles can be renumbered when all close. ATTACH accepts computed expressions and bound filenames.
 SQLite can omit the schema on a count(*) read. Metadata resolves candidate tables after the statement. Creating a table that shadows an unqualified name required a schema dependency even without a row dependency. That case failed on the intermediate build and now retries.
 

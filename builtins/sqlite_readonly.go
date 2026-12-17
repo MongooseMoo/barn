@@ -2,6 +2,7 @@ package builtins
 
 import (
 	"reflect"
+	"strings"
 	"unsafe"
 
 	"modernc.org/libc"
@@ -45,6 +46,12 @@ const (
 
 func sqliteClassifyAuthorizer(tls *libc.TLS, mode uintptr, action int32, filename, detail, schema, _ uintptr) int32 {
 	words := sqliteCWords(mode, 3)
+	// SQLite reports the pragma name and its table argument separately.
+	// table_info only reads metadata. Treat it as a read of that table
+	// and still require stmt_readonly for the full prepared statement.
+	if action == sqlite3.SQLITE_PRAGMA && filename != 0 && strings.EqualFold(libc.GoString(filename), "table_info") {
+		action, filename = sqlite3.SQLITE_READ, detail
+	}
 	switch action {
 	case sqlite3.SQLITE_CREATE_TABLE, sqlite3.SQLITE_CREATE_TEMP_TABLE, sqlite3.SQLITE_CREATE_VIEW, sqlite3.SQLITE_CREATE_TEMP_VIEW, sqlite3.SQLITE_CREATE_VTABLE,
 		sqlite3.SQLITE_DROP_TABLE, sqlite3.SQLITE_DROP_TEMP_TABLE, sqlite3.SQLITE_DROP_VIEW, sqlite3.SQLITE_DROP_TEMP_VIEW, sqlite3.SQLITE_DROP_VTABLE, sqlite3.SQLITE_ALTER_TABLE:

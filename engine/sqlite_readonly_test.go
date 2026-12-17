@@ -103,6 +103,9 @@ func TestSQLiteSpatialIndexAndSoundCatalog(t *testing.T) {
 	}{
 		{"private_index", "", "", "", spatial, "{1, {{0}}}"},
 		{"logger", "", "", "", logInsert, "{1, {{0}}}"},
+		{"catalog_schema_read", "", "", "", `sqlite_query(#0.write_value,"PRAGMA table_info(sounds)",1);`, "{1, {{0}}}"},
+		{"schema_read_beside_attachment", attach, "", "", `sqlite_query(#0.h,"PRAGMA table_info(space)",1);`, "{1, {{0}}}"},
+		{"schema_read_and_write", attach, "", "", `sqlite_query(#0.h,"PRAGMA catalog.table_info(sounds); INSERT INTO catalog.sounds VALUES (7)");`, "{2, {{1}}}"},
 		{"logger_prune", "", "", "", `sqlite_query(logger, "DELETE FROM log WHERE x < 0");`, "{1, {{0}}}"},
 		{"independent_memory", "", memoryRead, "", `sqlite_query(other,"INSERT INTO t VALUES (2)");`, "{1, {{0}}}"},
 		{"mixed_logger", "", `sqlite_query(logger, "SELECT count(*) FROM log");`, "", logInsert, "{2, {{0}}}"},
