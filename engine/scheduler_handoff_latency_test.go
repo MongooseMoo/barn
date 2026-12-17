@@ -19,7 +19,7 @@ func waitForBlockedSchedulerHandoff(t *testing.T, method string) {
 		buf := make([]byte, 1<<20)
 		n := runtime.Stack(buf, true)
 		for _, stack := range strings.Split(string(buf[:n]), "\n\n") {
-			if strings.Contains(stack, "[sync.Mutex.Lock]") && strings.Contains(stack, "engine.(*Runtime)."+method+"(") {
+			if strings.Contains(stack, "[sync.Mutex.Lock") && strings.Contains(stack, "engine.(*Runtime)."+method+"(") {
 				return
 			}
 		}

@@ -795,3 +795,50 @@ func TestWorkAgesFromWhenItCameDue(t *testing.T) {
 		t.Errorf("new work went ahead of players after %d grants", n)
 	}
 }
+
+// Starting another long task while long ones are paused finishes nothing
+// sooner. It only leaves more transactions open for others to invalidate.
+func TestLongTasksFinishBeforeMoreBegin(t *testing.T) {
+	c := New(Options{Limit: 4, PrincipalLimit: 1})
+	key := Key{Principal: 10, Class: Background}
+	const tasks, quanta = 60, 20
+	running, err := c.Acquire(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fresh []*Request
+	for range tasks - 1 {
+		fresh = append(fresh, c.Enqueue(key))
+	}
+	id, begun, finished, most := 0, 1, 0, 0
+	used, paused := map[int]int{}, map[int]*Request{}
+	for finished < tasks {
+		if used[id]++; used[id] == quanta {
+			running.Finish(Quantum, 0)
+			finished++
+		} else {
+			paused[id] = running.preempt(Quantum, 0)
+		}
+		if finished > 10 { // it has learned by then
+			most = max(most, len(paused))
+		}
+		running = nil
+		for i, q := range paused {
+			if len(q.ready) != 0 {
+				running, id = <-q.ready, i
+				delete(paused, i)
+				break
+			}
+		}
+		if running == nil && len(fresh) != 0 && len(fresh[0].ready) != 0 {
+			running, id, fresh = <-fresh[0].ready, begun, fresh[1:]
+			begun++
+		}
+		if running == nil && finished < tasks {
+			t.Fatal("nothing was granted")
+		}
+	}
+	if most > 2 {
+		t.Errorf("%d long tasks were open at once on one slot, want at most 2", most)
+	}
+}

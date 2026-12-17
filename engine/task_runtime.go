@@ -299,13 +299,15 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 			s.releaseExecutionContext(slice.executionCtx, t.ID)
 		}
 		completion.result = t.Result
+		// Releasing the lease can wait for a dispatch pass. The slice needs its
+		// permit no longer, so let its programmer's next task have it.
+		if ownsScope {
+			scope.Finish()
+		}
 		s.releaseSliceExecution(t, entryVM == nil)
 		// The terminal path has copied finalization roots and detached the
 		// VM. Releasing the lease also waits out scheduler inspections.
 		vm.ReleaseVM(slice.retiredVM)
-		if ownsScope {
-			scope.Finish()
-		}
 		s.flushDeferredGC()
 	}()
 
