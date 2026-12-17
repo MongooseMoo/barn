@@ -570,6 +570,13 @@ func (c *Controller) grantLocked(key Key, p *principal, resume bool) *Reservatio
 // Grants is how many grants have been made, the clock by which work ages.
 func (c *Controller) Grants() uint64 { return c.grants.Load() }
 
+// Free reports whether a permit is available.
+func (c *Controller) Free() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.active < c.options.Limit
+}
+
 // Lent is how many invocations are paused at a quantum, waiting for their
 // reservation back. Each still has its VM and worker but is not running.
 func (c *Controller) Lent() int { return int(c.lent.Load()) }

@@ -553,8 +553,14 @@ func (s *scheduler) runningLocked() int {
 	return s.inFlight - min(s.inFlight, s.admission.Lent())
 }
 
+// dispatchFullLocked reports that no more tasks may be dispatched. Busy workers
+// alone do not stop a dispatch while every permit is out: a slice lends its
+// permit only to work that waits for one, so a ready task has to ask.
 func (s *scheduler) dispatchFullLocked() bool {
-	return s.workersFullLocked() || len(s.parked) >= s.workers
+	if len(s.parked) >= s.workers {
+		return true
+	}
+	return s.workersFullLocked() && (s.admission == nil || s.admission.Free())
 }
 
 func (s *scheduler) waitingAdmissionLocked(t *Task) bool {
@@ -829,10 +835,10 @@ func (s *scheduler) laneOf(t *Task) any {
 	return soloLane{}
 }
 
-// heldLocked reports whether dispatched work in flight leaves no room for a
-// task in lane now. Only Dispatch occupies these slots.
+// heldLocked reports whether dispatched work in flight occupies lane.
+// dispatchFullLocked answers for the workers.
 func (s *scheduler) heldLocked(lane any) bool {
-	return s.runningLocked() >= s.workers || (lane != nil && s.lanesInFlight[lane])
+	return lane != nil && s.lanesInFlight[lane]
 }
 
 // SetCatalog is configured at runtime construction, before dispatch starts.
