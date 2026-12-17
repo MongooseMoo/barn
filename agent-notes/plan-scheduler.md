@@ -4,6 +4,34 @@ Q, 2026-12-17: "Fully execute!" on all of [the scheduler plan](../plans/schedule
 
 Astra's notes are leads, read and checked, neither ignored nor believed (Q).
 
+## Handoff: off Q's design, 2026-12-17
+
+All work is stopped. It resumes only when Q says so.
+
+Correct design: carry out all of plans/scheduler.md, in its order, with a PR for each part. Source, Q at 08:40 UTC: "THE AGREEMENT IS NOT TO DO THIS ONE THING! IT IS NOT!" The goal Q set later that night is quoted below.
+
+Departure: at 13:10 UTC, as PR #2333 was merging, Claude wrote "Measuring the physics fix at the live two-slot setting." and went on tuning dispatch instead of taking the next open outcome. A second list, "Next step", put the rest of the plan last. That list is deleted.
+
+Built after the departure:
+
+- PR #2335, merged 15:29 UTC: cheaper dispatch passes, finishing long paused tasks first, returning a permit before the lease, physics backlog report.
+- perf/delivery-slot, local only, no PR: 60b8b80c queues the removal of a killed task when the scheduler lock is busy, and measures a slice's CPU time as one interval. The rest of the branch is changes to this note.
+
+Undo: nothing has to be undone to continue. Leave perf/delivery-slot parked.
+
+Redo, in this order:
+
+1. Plan step 1: the deterministic reproduction of a lost turn, and the ready sequence carried across unsuccessful grants.
+2. Plan step 2: check what is built (startLocked, Controller.Lent) against its deciding evidence, then close that outcome or finish it.
+3. Plan step 3: bounded bypass, at both selection and admission. The aging turn in internal/admission is a start. Its bound is not proved.
+4. Plan step 4: avoidable conflicts, then prediction, selective admission and recovery.
+5. Plan step 5, then the proof section.
+6. The open outcomes below that the plan steps do not cover: 64 players, deliveries and physics, @go and @who.
+
+Open decision: whether perf/delivery-slot is worth a PR. Evidence, commands/s, 60 s runs: 32 players before 770, 905, with it 820, 805. 8 players before 932, 757, with it 786, 792. No gain shown. The third round was stopped.
+
+Not verified: 64 players on the merged code, what the live server runs, five paired trials, the comparison with the current Mongoose Toast.
+
 ## Outcomes
 
 This is the only list of work. Take the first open item, finish it, tick it with its evidence, then start the next. Work inside an item in the order of plans/scheduler.md.
@@ -25,7 +53,7 @@ This is the only list of work. Take the first open item, finish it, tick it with
 
 ## State
 
-PR #2333 (perf/ready-index) and PR #2335 (perf/scheduler-followup) are merged. perf/delivery-slot is next. #2335 held: cheaper dispatch passes, finishing long paused tasks before starting more, and the physics backlog report.
+PR #2333 (perf/ready-index) and PR #2335 (perf/scheduler-followup) are merged. perf/delivery-slot is parked, see Handoff. #2335 held: cheaper dispatch passes, finishing long paused tasks before starting more, and the physics backlog report.
 
 In #2333:
 
@@ -142,6 +170,8 @@ WakeParallel.db, synthetic residents, 15 s warmup, 30 s measured, order base new
 
 ## After #2333, all at two slots
 
+Wrong framing: this section tuned one piece after Q had ordered the whole plan. The measurements stand. The direction does not. See Handoff.
+
 - backlog.each asked for every task it visited whether its programmer was full, under the scheduler lock. Full programmers are now left out before sorting. 32 players: 704 to 902/s, deliveries 4053 to 4987, failed 259 to 144.
 - Sharing a slot between new and paused tasks left about 70 physics wakeups open at once (35 min of task time in 30 s), each an open transaction. A programmer whose tasks mostly outlast a quantum now finishes the paused ones first (principal.overrun). TestLongTasksFinishBeforeMoreBegin: 49 open before, at most 2 after. 32 players: 864/s, 0 failed, retry waste 45 min to 4 min.
 - Counting finished wakeups misleads, because one wakeup fires every event due by then. A probe counted fire_transition calls that committed in 60 s: 664 before this change, 778 after; oldest overdue event 56 s before, 27 s after.
@@ -157,9 +187,11 @@ WakeParallel.db, synthetic residents, 15 s warmup, 30 s measured, order base new
 
 ## perf/delivery-slot
 
+Wrong framing: this section tuned one piece after Q had ordered the whole plan. The measurements stand. The direction does not. See Handoff.
+
 256 stack samples of :_head at 32 players: 42 waited for the scheduler lock to release the lease (permit already returned), 29 for the same lock inside a commit that kills a task (removeWaiting), 37 read the thread CPU clock, 16 waited for the commit gate, 19 were paused, 9 waited for value claims, 7 for the fork quota lock.
 
 - removeWaiting puts the task in the scheduler's inbox when the lock is busy; receiveLocked drops a finished task (TestKillDuringAScanLeavesTheHeapWithoutWaiting).
 - A slice's CPU time is one interval. Every fork used to end one and begin another, two system calls each.
 - The lock is held about a third of the time: dispatch passes 12 s and NextWakeWithParked 10 s of a 66 s run.
-- Speed: three alternating rounds against the #2335 code are running (logs/s1 to s3).
+- Speed: no gain shown in two rounds (logs/s1 and s2). The third was stopped.
