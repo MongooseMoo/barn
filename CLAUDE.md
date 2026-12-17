@@ -260,6 +260,9 @@ go build -o bin/ ./cmd/barn_logs
 ./bin/barn_logs --level error    # failures only; exits 1 if the run logged an error
 ./bin/barn_logs                  # warnings and errors
 ./bin/barn_logs --run list       # available runs
+./bin/barn_logs --group          # repeated MOO tracebacks counted by fingerprint
+./bin/barn_logs --runtime        # phase timings; needs BARN_RUNTIME_DIAGNOSTICS=1 and debug logging
+./bin/barn_logs --contention census.json   # a saved /debug/conflict-census, ranked by retry ticks
 ```
 
 Every uncaught task exception is **one** `uncaught exception` record carrying the
@@ -268,7 +271,7 @@ error code, `error_msg` (the `raise()` message when one was given), `forked`, an
 `handled`. Forked tasks and failures of `#0:handle_uncaught_error` itself are
 included. An error a database hook handled (`#0:handle_uncaught_error` returned
 true or suspended, or `handle_task_timeout` took it) logs at WARN; an unhandled one
-at ERROR, so `-level error` still means "nothing caught it". A recovered panic
+at ERROR, so `--level error` still means "nothing caught it". A recovered panic
 carries a Go stack. `barn_logs` prints those indented under the failure. The files
 are line-delimited JSON, so `jq` works too:
 
@@ -288,7 +291,7 @@ with a note, while another MOO profile session is running).
 
 **Caveat:** `Test.db` has genuinely broken object refs, so every boot logs ~30
 `src=startup_repair` warnings (Toast repairs them too — conformance *asserts* these
-messages). Use `-level error` to see what actually broke.
+messages). Use `--level error` to see what actually broke.
 
 ### Log flags and the debug endpoint
 
@@ -296,7 +299,8 @@ messages). Use `-level error` to see what actually broke.
 |------|---------|---------|
 | `--log-level` | `info` | `debug`, `info`, `warn`, `error`; or `-v` (debug), `-q` (warn), `-qq` (error) |
 | `--log-dir` | `logs` | Empty disables the JSON file sink |
-| `--debug-addr` (`serve`) | `127.0.0.1:0` | pprof + expvar; `off` disables |
+| `--debug-addr` (`serve`) | `127.0.0.1:0` | pprof, expvar and contention reports; `off` disables |
+| `--operator-addr` (`serve`) | `127.0.0.1:0` | Prometheus `/metrics`, `/livez`, `/readyz`; `off` disables |
 
 The debug endpoint binds an **ephemeral port**; its bound address is written to
 `debug.addr` in the log directory (servers sharing a log directory overwrite it;
@@ -310,7 +314,13 @@ curl -s "http://$ADDR/debug/pprof/moo?seconds=30" > moo.pprof  # MOO verb stacks
 go tool pprof -top moo.pprof                                    # values: ticks, wall; label moo.verb
 curl -X POST "http://$ADDR/debug/loglevel?level=debug"   # no restart needed
 curl -s "http://$ADDR/debug/conflict-census" | jq '.Keys[:5]'  # what lost commits were stale on
+curl -s "http://$ADDR/debug/commit-gate"        # exclusive gate holds, shared gate waits
+curl -s "http://$ADDR/debug/task-timelines"     # running and slow tasks; needs CONFLICT_CENSUS = 1
+curl -s "http://$ADDR/debug/flightrecorder" > flight.trace   # needs serve --flight-recorder
 ```
+
+[Operator and debug HTTP listeners](docs/operator-http.md) lists every route,
+expvar counter and Prometheus series.
 
 `/debug/conflict-census` serves the store's MVCC conflict census as JSON: lost
 commits per key, sole and refused counts, and the labels that lost. With
@@ -321,7 +331,10 @@ an unchanged value, and the ticks thrown away; `SliceAttempts` is a histogram of
 attempts per task slice. `EarlyDetection` counts what an early abort would save:
 at each 1024-tick checkpoint a task with staged writes checks whether a hot property
 it read has since been rewritten (count only, execution is unchanged), and
-`SavableTicks` sums the ticks from that detection to the loss (per key too). Tracking
+`SavableTicks` sums the ticks from that detection to the loss (per key too). `Work`
+(process-wide ticks, retries, CPU and waits) is served with tracking off as well;
+`Contention`, `Paths`, `Verbs`, `BuiltinCalls` and `HotReads` are explained in
+`docs/workload-diagnostics.md`. Tracking
 costs time and memory on every transaction, so it is off by default.
 
 The passive operator listener serves per-server task, connection, checkpoint,
