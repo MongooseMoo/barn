@@ -378,3 +378,34 @@ func BenchmarkDispatchBacklog(b *testing.B) {
 		}
 	}
 }
+
+// A programmer's deliveries wait for one room. Finding that out must not cost a
+// visit to each of them, because the scheduler's lock is held meanwhile.
+func BenchmarkDispatchCrowdedRoom(b *testing.B) {
+	for _, waiting := range []int{50, 5000} {
+		b.Run(fmt.Sprint(waiting), func(b *testing.B) {
+			w := newDispatchWorld(true, 32)
+			now := time.Now()
+			w.s.affinity = func(*Task) AffinityKey { return AffinityKey{AffinityPrincipal, -10} }
+			for i := range waiting {
+				tk := testTask(int64(i+1), now)
+				tk.Programmer = 10
+				tk.SetVM(&vm.VM{})
+				w.release[tk.ID] = make(chan struct{})
+				w.m.RegisterTask(tk)
+				w.s.Enqueue(tk)
+			}
+			w.dispatch()
+			b.ReportAllocs()
+			for b.Loop() {
+				w.s.Dispatch(now, nil, (*Task).ReserveAdmission, func(schedulerResult) {})
+				w.s.NextWake(now, w.m.Awake(now))
+			}
+			b.StopTimer()
+			for _, ch := range w.release {
+				close(ch)
+			}
+			w.s.Stop()
+		})
+	}
+}

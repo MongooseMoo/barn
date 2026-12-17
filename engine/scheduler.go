@@ -969,7 +969,8 @@ func (s *scheduler) NextWakeWithParked(now time.Time, catalog []*Task, parked ti
 	}
 	blocked := s.blockedReadiersLocked(now, catalog)
 	next := parked
-	visit := func(t *Task) {
+	// visit reports whether t could bring the next wake forward.
+	visit := func(t *Task, lane any, room AffinityKey) bool {
 		// Read the synchronized deadline before inspecting VM-derived lanes.
 		// Logical suspension/requeue can precede the physical VM handoff; an
 		// active or admission-reserved task has no deadline and is unsafe to
@@ -977,21 +978,21 @@ func (s *scheduler) NextWakeWithParked(now time.Time, catalog []*Task, parked ti
 		// the VM handoff ordered with this scan.
 		at := t.ReadyDeadline(now)
 		if at.IsZero() {
-			return
+			return false
 		}
 		// A task held behind dispatched work is woken by that work's completion,
 		// not by a timer that would fire immediately and select nothing.
-		if blocked[&t.State] || s.heldLocked(s.laneOf(t)) || s.yieldHeldLocked(t) {
-			return
+		if blocked[&t.State] || s.heldLocked(lane) || s.yieldHeldLocked(t) {
+			return false
 		}
 		// A held task is woken by its signal's scan request, not a timer.
 		if t.Held() || s.waitingAdmissionLocked(t) {
-			return
+			return false
 		}
 		if len(s.rooms) != 0 && !at.After(now) {
-			if l := s.rooms[s.keyOf(t).ID]; l != nil {
+			if l := s.rooms[room.ID]; l != nil {
 				if l.active >= crowdMaxWidth {
-					return
+					return false
 				}
 				if !l.waiting.IsZero() && !l.overflow(now) {
 					at = l.waiting.Add(crowdShedWait)
@@ -1001,17 +1002,36 @@ func (s *scheduler) NextWakeWithParked(now time.Time, catalog []*Task, parked ti
 		if next.IsZero() || at.Before(next) {
 			next = at
 		}
+		return true
+	}
+	look := func(t *Task) {
+		// Only a task with a deadline has a VM that is safe to classify.
+		if !t.ReadyDeadline(now).IsZero() {
+			visit(t, s.laneOf(t), s.keyOf(t))
+		}
 	}
 	// A task's deadline is never earlier than its ordering key, so an entry
 	// keyed at or after the earliest wake found, and everything below it,
 	// cannot bring the wake forward.
-	s.eachWaitingLocked(func(order time.Time) bool { return !next.IsZero() && !order.Before(next) }, visit)
+	s.eachWaitingLocked(func(order time.Time) bool { return !next.IsZero() && !order.Before(next) }, look)
 	for _, t := range s.pending {
-		visit(t)
+		look(t)
 	}
-	s.backlog.each(nil, s.enoughWaitingLocked, func(t *Task) bool {
-		visit(t)
-		return next.IsZero() || next.After(now)
+	s.backlog.each(nil, s.enoughWaitingLocked, func(t *Task) backlogStep {
+		mark := &t.backlogMark
+		l := s.rooms[mark.room.ID]
+		if l != nil && l.active >= crowdMaxWidth {
+			return leaveLane
+		}
+		counted := visit(t, mark.exclude, mark.room)
+		switch {
+		case !next.IsZero() && !next.After(now):
+			return stopVisiting
+		case counted && l != nil:
+			// The rest of the lane waits for the same room as long.
+			return leaveLane
+		}
+		return nextTask
 	})
 	for _, t := range catalog {
 		// Fresh direct foreground tasks live in the catalog but are dispatched
@@ -1024,7 +1044,7 @@ func (s *scheduler) NextWakeWithParked(now time.Time, catalog []*Task, parked ti
 			continue
 		}
 		if state, saved := t.catalogContinuation(); state == task.TaskSuspended || saved {
-			visit(t)
+			look(t)
 		}
 	}
 	return next
