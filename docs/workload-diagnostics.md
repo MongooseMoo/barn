@@ -528,6 +528,17 @@ with `BARN_MONGOOSE_CONTENTION=path.json` and enables site tracking with
   a retry contributes nothing. Tracking started mid-transaction can leave a
   retry unattributed. Live reads of separate counters can straddle a retry.
   Resetting a store census leaves process-wide work counters alone.
+* `Contention.SQLite` counts calls by the statements stepped. SQLite's
+  `sqlite3_stmt_readonly` distinguishes read-only and write-capable
+  statements. Mixed batches count once. Calls that step nothing are
+  unclassified. Declined speculative probes do not count. Epoch advances
+  include conservative cases such as transaction control. A change in
+  `sqlite3_total_changes64` during a call is evidence of row activity,
+  which may later roll back. Zero delta can include schema changes.
+  External edges name the first read handle and the first publisher
+  after that read when retained. All handles share one epoch. Different
+  handles can refer to the same file. The edge cannot prove that the
+  rows read changed. Neither SQL text nor parameters are retained.
 * `Pairs` groups by reader and publisher root definitions. Each pair is
   counted once per retry. OnlyPair means every reported key implicated
   the same known pair. `Edges` adds sites and resources. WAIFs group by

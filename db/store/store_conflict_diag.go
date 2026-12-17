@@ -130,14 +130,15 @@ const (
 
 // txnConflictDiag is a tracking transaction's record of its sites and values.
 type txnConflictDiag struct {
-	resources  resourceSites
-	pending    []ContentionEdge
-	omitted    uint64
-	staleKeys  int
-	siteFn     ConflictSiteFunc
-	readSites  map[propertyReadKey]conflictReadSite
-	readValues map[propertyReadKey]conflictReadValue
-	writeSites map[propertyReadKey]ConflictSite
+	externalHandle int64
+	resources      resourceSites
+	pending        []ContentionEdge
+	omitted        uint64
+	staleKeys      int
+	siteFn         ConflictSiteFunc
+	readSites      map[propertyReadKey]conflictReadSite
+	readValues     map[propertyReadKey]conflictReadValue
+	writeSites     map[propertyReadKey]ConflictSite
 	// hotReads, detected, detectKey, detectTicks and lastCheckClock are the
 	// count-only early-abort check's state (store_early_detect.go): the hot
 	// slots read, whether a check found one superseded, which, the slice ticks
@@ -298,11 +299,14 @@ type conflictDiagNote struct {
 }
 
 type writerEntry struct {
-	taskID  int64
-	root    ConflictLabel
-	version uint64
-	label   ConflictLabel
-	site    ConflictSite
+	handle      int64
+	sqliteKind  string
+	rowsChanged bool
+	taskID      int64
+	root        ConflictLabel
+	version     uint64
+	label       ConflictLabel
+	site        ConflictSite
 	// point is the commit that published the version.
 	point CommitPoint
 }
@@ -350,6 +354,7 @@ func (tx *StoreTxn) carryConflictDiag(next *StoreTxn, reads bool) {
 	if reads {
 		next.diag.readSites, next.diag.readValues = tx.diag.readSites, tx.diag.readValues
 		next.diag.resources.reads = tx.diag.resources.reads
+		next.diag.externalHandle = tx.diag.externalHandle
 		next.diag.hotReads = tx.diag.hotReads
 		next.diag.degraded = tx.diag.degraded
 		next.diag.renewed = tx.diag.renewed

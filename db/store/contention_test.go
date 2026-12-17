@@ -140,6 +140,34 @@ func TestContentionDisabledAndUnattributed(t *testing.T) {
 	}
 }
 
+func TestContentionExternalFirstWriter(t *testing.T) {
+	s := atomicityFixture(t, 1)
+	s.SetConflictCensusTracking(true)
+	a := s.BeginSnapshot(0)
+	defer a.Release()
+	a.SetConflictSiteFunc((&stubSite{site: ConflictSite{Obj: 22, Verb: "play", Line: 5}}).fn)
+	a.NoteExternalHandleRead(s.ExternalWrites(), 3)
+	b := s.BeginSnapshot(0)
+	b.SetConflictSiteFunc((&stubSite{site: ConflictSite{Obj: 33, Verb: "save", Line: 17}}).fn)
+	b.SetConflictLabel(33, "save")
+	w := b.CaptureExternalWriter(9)
+	b.Release()
+	s.FinishSQLite(w, false, &SQLiteActivity{Write: true, RowsChanged: true})
+	s.BumpExternalWrites()
+	if a.Commit() != types.E_INVARG {
+		t.Fatal("external read must still conflict")
+	}
+	a.NoteDiscardedAttempt(300)
+	c := s.ConflictCensus().Contention
+	if len(c.Edges) != 1 {
+		t.Fatal(c)
+	}
+	e := c.Edges[0]
+	if e.Name != "read-handle-3" || e.Field != "publisher-handle-9" || e.Reason != "external-write-capable-rows-changed" || e.ReadSite.Line != 5 || e.WriteSite.Line != 17 || e.Writer.Verb != "save" {
+		t.Fatal(e)
+	}
+}
+
 // One sample publishes one mutation and discards one stale reader. Neither
 // branch depends on timing a race to obtain the same number of conflicts.
 func BenchmarkContentionObserver(b *testing.B) {

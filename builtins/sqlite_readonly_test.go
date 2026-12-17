@@ -34,7 +34,7 @@ func TestSQLiteStatementShareable(t *testing.T) {
 	handle := sqliteTestNativeHandle(t, db, conn)
 	store := dbstore.NewStore()
 	tryQuery := func(sql string) bool {
-		_, ran, _ := sqliteExecOrQuery(handle, sql, types.Value{}, false, metrics.Identity{}, store, true)
+		_, ran, _ := sqliteExecOrQuery(handle, sql, types.Value{}, false, metrics.Identity{}, store, true, nil)
 		return ran
 	}
 	cacheSize := func() int {
@@ -80,7 +80,7 @@ func TestSQLiteStatementShareable(t *testing.T) {
 	}
 	const insert = "INSERT INTO t VALUES (41)"
 	priorEpoch := store.ExternalWrites()
-	if result, ran, _ := sqliteExecOrQuery(handle, insert, types.None, false, metrics.Identity{}, store, false); !ran || !result.IsNormal() {
+	if result, ran, _ := sqliteExecOrQuery(handle, insert, types.None, false, metrics.Identity{}, store, false, nil); !ran || !result.IsNormal() {
 		t.Fatalf("initial write = %+v, ran: %v", result, ran)
 	}
 	if tryQuery(insert) || store.ExternalWrites() != priorEpoch+1 {
@@ -100,6 +100,19 @@ func TestSQLiteStatementShareable(t *testing.T) {
 	}
 	if _, err := conn.ExecContext(context.Background(), "ROLLBACK"); err != nil {
 		t.Fatal(err)
+	}
+	store.SetConflictCensusTracking(true)
+	if tryQuery(insert) || !tryQuery("SELECT x FROM t") {
+		t.Fatal("speculative execution changed")
+	}
+	for _, sql := range []string{"UPDATE t SET x=x WHERE 0", insert, "SELECT 1; INSERT INTO t VALUES(2)", "BEGIN", "ROLLBACK"} {
+		if result, ran, _ := sqliteExecOrQuery(handle, sql, types.None, false, metrics.Identity{}, store, false, nil); !ran || !result.IsNormal() {
+			t.Fatalf("%s: %+v", sql, result)
+		}
+	}
+	want := dbstore.SQLiteCounts{ReadOnly: 3, WriteCapable: 2, Mixed: 1, EpochAdvances: 5, WithRowChanges: 2}
+	if got := store.ConflictCensus().Contention.SQLite; got != want {
+		t.Fatalf("SQLite counts %+v want %+v", got, want)
 	}
 	// Idle authorizer state lets the driver run this direct test setup call.
 	if _, err := conn.ExecContext(context.Background(), "ATTACH DATABASE ':memory:' AS other"); err != nil {
@@ -141,7 +154,7 @@ func TestSQLitePreparedQueryRecompilesAfterSchemaChange(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close() })
 	handle := sqliteTestNativeHandle(t, db, conn)
 	const query = "SELECT * FROM shape"
-	first, shareable, _ := sqliteRunSQL(handle, query, types.None, true, true, true)
+	first, shareable, _ := sqliteRunSQL(handle, query, types.None, true, true, true, nil)
 	if !shareable || first.Val.String() != `{{{"x", 1}}}` {
 		t.Fatalf("query before schema change = %+v, shareable: %v", first, shareable)
 	}
@@ -152,7 +165,7 @@ func TestSQLitePreparedQueryRecompilesAfterSchemaChange(t *testing.T) {
 	if _, err := db.ExecContext(ctx, "DROP VIEW shape; CREATE VIEW shape AS SELECT 2 AS x, 3 AS y"); err != nil {
 		t.Fatal(err)
 	}
-	updated, shareable, _ := sqliteRunSQL(handle, query, types.None, true, true, true)
+	updated, shareable, _ := sqliteRunSQL(handle, query, types.None, true, true, true, nil)
 	if !shareable || updated.Val.String() != `{{{"x", 2}, {"y", 3}}}` {
 		t.Fatalf("query after schema change = %+v, shareable: %v", updated, shareable)
 	}

@@ -78,6 +78,8 @@ func (r ContentionReport) Lines(reader string, limit int) []string {
 	if !r.Tracking {
 		return append(lines, "Dependency tracking disabled. Enable CONFLICT_CENSUS for a new capture.")
 	}
+	sql := c.SQLite
+	lines = append(lines, fmt.Sprintf("SQLite calls read_only=%d write_capable=%d mixed=%d unclassified=%d epoch_advances=%d with_row_changes=%d", sql.ReadOnly, sql.WriteCapable, sql.Mixed, sql.Unclassified, sql.EpochAdvances, sql.WithRowChanges))
 	lines = append(lines, fmt.Sprintf("tracked retry ticks sole=%d shared=%d unattributed=%d total=%d early_detection_potential=%d dropped_edges=%d dropped_pairs=%d", c.Sole.Ticks, c.Shared.Ticks, c.Unattributed.Ticks, c.Sole.Ticks+c.Shared.Ticks+c.Unattributed.Ticks, r.EarlyDetection.SavableTicks, c.DroppedEdges, c.DroppedPairs),
 		"Reader <- publisher by root verb. Each pair counts once per retry. Pairs can overlap.")
 	shown := 0

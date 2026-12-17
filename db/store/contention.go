@@ -19,6 +19,7 @@ type RetryCost struct {
 func (c *RetryCost) add(ticks int64) { c.Attempts++; c.Ticks += ticks }
 
 type Contention struct {
+	SQLite                     SQLiteCounts
 	Pairs                      []PairCost
 	DroppedPairs               uint64
 	Sole, Shared, Unattributed RetryCost
@@ -229,8 +230,11 @@ func (tx *StoreTxn) publishedResource(r resource, version uint64) {
 	c := &tx.store.conflicts
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	h := &c.contention
-	k := versionedResource{r, version}
+	c.contention.recordWriter(r, tx.diagnosticWriter(version, site))
+}
+
+func (h *contentionState) recordWriter(r resource, writer writerEntry) {
+	k := versionedResource{r, writer.version}
 	if _, ok := h.writers[k]; !ok {
 		if len(h.order) < maxWriterSlots {
 			h.order = append(h.order, k)
@@ -240,7 +244,7 @@ func (tx *StoreTxn) publishedResource(r resource, version uint64) {
 			h.cursor = (h.cursor + 1) % len(h.order)
 		}
 	}
-	lazySet(&h.writers, k, tx.diagnosticWriter(version, site))
+	lazySet(&h.writers, k, writer)
 }
 
 // Never retain a map key or expose its literal in a report.
@@ -278,7 +282,28 @@ func (tx *StoreTxn) edgeLocked(c *ReadConflict, writer writerEntry, known bool, 
 		}
 		pos, ok := d.resources.reads[r]
 		read.site, read.ticks, found = pos.site, pos.ticks, ok
+		if c.Kind == ConflictExternal {
+			// The very next write after the first read invalidated the epoch.
+			version = c.Read + 1
+		}
 		writer, known = tx.store.conflicts.contention.writers[versionedResource{r, version}]
+		if c.Kind == ConflictExternal {
+			dep.Reason = "external-epoch"
+			if d.externalHandle != 0 {
+				dep.Name = fmt.Sprintf("read-handle-%d", d.externalHandle)
+			}
+			if known {
+				if writer.handle != 0 {
+					dep.Field = fmt.Sprintf("publisher-handle-%d", writer.handle)
+				}
+				dep.Reason = "external-" + writer.sqliteKind
+				if writer.rowsChanged {
+					dep.Reason += "-rows-changed"
+				} else {
+					dep.Reason += "-no-row-delta"
+				}
+			}
+		}
 	}
 	if c.Missing {
 		dep.Reason = "missing"
