@@ -866,6 +866,28 @@ func (s *forkService) end(t *testing.T, rt *Runtime) {
 	}
 }
 
+// mongoosePhysicsBacklog counts the physics events the engines have yet to fire.
+// One wakeup fires every event due by then, so the number of wakeups says
+// nothing about how far behind physics is.
+const mongoosePhysicsBacklog = `n = 0; late = 0; worst = 0.0; sum = 0.0; now = ftime();
+for e in (($physics.schedulers)[2])
+for slot in (e.pending_slots)
+for row in (mapvalues(e.(slot)))
+for entry in (mapvalues(row))
+n = n + 1;
+by = now - tofloat(entry[1]);
+if (by > 0.0)
+late = late + 1; worst = max(worst, by); sum = sum + by;
+endif
+endfor
+endfor
+endfor
+for row in (mapvalues((typeof(e.firing) == MAP) ? e.firing | ([])))
+n = n + length(row); late = late + length(row);
+endfor
+endfor
+return {n, late, worst, sum / tofloat(max(late, 1))};`
+
 func TestMongooseRealWorkload(t *testing.T) {
 	if os.Getenv("BARN_MONGOOSE_BENCH") == "" {
 		t.Skip("set BARN_MONGOOSE_BENCH=1 to run the real-database mongoose workload")
@@ -1519,11 +1541,16 @@ return session.connection == p && equal(p.gmcp_session, session) && equal($telne
 			close(sampled)
 		}
 		stopProfile := startRealMOOProfile(t, os.Getenv("BARN_MONGOOSE_MOOPROFILE"), active)
+		physicsBacklog := func(when string) {
+			t.Logf("physics backlog %s {events, overdue, oldest s, mean s}: %s", when, setupEval(mongoosePhysicsBacklog).CommandOutput())
+		}
+		physicsBacklog("at start")
 		service.begin()
 		measStart := time.Now()
 		runWindow(measure, true)
 		elapsed := time.Since(measStart)
 		service.end(t, s)
+		physicsBacklog("at end")
 		if finalizationOracleEnabled {
 			recorded, checked, disagreed := FinalizationOracleCounts()
 			t.Logf("finalization oracle players=%d recorded=%d checked=%d disagreed=%d", active, recorded, checked, disagreed)
