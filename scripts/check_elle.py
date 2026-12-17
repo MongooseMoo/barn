@@ -2,9 +2,11 @@
 """Generate Barn histories and require explicit Elle verdicts, retaining evidence."""
 import argparse
 import json
+import lzma
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
@@ -85,6 +87,15 @@ def lifecycle_verdict(code, output, fault):
     return "rejected" if fault else "passed"
 
 
+def compress_history(history):
+    """Replace history with history.xz. An extended run's 50 healthy histories
+    are about 7.7 GB raw, more than a small runner's free disk, and 16 MB as xz."""
+    packed = history.with_name(history.name + ".xz")
+    with history.open("rb") as source, lzma.open(packed, "wb", preset=2) as target:
+        shutil.copyfileobj(source, target, 1 << 20)
+    history.unlink()
+
+
 def check_isolation_cases(args, cases):
     results, errors = [], []
     for label, seed, fault in cases:
@@ -118,6 +129,8 @@ def check_isolation_cases(args, cases):
             record, failures = check_history(args.java, args.jar, case / f"{model}.edn", case, details)
             results.append(record)
             errors.extend(failures)
+            if not fault and not failures:
+                compress_history(case / f"{model}.edn")
         if fault in ("hot-memo-guard", "per-chain-shape"):
             projection = args.output / ("hot-memo-pair" if fault == "hot-memo-guard" else "per-chain-pair")
             projection.mkdir()

@@ -9,8 +9,14 @@ dropping evidence.
 
 ## State
 
-`elle.yml` packs the evidence with `xz -2` instead of gzip. An extended run is
-dispatched on the branch to prove the upload.
+- `elle.yml` packs the evidence with `xz -2` instead of gzip.
+- `scripts/check_elle.py` replaces each accepted healthy history with `.edn.xz`
+  as soon as both checks are done, so the raw histories never pile up on disk.
+
+The extended run dispatched on this branch proved the upload (24.7 MB in 3 s) and
+found the second problem: it ran on the macmini guest, whose 18 GB disk filled
+at seed 43 of 50, and the remaining Go builds failed with "No space left on
+device". A second extended run checks the fix.
 
 Measured on the healthy shard of the 2026-12-14 nightly run: 7.3 GB unpacked,
 1.13 GB as gzip, 29 MB as `xz -2`, packed in 96 s in WSL; the extracted tree is
@@ -29,8 +35,11 @@ identical (`diff -r`).
 
 - The size was constant on passing nights too; only the stall was intermittent.
 - The red nights of 2026-12-08 and 2026-12-09 had other causes: a runner lost
-  contact, and the macmini guest's disk was full.
+  contact, and the macmini guest's disk was full. The same 7.7 GB of raw
+  histories is a likely cause of the second; its log was lost with the runner.
+- PR 2324 left the merge queue once for the flaky conformance case
+  `read_http_abrupt_close_while_pending`, fixed by suite PR 347 and Barn PR 2329.
 
 ## Next step
 
-Read the extended run's healthy upload, then merge.
+Read the second extended run. Queue the PR once PR 2329 is in.

@@ -434,6 +434,8 @@ Each shard uploads `elle-evidence-<sha>-<shard>`, which contains
 `elle-evidence.tar.xz`; extract it with
 `tar -xJf elle-evidence.tar.xz` on Linux/WSL. This preserves Elle's original
 HTML filenames, which can contain quotes rejected by GitHub's artifact uploader.
+The driver replaces each accepted healthy seed's history with `<model>.edn.xz`;
+run `unxz` on it before `--replay`. Rejected histories stay as `.edn`.
 To investigate, start with the Go log and manifest,
 then read the anomaly's transaction edges in the `.txt` witness and inspect
 its SVG. Preserve native errors; do not catch them or weaken the model to
