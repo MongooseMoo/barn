@@ -40,7 +40,7 @@ func TestQueuedTasksNeverListsUnstartedEvalTasks(t *testing.T) {
 
 	listed := 0
 	for !stop.Load() {
-		for _, st := range s.taskManager.GetQueuedTasks() {
+		for _, st := range s.taskManager.GetQueuedTasks(nil) {
 			listed++
 			if listed == 1 {
 				t.Errorf("queued_tasks listed eval task %d (state %s)", st.ID, st.GetState())

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"maps"
 	"math/rand/v2"
 	"testing"
 	"time"
@@ -24,6 +25,16 @@ func queuedByScan(m *TaskManager, txn *dbstore.StoreTxn, programmer types.ObjID)
 		n++
 	}
 	return n
+}
+
+func visibleTo(tasks []*task.State, programmer types.ObjID) map[int64]bool {
+	ids := make(map[int64]bool)
+	for _, t := range tasks {
+		if _, visible := t.QueuedTaskSnapshot(&programmer, false, true); visible {
+			ids[t.ID] = true
+		}
+	}
+	return ids
 }
 
 func TestQueueLimitCountMatchesFullScan(t *testing.T) {
@@ -65,7 +76,20 @@ func TestQueueLimitCountMatchesFullScan(t *testing.T) {
 			case op == 9:
 				txn.StageTaskRow(tk.ID, dbstore.TaskRow{Status: dbstore.TaskRowKilled})
 			}
+			listed := len(m.GetQueuedTasks(nil))
+			want := 0
+			for _, t := range m.Unfinished() {
+				if t.ListedByQueuedTasks() {
+					want++
+				}
+			}
+			if listed != want {
+				t.Fatalf("seed %d step %d: %d tasks listed, want %d", seed, step, listed, want)
+			}
 			for programmer := types.ObjID(10); programmer < 13; programmer++ {
+				if got, want := visibleTo(m.GetQueuedTasks(&programmer), programmer), visibleTo(m.GetQueuedTasks(nil), programmer); !maps.Equal(got, want) {
+					t.Fatalf("seed %d step %d: #%d sees %v, want %v", seed, step, programmer, got, want)
+				}
 				n := queuedByScan(m, txn, programmer)
 				for _, limit := range []int{1, n - 1, n, n + 1, n + 40} {
 					if limit < 1 {
@@ -83,8 +107,8 @@ func TestQueueLimitCountMatchesFullScan(t *testing.T) {
 		for _, tk := range tasks {
 			m.RemoveTask(tk.ID)
 		}
-		if len(m.forks.waiting) != 0 || len(m.forks.others) != 0 {
-			t.Fatalf("seed %d: %d programmers and %d tasks left in an empty catalog", seed, len(m.forks.waiting), len(m.forks.others))
+		if len(m.queued.forks) != 0 || len(m.queued.rest) != 0 {
+			t.Fatalf("seed %d: %d programmers and %d tasks left in an empty catalog", seed, len(m.queued.forks), len(m.queued.rest))
 		}
 	}
 	t.Logf("%d checks, %d found the queue full", checked, full)

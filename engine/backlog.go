@@ -34,6 +34,7 @@ type backlogLane struct {
 // ahead of it for any of those would leave it waiting for ever under load.
 type backlogMark struct {
 	lane     *backlogLane
+	exclude  any // laneOf; a change to what it reads takes the task back
 	sequence int64
 	owner    types.ObjID
 	owned    bool
@@ -96,7 +97,7 @@ func (b *backlog) remove(t *Task) {
 	if len(lane.tasks) == 0 {
 		delete(b.lanes, lane.key)
 	}
-	mark.lane = nil
+	mark.lane, mark.exclude = nil, nil
 	b.size--
 	if mark.owned {
 		if b.owners[mark.owner]--; b.owners[mark.owner] == 0 {
@@ -193,7 +194,7 @@ func (s *scheduler) dispatchBacklogLocked(now time.Time, claim func(*Task) bool,
 			if s.dispatchFullLocked() {
 				return false
 			}
-			lane := s.laneOf(t)
+			lane := t.backlogMark.exclude
 			if s.heldLocked(lane) || s.yieldHeldLocked(t) || t.Held() {
 				t.dispatchWait.mark(now, dispatchHeld)
 				return true
@@ -221,7 +222,7 @@ func (s *scheduler) dispatchBacklogLocked(now time.Time, claim func(*Task) bool,
 			}
 			key := s.keyOf(t)
 			l := s.rooms[key.ID]
-			lane := s.laneOf(t)
+			lane := t.backlogMark.exclude
 			if l == nil || !l.overflow(now) || s.heldLocked(lane) || s.yieldHeldLocked(t) || t.Held() {
 				return true
 			}
@@ -269,6 +270,7 @@ func (s *scheduler) refreshBacklogLocked(now time.Time) []*Task {
 	}
 	fresh := s.readyLocked(now, awake)
 	for _, t := range fresh {
+		t.backlogMark.exclude = s.laneOf(t)
 		s.backlog.add(t, now)
 	}
 	return fresh

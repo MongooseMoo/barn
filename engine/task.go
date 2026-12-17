@@ -37,7 +37,7 @@ type Task struct {
 	waitingMark waitingMark
 	// parkedMark belongs to the catalog's parkedIndex.
 	parkedMark parkedMark
-	forkMark   forkMark
+	queuedMark queuedMark
 	// filedMark records that the scheduler holds this task in its backlog.
 	filedMark filedMark
 	// backlogMark belongs to the scheduler that dispatches this task.

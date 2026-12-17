@@ -57,7 +57,7 @@ func BenchmarkTaskManagerScans(b *testing.B) {
 			b.Run("GetQueuedTasks", func(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
-					manager.GetQueuedTasks()
+					manager.GetQueuedTasks(nil)
 				}
 			})
 		})

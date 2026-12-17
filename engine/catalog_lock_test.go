@@ -20,7 +20,7 @@ func TestQueuedTaskQueriesUseUnfinishedIndexIndependently(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		if got := manager.GetQueuedTasks(); len(got) != 1 || got[0] != &reader.State {
+		if got := manager.GetQueuedTasks(nil); len(got) != 1 || got[0] != &reader.State {
 			t.Errorf("queued tasks = %v, want the suspended reader", got)
 		}
 		if got := manager.FindReadingTask(player); got != reader {

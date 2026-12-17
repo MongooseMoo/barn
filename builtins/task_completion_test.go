@@ -13,7 +13,7 @@ type queuedTasksHost struct {
 	tasks []*task.State
 }
 
-func (m queuedTasksHost) GetQueuedTasks() []*task.State { return m.tasks }
+func (m queuedTasksHost) GetQueuedTasks(*types.ObjID) []*task.State { return m.tasks }
 
 func TestQueueInfoExcludesStagedKill(t *testing.T) {
 	const owner types.ObjID = 7

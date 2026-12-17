@@ -26,7 +26,7 @@ type TaskManager struct {
 	unfinishedMu sync.Mutex
 	unfinished   map[int64]*Task
 	parked       parkedIndex
-	forks        forkCounts
+	queued       queuedIndex
 	settled      []*Task // finished since the last cleanup; one may be reopened or forgotten
 
 	// readingMu is a leaf lock like unfinishedMu. Cached queue sequence
@@ -86,7 +86,7 @@ func NewTaskManager() *TaskManager {
 		tasks:           make(map[int64]*Task),
 		unfinished:      make(map[int64]*Task),
 		parked:          parkedIndex{awake: make(map[int64]*Task)},
-		forks:           forkCounts{waiting: make(map[types.ObjID]int), others: make(map[*Task]struct{})},
+		queued:          queuedIndex{forks: make(map[types.ObjID][]*Task)},
 		scheduleChanged: make(chan struct{}, 1),
 	}
 }
@@ -182,12 +182,12 @@ func (m *TaskManager) noteFinished(t *Task, finished bool) {
 	defer m.unfinishedMu.Unlock()
 	if !finished {
 		m.unfinished[t.ID] = t
-		m.forks.place(t)
+		m.queued.place(t)
 		wake, parked := t.ParkedWake()
 		m.parked.place(t, wake, parked)
 	} else if m.unfinished[t.ID] == t {
 		delete(m.unfinished, t.ID)
-		m.forks.remove(t)
+		m.queued.remove(t)
 		m.parked.remove(t)
 	}
 	if finished && t.catalog == m {
@@ -308,19 +308,6 @@ func (m *TaskManager) GetAllTasks() []*task.State {
 	return states
 }
 
-// GetQueuedTasks returns the tasks Toast's queued_tasks() lists: queued and
-// suspended tasks, and running tasks Toast would hold in a background queue.
-// The caller excludes its own task.
-func (m *TaskManager) GetQueuedTasks() []*task.State {
-	tasks := make([]*task.State, 0)
-	for _, candidate := range m.Unfinished() {
-		if candidate.ListedByQueuedTasks() {
-			tasks = append(tasks, &candidate.State)
-		}
-	}
-	return tasks
-}
-
 // withBackgroundQueueSlot runs enqueue if programmer may queue another
 // background task. Every fork and suspension on the server takes this lock, so
 // nothing here visits the waiting forks, of which there can be thousands.
@@ -342,13 +329,13 @@ func (m *TaskManager) withBackgroundQueueSlot(txn *dbstore.StoreTxn, programmer 
 }
 
 func (m *TaskManager) backgroundQueueFull(txn *dbstore.StoreTxn, programmer types.ObjID, limit int) bool {
-	queued, others := m.forks.count(&m.unfinishedMu, programmer, limit)
-	if others == nil {
+	queued, others, near := m.waitingForks(programmer, limit)
+	if !near {
 		return false
 	}
 	// Tasks the calling attempt has already killed do not count.
 	txn.VisitStagedTaskEnds(func(id int64) {
-		if t := m.GetTask(id); t != nil && m.forks.holds(&m.unfinishedMu, t, programmer) {
+		if t := m.GetTask(id); t != nil && m.isWaitingFork(t, programmer) {
 			queued--
 		}
 	})

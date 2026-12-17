@@ -51,7 +51,7 @@ func TestHostValidationRejectsPartlyWiredServer(t *testing.T) {
 type taskManagerStub struct{}
 
 func (taskManagerStub) GetAllTasks() []*task.State                   { return nil }
-func (taskManagerStub) GetQueuedTasks() []*task.State                { return nil }
+func (taskManagerStub) GetQueuedTasks(*types.ObjID) []*task.State    { return nil }
 func (taskManagerStub) FindTaskState(int64) *task.State              { return nil }
 func (taskManagerStub) FindReadingTaskState(types.ObjID) *task.State { return nil }
 

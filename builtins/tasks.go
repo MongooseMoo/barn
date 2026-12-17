@@ -33,11 +33,11 @@ func builtinQueuedTasks(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 	defer ctx.StoreTxn.ObserveTaskQueue()()
-	tasks := mgr.GetQueuedTasks()
 	var programmer *types.ObjID
 	if !ctx.IsWizard {
 		programmer = &ctx.Programmer
 	}
+	tasks := mgr.GetQueuedTasks(programmer)
 	var snapshots []*task.QueuedTaskEntry
 	if !countMode && ctx.IsWizard {
 		snapshots = make([]*task.QueuedTaskEntry, 0, len(tasks))
@@ -715,7 +715,7 @@ func isCallingTask(ctx *Execution, t *task.State) bool {
 
 func countBackgroundTasksFor(ctx *Execution, tasks TaskLister, player types.ObjID) int64 {
 	count := int64(0)
-	for _, t := range tasks.GetQueuedTasks() {
+	for _, t := range tasks.GetQueuedTasks(&player) {
 		if isCallingTask(ctx, t) || t.IsSuspendedInputReader() {
 			continue
 		}
