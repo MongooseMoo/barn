@@ -384,12 +384,21 @@ following `background_admission` by task ID and slice order. For a queued
 fork, `due_ns` covers the later of enqueue and deadline until first selection
 or deferral. Catalog-only resumptions start at their first ready scan.
 Each later interval is attributed to the last observed deferral reason.
-`capacity_ns` means all workers were occupied, `lane_ns` means a busy
+`capacity_ns` means all worker slots were occupied or reserved for command
+handoffs, `lane_ns` means a busy
 affinity lane, `held_ns` means a hard lane, readier or yield barrier, and
 `admission_ns` means pending admission blocked selection. These are sampled
 reasons between scans. `grant_ns` is the final request's
 `background_admission` duration and must not be counted twice. An immediate
 continuation that keeps its worker does not go through a fresh dispatch.
+
+For requests that returned without starting a worker, look for
+`scheduler grant returned` with the same task ID. Exclude `canceled`
+requests before counting lost grants. When `capacity` is true, `workers`
+counts busy workers and `waiters` counts protected command handoffs.
+`room` means the preferred room was active, even when capacity alone
+blocked the start. The request's `wait_ns` is already included in
+`background_admission`. One task can return multiple grants per slice.
 
 These intervals overlap. Do not add them to obtain command latency, or describe
 wall time as CPU time. Use Go CPU profiles for CPU work and execution traces for

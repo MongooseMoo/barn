@@ -552,7 +552,8 @@ func (s *scheduler) awaitAdmission(item dispatchItem, key admission.Key, start t
 		s.commandWaiters--
 	}
 	l := s.rooms[item.key.ID]
-	if err == nil && s.ctx.Err() == nil && !s.workersFullLocked() && (l == nil || l.overflow(time.Now())) {
+	full := s.workersFullLocked()
+	if err == nil && s.ctx.Err() == nil && !full && (l == nil || l.overflow(time.Now())) {
 		s.startLocked(item)
 		if wasFull && !s.dispatchFullLocked() {
 			// NextWake omitted timers while the request queue was full.
@@ -563,6 +564,11 @@ func (s *scheduler) awaitAdmission(item dispatchItem, key admission.Key, start t
 	}
 	// An input may have taken the last worker or the preferred room.
 	// Never retain admission while waiting for a busy worker to yield.
+	if metrics.RuntimeDiagnosticsEnabled() {
+		defer slog.Debug("scheduler grant returned", "task_id", item.task.ID, "command", key.Command,
+			"capacity", full, "room", l != nil, "canceled", err != nil || s.ctx.Err() != nil,
+			"workers", s.inFlight, "waiters", s.commandWaiters, "wait_ns", item.wait.Nanoseconds())
+	}
 	defer metrics.ObserveRuntime(metrics.BackgroundAdmission, taskRuntimeIdentity(item.task), item.wait, 0)
 	scope.Finish()
 	delete(s.flights, item.flight)
@@ -572,7 +578,7 @@ func (s *scheduler) awaitAdmission(item dispatchItem, key admission.Key, start t
 		item.task.dispatchWait = item.delays
 		if item.delays != nil {
 			reason := dispatchLane
-			if s.inFlight >= s.workers {
+			if full {
 				reason = dispatchCapacity
 			}
 			item.delays.mark(time.Now(), reason)
