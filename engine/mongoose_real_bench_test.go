@@ -39,6 +39,7 @@ package engine
 //                             of BARN_MONGOOSE_REPAIR); it must return a true value
 //                             on success, and the test fails otherwise
 //   BARN_MONGOOSE_CPUPROFILE  write Go CPU profile (startup, warmup, measurement, drain)
+//   BARN_MONGOOSE_SETUP     MOO code to run as a wizard in the loaded copy before play
 //   BARN_MONGOOSE_TURNS     1 reports what ready tasks waited for, by verb
 //   BARN_MONGOOSE_MOOPROFILE prefix for MOO profiles, one per measured player level
 //   BARN_MONGOOSE_LOG_DIR    capture existing debug diagnostics as JSON run logs
@@ -1544,6 +1545,9 @@ return session.connection == p && equal(p.gmcp_session, session) && equal($telne
 		stopProfile := startRealMOOProfile(t, os.Getenv("BARN_MONGOOSE_MOOPROFILE"), active)
 		physicsBacklog := func(when string) {
 			t.Logf("physics backlog %s {events, overdue, oldest s, mean s}: %s", when, setupEval(mongoosePhysicsBacklog).CommandOutput())
+		}
+		if code := os.Getenv("BARN_MONGOOSE_SETUP"); code != "" {
+			t.Logf("setup %s: %s", code, setupEval(code).CommandOutput())
 		}
 		physicsBacklog("at start")
 		service.begin()
