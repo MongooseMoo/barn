@@ -235,7 +235,7 @@ func (s *Runtime) runCommandSlice(t *Task, scope *admission.Scope, worker *Comma
 
 func (s *scheduler) runInput(key AffinityKey, run func(*task.CPUWorker) (types.Result, error)) (types.Result, error) {
 	s.mu.Lock()
-	if s.ctx.Err() != nil || s.inFlight == s.workers {
+	if s.ctx.Err() != nil || s.workersFullLocked() {
 		// Even an executing worker can lend its reservation at a VM
 		// checkpoint. Never wait for capacity while admitted.
 		s.mu.Unlock()
@@ -270,7 +270,7 @@ func (s *scheduler) runInput(key AffinityKey, run func(*task.CPUWorker) (types.R
 				// Keep the pool width bounded. On saturation an admitted
 				// command must still make progress, including when a slice
 				// in this room yielded its admission reservation.
-				if s.ctx.Err() != nil || s.inFlight == s.workers || l.active >= crowdMaxWidth {
+				if s.ctx.Err() != nil || s.workersFullLocked() || l.active >= crowdMaxWidth {
 					s.mu.Unlock()
 					return run(nil)
 				}
