@@ -3,6 +3,7 @@ package vm
 import (
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/MongooseMoo/barn/builtins"
@@ -828,10 +829,13 @@ func (vm *VM) clearedVariables(frame *StackFrame) func() []string {
 		return nil
 	}
 	compile, program, ip := vm.Builtins.Registry().Compiler(), frame.Program, frame.IP
-	return func() []string {
+	// queued_tasks(1) can inspect this snapshot many times while the
+	// task sleeps. Resolving the same call recompiles the native vector.
+	// Share just the immutable names, never the activation's values.
+	return sync.OnceValue(func() []string {
 		cleared, _ := compile.ClearedVariables(program, ip)
 		return cleared
-	}
+	})
 }
 
 // nonObjectCaller is frame i's caller when it is not an object number, which
