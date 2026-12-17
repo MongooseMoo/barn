@@ -151,11 +151,11 @@ WakeParallel.db, synthetic residents, 15 s warmup, 30 s measured, order base new
   - 32 players: old order 801, 757, 707; finish-first 730, 771, 702; with the permit fix 845, 804, 847. Failed commands 1691, 2190, 1699; then 1409, 1293, 1835; then 287, 844, 692.
   - Physics events committed overlap across all three, so neither change shows harm or gain there. The earlier single-run physics differences were noise.
   - The 30 s run with no failed commands at 32 players was too short: in 60 s the delivery queue still reaches 5000.
-  - The low permit runs at 8 players are unexplained. duo1 to duo4 repeat finish against permit while recording Windows CPU use.
+  - Four more pairs at 8 players (duo1 to duo4), Windows otherwise idle: finish-first 752, 548, 763, 560; with the permit fix 930, 939, 791, 865. Over all seven rounds 739 against 800. One run varies by 40% on an idle machine, so judge a change on several pairs.
 
 ## Next step
 
-1. PR for perf/scheduler-followup once the paired runs are in.
+1. Deliveries at 32 players: find what fills the 10 ms a slice holds its slot for 1.6 ms of MOO (slotprobe in three parts: run, lock wait, pause).
 2. Physics cost: one event holds a slot for 75 to 150 ms. Read what settle_network and network_temperature of #9655 do per event, and whether every member of a network solves the whole network again.
 3. Cost of one delivery and one do_say, so 32 players without think time keep up.
 4. The rest of the outcomes above.
