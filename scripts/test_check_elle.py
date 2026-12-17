@@ -1,7 +1,12 @@
+import lzma
 import re
+import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+import check_elle
 from check_elle import CASES, FAULTS, lifecycle_verdict, select_cases, verdict
 
 
@@ -31,6 +36,37 @@ class CaseSelectionTests(unittest.TestCase):
         for labels in (["seed-412"], ["fault-nope"], ["held", "held"], []):
             with self.assertRaises(ValueError):
                 select_cases(labels)
+
+
+class HistoryRetentionTests(unittest.TestCase):
+    def retained(self, fault, accepted):
+        """The history files one case leaves behind, by name."""
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+
+            def workload(command, log, env):
+                case = Path(env["BARN_ELLE_OUTPUT"])
+                case.mkdir()
+                for model in ("list-append", "rw-register"):
+                    (case / f"{model}.edn").write_bytes(model.encode() * 1000)
+                return 0, ""
+
+            def checker(java, jar, history, case, record):
+                return record, [] if accepted else ["rejected"]
+
+            with patch.object(check_elle, "run", workload), \
+                    patch.object(check_elle, "check_history", checker), \
+                    patch.object(check_elle, "test_process_findings", lambda path: []):
+                check_elle.check_isolation_cases(
+                    types.SimpleNamespace(output=output, rounds=1, java="", jar=""), [("case", 1, fault)])
+            return {path.name: lzma.decompress(path.read_bytes()) if path.suffix == ".xz" else path.read_bytes()
+                    for path in (output / "case").iterdir()}
+
+    def test_only_accepted_healthy_histories_are_compressed(self):
+        raw = {f"{model}.edn": model.encode() * 1000 for model in ("list-append", "rw-register")}
+        self.assertEqual(self.retained("", True), {name + ".xz": body for name, body in raw.items()})
+        self.assertEqual(self.retained("", False), raw)
+        self.assertEqual(self.retained("verb-memo", True), raw)
 
 
 class WorkflowShardTests(unittest.TestCase):

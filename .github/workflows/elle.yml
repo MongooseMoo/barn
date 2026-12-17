@@ -178,12 +178,16 @@ jobs:
           # Elle names some HTML witnesses after printed EDN keys, including
           # quotes. GitHub rejects those as individual artifact paths; retain
           # their original names and contents inside one portable archive.
+          # xz, not gzip: each read in a history repeats whole lists, farther
+          # apart than gzip's 32 KB window. An extended run's healthy shard was
+          # 1.1 GB as gzip, and its upload stalled twice (2026-12-15 and -16);
+          # one 154 MB history is 22 MB as gzip and 0.3 MB as xz.
           if [ -d elle-evidence ]; then
-            tar -czf elle-evidence.tar.gz elle-evidence
+            tar -I 'xz -2' -cf elle-evidence.tar.xz elle-evidence
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: elle-evidence-${{ github.sha }}-${{ matrix.shard }}
-          path: elle-evidence.tar.gz
+          path: elle-evidence.tar.xz
           if-no-files-found: warn
