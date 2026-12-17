@@ -19,13 +19,6 @@ type processMemory struct {
 	total, resident, shared, text, data int64
 }
 
-// ProcessCPUSeconds returns process user plus system time, or zero when
-// usage() has no process CPU source on this platform.
-func ProcessCPUSeconds() float64 {
-	u := readProcessUsage()
-	return u.userSeconds + u.systemSeconds
-}
-
 var (
 	// errProcessMemoryUnreadable: /proc/self/statm could not be opened (Toast: E_FILE).
 	errProcessMemoryUnreadable = errors.New("process memory statistics are unreadable")

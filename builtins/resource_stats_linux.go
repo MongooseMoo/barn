@@ -30,6 +30,12 @@ func readProcessUsage() processUsage {
 	return stats
 }
 
+// ProcessCPUSeconds returns process user and system CPU time for diagnostics.
+func ProcessCPUSeconds() float64 {
+	u := readProcessUsage()
+	return u.userSeconds + u.systemSeconds
+}
+
 func readProcessMemory() (processMemory, error) {
 	f, err := os.Open("/proc/self/statm")
 	if err != nil {

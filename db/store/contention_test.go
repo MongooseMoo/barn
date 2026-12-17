@@ -91,6 +91,12 @@ func TestContentionSharedRetry(t *testing.T) {
 	a, b := s.BeginSnapshot(0), s.BeginSnapshot(0)
 	defer a.Release()
 	defer b.Release()
+	a.SetConflictOrigin(7, 1)
+	a.SetConflictTask(41)
+	a.SetConflictLabel(70, "say")
+	b.SetConflictOrigin(8, 1)
+	b.SetConflictTask(42)
+	b.SetConflictLabel(80, "wake")
 	for _, id := range []types.ObjID{0, 1} {
 		mustSet(t, a, id, "n", 2)
 		mustSet(t, b, id, "n", 3)
@@ -104,8 +110,11 @@ func TestContentionSharedRetry(t *testing.T) {
 	if c.Shared != (RetryCost{1, 123}) || c.Sole.Ticks != 0 || len(c.Edges) != 2 {
 		t.Fatalf("shared cost %+v", c)
 	}
+	if len(c.Pairs) != 1 || c.Pairs[0].Involved != (RetryCost{1, 123}) || c.Pairs[0].OnlyPair.Ticks != 123 || c.Pairs[0].Publisher.Obj != 8 {
+		t.Fatalf("pair charged twice or misidentified: %+v", c.Pairs)
+	}
 	for _, e := range c.Edges {
-		if e.Involved.Ticks != 123 || e.Sole.Ticks != 0 {
+		if e.Involved.Ticks != 123 || e.Sole.Ticks != 0 || e.ExampleReaderTask != 41 || e.ExampleWriterTask != 42 {
 			t.Fatal(e)
 		}
 	}
@@ -128,5 +137,45 @@ func TestContentionDisabledAndUnattributed(t *testing.T) {
 	tx.NoteDiscardedAttempt(55)
 	if c := s.ConflictCensus().Contention; c.Unattributed != (RetryCost{1, 55}) || len(c.Edges) != 0 {
 		t.Fatal(c)
+	}
+}
+
+// One sample publishes one mutation and discards one stale reader. Neither
+// branch depends on timing a race to obtain the same number of conflicts.
+func BenchmarkContentionObserver(b *testing.B) {
+	for _, mode := range []string{"off", "on"} {
+		b.Run(mode, func(b *testing.B) {
+			s := claimFixture(b, 1)
+			s.SetConflictCensusTracking(mode == "on")
+			w := types.NewWaif(0, 0).SetProperty("n", types.NewInt(0))
+			read := (&stubSite{site: ConflictSite{Obj: 7, Verb: "read", Line: 4}, ticks: 160}).fn
+			write := (&stubSite{site: ConflictSite{Obj: 8, Verb: "write", Line: 12}}).fn
+			b.ReportAllocs()
+			var i int64
+			for b.Loop() {
+				i++
+				a, other := s.BeginSnapshot(0), s.BeginSnapshot(0)
+				a.SetConflictSiteFunc(read)
+				other.SetConflictSiteFunc(write)
+				if _, found, ec := a.WaifProperty(w, "n"); ec != types.E_NONE || !found {
+					b.Fatal(ec)
+				}
+				if ec := a.SetPropertyValue(0, "n", types.NewInt(i)); ec != types.E_NONE {
+					b.Fatal(ec)
+				}
+				if ec := other.SetWaifProperty(w, "n", types.NewInt(i)); ec != types.E_NONE {
+					b.Fatal(ec)
+				}
+				if other.Commit() != types.E_NONE || a.Commit() != types.E_INVARG || !a.ValidationFailed() {
+					b.Fatal("expected one publish and one stale reader")
+				}
+				a.NoteDiscardedAttempt(160)
+				a.Release()
+				other.Release()
+			}
+			if mode == "on" && s.ConflictCensus().Contention.Sole.Ticks != i*160 {
+				b.Fatal("lost costs")
+			}
+		})
 	}
 }

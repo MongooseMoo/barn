@@ -500,6 +500,55 @@ comparison.
 
 ## Contention diagnostics in the binary
 
+### Who invalidated a command?
+
+Capture a read-only snapshot on the local machine. Detailed attribution
+uses the existing `CONFLICT_CENSUS = 1` setting. The work counters are
+available with that setting off. For example, with the debug port in
+`$port` and a running server, use PowerShell from the repository root.
+
+```powershell
+Invoke-WebRequest "http://127.0.0.1:$port/debug/conflict-census" -OutFile capture.json
+go run ./cmd/barn_logs --contention capture.json --reader say -n 10
+```
+
+Omit `--reader` to see all readers. The limit applies separately to pairs
+and paths. Use `--contention -` for stdin or `--json` for the full contention
+report. The resident harness saves the same report for its measurement window
+with `BARN_MONGOOSE_CONTENTION=path.json` and enables site tracking with
+`BARN_MONGOOSE_STALE_READS=1`. Multiple levels append `.<players>.json`.
+
+* Start with process-wide `Work`. Retry ticks are a subset of VM ticks.
+  The remaining ticks include killed commands and background work. They
+  do not measure committed player throughput. CPU utilization divides process
+  CPU seconds by elapsed seconds times GOMAXPROCS on Linux and Windows.
+  GC CPU estimates update at collections. Gate and admission waits overlap.
+* `Contention.Sole`, `Shared` and `Unattributed` partition actual retries
+  by one, several or no identified stale keys. A validation failure without
+  a retry contributes nothing. Tracking started mid-transaction can leave a
+  retry unattributed. Live reads of separate counters can straddle a retry.
+  Resetting a store census leaves process-wide work counters alone.
+* `Pairs` groups by reader and publisher root definitions. Each pair is
+  counted once per retry. OnlyPair means every reported key implicated
+  the same known pair. `Edges` adds sites and resources. WAIFs group by
+  class and the first field to fail validation, with an example identity.
+  A whole-image or structure failure has no individual failed field.
+  Opaque map key tokens are process-local. No key values are printed.
+* Involved costs overlap. Do not sum them. Sole ticks give an upper bound
+  for removing one stale key, not guaranteed savings. A matching value does
+  not prove that permissions, lifecycle, structure or effects are unchanged.
+  A projection can be rejected without proof that its observed value changed.
+  Early detection potential covers only the existing sampled hot property
+  checks. Read and loss ticks are positions within a slice.
+* Property attribution looks up the first rewrite after the read when
+  retained, otherwise the live writer. Other resources use the observed
+  version. Unknown sites, tasks (zero) and writers stay explicit. The
+  version cache holds 8192 recent non-property publications. The pair and
+  edge tables each retain 4096 groups and count dropped contributions.
+  IDs identify examples only. Join them to runtime logs and task timelines.
+
+### Existing store and gate diagnostics
+
 The running server and the in-process harness report the same contention
 data from one implementation (`engine/diag_report.go`). Two levels:
 

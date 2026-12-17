@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"hash/maphash"
 	"slices"
-	"time"
 
 	"github.com/MongooseMoo/barn/types"
 )
@@ -20,14 +19,50 @@ type RetryCost struct {
 func (c *RetryCost) add(ticks int64) { c.Attempts++; c.Ticks += ticks }
 
 type Contention struct {
+	Pairs                      []PairCost
+	DroppedPairs               uint64
 	Sole, Shared, Unattributed RetryCost
 	Edges                      []ContentionEdge
 	DroppedEdges               uint64
 }
 
+// VerbPair uses the defining objects of both root verbs instead of a
+// different pair for every player inheriting the verb.
+type VerbPair struct {
+	Reader, Publisher ConflictLabel
+	Known             bool
+}
+
+// Involved counts a pair once per retry even when many keys were stale.
+// OnlyPair counts retries for which every key implicated this known pair.
+type PairCost struct {
+	VerbPair
+	Involved, OnlyPair RetryCost
+}
+
+// SetConflictTask associates samples with the existing task timelines.
+func (tx *StoreTxn) SetConflictTask(id int64) {
+	if tx != nil && tx.diag != nil {
+		tx.diag.taskID = id
+	}
+}
+
+func (tx *StoreTxn) diagnosticRoot() ConflictLabel {
+	root := tx.conflictLabelValue()
+	if tx.diag.attempt > 0 {
+		root.Obj = tx.diag.definer
+	}
+	return root
+}
+
+func (tx *StoreTxn) diagnosticWriter(version uint64, site ConflictSite) writerEntry {
+	return writerEntry{version: version, site: site, label: tx.conflictLabelValue(), point: tx.diag.point, root: tx.diagnosticRoot(), taskID: tx.diag.taskID}
+}
+
 // Dependency groups retries by code and resource. WAIFs group by class
 // and field so a population of instances doesn't obscure a common path.
 type Dependency struct {
+	Publisher           ConflictLabel
 	Reader              ConflictLabel
 	ReadSite            ConflictSite
 	Writer              ConflictLabel
@@ -41,13 +76,16 @@ type Dependency struct {
 // Involved is inclusive (never sum it across edges). Sole is the upper
 // bound if removing just this validation dependency were sufficient.
 type ContentionEdge struct {
+	lastRetry uint64
 	Dependency
-	Involved, Sole                   RetryCost
-	ExampleIdentity, ExampleKey      string
-	ExampleReadTick, ExampleLossTick int64
+	ExampleReaderTask, ExampleWriterTask int64
+	Involved, Sole                       RetryCost
+	ExampleIdentity, ExampleKey          string
+	ExampleReadTick, ExampleLossTick     int64
 }
 
 type resource struct {
+	identity    types.WaifIdentity
 	kind        ConflictKind
 	obj         types.ObjID
 	name, field string
@@ -59,13 +97,14 @@ type versionedResource struct {
 }
 
 type dependencyDetail struct {
+	identity           types.WaifIdentity
 	field, reason, key string
 	class              types.ObjID
 	version            uint64
 }
 
 func (image *waifTxnImage) describeConflict(live *types.WaifImage, field, reason string) *dependencyDetail {
-	x := &dependencyDetail{field: field, reason: reason, class: image.value.Class()}
+	x := &dependencyDetail{field: field, reason: reason, class: image.value.Class(), identity: image.value.WaifIdentity()}
 	if live == nil {
 		return x
 	}
@@ -132,8 +171,13 @@ func (tx *StoreTxn) notePublishedObjects(ws *writeSet, ts uint64) {
 }
 
 type resourceSites struct {
-	reads  map[resource]conflictReadSite
+	reads  map[resource]readPosition
 	writes map[resource]ConflictSite
+}
+
+type readPosition struct {
+	site  ConflictSite
+	ticks int64
 }
 
 func (d *txnConflictDiag) access(r resource, write bool) {
@@ -149,7 +193,7 @@ func (d *txnConflictDiag) access(r resource, write bool) {
 		}
 	} else if _, ok := d.resources.reads[r]; !ok {
 		site, ticks := d.siteFn()
-		lazySet(&d.resources.reads, r, conflictReadSite{site: site, ticks: ticks, at: time.Now(), exclusiveWaitNS: d.exclusiveWaitNS, sharedWaitNS: d.sharedWaitNS})
+		lazySet(&d.resources.reads, r, readPosition{site, ticks})
 	}
 }
 
@@ -160,11 +204,12 @@ func (tx *StoreTxn) resourceAccess(kind ConflictKind, id types.ObjID, name strin
 }
 
 func waifResource(value types.Value, field string) resource {
-	return resource{kind: ConflictWaif, obj: types.ObjNothing, name: value.WaifIdentity().String(), field: field}
+	return resource{kind: ConflictWaif, obj: types.ObjNothing, identity: value.WaifIdentity(), field: field}
 }
 
 // Keep only exact, versioned writer evidence. Eviction means unknown.
 type contentionState struct {
+	pairs   map[VerbPair]*PairCost
 	writers map[versionedResource]writerEntry
 	order   []versionedResource
 	cursor  int
@@ -195,7 +240,7 @@ func (tx *StoreTxn) publishedResource(r resource, version uint64) {
 			h.cursor = (h.cursor + 1) % len(h.order)
 		}
 	}
-	lazySet(&h.writers, k, writerEntry{version: version, label: tx.conflictLabelValue(), site: site, point: d.point})
+	lazySet(&h.writers, k, tx.diagnosticWriter(version, site))
 }
 
 // Never retain a map key or expose its literal in a report.
@@ -219,18 +264,20 @@ func describeMapLoss(st *mapKeyState, live types.Value) (string, string) {
 
 func (tx *StoreTxn) edgeLocked(c *ReadConflict, writer writerEntry, known bool, read conflictReadSite, found bool, ticks int64) ContentionEdge {
 	d := tx.diag
-	dep := Dependency{Reader: ConflictLabel{Obj: d.definer, Verb: tx.conflictLabelValue().Verb}, Kind: c.Kind.String(), Object: c.ObjID, Name: c.Name, Reason: "version-changed"}
+	dep := Dependency{Reader: tx.diagnosticRoot(), Kind: c.Kind.String(), Object: c.ObjID, Name: c.Name, Reason: "version-changed"}
 	var identity, key string
 	if c.Kind != ConflictProperty && c.Kind != ConflictMapKey {
 		r := resource{kind: c.Kind, obj: c.ObjID, name: c.Name}
 		version := c.Live
 		if x := c.diag.detail; x != nil && c.Kind == ConflictWaif {
 			r.field = x.field
+			r.identity, r.name = x.identity, ""
 			version = x.version
 			dep.Object, dep.Field = x.class, x.field
 			identity, dep.Name = c.Name, ""
 		}
-		read, found = d.resources.reads[r]
+		pos, ok := d.resources.reads[r]
+		read.site, read.ticks, found = pos.site, pos.ticks, ok
 		writer, known = tx.store.conflicts.contention.writers[versionedResource{r, version}]
 	}
 	if c.Missing {
@@ -250,11 +297,12 @@ func (tx *StoreTxn) edgeLocked(c *ReadConflict, writer writerEntry, known bool, 
 		readTick = read.ticks
 	}
 	if known {
+		dep.Publisher = writer.root
 		dep.WriterKnown = true
 		dep.Writer = writer.label
 		dep.WriteSite = writer.site
 	}
-	return ContentionEdge{Dependency: dep, ExampleIdentity: identity, ExampleKey: key, ExampleReadTick: readTick, ExampleLossTick: ticks}
+	return ContentionEdge{Dependency: dep, ExampleReaderTask: d.taskID, ExampleWriterTask: writer.taskID, ExampleIdentity: identity, ExampleKey: key, ExampleReadTick: readTick, ExampleLossTick: ticks}
 }
 
 // NoteDiscardedAttempt runs at the same two retry decisions as RetryWaste.
@@ -281,27 +329,59 @@ func (tx *StoreTxn) NoteDiscardedAttempt(ticks int64) {
 	default:
 		h.totals.Shared.add(ticks)
 	}
-	for key, example := range d.pending {
+	h.totals.DroppedEdges += d.omitted
+	pairs := make(map[VerbPair]struct{})
+	for i := range d.pending {
+		example := &d.pending[i]
+		key := example.Dependency
+		pairs[VerbPair{Reader: key.Reader, Publisher: key.Publisher, Known: key.WriterKnown}] = struct{}{}
 		e := h.edges[key]
 		if e == nil {
 			if len(h.edges) >= maxConflictPaths {
 				h.totals.DroppedEdges++
 				continue
 			}
-			e = &example
+			row := *example
+			e = &row
 			lazySet(&h.edges, key, e)
 		}
+		// One attempt can hit this class/field on many WAIF instances.
+		// The attempt sequence is local to this census and resets with it.
+		seq := h.totals.Sole.Attempts + h.totals.Shared.Attempts + h.totals.Unattributed.Attempts
+		if e.lastRetry == seq {
+			continue
+		}
+		e.lastRetry = seq
 		e.Involved.add(ticks)
 		if d.staleKeys == 1 {
 			e.Sole.add(ticks)
 		}
 	}
+	for pair := range pairs {
+		p := h.pairs[pair]
+		if p == nil {
+			if len(h.pairs) >= maxConflictPaths {
+				h.totals.DroppedPairs++
+				continue
+			}
+			p = &PairCost{VerbPair: pair}
+			lazySet(&h.pairs, pair, p)
+		}
+		p.Involved.add(ticks)
+		if len(pairs) == 1 && pair.Known && d.omitted == 0 {
+			p.OnlyPair.add(ticks)
+		}
+	}
 	d.pending = nil
+	d.omitted = 0
 	d.staleKeys = 0
 }
 
 func (h *contentionState) snapshot() Contention {
 	out := h.totals
+	for _, p := range h.pairs {
+		out.Pairs = append(out.Pairs, *p)
+	}
 	out.Edges = make([]ContentionEdge, 0, len(h.edges))
 	for _, e := range h.edges {
 		out.Edges = append(out.Edges, *e)
@@ -310,6 +390,11 @@ func (h *contentionState) snapshot() Contention {
 }
 
 func (c *Contention) sort() {
+	slices.SortFunc(c.Pairs, func(a, b PairCost) int {
+		return cmp.Or(cmp.Compare(b.Involved.Ticks, a.Involved.Ticks), cmp.Compare(b.OnlyPair.Ticks, a.OnlyPair.Ticks),
+			cmp.Compare(a.Reader.Verb, b.Reader.Verb), cmp.Compare(a.Reader.Obj, b.Reader.Obj),
+			cmp.Compare(a.Publisher.Verb, b.Publisher.Verb), cmp.Compare(a.Publisher.Obj, b.Publisher.Obj))
+	})
 	slices.SortFunc(c.Edges, func(a, b ContentionEdge) int {
 		return cmp.Or(cmp.Compare(b.Involved.Ticks, a.Involved.Ticks), cmp.Compare(b.Sole.Ticks, a.Sole.Ticks),
 			cmp.Compare(a.Reader.Verb, b.Reader.Verb), cmp.Compare(a.Reader.Obj, b.Reader.Obj), compareSite(a.ReadSite, b.ReadSite),

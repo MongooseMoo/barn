@@ -131,7 +131,8 @@ const (
 // txnConflictDiag is a tracking transaction's record of its sites and values.
 type txnConflictDiag struct {
 	resources  resourceSites
-	pending    map[Dependency]ContentionEdge
+	pending    []ContentionEdge
+	omitted    uint64
 	staleKeys  int
 	siteFn     ConflictSiteFunc
 	readSites  map[propertyReadKey]conflictReadSite
@@ -149,6 +150,7 @@ type txnConflictDiag struct {
 	// definer and attempt are SetConflictOrigin's: the object defining the
 	// task's root verb and the slice attempt this transaction belongs to.
 	definer types.ObjID
+	taskID  int64
 	attempt int
 	// point is where this transaction validates next (SetConflictCommitPoint,
 	// NoteBoundary); boundary is the boundary NoteBoundary recorded.
@@ -296,6 +298,8 @@ type conflictDiagNote struct {
 }
 
 type writerEntry struct {
+	taskID  int64
+	root    ConflictLabel
 	version uint64
 	label   ConflictLabel
 	site    ConflictSite
@@ -359,6 +363,7 @@ func (tx *StoreTxn) carryConflictDiag(next *StoreTxn, reads bool) {
 func (d *txnConflictDiag) carryOrigin(next *txnConflictDiag) {
 	next.siteFn = d.siteFn
 	next.definer, next.attempt = d.definer, d.attempt
+	next.taskID = d.taskID
 	next.boundary = d.boundary
 	next.exclusiveWaitNS, next.sharedWaitNS = d.exclusiveWaitNS, d.sharedWaitNS
 }
@@ -482,7 +487,7 @@ func (tx *StoreTxn) registerWritersLocked() {
 		if !ok {
 			site = ConflictSite{Obj: types.ObjNothing}
 		}
-		ring.add(writerEntry{version: prop.version, label: tx.conflictLabelValue(), site: site, point: tx.diag.point})
+		ring.add(tx.diagnosticWriter(prop.version, site))
 	}
 	clear(tx.diag.writeSites)
 }
@@ -609,8 +614,11 @@ func (tx *StoreTxn) addDiagLocked(census *conflictCensus, count *ConflictCount, 
 		}
 	}
 	key := propertyReadKey{objID: c.ObjID, name: c.Name}
-	edge := tx.edgeLocked(c, writer, writerFound, read, readFound, lossTicks)
-	lazySet(&tx.diag.pending, edge.Dependency, edge)
+	if len(tx.diag.pending) < maxConflictPaths {
+		tx.diag.pending = append(tx.diag.pending, tx.edgeLocked(c, writer, writerFound, read, readFound, lossTicks))
+	} else {
+		tx.diag.omitted++
+	}
 	tx.addPathLocked(census, c, key, lossTicks, writer, writerFound, read, readFound)
 }
 

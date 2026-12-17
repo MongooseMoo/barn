@@ -198,6 +198,7 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	ctx.StoreTxn = slice.startTxn
 	ctx.StoreTxn.BindCommitControl(&slice.commitControl)
 	ctx.StoreTxn.SetConflictOrigin(t.VerbLoc, attempt+1)
+	ctx.StoreTxn.SetConflictTask(t.ID)
 	ctx.SliceContext = taskCtx
 	var capture *replayAttempt
 	if s.replayDir != "" || t.playback != nil {

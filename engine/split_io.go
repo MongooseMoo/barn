@@ -51,6 +51,7 @@ func (slice *taskSliceExecution) EndExternalIO(machine *vm.VM) {
 	ctx.StoreTxn = slice.startTxn.BeginSliceRenewal()
 	ctx.StoreTxn.BindCommitControl(&slice.commitControl)
 	ctx.StoreTxn.SetConflictOrigin(slice.task.VerbLoc, slice.attempt+1)
+	ctx.StoreTxn.SetConflictTask(slice.task.ID)
 	s.installConflictSite(ctx, machine, machine.Ticks)
 }
 

@@ -78,9 +78,25 @@ func (r ContentionReport) Lines(reader string, limit int) []string {
 	if !r.Tracking {
 		return append(lines, "Dependency tracking disabled. Enable CONFLICT_CENSUS for a new capture.")
 	}
-	lines = append(lines, fmt.Sprintf("tracked retry ticks sole=%d shared=%d unattributed=%d total=%d early_detection_potential=%d dropped_edges=%d", c.Sole.Ticks, c.Shared.Ticks, c.Unattributed.Ticks, c.Sole.Ticks+c.Shared.Ticks+c.Unattributed.Ticks, r.EarlyDetection.SavableTicks, c.DroppedEdges),
-		"Reader <- writer by involved ticks (overlapping). Sole ticks count only single-key retries. Sites and ticks are examples.")
+	lines = append(lines, fmt.Sprintf("tracked retry ticks sole=%d shared=%d unattributed=%d total=%d early_detection_potential=%d dropped_edges=%d dropped_pairs=%d", c.Sole.Ticks, c.Shared.Ticks, c.Unattributed.Ticks, c.Sole.Ticks+c.Shared.Ticks+c.Unattributed.Ticks, r.EarlyDetection.SavableTicks, c.DroppedEdges, c.DroppedPairs),
+		"Reader <- publisher by root verb. Each pair counts once per retry. Pairs can overlap.")
 	shown := 0
+	for _, p := range c.Pairs {
+		if reader != "" && !strings.EqualFold(reader, p.Reader.Verb) {
+			continue
+		}
+		if limit > 0 && shown >= limit {
+			break
+		}
+		publisher := "unknown"
+		if p.Known {
+			publisher = labelStr(p.Publisher)
+		}
+		lines = append(lines, fmt.Sprintf("%s <- %s attempts=%d involved_ticks=%d only_pair_ticks=%d", labelStr(p.Reader), publisher, p.Involved.Attempts, p.Involved.Ticks, p.OnlyPair.Ticks))
+		shown++
+	}
+	lines = append(lines, "Reader <- writer by involved ticks (overlapping). Sole ticks count only single-key retries. Task IDs and ticks are examples.")
+	shown = 0
 	for _, e := range c.Edges {
 		if reader != "" && !strings.EqualFold(reader, e.Reader.Verb) {
 			continue
@@ -92,7 +108,9 @@ func (r ContentionReport) Lines(reader string, limit int) []string {
 		if e.WriterKnown {
 			writer = labelStr(e.Writer) + " at " + siteStr(e.WriteSite)
 		}
-		lines = append(lines, fmt.Sprintf("%s at %s <- %s | %s #%d name=%q field=%q id=%s key=%s reason=%s attempts=%d involved_ticks=%d sole_ticks=%d read_tick=%d loss_tick=%d", labelStr(e.Reader), siteStr(e.ReadSite), writer, e.Kind, e.Object, e.Name, e.Field, e.ExampleIdentity, e.ExampleKey, e.Reason, e.Involved.Attempts, e.Involved.Ticks, e.Sole.Ticks, e.ExampleReadTick, e.ExampleLossTick))
+		lines = append(lines, fmt.Sprintf("%s at %s <- %s | %s #%d name=%q field=%q id=%s key=%s reason=%s attempts=%d involved_ticks=%d sole_ticks=%d reader_task=%d writer_task=%d read_tick=%d loss_tick=%d",
+			labelStr(e.Reader), siteStr(e.ReadSite), writer, e.Kind, e.Object, e.Name, e.Field, e.ExampleIdentity, e.ExampleKey, e.Reason,
+			e.Involved.Attempts, e.Involved.Ticks, e.Sole.Ticks, e.ExampleReaderTask, e.ExampleWriterTask, e.ExampleReadTick, e.ExampleLossTick))
 		shown++
 	}
 	return lines

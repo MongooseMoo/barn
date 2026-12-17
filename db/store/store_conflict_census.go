@@ -324,6 +324,9 @@ func (tx *StoreTxn) lostValidation() {
 	sole := len(conflicts) == 1
 	if tx.diag != nil {
 		tx.diag.staleKeys = len(conflicts)
+		if len(conflicts) > 0 {
+			tx.diag.pending = make([]ContentionEdge, 0, min(len(conflicts), maxConflictPaths))
+		}
 	}
 	for i := range conflicts {
 		c := &conflicts[i]
