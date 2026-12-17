@@ -23,7 +23,7 @@ Astra's notes are leads, read and checked, neither ignored nor believed (Q).
 
 ## State
 
-PR #2333 (perf/ready-index) is merged. perf/scheduler-followup holds what came after: cheaper dispatch passes, finishing long paused tasks before starting more, and the physics backlog report.
+PR #2333 (perf/ready-index) and PR #2335 (perf/scheduler-followup) are merged. perf/delivery-slot is next. #2335 held: cheaper dispatch passes, finishing long paused tasks before starting more, and the physics backlog report.
 
 In #2333:
 
@@ -153,9 +153,18 @@ WakeParallel.db, synthetic residents, 15 s warmup, 30 s measured, order base new
   - The 30 s run with no failed commands at 32 players was too short: in 60 s the delivery queue still reaches 5000.
   - Four more pairs at 8 players (duo1 to duo4), Windows otherwise idle: finish-first 752, 548, 763, 560; with the permit fix 930, 939, 791, 865. Over all seven rounds 739 against 800. One run varies by 40% on an idle machine, so judge a change on several pairs.
 
+## perf/delivery-slot
+
+256 stack samples of :_head at 32 players: 42 waited for the scheduler lock to release the lease (permit already returned), 29 for the same lock inside a commit that kills a task (removeWaiting), 37 read the thread CPU clock, 16 waited for the commit gate, 19 were paused, 9 waited for value claims, 7 for the fork quota lock.
+
+- removeWaiting puts the task in the scheduler's inbox when the lock is busy; receiveLocked drops a finished task (TestKillDuringAScanLeavesTheHeapWithoutWaiting).
+- A slice's CPU time is one interval. Every fork used to end one and begin another, two system calls each.
+- The lock is held about a third of the time: dispatch passes 12 s and NextWakeWithParked 10 s of a 66 s run.
+- Speed: three alternating rounds against the #2335 code are running (logs/s1 to s3).
+
 ## Next step
 
-1. Deliveries at 32 players: find what fills the 10 ms a slice holds its slot for 1.6 ms of MOO (slotprobe in three parts: run, lock wait, pause).
+1. Read s1 to s3, then PR perf/delivery-slot. After that shorten the dispatch pass and the next-wake scan.
 2. Physics cost: one event holds a slot for 75 to 150 ms. Read what settle_network and network_temperature of #9655 do per event, and whether every member of a network solves the whole network again.
 3. Cost of one delivery and one do_say, so 32 players without think time keep up.
 4. The rest of the outcomes above.
