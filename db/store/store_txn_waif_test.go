@@ -83,6 +83,36 @@ func TestWaifProjectionDependencies(t *testing.T) {
 	}
 }
 
+func TestWaifWholeReaderPublishesOnlyWrittenFields(t *testing.T) {
+	s := NewStore()
+	w := types.NewWaif(0, 0).SetProperty("n", types.NewInt(5))
+	reader, writer := s.BeginSnapshot(0), s.BeginSnapshot(0)
+	defer reader.Release()
+	defer writer.Release()
+	waifNumber(t, reader, w, 5)
+	if _, ec := writer.WaifProperties(w); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec := writer.SetWaifProperty(w, "other", types.NewInt(7)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec := reader.SetWaifProperty(w, "n", types.NewInt(6)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec := writer.Commit(); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec := reader.Commit(); ec != types.E_NONE {
+		t.Fatalf("whole read invalidated unchanged n: %v", ec)
+	}
+	check := s.BeginSnapshot(0)
+	defer check.Release()
+	waifNumber(t, check, w, 6)
+	if v, ok, ec := check.WaifProperty(w, "other"); !ok || ec != types.E_NONE || v.Int() != 7 {
+		t.Fatalf("other lost: %v %v %v", v, ok, ec)
+	}
+}
+
 func TestWaifConcurrentFields(t *testing.T) {
 	for _, scenario := range []string{"independent", "missing", "whole", "same", "ABA"} {
 		t.Run(scenario, func(t *testing.T) {
