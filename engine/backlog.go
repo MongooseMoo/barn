@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/MongooseMoo/barn/internal/admission"
-	"github.com/MongooseMoo/barn/metrics"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
@@ -24,6 +23,7 @@ type backlog struct {
 	size     int
 	last     int64 // sequence given to the newest arrival
 	grants   func() uint64
+	numbered func(*Task) // told of each place given; nil for none
 }
 
 type backlogKey struct {
@@ -93,6 +93,9 @@ func (b *backlog) number(tasks []*Task) {
 			b.last++
 			t.backlogMark.sequence = b.last
 			t.backlogMark.due = b.grants()
+			if b.numbered != nil {
+				b.numbered(t)
+			}
 		}
 	}
 }
@@ -212,7 +215,7 @@ func (s *scheduler) dispatchBacklogLocked(now time.Time, claim func(*Task) bool,
 	for _, l := range s.rooms {
 		l.depth = 0
 	}
-	if metrics.RuntimeDiagnosticsEnabled() {
+	if s.timesWaits() {
 		for _, t := range fresh {
 			if t.dispatchWait == nil {
 				t.dispatchWait = &dispatchWait{since: now}
@@ -275,7 +278,7 @@ func (s *scheduler) dispatchBacklogLocked(now time.Time, claim func(*Task) bool,
 			return nextTask
 		})
 	}
-	if metrics.RuntimeDiagnosticsEnabled() && s.dispatchFullLocked() {
+	if s.timesWaits() && s.dispatchFullLocked() {
 		for _, lane := range s.backlog.lanes {
 			s.markCapacityLocked(lane.tasks, now)
 		}

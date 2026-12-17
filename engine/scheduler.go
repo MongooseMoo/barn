@@ -78,6 +78,8 @@ type scheduler struct {
 	// tasks in backlog instead of scanning the catalog it is given.
 	index   *TaskManager
 	backlog *backlog
+	turns   *turnLedger // nil unless TrackTurns was called
+
 	// awaiting are tasks the index holds until the slice that readied them ends.
 	awaiting map[*Task]struct{}
 
@@ -267,7 +269,7 @@ func (s *scheduler) pushWaitingLocked(t *Task) {
 	if wake.After(start) {
 		t.waitingMark.due = wake
 	}
-	if metrics.RuntimeDiagnosticsEnabled() {
+	if s.timesWaits() {
 		at := time.Now()
 		if t.waitingMark.due.After(at) {
 			at = t.waitingMark.due
@@ -354,13 +356,19 @@ func (s *scheduler) Ready(now time.Time, catalog []*Task) []*Task {
 	defer s.mu.Unlock()
 	s.emptyBacklogLocked()
 	ready := s.readyLocked(now, catalog)
-	takeTurns(ready)
+	s.takeTurns(ready)
 	return ready
 }
 
+// timesWaits reports whether tasks record why scans leave them waiting.
+func (s *scheduler) timesWaits() bool {
+	return s.turns != nil || metrics.RuntimeDiagnosticsEnabled()
+}
+
 // takeTurns ends the wait of tasks that are about to run.
-func takeTurns(tasks []*Task) {
+func (s *scheduler) takeTurns(tasks []*Task) {
 	for _, t := range tasks {
+		s.turns.started(s, t.backlogMark.sequence, t.dispatchWait, 0)
 		t.backlogMark.sequence = 0
 	}
 }
@@ -385,7 +393,7 @@ func (s *scheduler) ReadyBatch(now time.Time, catalog []*Task) []*Task {
 		}
 	}
 	s.pending = append(s.pending, ready[n:]...)
-	takeTurns(ready[:n])
+	s.takeTurns(ready[:n])
 	// Give the caller separate storage: claiming a batch compacts its slice.
 	return append([]*Task(nil), ready[:n]...)
 }
@@ -419,7 +427,7 @@ func (d *dispatchWait) mark(now time.Time, reason int) {
 }
 
 func (s *scheduler) markCapacityLocked(tasks []*Task, now time.Time) {
-	if metrics.RuntimeDiagnosticsEnabled() {
+	if s.timesWaits() {
 		reason := dispatchCapacity
 		if s.runningLocked() < s.workers {
 			reason = dispatchAdmission
@@ -454,7 +462,7 @@ func (s *scheduler) Dispatch(now time.Time, catalog []*Task, claim func(*Task) b
 	}
 	before := s.inFlight + s.permitWaiters
 	start := len(s.pending)
-	if metrics.RuntimeDiagnosticsEnabled() {
+	if s.timesWaits() {
 		for _, t := range ready {
 			if t.dispatchWait == nil {
 				t.dispatchWait = &dispatchWait{since: now}
@@ -581,8 +589,10 @@ func (s *scheduler) dispatchLocked(t *Task, lane any, key AffinityKey, claim fun
 	sequence := t.backlogMark.sequence
 	t.backlogMark.sequence = 0
 	if !claim(t) {
+		s.turns.canceled(sequence)
 		return
 	}
+	s.turns.asked(sequence)
 	delete(s.yieldBarriers, t)
 	if lane != nil {
 		s.lanesInFlight[lane] = true
@@ -618,6 +628,7 @@ func (s *scheduler) dispatchLocked(t *Task, lane any, key AffinityKey, claim fun
 		}
 		item.wait = time.Since(start)
 	}
+	s.turns.started(s, item.sequence, item.delays, item.wait)
 	s.startLocked(item)
 }
 
@@ -640,6 +651,7 @@ func (s *scheduler) awaitAdmission(item dispatchItem, key admission.Key, start t
 		// It runs now even if its preferred room or every worker became busy
 		// while it waited. Handing the permit back would put it behind slices
 		// that ask again every quantum, again and again.
+		s.turns.started(s, item.sequence, item.delays, item.wait)
 		s.startLocked(item)
 		if wasFull && !s.dispatchFullLocked() {
 			// NextWake omitted timers while the request queue was full.
@@ -659,6 +671,7 @@ func (s *scheduler) awaitAdmission(item dispatchItem, key admission.Key, start t
 			item.delays.mark(time.Now(), dispatchAdmission)
 		}
 		// The task never ran, so it keeps its turn.
+		s.turns.returned(item.sequence)
 		item.task.backlogMark.sequence = item.sequence
 		item.task.backlogMark.due = item.due
 		s.pending = append(s.pending, item.task)
@@ -668,6 +681,7 @@ func (s *scheduler) awaitAdmission(item dispatchItem, key admission.Key, start t
 		s.mu.Unlock()
 		return
 	}
+	s.turns.canceled(item.sequence)
 	s.mu.Unlock()
 	item.done(schedulerResult{Task: item.task})
 }
@@ -716,6 +730,7 @@ func (s *scheduler) runDispatched(w *dispatchWorker, item dispatchItem, cpu *tas
 			s.pushWaitingLocked(item.task)
 		}
 		delete(s.lanesInFlight, item.lane)
+		s.turns.sliceEnded()
 		s.releaseLocked(w, item.key)
 		s.mu.Unlock()
 		item.done(schedulerResult{Task: item.task, Err: err})
