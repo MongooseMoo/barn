@@ -683,3 +683,59 @@ func TestPausedSegmentsGoOnInTheOrderTheyBegan(t *testing.T) {
 		t.Errorf("finished in order %v, want the order they began", finished)
 	}
 }
+
+// A paused slice that stays behind an earlier one grows older than any other
+// request. The turn kept for old requests must not go to the earlier slice
+// each time, or tasks that have not started get almost no service.
+func TestNewTasksShareTheSlotWithSeveralPausedSegments(t *testing.T) {
+	c := New(Options{Limit: 4, PrincipalLimit: 1})
+	key := Key{Principal: 10, Class: Background}
+	first, err := c.Acquire(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := c.Enqueue(key)
+	paused := []*Request{first.preempt(Quantum, 0)}
+	for len(second.ready) == 0 {
+		paused[0] = (<-paused[0].ready).preempt(Quantum, 0)
+	}
+	paused = append(paused, (<-second.ready).preempt(Quantum, 0))
+	var fresh []*Request
+	for range 4 {
+		fresh = append(fresh, c.Enqueue(key))
+	}
+	// Work of another programmer moves the grant count on, as on a server.
+	other := Key{Principal: 11, Class: Background}
+	var long, short time.Duration
+	for range 2000 {
+		if r, err := c.Acquire(t.Context(), other); err != nil {
+			t.Fatal(err)
+		} else {
+			r.Finish(time.Millisecond, 0)
+		}
+		granted := false
+		for i, q := range paused {
+			if len(q.ready) != 0 {
+				paused[i] = (<-q.ready).preempt(Quantum, 0)
+				long += Quantum
+				granted = true
+				break
+			}
+		}
+		for i := 0; !granted && i < len(fresh); i++ {
+			if len(fresh[i].ready) != 0 {
+				r := <-fresh[i].ready
+				fresh[i] = c.Enqueue(key)
+				r.Finish(time.Millisecond, 0)
+				short += time.Millisecond
+				granted = true
+			}
+		}
+		if !granted {
+			t.Fatal("nothing was granted")
+		}
+	}
+	if short < long*2/3 {
+		t.Errorf("new tasks got %v of service while paused ones got %v, want about the same", short, long)
+	}
+}

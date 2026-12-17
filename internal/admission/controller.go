@@ -414,17 +414,28 @@ func (c *Controller) dispatchLocked() {
 		width := uint64(c.options.Limit)
 		// Waiting a full pool rotation between each such turn multiplies
 		// tail latency by the number of independently queued principals.
-		age := c.sequence-c.lastAged >= min(width, 4)
+		// Of the principals with such an old request, the one served least
+		// recently takes the turn. What it runs is its own usual choice: the
+		// old request may be a paused segment that has to wait for another.
+		var aged *principal
+		if c.sequence-c.lastAged >= min(width, 4) {
+			for _, q := range c.queue {
+				p := c.principals[q.key.identity()]
+				if c.sequence-q.atGrant >= 2*width && p.active < c.options.PrincipalLimit && !c.pauseHoldsLocked(q.key, q.resume) &&
+					(aged == nil || p.last < aged.last) {
+					aged = p
+				}
+			}
+		}
 		for i, q := range c.queue {
 			if c.pauseHoldsLocked(q.key, q.resume) {
 				continue
 			}
 			p := c.principals[q.key.identity()]
-			if p.active >= c.options.PrincipalLimit {
+			if p.active >= c.options.PrincipalLimit || aged != nil && p != aged {
 				continue
 			}
 			if best < 0 {
-				age = age && c.sequence-q.atGrant >= 2*width
 				best = i
 				continue
 			}
@@ -437,9 +448,6 @@ func (c *Controller) dispatchLocked() {
 				if q.began < b.began {
 					best = i
 				}
-				continue
-			}
-			if age && (p != bp || q.key.Class == b.key.Class) {
 				continue
 			}
 			// Within one background queue, give the work a player is
@@ -463,7 +471,7 @@ func (c *Controller) dispatchLocked() {
 		}
 		q := c.queue[best]
 		c.maxBypass = max(c.maxBypass, c.sequence-q.atGrant)
-		if age {
+		if aged != nil {
 			c.lastAged = c.sequence
 			c.aged++
 		}
