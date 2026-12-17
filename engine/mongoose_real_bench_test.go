@@ -602,6 +602,88 @@ func TestPlayerArrival(t *testing.T) {
 	}
 }
 
+// Count background service alongside command completions. A task may have
+// many slices. Only its initial fork dispatch has the original due time,
+// and completion in this window can include work started during warmup.
+type forkService struct {
+	mu     sync.Mutex
+	active bool
+	byVerb map[string]*forkSample
+}
+
+type forkSample struct {
+	lag                        []time.Duration
+	completed, killed, overdue int
+	oldest                     time.Duration
+}
+
+func (s *forkService) observe(rt *Runtime) {
+	s.byVerb = map[string]*forkSample{"set_wakeup": {}, ":_head": {}, "_after": {}}
+	run := rt.scheduler.runAdmitted
+	rt.scheduler.runAdmitted = func(t *Task, cpu *taskpkg.CPUWorker, scope *admission.Scope, wait time.Duration) error {
+		sample := s.byVerb[t.VerbName]
+		if sample == nil || !t.IsForked {
+			return run(t, cpu, scope, wait)
+		}
+		if t.ForkNotStarted() {
+			due, _, _ := t.SchedulingSnapshot()
+			lag := max(0, time.Since(due))
+			s.mu.Lock()
+			if s.active {
+				sample.lag = append(sample.lag, lag)
+			}
+			s.mu.Unlock()
+		}
+		err := run(t, cpu, scope, wait)
+		state := t.GetState()
+		s.mu.Lock()
+		if s.active {
+			switch state {
+			case taskpkg.TaskCompleted:
+				sample.completed++
+			case taskpkg.TaskKilled:
+				sample.killed++
+			}
+		}
+		s.mu.Unlock()
+		return err
+	}
+}
+
+func (s *forkService) begin() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, sample := range s.byVerb {
+		*sample = forkSample{}
+	}
+	s.active = true
+}
+
+func (s *forkService) end(t *testing.T, rt *Runtime) {
+	s.mu.Lock()
+	s.active = false
+	s.mu.Unlock()
+	now := time.Now()
+	for _, f := range rt.taskManager.Unfinished() {
+		if sample := s.byVerb[f.VerbName]; sample != nil && f.ForkNotStarted() {
+			due, _, _ := f.SchedulingSnapshot()
+			if !due.After(now) {
+				sample.overdue++
+				sample.oldest = max(sample.oldest, now.Sub(due))
+			}
+		}
+	}
+	for verb, sample := range s.byVerb {
+		slices.Sort(sample.lag)
+		p99 := "n/a"
+		if n := len(sample.lag); n > 0 {
+			p99 = latStr(sample.lag[(99*n-1)/100])
+		}
+		t.Logf("fork service %s first_dispatch=%d p99_late=%s completed=%d killed=%d overdue=%d oldest=%s",
+			verb, len(sample.lag), p99, sample.completed, sample.killed, sample.overdue, latStr(sample.oldest))
+	}
+}
+
 func TestMongooseRealWorkload(t *testing.T) {
 	if os.Getenv("BARN_MONGOOSE_BENCH") == "" {
 		t.Skip("set BARN_MONGOOSE_BENCH=1 to run the real-database mongoose workload")
@@ -710,6 +792,8 @@ func TestMongooseRealWorkload(t *testing.T) {
 	// never sees in production. Default ON; BARN_MONGOOSE_PROMOTE=0 for strict.
 	opts := config.Options{PromoteNumbers: os.Getenv("BARN_MONGOOSE_PROMOTE") != "0"}
 	s := newRuntimeWithRegistry(store, opts, runtime.GOMAXPROCS(0), registry)
+	var service forkService
+	service.observe(s)
 	// Setup failures must stop the same runtime as a completed run.
 	defer s.Stop()
 	// Prepare the host, file sandbox and boot caches before restored tasks can
@@ -1246,9 +1330,11 @@ return session.connection == p && equal(p.gmcp_session, session) && equal($telne
 			close(sampled)
 		}
 		stopProfile := startRealMOOProfile(t, os.Getenv("BARN_MONGOOSE_MOOPROFILE"), active)
+		service.begin()
 		measStart := time.Now()
 		runWindow(measure, true)
 		elapsed := time.Since(measStart)
+		service.end(t, s)
 		if finalizationOracleEnabled {
 			recorded, checked, disagreed := FinalizationOracleCounts()
 			t.Logf("finalization oracle players=%d recorded=%d checked=%d disagreed=%d", active, recorded, checked, disagreed)
@@ -1291,12 +1377,15 @@ return session.connection == p && equal(p.gmcp_session, session) && equal($telne
 
 		var committed, failed int64
 		var submitting, completing int
+		fewest, most := stats[0].seen, stats[0].seen
 		var unsettled int64
 		var allLats []time.Duration
 		var maxLat time.Duration
 		shapeAgg := make([]shapeStat, len(realShapes))
 		var failSamples []string
 		for i := range stats {
+			fewest = min(fewest, stats[i].seen)
+			most = max(most, stats[i].seen)
 			if stats[i].seen > 0 {
 				completing++
 			}
@@ -1350,6 +1439,7 @@ return session.connection == p && equal(p.gmcp_session, session) && equal($telne
 		}
 		t.Logf("cohort submitted=%d completed=%d failed=%d unsettled_at_return=%d elapsed=%s drain=%s", committed+failed, committed, failed, unsettled, elapsed, max(time.Duration(0), elapsed-measure))
 		t.Logf("distinct players configured=%d submitted=%d completed=%d p90=%s p95=%s", active, submitting, completing, latStr(pick(0.90)), latStr(pick(0.95)))
+		t.Logf("completed per player min=%d max=%d", fewest, most)
 		if submitting != active {
 			t.Errorf("%d players submitted no command; measurement is invalid", active-submitting)
 		}
