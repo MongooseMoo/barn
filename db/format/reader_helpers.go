@@ -340,8 +340,9 @@ func (database *Database) resolveWaifProperties() {
 				// Strip the ":" prefix for storage in WaifValue; values are keyed
 				// by the canonical (case-folded) property key.
 				name := store.PropertyNameKey(strings.TrimPrefix(waifPropNames[idx], ":"))
-				// SetProperty modifies the shared map (all copies see the change).
-				wd.waif.SetProperty(name, val)
+				// Preserve definition identity so two first readers do not
+				// both publish a structural change just to bind a loaded slot.
+				wd.waif.SetLoadedWaifProperty(name, val, waifPropNames[idx])
 			}
 		}
 	}
