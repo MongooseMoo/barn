@@ -893,6 +893,13 @@ func (s *scheduler) blockedReadiersLocked(now time.Time, catalog []*Task) map[*t
 // NextWake includes queued heap work, retained batches and timed/resumed VMs.
 // It does not mutate readiness or consume change notifications.
 func (s *scheduler) NextWake(now time.Time, catalog []*Task) time.Time {
+	return s.NextWakeWithParked(now, catalog, time.Time{})
+}
+
+// NextWakeWithParked is NextWake for a catalog without its sleeping tasks,
+// whose earliest deadline is parked. That task can turn out to be held when
+// its deadline comes; the scan then visits it like any other awake task.
+func (s *scheduler) NextWakeWithParked(now time.Time, catalog []*Task, parked time.Time) time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.dispatchFullLocked() {
@@ -901,7 +908,7 @@ func (s *scheduler) NextWake(now time.Time, catalog []*Task) time.Time {
 		return time.Time{}
 	}
 	blocked := s.blockedReadiersLocked(now, catalog)
-	var next time.Time
+	next := parked
 	visit := func(t *Task) {
 		// Read the synchronized deadline before inspecting VM-derived lanes.
 		// Logical suspension/requeue can precede the physical VM handoff; an

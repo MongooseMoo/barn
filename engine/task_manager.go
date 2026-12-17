@@ -25,6 +25,7 @@ type TaskManager struct {
 	// lock and never the other way round.
 	unfinishedMu sync.Mutex
 	unfinished   map[int64]*Task
+	parked       parkedIndex
 
 	// readingMu is a leaf lock like unfinishedMu. Cached queue sequence
 	// allows input lookup without acquiring the locks of waiting tasks.
@@ -82,6 +83,7 @@ func NewTaskManager() *TaskManager {
 	return &TaskManager{
 		tasks:           make(map[int64]*Task),
 		unfinished:      make(map[int64]*Task),
+		parked:          parkedIndex{awake: make(map[int64]*Task)},
 		scheduleChanged: make(chan struct{}, 1),
 	}
 }
@@ -177,8 +179,11 @@ func (m *TaskManager) noteFinished(t *Task, finished bool) {
 	defer m.unfinishedMu.Unlock()
 	if !finished {
 		m.unfinished[t.ID] = t
+		wake, parked := t.ParkedWake()
+		m.parked.place(t, wake, parked)
 	} else if m.unfinished[t.ID] == t {
 		delete(m.unfinished, t.ID)
+		m.parked.remove(t)
 	}
 }
 

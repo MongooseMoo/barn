@@ -199,6 +199,12 @@ type SettlementObserver interface {
 	TaskExecutionChanged(active bool, readier *State)
 }
 
+// parkedObserver follows parkedWake. It is called with Mu held, before the
+// scheduler is notified, and may only take leaf locks.
+type parkedObserver interface {
+	TaskParked(wake time.Time, parked bool)
+}
+
 type readWaiterObserver interface {
 	TaskReadingChanged(previous, player types.ObjID, queueSeq int64)
 }
@@ -475,7 +481,7 @@ func (t *State) ExecutionActiveLocked() bool { return t.executionActive }
 func (t *State) setStateLocked(state TaskState) {
 	was := t.SettledLocked()
 	if t.Status == TaskSuspended {
-		t.parkedWake.Store(nil)
+		t.clearParkedWakeLocked()
 	}
 	if state == TaskRunning && t.Status != TaskRunning {
 		t.started = true
@@ -504,7 +510,7 @@ func (t *State) setExecutionActiveLocked(active bool) {
 	was := t.SettledLocked()
 	changed := t.executionActive != active
 	if active && t.Status == TaskSuspended {
-		t.parkedWake.Store(nil)
+		t.clearParkedWakeLocked()
 	}
 	t.executionActive = active
 	if changed && t.settlement != nil {
@@ -549,6 +555,7 @@ func (t *State) publishParkedWakeLocked() {
 	}
 	if t.WakeTime.IsZero() {
 		t.parkedWake.Store(&indefiniteParkedWake)
+		t.noteParkedLocked(indefiniteParkedWake, true)
 		return
 	}
 	if current := t.parkedWake.Load(); current != nil && current.Equal(t.WakeTime) {
@@ -556,6 +563,19 @@ func (t *State) publishParkedWakeLocked() {
 	}
 	wake := t.WakeTime
 	t.parkedWake.Store(&wake)
+	t.noteParkedLocked(wake, true)
+}
+
+func (t *State) clearParkedWakeLocked() {
+	if t.parkedWake.Swap(nil) != nil {
+		t.noteParkedLocked(time.Time{}, false)
+	}
+}
+
+func (t *State) noteParkedLocked(wake time.Time, parked bool) {
+	if observer, ok := t.settlement.(parkedObserver); ok {
+		observer.TaskParked(wake, parked)
+	}
 }
 
 // ReadinessSnapshot explains the task-local gates without changing scheduling.

@@ -17,7 +17,7 @@ Astra's notes are leads, read and checked, neither ignored nor believed (Q).
 
 ## State
 
-Branch perf/ready-index from master after #2332 merged. The fork lock half is committed (engine/task_factory.go registerForkedTask and publishQueuedTask, engine/task_runtime.go drainForks). The ready index is not written. Astra's nine PRs (#2320, #2321, #2322, #2325, #2327 to #2331) are merged on GitHub. Their measurements are unverified.
+Branch perf/ready-index from master after #2332 merged. The fork lock half is committed (engine/task_factory.go registerForkedTask and publishQueuedTask, engine/task_runtime.go drainForks). The sleeping half of the ready index is in engine/parked_index.go: Awake and NextParkedWake replace Unfinished in every scheduling entry point. It matched a full scan over 40 seeds of 600 random steps, and a pass over 5000 sleeping tasks went from 494420 to 161 ns (BenchmarkSchedulingWithSleepingWorld, one run). The ready backlog is still visited and re-sorted every pass. Astra's nine PRs (#2320, #2321, #2322, #2325, #2327 to #2331) are merged on GitHub. Their measurements are unverified.
 
 Read in this tree: every scheduling entry point (Dispatch, Ready, ReadyBatch, NextWake) takes taskManager.Unfinished(), a fresh copy of the whole unfinished map, then loops over it under s.mu.
 
@@ -46,4 +46,4 @@ engine/task_manager.go withBackgroundQueueSlot runs enqueue while holding queueA
 
 ## Next step
 
-Write the index beside the old scan, run both on identical randomized event streams in a test, then switch Dispatch and NextWake to it.
+Replace the re-sort of the ready backlog with one FIFO per admission key, judged against the old ordering on identical randomized event streams. Then measure the fork fix and the index together.
