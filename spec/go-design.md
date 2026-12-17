@@ -29,7 +29,7 @@ Historical sketches and illustrative Go snippets are not design authority.
 | `server` | listeners, connections, login, command ingress, and output | language semantics |
 | `config` | runtime option types, parsing, defaults, and validation | CLI process lifecycle |
 | `profile` | conformance profile manifests and profile-registry validation | runtime scheduling |
-| `logging`, `metrics`, `trace` | structured-log setup, expvar counters, and optional execution tracing | MOO semantics |
+| `logging`, `metrics`, `trace` | structured-log setup, expvar counters, Prometheus metrics, and optional execution tracing | MOO semantics |
 | `cmd/barn` | main-server flags, composition, startup, checkpoint, and shutdown | reusable domain ownership |
 | `cmd/*` | operational and diagnostic executables built on the owned packages | alternate domain implementations |
 

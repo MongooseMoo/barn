@@ -225,7 +225,9 @@ filter can be interpreted as a numeric range instead of an exact label value.
 
 ## Running server
 
-Find the actual private debug listener in the run log. The existing
+[operator-http.md](operator-http.md) lists every debug route, expvar counter and
+Prometheus series. Find the actual private debug listener in the run log, or in
+`debug.addr` in the log directory. The existing
 `scripts/capture-mongoose-debug.ps1` saves expvar, goroutine stacks, recent logs,
 Go CPU flat/cumulative reports and labels, and MOO ticks/wall profiles and labels.
 It defaults to `-Profile Both`; choose `Go` or `MOO` for a single collector. Go
@@ -254,7 +256,7 @@ images including properties and source, and captured ambient builtin
 values. Treat it as database content. Barn keeps the newest 20 bundles
 under the directory's `replay` subdirectory.
 
-Run `barn replay <bundle>` (or `barn -replay <bundle>`) using the same
+Run `barn replay <bundle>` using the same
 commit and Go toolchain. The offline runtime loads only the bundle's
 recorded numbered images, runs one ordinary VM slice with the recorded
 tick budget, and compares its error code, traceback and ticks. A lookup
@@ -277,7 +279,7 @@ Compare capture-off and capture-on runs with identical inputs.
 
 ```powershell
 ./scripts/capture-mongoose-debug.ps1 -RunDir <run> -DebugUrl http://127.0.0.1:<port> -Seconds 10
-go run ./cmd/barn_logs -dir <log-directory> -level warn
+go run ./cmd/barn_logs --dir <log-directory> --level warn
 ```
 
 `barn_logs` exit 1 means errors were found, not that capture failed. Its original
@@ -345,14 +347,14 @@ Detailed logging can be expensive; do not compare an instrumented candidate with
 an uninstrumented control. Disable the environment setting for performance runs.
 
 ```powershell
-go run ./cmd/barn_logs -dir C:\new-evidence\logs -runtime
-go run ./cmd/barn_logs -dir C:\new-evidence\logs -runtime -task 7290
-go run ./cmd/barn_logs -dir C:\new-evidence\logs -runtime -task 7290 -json
+go run ./cmd/barn_logs --dir C:\new-evidence\logs --runtime
+go run ./cmd/barn_logs --dir C:\new-evidence\logs --runtime --task 7290
+go run ./cmd/barn_logs --dir C:\new-evidence\logs --runtime --task 7290 --json
 ```
 
-The summary streams the file into bounded buckets, ignores `-level` and `-n`,
+The summary streams the file into bounded buckets, ignores `--level` and `-n`,
 retains malformed-record counts, and reports missing measurements explicitly.
-`-json` in runtime mode emits a single JSON document. Errors anywhere in the
+`--json` in runtime mode emits a single JSON document. Errors anywhere in the
 original log retain exit 1, including when a task filter excludes their records.
 Histogram percentile columns are upper bounds, not exact quantiles. A capture
 can start or end between a threaded operation's start and completion; mismatched
@@ -370,6 +372,7 @@ isolation witness; use the measured intervals and suspension generations.
 | `background_admission` | A selected continuation waiting for admission, including canceled requests. |
 | `readmission` | A running VM lends its execution reservation and waits to reacquire it; this does not commit its transaction. |
 | `commit_gate` | Acquisition of the exclusive commit gate for escalation or an irreversible boundary. |
+| `shared_commit_gate` | A successful shared acquisition of the commit gate at commit, for a runtime task or standalone hook. |
 | `sqlite_handle_wait` | Acquiring the per-handle operation slot for query/execute, including rejected closed handles. |
 | `sqlite_work` | Query/execute and row conversion while owning the slot, excluding slot wait. Close and last-insert-ID are not included. |
 | `async_work` | A committed threaded worker's operation, including its handle wait if any. |
@@ -478,8 +481,8 @@ imply command-response coverage. Programming input is also classified separately
 its direct compile/error replies carry the input identity.
 
 ```powershell
-go run ./cmd/barn_logs -dir <logs> -runtime
-go run ./cmd/barn_logs -dir <logs> -runtime -command <command_id> -json
+go run ./cmd/barn_logs --dir <logs> --runtime
+go run ./cmd/barn_logs --dir <logs> --runtime --command <command_id> --json
 ```
 
 The summary aggregates fixed stage buckets and preserves errors from the whole
@@ -596,8 +599,8 @@ data from one implementation (`engine/diag_report.go`). Two levels:
     site): attempt number, where validation was lost (`final`, `suspend`,
     `boundary`, `coarse`), for boundary losses the builtin and calling
     `verb@line` with its slice tick, keyed map reads made whole and by which
-    path (`boundary`, `live-mutation`, `flush`, `rename`, `maphaskey`), losses after a
-    hot-read renewal of the slot, the winning writers with how they published,
+    path (`boundary`, `live-mutation`, `flush`, `rename`, `maphaskey`,
+    `projection`), losses after a hot-read renewal of the slot, the winning writers with how they published,
     and the wall time from the read to the loss (histogram) split into
     exclusive gate wait, shared gate wait and the rest.
   - `Verbs`: per root verb, slices, attempts, retries, committed vs wasted

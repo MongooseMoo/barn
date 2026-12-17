@@ -10,31 +10,36 @@ not ordered.
 
 ## State
 
-Code read: `metrics/`, `server/diagnostic_gauges.go`, `internal/app/` endpoints
-and heap watchdog, `engine/` diagnostics, timelines and replay,
-`internal/flightrecorder`, `logging/`, `cmd/barn_logs`, `cmd/barn` flags.
+Done and committed on `docs/observability-current`; not pushed.
 
-Gaps found:
+- `docs/operator-http.md`: added every Prometheus series, label value and
+  bucket, every debug route and every expvar counter.
+- `docs/workload-diagnostics.md`: fixed `barn_logs` commands whose single-dash
+  flags exit 2, removed the nonexistent `barn -replay`, added the
+  `shared_commit_gate` phase row and the `projection` path.
+- `README.md`, `CLAUDE.md`, `spec/go-design.md` and the `--operator-addr` and
+  `--debug-addr` help text now cover metrics, the newer routes and flags.
+- `barn serve --replay-capture` crashed on every start: `internal/app/app.go`
+  used the runtime before `LoadDatabase` created it. Fixed, with
+  `TestRunReplayCaptureStartsWithLoadedRuntime`.
+- The `barn-run-logs` skill in the main checkout's untracked `.claude/skills/`
+  had the same broken flags and ten removed counters; edited in place.
 
-- `docs/operator-http.md` omits `/debug/commit-gate`, `/debug/task-timelines`,
-  `/debug/flightrecorder` and `/debug/pprof/moo`, and has no list of the
-  Prometheus series or the expvar names.
-- `docs/workload-diagnostics.md`: no `shared_commit_gate` row in the phase table,
-  no `projection` degrade path, and single-dash `barn_logs` flags.
-- `README.md` calls `operator-http.md` "liveness and readiness probes" and lists
-  no observability flags.
-- `--operator-addr` help text does not mention metrics.
-- `CLAUDE.md` omits the newer debug routes and `barn_logs` modes.
+Checked: the documented series, counters and phases equal the output of a live
+server's `/metrics` and `/debug/vars`; `go test ./cmd/barn ./internal/app` passes.
 
 ## Decisions and why
 
 - Dated records (`experiments/`, `reports/`, `notes/`, `agent-notes/`) are
-  history and stay as written; only living docs change.
+  history and stay as written; only living docs changed.
 
 ## Surprises
 
-None yet.
+- The task, connection, checkpoint, sweep and panic counters moved from expvar
+  to `/metrics`. `scripts/mongoose_barn_diagnostics.py` still looks for
+  `barn.gc_sweeps` and `barn.tasks_live` in `/debug/vars` and records them as
+  unavailable. Not changed.
 
 ## Next step
 
-Check the documented commands and names against real output, then edit.
+Push and open the PR when Q orders it.

@@ -96,6 +96,11 @@ Common `barn serve` flags:
 | `-v`, `-q`, `-qq`, `--log-level` | Log debug records; only warnings; only errors; or name the level |
 | `--log-dir <dir>` | Where JSON logs go (default `logs/`, empty disables) |
 | `--log-file <file>` | Append text logs to this file instead of stderr. On POSIX, an unhandled SIGUSR1 reopens it after rotation. |
+| `--operator-addr <addr>` | Prometheus `/metrics`, `/livez` and `/readyz` (default `127.0.0.1:0`, an ephemeral port; `off` disables) |
+| `--debug-addr <addr>` | Profiles, counters and contention reports (default `127.0.0.1:0`; `off` disables); see [the listener guide](docs/operator-http.md) |
+| `--flight-recorder` | Keep a rolling Go execution trace, saved on slow checkpoints and panics |
+| `--replay-capture` | Save eligible failed commands for `barn replay`; see [the diagnostics guide](docs/workload-diagnostics.md#offline-replay-of-failed-commands) |
+| `--trace` | Trace calls, returns and connections to stderr; see [the tracing guide](docs/TRACING.md) |
 
 `bin/barn help` lists every command and `bin/barn <command> --help` every flag.
 Every tool prints its version and git revision with `--version` or `-V`.
@@ -111,6 +116,7 @@ bin/barn dump --db Test.db copy.db     # write, reload and compare
 
 There are also `list-verbs`, `verb-lookup`, `ancestry`, `dump-obj-raw`,
 `grep-verbs`, `eval --file`, `memory-report` and `offline-checkpoint`.
+`barn replay <bundle>` reruns a command saved by `--replay-capture`.
 
 Before moving a database back to Toast, `bin/barn toast-check --db game.db
 --builtins names.txt` names every verb that calls a builtin Barn registers and
@@ -127,7 +133,7 @@ one; the steps are in `docs/going-back-to-toast.md`.
 | `barn` | The server (`serve`), plus the inspection commands above |
 | `moo` | Runs MOO code against a database with no network |
 | `moo_client` | Sends commands to a running server (`-c`/`--cmd`, `-f`/`--file`) |
-| `barn_logs` | Reads Barn's run logs; `barn_logs --level error` shows what failed |
+| `barn_logs` | Reads Barn's run logs; `barn_logs --level error` shows what failed, `--group` counts repeated tracebacks, `--runtime` and `--contention` summarize diagnostics |
 | `toast_oracle` | Runs an expression on a ToastStunt binary (`--bin`, `--db`) |
 | `mongoose_tz` | Mongoose's timezone helper program, for Windows |
 
@@ -187,6 +193,7 @@ same archive name stops the operation before any files are changed.
 
 - [`spec/`](spec/README.md): the MOO language and builtins as ToastStunt implements them
 - [`docs/TRACING.md`](docs/TRACING.md): execution tracing
-- [`docs/operator-http.md`](docs/operator-http.md): liveness and readiness probes
+- [`docs/operator-http.md`](docs/operator-http.md): Prometheus metrics, health probes, and the debug routes and counters
+- [`docs/workload-diagnostics.md`](docs/workload-diagnostics.md): diagnosing slow or failing workloads
 - [`docs/pgo.md`](docs/pgo.md): the profile-guided build and how to refresh it
 - [LambdaMOO Programmer's Manual](https://www.hayseed.net/MOO/manuals/ProgrammersManual.html)
