@@ -23,6 +23,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/MongooseMoo/barn/engine"
 	"github.com/MongooseMoo/barn/internal/cli"
 )
 
@@ -58,6 +59,7 @@ func main() {
 
 // options are what the flags of one invocation set.
 type options struct {
+	contention, reader        string
 	dir, run, level           string
 	limit                     int
 	raw, group, runtimeReport bool
@@ -78,6 +80,8 @@ log cannot be read.`
   barn_logs --run run-20260711-234422.jsonl -n 20`
 	root.Args = cobra.NoArgs
 	flags := root.Flags()
+	flags.StringVar(&o.contention, "contention", "", "Read a conflict-census JSON file (- for stdin), ranked by retry ticks")
+	flags.StringVar(&o.reader, "reader", "", "With --contention, select a reader root verb, for example say")
 	flags.StringVar(&o.dir, "dir", "logs", "`Directory` holding the log files")
 	flags.StringVar(&o.run, "run", "latest.jsonl", "Log `file` to read, or \"list\" to show available runs")
 	flags.StringVarP(&o.level, "level", "l", "warn", "Minimum `level` to report: debug, info, warn, error")
@@ -87,6 +91,8 @@ log cannot be read.`
 	flags.BoolVar(&o.runtimeReport, "runtime", false, "Summarize runtime phases, terminal exceptions and threaded lifecycle (ignores --level and -n)")
 	flags.Int64Var(&o.taskID, "task", -1, "With --runtime, select one task `id` (-1 = all)")
 	flags.Int64Var(&o.commandID, "command", -1, "With --runtime, select one received command `id` (-1 = all)")
+	root.MarkFlagsMutuallyExclusive("contention", "runtime")
+	root.MarkFlagsMutuallyExclusive("contention", "group")
 	root.RunE = cli.RunE(func(cmd *cobra.Command, _ []string) error {
 		return report(o, cmd.OutOrStdout())
 	})
@@ -94,6 +100,13 @@ log cannot be read.`
 }
 
 func report(o options, out io.Writer) error {
+	if o.contention != "" {
+		return contentionReport(o, out)
+	}
+	if o.reader != "" {
+		fmt.Fprintln(os.Stderr, "--reader requires --contention")
+		return cli.Exit(2)
+	}
 	if o.run == "list" {
 		listRuns(o.dir)
 		return nil
@@ -164,6 +177,42 @@ func report(o options, out io.Writer) error {
 
 	if failed {
 		return cli.Exit(1)
+	}
+	return nil
+}
+
+func contentionReport(o options, out io.Writer) error {
+	in := os.Stdin
+	if o.contention != "-" {
+		f, err := os.Open(o.contention)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return cli.Exit(2)
+		}
+		defer f.Close()
+		in = f
+	}
+	var report engine.ContentionReport
+	dec := json.NewDecoder(in)
+	if err := dec.Decode(&report); err != nil || report.Work.CPUs <= 0 {
+		fmt.Fprintln(os.Stderr, "expected a Barn conflict census with process counters")
+		return cli.Exit(2)
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		fmt.Fprintln(os.Stderr, "expected a single conflict census")
+		return cli.Exit(2)
+	}
+	if o.raw {
+		if o.reader != "" || o.limit != 0 {
+			fmt.Fprintln(os.Stderr, "--json outputs the full contention report without reader or count filters")
+			return cli.Exit(2)
+		}
+		return json.NewEncoder(out).Encode(report)
+	}
+	for _, line := range report.Lines(o.reader, o.limit) {
+		if _, err := fmt.Fprintln(out, line); err != nil {
+			return err
+		}
 	}
 	return nil
 }

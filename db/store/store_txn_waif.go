@@ -160,6 +160,9 @@ func (tx *StoreTxn) syncWaifProperties(value types.Value) (*waifTxnImage, types.
 	exists := validLiveObject(class)
 	tx.markExistenceRead(classID, class, exists)
 	if !exists {
+		if tx.diag != nil {
+			tx.diag.access(waifResource(value, ""), true)
+		}
 		image.whole = true
 		image.invalidClass = true
 		image.staged = make(map[string]types.Value)
@@ -181,11 +184,17 @@ func (tx *StoreTxn) syncWaifProperties(value types.Value) (*waifTxnImage, types.
 				}
 			}
 			if current == "" || old != "" && unsafe.StringData(old) != unsafe.StringData(current) {
+				if tx.diag != nil {
+					tx.diag.access(waifResource(value, ""), true)
+				}
 				image.whole = true
 				image.stage()
 				delete(image.staged, name)
 				delete(image.names, name)
 			} else if old == "" {
+				if tx.diag != nil {
+					tx.diag.access(waifResource(value, ""), true)
+				}
 				image.whole = true
 				image.stage()
 				lazySet(&image.names, name, current)
@@ -332,6 +341,9 @@ func (tx *StoreTxn) waifImageLocked(value types.Value) (*waifTxnImage, types.Err
 		return nil, types.E_INVARG
 	}
 	image := &waifTxnImage{value: value, base: base}
+	if tx.diag != nil {
+		tx.diag.access(waifResource(value, ""), false)
+	}
 	if !tx.direct {
 		lazySet(&tx.waifs, value.WaifIdentity(), image)
 	}
@@ -346,6 +358,9 @@ func (tx *StoreTxn) WaifProperty(value types.Value, name string) (types.Value, b
 	image, ec := tx.waifImage(value)
 	if ec != types.E_NONE {
 		return types.Value{}, false, ec
+	}
+	if tx.diag != nil {
+		tx.diag.access(waifResource(value, name), false)
 	}
 	v, ok := image.property(name)
 	return v, ok, types.E_NONE
@@ -453,6 +468,11 @@ func (tx *StoreTxn) setWaifProperty(value types.Value, name string, next types.V
 		return false, ec
 	}
 	created := image.staged == nil
+	if tx.diag != nil {
+		r := waifResource(value, name)
+		tx.diag.access(r, false)
+		tx.diag.access(r, true)
+	}
 	image.observe(name)
 	image.stage()
 	// A write that adds a name grows the map; onlyHeld takes it back.
@@ -638,12 +658,22 @@ func (tx *StoreTxn) hasWaifWrites() bool {
 func (tx *StoreTxn) validateWaifsLocked(first *types.ErrorCode) {
 	for identity, image := range tx.waifs {
 		live, ok := image.value.WaifImageAt(tx.store.waifs.domain, tx.store.readTimestamp())
-		if ok && (live.Timestamp() == image.base.Timestamp() || image.fieldsValid(live, !tx.liveMutated)) {
-			continue
+		var field, reason string
+		if ok {
+			if live.Timestamp() == image.base.Timestamp() {
+				continue
+			}
+			field, reason = image.fieldConflict(live, !tx.liveMutated)
+			if reason == "" {
+				continue
+			}
 		}
 		c := ReadConflict{Kind: ConflictWaif, ObjID: types.ObjNothing, Name: identity.String(), Read: image.base.Timestamp(), Missing: !ok}
 		if ok {
 			c.Live = live.Timestamp()
+		}
+		if tx.diag != nil {
+			c.diag.detail = image.describeConflict(live, field, reason)
 		}
 		tx.noteConflict(first, types.E_INVARG, c)
 	}
@@ -679,16 +709,20 @@ func (q *waifHistoryQueue) Pop() any {
 	return entry
 }
 
-func (image *waifTxnImage) fieldsValid(live *types.WaifImage, allowReplay bool) bool {
-	if image.whole || !image.base.SameStructure(live) {
-		return false
+// fieldConflict returns the first failed check. There may be other stale fields.
+func (image *waifTxnImage) fieldConflict(live *types.WaifImage, allowReplay bool) (string, string) {
+	if !image.base.SameStructure(live) {
+		return "", "structure-changed"
+	}
+	if image.whole {
+		return "", "whole-image"
 	}
 	for name := range image.fields {
 		if image.projection[name] != nil {
 			continue // the projected write is checked below
 		}
 		if image.base.FieldVersion(name) != live.FieldVersion(name) {
-			return false
+			return name, "field-version"
 		}
 	}
 	// A projected read by itself has no entry in fields. Always check
@@ -698,13 +732,13 @@ func (image *waifTxnImage) fieldsValid(live *types.WaifImage, allowReplay bool) 
 			continue
 		}
 		if !allowReplay {
-			return false
+			return name, "replay-disabled"
 		}
 		if _, ok := image.projectedValue(live, st); !ok {
-			return false
+			return name, "projection-rejected"
 		}
 	}
-	return true
+	return "", ""
 }
 
 func (s *Store) publishWaifLocked(image *waifTxnImage, ts uint64) {

@@ -338,6 +338,7 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 			tl.endAttempt("canceled-at-boundary", vmElapsed, attemptTicks, ctx.StoreTxn, waits)
 		} else {
 			metrics.ObserveRuntime(metrics.RetryWaste, id, vmElapsed, attemptTicks)
+			ctx.StoreTxn.NoteDiscardedAttempt(attemptTicks)
 			tl.endAttempt("lost-at-boundary", vmElapsed, attemptTicks, ctx.StoreTxn, waits)
 		}
 		gate.release(ctx.StoreTxn)
@@ -402,6 +403,7 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 			// a recycle-of-P would surface a raw E_INVIND no serial ordering produces.
 			if (errCode == types.E_INVARG || errCode == types.E_INVIND) && ctx.StoreTxn.ValidationFailed() && !ctx.LiveStoreMutated && !ctx.IrreversibleSideEffect && retryState.canRetry && attempt < maxConflictRetryAttempts {
 				metrics.ObserveRuntime(metrics.RetryWaste, id, vmElapsed, attemptTicks)
+				ctx.StoreTxn.NoteDiscardedAttempt(attemptTicks)
 				tl.endAttempt("lost", vmElapsed, attemptTicks, ctx.StoreTxn, waits)
 				slice.rerunTicks += attemptTicks
 				slice.rerunVMWall += vmElapsed

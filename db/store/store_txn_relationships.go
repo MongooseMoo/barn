@@ -96,6 +96,7 @@ func (tx *StoreTxn) SetObjectLocationRaw(objID types.ObjID, location types.ObjID
 	write := st.relationshipWrites[objID]
 	write.locationSet = true
 	write.location = location
+	tx.resourceAccess(ConflictRelationship, objID, "", true)
 	lazySet(&st.relationshipWrites, objID, write)
 	return types.E_NONE
 }
@@ -135,12 +136,15 @@ func (tx *StoreTxn) stageContentsDelta(room *Object, d ...contentsDelta) {
 		write.contentsDeltas = append(write.contentsDeltas, d...)
 	}
 	lazySet(&st.relationshipWrites, room.id, write)
+	tx.resourceAccess(ConflictRelationship, room.id, "", true)
 }
 
 func (tx *StoreTxn) stageChildrenDelta(objID types.ObjID, d contentsDelta) {
 	st := tx.ensureStage()
 	write := st.relationshipWrites[objID]
 	write.childrenDeltas = append(write.childrenDeltas, d)
+	tx.resourceAccess(ConflictChildren, objID, "", true)
+	tx.resourceAccess(ConflictRelationship, objID, "", true)
 	lazySet(&st.relationshipWrites, objID, write)
 }
 
@@ -193,6 +197,7 @@ func (tx *StoreTxn) MoveObject(whatID, whereID types.ObjID, position int64) type
 	locWrite.lastMoveSet = true
 	locWrite.lastMove = lastMove
 	lazySet(&st.relationshipWrites, whatID, locWrite)
+	tx.resourceAccess(ConflictRelationship, whatID, "", true)
 
 	// Insert `what` into the new location's contents at the MOO position (commutative
 	// delta; no room read).
@@ -235,6 +240,7 @@ func (tx *StoreTxn) HasContentDescendant(objID, targetID types.ObjID) bool {
 			_, read := tx.locationReads.get(id)
 			if !broad && !read {
 				tx.locationReads.set(id, readLocation(obj))
+				tx.resourceAccess(ConflictRelationship, id, "", false)
 			}
 		}
 		id = obj.location
@@ -316,6 +322,7 @@ func (tx *StoreTxn) numberedChildrenView(objID types.ObjID) ([]types.ObjID, type
 	if !tx.readOnlyMode && !tx.live() {
 		if _, exists := tx.childrenReads.get(objID); !exists {
 			tx.childrenReads.set(objID, obj.childrenVersion)
+			tx.resourceAccess(ConflictChildren, objID, "", false)
 		}
 	}
 	return obj.children.ids(), types.E_NONE

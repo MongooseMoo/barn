@@ -531,6 +531,9 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 		}
 	}
 	trimNumberedHistory := s.publishObjectImages(writes, ts)
+	if tx.diag != nil {
+		tx.notePublishedObjects(writes, ts)
+	}
 	// Each WAIF guards its own images with its own mutex. The store's WAIF history
 	// mutex serializes publication bookkeeping with pruning. A
 	// publication that changes a WAIF's references advances types.WaifGraphEpoch
@@ -539,6 +542,9 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 	tx.moveUnstagedWaifValuesLocked(ts)
 	for _, image := range tx.waifs {
 		if image.staged != nil {
+			if tx.diag != nil {
+				tx.notePublishedWAIF(image, ts)
+			}
 			s.recordWaifPublication(image, ts)
 		}
 	}

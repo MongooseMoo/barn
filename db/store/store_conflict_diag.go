@@ -130,6 +130,9 @@ const (
 
 // txnConflictDiag is a tracking transaction's record of its sites and values.
 type txnConflictDiag struct {
+	resources  resourceSites
+	pending    map[Dependency]ContentionEdge
+	staleKeys  int
 	siteFn     ConflictSiteFunc
 	readSites  map[propertyReadKey]conflictReadSite
 	readValues map[propertyReadKey]conflictReadValue
@@ -275,12 +278,17 @@ type conflictReadSite struct {
 }
 
 type conflictReadValue struct {
-	value types.Value
-	clear bool
+	value         types.Value
+	clear         bool
+	owner         types.ObjID
+	perms         PropertyPerms
+	defined       bool
+	metadataKnown bool
 }
 
 // conflictDiagNote is what validation found out about one stale read.
 type conflictDiagNote struct {
+	detail         *dependencyDetail
 	rewriteVersion uint64
 	rewriteKnown   bool
 	compared       bool
@@ -337,6 +345,7 @@ func (tx *StoreTxn) carryConflictDiag(next *StoreTxn, reads bool) {
 	tx.diag.carryOrigin(next.diag)
 	if reads {
 		next.diag.readSites, next.diag.readValues = tx.diag.readSites, tx.diag.readValues
+		next.diag.resources.reads = tx.diag.resources.reads
 		next.diag.hotReads = tx.diag.hotReads
 		next.diag.degraded = tx.diag.degraded
 		next.diag.renewed = tx.diag.renewed
@@ -425,7 +434,7 @@ func (d *txnConflictDiag) noteRead(rkey propertyReadKey, prop *Property) {
 	}
 	if prop != nil {
 		if _, seen := d.readValues[rkey]; !seen {
-			lazySet(&d.readValues, rkey, conflictReadValue{value: prop.value, clear: prop.clear})
+			lazySet(&d.readValues, rkey, conflictReadValue{value: prop.value, clear: prop.clear, owner: prop.owner, perms: prop.perms, defined: prop.defined, metadataKnown: prop.version != 0})
 		}
 	}
 }
@@ -435,6 +444,8 @@ func (d *txnConflictDiag) noteWrite(key propertyWriteKey) {
 	if d.siteFn != nil {
 		site, _ := d.siteFn()
 		lazySet(&d.writeSites, propertyReadKey(key), site)
+		lazySet(&d.resources.writes, resource{kind: ConflictPropertyScan, obj: key.objID}, site)
+		lazySet(&d.resources.writes, resource{kind: ConflictPropertyShape, obj: key.objID}, site)
 	}
 }
 
@@ -529,6 +540,9 @@ func (tx *StoreTxn) diagnosePropertyConflictLocked(c *ReadConflict, key property
 	if rv, ok := tx.diag.readValues[key]; ok {
 		c.diag.compared = true
 		c.diag.unchanged = rv.clear == live.clear && rv.value.Identical(live.value)
+		if rv.metadataKnown && (rv.owner != live.owner || rv.perms != live.perms || rv.defined != live.defined) {
+			c.diag.detail = &dependencyDetail{reason: "metadata-changed"}
+		}
 	}
 }
 
@@ -541,6 +555,18 @@ func (tx *StoreTxn) diagnoseMapKeyConflictLocked(c *ReadConflict, rkey propertyR
 	}
 	c.diag.compared = true
 	c.diag.unchanged = !live.clear && live.value.Type() == types.TYPE_MAP && mapEntriesUnchanged(live.value, st.reads)
+	x := &dependencyDetail{}
+	switch {
+	case live.clear || live.value.Type() != st.baseline.Type():
+		x.reason = "type-or-clear-changed"
+	case live.owner != st.owner || live.perms != st.perms || live.defined != st.defined:
+		x.reason = "metadata-changed"
+	case live.value.Type() == types.TYPE_MAP:
+		x.reason, x.key = describeMapLoss(st, live.value)
+	default:
+		x.reason = "projection-rejected"
+	}
+	c.diag.detail = x
 }
 
 // addDiagLocked counts what tracking recorded about the loss of c into count,
@@ -583,6 +609,8 @@ func (tx *StoreTxn) addDiagLocked(census *conflictCensus, count *ConflictCount, 
 		}
 	}
 	key := propertyReadKey{objID: c.ObjID, name: c.Name}
+	edge := tx.edgeLocked(c, writer, writerFound, read, readFound, lossTicks)
+	lazySet(&tx.diag.pending, edge.Dependency, edge)
 	tx.addPathLocked(census, c, key, lossTicks, writer, writerFound, read, readFound)
 }
 

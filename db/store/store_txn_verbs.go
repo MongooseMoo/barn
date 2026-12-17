@@ -148,6 +148,10 @@ func (tx *StoreTxn) stageVerbCode(objID types.ObjID, obj *Object, index int, lin
 	// coverage at once, for the writing task's own activations too.
 	verb.install.MarkReplaced()
 	verb.setCodeCopy(lines)
+	if tx.diag != nil && len(verb.names) > 0 {
+		tx.resourceAccess(ConflictVerb, objID, verb.names[0], true)
+		tx.resourceAccess(ConflictVerbScan, objID, "", true)
+	}
 	lazySet(&tx.ensureStage().verbWrites, verbKey{objID: objID, id: verb.id}, verbWrite{
 		code:    append([]string(nil), lines...),
 		install: verb.install,

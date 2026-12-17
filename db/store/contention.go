@@ -1,0 +1,319 @@
+package store
+
+import (
+	"cmp"
+	"fmt"
+	"hash/maphash"
+	"slices"
+	"time"
+
+	"github.com/MongooseMoo/barn/types"
+)
+
+// RetryCost is additive. Each attempt actually discarded by the runtime
+// appears in exactly one of Sole, Shared or Unattributed.
+type RetryCost struct {
+	Attempts uint64
+	Ticks    int64
+}
+
+func (c *RetryCost) add(ticks int64) { c.Attempts++; c.Ticks += ticks }
+
+type Contention struct {
+	Sole, Shared, Unattributed RetryCost
+	Edges                      []ContentionEdge
+	DroppedEdges               uint64
+}
+
+// Dependency groups retries by code and resource. WAIFs group by class
+// and field so a population of instances doesn't obscure a common path.
+type Dependency struct {
+	Reader              ConflictLabel
+	ReadSite            ConflictSite
+	Writer              ConflictLabel
+	WriteSite           ConflictSite
+	WriterKnown         bool
+	Kind                string
+	Object              types.ObjID
+	Name, Field, Reason string
+}
+
+// Involved is inclusive (never sum it across edges). Sole is the upper
+// bound if removing just this validation dependency were sufficient.
+type ContentionEdge struct {
+	Dependency
+	Involved, Sole                   RetryCost
+	ExampleIdentity, ExampleKey      string
+	ExampleReadTick, ExampleLossTick int64
+}
+
+type resource struct {
+	kind        ConflictKind
+	obj         types.ObjID
+	name, field string
+}
+
+type versionedResource struct {
+	resource
+	version uint64
+}
+
+type dependencyDetail struct {
+	field, reason, key string
+	class              types.ObjID
+	version            uint64
+}
+
+func (image *waifTxnImage) describeConflict(live *types.WaifImage, field, reason string) *dependencyDetail {
+	x := &dependencyDetail{field: field, reason: reason, class: image.value.Class()}
+	if live == nil {
+		return x
+	}
+	x.version = live.Timestamp()
+	if reason == "structure-changed" {
+		x.version = live.StructureVersion()
+	}
+	if field == "" {
+		return x
+	}
+	x.version = live.FieldVersion(field)
+	before, was := image.base.Property(field)
+	after, now := live.Property(field)
+	switch {
+	case was != now:
+		x.reason = "membership-changed"
+	case reason == "field-version":
+		x.reason = "value-changed"
+		if !was || before.Identical(after) {
+			x.reason = "same-value"
+		}
+	case reason == "projection-rejected" && now:
+		if st := image.projection[field]; st != nil && len(st.reads) > 0 {
+			x.reason, x.key = describeMapLoss(st, after)
+		}
+	}
+	return x
+}
+
+func (tx *StoreTxn) notePublishedWAIF(image *waifTxnImage, ts uint64) {
+	r := waifResource(image.value, "")
+	tx.publishedResource(r, ts)
+	if !image.whole {
+		for name, written := range image.fields {
+			if written {
+				r.field = name
+				tx.publishedResource(r, ts)
+			}
+		}
+	}
+}
+
+func (tx *StoreTxn) notePublishedObjects(ws *writeSet, ts uint64) {
+	if tx.staged != nil {
+		for k := range tx.staged.verbWrites {
+			if obj := tx.store.liveObjectLocked(k.objID); validLiveObject(obj) {
+				if v := obj.verbByID(k.id); v != nil && v.version == ts && len(v.names) > 0 {
+					tx.publishedResource(resource{kind: ConflictVerb, obj: k.objID, name: v.names[0]}, ts)
+				}
+			}
+		}
+	}
+	for i := range ws.entries {
+		img := ws.entries[i].img
+		if img == nil {
+			continue
+		}
+		for _, kind := range [...]ConflictKind{ConflictScalar, ConflictRelationship, ConflictChildren, ConflictPropertyScan, ConflictPropertyShape, ConflictVerbScan} {
+			if objectReadVersion(kind, img) == ts {
+				tx.publishedResource(resource{kind: kind, obj: img.id}, ts)
+			}
+		}
+	}
+}
+
+type resourceSites struct {
+	reads  map[resource]conflictReadSite
+	writes map[resource]ConflictSite
+}
+
+func (d *txnConflictDiag) access(r resource, write bool) {
+	if d.siteFn == nil {
+		return
+	}
+	if write {
+		site, _ := d.siteFn()
+		lazySet(&d.resources.writes, r, site)
+		if r.kind == ConflictWaif && r.field != "" {
+			r.field = ""
+			lazySet(&d.resources.writes, r, site)
+		}
+	} else if _, ok := d.resources.reads[r]; !ok {
+		site, ticks := d.siteFn()
+		lazySet(&d.resources.reads, r, conflictReadSite{site: site, ticks: ticks, at: time.Now(), exclusiveWaitNS: d.exclusiveWaitNS, sharedWaitNS: d.sharedWaitNS})
+	}
+}
+
+func (tx *StoreTxn) resourceAccess(kind ConflictKind, id types.ObjID, name string, write bool) {
+	if tx.diag != nil {
+		tx.diag.access(resource{kind: kind, obj: id, name: name}, write)
+	}
+}
+
+func waifResource(value types.Value, field string) resource {
+	return resource{kind: ConflictWaif, obj: types.ObjNothing, name: value.WaifIdentity().String(), field: field}
+}
+
+// Keep only exact, versioned writer evidence. Eviction means unknown.
+type contentionState struct {
+	writers map[versionedResource]writerEntry
+	order   []versionedResource
+	cursor  int
+	edges   map[Dependency]*ContentionEdge
+	totals  Contention
+}
+
+func (tx *StoreTxn) publishedResource(r resource, version uint64) {
+	if tx.diag == nil || version == 0 {
+		return
+	}
+	d := tx.diag
+	site, ok := d.resources.writes[r]
+	if !ok {
+		site = ConflictSite{Obj: types.ObjNothing}
+	}
+	c := &tx.store.conflicts
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	h := &c.contention
+	k := versionedResource{r, version}
+	if _, ok := h.writers[k]; !ok {
+		if len(h.order) < maxWriterSlots {
+			h.order = append(h.order, k)
+		} else {
+			delete(h.writers, h.order[h.cursor])
+			h.order[h.cursor] = k
+			h.cursor = (h.cursor + 1) % len(h.order)
+		}
+	}
+	lazySet(&h.writers, k, writerEntry{version: version, label: tx.conflictLabelValue(), site: site, point: d.point})
+}
+
+// Never retain a map key or expose its literal in a report.
+var diagnosticSeed = maphash.MakeSeed()
+
+func describeMapLoss(st *mapKeyState, live types.Value) (string, string) {
+	if live.Type() != types.TYPE_MAP {
+		return "type-changed", ""
+	}
+	for i, r := range st.reads {
+		if !mapEntriesUnchanged(live, st.reads[i:i+1]) {
+			reason := "entry-changed"
+			if r.presenceOnly {
+				reason = "membership-changed"
+			}
+			return reason, fmt.Sprintf("%s/%016x", r.key.Type().String(), maphash.String(diagnosticSeed, r.key.String()))
+		}
+	}
+	return "projection-rejected", ""
+}
+
+func (tx *StoreTxn) edgeLocked(c *ReadConflict, writer writerEntry, known bool, read conflictReadSite, found bool, ticks int64) ContentionEdge {
+	d := tx.diag
+	dep := Dependency{Reader: ConflictLabel{Obj: d.definer, Verb: tx.conflictLabelValue().Verb}, Kind: c.Kind.String(), Object: c.ObjID, Name: c.Name, Reason: "version-changed"}
+	var identity, key string
+	if c.Kind != ConflictProperty && c.Kind != ConflictMapKey {
+		r := resource{kind: c.Kind, obj: c.ObjID, name: c.Name}
+		version := c.Live
+		if x := c.diag.detail; x != nil && c.Kind == ConflictWaif {
+			r.field = x.field
+			version = x.version
+			dep.Object, dep.Field = x.class, x.field
+			identity, dep.Name = c.Name, ""
+		}
+		read, found = d.resources.reads[r]
+		writer, known = tx.store.conflicts.contention.writers[versionedResource{r, version}]
+	}
+	if c.Missing {
+		dep.Reason = "missing"
+	} else if x := c.diag.detail; x != nil {
+		dep.Reason, key = x.reason, x.key
+	} else if c.diag.compared {
+		dep.Reason = "value-changed"
+		if c.diag.unchanged {
+			dep.Reason = "same-value"
+		}
+	}
+	dep.ReadSite, dep.WriteSite = ConflictSite{Obj: types.ObjNothing}, ConflictSite{Obj: types.ObjNothing}
+	readTick := int64(-1)
+	if found {
+		dep.ReadSite = read.site
+		readTick = read.ticks
+	}
+	if known {
+		dep.WriterKnown = true
+		dep.Writer = writer.label
+		dep.WriteSite = writer.site
+	}
+	return ContentionEdge{Dependency: dep, ExampleIdentity: identity, ExampleKey: key, ExampleReadTick: readTick, ExampleLossTick: ticks}
+}
+
+// NoteDiscardedAttempt runs at the same two retry decisions as RetryWaste.
+// Validation alone is insufficient: cancellation or a terminal loss is not a retry.
+func (tx *StoreTxn) NoteDiscardedAttempt(ticks int64) {
+	if tx == nil || tx.store == nil || !tx.store.ConflictCensusTracking() {
+		return
+	}
+	d := tx.diag
+	c := &tx.store.conflicts
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	h := &c.contention
+	// A transaction already in flight when tracking was enabled has no sites.
+	if d == nil {
+		h.totals.Unattributed.add(ticks)
+		return
+	}
+	switch d.staleKeys {
+	case 0:
+		h.totals.Unattributed.add(ticks)
+	case 1:
+		h.totals.Sole.add(ticks)
+	default:
+		h.totals.Shared.add(ticks)
+	}
+	for key, example := range d.pending {
+		e := h.edges[key]
+		if e == nil {
+			if len(h.edges) >= maxConflictPaths {
+				h.totals.DroppedEdges++
+				continue
+			}
+			e = &example
+			lazySet(&h.edges, key, e)
+		}
+		e.Involved.add(ticks)
+		if d.staleKeys == 1 {
+			e.Sole.add(ticks)
+		}
+	}
+	d.pending = nil
+	d.staleKeys = 0
+}
+
+func (h *contentionState) snapshot() Contention {
+	out := h.totals
+	out.Edges = make([]ContentionEdge, 0, len(h.edges))
+	for _, e := range h.edges {
+		out.Edges = append(out.Edges, *e)
+	}
+	return out
+}
+
+func (c *Contention) sort() {
+	slices.SortFunc(c.Edges, func(a, b ContentionEdge) int {
+		return cmp.Or(cmp.Compare(b.Involved.Ticks, a.Involved.Ticks), cmp.Compare(b.Sole.Ticks, a.Sole.Ticks),
+			cmp.Compare(a.Reader.Verb, b.Reader.Verb), cmp.Compare(a.Reader.Obj, b.Reader.Obj), compareSite(a.ReadSite, b.ReadSite),
+			cmp.Compare(a.Writer.Verb, b.Writer.Verb), cmp.Compare(a.Writer.Obj, b.Writer.Obj), compareSite(a.WriteSite, b.WriteSite),
+			cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Object, b.Object), cmp.Compare(a.Name, b.Name), cmp.Compare(a.Field, b.Field), cmp.Compare(a.Reason, b.Reason))
+	})
+}

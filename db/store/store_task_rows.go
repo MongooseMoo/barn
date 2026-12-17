@@ -304,6 +304,9 @@ func (tx *StoreTxn) readTaskRow(id int64, own bool) (TaskRow, bool) {
 	}
 	row, ok := tx.store.taskRow(id, own)
 	tx.taskReads.set(id, row)
+	if tx.diag != nil {
+		tx.resourceAccess(ConflictTask, types.ObjNothing, strconv.FormatInt(id, 10), false)
+	}
 	return row, ok
 }
 
@@ -345,6 +348,9 @@ func (tx *StoreTxn) StageTaskRow(id int64, row TaskRow) {
 		return
 	}
 	tx.taskWrites.set(id, row)
+	if tx.diag != nil {
+		tx.resourceAccess(ConflictTask, types.ObjNothing, strconv.FormatInt(id, 10), true)
+	}
 }
 
 // validateTaskReadsLocked checks every task-row read under its shard lock.
@@ -366,6 +372,9 @@ func (tx *StoreTxn) publishTaskRowsLocked() (published taskRowPublication) {
 	published.observer = table.observer
 	for id, row := range tx.taskWrites.all {
 		row.Version = table.shard(id).putLocked(id, row, tx.store.clock.Load())
+		if tx.diag != nil {
+			tx.publishedResource(resource{kind: ConflictTask, obj: types.ObjNothing, name: strconv.FormatInt(id, 10)}, row.Version)
+		}
 		if published.observer != nil && (!table.schedulingOnly || row.Status != TaskRowFinished) {
 			if published.rows == nil {
 				published.rows = make([]PublishedTaskRow, 0, 1+len(tx.taskWrites.more))
