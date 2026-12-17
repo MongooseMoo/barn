@@ -1457,9 +1457,22 @@ func holders(s *Runtime, store *dbstore.Store) string {
 	pendingWaifs, pendingAnon := len(s.lifecycle.PendingWaifs), len(s.lifecycle.PendingAnonGC)
 	sinceSweep := time.Since(s.lifecycle.LastGCSweep)
 	s.lifecycle.Mu.Unlock()
-	return fmt.Sprintf("tasks=%d history_objects=%d history_entries=%d most=#%d:%d readers=%d clock=%d floor_lag=%d pending_waifs=%d pending_anon_gc=%d since_sweep=%s",
+	// LiveTaskCount includes completed records until cleanup. Only unfinished
+	// tasks can contribute to dispatch and queue quota scans.
+	tasks := s.UnfinishedTaskSummaries()
+	type group struct{ state, verb string }
+	counts := make(map[group]int)
+	var largest group
+	for _, t := range tasks {
+		key := group{t.State, t.Verb}
+		counts[key]++
+		if counts[key] > counts[largest] {
+			largest = key
+		}
+	}
+	return fmt.Sprintf("tasks=%d history_objects=%d history_entries=%d most=#%d:%d readers=%d clock=%d floor_lag=%d pending_waifs=%d pending_anon_gc=%d since_sweep=%s unfinished=%d largest=%s:%q:%d",
 		s.LiveTaskCount(), h.Objects, h.Entries, h.MostObject, h.MostEntries, h.Readers, h.Clock, h.Clock-h.Floor,
-		pendingWaifs, pendingAnon, sinceSweep.Round(time.Millisecond))
+		pendingWaifs, pendingAnon, sinceSweep.Round(time.Millisecond), len(tasks), largest.state, largest.verb, counts[largest])
 }
 
 // readHeapSample reads the Go runtime only, so it can run during a measure

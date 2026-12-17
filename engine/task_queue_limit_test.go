@@ -19,6 +19,47 @@ func taskQueueLimitStore(t *testing.T) *dbstore.Store {
 	return store
 }
 
+func TestForkQueueLimitSnapshotBoundary(t *testing.T) {
+	m := NewTaskManager()
+	tx := taskQueueLimitStore(t).DirectTxn()
+	count := 0
+	enqueue := func() {
+		count++
+		child := NewTask(int64(count), 0, 1000, 1)
+		child.Kind = task.TaskForked
+		child.SetState(task.TaskQueued)
+		m.RegisterTask(child)
+	}
+	if !m.withBackgroundQueueSlot(tx, 0, enqueue) || m.withBackgroundQueueSlot(tx, 0, enqueue) || count != 1 {
+		t.Fatalf("admitted %d tasks with quota one", count)
+	}
+}
+
+func BenchmarkForkQueueSlot(b *testing.B) {
+	s := dbstore.NewStore()
+	if err := s.Add(dbstore.NewObject(0, 0)); err != nil {
+		b.Fatal(err)
+	}
+	tx := s.DirectTxn()
+	limit := dbstore.NewProperty(types.NewInt(5000), 0, dbstore.PropRead|dbstore.PropWrite, false, true)
+	if code := tx.DefineProperty(0, "queued_task_limit", limit); code != types.E_NONE {
+		b.Fatal(code)
+	}
+	m := NewTaskManager()
+	for i := range 4096 {
+		child := NewTask(int64(i+1), 0, 1000, 1)
+		child.Kind = task.TaskForked
+		child.SetState(task.TaskQueued)
+		m.RegisterTask(child)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if !m.withBackgroundQueueSlot(tx, 0, func() {}) {
+			b.Fatal("quota unexpectedly full")
+		}
+	}
+}
+
 func TestConcurrentForkAndSuspendShareQueueLimit(t *testing.T) {
 	rt := NewRuntime(taskQueueLimitStore(t))
 	t.Cleanup(rt.Stop)
