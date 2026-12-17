@@ -149,7 +149,10 @@ func TestDispatchCommandKeepsWorkerThroughAdmission(t *testing.T) {
 	})
 }
 
-func TestDispatchRefundWhenInputBorrowsLastWorker(t *testing.T) {
+// A task that waited for its permit must use it. The only worker and the task's
+// room may both be taken by then, and the permit must neither wait for them nor
+// go back to a queue where longer tasks ask again every quantum.
+func TestGrantedTaskRunsWhileItsWorkerIsTaken(t *testing.T) {
 	rt := newRuntimeWithWorkerCount(newConflictTestStore(t), config.Options{AdmissionLimit: 1}, 1)
 	defer rt.Stop()
 	held, err := rt.enterInput(0, false)
@@ -163,36 +166,21 @@ func TestDispatchRefundWhenInputBorrowsLastWorker(t *testing.T) {
 	}
 	waitAdmission(t, rt, 1)
 	_, _ = rt.scheduler.runInput(AffinityKey{AffinityRoom, 1}, func(cpu *task.CPUWorker) (types.Result, error) {
+		if cpu == nil {
+			t.Error("the input did not take the worker")
+		}
 		held.Finish()
 		deadline := time.After(5 * time.Second)
-		for {
-			stats := rt.AdmissionStats()
-			if stats.Active == 0 && stats.Queued == 0 {
-				break
-			}
+		for readRootV(t, rt.store) != 42 {
 			select {
 			case <-rt.ScheduleChanged():
 			case <-deadline:
-				t.Errorf("worker unavailable but grant retained: %+v", stats)
+				t.Errorf("the granted task did not run: %+v", rt.AdmissionStats())
 				return types.Result{}, nil
 			}
 		}
-		if cpu == nil || readRootV(t, rt.store) == 42 {
-			t.Error("borrowed slot was not exclusive")
-		}
 		return types.Result{}, nil
 	})
-	if rt.DispatchReady() != 1 {
-		t.Fatal("refunded task lost its queue entry")
-	}
-	deadline := time.After(5 * time.Second)
-	for readRootV(t, rt.store) != 42 {
-		select {
-		case <-rt.ScheduleChanged():
-		case <-deadline:
-			t.Fatal("refunded task never published")
-		}
-	}
 }
 
 func BenchmarkDispatchPrincipalBacklog(b *testing.B) {

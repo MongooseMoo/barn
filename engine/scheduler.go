@@ -46,7 +46,7 @@ type scheduler struct {
 
 	// Dispatch and admitted inputs share these workers. Soft affinity can
 	// overflow, but the original hard fork lanes always exclude each other.
-	pool           []dispatchWorker
+	pool           []*dispatchWorker
 	rooms          map[types.ObjID]*affinityLane
 	affinity       func(*Task) AffinityKey
 	inFlight       int
@@ -93,12 +93,15 @@ func newWorkerScheduler(workerCount int, retryable func(*Task) bool, run func(*T
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &scheduler{workers: workerCount, retryable: retryable, run: run, work: make(chan workItem), ctx: ctx, cancel: cancel, lanesInFlight: make(map[any]bool),
 		inputClocks: make(chan struct{}, workerCount),
-		pool:        make([]dispatchWorker, workerCount),
+		pool:        make([]*dispatchWorker, workerCount),
 		rooms:       make(map[types.ObjID]*affinityLane),
 		backlog:     newBacklog(),
 		awaiting:    make(map[*Task]struct{}),
 		flights:     make(map[int64]*Task), yieldBarriers: make(map[*Task]int64)}
 	heap.Init(&s.waiting)
+	for i := range s.pool {
+		s.pool[i] = &dispatchWorker{}
+	}
 	for range workerCount {
 		s.wg.Add(1)
 		go s.worker()
@@ -409,7 +412,7 @@ func (d *dispatchWait) mark(now time.Time, reason int) {
 func (s *scheduler) markCapacityLocked(tasks []*Task, now time.Time) {
 	if metrics.RuntimeDiagnosticsEnabled() {
 		reason := dispatchCapacity
-		if s.inFlight < s.workers {
+		if s.runningLocked() < s.workers {
 			reason = dispatchAdmission
 		}
 		for _, t := range tasks {
@@ -529,7 +532,16 @@ func (s *scheduler) Dispatch(now time.Time, catalog []*Task, claim func(*Task) b
 // Only a pending command handoff reserves worker capacity. A background
 // waiter leaves that capacity available to unrelated principals.
 func (s *scheduler) workersFullLocked() bool {
-	return s.inFlight+s.commandWaiters >= s.workers
+	return s.runningLocked()+s.commandWaiters >= s.workers
+}
+
+// runningLocked counts the dispatched slices that are running. One paused at a
+// quantum occupies its worker but leaves the processor to others.
+func (s *scheduler) runningLocked() int {
+	if s.admission == nil {
+		return s.inFlight
+	}
+	return s.inFlight - min(s.inFlight, s.admission.Lent())
 }
 
 func (s *scheduler) dispatchFullLocked() bool {
@@ -609,9 +621,10 @@ func (s *scheduler) awaitAdmission(item dispatchItem, key admission.Key, start t
 	if key.Command {
 		s.commandWaiters--
 	}
-	l := s.rooms[item.key.ID]
-	full := s.workersFullLocked()
-	if err == nil && s.ctx.Err() == nil && !full && (l == nil || l.overflow(time.Now())) {
+	if err == nil && s.ctx.Err() == nil {
+		// It runs now even if its preferred room or every worker became busy
+		// while it waited. Handing the permit back would put it behind slices
+		// that ask again every quantum, again and again.
 		s.startLocked(item)
 		if wasFull && !s.dispatchFullLocked() {
 			// NextWake omitted timers while the request queue was full.
@@ -619,13 +632,6 @@ func (s *scheduler) awaitAdmission(item dispatchItem, key admission.Key, start t
 		}
 		s.mu.Unlock()
 		return
-	}
-	// An input may have taken the last worker or the preferred room.
-	// Never retain admission while waiting for a busy worker to yield.
-	if metrics.RuntimeDiagnosticsEnabled() {
-		defer slog.Debug("scheduler grant returned", "task_id", item.task.ID, "command", key.Command,
-			"capacity", full, "room", l != nil, "canceled", err != nil || s.ctx.Err() != nil,
-			"workers", s.inFlight, "waiters", s.commandWaiters, "wait_ns", item.wait.Nanoseconds())
 	}
 	defer metrics.ObserveRuntime(metrics.BackgroundAdmission, taskRuntimeIdentity(item.task), item.wait, 0)
 	scope.Finish()
@@ -635,11 +641,7 @@ func (s *scheduler) awaitAdmission(item dispatchItem, key admission.Key, start t
 	if item.task.GetState() == task.TaskQueued {
 		item.task.dispatchWait = item.delays
 		if item.delays != nil {
-			reason := dispatchLane
-			if full {
-				reason = dispatchCapacity
-			}
-			item.delays.mark(time.Now(), reason)
+			item.delays.mark(time.Now(), dispatchAdmission)
 		}
 		// The task never ran, so it keeps its turn.
 		item.task.backlogMark.sequence = item.sequence
@@ -820,7 +822,7 @@ func (s *scheduler) laneOf(t *Task) any {
 // heldLocked reports whether dispatched work in flight leaves no room for a
 // task in lane now. Only Dispatch occupies these slots.
 func (s *scheduler) heldLocked(lane any) bool {
-	return s.inFlight >= s.workers || (lane != nil && s.lanesInFlight[lane])
+	return s.runningLocked() >= s.workers || (lane != nil && s.lanesInFlight[lane])
 }
 
 // SetCatalog is configured at runtime construction, before dispatch starts.

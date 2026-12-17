@@ -137,6 +137,7 @@ type Controller struct {
 	paused                         int
 	inputHeld                      int // pausers whose first drain is over
 	waiting                        atomic.Int32
+	lent                           atomic.Int32 // preempted, for Lent
 	preemptions                    uint64
 	idle                           chan struct{}
 	backgroundIdle                 chan struct{}
@@ -513,6 +514,7 @@ func (c *Controller) grantLocked(key Key, p *principal, resume bool) *Reservatio
 	}
 	if resume {
 		c.preempted--
+		c.lent.Store(int32(c.preempted))
 	} else if key.drainsFirst() {
 		// A readmitted segment was counted when it first started.
 		if c.background == 0 {
@@ -523,6 +525,10 @@ func (c *Controller) grantLocked(key Key, p *principal, resume bool) *Reservatio
 	c.active++
 	return r
 }
+
+// Lent is how many invocations are paused at a quantum, waiting for their
+// reservation back. Each still has its VM and worker but is not running.
+func (c *Controller) Lent() int { return int(c.lent.Load()) }
 
 // Finish replaces the dispatch estimate with measured execution occupancy.
 // Gate wait is retained separately. A zero elapsed duration cancels an unstarted
@@ -542,6 +548,7 @@ func (r *Reservation) preempt(elapsed, gateWait time.Duration) *Request {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.preempted++
+	c.lent.Store(int32(c.preempted))
 	c.preemptions++
 	q := c.enqueueLocked(r.key, true)
 	q.began = r.began
