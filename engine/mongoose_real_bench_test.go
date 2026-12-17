@@ -53,6 +53,7 @@ package engine
 //                             commands, collect, and log memory again
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	_ "embed"
@@ -651,6 +652,7 @@ func TestPlayerArrival(t *testing.T) {
 // many slices. Only its initial fork dispatch has the original due time,
 // and completion in this window can include work started during warmup.
 type forkService struct {
+	work   map[programmerVerb]*verbWork // background slices in the window
 	mu     sync.Mutex
 	active bool
 	byVerb map[string]*forkSample
@@ -682,7 +684,25 @@ func (s *forkService) observe(rt *Runtime) {
 		s.byVerb[name] = &forkSample{}
 		s.byVerb["restored/"+name] = &forkSample{}
 	}
-	run := rt.scheduler.runAdmitted
+	s.work = make(map[programmerVerb]*verbWork)
+	inner := rt.scheduler.runAdmitted
+	run := func(t *Task, cpu *taskpkg.CPUWorker, scope *admission.Scope, wait time.Duration) error {
+		key, start := workOf(t), time.Now()
+		err := inner(t, cpu, scope, wait)
+		elapsed := time.Since(start)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.active {
+			w := s.workFor(key)
+			w.slices++
+			w.wall += elapsed
+			w.longest = max(w.longest, elapsed)
+			if state := t.GetState(); state == taskpkg.TaskCompleted || state == taskpkg.TaskKilled {
+				w.finished++
+			}
+		}
+		return err
+	}
 	rt.scheduler.runAdmitted = func(t *Task, cpu *taskpkg.CPUWorker, scope *admission.Scope, wait time.Duration) error {
 		sample := s.sample(t)
 		if sample == nil {
@@ -717,6 +737,75 @@ func (s *forkService) observe(rt *Runtime) {
 	}
 }
 
+// programmerVerb is background work by whom it is charged to. Each programmer
+// has its own admission slots and queue limit, so a programmer whose queue
+// grows refuses work however far behind or ahead the others are.
+type programmerVerb struct {
+	programmer int64
+	verb       string
+}
+
+type verbWork struct {
+	slices, finished, waiting int
+	wall, longest, oldest     time.Duration // wall includes time paused for other work
+}
+
+func workOf(t *Task) programmerVerb {
+	return programmerVerb{backgroundAdmissionKey(t).Principal, t.VerbName}
+}
+
+func (s *forkService) workFor(key programmerVerb) *verbWork {
+	if s.work[key] == nil {
+		s.work[key] = &verbWork{}
+	}
+	return s.work[key]
+}
+
+// reportProgrammers logs the programmers with the most waiting and the verbs
+// that fill their slots. The caller holds no lock and has ended the window.
+func (s *forkService) reportProgrammers(t *testing.T, rt *Runtime, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, f := range rt.taskManager.Unfinished() {
+		if due, _, _ := f.SchedulingSnapshot(); f.IsForked && f.ForkNotStarted() && !due.After(now) {
+			w := s.workFor(workOf(f))
+			w.waiting++
+			w.oldest = max(w.oldest, now.Sub(due))
+		}
+	}
+	totals := make(map[int64]*verbWork)
+	verbs := make(map[int64][]programmerVerb)
+	for key, w := range s.work {
+		sum := totals[key.programmer]
+		if sum == nil {
+			sum = &verbWork{}
+			totals[key.programmer] = sum
+		}
+		sum.slices += w.slices
+		sum.finished += w.finished
+		sum.waiting += w.waiting
+		sum.wall += w.wall
+		verbs[key.programmer] = append(verbs[key.programmer], key)
+	}
+	programmers := slices.Collect(maps.Keys(totals))
+	slices.SortFunc(programmers, func(a, b int64) int {
+		return cmp.Or(totals[b].waiting-totals[a].waiting, cmp.Compare(totals[b].wall, totals[a].wall))
+	})
+	for _, programmer := range programmers[:min(len(programmers), 6)] {
+		sum := totals[programmer]
+		t.Logf("programmer #%d slices=%d finished=%d waiting=%d wall=%s", programmer, sum.slices, sum.finished, sum.waiting, sum.wall.Round(time.Millisecond))
+		keys := verbs[programmer]
+		slices.SortFunc(keys, func(a, b programmerVerb) int {
+			return cmp.Or(s.work[b].waiting-s.work[a].waiting, cmp.Compare(s.work[b].wall, s.work[a].wall))
+		})
+		for _, key := range keys[:min(len(keys), 7)] {
+			w := s.work[key]
+			t.Logf("programmer #%d   %-24s slices=%d finished=%d waiting=%d oldest=%s wall=%s longest=%s", programmer, key.verb, w.slices, w.finished, w.waiting,
+				latStr(w.oldest), w.wall.Round(time.Millisecond), latStr(w.longest))
+		}
+	}
+}
+
 func (s *forkSample) note(counts *map[string]int, what string) {
 	if *counts == nil {
 		*counts = make(map[string]int)
@@ -730,6 +819,7 @@ func (s *forkService) begin() {
 	for _, sample := range s.byVerb {
 		*sample = forkSample{}
 	}
+	clear(s.work)
 	s.active = true
 }
 
@@ -738,6 +828,7 @@ func (s *forkService) end(t *testing.T, rt *Runtime) {
 	s.active = false
 	s.mu.Unlock()
 	now := time.Now()
+	s.reportProgrammers(t, rt, now)
 	for _, f := range rt.taskManager.Unfinished() {
 		if sample := s.sample(f); sample != nil && f.ForkNotStarted() {
 			due, _, _ := f.SchedulingSnapshot()
