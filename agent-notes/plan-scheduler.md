@@ -7,7 +7,7 @@ Astra's notes are leads, read and checked, neither ignored nor believed (Q).
 ## Outcomes
 
 - [ ] Ready index: readiness updated on task transitions, with no scan of every unfinished task. The old scan stays in tests as the judge of winners and order.
-- [ ] Fork lock: the queue insertion leaves the world-wide quota lock, with the quota still exact.
+- [x] Fork lock: the queue insertion leaves the world-wide quota lock, with the quota still exact. | Evidence: TestForkReleasesQueueLimitBeforeWaitingForScheduler failed on the old code (quota lock held while a fork waits for the scheduler) and passed three runs with the fix, alongside the fork and queue limit tests. No throughput measured yet.
 - [ ] Both together at 64 players hold the higher rate in the long run with no failed commands and no growing delivery backlog.
 - [ ] Workers and admission agree, so a granted turn runs.
 - [ ] Bounded bypass for commands, physics and deliveries.
@@ -17,7 +17,7 @@ Astra's notes are leads, read and checked, neither ignored nor believed (Q).
 
 ## State
 
-Branch perf/ready-index from master after #2332 merged. No code changed yet. Astra's nine PRs (#2320, #2321, #2322, #2325, #2327 to #2331) are merged on GitHub. Their measurements are unverified.
+Branch perf/ready-index from master after #2332 merged. The fork lock half is committed (engine/task_factory.go registerForkedTask and publishQueuedTask, engine/task_runtime.go drainForks). The ready index is not written. Astra's nine PRs (#2320, #2321, #2322, #2325, #2327 to #2331) are merged on GitHub. Their measurements are unverified.
 
 Read in this tree: every scheduling entry point (Dispatch, Ready, ReadyBatch, NextWake) takes taskManager.Unfinished(), a fresh copy of the whole unfinished map, then loops over it under s.mu.
 
@@ -33,10 +33,17 @@ Read in this tree: every scheduling entry point (Dispatch, Ready, ReadyBatch, Ne
 
 Build the two halves together, because faster forks need faster delivery.
 
+Ready index design:
+
+- Task transitions mark the task dirty under a leaf lock. Each selection reclassifies only dirty tasks. The sources are notifyScheduleLocked, setReadierLocked, SetVM, and a readier's execution lease, which changes its children.
+- Sleeping tasks sit in a timer heap keyed by wake time. Indefinite waits are in no queue.
+- Ready tasks sit in one FIFO per admission key. Selection merges the FIFO heads by command first, then service ledger, then admission sequence. This is the order Order's stable sort gives over the whole ready list now.
+- A task's admission key can change while it waits, because holdsCommand follows its readier. A readier change must re-key it without losing its sequence.
+
 ## Surprises
 
 engine/task_manager.go withBackgroundQueueSlot runs enqueue while holding queueAdmission, and scheduler Enqueue needs s.mu, which the scans hold.
 
 ## Next step
 
-Trace each write that changes readiness to its notification, then write the index with the old scan as its test judge.
+Write the index beside the old scan, run both on identical randomized event streams in a test, then switch Dispatch and NextWake to it.
