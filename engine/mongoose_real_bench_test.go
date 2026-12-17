@@ -73,6 +73,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/MongooseMoo/barn/builtins"
@@ -526,7 +527,7 @@ func syntheticResidents(t *testing.T, store *dbstore.Store, count int) []types.O
 		}
 	}
 	players := make([]types.ObjID, count)
-	for i := range players {
+	for i, attempt := 0, 1; i < count; {
 		tx := store.BeginSnapshot(0)
 		check := func(op string, ec types.ErrorCode) {
 			if ec != types.E_NONE {
@@ -543,14 +544,26 @@ func syntheticResidents(t *testing.T, store *dbstore.Store, count int) []types.O
 		check("set player flag", tx.SetObjectFlag(player, dbstore.FlagUser, true))
 		check("set home", tx.SetPropertyValue(player, "home", types.NewObj(room)))
 		check("place player", tx.MoveObject(player, room, 0))
-		check("commit", tx.Commit())
+		// Restored tasks already run during setup. If another writer won
+		// validation, rebuild the unpublished pair on a fresh snapshot.
+		ec = tx.Commit()
+		if ec != types.E_NONE && tx.ValidationFailed() && attempt < maxConflictRetryAttempts {
+			tx.Release()
+			t.Logf("synthetic resident %d: validation conflict on attempt %d (%s)", i+1, attempt, ec)
+			attempt++
+			continue
+		}
+		check("commit", ec)
 		tx.Release()
 		players[i] = player
+		i++
+		attempt = 1
 	}
 	return players
 }
 
-func TestSyntheticResidents(t *testing.T) {
+func syntheticResidentStore(t *testing.T) *dbstore.Store {
+	t.Helper()
 	store := dbstore.NewStore()
 	playerClass := dbstore.NewObjectBuilder(410)
 	playerClass.SetProperty("home", dbstore.NewProperty(types.NewObj(types.ObjNothing), 410, 0, false, true))
@@ -559,6 +572,35 @@ func TestSyntheticResidents(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	return store
+}
+
+func TestSyntheticResidentsDuringAllocation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := syntheticResidentStore(t)
+		id := store.NextID()
+		grant, err := store.AcquireExclusive(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			defer grant.Release()
+			// Occupy the proposed player ID after the pair is staged,
+			// while its commit waits for our grant.
+			synctest.Wait()
+			if err := store.Add(dbstore.NewObjectBuilder(id).Build()); err != nil {
+				t.Error(err)
+			}
+		}()
+		players := syntheticResidents(t, store, 1)
+		if len(players) != 1 || players[0] == id || !slices.Equal(store.Players(), players) {
+			t.Fatalf("resident %v collided with #%d or leaked a player", players, id)
+		}
+	})
+}
+
+func TestSyntheticResidents(t *testing.T) {
+	store := syntheticResidentStore(t)
 	players := syntheticResidents(t, store, 3)
 	if len(players) != 3 || !slices.Equal(store.Players(), players) {
 		t.Fatalf("synthetic roster %v, registered %v", players, store.Players())
