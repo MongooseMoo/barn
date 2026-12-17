@@ -11,7 +11,7 @@ Astra's notes are leads, read and checked, neither ignored nor believed (Q).
 - [ ] Both together at 64 players hold the higher rate in the long run with no failed commands and no growing delivery backlog.
 - [ ] Deliveries and physics keep up with commands at the live limit of one slot per programmer, with no failed say. In progress, see State.
 - [ ] Order. Next after this branch is measured (Q, 2026-12-17: "isn't 90% of the problem... the order at which the scheduler picks up the tasks?"). Choose what runs beside what by observed collisions, and finish paused work before starting new work, with a limit on skips.
-- [ ] Workers and admission agree, so a granted turn runs.
+- [ ] Workers and admission agree, so a granted turn runs. Built at "Run a task once its permit is granted"; engine tests pass, also with -race. Gain not established, see the granted row.
 - [ ] Bounded bypass for commands, physics and deliveries.
 - [ ] Avoidable conflicts removed, then per-key prediction, selective admission and recovery.
 - [ ] 32-player slowdown, first @go tick exhaustion and @who failures.
@@ -32,6 +32,11 @@ Branch perf/ready-index, nothing pushed. Built so far:
 - task.State.forkRow: an unstarted fork keeps its queued_tasks() row until it changes.
 - engine/queued_index.go: waiting forks by programmer. The fork quota and queued_tasks() visit only what they ask about.
 - Cleanup visits only tasks that finished since the last cleanup.
+- Backlog lanes are per admission key and room (backlogKey), so a busy room's queue is skipped as a whole. BenchmarkDispatchCrowdedRoom with 5000 waiting: 675656 to 8959 ns per pass.
+- scheduler.inbox: a fork is queued without the scheduler lock. Unchanged waiters stay out of dispatch passes (awaiting, the timer heap).
+- Request.began: of one programmer's paused slices, the one that began first goes on first.
+- A granted permit is always used: startLocked adds a worker when all are occupied, and workersFullLocked counts only slices that are running, not paused ones (Controller.Lent).
+- The gameplay benchmark reports each programmer's slot use and queue ("programmer #N" lines).
 
 A temporary slot probe is in git stash ("slot probe, temporary"). It is never to be committed.
 
@@ -52,6 +57,18 @@ A temporary slot probe is in git stash ("slot probe, temporary"). It is never to
 | cleanup | 8 | 451 | 12.1 | 1274 | 1456 | 0.5% |
 | queued index | 8 | 570 | 5.5 | 5459 | 2606 | 0.5% |
 | queued index | 32 | 848 | 14.3 | 9526 | 1462 | 6.4% |
+| crowded room | 8 | 657 | 5.5 | 5224 | 2641 | 0.43% |
+| crowded room | 32 | 977 | 14.9 | 11257 | 1741 | 4.2% |
+| inbox | 8 | 582 | 7.1 | 2732 | 4940 | 0.38% |
+| inbox | 32 | 811 | 18.1 | 8446 | 2164 | 4.39% |
+| resume order | 8 | 569 | 6.0 | 5031 | 4726 | 0.26% |
+| resume order | 32 | 838 | 18.8 | 8977 | 2109 | 0.30% |
+| one fork per verb (dropped) | 8 | 565 | 5.7 | 5842 | 5957 | 0.32% |
+| one fork per verb (dropped) | 32 | 865 | 15.7 | 11010 | 2397 | 0.09% |
+| granted | 8 | 585 | 6.4 | 4609 | 4936 | 0.41% |
+| granted | 32 | 775 | 22.8 | 5921 | 2530 | 1.63% |
+
+Limit 2, same conditions: queued index 8 players 882/s, 0 failed, 5329 deliveries; crowded room 8 players 943/s, 54 failed, 5084, and 32 players 941/s, 11320 failed, 1023; inbox 8 players 846/s, 0 failed, 5604, and 32 players 867/s, 10048 failed, 1052. Queued index at 8 players: limit 4 gave 880/s, 4203 failed, 3450; limit 16 gave 502/s, 2884 failed, 733.
 
 Commands/s counts successes only, but a failed say is quick, so a run with many failures leaves more time for other commands. Compare deliveries first. There is no master run at this limit yet: base.test lacks the setting.
 
@@ -60,6 +77,9 @@ Commands/s counts successes only, but a failed say is quick, so a run with many 
 - What held each delivery's slot was not its MOO code (about 2 ms) but waiting for server-wide locks. Sampling the stacks of running :_head tasks found most of them in withBackgroundQueueSlot, where every fork counted about 5000 tasks under one lock once the server had 5000. BenchmarkForkQueueSlot with 9000 waiting forks of two programmers: 533562 ns before, 682 ns after.
 - #59:task_valid calls queued_tasks() as $no_one, who sees almost nothing, and #9655:wake calls it in a nested loop. It visited every task each time.
 - Ordering bug, in master too: when a command ended, its delivery lost command priority and went to the front of the background line, so the newest ran first and old ones starved. Fixed by the place in line.
+
+- What makes say fail: #410:do_say line 24 forks as its owner #2, and #2 has 5000 tasks waiting, so the fork raises E_QUOTA. The failing queue is #2's, not the delivery queue of #13505. Forks of #0:server_started held #2's single slot for about 27 of 30 s while do_say's forks, about 1.5 ms each, waited up to 43 s. #0:handle_uncaught_error forks as #2 as well, so it fails too.
+- The dispatcher held the scheduler lock for about 28 of 55 s before the inbox change.
 
 Disproved:
 
@@ -103,6 +123,6 @@ WakeParallel.db, synthetic residents, 15 s warmup, 30 s measured, order base new
 
 ## Next step
 
-1. Find what still fills #13505's slot (about 11 ms per delivery) and why set_wakeup completes 6 or 7 of about 60.
+1. #2's slot went back to a paused slice 1506 times while its new tasks waited and had used no more service. Find which rule does that (a command key fixed at slice start, or a pause), then fix it.
 2. Master at the same limit: carry the benchmark change into ready-index-base without committing it there. Paired runs at 8, 32 and 64.
 3. Full tests, staticcheck, golangci-lint and conformance, then the PR.
