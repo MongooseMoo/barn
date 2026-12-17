@@ -116,6 +116,10 @@ func (o Options) FeatureMap() map[string]any {
 func (o Options) FeatureNames() []string {
 	features := []string{
 		"64bit",
+		// A scheduler capability, independent of worker count. A MOO can
+		// yield between claiming a batch and executing its callbacks to
+		// avoid replaying them when a concurrent task changes the queue.
+		"parallel_tasks",
 	}
 	if o.OutboundNetwork {
 		features = append(features, FeatureOutboundNetwork)

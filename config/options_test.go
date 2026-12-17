@@ -129,6 +129,9 @@ func TestFeatureNames(t *testing.T) {
 	}
 
 	off := Options{OutboundNetwork: false}.FeatureNames()
+	if !contains(on, "parallel_tasks") || !contains(off, "parallel_tasks") {
+		t.Fatalf("parallel task support must be independent of networking: on=%v off=%v", on, off)
+	}
 	if contains(off, FeatureOutboundNetwork) {
 		t.Fatalf("disabled feature names %v unexpectedly include %s", off, FeatureOutboundNetwork)
 	}
