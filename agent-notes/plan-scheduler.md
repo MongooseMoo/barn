@@ -23,7 +23,9 @@ Astra's notes are leads, read and checked, neither ignored nor believed (Q).
 
 ## State
 
-Branch perf/ready-index, nothing pushed. Built so far:
+PR #2333 (perf/ready-index) is merged. perf/scheduler-followup holds what came after: cheaper dispatch passes, finishing long paused tasks before starting more, and the physics backlog report.
+
+In #2333:
 
 - engine/parked_index.go: sleeping tasks are out of scheduling scans.
 - engine/backlog.go: ready tasks wait in one queue per admission key and are looked at again only after a change. Each keeps its laneOf answer while it waits.
@@ -136,9 +138,18 @@ WakeParallel.db, synthetic residents, 15 s warmup, 30 s measured, order base new
 - Goroutine labels naming the verb are set only while a CPU profile runs.
 - TestBuiltinExecOutputQuota fails under -race on this Windows machine on master too.
 
+## After #2333, all at two slots
+
+- backlog.each asked for every task it visited whether its programmer was full, under the scheduler lock. Full programmers are now left out before sorting. 32 players: 704 to 902/s, deliveries 4053 to 4987, failed 259 to 144.
+- Sharing a slot between new and paused tasks left about 70 physics wakeups open at once (35 min of task time in 30 s), each an open transaction. A programmer whose tasks mostly outlast a quantum now finishes the paused ones first (principal.overrun). TestLongTasksFinishBeforeMoreBegin: 49 open before, at most 2 after. 32 players: 864/s, 0 failed, retry waste 45 min to 4 min.
+- Counting finished wakeups misleads, because one wakeup fires every event due by then. A probe counted fire_transition calls that committed in 60 s: 664 before this change, 778 after; oldest overdue event 56 s before, 27 s after.
+- Half of the physics slices that reach commit lose (182 won, 181 lost in one run). Losers are stale on 24 to 53 keys each, and wakeups of eight or more engines meet on the parts of one thermal network (network_state of #66775, #66778, #66786, #66788, #66789). They are serial in any order.
+- The 0.2 s batch in #9655:wake line 105 is not the cause: 0.05 s fired 714 and 0.02 s fired 553. Tried with BARN_MONGOOSE_MOO_PATCH only; the live verb is unchanged.
+- At the 5000 limit the fork quota check still visits every task that is not a waiting fork (backgroundQueueFull). Deliveries at 32 players wait on it and on the scheduler lock taken when a slice ends (releaseTaskExecution).
+
 ## Next step
 
-1. PR for this branch, CI green, merged.
-2. Physics: set_wakeup still runs 20 to 27 s late in every build, master included. It is CPU-heavy MOO work charged to #69057. Find what a wake computes and make it cheaper, then collision-aware order.
+1. PR for perf/scheduler-followup once the paired runs are in.
+2. Physics cost: one event holds a slot for 75 to 150 ms. Read what settle_network and network_temperature of #9655 do per event, and whether every member of a network solves the whole network again.
 3. Cost of one delivery and one do_say, so 32 players without think time keep up.
 4. The rest of the outcomes above.
