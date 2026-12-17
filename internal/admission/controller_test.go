@@ -575,3 +575,223 @@ func TestPauseAdmitsInputWhileBackgroundDrainsThenHoldsIt(t *testing.T) {
 		t.Fatalf("leak=%+v", got)
 	}
 }
+
+// Loops that use up quantum after quantum must not make each short task of the
+// same programmer wait for all of them, nor may short tasks shut them out.
+func TestShortTasksShareTurnsWithLongLoops(t *testing.T) {
+	c := New(Options{Limit: 4, PrincipalLimit: 1})
+	key := Key{Principal: 10, Class: Background}
+	running, err := c.Acquire(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loops := make([]*Request, 0, 11)
+	for range 10 {
+		loops = append(loops, c.enqueueForTest(key, true))
+	}
+	waiting := make([]*Request, 4)
+	for i := range waiting {
+		waiting[i] = c.Enqueue(key)
+	}
+	var loopTime, shortTime time.Duration
+	shorts := 0
+	runningLoop := true
+	for range 2000 {
+		if runningLoop {
+			loops = append(loops, running.preempt(Quantum, 0))
+			loopTime += Quantum
+		} else {
+			running.Finish(2*time.Millisecond, 0)
+			shortTime += 2 * time.Millisecond
+			shorts++
+			// The dispatcher keeps a few new tasks waiting per programmer.
+			waiting = append(waiting, c.Enqueue(key))
+		}
+		if len(waiting[0].ready) > 0 {
+			running, runningLoop = <-waiting[0].ready, false
+			waiting = waiting[1:]
+			continue
+		}
+		granted := slices.IndexFunc(loops, func(q *Request) bool { return len(q.ready) > 0 })
+		if granted < 0 {
+			t.Fatal("nothing was granted")
+		}
+		running, runningLoop = <-loops[granted].ready, true
+		loops = slices.Delete(loops, granted, granted+1)
+	}
+	// An even split, less the turn in four that goes to the oldest request.
+	if share := float64(shortTime) / float64(shortTime+loopTime); share < 0.3 || share > 0.6 {
+		t.Errorf("short tasks got %.0f%% of the time (%d tasks, loops %v), want 30%% to 60%%", 100*share, shorts, loopTime)
+	}
+}
+
+func (c *Controller) enqueueForTest(key Key, resume bool) *Request {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.preempted++
+	return c.enqueueLocked(key, resume)
+}
+
+// Paused segments keep their transactions open. With one slot between them, the
+// first to begin must go on before a later one, or all of them stay open for as
+// long as they take together. Short tasks still get their turns meanwhile.
+func TestPausedSegmentsGoOnInTheOrderTheyBegan(t *testing.T) {
+	c := New(Options{Limit: 4, PrincipalLimit: 1})
+	key := Key{Principal: 10, Class: Background}
+	running, err := c.Acquire(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const loops, quanta = 6, 20
+	id, next := 0, 1
+	fresh := map[int]*Request{}
+	for i := 1; i < loops; i++ {
+		fresh[i] = c.Enqueue(key)
+	}
+	paused, used := map[int]*Request{}, map[int]int{}
+	var finished []int
+	for len(finished) < loops {
+		if used[id]++; used[id] == quanta {
+			running.Finish(Quantum, 0)
+			finished = append(finished, id)
+		} else {
+			paused[id] = running.preempt(Quantum, 0)
+		}
+		granted := false
+		if q := fresh[next]; q != nil && len(q.ready) > 0 {
+			running, id, granted = <-q.ready, next, true
+			next++
+		}
+		for other, q := range paused {
+			if len(q.ready) == 0 {
+				continue
+			}
+			for earlier := range paused {
+				if earlier < other {
+					t.Errorf("task %d went on while task %d, begun before it, was paused", other, earlier)
+				}
+			}
+			running, id, granted = <-q.ready, other, true
+			delete(paused, other)
+			break
+		}
+		if !granted && len(finished) < loops {
+			t.Fatal("nothing was granted")
+		}
+	}
+	if !slices.IsSorted(finished) {
+		t.Errorf("finished in order %v, want the order they began", finished)
+	}
+}
+
+// A paused slice that stays behind an earlier one grows older than any other
+// request. The turn kept for old requests must not go to the earlier slice
+// each time, or tasks that have not started get almost no service.
+func TestNewTasksShareTheSlotWithSeveralPausedSegments(t *testing.T) {
+	c := New(Options{Limit: 4, PrincipalLimit: 1})
+	key := Key{Principal: 10, Class: Background}
+	first, err := c.Acquire(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := c.Enqueue(key)
+	paused := []*Request{first.preempt(Quantum, 0)}
+	for len(second.ready) == 0 {
+		paused[0] = (<-paused[0].ready).preempt(Quantum, 0)
+	}
+	paused = append(paused, (<-second.ready).preempt(Quantum, 0))
+	var fresh []*Request
+	for range 4 {
+		fresh = append(fresh, c.Enqueue(key))
+	}
+	// Work of another programmer moves the grant count on, as on a server.
+	other := Key{Principal: 11, Class: Background}
+	var long, short time.Duration
+	for range 2000 {
+		if r, err := c.Acquire(t.Context(), other); err != nil {
+			t.Fatal(err)
+		} else {
+			r.Finish(time.Millisecond, 0)
+		}
+		granted := false
+		for i, q := range paused {
+			if len(q.ready) != 0 {
+				paused[i] = (<-q.ready).preempt(Quantum, 0)
+				long += Quantum
+				granted = true
+				break
+			}
+		}
+		for i := 0; !granted && i < len(fresh); i++ {
+			if len(fresh[i].ready) != 0 {
+				r := <-fresh[i].ready
+				fresh[i] = c.Enqueue(key)
+				r.Finish(time.Millisecond, 0)
+				short += time.Millisecond
+				granted = true
+			}
+		}
+		if !granted {
+			t.Fatal("nothing was granted")
+		}
+	}
+	if short < long*2/3 {
+		t.Errorf("new tasks got %v of service while paused ones got %v, want about the same", short, long)
+	}
+}
+
+// Work that has been due for a long time does not start waiting again when it
+// finally asks for a permit.
+func TestWorkAgesFromWhenItCameDue(t *testing.T) {
+	grantsUntil := func(overdue bool) int {
+		c := New(Options{Limit: 1})
+		late := Key{Principal: 10, Class: Background}
+		r, err := c.Acquire(t.Context(), late)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Finish(time.Second, 0) // it now ranks behind every player
+		since := c.Grants()
+		player := func(i int) Key { return Key{Principal: int64(100 + i%8), Class: Input} }
+		running, err := c.Acquire(t.Context(), player(0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var waiting []*Request
+		for i := range 8 {
+			waiting = append(waiting, c.Enqueue(player(i)))
+		}
+		next := func() *Reservation {
+			for i, q := range waiting {
+				if len(q.ready) != 0 {
+					r := <-q.ready
+					waiting[i] = c.Enqueue(player(i))
+					return r
+				}
+			}
+			return nil
+		}
+		for range 50 {
+			running.Finish(time.Millisecond, 0)
+			running = next()
+		}
+		if !overdue {
+			since = c.Grants()
+		}
+		_, q := c.acquireOrEnqueue(late, since)
+		for n := 1; n < 100; n++ {
+			running.Finish(time.Millisecond, 0)
+			if len(q.ready) != 0 {
+				return n
+			}
+			running = next()
+		}
+		return 100
+	}
+	if n := grantsUntil(true); n > 1 {
+		t.Errorf("overdue work waited for %d grants, want the next one", n)
+	}
+	if n := grantsUntil(false); n < 2 {
+		t.Errorf("new work went ahead of players after %d grants", n)
+	}
+}

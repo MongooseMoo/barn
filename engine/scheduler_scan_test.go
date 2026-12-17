@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MongooseMoo/barn/internal/admission"
 	"github.com/MongooseMoo/barn/types"
 	"github.com/MongooseMoo/barn/vm"
 )
@@ -64,6 +65,39 @@ func BenchmarkDispatchFullPool(b *testing.B) {
 	for i := range catalog {
 		job := testTask(int64(i+1), now)
 		job.IsForked = true
+		job.ForkInfo = &types.ForkInfo{ThisObj: types.ObjID(i + 1), Verb: "set_wakeup"}
+		job.SetVM(&vm.VM{})
+		catalog[i] = job
+		s.Enqueue(job)
+	}
+	claim := (*Task).ReserveAdmission
+	done := func(schedulerResult) {}
+	if n := s.Dispatch(now, catalog, claim, done); n != s.workers {
+		b.Fatalf("started %d, want full pool", n)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if n := s.Dispatch(now, catalog, claim, done); n != 0 {
+			b.Fatalf("started %d", n)
+		}
+	}
+}
+
+// The runtime's own ordering, over a backlog shared by several programmers.
+func BenchmarkDispatchFullPoolOrdered(b *testing.B) {
+	release := make(chan struct{})
+	s := newScheduler(32, taskIsConflictRetryable, func(*Task) error { <-release; return nil })
+	defer s.Stop()
+	defer close(release)
+	s.SetLane(forkFirstRunLane)
+	controller := admission.New(admission.Options{Limit: 32})
+	s.SetOrdering(func(tasks []*Task) { orderByAdmission(controller, tasks) })
+	now := time.Now()
+	catalog := make([]*Task, 5000)
+	for i := range catalog {
+		job := testTask(int64(i+1), now)
+		job.IsForked = true
+		job.Programmer = types.ObjID(i%8 + 10)
 		job.ForkInfo = &types.ForkInfo{ThisObj: types.ObjID(i + 1), Verb: "set_wakeup"}
 		job.SetVM(&vm.VM{})
 		catalog[i] = job
@@ -170,6 +204,7 @@ func TestSchedulingScansDoNotLockDelayedForksThatAreNotDue(t *testing.T) {
 	for _, queued := range catalog {
 		s.Enqueue(queued)
 	}
+	received(s) // a pass takes an arrival's lock once, to read its deadline
 
 	second.Mu.Lock()
 	third.Mu.Lock()

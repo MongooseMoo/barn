@@ -562,7 +562,7 @@ return child;
 	if len(queued.CreatedForks) != 0 {
 		t.Fatalf("created forks after failed post-yin commit = %#v, want none", queued.CreatedForks)
 	}
-	for _, child := range s.taskManager.GetQueuedTasks() {
+	for _, child := range s.taskManager.GetQueuedTasks(nil) {
 		if child.Owner == owner {
 			return
 		}
@@ -674,7 +674,7 @@ return child;
 	if len(queued.CreatedForks) != 0 {
 		t.Fatalf("created forks after conflict = %#v, want none", queued.CreatedForks)
 	}
-	for _, task := range s.taskManager.GetQueuedTasks() {
+	for _, task := range s.taskManager.GetQueuedTasks(nil) {
 		if task.Owner == owner {
 			t.Fatalf("conflicted fork task %d remained queued", task.ID)
 		}

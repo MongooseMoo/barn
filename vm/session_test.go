@@ -19,6 +19,6 @@ func newTestSessionWithTaskManager(registry *builtins.Registry) *builtins.Sessio
 type emptyTaskHost struct{}
 
 func (emptyTaskHost) GetAllTasks() []*task.State                   { return nil }
-func (emptyTaskHost) GetQueuedTasks() []*task.State                { return nil }
+func (emptyTaskHost) GetQueuedTasks(*types.ObjID) []*task.State    { return nil }
 func (emptyTaskHost) FindTaskState(int64) *task.State              { return nil }
 func (emptyTaskHost) FindReadingTaskState(types.ObjID) *task.State { return nil }

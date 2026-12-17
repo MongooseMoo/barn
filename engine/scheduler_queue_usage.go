@@ -39,6 +39,16 @@ func (s *scheduler) refreshBackgroundQueueUsageLocked(ready []*Task) {
 		entry.waiting = 0
 	}
 	var newQueues map[types.ObjID]int
+	for owner, waiting := range s.backlog.owners {
+		if entry := s.backgroundUsage[owner]; entry != nil {
+			entry.waiting += waiting
+		} else {
+			if newQueues == nil {
+				newQueues = make(map[types.ObjID]int)
+			}
+			newQueues[owner] += waiting
+		}
+	}
 	for _, t := range ready {
 		if owner, ok := t.BackgroundQueueOwner(); ok {
 			if entry := s.backgroundUsage[owner]; entry != nil {

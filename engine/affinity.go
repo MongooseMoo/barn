@@ -102,16 +102,18 @@ type dispatchWorker struct {
 }
 
 type dispatchItem struct {
-	delays *dispatchWait
-	scope  *admission.Scope
-	wait   time.Duration
-	task   *Task
-	lane   any
-	flight int64
-	key    AffinityKey
-	claim  func(*Task) bool
-	done   func(schedulerResult)
-	input  *commandRequest
+	delays   *dispatchWait
+	scope    *admission.Scope
+	wait     time.Duration
+	task     *Task
+	lane     any
+	flight   int64
+	sequence int64  // the place to restore if the grant is returned
+	due      uint64 // backlogMark.due
+	key      AffinityKey
+	claim    func(*Task) bool
+	done     func(schedulerResult)
+	input    *commandRequest
 }
 
 func (s *scheduler) keyOf(t *Task) AffinityKey {
@@ -123,13 +125,20 @@ func (s *scheduler) keyOf(t *Task) AffinityKey {
 
 // startLocked assigns an idle worker to the lane before publishing work.
 // An idle neighbor takes the lane if its usual worker is occupied. Because
-// assignment and release both hold mu, only overflow can split a lane.
+// assignment and release both hold mu, only overflow can split a lane. When
+// every worker is occupied it adds one: admission bounds how many slices run,
+// and the others are paused.
 func (s *scheduler) startLocked(item dispatchItem) {
-	idx := int(uint64(item.key.ID) % uint64(s.workers))
-	for s.pool[idx].busy {
-		idx = (idx + 1) % s.workers
+	idx := int(uint64(item.key.ID) % uint64(len(s.pool)))
+	for tried := 0; s.pool[idx].busy; tried++ {
+		if tried == len(s.pool) {
+			idx = len(s.pool)
+			s.pool = append(s.pool, &dispatchWorker{})
+			break
+		}
+		idx = (idx + 1) % len(s.pool)
 	}
-	w := &s.pool[idx]
+	w := s.pool[idx]
 	if w.work == nil {
 		w.work = make(chan dispatchItem, 1)
 		s.wg.Add(1)

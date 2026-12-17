@@ -1,7 +1,8 @@
 package builtins
 
 import (
-	"sort"
+	"cmp"
+	"slices"
 
 	"github.com/MongooseMoo/barn/config"
 	dbstore "github.com/MongooseMoo/barn/db/store"
@@ -32,14 +33,14 @@ func builtinQueuedTasks(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 	defer ctx.StoreTxn.ObserveTaskQueue()()
-	tasks := mgr.GetQueuedTasks()
 	var programmer *types.ObjID
 	if !ctx.IsWizard {
 		programmer = &ctx.Programmer
 	}
-	var snapshots []task.QueuedTaskEntry
+	tasks := mgr.GetQueuedTasks(programmer)
+	var snapshots []*task.QueuedTaskEntry
 	if !countMode && ctx.IsWizard {
-		snapshots = make([]task.QueuedTaskEntry, 0, len(tasks))
+		snapshots = make([]*task.QueuedTaskEntry, 0, len(tasks))
 	}
 	var count int64
 	for _, queuedTask := range tasks {
@@ -76,17 +77,14 @@ func builtinQueuedTasks(ctx *Execution, args []types.Value) types.Result {
 	}
 	// Toast lists connection readers ahead of the waiting queue, which
 	// enqueue_waiting keeps in ascending start-time order.
-	sort.SliceStable(snapshots, func(i, j int) bool {
-		if snapshots[i].Reading != snapshots[j].Reading {
-			return snapshots[i].Reading
+	slices.SortFunc(snapshots, func(a, b *task.QueuedTaskEntry) int {
+		if a.Reading != b.Reading {
+			if a.Reading {
+				return -1
+			}
+			return 1
 		}
-		if !snapshots[i].StartTime.Equal(snapshots[j].StartTime) {
-			return snapshots[i].StartTime.Before(snapshots[j].StartTime)
-		}
-		if snapshots[i].QueueSeq != snapshots[j].QueueSeq {
-			return snapshots[i].QueueSeq < snapshots[j].QueueSeq
-		}
-		return snapshots[i].ID < snapshots[j].ID
+		return cmp.Or(a.StartTime.Compare(b.StartTime), cmp.Compare(a.QueueSeq, b.QueueSeq), cmp.Compare(a.ID, b.ID))
 	})
 
 	result := make([]types.Value, len(snapshots))
@@ -717,7 +715,7 @@ func isCallingTask(ctx *Execution, t *task.State) bool {
 
 func countBackgroundTasksFor(ctx *Execution, tasks TaskLister, player types.ObjID) int64 {
 	count := int64(0)
-	for _, t := range tasks.GetQueuedTasks() {
+	for _, t := range tasks.GetQueuedTasks(&player) {
 		if isCallingTask(ctx, t) || t.IsSuspendedInputReader() {
 			continue
 		}

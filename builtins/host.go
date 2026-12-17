@@ -32,7 +32,8 @@ type AnonymousGCStats struct {
 // TaskLister supplies the task collections inspected by task builtins.
 type TaskLister interface {
 	GetAllTasks() []*task.State
-	GetQueuedTasks() []*task.State
+	// A non-nil programmer allows tasks it cannot see to be left out.
+	GetQueuedTasks(programmer *types.ObjID) []*task.State
 }
 
 // TaskFinder locates tasks by ID or by the player whose input they await.

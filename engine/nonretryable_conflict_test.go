@@ -186,7 +186,7 @@ return 0;
 	if _, exists := store.TaskRow(delayed[1].ID); !exists {
 		t.Fatal("the successful attempt did not publish its delayed fork")
 	}
-	assertQueueOwnsOnly(t, s.scheduler.waiting, delayed[1])
+	assertQueueOwnsOnly(t, received(s.scheduler), delayed[1])
 	assertNextDelayedFork(t, s, delayed[1])
 }
 

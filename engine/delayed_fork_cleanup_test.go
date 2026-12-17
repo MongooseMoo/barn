@@ -31,7 +31,7 @@ func TestKillDelayedForkReleasesWaitingEntry(t *testing.T) {
 			if victim == nil || survivor == nil {
 				t.Fatal("one of the new forks is missing")
 			}
-			assertQueueOwnsOnly(t, rt.scheduler.waiting, victim, survivor)
+			assertQueueOwnsOnly(t, received(rt.scheduler), victim, survivor)
 			if mode == "task-row" {
 				out := rt.Eval(0, []string{fmt.Sprintf("kill_task(%d); return 0;", victim.ID)})
 				if out.Panic != nil || out.Result.Flow != types.FlowReturn {
@@ -43,7 +43,7 @@ func TestKillDelayedForkReleasesWaitingEntry(t *testing.T) {
 			if victim.GetState() != task.TaskKilled {
 				t.Fatalf("victim state = %v", victim.GetState())
 			}
-			assertQueueOwnsOnly(t, rt.scheduler.waiting, survivor)
+			assertQueueOwnsOnly(t, received(rt.scheduler), survivor)
 			if victim.waiting.Load() != nil {
 				t.Fatal("killed fork has a waiting mark")
 			}
@@ -62,7 +62,7 @@ func TestKillDelayedForkBeforeEnqueue(t *testing.T) {
 	victim := NewTask(1, 0, 100, 1)
 	victim.Kill()
 	rt.scheduler.Enqueue(victim)
-	assertQueueOwnsOnly(t, rt.scheduler.waiting)
+	assertQueueOwnsOnly(t, received(rt.scheduler))
 	if victim.waiting.Load() != nil {
 		t.Fatal("killed fork acquired a waiting mark")
 	}
@@ -81,5 +81,5 @@ func assertNextDelayedFork(t *testing.T, rt *Runtime, child *Task) {
 	if ready := rt.scheduler.Ready(start, catalog); len(ready) != 1 || ready[0] != child {
 		t.Fatalf("ready at wake = %v, want just task %d", ready, child.ID)
 	}
-	assertQueueOwnsOnly(t, rt.scheduler.waiting)
+	assertQueueOwnsOnly(t, received(rt.scheduler))
 }

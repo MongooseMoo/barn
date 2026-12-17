@@ -892,12 +892,20 @@ func (s *Runtime) drainForks(t *task.State, bcVM *vm.VM, result types.Result) ty
 		var childID int64
 		if result.ForkInfo != nil {
 			ctx := bcVM.Context
+			var child *Task
 			if !s.taskManager.withBackgroundQueueSlot(ctx.StoreTxn, ctx.Programmer, func() {
-				childID = s.CreateForkedTask(t, result.ForkInfo)
+				child = s.registerForkedTask(t, result.ForkInfo)
 			}) {
 				bcVM.RejectFork(types.E_QUOTA)
 				result = bcVM.Resume()
 				continue
+			}
+			// The registered child already counts against the quota. Every
+			// other fork and suspension waits on the quota lock, so do not
+			// hold it while waiting for the scheduler.
+			if child != nil {
+				s.publishQueuedTask(child)
+				childID = child.ID
 			}
 		}
 		bcVM.SetForkResult(childID)

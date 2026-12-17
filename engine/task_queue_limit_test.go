@@ -1,7 +1,9 @@
 package engine
 
 import (
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/MongooseMoo/barn/builtins"
 	dbstore "github.com/MongooseMoo/barn/db/store"
@@ -46,9 +48,11 @@ func BenchmarkForkQueueSlot(b *testing.B) {
 		b.Fatal(code)
 	}
 	m := NewTaskManager()
-	for i := range 4096 {
+	// Two programmers, so the server as a whole is past the limit of each.
+	for i := range 9000 {
 		child := NewTask(int64(i+1), 0, 1000, 1)
 		child.Kind = task.TaskForked
+		child.Programmer = types.ObjID(i % 2)
 		child.SetState(task.TaskQueued)
 		m.RegisterTask(child)
 	}
@@ -88,6 +92,56 @@ func TestConcurrentForkAndSuspendShareQueueLimit(t *testing.T) {
 		}
 	} else if suspend.Result.Flow != types.FlowReturn || !suspend.Result.Val.Equal(quota) || fork.Result.Val.Type() != types.TYPE_INT {
 		t.Fatalf("fork result = %+v and suspend result = %+v, want fork ID and E_QUOTA", fork.Result, suspend.Result)
+	}
+}
+
+// Every fork and timed suspension in the world takes the quota lock. A fork
+// waiting for the scheduler must not hold it, and its registered child must
+// already count against the limit of one.
+func TestForkReleasesQueueLimitBeforeWaitingForScheduler(t *testing.T) {
+	store := taskQueueLimitStore(t)
+	rt := NewRuntime(store)
+	t.Cleanup(rt.Stop)
+	parent := rt.GetTask(rt.CreateForegroundTask(0, compileTestProgram(t, rt.registry, `
+		fork id (60) endfork return id;
+	`)))
+
+	rt.scheduler.mu.Lock()
+	unlock := sync.OnceFunc(rt.scheduler.mu.Unlock)
+	defer unlock()
+	ran := make(chan error, 1)
+	go func() { ran <- rt.runTask(parent) }()
+	for deadline := time.Now().Add(10 * time.Second); len(rt.taskManager.Unfinished()) < 2; {
+		if time.Now().After(deadline) {
+			t.Fatal("fork did not register its child")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	admitted := make(chan bool, 1)
+	go func() {
+		admitted <- rt.taskManager.withBackgroundQueueSlot(store.DirectTxn(), 0, func() {})
+	}()
+	select {
+	case got := <-admitted:
+		if got {
+			t.Error("admitted a second background task with quota one")
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the quota lock is held while a fork waits for the scheduler")
+	}
+	unlock()
+	if err := <-ran; err != nil {
+		t.Fatal(err)
+	}
+	child := rt.GetTask(parent.Result.Val.Int())
+	if child == nil {
+		t.Fatalf("fork returned %v, want its child's ID", parent.Result.Val)
+	}
+	rt.scheduler.mu.Lock()
+	defer rt.scheduler.mu.Unlock()
+	rt.scheduler.receiveLocked()
+	if !rt.scheduler.inWaitingLocked(child) {
+		t.Error("the child was never queued")
 	}
 }
 

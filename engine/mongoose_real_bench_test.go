@@ -26,6 +26,8 @@ package engine
 //   BARN_MONGOOSE_RATE        aggregate scheduled commands/s (default unpaced)
 //   BARN_MONGOOSE_FLIGHT_RECORDER=1 records the Go trace window without writing snapshots
 //   BARN_MONGOOSE_COMPLETION_TIMEOUT terminal-drain deadline per command (default 10s)
+//   BARN_MONGOOSE_PRINCIPAL_LIMIT task slices one programmer may run at once
+//                             (default no limit; profiles/barn/mongoose-outbound-off.conf sets 2)
 //   BARN_MONGOOSE_PROMOTE     "0" disables PROMOTE_NUMBERS (default ON, as deployed)
 //   BARN_MONGOOSE_STALE_READS non-empty samples the clock at property reads, so the
 //                             census can say which losses read an already-stale slot
@@ -51,6 +53,7 @@ package engine
 //                             commands, collect, and log memory again
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	_ "embed"
@@ -59,6 +62,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -337,7 +341,7 @@ func (c *realCommandCompletion) wait(ctx context.Context) (bool, string) {
 		}
 		saved := c.task.VM() != nil
 		// The task whose fork or resume() readied this one; while that readier's
-		// execution is active this task stays queued (task.State.awaitingReadier).
+		// execution is active this task stays queued (task.State.AwaitingReadier).
 		readierStatus := "none"
 		if readier := c.task.Readier(); readier != nil {
 			snapshot := readier.ReadinessSnapshot()
@@ -648,6 +652,7 @@ func TestPlayerArrival(t *testing.T) {
 // many slices. Only its initial fork dispatch has the original due time,
 // and completion in this window can include work started during warmup.
 type forkService struct {
+	work   map[programmerVerb]*verbWork // background slices in the window
 	mu     sync.Mutex
 	active bool
 	byVerb map[string]*forkSample
@@ -656,6 +661,8 @@ type forkService struct {
 type forkSample struct {
 	lag                        []time.Duration
 	completed, killed, overdue int
+	held                       int // first dispatches a command was waiting for
+	ran, waiting               map[string]int
 	oldest                     time.Duration
 }
 
@@ -677,7 +684,25 @@ func (s *forkService) observe(rt *Runtime) {
 		s.byVerb[name] = &forkSample{}
 		s.byVerb["restored/"+name] = &forkSample{}
 	}
-	run := rt.scheduler.runAdmitted
+	s.work = make(map[programmerVerb]*verbWork)
+	inner := rt.scheduler.runAdmitted
+	run := func(t *Task, cpu *taskpkg.CPUWorker, scope *admission.Scope, wait time.Duration) error {
+		key, start := workOf(t), time.Now()
+		err := inner(t, cpu, scope, wait)
+		elapsed := time.Since(start)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.active {
+			w := s.workFor(key)
+			w.slices++
+			w.wall += elapsed
+			w.longest = max(w.longest, elapsed)
+			if state := t.GetState(); state == taskpkg.TaskCompleted || state == taskpkg.TaskKilled {
+				w.finished++
+			}
+		}
+		return err
+	}
 	rt.scheduler.runAdmitted = func(t *Task, cpu *taskpkg.CPUWorker, scope *admission.Scope, wait time.Duration) error {
 		sample := s.sample(t)
 		if sample == nil {
@@ -688,6 +713,10 @@ func (s *forkService) observe(rt *Runtime) {
 			lag := max(0, time.Since(due))
 			s.mu.Lock()
 			if s.active {
+				if holdsCommand(t) {
+					sample.held++
+				}
+				sample.note(&sample.ran, fmt.Sprintf("%+v player=#%d", backgroundAdmissionKey(t), t.Owner))
 				sample.lag = append(sample.lag, lag)
 			}
 			s.mu.Unlock()
@@ -708,12 +737,89 @@ func (s *forkService) observe(rt *Runtime) {
 	}
 }
 
+// programmerVerb is background work by whom it is charged to. Each programmer
+// has its own admission slots and queue limit, so a programmer whose queue
+// grows refuses work however far behind or ahead the others are.
+type programmerVerb struct {
+	programmer int64
+	verb       string
+}
+
+type verbWork struct {
+	slices, finished, waiting int
+	wall, longest, oldest     time.Duration // wall includes time paused for other work
+}
+
+func workOf(t *Task) programmerVerb {
+	return programmerVerb{backgroundAdmissionKey(t).Principal, t.VerbName}
+}
+
+func (s *forkService) workFor(key programmerVerb) *verbWork {
+	if s.work[key] == nil {
+		s.work[key] = &verbWork{}
+	}
+	return s.work[key]
+}
+
+// reportProgrammers logs the programmers with the most waiting and the verbs
+// that fill their slots. The caller holds no lock and has ended the window.
+func (s *forkService) reportProgrammers(t *testing.T, rt *Runtime, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, f := range rt.taskManager.Unfinished() {
+		if due, _, _ := f.SchedulingSnapshot(); f.IsForked && f.ForkNotStarted() && !due.After(now) {
+			w := s.workFor(workOf(f))
+			w.waiting++
+			w.oldest = max(w.oldest, now.Sub(due))
+		}
+	}
+	totals := make(map[int64]*verbWork)
+	verbs := make(map[int64][]programmerVerb)
+	for key, w := range s.work {
+		sum := totals[key.programmer]
+		if sum == nil {
+			sum = &verbWork{}
+			totals[key.programmer] = sum
+		}
+		sum.slices += w.slices
+		sum.finished += w.finished
+		sum.waiting += w.waiting
+		sum.wall += w.wall
+		verbs[key.programmer] = append(verbs[key.programmer], key)
+	}
+	programmers := slices.Collect(maps.Keys(totals))
+	slices.SortFunc(programmers, func(a, b int64) int {
+		return cmp.Or(totals[b].waiting-totals[a].waiting, cmp.Compare(totals[b].wall, totals[a].wall))
+	})
+	for _, programmer := range programmers[:min(len(programmers), 6)] {
+		sum := totals[programmer]
+		t.Logf("programmer #%d slices=%d finished=%d waiting=%d wall=%s", programmer, sum.slices, sum.finished, sum.waiting, sum.wall.Round(time.Millisecond))
+		keys := verbs[programmer]
+		slices.SortFunc(keys, func(a, b programmerVerb) int {
+			return cmp.Or(s.work[b].waiting-s.work[a].waiting, cmp.Compare(s.work[b].wall, s.work[a].wall))
+		})
+		for _, key := range keys[:min(len(keys), 7)] {
+			w := s.work[key]
+			t.Logf("programmer #%d   %-24s slices=%d finished=%d waiting=%d oldest=%s wall=%s longest=%s", programmer, key.verb, w.slices, w.finished, w.waiting,
+				latStr(w.oldest), w.wall.Round(time.Millisecond), latStr(w.longest))
+		}
+	}
+}
+
+func (s *forkSample) note(counts *map[string]int, what string) {
+	if *counts == nil {
+		*counts = make(map[string]int)
+	}
+	(*counts)[what]++
+}
+
 func (s *forkService) begin() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, sample := range s.byVerb {
 		*sample = forkSample{}
 	}
+	clear(s.work)
 	s.active = true
 }
 
@@ -722,11 +828,19 @@ func (s *forkService) end(t *testing.T, rt *Runtime) {
 	s.active = false
 	s.mu.Unlock()
 	now := time.Now()
+	s.reportProgrammers(t, rt, now)
 	for _, f := range rt.taskManager.Unfinished() {
 		if sample := s.sample(f); sample != nil && f.ForkNotStarted() {
 			due, _, _ := f.SchedulingSnapshot()
 			if !due.After(now) {
 				sample.overdue++
+				rt.scheduler.mu.Lock()
+				lane := rt.scheduler.laneOf(f)
+				why := fmt.Sprintf("%+v player=#%d state=%v held=%t lane=%T laneheld=%t backlog=%t readier=%t",
+					backgroundAdmissionKey(f), f.Owner, f.GetState(), f.Held(), lane,
+					lane != nil && rt.scheduler.lanesInFlight[lane], f.backlogMark.lane != nil, f.PendingReadier(now) != nil)
+				rt.scheduler.mu.Unlock()
+				sample.note(&sample.waiting, why)
 				sample.oldest = max(sample.oldest, now.Sub(due))
 			}
 		}
@@ -737,8 +851,18 @@ func (s *forkService) end(t *testing.T, rt *Runtime) {
 		if n := len(sample.lag); n > 0 {
 			p99 = latStr(sample.lag[(99*n-1)/100])
 		}
-		t.Logf("fork service %s first_dispatch=%d p99_late=%s completed=%d killed=%d overdue=%d oldest=%s",
-			verb, len(sample.lag), p99, sample.completed, sample.killed, sample.overdue, latStr(sample.oldest))
+		t.Logf("fork service %s first_dispatch=%d held_command=%d p99_late=%s completed=%d killed=%d overdue=%d oldest=%s",
+			verb, len(sample.lag), sample.held, p99, sample.completed, sample.killed, sample.overdue, latStr(sample.oldest))
+		for _, part := range []struct {
+			name   string
+			counts map[string]int
+		}{{"ran", sample.ran}, {"waiting", sample.waiting}} {
+			kinds := slices.Sorted(maps.Keys(part.counts))
+			slices.SortStableFunc(kinds, func(a, b string) int { return part.counts[b] - part.counts[a] })
+			for _, kind := range kinds[:min(len(kinds), 12)] {
+				t.Logf("fork %s %s %d: %s", part.name, verb, part.counts[kind], kind)
+			}
+		}
 	}
 }
 
@@ -849,6 +973,13 @@ func TestMongooseRealWorkload(t *testing.T) {
 	// Strict arithmetic manufactures per-look E_TYPE storms this database's code
 	// never sees in production. Default ON; BARN_MONGOOSE_PROMOTE=0 for strict.
 	opts := config.Options{PromoteNumbers: os.Getenv("BARN_MONGOOSE_PROMOTE") != "0"}
+	if v := os.Getenv("BARN_MONGOOSE_PRINCIPAL_LIMIT"); v != "" {
+		limit, err := strconv.Atoi(v)
+		if err != nil || limit < 1 {
+			t.Fatalf("BARN_MONGOOSE_PRINCIPAL_LIMIT=%q must be a positive integer", v)
+		}
+		opts.AdmissionPrincipalLimit = limit
+	}
 	s := newRuntimeWithRegistry(store, opts, runtime.GOMAXPROCS(0), registry)
 	var service forkService
 	service.observe(s)

@@ -239,8 +239,9 @@ func newRuntimeWithRegistry(store *dbstore.Store, options config.Options, worker
 	manager.coverage = s.session.Coverage()
 	s.scheduler = newWorkerScheduler(workerCount, taskIsConflictRetryable, s.runTaskOnWorker)
 	s.scheduler.SetLane(forkFirstRunLane)
+	s.scheduler.index = manager
 	s.scheduler.affinity = s.taskAffinity
-	s.scheduler.SetCatalog(manager.Unfinished)
+	s.scheduler.SetCatalog(func() []*Task { return manager.Awake(time.Now()) })
 	if store != nil {
 		manager.SetTaskRows(store)
 		store.SetTaskSchedulingObserver(s.applyTaskRows)
@@ -253,22 +254,27 @@ func newRuntimeWithRegistry(store *dbstore.Store, options config.Options, worker
 		InputWeight: options.AdmissionInputWeight, BackgroundWeight: options.AdmissionBackgroundWeight,
 		AnonymousWeight: options.AdmissionAnonymousWeight, SystemWeight: options.AdmissionSystemWeight})
 	s.scheduler.admission = s.admission
+	s.scheduler.backlog.grants = s.admission.Grants
 	s.scheduler.notify = manager.NotifyScheduleChange
 	s.scheduler.runAdmitted = s.runTaskWithGrant
-	s.scheduler.SetOrdering(func(tasks []*Task) {
-		keys := make([]admission.Key, len(tasks))
-		for i, t := range tasks {
-			keys[i] = backgroundAdmissionKey(t)
-		}
-		order := s.admission.Order(keys)
-		before := append([]*Task(nil), tasks...)
-		for i, j := range order {
-			tasks[i] = before[j]
-		}
-	})
+	s.scheduler.SetOrdering(func(tasks []*Task) { orderByAdmission(s.admission, tasks) })
 	go s.runDeferredGCMaintenance()
 
 	return s
+}
+
+// orderByAdmission sorts ready tasks by their principals' service, keeping the
+// admission order of tasks that rank equally.
+func orderByAdmission(controller *admission.Controller, tasks []*Task) {
+	keys := make([]admission.Key, len(tasks))
+	for i, t := range tasks {
+		keys[i] = backgroundAdmissionKey(t)
+	}
+	order := controller.Order(keys)
+	before := append([]*Task(nil), tasks...)
+	for i, j := range order {
+		tasks[i] = before[j]
+	}
 }
 
 // Registry returns the runtime's shared builtin dispatch registry.
@@ -689,7 +695,8 @@ func (s *Runtime) flushTaskOutput(t *Task, suffixOnly bool) {
 // still observe or kill siblings that have not started. The pass visits every
 // selected batch; it does not abandon unclaimed siblings on an early return.
 func (s *Runtime) ProcessReadyTasks() int {
-	readyTasks := s.scheduler.Ready(time.Now(), s.taskManager.Unfinished())
+	now := time.Now()
+	readyTasks := s.scheduler.Ready(now, s.taskManager.Awake(now))
 
 	s.runReadyTasks(readyTasks)
 	// Every task in the pass has joined by now (runTaskBatch waits on all of them),
@@ -702,7 +709,8 @@ func (s *Runtime) ProcessReadyTasks() int {
 // ProcessReadyBatch executes one bounded batch, retaining undispatched tasks
 // for the next selection. Server loops can reconsider input between batches.
 func (s *Runtime) ProcessReadyBatch() int {
-	readyTasks := s.scheduler.ReadyBatch(time.Now(), s.taskManager.Unfinished())
+	now := time.Now()
+	readyTasks := s.scheduler.ReadyBatch(now, s.taskManager.Awake(now))
 	count := s.runReadyTasks(readyTasks)
 	s.flushDeferredGC()
 	return count
@@ -712,7 +720,7 @@ func (s *Runtime) ProcessReadyBatch() int {
 // flight and returns how many it started. It does not wait for them: each
 // task's completion requests a fresh scan through ScheduleChanged.
 func (s *Runtime) DispatchReady() int {
-	return s.scheduler.Dispatch(time.Now(), s.taskManager.Unfinished(), (*Task).ReserveAdmission, func(result schedulerResult) {
+	return s.scheduler.Dispatch(time.Now(), nil, (*Task).ReserveAdmission, func(result schedulerResult) {
 		s.settleTaskResult(result.Task, result.Err)
 		s.flushDeferredGC()
 		s.taskManager.NotifyScheduleChange()
@@ -724,7 +732,9 @@ func (s *Runtime) ScheduleChanged() <-chan struct{} { return s.taskManager.Sched
 // NextTaskWake is zero when no timer is needed. ScheduleChanged must be
 // observed alongside it; a change racing this scan stays buffered for selection.
 func (s *Runtime) NextTaskWake() time.Time {
-	return s.scheduler.NextWake(time.Now(), s.taskManager.Unfinished())
+	now := time.Now()
+	awake := s.taskManager.Awake(now)
+	return s.scheduler.NextWakeWithParked(now, awake, s.taskManager.NextParkedWake())
 }
 
 func (s *Runtime) runReadyTasks(readyTasks []*Task) int {

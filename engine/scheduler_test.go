@@ -619,6 +619,15 @@ func TestDelayedReadiedTaskDoesNotHoldItsReadier(t *testing.T) {
 // assertQueueOwnsOnly checks the heap's whole backing array: the live region
 // holds exactly want, and every slot past len is nil so popped tasks are not
 // kept reachable by the long-lived scheduler.
+// received returns the ready-time heap with every enqueued task in it, as the
+// next scheduling pass finds it.
+func received(s *scheduler) taskQueue {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.receiveLocked()
+	return s.waiting
+}
+
 func assertQueueOwnsOnly(t *testing.T, q taskQueue, want ...*Task) {
 	t.Helper()
 	live := make(map[*Task]bool, len(q))
@@ -657,25 +666,25 @@ func TestReadyReleasesPoppedTasksAcrossPartialAndCompleteDrains(t *testing.T) {
 	if len(ready) != 3 || ready[0] != byOffset[0] || ready[1] != byOffset[1] || ready[2] != byOffset[2] {
 		t.Fatalf("partial drain = %v, want offsets 0,1,2 in time order", ready)
 	}
-	assertQueueOwnsOnly(t, s.waiting, byOffset[3], byOffset[4], byOffset[5])
+	assertQueueOwnsOnly(t, received(s), byOffset[3], byOffset[4], byOffset[5])
 
 	ready = s.Ready(base.Add(time.Hour), nil)
 	if len(ready) != 3 || ready[0] != byOffset[3] || ready[1] != byOffset[4] || ready[2] != byOffset[5] {
 		t.Fatalf("complete drain = %v, want offsets 3,4,5 in time order", ready)
 	}
-	assertQueueOwnsOnly(t, s.waiting)
+	assertQueueOwnsOnly(t, received(s))
 
 	// Reuse the drained backing array: ordering is unchanged and only the
 	// new tasks are owned.
 	late, early := testTask(10, base.Add(2*time.Hour)), testTask(11, base.Add(90*time.Minute))
 	s.Enqueue(late)
 	s.Enqueue(early)
-	assertQueueOwnsOnly(t, s.waiting, late, early)
+	assertQueueOwnsOnly(t, received(s), late, early)
 	ready = s.Ready(base.Add(3*time.Hour), nil)
 	if len(ready) != 2 || ready[0] != early || ready[1] != late {
 		t.Fatalf("push-after-drain order = %v, want [early late]", ready)
 	}
-	assertQueueOwnsOnly(t, s.waiting)
+	assertQueueOwnsOnly(t, received(s))
 }
 
 // Solo tasks in one lane run one at a time; a solo task in another lane must

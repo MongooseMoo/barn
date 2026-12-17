@@ -42,6 +42,14 @@ func (s *Runtime) QueueTask(t *Task) int64 {
 
 // queueTask adds t, giving it its row now when withRow is set.
 func (s *Runtime) queueTask(t *Task, withRow bool) int64 {
+	s.registerQueuedTask(t, withRow)
+	s.publishQueuedTask(t)
+	return t.ID
+}
+
+// registerQueuedTask puts t in the catalog, where it counts against its
+// programmer's queue quota. The caller must then publish it.
+func (s *Runtime) registerQueuedTask(t *Task, withRow bool) {
 	s.mu.Lock()
 
 	if ctx := t.ContextValue(); ctx != nil && ctx.Store == nil && ctx.StoreTxn == nil {
@@ -50,13 +58,15 @@ func (s *Runtime) queueTask(t *Task, withRow bool) int64 {
 	t.SetState(task.TaskQueued)
 	s.taskManager.registerTask(t, withRow)
 	s.mu.Unlock()
+}
+
+// publishQueuedTask makes a registered task selectable.
+func (s *Runtime) publishQueuedTask(t *Task) {
 	// The registered task is now a GC root. Do not retain the runtime mutex
 	// while waiting for a scheduler scan to finish and accept its heap entry.
 	s.scheduler.Enqueue(t)
 	// Signal only once the heap insertion is visible.
 	s.taskManager.NotifyScheduleChange()
-
-	return t.ID
 }
 
 // CreateForegroundTask creates a foreground task (user command)
@@ -279,6 +289,19 @@ func (s *Runtime) Fork(ctx *task.Context, program *bytecode.Program, delay time.
 // CreateForkedTask creates a forked child task from a bytecode VM fork yield.
 // Implements task.ForkCreator interface.
 func (s *Runtime) CreateForkedTask(parent *task.State, forkInfo *types.ForkInfo) int64 {
+	t := s.registerForkedTask(parent, forkInfo)
+	if t == nil {
+		return 0
+	}
+	s.publishQueuedTask(t)
+	return t.ID
+}
+
+// registerForkedTask creates and registers a child without publishing it, so
+// a quota check can release its lock before waiting for the scheduler. The
+// child cannot be selected before its parent's slice ends in either case. It
+// returns nil for an unknown or invalid fork body.
+func (s *Runtime) registerForkedTask(parent *task.State, forkInfo *types.ForkInfo) *Task {
 	taskID := s.newTaskID()
 	programmer := parent.Programmer
 	if parent.Context != nil {
@@ -287,7 +310,7 @@ func (s *Runtime) CreateForkedTask(parent *task.State, forkInfo *types.ForkInfo)
 
 	forkProg := vm.ForkBodyProgram(forkInfo)
 	if forkProg == nil {
-		return 0 // Unknown or invalid fork body
+		return nil
 	}
 	firstLine := 1
 	if line := forkProg.LineForIP(0); line > 0 {
@@ -364,7 +387,8 @@ func (s *Runtime) CreateForkedTask(parent *task.State, forkInfo *types.ForkInfo)
 		parent.CreatedForks = append(parent.CreatedForks, taskID)
 		s.session.Coverage().Inherit(parent.ID, taskID)
 	}
-	return s.queueTask(t, parentTxn == nil)
+	s.registerQueuedTask(t, parentTxn == nil)
+	return t
 }
 
 // ResumeTask resumes a suspended task

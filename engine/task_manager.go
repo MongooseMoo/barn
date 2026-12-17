@@ -25,6 +25,9 @@ type TaskManager struct {
 	// lock and never the other way round.
 	unfinishedMu sync.Mutex
 	unfinished   map[int64]*Task
+	parked       parkedIndex
+	queued       queuedIndex
+	settled      []*Task // finished since the last cleanup; one may be reopened or forgotten
 
 	// readingMu is a leaf lock like unfinishedMu. Cached queue sequence
 	// allows input lookup without acquiring the locks of waiting tasks.
@@ -82,6 +85,8 @@ func NewTaskManager() *TaskManager {
 	return &TaskManager{
 		tasks:           make(map[int64]*Task),
 		unfinished:      make(map[int64]*Task),
+		parked:          parkedIndex{awake: make(map[int64]*Task)},
+		queued:          queuedIndex{forks: make(map[types.ObjID][]*Task)},
 		scheduleChanged: make(chan struct{}, 1),
 	}
 }
@@ -138,6 +143,7 @@ func (m *TaskManager) registerTask(t *Task, withRow bool) {
 	if player := t.ReadWaiterLocked(); player != types.ObjNothing {
 		m.updateReadWaiter(t, types.ObjNothing, player, t.QueueSeq)
 	}
+	t.PublishParkedWakeLocked() // a restored suspension has not yet
 	if m.metrics != nil && t.measurement == nil && !t.SettledLocked() {
 		kind := metrics.CommandTask
 		switch {
@@ -177,8 +183,15 @@ func (m *TaskManager) noteFinished(t *Task, finished bool) {
 	defer m.unfinishedMu.Unlock()
 	if !finished {
 		m.unfinished[t.ID] = t
+		m.queued.place(t)
+		m.placeLocked(t)
 	} else if m.unfinished[t.ID] == t {
 		delete(m.unfinished, t.ID)
+		m.queued.remove(t)
+		m.parked.remove(t)
+	}
+	if finished && t.catalog == m {
+		m.settled = append(m.settled, t)
 	}
 }
 
@@ -268,17 +281,8 @@ func (m *TaskManager) Snapshot() []*Task {
 // they outnumber live ones a hundred to one, so a scheduling scan must not walk
 // them: this reads the index and takes no task lock.
 func (m *TaskManager) Unfinished() []*Task {
-	return m.unfinishedIfAtLeast(0)
-}
-
-// Every counted background task is unfinished. Below the quota even
-// counting every task for one programmer cannot exhaust it.
-func (m *TaskManager) unfinishedIfAtLeast(minimum int) []*Task {
 	m.unfinishedMu.Lock()
 	defer m.unfinishedMu.Unlock()
-	if len(m.unfinished) < minimum {
-		return nil
-	}
 	tasks := make([]*Task, 0, len(m.unfinished))
 	for _, t := range m.unfinished {
 		tasks = append(tasks, t)
@@ -304,43 +308,50 @@ func (m *TaskManager) GetAllTasks() []*task.State {
 	return states
 }
 
-// GetQueuedTasks returns the tasks Toast's queued_tasks() lists: queued and
-// suspended tasks, and running tasks Toast would hold in a background queue.
-// The caller excludes its own task.
-func (m *TaskManager) GetQueuedTasks() []*task.State {
-	tasks := make([]*task.State, 0)
-	for _, candidate := range m.Unfinished() {
-		if candidate.ListedByQueuedTasks() {
-			tasks = append(tasks, &candidate.State)
-		}
-	}
-	return tasks
-}
-
+// withBackgroundQueueSlot runs enqueue if programmer may queue another
+// background task. Every fork and suspension on the server takes this lock, so
+// nothing here visits the waiting forks, of which there can be thousands.
 func (m *TaskManager) withBackgroundQueueSlot(txn *dbstore.StoreTxn, programmer types.ObjID, enqueue func()) bool {
-	limit := builtins.QueuedTaskLimit(txn, programmer)
-	m.queueAdmission.Lock()
-	defer m.queueAdmission.Unlock()
+	limit := int(builtins.QueuedTaskLimit(txn, programmer))
 	if limit == 0 {
 		return false
 	}
-	if limit >= 0 {
+	m.queueAdmission.Lock()
+	defer m.queueAdmission.Unlock()
+	if limit > 0 {
 		defer txn.ObserveTaskQueue()()
-		for _, t := range m.unfinishedIfAtLeast(int(limit)) {
-			if owner, queued := t.BackgroundQueueOwner(); !queued || owner != programmer {
-				continue
-			}
-			if row, staged := txn.StagedTaskRow(t.ID); staged && !row.Live() {
-				continue // The calling attempt already killed this task.
-			}
-			limit--
-			if limit == 0 {
-				return false
-			}
+		if m.backgroundQueueFull(txn, programmer, limit) {
+			return false
 		}
 	}
 	enqueue()
 	return true
+}
+
+func (m *TaskManager) backgroundQueueFull(txn *dbstore.StoreTxn, programmer types.ObjID, limit int) bool {
+	queued, others, near := m.waitingForks(programmer, limit)
+	if !near {
+		return false
+	}
+	// Tasks the calling attempt has already killed do not count.
+	txn.VisitStagedTaskEnds(func(id int64) {
+		if t := m.GetTask(id); t != nil && m.isWaitingFork(t, programmer) {
+			queued--
+		}
+	})
+	for _, t := range others {
+		if queued >= limit {
+			break
+		}
+		if owner, background := t.BackgroundQueueOwner(); !background || owner != programmer {
+			continue
+		}
+		if row, staged := txn.StagedTaskRow(t.ID); staged && !row.Live() {
+			continue
+		}
+		queued++
+	}
+	return queued >= limit
 }
 
 // FindReadingTask returns the oldest suspended task that is read()ing from the
@@ -369,12 +380,16 @@ func (m *TaskManager) cleanupCompletedTasks() []*Task {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	m.unfinishedMu.Lock()
+	settled := m.settled
+	m.settled = nil
+	m.unfinishedMu.Unlock()
 	var removed []*Task
-	for id, candidate := range m.tasks {
+	for _, candidate := range settled {
 		candidate.Mu.Lock()
-		if candidate.SettledLocked() {
+		if m.tasks[candidate.ID] == candidate && candidate.SettledLocked() {
 			m.forgetLocked(candidate)
-			delete(m.tasks, id)
+			delete(m.tasks, candidate.ID)
 			removed = append(removed, candidate)
 		}
 		candidate.Mu.Unlock()

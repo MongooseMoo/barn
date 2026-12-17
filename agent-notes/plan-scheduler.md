@@ -1,29 +1,144 @@
-<!-- codex-stop: 01a27bcb-65fb-7433-8aef-40e126286c80 -->
-- [x] Trace Barn scheduling against saved Mongoose evidence and compare Toast. | Evidence: cp-split-16 task 2141245360 max_gap=14.53967s. engine/affinity.go:236-243 permits synchronous fallback while engine/scheduler.go:531-568 refunds scheduled grants. Mongoose Toast src/tasks.cc:1631-1814 rotates one serviced queue.
-- [x] Check relevant paper algorithms and limits against this workload. | Evidence: paper-reader collection complete for Yoo and Lee (images 001–003 and 007 checked), Dragojević et al. (007, 008 and 011) and Mönkeberg and Weikum (003 and 004). plans/scheduler.md distinguishes adaptive concurrency, overlap prediction and transaction-boundary feedback.
-- [x] Deliver a ranked scheduler plan with behavior, measurement and rollback criteria. | Evidence: plans/scheduler.md lines 37–85.
-- [x] Reproduce missed service and instrument the actual decision. | Evidence: TestReadmissionUnderContinuousInput failed after 32 bypasses. TestDispatchCommandKeepsWorkerThroughAdmission failed with input borrowed the command's only worker. schedHand/sessions32.txt reports aged=753 and max_intervening_grants_since_start=227.
-- [ ] Repair worker handoff and bounded progress and verify isolation and ordering.
-- [ ] Investigate speech conflicts and correct demonstrated storage or scheduling costs.
-- [ ] Measure scaling and compare steady-state control and candidate with gameplay and Toast through 1000 identities.
-- [ ] Publish separate beneficial changes and verify CI and merges.
-
 # Goal
 
-Execute the scheduler improvement plan for interactive Mongoose under load.
+Q, 2026-12-17: "Fully execute!" on all of [the scheduler plan](../plans/scheduler.md), with "pr your work as you go". Claude took this over from the Codex Astra session. Build first: the ready-index redesign together with the fork lock fix. The rest of the plan follows (Q: "THE AGREEMENT IS NOT TO DO THIS ONE THING!").
+
+Astra's notes are leads, read and checked, neither ignored nor believed (Q).
+
+## Outcomes
+
+- [x] Ready index: readiness updated on task transitions, with no scan of every unfinished task. The old scan stays in tests as the judge of winners and order. | Evidence: TestBacklogDispatchMatchesFullScan matched 162121 starts over 3000 random workloads, 150 of which run by default. go test -race on engine, task and internal/admission and go test ./... passed. BenchmarkDispatchBacklog with 5000 waiting went from 1200256 and 3299750 ns to 5596 and 6456 ns in two runs. Gameplay not yet measured.
+- [x] Fork lock: the queue insertion leaves the world-wide quota lock, with the quota still exact. | Evidence: TestForkReleasesQueueLimitBeforeWaitingForScheduler failed on the old code (quota lock held while a fork waits for the scheduler) and passed three runs with the fix, alongside the fork and queue limit tests. No throughput measured yet.
+- [ ] Both together at 64 players hold the higher rate in the long run with no failed commands and no growing delivery backlog.
+- [ ] Deliveries and physics keep up with commands at the live limit of one slot per programmer, with no failed say. In progress, see State.
+- [ ] Order. Next after this branch is measured (Q, 2026-12-17: "isn't 90% of the problem... the order at which the scheduler picks up the tasks?"). Choose what runs beside what by observed collisions, and finish paused work before starting new work, with a limit on skips.
+- [ ] Workers and admission agree, so a granted turn runs. Built at "Run a task once its permit is granted"; engine tests pass, also with -race. Gain not established, see the granted row.
+- [ ] Bounded bypass for commands, physics and deliveries.
+- [ ] Avoidable conflicts removed, then per-key prediction, selective admission and recovery.
+- [ ] 32-player slowdown, first @go tick exhaustion and @who failures.
+- [ ] Proof: gameplay, isolation, five paired trials at 8 and 32, current Mongoose Toast, capacity from 64 to 1000, report.
+
+## Goal set by Q, 2026-12-17
+
+"I need you to actually finish this work and pr it and make the server faster if you can. Vastly faster. incredibly faster. no more lag". 
 
 ## State
 
-Executing [the plan](../plans/scheduler.md). Fresh schedBase CPU profiles and sessions in /tmp/barn-capacity-1216/dec16 recorded 9 failures at 32 and 946 at 1000. Built the latest Mongoose Toast release in toast-scheduler.
+Branch perf/ready-index, nothing pushed. Built so far:
+
+- engine/parked_index.go: sleeping tasks are out of scheduling scans.
+- engine/backlog.go: ready tasks wait in one queue per admission key and are looked at again only after a change. Each keeps its laneOf answer while it waits.
+- Place in line: a task gets its sequence when first found due and keeps it until a worker runs it.
+- internal/admission turns: a programmer's new tasks and its slices returning after a quantum share the slot. Up to four tasks per key wait for a permit (backgroundWaiters).
+- task.State.forkRow: an unstarted fork keeps its queued_tasks() row until it changes.
+- engine/queued_index.go: waiting forks by programmer. The fork quota and queued_tasks() visit only what they ask about.
+- Cleanup visits only tasks that finished since the last cleanup.
+- Backlog lanes are per admission key and room (backlogKey), so a busy room's queue is skipped as a whole. BenchmarkDispatchCrowdedRoom with 5000 waiting: 675656 to 8959 ns per pass.
+- scheduler.inbox: a fork is queued without the scheduler lock. Unchanged waiters stay out of dispatch passes (awaiting, the timer heap).
+- Request.began: of one programmer's paused slices, the one that began first goes on first.
+- A granted permit is always used: startLocked adds a worker when all are occupied, and workersFullLocked counts only slices that are running, not paused ones (Controller.Lent).
+- The gameplay benchmark reports each programmer's slot use and queue ("programmer #N" lines).
+
+A temporary slot probe is in git stash ("slot probe, temporary"). It is never to be committed.
+
+## Runs at the live limit (ADMISSION_PRINCIPAL_LIMIT 1), one 30 s run each, 2026-12-17
+
+| build | players | commands/s | p50 ms | failed | :_head completed | abort |
+|---|---|---|---|---|---|---|
+| held (before place in line) | 8 | 284 | 19.2 | 0 | 494 | |
+| held | 32 | 270 | | 953 | | 7.5% |
+| fifo | 8 | 281 | 19.2 | 0 | 601 | |
+| fifo | 32 | 201 | | 747 | | 27.6% |
+| rows | 8 | 260 | 11.7 | 98 | 371 | |
+| rows | 32 | 205 | | 653 | | 26.7% |
+| turns | 8 | 241 | 14.0 | 0 | 368 | |
+| turns | 32 | 186 | | 990 | | 34.9% |
+| quota count | 8 | 397 | 11.0 | 2373 | 1579 | 0.5% |
+| quota count | 32 | 471 | 30.3 | 4728 | 346 | 15.6% |
+| cleanup | 8 | 451 | 12.1 | 1274 | 1456 | 0.5% |
+| queued index | 8 | 570 | 5.5 | 5459 | 2606 | 0.5% |
+| queued index | 32 | 848 | 14.3 | 9526 | 1462 | 6.4% |
+| crowded room | 8 | 657 | 5.5 | 5224 | 2641 | 0.43% |
+| crowded room | 32 | 977 | 14.9 | 11257 | 1741 | 4.2% |
+| inbox | 8 | 582 | 7.1 | 2732 | 4940 | 0.38% |
+| inbox | 32 | 811 | 18.1 | 8446 | 2164 | 4.39% |
+| resume order | 8 | 569 | 6.0 | 5031 | 4726 | 0.26% |
+| resume order | 32 | 838 | 18.8 | 8977 | 2109 | 0.30% |
+| one fork per verb (dropped) | 8 | 565 | 5.7 | 5842 | 5957 | 0.32% |
+| one fork per verb (dropped) | 32 | 865 | 15.7 | 11010 | 2397 | 0.09% |
+| granted | 8 | 585 | 6.4 | 4609 | 4936 | 0.41% |
+| granted | 32 | 775 | 22.8 | 5921 | 2530 | 1.63% |
+
+| share turns (aged) | 8 | 828 | 7.5 | 0 | 6393 | 0.39% |
+| share turns (aged) | 32 | 948 | 17.7 | 11359 | 889 | 1.75% |
+| age from due, least recently served | 8 | 822 | 7.2 | 304 | 4214 | 0.62% |
+| age from due, least recently served | 32 | 1170 | 14.6 | 13816 | 1333 | 1.02% |
+| age from due, longest overdue (oldest) | 8 | 831 | 7.7 | 0 | 6106 | 0.53% |
+| age from due, longest overdue (oldest) | 32 | 939 | 17.8 | 7241 | 3562 | 3.62% |
+| master b8804810 | 8 | 120 | 43.9 | 0 | 186 | 0.49% |
+| master b8804810 | 32 | 170 | 111.6 | 0 | 112 | 0.26% |
+
+Final order ("oldest") with more slots: limit 2 at 8 players 850/s, p50 7.6 ms, 0 failed, 7183 deliveries, 412 overdue; limit 2 at 32 players 704/s, p50 31.7 ms, 259 failed, 4053 deliveries; limit 4 at 32 players 549/s, p50 39.7 ms, 0 failed, 3549 deliveries.
+
+Earlier builds at limit 2: queued index 8 players 882/s, 0 failed, 5329 deliveries; crowded room 8 players 943/s, 54 failed, 5084, and 32 players 941/s, 11320 failed, 1023; inbox 8 players 846/s, 0 failed, 5604, and 32 players 867/s, 10048 failed, 1052. Queued index at 8 players: limit 4 gave 880/s, 4203 failed, 3450; limit 16 gave 502/s, 2884 failed, 733.
+
+Commands/s counts successes only, but a failed say is quick, so a run with many failures leaves more time for other commands. Compare deliveries first. There is no master run at this limit yet: base.test lacks the setting.
+
+## Findings
+
+- What held each delivery's slot was not its MOO code (about 2 ms) but waiting for server-wide locks. Sampling the stacks of running :_head tasks found most of them in withBackgroundQueueSlot, where every fork counted about 5000 tasks under one lock once the server had 5000. BenchmarkForkQueueSlot with 9000 waiting forks of two programmers: 533562 ns before, 682 ns after.
+- #59:task_valid calls queued_tasks() as $no_one, who sees almost nothing, and #9655:wake calls it in a nested loop. It visited every task each time.
+- Ordering bug, in master too: when a command ended, its delivery lost command priority and went to the front of the background line, so the newest ran first and old ones starved. Fixed by the place in line.
+
+- What makes say fail: #410:do_say line 24 forks as its owner #2, and #2 has 5000 tasks waiting, so the fork raises E_QUOTA. The failing queue is #2's, not the delivery queue of #13505. Forks of #0:server_started held #2's single slot for about 27 of 30 s while do_say's forks, about 1.5 ms each, waited up to 43 s. #0:handle_uncaught_error forks as #2 as well, so it fails too.
+- Why #2's slot kept going back to paused slices: every fourth grant goes to an old request, and when that was a paused slice, Request.began handed the turn to another paused slice, so the old request stayed first and did the same again. Fixed: the turn goes to a programmer and its usual choice between new and paused work decides. TestNewTasksShareTheSlotWithSeveralPausedSegments: 1 s against 10 s of service before, equal after.
+- At 32 players #13505's slot was empty for 18 of 30 s with deliveries waiting, about 14 ms per grant, because a request's age counted from when it asked for a permit. Work now ages from when it came due (backlogMark.due, Request.since), and the longest overdue gets the turn. Giving it to the least recently served principal was tried and is worse.
+- The dispatcher held the scheduler lock for about 28 of 55 s before the inbox change.
+
+Disproved:
+
+- Deliveries that run are the ones a command waits for: held_command was 0 in every run.
+- Long loops returning after a quantum crowd deliveries out: sharing turns did not raise deliveries.
+- One slot explains the starvation by itself: the first paired runs had no limit and starved too.
 
 ## Decisions and why
 
-Trace individual missed opportunities before changing policy. The log recorded 1,161 distinct say tasks reaching slice boundaries inside a single delayed command’s gap. Service must cover both interrupted VMs and queued continuations.
+- The live profile goes from one slot per programmer to two (profiles/barn/mongoose-outbound-off.conf): with the ordering fixed, deliveries keep up at 8 players and failures at 32 drop from 7241 to 259. No reason for one is recorded; it came in f2d677ff.
+
+- Programmer attribution of deliveries stays (plans/scheduler.md), so they must become cheap enough for one slot.
+- Principals with exactly equal service go by the age of their oldest task (TestBacklogTieOrder).
+- Finished commands are forgotten by the backlog, because nothing has to wait for them.
+
+Collision-aware order, designed and not built: at each lane front, skip a task whose recently lost keys overlap the keys of a running one, take the next that fits, and bound the skips. Wrong if colliding physics tasks all share a few keys, because then they are serial in any order. Check the overlap between pairs first. experiments/2026-10-05-loser-property-reservation.md and the September hot lock made running tasks wait. Neither chose a different task to start. ReserveConflicts in db/store/store_retry_keys.go already keeps the lost keys.
+
+## Paired runs, master b8804810 against d2e181e4, 2026-12-17
+
+WakeParallel.db, synthetic residents, 15 s warmup, 30 s measured, order base new new base. Logs: /tmp/barn-capacity-1216/ready-index/logs in Debian.
+
+| players | build | commands/s | failed | say ok | deliveries (:_head) completed | overdue | _after completed | set_wakeup completed |
+|---|---|---|---|---|---|---|---|---|
+| 8 | master | 114, 123 | 0, 0 | 1035, 1120 | 301, 258 | 1758, 1840 | 127, 74 | 66, 56 |
+| 8 | branch | 324, 303 | 0, 0 | 2884, 2689 | 291, 377 | 4691, 4468 | 49, 50 | 31, 65 |
+| 32 | master | 129, 139 | 0, 0 | 1188, 1276 | 71, 79 | 2791, 2941 | 31, 26 | 8, 5 |
+| 32 | branch | 311, 298 | 1592, 1147 | 1661, 1873 | 78, 91 | 4818, 4831 | 34, 37 | 28, 22 |
+| 64 | master | 141, 150 | 0, 0 | 1269, 1373 | 22, 24 | 3088, 3080 | 14, 18 | 0, 0 |
+| 64 | branch | 347, 185 | 2478, 726 | 1335, 1218 | 43, 35 | 4872, 4880 | 34, 16 | 11, 5 |
+
+- Not a win. The branch accepts more commands while their deliveries are not run. At 5000 queued tasks (queued_task_limit) say raises E_QUOTA. Master has the same starvation and only fills the queue more slowly.
+- The second 64-player branch run lost 8100 attempts and 6m05s to retries. Not explained.
+- Do not open the PR on these numbers.
+- The benchmark never set ADMISSION_PRINCIPAL_LIMIT. profiles/barn/mongoose-outbound-off.conf sets 1. BARN_MONGOOSE_PRINCIPAL_LIMIT now does that.
+- Hypothesis: the deliveries that do run are those a command waits for (p99 lateness 0.3 s at 8 players while the oldest overdue is 46 s), and the rest are charged to #13505, whose service debt ranks behind every player. held.sh counts held_command per verb at limits 16 and 1 to test it.
 
 ## Surprises
 
-TestReadmissionUnderContinuousInput reproduced a worker still preempted after 32 cheap grants (internal/admission/controller.go dispatchLocked, service-only selection). Periodic turns for the oldest eligible principal passed three focused repetitions including weight and pause checks.
+- A waiting task can become blocked without changing: a delayed fork it started comes due. holdBlockedBacklogLocked takes such a task back.
+- The MOO profiler bills commands shorter than 1024 ticks to their entry verb at line 0, so #0:do_command flat time is the commands' own work.
+- Goroutine labels naming the verb are set only while a CPU profile runs.
+- TestBuiltinExecOutputQuota fails under -race on this Windows machine on master too.
 
 ## Next step
 
-Check the shorter interval between overdue turns, isolated workload, races, managed conformance, Elle and CI. The 32-player first handoff trial had 0 failures and p99.9 2994.47 ms; the longest say dispatch had 2157 ms attributed to admission and 102 ms to capacity.
+1. PR for this branch, CI green, merged.
+2. Physics: set_wakeup still runs 20 to 27 s late in every build, master included. It is CPU-heavy MOO work charged to #69057. Find what a wake computes and make it cheaper, then collision-aware order.
+3. Cost of one delivery and one do_say, so 32 players without think time keep up.
+4. The rest of the outcomes above.
