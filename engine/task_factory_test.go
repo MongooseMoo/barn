@@ -204,14 +204,23 @@ func TestCreateForkedTaskUsesCurrentProgrammer(t *testing.T) {
 // fromCommand makes each parent a player's command.
 func newSiblingForks(t *testing.T, s *Runtime, n int, fromCommand bool) (forks, parents []*Task) {
 	t.Helper()
+	receivers := make([]types.Value, n)
+	for i := range receivers {
+		receivers[i] = types.NewObj(7)
+	}
+	return newReceiverForks(t, s, fromCommand, receivers...)
+}
+
+func newReceiverForks(t *testing.T, s *Runtime, fromCommand bool, receivers ...types.Value) (forks, parents []*Task) {
+	t.Helper()
 	program := compileTestProgram(t, s.registry, "x = 1; y = 2; return x + y;")
-	for i := 0; i < n; i++ {
+	for i, receiver := range receivers {
 		parent := NewTaskFull(int64(6102+i), 3, program, 1000, 1)
 		parent.FromCommand = fromCommand
 		forkID := s.CreateForkedTask(&parent.State, &types.ForkInfo{
 			Body:      &bytecode.ForkBody{Parent: program, Offset: 0, Length: len(program.Code)},
 			ThisObj:   7,
-			ThisValue: types.NewObj(7),
+			ThisValue: receiver,
 			Player:    3,
 			Caller:    3,
 			Verb:      "_enqueue",
@@ -253,7 +262,7 @@ func TestForkFirstRunLaneDoesNotExtractTheForkBody(t *testing.T) {
 
 // dispatchFirstRuns enqueues forks that have not run and reports how many of
 // them one dispatch starts at once.
-func dispatchFirstRuns(t *testing.T, forks []*Task) int {
+func dispatchFirstRuns(t *testing.T, rt *Runtime, forks []*Task) int {
 	t.Helper()
 	release := make(chan struct{})
 	sched := newScheduler(len(forks), taskIsConflictRetryable, func(*Task) error {
@@ -262,6 +271,7 @@ func dispatchFirstRuns(t *testing.T, forks []*Task) int {
 	})
 	t.Cleanup(sched.Stop)
 	sched.SetLane(forkFirstRunLane)
+	sched.affinity = rt.taskAffinity
 	for _, f := range forks {
 		if taskIsConflictRetryable(f) {
 			t.Fatalf("fork %d counts as batch-retryable; this test needs first runs", f.ID)
@@ -279,6 +289,16 @@ func dispatchFirstRuns(t *testing.T, forks []*Task) int {
 	return n
 }
 
+func TestForkFirstRunLaneUsesWaifReceiver(t *testing.T) {
+	s := NewRuntime(dbstore.NewStore())
+	defer s.Stop()
+	first, second := types.NewWaif(7, 3), types.NewWaif(7, 3)
+	forks, _ := newReceiverForks(t, s, false, first, second, first)
+	if n := dispatchFirstRuns(t, s, forks); n != 2 {
+		t.Fatalf("dispatched %d out of three forks on two WAIF receivers, want 2", n)
+	}
+}
+
 // A command waits for its fork's first slice, so with one lane per verb every
 // say waited behind the other players' $events:_enqueue deliveries, and at 16
 // players one delivery that kept losing commits held them all past the
@@ -288,11 +308,11 @@ func TestCommandForkFirstRunsDispatchTogether(t *testing.T) {
 	s := NewRuntime(dbstore.NewStore())
 	defer s.Stop()
 	commanded, _ := newSiblingForks(t, s, 3, true)
-	if n := dispatchFirstRuns(t, commanded); n != len(commanded) {
+	if n := dispatchFirstRuns(t, s, commanded); n != len(commanded) {
 		t.Fatalf("dispatched %d sibling forks of commands at once, want %d", n, len(commanded))
 	}
 	background, _ := newSiblingForks(t, s, 3, false)
-	if n := dispatchFirstRuns(t, background); n != 1 {
+	if n := dispatchFirstRuns(t, s, background); n != 1 {
 		t.Fatalf("dispatched %d sibling background forks at once, want 1", n)
 	}
 }

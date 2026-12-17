@@ -38,6 +38,11 @@ func (s *Runtime) taskAffinity(t *Task) AffinityKey {
 	}
 	target := t.This
 	if t.ForkInfo != nil {
+		// A WAIF class's location says nothing about the instance.
+		// forkFirstRunLane handles same-verb background forks on it.
+		if t.ForkInfo.ThisValue.Type() == types.TYPE_WAIF {
+			return AffinityKey{}
+		}
 		target = t.ForkInfo.ThisObj
 	}
 	key := s.locationAffinity(target, AffinityObject)
