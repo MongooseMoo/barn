@@ -116,6 +116,39 @@ func TestDispatchCanceledWaiterDoesNotOccupyFlight(t *testing.T) {
 	}
 }
 
+func TestDispatchCommandKeepsWorkerThroughAdmission(t *testing.T) {
+	rt := newRuntimeWithWorkerCount(newConflictTestStore(t), config.Options{AdmissionLimit: 1}, 1)
+	defer rt.Stop()
+	held, err := rt.enterInput(0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Finish()
+	id := rt.CreateBackgroundTask(0, compileTestProgram(t, rt.registry, "#0.v = 42;"), 0)
+	rt.GetTask(id).FromCommand = true
+	if n := rt.DispatchReady(); n != 1 {
+		t.Fatalf("scheduled %d tasks", n)
+	}
+	waitAdmission(t, rt, 1)
+	_, _ = rt.scheduler.runInput(AffinityKey{AffinityRoom, 1}, func(cpu *task.CPUWorker) (types.Result, error) {
+		if cpu != nil {
+			t.Error("input borrowed the command's only worker")
+			return types.Result{}, nil
+		}
+		held.Finish()
+		deadline := time.After(3 * time.Second)
+		for readRootV(t, rt.store) != 42 {
+			select {
+			case <-rt.ScheduleChanged():
+			case <-deadline:
+				t.Error("command did not publish while synchronous input was still running")
+				return types.Result{}, nil
+			}
+		}
+		return types.Result{}, nil
+	})
+}
+
 func TestDispatchRefundWhenInputBorrowsLastWorker(t *testing.T) {
 	rt := newRuntimeWithWorkerCount(newConflictTestStore(t), config.Options{AdmissionLimit: 1}, 1)
 	defer rt.Stop()

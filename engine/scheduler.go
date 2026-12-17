@@ -43,16 +43,17 @@ type scheduler struct {
 
 	// Dispatch and admitted inputs share these workers. Soft affinity can
 	// overflow, but the original hard fork lanes always exclude each other.
-	pool          []dispatchWorker
-	rooms         map[types.ObjID]*affinityLane
-	affinity      func(*Task) AffinityKey
-	inFlight      int
-	admission     *admission.Controller
-	notify        func()
-	runAdmitted   func(*Task, *task.CPUWorker, *admission.Scope, time.Duration) error
-	parked        map[admission.Key]bool
-	lanesInFlight map[any]bool
-	lane          func(*Task) any
+	pool           []dispatchWorker
+	rooms          map[types.ObjID]*affinityLane
+	affinity       func(*Task) AffinityKey
+	inFlight       int
+	admission      *admission.Controller
+	notify         func()
+	runAdmitted    func(*Task, *task.CPUWorker, *admission.Scope, time.Duration) error
+	parked         map[admission.Key]bool
+	commandWaiters int // subset of parked with a worker reserved for the grant
+	lanesInFlight  map[any]bool
+	lane           func(*Task) any
 
 	// catalog lists the runtime's unfinished tasks, as Dispatch's caller passes
 	// them. Without it a commit yield is requeued like any other yield.
@@ -483,10 +484,14 @@ func (s *scheduler) Dispatch(now time.Time, catalog []*Task, claim func(*Task) b
 	return s.inFlight + len(s.parked) - before
 }
 
-// Bound asynchronous requests separately. A blocked principal does not
-// consume the spare worker another principal could use immediately.
+// Only a pending command handoff reserves worker capacity. A background
+// waiter leaves that capacity available to unrelated principals.
+func (s *scheduler) workersFullLocked() bool {
+	return s.inFlight+s.commandWaiters >= s.workers
+}
+
 func (s *scheduler) dispatchFullLocked() bool {
-	return s.inFlight >= s.workers || len(s.parked) >= s.workers
+	return s.workersFullLocked() || len(s.parked) >= s.workers
 }
 
 func (s *scheduler) waitingAdmissionLocked(t *Task) bool {
@@ -515,11 +520,17 @@ func (s *scheduler) dispatchLocked(t *Task, lane any, key AffinityKey, claim fun
 		if item.scope == nil {
 			// Wait outside the pool, keeping the hard lane and flight (in
 			// particular, the fork-family yield barrier). Only one waiter per
-			// principal and priority. Inputs may borrow any unoccupied slot.
+			// principal and priority. Inputs can borrow unreserved slots.
 			if s.parked == nil {
 				s.parked = make(map[admission.Key]bool)
 			}
 			s.parked[principal] = true
+			// A command that has already waited to resume must be able
+			// to use its grant. Later input can run synchronously on its
+			// caller. Unrelated background waiters still cost no worker.
+			if principal.Command {
+				s.commandWaiters++
+			}
 			s.wg.Go(func() { s.awaitAdmission(item, principal, start) })
 			return
 		}
@@ -535,12 +546,15 @@ func (s *scheduler) awaitAdmission(item dispatchItem, key admission.Key, start t
 	cancel()
 	item.scope, item.wait = scope, time.Since(start)
 	s.mu.Lock()
-	wasFull := len(s.parked) == s.workers
+	wasFull := s.dispatchFullLocked()
 	delete(s.parked, key)
+	if key.Command {
+		s.commandWaiters--
+	}
 	l := s.rooms[item.key.ID]
-	if err == nil && s.ctx.Err() == nil && s.inFlight < s.workers && (l == nil || l.overflow(time.Now())) {
+	if err == nil && s.ctx.Err() == nil && !s.workersFullLocked() && (l == nil || l.overflow(time.Now())) {
 		s.startLocked(item)
-		if wasFull && s.inFlight < s.workers {
+		if wasFull && !s.dispatchFullLocked() {
 			// NextWake omitted timers while the request queue was full.
 			s.notify()
 		}
@@ -564,6 +578,9 @@ func (s *scheduler) awaitAdmission(item dispatchItem, key admission.Key, start t
 			item.delays.mark(time.Now(), reason)
 		}
 		s.pending = append(s.pending, item.task)
+		if wasFull && !s.dispatchFullLocked() {
+			s.notify()
+		}
 		s.mu.Unlock()
 		return
 	}
