@@ -21,7 +21,6 @@ type backlog struct {
 	readiers map[*task.State]int // tasks held back until one here has run
 	size     int
 	last     int64 // sequence given to the newest arrival
-	first    int64 // sequence given to the newest task let through from a hold
 }
 
 type backlogLane struct {
@@ -29,16 +28,13 @@ type backlogLane struct {
 	tasks []*Task // by backlogMark.sequence
 }
 
-// backlogMark is a task's place. A ready task keeps its sequence through a
-// recheck. One that had to be held while it waited goes ahead of its lane when
-// it is ready again, as the scan's retained list has always placed it. So does
-// one that stops holding up a command, which had been sorted ahead. A new or
-// refunded task, with neither mark, goes last. Dispatch clears both.
+// backlogMark is a task's place. It takes the next sequence when a scan first
+// finds it due and keeps that until a worker runs it: through a hold, a change
+// of priority and a grant returned for want of a worker. New arrivals that went
+// ahead of it for any of those would leave it waiting for ever under load.
 type backlogMark struct {
 	lane     *backlogLane
-	key      admission.Key // of the last lane
 	sequence int64
-	held     bool
 	owner    types.ObjID
 	owned    bool
 	readier  *task.State
@@ -61,11 +57,6 @@ func (b *backlog) add(t *Task, now time.Time) {
 	if mark.lane != nil {
 		return
 	}
-	if mark.sequence == 0 {
-		b.last++
-		mark.sequence = b.last
-	}
-	mark.held = false
 	key := backgroundAdmissionKey(t)
 	lane := b.lanes[key]
 	if lane == nil {
@@ -73,13 +64,23 @@ func (b *backlog) add(t *Task, now time.Time) {
 		b.lanes[key] = lane
 	}
 	lane.tasks = slices.Insert(lane.tasks, lane.position(mark.sequence), t)
-	mark.lane, mark.key = lane, key
+	mark.lane = lane
 	b.size++
 	if mark.owner, mark.owned = t.BackgroundQueueOwner(); mark.owned {
 		b.owners[mark.owner]++
 	}
 	if mark.readier = t.PendingReadier(now); mark.readier != nil {
 		b.readiers[mark.readier]++
+	}
+}
+
+// number gives each task without a place the next one, in the order given.
+func (b *backlog) number(tasks []*Task) {
+	for _, t := range tasks {
+		if t.backlogMark.sequence == 0 {
+			b.last++
+			t.backlogMark.sequence = b.last
+		}
 	}
 }
 
@@ -180,7 +181,6 @@ func (s *scheduler) dispatchBacklogLocked(now time.Time, claim func(*Task) bool,
 	}
 	start := func(t *Task, lane any, key AffinityKey) {
 		s.backlog.remove(t)
-		t.backlogMark.sequence, t.backlogMark.held = 0, false
 		s.dispatchLocked(t, lane, key, claim, done)
 	}
 	waiting := func(key admission.Key) bool { return len(s.parked) != 0 && s.parked[key] }
@@ -265,48 +265,20 @@ func (s *scheduler) refreshBacklogLocked(now time.Time) []*Task {
 		}
 	}
 	fresh := s.readyLocked(now, awake)
-	for _, t := range s.pending {
-		t.backlogMark.sequence, t.backlogMark.held = 0, true
-	}
-	for _, t := range fresh {
-		if mark := &t.backlogMark; mark.sequence != 0 {
-			if command := backgroundAdmissionKey(t).Command; command != mark.key.Command {
-				mark.sequence, mark.held = 0, mark.key.Command
-			}
-		}
-	}
-	for _, t := range slices.Backward(fresh) {
-		if t.backlogMark.held {
-			s.backlog.first--
-			t.backlogMark.sequence = s.backlog.first
-		}
-	}
 	for _, t := range fresh {
 		s.backlog.add(t, now)
 	}
 	return fresh
 }
 
-// retainLocked moves waiting tasks to the retained list for another look. They
-// go behind the tasks already held there and ahead of refunded ones, which is
-// where a list of every waiting task would have them.
+// retainLocked moves waiting tasks to the retained list for another look.
 func (s *scheduler) retainLocked(tasks []*Task) {
-	var moved []*Task
 	for _, t := range tasks {
 		if t.backlogMark.lane != nil {
 			s.backlog.remove(t)
-			moved = append(moved, t)
+			s.pending = append(s.pending, t)
 		}
 	}
-	if len(moved) == 0 {
-		return
-	}
-	slices.SortFunc(moved, func(x, y *Task) int { return int(x.backlogMark.sequence - y.backlogMark.sequence) })
-	refunded := slices.IndexFunc(s.pending, func(t *Task) bool { return !t.backlogMark.held && t.backlogMark.sequence == 0 })
-	if refunded < 0 {
-		refunded = len(s.pending)
-	}
-	s.pending = slices.Insert(s.pending, refunded, moved...)
 }
 
 // holdBlockedBacklogLocked takes back waiting tasks that must now follow a task

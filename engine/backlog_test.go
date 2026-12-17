@@ -294,6 +294,54 @@ func TestBacklogTieOrder(t *testing.T) {
 	})
 }
 
+// A delivery leads while the command that forked it runs, and the command's end
+// takes that away. It must fall back to its own place, not ahead of deliveries
+// that have waited longer, or a steady stream of commands starves those.
+func TestForksOfFinishedCommandsKeepTheirPlace(t *testing.T) {
+	for _, indexed := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			w := newDispatchWorld(indexed, 1)
+			add := func(id int64, command bool, readier *Task) *Task {
+				tk := testTask(id, time.Now())
+				tk.Programmer, tk.FromCommand = 10, command
+				tk.SetVM(&vm.VM{})
+				w.tasks[id], w.release[id] = tk, make(chan struct{})
+				if readier != nil {
+					tk.SetReadier(&readier.State)
+				}
+				w.m.RegisterTask(tk)
+				w.s.Enqueue(tk)
+				return tk
+			}
+			add(1, false, nil)
+			w.dispatch()
+			want := []int64{1}
+			for id := int64(2); id < 10; id++ {
+				// The command is executing on its connection, not in this queue.
+				command := testTask(100+id, time.Now())
+				command.FromCommand = true
+				command.SetState(task.TaskRunning)
+				add(id, false, command)
+				w.dispatch()
+				command.SetState(task.TaskCompleted)
+				w.dispatch()
+				want = append(want, id)
+			}
+			for _, id := range want {
+				close(w.release[id])
+				synctest.Wait()
+				w.tasks[id].Kill()
+				w.dispatch()
+				synctest.Wait()
+			}
+			if !slices.Equal(w.started, want) {
+				t.Errorf("indexed %v: started %v, want %v", indexed, w.started, want)
+			}
+			w.s.Stop()
+		})
+	}
+}
+
 func BenchmarkDispatchBacklog(b *testing.B) {
 	for _, waiting := range []int{50, 500, 5000} {
 		for _, indexed := range []bool{false, true} {

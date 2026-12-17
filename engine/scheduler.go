@@ -1,9 +1,11 @@
 package engine
 
 import (
+	"cmp"
 	"container/heap"
 	"context"
 	"log/slog"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -320,7 +322,16 @@ func (s *scheduler) Ready(now time.Time, catalog []*Task) []*Task {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.emptyBacklogLocked()
-	return s.readyLocked(now, catalog)
+	ready := s.readyLocked(now, catalog)
+	takeTurns(ready)
+	return ready
+}
+
+// takeTurns ends the wait of tasks that are about to run.
+func takeTurns(tasks []*Task) {
+	for _, t := range tasks {
+		t.backlogMark.sequence = 0
+	}
 }
 
 // ReadyBatch admits arrivals and selects at most one retry-compatible batch.
@@ -343,6 +354,7 @@ func (s *scheduler) ReadyBatch(now time.Time, catalog []*Task) []*Task {
 		}
 	}
 	s.pending = append(s.pending, ready[n:]...)
+	takeTurns(ready[:n])
 	// Give the caller separate storage: claiming a batch compacts its slice.
 	return append([]*Task(nil), ready[:n]...)
 }
@@ -510,6 +522,8 @@ func (s *scheduler) waitingAdmissionLocked(t *Task) bool {
 }
 
 func (s *scheduler) dispatchLocked(t *Task, lane any, key AffinityKey, claim func(*Task) bool, done func(schedulerResult)) {
+	sequence := t.backlogMark.sequence
+	t.backlogMark.sequence = 0
 	if !claim(t) {
 		return
 	}
@@ -519,7 +533,7 @@ func (s *scheduler) dispatchLocked(t *Task, lane any, key AffinityKey, claim fun
 	}
 	s.flightSeq++
 	s.flights[s.flightSeq] = t
-	item := dispatchItem{task: t, lane: lane, key: key, flight: s.flightSeq, claim: claim, done: done, delays: t.dispatchWait}
+	item := dispatchItem{task: t, lane: lane, key: key, flight: s.flightSeq, claim: claim, done: done, delays: t.dispatchWait, sequence: sequence}
 	t.dispatchWait = nil
 	if item.delays != nil {
 		item.delays.mark(time.Now(), dispatchAdmission)
@@ -594,6 +608,8 @@ func (s *scheduler) awaitAdmission(item dispatchItem, key admission.Key, start t
 			}
 			item.delays.mark(time.Now(), reason)
 		}
+		// The task never ran, so it keeps its turn.
+		item.task.backlogMark.sequence = item.sequence
 		s.pending = append(s.pending, item.task)
 		if wasFull && !s.dispatchFullLocked() {
 			s.notify()
@@ -872,6 +888,9 @@ func (s *scheduler) readyLocked(now time.Time, catalog []*Task) []*Task {
 	// Toast appends newly admitted work to an existing background queue. Its
 	// time-zero external completion priority does not displace admitted work.
 	ready = append(admitted, ready...)
+	s.backlog.number(ready)
+	s.backlog.number(s.pending)
+	slices.SortFunc(ready, func(a, b *Task) int { return cmp.Compare(a.backlogMark.sequence, b.backlogMark.sequence) })
 	s.refreshBackgroundQueueUsageLocked(ready)
 	return ready
 }

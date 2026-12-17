@@ -102,16 +102,17 @@ type dispatchWorker struct {
 }
 
 type dispatchItem struct {
-	delays *dispatchWait
-	scope  *admission.Scope
-	wait   time.Duration
-	task   *Task
-	lane   any
-	flight int64
-	key    AffinityKey
-	claim  func(*Task) bool
-	done   func(schedulerResult)
-	input  *commandRequest
+	delays   *dispatchWait
+	scope    *admission.Scope
+	wait     time.Duration
+	task     *Task
+	lane     any
+	flight   int64
+	sequence int64 // the place to restore if the grant is returned
+	key      AffinityKey
+	claim    func(*Task) bool
+	done     func(schedulerResult)
+	input    *commandRequest
 }
 
 func (s *scheduler) keyOf(t *Task) AffinityKey {
