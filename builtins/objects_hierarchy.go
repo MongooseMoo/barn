@@ -370,12 +370,12 @@ func builtinAncestors(ctx *Execution, args []types.Value) types.Result {
 		includeSelf = args[1].Truthy()
 	}
 
-	ancestorIDs, errCode := readTxn(ctx).Ancestors(objID, includeSelf)
+	list, errCode := readTxn(ctx).AncestorsList(objID, includeSelf, args[0])
 	if errCode != types.E_NONE {
 		return types.Err(types.E_INVARG)
 	}
 
-	return types.Ok(hierarchyObjectList(ancestorIDs, args[0], includeSelf))
+	return types.Ok(list)
 }
 
 // builtinDescendants implements descendants(object [, include_self])
@@ -391,25 +391,12 @@ func builtinDescendants(ctx *Execution, args []types.Value) types.Result {
 		includeSelf = args[1].Truthy()
 	}
 
-	descendantIDs, errCode := readTxn(ctx).Descendants(objID, includeSelf)
+	list, errCode := readTxn(ctx).DescendantsList(objID, includeSelf, args[0])
 	if errCode != types.E_NONE {
 		return types.Err(types.E_INVARG)
 	}
 
-	return types.Ok(hierarchyObjectList(descendantIDs, args[0], includeSelf))
-}
-
-func hierarchyObjectList(ids []types.ObjID, receiver types.Value, includeSelf bool) types.Value {
-	if includeSelf && receiver.Type() == types.TYPE_ANON && len(ids) > 0 {
-		// The walk puts self first. It is the only anonymous value.
-		values := make([]types.Value, len(ids))
-		values[0] = receiver
-		for i := 1; i < len(ids); i++ {
-			values[i] = types.NewObj(ids[i])
-		}
-		return types.NewList(values)
-	}
-	return types.NewObjectList(ids)
+	return types.Ok(list)
 }
 
 // builtinIsa implements isa(object, ancestor[, return_object])
@@ -424,10 +411,12 @@ func builtinIsa(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 
+	var ancestorBuf [1]types.ObjID
 	var ancestors []types.ObjID
 	switch args[1].Type() {
 	case types.TYPE_OBJ, types.TYPE_ANON:
-		ancestors = append(ancestors, args[1].ID())
+		ancestorBuf[0] = args[1].ID()
+		ancestors = ancestorBuf[:]
 	case types.TYPE_LIST:
 		for i := 1; i <= args[1].Len(); i++ {
 			parentVal := args[1].Get(i)

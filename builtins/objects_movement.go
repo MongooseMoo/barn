@@ -218,12 +218,14 @@ func builtinOccupants(ctx *Execution, args []types.Value) types.Result {
 
 	// Validate the parent shape before checking the contents.
 	checkParent := len(args) >= 2
+	var parentBuf [1]types.ObjID
 	var parents []types.ObjID
 	if checkParent {
 		// Second arg can be OBJ or LIST of OBJs
 		switch args[1].Type() {
 		case types.TYPE_OBJ:
-			parents = []types.ObjID{args[1].ID()}
+			parentBuf[0] = args[1].ID()
+			parents = parentBuf[:]
 		case types.TYPE_LIST:
 			for i := 1; i <= args[1].Len(); i++ {
 				item := args[1].Get(i)
@@ -250,35 +252,24 @@ func builtinOccupants(ctx *Execution, args []types.Value) types.Result {
 	// Inverse match (default: false)
 	inverseMatch := len(args) > 3 && args[3].Truthy()
 
-	// Helper to check if object isa any of the parents
-	isaAnyParent := func(objID types.ObjID) bool {
-		if !validForRead(ctx, objID) {
-			return false
-		}
-
-		for _, parentID := range parents {
-			hasAncestor := readTxn(ctx).HasAncestor(objID, parentID)
-			if hasAncestor {
-				return true
-			}
-		}
-		return false
-	}
-
-	// Filter objects
-	var result []types.Value
+	// Filter objects. The loop above returned unless every item is a valid
+	// object, so each one is read here without checking again.
+	var resultBuf [8]types.ObjID
+	result := resultBuf[:0]
+	tx := readTxn(ctx)
 	for i := 1; i <= objectList.Len(); i++ {
-		item := objectList.Get(i)
-		objID := item.ID() // Already validated
-
-		if !validForRead(ctx, objID) {
-			continue
-		}
+		objID := objectList.Get(i).ID()
 
 		// Check parent filter
 		parentMatches := true
 		if checkParent {
-			matches := isaAnyParent(objID)
+			matches := false
+			for _, parentID := range parents {
+				if tx.HasAncestor(objID, parentID) {
+					matches = true
+					break
+				}
+			}
 			if inverseMatch {
 				parentMatches = !matches
 			} else {
@@ -295,11 +286,11 @@ func builtinOccupants(ctx *Execution, args []types.Value) types.Result {
 
 		// Add to results if both conditions pass
 		if parentMatches && playerMatches {
-			result = append(result, item)
+			result = append(result, objID)
 		}
 	}
 
-	return types.Ok(types.NewList(result))
+	return types.Ok(types.NewObjectList(result))
 }
 
 func objectsMovementDescriptors() []Descriptor {
