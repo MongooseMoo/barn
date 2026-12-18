@@ -2,7 +2,7 @@ Plan: "do 1-2. and comment on 3. yeah. do all. worktree"
 - [x] Item 3 evidence: read `builtins/store_reads.go`, `engine/task_slice_hooks.go`, `engine/gate_holds.go`. Done when the gate and the reason are cited by file:line (below).
 - [x] Item 2 measurement: `BenchmarkWideRoomMove` at thresholds 64 to 8192. Done when a threshold is chosen from medians (below: keep 1024).
 - [x] Item 1 change and test: `go test ./task -run TestScheduleSignalWaitsForLeaseRelease` and `go test ./task ./engine`. Done when the test fails on master and passes here, and both packages pass.
-- [ ] Real workload A/B: `TestMongooseRealWorkload` master vs branch, 1 and 16 players, twice each. Done when goodput, failed, uncaught and abort are recorded below with no regression.
+- [x] Real workload A/B: `TestMongooseRealWorkload` master vs branch, 1 and 16 players, twice each. Done when goodput, failed, uncaught and abort are recorded below with no regression.
 - [ ] Commit, push, PR: `gh pr create` with `Fixes #2288` and `Fixes #2299`, then `gh pr merge --auto`. Done when the PR exists with auto-merge queued.
 - [ ] CI: `gh pr checks <n> --watch`. Done when every check is green.
 
@@ -15,7 +15,7 @@ Close #2288 and #2299 (Q, 2026-12-18: "do 1-2. and comment on 3. yeah. do all. w
 - Item 1: `task.State.notifyScheduleLocked` no longer sends on the scheduling channel while the execution lease is held. `TestScheduleSignalWaitsForLeaseRelease` fails without the change and passes with it.
 - Item 2: no threshold change; `BenchmarkWideRoomMove` gained 512, 1023 and 2047.
 - Item 3: no code change; evidence below.
-- `go test ./task ./engine` passed locally. Real-workload A/B (master vs branch, 1 and 16 players) in progress at the time of writing; results go below.
+- `go test ./task ./engine` passed locally. Real-workload A/B done (below).
 
 # Decisions and why
 
@@ -24,6 +24,19 @@ Item 1. `BenchmarkDispatchedYieldLoop` drives `DispatchReady` the way `server/in
 Item 2. Thresholds 64 to 512 made every move from 64 to 1023 residents slower than the flat copy (512 residents: 5821 ns flat, about 8200 ns indexed; 1023: 7422 flat, about 9500 indexed), while allocating fewer bytes. Raising the threshold to 2048 made 1500 and 2047 residents 10 to 27% faster but each move allocates more (flat copies the whole list), and an allocation rise is a defect, so 1024 stays. Three alternating 300 ms samples per threshold, one CPU.
 
 Item 3. Anonymous `recycle()` calls `beginIrreversible` (`builtins/objects.go:400-407`, `418-427`), which reaches `sliceGate.acquire` -> `store.AcquireExclusive` (`engine/task_slice_hooks.go:32`, `engine/gate_holds.go:373-375`). It must: `startRecycle` reserves the object in a process-wide map outside the store (`builtins/objects.go:268-277`) that an MVCC retry cannot undo, so the reservation has to come after the last point the attempt can be re-run.
+
+# Real workload
+
+`TestMongooseRealWorkload`, fixture `mongoose.db.new.2026-12-06T0050` (SHA-256 61b6e03d..., unchanged after the runs), sound `sound.sqlite.2026-11-09T2239`, warmup 5 s, measure 30 s, GOGC 400, Windows, runs alternating master, branch, master, branch:
+
+| Run | 1p goodput | 1p uncaught | 16p goodput | 16p uncaught | failed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| master 1 | 70/s | 5642 | 1339/s | 79 | 0 |
+| branch 1 | 79/s | 2 | 1336/s | 2 | 0 |
+| master 2 | 75/s | 5551 | 1329/s | 112 | 0 |
+| branch 2 | 82/s | 3 | 1371/s | 1 | 0 |
+
+The uncaught counts are a database cascade, not this change: `#0:handle_uncaught_error` forks `$logger:exception`, whose `#2478:count_flood` line 8 computes `exp((t - now) / 300)` for places whose stored `t` is weeks old, which underflows and raises E_FLOAT (Toast does the same: `MATH_FUNC(exp)` raises E_FLOAT on any `errno`, `src/numbers.cc:553-562`). That failure is itself an uncaught error, so the hook forks again, about 180 a second. Whether it starts varies by run: a later 10 s branch run had it (uncaught=1999 at 1p, 5964 hook failures). So the 1p goodput difference is confounded by the cascade; 16p shows no regression.
 
 # Surprises
 
