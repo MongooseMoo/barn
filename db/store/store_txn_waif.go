@@ -171,6 +171,7 @@ func (tx *StoreTxn) syncWaifProperties(value types.Value) (*waifTxnImage, types.
 		image.invalidClass = true
 		image.staged = make(map[string]types.Value)
 		image.names = nil
+		tx.invalidateWaifSizes()
 		classID = types.ObjNothing
 	} else if definitions := tx.resolveWaifClass(class); definitions != image.checkedClass {
 		image.checkedClass = definitions
@@ -195,6 +196,7 @@ func (tx *StoreTxn) syncWaifProperties(value types.Value) (*waifTxnImage, types.
 				image.stage()
 				delete(image.staged, name)
 				delete(image.names, name)
+				tx.invalidateWaifSizes()
 			} else if old == "" {
 				if tx.diag != nil {
 					tx.diag.access(waifResource(value, ""), true)
@@ -408,6 +410,35 @@ func (tx *StoreTxn) WaifProperties(value types.Value) (map[string]types.Value, t
 	return image.base.Properties(), types.E_NONE
 }
 
+type quotaCollectionEntry struct {
+	size      int
+	totalRefs int
+	cyclic    bool
+	// minShare is the tightest per-WAIF share already applied to every WAIF in
+	// waifs: -1 means none applied yet, -2 means all WAIFs already marked readAll.
+	minShare int
+	waifs    []*waifTxnImage
+}
+
+func (tx *StoreTxn) invalidateWaifSizes() {
+	if tx.meta != nil {
+		clear(tx.meta.quotaSizes)
+	}
+}
+
+func (image *waifTxnImage) waifShallowBytes() (int, []string, bool) {
+	var overflow []string
+	if image.checkedClass != nil {
+		overflow = image.checkedClass.overflowSlots
+	}
+	if image.staged != nil {
+		size, ok := types.WaifShallowBytes(image.staged, overflow)
+		return size, overflow, ok
+	}
+	size, ok := image.base.ShallowBytes(overflow)
+	return size, overflow, ok
+}
+
 // ValueBytes measures mutable WAIF slots in this transaction's view. Any
 // collection sizes that depend on the view disappear with this transaction.
 func (tx *StoreTxn) ValueBytes(value types.Value) int {
@@ -416,9 +447,19 @@ func (tx *StoreTxn) ValueBytes(value types.Value) int {
 	}
 	if tx.direct {
 		var sizer types.ValueSizer
-		return sizer.Bytes(value, tx.valueSizeWaifProperties)
+		return sizer.BytesWithWaifSizer(value, tx.valueSizeWaifShallow, tx.valueSizeWaifProperties)
 	}
-	return tx.ensureMeta().valueSizes.Bytes(value, tx.valueSizeWaifProperties)
+	return tx.ensureMeta().valueSizes.BytesWithWaifSizer(value, tx.valueSizeWaifShallow, tx.valueSizeWaifProperties)
+}
+
+func (tx *StoreTxn) valueSizeWaifShallow(value types.Value) (int, bool) {
+	image, class, _, errCode := tx.syncWaifProperties(value)
+	if errCode != types.E_NONE || class == types.ObjNothing {
+		return 0, false
+	}
+	image.readAll = true
+	size, _, ok := image.waifShallowBytes()
+	return size, ok
 }
 
 func (tx *StoreTxn) valueSizeWaifProperties(value types.Value) map[string]types.Value {
@@ -459,9 +500,9 @@ func (tx *StoreTxn) ValueBytesWithin(value types.Value, limit int) bool {
 	if tx.direct {
 		return tx.ValueBytes(value) <= limit
 	}
-	return tx.checkQuotaBounds(limit, func(sizer *types.ValueSizer, props func(types.Value) map[string]types.Value) int {
-		return sizer.Bytes(value, props)
-	})
+	var one [1]types.Value
+	one[0] = value
+	return tx.checkQuotaValues(one[:], 0, limit)
 }
 
 // ListBytesWithin reports whether an unspliced argument list's byte size is at
@@ -471,8 +512,8 @@ func (tx *StoreTxn) ListBytesWithin(args []types.Value, limit int) bool {
 		return true
 	}
 	hasFinalizable := false
-	for _, arg := range args {
-		if arg.MayHoldFinalizable() {
+	for i := range args {
+		if args[i].MayHoldFinalizable() {
 			hasFinalizable = true
 			break
 		}
@@ -483,26 +524,117 @@ func (tx *StoreTxn) ListBytesWithin(args []types.Value, limit int) bool {
 	if tx.direct {
 		return types.ListBytesFor(args, tx.ValueBytes) <= limit
 	}
-	return tx.checkQuotaBounds(limit, func(sizer *types.ValueSizer, props func(types.Value) map[string]types.Value) int {
-		size := types.ListVarOverhead
-		for _, arg := range args {
-			size += sizer.Bytes(arg, props)
-		}
-		return size
-	})
+	return tx.checkQuotaValues(args, types.ListVarOverhead, limit)
 }
 
-func (tx *StoreTxn) checkQuotaBounds(limit int, measure func(*types.ValueSizer, func(types.Value) map[string]types.Value) int) bool {
+func (tx *StoreTxn) checkQuotaValues(values []types.Value, baseOverhead int, limit int) bool {
+	totalSize := baseOverhead
+	totalRefs := 0
+	cyclic := false
+
+	var hitBuf [4]*quotaCollectionEntry
+	hitEntries := hitBuf[:0]
+	var directBuf [4]*waifTxnImage
+	directWaifs := directBuf[:0]
+
+	var quotaCache map[types.CollectionSizeKey]*quotaCollectionEntry
+	if tx.meta != nil {
+		quotaCache = tx.meta.quotaSizes
+	}
+
+	for i := range values {
+		v := values[i]
+		if !v.MayHoldFinalizable() {
+			totalSize += types.ValueBytes(v)
+			continue
+		}
+		if v.Type() == types.TYPE_WAIF {
+			image, class, _, errCode := tx.syncWaifProperties(v)
+			if errCode != types.E_NONE || class == types.ObjNothing {
+				totalSize += types.ValueBytes(v)
+				continue
+			}
+			if sz, _, ok := image.waifShallowBytes(); ok {
+				totalSize += sz
+				totalRefs++
+				directWaifs = append(directWaifs, image)
+				continue
+			}
+			entry := tx.measureQuotaValue(v)
+			totalSize += entry.size
+			totalRefs += entry.totalRefs
+			cyclic = cyclic || entry.cyclic
+			directWaifs = append(directWaifs, entry.waifs...)
+			continue
+		}
+		key, ok := types.CollectionKey(v)
+		if !ok {
+			totalSize += types.ValueBytes(v)
+			continue
+		}
+		entry := quotaCache[key]
+		if entry == nil {
+			entry = tx.measureQuotaValue(v)
+			if quotaCache == nil {
+				meta := tx.ensureMeta()
+				if meta.quotaSizes == nil {
+					meta.quotaSizes = make(map[types.CollectionSizeKey]*quotaCollectionEntry)
+				}
+				quotaCache = meta.quotaSizes
+			}
+			quotaCache[key] = entry
+		}
+		totalSize += entry.size
+		totalRefs += entry.totalRefs
+		cyclic = cyclic || entry.cyclic
+		hitEntries = append(hitEntries, entry)
+	}
+
+	if totalSize > limit || cyclic {
+		for _, image := range directWaifs {
+			image.readAll = true
+		}
+		for _, entry := range hitEntries {
+			if entry.minShare == -2 {
+				continue
+			}
+			for _, image := range entry.waifs {
+				image.readAll = true
+			}
+			entry.minShare = -2
+		}
+		return totalSize <= limit
+	}
+	if totalRefs == 0 {
+		return true
+	}
+	share := (limit - totalSize) / totalRefs
+	appliedShare := share
+	if share >= 256 {
+		// Reserve 25% of headroom so minor argument-size variations in a loop
+		// stay above minShare without re-walking entry.waifs on every call.
+		appliedShare = share - share/4
+	}
+	for _, entry := range hitEntries {
+		if entry.minShare == -2 || (entry.minShare >= 0 && share >= entry.minShare) {
+			continue
+		}
+		for _, image := range entry.waifs {
+			applyQuotaCeiling(image, appliedShare)
+		}
+		entry.minShare = appliedShare
+	}
+	for _, image := range directWaifs {
+		applyQuotaCeiling(image, share)
+	}
+	return true
+}
+
+func (tx *StoreTxn) measureQuotaValue(v types.Value) *quotaCollectionEntry {
 	var sizer types.ValueSizer
 	var visited []*waifTxnImage
 	var seen map[*waifTxnImage]struct{}
-	totalRefs := 0
-	props := func(w types.Value) map[string]types.Value {
-		image, class, _, errCode := tx.syncWaifProperties(w)
-		if errCode != types.E_NONE || class == types.ObjNothing {
-			return nil
-		}
-		totalRefs++
+	record := func(image *waifTxnImage) {
 		if _, ok := seen[image]; !ok {
 			if seen == nil {
 				seen = make(map[*waifTxnImage]struct{}, 4)
@@ -510,43 +642,49 @@ func (tx *StoreTxn) checkQuotaBounds(limit int, measure func(*types.ValueSizer, 
 			seen[image] = struct{}{}
 			visited = append(visited, image)
 		}
+	}
+	waifSize := func(w types.Value) (int, bool) {
+		image, class, _, errCode := tx.syncWaifProperties(w)
+		if errCode != types.E_NONE || class == types.ObjNothing {
+			return 0, false
+		}
+		record(image)
+		sz, _, ok := image.waifShallowBytes()
+		return sz, ok
+	}
+	props := func(w types.Value) map[string]types.Value {
+		image, class, _, errCode := tx.syncWaifProperties(w)
+		if errCode != types.E_NONE || class == types.ObjNothing {
+			return nil
+		}
+		record(image)
 		return waifSizeProperties(image)
 	}
-	size := measure(&sizer, props)
-	if size > limit || sizer.Cyclic() {
-		for _, image := range visited {
-			image.readAll = true
-		}
-		return size <= limit
+	size := sizer.BytesWithWaifSizer(v, waifSize, props)
+	return &quotaCollectionEntry{
+		size:      size,
+		totalRefs: sizer.WaifRefs(),
+		cyclic:    sizer.Cyclic(),
+		minShare:  -1,
+		waifs:     visited,
 	}
-	if totalRefs == 0 {
-		return true
+}
+
+func applyQuotaCeiling(image *waifTxnImage, share int) {
+	if image.readAll || image.whole {
+		return
 	}
-	share := (limit - size) / totalRefs
-	for _, image := range visited {
-		var overflow []string
-		if image.checkedClass != nil {
-			overflow = image.checkedClass.overflowSlots
-		}
-		var shallowBytes int
-		var ok bool
-		if image.staged != nil {
-			shallowBytes, ok = types.WaifShallowBytes(image.staged, overflow)
-		} else {
-			shallowBytes, ok = image.base.ShallowBytes(overflow)
-		}
-		if !ok {
-			image.readAll = true
-			continue
-		}
-		ceiling := shallowBytes + share
-		if !image.hasQuotaCeiling || ceiling < image.quotaCeiling {
-			image.hasQuotaCeiling = true
-			image.quotaCeiling = ceiling
-			image.quotaOverflow = overflow
-		}
+	shallowBytes, overflow, ok := image.waifShallowBytes()
+	if !ok {
+		image.readAll = true
+		return
 	}
-	return true
+	ceiling := shallowBytes + share
+	if !image.hasQuotaCeiling || ceiling < image.quotaCeiling {
+		image.hasQuotaCeiling = true
+		image.quotaCeiling = ceiling
+		image.quotaOverflow = overflow
+	}
 }
 
 func (tx *StoreTxn) SetWaifProperty(value types.Value, name string, next types.Value) types.ErrorCode {
@@ -601,6 +739,7 @@ func (tx *StoreTxn) setWaifProperty(value types.Value, name string, next types.V
 	if !image.whole {
 		image.fields[name] = true
 	}
+	tx.invalidateWaifSizes()
 	if image.names[name] == "" {
 		var token string
 		if tx.live() {

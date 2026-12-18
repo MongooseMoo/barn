@@ -638,8 +638,8 @@ func (cm *ConnectionManager) connectionCounts() (open, players int) {
 // are included, matching Toast's semantics.
 // When showAll is true, all connections including unlogged ones are returned.
 func (cm *ConnectionManager) ConnectedPlayers(showAll bool) []types.ObjID {
-	cm.mu.Lock()
-	defer cm.mu.Unlock()
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
 
 	type connectedPlayer struct {
 		player types.ObjID
