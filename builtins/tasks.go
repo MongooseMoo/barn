@@ -3,6 +3,7 @@ package builtins
 import (
 	"cmp"
 	"slices"
+	"sync/atomic"
 
 	"github.com/MongooseMoo/barn/config"
 	dbstore "github.com/MongooseMoo/barn/db/store"
@@ -308,63 +309,96 @@ func builtinCallerPerms(ctx *Execution, args []types.Value) types.Result {
 func builtinCallers(ctx *Execution, args []types.Value) types.Result {
 	// Default: do NOT include line numbers (5-element frames)
 	// Pass true/1 to include line numbers (6-element frames)
-	includeLineNumbers := false
-	if len(args) == 1 {
-		includeLineNumbers = args[0].Truthy()
+	includeLineNumbers := len(args) == 1 && args[0].Truthy()
+	width := 5
+	if includeLineNumbers {
+		width = 6
 	}
 
 	// Get the task from context
 	if ctx.Task == nil {
 		if ctx.Verb == "" {
-			return types.Ok(syntheticEvalCallers(ctx, includeLineNumbers))
+			return types.Ok(evalCallerRowsFor(ctx, includeLineNumbers).synthetic)
 		}
 		return types.Ok(types.NewList([]types.Value{}))
 	}
 
-	var result []types.Value
+	// Every reported frame's elements go into one array, width per frame,
+	// which AppendListRows turns into the frame lists.
+	var values []types.Value
+	var rows int
 	var anonymousRows []int
 	var rootEval, rootEvalCurrent bool
 	ctx.Task.VisitCallStack(func(stack []types.ActivationFrame) {
 		top := len(stack) - 1
-		result = make([]types.Value, 0, len(stack))
-		for i := top; i >= 0; i-- {
+		var last int
+		last, rows = callerFrames(stack)
+		rootEval, rootEvalCurrent = last >= 0, last >= 0 && last == top
+		if rows == 0 {
+			return
+		}
+		values = make([]types.Value, 0, rows*width)
+		for i := top; i > last; i-- {
 			frame := &stack[i]
-			hasBuiltin := i > 0 && frame.BuiltinCaller != ""
-			if frame.IsEvalFrame && !hasBuiltin && (i == 0 || !stack[i-1].IsBuiltinFrame) {
-				rootEval, rootEvalCurrent = true, i == top
-				break
-			}
 			// Skip the current verb, while retaining its builtin continuation.
 			if i != top {
 				if !ctx.IsWizard && frame.ThisValue.Type() == types.TYPE_ANON {
-					anonymousRows = append(anonymousRows, len(result))
+					anonymousRows = append(anonymousRows, len(values))
 				}
-				result = append(result, frame.ToList(includeLineNumbers, false))
+				values = frame.AppendRow(values, includeLineNumbers)
 			}
-			if hasBuiltin {
+			if i > 0 && frame.BuiltinCaller != "" {
 				builtin := frame.BuiltinActivation()
-				result = append(result, builtin.ToList(includeLineNumbers, false))
+				values = builtin.AppendRow(values, includeLineNumbers)
 			}
 		}
 	})
 
 	// Ownership and location reads run outside the task lock.
 	for _, i := range anonymousRows {
-		frame := types.ActivationFrame{ThisValue: result[i].Get(1)}
+		frame := types.ActivationFrame{ThisValue: values[i]}
 		redactAnonymousThis(ctx, &frame)
 		if frame.ThisValue.ID() == types.ObjNothing {
-			result[i] = result[i].Set(1, frame.ThisValue)
+			values[i] = frame.ThisValue
 		}
 	}
-	if rootEvalCurrent || (!rootEval && len(result) == 0 && ctx.Verb == "") {
-		return types.Ok(syntheticEvalCallers(ctx, includeLineNumbers))
+	if rootEvalCurrent || (!rootEval && len(values) == 0 && ctx.Verb == "") {
+		return types.Ok(evalCallerRowsFor(ctx, includeLineNumbers).synthetic)
 	}
-	if rootEval {
-		result = append(result, evalUserCodeFrame(ctx, includeLineNumbers))
-		result = append(result, evalWrapperFrames(ctx, includeLineNumbers)...)
+	if !rootEval {
+		return types.Ok(types.NewList(types.AppendListRows(make([]types.Value, 0, rows), values, width)))
 	}
+	evalRows := evalCallerRowsFor(ctx, includeLineNumbers).rows
+	frames := types.AppendListRows(make([]types.Value, 0, rows+len(evalRows)), values, width)
+	return types.Ok(types.NewList(append(frames, evalRows[:]...)))
+}
 
-	return types.Ok(types.NewList(result))
+// isRootEvalFrame reports whether stack[i] is the eval activation callers()
+// stops at: an eval frame with no builtin continuation of its own and no
+// builtin entry beneath it.
+func isRootEvalFrame(stack []types.ActivationFrame, i int) bool {
+	frame := &stack[i]
+	hasBuiltin := i > 0 && frame.BuiltinCaller != ""
+	return frame.IsEvalFrame && !hasBuiltin && (i == 0 || !stack[i-1].IsBuiltinFrame)
+}
+
+// callerFrames walks stack from the top as callers() does and returns the
+// index of the root eval frame it stops at (-1 when there is none) and the
+// number of rows the frames above it contribute.
+func callerFrames(stack []types.ActivationFrame) (rootEval, rows int) {
+	top := len(stack) - 1
+	for i := top; i >= 0; i-- {
+		if isRootEvalFrame(stack, i) {
+			return i, rows
+		}
+		if i != top {
+			rows++
+		}
+		if i > 0 && stack[i].BuiltinCaller != "" {
+			rows++
+		}
+	}
+	return -1, rows
 }
 
 // redactAnonymousThis filters the receiver of a frame copy for display.
@@ -378,12 +412,27 @@ func redactAnonymousThis(ctx *Execution, frame *types.ActivationFrame) {
 	}
 }
 
-// evalWrapperFrames returns the two activation frames Toast reports beneath the
-// eval'd user code for a command-line ";" eval: a synthetic bf_eval builtin
-// marker ({#-1, "eval", #-1, #-1, player}) and the root "eval" command frame,
-// whose `this`/verb_loc is the player's location and whose programmer is the
-// player ({location, "eval", player, location, player}).
-func evalWrapperFrames(ctx *Execution, includeLineNumbers bool) []types.Value {
+// evalCallerRows holds the frame lists Toast reports beneath eval'd code for a
+// command-line ";" eval, for one player, player location and frame width. The
+// lists are immutable, so every callers() result that needs them shares them.
+type evalCallerRows struct {
+	player, location   types.ObjID
+	includeLineNumbers bool
+	// rows are the eval'd user code ({#-1, "", player, #-1, player}), the
+	// synthetic bf_eval builtin marker ({#-1, "eval", #-1, #-1, player}) and
+	// the root "eval" command frame, whose this/verb_loc is the player's
+	// location and whose programmer is the player
+	// ({location, "eval", player, location, player}).
+	rows [3]types.Value
+	// synthetic is callers() from the eval'd code itself: the last two rows.
+	synthetic types.Value
+}
+
+var lastEvalCallerRows atomic.Pointer[evalCallerRows]
+
+// evalCallerRowsFor reads the player's location and returns the eval rows for
+// it, reusing the last ones built when they match.
+func evalCallerRowsFor(ctx *Execution, includeLineNumbers bool) *evalCallerRows {
 	location := types.ObjNothing
 	if ctx.Store != nil {
 		loc, errCode := locationForRead(ctx, ctx.Player)
@@ -391,44 +440,31 @@ func evalWrapperFrames(ctx *Execution, includeLineNumbers bool) []types.Value {
 			location = loc
 		}
 	}
-	makeFrame := func(this, programmer, vloc types.ObjID) types.Value {
-		base := []types.Value{
-			types.NewObj(this),       // this
-			types.NewStr("eval"),     // verb
-			types.NewObj(programmer), // programmer
-			types.NewObj(vloc),       // verb_loc
-			types.NewObj(ctx.Player), // player
-		}
-		if includeLineNumbers {
-			base = append(base, types.NewInt(1))
-		}
-		return types.NewList(base)
+	if last := lastEvalCallerRows.Load(); last != nil && last.player == ctx.Player &&
+		last.location == location && last.includeLineNumbers == includeLineNumbers {
+		return last
 	}
-	return []types.Value{
-		makeFrame(types.ObjNothing, types.ObjNothing, types.ObjNothing), // bf_eval builtin marker
-		makeFrame(location, ctx.Player, location),                       // root eval command frame
+	frames := [3]types.ActivationFrame{
+		{This: types.ObjNothing, ThisValue: types.None,
+			Programmer: ctx.Player, VerbLoc: types.ObjNothing, Player: ctx.Player, LineNumber: 1},
+		{This: types.ObjNothing, ThisValue: types.None, Verb: "eval",
+			Programmer: types.ObjNothing, VerbLoc: types.ObjNothing, Player: ctx.Player, LineNumber: 1},
+		{This: location, ThisValue: types.None, Verb: "eval",
+			Programmer: ctx.Player, VerbLoc: location, Player: ctx.Player, LineNumber: 1},
 	}
-}
-
-// evalUserCodeFrame returns the representation of the eval'd user-code activation
-// itself ({#-1, "", player, #-1, player}) — Toast shows this when callers() is
-// invoked from a verb that was called by the eval.
-func evalUserCodeFrame(ctx *Execution, includeLineNumbers bool) types.Value {
-	base := []types.Value{
-		types.NewObj(types.ObjNothing), // this
-		types.NewStr(""),               // verb (empty for eval'd code)
-		types.NewObj(ctx.Player),       // programmer (the eval runs as the player)
-		types.NewObj(types.ObjNothing), // verb_loc
-		types.NewObj(ctx.Player),       // player
-	}
+	width := 5
 	if includeLineNumbers {
-		base = append(base, types.NewInt(1))
+		width = 6
 	}
-	return types.NewList(base)
-}
-
-func syntheticEvalCallers(ctx *Execution, includeLineNumbers bool) types.Value {
-	return types.NewList(evalWrapperFrames(ctx, includeLineNumbers))
+	values := make([]types.Value, 0, len(frames)*width)
+	for i := range frames {
+		values = frames[i].AppendRow(values, includeLineNumbers)
+	}
+	built := &evalCallerRows{player: ctx.Player, location: location, includeLineNumbers: includeLineNumbers}
+	types.AppendListRows(built.rows[:0], values, width)
+	built.synthetic = types.NewList(built.rows[1:3:3])
+	lastEvalCallerRows.Store(built)
+	return built
 }
 
 // builtinRaise: raise(error [, message [, value]]) → none

@@ -289,17 +289,42 @@ func NewList(elements []Value) Value {
 		return NewEmptyList()
 	}
 	list := newSliceList(elements)
-	if len(elements) <= 2 {
-		state := finalizableNone
-		for _, value := range elements {
-			if value.CouldHoldFinalizable() {
-				state = finalizableUnknown
-				break
-			}
-		}
-		list.finalizableInitial = state
-	}
+	list.proveShortFinalizable()
 	return listValue(list)
+}
+
+// proveShortFinalizable records, for a list of at most two elements, whether
+// any element could hold a finalizable value; longer lists resolve it lazily.
+func (s *sliceList) proveShortFinalizable() {
+	if len(s.elements) > 2 {
+		return
+	}
+	state := finalizableNone
+	for _, value := range s.elements {
+		if value.CouldHoldFinalizable() {
+			state = finalizableUnknown
+			break
+		}
+	}
+	s.finalizableInitial = state
+}
+
+// AppendListRows appends to dst one list for each consecutive run of width
+// values, as NewList would build it from that run. The lists take ownership of
+// values as their shared backing array, each limited to its own run so an
+// append copies, and their headers are allocated in one block.
+func AppendListRows(dst, values []Value, width int) []Value {
+	if width <= 0 || len(values) < width {
+		return dst
+	}
+	headers := make([]sliceList, len(values)/width)
+	for i := range headers {
+		low, high := i*width, (i+1)*width
+		headers[i].elements = values[low:high:high]
+		headers[i].proveShortFinalizable()
+		dst = append(dst, listValue(&headers[i]))
+	}
+	return dst
 }
 
 // NewObjectList creates a list of numbered object values.
