@@ -39,6 +39,7 @@ func BenchmarkTaskSliceOverhead(b *testing.B) {
 	}{
 		{"complete", "return 7;"},
 		{"suspend_resume", "suspend(0); return 7;"},
+		{"suspend_loop_100", "for i in [1..100] suspend(0); endfor return 7;"},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			rt := NewRuntime(dbstore.NewStore())

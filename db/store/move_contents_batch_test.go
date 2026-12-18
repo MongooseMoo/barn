@@ -214,9 +214,10 @@ func BenchmarkMoveContentsBatchCommit(b *testing.B) {
 }
 
 // A resident moves to the end of a wide room. Both the transaction and
-// publication have to edit the same ordered inverse edge.
+// publication have to edit the same ordered inverse edge. 512, 1023 and 2047
+// straddle wideEdgeThreshold: measure them before moving it.
 func BenchmarkWideRoomMove(b *testing.B) {
-	for _, count := range []int{1, 8, 32, 128, 4096, 16384} {
+	for _, count := range []int{1, 8, 32, 128, 512, 1023, 2047, 4096, 16384} {
 		b.Run(fmt.Sprint(count), func(b *testing.B) {
 			s, ids := setupMoveContentsBatch(b, count)
 			b.ReportAllocs()
