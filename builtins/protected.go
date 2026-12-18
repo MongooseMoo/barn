@@ -86,18 +86,6 @@ func (r *Session) isProtectedEntry(e *builtinEntry) bool {
 	return set.byName[e.name]
 }
 
-// isProtectedEntryForTask is isProtectedEntry as seen by the task running ctx: a
-// task that reloaded the flags before committing its $server_options writes
-// sees its own set (Context.ProtectedBuiltins) until commit publishes it.
-func (r *Session) isProtectedEntryForTask(ctx *task.Context, e *builtinEntry) bool {
-	if ctx != nil {
-		if view := ctx.ServerOptions; view != nil && view.ProtectedBuiltins != nil {
-			return view.ProtectedBuiltins[e.name]
-		}
-	}
-	return r.isProtectedEntry(e)
-}
-
 // LoadProtectedBuiltinsFromStore rescans $server_options for protect_<name>
 // flags and replaces the protected-builtin set. Called from
 // LoadServerOptionsFromStore so it stays in sync with Toast's cache refresh.

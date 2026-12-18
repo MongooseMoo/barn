@@ -1092,7 +1092,7 @@ dispatch:
 					continue
 				}
 			case fkCallBuiltin:
-				if vm.fastUnaryBuiltinOpcode(cur, code, ip) {
+				if code[ip+2] == 1 && vm.fastUnaryBuiltinOpcode(cur, code, ip) {
 					ip += 3
 					continue
 				}

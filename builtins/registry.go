@@ -94,7 +94,11 @@ type builtinEntry struct {
 	sig    Signature
 	// optionSig is sig.optionSignature(), used while sig.optionEnabled; nil
 	// when sig names no runtime option.
-	optionSig   *Signature
+	optionSig *Signature
+	// countOnly is set when the signature bounds only the argument count (no
+	// position types, no variadic type, no option signature), so a call is
+	// validated by comparing len(args) with MinArgs and MaxArgs.
+	countOnly   bool
 	visibility  Visibility
 	lineSync    bool
 	determinism Determinism
@@ -173,6 +177,7 @@ func (r *Registry) install(d Descriptor) {
 	// it never pays for the closure indirection.
 	entry.sig = cloneSignature(d.Signature)
 	entry.optionSig = entry.sig.optionSignature()
+	entry.countOnly = len(entry.sig.ArgTypes) == 0 && entry.sig.VariadicType == nil && entry.optionSig == nil
 	// Bind the scalar implementation only to the actual native function and
 	// its original, unconditional signature. A descriptor can replace a
 	// function while retaining its name or ID.
@@ -286,7 +291,12 @@ func (s *Session) ReadyBuiltin(id int, ctx *Execution, args []types.Value) Built
 	if s.offersRedirect(e, ctx) || (ctx.Context != nil && ctx.ReplayTape != nil) {
 		return nil
 	}
-	if code, _, _ := validateFunctionArgs(e.signature(ctx), args); code != types.E_NONE {
+	if e.countOnly {
+		// validateFunctionArgs on such a signature compares the count only.
+		if n := int64(len(args)); n < e.sig.MinArgs || (e.sig.MaxArgs >= 0 && n > e.sig.MaxArgs) {
+			return nil
+		}
+	} else if code, _, _ := validateFunctionArgs(e.signature(ctx), args); code != types.E_NONE {
 		return nil
 	}
 	return e.fn
@@ -360,8 +370,22 @@ func (s *Session) offersRedirect(e *builtinEntry, ctx *Execution) bool {
 	return ctx != nil && s.offersRedirectForTask(e, ctx.Context)
 }
 
+// offersRedirectForTask is offersRedirect for the task running ctx. The
+// protection flag is read as that task sees it: a task that
+// reloaded the flags before committing its $server_options writes sees its own
+// set (ServerOptions.ProtectedBuiltins) until commit publishes it. It is read
+// first because it is false for nearly every call.
 func (s *Session) offersRedirectForTask(e *builtinEntry, ctx *taskpkg.Context) bool {
-	return ctx != nil && !isNumberedSystemReceiver(ctx.ThisObj, ctx.ThisValue) && s.isProtectedEntryForTask(ctx, e)
+	if ctx == nil {
+		return false
+	}
+	var protected bool
+	if view := ctx.ServerOptions; view != nil && view.ProtectedBuiltins != nil {
+		protected = view.ProtectedBuiltins[e.name]
+	} else {
+		protected = s.isProtectedEntry(e)
+	}
+	return protected && !isNumberedSystemReceiver(ctx.ThisObj, ctx.ThisValue)
 }
 
 // The VM can use a prototype or class for lookup while keeping the actual
