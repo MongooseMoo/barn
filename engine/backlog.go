@@ -21,6 +21,7 @@ type backlog struct {
 	readiers map[*task.State]int // tasks held back until one here has run
 	size     int
 	last     int64 // sequence given to the newest arrival
+	lastAged uint64
 	grants   func() uint64
 	numbered func(*Task) // told of each place given; nil for none
 }
@@ -131,18 +132,66 @@ func (v laneVisit) sequence() int64 { return v.tasks[v.next].backlogMark.sequenc
 
 // each visits the waiting tasks in dispatch order. It leaves out the lanes of a
 // key while skip holds for it. Only starting a task may change skip's answer,
-// and only for that task's key, from false to true. visit may remove the task
-// it is given, and reports whether to go on.
-func (b *backlog) each(controller *admission.Controller, skip func(admission.Key) bool, visit func(*Task) bool) {
+// and only for that task's key, from false to true. When controller is non-nil,
+// a bounded periodic turn is offered first to the oldest bypassed principal not
+// excluded by agedSkip. visit may remove the task it is given, and reports
+// whether to go on.
+func (b *backlog) each(controller *admission.Controller, skip, agedSkip func(admission.Key) bool, visit func(*Task) bool) {
 	lanes := make([]laneVisit, 0, len(b.lanes))
 	for _, lane := range b.lanes {
 		if !skip(lane.key) {
 			lanes = append(lanes, laneVisit{backlogLane: lane})
 		}
 	}
+	if len(lanes) == 0 {
+		return
+	}
 	// Lanes whose principals rank equally are merged by sequence below. Start
 	// from a fixed order so that the ranking sees the same input every time.
 	slices.SortFunc(lanes, func(x, y laneVisit) int { return cmp.Compare(x.sequence(), y.sequence()) })
+	if controller != nil {
+		agedKeys := make([]admission.Key, 0, len(lanes))
+		agedDues := make([]uint64, 0, len(lanes))
+		agedLanes := make([]int, 0, len(lanes))
+		for i, lane := range lanes {
+			if agedSkip != nil && agedSkip(lane.key) {
+				continue
+			}
+			agedKeys = append(agedKeys, lane.key)
+			agedDues = append(agedDues, lane.tasks[0].backlogMark.due)
+			agedLanes = append(agedLanes, i)
+		}
+		if aged := controller.AgedOrder(agedKeys, agedDues, b.lastAged); len(aged) > 0 {
+			dispatched := false
+			for _, aIdx := range aged {
+				laneIdx := agedLanes[aIdx]
+				lane := lanes[laneIdx].backlogLane
+				for i := 0; i < len(lane.tasks); {
+					t := lane.tasks[i]
+					if !visit(t) {
+						return
+					}
+					if t.backlogMark.lane != lane {
+						b.lastAged = controller.Grants()
+						dispatched = true
+						if len(lane.tasks) == 0 || skip(lane.key) {
+							lanes = slices.Delete(lanes, laneIdx, laneIdx+1)
+						} else {
+							slices.SortFunc(lanes, func(x, y laneVisit) int { return cmp.Compare(x.sequence(), y.sequence()) })
+						}
+						break
+					}
+					i++
+				}
+				if dispatched {
+					break
+				}
+			}
+			if len(lanes) == 0 {
+				return
+			}
+		}
+	}
 	groups := [][]int{make([]int, len(lanes))}
 	for i := range lanes {
 		groups[0][i] = i
@@ -201,7 +250,7 @@ func (s *scheduler) dispatchBacklogLocked(now time.Time, claim func(*Task) bool,
 		}
 	}
 	if !s.dispatchFullLocked() {
-		s.backlog.each(s.admission, s.enoughWaitingLocked, func(t *Task) bool {
+		s.backlog.each(s.admission, s.enoughWaitingLocked, s.hasParkedLocked, func(t *Task) bool {
 			if s.dispatchFullLocked() {
 				return false
 			}

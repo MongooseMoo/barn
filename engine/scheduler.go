@@ -446,9 +446,6 @@ func (s *scheduler) Dispatch(now time.Time, catalog []*Task, claim func(*Task) b
 		return s.dispatchBacklogLocked(now, claim, done)
 	}
 	ready := s.readyLocked(now, catalog)
-	if s.order != nil {
-		s.order(ready)
-	}
 	before := s.inFlight + s.permitWaiters
 	start := len(s.pending)
 	if s.timesWaits() {
@@ -460,6 +457,12 @@ func (s *scheduler) Dispatch(now time.Time, catalog []*Task, claim func(*Task) b
 		for _, t := range s.pending {
 			t.dispatchWait.mark(now, dispatchHeld)
 		}
+	}
+	if s.admission != nil && !s.dispatchFullLocked() && len(ready) > 0 {
+		ready = s.dispatchAgedScanLocked(now, ready, claim, done)
+	}
+	if s.order != nil {
+		s.order(ready)
 	}
 	if start == 0 {
 		// At most one retained task per input, so compact in place.
@@ -521,6 +524,48 @@ const backgroundWaiters = 4
 func (s *scheduler) enoughWaitingLocked(key admission.Key) bool {
 	n := s.parked[key]
 	return n >= backgroundWaiters || key.Command && n > 0
+}
+
+func (s *scheduler) hasParkedLocked(key admission.Key) bool {
+	return s.parked[key] > 0
+}
+
+// dispatchAgedScanLocked mirrors backlog.each's bounded periodic turn on the
+// full-scan Dispatch path so both paths make the same choice.
+func (s *scheduler) dispatchAgedScanLocked(now time.Time, ready []*Task, claim func(*Task) bool, done func(schedulerResult)) []*Task {
+	seen := make(map[admission.Key]struct{}, len(ready))
+	var agedKeys []admission.Key
+	var agedDues []uint64
+	for _, t := range ready {
+		key := backgroundAdmissionKey(t)
+		if _, ok := seen[key]; ok || s.enoughWaitingLocked(key) || s.hasParkedLocked(key) {
+			continue
+		}
+		seen[key] = struct{}{}
+		agedKeys = append(agedKeys, key)
+		agedDues = append(agedDues, t.backlogMark.due)
+	}
+	aged := s.admission.AgedOrder(agedKeys, agedDues, s.backlog.lastAged)
+	if len(aged) == 0 {
+		return ready
+	}
+	for _, aIdx := range aged {
+		targetKey := agedKeys[aIdx]
+		for i, t := range ready {
+			if backgroundAdmissionKey(t) != targetKey {
+				continue
+			}
+			lane := s.laneOf(t)
+			if s.heldLocked(lane) || s.yieldHeldLocked(t) || t.Held() {
+				t.dispatchWait.mark(now, dispatchHeld)
+				continue
+			}
+			s.dispatchLocked(t, lane, claim, done)
+			s.backlog.lastAged = s.admission.Grants()
+			return slices.Delete(ready, i, i+1)
+		}
+	}
+	return ready
 }
 
 func (s *scheduler) dispatchLocked(t *Task, lane any, claim func(*Task) bool, done func(schedulerResult)) {
@@ -590,7 +635,7 @@ func (s *scheduler) awaitAdmission(item dispatchItem, request *admission.Request
 		// every quantum, again and again.
 		s.turns.started(s, item.sequence, item.delays, item.wait)
 		s.startLocked(item)
-		if reopened {
+		if reopened && s.notify != nil {
 			s.notify()
 		}
 		s.mu.Unlock()
@@ -611,7 +656,7 @@ func (s *scheduler) awaitAdmission(item dispatchItem, request *admission.Request
 		item.task.backlogMark.sequence = item.sequence
 		item.task.backlogMark.due = item.due
 		s.pending = append(s.pending, item.task)
-		if reopened {
+		if reopened && s.notify != nil {
 			s.notify()
 		}
 		s.mu.Unlock()
@@ -998,7 +1043,7 @@ func (s *scheduler) NextWakeWithParked(now time.Time, catalog []*Task, parked ti
 	for _, t := range s.pending {
 		look(t)
 	}
-	s.backlog.each(nil, s.enoughWaitingLocked, func(t *Task) bool {
+	s.backlog.each(nil, s.enoughWaitingLocked, nil, func(t *Task) bool {
 		visit(t, t.backlogMark.exclude)
 		return next.IsZero() || next.After(now)
 	})

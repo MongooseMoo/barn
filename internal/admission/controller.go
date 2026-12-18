@@ -446,19 +446,21 @@ func (c *Controller) dispatchLocked() {
 		// of short inputs. Periodically give the oldest eligible principal
 		// a turn, retaining its debt and the weighted choice of class.
 		width := uint64(c.options.Limit)
-		// Waiting a full pool rotation between each such turn multiplies
-		// tail latency by the number of independently queued principals.
-		// The principal whose work has been due longest takes the turn. What
-		// it runs is its own usual choice: the old request may be a paused
-		// segment that has to wait for another.
+		// Under sustained contention, give one bounded periodic turn per pool
+		// width of grants to the oldest continuously eligible principal that
+		// has been bypassed for at least one width, rotating ties by its last
+		// grant and choosing its oldest eligible request.
 		var aged *principal
-		var oldest uint64
-		if c.sequence-c.lastAged >= min(width, 4) {
+		var oldest, agedLast uint64
+		if c.sequence-c.lastAged >= width {
 			for _, q := range c.queue {
 				p := c.principals[q.key.identity()]
-				if c.sequence-q.since >= 2*width && p.active < c.options.PrincipalLimit && !c.pauseHoldsLocked(q.key, q.resume) &&
-					(aged == nil || q.since < oldest) {
-					aged, oldest = p, q.since
+				if c.sequence >= q.since && c.sequence-q.since >= width &&
+					c.sequence >= p.last && c.sequence-p.last >= width &&
+					p.active < c.options.PrincipalLimit && !c.pauseHoldsLocked(q.key, q.resume) {
+					if aged == nil || q.since < oldest || (q.since == oldest && p.last < agedLast) {
+						aged, oldest, agedLast = p, q.since, p.last
+					}
 				}
 			}
 		}
@@ -475,6 +477,20 @@ func (c *Controller) dispatchLocked() {
 				continue
 			}
 			b := c.queue[best]
+			if aged != nil {
+				if q.since != b.since {
+					if q.since < b.since {
+						best = i
+					}
+				} else if q.resume && b.resume && q.key.Class == b.key.Class && q.key.Command == b.key.Command {
+					if q.began < b.began {
+						best = i
+					}
+				} else if q.atGrant < b.atGrant {
+					best = i
+				}
+				continue
+			}
 			bp := c.principals[b.key.identity()]
 			// Of one principal's paused segments the first begun goes on. Each
 			// keeps its transaction open, so taking turns would let whichever
@@ -579,6 +595,66 @@ func (c *Controller) grantLocked(key Key, p *principal, resume bool) *Reservatio
 // Grants is how many grants have been made, the clock by which work ages.
 func (c *Controller) Grants() uint64 { return c.grants.Load() }
 
+// Limit returns the controller's concurrency limit (pool width).
+func (c *Controller) Limit() int { return c.options.Limit }
+
+// AgedOrder returns the indices of candidates eligible for a bounded periodic
+// turn (waited at least Limit grants since due and since their principal's
+// last grant, with at least Limit grants since lastAged), ordered from oldest
+// due first and rotating ties by each principal's last grant.
+func (c *Controller) AgedOrder(keys []Key, dues []uint64, lastAged uint64) []int {
+	if len(keys) == 0 {
+		return nil
+	}
+	width := uint64(c.options.Limit)
+	type candidate struct {
+		idx  int
+		due  uint64
+		last uint64
+	}
+	c.mu.Lock()
+	if c.sequence < lastAged || c.sequence-lastAged < width {
+		c.mu.Unlock()
+		return nil
+	}
+	var out []candidate
+	for i, key := range keys {
+		due := dues[i]
+		if c.sequence < due || c.sequence-due < width {
+			continue
+		}
+		if c.pauseHoldsLocked(key, false) {
+			continue
+		}
+		var pLast uint64
+		if p := c.principals[key.identity()]; p != nil {
+			if p.active >= c.options.PrincipalLimit {
+				continue
+			}
+			pLast = p.last
+		}
+		if c.sequence < pLast || c.sequence-pLast < width {
+			continue
+		}
+		out = append(out, candidate{idx: i, due: due, last: pLast})
+	}
+	c.mu.Unlock()
+	if len(out) == 0 {
+		return nil
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].due != out[j].due {
+			return out[i].due < out[j].due
+		}
+		return out[i].last < out[j].last
+	})
+	order := make([]int, len(out))
+	for i, cand := range out {
+		order[i] = cand.idx
+	}
+	return order
+}
+
 // PrincipalService is the service charged to key's principal.
 func (c *Controller) PrincipalService(key Key) time.Duration {
 	c.mu.Lock()
@@ -636,7 +712,7 @@ func (r *Reservation) preempt(elapsed, gateWait time.Duration) *Request {
 	c.preempted++
 	c.preemptions++
 	q := c.enqueueLocked(r.key, true)
-	q.began, q.since = r.began, r.since
+	q.began = r.began
 	if !r.resume && r.key.Class == Background {
 		c.principals[r.key.identity()].noteFirstQuantum(true)
 	}
