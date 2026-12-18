@@ -8,9 +8,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/MongooseMoo/barn/internal/argon2"
 	"github.com/MongooseMoo/barn/types"
-
-	"golang.org/x/crypto/argon2"
 )
 
 // Bound the cost of one call while admitting RFC 9106's 64 MiB profile.

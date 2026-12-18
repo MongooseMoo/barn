@@ -1,13 +1,13 @@
 package builtins
 
 import (
-	"crypto/hmac"
 	"crypto/md5"
 	"crypto/rand"
 	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
+	"encoding/binary"
 	"fmt"
 	"hash"
 	"math"
@@ -1123,7 +1123,8 @@ func builtinStringHash(ctx *Execution, args []types.Value) types.Result {
 		binaryOutput = args[2].Truthy()
 	}
 
-	return parseHashAlgorithm(algo).digest([]byte(str.Str()), binaryOutput)
+	var scratch [256]byte
+	return parseHashAlgorithm(algo).digest(append(scratch[:0], str.Str()...), binaryOutput)
 }
 
 // builtinBinaryHash hashes a binary string with specified algorithm
@@ -1215,7 +1216,8 @@ func builtinStringHmac(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	// Decode key as binary string
-	key, hasErr := decodeBinaryString(keyVal.Str())
+	var keyScratch [hmacBlockSize]byte
+	key, hasErr := appendDecodedBinary(keyScratch[:0], keyVal.Str())
 	if hasErr {
 		return types.Err(types.E_INVARG)
 	}
@@ -1234,12 +1236,7 @@ func builtinStringHmac(ctx *Execution, args []types.Value) types.Result {
 		binaryOutput = args[3].Truthy()
 	}
 
-	h, ok := parseHashAlgorithm(algo).hmacFunc()
-	if !ok {
-		return types.Err(types.E_INVARG)
-	}
-
-	return computeHmac(h, key, []byte(str.Str()), binaryOutput)
+	return hmacDigest(parseHashAlgorithm(algo), key, str.Str(), binaryOutput)
 }
 
 // builtinBinaryHmac computes HMAC for a binary string
@@ -1257,12 +1254,14 @@ func builtinBinaryHmac(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	// Decode both as binary strings
-	data, hasErr := decodeBinaryString(str.Str())
+	var dataScratch [hmacInlineData]byte
+	data, hasErr := appendDecodedBinary(dataScratch[:0], str.Str())
 	if hasErr {
 		return types.Err(types.E_INVARG)
 	}
 
-	key, hasErr := decodeBinaryString(keyVal.Str())
+	var keyScratch [hmacBlockSize]byte
+	key, hasErr := appendDecodedBinary(keyScratch[:0], keyVal.Str())
 	if hasErr {
 		return types.Err(types.E_INVARG)
 	}
@@ -1282,12 +1281,7 @@ func builtinBinaryHmac(ctx *Execution, args []types.Value) types.Result {
 		binaryOutput = args[3].Truthy()
 	}
 
-	h, ok := parseHashAlgorithm(algo).hmacFunc()
-	if !ok {
-		return types.Err(types.E_INVARG)
-	}
-
-	return computeHmac(h, key, data, binaryOutput)
+	return hmacDigest(parseHashAlgorithm(algo), key, data, binaryOutput)
 }
 
 // builtinValueHmac computes HMAC for any MOO value
@@ -1317,34 +1311,65 @@ func builtinValueHmac(ctx *Execution, args []types.Value) types.Result {
 	if !fits {
 		return ctx.spaceResult()
 	}
-	key, hasErr := decodeBinaryString(keyVal.Str())
+	var keyScratch [hmacBlockSize]byte
+	key, hasErr := appendDecodedBinary(keyScratch[:0], keyVal.Str())
 	if hasErr {
 		return types.Err(types.E_INVARG)
 	}
-	h, ok := parseHashAlgorithm(algo).hmacFunc()
-	if !ok {
+
+	return hmacDigest(parseHashAlgorithm(algo), key, literal, binaryOutput)
+}
+
+// SHA-1 and SHA-256, the two HMAC algorithms, both use 64-byte blocks.
+const hmacBlockSize = 64
+
+// Messages up to this size are hashed from a stack buffer holding the inner
+// pad and the message, so a short HMAC allocates only its result string.
+const hmacInlineData = 256
+
+// hmacDigest computes the RFC 2104 HMAC of data, as OpenSSL's HMAC() does
+// for Toast: H((K ^ opad) || H((K ^ ipad) || data)). The inner pad and a
+// message up to hmacInlineData bytes share a stack buffer, so a short HMAC
+// allocates only its result string.
+func hmacDigest[T string | []byte](algo hashAlgorithm, key []byte, data T, binaryOutput bool) types.Result {
+	if algo != hashSHA1 && algo != hashSHA256 {
 		return types.Err(types.E_INVARG)
 	}
-
-	return computeHmac(h, key, []byte(literal), binaryOutput)
-}
-
-func computeHmac(newHash func() hash.Hash, key, data []byte, binaryOutput bool) types.Result {
-	mac := hmac.New(newHash, key)
-	mac.Write(data)
-	var sum [sha512.Size]byte
-	return formatDigest(mac.Sum(sum[:0]), binaryOutput)
-}
-
-func (algo hashAlgorithm) hmacFunc() (func() hash.Hash, bool) {
-	switch algo {
-	case hashSHA1:
-		return sha1.New, true
-	case hashSHA256:
-		return sha256.New, true
-	default:
-		return nil, false
+	var block [hmacBlockSize]byte
+	if len(key) > hmacBlockSize {
+		if algo == hashSHA1 {
+			sum := sha1.Sum(key)
+			copy(block[:], sum[:])
+		} else {
+			sum := sha256.Sum256(key)
+			copy(block[:], sum[:])
+		}
+	} else {
+		copy(block[:], key)
 	}
+	var stack [hmacBlockSize + hmacInlineData]byte
+	inner := stack[:hmacBlockSize]
+	if len(data) > hmacInlineData {
+		inner = make([]byte, hmacBlockSize, hmacBlockSize+len(data))
+	}
+	for i, b := range block {
+		inner[i] = b ^ 0x36
+	}
+	inner = append(inner, data...)
+	var outer [hmacBlockSize + sha256.Size]byte
+	for i, b := range block {
+		outer[i] = b ^ 0x5c
+	}
+	if algo == hashSHA1 {
+		sum := sha1.Sum(inner)
+		copy(outer[hmacBlockSize:], sum[:])
+		sum = sha1.Sum(outer[:hmacBlockSize+sha1.Size])
+		return formatDigest(sum[:], binaryOutput)
+	}
+	sum := sha256.Sum256(inner)
+	copy(outer[hmacBlockSize:], sum[:])
+	sum = sha256.Sum256(outer[:])
+	return formatDigest(sum[:], binaryOutput)
 }
 
 // ============================================================================
@@ -1365,7 +1390,8 @@ func builtinSalt(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	// Decode the random data as binary string
-	randomBytes, hasErr := decodeBinaryString(randomVal.Str())
+	var randomScratch [64]byte
+	randomBytes, hasErr := appendDecodedBinary(randomScratch[:0], randomVal.Str())
 	if hasErr {
 		return types.Err(types.E_INVARG)
 	}
@@ -1388,7 +1414,8 @@ func builtinSalt(ctx *Execution, args []types.Value) types.Result {
 		if len(randomBytes) < 6 {
 			return types.Err(types.E_INVARG)
 		}
-		result = "$1$" + cryptSaltEncode(randomBytes, 8)
+		var out [3 + 8]byte
+		result = string(appendCryptSalt(append(out[:0], "$1$"...), randomBytes, 8))
 
 	case strings.HasPrefix(prefixStr, "$5$") || strings.HasPrefix(prefixStr, "$6$"):
 		// SHA256/SHA512 - needs at least 3 bytes
@@ -1467,23 +1494,29 @@ func builtinSalt(ctx *Execution, args []types.Value) types.Result {
 }
 
 func cryptSaltEncode(data []byte, length int) string {
+	return string(appendCryptSalt(make([]byte, 0, length), data, length))
+}
+
+// appendCryptSalt appends at most length crypt-alphabet characters encoding
+// data, six bits at a time from the low end.
+func appendCryptSalt(dst, data []byte, length int) []byte {
 	const alphabet = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-	encoded := make([]byte, 0, length)
+	start := len(dst)
 	var bits uint64
 	available := 0
 	for _, b := range data {
 		bits |= uint64(b) << available
 		available += 8
-		for available >= 6 && len(encoded) < length {
-			encoded = append(encoded, alphabet[bits&0x3f])
+		for available >= 6 && len(dst)-start < length {
+			dst = append(dst, alphabet[bits&0x3f])
 			bits >>= 6
 			available -= 6
 		}
 	}
-	if available > 0 && len(encoded) < length {
-		encoded = append(encoded, alphabet[bits&0x3f])
+	if available > 0 && len(dst)-start < length {
+		dst = append(dst, alphabet[bits&0x3f])
 	}
-	return string(encoded)
+	return dst
 }
 
 // builtinRandomBytes generates random bytes
@@ -1527,15 +1560,29 @@ func builtinRandomBytes(ctx *Execution, args []types.Value) types.Result {
 // Toast exempts digest output from max_string_concat in both output formats.
 func formatDigest(data []byte, binaryOutput bool) types.Result {
 	var scratch [3 * sha512.Size]byte
-	result := scratch[:0]
-	for _, b := range data {
-		if binaryOutput {
-			result = append(result, '~')
+	if binaryOutput {
+		n := 0
+		for _, b := range data {
+			scratch[n], scratch[n+1], scratch[n+2] = '~', hexDigits[b>>4], hexDigits[b&0xF]
+			n += 3
 		}
-		result = append(result, hexDigits[b>>4], hexDigits[b&0xF])
+		return types.Ok(types.NewStr(string(scratch[:n])))
 	}
-	return types.Ok(types.NewStr(string(result)))
+	out := scratch[:2*len(data)]
+	for i, b := range data {
+		binary.LittleEndian.PutUint16(out[2*i:], hexPairs[b])
+	}
+	return types.Ok(types.NewStr(string(out)))
 }
+
+// hexPairs holds the two uppercase hex digits of each byte value, first
+// digit in the low byte, so formatDigest writes both with one store.
+var hexPairs = func() (pairs [256]uint16) {
+	for i := range pairs {
+		pairs[i] = uint16(hexDigits[i>>4]) | uint16(hexDigits[i&0xF])<<8
+	}
+	return pairs
+}()
 
 // bcryptBase64Encode encodes 16 bytes to 22 characters using bcrypt's radix64 alphabet
 // bcrypt uses a non-standard base64 alphabet: ./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789

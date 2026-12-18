@@ -221,6 +221,12 @@ func BenchmarkCryptoBuiltins(b *testing.B) {
 		{"BinaryHmac", builtinBinaryHmac, []types.Value{escaped, types.NewStr("key~00"), sha}},
 		{"DecodeFull", builtinDecodeBinary, []types.Value{escaped, types.NewInt(1)}},
 		{"DecodeGrouped", builtinDecodeBinary, []types.Value{escaped}},
+		{"StringHashDefault", builtinStringHash, []types.Value{plain}},
+		{"BinaryHashDefault", builtinBinaryHash, []types.Value{plain}},
+		{"StringHmacDefault", builtinStringHmac, []types.Value{plain, types.NewStr("key")}},
+		{"BinaryHmacDefault", builtinBinaryHmac, []types.Value{plain, types.NewStr("key")}},
+		{"SaltMD5", builtinSalt, []types.Value{types.NewStr("$1$"), types.NewStr("abcdefgh")}},
+		{"CryptDES", builtinCrypt, []types.Value{types.NewStr("password"), types.NewStr("ab")}},
 	}
 	for _, workload := range workloads {
 		b.Run(workload.name, func(b *testing.B) {
