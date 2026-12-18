@@ -7,7 +7,7 @@ Plan: "yup, your ordering. take care of the stuff you can/should take care of, s
 - [x] README "How Barn was built" and "License" sections; docs/index.md (`ls` of every linked doc). Done when every link target exists. Evidence: all 11 docs listed. | Evidence: all 11 docs listed.
 - [x] Secret scan of all history (`git log --all -p -G <key patterns>`). Done when no key matches and the pipeline finds a known string. Evidence: no matches; control string found in 9702a500 and 8a00f71e. | Evidence: no matches; control string found in 9702a500 and 8a00f71e.
 - [x] Commit (`git commit`). Done when `git log -1` shows the commit. | Evidence: "Restore the MIT license and drop the Windows Toast DLLs", 12 files changed
-- [ ] Push and open the PR, queue auto-merge (`git push`, `gh pr create`, `gh pr merge --auto`). Done when the PR shows auto-merge enabled.
+- [x] Push and open the PR, queue auto-merge (`git push`, `gh pr create`, `gh pr merge --auto`). Done when the PR shows auto-merge enabled. | Evidence: PR #2360, autoMergeRequest set
 
 ## Goal
 Before Barn's v1.0.0 announcement (Q, 2026-12-18): restore the MIT license, deal with
