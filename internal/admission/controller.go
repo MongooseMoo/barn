@@ -478,12 +478,23 @@ func (c *Controller) dispatchLocked() {
 			}
 			b := c.queue[best]
 			if aged != nil {
-				if q.since != b.since {
-					if q.since < b.since {
+				// For a principal whose tasks mostly outlast a quantum, finish
+				// its already-open paused segments before starting more long
+				// transactions that would pile up open snapshots and retries.
+				if p.finishesFirst() && q.resume != b.resume {
+					if q.resume {
 						best = i
 					}
-				} else if q.resume && b.resume && q.key.Class == b.key.Class && q.key.Command == b.key.Command {
+					continue
+				}
+				if q.resume && b.resume && q.key.Class == b.key.Class && q.key.Command == b.key.Command {
 					if q.began < b.began {
+						best = i
+					}
+					continue
+				}
+				if q.since != b.since {
+					if q.since < b.since {
 						best = i
 					}
 				} else if q.atGrant < b.atGrant {
@@ -628,7 +639,7 @@ func (c *Controller) AgedOrder(keys []Key, dues []uint64, lastAged uint64) []int
 		}
 		var pLast uint64
 		if p := c.principals[key.identity()]; p != nil {
-			if p.active >= c.options.PrincipalLimit {
+			if p.active >= c.options.PrincipalLimit || p.queued > 0 {
 				continue
 			}
 			pLast = p.last

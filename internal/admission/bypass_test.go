@@ -281,3 +281,58 @@ func TestBypassSkipsCancelledAndGrantsNoForkCredit(t *testing.T) {
 		t.Fatal("principal 30 with 20 forks overtook older principal 20")
 	}
 }
+
+// TestBypassAgedOrderSkipsAlreadyQueuedPrincipal verifies that AgedOrder does
+// not admit additional backlog tasks for a principal that already has a
+// request (parked or preempted) in the controller queue, preventing open
+// transactions from piling up under sustained contention.
+func TestBypassAgedOrderSkipsAlreadyQueuedPrincipal(t *testing.T) {
+	const width = 2
+	c := New(Options{Limit: width})
+
+	active := []*Reservation{}
+	a1, _ := c.Acquire(t.Context(), Key{Principal: 1, Class: Input})
+	active = append(active, a1)
+	heavy := Key{Principal: 100, Class: Background}
+	r, _ := c.Acquire(t.Context(), heavy)
+	r.Finish(10*time.Second, 0)
+	// Fill both slots with cheap principals, then enqueue heavy so it stays queued.
+	a2, _ := c.Acquire(t.Context(), Key{Principal: 2, Class: Input})
+	active = append(active, a2)
+	qHeavy := c.Enqueue(heavy)
+	defer func() {
+		if !qHeavy.Cancel() {
+			(<-qHeavy.Ready()).Finish(0, 0)
+		}
+		for _, a := range active {
+			a.Finish(0, 0)
+		}
+	}()
+
+	// Advance enough grants on cheap principals so heavy would qualify by age,
+	// while keeping heavy queued (its last grant was before the cheap ones).
+	qCheap := c.Enqueue(Key{Principal: 3, Class: Input})
+	for range width {
+		done := active[0]
+		active = active[1:]
+		done.Finish(time.Millisecond, 0)
+		select {
+		case gr := <-qCheap.Ready():
+			active = append(active, gr)
+			qCheap = c.Enqueue(Key{Principal: 3, Class: Input})
+		case gr := <-qHeavy.Ready():
+			// Re-preempt heavy so it stays queued in controller.queue.
+			qHeavy = gr.preempt(Quantum, 0)
+		}
+	}
+	if !qCheap.Cancel() {
+		(<-qCheap.Ready()).Finish(0, 0)
+	}
+
+	keys := []Key{heavy, {Principal: 200, Class: Background}}
+	dues := []uint64{0, 0}
+	got := c.AgedOrder(keys, dues, 0)
+	if len(got) != 1 || got[0] != 1 {
+		t.Fatalf("AgedOrder = %v, want [1] (skipping already-queued principal 100)", got)
+	}
+}
