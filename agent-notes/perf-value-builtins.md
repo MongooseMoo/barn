@@ -40,10 +40,10 @@ Changes made:
 
 - all_members(): counting matches first to allocate the result once made it
   slower (two Equal passes cost more than the small growth allocations); reverted.
-- bench_differ runs `barn eval`, which never sets the GC target; only the
-  server path (cmd/barn/main.go, barnCommand.execute) applies
-  DefaultGCPercent = 400. Allocation-bound builtins (reverse, listdelete,
-  listappend, setadd: about 1 us per 2.7 KB result) are measured at GOGC=100.
+- Each reverse/listdelete/listappend/setadd result is a new ~2.7 KB list
+  (24-byte Value against Toast's 16-byte Var); Barn pays allocation and GC
+  for it where Toast frees by refcount. barn eval runs at the same
+  DefaultGCPercent = 400 as serve (cmd/barn/main.go barnCommand.run -> execute).
 - VM benchmarks (BenchmarkVM, 3 interleaved runs each, origin/master vs this
   branch): B/op identical in every workload, including list_append_10k; times
   within the +-8% noise of the loaded machine (unchanged builtin_abs moved as
