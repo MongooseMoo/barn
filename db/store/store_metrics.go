@@ -212,6 +212,44 @@ func (tx *StoreTxn) ResetMaxObject() {
 	}
 }
 
+// DropEmptyTopSlot lowers max_object() and the next create() by one when the
+// highest numbered slot holds no live object, as Toast does after an
+// anonymous create() and after a create() whose parent change fails:
+// db_set_last_used_objid(last) stops at num_objects == last (db_objects.cc
+// db_set_last_used_objid, db_make_anonymous; objects.cc bf_create), so it
+// never lowers by more than one slot. It reports whether it lowered.
+func (tx *StoreTxn) DropEmptyTopSlot() bool {
+	max, highWater, dropped := tx.store.dropEmptyTopSlot()
+	if dropped && !tx.direct {
+		tx.maxObjID, tx.highWaterID = max, highWater
+	}
+	return dropped
+}
+
+func (s *Store) dropEmptyTopSlot() (max, highWater types.ObjID, dropped bool) {
+	// The write lock keeps commits out, so no create can publish the top
+	// number between the check and the store of ids.max.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	top := s.maxObjectID()
+	if top < 0 {
+		return top, s.highWater(), false
+	}
+	if obj := s.load(top); obj != nil && !obj.recycled {
+		return top, s.highWater(), false
+	}
+	// A high-water mark above top belongs to a create not yet committed;
+	// handing its number out again would duplicate it, so leave both marks.
+	// A create allocating after this CAS takes top and raises ids.max again
+	// when it commits, which waits for this lock.
+	if !s.ids.highWater.CompareAndSwap(int64(top), int64(top-1)) {
+		return top, s.highWater(), false
+	}
+	s.ids.max.Store(int64(top - 1))
+	return top - 1, top - 1, true
+}
+
 func (s *Store) resetMaxObject() (max, highWater types.ObjID) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
