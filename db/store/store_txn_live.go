@@ -158,15 +158,17 @@ func (tx *StoreTxn) AdoptLiveRelationships(objIDs ...types.ObjID) types.ErrorCod
 		} else if tx.owned[objID] == 0 {
 			obj = tx.privatizeCached(objID, obj)
 		}
+		// A published image's parents, children, contents and child sets are
+		// immutable: writers replace them whole (orderedEdges.edit and
+		// applyContentsDeltas copy, attachChildToParentsLocked and ChangeParents
+		// clone chparentChildren) or edit a clone (renumber), so the view
+		// shares live's instead of copying them.
 		obj.location = live.location
-		obj.parents = append([]types.ObjID(nil), live.parents...)
-		obj.children = live.children.clone()
-		obj.contents = live.contents.clone()
+		obj.parents = live.parents
+		obj.children = live.children
+		obj.contents = live.contents
 		obj.anonymousChildren = live.anonymousChildren
-		obj.chparentChildren = make(map[types.ObjID]bool, len(live.chparentChildren))
-		for id, tracked := range live.chparentChildren {
-			obj.chparentChildren[id] = tracked
-		}
+		obj.chparentChildren = live.chparentChildren
 		obj.relationshipVersion = live.relationshipVersion
 		obj.parentsVersion = live.parentsVersion
 		obj.childrenVersion = live.childrenVersion

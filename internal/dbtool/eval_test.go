@@ -16,7 +16,7 @@ import (
 // evalStore is a Test.db-shaped fixture: #0 is the system object with
 // $server_options -> #1, #2 is a programmer and #3 is the first wizard, so the
 // tool must evaluate as #3 just as Toast's emergency mode would.
-func evalStore(t *testing.T) *dbstore.Store {
+func evalStore(t testing.TB) *dbstore.Store {
 	t.Helper()
 	store := dbstore.NewStore()
 	flags := map[types.ObjID]dbstore.ObjectFlags{

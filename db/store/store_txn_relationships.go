@@ -185,12 +185,9 @@ func (tx *StoreTxn) MoveObject(whatID, whereID types.ObjID, position int64) type
 	// Set `what`'s location.
 	m := tx.mutableObject(whatID)
 	m.location = whereID
-	lastMove := types.NewMap([][2]types.Value{
-		{types.NewStr("time"), types.NewInt(time.Now().Unix())},
-		{types.NewStr("source"), types.NewObj(oldLocID)},
-	})
-	m.lastMove = lastMove
 	st := tx.ensureStage()
+	lastMove := st.lastMove(time.Now().Unix(), oldLocID)
+	m.lastMove = lastMove
 	locWrite := st.relationshipWrites[whatID]
 	locWrite.locationSet = true
 	locWrite.location = whereID

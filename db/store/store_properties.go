@@ -120,10 +120,15 @@ func (s *Store) reseedInheritedPropertiesLocked(obj *Object, oldParents []types.
 		return nil
 	}
 	subtree, inSubtree := inheritanceSubtree(obj.id, object)
-	lost, gained := changedAncestors(oldParents, obj.parents, object)
 	if s.rebuildInheritedSlotsLocked(obj, obj.id, oldParents, object, ts) {
 		s.refreshDirectRefs(obj.id)
 	}
+	if len(subtree) == 1 {
+		// No descendant takes the ancestry change.
+		return
+	}
+	// obj is not its own ancestor, so its rebuild changed nothing these read.
+	lost, gained := changedAncestors(oldParents, obj.parents, object)
 	others := otherAncestors(obj.id, inSubtree, object)
 	for _, id := range subtree[1:] {
 		current, other := object(id), others(id)
@@ -221,7 +226,7 @@ func applyAncestorChange(obj, moved *Object, lost, gained map[types.ObjID][]stri
 // otherAncestors returns, for an object in moved's subtree (inSubtree), the
 // ancestors it reaches through a parent outside the subtree. Results are
 // memoized and shared between objects; callers must not modify them.
-func otherAncestors(moved types.ObjID, inSubtree map[types.ObjID]bool, object func(types.ObjID) *Object) func(types.ObjID) map[types.ObjID]bool {
+func otherAncestors(moved types.ObjID, inSubtree subtreeSet, object func(types.ObjID) *Object) func(types.ObjID) map[types.ObjID]bool {
 	memo := map[types.ObjID]map[types.ObjID]bool{moved: nil}
 	outside := make(map[types.ObjID]map[types.ObjID]bool)
 	var others func(types.ObjID) map[types.ObjID]bool
@@ -235,7 +240,7 @@ func otherAncestors(moved types.ObjID, inSubtree map[types.ObjID]bool, object fu
 		if current != nil {
 			for _, parentID := range current.parents {
 				var set map[types.ObjID]bool
-				if inSubtree[parentID] {
+				if inSubtree.has(parentID) {
 					set = others(parentID)
 				} else {
 					if outside[parentID] == nil {
@@ -262,12 +267,23 @@ func otherAncestors(moved types.ObjID, inSubtree map[types.ObjID]bool, object fu
 	return others
 }
 
+// subtreeSet is the set of objects inheritanceSubtree returned. A leaf, the
+// usual case, is its root alone and allocates no map.
+type subtreeSet struct {
+	root        types.ObjID
+	descendants map[types.ObjID]bool
+}
+
+func (s subtreeSet) has(id types.ObjID) bool {
+	return id == s.root || s.descendants[id]
+}
+
 // inheritanceSubtree returns id and its descendants, children and anonymous
 // children, each once and after the parent it was first reached from, and the
 // same objects as a set.
-func inheritanceSubtree(id types.ObjID, object func(types.ObjID) *Object) ([]types.ObjID, map[types.ObjID]bool) {
+func inheritanceSubtree(id types.ObjID, object func(types.ObjID) *Object) ([]types.ObjID, subtreeSet) {
 	subtree := []types.ObjID{id}
-	in := map[types.ObjID]bool{id: true}
+	in := subtreeSet{root: id}
 	for i := 0; i < len(subtree); i++ {
 		current := object(subtree[i])
 		if current == nil {
@@ -275,8 +291,11 @@ func inheritanceSubtree(id types.ObjID, object func(types.ObjID) *Object) ([]typ
 		}
 		for _, children := range [2][]types.ObjID{current.children.ids(), current.anonymousChildren.ids()} {
 			for _, childID := range children {
-				if !in[childID] && object(childID) != nil {
-					in[childID] = true
+				if !in.has(childID) && object(childID) != nil {
+					if in.descendants == nil {
+						in.descendants = make(map[types.ObjID]bool)
+					}
+					in.descendants[childID] = true
 					subtree = append(subtree, childID)
 				}
 			}
@@ -290,8 +309,10 @@ func inheritanceSubtree(id types.ObjID, object func(types.ObjID) *Object) ([]typ
 // properties it defines.
 func changedAncestors(oldParents, newParents []types.ObjID, object func(types.ObjID) *Object) (lost, gained map[types.ObjID][]string) {
 	oldAncestry, newAncestry := ancestorSet(oldParents, object), ancestorSet(newParents, object)
+	// The maps are made only when an ancestor defines something; callers
+	// read and range over a nil map as an empty one.
 	only := func(ancestry, other map[types.ObjID]bool) map[types.ObjID][]string {
-		defs := make(map[types.ObjID][]string)
+		var defs map[types.ObjID][]string
 		for ancestorID := range ancestry {
 			ancestor := object(ancestorID)
 			if other[ancestorID] || ancestor == nil {
@@ -299,6 +320,9 @@ func changedAncestors(oldParents, newParents []types.ObjID, object func(types.Ob
 			}
 			for name, prop := range ancestor.properties.all() {
 				if prop.defined {
+					if defs == nil {
+						defs = make(map[types.ObjID][]string)
+					}
 					defs[ancestorID] = append(defs[ancestorID], name)
 				}
 			}

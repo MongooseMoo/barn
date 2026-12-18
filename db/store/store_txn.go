@@ -52,6 +52,34 @@ type txnStagedWrites struct {
 	createdOver               map[types.ObjID]*Object // numbered tombstones the staged creates may replace
 	createdWaifs              []types.WeakWaif
 	recycleWrites             map[types.ObjID]bool
+	// lastMoves holds the last_move maps this txn's moves built, by second
+	// and source. A map value is immutable, so a move in the same second
+	// from the same source shares the earlier one's equal map.
+	lastMoves [2]lastMoveMemo
+}
+
+// lastMoveMemo is one last_move map MoveObject built.
+type lastMoveMemo struct {
+	at     int64
+	source types.ObjID
+	value  types.Value
+}
+
+// lastMove returns the last_move map of a move at Unix second at from
+// source: {"time" -> at, "source" -> source}, as Toast records it.
+func (s *txnStagedWrites) lastMove(at int64, source types.ObjID) types.Value {
+	for i := range s.lastMoves {
+		if memo := &s.lastMoves[i]; memo.value.Type() == types.TYPE_MAP && memo.at == at && memo.source == source {
+			return memo.value
+		}
+	}
+	value := types.NewMap([][2]types.Value{
+		{types.NewStr("time"), types.NewInt(at)},
+		{types.NewStr("source"), types.NewObj(source)},
+	})
+	s.lastMoves[1] = s.lastMoves[0]
+	s.lastMoves[0] = lastMoveMemo{at: at, source: source, value: value}
+	return value
 }
 
 func (s *txnStagedWrites) hasObjectWrites() bool {
