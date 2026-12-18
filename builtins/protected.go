@@ -79,6 +79,10 @@ func (r *Session) isProtectedEntry(e *builtinEntry) bool {
 	if e.id < len(set.byID) {
 		return set.byID[e.id]
 	}
+	// An empty set projects to a nil byID; answer without hashing the name.
+	if len(set.byName) == 0 {
+		return false
+	}
 	return set.byName[e.name]
 }
 

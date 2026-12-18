@@ -267,6 +267,31 @@ func (s *Session) CallByIDWithExecution(id int, ctx *Execution, args []types.Val
 	return s.dispatch(r.entries[id], ctx, args)
 }
 
+// ReadyBuiltin returns the implementation CallByIDWithExecution would run for
+// this call when it would run it at once: no protected redirect is offered, no
+// replay tape is recording or playing, and the arguments pass validation. It
+// returns nil for every other call, which then goes through
+// CallByIDWithExecution. Calling the returned function is the whole call;
+// skipping the layers between saves the VM two copies of the Result.
+func (s *Session) ReadyBuiltin(id int, ctx *Execution, args []types.Value) BuiltinFunc {
+	r := s.registry
+	if id < 0 || id >= len(r.entries) || ctx == nil || ctx.Registry != r || ctx.Session != s {
+		return nil
+	}
+	e := r.entries[id]
+	if e == nil {
+		return nil
+	}
+	ctx.ensureStoreTxn()
+	if s.offersRedirect(e, ctx) || (ctx.Context != nil && ctx.ReplayTape != nil) {
+		return nil
+	}
+	if code, _, _ := validateFunctionArgs(e.signature(ctx), args); code != types.E_NONE {
+		return nil
+	}
+	return e.fn
+}
+
 // CallByNameWithExecution calls a named builtin with explicit runtime services.
 func (s *Session) CallByNameWithExecution(name string, ctx *Execution, args []types.Value) (types.Result, bool) {
 	r := s.registry
@@ -321,7 +346,7 @@ func (s *Session) dispatch(e *builtinEntry, ctx *Execution, args []types.Value) 
 // signature is the signature e admits for a call by ctx: the option signature
 // while its runtime option is on, otherwise the registered one.
 func (e *builtinEntry) signature(ctx *Execution) *Signature {
-	if e.optionSig != nil && ctx != nil && e.sig.optionEnabled(ctx.RuntimeOptions) {
+	if e.optionSig != nil && ctx != nil && e.sig.optionEnabled(&ctx.RuntimeOptions) {
 		return e.optionSig
 	}
 	return &e.sig
