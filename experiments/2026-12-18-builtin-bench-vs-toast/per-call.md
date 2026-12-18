@@ -4,6 +4,8 @@ Corpus: `corpus.txt` (one loop per builtin shared by both engines; each workload
 
 Net ns/call = (min ms / iterations) minus the `loop_baseline` cost per iteration (Toast 14.1 ns, Barn 9.8 ns). Minimum of 5 interleaved repeats is used because Toast medians for create_recycle and gc_stats were inflated by object accumulation.
 
+Caveat on the object-scan rows (found 2026-12-18 by the object-scan agent, confirmed on both engines): Toast's anonymous create lowers max_object() when the top slot is recycled, and Barn's does not (`o = create($nothing); recycle(o); create($nothing, 1); max_object()` gives #7 on Toast and #8 on Barn, starting from #7). The corpus runs create_recycle (6000 creates and recycles) before the scans, so Barn's recycled_objects, players, locate_by_name, owned_objects and next_recycled_object walked about 6000 more slots than Toast's. Those rows overstate the per-slot gap; the divergence itself is a behaviour difference being fixed separately.
+
 Not measured (side effects on the server, network, files, or need a connection/suspended task): suspend, yin, read, read_http, server_log, recreate, renumber, reset_max_object, shutdown, dump_database, open_network_connection, connection_* / notify / boot_player / listen / unlisten / force_input / flush_input / switch_player / kill_task / resume / task_stack / connected_seconds / idle_seconds, file_* (except file_handles), sqlite_* (except sqlite_handles), exec, curl, thread_pool. db_disk_size returns E_QUOTA in Barn eval and was dropped.
 
 | builtin | iters | toast ns/call | barn ns/call | barn/toast (net) | raw ratio | values |
