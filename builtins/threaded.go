@@ -55,6 +55,10 @@ func (backgroundHandles *backgroundHandleTable) acquireBackgroundHandle() (relea
 // running, in ascending order.
 func (backgroundHandles *backgroundHandleTable) activeBackgroundHandles() []int64 {
 	backgroundHandles.Lock()
+	if len(backgroundHandles.active) == 0 {
+		backgroundHandles.Unlock()
+		return nil
+	}
 	handles := make([]int64, 0, len(backgroundHandles.active))
 	for handle := range backgroundHandles.active {
 		handles = append(handles, handle)

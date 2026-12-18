@@ -1192,6 +1192,10 @@ func builtinFileHandles(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_ARGS)
 	}
 	ctx.Session.runtime.files.mu.Lock()
+	if len(ctx.Session.runtime.files.handles) == 0 {
+		ctx.Session.runtime.files.mu.Unlock()
+		return types.Ok(types.NewEmptyList())
+	}
 	ids := make([]int64, 0, len(ctx.Session.runtime.files.handles))
 	for id, h := range ctx.Session.runtime.files.handles {
 		if h.file != nil {

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -661,8 +662,8 @@ func (cm *ConnectionManager) ConnectedPlayers(showAll bool) []types.ObjID {
 
 	// The ID is assigned at registration and stays with the physical connection
 	// when login or SwitchPlayer updates the player and login timestamp.
-	sort.Slice(connected, func(i, j int) bool {
-		return connected[i].id > connected[j].id
+	slices.SortFunc(connected, func(a, b connectedPlayer) int {
+		return cmp.Compare(b.id, a.id)
 	})
 
 	players := make([]types.ObjID, 0, len(connected))
