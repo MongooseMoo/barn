@@ -1,0 +1,16 @@
+Plan: "run_gc() costs 32 ns per call on Toast and 1,290,034 ns on Barn; memory_usage() costs 10,334 ns on Toast and 47,855 ns on Barn. Read what Toast's run_gc and memory_usage actually do ... and what Barn's do, and make Barn's do what Toast's does at comparable cost."
+
+- [x] Read Toast and Barn sources: `git -C ~/src/toaststunt show origin/master:src/garbage.cc`, `... src/server.cc`, builtins/gc.go, builtins/resource_stats_linux.go. Done when both sides' behaviour is written below. | Evidence: Toast bf_run_gc (garbage.cc:408) checks wizard and sets gc_run_called; the main loop (server.cc:835) runs gc_collect(), which returns at once with no pending roots. Barn's run_gc called runtime.GC() before its anonymous sweep. Toast bf_memory_usage fscanf's seven statm fields; Barn used fmt.Fscan on a bare *os.File, one read(2) per byte, and accepted six fields.
+- [x] Baseline bench: `python scripts/bench_differ.py --corpus rgc-corpus.txt --repeats 5 --out rgc-before`. Done when run_gc and memory_usage min ms are recorded. | Evidence: CPU load 66%/63% (shared workstation). run_gc toast 0.10 ms / barn 1359.43 ms for 2000 calls; memory_usage toast 69.05 ms / barn 308.52 ms for 6000 calls.
+- [x] Remove runtime.GC() from run_gc; read statm in one buffer and require Toast's seven fields: edit builtins/gc.go, builtins/resource_stats_linux.go. Done when `go vet ./builtins` (linux and windows) is clean. | Evidence: statm now read with raw open/read/close into a 256-byte buffer and parsed by parseStatm; vet clean on Windows and in WSL (CGO_ENABLED=0).
+- [x] Go benchmarks before/after in WSL: `go test ./builtins -run '^$' -bench 'BenchmarkRunGCBuiltin|BenchmarkReadProcessMemory' -benchmem`. Done when both numbers are recorded. | Evidence: BenchmarkRunGCBuiltin (no host hook) 1.85-3.60 ms/op before, 12.2-13.2 ns/op after; BenchmarkReadProcessMemory 62.8-78.1 us/op 11 allocs before, 10.7-12.2 us/op 1 alloc after.
+- [x] Tests: `go test ./builtins ./internal/fuzzseed ./engine` (windows) and `go test ./builtins` in WSL. Done when all pass. | Evidence: go test ./builtins ./internal/fuzzseed and go test ./engine -run "GC|Gc|Recycle|Waif|Anon|Sweep" ok on Windows; go test ./builtins ./internal/fuzzseed ok in WSL.
+- [x] After bench: `python scripts/bench_differ.py --corpus rgc-corpus.txt --repeats 5 --out rgc-after`. Done when min ms recorded with load. | Evidence: CPU load 65%/82%. run_gc toast 0.11 ms / barn 4.88 ms per 2000 calls (was 1359.43); memory_usage toast 66.91 ms / barn 80.48 ms per 6000 calls (was 308.52); values match.
+- [ ] PR: `gh pr create --repo MongooseMoo/barn --base master`, `gh pr merge --auto`, `gh pr checks --watch`. Done when checks are green.
+
+## Decisions
+- run_gc keeps Barn's synchronous anonymous sweep (host.RunGC); only the forced Go runtime.GC() is removed. Toast defers its collector to the main loop between tasks; changing Barn's sweep timing is outside this change.
+
+## Surprises
+- What remains of run_gc (about 2.5 us per call in engine BenchmarkRunGCEval) is Barn's synchronous anonymous sweep: two StoreTxn.CommitAndRenew calls (23% of the CPU profile), HasAnonymousAtOrAbove walking every anonymous-directory shard under its read lock (16%), and collectExplicitGlobalGCSiblingRefs over the task table (12%). Toast pays none of this inside the builtin because bf_run_gc only sets gc_run_called.
+
