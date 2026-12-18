@@ -4,7 +4,7 @@ Plan: "Job: resolve the open nightly fuzz issues #1080, #1060, #1044, #1023, #10
 - [x] Save the inputs to the corpus: `base64 -d` into vm/testdata/fuzz/FuzzSuspendedStackCheckpoint; Done when sha256 matches the issue | Evidence: sha256sum gives 414b4e27..., 1bcff1c7..., 00439063..., each equal to its file name prefix and the issue's stated sha256
 - [x] Reproduce on master: `go test ./vm -run 'FuzzSuspendedStackCheckpoint/<id>$' -count=1 -v`; Done when each input's outcome is known | Evidence: all three PASS on dcc15779, not skipped
 - [x] Find the fixing commit: same command at 44a23dba, 8450fa82^1, 8450fa82; Done when the flip is located | Evidence: FAIL at 44a23dba and 8450fa82^1 with the issues' exact errors, PASS at 8450fa82 (#1059); moo-fuzz-source renders identical programs at 44a23dba and master
-- [ ] Commit corpus inputs and note: `git add <named paths> && git commit`; Done when git log shows the commit and git status shows nothing of mine
+- [x] Commit corpus inputs and note: `git add <named paths> && git commit`; Done when git log shows the commit and git status shows nothing of mine | Evidence: commit "Keep the six FuzzSuspendedStackCheckpoint reports as seed regressions" on release/fuzz-suspended-stack-checkpoint; git status clean
 
 # Release fuzz: FuzzSuspendedStackCheckpoint issues #988 #1003 #1023 #1044 #1060 #1080
 
