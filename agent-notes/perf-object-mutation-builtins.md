@@ -1,0 +1,34 @@
+Plan: "builtins that change objects ... Read Toast's implementations ... and Barn's ..., profile the Go side, and remove the extra work."
+
+- [x] Baseline: bench_differ on the targeted corpus lines plus loop_baseline, CPU load logged `python scripts/bench_differ.py --corpus <scratch>/corpus.txt --repeats 5 --out <scratch>/before` | Done when report.md exists with all nine rows | Evidence: before/report.md, all nine rows match Toast's values; CPU load 67-87% from other sessions
+- [x] Go benchmark and profiles of each workload `BARN_BENCH_DB=<Test.db> go test ./internal/dbtool -run '^$' -bench BenchmarkObjectMutationBuiltins` | Done when each builtin's CPU and alloc profile is read | Evidence: internal/dbtool/object_mutation_bench_test.go; profiles read, findings below
+- [x] Cut chparent and chparents allocations and commit, measured with `BARN_BENCH_DB=<Test.db> go test ./internal/dbtool -run '^$' -bench 'BenchmarkObjectMutationBuiltins/chparent' -benchtime 10x -count 3 -benchmem` | Done when the Go benchmark ns/iter drops and go test ./db/store ./builtins passes | Evidence: chparent 25,062 -> 14,196 ns/iter, chparents 25,562-30,673 -> 15,768-16,654 ns/iter (two calls per iter, Windows, k=5000); go test ./db/store ./builtins ok
+- [ ] Cut create(#1, 1) cost (anonymous create and its orphan recycle) and commit, measured with `BARN_BENCH_DB=<Test.db> go test ./internal/dbtool -run '^$' -bench 'BenchmarkObjectMutationBuiltins/create_anon' -benchtime 10x -count 3 -benchmem` | Done when ns/iter drops and go test ./db/store ./builtins passes
+- [ ] Cut move cost and commit, measured with `BARN_BENCH_DB=<Test.db> go test ./internal/dbtool -run '^$' -bench 'BenchmarkObjectMutationBuiltins/move' -benchtime 10x -count 3 -benchmem` | Done when ns/iter drops and go test ./db/store ./builtins passes
+- [ ] Cut add_property/delete_property, clear_property, set_property_info and set_player_flag cost and commit, measured with `BARN_BENCH_DB=<Test.db> go test ./internal/dbtool -run '^$' -bench 'BenchmarkObjectMutationBuiltins/(add_delete_property|clear_property|set_property_info|set_player_flag)' -benchtime 10x -count 3 -benchmem` | Done when ns/iter drops or the remaining cost is measured and explained, and go test ./db/store ./builtins passes
+- [ ] Remove the extra work found in the profiles (builtins/ and db/store) | Done when the Go benchmark shows the reduction and the changed store functions are listed below
+- [ ] Gates `gofmt -l`, `go vet ./builtins ./db/store ./internal/dbtool`, `go test ./builtins ./db/store ./internal/dbtool ./engine`, `go test -race ./db/store ./engine` | Done when all pass
+- [ ] After: bench_differ on the same corpus `python scripts/bench_differ.py --corpus <scratch>/corpus.txt --repeats 5 --out <scratch>/after` | Done when every targeted row is measured and none is slower
+- [ ] PR `gh pr create --repo MongooseMoo/barn --base master` then `gh pr merge --auto` and `gh pr checks --watch` | Done when checks are green
+
+# Goal
+Cut Barn's per-call cost of chparent, chparents, create(#1, 1), move,
+add_property/delete_property, clear_property, set_player_flag and
+set_property_info toward Toast's (2026-12-18 builtin bench, origin/builtin-bench-vs-toast).
+
+# State
+Planning.
+
+# Decisions and why
+- chparent/chparents: the builtin walked the new ancestry twice (HasDefinedPropertyConflictWithAncestry, then DefinedPropertyNamesInAncestry); StoreTxn.HasChparentPropertyConflict does it once with the same read marks.
+- Published relationship facets (parents, children, contents, anonymousChildren, chparentChildren) are immutable: every writer replaces them whole or edits a clone. AdoptLiveRelationships now shares them instead of copying.
+- ChangeParents: a leaf object skips the descendant reseed bookkeeping (subtree map, changedAncestors, otherAncestors); relationshipWritableImages keeps up to 8 images in a slice.
+
+# Store functions changed
+- StoreTxn.HasChparentPropertyConflict (new), StoreTxn.AdoptLiveRelationships, StoreTxn.ReseedInheritedProperties (subtreeSet)
+- Store.relationshipWritableImages, Store.ChangeParents, Store.reseedInheritedPropertiesLocked, inheritanceSubtree (returns subtreeSet), otherAncestors, changedAncestors
+
+# Surprises
+
+# Next step
+Baseline measurement.

@@ -58,21 +58,36 @@ func (s *Store) hasDescendantLocked(obj *Object, descendantID types.ObjID) bool 
 	return false
 }
 
+// relationshipImageScan is how many images relationshipWritableImages finds by
+// scanning before it indexes them in a map.
+const relationshipImageScan = 8
+
 // relationshipWritableImages gives one coarse relationship operation its own
 // images. While the operation holds s.mu, readers cannot observe or
 // retain those images, so only their pre-operation versions belong in history.
 func (s *Store) relationshipWritableImages(ts uint64) func(*Object) *Object {
+	// An operation usually writes a handful of objects (the moved object and
+	// its old and new parents or locations), so the images are found by a
+	// scan; a map takes over once a subtree reseed writes more.
+	var few []*Object
 	var images map[types.ObjID]*Object
 	var floor uint64
 	return func(old *Object) *Object {
 		if old == nil {
 			return old
 		}
-		if fresh := images[old.id]; fresh != nil {
-			return fresh
+		if images != nil {
+			if fresh := images[old.id]; fresh != nil {
+				return fresh
+			}
+		} else {
+			for _, fresh := range few {
+				if fresh.id == old.id {
+					return fresh
+				}
+			}
 		}
-		if images == nil {
-			images = make(map[types.ObjID]*Object)
+		if images == nil && len(few) == 0 {
 			floor = s.historyFloor()
 		}
 		// Relationship writers replace immutable lists and anonymous
@@ -82,7 +97,18 @@ func (s *Store) relationshipWritableImages(ts uint64) func(*Object) *Object {
 		*fresh = *old
 		s.republishImageForMutation(old, fresh, ts)
 		s.pruneObjectHistory(old.id, floor)
-		images[old.id] = fresh
+		switch {
+		case images != nil:
+			images[old.id] = fresh
+		case len(few) < relationshipImageScan:
+			few = append(few, fresh)
+		default:
+			images = make(map[types.ObjID]*Object, 2*relationshipImageScan)
+			for _, image := range few {
+				images[image.id] = image
+			}
+			images[old.id] = fresh
+		}
 		return fresh
 	}
 }
@@ -111,8 +137,13 @@ func (s *Store) ChangeParents(objID types.ObjID, newParents []types.ObjID) types
 		}
 		removeNumberedChild(oldParent, objID, ts)
 		if oldParent.chparentChildren[objID] {
-			oldParent.chparentChildren = maps.Clone(oldParent.chparentChildren)
-			delete(oldParent.chparentChildren, objID)
+			if len(oldParent.chparentChildren) == 1 {
+				// Every writer makes the map when it is nil.
+				oldParent.chparentChildren = nil
+			} else {
+				oldParent.chparentChildren = maps.Clone(oldParent.chparentChildren)
+				delete(oldParent.chparentChildren, objID)
+			}
 		}
 		stampObjectRelationship(oldParent, ts)
 	}

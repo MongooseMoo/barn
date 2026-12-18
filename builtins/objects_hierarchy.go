@@ -171,26 +171,11 @@ func builtinChparent(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_RECMOVE)
 	}
 
-	// Check for direct property conflicts between obj and new parent
-	// If obj defines a property that new_parent or its ancestors also define, that's E_INVARG
-	// (This is different from inherited properties, which can be shadowed)
+	// Neither obj nor a descendant may define a property that new_parent or
+	// its ancestors define; that's E_INVARG (inherited properties, which can
+	// be shadowed, do not count).
 	if newParentVal.ID() != types.ObjNothing {
-		conflict, errCode := readTxn(ctx).HasDefinedPropertyConflictWithAncestry(objVal.ID(), []types.ObjID{newParentVal.ID()})
-		if errCode != types.E_NONE {
-			return types.Err(errCode)
-		}
-		if conflict {
-			return types.Err(types.E_INVARG)
-		}
-	}
-
-	// Descendants cannot define properties defined by the new parent's ancestry.
-	if newParentVal.ID() != types.ObjNothing {
-		newParentProps, errCode := readTxn(ctx).DefinedPropertyNamesInAncestry(newParentVal.ID())
-		if errCode != types.E_NONE {
-			return types.Err(errCode)
-		}
-		conflict, errCode := readTxn(ctx).HasChparentDescendantPropertyConflict(objVal.ID(), newParentProps)
+		conflict, errCode := readTxn(ctx).HasChparentPropertyConflict(objVal.ID(), newParents)
 		if errCode != types.E_NONE {
 			return types.Err(errCode)
 		}
@@ -317,29 +302,9 @@ func builtinChparents(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	// Check for direct property conflicts between obj and new parents
-	// If obj defines a property that any new parent or their ancestors also define, that's E_INVARG
-	allNewParentProps := make(map[string]bool)
-	for _, parentID := range newParents {
-		props, errCode := tx.DefinedPropertyNamesInAncestry(parentID)
-		if errCode != types.E_NONE {
-			return types.Err(errCode)
-		}
-		for name := range props {
-			allNewParentProps[name] = true
-		}
-	}
-
-	conflict, errCode := tx.HasDefinedPropertyConflictWithAncestry(objVal.ID(), newParents)
-	if errCode != types.E_NONE {
-		return types.Err(errCode)
-	}
-	if conflict {
-		return types.Err(types.E_INVARG)
-	}
-
-	// Descendants cannot define properties defined by the new parents' ancestry.
-	conflict, errCode = tx.HasChparentDescendantPropertyConflict(objVal.ID(), allNewParentProps)
+	// Neither obj nor a descendant may define a property that any new parent
+	// or its ancestors define; that's E_INVARG.
+	conflict, errCode := tx.HasChparentPropertyConflict(objID, newParents)
 	if errCode != types.E_NONE {
 		return types.Err(errCode)
 	}

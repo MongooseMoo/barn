@@ -87,6 +87,33 @@ func (tx *StoreTxn) HasDefinedPropertyConflictWithAncestry(objID types.ObjID, pa
 	return false, types.E_NONE
 }
 
+// HasChparentPropertyConflict reports whether objID, or an object in its
+// numbered or anonymous subtree, defines a property that parentIDs or their
+// ancestors define: chparent's and chparents' property conflict (E_INVARG).
+// It walks the new ancestry once for both the object and its descendants,
+// recording the reads HasDefinedPropertyConflictWithAncestry,
+// DefinedPropertyNamesInAncestry and HasChparentDescendantPropertyConflict
+// would record together.
+func (tx *StoreTxn) HasChparentPropertyConflict(objID types.ObjID, parentIDs []types.ObjID) (bool, types.ErrorCode) {
+	obj := tx.object(objID)
+	if !validLiveObject(obj) {
+		return false, types.E_INVIND
+	}
+	tx.markPropertyScan(objID, obj)
+	for _, parentID := range parentIDs {
+		if !validLiveObject(tx.object(parentID)) {
+			return false, types.E_INVARG
+		}
+	}
+	names := tx.definedPropertyNamesInAncestry(parentIDs)
+	for name, prop := range obj.properties.all() {
+		if prop.defined && names[propertyNameKey(name)] {
+			return true, types.E_NONE
+		}
+	}
+	return tx.HasChparentDescendantPropertyConflict(objID, names)
+}
+
 func (tx *StoreTxn) HasChparentDescendantPropertyConflict(objID types.ObjID, names map[string]bool) (bool, types.ErrorCode) {
 	obj := tx.object(objID)
 	if !validLiveObject(obj) {
@@ -179,18 +206,18 @@ func (tx *StoreTxn) ReseedInheritedProperties(objID types.ObjID, oldParents []ty
 		return staged[id]
 	}
 	for key := range tx.propertyReads.all {
-		if inSubtree[key.objID] {
+		if inSubtree.has(key.objID) {
 			tx.propertyReads.remove(key)
 		}
 	}
 	for key := range tx.propertyWrites {
-		if inSubtree[key.objID] {
+		if inSubtree.has(key.objID) {
 			at(key.objID).props = append(at(key.objID).props, key)
 		}
 	}
 	if tx.staged != nil {
 		for key, actualName := range tx.staged.propertyDeletes {
-			if inSubtree[key.objID] {
+			if inSubtree.has(key.objID) {
 				at(key.objID).propDeletes = append(at(key.objID).propDeletes, actualName)
 			}
 		}
