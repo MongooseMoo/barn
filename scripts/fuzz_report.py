@@ -202,6 +202,19 @@ def saved_record(result):
         return None
 
 
+def memory_record(row, target):
+    """The issue fields that carry a memory replay record and its reproduction."""
+    input_path = Path(row["input_path"])
+    raw = input_path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != row["sha256"]:
+        raise ValueError("memory input digest mismatch")
+    portable = Path("vm/testdata/memory") / target / row["sha256"]
+    repro = (f'BARN_LEAK_INPUT="$PWD"/{shlex.quote(portable.as_posix())} BARN_LEAK_OUTPUT=/tmp/barn-memory-replay '
+             "go test ./vm -run '^TestMemorySourceReplay$' -count=1 -v -timeout=30s")
+    return {"input_path": str(input_path), "repro_input_path": portable.as_posix(),
+            "input_text": raw[:INLINE_LIMIT].decode(errors="replace"), "repro": repro}
+
+
 def memory_reports(path, target, commit):
     """Confirmed independent-process replays use the existing issue pipeline."""
     data = json.loads(path.read_text())
@@ -210,24 +223,16 @@ def memory_reports(path, target, commit):
         if row["verdict"] not in ("leak", "retained-growth"):
             continue
         kind = "memory leak" if row["verdict"] == "leak" else "retained growth"
-        input_path = Path(row["input_path"])
-        raw = input_path.read_bytes()
-        if hashlib.sha256(raw).hexdigest() != row["sha256"]:
-            raise ValueError("memory input digest mismatch")
+        record = memory_record(row, target)
         attempts = row["attempts"]
         expected = "leak" if kind == "memory leak" else "heap-candidate"
         if len(attempts) != 2 or any(attempt["verdict"] != expected for attempt in attempts):
             raise ValueError("memory finding lacks two matching process replays")
         reasons = attempts[0]["result"]["reasons"]
-        portable = Path("vm/testdata/memory") / target / row["sha256"]
-        repro = (f'BARN_LEAK_INPUT="$PWD"/{shlex.quote(portable.as_posix())} BARN_LEAK_OUTPUT=/tmp/barn-memory-replay '
-                 "go test ./vm -run '^TestMemorySourceReplay$' -count=1 -v -timeout=30s")
         reports.append({"kind": kind, "count": 2, "first_error": "; ".join(reasons),
                         "barn_frames": [], "signature": hashlib.sha256(
                             f"{target}|{kind}|{row['sha256']}".encode()).hexdigest(),
-                        "input_path": str(input_path), "repro_input_path": portable.as_posix(),
-                        "input_text": raw[:INLINE_LIMIT].decode(errors="replace"),
-                        "repro": repro, "commit": commit,
+                        **record, "commit": commit,
                         "go_version": attempts[0]["result"]["samples"][0]["go_version"],
                         "log_tail": json.dumps(row, indent=2)[-TAIL_LIMIT:]})
     if data["verdict"] == "incomplete":
@@ -238,6 +243,11 @@ def memory_reports(path, target, commit):
                  if key in attempt} for attempt in row.get("attempts", [])]}
             for row in data["records"]
             if row["verdict"] in ("incomplete", "inconclusive")])
+        # An inconclusive record is a completed input whose two processes
+        # disagreed; the issue carries it so it can be replayed again.
+        inconclusive = next((row for row in data["records"] if row["verdict"] == "inconclusive"), None)
+        if inconclusive:
+            result.update(memory_record(inconclusive, target))
         reports.append({**result, "count": 1})
     return reports
 

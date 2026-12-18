@@ -264,6 +264,27 @@ class MemoryEvidenceTests(unittest.TestCase):
         self.assertEqual(finding["kind"], "infrastructure")
         self.assertEqual(finding["first_error"], "memory replay incomplete: replay build exited 1")
 
+    def test_inconclusive_replay_report_carries_its_record(self):
+        # Issue #2201: one heap-candidate process and one healthy process left
+        # the run incomplete, and the issue said no failing input was recorded.
+        record = self.root / "input"
+        record.write_bytes(b'go test fuzz v1\nstring("return 1;")\n')
+        digest = hashlib.sha256(record.read_bytes()).hexdigest()
+        row = {"input_path": str(record), "sha256": digest, "verdict": "inconclusive", "attempts": [
+            {"verdict": "heap-candidate", "exit_code": 1}, {"verdict": "healthy", "exit_code": 0}]}
+        report = self.root / "results.json"
+        report.write_text(json.dumps({"verdict": "incomplete", "records": [row]}))
+        finding = memory_reports(report, "FuzzStructuredSourceExecution", "test-revision")[0]
+        self.assertEqual(finding["kind"], "infrastructure")
+        self.assertEqual(saved_record(finding), record.read_bytes())
+        portable = f"vm/testdata/memory/FuzzStructuredSourceExecution/{digest}"
+        self.assertEqual(finding["repro_input_path"], portable)
+        body = issue_body(finding, "./vm", "FuzzStructuredSourceExecution", "run", "artifact")
+        self.assertIn(f"Failing input ({portable})", body)
+        self.assertIn(f"into {portable} and check its sha256", body)
+        self.assertIn("-run '^TestMemorySourceReplay$'", body)
+        self.assertNotIn("No failing input recorded", body)
+
     def test_missing_replay_report_keeps_go_failure(self):
         def run(command, **kwargs):
             kwargs["stdout"].write("panic: runtime failed\n")
