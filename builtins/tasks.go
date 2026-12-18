@@ -612,26 +612,30 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 	if len(args) == 0 {
 		// queue_info() with no argument is allowed for non-wizards (Toast).
 		// The connected player is payload here, not an authority identity.
-		players := []types.ObjID{}
-		seen := map[types.ObjID]struct{}{}
+		var connected []types.ObjID
+		if cm := hostOf(ctx).ConnManager; cm != nil {
+			connected = cm.ConnectedPlayers(false)
+		}
+		if len(connected) == 0 {
+			if ctx.Player > 0 {
+				return types.Ok(types.NewObjectList([]types.ObjID{ctx.Player}))
+			}
+			return types.Ok(types.NewEmptyList())
+		}
+		players := make([]types.ObjID, 0, len(connected)+1)
+		seen := make(map[types.ObjID]struct{}, len(connected)+1)
 		if ctx.Player > 0 {
 			seen[ctx.Player] = struct{}{}
 			players = append(players, ctx.Player)
 		}
-		if cm := hostOf(ctx).ConnManager; cm != nil {
-			for _, p := range cm.ConnectedPlayers(false) {
-				if _, ok := seen[p]; ok {
-					continue
-				}
-				seen[p] = struct{}{}
-				players = append(players, p)
+		for _, p := range connected {
+			if _, ok := seen[p]; ok {
+				continue
 			}
+			seen[p] = struct{}{}
+			players = append(players, p)
 		}
-		out := make([]types.Value, 0, len(players))
-		for _, p := range players {
-			out = append(out, types.NewObj(p))
-		}
-		return types.Ok(types.NewList(out))
+		return types.Ok(types.NewObjectList(players))
 	}
 
 	target, ok := parseConnectionTarget(args[0])

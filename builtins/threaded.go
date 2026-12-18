@@ -2,7 +2,7 @@ package builtins
 
 import (
 	"log/slog"
-	"sort"
+	"slices"
 	"sync"
 	"time"
 
@@ -55,12 +55,16 @@ func (backgroundHandles *backgroundHandleTable) acquireBackgroundHandle() (relea
 // running, in ascending order.
 func (backgroundHandles *backgroundHandleTable) activeBackgroundHandles() []int64 {
 	backgroundHandles.Lock()
+	if len(backgroundHandles.active) == 0 {
+		backgroundHandles.Unlock()
+		return nil
+	}
 	handles := make([]int64, 0, len(backgroundHandles.active))
 	for handle := range backgroundHandles.active {
 		handles = append(handles, handle)
 	}
 	backgroundHandles.Unlock()
-	sort.Slice(handles, func(i, j int) bool { return handles[i] < handles[j] })
+	slices.Sort(handles)
 	return handles
 }
 

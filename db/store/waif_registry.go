@@ -46,10 +46,18 @@ func (tx *StoreTxn) visitCreatedWaifs(visit func(types.Value)) {
 	}
 }
 
-func (tx *StoreTxn) WaifCountByClass() map[types.ObjID]int {
+// VisitWaifCountsByClass calls visit once for each class with live waifs,
+// with that class's live count, including waifs this transaction staged.
+func (tx *StoreTxn) VisitWaifCountsByClass(visit func(types.ObjID, int)) {
+	if tx.staged == nil || len(tx.staged.createdWaifs) == 0 {
+		tx.store.visitWaifCountsByClass(visit)
+		return
+	}
 	count := tx.store.WaifCountByClass()
 	tx.visitCreatedWaifs(func(w types.Value) { count[w.Class()]++ })
-	return count
+	for class, n := range count {
+		visit(class, n)
+	}
 }
 
 func (tx *StoreTxn) WaifCountByOwner(owner types.ObjID) int {
@@ -207,6 +215,23 @@ func (s *Store) WaifSlots() map[types.ObjID]bool {
 // WaifCount returns the total number of live waifs across all classes.
 func (s *Store) WaifCount() int {
 	return s.visitLiveWaifs(nil)
+}
+
+// visitWaifCountsByClass calls visit with each class's live waif count. A
+// class's waifs all live in one shard, so each class is visited once, and a
+// shard with no entries holds none to sweep.
+func (s *Store) visitWaifCountsByClass(visit func(types.ObjID, int)) {
+	for i := range s.waifRegistry {
+		shard := &s.waifRegistry[i]
+		shard.mu.Lock()
+		if shard.entries > 0 {
+			shard.sweepLocked(nil)
+			for class, values := range shard.classes {
+				visit(class, len(values))
+			}
+		}
+		shard.mu.Unlock()
+	}
 }
 
 // WaifCountByClass returns a map of class ID to live waif count.

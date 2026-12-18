@@ -7,7 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1192,6 +1192,10 @@ func builtinFileHandles(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_ARGS)
 	}
 	ctx.Session.runtime.files.mu.Lock()
+	if len(ctx.Session.runtime.files.handles) == 0 {
+		ctx.Session.runtime.files.mu.Unlock()
+		return types.Ok(types.NewEmptyList())
+	}
 	ids := make([]int64, 0, len(ctx.Session.runtime.files.handles))
 	for id, h := range ctx.Session.runtime.files.handles {
 		if h.file != nil {
@@ -1199,7 +1203,7 @@ func builtinFileHandles(ctx *Execution, args []types.Value) types.Result {
 		}
 	}
 	ctx.Session.runtime.files.mu.Unlock()
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	slices.Sort(ids)
 	out := make([]types.Value, 0, len(ids))
 	for _, id := range ids {
 		out = append(out, types.NewInt(id))
