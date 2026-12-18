@@ -887,7 +887,7 @@ func builtinPcreCacheStats(ctx *Execution, args []types.Value) types.Result {
 	pcreCache.mu.Unlock()
 	out := make([]types.Value, n)
 	for i, e := range snapshot[:n] {
-		out[i] = types.NewList([]types.Value{types.NewStr(e.pattern), types.NewInt(int64(e.hits))})
+		out[i] = types.NewList2(types.NewStr(e.pattern), types.NewInt(int64(e.hits)))
 	}
 	return types.Ok(types.NewList(out))
 }

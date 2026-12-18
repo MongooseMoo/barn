@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/MongooseMoo/barn/config"
@@ -63,11 +64,25 @@ func builtinGetenv(ctx *Execution, args []types.Value) types.Result {
 	} else if ctx.Context != nil {
 		limit = ctx.MaxStringConcat
 	}
-	encoded, ok := encodeRawToBinaryBounded([]byte(value), limit)
+	encoded, ok := encodeEnvValue(value, limit)
 	if !ok {
 		return types.Err(types.E_QUOTA)
 	}
 	return types.Ok(types.NewStr(encoded))
+}
+
+// encodeEnvValue is encodeRawToBinaryBounded for a string. Printable ASCII
+// other than '~' encodes to itself, so such a value is returned as it is.
+func encodeEnvValue(value string, limit int) (string, bool) {
+	for i := 0; i < len(value); i++ {
+		if encodedByteSize(value[i]) != 1 {
+			return encodeRawToBinaryBounded([]byte(value), limit)
+		}
+	}
+	if limit > 0 && len(value) > limit {
+		return "", false
+	}
+	return value, true
 }
 
 // builtinTaskLocal implements task_local()
@@ -472,8 +487,13 @@ func builtinCtime(ctx *Execution, args []types.Value) types.Result {
 
 // builtinServerVersion implements server_version([key])
 func builtinServerVersion(ctx *Execution, args []types.Value) types.Result {
-	return serverVersion(ctx, args, buildinfo.Current())
+	return serverVersion(ctx, args, serverBuild())
 }
+
+// serverBuild is the running executable's identity, which cannot change while
+// it runs. buildinfo.Current parses the embedded module data on every call,
+// so it is read once.
+var serverBuild = sync.OnceValue(buildinfo.Current)
 
 func serverVersion(ctx *Execution, args []types.Value, build buildinfo.Info) types.Result {
 	if len(args) == 0 {

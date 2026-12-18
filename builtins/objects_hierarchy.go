@@ -757,21 +757,16 @@ func builtinWaifStats(ctx *Execution, args []types.Value) types.Result {
 	if len(args) != 0 {
 		return types.Err(types.E_ARGS)
 	}
-	byClass := readTxn(ctx).WaifCountByClass()
+	// Barn has no deferred WAIF-recycling queue: unreachable WAIFs are
+	// removed by a Go cleanup, so none remain pending after removal.
+	pairs := [][2]types.Value{{types.NewStr("total")}, {types.NewStr("pending_recycle"), types.NewInt(0)}}
 	total := 0
-	for _, count := range byClass {
+	readTxn(ctx).VisitWaifCountsByClass(func(classID types.ObjID, count int) {
 		total += count
-	}
-	result := types.NewMap([][2]types.Value{
-		{types.NewStr("total"), types.NewInt(int64(total))},
-		// Barn has no deferred WAIF-recycling queue: unreachable WAIFs are
-		// removed by a Go cleanup, so none remain pending after removal.
-		{types.NewStr("pending_recycle"), types.NewInt(0)},
+		pairs = append(pairs, [2]types.Value{types.NewObj(classID), types.NewInt(int64(count))})
 	})
-	for classID, count := range byClass {
-		result = result.MapSet(types.NewObj(classID), types.NewInt(int64(count)))
-	}
-	return types.Ok(result)
+	pairs[0][1] = types.NewInt(int64(total))
+	return types.Ok(types.NewMap(pairs))
 }
 
 // builtinWaifOwnerCount implements the Mongoose fork's waif_owner_count(OBJ):

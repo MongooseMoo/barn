@@ -7,7 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1199,7 +1199,7 @@ func builtinFileHandles(ctx *Execution, args []types.Value) types.Result {
 		}
 	}
 	ctx.Session.runtime.files.mu.Unlock()
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	slices.Sort(ids)
 	out := make([]types.Value, 0, len(ids))
 	for _, id := range ids {
 		out = append(out, types.NewInt(id))
