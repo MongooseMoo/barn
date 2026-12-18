@@ -47,7 +47,7 @@ func readProcessMemory() (processMemory, error) {
 	if err != nil {
 		return processMemory{}, fmt.Errorf("%w: %v", errProcessMemoryUnreadable, err)
 	}
-	defer syscall.Close(fd)
+	defer func() { _ = syscall.Close(fd) }()
 	var buf [256]byte
 	n := 0
 	for n < len(buf) {
