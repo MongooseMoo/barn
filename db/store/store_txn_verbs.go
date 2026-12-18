@@ -206,6 +206,12 @@ func (tx *StoreTxn) findVerbByKey(key verbResolveKey) (*Verb, types.ObjID, error
 	return tx.resolveVerbByWalk(key, cacheable)
 }
 
+// verbNotFoundError is a failed verb lookup's error. Its message is built
+// only when read: most callers keep just the failure.
+type verbNotFoundError string
+
+func (e verbNotFoundError) Error() string { return "verb not found: " + string(e) }
+
 // resolveVerbByWalk is findVerb past its memos: it walks the ancestry, then
 // records the walk for this txn and, when cacheable, for the store.
 func (tx *StoreTxn) resolveVerbByWalk(key verbResolveKey, cacheable bool) (*Verb, types.ObjID, error) {
@@ -213,7 +219,7 @@ func (tx *StoreTxn) resolveVerbByWalk(key verbResolveKey, cacheable bool) (*Verb
 	var err error
 	if verb == nil {
 		definer = types.ObjNothing
-		err = fmt.Errorf("verb not found: %s", key.name)
+		err = verbNotFoundError(key.name)
 	}
 	tx.storeVerbResolve(key, steps, verb, definer, err)
 	if cacheable {

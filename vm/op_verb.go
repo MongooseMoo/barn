@@ -124,6 +124,8 @@ func (vm *VM) startVerbCall(objVal types.Value, verbName string, args []types.Va
 type resolvedVerb struct {
 	verb    dbstore.VerbView
 	definer types.ObjID
+	// knownWizard and wizard carry dbstore.CallTarget's verb owner flag.
+	knownWizard, wizard bool
 }
 
 // startVerbCallResolved is startVerbCall with the verb lookup optionally done
@@ -189,6 +191,7 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 	var code types.ErrorCode
 	if resolved != nil {
 		target.Verb, target.Definer = resolved.verb, resolved.definer
+		target.KnownWizard, target.Wizard = resolved.knownWizard, resolved.wizard
 		if !txn.Valid(objID) {
 			code = types.E_INVIND
 		}
@@ -386,7 +389,22 @@ func (vm *VM) pushInitialize(created types.Value, args []types.Value, builtin st
 	// The builtin returns the created object after the callback, regardless of
 	// the callback's normal result. The ordinary stack preserves it on suspend.
 	vm.Push(created)
-	if err := vm.startVerbCall(created, "initialize", args); err != nil {
+	// Most objects have no initialize verb. Resolve it here, as
+	// startVerbCallResolved would, so that case returns without building the
+	// E_VERBNF error it would raise and this would discard.
+	var resolved *resolvedVerb
+	if vm.Store != nil && (created.Type() == types.TYPE_OBJ || created.Type() == types.TYPE_ANON) {
+		var target dbstore.CallTarget
+		switch vm.Context.StoreTxn.ResolveCallAt(nil, created.ID(), "initialize", &target) {
+		case types.E_VERBNF:
+			vm.Store.NoteVerbCacheMiss()
+			vm.Pop()
+			return types.Ok(created)
+		case types.E_NONE:
+			resolved = &resolvedVerb{verb: target.Verb, definer: target.Definer, knownWizard: target.KnownWizard, wizard: target.Wizard}
+		}
+	}
+	if err := vm.startVerbCallResolved(created, "initialize", types.None, args, types.None, false, resolved, nil, false); err != nil {
 		vm.Pop()
 		if errorCode(err) == types.E_VERBNF {
 			return types.Ok(created)
