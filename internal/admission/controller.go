@@ -504,8 +504,8 @@ func (c *Controller) dispatchLocked() {
 				}
 				continue
 			}
-			if p != bp && c.resumesFirst && q.readmitsBefore(b, bp) != b.readmitsBefore(q, p) {
-				if q.readmitsBefore(b, bp) {
+			if p != bp && c.resumesFirst && q.readmitsBefore(b) != b.readmitsBefore(q) {
+				if q.readmitsBefore(b) {
 					best = i
 				}
 				continue
@@ -584,15 +584,13 @@ func (c *Controller) grantLocked(key Key, p *principal, resume bool) *Reservatio
 }
 
 // readmitsBefore reports whether q is a paused background slice and other a
-// background task that has not started, that no command waits for, and whose
-// principal's tasks mostly outlast a quantum: it would be one more open
-// transaction beside q's.
-func (q *Request) readmitsBefore(other *Request, principal *principal) bool {
-	return q.resume && q.key.Class == Background && !other.resume && other.key.drainsFirst() && principal.finishesFirst()
+// background task that has not started and that no command waits for.
+func (q *Request) readmitsBefore(other *Request) bool {
+	return q.resume && q.key.Class == Background && !other.resume && other.key.drainsFirst()
 }
 
 // ResumesFirst makes a paused background slice go on before another
-// principal's long background task starts. An experiment for plans/scheduler.md
+// principal's background task starts. An experiment for plans/scheduler.md
 // step 2; call it before any request.
 func (c *Controller) ResumesFirst() { c.resumesFirst = true }
 
