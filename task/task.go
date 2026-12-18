@@ -547,8 +547,17 @@ func (t *State) noteSettledLocked(was bool) {
 
 // Only a nonblocking channel send runs under the task lock; no scheduler or
 // runtime callback may acquire locks in the reverse direction.
+//
+// While the execution lease is held no selector can run this task, and
+// releasing the lease (SetExecutionActive(false)) always sends after clearing
+// it. A send from inside the lease, such as suspend(0)'s suspend and resume,
+// would only wake the dispatcher for a scan that cannot select the task, and
+// the worker that holds it may roll the next slice over itself.
 func (t *State) notifyScheduleLocked() {
 	t.noteChangedLocked()
+	if t.executionActive {
+		return
+	}
 	select {
 	case t.scheduleChanged <- struct{}{}:
 	default:
