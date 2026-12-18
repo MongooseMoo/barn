@@ -163,7 +163,7 @@ func (tx *StoreTxn) notePublishedObjects(ws *writeSet, ts uint64) {
 		if img == nil {
 			continue
 		}
-		for _, kind := range [...]ConflictKind{ConflictScalar, ConflictRelationship, ConflictChildren, ConflictPropertyScan, ConflictPropertyShape, ConflictVerbScan} {
+		for _, kind := range [...]ConflictKind{ConflictScalar, ConflictRelationship, ConflictParents, ConflictChildren, ConflictPropertyScan, ConflictPropertyShape, ConflictVerbScan} {
 			if objectReadVersion(kind, img) == ts {
 				tx.publishedResource(resource{kind: kind, obj: img.id}, ts)
 			}

@@ -262,7 +262,7 @@ func (tx *StoreTxn) Parent(objID types.ObjID) (types.ObjID, types.ErrorCode) {
 	if !validLiveObject(obj) {
 		return types.ObjNothing, types.E_INVIND
 	}
-	tx.markObjectRelationshipRead(objID, obj)
+	tx.markObjectParentsRead(objID, obj)
 	if len(obj.parents) == 0 {
 		return types.ObjNothing, types.E_NONE
 	}
@@ -274,7 +274,7 @@ func (tx *StoreTxn) Parents(objID types.ObjID) ([]types.ObjID, types.ErrorCode) 
 	if !validLiveObject(obj) {
 		return nil, types.E_INVIND
 	}
-	tx.markObjectRelationshipRead(objID, obj)
+	tx.markObjectParentsRead(objID, obj)
 	return append([]types.ObjID(nil), obj.parents...), types.E_NONE
 }
 
@@ -286,7 +286,7 @@ func (tx *StoreTxn) ParentsView(objID types.ObjID) ([]types.ObjID, types.ErrorCo
 	if !validLiveObject(obj) {
 		return nil, types.E_INVIND
 	}
-	tx.markObjectRelationshipRead(objID, obj)
+	tx.markObjectParentsRead(objID, obj)
 	return obj.parents, types.E_NONE
 }
 
@@ -356,10 +356,12 @@ func (tx *StoreTxn) walkHierarchy(objID types.ObjID, includeSelf, descendants bo
 	// the first breadth-first encounter of each ID, including dangling edges.
 	for head := len(result); ; head++ {
 		if validLiveObject(current) {
-			tx.markObjectRelationshipRead(currentID, current)
 			edges := current.parents
 			if descendants {
+				tx.markObjectRelationshipRead(currentID, current)
 				edges = current.children.ids()
+			} else {
+				tx.markObjectParentsRead(currentID, current)
 			}
 			for _, id := range edges {
 				if seen == nil && len(result) == len(inline) {
@@ -398,7 +400,7 @@ func (tx *StoreTxn) HasAncestor(objID, ancestorID types.ObjID) bool {
 	if objID == ancestorID {
 		return true
 	}
-	tx.markObjectRelationshipRead(objID, obj)
+	tx.markObjectParentsRead(objID, obj)
 	// The queue keeps the ids already visited ahead of head, so it doubles as the
 	// seen set and an ordinary ancestry is walked without allocating.
 	var buf [ancestorWalkInline]types.ObjID
@@ -412,7 +414,7 @@ func (tx *StoreTxn) HasAncestor(objID, ancestorID types.ObjID) bool {
 			return true
 		}
 		if current := tx.object(currentID); validLiveObject(current) {
-			tx.markObjectRelationshipRead(currentID, current)
+			tx.markObjectParentsRead(currentID, current)
 			queue = append(queue, current.parents...)
 		}
 	}

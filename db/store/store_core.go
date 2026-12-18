@@ -795,6 +795,12 @@ func stampObjectRelationship(obj *Object, ts uint64) {
 	}
 }
 
+func stampObjectParents(obj *Object, ts uint64) {
+	if obj != nil {
+		obj.parentsVersion = ts
+	}
+}
+
 func stampObjectProperties(obj *Object, ts uint64) {
 	if obj != nil {
 		obj.propertyVersion = ts
@@ -817,6 +823,7 @@ func stampVerb(verb *Verb, ts uint64) {
 func stampObjectAll(obj *Object, ts uint64) {
 	stampObjectScalar(obj, ts)
 	stampObjectRelationship(obj, ts)
+	stampObjectParents(obj, ts)
 	if obj != nil {
 		obj.childrenVersion = ts
 	}

@@ -514,7 +514,7 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 		"ioPrefix": fresh, // Set only at commit. No renewal within a prefix commit.
 		"objects":  restaged, "owned": restaged, "propertyWrites": restaged,
 		"lastPropWrite": fresh, // Rebuilt or left empty after re-staging.
-		"scalarReads":   carried, "relationshipReads": carried, "childrenReads": carried, "propertyReads": carried,
+		"scalarReads":   carried, "relationshipReads": carried, "parentsReads": carried, "childrenReads": carried, "propertyReads": carried,
 		"locationReads": carried,
 		"propertyScans": carried, "propertyShapeScans": carried, "verbReads": carried,
 		"verbScans": carried, "externalRead": carried, "waifs": carried, "usedVerbMemo": carried,

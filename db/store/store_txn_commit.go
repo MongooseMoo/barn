@@ -71,6 +71,7 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 	footprint := tx.writesByObject()
 	scalarReads := cloneBoundaryReads(tx.scalarReads)
 	relationshipReads := cloneBoundaryReads(tx.relationshipReads)
+	parentsReads := cloneBoundaryReads(tx.parentsReads)
 	childrenReads := cloneBoundaryReads(tx.childrenReads)
 	locationReads := cloneBoundaryReads(tx.locationReads)
 	propertyReads := cloneBoundaryReads(tx.propertyReads)
@@ -113,6 +114,7 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 			if !validLiveObject(live) {
 				delete(scalarReads, id)
 				delete(relationshipReads, id)
+				delete(parentsReads, id)
 				delete(locationReads, id)
 				delete(childrenReads, id)
 				delete(propertyScans, id)
@@ -126,6 +128,9 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 			}
 			if _, ok := relationshipReads[id]; ok {
 				relationshipReads[id] = live.relationshipVersion
+			}
+			if _, ok := parentsReads[id]; ok {
+				parentsReads[id] = live.parentsVersion
 			}
 			if _, ok := childrenReads[id]; ok {
 				childrenReads[id] = live.childrenVersion
@@ -186,6 +191,7 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 	next.scalarReads.more = scalarReads
 	next.readPlayers = tx.readPlayers
 	next.relationshipReads.more = relationshipReads
+	next.parentsReads.more = parentsReads
 	next.locationReads.more = locationReads
 	next.childrenReads.more = childrenReads
 	next.propertyReads.more = propertyReads

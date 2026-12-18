@@ -75,6 +75,9 @@ type collectionSizeKey struct {
 	tag int32
 }
 
+// Cyclic reports whether the most recent Bytes call encountered a WAIF cycle.
+func (s *ValueSizer) Cyclic() bool { return s.cyclic }
+
 // Bytes counts mutable WAIF slots using the caller's view. A nil reader
 // observes detached or committed slots.
 func (s *ValueSizer) Bytes(v Value, properties func(Value) map[string]Value) int {
@@ -84,6 +87,9 @@ func (s *ValueSizer) Bytes(v Value, properties func(Value) map[string]Value) int
 	s.cyclic = false
 	return s.bytes(v, properties)
 }
+
+// ListVarOverhead is the base byte overhead of a list value.
+const ListVarOverhead = listVarOverhead
 
 func (s *ValueSizer) bytes(v Value, properties func(Value) map[string]Value) int {
 	if !v.MayHoldFinalizable() {

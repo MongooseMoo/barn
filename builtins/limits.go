@@ -414,7 +414,7 @@ func (r *Session) ListValueLimitForTask(ctx *task.Context) int {
 // task's max_list_value_bytes limit (Toast: value_bytes(r) <= limit passes).
 func (r *Session) CheckListLimitForTask(ctx *task.Context, list types.Value) types.ErrorCode {
 	limit := r.ListValueLimitForTask(ctx)
-	if limit > 0 && ValueBytesForTask(ctx, list) > limit {
+	if limit > 0 && !ValueBytesWithinForTask(ctx, list, limit) {
 		return types.E_QUOTA
 	}
 	return types.E_NONE
@@ -434,7 +434,7 @@ func (r *Session) MapValueLimitForTask(ctx *task.Context) int {
 // falling back to the currently cached max_map_value_bytes limit.
 func (r *Session) CheckMapLimitForTask(ctx *task.Context, m types.Value) types.ErrorCode {
 	limit := r.MapValueLimitForTask(ctx)
-	if limit > 0 && ValueBytesForTask(ctx, m) > limit {
+	if limit > 0 && !ValueBytesWithinForTask(ctx, m, limit) {
 		return types.E_QUOTA
 	}
 	return types.E_NONE
@@ -446,6 +446,18 @@ func ValueBytesForTask(ctx *task.Context, value types.Value) int {
 		return ctx.StoreTxn.ValueBytes(value)
 	}
 	return types.ValueBytes(value)
+}
+
+// ValueBytesWithinForTask checks value against limit in the task's snapshot
+// without registering whole-image WAIF dependencies when within the ceiling.
+func ValueBytesWithinForTask(ctx *task.Context, value types.Value, limit int) bool {
+	if limit <= 0 {
+		return true
+	}
+	if ctx != nil && ctx.StoreTxn != nil {
+		return ctx.StoreTxn.ValueBytesWithin(value, limit)
+	}
+	return types.ValueBytes(value) <= limit
 }
 
 // CheckStringLength checks if a string length exceeds the max_string_concat

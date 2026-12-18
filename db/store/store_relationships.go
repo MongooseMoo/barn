@@ -128,6 +128,7 @@ func (s *Store) ChangeParents(objID types.ObjID, newParents []types.ObjID) types
 	s.attachChildToParentsLocked(objID, obj.parents, obj.anonymous, true, ts)
 	s.reseedInheritedPropertiesLocked(obj, oldParents, ts, writable)
 	stampObjectRelationship(obj, ts)
+	stampObjectParents(obj, ts)
 	stampObjectProperties(obj, ts)
 	// A verb walk that scanned obj went on to these parents; its scan mark is
 	// what fails the walker's commit.

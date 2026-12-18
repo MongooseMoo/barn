@@ -227,12 +227,72 @@ func TestHasAncestorWalksMultipleInheritanceAndTracksReads(t *testing.T) {
 		t.Fatal("HasAncestor(#3, #0) = false, want true")
 	}
 	for _, id := range []types.ObjID{3, 1, 2} {
-		if _, ok := tx.relationshipReads.get(id); !ok {
-			t.Errorf("walk did not record a relationship read of #%d", id)
+		if _, ok := tx.parentsReads.get(id); !ok {
+			t.Errorf("walk did not record a parents read of #%d", id)
 		}
 	}
-	if got := tx.relationshipReads.len(); got != 3 {
-		t.Errorf("walk recorded %d relationship reads, want 3", got)
+	if got := tx.parentsReads.len(); got != 3 {
+		t.Errorf("walk recorded %d parents reads, want 3", got)
+	}
+}
+
+func TestParentsReadIgnoresChildCreationAndMove(t *testing.T) {
+	store := NewStore()
+	if err := store.Add(NewObject(0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	live := store.DirectTxn()
+	proto, ec := live.CreateObject([]types.ObjID{0}, 0)
+	if ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	inst, ec := live.CreateObject([]types.ObjID{proto}, 0)
+	if ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	room, ec := live.CreateObject([]types.ObjID{0}, 0)
+	if ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec := live.DefineProperty(0, "marker", NewProperty(types.NewInt(0), 0, PropRead|PropWrite, false, true)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+
+	// Reading HasAncestor(inst, 0) must not conflict when another transaction
+	// creates a sibling child under proto or moves an object into proto.
+	tx := store.BeginSnapshot(0)
+	defer tx.Release()
+	if !tx.HasAncestor(inst, 0) {
+		t.Fatal("HasAncestor(inst, 0) = false, want true")
+	}
+	if ec := tx.SetPropertyValue(0, "marker", types.NewInt(1)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	sibling, ec := live.CreateObject([]types.ObjID{proto}, 0)
+	if ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec := live.MoveObject(sibling, room, 0); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec := tx.Commit(); ec != types.E_NONE {
+		t.Fatalf("HasAncestor conflicted with concurrent child create/move: %v %+v", ec, tx.Conflicts())
+	}
+
+	// Changing proto's parents MUST still invalidate HasAncestor(inst, 0).
+	tx2 := store.BeginSnapshot(0)
+	defer tx2.Release()
+	if !tx2.HasAncestor(inst, 0) {
+		t.Fatal("HasAncestor(inst, 0) = false, want true")
+	}
+	if ec := tx2.SetPropertyValue(0, "marker", types.NewInt(2)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec := store.ChangeParents(proto, nil); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec := tx2.Commit(); ec != types.E_INVARG || !tx2.ValidationFailed() {
+		t.Fatalf("HasAncestor missed concurrent SetParents: %v", ec)
 	}
 }
 
@@ -266,12 +326,12 @@ func TestHierarchyWalkOrderAndRelationshipReads(t *testing.T) {
 		if code != types.E_NONE || !slices.Equal(got, want) {
 			t.Fatalf("Ancestors = %v, %v, want %v", got, code, want)
 		}
-		if tx.relationshipReads.len() != len(want)+1 {
-			t.Fatalf("unexpected relationship reads: %v", tx.relationshipReads)
+		if tx.parentsReads.len() != len(want)+1 {
+			t.Fatalf("unexpected parents reads: %v", tx.parentsReads)
 		}
 		for _, id := range append(want, diamond) {
-			if _, ok := tx.relationshipReads.get(id); !ok {
-				t.Errorf("missing relationship read of #%d", id)
+			if _, ok := tx.parentsReads.get(id); !ok {
+				t.Errorf("missing parents read of #%d", id)
 			}
 		}
 	})

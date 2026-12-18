@@ -15,6 +15,7 @@ import (
 type objectReadSet struct {
 	scalarReads        flatReads[types.ObjID, uint64]
 	relationshipReads  flatReads[types.ObjID, uint64]
+	parentsReads       flatReads[types.ObjID, uint64]
 	locationReads      flatReads[types.ObjID, locationRead]
 	childrenReads      flatReads[types.ObjID, uint64]
 	propertyReads      flatReads[propertyReadKey, uint64]
@@ -494,7 +495,7 @@ func (tx *StoreTxn) mustValidateReads() bool {
 // readPublishedAfter reports whether any read recorded in the read set saw a
 // version published after clock. These are the versions validation checks.
 func (tx *StoreTxn) readPublishedAfter(clock uint64) bool {
-	for _, reads := range [...]*flatReads[types.ObjID, uint64]{&tx.scalarReads, &tx.relationshipReads, &tx.childrenReads, &tx.propertyScans, &tx.propertyShapeScans, &tx.verbScans} {
+	for _, reads := range [...]*flatReads[types.ObjID, uint64]{&tx.scalarReads, &tx.relationshipReads, &tx.parentsReads, &tx.childrenReads, &tx.propertyScans, &tx.propertyShapeScans, &tx.verbScans} {
 		for _, version := range reads.all {
 			if version > clock {
 				return true

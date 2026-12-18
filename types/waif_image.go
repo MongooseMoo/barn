@@ -57,6 +57,31 @@ func (i *WaifImage) InvalidClass() bool { return i.invalidClass }
 func (i *WaifImage) PropertyNames() map[string]string { return maps.Clone(i.propertyNames) }
 func (i *WaifImage) PropertyName(key string) string   { return i.propertyNames[key] }
 
+// ShallowBytes reports the byte size of this WAIF image when none of its
+// stored values can contain another WAIF, including unassigned overflow slots.
+// Returns (0, false) if any stored value may hold a finalizable/WAIF value.
+func (i *WaifImage) ShallowBytes(overflowSlots []string) (int, bool) {
+	return WaifShallowBytes(i.properties, overflowSlots)
+}
+
+// WaifShallowBytes reports the byte size of a WAIF property map when none of
+// its values can hold a finalizable/WAIF value.
+func WaifShallowBytes(properties map[string]Value, overflowSlots []string) (int, bool) {
+	size := waifVarOverhead
+	for _, v := range properties {
+		if v.MayHoldFinalizable() {
+			return 0, false
+		}
+		size += cachedValueBytes(v)
+	}
+	for _, name := range overflowSlots {
+		if _, assigned := properties[name]; !assigned {
+			size += cachedValueBytes(None)
+		}
+	}
+	return size, true
+}
+
 // LatestWaifClass reports the class for a caller holding a publication barrier.
 // Readers of an older snapshot use that snapshot's WAIF image instead.
 func (v Value) LatestWaifClass() ObjID {

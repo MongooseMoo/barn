@@ -94,6 +94,8 @@ const (
 	ConflictPlayers
 	// ConflictChildren is the numbered membership observed by children().
 	ConflictChildren
+	// ConflictParents is the parent list observed by parents(), ancestors() and isa().
+	ConflictParents
 )
 
 var conflictKindNames = [...]string{
@@ -114,6 +116,7 @@ var conflictKindNames = [...]string{
 	ConflictPropertyMemoShape: "property-memo-shape",
 	ConflictPlayers:           "players",
 	ConflictChildren:          "children",
+	ConflictParents:           "parents",
 }
 
 func (k ConflictKind) String() string {
