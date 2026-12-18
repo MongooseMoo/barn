@@ -155,6 +155,16 @@ func (vm *VM) checkArgList(args []types.Value) error {
 		// Refused earlier in a verb without the d flag: the call has no list.
 		return newMooError(types.E_TYPE, "argument list refused")
 	}
+	hasFinalizable := false
+	for i := range args {
+		if args[i].MayHoldFinalizable() {
+			hasFinalizable = true
+			break
+		}
+	}
+	if !hasFinalizable && types.ListBytes(args) < builtins.MinListValueBytesLimit {
+		return nil
+	}
 	limit := vm.Builtins.ListValueLimitForTask(vm.Context)
 	if limit <= 0 || vm.argumentListBytesWithin(args, max(limit, builtins.MinListValueBytesLimit-1)) {
 		return nil
@@ -201,6 +211,16 @@ func (vm *VM) executeCheckArgs() error {
 	}
 	args := vm.Stack[vm.SP-count : vm.SP]
 	if len(args) > 0 && args[0].IsNone() {
+		return nil
+	}
+	hasFinalizable := false
+	for i := range args {
+		if args[i].MayHoldFinalizable() {
+			hasFinalizable = true
+			break
+		}
+	}
+	if !hasFinalizable && types.ListBytes(args) < builtins.MinListValueBytesLimit {
 		return nil
 	}
 	limit := vm.Builtins.ListValueLimitForTask(vm.Context)

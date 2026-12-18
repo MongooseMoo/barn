@@ -116,6 +116,7 @@ type txnMeta struct {
 	readClocks       map[propertyReadKey]uint64
 	replayReads      *ReplayReads
 	valueSizes       types.ValueSizer
+	quotaSizes       map[types.CollectionSizeKey]*quotaCollectionEntry
 	// WAIF class resolutions belong to this snapshot and are rebuilt after
 	// renewing. The dependency read sets are carried and validated separately.
 	waifClasses map[types.ObjID]*waifClassDefinitions

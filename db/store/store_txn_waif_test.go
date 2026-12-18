@@ -182,6 +182,53 @@ func TestWaifQuotaBoundsAvoidsFalseConflictAndCatchesOverflow(t *testing.T) {
 	}
 }
 
+func TestWaifQuotaCacheInvalidationAndAliasedMultiplicity(t *testing.T) {
+	s := NewStore()
+	if err := s.Add(NewObject(0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{":n", ":other"} {
+		requireNone(t, "define", s.DirectTxn().DefineProperty(0, name, NewProperty(types.NewInt(0), 0, PropRead|PropWrite, false, true)))
+	}
+	requireNone(t, "define marker", s.DirectTxn().DefineProperty(0, "marker", NewProperty(types.NewInt(0), 0, PropRead|PropWrite, false, true)))
+	w := types.NewWaif(0, 0)
+	requireNone(t, "seed", s.DirectTxn().SetWaifProperty(w, "n", types.NewInt(5)))
+	_, ec := s.DirectTxn().SyncWaifProperties(w)
+	requireNone(t, "sync", ec)
+
+	sub := types.NewList([]types.Value{w})
+	aliased := types.NewList([]types.Value{sub, sub})
+
+	// Case 1: Mutating a WAIF inside the same transaction must invalidate the
+	// transaction's quotaSizes cache so a subsequent check observes the growth.
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	baseSub := tx.ValueBytes(sub)
+	if !tx.ValueBytesWithin(sub, baseSub+64) {
+		t.Fatalf("initial ValueBytesWithin failed")
+	}
+	requireNone(t, "grow waif in tx", tx.SetWaifProperty(w, "other", types.NewStr(string(make([]byte, 256)))))
+	if tx.ValueBytesWithin(sub, baseSub+64) {
+		t.Fatalf("stale quotaSizes cache missed intra-tx WAIF growth")
+	}
+
+	// Case 2: An aliased subcollection {sub, sub} counts w with multiplicity 2
+	// so growing w by > (limit - size)/2 must be caught as a quota conflict.
+	reader := s.BeginSnapshot(0)
+	defer reader.Release()
+	aliasedSize := s.DirectTxn().ValueBytes(aliased)
+	// Headroom is 100 bytes across 2 references => 50 bytes per reference.
+	if !reader.ValueBytesWithin(aliased, aliasedSize+100) {
+		t.Fatalf("aliased ValueBytesWithin failed")
+	}
+	requireNone(t, "stage marker", reader.SetPropertyValue(0, "marker", types.NewInt(3)))
+	// Grow w by ~70 bytes (> 50 per ref, so 2*70 = 140 > 100 total headroom).
+	requireNone(t, "concurrent aliased growth", s.DirectTxn().SetWaifProperty(w, "other", types.NewStr(string(make([]byte, 70)))))
+	if ec := reader.Commit(); ec != types.E_INVARG || !reader.ValidationFailed() {
+		t.Fatalf("aliased subcollection missed quota ceiling overflow: %v", ec)
+	}
+}
+
 func TestWaifConcurrentFields(t *testing.T) {
 	for _, scenario := range []string{"independent", "missing", "whole", "same", "ABA"} {
 		t.Run(scenario, func(t *testing.T) {

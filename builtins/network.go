@@ -1604,24 +1604,24 @@ func builtinConnectedPlayers(ctx *Execution, args []types.Value) types.Result {
 		showAll = args[0].Truthy()
 	}
 
-	players := make([]types.ObjID, 0, 8)
-	seen := make(map[types.ObjID]struct{}, 8)
-	for _, p := range cm.ConnectedPlayers(showAll) {
-		if _, ok := seen[p]; ok {
-			continue
+	raw := cm.ConnectedPlayers(showAll)
+	hasPendingEffects := ctx != nil && ctx.Context != nil && len(ctx.PendingEffects) > 0
+	if !hasPendingEffects {
+		elements := make([]types.Value, len(raw))
+		for i, player := range raw {
+			elements[i] = types.NewObj(player)
 		}
+		return types.Ok(types.NewList(elements))
+	}
+
+	elements := make([]types.Value, 0, len(raw))
+	for _, p := range raw {
 		// Toast bf_connected_players skips disconnect_me handles, which
 		// boot_player sets at the call; this task's deferred boots count.
 		if pendingBoot(ctx, p) {
 			continue
 		}
-		seen[p] = struct{}{}
-		players = append(players, p)
-	}
-
-	elements := make([]types.Value, 0, len(players))
-	for _, player := range players {
-		elements = append(elements, types.NewObj(player))
+		elements = append(elements, types.NewObj(p))
 	}
 	return types.Ok(types.NewList(elements))
 }

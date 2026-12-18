@@ -62,41 +62,75 @@ func cachedValueBytes(v Value) int {
 // ValueSizer memoizes sizes of collections containing WAIFs in one read
 // view. Keep it with the owner of that view, never on a shared value.
 type ValueSizer struct {
-	collections map[collectionSizeKey]int
+	collections map[CollectionSizeKey]collectionSizeEntry
 	visiting    map[WaifIdentity]bool
+	waifRefs    int
 	cyclic      bool
 }
 
-// A size cache must not keep an intermediate collection (and everything in
-// it) alive after the VM replaces it with the result of an edit.
-type collectionSizeKey struct {
+type collectionSizeEntry struct {
+	size     int
+	waifRefs int
+}
+
+// CollectionSizeKey identifies a list or map value weakly so transaction-scoped
+// size caches do not keep intermediate collections alive after the VM replaces
+// them with the result of an edit.
+type CollectionSizeKey struct {
 	ref weak.Pointer[byte]
 	n   uint64
 	tag int32
 }
 
+// CollectionKey returns a weak cache key for a list or map value.
+func CollectionKey(v Value) (CollectionSizeKey, bool) {
+	if v.Type() != TYPE_LIST && v.Type() != TYPE_MAP {
+		return CollectionSizeKey{}, false
+	}
+	return CollectionSizeKey{weak.Make((*byte)(v.ref)), v.n, v.tag}, true
+}
+
 // Cyclic reports whether the most recent Bytes call encountered a WAIF cycle.
 func (s *ValueSizer) Cyclic() bool { return s.cyclic }
+
+// WaifRefs reports the total number of WAIF references (counting aliased
+// subcollections with multiplicity) visited by the most recent Bytes call.
+func (s *ValueSizer) WaifRefs() int { return s.waifRefs }
 
 // Bytes counts mutable WAIF slots using the caller's view. A nil reader
 // observes detached or committed slots.
 func (s *ValueSizer) Bytes(v Value, properties func(Value) map[string]Value) int {
+	return s.BytesWithWaifSizer(v, nil, properties)
+}
+
+// BytesWithWaifSizer counts mutable WAIF slots using waifSize first; when
+// waifSize returns (_, true), the WAIF's total byte size is used directly
+// without cloning its property map. When waifSize returns (_, false) or is
+// nil, it falls back to properties(v) for nested WAIFs.
+func (s *ValueSizer) BytesWithWaifSizer(v Value, waifSize func(Value) (int, bool), properties func(Value) map[string]Value) int {
+	s.cyclic = false
+	s.waifRefs = 0
 	if !v.MayHoldFinalizable() {
 		return cachedValueBytes(v)
 	}
-	s.cyclic = false
-	return s.bytes(v, properties)
+	return s.bytes(v, waifSize, properties)
 }
 
 // ListVarOverhead is the base byte overhead of a list value.
 const ListVarOverhead = listVarOverhead
 
-func (s *ValueSizer) bytes(v Value, properties func(Value) map[string]Value) int {
+func (s *ValueSizer) bytes(v Value, waifSize func(Value) (int, bool), properties func(Value) map[string]Value) int {
 	if !v.MayHoldFinalizable() {
 		return cachedValueBytes(v)
 	}
 	switch v.Type() {
 	case TYPE_WAIF:
+		s.waifRefs++
+		if waifSize != nil {
+			if size, ok := waifSize(v); ok {
+				return size
+			}
+		}
 		id := v.WaifIdentity()
 		if s.visiting[id] {
 			s.cyclic = true
@@ -117,34 +151,36 @@ func (s *ValueSizer) bytes(v Value, properties func(Value) map[string]Value) int
 		}
 		size := waifVarOverhead
 		for _, slot := range slots {
-			size += s.bytes(slot, properties)
+			size += s.bytes(slot, waifSize, properties)
 		}
 		delete(s.visiting, id)
 		return size
 	case TYPE_LIST, TYPE_MAP:
-		key := collectionSizeKey{weak.Make((*byte)(v.ref)), v.n, v.tag}
-		if size := s.collections[key]; size != 0 {
-			return size
+		key := CollectionSizeKey{weak.Make((*byte)(v.ref)), v.n, v.tag}
+		if entry := s.collections[key]; entry.size != 0 {
+			s.waifRefs += entry.waifRefs
+			return entry.size
 		}
+		refsBefore := s.waifRefs
 		size := listVarOverhead
 		if v.Type() == TYPE_LIST {
 			for _, e := range v.Elements() {
-				size += s.bytes(e, properties)
+				size += s.bytes(e, waifSize, properties)
 			}
 			// Warm the shared structural cache for incremental list edits.
 			// The measured total may also include view-dependent WAIF slots.
 			v.ByteSize()
 		} else {
 			v.VisitMapPairs(func(key, value Value) bool {
-				size += MapEntryOverhead + s.bytes(key, properties) + s.bytes(value, properties)
+				size += MapEntryOverhead + s.bytes(key, waifSize, properties) + s.bytes(value, waifSize, properties)
 				return true
 			})
 		}
 		if !s.cyclic {
 			if s.collections == nil {
-				s.collections = make(map[collectionSizeKey]int)
+				s.collections = make(map[CollectionSizeKey]collectionSizeEntry)
 			}
-			s.collections[key] = size
+			s.collections[key] = collectionSizeEntry{size: size, waifRefs: s.waifRefs - refsBefore}
 		}
 		return size
 	default:

@@ -2,6 +2,7 @@ package types
 
 import (
 	"maps"
+	"sync/atomic"
 	"unsafe"
 	"weak"
 )
@@ -18,6 +19,7 @@ type WaifImage struct {
 	properties    map[string]Value
 	propertyNames map[string]string
 	invalidClass  bool
+	shallowBytes  atomic.Int64 // cached ShallowBytes(nil): 0=unset, -1=nested, >0=bytes
 }
 
 func (i *WaifImage) Timestamp() uint64 { return i.timestamp }
@@ -61,6 +63,18 @@ func (i *WaifImage) PropertyName(key string) string   { return i.propertyNames[k
 // stored values can contain another WAIF, including unassigned overflow slots.
 // Returns (0, false) if any stored value may hold a finalizable/WAIF value.
 func (i *WaifImage) ShallowBytes(overflowSlots []string) (int, bool) {
+	if len(overflowSlots) == 0 {
+		if cached := i.shallowBytes.Load(); cached != 0 {
+			return int(cached), cached > 0
+		}
+		size, ok := WaifShallowBytes(i.properties, nil)
+		if ok {
+			i.shallowBytes.Store(int64(size))
+		} else {
+			i.shallowBytes.Store(-1)
+		}
+		return size, ok
+	}
 	return WaifShallowBytes(i.properties, overflowSlots)
 }
 
