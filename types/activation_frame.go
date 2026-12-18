@@ -86,19 +86,20 @@ func (a *ActivationFrame) ToList(includeLineNumbers, includeVariables bool) Valu
 	if includeVariables {
 		size++
 	}
-	values := make([]Value, size)
-	values[0] = a.Receiver()
-	values[1] = NewStr(a.Verb)
-	values[2] = NewObj(a.Programmer)
-	values[3] = NewObj(a.VerbLoc)
-	values[4] = NewObj(a.Player)
-	if includeLineNumbers {
-		values[5] = NewInt(int64(a.LineNumber))
-	}
+	values := a.AppendRow(make([]Value, 0, size), includeLineNumbers)
 	if includeVariables {
-		values[size-1] = a.RuntimeVariableMap()
+		values = append(values, a.RuntimeVariableMap())
 	}
 	return NewList(values)
+}
+
+// AppendRow appends the elements of ToList(includeLineNumbers, false) to dst.
+func (a *ActivationFrame) AppendRow(dst []Value, includeLineNumbers bool) []Value {
+	dst = append(dst, a.Receiver(), NewStr(a.Verb), NewObj(a.Programmer), NewObj(a.VerbLoc), NewObj(a.Player))
+	if includeLineNumbers {
+		dst = append(dst, NewInt(int64(a.LineNumber)))
+	}
+	return dst
 }
 
 // ToMap converts an activation frame to a MOO map for task_stack().
