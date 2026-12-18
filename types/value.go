@@ -259,6 +259,14 @@ func (v Value) Equal(other Value) bool {
 	}
 }
 
+// SharesStorage reports whether v and other are the same string, list, map or
+// WAIF payload: same type, same storage pointer and same inline length. Such
+// values hold the same contents. Scalars carry no storage and always report
+// false.
+func (v Value) SharesStorage(other Value) bool {
+	return v.ref != nil && v.ref == other.ref && v.n == other.n && v.tag == other.tag
+}
+
 // Identical reports whether v and other are indistinguishable to MOO code: the
 // same type and, recursively, the same contents with case-SENSITIVE string
 // comparison, bitwise float comparison, and waif identity. Equal is MOO `==`

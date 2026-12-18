@@ -334,20 +334,35 @@ func builtinDecodeBinary(ctx *Execution, args []types.Value) types.Result {
 
 	// Group printable ASCII and horizontal tabs as strings. Toast keeps tab in
 	// the surrounding string run even though the other control bytes are ints.
-	var elements []types.Value
+	// Count the elements first so the list is one exact allocation, and
+	// slice every run from one copy of the decoded bytes.
+	count, inRun := 0, false
+	for _, b := range bytes {
+		if b == '\t' || (b >= 32 && b <= 126) {
+			if !inRun {
+				count++
+				inRun = true
+			}
+			continue
+		}
+		count++
+		inRun = false
+	}
+	text := string(bytes)
+	elements := make([]types.Value, 0, count)
 	runStart := 0
 	for i, b := range bytes {
 		if b == '\t' || (b >= 32 && b <= 126) {
 			continue
 		}
 		if runStart < i {
-			elements = append(elements, types.NewStr(string(bytes[runStart:i])))
+			elements = append(elements, types.NewStr(text[runStart:i]))
 		}
 		elements = append(elements, types.NewInt(int64(b)))
 		runStart = i + 1
 	}
 	if runStart < len(bytes) {
-		elements = append(elements, types.NewStr(string(bytes[runStart:])))
+		elements = append(elements, types.NewStr(text[runStart:]))
 	}
 
 	result := types.NewList(elements)
