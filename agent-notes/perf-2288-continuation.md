@@ -3,7 +3,7 @@ Plan: "do 1-2. and comment on 3. yeah. do all. worktree"
 - [x] Item 2 measurement: `BenchmarkWideRoomMove` at thresholds 64 to 8192. Done when a threshold is chosen from medians (below: keep 1024).
 - [x] Item 1 change and test: `go test ./task -run TestScheduleSignalWaitsForLeaseRelease` and `go test ./task ./engine`. Done when the test fails on master and passes here, and both packages pass.
 - [x] Real workload A/B: `TestMongooseRealWorkload` master vs branch, 1 and 16 players, twice each. Done when goodput, failed, uncaught and abort are recorded below with no regression.
-- [ ] Commit, push, PR: `gh pr create` with `Fixes #2288` and `Fixes #2299`, then `gh pr merge --auto`. Done when the PR exists with auto-merge queued.
+- [x] Commit, push, PR (#2346, auto-merge queued): `gh pr create` with `Fixes #2288` and `Fixes #2299`, then `gh pr merge --auto`. Done when the PR exists with auto-merge queued.
 - [ ] CI: `gh pr checks <n> --watch`. Done when every check is green.
 
 # Goal
@@ -45,4 +45,4 @@ The uncaught counts are a database cascade, not this change: `#0:handle_uncaught
 
 # Next step
 
-Record the real-workload A/B, commit, push, open the PR with the closing keywords, queue the merge, watch CI.
+Watch CI on #2346 and fix anything red.
