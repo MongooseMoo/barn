@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/MongooseMoo/barn/builtins"
-	"github.com/MongooseMoo/barn/bytecode"
 	"github.com/MongooseMoo/barn/config"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/internal/admission"
@@ -34,7 +33,7 @@ func admissionVerb(t *testing.T, store *dbstore.Store, name string, source ...st
 	}
 }
 
-func TestDispatchAdmissionWaitersLeaveInputWorkersFree(t *testing.T) {
+func TestDispatchAdmissionWaitersLeaveWorkersFree(t *testing.T) {
 	// Exercise scheduler dispatch records when run with runtime diagnostics.
 	oldLevel := slog.SetLogLoggerLevel(slog.LevelDebug)
 	defer slog.SetLogLoggerLevel(oldLevel)
@@ -53,16 +52,10 @@ func TestDispatchAdmissionWaitersLeaveInputWorkersFree(t *testing.T) {
 	if n := rt.DispatchReady(); n == 0 {
 		t.Fatal("no waiters submitted")
 	}
-	_, _ = rt.scheduler.runInput(AffinityKey{AffinityRoom, 1}, func(cpu *task.CPUWorker) (types.Result, error) {
-		if cpu == nil {
-			t.Error("admission waiters forced input off the pool")
-		}
-		rt.CreateBackgroundTask(1, independent, 0)
-		if n := rt.DispatchReady(); n != 1 {
-			t.Errorf("independent principal could not use the spare worker: dispatched %d", n)
-		}
-		return types.Result{}, nil
-	})
+	rt.CreateBackgroundTask(1, independent, 0)
+	if n := rt.DispatchReady(); n != 1 {
+		t.Errorf("independent principal could not use the spare worker: dispatched %d", n)
+	}
 	if wake := rt.NextTaskWake(); !wake.IsZero() {
 		t.Errorf("blocked tasks request a busy readiness loop at %v", wake)
 	}
@@ -116,73 +109,6 @@ func TestDispatchCanceledWaiterDoesNotOccupyFlight(t *testing.T) {
 	}
 }
 
-func TestDispatchCommandKeepsWorkerThroughAdmission(t *testing.T) {
-	rt := newRuntimeWithWorkerCount(newConflictTestStore(t), config.Options{AdmissionLimit: 1}, 1)
-	defer rt.Stop()
-	held, err := rt.enterInput(0, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer held.Finish()
-	id := rt.CreateBackgroundTask(0, compileTestProgram(t, rt.registry, "#0.v = 42;"), 0)
-	rt.GetTask(id).FromCommand = true
-	if n := rt.DispatchReady(); n != 1 {
-		t.Fatalf("scheduled %d tasks", n)
-	}
-	waitAdmission(t, rt, 1)
-	_, _ = rt.scheduler.runInput(AffinityKey{AffinityRoom, 1}, func(cpu *task.CPUWorker) (types.Result, error) {
-		if cpu != nil {
-			t.Error("input borrowed the command's only worker")
-			return types.Result{}, nil
-		}
-		held.Finish()
-		deadline := time.After(3 * time.Second)
-		for readRootV(t, rt.store) != 42 {
-			select {
-			case <-rt.ScheduleChanged():
-			case <-deadline:
-				t.Error("command did not publish while synchronous input was still running")
-				return types.Result{}, nil
-			}
-		}
-		return types.Result{}, nil
-	})
-}
-
-// A task that waited for its permit must use it. The only worker and the task's
-// room may both be taken by then, and the permit must neither wait for them nor
-// go back to a queue where longer tasks ask again every quantum.
-func TestGrantedTaskRunsWhileItsWorkerIsTaken(t *testing.T) {
-	rt := newRuntimeWithWorkerCount(newConflictTestStore(t), config.Options{AdmissionLimit: 1}, 1)
-	defer rt.Stop()
-	held, err := rt.enterInput(0, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer held.Finish()
-	rt.CreateBackgroundTask(0, compileTestProgram(t, rt.registry, "#0.v = 42;"), 0)
-	if n := rt.DispatchReady(); n != 1 {
-		t.Fatalf("scheduled %d tasks", n)
-	}
-	waitAdmission(t, rt, 1)
-	_, _ = rt.scheduler.runInput(AffinityKey{AffinityRoom, 1}, func(cpu *task.CPUWorker) (types.Result, error) {
-		if cpu == nil {
-			t.Error("the input did not take the worker")
-		}
-		held.Finish()
-		deadline := time.After(5 * time.Second)
-		for readRootV(t, rt.store) != 42 {
-			select {
-			case <-rt.ScheduleChanged():
-			case <-deadline:
-				t.Errorf("the granted task did not run: %+v", rt.AdmissionStats())
-				return types.Result{}, nil
-			}
-		}
-		return types.Result{}, nil
-	})
-}
-
 // A suspending slice releases its lease under the scheduler mutex, which a long
 // dispatch pass can hold. Its permit must not wait for that as well.
 func TestFinishedSliceReturnsItsPermitDuringADispatchPass(t *testing.T) {
@@ -209,44 +135,6 @@ func TestFinishedSliceReturnsItsPermitDuringADispatchPass(t *testing.T) {
 	if stats := rt.AdmissionStats(); stats.Active != 0 {
 		t.Fatalf("a finished slice still holds a permit: %+v", stats)
 	}
-}
-
-func BenchmarkDispatchPrincipalBacklog(b *testing.B) {
-	b.Run("worker_wait", func(b *testing.B) { benchmarkPrincipalBacklog(b, false) })
-	b.Run("admit_first", func(b *testing.B) { benchmarkPrincipalBacklog(b, true) })
-}
-
-func benchmarkPrincipalBacklog(b *testing.B, admitFirst bool) {
-	rt := newRuntimeWithWorkerCount(dbstore.NewStore(), config.Options{AdmissionLimit: 8, AdmissionPrincipalLimit: 1}, 8)
-	if !admitFirst {
-		// Use the blocking runTaskOnWorker path shared with synchronous batches.
-		rt.scheduler.admission = nil
-	}
-	held, err := rt.enterInput(0, false)
-	if err != nil {
-		b.Fatal(err)
-	}
-	defer held.Finish()
-	defer rt.Stop()
-	now := time.Now()
-	for i := range 128 {
-		t := testTask(int64(i+1), now)
-		t.Program = &bytecode.Program{}
-		rt.scheduler.Enqueue(t)
-	}
-	rt.DispatchReady()
-	offPool := 0
-	input := func(cpu *task.CPUWorker) (types.Result, error) {
-		if cpu == nil {
-			offPool++
-		}
-		return types.Result{}, nil
-	}
-	for b.Loop() {
-		_, _ = rt.scheduler.runInput(AffinityKey{AffinityRoom, 1}, input)
-	}
-	b.ReportMetric(float64(offPool)/float64(b.N), "offpool/op")
-	b.ReportMetric(float64(rt.AdmissionStats().Queued), "waiters")
 }
 
 func TestAdmissionCapOneEvalYieldsToChild(t *testing.T) {

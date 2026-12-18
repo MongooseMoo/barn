@@ -24,14 +24,15 @@ type dispatchWorld struct {
 	release map[int64]chan struct{}
 	holds   map[int64]chan struct{}
 	started []int64
-	rooms   map[int64]types.ObjID
+	running map[int64]bool // guarded by s.mu
 }
 
-func newDispatchWorld(indexed bool, workers int) *dispatchWorld {
+// newDispatchWorld has as many permits as workers and spare more, for the
+// test's own use.
+func newDispatchWorld(indexed bool, workers, spare int) *dispatchWorld {
 	w := &dispatchWorld{m: NewTaskManager(), tasks: make(map[int64]*Task), release: make(map[int64]chan struct{}),
-		holds: make(map[int64]chan struct{}), rooms: make(map[int64]types.ObjID)}
-	// Permits never run out, so charging a principal below cannot block.
-	w.ctl = admission.New(admission.Options{Limit: 1000})
+		holds: make(map[int64]chan struct{}), running: make(map[int64]bool)}
+	w.ctl = admission.New(admission.Options{Limit: workers + spare})
 	w.s = newScheduler(workers, func(*Task) bool { return true }, func(t *Task) error {
 		<-w.release[t.ID]
 		return nil
@@ -40,15 +41,13 @@ func newDispatchWorld(indexed bool, workers int) *dispatchWorld {
 	w.s.admission = w.ctl
 	w.s.notify = w.m.NotifyScheduleChange
 	w.s.runAdmitted = func(t *Task, _ *task.CPUWorker, scope *admission.Scope, _ time.Duration) error {
-		<-w.release[t.ID]
+		w.s.mu.Lock()
+		w.running[t.ID] = true
+		release := w.release[t.ID]
+		w.s.mu.Unlock()
+		<-release
 		scope.Finish()
 		return nil
-	}
-	w.s.affinity = func(t *Task) AffinityKey {
-		if room := w.rooms[t.ID]; room != 0 {
-			return AffinityKey{AffinityRoom, room}
-		}
-		return AffinityKey{}
 	}
 	w.s.SetCatalog(func() []*Task { return w.m.Awake(time.Now()) })
 	if indexed {
@@ -69,6 +68,19 @@ func (w *dispatchWorld) dispatch() {
 	w.s.Dispatch(now, w.m.Unfinished(), claim, func(schedulerResult) {})
 }
 
+func (w *dispatchWorld) isRunning(id int64) bool {
+	w.s.mu.Lock()
+	defer w.s.mu.Unlock()
+	return w.running[id]
+}
+
+// charge adds service to a principal, once it has a permit for the moment. It
+// asks at once, so both worlds grant it at the same point.
+func (w *dispatchWorld) charge(principal int64, service time.Duration) {
+	q := w.ctl.Enqueue(admission.Key{Principal: principal, Class: admission.Background})
+	go func() { (<-q.Ready()).Finish(service, 0) }()
+}
+
 // describe lists the waiting tasks in the order this world holds them.
 func (w *dispatchWorld) describe() string {
 	w.s.mu.Lock()
@@ -82,7 +94,7 @@ func (w *dispatchWorld) describe() string {
 		for _, flag := range []struct {
 			on   bool
 			name string
-		}{{key.Command, "command"}, {blocked[&t.State], "blocked"}, {t.Held(), "held"}, {w.rooms[t.ID] != 0, fmt.Sprint("room ", w.rooms[t.ID])}} {
+		}{{key.Command, "command"}, {blocked[&t.State], "blocked"}, {t.Held(), "held"}} {
 			if flag.on {
 				out.WriteString(" " + flag.name)
 			}
@@ -112,18 +124,20 @@ func TestBacklogDispatchMatchesFullScan(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			rng := rand.New(rand.NewPCG(seed, 2))
 			workers := 1 + rng.IntN(4)
-			worlds := []*dispatchWorld{newDispatchWorld(false, workers), newDispatchWorld(true, workers)}
+			worlds := []*dispatchWorld{newDispatchWorld(false, workers, 1), newDispatchWorld(true, workers, 1)}
 			both := func(f func(w *dispatchWorld)) {
 				for _, w := range worlds {
 					f(w)
 				}
 			}
 			defer both(func(w *dispatchWorld) {
+				w.s.mu.Lock()
 				for id, ch := range w.release {
 					if tk := w.tasks[id]; tk != nil && ch != nil {
 						close(ch)
 					}
 				}
+				w.s.mu.Unlock()
 				for _, hold := range w.holds {
 					close(hold)
 				}
@@ -133,16 +147,14 @@ func TestBacklogDispatchMatchesFullScan(t *testing.T) {
 			// follows whatever its earlier sorts left behind. Give each a
 			// different service, and keep the controller from forgetting it by
 			// leaving one principal active at zero. TestBacklogTieOrder covers ties.
+			// That takes the spare permit.
 			both(func(w *dispatchWorld) {
 				if _, err := w.ctl.Acquire(t.Context(), admission.Key{Principal: 99, Class: admission.Background}); err != nil {
 					t.Fatal(err)
 				}
+				synctest.Wait()
 				for i := range 4 {
-					r, err := w.ctl.Acquire(t.Context(), admission.Key{Principal: int64(10 + i), Class: admission.Background})
-					if err != nil {
-						t.Fatal(err)
-					}
-					r.Finish(time.Duration(i+1)*time.Microsecond, 0)
+					w.charge(int64(10+i), time.Duration(i+1)*time.Microsecond)
 				}
 			})
 			nextID := int64(0)
@@ -159,20 +171,16 @@ func TestBacklogDispatchMatchesFullScan(t *testing.T) {
 					nextID++
 					id, programmer := nextID, types.ObjID(10+rng.IntN(4))
 					command, delay := rng.IntN(5) == 0, time.Duration(rng.IntN(3))*5*time.Millisecond
-					room := types.ObjID(0)
-					if rng.IntN(3) == 0 {
-						room = types.ObjID(100 + rng.IntN(2))
-					}
 					parent := int64(0)
 					if rng.IntN(3) == 0 {
 						parent = pick
 					}
-					op = fmt.Sprintf("create %d by #%d command %v delay %v room %d parent %d", id, programmer, command, delay, room, parent)
+					op = fmt.Sprintf("create %d by #%d command %v delay %v parent %d", id, programmer, command, delay, parent)
 					both(func(w *dispatchWorld) {
 						tk := testTask(id, time.Now().Add(delay))
 						tk.Programmer, tk.FromCommand = programmer, command
 						tk.SetVM(&vm.VM{})
-						w.tasks[id], w.release[id], w.rooms[id] = tk, make(chan struct{}), room
+						w.tasks[id], w.release[id] = tk, make(chan struct{})
 						if p := w.tasks[parent]; p != nil {
 							tk.SetReadier(&p.State)
 						}
@@ -181,17 +189,20 @@ func TestBacklogDispatchMatchesFullScan(t *testing.T) {
 					})
 				case choice < 9:
 					// Finish the oldest running slice.
-					running := slices.IndexFunc(worlds[0].started, func(id int64) bool { return worlds[0].release[id] != nil })
+					running := slices.IndexFunc(worlds[0].started, func(id int64) bool { return worlds[0].isRunning(id) })
 					if running >= 0 {
 						id := worlds[0].started[running]
 						op = fmt.Sprintf("finish %d", id)
 						both(func(w *dispatchWorld) {
-							if w.release[id] == nil {
-								return
+							if !w.isRunning(id) {
+								t.Fatalf("seed %d step %d: task %d runs in one world only", seed, step, id)
 							}
 							tk := w.tasks[id]
+							w.s.mu.Lock()
 							close(w.release[id])
 							w.release[id] = nil
+							delete(w.running, id)
+							w.s.mu.Unlock()
 							synctest.Wait()
 							tk.SetExecutionActive(true)
 							tk.SetState(task.TaskCompleted)
@@ -226,13 +237,7 @@ func TestBacklogDispatchMatchesFullScan(t *testing.T) {
 				default:
 					principal, service := int64(10+rng.IntN(4)), time.Duration(1+rng.IntN(5))*time.Millisecond
 					op = fmt.Sprintf("charge #%d %v", principal, service)
-					both(func(w *dispatchWorld) {
-						r, err := w.ctl.Acquire(t.Context(), admission.Key{Principal: principal, Class: admission.Background})
-						if err != nil {
-							t.Fatal(err)
-						}
-						r.Finish(service, 0)
-					})
+					both(func(w *dispatchWorld) { w.charge(principal, service) })
 				}
 				synctest.Wait()
 				history = append(history, op)
@@ -270,7 +275,7 @@ func TestBacklogDispatchMatchesFullScan(t *testing.T) {
 // Principals with equal service take turns by the age of their oldest task.
 func TestBacklogTieOrder(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		w := newDispatchWorld(true, 1)
+		w := newDispatchWorld(true, 1, 0)
 		var want []int64
 		for id := int64(1); id <= 9; id++ {
 			tk := testTask(id, time.Now())
@@ -300,7 +305,7 @@ func TestBacklogTieOrder(t *testing.T) {
 func TestForksOfFinishedCommandsKeepTheirPlace(t *testing.T) {
 	for _, indexed := range []bool{false, true} {
 		synctest.Test(t, func(t *testing.T) {
-			w := newDispatchWorld(indexed, 1)
+			w := newDispatchWorld(indexed, 1, 0)
 			for id := int64(1); id < 10; id++ {
 				w.release[id] = make(chan struct{})
 			}
@@ -350,7 +355,7 @@ func BenchmarkDispatchBacklog(b *testing.B) {
 		for _, indexed := range []bool{false, true} {
 			name := fmt.Sprintf("%s-%d", map[bool]string{false: "scan", true: "backlog"}[indexed], waiting)
 			b.Run(name, func(b *testing.B) {
-				w := newDispatchWorld(indexed, 32)
+				w := newDispatchWorld(indexed, 32, 0)
 				now := time.Now()
 				for i := range waiting + 32 {
 					tk := testTask(int64(i+1), now)
@@ -376,37 +381,6 @@ func BenchmarkDispatchBacklog(b *testing.B) {
 				w.s.Stop()
 			})
 		}
-	}
-}
-
-// A programmer's deliveries wait for one room. Finding that out must not cost a
-// visit to each of them, because the scheduler's lock is held meanwhile.
-func BenchmarkDispatchCrowdedRoom(b *testing.B) {
-	for _, waiting := range []int{50, 5000} {
-		b.Run(fmt.Sprint(waiting), func(b *testing.B) {
-			w := newDispatchWorld(true, 32)
-			now := time.Now()
-			w.s.affinity = func(*Task) AffinityKey { return AffinityKey{AffinityPrincipal, -10} }
-			for i := range waiting {
-				tk := testTask(int64(i+1), now)
-				tk.Programmer = 10
-				tk.SetVM(&vm.VM{})
-				w.release[tk.ID] = make(chan struct{})
-				w.m.RegisterTask(tk)
-				w.s.Enqueue(tk)
-			}
-			w.dispatch()
-			b.ReportAllocs()
-			for b.Loop() {
-				w.s.Dispatch(now, nil, (*Task).ReserveAdmission, func(schedulerResult) {})
-				w.s.NextWake(now, w.m.Awake(now))
-			}
-			b.StopTimer()
-			for _, ch := range w.release {
-				close(ch)
-			}
-			w.s.Stop()
-		})
 	}
 }
 

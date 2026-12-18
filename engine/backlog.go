@@ -11,13 +11,12 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-// backlog holds ready tasks that wait for a worker, in one queue per admission
-// key and room. Tasks with the same key rank equally, so a dispatch compares
+// backlog holds ready tasks that have not asked for a permit, in one queue per
+// admission key. Tasks with the same key rank equally, so a dispatch compares
 // the keys and takes tasks from the best queue instead of ranking every waiting
-// task, and it leaves the queue of a busy room without visiting all of it.
-// The scheduler's mutex guards it.
+// task. The scheduler's mutex guards it.
 type backlog struct {
-	lanes    map[backlogKey]*backlogLane
+	lanes    map[admission.Key]*backlogLane
 	owners   map[types.ObjID]int // queue_info() owners of the tasks held
 	readiers map[*task.State]int // tasks held back until one here has run
 	size     int
@@ -26,13 +25,8 @@ type backlog struct {
 	numbered func(*Task) // told of each place given; nil for none
 }
 
-type backlogKey struct {
-	admission.Key
-	room types.ObjID // AffinityKey.ID, zero for none
-}
-
 type backlogLane struct {
-	key   backlogKey
+	key   admission.Key
 	tasks []*Task // by backlogMark.sequence
 }
 
@@ -42,8 +36,7 @@ type backlogLane struct {
 // ahead of it for any of those would leave it waiting for ever under load.
 type backlogMark struct {
 	lane     *backlogLane
-	exclude  any         // laneOf; a change to what it reads takes the task back
-	room     AffinityKey // keyOf when the wait began; a hint, so it may go stale
+	exclude  any // laneOf; a change to what it reads takes the task back
 	sequence int64
 	due      uint64 // admission grants made when it took its place
 	owner    types.ObjID
@@ -56,7 +49,7 @@ type backlogMark struct {
 }
 
 func newBacklog() *backlog {
-	return &backlog{grants: func() uint64 { return 0 }, lanes: make(map[backlogKey]*backlogLane), owners: make(map[types.ObjID]int), readiers: make(map[*task.State]int)}
+	return &backlog{grants: func() uint64 { return 0 }, lanes: make(map[admission.Key]*backlogLane), owners: make(map[types.ObjID]int), readiers: make(map[*task.State]int)}
 }
 
 func (l *backlogLane) position(sequence int64) int {
@@ -68,7 +61,7 @@ func (b *backlog) add(t *Task, now time.Time) {
 	if mark.lane != nil {
 		return
 	}
-	key := backlogKey{backgroundAdmissionKey(t), mark.room.ID}
+	key := backgroundAdmissionKey(t)
 	lane := b.lanes[key]
 	if lane == nil {
 		lane = &backlogLane{key: key}
@@ -128,15 +121,6 @@ func (b *backlog) remove(t *Task) {
 	}
 }
 
-// backlogStep is what a visit wants next.
-type backlogStep int
-
-const (
-	nextTask backlogStep = iota
-	leaveLane
-	stopVisiting
-)
-
 // laneVisit is a lane and how far a visit has come in it.
 type laneVisit struct {
 	*backlogLane
@@ -148,11 +132,11 @@ func (v laneVisit) sequence() int64 { return v.tasks[v.next].backlogMark.sequenc
 // each visits the waiting tasks in dispatch order. It leaves out the lanes of a
 // key while skip holds for it. Only starting a task may change skip's answer,
 // and only for that task's key, from false to true. visit may remove the task
-// it is given.
-func (b *backlog) each(controller *admission.Controller, skip func(admission.Key) bool, visit func(*Task) backlogStep) {
+// it is given, and reports whether to go on.
+func (b *backlog) each(controller *admission.Controller, skip func(admission.Key) bool, visit func(*Task) bool) {
 	lanes := make([]laneVisit, 0, len(b.lanes))
 	for _, lane := range b.lanes {
-		if !skip(lane.key.Key) {
+		if !skip(lane.key) {
 			lanes = append(lanes, laneVisit{backlogLane: lane})
 		}
 	}
@@ -166,7 +150,7 @@ func (b *backlog) each(controller *admission.Controller, skip func(admission.Key
 	if controller != nil {
 		keys := make([]admission.Key, len(lanes))
 		for i, lane := range lanes {
-			keys[i] = lane.key.Key
+			keys[i] = lane.key
 		}
 		groups = controller.Groups(keys)
 	}
@@ -181,17 +165,16 @@ func (b *backlog) each(controller *admission.Controller, skip func(admission.Key
 		for len(merged) != 0 {
 			v := &merged[0]
 			lane, t := v.backlogLane, v.tasks[v.next]
-			step := visit(t)
-			if step == stopVisiting {
+			if !visit(t) {
 				return
 			}
 			if t.backlogMark.lane == lane {
 				v.next++
-			} else if skip(lane.key.Key) {
-				merged = slices.DeleteFunc(merged, func(v laneVisit) bool { return v.key.Key == lane.key.Key })
+			} else if skip(lane.key) {
+				merged = slices.Delete(merged, 0, 1)
 				continue
 			}
-			if step == leaveLane || v.next >= len(lane.tasks) {
+			if v.next >= len(lane.tasks) {
 				merged = slices.Delete(merged, 0, 1)
 				continue
 			}
@@ -202,19 +185,11 @@ func (b *backlog) each(controller *admission.Controller, skip func(admission.Key
 	}
 }
 
-// crowdCounted is as deep as a busy room's queue is counted. Splitting the room
-// takes one off the depth for each task it starts, at most crowdMaxWidth, and
-// asks after each whether more than crowdShedDepth are left.
-const crowdCounted = crowdShedDepth + crowdMaxWidth + 1
-
 // dispatchBacklogLocked is Dispatch for a scheduler whose catalog tells it
 // which tasks changed. It starts the same tasks in the same order.
 func (s *scheduler) dispatchBacklogLocked(now time.Time, claim func(*Task) bool, done func(schedulerResult)) int {
 	before := s.inFlight + s.permitWaiters
 	fresh := s.refreshBacklogLocked(now)
-	for _, l := range s.rooms {
-		l.depth = 0
-	}
 	if s.timesWaits() {
 		for _, t := range fresh {
 			if t.dispatchWait == nil {
@@ -225,57 +200,19 @@ func (s *scheduler) dispatchBacklogLocked(now time.Time, claim func(*Task) bool,
 			t.dispatchWait.mark(now, dispatchHeld)
 		}
 	}
-	start := func(t *Task, lane any, key AffinityKey) {
-		s.backlog.remove(t)
-		s.dispatchLocked(t, lane, key, claim, done)
-	}
-	waiting := s.enoughWaitingLocked
-	overflow := false
 	if !s.dispatchFullLocked() {
-		s.backlog.each(s.admission, waiting, func(t *Task) backlogStep {
+		s.backlog.each(s.admission, s.enoughWaitingLocked, func(t *Task) bool {
 			if s.dispatchFullLocked() {
-				return stopVisiting
+				return false
 			}
-			lane, key := t.backlogMark.exclude, t.backlogMark.room
+			lane := t.backlogMark.exclude
 			if s.heldLocked(lane) || s.yieldHeldLocked(t) || t.Held() {
 				t.dispatchWait.mark(now, dispatchHeld)
-				return nextTask
+				return true
 			}
-			if l := s.rooms[key.ID]; l != nil {
-				l.depth++
-				if l.waiting.IsZero() {
-					l.waiting = now
-				}
-				overflow = overflow || l.overflow(now)
-				t.dispatchWait.mark(now, dispatchLane)
-				if l.depth >= crowdCounted {
-					return leaveLane
-				}
-				return nextTask
-			}
-			start(t, lane, key)
-			return nextTask
-		})
-	}
-	// Offer spare workers to independent rooms first. Only then split
-	// crowded rooms, in the same admission order, respecting hard lanes.
-	if overflow && !s.dispatchFullLocked() {
-		s.backlog.each(s.admission, waiting, func(t *Task) backlogStep {
-			if s.dispatchFullLocked() {
-				return stopVisiting
-			}
-			lane, key := t.backlogMark.exclude, t.backlogMark.room
-			l := s.rooms[key.ID]
-			if l == nil || !l.overflow(now) {
-				// The rest of the lane is for the same room.
-				return leaveLane
-			}
-			if s.heldLocked(lane) || s.yieldHeldLocked(t) || t.Held() {
-				return nextTask
-			}
-			start(t, lane, key)
-			l.depth--
-			return nextTask
+			s.backlog.remove(t)
+			s.dispatchLocked(t, lane, claim, done)
+			return true
 		})
 	}
 	if s.timesWaits() && s.dispatchFullLocked() {
@@ -295,11 +232,6 @@ func (s *scheduler) dispatchBacklogLocked(now time.Time, claim func(*Task) bool,
 		}
 	}
 	s.awaitReadiersLocked()
-	for _, l := range s.rooms {
-		if l.depth == 0 {
-			l.waiting = time.Time{}
-		}
-	}
 	return s.inFlight + s.permitWaiters - before
 }
 
@@ -335,7 +267,7 @@ func (s *scheduler) refreshBacklogLocked(now time.Time) []*Task {
 	}
 	fresh := s.readyLocked(now, awake)
 	for _, t := range fresh {
-		t.backlogMark.exclude, t.backlogMark.room = s.laneOf(t), s.keyOf(t)
+		t.backlogMark.exclude = s.laneOf(t)
 		s.backlog.add(t, now)
 	}
 	return fresh

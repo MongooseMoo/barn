@@ -7,8 +7,8 @@
 - [x] Plan 1, Prove where a runnable turn is lost: the variants. Add a parked grant racing the last worker, a parked grant racing a busy room, one and many programmers, one and many rooms, principal limit one and the default, and a quiet case with no further input. Run `go test ./engine -run TestRunnableTurn -count=1`. Done when each variant is a named subtest with its result in this note. | Evidence: with the fix in PR #2336, 16 subtests of TestRunnableTurn (quiet or short input, one or many rooms, one or many programmers, principal limit one or default) ran the command after 5.0 to 10.9 ms. TestRunnableTurnParkedGrant ran the granted task after 0.51 ms past the last worker and 0.54 ms past a busy room.
 - [x] Plan 1, Prove where a runnable turn is lost: one ready sequence. Carry it across unsuccessful grants and record selection, grant, start, reason for return, cancellation, readmission and release against it, with occupied workers, workers waiting for readmission, permits, eligible competitors, missed openings and oldest age per class. Run `go test ./engine ./internal/admission -count=1`. Done when a test reconciles starts, cancellations, claims and returns at drain, and the cost with tracking on and off is written here. | Evidence: engine/turn_ledger.go. TestTurnLedgerReconcilesAtDrain: 40 ready = 32 started + 8 canceled, 32 slices ended, passed 30 of 30. BenchmarkTurnLedger per turn: off 10 ns and 0 allocations, on 961 ns with 50 waiting and 71 us with 5000.
 - [x] Plan 1, Prove where a runnable turn is lost: decide and PR. Name the first divergent decision from the records and the path it selects. Run `gh pr create`, then `gh pr merge <n> --auto`. Done when the decision is written here and the PR is MERGED. | Evidence: "Decision for Plan 1" in State below; #2336, #2337 and #2338 are MERGED.
-- [ ] Plan 2, Make worker assignment and admission agree: the handoff. Check what is built (startLocked, Controller.Lent) against the plan: original ready sequence kept, next compatible opening given, turn consumed only on start, reconsidered on permit and worker availability, no permit held waiting for a worker. Run `go test -race ./engine ./internal/admission -count=1`. Done when each of those has a passing test, and what was missing is built.
-- [ ] Plan 2, Make worker assignment and admission agree: readmission. Compare promptly readmitting an existing VM with avoiding a lend whose only beneficiary needs the same worker. Run `go test -race ./engine ./internal/admission -count=1`. Done when both are measured, the choice is written here, and no lock cycle exists.
+- [x] Plan 2, Make worker assignment and admission agree: the handoff. Check what is built (startLocked, Controller.Lent) against the plan: original ready sequence kept, next compatible opening given, turn consumed only on start, reconsidered on permit and worker availability, no permit held waiting for a worker. Run `go test -race ./engine ./internal/admission -count=1`. Done when each of those has a passing test, and what was missing is built. | Evidence: six faults found, each with a test that failed first, all fixed on perf/assignment-admission. The race run passed (engine 92.3 s, internal/admission 1.6 s). Sequence kept: TestPermitsFollowTheReadyOrder (ran 1432 before, 1234 in 200 rounds after). Next opening: TestGrantedTaskRunsWhileItsWorkerIsTaken, TestRunnableTurn (8 subtests, 3.6 to 10.0 ms). Consumed only on start: TestTurnLedgerReconcilesAtDrain. Reconsidered: TestGrantLetsTheNextCommandAsk (no turn in 2 s before, 31 ms after), TestFreePermitRunsATaskWhileEveryWorkerIsBusy, TestTimerIsKeptWhileItsProgrammerWaits. Nothing held: TestWaitingCommandLeavesTheWorkerToOthers. No repeated wake: TestDispatchAdmissionWaitersLeaveWorkersFree. TestBacklogDispatchMatchesFullScan matched over 3000 seeds with permits as the limit.
+- [x] Plan 2, Make worker assignment and admission agree: readmission. Compare promptly readmitting an existing VM with avoiding a lend whose only beneficiary needs the same worker. Run `go test -race ./engine ./internal/admission -count=1`. Done when both are measured, the choice is written here, and no lock cycle exists. | Evidence: "Plan 2, readmission" in State. Prompt readmission played 5 games per level in two forms and is rejected: 57 and 60 commands/s at 8 players against 178 to 230, then 210, 186, 196 against 221, 215, 230. The other policy has nothing to avoid: 0 grants returned over 13844 and 40431 started slices, 0 s waiting for a worker. Choice: keep the order as it is. The controller calls nothing and takes no other lock under its own, so the order is always scheduler then controller. The race run passed.
 - [ ] Plan 2, Make worker assignment and admission agree: evidence and PR. Run `play.sh` at 8 and 32 and measure lost grants per started slice, worker time waiting for admission, ready-to-start p99.9 and max, and delivered replies. Done when those numbers are here, no quiet case needs another input to wake, physics has not fallen behind, and the PR is MERGED.
 - [ ] Plan 3, Put a limit on repeated bypass: build it. Compare ordinary weighted selection with one turn per pool width for the oldest eligible principal, applied at both selection and admission, including waiting readmissions and background work. Run `go test ./engine ./internal/admission -run Bypass -count=1`. Done when a test proves the maximum bypass in compatible starts for a fixed population, with no extra credit for forks and full service charged.
 - [ ] Plan 3, Put a limit on repeated bypass: measure and PR. Run `play.sh` at 8 and 32 before and after. Done when the maximum bypass and both speeds are here and the PR is MERGED.
@@ -92,7 +92,57 @@ From Claude's own work:
 
 ## State
 
-2026-12-17, evening: PR #2336 (perf/delivery-slot) is open and queued to merge. It lets a ready task ask for a permit while every worker is busy, and a command keep its permit across a yin() commit. Work after it is on perf/ready-sequence, its PR waits for #2336 to merge.
+2026-12-17, night: Plan 2 is in progress on perf/assignment-admission, cut from origin/master after #2340. Everything before it is merged (#2333, #2335 to #2338, #2340). Q ordered: "Please carry out plans/scheduler.md starting with step 2. do it off latest origin/master".
+
+Five ways a ready task still got no turn, or a late one, each with a test that failed on origin/master (engine/runnable_turn_test.go, internal/admission/carry_test.go):
+
+- Commands of one programmer ask for a permit one at a time, and nothing woke the dispatcher when that one got its permit. The second command had no turn in 2 s (TestGrantLetsTheNextCommandAsk).
+- A command waiting for a permit reserved a worker (commandWaiters). Another programmer's task had no turn in 2 s with a worker and a permit free (TestWaitingCommandLeavesTheWorkerToOthers).
+- With ADMISSION_LIMIT above the worker count, free permits went unused while every worker was busy (TestFreePermitRunsATaskWhileEveryWorkerIsBusy). README.md calls that limit the slices that run at once.
+- NextWake dropped the timer of a delayed task while its programmer had as many requests waiting as it may (TestTimerIsKeptWhileItsProgrammerWaits).
+- Each slice carried across a yin() started a new 10 ms quantum, so a waiter sat through several of them (TestCarriedSlicesShareOneQuantum).
+
+- Requests entered the admission queue from one goroutine each, so tasks that asked in one pass could be served out of their order: 1, 4, 3, 2 on the first round (TestPermitsFollowTheReadyOrder).
+
+What the fix changed: permits are the only bound on running slices, the pool finds a worker for every permit, and the dispatcher stops asking only when one request per worker waits and no permit is free. commandWaiters, workersFullLocked, runningLocked and Controller.Lent are gone. Dispatch enters the request itself (Controller.EnterOrAsk) and a goroutine only waits for it. A grant calls the dispatcher back when it lets another task of its key ask. Scope.used carries the quantum across carried slices.
+
+The room lanes are deleted (engine/affinity.go is now engine/pool.go): nothing set scheduler.affinity after #2340, so input always ran on its connection and every room branch was dead. Tests of room routing went with them. TestGrantedTaskRunsWhileItsWorkerIsTaken and TestRoomCommandsKeepEveryUpdate keep what still applies, on the production path.
+
+Not built, on evidence: letting a command ask while one request per worker already waits. The turn ledger at 32 players showed 75 ms of such waiting summed over a minute of deliveries.
+
+### Plan 2, readmission and evidence
+
+All games: WakeParallel.db (SHA-256 1c799f2b...), synthetic residents, no per-programmer limit (LIMIT=16), 15 s warmup, 60 s measured, one game per cell, each begun at load below 1.5. Logs: /tmp/barn-capacity-1216/ready-index/logs/aa-*.txt in Debian. base is origin/master 83614627, handoff is this branch.
+
+Commands/s, no failed command unless said:
+
+| build | 8 players | 32 players |
+| --- | --- | --- |
+| base | 178, 179 | 822, 894 |
+| handoff | 218, 221, 178, 221, 215, 230, 204 (ledger on) | 1087 (begun at load 4.76), 1017, 742, 975, 692, 995, 730 (ledger on) |
+| resumes first, any new background task | 57, 60 (1 failed) | 1061, 1027 |
+| resumes first, new tasks of long-running programmers | 210, 186, 196 | 943, 795, 1040 |
+
+- handoff against base: no speed gain shown beyond the spread between games. p99 at 8 players 303 to 432 ms against 397 and 438; at 32 players 240 to 445 ms against 339 and 373. What it buys is the six stalls, none of which this workload hits often: it has no command continuations at all (ledger: command n=0).
+- Resumes first, any new background task (a paused background slice before another programmer's new background task that no command waits for): readmission wait fell from about 28 min summed to 2.4 and 8.3 min at 8 players, and commands fell to a third with p99 3.2 and 2.3 s. The players' own deliveries are such new tasks and starved.
+- Resumes first, only before new tasks of programmers whose tasks mostly outlast a quantum (principal.finishesFirst): lower at 8 players in 3 of 3 pairs, slowest command 11.4, 12.4 and 13.3 s against 4.6, 3.2 and 3.3 s. At 32 players inside the spread; oldest overdue physics event 9.5, 11.6, 16.6 s against 31.4, 39.0, 15.2 s.
+- Choice: the order stays as it is. Both forms were a switch for the benchmark only and are reverted.
+
+Evidence for Plan 2 from the ledger games (aa-turns-8 and aa-turns-32):
+
+| | 8 players | 32 players |
+| --- | --- | --- |
+| lost grants per started slice | 0 of 13844 | 0 of 40431 |
+| waiting for a worker | 0 s | 0 s |
+| slices waiting for readmission, summed | 26.8 min | 3.9 min |
+| ready to start, background | p50 <= 66 ms, p99 and p99.9 <= 16.8 s, max 24.5 s | p50 <= 66 ms, p99 <= 2.1 s, p99.9 <= 16.8 s, max 31.0 s |
+| commands completed in 60 s | 204/s, 0 failed | 730/s, 0 failed |
+
+Physics events overdue at the end: base 1046 and 1257 at 8 players, 1441 and 1472 at 32; handoff 950 to 1244 and 1419 to 1603. The same range, so physics has not fallen further behind. It is still behind in every build.
+
+For Plan 3: tasks are passed over very often. In aa-turns-32 a set_wakeup turn had up to 40363 younger turns start ahead of it, and 421 of 611 set_wakeup turns were canceled while waiting.
+
+Earlier the same day: #2336 lets a ready task ask for a permit while every worker is busy, and a command keep its permit across a yin() commit.
 
 Play at 32 players, two slots, 60 s, alternating, before and after #2336's fix: before 765 and 677 commands/s with 336 and 347 failed, after 733 and 834 with 313 and 0. p99 246 and 246 ms, then 219 and 240 ms. Two pairs show no speed gain beyond the spread. About 4700 to 4900 :_head deliveries were overdue in all four, the oldest 25 to 30 s.
 

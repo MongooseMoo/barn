@@ -14,6 +14,7 @@ type Scope struct {
 	key         Key
 	reservation *Reservation
 	started     time.Time
+	used        time.Duration // of the quantum, by slices that carried the permit on
 	wait        atomic.Int64
 	mayCarry    bool // the dispatcher settles a carried reservation
 	carried     bool
@@ -39,14 +40,25 @@ func (c *Controller) Enter(ctx context.Context, key Key) (*Scope, error) {
 	return s, nil
 }
 
-// EnterSince is Enter for work that came due when Grants was since and has
-// waited elsewhere until now.
-func (c *Controller) EnterSince(ctx context.Context, key Key, since uint64) (*Scope, error) {
-	r, err := c.acquireSince(ctx, key, since)
+// EnterOrAsk enters if key may have a permit now. Otherwise it returns the
+// request that waits for one, already in line: requests made one after another
+// are served in that order where nothing else ranks them. since is the Grants
+// count when the work came due.
+func (c *Controller) EnterOrAsk(key Key, since uint64) (*Scope, *Request) {
+	r, q := c.acquireOrEnqueue(key, since)
+	if q != nil {
+		return nil, q
+	}
+	return &Scope{controller: c, key: key, reservation: r}, nil
+}
+
+// Enter waits for the request's permit.
+func (q *Request) Enter(ctx context.Context) (*Scope, error) {
+	r, err := q.wait(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return &Scope{controller: c, key: key, reservation: r}, nil
+	return &Scope{controller: q.c, key: q.key, reservation: r}, nil
 }
 
 func (s *Scope) Resume(ctx context.Context) error {
@@ -55,7 +67,7 @@ func (s *Scope) Resume(ctx context.Context) error {
 		return err
 	}
 	s.reservation = r
-	s.started = time.Time{}
+	s.started, s.used = time.Time{}, 0
 	s.wait.Store(0)
 	return nil
 }
@@ -71,8 +83,9 @@ func (s *Scope) IsInput() bool { return s != nil && s.key.Class == Input }
 // Start begins service after the physical VM lease, excluding GC barrier wait.
 func (s *Scope) Start() { s.started = time.Now() }
 
-// Yield lends the reservation to waiting work once this segment has used a
-// quantum, and returns how long readmission took. The owner keeps its VM,
+// Yield lends the reservation to waiting work once the invocation has used a
+// quantum since it got or last lent it, and returns how long readmission took.
+// Slices that carry the permit on share that quantum. The owner keeps its VM,
 // transaction and physical lease: this is neither a MOO suspension nor a commit
 // boundary. Only a root VM holding no gate or lock another admitted invocation
 // could need may yield; readmission is therefore not cancellable. Before a
@@ -83,7 +96,7 @@ func (s *Scope) Yield(pause func() func()) time.Duration {
 		return 0
 	}
 	elapsed := time.Since(s.started)
-	if elapsed < Quantum {
+	if s.used+elapsed < Quantum {
 		return 0
 	}
 	start := time.Now()
@@ -101,6 +114,7 @@ func (s *Scope) Yield(pause func() func()) time.Duration {
 		}
 	}
 	s.wait.Store(0)
+	s.used = 0
 	s.started = time.Now()
 	return s.started.Sub(start)
 }
@@ -117,8 +131,10 @@ func (s *Scope) Carry() {
 		return
 	}
 	if s.mayCarry {
-		if next := s.reservation.renew(s.elapsed(), time.Duration(s.wait.Load())); next != nil {
+		elapsed := s.elapsed()
+		if next := s.reservation.renew(elapsed, time.Duration(s.wait.Load())); next != nil {
 			s.reservation, s.carried = next, true
+			s.used += elapsed
 			s.started = time.Time{}
 			s.wait.Store(0)
 			return

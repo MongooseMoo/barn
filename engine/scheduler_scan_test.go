@@ -11,46 +11,35 @@ import (
 )
 
 func TestDispatchStopsClassifyingAtCapacity(t *testing.T) {
-	for _, crowded := range []bool{false, true} {
-		t.Run(map[bool]string{false: "independent", true: "crowded"}[crowded], func(t *testing.T) {
-			now := time.Now()
-			release := make(chan struct{})
-			var probes int
-			s := newScheduler(2, func(*Task) bool {
-				probes++
-				return true
-			}, func(*Task) error { <-release; return nil })
-			defer s.Stop()
-			defer close(release)
-			if crowded {
-				s.affinity = func(*Task) AffinityKey { return AffinityKey{AffinityRoom, 1} }
-			}
-			var tasks []*Task
-			for i := 1; i <= 10; i++ {
-				job := testTask(int64(i), now)
-				s.Enqueue(job)
-				tasks = append(tasks, job)
-			}
-			claim := func(*Task) bool { return true }
-			done := func(schedulerResult) {}
-			if n := s.Dispatch(now, tasks, claim, done); n != 2 {
-				t.Fatalf("started %d, want 2", n)
-			}
-			want := 2
-			if crowded {
-				want = len(tasks) + 1 // initial room scan, then one spare slot
-			}
-			if probes != want {
-				t.Errorf("classified %d tasks, want %d", probes, want)
-			}
-			probes = 0
-			if n := s.Dispatch(now, tasks, claim, done); n != 0 || probes != 0 {
-				t.Errorf("full pool started %d and classified %d", n, probes)
-			}
-			if pending := s.Ready(now, tasks); !slices.Equal(pending, tasks[2:]) {
-				t.Fatal("retained work changed order or membership")
-			}
-		})
+	now := time.Now()
+	release := make(chan struct{})
+	var probes int
+	s := newScheduler(2, func(*Task) bool {
+		probes++
+		return true
+	}, func(*Task) error { <-release; return nil })
+	defer s.Stop()
+	defer close(release)
+	var tasks []*Task
+	for i := 1; i <= 10; i++ {
+		job := testTask(int64(i), now)
+		s.Enqueue(job)
+		tasks = append(tasks, job)
+	}
+	claim := func(*Task) bool { return true }
+	done := func(schedulerResult) {}
+	if n := s.Dispatch(now, tasks, claim, done); n != 2 {
+		t.Fatalf("started %d, want 2", n)
+	}
+	if probes != 2 {
+		t.Errorf("classified %d tasks, want 2", probes)
+	}
+	probes = 0
+	if n := s.Dispatch(now, tasks, claim, done); n != 0 || probes != 0 {
+		t.Errorf("full pool started %d and classified %d", n, probes)
+	}
+	if pending := s.Ready(now, tasks); !slices.Equal(pending, tasks[2:]) {
+		t.Fatal("retained work changed order or membership")
 	}
 }
 
