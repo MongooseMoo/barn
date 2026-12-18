@@ -3,7 +3,7 @@ Plan: "fix MongooseMoo/barn issue #1486 ... before Barn's v1.0.0 release. If not
 - [x] Read Toast source for the same path with `git -C C:/Users/Q/src/toaststunt show origin/master:src/network.cc`; Done when the Toast dial and lookup sites are cited | Evidence: network.cc:1086/1122/1124/1138, server.cc:2686/2947
 - [x] Add the missing regression test, run `go test ./builtins -run TestOpenNetworkConnection -count=1`; Done when it passes and fails under mutation | Evidence: Verification section
 - [x] Run `gofmt -l`, `go vet ./builtins`, `go test ./builtins -count=1`; Done when all clean | Evidence: gofmt empty, vet empty, test ok 52.5 s
-- [ ] Commit named paths with `git commit`; Done when `git status --short` shows no changes in builtins/runtime_options_test.go or the note
+- [x] Commit named paths with `git commit`; Done when `git status --short` shows no changes in builtins/runtime_options_test.go or the note | Evidence: commit "Pin open_network_connection dial outside the commit gate", status clean
 
 # Release issue 1486
 
