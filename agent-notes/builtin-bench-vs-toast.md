@@ -1,7 +1,7 @@
 Plan: Q's order (2026-12-18): "Go through and measure every single builtin in a loop against toast? find which of ours are slower, then launch subagents to speed them up in worktrees and pr their work."
 
 - [x] Measure every loopable builtin against Toast with `python scripts/bench_differ.py --corpus experiments/2026-12-18-builtin-bench-vs-toast/corpus.txt --repeats 5`; Done when per-call.md ranks every workload | Evidence: experiments/2026-12-18-builtin-bench-vs-toast/per-call.md, 165 workloads, 5/5 samples each
-- [ ] Launch one subagent per slow group in its own worktree with `Agent(isolation: "worktree")`; Done when all nine groups below have a running agent
+- [x] Launch one subagent per slow group in its own worktree with `Agent(isolation: "worktree")`; Done when all nine groups below have a running agent | Evidence: nine async_launched agents 2026-12-18 21:08 (builtin-call-overhead, run-gc-memory-usage, object-scan-builtins, server-info-builtins, object-mutation-builtins, object-read-builtins, value-builtins, task-frame-builtins, crypto-builtins)
 - [ ] Each subagent opens its PR to master with `gh pr create --repo MongooseMoo/barn`; Done when every group has an open PR or a measured reason no change helps
 - [ ] Check each PR's before/after numbers against the corpus with `python scripts/bench_differ.py --corpus <subset>`; Done when each PR's claimed speedup is reproduced
 
