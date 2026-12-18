@@ -38,6 +38,8 @@ Item 3. Anonymous `recycle()` calls `beginIrreversible` (`builtins/objects.go:40
 
 The uncaught counts are a database cascade, not this change: `#0:handle_uncaught_error` forks `$logger:exception`, whose `#2478:count_flood` line 8 computes `exp((t - now) / 300)` for places whose stored `t` is weeks old, which underflows and raises E_FLOAT (Toast does the same: `MATH_FUNC(exp)` raises E_FLOAT on any `errno`, `src/numbers.cc:553-562`). That failure is itself an uncaught error, so the hook forks again, about 180 a second. Whether it starts varies by run: a later 10 s branch run had it (uncaught=1999 at 1p, 5964 hook failures). So the 1p goodput difference is confounded by the cascade; 16p shows no regression.
 
+The live world already has the fix: `#2478:count_flood` clamps the exponent with `max(-700.0, ...)` on both lines, edited Sun Dec 6 04:00:41 2026 UTC by glorp. The goodput fixture `mongoose.db.new.2026-12-06T0050` was dumped before that edit, so every run on it can still start the cascade.
+
 # Surprises
 
 - `#2344` is a WAIF quota PR, not the scheduler series; most #2288 work landed in #2293, #2307 and #2336.
