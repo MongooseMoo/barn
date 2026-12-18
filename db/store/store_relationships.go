@@ -20,7 +20,9 @@ func (s *Store) attachChildToParentsLocked(childID types.ObjID, parents []types.
 		parent.children = parent.children.edit(contentsDelta{id: childID, add: true})
 		parent.childrenVersion = ts
 		if chparent {
-			if parent.chparentChildren == nil {
+			if len(parent.chparentChildren) == 0 {
+				// A loaded object carries an empty map; cloning it would
+				// allocate the same empty map.
 				parent.chparentChildren = make(map[types.ObjID]bool)
 			} else {
 				parent.chparentChildren = maps.Clone(parent.chparentChildren)
