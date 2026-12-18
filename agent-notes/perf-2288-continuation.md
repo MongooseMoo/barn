@@ -29,12 +29,12 @@ Item 3. Anonymous `recycle()` calls `beginIrreversible` (`builtins/objects.go:40
 
 `TestMongooseRealWorkload`, fixture `mongoose.db.new.2026-12-06T0050` (SHA-256 61b6e03d..., unchanged after the runs), sound `sound.sqlite.2026-11-09T2239`, warmup 5 s, measure 30 s, GOGC 400, Windows, runs alternating master, branch, master, branch:
 
-| Run | 1p goodput | 1p uncaught | 16p goodput | 16p uncaught | failed |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| master 1 | 70/s | 5642 | 1339/s | 79 | 0 |
-| branch 1 | 79/s | 2 | 1336/s | 2 | 0 |
-| master 2 | 75/s | 5551 | 1329/s | 112 | 0 |
-| branch 2 | 82/s | 3 | 1371/s | 1 | 0 |
+| Run | 1p goodput | 1p uncaught | 1p abort | 16p goodput | 16p uncaught | 16p abort | failed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| master 1 | 70/s | 5642 | 2.93% | 1339/s | 79 | 7.69% | 0 |
+| branch 1 | 79/s | 2 | 3.10% | 1336/s | 2 | 6.39% | 0 |
+| master 2 | 75/s | 5551 | 7.27% | 1329/s | 112 | 7.72% | 0 |
+| branch 2 | 82/s | 3 | 2.36% | 1371/s | 1 | 6.52% | 0 |
 
 The uncaught counts are a database cascade, not this change: `#0:handle_uncaught_error` forks `$logger:exception`, whose `#2478:count_flood` line 8 computes `exp((t - now) / 300)` for places whose stored `t` is weeks old, which underflows and raises E_FLOAT (Toast does the same: `MATH_FUNC(exp)` raises E_FLOAT on any `errno`, `src/numbers.cc:553-562`). That failure is itself an uncaught error, so the hook forks again, about 180 a second. Whether it starts varies by run: a later 10 s branch run had it (uncaught=1999 at 1p, 5964 hook failures). So the 1p goodput difference is confounded by the cascade; 16p shows no regression.
 
