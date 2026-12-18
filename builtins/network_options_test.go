@@ -4,6 +4,7 @@ import (
 	"net"
 	"os"
 	"runtime"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -139,6 +140,11 @@ func TestOpenNetworkConnectionPassesIPv6Option(t *testing.T) {
 func TestOpenNetworkConnectionPassesTLSAndListenerOptions(t *testing.T) {
 	cm := &stubConnManager{}
 	ctx := wizardNetworkCtx(cm)
+	options, err := config.Parse(strings.NewReader("OUTBOUND_ALLOWLIST = 127.0.0.1:18416"), "fixture policy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx.RuntimeOptions.OutboundAllowlist = options.OutboundAllowlist
 	result := builtinOpenNetworkConnection(ctx, []types.Value{types.NewStr("example.org"), types.NewInt(443),
 		optionMap(types.NewStr("TLS"), types.NewInt(1), types.NewStr("Listener"), types.NewObj(42), types.NewStr("tls_verify"), types.NewInt(1))})
 	if !result.IsNormal() {
@@ -146,6 +152,9 @@ func TestOpenNetworkConnectionPassesTLSAndListenerOptions(t *testing.T) {
 	}
 	if !cm.dialed.TLS || !cm.dialed.HasListener || cm.dialed.Listener != 42 {
 		t.Fatalf("request = %+v, want TLS with listener #42", cm.dialed)
+	}
+	if cm.dialed.Policy != options.OutboundAllowlist {
+		t.Fatal("request omitted the runtime's outbound policy")
 	}
 
 	cm = &stubConnManager{}
