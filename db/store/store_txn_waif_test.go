@@ -135,6 +135,53 @@ func TestWaifSizeReaderPublishesOnlyWrittenFields(t *testing.T) {
 	}
 }
 
+func TestWaifQuotaBoundsAvoidsFalseConflictAndCatchesOverflow(t *testing.T) {
+	s := NewStore()
+	if err := s.Add(NewObject(0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{":n", ":other"} {
+		requireNone(t, "define", s.DirectTxn().DefineProperty(0, name, NewProperty(types.NewInt(0), 0, PropRead|PropWrite, false, true)))
+	}
+	requireNone(t, "define marker", s.DirectTxn().DefineProperty(0, "marker", NewProperty(types.NewInt(0), 0, PropRead|PropWrite, false, true)))
+	w := types.NewWaif(0, 0)
+	requireNone(t, "seed", s.DirectTxn().SetWaifProperty(w, "n", types.NewInt(5)))
+	_, ec := s.DirectTxn().SyncWaifProperties(w)
+	requireNone(t, "sync", ec)
+	listWithWaif := types.NewList([]types.Value{w})
+	baseSize := s.DirectTxn().ValueBytes(listWithWaif)
+
+	// Case 1: Concurrent WAIF field mutation stays within the quota ceiling ->
+	// reader's quota check does NOT cause a false whole-image conflict.
+	reader := s.BeginSnapshot(0)
+	defer reader.Release()
+	if !reader.ValueBytesWithin(listWithWaif, baseSize+1024) {
+		t.Fatalf("ValueBytesWithin(%d) unexpectedly failed", baseSize+1024)
+	}
+	requireNone(t, "stage marker", reader.SetPropertyValue(0, "marker", types.NewInt(1)))
+	requireNone(t, "small concurrent write", s.DirectTxn().SetWaifProperty(w, "other", types.NewStr("small")))
+	if ec := reader.Commit(); ec != types.E_NONE {
+		t.Fatalf("unrelated small WAIF update caused false quota conflict: %v", ec)
+	}
+
+	// Case 2: Concurrent WAIF field mutation pushes size past the quota ceiling ->
+	// reader MUST fail validation and retry.
+	reader2 := s.BeginSnapshot(0)
+	defer reader2.Release()
+	curSize := reader2.ValueBytes(listWithWaif)
+	// Use a fresh snapshot without readAll so only quotaCeiling guards it.
+	reader3 := s.BeginSnapshot(0)
+	defer reader3.Release()
+	if !reader3.ValueBytesWithin(listWithWaif, curSize+32) {
+		t.Fatalf("ValueBytesWithin(%d) unexpectedly failed", curSize+32)
+	}
+	requireNone(t, "stage marker 2", reader3.SetPropertyValue(0, "marker", types.NewInt(2)))
+	requireNone(t, "large concurrent write", s.DirectTxn().SetWaifProperty(w, "other", types.NewStr(string(make([]byte, 256)))))
+	if ec := reader3.Commit(); ec != types.E_INVARG || !reader3.ValidationFailed() {
+		t.Fatalf("missed quota ceiling overflow conflict: %v", ec)
+	}
+}
+
 func TestWaifConcurrentFields(t *testing.T) {
 	for _, scenario := range []string{"independent", "missing", "whole", "same", "ABA"} {
 		t.Run(scenario, func(t *testing.T) {

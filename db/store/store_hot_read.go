@@ -338,6 +338,7 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 	next.scalarReads.carry(&tx.scalarReads)
 	next.readPlayers = tx.readPlayers
 	next.relationshipReads.carry(&tx.relationshipReads)
+	next.parentsReads.carry(&tx.parentsReads)
 	next.locationReads.carry(&tx.locationReads)
 	next.childrenReads.carry(&tx.childrenReads)
 	next.propertyReads.carry(&tx.propertyReads)
@@ -396,6 +397,7 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 		for id, image := range tx.waifs {
 			next.waifs[id] = &waifTxnImage{
 				fields: maps.Clone(image.fields), whole: image.whole, readAll: image.readAll,
+				hasQuotaCeiling: image.hasQuotaCeiling, quotaCeiling: image.quotaCeiling, quotaOverflow: image.quotaOverflow,
 				value: image.value, base: image.base, staged: maps.Clone(image.staged), names: maps.Clone(image.names), invalidClass: image.invalidClass,
 			}
 			for name := range image.projection {

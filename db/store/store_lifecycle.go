@@ -159,6 +159,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 		// live so its defined names count as lost ancestry.
 		s.reseedInheritedPropertiesLocked(child, oldChildParents, ts, writable)
 		stampObjectRelationship(child, ts)
+		stampObjectParents(child, ts)
 		stampObjectProperties(child, ts)
 	}
 
@@ -174,6 +175,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 		child.parents = parentsAfterRecycle(oldParents, id, objParents)
 		s.reseedInheritedPropertiesLocked(child, oldParents, ts, writable)
 		stampObjectRelationship(child, ts)
+		stampObjectParents(child, ts)
 		stampObjectProperties(child, ts)
 		stampObjectVerbs(child, ts)
 		anonymousChildren = append(anonymousChildren, childID)
@@ -693,6 +695,7 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 				makeWritable()
 				other.parents[i] = newID
 				stampObjectRelationship(other, ts)
+				stampObjectParents(other, ts)
 			}
 		}
 
@@ -785,7 +788,11 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 		old := slot.ptr.Load()
 		tx.adoptRenumberOwnersLocked(old, rewriteOwner, ts)
 		anon := cloneObjectNonVerbState(old)
-		relationship := replaceObjID(anon.parents, oldID, newID)
+		parentsChanged := replaceObjID(anon.parents, oldID, newID)
+		relationship := parentsChanged
+		if parentsChanged {
+			stampObjectParents(anon, ts)
+		}
 		if anon.children.replace(oldID, newID) {
 			anon.childrenVersion = ts
 			relationship = true

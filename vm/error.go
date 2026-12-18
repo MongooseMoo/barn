@@ -151,29 +151,12 @@ func (vm *VM) quotaError(detail string) error {
 
 // checkArgList checks a call's two or more unspliced arguments.
 func (vm *VM) checkArgList(args []types.Value) error {
-	if size := vm.argumentListBytes(args); size >= builtins.MinListValueBytesLimit {
-		return vm.refuseArgList(args, size)
-	}
-	return nil
-}
-
-func (vm *VM) argumentListBytes(args []types.Value) int {
-	if vm.Context != nil && vm.Context.StoreTxn != nil {
-		return types.ListBytesFor(args, vm.Context.StoreTxn.ValueBytes)
-	}
-	return types.ListBytes(args)
-}
-
-// refuseArgList is the error a call with arguments args, together size bytes,
-// fails with, or nil.
-//
-//go:noinline
-func (vm *VM) refuseArgList(args []types.Value, size int) error {
-	if args[0].IsNone() {
+	if len(args) > 0 && args[0].IsNone() {
 		// Refused earlier in a verb without the d flag: the call has no list.
 		return newMooError(types.E_TYPE, "argument list refused")
 	}
-	if limit := vm.Builtins.ListValueLimitForTask(vm.Context); limit <= 0 || size <= limit {
+	limit := vm.Builtins.ListValueLimitForTask(vm.Context)
+	if limit <= 0 || vm.argumentListBytesWithin(args, max(limit, builtins.MinListValueBytesLimit-1)) {
 		return nil
 	}
 	if !vm.Builtins.MaxConcatCatchable(vm.Context) {
@@ -186,11 +169,27 @@ func (vm *VM) refuseArgList(args []types.Value, size int) error {
 	return newMooError(types.E_QUOTA, "list too large")
 }
 
+func (vm *VM) argumentListBytesWithin(args []types.Value, limit int) bool {
+	if vm.Context != nil && vm.Context.StoreTxn != nil {
+		return vm.Context.StoreTxn.ListBytesWithin(args, limit)
+	}
+	return types.ListBytes(args) <= limit
+}
+
 // argsBelowSmallestLimit reports whether the count values on top of the
 // stack, as a list, are smaller than any max_list_value_bytes: OP_CHECK_ARGS's
 // dispatch fast path. Out of line, like the other fast-path helpers.
 func (vm *VM) argsBelowSmallestLimit(count int) bool {
-	return count <= vm.SP && vm.argumentListBytes(vm.Stack[vm.SP-count:vm.SP]) < builtins.MinListValueBytesLimit
+	if count > vm.SP {
+		return false
+	}
+	args := vm.Stack[vm.SP-count : vm.SP]
+	for _, arg := range args {
+		if arg.MayHoldFinalizable() {
+			return false
+		}
+	}
+	return types.ListBytes(args) < builtins.MinListValueBytesLimit
 }
 
 // executeCheckArgs runs OP_CHECK_ARGS: the arguments pushed so far, as the
@@ -201,11 +200,11 @@ func (vm *VM) executeCheckArgs() error {
 		panic("stack underflow")
 	}
 	args := vm.Stack[vm.SP-count : vm.SP]
-	size := vm.argumentListBytes(args)
-	if size < builtins.MinListValueBytesLimit || args[0].IsNone() {
+	if len(args) > 0 && args[0].IsNone() {
 		return nil
 	}
-	if limit := vm.Builtins.ListValueLimitForTask(vm.Context); limit <= 0 || size <= limit {
+	limit := vm.Builtins.ListValueLimitForTask(vm.Context)
+	if limit <= 0 || vm.argumentListBytesWithin(args, max(limit, builtins.MinListValueBytesLimit-1)) {
 		return nil
 	}
 	if !vm.Builtins.MaxConcatCatchable(vm.Context) {

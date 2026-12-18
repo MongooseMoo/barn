@@ -54,7 +54,7 @@ func (tx *StoreTxn) definedPropertyNamesInAncestry(start []types.ObjID) map[stri
 			continue
 		}
 		tx.markPropertyScan(currentID, current)
-		tx.markObjectRelationshipRead(currentID, current)
+		tx.markObjectParentsRead(currentID, current)
 		for name, prop := range current.properties.all() {
 			if prop.defined {
 				names[propertyNameKey(name)] = true

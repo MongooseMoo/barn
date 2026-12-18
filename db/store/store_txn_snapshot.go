@@ -195,6 +195,17 @@ func (tx *StoreTxn) markObjectRelationshipRead(objID types.ObjID, obj *Object) {
 	tx.resourceAccess(ConflictRelationship, objID, "", false)
 }
 
+func (tx *StoreTxn) markObjectParentsRead(objID types.ObjID, obj *Object) {
+	if tx == nil || tx.readOnlyMode || tx.live() || obj == nil {
+		return
+	}
+	if _, exists := tx.parentsReads.get(objID); exists {
+		return
+	}
+	tx.parentsReads.set(objID, obj.parentsVersion)
+	tx.resourceAccess(ConflictParents, objID, "", false)
+}
+
 func (tx *StoreTxn) markPropertyRead(objID types.ObjID, name string, prop Property) {
 	if tx == nil || tx.readOnlyMode || tx.live() {
 		return

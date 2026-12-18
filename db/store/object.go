@@ -55,6 +55,7 @@ type Object struct {
 
 	scalarVersion       uint64
 	relationshipVersion uint64
+	parentsVersion      uint64
 	childrenVersion     uint64
 	propertyVersion     uint64
 	// propertyShapeVersion moves only when the SET of slots on this object

@@ -265,7 +265,7 @@ func TestRenumberAnonymousRewritesInvalidateConcurrentReads(t *testing.T) {
 		prop string
 		read func(tx *StoreTxn, anon types.ObjID) types.ErrorCode
 	}{
-		{"parents", ConflictRelationship, "", func(tx *StoreTxn, anon types.ObjID) types.ErrorCode {
+		{"parents", ConflictParents, "", func(tx *StoreTxn, anon types.ObjID) types.ErrorCode {
 			_, ec := tx.Parents(anon)
 			return ec
 		}},

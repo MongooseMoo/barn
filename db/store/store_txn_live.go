@@ -168,8 +168,12 @@ func (tx *StoreTxn) AdoptLiveRelationships(objIDs ...types.ObjID) types.ErrorCod
 			obj.chparentChildren[id] = tracked
 		}
 		obj.relationshipVersion = live.relationshipVersion
+		obj.parentsVersion = live.parentsVersion
 		obj.childrenVersion = live.childrenVersion
 		tx.relationshipReads.set(objID, live.relationshipVersion)
+		if _, read := tx.parentsReads.get(objID); read {
+			tx.parentsReads.set(objID, live.parentsVersion)
+		}
 		if _, read := tx.locationReads.get(objID); read {
 			tx.locationReads.set(objID, readLocation(live))
 		}
@@ -189,6 +193,7 @@ func (tx *StoreTxn) ForgetObject(objID types.ObjID) {
 	tx.objects.set(objID, nil)
 	tx.scalarReads.remove(objID)
 	tx.relationshipReads.remove(objID)
+	tx.parentsReads.remove(objID)
 	tx.locationReads.remove(objID)
 	tx.childrenReads.remove(objID)
 	tx.propertyScans.remove(objID)
@@ -471,6 +476,7 @@ func (tx *StoreTxn) ApplyStagedObjectWrites(objID types.ObjID) {
 	tx.applyTailWrites(obj, w, tx.readTS, true)
 	obj.scalarVersion = adopted.scalarVersion
 	obj.relationshipVersion = adopted.relationshipVersion
+	obj.parentsVersion = adopted.parentsVersion
 	obj.childrenVersion = adopted.childrenVersion
 	obj.propertyVersion = adopted.propertyVersion
 	obj.propertyShapeVersion = adopted.propertyShapeVersion

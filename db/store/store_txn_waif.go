@@ -14,16 +14,19 @@ import (
 type waifTxnImage struct {
 	// fields records each observed override, including misses. True means
 	// the field is also being replaced. Structural operations use whole.
-	fields       map[string]bool
-	projection   map[string]*mapKeyState
-	whole        bool
-	readAll      bool // observe every field without publishing a structural replacement
-	value        types.Value
-	base         *types.WaifImage
-	staged       map[string]types.Value
-	names        map[string]string
-	checkedClass *waifClassDefinitions
-	invalidClass bool
+	fields          map[string]bool
+	projection      map[string]*mapKeyState
+	whole           bool
+	readAll         bool // observe every field without publishing a structural replacement
+	hasQuotaCeiling bool
+	quotaCeiling    int
+	quotaOverflow   []string
+	value           types.Value
+	base            *types.WaifImage
+	staged          map[string]types.Value
+	names           map[string]string
+	checkedClass    *waifClassDefinitions
+	invalidClass    bool
 }
 
 type waifClassDefinitions struct {
@@ -272,7 +275,7 @@ func (tx *StoreTxn) waifDefinitionNames(class *Object, overflow *[]string) map[s
 		if !validLiveObject(obj) {
 			continue
 		}
-		tx.markObjectRelationshipRead(id, obj)
+		tx.markObjectParentsRead(id, obj)
 		tx.markPropertyShapeScan(id, obj)
 		for _, name := range obj.propOrder {
 			if strings.HasPrefix(name, ":") {
@@ -424,6 +427,10 @@ func (tx *StoreTxn) valueSizeWaifProperties(value types.Value) map[string]types.
 		return nil
 	}
 	image.readAll = true
+	return waifSizeProperties(image)
+}
+
+func waifSizeProperties(image *waifTxnImage) map[string]types.Value {
 	var properties map[string]types.Value
 	if image.staged != nil {
 		properties = maps.Clone(image.staged)
@@ -436,6 +443,110 @@ func (tx *StoreTxn) valueSizeWaifProperties(value types.Value) map[string]types.
 		}
 	}
 	return properties
+}
+
+// ValueBytesWithin reports whether value's byte size in this transaction's
+// snapshot is at most limit. When the check passes, non-nested WAIFs record a
+// per-WAIF byte ceiling instead of a whole-image dependency so unrelated field
+// mutations that remain within the quota do not cause false conflicts.
+func (tx *StoreTxn) ValueBytesWithin(value types.Value, limit int) bool {
+	if limit <= 0 {
+		return true
+	}
+	if tx == nil || !value.MayHoldFinalizable() {
+		return types.ValueBytes(value) <= limit
+	}
+	if tx.direct {
+		return tx.ValueBytes(value) <= limit
+	}
+	return tx.checkQuotaBounds(limit, func(sizer *types.ValueSizer, props func(types.Value) map[string]types.Value) int {
+		return sizer.Bytes(value, props)
+	})
+}
+
+// ListBytesWithin reports whether an unspliced argument list's byte size is at
+// most limit, recording quota-ceiling predicates on any WAIFs within it.
+func (tx *StoreTxn) ListBytesWithin(args []types.Value, limit int) bool {
+	if limit <= 0 {
+		return true
+	}
+	hasFinalizable := false
+	for _, arg := range args {
+		if arg.MayHoldFinalizable() {
+			hasFinalizable = true
+			break
+		}
+	}
+	if tx == nil || !hasFinalizable {
+		return types.ListBytes(args) <= limit
+	}
+	if tx.direct {
+		return types.ListBytesFor(args, tx.ValueBytes) <= limit
+	}
+	return tx.checkQuotaBounds(limit, func(sizer *types.ValueSizer, props func(types.Value) map[string]types.Value) int {
+		size := types.ListVarOverhead
+		for _, arg := range args {
+			size += sizer.Bytes(arg, props)
+		}
+		return size
+	})
+}
+
+func (tx *StoreTxn) checkQuotaBounds(limit int, measure func(*types.ValueSizer, func(types.Value) map[string]types.Value) int) bool {
+	var sizer types.ValueSizer
+	var visited []*waifTxnImage
+	var seen map[*waifTxnImage]struct{}
+	totalRefs := 0
+	props := func(w types.Value) map[string]types.Value {
+		image, class, _, errCode := tx.syncWaifProperties(w)
+		if errCode != types.E_NONE || class == types.ObjNothing {
+			return nil
+		}
+		totalRefs++
+		if _, ok := seen[image]; !ok {
+			if seen == nil {
+				seen = make(map[*waifTxnImage]struct{}, 4)
+			}
+			seen[image] = struct{}{}
+			visited = append(visited, image)
+		}
+		return waifSizeProperties(image)
+	}
+	size := measure(&sizer, props)
+	if size > limit || sizer.Cyclic() {
+		for _, image := range visited {
+			image.readAll = true
+		}
+		return size <= limit
+	}
+	if totalRefs == 0 {
+		return true
+	}
+	share := (limit - size) / totalRefs
+	for _, image := range visited {
+		var overflow []string
+		if image.checkedClass != nil {
+			overflow = image.checkedClass.overflowSlots
+		}
+		var shallowBytes int
+		var ok bool
+		if image.staged != nil {
+			shallowBytes, ok = types.WaifShallowBytes(image.staged, overflow)
+		} else {
+			shallowBytes, ok = image.base.ShallowBytes(overflow)
+		}
+		if !ok {
+			image.readAll = true
+			continue
+		}
+		ceiling := shallowBytes + share
+		if !image.hasQuotaCeiling || ceiling < image.quotaCeiling {
+			image.hasQuotaCeiling = true
+			image.quotaCeiling = ceiling
+			image.quotaOverflow = overflow
+		}
+	}
+	return true
 }
 
 func (tx *StoreTxn) SetWaifProperty(value types.Value, name string, next types.Value) types.ErrorCode {
@@ -717,6 +828,15 @@ func (image *waifTxnImage) fieldConflict(live *types.WaifImage, allowReplay bool
 	}
 	if image.whole || image.readAll {
 		return "", "whole-image"
+	}
+	if image.hasQuotaCeiling {
+		liveBytes, ok := live.ShallowBytes(image.quotaOverflow)
+		if !ok {
+			return "", "quota-nested-waif"
+		}
+		if liveBytes > image.quotaCeiling {
+			return "", "quota-ceiling"
+		}
 	}
 	for name := range image.fields {
 		if image.projection[name] != nil {
