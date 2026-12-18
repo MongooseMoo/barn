@@ -156,7 +156,7 @@ func (vm *VM) checkArgList(args []types.Value) error {
 		return newMooError(types.E_TYPE, "argument list refused")
 	}
 	limit := vm.Builtins.ListValueLimitForTask(vm.Context)
-	if limit <= 0 || vm.argumentListBytesWithin(args, limit) {
+	if limit <= 0 || vm.argumentListBytesWithin(args, max(limit, builtins.MinListValueBytesLimit-1)) {
 		return nil
 	}
 	if !vm.Builtins.MaxConcatCatchable(vm.Context) {
@@ -204,7 +204,7 @@ func (vm *VM) executeCheckArgs() error {
 		return nil
 	}
 	limit := vm.Builtins.ListValueLimitForTask(vm.Context)
-	if limit <= 0 || vm.argumentListBytesWithin(args, limit) {
+	if limit <= 0 || vm.argumentListBytesWithin(args, max(limit, builtins.MinListValueBytesLimit-1)) {
 		return nil
 	}
 	if !vm.Builtins.MaxConcatCatchable(vm.Context) {
