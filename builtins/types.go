@@ -313,6 +313,13 @@ func builtinEqual(ctx *Execution, args []types.Value) types.Result {
 // strictEqual performs case-sensitive deep equality comparison
 // This is used by equal() builtin, not by == operator
 func strictEqual(a, b types.Value) bool {
+	// Toast's equality returns at once for the same string storage
+	// (utils.cc equality).
+	same := a.SharesStorage(b)
+	if same && a.Type() == types.TYPE_STR {
+		return true
+	}
+
 	// For maps, do case-sensitive comparison of keys and values
 	if a.Type() == types.TYPE_MAP && b.Type() == types.TYPE_MAP {
 		return types.MapEntriesEqual(a, b, func(key, val, otherKey, otherVal types.Value, found bool) (equal, ordered bool) {
@@ -320,36 +327,18 @@ func strictEqual(a, b types.Value) bool {
 		}, orderedPairsStrictEqual)
 	}
 
-	// For lists, recursively check with strictEqual
+	// For lists, recursively check with strictEqual. A list that already
+	// compared equal to itself needs no second walk; like maps, it does not
+	// infer equality from identity, since an element can be NaN.
 	if a.Type() == types.TYPE_LIST && b.Type() == types.TYPE_LIST {
-		left, right := a.Elements(), b.Elements()
-		if len(left) != len(right) {
+		if same && a.StrictSelfEqualProven() {
+			return true
+		}
+		if !strictListElementsEqual(a.Elements(), b.Elements()) {
 			return false
 		}
-		for i, item := range left {
-			other := right[i]
-			if item.Type() == other.Type() {
-				switch item.Type() {
-				case types.TYPE_INT, types.TYPE_OBJ, types.TYPE_ANON, types.TYPE_ERR, types.TYPE_BOOL:
-					if item != other && !item.Equal(other) {
-						return false
-					}
-					continue
-				case types.TYPE_FLOAT:
-					if item.Float() != other.Float() {
-						return false
-					}
-					continue
-				case types.TYPE_STR:
-					if item.Str() != other.Str() {
-						return false
-					}
-					continue
-				}
-			}
-			if !strictEqual(item, other) {
-				return false
-			}
+		if same {
+			a.ProveStrictSelfEqual()
 		}
 		return true
 	}
@@ -361,6 +350,38 @@ func strictEqual(a, b types.Value) bool {
 
 	// For other types, use standard Equal
 	return a.Equal(b)
+}
+
+func strictListElementsEqual(left, right []types.Value) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for i, item := range left {
+		other := right[i]
+		if item.Type() == other.Type() {
+			switch item.Type() {
+			case types.TYPE_INT, types.TYPE_OBJ, types.TYPE_ANON, types.TYPE_ERR, types.TYPE_BOOL:
+				if item != other && !item.Equal(other) {
+					return false
+				}
+				continue
+			case types.TYPE_FLOAT:
+				if item.Float() != other.Float() {
+					return false
+				}
+				continue
+			case types.TYPE_STR:
+				if item.Str() != other.Str() {
+					return false
+				}
+				continue
+			}
+		}
+		if !strictEqual(item, other) {
+			return false
+		}
+	}
+	return true
 }
 
 func orderedPairsStrictEqual(aPairs, bPairs [][2]types.Value) bool {

@@ -490,22 +490,23 @@ func builtinDistance(ctx *Execution, args []types.Value) types.Result {
 	// underflows is 0.0. The explicit conversion keeps each square rounded
 	// on its own, so ARM64 does not fuse it into the sum.
 	var sumSquares float64
-	for i := 1; i <= dimensions; i++ {
+	aElements, bElements := a.Elements(), b.Elements()
+	for i := 0; i < dimensions; i++ {
 		var av float64
-		switch a.Get(i).Type() {
+		switch item := aElements[i]; item.Type() {
 		case types.TYPE_INT:
-			av = float64(a.Get(i).Int())
+			av = float64(item.Int())
 		case types.TYPE_FLOAT:
-			av = a.Get(i).Float()
+			av = item.Float()
 		default:
 			return types.Err(types.E_TYPE)
 		}
 		var bv float64
-		switch b.Get(i).Type() {
+		switch item := bElements[i]; item.Type() {
 		case types.TYPE_INT:
-			bv = float64(b.Get(i).Int())
+			bv = float64(item.Int())
 		case types.TYPE_FLOAT:
-			bv = b.Get(i).Float()
+			bv = item.Float()
 		default:
 			return types.Err(types.E_TYPE)
 		}
@@ -575,10 +576,7 @@ func builtinRelativeHeading(ctx *Execution, args []types.Value) types.Result {
 	}
 	z := math.Atan2(dz, horizontal) * 57.2957795130823
 
-	return types.Ok(types.NewList([]types.Value{
-		types.NewInt(int64(xy)),
-		types.NewInt(int64(z)),
-	}))
+	return types.Ok(types.NewList2(types.NewInt(int64(xy)), types.NewInt(int64(z))))
 }
 
 func builtinSimplexNoise(ctx *Execution, args []types.Value) types.Result {

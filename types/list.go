@@ -94,7 +94,27 @@ func (s *sliceList) cachedFinalizableState() int8 {
 	if s.finalizableInitial != finalizableUnknown {
 		return s.finalizableInitial
 	}
-	return int8(s.finalizable.Load())
+	return int8(s.finalizable.Load() & listFinalizableMask)
+}
+
+// The finalizable word keeps the cached finalizable state in its low byte and
+// listStrictSelfEqual above it.
+const (
+	listFinalizableMask int32 = 0xff
+	listStrictSelfEqual int32 = 1 << 8
+)
+
+// StrictSelfEqualProven reports whether this list has already compared equal
+// to itself under strict (equal()) equality. Equality is not inferred from
+// identity alone, since an element can be NaN.
+func (v Value) StrictSelfEqualProven() bool {
+	return v.sliceList().finalizable.Load()&listStrictSelfEqual != 0
+}
+
+// ProveStrictSelfEqual records a successful strict self-comparison. Lists are
+// immutable, so the proof stays valid.
+func (v Value) ProveStrictSelfEqual() {
+	v.sliceList().finalizable.Or(listStrictSelfEqual)
 }
 
 // finalizableState resolves unknown metadata with an immutable scan. Derived
@@ -110,7 +130,7 @@ func (s *sliceList) finalizableState() int8 {
 	}
 	// Concurrent cold readers may duplicate this immutable scan. They publish
 	// the same result without making unrelated lists wait for one another.
-	s.finalizable.Store(int32(state))
+	s.finalizable.Or(int32(state))
 	return state
 }
 
@@ -222,9 +242,21 @@ func (s *sliceList) append(v Value) *sliceList {
 		out.finalizableInitial = fin
 		return out
 	}
-	// Copy path: reallocate with amortized growth (the [:n:n] cap forces a copy
-	// rather than touching s's backing). A fresh watermark tracks the new backing.
-	newElems := append(s.elements[:n:n], v)
+	// Copy path. Another header already appended past this one, so this list
+	// is a shared prefix that a caller is branching from (x = listappend(l, v)
+	// with l kept): copy at the exact size, as Toast's doinsert does for a
+	// shared list. The fresh watermark makes the copy own its frontier, so a
+	// further append from it takes the growth path below and stays amortized.
+	// Otherwise reallocate with amortized growth (the [:n:n] cap forces a copy
+	// rather than touching s's backing).
+	var newElems []Value
+	if s.watermark != nil && s.watermark.Load() != int64(n) {
+		newElems = make([]Value, n+1)
+		copy(newElems, s.elements)
+		newElems[n] = v
+	} else {
+		newElems = append(s.elements[:n:n], v)
+	}
 	wm := new(atomic.Int64)
 	wm.Store(int64(n + 1))
 	out := newSliceListSized(newElems, bs)

@@ -317,10 +317,13 @@ func builtinParseJson(ctx *Execution, args []types.Value) types.Result {
 	// Read just one JSON value and ignore what follows it, as Toast does:
 	// parse_json("12abc") returns 12. Object names are checked after MOO
 	// string and type decoding, which can preserve distinct JSON spellings.
-	decoder := jsontext.NewDecoder(strings.NewReader(stripJSONComments(strVal.Str())),
-		jsontext.AllowInvalidUTF8(true), jsontext.AllowDuplicateNames(true))
+	text := stripJSONComments(strVal.Str())
+	in := jsonInputs.Get().(*jsonInput)
+	defer in.release(len(text))
+	in.reader.Reset(text)
+	in.dec.Reset(&in.reader, jsontext.AllowInvalidUTF8(true), jsontext.AllowDuplicateNames(true))
 	parser := jsonParser{
-		decoder: decoder, embeddedTypes: embeddedTypes,
+		decoder: &in.dec, embeddedTypes: embeddedTypes,
 		maxDepth:    int(serverIntOption(ctx, "json_max_parse_depth", 1000)),
 		stringLimit: ctx.Session.maxStringConcatFor(ctx.Context),
 		listLimit:   ctx.Session.ListValueLimitForTask(ctx.Context),
@@ -331,6 +334,23 @@ func builtinParseJson(ctx *Execution, args []types.Value) types.Result {
 		return ctx.spaceResult()
 	}
 	return result
+}
+
+type jsonInput struct {
+	reader strings.Reader
+	dec    jsontext.Decoder
+}
+
+var jsonInputs = sync.Pool{New: func() any { return new(jsonInput) }}
+
+func (in *jsonInput) release(size int) {
+	// Drop the input text, and keep only decoders that read small inputs so
+	// the pool does not hold a large read buffer.
+	in.reader.Reset("")
+	in.dec.Reset(&in.reader)
+	if size <= 64<<10 {
+		jsonInputs.Put(in)
+	}
 }
 
 type jsonParser struct {
