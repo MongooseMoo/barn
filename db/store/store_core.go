@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 	"unsafe"
 )
 
@@ -960,13 +961,14 @@ func (s *Store) insertObjectLocked(obj *Object) {
 }
 
 func (s *Store) ObjectIDsByNameSubstring(needle string, caseSensitive bool) []types.ObjID {
-	return s.DirectTxn().CoarseObjectIDsByNameSubstring(needle, caseSensitive)
+	return s.DirectTxn().CoarseObjectIDsByNameSubstring(needle, caseSensitive, nil)
 }
 
 // CoarseObjectIDsByNameSubstring scans live topology. The caller holds the
 // coarse commit boundary and has applied staged creates and recycles. Names
 // written since that boundary remain private and override the live name.
-func (tx *StoreTxn) CoarseObjectIDsByNameSubstring(needle string, caseSensitive bool) []types.ObjID {
+// The matches are appended to dst.
+func (tx *StoreTxn) CoarseObjectIDsByNameSubstring(needle string, caseSensitive bool, dst []types.ObjID) []types.ObjID {
 	s := tx.store
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -979,36 +981,72 @@ func (tx *StoreTxn) CoarseObjectIDsByNameSubstring(needle string, caseSensitive 
 	if !caseSensitive {
 		searchNeedle = strings.ToLower(searchNeedle)
 	}
+	asciiNeedle := isASCII(searchNeedle)
 
-	result := make([]types.ObjID, 0)
-	s.dir.forEach(func(_ types.ObjID, slot *objectSlot) bool {
-		obj := slot.ptr.Load()
-		if obj == nil || !validLiveObject(obj) {
-			return true
-		}
+	result := dst
+	s.dir.forEachLiveObject(func(obj *Object) {
 		name := obj.name
-		if write := scalars[obj.id]; write.nameSet {
+		if write, ok := scalars[obj.id]; ok && write.nameSet {
 			name = write.name
 		}
-		if !caseSensitive {
-			name = strings.ToLower(name)
+		var found bool
+		switch {
+		case caseSensitive:
+			found = strings.Contains(name, searchNeedle)
+		case asciiNeedle && isASCII(name):
+			// strings.ToLower changes only A-Z in ASCII text; skip its copy.
+			found = containsASCIIFold(name, searchNeedle)
+		default:
+			found = strings.Contains(strings.ToLower(name), searchNeedle)
 		}
-		if strings.Contains(name, searchNeedle) {
+		if found {
 			result = append(result, obj.id)
 		}
-		return true
 	})
 	return result
 }
 
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// containsASCIIFold reports whether lowered, which has no upper-case letters,
+// occurs in s with A-Z read as a-z.
+func containsASCIIFold(s, lowered string) bool {
+	n := len(lowered)
+	for i := 0; i+n <= len(s); i++ {
+		j := 0
+		for j < n {
+			c := s[i+j]
+			if 'A' <= c && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != lowered[j] {
+				break
+			}
+			j++
+		}
+		if j == n {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Store) ObjectsOwnedBy(owner types.ObjID) []types.ObjID {
-	return s.DirectTxn().CoarseObjectsOwnedBy(owner)
+	return s.DirectTxn().CoarseObjectsOwnedBy(owner, nil)
 }
 
 // CoarseObjectsOwnedBy scans live numbered objects in ascending order.
 // The caller holds the coarse boundary and has flushed staged topology.
 // Owner writes made since that boundary still override the live owners.
-func (tx *StoreTxn) CoarseObjectsOwnedBy(owner types.ObjID) []types.ObjID {
+// The matches are appended to dst.
+func (tx *StoreTxn) CoarseObjectsOwnedBy(owner types.ObjID, dst []types.ObjID) []types.ObjID {
 	s := tx.store
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -1017,7 +1055,7 @@ func (tx *StoreTxn) CoarseObjectsOwnedBy(owner types.ObjID) []types.ObjID {
 	if tx.staged != nil {
 		scalars = tx.staged.scalarWrites
 	}
-	result := make([]types.ObjID, 0)
+	result := dst
 	s.dir.forEachLiveObject(func(obj *Object) {
 		objectOwner := obj.owner
 		if write := scalars[obj.id]; write.ownerSet {
