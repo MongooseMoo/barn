@@ -2,7 +2,7 @@ Plan: "yup, your ordering. take care of the stuff you can/should take care of, s
 - [x] Write scripts/release-dist.sh, a make dist target and .github/workflows/release.yml (`make dist VERSION=v1.2.3`). Done when the files exist | Evidence: written on branch release/release-workflow
 - [x] Run make dist in WSL Debian (`make dist VERSION=v0.0.1`). Done when five archives and SHA256SUMS exist and the linux/amd64 barn runs | Evidence: 5 archives + SHA256SUMS; barn --version printed 0.0.1; moo -e returned => 3; 37 license sections
 - [x] Commit (`git commit`). Done when `git log -1` shows the commit | Evidence: "Build release archives and a draft release from version tags", 5 files
-- [ ] Publish after #2360 merges, since dist copies LICENSE (`git rebase origin/master`, `git push`, `gh pr create`, `gh pr merge --auto`). Done when the PR shows auto-merge enabled
+- [x] Publish after #2360 merges, since dist copies LICENSE (`git rebase origin/master`, `git push`, `gh pr create`, `gh pr merge --auto`). Done when the PR shows auto-merge enabled | Evidence: #2360 merged; rebased onto origin/master, pushed, PR #2383 opened with auto-merge enabled
 
 # Release: build and draft-release workflow
 
