@@ -2,7 +2,7 @@ Plan: Q 2026-12-18: "can we make this actuall production-worthy and get it merge
 
 - [x] Port the spike's build changes (sqlite and panic-exec gates, tamago and go-net modules) onto master: `GOOS=tamago GOARCH=amd64 GOOSPKG=github.com/usbarmory/tamago go build -tags microvm ./cmd/barn` — Done when it exits 0 and host `go build ./...` and `go vet ./...` exit 0 | Evidence: tamago build of ./cmd/barn rc=0 (tamago-go1.27.5, no tag needed: board import is //go:build tamago); host go build ./... exit 0; go vet builtins/server/cmd/barn/config exit 0; gofmt clean. go-net is added with the network step
 - [x] Boot inputs (arguments and database) from QEMU fw_cfg instead of an embedded database: `scripts/tamago-qemu-run.sh` with `-fw_cfg` — Done when an image boots Test.db supplied through fw_cfg and a client eval returns | Evidence: scripts/barn-microvm.sh /tmp/bm/barn Test.db (sha256 1a3f23eb…408e, 2035 bytes) 17777: console "input file path=/db/Test.db bytes=2035", "database loaded objects=8"; client `; return {1+2, server_version(), length(players())};` → {1, {3, "0.0.0-dev+unknown", 3}} under KVM and under ACCEL=tcg (WSL, 1 CPU)
-- [ ] Wall clock from KVM pvclock, else the CMOS RTC: `eval return time();` in the VM — Done when it is within 5 s of the host clock under KVM and under TCG
+- [x] Wall clock from KVM pvclock, else the CMOS RTC: `eval return time();` in the VM — Done when it is within 5 s of the host clock under KVM and under TCG | Evidence: KVM: boot log "wall clock source=kvmclock", eval time() 1797663595, host date after the 3 s client read 1797663598; TCG: "source=rtc", 1797663599 vs 1797663603 (difference within the read window)
 - [ ] Listen on 0.0.0.0 under the go-net stack: `--listen tcp://0.0.0.0:7777` in the VM — Done when a client connects through it
 - [ ] OS-dependent builtins (sqlite, exec, memory_usage, fileio) give defined MOO results on bare metal: `eval` probes in the VM — Done when each returns a value or MOO error and none crashes the VM
 - [ ] CI job: tamago build, QEMU boot and managed conformance against the VM: `gh pr checks <n>` — Done when the job is green on the PR
@@ -26,7 +26,8 @@ Earlier history: master's `agent-notes/notes-bare-metal-barn.md`; spike branch
 - internal/baremetal: fw_cfg (port + DMA reads), command line → os.Args, opt/barn/<path> files copied to /<path>,
   virtio-net + gVisor at 10.0.2.15/24 gw 10.0.2.2 (QEMU user-net defaults; ip=/gw= override).
   scripts/barn-microvm.sh IMAGE DB HOST_PORT [args] boots it.
-- Seen on boot: clock reads 1970 (step 3); debug and operator endpoints fail "bind 127.0.0.1:0: bad local
+- Clock: kvmclock wall time under KVM, CMOS RTC otherwise (internal/baremetal/clock.go).
+- Seen on boot: debug and operator endpoints fail "bind 127.0.0.1:0: bad local
   address" because the gVisor stack has no loopback NIC (fold into step 4).
 
 ## Decisions and why

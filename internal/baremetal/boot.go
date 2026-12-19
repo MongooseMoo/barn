@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"time"
 )
 
 // fileNamePrefix marks the fw_cfg files Boot copies into the file system.
@@ -27,6 +28,11 @@ const (
 // The command line's ip=<CIDR> and gw=<address> words configure the network
 // and every other word is an argument, in order.
 func Boot() []string {
+	if source, err := setWallClock(); err != nil {
+		slog.Warn("bare-metal boot: wall clock not set", slog.String("err", err.Error()))
+	} else {
+		slog.Info("bare-metal boot: wall clock", slog.String("source", source), slog.Time("now", time.Now()))
+	}
 	if !fwCfgPresent() {
 		slog.Warn("bare-metal boot: no QEMU fw_cfg device, starting without arguments or input files")
 		return nil
