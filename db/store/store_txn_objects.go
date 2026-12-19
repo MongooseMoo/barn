@@ -1,6 +1,8 @@
 package store
 
 import (
+	"math/bits"
+
 	"github.com/MongooseMoo/barn/internal/isolationprobe"
 	"github.com/MongooseMoo/barn/types"
 )
@@ -441,11 +443,29 @@ func (tx *StoreTxn) IsRecycled(id types.ObjID) bool {
 // A loaded recycled marker has no directory entry. A live recycle leaves a
 // tombstone. Neither the directory nor the allocation high water alone can
 // describe this range. The callback runs with the shared Store lock held.
+// The live bitmap skips 64 valid numbers per word; each candidate it leaves
+// is confirmed against its image, as a publisher sharing the lock can swap the
+// image before it clears the bit.
 func (s *Store) VisitRecycledObjects(start types.ObjID, visit func(types.ObjID) bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	upper := s.maxObjectID()
+	segs := s.dir.segs()
 	for id := max(0, start); id <= upper; id++ {
+		if int(id>>dirSegShift) < len(segs) {
+			if seg := segs[id>>dirSegShift]; seg != nil {
+				word := seg.liveMask[(id&dirSegMask)/64].Load()
+				free := ^word & (^uint64(0) << (id & 63))
+				if free == 0 {
+					id |= 63
+					continue
+				}
+				id = id&^63 + types.ObjID(bits.TrailingZeros64(free))
+				if id > upper {
+					return
+				}
+			}
+		}
 		if !validLiveObject(s.load(id)) && !visit(id) {
 			return
 		}

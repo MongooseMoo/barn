@@ -1,6 +1,8 @@
 package builtins
 
 import (
+	"sync"
+
 	"github.com/MongooseMoo/barn/config"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/types"
@@ -449,12 +451,9 @@ func builtinLocateByName(ctx *Execution, args []types.Value) types.Result {
 	if res, ok := beforeCoarse(ctx, "locate_by_name"); !ok {
 		return res
 	}
-	matchingIDs := readTxn(ctx).CoarseObjectIDsByNameSubstring(needleStr, caseSensitive)
-	matches := make([]types.Value, 0, len(matchingIDs))
-	for _, id := range matchingIDs {
-		matches = append(matches, types.NewObj(id))
-	}
-	return types.Ok(types.NewList(matches))
+	return types.Ok(objectListFromScratch(func(ids []types.ObjID) []types.ObjID {
+		return readTxn(ctx).CoarseObjectIDsByNameSubstring(needleStr, caseSensitive, ids)
+	}))
 }
 
 func builtinLocations(ctx *Execution, args []types.Value) types.Result {
@@ -528,7 +527,22 @@ func builtinOwnedObjects(ctx *Execution, args []types.Value) types.Result {
 	if res, ok := beforeCoarse(ctx, "owned_objects"); !ok {
 		return res
 	}
-	return types.Ok(types.NewObjectList(readTxn(ctx).CoarseObjectsOwnedBy(owner.ID())))
+	return types.Ok(objectListFromScratch(func(ids []types.ObjID) []types.ObjID {
+		return readTxn(ctx).CoarseObjectsOwnedBy(owner.ID(), ids)
+	}))
+}
+
+var objectIDScratch = sync.Pool{New: func() any { return new([]types.ObjID) }}
+
+// objectListFromScratch builds the MOO list of the ids fill appends to a
+// reused buffer, so a scan allocates only its result list.
+func objectListFromScratch(fill func([]types.ObjID) []types.ObjID) types.Value {
+	scratch := objectIDScratch.Get().(*[]types.ObjID)
+	ids := fill((*scratch)[:0])
+	list := types.NewObjectList(ids)
+	*scratch = ids[:0]
+	objectIDScratch.Put(scratch)
+	return list
 }
 
 func builtinRecycledObjects(ctx *Execution, args []types.Value) types.Result {
@@ -543,12 +557,13 @@ func builtinRecycledObjects(ctx *Execution, args []types.Value) types.Result {
 	if res, ok := beforeCoarse(ctx, "recycled_objects"); !ok {
 		return res
 	}
-	out := make([]types.Value, 0)
-	store.VisitRecycledObjects(0, func(id types.ObjID) bool {
-		out = append(out, types.NewObj(id))
-		return true
-	})
-	return types.Ok(types.NewList(out))
+	return types.Ok(objectListFromScratch(func(ids []types.ObjID) []types.ObjID {
+		store.VisitRecycledObjects(0, func(id types.ObjID) bool {
+			ids = append(ids, id)
+			return true
+		})
+		return ids
+	}))
 }
 
 func builtinNextRecycledObject(ctx *Execution, args []types.Value) types.Result {
