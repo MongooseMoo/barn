@@ -349,7 +349,11 @@ func AppendListRows(dst, values []Value, width int) []Value {
 	if width <= 0 || len(values) < width {
 		return dst
 	}
-	headers := make([]sliceList, len(values)/width)
+	return appendRows(dst, make([]sliceList, len(values)/width), values, width)
+}
+
+// appendRows fills one header per row from consecutive runs of width values.
+func appendRows(dst []Value, headers []sliceList, values []Value, width int) []Value {
 	for i := range headers {
 		low, high := i*width, (i+1)*width
 		headers[i].elements = values[low:high:high]
@@ -357,6 +361,34 @@ func AppendListRows(dst, values []Value, width int) []Value {
 		dst = append(dst, listValue(&headers[i]))
 	}
 	return dst
+}
+
+// NewListOfRows returns a list holding one list per consecutive run of width
+// values (as AppendListRows builds them) followed by tail. It takes ownership
+// of values; when the spare capacity of values can hold the outer list's
+// elements they are stored there, so a caller that reserves it allocates the
+// values once. Every list header is allocated in one block.
+func NewListOfRows(values []Value, width int, tail ...Value) Value {
+	rows := 0
+	if width > 0 {
+		rows = len(values) / width
+	}
+	n := rows + len(tail)
+	if n == 0 {
+		return NewEmptyList()
+	}
+	elements := values[len(values):cap(values)]
+	if len(elements) >= n {
+		elements = elements[:0:n]
+	} else {
+		elements = make([]Value, 0, n)
+	}
+	headers := make([]sliceList, rows+1)
+	elements = appendRows(elements, headers[:rows], values, width)
+	outer := &headers[rows]
+	outer.elements = append(elements, tail...)
+	outer.proveShortFinalizable()
+	return listValue(outer)
 }
 
 // NewObjectList creates a list of numbered object values.
