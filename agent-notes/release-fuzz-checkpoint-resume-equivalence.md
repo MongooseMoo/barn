@@ -118,3 +118,7 @@ FuzzCheckpointResumeEquivalence jobs since; this PR does not change the
 harness for it.
 
 Fixes #1042
+
+## Seed inputs removed (team lead, 2026-12-18)
+
+CI's fuzz red-green check (scripts/fuzz_red_green.py:46-47) requires every input added under testdata/fuzz/ to fail on the base commit. These inputs pass on master, because master already fixed their bugs, so the check failed on PR #2370. They are removed from this branch: 2576f618eab8a1ef. The evidence above (bisect results, replays at the reported commits) stands without them.
