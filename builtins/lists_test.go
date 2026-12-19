@@ -22,7 +22,7 @@ func TestSetMembershipUsesFirstEqualValue(t *testing.T) {
 		args := []types.Value{list, needle}
 		wantAdd, wantRemove := list.Append(needle), list
 		for i, item := range items {
-			if item.Equal(needle) {
+			if types.PromotedEqual(needle, item, types.Value.Equal) {
 				wantAdd, wantRemove = list, list.DeleteAt(i+1)
 				break
 			}
@@ -208,5 +208,69 @@ func TestListsetUsesPendingListValueByteLimit(t *testing.T) {
 	result := admitTestBuiltin("listset", ctx, []types.Value{list, value, types.NewInt(1)})
 	if result.Flow != types.FlowException || result.Error != types.E_QUOTA {
 		t.Fatalf("listset over pending byte limit = flow %v error %v value %v, want E_QUOTA", result.Flow, result.Error, result.Val)
+	}
+}
+
+// TestEqualPromoteNumbers: Mongoose ToastStunt bf_equal (list.cc) calls
+// equality(a, b, 1), which compares a mixed int/float pair as doubles at any
+// depth (issue #2248). Mongoose production live eval:
+// {equal(1, 1.0), equal(true, 1), equal({1}, {1.0}), equal(["k" -> {1}], ["k" -> {1.0}])} => {1, 1, 1, 1}.
+func TestEqualPromoteNumbers(t *testing.T) {
+	strict := newTestExecution()
+	promote := newTestExecution()
+	promote.RuntimeOptions.PromoteNumbers = true
+	one, oneF := types.NewInt(1), types.NewFloat(1)
+	list := func(v ...types.Value) types.Value { return types.NewList(v) }
+	kmap := func(v types.Value) types.Value { return types.NewMap([][2]types.Value{{types.NewStr("k"), v}}) }
+	tests := []struct {
+		name          string
+		a, b          types.Value
+		strictWant    int64
+		promotingWant int64
+	}{
+		{"int float", one, oneF, 0, 1},
+		{"bool int", types.NewBool(true), one, 1, 1},
+		{"list", list(one), list(oneF), 0, 1},
+		{"map value", kmap(list(one)), kmap(list(oneF)), 0, 1},
+		{"map key", types.NewMap([][2]types.Value{{one, types.NewStr("x")}}), types.NewMap([][2]types.Value{{oneF, types.NewStr("x")}}), 0, 1},
+		{"unequal number", list(one), list(types.NewFloat(1.5)), 0, 0},
+		{"case still matters", list(one, types.NewStr("Ab")), list(oneF, types.NewStr("ab")), 0, 0},
+	}
+	for _, test := range tests {
+		for _, mode := range []struct {
+			ctx  *Execution
+			want int64
+		}{{strict, test.strictWant}, {promote, test.promotingWant}} {
+			got := admitTestBuiltin("equal", mode.ctx, []types.Value{test.a, test.b})
+			if !got.IsNormal() || got.Val.Int() != mode.want {
+				t.Errorf("%s promote=%v: equal(%v, %v) = %+v, want %d", test.name, mode.ctx.RuntimeOptions.PromoteNumbers, test.a, test.b, got, mode.want)
+			}
+		}
+	}
+}
+
+// TestSetMembershipPromoteNumbers: Mongoose ToastStunt setadd/setremove
+// (list.cc) find the value with ismember(value, list, 0), which uses
+// equality() and so compares a mixed int/float pair as doubles (issue #2248).
+func TestSetMembershipPromoteNumbers(t *testing.T) {
+	promote := newTestExecution()
+	promote.RuntimeOptions.PromoteNumbers = true
+	floats := types.NewList([]types.Value{types.NewFloat(1), types.NewList([]types.Value{types.NewFloat(2)})})
+	if got := admitTestBuiltin("setadd", promote, []types.Value{floats, types.NewInt(1)}); !got.IsNormal() || got.Val.String() != floats.String() {
+		t.Errorf("setadd({1.0, {2.0}}, 1) = %+v, want %v", got, floats)
+	}
+	nested := types.NewList([]types.Value{types.NewInt(2)})
+	if got := admitTestBuiltin("setremove", promote, []types.Value{floats, nested}); !got.IsNormal() || got.Val.String() != "{1.0}" {
+		t.Errorf("setremove({1.0, {2.0}}, {2}) = %+v, want {1.0}", got)
+	}
+	if got := admitTestBuiltin("is_member", promote, []types.Value{nested, floats}); !got.IsNormal() || got.Val.Int() != 2 {
+		t.Errorf("is_member({2}, {1.0, {2.0}}) = %+v, want 2", got)
+	}
+	if got := admitTestBuiltin("all_members", promote, []types.Value{types.NewInt(1), types.NewList([]types.Value{types.NewFloat(1), types.NewInt(2), types.NewInt(1)})}); !got.IsNormal() || got.Val.String() != "{1, 3}" {
+		t.Errorf("all_members(1, {1.0, 2, 1}) = %+v, want {1, 3}", got)
+	}
+	strict := newTestExecution()
+	if got := admitTestBuiltin("setadd", strict, []types.Value{floats, types.NewInt(1)}); !got.IsNormal() || got.Val.Len() != 3 {
+		t.Errorf("strict setadd({1.0, {2.0}}, 1) = %+v, want three elements", got)
 	}
 }

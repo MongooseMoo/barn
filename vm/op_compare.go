@@ -12,15 +12,7 @@ import (
 func (vm *VM) executeEq() error {
 	b := vm.Pop()
 	a := vm.Pop()
-	if eq, ok := vm.promoteNumericEqual(a, b); ok {
-		if eq {
-			vm.Push(types.NewInt(1))
-		} else {
-			vm.Push(types.NewInt(0))
-		}
-		return nil
-	}
-	if a.Equal(b) {
+	if vm.valuesEqual(a, b) {
 		vm.Push(types.NewInt(1))
 	} else {
 		vm.Push(types.NewInt(0))
@@ -31,15 +23,7 @@ func (vm *VM) executeEq() error {
 func (vm *VM) executeNe() error {
 	b := vm.Pop()
 	a := vm.Pop()
-	if eq, ok := vm.promoteNumericEqual(a, b); ok {
-		if eq {
-			vm.Push(types.NewInt(0))
-		} else {
-			vm.Push(types.NewInt(1))
-		}
-		return nil
-	}
-	if !a.Equal(b) {
+	if !vm.valuesEqual(a, b) {
 		vm.Push(types.NewInt(1))
 	} else {
 		vm.Push(types.NewInt(0))
@@ -139,23 +123,9 @@ func (vm *VM) listIndex(element, list types.Value) int {
 		if element.Type() == types.TYPE_STR {
 			return list.ListIndexOfString(element.Str(), false)
 		}
-		for i, item := range items {
-			if element.Equal(item) {
-				return i + 1
-			}
-		}
-		return 0
 	}
 	for i, item := range items {
-		// PROMOTE_NUMBERS: mixed int/float membership compares as doubles
-		// (mongoose utils.cc coercion; `1 in {1.0}` is 1 under promote).
-		if eq, handled := vm.promoteNumericEqual(element, item); handled {
-			if eq {
-				return i + 1
-			}
-			continue
-		}
-		if element.Equal(item) {
+		if vm.valuesEqual(element, item) {
 			return i + 1
 		}
 	}
@@ -197,15 +167,7 @@ func (vm *VM) executeIn() error {
 			})
 		}
 		for i, pair := range pairs {
-			// PROMOTE_NUMBERS: mixed int/float values also match (see LIST case).
-			if eq, handled := vm.promoteNumericEqual(element, pair[1]); handled {
-				if eq {
-					vm.Push(types.NewInt(int64(i + 1)))
-					return nil
-				}
-				continue
-			}
-			if pair[1].Equal(element) {
+			if vm.valuesEqual(pair[1], element) {
 				vm.Push(types.NewInt(int64(i + 1)))
 				return nil
 			}
@@ -217,25 +179,14 @@ func (vm *VM) executeIn() error {
 	return typeMismatchError(collection.Type(), types.TYPE_LIST, types.TYPE_MAP)
 }
 
-// promoteNumericEqual implements PROMOTE_NUMBERS == / != semantics (do_equals):
-// when enabled and the operands are a mixed int/float pair, they are compared as
-// doubles. The second return is false (not handled) when promotion is off or the
-// operands are not a mixed int/float pair, so the caller falls back to a.Equal(b).
-func (vm *VM) promoteNumericEqual(a, b types.Value) (equal bool, handled bool) {
-	if !vm.promoting() {
-		return false, false
+// valuesEqual is MOO == (Toast equality() with case_matters 0). Under
+// PROMOTE_NUMBERS a mixed int/float pair compares as doubles at any depth
+// (types.PromotedEqual).
+func (vm *VM) valuesEqual(a, b types.Value) bool {
+	if vm.promoting() {
+		return types.PromotedEqual(a, b, types.Value.Equal)
 	}
-	aIsInt := a.Type() == types.TYPE_INT
-	bIsInt := b.Type() == types.TYPE_INT
-	aIsFloat := a.Type() == types.TYPE_FLOAT
-	bIsFloat := b.Type() == types.TYPE_FLOAT
-	mixed := (aIsInt && bIsFloat) || (aIsFloat && bIsInt)
-	if !mixed {
-		return false, false
-	}
-	af, _ := numericToFloat(a)
-	bf, _ := numericToFloat(b)
-	return af == bf, true
+	return a.Equal(b)
 }
 
 // Helper function to compare values. When promote is true (PROMOTE_NUMBERS),
