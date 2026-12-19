@@ -299,6 +299,16 @@ func conflictDiagLines(d dbstore.ConflictDiag) []string {
 		lines = append(lines, fmt.Sprintf("      read   at=%s lost=%d mean_read_tick=%.0f mean_loss_tick=%.0f",
 			siteStr(r.Site), r.Lost, float64(r.ReadTicks)/float64(r.Lost), float64(r.LossTicks)/float64(r.Lost)))
 	}
+	for _, f := range d.Fields {
+		field := f.Field
+		if field == "" {
+			field = "(whole image)"
+		}
+		lines = append(lines, fmt.Sprintf("      field class=#%d %s lost=%d", f.Class, field, f.Lost))
+	}
+	if d.OtherFields > 0 {
+		lines = append(lines, fmt.Sprintf("      field other=%d", d.OtherFields))
+	}
 	return lines
 }
 

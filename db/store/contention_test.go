@@ -214,3 +214,55 @@ func BenchmarkContentionObserver(b *testing.B) {
 		})
 	}
 }
+
+// A WAIF key's census row names who rewrote it, where the loser read it, and
+// the class and field that changed, as a property key's row does.
+func TestConflictDiagWAIFKeyNamesWriterReadSiteAndField(t *testing.T) {
+	for _, field := range []string{"n", ""} {
+		t.Run("field="+field, func(t *testing.T) {
+			s := atomicityFixture(t, 2)
+			s.SetConflictCensusTracking(true)
+			w := types.NewWaif(0, 0).SetProperty("n", types.NewInt(5))
+			a, b := s.BeginSnapshot(0), s.BeginSnapshot(0)
+			defer a.Release()
+			defer b.Release()
+			a.SetConflictLabel(100, "say")
+			a.SetConflictSiteFunc((&stubSite{site: ConflictSite{Obj: 7, Verb: "hear", Line: 15}}).fn)
+			b.SetConflictLabel(11, "wake")
+			b.SetConflictSiteFunc((&stubSite{site: ConflictSite{Obj: 11, Verb: "update", Line: 29}}).fn)
+			if field == "" {
+				_, ec := a.WaifProperties(w)
+				requireNone(t, "whole", ec)
+			} else {
+				waifNumber(t, a, w, 5)
+			}
+			mustSet(t, a, 1, "n", 1)
+			requireNone(t, "stage", b.SetWaifProperty(w, "n", types.NewInt(7)))
+			mustCommit(t, b)
+			if a.Commit() != types.E_INVARG || !a.ValidationFailed() {
+				t.Fatal("missing loss")
+			}
+			var row *ConflictCount
+			census := s.ConflictCensus()
+			for i := range census.Keys {
+				if census.Keys[i].Kind == ConflictWaif {
+					row = &census.Keys[i]
+				}
+			}
+			if row == nil {
+				t.Fatalf("no WAIF key in %+v", census.Keys)
+			}
+			d := row.Diag
+			if d.UnknownWriters != 0 || len(d.Writers) != 1 || d.Writers[0].Label != (ConflictLabel{Obj: 11, Verb: "wake"}) ||
+				d.Writers[0].Site != (ConflictSite{Obj: 11, Verb: "update", Line: 29}) {
+				t.Fatalf("writer not named: %+v", d)
+			}
+			if d.UnknownReadSites != 0 || len(d.ReadSites) != 1 || d.ReadSites[0].Site != (ConflictSite{Obj: 7, Verb: "hear", Line: 15}) {
+				t.Fatalf("read site not named: %+v", d)
+			}
+			if len(d.Fields) != 1 || d.Fields[0] != (ConflictFieldCount{Class: w.Class(), Field: field, Lost: 1}) {
+				t.Fatalf("class and field not named: %+v", d.Fields)
+			}
+		})
+	}
+}

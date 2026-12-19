@@ -14,9 +14,9 @@ import (
 // All of it is recorded only with census tracking on (SetConflictCensusTracking):
 // a transaction begun with tracking on carries a txnConflictDiag, and every
 // recording site tests for it, so with tracking off the cost is one nil test
-// at each site and a StoreTxn one pointer larger. Writer, read site and value
-// are recorded for property and map-key conflicts only; wasted ticks for every
-// kind.
+// at each site and a StoreTxn one pointer larger. Value comparison is recorded
+// for property and map-key conflicts only; writer, read site and wasted ticks
+// for every kind, a WAIF key's writer and read site per field (contention.go).
 //
 //   - Writer: a transaction records, per property slot it stages a value for,
 //     the site of its latest staging of that slot. At publication the store
@@ -79,6 +79,14 @@ type ConflictReadSiteCount struct {
 	LossTicks int64
 }
 
+// ConflictFieldCount is the losses on a WAIF key at one class and field. An
+// empty Field is a loss on the WAIF's whole image or its structure.
+type ConflictFieldCount struct {
+	Class types.ObjID
+	Field string
+	Lost  uint64
+}
+
 // ConflictDiag is what tracking records about a key's losses. Writers and
 // ReadSites hold the first maxConflictSites writers and read sites, most losses
 // first; Other* count the losses beyond them and Unknown* the losses for which
@@ -91,6 +99,8 @@ type ConflictReadSiteCount struct {
 // OtherWriters (the first maxConflictSites of them). Degraded counts the losses
 // whose read was a keyed map read made whole, by the path that made it whole,
 // and RenewedThenLost the losses on a slot a hot-read renewal had re-read.
+// Fields names, for a WAIF key, the class and field of the first
+// maxConflictSites losses, most losses first; OtherFields counts the rest.
 type ConflictDiag struct {
 	Writers          []ConflictWriterCount
 	OtherWriters     uint64
@@ -106,6 +116,8 @@ type ConflictDiag struct {
 	WastedTicks      int64
 	DetectedLosses   uint64
 	SavableTicks     int64
+	Fields           []ConflictFieldCount
+	OtherFields      uint64
 }
 
 const (
@@ -603,20 +615,25 @@ func (tx *StoreTxn) addDiagLocked(census *conflictCensus, count *ConflictCount, 
 		if ring := census.writers[key]; ring != nil && c.diag.rewriteKnown {
 			writer, writerFound = ring.find(c.diag.rewriteVersion)
 		}
-		if writerFound {
-			d.addWriter(writer)
-		} else {
-			d.UnknownWriters++
-		}
 		read, readFound = tx.diag.readSites[key]
-		if readFound {
-			d.addReadSite(read.site, read.ticks, lossTicks)
-		} else {
-			d.UnknownReadSites++
-		}
 		if _, ok := tx.diag.renewed[key]; ok {
 			d.RenewedThenLost++
 		}
+	} else {
+		writer, writerFound, read, readFound = tx.resourceConflictLocked(c)
+		if x := c.diag.detail; x != nil && c.Kind == ConflictWaif {
+			d.addField(x.class, x.field)
+		}
+	}
+	if writerFound {
+		d.addWriter(writer)
+	} else {
+		d.UnknownWriters++
+	}
+	if readFound {
+		d.addReadSite(read.site, read.ticks, lossTicks)
+	} else {
+		d.UnknownReadSites++
 	}
 	key := propertyReadKey{objID: c.ObjID, name: c.Name}
 	if len(tx.diag.pending) < maxConflictPaths {
@@ -658,6 +675,20 @@ func (d *ConflictDiag) addOtherWriterRoot(label ConflictLabel) {
 	}
 }
 
+func (d *ConflictDiag) addField(class types.ObjID, field string) {
+	for i := range d.Fields {
+		if f := &d.Fields[i]; f.Class == class && f.Field == field {
+			f.Lost++
+			return
+		}
+	}
+	if len(d.Fields) >= maxConflictSites {
+		d.OtherFields++
+		return
+	}
+	d.Fields = append(d.Fields, ConflictFieldCount{Class: class, Field: field, Lost: 1})
+}
+
 func (d *ConflictDiag) addReadSite(site ConflictSite, readTicks, lossTicks int64) {
 	for i := range d.ReadSites {
 		if r := &d.ReadSites[i]; r.Site == site {
@@ -690,6 +721,10 @@ func (d ConflictDiag) snapshot() ConflictDiag {
 	out.ReadSites = slices.Clone(d.ReadSites)
 	slices.SortFunc(out.ReadSites, func(a, b ConflictReadSiteCount) int {
 		return cmp.Or(cmp.Compare(b.Lost, a.Lost), compareSite(a.Site, b.Site))
+	})
+	out.Fields = slices.Clone(d.Fields)
+	slices.SortFunc(out.Fields, func(a, b ConflictFieldCount) int {
+		return cmp.Or(cmp.Compare(b.Lost, a.Lost), cmp.Compare(a.Class, b.Class), cmp.Compare(a.Field, b.Field))
 	})
 	out.OtherWriterRoots = slices.Clone(d.OtherWriterRoots)
 	slices.SortFunc(out.OtherWriterRoots, func(a, b ConflictLabelCount) int {
