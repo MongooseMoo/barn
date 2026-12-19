@@ -447,7 +447,15 @@ class ExclusionTests(unittest.TestCase):
                          "verb_cache_stats(): engine cache")
         self.assertIsNone(exclusion("return encode_binary(65);"))
         self.assertIsNone(exclusion('return pcre_match("abc", "b");'))
-        self.assertIsNone(exclusion("return function_info();"))
+        self.assertIsNone(exclusion('return function_info("abs");'))
+
+    def test_builtin_catalog(self):
+        # #2205: the zero-argument catalog lists Barn's extra builtins; one
+        # named builtin's descriptor is still compared.
+        self.assertEqual(exclusion("return function_info();"), "function_info(): builtin catalog")
+        self.assertEqual(exclusion("x = function_info( ), sqllog;"), "function_info(): builtin catalog")
+        self.assertIsNone(exclusion('return function_info("abs");'))
+        self.assertIsNone(exclusion("return #0:function_info();"))
 
     def test_plain_program_and_lookalike_names(self):
         self.assertIsNone(exclusion("x = {0..0}; return x[1];"))

@@ -166,6 +166,12 @@ HOST_ERROR_DETAIL_CALL = re.compile(
     r"\b(?:call_function|curl|file_\w+|listen|open_network_connection|pcre_\w+|sqlite_\w+)\s*\(",
     re.IGNORECASE,
 )
+# function_info() with no argument lists every builtin the engine registers.
+# Barn registers builtins stock Toast lacks (exclusion's oracle_missing: parse_ast,
+# spellcheck, wasm_* ...) and lists them by name, where Toast lists its own in
+# registration order (issues #1144, #2205), so the catalog differs by design.
+# function_info("name") describes one builtin and stays compared.
+CATALOG_CALL = re.compile(r"(?<![:\w$])function_info\s*\(\s*\)")
 # fork returns a task id; $server_options changes the preamble's bounds.
 WORD_RE = re.compile(r"\b(fork|server_options)\b")
 # Every builtin an engine registers, as one input line (without Toast's ";;").
@@ -270,6 +276,8 @@ def exclusion(source: str, oracle_missing: re.Pattern | None = None) -> str | No
     m = oracle_missing.search(source) if oracle_missing else None
     if m:
         return f"{m.group(1)}(): not a builtin of the Toast oracle"
+    if CATALOG_CALL.search(source):
+        return "function_info(): builtin catalog"
     m = WORD_RE.search(source)
     if m:
         return m.group(1)
