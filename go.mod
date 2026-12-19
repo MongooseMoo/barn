@@ -1,6 +1,6 @@
 module github.com/MongooseMoo/barn
 
-go 1.27.1
+go 1.27.2
 
 require (
 	github.com/beorn7/perks v1.0.1 // indirect
@@ -17,6 +17,7 @@ require (
 	github.com/prometheus/common v0.66.1 // indirect
 	github.com/prometheus/procfs v0.16.1 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
+	github.com/usbarmory/tamago v1.27.5 // indirect
 	go.yaml.in/yaml/v2 v2.4.2 // indirect
 	google.golang.org/protobuf v1.36.8 // indirect
 	modernc.org/mathutil v1.7.1 // indirect

@@ -21,13 +21,7 @@ type sessionRuntime struct {
 		nextID  int64
 		handles map[int64]*mooFileHandle
 	}
-	sqlite struct {
-		openMu  sync.Mutex // serializes opens and coordinates with session shutdown
-		mu      sync.Mutex
-		nextID  int64
-		handles map[int64]*sqliteHandle
-		order   sqliteHandleOrder
-	}
+	sqlite  sqliteSession
 	recycle struct {
 		mu  sync.Mutex
 		ids map[types.ObjID]int
@@ -71,7 +65,7 @@ type wasmSessionState struct {
 func newSessionRuntime() *sessionRuntime {
 	s := &sessionRuntime{wasm: &wasmSessionState{}}
 	s.files.nextID, s.files.handles = 1, make(map[int64]*mooFileHandle)
-	s.sqlite.nextID, s.sqlite.handles = 1, make(map[int64]*sqliteHandle)
+	s.sqlite.init()
 	s.recycle.ids = make(map[types.ObjID]int)
 	s.connectionOptions.byConnection = make(map[int64]map[string]types.Value)
 	s.heldCommands.byPlayer = make(map[types.ObjID][]string)
@@ -114,29 +108,7 @@ func (s *Session) Close() error {
 		}
 	}
 
-	r.runtime.sqlite.openMu.Lock()
-	r.runtime.sqlite.mu.Lock()
-	handles := r.runtime.sqlite.handles
-	r.runtime.sqlite.handles = make(map[int64]*sqliteHandle)
-	r.runtime.sqlite.order.list = nil
-	r.runtime.sqlite.nextID = 1
-	r.runtime.sqlite.mu.Unlock()
-	r.runtime.sqlite.openMu.Unlock()
-	for _, h := range handles {
-		h.mu.Lock()
-		if !h.closed {
-			sqliteInterruptLocked(h)
-		}
-		h.closed = true
-		h.cond.Broadcast()
-		for h.activeOps > 0 {
-			h.cond.Wait()
-		}
-		h.mu.Unlock()
-		if err := closeSQLiteConnection(h); err != nil {
-			closeErrors = append(closeErrors, err)
-		}
-	}
+	closeErrors = append(closeErrors, r.runtime.sqlite.close()...)
 
 	r.runtime.recycle.mu.Lock()
 	r.runtime.recycle.ids = make(map[types.ObjID]int)
