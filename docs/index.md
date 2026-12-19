@@ -16,6 +16,7 @@ running a server and the command-line tools.
 - [WASM builtins](wasm-builtins.md): adding builtins as WebAssembly components
 - [Going back to ToastStunt](going-back-to-toast.md)
 - [Profile-guided builds](pgo.md)
+- [Bare-metal Barn](bare-metal.md): building for TamaGo and booting under QEMU
 
 ## How Barn is checked
 

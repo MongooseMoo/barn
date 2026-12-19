@@ -6,7 +6,7 @@ Plan: Q 2026-12-18: "can we make this actuall production-worthy and get it merge
 - [x] Listen on 0.0.0.0 under the go-net stack: `--listen tcp://0.0.0.0:7777` in the VM — Done when a client connects through it | Evidence: go.mod replace github.com/usbarmory/go-net => github.com/ctoth/go-net v0.0.0-20261219070310-8627bbece448 (the go-net#11 commit); no GOWORK; console "listening port=7777", debug and operator endpoints listening on 127.0.0.1; client {1, 3} through Barn's default listener and through --listen tcp://0.0.0.0:7777
 - [x] OS-dependent builtins (sqlite, exec, memory_usage, fileio) give defined MOO results on bare metal: `eval` probes in the VM — Done when each returns a value or MOO error and none crashes the VM | Evidence: VM probes (try/except): exec → E_INVARG "Does not exist"; sqlite_open → compile error "Unknown built-in function"; memory_usage → E_FILE (no /proc, as Toast); file_list("")/file_mkdir → E_FILE (no files dir); getenv → 0; dump_database → 0 with "checkpoint complete" after checkpoint_lock_tamago.go (was "lock checkpoint ... unsupported operation"); server_log → 0; ftime → float; open_network_connection("10.0.2.2", 80) → #-3; VM alive after all
 - [x] CI smoke job (Q 2026-12-19 chose "Smoke now, suite later"): ci.yml job `bare-metal` runs `make build-tamago` and `scripts/barn-microvm-smoke.sh` — Done when the smoke passes locally under TCG, fails on a bad image, and actionlint passes | Evidence: make build-tamago (documented -ldflags "-T 0x10010000 -R 0x1000") built; smoke passed 3/3 under TCG 1 CPU and 1/1 under SMP=2 (login, eval {3, ...}, time() > 1700000000, dump_database 0 + "checkpoint complete"); junk image → "QEMU exited before Barn listened", exit 1; actionlint v1.7.12 on ci.yml exit 0
-- [ ] Operator documentation for this PR: `docs/bare-metal.md` — Done when build, boot, inputs, clock, network and limits are written from what was run
+- [x] Operator documentation for this PR: `docs/bare-metal.md` — Done when build, boot, inputs, clock, network and limits are written from what was run | Evidence: docs/bare-metal.md (linked from README and docs/index.md); every limit observed on this branch: probes (exec E_INVARG, sqlite compile error, memory_usage E_FILE), checkpoint, listener fix, shutdown() hang reproduced and fixed with the overlay; WSL SMP hang and mongoose.world KVM pass from the spike records
 - [ ] PR to master with merge queued, the bare-metal job green: `gh pr create` then `gh pr merge --auto` — Done when the PR is merged
 - [ ] CI job: tamago build, QEMU boot and managed conformance against the VM: `gh pr checks <n>` — Done when the job is green on the PR
 - [ ] Operator documentation: `docs/bare-metal.md` — Done when build, boot, inputs and limits are written from what was run
@@ -61,6 +61,15 @@ Earlier history: master's `agent-notes/notes-bare-metal-barn.md`; spike branch
   runners uses TCG for multi-CPU boots.
 
 ## Surprises
+- shutdown() never finishes on bare metal (2026-12-19): after Barn closes its listener, Accept returns
+  "accept tcp :7777: endpoint is in invalid state" (gVisor gonet wraps the endpoint error with
+  errors.New), not net.ErrClosed, so server/connection_manager.go:356 retries forever. The layer
+  that owes net.ErrClosed is tamago-go's src/net/net_tamago.go netFD (accept/Read/Write pass errors
+  through; Close records nothing). Go fixed the same contract break for js/wasm in its netFD
+  (golang/go#50216; net_fake.go returns ErrClosed after close). Patched net_tamago.go (closed
+  atomic.Bool; ErrClosed after Close) via go build -overlay: shutdown() → "shutdown complete", final
+  checkpoint, QEMU exit 0. Patch: scratchpad ov/net_tamago.go; upstream PR to usbarmory/tamago-go
+  needs Q's order.
 - Managed conformance needs guest→host files (2026-12-19): the harness refuses to run without the
   admission test, which reads the profile manifest Barn writes to {manifest} (a host path) before
   the port opens (internal/app/app.go:411-427; harness server.py:419,458). Restart tests read
