@@ -77,7 +77,7 @@ jobs:
         run: go vet ./...
 
       - name: Install staticcheck
-        run: go install honnef.co/go/tools/cmd/staticcheck@v0.8.1
+        run: go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
 
       - name: Staticcheck
         run: staticcheck ./...
@@ -626,9 +626,54 @@ jobs:
             exit 1
           fi
 
+  # Bare-metal Barn (GOOS=tamago, docs/bare-metal.md): build the microvm image
+  # and boot it under QEMU's software emulation. GitHub-hosted for every event:
+  # the barn-ci guests have no QEMU, and the WSL runner user cannot install it.
+  bare-metal:
+    name: Bare-metal boot
+    needs: tested
+    if: needs.tested.outputs.hit != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TAMAGO_GO_RELEASE: tamago-go1.27.5
+      TAMAGO_GO_SHA256: b00faf20f962e336f638afa0ceff488867462f9cc0b2058d7a74f34e2a554deb
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install QEMU
+        run: bash scripts/install-ci-packages.sh qemu-system-x86
+
+      - name: Install the tamago-go toolchain
+        run: |
+          archive="$RUNNER_TEMP/$TAMAGO_GO_RELEASE.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" "https://github.com/usbarmory/tamago-go/releases/download/$TAMAGO_GO_RELEASE/$TAMAGO_GO_RELEASE.linux-amd64.tar.gz"
+          echo "$TAMAGO_GO_SHA256  $archive" | sha256sum -c -
+          tar -C "$RUNNER_TEMP" -xzf "$archive"
+          echo "TAMAGO=$RUNNER_TEMP/usr/local/tamago-go/bin/go" >> "$GITHUB_ENV"
+
+      - name: Build the bare-metal image
+        run: make build-tamago TAMAGO="$TAMAGO"
+
+      - name: Checkout moo-conformance-tests
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          repository: MongooseMoo/moo-conformance-tests
+          ref: ${{ needs.tested.outputs.suite }}
+          path: moo-conformance-tests
+
+      - name: Boot Test.db
+        env:
+          ACCEL: -accel tcg,thread=multi -cpu max
+        run: bash scripts/barn-microvm-smoke.sh bin/barn-tamago moo-conformance-tests/src/moo_conformance/_db/Test.db
+
   record:
     name: Record pass
-    needs: [tested, go, conformance, cross-engine]
+    needs: [tested, go, conformance, cross-engine, bare-metal]
     runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || vars.GATE_RUNNER_LABELS || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

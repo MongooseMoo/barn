@@ -228,6 +228,7 @@ the agents follow.
 - [`docs/operator-http.md`](docs/operator-http.md): Prometheus metrics, health probes, and the debug routes and counters
 - [`docs/workload-diagnostics.md`](docs/workload-diagnostics.md): diagnosing slow or failing workloads
 - [`docs/pgo.md`](docs/pgo.md): the profile-guided build and how to refresh it
+- [`docs/bare-metal.md`](docs/bare-metal.md): building Barn for bare metal (TamaGo) and booting it under QEMU
 - [LambdaMOO Programmer's Manual](https://www.hayseed.net/MOO/manuals/ProgrammersManual.html)
 
 ## License
