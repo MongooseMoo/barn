@@ -7,11 +7,14 @@ import (
 
 // InputEvent represents a line of input, or a disconnect, from a connection.
 type InputEvent struct {
-	ConnID       int64
-	Player       types.ObjID
-	Line         string
-	IsOutOfBand  bool
-	AtFront      bool
+	ConnID      int64
+	Player      types.ObjID
+	Line        string
+	IsOutOfBand bool
+	AtFront     bool
+	// Forced marks a force_input() line: Toast enqueues it without the
+	// flush-command check (tasks.cc bf_force_input).
+	Forced       bool
 	IsDisconnect bool
 	IsTimeout    bool
 	UserHook     string
