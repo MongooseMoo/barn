@@ -6,7 +6,7 @@ Plan: "fix MongooseMoo/barn issue #1950 (server: binary-mode socket input is hij
 - [x] Failing Go tests first `go test ./server -run 'TestBinaryInputKeepsOutOfBandAndQuotePrefixes$|TestBinaryChunkMatchingFlushCommandFlushes$' -count=1`, Done when both fail on unfixed code | Evidence: "command received \"oob:#$#hello\"", "binary flush chunk produced \"I couldn't understand that.\""
 - [x] Smallest fix, then gofmt, vet and tests of changed packages `gofmt -l ...; go vet ./server ./command; go test ./server ./command -count=1`, Done when all pass | Evidence: gofmt empty after gofmt -w command/input.go; "ok github.com/MongooseMoo/barn/server 21.305s", "ok github.com/MongooseMoo/barn/command 0.431s"
 - [x] Barn-green on the managed harness `make conformance-k BIN=/root/rel1950-bin-fix K=binary_mode_input_keeps_out_of_band_and_quote_prefixes`, Done when 2 passed | Evidence: "2 passed, 14934 deselected, 1 warning in 278.84s"
-- [ ] Commit Barn with named paths `git -C C:/Users/Q/barn-work/rel-1950 commit`, Done when the commit exists on release/issue-1950 | Evidence: commit "Treat binary-mode input as binary, not out-of-band or quoted" on release/issue-1950
+- [x] Commit Barn with named paths `git -C C:/Users/Q/barn-work/rel-1950 commit`, Done when the commit exists on release/issue-1950 | Evidence: commit exists on release/issue-1950, "Treat binary-mode input as binary, not out-of-band or quoted" on release/issue-1950
 
 # Release issue 1950: binary-mode input is TASK_BINARY
 
@@ -88,4 +88,5 @@ Fixes #1950
 
 ## Next step
 
+All local work is committed (Barn branch release/issue-1950, suite branch release/barn-issue-1950).
 Push and PR only when ordered; the conformance-suite branch lands with it.
