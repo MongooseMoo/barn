@@ -42,6 +42,11 @@ fixed inside this repository.
     1a3f23ebb549e02ccf5341668425118fcdc935b977096add87bc2a8ef29d408e.
   - JUnit: /root/rel986/toast.xml, /root/rel986/barn.xml (WSL Debian).
 
+- Resumed 2026-12-18 after a session restart: origin/master moved to
+  9b7b687e; `git diff --stat dcc15779 origin/master` over builtins/sqlite.go,
+  builtins/sqlite_raw.go, builtins/sqlite_handle_order.go, internal/floattext
+  and go.mod is empty, so the results above still hold for current master.
+
 ### What remains: effective SQLite bind-variable limit
 
 - `go run ./cmd/moo -e 'set_thread_mode(0); db = sqlite_open(":memory:"); return {sqlite_limit(db, "LIMIT_VARIABLE_NUMBER", -1), sqlite_query(db, "SELECT typeof(?32766)"), sqlite_query(db, "SELECT typeof(?32767)")};'`
