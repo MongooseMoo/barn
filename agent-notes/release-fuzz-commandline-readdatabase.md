@@ -48,6 +48,9 @@ What ended it: no hang in either target has been reported since 2026-11-11 (the 
 
 ## Next step
 
+Resumed 2026-12-18 after restart: commit present on branch, worktree clean; both seed corpora re-run at HEAD, ok.
+
+
 None in Barn. The lead may close #761 and #765 with the PR below.
 
 ## PR draft
