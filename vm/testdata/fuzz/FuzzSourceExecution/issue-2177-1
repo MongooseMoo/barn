@@ -1,0 +1,2 @@
+go test fuzz v1
+string("n = 1;; for x in [1..n] t = t + x; endfor rett / 1;")
