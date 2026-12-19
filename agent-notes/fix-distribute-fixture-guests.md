@@ -1,6 +1,6 @@
 Plan: "yup, your ordering. take care of the stuff you can/should take care of, subagents for the rest"; Q 2026-12-18 on the deleted mongoose.world guests: "only add one"
 - [x] Drop barn-ci-06 from GUESTS and the docstring (`python scripts/distribute_fixture.py check`). Done when check reports the pinned fixture on every host. | Evidence: check printed "mongoose.db.new.2026-12-06T0050 (pinned by master): on every host" after sync installed it on barn-ci-05
-- [ ] Publish (`git push`, `gh pr create`, `gh pr merge --auto`). Done when the PR shows auto-merge enabled.
+- [x] Publish (`git push`, `gh pr create`, `gh pr merge --auto`). Done when the PR shows auto-merge enabled. | Evidence: PR #2384 opened with auto-merge enabled
 
 # Fixture distribution after the barn-ci-06 guest was retired
 
