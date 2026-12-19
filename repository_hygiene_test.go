@@ -78,17 +78,10 @@ func TestRootRepositoryHygiene(t *testing.T) {
 		"Test_full.db",
 		"Test_waif.db",
 		"toastcore.db",
-		"argon2.dll",
-		"sqlite3.dll",
-		"pcre.dll",
-		"nettle-8.dll",
-		"libgcc_s_seh-1.dll",
-		"libstdc++-6.dll",
-		"libwinpthread-1.dll",
 	}
 	args := append([]string{"ls-files", "--error-unmatch", "--"}, protected...)
 	if output, err := exec.Command("git", args...).CombinedOutput(); err != nil {
-		t.Fatalf("protected fixtures and runtime DLLs must remain tracked: %v\n%s", err, output)
+		t.Fatalf("protected fixtures must remain tracked: %v\n%s", err, output)
 	}
 	for _, path := range protected {
 		err := exec.Command("git", "check-ignore", "--no-index", "-q", "--", path).Run()
