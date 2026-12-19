@@ -5,7 +5,8 @@
 # usage: scripts/barn-microvm.sh IMAGE DB HOST_PORT [BARN_SERVE_ARGS...]
 #
 # DB reaches the guest through QEMU's fw_cfg device as /db/<basename>, and Barn's
-# arguments through the kernel command line. QEMU runs in the foreground with the
+# arguments through the kernel command line. Barn listens on its default port,
+# 7777, on every guest interface. QEMU runs in the foreground with the
 # serial console on stdout, so stopping this script stops the machine.
 #
 # Environment:
@@ -40,4 +41,4 @@ exec qemu-system-x86_64 \
 	-netdev "user,id=net0,hostfwd=tcp:127.0.0.1:$host_port-10.0.2.15:$guest_port" \
 	-fw_cfg "name=opt/barn$guest_db,file=$db" \
 	-kernel "$image" \
-	-append "serve --db $guest_db --listen tcp://10.0.2.15:$guest_port $*"
+	-append "serve --db $guest_db $*"

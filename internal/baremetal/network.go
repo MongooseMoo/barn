@@ -19,7 +19,12 @@ import (
 const irqVector = 32
 
 // startNetwork brings up the microvm board's first virtio-net device with a
-// gVisor TCP/IP stack and points package net at it. addr is CIDR notation.
+// gVisor TCP/IP stack, plus a loopback interface, and points package net at
+// it. addr is CIDR notation.
+//
+// Listen on all interfaces with an empty host (":7777", Barn's default): go-net
+// passes "0.0.0.0" to gVisor as a local address, which gVisor rejects with
+// "bad local address".
 func startNetwork(addr, gateway string) (mac string, err error) {
 	dev := &vnet.Net{
 		Transport:    &virtio.MMIO{Base: microvm.VIRTIO_NET0_BASE},
@@ -32,12 +37,14 @@ func startNetwork(addr, gateway string) (mac string, err error) {
 	}
 	config := dev.Config()
 	mac = net.HardwareAddr(config.MAC[:]).String()
-	iface := &gnet.Interface{
-		NetworkDevice: dev,
-		Stack:         gnet.NewGVisorStack(gnet.NICID),
-	}
+	stack := gnet.NewGVisorStack(gnet.NICID)
+	iface := &gnet.Interface{NetworkDevice: dev, Stack: stack}
 	if err := iface.Init(addr, mac, gateway); err != nil {
 		return "", fmt.Errorf("initialize TCP/IP stack: %w", err)
+	}
+	// Barn's debug and operator endpoints listen on 127.0.0.1.
+	if err := stack.EnableLoopback(); err != nil {
+		return "", fmt.Errorf("enable loopback: %w", err)
 	}
 	iface.HandleStackErr = func(err error, tx bool) {
 		slog.Warn("network stack error", slog.Bool("transmit", tx), slog.String("err", err.Error()))
