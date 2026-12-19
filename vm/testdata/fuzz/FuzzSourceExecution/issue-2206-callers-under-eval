@@ -1,0 +1,2 @@
+go test fuzz v1
+string("n = 3;\nf = 2.25;\ns = \"\";\nl = {255, 255, \"$$\\\"\"};\nm = [\"ae\" -> 18446744073709551615, 1 -> \"e\"];\no = #2;\n9223372036854775807;\nreturn callers();\nwhile (chparents(9223372036854775807, {n})[n..n])\nendwhile\nn;\nn;")
