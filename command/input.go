@@ -7,10 +7,13 @@ import (
 
 // InputEvent represents a line of input, or a disconnect, from a connection.
 type InputEvent struct {
-	ConnID       int64
-	Player       types.ObjID
-	Line         string
-	IsOutOfBand  bool
+	ConnID      int64
+	Player      types.ObjID
+	Line        string
+	IsOutOfBand bool
+	// IsBinary marks input read while the connection was binary (Toast
+	// TASK_BINARY): no out-of-band dispatch and no "#$\"" unquoting.
+	IsBinary     bool
 	AtFront      bool
 	IsDisconnect bool
 	IsTimeout    bool
