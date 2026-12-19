@@ -303,8 +303,10 @@ func builtinToobj(ctx *Execution, args []types.Value) types.Result {
 // builtinEqual tests deep equality of two values
 // equal(val1, val2) -> bool
 // For maps, this is case-SENSITIVE (unlike == operator)
+// Under PROMOTE_NUMBERS a mixed int/float pair compares as doubles at any
+// depth (Mongoose ToastStunt bf_equal calls equality(a, b, 1)).
 func builtinEqual(ctx *Execution, args []types.Value) types.Result {
-	if strictEqual(args[0], args[1]) {
+	if promotingEqual(ctx, args[0], args[1], strictEqual) {
 		return types.Ok(types.NewInt(1))
 	}
 	return types.Ok(types.NewInt(0))

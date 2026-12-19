@@ -62,7 +62,7 @@ var excludedBuiltins = map[string]bool{
 	"shutdown":        true,
 	"dump_database":   true, // writes a checkpoint
 	"reseed_random":   true, // reseeds the process-wide generator
-	"run_gc":          true, // runs the Go collector for the whole process
+	"run_gc":          true, // sweeps every anonymous object in the process
 	"server_log":      true, // writes the process log
 	"log_cache_stats": true,
 	"argon2":          true, // memory and time cost come from the arguments

@@ -349,22 +349,16 @@ func (p VerbPerms) Has(perm VerbPerms) bool {
 	return p&perm != 0
 }
 
+// verbPermStrings holds String's result for every r/w/x/d combination, so
+// verb_info builds no string per call.
+var verbPermStrings = [16]string{
+	"", "r", "w", "rw", "x", "rx", "wx", "rwx",
+	"d", "rd", "wd", "rwd", "xd", "rxd", "wxd", "rwxd",
+}
+
 // String returns permission string like "rx", "rwx", "rxd", etc.
 func (p VerbPerms) String() string {
-	s := ""
-	if p.Has(VerbRead) {
-		s += "r"
-	}
-	if p.Has(VerbWrite) {
-		s += "w"
-	}
-	if p.Has(VerbExecute) {
-		s += "x"
-	}
-	if p.Has(VerbDebug) {
-		s += "d"
-	}
-	return s
+	return verbPermStrings[p&(VerbRead|VerbWrite|VerbExecute|VerbDebug)]
 }
 
 // VerbArgs represents verb argument specifiers
