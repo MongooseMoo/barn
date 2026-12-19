@@ -271,11 +271,7 @@ func builtinAddProperty(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	// Check if property exists in any descendant
-	if readTxn(ctx).HasDefinedPropertyInDescendants(objID, propName) {
-		return types.Err(types.E_INVARG)
-	}
-
+	// DefineProperty refuses a name a descendant defines with E_INVARG.
 	prop := dbstore.NewProperty(value, owner, perms, false, true)
 	defineErr := readTxn(ctx).DefineProperty(objID, propName, prop)
 	if defineErr != types.E_NONE {

@@ -866,6 +866,12 @@ func (tx *StoreTxn) DefineProperty(objID types.ObjID, name string, prop Property
 		return types.E_INVARG
 	}
 	tx.markPropertyScan(objID, obj)
+	// A descendant defining the name would be shadowed by its own definition
+	// while propagation overwrote its children's inherited slots (Toast
+	// db_add_propdef, db_properties.cc:215).
+	if tx.HasDefinedPropertyInDescendants(objID, name) {
+		return types.E_INVARG
+	}
 
 	prop.defined = true
 	prop.clear = false

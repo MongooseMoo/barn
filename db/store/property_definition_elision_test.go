@@ -76,3 +76,36 @@ func TestDefineDeleteElisionRetainsDescendantDependency(t *testing.T) {
 	mustSet(t, tx, parent, "marker", 3)
 	mustLose(t, tx, ConflictPropertyScan)
 }
+
+// Defining a name a descendant already defines is refused, as Toast's
+// db_add_propdef refuses it (#2389). Before the refusal, the define replaced the
+// grandchild's slot inherited from the child, and deleting the definition again
+// removed that slot and left the view different from the snapshot with no
+// staged writes.
+func TestDefinePropertyRefusesNameADescendantDefines(t *testing.T) {
+	s := oneBodyStore(t)
+	d := s.DirectTxn()
+	parent := mustCreate(t, d, 0, false)
+	child := mustCreate(t, d, parent, false)
+	grandchild := mustCreate(t, d, child, false)
+	mustDefine(t, d, child, "probe", 1)
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	before, ec := tx.FindProperty(grandchild, "probe")
+	if ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec := tx.DefineProperty(parent, "probe", NewProperty(types.NewInt(2), parent, PropRead|PropWrite, false, true)); ec != types.E_INVARG {
+		t.Fatalf("define over a descendant's definition = %v, want E_INVARG", ec)
+	}
+	if ec := tx.DeleteDefinedProperty(parent, "probe"); ec != types.E_PROPNF {
+		t.Fatalf("delete of the refused definition = %v, want E_PROPNF", ec)
+	}
+	if tx.HasWrites() {
+		t.Fatal("a refused definition staged writes")
+	}
+	after, ec := tx.FindProperty(grandchild, "probe")
+	if ec != types.E_NONE || after != before {
+		t.Fatalf("grandchild slot = %+v / %v, want %+v", after, ec, before)
+	}
+}
