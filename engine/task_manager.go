@@ -27,7 +27,11 @@ type TaskManager struct {
 	unfinished   map[int64]*Task
 	parked       parkedIndex
 	queued       queuedIndex
-	settled      []*Task // finished since the last cleanup; one may be reopened or forgotten
+	// settled holds the catalog's tasks finished since the last cleanup. One
+	// may be reopened, and one the catalog forgets (RemoveTask, as every eval
+	// does) leaves it at once: a caller that never runs a cleanup (barn eval
+	// --file) must not keep every task it ran reachable.
+	settled map[*Task]struct{}
 
 	// readingMu is a leaf lock like unfinishedMu. Cached queue sequence
 	// allows input lookup without acquiring the locks of waiting tasks.
@@ -87,6 +91,7 @@ func NewTaskManager() *TaskManager {
 		unfinished:      make(map[int64]*Task),
 		parked:          parkedIndex{awake: make(map[int64]*Task)},
 		queued:          queuedIndex{forks: make(map[types.ObjID][]*Task)},
+		settled:         make(map[*Task]struct{}),
 		scheduleChanged: make(chan struct{}, 1),
 	}
 }
@@ -191,7 +196,9 @@ func (m *TaskManager) noteFinished(t *Task, finished bool) {
 		m.parked.remove(t)
 	}
 	if finished && t.catalog == m {
-		m.settled = append(m.settled, t)
+		m.settled[t] = struct{}{}
+	} else if finished {
+		delete(m.settled, t)
 	}
 }
 
@@ -381,8 +388,11 @@ func (m *TaskManager) cleanupCompletedTasks() []*Task {
 	defer m.mu.Unlock()
 
 	m.unfinishedMu.Lock()
-	settled := m.settled
-	m.settled = nil
+	settled := make([]*Task, 0, len(m.settled))
+	for t := range m.settled {
+		settled = append(settled, t)
+	}
+	clear(m.settled)
 	m.unfinishedMu.Unlock()
 	var removed []*Task
 	for _, candidate := range settled {

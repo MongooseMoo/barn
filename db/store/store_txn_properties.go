@@ -489,8 +489,11 @@ func (tx *StoreTxn) ReadableProperties(objID, programmer types.ObjID, wizard boo
 		return types.NewEmptyList(), types.E_NONE
 	}
 	values := make([]types.Value, 0, len(obj.propOrder))
-	for name := range obj.definedPropertyNames {
-		values = append(values, types.NewStr(name))
+	// definedPropertyNames, without the iterator's per-name call.
+	for _, name := range obj.propOrder {
+		if definesProperty(obj, name) {
+			values = append(values, types.NewStr(name))
+		}
 	}
 	return types.NewList(values), types.E_NONE
 }

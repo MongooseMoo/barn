@@ -396,8 +396,12 @@ func (tx *StoreTxn) ReadableVerbs(objID, programmer types.ObjID, wizard bool) (t
 		return types.None, ec
 	}
 	tx.markVerbScan(objID, obj)
-	if len(obj.verbList) == 0 {
+	switch len(obj.verbList) {
+	case 0:
 		return types.NewEmptyList(), types.E_NONE
+	case 1:
+		// One allocation holds the header and the element.
+		return types.NewSingletonList(types.NewStr(obj.verbList[0].NamesString())), types.E_NONE
 	}
 	values := make([]types.Value, len(obj.verbList))
 	for i, verb := range obj.verbList {

@@ -270,3 +270,35 @@ func TestPromoteNumbers_PromoteInMapValues(t *testing.T) {
 	requireInt(t, runBytecodeProgram(t, `return 1 in ["a" -> 1.0];`, nil, promoteCtx()), 1)
 	requireInt(t, runBytecodeProgram(t, `return 1 in ["a" -> 2.0];`, nil, promoteCtx()), 0)
 }
+
+// --- deep equality under promote (issue #2248) ---
+// Mongoose ToastStunt utils.cc equality() compares a mixed int/float pair as
+// doubles, and listequal() (list.cc) and mapequal() (map.cc) call equality()
+// for every element, key and value, so the coercion holds at any depth.
+// Mongoose production (2.8.0_1, PROMOTE_NUMBERS on) live eval:
+// {1 == 1.0, {1} == {1.0}, ["a" -> 1] == ["a" -> 1.0]} => {1, 1, 1}.
+
+func TestPromoteNumbers_StrictCollectionEqualityKeepsTypes(t *testing.T) {
+	requireInt(t, runBytecodeProgram(t, "return {1} == {1.0};", nil, strictCtx()), 0)
+	requireInt(t, runBytecodeProgram(t, `return ["a" -> 1] == ["a" -> 1.0];`, nil, strictCtx()), 0)
+	requireInt(t, runBytecodeProgram(t, "return {1} in {{1.0}};", nil, strictCtx()), 0)
+}
+
+func TestPromoteNumbers_PromoteCollectionEquality(t *testing.T) {
+	ctx := promoteCtx
+	requireInt(t, runBytecodeProgram(t, "return {1} == {1.0};", nil, ctx()), 1)
+	requireInt(t, runBytecodeProgram(t, "return {1} != {1.0};", nil, ctx()), 0)
+	requireInt(t, runBytecodeProgram(t, "return {{1, \"A\"}} == {{1.0, \"a\"}};", nil, ctx()), 1)
+	requireInt(t, runBytecodeProgram(t, `return ["a" -> 1] == ["a" -> 1.0];`, nil, ctx()), 1)
+	requireInt(t, runBytecodeProgram(t, `return ["k" -> {1}] == ["k" -> {1.0}];`, nil, ctx()), 1)
+	// mapequal walks both maps in key order and compares keys with equality().
+	requireInt(t, runBytecodeProgram(t, `return [1 -> "x"] == [1.0 -> "x"];`, nil, ctx()), 1)
+	requireInt(t, runBytecodeProgram(t, "return {1} == {1.5};", nil, ctx()), 0)
+	requireInt(t, runBytecodeProgram(t, "return {1} == {1.0, 2};", nil, ctx()), 0)
+	requireInt(t, runBytecodeProgram(t, `return ["a" -> 1] == ["a" -> 2.0];`, nil, ctx()), 0)
+}
+
+func TestPromoteNumbers_PromoteInNestedCollections(t *testing.T) {
+	requireInt(t, runBytecodeProgram(t, "return {1} in {{2}, {1.0}};", nil, promoteCtx()), 2)
+	requireInt(t, runBytecodeProgram(t, `return {1} in ["k" -> {1.0}];`, nil, promoteCtx()), 1)
+}
