@@ -22,8 +22,10 @@ type InputEvent struct {
 	IsTimeout    bool
 	UserHook     string
 	Handler      types.ObjID
-	Done         chan struct{}
-	OnProcessed  func() // first slice completed, or event discarded
+	// After, when set, holds a user hook until it is closed.
+	After       <-chan struct{}
+	Done        chan struct{}
+	OnProcessed func() // first slice completed, or event discarded
 	// A transport reserves the original byte count before unquoting.
 	ReleaseBytes  func(int)
 	ReservedBytes int
