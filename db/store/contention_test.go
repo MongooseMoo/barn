@@ -16,15 +16,12 @@ func TestContentionWAIF(t *testing.T) {
 			secret := types.NewStr("private key")
 			data := types.NewMap([][2]types.Value{{secret, types.NewInt(2)}})
 			w := types.NewWaif(0, 0).SetProperty("n", types.NewInt(5)).SetProperty("data", data)
-			a, b := s.BeginSnapshot(0), s.BeginSnapshot(0)
+			a := s.BeginSnapshot(0)
 			defer a.Release()
-			defer b.Release()
 			a.SetConflictLabel(100, "say")
 			a.SetConflictOrigin(7, 1)
 			reader := &stubSite{site: ConflictSite{Obj: 7, Verb: "hear", Line: 15}, ticks: 140}
 			a.SetConflictSiteFunc(reader.fn)
-			b.SetConflictLabel(11, "wake")
-			b.SetConflictSiteFunc((&stubSite{site: ConflictSite{Obj: 11, Verb: "update", Line: 29}}).fn)
 			name, next := "n", types.NewInt(7)
 			switch reason {
 			case "whole-image":
@@ -48,10 +45,17 @@ func TestContentionWAIF(t *testing.T) {
 			default:
 				waifNumber(t, a, w, 5)
 				if reason == "same-value" {
+					// A same-value write publishes nothing, so the reader loses
+					// only to an A-B-A: another value, then the original back.
+					requireNone(t, "change", s.DirectTxn().SetWaifProperty(w, name, types.NewInt(6)))
 					next = types.NewInt(5)
 				}
 			}
 			mustSet(t, a, 1, "n", 1)
+			b := s.BeginSnapshot(0)
+			defer b.Release()
+			b.SetConflictLabel(11, "wake")
+			b.SetConflictSiteFunc((&stubSite{site: ConflictSite{Obj: 11, Verb: "update", Line: 29}}).fn)
 			requireNone(t, "stage", b.SetWaifProperty(w, name, next))
 			mustCommit(t, b)
 			reader.ticks = 950

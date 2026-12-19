@@ -717,6 +717,15 @@ func (tx *StoreTxn) setWaifProperty(value types.Value, name string, next types.V
 	if ec != types.E_NONE {
 		return false, ec
 	}
+	if current, held := image.property(name); held && current.Identical(next) {
+		// Same-value elision, as stagePropertySlot does for a property: the
+		// field already holds next, so nothing is published and the
+		// transaction depends on the value it saw instead.
+		if tx.diag != nil {
+			tx.diag.access(waifResource(value, name), false)
+		}
+		return true, types.E_NONE
+	}
 	created := image.staged == nil
 	if tx.diag != nil {
 		r := waifResource(value, name)
