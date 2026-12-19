@@ -453,6 +453,10 @@ func builtinAllMembers(ctx *Execution, args []types.Value) types.Result {
 		caseMatters = args[2].Truthy()
 	}
 	needle := args[0]
+	equal := types.Value.Equal
+	if ctx != nil && ctx.RuntimeOptions.PromoteNumbers {
+		equal = func(a, b types.Value) bool { return types.PromotedEqual(a, b, types.Value.Equal) }
+	}
 	// all_members() is a threaded builtin (see threaded.go).
 	return backgroundValue(ctx, func() types.Value {
 		result := make([]types.Value, 0)
@@ -463,7 +467,7 @@ func builtinAllMembers(ctx *Execution, args []types.Value) types.Result {
 					matched = strings.EqualFold(needle.Str(), item.Str())
 				}
 			} else {
-				matched = needle.Equal(item)
+				matched = equal(needle, item)
 			}
 			if matched {
 				result = append(result, types.NewInt(int64(i+1)))
