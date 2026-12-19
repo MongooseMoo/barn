@@ -189,6 +189,42 @@ func TestOpenNetworkConnectionCancelsWithTaskOrRuntime(t *testing.T) {
 	}
 }
 
+type recordingExternalIO struct {
+	names []string
+}
+
+func (r *recordingExternalIO) BeginExternalIO(builtin string) bool {
+	r.names = append(r.names, builtin)
+	return true
+}
+
+// Toast holds its whole single-threaded server for the connect
+// (network.cc:1122 set_timer, connect, SSL_connect). Barn must not hold the
+// exclusive commit gate for that time: a task that can checkpoint commits its
+// prefix and releases the gate before the dial starts (issue #1486).
+func TestOpenNetworkConnectionDialsOffTheCommitGate(t *testing.T) {
+	manager := &stubConnManager{}
+	ctx := wizardNetworkCtx(manager)
+	ctx.CanSuspend = true
+	io := &recordingExternalIO{}
+	ctx.ExternalIO = io
+	gateCrossings := 0
+	ctx.BeforeIrreversibleEffect = func(string) bool {
+		gateCrossings++
+		return false
+	}
+	manager.dial = func(context.Context) error {
+		if len(io.names) != 1 || io.names[0] != "open_network_connection" {
+			t.Errorf("dial started before the prefix committed: external I/O boundaries = %v", io.names)
+		}
+		return nil
+	}
+	result := admitTestBuiltin("open_network_connection", ctx, []types.Value{types.NewStr("127.0.0.1"), types.NewInt(1)})
+	if !result.IsNormal() || gateCrossings != 0 || !ctx.SplitIO {
+		t.Fatalf("result = %+v, commit gate crossings = %d, split I/O = %v; want the dial outside the gate", result, gateCrossings, ctx.SplitIO)
+	}
+}
+
 func TestCurlDisabledReturnsPerm(t *testing.T) {
 	ctx := runtimeOptionCtx(config.Options{OutboundNetwork: false})
 
