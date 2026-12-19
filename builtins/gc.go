@@ -1,8 +1,6 @@
 package builtins
 
 import (
-	"runtime"
-
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -10,20 +8,14 @@ import (
 // GARBAGE COLLECTION BUILTINS
 // ============================================================================
 
-// builtinRunGC implements run_gc()
-// Triggers garbage collection (wizard only)
-// Returns 0 on success
+// builtinRunGC implements run_gc() (wizard only; returns 0). Toast's
+// bf_run_gc (garbage.cc) runs its anonymous-object cycle collector; it does
+// not touch the allocator, so neither does this: a forced Go runtime.GC()
+// here cost about a millisecond per call and freed nothing MOO can observe.
 func builtinRunGC(ctx *Execution, args []types.Value) types.Result {
-	// Check wizard permissions
 	if !ctx.IsWizard {
 		return types.Err(types.E_PERM)
 	}
-
-	// Trigger Go's garbage collector
-	// This is primarily symbolic since Go manages its own GC,
-	// but for anonymous objects with cyclic references, this provides
-	// a way to force collection
-	runtime.GC()
 
 	if runGC := hostOf(ctx).RunGC; runGC != nil {
 		aborted := false
