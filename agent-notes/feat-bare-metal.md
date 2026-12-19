@@ -35,7 +35,8 @@ Earlier history: master's `agent-notes/notes-bare-metal-barn.md`; spike branch
   committed in local clone C:/Users/Q/code/go-net, branch gvisor-unspecified-bind (test red before
   with "bind tcp 0.0.0.0:7777: bad local address", green after). With GOWORK naming that clone,
   Barn's default listener and --listen tcp://0.0.0.0:7777 both accept a client ({1, 3}).
-  Opening the usbarmory/go-net PR needs Q's order.
+  Q 2026-12-19: "one-line pr shouldn't hurt, do it." → opened usbarmory/go-net#11 from
+  ctoth/go-net branch gvisor-unspecified-bind. Upstream merges few outside PRs (only #1-#3 merged).
 
 ## Decisions and why
 - Persistent storage is not in this branch: tamago keeps files in an in-memory file system
