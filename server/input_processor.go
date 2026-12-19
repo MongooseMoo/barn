@@ -725,6 +725,9 @@ func (p *InputProcessor) processInputOnWorker(input command.InputEvent, worker *
 	defer input.Diagnostic.FinishInput("processed")
 	input.Diagnostic.Dequeued()
 	if input.UserHook != "" {
+		if input.After != nil {
+			<-input.After
+		}
 		isUser, ec := p.store.DirectTxn().HasObjectFlag(input.Player, dbstore.FlagUser)
 		if ec == types.E_NONE && isUser {
 			p.callUserHook(input.Handler, input.UserHook, input.Player)

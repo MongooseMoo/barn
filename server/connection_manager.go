@@ -1144,6 +1144,23 @@ func (cm *ConnectionManager) SwitchPlayerWithOptions(oldPlayer, newPlayer types.
 	enqueue := cm.connectionEventHandler
 	optionStore := cm.optionStore
 	cm.mu.Unlock()
+	// Toast's switch_player() only marks the connection switched; the main
+	// loop calls the hooks right after the slice, before it reads the
+	// connection's next line (server.cc shandle pass). Queue the hooks before
+	// the banner can reach the client, so a line sent after the banner runs
+	// after them, and hold them until the banner is written.
+	announced := make(chan struct{})
+	if enqueue != nil {
+		notify := func(player types.ObjID, hook string) {
+			enqueue(command.InputEvent{ConnID: conn.ID, Player: player, Handler: conn.ListenerObject(), UserHook: hook, After: announced})
+		}
+		if reconnecting {
+			notify(newPlayer, "user_reconnected")
+		} else {
+			notify(oldPlayer, "user_disconnected")
+			notify(newPlayer, "user_connected")
+		}
+	}
 	if existing != nil {
 		if !silent {
 			sendServerMessage(existing, optionStore, "redirect_from_msg", "*** Redirecting connection to new port ***")
@@ -1153,17 +1170,7 @@ func (cm *ConnectionManager) SwitchPlayerWithOptions(oldPlayer, newPlayer types.
 	} else if !silent {
 		sendServerMessage(conn, optionStore, "connect_msg", "*** Connected ***")
 	}
-	if enqueue != nil {
-		notify := func(player types.ObjID, hook string) {
-			enqueue(command.InputEvent{ConnID: conn.ID, Player: player, Handler: conn.ListenerObject(), UserHook: hook})
-		}
-		if reconnecting {
-			notify(newPlayer, "user_reconnected")
-		} else {
-			notify(oldPlayer, "user_disconnected")
-			notify(newPlayer, "user_connected")
-		}
-	}
+	close(announced)
 
 	slog.Info("switched connection", slog.Int64("conn_id", conn.ID), slog.Int64("old_player", int64(oldPlayer)), slog.Int64("new_player", int64(newPlayer)))
 	return nil
