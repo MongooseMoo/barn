@@ -48,7 +48,7 @@ func TestWaifProjectionDependencies(t *testing.T) {
 				defer replace.Release()
 				_, ec := replace.WaifProperties(w)
 				requireNone(t, "whole", ec)
-				requireNone(t, "stage", replace.SetWaifProperty(w, "data", data))
+				requireNone(t, "stage", replace.SetWaifProperty(w, "n", types.NewInt(6)))
 				requireNone(t, "replace", replace.Commit())
 			case "earlier cut":
 				other := s.BeginSnapshot(0)
@@ -399,7 +399,7 @@ func TestWaifMixedObjectCommitAndFlushValidateBeforePublication(t *testing.T) {
 			if ec := tx.SetObjectName(0, "private"); ec != types.E_NONE {
 				t.Fatal(ec)
 			}
-			if ec := s.DirectTxn().SetWaifProperty(w, "n", types.NewInt(0)); ec != types.E_NONE {
+			if ec := s.DirectTxn().SetWaifProperty(w, "n", types.NewInt(1)); ec != types.E_NONE {
 				t.Fatal(ec)
 			}
 			if ec := boundary.run(tx); ec != types.E_INVARG || !tx.ValidationFailed() {
@@ -814,5 +814,51 @@ func TestWaifCommitDoesNotWaitForStoreReaders(t *testing.T) {
 				t.Fatalf("name = %q, %v", got, ec)
 			}
 		})
+	}
+}
+
+// A WAIF write of the value the transaction already sees publishes nothing,
+// as a property write of an Identical value does: a reader of the field stays
+// valid, and the writer keeps its dependency on the value it saw.
+func TestWaifSameValueWriteIsElided(t *testing.T) {
+	s := atomicityFixture(t, 2)
+	w := types.NewWaif(0, 0).SetProperty("n", types.NewInt(5))
+
+	reader, writer := s.BeginSnapshot(0), s.BeginSnapshot(0)
+	defer reader.Release()
+	defer writer.Release()
+	waifNumber(t, reader, w, 5)
+	mustSet(t, reader, 1, "n", 1)
+	requireNone(t, "same-value write", writer.SetWaifProperty(w, "n", types.NewInt(5)))
+	if writer.hasWaifWrites() {
+		t.Fatal("same-value write was staged")
+	}
+	mustCommit(t, writer)
+	if ec := reader.Commit(); ec != types.E_NONE {
+		t.Fatalf("reader lost to a same-value write: %v", ec)
+	}
+
+	// The eliding writer still depends on the value it saw.
+	elider, other := s.BeginSnapshot(0), s.BeginSnapshot(0)
+	defer elider.Release()
+	defer other.Release()
+	requireNone(t, "elided write", elider.SetWaifProperty(w, "n", types.NewInt(5)))
+	mustSet(t, elider, 1, "n", 2)
+	requireNone(t, "real write", other.SetWaifProperty(w, "n", types.NewInt(6)))
+	mustCommit(t, other)
+	if elider.Commit() != types.E_INVARG || !elider.ValidationFailed() {
+		t.Fatal("elided write lost its dependency on the value it saw")
+	}
+
+	// A different value still publishes and still makes readers lose.
+	reader2, writer2 := s.BeginSnapshot(0), s.BeginSnapshot(0)
+	defer reader2.Release()
+	defer writer2.Release()
+	waifNumber(t, reader2, w, 6)
+	mustSet(t, reader2, 1, "n", 3)
+	requireNone(t, "changed write", writer2.SetWaifProperty(w, "n", types.NewInt(7)))
+	mustCommit(t, writer2)
+	if reader2.Commit() != types.E_INVARG {
+		t.Fatal("reader survived a changed value")
 	}
 }
