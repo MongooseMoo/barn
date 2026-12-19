@@ -64,6 +64,33 @@ func TestCheckpointResumeSeedsReachCheckpoint(t *testing.T) {
 	}
 }
 
+// TestCheckpointResumeUnassignedIndexedBaseRaisesFirst replays the program
+// fuzz input 2576f618eab8a1ef generated for issue #1042. Its loop condition
+// assigns a range of z, which is never assigned, with suspend() inside the
+// range bound. Barn once evaluated that bound first, suspended, and could not
+// export the frame (no held value for the *ir.VariableTarget base). Toast
+// pushes the base before the bounds and raises E_VARNF there (#1106, #1107),
+// so the task ends before suspend() runs and no checkpoint is taken.
+func TestCheckpointResumeUnassignedIndexedBaseRaisesFirst(t *testing.T) {
+	source := `n = 3;
+f = 1.5;
+s = "";
+l = {1, 2, "1%%%%a"};
+m = ["\\" -> 9223372036854775807, 2147483648 -> ""];
+o = #0;
+while (z[!suspend()..[cos(@E_RANGE) -> z = ^, f -> $]] = s.location = f = 3)
+  continue;
+  for n in (n = f)
+  endfor
+  n;
+endwhile
+n;`
+	difference, skip := checkpointResumeDifference(t, source, checkpointSuspendedVM, sourceFuzzTicks, false)
+	if difference != "" || skip != "no task suspended, so no checkpoint was taken" {
+		t.Fatalf("difference %q, skip %q; want the task to raise E_VARNF before suspend()", difference, skip)
+	}
+}
+
 // checkCheckpointResumeEquivalence fails on a difference and skips, with the
 // reason, a case the property cannot check.
 func checkCheckpointResumeEquivalence(t *testing.T, source string) {
