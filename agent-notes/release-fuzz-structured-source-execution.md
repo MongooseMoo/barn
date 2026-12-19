@@ -66,6 +66,10 @@ Checked: `python -m unittest test_memory_check test_fuzz_report` (57 OK, includi
 Fixes #2210
 Fixes #2201
 
+## Resume check (2026-12-18, after session restart)
+
+- Worktree clean; commit on branch above origin/master. Re-ran `python -m unittest test_memory_check test_fuzz_report` (57 OK) and `go test ./vm -run '^TestMemorySourceRecords$' -count=1` (ok).
+
 ## Next step
 
 Team lead: push and open the PR when ordered.
