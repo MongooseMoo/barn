@@ -27,8 +27,15 @@ Earlier history: master's `agent-notes/notes-bare-metal-barn.md`; spike branch
   virtio-net + gVisor at 10.0.2.15/24 gw 10.0.2.2 (QEMU user-net defaults; ip=/gw= override).
   scripts/barn-microvm.sh IMAGE DB HOST_PORT [args] boots it.
 - Clock: kvmclock wall time under KVM, CMOS RTC otherwise (internal/baremetal/clock.go).
-- Seen on boot: debug and operator endpoints fail "bind 127.0.0.1:0: bad local
-  address" because the gVisor stack has no loopback NIC (fold into step 4).
+- Loopback NIC enabled (go-net GVisorStack.EnableLoopback): debug and operator endpoints listen on
+  127.0.0.1 (seen with the go-net fix below).
+- Step 4 blocked on go-net: server/connection_manager.go:829 listens on "0.0.0.0" (Barn's default
+  too); go-net gvisorFullAddr (gvisor.go:360-375 at ec57ac5) passes it to gVisor as the all-zeros
+  address, which tcp bindLocked rejects (CheckLocalAddress → ErrBadLocalAddress). Fix + test
+  committed in local clone C:/Users/Q/code/go-net, branch gvisor-unspecified-bind (test red before
+  with "bind tcp 0.0.0.0:7777: bad local address", green after). With GOWORK naming that clone,
+  Barn's default listener and --listen tcp://0.0.0.0:7777 both accept a client ({1, 3}).
+  Opening the usbarmory/go-net PR needs Q's order.
 
 ## Decisions and why
 - Persistent storage is not in this branch: tamago keeps files in an in-memory file system
@@ -45,4 +52,4 @@ Earlier history: master's `agent-notes/notes-bare-metal-barn.md`; spike branch
 ## Surprises
 
 ## Next step
-Step 1.
+Step 4 waits on the go-net fix landing upstream; steps 5-7 proceed meanwhile.
