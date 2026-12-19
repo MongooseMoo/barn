@@ -7,11 +7,10 @@ import (
 	dbstore "github.com/MongooseMoo/barn/db/store"
 )
 
-// Eval is the scheduler for a caller with no server loop (barn eval --file,
-// bin/moo): it must reclaim the tasks it drove, as the server's cleanup tick
-// does. Each finished task stays on the manager's settled list until a cleanup
-// runs; without one, a session of 885,000 inputs kept every task and its VM
-// alive and passed 30 GB.
+// An eval removes its own task when it finishes (StartEval's finish). The task
+// must then leave the manager's settled set too: barn eval --file and bin/moo
+// run no cleanup tick, and a session of 885,000 inputs that kept every task and
+// its VM reachable through that set passed 30 GB.
 func TestEvalReclaimsSettledTasks(t *testing.T) {
 	store := dbstore.NewStore()
 	root := dbstore.NewObjectBuilder(0)
@@ -31,7 +30,7 @@ func TestEvalReclaimsSettledTasks(t *testing.T) {
 	settled := len(s.taskManager.settled)
 	s.taskManager.unfinishedMu.Unlock()
 	if settled != 0 {
-		t.Errorf("settled list holds %d finished tasks after 100 evals, want 0", settled)
+		t.Errorf("settled set holds %d finished tasks after 100 evals, want 0", settled)
 	}
 	if n := s.taskManager.Len(); n != 0 {
 		t.Errorf("task catalog holds %d tasks after 100 evals, want 0", n)

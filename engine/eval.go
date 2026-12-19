@@ -120,13 +120,9 @@ func (s *Runtime) StartEval(player types.ObjID, source []string, complete func(E
 }
 
 // Eval uses the same resumable lifecycle as a connection, driving scheduled work
-// while a synchronous API caller waits for the terminal result. With no server
-// loop behind it (barn eval --file, bin/moo), Eval is the scheduler, so it
-// reclaims the finished tasks as the server's cleanup tick does: the task
-// manager keeps each one on its settled list until a cleanup runs.
+// while a synchronous API caller waits for the terminal result.
 func (s *Runtime) Eval(player types.ObjID, source []string) EvalOutcome {
 	const indefinitePatience = 10 * time.Second
-	defer s.CleanupFinishedTasks()
 	done := make(chan EvalOutcome, 1)
 	running := s.StartEval(player, source, func(out EvalOutcome) { done <- out }, nil)
 	var indefiniteSince time.Time
