@@ -266,27 +266,39 @@ func describeMapLoss(st *mapKeyState, live types.Value) (string, string) {
 	return "projection-rejected", ""
 }
 
+// resourceConflictLocked names the writer and the loser's read site of c, a
+// conflict on neither a property nor a map key, from the versioned writers and
+// the transaction's resource reads; a WAIF conflict per field. The caller
+// holds census.mu.
+func (tx *StoreTxn) resourceConflictLocked(c *ReadConflict) (writer writerEntry, known bool, read conflictReadSite, found bool) {
+	r := resource{kind: c.Kind, obj: c.ObjID, name: c.Name}
+	version := c.Live
+	if x := c.diag.detail; x != nil && c.Kind == ConflictWaif {
+		r.field = x.field
+		r.identity, r.name = x.identity, ""
+		version = x.version
+	}
+	pos, found := tx.diag.resources.reads[r]
+	read.site, read.ticks = pos.site, pos.ticks
+	if c.Kind == ConflictExternal {
+		// The very next write after the first read invalidated the epoch.
+		version = c.Read + 1
+	}
+	writer, known = tx.store.conflicts.contention.writers[versionedResource{r, version}]
+	return writer, known, read, found
+}
+
+// edgeLocked describes the loss of c for the contention edges, with the writer
+// and read site addDiagLocked named.
 func (tx *StoreTxn) edgeLocked(c *ReadConflict, writer writerEntry, known bool, read conflictReadSite, found bool, ticks int64) ContentionEdge {
 	d := tx.diag
 	dep := Dependency{Reader: tx.diagnosticRoot(), Kind: c.Kind.String(), Object: c.ObjID, Name: c.Name, Reason: "version-changed"}
 	var identity, key string
 	if c.Kind != ConflictProperty && c.Kind != ConflictMapKey {
-		r := resource{kind: c.Kind, obj: c.ObjID, name: c.Name}
-		version := c.Live
 		if x := c.diag.detail; x != nil && c.Kind == ConflictWaif {
-			r.field = x.field
-			r.identity, r.name = x.identity, ""
-			version = x.version
 			dep.Object, dep.Field = x.class, x.field
 			identity, dep.Name = c.Name, ""
 		}
-		pos, ok := d.resources.reads[r]
-		read.site, read.ticks, found = pos.site, pos.ticks, ok
-		if c.Kind == ConflictExternal {
-			// The very next write after the first read invalidated the epoch.
-			version = c.Read + 1
-		}
-		writer, known = tx.store.conflicts.contention.writers[versionedResource{r, version}]
 		if c.Kind == ConflictExternal {
 			dep.Reason = "external-epoch"
 			if h := d.externalHandle[c.Name]; h != 0 {
