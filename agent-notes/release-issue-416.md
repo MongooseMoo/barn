@@ -125,3 +125,5 @@ Fixes #416
 ## Pin (team lead, 2026-12-18)
 
 Suite #350 (harness) and #352 (network_matrix rows) are merged; suite main is 7fe709c. The pin cannot move to main yet: master pins 1cc046d (suite PR #348, not yet on main), and main includes #351's generate_json cases, which Barn passes only once barn #2381 lands. Move .github/conformance-suite.sha to a main revision containing #348 after #2381 merges, then open this PR with Fixes #416.
+
+Pin moved (team lead, 2026-12-19): barn #2381 merged, so .github/conformance-suite.sha is now suite 3baba09 on branch release/barn-pin-416, which merges suite main (with #350 harness and #352 network_matrix rows) with master's previous pin 1cc046d (suite PR #348, not yet on main). origin/master merged in; `go test ./builtins ./config ./server -count=1` passes.
