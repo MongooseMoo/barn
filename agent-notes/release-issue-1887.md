@@ -4,7 +4,7 @@ Plan: "yup, your ordering. take care of the stuff you can/should take care of, s
 - [x] Make forced lines skip the worker flush check (InputEvent.Forced). Done when `go test ./server -run TestForcedFlushCommandIsNotAFlush -count=1` passes and failed before | Evidence: before the worker change it failed with [">> No pending input to flush..."]; after, ok
 - [x] Run gofmt/vet/tests for changed packages: `go test ./builtins ./server ./command -count=1`. Done when all pass | Evidence: gofmt -l empty, go vet and staticcheck on builtins/server/command clean, go test ./builtins ./server ./command ok
 - [x] Run suite rows on fixed Barn: `make conformance-k` with the suite worktree. Done when admission + 4 rows pass | Evidence: WSL make conformance-k with suite worktree: 5 passed, 8 deselected; also read.yaml, http.yaml, flush_input.yaml, connection_lifecycle_toast_oracle.yaml: 82 passed
-- [ ] Commit named paths: `git commit` on release/issue-1887. Done when the commit exists
+- [x] Commit named paths: `git commit` on release/issue-1887. Done when the commit exists | Evidence: commit "Serve read() under hold-input and keep forced lines out of the flush command" on release/issue-1887, rebased onto origin/master 9b7b687e; go test ./builtins ./server ./command ok after the rebase
 
 # Release issue 1887
 
