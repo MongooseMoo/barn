@@ -10,6 +10,8 @@ github.com/coreos/go-semver v0.3.1 h1:yi21YpKnrx1gt5R+la8n5WgS0kCrsPp33dmEyHReZr
 github.com/coreos/go-semver v0.3.1/go.mod h1:irMmmIw/7yzSRPWryHsK7EYSg09caPQL03VsM8rvUec=
 github.com/cpuguy83/go-md2man/v2 v2.0.6/go.mod h1:oOW0eioCTA6cOiMLiUPZOpcVxMig6NIQQ7OS05n1F4g=
 github.com/creack/pty v1.1.9/go.mod h1:oKZEueFk5CKHvIhNR5MUki03XCEU+Q6VDXinZuGJ33E=
+github.com/ctoth/go-net v0.0.0-20261219070310-8627bbece448 h1:8Oy+ZpUo0ZTZBtCaPqUgNJFmG0p8LJVvxUwTemQ/U5g=
+github.com/ctoth/go-net v0.0.0-20261219070310-8627bbece448/go.mod h1:77rSIlIR7zyPcRCBbnP9PANUSJbU1tRg9DfhKdjeMKE=
 github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc h1:U9qPSI2PIWSS1VwoXQT9A3Wy9MM3WgvqSxFWenqJduM=
 github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/digitive/crypt v0.2.0 h1:kF+Hgqc3eQ0S6FHyJizwymPo4la45NOZ0LuaR5LmglU=
@@ -75,8 +77,6 @@ github.com/stretchr/testify v1.11.1 h1:7s2iGBzp5EwR7/aIZr8ao5+dra3wiQyKjjFuvgVKu
 github.com/stretchr/testify v1.11.1/go.mod h1:wZwfW3scLgRK+23gO65QZefKpKQRnfz6sD981Nm4B6U=
 github.com/tetratelabs/wazero v1.12.0 h1:DuWcpNu/FzgEXgGBDp8J1Spc+CWOvvtvVyjKlaZopYU=
 github.com/tetratelabs/wazero v1.12.0/go.mod h1:LvKtzl2RqO4gyF27BiXU+nKAjcV8f38U+kP/q2vgxh0=
-github.com/usbarmory/go-net v0.0.0-20261214131125-ec57ac5b2ddb h1:YZLg8prNRca6Vhl69ZmJXNHT60W9tX2tB9XTnOqRTPg=
-github.com/usbarmory/go-net v0.0.0-20261214131125-ec57ac5b2ddb/go.mod h1:77rSIlIR7zyPcRCBbnP9PANUSJbU1tRg9DfhKdjeMKE=
 github.com/usbarmory/tamago v1.27.5 h1:FIWjWnfpHdIWw/oNUfDdXFnOzBZVHHKuk3WlmpYmplg=
 github.com/usbarmory/tamago v1.27.5/go.mod h1:b21U5w+p2GDthzkYOIIFN5xOxgwR3Yx22L4LBGRWjKg=
 go.bytecodealliance.org v0.7.0 h1:CTJ1eb5kFhBKHw1/xycxxz4SmVWNKXYHhrA78oLNXhY=

@@ -3,7 +3,7 @@ Plan: Q 2026-12-18: "can we make this actuall production-worthy and get it merge
 - [x] Port the spike's build changes (sqlite and panic-exec gates, tamago and go-net modules) onto master: `GOOS=tamago GOARCH=amd64 GOOSPKG=github.com/usbarmory/tamago go build -tags microvm ./cmd/barn` — Done when it exits 0 and host `go build ./...` and `go vet ./...` exit 0 | Evidence: tamago build of ./cmd/barn rc=0 (tamago-go1.27.5, no tag needed: board import is //go:build tamago); host go build ./... exit 0; go vet builtins/server/cmd/barn/config exit 0; gofmt clean. go-net is added with the network step
 - [x] Boot inputs (arguments and database) from QEMU fw_cfg instead of an embedded database: `scripts/tamago-qemu-run.sh` with `-fw_cfg` — Done when an image boots Test.db supplied through fw_cfg and a client eval returns | Evidence: scripts/barn-microvm.sh /tmp/bm/barn Test.db (sha256 1a3f23eb…408e, 2035 bytes) 17777: console "input file path=/db/Test.db bytes=2035", "database loaded objects=8"; client `; return {1+2, server_version(), length(players())};` → {1, {3, "0.0.0-dev+unknown", 3}} under KVM and under ACCEL=tcg (WSL, 1 CPU)
 - [x] Wall clock from KVM pvclock, else the CMOS RTC: `eval return time();` in the VM — Done when it is within 5 s of the host clock under KVM and under TCG | Evidence: KVM: boot log "wall clock source=kvmclock", eval time() 1797663595, host date after the 3 s client read 1797663598; TCG: "source=rtc", 1797663599 vs 1797663603 (difference within the read window)
-- [ ] Listen on 0.0.0.0 under the go-net stack: `--listen tcp://0.0.0.0:7777` in the VM — Done when a client connects through it
+- [x] Listen on 0.0.0.0 under the go-net stack: `--listen tcp://0.0.0.0:7777` in the VM — Done when a client connects through it | Evidence: go.mod replace github.com/usbarmory/go-net => github.com/ctoth/go-net v0.0.0-20261219070310-8627bbece448 (the go-net#11 commit); no GOWORK; console "listening port=7777", debug and operator endpoints listening on 127.0.0.1; client {1, 3} through Barn's default listener and through --listen tcp://0.0.0.0:7777
 - [ ] OS-dependent builtins (sqlite, exec, memory_usage, fileio) give defined MOO results on bare metal: `eval` probes in the VM — Done when each returns a value or MOO error and none crashes the VM
 - [ ] CI job: tamago build, QEMU boot and managed conformance against the VM: `gh pr checks <n>` — Done when the job is green on the PR
 - [ ] Operator documentation: `docs/bare-metal.md` — Done when build, boot, inputs and limits are written from what was run
@@ -37,6 +37,7 @@ Earlier history: master's `agent-notes/notes-bare-metal-barn.md`; spike branch
   Barn's default listener and --listen tcp://0.0.0.0:7777 both accept a client ({1, 3}).
   Q 2026-12-19: "one-line pr shouldn't hurt, do it." → opened usbarmory/go-net#11 from
   ctoth/go-net branch gvisor-unspecified-bind. Upstream merges few outside PRs (only #1-#3 merged).
+  go.mod replaces go-net with that fork commit; drop the replace when go-net#11 (or an equivalent) lands.
 
 ## Decisions and why
 - Persistent storage is not in this branch: tamago keeps files in an in-memory file system
