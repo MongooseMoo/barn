@@ -329,18 +329,18 @@ func builtinCallers(ctx *Execution, args []types.Value) types.Result {
 	// Every reported frame's elements go into one array, width per frame,
 	// which AppendListRows turns into the frame lists.
 	var values []types.Value
-	var rows int
 	var anonymousRows []int
 	var rootEval, rootEvalCurrent bool
 	ctx.Task.VisitCallStack(func(stack []types.ActivationFrame) {
 		top := len(stack) - 1
-		var last int
-		last, rows = callerFrames(stack)
+		last, rows := callerFrames(stack)
 		rootEval, rootEvalCurrent = last >= 0, last >= 0 && last == top
 		if rows == 0 {
 			return
 		}
-		values = make([]types.Value, 0, rows*width)
+		// Room for the outer list's elements too: one row each, and the
+		// three eval rows.
+		values = make([]types.Value, 0, rows*width+rows+3)
 		for i := top; i > last; i-- {
 			frame := &stack[i]
 			// Skip the current verb, while retaining its builtin continuation.
@@ -351,8 +351,7 @@ func builtinCallers(ctx *Execution, args []types.Value) types.Result {
 				values = frame.AppendRow(values, includeLineNumbers)
 			}
 			if i > 0 && frame.BuiltinCaller != "" {
-				builtin := frame.BuiltinActivation()
-				values = builtin.AppendRow(values, includeLineNumbers)
+				values = frame.AppendBuiltinRow(values, includeLineNumbers)
 			}
 		}
 	})
@@ -369,11 +368,9 @@ func builtinCallers(ctx *Execution, args []types.Value) types.Result {
 		return types.Ok(evalCallerRowsFor(ctx, includeLineNumbers).synthetic)
 	}
 	if !rootEval {
-		return types.Ok(types.NewList(types.AppendListRows(make([]types.Value, 0, rows), values, width)))
+		return types.Ok(types.NewListOfRows(values, width))
 	}
-	evalRows := evalCallerRowsFor(ctx, includeLineNumbers).rows
-	frames := types.AppendListRows(make([]types.Value, 0, rows+len(evalRows)), values, width)
-	return types.Ok(types.NewList(append(frames, evalRows[:]...)))
+	return types.Ok(types.NewListOfRows(values, width, evalCallerRowsFor(ctx, includeLineNumbers).rows[:]...))
 }
 
 // isRootEvalFrame reports whether stack[i] is the eval activation callers()

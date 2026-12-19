@@ -93,6 +93,16 @@ func (a *ActivationFrame) ToList(includeLineNumbers, includeVariables bool) Valu
 	return NewList(values)
 }
 
+// AppendBuiltinRow appends the elements of
+// BuiltinActivation().ToList(includeLineNumbers, false) to dst.
+func (a *ActivationFrame) AppendBuiltinRow(dst []Value, includeLineNumbers bool) []Value {
+	dst = append(dst, NewObj(ObjNothing), NewStr(a.BuiltinCaller), NewObj(ObjNothing), NewObj(ObjNothing), NewObj(a.Player))
+	if includeLineNumbers {
+		dst = append(dst, NewInt(int64(a.BuiltinPC)))
+	}
+	return dst
+}
+
 // AppendRow appends the elements of ToList(includeLineNumbers, false) to dst.
 func (a *ActivationFrame) AppendRow(dst []Value, includeLineNumbers bool) []Value {
 	dst = append(dst, a.Receiver(), NewStr(a.Verb), NewObj(a.Programmer), NewObj(a.VerbLoc), NewObj(a.Player))

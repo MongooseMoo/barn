@@ -347,7 +347,9 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 		received := time.Now()
 		currentPlayer := conn.recordInput(received)
 		diagnostic := metrics.NewCommand(conn.ID, int64(currentPlayer), received, commandContext)
-		if !binaryMode && !isOutOfBand && !strings.HasPrefix(line, "#$#") && unquoteInBandInput(line) == line && p.flushConnectionInput(conn, line) {
+		// Toast matches the flush command before classifying the input as
+		// binary, out-of-band, quoted or in-band (tasks.cc new_input_task).
+		if p.flushConnectionInput(conn, line) {
 			diagnostic.Classify("held_input")
 			diagnostic.FinishInput("processed")
 			continue
@@ -358,7 +360,7 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 			return
 		}
 		p.EnqueueInput(command.InputEvent{
-			ConnID: conn.ID, Player: player, Line: line, IsOutOfBand: isOutOfBand,
+			ConnID: conn.ID, Player: player, Line: line, IsOutOfBand: isOutOfBand, IsBinary: binaryMode,
 			Diagnostic: diagnostic, ReleaseBytes: releaseBytes, ReservedBytes: size,
 		})
 	}
@@ -561,12 +563,12 @@ func (p *InputProcessor) takePendingInput(player types.ObjID, connectionID int64
 	pending := lane.pending()
 	for i, input := range pending {
 		if !isPendingLine(input, player, connectionID) ||
-			(!disableOOB && (input.IsOutOfBand || strings.HasPrefix(input.Line, "#$#"))) {
+			(!disableOOB && !input.IsBinary && (input.IsOutOfBand || strings.HasPrefix(input.Line, "#$#"))) {
 			continue
 		}
 		copy(pending[i:], pending[i+1:])
 		lane.keepPending(len(pending) - 1)
-		if !disableOOB {
+		if !disableOOB && !input.IsBinary {
 			input.Line = unquoteInBandInput(input.Line)
 		}
 		return input, true
@@ -606,7 +608,7 @@ func (p *InputProcessor) drainPendingInputs(player types.ObjID, connectionID int
 	disableOOB := p.runtime.Session().ConnectionOptionTruthy(connectionID, "disable-oob")
 	for _, input := range pending {
 		if isPendingLine(input, player, connectionID) {
-			if !disableOOB {
+			if !disableOOB && !input.IsBinary {
 				input.Line = unquoteInBandInput(input.Line)
 			}
 			drained = append(drained, input)
@@ -762,14 +764,15 @@ func (p *InputProcessor) processInputOnWorker(input command.InputEvent, worker *
 		}
 	}
 	disableOOB := p.runtime.Session().ConnectionOptionTruthy(input.ConnID, "disable-oob")
-	if input.IsOutOfBand || (!disableOOB && strings.HasPrefix(input.Line, "#$#")) {
+	// Toast classifies binary input as TASK_BINARY before any OOB prefix test.
+	if !input.IsBinary && (input.IsOutOfBand || (!disableOOB && strings.HasPrefix(input.Line, "#$#"))) {
 		input.Diagnostic.Classify("out_of_band")
 		if !disableOOB {
 			p.processOutOfBand(input)
 		}
 		return
 	}
-	if !disableOOB {
+	if !disableOOB && !input.IsBinary {
 		input.Line = unquoteInBandInput(input.Line)
 	}
 	var handled bool

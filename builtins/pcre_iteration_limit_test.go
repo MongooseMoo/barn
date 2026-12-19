@@ -127,3 +127,14 @@ func TestPcreMatchEmptyMatchDoesNotAdvance(t *testing.T) {
 	assertPcreMatchCount(t, match("aa", "a*"), 1)
 	assertPcreMatchCount(t, match("ab", "$"), 1)
 }
+
+// Every pass after an empty match at the search start repeats the same search
+// from the same offset, so its outcome is known without running it. Each
+// search of "(){8191}" (the largest "(){N}" PCRE2 10.42 compiles) costs about
+// a millisecond, so running 5000 identical passes outlived the 2 s budget and
+// returned E_INVARG where Toast raises E_MAXREC (nightly fuzz issue #1661).
+func TestPcreMatchRepeatedEmptyMatchSkipsIdenticalPasses(t *testing.T) {
+	ctx := newPcreIterationLimitExecution(t, types.NewInt(5000))
+	res := admitTestBuiltin("pcre_match", ctx, []types.Value{types.NewStr("abc"), types.NewStr("(){8191}")})
+	assertPcreTooManyIterations(t, res, 5000)
+}

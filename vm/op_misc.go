@@ -159,7 +159,12 @@ func (vm *VM) executeCallBuiltin(funcID int) error {
 	}
 
 	execution := vm.builtinExecution()
-	result := vm.Builtins.CallByIDWithExecution(funcID, execution, args)
+	var result types.Result
+	if fn := vm.Builtins.ReadyBuiltin(funcID, execution, args); fn != nil {
+		result = fn(execution, args)
+	} else {
+		result = vm.Builtins.CallByIDWithExecution(funcID, execution, args)
+	}
 	if execution.SplitIO {
 		execution.SplitIO = false
 		vm.ExternalIO.EndExternalIO(vm)

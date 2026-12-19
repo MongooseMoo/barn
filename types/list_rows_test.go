@@ -24,3 +24,41 @@ func TestAppendListRowsMatchesNewList(t *testing.T) {
 		t.Fatalf("append to row 0 gave %s and changed row 1 to %s", grown, rows[2])
 	}
 }
+
+func TestNewListOfRowsUsesSpareCapacity(t *testing.T) {
+	values := make([]Value, 0, 4+2+1)
+	values = append(values, NewInt(1), NewInt(2), NewInt(3), NewInt(4))
+	tail := NewList([]Value{NewStr("t")})
+	got := NewListOfRows(values, 2, tail)
+	want := NewList([]Value{
+		NewList([]Value{NewInt(1), NewInt(2)}),
+		NewList([]Value{NewInt(3), NewInt(4)}),
+		tail,
+	})
+	if !got.Equal(want) {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+	// Appending to a row or to the outer list must copy, not write into the
+	// shared array.
+	row := got.Get(1)
+	_ = row.Append(NewInt(9))
+	_ = got.Append(NewInt(9))
+	if !got.Equal(want) {
+		t.Fatalf("append changed the list to %s", got)
+	}
+	if empty := NewListOfRows(nil, 5); empty.Len() != 0 {
+		t.Fatalf("no rows and no tail = %s, want {}", empty)
+	}
+}
+
+func TestAppendBuiltinRowMatchesBuiltinActivation(t *testing.T) {
+	frame := ActivationFrame{This: 7, Player: 3, Programmer: 2, VerbLoc: 7, Verb: "v",
+		BuiltinCaller: "sort", BuiltinPC: 12, ThisValue: NewObj(7)}
+	for _, lines := range []bool{false, true} {
+		builtin := frame.BuiltinActivation()
+		want := builtin.ToList(lines, false)
+		if got := NewList(frame.AppendBuiltinRow(nil, lines)); !got.Equal(want) {
+			t.Fatalf("lines=%v: got %s, want %s", lines, got, want)
+		}
+	}
+}

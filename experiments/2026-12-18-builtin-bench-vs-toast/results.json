@@ -1,0 +1,3240 @@
+{
+  "db": "C:\\Users\\Q\\code\\moo-conformance-tests\\src\\moo_conformance\\_db\\Test.db",
+  "db_sha256": "1a3f23ebb549e02ccf5341668425118fcdc935b977096add87bc2a8ef29d408e",
+  "barn_sha256": "d1affae8bbcbf21f30cfe13492ff213833b77fda348a1ac43b9f74fd1c7751aa",
+  "git_head": "f7d47200",
+  "repeats": 5,
+  "barn_flight_recorder": false,
+  "rows": [
+    {
+      "name": "run_gc",
+      "code": "set_thread_mode(0);  for i in [1..2000]; run_gc(); endfor; return 1;",
+      "toast_ms_median": 0.09406902245245874,
+      "toast_ms_min": 0.09315699571743608,
+      "barn_ms_median": 4608.920471000005,
+      "barn_ms_min": 2580.0881960000056,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 48995.092654750326
+    },
+    {
+      "name": "recycled_objects",
+      "code": "set_thread_mode(0);  for i in [1..40000]; x = recycled_objects(); endfor; return 1;",
+      "toast_ms_median": 7.414236984914169,
+      "toast_ms_min": 7.348441024078056,
+      "barn_ms_median": 33746.80477999999,
+      "barn_ms_min": 9074.603548000014,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 4551.622081768494
+    },
+    {
+      "name": "locate_by_name",
+      "code": "set_thread_mode(0);  for i in [1..98000]; x = locate_by_name(\"Wizard\"); endfor; return 1;",
+      "toast_ms_median": 59.81179198715836,
+      "toast_ms_min": 58.42018098337576,
+      "barn_ms_median": 21487.52933200001,
+      "barn_ms_min": 6917.5115280000055,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 359.25239184630016
+    },
+    {
+      "name": "server_version",
+      "code": "set_thread_mode(0);  for i in [1..400000]; x = server_version(); endfor; return 1;",
+      "toast_ms_median": 28.168419987196103,
+      "toast_ms_min": 28.12011999776587,
+      "barn_ms_median": 2912.5430759999917,
+      "barn_ms_min": 2513.0448570000112,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 103.39745989742705
+    },
+    {
+      "name": "players",
+      "code": "set_thread_mode(0);  for i in [1..1300000]; x = players(); endfor; return 1;",
+      "toast_ms_median": 63.243108976166695,
+      "toast_ms_min": 62.97773899859749,
+      "barn_ms_median": 4557.262307000002,
+      "barn_ms_min": 4496.141058999996,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 72.05942877851587
+    },
+    {
+      "name": "next_recycled_object",
+      "code": "set_thread_mode(0);  for i in [1..960000]; x = next_recycled_object(); endfor; return 1;",
+      "toast_ms_median": 60.172780009452254,
+      "toast_ms_min": 59.63728201459162,
+      "barn_ms_median": 682.623331000002,
+      "barn_ms_min": 362.57705399999907,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 11.344387460455907
+    },
+    {
+      "name": "properties",
+      "code": "set_thread_mode(0);  for i in [1..420000]; x = properties(#0); endfor; return 1;",
+      "toast_ms_median": 60.522535000927746,
+      "toast_ms_min": 60.326317994622514,
+      "barn_ms_median": 409.315069999991,
+      "barn_ms_min": 306.43784000000096,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 6.763019262060267
+    },
+    {
+      "name": "create_anon",
+      "code": "set_thread_mode(0);  for i in [1..34000]; o = create(#1, 1); endfor; return 1;",
+      "toast_ms_median": 62.953502987511456,
+      "toast_ms_min": 60.633576998952776,
+      "barn_ms_median": 306.9827420000024,
+      "barn_ms_min": 261.9193360000054,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 4.876340909272369
+    },
+    {
+      "name": "owned_objects",
+      "code": "set_thread_mode(0);  for i in [1..100000]; x = owned_objects(#3); endfor; return 1;",
+      "toast_ms_median": 24.875413975678384,
+      "toast_ms_min": 24.676967994309962,
+      "barn_ms_median": 118.72378499998604,
+      "barn_ms_min": 75.20847300000355,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 4.7727360483755845
+    },
+    {
+      "name": "queue_info",
+      "code": "set_thread_mode(0);  for i in [1..1000000]; x = queue_info(); endfor; return 1;",
+      "toast_ms_median": 52.78809100855142,
+      "toast_ms_min": 52.62247598147951,
+      "barn_ms_median": 249.31209300001456,
+      "barn_ms_min": 243.1669389999911,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 4.722885185592848
+    },
+    {
+      "name": "memory_usage",
+      "code": "set_thread_mode(0);  for i in [1..6000]; x = memory_usage(); endfor; return 1;",
+      "toast_ms_median": 62.432389007881284,
+      "toast_ms_min": 62.0869779959321,
+      "barn_ms_median": 292.27252800001224,
+      "barn_ms_min": 287.18697199997223,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 4.6814247002964535
+    },
+    {
+      "name": "chparent",
+      "code": "set_thread_mode(0); o = create(#1); for i in [1..20000]; chparent(o, #1); chparent(o, #2); endfor; recycle(o); return 1;",
+      "toast_ms_median": 60.645151999779046,
+      "toast_ms_min": 57.820176996756345,
+      "barn_ms_median": 273.241368000015,
+      "barn_ms_min": 257.24598699999035,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 4.505576439168798
+    },
+    {
+      "name": "chparents",
+      "code": "set_thread_mode(0); o = create(#1); for i in [1..20000]; chparents(o, {#1}); chparents(o, {#2}); endfor; recycle(o); return 1;",
+      "toast_ms_median": 64.85762802185491,
+      "toast_ms_min": 62.197296996600926,
+      "barn_ms_median": 291.6968930000223,
+      "barn_ms_min": 264.76039799999995,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 4.497495543650317
+    },
+    {
+      "name": "equal",
+      "code": "set_thread_mode(0); l = {}; for j in [1..100]; l = {@l, j}; endfor; for i in [1..500000]; x = equal(l, l); endfor; return 1;",
+      "toast_ms_median": 73.66802397882566,
+      "toast_ms_min": 73.50992201827466,
+      "barn_ms_median": 319.992386000024,
+      "barn_ms_min": 318.2240940000014,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 4.343708012203492
+    },
+    {
+      "name": "callers",
+      "code": "set_thread_mode(0);  for i in [1..400000]; x = callers(); endfor; return 1;",
+      "toast_ms_median": 74.89330100361258,
+      "toast_ms_min": 73.69358302094042,
+      "barn_ms_median": 320.24626300000136,
+      "barn_ms_min": 313.8367950000003,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 4.276033486420285
+    },
+    {
+      "name": "file_handles",
+      "code": "set_thread_mode(0);  for i in [1..1200000]; x = file_handles(); endfor; return 1;",
+      "toast_ms_median": 62.85864897654392,
+      "toast_ms_min": 62.544568994781,
+      "barn_ms_median": 261.70116100001906,
+      "barn_ms_min": 245.23555700000088,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 4.163327803906101
+    },
+    {
+      "name": "time",
+      "code": "set_thread_mode(0);  for i in [1..1300000]; x = time(); endfor; return 1;",
+      "toast_ms_median": 56.90078900079243,
+      "toast_ms_min": 56.65928800590336,
+      "barn_ms_median": 226.31973899999025,
+      "barn_ms_min": 224.0185610000003,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 3.9774446536556534
+    },
+    {
+      "name": "set_property_info",
+      "code": "set_thread_mode(0); o = create(#1); add_property(o, \"p\", 1, {player, \"rc\"}); add_verb(o, {player, \"rxd\", \"foo\"}, {\"this\", \"none\", \"this\"}); set_verb_code(o, \"foo\", {\"return 1;\"}); for i in [1..160000]; set_property_info(o, \"p\", {player, \"rc\"}); endfor; recycle(o); return 1;",
+      "toast_ms_median": 61.46170798456296,
+      "toast_ms_min": 57.91370500810444,
+      "barn_ms_median": 243.29962699999896,
+      "barn_ms_min": 92.1692299999961,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 3.9585562292070917
+    },
+    {
+      "name": "threads",
+      "code": "set_thread_mode(0);  for i in [1..900000]; x = threads(); endfor; return 1;",
+      "toast_ms_median": 46.49287500069477,
+      "toast_ms_min": 46.38207401148975,
+      "barn_ms_median": 181.2756610000008,
+      "barn_ms_min": 178.88849999997092,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 3.898998738995855
+    },
+    {
+      "name": "reverse",
+      "code": "set_thread_mode(0); l = {}; for j in [1..100]; l = {@l, j}; endfor; for i in [1..220000]; x = reverse(l); endfor; return 1;",
+      "toast_ms_median": 63.336451014038175,
+      "toast_ms_min": 62.34464701265097,
+      "barn_ms_median": 221.5044219999811,
+      "barn_ms_min": 211.75393299999712,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 3.4972660838051355
+    },
+    {
+      "name": "ancestors",
+      "code": "set_thread_mode(0);  for i in [1..700000]; x = ancestors(#3); endfor; return 1;",
+      "toast_ms_median": 60.944010998355225,
+      "toast_ms_min": 60.793056996772066,
+      "barn_ms_median": 208.84714999999687,
+      "barn_ms_min": 204.84014400000206,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 3.426869130842624
+    },
+    {
+      "name": "children",
+      "code": "set_thread_mode(0);  for i in [1..780000]; x = children(#1); endfor; return 1;",
+      "toast_ms_median": 62.27056699572131,
+      "toast_ms_min": 62.18218299909495,
+      "barn_ms_median": 210.19482500000208,
+      "barn_ms_min": 208.9301689999985,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 3.3755084487097227
+    },
+    {
+      "name": "caller_perms",
+      "code": "set_thread_mode(0);  for i in [1..1400000]; x = caller_perms(); endfor; return 1;",
+      "toast_ms_median": 58.457996987272054,
+      "toast_ms_min": 57.62796101043932,
+      "barn_ms_median": 197.10990400000128,
+      "barn_ms_min": 194.0886450000221,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 3.371821036613992
+    },
+    {
+      "name": "property_info",
+      "code": "set_thread_mode(0); o = create(#1); add_property(o, \"p\", 1, {player, \"rc\"}); add_verb(o, {player, \"rxd\", \"foo\"}, {\"this\", \"none\", \"this\"}); set_verb_code(o, \"foo\", {\"return 1;\"}); for i in [1..300000]; x = property_info(o, \"p\"); endfor; recycle(o); return 1;",
+      "toast_ms_median": 78.69048899738118,
+      "toast_ms_min": 76.07118098530918,
+      "barn_ms_median": 254.66583100001117,
+      "barn_ms_min": 135.13360100000682,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 3.2362974769223563
+    },
+    {
+      "name": "task_id",
+      "code": "set_thread_mode(0);  for i in [1..1500000]; x = task_id(); endfor; return 1;",
+      "toast_ms_median": 61.15455197868869,
+      "toast_ms_min": 60.96987999626435,
+      "barn_ms_median": 189.25592599998708,
+      "barn_ms_min": 186.51255899999342,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 3.0947152726413485
+    },
+    {
+      "name": "task_perms",
+      "code": "set_thread_mode(0);  for i in [1..1500000]; x = task_perms(); endfor; return 1;",
+      "toast_ms_median": 61.28689800971188,
+      "toast_ms_min": 61.23278898303397,
+      "barn_ms_median": 189.48047899999665,
+      "barn_ms_min": 187.03315100000006,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 3.0916963519669487
+    },
+    {
+      "name": "ticks_left",
+      "code": "set_thread_mode(0);  for i in [1..1500000]; x = ticks_left(); endfor; return 1;",
+      "toast_ms_median": 61.230465973494574,
+      "toast_ms_min": 61.06012500822544,
+      "barn_ms_median": 189.11485799998218,
+      "barn_ms_min": 186.41745700000007,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 3.088574535458315
+    },
+    {
+      "name": "max_object",
+      "code": "set_thread_mode(0);  for i in [1..1500000]; x = max_object(); endfor; return 1;",
+      "toast_ms_median": 61.456446012016386,
+      "toast_ms_min": 61.18920200970024,
+      "barn_ms_median": 189.04028899999048,
+      "barn_ms_min": 187.7338600000087,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 3.0760042480007392
+    },
+    {
+      "name": "buffered_output_length",
+      "code": "set_thread_mode(0);  for i in [1..1400000]; x = buffered_output_length(); endfor; return 1;",
+      "toast_ms_median": 60.183895024238154,
+      "toast_ms_min": 60.07435597712174,
+      "barn_ms_median": 182.62632199997597,
+      "barn_ms_min": 179.96633200004908,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 3.0344716294355156
+    },
+    {
+      "name": "set_thread_mode",
+      "code": "set_thread_mode(0);  for i in [1..1400000]; x = set_thread_mode(); endfor; return 1;",
+      "toast_ms_median": 59.45930100278929,
+      "toast_ms_min": 59.39976600348018,
+      "barn_ms_median": 175.66465099997686,
+      "barn_ms_min": 175.10746600001426,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.954367912796961
+    },
+    {
+      "name": "ftime",
+      "code": "set_thread_mode(0);  for i in [1..1000000]; x = ftime(); endfor; return 1;",
+      "toast_ms_median": 60.01190500683151,
+      "toast_ms_min": 59.8956550238654,
+      "barn_ms_median": 174.12812499998154,
+      "barn_ms_min": 172.97794899999985,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.9015596985324743
+    },
+    {
+      "name": "new_waif",
+      "code": "set_thread_mode(0); o = create(#1); add_verb(o, {player, \"rxd\", \"w\"}, {\"this\", \"none\", \"this\"}); set_verb_code(o, \"w\", {\"return new_waif();\"}); for i in [1..20000]; x = o:w(); endfor; recycle(o); return 1;",
+      "toast_ms_median": 14.797155017731711,
+      "toast_ms_min": 10.605806979583576,
+      "barn_ms_median": 42.65907599997831,
+      "barn_ms_min": 37.17457199999785,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.8829241802805425
+    },
+    {
+      "name": "argon2",
+      "code": "set_thread_mode(0);  for i in [1..80]; x = argon2(\"password\", \"saltsaltsalt\", 1, 1024, 1); endfor; return 1;",
+      "toast_ms_median": 55.4758720099926,
+      "toast_ms_min": 54.4719269964844,
+      "barn_ms_median": 154.67376999998805,
+      "barn_ms_min": 123.75175300002184,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.788126881036271
+    },
+    {
+      "name": "sqlite_handles",
+      "code": "set_thread_mode(0);  for i in [1..1200000]; x = sqlite_handles(); endfor; return 1;",
+      "toast_ms_median": 61.96785101201385,
+      "toast_ms_min": 61.707387008937076,
+      "barn_ms_median": 168.18586700000537,
+      "barn_ms_min": 167.83120600001666,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.714082613053643
+    },
+    {
+      "name": "waif_stats",
+      "code": "set_thread_mode(0);  for i in [1..260000]; x = waif_stats(); endfor; return 1;",
+      "toast_ms_median": 77.26478698896244,
+      "toast_ms_min": 63.650897005572915,
+      "barn_ms_median": 203.9025989999459,
+      "barn_ms_min": 198.65846499999407,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.639010692271424
+    },
+    {
+      "name": "is_player",
+      "code": "set_thread_mode(0);  for i in [1..900000]; x = is_player(#3); endfor; return 1;",
+      "toast_ms_median": 63.893573998939246,
+      "toast_ms_min": 63.59013300971128,
+      "barn_ms_median": 165.47459100000594,
+      "barn_ms_min": 160.9080929999891,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.589847157442674
+    },
+    {
+      "name": "set_task_perms",
+      "code": "set_thread_mode(0);  for i in [1..1000000]; set_task_perms(player); endfor; return 1;",
+      "toast_ms_median": 65.19441900309175,
+      "toast_ms_min": 64.70512700616382,
+      "barn_ms_median": 160.04992699998866,
+      "barn_ms_min": 158.12697399999996,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.454963621846197
+    },
+    {
+      "name": "task_local",
+      "code": "set_thread_mode(0);  for i in [1..600000]; set_task_local(i); x = task_local(); endfor; return 1;",
+      "toast_ms_median": 61.328973999479786,
+      "toast_ms_min": 61.160080978879705,
+      "barn_ms_median": 147.49556600000346,
+      "barn_ms_min": 146.7178280000212,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.4049899481647055
+    },
+    {
+      "name": "add_delete_property",
+      "code": "set_thread_mode(0); o = create(#1); add_property(o, \"p\", 1, {player, \"rc\"}); add_verb(o, {player, \"rxd\", \"foo\"}, {\"this\", \"none\", \"this\"}); set_verb_code(o, \"foo\", {\"return 1;\"}); for i in [1..80000]; add_property(o, \"q\", 1, {player, \"r\"}); delete_property(o, \"q\"); endfor; recycle(o); return 1;",
+      "toast_ms_median": 71.63490101811476,
+      "toast_ms_min": 68.53522299206816,
+      "barn_ms_median": 171.99511399999778,
+      "barn_ms_min": 167.9544499999963,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.4009960446026763
+    },
+    {
+      "name": "argon2_verify",
+      "code": "set_thread_mode(0); h = argon2(\"password\", \"saltsaltsalt\", 1, 1024, 1); for i in [1..100]; x = argon2_verify(h, \"password\"); endfor; return 1;",
+      "toast_ms_median": 69.75317999604158,
+      "toast_ms_min": 68.13374802004546,
+      "barn_ms_median": 162.12084000000004,
+      "barn_ms_min": 105.80876199999523,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.3242071545584047
+    },
+    {
+      "name": "sin",
+      "code": "set_thread_mode(0);  for i in [1..800000]; x = sin(0.5); endfor; return 1;",
+      "toast_ms_median": 61.78328598616645,
+      "toast_ms_min": 61.43897198489867,
+      "barn_ms_median": 141.88949300000786,
+      "barn_ms_min": 140.1885120000088,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.296567602956203
+    },
+    {
+      "name": "verbs",
+      "code": "set_thread_mode(0); o = create(#1); add_property(o, \"p\", 1, {player, \"rc\"}); add_verb(o, {player, \"rxd\", \"foo\"}, {\"this\", \"none\", \"this\"}); set_verb_code(o, \"foo\", {\"return 1;\"}); for i in [1..500000]; x = verbs(o); endfor; recycle(o); return 1;",
+      "toast_ms_median": 59.111058013513684,
+      "toast_ms_min": 56.00704200332984,
+      "barn_ms_median": 135.2384509999922,
+      "barn_ms_min": 133.37532500003135,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.2878705870748353
+    },
+    {
+      "name": "asin",
+      "code": "set_thread_mode(0);  for i in [1..800000]; x = asin(0.5); endfor; return 1;",
+      "toast_ms_median": 62.32516901218332,
+      "toast_ms_min": 62.08751199301332,
+      "barn_ms_median": 141.8818619999911,
+      "barn_ms_min": 139.5750520000263,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.2764777737266306
+    },
+    {
+      "name": "random",
+      "code": "set_thread_mode(0);  for i in [1..900000]; x = random(100); endfor; return 1;",
+      "toast_ms_median": 65.41458499850705,
+      "toast_ms_min": 65.02283498411998,
+      "barn_ms_median": 148.75255699999457,
+      "barn_ms_min": 146.92385699999022,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.273996800612425
+    },
+    {
+      "name": "cos",
+      "code": "set_thread_mode(0);  for i in [1..800000]; x = cos(0.5); endfor; return 1;",
+      "toast_ms_median": 61.75348599208519,
+      "toast_ms_min": 61.498895986005664,
+      "barn_ms_median": 140.40221499999996,
+      "barn_ms_min": 137.90073900003108,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.2735917291858634
+    },
+    {
+      "name": "cosh",
+      "code": "set_thread_mode(0);  for i in [1..700000]; x = cosh(0.5); endfor; return 1;",
+      "toast_ms_median": 54.705907008610666,
+      "toast_ms_min": 53.861695021623746,
+      "barn_ms_median": 124.2945930000019,
+      "barn_ms_min": 123.7318630000006,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.2720506759980785
+    },
+    {
+      "name": "tan",
+      "code": "set_thread_mode(0);  for i in [1..700000]; x = tan(0.5); endfor; return 1;",
+      "toast_ms_median": 56.612721004057676,
+      "toast_ms_min": 56.16675299825147,
+      "barn_ms_median": 127.89732400000008,
+      "barn_ms_min": 125.11791200000744,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.2591622824635675
+    },
+    {
+      "name": "exp",
+      "code": "set_thread_mode(0);  for i in [1..800000]; x = exp(0.5); endfor; return 1;",
+      "toast_ms_median": 60.65362799563445,
+      "toast_ms_min": 60.393301013391465,
+      "barn_ms_median": 135.9964659999946,
+      "barn_ms_min": 133.31071499999325,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.242181885802164
+    },
+    {
+      "name": "log",
+      "code": "set_thread_mode(0);  for i in [1..800000]; x = log(0.5); endfor; return 1;",
+      "toast_ms_median": 60.186246992088854,
+      "toast_ms_min": 59.78901800699532,
+      "barn_ms_median": 134.1642399999996,
+      "barn_ms_min": 132.67294900001048,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.2291511218108475
+    },
+    {
+      "name": "acos",
+      "code": "set_thread_mode(0);  for i in [1..800000]; x = acos(0.5); endfor; return 1;",
+      "toast_ms_median": 63.08423902373761,
+      "toast_ms_min": 62.39790900144726,
+      "barn_ms_median": 139.45569000000546,
+      "barn_ms_min": 138.2345110000074,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.210626491785539
+    },
+    {
+      "name": "parent",
+      "code": "set_thread_mode(0);  for i in [1..900000]; x = parent(#3); endfor; return 1;",
+      "toast_ms_median": 64.5933969935868,
+      "toast_ms_min": 64.54236700665206,
+      "barn_ms_median": 141.03690700000016,
+      "barn_ms_min": 140.5059960000017,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.183457033758468
+    },
+    {
+      "name": "sqrt",
+      "code": "set_thread_mode(0);  for i in [1..900000]; x = sqrt(0.5); endfor; return 1;",
+      "toast_ms_median": 63.34101900574751,
+      "toast_ms_min": 62.970761995529756,
+      "barn_ms_median": 137.3861089999764,
+      "barn_ms_min": 135.0701610000158,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.1689911396517014
+    },
+    {
+      "name": "string_hmac",
+      "code": "set_thread_mode(0); s = \"The quick brown fox jumps over the lazy dog\"; for i in [1..120000]; x = string_hmac(s, \"key\"); endfor; return 1;",
+      "toast_ms_median": 59.900198015384376,
+      "toast_ms_min": 59.59671299206093,
+      "barn_ms_median": 129.39037500001405,
+      "barn_ms_min": 124.31501300000036,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.160099286596386
+    },
+    {
+      "name": "log10",
+      "code": "set_thread_mode(0);  for i in [1..800000]; x = log10(0.5); endfor; return 1;",
+      "toast_ms_median": 64.11417797789909,
+      "toast_ms_min": 63.82055999711156,
+      "barn_ms_median": 136.48358399998983,
+      "barn_ms_min": 136.19516800002884,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.1287582295297827
+    },
+    {
+      "name": "floor",
+      "code": "set_thread_mode(0);  for i in [1..900000]; x = floor(0.5); endfor; return 1;",
+      "toast_ms_median": 63.294387015048414,
+      "toast_ms_min": 62.414482003077865,
+      "barn_ms_median": 134.313168999995,
+      "barn_ms_min": 132.8743689999996,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.122039178103766
+    },
+    {
+      "name": "ceil",
+      "code": "set_thread_mode(0);  for i in [1..800000]; x = ceil(0.5); endfor; return 1;",
+      "toast_ms_median": 56.127410993212834,
+      "toast_ms_min": 56.01943799410947,
+      "barn_ms_median": 118.96265200000755,
+      "barn_ms_min": 117.26398299998664,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.1195107683551093
+    },
+    {
+      "name": "frandom",
+      "code": "set_thread_mode(0);  for i in [1..800000]; x = frandom(1.0); endfor; return 1;",
+      "toast_ms_median": 60.17189999693073,
+      "toast_ms_min": 59.64974299422465,
+      "barn_ms_median": 127.37137100003793,
+      "barn_ms_min": 126.09422100000245,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.116791575578217
+    },
+    {
+      "name": "connected_players",
+      "code": "set_thread_mode(0);  for i in [1..900000]; x = connected_players(); endfor; return 1;",
+      "toast_ms_median": 56.4435200067237,
+      "toast_ms_min": 56.15322198718786,
+      "barn_ms_median": 119.2254429999764,
+      "barn_ms_min": 117.55741700000044,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.112296380271357
+    },
+    {
+      "name": "valid",
+      "code": "set_thread_mode(0);  for i in [1..900000]; x = valid(#3); endfor; return 1;",
+      "toast_ms_median": 64.56093999440782,
+      "toast_ms_min": 64.3490600050427,
+      "barn_ms_median": 134.43155000000218,
+      "barn_ms_min": 133.11782200003108,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.082242761825439
+    },
+    {
+      "name": "pcre_cache_stats",
+      "code": "set_thread_mode(0);  for i in [1..460000]; x = pcre_cache_stats(); endfor; return 1;",
+      "toast_ms_median": 58.7069210014306,
+      "toast_ms_min": 58.576058014295995,
+      "barn_ms_median": 121.64837100002046,
+      "barn_ms_min": 118.58594000000267,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.0721299793095276
+    },
+    {
+      "name": "parents",
+      "code": "set_thread_mode(0);  for i in [1..700000]; x = parents(#3); endfor; return 1;",
+      "toast_ms_median": 68.89147101901472,
+      "toast_ms_min": 68.6901020235382,
+      "barn_ms_median": 141.8230259999973,
+      "barn_ms_min": 136.89579500000093,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.0586441819605326
+    },
+    {
+      "name": "cbrt",
+      "code": "set_thread_mode(0);  for i in [1..700000]; x = cbrt(0.5); endfor; return 1;",
+      "toast_ms_median": 61.06799401459284,
+      "toast_ms_min": 60.88795899995603,
+      "barn_ms_median": 125.5411690000301,
+      "barn_ms_min": 121.12488299999313,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.055760485108299
+    },
+    {
+      "name": "round",
+      "code": "set_thread_mode(0);  for i in [1..900000]; x = round(2.5); endfor; return 1;",
+      "toast_ms_median": 62.57029899279587,
+      "toast_ms_min": 62.003867991734296,
+      "barn_ms_median": 126.79773300000363,
+      "barn_ms_min": 125.44931500002576,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.0264843710368505
+    },
+    {
+      "name": "abs",
+      "code": "set_thread_mode(0);  for i in [1..900000]; x = abs(-i); endfor; return 1;",
+      "toast_ms_median": 62.96991900308058,
+      "toast_ms_min": 62.83227799576707,
+      "barn_ms_median": 126.93267000000219,
+      "barn_ms_min": 125.37062500001639,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.015766766252192
+    },
+    {
+      "name": "asinh",
+      "code": "set_thread_mode(0);  for i in [1..600000]; x = asinh(0.5); endfor; return 1;",
+      "toast_ms_median": 55.95777300186455,
+      "toast_ms_min": 55.59181098942645,
+      "barn_ms_median": 112.46304499999837,
+      "barn_ms_min": 110.64202800000089,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 2.0097841455600998
+    },
+    {
+      "name": "atanh",
+      "code": "set_thread_mode(0);  for i in [1..700000]; x = atanh(0.5); endfor; return 1;",
+      "toast_ms_median": 61.08935101656243,
+      "toast_ms_min": 60.84872697829269,
+      "barn_ms_median": 121.83067600000186,
+      "barn_ms_min": 119.21133100000247,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.9943029999937527
+    },
+    {
+      "name": "trunc",
+      "code": "set_thread_mode(0);  for i in [1..900000]; x = trunc(0.5); endfor; return 1;",
+      "toast_ms_median": 63.19598000845872,
+      "toast_ms_min": 62.64420002116822,
+      "barn_ms_median": 124.56039100001703,
+      "barn_ms_min": 123.0227510000006,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.9710176340859775
+    },
+    {
+      "name": "acosh",
+      "code": "set_thread_mode(0);  for i in [1..700000]; x = acosh(1.5); endfor; return 1;",
+      "toast_ms_median": 61.61624999367632,
+      "toast_ms_min": 61.26391998259351,
+      "barn_ms_median": 120.02470999999915,
+      "barn_ms_min": 119.83647200000291,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.9479392207788901
+    },
+    {
+      "name": "string_hash",
+      "code": "set_thread_mode(0); s = \"The quick brown fox jumps over the lazy dog\"; for i in [1..280000]; x = string_hash(s); endfor; return 1;",
+      "toast_ms_median": 57.17967599048279,
+      "toast_ms_min": 56.79273899295367,
+      "barn_ms_median": 111.2993710000012,
+      "barn_ms_min": 108.14622700002019,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.9464848142638356
+    },
+    {
+      "name": "move",
+      "code": "set_thread_mode(0); o = create(#1); for i in [1..60000]; move(o, #2); move(o, #-1); endfor; recycle(o); return 1;",
+      "toast_ms_median": 81.66642501601018,
+      "toast_ms_min": 78.9976780069992,
+      "barn_ms_median": 158.60859099996105,
+      "barn_ms_min": 155.15660200000525,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.9421517590474526
+    },
+    {
+      "name": "is_clear_property",
+      "code": "set_thread_mode(0); o = create(#1); add_property(o, \"p\", 1, {player, \"rc\"}); add_verb(o, {player, \"rxd\", \"foo\"}, {\"this\", \"none\", \"this\"}); set_verb_code(o, \"foo\", {\"return 1;\"}); c = create(o); for i in [1..300000]; x = is_clear_property(c, \"p\"); endfor; recycle(c); recycle(o); return 1;",
+      "toast_ms_median": 66.8035660055466,
+      "toast_ms_min": 59.85210899962112,
+      "barn_ms_median": 128.11359500000208,
+      "barn_ms_min": 127.4717680000208,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.9177658119233485
+    },
+    {
+      "name": "value_bytes",
+      "code": "set_thread_mode(0); l = {}; for j in [1..100]; l = {@l, j}; endfor; for i in [1..800000]; x = value_bytes(l); endfor; return 1;",
+      "toast_ms_median": 61.419364996254444,
+      "toast_ms_min": 61.311325000133365,
+      "barn_ms_median": 117.62950300001762,
+      "barn_ms_min": 117.25764700000241,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.9151859190857974
+    },
+    {
+      "name": "locations",
+      "code": "set_thread_mode(0);  for i in [1..500000]; x = locations(#3); endfor; return 1;",
+      "toast_ms_median": 61.54411900206469,
+      "toast_ms_min": 60.70284100132994,
+      "barn_ms_median": 117.52088399998684,
+      "barn_ms_min": 116.80281400003878,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.909538813871789
+    },
+    {
+      "name": "descendants",
+      "code": "set_thread_mode(0);  for i in [1..100000]; x = descendants(#1); endfor; return 1;",
+      "toast_ms_median": 32.931232010014355,
+      "toast_ms_min": 32.882713014259934,
+      "barn_ms_median": 62.1386560000019,
+      "barn_ms_min": 60.68589400001656,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.8869216912718478
+    },
+    {
+      "name": "atan",
+      "code": "set_thread_mode(0);  for i in [1..700000]; x = atan(0.5); endfor; return 1;",
+      "toast_ms_median": 55.670781002845615,
+      "toast_ms_min": 55.40818098234013,
+      "barn_ms_median": 104.6723160000056,
+      "barn_ms_min": 102.90977599998996,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.8802020398214867
+    },
+    {
+      "name": "respond_to",
+      "code": "set_thread_mode(0); o = create(#1); add_property(o, \"p\", 1, {player, \"rc\"}); add_verb(o, {player, \"rxd\", \"foo\"}, {\"this\", \"none\", \"this\"}); set_verb_code(o, \"foo\", {\"return 1;\"}); for i in [1..300000]; x = respond_to(o, \"foo\"); endfor; recycle(o); return 1;",
+      "toast_ms_median": 82.02331801294349,
+      "toast_ms_min": 78.80905800266191,
+      "barn_ms_median": 152.41587100001652,
+      "barn_ms_min": 150.6076579999558,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.858201724733507
+    },
+    {
+      "name": "listappend",
+      "code": "set_thread_mode(0); l = {}; for j in [1..100]; l = {@l, j}; endfor; for i in [1..100000]; x = listappend(l, 5); endfor; return 1;",
+      "toast_ms_median": 73.1461700052023,
+      "toast_ms_min": 71.7818450066261,
+      "barn_ms_median": 135.5185480000216,
+      "barn_ms_min": 127.76109500000032,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.8527087336272463
+    },
+    {
+      "name": "pass",
+      "code": "set_thread_mode(0); o = create(#1); add_property(o, \"p\", 1, {player, \"rc\"}); add_verb(o, {player, \"rxd\", \"foo\"}, {\"this\", \"none\", \"this\"}); set_verb_code(o, \"foo\", {\"return 1;\"}); c = create(o); add_verb(c, {player, \"rxd\", \"foo\"}, {\"this\", \"none\", \"this\"}); set_verb_code(c, \"foo\", {\"return pass();\"}); for i in [1..120000]; x = c:foo(); endfor; recycle(c); recycle(o); return 1;",
+      "toast_ms_median": 71.83240799349733,
+      "toast_ms_min": 65.59662500512786,
+      "barn_ms_median": 132.89560900000197,
+      "barn_ms_min": 132.30389899996453,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.8500787139424928
+    },
+    {
+      "name": "toobj",
+      "code": "set_thread_mode(0);  for i in [1..700000]; x = toobj(\"#3\"); endfor; return 1;",
+      "toast_ms_median": 59.53730002511293,
+      "toast_ms_min": 58.625721983844414,
+      "barn_ms_median": 108.99306499999284,
+      "barn_ms_min": 108.01690699999966,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.8306685884986285
+    },
+    {
+      "name": "clear_property",
+      "code": "set_thread_mode(0); o = create(#1); add_property(o, \"p\", 1, {player, \"rc\"}); add_verb(o, {player, \"rxd\", \"foo\"}, {\"this\", \"none\", \"this\"}); set_verb_code(o, \"foo\", {\"return 1;\"}); c = create(o); for i in [1..300000]; clear_property(c, \"p\"); endfor; recycle(c); recycle(o); return 1;",
+      "toast_ms_median": 67.2737910063006,
+      "toast_ms_min": 61.016647989163175,
+      "barn_ms_median": 122.33161599999676,
+      "barn_ms_min": 121.33355599999618,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.8184141873101765
+    },
+    {
+      "name": "decode_binary",
+      "code": "set_thread_mode(0);  for i in [1..180000]; x = decode_binary(\"abc~0Adef~7Fghi\"); endfor; return 1;",
+      "toast_ms_median": 65.97516499459743,
+      "toast_ms_min": 65.65333201433532,
+      "barn_ms_median": 118.47484100000005,
+      "barn_ms_min": 116.54008200000021,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.7957490672391907
+    },
+    {
+      "name": "sinh",
+      "code": "set_thread_mode(0);  for i in [1..700000]; x = sinh(0.5); endfor; return 1;",
+      "toast_ms_median": 62.05797599977814,
+      "toast_ms_min": 61.079906998202205,
+      "barn_ms_median": 110.75469200000043,
+      "barn_ms_min": 109.46369000001255,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.784697135472101
+    },
+    {
+      "name": "match",
+      "code": "set_thread_mode(0); s = \"The quick brown fox jumps over the lazy dog\"; for i in [1..100000]; x = match(s, \"b%(r..%)n\"); endfor; return 1;",
+      "toast_ms_median": 61.83783401502296,
+      "toast_ms_min": 61.50046500260942,
+      "barn_ms_median": 109.49810599998955,
+      "barn_ms_min": 109.29413499997054,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.7707299704803363
+    },
+    {
+      "name": "tanh",
+      "code": "set_thread_mode(0);  for i in [1..700000]; x = tanh(0.5); endfor; return 1;",
+      "toast_ms_median": 63.23028000770137,
+      "toast_ms_min": 62.48242000583559,
+      "barn_ms_median": 111.04138899999327,
+      "barn_ms_min": 110.33008199999017,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.756142610573108
+    },
+    {
+      "name": "getenv",
+      "code": "set_thread_mode(0);  for i in [1..420000]; x = getenv(\"HOME\"); endfor; return 1;",
+      "toast_ms_median": 59.605439979350194,
+      "toast_ms_min": 59.49389698798768,
+      "barn_ms_median": 104.43565600002103,
+      "barn_ms_min": 102.95046200002389,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.7521161832913554
+    },
+    {
+      "name": "parse_json",
+      "code": "set_thread_mode(0);  for i in [1..60000]; x = parse_json(\"{\\\"a\\\": [1, 2, 3], \\\"b\\\": \\\"str\\\"}\"); endfor; return 1;",
+      "toast_ms_median": 73.56411599903367,
+      "toast_ms_min": 73.42145798611455,
+      "barn_ms_median": 128.09515300000385,
+      "barn_ms_min": 124.97589699995615,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.7412722393304703
+    },
+    {
+      "name": "substitute",
+      "code": "set_thread_mode(0);  for i in [1..40000]; x = substitute(\"%1-%2\", {1, 11, {{1, 3}, {5, 7}, {0,-1}, {0,-1}, {0,-1}, {0,-1}, {0,-1}, {0,-1}, {0,-1}}, \"abcdefghijk\"}); endfor; return 1;",
+      "toast_ms_median": 76.79503399413079,
+      "toast_ms_min": 75.51653400878422,
+      "barn_ms_median": 128.1786509999847,
+      "barn_ms_min": 124.85754499999757,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.6691007781802794
+    },
+    {
+      "name": "binary_hmac",
+      "code": "set_thread_mode(0); s = \"The quick brown fox jumps over the lazy dog\"; for i in [1..100000]; x = binary_hmac(s, \"key\"); endfor; return 1;",
+      "toast_ms_median": 65.56705900584348,
+      "toast_ms_min": 65.21382098435424,
+      "barn_ms_median": 108.98921500000824,
+      "barn_ms_min": 108.6017449999872,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.6622556608844525
+    },
+    {
+      "name": "occupants",
+      "code": "set_thread_mode(0);  for i in [1..140000]; x = occupants({#3, #2}, #1); endfor; return 1;",
+      "toast_ms_median": 64.24552900716662,
+      "toast_ms_min": 63.64161102101207,
+      "barn_ms_median": 104.43817999998828,
+      "barn_ms_min": 102.44174500002146,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.6256100870200343
+    },
+    {
+      "name": "all_members",
+      "code": "set_thread_mode(0); l = {}; for j in [1..100]; l = {@l, j % 10}; endfor; for i in [1..20000]; x = all_members(5, l); endfor; return 1;",
+      "toast_ms_median": 17.72740899468772,
+      "toast_ms_min": 17.46554800774902,
+      "barn_ms_median": 28.642133000005288,
+      "barn_ms_min": 27.197225000008984,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.6156976469933269
+    },
+    {
+      "name": "simplex_noise",
+      "code": "set_thread_mode(0);  for i in [1..400000]; x = simplex_noise({0.5, 0.25}); endfor; return 1;",
+      "toast_ms_median": 70.31970398384146,
+      "toast_ms_min": 69.93734400020912,
+      "barn_ms_median": 113.11204400004726,
+      "barn_ms_min": 111.3677550000034,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.6085398201624812
+    },
+    {
+      "name": "generate_json",
+      "code": "set_thread_mode(0);  for i in [1..60000]; x = generate_json([\"a\" -> {1, 2, 3}, \"b\" -> \"str\"]); endfor; return 1;",
+      "toast_ms_median": 69.4712100084871,
+      "toast_ms_min": 68.62914099474438,
+      "barn_ms_median": 109.7399889999906,
+      "barn_ms_min": 106.15815599999223,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.5796470075385756
+    },
+    {
+      "name": "strtr",
+      "code": "set_thread_mode(0); s = \"The quick brown fox jumps over the lazy dog\"; for i in [1..160000]; x = strtr(s, \"abc\", \"xyz\"); endfor; return 1;",
+      "toast_ms_median": 61.034993996145204,
+      "toast_ms_min": 60.85687901941128,
+      "barn_ms_median": 94.5163219999472,
+      "barn_ms_min": 92.12439800000993,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.5485595362869466
+    },
+    {
+      "name": "seconds_left",
+      "code": "set_thread_mode(0);  for i in [1..100000]; x = seconds_left(); endfor; return 1;",
+      "toast_ms_median": 64.12755700876005,
+      "toast_ms_min": 63.92102598329075,
+      "barn_ms_median": 98.25765900001215,
+      "barn_ms_min": 96.65231900000005,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.532222083348502
+    },
+    {
+      "name": "isa",
+      "code": "set_thread_mode(0);  for i in [1..300000]; x = isa(#3, #1); endfor; return 1;",
+      "toast_ms_median": 61.03863101452589,
+      "toast_ms_min": 60.455048020230606,
+      "barn_ms_median": 92.56708200000219,
+      "barn_ms_min": 91.62176099999897,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.5165327344575144
+    },
+    {
+      "name": "setadd",
+      "code": "set_thread_mode(0); l = {}; for j in [1..100]; l = {@l, j}; endfor; for i in [1..60000]; x = setadd(l, 101); endfor; return 1;",
+      "toast_ms_median": 63.73792499653064,
+      "toast_ms_min": 63.33767200703733,
+      "barn_ms_median": 94.61748900000089,
+      "barn_ms_min": 85.66029499999983,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.4844770833871839
+    },
+    {
+      "name": "verb_info",
+      "code": "set_thread_mode(0); o = create(#1); add_property(o, \"p\", 1, {player, \"rc\"}); add_verb(o, {player, \"rxd\", \"foo\"}, {\"this\", \"none\", \"this\"}); set_verb_code(o, \"foo\", {\"return 1;\"}); for i in [1..200000]; x = verb_info(o, \"foo\"); endfor; recycle(o); return 1;",
+      "toast_ms_median": 72.07730400841683,
+      "toast_ms_min": 69.70451000961475,
+      "barn_ms_median": 105.89967900000374,
+      "barn_ms_min": 104.54811800002517,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.4692513885874159
+    },
+    {
+      "name": "output_delimiters",
+      "code": "set_thread_mode(0);  for i in [1..260000]; try x = output_delimiters(player); except (ANY) endtry endfor; return 1;",
+      "toast_ms_median": 62.692893989151344,
+      "toast_ms_min": 62.50631797593087,
+      "barn_ms_median": 91.84512100000575,
+      "barn_ms_min": 90.37465799997335,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.4650004993532286
+    },
+    {
+      "name": "length_str",
+      "code": "set_thread_mode(0); s = \"The quick brown fox jumps over the lazy dog\"; for i in [1..900000]; x = length(s); endfor; return 1;",
+      "toast_ms_median": 64.01030599954538,
+      "toast_ms_min": 63.67328899796121,
+      "barn_ms_median": 93.50714900000412,
+      "barn_ms_min": 92.41185599999824,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.4608139664364084
+    },
+    {
+      "name": "maphaskey",
+      "code": "set_thread_mode(0); m = []; for j in [1..50]; m[tostr(j)] = j; endfor; for i in [1..400000]; x = maphaskey(m, \"25\"); endfor; return 1;",
+      "toast_ms_median": 76.28190200193785,
+      "toast_ms_min": 75.55923701147549,
+      "barn_ms_median": 109.75915299999883,
+      "barn_ms_min": 109.26820700001372,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.4388623004865628
+    },
+    {
+      "name": "tofloat",
+      "code": "set_thread_mode(0);  for i in [1..400000]; x = tofloat(\"123.45\"); endfor; return 1;",
+      "toast_ms_median": 62.63182498514652,
+      "toast_ms_min": 61.84942400432192,
+      "barn_ms_median": 88.83982999998352,
+      "barn_ms_min": 88.59405199996218,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.418445495098576
+    },
+    {
+      "name": "rindex",
+      "code": "set_thread_mode(0); s = \"The quick brown fox jumps over the lazy dog\"; for i in [1..400000]; x = rindex(s, \"o\"); endfor; return 1;",
+      "toast_ms_median": 60.283714992692694,
+      "toast_ms_min": 60.14570500701666,
+      "barn_ms_median": 84.9393440000199,
+      "barn_ms_min": 82.47659600000645,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.4089931917818244
+    },
+    {
+      "name": "set_player_flag",
+      "code": "set_thread_mode(0); o = create(#1); for i in [1..160000]; set_player_flag(o, 1); set_player_flag(o, 0); endfor; recycle(o); return 1;",
+      "toast_ms_median": 67.58154300041497,
+      "toast_ms_min": 62.7303320216015,
+      "barn_ms_median": 94.5098300000069,
+      "barn_ms_min": 93.87387199996056,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.398456232338859
+    },
+    {
+      "name": "relative_heading",
+      "code": "set_thread_mode(0);  for i in [1..200000]; x = relative_heading({1.0, 2.0, 3.0}, {4.0, 5.0, 6.0}); endfor; return 1;",
+      "toast_ms_median": 100.46312498161569,
+      "toast_ms_min": 99.72097098943777,
+      "barn_ms_median": 139.63159299999893,
+      "barn_ms_min": 138.57810500002188,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.3898790528918037
+    },
+    {
+      "name": "salt",
+      "code": "set_thread_mode(0);  for i in [1..300000]; x = salt(\"$1$\", \"abcdefgh\"); endfor; return 1;",
+      "toast_ms_median": 61.53462402289733,
+      "toast_ms_min": 61.18951700045727,
+      "barn_ms_median": 85.44450300001927,
+      "barn_ms_min": 85.04328799998007,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.3885597638205274
+    },
+    {
+      "name": "distance",
+      "code": "set_thread_mode(0);  for i in [1..200000]; x = distance({1.0, 2.0, 3.0}, {4.0, 5.0, 6.0}); endfor; return 1;",
+      "toast_ms_median": 87.97563600819558,
+      "toast_ms_min": 87.17413601698354,
+      "barn_ms_median": 116.77482400000372,
+      "barn_ms_min": 115.56726099999537,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.3273541323318798
+    },
+    {
+      "name": "url_decode",
+      "code": "set_thread_mode(0);  for i in [1..420000]; x = url_decode(\"a%20b%26c%3Dd\"); endfor; return 1;",
+      "toast_ms_median": 59.86457399558276,
+      "toast_ms_min": 59.32828999357298,
+      "barn_ms_median": 77.11742700000457,
+      "barn_ms_min": 75.47960499999817,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.2881980418952759
+    },
+    {
+      "name": "raise",
+      "code": "set_thread_mode(0);  for i in [1..200000]; try raise(E_INVARG); except (E_INVARG) endtry endfor; return 1;",
+      "toast_ms_median": 58.985727024264634,
+      "toast_ms_min": 58.84874699404463,
+      "barn_ms_median": 75.79537300000538,
+      "barn_ms_min": 72.09348399999271,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.2849781942812344
+    },
+    {
+      "name": "url_encode",
+      "code": "set_thread_mode(0);  for i in [1..240000]; x = url_encode(\"a b&c=d/e?f\"); endfor; return 1;",
+      "toast_ms_median": 58.46916401060298,
+      "toast_ms_min": 58.422255009645596,
+      "barn_ms_median": 75.05850600000485,
+      "barn_ms_min": 73.09281499999543,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.2837280517024925
+    },
+    {
+      "name": "usage",
+      "code": "set_thread_mode(0);  for i in [1..40000]; x = usage(); endfor; return 1;",
+      "toast_ms_median": 86.51155701954849,
+      "toast_ms_min": 86.04134598863311,
+      "barn_ms_median": 110.8881540000084,
+      "barn_ms_min": 108.29291100003502,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.2817727228623532
+    },
+    {
+      "name": "atan2",
+      "code": "set_thread_mode(0);  for i in [1..400000]; x = atan2(1.0, 2.0); endfor; return 1;",
+      "toast_ms_median": 61.64838100085035,
+      "toast_ms_min": 61.438392993295565,
+      "barn_ms_median": 78.41221500001438,
+      "barn_ms_min": 77.35892199998773,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.2719265895876941
+    },
+    {
+      "name": "rmatch",
+      "code": "set_thread_mode(0); s = \"The quick brown fox jumps over the lazy dog\"; for i in [1..120000]; x = rmatch(s, \"o\"); endfor; return 1;",
+      "toast_ms_median": 61.727435007924214,
+      "toast_ms_min": 61.00651400629431,
+      "barn_ms_median": 78.06682400001819,
+      "barn_ms_min": 75.59357899998531,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.264702218551547
+    },
+    {
+      "name": "listset",
+      "code": "set_thread_mode(0); l = {}; for j in [1..100]; l = {@l, j}; endfor; for i in [1..80000]; x = listset(l, 5, 3); endfor; return 1;",
+      "toast_ms_median": 63.79102400387637,
+      "toast_ms_min": 62.37073699594475,
+      "barn_ms_median": 77.09048200001689,
+      "barn_ms_min": 70.10806899999977,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.2084847861249626
+    },
+    {
+      "name": "listdelete",
+      "code": "set_thread_mode(0); l = {}; for j in [1..100]; l = {@l, j}; endfor; for i in [1..100000]; x = listdelete(l, 3); endfor; return 1;",
+      "toast_ms_median": 73.65202601067722,
+      "toast_ms_min": 72.4420309998095,
+      "barn_ms_median": 88.99128299999992,
+      "barn_ms_min": 86.80786499999726,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.208266599307112
+    },
+    {
+      "name": "listinsert",
+      "code": "set_thread_mode(0); l = {}; for j in [1..100]; l = {@l, j}; endfor; for i in [1..80000]; x = listinsert(l, 5, 3); endfor; return 1;",
+      "toast_ms_median": 64.98398198164068,
+      "toast_ms_min": 64.24603401683271,
+      "barn_ms_median": 77.81462099998748,
+      "barn_ms_min": 71.72506499999986,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.1974431025475127
+    },
+    {
+      "name": "crypt",
+      "code": "set_thread_mode(0);  for i in [1..14000]; x = crypt(\"password\", \"ab\"); endfor; return 1;",
+      "toast_ms_median": 52.39356300444342,
+      "toast_ms_min": 52.00482299551368,
+      "barn_ms_median": 62.56180299999414,
+      "barn_ms_min": 61.76689599999463,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.1940742223369762
+    },
+    {
+      "name": "strcmp",
+      "code": "set_thread_mode(0); s = \"The quick brown fox jumps over the lazy dog\"; for i in [1..500000]; x = strcmp(s, \"The quick\"); endfor; return 1;",
+      "toast_ms_median": 71.11362897558138,
+      "toast_ms_min": 71.0362280078698,
+      "barn_ms_median": 84.20033999999532,
+      "barn_ms_min": 82.43466599999749,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.1840253579086448
+    },
+    {
+      "name": "typeof",
+      "code": "set_thread_mode(0);  for i in [1..1000000]; x = typeof(i); endfor; return 1;",
+      "toast_ms_median": 65.48869400285184,
+      "toast_ms_min": 64.63618401903659,
+      "barn_ms_median": 76.90961200000856,
+      "barn_ms_min": 76.29626700000003,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.1743952627404568
+    },
+    {
+      "name": "binary_hash",
+      "code": "set_thread_mode(0); s = \"The quick brown fox jumps over the lazy dog\"; for i in [1..180000]; x = binary_hash(s); endfor; return 1;",
+      "toast_ms_median": 58.17740797647275,
+      "toast_ms_min": 57.93311700108461,
+      "barn_ms_median": 66.25777700003255,
+      "barn_ms_min": 64.70408000001271,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.1388918706523938
+    },
+    {
+      "name": "disassemble",
+      "code": "set_thread_mode(0); o = create(#1); add_property(o, \"p\", 1, {player, \"rc\"}); add_verb(o, {player, \"rxd\", \"foo\"}, {\"this\", \"none\", \"this\"}); set_verb_code(o, \"foo\", {\"return 1;\"}); for i in [1..28000]; x = disassemble(o, \"foo\"); endfor; recycle(o); return 1;",
+      "toast_ms_median": 66.55433101695962,
+      "toast_ms_min": 61.543888004962355,
+      "barn_ms_median": 74.16620399999374,
+      "barn_ms_min": 70.31737099998736,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.1143708135402102
+    },
+    {
+      "name": "setremove",
+      "code": "set_thread_mode(0); l = {}; for j in [1..100]; l = {@l, j}; endfor; for i in [1..80000]; x = setremove(l, 50); endfor; return 1;",
+      "toast_ms_median": 70.72803800110705,
+      "toast_ms_min": 69.91539301816374,
+      "barn_ms_median": 77.93000099999858,
+      "barn_ms_min": 75.33686699997588,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.1018261385785761
+    },
+    {
+      "name": "toint",
+      "code": "set_thread_mode(0);  for i in [1..700000]; x = toint(\"12345\"); endfor; return 1;",
+      "toast_ms_median": 64.79857699014246,
+      "toast_ms_min": 64.38273598905653,
+      "barn_ms_median": 70.78166299999111,
+      "barn_ms_min": 70.6176580000033,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.0923336018746033
+    },
+    {
+      "name": "verb_args",
+      "code": "set_thread_mode(0); o = create(#1); add_property(o, \"p\", 1, {player, \"rc\"}); add_verb(o, {player, \"rxd\", \"foo\"}, {\"this\", \"none\", \"this\"}); set_verb_code(o, \"foo\", {\"return 1;\"}); for i in [1..200000]; x = verb_args(o, \"foo\"); endfor; recycle(o); return 1;",
+      "toast_ms_median": 81.83374302461743,
+      "toast_ms_min": 79.27097799256444,
+      "barn_ms_median": 88.86572800000181,
+      "barn_ms_min": 86.71754800002418,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.0859301397623837
+    },
+    {
+      "name": "sort",
+      "code": "set_thread_mode(0); r = {}; for j in [1..100]; r = {@r, (j * 7919) % 101}; endfor; for i in [1..2000]; x = sort(r); endfor; return 1;",
+      "toast_ms_median": 4.465290025109425,
+      "toast_ms_min": 4.427508014487103,
+      "barn_ms_median": 4.848662999961562,
+      "barn_ms_min": 4.612969000007183,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.0858562316661036
+    },
+    {
+      "name": "length_list",
+      "code": "set_thread_mode(0); l = {}; for j in [1..100]; l = {@l, j}; endfor; for i in [1..800000]; x = length(l); endfor; return 1;",
+      "toast_ms_median": 59.42916200729087,
+      "toast_ms_min": 59.26679199910723,
+      "barn_ms_median": 63.84565799999109,
+      "barn_ms_min": 62.78500599999859,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.0743152998212964
+    },
+    {
+      "name": "verbcall_baseline",
+      "code": "set_thread_mode(0); o = create(#1); add_verb(o, {player, \"rxd\", \"w\"}, {\"this\", \"none\", \"this\"}); set_verb_code(o, \"w\", {\"return 1;\"}); for i in [1..20000]; x = o:w(); endfor; recycle(o); return 1;",
+      "toast_ms_median": 9.91268700454384,
+      "toast_ms_min": 6.810046004829928,
+      "barn_ms_median": 10.616648999985046,
+      "barn_ms_min": 10.516018999993548,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 1.0710162638161094
+    },
+    {
+      "name": "object_bytes",
+      "code": "set_thread_mode(0);  for i in [1..300000]; x = object_bytes(#0); endfor; return 1;",
+      "toast_ms_median": 58.63958000554703,
+      "toast_ms_min": 58.54362700483762,
+      "barn_ms_median": 54.33863800001859,
+      "barn_ms_min": 53.72549899999868,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.9266546246558793
+    },
+    {
+      "name": "floatstr",
+      "code": "set_thread_mode(0);  for i in [1..140000]; x = floatstr(3.14159, 4); endfor; return 1;",
+      "toast_ms_median": 58.55968000832945,
+      "toast_ms_min": 58.23645700002089,
+      "barn_ms_median": 52.87744500000002,
+      "barn_ms_min": 52.20765499996105,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.9029667681325924
+    },
+    {
+      "name": "set_verb_code",
+      "code": "set_thread_mode(0); o = create(#1); add_property(o, \"p\", 1, {player, \"rc\"}); add_verb(o, {player, \"rxd\", \"foo\"}, {\"this\", \"none\", \"this\"}); set_verb_code(o, \"foo\", {\"return 1;\"}); for i in [1..8000]; set_verb_code(o, \"foo\", {\"x = 1;\", \"return x + 2;\"}); endfor; recycle(o); return 1;",
+      "toast_ms_median": 57.57679499220103,
+      "toast_ms_min": 55.53894999320619,
+      "barn_ms_median": 51.64251600000114,
+      "barn_ms_min": 47.94242099995927,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.8969328009139149
+    },
+    {
+      "name": "explode",
+      "code": "set_thread_mode(0); s = \"The quick brown fox jumps over the lazy dog\"; for i in [1..80000]; x = explode(s); endfor; return 1;",
+      "toast_ms_median": 72.56992999464273,
+      "toast_ms_min": 71.74827001290396,
+      "barn_ms_median": 64.0516480000004,
+      "barn_ms_min": 61.022798000010425,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.8826196746328517
+    },
+    {
+      "name": "pcre_match",
+      "code": "set_thread_mode(0); s = \"The quick brown fox jumps over the lazy dog\"; for i in [1..20000]; x = pcre_match(s, \"(\\\\w+) (\\\\w+)\"); endfor; return 1;",
+      "toast_ms_median": 140.07651602150872,
+      "toast_ms_min": 139.05884101404808,
+      "barn_ms_median": 120.82657700000254,
+      "barn_ms_min": 115.27381499996636,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.8625755439366414
+    },
+    {
+      "name": "max",
+      "code": "set_thread_mode(0);  for i in [1..300000]; x = max(3, 1, 2); endfor; return 1;",
+      "toast_ms_median": 58.350194012746215,
+      "toast_ms_min": 58.0542579991743,
+      "barn_ms_median": 50.149714000014,
+      "barn_ms_min": 49.410238999996636,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.8594609640725295
+    },
+    {
+      "name": "chr",
+      "code": "set_thread_mode(0);  for i in [1..300000]; x = chr(65, 66, 67); endfor; return 1;",
+      "toast_ms_median": 83.62255999236368,
+      "toast_ms_min": 82.9392790037673,
+      "barn_ms_median": 70.13802800000235,
+      "barn_ms_min": 69.28040299999338,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.8387452860377305
+    },
+    {
+      "name": "min",
+      "code": "set_thread_mode(0);  for i in [1..300000]; x = min(3, 1, 2); endfor; return 1;",
+      "toast_ms_median": 59.22992998966947,
+      "toast_ms_min": 58.39386300067417,
+      "barn_ms_median": 48.996264000010115,
+      "barn_ms_min": 48.47603499999309,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.8272213728524709
+    },
+    {
+      "name": "is_member",
+      "code": "set_thread_mode(0); l = {}; for j in [1..100]; l = {@l, j}; endfor; for i in [1..200000]; x = is_member(50, l); endfor; return 1;",
+      "toast_ms_median": 60.356628004228696,
+      "toast_ms_min": 60.27926001115702,
+      "barn_ms_median": 48.21357099999091,
+      "barn_ms_min": 47.37856700000975,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.7988115405753445
+    },
+    {
+      "name": "strsub",
+      "code": "set_thread_mode(0); s = \"The quick brown fox jumps over the lazy dog\"; for i in [1..120000]; x = strsub(s, \"o\", \"0\"); endfor; return 1;",
+      "toast_ms_median": 64.48642199393362,
+      "toast_ms_min": 64.34838598943315,
+      "barn_ms_median": 50.87360599998192,
+      "barn_ms_min": 49.84360900000695,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.7889041510904065
+    },
+    {
+      "name": "encode_binary",
+      "code": "set_thread_mode(0);  for i in [1..100000]; x = encode_binary(\"abc\", 10, {100, 101}, \"xyz\"); endfor; return 1;",
+      "toast_ms_median": 66.99822799419053,
+      "toast_ms_min": 66.84796899207868,
+      "barn_ms_median": 50.11024999998881,
+      "barn_ms_min": 49.97782099999881,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.747933960347935
+    },
+    {
+      "name": "eval",
+      "code": "set_thread_mode(0);  for i in [1..50000]; x = eval(\"return 1 + 2;\"); endfor; return 1;",
+      "toast_ms_median": 54.608170001301914,
+      "toast_ms_min": 54.24735901760869,
+      "barn_ms_median": 39.94405099999199,
+      "barn_ms_min": 39.356679000036365,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.7314665735738751
+    },
+    {
+      "name": "index",
+      "code": "set_thread_mode(0); s = \"The quick brown fox jumps over the lazy dog\"; for i in [1..200000]; x = index(s, \"lazy\"); endfor; return 1;",
+      "toast_ms_median": 67.23970800521784,
+      "toast_ms_min": 66.95442498312332,
+      "barn_ms_median": 48.823811000005435,
+      "barn_ms_min": 47.66866500000333,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.7261157498812559
+    },
+    {
+      "name": "add_delete_verb",
+      "code": "set_thread_mode(0); o = create(#1); add_property(o, \"p\", 1, {player, \"rc\"}); add_verb(o, {player, \"rxd\", \"foo\"}, {\"this\", \"none\", \"this\"}); set_verb_code(o, \"foo\", {\"return 1;\"}); for i in [1..4000]; add_verb(o, {player, \"rxd\", \"bar\"}, {\"this\", \"none\", \"this\"}); delete_verb(o, \"bar\"); endfor; recycle(o); return 1;",
+      "toast_ms_median": 63.911091012414545,
+      "toast_ms_min": 60.29824900906533,
+      "barn_ms_median": 46.25528400001144,
+      "barn_ms_min": 44.18854100001113,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.7237442401198642
+    },
+    {
+      "name": "loop_baseline",
+      "code": "set_thread_mode(0); for i in [1..100000]; x = i; endfor; return 1;",
+      "toast_ms_median": 1.4454530028160661,
+      "toast_ms_min": 1.4142180152703077,
+      "barn_ms_median": 0.9990149999907771,
+      "barn_ms_min": 0.9808700000348836,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.6911431904354359
+    },
+    {
+      "name": "value_hmac",
+      "code": "set_thread_mode(0); l = {}; for j in [1..100]; l = {@l, j}; endfor; for i in [1..20000]; x = value_hmac(l, \"key\"); endfor; return 1;",
+      "toast_ms_median": 178.12443000730127,
+      "toast_ms_min": 177.17193998396397,
+      "barn_ms_median": 99.98686500000531,
+      "barn_ms_min": 98.10954300002095,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.5613315646590806
+    },
+    {
+      "name": "tostr",
+      "code": "set_thread_mode(0);  for i in [1..100000]; x = tostr(i, \"a\", 1.5, #3); endfor; return 1;",
+      "toast_ms_median": 76.45061600487679,
+      "toast_ms_min": 76.08345299377106,
+      "barn_ms_median": 41.86040700000149,
+      "barn_ms_min": 39.669419999995625,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.5475483284180628
+    },
+    {
+      "name": "call_function",
+      "code": "set_thread_mode(0);  for i in [1..200000]; x = call_function(\"abs\", -i); endfor; return 1;",
+      "toast_ms_median": 96.9276620016899,
+      "toast_ms_min": 95.51946798455901,
+      "barn_ms_median": 52.71604199998592,
+      "barn_ms_min": 52.517394999995304,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.543869942917501
+    },
+    {
+      "name": "random_bytes",
+      "code": "set_thread_mode(0);  for i in [1..60000]; x = random_bytes(16); endfor; return 1;",
+      "toast_ms_median": 61.773950001224875,
+      "toast_ms_min": 61.667011003009975,
+      "barn_ms_median": 33.22903799999999,
+      "barn_ms_min": 32.2943620000018,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.5379134408491137
+    },
+    {
+      "name": "value_hash",
+      "code": "set_thread_mode(0); l = {}; for j in [1..100]; l = {@l, j}; endfor; for i in [1..20000]; x = value_hash(l); endfor; return 1;",
+      "toast_ms_median": 170.76108697801828,
+      "toast_ms_min": 169.82151998672634,
+      "barn_ms_median": 86.12255700001015,
+      "barn_ms_min": 81.73643800000718,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.504345331387452
+    },
+    {
+      "name": "slice",
+      "code": "set_thread_mode(0); ll = {}; for j in [1..100]; ll = {@ll, {j, -j}}; endfor; for i in [1..14000]; x = slice(ll, 2); endfor; return 1;",
+      "toast_ms_median": 65.34358800854534,
+      "toast_ms_min": 64.08188899513334,
+      "barn_ms_median": 32.28799400000071,
+      "barn_ms_min": 30.57177200000183,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.4941264320498934
+    },
+    {
+      "name": "verb_code",
+      "code": "set_thread_mode(0); o = create(#1); add_property(o, \"p\", 1, {player, \"rc\"}); add_verb(o, {player, \"rxd\", \"foo\"}, {\"this\", \"none\", \"this\"}); set_verb_code(o, \"foo\", {\"return 1;\"}); for i in [1..80000]; x = verb_code(o, \"foo\"); endfor; recycle(o); return 1;",
+      "toast_ms_median": 56.55130301602185,
+      "toast_ms_min": 53.86437999550253,
+      "barn_ms_median": 27.544666999972378,
+      "barn_ms_min": 27.16290600000093,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.4870739581750849
+    },
+    {
+      "name": "decode_base64",
+      "code": "set_thread_mode(0);  for i in [1..80000]; x = decode_base64(\"VGhlIHF1aWNrIGJyb3du\"); endfor; return 1;",
+      "toast_ms_median": 58.73286601854488,
+      "toast_ms_min": 58.628728991607204,
+      "barn_ms_median": 25.95737100000406,
+      "barn_ms_min": 25.57629000000361,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.44195648466751186
+    },
+    {
+      "name": "mapvalues",
+      "code": "set_thread_mode(0); m = []; for j in [1..50]; m[tostr(j)] = j; endfor; for i in [1..40000]; x = mapvalues(m); endfor; return 1;",
+      "toast_ms_median": 89.13554399623536,
+      "toast_ms_min": 87.54073097952642,
+      "barn_ms_median": 39.263970000007475,
+      "barn_ms_min": 36.69590100003006,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.44049733966582166
+    },
+    {
+      "name": "toliteral",
+      "code": "set_thread_mode(0); l = {}; for j in [1..100]; l = {@l, j}; endfor; for i in [1..20000]; x = toliteral(l); endfor; return 1;",
+      "toast_ms_median": 165.7400650146883,
+      "toast_ms_min": 164.98189899721183,
+      "barn_ms_median": 71.79967900000017,
+      "barn_ms_min": 69.70272700000635,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.43320653333662623
+    },
+    {
+      "name": "queued_tasks",
+      "code": "set_thread_mode(0);  for i in [1..20000]; x = queued_tasks(); endfor; return 1;",
+      "toast_ms_median": 49.43148299935274,
+      "toast_ms_min": 49.313860014081,
+      "barn_ms_median": 21.288113999986535,
+      "barn_ms_min": 20.916065999983857,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.4306590194808698
+    },
+    {
+      "name": "function_info_one",
+      "code": "set_thread_mode(0);  for i in [1..200000]; x = function_info(\"abs\"); endfor; return 1;",
+      "toast_ms_median": 88.68481600075029,
+      "toast_ms_min": 87.14627398876473,
+      "barn_ms_median": 33.94435699999576,
+      "barn_ms_min": 33.645236000012346,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.38275274765985406
+    },
+    {
+      "name": "set_verb_args",
+      "code": "set_thread_mode(0); o = create(#1); add_property(o, \"p\", 1, {player, \"rc\"}); add_verb(o, {player, \"rxd\", \"foo\"}, {\"this\", \"none\", \"this\"}); set_verb_code(o, \"foo\", {\"return 1;\"}); for i in [1..20000]; set_verb_args(o, \"foo\", {\"this\", \"none\", \"this\"}); endfor; recycle(o); return 1;",
+      "toast_ms_median": 154.73783601191826,
+      "toast_ms_min": 151.1233710043598,
+      "barn_ms_median": 56.012719000023026,
+      "barn_ms_min": 54.574804999958815,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.36198463442198325
+    },
+    {
+      "name": "mapkeys",
+      "code": "set_thread_mode(0); m = []; for j in [1..50]; m[tostr(j)] = j; endfor; for i in [1..40000]; x = mapkeys(m); endfor; return 1;",
+      "toast_ms_median": 100.31843901379034,
+      "toast_ms_min": 99.5165329950396,
+      "barn_ms_median": 34.20431999998641,
+      "barn_ms_min": 31.54715400000896,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.3409574584317893
+    },
+    {
+      "name": "pcre_replace",
+      "code": "set_thread_mode(0); s = \"The quick brown fox jumps over the lazy dog\"; for i in [1..20000]; x = pcre_replace(s, \"s/o/0/g\"); endfor; return 1;",
+      "toast_ms_median": 97.30997501173988,
+      "toast_ms_min": 95.99041100591421,
+      "barn_ms_median": 32.38112900001511,
+      "barn_ms_min": 31.745871999987685,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.3327626894992884
+    },
+    {
+      "name": "encode_base64",
+      "code": "set_thread_mode(0); s = \"The quick brown fox jumps over the lazy dog\"; for i in [1..60000]; x = encode_base64(s); endfor; return 1;",
+      "toast_ms_median": 70.53560399799608,
+      "toast_ms_min": 70.44367300113663,
+      "barn_ms_median": 18.752563000006717,
+      "barn_ms_min": 18.270733000008477,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.26585953670347073
+    },
+    {
+      "name": "set_verb_info",
+      "code": "set_thread_mode(0); o = create(#1); add_property(o, \"p\", 1, {player, \"rc\"}); add_verb(o, {player, \"rxd\", \"foo\"}, {\"this\", \"none\", \"this\"}); set_verb_code(o, \"foo\", {\"return 1;\"}); for i in [1..20000]; set_verb_info(o, \"foo\", {player, \"rxd\", \"foo\"}); endfor; recycle(o); return 1;",
+      "toast_ms_median": 291.7426470085047,
+      "toast_ms_min": 291.0019119735807,
+      "barn_ms_median": 72.44285999996691,
+      "barn_ms_min": 69.4427249999876,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.24831083402713866
+    },
+    {
+      "name": "ctime",
+      "code": "set_thread_mode(0);  for i in [1..20000]; x = ctime(0); endfor; return x;",
+      "toast_ms_median": 61.87002299702726,
+      "toast_ms_min": 61.406566004734486,
+      "barn_ms_median": 10.624052999999911,
+      "barn_ms_min": 10.468927000005124,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, \"Wed Dec 31 17:00:00 1969 MST\"}"
+      ],
+      "barn_value": [
+        "{1, \"Wed Dec 31 17:00:00 1969 MST\"}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.17171567885970201
+    },
+    {
+      "name": "remove_ansi",
+      "code": "set_thread_mode(0);  for i in [1..40000]; x = remove_ansi(\"[red]hi[normal] there\"); endfor; return 1;",
+      "toast_ms_median": 103.12510799849406,
+      "toast_ms_min": 103.06364702410065,
+      "barn_ms_median": 12.054261000000288,
+      "barn_ms_min": 11.880336000004377,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.11688968122269813
+    },
+    {
+      "name": "verb_cache_stats",
+      "code": "set_thread_mode(0);  for i in [1..20000]; x = verb_cache_stats(); endfor; return 1;",
+      "toast_ms_median": 140.29594097519293,
+      "toast_ms_min": 139.60208097705618,
+      "barn_ms_median": 15.736085000014555,
+      "barn_ms_min": 14.292156999999861,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.1121635087275761
+    },
+    {
+      "name": "listeners",
+      "code": "set_thread_mode(0);  for i in [1..100000]; x = listeners(); endfor; return 1;",
+      "toast_ms_median": 159.82522899867035,
+      "toast_ms_min": 159.2692919948604,
+      "barn_ms_median": 13.498407999989581,
+      "barn_ms_min": 13.297388000012234,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.08445730429769557
+    },
+    {
+      "name": "mapdelete",
+      "code": "set_thread_mode(0); m = []; for j in [1..50]; m[tostr(j)] = j; endfor; for i in [1..20000]; x = mapdelete(m, \"25\"); endfor; return 1;",
+      "toast_ms_median": 156.9347009935882,
+      "toast_ms_min": 155.88721001404338,
+      "barn_ms_median": 11.555812000011656,
+      "barn_ms_min": 11.032451999994919,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.07363452395709338
+    },
+    {
+      "name": "parse_ansi",
+      "code": "set_thread_mode(0);  for i in [1..20000]; x = parse_ansi(\"[red]hi[normal] there\"); endfor; return 1;",
+      "toast_ms_median": 99.17960601160303,
+      "toast_ms_min": 97.82135899877176,
+      "barn_ms_median": 6.4580479999847284,
+      "barn_ms_min": 6.39458399999171,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.06511467689465515
+    },
+    {
+      "name": "load_server_options",
+      "code": "set_thread_mode(0);  for i in [1..2000]; load_server_options(); endfor; return 1;",
+      "toast_ms_median": 96.24352998798713,
+      "toast_ms_min": 94.46866801590659,
+      "barn_ms_median": 3.5597870000001475,
+      "barn_ms_min": 3.5180799999920964,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.036987286318825495
+    },
+    {
+      "name": "log_cache_stats",
+      "code": "set_thread_mode(0);  for i in [1..2000]; log_cache_stats(); endfor; return 1;",
+      "toast_ms_median": 171.19358899071813,
+      "toast_ms_min": 150.83192999009043,
+      "barn_ms_median": 2.8923849999955564,
+      "barn_ms_min": 2.8003300000136733,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.01689540488664197
+    },
+    {
+      "name": "function_info",
+      "code": "set_thread_mode(0);  for i in [1..4000]; x = function_info(); endfor; return 1;",
+      "toast_ms_median": 103.46705099800602,
+      "toast_ms_min": 102.94991798582487,
+      "barn_ms_median": 0.9248409999997875,
+      "barn_ms_min": 0.9171499999922617,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.008938507390315114
+    },
+    {
+      "name": "create_recycle",
+      "code": "set_thread_mode(0);  for i in [1..6000]; o = create(#1); recycle(o); endfor; return 1;",
+      "toast_ms_median": 4348.051574983401,
+      "toast_ms_min": 72.83543498488143,
+      "barn_ms_median": 31.935691000001043,
+      "barn_ms_min": 30.24179499999491,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.007344828010721781
+    },
+    {
+      "name": "gc_stats",
+      "code": "set_thread_mode(0);  for i in [1..20000]; x = gc_stats(); endfor; return 1;",
+      "toast_ms_median": 13661.530545999995,
+      "toast_ms_min": 2999.9031400075182,
+      "barn_ms_median": 47.36140500000374,
+      "barn_ms_min": 45.02202599999805,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.0034667715187937597
+    },
+    {
+      "name": "reseed_random",
+      "code": "set_thread_mode(0);  for i in [1..2000]; reseed_random(); endfor; return 1;",
+      "toast_ms_median": 588.2342020049691,
+      "toast_ms_min": 582.5561610108707,
+      "barn_ms_median": 0.70885200000248,
+      "barn_ms_min": 0.6225070000027699,
+      "toast_n": 5,
+      "barn_n": 5,
+      "toast_value": [
+        "{1, 1}"
+      ],
+      "barn_value": [
+        "{1, 1}"
+      ],
+      "values_match": true,
+      "evals_succeeded": true,
+      "ratio": 0.0012050506372910496
+    }
+  ]
+}

@@ -16,20 +16,24 @@ import (
 // construct/relink objects through ObjectBuilder. A direct field access to
 // Object from outside db/store is a compile error.
 type Object struct {
-	id   types.ObjID
-	name string
+	id types.ObjID
+	// Validity, owner and name share the first cache line: recycled_objects,
+	// owned_objects and locate_by_name scan every object for them.
+	flags     ObjectFlags
+	recycled  bool
+	anonymous bool
+	owner     types.ObjID // NOT *Object
+	name      string
 	// nameVal is name boxed as a TYPE_STR Value, built once per write by
 	// setName so `.name` reads hand out the same immutable box instead of
 	// allocating a strRep per read (Toast: str_ref on the object's name).
 	// Property values are shared the same way; string boxes are copy-on-write.
 	nameVal  types.Value
-	owner    types.ObjID   // NOT *Object
 	parents  []types.ObjID // NOT []*Object
 	children orderedEdges
 	location types.ObjID // NOT *Object
 	lastMove types.Value
 	contents orderedEdges
-	flags    ObjectFlags
 
 	// Properties and verbs
 	properties    propTable
@@ -41,10 +45,6 @@ type Object struct {
 	// the same aliases in the same order; each site that changes verbList or a
 	// verb's names on an image calls rebuildVerbIndex. nil means "scan".
 	verbIdx *verbIndex
-
-	// Object lifecycle
-	recycled  bool
-	anonymous bool
 
 	// chparentChildren records the numbered children attached via chparent().
 	chparentChildren map[types.ObjID]bool
