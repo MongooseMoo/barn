@@ -220,19 +220,13 @@ func (p PropertyPerms) Has(perm PropertyPerms) bool {
 	return p&perm != 0
 }
 
+// propertyPermStrings holds String's result for every r/w/c combination, so
+// property_info builds no string per call.
+var propertyPermStrings = [8]string{"", "r", "w", "rw", "c", "rc", "wc", "rwc"}
+
 // String returns permission string like "rw", "rwc", etc.
 func (p PropertyPerms) String() string {
-	s := ""
-	if p.Has(PropRead) {
-		s += "r"
-	}
-	if p.Has(PropWrite) {
-		s += "w"
-	}
-	if p.Has(PropChown) {
-		s += "c"
-	}
-	return s
+	return propertyPermStrings[p&(PropRead|PropWrite|PropChown)]
 }
 
 // setName is the only way to change an object's name: it keeps the boxed
