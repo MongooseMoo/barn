@@ -5,7 +5,7 @@ Plan: lead's brief (brief-2248.md in the session scratchpad), "fix MongooseMoo/b
 - [x] Write failing Go tests: `go test ./vm ./builtins -run "TestPromoteNumbers_|TestEqualPromoteNumbers|TestSetMembershipPromoteNumbers"`. Done when they fail on the unchanged code | Evidence: Checks section, failing-first lines
 - [x] Smallest fix, tests pass: `go test ./types ./vm ./builtins -count=1`. Done when all three packages print ok | Evidence: ok types 10.9s, ok vm 38.4s, ok builtins 55.4s
 - [x] Format and vet: `gofmt -l` and `go vet ./builtins ./vm ./types`. Done when both print nothing | Evidence: both printed nothing
-- [ ] Commit named paths with the note: `git commit`. Done when `git status --short` shows no change of mine
+- [x] Commit named paths with the note: `git commit`. Done when `git status --short` shows no change of mine | Evidence: commit 'Compare int and float as equal at any depth under PROMOTE_NUMBERS'; git status --short printed nothing
 
 # Release issue 2248
 
@@ -37,7 +37,7 @@ Fixed on branch release/issue-2248 (worktree C:/Users/Q/barn-work/rel-2248), com
 ## Surprises
 
 - `all_members()` in Barn with case_matters false matches only strings (EqualFold), while the fork calls `equality(data, item, 0)` for every type. Separate divergence, not changed here.
-- My mistake during measurement: `git stash push -- <paths>` failed on an untracked path, and the following `git stash pop` applied another worktree's stash (`stash@{0}: On perf/ready-index: slot probe, temporary`) into this worktree with a conflict. I restored the three files it touched (engine/mongoose_real_bench_test.go, engine/task_runtime.go, internal/admission/controller.go) with `git checkout HEAD --`; the pop conflicted, so that stash was not dropped and is still `stash@{0}`.
+- My mistake during measurement: `git stash push -- <paths>` failed on an untracked path, and the following `git stash pop` applied another worktree's stash (`stash@{0}: On perf/ready-index: slot probe, temporary`) into this worktree with a conflict. I restored the three files it touched (engine/mongoose_real_bench_test.go, engine/task_runtime.go, internal/admission/controller.go) with `git checkout HEAD --`; the pop conflicted, so that stash was not dropped and is still `stash@{0}`. The commit then made git rerere record a resolution for that conflict (the HEAD version) in the shared .git/rr-cache; I deleted that entry (created 2026-12-18 17:00, the time of the pop) so it cannot auto-resolve the owner's later pop.
 
 ## Checks
 
