@@ -203,8 +203,9 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 			entryPairs = append(entryPairs, [2]types.Value{key, buildPcreCapture(text, offsets, groupStart, groupEnd)})
 		}
 		matchMap := types.NewMap(entryPairs)
+		size := 0
 		if listLimit > 0 {
-			size := types.ValueBytes(matchMap)
+			size = types.ValueBytes(matchMap)
 			if size > remaining {
 				return ctx.spaceResult()
 			}
@@ -224,6 +225,19 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 		if prefiltered && !pcreHasLiteral(text[end:], re.prefilterLiterals) {
 			// A later match would lie in text[end:] and contain a literal.
 			break
+		}
+		if end == start {
+			// An empty match at the search start: every later pass is the same
+			// search from the same offset and finds the same match, so the
+			// outcome is known without running them. Passes up to the limit
+			// would each add a copy of matchMap, and the limit pass raises.
+			if maxLoops == 0 {
+				maxLoops = pcreMatchMaxIterations(ctx)
+			}
+			if listLimit > 0 && int64(maxLoops-1-loops) > int64(remaining/size) {
+				return ctx.spaceResult()
+			}
+			return pcreTooManyIterations(maxLoops)
 		}
 		start = end
 	}

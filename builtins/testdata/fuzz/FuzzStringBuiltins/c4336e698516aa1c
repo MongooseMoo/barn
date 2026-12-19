@@ -1,0 +1,5 @@
+go test fuzz v1
+byte('\x1f')
+string("abc\x9c\x03\x03 x x\x03\xe8\xffabc\xd0^\x90\xc4\xf9\xe8\xffy")
+string("(){33333}")
+string("KKJ")
