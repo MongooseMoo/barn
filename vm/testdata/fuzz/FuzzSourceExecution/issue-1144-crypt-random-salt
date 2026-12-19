@@ -1,0 +1,2 @@
+go test fuzz v1
+string("n = 18446744073709551615;\nf = 0.5;\ns = \"\te\t\";\nl = {1, 1, \"1 a\"};\nm = [\"$a\" -> 9223372036854775807, 3 -> \"1%a\"];\no = #0;\n{};\nreturn crypt(\"ee1\");\ntry\nexcept n (ANY)\n  ;\n  ;\n  (n = [n = 255 -> crypt(), ({n, l} = \"aaaab\")[`$ ! E_VARNF, @s = s = n, E_PERM, @n'] -> n, n -> n, n -> n]) + n;\nendtry\nn;\nn;\nn;\nn;")

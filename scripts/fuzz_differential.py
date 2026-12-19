@@ -172,6 +172,52 @@ HOST_ERROR_DETAIL_CALL = re.compile(
 # registration order (issues #1144, #2205), so the catalog differs by design.
 # function_info("name") describes one builtin and stays compared.
 CATALOG_CALL = re.compile(r"(?<![:\w$])function_info\s*\(\s*\)")
+# crypt() with no salt, or a salt shorter than two characters, hashes with a
+# random two-letter salt on both engines (toaststunt src/crypto.cc bf_crypt,
+# builtins/crypto.go builtinCrypt); a longer salt is deterministic and compared.
+CRYPT_CALL = re.compile(r"(?<![:\w$])crypt\s*\(")
+OPENERS = {"(": ")", "[": "]", "{": "}", "`": "'"}
+
+
+def call_arguments(source: str, start: int) -> list[str] | None:
+    """The argument texts of the call whose "(" is at source[start - 1], or
+    None when the call is not closed. Strings and nested brackets, including
+    the catch expression's backquote and quote, are skipped whole."""
+    args, depth, begin, i = [], [], start, start
+    while i < len(source):
+        c = source[i]
+        if c == '"':
+            i += 1
+            while i < len(source) and source[i] != '"':
+                i += 2 if source[i] == "\\" else 1
+        elif depth and c == depth[-1]:
+            depth.pop()
+        elif c in OPENERS:
+            depth.append(OPENERS[c])
+        elif c in ")]}":
+            if c != ")":
+                return None
+            args.append(source[begin:i].strip())
+            return [a for a in args if a] if len(args) > 1 or args[0] else []
+        elif c == "," and not depth:
+            args.append(source[begin:i].strip())
+            begin = i + 1
+        i += 1
+    return None
+
+
+def random_salt_crypt(source: str) -> bool:
+    """Whether a crypt() call in source may hash with a random salt."""
+    for m in CRYPT_CALL.finditer(source):
+        args = call_arguments(source, m.end())
+        if args is None or len(args) < 2 or any(a.startswith("@") for a in args):
+            return True
+        salt = args[1]
+        if re.fullmatch(r'"(?:[^"\\]|\\.)*"', salt) and len(ast.literal_eval(salt)) < 2:
+            return True
+    return False
+
+
 # fork returns a task id; $server_options changes the preamble's bounds.
 WORD_RE = re.compile(r"\b(fork|server_options)\b")
 # Every builtin an engine registers, as one input line (without Toast's ";;").
@@ -278,6 +324,8 @@ def exclusion(source: str, oracle_missing: re.Pattern | None = None) -> str | No
         return f"{m.group(1)}(): not a builtin of the Toast oracle"
     if CATALOG_CALL.search(source):
         return "function_info(): builtin catalog"
+    if random_salt_crypt(source):
+        return "crypt(): random salt"
     m = WORD_RE.search(source)
     if m:
         return m.group(1)

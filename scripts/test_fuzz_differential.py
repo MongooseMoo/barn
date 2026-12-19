@@ -449,6 +449,20 @@ class ExclusionTests(unittest.TestCase):
         self.assertIsNone(exclusion('return pcre_match("abc", "b");'))
         self.assertIsNone(exclusion('return function_info("abs");'))
 
+    def test_random_salt_crypt(self):
+        # #1144: crypt("ee1") hashed with a random salt on both engines.
+        self.assertEqual(exclusion('return crypt("ee1");'), "crypt(): random salt")
+        self.assertEqual(exclusion('return crypt(s, "a");'), "crypt(): random salt")
+        self.assertEqual(exclusion('return crypt(@l);'), "crypt(): random salt")
+        self.assertEqual(exclusion('x = [n = 255 -> crypt(), 1 -> 2];'), "crypt(): random salt")
+        self.assertEqual(exclusion("return crypt(`l[1] ! E_RANGE, E_TYPE => \"a,b\"');"),
+                         "crypt(): random salt")
+        self.assertIsNone(exclusion("return crypt(`l[1] ! E_RANGE, E_TYPE => \"a,b\"', {1, 2}[1]);"))
+        self.assertIsNone(exclusion('return crypt("ee1", "ab");'))
+        self.assertIsNone(exclusion('return crypt(tostr(1, 2), s);'))
+        self.assertIsNone(exclusion('return crypt("a)", "$1$x");'))
+        self.assertIsNone(exclusion('return #0:crypt("ee1");'))
+
     def test_builtin_catalog(self):
         # #2205: the zero-argument catalog lists Barn's extra builtins; one
         # named builtin's descriptor is still compared.
