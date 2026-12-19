@@ -1,6 +1,6 @@
 # Barn - Go MOO Server Makefile
 
-.PHONY: all build build-linux-amd64 build-race clean test test-v run conformance-build conformance conformance-v conformance-x conformance-k conformance-toast help
+.PHONY: all build dist build-linux-amd64 build-race clean test test-v run conformance-build conformance conformance-v conformance-x conformance-k conformance-toast help
 
 # Binaries go to bin/ (gitignored); Go appends .exe on Windows.
 BIN := bin
@@ -37,6 +37,10 @@ build:
 build-linux-amd64:
 	go list -f '{{.ImportPath}} {{.Name}}' ./cmd/barn
 	GOOS=linux GOARCH=amd64 GOAMD64=v3 CGO_ENABLED=0 go build -o $(BIN)/barn-linux-amd64 ./cmd/barn/
+
+# Build release archives for every platform into dist/ (VERSION=v1.2.3)
+dist:
+	scripts/release-dist.sh "$(VERSION)"
 
 # Build with race detector (for debugging)
 build-race:
@@ -84,6 +88,7 @@ conformance-toast:
 help:
 	@echo "Barn Makefile targets:"
 	@echo "  build          - Build all cmd/ tools into bin/"
+	@echo "  dist           - Build release archives into dist/ (VERSION=v1.2.3)"
 	@echo "  build-linux-amd64 - Build v3 linux/amd64 deployment binary"
 	@echo "  build-race     - Build with race detector"
 	@echo "  clean          - Remove bin/ build artifacts (preserve root logs)"
