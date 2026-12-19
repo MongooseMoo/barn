@@ -65,3 +65,7 @@ Fixes #1023
 Fixes #1044
 Fixes #1060
 Fixes #1080
+
+## Seed inputs removed (team lead, 2026-12-18)
+
+CI's fuzz red-green check (scripts/fuzz_red_green.py:46-47) requires every input added under testdata/fuzz/ to fail on the base commit. These inputs pass on master, because master already fixed their bugs, so the check failed on PR #2368. They are removed from this branch: 00439063623c917d, 1bcff1c745b74509, 414b4e27753f030e. The evidence above (bisect results, replays at the reported commits) stands without them.
