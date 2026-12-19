@@ -330,20 +330,68 @@ func (tx *StoreTxn) numberedChildrenView(objID types.ObjID) ([]types.ObjID, type
 // creates is visible before commit. An invalid start object is E_INVIND; an ancestor
 // that is invalid is still listed but not descended through.
 func (tx *StoreTxn) Ancestors(objID types.ObjID, includeSelf bool) ([]types.ObjID, types.ErrorCode) {
-	return tx.walkHierarchy(objID, includeSelf, false)
+	var inline [ancestorWalkInline]types.ObjID
+	ids, ec := tx.walkHierarchy(&inline, objID, includeSelf, false)
+	if ec != types.E_NONE {
+		return nil, ec
+	}
+	return append([]types.ObjID{}, ids...), types.E_NONE
 }
 
 // Descendants is the child-direction counterpart of Ancestors (read-your-writes).
 func (tx *StoreTxn) Descendants(objID types.ObjID, includeSelf bool) ([]types.ObjID, types.ErrorCode) {
-	return tx.walkHierarchy(objID, includeSelf, true)
+	var inline [ancestorWalkInline]types.ObjID
+	ids, ec := tx.walkHierarchy(&inline, objID, includeSelf, true)
+	if ec != types.E_NONE {
+		return nil, ec
+	}
+	return append([]types.ObjID{}, ids...), types.E_NONE
 }
 
-func (tx *StoreTxn) walkHierarchy(objID types.ObjID, includeSelf, descendants bool) ([]types.ObjID, types.ErrorCode) {
+// AncestorsList is Ancestors boxed as the MOO list ancestors() returns, built
+// straight from the walk so no intermediate ID slice is allocated. self is the
+// receiver value: with includeSelf an anonymous receiver heads the list as
+// itself, since a numbered ID cannot name it.
+func (tx *StoreTxn) AncestorsList(objID types.ObjID, includeSelf bool, self types.Value) (types.Value, types.ErrorCode) {
+	var inline [ancestorWalkInline]types.ObjID
+	ids, ec := tx.walkHierarchy(&inline, objID, includeSelf, false)
+	if ec != types.E_NONE {
+		return types.None, ec
+	}
+	return hierarchyList(ids, self, includeSelf), types.E_NONE
+}
+
+// DescendantsList is the child-direction counterpart of AncestorsList.
+func (tx *StoreTxn) DescendantsList(objID types.ObjID, includeSelf bool, self types.Value) (types.Value, types.ErrorCode) {
+	var inline [ancestorWalkInline]types.ObjID
+	ids, ec := tx.walkHierarchy(&inline, objID, includeSelf, true)
+	if ec != types.E_NONE {
+		return types.None, ec
+	}
+	return hierarchyList(ids, self, includeSelf), types.E_NONE
+}
+
+func hierarchyList(ids []types.ObjID, self types.Value, includeSelf bool) types.Value {
+	if includeSelf && self.Type() == types.TYPE_ANON && len(ids) > 0 {
+		// The walk puts self first. It is the only anonymous value.
+		values := make([]types.Value, len(ids))
+		values[0] = self
+		for i := 1; i < len(ids); i++ {
+			values[i] = types.NewObj(ids[i])
+		}
+		return types.NewList(values)
+	}
+	return types.NewObjectList(ids)
+}
+
+// walkHierarchy returns the walk's IDs in a slice that may alias inline, so
+// the caller must copy or box them before inline goes out of scope.
+func (tx *StoreTxn) walkHierarchy(inline *[ancestorWalkInline]types.ObjID, objID types.ObjID, includeSelf, descendants bool) ([]types.ObjID, types.ErrorCode) {
 	currentID, current := objID, tx.object(objID)
 	if !validLiveObject(current) {
 		return nil, types.E_INVIND
 	}
-	var inline [ancestorWalkInline]types.ObjID
+	// The walk appends to the caller's inline buffer until it outgrows it.
 	result := inline[:0]
 	var seen map[types.ObjID]struct{}
 	if includeSelf {
@@ -379,7 +427,7 @@ func (tx *StoreTxn) walkHierarchy(objID types.ObjID, includeSelf, descendants bo
 			}
 		}
 		if head == len(result) {
-			return append([]types.ObjID{}, result...), types.E_NONE
+			return result, types.E_NONE
 		}
 		currentID = result[head]
 		current = tx.object(currentID)

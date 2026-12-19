@@ -3,8 +3,9 @@
 package builtins
 
 import (
+	"bytes"
 	"fmt"
-	"os"
+	"strconv"
 	"syscall"
 )
 
@@ -36,16 +37,52 @@ func ProcessCPUSeconds() float64 {
 	return u.userSeconds + u.systemSeconds
 }
 
+// readProcessMemory follows Toast's bf_memory_usage: open /proc/self/statm
+// (E_FILE when it cannot be opened) and read its seven fields (E_NACC unless
+// all seven parse). The file is read with raw open/read/close into one
+// buffer, as stdio does for Toast; fmt.Fscan on a bare *os.File issued one
+// read(2) per byte, and os.File adds an fstat and allocations per call.
 func readProcessMemory() (processMemory, error) {
-	f, err := os.Open("/proc/self/statm")
+	fd, err := syscall.Open("/proc/self/statm", syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		return processMemory{}, fmt.Errorf("%w: %v", errProcessMemoryUnreadable, err)
 	}
-	defer f.Close()
-	var m processMemory
-	var ignored int64
-	if _, err := fmt.Fscan(f, &m.total, &m.resident, &m.shared, &m.text, &ignored, &m.data); err != nil {
-		return processMemory{}, fmt.Errorf("%w: %v", errProcessMemoryMalformed, err)
+	defer func() { _ = syscall.Close(fd) }()
+	var buf [256]byte
+	n := 0
+	for n < len(buf) {
+		read, err := syscall.Read(fd, buf[n:])
+		if err == syscall.EINTR {
+			continue
+		}
+		if err != nil {
+			return processMemory{}, fmt.Errorf("%w: %v", errProcessMemoryMalformed, err)
+		}
+		if read <= 0 {
+			break
+		}
+		n += read
 	}
-	return m, nil
+	return parseStatm(buf[:n])
+}
+
+// parseStatm reads statm's size, resident, shared, text, lib, data and dt
+// page counts; memory_usage() reports all but lib and dt.
+func parseStatm(data []byte) (processMemory, error) {
+	var fields [7]int64
+	rest := data
+	for i := range fields {
+		rest = bytes.TrimLeft(rest, " \t\n")
+		end := bytes.IndexAny(rest, " \t\n")
+		if end < 0 {
+			end = len(rest)
+		}
+		value, err := strconv.ParseInt(string(rest[:end]), 10, 64)
+		if err != nil {
+			return processMemory{}, fmt.Errorf("%w: field %d: %v", errProcessMemoryMalformed, i+1, err)
+		}
+		fields[i] = value
+		rest = rest[end:]
+	}
+	return processMemory{total: fields[0], resident: fields[1], shared: fields[2], text: fields[3], data: fields[5]}, nil
 }

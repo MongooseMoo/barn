@@ -71,12 +71,7 @@ func builtinPropertyInfo(ctx *Execution, args []types.Value) types.Result {
 	perms := prop.Perms.String()
 
 	// Return {owner, perms}
-	result := []types.Value{
-		types.NewObj(prop.Owner),
-		types.NewStr(perms),
-	}
-
-	return types.Ok(types.NewList(result))
+	return types.Ok(types.NewList2(types.NewObj(prop.Owner), types.NewStr(perms)))
 }
 
 // builtinSetPropertyInfo implements set_property_info(object, name, info)
