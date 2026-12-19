@@ -1,3 +1,6 @@
+Plan: "yup, your ordering. take care of the stuff you can/should take care of, subagents for the rest"
+- [x] Check `git diff --stat dcc15779 origin/master -- internal/wasmbuiltins go.mod` for changes since the findings. Done when the diff is read | Evidence: empty diff against origin/master 9b7b687e
+
 # Release issue 1436: WASM Manager.Call hang in g.ready.Wait
 
 ## Goal
@@ -23,6 +26,8 @@ Each part of the issue, checked against origin/master code:
 `internal/wasmbuiltins/pool_test.go`: `TestPoolWaitCancellationReleasesCaller` (synctest; reset never finishes, cancellation alone wakes the caller, which returns E_QUOTA and releases its quotas), `TestWaitForResetContextEnds`, `TestCanceledPoolWaiterLeavesOtherCallerWaiting`, `TestCloseCancelsBackgroundResetBeforeDisposal`, `TestCloseWaitsForBackgroundReset`, `TestWaitForRefusedReset`, `TestWaitForResetAcrossUnload`.
 
 `go test -race ./internal/wasmbuiltins -run '<those seven>' -count=3 -v` in this worktree: all 21 runs PASS, `ok github.com/MongooseMoo/barn/internal/wasmbuiltins 41.344s`.
+
+Rechecked 2026-12-18 after a session restart: origin/master advanced to 9b7b687e, and `git diff --stat dcc15779 origin/master -- internal/wasmbuiltins go.mod` is empty, so the file:line citations above still hold.
 
 ## Decisions and why
 
