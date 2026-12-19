@@ -119,3 +119,7 @@ Toast's own limitation stays tracked in #981.
 Fixes #2208
 Fixes #1139
 Fixes #1099
+
+## Seed inputs removed (team lead, 2026-12-18)
+
+CI's fuzz red-green check (scripts/fuzz_red_green.py:46-47) requires every input added under testdata/fuzz/ to fail on the base commit. These inputs pass on master, because master already fixed their bugs, so the check failed on PR #2369. They are removed from this branch: 00c592acc9af08d0d7cc7f3883c1b9b28a682dac7fc3fdf4953022ae0f703d0d, 5866bd3eb0619432f09a6895234f64bbadc273802ca39cee7d3743305c91814c, a98004ea59d7b758b5eb5256ae0d93506fee058432f8289bd30db862f11975bb. The evidence above (bisect results, replays at the reported commits) stands without them.

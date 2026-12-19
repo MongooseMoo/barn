@@ -1,2 +1,0 @@
-go test fuzz v1
-[]byte(";;;;;;\x95J;\x10d\xdf\xeb\\;;;;\x94;d7\xd8d;;\xd0d \xbf'\x80\x00Y")
