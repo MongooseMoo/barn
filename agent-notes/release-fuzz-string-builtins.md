@@ -89,3 +89,7 @@ Checked: new regression test (failed on master, passes), go test ./builtins, go 
 Toast still rejects "(){33333}" at compile ("regular expression is too large", PCRE2 compiled-size limit); Barn has no such limit yet.
 
 Fixes #1661
+
+## Seed inputs removed (team lead, 2026-12-18)
+
+CI's fuzz red-green check (scripts/fuzz_red_green.py:46-47) requires every input added under testdata/fuzz/ to fail on the base commit. These inputs pass on master, because master already fixed their bugs, so the check failed on PR #2366. They are removed from this branch: c4336e698516aa1c. The evidence above (bisect results, replays at the reported commits) stands without them.
