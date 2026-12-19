@@ -103,10 +103,7 @@ func builtinRespondTo(ctx *Execution, args []types.Value) types.Result {
 	if errCode == types.E_NONE && objReadable {
 		// verb_info(@respond_to(o, name)) uses the same descriptor identity
 		// as verbs(o). Interning or rejoining the aliases loses that identity.
-		return types.Ok(types.NewList([]types.Value{
-			types.NewObj(definingObj),
-			types.NewStr(verb.NamesString),
-		}))
+		return types.Ok(types.NewList2(types.NewObj(definingObj), types.NewStr(verb.NamesString)))
 	}
 
 	return types.Ok(types.NewInt(1))
@@ -153,11 +150,7 @@ func builtinVerbInfo(ctx *Execution, args []types.Value) types.Result {
 	// (Toast returns str_ref of the verb's name).
 	namesStr := verb.NamesString
 
-	return types.Ok(types.NewList([]types.Value{
-		types.NewObj(verb.Owner),
-		types.NewStr(verb.Perms.String()),
-		types.NewStr(namesStr),
-	}))
+	return types.Ok(types.NewList3(types.NewObj(verb.Owner), types.NewStr(verb.Perms.String()), types.NewStr(namesStr)))
 }
 
 // builtinVerbArgs: verb_args(object, name-or-index) → LIST

@@ -10,7 +10,7 @@ func TestMapRangeWorkloadRetainsIndependentMaps(t *testing.T) {
 	program := `m = []; for i in [1..2000]; m[tostr("k", i)] = i; endfor;
 prior = m; r = m["k100".."k105"]; m["k100"] = 88; r["k105"] = 99;
 empty = []; return {length(r), length(m), prior["k100"], r["k100"], m["k100"],
-                    prior["k105"], m["k105"], r["k105"], empty[^..$]};`
+                    prior["k105"], m["k105"], r["k105"], empty[$..3]};`
 	result := runBytecodeProgram(t, program, nil, nil)
 	if result.Flow != types.FlowReturn || result.Val.String() != "{56, 2000, 100, 100, 88, 105, 105, 99, []}" {
 		t.Fatalf("map range result = %+v", result)

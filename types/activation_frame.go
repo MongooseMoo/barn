@@ -2,6 +2,11 @@ package types
 
 import "strings"
 
+// EmergencyModeVerb names the root activation Toast's emergency mode runs each
+// input in (server.cc emergency_mode): {#-1, "emergency_mode", wizard, #-1,
+// wizard}.
+const EmergencyModeVerb = "emergency_mode"
+
 // ActivationFrame represents a single verb call on the call stack.
 // This is what callers() returns.
 type ActivationFrame struct {
@@ -91,6 +96,16 @@ func (a *ActivationFrame) ToList(includeLineNumbers, includeVariables bool) Valu
 		values = append(values, a.RuntimeVariableMap())
 	}
 	return NewList(values)
+}
+
+// AppendBuiltinRow appends the elements of
+// BuiltinActivation().ToList(includeLineNumbers, false) to dst.
+func (a *ActivationFrame) AppendBuiltinRow(dst []Value, includeLineNumbers bool) []Value {
+	dst = append(dst, NewObj(ObjNothing), NewStr(a.BuiltinCaller), NewObj(ObjNothing), NewObj(ObjNothing), NewObj(a.Player))
+	if includeLineNumbers {
+		dst = append(dst, NewInt(int64(a.BuiltinPC)))
+	}
+	return dst
 }
 
 // AppendRow appends the elements of ToList(includeLineNumbers, false) to dst.

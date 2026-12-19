@@ -1092,10 +1092,27 @@ dispatch:
 					continue
 				}
 			case fkCallBuiltin:
-				if vm.fastUnaryBuiltinOpcode(cur, code, ip) {
+				if code[ip+2] == 1 && vm.fastUnaryBuiltinOpcode(cur, code, ip) {
 					ip += 3
 					continue
 				}
+				// Every other call runs what the generic path runs for
+				// OP_CALL_BUILTIN, minus its opcode tests and the trip through
+				// Execute: a call ends the read-only property interval, charges
+				// its ticks with the canonical PC stored, and finishes on the
+				// shared executed tail (errors, yields, budget).
+				propertyMask = 0
+				cur.IP = ip + 1
+				ticks = bytecode.DynamicTicks(op, code, ip)
+				switch vm.chargeTicks(ticks) {
+				case ticksExhausted:
+					goto tickLimit
+				case secondsExhausted:
+					goto secondsLimit
+				}
+				vm.syncContextTicks()
+				err = vm.executeCallBuiltin(int(vm.FetchByte()))
+				goto executed
 			case fkIndex:
 				if vm.fastTick() {
 					if vm.fastListIndex() {
@@ -1617,7 +1634,11 @@ func (vm *VM) execute(op bytecode.OpCode, zeroTickPrefix bool) error {
 				return newMooErrorf(types.E_VARNF, "Variable not found: %s", name).withMessage().
 					withValue(types.NewList([]types.Value{types.NewObj(types.ObjNothing), types.NewStr(name)}))
 			}
-			return MooError{Code: types.E_VARNF}
+			// A compiler temporary (past the named variables) holds a value
+			// Toast keeps on its stack, such as the none that ^ or $ push for
+			// an empty map as an assignment's index or range bound
+			// (execute.cc EOP_FIRST, EOP_LAST); Toast's index and range
+			// assignments read it from the stack without OP_PUSH's check.
 		}
 		vm.Push(val)
 

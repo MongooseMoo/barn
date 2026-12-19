@@ -46,6 +46,7 @@ type Runtime struct {
 	registry                *builtins.Registry
 	metrics                 Recorder
 	uncaughtExceptions      atomic.Int64
+	emergencyMode           atomic.Bool // Eval roots inputs the way Toast's emergency mode does
 	session                 *builtins.Session
 	store                   *dbstore.Store
 	pendingFinalizationSink func([]types.Value)

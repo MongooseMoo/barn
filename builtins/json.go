@@ -240,6 +240,11 @@ func (g *jsonGenerator) memberName(key types.Value) (string, types.ErrorCode) {
 	case types.TYPE_INT:
 		return strconv.FormatInt(key.Int(), 10) + "|int", types.E_NONE
 	case types.TYPE_FLOAT:
+		// Toast writes a float key as value_to_literal text (json.cc
+		// generate_key), so an infinite key is "inf.0|float", not an error.
+		if f := key.Float(); math.IsNaN(f) || math.IsInf(f, 0) {
+			return key.String() + "|float", types.E_NONE
+		}
 		s, code := formatJSONFloat(key.Float())
 		return s + "|float", code
 	case types.TYPE_BOOL:
@@ -273,10 +278,11 @@ func (g *jsonGenerator) writeMOOString(s string) types.ErrorCode {
 }
 
 // formatJSONFloat formats a float with a decimal point for whole numbers
-// (MOO semantics). NaN and the infinities have no JSON form.
+// (MOO semantics). NaN and the infinities have no JSON form: Toast's
+// yajl_gen_double refuses them and generate_json raises E_INVARG.
 func formatJSONFloat(f float64) (string, types.ErrorCode) {
 	if math.IsNaN(f) || math.IsInf(f, 0) {
-		return "", types.E_FLOAT
+		return "", types.E_INVARG
 	}
 	s := strconv.FormatFloat(f, 'g', 15, 64)
 	if !strings.ContainsAny(s, ".eE") {

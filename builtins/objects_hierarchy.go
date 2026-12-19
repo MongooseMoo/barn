@@ -1,6 +1,8 @@
 package builtins
 
 import (
+	"sync"
+
 	"github.com/MongooseMoo/barn/config"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/types"
@@ -335,12 +337,12 @@ func builtinAncestors(ctx *Execution, args []types.Value) types.Result {
 		includeSelf = args[1].Truthy()
 	}
 
-	ancestorIDs, errCode := readTxn(ctx).Ancestors(objID, includeSelf)
+	list, errCode := readTxn(ctx).AncestorsList(objID, includeSelf, args[0])
 	if errCode != types.E_NONE {
 		return types.Err(types.E_INVARG)
 	}
 
-	return types.Ok(hierarchyObjectList(ancestorIDs, args[0], includeSelf))
+	return types.Ok(list)
 }
 
 // builtinDescendants implements descendants(object [, include_self])
@@ -356,25 +358,12 @@ func builtinDescendants(ctx *Execution, args []types.Value) types.Result {
 		includeSelf = args[1].Truthy()
 	}
 
-	descendantIDs, errCode := readTxn(ctx).Descendants(objID, includeSelf)
+	list, errCode := readTxn(ctx).DescendantsList(objID, includeSelf, args[0])
 	if errCode != types.E_NONE {
 		return types.Err(types.E_INVARG)
 	}
 
-	return types.Ok(hierarchyObjectList(descendantIDs, args[0], includeSelf))
-}
-
-func hierarchyObjectList(ids []types.ObjID, receiver types.Value, includeSelf bool) types.Value {
-	if includeSelf && receiver.Type() == types.TYPE_ANON && len(ids) > 0 {
-		// The walk puts self first. It is the only anonymous value.
-		values := make([]types.Value, len(ids))
-		values[0] = receiver
-		for i := 1; i < len(ids); i++ {
-			values[i] = types.NewObj(ids[i])
-		}
-		return types.NewList(values)
-	}
-	return types.NewObjectList(ids)
+	return types.Ok(list)
 }
 
 // builtinIsa implements isa(object, ancestor[, return_object])
@@ -389,10 +378,12 @@ func builtinIsa(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 
+	var ancestorBuf [1]types.ObjID
 	var ancestors []types.ObjID
 	switch args[1].Type() {
 	case types.TYPE_OBJ, types.TYPE_ANON:
-		ancestors = append(ancestors, args[1].ID())
+		ancestorBuf[0] = args[1].ID()
+		ancestors = ancestorBuf[:]
 	case types.TYPE_LIST:
 		for i := 1; i <= args[1].Len(); i++ {
 			parentVal := args[1].Get(i)
@@ -460,12 +451,9 @@ func builtinLocateByName(ctx *Execution, args []types.Value) types.Result {
 	if res, ok := beforeCoarse(ctx, "locate_by_name"); !ok {
 		return res
 	}
-	matchingIDs := readTxn(ctx).CoarseObjectIDsByNameSubstring(needleStr, caseSensitive)
-	matches := make([]types.Value, 0, len(matchingIDs))
-	for _, id := range matchingIDs {
-		matches = append(matches, types.NewObj(id))
-	}
-	return types.Ok(types.NewList(matches))
+	return types.Ok(objectListFromScratch(func(ids []types.ObjID) []types.ObjID {
+		return readTxn(ctx).CoarseObjectIDsByNameSubstring(needleStr, caseSensitive, ids)
+	}))
 }
 
 func builtinLocations(ctx *Execution, args []types.Value) types.Result {
@@ -539,7 +527,22 @@ func builtinOwnedObjects(ctx *Execution, args []types.Value) types.Result {
 	if res, ok := beforeCoarse(ctx, "owned_objects"); !ok {
 		return res
 	}
-	return types.Ok(types.NewObjectList(readTxn(ctx).CoarseObjectsOwnedBy(owner.ID())))
+	return types.Ok(objectListFromScratch(func(ids []types.ObjID) []types.ObjID {
+		return readTxn(ctx).CoarseObjectsOwnedBy(owner.ID(), ids)
+	}))
+}
+
+var objectIDScratch = sync.Pool{New: func() any { return new([]types.ObjID) }}
+
+// objectListFromScratch builds the MOO list of the ids fill appends to a
+// reused buffer, so a scan allocates only its result list.
+func objectListFromScratch(fill func([]types.ObjID) []types.ObjID) types.Value {
+	scratch := objectIDScratch.Get().(*[]types.ObjID)
+	ids := fill((*scratch)[:0])
+	list := types.NewObjectList(ids)
+	*scratch = ids[:0]
+	objectIDScratch.Put(scratch)
+	return list
 }
 
 func builtinRecycledObjects(ctx *Execution, args []types.Value) types.Result {
@@ -554,12 +557,13 @@ func builtinRecycledObjects(ctx *Execution, args []types.Value) types.Result {
 	if res, ok := beforeCoarse(ctx, "recycled_objects"); !ok {
 		return res
 	}
-	out := make([]types.Value, 0)
-	store.VisitRecycledObjects(0, func(id types.ObjID) bool {
-		out = append(out, types.NewObj(id))
-		return true
-	})
-	return types.Ok(types.NewList(out))
+	return types.Ok(objectListFromScratch(func(ids []types.ObjID) []types.ObjID {
+		store.VisitRecycledObjects(0, func(id types.ObjID) bool {
+			ids = append(ids, id)
+			return true
+		})
+		return ids
+	}))
 }
 
 func builtinNextRecycledObject(ctx *Execution, args []types.Value) types.Result {

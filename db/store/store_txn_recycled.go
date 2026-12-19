@@ -17,6 +17,14 @@ type recycledRead struct {
 	protect, exact bool
 }
 
+// sameLookup reports whether validating r checks exactly what validating
+// other does. Staged occupancy is compared only when neither has any.
+func (r recycledRead) sameLookup(other recycledRead) bool {
+	return r.own == nil && other.own == nil &&
+		r.start == other.start && r.found == other.found && r.ownMax == other.ownMax &&
+		r.outOfRange == other.outOfRange && r.protect == other.protect && r.exact == other.exact
+}
+
 func (tx *StoreTxn) hasRecycledReads() bool {
 	return tx.meta != nil && len(tx.meta.recycledReads) != 0
 }
@@ -63,7 +71,11 @@ func (tx *StoreTxn) NextRecycledID(start types.ObjID, protect bool) (types.ObjID
 	r.found = r.firstLocked(s, upper, history)
 	if !tx.live() && !tx.readOnlyMode {
 		m := tx.ensureMeta()
-		m.recycledReads = append(m.recycledReads, r)
+		// Validation re-runs each lookup against the store alone, so a
+		// lookup equal to the last one recorded adds nothing to check.
+		if n := len(m.recycledReads); n == 0 || !m.recycledReads[n-1].sameLookup(r) {
+			m.recycledReads = append(m.recycledReads, r)
+		}
 	}
 	if r.outOfRange {
 		return types.ObjNothing, types.E_INVARG

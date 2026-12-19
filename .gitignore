@@ -70,3 +70,6 @@ __pycache__/
 
 # Local verb fuzz corpus, provenance and campaign output
 /.fuzz/
+
+# Release archives from make dist
+/dist/
