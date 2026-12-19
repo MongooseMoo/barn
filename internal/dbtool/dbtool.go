@@ -241,7 +241,8 @@ func DumpObjInfo(out, errOut io.Writer, store *dbstore.Store, spec string) error
 
 // EvalSession evaluates MOO source over a loaded database the way Toast's
 // emergency mode does: as the database's first wizard, through the same engine
-// runtime and eval path a live ";" command uses. That is what makes
+// runtime and eval path a live ";" command uses, rooted in Toast's
+// "emergency_mode" activation instead of a ";" command's frames. That is what makes
 // protected-builtin redirection (#0:bf_<name>), callers(), task_id(), fork and
 // suspend behave in the tool exactly as they do on the server.
 type EvalSession struct {
@@ -264,6 +265,7 @@ func NewEvalSession(store *dbstore.Store, options config.Options) (*EvalSession,
 		return nil, fmt.Errorf("configure WASM builtins: %w", err)
 	}
 	runtime.Session().LoadServerOptionsFromStore(store)
+	runtime.SetEmergencyMode(true)
 	return &EvalSession{runtime: runtime, store: store, wizard: wizard}, nil
 }
 

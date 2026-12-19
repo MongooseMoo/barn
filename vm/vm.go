@@ -1634,7 +1634,11 @@ func (vm *VM) execute(op bytecode.OpCode, zeroTickPrefix bool) error {
 				return newMooErrorf(types.E_VARNF, "Variable not found: %s", name).withMessage().
 					withValue(types.NewList([]types.Value{types.NewObj(types.ObjNothing), types.NewStr(name)}))
 			}
-			return MooError{Code: types.E_VARNF}
+			// A compiler temporary (past the named variables) holds a value
+			// Toast keeps on its stack, such as the none that ^ or $ push for
+			// an empty map as an assignment's index or range bound
+			// (execute.cc EOP_FIRST, EOP_LAST); Toast's index and range
+			// assignments read it from the stack without OP_PUSH's check.
 		}
 		vm.Push(val)
 

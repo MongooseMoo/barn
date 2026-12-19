@@ -294,10 +294,11 @@ func builtinCallerPerms(ctx *Execution, args []types.Value) types.Result {
 	// current frame, depth 1 its caller.
 	callerProgrammer, frames := t.CallStackProgrammer(1)
 
-	// Command, background, and server hook roots have no calling activation.
-	// A top-level intrinsic eval still uses the player's permissions.
+	// Command, background, server hook and emergency-mode roots have no
+	// calling activation. A top-level ";" eval still uses the player's
+	// permissions.
 	if frames < 2 {
-		if t.FromCommand || t.IsForked || ctx.ServerInitiated {
+		if t.FromCommand || t.IsForked || t.EmergencyMode || ctx.ServerInitiated {
 			return types.Ok(types.NewObj(types.ObjNothing))
 		}
 		return types.Ok(types.NewObj(t.Programmer))
@@ -330,9 +331,10 @@ func builtinCallers(ctx *Execution, args []types.Value) types.Result {
 	// which AppendListRows turns into the frame lists.
 	var values []types.Value
 	var anonymousRows []int
-	var rootEval, rootEvalCurrent bool
+	var rootEval, rootEvalCurrent, emergencyRoot bool
 	ctx.Task.VisitCallStack(func(stack []types.ActivationFrame) {
 		top := len(stack) - 1
+		emergencyRoot = len(stack) > 0 && stack[0].IsEvalFrame && stack[0].Verb == types.EmergencyModeVerb
 		last, rows := callerFrames(stack)
 		rootEval, rootEvalCurrent = last >= 0, last >= 0 && last == top
 		if rows == 0 {
@@ -364,7 +366,7 @@ func builtinCallers(ctx *Execution, args []types.Value) types.Result {
 			values[i] = frame.ThisValue
 		}
 	}
-	if rootEvalCurrent || (!rootEval && len(values) == 0 && ctx.Verb == "") {
+	if rootEvalCurrent || (!rootEval && !emergencyRoot && len(values) == 0 && ctx.Verb == "") {
 		return types.Ok(evalCallerRowsFor(ctx, includeLineNumbers).synthetic)
 	}
 	if !rootEval {
@@ -375,11 +377,14 @@ func builtinCallers(ctx *Execution, args []types.Value) types.Result {
 
 // isRootEvalFrame reports whether stack[i] is the eval activation callers()
 // stops at: an eval frame with no builtin continuation of its own and no
-// builtin entry beneath it.
+// builtin entry beneath it. An input rooted in Toast's emergency mode is not
+// one: Toast runs it as an ordinary activation, reported like any other frame,
+// with no ";" command frames beneath it.
 func isRootEvalFrame(stack []types.ActivationFrame, i int) bool {
 	frame := &stack[i]
 	hasBuiltin := i > 0 && frame.BuiltinCaller != ""
-	return frame.IsEvalFrame && !hasBuiltin && (i == 0 || !stack[i-1].IsBuiltinFrame)
+	return frame.IsEvalFrame && !hasBuiltin && (i == 0 || !stack[i-1].IsBuiltinFrame) &&
+		frame.Verb != types.EmergencyModeVerb
 }
 
 // callerFrames walks stack from the top as callers() does and returns the

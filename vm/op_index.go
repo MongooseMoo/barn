@@ -72,7 +72,9 @@ func (vm *VM) executePushRef() error {
 			mismatch = typeMismatchError(index.Type(), types.TYPE_INT)
 		}
 	case types.TYPE_MAP:
-		if !types.IsValidMapKey(index) {
+		// Only a list or map key is a type mismatch; the none that ^ and $
+		// push for an empty map is looked up and not found (E_RANGE).
+		if index.Type() == types.TYPE_LIST || index.Type() == types.TYPE_MAP {
 			mismatch = mapKeyTypeMismatch(index)
 		}
 	case types.TYPE_WAIF:
@@ -278,11 +280,8 @@ func (vm *VM) executeRangeSet() error {
 		// Toast execute.cc EOP_RANGESET: the value type, then the bound
 		// types, then the keys. There is no from > to check.
 		newMap := value
-		if !types.IsValidMapKey(end) {
-			return mapKeyTypeMismatch(end)
-		}
-		if !types.IsValidMapKey(start) {
-			return mapKeyTypeMismatch(start)
+		if err := mapRangeBoundMismatch(start, end); err != nil {
+			return err
 		}
 		startIdx := coll.KeyPosition(start)
 		if startIdx == 0 {
@@ -403,15 +402,8 @@ func (vm *VM) executeRange() error {
 		// Toast execute.cc OP_RANGE_REF: the bound types, then compare()
 		// on the bounds. from sorting after to gives [] whatever the keys;
 		// otherwise a missing key raises E_RANGE.
-		if !types.IsValidMapKey(start) || !types.IsValidMapKey(end) {
-			// Toast selects the upper bound if it is a collection, even
-			// when it is an anonymous object and only the lower bound is invalid.
-			switch end.Type() {
-			case types.TYPE_LIST, types.TYPE_MAP, types.TYPE_ANON:
-				return mapKeyTypeMismatch(end)
-			default:
-				return mapKeyTypeMismatch(start)
-			}
+		if err := mapRangeBoundMismatch(start, end); err != nil {
+			return err
 		}
 		if types.CompareMapKeys(start, end) > 0 {
 			vm.Push(types.NewEmptyMap())
@@ -434,6 +426,23 @@ func (vm *VM) executeRange() error {
 	}
 }
 
+// mapRangeBoundMismatch is Toast's bound check for a map range read or
+// assignment (execute.cc OP_RANGE_REF and EOP_RANGESET): only a list or map
+// bound is rejected, so the none that ^ and $ push for an empty map passes on
+// to the key lookup. The error names the upper bound when it is a collection,
+// an anonymous object included, and the lower bound otherwise.
+func mapRangeBoundMismatch(start, end types.Value) error {
+	listOrMap := func(v types.Value) bool { return v.Type() == types.TYPE_LIST || v.Type() == types.TYPE_MAP }
+	if !listOrMap(start) && !listOrMap(end) {
+		return nil
+	}
+	switch end.Type() {
+	case types.TYPE_LIST, types.TYPE_MAP, types.TYPE_ANON:
+		return mapKeyTypeMismatch(end)
+	}
+	return mapKeyTypeMismatch(start)
+}
+
 // firstIndex is ^ for a string or list: 1, or 0 when it is empty, as Toast's
 // EOP_FIRST pushes. On an empty value ""[^..$] is then [0..0], which raises
 // E_RANGE.
@@ -449,9 +458,7 @@ func firstIndex(coll types.Value) int64 {
 func (vm *VM) executeIndexMarker() error {
 	marker := vm.FetchByte()
 	coll := vm.Pop()
-	rangeBound := false
 	if coll.Type() == types.TYPE_MAP {
-		rangeBound = marker == bytecode.RangeMarkerFirst || marker == bytecode.RangeMarkerLast
 		switch marker {
 		case bytecode.RangeMarkerFirst:
 			marker = bytecode.IndexMarkerFirst
@@ -497,28 +504,17 @@ func (vm *VM) executeIndexMarker() error {
 		return nil
 
 	case types.TYPE_MAP:
-		var fallback int64
-		switch marker {
-		case bytecode.IndexMarkerFirst:
-			fallback = 1
-		case bytecode.IndexMarkerLast:
-		default:
+		if marker != bytecode.IndexMarkerFirst && marker != bytecode.IndexMarkerLast {
 			return newMooError(types.E_INVARG, "invalid index marker")
 		}
 		key, ok := coll.MapBoundaryKey(marker == bytecode.IndexMarkerLast)
 		if !ok {
-			if rangeBound {
-				// Toast aborts on m[^..$] with an empty m; Barn keeps
-				// integer bounds, so the range is [].
-				key = types.NewInt(fallback)
-			} else {
-				// Toast's EOP_FIRST/EOP_LAST push var_ref(none) when
-				// mapfirst or maplast finds no entry (execute.cc): a
-				// TYPE_NONE value, the type of an unassigned local.
-				// Indexing the empty map with it raises E_RANGE; assigning
-				// it leaves the variable unbound.
-				key = types.Unbound
-			}
+			// Toast's EOP_FIRST/EOP_LAST push var_ref(none) when mapfirst or
+			// maplast finds no entry (execute.cc), as an index and as a range
+			// bound: a TYPE_NONE value, the type of an unassigned local.
+			// Indexing the empty map with it raises E_RANGE; assigning it
+			// leaves the variable unbound; a range orders it by type code.
+			key = types.Unbound
 		}
 		vm.Push(key)
 		return nil

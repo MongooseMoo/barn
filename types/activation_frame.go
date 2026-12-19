@@ -2,6 +2,11 @@ package types
 
 import "strings"
 
+// EmergencyModeVerb names the root activation Toast's emergency mode runs each
+// input in (server.cc emergency_mode): {#-1, "emergency_mode", wizard, #-1,
+// wizard}.
+const EmergencyModeVerb = "emergency_mode"
+
 // ActivationFrame represents a single verb call on the call stack.
 // This is what callers() returns.
 type ActivationFrame struct {
