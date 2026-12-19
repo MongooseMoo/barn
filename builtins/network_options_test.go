@@ -1,9 +1,14 @@
 package builtins
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"runtime"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -139,6 +144,11 @@ func TestOpenNetworkConnectionPassesIPv6Option(t *testing.T) {
 func TestOpenNetworkConnectionPassesTLSAndListenerOptions(t *testing.T) {
 	cm := &stubConnManager{}
 	ctx := wizardNetworkCtx(cm)
+	options, err := config.Parse(strings.NewReader("OUTBOUND_ALLOWLIST = 127.0.0.1:18416"), "fixture policy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx.RuntimeOptions.OutboundAllowlist = options.OutboundAllowlist
 	result := builtinOpenNetworkConnection(ctx, []types.Value{types.NewStr("example.org"), types.NewInt(443),
 		optionMap(types.NewStr("TLS"), types.NewInt(1), types.NewStr("Listener"), types.NewObj(42), types.NewStr("tls_verify"), types.NewInt(1))})
 	if !result.IsNormal() {
@@ -146,6 +156,9 @@ func TestOpenNetworkConnectionPassesTLSAndListenerOptions(t *testing.T) {
 	}
 	if !cm.dialed.TLS || !cm.dialed.HasListener || cm.dialed.Listener != 42 {
 		t.Fatalf("request = %+v, want TLS with listener #42", cm.dialed)
+	}
+	if cm.dialed.Policy != options.OutboundAllowlist {
+		t.Fatal("request omitted the runtime's outbound policy")
 	}
 
 	cm = &stubConnManager{}
@@ -178,5 +191,33 @@ func TestOpenNetworkConnectionLookupFailureRaisesGetaddrinfoError(t *testing.T) 
 	want := types.NewList([]types.Value{types.NewErr(types.E_INVARG), types.NewStr("getaddrinfo error"), types.NewStr("no suitable address found")})
 	if result.Flow != types.FlowException || result.Error != types.E_INVARG || !result.Val.Equal(want) {
 		t.Fatalf("result = %+v, want raise %s", result, want.String())
+	}
+}
+
+// Issue #416: a destination the operator policy refuses raises E_PERM, as
+// open_network_connection does when outbound networking is off, and is logged
+// once at warn level with the builtin, the destination and the programmer.
+func TestOpenNetworkConnectionRefusedDestinationRaisesEPERM(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	cm := &stubConnManager{dialErr: fmt.Errorf("%w: 127.0.0.1:7777", config.ErrOutboundDestination)}
+	ctx := wizardNetworkCtx(cm)
+	ctx.Programmer = 3
+	result := builtinOpenNetworkConnection(ctx, []types.Value{types.NewStr("localhost"), types.NewInt(7777)})
+	if result.Flow != types.FlowException || result.Error != types.E_PERM {
+		t.Fatalf("result = %+v, want E_PERM", result)
+	}
+	var record map[string]any
+	lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+	if len(lines) != 1 || json.Unmarshal([]byte(lines[0]), &record) != nil {
+		t.Fatalf("log = %q, want one JSON record", logs.String())
+	}
+	if record["level"] != "WARN" || record["msg"] != "outbound destination refused" ||
+		record["builtin"] != "open_network_connection" || record["destination"] != "localhost:7777" ||
+		record["programmer"] != float64(3) {
+		t.Fatalf("log record = %v", record)
 	}
 }

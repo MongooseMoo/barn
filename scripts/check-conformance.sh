@@ -26,7 +26,7 @@ case "$engine" in
     extra+=("--target-profile-manifest=$oracle")
     ;;
   barn)
-    command="$binary serve --db {db} --listen tcp://127.0.0.1:{port} --config=$repo/profiles/barn/outbound-on.conf --profile-id=barn-linux-testdb-outbound-on --profile-manifest={manifest}"
+    command="$repo/scripts/managed-conformance-barn.sh --fixture-launch $binary $repo/profiles/barn/outbound-on.conf {server_dir} {port} fixture_ports={fixture_ports} --db {db} --profile-id=barn-linux-testdb-outbound-on --profile-manifest={manifest}"
     ;;
   *) echo "unknown engine: $engine" >&2; exit 2 ;;
 esac

@@ -166,7 +166,7 @@ CI's managed conformance invocation, which is the canonical Linux form:
 ```bash
 uv run --project ../moo-conformance-tests --frozen moo-conformance \
   -m "admission or conformance" \
-  --server-command "$PWD/bin/barn serve --db {db} --listen tcp://127.0.0.1:{port} --config=$PWD/profiles/barn/outbound-on.conf --profile-id=barn-linux-testdb-outbound-on --profile-manifest={manifest}" \
+  --server-command "$PWD/scripts/managed-conformance-barn.sh --fixture-launch $PWD/bin/barn $PWD/profiles/barn/outbound-on.conf {server_dir} {port} fixture_ports={fixture_ports} --db {db} --profile-id=barn-linux-testdb-outbound-on --profile-manifest={manifest}" \
   --server-db=../moo-conformance-tests/src/moo_conformance/_db/Test.db \
   --server-db-dir=../moo-conformance-tests/src/moo_conformance/_db/startup \
   --moo-host=127.0.0.1 \
