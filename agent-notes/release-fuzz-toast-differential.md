@@ -134,3 +134,7 @@ Fixes #2205
 Fixes #2177
 Fixes #2143
 Fixes #1207
+
+## Seed inputs removed (team lead, 2026-12-18)
+
+CI's fuzz red-green check (scripts/fuzz_red_green.py:46-47) requires each added testdata/fuzz input to fail on the base commit. FuzzSourceExecution only checks Barn alone, so all 15 issue-* inputs pass on master (checked by replaying each in a worktree at origin/master). They are removed; the divergences they recorded are Toast-vs-Barn and are covered by the Go tests and suite cases named above.
