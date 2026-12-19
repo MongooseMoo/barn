@@ -27,23 +27,25 @@ Resolve nightly fuzz issue #1661 (FuzzStringBuiltins, `panic: string builtin exc
 ## Verification
 - go test ./builtins -count=1: ok (49 s). gofmt -l and go vet ./builtins clean.
 - Seed c4336e698516aa1c: PASS in 0.01 s.
+- Managed WSL conformance, make conformance-k K="pcre", Barn: 132 passed, 14657 deselected.
+- Local fuzz campaign, 150 s, 2 workers: PASS, 166,380 execs.
 
 ## Next step
-Managed WSL conformance for K=pcre (Barn) — result below when done.
+Coordinator: push and open the PR from the draft below. Separate issue for finding 3 (PCRE2 compiled-size limit, "regular expression is too large").
 
 ## PR draft
 **Title** Skip identical PCRE passes after an empty match
 
 pcre_match with find_all re-ran the same regexp2 search from the same offset after an empty match until the iteration limit. Each pass gives the same match, so the call now returns the outcome those passes reach (E_MAXREC at pcre_match_max_iterations, or E_QUOTA when the copies exceed the list budget) without running them. Heavy patterns such as "(){8191}" with a raised limit previously ran into the 2 s budget and returned E_INVARG where Toast raises E_MAXREC. Adds the nightly fuzz input c4336e698516aa1c to the seed corpus; that input's hang was already bounded by #1566, and it now runs in 0.01 s.
 
-Checked: new regression test (failed on master, passes), go test ./builtins, go vet.
+Checked: new regression test (failed on master, passes), go test ./builtins, go vet, and managed WSL conformance K=pcre on Barn (132 passed).
 
 Toast still rejects "(){33333}" at compile ("regular expression is too large", PCRE2 compiled-size limit); Barn has no such limit yet.
 
 Fixes #1661
 `; Done when red on master and green after fix | Evidence: red E_INVARG after 2.00 s; green after builtins/pcre.go change
 - [x] Package checks with `go test ./builtins -count=1` and `go vet ./builtins`; Done when both pass | Evidence: ok 49.108s, vet and gofmt clean
-- [ ] Managed conformance for pcre with `make conformance-k CONFORMANCE_SUITE=/mnt/c/Users/Q/code/moo-conformance-tests K="pcre"` in WSL; Done when the run's pass/fail counts are recorded in this note
+- [x] Managed conformance for pcre with `make conformance-k CONFORMANCE_SUITE=/mnt/c/Users/Q/code/moo-conformance-tests K="pcre"` in WSL; Done when the run's pass/fail counts are recorded in this note | Evidence: Barn built from this worktree with the fix: 132 passed, 14657 deselected, 0 failed (12 min)
 
 ## Goal
 Resolve nightly fuzz issue #1661 (FuzzStringBuiltins, `panic: string builtin exceeded 10s: pcre_match`, input c4336e698516aa1c, run 46797569442, commit 4736f5c7) before v1.0.0.
