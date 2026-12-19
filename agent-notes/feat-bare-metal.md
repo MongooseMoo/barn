@@ -52,6 +52,13 @@ Earlier history: master's `agent-notes/notes-bare-metal-barn.md`; spike branch
   runners uses TCG for multi-CPU boots.
 
 ## Surprises
+- Managed conformance needs guest→host files (2026-12-19): the harness refuses to run without the
+  admission test, which reads the profile manifest Barn writes to {manifest} (a host path) before
+  the port opens (internal/app/app.go:411-427; harness server.py:419,458). Restart tests read
+  checkpointed databases from {server_dir}; fileio and exec tests use {server_dir}/files and the
+  exec fixtures there (server.py:420-421). Server stdout/stderr go to server.log, so log assertions
+  work through the serial console. Exploratory run without admission: "selected packaged
+  conformance requires either a selected admission test ..." (rc=4).
 
 ## Next step
 Step 4 waits on the go-net fix landing upstream; steps 5-7 proceed meanwhile.
