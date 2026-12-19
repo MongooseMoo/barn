@@ -66,21 +66,25 @@ Resolve nightly fuzz issue #1661 (FuzzStringBuiltins, `panic: string builtin exc
 - No new conformance test: existing suite tests (builtins/pcre_empty_match_resume.yaml, builtins/pcre.yaml pcre_match_iteration_limit_*) already pin the empty-match E_MAXREC behaviour; finding 3 is not fixed in Barn, and a Toast-green/Barn-red suite test would turn every Barn PR red.
 
 ## Surprises
+- 2026-12-18 resume: an edit spliced a copy of this note's body into the third plan step's command text. The plan gate forbids changing a ticked step's text, so the copy stays there; this body below the checklist is the current one.
+- The worker crash input a878d030a9c4ff77 was not written to testdata or the fuzz cache, so it cannot be replayed; its pattern "(){333  33}" is not a valid quantifier (literal text after an empty group) and ran in 0.00 s alone. Not reproduced.
 - The first local 120 s fuzz campaign after the fix reported a worker crash with input a878d030a9c4ff77 (pattern "(){333  33}"); the panic text was lost because I piped through tail. That input passes alone in 0.00 s. A second 150 s campaign (166,380 execs) passed. Machine load average was 17-19 from other sessions.
 
 ## Verification
 - go test ./builtins -count=1: ok (49 s). gofmt -l and go vet ./builtins clean.
 - Seed c4336e698516aa1c: PASS in 0.01 s.
+- Managed WSL conformance, make conformance-k K="pcre", Barn: 132 passed, 14657 deselected.
+- Local fuzz campaign, 150 s, 2 workers: PASS, 166,380 execs.
 
 ## Next step
-Managed WSL conformance for K=pcre (Barn) — result below when done.
+Coordinator: push and open the PR from the draft below. Separate issue for finding 3 (PCRE2 compiled-size limit, "regular expression is too large").
 
 ## PR draft
 **Title** Skip identical PCRE passes after an empty match
 
 pcre_match with find_all re-ran the same regexp2 search from the same offset after an empty match until the iteration limit. Each pass gives the same match, so the call now returns the outcome those passes reach (E_MAXREC at pcre_match_max_iterations, or E_QUOTA when the copies exceed the list budget) without running them. Heavy patterns such as "(){8191}" with a raised limit previously ran into the 2 s budget and returned E_INVARG where Toast raises E_MAXREC. Adds the nightly fuzz input c4336e698516aa1c to the seed corpus; that input's hang was already bounded by #1566, and it now runs in 0.01 s.
 
-Checked: new regression test (failed on master, passes), go test ./builtins, go vet.
+Checked: new regression test (failed on master, passes), go test ./builtins, go vet, and managed WSL conformance K=pcre on Barn (132 passed).
 
 Toast still rejects "(){33333}" at compile ("regular expression is too large", PCRE2 compiled-size limit); Barn has no such limit yet.
 
