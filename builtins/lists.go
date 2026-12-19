@@ -142,7 +142,7 @@ func builtinSetadd(ctx *Execution, args []types.Value) types.Result {
 	value := args[1]
 
 	// Check if value already exists
-	if list.SetIndex(value) != 0 {
+	if setIndex(ctx, list, value) != 0 {
 		return types.Ok(list) // Already present, return unchanged
 	}
 
@@ -166,7 +166,7 @@ func builtinSetremove(ctx *Execution, args []types.Value) types.Result {
 
 	// Remove the first occurrence; an absent value leaves the list unchanged.
 	result := list
-	if i := list.SetIndex(value); i != 0 {
+	if i := setIndex(ctx, list, value); i != 0 {
 		result = list.DeleteAt(i)
 	}
 
@@ -178,33 +178,31 @@ func builtinSetremove(ctx *Execution, args []types.Value) types.Result {
 	return types.Ok(result)
 }
 
-// builtinIsMember tests if value is in list
-// is_member(value, list) -> int (1-based index or 0)
-// promoteMemberEqual implements PROMOTE_NUMBERS membership equality for
-// is_member: when promotion is on and the pair is mixed int/float, compare as
-// doubles (mongoose utils.cc coercion). handled is false when the fallback
-// (strictEqual) should decide instead.
-func promoteMemberEqual(ctx *Execution, a, b types.Value) (equal bool, handled bool) {
-	if ctx == nil || !ctx.RuntimeOptions.PromoteNumbers {
-		return false, false
+// promotingEqual is base, or under PROMOTE_NUMBERS base with a mixed int/float
+// pair compared as doubles at any depth (Mongoose ToastStunt utils.cc
+// equality()).
+func promotingEqual(ctx *Execution, a, b types.Value, base func(a, b types.Value) bool) bool {
+	if ctx != nil && ctx.RuntimeOptions.PromoteNumbers {
+		return types.PromotedEqual(a, b, base)
 	}
-	aIsInt := a.Type() == types.TYPE_INT
-	bIsInt := b.Type() == types.TYPE_INT
-	aIsFloat := a.Type() == types.TYPE_FLOAT
-	bIsFloat := b.Type() == types.TYPE_FLOAT
-	mixed := (aIsInt && bIsFloat) || (aIsFloat && bIsInt)
-	if !mixed {
-		return false, false
-	}
-	toF := func(v types.Value) float64 {
-		if v.Type() == types.TYPE_INT {
-			return float64(v.Int())
-		}
-		return v.Float()
-	}
-	return toF(a) == toF(b), true
+	return base(a, b)
 }
 
+// setIndex is Toast's ismember(value, list, 0) for setadd and setremove.
+func setIndex(ctx *Execution, list, value types.Value) int {
+	if ctx == nil || !ctx.RuntimeOptions.PromoteNumbers {
+		return list.SetIndex(value)
+	}
+	for i, item := range list.Elements() {
+		if types.PromotedEqual(value, item, types.Value.Equal) {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+// builtinIsMember tests if value is in list
+// is_member(value, list) -> int (1-based index or 0)
 func builtinIsMember(ctx *Execution, args []types.Value) types.Result {
 	caseMatters := true
 	if len(args) == 3 {
@@ -226,13 +224,7 @@ func builtinIsMember(ctx *Execution, args []types.Value) types.Result {
 		}
 		// Find value in list (case-sensitive for strings)
 		for i, item := range args[1].Elements() {
-			if eq, handled := promoteMemberEqual(ctx, value, item); handled {
-				if eq {
-					return types.Ok(types.NewInt(int64(i + 1)))
-				}
-				continue
-			}
-			if memberEqual(item, value, caseMatters) {
+			if memberEqual(ctx, item, value, caseMatters) {
 				return types.Ok(types.NewInt(int64(i + 1)))
 			}
 		}
@@ -244,10 +236,7 @@ func builtinIsMember(ctx *Execution, args []types.Value) types.Result {
 		var position, match int64
 		args[1].VisitMapPairs(func(_ types.Value, item types.Value) bool {
 			position++
-			equal, handled := promoteMemberEqual(ctx, value, item)
-			if !handled {
-				equal = memberEqual(item, value, caseMatters)
-			}
+			equal := memberEqual(ctx, item, value, caseMatters)
 			if equal {
 				match = position
 			}
@@ -260,11 +249,11 @@ func builtinIsMember(ctx *Execution, args []types.Value) types.Result {
 	}
 }
 
-func memberEqual(a, b types.Value, caseMatters bool) bool {
+func memberEqual(ctx *Execution, a, b types.Value, caseMatters bool) bool {
 	if caseMatters {
-		return strictEqual(a, b)
+		return promotingEqual(ctx, a, b, strictEqual)
 	}
-	return a.Equal(b)
+	return promotingEqual(ctx, a, b, types.Value.Equal)
 }
 
 // builtinSort sorts a list, matching ToastStunt's bf_sort / sort_callback.
