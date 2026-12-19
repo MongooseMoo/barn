@@ -195,9 +195,6 @@ Where things are:
 | `spec/` | How ToastStunt behaves, written down |
 | `docs/` | Design notes and operating guides |
 
-The Windows DLLs at the repository root (SQLite, PCRE, Argon2, Nettle and the
-MinGW runtime) are required there; leave them tracked.
-
 ## Housekeeping
 
 Active plans live in `plans/`. See [completed plans](plans/done/README.md) for
@@ -213,6 +210,17 @@ same archive name stops the operation before any files are changed.
 .\scripts\clean-scratch.ps1 -ArchiveNotes
 ```
 
+## How Barn was built
+
+Barn was written by AI coding agents (Claude Code and Codex) working under one
+developer's direction, checked at every step against ToastStunt's real
+behaviour by the conformance suite, fuzzing against ToastStunt, and
+isolation checking. The agents' working records are kept in the repository:
+`agent-notes/` holds a note per task, `experiments/` and `reports/` hold
+measurements and investigations, `plans/` holds plans, and `prompts/` holds
+the instructions given to them. `CLAUDE.md` and `AGENTS.md` are the rules
+the agents follow.
+
 ## Further reading
 
 - [`spec/`](spec/README.md): the MOO language and builtins as ToastStunt implements them
@@ -221,3 +229,7 @@ same archive name stops the operation before any files are changed.
 - [`docs/workload-diagnostics.md`](docs/workload-diagnostics.md): diagnosing slow or failing workloads
 - [`docs/pgo.md`](docs/pgo.md): the profile-guided build and how to refresh it
 - [LambdaMOO Programmer's Manual](https://www.hayseed.net/MOO/manuals/ProgrammersManual.html)
+
+## License
+
+Barn is released under the [MIT License](LICENSE).
