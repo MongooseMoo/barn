@@ -3,7 +3,7 @@ Plan: "resolve the open nightly fuzz issues #2208, #1139, #1099 on MongooseMoo/b
 - [x] Read each issue, its run and earlier work: `gh issue view <n> --comments`, `gh run download`. Done when each issue's program, run and the PRs that touched it are named | Evidence: State, "Grouped by cause"
 - [x] Reproduce the three inputs on master: `python3 scripts/fuzz_cross_engine.py ... $R/corpus`. Done when each one's result on master is recorded | Evidence: rc=0, {"converted": 3, "match": 3, "oracle-fails": 3}
 - [x] Add the inputs to the seed corpus and run them: `go test ./vm -run '^FuzzSuspendedStackCheckpoint$/...' -count=1`. Done when they run on master | Evidence: 2 PASS, 1 SKIP (existing queued-fork rule)
-- [ ] Commit the note and seeds: `git commit` with named paths. Done when `git status --short` shows them clean
+- [x] Commit the note and seeds: `git commit` with named paths. Done when `git status --short` shows them clean | Evidence: commit "Keep the cross-engine checkpoint inputs of #2208, #1139 and #1099 as seeds"; git status --short empty
 
 # Release: fuzz cross-engine checkpoint (#2208, #1139, #1099)
 
