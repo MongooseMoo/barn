@@ -79,7 +79,7 @@ func (s Signature) optionSignature() *Signature {
 }
 
 // optionEnabled reports whether the runtime option this signature names is on.
-func (s Signature) optionEnabled(o config.Options) bool {
+func (s *Signature) optionEnabled(o *config.Options) bool {
 	return (s.PromotedFloat && o.PromoteNumbers) || (len(s.IncarnationArgs) > 0 && o.ValidIncarnation)
 }
 

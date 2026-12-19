@@ -52,6 +52,11 @@ var vmBenchWorkloads = []struct {
 	{"typeof_1M", "x = 0; for i in [1..1000000]; x = typeof(i); endfor; return x;"},
 	{"prop_name_1M", "n = #0; x = 0; for i in [1..1000000]; x = n.name; endfor; return x;"},
 	{"prop_defined_1M", "n = #0; x = 0; for i in [1..1000000]; x = n.benchprop; endfor; return x;"},
+	// The fixed cost of a builtin call: a zero-argument builtin that does
+	// almost nothing, and a one-argument math builtin on a constant.
+	{"task_id_1M", "x = 0; for i in [1..1000000]; x = task_id(); endfor; return x;"},
+	{"sin_1M", "x = 0.0; for i in [1..1000000]; x = sin(0.5); endfor; return x;"},
+	{"loop_1M", "x = 0; for i in [1..1000000]; x = i; endfor; return x;"},
 }
 
 // vmMathBenchWorkloads call each math builtin 200k times on a float argument
