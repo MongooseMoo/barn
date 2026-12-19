@@ -2,7 +2,7 @@ Plan: "yup, your ordering. take care of the stuff you can/should take care of, s
 - [x] Reproduce #1042 at its commit and on origin/master, bisect the fix | Evidence: FAIL at 7bb9dd57, skip on dcc15779; first fixed commit 55d80900 (PR #1107)
 - [x] Read #799 kill reports and every later FuzzCheckpointResumeEquivalence job log | Evidence: 14 kills 2026-11-12..11-29, 58 later jobs with 0 killed workers
 - [x] Add #1042 regression coverage and run it with `go test ./vm -run 'FuzzCheckpointResumeEquivalence/2576f618eab8a1ef|TestCheckpointResumeUnassignedIndexedBaseRaisesFirst|TestCheckpointResumeSeedsReachCheckpoint' -count=1`. Done when all pass | Evidence: PASS (seed SKIP, no task suspended), gofmt clean, go vet ./vm clean
-- [ ] Commit the seed, the test and this note with `git commit` on named paths. Done when git log origin/master..HEAD shows the commit
+- [x] Commit the seed, the test and this note with `git commit` on named paths. Done when git log origin/master..HEAD shows the commit | Evidence: commit "Cover fuzz issue #1042 in the checkpoint-resume property" on the branch
 
 # release-fuzz-checkpoint-resume-equivalence
 
