@@ -3,10 +3,12 @@ package builtins
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"os"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -432,7 +434,7 @@ func builtinOpenNetworkConnection(ctx *Execution, args []types.Value) types.Resu
 	if port <= 0 || port > 65535 {
 		return types.Err(types.E_INVARG)
 	}
-	request := OutboundConnection{Host: args[0].Str(), Port: port}
+	request := OutboundConnection{Host: args[0].Str(), Port: port, Policy: ctx.RuntimeOptions.OutboundAllowlist}
 	// Toast (server.cc bf_open_network_connection) reads the option keys
 	// without regard to case, before it checks that outbound connections are
 	// enabled. "tls_verify" is read there but never used, so it is not read
@@ -487,6 +489,14 @@ func builtinOpenNetworkConnection(ctx *Execution, args []types.Value) types.Resu
 		}
 	}
 	conn, err := cm.OpenNetworkConnection(dialCtx, request)
+	if errors.Is(err, config.ErrOutboundDestination) {
+		// Issue #416: the operator's destination policy refused the resolved
+		// address. Raise E_PERM, as when outbound networking is off.
+		slog.Warn("outbound destination refused", slog.String("builtin", "open_network_connection"),
+			slog.String("destination", net.JoinHostPort(request.Host, strconv.FormatInt(request.Port, 10))),
+			slog.Int64("programmer", int64(ctx.Programmer)), slog.String("err", err.Error()))
+		return types.Err(types.E_PERM)
+	}
 	var handshakeErr *TLSHandshakeError
 	if errors.As(err, &handshakeErr) {
 		// network.cc open_connection: make_raise_pack(E_INVARG,
