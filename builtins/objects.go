@@ -174,7 +174,7 @@ func builtinCreate(ctx *Execution, args []types.Value) types.Result {
 		seenParents := make(map[types.ObjID]bool, len(parents))
 		for _, parentID := range parents {
 			if seenParents[parentID] {
-				return types.Err(types.E_INVARG)
+				return failedParentChange(ctx)
 			}
 			seenParents[parentID] = true
 		}
@@ -183,7 +183,7 @@ func builtinCreate(ctx *Execution, args []types.Value) types.Result {
 			return types.Err(errCode)
 		}
 		if duplicateProps {
-			return types.Err(types.E_INVARG)
+			return failedParentChange(ctx)
 		}
 	}
 
@@ -218,6 +218,11 @@ func builtinCreate(ctx *Execution, args []types.Value) types.Result {
 		var ec types.ErrorCode
 		if anonymous {
 			newID, ec = tx.CreateObject(parents, owner, true)
+			if ec == types.E_NONE {
+				// Toast's anonymous create runs db_set_last_used_objid(last)
+				// (db_make_anonymous), dropping a recycled top slot.
+				tx.DropEmptyTopSlot()
+			}
 		} else {
 			newID, ec = store.DirectTxn().CreateNumberedObject(parents, owner, ctx.RuntimeOptions.ProtectWaifSlots)
 		}
@@ -263,6 +268,25 @@ func builtinCreate(ctx *Execution, args []types.Value) types.Result {
 		return types.Ok(types.NewAnon(newID))
 	}
 	return types.Ok(types.NewObj(newID))
+}
+
+// failedParentChange is create()'s E_INVARG when its parents cannot be set
+// (duplicate parents or a property defined on more than one). Toast finds that
+// in db_change_parents after creating the object, then destroys it and runs
+// db_set_last_used_objid(last) (objects.cc bf_create), which drops a recycled
+// top slot.
+func failedParentChange(ctx *Execution) types.Result {
+	if readTxn(ctx).RequireReadTracking() {
+		ctx.ConflictRetryRequested = true
+		return abortedAttempt()
+	}
+	if res, ok := beforeCoarse(ctx, "create"); !ok {
+		return res
+	}
+	if readTxn(ctx).DropEmptyTopSlot() {
+		markLiveStoreMutated(ctx)
+	}
+	return types.Err(types.E_INVARG)
 }
 
 func (r *Session) startRecycle(id types.ObjID) bool {
