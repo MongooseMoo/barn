@@ -775,7 +775,13 @@ func (p *InputProcessor) processInputOnWorker(input command.InputEvent, worker *
 	if !disableOOB && !input.IsBinary {
 		input.Line = unquoteInBandInput(input.Line)
 	}
-	handled, flushed := p.runtime.Session().HandleHeldInput(input.Player, input.ConnID, input.Line, false)
+	var handled bool
+	var flushed []string
+	if input.Forced {
+		handled = p.runtime.Session().HoldInput(input.Player, input.ConnID, input.Line, false)
+	} else {
+		handled, flushed = p.runtime.Session().HandleHeldInput(input.Player, input.ConnID, input.Line, false)
+	}
 	if handled {
 		input.Diagnostic.Classify("held_input")
 		if flushed != nil && p.connManager != nil {
@@ -788,6 +794,13 @@ func (p *InputProcessor) processInputOnWorker(input command.InputEvent, worker *
 
 	if p.deliverToReadingTask(input.Player, input.Line) {
 		input.Diagnostic.Classify("read_delivery")
+		return
+	}
+	// A held line passed over for a reader that has since gone (killed or
+	// woken by another line) stays held instead of becoming a command.
+	if session := p.runtime.Session(); session.ConnectionOptionTruthy(input.ConnID, "hold-input") &&
+		session.HoldInput(input.Player, input.ConnID, input.Line, false) {
+		input.Diagnostic.Classify("held_input")
 		return
 	}
 
@@ -862,8 +875,14 @@ func (p *InputProcessor) ForceInput(player types.ObjID, line string, atFront boo
 	oob := strings.HasPrefix(line, "#$#")
 	disableOOB := p.runtime.Session().ConnectionOptionTruthy(connID, "disable-oob")
 	if !oob || disableOOB {
-		handled, _ := p.runtime.Session().HandleHeldInput(player, connID, line, atFront)
-		if handled {
+		// Held lines are read as processInput would see them: without the
+		// in-band quote prefix (tasks.cc dequeue_input_task). A line a
+		// suspended read() should take is not held and goes to the queue.
+		held := line
+		if !disableOOB {
+			held = unquoteInBandInput(line)
+		}
+		if p.runtime.Session().HoldInput(player, connID, held, atFront) {
 			if onProcessed != nil {
 				onProcessed()
 			}
@@ -886,6 +905,7 @@ func (p *InputProcessor) ForceInput(player types.ObjID, line string, atFront boo
 		Player:      player,
 		Line:        line,
 		AtFront:     atFront,
+		Forced:      true,
 		OnProcessed: onProcessed,
 	})
 }

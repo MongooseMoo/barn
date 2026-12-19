@@ -1122,8 +1122,26 @@ func (r *Session) HandleHeldInput(player types.ObjID, connectionID int64, line s
 		}
 		return true, lines
 	}
+	return r.HoldInput(player, connectionID, line, atFront), nil
+}
 
+// HoldInput gives a line to a pending read_http() or, under hold-input, keeps
+// it for a later read() or for the release of hold-input. It never runs the
+// flush command: Toast's force_input enqueues without that check (tasks.cc
+// bf_force_input). A task suspended in read() takes the line instead, so
+// HoldInput leaves it unhandled for delivery: Toast serves a reader while
+// hold_input is set (tasks.cc enqueue_input_task, run_ready_tasks).
+func (r *Session) HoldInput(player types.ObjID, connectionID int64, line string, atFront bool) bool {
 	held := r.heldInputEnabled(connectionID)
+	if held {
+		// builtinRead takes a held line or registers its reader under this
+		// lock, so the line is either held before that read or the reader's.
+		r.runtime.readerRegistration.Lock()
+		if mgr := r.host.TaskManager; mgr != nil && mgr.FindReadingTaskState(player) != nil {
+			r.runtime.readerRegistration.Unlock()
+			return false
+		}
+	}
 
 	wakes, handled := func() ([]httpWake, bool) {
 		stateSet := &r.runtime.heldHTTPInput
@@ -1160,15 +1178,18 @@ func (r *Session) HandleHeldInput(player types.ObjID, connectionID int64, line s
 		bufferHTTPInputWithLimit(state, line, atFront, r.httpMaxBodyBytes())
 		return r.collectHTTPWakeupsLocked(player, connectionID, state), true
 	}()
+	if held {
+		r.runtime.readerRegistration.Unlock()
+	}
 	if !handled {
-		return false, nil
+		return false
 	}
 
 	for _, wake := range wakes {
 		wake.task.Resume(wake.value)
 	}
 
-	return true, nil
+	return true
 }
 
 func (r *Session) prepareHTTPRead(player types.ObjID, connectionID int64, kind string, t *taskpkg.State) (types.Value, bool) {

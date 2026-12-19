@@ -13,8 +13,11 @@ type InputEvent struct {
 	IsOutOfBand bool
 	// IsBinary marks input read while the connection was binary (Toast
 	// TASK_BINARY): no out-of-band dispatch and no "#$\"" unquoting.
-	IsBinary     bool
-	AtFront      bool
+	IsBinary bool
+	AtFront  bool
+	// Forced marks a force_input() line: Toast enqueues it without the
+	// flush-command check (tasks.cc bf_force_input).
+	Forced       bool
 	IsDisconnect bool
 	IsTimeout    bool
 	UserHook     string

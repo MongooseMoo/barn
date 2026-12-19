@@ -76,9 +76,14 @@ func builtinRead(ctx *Execution, args []types.Value) types.Result {
 
 	ctx.Session.runtime.readerRegistration.Lock()
 	defer ctx.Session.runtime.readerRegistration.Unlock()
-	if mgr.FindReadingTaskState(player) != nil ||
-		ctx.Session.HasPendingHTTPRead(player) || ctx.Session.heldInputEnabled(conn.ConnectionID()) {
+	if mgr.FindReadingTaskState(player) != nil || ctx.Session.HasPendingHTTPRead(player) {
 		return types.Err(types.E_INVARG)
+	}
+	// hold-input keeps lines from becoming commands, not from a reader
+	// (tasks.cc make_reading_task; run_ready_tasks dequeues DQ_FIRST while
+	// reading). A line held before this call is the one read() returns.
+	if line, ok := ctx.Session.takeHeldCommand(player); ok {
+		return types.Ok(types.NewStr(line))
 	}
 	t.SetReadingPlayer(player)
 	t.SuspendSeconds(-1)
