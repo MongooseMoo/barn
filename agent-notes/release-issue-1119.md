@@ -29,6 +29,8 @@ Evidence for 1 (2026-12-18, origin/master dcc15779 in worktree C:/Users/Q/barn-w
 
 - The issue's second "Done when" bullet contradicts Q's later upstream comment on lisdude/toaststunt#110. The fix belongs in ToastStunt (`write_forked_task` should not use the line cache for a reloaded fork, or the cache should be seeded from `first_lineno`).
 
+Resume check (2026-12-18, after session restart): branch release/issue-1119 holds the note commit, worktree clean; the two engine tests re-run PASS (`ok github.com/MongooseMoo/barn/engine 0.318s`).
+
 ## Next step
 
 Q decides whether #1119 closes with bullet 2 delegated to lisdude/toaststunt#110 (Barn already preserves the line), or whether Barn must copy the Toast bug. Nothing else is left in Barn.
