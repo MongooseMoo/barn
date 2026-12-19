@@ -5,6 +5,9 @@ Plan: Q 2026-12-18: "can we make this actuall production-worthy and get it merge
 - [x] Wall clock from KVM pvclock, else the CMOS RTC: `eval return time();` in the VM — Done when it is within 5 s of the host clock under KVM and under TCG | Evidence: KVM: boot log "wall clock source=kvmclock", eval time() 1797663595, host date after the 3 s client read 1797663598; TCG: "source=rtc", 1797663599 vs 1797663603 (difference within the read window)
 - [x] Listen on 0.0.0.0 under the go-net stack: `--listen tcp://0.0.0.0:7777` in the VM — Done when a client connects through it | Evidence: go.mod replace github.com/usbarmory/go-net => github.com/ctoth/go-net v0.0.0-20261219070310-8627bbece448 (the go-net#11 commit); no GOWORK; console "listening port=7777", debug and operator endpoints listening on 127.0.0.1; client {1, 3} through Barn's default listener and through --listen tcp://0.0.0.0:7777
 - [x] OS-dependent builtins (sqlite, exec, memory_usage, fileio) give defined MOO results on bare metal: `eval` probes in the VM — Done when each returns a value or MOO error and none crashes the VM | Evidence: VM probes (try/except): exec → E_INVARG "Does not exist"; sqlite_open → compile error "Unknown built-in function"; memory_usage → E_FILE (no /proc, as Toast); file_list("")/file_mkdir → E_FILE (no files dir); getenv → 0; dump_database → 0 with "checkpoint complete" after checkpoint_lock_tamago.go (was "lock checkpoint ... unsupported operation"); server_log → 0; ftime → float; open_network_connection("10.0.2.2", 80) → #-3; VM alive after all
+- [x] CI smoke job (Q 2026-12-19 chose "Smoke now, suite later"): ci.yml job `bare-metal` runs `make build-tamago` and `scripts/barn-microvm-smoke.sh` — Done when the smoke passes locally under TCG, fails on a bad image, and actionlint passes | Evidence: make build-tamago (documented -ldflags "-T 0x10010000 -R 0x1000") built; smoke passed 3/3 under TCG 1 CPU and 1/1 under SMP=2 (login, eval {3, ...}, time() > 1700000000, dump_database 0 + "checkpoint complete"); junk image → "QEMU exited before Barn listened", exit 1; actionlint v1.7.12 on ci.yml exit 0
+- [ ] Operator documentation for this PR: `docs/bare-metal.md` — Done when build, boot, inputs, clock, network and limits are written from what was run
+- [ ] PR to master with merge queued, the bare-metal job green: `gh pr create` then `gh pr merge --auto` — Done when the PR is merged
 - [ ] CI job: tamago build, QEMU boot and managed conformance against the VM: `gh pr checks <n>` — Done when the job is green on the PR
 - [ ] Operator documentation: `docs/bare-metal.md` — Done when build, boot, inputs and limits are written from what was run
 - [ ] PR to master with merge queued: `gh pr create` then `gh pr merge --auto` — Done when the PR is merged
@@ -48,6 +51,12 @@ Earlier history: master's `agent-notes/notes-bare-metal-barn.md`; spike branch
   Barn file seam is shaped to its API when it exists.
 - Board: tamago `board/qemu/microvm` (boots under KVM and, since v1.27.4, TCG). The `gcp`
   board (q35, PCI, NVMe) panics without KVM in `pvclock.Init`; it is only needed for NVMe.
+- CI job is a smoke (Q 2026-12-19, AskUserQuestion: "Smoke now, suite later"). The three steps
+  inserted before "CI job: ... managed conformance" are this PR; that step and the two after it are
+  the storage phase (full suite against the VM, docs and PR for it), after gonutfs.
+- The smoke job runs on GitHub-hosted ubuntu-latest for every event: barn-ci-02..05 guests have
+  /dev/kvm but no QEMU, and the WSL runner user (github-runner) has no sudo to install it. TCG,
+  since hosted /dev/kvm needs a udev rule.
 - WSL2 KVM hangs on 2+ CPUs (AMD, nested on Hyper-V); mongoose.world KVM passes. CI on WSL
   runners uses TCG for multi-CPU boots.
 

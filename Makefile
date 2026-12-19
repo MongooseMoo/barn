@@ -1,6 +1,6 @@
 # Barn - Go MOO Server Makefile
 
-.PHONY: all build dist build-linux-amd64 build-race clean test test-v run conformance-build conformance conformance-v conformance-x conformance-k conformance-toast help
+.PHONY: all build dist build-linux-amd64 build-tamago build-race clean test test-v run conformance-build conformance conformance-v conformance-x conformance-k conformance-toast help
 
 # Binaries go to bin/ (gitignored); Go appends .exe on Windows.
 BIN := bin
@@ -41,6 +41,12 @@ build-linux-amd64:
 # Build release archives for every platform into dist/ (VERSION=v1.2.3)
 dist:
 	scripts/release-dist.sh "$(VERSION)"
+
+# Build the bare-metal image for QEMU's microvm machine (docs/bare-metal.md).
+# TAMAGO names the tamago-go toolchain's go command.
+TAMAGO ?= tamago-go
+build-tamago:
+	GOOS=tamago GOARCH=amd64 GOOSPKG=github.com/usbarmory/tamago "$(TAMAGO)" build -ldflags "-T 0x10010000 -R 0x1000" -o $(BIN)/barn-tamago ./cmd/barn/
 
 # Build with race detector (for debugging)
 build-race:
@@ -90,6 +96,7 @@ help:
 	@echo "  build          - Build all cmd/ tools into bin/"
 	@echo "  dist           - Build release archives into dist/ (VERSION=v1.2.3)"
 	@echo "  build-linux-amd64 - Build v3 linux/amd64 deployment binary"
+	@echo "  build-tamago   - Build the bare-metal microvm image (TAMAGO=tamago-go)"
 	@echo "  build-race     - Build with race detector"
 	@echo "  clean          - Remove bin/ build artifacts (preserve root logs)"
 	@echo "  test           - Run Go unit tests"
