@@ -3,7 +3,7 @@ Plan: Q's order (2026-12-18): "Go through and measure every single builtin in a 
 - [x] Measure every loopable builtin against Toast with `python scripts/bench_differ.py --corpus experiments/2026-12-18-builtin-bench-vs-toast/corpus.txt --repeats 5`; Done when per-call.md ranks every workload | Evidence: experiments/2026-12-18-builtin-bench-vs-toast/per-call.md, 165 workloads, 5/5 samples each
 - [x] Launch one subagent per slow group in its own worktree with `Agent(isolation: "worktree")`; Done when all nine groups below have a running agent | Evidence: nine async_launched agents 2026-12-18 21:08 (builtin-call-overhead, run-gc-memory-usage, object-scan-builtins, server-info-builtins, object-mutation-builtins, object-read-builtins, value-builtins, task-frame-builtins, crypto-builtins)
 - [x] Each subagent opens its PR to master with `gh pr create --repo MongooseMoo/barn`; Done when every group has an open PR or a measured reason no change helps | Evidence: #2356 call overhead, #2350 run_gc, #2354 object scans, #2351 server info, #2357 object mutation, #2358 object reads, #2353 value builtins, #2355 task frame, #2352 crypto; #2359 fixes the anonymous-create max_object divergence found on the way
-- [ ] Check each PR's before/after numbers against the corpus with `python scripts/bench_differ.py --corpus <subset>`; Done when each PR's claimed speedup is reproduced
+- [x] Check each PR's before/after numbers against the corpus with `python scripts/bench_differ.py --corpus <subset>`; Done when each PR's claimed speedup is reproduced | Evidence: full corpus rerun on master 813bfa40 (after.md): run_gc 1,290,034 -> 1,487 ns, server_version 6,273 -> 110, equal 627 -> 180, callers 775 -> 394, task_id 115 -> 82, argon2 1,546,887 -> 462,748, chparent 12,852 -> 9,090, verb_info 513 -> 362; slower-than-Toast workloads 124 -> 106 of 170; none more than 15% slower than before
 
 # Builtin speed vs Toast
 
@@ -30,4 +30,4 @@ Q (2026-12-18): "Go through and measure every single builtin in a loop against t
 - Builtins with server-level side effects were not looped (list in per-call.md).
 
 ## Next step
-Collect each subagent's PR; check each against the corpus numbers.
+None: every PR merged (#2350-#2359, #2361, #2379) and the full corpus rerun is in after.md. Open items for Q: conformance PR #348 merge (with a merge commit; Barn pins its branch commit), internal/argon2 is a copy of golang.org/x/crypto/argon2, equal() on a self-identical list holding NaN differs from Toast by Barn test design (not checked against Toast), barn eval checkpoint walk differs between runs in 56-57 property records (found by the memory agent, not investigated).
