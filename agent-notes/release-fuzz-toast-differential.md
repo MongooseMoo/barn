@@ -1,0 +1,61 @@
+Plan: lead's brief (scratchpad brief-fuzz-toast-differential.md): "resolve the open nightly fuzz issues #2206, #2205, #2177, #2143, #1207, #1144 ... Reproduces and is a Barn bug: ... fix Barn. ... fault in the fuzz harness ...: fix the harness ... No longer reproduces: name the commit or PR that fixed it ..., add the input to the seed corpus".
+
+- [x] Reproduce every member input of the six issues on master with `uv run --no-project --python 3.12 python scripts/fuzz_differential.py .tmp/fzd/corpus/1144 .tmp/fzd/corpus/1207 .tmp/fzd/corpus/2143 .tmp/fzd/corpus/2177 --barn-linux .tmp/fzd/barn_linux --out .tmp/fzd/rerun-master`; Done when per-issue match/diverge counts are in this note | Evidence: Findings table below (2177 4/4 match, 2143 2/2, 1207 11/13, 1144 19/94 with 72 diverging)
+- [x] Fix #1207 (^/$ range bounds on an empty map) with a failing test first: `go test ./vm -count=1`; Done when TestEmptyMapRangeBoundIsNone fails on master and passes, and all 13 #1207 members match on the oracle | Evidence: test failed with 6 cases on master; after fix `ok github.com/MongooseMoo/barn/vm 26.414s`; .tmp/fzd/rerun-1207-fixed counts {match: 13}, exit 0
+- [ ] Record the PRs that fixed #2177 and #2143 and add their inputs as seeds: `go test ./vm -run 'FuzzSourceExecution/issue-21' -count=1 -v`; Done when the seeds pass and the fixing commits are named here
+- [ ] Fix #2206 (callers() under the eval tool's root): `go test ./internal/dbtool ./builtins ./engine -count=1`; Done when a failing test passes and every callers() member matches on the oracle
+- [ ] Fix #2205/#1144 function_info() catalog comparison in the harness: `uv run --no-project --python 3.12 python -m unittest scripts/test_fuzz_differential.py`; Done when the zero-argument catalog is excluded with a stated reason, named function_info(name) stays compared, and the tests pass
+- [ ] Reproduce and classify the other #1144 producers (crypt(), index, SQLite diagnostics) on the oracle: `uv run --no-project --python 3.12 python scripts/fuzz_differential.py <reduced probes> --barn-linux .tmp/fzd/barn_linux --out .tmp/fzd/<name>`; Done when each has its cause with evidence and a fix or a stated reason it cannot be fixed in Barn
+- [ ] Rerun all members with the final Barn and harness: `uv run --no-project --python 3.12 python scripts/fuzz_differential.py .tmp/fzd/corpus/1144 .tmp/fzd/corpus/1207 .tmp/fzd/corpus/2143 .tmp/fzd/corpus/2177 --barn-linux .tmp/fzd/barn_linux --out .tmp/fzd/rerun-final`; Done when every remaining divergence is explained in this note
+- [ ] Write the PR draft and commit: `git commit` with named paths; Done when the note has "PR draft" and git status shows nothing of mine uncommitted
+
+# release-fuzz-toast-differential
+
+Task note for resolving ToastDifferential nightly issues #2206, #2205, #2177, #2143, #1207, #1144 before v1.0.0.
+
+## Goal
+
+For each issue: reproduce every reported member input on current master against the Toast oracle, then fix Barn, fix the harness, or name the change that fixed it; keep the inputs as seed corpus.
+
+## State
+
+- Worktree branch release/fuzz-toast-differential at master dcc15779.
+- Downloaded all 89 ToastDifferential failure artifacts linked from the six issues (all still retained) into .tmp/fzd/<run>/ (8.6 GB, gitignored).
+- Signatures checked: sha256("ToastDifferential|divergence|<class>") gives each issue's marker:
+  - #1144 = "toast value / barn value" (retired class since the producer split)
+  - #1207 = "toast raised E_TYPE / barn raised E_RANGE"
+  - #2143 = "toast raised E_FLOAT / barn raised E_TYPE"
+  - #2177 = "toast raised E_VARNF / barn raised E_VARNF"
+  - #2205 = "toast value / barn value from function_info()"
+  - #2206 = "toast value / barn value from callers()"
+- Every divergent row of those classes across the 89 artifacts (distinct sources): #1144 class 94, #1207 13, #2143 2, #2177 4. Written as Go string corpus files under .tmp/fzd/corpus/<issue>/ for a rerun.
+- Latest nightly artifact (run 50258226148, 2026-12-18 16:32Z): 18 divergences = 17 function_info() + 1 callers(); plus 88 unknown and 6 aborted-on-barn (Toast "*Suspended*" vs Barn timeout or result; not one of these six classes).
+
+## Findings
+
+### Rerun of every member on master dcc15779 (local WSL Toast 2.8.0_7 at 03af4fa, sha256 61dd1799...; CI builds the same ref, sha256 3be16096... differs only in embedded build path)
+
+`uv run --no-project --python 3.12 python scripts/fuzz_differential.py .tmp/fzd/corpus/{1144,1207,2143,2177} --barn-linux .tmp/fzd/barn_linux --out .tmp/fzd/rerun-master` (113 programs, 3 excluded verb_cache_stats):
+
+| issue | members | match now | still diverge |
+|---|---|---|---|
+| #2177 | 4 | 4 | 0 (fixed by PR #2147, merged 2026-12-13) |
+| #2143 | 2 | 2 | 0 (fixed by PR #2138 / 1bace5e4, merged 2026-12-13) |
+| #1207 | 13 | 11 | 2 |
+| #1144 (all value/value) | 94 (3 excluded) | 19 | 72 |
+
+#1144's 72 by producer: function_info() 49 (#2205), callers() 2 + add 1 + conditional 1 (all callers() rows, #2206), variable 17 (SQLite diagnostic strings in the generated program's sqllog), crypt() 1, index 1.
+
+### #1207: ^ and $ as range bounds on an empty map (Barn bug)
+
+Toast execute.cc EOP_FIRST/EOP_LAST push `none` (TYPE_NONE = 6) for an empty map in every context, and OP_RANGE_REF orders the bounds with compare() (utils.cc: different types order by type code), so none sorts after INT/OBJ/ERR and before FLOAT/STR. Barn vm/op_index.go executeIndexMarker pushes integer fallbacks 1/0 for range bounds of an empty map, and the map range paths reject TYPE_NONE as an invalid key type.
+
+Oracle probes through the differential (`.tmp/fzd/probes1207-out`): Toast `[][^..E_RECMOVE]` => [], `m = []; m[$..3]` => [], `[][^..#-1]` => [], `[][$..E_PERM]` => []; Barn raised E_RANGE for all four. `[][1.0..^]` [], `[][^..1.0]`/`[][^.."a"]` E_RANGE, range assignment with none E_RANGE, list bounds E_TYPE: both engines agree.
+
+The two remaining #1207 members both reach this: `m[s..o][^..E_RECMOVE]` (empty map from a reversed range, then none..ERR) and `task_local()[...$...]`.
+
+Fix (Barn): vm/op_index.go executeIndexMarker pushes types.Unbound (Toast's none) for ^/$ on an empty map as a range bound too (the integer 1/0 fallback is gone); mapRangeBoundMismatch (vm/op_index.go) is Toast's OP_RANGE_REF/EOP_RANGESET bound check (only a list or map bound is E_TYPE), used by the range read and range assignment; executePushRef rejects only list/map keys (Toast OP_PUSH_REF), so a none key is looked up and gives E_RANGE; setAtIndex (vm/collection_helpers.go) gives E_RANGE for a none key (Toast origin/master OP_INDEXSET); OP_GET_VAR (vm/vm.go) pushes an unbound compiler temporary instead of raising E_VARNF, because index and range assignments keep their index/bounds in temporaries where Toast keeps them on the stack (before this, `m = []; m[^] = 1` raised a nameless E_VARNF).
+
+Oracle (pinned Toast) after the fix, `.tmp/fzd/probes-set2-out`: 8/8 match (nested ref, nested range assignment, range assignment, reads). `m = []; m[^] = 1` and `[][^..$]`: the pinned Toast 03af4fa panics (COMPARE: Invalid value type / none map key); Toast origin/master (ae914a7) gives E_RANGE for both, which Barn now returns.
+
+Tests: TestEmptyMapRangeBoundIsNone (vm/empty_map_marker_test.go) failed on master (6 of its cases: E_RANGE instead of [] and the reversed-range fuzz input), passes now. TestOrderedMapRangeOps and TestMapRangeWorkloadRetainsIndependentMaps pinned `[][^..$]` = [] (Barn's own choice where the pinned Toast panics); they now use `m[$..3]` = [], which the oracle returns. `go test ./vm -count=1`: ok 26.4s. Both #1207 members are seeds vm/testdata/fuzz/FuzzSourceExecution/issue-1207-*; differential over all 13 #1207 members: 13 match, exit 0.

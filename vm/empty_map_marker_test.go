@@ -110,3 +110,52 @@ func TestEmptyMapMarkerNumericConversion(t *testing.T) {
 		})
 	}
 }
+
+// Toast pushes none for ^ and $ on an empty map in a range too (execute.cc
+// EOP_FIRST/EOP_LAST), and OP_RANGE_REF orders the bounds with compare()
+// (utils.cc), which orders values of different types by type code: none (6)
+// sorts after an integer, object or error and before a float or string, so a
+// from-bound that sorts after the to-bound gives [] before any key lookup.
+// Expected values were read from the WSL Toast oracle (ToastStunt 2.8.0_7)
+// through scripts/fuzz_differential.py. Issue #1207.
+func TestEmptyMapRangeBoundIsNone(t *testing.T) {
+	tests := []struct {
+		name   string
+		source string
+		want   string
+	}{
+		{"first before error", `return [][^..E_RECMOVE];`, `[]`},
+		{"last before integer", `m = []; return m[$..3];`, `[]`},
+		{"first before object", `return [][^..#-1];`, `[]`},
+		{"last before error", `return [][$..E_PERM];`, `[]`},
+		{"float before first", `return [][1.0..^];`, `[]`},
+		{"first before float", `try return [][^..1.0]; except e (ANY) return e[1..3]; endtry`, `{E_RANGE, "Range error", 0}`},
+		{"first before string", `try return [][^.."a"]; except e (ANY) return e[1..3]; endtry`, `{E_RANGE, "Range error", 0}`},
+		{"range assignment", `m = []; try m[^..E_PERM] = ["a" -> 1]; except e (ANY) return e[1..3]; endtry return m;`, `{E_RANGE, "Range error", 0}`},
+		{"range assignment list bound", `m = []; try m[^..{}] = ["a" -> 1]; except e (ANY) return e[1..3]; endtry return m;`, `{E_TYPE, "Type mismatch (expected string, integer, object, error, float, anonymous object, waif or bool; got list)", {{130, 0, 1, 3, 9, 140, 141, 14}, 4}}`},
+		// Index assignment and a nested reference through the none: Toast's
+		// OP_PUSH_REF looks it up and finds nothing, and OP_INDEXSET and
+		// OP_MAP_INSERT raise E_RANGE for it (execute.cc at Toast
+		// origin/master; the pinned oracle panics on the index assignment).
+		{"nested reference", `m = []; try m[^][1] = 2; except e (ANY) return e[1..3]; endtry return m;`, `{E_RANGE, "Range error", 0}`},
+		{"nested range assignment", `m = ["a" -> []]; try m["a"][^..E_PERM] = ["b" -> 1]; except e (ANY) return e[1..3]; endtry return m;`, `{E_RANGE, "Range error", 0}`},
+		{"index assignment", `m = []; try m[^] = 1; except e (ANY) return e[1..3]; endtry return m;`, `{E_RANGE, "Range error", 0}`},
+		// Both bounds none: compare() of two nones is 0 at Toast origin/master
+		// (utils.cc), so the missing key is E_RANGE; the pinned oracle panics.
+		{"first and last", `try return [][^..$]; except e (ANY) return e[1..3]; endtry`, `{E_RANGE, "Range error", 0}`},
+		// Nightly fuzz ToastDifferential inputs (issue #1207).
+		{"issue 1207 empty map from a reversed range", "try " + "n = 2147483648; f = 0.0; s = \"a%\"; l = {18446744073709551615, 96, \" a%\\\\\\\"1\"}; m = [\"\\\\\" -> 9223372036854775808, 255 -> \"\"]; o = #-1; return (o = [f.contents in 9223372036854775807[$] -> m[s..o][^..E_RECMOVE], s -> n.location, m -> 18446744073709551615]):v(@([listdelete({152 in m, n, m < m, s[$] = m}, s) -> ``o ! E_INVIND, n' ! ANY', n -> n])[n], @n);" + " except e (ANY) return e[1..3]; endtry", `{E_TYPE, "Type mismatch (expected string; got float)", {{130}, 9}}`},
+		// Its other input, reduced: task_local() is [] there, and ~ of the empty
+		// range is the error.
+		{"issue 1207 task_local reduced", `x = []; try return {~x[$..3], 1}; except e (ANY) return e[1..3]; endtry`, `{E_TYPE, "Type mismatch (expected integer; got map)", {{0}, 10}}`},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			result := runBytecodeProgram(t, test.source, nil, nil)
+			if result.Flow != types.FlowReturn || result.Error != types.E_NONE || result.Val.String() != test.want {
+				t.Fatalf("result = flow %v, value %v, error %v; want %s", result.Flow, result.Val, result.Error, test.want)
+			}
+		})
+	}
+}

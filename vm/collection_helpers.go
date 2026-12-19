@@ -48,6 +48,11 @@ func setAtIndex(session *builtins.Session, ctx *task.Context, coll types.Value, 
 		return spliceString(session, ctx, coll, value, length, i-1, i)
 
 	case types.TYPE_MAP:
+		// The none that ^ and $ push for an empty map is E_RANGE, before the
+		// key type check (execute.cc OP_INDEXSET at Toast origin/master).
+		if index.IsUnbound() {
+			return types.None, types.E_RANGE
+		}
 		if !types.IsValidMapKey(index) {
 			return types.None, types.E_TYPE
 		}

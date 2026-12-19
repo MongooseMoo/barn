@@ -1,0 +1,2 @@
+go test fuzz v1
+string("n = 3;\nf = 710.4;\ns = \"b\";\nl = {186, 186, \"\\\"ee\"};\nm = [\"a\\\"\" -> 3, 9223372036854775807 -> \"$$\"];\no = #2;\nreturn {~task_local()[```$ ! E_PERM, n >> n' ! ANY' ! ANY'..n], @n};\nn;\nn;")

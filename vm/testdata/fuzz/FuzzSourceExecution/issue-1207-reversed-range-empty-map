@@ -1,0 +1,2 @@
+go test fuzz v1
+string("n = 2147483648;\nf = 0.0;\ns = \"a%\";\nl = {18446744073709551615, 96, \" a%\\\\\\\"1\"};\nm = [\"\\\\\" -> 9223372036854775808, 255 -> \"\"];\no = #-1;\nreturn (o = [f.contents in 9223372036854775807[$] -> m[s..o][^..E_RECMOVE], s -> n.location, m -> 18446744073709551615]):v(@([listdelete({152 in m, n, m < m, s[$] = m}, s) -> ``o ! E_INVIND, n' ! ANY', n -> n])[n], @n);")
