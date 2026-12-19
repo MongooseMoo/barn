@@ -657,6 +657,17 @@ def install_completion_probe(ctl: Control) -> str:
     return verb
 
 
+def extract_world_files(archive: Path, run_dir: Path) -> None:
+    """Extract the world archive where the servers will read it. Its executables
+    are Linux programs and some are symlinks, so off Linux it is unpacked inside WSL."""
+    if sys.platform == "linux":
+        subprocess.run(["tar", "-xf", str(archive), "-C", str(run_dir)], check=True)
+        return
+    archive_wsl = wsl("wslpath", "-u", archive.as_posix()).strip()
+    run_dir_wsl = wsl("wslpath", "-u", run_dir.as_posix()).strip()
+    wsl("tar", "-xf", archive_wsl, "-C", run_dir_wsl, timeout=3600.0)
+
+
 def wsl(*args: str, timeout: float = 60.0) -> str:
     cmd = ["wsl.exe", "-d", WSL_DISTRO, "-u", "root", "-e", *args]
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=True).stdout
@@ -1326,6 +1337,9 @@ def main() -> int:
     ap.add_argument("--measure", type=float, default=8.0, help="measure seconds per level (default 8)")
     ap.add_argument("--db", type=Path, default=DEFAULT_DB, help=f"source fixture (default {DEFAULT_DB})")
     ap.add_argument("--sound", type=Path, help="sound catalog to copy into the disposable world's files/sqlite")
+    ap.add_argument("--world-files", type=Path,
+                    help="tar of production's files/ and executables/ (mongoose-ops local/world_files.py) to"
+                         " extract into the disposable world before --sound is copied")
     ap.add_argument("--port", type=int, default=7777, help="listen port; 7777 = $network.port makes $prod() true")
     ap.add_argument("--out", type=Path, default=None, help="run directory (default .tmp/bench_players/<engine>-<ts>)")
     ap.add_argument("--barn-exe", type=Path, default=REPO_ROOT / "bin" / "barn.exe")
@@ -1386,8 +1400,10 @@ def run_comparison(args: argparse.Namespace) -> int:
         fixture = run.get("fixture") or {}
         source_sha, copy_sha = fixture.get("sha256"), fixture.get("copy_sha256")
         sound_sha = fixture.get("sound", {}).get("sha256")
+        world_sha = fixture.get("world_files", {}).get("sha256")
         levels = run.get("levels")
-        if not source_sha or copy_sha != source_sha or (args.sound is not None and not sound_sha):
+        if (not source_sha or copy_sha != source_sha or (args.sound is not None and not sound_sha)
+                or (args.world_files is not None and not world_sha)):
             errors.append("missing or unmatched fixture hashes")
         if not levels:
             errors.append("missing cohort levels")
@@ -1400,6 +1416,7 @@ def run_comparison(args: argparse.Namespace) -> int:
             "checkpoint_sha256": source_sha,
             "initial_copy_sha256": copy_sha,
             "sound_sha256": sound_sha,
+            "world_files_sha256": world_sha,
             "mix": run.get("mix"),
             "levels": levels,
             "roster": [player["obj"] for player in run.get("roster", [])],
@@ -1471,6 +1488,13 @@ def run_engine(args: argparse.Namespace) -> int:
         sys.exit("disposable copy hash differs from source")
     fixture = {"source_path": str(src), "size_bytes": src.stat().st_size, "sha256": src_sha,
                "copy_path": str(db_copy), "copy_sha256": copy_sha}
+    if args.world_files is not None:
+        world = args.world_files.resolve()
+        if not world.is_file():
+            sys.exit(f"world files archive not found: {world}")
+        fixture["world_files"] = {"source_path": str(world), "sha256": sha256_file(world),
+                                  "size_bytes": world.stat().st_size}
+        extract_world_files(world, run_dir)
     if args.sound is not None:
         sound = args.sound.resolve()
         if not sound.is_file():

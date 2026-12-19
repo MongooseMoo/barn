@@ -4,6 +4,7 @@ import os
 import random
 import signal
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -174,6 +175,36 @@ class CleanupReportTests(unittest.TestCase):
             self.assertEqual((out / "files" / "sqlite" / "sound.sqlite").read_bytes(), sound.read_bytes())
             self.assertEqual(report["fixture"]["sound"]["sha256"], bench.sha256_file(sound))
             self.assertEqual(report["fixture"]["sound"]["copy_sha256"], bench.sha256_file(sound))
+
+
+class WorldFilesTests(unittest.TestCase):
+    def test_world_files_archive_is_extracted_into_the_disposable_world(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            source = root / "source.db"
+            source.write_bytes(b"disposable test fixture")
+            stage = root / "stage"
+            (stage / "files" / "users" / "7" / "13630" / "databases").mkdir(parents=True)
+            (stage / "files" / "users" / "7" / "13630" / "databases" / "notes.sqlite").write_bytes(b"user db")
+            (stage / "executables").mkdir()
+            (stage / "executables" / "tz").write_bytes(b"#!/bin/sh\n")
+            archive = root / "world-files.tar"
+            with tarfile.open(archive, "w") as tar:
+                tar.add(stage / "files", arcname="files")
+                tar.add(stage / "executables", arcname="executables")
+            out = root / "run"
+            server = Mock(identity={})
+            server.start.side_effect = RuntimeError("startup failed")
+            argv = ["bench", "--engine", "toast", "--db", str(source), "--world-files", str(archive), "--out", str(out)]
+            with (patch.object(sys, "argv", argv), patch.object(sys, "platform", "linux"),
+                  patch.object(bench, "load_login_script", return_value=("proxy", "user", "pass")),
+                  patch.object(bench, "ToastServer", return_value=server),
+                  patch.object(bench, "log")):
+                self.assertEqual(bench.main(), 1)
+            self.assertEqual((out / "files" / "users" / "7" / "13630" / "databases" / "notes.sqlite").read_bytes(), b"user db")
+            self.assertEqual((out / "executables" / "tz").read_bytes(), b"#!/bin/sh\n")
+            report = json.loads((out / "run.json").read_text())
+            self.assertEqual(report["fixture"]["world_files"]["sha256"], bench.sha256_file(archive))
 
 
 class ComparisonTests(unittest.TestCase):
