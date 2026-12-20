@@ -55,6 +55,14 @@ class BenchmarkVerdictTests(unittest.TestCase):
         status, _ = self.run_report(missing=True)
         self.assertEqual(status, 1)
 
+    def test_preamble_raises_limits_a_database_already_defines(self):
+        # Mongoose defines fg_ticks = 750000 and fg_seconds = 3; add_property
+        # fails there, so the preamble must also assign the raised limits.
+        self.assertIn("$server_options.fg_ticks = 2000000000;", bench_differ.PREAMBLE)
+        self.assertIn("$server_options.fg_seconds = 30000;", bench_differ.PREAMBLE)
+        self.assertLess(bench_differ.PREAMBLE.index("fg_seconds = 30000;"),
+                        bench_differ.PREAMBLE.index("load_server_options()"))
+
     def test_mongoose_lanes_use_the_chosen_toast_and_promote_numbers_on_barn(self):
         lanes = bench_differ.lane_scripts(Path("in.db"), Path("barn"), "/opt/mongoose-toast/moo",
                                           Path("barn_in.txt"), Path("toast_in.txt"),

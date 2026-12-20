@@ -75,6 +75,7 @@ PREAMBLE = (
     "except (ANY) endtry "
     'try add_property($server_options, "fg_seconds", 30000, {$server_options.owner, "r"}); '
     "except (ANY) endtry "
+    "$server_options.fg_ticks = 2000000000; $server_options.fg_seconds = 30000; "
     "return load_server_options();"
 )
 
