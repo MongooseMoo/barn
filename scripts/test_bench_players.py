@@ -4,6 +4,7 @@ import os
 import random
 import signal
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -124,7 +125,6 @@ class CleanupReportTests(unittest.TestCase):
             login = Mock(seconds=0, proxy_sent=False)
             control = Mock()
             control.eval.side_effect = [([], []), ([1], [])]
-            roster = [{"obj": 1, "wizard": False}, {"obj": 2, "name": "wizard", "wizard": True}]
 
             def simulate_window(conns, rngs, stats, duration, record, timeout):
                 if not record:
@@ -137,9 +137,9 @@ class CleanupReportTests(unittest.TestCase):
                   patch.object(bench.time, "sleep"),
                   patch.multiple(
                       bench, load_login_script=Mock(return_value=("proxy", "user", "pass")),
-                      ToastServer=Mock(return_value=server), log=Mock(), compute_roster=Mock(return_value=roster),
+                      ToastServer=Mock(return_value=server), log=Mock(),
                       connect_control=Mock(return_value=(control, login)), install_completion_probe=Mock(),
-                      describe_players=Mock(), create_account=Mock(), mongoose_login=Mock(return_value=login),
+                      guest_login=Mock(return_value=(1, login)),
                       LineConn=Mock(), arm_bracket=Mock(), completed_command=Mock(return_value=[]),
                       run_window=Mock(side_effect=simulate_window))):
                 self.assertEqual(bench.main(), 1)
@@ -176,6 +176,66 @@ class CleanupReportTests(unittest.TestCase):
             self.assertEqual(report["fixture"]["sound"]["copy_sha256"], bench.sha256_file(sound))
 
 
+class GuestLoginTests(unittest.TestCase):
+    class Conn:
+        def __init__(self):
+            self.sent = []
+
+        def send_line(self, line):
+            self.sent.append(line)
+
+        def wait_for(self, patterns, timeout):
+            return bench.USERNAME_PROMPT, [bench.USERNAME_PROMPT]
+
+    def control(self, *connected):
+        ctl = Mock()
+        ctl.eval.side_effect = [(list(players), []) for players in connected]
+        return ctl
+
+    def test_guest_is_the_player_that_connected_during_the_login(self):
+        conn = self.Conn()
+        ctl = self.control([2], [2], [2, 9])
+        with patch.object(bench.time, "sleep"):
+            guest, login = bench.guest_login(conn, ctl, "PROXY line", "immediate", 1.5)
+        self.assertEqual(guest, 9)
+        self.assertEqual(conn.sent, ["PROXY line", "guest"])
+        self.assertTrue(login.proxy_sent)
+
+    def test_two_new_players_during_one_login_are_refused(self):
+        with patch.object(bench.time, "sleep"), self.assertRaises(RuntimeError):
+            bench.guest_login(self.Conn(), self.control([2], [2, 9, 10]), None, "never", 1.5)
+
+
+class WorldFilesTests(unittest.TestCase):
+    def test_world_files_archive_is_extracted_into_the_disposable_world(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            source = root / "source.db"
+            source.write_bytes(b"disposable test fixture")
+            stage = root / "stage"
+            (stage / "files" / "users" / "7" / "13630" / "databases").mkdir(parents=True)
+            (stage / "files" / "users" / "7" / "13630" / "databases" / "notes.sqlite").write_bytes(b"user db")
+            (stage / "executables").mkdir()
+            (stage / "executables" / "tz").write_bytes(b"#!/bin/sh\n")
+            archive = root / "world-files.tar"
+            with tarfile.open(archive, "w") as tar:
+                tar.add(stage / "files", arcname="files")
+                tar.add(stage / "executables", arcname="executables")
+            out = root / "run"
+            server = Mock(identity={})
+            server.start.side_effect = RuntimeError("startup failed")
+            argv = ["bench", "--engine", "toast", "--db", str(source), "--world-files", str(archive), "--out", str(out)]
+            with (patch.object(sys, "argv", argv), patch.object(sys, "platform", "linux"),
+                  patch.object(bench, "load_login_script", return_value=("proxy", "user", "pass")),
+                  patch.object(bench, "ToastServer", return_value=server),
+                  patch.object(bench, "log")):
+                self.assertEqual(bench.main(), 1)
+            self.assertEqual((out / "files" / "users" / "7" / "13630" / "databases" / "notes.sqlite").read_bytes(), b"user db")
+            self.assertEqual((out / "executables" / "tz").read_bytes(), b"#!/bin/sh\n")
+            report = json.loads((out / "run.json").read_text())
+            self.assertEqual(report["fixture"]["world_files"]["sha256"], bench.sha256_file(archive))
+
+
 class ComparisonTests(unittest.TestCase):
     def test_both_reports_actual_missing_source_before_launch(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -210,7 +270,7 @@ class ComparisonTests(unittest.TestCase):
                     fixture = "different" if args.engine == "barn" and scenario == "different fixture" else "same"
                     run = {
                         "fixture": {"sha256": fixture, "copy_sha256": fixture, "sound": {"sha256": "sound"}},
-                        "mix": [], "levels": [1, 16], "roster": [{"obj": 1}],
+                        "mix": [], "levels": [1, 16],
                         "server": {"executable_sha256": args.engine},
                         "results": [
                             {"players": count, "p50_ms": 2, "p99_ms": 9,
