@@ -153,13 +153,14 @@ def lane_scripts(db: Path, barn_bin: Path, toast: str, barn_in: Path, toast_in: 
     recorder = "--flight-recorder " if barn_flight_recorder else ""
     # Toast fixes numeric promotion when it is compiled; Barn takes it per run.
     promote = "--promote-numbers " if barn_promote_numbers else ""
-    # A private directory per lane lets concurrent runs share a machine. Toast
+    # A private directory per lane lets concurrent runs share a machine, and
+    # each engine runs in it so relative file and SQLite paths match. Toast
     # creates its listener before emergency mode (server.cc main), so -p 0
     # binds an ephemeral port instead of the default one.
     private = 'set -euo pipefail; d=$(mktemp -d); trap \'rm -rf "$d"\' EXIT; '
     return {
         "toast": (
-            f'{private}cp {to_wsl(db)} "$d/in.db" && '
+            f'{private}cp {to_wsl(db)} "$d/in.db" && cd "$d" && '
             f'{limit}{toast} -e -p 0 "$d/in.db" "$d/out.db" < {to_wsl(toast_in)}'
         ),
         "barn": (

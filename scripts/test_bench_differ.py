@@ -70,6 +70,13 @@ class BenchmarkVerdictTests(unittest.TestCase):
         self.assertIn("/opt/mongoose-toast/moo -e -p 0", lanes["toast"])
         self.assertIn("./barn eval --db in.db --promote-numbers ", lanes["barn"])
 
+    def test_both_engines_run_in_their_private_directory(self):
+        # MOO file and SQLite paths are relative to the working directory.
+        lanes = bench_differ.lane_scripts(Path("in.db"), Path("barn"), bench_differ.TOAST,
+                                          Path("barn_in.txt"), Path("toast_in.txt"))
+        for lane in ("toast", "barn"):
+            self.assertIn('cd "$d" && ', lanes[lane])
+
     def test_lanes_leave_barn_unpromoted_by_default(self):
         lanes = bench_differ.lane_scripts(Path("in.db"), Path("barn"), bench_differ.TOAST,
                                           Path("barn_in.txt"), Path("toast_in.txt"))
