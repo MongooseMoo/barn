@@ -510,6 +510,21 @@ class ResultTests(unittest.TestCase):
             "=> *Aborted*",
         ])
 
+    def test_toast_wizard_banner_after_a_recycled_wizard_is_not_part_of_a_record(self):
+        # Run 50583178031: F03148 recycled #3, the emergency-mode wizard, and
+        # Toast printed this before its next prompt (server.cc emergency_mode).
+        stdout = ('=> {"F03148", "value", 0}\n'
+                  "** Object #3 is not a wizard...\n"
+                  "** No objects in database; created #0.\n"
+                  "** No wizards in database; wizzed #0.\n"
+                  "** Now running emergency commands as #0 ...\n"
+                  "\n"
+                  '=> {"F03149", "raised", E_PERM, "Permission denied", 0}\n')
+        got = results(stdout)
+        self.assertEqual(got, ['=> {"F03148", "value", 0}',
+                               '=> {"F03149", "raised", E_PERM, "Permission denied", 0}'])
+        self.assertEqual(outcome("F03148", got[0]), "value 0")
+
     def test_barn_record_spans_a_printed_newline(self):
         got = results(BARN_STDOUT)
         self.assertEqual(len(got), 4)
@@ -525,7 +540,7 @@ class ResultTests(unittest.TestCase):
     def test_probe_passes_each_line_to_eval(self):
         self.assertEqual(
             probe("F00007", 'return "a\nb";'),
-            'try r = eval("return \\"a", "b\\";"); return {"F00007", r[1] ? "value" | "compile", '
+            'try r = eval("set_thread_mode(0);", "return \\"a", "b\\";"); return {"F00007", r[1] ? "value" | "compile", '
             'r[1] ? r[2] | 0}; except e (ANY) return {"F00007", "raised", e[1], e[2], e[3]}; endtry')
 
     def test_probe_keeps_code_comparison_for_host_diagnostics(self):

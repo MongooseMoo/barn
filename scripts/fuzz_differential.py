@@ -255,6 +255,11 @@ RESULT_RE = re.compile(r'=> \{"(F\d{5})", "(value|compile|raised)", (.*)\}', re.
 # "#N <- ..." (server.cc emergency_notify), and "Bye." on quit.
 RECORD_START = re.compile(r"(=> |Error: |Compile error: |-- skipped|#-?\d+ <- |\*\* \d+ errors during parsing|Bye\.)")
 NOT_A_RESULT = re.compile(r"(-- skipped|#-?\d+ <- |Bye\.)")
+# Toast's emergency mode looks for a wizard before each prompt; once a probe
+# recycles or de-wizards it (recycle(#3)), it prints these lines and goes on as
+# another object (server.cc emergency_mode). They belong to no probe's record.
+TOAST_WIZARD_BANNER = re.compile(r"\*\* (Object #-?\d+ is not a wizard\.\.\.|No objects in database; created #-?\d+\."
+                                 r"|No wizards in database; wizzed #-?\d+\.|Now running emergency commands as #-?\d+ \.\.\.)$")
 
 
 def decode_corpus_file(data: bytes) -> str | None:
@@ -333,7 +338,15 @@ def exclusion(source: str, oracle_missing: re.Pattern | None = None) -> str | No
 
 
 def probe(key: str, source: str) -> str:
-    lines = ", ".join(moo_str(line) for line in source.split("\n"))
+    # Toast runs threaded builtins (sort, all_members, sqlite_*) through
+    # background_thread (background.cc), which suspends the task while the
+    # activation's thread mode is on, as it is for every eval activation
+    # (execute.cc DEFAULT_THREAD_MODE). Toast's emergency mode never resumes
+    # a suspended task and prints "=> *Suspended*", where Barn resumes it with
+    # a fresh budget, so a loop calling sort() ran on Barn until the harness
+    # killed it (run 50583178031: 91 such probes). With thread mode off both
+    # engines run the work inline and the probe is compared.
+    lines = ", ".join(moo_str(line) for line in ["set_thread_mode(0);", *source.split("\n")])
     exception = "e[1]" if HOST_ERROR_DETAIL_CALL.search(source) else "e[1], e[2], e[3]"
     return (f'try r = eval({lines}); return {{"{key}", r[1] ? "value" | "compile", r[1] ? r[2] | 0}}; '
             f'except e (ANY) return {{"{key}", "raised", {exception}}}; endtry')
@@ -348,6 +361,8 @@ def iter_results(lines: Iterable[str]) -> Iterator[str]:
     """Read physical lines with their endings, retaining just one logical record."""
     record: list[str] = []
     for line in lines:
+        if TOAST_WIZARD_BANNER.match(line.rstrip("\n")):
+            continue
         if RECORD_START.match(line):
             if record:
                 yield "".join(record).rstrip("\n")
