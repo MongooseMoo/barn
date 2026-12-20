@@ -113,7 +113,7 @@ func TestRecycleRequiresObjectControl(t *testing.T) {
 
 	ctx.Programmer = 0
 	ctx.Player = 0
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	result = builtinRecycle(ctx, []types.Value{types.NewObj(4)})
 	if result.IsError() {
 		t.Fatalf("wizard recycle failed: %s", result.Error)

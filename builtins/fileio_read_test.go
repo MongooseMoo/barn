@@ -30,7 +30,7 @@ func TestFileListPreservesNativeDirectoryNames(t *testing.T) {
 		}
 	}
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	got := builtinFileList(ctx, []types.Value{types.NewStr(name)})
 	if !got.IsNormal() || got.Val.Len() != 2 {
 		t.Fatalf("file_list returned %+v, want the two entries", got)
@@ -53,7 +53,7 @@ func TestFileMkdirUsesModeLimitedByUmask(t *testing.T) {
 		}
 	}
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	got := builtinFileMkdir(ctx, []types.Value{types.NewStr("new")})
 	if !got.IsNormal() {
 		t.Fatalf("file_mkdir returned %+v", got)
@@ -81,7 +81,7 @@ func TestFileReadCapsAllocationAtBytesRemaining(t *testing.T) {
 	}
 
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	opened := builtinFileOpen(ctx, []types.Value{types.NewStr("small.txt"), types.NewStr("r-tf")})
 	if opened.IsError() {
 		t.Fatalf("file_open returned %s", opened.Error)
@@ -114,7 +114,7 @@ func TestFileReadRejectsResultAboveStringLimit(t *testing.T) {
 	}
 
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	ctx.ServerOptions = &task.PendingServerOptions{MaxStringConcat: 100}
 	opened := builtinFileOpen(ctx, []types.Value{types.NewStr("large.txt"), types.NewStr("r-tf")})
 	if opened.IsError() {
@@ -142,7 +142,7 @@ func TestFileReadPipe(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	ctx.ServerOptions = &task.PendingServerOptions{MaxStringConcat: 3}
 	ctx.Session.runtime.files.handles[1] = &mooFileHandle{file: reader, mode: "r-tn"}
 	result := builtinFileRead(ctx, []types.Value{types.NewInt(1), types.NewInt(math.MaxInt64)})
@@ -171,7 +171,7 @@ func TestFileReadPipeWaitsForTheWholeCount(t *testing.T) {
 		}
 	}()
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	ctx.Session.runtime.files.handles[1] = &mooFileHandle{file: reader, mode: "r-tn"}
 	handle := types.NewInt(1)
 	requireFileString(t, builtinFileRead(ctx, []types.Value{handle, types.NewInt(4)}), "abcd")
@@ -212,7 +212,7 @@ func TestFileReadEncodedAndListQuotas(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := newTestExecution()
-			ctx.IsWizard = true
+			setProgrammerWizard(ctx.Context, true)
 			ctx.ServerOptions = &task.PendingServerOptions{MaxStringConcat: test.strings, MaxListValueBytes: test.lists}
 			opened := builtinFileOpen(ctx, []types.Value{str("data"), str("r-bn")})
 			if opened.IsError() {
@@ -236,7 +236,7 @@ func TestFileGrepSkipsLongNonmatchingLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	// Toast's file_grep keeps the carriage return: the match is "needle\r".
 	ctx.ServerOptions = &task.PendingServerOptions{MaxStringConcat: 7}
 	opened := builtinFileOpen(ctx, []types.Value{types.NewStr("data"), types.NewStr("r-tn")})
@@ -276,7 +276,7 @@ func TestFilePathBuiltinsFollowSymlinksAsToastDoes(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	str := types.NewStr
 	call := func(fn BuiltinFunc, args ...types.Value) types.Value {
 		t.Helper()

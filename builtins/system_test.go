@@ -28,7 +28,7 @@ func TestServerLogSeverityLeavesMessageIntact(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := newTestExecution()
-			ctx.IsWizard = true
+			setProgrammerWizard(ctx.Context, true)
 			var output bytes.Buffer
 			ctx.Log = slog.New(slog.NewJSONHandler(&output, nil))
 			args := []types.Value{types.NewStr("plain message")}
@@ -56,7 +56,7 @@ func TestServerLogSeverityLeavesMessageIntact(t *testing.T) {
 
 func TestCoverageEffectsCrossBoundaryBeforeMembershipChanges(t *testing.T) {
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	ctx.TaskID = 17
 	registry := ctx.Session.Coverage()
 	for _, tc := range []struct {
@@ -119,8 +119,8 @@ func TestLoadServerOptionsDoesNotPublishStagedValuesAfterFailedCommit(t *testing
 	}
 
 	ctx.Store = store
+	setProgrammerWizard(ctx.Context, true)
 	ctx.StoreTxn = store.BeginSnapshot(0)
-	ctx.IsWizard = true
 	if _, errCode := ctx.StoreTxn.PropertyValue(0, "conflict_marker"); errCode != types.E_NONE {
 		t.Fatalf("PropertyValue conflict_marker failed: %s", errCode)
 	}

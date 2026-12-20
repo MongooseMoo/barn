@@ -20,7 +20,7 @@ func BenchmarkSimplexNoise3D(b *testing.B) {
 
 func TestChrReturnsRawByteString(t *testing.T) {
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 
 	res := builtinChr(ctx, []types.Value{types.NewInt(200)})
 	if res.IsError() {
@@ -50,7 +50,7 @@ func TestChrReturnsRawByteString(t *testing.T) {
 
 func TestChrAcceptsToastVariadicArity(t *testing.T) {
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 
 	tests := []struct {
 		name string

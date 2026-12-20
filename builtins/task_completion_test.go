@@ -41,7 +41,7 @@ func TestQueueInfoExcludesStagedKill(t *testing.T) {
 
 func TestQueueInfoReportsLastInputTaskID(t *testing.T) {
 	ctx := ctxWithConnManager(&stubConnManager{conn: &stubConn{id: 7, lastInputTaskID: 913}})
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	ctx.Player = 2
 	wireTestTaskHost(ctx)
 	result := admitTestBuiltin("queue_info", ctx, []types.Value{types.NewObj(2)})
@@ -76,7 +76,7 @@ func TestQueueInfoPublicCountAndHTTPReaderVisibility(t *testing.T) {
 	if got := get(); got.Type() != types.TYPE_INT || got.Int() != 1 {
 		t.Fatalf("ordinary programmer received %v, want public count 1", got)
 	}
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	assertReading := func(reading bool, id int64) {
 		t.Helper()
 		info := get()

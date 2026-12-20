@@ -34,6 +34,7 @@ func newSQLiteMaxHandlesExecution(t *testing.T, value types.Value) *Execution {
 	ctx := sqliteWizardCtx()
 	ctx.Store = store
 	ctx.StoreTxn = store.DirectTxn()
+	setProgrammerWizard(ctx.Context, true)
 	return ctx
 }
 

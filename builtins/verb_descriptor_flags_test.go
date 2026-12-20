@@ -197,7 +197,6 @@ func TestVerbSettersHonorWriteFlag(t *testing.T) {
 			}
 			ctx.StoreTxn.Release()
 			ctx.StoreTxn = store.BeginSnapshot(0)
-			ctx.IsWizard = false
 			ctx.Player = 1
 			ctx.Programmer = 1
 
@@ -222,7 +221,6 @@ func TestSetVerbCodeRequiresProgrammer(t *testing.T) {
 	addTxnObject(t, store, 1, 1)
 	ctx.StoreTxn.Release()
 	ctx.StoreTxn = store.BeginSnapshot(0)
-	ctx.IsWizard = false
 	ctx.Player = 1
 	ctx.Programmer = 1
 

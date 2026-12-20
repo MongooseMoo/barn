@@ -102,7 +102,6 @@ func TestSetVerbCodeChecksLinesFirst(t *testing.T) {
 
 	addTxnObject(t, store, 1, 1, dbstore.FlagProgrammer)
 	refreshSnapshot(ctx, store)
-	ctx.IsWizard = false
 	ctx.Player = 1
 	ctx.Programmer = 1
 	wantBuiltinError(t, ctx, "set_verb_code", []types.Value{types.NewObj(0), types.NewStr("look"), code}, types.E_TYPE)
@@ -131,7 +130,6 @@ func TestSetPropertyInfoPrecedence(t *testing.T) {
 	wantBuiltinError(t, ctx, "set_property_info", call(owner, "nosuch", info(owner, types.NewStr("r"), types.NewInt(1))), types.E_TYPE)
 	wantBuiltinError(t, ctx, "set_property_info", call(owner, "marker", info(types.NewObj(99), types.NewStr("r"))), types.E_INVARG)
 
-	ctx.IsWizard = false
 	ctx.Player = 1
 	ctx.Programmer = 1
 	wantBuiltinError(t, ctx, "set_property_info", call(owner, "private", info(owner, types.NewStr("q"))), types.E_INVARG)
@@ -229,7 +227,6 @@ func TestAddPropertyPrecedence(t *testing.T) {
 		t.Fatalf("a refused add_property added the property: exists=%v %v", exists, errCode)
 	}
 
-	ctx.IsWizard = false
 	ctx.Player = 1
 	ctx.Programmer = 1
 	wantBuiltinError(t, ctx, "add_property", []types.Value{types.NewObj(2), types.NewStr("taken"), types.NewInt(1), info(types.NewObj(1), types.NewStr("r"))}, types.E_PERM)

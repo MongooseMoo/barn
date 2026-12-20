@@ -19,7 +19,6 @@ func coarseValidationContext(t testing.TB) (*Execution, *dbstore.Store, *int) {
 	addTxnObject(t, store, 2, 0)
 	ctx.StoreTxn.Release()
 	ctx.StoreTxn = store.BeginSnapshot(0)
-	ctx.IsWizard = false
 	ctx.Player = 1
 	ctx.Programmer = 1
 	if _, errCode := ctx.StoreTxn.CreateObject([]types.ObjID{1}, 1); errCode != types.E_NONE {
@@ -168,8 +167,8 @@ func BenchmarkFailingCoarseBuiltin(b *testing.B) {
 func BenchmarkSucceedingCoarseBuiltin(b *testing.B) {
 	ctx, store, _ := coarseValidationContext(b)
 	ctx.StoreTxn.Release()
-	ctx.IsWizard = true
 	ctx.Programmer = 0
+	setProgrammerWizard(ctx.Context, true)
 	args := []types.Value{types.NewObj(0), types.NewStr("look"), verbArgsArg("none", "none", "none")}
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -336,8 +335,8 @@ func TestCoarsePreflightFailuresRetainReadDependencies(t *testing.T) {
 			ctx.StoreTxn.Release()
 			ctx.StoreTxn = store.BeginSnapshot(0)
 			defer func() { ctx.StoreTxn.Release() }()
-			ctx.IsWizard = true
 			ctx.Programmer = 0
+			setProgrammerWizard(ctx.Context, true)
 			target := store.NextID()
 			if name == "missing_object" {
 				if result := builtinRenumber(ctx, []types.Value{types.NewObj(target)}); result.Error != types.E_INVARG {

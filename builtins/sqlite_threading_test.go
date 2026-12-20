@@ -13,9 +13,10 @@ func TestSqliteLastInsertRowIDValidatesExternalRead(t *testing.T) {
 	reader, _ := sqliteAsyncCtx()
 	reader.ThreadMode = false
 	writer := reader.Session.NewExecution(task.NewContext(), nil)
-	writer.IsWizard = true
 	writer.Store = dbstore.NewStore()
+	setProgrammerWizard(writer.Context, true)
 	reader.Store = writer.Store
+	setProgrammerWizard(reader.Context, true)
 	reader.BeforeIrreversibleEffect = func(name string) bool {
 		t.Errorf("read unexpectedly crossed the irreversible boundary for %s", name)
 		return false
@@ -151,7 +152,7 @@ func TestSqliteThreadedStartIsDeferredToCommit(t *testing.T) {
 	h := types.NewInt(handle)
 	// A task-less execution on the same session runs statements inline.
 	inline := ctx.Session.NewExecution(task.NewContext(), nil)
-	inline.IsWizard = true
+	setProgrammerWizard(inline.Context, true)
 	sqliteMustResult(t, builtinSqliteQuery(inline, []types.Value{h, types.NewStr("CREATE TABLE t(x INTEGER)")}))
 
 	// Attempt 1 issues an INSERT, then loses its commit: the effect log is discarded.

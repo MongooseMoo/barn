@@ -9,7 +9,9 @@ import (
 )
 
 func wizardExecution(s *Session) *Execution {
-	return s.NewExecution(&task.Context{IsWizard: true}, nil)
+	ctx := s.NewExecution(&task.Context{Programmer: 3}, nil)
+	setProgrammerWizard(ctx.Context, true)
+	return ctx
 }
 
 func TestSessionFileHandlesAreIsolatedAndCloseIsScoped(t *testing.T) {

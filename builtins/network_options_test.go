@@ -19,7 +19,7 @@ import (
 
 func wizardNetworkCtx(cm ConnectionManager) *Execution {
 	ctx := ctxWithConnManager(cm)
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	ctx.RuntimeOptions = config.Options{OutboundNetwork: true}
 	return ctx
 }
@@ -206,6 +206,7 @@ func TestOpenNetworkConnectionRefusedDestinationRaisesEPERM(t *testing.T) {
 	cm := &stubConnManager{dialErr: fmt.Errorf("%w: 127.0.0.1:7777", config.ErrOutboundDestination)}
 	ctx := wizardNetworkCtx(cm)
 	ctx.Programmer = 3
+	setProgrammerWizard(ctx.Context, true)
 	result := builtinOpenNetworkConnection(ctx, []types.Value{types.NewStr("localhost"), types.NewInt(7777)})
 	if result.Flow != types.FlowException || result.Error != types.E_PERM {
 		t.Fatalf("result = %+v, want E_PERM", result)

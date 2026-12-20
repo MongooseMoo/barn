@@ -49,7 +49,7 @@ func TestWASMBuiltinAuthorityAndEffects(t *testing.T) {
 	if ctx.BuiltinTicksConsumed != 1000 {
 		t.Fatalf("uncharged guest work: %d", ctx.BuiltinTicksConsumed)
 	}
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	ctx.BeforeIrreversibleEffect = func(string) bool { return true }
 	r = wasmTestCall(t, s, ctx, "wasm_unload", types.NewStr("example"))
 	if r.Flow != types.FlowAbortAttempt || ctx.IrreversibleSideEffect {
@@ -86,7 +86,7 @@ func TestWASMBuiltinAuthorityAndEffects(t *testing.T) {
 func TestWASMSessionIsolationAndLimits(t *testing.T) {
 	a, b := wasmTestSession(t), wasmTestSession(t)
 	aCtx, bCtx := newTestExecutionForSession(a), newTestExecutionForSession(b)
-	aCtx.IsWizard = true
+	setProgrammerWizard(aCtx.Context, true)
 	wasmTestCall(t, a, aCtx, "wasm_unload", types.NewStr("example"))
 	r := wasmTestCall(t, b, bCtx, "wasm_call", types.NewStr("example.counter"))
 	if r.IsError() || r.Val.Int() != 1 {
@@ -119,7 +119,7 @@ func TestWASMCatalogIDsStayStableAcrossLoading(t *testing.T) {
 	s := wasmTestSession(t)
 	before, _ := s.Registry().GetID("wasm_call")
 	ctx := newTestExecutionForSession(s)
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	wasmTestCall(t, s, ctx, "wasm_unload", types.NewStr("example"))
 	wasmTestCall(t, s, ctx, "wasm_load", types.NewStr("example"))
 	if after, _ := s.Registry().GetID("wasm_call"); before != after {

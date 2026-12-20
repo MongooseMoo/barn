@@ -216,7 +216,7 @@ func TestNotifyReturnAndProgrammerPermissions(t *testing.T) {
 			ctx := ctxWithConnManager(manager)
 			ctx.Player = 7 // Authority must follow Programmer, even on this player's socket.
 			ctx.Programmer = tc.programmer
-			ctx.IsWizard = tc.wizard
+			setProgrammerWizard(ctx.Context, tc.wizard)
 			if tc.deferred {
 				ctx.StoreTxn = ctx.Store.BeginSnapshot(0)
 			}
@@ -345,7 +345,7 @@ func TestBufferedOutputLengthIncludesPendingNotifications(t *testing.T) {
 			conn := &stubConn{id: 7}
 			ctx := ctxWithConnManager(&stubConnManager{conn: conn})
 			ctx.Player = -8
-			ctx.IsWizard = true
+			setProgrammerWizard(ctx.Context, true)
 			ctx.StoreTxn = ctx.Store.BeginSnapshot(0)
 			ctx.Session.setConnectionOption(conn.ConnectionID(), nil, "binary", types.NewInt(test.binary))
 			for i := int64(1); i <= 2; i++ {
@@ -481,7 +481,7 @@ func TestBootPlayerDefersUntilAfterNotifications(t *testing.T) {
 	ctx := ctxWithConnManager(manager)
 	ctx.Player = 7
 	ctx.Programmer = 7
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	ctx.StoreTxn = store.BeginSnapshot(0)
 
 	res := admitTestBuiltin("notify", ctx, []types.Value{types.NewObj(7), types.NewStr("before")})
@@ -512,8 +512,9 @@ func TestSwitchPlayerDefersUntilTransactionFlush(t *testing.T) {
 	manager := &stubConnManager{conn: &stubConn{id: 7}}
 	store := dbstore.NewStore()
 	addTxnObject(t, store, 8, 8, dbstore.FlagUser)
+	addTxnObject(t, store, testWizardProgrammer, testWizardProgrammer, dbstore.FlagWizard)
 	ctx := ctxWithConnManager(manager)
-	ctx.IsWizard = true
+	ctx.Programmer = testWizardProgrammer
 	ctx.StoreTxn = store.BeginSnapshot(0)
 
 	res := admitTestBuiltin("switch_player", ctx, []types.Value{types.NewObj(7), types.NewObj(8), types.NewInt(1)})
@@ -543,8 +544,9 @@ func TestDiscardPendingConnectionSwitchesDropsDeferredSwitch(t *testing.T) {
 	manager := &stubConnManager{conn: &stubConn{id: 7}}
 	store := dbstore.NewStore()
 	addTxnObject(t, store, 8, 8, dbstore.FlagUser)
+	addTxnObject(t, store, testWizardProgrammer, testWizardProgrammer, dbstore.FlagWizard)
 	ctx := ctxWithConnManager(manager)
-	ctx.IsWizard = true
+	ctx.Programmer = testWizardProgrammer
 	ctx.StoreTxn = store.BeginSnapshot(0)
 
 	res := admitTestBuiltin("switch_player", ctx, []types.Value{types.NewObj(7), types.NewObj(8)})
@@ -567,7 +569,7 @@ func TestSwitchPlayerReturnsNoValueOnSuccess(t *testing.T) {
 	manager := &stubConnManager{conn: &stubConn{id: 7}}
 
 	ctx := ctxWithConnManager(manager)
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	addTxnObject(t, ctx.Store, 3, 3, dbstore.FlagUser)
 
 	res := admitTestBuiltin("switch_player", ctx, []types.Value{
@@ -714,7 +716,7 @@ func TestListenBuildsListenerSpecFromOptions(t *testing.T) {
 	manager := &stubConnManager{}
 
 	ctx := ctxWithConnManager(manager)
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	addTxnObject(t, ctx.Store, 42, 42)
 
 	res := builtinListen(ctx, []types.Value{
@@ -752,7 +754,7 @@ func TestRuntimeListenerZeroDescriptorFlowsThroughBuiltins(t *testing.T) {
 		}},
 	}
 	ctx := ctxWithConnManager(manager)
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	addTxnObject(t, ctx.Store, 42, 42)
 
 	t.Run("listen returns requested descriptor", func(t *testing.T) {
@@ -801,7 +803,7 @@ func TestListenBuildsIPv6ListenerSpec(t *testing.T) {
 	manager := &stubConnManager{}
 
 	ctx := ctxWithConnManager(manager)
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	addTxnObject(t, ctx.Store, 42, 42)
 
 	res := builtinListen(ctx, []types.Value{
@@ -827,7 +829,7 @@ func TestListenBuildsTLSListenerSpec(t *testing.T) {
 	manager := &stubConnManager{}
 
 	ctx := ctxWithConnManager(manager)
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	addTxnObject(t, ctx.Store, 42, 42)
 
 	res := builtinListen(ctx, []types.Value{
@@ -862,7 +864,7 @@ func TestListenBuildsWebSocketListenerSpec(t *testing.T) {
 	manager := &stubConnManager{}
 
 	ctx := ctxWithConnManager(manager)
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	addTxnObject(t, ctx.Store, 42, 42)
 
 	res := builtinListen(ctx, []types.Value{
@@ -897,7 +899,7 @@ func TestUnlistenAcceptsListenerDescriptorMap(t *testing.T) {
 	manager := &stubConnManager{}
 
 	ctx := ctxWithConnManager(manager)
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 
 	res := builtinUnlisten(ctx, []types.Value{
 		types.NewMap([][2]types.Value{
@@ -919,7 +921,7 @@ func TestUnlistenSecondArgumentSelectsIPv6Descriptor(t *testing.T) {
 	manager := &stubConnManager{}
 
 	ctx := ctxWithConnManager(manager)
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 
 	res := builtinUnlisten(ctx, []types.Value{types.NewInt(8888), types.NewInt(1)})
 	if res.IsError() {

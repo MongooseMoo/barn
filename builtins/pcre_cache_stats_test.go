@@ -29,7 +29,7 @@ func pcreMatchForTest(ctx *Execution, subject, pattern string, caseMatters bool)
 
 func TestPcreCacheStatsConcurrent(t *testing.T) {
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	cache := &ctx.Session.runtime.pcre
 	const workers, lookups = 8, 500
 	cache.recordLookup("shared", false, true)
@@ -152,7 +152,6 @@ func TestPcreCacheStatsEvictsFewestHitsWhenFull(t *testing.T) {
 
 func TestPcreCacheStatsRequiresWizard(t *testing.T) {
 	ctx := newTestExecution()
-	ctx.IsWizard = false
 	if res := builtinPcreCacheStats(ctx, nil); res.Error != types.E_PERM {
 		t.Fatalf("non-wizard = %+v", res)
 	}

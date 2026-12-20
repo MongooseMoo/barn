@@ -8,7 +8,7 @@ import (
 
 func TestArgon2RejectsInvalidCosts(t *testing.T) {
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	for _, tc := range []struct {
 		name                      string
 		iterations, memory, lanes int64
@@ -34,7 +34,7 @@ func TestArgon2RejectsInvalidCosts(t *testing.T) {
 
 func TestArgon2RejectsInvalidHashes(t *testing.T) {
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	const prefix = "$argon2id$v=19$"
 	const suffix = "$c2FsdHNhbHQ$aGFzaA"
 	for _, tc := range []struct {
@@ -68,7 +68,7 @@ func TestArgon2RejectsInvalidHashes(t *testing.T) {
 
 func TestArgon2VerifyExistingHash(t *testing.T) {
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	const hash = "$argon2id$v=19$m=4096,t=3,p=1$c29tZXNhbHQxMjM0NTY3OA$aMxacoOi/qjIgJYiWQiFwZWIushzpAiw6eVJ9Fc/7jE"
 	for _, tc := range []struct {
 		name, first, second string

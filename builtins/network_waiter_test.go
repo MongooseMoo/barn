@@ -137,7 +137,7 @@ func TestReadUsesAdmittedPhysicalIDWithoutSecondLookup(t *testing.T) {
 	const connectionID int64 = 91
 	manager := &optionProbeConnManager{stubConnManager: stubConnManager{conn: &stubConn{id: connectionID}}}
 	ctx := ctxWithConnManager(manager)
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	args := []types.Value{types.NewObj(7), types.NewInt(1)}
 	if result := builtinRead(ctx, args); result.IsError() || result.Val.Int() != 0 {
 		t.Fatalf("nonblocking read with defaults = %+v", result)

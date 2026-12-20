@@ -15,7 +15,7 @@ func TestRecreateRechecksParentAuthority(t *testing.T) {
 	ctx.StoreTxn.Release()
 	ctx.StoreTxn = store.BeginSnapshot(0)
 	defer ctx.StoreTxn.Release()
-	ctx.Programmer, ctx.IsWizard = 1, false
+	ctx.Programmer = 1
 	if result := builtinRecreate(ctx, []types.Value{types.NewObj(3), types.NewObj(2)}); result.IsError() {
 		t.Fatal(result)
 	}

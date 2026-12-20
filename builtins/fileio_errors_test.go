@@ -32,7 +32,7 @@ func TestFileWritesRaiseFlushErrors(t *testing.T) {
 				t.Fatal(err)
 			}
 			ctx := newTestExecution()
-			ctx.IsWizard = true
+			setProgrammerWizard(ctx.Context, true)
 			ctx.Session.runtime.files.handles[1] = &mooFileHandle{file: writer, mode: "w-tf", name: "broken-pipe"}
 
 			result := admitTestBuiltin(name, ctx, []types.Value{types.NewInt(1), types.NewStr("buffered data")})
@@ -53,7 +53,7 @@ func TestFileRmdirRefusesRegularFileAndKeepsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 
 	code, message, value := fileErrorParts(t, builtinFileRmdir(ctx, []types.Value{types.NewStr("r.txt")}))
 	if code != types.E_FILE || message != "Not a directory" || value.String() != `"r.txt"` {
