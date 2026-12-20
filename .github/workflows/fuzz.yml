@@ -223,7 +223,8 @@ jobs:
           python3 scripts/fuzz_retention.py capture --cache "$GOCACHE" --package '${{ matrix.package }}' --target '${{ matrix.target }}' --head "$GITHUB_SHA" --go-version "$(go version)" --logs "$RUNNER_TEMP/fuzz-logs" --campaign "$CAMPAIGN_OUTCOME" --overflow ".fuzz/overflow/${{ matrix.package }}/${{ matrix.target }}"
 
       # The source lanes also replay actual discoveries with normal cleanup in
-      # one process per input. At most 60 s per 30-minute lane; mutation rate
+      # one process per input. At most 60 s of replay per 30-minute lane, after a
+      # replay build of at most 300 s; mutation rate
       # and the existing campaign duration/limits stay unchanged.
       - name: Check source corpus resource lifetimes
         if: ${{ !cancelled() && (matrix.target == 'FuzzSourceExecution' || matrix.target == 'FuzzStructuredSourceExecution') }}
