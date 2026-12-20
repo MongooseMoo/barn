@@ -117,7 +117,7 @@ func builtinVerbs(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 
-	list, errCode := readTxn(ctx).ReadableVerbs(objID, ctx.Programmer, isEffectiveWizard(ctx))
+	list, errCode := readTxn(ctx).ReadableVerbs(objID, ctx.Programmer, ctx.IsWizard())
 	if errCode != types.E_NONE {
 		return types.Err(errCode)
 	}
@@ -142,7 +142,7 @@ func builtinVerbInfo(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	// A non-owner programmer cannot inspect a non-readable verb (Toast: E_PERM).
-	if !verb.Perms.Has(dbstore.VerbRead) && ctx.Programmer != verb.Owner && !isEffectiveWizard(ctx) {
+	if !verb.Perms.Has(dbstore.VerbRead) && ctx.Programmer != verb.Owner && !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -174,7 +174,7 @@ func builtinVerbArgs(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	// A non-owner programmer cannot inspect a non-readable verb (Toast: E_PERM).
-	if !verb.Perms.Has(dbstore.VerbRead) && ctx.Programmer != verb.Owner && !isEffectiveWizard(ctx) {
+	if !verb.Perms.Has(dbstore.VerbRead) && ctx.Programmer != verb.Owner && !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -209,7 +209,7 @@ func readableDescribedVerb(ctx *Execution, objVal, desc types.Value) (dbstore.Ve
 	// code; everyone else needs the 'r' (VerbRead) bit. Matches ToastStunt
 	// db_verb_allows (db_verbs.cc:880): (flags & VF_READ) || progr == owner ||
 	// is_wizard(progr); denial returns E_PERM (verbs.cc:493-494).
-	if !verb.Perms.Has(dbstore.VerbRead) && ctx.Programmer != verb.Owner && !isEffectiveWizard(ctx) {
+	if !verb.Perms.Has(dbstore.VerbRead) && ctx.Programmer != verb.Owner && !ctx.IsWizard() {
 		return dbstore.VerbView{}, types.E_PERM
 	}
 	return verb, types.E_NONE
@@ -330,7 +330,7 @@ func builtinAddVerb(ctx *Execution, args []types.Value) types.Result {
 	// here wrongly denied an owning programmer under lowered task perms.
 	// - Must have write permission on object (or own it / be wizard)
 	// - Must be the owner specified in verbinfo (or be wizard)
-	if !isEffectiveWizard(ctx) {
+	if !ctx.IsWizard() {
 		// Check write permission on object
 		hasWrite, errCode := hasObjectFlagForRead(ctx, objID, dbstore.FlagWrite)
 		if errCode != types.E_NONE {
@@ -418,7 +418,7 @@ func builtinDeleteVerb(ctx *Execution, args []types.Value) types.Result {
 	if !ok {
 		return types.Err(types.E_VERBNF)
 	}
-	if errCode := readTxn(ctx).DeleteResolvedVerbAuthorized(resolved, ctx.Programmer, isEffectiveWizard(ctx)); errCode != types.E_NONE {
+	if errCode := readTxn(ctx).DeleteResolvedVerbAuthorized(resolved, ctx.Programmer, ctx.IsWizard()); errCode != types.E_NONE {
 		return types.Err(errCode)
 	}
 
@@ -467,7 +467,7 @@ func builtinSetVerbInfo(ctx *Execution, args []types.Value) types.Result {
 	// verb's w flag, its owner or a wizard (object writability does not count).
 	// Only a wizard may change the owner (src/verbs.cc:353-354).
 	if ((!verb.Perms.Has(dbstore.VerbWrite) && ctx.Programmer != verb.Owner) || ownerID != verb.Owner) &&
-		!isEffectiveWizard(ctx) {
+		!ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -529,7 +529,7 @@ func builtinSetVerbArgs(ctx *Execution, args []types.Value) types.Result {
 
 	// Toast db_verb_allows(h, progr, VF_WRITE) (src/db_verbs.cc:880-885): the
 	// verb's w flag, its owner or a wizard (object writability does not count).
-	if !verb.Perms.Has(dbstore.VerbWrite) && ctx.Programmer != verb.Owner && !isEffectiveWizard(ctx) {
+	if !verb.Perms.Has(dbstore.VerbWrite) && ctx.Programmer != verb.Owner && !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -596,7 +596,7 @@ func builtinSetVerbCode(ctx *Execution, args []types.Value) types.Result {
 	// verb's w flag, its owner or a wizard (db_verbs.cc:880-885).
 	isProgrammer, errCode := hasObjectFlagForRead(ctx, ctx.Programmer, dbstore.FlagProgrammer)
 	if errCode != types.E_NONE || !isProgrammer ||
-		(!verb.Perms.Has(dbstore.VerbWrite) && ctx.Programmer != verb.Owner && !isEffectiveWizard(ctx)) {
+		(!verb.Perms.Has(dbstore.VerbWrite) && ctx.Programmer != verb.Owner && !ctx.IsWizard()) {
 		return types.Err(types.E_PERM)
 	}
 
@@ -790,7 +790,7 @@ func builtinDisassemble(ctx *Execution, args []types.Value) types.Result {
 	// Using ctx.Player here mismatched lowered task perms.
 	hasRead := verb.Perms.Has(dbstore.VerbRead)
 	isOwner := verb.Owner == ctx.Programmer
-	if !isOwner && !hasRead && !isEffectiveWizard(ctx) {
+	if !isOwner && !hasRead && !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 

@@ -372,7 +372,7 @@ func builtinFrandom(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinReseedRandom(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if err := sharedRandom.reseed(); err != nil {
@@ -398,7 +398,7 @@ func builtinChr(ctx *Execution, args []types.Value) types.Result {
 			if n < 0 || n > 255 {
 				return types.E_INVARG
 			}
-			if !ctx.IsWizard && (n < 32 || n > 254) {
+			if !ctx.IsWizard() && (n < 32 || n > 254) {
 				return types.E_INVARG
 			}
 			if !fits(1) {

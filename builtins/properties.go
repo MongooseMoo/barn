@@ -18,7 +18,7 @@ func builtinProperties(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 
-	list, err := readTxn(ctx).ReadableProperties(objVal.ID(), ctx.Programmer, isEffectiveWizard(ctx))
+	list, err := readTxn(ctx).ReadableProperties(objVal.ID(), ctx.Programmer, ctx.IsWizard())
 	if err != types.E_NONE {
 		return types.Err(err)
 	}
@@ -237,7 +237,7 @@ func builtinAddProperty(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	// Check permissions: only wizard can set owner to someone else
-	if owner != ctx.Programmer && !isEffectiveWizard(ctx) {
+	if owner != ctx.Programmer && !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	allowed, errCode := objectAllowsForRead(ctx, objID, dbstore.FlagWrite)

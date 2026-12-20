@@ -63,7 +63,6 @@ func (vm *VM) PersistenceVMSnapshot() *task.VMSnapshot {
 			SavedThisValue:      frame.SavedThisValue,
 			SavedVerb:           frame.SavedVerb,
 			SavedProgrammer:     frame.SavedProgrammer,
-			SavedIsWizard:       frame.SavedIsWizard,
 			MoveContinuation:    cloneMoveContinuation(frame.MoveContinuation),
 			RecycleContinuation: snapshotRecycleContinuation(frame.RecycleContinuation),
 		}
@@ -161,7 +160,6 @@ func RestoreVMSnapshot(
 			SavedThisValue:      saved.SavedThisValue,
 			SavedVerb:           saved.SavedVerb,
 			SavedProgrammer:     saved.SavedProgrammer,
-			SavedIsWizard:       saved.SavedIsWizard,
 			SavedThreadMode:     true,
 			MoveContinuation:    cloneMoveContinuation(saved.MoveContinuation),
 			RecycleContinuation: recycleContinuation,
@@ -263,7 +261,6 @@ func convertNativeSnapshot(snapshot *task.VMSnapshot, store *dbstore.Store, sess
 			frame.SavedThisValue = parent.ThisValue
 			frame.SavedVerb = parent.Verb
 			frame.SavedProgrammer = parent.Native.Programmer
-			frame.SavedIsWizard, _ = store.DirectTxn().HasObjectFlag(parent.Native.Programmer, dbstore.FlagWizard)
 		}
 		for handlerIndex := range frame.ExceptStack {
 			frame.ExceptStack[handlerIndex].StackDepth += stackBase

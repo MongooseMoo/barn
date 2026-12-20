@@ -298,7 +298,6 @@ func Replay(input io.Reader) error {
 	t := NewTaskFull(start.ID, start.Player, program, start.Ticks, 0)
 	runtime.populateContextDependencies(t.Context)
 	t.Context.Programmer = start.Programmer
-	t.Context.IsWizard = start.Wizard
 	t.Programmer, t.This, t.VerbLoc, t.Caller = start.Programmer, start.This, start.VerbLoc, start.Caller
 	t.VerbName, t.Argstr, t.Args = start.Verb, start.Argstr, start.Args
 	t.Dobj, t.Iobj, t.Dobjstr, t.Prepstr, t.Iobjstr = start.Dobj, start.Iobj, start.Dobjstr, start.Prepstr, start.Iobjstr

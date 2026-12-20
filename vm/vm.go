@@ -298,7 +298,6 @@ type StackFrame struct {
 	SavedThisValue      types.Value                    // ctx.ThisValue before verb call
 	SavedVerb           string                         // ctx.Verb before verb call
 	SavedProgrammer     types.ObjID                    // ctx.Programmer before verb call
-	SavedIsWizard       bool                           // ctx.IsWizard before verb call
 	SavedThreadMode     bool                           // ctx.ThreadMode (the caller activation's mode) before verb call
 	MoveContinuation    *task.MoveContinuationSnapshot // move() lifecycle state owned by this verb frame
 	RecycleContinuation *recycleContinuation           // recycle() state owned by this verb frame
@@ -2126,7 +2125,6 @@ restartUnwind:
 				vm.Context.ThisValue = frame.SavedThisValue
 				vm.Context.Verb = frame.SavedVerb
 				vm.Context.Programmer = frame.SavedProgrammer
-				vm.Context.IsWizard = frame.SavedIsWizard
 				vm.Context.ThreadMode = frame.SavedThreadMode
 			}
 			if vm.Task != nil {
@@ -2148,7 +2146,6 @@ restartUnwind:
 			vm.Context.ThisValue = frame.SavedThisValue
 			vm.Context.Verb = frame.SavedVerb
 			vm.Context.Programmer = frame.SavedProgrammer
-			vm.Context.IsWizard = frame.SavedIsWizard
 			vm.Context.ThreadMode = frame.SavedThreadMode
 
 			if vm.Task != nil {

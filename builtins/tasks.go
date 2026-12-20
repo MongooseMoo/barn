@@ -35,12 +35,12 @@ func builtinQueuedTasks(ctx *Execution, args []types.Value) types.Result {
 	}
 	defer ctx.StoreTxn.ObserveTaskQueue()()
 	var programmer *types.ObjID
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		programmer = &ctx.Programmer
 	}
 	tasks := mgr.GetQueuedTasks(programmer)
 	var snapshots []*task.QueuedTaskEntry
-	if !countMode && ctx.IsWizard {
+	if !countMode && ctx.IsWizard() {
 		snapshots = make([]*task.QueuedTaskEntry, 0, len(tasks))
 	}
 	var count int64
@@ -61,7 +61,7 @@ func builtinQueuedTasks(ctx *Execution, args []types.Value) types.Result {
 		if !visible {
 			continue
 		}
-		if !ctx.IsWizard && snapshot.This.Type() == types.TYPE_ANON {
+		if !ctx.IsWizard() && snapshot.This.Type() == types.TYPE_ANON {
 			owner, errCode := objectOwnerForRead(ctx, snapshot.This.ID())
 			if errCode != types.E_NONE || owner != ctx.Programmer {
 				continue
@@ -122,7 +122,7 @@ func builtinKillTask(ctx *Execution, args []types.Value) types.Result {
 	if !ok {
 		return types.Err(types.E_INVARG)
 	}
-	if row.Owner != ctx.Programmer && !ctx.IsWizard {
+	if row.Owner != ctx.Programmer && !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	row.Status, row.Value, row.By = dbstore.TaskRowKilled, types.None, ctx.TaskID
@@ -204,7 +204,7 @@ func builtinResume(ctx *Execution, args []types.Value) types.Result {
 	if !ok || taskID == ctx.TaskID || (row.Status != dbstore.TaskRowSuspended && row.Status != dbstore.TaskRowQueued) {
 		return types.Err(types.E_INVARG)
 	}
-	if row.Owner != ctx.Programmer && !ctx.IsWizard {
+	if row.Owner != ctx.Programmer && !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	registry := ctx.Session.Coverage()
@@ -252,7 +252,7 @@ func builtinSetTaskPerms(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_PERM)
 	}
 
-	// Update ctx.IsWizard to reflect the new programmer's actual status.
+	// Update ctx.IsWizard() to reflect the new programmer's actual status.
 	// In Toast, the progr field determines wizard checks dynamically;
 	// Barn caches IsWizard so we must update it here. Setting the current
 	// programmer again reuses the flag just read.
@@ -263,7 +263,6 @@ func builtinSetTaskPerms(ctx *Execution, args []types.Value) types.Result {
 			progIsWizard = false
 		}
 	}
-	ctx.IsWizard = progIsWizard
 
 	// Also update the current CallStack frame's Programmer so that
 	// caller_perms() reflects the new permissions (matches Toast's
@@ -347,7 +346,7 @@ func builtinCallers(ctx *Execution, args []types.Value) types.Result {
 			frame := &stack[i]
 			// Skip the current verb, while retaining its builtin continuation.
 			if i != top {
-				if !ctx.IsWizard && frame.ThisValue.Type() == types.TYPE_ANON {
+				if !ctx.IsWizard() && frame.ThisValue.Type() == types.TYPE_ANON {
 					anonymousRows = append(anonymousRows, len(values))
 				}
 				values = frame.AppendRow(values, includeLineNumbers)
@@ -408,7 +407,7 @@ func callerFrames(stack []types.ActivationFrame) (rootEval, rows int) {
 
 // redactAnonymousThis filters the receiver of a frame copy for display.
 func redactAnonymousThis(ctx *Execution, frame *types.ActivationFrame) {
-	if frame.ThisValue.Type() != types.TYPE_ANON || ctx.IsWizard {
+	if frame.ThisValue.Type() != types.TYPE_ANON || ctx.IsWizard() {
 		return
 	}
 	owner, errCode := objectOwnerForRead(ctx, frame.ThisValue.ID())
@@ -538,7 +537,7 @@ func builtinTaskStack(ctx *Execution, args []types.Value) types.Result {
 	if len(callStack) > 0 {
 		owner = callStack[len(callStack)-1].Programmer
 	}
-	if owner != ctx.Programmer && !ctx.IsWizard {
+	if owner != ctx.Programmer && !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -697,7 +696,7 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 
 	defer ctx.StoreTxn.ObserveTaskQueue()()
 	background := countBackgroundTasksFor(ctx, mgr, target)
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Ok(types.NewInt(background))
 	}
 
@@ -788,14 +787,14 @@ func countBackgroundTasksFor(ctx *Execution, tasks TaskLister, player types.ObjI
 // SAVE_FINISHED_TASKS: wizards get the recorded runs, oldest first, as maps
 // (see FinishedTask).
 func builtinFinishedTasks(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	return types.Ok(types.NewList(ctx.Session.finishedTaskValues()))
 }
 
 func builtinThreads(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	// Toast's threads() (background.cc bf_threads) lists background-thread
@@ -815,7 +814,7 @@ func builtinThreadPool(ctx *Execution, args []types.Value) types.Result {
 			return types.Err(types.E_TYPE)
 		}
 	}
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	// Toast checks the pool name before the function name and raises each

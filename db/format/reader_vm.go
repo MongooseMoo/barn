@@ -662,7 +662,6 @@ func decodeFrameState(frame *task.VMFrameSnapshot, f frameFields, pc int) error 
 	frame.DiscardReturn = flags.Get(2).Truthy()
 	frame.IsVerbCall = flags.Get(3).Truthy()
 	frame.IsEvalFrame = flags.Get(4).Truthy()
-	frame.SavedIsWizard = flags.Get(5).Truthy()
 	// Barn frames written before the activation's thread mode was recorded
 	// carry a constant 0 threaded flag; they ran in Toast's default mode.
 	frame.ThreadMode = flags.Len() < 6 || flags.Get(6).Truthy()

@@ -101,7 +101,6 @@ func (s *Runtime) loadSuspendedTask(saved task.Snapshot) error {
 	t.Context.Player = top.Player
 	t.Context.Programmer = top.Programmer
 	t.Context.Verb = top.Verb
-	t.Context.IsWizard = s.isWizard(top.Programmer)
 
 	machine, err := vm.RestoreVMSnapshot(saved.VM, s.store, s.session, t.Context)
 	if err != nil {
@@ -215,7 +214,6 @@ func (s *Runtime) loadQueuedTask(saved *dbformat.QueuedTask) error {
 	t.Context.Player = saved.Player
 	t.Context.Programmer = saved.Programmer
 	t.Context.Verb = saved.Verb
-	t.Context.IsWizard = s.isWizard(saved.Programmer)
 
 	machine := vm.NewVM(s.store, s.session)
 	machine.Context = t.Context
