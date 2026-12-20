@@ -144,7 +144,7 @@ force_retry_conflict();
 observe_retry_provenance();
 return #0.retry_value;
 `), ticks, seconds)
-	running.Context.IsWizard = true
+	makeTestWizard(running.Context, store)
 	if err := rt.runTask(running); err != nil {
 		t.Fatalf("runTask failed: %v", err)
 	}

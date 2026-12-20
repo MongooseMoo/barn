@@ -116,7 +116,7 @@ func TestQueuedTasksUsesToastVisibilityAndArgumentSemantics(t *testing.T) {
 
 	wizard := newTaskBuiltinExecution()
 	wizard.Programmer = 99
-	wizard.IsWizard = true
+	makeTestWizard(wizard.Context, nil)
 	manager := wireTestTaskManager(wizard)
 	manager.RegisterTask(programmerTwoTask)
 	manager.RegisterTask(programmerThreeTask)
@@ -572,9 +572,9 @@ func TestTaskStackOfRunningSliceShowsSliceStartStack(t *testing.T) {
 	const taskID = int64(42)
 	ctx := newTaskBuiltinExecution()
 	ctx.TaskID, ctx.Programmer = 1, 2
-	ctx.IsWizard = true
 	store := dbstore.NewStore()
 	ctx.StoreTxn = store.DirectTxn()
+	makeTestWizard(ctx.Context, store)
 	manager := wireTestTaskManager(ctx)
 	manager.SetTaskRows(store)
 	target := NewTask(taskID, 2, 1000, 1)
@@ -662,7 +662,7 @@ func TestTaskStackReadsTaskRow(t *testing.T) {
 
 func TestReview_IO_QueuedTasksSortOrder(t *testing.T) {
 	ctx := newTaskBuiltinExecution()
-	ctx.IsWizard = true
+	makeTestWizard(ctx.Context, nil)
 	mgr := wireTestTaskManager(ctx)
 
 	// Use large IDs unlikely to collide with other test tasks.
@@ -735,7 +735,7 @@ func TestReview_IO_QueuedTasksSortOrder(t *testing.T) {
 
 func TestReview_IO_QueuedTasksIndefiniteSuspendSortsLast(t *testing.T) {
 	ctx := newTaskBuiltinExecution()
-	ctx.IsWizard = true
+	makeTestWizard(ctx.Context, nil)
 	mgr := wireTestTaskManager(ctx)
 
 	const timedID = int64(88811)

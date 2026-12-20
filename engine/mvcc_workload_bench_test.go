@@ -264,12 +264,12 @@ func compileShapes(t *testing.T, reg *builtins.Registry, fx *mongooseFixture, pl
 func buildLiveTask(s *Runtime, id int64, wizardID types.ObjID, prog *bytecode.Program) *Task {
 	tk := NewTaskFull(id, wizardID, prog, 1<<50, 1e9)
 	s.populateContextDependencies(tk.Context)
-	tk.Context.IsWizard = true
 	tk.Programmer = wizardID
 	tk.Context.Programmer = wizardID
 	tk.StartTime = time.Now().Add(-time.Second)
 	tk.Done = make(chan struct{})
 	tk.ForkCreator = s
+	makeTestWizard(tk.Context, s.store)
 	return tk
 }
 

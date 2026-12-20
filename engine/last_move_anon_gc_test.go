@@ -62,7 +62,7 @@ func TestLastMoveOnlyAnonymousSurvivesTaskCollectorAndCheckpoint(t *testing.T) {
 		program := compileTestProgram(t, rt.registry, code)
 		taskID := rt.CreateBackgroundTask(0, program, 0)
 		running := rt.GetTask(taskID)
-		running.Context.IsWizard = true
+		makeTestWizard(running.Context, store)
 		for pass := 0; pass < 8; pass++ {
 			state := running.GetState()
 			if state == task.TaskCompleted || state == task.TaskKilled {

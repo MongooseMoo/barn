@@ -253,7 +253,7 @@ func elleMapPermissionHistories(t *testing.T, store *dbstore.Store, recorder *el
 			}, "\n"))
 			if scenario.ordinary {
 				reader.Owner, reader.Programmer = 47, 47
-				reader.Context.Player, reader.Context.Programmer, reader.Context.IsWizard = 47, 47, false
+				reader.Context.Player, reader.Context.Programmer = 47, 47
 			}
 			writer := elleTask(t, rt, id+2, strings.Join([]string{
 				fmt.Sprintf(`elle_map_step(0); m=#0.%s; elle_observe("r",%q,m);`, markerName, marker),
@@ -277,7 +277,7 @@ func elleMapPermissionHistories(t *testing.T, store *dbstore.Store, recorder *el
 			}, "\n"))
 			if scenario.ordinary {
 				final.Owner, final.Programmer = 47, 47
-				final.Context.Player, final.Context.Programmer, final.Context.IsWizard = 47, 47, false
+				final.Context.Player, final.Context.Programmer = 47, 47
 			}
 			elleDrain(t, rt, []*Task{final})
 		}()

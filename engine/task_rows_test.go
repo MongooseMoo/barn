@@ -53,7 +53,7 @@ func newRowTask(t *testing.T, s *Runtime, id int64, owner types.ObjID, code stri
 	t.Helper()
 	ticks, seconds := foregroundTaskLimits(nil)
 	tk := NewTaskFull(id, owner, compileTestProgram(t, s.registry, code), ticks, seconds)
-	tk.Context.IsWizard = true
+	makeTestWizard(tk.Context, s.store)
 	s.populateContextDependencies(tk.Context)
 	tk.ForkCreator = s
 	return tk
@@ -377,8 +377,8 @@ return id;
 func rowLookup(t *testing.T, s *Runtime, id int64) string {
 	t.Helper()
 	probe := newRowTask(t, s, s.newTaskID()+2_000_000, 99, fmt.Sprintf("return `kill_task(%d) ! ANY';", id))
-	probe.Context.IsWizard = false
 	probe.Context.Programmer = 99
+	setTestWizardFlag(s.store, 99, false) // newRowTask made the owner a wizard
 	done := make(chan error, 1)
 	go func() { done <- s.runTask(probe) }()
 	select {
@@ -408,8 +408,8 @@ func TestKillAndResumeRefusals(t *testing.T) {
 	registerRowTask(t, s, 6602, 5, "return 0;") // registered, not suspended
 
 	other := newRowTask(t, s, 6603, 9, "return {`kill_task(6601) ! ANY', `resume(6601) ! ANY', `resume(6602) ! ANY', `resume(6603) ! ANY', `kill_task(999999) ! ANY'};")
-	other.Context.IsWizard = false
 	other.Context.Programmer = 9
+	setTestWizardFlag(s.store, 9, false) // newRowTask made the owner a wizard
 	if err := s.runTask(other); err != nil {
 		t.Fatalf("runTask failed: %v", err)
 	}
@@ -436,7 +436,7 @@ func TestBackgroundTestWaitCannotBeResumed(t *testing.T) {
 		t.Fatalf("queued task info = %s, want a named external wait without variables", info)
 	}
 	owner := newRowTask(t, s, 6700, 5, "return `resume(6701, \"replacement\") ! ANY';")
-	owner.Context.IsWizard = false
+	setTestWizardFlag(s.store, 5, false) // the owner resumes as a non-wizard
 	if err := s.runTask(owner); err != nil {
 		t.Fatal(err)
 	}

@@ -53,7 +53,7 @@ func TestDumpDatabaseRequestFollowsCallerCommit(t *testing.T) {
 #0.v = 7;
 return dump_database();
 `), ticks, seconds)
-	queued.Context.IsWizard = true
+	makeTestWizard(queued.Context, store)
 	defer removeTasksForOwner(s, owner)
 
 	if err := s.runTask(queued); err != nil {
@@ -117,7 +117,7 @@ func TestDumpDatabaseRequestSentWhenSliceEnds(t *testing.T) {
 			owner := types.ObjID(7810 + i)
 			ticks, seconds := foregroundTaskLimits(nil)
 			queued := NewTaskFull(int64(3110+i), owner, compileTestProgram(t, s.registry, tc.source), ticks, seconds)
-			queued.Context.IsWizard = true
+			makeTestWizard(queued.Context, store)
 			defer removeTasksForOwner(s, owner)
 
 			if err := s.runTask(queued); err != nil {
@@ -170,7 +170,7 @@ start_competitor();
 dump_database();
 return #0.v;
 `), ticks, seconds)
-	queued.Context.IsWizard = true
+	makeTestWizard(queued.Context, store)
 	defer removeTasksForOwner(s, owner)
 
 	if err := s.runTask(queued); err != nil {

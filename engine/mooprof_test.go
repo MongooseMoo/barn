@@ -23,7 +23,7 @@ func profileCall(t *testing.T, setup, call string) (*profile.Profile, types.Valu
 	ticks, seconds := foregroundTaskLimits(nil)
 	run := func(id int64, src string) *Task {
 		tk := NewTaskFull(id, 0, compileTestProgram(t, s.registry, src), ticks, seconds)
-		tk.Context.IsWizard = true
+		makeTestWizard(tk.Context, store)
 		if err := s.runTask(tk); err != nil {
 			t.Fatalf("runTask %d failed: %v", id, err)
 		}

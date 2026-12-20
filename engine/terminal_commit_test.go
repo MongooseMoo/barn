@@ -46,7 +46,7 @@ func assertTerminalCommitFailure(t *testing.T) {
 force_terminal_commit();
 return 1;
 `), ticks, seconds)
-	running.Context.IsWizard = true
+	makeTestWizard(running.Context, store)
 	beforeAttempts := store.CommitAttempts()
 	if err := s.runTask(running); err != nil {
 		t.Fatalf("runTask: %v", err)

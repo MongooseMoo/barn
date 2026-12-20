@@ -82,7 +82,7 @@ func (f *besideFixture) run(src string) *Task {
 	f.t.Helper()
 	ticks, seconds := foregroundTaskLimits(nil)
 	tk := NewTaskFull(7000+besideTaskID.Add(1), 0, compileTestProgram(f.t, f.rt.registry, src), ticks, seconds)
-	tk.Context.IsWizard = true
+	makeTestWizard(tk.Context, f.rt.store)
 	if err := f.rt.runTask(tk); err != nil {
 		f.t.Fatal(err)
 	}
@@ -98,8 +98,8 @@ func (f *besideFixture) run(src string) *Task {
 func (f *besideFixture) spin(src string) types.Value {
 	f.t.Helper()
 	f.spinner = NewTaskFull(7000+besideTaskID.Add(1), 0, compileTestProgram(f.t, f.rt.registry, src), 1<<40, 60)
-	f.spinner.Context.IsWizard = true
 	f.done = make(chan error, 1)
+	makeTestWizard(f.spinner.Context, f.rt.store)
 	go func() { f.done <- f.rt.runTask(f.spinner) }()
 	select {
 	case value := <-f.started:
