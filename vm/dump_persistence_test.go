@@ -20,7 +20,7 @@ func TestEvalRoundTripPreservesRuntimeAddedInheritedOverride(t *testing.T) {
 	ctx := task.NewContext()
 	ctx.Player = 3
 	ctx.Programmer = 3
-	ctx.IsWizard = true
+	setTestWizardFlag(store, 3, true)
 
 	setup := `try delete_property(#1, "persist_prop"); except (ANY) endtry; add_property(#1, "persist_prop", "base", {#3, ""}); #0.persist_prop = "child-override"; return #0.persist_prop;`
 	result := runBytecodeProgram(t, setup, store, ctx)

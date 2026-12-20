@@ -104,7 +104,8 @@ func TestBuiltinPropertyOwnerAndWizardRules(t *testing.T) {
 	if _, errCode := setBuiltinProperty(newTestSession(builtins.NewRegistry()), store.DirectTxn(), 1, "name", types.NewStr("renamed"), &task.Context{Programmer: 1, Store: store}); errCode != types.E_PERM {
 		t.Fatalf("owner renaming player returned %v, want E_PERM", errCode)
 	}
-	wizard := &task.Context{Programmer: 0, IsWizard: true, Store: store}
+	setTestWizardFlag(store, 0, true)
+	wizard := &task.Context{Programmer: 0, Store: store}
 	if _, errCode := setBuiltinProperty(newTestSession(builtins.NewRegistry()), store.DirectTxn(), 1, "wizard", types.NewInt(1), wizard); errCode != types.E_NONE {
 		t.Fatalf("wizard setting wizard returned %v", errCode)
 	}
@@ -171,7 +172,7 @@ func TestBuiltinPropertyProtectionOption(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx.IsWizard = tt.wizard
+			setTestWizardFlag(store, ctx.Programmer, tt.wizard)
 			ctx.ServerOptions = tt.options
 			machine.Push(types.NewObj(tt.object))
 			err := machine.executeGetPropAccess(tt.key, true, tt.access)

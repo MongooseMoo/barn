@@ -228,12 +228,13 @@ func TestSemanticPropertyProtectedBuiltin(t *testing.T) {
 		"maphaskey": "#0.notmap=maphaskey(#0.m,3,1);",
 	} {
 		s := maphaskeyEquivalenceStore(t)
+		setTestWizardFlag(s, testWizardProgrammer, true)
 		a, b := s.BeginSnapshot(0), s.BeginSnapshot(0)
 		defer a.Release()
 		defer b.Release()
 		runOnThisWith(t, s, a, 1, code, func(ctx *task.Context) {
+			ctx.Programmer = testWizardProgrammer
 			ctx.ThisObj = 1
-			ctx.IsWizard = true
 			ctx.ServerOptions = &task.PendingServerOptions{ProtectedBuiltins: map[string]bool{name: true}}
 		})
 		runOn(t, s, b, "#0.lst={@#0.lst,3}; #0.m[7]=8;")
