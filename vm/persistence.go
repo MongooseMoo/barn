@@ -47,6 +47,7 @@ func (vm *VM) PersistenceVMSnapshot() *task.VMSnapshot {
 			StoredVerb:          storedVerbName(frame),
 			Caller:              frame.Caller,
 			CallerValue:         vm.nonObjectCaller(i),
+			PlayerVariable:      frame.PlayerVariable,
 			VerbLoc:             frame.VerbLoc,
 			Args:                append([]types.Value(nil), frame.Args...),
 			ExceptStack:         cloneHandlers(frame.ExceptStack),
@@ -146,6 +147,7 @@ func RestoreVMSnapshot(
 			StoredVerb:          saved.StoredVerb,
 			Caller:              saved.Caller,
 			CallerValue:         saved.CallerValue,
+			PlayerVariable:      saved.PlayerVariable,
 			VerbLoc:             saved.VerbLoc,
 			Args:                append([]types.Value(nil), saved.Args...),
 			ExceptStack:         cloneHandlers(saved.ExceptStack),
@@ -607,7 +609,8 @@ func matchLegacyFrameProgram(root *bytecode.Program, frame *task.VMFrameSnapshot
 }
 
 // placeLocals moves a v2 frame's named locals, read in saved order, and its
-// compiler temporaries into the rebuilt program's slots.
+// compiler temporaries into the rebuilt program's slots, and sets the frame's
+// inherited player variable when one was saved.
 func placeLocals(program *bytecode.Program, frame *task.VMFrameSnapshot) ([]types.Value, error) {
 	locals := make([]types.Value, program.NumLocals)
 	for slot := range locals {
@@ -615,6 +618,14 @@ func placeLocals(program *bytecode.Program, frame *task.VMFrameSnapshot) ([]type
 	}
 	for index, name := range frame.Program.VarNames {
 		slot := slices.Index(program.VarNames, name)
+		if slot < 0 && name == "player" && program.BuiltinSlots.Player == 0 && index < len(frame.Locals) &&
+			frame.Locals[index].Type() == types.TYPE_OBJ {
+			// The inherited player variable writeVMFrame saves after the
+			// named locals (StackFrame.PlayerVariable).
+			inherited := frame.Locals[index].Obj()
+			frame.PlayerVariable = &inherited
+			continue
+		}
 		if slot < 0 || index >= len(frame.Locals) {
 			return nil, fmt.Errorf("saved local %q is not a variable of the program", name)
 		}

@@ -364,7 +364,9 @@ func (c *roundTripComparison) suspendedTask(a, b task.Snapshot) string {
 			return fmt.Sprintf("frame %d stack", i)
 		case af.This != bf.This || !c.value(af.ThisValue, bf.ThisValue) || af.Player != bf.Player ||
 			af.Verb != bf.Verb || af.StoredVerb != bf.StoredVerb || af.VerbLoc != bf.VerbLoc ||
-			af.Caller != bf.Caller || !c.values(af.Args, bf.Args) || ap != bp:
+			af.Caller != bf.Caller || !c.values(af.Args, bf.Args) || ap != bp ||
+			(af.PlayerVariable == nil) != (bf.PlayerVariable == nil) ||
+			(af.PlayerVariable != nil && *af.PlayerVariable != *bf.PlayerVariable):
 			return fmt.Sprintf("frame %d call descriptor", i)
 		}
 	}
