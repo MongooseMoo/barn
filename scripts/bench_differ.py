@@ -75,6 +75,7 @@ PREAMBLE = (
     "except (ANY) endtry "
     'try add_property($server_options, "fg_seconds", 30000, {$server_options.owner, "r"}); '
     "except (ANY) endtry "
+    "$server_options.fg_ticks = 2000000000; $server_options.fg_seconds = 30000; "
     "return load_server_options();"
 )
 
@@ -140,7 +141,8 @@ KILL_GRACE = 5
 
 
 def lane_scripts(db: Path, barn_bin: Path, toast: str, barn_in: Path, toast_in: Path,
-                 bound: int | None = None, *, barn_flight_recorder: bool = False) -> dict[str, str]:
+                 bound: int | None = None, *, barn_flight_recorder: bool = False,
+                 barn_promote_numbers: bool = False) -> dict[str, str]:
     """The shell script that runs each engine over its input file on a private
     copy of db. With bound, coreutils timeout kills the engine after that many
     seconds; the script then exits 124 (or 137 after SIGKILL) with whatever
@@ -149,25 +151,29 @@ def lane_scripts(db: Path, barn_bin: Path, toast: str, barn_in: Path, toast_in: 
     output pipe."""
     limit = f"timeout -k {KILL_GRACE} {bound} " if bound else ""
     recorder = "--flight-recorder " if barn_flight_recorder else ""
-    # A private directory per lane lets concurrent runs share a machine. Toast
+    # Toast fixes numeric promotion when it is compiled; Barn takes it per run.
+    promote = "--promote-numbers " if barn_promote_numbers else ""
+    # A private directory per lane lets concurrent runs share a machine, and
+    # each engine runs in it so relative file and SQLite paths match. Toast
     # creates its listener before emergency mode (server.cc main), so -p 0
     # binds an ephemeral port instead of the default one.
     private = 'set -euo pipefail; d=$(mktemp -d); trap \'rm -rf "$d"\' EXIT; '
     return {
         "toast": (
-            f'{private}cp {to_wsl(db)} "$d/in.db" && '
+            f'{private}cp {to_wsl(db)} "$d/in.db" && cd "$d" && '
             f'{limit}{toast} -e -p 0 "$d/in.db" "$d/out.db" < {to_wsl(toast_in)}'
         ),
         "barn": (
             f'{private}cp {to_wsl(db)} "$d/in.db" && cp {to_wsl(barn_bin)} "$d/barn" && '
-            f'chmod +x "$d/barn" && cd "$d" && {limit}./barn eval --db in.db --log-dir= '
+            f'chmod +x "$d/barn" && cd "$d" && {limit}./barn eval --db in.db {promote}--log-dir= '
             f"{recorder}--file {to_wsl(barn_in)}"
         ),
     }
 
 
 def run_lanes(db: Path, barn_bin: Path, toast: str, inputs: list[tuple[str, str]], out: Path,
-              timeout: int, *, barn_flight_recorder: bool = False) -> dict[str, tuple[str, float]]:
+              timeout: int, *, barn_flight_recorder: bool = False,
+              barn_promote_numbers: bool = False) -> dict[str, tuple[str, float]]:
     """Run each (barn input, toast input) line pair through both engines, one
     process per engine, on private copies of db. Returns lane -> (stdout,
     wall seconds) and
@@ -177,7 +183,8 @@ def run_lanes(db: Path, barn_bin: Path, toast: str, inputs: list[tuple[str, str]
     write_inputs(barn_in, [b for b, _ in inputs], "barn")
     toast_in = out / "toast_in.txt"
     write_inputs(toast_in, [t for _, t in inputs], "toast")
-    lanes = lane_scripts(db, barn_bin, toast, barn_in, toast_in, barn_flight_recorder=barn_flight_recorder)
+    lanes = lane_scripts(db, barn_bin, toast, barn_in, toast_in, barn_flight_recorder=barn_flight_recorder,
+                         barn_promote_numbers=barn_promote_numbers)
     stdout = {}
     for lane, script in lanes.items():
         print(f"==> running {lane} lane ({len(inputs)} inputs)", file=sys.stderr)
@@ -225,6 +232,10 @@ def main() -> int:
     ap.add_argument("--barn-linux", type=Path, help="prebuilt linux barn (default: cross-compile now)")
     ap.add_argument("--barn-flight-recorder", action="store_true", help="enable Barn's Go flight recorder")
     ap.add_argument("--timeout", type=int, default=1800)
+    ap.add_argument("--toast", default=TOAST, help=f"WSL path of the Toast binary (default: {TOAST})")
+    ap.add_argument("--promote-numbers", action="store_true",
+                    help="run Barn with PROMOTE_NUMBERS; pair it with a Toast built with PROMOTE_NUMBERS, "
+                         "as Mongoose's is")
     args = ap.parse_args()
 
     workloads = load_corpus(args.corpus) if args.corpus else BUILTIN_WORKLOADS
@@ -248,8 +259,9 @@ def main() -> int:
     probes = [probe(int(key[1:]), code) for key, _, code in order]
     preamble_line = "eval(%s)" % moo_str(PREAMBLE)
     inputs = [(line, ";" + line) for line in [preamble_line] + probes]
-    lanes = run_lanes(args.db, barn_bin, TOAST, inputs, args.out, args.timeout,
-                      barn_flight_recorder=args.barn_flight_recorder)
+    lanes = run_lanes(args.db, barn_bin, args.toast, inputs, args.out, args.timeout,
+                      barn_flight_recorder=args.barn_flight_recorder,
+                      barn_promote_numbers=args.promote_numbers)
     results = {lane: parse(stdout) for lane, (stdout, _) in lanes.items()}
     wall = {lane: seconds for lane, (_, seconds) in lanes.items()}
     for lane in results:
@@ -295,7 +307,8 @@ def main() -> int:
         f"# bench_differ {time.strftime('%Y-%m-%d %H:%M:%S')}",
         "",
         f"- db: `{args.db}` sha256 `{db_sha}`",
-        f"- toast: `{TOAST}` (WSL Debian)",
+        f"- toast: `{args.toast}` (WSL Debian)",
+        f"- Barn PROMOTE_NUMBERS: {'on' if args.promote_numbers else 'off'}",
         f"- barn binary: `{barn_bin}` sha256 `{barn_sha}`",
         f"- Barn flight recorder: {'on' if args.barn_flight_recorder else 'off'}",
         f"- driver checkout: `{REPO}` @ {head} (may differ from a supplied binary's source)",
