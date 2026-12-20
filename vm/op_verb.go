@@ -657,8 +657,10 @@ func (frame *StackFrame) retainedArgs() []types.Value {
 }
 
 func (vm *VM) playerForVerbCall(frame *StackFrame) types.ObjID {
-	if slot := frame.Program.BuiltinSlots.Player; slot != 0 && vm.Context != nil && vm.Context.IsWizard() {
-		if local := frame.Locals[slot-1]; local.Type() == types.TYPE_OBJ {
+	// A wizard's reassigned player variable names the callee's player. The
+	// flag is read only when the variable differs from the frame's player.
+	if slot := frame.Program.BuiltinSlots.Player; slot != 0 && vm.Context != nil {
+		if local := frame.Locals[slot-1]; local.Type() == types.TYPE_OBJ && local.Obj() != frame.Player && vm.Context.IsWizard() {
 			return local.Obj()
 		}
 	}

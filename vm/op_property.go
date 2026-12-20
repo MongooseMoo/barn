@@ -329,7 +329,8 @@ func (vm *VM) executeGetPropAccessAt(propName, key string, access propAccess, si
 	// A successful name read already validates existence and marks the
 	// scalar in a snapshot. Keep the standard path for absent objects
 	// and any read that may need a protection check.
-	if key == "name" && vm.Context.IsWizard() && txn != nil && !txn.IsDirect() {
+	if key == "name" && txn != nil && !txn.IsDirect() &&
+		(!vm.Builtins.IsProtectedBuiltinForTask(vm.Context, key) || vm.Context.IsWizard()) {
 		if name, ec := txn.ObjectNameValue(objID); ec == types.E_NONE {
 			vm.Push(name)
 			return nil
@@ -346,7 +347,7 @@ func (vm *VM) executeGetPropAccessAt(propName, key string, access propAccess, si
 		// with that name (Toast db_find_property checks them first), so serve
 		// them from the built-in path directly, skipping the inheritance walk.
 		if builtin {
-			if !vm.Context.IsWizard() && vm.Builtins.IsProtectedBuiltinForTask(vm.Context, key) {
+			if vm.Builtins.IsProtectedBuiltinForTask(vm.Context, key) && !vm.Context.IsWizard() {
 				return newMooError(types.E_PERM, "property not readable")
 			}
 			if val, ok := getBuiltinProperty(txn, objID, key); ok {
@@ -400,7 +401,7 @@ func (site *propertyReadSite) hit(vm *VM, frame *StackFrame, pc int) bool {
 		vm.SP == 0 || vm.Peek(0) != site.object {
 		return false
 	}
-	if site.key != "" && !vm.Context.IsWizard() && vm.Builtins.IsProtectedBuiltinForTask(vm.Context, site.key) {
+	if site.key != "" && vm.Builtins.IsProtectedBuiltinForTask(vm.Context, site.key) && !vm.Context.IsWizard() {
 		return false
 	}
 	if !vm.fastTick() {
@@ -683,39 +684,43 @@ func (vm *VM) writeWaifProp(waif types.Value, propName string, value, index type
 }
 
 // checkPropertyReadPerm checks if the current programmer has read permission on a property.
-// Wizards and property owners always have access.
+// Wizards and property owners always have access. The wizard flag is read
+// last, only when ownership and the property's bits do not already decide.
 func (vm *VM) checkPropertyReadPerm(prop dbstore.PropertyView) error {
-	if vm.Context == nil {
-		return nil // No context = no permission check
+	if vm.Context.Programmer == prop.Owner || prop.Perms&dbstore.PropRead != 0 {
+		return nil
 	}
+	return vm.propertyReadWizard()
+}
+
+// propertyReadWizard and propertyWriteWizard are the slow halves of the
+// property permission checks, kept out of line so the ownership and
+// permission-bit checks stay inlinable.
+//
+//go:noinline
+func (vm *VM) propertyReadWizard() error {
 	if vm.Context.IsWizard() {
 		return nil
 	}
-	if vm.Context.Programmer == prop.Owner {
+	return newMooError(types.E_PERM, "property not readable")
+}
+
+//go:noinline
+func (vm *VM) propertyWriteWizard() error {
+	if vm.Context.IsWizard() {
 		return nil
 	}
-	if !prop.Perms.Has(dbstore.PropRead) {
-		return newMooError(types.E_PERM, "property not readable")
-	}
-	return nil
+	return newMooError(types.E_PERM, "property not writable")
 }
 
 // checkPropertyWritePerm checks if the current programmer has write permission on a property.
-// Wizards and property owners always have access.
+// Wizards and property owners always have access. The wizard flag is read
+// last, only when ownership and the property's bits do not already decide.
 func (vm *VM) checkPropertyWritePerm(prop dbstore.PropertyView) error {
-	if vm.Context == nil {
-		return nil // No context = no permission check
-	}
-	if vm.Context.IsWizard() {
+	if vm.Context.Programmer == prop.Owner || prop.Perms&dbstore.PropWrite != 0 {
 		return nil
 	}
-	if vm.Context.Programmer == prop.Owner {
-		return nil
-	}
-	if !prop.Perms.Has(dbstore.PropWrite) {
-		return newMooError(types.E_PERM, "property not writable")
-	}
-	return nil
+	return vm.propertyWriteWizard()
 }
 
 func objectExistsForRead(txn *dbstore.StoreTxn, objID types.ObjID) types.ErrorCode {
