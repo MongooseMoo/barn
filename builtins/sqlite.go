@@ -317,8 +317,10 @@ func prepareConfinedSQLitePath(rawPath string) (*confinedSQLitePath, types.Error
 	if err != nil || strings.ContainsAny(sanitized, "?\x00") {
 		return nil, types.E_INVARG
 	}
-	if err := ensureFilesRoot(); err != nil {
-		return nil, types.E_FILE
+	// Toast's sqlite3_open of "files/<path>" cannot create a missing files/:
+	// the open fails, and nothing here creates the directory.
+	if _, err := os.Lstat("files"); errors.Is(err, os.ErrNotExist) {
+		return &confinedSQLitePath{sanitized: sanitized, unopenable: true}, types.E_NONE
 	}
 	absFiles, err := filepath.Abs("files")
 	if err != nil {

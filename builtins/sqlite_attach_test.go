@@ -14,6 +14,10 @@ import (
 
 func TestSQLiteAttachmentConfinement(t *testing.T) {
 	t.Chdir(t.TempDir())
+	// sqlite_open never creates files/ (Toast sqlite.cc:213-270).
+	if err := os.Mkdir("files", 0o755); err != nil {
+		t.Fatal(err)
+	}
 	ctx := sqliteWizardCtx()
 	defer sqliteCloseAllHandles(ctx)
 	handle := sqliteMustInt(t, sqliteMustResult(t, builtinSqliteOpen(ctx, []types.Value{types.NewStr(":memory:")})))
@@ -84,6 +88,10 @@ var sqliteCloseAttachmentRootFn = *(*uintptr)(unsafe.Pointer(&struct {
 
 func TestSQLiteAttachmentPostOpenRejectionClosesHandle(t *testing.T) {
 	t.Chdir(t.TempDir())
+	// sqlite_open never creates files/ (Toast sqlite.cc:213-270).
+	if err := os.Mkdir("files", 0o755); err != nil {
+		t.Fatal(err)
+	}
 	ctx := sqliteWizardCtx()
 	defer sqliteCloseAllHandles(ctx)
 	id := sqliteMustResult(t, builtinSqliteOpen(ctx, []types.Value{types.NewStr(":memory:")}))

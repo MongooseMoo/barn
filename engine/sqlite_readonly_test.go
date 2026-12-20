@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"os"
 	"testing"
 	"time"
 
@@ -125,6 +126,10 @@ func TestSQLiteSpatialIndexAndSoundCatalog(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Chdir(t.TempDir())
+			// sqlite_open never creates files/ (Toast sqlite.cc:213-270).
+			if err := os.Mkdir("files", 0o755); err != nil {
+				t.Fatal(err)
+			}
 			read, done := make(chan struct{}), make(chan struct{})
 			f := newSQLiteReadOnlyFixture(t, signalBuiltin("pause_catalog", read, done))
 			for _, name := range []string{"logger", "other"} {

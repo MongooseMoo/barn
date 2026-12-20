@@ -176,6 +176,10 @@ func TestSqliteOpenConfinesSymlinks(t *testing.T) {
 
 func TestSqliteOpenRejectsDSNInjection(t *testing.T) {
 	t.Chdir(t.TempDir())
+	// sqlite_open never creates files/ (Toast sqlite.cc:213-270).
+	if err := os.Mkdir("files", 0o755); err != nil {
+		t.Fatal(err)
+	}
 	ctx := sqliteWizardCtx()
 	t.Cleanup(func() { sqliteCloseAllHandles(ctx) })
 
