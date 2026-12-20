@@ -1468,7 +1468,7 @@ func builtinNotify(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 	message := args[1].Str()
-	if !ctx.IsWizard && player != ctx.Programmer {
+	if !ctx.IsWizard() && player != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 
@@ -1664,7 +1664,7 @@ func builtinConnectionName(ctx *Execution, args []types.Value) types.Result {
 		method = args[1].Int()
 		hasMethod = true
 	}
-	if !ctx.IsWizard && player != ctx.Programmer {
+	if !ctx.IsWizard() && player != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 
@@ -1707,7 +1707,7 @@ func builtinBootPlayer(ctx *Execution, args []types.Value) types.Result {
 	if !ok {
 		return types.Err(types.E_TYPE)
 	}
-	if !ctx.IsWizard && player != ctx.Programmer {
+	if !ctx.IsWizard() && player != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 
@@ -1732,7 +1732,7 @@ func builtinBootPlayer(ctx *Execution, args []types.Value) types.Result {
 
 // switch_player(old_player, new_player [, silent]) -> none.
 func builtinSwitchPlayer(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -1834,7 +1834,7 @@ func builtinConnectionInfo(ctx *Execution, args []types.Value) types.Result {
 	if conn == nil {
 		return types.Err(types.E_INVARG)
 	}
-	if !ctx.IsWizard && player != ctx.Programmer {
+	if !ctx.IsWizard() && player != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 
@@ -1887,7 +1887,7 @@ func builtinConnectionNameLookup(ctx *Execution, args []types.Value) types.Resul
 
 	// Toast bf_name_lookup checks permission first, then treats
 	// `!h || h->disconnect_me` as E_INVARG.
-	if !ctx.IsWizard && player != ctx.Programmer {
+	if !ctx.IsWizard() && player != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 	cm := hostOf(ctx).ConnManager
@@ -1937,7 +1937,7 @@ func builtinSetConnectionOption(ctx *Execution, args []types.Value) types.Result
 		return types.Err(types.E_TYPE)
 	}
 	// Toast bf_set_connection_option checks permission before the connection.
-	if !ctx.IsWizard && player != ctx.Programmer {
+	if !ctx.IsWizard() && player != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 	conn := resolveLiveConnection(ctx, player)
@@ -2042,7 +2042,7 @@ func builtinConnectionOption(ctx *Execution, args []types.Value) types.Result {
 	if conn == nil {
 		return types.Err(types.E_INVARG)
 	}
-	if !ctx.IsWizard && player != ctx.Programmer {
+	if !ctx.IsWizard() && player != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 
@@ -2099,7 +2099,7 @@ func builtinReadHTTP(ctx *Execution, args []types.Value) types.Result {
 	// bf_read_http -> make_parsing_http_*_task).
 	if len(args) > 1 {
 		// With explicit connection: require wizard or owner of connection.
-		if !ctx.IsWizard {
+		if !ctx.IsWizard() {
 			owner, errCode := objectOwnerForRead(ctx, connection)
 			if errCode != types.E_NONE || owner != ctx.Programmer {
 				return types.Err(types.E_PERM)
@@ -2110,7 +2110,7 @@ func builtinReadHTTP(ctx *Execution, args []types.Value) types.Result {
 		// connection's most recent input event.
 		rawConn := resolveConnection(ctx, connection)
 		inputConn, tracksInputTask := rawConn.(lastInputTaskConnection)
-		if !ctx.IsWizard || ctx.Task == nil || rawConn == nil || !tracksInputTask || inputConn.LastInputTaskID() != ctx.Task.ID {
+		if !ctx.IsWizard() || ctx.Task == nil || rawConn == nil || !tracksInputTask || inputConn.LastInputTaskID() != ctx.Task.ID {
 			return types.Err(types.E_PERM)
 		}
 	}

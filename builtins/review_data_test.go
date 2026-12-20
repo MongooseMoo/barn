@@ -12,7 +12,7 @@ import (
 
 func reviewDataCtx() *Execution {
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	return ctx
 }
 

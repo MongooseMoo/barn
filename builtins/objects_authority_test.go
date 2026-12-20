@@ -52,8 +52,8 @@ func TestChangeParentsRequiresObjectControlAndParentFertility(t *testing.T) {
 	}{
 		{name: "owner", programmer: 2, parentFlags: 0, want: types.E_NONE},
 		{name: "wizard", programmer: 4, isWizard: true, parentFlags: 0, want: types.E_NONE},
-		{name: "effective wizard despite stale context", programmer: 4, want: types.E_NONE},
-		{name: "cached wizard flag grants no control", programmer: 3, isWizard: true, parentFlags: dbstore.FlagFertile, want: types.E_PERM},
+		{name: "wizard flag cleared in the store", programmer: 4, want: types.E_PERM},
+		{name: "wizard flag set in the store", programmer: 3, isWizard: true, parentFlags: dbstore.FlagFertile, want: types.E_NONE},
 		{name: "writable target and fertile parent", programmer: 3, targetFlags: dbstore.FlagWrite, parentFlags: dbstore.FlagFertile, want: types.E_PERM},
 		{name: "uncontrolled target", programmer: 3, parentFlags: dbstore.FlagFertile, want: types.E_PERM},
 		{name: "owner and foreign infertile parent", programmer: 2, foreignParent: true, want: types.E_PERM},
@@ -81,7 +81,7 @@ func TestChangeParentsRequiresObjectControlAndParentFertility(t *testing.T) {
 						}
 					}
 					ctx.Programmer = test.programmer
-					ctx.IsWizard = test.isWizard
+					setProgrammerWizard(ctx.Context, test.isWizard)
 
 					result := builtin.call(ctx, target, newParent)
 					if result.Error != test.want {
@@ -125,7 +125,7 @@ func TestChparentsTypeChecksWholeListFirst(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			ctx, _, oldParent, _ := newObjectAuthorityFixture(t, 0, 0)
 			ctx.Programmer = 4
-			ctx.IsWizard = true
+			setProgrammerWizard(ctx.Context, true)
 
 			result := builtinChparents(ctx, []types.Value{types.NewObj(test.target), types.NewList(test.list)})
 			if result.Error != types.E_TYPE {
@@ -162,7 +162,7 @@ func TestChparentsChecksInToastPhaseOrder(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			ctx, _, oldParent, _ := newObjectAuthorityFixture(t, 0, 0)
 			ctx.Programmer = test.programmer
-			ctx.IsWizard = test.isWizard
+			setProgrammerWizard(ctx.Context, test.isWizard)
 
 			result := builtinChparents(ctx, []types.Value{obj(test.target), types.NewList(test.list)})
 			if result.Error != test.want {
@@ -179,7 +179,6 @@ func TestChparentsChecksInToastPhaseOrder(t *testing.T) {
 func TestChparentChecksPermissionBeforeRecursion(t *testing.T) {
 	ctx, _, _, _ := newObjectAuthorityFixture(t, 0, 0)
 	ctx.Programmer = 3
-	ctx.IsWizard = false
 	target := types.NewObj(11)
 	result := builtinChparent(ctx, []types.Value{target, target})
 	if result.Error != types.E_PERM {
@@ -200,7 +199,7 @@ func TestRenumberRequiresEffectiveProgrammerWizardAuthority(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			ctx, target, _, _ := newObjectAuthorityFixture(t, 0, 0)
 			ctx.Programmer = test.programmer
-			ctx.IsWizard = test.isWizard
+			setProgrammerWizard(ctx.Context, test.isWizard)
 
 			result := builtinRenumber(ctx, []types.Value{types.NewObj(target)})
 			if result.Error != test.want {

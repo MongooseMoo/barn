@@ -158,7 +158,6 @@ func TestProtectedBuiltinNonWizardDeniedWizardFallsThrough(t *testing.T) {
 	nonwiz := newTestExecutionForSession(s)
 	nonwiz.Store = store
 	nonwiz.ThisObj = types.ObjID(1)
-	nonwiz.IsWizard = false
 	res := s.CallByIDWithExecution(id, nonwiz, []types.Value{types.NewInt(-5)})
 	if !res.IsError() || res.Error != types.E_PERM {
 		t.Fatalf("protected abs, non-wizard = %+v, want E_PERM", res)
@@ -168,7 +167,7 @@ func TestProtectedBuiltinNonWizardDeniedWizardFallsThrough(t *testing.T) {
 	wiz := newTestExecutionForSession(s)
 	wiz.Store = store
 	wiz.ThisObj = types.ObjID(1)
-	wiz.IsWizard = true
+	setProgrammerWizard(wiz.Context, true)
 	res = s.CallByIDWithExecution(id, wiz, []types.Value{types.NewInt(-5)})
 	if !res.IsNormal() {
 		t.Fatalf("protected abs, wizard fallthrough = %+v, want normal", res)
@@ -210,7 +209,6 @@ func TestProtectedBuiltinRedirectsToWrapperVerb(t *testing.T) {
 	ctx := newTestExecutionForSession(s)
 	ctx.Store = store
 	ctx.ThisObj = types.ObjID(1)
-	ctx.IsWizard = false
 
 	res := s.CallByIDWithExecution(id, ctx, []types.Value{types.NewInt(-5)})
 	if !called {
@@ -233,7 +231,6 @@ func TestProtectedBuiltinThisZeroRunsRealBuiltin(t *testing.T) {
 	ctx.Store = store
 	ctx.ThisObj = types.ObjID(0)
 	ctx.ThisValue = types.NewObj(0)
-	ctx.IsWizard = false
 
 	res := s.CallByIDWithExecution(id, ctx, []types.Value{types.NewInt(-5)})
 	if !res.IsNormal() || res.Val.Int() != 5 {

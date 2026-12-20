@@ -22,7 +22,7 @@ add_verb(c, {#0, "xd", "new"}, {"this", "none", "this"});
 set_verb_code(c, "new", {"return new_waif();"});
 add_property(#0, "maker", c, {#0, "rw"});
 return 0;`), ticks, seconds)
-	setup.Context.IsWizard = true
+	makeTestWizard(setup.Context, store)
 	if err := s.runTask(setup); err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +36,7 @@ return 0;`), ticks, seconds)
   #0.v = i;
 endfor
 suspend();`), ticks, seconds)
-	loop.Context.IsWizard = true
+	makeTestWizard(loop.Context, store)
 	defer removeTasksForOwner(s, 0)
 	if err := s.runTask(loop); err != nil {
 		t.Fatal(err)

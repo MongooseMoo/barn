@@ -270,14 +270,12 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 	savedThisValue := types.None
 	var savedVerb string
 	var savedProgrammer types.ObjID
-	var savedIsWizard bool
 	savedThreadMode := true
 	if vm.Context != nil {
 		savedThisObj = vm.Context.ThisObj
 		savedThisValue = vm.Context.ThisValue
 		savedVerb = vm.Context.Verb
 		savedProgrammer = vm.Context.Programmer
-		savedIsWizard = vm.Context.IsWizard
 		savedThreadMode = vm.Context.ThreadMode
 	}
 
@@ -307,7 +305,6 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 	frame.SavedThisValue = savedThisValue
 	frame.SavedVerb = savedVerb
 	frame.SavedProgrammer = savedProgrammer
-	frame.SavedIsWizard = savedIsWizard
 	frame.SavedThreadMode = savedThreadMode
 	bindings := prog.FrameBindings
 	if bindings == 0 || bindings&bytecode.BindTypes != 0 {
@@ -342,15 +339,10 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 
 	// Update shared context for builtins
 	if vm.Context != nil {
-		isWizard := target.Wizard
-		if !target.KnownWizard {
-			isWizard = txn.IsWizard(verb.Owner)
-		}
 		vm.Context.ThisObj = objID
 		vm.Context.ThisValue = thisValue // waif/primitive/anonymous value, or nil for normal
 		vm.Context.Verb = lookupVerbName
 		vm.Context.Programmer = verb.Owner
-		vm.Context.IsWizard = isWizard
 		// Every verb activation, pass() included, starts with Toast's
 		// default thread mode (call_verb2 with DEFAULT_THREAD_MODE).
 		vm.Context.ThreadMode = true
@@ -554,14 +546,12 @@ func (vm *VM) startPass(passArgs []types.Value, passList types.Value, borrowedAr
 	savedThisValue := types.None
 	var savedVerb string
 	var savedProgrammer types.ObjID
-	var savedIsWizard bool
 	savedThreadMode := true
 	if vm.Context != nil {
 		savedThisObj = vm.Context.ThisObj
 		savedThisValue = vm.Context.ThisValue
 		savedVerb = vm.Context.Verb
 		savedProgrammer = vm.Context.Programmer
-		savedIsWizard = vm.Context.IsWizard
 		savedThreadMode = vm.Context.ThreadMode
 	}
 
@@ -602,7 +592,6 @@ func (vm *VM) startPass(passArgs []types.Value, passList types.Value, borrowedAr
 	newFrame.SavedThisValue = savedThisValue
 	newFrame.SavedVerb = savedVerb
 	newFrame.SavedProgrammer = savedProgrammer
-	newFrame.SavedIsWizard = savedIsWizard
 	newFrame.SavedThreadMode = savedThreadMode
 	bindTypeConstants(newFrame)
 	newFrame.trackVerbFinalization()
@@ -624,16 +613,10 @@ func (vm *VM) startPass(passArgs []types.Value, passList types.Value, borrowedAr
 
 	// Update shared context for builtins
 	if vm.Context != nil {
-		isWizard := false
-		if vm.Store != nil {
-			hasWizard, errCode := hasObjectFlagForRead(txn, verb.Owner, dbstore.FlagWizard)
-			isWizard = errCode == types.E_NONE && hasWizard
-		}
 		vm.Context.ThisObj = frame.This
 		vm.Context.ThisValue = passThisValue
 		vm.Context.Verb = verbName
 		vm.Context.Programmer = verb.Owner
-		vm.Context.IsWizard = isWizard
 		// Every verb activation, pass() included, starts with Toast's
 		// default thread mode (call_verb2 with DEFAULT_THREAD_MODE).
 		vm.Context.ThreadMode = true
@@ -674,8 +657,10 @@ func (frame *StackFrame) retainedArgs() []types.Value {
 }
 
 func (vm *VM) playerForVerbCall(frame *StackFrame) types.ObjID {
-	if slot := frame.Program.BuiltinSlots.Player; slot != 0 && vm.Context != nil && vm.Context.IsWizard {
-		if local := frame.Locals[slot-1]; local.Type() == types.TYPE_OBJ {
+	// A wizard's reassigned player variable names the callee's player. The
+	// flag is read only when the variable differs from the frame's player.
+	if slot := frame.Program.BuiltinSlots.Player; slot != 0 && vm.Context != nil {
+		if local := frame.Locals[slot-1]; local.Type() == types.TYPE_OBJ && local.Obj() != frame.Player && vm.Context.IsWizard() {
 			return local.Obj()
 		}
 	}

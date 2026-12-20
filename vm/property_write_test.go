@@ -26,8 +26,8 @@ func runPropertyWriteProgram(t *testing.T, code string, programmer types.ObjID, 
 	}
 	ctx := task.NewContext()
 	ctx.Programmer = programmer
-	ctx.IsWizard = wizard
 	ctx.Store = store
+	setTestWizardFlag(store, programmer, wizard)
 	if snapshot {
 		ctx.StoreTxn = store.BeginSnapshot(0)
 		defer func() { ctx.StoreTxn.Release() }()

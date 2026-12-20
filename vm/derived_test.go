@@ -15,7 +15,7 @@ func TestDerivedPropertySnapshot(t *testing.T) {
 	store.MarkHotProperty(0, "foo")
 	vm := NewVM(store, newTestSession(r))
 	vm.Context = task.NewContext()
-	vm.Context.IsWizard = true
+	makeTestWizard(vm.Context, store)
 	vm.Resumable = true
 	old := store.BeginSnapshot(0)
 	vm.Context.StoreTxn = old
@@ -39,7 +39,7 @@ func TestDerivedPropertyCheckpoint(t *testing.T) {
 	store := propertyReadTestStore(t)
 	vm := NewVM(store, newTestSession(r))
 	vm.Context = task.NewContext()
-	vm.Context.IsWizard = true
+	makeTestWizard(vm.Context, store)
 	vm.Context.StoreTxn = store.BeginSnapshot(0)
 	defer vm.Context.StoreTxn.Release()
 	p, diags := r.Compiler().CompileMOO([]string{"s=0; for i in [1..1800] s=s+#0.secret; endfor return s;"})
@@ -48,7 +48,6 @@ func TestDerivedPropertyCheckpoint(t *testing.T) {
 	}
 	vm.TickLimit = 100000
 	vm.Preempt = func(active *VM) {
-		active.Context.IsWizard = false
 		active.Context.Programmer = 1
 	}
 	requireError(t, vm.Run(p), types.E_PERM)
@@ -100,7 +99,7 @@ func TestDerivedMatchesCanonical(t *testing.T) {
 				store := propertyReadTestStore(t)
 				m := NewVM(store, newTestSession(r))
 				m.Context = task.NewContext()
-				m.Context.IsWizard = true
+				makeTestWizard(m.Context, store)
 				m.Context.StoreTxn = store.BeginSnapshot(0)
 				defer m.Context.StoreTxn.Release()
 				if canonical {

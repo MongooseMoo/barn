@@ -23,8 +23,8 @@ func TestLoadServerOptionsAfterElidedWrites(t *testing.T) {
 	}
 	ctx := newTestExecution()
 	ctx.Store = store
+	setProgrammerWizard(ctx.Context, true)
 	ctx.StoreTxn = store.BeginSnapshot(0)
-	ctx.IsWizard = true
 	ctx.Session.LoadServerOptionsFromStore(store)
 	ctx.Session.LoadProtectedBuiltinsFromStore(store)
 
@@ -92,7 +92,7 @@ func newOutputCapacityExecution(t *testing.T, value types.Value) *Execution {
 	ctx := newTestExecution()
 	ctx.Store = store
 	ctx.StoreTxn = store.DirectTxn()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	return ctx
 }
 

@@ -77,7 +77,7 @@ func builtinSetPlayerFlag(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 
-	if !isEffectiveWizard(ctx) {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 

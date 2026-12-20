@@ -81,8 +81,8 @@ func runYinOrder(t *testing.T, iterations int, taskID int64, kind task.TaskKind)
 	owner := types.ObjID(7800 + taskID%100)
 	ticks, seconds := foregroundTaskLimits(nil)
 	queued := NewTaskFull(taskID, owner, compileTestProgram(t, s.registry, yinOrderProgram(iterations)), ticks, seconds)
-	queued.Context.IsWizard = true
 	queued.Kind = kind
+	makeTestWizard(queued.Context, store)
 	defer removeTasksForOwner(s, owner)
 	firstSlice := runYinTaskToCompletion(t, s, queued)
 	return queued.Result.Val.String(), firstSlice
@@ -112,8 +112,8 @@ yin();
 suspend(1);
 `)
 			command := NewTaskFull(3209, 0, prog, 1000, 10)
-			command.Context.IsWizard = true
 			command.FromCommand = true
+			makeTestWizard(command.Context, store)
 			handoff := command.TrackInputHandoff()
 			command.SetState(task.TaskQueued)
 			s.taskManager.registerForeground(command)
@@ -213,7 +213,7 @@ endfor
 r = call_nested();
 return {r, #0.after_yin};
 `), ticks, seconds)
-	queued.Context.IsWizard = true
+	makeTestWizard(queued.Context, store)
 	defer removeTasksForOwner(s, owner)
 	if err := s.runTask(queued); err != nil {
 		t.Fatalf("runTask failed: %v", err)
@@ -243,7 +243,7 @@ yin();
 #0.write_value = 43;
 return 1;
 `), ticks, seconds)
-	queued.Context.IsWizard = true
+	makeTestWizard(queued.Context, store)
 	defer removeTasksForOwner(s, owner)
 	if err := s.runTask(queued); err != nil {
 		t.Fatalf("runTask failed: %v", err)
@@ -281,7 +281,7 @@ bump_read_value_live_once();
 #0.write_value = before + 10;
 return before;
 `), ticks, seconds)
-	queued.Context.IsWizard = true
+	makeTestWizard(queued.Context, store)
 	defer removeTasksForOwner(s, owner)
 	runYinTaskToCompletion(t, s, queued)
 
@@ -349,10 +349,10 @@ endfor
 yin();
 return #0.write_value;
 `), ticks, seconds)
-	command.Context.IsWizard = true
 	command.FromCommand = fromCommand
+	makeTestWizard(command.Context, store)
 	other = NewTaskFull(3208, otherOwner, compileTestProgram(t, s.registry, `#0.write_value = 1;`), ticks, seconds)
-	other.Context.IsWizard = true
+	makeTestWizard(other.Context, store)
 	defer removeTasksForOwner(s, owner)
 	defer removeTasksForOwner(s, otherOwner)
 

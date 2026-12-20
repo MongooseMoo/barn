@@ -132,7 +132,7 @@ func builtinCreate(ctx *Execution, args []types.Value) types.Result {
 		(owner < types.ObjNothing || !validForRead(ctx, owner)) {
 		return types.Err(types.E_INVARG)
 	}
-	programmerIsWizard := isEffectiveWizard(ctx)
+	programmerIsWizard := ctx.IsWizard()
 	if owner != ctx.Programmer && !programmerIsWizard {
 		return types.Err(types.E_PERM)
 	}
@@ -386,7 +386,7 @@ func builtinRecycle(ctx *Execution, args []types.Value) types.Result {
 		if ownerErr != types.E_NONE {
 			return types.Err(ownerErr)
 		}
-		if owner != ctx.Programmer && !isEffectiveWizard(ctx) {
+		if owner != ctx.Programmer && !ctx.IsWizard() {
 			return types.Err(types.E_PERM)
 		}
 	}

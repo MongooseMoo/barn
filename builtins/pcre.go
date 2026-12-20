@@ -891,7 +891,7 @@ func (pcreCache *pcreStatsCache) recordLookup(pattern string, caseSensitive, com
 }
 
 func builtinPcreCacheStats(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	pcreCache := &ctx.Session.runtime.pcre

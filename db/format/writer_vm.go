@@ -357,7 +357,7 @@ func vmFrameMetadata(frame task.VMFrameSnapshot) types.Value {
 			types.NewBool(frame.DiscardReturn),
 			types.NewBool(frame.IsVerbCall),
 			types.NewBool(frame.IsEvalFrame),
-			types.NewBool(frame.SavedIsWizard),
+			types.NewBool(false), // retired saved-wizard slot: wizard authority is read live
 			types.NewBool(frame.ThreadMode),
 		}),
 		types.NewObj(frame.Caller),

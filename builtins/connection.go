@@ -26,13 +26,13 @@ func builtinRead(ctx *Execution, args []types.Value) types.Result {
 			return types.Err(types.E_TYPE)
 		}
 		player = args[0].Obj()
-		if !ctx.IsWizard {
+		if !ctx.IsWizard() {
 			owner, errCode := objectOwnerForRead(ctx, player)
 			if errCode != types.E_NONE || owner != ctx.Programmer {
 				return types.Err(types.E_PERM)
 			}
 		}
-	} else if !ctx.IsWizard || ctx.Task == nil {
+	} else if !ctx.IsWizard() || ctx.Task == nil {
 		return types.Err(types.E_PERM)
 	}
 	conn := resolveConnection(ctx, player)
@@ -98,7 +98,7 @@ func builtinFlushInput(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 	target := args[0]
-	if !ctx.IsWizard && target.ID() != ctx.Programmer {
+	if !ctx.IsWizard() && target.ID() != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 	player := target.ID()
@@ -132,7 +132,7 @@ func builtinForceInput(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 	line := args[1]
-	if !ctx.IsWizard && target.ID() != ctx.Programmer {
+	if !ctx.IsWizard() && target.ID() != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 
@@ -173,7 +173,7 @@ func builtinBufferedOutputLength(ctx *Execution, args []types.Value) types.Resul
 	if conn == nil {
 		return types.Err(types.E_INVARG)
 	}
-	if !ctx.IsWizard && target != ctx.Programmer {
+	if !ctx.IsWizard() && target != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 
@@ -207,7 +207,7 @@ func builtinConnectionOptions(ctx *Execution, args []types.Value) types.Result {
 	if conn == nil {
 		return types.Err(types.E_INVARG)
 	}
-	if !ctx.IsWizard && target != ctx.Programmer {
+	if !ctx.IsWizard() && target != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 
@@ -253,7 +253,7 @@ func builtinOutputDelimiters(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 	target := args[0].Obj()
-	if !ctx.IsWizard && target != ctx.Programmer {
+	if !ctx.IsWizard() && target != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 
@@ -272,7 +272,7 @@ func builtinListen(ctx *Execution, args []types.Value) types.Result {
 	// The listener keeps the object and hands it to every connection's hooks.
 	// Marked before any check: a refused call loses nothing by it.
 	escapeFinalizers(ctx, args...)
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	cm := hostOf(ctx).ConnManager
@@ -394,7 +394,7 @@ func builtinListen(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinUnlisten(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	cm := hostOf(ctx).ConnManager
@@ -418,7 +418,7 @@ func builtinUnlisten(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinOpenNetworkConnection(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) < 2 || len(args) > 3 {

@@ -33,7 +33,7 @@ import (
 // Requires wizard permissions
 func builtinGetenv(ctx *Execution, args []types.Value) types.Result {
 	// Check wizard permissions
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -90,7 +90,7 @@ func encodeEnvValue(value string, limit int) (string, bool) {
 // Requires wizard permissions
 func builtinTaskLocal(ctx *Execution, args []types.Value) types.Result {
 	// Check wizard permissions
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -109,7 +109,7 @@ func builtinTaskLocal(ctx *Execution, args []types.Value) types.Result {
 // Requires wizard permissions
 func builtinSetTaskLocal(ctx *Execution, args []types.Value) types.Result {
 	// Check wizard permissions
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -232,7 +232,7 @@ func builtinExec(ctx *Execution, args []types.Value) types.Result {
 	}
 	// The argument checks above use only caller input. Check authority before
 	// resolving the program so a denied call cannot observe filesystem state.
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	resolvedPath, failureMessage := resolveExecProgram(program)
@@ -671,7 +671,7 @@ func builtinServerLog(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	// Check wizard permissions
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -712,7 +712,7 @@ func builtinServerLog(ctx *Execution, args []types.Value) types.Result {
 // Requires wizard permissions.
 func builtinLoadServerOptions(ctx *Execution, args []types.Value) types.Result {
 	// Check wizard permissions
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -735,7 +735,7 @@ func builtinVerbCacheStats(ctx *Execution, args []types.Value) types.Result {
 	if len(args) != 0 {
 		return types.Err(types.E_ARGS)
 	}
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -765,7 +765,7 @@ func builtinResetMaxObject(ctx *Execution, args []types.Value) types.Result {
 	if len(args) != 0 {
 		return types.Err(types.E_ARGS)
 	}
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -778,7 +778,7 @@ func builtinResetMaxObject(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinUsage(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -841,7 +841,7 @@ func builtinMemoryUsage(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinLogCacheStats(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	store, logger := ctx.Store, ctx.Logger()
@@ -868,7 +868,7 @@ func builtinDbDiskSize(ctx *Execution, args []types.Value) types.Result {
 // request sent mid-task let the checkpoint_started hook commit before the
 // caller, whose commit then lost validation with an uncatchable E_INVARG.
 func builtinDumpDatabase(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	dump := hostOf(ctx).Checkpoint
@@ -948,7 +948,7 @@ func builtinShutdown(ctx *Execution, args []types.Value) types.Result {
 	if len(args) == 2 {
 		unclean = args[1].Truthy()
 	}
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if shutdown := hostOf(ctx).Shutdown; shutdown != nil {

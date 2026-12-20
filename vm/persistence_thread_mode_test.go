@@ -34,7 +34,7 @@ func TestSuspendedActivationThreadModesSurviveCheckpointRoundTrip(t *testing.T) 
 		ctx.Store = store
 		ctx.Player = 2
 		ctx.Programmer = 2
-		ctx.IsWizard = true
+		setTestWizardFlag(store, 2, true)
 		return ctx
 	}
 	ctx := newContext()

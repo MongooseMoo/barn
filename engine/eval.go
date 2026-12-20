@@ -98,7 +98,6 @@ func (s *Runtime) StartEval(player types.ObjID, source []string, complete func(E
 	ticks, seconds := foregroundTaskLimits(s.store)
 	running = NewTaskFull(s.newTaskID(), player, prog, ticks, seconds)
 	s.populateContextDependencies(running.Context)
-	running.Context.IsWizard = s.isWizard(player)
 	running.IntrinsicEval = true
 	running.EmergencyMode = s.emergencyMode.Load()
 	running.This = types.ObjNothing

@@ -78,7 +78,6 @@ func (s *Runtime) CreateForegroundTask(player types.ObjID, program *bytecode.Pro
 	t.StartTime = time.Now()
 	t.ForkCreator = s // Give the task access to the runtime for forks.
 	// Set wizard flag based on player
-	t.Context.IsWizard = s.isWizard(player)
 	return s.QueueTask(t)
 }
 
@@ -235,7 +234,6 @@ func (s *Runtime) launchServerVerbTask(objID types.ObjID, verbName string, args 
 	t.StartTime = time.Now()
 	t.Programmer = verb.Owner
 	t.Context.Programmer = verb.Owner
-	t.Context.IsWizard = s.isWizard(verb.Owner)
 	t.Context.ServerInitiated = true
 	t.VerbName = verbName
 	t.launchVerb = launchMetadataFor(verb)
@@ -276,7 +274,6 @@ func (s *Runtime) CreateBackgroundTask(player types.ObjID, program *bytecode.Pro
 	t.StartTime = time.Now().Add(delay)
 	t.ForkCreator = s // Give the task access to the runtime for forks.
 	// Set wizard flag based on player
-	t.Context.IsWizard = s.isWizard(player)
 	return s.QueueTask(t)
 }
 
@@ -350,7 +347,6 @@ func (s *Runtime) registerForkedTask(parent *task.State, forkInfo *types.ForkInf
 	t.Context.Player = forkInfo.Player
 	t.Context.Programmer = programmer
 	t.Context.Verb = forkInfo.Verb
-	t.Context.IsWizard = s.isWizard(programmer)
 	if childVM := t.VM(); childVM != nil {
 		childVM.Task = &t.State
 	}

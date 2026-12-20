@@ -13,7 +13,7 @@ import (
 // not touch the allocator, so neither does this: a forced Go runtime.GC()
 // here cost about a millisecond per call and freed nothing MOO can observe.
 func builtinRunGC(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -43,7 +43,7 @@ func builtinRunGC(ctx *Execution, args []types.Value) types.Result {
 // Returns map with color keys: green, yellow, black, gray, white, purple, pink
 func builtinGCStats(ctx *Execution, args []types.Value) types.Result {
 	// Check wizard permissions
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 

@@ -58,7 +58,7 @@ func TestVerbCodeCacheSourceReplacement(t *testing.T) {
 	old, store := verbMetadataTxnTestContext(t)
 	defer old.StoreTxn.Release()
 	writer := newTestExecutionForSession(NewSession(old.Registry, NoHost()))
-	writer.Store, writer.StoreTxn, writer.IsWizard = store, store.BeginSnapshot(0), true
+	writer.Store, writer.StoreTxn = store, store.BeginSnapshot(0)
 	writer.Programmer = 0
 	defer writer.StoreTxn.Release()
 	args := []types.Value{types.NewObj(0), types.NewStr("look")}
@@ -90,7 +90,7 @@ func TestVerbCodeCacheSourceReplacement(t *testing.T) {
 		t.Fatal(ec)
 	}
 	live := newTestExecutionForSession(NewSession(old.Registry, NoHost()))
-	live.Store, live.StoreTxn, live.IsWizard = store, store.BeginSnapshot(0), true
+	live.Store, live.StoreTxn, live.Programmer = store, store.BeginSnapshot(0), 0
 	defer live.StoreTxn.Release()
 	if check(live, "return 73;") != newProgram || check(old, "return 1;") != oldProgram {
 		t.Fatal("published replacement did not preserve each snapshot's compiled program")
@@ -108,7 +108,9 @@ func BenchmarkVerbCodeRepeated(b *testing.B) {
 		b.Fatal(ec)
 	}
 	ctx := newTestExecution()
-	ctx.Store, ctx.StoreTxn, ctx.IsWizard = store, store.BeginSnapshot(0), true
+	ctx.Store, ctx.Programmer = store, obj
+	setProgrammerWizard(ctx.Context, true)
+	ctx.StoreTxn = store.BeginSnapshot(0)
 	defer ctx.StoreTxn.Release()
 	args := []types.Value{types.NewObj(obj), types.NewStr("v")}
 	fn := admissionTestFunction("verb_code")

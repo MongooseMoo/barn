@@ -196,7 +196,6 @@ func (tasks *sourceFuzzTasks) runAll(t *testing.T, program *bytecode.Program) []
 		budget = sourceFuzzTicks
 	}
 	machine := newSourceFuzzVM(tasks.store, tasks.session, 1, budget)
-	machine.Context.IsWizard = tasks.wizard
 	if tasks.wizard || tasks.player != 0 {
 		runAs(machine, tasks.player, tasks.wizard)
 	}
@@ -226,7 +225,6 @@ func (tasks *sourceFuzzTasks) runAll(t *testing.T, program *bytecode.Program) []
 		child.Context.Programmer = fork.programmer
 		child.Context.Player = fork.info.Player
 		child.Context.ThisObj = fork.info.ThisObj
-		child.Context.IsWizard = tasks.wizard
 		// The fork body's activation, as engine.Runtime.CreateForkedTask pushes it.
 		child.Task.PushFrame(types.ActivationFrame{
 			This: fork.info.ThisObj, ThisValue: fork.info.ThisValue, Player: fork.info.Player,
@@ -257,7 +255,7 @@ func newSourceFuzzVM(store *dbstore.Store, session *builtins.Session, id, ticks 
 
 // runAs makes player the player, programmer and this of machine's task.
 func runAs(machine *VM, player types.ObjID, wizard bool) {
-	machine.Context.IsWizard = wizard
+	setTestWizardFlag(machine.Store, player, wizard)
 	machine.Context.Programmer = player
 	machine.Context.Player = player
 	machine.Context.ThisObj = player

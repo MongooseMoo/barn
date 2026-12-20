@@ -47,7 +47,7 @@ func TestConflictCensusWastedTicksAreTheRerunAttempts(t *testing.T) {
 			}
 			ticks, seconds := foregroundTaskLimits(nil)
 			tk := NewTaskFull(7001, 0, compileTestProgram(t, s.registry, tc.src), ticks, seconds)
-			tk.Context.IsWizard = true
+			makeTestWizard(tk.Context, store)
 			if err := s.runTask(tk); err != nil {
 				t.Fatal(err)
 			}
@@ -119,7 +119,7 @@ func TestEarlyDetectionCountsSavableTicksInATask(t *testing.T) {
 	src := `x = #0.v; #0.v = x + 1; conflict_once(); for i in [1..3000] endfor; return 0;`
 	ticks, seconds := foregroundTaskLimits(nil)
 	tk := NewTaskFull(7002, 0, compileTestProgram(t, s.registry, src), ticks, seconds)
-	tk.Context.IsWizard = true
+	makeTestWizard(tk.Context, store)
 	if err := s.runTask(tk); err != nil {
 		t.Fatal(err)
 	}

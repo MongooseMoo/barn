@@ -330,7 +330,7 @@ func filterTextMode(data []byte) string {
 }
 
 func builtinFileOpen(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 2 {
@@ -374,7 +374,7 @@ func openInFilesRoot(path string, flags int) (*os.File, error) {
 }
 
 func builtinFileClose(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 1 {
@@ -389,7 +389,7 @@ func builtinFileClose(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinFileName(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 1 {
@@ -403,7 +403,7 @@ func builtinFileName(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinFileOpenmode(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 1 {
@@ -435,7 +435,7 @@ const fileReadBufferLength = 4096
 // builtinFileRead is Toast's file_read: fread chunks until it has the record
 // length or a chunk comes back empty; nothing at all is an error.
 func builtinFileRead(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 2 {
@@ -556,7 +556,7 @@ func borrowFileReadBuffer(n int) ([]byte, *[]byte, *sync.Pool) {
 }
 
 func builtinFileReadline(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 1 {
@@ -607,7 +607,7 @@ func builtinFileReadlines(ctx *Execution, args []types.Value) types.Result {
 	if start < 1 || start > end {
 		return types.Err(types.E_INVARG)
 	}
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	h, invalid, ok := getFileHandle(ctx, args[0])
@@ -674,7 +674,7 @@ func builtinFileReadlines(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinFileWrite(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 2 {
@@ -756,7 +756,7 @@ func fileWriteLine(ctx *Execution, handle, line types.Value) types.Result {
 	if line.Type() != types.TYPE_STR {
 		return functionArgTypeError("file_writeline", 2, int64(types.TYPE_STR), line)
 	}
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	h, invalid, ok := getFileHandle(ctx, handle)
@@ -785,7 +785,7 @@ func fileWriteLine(ctx *Execution, handle, line types.Value) types.Result {
 }
 
 func builtinFileFlush(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 1 {
@@ -821,7 +821,7 @@ func parseSeekWhence(v types.Value) (int, bool) {
 }
 
 func builtinFileSeek(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 3 {
@@ -850,7 +850,7 @@ func builtinFileSeek(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinFileTell(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 1 {
@@ -875,7 +875,7 @@ func builtinFileTell(ctx *Execution, args []types.Value) types.Result {
 // builtinFileEOF is feof(): the stream's end-of-file indicator
 // (src/fileio.cc:974-995).
 func builtinFileEOF(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 1 {
@@ -948,7 +948,7 @@ func fileModeString(mode os.FileMode) string {
 // fileStatBuiltin runs a stat-family builtin: wizard only, one path or
 // handle, then report reads what it needs from the stat result.
 func fileStatBuiltin(ctx *Execution, args []types.Value, report func(os.FileInfo) types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 1 {
@@ -1024,7 +1024,7 @@ func withFilePath(name, value string, op func(path string) error) types.Result {
 }
 
 func builtinFileRemove(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 1 {
@@ -1039,7 +1039,7 @@ func builtinFileRemove(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinFileRename(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 2 {
@@ -1063,7 +1063,7 @@ func builtinFileRename(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinFileMkdir(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 1 {
@@ -1081,7 +1081,7 @@ func builtinFileMkdir(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinFileRmdir(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 1 {
@@ -1097,7 +1097,7 @@ func builtinFileRmdir(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinFileChmod(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 2 {
@@ -1130,7 +1130,7 @@ func builtinFileChmod(ctx *Execution, args []types.Value) types.Result {
 // a directory in the order the directory gives them, or with a true second
 // argument {name, type, mode, size} for each.
 func builtinFileList(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) < 1 || len(args) > 2 {
@@ -1179,7 +1179,7 @@ func builtinFileList(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinFileHandles(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 0 {
@@ -1209,7 +1209,7 @@ func builtinFileHandles(ctx *Execution, args []types.Value) types.Result {
 // rewind, then count getline results until one fails; a failure ends the
 // count, it is not raised.
 func builtinFileCountLines(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 1 {
@@ -1293,7 +1293,7 @@ func (g *fileGrepLine) take(piece []byte) {
 // {line, number} for the first line containing the string, or for every one
 // with a true third argument. A failing getline ends the search.
 func builtinFileGrep(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) < 2 || len(args) > 3 {

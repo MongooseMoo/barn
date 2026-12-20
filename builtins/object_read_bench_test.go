@@ -46,7 +46,7 @@ func objectReadBenchExecution(b *testing.B) *Execution {
 	ctx := newTestExecution()
 	ctx.Store = store
 	ctx.Programmer = 3
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	// A task slice reads through a runtime snapshot, whose read sets start
 	// in inline arrays.
 	ctx.StoreTxn = store.BeginRuntimeSnapshot(false)

@@ -472,7 +472,7 @@ func sqliteOpenError(msg string) types.Result {
 }
 
 func builtinSqliteOpen(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) < 1 || len(args) > 2 {
@@ -686,7 +686,7 @@ func closeSQLiteConnection(handle *sqliteHandle) error {
 }
 
 func builtinSqliteClose(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 1 {
@@ -725,7 +725,7 @@ func builtinSqliteClose(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinSqliteHandles(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 0 {
@@ -746,7 +746,7 @@ func builtinSqliteHandles(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinSqliteInfo(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 1 {
@@ -778,7 +778,7 @@ func builtinSqliteInfo(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinSqliteQuery(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) < 2 || len(args) > 3 {
@@ -805,7 +805,7 @@ func builtinSqliteQuery(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinSqliteExecute(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 3 {
@@ -831,7 +831,7 @@ func builtinSqliteExecute(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinSqliteLastInsertRowID(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 1 {
@@ -877,7 +877,7 @@ func builtinSqliteLastInsertRowID(ctx *Execution, args []types.Value) types.Resu
 }
 
 func builtinSqliteLimit(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 3 {
@@ -938,7 +938,7 @@ func builtinSqliteLimit(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinSqliteInterrupt(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 1 {

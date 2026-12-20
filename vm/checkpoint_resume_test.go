@@ -563,7 +563,6 @@ func reloadCheckpoint(t *testing.T, machine *VM, store *dbstore.Store, forks []s
 	context.Programmer = machine.Context.Programmer
 	context.ThisObj = machine.Context.ThisObj
 	context.Verb = machine.Context.Verb
-	context.IsWizard = machine.Context.IsWizard
 	saved := reloaded.SuspendedTasks[0].Snapshot.VM
 	restored, err := RestoreVMSnapshot(saved, reloadedStore, machine.Builtins, context)
 	if err != nil {

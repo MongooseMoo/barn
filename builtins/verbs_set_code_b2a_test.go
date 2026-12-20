@@ -44,10 +44,10 @@ func b2aTestContext(t *testing.T) (*Execution, *dbstore.Store, types.ObjID) {
 	}
 
 	ctx := newTestExecutionForSession(NewSession(NewRegistry(), NoHost()))
-	ctx.IsWizard = true
 	ctx.Player = objID
 	ctx.Programmer = objID
 	ctx.Store = store
+	setProgrammerWizard(ctx.Context, true)
 	return ctx, store, objID
 }
 

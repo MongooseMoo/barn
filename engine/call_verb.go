@@ -90,7 +90,6 @@ func (s *Runtime) CallVerbInContext(objID types.ObjID, verbName string, args []t
 	}
 	savedVerb := parentCtx.Verb
 	savedProgrammer := parentCtx.Programmer
-	savedIsWizard := parentCtx.IsWizard
 	savedThreadMode := parentCtx.ThreadMode
 
 	parentTask := parent.Task
@@ -113,7 +112,6 @@ func (s *Runtime) CallVerbInContext(objID types.ObjID, verbName string, args []t
 		parentCtx.ThisValue = savedThisValue
 		parentCtx.Verb = savedVerb
 		parentCtx.Programmer = savedProgrammer
-		parentCtx.IsWizard = savedIsWizard
 		parentCtx.ThreadMode = savedThreadMode
 		if parentTask != nil {
 			parentTask.TrimCallStack(stackDepth)
@@ -124,7 +122,6 @@ func (s *Runtime) CallVerbInContext(objID types.ObjID, verbName string, args []t
 	parentCtx.ThisValue = frameThisValue
 	parentCtx.Verb = verbName
 	parentCtx.Programmer = verb.Owner
-	parentCtx.IsWizard = s.isWizard(verb.Owner)
 	parentCtx.ThreadMode = true
 
 	if parentTask != nil {
@@ -173,7 +170,6 @@ func (s *Runtime) CallVerbInContext(objID types.ObjID, verbName string, args []t
 	frame.SavedThisValue = savedThisValue
 	frame.SavedVerb = savedVerb
 	frame.SavedProgrammer = savedProgrammer
-	frame.SavedIsWizard = savedIsWizard
 	frame.SavedThreadMode = savedThreadMode
 	vm.SetLocalByName(frame, prog, "this", thisVal)
 	vm.SetLocalByName(frame, prog, "player", types.NewObj(player))
@@ -375,8 +371,7 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 
 	ctx := task.NewContext()
 	ctx.Player = player
-	ctx.Programmer = verb.Owner           // Programmer is verb owner, not player
-	ctx.IsWizard = s.isWizard(verb.Owner) // Set wizard flag based on verb owner
+	ctx.Programmer = verb.Owner // Programmer is verb owner, not player
 	ctx.ThisObj = objID
 	ctx.ThisValue = frameThisValue
 	ctx.Verb = verbName

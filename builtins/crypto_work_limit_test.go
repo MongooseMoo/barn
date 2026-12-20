@@ -10,7 +10,7 @@ import (
 func TestCryptRejectsWorkAboveServerLimits(t *testing.T) {
 	ctx := newTestExecution()
 	ctx.Session.cacheServerOptionsDefaults()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	for _, salt := range []string{
 		"$2y$15$......................",
 		"$5$rounds=1000001$salt",
@@ -26,7 +26,7 @@ func TestCryptRejectsWorkAboveServerLimits(t *testing.T) {
 func TestCryptChargesTicksBeforeHashing(t *testing.T) {
 	ctx := newTestExecution()
 	ctx.Session.cacheServerOptionsDefaults()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	ctx.TicksRemaining = 4
 	result := admitTestBuiltin("crypt", ctx, []types.Value{
 		types.NewStr("password"),
@@ -58,7 +58,7 @@ func TestCryptUsesPendingServerOptions(t *testing.T) {
 	snapshot.MaxCryptBcryptCost = 4
 	ctx := newTestExecution()
 	ctx.Session.cacheServerOptionsDefaults()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	ctx.PendingEffects = []task.PendingEffect{{
 		Kind:          task.PendingEffectServerOptions,
 		ServerOptions: &snapshot,

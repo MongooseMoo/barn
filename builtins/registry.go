@@ -468,7 +468,7 @@ func (s *Session) maybeProtectedRedirect(e *builtinEntry, ctx *Execution, args [
 		return s.CallVerb(types.ObjID(0), e.bfName.Str(), append([]types.Value(nil), args...), ctx), true
 	}
 	// No wrapper verb: wizards fall through to the real builtin, others denied.
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM), true
 	}
 	return types.Result{}, false

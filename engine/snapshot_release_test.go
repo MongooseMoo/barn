@@ -30,7 +30,7 @@ func TestRunTaskLeavesNoReadTransactionRegistered(t *testing.T) {
 			defer s.Stop()
 			ticks, seconds := foregroundTaskLimits(nil)
 			queued := NewTaskFull(int64(4100+i), 0, compileTestProgram(t, s.registry, tc.code), ticks, seconds)
-			queued.Context.IsWizard = true
+			makeTestWizard(queued.Context, store)
 			if err := s.runTask(queued); err != nil {
 				t.Fatalf("runTask: %v", err)
 			}

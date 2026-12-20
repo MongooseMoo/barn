@@ -470,7 +470,7 @@ func builtinCrypt(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_QUOTA)
 	}
 
-	result, errCode := cryptPasswordWithPerm(password, salt, ctx.IsWizard)
+	result, errCode := cryptPasswordWithPerm(password, salt, ctx.IsWizard())
 	if errCode != 0 {
 		return types.Err(errCode)
 	}

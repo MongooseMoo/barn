@@ -57,9 +57,6 @@ type Context struct {
 	// TaskID is the unique identifier for this task
 	TaskID int64
 
-	// IsWizard indicates if the current programmer has wizard permissions
-	IsWizard bool
-
 	// ThreadMode is the running activation's Toast-compatible background mode.
 	// set_thread_mode() changes it for that activation only: every verb call,
 	// pass(), eval(), and fork starts enabled, and the VM restores the caller's
@@ -266,4 +263,24 @@ func (ctx *Context) CheckStringLimit(length int) types.ErrorCode {
 		return types.E_QUOTA
 	}
 	return types.E_NONE
+}
+
+// IsWizard reports whether the current programmer has the wizard flag in this
+// task's view of the store. Toast's is_wizard(progr) reads the flag at every
+// check (db_objects.cc is_wizard), so a programmer whose wizard flag is
+// cleared, or who is recycled, loses wizard authority at once, even inside a
+// verb that started as a wizard. The read goes through the task's transaction,
+// so a concurrent change to the flag makes the task's commit stale.
+func (c *Context) IsWizard() bool {
+	if c == nil {
+		return false
+	}
+	txn := c.StoreTxn
+	if txn == nil {
+		if c.Store == nil {
+			return false
+		}
+		txn = c.Store.DirectTxn()
+	}
+	return txn.IsWizard(c.Programmer)
 }

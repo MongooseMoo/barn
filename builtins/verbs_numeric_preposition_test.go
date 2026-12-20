@@ -178,7 +178,6 @@ func TestSetVerbArgsNumericPrepositionAdmissionOrder(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, _ := verbMetadataTxnTestContext(t)
-			ctx.IsWizard = false
 			ctx.Programmer = tc.programmer
 			args := numericPrepositionArgs("15")
 			args[0], args[1] = types.NewObj(tc.object), types.NewStr(tc.verb)

@@ -68,10 +68,10 @@ func TestOptimisticConflictingWritersAreSerializable(t *testing.T) {
 	for k := 0; k < n; k++ {
 		tk := NewTaskFull(int64(6000+k), types.ObjID(0), compileTestProgram(t, s.registry, "return #0:bump();"), 1<<50, 1e9)
 		s.populateContextDependencies(tk.Context)
-		tk.Context.IsWizard = true
 		tk.StartTime = time.Now().Add(-time.Second)
 		tk.Done = make(chan struct{})
 		tk.ForkCreator = s
+		makeTestWizard(tk.Context, store)
 		tasks[k] = tk
 	}
 
@@ -124,8 +124,8 @@ func TestOptimisticConcurrentSuspendsNoRace(t *testing.T) {
 	for k := 0; k < n; k++ {
 		tk := NewTaskFull(int64(7000+k), types.ObjID(0), compileTestProgram(t, s.registry, "suspend(0); return 1;"), 1<<50, 1e9)
 		s.populateContextDependencies(tk.Context)
-		tk.Context.IsWizard = true
 		tk.StartTime = time.Now().Add(-time.Second)
+		makeTestWizard(tk.Context, store)
 		// Deliberately no Done channel: this probe targets the suspend-path data race,
 		// not command-completion signaling. (runTaskBatch's close(Done)-on-suspend is a
 		// separate lifecycle issue, only reachable once foreground tasks use the pool.)
@@ -182,12 +182,12 @@ func TestOptimisticDisjointLiveMutatorsDoNotCorrupt(t *testing.T) {
 		code := fmt.Sprintf("add_verb(#%d, {#3, \"rxd\", \"poked\"}, {\"this\", \"none\", \"none\"}); return verbs(#%d);", ids[k], ids[k])
 		tk := NewTaskFull(int64(6500+k), types.ObjID(3), compileTestProgram(t, s.registry, code), 1<<50, 1e9)
 		s.populateContextDependencies(tk.Context)
-		tk.Context.IsWizard = true
 		tk.Programmer = 3
 		tk.Context.Programmer = 3
 		tk.StartTime = time.Now().Add(-time.Second)
 		tk.Done = make(chan struct{})
 		tk.ForkCreator = s
+		makeTestWizard(tk.Context, store)
 		tasks[k] = tk
 	}
 
