@@ -559,6 +559,56 @@ func TestTaskStackReadsRunningTaskActivation(t *testing.T) {
 	}
 }
 
+// A recycle sweeper (Mongoose #63:kill_all_tasks) lists queued tasks, reads
+// each one's task_stack() and kills those whose frames name a recycled object.
+// A login task resumed from read() was mid-slice in $guest:new_guest, calling
+// :announce_event on #41040, a number $recycler:_create had reused in that
+// still-uncommitted attempt. The sweeper saw those live frames, judged #41040
+// recycled and killed the task, so the "guest" line it had read was never
+// answered. Toast runs one task at a time: another task only ever sees a VM
+// at its suspension point (tasks.cc find_suspended_task), so a running slice
+// shows the stack it started from.
+func TestTaskStackOfRunningSliceShowsSliceStartStack(t *testing.T) {
+	const taskID = int64(42)
+	ctx := newTaskBuiltinExecution()
+	ctx.TaskID, ctx.Programmer = 1, 2
+	ctx.IsWizard = true
+	store := dbstore.NewStore()
+	ctx.StoreTxn = store.DirectTxn()
+	manager := wireTestTaskManager(ctx)
+	manager.SetTaskRows(store)
+	target := NewTask(taskID, 2, 1000, 1)
+	target.PushFrame(types.ActivationFrame{This: 8, Programmer: 2, Verb: "login", LineNumber: 22})
+	target.SetState(task.TaskSuspended)
+	manager.RegisterTask(target)
+	defer manager.RemoveTask(taskID)
+
+	// The runtime starts the resumed slice as runTaskSliceAdmitted does:
+	// take the execution lease, then capture the retry state.
+	if !target.StartExecution() {
+		t.Fatal("StartExecution refused the suspended task")
+	}
+	target.SetExecutionActive(true)
+	_ = captureRetryContext(target)
+	// The uncommitted attempt calls further in.
+	target.PushFrame(types.ActivationFrame{This: 31, Programmer: 2, Verb: "new_guest"})
+	target.PushFrame(types.ActivationFrame{This: 41040, Programmer: 2, Verb: "announce_event"})
+
+	args := []types.Value{types.NewInt(taskID)}
+	result := callTaskBuiltin("task_stack", ctx, args)
+	if result.IsError() || result.Val.Len() != 1 || result.Val.Get(1).Get(2).Str() != "login" {
+		t.Fatalf("task_stack of a running slice = %+v, want only the slice-start frame login", result)
+	}
+
+	// Once the slice suspends and releases its lease, its new stack is published.
+	target.SetState(task.TaskSuspended)
+	target.SetExecutionActive(false)
+	result = callTaskBuiltin("task_stack", ctx, args)
+	if result.IsError() || result.Val.Len() != 3 || result.Val.Get(1).Get(2).Str() != "announce_event" {
+		t.Fatalf("task_stack after the slice suspended = %+v, want its three frames", result)
+	}
+}
+
 func TestTaskStackReadsTaskRow(t *testing.T) {
 	const taskID int64 = 42
 	args := []types.Value{types.NewInt(taskID)}

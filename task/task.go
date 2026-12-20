@@ -175,6 +175,14 @@ type State struct {
 	// the task showed while queued, and what Toast lists for it until it runs.
 	startFrame    types.ActivationFrame
 	hasStartFrame bool
+	// sliceStack is the call stack the running slice last published: its
+	// state at slice start, or at its latest split-I/O checkpoint. Another
+	// task's task_stack() reads it instead of the live frames, which belong
+	// to an attempt that has not committed. It is the retry snapshot's own
+	// copy and is never written. Valid while hasSliceStack is set, which ends
+	// with the execution lease.
+	sliceStack    []types.ActivationFrame
+	hasSliceStack bool
 	// rowVersion is the newest version of this task's store row the task has
 	// read or the scheduler has applied. A row published by another task's
 	// commit is applied only when newer, so application after the commit
@@ -527,6 +535,9 @@ func (t *State) setExecutionActiveLocked(active bool) {
 		t.clearParkedWakeLocked()
 	}
 	t.executionActive = active
+	if !active {
+		t.sliceStack, t.hasSliceStack = nil, false
+	}
 	if changed && t.settlement != nil {
 		t.settlement.TaskExecutionChanged(active, t.readier)
 	}
@@ -882,6 +893,30 @@ func (t *State) TrimCallStack(depth int) {
 		clear(t.CallStack[depth:])
 		t.CallStack = t.CallStack[:depth]
 	}
+}
+
+// PublishSliceStack records stack as what other tasks see of this task's
+// call stack while its slice runs. stack must not be modified afterwards.
+func (t *State) PublishSliceStack(stack []types.ActivationFrame) {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	t.sliceStack, t.hasSliceStack = stack, true
+}
+
+// ObservedCallStack returns a copy of the call stack another task may see. A
+// task whose slice is running shows the stack it published at the slice's
+// start (or latest checkpoint): Toast runs one task at a time, so another
+// task never observes frames of an unfinished slice (tasks.cc
+// find_suspended_task finds only suspended and reading VMs).
+func (t *State) ObservedCallStack() []types.ActivationFrame {
+	t.Mu.RLock()
+	if t.hasSliceStack {
+		stack := slices.Clone(t.sliceStack)
+		t.Mu.RUnlock()
+		return stack
+	}
+	t.Mu.RUnlock()
+	return t.GetCallStack()
 }
 
 // GetCallStack returns a copy of the call stack (thread-safe)

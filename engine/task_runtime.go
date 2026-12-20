@@ -740,6 +740,8 @@ func (s *Runtime) forkFirstRunRebuilder(t *Task, ticks int64) func() *vm.VM {
 
 func captureRetryContext(t *Task) taskRetryState {
 	saved := t.RetryStateSnapshot()
+	// Until this slice commits, other tasks see the stack as it stands here.
+	t.PublishSliceStack(saved.CallStack)
 	state := taskRetryState{
 		canRetry: true,
 		saved:    saved,

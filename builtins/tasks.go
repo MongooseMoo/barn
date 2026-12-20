@@ -523,7 +523,14 @@ func builtinTaskStack(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	// Get call stack
-	callStack := types.ExpandBuiltinFrames(t.GetCallStack())
+	// A running task shows the stack its slice started from, never frames
+	// of an attempt that has not committed.
+	callStack := t.ObservedCallStack()
+	if len(callStack) == 0 && t.GetState() == task.TaskRunning {
+		// Toast's find_suspended_task finds no task that has not suspended.
+		return types.Err(types.E_INVARG)
+	}
+	callStack = types.ExpandBuiltinFrames(callStack)
 
 	// Permission: a wizard, or the programmer of the task's current verb
 	// (Toast bf_task_stack, progr_of_cur_verb).
