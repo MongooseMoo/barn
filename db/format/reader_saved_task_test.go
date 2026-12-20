@@ -64,7 +64,7 @@ func TestReadInterruptedTaskWithoutSavedMaxStackDepth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Snapshot.ID != 41 || got.Snapshot.State != task.TaskQueued || !got.Snapshot.WakeValue.Equal(types.NewErr(types.E_INTRPT)) || got.Snapshot.VM.MaxStackDepth != 50 {
+	if got.Snapshot.ID != 41 || got.Snapshot.State != task.TaskSuspended || !got.Snapshot.WakeValue.Equal(types.NewErr(types.E_INTRPT)) || got.Snapshot.VM.MaxStackDepth != 50 {
 		t.Errorf("interrupted task fields: id=%d state=%v wake=%v depth=%d", got.Snapshot.ID, got.Snapshot.State, got.Snapshot.WakeValue, got.Snapshot.VM.MaxStackDepth)
 	}
 }

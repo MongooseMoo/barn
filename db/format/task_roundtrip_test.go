@@ -174,10 +174,10 @@ func TestTaskRoundTripRetainsQueuedAndSuspendedTasks(t *testing.T) {
 	if queued.Fork.Variables["w"].WaifIdentity() != property || suspended.VM.Frames[0].Locals[1].WaifIdentity() != property {
 		t.Fatal("WAIF shared by a property and both tasks was split by the round trip")
 	}
-	// readInterruptedTask resumes an interrupted task with E_INTRPT, so the
-	// first dump writes it as a ready suspended task.
+	// readInterruptedTask loads an interrupted task as Toast does, a task
+	// suspended until time 0 with E_INTRPT, so the first dump writes it as one.
 	interrupted := first.suspended[1]
-	if interrupted.ID != 7 || interrupted.State != task.TaskQueued || interrupted.IsInterruptedForPersistence() ||
+	if interrupted.ID != 7 || interrupted.State != task.TaskSuspended || interrupted.StartTime.Unix() != 0 || interrupted.IsInterruptedForPersistence() ||
 		!interrupted.WakeValue.Identical(types.NewErr(types.E_INTRPT)) {
 		t.Fatalf("interrupted task after first reload: id %d, state %v, wake %v", interrupted.ID, interrupted.State, interrupted.WakeValue)
 	}
