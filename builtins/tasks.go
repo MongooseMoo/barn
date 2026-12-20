@@ -244,25 +244,13 @@ func builtinSetTaskPerms(ctx *Execution, args []types.Value) types.Result {
 	// Toast compares the target against the currently running verb's programmer
 	// (RUN_ACTIV.progr), not the connected player: set_task_perms(who) is allowed
 	// when the current programmer is a wizard or who is the current programmer.
-	progIsWizard, errCode := hasObjectFlagForRead(ctx, ctx.Programmer, dbstore.FlagWizard)
-	if errCode != types.E_NONE {
-		progIsWizard = false
-	}
-	if !progIsWizard && args[0].ID() != ctx.Programmer {
+	if !ctx.IsWizard() && args[0].ID() != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 
-	// Update ctx.IsWizard() to reflect the new programmer's actual status.
-	// In Toast, the progr field determines wizard checks dynamically;
-	// Barn caches IsWizard so we must update it here. Setting the current
-	// programmer again reuses the flag just read.
-	if args[0].ID() != ctx.Programmer {
-		ctx.Programmer = args[0].ID()
-		progIsWizard, errCode = hasObjectFlagForRead(ctx, ctx.Programmer, dbstore.FlagWizard)
-		if errCode != types.E_NONE {
-			progIsWizard = false
-		}
-	}
+	// Wizard authority follows the programmer: ctx.IsWizard() reads the new
+	// programmer's flag at each later check, as Toast's is_wizard(progr) does.
+	ctx.Programmer = args[0].ID()
 
 	// Also update the current CallStack frame's Programmer so that
 	// caller_perms() reflects the new permissions (matches Toast's
