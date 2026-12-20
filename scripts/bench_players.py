@@ -45,14 +45,11 @@ password) uses that existing account instead and skips the offline step.
 
 With the control connection the script mutates the DISPOSABLE copy:
 
-  * computes the roster the Barn harness would pick: players() whose
-    .location is > #0, sorted ascending, first N;
-  * creates one fresh account per roster player through the database's own
-    $account_manager:create_account (argon2 password), sets the account's
-    players/default_player to that one player and marks the email verified,
-    so `benchp<i>` + password logs straight into player i with no menu;
-  * creates a `benchctl` account bound to a wizard OUTSIDE the roster prefix,
-    used to re-verify connected_players() after the bench logins;
+  * logs every bench connection in as a guest, as a visitor does: `guest` at
+    the username prompt ($account_login:login), which hands out a free guest
+    or makes a new one ($guest:defer, $guest:new_guest). Logins run one at a
+    time and the control login reads connected_players() after each, so the
+    run knows which guest every connection got;
   * by default applies the in-process harness's repairs to the copy. Reopen
     the sound catalog, supply #36.cloaked and reset a refusing home only
     where $player_start accepts that player. Report each repaired home.
@@ -143,7 +140,6 @@ PASSWORD_PROMPT = "Password"
 LOGGED_IN_MSG = "Welcome!"
 ACCESS_DENIED = "Access Denied"
 
-BENCH_PASSWORD = uuid.uuid4().hex
 TRACEBACK_RE = re.compile(r"^#-?\d+:\S.*\(this == #-?\d+\), line \d+")
 
 
@@ -427,23 +423,7 @@ def mongoose_login(
     tolerated when a PROXY line was sent."""
     t0 = time.monotonic()
     transcript: list[str] = []
-    proxy_sent = False
-    if proxy_mode == "immediate" and proxy_line:
-        conn.send_line(proxy_line)
-        proxy_sent = True
-        hit, seen = conn.wait_for([USERNAME_PROMPT], timeout)
-    elif proxy_mode == "auto":
-        hit, seen = conn.wait_for([USERNAME_PROMPT], banner_wait)
-        transcript += seen
-        if hit is None and proxy_line:
-            conn.send_line(proxy_line)
-            proxy_sent = True
-            hit, seen = conn.wait_for([USERNAME_PROMPT], timeout)
-    else:  # never
-        hit, seen = conn.wait_for([USERNAME_PROMPT], timeout)
-    transcript += seen
-    if hit is None:
-        raise TimeoutError(f"no username prompt for {username}: {transcript[-10:]}")
+    proxy_sent = await_username_prompt(conn, username, proxy_line, proxy_mode, banner_wait, timeout, transcript)
     conn.send_line(username)
     denials = 0
     while True:
@@ -461,6 +441,75 @@ def mongoose_login(
     if hit != LOGGED_IN_MSG:
         raise RuntimeError(f"login failed for {username}: {transcript[-10:]}")
     return LoginResult(username, proxy_sent, time.monotonic() - t0, transcript)
+
+
+def await_username_prompt(conn: LineConn, username: str, proxy_line: str | None, proxy_mode: str,
+                          banner_wait: float, timeout: float, transcript: list[str]) -> bool:
+    """Send the PROXY prelude per --proxy and wait for the username prompt.
+    Returns whether a PROXY line was sent."""
+    proxy_sent = False
+    if proxy_mode == "immediate" and proxy_line:
+        conn.send_line(proxy_line)
+        proxy_sent = True
+        hit, seen = conn.wait_for([USERNAME_PROMPT], timeout)
+    elif proxy_mode == "auto":
+        hit, seen = conn.wait_for([USERNAME_PROMPT], banner_wait)
+        transcript += seen
+        if hit is None and proxy_line:
+            conn.send_line(proxy_line)
+            proxy_sent = True
+            hit, seen = conn.wait_for([USERNAME_PROMPT], timeout)
+    else:  # never
+        hit, seen = conn.wait_for([USERNAME_PROMPT], timeout)
+    transcript += seen
+    if hit is None:
+        raise TimeoutError(f"no username prompt for {username}: {transcript[-10:]}")
+    return proxy_sent
+
+
+def create_account(ctl: Control, username: str, password: str, player: int) -> dict:
+    code = f"""
+    am = $account_manager;
+    a = am:create_account("", "{username}", "{password}");
+    a.players = {{#{player}}};
+    a.default_player = #{player};
+    a.email_verified = 1;
+    return {{a.username, a.players, a:default_player(), a.email_verified, a:validate_password("{password}")}};
+    """
+    value, body = ctl.eval(code, timeout=60.0)
+    ok = isinstance(value, list) and len(value) == 5 and int(value[2]) == player and value[4] in (1, True)
+    if not ok:
+        raise RuntimeError(f"account {username} for #{player} not usable: {value!r} {body[-5:]}")
+    return {"username": username, "player": player}
+
+
+def connected_players(ctl: "Control") -> set[int]:
+    value, _ = ctl.eval("return connected_players();")
+    if not isinstance(value, list):
+        raise RuntimeError(f"connected_players() returned {value!r}")
+    return {int(v) for v in value}
+
+
+def guest_login(conn: LineConn, ctl: "Control", proxy_line: str | None, proxy_mode: str,
+                banner_wait: float, timeout: float = 45.0) -> tuple[int, LoginResult]:
+    """Log conn in as a guest: `guest` at the username prompt. The control
+    connection names the guest: the one player that connected meanwhile.
+    On an untrusted connection the PROXY line is read as a username with an
+    inline password and refused, so the queued `guest` answers the next prompt."""
+    t0 = time.monotonic()
+    transcript: list[str] = []
+    before = connected_players(ctl)
+    proxy_sent = await_username_prompt(conn, "guest", proxy_line, proxy_mode, banner_wait, timeout, transcript)
+    conn.send_line("guest")
+    deadline = t0 + timeout
+    while time.monotonic() < deadline:
+        new = connected_players(ctl) - before
+        if len(new) > 1:
+            raise RuntimeError(f"more than one player connected during a guest login: {sorted(new)}")
+        if new:
+            return new.pop(), LoginResult("guest", proxy_sent, time.monotonic() - t0, transcript)
+        time.sleep(0.1)
+    raise TimeoutError(f"no guest connected: {transcript[-10:]}")
 
 
 def arm_bracket(conn: LineConn) -> None:
@@ -947,76 +996,6 @@ def apply_repair(ctl: Control) -> dict:
     return last or {}
 
 
-ROSTER_PAGE = 50  # players per eval; the first wizard's eval output is cut near 1000 chars
-
-
-def compute_roster(ctl: Control) -> list[dict]:
-    """Players with location > #0 (the Barn harness rule), ascending by objnum.
-    Fetched compactly ({obj, wizard} pairs, paged); names and locations are
-    filled in later only for the players the run actually uses. players() can
-    shrink between pages while the world runs, so each page clamps its range
-    to its own snapshot and entries are de-duplicated by object."""
-    count, _ = ctl.eval("return length(players());")
-    entries: dict[int, dict] = {}
-    for start in range(1, int(count) + 1, ROSTER_PAGE):
-        stop = start + ROSTER_PAGE - 1
-        code = f"""
-        r = {{}};
-        ps = players();
-        for p in ({start} <= length(ps) ? ps[{start}..min({stop}, length(ps))] | {{}})
-          loc = `p.location ! ANY => #-1';
-          if (toint(loc) > 0)
-            r = {{@r, {{p, p.wizard}}}};
-          endif
-        endfor
-        return r;
-        """
-        value, _ = ctl.eval(code, timeout=120.0)
-        if not isinstance(value, list):
-            raise RuntimeError(f"roster eval returned {value!r}")
-        for p, wiz in value:
-            entries[int(p)] = {"obj": int(p), "wizard": bool(wiz)}
-    return [entries[obj] for obj in sorted(entries)]
-
-
-def describe_players(ctl: Control, entries: list[dict]) -> None:
-    """Fill name/location/programmer for the given roster entries in place."""
-    for start in range(0, len(entries), 40):
-        chunk = entries[start : start + 40]
-        objs = ", ".join(f"#{e['obj']}" for e in chunk)
-        code = f"""
-        r = {{}};
-        for p in ({{{objs}}})
-          r = {{@r, {{p.name, `p.location ! ANY => #-1', p.programmer}}}};
-        endfor
-        return r;
-        """
-        value, _ = ctl.eval(code)
-        if not isinstance(value, list) or len(value) != len(chunk):
-            raise RuntimeError(f"describe eval returned {value!r}")
-        for e, (name, loc, prog) in zip(chunk, value):
-            e["name"], e["location"], e["programmer"] = name, int(loc), bool(prog)
-
-
-def create_account(ctl: Control, username: str, password: str, player: int) -> dict:
-    code = f"""
-    am = $account_manager;
-    a = am:create_account("", "{username}", "{password}");
-    a.players = {{#{player}}};
-    a.default_player = #{player};
-    a.email_verified = 1;
-    return {{a.username, a.players, a:default_player(), a.email_verified, a:validate_password("{password}")}};
-    """
-    value, body = ctl.eval(code, timeout=60.0)
-    ok = isinstance(value, list) and len(value) == 5 and int(value[2]) == player and value[4] in (1, True)
-    if not ok:
-        raise RuntimeError(f"account {username} for #{player} not usable: {value!r} {body[-5:]}")
-    return {"username": username, "player": player}
-
-
-# --------------------------------------------------------------------------
-# Load generation
-# --------------------------------------------------------------------------
 
 
 @dataclass
@@ -1046,7 +1025,7 @@ def pick_shape(rng: random.Random, total_weight: int) -> int:
 
 
 class BarnCompletions:
-    """One outstanding physical input per distinct roster player, no OOB polling task."""
+    """One outstanding physical input per distinct bench player, no OOB polling task."""
 
     def __init__(self, source, players: list[int]):
         if len(set(players)) != len(players):
@@ -1419,7 +1398,6 @@ def run_comparison(args: argparse.Namespace) -> int:
             "world_files_sha256": world_sha,
             "mix": run.get("mix"),
             "levels": levels,
-            "roster": [player["obj"] for player in run.get("roster", [])],
         }
         engines[engine] = {
             "exit_code": result,
@@ -1469,7 +1447,6 @@ def run_engine(args: argparse.Namespace) -> int:
     levels = sorted({int(x) for x in args.players.split(",") if x.strip()})
     if not levels:
         sys.exit("--players needs at least one level")
-    max_level = max(levels)
     supplied_login = load_login_script(args.port)
 
     # --- fixture -----------------------------------------------------------
@@ -1558,7 +1535,7 @@ def run_engine(args: argparse.Namespace) -> int:
         record["listen_after_s"] = round(t_listen, 3)
         log(f"{args.engine} listening on {server.host}:{args.port} after {t_listen:.1f}s")
 
-        # --- control session 1: repair, roster, accounts --------------------
+        # --- control session 1: probe and repair ------------------------------
         ctl, lr = connect_control(server, proxy_line, ctl_user, ctl_pass, args.proxy, args.banner_wait, "control")
         record["control_login"] = {"seconds": round(lr.seconds, 3), "proxy_sent": lr.proxy_sent}
         who, _ = ctl.eval("return {player, player.name, player.wizard, $prod(), server_version()};")
@@ -1579,24 +1556,6 @@ def run_engine(args: argparse.Namespace) -> int:
             log(f"snapshot homes refusing their players repaired: {homes[0]}")
             log(f"snapshot repair {{sound db open, registry size, handles, prod, cloaked}}: {rep.get('value')} (attempt {rep.get('attempt')})")
 
-        roster_all = compute_roster(ctl)
-        record["roster_candidates"] = len(roster_all)
-        if len(roster_all) < max_level:
-            raise RuntimeError(f"only {len(roster_all)} candidate players, need {max_level}")
-        roster = roster_all[:max_level]
-        roster_objs = {e["obj"] for e in roster}
-        ctl_wizard = next((e for e in roster_all if e["wizard"] and e["obj"] not in roster_objs), None)
-        if ctl_wizard is None:
-            raise RuntimeError("no wizard outside the roster prefix for the benchctl account")
-        describe_players(ctl, roster + [ctl_wizard])
-        record["roster"] = roster
-        log(f"roster ({len(roster_all)} candidates): " + " ".join(f"#{e['obj']}" for e in roster))
-        accounts = []
-        for i, e in enumerate(roster, start=1):
-            accounts.append(create_account(ctl, f"benchp{i}", BENCH_PASSWORD, e["obj"]))
-        create_account(ctl, "benchctl", BENCH_PASSWORD, ctl_wizard["obj"])
-        record["accounts"] = {"players": accounts, "control_wizard": ctl_wizard}
-        log(f"created {len(accounts)} bench accounts + benchctl -> #{ctl_wizard['obj']} ({ctl_wizard['name']})")
         ctl.close()
         time.sleep(1.0)
 
@@ -1607,35 +1566,32 @@ def run_engine(args: argparse.Namespace) -> int:
             log(f"=== level {active} players ===")
             bench_conns = []
             logins = []
-            for i in range(active):
-                conn = LineConn(server.host, args.port)
-                lr = mongoose_login(conn, f"benchp{i + 1}", BENCH_PASSWORD, proxy_line, args.proxy, args.banner_wait)
-                arm_bracket(conn)
-                if completed_command(conn, "look", args.cmd_timeout) is None:
-                    raise TimeoutError(f"benchp{i + 1} did not complete `look`")
-                bench_conns.append(conn)
-                logins.append({"account": f"benchp{i + 1}", "player": roster[i]["obj"],
-                               "seconds": round(lr.seconds, 3), "proxy_sent": lr.proxy_sent})
-            log(f"{active} bench connections logged in (avg {statistics.mean(l['seconds'] for l in logins):.2f}s each)")
-
-            # Verify identities from a wizard that is not in the roster.
-            ctl, _ = connect_control(server, proxy_line, "benchctl", BENCH_PASSWORD, args.proxy, args.banner_wait, "verify")
-            connected, _ = ctl.eval("return connected_players();")
-            connected_set = {int(v) for v in connected} if isinstance(connected, list) else set()
-            expected = {e["obj"] for e in roster[:active]}
-            missing = sorted(expected - connected_set)
-            extra = sorted(connected_set - expected - {ctl_wizard["obj"]})
-            ctl.close()
+            guests = []
+            ctl, _ = connect_control(server, proxy_line, ctl_user, ctl_pass, args.proxy, args.banner_wait, "guests")
+            try:
+                for i in range(active):
+                    conn = LineConn(server.host, args.port)
+                    guest, lr = guest_login(conn, ctl, proxy_line, args.proxy, args.banner_wait)
+                    arm_bracket(conn)
+                    if completed_command(conn, "look", args.cmd_timeout) is None:
+                        raise TimeoutError(f"guest #{guest} did not complete `look`")
+                    bench_conns.append(conn)
+                    guests.append(guest)
+                    logins.append({"player": guest, "seconds": round(lr.seconds, 3), "proxy_sent": lr.proxy_sent})
+                missing = sorted(set(guests) - connected_players(ctl))
+            finally:
+                ctl.close()
             if missing:
-                raise RuntimeError(f"roster players not connected after login: {missing}")
-            log(f"connected_players() covers roster (extra non-roster players: {extra})")
+                raise RuntimeError(f"guests not connected after login: {missing}")
+            log(f"{active} guests logged in (avg {statistics.mean(l['seconds'] for l in logins):.2f}s each): "
+                + " ".join(f"#{g}" for g in guests))
             time.sleep(args.settle)
 
             rngs = [random.Random(SEED_BASE + i) for i in range(active)]
             stats = [PlayerStat([ShapeStat() for _ in SHAPES]) for _ in range(active)]
             if direct:
                 with (run_dir / "logs" / "latest.jsonl").open("rb") as source:
-                    native = BarnCompletions(source, [entry["obj"] for entry in roster[:active]])
+                    native = BarnCompletions(source, guests)
                     run_window(bench_conns, rngs, stats, args.warmup, False, args.cmd_timeout, native)
                     elapsed = run_window(bench_conns, rngs, stats, args.measure, True, args.cmd_timeout, native)
                     native_outcomes.update(native.outcomes)
@@ -1664,7 +1620,6 @@ def run_engine(args: argparse.Namespace) -> int:
                 "p999_ms": round(percentile(lats, 0.999) * 1000, 2),
                 "max_ms": round(lats[-1] * 1000, 2) if lats else None,
                 "shapes": shape_rows, "logins": logins,
-                "extra_connected": extra,
                 "broken_connections": [st.broken for st in stats if st.broken],
             }
             results.append(level_result)
@@ -1751,7 +1706,7 @@ def write_report(path: Path, rec: dict) -> None:
               f"- mix: " + ", ".join(f"{m['name']} {m['weight']}" for m in rec["mix"]) +
               f"; warmup {rec['warmup_s']}s, measure {rec['measure_s']}s, seeds 0x{rec['seed_base']:X}+idx",
               f"- repair applied: {rec.get('repair')} -> {rec.get('repair_result', {}).get('value')}",
-              f"- roster: " + " ".join(f"#{e['obj']}" for e in rec.get("roster", [])), ""]
+              "- players: guests, one per connection (see each level's logins)", ""]
     if rec.get("error"):
         lines += [f"**ERROR:** {rec['error']}", ""]
     if rec.get("outcome_error"):

@@ -25,8 +25,40 @@ import threading
 import time
 from urllib.request import urlopen
 
-from bench_players import (Control, LineConn, compute_roster, create_account,
-                           mongoose_login, wait_port)
+from bench_players import Control, LineConn, create_account, mongoose_login, wait_port
+
+
+ROSTER_PAGE = 50  # players per eval; the first wizard's eval output is cut near 1000 chars
+
+
+def compute_roster(ctl: Control) -> list[dict]:
+    """Players with location > #0 (the Barn harness rule), ascending by objnum.
+    Fetched compactly ({obj, wizard} pairs, paged); names and locations are
+    filled in later only for the players the run actually uses. players() can
+    shrink between pages while the world runs, so each page clamps its range
+    to its own snapshot and entries are de-duplicated by object."""
+    count, _ = ctl.eval("return length(players());")
+    entries: dict[int, dict] = {}
+    for start in range(1, int(count) + 1, ROSTER_PAGE):
+        stop = start + ROSTER_PAGE - 1
+        code = f"""
+        r = {{}};
+        ps = players();
+        for p in ({start} <= length(ps) ? ps[{start}..min({stop}, length(ps))] | {{}})
+          loc = `p.location ! ANY => #-1';
+          if (toint(loc) > 0)
+            r = {{@r, {{p, p.wizard}}}};
+          endif
+        endfor
+        return r;
+        """
+        value, _ = ctl.eval(code, timeout=120.0)
+        if not isinstance(value, list):
+            raise RuntimeError(f"roster eval returned {value!r}")
+        for p, wiz in value:
+            entries[int(p)] = {"obj": int(p), "wizard": bool(wiz)}
+    return [entries[obj] for obj in sorted(entries)]
+
 
 
 # Each case returns a small, exact result. Exceptions never count as fast samples.
