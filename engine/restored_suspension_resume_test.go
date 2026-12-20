@@ -115,7 +115,7 @@ func TestCheckpointDoesNotReindexInterruptedReader(t *testing.T) {
 		return suspended
 	})
 	saved := reloaded.SuspendedTasks[0].Snapshot
-	if saved.State != task.TaskQueued || !saved.WakeValue.Equal(types.NewErr(types.E_INTRPT)) {
+	if saved.State != task.TaskSuspended || saved.StartTime.Unix() != 0 || !saved.WakeValue.Equal(types.NewErr(types.E_INTRPT)) {
 		t.Fatalf("interrupted reader decoded as state %v with wake %v", saved.State, saved.WakeValue)
 	}
 	store, err := reloaded.NewStoreFromDatabase()

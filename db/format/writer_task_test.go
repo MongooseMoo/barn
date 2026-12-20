@@ -319,7 +319,7 @@ func TestSuspendedVMWriterReaderPreservesReadyContinuation(t *testing.T) {
 	}
 }
 
-func TestInterruptedReadingTaskWriterReaderQueuesEIntrptContinuation(t *testing.T) {
+func TestInterruptedReadingTaskWriterReaderSuspendsEIntrptContinuation(t *testing.T) {
 	var buf bytes.Buffer
 	writer := NewWriter(&buf, store.NewStore().Snapshot())
 	writer.SetTaskSnapshots(nil, []task.Snapshot{{
@@ -382,7 +382,7 @@ func TestInterruptedReadingTaskWriterReaderQueuesEIntrptContinuation(t *testing.
 		t.Fatalf("restored interrupted task count = %d, want 1", len(database.SuspendedTasks))
 	}
 	got := database.SuspendedTasks[0].Snapshot
-	if got.ID != 29 || got.State != task.TaskQueued {
+	if got.ID != 29 || got.State != task.TaskSuspended {
 		t.Fatalf("restored task header = id %d state %v", got.ID, got.State)
 	}
 	if !got.WakeValue.Equal(types.NewErr(types.E_INTRPT)) {
@@ -396,7 +396,7 @@ func TestInterruptedReadingTaskWriterReaderQueuesEIntrptContinuation(t *testing.
 	}
 }
 
-func TestInterruptedExecTaskWriterReaderQueuesEIntrptContinuation(t *testing.T) {
+func TestInterruptedExecTaskWriterReaderSuspendsEIntrptContinuation(t *testing.T) {
 	var buf bytes.Buffer
 	writer := NewWriter(&buf, store.NewStore().Snapshot())
 	writer.SetTaskSnapshots(nil, []task.Snapshot{{
@@ -461,7 +461,7 @@ func TestInterruptedExecTaskWriterReaderQueuesEIntrptContinuation(t *testing.T) 
 		t.Fatalf("restored interrupted task count = %d, want 1", len(database.SuspendedTasks))
 	}
 	got := database.SuspendedTasks[0].Snapshot
-	if got.ID != 31 || got.State != task.TaskQueued {
+	if got.ID != 31 || got.State != task.TaskSuspended {
 		t.Fatalf("restored task header = id %d state %v", got.ID, got.State)
 	}
 	if !got.WakeValue.Equal(types.NewErr(types.E_INTRPT)) {

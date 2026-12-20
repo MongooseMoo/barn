@@ -415,12 +415,15 @@ func (database *Database) readInterruptedTask(r *bufio.Reader) (*SuspendedTask, 
 	}
 
 	root := callStack[0]
-	// The load resumes an interrupted task with E_INTRPT, so it is no longer
-	// reading: a later checkpoint writes it as a ready suspended task.
+	// Toast's read_task_queue (tasks.cc) loads an interrupted task as a
+	// suspended task with start time 0 and value E_INTRPT, so it resumes at
+	// once and is no longer reading: a later checkpoint writes it as that
+	// suspended task. A ready state would not survive a checkpoint of a
+	// Toast-form VM, whose header carries Toast's func_id 0 (writeVMHeader).
 	return &SuspendedTask{Snapshot: task.Snapshot{
 		ID:            id,
 		Owner:         root.Player,
-		State:         task.TaskQueued,
+		State:         task.TaskSuspended,
 		StartTime:     time.Unix(0, 0),
 		WakeValue:     types.NewErr(types.E_INTRPT),
 		TaskLocal:     taskLocal,
