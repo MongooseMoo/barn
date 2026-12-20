@@ -49,7 +49,7 @@ func TestConnectionOptionTransportEffects(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := task.NewContext()
-	ctx.Player, ctx.Programmer, ctx.IsWizard, ctx.Store = player, player, true, store
+	ctx.Player, ctx.Programmer, ctx.Store = player, player, store
 	execution := runtime.Session().NewExecution(ctx, nil)
 	setOption := func(name string, value types.Value, want types.ErrorCode) {
 		t.Helper()
