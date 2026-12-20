@@ -95,12 +95,6 @@ func (h *mooFileHandle) canWrite() bool {
 	return h.mode[0] == 'w' || h.mode[0] == 'a'
 }
 
-// ensureFilesRoot creates files/ for sqlite_open. The FileIO builtins never
-// create it, as Toast's do not.
-func ensureFilesRoot() error {
-	return os.MkdirAll("files", 0o755)
-}
-
 func sanitizeFilePath(path string) (string, error) {
 	if strings.TrimSpace(path) == "" {
 		return "", fmt.Errorf("empty path")

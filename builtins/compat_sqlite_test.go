@@ -469,6 +469,39 @@ func sqliteCloseAllHandles(ctx *Execution) {
 	_ = ctx.Session.Close()
 }
 
+// TestSqliteOpenWithoutFilesDirectoryFails pins Toast's bf_sqlite_open
+// (toaststunt/src/sqlite.cc:213-270): it resolves the path under files/ and
+// calls sqlite3_open, which cannot create a database in a missing directory.
+// With files/ missing every open raises E_NONE "unable to open database
+// file", and nothing creates files/ (only file_mkdir("") does,
+// src/fileio.cc:1336).
+func TestSqliteOpenWithoutFilesDirectoryFails(t *testing.T) {
+	resetSQLiteTestState(t)
+	t.Cleanup(func() { resetSQLiteTestState(t) })
+	t.Chdir(t.TempDir())
+
+	ctx := sqliteWizardCtx()
+	t.Cleanup(func() { sqliteCloseAllHandles(ctx) })
+	for attempt := 1; attempt <= 2; attempt++ {
+		res := builtinSqliteOpen(ctx, []types.Value{types.NewStr("sqlite/sound.sqlite"), types.NewInt(6)})
+		if res.Flow != types.FlowException || res.Error != types.E_NONE {
+			t.Fatalf("attempt %d: want raised E_NONE, got flow=%v err=%v val=%v", attempt, res.Flow, res.Error, res.Val)
+		}
+		if res.Val.Type() != types.TYPE_LIST || res.Val.Len() < 2 {
+			t.Fatalf("attempt %d: raise payload = %v", attempt, res.Val)
+		}
+		if msg := res.Val.Get(2); msg.Type() != types.TYPE_STR || msg.Str() != "unable to open database file" {
+			t.Fatalf("attempt %d: message = %v, want \"unable to open database file\"", attempt, res.Val)
+		}
+		if _, err := os.Stat("files"); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("attempt %d: files/ exists after a failed sqlite_open (stat err %v)", attempt, err)
+		}
+	}
+	if handles := sqliteMustList(t, sqliteMustResult(t, builtinSqliteHandles(ctx, nil))).Len(); handles != 0 {
+		t.Fatalf("failed opens left %d handles", handles)
+	}
+}
+
 // TestSqliteOpenFilePathReportedUnderFiles pins the MOO-visible path of a
 // file-backed database to Toast's file_resolve_path output: file_subdir plus
 // the caller's spelling with one leading "/" removed, forward slashes on every
@@ -479,6 +512,10 @@ func TestSqliteOpenFilePathReportedUnderFiles(t *testing.T) {
 	resetSQLiteTestState(t)
 	t.Cleanup(func() { resetSQLiteTestState(t) })
 	t.Chdir(t.TempDir())
+	// sqlite_open never creates files/ (Toast sqlite.cc:213-270).
+	if err := os.Mkdir("files", 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	ctx := sqliteWizardCtx()
 	t.Cleanup(func() { sqliteCloseAllHandles(ctx) })
@@ -513,6 +550,10 @@ func TestSqliteOpenSamePathTwiceRaisesWithExistingHandle(t *testing.T) {
 	resetSQLiteTestState(t)
 	t.Cleanup(func() { resetSQLiteTestState(t) })
 	t.Chdir(t.TempDir())
+	// sqlite_open never creates files/ (Toast sqlite.cc:213-270).
+	if err := os.Mkdir("files", 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	ctx := sqliteWizardCtx()
 	t.Cleanup(func() { sqliteCloseAllHandles(ctx) })
