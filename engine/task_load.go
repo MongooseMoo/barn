@@ -149,6 +149,11 @@ func (s *Runtime) loadSuspendedTask(saved task.Snapshot) error {
 			t.WakeTime = time.Time{}
 			t.StartTime = task.IndefiniteSuspendStartTime
 		}
+		// Toast's read_task_queue enqueues saved tasks in file order and
+		// enqueue_waiting keeps equal start times in arrival order, so the
+		// enqueue sequence keeps that order for queued_tasks(), dispatch and
+		// the next checkpoint.
+		t.SetQueueSeq(s.scheduler.queueSeq.Add(1))
 		s.taskManager.RegisterTask(t)
 	}
 	for {
