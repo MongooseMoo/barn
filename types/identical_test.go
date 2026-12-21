@@ -43,3 +43,34 @@ func TestIdentical(t *testing.T) {
 		}
 	}
 }
+
+func TestIdenticalSkipsSharedList(t *testing.T) {
+	shared := NewList(make([]Value, indexedListMinLength)).Set(1, NewInt(1))
+	if shared.n == 0 || shared.indexedList().materialized.Load() != nil {
+		t.Fatal("expected an unmaterialized indexed list")
+	}
+	if !shared.Identical(shared) {
+		t.Fatal("list differs from itself")
+	}
+	left := NewList2(shared, NewStr("a"))
+	right := NewList2(shared, NewStr("A"))
+	if left.Identical(right) {
+		t.Fatal("missed a case difference after a shared list")
+	}
+	if shared.indexedList().materialized.Load() != nil {
+		t.Fatal("comparing shared list storage materialized its elements")
+	}
+}
+
+func BenchmarkIdenticalSharedList(b *testing.B) {
+	pairs := make([]Value, 3000)
+	for i := range pairs {
+		pairs[i] = NewList2(NewInt(int64(i+1)), NewInt(0))
+	}
+	list := NewList(pairs)
+	for b.Loop() {
+		if !list.Identical(list) {
+			b.Fatal("list differs from itself")
+		}
+	}
+}
