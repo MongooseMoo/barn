@@ -464,14 +464,19 @@ func (s *scheduler) Dispatch(now time.Time, catalog []*Task, claim func(*Task) b
 			t.dispatchWait.mark(now, dispatchHeld)
 		}
 	}
-	s.orderReadyLocked(ready)
-	ready = slices.DeleteFunc(ready, func(t *Task) bool {
-		if t.behind {
-			t.dispatchWait.mark(now, dispatchHeld)
-			behind = append(behind, t)
+	if s.orderReadyLocked(ready) {
+		first := ready[:0]
+		for _, t := range ready {
+			if t.behind {
+				t.dispatchWait.mark(now, dispatchHeld)
+				behind = append(behind, t)
+			} else {
+				first = append(first, t)
+			}
 		}
-		return t.behind
-	})
+		clear(ready[len(first):])
+		ready = first
+	}
 	if s.admission != nil && !s.dispatchFullLocked() && len(ready) > 0 {
 		ready = s.dispatchAgedScanLocked(now, ready, claim, done)
 	}

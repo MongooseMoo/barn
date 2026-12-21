@@ -113,6 +113,9 @@ func (s *scheduler) takeOrderLocked(key orderKey, t *Task) {
 // leaveOrderLocked ends the turn t took and lines up the next task. It reports
 // whether there is one.
 func (s *scheduler) leaveOrderLocked(key orderKey, t *Task) bool {
+	if key == (orderKey{}) {
+		return false
+	}
 	q := s.orders[key]
 	if q == nil || q.running != t {
 		return false
@@ -154,12 +157,19 @@ func (b *backlog) offer(key orderKey, q *orderQueue) {
 
 // orderReadyLocked is for the callers that take ready tasks without a backlog.
 // It gives the tasks of each queue the places they hold in ready, first come
-// first, and marks all but the first as waiting behind another.
-func (s *scheduler) orderReadyLocked(ready []*Task) {
-	places := make(map[orderKey][]int)
+// first, and marks all but the first as waiting behind another. It reports
+// whether there are any.
+func (s *scheduler) orderReadyLocked(ready []*Task) (waiting bool) {
+	var places map[orderKey][]int
 	for i, t := range ready {
+		if t.Order() == 0 && !t.behind && t.backlogMark.order == (orderKey{}) {
+			continue // a scan can hold thousands of these
+		}
 		t.behind, t.backlogMark.hurried = false, false
 		if t.backlogMark.order = orderKeyOf(t); t.backlogMark.order != (orderKey{}) {
+			if places == nil {
+				places = make(map[orderKey][]int)
+			}
 			places[t.backlogMark.order] = append(places[t.backlogMark.order], i)
 		}
 	}
@@ -180,12 +190,14 @@ func (s *scheduler) orderReadyLocked(ready []*Task) {
 		for i, t := range tasks {
 			ready[at[i]] = t
 			t.behind = behind
+			waiting = waiting || behind
 			if !behind && !t.Held() {
 				behind = true
 				t.backlogMark.hurried = command
 			}
 		}
 	}
+	return waiting
 }
 
 // orderBatchLocked is orderReadyLocked for a caller that runs all of ready,

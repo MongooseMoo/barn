@@ -44,15 +44,11 @@ func (o Order) After(seconds float64) Order {
 	return orderOf(mix(uint64(o)) + math.Float64bits(seconds))
 }
 
-// SetOrder places a task that has not been published yet.
-func (t *State) SetOrder(o Order) { t.order = o }
+// SetOrder places t. Once t is published the caller holds Mu.
+func (t *State) SetOrder(o Order) { t.order.Store(uint64(o)) }
 
 // Order returns the order of the slice t is ready for.
-func (t *State) Order() Order {
-	t.Mu.RLock()
-	defer t.Mu.RUnlock()
-	return t.order
-}
+func (t *State) Order() Order { return Order(t.order.Load()) }
 
 // Readied returns the order of the tasks t's current slice readies, and when
 // that slice began. The task joins them if it had no order.
@@ -61,8 +57,8 @@ func (t *State) Readied() (Order, time.Time) {
 	defer t.Mu.Unlock()
 	if t.sliceOrder == 0 {
 		t.sliceOrder = NewOrder()
-		if t.order == 0 {
-			t.order = t.sliceOrder
+		if t.Order() == 0 {
+			t.SetOrder(t.sliceOrder)
 		}
 	}
 	return t.sliceOrder, t.sliceStart
