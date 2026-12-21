@@ -28,7 +28,7 @@ func backgroundAdmissionKey(t *Task) admission.Key {
 	// A command cannot resume until the first slice it readied has run.
 	// Charge that work to its programmer and preserve the command's priority
 	// until the scheduler releases the readier relation.
-	return admission.Key{Principal: int64(programmer), Class: admission.Background, Command: t.FromCommand || holdsCommand(t)}
+	return admission.Key{Principal: int64(programmer), Class: admission.Background, Command: t.FromCommand || t.backlogMark.hurried || holdsCommand(t)}
 }
 func (s *Runtime) enterInput(player types.ObjID, system bool) (*admission.Scope, error) {
 	ctx, key := s.inputAdmissionContext, inputAdmissionKey(player)

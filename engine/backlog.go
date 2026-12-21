@@ -17,8 +17,9 @@ import (
 // task. The scheduler's mutex guards it.
 type backlog struct {
 	lanes    map[admission.Key]*backlogLane
-	owners   map[types.ObjID]int // queue_info() owners of the tasks held
-	readiers map[*task.State]int // tasks held back until one here has run
+	owners   map[types.ObjID]int      // queue_info() owners of the tasks held
+	readiers map[*task.State]int      // tasks held back until one here has run
+	orders   map[orderKey]*orderQueue // also those with only a task in flight
 	size     int
 	last     int64 // sequence given to the newest arrival
 	lastAged uint64
@@ -36,8 +37,12 @@ type backlogLane struct {
 // of priority and a grant returned for want of a worker. New arrivals that went
 // ahead of it for any of those would leave it waiting for ever under load.
 type backlogMark struct {
-	lane     *backlogLane
-	exclude  any // laneOf; a change to what it reads takes the task back
+	lane     *backlogLane // nil while others of the order go first
+	in       bool         // in the backlog
+	order    orderKey
+	command  bool // counted in orderQueue.commands
+	hurried  bool // a player waits for a task behind this one
+	exclude  any  // laneOf; a change to what it reads takes the task back
 	sequence int64
 	due      uint64 // admission grants made when it took its place
 	owner    types.ObjID
@@ -50,7 +55,7 @@ type backlogMark struct {
 }
 
 func newBacklog() *backlog {
-	return &backlog{grants: func() uint64 { return 0 }, lanes: make(map[admission.Key]*backlogLane), owners: make(map[types.ObjID]int), readiers: make(map[*task.State]int)}
+	return &backlog{grants: func() uint64 { return 0 }, lanes: make(map[admission.Key]*backlogLane), orders: make(map[orderKey]*orderQueue), owners: make(map[types.ObjID]int), readiers: make(map[*task.State]int)}
 }
 
 func (l *backlogLane) position(sequence int64) int {
@@ -59,17 +64,10 @@ func (l *backlogLane) position(sequence int64) int {
 
 func (b *backlog) add(t *Task, now time.Time) {
 	mark := &t.backlogMark
-	if mark.lane != nil {
+	if mark.in {
 		return
 	}
-	key := backgroundAdmissionKey(t)
-	lane := b.lanes[key]
-	if lane == nil {
-		lane = &backlogLane{key: key}
-		b.lanes[key] = lane
-	}
-	lane.tasks = slices.Insert(lane.tasks, lane.position(mark.sequence), t)
-	mark.lane = lane
+	mark.in, mark.hurried = true, false
 	b.size++
 	if mark.owner, mark.owned = t.BackgroundQueueOwner(); mark.owned {
 		b.owners[mark.owner]++
@@ -78,6 +76,30 @@ func (b *backlog) add(t *Task, now time.Time) {
 		// blockedReadiersLocked drops the ones that finish.
 		b.readiers[mark.readier]++
 	}
+	if mark.order = orderKeyOf(t); mark.order == (orderKey{}) {
+		b.enterLane(t)
+		return
+	}
+	mark.command = backgroundAdmissionKey(t).Command
+	q := b.orders[mark.order]
+	if q == nil {
+		q = &orderQueue{}
+		b.orders[mark.order] = q
+	}
+	q.add(t)
+	b.offer(mark.order, q)
+}
+
+func (b *backlog) enterLane(t *Task) {
+	mark := &t.backlogMark
+	key := backgroundAdmissionKey(t)
+	lane := b.lanes[key]
+	if lane == nil {
+		lane = &backlogLane{key: key}
+		b.lanes[key] = lane
+	}
+	lane.tasks = slices.Insert(lane.tasks, lane.position(mark.sequence), t)
+	mark.lane = lane
 }
 
 // number gives each task without a place the next one, in the order given.
@@ -94,7 +116,7 @@ func (b *backlog) number(tasks []*Task) {
 	}
 }
 
-func (b *backlog) remove(t *Task) {
+func (b *backlog) leaveLane(t *Task) {
 	mark := &t.backlogMark
 	lane := mark.lane
 	if lane == nil {
@@ -105,7 +127,21 @@ func (b *backlog) remove(t *Task) {
 	if len(lane.tasks) == 0 {
 		delete(b.lanes, lane.key)
 	}
-	mark.lane, mark.exclude = nil, nil
+	mark.lane = nil
+}
+
+// remove takes t out. The caller offers the order it leaves to the next task,
+// unless t is about to run.
+func (b *backlog) remove(t *Task) {
+	mark := &t.backlogMark
+	if !mark.in {
+		return
+	}
+	b.leaveLane(t)
+	if q := b.orders[mark.order]; q != nil {
+		q.remove(t)
+	}
+	mark.in, mark.exclude = false, nil
 	b.size--
 	if mark.owned {
 		if b.owners[mark.owner]--; b.owners[mark.owner] == 0 {
@@ -234,6 +270,17 @@ func (b *backlog) each(controller *admission.Controller, skip, agedSkip func(adm
 	}
 }
 
+// reofferLocked lines up the next task of the order t left without running. It
+// reports whether there is one.
+func (s *scheduler) reofferLocked(t *Task) bool {
+	q := s.orders[t.backlogMark.order]
+	if q == nil {
+		return false
+	}
+	s.backlog.offer(t.backlogMark.order, q)
+	return len(q.tasks) != 0
+}
+
 // dispatchBacklogLocked is Dispatch for a scheduler whose catalog tells it
 // which tasks changed. It starts the same tasks in the same order.
 func (s *scheduler) dispatchBacklogLocked(now time.Time, claim func(*Task) bool, done func(schedulerResult)) int {
@@ -249,20 +296,30 @@ func (s *scheduler) dispatchBacklogLocked(now time.Time, claim func(*Task) bool,
 			t.dispatchWait.mark(now, dispatchHeld)
 		}
 	}
+	var canceled []*Task
 	if !s.dispatchFullLocked() {
 		s.backlog.each(s.admission, s.enoughWaitingLocked, s.hasParkedLocked, func(t *Task) bool {
 			if s.dispatchFullLocked() {
 				return false
 			}
 			lane := t.backlogMark.exclude
-			if s.heldLocked(lane) || s.yieldHeldLocked(t) || t.Held() {
+			if s.heldLocked(lane) || s.yieldHeldLocked(t) || t.Held() || s.orderHeldLocked(t) {
 				t.dispatchWait.mark(now, dispatchHeld)
 				return true
 			}
 			s.backlog.remove(t)
-			s.dispatchLocked(t, lane, claim, done)
+			if !s.dispatchLocked(t, lane, claim, done) {
+				canceled = append(canceled, t)
+			}
 			return true
 		})
+	}
+	for _, t := range canceled {
+		// The lanes must not change under each, so the next one waits for
+		// another scan.
+		if s.reofferLocked(t) && s.notify != nil {
+			s.notify()
+		}
 	}
 	if s.timesWaits() && s.dispatchFullLocked() {
 		for _, lane := range s.backlog.lanes {
@@ -271,12 +328,13 @@ func (s *scheduler) dispatchBacklogLocked(now time.Time, claim func(*Task) bool,
 	}
 	for _, t := range fresh {
 		mark := &t.backlogMark
-		if mark.lane == nil {
+		if !mark.in {
 			continue
 		}
 		if !s.index.File(t, mark.changes, mark.seenReadier, mark.readierChanges) {
 			// It changed during this scan. Look again on the next one.
 			s.backlog.remove(t)
+			s.reofferLocked(t)
 			s.pending = append(s.pending, t)
 		}
 	}
@@ -327,8 +385,9 @@ func (s *scheduler) retainLocked(tasks []*Task) {
 	for _, t := range tasks {
 		_, awaited := s.awaiting[t]
 		delete(s.awaiting, t)
-		if t.backlogMark.lane != nil {
+		if t.backlogMark.in {
 			s.backlog.remove(t)
+			s.reofferLocked(t)
 		} else if !awaited {
 			continue
 		}
@@ -345,7 +404,7 @@ func (s *scheduler) holdBlockedBacklogLocked(blocked map[*task.State]bool) {
 	}
 	var held []*Task
 	for readier := range blocked {
-		if t := s.index.unfinishedTask(readier); t != nil && t.backlogMark.lane != nil {
+		if t := s.index.unfinishedTask(readier); t != nil && t.backlogMark.in {
 			s.index.Unfile(t)
 			held = append(held, t)
 		}
@@ -364,7 +423,14 @@ func (s *scheduler) emptyBacklogLocked() {
 		tasks = append(tasks, t)
 	}
 	for _, lane := range s.backlog.lanes {
-		tasks = append(tasks, lane.tasks...)
+		for _, t := range lane.tasks {
+			if t.backlogMark.order == (orderKey{}) {
+				tasks = append(tasks, t)
+			}
+		}
+	}
+	for _, q := range s.backlog.orders {
+		tasks = append(tasks, q.tasks...)
 	}
 	for _, t := range tasks {
 		s.index.Unfile(t)
