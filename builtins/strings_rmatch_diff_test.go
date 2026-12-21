@@ -146,7 +146,7 @@ func TestRegexpFirstBytes(t *testing.T) {
 	}
 	for _, tc := range tests {
 		re := &mooRegexp{}
-		setAnchoredScanFacts(re, tc.pattern)
+		setScanFacts(re, tc.pattern, true)
 		first := re.firstBytes
 		if tc.empty {
 			if first != nil {
@@ -186,7 +186,7 @@ func TestAnchoredScanFactsMaxLen(t *testing.T) {
 	}
 	for _, tc := range tests {
 		re := &mooRegexp{}
-		setAnchoredScanFacts(re, tc.pattern)
+		setScanFacts(re, tc.pattern, true)
 		if re.maxLen != tc.want {
 			t.Errorf("maxLen(%q) = %d, want %d", tc.pattern, re.maxLen, tc.want)
 		}
