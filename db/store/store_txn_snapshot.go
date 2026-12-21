@@ -323,7 +323,7 @@ func cloneObjectNonVerbState(obj *Object) *Object {
 	clone := *obj
 	clone.parents = append([]types.ObjID(nil), obj.parents...)
 	clone.children = obj.children.clone()
-	clone.contents = obj.contents.clone()
+	clone.contents = newContents(obj.contents.clone())
 	clone.propOrder = append([]string(nil), obj.propOrder...)
 
 	clone.properties = obj.properties.clone()

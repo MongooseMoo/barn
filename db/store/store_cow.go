@@ -385,7 +385,7 @@ func (tx *StoreTxn) applyTailWrites(img *Object, w *objectWrites, ts uint64, ref
 	if w.recycle {
 		// The tombstone goes last and overrides the object's own writes; its
 		// edges on other objects were staged as their relationship deltas.
-		img.contents = orderedEdges{}
+		img.contents = objectContents{}
 		img.location = types.ObjNothing
 		img.properties = newPropTable()
 		img.recycled = true

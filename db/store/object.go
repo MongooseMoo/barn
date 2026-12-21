@@ -33,7 +33,7 @@ type Object struct {
 	children orderedEdges
 	location types.ObjID // NOT *Object
 	lastMove types.Value
-	contents orderedEdges
+	contents objectContents
 
 	// Properties and verbs
 	properties    propTable
@@ -256,7 +256,7 @@ func NewObject(id types.ObjID, owner types.ObjID) *Object {
 		owner:            owner,
 		parents:          []types.ObjID{},
 		children:         orderedEdges{flat: []types.ObjID{}},
-		contents:         orderedEdges{flat: []types.ObjID{}},
+		contents:         objectContents{orderedEdges: orderedEdges{flat: []types.ObjID{}}},
 		location:         types.ObjNothing,
 		lastMove:         types.NewEmptyMap(),
 		properties:       newPropTable(),

@@ -190,13 +190,13 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 			stampObjectRelationship(content, ts)
 		}
 	}
-	obj.contents = orderedEdges{}
+	obj.contents = objectContents{}
 
 	if obj.location != types.ObjNothing {
 		oldLoc := s.load(obj.location)
 		if validLiveObject(oldLoc) {
 			oldLoc = writable(oldLoc)
-			oldLoc.contents = oldLoc.contents.edit(contentsDelta{id: id})
+			oldLoc.contents = newContents(oldLoc.contents.edit(contentsDelta{id: id}))
 			stampObjectRelationship(oldLoc, ts)
 		}
 	}

@@ -104,16 +104,17 @@ func (tx *StoreTxn) SetObjectLocationRaw(objID types.ObjID, location types.ObjID
 // contentsEdit keeps the immutable input and output of one move together
 // with its one or two deltas. Further edits take the ordinary batch path.
 type contentsEdit struct {
-	before, after orderedEdges
-	deltas        [2]contentsDelta
+	before orderedEdges
+	after  objectContents
+	deltas [2]contentsDelta
 }
 
-func (write *objectRelationshipWrite) applyContents(live orderedEdges) orderedEdges {
+func (write *objectRelationshipWrite) applyContents(live objectContents) objectContents {
 	if p := write.prepared; p != nil && p.before.wide == live.wide &&
 		len(p.before.flat) == len(live.flat) && (len(live.flat) == 0 || &p.before.flat[0] == &live.flat[0]) {
 		return p.after
 	}
-	return live.apply(write.contentsDeltas)
+	return newContents(live.apply(write.contentsDeltas))
 }
 
 // stageContentsDelta edits the private room and records the inverse edge
@@ -122,10 +123,9 @@ func (write *objectRelationshipWrite) applyContents(live orderedEdges) orderedEd
 func (tx *StoreTxn) stageContentsDelta(room *Object, d ...contentsDelta) {
 	st := tx.ensureStage()
 	write := st.relationshipWrites[room.id]
-	before := room.contents
-	room.contents = before.apply(d)
-	// Two slice headers and two directory pointers cost the same as
-	// copying eight IDs. Small flat rooms use the plain delta slice.
+	before := room.contents.orderedEdges
+	room.contents = newContents(before.apply(d))
+	// Small flat rooms use the plain delta slice.
 	if len(write.contentsDeltas) == 0 && len(d) <= 2 && before.len() >= 8 {
 		edit := &contentsEdit{before: before, after: room.contents}
 		copy(edit.deltas[:], d)
@@ -475,13 +475,30 @@ func (tx *StoreTxn) AnonymousChildren(objID types.ObjID) ([]types.ObjID, types.E
 	return obj.anonymousChildren.ids(), types.E_NONE
 }
 
-func (tx *StoreTxn) Contents(objID types.ObjID) ([]types.ObjID, types.ErrorCode) {
+func (tx *StoreTxn) readContents(objID types.ObjID) (*objectContents, types.ErrorCode) {
 	obj := tx.object(objID)
 	if !validLiveObject(obj) {
 		return nil, types.E_INVIND
 	}
 	tx.markObjectRelationshipRead(objID, obj)
-	return obj.contents.copyIDs(), types.E_NONE
+	return &obj.contents, types.E_NONE
+}
+
+func (tx *StoreTxn) Contents(objID types.ObjID) ([]types.ObjID, types.ErrorCode) {
+	c, ec := tx.readContents(objID)
+	if ec != types.E_NONE {
+		return nil, ec
+	}
+	return c.copyIDs(), types.E_NONE
+}
+
+// ContentsValue returns the immutable MOO list for this transaction's view.
+func (tx *StoreTxn) ContentsValue(objID types.ObjID) (types.Value, types.ErrorCode) {
+	c, ec := tx.readContents(objID)
+	if ec != types.E_NONE {
+		return types.None, ec
+	}
+	return c.value(), types.E_NONE
 }
 
 func (tx *StoreTxn) Location(objID types.ObjID) (types.ObjID, types.ErrorCode) {
