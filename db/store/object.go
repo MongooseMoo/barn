@@ -43,7 +43,8 @@ type Object struct {
 	// verbIdx accelerates dispatch-time alias lookup over verbList. It is an
 	// immutable value shared by every image and clone whose verbList carries
 	// the same aliases in the same order; each site that changes verbList or a
-	// verb's names on an image calls rebuildVerbIndex. nil means "scan".
+	// verb's names on an image calls rebuildVerbIndex (extendVerbIndex for an
+	// append). nil means "scan".
 	verbIdx *verbIndex
 
 	// chparentChildren records the numbered children attached via chparent().
