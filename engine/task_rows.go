@@ -41,8 +41,9 @@ func (s *Runtime) applyTaskRows(rows []dbstore.PublishedTaskRow) {
 			readyAt := now
 			if by := s.taskManager.GetTask(row.By); by != nil && row.By != 0 {
 				readier = &by.State
-				if order, readyAt = by.Readied(); readyAt.IsZero() {
-					readyAt = now
+				var began time.Time
+				if order, began = by.Readied(); !began.IsZero() {
+					readyAt = began.Add(-1) // a clock tick can be long
 				}
 			} else {
 				if together == 0 {

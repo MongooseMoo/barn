@@ -55,7 +55,7 @@ func orderKeyOf(t *Task) orderKey {
 // becameReady records when t became ready. A task whose last slice ended only
 // to commit has not given up its turn: Toast runs on there.
 func (t *Task) becameReady(at time.Time, seq int64) {
-	if !t.keepsOrderMark {
+	if !t.keepsOrderMark && !t.backlogMark.in {
 		t.orderMark = orderMark{at, seq}
 	}
 }

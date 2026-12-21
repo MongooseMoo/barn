@@ -924,8 +924,8 @@ func (s *scheduler) readyLocked(now time.Time, catalog []*Task) []*Task {
 		if s.waitingOrderLocked(t).After(now) {
 			break
 		}
-		heap.Pop(&s.waiting)
 		t.becameReady(t.waitingMark.order, t.waitingMark.seq)
+		heap.Pop(&s.waiting) // clears the mark
 		if t.GetState() == task.TaskQueued && !seen[t.ID] {
 			if deadline := t.ReadyDeadline(now); blocked[&t.State] || deadline.IsZero() || deadline.After(now) {
 				s.pending = append(s.pending, t)

@@ -126,6 +126,8 @@ func TestTasksReadiedTogetherRunInQueueOrder(t *testing.T) {
 			suspend(0.02); for id in (ids) resume(id); endfor`, upTo(10)},
 		{"resume of delayed forks' children", `ids = {}; for i in [1..10] fork t (tofloat(i) * 0.001) suspend(); ` + work + `note(i); endfork ids = {@ids, t}; endfor
 			suspend(0.05); for id in (ids) resume(id); endfor`, upTo(10)},
+		{"resumed before forked", `ids = {}; for i in [1..5] fork t (0) suspend(); ` + work + `note(i); endfork ids = {@ids, t}; endfor
+			suspend(0.02); for i in [6..10] fork (0) ` + work + `note(i); endfork endfor for id in (ids) resume(id); endfor`, upTo(10)},
 		{"turns", `for i in [1..5] fork (0) for turn in [1..4] ` + work + `note(turn * 10 + i); suspend(0); endfor endfork endfor`,
 			[]int64{11, 12, 13, 14, 15, 21, 22, 23, 24, 25, 31, 32, 33, 34, 35, 41, 42, 43, 44, 45}},
 		{"parent and fork take turns", `fork (0) i = 1; for turn in [1..4] ` + work + `note(turn * 10 + 1); suspend(0); endfor endfork
@@ -144,6 +146,20 @@ func TestTasksReadiedTogetherRunInQueueOrder(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// barn eval and the offline checkpoint drive tasks in batches.
+func TestBatchesKeepQueueOrder(t *testing.T) {
+	store := newConflictTestStore(t)
+	addServerVerbTestObject(t, store, 2, dbstore.FlagUser|dbstore.FlagWizard|dbstore.FlagProgrammer)
+	store.DirectTxn().SetPropertyValue(0, "v", types.NewEmptyList())
+	rt := newTestRuntimeWithWorkersAndBuiltins(t, store, config.DefaultOptions(), 8)
+	out := rt.Eval(2, []string{`for i in [1..6] fork (0) for turn in [1..3] for j in [1..(12 - i) * 400] endfor
+		#0.v = {@#0.v, turn * 10 + i}; suspend(0); endfor endfork endfor suspend(0.5); return #0.v;`})
+	const want = "{11, 12, 13, 14, 15, 16, 21, 22, 23, 24, 25, 26, 31, 32, 33, 34, 35, 36}"
+	if out.Panic != nil || out.Result.Val.String() != want {
+		t.Fatalf("%+v, want %s", out, want)
 	}
 }
 
