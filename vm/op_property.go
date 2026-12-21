@@ -762,15 +762,8 @@ func getBuiltinProperty(txn *dbstore.StoreTxn, objID types.ObjID, key string) (t
 		}
 		return types.NewObj(locationID), true
 	case "contents":
-		var (
-			contentsIDs []types.ObjID
-			errCode     types.ErrorCode
-		)
-		contentsIDs, errCode = txn.Contents(objID)
-		if errCode != types.E_NONE {
-			return types.None, false
-		}
-		return types.NewList(objIDsToValues(contentsIDs)), true
+		contents, errCode := txn.ContentsValue(objID)
+		return contents, errCode == types.E_NONE
 	case "last_move":
 		var (
 			lastMove types.Value
@@ -811,14 +804,6 @@ func boolPropertyValue(txn *dbstore.StoreTxn, objID types.ObjID, flag dbstore.Ob
 		return types.NewInt(1), true
 	}
 	return types.NewInt(0), true
-}
-
-func objIDsToValues(ids []types.ObjID) []types.Value {
-	values := make([]types.Value, len(ids))
-	for i, id := range ids {
-		values[i] = types.NewObj(id)
-	}
-	return values
 }
 
 // setBuiltinProperty sets mutable server-maintained object properties.

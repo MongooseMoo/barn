@@ -418,7 +418,7 @@ func (tx *StoreTxn) RecycleObject(id types.ObjID) (handled bool, ec types.ErrorC
 	lazySet(&st.recycleWrites, id, true)
 	tx.invalidateWaifClasses()
 	m := tx.mutableObject(id)
-	m.contents = orderedEdges{}
+	m.contents = objectContents{}
 	m.location = types.ObjNothing
 	m.properties = newPropTable()
 	m.recycled = true
