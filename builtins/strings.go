@@ -1097,16 +1097,9 @@ func rmatchScan(subject string, view types.CharView, re *mooRegexp, singleByte b
 		if singleByte && re.maxLen >= 0 {
 			end = min(end, i+re.maxLen+1)
 		}
-		loc := re.FindStringSubmatchIndex(subject[i:end])
-		if loc == nil {
-			continue
+		if loc := re.findFrom(subject[:end], i); loc != nil {
+			return loc, true
 		}
-		for j, idx := range loc {
-			if idx >= 0 {
-				loc[j] += i
-			}
-		}
-		return loc, true
 	}
 	return nil, true
 }

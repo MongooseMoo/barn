@@ -217,9 +217,11 @@ type mooRegexp struct {
 	*regexp.Regexp
 	extended  *regexp2.Regexp
 	rightmost bool
-	// firstBytes, on an anchored RE2 pattern, marks every byte a match can
-	// begin with. It is nil when the pattern can match the empty string.
+	// firstBytes marks possible starts for match and rmatch. It is nil for
+	// patterns that can match empty or use Go's own literal prefix search.
 	firstBytes *[256]bool
+	// follow holds up to two mandatory rune tests after the first byte.
+	follow []syntax.Inst
 	// maxLen, on an anchored RE2 pattern, is the most characters a match can
 	// span, or -1 when that is unbounded; progLen is its program length.
 	// rmatch's bounded backward scan prices its match attempts with them.
@@ -231,7 +233,20 @@ type mooRegexp struct {
 
 func (re *mooRegexp) find(subject string) ([]int, error) {
 	if re.extended == nil {
-		return re.FindStringSubmatchIndex(subject), nil
+		start := 0
+		if re.firstBytes != nil {
+			start = re.firstCandidate(subject)
+			if start == len(subject) {
+				return nil, nil
+			}
+			// Keep the preceding rune for line, text and word assertions.
+			// It cannot itself start a match, even at a new input boundary.
+			if start > 0 {
+				_, size := utf8.DecodeLastRuneInString(subject[:start])
+				start -= size
+			}
+		}
+		return re.findFrom(subject, start), nil
 	}
 	match, err := re.extended.FindStringMatch(subject)
 	if err != nil || match == nil {
@@ -257,6 +272,50 @@ func (re *mooRegexp) find(subject string) ([]int, error) {
 		}
 	}
 	return loc, nil
+}
+
+// firstCandidate skips impossible starts. A first digit alone, for example,
+// admits every "42" in a search for three consecutive digits. Check a bounded
+// prefix so even many near misses take linear time. At a non-ASCII byte leave
+// rune decoding (including invalid UTF-8) to the full matcher.
+func (re *mooRegexp) firstCandidate(subject string) int {
+	first := re.firstBytes
+next:
+	for i := 0; i < len(subject); i++ {
+		if !first[subject[i]] {
+			continue
+		}
+		if subject[i] >= utf8.RuneSelf {
+			return i
+		}
+		for j := range re.follow {
+			k := i + 1 + j
+			if k >= len(subject) {
+				return len(subject)
+			}
+			if subject[k] >= utf8.RuneSelf {
+				return i
+			}
+			if !re.follow[j].MatchRune(rune(subject[k])) {
+				continue next
+			}
+		}
+		return i
+	}
+	return len(subject)
+}
+
+// findFrom returns capture offsets relative to the original subject.
+func (re *mooRegexp) findFrom(subject string, start int) []int {
+	loc := re.FindStringSubmatchIndex(subject[start:])
+	if start != 0 {
+		for j, idx := range loc {
+			if idx >= 0 {
+				loc[j] += start
+			}
+		}
+	}
+	return loc
 }
 
 // Inserts only prepend immutable entries and eviction drops all the heads.
@@ -373,8 +432,10 @@ func compileMOOPattern(pattern string, caseSensitive, anchored bool) regexpCache
 		pat = "\\A(?:" + pat + ")"
 	}
 	entry := compileMOORegexp(pat, extended, false)
-	if anchored && !extended && entry.err == nil {
-		setAnchoredScanFacts(entry.moo, pat)
+	if !extended && entry.err == nil {
+		if prefix, _ := entry.moo.LiteralPrefix(); anchored || prefix == "" {
+			setScanFacts(entry.moo, pat, anchored)
+		}
 	}
 	return entry
 }
@@ -414,9 +475,9 @@ func compileMOORightmostPattern(pattern string, caseSensitive bool) regexpCacheE
 	return entry
 }
 
-// setAnchoredScanFacts records on re, compiled from the anchored RE2 pattern
-// pat, the facts rmatch's backward scan uses: firstBytes, maxLen and progLen.
-func setAnchoredScanFacts(re *mooRegexp, pat string) {
+// setScanFacts shares the first-byte analysis between forward and backward
+// searches. Only rmatch needs bounds to price its anchored attempts.
+func setScanFacts(re *mooRegexp, pat string, anchored bool) {
 	re.maxLen = -1
 	parsed, err := syntax.Parse(pat, syntax.Perl)
 	if err != nil {
@@ -428,8 +489,23 @@ func setAnchoredScanFacts(re *mooRegexp, pat string) {
 		return
 	}
 	re.firstBytes = regexpFirstBytes(prog)
-	re.maxLen = regexpMaxLen(simple)
-	re.progLen = len(prog.Inst)
+	if anchored {
+		re.maxLen = regexpMaxLen(simple)
+		re.progLen = len(prog.Inst)
+		return
+	}
+	// Only consecutive rune instructions are unconditionally required.
+	// Copy them so the cache doesn't retain the whole second program.
+	inst := &prog.Inst[prog.Start]
+	if inst.Op == syntax.InstRune || inst.Op == syntax.InstRune1 {
+		for range 2 {
+			inst = &prog.Inst[inst.Out]
+			if inst.Op != syntax.InstRune {
+				break
+			}
+			re.follow = append(re.follow, *inst)
+		}
+	}
 }
 
 // regexpMaxLen returns the most characters a match of re can span, or -1
