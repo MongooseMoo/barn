@@ -588,11 +588,58 @@ func FinishRecycleLifecycle(ctx *Execution, request RecycleLifecycleRequest, hoo
 		}
 		store.NoteVerbCacheClear()
 	}
+	if result, ok := fixupRecycledOwner(ctx, objID); !ok {
+		return result
+	}
 	if hookResult.IsError() && hookResult.Error != types.E_VERBNF {
 		return hookResult
 	}
 
 	return types.Ok(types.NewInt(0))
+}
+
+// fixupRecycledOwner gives #-1 every object, verb and property slot the
+// recycled object owned, as Toast's db_fixup_owners does before
+// db_destroy_object (bf_recycle, objects.cc; SAFE_RECYCLE is on in
+// options.h). Without it a recycled player's objects stay owned by an
+// invalid id, so a later programmer with that id still controls them.
+func fixupRecycledOwner(ctx *Execution, objID types.ObjID) (types.Result, bool) {
+	tx := readTxn(ctx)
+	objects, verbs, props := tx.OwnerReferences(objID)
+	nothing := types.ObjNothing
+	for _, id := range objects {
+		if ec := tx.SetObjectOwner(id, nothing); ec != types.E_NONE {
+			return types.Err(ec), false
+		}
+	}
+	for _, ref := range props {
+		if ec := tx.SetPropertyInfo(ref.Object, ref.Name, &nothing, nil); ec != types.E_NONE {
+			return types.Err(ec), false
+		}
+	}
+	if len(verbs) == 0 {
+		return types.Result{}, true
+	}
+	// Verb metadata is written to the live store, as set_verb_info does.
+	if res, ok := beforeCoarse(ctx, "recycle"); !ok {
+		return res, false
+	}
+	tx = readTxn(ctx)
+	for _, ref := range verbs {
+		verb, ec := tx.VerbByIndex(ref.Object, ref.Index)
+		if ec != types.E_NONE {
+			return types.Err(ec), false
+		}
+		if ec := ctx.Store.SetVerbInfoByIndexWithNamesString(ref.Object, ref.Index, nothing, verb.Perms, verb.NamesString); ec != types.E_NONE {
+			return types.Err(ec), false
+		}
+		markLiveStoreMutated(ctx)
+		if ec := tx.AdoptLiveVerbs(ref.Object); ec != types.E_NONE {
+			return types.Err(ec), false
+		}
+	}
+	ctx.Store.NoteVerbCacheClear()
+	return types.Result{}, true
 }
 
 // NextRecycleExit moves one current content, or the object itself, to nothing.
