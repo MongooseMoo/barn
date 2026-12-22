@@ -4,6 +4,8 @@
 - [x] Batch eligible prepends in the VM while preserving interpreter boundaries. | Evidence: TestRegisterPrepend and TestDerivedMatchesCanonical passed under the race detector across tick budgets and quotas.
 - [x] Verify concurrent use under the race detector, scaling through 100,000 operations and both engines on the original workload. | Evidence: Three focused amd64 race runs passed in types and vm. The 386 string tests also passed. Both engines returned the expected lengths for every sample.
 - [x] Commit the follow-up locally in its own worktree. | Evidence: The implementation, tests and corpus are committed on perf/string-prepend in C:/Users/Q/code/barn-wt-prepend.
+- [ ] Push perf/string-prepend and open a pull request against master.
+- [ ] Follow the pull request checks through completion.
 
 # Goal
 
@@ -36,4 +38,4 @@ The first batch implementation slowed right appends. Building invariant chunks o
 
 ## Next step
 
-Local implementation and measurement are complete. Publication is outside this follow-up.
+Publish the follow-up for review and follow its CI results. The original issue was closed by the earlier allocation change.
