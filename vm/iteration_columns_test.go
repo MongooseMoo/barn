@@ -56,6 +56,11 @@ func TestLazyStringLoopOriginalBytesAndPositions(t *testing.T) {
 
 func TestLazyStringLoopSurvivesCheckpoint(t *testing.T) {
 	source := `s = "éa界"; out = {}; for ch, i in (s) s = ""; suspend(0); out = {@out, {ch, i}}; endfor return out;`
+	checkLazyLoopCheckpoint(t, source)
+}
+
+func checkLazyLoopCheckpoint(t *testing.T, source string) {
+	t.Helper()
 	for _, tc := range []struct {
 		name       string
 		checkpoint checkpointFunc
@@ -102,6 +107,76 @@ func BenchmarkStringLoop(b *testing.B) {
 	}
 }
 
+func BenchmarkMapLoop(b *testing.B) {
+	for _, tc := range []struct {
+		name, binding, exit string
+		loops, want         int
+	}{
+		{"break", "v", "break;", 10000, 10000},
+		{"full", "v", "", 30, 30 * 3000 * 3001 / 2},
+		{"indexed", "v, k", "", 30, 30 * 3000 * 3001 / 2},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			// Include construction and the first ordered lookup, as in #2420.
+			source := fmt.Sprintf(`m = [];
+for i in [1..3000]
+  m[i] = i;
+endfor
+x = 0;
+for i in [1..%d]
+  for %s in (m)
+    x = x + v;
+    %s
+  endfor
+endfor
+return x;`, tc.loops, tc.binding, tc.exit)
+			program, registry := compileBench(b, source)
+			store := newBenchStore(b)
+			b.ReportAllocs()
+			for b.Loop() {
+				m := NewVM(store, newTestSession(registry))
+				m.Context = task.NewContext()
+				m.Context.TicksRemaining = 1 << 30
+				m.TickLimit = 1 << 30
+				result := m.Run(program)
+				if result.Flow != types.FlowReturn || !result.Val.Equal(types.NewInt(int64(tc.want))) {
+					b.Fatalf("result = %+v, want %d", result, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestLazyMapLoopSurvivesCheckpoint(t *testing.T) {
+	source := `m = ["c" -> 3, "a" -> 1, "b" -> 2]; out = {};
+for v, k in (m)
+  m = [];
+  suspend(0);
+  out = {@out, {k, v}};
+endfor
+return out;`
+	checkLazyLoopCheckpoint(t, source)
+}
+
+func TestLazyMapLoopNestedSnapshots(t *testing.T) {
+	registry := BuildVMRegistry()
+	program, diagnostics := registry.Compiler().CompileMOO([]string{
+		"m = [3 -> 30, 1 -> 10, 2 -> 20]; out = {};",
+		"for v, k in (m)",
+		"  m[1] = k;",
+		"  for x in (m) out = {@out, {k, v, x}}; break; endfor",
+		"endfor",
+		"return out;",
+	})
+	if len(diagnostics) != 0 {
+		t.Fatal(diagnostics)
+	}
+	result := NewVM(dbstore.NewStore(), newTestSession(registry)).Run(program)
+	if result.Flow != types.FlowReturn || result.Val.String() != "{{1, 10, 1}, {2, 20, 2}, {3, 30, 3}}" {
+		t.Fatalf("nested map result = %+v", result)
+	}
+}
+
 func TestValueOnlyMapIterationRetainsKeyRoots(t *testing.T) {
 	key := types.NewWaif(0, 0)
 	input := types.NewMap([][2]types.Value{{key, types.NewInt(7)}})
@@ -128,8 +203,13 @@ func TestValueOnlyMapIterationRetainsKeyRoots(t *testing.T) {
 	}
 	roots := types.NewWaifSet(nil)
 	// Inspect the hidden iteration state itself, excluding the original args.
+	heldMap := false
 	for _, value := range frame.Locals[len(program.VarNames):] {
+		heldMap = heldMap || types.SameMapValue(value, input)
 		roots.AddReachable(value, true)
+	}
+	if !heldMap {
+		t.Fatal("loop did not retain the original map in its hidden locals")
 	}
 	if roots.Len() != 1 || !roots.Values[0].Equal(key) {
 		t.Fatalf("hidden iteration roots = %v, want map key", roots.Values)
