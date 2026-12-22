@@ -292,7 +292,7 @@ func TestRegexpCacheBoundsPatternBytes(t *testing.T) {
 	long := strings.Repeat("x", 255)
 	for i := 0; i < regexpCacheCap; i++ {
 		pattern := long + strconv.Itoa(i)
-		if _, _, err := cachedMOORightmostPattern(pattern, false); err != nil {
+		if _, err := cachedMOORightmostPattern(pattern, false); err != nil {
 			t.Fatalf("pattern %d: %v", i, err)
 		}
 		if n := regexpCacheBytesForTest(); n > regexpCacheByteCap {
@@ -306,7 +306,7 @@ func TestRegexpCacheBoundsPatternBytes(t *testing.T) {
 	resetRegexpCacheForTest()
 	huge := strings.Repeat("y", regexpCacheByteCap+1)
 	for range 2 {
-		re, _, err := cachedMOORightmostPattern(huge, false)
+		re, err := cachedMOORightmostPattern(huge, false)
 		if err != nil || re == nil {
 			t.Fatalf("pattern over the byte cap did not compile: %v", err)
 		}
