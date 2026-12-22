@@ -66,6 +66,21 @@ func TestVerbLeafParity(t *testing.T) {
 	}
 }
 
+func TestVerbLeafFinalization(t *testing.T) {
+	for _, root := range []types.Value{types.NewAnon(2), types.NewWaif(1, 1)} {
+		m, prog := leafVM(t, "return 17;", "return #0:leaf(x);")
+		m.beginProgram(prog)
+		SetLocalByName(m.CurrentFrame(), prog, "x", root)
+		got := m.ExecuteLoop()
+		if got.Flow != types.FlowReturn || got.Val.Int() != 17 || len(m.framePool) != 2 {
+			t.Fatalf("expected ordinary callee frame for %v, got %+v, frames=%d", root, got, len(m.framePool))
+		}
+		if len(m.PendingFinalizations) != 1 || !m.PendingFinalizations[0].Equal(root) {
+			t.Fatalf("pending finalizations = %v, want [%v]", m.PendingFinalizations, root)
+		}
+	}
+}
+
 func TestVerbLeafBoundaries(t *testing.T) {
 	newCall := func() (*VM, *bytecode.Program) {
 		return leafVM(t, "return args[1] + 1;", "return #0:leaf(41);")
