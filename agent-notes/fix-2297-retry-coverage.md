@@ -1,6 +1,6 @@
 <!-- codex-stop: 01a29c98-c5b8-73b2-b634-cb25aa398ffd -->
 - [x] Verify and fix the remaining issue #2297 with focused regressions. | Evidence: TestRetryKeysFromValidation failed in all four cases on master. All TestRetryKeys cases passed ten times with the race detector.
-- [ ] Publish the fix in a separate PR.
+- [x] Publish the fix in a separate PR. | Evidence: #2462 targets master and closes #2297.
 - [ ] Merge when green and confirm issue closure.
 
 # Goal
@@ -8,7 +8,9 @@ Protect retries after keyed, movement and scalar conflicts without blocking unre
 
 # State
 Live issue #2297 is the retry issue. The initial branch name followed the crossed PR references. Use the issue body for delivery. The independent publication work is #2298.
-PR #2310 fixed the unrelated waiter and crossed owner cases. db/store/store_retry_keys.go:44 still filters out map, relationship and scalar losses.
+PR #2310 fixed the unrelated waiter and crossed owner cases. The old db/store/store_retry_keys.go:44 filtered out map, relationship and scalar losses. The first PR build exposed a retry pointer through Conflicts(), changing equality for WAIF reports. Clear private hints on the existing detached copy. The unchanged TestValidationRecordsEachKindOfConflict and TestRetryKeys regressions passed five race repetitions after this correction.
+
+Initial 32-player WSL TCP results using the pinned goodput checkpoint were 3.7 and 7.1 committed/s, p99 21.02 and 11.85 s against master 2.8 and 3.3/s, p99 28.88 and 25.55 s. All four completed without failures. Resident runs had failed commands (2 and 9 on the retry branch, 5 and 1 on master). These are pre-correction measurements, not proof of the issue's absolute performance target.
 
 The original worker-starvation path has changed. engine/admission_test.go:36 holds one grant, submits four blocked tasks and checks an independent principal can dispatch with two workers. engine/admission.go:18 charges forks with a player to that player. profiles/barn/mongoose-outbound-off.conf no longer sets a one-per-programmer cap.
 

@@ -531,7 +531,13 @@ func (tx *StoreTxn) Conflicts() []ReadConflict {
 	if tx == nil || tx.meta == nil {
 		return nil
 	}
-	return slices.Clone(tx.meta.conflicts)
+	out := slices.Clone(tx.meta.conflicts)
+	// Retry hints belong to the failed attempt. Exposing a pointer into its
+	// keyed reads would retain captured values and change conflict equality.
+	for i := range out {
+		out[i].retryPart = nil
+	}
+	return out
 }
 
 // SetConflictLabel names the task tx runs for, for the census.

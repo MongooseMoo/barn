@@ -218,6 +218,11 @@ func TestRetryKeysFromValidation(t *testing.T) {
 			if ec := failed.Commit(); ec != types.E_INVARG {
 				t.Fatalf("validation = %v, want E_INVARG", ec)
 			}
+			for _, c := range failed.Conflicts() {
+				if c.retryPart != nil {
+					t.Fatal("private reservation escaped the failed attempt")
+				}
+			}
 			guard, err := failed.ReserveConflicts(t.Context(), 1, 1)
 			if guard == nil || err != nil {
 				t.Fatalf("missing reservation for %v: %v", failed.meta.conflicts, err)
