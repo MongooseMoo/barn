@@ -76,12 +76,13 @@ func (vm *VM) executeCallVerbDynamic(mode verbCallMode) error {
 		}
 		return newMooError(types.E_TYPE, "dynamic verb name must be a string")
 	}
-	return vm.executeCallVerbNamed(name, argc, nil, mode)
+	frame := vm.CurrentFrame()
+	return vm.executeCallVerbNamed(name, argc, callSiteAt(frame.Program, frame.IP-1), mode)
 }
 
 // executeCallVerbNamed takes the verb name as the string value the program
 // already holds, which becomes the callee's `verb` without a copy. site is the
-// call site of a static name, or nil.
+// instruction's call site, or nil. The runtime name is part of the lookup key.
 func (vm *VM) executeCallVerbNamed(name types.Value, argc int, site *verbCallSite, mode verbCallMode) error {
 	// Pop arguments
 	var args []types.Value
@@ -107,6 +108,10 @@ func (vm *VM) executeCallVerbNamed(name types.Value, argc int, site *verbCallSit
 		if err := vm.checkArgList(args); err != nil {
 			return err
 		}
+	}
+	if mode == runningCall && site != nil && site.leaf.Load() && objVal.Type() == types.TYPE_OBJ &&
+		vm.tryMarkedLeaf(site, objVal, name.Str(), args) {
+		return nil
 	}
 	return vm.startVerbCallResolved(objVal, name.Str(), name, args, argsList, borrowedArgs, nil, site, mode)
 }
@@ -273,11 +278,30 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 
 	// Trace nested verb calls when tracing is enabled.
 	trace.VerbCall(objID, lookupVerbName, len(args), player, callerObj)
+	// A terminal property read is committed, never speculative. On error
+	// install the full debug activation immediately after GET_PROP so the
+	// ordinary unwinder sees its exact state without repeating the read.
+	var getterErr error
+	if mode == runningCall && currentFrame.commandSource != nil && len(args) == 0 &&
+		!vm.Context.ThisValue.CouldHoldFinalizable() && !currentFrame.ThisValue.CouldHoldFinalizable() &&
+		(isWaif || thisValue.IsNone()) && verb.Perms.Has(dbstore.VerbDebug) && terminalGetter(prog) && vm.fastTick() {
+		getterErr = vm.readGetter(prog, objVal, verb.Owner)
+		if getterErr == nil {
+			if isWaif {
+				vm.collectPendingFinalizationsFromValue(objVal)
+			}
+			trace.VerbReturn(objID, lookupVerbName, vm.Peek(0).Type())
+			return nil
+		}
+	}
 	// A borrowed command environment has no finalization roots. Other
 	// environments and receivers with roots need the normal pop scan.
-	if mode == runningCall && currentFrame.commandSource != nil && !vm.Context.ThisValue.CouldHoldFinalizable() &&
+	if getterErr == nil && mode == runningCall && currentFrame.commandSource != nil && !vm.Context.ThisValue.CouldHoldFinalizable() &&
 		!objVal.CouldHoldFinalizable() && !currentFrame.ThisValue.CouldHoldFinalizable() {
-		if value, ok := vm.leafReturn(prog, objVal, args); ok {
+		if value, ok := vm.leafReturn(prog, objVal, args, defObjID, lookupVerbName); ok {
+			if site != nil && !site.leaf.Load() {
+				site.leaf.Store(true)
+			}
 			trace.VerbReturn(objID, lookupVerbName, value.Type())
 			vm.Push(value)
 			return nil
@@ -304,7 +328,11 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 	frame := vm.takeFrame()
 	frame.Program = prog
 	if borrowedArgs {
-		args, argsList = vm.ownCallArgs(frame, args)
+		if mode == runningCall && indexedArguments(prog, args) {
+			args = vm.keepArguments(frame, args)
+		} else {
+			args, argsList = vm.ownCallArgs(frame, args)
+		}
 	}
 	frame.BasePointer = vm.SP
 	frame.Locals = vm.allocLocals(prog.NumLocals)
@@ -350,7 +378,9 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 		}
 		SetLocalBySlot(frame, prog.BuiltinSlots.Verb, nameValue)
 		SetLocalBySlot(frame, prog.BuiltinSlots.Caller, callerValue)
-		setArgsLocal(frame, args, argsList)
+		if !frame.argsOnStack {
+			setArgsLocal(frame, args, argsList)
+		}
 		SetLocalBySlot(frame, prog.BuiltinSlots.Player, types.NewObj(player))
 	}
 
@@ -368,6 +398,10 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 	}
 
 	vm.pushVerbFrame(frame, verb.Owner)
+	if getterErr != nil {
+		frame.IP = 4
+		return getterErr
+	}
 
 	// Return nil — Run() loop continues executing the new frame's bytecode
 	return nil
@@ -714,15 +748,59 @@ func (vm *VM) borrowCallArgs(argc int) []types.Value {
 	return args
 }
 
+// indexedArguments only defers a scalar argument list starting with a
+// direct indexed read. A whole-list use or an observer builds the ordinary
+// immutable list. Values in the local stack must never escape by alias.
+func indexedArguments(p *bytecode.Program, args []types.Value) bool {
+	c := p.Code
+	if len(c) < 4 || c[0] != byte(bytecode.OP_GET_VAR) || int(c[1])+1 != p.BuiltinSlots.Args ||
+		!bytecode.IsImmediateInt(bytecode.OpCode(c[2])) || c[3] != byte(bytecode.OP_INDEX) {
+		return false
+	}
+	for _, v := range args {
+		if v.CouldHoldFinalizable() {
+			return false
+		}
+	}
+	return true
+}
+
+func (vm *VM) keepArguments(frame *StackFrame, args []types.Value) []types.Value {
+	frame.argsOnStack = true
+	slots := vm.allocLocals(len(args))
+	copy(slots, args)
+	return slots
+}
+
+func (frame *StackFrame) materializeArgs() {
+	if frame.argsOnStack {
+		if s := frame.Program.BuiltinSlots.Args; s != 0 && frame.Locals[s-1].IsUnbound() {
+			frame.setLocal(s-1, argumentList(frame.Args))
+		}
+	}
+}
+
+func (frame *StackFrame) copyLocals() []types.Value {
+	locals := slices.Clone(frame.Locals)
+	if frame.argsOnStack {
+		if s := frame.Program.BuiltinSlots.Args; s != 0 && locals[s-1].IsUnbound() {
+			locals[s-1] = argumentList(frame.Args)
+		}
+	}
+	return locals
+}
+
 // ownCallArgs takes custody of borrowed VM operands or a protected builtin's
 // raw arguments. Protected dispatch runs before native arity validation.
 func (vm *VM) ownCallArgs(frame *StackFrame, args []types.Value) ([]types.Value, types.Value) {
 	if frame.Program.BuiltinSlots.Args == 0 {
-		frame.argsOnStack = true
-		slots := vm.allocLocals(len(args))
-		copy(slots, args)
-		return slots, types.None
+		return vm.keepArguments(frame, args), types.None
 	}
+	list := argumentList(args)
+	return splicedArgs(list), list
+}
+
+func argumentList(args []types.Value) types.Value {
 	var list types.Value
 	switch len(args) {
 	case 0:
@@ -738,7 +816,7 @@ func (vm *VM) ownCallArgs(frame *StackFrame, args []types.Value) ([]types.Value,
 	default:
 		list = types.NewList(append([]types.Value(nil), args...))
 	}
-	return splicedArgs(list), list
+	return list
 }
 
 func (frame *StackFrame) trackVerbFinalization() {

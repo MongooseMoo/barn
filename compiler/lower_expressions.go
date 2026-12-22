@@ -449,11 +449,11 @@ func (c *lowerer) compileVerbCall(n *ir.VerbCallExpr) error {
 		c.emit(bytecode.OP_CALL_VERB_DYNAMIC)
 	} else if n.Verb != "" {
 		c.emitStaticNameOperation(bytecode.OP_CALL_VERB, bytecode.OP_CALL_VERB_WIDE, n.Verb)
-		c.callPCs = append(c.callPCs, len(c.program.Code))
 	} else {
 		return fmt.Errorf("verb call has neither static name nor dynamic expression")
 	}
 
+	c.callPCs = append(c.callPCs, len(c.program.Code))
 	c.emitByte(argc)
 
 	return nil

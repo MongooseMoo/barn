@@ -26,6 +26,7 @@ type registerLoop struct {
 	ops                []registerOp
 	stores             []registerStore
 	calls              []registerCall
+	verbs              []registerVerb
 	edit               registerOp
 }
 
@@ -55,6 +56,7 @@ const (
 	regStringAppend
 	regStringPrepend
 	regIndexSet
+	regRequireFalse
 	registerCount    = 32
 	registerCallArgs = 4
 )
@@ -63,8 +65,10 @@ const (
 // become register references. Results are single-assignment until the
 // parallel writeback at the back edge. A private accumulator can only appear
 // as the base of one terminal edit, never as another instruction's operand.
-func (l *registerLoop) derive(p *bytecode.Program, registry *builtins.Registry, pc int) bool {
-	*l = registerLoop{program: p, registry: registry, pc: pc, inputs: l.inputs[:0], ops: l.ops[:0], stores: l.stores[:0], calls: l.calls[:0]}
+func (l *registerLoop) derive(vm *VM, frame *StackFrame, pc int) bool {
+	p := frame.Program
+	registry := vm.Builtins.Registry()
+	*l = registerLoop{program: p, registry: registry, pc: pc, inputs: l.inputs[:0], ops: l.ops[:0], stores: l.stores[:0], calls: l.calls[:0], verbs: l.verbs[:0]}
 	code := p.Code
 	if len(code)-pc < 24 {
 		return false
@@ -96,7 +100,7 @@ func (l *registerLoop) derive(p *bytecode.Program, registry *builtins.Registry, 
 			ticks += bytecode.PrefixTicks(code[at])
 			at += 2
 			op = bytecode.OP_INDEX_SET
-		case bytecode.OP_CALL_BUILTIN:
+		case bytecode.OP_CALL_BUILTIN, bytecode.OP_CALL_VERB, bytecode.OP_CALL_VERB_DYNAMIC:
 			ticks += bytecode.DynamicTicks(op, code, at-1)
 		default:
 			if bytecode.TickKind(op) == bytecode.TickDynamic {
@@ -168,13 +172,14 @@ func (l *registerLoop) derive(p *bytecode.Program, registry *builtins.Registry, 
 		case bytecode.OP_SET_LOCAL, bytecode.OP_SET_VAR:
 			slot := code[at]
 			at++
-			if sp != 1 || slot == l.visible || slot == l.next || slot == l.end || int(slot) == base || int(slot) >= p.NumLocals {
+			// A computed name is saved to a compiler temporary above its receiver.
+			if sp == 0 || (sp != 1 && op != bytecode.OP_SET_LOCAL) || slot == l.visible || slot == l.next || slot == l.end || int(slot) == base || int(slot) >= p.NumLocals {
 				return false
 			}
 			// A terminal s = prefix + s uses ordinary ADD. Keep the
 			// accumulator private under the same escape checks as s + tail.
 			// Both ADD and the store have already been charged.
-			if at == stop && base < 0 && bindings[slot] != 0 && len(l.ops) > 0 {
+			if sp == 1 && at == stop && base < 0 && bindings[slot] != 0 && len(l.ops) > 0 {
 				last := l.ops[len(l.ops)-1]
 				if last.kind == fkAdd && last.dst == stack[0] && last.b == bindings[slot] {
 					l.ops = l.ops[:len(l.ops)-1]
@@ -191,11 +196,50 @@ func (l *registerLoop) derive(p *bytecode.Program, registry *builtins.Registry, 
 			if next >= registerCount {
 				return false
 			}
-			l.ops = append(l.ops, registerOp{regMove, stack[0], 0, next})
+			sp--
+			l.ops = append(l.ops, registerOp{regMove, stack[sp], 0, next})
 			current[slot] = next
 			l.stores = append(l.stores, registerStore{slot, bindings[slot], next})
 			next++
-			sp = 0
+		case bytecode.OP_CALL_VERB, bytecode.OP_CALL_VERB_DYNAMIC:
+			var name string
+			if op == bytecode.OP_CALL_VERB_DYNAMIC {
+				if sp < 1 {
+					return false
+				}
+				sp--
+				reg := stack[sp]
+				for _, op := range l.ops {
+					if op.kind == regMove && op.dst == reg {
+						reg = op.a
+						break
+					}
+				}
+				v := l.constant(reg)
+				if v.Type() != types.TYPE_STR {
+					return false
+				}
+				name = v.Str()
+			} else {
+				if code[at] == 255 || int(code[at]) >= len(p.Constants) || p.Constants[code[at]].Type() != types.TYPE_STR {
+					return false
+				}
+				name = p.Constants[code[at]].Str()
+				at++
+			}
+			argc := int(code[at])
+			if argc > registerCallArgs || sp <= argc {
+				return false
+			}
+			sp -= argc + 1
+			in := verbInliner{loop: l, vm: vm, frame: frame, next: next, ticks: ticks}
+			r, ok := in.call(callSiteAt(p, at), stack[sp], name, stack[sp+1:sp+1+argc], types.ObjNothing, 1)
+			if !ok {
+				return false
+			}
+			stack[sp], next, ticks = r, in.next, in.ticks
+			sp++
+			at++
 		case bytecode.OP_CALL_BUILTIN:
 			call := registerCall{id: int(code[at]), argc: int(code[at+1]), dst: next}
 			at += 2
@@ -279,6 +323,23 @@ func (l *registerLoop) derive(p *bytecode.Program, registry *builtins.Registry, 
 			return false
 		}
 	}
+	if len(l.verbs) != 0 {
+		// No mutable collection, builtin result, or reassigned receiver
+		// can enter the inlined expressions.
+		if len(l.calls) != 0 || l.edit.kind == regListAppend || l.edit.kind == regIndexSet {
+			return false
+		}
+		for _, st := range l.stores {
+			if int(st.slot)+1 == p.BuiltinSlots.Player {
+				return false
+			}
+			for _, v := range l.verbs {
+				if v.receiver == st.reg {
+					return false
+				}
+			}
+		}
+	}
 	l.ticks = ticks
 	return true
 }
@@ -286,7 +347,7 @@ func (l *registerLoop) derive(p *bytecode.Program, registry *builtins.Registry, 
 func (l *registerLoop) run(vm *VM, frame *StackFrame, pc int) {
 	registry := vm.Builtins.Registry()
 	if l.pc != pc || l.program != frame.Program || l.registry != registry {
-		l.derive(frame.Program, registry, pc)
+		l.derive(vm, frame, pc)
 	}
 	if l.ticks == 0 {
 		return
@@ -319,6 +380,9 @@ func (l *registerLoop) run(vm *VM, frame *StackFrame, pc int) {
 			return
 		}
 		regs[in.reg] = v
+	}
+	if len(l.verbs) != 0 && !l.admitVerbs(vm, frame, &regs) {
+		return
 	}
 	var execution *builtins.Execution
 	if len(l.calls) != 0 {
@@ -358,6 +422,12 @@ batch:
 			a, b := regs[op.a], regs[op.b]
 			if op.kind == regMove {
 				regs[op.dst] = a
+				continue
+			}
+			if op.kind == regRequireFalse {
+				if a.Truthy() {
+					break batch
+				}
 				continue
 			}
 			if !a.IsInt() || !b.IsInt() {

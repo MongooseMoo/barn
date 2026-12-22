@@ -12,6 +12,39 @@ import (
 
 // Property operations
 
+func terminalGetter(p *bytecode.Program) bool {
+	c := p.Code
+	return len(c) >= 5 && c[0] == byte(bytecode.OP_GET_VAR) && int(c[1])+1 == p.BuiltinSlots.This &&
+		c[2] == byte(bytecode.OP_GET_PROP) && c[3] != 255 && int(c[3]) < len(p.Constants) &&
+		p.Constants[c[3]].Type() == types.TYPE_STR && c[4] == byte(bytecode.OP_RETURN)
+}
+
+// Both ordinary and WAIF reads test the verb owner's permissions.
+// A whole-value read can renew the transaction, just like readPropertySite.
+func (vm *VM) readGetter(p *bytecode.Program, receiver types.Value, owner types.ObjID) error {
+	idx := int(p.Code[3])
+	name := p.Constants[idx].Str()
+	saved := vm.Context.Programmer
+	vm.Context.Programmer = owner
+	var err error
+	if receiver.Type() == types.TYPE_WAIF {
+		err = vm.readWaifField(p, idx, receiver, name)
+	} else {
+		vm.Push(receiver)
+		err = vm.executeGetPropAccessAt(name, p.BuiltinPropertyConstantKey(idx), propWhole, 3)
+	}
+	vm.Context.Programmer = saved
+	return err
+}
+
+func (vm *VM) readWaifField(p *bytecode.Program, index int, object types.Value, propName string) error {
+	if classKey := p.WaifPropertyKeys[index]; classKey != "" && len(classKey) <= 128 {
+		vm.lastWaifClassPropertyKey = classKey
+		return vm.getWaifPropKey(object, propName, classKey[1:])
+	}
+	return vm.getWaifProp(object, propName)
+}
+
 func (vm *VM) executeGetProp() error {
 	return vm.readPropertySite(nil, false)
 }
@@ -48,12 +81,7 @@ func (vm *VM) readPropertySite(site *propertyReadSite, wide bool) error {
 		// callback or transaction change ends the interval as for objects.
 		key = "" // WAIF fields are never protected built-in object slots.
 		vm.Pop()
-		if classKey := frame.Program.WaifPropertyKeys[index]; classKey != "" && len(classKey) <= 128 {
-			vm.lastWaifClassPropertyKey = classKey
-			err = vm.getWaifPropKey(object, propName, classKey[1:])
-		} else {
-			err = vm.getWaifProp(object, propName)
-		}
+		err = vm.readWaifField(frame.Program, index, object, propName)
 	} else {
 		err = vm.executeGetPropAccessAt(propName, key, propWhole, pc+1)
 	}

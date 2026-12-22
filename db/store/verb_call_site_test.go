@@ -27,6 +27,43 @@ func siteWorld(t *testing.T) *Store {
 	return s
 }
 
+func TestMarkedCallRequiresCurrentDependencies(t *testing.T) {
+	s, site := siteWorld(t), NewVerbCallSite()
+	for range 2 {
+		tx := s.BeginSnapshot(0)
+		if _, _, ok := tx.MarkedCall(site, 2, "look", false); ok || tx.verbSites != nil {
+			t.Fatal("cold probe acquired a dependency")
+		}
+		var target CallTarget
+		mustOK(t, tx.ResolveCallAt(site, 2, "look", &target))
+		if key, def, ok := tx.MarkedCall(site, 2, "look", false); !ok || key != target.Verb.CodeKey || def != target.Definer {
+			t.Fatalf("resolved target unavailable: %v %v %v", key, def, ok)
+		}
+		if _, _, ok := tx.MarkedCall(site, 2, "look", true); ok {
+			t.Fatal("parent lookup aliased ordinary call")
+		}
+		if _, _, ok := tx.MarkedCall(site, 2, "other", false); ok {
+			t.Fatal("different name reused old program")
+		}
+		mustOK(t, tx.SetVerbCode(0, "look", []string{"return 3;"}))
+		if _, _, ok := tx.MarkedCall(site, 2, "look", false); ok {
+			t.Fatal("used pre-edit observation")
+		}
+		tx.Release()
+	}
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	var target CallTarget
+	mustOK(t, tx.ResolveCallAt(site, 2, "look", &target))
+	mustOK(t, s.DirectTxn().SetVerbCode(0, "look", []string{"return 4;"}))
+	if _, _, ok := tx.MarkedCall(site, 2, "look", false); ok {
+		t.Fatal("ignored concurrent edit")
+	}
+	if tx.CommitPrefix() != types.E_INVARG || !tx.ValidationFailed() {
+		t.Fatal("lost conflict")
+	}
+}
+
 func TestLeafMemoAcrossSlices(t *testing.T) {
 	s := siteWorld(t)
 	site := NewVerbCallSite()
