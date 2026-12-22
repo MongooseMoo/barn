@@ -159,7 +159,21 @@ func sameReceiver(a, b ir.Expr) bool {
 	return false
 }
 func sameSlot(t *ir.PropertyTarget, p *ir.PropertyExpr) bool {
-	return t.Name != "" && canonicalIdentifier(t.Name) == canonicalIdentifier(p.Property) && sameReceiver(t.Object, p.Expr)
+	if !sameReceiver(t.Object, p.Expr) {
+		return false
+	}
+	if t.Name == "" {
+		return p.Property == "" && plannedName(t.NameExpr) && plannedName(p.PropertyExpr) && sameReceiver(t.NameExpr, p.PropertyExpr)
+	}
+	return canonicalIdentifier(t.Name) == canonicalIdentifier(p.Property)
+}
+
+// plannedName reports whether the computed name of x.(name) is a local, which
+// runs no code. The store finds the slot by the name each instruction pops, so
+// a local rebound between the read and the write only loses the plan.
+func plannedName(name ir.Expr) bool {
+	_, ok := name.(*ir.IdentifierExpr)
+	return ok
 }
 func (c *lowerer) planDiscarded(expr ir.Expr) *slotop.Plan {
 	a, ok := expr.(*ir.AssignExpr)
@@ -178,7 +192,7 @@ func (c *lowerer) planDiscarded(expr ir.Expr) *slotop.Plan {
 		return nil
 	}
 	t, ok := a.Target.(*ir.PropertyTarget)
-	if !ok || t.Name == "" {
+	if !ok || t.Name == "" && !plannedName(t.NameExpr) {
 		return nil
 	}
 	var base ir.Expr

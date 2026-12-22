@@ -67,12 +67,20 @@ func (vm *VM) readPropertySite(site *propertyReadSite, wide bool) error {
 }
 
 func (vm *VM) executeGetPropDynamic() error {
+	frame := vm.CurrentFrame()
+	pc := frame.IP - 1
 	propName, err := vm.popDynamicPropertyName()
 	if err != nil {
 		vm.Pop()
 		return err
 	}
-	return vm.executeGetPropAccess(propName, bytecode.IsBuiltinPropertyName(propName), propWhole)
+	builtin := bytecode.IsBuiltinPropertyName(propName)
+	if !builtin && frame.Program.PropertyUses != nil {
+		if handled, err := vm.projectedRead(pc, propName); handled {
+			return err
+		}
+	}
+	return vm.executeGetPropAccess(propName, builtin, propWhole)
 }
 
 // Toast chooses the expected type from the rejected operand's type, even
