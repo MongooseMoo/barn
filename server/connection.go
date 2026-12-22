@@ -6,6 +6,7 @@ import (
 	"net"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MongooseMoo/barn/metrics"
@@ -65,6 +66,8 @@ type Connection struct {
 	// only that input's wizard task can use the implicit connection form.
 	lastInputTaskID int64
 	inputBuffer     *transportInputBuffer
+	pause           atomic.Pointer[readerPause] // set while the reader is to stop
+	undelivered     *undeliveredInput           // owned by the reader, or by whoever paused it
 	// disconnected is closed once processDisconnect has run for this
 	// connection (hook included). Created lazily under mu.
 	disconnected chan struct{}

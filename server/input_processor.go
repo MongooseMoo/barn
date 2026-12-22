@@ -216,7 +216,11 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 	trace.Connection("NEW", conn.ID, types.ObjID(-conn.ID))
 	buffer := conn.inputBuffer
 
+	moved := false
 	defer func() {
+		if moved {
+			return
+		}
 		done := make(chan struct{})
 		p.EnqueueInput(command.InputEvent{
 			ConnID:       conn.ID,
@@ -258,6 +262,33 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 	deadlineClearer, _ := conn.transport.(interface{ clearReadDeadline() })
 	releaseBytes := buffer.release
 	commandContext := p.commandContext
+	// queue waits for room and queues one input. It returns false when the
+	// connection has closed or moved.
+	queue := func(input undeliveredInput, diagnostic *metrics.Command) bool {
+		size := len(input.Line)
+		for !buffer.acquire(p.ctx, conn.ctx, size) {
+			if p.ctx.Err() != nil || conn.ctx.Err() != nil {
+				diagnostic.FinishInput("discarded")
+				return false
+			}
+			held := input
+			if !conn.stopIfPaused(&held) {
+				moved = true
+				return false
+			}
+		}
+		p.EnqueueInput(command.InputEvent{
+			ConnID: conn.ID, Player: input.Player, Line: input.Line, IsOutOfBand: input.OutOfBand, IsBinary: input.IsBinary,
+			Diagnostic: diagnostic, ReleaseBytes: releaseBytes, ReservedBytes: size,
+		})
+		return true
+	}
+	if input := conn.undelivered; input != nil {
+		conn.undelivered = nil
+		if !queue(*input, metrics.NewCommand(conn.ID, int64(input.Player), time.Now(), commandContext)) {
+			return
+		}
+	}
 	for {
 		select {
 		case <-conn.ctx.Done():
@@ -282,6 +313,11 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 				}
 				_ = deadlineTransport.SetReadDeadline(readDeadline)
 			}
+		}
+
+		if !conn.stopIfPaused(nil) {
+			moved = true
+			return
 		}
 
 		var line string
@@ -354,15 +390,9 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 			diagnostic.FinishInput("processed")
 			continue
 		}
-		size := len(line)
-		if !buffer.acquire(p.ctx, conn.ctx, size) {
-			diagnostic.FinishInput("discarded")
+		if !queue(undeliveredInput{Player: player, Line: line, OutOfBand: isOutOfBand, IsBinary: binaryMode}, diagnostic) {
 			return
 		}
-		p.EnqueueInput(command.InputEvent{
-			ConnID: conn.ID, Player: player, Line: line, IsOutOfBand: isOutOfBand, IsBinary: binaryMode,
-			Diagnostic: diagnostic, ReleaseBytes: releaseBytes, ReservedBytes: size,
-		})
 	}
 }
 
