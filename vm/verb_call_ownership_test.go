@@ -56,7 +56,7 @@ func TestVerbArgumentsDeferredUntilObserved(t *testing.T) {
 		t.Helper()
 		machine.Push(types.NewObj(0))
 		machine.Push(types.NewInt(n))
-		if err := machine.executeCallVerbNamed(types.NewStr("ignore"), 1, nil); err != nil {
+		if err := machine.executeCallVerbNamed(types.NewStr("ignore"), 1, nil, steppedCall); err != nil {
 			t.Fatal(err)
 		}
 	}
