@@ -82,7 +82,11 @@ func BenchmarkCheckpointFixtureLoad(b *testing.B) {
 	}
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, err := LoadDatabaseReadOnly(path); err != nil {
+		database, err := LoadDatabaseReadOnly(path)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if _, err := database.NewStoreFromDatabase(); err != nil {
 			b.Fatal(err)
 		}
 	}
