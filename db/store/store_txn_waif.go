@@ -23,6 +23,7 @@ type waifTxnImage struct {
 	quotaOverflow   []string
 	value           types.Value
 	base            *types.WaifImage
+	prepared        *types.WaifImage
 	staged          map[string]types.Value
 	names           map[string]string
 	checkedClass    *waifClassDefinitions
@@ -1115,15 +1116,23 @@ func (s *Store) publishWaifLocked(image *waifTxnImage, ts uint64) {
 	s.pruneWaifHistoryLocked(floor)
 }
 
+func (image *waifTxnImage) writtenFields() map[string]bool {
+	if image.whole {
+		return nil
+	}
+	return image.fields
+}
+
 func (s *Store) recordWaifPublication(image *waifTxnImage, ts uint64) {
 	// The identity claim (or exclusive publisher) serializes this image,
 	// and the payload lock protects its history against concurrent pruning.
 	// Do not hold the shared heap lock while cloning and merging fields.
-	writes := image.fields
-	if image.whole {
-		writes = nil
+	if image.prepared != nil {
+		image.value.FinishWaifPublication()
+		image.prepared = nil
+	} else {
+		image.value.PublishWaifFields(s.waifs.domain, ts, image.staged, image.names, image.invalidClass || image.base.InvalidClass(), image.writtenFields())
 	}
-	image.value.PublishWaifFields(s.waifs.domain, ts, image.staged, image.names, image.invalidClass || image.base.InvalidClass(), writes)
 	// A boundary can carry reads of other projected fields past this commit.
 	for name := range image.projection {
 		image.observe(name)

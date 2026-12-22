@@ -10,6 +10,8 @@ const Enabled = false
 
 func Fault(string) bool                     { return false }
 func SetCommitExclusionPair(bool)           {}
+func SetStaleCut(uint64)                    {}
+func StaleCut() uint64                      { return 0 }
 func ActiveFault() string                   { return "" }
 func SetPause(func(string, []string))       {}
 func Pause(string, ...string)               {}

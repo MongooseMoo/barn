@@ -179,7 +179,8 @@ HELD_COMMAND = ["go", "test", "-tags", "elle", "./engine", "-run", "^TestElleHel
                 "-count=1", "-v", "-timeout=1m"]
 
 
-READONLY_PAIRS = ("readonly-skip-observed-retry", "readonly-allow-write")
+HELD_PAIRS = ("readonly-skip-observed-retry", "readonly-allow-write",
+              "torn-image", "fractured-dependency")
 
 
 def check_held(args):
@@ -189,14 +190,14 @@ def check_held(args):
     code, _ = run(HELD_COMMAND, args.output / "held-go.log", env)
     if code:
         errors.append(f"held scenarios: Go workload exited {code}")
-    for name in ("history-prune", "room-membership", "mixed-contention", *READONLY_PAIRS):
+    for name in ("history-prune", "room-membership", "mixed-contention", *HELD_PAIRS):
         case = args.output / name
         case.mkdir()
         record, failures = check_history(args.java, args.jar, held / f"{name}.edn", case, {
             "case": name, "model": "list-append", "fault": "", "go_command": HELD_COMMAND})
         results.append(record)
         errors.extend(failures)
-    for fault in READONLY_PAIRS:
+    for fault in HELD_PAIRS:
         case = args.output / f"fault-{fault}"
         case.mkdir()
         command = [*HELD_COMMAND[:6], f"^TestElleHeldHistories$/^{fault}$", *HELD_COMMAND[7:]]

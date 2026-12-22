@@ -146,7 +146,7 @@ func (s *ValueSizer) bytes(v Value, waifSize func(Value) (int, bool), properties
 		} else {
 			w := v.waifRep()
 			w.mu.RLock()
-			slots = maps.Clone(w.properties)
+			slots = maps.Clone(w.currentProperties())
 			w.mu.RUnlock()
 		}
 		size := waifVarOverhead

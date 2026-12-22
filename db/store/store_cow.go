@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/MongooseMoo/barn/internal/isolationprobe"
+	"github.com/MongooseMoo/barn/internal/publication"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -59,7 +60,8 @@ type objectWrites struct {
 
 	// img is the image the commit builds and publishes; old is the published
 	// image it replaces (nil for a created object).
-	img, old *Object
+	img, old    *Object
+	publication *publication.Record
 }
 
 type verbCodeWrite struct {
@@ -453,7 +455,7 @@ func (c commitImages) own(obj *Object, dropsRef bool) *Object {
 // writer staged no descendant. A descendant with no staged write joins
 // writes.joined. That walk runs before the property writes, so a staged write to
 // a descendant's slot still lands last.
-func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bool) bool {
+func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bool, parallel []slotClaim) bool {
 	s := tx.store
 	st := tx.staged
 	dirtyHolders := 0
@@ -530,6 +532,9 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 			w.old = s.load(id)
 		}
 	}
+	if parallel != nil {
+		ts = tx.publishValues(writes, ts, parallel)
+	}
 	trimNumberedHistory := s.publishObjectImages(writes, ts)
 	if tx.diag != nil {
 		tx.notePublishedObjects(writes, ts)
@@ -560,12 +565,13 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 	if verbShapeDirty {
 		s.dispatch.shapeChangeTS.Store(ts)
 	}
-	// Independent writers can finish out of order. Advance only across
-	// complete publications, so historical readers never see a partial cut.
-	if isolationprobe.Fault("commit-exclusion") {
-		s.clock.CompareAndSwap(ts-1, ts)
-	} else {
-		s.completePublication(ts)
+	if parallel == nil {
+		if isolationprobe.Fault("commit-exclusion") {
+			s.clock.Prepare().Publish(ts)
+		} else {
+			s.lastGap.Store(ts)
+			s.clock.Store(ts)
+		}
 	}
 	if !walkLive && verbShapeDirty {
 		isolationprobe.Pause("commit/verb-shape-visible")
@@ -636,8 +642,59 @@ func buildImageForVerbArgs(old *Object, target *Verb) (*Object, *Verb) {
 	return img, ownVerbAt(img, index)
 }
 
-// Publish each version chain before its live image. The clock stays at
-// the previous cut until the entire image set has been published.
+// Install every candidate before competing for a timestamp. The clock CAS
+// publishes all of them together. Until it succeeds, readers cannot inspect
+// the proposed versions, so a lost race only requires restamping the writes.
+// Claims protect the validation result and the old images throughout.
+func (tx *StoreTxn) publishValues(writes *writeSet, ts uint64, claims []slotClaim) uint64 {
+	s := tx.store
+	record := s.clock.Prepare()
+	for i := range writes.entries {
+		w := &writes.entries[i]
+		w.publication = record
+		s.dir.slot(w.id).pending.Store(w)
+		if i == 0 {
+			isolationprobe.Pause("commit/first-image")
+		}
+	}
+	for _, image := range tx.waifs {
+		if image.staged != nil {
+			image.prepared = image.value.PrepareWaifFields(s.waifs.domain, ts, image.staged, image.names, image.invalidClass || image.base.InvalidClass(), image.writtenFields(), record)
+		}
+	}
+	isolationprobe.Pause("commit/before-visible")
+	for !record.Publish(ts) {
+		ts = s.clock.Load() + 1
+		for i := range writes.entries {
+			w := &writes.entries[i]
+			w.img.propertyVersion = ts
+			for _, key := range w.props {
+				prop, _ := w.img.properties.lookup(key.name)
+				prop.version = ts
+				w.img.properties.put(key.name, prop)
+			}
+		}
+		for _, image := range tx.waifs {
+			if image.prepared != nil {
+				image.prepared.Restamp(ts, image.writtenFields())
+			}
+		}
+	}
+	isolationprobe.Pause("commit/after-visible")
+	// Earlier serialization needs the exclusive store lock. Install leases
+	// before dropping our shared lock, even if another writer advanced the clock.
+	for _, c := range claims {
+		if c.write {
+			c.slot.readThrough.Store(ts)
+		} else if !isolationprobe.Fault("value-read-lease") {
+			extendReadThrough(&c.slot.readThrough, ts)
+		}
+	}
+	return ts
+}
+
+// Link the predecessor before replacing ptr. Keep a published candidate
+// available to new readers until ptr can serve them directly.
 func (s *Store) publishObjectImages(writes *writeSet, ts uint64) bool {
 	if len(writes.entries) == 0 && len(writes.joined) == 0 {
 		return false
@@ -666,6 +723,9 @@ func (s *Store) publishObjectImages(writes *writeSet, ts uint64) bool {
 		if w.old != nil || w.created != nil {
 			record(w.old)
 			s.publishLocked(w.id, w.img)
+			if w.publication != nil {
+				s.dir.slot(w.id).pending.Store(nil)
+			}
 		}
 	}
 	for id, joined := range writes.joined {
