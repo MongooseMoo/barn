@@ -2,8 +2,10 @@ package vm
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/bytecode"
 	"github.com/MongooseMoo/barn/coverage"
 	"github.com/MongooseMoo/barn/task"
@@ -98,6 +100,17 @@ func TestDerivedMatchesCanonical(t *testing.T) {
 		{"private override", "x=0; for i in [1..70] x=x+#1.foo; if(i==25) #1.foo=17; endif endfor return x;", false},
 		{"map observation", `x=0; for i in [1..80] x=x+#0.m["k"]; if(i==25) #0.m["k"]=13; endif endfor return x;`, false},
 		{"logic and floats", "x=1.0; for i in [1..400] x = (x * 2.0 - 0.5) / 2.0; y = i > 10 && x || 0; endfor return y;", false},
+		{"builtin calls", "for i in [1..1500] x=task_id(); y=abs(-i); z=min(i,7,y); endfor return {x,y,z,i};", false},
+		{"nested builtin calls", "s=0; for i in [1..1500] s=s+length(tostr(i,abs(3-i))); endfor return {s,i};", false},
+		{"builtin call appended", "x={}; for i in [1..1500] x={@x,toobj(i)}; endfor return x;", false},
+		{"builtin list argument", "l={3,4}; for i in [1..600] x=listappend(l,i); y=is_member(i,x); endfor return {l,x,y};", false},
+		{"accumulator as argument", `s=""; for i in [1..80] a=length(s); s=s+"x"; endfor return {a,s};`, false},
+		{"builtin object reads", "for i in [1..600] x=valid(toobj(i)); y=parent(#1); z=max_object(); endfor return {x,y,z};", false},
+		{"builtin domain error", "try for i in [1..100] x=sqrt(50.0-tofloat(i)); endfor except e (ANY) return {x,i,e[1..3]}; endtry return 0;", false},
+		{"builtin type error", "a=1; b=2; try for i in [1..100] x=abs(a); a=b; b={}; endfor except e (ANY) return {x,i,e[1..3]}; endtry return 0;", false},
+		{"builtin arity error", "try for i in [1..100] x=abs(i,i); endfor except e (ANY) return {i,e[1..3]}; endtry return 0;", false},
+		{"builtin argument quota", "x=0; for i in [1..100] x=strcmp(\"" + strings.Repeat("a", builtins.MinListValueBytesLimit) + "\",\"b\"); endfor return x;", true},
+		{"negation", "a=1; b=2; for i in [1..1500] x=-a; a=b; b=1.5; endfor return x;", false},
 		{"list quota", "x={}; for i in [1..100] x={@x,i}; endfor return x;", true},
 		{"map quota", "x=[]; for i in [1..100] x[i]=i; endfor return x;", true},
 		{"string quota", `x=""; for i in [1..100] x=x+"a"; endfor return x;`, true},
@@ -177,6 +190,44 @@ func startRegisterLoop(t *testing.T, source string) (*VM, *StackFrame) {
 		}
 	}
 	return m, f
+}
+
+// A batch makes repeatable calls itself, and leaves every other builtin call
+// to the interpreter.
+func TestRegisterBuiltinCalls(t *testing.T) {
+	for _, tc := range []struct {
+		body    string
+		batched bool
+	}{
+		{"x = sin(0.5);", true},
+		{"x = max(i, 3, -i);", true},
+		{"x = server_version();", true},
+		{"x = set_task_local(i);", false},
+		{"x = ticks_left();", false},
+		{"x = all_members(i, {1, 2});", false},
+		{"x = max(1, 2, 3, 4, i);", false}, // more arguments than a call holds
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			m, f := startRegisterLoop(t, "for i in [1..6] "+tc.body+" endfor return x;")
+			var loop registerLoop
+			loop.run(m, f, f.IP)
+			if got := loop.ticks != 0 && f.Locals[loop.next].IsInt() && f.Locals[loop.next].Int() == 7; got != tc.batched {
+				t.Fatalf("batched = %v, want %v", got, tc.batched)
+			}
+		})
+	}
+}
+
+// A protected builtin goes to its #0:bf_ wrapper from a loop as from anywhere.
+func TestRegisterCallHonorsProtection(t *testing.T) {
+	m, f := startRegisterLoop(t, "for i in [1..6] x = abs(i); endfor return x;")
+	m.Context.ThisObj = 1
+	m.Context.ServerOptions = &task.PendingServerOptions{ProtectedBuiltins: map[string]bool{"abs": true}}
+	var loop registerLoop
+	loop.run(m, f, f.IP)
+	if got := f.Locals[loop.next].Int(); got != 1 {
+		t.Fatalf("batch made a protected call: cursor %d", got)
+	}
 }
 
 func TestRegisterPrepend(t *testing.T) {

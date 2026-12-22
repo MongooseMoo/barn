@@ -2149,7 +2149,7 @@ func networkDescriptors() []Descriptor {
 	return []Descriptor{
 		function("notify", Ambient, builtinNotify, 2, 4, 1, 2, -1, -1),
 		function("listeners", Ambient, builtinListeners, 0, 1, -1).withCapability(config.Network),
-		function("connected_players", Ambient, builtinConnectedPlayers, 0, 1, -1),
+		function("connected_players", Ambient, builtinConnectedPlayers, 0, 1, -1).repeatable(),
 		function("connection_name", Ambient, builtinConnectionName, 1, 2, 1, 0),
 		function("connection_name_lookup", Ambient, builtinConnectionNameLookup, 1, 2, 1, -1).withEffect(ImplementationOwned),
 		function("boot_player", Ambient, builtinBootPlayer, 1, 1, 1),

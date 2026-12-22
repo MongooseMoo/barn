@@ -939,13 +939,13 @@ func builtinValidateStringLines(ctx *Execution, args []types.Value) types.Result
 
 func listsDescriptors() []Descriptor {
 	return []Descriptor{
-		function("listappend", Ambient, builtinListappend, 2, 3, 4, -1, 0),
-		function("listinsert", Ambient, builtinListinsert, 2, 3, 4, -1, 0),
-		function("listdelete", Ambient, builtinListdelete, 2, 2, 4, 0),
-		function("listset", Ambient, builtinListset, 3, 3, 4, -1, 0),
-		function("setadd", Ambient, builtinSetadd, 2, 2, 4, -1),
-		function("setremove", Ambient, builtinSetremove, 2, 2, 4, -1),
-		function("is_member", Ambient, builtinIsMember, 2, 3, -1, -1, argFlag),
+		function("listappend", Ambient, builtinListappend, 2, 3, 4, -1, 0).repeatable(),
+		function("listinsert", Ambient, builtinListinsert, 2, 3, 4, -1, 0).repeatable(),
+		function("listdelete", Ambient, builtinListdelete, 2, 2, 4, 0).repeatable(),
+		function("listset", Ambient, builtinListset, 3, 3, 4, -1, 0).repeatable(),
+		function("setadd", Ambient, builtinSetadd, 2, 2, 4, -1).repeatable(),
+		function("setremove", Ambient, builtinSetremove, 2, 2, 4, -1).repeatable(),
+		function("is_member", Ambient, builtinIsMember, 2, 3, -1, -1, argFlag).repeatable(),
 		function("sort", Ambient, builtinSort, 1, 4, 4, 4, argFlag, argFlag),
 		function("reverse", Pure, builtinReverse, 1, 1, -1),
 		function("unique", Pure, builtinUnique, 1, 1, 4).plainArityError().hidden().withCapability(config.BarnExtensions),

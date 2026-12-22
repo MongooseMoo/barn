@@ -1632,10 +1632,10 @@ func bcryptBase64Encode(data []byte) string {
 
 func cryptoDescriptors() []Descriptor {
 	return []Descriptor{
-		function("encode_base64", Ambient, builtinEncodeBase64, 1, 2, 2, -1),
-		function("decode_base64", Ambient, builtinDecodeBase64, 1, 2, 2, -1),
-		function("encode_binary", Ambient, builtinEncodeBinary, 0, -1),
-		function("decode_binary", Ambient, builtinDecodeBinary, 1, 2, 2, -1),
+		function("encode_base64", Ambient, builtinEncodeBase64, 1, 2, 2, -1).repeatable(),
+		function("decode_base64", Ambient, builtinDecodeBase64, 1, 2, 2, -1).repeatable(),
+		function("encode_binary", Ambient, builtinEncodeBinary, 0, -1).repeatable(),
+		function("decode_binary", Ambient, builtinDecodeBinary, 1, 2, 2, -1).repeatable(),
 		function("crypt", Ambient, builtinCrypt, 1, 2, 2, 2),
 		function("string_hash", Pure, builtinStringHash, 1, 3, 2, 2, -1),
 		function("binary_hash", Pure, builtinBinaryHash, 1, 3, 2, 2, -1),

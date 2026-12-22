@@ -819,10 +819,10 @@ func builtinDisassemble(ctx *Execution, args []types.Value) types.Result {
 
 func verbsDescriptors() []Descriptor {
 	return []Descriptor{
-		function("respond_to", Ambient, builtinRespondTo, 2, 2, -1, 2),
-		function("verbs", Ambient, builtinVerbs, 1, 1, -1),
-		function("verb_info", Ambient, builtinVerbInfo, 2, 2, -1, -1),
-		function("verb_args", Ambient, builtinVerbArgs, 2, 2, -1, -1),
+		function("respond_to", Ambient, builtinRespondTo, 2, 2, -1, 2).repeatable(),
+		function("verbs", Ambient, builtinVerbs, 1, 1, -1).repeatable(),
+		function("verb_info", Ambient, builtinVerbInfo, 2, 2, -1, -1).repeatable(),
+		function("verb_args", Ambient, builtinVerbArgs, 2, 2, -1, -1).repeatable(),
 		function("verb_code", Ambient, builtinVerbCode, 2, 4, -1, -1, -1, -1),
 		function("add_verb", Ambient, builtinAddVerb, 3, 3, -1, 4, 4),
 		function("delete_verb", Ambient, builtinDeleteVerb, 2, 2, -1, -1),

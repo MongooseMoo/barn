@@ -93,8 +93,14 @@ type Descriptor struct {
 	Effect         EffectPolicy
 	Determinism    Determinism
 	LineSync       bool
-	Capability     config.Capabilities
-	unavailable    bool
+	// Repeatable marks a call that only reads: making it again, or making it
+	// and discarding the result, changes nothing a task can observe. It never
+	// suspends, pushes a frame, calls a verb or charges ticks, and does not
+	// depend on the caller's line or remaining ticks. A Pure builtin is
+	// repeatable without the mark.
+	Repeatable  bool
+	Capability  config.Capabilities
+	unavailable bool
 }
 
 // function describes ordinary public, transactional core functions. These
@@ -112,6 +118,7 @@ func (d Descriptor) withCapability(capability config.Capabilities) Descriptor {
 	return d
 }
 func (d Descriptor) hidden() Descriptor       { d.Visibility = Hidden; return d }
+func (d Descriptor) repeatable() Descriptor   { d.Repeatable = true; return d }
 func (d Descriptor) withLineSync() Descriptor { d.LineSync = true; return d }
 func (d Descriptor) plainArityError() Descriptor {
 	sig := cloneSignature(d.Signature)

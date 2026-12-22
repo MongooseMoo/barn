@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/bytecode"
 	"github.com/MongooseMoo/barn/types"
 )
@@ -16,6 +17,7 @@ import (
 // containing a tick limit, preemption point, native error or quota failure.
 type registerLoop struct {
 	program            *bytecode.Program
+	registry           *builtins.Registry
 	pc                 int
 	ticks              int64
 	next, end, visible byte
@@ -23,6 +25,7 @@ type registerLoop struct {
 	inputs             []registerInput
 	ops                []registerOp
 	stores             []registerStore
+	calls              []registerCall
 	edit               registerOp
 }
 
@@ -35,21 +38,33 @@ type registerInput struct {
 type registerOp struct{ kind, a, b, dst byte }
 type registerStore struct{ slot, reg, src byte }
 
+// registerCall is a call of a repeatable builtin: one that only reads, so a
+// declined iteration may make it again. Its op's dst is the index in calls.
+type registerCall struct {
+	id   int
+	argc int
+	dst  byte
+	args [registerCallArgs]byte
+	// admitted holds for the current batch only.
+	admitted builtins.RepeatableCall
+}
+
 const (
 	regMove = 128 + iota
 	regListAppend
 	regStringAppend
 	regStringPrepend
 	regIndexSet
-	registerCount = 32
+	registerCount    = 32
+	registerCallArgs = 4
 )
 
 // Reserve register zero for the visible range variable. Loads and DUP
 // become register references. Results are single-assignment until the
 // parallel writeback at the back edge. A private accumulator can only appear
 // as the base of one terminal edit, never as another instruction's operand.
-func (l *registerLoop) derive(p *bytecode.Program, pc int) bool {
-	*l = registerLoop{program: p, pc: pc, inputs: l.inputs[:0], ops: l.ops[:0], stores: l.stores[:0]}
+func (l *registerLoop) derive(p *bytecode.Program, registry *builtins.Registry, pc int) bool {
+	*l = registerLoop{program: p, registry: registry, pc: pc, inputs: l.inputs[:0], ops: l.ops[:0], stores: l.stores[:0], calls: l.calls[:0]}
 	code := p.Code
 	if len(code)-pc < 24 {
 		return false
@@ -73,14 +88,17 @@ func (l *registerLoop) derive(p *bytecode.Program, pc int) bool {
 		}
 		op := bytecode.OpCode(code[at])
 		at++
-		if op == bytecode.OP_TICKS {
+		switch op {
+		case bytecode.OP_TICKS:
 			if at+2 >= stop || bytecode.OpCode(code[at+1]) != bytecode.OP_INDEX_SET {
 				return false
 			}
 			ticks += bytecode.PrefixTicks(code[at])
 			at += 2
 			op = bytecode.OP_INDEX_SET
-		} else {
+		case bytecode.OP_CALL_BUILTIN:
+			ticks += bytecode.DynamicTicks(op, code, at-1)
+		default:
 			if bytecode.TickKind(op) == bytecode.TickDynamic {
 				return false
 			}
@@ -178,6 +196,31 @@ func (l *registerLoop) derive(p *bytecode.Program, pc int) bool {
 			l.stores = append(l.stores, registerStore{slot, bindings[slot], next})
 			next++
 			sp = 0
+		case bytecode.OP_CALL_BUILTIN:
+			call := registerCall{id: int(code[at]), argc: int(code[at+1]), dst: next}
+			at += 2
+			if call.argc > registerCallArgs || sp < call.argc || !registry.RepeatableByID(call.id) {
+				return false
+			}
+			sp -= call.argc
+			copy(call.args[:], stack[sp:sp+call.argc])
+			l.ops = append(l.ops, registerOp{kind: fkCallBuiltin, dst: byte(len(l.calls))})
+			l.calls = append(l.calls, call)
+			stack[sp] = next
+			next++
+			sp++
+		case bytecode.OP_CHECK_ARGS:
+			// The call checks its whole argument list. When that is over the
+			// limit the iteration declines, and this check runs in its place.
+			at++
+		case bytecode.OP_NEG:
+			if sp < 1 || next >= registerCount-1 {
+				return false
+			}
+			l.inputs = append(l.inputs, registerInput{slot: -1, value: types.NewInt(0), reg: next})
+			l.ops = append(l.ops, registerOp{fkSub, next, stack[sp-1], next + 1})
+			stack[sp-1] = next + 1
+			next += 2
 		case bytecode.OP_ADD, bytecode.OP_SUB, bytecode.OP_MUL, bytecode.OP_DIV, bytecode.OP_MOD,
 			bytecode.OP_BITAND, bytecode.OP_BITOR, bytecode.OP_BITXOR,
 			bytecode.OP_LT, bytecode.OP_GT, bytecode.OP_EQ, bytecode.OP_NE, bytecode.OP_LE, bytecode.OP_GE:
@@ -216,8 +259,15 @@ func (l *registerLoop) derive(p *bytecode.Program, pc int) bool {
 	}
 	if l.edit.kind != 0 {
 		for _, op := range l.ops {
-			if op.a == bindings[l.edit.dst] || op.b == bindings[l.edit.dst] {
+			if op.kind != fkCallBuiltin && (op.a == bindings[l.edit.dst] || op.b == bindings[l.edit.dst]) {
 				return false
+			}
+		}
+		for _, call := range l.calls {
+			for _, arg := range call.args[:call.argc] {
+				if bindings[l.edit.dst] != 0 && arg == bindings[l.edit.dst] {
+					return false
+				}
 			}
 		}
 		for _, st := range l.stores {
@@ -234,8 +284,9 @@ func (l *registerLoop) derive(p *bytecode.Program, pc int) bool {
 }
 
 func (l *registerLoop) run(vm *VM, frame *StackFrame, pc int) {
-	if l.pc != pc || l.program != frame.Program {
-		l.derive(frame.Program, pc)
+	registry := vm.Builtins.Registry()
+	if l.pc != pc || l.program != frame.Program || l.registry != registry {
+		l.derive(frame.Program, registry, pc)
 	}
 	if l.ticks == 0 {
 		return
@@ -268,6 +319,12 @@ func (l *registerLoop) run(vm *VM, frame *StackFrame, pc int) {
 			return
 		}
 		regs[in.reg] = v
+	}
+	var execution *builtins.Execution
+	if len(l.calls) != 0 {
+		if execution = l.admitCalls(vm, frame, pc); execution == nil {
+			return
+		}
 	}
 	var edit localEdit
 	count := budget / l.ticks
@@ -313,10 +370,15 @@ batch:
 				continue
 			}
 			r, ok := intBinary(op.kind, a.Int(), b.Int())
-			if !ok {
+			if ok {
+				regs[op.dst] = types.NewInt(r)
+				continue
+			}
+			// A call's operands name the cursor, an integer, so that testing
+			// for one costs the arithmetic above nothing.
+			if op.kind != fkCallBuiltin || !l.call(vm, execution, &l.calls[op.dst], &regs) {
 				break batch
 			}
-			regs[op.dst] = types.NewInt(r)
 		}
 		if l.edit.kind != 0 && !edit.update(vm, regs[l.edit.a], regs[l.edit.b]) {
 			break
@@ -339,6 +401,52 @@ batch:
 		// Return the reservation even if the first suffix value failed.
 		edit.list.Freeze()
 	}
+}
+
+// admitCalls prepares a batch's builtin calls, or returns nil when the
+// interpreter must make them. The frame's IP is stored as it is before an
+// interpreted call.
+func (l *registerLoop) admitCalls(vm *VM, frame *StackFrame, pc int) *builtins.Execution {
+	ctx := vm.Context
+	if ctx == nil || ctx.BuiltinTicksConsumed != 0 || ctx.ConflictRetryRequested || !vm.acceptsBuiltinLayout(frame) {
+		return nil
+	}
+	execution := vm.builtinExecution()
+	for i := range l.calls {
+		call := &l.calls[i]
+		var ok bool
+		if call.admitted, ok = vm.Builtins.AdmitRepeatable(call.id, call.argc, execution); !ok {
+			return nil
+		}
+	}
+	// The arguments borrow the stack above SP, as an interpreted call's do.
+	for len(vm.Stack) < vm.SP+registerCallArgs {
+		vm.Stack = append(vm.Stack, types.None)
+	}
+	frame.IP = pc
+	return execution
+}
+
+// call makes one admitted call and keeps its value in regs. It answers false,
+// with nothing kept, for every outcome other than an ordinary value: refused
+// or oversized arguments, an error, or a value the collector tracks. The
+// interpreter then makes the call again and handles that outcome. Out of line,
+// so the loop around it stays as tight as one without calls.
+//
+//go:noinline
+func (l *registerLoop) call(vm *VM, execution *builtins.Execution, call *registerCall, regs *[registerCount]types.Value) bool {
+	args := vm.Stack[vm.SP : vm.SP+call.argc : vm.SP+call.argc]
+	for i := range args {
+		args[i] = regs[call.args[i]&(registerCount-1)]
+	}
+	if len(args) < 2 || vm.checkArgList(args) == nil {
+		if value, ok := call.admitted.Call(execution, args); ok && !value.MayHoldFinalizable() {
+			regs[call.dst&(registerCount-1)] = value
+			return true
+		}
+	}
+	l.typeFailed = true
+	return false
 }
 
 // Use the interpreter's equality and ordering rules, including numeric
