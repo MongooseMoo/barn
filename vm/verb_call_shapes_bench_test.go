@@ -33,6 +33,9 @@ func BenchmarkVerbCallShapes(b *testing.B) {
 		{1, "branch", "if (args[1] < 0) return 0; endif return args[1];"},
 		{1, ":waif", "return this.foo;"},
 		{1, "poly", "return 2;"},
+		{1, "getter", "return this.benchprop;"},
+		{1, "outer", "return this:v2(args[1], 1) + 2;"},
+		{1, "ordinary", "a = args[1]; return a + 1;"},
 		{2, "poly", "return 3;"},
 		{1, "v1", "return args[1];"},
 		{1, "v2", "return args[1] + args[2];"},
@@ -58,6 +61,10 @@ func BenchmarkVerbCallShapes(b *testing.B) {
 		want       int64
 	}{
 		{"zero", "#1:v0()", 0},
+		{"computed", `#1:("v1")(i)`, 100000},
+		{"getter", "#1:getter()", 42},
+		{"outer", "#1:outer(i)", 100003},
+		{"ordinary", "#1:ordinary(i)", 100001},
 		{"unused", "#1:unused(i, 1)", 17},
 		{"nested_command", "#1:with_command()", 17},
 		{"nested_score", "#1:total(i)", 300018},
