@@ -7,6 +7,7 @@ import (
 	"iter"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/MongooseMoo/barn/types"
@@ -63,6 +64,8 @@ func (s *propState) editor() *propEdit {
 type propShape struct {
 	keys  []string
 	index map[string]int32
+	// hash is the hash of keys under the seed of the pool that made the shape.
+	hash uint64
 	// One immutable shape whose keys are all present in this one.
 	includes atomic.Pointer[propShape]
 }
@@ -361,12 +364,11 @@ func (t propTable) clone() propTable {
 	return propTable{s: &next}
 }
 
-// propSharePool interns shapes and bases while a set of tables is shared.
+// propSharePool interns shapes and bases while a set of tables is shared. One
+// goroutine at a time may use a pool; Fork makes another that shares its
+// shapes and bases.
 type propSharePool struct {
-	seed   maphash.Seed
-	shapes map[uint64][]*propShape
-	hashes map[*propShape]uint64
-	bases  map[uint64][]*propBase
+	*internedProps
 	// supplies is scratch for setFromSlots.
 	supplies []int32
 	// Shape and base lookups borrow these buffers. New interned entries own
@@ -376,13 +378,27 @@ type propSharePool struct {
 	perms  []PropertyPerms
 }
 
+// internedProps holds one shape per set of names and one base per shape,
+// owners and perms.
+type internedProps struct {
+	seed   maphash.Seed
+	mu     sync.Mutex // guards shapes and bases
+	shapes map[uint64][]*propShape
+	bases  map[uint64][]*propBase
+}
+
 func newPropSharePool() *propSharePool {
-	return &propSharePool{
+	return &propSharePool{internedProps: &internedProps{
 		seed:   maphash.MakeSeed(),
 		shapes: make(map[uint64][]*propShape),
-		hashes: make(map[*propShape]uint64),
 		bases:  make(map[uint64][]*propBase),
-	}
+	}}
+}
+
+// Fork returns a pool with the same shapes and bases, including those either
+// pool makes later, for use by another goroutine.
+func (p *propSharePool) Fork() *PropSharePool {
+	return &propSharePool{internedProps: p.internedProps}
 }
 
 // shape returns the shared shape for keys, which must be sorted.
@@ -394,17 +410,18 @@ func (p *propSharePool) shape(keys []string) *propShape {
 		h.WriteByte(0)
 	}
 	sum := h.Sum64()
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	for _, candidate := range p.shapes[sum] {
 		if slices.Equal(candidate.keys, keys) {
 			return candidate
 		}
 	}
-	shape := &propShape{keys: slices.Clone(keys), index: make(map[string]int32, len(keys))}
+	shape := &propShape{keys: slices.Clone(keys), index: make(map[string]int32, len(keys)), hash: sum}
 	for i, key := range keys {
 		shape.index[key] = int32(i)
 	}
 	p.shapes[sum] = append(p.shapes[sum], shape)
-	p.hashes[shape] = sum
 	return shape
 }
 
@@ -421,7 +438,7 @@ func (p *propSharePool) base(shape *propShape, owners []types.ObjID, perms []Pro
 	var h maphash.Hash
 	h.SetSeed(p.seed)
 	var word [8]byte
-	binary.LittleEndian.PutUint64(word[:], p.hashes[shape])
+	binary.LittleEndian.PutUint64(word[:], shape.hash)
 	h.Write(word[:])
 	for i, owner := range owners {
 		binary.LittleEndian.PutUint64(word[:], uint64(owner))
@@ -429,6 +446,8 @@ func (p *propSharePool) base(shape *propShape, owners []types.ObjID, perms []Pro
 		h.WriteByte(byte(perms[i]))
 	}
 	sum := h.Sum64()
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	for _, candidate := range p.bases[sum] {
 		if candidate.shape == shape && slices.Equal(candidate.owners, owners) && slices.Equal(candidate.perms, perms) {
 			return candidate
@@ -553,7 +572,7 @@ func (p *propSharePool) baseForSlots(layout *SlotLayout, slots *LoadedSlots) *pr
 	var h maphash.Hash
 	h.SetSeed(p.seed)
 	var word [8]byte
-	binary.LittleEndian.PutUint64(word[:], p.hashes[shape])
+	binary.LittleEndian.PutUint64(word[:], shape.hash)
 	h.Write(word[:])
 	for _, at := range layout.from {
 		binary.LittleEndian.PutUint64(word[:], uint64(slots.owners[at]))
@@ -561,6 +580,8 @@ func (p *propSharePool) baseForSlots(layout *SlotLayout, slots *LoadedSlots) *pr
 		h.WriteByte(byte(slots.perms[at]))
 	}
 	sum := h.Sum64()
+	p.mu.Lock()
+	defer p.mu.Unlock()
 candidates:
 	for _, candidate := range p.bases[sum] {
 		if candidate.shape != shape {

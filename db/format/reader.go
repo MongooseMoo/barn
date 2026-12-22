@@ -8,7 +8,9 @@ import (
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 	"log/slog"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -79,11 +81,8 @@ type waifLoadData struct {
 // NewStoreFromDatabase creates a Store from a loaded database.
 func (database *Database) NewStoreFromDatabase() (*store.Store, error) {
 	s := store.NewStore()
-	for _, b := range database.Objects {
-		obj := b.Build()
-		if err := s.Add(obj); err != nil {
-			return nil, fmt.Errorf("add loaded object #%d: %w", b.ID(), err)
-		}
+	if err := s.AddLoaded(slices.Collect(maps.Values(database.Objects))); err != nil {
+		return nil, err
 	}
 	for _, id := range database.RecycledObjs {
 		s.AddRecycledSlot(id)

@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/MongooseMoo/barn/internal/commitgate"
+	"github.com/MongooseMoo/barn/internal/parallel"
 	"github.com/MongooseMoo/barn/internal/publication"
 	"github.com/MongooseMoo/barn/types"
 	"hash/maphash"
@@ -893,6 +895,8 @@ func (s *Store) GetUnsafe(id types.ObjID) (ObjectView, bool) {
 	return obj.view(), true
 }
 
+var errObjectExists = errors.New("already exists")
+
 // Add adds a new object to the store.
 // Returns error if object ID already exists.
 func (s *Store) Add(obj *Object) error {
@@ -900,7 +904,7 @@ func (s *Store) Add(obj *Object) error {
 	defer s.mu.Unlock()
 
 	if s.load(obj.id) != nil {
-		return fmt.Errorf("object #%d already exists", obj.id)
+		return fmt.Errorf("object #%d: %w", obj.id, errObjectExists)
 	}
 
 	// Detach builder input once so later images can share published backing.
@@ -912,6 +916,42 @@ func (s *Store) Add(obj *Object) error {
 	s.owners.noteObject(obj)
 	s.insertObjectLocked(obj)
 	s.refreshDirectRefs(obj.id)
+	return nil
+}
+
+// AddLoaded builds and adds the numbered objects of a loaded database, as Add
+// would one at a time, preparing them on several processors. All of them get
+// one version. On an error none is added.
+func (s *Store) AddLoaded(builders []*ObjectBuilder) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	seen := make(map[types.ObjID]struct{}, len(builders))
+	for _, b := range builders {
+		if _, repeated := seen[b.ID()]; repeated || s.load(b.ID()) != nil {
+			return fmt.Errorf("add loaded object #%d: %w", b.ID(), errObjectExists)
+		}
+		seen[b.ID()] = struct{}{}
+	}
+
+	ts := s.bumpClockLocked()
+	s.noteWaifRootsChanged()
+	s.noteResolutionShapeChanged()
+	objects := make([]*Object, len(builders))
+	holders := make([]directRefHolder, len(builders))
+	parallel.Each(len(builders), func() func(int) {
+		return func(i int) {
+			obj := cloneObjectForReadTxn(builders[i].Build())
+			stampObjectAll(obj, ts)
+			s.owners.noteObject(obj)
+			objects[i] = obj
+			holders[i] = newDirectRefHolder(obj.id, obj)
+		}
+	})
+	for _, obj := range objects {
+		s.insertObjectLocked(obj)
+	}
+	s.publishDirectRefs(holders, 0)
 	return nil
 }
 

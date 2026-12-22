@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/MongooseMoo/barn/db/store"
+	"github.com/MongooseMoo/barn/internal/parallel"
 	"github.com/MongooseMoo/barn/preposition"
 	"github.com/MongooseMoo/barn/types"
 )
@@ -158,69 +159,73 @@ func prepToCode(prep string) int {
 //
 // Each object's slots were read by position. Resolution reads only what does
 // not change while it runs (every object's own definitions and parents), so
-// objects are resolved one at a time, in any order, and each object's table is
-// built once, already shared.
+// objects are resolved in any order, on several processors, and each object's
+// table is built once, already shared.
 func (database *Database) resolvePropertyNames() {
 	database.propPool = store.NewPropSharePool()
-	resolver := slotResolver{
-		database: database,
-		pool:     database.propPool,
-		layouts:  make(map[types.ObjID]*store.SlotLayout, len(database.Objects)),
-		visiting: make(map[types.ObjID]bool),
-	}
+	objects := make([]*store.ObjectBuilder, 0, len(database.Objects)+len(database.AnonymousObjs))
 	for _, obj := range database.Objects {
-		if obj == nil {
-			continue
+		if obj != nil {
+			objects = append(objects, obj)
 		}
-		obj.ResolveLoadedSlots(resolver.layoutOf(obj), resolver.pool)
 	}
-	// Anonymous objects have ids outside the numbered space, so their layouts
-	// are not remembered by id.
 	for _, obj := range database.AnonymousObjs {
-		if obj == nil {
-			continue
+		if obj != nil {
+			objects = append(objects, obj)
 		}
-		obj.ResolveLoadedSlots(resolver.layoutFor(obj), resolver.pool)
 	}
+
+	// layoutAt[i] is where in named the object is that objects[i] shares its
+	// slot names with.
+	sources := slotNameSources{database: database, source: make(map[*store.ObjectBuilder]*store.ObjectBuilder, len(objects))}
+	layoutAt := make([]int, len(objects))
+	position := make(map[*store.ObjectBuilder]int)
+	var named []*store.ObjectBuilder
+	for i, obj := range objects {
+		source := sources.of(obj)
+		at, ok := position[source]
+		if !ok {
+			at = len(named)
+			position[source] = at
+			named = append(named, source)
+		}
+		layoutAt[i] = at
+	}
+
+	layouts := make([]*store.SlotLayout, len(named))
+	parallel.Each(len(named), func() func(int) {
+		pool := database.propPool.Fork()
+		return func(i int) { layouts[i] = pool.Layout(distinctSlotNames(database.slotNames(named[i]))) }
+	})
+	parallel.Each(len(objects), func() func(int) {
+		pool := database.propPool.Fork()
+		return func(i int) { objects[i].ResolveLoadedSlots(layouts[layoutAt[i]], pool) }
+	})
 }
 
-// slotResolver works out, for each loaded object, which name each positional
-// slot carries.
-type slotResolver struct {
+// slotNameSources finds, for each loaded object, the object whose slot names
+// it has.
+type slotNameSources struct {
 	database *Database
-	pool     *store.PropSharePool
-	// layouts remembers the layout of each numbered object's ancestry names.
-	layouts  map[types.ObjID]*store.SlotLayout
-	visiting map[types.ObjID]bool
+	source   map[*store.ObjectBuilder]*store.ObjectBuilder
 }
 
-// layoutOf returns the layout for a numbered object's slots.
-func (r *slotResolver) layoutOf(obj *store.ObjectBuilder) *store.SlotLayout {
-	if layout, ok := r.layouts[obj.ID()]; ok {
-		return layout
+// of returns the object whose slot names obj has. An object that defines no
+// properties and has one parent has exactly its parent's names when it has as
+// many slots; most objects are such instances. Others have their own.
+func (s *slotNameSources) of(obj *store.ObjectBuilder) *store.ObjectBuilder {
+	if source, ok := s.source[obj]; ok {
+		return source
 	}
-	layout := r.layoutFor(obj)
-	r.layouts[obj.ID()] = layout
-	return layout
-}
-
-// layoutFor computes the layout for obj's slots. An object that defines no
-// properties and has one parent has exactly its parent's names, so it uses
-// its parent's layout when that covers as many slots as it has; most objects
-// are such instances.
-func (r *slotResolver) layoutFor(obj *store.ObjectBuilder) *store.SlotLayout {
+	source := obj
+	s.source[obj] = obj // where a loop of parents ends
 	if parents := obj.Parents(); obj.PropDefsCount() == 0 && len(parents) == 1 {
-		parent := r.database.ancestor(parents[0])
-		if parent != nil && parent != obj && !r.visiting[parent.ID()] {
-			r.visiting[obj.ID()] = true
-			layout := r.layoutOf(parent)
-			delete(r.visiting, obj.ID())
-			if layout.Slots() == obj.LoadedSlotCount() {
-				return layout
-			}
+		if parent := s.database.ancestor(parents[0]); parent != nil && parent.LoadedSlotCount() == obj.LoadedSlotCount() {
+			source = s.of(parent)
 		}
 	}
-	return r.pool.Layout(distinctSlotNames(r.database.slotNames(obj)))
+	s.source[obj] = source
+	return source
 }
 
 // distinctSlotNames renames each slot whose name repeats an earlier slot's
