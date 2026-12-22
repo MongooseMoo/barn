@@ -143,6 +143,8 @@ type ReadConflict struct {
 	Read    uint64
 	Live    uint64
 	Missing bool
+	// retryPart identifies a failed map entry or WAIF field without enabling diagnostics.
+	retryPart *types.Value
 	// staleAtRead: the slot had been rewritten before the transaction read it.
 	staleAtRead     bool
 	readTimingKnown bool

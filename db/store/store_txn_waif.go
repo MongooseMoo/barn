@@ -1025,6 +1025,10 @@ func (tx *StoreTxn) validateWaifsLocked(first *types.ErrorCode) {
 			}
 		}
 		c := ReadConflict{Kind: ConflictWaif, ObjID: types.ObjNothing, Name: identity.String(), Read: image.base.Timestamp(), Missing: !ok}
+		if field != "" {
+			name := types.NewStr(field)
+			c.retryPart = &name
+		}
 		if ok {
 			c.Live = live.Timestamp()
 		}

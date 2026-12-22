@@ -472,10 +472,12 @@ func (tx *StoreTxn) validateMapKeysLocked(first *types.ErrorCode) {
 			c.Live = prop.version
 		case !isolationprobe.Fault("map-key-metadata") && (prop.owner != st.owner || prop.perms != st.perms || prop.defined != st.defined):
 			c.Live = prop.version
-		case !mapEntriesUnchanged(prop.value, st.reads) || !tx.projectionsValid(st, prop):
-			c.Live = prop.version
 		default:
-			continue
+			c.retryPart = changedMapKey(prop.value, st.reads)
+			if c.retryPart == nil && tx.projectionsValid(st, prop) {
+				continue
+			}
+			c.Live = prop.version
 		}
 		if tx.diag != nil {
 			tx.diagnoseMapKeyConflictLocked(&c, rkey, st, prop, ok)
@@ -485,22 +487,27 @@ func (tx *StoreTxn) validateMapKeysLocked(first *types.ErrorCode) {
 }
 
 func mapEntriesUnchanged(live types.Value, reads []mapKeyRead) bool {
-	for _, r := range reads {
+	return changedMapKey(live, reads) == nil
+}
+
+func changedMapKey(live types.Value, reads []mapKeyRead) *types.Value {
+	for i := range reads {
+		r := &reads[i]
 		if !r.present && isolationprobe.Fault("map-key-presence") {
 			continue
 		}
 		if r.presenceOnly {
 			if _, present := live.GetWithCase(r.key, r.caseSensitive); present != r.present {
-				return false
+				return &r.key
 			}
 			continue
 		}
 		v, present := live.MapGet(r.key)
 		if present != r.present || (present && !v.Identical(r.value)) {
-			return false
+			return &r.key
 		}
 	}
-	return true
+	return nil
 }
 
 // rebaseMapKeyWritesLocked runs after a successful validation and before

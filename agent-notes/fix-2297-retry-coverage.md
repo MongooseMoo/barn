@@ -1,5 +1,5 @@
 <!-- codex-stop: 01a29c98-c5b8-73b2-b634-cb25aa398ffd -->
-- [ ] Verify and fix the remaining issue #2297 with focused regressions.
+- [x] Verify and fix the remaining issue #2297 with focused regressions. | Evidence: TestRetryKeysFromValidation failed in all four cases on master. All TestRetryKeys cases passed ten times with the race detector.
 - [ ] Publish the fix in a separate PR.
 - [ ] Merge when green and confirm issue closure.
 
@@ -12,7 +12,9 @@ PR #2310 fixed the unrelated waiter and crossed owner cases. db/store/store_retr
 
 The original worker-starvation path has changed. engine/admission_test.go:36 holds one grant, submits four blocked tasks and checks an independent principal can dispatch with two workers. engine/admission.go:18 charges forks with a player to that player. profiles/barn/mongoose-outbound-off.conf no longer sets a one-per-programmer cap.
 
-The remaining loss paths on master are distinct:
+TestRetryKeysFromValidation reproduced four faults on current master. Real failed validations returned no reservation for map-key, scalar and relationship. A WAIF field reservation made a different field wait. Baseline resident measurements include an uncaught E_TYPE in #2700:scene_lines, line 82, on look for #2416.
+
+The remaining loss paths on master are distinct.
 
 - db/store/store_txn_mapkeys.go:459 reports ConflictMapKey with the property name. That name alone cannot distinguish two entries in one map. mapKeyState.reads and written carry the actual keys.
 - db/store/store_txn_validation.go:198 reports a changed location as ConflictRelationship. db/store/store_txn_relationships.go:163 stages a move. The reservation check at db/store/store_retry_keys.go:162 skips a transaction with only staged relationships.
@@ -25,4 +27,4 @@ Separate an object scalar from a relationship on the same object. Avoid treating
 The original PRs referenced each other's issue numbers.
 
 # Next step
-The VM requests reservations in engine/task_attempt.go:127. The validators emit ConflictMapKey, ConflictRelationship and ConflictScalar. Stage real competing writes and check both matching and unrelated publishers.
+The VM requests reservations in engine/task_attempt.go:127. The validators emit ConflictMapKey, ConflictRelationship and ConflictScalar. The failed map key or WAIF field now travels with the conflict. The same overlap predicate covers acquisition, queue priority and publication. Whole writes conflict with all partial owners. TestRetryKeysPartialOwners covers case aliases, multiple simultaneous owners and a queued whole-map reservation. Next follow the separate PR through CI, including the reservation negative control, and compare workload results.
