@@ -349,7 +349,7 @@ func builtinPcreReplace(ctx *Execution, args []types.Value) types.Result {
 
 func pcreReplaceSpec(ctx *Execution, subject, spec string, deadline time.Time) types.Result {
 	pattern, replacement, flags, ok := parseSedReplaceSpec(spec)
-	if !ok || pattern == "" {
+	if !ok {
 		return pcreInvalid("Compile error:  (pcrs:) Syntax error while parsing command (-301)")
 	}
 
@@ -394,7 +394,7 @@ func pcreReplaceSpec(ctx *Execution, subject, spec string, deadline time.Time) t
 	} else {
 		parts, ok = parsePcrsReplacement(replacement, len(re.groups))
 		if !ok {
-			return types.Err(types.E_INVARG)
+			return pcreInvalid("Compile error:  (pcrs:) Backreference out of range (-304)")
 		}
 	}
 	if ctx == nil || ctx.Session == nil {
@@ -509,7 +509,10 @@ func pcreReplacePCRE2(ctx *Execution, re *pcrePattern, source string, parts []pc
 		if rc == pcre2.PCRE2_ERROR_NOMATCH {
 			break
 		}
-		if rc < 0 || time.Until(deadline) <= 0 {
+		if rc < 0 {
+			return pcreInvalid(fmt.Sprintf("Exec error:  %s (%d)", pcre2.GetErrorMessage(rc), rc))
+		}
+		if time.Until(deadline) <= 0 {
 			return types.Err(types.E_INVARG)
 		}
 		if out.Cap() == 0 {
@@ -683,6 +686,16 @@ func parseSedReplaceSpec(spec string) (pattern, replacement, flags string, ok bo
 	replacement, next, ok = readDelimited(spec, next, delim)
 	if !ok {
 		return "", "", "", false
+	}
+	// An unquoted fourth delimiter is a syntax error, even though pcrs
+	// ignores unknown options.
+	for i := next; i < len(spec); i++ {
+		if spec[i] == delim {
+			return "", "", "", false
+		}
+		if spec[i] == '\\' {
+			i++
+		}
 	}
 	return pattern, replacement, spec[next:], true
 }

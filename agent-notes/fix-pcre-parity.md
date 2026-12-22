@@ -1,7 +1,7 @@
 <!-- codex-stop: 01a29c15-55ae-7a10-91ab-ed74f6e3a846 -->
 - [x] Verify reported PCRE inputs with managed Toast and reproduce on Barn | Evidence: pcre_parity.yaml with admission passed 5 on Toast and failed 4 of 5 on unmodified Barn.
 - [x] Fix pattern semantics, replacement flags and caught PCRE errors with tests | Evidence: managed Barn passed the same five checks as Toast, including the original 28 pattern differences.
-- [ ] Commit, push and open a Barn PR
+- [x] Commit, push and open a Barn PR | Evidence: MongooseMoo/barn PR #2449 from fix/pcre-parity into master.
 - [ ] Follow PR checks to completion
 
 # Goal
@@ -19,5 +19,7 @@ Exclude unrelated builtins, merge and deployment.
 ## Surprises
 The error and flag issues also cover other builtins and must remain open. The sibling suite checkout lacked fixture_ports. Both engines ran with the suite main worktree at .tmp/suite and the same 2035-byte Test.db.
 
+On the first PR revision builtins/pcre.go:352 rejected empty patterns, :397 and :512 lost template and execution messages, and :687 accepted a fourth delimiter. Two expanded checks failed on Barn. After preserving the pcrs errors and distinguishing ignored flags from delimiters, both engines passed all five checks.
+
 ## Next step
-Publish the branch and follow the PR checks.
+Follow PR #2449 through CI.

@@ -11,7 +11,7 @@ import (
 // to include vertical tab. For lookaround, dropping the assertions can
 // produce a prefilter that rules out impossible matches.
 //
-// Go's $ ignores a final newline, so patterns containing it use PCRE2
+// Go's $ only matches the absolute end, so patterns containing it use PCRE2
 // on subjects with newlines. Searches needing left context (^, \b, \B)
 // use PCRE2 after the first match to avoid slicing off that context.
 
@@ -217,9 +217,8 @@ func pcreRE2Repeat(pattern string, start int) (int, bool) {
 
 // pcreRE2EmptyLoop reports whether re repeats a subexpression that can match
 // the empty string. PCRE2 runs a further empty iteration ((a*)* on "a"
-// gives group 1 "" at 2,
-// where Go keeps "a"), and on (?:x?|y)* it can stop the overall match where Go
-// continues.
+// gives group 1 "" at 2, where Go keeps "a"). On (?:x?|y)* it can stop
+// the overall match where Go continues.
 func pcreRE2EmptyLoop(re *syntax.Regexp) bool {
 	switch re.Op {
 	case syntax.OpStar, syntax.OpPlus, syntax.OpQuest, syntax.OpRepeat:

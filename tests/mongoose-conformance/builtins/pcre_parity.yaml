@@ -62,14 +62,17 @@ tests:
       - run: |
           return {pcre_replace("foobar", "s/o/x/q"), pcre_replace("foobar", "s/o/x/eoDgq"),
                   pcre_replace("foobar", "s/foo\\Kbar/X/"), pcre_replace("aaa", "s/a+/x/gU"),
-                  pcre_replace("aaab", "s/a++b/x/")};
+                  pcre_replace("aaab", "s/a++b/x/"), pcre_replace("ab", "s//x/g"),
+                  pcre_replace("aaa", "s/a++a/x/"), pcre_replace("ab", "s/a(*SKIP)(*FAIL)|b/x/g"),
+                  pcre_replace("ab", "s/(?J)(?<n>.)(?<n>.)/$2$1/")};
         expect:
-          value: [fxobar, fxxbar, fooX, xxx, x]
+          value: [fxobar, fxxbar, fooX, xxx, x, xaxbx, aaa, ax, ba]
   - name: caught_errors
     steps:
       - run: |
           errors = {};
-          for row in ({{"abc", "("}, {"abc", "[a"}, {"foobar", "s/o"}, {"foobar", "s/(/x/"}})
+          for row in ({{"abc", "("}, {"abc", "[a"}, {"foobar", "s/o"}, {"foobar", "s/(/x/"},
+                       {"foobar", "s/o/$3/"}, {"foobar", "s/o/x/q/"}, {"foobar", "s/(*LIMIT_MATCH=1)(o+)+b/x/D"}})
             try
               if (row[1] == "abc")
                 pcre_match(@row);
@@ -87,3 +90,6 @@ tests:
             - [1, "PCRE2 compile error at offset 2: missing terminating ] for character class", 0]
             - [1, "Compile error:  (pcrs:) Syntax error while parsing command (-301)", 0]
             - [1, "Compile error:  missing closing parenthesis (114)", 0]
+            - [1, "Compile error:  (pcrs:) Backreference out of range (-304)", 0]
+            - [1, "Compile error:  (pcrs:) Syntax error while parsing command (-301)", 0]
+            - [1, "Exec error:  match limit exceeded (-47)", 0]
