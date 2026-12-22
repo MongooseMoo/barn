@@ -9,6 +9,7 @@ import (
 
 	"github.com/MongooseMoo/barn/internal/commitgate"
 	"github.com/MongooseMoo/barn/internal/isolationprobe"
+	"github.com/MongooseMoo/barn/internal/parallel"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -99,17 +100,6 @@ func (c *CheckpointCapture) object(id types.ObjID) *Object {
 		return obj
 	}
 	return c.tx.object(id)
-}
-
-func (c *CheckpointCapture) parentObject(id types.ObjID) *Object {
-	if id < 0 || id > c.bound {
-		return nil
-	}
-	obj := c.object(id)
-	if !validLiveObject(obj) {
-		return nil
-	}
-	return obj
 }
 
 func (p *anonSerializationPlan) image(v types.Value) *types.WaifImage {
@@ -228,10 +218,11 @@ func (c *CheckpointCapture) buildSnapshot(p *anonSerializationPlan, shareNames b
 	} else {
 		snapshot.PropertyNames = propertyNames
 	}
-	names := propertyNameScratch{shareNames: shareNames}
 	seen := make(map[types.ObjID]struct{})
 	waifs := make(map[types.WaifIdentity]struct{})
 	visit := func(v types.Value) { p.visit(v, seen, waifs, c.object) }
+	images := make([]*Object, 0, c.count)
+	byID := make(map[types.ObjID]*Object, c.count)
 	for si, segment := range c.segments {
 		if segment == nil {
 			continue
@@ -255,25 +246,44 @@ func (c *CheckpointCapture) buildSnapshot(p *anonSerializationPlan, shareNames b
 			if obj == nil {
 				continue
 			}
-			snapshot.Objects[id] = snapshotObjectValue(obj)
+			images = append(images, obj)
+			byID[id] = obj
 			if isolationprobe.Enabled {
 				isolationprobe.Pause(fmt.Sprintf("checkpoint/object-captured/%d", id))
 			}
-			if !obj.recycled && obj.flags.Has(FlagUser) {
-				snapshot.Players = append(snapshot.Players, id)
-			}
-			if !obj.recycled {
-				snapshot.AllObjects = append(snapshot.AllObjects, snapshot.Objects[id])
-			}
-			if validLiveObject(obj) {
-				propertyNames[id] = snapshotPropertyNames(obj, &names, c.parentObject)
-			}
-			if !obj.recycled && !obj.anonymous {
-				visit(obj.lastMove)
-				// Shared base slots are clear placeholders without values.
-				for _, prop := range obj.properties.stored() {
-					visit(prop.value)
-				}
+		}
+	}
+	parent := func(id types.ObjID) *Object {
+		if obj := byID[id]; validLiveObject(obj) {
+			return obj
+		}
+		return nil
+	}
+
+	// The images do not change, so each is copied on its own.
+	copies := make([]*SnapshotObject, len(images))
+	mayHoldRefs := make([]bool, len(images))
+	parallel.Each(len(images), func() func(int) {
+		return func(i int) {
+			copies[i] = snapshotObjectValue(images[i])
+			mayHoldRefs[i] = mayHoldFinalizable(images[i])
+		}
+	})
+	names := snapshotNamesOf(images, shareNames, parent, propertyNames)
+	for i, obj := range images {
+		snapshot.Objects[copies[i].ID] = copies[i]
+		if obj.recycled {
+			continue
+		}
+		if obj.flags.Has(FlagUser) {
+			snapshot.Players = append(snapshot.Players, copies[i].ID)
+		}
+		snapshot.AllObjects = append(snapshot.AllObjects, copies[i])
+		if mayHoldRefs[i] && !obj.anonymous {
+			visit(obj.lastMove)
+			// Shared base slots are clear placeholders without values.
+			for _, prop := range obj.properties.stored() {
+				visit(prop.value)
 			}
 		}
 	}
@@ -317,8 +327,10 @@ func (c *CheckpointCapture) buildSnapshot(p *anonSerializationPlan, shareNames b
 	for i, value := range snapshot.PendingFinalizations {
 		snapshot.PendingFinalizations[i], _ = p.rewriteValue(value)
 	}
-	for _, obj := range snapshot.Objects {
-		p.rewriteSnapshotObject(obj)
+	for i, so := range copies {
+		if mayHoldRefs[i] {
+			p.rewriteSnapshotObject(so)
+		}
 	}
 	for _, serial := range p.order {
 		obj := c.anonymous[serial.identity]
@@ -326,7 +338,7 @@ func (c *CheckpointCapture) buildSnapshot(p *anonSerializationPlan, shareNames b
 		so.ID = serial.serialID
 		p.rewriteSnapshotObject(so)
 		snapshot.AnonymousObjects = append(snapshot.AnonymousObjects, so)
-		propertyNames[serial.serialID] = snapshotPropertyNames(obj, &names, c.parentObject)
+		propertyNames[serial.serialID] = snapshotPropertyNames(obj, names, parent)
 	}
 	// The rewrite memo owns the complete detached graph. Drop the source images
 	// now so file serialization cannot keep unrelated historical edges alive.
