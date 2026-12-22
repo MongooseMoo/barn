@@ -11,17 +11,24 @@ import (
 
 // strRep backs append buffers and splice results with a known character count.
 //
-// It keeps the copy-on-write / append-in-place builder semantics of the old
-// StrValue: several headers may share one backing slice, and watermark lets
-// a header atomically claim the next append range without mutating aliases.
+// Each header publishes an immutable window into a shared buffer. Its start
+// and length stay fixed even when another header extends either end.
 type strRep struct {
 	val       string
 	data      []byte
-	watermark *atomic.Int64
+	watermark *strBuffer
 	// chars caches the character count (see StrCharLen); 0 means not yet
 	// computed, since a non-empty string has at least one character. A rep's
 	// content never changes after construction, so the cache stays valid.
 	chars int64
+	start int // Keep after chars to preserve 64-bit alignment of chars on 386.
+}
+
+// The claimed range [front, back) expands monotonically. A claim reserves
+// bytes for a writer, never permission to read them through an older header.
+type strBuffer struct {
+	front, back atomic.Int64
+	data        []byte
 }
 
 // NewStr creates a string value.
@@ -268,8 +275,7 @@ func (s *strRep) byteLen() int {
 // str returns a Go string over the immutable contents of this rep.
 func (s *strRep) str() string {
 	if s.data != nil {
-		// StrAppend can only write beyond this slice's length, after claiming
-		// that suffix. Every byte visible through the returned string is fixed.
+		// StrAppend only writes outside the published window.
 		return unsafe.String(unsafe.SliceData(s.data), len(s.data))
 	}
 	return s.val
@@ -277,16 +283,22 @@ func (s *strRep) str() string {
 
 // appendedCharCount returns a safe cached count for two non-empty operands,
 // or zero when the result must be counted lazily.
-func (s *strRep) appendedCharCount(left, right string, other Value) int64 {
-	if s == nil {
+func appendedCharCount(a, b Value, left, right string) int64 {
+	if strJoinMayCombine(left, right) {
 		return 0
 	}
-	chars := atomic.LoadInt64(&s.chars)
-	if chars == 0 || strJoinMayCombine(left, right) {
-		return 0
+	// With a warm accumulator, only count the newly added bytes.
+	if rep := a.strRep(); rep != nil {
+		if n := atomic.LoadInt64(&rep.chars); n != 0 {
+			return n + int64(b.StrCharLen())
+		}
 	}
-	// Counting a cold suffix only visits the bytes being appended.
-	return chars + int64(other.StrCharLen())
+	if rep := b.strRep(); rep != nil {
+		if n := atomic.LoadInt64(&rep.chars); n != 0 {
+			return int64(a.StrCharLen()) + n
+		}
+	}
+	return 0
 }
 
 // Str returns the string content.
@@ -336,8 +348,8 @@ func (v Value) SpliceStr(prefixEnd, suffixStart, keptChars int, replacement Valu
 }
 
 // StrAppend returns a new string value with other appended. other must be a
-// string value. The result may reuse spare capacity after claiming the append
-// frontier, leaving all bytes visible to either operand intact.
+// string value. A writer may claim unused bytes at either end, leaving all
+// bytes visible to either operand intact.
 func (v Value) StrAppend(other Value) Value {
 	left, right := v.Str(), other.Str()
 	if len(right) == 0 {
@@ -347,29 +359,52 @@ func (v Value) StrAppend(other Value) Value {
 		return other
 	}
 
-	rep := v.strRep()
-	chars := rep.appendedCharCount(left, right, other)
+	a, b := v.strRep(), other.strRep()
+	chars := appendedCharCount(v, other, left, right)
 	n := len(left)
 	needed := n + len(right)
-	if rep != nil && rep.watermark != nil && cap(rep.data) >= needed &&
-		rep.watermark.CompareAndSwap(int64(n), int64(needed)) {
-		extended := rep.data[:needed]
-		copy(extended[n:], right)
-		return strValue(&strRep{data: extended, watermark: rep.watermark, chars: chars})
+	if a != nil && a.watermark != nil && cap(a.data) >= needed &&
+		a.watermark.back.CompareAndSwap(int64(a.start+n), int64(a.start+needed)) {
+		data := a.data[:needed]
+		copy(data[n:], right)
+		return strValue(&strRep{data: data, start: a.start, watermark: a.watermark, chars: chars})
+	}
+	if b != nil && b.watermark != nil && b.start >= n &&
+		b.watermark.front.CompareAndSwap(int64(b.start), int64(b.start-n)) {
+		start := b.start - n
+		data := b.watermark.data[start : b.start+len(right)]
+		copy(data, left)
+		return strValue(&strRep{data: data, start: start, watermark: b.watermark, chars: chars})
 	}
 
-	// Reserve spare room only after a previous append on the left.
-	// Prepending a fresh prefix never reuses the right operand's buffer.
-	capacity := needed
-	if rep != nil && rep.watermark != nil {
+	// Keep the first concatenation exact. Grow toward the new bytes, using
+	// the larger accumulator if both operands have a history. When growth
+	// changes direction, leave space at both ends to avoid recopying on
+	// every alternating prepend and append.
+	start, capacity := 0, needed
+	leftBuilt := a != nil && a.data != nil
+	rightBuilt := b != nil && b.data != nil
+	if leftBuilt || rightBuilt {
+		prepend := rightBuilt && (!leftBuilt || n < len(right))
 		capacity = growStringCap(needed)
+		if (prepend && cap(b.data) > len(right)) || (!prepend && a.start > 0) {
+			capacity = max(capacity, needed+needed/2)
+			start = (capacity - needed) / 2
+		} else if prepend {
+			start = capacity - needed
+		}
 	}
-	buf := make([]byte, n, capacity)
-	copy(buf, left)
-	buf = append(buf, right...)
-	wm := new(atomic.Int64)
-	wm.Store(int64(needed))
-	return strValue(&strRep{data: buf, watermark: wm, chars: chars})
+	buf := make([]byte, capacity)
+	var wm *strBuffer
+	if capacity > needed {
+		wm = &strBuffer{data: buf}
+		wm.front.Store(int64(start))
+		wm.back.Store(int64(start + needed))
+	}
+	data := buf[start : start+needed]
+	copy(data, left)
+	copy(data[n:], right)
+	return strValue(&strRep{data: data, start: start, watermark: wm, chars: chars})
 }
 
 // ListIndexOfString returns the first string match (one-based), or zero.

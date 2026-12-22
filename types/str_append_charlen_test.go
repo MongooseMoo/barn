@@ -60,7 +60,7 @@ func TestStrAppendCharLenCache(t *testing.T) {
 					if (leftRep != nil) != path.boxedLeft {
 						t.Fatal("left operand did not exercise the expected representation")
 					}
-					if reused := leftRep != nil && joined.strRep().watermark == leftRep.watermark; reused != path.wantWatermark {
+					if reused := leftRep != nil && leftRep.watermark != nil && joined.strRep().watermark == leftRep.watermark; reused != path.wantWatermark {
 						t.Fatalf("reused backing buffer = %v, want %v", reused, path.wantWatermark)
 					}
 					wantText := leftText + tc.right

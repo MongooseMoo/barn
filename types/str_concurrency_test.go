@@ -6,6 +6,48 @@ import (
 	"testing"
 )
 
+func TestConcurrentBothEndsOfSharedString(t *testing.T) {
+	// Changing direction leaves free space at both ends.
+	shared := NewStr("b").StrAppend(NewStr("c")).StrAppend(NewStr("d"))
+	shared = NewStr("a").StrAppend(shared)
+	original := shared.Str()
+	const workers = 32
+	var results [workers]Value
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range workers {
+		wg.Go(func() {
+			part := NewStr(fmt.Sprintf("%02d", i))
+			<-start
+			shared.StrCharLen()
+			if i%2 == 0 {
+				results[i] = part.StrAppend(shared)
+			} else {
+				results[i] = shared.StrAppend(part)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	var reused [2]int
+	for i, result := range results {
+		part := fmt.Sprintf("%02d", i)
+		want := part + "abcd"
+		if i%2 != 0 {
+			want = "abcd" + part
+		}
+		if got := result.Str(); got != want || result.StrCharLen() != len(want) {
+			t.Fatalf("worker %d got %q, want %q", i, got, want)
+		}
+		if result.strRep().watermark == shared.strRep().watermark {
+			reused[i%2]++
+		}
+	}
+	if reused != [2]int{1, 1} || original != "abcd" || shared.Str() != "abcd" {
+		t.Fatalf("claims %v, original %q, shared %q", reused, original, shared.Str())
+	}
+}
+
 func TestConcurrentAppendFromSharedStringPreservesEachValue(t *testing.T) {
 	const (
 		workers = 32
