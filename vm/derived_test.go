@@ -79,6 +79,9 @@ func TestDerivedMatchesCanonical(t *testing.T) {
 		{"UTF8", `s = "é"; a=s; for i in [1..1500] s=s+"中"; endfor return {a,s};`, false},
 		{"prepend", `s="é"; a=s; for i in [1..1500] s="中"+s; endfor return {a,s,i};`, false},
 		{"changing prefix", `s="!"; x="a"; y="bc"; for i in [1..1500] tmp=x; x=y; y=tmp; s=x+s; endfor return {s,i};`, false},
+		{"changing suffix", `s="!"; x="a"; y="bc"; for i in [1..1500] tmp=x; x=y; y=tmp; s=s+x; endfor return {s,i};`, false},
+		{"empty prefix", `s="!"; x=""; for i in [1..1500] s=x+s; endfor return {s,i};`, false},
+		{"prefix type change", `s="!"; x="a"; y="b"; z=1; try for i in [1..100] x=y; y=z; s=x+s; endfor except (E_TYPE) return {s,i}; endtry return 0;`, false},
 		{"escaping suffix", `s=""; for i in [1..80] a=s; s="x"+s; endfor return {a,s};`, false},
 		{"prepend quota", `x=""; for i in [1..100] x="ab"+x; endfor return x;`, true},
 		{"right self add", "x=1; for i in [1..1500] x=i+x; endfor return x;", false},
@@ -255,6 +258,7 @@ func BenchmarkDerived(b *testing.B) {
 		{"set", "x = {0,0,0,0}; for i in [1..10000] x[1 + i % 4] = i; endfor return x;"},
 		{"map", "x = []; for i in [1..10000] x[i % 1000] = i; endfor return x;"},
 		{"string", `x = ""; for i in [1..10000] x = x + "a"; endfor return x;`},
+		{"string-prepend", `x = ""; for i in [1..10000] x = "a" + x; endfor return x;`},
 		{"property", "x = 0; for i in [1..10000] x = x + #1.foo; endfor return x;"},
 		{"name", "for i in [1..10000] x = #1.NaMe; endfor return x;"},
 	} {
