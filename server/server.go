@@ -39,6 +39,7 @@ type Server struct {
 	connManager         *ConnectionManager
 	checkpointedConns   []dbformat.ActiveConnection
 	dbPath              string
+	savedText           dbformat.SavedText // used only while a checkpoint holds the output path
 	listenerSpecs       []listener.Spec
 	listenersReserved   bool
 	checkpointInterval  time.Duration
@@ -490,7 +491,7 @@ func (s *Server) requestCheckpoint() error {
 
 // checkpoint saves the database to disk
 func (s *Server) checkpoint() error {
-	return s.checkpointWith(beginOrdinaryCheckpoint, true, checkpointRunning)
+	return s.checkpointWith(s.beginOrdinaryCheckpoint, true, checkpointRunning)
 }
 
 type checkpointStage interface {
@@ -509,8 +510,13 @@ const (
 	checkpointTerminal
 )
 
-func beginOrdinaryCheckpoint(path string) (checkpointStage, error) {
-	return dbformat.BeginCheckpoint(path)
+func (s *Server) beginOrdinaryCheckpoint(path string) (checkpointStage, error) {
+	checkpoint, err := dbformat.BeginCheckpoint(path)
+	if err != nil {
+		return nil, err
+	}
+	checkpoint.Reuse(&s.savedText)
+	return checkpoint, nil
 }
 
 func beginEmergencyCheckpoint(path string) (checkpointStage, error) {
@@ -614,7 +620,7 @@ func (s *Server) Shutdown(message string) {
 
 // shutdown performs the actual shutdown sequence
 func (s *Server) shutdown() error {
-	return s.shutdownWithCheckpoint(beginOrdinaryCheckpoint)
+	return s.shutdownWithCheckpoint(s.beginOrdinaryCheckpoint)
 }
 
 func (s *Server) shutdownWithCheckpoint(begin checkpointFactory) error {

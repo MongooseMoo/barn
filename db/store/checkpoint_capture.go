@@ -215,6 +215,7 @@ func (c *CheckpointCapture) buildSnapshot(p *anonSerializationPlan, shareNames b
 	}
 	if shareNames {
 		snapshot.serializedNames = propertyNames
+		snapshot.nameDigests = make(map[*string][16]byte)
 	} else {
 		snapshot.PropertyNames = propertyNames
 	}
@@ -269,7 +270,7 @@ func (c *CheckpointCapture) buildSnapshot(p *anonSerializationPlan, shareNames b
 			mayHoldRefs[i] = mayHoldFinalizable(images[i])
 		}
 	})
-	names := snapshotNamesOf(images, shareNames, parent, propertyNames)
+	names := snapshotNamesOf(images, shareNames, parent, propertyNames, snapshot.nameDigests)
 	for i, obj := range images {
 		snapshot.Objects[copies[i].ID] = copies[i]
 		if obj.recycled {
@@ -344,5 +345,6 @@ func (c *CheckpointCapture) buildSnapshot(p *anonSerializationPlan, shareNames b
 	// now so file serialization cannot keep unrelated historical edges alive.
 	p.images = nil
 	p.domain = nil
+	snapshot.waifs = p.waifRewrite
 	return snapshot
 }

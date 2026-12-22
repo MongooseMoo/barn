@@ -29,8 +29,13 @@ type objectRun struct {
 	first types.ObjID
 	text  bytes.Buffer
 	waifs []waifMark
-	err   error
-	ready chan struct{} // receives once per encoding
+	// objects describes the live objects in text for the next checkpoint, and
+	// anonymous is set when the text names an anonymous object.
+	objects   []savedObject
+	anonymous bool
+	old       []byte // storage for text read from the last checkpoint
+	err       error
+	ready     chan struct{} // receives once per encoding
 }
 
 // waifMark is a WAIF left out of a run's text at offset at.
@@ -42,9 +47,10 @@ type waifMark struct {
 
 // writeObjectSlots writes slots #0 through last in order. Workers encode them
 // in runs; this goroutine puts the runs in the file with their WAIFs. A single
-// worker would only add copying, so this goroutine then writes each object.
+// worker would only add copying, so this goroutine then writes each object,
+// unless text can be reused.
 func (w *Writer) writeObjectSlots(last types.ObjID, workers int) error {
-	if workers < 2 {
+	if workers < 2 && w.reuse == nil {
 		for id := types.ObjID(0); id <= last; id++ {
 			if err := w.writeObjectSlot(id); err != nil {
 				return err
@@ -85,6 +91,7 @@ func (w *Writer) writeObjectSlots(last types.ObjID, workers int) error {
 	for range workers {
 		encoding.Go(func() {
 			encoder := NewWriter(nil, w.snapshot)
+			encoder.reuse = w.reuse
 			for run := range work {
 				encoder.encodeRun(run, last)
 				run.ready <- struct{}{}
@@ -113,31 +120,67 @@ func (w *Writer) encodeRun(run *objectRun, last types.ObjID) {
 	w.w.Reset(&run.text)
 	w.run = run
 	run.err = nil
-	for id := run.first; id <= min(last, run.first+objectRunSlots-1); id++ {
-		if run.err = w.writeObjectSlot(id); run.err != nil {
-			return
+	run.objects = run.objects[:0]
+	var old *reusable
+	if w.reuse != nil {
+		if old = w.reuse.load(run.first, w.snapshot, run.old); old != nil {
+			run.old = old.text
 		}
 	}
-	run.err = w.w.Flush()
+	for id := run.first; id <= min(last, run.first+objectRunSlots-1); id++ {
+		at := run.length(w.w)
+		run.anonymous = false
+		if run.err = w.writeRunSlot(id, old); run.err != nil {
+			return
+		}
+		if w.reuse != nil {
+			if state, known := w.snapshot.ObjectState(id); known {
+				run.note(savedObject{id: id, state: state, at: at, end: run.length(w.w)}, run.anonymous)
+			}
+		}
+	}
+	if run.err = w.w.Flush(); run.err == nil && w.reuse != nil {
+		run.sum(w.reuse.next.seed)
+	}
 }
+
+// length is how much text the run has, counting what is still in buffered.
+func (run *objectRun) length(buffered *bufio.Writer) int { return run.text.Len() + buffered.Buffered() }
 
 // leaveWaif records that waif belongs at the current end of the run's text.
 func (run *objectRun) leaveWaif(buffered *bufio.Writer, waif types.Value, depth int) {
-	run.waifs = append(run.waifs, waifMark{at: run.text.Len() + buffered.Buffered(), waif: waif, depth: depth})
+	run.waifs = append(run.waifs, waifMark{at: run.length(buffered), waif: waif, depth: depth})
 }
 
 // writeRun writes an encoded run and the WAIFs it left out.
 func (w *Writer) writeRun(run *objectRun) error {
 	text, at := run.text.Bytes(), 0
+	var start int64
+	var sizes []int64
+	if w.reuse != nil {
+		start = w.position()
+	}
 	for _, mark := range run.waifs {
 		if _, err := w.w.Write(text[at:mark.at]); err != nil {
 			return err
 		}
+		var before int64
+		if w.reuse != nil {
+			before = w.position()
+		}
 		if err := w.writeWaif(mark.waif, mark.depth); err != nil {
 			return err
 		}
+		if w.reuse != nil {
+			sizes = append(sizes, w.position()-before)
+		}
 		at = mark.at
 	}
-	_, err := w.w.Write(text[at:])
-	return err
+	if _, err := w.w.Write(text[at:]); err != nil {
+		return err
+	}
+	if w.reuse != nil {
+		w.reuse.remember(run, start, w.position(), sizes)
+	}
+	return nil
 }
