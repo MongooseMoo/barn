@@ -296,6 +296,11 @@ func (s *scheduler) dispatchBacklogLocked(now time.Time, claim func(*Task) bool,
 			t.dispatchWait.mark(now, dispatchHeld)
 		}
 	}
+	for _, t := range fresh {
+		if t.backlogMark.in && t.backlogMark.lane == nil {
+			t.dispatchWait.mark(now, dispatchHeld) // others of its order go first
+		}
+	}
 	var canceled []*Task
 	if !s.dispatchFullLocked() {
 		s.backlog.each(s.admission, s.enoughWaitingLocked, s.hasParkedLocked, func(t *Task) bool {
