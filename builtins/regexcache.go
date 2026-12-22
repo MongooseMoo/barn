@@ -1,6 +1,9 @@
 package builtins
 
 import (
+	"bytes"
+	"encoding/binary"
+	"fmt"
 	"hash/maphash"
 	"regexp"
 	"regexp/syntax"
@@ -14,6 +17,7 @@ import (
 
 	"github.com/MongooseMoo/barn/types"
 	"github.com/dlclark/regexp2"
+	"github.com/go-regexp/pcre2"
 )
 
 // MOO code calls match()/rmatch() with a small recurring set of patterns
@@ -45,16 +49,13 @@ type regexpCacheKey struct {
 	anchored      bool
 	rightmost     bool
 	rawPCRE       bool
-	ungreedy      bool
+	pcreOptions   uint32
 }
 
 // pcreMatchTimeout is the elapsed budget checked around pattern preparation
 // and between match calls. Compilation and matching can only be checked after
-// they return. The shared regexp2 pattern also has an approximate timeout per
-// call, fixed when compiled. Barn returns E_INVARG on timeout.
+// they return. PCRE2 also limits match work and depth within each call.
 const pcreMatchTimeout = 2 * time.Second
-
-const pcreBeforeFinalNewline = "(?=\\n?\\z)"
 
 // pcreWhitespace spells the default PCRE ASCII whitespace classes. The
 // complement must also work as a member of a larger bracket class.
@@ -69,22 +70,12 @@ func pcreWhitespace(escape byte, inClass bool) string {
 	return "[" + set + "]"
 }
 
-// pcrePattern is a compiled pcre_match()/pcre_replace() pattern. Toast runs
-// these on PCRE2, so lookaround, backreferences and (?P<name>) groups must
-// work; Go's RE2 regexp rejects all three, hence regexp2. groups lists the
-// capture groups in PCRE numbering (left to right by opening parenthesis):
-// the group's name, or "" for an unnamed group. regexp2 follows .NET and
-// numbers unnamed groups before named ones, so the MOO-visible keys come from
-// this list rather than from regexp2's numbering.
-//
-// re2 and prefilter are Go regexp forms of the pattern used by pcre_match on
-// ASCII subjects (pcre_re2.go); groupKeys are the result map's keys, "0" and
-// then one per entry of groups.
+// PCRE2 numbers groups in opening order. groups stores the name of each
+// numbered slot (empty for anonymous captures). groupKeys includes group 0.
 type pcrePattern struct {
-	re               *regexp2.Regexp
-	groups           []string
-	groupKeys        []types.Value
-	sequentialGroups bool
+	code      *pcre2.Code
+	groups    []string
+	groupKeys []types.Value
 
 	re2             *regexp.Regexp
 	re2Contextual   bool
@@ -113,93 +104,65 @@ func pcreGroupKeys(groups []string) []types.Value {
 	return keys
 }
 
-// MatchString reports whether the pattern matches anywhere in s.
 func (p *pcrePattern) MatchString(s string) bool {
-	ok, err := p.re.MatchString(s)
-	return err == nil && ok
+	return pcre2.Match(p.code, []byte(s), 0, 0, pcre2.NewMatchData(p.code), pcreMatchContext) >= 0
 }
 
-// cachedPCREPattern returns the compiled pattern for the raw PCRE patterns
-// accepted by pcre_match() and pcre_replace(). Raw PCRE patterns use a distinct
-// key space from translated MOO patterns, even when the source text and flags
-// match.
+// As in Toast's init_global_match_context, limits apply to each search.
+// Only the context and compiled code are shared. Match data is per invocation.
+var pcreMatchContext = func() *pcre2.MatchContext {
+	ctx := pcre2.NewMatchContext()
+	ctx.SetMatchLimit(10_000_000)
+	ctx.SetDepthLimit(10_000)
+	return ctx
+}()
+
+type pcreCompileError struct {
+	code   int
+	offset uint64
+}
+
+func (e *pcreCompileError) Error() string {
+	return fmt.Sprintf("PCRE2 compile error at offset %d: %s", e.offset, pcre2.GetErrorMessage(e.code))
+}
+
 func cachedPCREPattern(pattern string, caseSensitive bool) (*pcrePattern, error) {
-	return cachedPCREPatternWithMode(pattern, caseSensitive, false)
+	return cachedPCREPatternWithOptions(pattern, caseSensitive, 0)
 }
 
-func cachedPCREPatternWithMode(pattern string, caseSensitive, ungreedy bool) (*pcrePattern, error) {
-	key := regexpCacheKey{pattern: pattern, caseSensitive: caseSensitive, rawPCRE: true, ungreedy: ungreedy}
-
-	entry, ok := loadRegexpCacheEntry(key)
-	if ok {
+func cachedPCREPatternWithOptions(pattern string, caseSensitive bool, options uint32) (*pcrePattern, error) {
+	key := regexpCacheKey{pattern: pattern, caseSensitive: caseSensitive, rawPCRE: true, pcreOptions: options}
+	if entry, ok := loadRegexpCacheEntry(key); ok {
 		return entry.pcre, entry.err
 	}
 
-	// RE2 compatibility mode keeps regexp2's lookaround and backreferences and
-	// adds PCRE's (?P<name>) syntax and ASCII \w \d \s classes (PCRE2 without
-	// UCP), which is what Toast compiles.
-	opts := regexp2.RegexOptions(regexp2.RE2)
+	cc := pcre2.NewCompileContext()
+	// The stock oracle uses PCRE2 10.42, before variable lookbehind.
+	cc.SetMaxVarlookbehind(0)
 	if !caseSensitive {
-		opts |= regexp2.IgnoreCase
+		options |= pcre2.PCRE2_CASELESS
 	}
-	compiledPattern, groups, sequentialGroups, err := scanPCREPattern(pattern, ungreedy)
-	var re *regexp2.Regexp
-	if err == nil {
-		re, err = regexp2.Compile(compiledPattern, opts)
+	code, rc, offset := pcre2.Compile([]byte(pattern), options, cc)
+	if code == nil {
+		err := &pcreCompileError{rc, offset}
+		storeRegexpCacheEntry(key, regexpCacheEntry{err: err})
+		return nil, err
 	}
-	if err == nil {
-		re.MatchTimeout = pcreMatchTimeout
-		p := &pcrePattern{re: re, groups: groups, groupKeys: pcreGroupKeys(groups), sequentialGroups: sequentialGroups}
-		if !ungreedy {
-			compilePCRERE2(p, pattern, caseSensitive)
-		}
-		entry = regexpCacheEntry{pcre: p}
-	} else {
-		entry = regexpCacheEntry{err: err}
+	count, _ := code.PatternInfo(pcre2.PCRE2_INFO_CAPTURECOUNT)
+	groups := make([]string, count)
+	table, names, size := code.NameTable()
+	for range names {
+		slot := binary.BigEndian.Uint16(table)
+		name, _, _ := bytes.Cut(table[2:size], []byte{0})
+		groups[slot-1] = string(name)
+		table = table[size:]
 	}
-
-	storeRegexpCacheEntry(key, entry)
-
-	return entry.pcre, entry.err
-}
-
-// skipPCREClass returns the index of the ']' closing the character class that
-// opens at pattern[start], honoring a leading ']' or '^]' literal and escapes.
-func skipPCREClass(pattern string, start int, onQuote func(start, end int, quoted string), onWhitespace func(int, byte)) int {
-	i := start + 1
-	if i < len(pattern) && pattern[i] == '^' {
-		i++
+	p := &pcrePattern{code: code, groups: groups, groupKeys: pcreGroupKeys(groups)}
+	if key.pcreOptions == 0 {
+		compilePCRERE2(p, pattern, caseSensitive)
 	}
-	if i < len(pattern) && pattern[i] == ']' {
-		i++
-	}
-	for ; i < len(pattern); i++ {
-		switch pattern[i] {
-		case '\\':
-			if i+1 < len(pattern) && pattern[i+1] == 'Q' {
-				quoted, end := pcreQuotedLiteral(pattern, i+2)
-				if onQuote != nil {
-					onQuote(i, end, quoted)
-				}
-				i = end - 1
-			} else {
-				if onWhitespace != nil && i+1 < len(pattern) && (pattern[i+1] == 's' || pattern[i+1] == 'S') {
-					onWhitespace(i, pattern[i+1])
-				}
-				i++
-			}
-		case '[':
-			// POSIX class such as [:alpha:] inside the set.
-			if i+1 < len(pattern) && pattern[i+1] == ':' {
-				if end := strings.Index(pattern[i+2:], ":]"); end >= 0 {
-					i += 2 + end + 1
-				}
-			}
-		case ']':
-			return i
-		}
-	}
-	return len(pattern)
+	storeRegexpCacheEntry(key, regexpCacheEntry{pcre: p})
+	return p, nil
 }
 
 // regexpCacheEntry also memoizes failures: an invalid pattern costs the same
@@ -211,7 +174,7 @@ type regexpCacheEntry struct {
 }
 
 // mooRegexp uses RE2 for ordinary patterns. For directional assertions and
-// backreferences it uses the time-bounded engine of the PCRE builtins.
+// backreferences it uses regexp2 with a match timeout.
 type mooRegexp struct {
 	*regexp.Regexp
 	extended  *regexp2.Regexp

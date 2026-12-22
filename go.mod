@@ -33,6 +33,7 @@ require (
 	github.com/digitive/crypt v0.2.0
 	github.com/dlclark/regexp2 v1.12.0
 	github.com/go-crypt/x v0.4.12
+	github.com/go-regexp/pcre2 v0.1.0
 	github.com/google/pprof v0.0.0-20261016150608-1facf8f91b50
 	github.com/prometheus/client_golang v1.23.2
 	github.com/rivo/uniseg v0.4.7
