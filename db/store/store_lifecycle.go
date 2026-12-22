@@ -21,6 +21,7 @@ func (s *Store) createAnonymous(parents []types.ObjID, owner types.ObjID) (types
 	if owner == types.ObjNothing {
 		owner = newID
 	}
+	s.owners.note(owner)
 
 	obj := NewObject(newID, owner)
 	obj.parents = append([]types.ObjID(nil), parents...)
@@ -325,6 +326,7 @@ func (s *Store) Recreate(id types.ObjID, parent types.ObjID, owner types.ObjID) 
 	ts := s.bumpClockLocked()
 	s.rememberObjectLocked(obj, ts)
 	s.noteResolutionShapeChanged()
+	s.owners.note(owner)
 	newObj := NewObject(id, owner)
 	if parent != types.ObjNothing {
 		newObj.parents = []types.ObjID{parent}
@@ -638,6 +640,9 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 	s.rememberObjectLocked(obj, ts)
 	s.noteWaifRootsChanged()
 	s.noteResolutionShapeChanged()
+	if s.owners.has(oldID) {
+		s.owners.note(newID)
+	}
 	tombstone := NewObject(oldID, obj.owner)
 	tombstone.recycled = true
 	tombstone.flags = tombstone.flags.Set(FlagRecycled | FlagInvalid)

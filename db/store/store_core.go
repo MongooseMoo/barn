@@ -462,6 +462,9 @@ type Store struct {
 
 	// propPool interns shared property bases (lockedPropPool).
 	propPool lockedPropPool
+	// owners holds every id an object, verb or property slot was ever given as
+	// its owner (ownerIDs).
+	owners ownerIDs
 }
 
 func NewStore() *Store {
@@ -908,6 +911,7 @@ func (s *Store) Add(obj *Object) error {
 	s.noteWaifRootsChanged()
 	s.noteResolutionShapeChanged()
 	stampObjectAll(obj, ts)
+	s.owners.noteObject(obj)
 	s.insertObjectLocked(obj)
 	s.refreshDirectRefs(obj.id)
 	return nil
@@ -935,6 +939,7 @@ func (s *Store) AddAnonymous(obj *Object) error {
 	ts := s.bumpClockLocked()
 	s.noteWaifRootsChanged()
 	stampObjectAll(obj, ts)
+	s.owners.noteObject(obj)
 	s.anonObjects.insert(obj)
 	casMaxID(&s.ids.anonHighWater, obj.id)
 	return nil
