@@ -205,10 +205,9 @@ func skipPCREClass(pattern string, start int, onQuote func(start, end int, quote
 // regexpCacheEntry also memoizes failures: an invalid pattern costs the same
 // translate+compile work as a valid one and is equally repeatable from MOO.
 type regexpCacheEntry struct {
-	moo                *mooRegexp
-	pcre               *pcrePattern
-	requiresSuffixScan bool
-	err                error
+	moo  *mooRegexp
+	pcre *pcrePattern
+	err  error
 }
 
 // mooRegexp uses RE2 for ordinary patterns. For directional assertions and
@@ -401,22 +400,16 @@ func cachedMOOPattern(pattern string, caseSensitive, anchored bool) (*mooRegexp,
 // overall match at byte zero while forcing the captured MOO pattern as far
 // right as it can go; the caller removes that wrapper capture from the result.
 //
-// Assertions about the beginning of the input or a word boundary observe the
-// artificial start of every suffix in the historical rmatch implementation.
-// Those patterns must keep the suffix scan to preserve exact behavior.
-func cachedMOORightmostPattern(pattern string, caseSensitive bool) (*mooRegexp, bool, error) {
+// Assertions about the preceding character require this whole-subject
+// search even when the suffix scan would be cheaper.
+func cachedMOORightmostPattern(pattern string, caseSensitive bool) (*mooRegexp, error) {
 	key := regexpCacheKey{pattern: pattern, caseSensitive: caseSensitive, rightmost: true}
-
 	entry, ok := loadRegexpCacheEntry(key)
-	if ok {
-		return entry.moo, entry.requiresSuffixScan, entry.err
+	if !ok {
+		entry = compileMOORightmostPattern(pattern, caseSensitive)
+		storeRegexpCacheEntry(key, entry)
 	}
-
-	entry = compileMOORightmostPattern(pattern, caseSensitive)
-
-	storeRegexpCacheEntry(key, entry)
-
-	return entry.moo, entry.requiresSuffixScan, entry.err
+	return entry.moo, entry.err
 }
 
 func compileMOOPattern(pattern string, caseSensitive, anchored bool) regexpCacheEntry {
@@ -450,21 +443,39 @@ func compileMOORightmostPattern(pattern string, caseSensitive bool) regexpCacheE
 		pat = "(?i)" + pat
 	}
 
-	if extended {
+	if extended && !strings.Contains(pattern, "$") {
 		return compileMOORegexp("\\A(?s:.*)(?<rightmost>"+pat+")", true, true)
 	}
-	parsed, err := syntax.Parse(pat, syntax.Perl)
+	analysis := pat
+	if extended {
+		projected, _, err := translateMOORegexp(pattern, caseSensitive, true)
+		if err != nil {
+			return regexpCacheEntry{err: err}
+		}
+		analysis = "(?m)" + projected
+	}
+	parsed, err := syntax.Parse(analysis, syntax.Perl)
 	if err != nil {
 		return regexpCacheEntry{err: err}
 	}
-	if regexpNeedsSuffixContext(parsed) {
-		entry := compileMOOPattern(pattern, caseSensitive, true)
-		entry.requiresSuffixScan = true
-		return entry
+	if strings.Contains(pattern, "$") {
+		prog, err := syntax.Compile(parsed.Simplify())
+		if err != nil {
+			return regexpCacheEntry{err: err}
+		}
+		first, atEOL := regexpFirstBytes(prog, true)
+		if atEOL && first != nil && !first[0] {
+			// Toast's backward search tests the terminating NUL against
+			// the start map. When it is excluded, require a character
+			// ahead, except at position zero (also tried on empty input).
+			return compileMOORegexp("\\A(?s:.*)(?=\\A|(?s:.))(?<rightmost>"+pat+")", true, true)
+		}
 	}
-
+	if extended {
+		return compileMOORegexp("\\A(?s:.*)(?<rightmost>"+pat+")", true, true)
+	}
 	entry := compileMOORegexp("\\A(?s:.*)("+pat+")", false, false)
-	if entry.err != nil {
+	if entry.err != nil || regexpNeedsLeftContext(parsed) {
 		return entry
 	}
 	anchored := compileMOOPattern(pattern, caseSensitive, true)
@@ -488,7 +499,7 @@ func setScanFacts(re *mooRegexp, pat string, anchored bool) {
 	if err != nil {
 		return
 	}
-	re.firstBytes = regexpFirstBytes(prog)
+	re.firstBytes, _ = regexpFirstBytes(prog, false)
 	if anchored {
 		re.maxLen = regexpMaxLen(simple)
 		re.progLen = len(prog.Inst)
@@ -551,7 +562,10 @@ func regexpMaxLen(re *syntax.Regexp) int {
 // admits every byte from 0x80 up (an invalid byte decodes as U+FFFD), so the
 // set may admit bytes that cannot begin a match but never excludes one that
 // can.
-func regexpFirstBytes(prog *syntax.Prog) *[256]bool {
+// In reverse mode $ contributes a newline to the start map and ends that
+// path. Reaching InstMatch by another path disables the map altogether.
+func regexpFirstBytes(prog *syntax.Prog, reverse bool) (*[256]bool, bool) {
+	atEOL := false
 	var first [256]bool
 	markASCII := func(lo, hi rune) {
 		for r := lo; r <= hi && r < utf8.RuneSelf; r++ {
@@ -587,6 +601,11 @@ func regexpFirstBytes(prog *syntax.Prog) *[256]bool {
 		case syntax.InstAlt, syntax.InstAltMatch:
 			stack = append(stack, inst.Out, inst.Arg)
 		case syntax.InstCapture, syntax.InstNop, syntax.InstEmptyWidth:
+			if reverse && inst.Op == syntax.InstEmptyWidth && syntax.EmptyOp(inst.Arg)&syntax.EmptyEndLine != 0 {
+				first['\n'] = true
+				atEOL = true
+				continue
+			}
 			stack = append(stack, inst.Out)
 		case syntax.InstFail:
 		case syntax.InstRune1:
@@ -605,10 +624,10 @@ func regexpFirstBytes(prog *syntax.Prog) *[256]bool {
 			markASCII(0, '\n'-1)
 			markASCII('\n'+1, unicode.MaxRune)
 		default: // InstMatch: the pattern can match the empty string.
-			return nil
+			return nil, false
 		}
 	}
-	return &first
+	return &first, atEOL
 }
 
 func compileMOORegexp(pat string, extended, rightmost bool) regexpCacheEntry {
@@ -627,13 +646,13 @@ func compileMOORegexp(pat string, extended, rightmost bool) regexpCacheEntry {
 	return regexpCacheEntry{moo: &mooRegexp{Regexp: re}}
 }
 
-func regexpNeedsSuffixContext(re *syntax.Regexp) bool {
+func regexpNeedsLeftContext(re *syntax.Regexp) bool {
 	switch re.Op {
 	case syntax.OpBeginLine, syntax.OpBeginText, syntax.OpWordBoundary, syntax.OpNoWordBoundary:
 		return true
 	}
 	for _, sub := range re.Sub {
-		if regexpNeedsSuffixContext(sub) {
+		if regexpNeedsLeftContext(sub) {
 			return true
 		}
 	}
