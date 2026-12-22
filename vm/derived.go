@@ -19,6 +19,7 @@ type registerLoop struct {
 	pc                 int
 	ticks              int64
 	next, end, visible byte
+	typeFailed         bool
 	inputs             []registerInput
 	ops                []registerOp
 	stores             []registerStore
@@ -228,6 +229,12 @@ func (l *registerLoop) run(vm *VM, frame *StackFrame, pc int) {
 	budget := min(vm.TickLimit-vm.Ticks-1, 1023-(vm.Ticks&1023))
 	locals := frame.Locals
 	first, last := locals[l.next], locals[l.end]
+	if l.typeFailed {
+		// The final back edge ends this activation. A later invocation
+		// of the same range may have different operand types.
+		l.typeFailed = first.IsInt() && last.IsInt() && first.Int() <= last.Int()
+		return
+	}
 	if budget < l.ticks || !first.IsInt() || !last.IsInt() || first.Int() >= last.Int() ||
 		last.Int() == math.MaxInt64 || locals[l.visible].CouldHoldFinalizable() {
 		return
@@ -267,7 +274,13 @@ batch:
 				continue
 			}
 			if !a.IsInt() || !b.IsInt() {
-				break batch
+				r, ok := vm.registerCompare(op.kind, a, b)
+				if !ok {
+					l.typeFailed = true
+					break batch
+				}
+				regs[op.dst] = types.NewInt(r)
+				continue
 			}
 			r, ok := intBinary(op.kind, a.Int(), b.Int())
 			if !ok {
@@ -296,6 +309,21 @@ batch:
 		// Return the reservation even if the first suffix value failed.
 		edit.list.Freeze()
 	}
+}
+
+// Use the interpreter's equality and ordering rules, including numeric
+// promotion. Leave errors to the original instruction and its stack.
+func (vm *VM) registerCompare(kind byte, a, b types.Value) (int64, bool) {
+	switch kind {
+	case fkEq, fkNe:
+		return boolInt(vm.valuesEqual(a, b) == (kind == fkEq)), true
+	case fkLt, fkGt, fkLe, fkGe:
+		order, err := compareValues(a, b, vm.promoting())
+		if err == nil {
+			return intBinary(kind, int64(order), 0)
+		}
+	}
+	return 0, false
 }
 
 // localEdit is never a MOO value. Only a completed prefix is frozen and

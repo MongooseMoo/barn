@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/MongooseMoo/barn/bytecode"
 	"github.com/MongooseMoo/barn/coverage"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
@@ -62,6 +63,12 @@ func TestDerivedMatchesCanonical(t *testing.T) {
 		quota        bool
 	}{
 		{"integer expressions", "x = 1; for i in [1..1500] y = x; x = (x * 3 + i) % 101; endfor return {x,y,i};", false},
+		{"comparisons", `a=#5; b=1.5; c=E_TYPE; d="ABC"; e={1,"A"}; f={1,"a"};
+			for i in [1..1500]
+				x=a==#6; y=b!=1.5; z=c==E_TYPE; u=d<"z"; v=e==f;
+			endfor return {x,y,z,u,v,i};`, false},
+		{"type change", "a=1; b=2; for i in [1..1500] x=a+a; a=b; b=1.0; endfor return x;", false},
+		{"invalid comparison", "a=1; b=2; for i in [1..1500] x=a<1; a=b; b=#5; endfor return x;", false},
 		{"negative modulo", "x = 1; n = -101; for i in [1..1500] x = (x * 3 + i) % n; endfor return x;", false},
 		{"self add", "x=0; for i in [1..1500] x=x+i*3; endfor return x;", false},
 		{"zero divisor", "x=0; for i in [1..1500] x = (i-2)/(i-555); endfor return x;", false},
@@ -129,8 +136,95 @@ func TestDerivedMatchesCanonical(t *testing.T) {
 				}
 				if tc.quota && limit == 100000 {
 					requireError(t, got, types.E_QUOTA)
+				} else if tc.name == "invalid comparison" && limit == 100000 {
+					requireError(t, got, types.E_TYPE)
 				} else if limit == 100000 && tc.name != "zero divisor" && tc.name != "set error" && got.Flow != types.FlowReturn {
 					t.Fatalf("expected successful execution, got %v", got.Error)
+				}
+			}
+		})
+	}
+}
+
+var countedComparisons = []struct{ name, source string }{
+	{"object", "a = #5; x = 0; for i in [1..1000000] x = a == #6; endfor return x;"},
+	{"float", "a = 1.5; x = 0; for i in [1..1000000] x = a == 2.5; endfor return x;"},
+	{"error", "a = E_TYPE; x = 0; for i in [1..1000000] x = a == E_PERM; endfor return x;"},
+	{"string", `a = "A"; x = 0; for i in [1..1000000] x = a == "a"; endfor return x;`},
+	{"order", `a = "a"; x = 0; for i in [1..1000000] x = a < "B"; endfor return x;`},
+	{"list", "a = {1}; b = {2}; x = 0; for i in [1..1000000] x = a == b; endfor return x;"},
+	{"integer", "a = 5; x = 0; for i in [1..1000000] x = a == 6; endfor return x;"},
+}
+
+func startRegisterLoop(t *testing.T, source string) (*VM, *StackFrame) {
+	t.Helper()
+	m, compile := newParityVM(t)
+	m.beginProgram(compile(source))
+	f := m.CurrentFrame()
+	for bytecode.OpCode(f.Program.Code[f.IP]) != bytecode.OP_FOR_RANGE_CHECK_WIDE {
+		if err := m.Step(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return m, f
+}
+
+func TestRegisterComparisons(t *testing.T) {
+	for _, tc := range countedComparisons {
+		t.Run(tc.name, func(t *testing.T) {
+			m, f := startRegisterLoop(t, tc.source)
+			var loop registerLoop
+			m.Ticks = 1023
+			loop.run(m, f, f.IP)
+			if m.Ticks != 1023 || loop.ticks == 0 {
+				t.Fatal("checkpoint must defer an eligible batch")
+			}
+			m.Ticks++
+			loop.run(m, f, f.IP)
+			if f.Locals[loop.next].Int() <= 2 {
+				t.Fatal("comparison did not batch after checkpoint")
+			}
+		})
+	}
+}
+
+func TestRegisterTypeFailure(t *testing.T) {
+	m, f := startRegisterLoop(t, "a=1.0; b=2.0; for i in [1..20] x=a+a; a=b; b=i; endfor return x;")
+	var loop registerLoop
+	ip := f.IP
+	// The first back edge sees floats. The second sees integers and
+	// would succeed if the VM retried the declined batch.
+	for next := int64(2); next <= 21; next++ {
+		for {
+			if err := m.Step(); err != nil {
+				t.Fatal(err)
+			}
+			if f.IP == ip {
+				break
+			}
+		}
+		loop.run(m, f, ip)
+		if f.Locals[loop.next].Int() != next {
+			t.Fatalf("unexpected batch at back edge %d", next-1)
+		}
+	}
+	f.Locals[loop.next] = types.NewInt(1)
+	loop.run(m, f, ip)
+	if f.Locals[loop.next].Int() != 21 {
+		t.Fatal("type failure carried over to the next invocation")
+	}
+}
+
+func BenchmarkRegisterComparisons(b *testing.B) {
+	for _, tc := range countedComparisons {
+		b.Run(tc.name, func(b *testing.B) {
+			p, r := compileBench(b, tc.source)
+			s := newTestSession(r)
+			for b.Loop() {
+				m := NewVM(nil, s)
+				m.TickLimit = 10000000
+				if result := m.Run(p); result.Flow != types.FlowReturn {
+					b.Fatal(result)
 				}
 			}
 		})
