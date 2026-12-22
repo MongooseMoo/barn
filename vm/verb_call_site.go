@@ -7,9 +7,10 @@ import (
 	"github.com/MongooseMoo/barn/compiler"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/sourcekey"
+	"github.com/MongooseMoo/barn/types"
 )
 
-// verbCallSite is what a static OP_CALL_VERB keeps in its program's call-site
+// verbCallSite is what a verb call keeps in its program's call-site
 // slot for its instruction. Programs are shared by every task running
 // them, so it is made once per slot and never changed; the program it last
 // compiled is swapped atomically as a whole. Keep two programs so an
@@ -26,6 +27,7 @@ type verbCallSite struct {
 	program   atomic.Pointer[siteProgram]
 	alternate atomic.Pointer[siteProgram]
 	waif      atomic.Pointer[string]
+	leaf      atomic.Bool // a hint only, never a proof
 }
 
 func (site *verbCallSite) waifName(name string) string {
@@ -78,13 +80,8 @@ func (site *verbCallSite) compile(c *compiler.Compiler, code []string, key sourc
 	if site == nil {
 		return c.CompileMOOWithKey(code, key)
 	}
-	if key.IsSet() {
-		if last := site.program.Load(); last != nil && last.compiler == c && last.key == key {
-			return last.program, nil
-		}
-		if other := site.alternate.Load(); other != nil && other.compiler == c && other.key == key {
-			return other.program, nil
-		}
+	if p := site.cached(c, key); p != nil {
+		return p, nil
 	}
 	program, diagnostics := c.CompileMOOWithKey(code, key)
 	if len(diagnostics) == 0 && key.IsSet() {
@@ -93,4 +90,27 @@ func (site *verbCallSite) compile(c *compiler.Compiler, code []string, key sourc
 		}
 	}
 	return program, diagnostics
+}
+
+func (site *verbCallSite) cached(c *compiler.Compiler, key sourcekey.Key) *bytecode.Program {
+	if key.IsSet() {
+		if last := site.program.Load(); last != nil && last.compiler == c && last.key == key {
+			return last.program
+		}
+		if other := site.alternate.Load(); other != nil && other.compiler == c && other.key == key {
+			return other.program
+		}
+	}
+	return nil
+}
+
+// markedProgram never compiles or adds reads. A speculative batch may
+// abandon this result without having executed the call.
+func (vm *VM) markedProgram(site *verbCallSite, id types.ObjID, name string, parent bool) (*bytecode.Program, types.ObjID) {
+	if site != nil && vm.Context != nil && vm.Context.StoreTxn != nil {
+		if key, def, ok := vm.Context.StoreTxn.MarkedCall(site.lookup, id, name, parent); ok {
+			return site.cached(vm.Builtins.Registry().Compiler(), key), def
+		}
+	}
+	return nil, types.ObjNothing
 }

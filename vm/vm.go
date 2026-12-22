@@ -589,6 +589,9 @@ func (vm *VM) fastTick() bool {
 func (vm *VM) tickCheckpoint() bool {
 	profiling := vm.profileCheckpoint()
 	if vm.Preempt != nil {
+		for _, f := range vm.Frames {
+			f.materializeArgs()
+		}
 		vm.Preempt(vm)
 		if profiling {
 			// Time spent waiting to be readmitted is not billed.
@@ -1287,6 +1290,15 @@ dispatch:
 			case fkGetVar:
 				v := locals[code[ip+1]]
 				if v.IsUnbound() {
+					if cur.argsOnStack && int(code[ip+1])+1 == cur.Program.BuiltinSlots.Args &&
+						ip+3 < len(code) && code[ip+3] == byte(bytecode.OP_INDEX) && bytecode.IsImmediateInt(bytecode.OpCode(code[ip+2])) {
+						i := bytecode.GetImmediateValue(bytecode.OpCode(code[ip+2]))
+						if i > 0 && i <= len(cur.Args) && vm.fastTick() {
+							vm.Push(cur.Args[i-1])
+							ip += 4
+							continue
+						}
+					}
 					break
 				}
 				// Fuse local receivers in the interpreter only. Canonical
@@ -1357,6 +1369,7 @@ dispatch:
 		}
 
 	generic:
+		cur.materializeArgs()
 		// GENERIC PATH. The instruction at ip was declined by the fast path;
 		// write the local ip back first (see IP WRITE-BACK above). An OP_TICKS
 		// prefix replaces the next instruction's default charge.
@@ -1553,7 +1566,7 @@ func (vm *VM) snapshotTaskRuntimeVariables() {
 		}
 		snapshots[i] = &types.RuntimeVariableSnapshot{
 			Names:    frame.Program.VarNames,
-			Values:   append([]types.Value(nil), frame.Locals...),
+			Values:   frame.copyLocals(),
 			Builtins: vm.frameBuiltins(i),
 			Cleared:  vm.clearedVariables(frame),
 		}
