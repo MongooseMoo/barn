@@ -16,12 +16,12 @@ import (
 type strRep struct {
 	val       string
 	data      []byte
-	start     int
 	watermark *strBuffer
 	// chars caches the character count (see StrCharLen); 0 means not yet
 	// computed, since a non-empty string has at least one character. A rep's
 	// content never changes after construction, so the cache stays valid.
 	chars int64
+	start int // Keep after chars to preserve 64-bit alignment of chars on 386.
 }
 
 // The claimed range [front, back) expands monotonically. A claim reserves
