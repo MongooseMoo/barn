@@ -403,6 +403,9 @@ func (c *lowerer) compileProperty(n *ir.PropertyExpr) error {
 		if err := c.compileNode(n.PropertyExpr); err != nil {
 			return err
 		}
+		if plannedName(n.PropertyExpr) {
+			c.emitPropertyPlan(n)
+		}
 		c.emit(bytecode.OP_GET_PROP_DYNAMIC)
 	} else {
 		return fmt.Errorf("property expression has neither static name nor dynamic expression")

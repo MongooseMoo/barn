@@ -25,5 +25,7 @@ In Jepsen run 50977946666 the memo job timed out fetching Ubuntu package indexes
 
 The final managed candidate includes captures before a reset, duplicate names, a conditional's alternate branch and negative controls for possessive matching and relative references. WSL Toast and Barn each passed six checks including admission.
 
+After #2447 landed, the combined CI build needed strings.Contains for rmatch at builtins/regexcache.go:408 and :423. Integrated master and kept its strings import.
+
 ## Next step
-Leave PR #2449 open for review. No merge requested.
+Check CI for the combined tree and leave PR #2449 open for review.

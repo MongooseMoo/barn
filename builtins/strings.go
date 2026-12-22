@@ -1010,26 +1010,17 @@ func builtinRmatch(ctx *Execution, args []types.Value) types.Result {
 		caseSensitive = args[2].Truthy()
 	}
 
-	re, requiresSuffixScan, err := cachedMOORightmostPattern(pattern, caseSensitive)
+	re, err := cachedMOORightmostPattern(pattern, caseSensitive)
 	if err != nil {
 		return types.Err(types.E_INVARG)
 	}
-	var view types.CharView
-	if re.extended == nil {
-		view = types.NewCharView(text)
+	view := types.NewCharView(text)
+	if scan := re.anchored; scan != nil {
+		// Try cheap anchored starts before the greedy-prefix search. Only
+		// patterns independent of the preceding character have this scan.
 		singleByte := view.Len() == len(subject)
-		scan := re
-		if !requiresSuffixScan {
-			scan = re.anchored
-		}
-		// Patterns that see the start of each suffix as the start of the text
-		// scan every suffix, as do multibyte subjects (stepping by
-		// character). Otherwise the anchored match at the rightmost feasible
-		// start is what the greedy-prefix search finds, so try starts from
-		// the end until a budget runs out (unless the attempts left would
-		// cost less than that search), then run that search instead.
 		budget := -1
-		if !requiresSuffixScan && singleByte {
+		if singleByte {
 			budget = 4 + len(subject)/64
 		}
 		loc, finished := rmatchScan(subject, view, scan, singleByte, budget)
@@ -1049,7 +1040,7 @@ func builtinRmatch(ctx *Execution, args []types.Value) types.Result {
 		return types.Ok(types.NewEmptyList())
 	}
 	if re.extended != nil {
-		return types.Ok(buildMatchResult(args[0], types.NewCharView(text), loc))
+		return types.Ok(buildMatchResult(args[0], view, loc))
 	}
 	// Drop the greedy-prefix match and promote its wrapper capture to the full
 	// match. The remaining captures are the original MOO pattern's captures.
@@ -1300,6 +1291,13 @@ const (
 // translateMOOPattern returns a pattern for RE2, or for the extended engine
 // when it needs word assertions or numbered backreferences.
 func translateMOOPattern(pattern string, caseSensitive bool) (string, bool, error) {
+	return translateMOORegexp(pattern, caseSensitive, false)
+}
+
+// For the reverse search's first-byte map, word assertions consume nothing
+// and a reachable backreference admits the terminating zero byte. Project
+// these extended constructs to RE2 only for that analysis.
+func translateMOORegexp(pattern string, caseSensitive, firstBytesOnly bool) (string, bool, error) {
 	result := make([]byte, 0, len(pattern))
 	extended := false
 	beginning := true // start of pattern, group, or alternative
@@ -1415,6 +1413,20 @@ func translateMOOPattern(pattern string, caseSensitive bool) (string, bool, erro
 			// EVERY other one is the literal following character. In particular
 			// there are NO Perl-style %d/%s classes: "%d" matches a literal 'd'.
 			c := pattern[i+1]
+			if firstBytesOnly {
+				switch c {
+				case 'b', 'B', '<', '>':
+					result = append(result, "(?:)"...)
+					i += 2
+					beginning = false
+					continue
+				case '1', '2', '3', '4', '5', '6', '7', '8', '9':
+					result = append(result, '\x00')
+					i += 2
+					beginning = false
+					continue
+				}
+			}
 			switch c {
 			case 'w': // word constituent
 				result = append(result, "(?-i:"+mooWord+")"...)

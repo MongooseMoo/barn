@@ -8,25 +8,18 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-// masterRmatchForTest is builtinRmatch's search as it was before the backward
-// scan with first-byte skipping: a suffix scan without skipping for
-// suffix-context patterns and non-ASCII subjects, and one greedy-prefix search
-// otherwise. The differential test holds the current builtin to its results.
-func masterRmatchForTest(subject, pattern string, caseSensitive bool) types.Result {
+// Compare the bounded scan to the whole-subject search. For multibyte
+// subjects keep the original character-by-character reference scan when
+// the pattern can be matched independently on each suffix.
+func referenceRmatchForTest(subject, pattern string, caseSensitive bool) types.Result {
 	subjectValue := types.NewStr(subject)
 	view := types.NewCharView(subjectValue)
-	re, requiresSuffixScan, err := cachedMOORightmostPattern(pattern, caseSensitive)
+	re, err := cachedMOORightmostPattern(pattern, caseSensitive)
 	if err != nil {
 		return types.Err(types.E_INVARG)
 	}
-	if !requiresSuffixScan && re.extended == nil && strings.IndexFunc(subject, func(r rune) bool { return r >= 128 }) >= 0 {
-		re, err = cachedMOOPattern(pattern, caseSensitive, true)
-		if err != nil {
-			return types.Err(types.E_INVARG)
-		}
-		requiresSuffixScan = true
-	}
-	if requiresSuffixScan {
+	if re.anchored != nil && view.Len() != len(subject) {
+		re = re.anchored
 		for k := view.Len(); k >= 0; k-- {
 			i := view.ByteOffset(k)
 			loc := re.FindStringSubmatchIndex(subject[i:])
@@ -83,7 +76,7 @@ func randomRmatchPattern(r *rand.Rand) string {
 	return b.String()
 }
 
-func TestBuiltinRmatchMatchesPreviousSearchOnRandomInputs(t *testing.T) {
+func TestBuiltinRmatchMatchesReferenceOnRandomInputs(t *testing.T) {
 	r := rand.New(rand.NewSource(1262))
 	ctx := newTestExecution()
 	check := func(subject, pattern string, caseSensitive bool) {
@@ -93,7 +86,7 @@ func TestBuiltinRmatchMatchesPreviousSearchOnRandomInputs(t *testing.T) {
 			args = append(args, types.NewInt(1))
 		}
 		got := admitTestBuiltin("rmatch", ctx, args)
-		want := masterRmatchForTest(subject, pattern, caseSensitive)
+		want := referenceRmatchForTest(subject, pattern, caseSensitive)
 		if got.Flow != want.Flow || got.Error != want.Error || (got.Flow == types.FlowNormal && got.Val.String() != want.Val.String()) {
 			t.Fatalf("rmatch(%q, %q, %v) = %v %v %s, want %v %v %s", subject, pattern, caseSensitive,
 				got.Flow, got.Error, got.Val, want.Flow, want.Error, want.Val)
@@ -120,7 +113,7 @@ func TestBuiltinRmatchBudgetFallbackKeepsResult(t *testing.T) {
 	}
 	for _, tc := range tests {
 		got := admitTestBuiltin("rmatch", ctx, []types.Value{types.NewStr(tc.subject), types.NewStr(tc.pattern)})
-		want := masterRmatchForTest(tc.subject, tc.pattern, false)
+		want := referenceRmatchForTest(tc.subject, tc.pattern, false)
 		if got.Flow != types.FlowNormal || got.Val.String() != want.Val.String() {
 			t.Errorf("rmatch(<%d bytes>, %q) = %s, want %s", len(tc.subject), tc.pattern, got.Val, want.Val)
 		}
