@@ -315,6 +315,10 @@ type StackFrame struct {
 	// Covers original arguments, both receivers and the inherited command
 	// environment. Pending reasons, loops and continuations are separate.
 	noNonLocalFinalizationRoots bool
+
+	// Scratch for sequential map reads. The authoritative map and cursor
+	// live in Locals, including when a nested loop reuses this iterator.
+	mapIterator types.MapIterator
 }
 
 func (frame *StackFrame) noteFinalizationRoot(value types.Value) {
