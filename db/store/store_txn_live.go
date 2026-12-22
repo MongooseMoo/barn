@@ -560,7 +560,7 @@ func (tx *StoreTxn) FlushStagedToLive() types.ErrorCode {
 	}
 	ts := tx.store.clock.Load() + 1
 	tx.adoptPlayerSetChange(ts)
-	tx.publishStagedLocked(&writes, ts, true)
+	tx.publishStagedLocked(&writes, ts, true, nil)
 	tx.store.mu.Unlock()
 
 	// Drop pre-flush dependencies together. Subsequent reads allocate only the

@@ -5,6 +5,8 @@ import (
 	"sync/atomic"
 	"unsafe"
 	"weak"
+
+	"github.com/MongooseMoo/barn/internal/publication"
 )
 
 // WaifDomain identifies one publication clock. Its address, not its contents,
@@ -96,13 +98,30 @@ func WaifShallowBytes(properties map[string]Value, overflowSlots []string) (int,
 	return size, true
 }
 
+// visibleImages and currentProperties require the payload lock. While
+// preparing a parallel commit, its last image has no public timestamp.
+func (w *waifRep) visibleImages() []*WaifImage {
+	if w.pending != nil && !w.pending.Visible() {
+		return w.images[:len(w.images)-1]
+	}
+	return w.images
+}
+
+func (w *waifRep) currentProperties() map[string]Value {
+	if w.pending != nil && w.pending.Visible() {
+		return w.images[len(w.images)-1].properties
+	}
+	return w.properties
+}
+
 // LatestWaifClass reports the class for a caller holding a publication barrier.
 // Readers of an older snapshot use that snapshot's WAIF image instead.
 func (v Value) LatestWaifClass() ObjID {
 	w := v.waifRep()
 	w.mu.RLock()
 	defer w.mu.RUnlock()
-	if n := len(w.images); n != 0 && w.images[n-1].invalidClass {
+	images := w.visibleImages()
+	if n := len(images); n != 0 && images[n-1].invalidClass {
 		return ObjNothing
 	}
 	return w.class
@@ -114,8 +133,9 @@ func (v Value) LatestWaifImage() *WaifImage {
 	w := v.waifRep()
 	w.mu.RLock()
 	defer w.mu.RUnlock()
-	if n := len(w.images); n != 0 {
-		return w.images[n-1]
+	images := w.visibleImages()
+	if n := len(images); n != 0 {
+		return images[n-1]
 	}
 	return &WaifImage{properties: maps.Clone(w.properties)}
 }
@@ -148,9 +168,10 @@ func (w *waifRep) imageAtLocked(domain *WaifDomain, timestamp uint64) (*WaifImag
 	if w.domain != domain {
 		return nil, false
 	}
-	for n := len(w.images) - 1; n >= 0; n-- {
-		if w.images[n].timestamp <= timestamp {
-			return w.images[n], true
+	images := w.visibleImages()
+	for n := len(images) - 1; n >= 0; n-- {
+		if images[n].timestamp <= timestamp {
+			return images[n], true
 		}
 	}
 	return nil, false
@@ -165,6 +186,12 @@ func (v Value) PublishWaifImage(domain *WaifDomain, timestamp uint64, properties
 // PublishWaifFields merges a validated set of field writes into the current
 // image. A nil write set replaces the whole image and invalidates every field.
 func (v Value) PublishWaifFields(domain *WaifDomain, timestamp uint64, properties map[string]Value, propertyNames map[string]string, invalidClass bool, writes map[string]bool) {
+	v.PrepareWaifFields(domain, timestamp, properties, propertyNames, invalidClass, writes, nil)
+}
+
+// PrepareWaifFields installs a replacement hidden until the shared
+// record becomes visible. A nil record publishes immediately.
+func (v Value) PrepareWaifFields(domain *WaifDomain, timestamp uint64, properties map[string]Value, propertyNames map[string]string, invalidClass bool, writes map[string]bool, record *publication.Record) *WaifImage {
 	w := v.waifRep()
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -198,10 +225,41 @@ func (v Value) PublishWaifFields(domain *WaifDomain, timestamp uint64, propertie
 			}
 		}
 	}
-	referencesChanged := !waifImageReferencesEqual(w.images[len(w.images)-1], image)
 	w.images = append(w.images, image)
+	w.pending = record
+	if record == nil {
+		w.finishImage()
+	}
+	return image
+}
+
+// Restamp updates a still invisible image after losing a clock CAS.
+// Only the owning publisher may access the image before the CAS.
+func (i *WaifImage) Restamp(timestamp uint64, writes map[string]bool) {
+	i.timestamp = timestamp
+	if writes == nil {
+		i.structure = timestamp
+		return
+	}
+	for field, write := range writes {
+		if write {
+			i.fields[field] = timestamp
+		}
+	}
+}
+
+func (v Value) FinishWaifPublication() {
+	w := v.waifRep()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.finishImage()
+}
+
+func (w *waifRep) finishImage() {
+	image := w.images[len(w.images)-1]
 	w.properties = image.properties
-	if referencesChanged {
+	w.pending = nil
+	if !waifImageReferencesEqual(w.images[len(w.images)-2], image) {
 		waifGraphEpoch.Add(1)
 	}
 }
@@ -217,7 +275,12 @@ func (v Value) PruneWaifImages(domain *WaifDomain, floor uint64) (uint64, bool) 
 		panic("foreign WAIF history domain")
 	}
 	keep := 0
-	for n := len(w.images) - 1; n >= 0; n-- {
+	visible := len(w.visibleImages())
+	// Keep the predecessor until finishImage compares the reference sets.
+	if w.pending != nil && visible == len(w.images) {
+		visible--
+	}
+	for n := visible - 1; n >= 0; n-- {
 		if w.images[n].timestamp <= floor {
 			keep = n
 			break
@@ -232,7 +295,7 @@ func (v Value) PruneWaifImages(domain *WaifDomain, floor uint64) (uint64, bool) 
 		}
 		w.images = append([]*WaifImage(nil), w.images[keep:]...)
 	}
-	if len(w.images) < 2 {
+	if visible-keep < 2 {
 		return 0, false
 	}
 	return w.images[1].timestamp, true
@@ -265,14 +328,15 @@ func (v Value) VisitRetainedWaifValues(visit func(Value)) {
 func (v Value) visitWaifValues(retained bool, visit func(Value)) {
 	w := v.waifRep()
 	w.mu.RLock()
-	if n := len(w.images); n != 0 {
+	visible := w.visibleImages()
+	if n := len(visible); n != 0 {
 		if !retained || n == 1 {
-			current := w.images[n-1]
+			current := visible[n-1]
 			w.mu.RUnlock()
 			current.VisitValues(visit)
 			return
 		}
-		images := append([]*WaifImage(nil), w.images...)
+		images := append([]*WaifImage(nil), visible...)
 		w.mu.RUnlock()
 		for _, image := range images {
 			image.VisitValues(visit)

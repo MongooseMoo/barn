@@ -145,6 +145,8 @@ func TestElleHeldHistories(t *testing.T) {
 		{"mixed-contention", 8, nil, elleMixedContention},
 		{"readonly-skip-observed-retry", 2, nil, elleReadOnlyPair},
 		{"readonly-allow-write", 2, nil, elleReadOnlyPair},
+		{"torn-image", 2, nil, ellePublicationPair},
+		{"fractured-dependency", 2, nil, ellePublicationPair},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			store := elleWorld(t)
@@ -187,6 +189,32 @@ func TestElleHeldHistories(t *testing.T) {
 			t.Logf("%s: %s", scenario.name, compact)
 		})
 	}
+}
+
+// Pin the predecessor through the reader's first touch. In one history the
+// two appends belong to one publication. In the other the first depends on
+// the second. Dropping the second image breaks serializability in both.
+func ellePublicationPair(t *testing.T, rt *Runtime, store *dbstore.Store, recorder *elleHeldRecorder) any {
+	_, scenario, _ := strings.Cut(t.Name(), "/")
+	pin := store.BeginSnapshot(0)
+	defer pin.Release()
+	const first = `#0.data={1}; elle_observe("append","first",1);`
+	const second = `#11.data={2}; elle_observe("append","second",2);`
+	if scenario == "torn-image" {
+		elleDispatchHeld(t, rt, elleTask(t, rt, 74001, first+second))
+	} else {
+		elleDispatchHeld(t, rt, elleTask(t, rt, 74001, second))
+		elleDispatchHeld(t, rt, elleTask(t, rt, 74002, `x=#11.data; elle_observe("r","second",x); if (!equal(x,{2})) raise(E_INVARG); endif `+first))
+	}
+	isolationprobe.SetStaleCut(pin.ReadTimestamp())
+	defer isolationprobe.SetStaleCut(0)
+	reader := elleTask(t, rt, 74003, `elle_observe("r","first",#0.data); elle_observe("r","second",#11.data);`)
+	elleDispatchHeld(t, rt, reader)
+	want := []any{int64(2)}
+	if isolationprobe.Fault(scenario) {
+		want = []any{}
+	}
+	return recorder.checkReader(t, store, reader, [][]any{{[]any{int64(1)}, want}})
 }
 
 // The writer reads either the held task's live row (so its finish is still

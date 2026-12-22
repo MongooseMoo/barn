@@ -482,7 +482,7 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 	if !exclusive {
 		isolationprobe.Pause("commit/timestamped")
 	}
-	// Take all affected row shards before reserving a timestamp, keeping
+	// Take all affected row shards before installing any images, keeping
 	// them until both object and row changes are visible. Nothing is
 	// published yet, so a lost row validation here leaves no trace.
 	if tx.taskReads.have || tx.taskWrites.have {
@@ -498,26 +498,15 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 			return rowErr
 		}
 	}
-	// Reserve only after the last fallible check and leaf lock. A failed
-	// validation must never leave a hole in the publication sequence.
+	// All fallible checks precede installation.
 	if earlier {
 		tx.meta.conflicts = tx.meta.conflicts[:0]
 		isolationprobe.Note("earlier_value_cut")
 	}
-	if parallel != nil {
-		ts = s.reservePublication(ts)
-		for _, c := range parallel {
-			if c.write {
-				c.slot.readThrough.Store(ts)
-			} else if !isolationprobe.Fault("value-read-lease") {
-				extendReadThrough(&c.slot.readThrough, ts)
-			}
-		}
-	}
 	// Only the exclusive route walks a definer's live children (see
 	// publishStagedLocked). On the shared route, staging recorded a relationship
 	// read on every object it walked, so validation fails if a child joined since.
-	trimHistory = tx.publishStagedLocked(&writes, ts, exclusive)
+	trimHistory = tx.publishStagedLocked(&writes, ts, exclusive, parallel)
 	didPublish = true
 	published = tx.publishTaskRowsLocked()
 	if exclusive {

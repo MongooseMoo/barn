@@ -71,6 +71,7 @@ func (s *Store) publishAnonymousMembership(obj *Object, add bool, ts uint64) {
 		s.props.shapeChangeTS.Store(ts)
 	}
 	trim := s.publishObjectImages(&writes, ts)
+	s.lastGap.Store(ts)
 	s.clock.Store(ts)
 	s.commitMu.Unlock()
 	if !add {

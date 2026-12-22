@@ -157,7 +157,17 @@ func (tx *StoreTxn) objectLocked(objID types.ObjID) (image *Object) {
 	// instead of deep-cloning the whole object (properties + verbs + code) on every
 	// first touch. The txn-local mutable copy is created only on the first STAGED
 	// WRITE to the object (mutableObject/privatizeCached, true copy-on-write).
-	live := tx.store.loadImage(objID)
+	// Both held publication controls exclude #11 from the reader's cut.
+	if cut := isolationprobe.StaleCut(); cut != 0 && objID == 11 {
+		return tx.store.historyHead(objID).at(cut)
+	}
+	var live *Object
+	if slot := tx.store.dir.slot(objID); slot != nil {
+		live = slot.imageAt(tx.readTS)
+	}
+	if live == nil {
+		live = tx.store.anonObjects.load(objID)
+	}
 	if live == nil && objID >= AnonymousIdentityBase {
 		// A retired identity is no longer discoverable on first touch.
 		// Readers already holding the image retain their private binding.

@@ -1,6 +1,10 @@
 <!-- codex-stop: 01a29c98-c5b8-73b2-b634-cb25aa398ffd -->
 - [x] Trace the current publication and visibility contracts. | Evidence: the producer, object, WAIF, task, pin and checkpoint paths below are from master through PR #2454.
 - [x] Plan independent publication, migration, proof and measurement. | Evidence: three reader cuts, two publication mechanisms, consumer migration and seven execution stages below.
+- [x] Reproduce the held-writer failure, compare designs and implement independent publication. | Evidence: TestIndependentPublication timed out on master and adaptive waiting. It passes all three pauses with the completion clock.
+- [ ] Verify snapshots, race safety, isolation controls, checkpoint recovery, conformance and performance.
+- [ ] Publish the selected fix in its own PR.
+- [ ] Follow green checks through merge and verify closure.
 
 # Goal
 
@@ -10,7 +14,9 @@ Let a completed transaction become visible while a disjoint publisher is stopped
 
 # State
 
-Plan only for Barn #2297. Start the implementation from master. Leave the adaptive wait experiment out of the new code. That experiment reduces CPU spent waiting for a missing timestamp but still makes B wait for A. Keep it as a benchmark comparison. Retry prediction and background admission in #2298 are separate work.
+The new Elle-tagged store regression times out on master after A installs its first image and again just before A advances visibility. In both cases B cannot return in two seconds. Holding A just after visibility lets B return. The candidate installs a pending image at each affected slot and uses a common completion record. Its old pointer stays readable through the handoff to history. All three pauses now pass with 132 B updates, old, middle and late snapshots, a dependent update, two task finishes and a WAIF. The ordinary overlapping commit test also passes across the pending-to-history handoff. The adaptive-wait branch reproduced both two-second failures after rebasing on the same master. The test channel initially raced with its own cleanup. Keeping that channel fixed and tracking release separately passed three race repetitions (14.750s). The detached publication-baseline checkout is read-only. Alternating master, adaptive, candidate, candidate, adaptive, master at 1/2/4/8/16/32 workers (Windows Ryzen 5950X, 220ms per subtest) gave 32-worker SliceTaskWriters 2142/2126, 1835/1457 and 1232/1272 ns/op respectively. One-worker master 4159/4877 vs candidate 4957/5276 ns/op. At 32 workers maps 3399/4009 vs 1641/1598, counters 3854/3704 vs 1495/1535, sets 3589/3790 vs 1489/1523 and WAIFs 4326/5395 vs 1954/2634. These are short microbenchmarks. The fixed-slot vector model is faster in isolation but a count of one can mean either slot. It cannot honor existing explicit scalar snapshots without keeping the order. The scalar model passed the enumerated schedules and race test. The pinned held workflow passed seven healthy histories and rejected four controls, including torn-image and fractured-dependency with witnesses. A checkpoint queued while the publisher is held and materialized after the next update retained all four values and the WAIF. Next measure paired gameplay and follow PR checks.
+
+Execution for Barn #2298 started from master through PR #2458. The adaptive wait experiment reduces CPU spent waiting for a missing timestamp but still makes B wait for A. Keep it as a benchmark comparison. Retry prediction and background admission in #2297 are separate work.
 
 ## What the runtime actually does
 
@@ -115,7 +121,7 @@ The existing paper-reader collections were complete. These are partial page-imag
 
 # Next step
 
-Once implementation is authorized, start with the stalled-writer schedule. Each stage below has an observable exit condition. Keep one production publication protocol at a time.
+Run the remaining isolation, workload and conformance schedules. Each stage below has an observable exit condition. Keep one production publication protocol at a time.
 
 1. **Establish the failure and its cost.** Add deterministic pauses after the first install, just before visibility and just after visibility before unlocking. Give each writer its own completion signal. Require B to return before releasing A, and ensure timeout cleanup always releases A. Show the progress failure on master and the adaptive-wait branch. Check the three snapshots independently of wall time. Add a case where C reads B and writes another object. A snapshot seeing C must see B.
 2. **Prove the visibility mechanism in isolation.** Model two records, a WAIF, two disjoint writers, one dependent writer, readers and pruning. Enumerate interleavings of install, sample, visibility, release and reuse. Check for a legal serial history including real-time order of nonoverlapping completions. Check progress separately with a stopped participant. Race the scalar head handoff and the distributed double collect against the same schedules. Cover slot reuse, growth, a stalled helper, repeated captures and the explicit timestamp contract. Select the smallest design that meets the progress and workload goals. Reject the distributed version if it needs a routine global freeze, loses the numeric contract, or simply moves contention to readers.
@@ -125,4 +131,4 @@ Once implementation is authorized, start with the stalled-writer schedule. Each 
 6. **Measure the tradeoff.** Compare master, adaptive waiting, late scalar completion and distributed completion on the same host in alternating order. Use BenchmarkSnapshotEpochs including SliceTaskWriters, BenchmarkSharedValueClaims, a read-heavy mix and the held-gap case at 1, 2, 4, 8, 16 and 32 workers. Measure B completion before A resumes, snapshot start and commit p50/p99, CPU per commit, allocations, retained images, retry counts, scan retries, help frequency, and delay after release. Time the imposed pause separately. Include same-object and same-shard controls. Count exclusive fallbacks and require the existing shared claims and memo hit tests to stay green.
 7. **Check gameplay and decide.** Use the same immutable Mongoose checkpoint, sound catalog, worker settings, profiles, command mix and timer state for paired 32-player resident and TCP runs. Follow docs/workload-diagnostics.md. Capture diagnostics separately from timing runs. Preserve failed cohorts, unresolved commands, native errors and timeouts. Report committed commands/s and TCP p99 separately with run spread, aborts, CPU and overdue background work. Compare against contemporary master. Reject a throughput claim if its change is inside run variation or bought by starving readers, background tasks or checkpoint capture. If neither design meets the safety and progress criteria, retain master and report the counterexample. If only synthetic gains survive, report that distinction before landing a more complex design.
 
-This plan stops before implementation, CI and publication.
+Q authorized execution and PR delivery after the planning commit.
