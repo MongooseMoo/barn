@@ -76,6 +76,14 @@ func (b *transportInputBuffer) setPausing(pausing bool) {
 	b.wake()
 }
 
+// reserve takes room for an input that another process had admitted.
+func (b *transportInputBuffer) reserve(size int) {
+	b.mu.Lock()
+	b.count++
+	b.bytes += size
+	b.mu.Unlock()
+}
+
 func (b *transportInputBuffer) release(size int) {
 	b.mu.Lock()
 	b.count--

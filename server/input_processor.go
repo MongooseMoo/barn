@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,6 +38,7 @@ type InputProcessor struct {
 	workersMu      sync.RWMutex
 	workers        map[int64]*inputLane
 	routingIngress atomic.Bool
+	holding        atomic.Bool // lines stay in their lanes (see handOver)
 }
 
 // Transport readers bound outstanding events independently of execution.
@@ -651,8 +653,14 @@ func (p *InputProcessor) drainPendingInputs(player types.ObjID, connectionID int
 }
 
 func isPendingLine(input command.InputEvent, player types.ObjID, connectionID int64) bool {
-	return !input.IsDisconnect && !input.IsTimeout && input.UserHook == "" &&
+	return isLine(input) &&
 		(connectionID != 0 || input.Player == player)
+}
+
+func isNotLine(input command.InputEvent) bool { return !isLine(input) }
+
+func isLine(input command.InputEvent) bool {
+	return !input.IsDisconnect && !input.IsTimeout && input.UserHook == ""
 }
 
 func (p *InputProcessor) connectionWorker(connID int64, ch *inputLane) {
@@ -711,7 +719,7 @@ func (p *InputProcessor) dequeueLane(connID int64, lane *inputLane, elapsed time
 		// cannot complete its transfer while we hold the lane lock.
 		if pending := lane.pending(); (len(pending) == 0 || !pending[0].IsDisconnect) &&
 			len(p.inputQueue) == 0 && !p.routingIngress.Load() {
-			input, ok := lane.dequeue(elapsed)
+			input, ok := lane.dequeue(elapsed, p.holding.Load())
 			lane.mu.Unlock()
 			return input, ok
 		}
@@ -725,7 +733,7 @@ func (p *InputProcessor) dequeueLane(connID int64, lane *inputLane, elapsed time
 	p.routePendingInputsLocked()
 	lane.mu.Lock()
 	defer lane.mu.Unlock()
-	input, ok := lane.dequeue(elapsed)
+	input, ok := lane.dequeue(elapsed, connID >= 0 && p.holding.Load())
 	if !ok && connID < 0 {
 		// Synthetic force_input login lanes have no transport disconnect.
 		delete(p.workers, connID)
@@ -733,8 +741,8 @@ func (p *InputProcessor) dequeueLane(connID int64, lane *inputLane, elapsed time
 	return input, ok
 }
 
-func (lane *inputLane) dequeue(elapsed time.Duration) (command.InputEvent, bool) {
-	if len(lane.pending()) == 0 {
+func (lane *inputLane) dequeue(elapsed time.Duration, hold bool) (command.InputEvent, bool) {
+	if pending := lane.pending(); len(pending) == 0 || hold && !slices.ContainsFunc(pending, isNotLine) {
 		lane.processing = false
 		lane.usage = 0
 		return command.InputEvent{}, false

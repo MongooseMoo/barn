@@ -184,8 +184,8 @@ func (c *Connection) state(current bool) (connectionState, error) {
 	return state, nil
 }
 
-// restoreConnection serves socket as the connection state describes. The
-// player gets no new greeting and no hook runs.
+// restoreConnection registers socket as the connection state describes. The
+// player gets no new greeting and no hook runs. Call serve to start reading.
 func (cm *ConnectionManager) restoreConnection(socket net.Conn, state connectionState) (*Connection, error) {
 	transport, err := restoreTCPTransport(socket, state.Input)
 	if err != nil {
@@ -223,7 +223,11 @@ func (cm *ConnectionManager) restoreConnection(socket net.Conn, state connection
 	if state.Current {
 		cm.playerConns[conn.player] = conn
 	}
+	return conn, nil
+}
+
+// serve starts reading a restored connection.
+func (cm *ConnectionManager) serve(conn *Connection) {
 	cm.connectionWG.Add(1)
 	go cm.handleConnection(conn)
-	return conn, nil
 }

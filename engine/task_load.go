@@ -61,6 +61,29 @@ func (s *Runtime) LoadSuspendedTasks(suspended []*dbformat.SuspendedTask) error 
 	return errors.Join(failures...)
 }
 
+// ReadingTasks returns the player each task waiting in read() waits for.
+func ReadingTasks(suspended []task.Snapshot) map[int64]types.ObjID {
+	reading := make(map[int64]types.ObjID)
+	for _, snapshot := range suspended {
+		if snapshot.ReadingPlayer != types.ObjNothing {
+			reading[snapshot.ID] = snapshot.ReadingPlayer
+		}
+	}
+	return reading
+}
+
+// KeepReading makes the tasks in reading, which a checkpoint saved as
+// interrupted, wait in read() again. Call it before LoadSuspendedTasks.
+func KeepReading(suspended []*dbformat.SuspendedTask, reading map[int64]types.ObjID) {
+	for _, saved := range suspended {
+		if player, ok := reading[saved.Snapshot.ID]; ok {
+			saved.Snapshot.ReadingPlayer = player
+			saved.Snapshot.WakeValue = types.NewInt(0)
+			saved.Snapshot.StartTime = task.IndefiniteSuspendStartTime
+		}
+	}
+}
+
 // savedTaskAttrs names a saved task in a restore record, followed by extra.
 func savedTaskAttrs(saved task.Snapshot, extra ...slog.Attr) []any {
 	attrs := []any{
@@ -147,6 +170,9 @@ func (s *Runtime) loadSuspendedTask(saved task.Snapshot) error {
 			// (tasks.cc read_task_queue).
 			t.WakeTime = time.Time{}
 			t.StartTime = task.IndefiniteSuspendStartTime
+		}
+		if saved.ReadingPlayer != types.ObjNothing {
+			t.SetReadingPlayer(saved.ReadingPlayer)
 		}
 		s.taskManager.RegisterTask(t)
 	}

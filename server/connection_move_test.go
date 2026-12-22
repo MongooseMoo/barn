@@ -56,6 +56,7 @@ func move(t *testing.T, conn *Connection, current bool) (*Connection, *InputProc
 	if err != nil {
 		t.Fatal(err)
 	}
+	cm.serve(moved)
 	return moved, p
 }
 
@@ -114,6 +115,7 @@ func TestMovedConnectionReadsWhatAnUnmovedOneReads(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			cm.serve(conn)
 			var got []readInput
 			take := func(wait time.Duration) bool {
 				select {
@@ -183,6 +185,7 @@ func TestMovedConnectionKeepsItsStateAndItsWaitingInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cm.serve(conn)
 	// One more line than the input buffer admits: the reader holds it.
 	var want []string
 	for i := range maxPendingTransportInputs + 2 {

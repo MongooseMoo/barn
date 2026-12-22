@@ -545,17 +545,7 @@ func (cm *ConnectionManager) recordAccepted(protocol listener.Protocol) {
 // CheckpointConnections returns the active player/listener pairs in connection
 // creation order. Unlogged connections use their public negative connection ID.
 func (cm *ConnectionManager) CheckpointConnections() []dbformat.ActiveConnection {
-	cm.mu.Lock()
-	connections := make([]*Connection, 0, len(cm.connections))
-	for _, conn := range cm.connections {
-		connections = append(connections, conn)
-	}
-	cm.mu.Unlock()
-
-	sort.Slice(connections, func(i, j int) bool {
-		return connections[i].ID < connections[j].ID
-	})
-
+	connections := cm.connectionsByID()
 	result := make([]dbformat.ActiveConnection, 0, len(connections))
 	for _, conn := range connections {
 		player := types.ObjID(-conn.ID)
@@ -568,6 +558,20 @@ func (cm *ConnectionManager) CheckpointConnections() []dbformat.ActiveConnection
 		})
 	}
 	return result
+}
+
+func (cm *ConnectionManager) connectionsByID() []*Connection {
+	cm.mu.Lock()
+	connections := make([]*Connection, 0, len(cm.connections))
+	for _, conn := range cm.connections {
+		connections = append(connections, conn)
+	}
+	cm.mu.Unlock()
+
+	sort.Slice(connections, func(i, j int) bool {
+		return connections[i].ID < connections[j].ID
+	})
+	return connections
 }
 
 // listContainsString checks if a MOO list contains a string value.

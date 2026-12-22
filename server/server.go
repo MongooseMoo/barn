@@ -59,6 +59,7 @@ type Server struct {
 	lifecycle           LifecycleObserver
 	metrics             Recorder
 	reopenLog           func() error
+	arriving            handover // what the process this one replaces sent; empty otherwise
 }
 
 // LifecycleObserver reports application lifecycle boundaries to passive
@@ -303,6 +304,7 @@ func (s *Server) LoadDatabase() error {
 	s.runtime.Session().LoadServerOptionsFromStore(s.store)
 
 	s.runtime.LoadQueuedTasks(database.QueuedTasks)
+	engine.KeepReading(database.SuspendedTasks, s.arriving.Reading)
 	if err := s.runtime.LoadSuspendedTasks(database.SuspendedTasks); err != nil {
 		s.runtime.Stop()
 		return errors.Join(fmt.Errorf("restore suspended tasks: %w", err), s.runtime.Session().Close())
