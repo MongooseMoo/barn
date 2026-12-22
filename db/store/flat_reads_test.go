@@ -282,3 +282,53 @@ func TestSliceInlineRenewal(t *testing.T) {
 		t.Fatalf("lost read across release: %v", ec)
 	}
 }
+
+// Issue #2455: a pooled snapshot whose earlier transaction cached thousands of
+// objects made each players() call of a later, small task walk that capacity.
+func TestSmallSliceDoesNotWalkAWideSlicesMaps(t *testing.T) {
+	s := taskRowStore(t)
+	const wide = 10000
+	fill := func(tx *StoreTxn, n int) {
+		for id := range types.ObjID(n) {
+			tx.objects.set(id, nil)
+			tx.scalarReads.set(id, 1)
+		}
+	}
+	prev := s.BeginSnapshot(0)
+	fill(prev, wide)
+	prev.Release()
+
+	tx := s.BeginSnapshotAfter(prev)
+	fill(tx, readSetLinearMax)
+	if tx.objects.more != nil || tx.scalarReads.more != nil {
+		t.Fatal("a slice that fits inline storage walks the wide slice's map")
+	}
+	if w := tx.objects.wide; w == nil || w.room != wide {
+		t.Fatalf("the wide slice's map was not kept for a later wide slice: %+v", w)
+	}
+
+	// One more entry takes the wide map. Its first walk replaces it, so the
+	// walks after that cost what the slice holds.
+	fill(tx, readSetLinearMax+1)
+	if tx.objects.more == nil || tx.objects.wide == nil {
+		t.Fatal("promotion did not take the wide map")
+	}
+	seen := 0
+	for range tx.objects.all {
+		seen++
+	}
+	if seen != readSetLinearMax+1 || tx.objects.len() != seen || tx.objects.wide != nil {
+		t.Fatalf("after a walk of %d entries: len %d, wide map kept %t", seen, tx.objects.len(), tx.objects.wide != nil)
+	}
+	tx.Release()
+
+	// scalarReads was never walked: release drops its map unwalked.
+	var next StoreTxn
+	next.takeStorage(tx)
+	if next.scalarReads.wide != nil || next.scalarReads.more != nil {
+		t.Fatal("a barely used wide map was kept")
+	}
+	if next.objects.more == nil || next.objects.len() != 0 {
+		t.Fatal("the compacted map was not kept empty")
+	}
+}

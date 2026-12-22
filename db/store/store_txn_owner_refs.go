@@ -2,9 +2,53 @@ package store
 
 import (
 	"slices"
+	"sync"
+	"sync/atomic"
 
 	"github.com/MongooseMoo/barn/types"
 )
+
+// ownerIDs is the set of ids ever assigned as an owner: by a load, or by a
+// transaction when it stages or publishes the write. An id outside it owns
+// nothing in any view, so recycling it needs no search. Ids are never removed:
+// an aborted write or a changed owner leaves one that costs a search and finds
+// nothing, and no commit, snapshot or retry has to keep the set exact.
+// Every path that gives something an owner must call note first; copying a
+// slot, verb or object that already has one need not.
+type ownerIDs struct {
+	ids sync.Map // types.ObjID -> struct{}
+	// searches counts the full searches OwnerReferences made.
+	searches atomic.Uint64
+}
+
+func (o *ownerIDs) has(id types.ObjID) bool {
+	_, ok := o.ids.Load(id)
+	return ok
+}
+
+func (o *ownerIDs) note(id types.ObjID) {
+	if !o.has(id) {
+		o.ids.Store(id, struct{}{})
+	}
+}
+
+// noteObject notes every owner in an image that did not come from this store.
+func (o *ownerIDs) noteObject(obj *Object) {
+	last := obj.owner
+	o.note(last)
+	for _, verb := range obj.verbList {
+		if verb.owner != last {
+			last = verb.owner
+			o.note(last)
+		}
+	}
+	for _, prop := range obj.properties.all() {
+		if prop.owner != last {
+			last = prop.owner
+			o.note(last)
+		}
+	}
+}
 
 // VerbOwnerRef names a verb by its object and 0-based index in that object's
 // own verb list.
@@ -23,15 +67,21 @@ type PropertyOwnerRef struct {
 // verbs and property slots, on numbered and anonymous objects other than
 // owner itself. It is the set Toast's db_fixup_owners (db_objects.cc) resets
 // to #-1 when recycle destroys owner (bf_recycle, objects.cc, under
-// SAFE_RECYCLE). Candidates are the live objects that hold a reference and
-// the objects this transaction has written; each is then read through the
-// transaction's view. It records no reads: the caller's writes through the
-// ordinary setters record them for the references it changes.
+// SAFE_RECYCLE). An id that was never an owner returns at once; most recycled
+// objects, anonymous ones above all, are such. Candidates are the live objects
+// that hold a reference and the objects this transaction has written; each is
+// then read through the transaction's view. It records no reads: the caller's
+// writes through the ordinary setters record them for the references it
+// changes.
 func (tx *StoreTxn) OwnerReferences(owner types.ObjID) (objects []types.ObjID, verbs []VerbOwnerRef, props []PropertyOwnerRef) {
 	s := tx.store
 	if s == nil {
 		return nil, nil, nil
 	}
+	if !s.owners.has(owner) {
+		return nil, nil, nil
+	}
+	s.owners.searches.Add(1)
 	var candidates []types.ObjID
 	s.mu.RLock()
 	s.dir.forEachLiveObject(func(obj *Object) {

@@ -172,6 +172,7 @@ func (s *Store) AddVerb(objID types.ObjID, verb Verb) (int, types.ErrorCode) {
 	// list nothing else writes: each other edit of a list first takes a copy.
 	obj = s.republishImageForMutation(obj, cloneObjectNonVerbState(obj), ts)
 	s.pruneObjectHistory(objID, s.historyFloor())
+	s.owners.note(verb.owner)
 	verbPtr := cloneVerbForReadTxn(&verb)
 	verbPtr.id = nextVerbID.Add(1)
 	stampVerb(verbPtr, ts)
@@ -309,6 +310,7 @@ func (s *Store) setVerbInfo(objID types.ObjID, find func() *Verb, owner types.Ob
 	if verb == nil {
 		return types.E_VERBNF
 	}
+	s.owners.note(owner)
 	verb.owner = owner
 	verb.perms = perms
 	verb.names = append([]string(nil), names...)

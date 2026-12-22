@@ -227,6 +227,7 @@ func (tx *StoreTxn) SetObjectOwner(objID types.ObjID, owner types.ObjID) types.E
 		return types.E_INVIND
 	}
 	tx.markObjectScalarRead(objID, obj)
+	tx.store.owners.note(owner)
 	obj.owner = owner
 	st := tx.ensureStage()
 	write := st.scalarWrites[objID]
@@ -305,6 +306,7 @@ func (tx *StoreTxn) CreateNumberedObject(parents []types.ObjID, owner types.ObjI
 
 func (tx *StoreTxn) stageNumberedObject(newID types.ObjID, parents []types.ObjID, owner types.ObjID) (types.ObjID, types.ErrorCode) {
 	tx.clearLastPropWrite()
+	tx.store.owners.note(owner)
 	obj := NewObject(newID, owner)
 	obj.parents = append([]types.ObjID(nil), parents...)
 	obj.properties = tx.copyInheritedProperties(parents, owner)
