@@ -75,6 +75,19 @@ func TestCheckpointFixtureLiveHeap(t *testing.T) {
 		(float64(afterBytes)-float64(beforeBytes))/1e6, int64(afterObjects)-int64(beforeObjects))
 }
 
+func BenchmarkCheckpointFixtureLoad(b *testing.B) {
+	path := os.Getenv("BARN_CHECKPOINT_DB")
+	if path == "" {
+		b.Skip("set BARN_CHECKPOINT_DB to a database path")
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := LoadDatabaseReadOnly(path); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func BenchmarkCheckpointFixtureSnapshot(b *testing.B) {
 	s := loadCheckpointFixture(b)
 	b.ReportAllocs()

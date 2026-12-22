@@ -3,8 +3,6 @@ package format
 import (
 	"bufio"
 	"fmt"
-
-	"github.com/MongooseMoo/barn/types"
 )
 
 // parseV17 parses a version 17 database
@@ -53,14 +51,9 @@ func (database *Database) parseV17(r *bufio.Reader) (*Database, error) {
 		return nil, fmt.Errorf("invalid object count %d", objCount)
 	}
 	// Objects
-	for i := 0; i < objCount; i++ {
-		obj, err := database.readObjectCommon(r, true, types.ObjID(i))
-		if err != nil {
-			return nil, fmt.Errorf("read object %d: %w", i, err)
-		}
-		if obj != nil {
-			database.Objects[obj.ID()] = obj
-		}
+	r, err = database.readObjectSlots(r, objCount, readRunWorkers())
+	if err != nil {
+		return nil, err
 	}
 
 	// Anonymous objects

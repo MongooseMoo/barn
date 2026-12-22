@@ -55,6 +55,10 @@ func readObjID(r *bufio.Reader) (types.ObjID, error) {
 	if err != nil {
 		return 0, err
 	}
+	return parseObjID(line)
+}
+
+func parseObjID(line []byte) (types.ObjID, error) {
 	line = bytes.TrimPrefix(bytes.TrimSpace(line), []byte("#"))
 	val, err := strconv.ParseInt(string(line), 10, 64)
 	if err != nil {
