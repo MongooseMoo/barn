@@ -14,6 +14,14 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+type verbCallMode uint8
+
+const (
+	callbackCall verbCallMode = iota // direct receiver, always push a frame
+	steppedCall                      // opcode dispatch must stop at the callee's first instruction
+	runningCall                      // executeLoop can complete a pure return in place
+)
+
 // executeCallVerb handles the original OP_CALL_VERB encoding. A 0xFF name
 // operand remains the legacy dynamic form so persisted suspended tasks resume
 // correctly; newly compiled programs use OP_CALL_VERB_DYNAMIC.
@@ -29,33 +37,34 @@ import (
 //	arg_1
 //	obj
 //
-// Native frame push: compiles the verb to bytecode and pushes a new StackFrame.
-// Returns a compile error if bytecode compilation fails.
-func (vm *VM) executeCallVerb() error {
+// Only the running interpreter may finish a call without pushing a frame.
+func (vm *VM) executeCallVerb(op bytecode.OpCode, mode verbCallMode) error {
+	switch op {
+	case bytecode.OP_CALL_VERB_WIDE:
+		return vm.executeCallVerbStatic(int(vm.ReadShort()), mode)
+	case bytecode.OP_CALL_VERB_DYNAMIC:
+		return vm.executeCallVerbDynamic(mode)
+	}
 	verbNameIdx := vm.FetchByte()
 	if verbNameIdx == 0xFF {
-		return vm.executeCallVerbDynamic()
+		return vm.executeCallVerbDynamic(mode)
 	}
-	return vm.executeCallVerbStatic(int(verbNameIdx))
-}
-
-func (vm *VM) executeCallVerbWide() error {
-	return vm.executeCallVerbStatic(int(vm.ReadShort()))
+	return vm.executeCallVerbStatic(int(verbNameIdx), mode)
 }
 
 // executeCallVerbStatic reads the argc operand before it can fail: a frame
 // without the 'd' flag pushes the error and continues at the current ip, which
 // must be the next instruction, not this one's operand.
-func (vm *VM) executeCallVerbStatic(nameIdx int) error {
+func (vm *VM) executeCallVerbStatic(nameIdx int, mode verbCallMode) error {
 	argc := int(vm.FetchByte())
 	if _, err := vm.staticNameFromConstant(nameIdx, "verb"); err != nil {
 		return err
 	}
 	program := vm.CurrentFrame().Program
-	return vm.executeCallVerbNamed(program.Constants[nameIdx], argc, callSiteAt(program, vm.CurrentFrame().IP-1))
+	return vm.executeCallVerbNamed(program.Constants[nameIdx], argc, callSiteAt(program, vm.CurrentFrame().IP-1), mode)
 }
 
-func (vm *VM) executeCallVerbDynamic() error {
+func (vm *VM) executeCallVerbDynamic(mode verbCallMode) error {
 	argc := int(vm.FetchByte())
 	name := vm.Pop()
 	if name.Type() != types.TYPE_STR {
@@ -67,13 +76,13 @@ func (vm *VM) executeCallVerbDynamic() error {
 		}
 		return newMooError(types.E_TYPE, "dynamic verb name must be a string")
 	}
-	return vm.executeCallVerbNamed(name, argc, nil)
+	return vm.executeCallVerbNamed(name, argc, nil, mode)
 }
 
 // executeCallVerbNamed takes the verb name as the string value the program
 // already holds, which becomes the callee's `verb` without a copy. site is the
 // call site of a static name, or nil.
-func (vm *VM) executeCallVerbNamed(name types.Value, argc int, site *verbCallSite) error {
+func (vm *VM) executeCallVerbNamed(name types.Value, argc int, site *verbCallSite, mode verbCallMode) error {
 	// Pop arguments
 	var args []types.Value
 	argsList := types.None
@@ -99,7 +108,7 @@ func (vm *VM) executeCallVerbNamed(name types.Value, argc int, site *verbCallSit
 			return err
 		}
 	}
-	return vm.startVerbCallResolved(objVal, name.Str(), name, args, argsList, borrowedArgs, nil, site, true)
+	return vm.startVerbCallResolved(objVal, name.Str(), name, args, argsList, borrowedArgs, nil, site, mode)
 }
 
 // verbNotFound is the E_VERBNF a verb call on target raises when no callable
@@ -115,7 +124,7 @@ func verbNotFound(target types.Value, name string, omitReceiver bool) MooError {
 }
 
 func (vm *VM) startVerbCall(objVal types.Value, verbName string, args []types.Value) error {
-	return vm.startVerbCallResolved(objVal, verbName, types.None, args, types.None, false, nil, nil, false)
+	return vm.startVerbCallResolved(objVal, verbName, types.None, args, types.None, false, nil, nil, callbackCall)
 }
 
 // resolvedVerb is a call target the caller has already looked up, through the
@@ -136,9 +145,9 @@ type resolvedVerb struct {
 // the dispatcher owns the input slice, so the frame must take its own copy.
 // site, when not nil,
 // is the static call site making the call. Resolution keys use the actual
-// lookup target, independently of thisValue. useObjectPrototype is true for MOO's verb-call opcodes;
-// runtime callbacks address their numbered receivers directly.
-func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameValue types.Value, args []types.Value, argsList types.Value, borrowedArgs bool, resolved *resolvedVerb, site *verbCallSite, useObjectPrototype bool) error {
+// lookup target, independently of thisValue. MOO's verb-call opcodes use
+// obj_proto when needed. Runtime callbacks address numbered receivers directly.
+func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameValue types.Value, args []types.Value, argsList types.Value, borrowedArgs bool, resolved *resolvedVerb, site *verbCallSite, mode verbCallMode) error {
 	// Resolve the object ID from the target value.
 	// Handles ObjValue (including anonymous), WaifValue, and primitive prototypes.
 	var objID types.ObjID
@@ -207,7 +216,7 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 	// validity observation and do not cache the prototype at their call site.
 	if code == types.E_INVIND {
 		prototype := types.ObjNothing
-		if useObjectPrototype && objVal.Type() == types.TYPE_OBJ {
+		if mode != callbackCall && objVal.Type() == types.TYPE_OBJ {
 			prototype = getVerbPrototypeFromStore(txn, objVal)
 		}
 		if prototype == types.ObjNothing {
@@ -264,6 +273,16 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 
 	// Trace nested verb calls when tracing is enabled.
 	trace.VerbCall(objID, lookupVerbName, len(args), player, callerObj)
+	// A borrowed command environment has no finalization roots. Other
+	// environments and receivers with roots need the normal pop scan.
+	if mode == runningCall && currentFrame.commandSource != nil && !vm.Context.ThisValue.CouldHoldFinalizable() &&
+		!objVal.CouldHoldFinalizable() && !currentFrame.ThisValue.CouldHoldFinalizable() {
+		if value, ok := vm.leafReturn(prog, objVal, args); ok {
+			trace.VerbReturn(objID, lookupVerbName, value.Type())
+			vm.Push(value)
+			return nil
+		}
+	}
 
 	// Save current context fields for restore on return/unwind
 	var savedThisObj types.ObjID
@@ -396,7 +415,7 @@ func (vm *VM) pushInitialize(created types.Value, args []types.Value, builtin st
 			resolved = &resolvedVerb{verb: target.Verb, definer: target.Definer, knownWizard: target.KnownWizard, wizard: target.Wizard}
 		}
 	}
-	if err := vm.startVerbCallResolved(created, "initialize", types.None, args, types.None, false, resolved, nil, false); err != nil {
+	if err := vm.startVerbCallResolved(created, "initialize", types.None, args, types.None, false, resolved, nil, callbackCall); err != nil {
 		vm.Pop()
 		if errorCode(err) == types.E_VERBNF {
 			return types.Ok(created)
@@ -422,7 +441,7 @@ func (vm *VM) pushProtectedVerb(name types.Value, slot *atomic.Value, args []typ
 	}
 	threadMode := vm.Context.ThreadMode
 	resolved := resolvedVerb{verb: verb, definer: definer}
-	if err := vm.startVerbCallResolved(types.NewObj(0), name.Str(), name, args, types.None, true, &resolved, site, false); err != nil {
+	if err := vm.startVerbCallResolved(types.NewObj(0), name.Str(), name, args, types.None, true, &resolved, site, callbackCall); err != nil {
 		result := types.Err(errorCode(err))
 		result.Reason = exceptionReason(err)
 		return result, true
