@@ -27,3 +27,20 @@ func TestClearedWizardFlagRemovesAuthorityAtOnce(t *testing.T) {
 		})
 	}
 }
+
+// Issue #2409: recycling the programmer gives #-1 the objects it owned (Toast
+// bf_recycle runs db_fixup_owners), so the recycled programmer neither is a
+// wizard nor owns #0 any more and recycle(#0) raises E_PERM.
+func TestRecycledProgrammerLosesOwnership(t *testing.T) {
+	store, err := NewMinimalStore()
+	if err != nil {
+		t.Fatalf("NewMinimalStore: %v", err)
+	}
+	out, errOut, err := runEval(t, store, "recycle(#3); return {#0.owner, `recycle(#0) ! ANY', valid(#0)};")
+	if err != nil {
+		t.Fatalf("EvalExpression: %v\nstderr: %s", err, errOut)
+	}
+	if want := "=> {#-1, E_PERM, 1}\n"; out != want {
+		t.Fatalf("printed %q, want %q", out, want)
+	}
+}
