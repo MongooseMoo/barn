@@ -324,7 +324,11 @@ func TestYinCommitRequeuesBackgroundTask(t *testing.T) {
 
 // runYinCommitAroundQueuedTask runs a task that commits at two yin()s with one
 // worker, queuing another task during its second slice, and returns what the
-// other task's write looked like to the third slice.
+// other task's write looked like to the third slice. The other task is queued
+// after the loop, a few ticks before the yin: a slice that has used its
+// admission quantum lends its permit to waiting work at the next 1024-tick
+// checkpoint, so queued before the loop, the other task ran during the second
+// slice whenever that took 10 ms.
 func runYinCommitAroundQueuedTask(t *testing.T, fromCommand bool) int64 {
 	t.Helper()
 	store := newYinCommitStore(t)
@@ -332,6 +336,7 @@ func runYinCommitAroundQueuedTask(t *testing.T, fromCommand bool) int64 {
 	var other *Task
 	var queueOther builtins.BuiltinFunc = func(ctx *builtins.Execution, args []types.Value) types.Result {
 		s.QueueTask(other)
+		s.DispatchReady() // puts other in line for the permit this slice holds
 		return types.Ok(types.NewInt(0))
 	}
 	s = newYinCommitRuntime(t, store, testBuiltinSlot("queue_other", 0, 0, []int64{}, &queueOther))
@@ -343,9 +348,9 @@ func runYinCommitAroundQueuedTask(t *testing.T, fromCommand bool) int64 {
 for i in [1..10000]
 endfor
 yin();
-queue_other();
 for i in [1..10000]
 endfor
+queue_other();
 yin();
 return #0.write_value;
 `), ticks, seconds)
