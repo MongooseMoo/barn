@@ -4,20 +4,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
-	"net"
 	"slices"
-	"time"
 
+	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/command"
 	dbformat "github.com/MongooseMoo/barn/db/format"
 	"github.com/MongooseMoo/barn/engine"
+	"github.com/MongooseMoo/barn/internal/listener"
 	"github.com/MongooseMoo/barn/types"
 )
 
 // handover is what a running server holds and its database file does not. With
 // that file and the sockets, another server can carry on in its place.
 type handover struct {
+	ListenPort  int
+	Listeners   []listenerState
 	Connections []connectionState
 	// Options holds each connection's options as dbformat.EncodeValue gives them.
 	Options map[int64]map[string][]byte
@@ -26,6 +29,11 @@ type handover struct {
 	Lines   map[int64][]waitingLine
 	Held    map[types.ObjID][]string
 	Reading map[int64]types.ObjID // the player each task in read() waits for
+}
+
+type listenerState struct {
+	Spec    listener.Spec
+	Primary bool
 }
 
 // waitingLine is a line of input that is queued and has not run.
@@ -44,17 +52,19 @@ const handOverAttempts = 100
 var errInputBusy = errors.New("input is being processed")
 
 // handOver saves the world and calls take with everything else that another
-// server needs, and the connections in the order of state.Connections. Nothing
+// server needs, and the listeners and connections in the order of state. Nothing
 // runs meanwhile. If take succeeds, this server never runs a task or reads a
 // connection again. If anything fails, this server carries on as before.
 //
 // A connection that closes or cannot move is left out.
-func (s *Server) handOver(ctx context.Context, take func(state handover, connections []*Connection) error) (err error) {
+func (s *Server) handOver(ctx context.Context, take func(state handover, listeners []*listenerRecord, connections []*Connection) error) (err error) {
+	listeners := s.connManager.pauseListeners(ctx)
 	connections := s.connManager.pauseReaders(ctx)
 	taken := false
 	defer func() {
 		if !taken {
 			s.input.releaseLines()
+			err = errors.Join(err, resumeListeners(listeners))
 		}
 		for _, conn := range connections {
 			conn.resumeReader(!taken)
@@ -73,7 +83,11 @@ func (s *Server) handOver(ctx context.Context, take func(state handover, connect
 			if err != nil {
 				return err
 			}
-			return take(state, connections)
+			state.ListenPort = s.connManager.listenPort
+			for _, record := range listeners {
+				state.Listeners = append(state.Listeners, listenerState{record.spec, record.primary})
+			}
+			return take(state, listeners, connections)
 		})
 		if !errors.Is(err, errInputBusy) {
 			taken = err == nil
@@ -124,28 +138,41 @@ func (s *Server) saveForHandover(connections []*Connection) (handover, error) {
 }
 
 // arrive registers the connections of the server that this one replaces, before
-// any task runs. sockets are in the order of s.arriving.Connections. The
-// function it returns starts reading them; call it once input is processed.
-func (s *Server) arrive(sockets []net.Conn) (start func(), err error) {
+// any task runs. sockets has them by connection ID. start begins to read them;
+// call it once input is processed. missing lists the connections that did not
+// arrive or could not be restored.
+func (s *Server) arrive(sockets map[int64]arrivedSocket) (start func(), missing []connectionState) {
 	state := s.arriving
-	if len(sockets) != len(state.Connections) {
-		return nil, fmt.Errorf("%d sockets for %d connections", len(sockets), len(state.Connections))
-	}
 	session := s.runtime.Session()
-	connections := make([]*Connection, len(sockets))
-	for i, socket := range sockets {
-		conn, err := s.connManager.restoreConnection(socket, state.Connections[i])
+	var connections []*Connection
+	for _, described := range state.Connections {
+		socket, ok := sockets[described.ID]
+		if !ok {
+			missing = append(missing, described)
+			continue
+		}
+		conn, err := s.connManager.restoreConnection(socket, described)
 		if err != nil {
-			return nil, fmt.Errorf("connection %d: %w", state.Connections[i].ID, err)
+			slog.Error("connection lost in an upgrade", slog.Int64("conn_id", described.ID), slog.Any("err", err))
+			_ = socket.conn.Close()
+			missing = append(missing, described)
+			continue
 		}
 		options := make(map[string]types.Value)
 		for name, text := range state.Options[conn.ID] {
-			if options[name], err = dbformat.DecodeValue(text); err != nil {
-				return nil, fmt.Errorf("connection %d option %s: %w", conn.ID, name, err)
+			value, err := dbformat.DecodeValue(text)
+			if err != nil {
+				slog.Error("connection option lost in an upgrade", slog.Int64("conn_id", conn.ID),
+					slog.String("option", name), slog.Any("err", err))
+				continue
 			}
+			options[name] = value
 		}
 		session.RestoreConnectionOptions(conn.ID, options)
-		connections[i] = conn
+		if option, ok := options["keep-alive"]; ok {
+			_ = conn.SetKeepAliveConfig(builtins.KeepAliveConfig(option)) // fails only on a closed socket
+		}
+		connections = append(connections, conn)
 	}
 	session.RestoreHeldCommands(state.Held)
 	return func() {
@@ -154,7 +181,7 @@ func (s *Server) arrive(sockets []net.Conn) (start func(), err error) {
 			s.input.restoreLines(conn.ID, state.Lines[conn.ID], conn.inputBuffer)
 			s.connManager.serve(conn)
 		}
-	}, nil
+	}, missing
 }
 
 // pauseReaders pauses every connection that can move, in order of ID.
@@ -218,16 +245,7 @@ func (p *InputProcessor) onlyHeldLines() bool {
 }
 
 func (p *InputProcessor) waitForHeldLines(ctx context.Context) error {
-	tick := time.NewTicker(time.Millisecond)
-	defer tick.Stop()
-	for !p.onlyHeldLines() {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-tick.C:
-		}
-	}
-	return nil
+	return pollUntil(ctx, p.onlyHeldLines)
 }
 
 func (p *InputProcessor) waitingLines() map[int64][]waitingLine {

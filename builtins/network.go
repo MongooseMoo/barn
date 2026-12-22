@@ -335,7 +335,8 @@ func normalizeKeepAlive(previous, requested types.Value) (types.Value, bool) {
 	return keepAliveOption(requested.Truthy(), settings[0], settings[1], settings[2]), true
 }
 
-func keepAliveConfig(option types.Value) net.KeepAliveConfig {
+// KeepAliveConfig returns the socket setting for a value of the keep-alive option.
+func KeepAliveConfig(option types.Value) net.KeepAliveConfig {
 	enabled, _ := option.MapGet(types.NewStr("enabled"))
 	idle, _ := option.MapGet(types.NewStr("idle"))
 	interval, _ := option.MapGet(types.NewStr("interval"))
@@ -1982,9 +1983,9 @@ func builtinSetConnectionOption(ctx *Execution, args []types.Value) types.Result
 				return abortedAttempt()
 			}
 			ctx.IrreversibleSideEffect = true
-			if err := tcp.SetKeepAliveConfig(keepAliveConfig(value)); err != nil {
+			if err := tcp.SetKeepAliveConfig(KeepAliveConfig(value)); err != nil {
 				// A kernel can fail after applying part of a multi-option update.
-				_ = tcp.SetKeepAliveConfig(keepAliveConfig(previous))
+				_ = tcp.SetKeepAliveConfig(KeepAliveConfig(previous))
 				return types.Err(types.E_INVARG)
 			}
 		}

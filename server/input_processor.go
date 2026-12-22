@@ -220,7 +220,8 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 
 	moved := false
 	defer func() {
-		if moved {
+		// A connection that fails while it is being moved waits for the outcome.
+		if moved || !conn.stopIfPaused(nil) {
 			return
 		}
 		done := make(chan struct{})

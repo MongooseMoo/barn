@@ -52,7 +52,7 @@ func move(t *testing.T, conn *Connection, current bool) (*Connection, *InputProc
 	}
 	conn.resumeReader(false)
 	cm, p := readingServer(t)
-	moved, err := cm.restoreConnection(conn.transport.(*TCPTransport).conn, decoded)
+	moved, err := cm.restoreConnection(arrivedSocket{conn: conn.transport.(*TCPTransport).conn}, decoded)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestMovedConnectionReadsWhatAnUnmovedOneReads(t *testing.T) {
 
 			socket, client := socketPair(t)
 			cm, p := readingServer(t)
-			conn, err := cm.restoreConnection(socket, connectionState{ID: 7, Player: -1})
+			conn, err := cm.restoreConnection(arrivedSocket{conn: socket}, connectionState{ID: 7, Player: -1})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -181,7 +181,7 @@ func TestMovedConnectionKeepsItsStateAndItsWaitingInput(t *testing.T) {
 		LoginTaskID: 11, LastInputTaskID: 12,
 		Output: []outputState{{Player: 5, Message: "held\xff", NoFlush: true, NoNewline: true}},
 	}
-	conn, err := cm.restoreConnection(socket, state)
+	conn, err := cm.restoreConnection(arrivedSocket{conn: socket}, state)
 	if err != nil {
 		t.Fatal(err)
 	}

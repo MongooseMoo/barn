@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"crypto/tls"
 	"net"
 	"slices"
 	"sync"
@@ -119,10 +118,12 @@ func (c *Connection) SetClientEcho(enabled bool) {
 func (c *Connection) SetKeepAliveConfig(config net.KeepAliveConfig) error {
 	if transport, ok := c.transport.(*TCPTransport); ok {
 		socket := transport.conn
-		if encrypted, ok := socket.(*tls.Conn); ok {
+		if encrypted, ok := socket.(interface{ NetConn() net.Conn }); ok {
 			socket = encrypted.NetConn()
 		}
-		if tcp, ok := socket.(*net.TCPConn); ok {
+		if tcp, ok := socket.(interface {
+			SetKeepAliveConfig(net.KeepAliveConfig) error
+		}); ok {
 			return tcp.SetKeepAliveConfig(config)
 		}
 	}

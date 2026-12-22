@@ -17,8 +17,9 @@ func (r *Session) ConnectionOptionState(connectionID int64) map[string]types.Val
 	if options == nil {
 		options = make(map[string]types.Value)
 	}
-	// The default flush command was fixed when the connection was accepted.
-	for _, name := range []string{"flush-command", "binary"} {
+	// The default flush command was fixed when the connection was accepted, and
+	// a socket has to be told its keep-alive setting again.
+	for _, name := range []string{"flush-command", "binary", "keep-alive"} {
 		options[name], _ = r.getConnectionOption(connectionID, name)
 	}
 	return options

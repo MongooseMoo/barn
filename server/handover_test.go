@@ -20,16 +20,19 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-// handoverWorld writes a database whose players 2 and 3 have commands to test
+const lastTestPlayer = 20
+
+// handoverWorld writes a database whose players from 2 on have commands to test
 // with, and returns its path.
 func handoverWorld(t *testing.T) string {
 	t.Helper()
 	store := dbstore.NewStore()
 	addTestObject(t, store, 0, dbstore.FlagWizard)
-	for id := types.ObjID(1); id <= 3; id++ {
+	for id := types.ObjID(1); id <= lastTestPlayer; id++ {
 		addTestObject(t, store, id, dbstore.FlagUser|dbstore.FlagWizard|dbstore.FlagProgrammer)
 	}
 	addTestVerb(store, 0, "do_login_command",
+		`if (args && args[1] == "connect")`, `  return toobj(args[2]);`, `endif`,
 		`if (args)`, `  notify(player, "password?");`, `  word = read();`, `  notify(player, "got " + word);`, `  switch_player(player, #1);`, `endif`)
 	if code := store.DirectTxn().DefineProperty(0, "count", dbstore.NewProperty(types.NewInt(0), 2, 0, false, true)); code != types.E_NONE {
 		t.Fatal(code)
@@ -39,7 +42,7 @@ func handoverWorld(t *testing.T) string {
 		"echo": {`notify(player, argstr);`},
 		"tick": {`fork (0)`, `  while (1)`, `    #0.count = #0.count + 1;`, `    suspend(0);`, `  endwhile`, `endfork`, `notify(player, "ticking");`},
 	} {
-		for id := types.ObjID(2); id <= 3; id++ {
+		for id := types.ObjID(2); id <= lastTestPlayer; id++ {
 			store.AddVerb(id, dbstore.NewVerb([]string{name}, 2, dbstore.VerbRead|dbstore.VerbExecute|dbstore.VerbDebug,
 				dbstore.VerbArgs{This: "any", Prep: "any", That: "any"}, code))
 		}
@@ -135,7 +138,7 @@ func TestHandoverCarriesOnWhereTheOldServerStopped(t *testing.T) {
 			}()
 			connect := func(id int64, player types.ObjID) *testClient {
 				socket, client := socketPair(t)
-				conn, err := old.connManager.restoreConnection(socket, connectionState{ID: id, Player: player, LoggedIn: player > 0,
+				conn, err := old.connManager.restoreConnection(arrivedSocket{conn: socket}, connectionState{ID: id, Player: player, LoggedIn: player > 0,
 					Current: player > 0, PrintMessages: true})
 				if err != nil {
 					t.Fatal(err)
@@ -168,8 +171,8 @@ func TestHandoverCarriesOnWhereTheOldServerStopped(t *testing.T) {
 			defer cancel()
 			refusal := errors.New("refused")
 			var arriving handover
-			var sockets []net.Conn
-			err := old.handOver(ctx, func(state handover, connections []*Connection) error {
+			sockets := make(map[int64]arrivedSocket)
+			err := old.handOver(ctx, func(state handover, _ []*listenerRecord, connections []*Connection) error {
 				if refused {
 					return refusal
 				}
@@ -178,7 +181,7 @@ func TestHandoverCarriesOnWhereTheOldServerStopped(t *testing.T) {
 					return err
 				}
 				for _, conn := range connections {
-					sockets = append(sockets, conn.transport.(*TCPTransport).conn)
+					sockets[conn.ID] = arrivedSocket{conn: conn.transport.(*TCPTransport).conn}
 				}
 				return gob.NewDecoder(&encoded).Decode(&arriving)
 			})
@@ -197,9 +200,9 @@ func TestHandoverCarriesOnWhereTheOldServerStopped(t *testing.T) {
 				before := old.count(t)
 				serving = loadedServer(t, path+".new", arriving)
 				defer stopServer(t, serving)
-				start, err := serving.arrive(sockets)
-				if err != nil {
-					t.Fatal(err)
+				start, missing := serving.arrive(sockets)
+				if len(missing) != 0 {
+					t.Fatalf("missing: %+v", missing)
 				}
 				serving.input.Start()
 				start()
