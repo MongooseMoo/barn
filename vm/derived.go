@@ -39,10 +39,11 @@ type registerOp struct{ kind, a, b, dst byte }
 type registerStore struct{ slot, reg, src byte }
 
 // registerCall is a call of a repeatable builtin: one that only reads, so a
-// declined iteration may make it again. Its op's a is the index in calls.
+// declined iteration may make it again. Its op's dst is the index in calls.
 type registerCall struct {
 	id   int
 	argc int
+	dst  byte
 	args [registerCallArgs]byte
 	// admitted holds for the current batch only.
 	admitted builtins.RepeatableCall
@@ -54,7 +55,6 @@ const (
 	regStringAppend
 	regStringPrepend
 	regIndexSet
-	regCall
 	registerCount    = 32
 	registerCallArgs = 4
 )
@@ -197,14 +197,14 @@ func (l *registerLoop) derive(p *bytecode.Program, registry *builtins.Registry, 
 			next++
 			sp = 0
 		case bytecode.OP_CALL_BUILTIN:
-			call := registerCall{id: int(code[at]), argc: int(code[at+1])}
+			call := registerCall{id: int(code[at]), argc: int(code[at+1]), dst: next}
 			at += 2
 			if call.argc > registerCallArgs || sp < call.argc || !registry.RepeatableByID(call.id) {
 				return false
 			}
 			sp -= call.argc
 			copy(call.args[:], stack[sp:sp+call.argc])
-			l.ops = append(l.ops, registerOp{regCall, byte(len(l.calls)), 0, next})
+			l.ops = append(l.ops, registerOp{kind: fkCallBuiltin, dst: byte(len(l.calls))})
 			l.calls = append(l.calls, call)
 			stack[sp] = next
 			next++
@@ -259,7 +259,7 @@ func (l *registerLoop) derive(p *bytecode.Program, registry *builtins.Registry, 
 	}
 	if l.edit.kind != 0 {
 		for _, op := range l.ops {
-			if op.kind != regCall && (op.a == bindings[l.edit.dst] || op.b == bindings[l.edit.dst]) {
+			if op.kind != fkCallBuiltin && (op.a == bindings[l.edit.dst] || op.b == bindings[l.edit.dst]) {
 				return false
 			}
 		}
@@ -355,15 +355,6 @@ batch:
 	for ; count > 0 && cursor <= last.Int(); count-- {
 		regs[0] = types.NewInt(cursor)
 		for _, op := range l.ops {
-			if op.kind == regCall {
-				v, ok := vm.registerCall(execution, &l.calls[op.a], &regs)
-				if !ok {
-					l.typeFailed = true
-					break batch
-				}
-				regs[op.dst] = v
-				continue
-			}
 			a, b := regs[op.a], regs[op.b]
 			if op.kind == regMove {
 				regs[op.dst] = a
@@ -379,10 +370,15 @@ batch:
 				continue
 			}
 			r, ok := intBinary(op.kind, a.Int(), b.Int())
-			if !ok {
+			if ok {
+				regs[op.dst] = types.NewInt(r)
+				continue
+			}
+			// A call's operands name the cursor, an integer, so that testing
+			// for one costs the arithmetic above nothing.
+			if op.kind != fkCallBuiltin || !l.call(vm, execution, &l.calls[op.dst], &regs) {
 				break batch
 			}
-			regs[op.dst] = types.NewInt(r)
 		}
 		if l.edit.kind != 0 && !edit.update(vm, regs[l.edit.a], regs[l.edit.b]) {
 			break
@@ -431,20 +427,26 @@ func (l *registerLoop) admitCalls(vm *VM, frame *StackFrame, pc int) *builtins.E
 	return execution
 }
 
-// registerCall makes one admitted call. It answers false, with nothing kept,
-// for every outcome other than an ordinary value: refused or oversized
-// arguments, an error, or a value the collector tracks. The interpreter then
-// makes the call again and handles that outcome.
-func (vm *VM) registerCall(execution *builtins.Execution, call *registerCall, regs *[registerCount]types.Value) (types.Value, bool) {
+// call makes one admitted call and keeps its value in regs. It answers false,
+// with nothing kept, for every outcome other than an ordinary value: refused
+// or oversized arguments, an error, or a value the collector tracks. The
+// interpreter then makes the call again and handles that outcome. Out of line,
+// so the loop around it stays as tight as one without calls.
+//
+//go:noinline
+func (l *registerLoop) call(vm *VM, execution *builtins.Execution, call *registerCall, regs *[registerCount]types.Value) bool {
 	args := vm.Stack[vm.SP : vm.SP+call.argc : vm.SP+call.argc]
 	for i := range args {
 		args[i] = regs[call.args[i]&(registerCount-1)]
 	}
-	if len(args) >= 2 && vm.checkArgList(args) != nil {
-		return types.None, false
+	if len(args) < 2 || vm.checkArgList(args) == nil {
+		if value, ok := call.admitted.Call(execution, args); ok && !value.MayHoldFinalizable() {
+			regs[call.dst&(registerCount-1)] = value
+			return true
+		}
 	}
-	value, ok := call.admitted.Call(execution, args)
-	return value, ok && !value.MayHoldFinalizable()
+	l.typeFailed = true
+	return false
 }
 
 // Use the interpreter's equality and ordering rules, including numeric

@@ -674,6 +674,8 @@ func intBinary(kind uint8, a, b int64) (int64, bool) {
 		if r != 0 && (r < 0) != (b < 0) {
 			r += b
 		}
+	case fkCallBuiltin: // a register loop's call, not arithmetic
+		return 0, false
 	default: // fkEq
 		r = boolInt(a == b)
 	}
