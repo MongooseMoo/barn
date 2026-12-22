@@ -6,31 +6,14 @@ import (
 	"strings"
 )
 
-// Go's regexp runs in linear time on the subject's bytes, with no []rune copy
-// and no per-match group objects, where regexp2 decodes the subject to runes
-// and backtracks. pcre_match uses it for a pattern that means the same thing
-// in both engines on an ASCII subject:
+// For the common ASCII subset, Go's regexp runs in linear time and
+// chooses the same leftmost-first match as PCRE2. We expand whitespace
+// to include vertical tab. For lookaround, dropping the assertions can
+// produce a prefilter that rules out impossible matches.
 //
-//   - re2: the whole pattern, when it uses only syntax with identical meaning
-//     in Go's regexp and in regexp2's RE2 mode: ASCII literals, escaped
-//     punctuation, \t \n \r \f, the ASCII classes \d \w \s and their
-//     negations, \b \B, . ^ $, bracket classes without nested '[', capturing
-//     and (?:) groups, alternation, and greedy or lazy quantifiers. regexp2's
-//     RE2 mode defines \d \w \s as Go does (ECMA digit and word classes,
-//     RE2SpaceClass, regexp2 syntax/charclass.go), and both choose the match a
-//     backtracking engine would choose (leftmost-first). The translator
-//     expands PCRE whitespace classes to include vertical tab.
-//   - prefilter: when the pattern also has lookaround, the same pattern with
-//     every lookaround removed. A zero-width assertion only rejects matches,
-//     so the relaxed pattern matches wherever the original does, and a subject
-//     it cannot match yields no matches without running regexp2.
-//
-// Two differences are handled at match time rather than here. Go's $ matches
-// only at the end of the text, regexp2's also before a final newline, so a
-// pattern with $ uses Go only on a subject without a newline. regexp2 searching
-// from an offset still sees the text before it, which ^, \b and \B look at, so
-// a pattern with those uses Go only for the search from the start of the
-// subject.
+// Go's $ ignores a final newline, so patterns containing it use PCRE2
+// on subjects with newlines. Searches needing left context (^, \b, \B)
+// use PCRE2 after the first match to avoid slicing off that context.
 
 // pcreRE2Form is a PCRE pattern spelled for Go's regexp.
 type pcreRE2Form struct {
@@ -136,13 +119,13 @@ func pcreRE2Escape(e byte) bool {
 	case 'd', 'D', 'w', 'W', 's', 'S', 't', 'n', 'r', 'f':
 		return true
 	}
-	// Go accepts an escaped punctuation character as itself; so does regexp2.
+	// Both engines accept escaped punctuation as itself.
 	return e >= '!' && e <= '/' || e >= ':' && e <= '@' || e >= '[' && e <= '`' || e >= '{' && e <= '~'
 }
 
 // pcreRE2Class returns the index of the ']' closing the bracket class at
-// pattern[start]. It refuses a leading ']', a nested '[' (POSIX classes and
-// regexp2's class subtraction), \b and \B (backspace in a class), and any
+// pattern[start]. It refuses a leading ']', nested '[' (POSIX classes),
+// \b and \B (backspace in a class), and any
 // escape outside the shared subset.
 func pcreRE2Class(pattern string, start int, out *strings.Builder) (int, bool) {
 	i := start + 1
@@ -184,12 +167,17 @@ func pcreRE2GroupEnd(pattern string, start int) (int, bool) {
 	for i := start; i < len(pattern); i++ {
 		switch pattern[i] {
 		case '\\':
-			if i+1 < len(pattern) && pattern[i+1] == 'G' {
+			if i+1 < len(pattern) && (pattern[i+1] == 'G' || pattern[i+1] == 'Q') {
 				return 0, false
 			}
 			i++
 		case '[':
-			i = skipPCREClass(pattern, i, nil, nil)
+			var discard strings.Builder
+			end, ok := pcreRE2Class(pattern, i, &discard)
+			if !ok {
+				return 0, false
+			}
+			i = end
 		case '(':
 			depth++
 		case ')':
@@ -228,8 +216,8 @@ func pcreRE2Repeat(pattern string, start int) (int, bool) {
 }
 
 // pcreRE2EmptyLoop reports whether re repeats a subexpression that can match
-// the empty string. The engines leave such a loop differently: regexp2, like
-// PCRE, runs a further empty iteration ((a*)* on "a" gives group 1 "" at 2,
+// the empty string. PCRE2 runs a further empty iteration ((a*)* on "a"
+// gives group 1 "" at 2,
 // where Go keeps "a"), and on (?:x?|y)* it can stop the overall match where Go
 // continues.
 func pcreRE2EmptyLoop(re *syntax.Regexp) bool {

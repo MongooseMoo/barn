@@ -364,6 +364,7 @@ jobs:
             --moo-suite-path=builtins/json_text_decoding.yaml \
             --moo-suite-path=language/pass_activation.yaml \
             --moo-suite-path=builtins/pcre_small_syntax.yaml \
+            --moo-suite-path=builtins/pcre_parity.yaml \
             --moo-suite-path=language/traceback_receiver.yaml \
             --moo-suite-path=language/range_type_errors.yaml \
             --moo-suite-path=language/ordinary_type_diagnostics_1676.yaml \
