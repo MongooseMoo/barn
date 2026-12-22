@@ -173,6 +173,62 @@ func TestCachedWaifClassReadStillValidatesAncestorShape(t *testing.T) {
 	mustLose(t, tx, ConflictPropertyShape)
 }
 
+func TestSwapWaifProperty(t *testing.T) {
+	f := newWaifMoveFixture(t)
+	tx := f.s.BeginSnapshot(0)
+	defer tx.Release()
+	swap := func(w types.Value, next int64, wantHeld bool, want int64) {
+		t.Helper()
+		old, held, ec := tx.SwapWaifProperty(w, "a", types.NewInt(next))
+		if ec != types.E_NONE || held != wantHeld || (held && !old.Identical(types.NewInt(want))) {
+			t.Fatalf("swap to %d returned %v, %v, %v, want previous %d, held %v", next, old, held, ec, want, wantHeld)
+		}
+	}
+	swap(f.unwrote, 1, false, 0)
+	swap(f.unwrote, 2, true, 1)
+	swap(f.w, 10, true, 10)
+	swap(f.w, 11, true, 10)
+	swap(f.w, 11, true, 11)
+	swap(f.w, 12, true, 11)
+	mustCommit(t, tx)
+	wantWaif(t, f.s.DirectTxn(), "first override", f.unwrote, map[string]int64{"a": 2})
+	wantWaif(t, f.s.DirectTxn(), "replacement", f.w, map[string]int64{"a": 12})
+}
+
+func TestWaifWriteReusesClassWithoutReadingOverride(t *testing.T) {
+	f := newWaifMoveFixture(t)
+	tx := f.s.BeginSnapshot(0)
+	defer tx.Release()
+	check := func(w types.Value, read bool, want int64) {
+		t.Helper()
+		class, prop, syncErr, ec := tx.FindWaifClassProperty(w, ":a", read)
+		if class != f.class || syncErr != types.E_NONE || ec != types.E_NONE || !prop.Value.Identical(types.NewInt(want)) {
+			t.Fatalf("lookup (read %v) = #%d, %+v, %v / %v, want #%d value %d", read, class, prop, syncErr, ec, f.class, want)
+		}
+	}
+	for range 4 {
+		check(f.w, false, 1)
+	}
+	if tx.propResolve == nil || tx.propResolve.waifRead.image != tx.cachedWaifImage(f.w) {
+		t.Fatal("write lookup did not cache the class property")
+	}
+	if _, observed := tx.cachedWaifImage(f.w).fields["a"]; observed {
+		t.Fatal("class-only lookup observed the override")
+	}
+	check(f.w, true, 10)
+	mustSetWaif(t, tx, f.w, "a", 11)
+	check(f.w, false, 1)
+	check(f.w, true, 11)
+	check(f.unwrote, true, 1)
+	check(f.w, false, 1)
+	if tx.propResolve.waifRead.image != tx.cachedWaifImage(f.w) {
+		t.Fatal("write lookup did not switch back to the first instance")
+	}
+	requireNone(t, "change default", tx.SetPropertyValue(f.class, ":a", types.NewInt(7)))
+	check(f.w, false, 7)
+	check(f.w, true, 11)
+}
+
 func TestWaifRepeatedReadKeepsCurrentOverrideAndClassMetadata(t *testing.T) {
 	f := newWaifMoveFixture(t)
 	tx := f.s.BeginSnapshot(0)

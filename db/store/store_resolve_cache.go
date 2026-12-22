@@ -245,7 +245,7 @@ type propResolveCache struct {
 	entries map[propResolveKey]propResolveEntry
 	steps   []propWalkStep
 	sites   [8]propResolveSite
-	// A repeated WAIF read can reuse a successful snapshot resolution that
+	// WAIF reads and writes reuse a successful snapshot resolution that
 	// already recorded both the class existence and property reads.
 	waifRead waifReadMemo
 	// Nonzero once a resolution through a private object is filed.

@@ -669,11 +669,8 @@ func (vm *VM) writeWaifProp(waif types.Value, propName string, value, index type
 			return nil
 		}
 	}
-	previous, held, ec := txn.WaifProperty(waif, key)
+	previous, held, ec := txn.SwapWaifProperty(waif, key, value)
 	if ec != types.E_NONE {
-		return newMooError(ec, "WAIF property read")
-	}
-	if ec := txn.SetWaifProperty(waif, key, value); ec != types.E_NONE {
 		return newMooError(ec, "WAIF property write")
 	}
 	if held {

@@ -21,19 +21,20 @@ var waifPropertyBenchWorkloads = []struct {
 	{"mixed_read_100k", "w = #0.benchwaif; for i in [1..100000]; x = w.Foo + w.bAr; endfor; return x;"},
 	{"keyed_read_100k", `for i in [1..100000]; x = #0.bench_map["42"]; endfor; return x;`},
 	{"write_100k", "w = #0.benchwaif; for i in [1..100000]; w.foo = i; endfor; return w.foo;"},
+	{"write_300k", "w = #0.benchwaif; for i in [1..300000]; w.x = i; endfor; return w.x;"},
 	{"write_list1k_1k", "w = #0.benchwaif; v = #0.bench_list; for i in [1..1000]; w.foo = v; endfor; return length(w.foo);"},
 	{"write_map500_200", "w = #0.benchwaif; v = #0.bench_map; for i in [1..200]; w.foo = v; endfor; return length(w.foo);"},
 }
 
 // BenchmarkWaifProperty runs each workload in a task snapshot transaction, as
-// a task does, over a class #0 defining :foo and :bar.
+// a task does, over a class #0 defining :foo, :bar and :x.
 func BenchmarkWaifProperty(b *testing.B) {
 	for _, w := range waifPropertyBenchWorkloads {
 		b.Run(w.name, func(b *testing.B) {
 			prog, registry := compileBench(b, w.code)
 			store := newBenchStore(b)
 			txn := store.DirectTxn()
-			for _, name := range []string{":foo", ":bar"} {
+			for _, name := range []string{":foo", ":bar", ":x"} {
 				if errCode := txn.DefineProperty(0, name, dbstore.NewProperty(types.NewInt(7), 0, dbstore.PropRead|dbstore.PropWrite, false, true)); errCode != types.E_NONE {
 					b.Fatalf("DefineProperty(%s): %v", name, errCode)
 				}
@@ -73,6 +74,9 @@ func BenchmarkWaifProperty(b *testing.B) {
 				ctx.StoreTxn.Release()
 				if res.Flow == types.FlowException {
 					b.Fatalf("%s raised: %v", w.name, res.Error)
+				}
+				if w.name == "write_300k" && !res.Val.Identical(types.NewInt(300000)) {
+					b.Fatalf("final w.x = %v, want 300000", res.Val)
 				}
 			}
 		})
