@@ -241,6 +241,9 @@ func (s *Runtime) launchServerVerbTask(objID types.ObjID, verbName string, args 
 	t.This = objID
 	t.Caller = types.ObjNothing
 	t.Argstr = argstr
+	if !options.system && player != types.ObjNothing {
+		t.SetOrder(task.ConnectionOrder(player))
+	}
 	t.VerbArgsValues = append([]types.Value(nil), args...)
 	t.ForkCreator = s
 
@@ -340,6 +343,8 @@ func (s *Runtime) registerForkedTask(parent *task.State, forkInfo *types.ForkInf
 	t.ForkCreator = s
 	t.TaskLocal = types.NewEmptyMap()
 	t.JoinForkFamily(parent)
+	order, _ := parent.Readied()
+	t.SetOrder(order.After(delay))
 
 	// Set up child's context
 	t.Context.ThisObj = forkInfo.ThisObj

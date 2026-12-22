@@ -20,6 +20,7 @@ import (
 // undo a transition that followed it.
 func (s *Runtime) applyTaskRows(rows []dbstore.PublishedTaskRow) {
 	now := time.Now()
+	var together task.Order // of tasks resumed by one that is not registered
 	for _, row := range rows {
 		t := s.taskManager.GetTask(row.ID)
 		if t == nil {
@@ -34,13 +35,27 @@ func (s *Runtime) applyTaskRows(rows []dbstore.PublishedTaskRow) {
 			}
 		case dbstore.TaskRowQueued:
 			var readier *task.State
+			var order task.Order
+			// Toast's do_resume puts the task straight on the ready queue: behind
+			// those already there, ahead of the tasks the resuming slice forked,
+			// which still wait to be moved to it.
+			readyAt := now
 			if by := s.taskManager.GetTask(row.By); by != nil && row.By != 0 {
 				readier = &by.State
+				var began time.Time
+				if order, began = by.Readied(); !began.IsZero() {
+					readyAt = began.Add(-1) // a clock tick can be long
+				}
+			} else {
+				if together == 0 {
+					together = task.NewOrder()
+				}
+				order = together
 			}
 			// A recording resumer checked eligibility under the commit gate.
 			// Adopt before making a suspended task visible to the scheduler.
 			s.session.Coverage().Adopt(row.By, row.ID, row.CoverageSession)
-			s.scheduler.ResumeAtRow(t, row.Version, row.Value, readier, now)
+			s.scheduler.ResumeAtRow(t, row.Version, row.Value, readier, order, readyAt)
 		default:
 			t.NoteRowVersion(row.Version)
 		}

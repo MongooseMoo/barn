@@ -107,6 +107,7 @@ func (s *Runtime) StartEval(player types.ObjID, source []string, complete func(E
 	}
 	running.VerbLoc = types.ObjNothing
 	running.ForkCreator = s
+	running.SetOrder(task.ConnectionOrder(player))
 	running.SetOnComplete(func(result types.Result) { finish(EvalOutcome{Result: result}) })
 	running.SetOnFailure(func(err error) {
 		finish(EvalOutcome{Panic: fmt.Errorf("%s", strings.TrimPrefix(err.Error(), "internal panic: "))})

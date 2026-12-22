@@ -920,6 +920,7 @@ func (s *Runtime) executeVerbTaskSync(player types.ObjID, match *command.VerbMat
 	t.Iobj = cmd.Iobj
 	t.SetCommandOutputSuffix(outputSuffix)
 	t.FromCommand = true
+	t.SetOrder(task.ConnectionOrder(player))
 	var handoff <-chan struct{}
 	if worker != nil && s.options.AdmissionCommandYieldMS > 0 {
 		handoff = t.TrackInputHandoff()

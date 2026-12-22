@@ -695,7 +695,8 @@ and `engine/task_runtime.go` binds the child ID and resumes the parent in
 `drainForks()` before returning from the parent's run.
 `engine/scheduler.go` keeps ready tasks in one ready-time heap with
 enqueue-sequence ties and dispatches retry-compatible batches to a pool of
-workers, so several task slices can run at once. Each slice runs in an MVCC
+workers, so several task slices can run at once. Tasks of one order
+(`engine/task_order.go`) run one at a time. Each slice runs in an MVCC
 transaction (`db/store`); a commit that read stale data aborts and the slice
 is retried. `newTaskID()` (`engine/runtime.go`) counts up from the highest
 loaded ID, wraps to 1 after 2147483647 (Toast's C `int` range), and skips IDs
@@ -729,6 +730,20 @@ state.
   waiting list into per-programmer FIFO background queues, then runs one task
   at a time from the lowest-usage active programmer queue, giving its input
   precedence over background work.
+- Barn keeps Toast's order only among tasks that share an order
+  (`task/order.go`, `engine/task_order.go`) and a programmer. These run one
+  after another, in the order they became ready, ties in the order queued:
+  - what one slice readies: its forks of equal delay, and the tasks it wakes
+    with `resume()`, which go ahead of its forks;
+  - tasks of one order that suspend for equally long, so tasks taking turns
+    with `suspend(0)` keep their places from round to round;
+  - what the commands, `do_command` hooks and evals of one player leave behind.
+
+  A task whose earlier mate is suspended, killed or finished does not wait for
+  it. Other tasks may run side by side where Toast would run them one after
+  another: tasks readied by unrelated tasks of one programmer, tasks of
+  different programmers, and tasks that come due together after unequal delays.
+  Tasks loaded from a checkpoint have no order until they ready another task.
 - Because slices run concurrently, `queued_tasks()` also lists forked or
   resumed tasks that are running in another slice (never the caller), with the
   start time and line Toast would show (`engine/task_manager.go`

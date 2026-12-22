@@ -87,14 +87,17 @@ type State struct {
 	// readied counts the tasks whose readier is this one. While it is zero no
 	// task's PendingReadier can name this one, so callers skip that scan.
 	readied             atomic.Int32
-	forkFamily          int64       // ID of the unforked task this one descends from; zero for that task itself
-	WakeValue           types.Value // Value to return when resumed
-	WakeErrorAsValue    bool        // Return an error-typed wake value instead of raising it
-	IsExecSuspended     bool        // True until exec() has completed and the slice has handed off
-	ExecCommandName     string      // Toast-style executable label while suspended by exec()
-	IsHTTPReadSuspended bool        // True until an HTTP read has woken and the slice has handed off
-	HTTPReadConnection  types.ObjID // Connection read_http() waits on; meaningful only while IsHTTPReadSuspended
-	ReadingPlayer       types.ObjID // Player this task is read()ing from (ObjNothing = not reading)
+	order               atomic.Uint64 // an Order: of the slice t is ready for; written under Mu
+	sliceOrder          Order         // of its current or last slice
+	sliceStart          time.Time     // when the current or last slice (attempt) began
+	forkFamily          int64         // ID of the unforked task this one descends from; zero for that task itself
+	WakeValue           types.Value   // Value to return when resumed
+	WakeErrorAsValue    bool          // Return an error-typed wake value instead of raising it
+	IsExecSuspended     bool          // True until exec() has completed and the slice has handed off
+	ExecCommandName     string        // Toast-style executable label while suspended by exec()
+	IsHTTPReadSuspended bool          // True until an HTTP read has woken and the slice has handed off
+	HTTPReadConnection  types.ObjID   // Connection read_http() waits on; meaningful only while IsHTTPReadSuspended
+	ReadingPlayer       types.ObjID   // Player this task is read()ing from (ObjNothing = not reading)
 
 	// For forked tasks
 	ForkInfo     *types.ForkInfo // Fork information (only for forked tasks)
@@ -719,6 +722,7 @@ func (t *State) StartExecution() bool {
 	}
 	t.setExecutionActiveLocked(true)
 	t.setStateLocked(TaskRunning)
+	t.sliceOrder, t.sliceStart = t.Order(), time.Now()
 	return true
 }
 
@@ -972,6 +976,7 @@ type RetrySnapshot struct {
 	ReadingPlayer, HTTPReadConnection    types.ObjID
 	IsExecSuspended, IsHTTPReadSuspended bool
 	ExecCommandName                      string
+	order                                Order
 }
 
 func (t *State) RetryStateSnapshot() RetrySnapshot {
@@ -985,7 +990,7 @@ func (t *State) RetryStateSnapshot() RetrySnapshot {
 		TicksLimit: t.TicksLimit, SecondsLimit: t.SecondsLimit, WakeTime: t.WakeTime,
 		ReadingPlayer: t.ReadingPlayer, IsExecSuspended: t.IsExecSuspended,
 		IsHTTPReadSuspended: t.IsHTTPReadSuspended, HTTPReadConnection: t.HTTPReadConnection,
-		ExecCommandName: t.ExecCommandName,
+		ExecCommandName: t.ExecCommandName, order: t.Order(),
 	}
 }
 
@@ -1010,6 +1015,7 @@ func (t *State) RestoreRetryState(saved RetrySnapshot) {
 	t.IsHTTPReadSuspended = saved.IsHTTPReadSuspended
 	t.HTTPReadConnection = saved.HTTPReadConnection
 	t.ExecCommandName = saved.ExecCommandName
+	t.SetOrder(saved.order)
 	t.CreatedForks = nil
 	// The runtime replays the instruction budget, but retains this slice's
 	// seconds deadline. Only a real wake starts a new background time budget.
@@ -1381,6 +1387,9 @@ func (t *State) SuspendSeconds(seconds float64) {
 		t.Suspend(0)
 		_ = t.Resume(types.NewInt(0))
 	default:
+		t.Mu.Lock()
+		t.SetOrder(t.sliceOrder.After(seconds))
+		t.Mu.Unlock()
 		t.suspendUntil(StartAfter(time.Now(), seconds))
 	}
 }
@@ -1629,7 +1638,7 @@ func (t *State) KillAtRow(version uint64) bool {
 // deadline. It then returns true and the caller enqueues it. A task already
 // woken whose slice has not started gets the new value and keeps its place, as
 // Toast's do_resume does. A running task reads its row itself.
-func (t *State) ResumeAtRow(version uint64, value types.Value, readier *State, sequence int64, now time.Time) bool {
+func (t *State) ResumeAtRow(version uint64, value types.Value, readier *State, order Order, sequence int64, now time.Time) bool {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
 	if !t.noteRowVersionLocked(version) {
@@ -1639,6 +1648,7 @@ func (t *State) ResumeAtRow(version uint64, value types.Value, readier *State, s
 		t.setReadierLocked(readier)
 		t.WakeTime = now
 		t.QueueSeq = sequence
+		t.SetOrder(order)
 		return true
 	}
 	if t.Status == TaskQueued && t.wokenUnrun && !t.executionActive {
