@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strconv"
 
+	"github.com/MongooseMoo/barn/internal/parallel"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -273,6 +274,20 @@ func (p *anonSerializationPlan) rewriteValue(v types.Value) (types.Value, bool) 
 	}
 }
 
+// mayHoldFinalizable reports whether a value stored on obj may refer to an
+// anonymous object or a WAIF.
+func mayHoldFinalizable(obj *Object) bool {
+	if obj.lastMove.MayHoldFinalizable() {
+		return true
+	}
+	for _, prop := range obj.properties.stored() {
+		if prop.value.MayHoldFinalizable() {
+			return true
+		}
+	}
+	return false
+}
+
 func snapshotObjectValue(obj *Object) *SnapshotObject {
 	so := &SnapshotObject{
 		ID:            obj.id,
@@ -315,10 +330,7 @@ func shadowedSlotPlaceholder(i int) string {
 // Map-only names with no ancestry position are still appended (sorted) as a
 // no-value-loss backstop; the reader keeps placeholder names for them.
 func snapshotPropertyNames(obj *Object, scratch *propertyNameScratch, parent func(types.ObjID) *Object) []string {
-	slots := obj.properties.s
-	if obj.propDefsCount == 0 && len(obj.parents) == 1 && slots != nil && slots.base != nil &&
-		slots.overCount == 0 && slots.gone == 0 {
-		key := inheritedPropertyNames{parent: obj.parents[0], shape: slots.base.shape}
+	if key, inherits := inheritedNamesOf(obj); inherits {
 		if names, found := scratch.inherited[key]; found {
 			if scratch.shareNames {
 				return names
@@ -333,6 +345,56 @@ func snapshotPropertyNames(obj *Object, scratch *propertyNameScratch, parent fun
 		return names
 	}
 	return collectSnapshotPropertyNames(obj, scratch, parent)
+}
+
+// inheritedNamesOf returns the key that every object with obj's name list
+// shares, if obj has only the names its one parent gives it.
+func inheritedNamesOf(obj *Object) (inheritedPropertyNames, bool) {
+	slots := obj.properties.s
+	if obj.propDefsCount == 0 && len(obj.parents) == 1 && slots != nil && slots.base != nil &&
+		slots.overCount == 0 && slots.gone == 0 {
+		return inheritedPropertyNames{parent: obj.parents[0], shape: slots.base.shape}, true
+	}
+	return inheritedPropertyNames{}, false
+}
+
+// snapshotNamesOf stores snapshotPropertyNames of every live image in names,
+// making the different lists on several processors. The scratch it returns
+// knows the shared lists.
+func snapshotNamesOf(images []*Object, shareNames bool, parent func(types.ObjID) *Object, names map[types.ObjID][]string) *propertyNameScratch {
+	var own, firsts []*Object
+	inherited := make(map[inheritedPropertyNames][]string)
+	for _, obj := range images {
+		if !validLiveObject(obj) {
+			continue
+		}
+		key, inherits := inheritedNamesOf(obj)
+		if !inherits {
+			own = append(own, obj)
+		} else if _, found := inherited[key]; !found {
+			inherited[key] = nil
+			firsts = append(firsts, obj)
+		}
+	}
+	distinct := slices.Concat(own, firsts)
+	lists := make([][]string, len(distinct))
+	parallel.Each(len(distinct), func() func(int) {
+		var scratch propertyNameScratch
+		return func(i int) { lists[i] = collectSnapshotPropertyNames(distinct[i], &scratch, parent) }
+	})
+	for i, obj := range distinct {
+		names[obj.id] = lists[i]
+		if key, inherits := inheritedNamesOf(obj); inherits {
+			inherited[key] = lists[i]
+		}
+	}
+	shared := &propertyNameScratch{shareNames: shareNames, inherited: inherited}
+	for _, obj := range images {
+		if _, named := names[obj.id]; !named && validLiveObject(obj) {
+			names[obj.id] = snapshotPropertyNames(obj, shared, parent)
+		}
+	}
+	return shared
 }
 
 func collectSnapshotPropertyNames(obj *Object, scratch *propertyNameScratch, parent func(types.ObjID) *Object) []string {
