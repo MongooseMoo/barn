@@ -77,6 +77,11 @@ func TestDerivedMatchesCanonical(t *testing.T) {
 		{"set error", "x = {0,0,0,0}; for i in [1..15] x[i]=i; endfor return x;", false},
 		{"map alias", "x = [1 -> 2]; a=x; for i in [1..1500] x[i%71]=i; endfor return {a,x};", false},
 		{"UTF8", `s = "é"; a=s; for i in [1..1500] s=s+"中"; endfor return {a,s};`, false},
+		{"prepend", `s="é"; a=s; for i in [1..1500] s="中"+s; endfor return {a,s,i};`, false},
+		{"changing prefix", `s="!"; x="a"; y="bc"; for i in [1..1500] tmp=x; x=y; y=tmp; s=x+s; endfor return {s,i};`, false},
+		{"escaping suffix", `s=""; for i in [1..80] a=s; s="x"+s; endfor return {a,s};`, false},
+		{"prepend quota", `x=""; for i in [1..100] x="ab"+x; endfor return x;`, true},
+		{"right self add", "x=1; for i in [1..1500] x=i+x; endfor return x;", false},
 		{"escaping prefix", `s=""; for i in [1..80] a=s; s=s+"x"; endfor return {a,s};`, false},
 		{"text columns", `s={}; for x,k in ("a界😀") s={@s,{x,k}}; endfor return s;`, false},
 		{"text iteration", `s={}; for x in ("a界😀") s={@s,x}; endfor return s;`, false},
@@ -167,6 +172,18 @@ func startRegisterLoop(t *testing.T, source string) (*VM, *StackFrame) {
 		}
 	}
 	return m, f
+}
+
+func TestRegisterPrepend(t *testing.T) {
+	m, f := startRegisterLoop(t, `s="!"; x="a"; y="bc"; for i in [1..4] tmp=x; x=y; y=tmp; s=x+s; endfor return s;`)
+	var loop registerLoop
+	loop.run(m, f, f.IP)
+	if loop.edit.kind != regStringPrepend || f.Locals[loop.next].Int() != 5 {
+		t.Fatal("prepend did not batch")
+	}
+	if got := f.Locals[loop.edit.dst].Str(); got != "abcabc!" {
+		t.Fatalf("prepended chunks in wrong order: %q", got)
+	}
 }
 
 func TestRegisterComparisons(t *testing.T) {

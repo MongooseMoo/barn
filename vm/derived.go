@@ -39,6 +39,7 @@ const (
 	regMove = 128 + iota
 	regListAppend
 	regStringAppend
+	regStringPrepend
 	regIndexSet
 	registerCount = 32
 )
@@ -151,6 +152,18 @@ func (l *registerLoop) derive(p *bytecode.Program, pc int) bool {
 			at++
 			if sp != 1 || slot == l.visible || slot == l.next || slot == l.end || int(slot) == base || int(slot) >= p.NumLocals {
 				return false
+			}
+			// A terminal s = prefix + s uses ordinary ADD. Keep the
+			// accumulator private under the same escape checks as s + tail.
+			// Both ADD and the store have already been charged.
+			if at == stop && base < 0 && bindings[slot] != 0 && len(l.ops) > 0 {
+				last := l.ops[len(l.ops)-1]
+				if last.kind == fkAdd && last.dst == stack[0] && last.b == bindings[slot] {
+					l.ops = l.ops[:len(l.ops)-1]
+					l.edit = registerOp{regStringPrepend, last.b, last.a, slot}
+					sp = 0
+					break
+				}
 			}
 			if bindings[slot] == 0 {
 				bindings[slot] = next
@@ -333,6 +346,8 @@ type localEdit struct {
 	size       int
 	items      []types.Value
 	tail       strings.Builder
+	head       []byte
+	prepend    bool
 	index      types.MapBatch
 	list       types.ListBatch
 	appendList bool
@@ -341,7 +356,8 @@ type localEdit struct {
 func (e *localEdit) begin(base types.Value, kind byte, count int) bool {
 	e.base = base
 	switch kind {
-	case regStringAppend:
+	case regStringAppend, regStringPrepend:
+		e.prepend = kind == regStringPrepend
 		return base.Type() == types.TYPE_STR || base.IsInt()
 	case regListAppend:
 		e.list, e.appendList = base.BeginListBatch(count)
@@ -371,10 +387,23 @@ func (e *localEdit) update(vm *VM, key, value types.Value) bool {
 		}
 		e.base = types.NewInt(e.base.Int() + value.Int())
 	case types.TYPE_STR:
-		if value.Type() != types.TYPE_STR || vm.Builtins.CheckStringLengthForTask(vm.Context, e.base.Len()+e.tail.Len()+value.Len()) != types.E_NONE {
+		if value.Type() != types.TYPE_STR || vm.Builtins.CheckStringLengthForTask(vm.Context, e.base.Len()+e.size+value.Len()) != types.E_NONE {
 			return false
 		}
-		e.tail.WriteString(value.Str())
+		part := value.Str()
+		if e.prepend {
+			// Fill from the end, preserving the byte order within each chunk.
+			needed := e.size + len(part)
+			if needed > len(e.head) {
+				buf := make([]byte, max(needed, 2*len(e.head)))
+				copy(buf[len(buf)-e.size:], e.head[len(e.head)-e.size:])
+				e.head = buf
+			}
+			copy(e.head[len(e.head)-needed:], part)
+		} else {
+			e.tail.WriteString(part)
+		}
+		e.size += len(part)
 	case types.TYPE_LIST:
 		limit := vm.Builtins.ListValueLimitForTask(vm.Context)
 		if e.appendList {
@@ -400,6 +429,9 @@ func (e *localEdit) freeze() types.Value {
 	case types.TYPE_INT:
 		return e.base
 	case types.TYPE_STR:
+		if e.prepend {
+			return types.NewStr(string(e.head[len(e.head)-e.size:])).StrAppend(e.base)
+		}
 		return e.base.StrAppend(types.NewStr(e.tail.String()))
 	case types.TYPE_LIST:
 		if e.appendList {
