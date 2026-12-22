@@ -217,8 +217,11 @@ func (database *Database) readNestedValueAfterType(r *bufio.Reader, typeCode, de
 			if err != nil {
 				return types.None, fmt.Errorf("parse WAIF ref index: %w", err)
 			}
-			if refIdx < 0 || refIdx >= len(database.savedWaifs) {
-				return types.None, fmt.Errorf("WAIF ref index %d out of range (have %d)", refIdx, len(database.savedWaifs))
+			if have := database.waifBase + len(database.savedWaifs); refIdx < 0 || refIdx >= have {
+				return types.None, fmt.Errorf("WAIF ref index %d out of range (have %d)", refIdx, have)
+			}
+			if refIdx < len(database.scannedWaifs) {
+				return database.scannedWaifs[refIdx], nil
 			}
 			return database.savedWaifs[refIdx].waif, nil
 
@@ -232,8 +235,9 @@ func (database *Database) readNestedValueAfterType(r *bufio.Reader, typeCode, de
 			if err != nil {
 				return types.None, fmt.Errorf("parse WAIF creation index: %w", err)
 			}
-			if index != wIdx {
-				return types.None, fmt.Errorf("WAIF creation index %d, want %d", index, wIdx)
+			fileIdx := database.waifBase + wIdx
+			if index != fileIdx {
+				return types.None, fmt.Errorf("WAIF creation index %d, want %d", index, fileIdx)
 			}
 			// Creation — read full WAIF structure.
 			class, err := readObjID(r)
@@ -260,10 +264,10 @@ func (database *Database) readNestedValueAfterType(r *bufio.Reader, typeCode, de
 			// then read properties.
 			database.loadedWaifCount++
 			var waif types.Value
-			if wIdx < len(database.waifIdentities) {
-				waif = types.NewWaifWithIdentity(class, owner, database.waifIdentities[wIdx])
+			if fileIdx < len(database.scannedWaifs) {
+				waif = database.scannedWaifs[fileIdx]
 			} else {
-				waif = types.NewWaif(class, owner)
+				waif = newLoadedWaif(class, owner, database.waifIdentities, fileIdx)
 			}
 			database.savedWaifs = append(database.savedWaifs, waifLoadData{
 				waif: waif,
@@ -312,6 +316,15 @@ func (database *Database) readNestedValueAfterType(r *bufio.Reader, typeCode, de
 	default:
 		return types.None, fmt.Errorf("unsupported type code: %d", typeCode)
 	}
+}
+
+// newLoadedWaif makes the WAIF a file defines at index, with the identity the
+// file's sidecar gives it when there is one.
+func newLoadedWaif(class, owner types.ObjID, identities []types.WaifIdentity, index int) types.Value {
+	if index < len(identities) {
+		return types.NewWaifWithIdentity(class, owner, identities[index])
+	}
+	return types.NewWaif(class, owner)
 }
 
 func readWAIFTerminator(r *bufio.Reader) error {

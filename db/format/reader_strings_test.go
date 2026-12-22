@@ -29,18 +29,18 @@ func TestReadValueSharesEqualStringsWithinALoad(t *testing.T) {
 		seen[text] = value
 	}
 
-	if got := len(database.loadedStrings); got != 3 {
+	if got := database.loadedStrings.distinct(); got != 3 {
 		t.Fatalf("distinct strings remembered = %d, want 3 (lamp, desk and the empty string)", got)
 	}
 }
 
-func TestLoadedStrDoesNotMixDifferentStrings(t *testing.T) {
+func TestLoadedStrBytesDoesNotMixDifferentStrings(t *testing.T) {
 	database := &Database{}
 
-	first := database.loadedStr("Lamp")
-	second := database.loadedStr("lamp")
+	first := database.loadedStrBytes([]byte("Lamp"))
+	second := database.loadedStrBytes([]byte("lamp"))
 
 	if !first.Identical(types.NewStr("Lamp")) || !second.Identical(types.NewStr("lamp")) {
-		t.Fatalf("loadedStr folded case: %v, %v", first, second)
+		t.Fatalf("loadedStrBytes folded case: %v, %v", first, second)
 	}
 }
