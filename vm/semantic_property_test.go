@@ -76,6 +76,20 @@ func TestSemanticPropertyPair(t *testing.T) {
 		{"setadd", "#0.lst=setadd(#0.lst,3);", "#0.lst=setadd(#0.lst,4);", "equal(#0.lst,{1,2,4,3})", false},
 		{"setremove", "#0.lst=setremove(#0.lst,2);", "#0.lst=setadd(#0.lst,4);", "equal(#0.lst,{1,4})", false},
 		{"append", "#0.lst={@#0.lst,3,4};", "#0.lst={@#0.lst,5};", "equal(#0.lst,{1,2,5,3,4})", false},
+		{"trim", "k=1; #0.lst=#0.lst[($ - k) + 1..$];", "#0.lst={@#0.lst,5};", "equal(#0.lst,{5})", false},
+		{"trim-literal", "#0.lst=#0.lst[($ - 1) + 1..$];", "#0.lst={@#0.lst,5};", "equal(#0.lst,{5})", false},
+		{"trim-zero", "k=0; #0.lst=#0.lst[($ - k) + 1..$];", "#0.lst={@#0.lst,5};", "equal(#0.lst,{})", false},
+		{"trim-append", "k=2; #0.lst={@#0.lst,3}; if (length(#0.lst) > k) #0.lst=#0.lst[($ - k) + 1..$]; endif", "k=2; #0.lst={@#0.lst,4}; if (length(#0.lst) > k) #0.lst=#0.lst[($ - k) + 1..$]; endif", "equal(#0.lst,{4,3})", false},
+		{"trim-append-flip", "k=2; #0.lst={@#0.lst,3}; if (length(#0.lst) > k) #0.lst=#0.lst[($ - k) + 1..$]; endif", "#0.lst={};", "", true},
+		{"trim-too-short", "k=1; #0.lst=#0.lst[($ - k) + 1..$];", "#0.lst={};", "", true},
+		{"trim-negative", "k=-1; #0.lst=#0.lst[($ - k) + 1..$];", "#0.lst={@#0.lst,5};", "", true},
+		{"trim-type-changed", "k=1; #0.lst=#0.lst[($ - k) + 1..$];", "#0.lst=\"abc\";", "", true},
+		{"trim-read-after", "k=1; #0.lst=#0.lst[($ - k) + 1..$]; #0.notmap=length(#0.lst);", "#0.lst={@#0.lst,5};", "", true},
+		{"trim-inner-end", "k=1; #0.lst=#0.lst[($ - k) + 1..$ - 1];", "#0.lst={@#0.lst,5};", "", true},
+		{"trim-other-start", "k=1; #0.lst=#0.lst[($ - k) + 2..$];", "#0.lst={@#0.lst,5};", "", true},
+		{"trim-other-slot", "k=1; #0.lst=#0.notlst[($ - k) + 1..$];", "#0.notlst={@#0.notlst,5};", "", true},
+		{"waif-trim", "w=#0.self; k=1; w.items={@w.items,3}; if (length(w.items) > k) w.items=w.items[($ - k) + 1..$]; endif w.items={@w.items,4}; w.items=w.items[($ - k) + 1..$];", "w=#0.self; w.items={@w.items,2};", "equal(#0.self.items,{4})", true},
+		{"waif-trim-one", "w=#0.self; k=1; w.items={@w.items,3}; w.items=w.items[($ - k) + 1..$];", "w=#0.self; w.items={@w.items,2};", "equal(#0.self.items,{3})", false},
 		{"after", "#0.lst={@#0.lst,3}; #0.notmap=length(#0.lst);", "#0.lst={@#0.lst,5};", "", true},
 		{"result", "#0.notmap=(#0.notmap=#0.notmap+3);", "#0.notmap=6;", "", true},
 		{"member", "if (2 in #0.lst) #0.notmap=1; endif", "#0.lst={2,1};", "#0.notmap==1", false},
@@ -97,6 +111,11 @@ func TestSemanticPropertyPair(t *testing.T) {
 			s := maphaskeyEquivalenceStore(t)
 			if c.name == "float" {
 				runOn(t, s, s.DirectTxn(), "#0.notmap=2.0;")
+			}
+			if c.name == "trim-other-slot" {
+				if ec := s.DirectTxn().DefineProperty(0, "notlst", dbstore.NewProperty(types.NewList([]types.Value{types.NewInt(7), types.NewInt(8)}), 0, dbstore.PropRead|dbstore.PropWrite, false, true)); ec != types.E_NONE {
+					t.Fatal(ec)
+				}
 			}
 			if c.name == "string-length" || c.name == "string-length-flip" {
 				runOn(t, s, s.DirectTxn(), "#0.notmap=\"a\";")

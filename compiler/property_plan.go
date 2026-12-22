@@ -229,6 +229,13 @@ func (c *lowerer) planDiscarded(expr ir.Expr) *slotop.Plan {
 		}
 		base = first.Expr
 		p.Kind = slotop.Append
+	case *ir.RangeExpr:
+		keep := trimKeep(n)
+		if keep == nil {
+			return nil
+		}
+		base, args = n.Expr, []ir.Expr{keep}
+		p.Kind = slotop.Trim
 	default:
 		return nil
 	}
@@ -237,6 +244,27 @@ func (c *lowerer) planDiscarded(expr ir.Expr) *slotop.Plan {
 		return nil
 	}
 	return c.plan(prop, p, args...)
+}
+
+// trimKeep returns K of x[($ - K) + 1..$], the last K elements of x, or nil
+// for any other range.
+func trimKeep(n *ir.RangeExpr) ir.Expr {
+	last := func(e ir.Expr) bool {
+		b, ok := e.(*ir.IndexBoundaryExpr)
+		return ok && b.Boundary == ir.IndexLast
+	}
+	next, ok := n.Start.(*ir.BinaryExpr)
+	if !ok || next.Operator != ir.BinaryAdd || !last(n.End) {
+		return nil
+	}
+	if one, ok := next.Right.(*ir.LiteralExpr); !ok || one.Kind != ir.LiteralInt || one.IntValue != 1 {
+		return nil
+	}
+	from, ok := next.Left.(*ir.BinaryExpr)
+	if !ok || from.Operator != ir.BinarySubtract || !last(from.Left) {
+		return nil
+	}
+	return from.Right
 }
 
 func plainAssignment(s ir.Stmt) *ir.AssignExpr {
