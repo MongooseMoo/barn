@@ -167,12 +167,16 @@ func (s *Store) AddVerb(objID types.ObjID, verb Verb) (int, types.ErrorCode) {
 		return 0, types.E_INVIND
 	}
 	ts := s.bumpClockLocked()
-	obj = s.republishForMutation(obj, ts)
+	// The new image shares the old one's verb list and appends to it. The write
+	// lands past the end of every older image's list, and past the end of a live
+	// list nothing else writes: each other edit of a list first takes a copy.
+	obj = s.republishImageForMutation(obj, cloneObjectNonVerbState(obj), ts)
+	s.pruneObjectHistory(objID, s.historyFloor())
 	verbPtr := cloneVerbForReadTxn(&verb)
 	verbPtr.id = nextVerbID.Add(1)
 	stampVerb(verbPtr, ts)
 	obj.verbList = append(obj.verbList, verbPtr)
-	obj.rebuildVerbIndex()
+	obj.extendVerbIndex()
 	stampObjectVerbs(obj, ts)
 	s.noteVerbShapeChanged()
 	return len(obj.verbList), types.E_NONE
