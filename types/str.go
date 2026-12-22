@@ -358,7 +358,13 @@ func (v Value) StrAppend(other Value) Value {
 		return strValue(&strRep{data: extended, watermark: rep.watermark, chars: chars})
 	}
 
-	buf := make([]byte, n, growStringCap(needed))
+	// Reserve spare room only after a previous append on the left.
+	// Prepending a fresh prefix never reuses the right operand's buffer.
+	capacity := needed
+	if rep != nil && rep.watermark != nil {
+		capacity = growStringCap(needed)
+	}
+	buf := make([]byte, n, capacity)
 	copy(buf, left)
 	buf = append(buf, right...)
 	wm := new(atomic.Int64)

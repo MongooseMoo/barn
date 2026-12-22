@@ -19,7 +19,7 @@ func TestConcurrentAppendFromSharedStringPreservesEachValue(t *testing.T) {
 	}
 
 	for trial := range trials {
-		shared := NewStr("base").StrAppend(NewStr("!"))
+		shared := NewStr("ba").StrAppend(NewStr("se")).StrAppend(NewStr("!"))
 		rep := shared.strRep()
 		if rep.watermark == nil || cap(rep.data) < len(prefix)+suffixes[0].Len() {
 			t.Fatal("shared string has no append frontier with spare capacity")

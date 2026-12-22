@@ -40,7 +40,7 @@ func TestStrAppendCharLenCache(t *testing.T) {
 			return NewStr(strings.Repeat("x", 16-len(s))).StrAppend(NewStr(s))
 		}, boxedLeft: true},
 		{name: "reuse buffer", newLeft: func(s string) Value {
-			return NewStr("x").StrAppend(NewStr(s))
+			return NewStr("x").StrAppend(NewStr("x")).StrAppend(NewStr(s))
 		}, boxedLeft: true, wantWatermark: true},
 	}
 	for _, path := range paths {
