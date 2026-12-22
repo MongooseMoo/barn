@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/MongooseMoo/barn/bytecode"
+	"github.com/MongooseMoo/barn/command"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/parser"
 	"github.com/MongooseMoo/barn/preposition"
@@ -17,27 +18,33 @@ func matchArgSpec(s string) bool {
 	return s == "this" || s == "none" || s == "any"
 }
 
-// canonicalVerbPrepSpec accepts named prepositions and unsigned decimal
-// table indices. Signs, whitespace, trailing text and overflowing indices are
-// invalid; MOO code can use the first out-of-range error to end enumeration.
+// canonicalVerbPrepSpec accepts none and any only as literal specs. Ordinary
+// prepositions can also be given as a table index or a phrase after one '#'.
 func canonicalVerbPrepSpec(s string) (string, bool) {
 	if prep, ok := preposition.Parse(s); ok {
 		return prep.Canonical()
 	}
-	if s == "" {
-		return "", false
+	s = strings.TrimPrefix(s, "#")
+	// Numbers must consume the entire input, including any slash suffix.
+	if len(s) > 0 && s[0] >= '0' && s[0] <= '9' {
+		code, err := strconv.Atoi(s)
+		if err != nil {
+			return "", false
+		}
+		return preposition.Spec(code).Canonical()
 	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
+
+	name, _, _ := strings.Cut(s, "/")
+	words := command.CommandWordList(name)
+	for _, word := range words {
+		// A quoted or escaped space belongs to one word and cannot
+		// separate the words of a multiword alias.
+		if strings.Contains(word, " ") {
 			return "", false
 		}
 	}
-	code, err := strconv.Atoi(s)
-	if err != nil {
-		return "", false
-	}
-	prep, ok := preposition.FromCode(code)
-	if !ok {
+	prep, ok := preposition.ParseAlias(strings.Join(words, " "))
+	if !ok || prep == preposition.None || prep == preposition.Any {
 		return "", false
 	}
 	return prep.Canonical()
