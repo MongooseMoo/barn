@@ -471,6 +471,8 @@ const (
 	fkDiv
 	fkLogical
 	fkForListColumns
+	fkTryFinally
+	fkEndFinally
 )
 
 var fastKinds = func() (t [256]uint8) {
@@ -520,6 +522,8 @@ var fastKinds = func() (t [256]uint8) {
 	t[bytecode.OP_AND_WIDE] = fkLogical
 	t[bytecode.OP_OR_WIDE] = fkLogical
 	t[bytecode.OP_FOR_LIST_LOAD_COLUMNS] = fkForListColumns
+	t[bytecode.OP_TRY_FINALLY_WIDE] = fkTryFinally
+	t[bytecode.OP_END_FINALLY_WIDE] = fkEndFinally
 	return t
 }()
 
@@ -1158,6 +1162,17 @@ dispatch:
 				if vm.SP > 0 {
 					vm.SP--
 					ip++
+					continue
+				}
+			case fkTryFinally:
+				if vm.fastTick() {
+					cur.pushFinally(wideOperand(code, ip+1), vm.SP)
+					ip += 5
+					continue
+				}
+			case fkEndFinally:
+				if cur.endFinallyNormal(wideOperand(code, ip+1)) {
+					ip += 5
 					continue
 				}
 			case fkJump:
