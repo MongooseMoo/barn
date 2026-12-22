@@ -16,18 +16,26 @@ import (
 // builtinAbs returns absolute value
 // abs(number) -> int|float
 func builtinAbs(ctx *Execution, args []types.Value) types.Result {
-	switch args[0].Type() {
+	value, ok := absValue(args[0])
+	if !ok {
+		return types.Err(types.E_TYPE)
+	}
+	return types.Ok(value)
+}
+
+func absValue(value types.Value) (types.Value, bool) {
+	switch value.Type() {
 	case types.TYPE_INT:
-		if args[0].Int() < 0 {
+		if value.Int() < 0 {
 			// Deliberately preserve two's-complement overflow for MinInt64;
 			// Toast's bf_abs has the same behavior.
-			return types.Ok(types.NewInt(-args[0].Int()))
+			return types.NewInt(-value.Int()), true
 		}
-		return types.Ok(args[0])
+		return value, true
 	case types.TYPE_FLOAT:
-		return types.Ok(types.NewFloat(math.Abs(args[0].Float())))
+		return types.NewFloat(math.Abs(value.Float())), true
 	default:
-		return types.Err(types.E_TYPE)
+		return types.None, false
 	}
 }
 
@@ -609,35 +617,35 @@ func builtinSimplexNoise(ctx *Execution, args []types.Value) types.Result {
 func mathDescriptors() []Descriptor {
 	return []Descriptor{
 		function("all_members", Ambient, builtinAllMembers, 2, 2, -1, 4),
-		function("chr", Ambient, builtinChr, 0, -1),
+		function("chr", Ambient, builtinChr, 0, -1).repeatable(),
 		function("abs", Pure, builtinAbs, 1, 1, -2),
 		function("min", Pure, builtinMin, 1, -1, -2),
 		function("max", Pure, builtinMax, 1, -1, -2),
-		function("random", Ambient, builtinRandom, 0, 2, 0, 0),
-		function("frandom", Ambient, builtinFrandom, 1, 2, 9, 9),
+		function("random", Ambient, builtinRandom, 0, 2, 0, 0).repeatable(),
+		function("frandom", Ambient, builtinFrandom, 1, 2, 9, 9).repeatable(),
 		function("reseed_random", Ambient, builtinReseedRandom, 0, 0).withEffect(Irreversible),
-		function("sqrt", Ambient, builtinSqrt, 1, 1, 9).promotedFloat(),
-		function("sin", Ambient, builtinSin, 1, 1, 9).promotedFloat(),
-		function("cos", Ambient, builtinCos, 1, 1, 9).promotedFloat(),
-		function("tan", Ambient, builtinTan, 1, 1, 9).promotedFloat(),
-		function("asin", Ambient, builtinAsin, 1, 1, 9).promotedFloat(),
-		function("acos", Ambient, builtinAcos, 1, 1, 9).promotedFloat(),
-		function("acosh", Ambient, builtinAcosh, 1, 1, 9).promotedFloat(),
-		function("atan", Ambient, builtinAtan, 1, 2, 9, 9).promotedFloat(),
-		function("atan2", Ambient, builtinAtan2, 2, 2, 9, 9).promotedFloat(),
-		function("asinh", Ambient, builtinAsinh, 1, 1, 9).promotedFloat(),
-		function("atanh", Ambient, builtinAtanh, 1, 1, 9).promotedFloat(),
-		function("sinh", Ambient, builtinSinh, 1, 1, 9).promotedFloat(),
-		function("cosh", Ambient, builtinCosh, 1, 1, 9).promotedFloat(),
-		function("tanh", Ambient, builtinTanh, 1, 1, 9).promotedFloat(),
-		function("exp", Ambient, builtinExp, 1, 1, 9).promotedFloat(),
-		function("log", Ambient, builtinLog, 1, 1, 9).promotedFloat(),
-		function("log10", Ambient, builtinLog10, 1, 1, 9).promotedFloat(),
-		function("cbrt", Ambient, builtinCbrt, 1, 1, 9).promotedFloat(),
-		function("round", Ambient, builtinRound, 1, 1, 9).promotedFloat(),
-		function("ceil", Ambient, builtinCeil, 1, 1, 9).promotedFloat(),
-		function("floor", Ambient, builtinFloor, 1, 1, 9).promotedFloat(),
-		function("trunc", Ambient, builtinTrunc, 1, 1, 9).promotedFloat(),
+		function("sqrt", Ambient, builtinSqrt, 1, 1, 9).promotedFloat().repeatable(),
+		function("sin", Ambient, builtinSin, 1, 1, 9).promotedFloat().repeatable(),
+		function("cos", Ambient, builtinCos, 1, 1, 9).promotedFloat().repeatable(),
+		function("tan", Ambient, builtinTan, 1, 1, 9).promotedFloat().repeatable(),
+		function("asin", Ambient, builtinAsin, 1, 1, 9).promotedFloat().repeatable(),
+		function("acos", Ambient, builtinAcos, 1, 1, 9).promotedFloat().repeatable(),
+		function("acosh", Ambient, builtinAcosh, 1, 1, 9).promotedFloat().repeatable(),
+		function("atan", Ambient, builtinAtan, 1, 2, 9, 9).promotedFloat().repeatable(),
+		function("atan2", Ambient, builtinAtan2, 2, 2, 9, 9).promotedFloat().repeatable(),
+		function("asinh", Ambient, builtinAsinh, 1, 1, 9).promotedFloat().repeatable(),
+		function("atanh", Ambient, builtinAtanh, 1, 1, 9).promotedFloat().repeatable(),
+		function("sinh", Ambient, builtinSinh, 1, 1, 9).promotedFloat().repeatable(),
+		function("cosh", Ambient, builtinCosh, 1, 1, 9).promotedFloat().repeatable(),
+		function("tanh", Ambient, builtinTanh, 1, 1, 9).promotedFloat().repeatable(),
+		function("exp", Ambient, builtinExp, 1, 1, 9).promotedFloat().repeatable(),
+		function("log", Ambient, builtinLog, 1, 1, 9).promotedFloat().repeatable(),
+		function("log10", Ambient, builtinLog10, 1, 1, 9).promotedFloat().repeatable(),
+		function("cbrt", Ambient, builtinCbrt, 1, 1, 9).promotedFloat().repeatable(),
+		function("round", Ambient, builtinRound, 1, 1, 9).promotedFloat().repeatable(),
+		function("ceil", Ambient, builtinCeil, 1, 1, 9).promotedFloat().repeatable(),
+		function("floor", Ambient, builtinFloor, 1, 1, 9).promotedFloat().repeatable(),
+		function("trunc", Ambient, builtinTrunc, 1, 1, 9).promotedFloat().repeatable(),
 		function("floatstr", Pure, builtinFloatstr, 2, 3, 9, 0, -1),
 		function("distance", Pure, builtinDistance, 2, 2, 4, 4),
 		function("relative_heading", Pure, builtinRelativeHeading, 2, 2, 4, 4),

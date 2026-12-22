@@ -1384,7 +1384,7 @@ func fileioDescriptors() []Descriptor {
 		function("file_rmdir", Ambient, builtinFileRmdir, 1, 1, 2).withEffect(Irreversible),
 		function("file_chmod", Ambient, builtinFileChmod, 2, 2, 2, 2).withEffect(Irreversible),
 		function("file_list", Ambient, builtinFileList, 1, 2, 2, -1),
-		function("file_handles", Ambient, builtinFileHandles, 0, 0),
+		function("file_handles", Ambient, builtinFileHandles, 0, 0).repeatable(),
 		function("file_count_lines", Ambient, builtinFileCountLines, 1, 1, 0).withEffect(Irreversible),
 		function("file_grep", Ambient, builtinFileGrep, 2, 3, 0, 2, argFlag).withEffect(Irreversible),
 	}

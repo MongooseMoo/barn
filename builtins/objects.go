@@ -762,7 +762,7 @@ func objectsDescriptors() []Descriptor {
 		function("recycle", Ambient, builtinRecycle, 1, 1, -1),
 		// Stock Toast registers valid(ANY); the Mongoose fork registers
 		// valid(ANY [, STR]) (objects.cc register_function("valid", 1, 2, ...)).
-		function("valid", Ambient, builtinValid, 1, 1, -1).incarnationArgs(int64(types.TYPE_STR)),
-		function("max_object", Snapshot, builtinMaxObject, 0, 0),
+		function("valid", Ambient, builtinValid, 1, 1, -1).incarnationArgs(int64(types.TYPE_STR)).repeatable(),
+		function("max_object", Snapshot, builtinMaxObject, 0, 0).repeatable(),
 	}
 }

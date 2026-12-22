@@ -102,8 +102,8 @@ func builtinSetPlayerFlag(ctx *Execution, args []types.Value) types.Result {
 
 func objectsPlayersDescriptors() []Descriptor {
 	return []Descriptor{
-		function("is_player", Snapshot, builtinIsPlayer, 1, 1, 1),
+		function("is_player", Snapshot, builtinIsPlayer, 1, 1, 1).repeatable(),
 		function("set_player_flag", Ambient, builtinSetPlayerFlag, 2, 2, 1, -1),
-		function("players", Snapshot, builtinPlayers, 0, 0),
+		function("players", Snapshot, builtinPlayers, 0, 0).repeatable(),
 	}
 }

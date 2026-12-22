@@ -196,42 +196,51 @@ func tointValue(val types.Value) (types.Value, bool) {
 // tofloat(str) -> float (parse string as float)
 // tofloat(float) -> float (identity)
 func builtinTofloat(ctx *Execution, args []types.Value) types.Result {
-	val := args[0]
+	value, ok := tofloatValue(args[0])
+	if !ok {
+		if args[0].Type() == types.TYPE_STR {
+			return types.Err(types.E_INVARG)
+		}
+		return types.Err(types.E_TYPE)
+	}
+	return types.Ok(value)
+}
 
+func tofloatValue(val types.Value) (types.Value, bool) {
 	switch val.Type() {
 	case types.TYPE_FLOAT:
 		// Already a float, return as-is
-		return types.Ok(val)
+		return val, true
 
 	case types.TYPE_INT:
 		// Convert int to float
-		return types.Ok(types.NewFloat(float64(val.Int())))
+		return types.NewFloat(float64(val.Int())), true
 
 	case types.TYPE_OBJ:
 		// Object ID as float
-		return types.Ok(types.NewFloat(float64(val.ID())))
+		return types.NewFloat(float64(val.ID())), true
 
 	case types.TYPE_ERR:
 		// Error code ordinal as float
-		return types.Ok(types.NewFloat(float64(val.Code())))
+		return types.NewFloat(float64(val.Code())), true
 
 	case types.TYPE_STR:
 		// tofloat requires a complete, finite number.
 		f, ok := toastParseFloat(val.Str())
 		if !ok || math.IsInf(f, 0) || math.IsNaN(f) {
-			return types.Err(types.E_INVARG)
+			return types.None, false
 		}
-		return types.Ok(types.NewFloat(f))
+		return types.NewFloat(f), true
 
 	case types.TYPE_NONE:
 		// Toast's become_float (numbers.cc) has no TYPE_NONE case: it logs
 		// "Impossible var type" and succeeds, so tofloat() of the value ^
 		// gives on an empty map is a float (Toast's is uninitialized).
-		return types.Ok(types.NewFloat(0))
+		return types.NewFloat(0), true
 
 	default:
 		// Cannot convert this type to float
-		return types.Err(types.E_TYPE)
+		return types.None, false
 	}
 }
 
@@ -263,40 +272,46 @@ func PublicLiteral(value types.Value) string {
 // toobj(str) -> obj (parse "#123" format)
 // toobj(obj) -> obj (identity)
 func builtinToobj(ctx *Execution, args []types.Value) types.Result {
-	val := args[0]
+	value, ok := toobjValue(args[0])
+	if !ok {
+		return types.Err(types.E_TYPE)
+	}
+	return types.Ok(value)
+}
 
+func toobjValue(val types.Value) (types.Value, bool) {
 	switch val.Type() {
 	case types.TYPE_OBJ:
-		return types.Ok(val)
+		return val, true
 
 	case types.TYPE_INT:
-		return types.Ok(types.NewObj(types.ObjID(val.Int())))
+		return types.NewObj(types.ObjID(val.Int())), true
 
 	case types.TYPE_FLOAT:
-		return types.Ok(types.NewObj(types.ObjID(int64(val.Float()))))
+		return types.NewObj(types.ObjID(int64(val.Float()))), true
 
 	case types.TYPE_ERR:
-		return types.Ok(types.NewObj(types.ObjID(val.Code())))
+		return types.NewObj(types.ObjID(val.Code())), true
 
 	case types.TYPE_BOOL:
 		if val.Bool() {
-			return types.Ok(types.NewObj(1))
+			return types.NewObj(1), true
 		}
-		return types.Ok(types.NewObj(0))
+		return types.NewObj(0), true
 
 	case types.TYPE_STR:
 		str := strings.TrimLeft(val.Str(), " ")
 		str, _ = strings.CutPrefix(str, "#")
 		i, _ := toastParseNumber(str, false)
-		return types.Ok(types.NewObj(types.ObjID(i)))
+		return types.NewObj(types.ObjID(i)), true
 
 	case types.TYPE_NONE:
 		// bf_toobj (objects.cc) uses become_integer, which succeeds on
 		// TYPE_NONE with an uninitialized number; see tointValue.
-		return types.Ok(types.NewObj(0))
+		return types.NewObj(0), true
 
 	default:
-		return types.Err(types.E_TYPE)
+		return types.None, false
 	}
 }
 
@@ -406,10 +421,10 @@ func orderedPairsStrictEqual(aPairs, bPairs [][2]types.Value) bool {
 func typesDescriptors() []Descriptor {
 	return []Descriptor{
 		function("typeof", Pure, builtinTypeof, 1, 1, -1),
-		function("tostr", Ambient, builtinTostr, 0, -1),
+		function("tostr", Ambient, builtinTostr, 0, -1).repeatable(),
 		function("toint", Pure, builtinToint, 1, 1, -1),
 		function("tofloat", Pure, builtinTofloat, 1, 1, -1),
-		function("toliteral", Ambient, builtinToliteral, 1, 1, -1),
+		function("toliteral", Ambient, builtinToliteral, 1, 1, -1).repeatable(),
 		function("toobj", Pure, builtinToobj, 1, 1, -1),
 		function("equal", Pure, builtinEqual, 2, 2, -1, -1),
 	}

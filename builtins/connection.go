@@ -556,7 +556,7 @@ func connectionDescriptors() []Descriptor {
 		function("flush_input", Ambient, builtinFlushInput, 1, 2, 1, -1).withEffect(Transactional),
 		function("force_input", Ambient, builtinForceInput, 2, 3, 1, 2, -1).withEffect(Transactional),
 		function("read", Ambient, builtinRead, 0, 2, 1, -1).withEffect(ImplementationOwned),
-		function("buffered_output_length", Ambient, builtinBufferedOutputLength, 0, 1, 1),
+		function("buffered_output_length", Ambient, builtinBufferedOutputLength, 0, 1, 1).repeatable(),
 		function("output_delimiters", Ambient, builtinOutputDelimiters, 1, 1, 1),
 	}
 }
