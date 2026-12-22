@@ -1,0 +1,28 @@
+<!-- codex-stop: 01a29c98-c5b8-73b2-b634-cb25aa398ffd -->
+- [ ] Verify and fix the remaining issue #2297 with focused regressions.
+- [ ] Publish the fix in a separate PR.
+- [ ] Merge when green and confirm issue closure.
+
+# Goal
+Protect retries after keyed, movement and scalar conflicts without blocking unrelated publishers.
+
+# State
+Live issue #2297 is the retry issue. The initial branch name followed the crossed PR references. Use the issue body for delivery. The independent publication work is #2298.
+PR #2310 fixed the unrelated waiter and crossed owner cases. db/store/store_retry_keys.go:44 still filters out map, relationship and scalar losses.
+
+The original worker-starvation path has changed. engine/admission_test.go:36 holds one grant, submits four blocked tasks and checks an independent principal can dispatch with two workers. engine/admission.go:18 charges forks with a player to that player. profiles/barn/mongoose-outbound-off.conf no longer sets a one-per-programmer cap.
+
+The remaining loss paths on master are distinct:
+
+- db/store/store_txn_mapkeys.go:459 reports ConflictMapKey with the property name. That name alone cannot distinguish two entries in one map. mapKeyState.reads and written carry the actual keys.
+- db/store/store_txn_validation.go:198 reports a changed location as ConflictRelationship. db/store/store_txn_relationships.go:163 stages a move. The reservation check at db/store/store_retry_keys.go:162 skips a transaction with only staged relationships.
+- db/store/store_txn_validation.go:78 validates scalar reads. db/store/store_txn_objects.go:202 stages a name change. The same publication check skips writes with only staged scalars.
+
+# Decisions and why
+Separate an object scalar from a relationship on the same object. Avoid treating every keyed update as a whole-map reservation. Keep the existing skip for unreserved input and preserve crossed-owner release before waiting. No measured link from the omitted keys to the reported 32-player plateau has been established.
+
+# Surprises
+The original PRs referenced each other's issue numbers.
+
+# Next step
+The VM requests reservations in engine/task_attempt.go:127. The validators emit ConflictMapKey, ConflictRelationship and ConflictScalar. Stage real competing writes and check both matching and unrelated publishers.
