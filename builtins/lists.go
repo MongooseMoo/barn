@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/MongooseMoo/barn/config"
 	"github.com/MongooseMoo/barn/types"
@@ -467,9 +468,13 @@ func builtinReverse(ctx *Execution, args []types.Value) types.Result {
 		if len(s) <= 1 {
 			return types.Ok(value)
 		}
-		var buffer [128]byte
-		if len(s) <= len(buffer) {
-			out := buffer[:len(s)]
+		out := make([]byte, len(s))
+		// Avoid a separate character count on short strings.
+		if len(s) > 128 && value.StrIsSingleByte() {
+			for i := range out {
+				out[i] = s[len(s)-1-i]
+			}
+		} else {
 			for end := len(s); end > 0; {
 				dst := len(s) - end
 				if last := s[end-1]; last < utf8.RuneSelf {
@@ -481,17 +486,9 @@ func builtinReverse(ctx *Execution, args []types.Value) types.Result {
 				copy(out[dst:], s[start:end])
 				end = start
 			}
-			return types.Ok(types.NewStr(string(out)))
 		}
-		// Keep large strings in a single output buffer.
-		var b strings.Builder
-		b.Grow(len(s))
-		for end := len(s); end > 0; {
-			start := charStartBefore(s, end)
-			b.WriteString(s[start:end])
-			end = start
-		}
-		return types.Ok(types.NewStr(b.String()))
+		// The result owns out exclusively. No writable alias survives this call.
+		return types.Ok(types.NewStr(unsafe.String(unsafe.SliceData(out), len(out))))
 	default:
 		return types.Err(types.E_INVARG)
 	}

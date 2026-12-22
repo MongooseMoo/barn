@@ -450,6 +450,9 @@ const (
 	fkSub
 	fkMul
 	fkMod
+	fkBitAnd
+	fkBitOr
+	fkBitXor
 	fkLt
 	fkGt
 	fkEq
@@ -499,6 +502,9 @@ var fastKinds = func() (t [256]uint8) {
 	t[bytecode.OP_SUB] = fkSub
 	t[bytecode.OP_MUL] = fkMul
 	t[bytecode.OP_MOD] = fkMod
+	t[bytecode.OP_BITAND] = fkBitAnd
+	t[bytecode.OP_BITOR] = fkBitOr
+	t[bytecode.OP_BITXOR] = fkBitXor
 	t[bytecode.OP_LT] = fkLt
 	t[bytecode.OP_GT] = fkGt
 	t[bytecode.OP_EQ] = fkEq
@@ -642,6 +648,12 @@ func intBinary(kind uint8, a, b int64) (int64, bool) {
 		r = a - b
 	case fkMul:
 		r = a * b
+	case fkBitAnd:
+		r = a & b
+	case fkBitOr:
+		r = a | b
+	case fkBitXor:
+		r = a ^ b
 	case fkLt:
 		r = boolInt(a < b)
 	case fkGt:
@@ -1065,7 +1077,7 @@ dispatch:
 						}
 					}
 				}
-			case fkSub, fkMul, fkDiv, fkMod, fkLt, fkGt, fkEq, fkNe, fkLe, fkGe:
+			case fkSub, fkMul, fkDiv, fkMod, fkBitAnd, fkBitOr, fkBitXor, fkLt, fkGt, fkEq, fkNe, fkLe, fkGe:
 				// Kept out of line: inlining these grew executeLoop's body enough
 				// to cost the core int loops 6-10% (layout, not frame size). A
 				// small call is still far cheaper than the trip through Execute.

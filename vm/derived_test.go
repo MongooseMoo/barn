@@ -65,6 +65,8 @@ func TestDerivedMatchesCanonical(t *testing.T) {
 		quota        bool
 	}{
 		{"integer expressions", "x = 1; for i in [1..1500] y = x; x = (x * 3 + i) % 101; endfor return {x,y,i};", false},
+		{"bitwise", "a=-6; for i in [1..1500] x=a &. i; y=a |. i; z=a ^. i; endfor return {x,y,z,i};", false},
+		{"bitwise type change", "a=1; b=2; try for i in [1..100] x=a &. i; a=b; b=1.0; endfor except (E_TYPE) return {x,i}; endtry return 0;", false},
 		{"comparisons", `a=#5; b=1.5; c=E_TYPE; d="ABC"; e={1,"A"}; f={1,"a"};
 			for i in [1..1500]
 				x=a==#6; y=b!=1.5; z=c==E_TYPE; u=d<"z"; v=e==f;
@@ -240,6 +242,29 @@ func TestRegisterPrepend(t *testing.T) {
 	}
 }
 
+func TestRegisterBitwise(t *testing.T) {
+	for _, tc := range []struct {
+		op   string
+		want int64
+	}{
+		{"&.", 2},
+		{"|.", -2},
+		{"^.", -4},
+	} {
+		t.Run(tc.op, func(t *testing.T) {
+			m, f := startRegisterLoop(t, "a=-6; for i in [1..6] x=a "+tc.op+" i; endfor return x;")
+			var loop registerLoop
+			loop.run(m, f, f.IP)
+			if loop.ticks == 0 || f.Locals[loop.next].Int() != 7 {
+				t.Fatal("bitwise loop did not batch")
+			}
+			if got := f.Locals[loop.stores[0].slot]; !got.IsInt() || got.Int() != tc.want {
+				t.Fatalf("got %v, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestRegisterComparisons(t *testing.T) {
 	for _, tc := range countedComparisons {
 		t.Run(tc.name, func(t *testing.T) {
@@ -286,19 +311,29 @@ func TestRegisterTypeFailure(t *testing.T) {
 	}
 }
 
+func benchmarkRegisterLoop(b *testing.B, name, source string) {
+	b.Run(name, func(b *testing.B) {
+		p, r := compileBench(b, source)
+		s := newTestSession(r)
+		for b.Loop() {
+			m := NewVM(nil, s)
+			m.TickLimit = 10000000
+			if result := m.Run(p); result.Flow != types.FlowReturn {
+				b.Fatal(result)
+			}
+		}
+	})
+}
+
+func BenchmarkRegisterBitwise(b *testing.B) {
+	for _, op := range []string{"&.", "|.", "^.", "+"} {
+		benchmarkRegisterLoop(b, op, "a=-6; for i in [1..2000000] x=a "+op+" i; endfor return x;")
+	}
+}
+
 func BenchmarkRegisterComparisons(b *testing.B) {
 	for _, tc := range countedComparisons {
-		b.Run(tc.name, func(b *testing.B) {
-			p, r := compileBench(b, tc.source)
-			s := newTestSession(r)
-			for b.Loop() {
-				m := NewVM(nil, s)
-				m.TickLimit = 10000000
-				if result := m.Run(p); result.Flow != types.FlowReturn {
-					b.Fatal(result)
-				}
-			}
-		})
+		benchmarkRegisterLoop(b, tc.name, tc.source)
 	}
 }
 

@@ -222,6 +222,7 @@ func (l *registerLoop) derive(p *bytecode.Program, registry *builtins.Registry, 
 			stack[sp-1] = next + 1
 			next += 2
 		case bytecode.OP_ADD, bytecode.OP_SUB, bytecode.OP_MUL, bytecode.OP_DIV, bytecode.OP_MOD,
+			bytecode.OP_BITAND, bytecode.OP_BITOR, bytecode.OP_BITXOR,
 			bytecode.OP_LT, bytecode.OP_GT, bytecode.OP_EQ, bytecode.OP_NE, bytecode.OP_LE, bytecode.OP_GE:
 			if sp < 2 {
 				return false
