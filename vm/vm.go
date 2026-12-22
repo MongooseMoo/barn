@@ -524,6 +524,8 @@ var fastKinds = func() (t [256]uint8) {
 	t[bytecode.OP_CHECK_ARGS] = fkCheckArgs
 	t[bytecode.OP_MAKE_LIST] = fkMakeList
 	t[bytecode.OP_CALL_VERB] = fkCallVerb
+	t[bytecode.OP_CALL_VERB_WIDE] = fkCallVerb
+	t[bytecode.OP_CALL_VERB_DYNAMIC] = fkCallVerb
 	t[bytecode.OP_RETURN], t[bytecode.OP_RETURN_NONE] = fkReturn, fkReturn
 	t[bytecode.OP_GET_PROP] = fkGetProp
 	t[bytecode.OP_GET_PROP_WIDE] = fkGetProp
@@ -1316,7 +1318,7 @@ dispatch:
 				case secondsExhausted:
 					goto secondsLimit
 				}
-				if err = vm.executeCallVerb(); err != nil {
+				if err = vm.executeCallVerb(op, runningCall); err != nil {
 					vm.syncContextTicks()
 					goto executed
 				}
@@ -1959,12 +1961,8 @@ func (vm *VM) execute(op bytecode.OpCode, zeroTickPrefix bool) error {
 		return vm.executeCallBuiltin(int(vm.ReadShort()))
 
 	// Verb calls
-	case bytecode.OP_CALL_VERB:
-		return vm.executeCallVerb()
-	case bytecode.OP_CALL_VERB_DYNAMIC:
-		return vm.executeCallVerbDynamic()
-	case bytecode.OP_CALL_VERB_WIDE:
-		return vm.executeCallVerbWide()
+	case bytecode.OP_CALL_VERB, bytecode.OP_CALL_VERB_DYNAMIC, bytecode.OP_CALL_VERB_WIDE:
+		return vm.executeCallVerb(op, steppedCall)
 
 	// Fork
 	case bytecode.OP_FORK, bytecode.OP_FORK_WIDE, bytecode.OP_FORK_LOCAL_WIDE:
