@@ -248,6 +248,7 @@ func (tx *StoreTxn) invalidateWaifClasses() {
 	}
 	if tx.meta != nil {
 		clear(tx.meta.waifClasses)
+		tx.invalidateWaifSizes()
 	}
 }
 
@@ -414,10 +415,14 @@ type quotaCollectionEntry struct {
 	size      int
 	totalRefs int
 	cyclic    bool
-	// minShare is the tightest per-WAIF share already applied to every WAIF in
-	// waifs: -1 means none applied yet, -2 means all WAIFs already marked readAll.
+	// minShare covers the whole collection: -1 means no bound yet, -2 readAll.
 	minShare int
 	waifs    []*waifTxnImage
+	// Share the preceding reference blocks across immutable inserts. After
+	// removing a WAIF, only the inherited bound remains valid. Rebuild the
+	// exact membership if a later check needs a tighter bound.
+	previous *quotaCollectionEntry
+	partial  bool
 }
 
 func (tx *StoreTxn) invalidateWaifSizes() {
@@ -505,6 +510,83 @@ func (tx *StoreTxn) ValueBytesWithin(value types.Value, limit int) bool {
 	return tx.checkQuotaValues(one[:], 0, limit)
 }
 
+// EditedValueBytesWithin checks a list insertion, list replacement or MapSet.
+// index is None for insertion and the original subscript for replacement.
+func (tx *StoreTxn) EditedValueBytesWithin(base, result, index, added types.Value, limit int) bool {
+	if limit <= 0 || tx == nil || tx.direct || tx.meta == nil || len(tx.meta.quotaSizes) == 0 || !result.MayHoldFinalizable() {
+		return tx.ValueBytesWithin(result, limit)
+	}
+	cache := tx.meta.quotaSizes
+	key, _ := types.CollectionKey(base)
+	parent := cache[key]
+	if parent == nil || parent.cyclic {
+		return tx.ValueBytesWithin(result, limit)
+	}
+
+	entry := &quotaCollectionEntry{
+		size: parent.size, totalRefs: parent.totalRefs, minShare: -1,
+		previous: parent, partial: parent.partial,
+	}
+	if base.Type() == types.TYPE_MAP {
+		if !result.MapStorageMatchesTree() || !base.MapStorageMatchesTree() {
+			return tx.ValueBytesWithin(result, limit)
+		}
+		if result.Len() > base.Len() {
+			entry.size += types.MapEntryOverhead
+			tx.adjustQuotaEntry(entry, index, 1)
+		} else {
+			// Equal map keys have the same size and WAIF identity.
+			removed, _ := base.MapGet(index)
+			tx.adjustQuotaEntry(entry, removed, -1)
+		}
+	} else if index != types.None {
+		tx.adjustQuotaEntry(entry, base.Get(int(index.Int())), -1)
+	}
+	tx.adjustQuotaEntry(entry, added, 1)
+	// Synchronizing a changed WAIF can itself invalidate the parent.
+	if entry.cyclic || cache[key] != parent {
+		return tx.ValueBytesWithin(result, limit)
+	}
+	if entry.partial {
+		entry.previous = nil
+	}
+	if entry.size <= limit && entry.totalRefs > 0 {
+		share := (limit - entry.size) / entry.totalRefs
+		if parent.covers(share) {
+			// The existing ceilings still cover every retained occurrence.
+			// Only new references need a ceiling. Keep the looser of the
+			// two bounds for the next edit, including edits of this branch.
+			applied := quotaShare(share)
+			for _, image := range entry.waifs {
+				applyQuotaCeiling(image, applied)
+			}
+			entry.minShare = max(parent.minShare, applied)
+		}
+	}
+	resultKey, _ := types.CollectionKey(result)
+	cache[resultKey] = entry
+	if entry.minShare >= 0 {
+		return true
+	}
+	return tx.ValueBytesWithin(result, limit)
+}
+
+func (tx *StoreTxn) adjustQuotaEntry(entry *quotaCollectionEntry, value types.Value, sign int) {
+	if !value.MayHoldFinalizable() {
+		entry.size += sign * types.ValueBytes(value)
+		return
+	}
+	part := tx.measureQuotaValue(value)
+	entry.size += sign * part.size
+	entry.totalRefs += sign * part.totalRefs
+	entry.cyclic = entry.cyclic || part.cyclic
+	if sign > 0 {
+		entry.waifs = append(entry.waifs, part.waifs...)
+	} else if part.totalRefs != 0 {
+		entry.partial = true
+	}
+}
+
 // ListBytesWithin reports whether an unspliced argument list's byte size is at
 // most limit, recording quota-ceiling predicates on any WAIFs within it.
 func (tx *StoreTxn) ListBytesWithin(args []types.Value, limit int) bool {
@@ -532,7 +614,11 @@ func (tx *StoreTxn) checkQuotaValues(values []types.Value, baseOverhead int, lim
 	totalRefs := 0
 	cyclic := false
 
-	var hitBuf [4]*quotaCollectionEntry
+	type quotaHit struct {
+		entry *quotaCollectionEntry
+		value types.Value
+	}
+	var hitBuf [4]quotaHit
 	hitEntries := hitBuf[:0]
 	var directBuf [4]*waifTxnImage
 	directWaifs := directBuf[:0]
@@ -587,21 +673,15 @@ func (tx *StoreTxn) checkQuotaValues(values []types.Value, baseOverhead int, lim
 		totalSize += entry.size
 		totalRefs += entry.totalRefs
 		cyclic = cyclic || entry.cyclic
-		hitEntries = append(hitEntries, entry)
+		hitEntries = append(hitEntries, quotaHit{entry, v})
 	}
 
 	if totalSize > limit || cyclic {
 		for _, image := range directWaifs {
 			image.readAll = true
 		}
-		for _, entry := range hitEntries {
-			if entry.minShare == -2 {
-				continue
-			}
-			for _, image := range entry.waifs {
-				image.readAll = true
-			}
-			entry.minShare = -2
+		for _, hit := range hitEntries {
+			tx.applyQuotaEntry(hit.entry, hit.value, -2, -2)
 		}
 		return totalSize <= limit
 	}
@@ -609,25 +689,48 @@ func (tx *StoreTxn) checkQuotaValues(values []types.Value, baseOverhead int, lim
 		return true
 	}
 	share := (limit - totalSize) / totalRefs
-	appliedShare := share
-	if share >= 256 {
-		// Reserve 25% of headroom so minor argument-size variations in a loop
-		// stay above minShare without re-walking entry.waifs on every call.
-		appliedShare = share - share/4
-	}
-	for _, entry := range hitEntries {
-		if entry.minShare == -2 || (entry.minShare >= 0 && share >= entry.minShare) {
-			continue
-		}
-		for _, image := range entry.waifs {
-			applyQuotaCeiling(image, appliedShare)
-		}
-		entry.minShare = appliedShare
+	for _, hit := range hitEntries {
+		tx.applyQuotaEntry(hit.entry, hit.value, share, quotaShare(share))
 	}
 	for _, image := range directWaifs {
 		applyQuotaCeiling(image, share)
 	}
 	return true
+}
+
+func quotaShare(share int) int {
+	if share >= 256 {
+		// Reserve 25% of headroom so minor size variations in a loop
+		// stay above minShare without re-walking every WAIF.
+		return share - share/4
+	}
+	return share
+}
+
+func (entry *quotaCollectionEntry) covers(share int) bool {
+	return entry.minShare == -2 || (entry.minShare >= 0 && share >= entry.minShare)
+}
+
+func (tx *StoreTxn) applyQuotaEntry(entry *quotaCollectionEntry, value types.Value, share, applied int) {
+	if entry.covers(share) {
+		return
+	}
+	if entry.partial {
+		*entry = *tx.measureQuotaValue(value)
+	}
+	for block := entry; block != nil; block = block.previous {
+		if block.covers(applied) {
+			break
+		}
+		for _, image := range block.waifs {
+			if applied == -2 {
+				image.readAll = true
+			} else {
+				applyQuotaCeiling(image, applied)
+			}
+		}
+		block.minShare = applied
+	}
 }
 
 func (tx *StoreTxn) measureQuotaValue(v types.Value) *quotaCollectionEntry {

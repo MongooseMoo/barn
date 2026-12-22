@@ -171,10 +171,15 @@ func (s *ValueSizer) bytes(v Value, waifSize func(Value) (int, bool), properties
 			// The measured total may also include view-dependent WAIF slots.
 			v.ByteSize()
 		} else {
-			v.VisitMapPairs(func(key, value Value) bool {
+			count := func(key, value Value) bool {
 				size += MapEntryOverhead + s.bytes(key, waifSize, properties) + s.bytes(value, waifSize, properties)
 				return true
-			})
+			}
+			if v.MapStorageMatchesTree() {
+				v.visitStoredMapPairs(func(entry *mapEntry) bool { return count(entry.key, entry.val) })
+			} else {
+				v.VisitMapPairs(count)
+			}
 		}
 		if !s.cyclic {
 			if s.collections == nil {

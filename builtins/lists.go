@@ -42,7 +42,7 @@ func builtinListappend(ctx *Execution, args []types.Value) types.Result {
 	result := list.InsertAt(index+1, value)
 
 	// Check size limit
-	if ctx.Session.CheckListLimitForTask(ctx.Context, result) != types.E_NONE {
+	if ctx.Session.CheckEditLimitForTask(ctx.Context, list, result, types.None, value) != types.E_NONE {
 		return ctx.spaceResult()
 	}
 
@@ -77,7 +77,7 @@ func builtinListinsert(ctx *Execution, args []types.Value) types.Result {
 	result := list.InsertAt(index, value)
 
 	// Check size limit
-	if ctx.Session.CheckListLimitForTask(ctx.Context, result) != types.E_NONE {
+	if ctx.Session.CheckEditLimitForTask(ctx.Context, list, result, types.None, value) != types.E_NONE {
 		return ctx.spaceResult()
 	}
 
@@ -127,7 +127,7 @@ func builtinListset(ctx *Execution, args []types.Value) types.Result {
 	result := list.Set(index, value)
 
 	// Check size limit
-	if ctx.Session.CheckListLimitForTask(ctx.Context, result) != types.E_NONE {
+	if ctx.Session.CheckEditLimitForTask(ctx.Context, list, result, args[2], value) != types.E_NONE {
 		return ctx.spaceResult()
 	}
 
@@ -150,7 +150,7 @@ func builtinSetadd(ctx *Execution, args []types.Value) types.Result {
 	result := list.Append(value)
 
 	// Check size limit
-	if ctx.Session.CheckListLimitForTask(ctx.Context, result) != types.E_NONE {
+	if ctx.Session.CheckEditLimitForTask(ctx.Context, list, result, types.None, value) != types.E_NONE {
 		return ctx.spaceResult()
 	}
 
