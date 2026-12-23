@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -30,15 +31,33 @@ const (
 	// upgradeTimeout bounds how long the world stands still. Loading the
 	// database takes most of it.
 	upgradeTimeout = 2 * time.Minute
-	greetTimeout   = 10 * time.Second
+	greetTimeout   = 30 * time.Second // the new process may still be starting
 )
 
 type (
-	helloMessage   struct{ Version int }
-	welcomeMessage struct{ Version int }
+	helloMessage struct {
+		Version, PID int
+		Program      program
+	}
+	welcomeMessage struct {
+		Version   int
+		Refusal   string
+		Delegated bool // the running server starts Program itself; a resultMessage follows
+	}
+	resultMessage struct{ Error string }
+
+	// program is how a server was started.
+	program struct {
+		Path, Dir string
+		Args      []string
+	}
 )
 
 var processStart = time.Now()
+
+// ErrUpgraded is what TakeOver returns when the running server has replaced
+// itself with a process that it started like this one.
+var ErrUpgraded = errors.New("the running server was upgraded")
 
 const (
 	startTimeFormat = "%016x"
@@ -118,18 +137,12 @@ func (s *Server) awaitSuccessors() {
 }
 
 // upgradeTo hands everything to the process at the other end of conn and
-// reports whether it runs the world now. If not, this server carries on.
+// reports whether another process runs the world now. If not, this server
+// carries on.
 func (s *Server) upgradeTo(conn *net.UnixConn) bool {
 	slog.Info("upgrade: another process asks to take over")
-	ctx, cancel := context.WithTimeout(s.ctx, upgradeTimeout)
-	defer cancel()
 	start := time.Now()
-	link, err := s.greet(conn)
-	if err == nil {
-		err = s.giveWay(ctx, link)
-	}
-	if err != nil {
-		_ = conn.Close()
+	if err := s.tryUpgrade(conn, false); err != nil {
 		slog.Error("upgrade failed; this server carries on", slog.Any("err", err))
 		return false
 	}
@@ -137,36 +150,71 @@ func (s *Server) upgradeTo(conn *net.UnixConn) bool {
 	return true
 }
 
-func (s *Server) greet(conn *net.UnixConn) (*upgradeLink, error) {
+// tryUpgrade does the work of upgradeTo. inside means that this server started
+// the process at the other end.
+func (s *Server) tryUpgrade(conn *net.UnixConn, inside bool) error {
+	defer func() { _ = conn.Close() }()
 	deadline := time.Now().Add(greetTimeout)
 	_ = conn.SetDeadline(deadline)
 	link := newUpgradeLink(conn, nil)
 	var hello helloMessage
 	if err := link.dec.Decode(&hello); err != nil {
-		return nil, fmt.Errorf("greet the new server: %w", err)
+		if inside && errors.Is(err, io.EOF) {
+			return errors.New("the new server stopped before it could take over; the service's log says why")
+		}
+		return fmt.Errorf("greet the new server: %w", err)
+	}
+	answer := welcomeMessage{Version: upgradeVersion, Refusal: cannotBeReplaced(), Delegated: supervised() && !inside}
+	if hello.Version != upgradeVersion {
+		answer.Refusal = fmt.Sprintf("it speaks upgrade version %d and the new one %d", upgradeVersion, hello.Version)
+	}
+	if answer.Refusal != "" {
+		_ = link.enc.Encode(answer)
+		return errors.New(answer.Refusal)
+	}
+	if answer.Delegated {
+		if err := link.enc.Encode(answer); err != nil {
+			return fmt.Errorf("greet the new server: %w", err)
+		}
+		successor, err := startInside(hello.Program)
+		if err == nil {
+			err = s.tryUpgrade(successor, true)
+		}
+		var result resultMessage
+		if err != nil {
+			result.Error = err.Error()
+		}
+		_ = conn.SetDeadline(time.Now().Add(greetTimeout))
+		_ = link.enc.Encode(result) // nobody else needs to know
+		return err
 	}
 	// Only the process that is answered here gets to know that this is open.
 	address := unixAddr(s.meetingPlace(), socketsName)
 	_ = os.Remove(address.Name)
 	listener, err := net.ListenUnix("unix", address)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer func() { _ = listener.Close() }()
-	if err := link.enc.Encode(welcomeMessage{upgradeVersion}); err != nil {
-		return nil, fmt.Errorf("greet the new server: %w", err)
-	}
-	if hello.Version != upgradeVersion {
-		return nil, fmt.Errorf("the new server speaks upgrade version %d, not %d", hello.Version, upgradeVersion)
+	if err := link.enc.Encode(answer); err != nil {
+		return fmt.Errorf("greet the new server: %w", err)
 	}
 	_ = listener.SetDeadline(deadline)
 	sockets, err := listener.AcceptUnix()
 	if err != nil {
-		return nil, fmt.Errorf("greet the new server: %w", err)
+		return fmt.Errorf("greet the new server: %w", err)
 	}
 	_ = conn.SetDeadline(time.Time{})
 	link.sockets = turnover.NewLink(sockets)
-	return link, nil
+	ctx, cancel := context.WithTimeout(s.ctx, upgradeTimeout)
+	defer cancel()
+	if err := s.giveWay(ctx, link); err != nil {
+		return err
+	}
+	if err := notifySuccessor(hello.PID); err != nil {
+		slog.Error("upgrade: the supervisor may stop the new server", slog.Any("err", err))
+	}
+	return nil
 }
 
 // stopAfterUpgrade ends a server whose world another process runs. No hooks run
@@ -184,15 +232,27 @@ func (s *Server) stopAfterUpgrade() {
 // is one, it stands still when TakeOver returns true, and LoadDatabase and Start
 // put this server in its place. If they fail it carries on.
 //
+// Under systemd the running server does it with a process of its own, and there
+// is nothing left to do: see ErrUpgraded.
+//
 // Call it before ReserveListeners.
 func (s *Server) TakeOver() (bool, error) {
-	conn := s.dialRunning()
+	conn, err := inheritedConn()
+	if err != nil {
+		return false, err
+	}
+	if conn == nil {
+		conn = s.dialRunning()
+	}
 	if conn == nil {
 		return false, nil
 	}
 	slog.Info("upgrade: taking over from the running server")
 	if err := s.meet(conn); err != nil {
 		_ = conn.Close()
+		if errors.Is(err, ErrUpgraded) {
+			return false, err
+		}
 		return false, fmt.Errorf("take over from the running server: %w", err)
 	}
 	return true, nil
@@ -201,15 +261,34 @@ func (s *Server) TakeOver() (bool, error) {
 func (s *Server) meet(conn *net.UnixConn) error {
 	link := newUpgradeLink(conn, nil)
 	_ = conn.SetDeadline(time.Now().Add(upgradeTimeout)) // it may be in the middle of a checkpoint
-	if err := link.enc.Encode(helloMessage{upgradeVersion}); err != nil {
+	path, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	if err := link.enc.Encode(helloMessage{upgradeVersion, os.Getpid(), program{path, dir, os.Args[1:]}}); err != nil {
 		return err
 	}
 	var welcome welcomeMessage
 	if err := link.dec.Decode(&welcome); err != nil {
 		return err
 	}
-	if welcome.Version != upgradeVersion {
-		return fmt.Errorf("it speaks upgrade version %d, not %d", welcome.Version, upgradeVersion)
+	if welcome.Refusal != "" {
+		return errors.New(welcome.Refusal)
+	}
+	if welcome.Delegated {
+		_ = conn.SetDeadline(time.Now().Add(greetTimeout + upgradeTimeout))
+		var result resultMessage
+		if err := link.dec.Decode(&result); err != nil {
+			return err
+		}
+		if result.Error != "" {
+			return errors.New(result.Error)
+		}
+		return ErrUpgraded
 	}
 	sockets, err := net.DialUnix("unix", nil, unixAddr(s.meetingPlace(), socketsName))
 	if err != nil {

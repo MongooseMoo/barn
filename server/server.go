@@ -469,6 +469,11 @@ func (s *Server) run(signals <-chan os.Signal, started func()) error {
 	}()
 
 	s.awaitSuccessors()
+	if s.predecessor == nil { // which has spoken for this process
+		if err := notifyReady(); err != nil {
+			slog.Warn("could not tell the supervisor that the server is ready", slog.Any("err", err))
+		}
+	}
 
 	// Main loop
 	return s.mainLoop(signals)

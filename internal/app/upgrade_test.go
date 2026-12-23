@@ -2,7 +2,6 @@ package app
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -21,7 +20,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -32,8 +30,7 @@ import (
 )
 
 const (
-	upgradeDirEnv  = "BARN_TEST_UPGRADE_DIR"
-	upgradeFailEnv = "BARN_TEST_UPGRADE_FAIL"
+	upgradeDirEnv = "BARN_TEST_UPGRADE_DIR"
 )
 
 // TestUpgradeServerProcess is the server of the tests below, started the same
@@ -42,6 +39,10 @@ func TestUpgradeServerProcess(t *testing.T) {
 	dir := os.Getenv(upgradeDirEnv)
 	if dir == "" {
 		t.Skip("runs only as another test's process")
+	}
+	server.DetachIfAsked()
+	if _, err := os.Stat(filepath.Join(dir, "systemd")); err == nil {
+		t.Setenv("SYSTEMD_EXEC_PID", fmt.Sprint(os.Getpid()))
 	}
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	listens, err := os.ReadFile(filepath.Join(dir, "listen"))
@@ -56,7 +57,7 @@ func TestUpgradeServerProcess(t *testing.T) {
 	cfg.DatabasePath = filepath.Join(dir, "world.db")
 	cfg.Listen = strings.Fields(string(listens))
 	cfg.LogDir, cfg.DebugAddr, cfg.OperatorAddr = "", "off", string(operator)
-	if os.Getenv(upgradeFailEnv) != "" {
+	if _, err := os.Stat(filepath.Join(dir, "fail")); err == nil {
 		cfg.AfterLoad = func(*server.Server) error { return errors.New("told to fail") }
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -171,29 +172,22 @@ func (w *upgradeWorld) certificate() (certificate, key string) {
 	return w.write("cert.pem", block("CERTIFICATE", der)), w.write("key.pem", block("PRIVATE KEY", pkcs8))
 }
 
-// output collects what a process prints while others read it.
-type output struct {
-	mu   sync.Mutex
-	text bytes.Buffer
-}
+// output is the file that a process and its successors print to.
+type output struct{ *os.File }
 
-func (o *output) Write(p []byte) (int, error) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.text.Write(p)
-}
-
-func (o *output) String() string {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.text.String()
+func (o output) String() string {
+	text, err := os.ReadFile(o.Name())
+	if err != nil {
+		return err.Error()
+	}
+	return string(text)
 }
 
 type serverProcess struct {
 	*upgradeWorld
 	cmd    *exec.Cmd
 	stdin  io.Closer
-	output *output
+	output output
 	exited chan struct{}
 }
 
@@ -203,14 +197,23 @@ func (w *upgradeWorld) start(env ...string) *serverProcess {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	p := &serverProcess{upgradeWorld: w, output: new(output), exited: make(chan struct{})}
-	p.cmd = exec.Command(executable, "-test.run=^TestUpgradeServerProcess$", "-test.timeout=2m")
-	p.cmd.Env = append(append(os.Environ(), upgradeDirEnv+"="+w.dir), env...)
-	p.cmd.Stdout, p.cmd.Stderr = p.output, p.output
-	if p.stdin, err = p.cmd.StdinPipe(); err != nil {
+	file, err := os.CreateTemp(w.dir, "output")
+	if err != nil {
 		w.t.Fatal(err)
 	}
-	if err := p.cmd.Start(); err != nil {
+	p := &serverProcess{upgradeWorld: w, output: output{file}, exited: make(chan struct{})}
+	p.cmd = exec.Command(executable, "-test.run=^TestUpgradeServerProcess$", "-test.timeout=2m")
+	p.cmd.Env = append(append(os.Environ(), upgradeDirEnv+"="+w.dir), env...)
+	p.cmd.Stdout, p.cmd.Stderr = file, file
+	// Not StdinPipe: a server under systemd shares it with its successors.
+	stdin, keep, err := os.Pipe()
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	p.cmd.Stdin, p.stdin = stdin, keep
+	err = p.cmd.Start()
+	_ = stdin.Close()
+	if err != nil {
 		w.t.Fatal(err)
 	}
 	go func() {
@@ -220,6 +223,7 @@ func (w *upgradeWorld) start(env ...string) *serverProcess {
 	w.t.Cleanup(func() {
 		_ = p.stdin.Close()
 		p.wait()
+		_ = file.Close()
 		if w.t.Failed() {
 			w.t.Logf("server process:\n%s", p.output)
 		}
@@ -333,8 +337,12 @@ func TestUpgradeByStartingTheServerAgain(t *testing.T) {
 	secure.ask("ask", "name?")
 	stranger := w.dial(nil) // has not logged in
 
-	if failed := w.start(upgradeFailEnv + "=1"); failed.wait() {
+	fail := w.write("fail", "")
+	if w.start().wait() {
 		t.Fatal("the server that was told to fail did not")
+	}
+	if err := os.Remove(fail); err != nil {
+		t.Fatal(err)
 	}
 	first.expect("this server carries on")
 	plain.ask("log", "log: started")

@@ -30,6 +30,7 @@ import (
 )
 
 func main() {
+	server.DetachIfAsked()
 	args := os.Args[1:]
 	if len(args) > 0 && args[0] == "-replay" {
 		args[0] = "replay"

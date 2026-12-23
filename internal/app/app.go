@@ -407,6 +407,10 @@ func Run(ctx context.Context, cfg Config, out, errOut io.Writer) error {
 	srv.SetMetrics(operatorMetrics)
 	srv.SetLogReopener(cfg.ReopenLog)
 	upgrading, err := srv.TakeOver()
+	if errors.Is(err, server.ErrUpgraded) {
+		slog.Info("the running server was upgraded; this process is not needed")
+		return nil
+	}
 	if err != nil {
 		state.Failed()
 		return err
