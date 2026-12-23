@@ -73,7 +73,11 @@ func pcreWhitespace(escape byte, inClass bool) string {
 // PCRE2 numbers groups in opening order. groups stores the name of each
 // numbered slot (empty for anonymous captures). groupKeys includes group 0.
 type pcrePattern struct {
-	code      *pcre2.Code
+	code *pcre2.Code
+	// timed is code with a callout before every start attempt, so a search
+	// can stop at its deadline between starts (pcreTimedPattern). It is nil
+	// when that form does not compile, and searches then run unchecked.
+	timed     *pcre2.Code
 	groups    []string
 	groupKeys []types.Value
 
@@ -117,6 +121,66 @@ var pcreMatchContext = func() *pcre2.MatchContext {
 	return ctx
 }()
 
+// PCRE2 resets its match limit at each start position (go-regexp/pcre2
+// v0.1.0 match_pcre2.go:580), so one pcre2.Match that fails at many starts
+// can run for seconds, and a deadline checked only between calls is not
+// checked during it. Toast's PCRE2 JIT is far faster on the same work.
+//
+// pcreTimedPattern puts a callout ahead of the whole pattern, so the callout
+// function runs at every start attempt. Leading start-of-pattern items such
+// as (*UTF) must stay first (compile.go:104-155 there), and \E closes an
+// unterminated \Q, which would otherwise quote the closing parenthesis. The
+// group is non-capturing, so group numbers and names are unchanged.
+func pcreTimedPattern(pattern string) string {
+	skip := 0
+	for strings.HasPrefix(pattern[skip:], "(*") {
+		rest := pattern[skip+2:]
+		found := false
+		for _, item := range pcreStartItems {
+			if !strings.HasPrefix(rest, item) {
+				continue
+			}
+			n := skip + 2 + len(item)
+			if strings.HasSuffix(item, "=") {
+				digits := n
+				for digits < len(pattern) && pattern[digits] >= '0' && pattern[digits] <= '9' {
+					digits++
+				}
+				if digits == n || digits >= len(pattern) || pattern[digits] != ')' {
+					break
+				}
+				n = digits + 1
+			}
+			skip, found = n, true
+			break
+		}
+		if !found {
+			break
+		}
+	}
+	return pattern[:skip] + "(?C)(?:" + pattern[skip:] + "\\E)"
+}
+
+// pcreStartItems is pso_list (compile_tables.go:391), in its order.
+var pcreStartItems = [...]string{
+	"UTF8)", "UTF)", "UCP)", "NOTEMPTY)", "NOTEMPTY_ATSTART)", "NO_AUTO_POSSESS)",
+	"NO_DOTSTAR_ANCHOR)", "NO_JIT)", "NO_START_OPT)", "LIMIT_HEAP=", "LIMIT_MATCH=",
+	"LIMIT_DEPTH=", "LIMIT_RECURSION=", "CR)", "LF)", "CRLF)", "ANY)", "NUL)",
+	"ANYCRLF)", "BSR_ANYCRLF)", "BSR_UNICODE)",
+}
+
+// compilePCRETimed compiles pcreTimedPattern for a pattern that compiled. A
+// trailing extended-mode comment swallows the closing parenthesis; a newline
+// ends the comment, and only a pattern containing # is retried with one.
+func compilePCRETimed(pattern string, options uint32, cc *pcre2.CompileContext) *pcre2.Code {
+	timed := pcreTimedPattern(pattern)
+	code, _, _ := pcre2.Compile([]byte(timed), options, cc)
+	if code == nil && strings.IndexByte(pattern, '#') >= 0 {
+		code, _, _ = pcre2.Compile([]byte(timed[:len(timed)-3]+"\n\\E)"), options, cc)
+	}
+	return code
+}
+
 type pcreCompileError struct {
 	code   int
 	offset uint64
@@ -158,6 +222,7 @@ func cachedPCREPatternWithOptions(pattern string, caseSensitive bool, options ui
 		table = table[size:]
 	}
 	p := &pcrePattern{code: code, groups: groups, groupKeys: pcreGroupKeys(groups)}
+	p.timed = compilePCRETimed(pattern, options, cc)
 	if key.pcreOptions == 0 {
 		compilePCRERE2(p, pattern, caseSensitive)
 	}

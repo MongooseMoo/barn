@@ -101,7 +101,7 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 	var out []types.Value
 	listLimit := ctx.Session.ListValueLimitForTask(ctx.Context)
 	remaining := listLimit - types.ListBytes(nil)
-	var search pcreSearch
+	search := pcreSearch{deadline: deadline}
 	var loc []int
 	var entryPairsBuf [8][2]types.Value
 	var entryPairs [][2]types.Value
@@ -155,6 +155,9 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 		} else {
 			var rc int
 			loc, rc = search.find(re, text, start)
+			if search.expired() {
+				return types.Err(types.E_INVARG)
+			}
 			if rc == pcre2.PCRE2_ERROR_NOMATCH {
 				break
 			}
@@ -270,15 +273,52 @@ type pcreSearch struct {
 	subject []byte
 	data    *pcre2.MatchData
 	loc     []int
+	// deadline is checked at every start attempt of a timed pattern.
+	deadline time.Time
+	clock    *pcreClock
+}
+
+// pcreClock is the callout data of a timed search. It is allocated on the
+// first timed search, so the pcreSearch itself stays on the stack.
+type pcreClock struct {
+	deadline time.Time
+	expired  bool
+	context  pcre2.MatchContext
+}
+
+// expired reports that the last search stopped at its deadline.
+func (s *pcreSearch) expired() bool {
+	return s.clock != nil && s.clock.expired
+}
+
+// pcreDeadlineCallout aborts a search once its deadline has passed. It also
+// runs at a pattern's own callouts, which Toast sets no function for, and
+// returns 0 there as PCRE2 does without one.
+func pcreDeadlineCallout(_ *pcre2.CalloutBlock, data any) int {
+	clock := data.(*pcreClock)
+	if time.Until(clock.deadline) > 0 {
+		return 0
+	}
+	clock.expired = true
+	return pcre2.PCRE2_ERROR_CALLOUT
 }
 
 func (s *pcreSearch) find(re *pcrePattern, text string, start int) ([]int, int) {
+	code, context := re.code, pcreMatchContext
+	if re.timed != nil {
+		code = re.timed
+		if s.clock == nil {
+			s.clock = &pcreClock{deadline: s.deadline, context: *pcreMatchContext}
+			s.clock.context.SetCallout(pcreDeadlineCallout, s.clock)
+		}
+		context = &s.clock.context
+	}
 	if s.data == nil {
-		s.data = pcre2.NewMatchData(re.code)
+		s.data = pcre2.NewMatchData(code)
 		s.subject = []byte(text)
 		s.loc = make([]int, len(s.data.Ovector()))
 	}
-	rc := pcre2.Match(re.code, s.subject, uint64(start), 0, s.data, pcreMatchContext)
+	rc := pcre2.Match(code, s.subject, uint64(start), 0, s.data, context)
 	if rc < 0 {
 		return nil, rc
 	}
@@ -497,7 +537,7 @@ func pcreReplaceRE2(ctx *Execution, re *pcrePattern, source string, parts []pcrs
 }
 
 func pcreReplacePCRE2(ctx *Execution, re *pcrePattern, source string, parts []pcrsPart, global bool, deadline time.Time) types.Result {
-	var search pcreSearch
+	search := pcreSearch{deadline: deadline}
 	var out strings.Builder
 	limit := ctx.Session.maxStringConcatFor(ctx.Context)
 	last := 0
@@ -506,6 +546,9 @@ func pcreReplacePCRE2(ctx *Execution, re *pcrePattern, source string, parts []pc
 			return types.Err(types.E_INVARG)
 		}
 		loc, rc := search.find(re, source, start)
+		if search.expired() {
+			return types.Err(types.E_INVARG)
+		}
 		if rc == pcre2.PCRE2_ERROR_NOMATCH {
 			break
 		}

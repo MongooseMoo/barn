@@ -2,6 +2,7 @@ package builtins
 
 import (
 	"regexp"
+	"slices"
 	"testing"
 	"time"
 
@@ -111,5 +112,108 @@ func TestPcreReplaceDoesNotCompileAfterDeadline(t *testing.T) {
 	result = pcreReplaceSpec(ctx, subject, spec, time.Now().Add(time.Minute))
 	if !result.IsNormal() || result.Val.Str() != "x" {
 		t.Fatalf("replacement within the budget = %+v, want x", result)
+	}
+}
+
+// Issue #2472: one pcre2.Match tried 77 starts of this pattern, each within
+// PCRE2's per-start match limit, for 3.4 s with the 2 s deadline unchecked.
+const (
+	pcreSlowSubject = "a\xd5ca\x10RRR\xd5caaRAn:\xf3ض\xf2'cg\x95\xa6\xa0+\xfd\xb5\x04GG\b7qeuuGGGGGGGGuuuuuus2\xf0\x14f\xe5ea\u05cf\x8f\x8f\x8fOOOOOOOO\x8f\x8f\xfc\xd5caa11111\xfd\xfcy"
+	pcreSlowPattern = `(\w(\w||{3|){13})1`
+)
+
+func TestPcreSearchChecksDeadlineAtEachStart(t *testing.T) {
+	re, err := cachedPCREPatternWithOptions(pcreSlowPattern, true, pcreTextOptions(pcreSlowSubject))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if re.timed == nil {
+		t.Fatal("no timed form of the pattern")
+	}
+	search := pcreSearch{deadline: time.Now().Add(-time.Second)}
+	if loc, rc := search.find(re, pcreSlowSubject, 0); !search.expired() || rc >= 0 {
+		t.Fatalf("search with expired deadline = %v, rc %d, expired %v; want it stopped at the first start", loc, rc, search.expired())
+	}
+}
+
+func TestPcreSlowSearchesStopNearDeadline(t *testing.T) {
+	re, err := cachedPCREPatternWithOptions(pcreSlowPattern, true, pcreTextOptions(pcreSlowSubject))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := newTestExecution()
+	parts := []pcrsPart{{text: "x", group: -1}}
+	// Each start costs tens of milliseconds; unchecked, a search runs for
+	// seconds. Repeat the failing call and its replacement counterpart.
+	for i := range 3 {
+		for _, op := range []struct {
+			name string
+			run  func(time.Time) types.Result
+		}{
+			{"pcre_match", func(d time.Time) types.Result {
+				return pcreMatch(ctx, re, types.NewStr(pcreSlowSubject), true, d)
+			}},
+			{"pcre_replace", func(d time.Time) types.Result {
+				return pcreReplacePCRE2(ctx, re, pcreSlowSubject, parts, true, d)
+			}},
+		} {
+			start := time.Now()
+			result := op.run(start.Add(50 * time.Millisecond))
+			elapsed := time.Since(start)
+			if !result.IsError() || result.Error != types.E_INVARG {
+				t.Errorf("%s pass %d = %+v, want E_INVARG", op.name, i, result)
+			}
+			if elapsed > 2*time.Second {
+				t.Errorf("%s pass %d took %v after a 50ms deadline", op.name, i, elapsed)
+			}
+		}
+	}
+}
+
+func TestPcreTimedPatternMatchesOriginal(t *testing.T) {
+	for _, tc := range []struct {
+		pattern string
+		options uint32
+		subject string
+	}{
+		{`a|b|`, 0, "xxb"},
+		{`(*UTF)(*LIMIT_MATCH=100)(*CRLF)(?<n>.)\k<n>`, 0, "xyyé"},
+		{`(*LIMIT_DEPTH=5)(a)(?1)`, 0, "baa"},
+		{`x\Qa)b`, 0, "zxa)b"},
+		{`(?x) a b # trailing comment`, 0, "zab"},
+		{`a b # comment`, pcre2.PCRE2_EXTENDED, "zab"},
+		{`a#b`, 0, "xa#b"},
+		{`^b|c$`, pcre2.PCRE2_MULTILINE, "a\nb\nc"},
+		{`\Gb`, 0, "ab"},
+		{`a(*COMMIT)b|ac`, 0, "xacab"},
+		{`aa(*SKIP)b|a`, 0, "aaxa"},
+		{`\((?:[^()]|(?R))*\)`, 0, "x(a(b)c)"},
+		{`(?|(a)|(b))(?C1)\1`, 0, "xbb"},
+		{`.*X`, pcre2.PCRE2_DOTALL, "abX"},
+		{`(?i)A(?-i)b`, 0, "xaB ab"},
+		{`(*F)|a`, 0, "ba"},
+	} {
+		cc := pcre2.NewCompileContext()
+		cc.SetMaxVarlookbehind(0)
+		code, rc, _ := pcre2.Compile([]byte(tc.pattern), tc.options, cc)
+		if code == nil {
+			t.Fatalf("%q: compile error %d", tc.pattern, rc)
+		}
+		timed := compilePCRETimed(tc.pattern, tc.options, cc)
+		if timed == nil {
+			t.Errorf("%q: no timed form (%q)", tc.pattern, pcreTimedPattern(tc.pattern))
+			continue
+		}
+		for start := 0; start <= len(tc.subject); start++ {
+			want := pcre2.NewMatchData(code)
+			wantRC := pcre2.Match(code, []byte(tc.subject), uint64(start), 0, want, pcreMatchContext)
+			got := pcre2.NewMatchData(timed)
+			context := pcreMatchContext.Copy()
+			context.SetCallout(pcreDeadlineCallout, &pcreClock{deadline: time.Now().Add(time.Minute)})
+			gotRC := pcre2.Match(timed, []byte(tc.subject), uint64(start), 0, got, context)
+			if gotRC != wantRC || wantRC >= 0 && !slices.Equal(got.Ovector(), want.Ovector()) {
+				t.Errorf("%q at %d: timed %d %v, original %d %v", tc.pattern, start, gotRC, got.Ovector(), wantRC, want.Ovector())
+			}
+		}
 	}
 }
