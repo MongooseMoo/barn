@@ -41,7 +41,9 @@ type (
 )
 
 func (l *upgradeLink) close() {
-	_ = l.sockets.Close()
+	if l.sockets != nil {
+		_ = l.sockets.Close()
+	}
 	_ = l.control.Close()
 }
 
@@ -105,38 +107,37 @@ func (s *Server) receiveWorld(link *upgradeLink) error {
 
 // receiveSockets takes the listeners and connections of the running server. When
 // it returns without an error that server has stopped, and this one must run the
-// world: process input, then call start. missing lists the connections that were
-// lost.
-func (s *Server) receiveSockets(ctx context.Context, link *upgradeLink) (start func(), missing []connectionState, err error) {
+// world: process input, then call start.
+func (s *Server) receiveSockets(ctx context.Context, link *upgradeLink) (start func(), err error) {
 	defer link.close()
 	defer context.AfterFunc(ctx, link.close)()
 	if err := link.enc.Encode(loadedMessage{true}); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	for _, described := range s.arriving.Listeners {
 		socket, _, err := link.sockets.ReceiveListener(ctx)
 		if err != nil {
-			return nil, nil, fmt.Errorf("receive listener: %w", err)
+			return nil, fmt.Errorf("receive listener: %w", err)
 		}
 		if err := s.connManager.adoptListener(socket, described.Spec, described.Primary); err != nil {
-			return nil, nil, fmt.Errorf("receive listener: %w", err)
+			return nil, fmt.Errorf("receive listener: %w", err)
 		}
 	}
 	s.connManager.listenPort = s.arriving.ListenPort
 	sockets, err := s.receiveConnections(ctx, link.sockets)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	arrived := arrivedMessage{make(map[int64]bool)}
 	for id := range sockets {
 		arrived.Connections[id] = true
 	}
 	if err := link.enc.Encode(arrived); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	var run goMessage
 	if err := link.dec.Decode(&run); err != nil {
-		return nil, nil, fmt.Errorf("the running server carries on: %w", err)
+		return nil, fmt.Errorf("the running server carries on: %w", err)
 	}
 	for i := range s.arriving.Connections {
 		state := &s.arriving.Connections[i]
@@ -147,8 +148,7 @@ func (s *Server) receiveSockets(ctx context.Context, link *upgradeLink) (start f
 			state.Input.Unread = append(state.Input.Unread, late.Unread...)
 		}
 	}
-	start, missing = s.arrive(sockets)
-	return start, missing, nil
+	return s.arrive(sockets), nil
 }
 
 func (s *Server) receiveConnections(ctx context.Context, link *turnover.Link) (map[int64]arrivedSocket, error) {

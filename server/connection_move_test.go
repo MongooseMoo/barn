@@ -201,7 +201,7 @@ func TestMovedConnectionKeepsItsStateAndItsWaitingInput(t *testing.T) {
 		}
 	}
 	moved, next := move(t, conn, true)
-	if moved.ID != 9 || next.connManager.playerConns[5] != moved || next.connManager.nextConnID != 10 {
+	if moved.ID != 9 || next.connManager.playerConns[5] != moved {
 		t.Error("the connection is not registered as it was")
 	}
 	var got []string

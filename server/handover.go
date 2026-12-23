@@ -20,8 +20,12 @@ import (
 // that file and the sockets, another server can carry on in its place.
 type handover struct {
 	ListenPort  int
+	Startup     []listener.Spec // what the server was started with
 	Listeners   []listenerState
 	Connections []connectionState
+	// The world may remember the numbers of connections and tasks that are gone.
+	// They must not get to mean others.
+	NextConnection, LastTask int64
 	// Options holds each connection's options as dbformat.EncodeValue gives them.
 	Options map[int64]map[string][]byte
 	// Lines holds the input that waits in each connection's lane. Lane 0 has
@@ -83,7 +87,11 @@ func (s *Server) handOver(ctx context.Context, take func(state handover, listene
 			if err != nil {
 				return err
 			}
-			state.ListenPort = s.connManager.listenPort
+			s.connManager.mu.RLock()
+			state.NextConnection = s.connManager.nextConnID
+			s.connManager.mu.RUnlock()
+			state.LastTask = s.runtime.LastTaskID()
+			state.ListenPort, state.Startup = s.connManager.listenPort, s.listenerSpecs
 			for _, record := range listeners {
 				state.Listeners = append(state.Listeners, listenerState{record.spec, record.primary})
 			}
@@ -139,23 +147,23 @@ func (s *Server) saveForHandover(connections []*Connection) (handover, error) {
 
 // arrive registers the connections of the server that this one replaces, before
 // any task runs. sockets has them by connection ID. start begins to read them;
-// call it once input is processed. missing lists the connections that did not
-// arrive or could not be restored.
-func (s *Server) arrive(sockets map[int64]arrivedSocket) (start func(), missing []connectionState) {
+// call it once input is processed.
+func (s *Server) arrive(sockets map[int64]arrivedSocket) (start func()) {
 	state := s.arriving
 	session := s.runtime.Session()
+	s.connManager.mu.Lock()
+	s.connManager.nextConnID = state.NextConnection
+	s.connManager.mu.Unlock()
 	var connections []*Connection
 	for _, described := range state.Connections {
 		socket, ok := sockets[described.ID]
 		if !ok {
-			missing = append(missing, described)
 			continue
 		}
 		conn, err := s.connManager.restoreConnection(socket, described)
 		if err != nil {
 			slog.Error("connection lost in an upgrade", slog.Int64("conn_id", described.ID), slog.Any("err", err))
 			_ = socket.conn.Close()
-			missing = append(missing, described)
 			continue
 		}
 		options := make(map[string]types.Value)
@@ -181,7 +189,7 @@ func (s *Server) arrive(sockets map[int64]arrivedSocket) (start func(), missing 
 			s.input.restoreLines(conn.ID, state.Lines[conn.ID], conn.inputBuffer)
 			s.connManager.serve(conn)
 		}
-	}, missing
+	}
 }
 
 // pauseReaders pauses every connection that can move, in order of ID.

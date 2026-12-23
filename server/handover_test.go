@@ -16,6 +16,7 @@ import (
 
 	dbformat "github.com/MongooseMoo/barn/db/format"
 	dbstore "github.com/MongooseMoo/barn/db/store"
+	"github.com/MongooseMoo/barn/engine"
 	"github.com/MongooseMoo/barn/internal/listener"
 	"github.com/MongooseMoo/barn/types"
 )
@@ -200,10 +201,7 @@ func TestHandoverCarriesOnWhereTheOldServerStopped(t *testing.T) {
 				before := old.count(t)
 				serving = loadedServer(t, path+".new", arriving)
 				defer stopServer(t, serving)
-				start, missing := serving.arrive(sockets)
-				if len(missing) != 0 {
-					t.Fatalf("missing: %+v", missing)
-				}
+				start := serving.arrive(sockets)
 				serving.input.Start()
 				start()
 				if after := old.count(t); after != before {
@@ -246,5 +244,49 @@ func TestHandoverCarriesOnWhereTheOldServerStopped(t *testing.T) {
 				asked.expect("still here")
 			}
 		})
+	}
+}
+
+// A connection can break while it moves, when the old server has already said
+// that a task waits for its input.
+func TestLostConnectionIsGoneForTheNewServer(t *testing.T) {
+	path := handoverWorld(t)
+	old := loadedServer(t, path, handover{})
+	defer stopServer(t, old)
+	old.input.Start()
+	socket, client := socketPair(t)
+	conn, err := old.connManager.restoreConnection(arrivedSocket{conn: socket}, connectionState{ID: 2, Player: 2, LoggedIn: true, Current: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.connManager.serve(conn)
+	asked := &testClient{t, client, bufio.NewReader(client)}
+	asked.send("ask\n")
+	asked.expect("name?")
+	var arriving handover
+	if err := old.handOver(t.Context(), func(state handover, _ []*listenerRecord, _ []*Connection) error {
+		arriving = state
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	next := loadedServer(t, path+".new", arriving)
+	defer stopServer(t, next)
+	waiting := func() int {
+		_, suspended := next.runtime.TaskSnapshots()
+		return len(engine.ReadingTasks(suspended))
+	}
+	if n := waiting(); n != 1 {
+		t.Fatalf("%d tasks wait for input", n)
+	}
+	next.arrive(nil)
+	if lost := next.dropLost(); lost != 1 {
+		t.Errorf("%d connections lost", lost)
+	}
+	next.input.Start()
+	for deadline := time.Now().Add(5 * time.Second); waiting() > 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("a task still waits for the lost connection")
+		}
 	}
 }

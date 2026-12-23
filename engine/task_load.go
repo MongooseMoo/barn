@@ -61,6 +61,23 @@ func (s *Runtime) LoadSuspendedTasks(suspended []*dbformat.SuspendedTask) error 
 	return errors.Join(failures...)
 }
 
+// Unrestored returns the saved tasks that LoadQueuedTasks and LoadSuspendedTasks
+// did not restore.
+func (s *Runtime) Unrestored(queued []*dbformat.QueuedTask, suspended []*dbformat.SuspendedTask) (ids []int64) {
+	check := func(id int64) {
+		if s.taskManager.GetTask(id) == nil {
+			ids = append(ids, id)
+		}
+	}
+	for _, saved := range queued {
+		check(saved.ID)
+	}
+	for _, saved := range suspended {
+		check(saved.Snapshot.ID)
+	}
+	return ids
+}
+
 // ReadingTasks returns the player each task waiting in read() waits for.
 func ReadingTasks(suspended []task.Snapshot) map[int64]types.ObjID {
 	reading := make(map[int64]types.ObjID)

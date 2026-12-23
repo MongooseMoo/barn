@@ -272,7 +272,6 @@ func (cm *ConnectionManager) restoreConnection(socket arrivedSocket, state conne
 		return nil, errors.New("connection ID is in use")
 	}
 	cm.registerConnectionLocked(conn)
-	cm.nextConnID = max(cm.nextConnID, conn.ID+1)
 	if state.Current {
 		cm.playerConns[conn.player] = conn
 	}

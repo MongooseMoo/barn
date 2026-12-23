@@ -62,9 +62,9 @@ func TestUpgradeSuccessor(t *testing.T) {
 		}
 		os.Exit(0)
 	}
-	start, missing, err := s.receiveSockets(ctx, link)
-	if err != nil || len(missing) != 0 {
-		t.Fatalf("missing %+v, %v", missing, err)
+	start, err := s.receiveSockets(ctx, link)
+	if err != nil {
+		t.Fatal(err)
 	}
 	s.runtime.ReleaseStartupFinalization()
 	s.input.Start()

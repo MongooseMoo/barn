@@ -54,7 +54,7 @@ func TestUpgradeKeepsTheKeepAliveSetting(t *testing.T) {
 		t.Fatal(err)
 	}
 	next.runtime.ReleaseStartupFinalization()
-	start, _, err := next.receiveSockets(t.Context(), link)
+	start, err := next.receiveSockets(t.Context(), link)
 	if err != nil {
 		t.Fatal(err)
 	}
