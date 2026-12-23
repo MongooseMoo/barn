@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/command"
@@ -62,6 +63,7 @@ var errInputBusy = errors.New("input is being processed")
 //
 // A connection that closes or cannot move is left out.
 func (s *Server) handOver(ctx context.Context, take func(state handover, listeners []*listenerRecord, connections []*Connection) error) (err error) {
+	start := time.Now()
 	listeners := s.connManager.pauseListeners(ctx)
 	connections := s.connManager.pauseReaders(ctx)
 	taken := false
@@ -83,10 +85,13 @@ func (s *Server) handOver(ctx context.Context, take func(state handover, listene
 			if !s.input.onlyHeldLines() {
 				return errInputBusy
 			}
+			paused := time.Now()
 			state, err := s.saveForHandover(connections)
 			if err != nil {
 				return err
 			}
+			slog.Info("upgrade: world saved", slog.Int64("pause_ms", paused.Sub(start).Milliseconds()),
+				slog.Int64("save_ms", time.Since(paused).Milliseconds()))
 			s.connManager.mu.RLock()
 			state.NextConnection = s.connManager.nextConnID
 			s.connManager.mu.RUnlock()
