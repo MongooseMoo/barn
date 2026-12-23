@@ -284,7 +284,7 @@ func TestPauseDrainsOwnersAndHoldsNewGrantsUntilResume(t *testing.T) {
 	deadline := time.Now().Add(time.Second)
 	for {
 		c.mu.Lock()
-		waiting := c.paused != 0
+		waiting := c.inputHeld != 0 // until then new input is still admitted
 		c.mu.Unlock()
 		if waiting {
 			break
