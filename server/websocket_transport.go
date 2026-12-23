@@ -24,6 +24,9 @@ type wsConn interface {
 	CloseNow() error
 }
 
+// webSocketMessageLimit is the largest message a client may send.
+const webSocketMessageLimit = 1 << 20
+
 type WebSocketTransport struct {
 	conn       wsConn
 	remoteAddr string

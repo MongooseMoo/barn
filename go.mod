@@ -29,6 +29,7 @@ require (
 )
 
 require (
+	github.com/MongooseMoo/turnover v0.0.0-20261223002500-136f4585c9e4
 	github.com/coder/websocket v1.8.14
 	github.com/digitive/crypt v0.2.0
 	github.com/dlclark/regexp2 v1.12.0

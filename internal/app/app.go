@@ -406,6 +406,15 @@ func Run(ctx context.Context, cfg Config, out, errOut io.Writer) error {
 	operatorMetrics := metrics.NewOperator(build.String, build.Revision, srv.TaskCounts, srv.ConnectionCounts)
 	srv.SetMetrics(operatorMetrics)
 	srv.SetLogReopener(cfg.ReopenLog)
+	upgrading, err := srv.TakeOver()
+	if errors.Is(err, server.ErrUpgraded) {
+		slog.Info("the running server was upgraded; this process is not needed")
+		return nil
+	}
+	if err != nil {
+		state.Failed()
+		return err
+	}
 	// Managed clients use a TCP connection as their startup signal. Publish
 	// complete profile evidence before reserving a connectable game socket.
 	if cfg.ProfileManifest != "" {
@@ -413,11 +422,11 @@ func Run(ctx context.Context, cfg Config, out, errOut io.Writer) error {
 		// roll back an interrupted checkpoint publication first, as
 		// LoadDatabase would, so it hashes the pair recovery selects (a
 		// first publication's database does not exist until then).
-		if err := format.RecoverCheckpoint(cfg.DatabasePath); err != nil {
+		if err := format.RecoverCheckpoint(srv.DatabaseFile()); err != nil {
 			state.Failed()
 			return fmt.Errorf("recover checkpoint publication: %w", err)
 		}
-		manifest, err := profile.BuildManifest(profile.BuildInput{ProfileID: cfg.ProfileID, ImplementationRef: gitImplementationRef(), DatabasePath: cfg.DatabasePath, ConfigPath: cfg.ConfigPath, Options: options, Registry: srv.BuiltinRegistry(), CommandDispatch: len(specs) > 0})
+		manifest, err := profile.BuildManifest(profile.BuildInput{ProfileID: cfg.ProfileID, ImplementationRef: gitImplementationRef(), DatabasePath: srv.DatabaseFile(), ConfigPath: cfg.ConfigPath, Options: options, Registry: srv.BuiltinRegistry(), CommandDispatch: len(specs) > 0})
 		if err != nil {
 			return fmt.Errorf("build profile manifest: %w", err)
 		}
@@ -434,23 +443,15 @@ func Run(ctx context.Context, cfg Config, out, errOut io.Writer) error {
 	if cfg.DebugAddr != "off" && cfg.DebugAddr != "" {
 		mux := debugMux(srv.Store, srv.DiagnosticGauges)
 		registerRuntimeDiagnostics(mux, srv.Runtime)
-		debugSrv, err := startHTTPEndpoint("debug", cfg.DebugAddr, mux)
-		if err != nil {
-			slog.Warn("debug endpoint unavailable", slog.Any("err", err))
-		} else {
-			defer debugSrv.shutdown()
+		defer runHTTPEndpoint("debug", cfg.DebugAddr, mux, upgrading, func(addr string) {
 			if cfg.LogDir != "" {
-				writeDebugAddr(cfg.LogDir, debugSrv.addr)
+				writeDebugAddr(cfg.LogDir, addr)
 			}
-		}
+		})()
 	}
 	if cfg.OperatorAddr != "off" && cfg.OperatorAddr != "" {
-		operatorSrv, err := startHTTPEndpoint("operator", cfg.OperatorAddr, operatorMux(state, operatorMetrics.Handler()))
-		if err != nil {
-			slog.Warn("operator endpoint unavailable", slog.Any("err", err))
-		} else {
-			defer operatorSrv.shutdown()
-		}
+		mux := operatorMux(state, operatorMetrics.Handler())
+		defer runHTTPEndpoint("operator", cfg.OperatorAddr, mux, upgrading, func(string) {})()
 	}
 	srv.SetLifecycleObserver(state)
 	if err := srv.LoadDatabase(); err != nil {

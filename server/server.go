@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -59,6 +60,9 @@ type Server struct {
 	lifecycle           LifecycleObserver
 	metrics             Recorder
 	reopenLog           func() error
+	arriving            handover     // what the process this one replaces sent; empty otherwise
+	predecessor         *upgradeLink // that process; nil without an upgrade
+	successors          chan *net.UnixConn
 }
 
 // LifecycleObserver reports application lifecycle boundaries to passive
@@ -148,6 +152,7 @@ func NewServerWithOptions(dbPath string, listenerSpecs []listener.Spec, checkpoi
 		options:            options,
 		registry:           registry,
 		checkpointChan:     make(chan struct{}, 1),
+		successors:         make(chan *net.UnixConn),
 		ctx:                ctx,
 		cancel:             cancel,
 	}, nil
@@ -155,7 +160,7 @@ func NewServerWithOptions(dbPath string, listenerSpecs []listener.Spec, checkpoi
 
 // LoadDatabase loads the database from disk
 func (s *Server) LoadDatabase() error {
-	database, err := dbformat.LoadDatabase(s.dbPath)
+	database, err := dbformat.LoadDatabase(s.DatabaseFile())
 	if err != nil {
 		return fmt.Errorf("load database: %w", err)
 	}
@@ -302,10 +307,21 @@ func (s *Server) LoadDatabase() error {
 	// calling load_server_options().
 	s.runtime.Session().LoadServerOptionsFromStore(s.store)
 
+	if s.predecessor != nil {
+		s.runtime.StartAfterTask(s.arriving.LastTask)
+	}
 	s.runtime.LoadQueuedTasks(database.QueuedTasks)
+	engine.KeepReading(database.SuspendedTasks, s.arriving.Reading)
 	if err := s.runtime.LoadSuspendedTasks(database.SuspendedTasks); err != nil {
 		s.runtime.Stop()
 		return errors.Join(fmt.Errorf("restore suspended tasks: %w", err), s.runtime.Session().Close())
+	}
+	if s.predecessor != nil {
+		// The running server still has these tasks, so it had better go on.
+		if lost := s.runtime.Unrestored(database.QueuedTasks, database.SuspendedTasks); len(lost) > 0 {
+			s.runtime.Stop()
+			return errors.Join(fmt.Errorf("tasks %v could not be restored", lost), s.runtime.Session().Close())
+		}
 	}
 
 	slog.Info("database loaded",
@@ -324,12 +340,20 @@ func (s *Server) GetStore() *dbstore.Store {
 // function also handles failures before Start takes ownership of shutdown.
 func (s *Server) ReserveListeners() (func(), error) {
 	if !s.listenersReserved {
-		if err := s.connManager.BindListeners(s.listenerSpecs); err != nil {
-			return nil, err
+		// In an upgrade there may be nothing to bind.
+		if own := s.ownListeners(); len(own) > 0 || s.predecessor == nil {
+			if err := s.connManager.BindListeners(own); err != nil {
+				return nil, err
+			}
 		}
 		s.listenersReserved = true
 	}
-	return s.connManager.CloseListeners, nil
+	return func() {
+		s.connManager.CloseListeners()
+		if s.predecessor != nil {
+			s.predecessor.close()
+		}
+	}, nil
 }
 
 // Start starts the server
@@ -352,18 +376,17 @@ func (s *Server) Start() error {
 	// Bind listener sockets before server_started so MOO code can inspect
 	// listeners(), but do not accept connections until the hook returns.
 	if _, err := s.ReserveListeners(); err != nil {
-		if s.lifecycle != nil {
-			s.lifecycle.Failed()
+		return s.abandonStart(fmt.Errorf("listen failed: %w", err))
+	}
+
+	// In an upgrade nothing has happened as far as the world can tell: no
+	// scripts and no #0:server_started.
+	if s.predecessor != nil {
+		start, err := s.takePlace()
+		if err != nil {
+			return s.abandonStart(fmt.Errorf("upgrade: %w", err))
 		}
-		s.cancel()
-		s.connManager.CloseListeners()
-		s.input.Stop()
-		s.runtime.Stop()
-		s.backgroundWG.Wait()
-		s.mu.Lock()
-		s.running = false
-		s.mu.Unlock()
-		return errors.Join(fmt.Errorf("listen failed: %w", err), s.runtime.Session().Close())
+		return s.run(signals, start)
 	}
 
 	for _, lines := range s.StartScripts {
@@ -396,6 +419,28 @@ func (s *Server) Start() error {
 	if err := s.callServerStarted(); err != nil {
 		slog.Warn("#0:server_started() failed", slog.Any("err", err))
 	}
+	return s.run(signals, func() {})
+}
+
+// abandonStart ends a server that has not run anything.
+func (s *Server) abandonStart(err error) error {
+	if s.lifecycle != nil {
+		s.lifecycle.Failed()
+	}
+	s.cancel()
+	s.connManager.CloseListeners()
+	s.input.Stop()
+	s.runtime.Stop()
+	s.backgroundWG.Wait()
+	s.mu.Lock()
+	s.running = false
+	s.mu.Unlock()
+	return errors.Join(err, s.runtime.Session().Close())
+}
+
+// run runs the world until the server stops. started is called once input is
+// processed.
+func (s *Server) run(signals <-chan os.Signal, started func()) error {
 	s.runtime.ReleaseStartupFinalization()
 
 	s.mu.Lock()
@@ -408,6 +453,7 @@ func (s *Server) Start() error {
 	// tasks from its main loop, after start scripts, checkpointed-connection
 	// hooks and #0:server_started have returned.
 	s.input.Start()
+	started()
 
 	// Start listening for connections
 	if s.lifecycle != nil {
@@ -421,6 +467,13 @@ func (s *Server) Start() error {
 		defer s.backgroundWG.Done()
 		s.checkpointLoop()
 	}()
+
+	s.awaitSuccessors()
+	if s.predecessor == nil { // which has spoken for this process
+		if err := notifyReady(); err != nil {
+			slog.Warn("could not tell the supervisor that the server is ready", slog.Any("err", err))
+		}
+	}
 
 	// Main loop
 	return s.mainLoop(signals)
@@ -438,6 +491,15 @@ func (s *Server) mainLoop(signals <-chan os.Signal) error {
 			}
 			if err := s.checkpoint(); err != nil {
 				slog.Error("checkpoint failed", slog.Any("err", err))
+			}
+		case conn := <-s.successors:
+			if err := s.panicError(); err != nil {
+				_ = conn.Close()
+				return s.shutdownAfterPanic(err, true)
+			}
+			if s.upgradeTo(conn) {
+				s.stopAfterUpgrade()
+				return nil
 			}
 		case sig := <-signals:
 			if err := s.panicError(); err != nil {

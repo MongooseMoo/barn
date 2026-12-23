@@ -97,6 +97,42 @@ func startHTTPEndpoint(name, addr string, handler http.Handler) (*httpEndpoint, 
 	return e, nil
 }
 
+// runHTTPEndpoint starts an endpoint and returns a function that stops it. In an
+// upgrade the old server has the address until it exits, so this keeps trying.
+func runHTTPEndpoint(name, addr string, handler http.Handler, upgrading bool, started func(addr string)) (stop func()) {
+	e, err := startHTTPEndpoint(name, addr, handler)
+	if err == nil {
+		started(e.addr)
+		return e.shutdown
+	}
+	if !upgrading {
+		slog.Warn(name+" endpoint unavailable", slog.Any("err", err))
+		return func() {}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+			if e, err := startHTTPEndpoint(name, addr, handler); err == nil {
+				started(e.addr)
+				<-ctx.Done()
+				e.shutdown()
+				return
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
 // writeDebugAddr records the debug endpoint's bound address in
 // <logDir>/debug.addr. A failure is logged, never fatal: the address is also in
 // the "debug endpoint listening" record.
