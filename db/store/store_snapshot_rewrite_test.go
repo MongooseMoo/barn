@@ -10,7 +10,11 @@ func TestSnapshotSharesClearMetadataAndOwnsStoredSlots(t *testing.T) {
 	s := NewStore()
 	obj := NewObject(0, 0)
 	pool := newPropSharePool()
-	waif := types.NewWaif(0, 0).SetProperty("n", types.NewInt(17))
+	if err := s.Add(NewObject(1, 0)); err != nil {
+		t.Fatal(err)
+	}
+	mustDefine(t, s.DirectTxn(), 1, ":n", 0)
+	waif := types.NewWaif(1, 0).SetProperty("n", types.NewInt(17))
 	obj.properties = pool.tableFromLayout(pool.Layout([]string{"Inherited", "Local", "Removed"}), loadedSlots([]Property{
 		placeholder(7, PropRead|PropChown),
 		NewProperty(waif, 0, PropRead, false, true),

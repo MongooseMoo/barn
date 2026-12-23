@@ -168,18 +168,25 @@ type anonSerializationPlan struct {
 	rewrite     map[types.ObjID]types.ObjID
 	order       []anonSerialID
 	waifRewrite map[types.WaifIdentity]types.Value
-	images      map[types.WaifIdentity]*types.WaifImage
-	domain      *types.WaifDomain
-	readTS      uint64
-	sealed      bool
-	err         error
+	// captured holds the images an ordinary snapshot froze at its cut. images
+	// holds each WAIF's image reconciled with its class.
+	captured map[types.WaifIdentity]*types.WaifImage
+	images   map[types.WaifIdentity]*types.WaifImage
+	// object returns the valid object an id named at the cut, or nil. WAIFs
+	// are reconciled with their classes through it; classes memoizes those.
+	object  func(types.ObjID) *Object
+	classes map[types.ObjID]*waifClassDefinitions
+	domain  *types.WaifDomain
+	readTS  uint64
+	sealed  bool
+	err     error
 }
 
 func newAnonSerializationPlan() *anonSerializationPlan {
 	return &anonSerializationPlan{
 		rewrite:     make(map[types.ObjID]types.ObjID),
 		waifRewrite: make(map[types.WaifIdentity]types.Value),
-		images:      make(map[types.WaifIdentity]*types.WaifImage),
+		captured:    make(map[types.WaifIdentity]*types.WaifImage),
 	}
 }
 
@@ -216,11 +223,11 @@ func (p *anonSerializationPlan) captureWaifValue(v types.Value) {
 }
 
 func (p *anonSerializationPlan) captureWaif(v types.Value) {
-	if v.Type() != types.TYPE_WAIF || p.images[v.WaifIdentity()] != nil {
+	if v.Type() != types.TYPE_WAIF || p.captured[v.WaifIdentity()] != nil {
 		return
 	}
 	image := v.LatestWaifImage()
-	p.images[v.WaifIdentity()] = image
+	p.captured[v.WaifIdentity()] = image
 	image.VisitValues(p.captureWaifValue)
 }
 
@@ -274,12 +281,12 @@ func (p *anonSerializationPlan) rewriteValue(v types.Value) (types.Value, bool) 
 		if image.InvalidClass() {
 			classID = types.ObjNothing
 		}
-		rewritten := types.NewWaifWithIdentity(classID, v.Owner(), identity)
+		rewritten := image.Detached(classID, v.Owner(), identity)
 		p.waifRewrite[identity] = rewritten
-		for name, property := range image.Properties() {
+		image.VisitFinalizable(func(name string, property types.Value) {
 			next, _ := p.rewriteValue(property)
 			rewritten.SetProperty(name, next)
-		}
+		})
 		return rewritten, true
 	case types.TYPE_LIST:
 		elems := v.Elements()

@@ -181,13 +181,7 @@ func (tx *StoreTxn) syncWaifProperties(value types.Value) (*waifTxnImage, types.
 			if !wasStaged {
 				old = image.base.PropertyName(name)
 			}
-			if old == "" && current == "" {
-				// Directly supplied slots need not have a name in property order.
-				if _, exists := class.properties.lookup(":" + name); exists {
-					return
-				}
-			}
-			if current == "" || old != "" && unsafe.StringData(old) != unsafe.StringData(current) {
+			if !waifOverrideStands(class, name, old, current) {
 				if tx.diag != nil {
 					tx.diag.access(waifResource(value, ""), true)
 				}
@@ -196,7 +190,7 @@ func (tx *StoreTxn) syncWaifProperties(value types.Value) (*waifTxnImage, types.
 				delete(image.staged, name)
 				delete(image.names, name)
 				tx.invalidateWaifSizes()
-			} else if old == "" {
+			} else if old == "" && current != "" {
 				if tx.diag != nil {
 					tx.diag.access(waifResource(value, ""), true)
 				}
@@ -219,6 +213,22 @@ func (tx *StoreTxn) syncWaifProperties(value types.Value) (*waifTxnImage, types.
 	return image, classID, class, types.E_NONE
 }
 
+// waifOverrideStands reports whether a WAIF of class keeps its override of
+// name. old is the definition the override was made under and current the one
+// the class has now; either is empty when there is none. A definition is the
+// same only while its name is the same string, not an equal one.
+func waifOverrideStands(class *Object, name, old, current string) bool {
+	if current != "" {
+		return old == "" || unsafe.StringData(old) == unsafe.StringData(current)
+	}
+	if old != "" {
+		return false
+	}
+	// Directly supplied slots need not have a name in property order.
+	_, exists := class.properties.lookup(":" + name)
+	return exists
+}
+
 func (tx *StoreTxn) resolveWaifClass(class *Object) *waifClassDefinitions {
 	var classes *map[types.ObjID]*waifClassDefinitions
 	if tx.direct {
@@ -235,8 +245,22 @@ func (tx *StoreTxn) resolveWaifClass(class *Object) *waifClassDefinitions {
 	if cached := (*classes)[class.id]; cached != nil {
 		return cached
 	}
-	resolved := &waifClassDefinitions{}
-	resolved.names = tx.waifDefinitionNames(class, &resolved.overflowSlots)
+	resolved := newWaifClassDefinitions(class.id, func(id types.ObjID) *Object {
+		obj := class
+		if id != class.id {
+			if tx.direct {
+				obj = tx.store.liveObjectLocked(id)
+			} else {
+				obj = tx.object(id)
+			}
+		}
+		if !validLiveObject(obj) {
+			return nil
+		}
+		tx.markObjectParentsRead(id, obj)
+		tx.markPropertyShapeScan(id, obj)
+		return obj
+	})
 	lazySet(classes, class.id, resolved)
 	return resolved
 }
@@ -251,13 +275,14 @@ func (tx *StoreTxn) invalidateWaifClasses() {
 	}
 }
 
-// waifDefinitionNames retains the original definition-name strings. Toast
+// newWaifClassDefinitions retains the original definition-name strings. Toast
 // reconciles slots by name identity, so a literal reused by the program can
 // retain an override while a freshly constructed equal name replaces it.
-func (tx *StoreTxn) waifDefinitionNames(class *Object, overflow *[]string) map[string]string {
-	var names map[string]string
+// object returns the valid object an id names, or nil.
+func newWaifClassDefinitions(class types.ObjID, object func(types.ObjID) *Object) *waifClassDefinitions {
+	definitions := &waifClassDefinitions{}
 	visited := make(map[types.ObjID]bool)
-	stack := []types.ObjID{class.id}
+	stack := []types.ObjID{class}
 	for len(stack) != 0 {
 		last := len(stack) - 1
 		id := stack[last]
@@ -266,30 +291,21 @@ func (tx *StoreTxn) waifDefinitionNames(class *Object, overflow *[]string) map[s
 			continue
 		}
 		visited[id] = true
-		obj := class
-		if id != class.id {
-			if tx.direct {
-				obj = tx.store.liveObjectLocked(id)
-			} else {
-				obj = tx.object(id)
-			}
-		}
-		if !validLiveObject(obj) {
+		obj := object(id)
+		if obj == nil {
 			continue
 		}
-		tx.markObjectParentsRead(id, obj)
-		tx.markPropertyShapeScan(id, obj)
 		for _, name := range obj.propOrder {
 			if strings.HasPrefix(name, ":") {
 				key := propertyNameKey(name[1:])
-				if names[key] == "" {
+				if definitions.names[key] == "" {
 					// Stock 64-bit Toast has three 32-bit slot bitmap words.
 					// Definitions beyond the bitmap always occupy a Var.
 					const bitmapSlots = 96
-					if overflow != nil && len(names) >= bitmapSlots {
-						*overflow = append(*overflow, key)
+					if len(definitions.names) >= bitmapSlots {
+						definitions.overflowSlots = append(definitions.overflowSlots, key)
 					}
-					lazySet(&names, key, name)
+					lazySet(&definitions.names, key, name)
 				}
 			}
 		}
@@ -298,7 +314,7 @@ func (tx *StoreTxn) waifDefinitionNames(class *Object, overflow *[]string) map[s
 			stack = append(stack, parent)
 		}
 	}
-	return names
+	return definitions
 }
 
 // cachedWaifImage is the image a non-direct tx already holds for value, or
