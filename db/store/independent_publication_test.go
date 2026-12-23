@@ -18,6 +18,7 @@ func TestIndependentPublication(t *testing.T) {
 	for _, point := range []string{"commit/first-image", "commit/before-visible", "commit/after-visible"} {
 		t.Run(point, func(t *testing.T) {
 			s := atomicityFixture(t, 4)
+			mustDefine(t, s.DirectTxn(), 0, ":n", 0)
 			w := types.NewWaif(0, 0).SetProperty("n", types.NewInt(0))
 			early := s.BeginSnapshot(0)
 			defer early.Release()
