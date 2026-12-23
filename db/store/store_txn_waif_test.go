@@ -584,6 +584,7 @@ func TestWaifSnapshotFreezesIdentityAndExternalAliases(t *testing.T) {
 	if err := s.Add(NewObject(0, 0)); err != nil {
 		t.Fatal(err)
 	}
+	mustDefine(t, s.DirectTxn(), 0, ":n", 0)
 	w := types.NewWaif(0, 0).SetProperty("n", types.NewInt(1))
 	if ec := s.DirectTxn().DefineProperty(0, "w", NewProperty(w, 0, PropRead|PropWrite, false, true)); ec != types.E_NONE {
 		t.Fatal(ec)
@@ -653,7 +654,8 @@ func TestWaifHistoryBookkeepingDoesNotRetainPayload(t *testing.T) {
 }
 
 func TestWaifHistoricalEdgeDoesNotRemoveCheckpointPendingRoot(t *testing.T) {
-	s := NewStore()
+	s := oneBodyStore(t)
+	mustDefine(t, s.DirectTxn(), 0, ":child", 0)
 	child := types.NewWaif(0, 0)
 	parent := types.NewWaif(0, 0).SetProperty("child", child)
 	tx := s.BeginSnapshot(0)

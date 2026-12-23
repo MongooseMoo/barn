@@ -102,9 +102,39 @@ func (c *CheckpointCapture) object(id types.ObjID) *Object {
 	return c.tx.object(id)
 }
 
+// image returns the image of the WAIF v at the cut, as a first access there
+// would leave it. That access is lazy, so the published image can still hold
+// overrides of deleted or replaced class properties. Toast too reconciles
+// each WAIF with its class as it saves it (waif.cc write_waif).
 func (p *anonSerializationPlan) image(v types.Value) *types.WaifImage {
 	id := v.WaifIdentity()
 	if image := p.images[id]; image != nil {
+		return image
+	}
+	image := p.publishedImage(v)
+	if image == nil || image.InvalidClass() {
+		return image
+	}
+	class := p.object(v.Class())
+	if class == nil {
+		image = types.InvalidClassWaifImage
+	} else {
+		definitions := p.classes[class.id]
+		if definitions == nil {
+			definitions = newWaifClassDefinitions(class.id, p.object)
+			lazySet(&p.classes, class.id, definitions)
+		}
+		image = image.Reconciled(func(name, definition string) bool {
+			return waifOverrideStands(class, name, definition, definitions.names[name])
+		})
+	}
+	lazySet(&p.images, id, image)
+	return image
+}
+
+func (p *anonSerializationPlan) publishedImage(v types.Value) *types.WaifImage {
+	id := v.WaifIdentity()
+	if image := p.captured[id]; image != nil {
 		return image
 	}
 	if p.sealed {
@@ -121,7 +151,6 @@ func (p *anonSerializationPlan) image(v types.Value) *types.WaifImage {
 		}
 		return nil
 	}
-	p.images[id] = image
 	return image
 }
 
@@ -203,6 +232,7 @@ func (c *CheckpointCapture) materialize(shareNames bool) (Snapshot, SnapshotValu
 		return Snapshot{}, SnapshotValueRewriter{}, p.err
 	}
 	p.sealed = true
+	p.object = nil // the memo is complete; let go of the source images
 	return snapshot, SnapshotValueRewriter{plan: p}, nil
 }
 
@@ -260,6 +290,7 @@ func (c *CheckpointCapture) buildSnapshot(p *anonSerializationPlan, shareNames b
 		}
 		return nil
 	}
+	p.object = parent
 
 	// The images do not change, so each is copied on its own.
 	copies := make([]*SnapshotObject, len(images))
@@ -343,7 +374,7 @@ func (c *CheckpointCapture) buildSnapshot(p *anonSerializationPlan, shareNames b
 	}
 	// The rewrite memo owns the complete detached graph. Drop the source images
 	// now so file serialization cannot keep unrelated historical edges alive.
-	p.images = nil
+	p.captured, p.images = nil, nil
 	p.domain = nil
 	snapshot.waifs = p.waifRewrite
 	return snapshot

@@ -11,6 +11,8 @@ func TestCheckpointCaptureOwnsHistoricalGraphAndTaskRoots(t *testing.T) {
 	if err := store.Add(NewObject(0, 0)); err != nil {
 		t.Fatal(err)
 	}
+	mustDefine(t, store.DirectTxn(), 0, ":n", 0)
+	mustDefine(t, store.DirectTxn(), 0, ":self", 0)
 	anonID := AnonymousIdentityBase
 	anon := NewObject(anonID, 0)
 	anon.anonymous = true

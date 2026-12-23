@@ -48,12 +48,50 @@ func (i *WaifImage) VisitValues(visit func(Value)) {
 	}
 }
 
+// Detached returns a WAIF of no store holding a copy of the image's overrides.
+func (i *WaifImage) Detached(class, owner ObjID, identity WaifIdentity) Value {
+	v := newWaifWithIdentity(class, owner, identity)
+	v.waifRep().properties = maps.Clone(i.properties)
+	return v
+}
+
+// VisitFinalizable visits the overrides that may refer to an anonymous object
+// or a WAIF.
+func (i *WaifImage) VisitFinalizable(visit func(string, Value)) {
+	for name, value := range i.properties {
+		if value.MayHoldFinalizable() {
+			visit(name, value)
+		}
+	}
+}
+
+// Reconciled returns the image a WAIF's first access after a class change
+// leaves: the overrides keep accepts, given each one's name and definition
+// name. It is i itself when nothing is discarded.
+func (i *WaifImage) Reconciled(keep func(name, definition string) bool) *WaifImage {
+	reconciled := i
+	for name := range i.properties {
+		if keep(name, i.propertyNames[name]) {
+			continue
+		}
+		if reconciled == i {
+			reconciled = &WaifImage{timestamp: i.timestamp, structure: i.structure, fields: i.fields,
+				properties: maps.Clone(i.properties), propertyNames: i.propertyNames}
+		}
+		delete(reconciled.properties, name)
+	}
+	return reconciled
+}
+
 // VisitPropertyNames visits overrides without copying their map.
 func (i *WaifImage) VisitPropertyNames(visit func(string)) {
 	for name := range i.properties {
 		visit(name)
 	}
 }
+
+// InvalidClassWaifImage is the image of any WAIF whose class is gone.
+var InvalidClassWaifImage = &WaifImage{invalidClass: true}
 
 // InvalidClass reports whether a WAIF access observed that the class was gone.
 func (i *WaifImage) InvalidClass() bool { return i.invalidClass }
@@ -137,7 +175,7 @@ func (v Value) LatestWaifImage() *WaifImage {
 	if n := len(images); n != 0 {
 		return images[n-1]
 	}
-	return &WaifImage{properties: maps.Clone(w.properties)}
+	return &WaifImage{properties: maps.Clone(w.properties), propertyNames: maps.Clone(w.loadedNames)}
 }
 
 // WaifImageAt attaches a detached value to a clock and selects its snapshot.
