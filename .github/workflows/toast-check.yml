@@ -2,7 +2,7 @@ name: Toast check
 
 # Runs `barn toast-check` on the dump of the live world that goodput-series.yml
 # measures, against the builtins the Toast build the live game runs registers
-# (profiles/toast/mongoose-0ff6fd7-wsl-testdb.json; docs/mongoose-conformance.md
+# (profiles/toast/mongoose-1a5957f-wsl-testdb.json; docs/mongoose-conformance.md
 # names that commit). The run fails when any verb calls a builtin Barn
 # registers and that Toast does not, or does not parse: Toast loads the first
 # with a warning and raises E_INVARG when it runs, and refuses to load a
@@ -22,7 +22,7 @@ on:
       - scripts/build-toast-oracle.sh
       - scripts/toast-check.sh
       - internal/dbtool/toast_check.go
-      - profiles/toast/mongoose-0ff6fd7-wsl-testdb.json
+      - profiles/toast/mongoose-1a5957f-wsl-testdb.json
 
 permissions:
   contents: read
@@ -52,7 +52,7 @@ jobs:
           cache: ${{ runner.environment == 'github-hosted' }}
 
       - name: Build Toast
-        run: bash scripts/build-toast-oracle.sh profiles/toast/mongoose-0ff6fd7-wsl-testdb.json
+        run: bash scripts/build-toast-oracle.sh profiles/toast/mongoose-1a5957f-wsl-testdb.json
 
       - name: Build barn
         run: go build -o bin/barn ./cmd/barn/
