@@ -102,13 +102,14 @@ func newUpgradeWorld(t *testing.T) *upgradeWorld {
 		s.AddVerb(object, store.NewVerb([]string{name}, 2, store.VerbRead|store.VerbExecute|store.VerbDebug,
 			store.VerbArgs{This: args, Prep: strings.Replace(args, "this", "none", 1), That: args}, code))
 	}
-	verb(0, "do_login_command", "this", `if (args && args[1] == "connect")`, `  return toobj(args[2]);`, `endif`)
+	verb(0, "do_login_command", "this", `if (args && args[1] == "connect")`, `  return toobj(args[2]);`, `endif`,
+		`if (args && args[1] == "number")`, `  notify(player, tostr(player));`, `endif`)
 	verb(0, "server_started", "this", `#0.log = #0.log + " started";`)
 	verb(0, "user_disconnected", "this", `if (toint(args[1]) > 0)`, `  #0.log = #0.log + " lost" + tostr(args[1]);`, `endif`)
 	for id := types.ObjID(2); id < 6; id++ {
 		verb(id, "log", "any", `notify(player, "log:" + #0.log);`)
 		verb(id, "deaf", "any", `unlisten(["protocol" -> "tls", "port" -> toint(argstr)]);`, `notify(player, "deaf");`)
-		verb(id, "numbers", "any", `notify(player, tostr(task_id(), " ", toint(sort(connected_players(1))[1])));`)
+		verb(id, "number", "any", `notify(player, tostr(task_id()));`)
 		verb(id, "ask", "any", `notify(player, "name?");`, `notify(player, "hello " + read());`)
 	}
 	path := filepath.Join(dir, "world.db")
@@ -297,27 +298,16 @@ func (p *player) ask(line, want string) {
 	p.expect(want)
 }
 
-// numbers returns the number of a new task and of the newest connection that has
-// not logged in.
-func (p *player) numbers() (task, connection int) {
+// number asks for the number of a new task or, before login, of the connection.
+func (p *player) number(format string) (n int) {
 	p.t.Helper()
-	conn, err := net.Dial("tcp4", p.conn.RemoteAddr().String())
-	if err != nil {
+	if _, err := io.WriteString(p.conn, "number\r\n"); err != nil {
 		p.t.Fatal(err)
 	}
-	defer func() { _ = conn.Close() }()
-	for deadline := time.Now().Add(5 * time.Second); connection >= 0; {
-		if time.Now().After(deadline) {
-			p.t.Fatal("the new connection is not listed")
-		}
-		if _, err := io.WriteString(p.conn, "numbers\r\n"); err != nil {
-			p.t.Fatal(err)
-		}
-		if _, err := fmt.Fscanf(p.r, "%d %d\r\n", &task, &connection); err != nil {
-			p.t.Fatal(err)
-		}
+	if _, err := fmt.Fscanf(p.r, format+"\r\n", &n); err != nil {
+		p.t.Fatal(err)
 	}
-	return task, -connection
+	return n
 }
 
 func (p *player) expect(want string) {
@@ -351,9 +341,9 @@ func TestUpgradeByStartingTheServerAgain(t *testing.T) {
 	for range 20 { // so that a loaded task does not have the highest number
 		plain.ask("log", "log: started")
 	}
-	task, connection := plain.numbers()
+	task, connection := plain.number("%d"), w.dial(nil).number("#-%d")
 	second := w.start()
-	second.expect(`"upgrade: this server runs the world now" connections=3 lost=1`)
+	second.expect(`"upgrade: this server runs the world now" connections=4 lost=1`)
 	if !first.wait() {
 		t.Fatal("the old server failed")
 	}
@@ -363,7 +353,7 @@ func TestUpgradeByStartingTheServerAgain(t *testing.T) {
 	secure.ask("Fred", "hello Fred")
 	w.connect(5, new(tls.Config)).ask("log", "log: started lost#4")
 
-	if nextTask, nextConnection := plain.numbers(); nextTask <= task || nextConnection <= connection {
+	if nextTask, nextConnection := plain.number("%d"), w.dial(nil).number("#-%d"); nextTask <= task || nextConnection <= connection {
 		t.Errorf("numbers of task %d and connection %d were used again: %d, %d", task, connection, nextTask, nextConnection)
 	}
 
@@ -391,7 +381,7 @@ func TestUpgradeByStartingTheServerAgain(t *testing.T) {
 	}
 	w.listen(string(listens), "tcp://"+w.addresses[2])
 	third := w.start()
-	third.expect(`"upgrade: this server runs the world now" connections=4 lost=0`)
+	third.expect(`"upgrade: this server runs the world now" connections=6 lost=0`)
 	if !second.wait() {
 		t.Fatal("the second server failed")
 	}
