@@ -29,7 +29,7 @@ require (
 )
 
 require (
-	github.com/MongooseMoo/turnover v0.0.0
+	github.com/MongooseMoo/turnover v0.0.0-20261223002500-136f4585c9e4
 	github.com/coder/websocket v1.8.14
 	github.com/digitive/crypt v0.2.0
 	github.com/dlclark/regexp2 v1.12.0
@@ -56,5 +56,3 @@ require (
 replace github.com/samyfodil/wazy => github.com/MongooseMoo/wazy v0.8.1-0.20261121051357-b3b0e893902e
 
 replace github.com/usbarmory/go-net => github.com/ctoth/go-net v0.0.0-20261219070310-8627bbece448
-
-replace github.com/MongooseMoo/turnover => ../turnover
