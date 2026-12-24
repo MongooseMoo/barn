@@ -108,6 +108,15 @@ class FuzzReportTests(unittest.TestCase):
         self.assertEqual(result["barn_frames"][0]["function"],
                          "github.com/MongooseMoo/barn/internal/fuzzcrash_test.TestPanicOffTestGoroutineReachesCrashFile.gowrap1")
 
+    def test_parser_build_reports_storage_error_before_go_summary(self):
+        first = "iter: mkdir /work/_temp/go-tmp/go-build1106915950/b048/: no space left on device"
+        log = ("go version go1.27.4 linux/amd64\n" + first + "\n"
+               "weak: mkdir /work/_temp/go-tmp/go-build1106915950/b146/: no space left on device\n"
+               "FAIL\tgithub.com/MongooseMoo/barn/parser [build failed]\n")
+        result = report(log, "./parser", "FuzzParseFormatRoundTrip", "test-commit")[0]
+        self.assertEqual((result["kind"], result["first_error"]), ("infrastructure", first))
+        self.assertIsNone(result["input_path"])
+
     def test_real_sibling_signal_is_infrastructure(self):
         result = self.real_report(42009421620, "FuzzSourceExecution")
         self.assertEqual(result["kind"], "infrastructure")
