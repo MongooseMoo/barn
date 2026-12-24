@@ -265,6 +265,7 @@ type StackFrame struct {
 	StoredVerbNames   []string             // Lazy live-frame form; verb name slices are immutable under copy-on-write storage
 	Caller            types.ObjID          // Calling object
 	CallerValue       *types.Value         // The caller when it is not an object number (a waif, anonymous object or primitive), for a frame no frame below it called: a fork child or a restored root; nil otherwise
+	PlayerVariable    *types.ObjID         // The player variable a fork body inherited when it differs from Player and the program has no player slot (a restored fork of a wizard verb that set player); nil otherwise
 	VerbLoc           types.ObjID          // Object where the current verb is defined (for pass())
 	Args              []types.Value        // Original args passed to this verb
 	LoopStack         []bytecode.LoopState // Nested loop state

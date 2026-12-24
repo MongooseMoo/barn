@@ -15,7 +15,10 @@ function dedicated(config) {
     throw new Error('FUZZ_RUNNER_LABELS must explicitly select self-hosted barn-fuzz runners');
   }
   const parallel = Number(config.FUZZ_MAX_PARALLEL || '2');
-  if (![1, 2, 4].includes(parallel)) throw new Error('FUZZ_MAX_PARALLEL must be 1, 2 or 4');
+  // GitHub allows at most 256 jobs in one matrix.
+  if (!Number.isInteger(parallel) || parallel < 1 || parallel > 256) {
+    throw new Error('FUZZ_MAX_PARALLEL must be a whole number from 1 to 256');
+  }
   return {runner: {group: GROUP, labels}, parallel};
 }
 

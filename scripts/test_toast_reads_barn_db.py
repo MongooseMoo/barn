@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -325,11 +326,43 @@ class ReportTest(unittest.TestCase):
 
 
 class SeedTest(unittest.TestCase):
+    def test_setup_requires_the_generated_tasks_and_marker(self):
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            barn = work / ("barn.exe" if os.name == "nt" else "barn")
+            subprocess.run(["go", "build", "-o", barn, "./cmd/barn"], cwd=root, check=True)
+            checker = toast_reads_barn_db.build_world_checker(work)
+            source = load_worlds([])[0]["source"]
+            for name, program, expected in [
+                ("complete", source, None),
+                ("yield", "suspend(0); return 1 / 0;", "E_DIV"),
+                ("missing", "fork (3600) return 1; endfork suspend();", "marker"),
+                ("wrong-id", source.replace("{task_id(), delayed}", "{task_id(), delayed + 1}"), "queued"),
+            ]:
+                with self.subTest(name=name):
+                    db = work / (name + ".db")
+                    db.write_bytes((root / "Test_conf.db").read_bytes())
+                    run = work / "world.moo"
+                    run.write_text(program, encoding="utf-8")
+                    log = work / name
+                    writer = subprocess.run([barn, "offline-checkpoint", "--db", db, "--run", run,
+                                             "--log-dir", log, "--log-level=warn"], capture_output=True, text=True)
+                    case = {}
+                    toast_reads_barn_db.check_setup(case, writer, log, Path(str(db) + ".new"), checker)
+                    if expected:
+                        self.assertIn(expected, case["error"], case)
+                        self.assertEqual(case["setup"]["status"], "incomplete")
+                    else:
+                        self.assertNotIn("error", case)
+                        self.assertEqual(case["setup"]["status"], "complete")
+
     def test_seeds_render_as_toast_worlds(self):
         worlds = load_worlds([])
         self.assertEqual([w["origin"] for w in worlds], [f"seed:{p.name}" for p in sorted(SEEDS.iterdir())])
         for world in worlds:
-            self.assertIn("fork (3600)", world["source"], world["origin"])
+            self.assertIn("fork delayed (3600)", world["source"], world["origin"])
+            self.assertIn("{task_id(), delayed}", world["source"])
             self.assertTrue(world["source"].rstrip().endswith("suspend();\nreturn observations;"))
         text = next(w for w in worlds if w["origin"] == "seed:text-utf8")["source"]
         # One to four UTF-8 bytes per character, in a value, a name and verb code.

@@ -12,6 +12,7 @@ import (
 	dbformat "github.com/MongooseMoo/barn/db/format"
 	"github.com/MongooseMoo/barn/engine"
 	"github.com/MongooseMoo/barn/task"
+	"github.com/MongooseMoo/barn/types"
 	"github.com/MongooseMoo/barn/vm"
 )
 
@@ -79,9 +80,18 @@ func WriteOfflineCheckpoint(out io.Writer, path string, options config.Options, 
 		if !ok {
 			return errors.New("database has no wizard to run the program as")
 		}
-		runtime.CreateBackgroundTask(wizard, program, 0)
+		id := runtime.CreateBackgroundTask(wizard, program, 0)
+		// Keep the task across yields and removal from the live task table.
+		setup := runtime.GetTask(id)
+		if setup == nil {
+			return fmt.Errorf("could not queue --run task %d", id)
+		}
 		for {
-			if runtime.ProcessReadyTasks() > 0 {
+			ran := runtime.ProcessReadyTasks()
+			if setup.Result.Flow == types.FlowException {
+				return fmt.Errorf("--run task %d failed: %v (%s)", id, setup.Result.Error, setup.Result.ErrorMessage())
+			}
+			if ran > 0 {
 				continue
 			}
 			wake := runtime.NextTaskWake()

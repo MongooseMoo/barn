@@ -82,6 +82,7 @@ type Snapshot struct {
 	IsExecSuspended     bool
 	ExecCommandName     string
 	IsHTTPReadSuspended bool
+	IsStdinSuspended    bool
 	VM                  *VMSnapshot
 }
 
@@ -204,6 +205,7 @@ type VMFrameSnapshot struct {
 	StoredVerb          string
 	Caller              types.ObjID
 	CallerValue         *types.Value // the caller when it is not an object number; nil otherwise
+	PlayerVariable      *types.ObjID // the inherited player variable when the program has no player slot (vm.StackFrame.PlayerVariable); nil otherwise
 	VerbLoc             types.ObjID
 	Args                []types.Value
 	ExceptStack         []bytecode.Handler
@@ -243,7 +245,7 @@ func (s VMErrorSnapshot) ValidExceptionReason() bool {
 // VM snapshot in the interrupted-task section rather than the ordinary
 // suspended-task section.
 func (s Snapshot) IsInterruptedForPersistence() bool {
-	return s.ReadingPlayer != types.ObjNothing || s.IsExecSuspended || s.IsHTTPReadSuspended
+	return s.ReadingPlayer != types.ObjNothing || s.IsExecSuspended || s.IsHTTPReadSuspended || s.IsStdinSuspended
 }
 
 // TransformPersistenceValues applies transform to every typed value that the
@@ -345,6 +347,9 @@ func (t *State) PersistenceSnapshotLocked() Snapshot {
 		IsExecSuspended:     t.IsExecSuspended && t.execReadyAt.IsZero(),
 		ExecCommandName:     t.ExecCommandName,
 		IsHTTPReadSuspended: t.IsHTTPReadSuspended && !t.wokenUnrun,
+		// Only read_stdin suspends with literal-error delivery. Once queued
+		// the input belongs to the task and must survive as its wake value.
+		IsStdinSuspended: t.Status == TaskSuspended && t.WakeErrorAsValue,
 	}
 	if t.Status == TaskSuspended && !t.WakeTime.IsZero() {
 		snapshot.StartTime = t.WakeTime

@@ -266,14 +266,16 @@ func (c *Compiler) ConvertNativeFrame(saved task.VMFrameSnapshot, vector int, to
 	// Toast's OP_PUSH_CLEAR moves an indexed assignment's variable onto the
 	// stack before its indexes (nativeVector.target), so a variable it has
 	// cleared is held only as that operand; Barn reads the variable when it
-	// stores, so the operand is the variable's value.
+	// stores, so the operand is the variable's value. The frame itself says
+	// which variables are unbound: site.Cleared is empty at a call whose clears
+	// depend on the path into its block (site.ClearUnknown).
 	for index, origin := range site.Stack[:len(saved.Stack)] {
 		variable, ok := origin.Node.(*ir.VariableTarget)
-		if !ok || origin.Kind != NativeExpression || !slices.ContainsFunc(site.Cleared, func(name string) bool { return strings.EqualFold(name, variable.Name) }) {
+		if !ok || origin.Kind != NativeExpression {
 			continue
 		}
 		for local, name := range compiled.VarNames {
-			if strings.EqualFold(name, variable.Name) {
+			if strings.EqualFold(name, variable.Name) && converted.Locals[local].IsUnbound() {
 				converted.Locals[local] = saved.Stack[index]
 			}
 		}
@@ -329,6 +331,14 @@ func (c *Compiler) ConvertNativeFrame(saved task.VMFrameSnapshot, vector int, to
 				converted.Caller = caller.Obj()
 			} else if !caller.IsUnbound() && !caller.IsNone() {
 				converted.CallerValue = &caller
+			}
+		}
+		// A fork body Barn compiles without a player slot keeps a player
+		// variable that differs from the activation's (vm.StackFrame.PlayerVariable).
+		if strings.EqualFold(name, "player") && compiled.BuiltinSlots.Player == 0 {
+			if player := saved.Locals[index]; player.Type() == types.TYPE_OBJ && player.Obj() != saved.Player {
+				inherited := player.Obj()
+				converted.PlayerVariable = &inherited
 			}
 		}
 	}

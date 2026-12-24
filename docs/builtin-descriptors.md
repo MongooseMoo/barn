@@ -76,6 +76,11 @@ these implementations is an explicit extension policy, not a stock Toast claim.
 `builtins/testdata/descriptor_oracle/contracts.yaml` records that oracle census
 and independent JSON contracts, including issue #238's third argument.
 
+A checkpoint interrupts a pending `read_stdin()` like a pending connection
+read. After restart the call raises `E_INTRPT`. The old process's waiters
+consume no lines from the new process. A program can catch the interruption
+and request input again.
+
 ## Named time zone offsets
 
 `tz_offset(STR zone [, INT time]) => STR` returns a named IANA zone's UTC offset

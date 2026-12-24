@@ -151,7 +151,8 @@ verb bodies accidentally when retaining local-corpus failures.
 These targets implement [Barn #414](https://github.com/MongooseMoo/barn/issues/414).
 PR CI runs no timed fuzzing. `.github/workflows/fuzz.yml` gives each native
 target the `minutes` of its matrix entry (thirty, or five for lanes whose
-coverage has stopped growing), with four Go fuzz workers per target. The default
+coverage has stopped growing). A runner sets the Go fuzz workers per target with
+`BARN_FUZZ_WORKERS` in its environment; without it a target gets four. The default
 `dedicated-once` mode and `dedicated-continuous` mode run exclusively on the
 server's `barn-bug-discovery` runner group. This includes routing, acceptance
 and controller jobs. Legacy workstation routing and its nightly-task installer
@@ -170,7 +171,7 @@ The `compute-mode` dispatch input accepts `dedicated-once` and
 `FUZZ_RUNNER_POLICY_VERIFIED=true` and nonempty JSON `FUZZ_RUNNER_LABELS`
 including `self-hosted` and `barn-fuzz`. Missing configuration fails before
 fuzz workload routing, without a workstation fallback. `FUZZ_MAX_PARALLEL`
-defaults to two and accepts one, two or four. The policy marker records the
+is the number of targets fuzzed at once; it defaults to two and accepts 1 to 256. The policy marker records the
 operator's verified group enforcement; it is not itself enforcement. Ordinary
 PR CI and repair workflows keep their existing runner ownership.
 

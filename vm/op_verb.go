@@ -712,10 +712,15 @@ func (frame *StackFrame) retainedArgs() []types.Value {
 func (vm *VM) playerForVerbCall(frame *StackFrame) types.ObjID {
 	// A wizard's reassigned player variable names the callee's player. The
 	// flag is read only when the variable differs from the frame's player.
-	if slot := frame.Program.BuiltinSlots.Player; slot != 0 && vm.Context != nil {
+	if vm.Context == nil {
+		return frame.Player
+	}
+	if slot := frame.Program.BuiltinSlots.Player; slot != 0 {
 		if local := frame.Locals[slot-1]; local.Type() == types.TYPE_OBJ && local.Obj() != frame.Player && vm.Context.IsWizard() {
 			return local.Obj()
 		}
+	} else if frame.PlayerVariable != nil && vm.Context.IsWizard() {
+		return *frame.PlayerVariable
 	}
 	return frame.Player
 }
@@ -959,9 +964,13 @@ func (vm *VM) frameBuiltins(i int) *types.FrameBuiltins {
 	} else if this.Type() == types.TYPE_WAIF {
 		verb = strings.TrimPrefix(verb, ":")
 	}
+	player := frame.Player
+	if frame.PlayerVariable != nil {
+		player = *frame.PlayerVariable
+	}
 	return &types.FrameBuiltins{
 		This:    this,
-		Player:  types.NewObj(frame.Player),
+		Player:  types.NewObj(player),
 		Caller:  vm.callerValue(i),
 		Verb:    types.NewStr(verb),
 		Args:    frame.retainedArgs(),
