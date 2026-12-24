@@ -14,13 +14,64 @@ import (
 	"github.com/MongooseMoo/barn/bytecode"
 	"github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/task"
+	"github.com/MongooseMoo/barn/types"
 )
+
+// Construct input independently of the writer whose ordering we test.
+func surplusSlotSeed(count int) []byte {
+	var raw bytes.Buffer
+	fmt.Fprintf(&raw, "** LambdaMOO Database, Format Version 4 **\n1\n0\n0\n0\n"+
+		"#0\nroot\n\n0\n-1\n-1\n-1\n-1\n-1\n-1\n-1\n0\n6\na\nb\nc\nd\ne\nf\n%d\n", count)
+	for i := range count {
+		if i >= 6 && i%3 == 1 {
+			fmt.Fprintln(&raw, TypeClear)
+		} else {
+			fmt.Fprintf(&raw, "%d\n%d\n", TypeInt, i)
+		}
+		fmt.Fprintf(&raw, "%d\n%d\n", 100+i, i%8)
+	}
+	raw.WriteString("0 clocks\n0 queued tasks\n0 suspended tasks\n")
+	return raw.Bytes()
+}
+
+func TestSurplusSlotSeeds(t *testing.T) {
+	for _, count := range []int{10, 11, 12} {
+		raw := surplusSlotSeed(count)
+		db, err := parseDatabaseWithWaifIdentities(bufio.NewReader(bytes.NewReader(raw)), nil)
+		if err != nil {
+			t.Fatalf("seed %d: %v\n%s", count, err, raw)
+		}
+		want := make([]store.PropertyView, count)
+		for i := 6; i < count; i++ {
+			p, ok := db.Objects[0].Property(inheritedSlotPlaceholder(i))
+			if !ok || p.Owner != types.ObjID(100+i) || p.Perms != store.PropertyPerms(i%8) || p.Clear != (i%3 == 1) ||
+				(!p.Clear && p.Value != types.NewInt(int64(i))) {
+				t.Fatalf("seed %d slot %d: %+v", count, i, p)
+			}
+			want[i] = p
+		}
+		one, two, err := checkpointTwice(db)
+		if err != nil {
+			t.Fatalf("seed %d: %v\n%s", count, err, raw)
+		}
+		for stage, world := range []persistedState{one, two} {
+			for i := 6; i < count; i++ {
+				if got, ok := world.snapshot.Objects[0].Property(want[i].Name); !ok || got != want[i] {
+					t.Fatalf("seed %d reload %d slot %d: got %+v, want %+v\n%s", count, stage+1, i, got, want[i], raw)
+				}
+			}
+		}
+	}
+}
 
 // FuzzReadDatabase exercises the raw database bytes read at server startup:
 // LoadDatabase -> loadDatabase -> parseDatabaseWithWaifIdentities (reader.go).
 // No recovery hides panics. Go's fuzz worker timeout detects stalled inputs;
 // count allocations must stay incremental in the production reader.
 func FuzzReadDatabase(f *testing.F) {
+	for _, count := range []int{10, 11, 12} {
+		f.Add(surplusSlotSeed(count))
+	}
 	for _, path := range []string{
 		"../../Test_fresh2.db", // Small real v4 database.
 		"testdata/Broken1.db", "testdata/Broken2.db", "testdata/Broken3.db",

@@ -18,11 +18,61 @@ func FuzzWorldCheckpointEffects(f *testing.F) {
 	}
 	f.Add([]byte{7, 1, 0, 2, 1, 3, 2, 4, 3, 5, 4, 0, 6, 5, 7, 6, 8, 7})
 	f.Fuzz(func(t *testing.T, choices []byte) {
+		checkWaifHistory(t, choices)
 		source := fuzzseed.WorldHistory(choices)
 		if difference := worldCheckpointDifference(t, source, checkpointSuspendedVM); difference != "" {
 			t.Fatalf("world effects changed: %s\nchoices: %x\nsource:\n%s", difference, choices, source)
 		}
 	})
+}
+
+func TestWaifHistoryDetectsStaleOverride(t *testing.T) {
+	source := fuzzseed.WaifHistory([]byte{0, 1, 0})
+	stale := func(t *testing.T, machine *VM, store *dbstore.Store, forks []sourceFuzzFork) (*VM, *dbstore.Store, []sourceFuzzFork) {
+		restored, reloaded, queued := checkpointSuspendedVM(t, machine, store, forks)
+		program, diagnostics := machine.Builtins.Registry().Compiler().CompileMOO([]string{"#0.holder.score = 42; return #0.holder.score;"})
+		if len(diagnostics) != 0 {
+			t.Fatal(diagnostics)
+		}
+		probe := newSourceFuzzVM(reloaded, machine.Builtins, 99, 30000)
+		probe.Context.Programmer = 0
+		frame := probe.PrepareVerbFrame(program, 0, 0, 0, "", 0, nil)
+		if probe.CurrentFrame() != frame {
+			t.Fatal("control frame was not installed")
+		}
+		if result := probe.ExecuteLoop(); result.Flow != types.FlowReturn || result.Val != types.NewInt(42) {
+			t.Fatalf("control failed to reintroduce stale override: %+v", result)
+		}
+		return restored, reloaded, queued
+	}
+	if diff := worldCheckpointDifference(t, source, stale); !strings.Contains(diff, "return {7,") || !strings.Contains(diff, "return {42,") {
+		t.Fatalf("expected first read 7 vs 42, got %s", diff)
+	}
+}
+
+func TestWaifHistoryReloads(t *testing.T) {
+	for inherited := range byte(2) {
+		for replaced := range byte(2) {
+			for touched := range byte(3) {
+				checkWaifHistory(t, []byte{inherited, replaced, touched})
+			}
+		}
+	}
+}
+
+func checkWaifHistory(t *testing.T, seed []byte) {
+	t.Helper()
+	source := fuzzseed.WaifHistory(seed)
+	t.Logf("seed %x\n%s", seed, source)
+	twice := func(t *testing.T, machine *VM, store *dbstore.Store, forks []sourceFuzzFork) (*VM, *dbstore.Store, []sourceFuzzFork) {
+		machine, store, forks = checkpointSuspendedVM(t, machine, store, forks)
+		return checkpointSuspendedVM(t, machine, store, forks)
+	}
+	for i, reload := range []checkpointFunc{checkpointSuspendedVM, twice} {
+		if diff := worldCheckpointDifference(t, source, reload); diff != "" {
+			t.Fatalf("seed %x after %d saves: %s\n%s", seed, i+1, diff, source)
+		}
+	}
 }
 
 // Every case must execute valid setup, finish each task and reach a checkpoint.
