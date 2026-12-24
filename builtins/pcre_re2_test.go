@@ -183,11 +183,11 @@ func TestPcreRE2RequiredLiterals(t *testing.T) {
 // pcreMatchBothEngines runs pcre_match's loop for subject with pattern's Go
 // regexp forms and again with PCRE2 alone, and fails if the results differ.
 // ctx should carry the lowest pass limit, 100, so empty-match loops end soon.
-func pcreMatchBothEngines(t *testing.T, ctx *Execution, pattern, subject string, caseMatters, findAll bool) {
+func pcreMatchBothEngines(t *testing.T, ctx *Execution, pattern, subject string, caseMatters, findAll bool) types.Result {
 	t.Helper()
 	re, err := cachedPCREPattern(pattern, caseMatters)
 	if err != nil {
-		return
+		return pcreInvalid(err.Error())
 	}
 	ref := *re
 	ref.re2, ref.prefilter = nil, nil
@@ -204,11 +204,24 @@ func pcreMatchBothEngines(t *testing.T, ctx *Execution, pattern, subject string,
 	if want.Error == types.E_INVARG && got.Error == types.E_NONE && pcreIsASCII(subject) {
 		// PCRE2 can reach its match limit on an ASCII subject.
 		// The linear Go regexp path has no such backtracking limit.
-		return
+		return got
 	}
 	if got.Error != want.Error || got.Val.String() != want.Val.String() {
 		t.Fatalf("pcre_match(%q, %q, case=%v, all=%v):\n go regexp: %v %v\n PCRE2:     %v %v",
 			subject, pattern, caseMatters, findAll, got.Error, got.Val, want.Error, want.Val)
+	}
+	return got
+}
+
+func TestPcreRE2SlowByteSearch(t *testing.T) {
+	// The subject has no digit. Both searches must finish with an empty
+	// list, even if the host is busy enough to exhaust a real deadline.
+	const pattern = "([\x01-\xf5z]+)*([0-9])"
+	const subject = "\xffhethe\xd4m$\x1e~\xb6r\x10thf\x87t\xb4\xb4\xb4"
+	ctx := newPcreIterationLimitExecution(t, types.NewInt(100))
+	result := pcreMatchBothEngines(t, ctx, pattern, subject, true, true)
+	if !result.IsNormal() || result.Val.Type() != types.TYPE_LIST || result.Val.Len() != 0 {
+		t.Fatalf("slow byte search = %+v, want an empty list", result)
 	}
 }
 
